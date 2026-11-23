@@ -20,6 +20,7 @@ import { InternalCapabilities } from "../internal-capabilities.ts";
 import { createMcpMountAdmission } from "./mcp-mounts.ts";
 import { createTurnCredentialStore } from "./turn-credentials.ts";
 import { refsLookup } from "../memory/deny-read.ts";
+import { addTurnParents, currentLsn } from "../memory/lineage-write.ts";
 import { MEMBER } from "../memory/testing/writetime-fixture.ts";
 import type { SendTurnInput } from "../contracts.ts";
 
@@ -199,4 +200,33 @@ it("REVKILL2-1020 bound: a reply whose check is still pending at the bound is dr
   await vi.waitFor(() => expect(ids(r.engine)).toContain(2));
   expect(r.engine.filter(line => JSON.parse(line).id === 1), "the dropped reply is never delivered late").toHaveLength(1);
   expect(r.f.refusals).toBe(0);
+});
+
+// 1.0.21 cause1 defer (ASTRA BLOCK dc8bbebef2, MAIN ruling (a)): a malformed held receipt fails closed on the deferred path too. The turn holds
+// the line X, its thread's prefix and a receipt whose row is corrupted; a revoke opens a pending window over the thread, so the prefix reads
+// pending ahead of the receipt and the combined verdict keeps that first checking reason (pending). Before, send-fence.ts deferred it like any pending check: the call (or reply) waited, then got the content-free error at
+// the bound and the turn kept running with no refusal or stopped row. Now the turn is refused at once and nothing is forwarded. RED on
+// dc8bbebef2 and with send-fence.ts checkRetainedFence's malformedHeldReceipt refusal off.
+it.each(["call", "reply"])("CAUSE1-DEFER-1021 a %s meeting a pending check with a malformed held receipt refuses the turn instead of waiting", async path => {
+  const bound = RelayedMount.pendingWaitMs;
+  RelayedMount.pendingWaitMs = 200; cleanups.push(() => { RelayedMount.pendingWaitMs = bound; });
+  const r = await routine();
+  const db = r.f.f.db;
+  r.f.f.receipt("bundle-defer", "T", "fixture", "fixture-session");
+  const prefix = { kind: "prefix", threadId: "T", held: currentLsn(db), shown: ["X"], content: true } as const;
+  const receipt = { kind: "receipt", bundleId: "bundle-defer", lsn: currentLsn(db), scopeIds: [] } as const;
+  addTurnParents(r.f.turn, [prefix, receipt]);
+  db.prepare("UPDATE memory_disclosures SET source_versions='{}' WHERE bundle_id='bundle-defer'").run();
+  expect(refsLookup(db, [receipt], MEMBER)).toEqual({ state: "checking", reason: "lookup-error" });
+  r.openPending();
+  // the deferred case: the held prefix reads pending first, so what the turn holds reads pending as a whole with the malformed receipt behind it
+  expect(refsLookup(db, [held, prefix, receipt], MEMBER)).toEqual({ state: "checking", reason: "pending" });
+  if (path === "call") r.socket.write(request(2) + "\n");
+  else r.child.stdout!.emit("data", Buffer.from(reply(1)));
+  await vi.waitFor(() => expect(r.f.refusals, "the refusal row").toBe(1), { timeout: 3000 });
+  expect(r.failed, "the relay is sealed and the turn stopped").toHaveBeenCalled();
+  expect(r.ingress().sealed).toBe(true);
+  if (path === "call") expect(r.forwarded, "the call never reaches the tool").toHaveLength(1);
+  expect(r.engine.some(line => JSON.parse(line).error?.code === -32000), "no wait-and-retry answer: the turn does not continue").toBe(false);
+  expect(ids(r.engine), "the held reply never reaches the engine").not.toContain(path === "reply" ? 1 : 2);
 });

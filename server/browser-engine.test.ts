@@ -127,12 +127,12 @@ describe("optional browser resolver and installation", () => {
   });
   // D6: the check is the signature, not the path. A copy under /private/tmp fails because a copy loses its seal, and the message says to move the app.
   it("tells a Mac app running outside Applications to move the original there, and a normal install to reinstall", () => {
-    const outside = packagedBrowserRefusedReason("/private/tmp/Murage.app/Contents/Resources", "darwin", "/Users/alex");
+    const outside = packagedBrowserRefusedReason("/private/tmp/Murage.app/Contents/Resources", "darwin", "/Users/exampleuser");
     expect(outside).toContain("Move the original Murage.app into Applications");
     expect(outside).toContain("didn't pass its signature check");
-    expect(packagedBrowserRefusedReason("/Applications/Murage.app/Contents/Resources", "darwin", "/Users/alex")).toBe("The browser that comes with Murage didn't pass its signature check, so it wasn't started. Reinstall Murage from the download to fix it.");
-    expect(packagedBrowserRefusedReason("/Users/alex/Applications/Murage.app/Contents/Resources", "darwin", "/Users/alex")).toContain("Reinstall Murage");
-    expect(packagedBrowserRefusedReason("/Applications/Murage.app-copy/Contents/Resources", "darwin", "/Users/alex")).toContain("Move the original");
+    expect(packagedBrowserRefusedReason("/Applications/Murage.app/Contents/Resources", "darwin", "/Users/exampleuser")).toBe("The browser that comes with Murage didn't pass its signature check, so it wasn't started. Reinstall Murage from the download to fix it.");
+    expect(packagedBrowserRefusedReason("/Users/exampleuser/Applications/Murage.app/Contents/Resources", "darwin", "/Users/exampleuser")).toContain("Reinstall Murage");
+    expect(packagedBrowserRefusedReason("/Applications/Murage.app-copy/Contents/Resources", "darwin", "/Users/exampleuser")).toContain("Move the original");
     expect(packagedBrowserRefusedReason("/private/tmp/Murage.app/Contents/Resources", "linux", "/home/x")).toContain("Reinstall Murage");
     expect(outside).not.toMatch(/safe|unsafe|—/i);
   });

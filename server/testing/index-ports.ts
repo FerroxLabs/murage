@@ -163,6 +163,7 @@ export function freshIndexPorts(context?: InternalPortContext): StatePort[] {
     { name: "internalCapabilities", fresh: () => new InternalCapabilities(), reason: "Real capability registry; real begin/mint operations only." },
     { name: "repeats", fresh: () => new RepeatDetector({thresholds:indexSourceData("repeats.thresholds"),maxKeysPerThread:indexSourceData("repeats.maxKeysPerThread")}), reason: "Real repeat detector with actual production configuration." },
     { name: "decisionServiceContext", fresh: () => new AsyncLocalStorage(), reason: "Fresh decision request context, no top-level I/O." },
+    { name: "proposalAuthorityScope", fresh: () => new AsyncLocalStorage(), reason: "Fresh project_propose authority scope; set only by the real propose route." },
     { name: "decisionServiceAuthorities", fresh: () => new AsyncLocalStorage(), reason: "Fresh real service-authority context matching the current production producer; no preseeded authority." },
     { name: "providerConfigBusy", fresh: () => false, reason: "Fresh per-case primitive state with the production default." },
     { name: "routines", fresh: () => null, reason: "Fresh per-case primitive state with the production default." },

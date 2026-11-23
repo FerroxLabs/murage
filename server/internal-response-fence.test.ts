@@ -203,9 +203,11 @@ it("refuses unknown descriptors before bytes and mutations", () => {
   expect(write).not.toHaveBeenCalled(); expect(f.turn.parents).toBe(before);
 });
 // control: exact crossing release cannot mutate a ledger before byte reservation.
+// "MAIN-RULING cause22-no-transport-caps (Sean 2026-11-22): no transport size or count cap refuses a turn": before, the release was refused by crossing the
+// 64 MiB byte budget; now the budget is sealed first (a work crossing with no accepted release) and must still refuse before any ref lands.
 it("reserves bytes before accepting new result refs", () => {
   const f = fixture(), before = f.turn.parents, write = vi.fn();
-  f.budget.charge({ bytes: RELEASE_LIMITS.bytes });
+  expect(() => f.budget.charge({ work: RELEASE_LIMITS.work + 1 })).toThrow("MEMORY_CONTEXT_REVOKED");
   expect(() => emitConsumingTurnResponse(f.binding, registerConsumingDescriptor(modeId.body, "body"), {
     bytes: 1, refs: [{ kind: "line", threadId: "T", messageId: "Y" }], write,
   })).toThrow("MEMORY_CONTEXT_REVOKED");
@@ -787,7 +789,7 @@ it("T-ALL-RETURNS valid-capability concrete local and delegated producers", asyn
     const accessHandler = vi.fn(requestBotAccess), permissionHandler = vi.fn(permissionStatus), outcomeHandler = vi.fn(proposeOutcomeFromAgent);
     let routineHandler:ReturnType<ReturnType<typeof fixtureObservers>["spy"]>|undefined;
     if (authorizedAccess || authorizedPermission) expect(mayReviewAccessStatus(bot as never, bot as never)).toBe(true);
-    const proposals = new ChiefProposalTurns();
+    const proposals = new ChiefProposalTurns(() => ({ holder: "B", epoch: 0 }));
     const validateProposal = vi.fn((raw: unknown) => validateProjectProposal(raw, []));
     if (authorizedProposal) {
       void proposals.begin(threadId, "B", f.turn.turnId, "fixture", validateProposal);
@@ -1130,7 +1132,7 @@ it("SC-SAFETY added assertions: T-ALL-RETURNS valid-capability concrete local an
     const accessHandler = vi.fn(requestBotAccess), permissionHandler = vi.fn(permissionStatus), outcomeHandler = vi.fn(proposeOutcomeFromAgent);
     let routineHandler:ReturnType<ReturnType<typeof fixtureObservers>["spy"]>|undefined;
     if (authorizedAccess || authorizedPermission) expect(mayReviewAccessStatus(bot as never, bot as never)).toBe(true);
-    const proposals = new ChiefProposalTurns();
+    const proposals = new ChiefProposalTurns(() => ({ holder: "B", epoch: 0 }));
     const validateProposal = vi.fn((raw: unknown) => validateProjectProposal(raw, []));
     if (authorizedProposal) {
       void proposals.begin(threadId, "B", f.turn.turnId, "fixture", validateProposal);
@@ -1458,7 +1460,7 @@ it("T-SHARED-OWNER-BINDING actual wrapper awaits acceptance with the same bindin
 // control: real proposal registration, valid agents capability, actual dispatch,
 // validation and successful submit, then a retained refusal and ended binding.
 it("T-PROPOSAL-BINDING actual proposal dispatch lifecycle", async () => {
-  const dispatch = await internalDispatchFixture(), f = fixture(true), proposals = new ChiefProposalTurns();
+  const dispatch = await internalDispatchFixture(), f = fixture(true), proposals = new ChiefProposalTurns(() => ({ holder: "B", epoch: 0 }));
   const { PROJECT_PROPOSE_ROUTE } = await import("./project-proposal-engines.ts");
 
   const validated = { proposal: { marker: "validated proposal" } };

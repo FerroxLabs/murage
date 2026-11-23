@@ -643,8 +643,13 @@ export function probeDeletionHomes(homes: ReadonlyArray<{ engine: string; home: 
     if (verdict.via !== "process") return { key, open: true, holders: `via:${verdict.via}` };
     const foreign = foreignEngineHolders(home.engine, home.home, { identities });
     if (foreign.state !== "open") return { key, open: false, holders: "" };
-    // every holder outside Murage's own tree, past the five the list keeps (kinds), so a sixth program that comes or goes is a change
-    const holders = (foreign.holders ?? []).map((item) => `${item.pid}:${item.name ?? ""}`).sort().join(",");
-    return { key, open: true, holders: [holders || "via:process", ...(foreign.kinds ?? [])].join(";") };
+    // Open by a program Murage did not start, and no more than that (cause7-1021). The fingerprint was every such holder by pid: the
+    // owner's own Claude Code starts a shell or a search under its own program for every tool call, and each terminal is a new pid, so
+    // it changed at nearly every look and a full attempt (worker jobs, and every sixth one a pause, a hold and Murage's idle sessions
+    // closed) ran at every look of every pending deletion. Which programs hold the home changes nothing an attempt can do: it finishes
+    // the home only once none does, and that reads `open: false` here. A holder the probe misplaces still gets the attempt the looks
+    // force (OPEN_LOOKS_MAX), as before.
+    // MUTANT:probe-holders-by-pid (`holders: (foreign.holders ?? []).map((item) => `${item.pid}:${item.name ?? ""}`).sort().join(",")`)
+    return { key, open: true, holders: "via:other-program" };
   });
 }

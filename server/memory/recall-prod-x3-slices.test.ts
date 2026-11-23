@@ -67,7 +67,7 @@ it('30,000 receipts cost at most 350 bytes per row and each slice uses at most 1
   await settleSeedWrites();
   expect(statSync(join(DATA_DIR,'messages.db-wal')).size).toBe(0);
   const initial=ioBudget.admissionState();probe.on=true;
-  expect(initial).toEqual({bg:0,debt:0,total:0,reserved:0});
+  expect(initial).toEqual({bg:0,debt:0,total:0,reserved:0,idleUsed:0});
   state.onWorkerMessage(state.child,{type:'index-result',requestId:'receipt',records,embeddingStatus:'indexed'});
   const deadline=Date.now()+60_000;
   while(state.indexing&&Date.now()<deadline)await new Promise<void>(resolve=>setImmediate(resolve));
@@ -113,7 +113,7 @@ it('a slice refused after a committed slice retries at half its size, then resto
     expect(await stopWalMaintenance()).toBe(true); expect(await stopSearchIndex()).toBe(true);
     await settleSeedWrites();
     expect(statSync(join(DATA_DIR,'messages.db-wal')).size).toBe(0);
-    expect(ioBudget.admissionState()).toEqual({bg:0,debt:0,total:0,reserved:0});
+    expect(ioBudget.admissionState()).toEqual({bg:0,debt:0,total:0,reserved:0,idleUsed:0});
     state.later=step=>{pending.push(step);};
     vi.spyOn(ioBudget,'nextAdmissionMs').mockReturnValue(1000);
     vi.spyOn(Date,'now').mockReturnValue(Math.floor(Date.now()/60_000)*60_000+30_000);

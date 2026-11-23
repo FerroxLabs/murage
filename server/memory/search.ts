@@ -116,7 +116,7 @@ export async function searchMemory(query:string,access:MemoryAccess,bridge:Memor
   // evidence withdrawn, outside the reader's scopes), and stops at the search's own deadline with a page flagged partial
   // (msearch review round 6). Reader-specific refusals are still decided record by record below.
   const lexicalSource=options.lexical===null?null:((q:string,_scopes:readonly string[],limit:number,offset=0)=>
-    options.lexical ? options.lexical(q,[],limit,offset) : lexicalViewPage(database(),q,access.view,limit,offset,scanBudget));
+    options.lexical ? options.lexical(q,[],limit,offset) : lexicalViewPage(database(),q,access.view,limit,offset,scanBudget,!(options.historical??false),options.historical??false));
   assertMemoryAccess(access);
   ownerIndexHandle();
   const direct=lexicalSource?await lexicalSource(query,[],RECALL_FIRST_PAGE):null;

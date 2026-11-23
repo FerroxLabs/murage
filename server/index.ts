@@ -7,6 +7,7 @@ import { forgoContinuationSettle } from './memory/continuation-settle.ts';
 import { deleteSessionChecks, sessionHadFrame, noteSessionFrame } from './memory/session-proof-schema.ts';
 import { connectComposioAuthority, receiveComposioAdmission } from "./composio-lifecycle.ts";
 import {exitWithChildIoReceipt} from "./io-child-receipts.ts";
+import { writeExitLineSync } from "./io-child-meter.ts";
 import { lineageReaderAudience } from './memory/policy.ts';
 import { claimAnswerAsSend } from './decision/answer-as-send.ts';
 import { registeredWipeProjects } from './wipe/registry.ts';
@@ -26,7 +27,7 @@ import { inheritedPermissions, permissionsForOrigin, installPermissionInheritanc
 import { featureOffLine } from './feature-off.ts';
 // MAIN Q2: an input still checking:pending waits for its own obligation only (no foreground or global drain). The alias keeps the
 // direct rebuild's settlement boundary name, which its unit oracle (fence-pending-rebuild.test.ts) controls.
-import { awaitExactPendingCheck as settleRefusedFence } from "./memory/fence-pending.ts";
+import { awaitExactPendingCheck as settleRefusedFence, OWNER_PENDING_WAIT_MS } from "./memory/fence-pending.ts";
 import { recoverSignalPark, assertSignalLinkAllowed, enumerateSignalBundles, type ParkVerdict } from "./channels/signal/park.ts";
 import { signalReplacementHold, keepBothAndLinkAgain, replaySignalReplacements, type SignalLocalAuthority } from "./channels/signal/park-replacement.ts";
 import { SignalKeptHoldService } from "./channels/signal/kept-hold.ts";
@@ -62,7 +63,7 @@ import { shareRequestedExcerpts, roomShareApprovalQueue } from "./room-shares.ts
 import {
   openRequest, decide, presentApproval, answerApproval, onLevelChange, readRequestExecution, readApprovalExecution,
   installProvenanceReader, installDenySources, installRequestIngress, installClaimVerifier,
-  recover as recoverDecisions, settle, readApproval, lookupApproval, installDecisionTransport,
+  recover as recoverDecisions, settle, readApproval, lookupApproval, installDecisionTransport, retryDelivery,
   installDecisionHost, installEngineApprovalBuilder, installQueueSources, installSynchronousQueueDeliveries, deliverRequest, readTurnPolicy, cancelRequests,
   answerQuestionReply, relistQuestions, saveContinuation, readContinuation, listContinuations,
   deleteContinuation, installDecisionObserver,
@@ -118,7 +119,6 @@ import { holdFencedFanouts } from "./restore-fanout.ts";
 import { instanceIcon } from "./provider-icon.ts";
 import { settleWithOrigin } from "./ask-origin-wait.ts";
 import { oneShots } from "./engine-one-shots.ts";
-import { LINE_BOT_EMPTY, LINE_TEXT } from "./branch-index.ts";
 import { installCloudProcessHooks } from "./cloud-home/cloud-process-hooks.ts";
 import { startFluxHomeGate } from "./cloud-home/flux-home-gate.ts";
 import { HomeExecutionGate } from "./cloud-home/b1b-execution.ts";
@@ -139,10 +139,10 @@ import { attachCloudUpgradeGate } from "./cloud-home/upgrade-gate.ts";
 import { createEngineLoginRelay } from "./cloud-home/engine-login.ts";
 import { createVpsMcpRelay } from "./cloud-home/vps-mcp-relay.ts";
 import { createProxyReleaseAuthority } from "./consuming-turn-ingress.ts";
-import { logSwallowedConsumingError } from "./consuming-error-log.ts";
 import { cardAttention, serviceCardWaiting, type AttentionKey, type AttentionOpen, type AttentionScope } from "./approval-attention.ts";
 import { reconcileDeadOwnerWaits } from "./approval-attention-boot.ts";
 import { TURN_RELEASE_VERDICT_PATH } from "./proxy-turn-release.ts";
+import { handleTurnReleaseDoor } from "./turn-release-door.ts";
 import { createMcpMountAdmission } from "./drivers/mcp-mounts.ts";
 import { cloudHomeCopy } from "./cloud-home/copy.ts";
 import { cloudEngineChoiceRefusal, cloudEngineClientRefusal, cloudLocalOnlyEngineNames, isCloudEngineWithheldFromClient, isCloudHiddenEngine } from "./cloud-home/runnable-engines.ts";
@@ -208,7 +208,8 @@ import { RowSink, configureBotEgress, writeBotRow } from "./bot-egress.ts";
 import { type EventReply, type AskBotOutcome, type AskTicketFactory, askTimeoutVerdict, type CardResultDelivery, runFinalizeDelegationWatch, runDeliverSharedResult, runDeliverCardResult, runReviewedCardResult, continuationOutcome, askBotRoute, checkDelegationRoute, delegateBotRoute } from "./handoff-boundary.ts";
 import { taskResolvable as taskCanBeAnswered, SHARED_RESULT_DELIVERED, type TaskResolutionDeps } from "./task-resolution.ts";
 import { createCompletionRetry } from "./completion-retry.ts";
-import { ROSTER_DESCRIPTION_CHARS, takesCardsBeside, transcriptPage, wirePage, wireThread } from "./transcript-page.ts";
+import { ROSTER_DESCRIPTION_CHARS, takesCardsBeside, transcriptPage, wirePage, wireThread, withholdHiddenReply, type HiddenReply } from "./transcript-page.ts";
+import { replyHiddenFromBots } from "./memory/revoke-commit.ts";
 import { threadLinkUrl } from "../shared/thread-link.ts";
 import { gitRemoteHosts } from "./git-remote-hosts.ts";
 import { skillCommandApplies } from "./skill-command-gate.ts";
@@ -374,7 +375,7 @@ import { ownerMemoryTicket, installMemoryApprovalAccess } from "./memory/authori
 import { foldTeamName, leadTeamGate } from "./team-founding.ts";
 import { TeamChangeError, changeTeamMembers, deleteTeam, describeTeam, renameTeam, type TeamDeps } from "./team-sections.ts";
 import { buildMemoryBundle as readMemoryBundle, assertMemoryPinsAtSubmission, bundleFenceOmissionCount } from "./memory/bundle.ts";
-import { requestRecallViewMaintenance, resolveRecallView, subscribeRecallViewPublication } from "./memory/recall-view.ts";
+import { recallViewProjection, requestRecallViewMaintenance, resolveRecallView, subscribeRecallViewPublication } from "./memory/recall-view.ts";
 import { attachContinuityCoverage, clearContinuityCoverage } from "./memory/identity.ts";
 import { isPipReflectThread, parseContinuityOptions } from "./memory/pip-types.ts";
 import { assertMemoryAccess, memoryAccess, backgroundMemoryAudience, preparationLineageAudience, personReadableScopes, recallThreadsAvailable, packLoan, type MemoryAccess } from "./memory/policy.ts";
@@ -383,6 +384,7 @@ import { recallPreparationFailure, RecallPreparationPending, RecallViewLost, Mem
 import { MemoryDispatchReceipt, resumedSessionInvalidAfterRecall, writetimeSessionVerdict, memorySessionRevoked, buildMemoryBundleAfterReset, lateMemoryRefusalLine, turnRefusedLine, submissionRefusalKind, type TurnRefusedKind, MemoryRefusalCauses, memoryRefusalCause, mergeMemoryRefusalCause, type MemoryRefusalCause, pinnedMemoryFailure, withheldPinLine, droppedPinLine, MEMORY_REDISPATCH_ATTEMPTS, nextMemoryRebuild, sessionCheckRefusal, refusalCauseNote } from "./memory/dispatch.ts";
 import { memoryState } from "./memory/repository.ts";
 import { noteContinuationReset, noteResumedTurn, noteSealedTurn, sessionGauges } from "./memory/reset-watch.ts";
+import { steerDoor, steerProofState, steerStateHolds, type SteerSessionState } from "./memory/steer-door.ts";
 import { turnAccepted, turnExhausted, turnRefused } from "./health/turn-observer.ts";
 import { continuationMemoryRevoked, continuationPendingProbe, filterDirectReplay, linkRetainedSessionOutput, replayBudgetBytes, replayWindow, readerWithheldMessage } from "./memory/disclosures.ts";
 import { roomTranscriptForTurn, roomTranscriptWithoutMemory, roomTranscriptWithoutMemory as readRoomTranscriptWithoutMemory } from "./room-transcript.ts";
@@ -502,12 +504,15 @@ import { bootCaught, bootStep, bootStepAsync, diskLowStatus, ensureReserve, isRe
 import { startRevocationIndexBackfill } from "./memory/revocation-index.ts";
 import { createFreshStartOwner, loadFreshStartPolicy } from "./memory/gh18-fresh-start-owner.ts";
 import { GH18_SCHEMA_DOWNGRADE_COMPATIBLE } from "./memory/schema.ts";
+import { createSelfHealGate, startSelfHeal1021 } from "./memory/selfheal-1021.ts";
 import { createKeepAllRepairGate, joinKeepAllRepair, judgeKeepAllCursors, keepAllRepairBarrier, keepAllUnwedged, launchKeepAllRepair, ownerAudienceSessions, startKeepAllRepair, wakeAfterKeepAllRepair } from "./memory/keepall-unwedge.ts";
 import { bumpOpenTurnsBoot, startOpenTurnsReconcile } from "./memory/open-turns.ts";
+import { startMigrationV2 } from "./memory/migration-v2.ts";
 import { drainRevokeMarkerBounded, onRevocationIdle, revocationWorkPending, settleRevokesForTurn, stopMemoryRevocation, wakeMemoryRevocation } from "./memory/memory-revocation.ts";
 /** T3: how long an owner's resumed turn hurries the revoke marker before its one continuation check, when that check would be checking:pending. */
 const OWNER_PENDING_HURRY_MS = 2_000;
 import { DELEGATED_REPLY_RECHECK_MS, DelegatedReplyChecks } from "./delegated-reply-check.ts";
+import { handoffReplyCopyOf, turnReplyCopyOf } from "./turn-reply-copy.ts";
 import { startOwnerTailIndexBuild } from "./memory/owner-tail-index.ts";
 import { startRecordKeysBuild } from "./memory/record-keys.ts";
 import { flipMemoryOnForUpgrade, listPastChatThreads, pastChatsOwed, startPastChatsBuild } from "./memory/past-chats-build.ts";
@@ -589,8 +594,8 @@ import { escapeAttribute } from "../src/lib/composer-attachments.ts";
 import { turnModelVision } from "./model-vision.ts";
 import { imagesLeftOutActivityName, imagesLeftOutCount } from "../shared/images-left-out.ts";
 import { splitTranscriptAttachments } from "../src/lib/composer-attachments.ts";
-import { imageDelivery, imageDeliveryOutcome, IMAGE_DELIVERY_PROMPT, unboundImagePolicy, type ImageDelivery, type ImageDeliveryOutcome } from "./turn-image-dispatch.ts";
-import { CLAUDE_TURN_IMAGE_FIT, DEFAULT_TURN_IMAGE_FIT, imageUploadMaxBytes, limitTurnImagePaths, removedImagePaths, TurnImages, turnImageAudience, turnImageUnavailable, withoutImageTags, type CollectedTurnImages, type TurnImageFit } from "./turn-images.ts";
+import { imageDelivery, imageDeliveryOutcome, IMAGE_DELIVERY_PROMPT, memoryFreeTurnImages, unboundImagePolicy, type ImageDelivery, type ImageDeliveryOutcome } from "./turn-image-dispatch.ts";
+import { CLAUDE_TURN_IMAGE_FIT, DEFAULT_TURN_IMAGE_FIT, imageUploadMaxBytes, limitTurnImagePaths, removedAttachmentPaths, removedImagePaths, TurnImages, turnImageAudience, turnImageUnavailable, withoutImageTags, type CollectedTurnImages, type TurnImageFit } from "./turn-images.ts";
 import { imagesNotSentActivityName } from "../shared/turn-image-note.ts";
 import {
   chooseIntakeProfile,
@@ -857,7 +862,7 @@ import { connectorHealthStore } from "./connected-app-health.ts";
 import { reconnectApps } from "./reconnect-apps.ts";
 import { startConnectorHealthMonitor } from "./connector-health-monitor.ts";
 import { sanitizeBotDisplayMessage, storedRowDisplayMetadata, storedRowReadMetadata, sanitizeDisplayTextUnit } from "./transcript-page.ts";
-import { ERROR_REASON_WITHHELD, ownerOnlyDisplay, ownerOnlyRead, ownerReplyText, routinePresentation, shownErrorDetails, shownErrorReason } from "./owner-display.ts";
+import { ERROR_REASON_WITHHELD, ownerDisplayFailedCheck, ownerOnlyRead, ownerReplyText, REPLY_WITHHELD, routinePresentation, shownErrorDetails, shownErrorReason, withheldIfMarkerOnly } from "./owner-display.ts";
 import { buildNotification as buildRawNotification, turnFailureBuzzes, type Notification } from "./notify.ts";
 import { BACKUP_WHOLE_SENTENCE_CODES, captureFailureSentence, normalizeCaptureFailure } from "../shared/backup-capture-failure.mjs";
 import { createBackupRestartAdmission } from "./backup-restart-admission.ts";
@@ -921,7 +926,7 @@ import {
   type QuestionAnswer,
 } from "./question-normalize.ts";
 import { findWidget, prepareWidgetPress, reopenWidget, showWidget, updateWidget, WIDGET_REFUSED, WIDGET_ROOM_REFUSAL } from "./chat-widgets.ts";
-import { answersAsMessage, isQuestionCard, questionsForCard, type QuestionSpec } from "../shared/questions.ts";
+import { answersAsMessage, foldCardChoices, foldCardQuestions, isQuestionCard, questionsForCard, type QuestionSpec } from "../shared/questions.ts";
 import { QUESTION_FENCE } from "../shared/ask-wording.ts";
 import { closedFences, WIDGET_FENCE } from "../shared/murage-fences.ts";
 import { promptWithReply, transcriptText } from "./replies.ts";
@@ -1008,6 +1013,7 @@ import {
 import { parentlessAsksInterruptedByRestart } from "./room-requests.ts";
 import { OWED_SETTLE_BATCH, dismissOwedSharedResult, settleDismissalReceipts, settleOwedFanouts, settleOwedSharedResults, wakeOwedSharedResults } from "./room-request-owed.ts";
 import { type ContinuationResultLine, type ReviewedFile, REVIEW_FILE_CHARS, REVIEW_FILES_CHARS, cardAskText, projectCardPrompt, projectReviewPrompt, reviewAnswerLines, continuationResultsPrompt, goalWakePrompt, queuedRoomTurnPrompt, redirectPrompt, roomCardName, ROOM_TOOLS_LINE, routineRoomTurnPrompt } from "./project-prompt.ts";
+import { automationAncestry, configureAutomationAncestryFile, phoneAncestry, recordAutomationAncestry, recordRequestAncestry, requestAutomationAncestry } from "./automation-ancestry.ts";
 import { isAutomationThread, mayMessage, messageAllowBodySchema, normalizeMessageAllow, reverseGrantPatches, targetsOf, setAutomationProbe } from "./message-allow.ts";
 import { partitionSessionAudience, PooledSessionAudiences, sessionAudienceChanged, sessionContractChanged, turnSessionAudience } from "./session-audience.ts";
 import { envelopeNotUsedLine, envelopeRefusalLine, parseGoalEnvelopeV2, stripGoalEnvelopes } from "./goal-envelope-v2.ts";
@@ -1029,11 +1035,11 @@ import { quietForSmallWork, reclaimApplies, reclaimRootSetsWhenIdle, registerRet
 import type { LineageRef, LineageReader, LineageVerdict, PromptPart, SessionKey, TurnLineage } from "./memory/lineage-types.ts";
 import { freezeLineageReader } from "./memory/lineage-write.ts";
 import { prepareRetainedFence } from "./memory/send-fence.ts";
-import { createLedgerLease, LEDGER_REFUSAL_LINE } from "./ledger-refusal.ts";
+import { createLedgerLease, refusalLineFor } from "./ledger-refusal.ts";
 import { captureSource } from "./memory/capture.ts";
 import { allocateIncarnation, latestIncarnation, resumeCursorOf, sessionKeyOf, startFreshSession } from "./memory/session-incarnation.ts";
 import { imageLibraryRef, shownPromptBlocks } from "./image-library-shown.ts";
-import { messageOnlyPrompt, recoveryFramePart, recoveryNote, handoffFramePart, assertHandoffRecoveryCarriesTask, NO_HUMAN_NOTE, type FenceTier } from "./memory/fence-recovery.ts";
+import { messageOnlyPrompt, recentReplayPrompt, LAST_RESORT_REPLAY_LINES, recoveryFramePart, recoveryNote, handoffFramePart, assertHandoffRecoveryCarriesTask, NO_HUMAN_NOTE, fenceOmissionCause, type FenceTier, type FenceOmissionLogCause } from "./memory/fence-recovery.ts";
 import { refsLookup } from "./memory/deny-read.ts";
 import { fenceRefusalDiagnosis, type FenceRefusalDiagnosis } from "./memory/send-fence.ts";
 import { buildPrompt, crossThreadLineageRefs, memoryRefs, noneRef, ownShownLineIds, promptPart, recordTurnObject, turnToolText } from "./memory/prompt-parts.ts";
@@ -1410,7 +1416,7 @@ import { cwdConstructors, admitFinalCwd, admitGroupStoredCwd, admitTaskStoredCwd
 import type { RootSnapshot } from "./data-roots.ts";
 import { assertRestoreReviewed, readRestoreReview } from "../electron/restore-review.mjs";
 import { assertNoRestoreMarkerPending, consumeRestoreMarker } from "./email/restore-marker.ts";
-import { installServerChildCrashObserver } from "./server-child-crash.mjs";
+import { installServerChildCrashObserver, installServerChildExitNote } from "./server-child-crash.mjs";
 
 // FIRST STATEMENT IN THE FILE, AND IT SHOULD STAY FIRST. This process holds
 // every bot, the memory, the tools, the browser and the phone, and twice on
@@ -1426,6 +1432,8 @@ import { installServerChildCrashObserver } from "./server-child-crash.mjs";
 // the lease acquisition and store construction below — which is where boot
 // actually does work that can fail — is covered.
 installServerChildCrashObserver();
+// cause12: every close request and every exit says so (server-child-crash.mjs), so a server with no exit line was killed.
+const serverExitNote = installServerChildExitNote();
 // The transcript backfill starts when the database opens, and the first open comes before listen (the top-level awaits below hand the loop back,
 // so a chunk could write in the listen window). Its writes are held to the first health answer from here, before anything opens the file.
 holdTranscriptBackfillUntil(startupWritesReady());
@@ -1574,6 +1582,8 @@ setChannelReplyLanguage(() => cfg.language);
 /** Rule 72: the one three-strike counter for narrowing denials. */
 // Rule 74a: the last validated owner environment is kept under the data dir.
 setOwnerEnvStore(join(DATA_DIR, "env"));
+// PHONEAUD: the per-turn automation-ancestry ledger survives a restart (automation-ancestry.ts)
+configureAutomationAncestryFile(join(DATA_DIR, "automation-ancestry.json"));
 {
   const migrated = migrateMcpNameCollisions(cfg.mcpServers);
   if (migrated) { saveConfig({ mcpServers: migrated }); cfg.mcpServers = migrated; }
@@ -1728,20 +1738,21 @@ function selectedProviderRoute(selection: ModelSelection, driverKind: string, op
  * "stopped:" name prefix (shared/host-stop.ts) is what the transcripts key
  * on: a neutral stopped row that stays visible in a 1:1 thread even with
  * Settings → Tool calls off, never the red error card (STOP2). */
-function noteHostStoppedTurn(threadId: string, botId: string, reason: string): void {
+function noteHostStoppedTurn(threadId: string, botId: string, reason: string): string | undefined {
   const bot = store.bot(botId);
   try {
     // A checking note (still checking, or already settled as a stop) becomes the host's own line (the person did not press Stop); no second line.
-    if (browserCheckTurns.hostStop(threadId, reason)) return;
-    store.appendMessage(threadId, murageLine({
+    if (browserCheckTurns.hostStop(threadId, reason)) return undefined;
+    // 1021 Retry: the row id lets a stop that did not land be patched to its "not stopped" line (decisionInterrupt).
+    return store.appendMessage(threadId, murageLine({
       role: "bot",
       kind: "activity",
       ...(bot && store.groupByThread(threadId) ? { from: { botId: bot.id, name: bot.name, color: bot.color } } : {}),
       // ok:false: a settled, not-successful chip. No "error:" prefix, so no
       // error card and no Retry.
       tool: { name: hostStoppedActivityName(reason), ok: false },
-    }));
-  } catch { /* the thread may already be gone */ }
+    })).id;
+  } catch { /* the thread may already be gone */ return undefined; }
 }
 /** True when the thread's newest host-stop notice comes after its newest
  * message from the person: the turn now settling was ended by the host. */
@@ -2059,7 +2070,7 @@ const onUtilityParentMessage = (event: { data?: object }) => {
     if (isPhoneShellMessage(message)) { applyPhoneShellMessage(message); return; }
     // Quit: the desktop asks before it kills this process (G12). One listener
     // on the port, as main's port holds; closeRequested sits by the signals.
-    if (isAppCloseRequest(message)) { closeRequested(); return; }
+    if (isAppCloseRequest(message)) { closeRequested("message"); return; }
     // The session is ending (Windows logoff or shutdown): the deferred writes reach disk now, before the OS ends this process.
     if (isAppFlushRequest(message)) { void flushRequested(flushAckPath(message)).then(postDesktopPrivateMessage); return; }
     // The OS suspended or resumed (powerMonitor in main): sleep is not silence for a card's deadline or the stall watchdog (1.0.10 C3).
@@ -2117,7 +2128,12 @@ try { rmSync(join(DATA_DIR, "bus-spill"), { recursive: true, force: true }); } c
 bus.gateDeliveries({ held: writersHeldForIndexBuild, wait: awaitWriterGateForeground, isBusy: error => error instanceof PendingShellJudgement || isDatabaseBusy(error) });
 /** The Chief's hidden New project proposal turns (runChiefProposalTurn). Declared
  * here, before anything can read a provider event (shouldIgnoreProviderEvent). */
-const chiefProposals = new ChiefProposalTurns();
+const chiefProposals = new ChiefProposalTurns(() => store.chiefOffice());
+/** propose-500 (MAIN-RULING 2026-11-22): set only around the project_propose route's own issueDecisionAuthority await and
+ * closed when it settles, so the provenance reader proves the Chief's hidden proposal turn there and nowhere else (no native ask,
+ * capture or other reader, and no callback that inherited the scope). */
+type ProposalAuthorityScope = { threadId: string; generation: string; botId: string; open: boolean };
+const proposalAuthorityScope = new AsyncLocalStorage<ProposalAuthorityScope>();
 // ...and they leave no event or engine log behind (events/, native/).
 // A hidden learning session (cli-memory-learning.ts) carries memory words: it leaves no event or engine log behind either (MEM-LEARNING-FENCE r8).
 bus.omitLog(threadId => chiefProposals.ignores(threadId) || isMemoryLearningThread(threadId));
@@ -2294,10 +2310,19 @@ const approvalAttention = cardAttention({
 // (server/testing/attention-stats-preload.mjs) gets a read-only reader of the retained counts. Nothing else, no route.
 // W10 H: the same preload may return a hold. Only then, the card presenter awaits it after the real presentation returned and
 // before its promotion, so a test can retire the generation in between. Without that preload nothing is wrapped.
+// 1021 undelivered card: the same preload may report the engine side of every ask lost. The asking turn's adapter then
+// resolves to none, as when its provider turn or instance has moved on: the answer is not taken and the interrupt is a no-op.
+let testDeliveryLost: (() => boolean) | undefined;
+// 1021 Retry live witness (test-only seam): while the same preload reports delivery refused, the asking turn's adapter stays
+// live but its answer is not taken and its stop resolves stop-failed (the engine still holds the ask), so the card offers Send
+// again; once it no longer does, the real adapter takes the re-sent answer. Without that preload nothing is wrapped.
+let testDeliveryRefused: (() => boolean) | undefined;
 if (process.env.NODE_ENV === "test") {
   const attentionProbe = (globalThis as Record<symbol, unknown>)[Symbol.for("murage.approvalAttention.testProbe")];
   if (typeof attentionProbe === "function") {
-    const hooks = attentionProbe(() => approvalAttention.stats()) as { presented?: () => Promise<void> } | undefined;
+    const hooks = attentionProbe(() => approvalAttention.stats()) as { presented?: () => Promise<void>; deliveryLost?: () => boolean; deliveryRefused?: () => boolean } | undefined;
+    if (typeof hooks?.deliveryLost === "function") testDeliveryLost = hooks.deliveryLost;
+    if (typeof hooks?.deliveryRefused === "function") testDeliveryRefused = hooks.deliveryRefused;
     const presented = hooks?.presented;
     if (typeof presented === "function") {
       const presentCard = approvalAttention.presentCard;
@@ -2439,11 +2464,14 @@ function decisionLiveIdentity(threadId: string) {
   return turnId && providerInstanceId ? { generation: bound.generation, turnId, providerInstanceId } : undefined;
 }
 function decisionTargetAdapter(target: DecisionEngineTarget) {
+  if (testDeliveryLost?.()) return undefined;
   const key = JSON.stringify([target.providerInstanceId, target.threadId, target.generation, target.turnId, target.requestId]);
   if (!decisionRequestTargets.has(key)) return undefined;
   const live = decisionLiveIdentity(target.threadId);
   if (!live || live.generation !== target.generation || live.turnId !== target.turnId || live.providerInstanceId !== target.providerInstanceId) return undefined;
-  return registry.get(target.providerInstanceId)?.decisionAdapter;
+  const adapter = registry.get(target.providerInstanceId)?.decisionAdapter;
+  if (adapter && testDeliveryRefused?.()) return { ...adapter, respondToRequest: async () => ({ state: "failed" as const }), interruptTurn: async () => ({ closeConfirmed: false as const, reason: "stop-failed" as const }) };
+  return adapter;
 }
 function decisionPermissionNow(threadId: string, generation: string, base: ReturnType<typeof turnPermissionEnforcement>) {
   const policy = readTurnPolicy({ threadId, generation });
@@ -2801,7 +2829,7 @@ function decisionEngineView(registration: Readonly<Registration>): ApprovalView 
   const event = registration.snapshot?.event;
   const engine = event && turnEngineByThread.get(event.threadId);
   return { title: event?.requestType === 'permission' ? event.approvalScope === 'local-computer' ? 'Local computer approval' : 'Approval needed' : event?.folderTrust ? 'Trust this folder?' : 'Your bot has a question',
-    subtitle: event ? event.requestType === 'permission' ? cardDetail(event) : event.summary : '',
+    subtitle: event ? event.requestType === 'permission' ? cardDetail(event) : foldCardChoices(event.choices, event.summary).summary : '',
     ...(event?.turnId ? { turnId: event.turnId } : {}),
     ...(engine && engine.instanceId === event?.providerInstanceId ? { engine } : {}),
     ...(registration.deny.length ? { detail: registration.deny.map(item => item.span).join('\n').slice(0, 600) } : {}) };
@@ -2812,13 +2840,15 @@ function decisionEngineApprovalAction(registration: Readonly<Registration>, reas
   const event = registration.snapshot?.event;
   if (!event) throw new Error('engine-approval-snapshot-missing');
   const identity = event.identityFrame ? { identityFrame: event.identityFrame, toolIdentity: event.toolIdentity } : {};
-  const options = event.choices?.length ? [...event.choices] : event.requestType === 'permission' ? ['Allow', 'Deny'] : [];
+  // cause22-E (MAIN-RULING 2026-11-22T21:44:35Z (b)): the card's one-tap choices and question options are the counted fold's.
+  const choices = foldCardChoices(event.choices, event.summary).choices;
+  const options = choices?.length ? [...choices] : event.requestType === 'permission' ? ['Allow', 'Deny'] : [];
   // Owner deny/wipe cards keep S1's existing action and offer no BASE grants.
   if (reason !== 'base') return { ...identity, held: verdict ? approvalHoldNote(verdict) : reason === 'wipe'
     ? registration.action.deletes.map(target => target.path === 'home' || target.path === homedir()
       ? 'This would delete your whole home folder. Run it anyway?'
       : `This would wipe ${target.path}. Run it anyway?`).join('\n')
-    : registration.deny.map(item => item.span).join('\n'), options: event.choices ?? event.questions?.[0]?.options.map(option => option.label) ?? ((event.requestType === 'question' || event.questionTool) && !event.folderTrust ? [] : ['Allow', 'Deny']) };
+    : registration.deny.map(item => item.span).join('\n'), options: choices ?? (event.questions ? foldCardQuestions(event.questions) : undefined)?.[0]?.options.map(option => option.label) ?? ((event.requestType === 'question' || event.questionTool) && !event.folderTrust ? [] : ['Allow', 'Deny']) };
   const permission = event.requestType === 'permission';
   const questionAsk = permission && (event.questionTool === true || isQuestionTool(event.tool));
   const profile = store.botByThread(event.threadId);
@@ -3006,6 +3036,42 @@ function noteClosedApproval(approvalId: string, threadId: string): void {
     },
   }), noticeId);
 }
+/** 1021 undelivered card: an engine card whose answer was not delivered and that is closed (answerClosed) can never be
+ *  answered again, and no engine request.resolved will come for it (the engine side of the ask is gone). Its attention
+ *  settles here, in the scope that holds the card: the bot is no longer waiting on the owner and the request wait is
+ *  released. A record still open keeps its attention (its card keeps its buttons for a retry). */
+function settleUndeliveredCard(ref: ApprovalRef): void {
+  const record = readApproval(ref.approvalId);
+  if (!record || record.queue || !answerClosed(ref)) return;
+  const key: AttentionKey = { kind: 'engine', approvalId: ref.approvalId };
+  approvalAttention.settle(approvalAttention.holderOfCard(record.threadId, key), key);
+  const ask = `${record.threadId}:${record.requestId}`;
+  if (askMessageByRequest.get(ask) === record.chatMessageId) askMessageByRequest.delete(ask);
+}
+/** The card can never be answered again: its record was closed without an answer, or the answer went to the engine and was
+ *  not taken (failed) or not confirmed (the turn was stopped). An answer still `pending` returned before delivery (a release
+ *  block, a held reply): the engine may still be waiting, so that is not closed. */
+function answerClosed(ref: ApprovalRef): boolean {
+  const record = readApproval(ref.approvalId);
+  if (!record) return false;
+  if (record.state === 'cancelled' || record.state === 'expired' || record.state === 'superseded') return true;
+  const delivery = readApprovalExecution(ref).delivery;
+  // 1021 Retry: a failed card still offering Send again keeps its attention until it ends (decision endFailed).
+  if (record.state === 'answered' && delivery === 'failed' && store.messageById(record.threadId, record.chatMessageId)?.card?.deliveryRetry) return false;
+  return record.state === 'answered' && (delivery === 'failed' || delivery === 'unconfirmed');
+}
+/** The 503 body for an owner answer that was not delivered. `delivery_failed_terminal` once the card can no longer be
+ *  answered (answerClosed, or an unregistered card was closed): the card shows the plain line and no buttons.
+ *  `delivery_retry` while it is still open: nothing was taken, the card keeps its buttons. One value-free line says which. */
+function undeliveredAnswer(threadId: string, requestId: string): { ok: false; code: 'delivery_failed_terminal' | 'delivery_retry'; error: string; outcome: 'unavailable' } {
+  const message = cardByRequest(threadId, requestId);
+  const registered = message ? lookupApproval(threadId, message.id) : undefined;
+  const terminal = registered ? answerClosed(registered.ref) : Boolean(message?.card?.answered || message?.card?.dismissed);
+  if (!terminal) console.info('[decision] answer not taken, card stays open code=delivery_retry');
+  return terminal
+    ? { ok: false, code: 'delivery_failed_terminal', error: 'The tool permission could not be delivered. Nothing was confirmed.', outcome: 'unavailable' }
+    : { ok: false, code: 'delivery_retry', error: 'That answer could not be delivered. Nothing was confirmed. Please try again.', outcome: 'unavailable' };
+}
 async function answerRegisteredApproval(ref: ApprovalRef, answer: ApprovalAnswer): Promise<RequestOutcome> {
   const before = readApproval(ref.approvalId);
   if (before?.queue && (before.state === 'cancelled' || before.state === 'expired')) {
@@ -3014,7 +3080,7 @@ async function answerRegisteredApproval(ref: ApprovalRef, answer: ApprovalAnswer
   }
   await answerApproval(ref, answer);
   const receipt = readApprovalExecution(ref);
-  if (receipt.delivery !== 'accepted' || !receipt.answer) return 'unavailable';
+  if (receipt.delivery !== 'accepted' || !receipt.answer) { settleUndeliveredCard(ref); return 'unavailable'; }
   const record = readApproval(ref.approvalId);
   const row = record && store.messageById(record.threadId, record.chatMessageId);
   if (row?.card && record) {
@@ -3445,13 +3511,13 @@ function admitLedgerLease(botId: string, threadId: string, generation: string, t
       if (stopCloseConfirmed(result) === true) return true;
       return observeProvider ? (await observeProvider(id)).closeConfirmed === true : false;
     },
-    settle(reason) {
+    settle(reason, verdict) {
       // Exact source identity: never settle every open room member by thread.
       const sourceTurn = lease.providerTurnId ?? generation;
       persist(() => transaction(db => {
         // a turn the owner's confirmed Stop already ended keeps no refusal sentence as its source either
         if (!stopConfirmedAtFreeze) captureSource(db, { id: `turn:${threadId}:${sourceTurn}`, threadId, turnId: sourceTurn,
-          kind: "turn", speaker: "harness", outcome: reason, text: LEDGER_REFUSAL_LINE });
+          kind: "turn", speaker: "harness", outcome: reason, text: refusalLineFor(verdict) });
         refusedReceipt?.completed(false);
         if (lease.providerTurnId) store.markTurnToolsUnrecorded(threadId, lease.providerTurnId);
       }, { busyMs: 50, op: "ledger-refusal-settlement" }));
@@ -4524,6 +4590,10 @@ function markLastResort(messageId: string): void {
   lastResortMessages.add(messageId);
 }
 const takeLastResort = (messageId: string): boolean => lastResortMessages.delete(messageId);
+/** SABLE-IDENTITY-1020: the room layers that are stored memory, left out of a room turn sent without remembered context. The project brief
+ * goes too (r2, fail closed): its lead decisions and notes rest on cited thread lines that no receipt names on that send, and the owner's
+ * rules leave with them. */
+const ROOM_STORED_MEMORY_LAYERS: ReadonlySet<string> = new Set(["memory", "team-brief", "skills-index", "project-brief"]);
 /** Commit the reset before ending adapter state or building a recovered prompt.
  * A concurrent session replacement must never have its new cursor cleared. */
 function commitFenceReset(botId: string, threadId: string, instanceId: string, cursor: unknown, incarnation: number | undefined): void {
@@ -4553,10 +4623,10 @@ function releaseFenceNotice(file: string, notice: FenceNotice, turnId?: string):
 const fenceNoticeId = (threadId: string, key: string) => `memory-note-${createHash("sha256").update(threadId + "\0" + key).digest("hex")}`;
 /** Persist the idempotent obligation before the adapter can release a write.
  * A crash after release but before the SQLite note is repaired after boot. */
-function prepareFenceNotice(threadId: string, key: string, tier: FenceTier, omitted: number, cause: MemoryRefusalCause, human = true, from?: Message["from"], diagnosis?: FenceRefusalDiagnosis, duringReply = false, reply?: { key: string; held: boolean; pin?: boolean }): ((turnId?: string, bindOnly?: boolean) => void) | undefined {
+function prepareFenceNotice(threadId: string, key: string, tier: FenceTier, omitted: number, cause: MemoryRefusalCause, human = true, from?: Message["from"], diagnosis?: FenceRefusalDiagnosis, duringReply = false, reply?: { key: string; held: boolean; pin?: boolean }, logCause?: FenceOmissionLogCause): ((turnId?: string, bindOnly?: boolean) => void) | undefined {
   const note = recoveryNote(tier, { omitted, cause, ...(duringReply ? { duringReply } : {}) });
   if (!note) return undefined;
-  const loggedCause = cause === "unknown" ? diagnosis?.refused === "none" ? "unclassified-omission" : "unclassified-refusal" : cause;
+  const loggedCause = cause === "unknown" ? diagnosis?.refused === "none" ? logCause ?? "unclassified-omission" : "unclassified-refusal" : cause;
   const logRecovery = () => console.info(`[memory] fence recovery tier=${tier} thread=${threadId} refused=${diagnosis?.refused ?? "unclassified"} parts=${diagnosis?.parts ?? "unclassified"} omitted=${omitted} cause=${loggedCause}`);
   const line = tier === 2 && !human ? NO_HUMAN_NOTE : note.line;
   // A held reply's single memory line is noteHeldRecall's, a reply with a pin line gives it that line (pinMemoryLine), and a
@@ -4630,13 +4700,23 @@ function schedulePendingFenceCheck(cancelled: () => boolean): void {
   // Preserve startup's repair ordering and never restart the runner after Stop.
   wakeAfterKeepAllRepair(keepAllRepair, () => { if (!cancelled()) wakeMemoryRevocation(database); });
 }
+/** The exact wait's bound for this refusal: an owner's own turn refused on checking:pending never waits (OWNER_PENDING_WAIT_MS = 0: one
+ * read of the verdict, no timer); the default PENDING_FENCE_WAIT_MS otherwise. Logs why when that read finds it unsettled, once per refusal. */
+const pendingWaitBound = (owner: boolean, refusal: unknown) => owner && fenceRefusalDiagnosis(refusal).refused === "checking:pending" ? OWNER_PENDING_WAIT_MS : undefined;
+function noteOwnerPendingSkip(threadId: string): void {
+  console.warn(`[memory] pending fence skipped thread=${threadId} reason=checking:pending (owner turn, starts now without the unchecked memory)`);
+}
 const withViewNotReady = <T extends object>(next: T | undefined) => next && { ...next, viewNotReady: true as const };
 async function rebuildRefusedDirectTurn(held: DirectThreadRun<BotRecord>, owner: DirectRejectionOwner, messageId: string, rebuild: { attempt: number; lastResort: boolean; recallHeld?: boolean; recallReadmit?: boolean; viewNotReady?: boolean; setupRetry?: boolean }, start: (rebuildOf: string, attempt: number) => Promise<unknown>, refusal: unknown, ownerMessageOnly: boolean): Promise<DirectRebuildOutcome> {
   // Each rebuilt prompt still passes the submission fence before any write.
   // MAIN Q2: an input still checking:pending waits for its exact obligation only; Stop ends the wait with no rebuild and no write.
   // Any other refusal resolves at once (the wait returns true without work).
   // Only this input's pending verdict must settle; unrelated revokes stay background work. A setup retry waits on no verdict.
-  const settled = rebuild.recallHeld || rebuild.recallReadmit || rebuild.viewNotReady || rebuild.setupRetry || await settleRefusedFence(database(), refusal, () => !directRuns.rebuilding(held), undefined, () => schedulePendingFenceCheck(() => !directRuns.rebuilding(held)));
+  // MAIN-RULING local-memory-budget (cause 25): an owner's own turn, on any engine, never waits on the pending check: one read, then its
+  // last resort (what cannot be fenced stays out, recorded), as the kept continuation; the check stays background work.
+  const ownerBound = ownerMessageOnly ? pendingWaitBound(true, refusal) : undefined;
+  const settled = rebuild.recallHeld || rebuild.recallReadmit || rebuild.viewNotReady || rebuild.setupRetry || await settleRefusedFence(database(), refusal, () => !directRuns.rebuilding(held), ownerBound, () => schedulePendingFenceCheck(() => !directRuns.rebuilding(held)));
+  if (!settled && ownerBound !== undefined && directRuns.rebuilding(held)) noteOwnerPendingSkip(held.threadId);
   if (!directRuns.rebuilding(held)) { memoryRefusalCauses.delete(messageId); freeThreadAfterRebuild(held, owner); return { kind: "stopped" }; }
   if (!settled && (!ownerMessageOnly || fenceRefusalDiagnosis(refusal).refused !== "checking:pending")) {
     memoryRefusalCauses.delete(messageId);
@@ -5963,7 +6043,7 @@ function dispatchHeldBotWork(bot: BotRecord, work: import('./bot-staging-types.t
     const peer = restoreHeldPeerAuthority(work.peer, work.fromBotId, work.fromThreadId);
     const allowed = authorizeWork({ edge: 'peer', requesterBotId: from.id, requesterThreadId: work.fromThreadId, targetBotId: bot.id, verb: 'ask', tag: peer.executionAudience, ownerAudience: !peer.notOwnerAudience, unattended: peer.unattended, parentRequestId: peer.parentRequestId ?? undefined });
     if (!allowed.ok) throw new Error('The target is no longer reachable.');
-    const queued = boundaryCommsPort.queueDelegation(from, { toBotId: bot.id, message: work.text, depth: peer.depth, notOwnerAudience: peer.notOwnerAudience, unattended: peer.unattended, eventId: peer.eventId ?? undefined, routineAuthority: peer.routineAuthority ?? undefined, executionAudience: peer.executionAudience ?? undefined, coordination: peer.coordination, reason: 'Work held until this bot was reviewed' }, MAX_COMMS_DEPTH, work.fromThreadId, undefined, peer);
+    const queued = boundaryCommsPort.queueDelegation(from, { toBotId: bot.id, message: work.text, depth: peer.depth, notOwnerAudience: peer.notOwnerAudience, unattended: peer.unattended, automationAncestry: peer.automationAncestry !== false, eventId: peer.eventId ?? undefined, routineAuthority: peer.routineAuthority ?? undefined, executionAudience: peer.executionAudience ?? undefined, coordination: peer.coordination, reason: 'Work held until this bot was reviewed' }, MAX_COMMS_DEPTH, work.fromThreadId, undefined, peer);
     if (queued.result !== 'ok') throw new Error('The work could not be queued.');
     scheduleCoordinationDrain();
     pumpRoomDispatcher();
@@ -6036,6 +6116,8 @@ function botAnswerSurface(req: IncomingMessage, url: URL): string {
 wireOutsideStore(fileOutsideStore(join(DATA_DIR, "outside-state.jsonl")));
 // ALL.eld250 B5/B17: the one-time keep-all repair's gate, made right after the first database open (the Store's), before any admission-capable
 // start-up work and before listen. A repaired file's gate is resolved now ("already"), so no turn ever waits on it.
+// The 1.0.21 self-heal's first run (memory/selfheal-1021.ts): the first turn admission waits for it once, bounded.
+const selfHeal = createSelfHealGate();
 const keepAllRepair = createKeepAllRepairGate((() => { try { return keepAllUnwedged(database(), DATA_DIR); } catch { return false; } })());
 const freshStartOwner = createFreshStartOwner({
   db: database, bot: id => store.bot(id) ?? undefined, policy: await loadFreshStartPolicy(),
@@ -6686,8 +6768,8 @@ async function buildMemoryBundle(...args: Parameters<typeof readMemoryBundle>): 
     // while pins are still catching up repeats foreground authority reads for
     // unrelated projection work. The reader retains every access/pin check.
     const view = args[1].view;
-    const projection = database().prepare(`SELECT watermark,(SELECT coalesce(max(sequence),0) FROM memory_recall_changes) AS latest
-      FROM memory_recall_views WHERE view_id=? AND generation=?`).get(view.viewId,view.generation);
+    // memv2 lane A (A2): one helper answers "is this view current?" (the applied mark lives in memory; the persisted watermark is a lower bound).
+    const projection = recallViewProjection(database(), view);
     if (!projection || Number(projection.watermark) >= Number(projection.latest)) {
       try { return await readMemoryBundle(...args); }
       catch (error) {
@@ -8217,9 +8299,9 @@ const avatarRefusal = (found: boolean | "retry"): [number, { error: string }] | 
     : found === "retry" ? [503, { error: "Could not check that image just now. Try again." }]
       : [400, { error: "avatarUrl must reference an existing stored image" }];
 
-const publicBot = (bot: NonNullable<ReturnType<typeof store.bot>>) => ({
+const publicBot = (bot: NonNullable<ReturnType<typeof store.bot>>, hiddenReply?: HiddenReply) => ({
   ...wireBot(bot),
-  ...wireThread(store, bot.threadId, { messages: store.messagesFor(bot.threadId) }, { slim: false }),
+  ...wireThread(store, bot.threadId, { messages: store.messagesFor(bot.threadId) }, { slim: false, hiddenReply }),
   activeLeafId: store.activeLeaf(bot.threadId),
 });
 
@@ -8726,10 +8808,10 @@ function pageSize(raw: string | null): number | null | undefined {
 /** `limit === undefined` is the original, unpaginated shape. A bounded page
  * of a thread that is not already in memory reads only that page from SQLite
  * (Store.messagePage). Null means `before` is not a message of this thread. */
-function messagePage(threadId: string, limit: number | undefined, before?: string | null, ownerOnly = false) {
-  if (limit === undefined) return wireThread(store, threadId, { messages: store.messagesFor(threadId) }, { slim: false, ownerOnly });
+function messagePage(threadId: string, limit: number | undefined, before?: string | null, ownerOnly = false, hiddenReply?: HiddenReply) {
+  if (limit === undefined) return wireThread(store, threadId, { messages: store.messagesFor(threadId) }, { slim: false, ownerOnly, hiddenReply });
   const page = store.messagePage(threadId, limit, before);
-  return page && wireThread(store, threadId, { messages: page.messages, hasMore: page.hasMore }, { ownerOnly });
+  return page && wireThread(store, threadId, { messages: page.messages, hasMore: page.hasMore }, { ownerOnly, hiddenReply });
 }
 
 /** Qualifying lines a voice call's context needs from the branch (voice-host-route.ts keeps the newest 8 after leaving out the
@@ -8763,7 +8845,7 @@ const ROSTER_DEFAULT_PAGE = 100;
 
 /** The line a sidebar row shows for a thread (shared/sidebar-line.ts): a bot's branch head, a room's newest row. At most two indexed reads for a
  * thread that is not loaded, none that materialise its transcript. */
-function sidebarLineFor(threadId: string, head: "leaf" | "newest", ownerOnly = false): SidebarLine | undefined {
+function sidebarLineFor(threadId: string, head: "leaf" | "newest", ownerOnly = false, hiddenReply?: HiddenReply): SidebarLine | undefined {
   let row: Message | undefined;
   if (head === "leaf") {
     const id = store.leafOf(threadId);
@@ -8771,14 +8853,15 @@ function sidebarLineFor(threadId: string, head: "leaf" | "newest", ownerOnly = f
   } else {
     row = store.newestMessages(threadId, 1).messages[0];
   }
-  return row ? sidebarLineOf(sanitizeBotDisplayMessage(row, storedRowReadMetadata(row, ownerOnly)) as unknown as Message) : undefined;
+  const shown = row && withholdHiddenReply(row, hiddenReply);
+  return shown ? sidebarLineOf(sanitizeBotDisplayMessage(shown, storedRowReadMetadata(shown, ownerOnly)) as unknown as Message) : undefined;
 }
 
 /** A bot as the boot roster (`view=sidebar`) carries it: the record, its task window and the one sidebar line; no transcript rows. The first
  * page of a thread is fetched when it is opened (`/api/threads/:id/messages?view=switch`). */
-function sidebarBot(bot: NonNullable<ReturnType<typeof store.bot>>, ownerOnly = false) {
+function sidebarBot(bot: NonNullable<ReturnType<typeof store.bot>>, ownerOnly = false, hiddenReply?: HiddenReply) {
   const wired = wireBot(bot, ROSTER_TASK_WINDOW, true);
-  const sidebarLine = sidebarLineFor(bot.threadId, "leaf", ownerOnly);
+  const sidebarLine = sidebarLineFor(bot.threadId, "leaf", ownerOnly, hiddenReply);
   return {
     ...wired,
     ...(sidebarLine ? { sidebarLine } : {}),
@@ -8790,29 +8873,29 @@ function sidebarBot(bot: NonNullable<ReturnType<typeof store.bot>>, ownerOnly = 
 }
 
 /** A room as the boot roster carries it: its state, its line and how many messages it holds (the archived-channels count). */
-function sidebarGroup(group: GroupRecord) {
-  const sidebarLine = sidebarLineFor(group.threadId, "newest");
+function sidebarGroup(group: GroupRecord, hiddenReply?: HiddenReply) {
+  const sidebarLine = sidebarLineFor(group.threadId, "newest", false, hiddenReply);
   return { ...publicGroupState(group, ROSTER_TASK_WINDOW), ...(sidebarLine ? { sidebarLine } : {}), messagesTotal: store.messageCount(group.threadId) };
 }
 
 /** A group's page for the roster listing, with the open cards older than it. */
-function groupPageWithCards(threadId: string, limit: number, beside: boolean) {
-  return wirePage(store, threadId, transcriptPage(store, threadId, limit, beside), beside, false);
+function groupPageWithCards(threadId: string, limit: number, beside: boolean, hiddenReply?: HiddenReply) {
+  return wirePage(store, threadId, transcriptPage(store, threadId, limit, beside), beside, false, false, hiddenReply);
 }
 
 /** A bot entry for a bounded `/api/bots?messages=n`: publicBot()'s fields in
  * its key order, without publicBot()'s whole-transcript read. `roster`: the
  * listing's record (task window, cut description, no playbooks). */
-function pagedPublicBot(bot: NonNullable<ReturnType<typeof store.bot>>, limit: number, beside = false, roster = false, ownerOnly = false) {
+function pagedPublicBot(bot: NonNullable<ReturnType<typeof store.bot>>, limit: number, beside = false, roster = false, ownerOnly = false, hiddenReply?: HiddenReply) {
   // Read before the page, so the page is at least as new as its version.
   const threadVersion = threadVersions.token();
   const page = transcriptPage(store, bot.threadId, limit, beside);
   // wireBot already wires every task; the task list is built once, not twice.
   const wired = wireBot(bot, roster ? ROSTER_TASK_WINDOW : undefined, roster);
-  const sidebarLine = limit > 0 ? sidebarLineFor(bot.threadId, "leaf", ownerOnly) : undefined;
+  const sidebarLine = limit > 0 ? sidebarLineFor(bot.threadId, "leaf", ownerOnly, hiddenReply) : undefined;
   return {
     ...wired,
-    ...wirePage(store, bot.threadId, page, beside, true, ownerOnly),
+    ...wirePage(store, bot.threadId, page, beside, true, ownerOnly, hiddenReply),
     ...(sidebarLine ? { sidebarLine } : {}),
     activeLeafId: page.activeLeafId,
     tasks: wired.tasks ?? [],
@@ -8828,7 +8911,7 @@ function pagedPublicBot(bot: NonNullable<ReturnType<typeof store.bot>>, limit: n
  * the bot as a switch answers it, but with only the messages written since
  * (`threadDelta`) instead of the page. Null when the versions cannot say what
  * changed; the caller then answers with the whole page. */
-function switchDeltaBot(bot: NonNullable<ReturnType<typeof store.bot>>, since: string | null, limit: number, ownerOnly = false) {
+function switchDeltaBot(bot: NonNullable<ReturnType<typeof store.bot>>, since: string | null, limit: number, ownerOnly = false, hiddenReply?: HiddenReply) {
   if (!since || limit <= 0) return null;
   const threadVersion = threadVersions.token();
   const ids = threadVersions.since(bot.threadId, since, limit);
@@ -8840,7 +8923,7 @@ function switchDeltaBot(bot: NonNullable<ReturnType<typeof store.bot>>, since: s
     tasksSeq: taskDelta.seq(bot.id),
     tasksEpoch: taskDelta.epoch,
     threadVersion,
-    threadDelta: wireThread(store, bot.threadId, { messages: store.messagesByIds(bot.threadId, ids), activeLeafId: store.leafOf(bot.threadId) }, { ownerOnly }),
+    threadDelta: wireThread(store, bot.threadId, { messages: store.messagesByIds(bot.threadId, ids), activeLeafId: store.leafOf(bot.threadId) }, { ownerOnly, hiddenReply }),
   };
 }
 
@@ -8850,12 +8933,12 @@ function wireReceipt<R extends { threadId?: unknown; message?: unknown }>(receip
 }
 
 /** groupWithThread()'s shape with a bounded newest page and `hasMore`. */
-function pagedGroupWithThread(group: GroupRecord, limit: number, beside = false) {
+function pagedGroupWithThread(group: GroupRecord, limit: number, beside = false, hiddenReply?: HiddenReply) {
   const page = transcriptPage(store, group.threadId, limit, beside);
-  const sidebarLine = sidebarLineFor(group.threadId, "newest");
+  const sidebarLine = sidebarLineFor(group.threadId, "newest", false, hiddenReply);
   return {
     ...publicGroupState(group),
-    ...wirePage(store, group.threadId, page, beside),
+    ...wirePage(store, group.threadId, page, beside, false, false, hiddenReply),
     ...(sidebarLine ? { sidebarLine } : {}),
     messagesTotal: store.messageCount(group.threadId),
     activeLeafId: page.activeLeafId,
@@ -8864,9 +8947,9 @@ function pagedGroupWithThread(group: GroupRecord, limit: number, beside = false)
 
 /** A bounded page centred on a known message, used when a search result is
  * opened on a client that only hydrated the newest part of the transcript. */
-function messageWindow(threadId: string, messageId: string, limit: number, ownerOnly = false) {
+function messageWindow(threadId: string, messageId: string, limit: number, ownerOnly = false, hiddenReply?: HiddenReply) {
   const window = store.messageWindow(threadId, messageId, limit);
-  return window && wireThread(store, threadId, { messages: window.messages, hasMore: window.hasMore }, { ownerOnly });
+  return window && wireThread(store, threadId, { messages: window.messages, hasMore: window.hasMore }, { ownerOnly, hiddenReply });
 }
 
 // ── SSE fan-out to clients ─────────────────────────────────────────────
@@ -10103,7 +10186,7 @@ async function answerAsSendReply(threadId: string, requestId: string, body: Reco
     if (body.behavior === "allow") return { status: 400, body: { error: "a question takes an answer or a skip, not an approval" } };
     if (skip || body.behavior === "deny") {
       const registered = lookupApproval(threadId, message.id);
-      if (registered) { const outcome = await answerRegisteredApproval(registered.ref, { behavior: 'deny' }); return { status: outcome === 'unavailable' ? 503 : 200, body: { ok: outcome !== 'unavailable', ...(outcome === 'unavailable' ? { error: 'The tool permission could not be delivered. Nothing was confirmed.' } : {}), outcome } }; }
+      if (registered) { const outcome = await answerRegisteredApproval(registered.ref, { behavior: 'deny' }); return outcome === 'unavailable' ? { status: 503, body: undeliveredAnswer(threadId, requestId) } : { status: 200, body: { ok: true, outcome } }; }
       store.patchMessage(threadId, message.id, { card: { ...card, answered: "skipped", dismissed: false } });
       askMessageByRequest.delete(`${threadId}:${requestId}`);
       return { status: 200, body: { ok: true, outcome: "skipped" } };
@@ -11075,7 +11158,7 @@ async function respondToCard(io: { req: IncomingMessage; url: URL; res: ServerRe
     const asked = threadRequestOwner(threadId, requestId);
     if (outsideFlights.has(`${threadId}:${requestId}`)) return json(res, 409, { error: "That request is already being answered.", code: "in_flight" });
     const outcome = await answerRequest(threadId, asked.instanceId, requestId, question.behavior, question.message, asked.decidedFor, originalDisplayAnswers ?? question.answers, { surface: botAnswerSurface(req, url) });
-    return json(res, outcome === 'unavailable' ? 503 : 200, { ok: outcome !== 'unavailable', ...(outcome === 'unavailable' ? { error: 'The tool permission could not be delivered. Nothing was confirmed.' } : {}), outcome });
+    return outcome === 'unavailable' ? json(res, 503, undeliveredAnswer(threadId, requestId)) : json(res, 200, { ok: true, outcome });
   }
   if (!behavior) return json(res, 400, { error: "behavior must be allow, deny, or answer" });
   if (behavior !== "deny") {
@@ -11096,7 +11179,7 @@ async function respondToCard(io: { req: IncomingMessage; url: URL; res: ServerRe
     const skill = registeredMessage?.card?.skillRequest;
     if (skill && behavior === 'allow' && reviewedSha256 !== skill.sha256) return json(res, 409, { error: 'reviewedSha256 must match the skill shown on the approval card' });
     const outcome = await answerRegisteredApproval(registered.ref, { behavior, ...(typeof body.message === 'string' ? { message: body.message } : {}) });
-    return json(res, outcome === 'unavailable' ? 503 : 200, { ok: outcome !== 'unavailable', ...(outcome === 'unavailable' ? { error: 'The tool permission could not be delivered. Nothing was confirmed.' } : {}), outcome });
+    return outcome === 'unavailable' ? json(res, 503, undeliveredAnswer(threadId, requestId)) : json(res, 200, { ok: true, outcome });
   }
   const skillCard = store.cardForRequest(threadId, requestId, (message) => Boolean(message.card?.skillRequest));
   if (bulk && special.skill()) return bulkSkip(res, "special-card:skill");
@@ -11155,7 +11238,7 @@ async function respondToCard(io: { req: IncomingMessage; url: URL; res: ServerRe
   const receipt: TaskGrantReceipt = {};
   if (outsideFlights.has(`${threadId}:${requestId}`)) return json(res, 409, { error: "That request is already being answered.", code: "in_flight" });
   const outcome = await answerRequest(threadId, asked.instanceId, requestId, behavior, body.message as string | undefined, asked.decidedFor, undefined, { surface: bulk ? 'bulk' : botAnswerSurface(req, url), ...(body.seen && typeof body.seen === 'object' ? { seen: body.seen as RenderReceipt } : {}), receipt, ...(body.allowForTask === true ? { allowForTask: true } : {}), ...(onComputer ? { desktop: true as const } : provenHere ? { desktop: "proven" as const } : {}), ...(bulk ? { batch: { batchId: bulk.batchId, batchSize: bulk.batchSize } } : {}) });
-  return json(res, outcome === 'unavailable' ? 503 : 200, { ok: outcome !== 'unavailable', ...(outcome === 'unavailable' ? { error: 'The tool permission could not be delivered. Nothing was confirmed.' } : {}), outcome, ...(receipt.taskAdded ? { taskAdded: receipt.taskAdded } : {}) });
+  return outcome === 'unavailable' ? json(res, 503, undeliveredAnswer(threadId, requestId)) : json(res, 200, { ok: true, outcome, ...(receipt.taskAdded ? { taskAdded: receipt.taskAdded } : {}) });
 }
 /** APPROVE-ALL (design 6.3): fresh auth for one card of a batch, synchronous. The desktop app needs no proof; any other
  *  surface needs the batch proof to have passed (bulk.proven, set only after freshAuth.check returned ok over exactly the
@@ -12005,7 +12088,11 @@ function ownerDisplayFacts(threadId: string) {
 /** MAIN Q2 ruling (1.0.20): the owner alone in his own bot's direct thread, for the one row the host WRITES with it
  * (an error's reason). Any failure to tell is a shared audience. */
 function ownerOnlyDisplayThread(threadId: string): boolean {
-  try { return ownerOnlyDisplay(ownerDisplayFacts(threadId)); } catch { return false; }
+  return ownerDisplayFailedThread(threadId) === undefined;
+}
+/** redact-marker 1021: which owner-only check failed ("lookup" when reading the facts threw), undefined when the owner alone reads. */
+function ownerDisplayFailedThread(threadId: string): string | undefined {
+  try { return ownerDisplayFailedCheck(ownerDisplayFacts(threadId)); } catch { return "lookup"; }
 }
 setVenueReadLive({
   ownerSurface: threadId => ownerSurfacesByThread.get(threadId),
@@ -12854,7 +12941,8 @@ function prepareTerminalEvent(event: Extract<RuntimeEvent, { type: "turn.complet
   try {
     const visible = coordinator && !coordinator.discard ? parseGroupGoalDecision(coordinator.assistantItems.join("\n")).visibleText : "";
     if (visible) {
-      const text = bus.audienceMaskedFor(event) ? "«redacted»" : sanitizeDisplayTextUnit([visible])[0]!;
+      // MAIN-RULING 2026-11-23T00:58:16Z (redact-marker): a coordinator reply that would be only the marker is the held-back sentence
+      const text = bus.audienceMaskedFor(event) || bus.audienceWithheldFor(event) ? REPLY_WITHHELD : withheldIfMarkerOnly(sanitizeDisplayTextUnit([visible])[0]!);
       writer.push({ role: "bot", kind: "text", text, turnId: completedTurnId });
       result.coordinatorWritten = true;
       lastReply.set(event.threadId, text);
@@ -13076,7 +13164,11 @@ const foldRuntimeEvent = (executionEvent: RuntimeEvent) => {
     if (safe.type === "turn.completed" || safe.type === "session.exited") displaySpeakerTurns.completed(safe.threadId, turn);
     return [emission];
   });
-  const audienceMasked = bus.audienceMaskedFor(executionEvent);
+  // Raw event text below is used only when the turn scan cleared ALL of the turn: a turn that withheld text unscanned counts as masked here.
+  const audienceMasked = bus.audienceMaskedFor(executionEvent) || bus.audienceWithheldFor(executionEvent);
+  // The owner fallback shows the bot's RAW words only when the turn's own scan cleared them in context. A turn whose secret
+  // scan latched, or that withheld a chunk unscanned (BLIND), gives no such proof for any later text of it (MAIN-RULING 18:02:24Z (1)).
+  const audienceUnproven = () => bus.audienceSecretMaskedFor(executionEvent) || bus.audienceWithheldFor(executionEvent);
   const displayEvent = audience.map(value => value.event).find(value => value.type === event.type) as unknown as RuntimeEvent | undefined;
   const displayField = (field: string): any => displayEvent && Object.getOwnPropertyDescriptor(displayEvent, field)?.value;
 
@@ -13137,7 +13229,8 @@ const foldRuntimeEvent = (executionEvent: RuntimeEvent) => {
   if (goalCoordinatorTurn && event.type === "turn.completed") {
     removeGroupGoalCoordinatorTurn(event.threadId, goalCoordinatorTurn);
   }
-  const coordinatorDisplayText = coordinatorVisibleText ? audienceMasked ? "«redacted»" : sanitizeDisplayTextUnit([coordinatorVisibleText])[0]! : "";
+  // a visible text that already quotes a marker is masked whole by the sanitizer: the bare marker is the held-back sentence there too
+  const coordinatorDisplayText = coordinatorVisibleText ? audienceMasked ? REPLY_WITHHELD : withheldIfMarkerOnly(sanitizeDisplayTextUnit([coordinatorVisibleText])[0]!) : "";
   if (coordinatorVisibleText) {
     const publicAssistantEvent: RuntimeEvent = {
       ...event,
@@ -13170,7 +13263,7 @@ const foldRuntimeEvent = (executionEvent: RuntimeEvent) => {
   }
   // redact-1020: a masked or unowned event never leaves the bare marker as the run's error or output (its card in the owner's chat)
   const routineRun = privateImageEvent ? null : (routines?.handleRuntimeEvent(event, routinePresentation(event, displayEvent,
-    () => !bus.audienceSecretMaskedFor(executionEvent) && ownerOnlyDisplayThread(event.threadId))) ?? null);
+    () => !audienceUnproven() && ownerOnlyDisplayThread(event.threadId))) ?? null);
   const profileBot = store.botByThread(event.threadId);
   const bot = profileBot ? botForDirectThread(profileBot.id,event.threadId) : null;
   const group = bot ? undefined : store.groupByThread(event.threadId);
@@ -13253,7 +13346,10 @@ const foldRuntimeEvent = (executionEvent: RuntimeEvent) => {
         const anchors = event.beforeItemId ? toolRowByItem.get(event.threadId) : undefined;
         const before = anchors && (!event.turnId || !anchors.turnId || anchors.turnId === event.turnId) ? anchors.rows.get(event.beforeItemId!) : undefined;
         // redact2-1020: the owner's own thread never stores a bare marker for his bot's words (owner-display.ts ownerReplyText)
-        const displayedText = ownerReplyText(displayField("text"), text, () => ownerOnlyDisplayThread(event.threadId), () => bus.audienceSecretMaskedFor(executionEvent));
+        // MAIN-RULING 2026-11-23T00:58:16Z (redact-marker): a marker-only reply is the held-back sentence for every reader; the log names the failed owner check
+        let sharedAudience = false;
+        const displayedText = ownerReplyText(displayField("text"), text, () => !(sharedAudience = !ownerOnlyDisplayThread(event.threadId)), () => audienceUnproven());
+        if (displayedText === REPLY_WITHHELD && sharedAudience) console.warn(`[redact] reply on thread ${event.threadId} held back for a shared audience: owner check ${ownerDisplayFailedThread(event.threadId) ?? "unknown"} failed`);
         // The policy joins distinct items with a scanning delimiter. Separate
         // transcript rows already supply that boundary; preserve the item bytes
         // only when the otherwise identical public projection proves the prefix.
@@ -13368,7 +13464,7 @@ const foldRuntimeEvent = (executionEvent: RuntimeEvent) => {
       break;
     case "request.opened": {
       if (!event.requestId) break;
-      void handleDecisionRequest(event.threadId, event.requestId, { title: event.requestType === 'permission' ? event.approvalScope === 'local-computer' ? 'Local computer approval' : 'Approval needed' : event.folderTrust ? 'Trust this folder?' : 'Your bot has a question', subtitle: event.requestType === 'permission' ? cardDetail(event) : event.summary }, event).catch(error => {
+      void handleDecisionRequest(event.threadId, event.requestId, { title: event.requestType === 'permission' ? event.approvalScope === 'local-computer' ? 'Local computer approval' : 'Approval needed' : event.folderTrust ? 'Trust this folder?' : 'Your bot has a question', subtitle: event.requestType === 'permission' ? cardDetail(event) : foldCardChoices(event.choices, event.summary).summary }, event).catch(error => {
         // The registry owns refusal/deadline delivery. A wiring fault never mints a fallback card.
         console.error('[decision] request delivery failed', error);
       });
@@ -13427,7 +13523,9 @@ const foldRuntimeEvent = (executionEvent: RuntimeEvent) => {
         console.info(`question.async refused thread=${event.threadId}`);
         break;
       }
-      void openAnswerAsSendCard(event.threadId, bot.id, event.questions, turnAttribution.attempt(owner.generation)?.turnId).catch(error => console.error('[decision] async question failed', error));
+      // cause22-E (MAIN-RULING 2026-11-22T21:44:35Z (b), ASTRA 635304ab43): the card is opened from the counted fold of the
+      // engine's questions (4 questions, 10 options each, the rest one counted marker line), never from the raw list.
+      void openAnswerAsSendCard(event.threadId, bot.id, foldCardQuestions(event.questions), turnAttribution.attempt(owner.generation)?.turnId).catch(error => console.error('[decision] async question failed', error));
       break;
     }
     case "turn.diagnostic":
@@ -13465,7 +13563,7 @@ const foldRuntimeEvent = (executionEvent: RuntimeEvent) => {
       }
       // An error whose reason the audience may not see says so in Murage's words: the bare marker is never the reason (A4).
       // The owner alone reads the engine's own words when they scan clean, unless the turn's own secret scan latched it.
-      const errorOwnerView = () => !bus.audienceSecretMaskedFor(executionEvent) && ownerOnlyDisplayThread(event.threadId);
+      const errorOwnerView = () => !audienceUnproven() && ownerOnlyDisplayThread(event.threadId);
       const errorReasonShown = shownErrorReason(displayField("message"), event.message, errorOwnerView);
       const errorDetailsShown = shownErrorDetails(displayField("details"), event.details, errorOwnerView);
       pushMessage({
@@ -13821,7 +13919,9 @@ const foldRuntimeEvent = (executionEvent: RuntimeEvent) => {
       const lateRebuildOwnsWatch = event.turnId !== undefined && (lateRebuildWatches.get(event.threadId) === event.turnId || (lateRedispatch?.redispatch === true && lateRedispatch.owed));
       if (!lateRebuildOwnsWatch) {
         if (lateRebuildWatches.has(event.threadId)) lateRebuildWatches.delete(event.threadId);
-        finalizeDelegationWatch(event.threadId, turnSucceeded(event), reply, delegationFailureName, delegationStopped, turnReplyCopy(event.threadId, event.turnId, delegationWatch.get(event.threadId)?.startedAtMs));
+        // the hand-off delivers the turn's last reply only: the finalizer is handed the whole link, judges every line of it at every run and
+        // names the newest ones in the copy (turn-reply-copy.ts, 1.0.21 cause15)
+        finalizeDelegationWatch(event.threadId, turnSucceeded(event), reply, delegationFailureName, delegationStopped, handoffReplyCopyOf(store, event.threadId, event.turnId, delegationWatch.get(event.threadId)?.startedAtMs));
       }
       // A refusal is never silent (1.0.2 Keep all P0): a memory refusal is re-run or carded by its own entry (lateRedispatch); any other
       // refused send that wrote nothing gets the plain line here, and the last rebuild, which ran without remembered context, says so.
@@ -13866,7 +13966,7 @@ const delegationWatch = new Map<string, {
   startedAtMs?: number;
   /** the room request (`ask`) this handoff answers, when a room turn made it */
   requestId?: string;
-  /** the delegated turn reads memory as a non-owner audience (0.1.61) */
+  /** the delegated turn reads memory as a non-owner audience (lane T2) */
   notOwnerAudience?: boolean;
 }>();
 
@@ -14111,25 +14211,8 @@ function delegationSource(
  * (server/memory/replay-lineage.ts). Without the turn's own rows, the
  * thread's latest bot reply is the original. */
 function turnReplyCopy(threadId: string, turnId: string | undefined, since?: number): Message["copyOf"] {
-  // The turn's own replies through the line index (every one, however many tool rows lie between them), and the
-  // replies since the handoff began read newest first: never the thread's history.
-  const isText = (m: Message) => m.role === "bot" && m.kind === "text" && !m.copyOf;
-  const ids = turnId ? store.turnReplyOriginals(threadId, turnId) : [];
-  const texts: Message[] = [];
-  if (!ids.length) store.scanNewestLines(threadId, (m) => {
-    if (since !== undefined && m.at < since) return true;
-    if (isText(m)) { texts.unshift(m); if (since === undefined) return true; }
-    return false;
-  }, [LINE_TEXT, LINE_BOT_EMPTY]);
-  // Without the turn's own rows: every reply the thread made since the
-  // handoff started, else its latest one. Linking more than the original
-  // only withholds the copy more often, never less.
-  if (!ids.length && since !== undefined) ids.push(...texts.map((m) => m.id));
-  // Only with neither: the thread's latest reply. A turn that wrote nothing since the handoff began has no original, and its copy (a
-  // placeholder) needs no link.
-  const latest = texts.at(-1);
-  if (!ids.length && since === undefined && !turnId && latest) ids.push(latest.id);
-  return ids.length ? { threadId, messageIds: ids } : undefined;
+  // (server/turn-reply-copy.ts: every reply the turn wrote; an ask's answer joins them all)
+  return turnReplyCopyOf(store, threadId, turnId, since);
 }
 
 const askerWakeRetry = new Set<string>();
@@ -14841,18 +14924,22 @@ function admitDirectSend({ bot, threadId, row, text, replyTo, sendId, origin, un
             // raises the seal above the turn's start synchronously. The same predicate is the write fence's
             // recheck, so a seal landing while an accepted steer waits for the engine refuses it too.
             const steerSessionTainted = (): boolean => (turnOutputRoots.get(threadId)?.startGeneration ?? 0) < (store.taskByThread(currentAtStart.id, threadId)?.sealGeneration ?? 0);
-            const steerSessionHolds = (): boolean => {
-              if (steerSessionTainted()) return false;
+            const steerSessionState = (): SteerSessionState => {
+              if (steerSessionTainted()) return "refused";
               // checked again at the write's fence: the asking turn may have ended meanwhile
-              if (answer && !answerTurnLive()) return false;
-              if (directRuns.get(threadId)?.isolated && !answerTurnLive()) return false;
+              if (answer && !answerTurnLive()) return "refused";
+              if (directRuns.get(threadId)?.isolated && !answerTurnLive()) return "refused";
               const receipt = memoryDispatches.get(threadId);
-              if (receipt) return receipt.steerable();
+              if (receipt) return receipt.steerState();
               const steerInstance = currentAtStart.modelSelection.instanceId;
               const steerTask = store.taskByThread(currentAtStart.id, threadId);
               const cursor = steerTask?.resumeCursors?.[steerInstance];
-              return cursor !== undefined && proveRetainedSession(LineageAllowance.steer(), sessionKeyOf(threadId, steerInstance, String(cursor), steerTask?.resumeIncarnations?.[steerInstance]), {access:undefined,reader:{audience:preparationLineageAudience(currentAtStart.id,threadId,store,threadHumanPrincipal(threadId),!turnAudienceIsOwner(threadId))},disclosed:sessionHadFrame(database(),sessionKeyOf(threadId,steerInstance,String(cursor),steerTask?.resumeIncarnations?.[steerInstance]))}).kind==='resume';
+              return cursor === undefined ? "refused" : steerProofState(proveRetainedSession(LineageAllowance.steer(), sessionKeyOf(threadId, steerInstance, String(cursor), steerTask?.resumeIncarnations?.[steerInstance]), {access:undefined,reader:{audience:preparationLineageAudience(currentAtStart.id,threadId,store,threadHumanPrincipal(threadId),!turnAudienceIsOwner(threadId))},disclosed:sessionHadFrame(database(),sessionKeyOf(threadId,steerInstance,String(cursor),steerTask?.resumeIncarnations?.[steerInstance]))}));
             };
+            // cause23 (TRIAGE-STOPS-1122 row 3): the running turn is an owner turn that keeps its session under checking:pending
+            // (ownerMayKeepPending at its dispatch), and the steer is the owner's words alone (a quote is never kept under pending).
+            const steerOwnerKeepsPending = (): boolean => !replyTo && turnOutputRoots.get(threadId)?.ownerKeepsPending === true;
+            const steerSessionHolds = (): boolean => steerStateHolds(steerSessionState(), steerOwnerKeepsPending());
             // Only an engine that can take a line mid-turn (Fuigo, Grok) is checked
             // here. Claude's queueing mode and the rest queue the line
             // whatever the check says, so running it cost a full validation of
@@ -14867,14 +14954,9 @@ function admitDirectSend({ bot, threadId, row, text, replyTo, sendId, origin, un
               ? (await import("./drivers/claude-s2-pending.ts")).claudeS2SteerAdapter(threadId, row.seq) : undefined;
             const steerAdapter = s2Input ?? instance?.adapter;
             const steerable = !isEngineCommand && !unprovenSend && (!directRuns.get(threadId)?.isolated || answerTurnLive()) && Boolean(steerAdapter && cardSteeringMode(steerAdapter) === "steer");
-            const memorySessionHolds = steerable && steerSessionHolds();
-            if (steerable && !memorySessionHolds && steerSessionTainted()) {
-              // An intended refusal, not a reset: the queued line runs as its own turn (counted by S2 when it goes fresh).
-              console.warn(`thread recall steer refused thread=${threadId} engine=${currentAtStart.modelSelection.instanceId} reason=steer-refused sealed`);
-            } else if (steerable && !memorySessionHolds) {
-              console.warn(`memory continuation reset thread=${threadId} engine=${currentAtStart.modelSelection.instanceId} reason=steer-refused session-invalid`);
-              noteContinuationReset(threadId, currentAtStart.modelSelection.instanceId, "steer-refused session-invalid");
-            }
+            // A sealed session is refused, a checking:pending one is kept for an owner turn or deferred (never counted as a reset), any
+            // other refusal resets (steer-door.ts).
+            const memorySessionHolds = steerable && steerDoor({ state: steerSessionState(), tainted: steerSessionTainted, ownerKeepsPending: steerOwnerKeepsPending(), threadId, engine: currentAtStart.modelSelection.instanceId });
             const steerId = randomUUID();
             // An answer that arrives after the response deadline still decides the
             // send: a proven refusal puts it back in line, an acceptance
@@ -15033,7 +15115,7 @@ function drainQueuedSends() {
       start: async () => {
         // Quotes are rendered now, not when each line was queued: under this
         // batch's audience (one unproven line makes the whole turn one) and
-        // today's withholding (0.1.61).
+        // today's withholding (0.1.61 lane T2).
         // the drained lines and what they reply to, each by its key
         const drained = excludeIds.flatMap((id) => { const message = store.messageById(threadId, id); return message ? [message] : []; });
         // a share or ask-intent batch is always unproven, whatever its message says
@@ -15983,6 +16065,9 @@ async function startTurnAdmitting(
     /** Server-owned: the turn that queued this one was not owner audience
      *  (carried on the durable delegation record). */
     chainNotOwner?: boolean;
+    /** Server-owned (PHONEAUD): the chain that started this turn had a routine, wake or unattended hop (automation-ancestry.ts),
+     *  carried on the durable delegation record; never taken from a request body. */
+    automationAncestry?: boolean;
     /** Authenticated server ancestry; never accepted from ordinary request bodies. */
     coordination?: CoordinationTrace;
     /** Server-owned source ticket for explicit memory-to-skill review. */
@@ -16097,6 +16182,7 @@ async function startTurnAdmitting(
   // ALL.eld250 B5: while the one-time keep-all repair runs, a turn admission waits for it, once, at most FOREGROUND_GATE_MAX_MS (a courtesy:
   // the turn starts on the repaired state; past the ceiling it goes on and the repair leaves its task's cursor to it).
   await keepAllRepairBarrier(keepAllRepair);
+  await selfHeal.barrier();
   await freshStartOwner.barrier(botId);
   // Every writer to messages.db waits (asynchronously) while the revocation index build holds the lock, whatever started
   // the turn: HTTP, a routine, a channel, a delegation. Admission is checked after the wait, not before.
@@ -16143,7 +16229,7 @@ async function startTurnAdmitting(
     &&opts?.notOwnerAudience!==true;
   // Words nobody proved are the owner's (or a chain such words started, an
   // ask or a delegation) in the owner's own thread: memory, quoted replies
-  // and owed copies read it as a non-owner audience (0.1.61). A
+  // and owed copies read it as a non-owner audience (0.1.61 lane T2). A
   // channel person's thread, including a nested ask on their behalf, is one too.
   const memoryNotOwner = !humanIsOwner || !surfacesForOwner || opts?.notOwnerAudience === true;
   // Who the owner's own integrations and computers answer to: the owner's
@@ -16216,6 +16302,27 @@ async function startTurnAdmitting(
   // started (it carded a plain Read at No limits, 10-31 23:13:59Z). The rule itself: unattended-mark.ts
   if (opts?.automationSource === "webhook" || opts?.automationSource === "channel" || opts?.unattended) markUnattended(threadId);
   else if (unattendedMarkAction(opts, humanIsOwner) === "clear") clearUnattended(threadId);
+  // PHONEAUD: whether any hop of this turn's chain was the owner's automation, not only whether this thread runs a routine now. The
+  // owner-only mounts that exclude automation (phone calls, the paired phone, email hand-offs, venue reads and posts) read this one value.
+  // Read after this turn's own unattended mark is set or cleared (an owner's words end the window). Recorded only once directRuns.admit has
+  // admitted this start (first line of its startAdmittedTurn work, same tick): a start refused anywhere before that never overwrites the
+  // running turn's record, and a failed write gives the admitted run back before any engine dispatch.
+  // A card continuation is judged by the turn that posted the card (automation-ancestry.ts automationAncestryAt).
+  const turnAncestryInput = {
+    automationThread: isAutomationThread(bot.id, threadId), carried: opts?.automationAncestry === true,
+    automationSource: opts?.automationSource, routineRunId: opts?.routineRunId, routineAuthority: opts?.routineAuthority,
+    decisionRoutineSource: opts?.decisionRoutineSource, routineWake: opts?.routineWake,
+    askerWakeCeiling: opts?.askerWakeCeiling, unattended: opts?.unattended, chainRootThreadId: opts?.chainRootThreadId,
+    // a retry of this same start (memory redispatch, setup retry, rebuild) re-sends its original options, which carry every mark above
+    retry: Boolean(opts?.memoryRedispatch || opts?.setupRetried || opts?.rebuildOf),
+    rerun: Boolean(opts?.cardContinuation || opts?.heldContinuationId || opts?.continuationCardId || opts?.askerWake),
+    rerunAt: opts?.continuationCardId ? store.messageById(threadId, opts.continuationCardId)?.at ?? -1 : undefined, threadId,
+  };
+  const turnAutomationAncestry = automationAncestry(turnAncestryInput);
+  // The owner's phone (call tools, paired phone, phone jobs, the phone authority) also needs proof tied to a continuation's original work,
+  // and never rides a project card (arbiter3 Astra 2, 4). The record keeps this stricter value: a hop rooted here inherits it.
+  const turnPhoneAncestry = phoneAncestry(turnAutomationAncestry, turnAncestryInput);
+  const phoneOwnerTurn = !turnPhoneAncestry && !opts?.projectCardRun;
   // A scheduled or manual routine run is judged at its routine's level (its
   // own, or the bot's level right now), not at whatever this run's task
   // copied when it was made. The level is applied here, before the run's
@@ -16510,6 +16617,8 @@ async function startTurnAdmitting(
   const directOwnerWork = !opts?.via && (opts?.automationSource === undefined || opts.automationSource === "schedule" || opts.automationSource === "manual") && !opts?.sharedWorkRun && !opts?.projectCardRun && !opts?.askerWakeId && !commsDepth
     && (opts?.cardContinuation === true || opts?.routineRunId !== undefined || opts?.delegationRun !== undefined);
   void startAdmittedTurn(async () => {
+  // PHONEAUD (arbiter3 Astra 1): published only by an admitted start, before its first yield; a throw here gives the run back
+  recordAutomationAncestry(threadId, turnPhoneAncestry);
   const attemptSeqs = opts?.attemptSeqs ?? (userMessage.sendId ? [sendStore.bySendId(threadId, userMessage.sendId)?.seq].filter((seq): seq is number => seq !== undefined) : []);
   bindDirectAttempts(run, attemptSeqs, instanceId);
   const priorCursor = task.resumeCursors[instanceId];
@@ -16683,7 +16792,7 @@ async function startTurnAdmitting(
       const source = message && botRowOf(message, botViewer(bot.id));
       if (!message || !source) return { id, needsTools: message?.inboundKind !== "question", text: "" };
       // A teammate's copied reply whose original is now withheld from bots
-      // is handed over as the withheld line, never its words (0.1.61).
+      // is handed over as the withheld line, never its words (0.1.61 lane T2).
       // A turn that is not the owner's gets no teammate's copied reply at all:
       // its reader check needs the memory access this turn has not built yet.
       // A linked person's own turn is the exception (SL-E r3.2 (A2)): the copy is judged for that person's reader, S(P), which needs only
@@ -16916,8 +17025,9 @@ async function startTurnAdmitting(
             channelMessages: live?.fullAccessChannelMessages, draftOnly: live?.draftOnly === true,
             noLimits: hasNoLimits(effective) && noLimitsAppliesTo(origin,origin === 'owner' || origin === 'owner-channel' || origin === 'owner-routine' ? effective : store.bot(bot.id) ?? live) };
         });
-  const noLimitsPhone = serviceNoLimits(dispatchClaimId, threadId, bot.id) && phonesOfferedNow();
-  if (noLimitsPhone || (opts?.phoneTicket === PHONE_TICKET && opts.automationSource === undefined && opts.delegationRun === undefined && opts.cardContinuation === undefined
+  // PHONEAUD + MAIN Q-P6: no phone authority for a turn with automation ancestry, No limits included (fail closed until Sean rules)
+  const noLimitsPhone = phoneOwnerTurn && directOwnerAudience && serviceNoLimits(dispatchClaimId, threadId, bot.id) && phonesOfferedNow();
+  if (noLimitsPhone || phoneOwnerTurn && (opts?.phoneTicket === PHONE_TICKET && opts.automationSource === undefined && opts.delegationRun === undefined && opts.cardContinuation === undefined
     && opts.askerWake === undefined && !opts.commsDepth && !opts.unattended && (opts.origin === "desktop" || opts.origin === "companion"))) {
     phoneAuthorities.mint({ threadId, turnId: userMessage.id, generation: dispatchClaimId, origin: noLimitsPhone ? "no-limits" : opts?.origin === "companion" ? "companion" : "desktop", botId: bot.id, ...(opts?.sendId ? { sendId: opts.sendId } : {}) });
     if (!noLimitsPhone) {
@@ -17015,7 +17125,7 @@ async function startTurnAdmitting(
         // work, bot hops) end terminal on a retained refusal still checking:pending.
         const pendingTerminal = retainedRefusalPending(verdict) && !(directOwnerAudience && (directHumanInput !== undefined || directOwnerWork));
         if (!submissionBoundary.refusePreparation(error) && (pendingTerminal || !submissionBoundary.sealUnwritten(error, instance.adapter.capabilities.fencedWrites))) ledgerLease.onLedgerRefused(verdict);
-      }, database(), continueOwnerPending);
+      }, database(), continueOwnerPending, ownerMayKeepPending);
     };
     if (attemptBatch) attemptBatch.replay = replayConfirmation;
     if (attemptBatch) submissionBoundary.setPersistenceGate({
@@ -17132,8 +17242,11 @@ async function startTurnAdmitting(
         // the owner's own recordings ride only the owner's turns (skillsForAudience)
         skillsForAudience(pinnedProcedures.catalogue, directOwnerAudience && ownServersAllowedFor(bot, serviceNoLimits(dispatchClaimId, threadId, bot.id)), murageSkill),
       ), ...attachedSkillsFor(bot, pinnedProcedures.catalogue)];
+      // PHONEAUD: the owner's paired phone is a phone tool too: owner turns only, never a turn with automation ancestry or a project role
+      if (phoneOwnerTurn) {
       if (directOwnerAudience && selectedSkills.some((skill) => skill.manifest.requiredCapabilities.includes("phoneMcp"))) {
         integrations.phone = phoneIntegration();
+      }
       }
       // CROSS-CHAT-PAIRED-DM-1019 step 5: the owner's own paired channel DM reads its rooms, decided once here, before the phone mounts. A
       // selected skill that needs the phone wins (no venue reads then); otherwise that turn mounts neither phone nor phoneJobs.
@@ -17145,9 +17258,12 @@ async function startTurnAdmitting(
       }, pairedChannelRun(threadId), database());
       // 1.0.9: the owner's phone, only to a driver that mounts the internal-token proxies (as the agents proxy) and only for a turn holding a live PhoneAuthority.
       // and only to an engine the S13b table says mounts phoneJobs (antigravity has agentsMcp but no per-turn mount; openclaw has no MCP at all)
+      // PHONEAUD: and never to a turn with automation ancestry or a project role, whatever authority it holds
+      if (phoneOwnerTurn) {
       if (!pairedVenue && instance.adapter.capabilities.agentsMcp === true && driverMountsPhoneJobs(instance.driverKind)) {
         const phoneJobsMount = phoneJobsIntegration(bot.id, threadId, dispatchClaimId);
         if (phoneJobsMount) integrations.phoneJobs = phoneJobsMount;
+      }
       }
       // the user's connected apps, but only to a driver that can mount
       // them — a key in the config says the connections exist, not that
@@ -17501,13 +17617,15 @@ async function startTurnAdmitting(
         surfacesForOwner, directOwnerAudience, origin: opts?.origin, notOwnerAudience: opts?.notOwnerAudience, chainNotOwner: opts?.chainNotOwner,
         chainRootThreadId: opts?.chainRootThreadId, commsDepth, automationSource: opts?.automationSource, projectCardRun: opts?.projectCardRun,
         sharedWorkRun: opts?.sharedWorkRun, handoffTurn: Boolean(opts?.delegationRun), askerWake: opts?.askerWake, cardContinuation: opts?.cardContinuation,
-        automationThread: isAutomationThread(bot.id, threadId), threadId, driverKind: instance.driverKind,
+        automationThread: turnAutomationAncestry, threadId, driverKind: instance.driverKind,
         agentsMcp: instance.adapter.capabilities.agentsMcp === true,
         bot: { id: bot.id, threadId: bot.threadId, tasks: bot.tasks, draftOnly: bot.draftOnly === true || turnIsDraftOnly({ threadId, warmIdentity: { botId: bot.id } } as Parameters<typeof turnIsDraftOnly>[0]) },
       });
       emailPrimerLine = emailVerdict.mounted ? null : emailVerdict.line;
       // Bot phone calls (3b): owner-audience turns only; an engine without Murage tools (OpenClaw, Antigravity outside full-auto) gets a plain line.
-      const phoneVerdict = phoneMount({ agentsMcp: instance.adapter.capabilities.agentsMcp === true, ownerAudience: serviceNoLimits(dispatchClaimId, threadId, bot.id) || directOwnerAudience && !isAutomationThread(bot.id, threadId) && opts?.notOwnerAudience !== true, projectRole: !serviceNoLimits(dispatchClaimId, threadId, bot.id) && Boolean(opts?.projectCardRun) });
+      // PHONEAUD: a turn any hop of whose chain was automation (a routine's hand-off, ask, room request, wake or retry) never mounts them.
+      // No limits is an approval level, not an audience: it admits no automation, not-owner or project-role turn (MAIN Q-P6, fail closed until Sean rules).
+      const phoneVerdict = phoneMount({ agentsMcp: instance.adapter.capabilities.agentsMcp === true, ownerAudience: !turnPhoneAncestry && directOwnerAudience && opts?.notOwnerAudience !== true, projectRole: Boolean(opts?.projectCardRun) });
       phonePrimerLine = phoneVerdict.mounted ? null : phoneVerdict.line;
       // MAIN RULING INT-CONFLICT-DEFAULT fa4cb76449c: the last rebuild is message-only, so it mounts no agents tools (a thread read would bring the refused context back)
       if (instance.adapter.capabilities.agentsMcp === true && directOwnerAudience && !memoryLastResort) {
@@ -17521,7 +17639,7 @@ async function startTurnAdmitting(
           chainRootThreadId: opts?.chainRootThreadId,
           rootOwnerSurface: opts?.chainRootThreadId ? ownerSurfacesByThread.get(opts.chainRootThreadId) : undefined,
           automationSource: opts?.automationSource, projectCardRun: opts?.projectCardRun, sharedWorkRun: opts?.sharedWorkRun,
-          automationThread: isAutomationThread(bot.id, threadId), bot, threadId,
+          automationThread: turnAutomationAncestry, bot, threadId,
           agentsMcp: instance.adapter.capabilities.agentsMcp === true,
         };
         const venueRead = venueReadMounts(venueMount) || pairedVenue !== null;
@@ -17976,6 +18094,9 @@ async function startTurnAdmitting(
         recordImagesNotSentAfterTurn(threadId, [...(userMessage ? [userMessage.id] : []), ...(opts?.excludeMessageIds ?? [])], leftOut.paths);
         noteImagesNotSent(threadId, userMessage?.id, leftOut.note, bot);
       }
+      // A memory-free turn sends the owner's raw message instead of turnText: the tags of removed and left-out
+      // pictures leave it the same way, so no removed picture's path reaches the engine (Astra f212385: removed path).
+      const directHumanSent = directHumanInput === undefined ? undefined : withoutImageTags(directHumanInput, [...removedImages, ...leftOut.paths]);
       const outputInstructions = prepareOutputDestination(bot.id, threadId, dispatchClaimId, worksInWorkspace && opts?.runOn !== "cloud", Boolean(integrations.agents), workspaceSnapshot);
       projectTurnLeases.markDispatched(dispatchClaimId);
       // The attempt is marked started when the adapter is called (directFence.invoked), not here: a throw in the prompt build below
@@ -18033,7 +18154,7 @@ async function startTurnAdmitting(
           if (notebookMark) markTurnOutside(threadId, notebookMark, undefined, undefined, "turn-start:notebook");
         }
       }
-      const systemLayers = directTurnLayers({
+      const systemLayerInput: Parameters<typeof directTurnLayers>[0] = {
         // The owner's House Rules open every bot's prompt (house-rules.ts).
         houseRules: houseRulesPrompt(),
         // The owner's About me: owner audience only (standing-context.ts).
@@ -18093,7 +18214,12 @@ async function startTurnAdmitting(
         outputFolder: outputInstructions,
         automationSource: opts?.automationSource,
         tagged,
-      });
+      };
+      const systemLayers = directTurnLayers(systemLayerInput);
+      // SABLE-IDENTITY-1020: a turn sent without remembered context (the last rebuild, a selective drop, a kept owner turn) is still this
+      // bot: its instructions, the House Rules and its tool notes always go. Only the layers that are stored memory stay out (its notes,
+      // the team brief, the pinned procedures). An empty system made the engine introduce itself as the bare model.
+      const recoverySystemLayers = directTurnLayers({ ...systemLayerInput, importedSkills: "", teamBrief: "", memory: "" });
       // The clock rides the message, never the system prompt (nowPrompt).
       const nowLine = nowPrompt(new Date(), routineTimeZone());
       // "Where I belong": every owner direct turn, with lifecycle facts shared by the working context.
@@ -18161,6 +18287,27 @@ async function startTurnAdmitting(
         if (limitActiveDispatches.has(dispatchClaimId)) submissionBoundary.disallowReplay();
       } };
       let selectiveDropped = false;
+      // SABLE-IDENTITY-1020: the last rebuild of a turn a person typed keeps the recent lines of this conversation, each judged on its own
+      // right now: a line inside a revoke still being checked (the window the thread's prefix reads "checking") or shown as its withheld
+      // line is left out, never its words. Every kept line is named in the prompt (recentReplayPrompt), so the send fence asks it again
+      // before the write. A turn with no fresh human words keeps the message-only shape.
+      let lastResortReplay = false;
+      let lastResortLines: string[] = [];
+      if (memoryLastResort && directHumanInput !== undefined && !engineCommand && transcript.length) {
+        const lineRef = (id: string): LineageRef => ({ kind: "line", threadId, messageId: id });
+        const recent = transcript.slice(-LAST_RESORT_REPLAY_LINES).filter(entry => entry.id !== undefined && !renderedWithheld.has(entry.id) && !pendingWithheld.has(entry.id));
+        // An entry's words include the excerpt of the line it replies to (transcriptText): that line is judged and named with it, as
+        // ownShownLineIds does for the ordinary route. A quoted line rendered as its withheld line carries no words and is not named.
+        const quoteRows = new Map(activeMessages.map(row => [row.id, row]));
+        const lastResortLineIds = (id: string): string[] => ownShownLineIds(threadId, [id], shownWithQuotes(threadId, [id], { get: line => quoteRows.get(line) ?? messagesById.get(line) }), new Set([...renderedWithheld, ...pendingWithheld]));
+        // MUTANT:last-resort-replay-unjudged
+        const whole = recent.length > 0 && refsLookup(database(), recent.flatMap(entry => lastResortLineIds(entry.id!).map(lineRef)), directFence.reader).state === "shown";
+        const kept = whole ? recent : recent.filter(entry => refsLookup(database(), lastResortLineIds(entry.id!).map(lineRef), directFence.reader).state === "shown");
+        lastResortLines = [...new Set(kept.flatMap(entry => lastResortLineIds(entry.id!)))];
+        replayOmitted += transcript.length - kept.length;
+        transcript = kept;
+        lastResortReplay = kept.length > 0;
+      }
       // Output lineage, every mode (v6): what this turn shows the engine
       // (its replay, the owed lines, the quoted working context) and what its
       // resumed session already holds.
@@ -18181,7 +18328,7 @@ async function startTurnAdmitting(
       {
         // A resumed session is not shown its replay again (only a driver that
         // replays natively is): what it was shown before is its session roots.
-        const replayShown = !memoryLastResort;
+        const replayShown = !memoryLastResort || lastResortReplay;
         // every rendered entry counts with the lines it quotes (an owner line
         // replying to a bot reply carries that reply's excerpt), and so does
         // the explicit reply target the prompt quotes (Astra r4 #4)
@@ -18225,6 +18372,8 @@ async function startTurnAdmitting(
           ownLinesIncomplete: Boolean(resumeCursor) && replayMore,
           withheldNow: line => Boolean((branchById.get(line.id) ?? messagesById.get(line.id))?.withheldFromBots) }));
         freshReplayConfirmations.set(turnOutputRoots.get(threadId)!, replayConfirmation);
+        // cause23: an owner turn that keeps its session under checking:pending takes the owner's mid-turn words the same way (steer-door.ts)
+        if (ownerMayKeepPending) turnOutputRoots.get(threadId)!.ownerKeepsPending = true;
         // write-time: what the prompt showed from other threads joins the running turn
         addTurnParents(turnLineage, turnShownRefs);
         if (resumeCursor) transaction(tx => writeSessionLineage(tx, resumeKey(), turnLineage));
@@ -18286,7 +18435,7 @@ async function startTurnAdmitting(
       const packGuard = delegationPackGuard(packRelease?.bindings ?? [], packHost, () => { packRefusedHere = true; });
       const directRecallPrepared = {
         system: joinShapeLayers(systemLayers), integrations: Object.keys(integrations),
-        historyPrepared: transcript.length > 0, resumed: Boolean(resumeCursor && !sessionReset), ...(memoryLastResort || selectiveDropped ? { memoryFree: true as const } : {}),
+        historyPrepared: transcript.length > 0, resumed: Boolean(resumeCursor && !sessionReset), ...(memoryLastResort || selectiveDropped ? { memoryFree: true as const, memoryFreeSystem: joinShapeLayers(recoverySystemLayers) } : {}),
       };
       // A delegated turn keeps its task through recovery: the hand-off's stored prompt line, read again from the thread (comms "queues eight
       // helpers": a rebuilt helper was sent only the static instruction, answered that, and its hand-off read done).
@@ -18299,7 +18448,7 @@ async function startTurnAdmitting(
       if (recoveryFrame) submissionBoundary.alsoCheck(() => {
         if (renderRecoveryFrame()?.text !== recoveryFrame.text) throw new Error("MEMORY_CONTEXT_REVOKED");
       });
-      let directPrompt = memoryLastResort ? messageOnlyPrompt(turnLineage, { rawHumanText: directHumanInput, frame: speakerCorrection(threadId, bot.id), now: nowLine, serverFrame: recoveryFrame }) : buildPrompt(undefined, [promptPart(withNowLine(withVenues(withLearned(withWorkingContext((engineCommand ? "" : speakerCorrection(threadId, bot.id)) + turnText, workingBlock), learnedText), venueBlock), nowLine, Boolean(engineCommand)), [
+      let directPrompt = memoryLastResort ? messageOnlyPrompt(turnLineage, { rawHumanText: directHumanSent, frame: speakerCorrection(threadId, bot.id), now: nowLine, serverFrame: recoveryFrame }) : buildPrompt(undefined, [promptPart(withNowLine(withVenues(withLearned(withWorkingContext((engineCommand ? "" : speakerCorrection(threadId, bot.id)) + turnText, workingBlock), learnedText), venueBlock), nowLine, Boolean(engineCommand)), [
         { kind: "prefix", threadId, headLsn: turnLineage.turnLsn, shown: ownShownIds, held: resumeCursor && !sessionReset ? sessionLastLsn : null, ...(sessionFirstLsn !== null ? { heldFrom: sessionFirstLsn } : {}) } as LineageRef,
         ...turnShownRefs,
         ...skillCommandPart.lineageOf,
@@ -18314,15 +18463,19 @@ async function startTurnAdmitting(
         if (ownerPendingKept && verdict.state === "checking" && verdict.reason === "pending") return;
         if (verdict.state !== "shown") throw Object.assign(new Error("MEMORY_CONTEXT_REVOKED"), { fence: verdict });
       });
-      const rawHumanText = directHumanInput;
+      const rawHumanText = directHumanSent;
       let selectiveOmitted = 0;
       if (selectiveDropped) selectiveOmitted++;
       if (memoryLastResort || selectiveDropped) {
         // Memory recovery withholds memory readers, preserving the turn's other authorized tools.
         delete integrations.memory;
         threadRecallOn = false;
-        directPrompt = messageOnlyPrompt(turnLineage, { rawHumanText, frame: speakerCorrection(threadId, bot.id), now: nowLine, serverFrame: recoveryFrame });
-        transcript = [];
+        directPrompt = lastResortReplay && rawHumanText !== undefined
+          ? recentReplayPrompt(turnLineage, { rawHumanText, frame: speakerCorrection(threadId, bot.id), now: nowLine,
+              history: buildTurnContext({ text: "", transcript, rewound: false, fresh: false, externallyUpdated: false, memoryRefreshed: true, replaysNatively: replaysTranscriptNatively(instance.driverKind), currentInstanceId: instanceId, omitted: replayOmitted, omittedMore: replayMore }).turnText.trimEnd(),
+              lines: lastResortLines.map(messageId => ({ threadId, messageId })) })
+          : messageOnlyPrompt(turnLineage, { rawHumanText, frame: speakerCorrection(threadId, bot.id), now: nowLine, serverFrame: recoveryFrame });
+        if (!lastResortReplay) transcript = [];
         // the session this dispatch starts holds only this message: its cursor is never saved (session.started). A kept session (T3) is
         // not new: it keeps its cursor and records this turn's lineage, so the next check covers what it now holds.
         if (!ownerPendingKept) markMessageOnlyDispatch(turnOutputRoots.get(threadId));
@@ -18330,9 +18483,10 @@ async function startTurnAdmitting(
         // Register only the text/ref pairs that survived the selective gate.
         directPrompt = buildPrompt(turnLineage, directPrompt.parts);
       }
+      const fenceOmission = fenceOmissionCause({ ownerPendingKept, pendingWithheld: pendingWithheld.size, renderedWithheld: renderedWithheld.size, workingChecking: working.omissions.checking, workingChanged: working.omissions.changed, workingUnknown: working.omissions.unknown, bundle: bundleFenceOmissionCount(memoryReceipt?.bundle), pack: Math.max(0, packIds.length - (packRelease?.bindings.length ?? 0)) });
       const fenceNote = prepareFenceNotice(threadId, userMessage.id, Math.min(2, opts?.memoryRedispatch ?? 0) as FenceTier,
         renderedWithheld.size + pendingWithheld.size + selectiveOmitted + working.omissions.checking + working.omissions.changed + working.omissions.unknown + bundleFenceOmissionCount(memoryReceipt?.bundle) + Math.max(0, packIds.length - (packRelease?.bindings.length ?? 0)),
-        (opts?.memoryRedispatch ?? 0) > 0 ? (memoryRefusalCauses.kind(userMessage.id) === "without-memory" ? "changed" : memoryRefusalCauses.kind(userMessage.id) === "without-memory-checking" ? "checking" : "unknown") : ownerPendingKept || pendingWithheld.size || working.omissions.checking ? "checking" : renderedWithheld.size || working.omissions.changed ? "changed" : "unknown", rawHumanText !== undefined, undefined, (opts?.memoryRedispatch ?? 0) > 0 ? memoryRefusalCauses.diagnosis(userMessage.id) : { refused: "none", parts: 0 }, false, { key: userMessage.id, held: opts?.recallHeld === true, pin: pinMemoryLine(threadId, memoryReceipt?.bundle) !== undefined });
+        (opts?.memoryRedispatch ?? 0) > 0 ? (memoryRefusalCauses.kind(userMessage.id) === "without-memory" ? "changed" : memoryRefusalCauses.kind(userMessage.id) === "without-memory-checking" ? "checking" : "unknown") : fenceOmission.cause, rawHumanText !== undefined, undefined, (opts?.memoryRedispatch ?? 0) > 0 ? memoryRefusalCauses.diagnosis(userMessage.id) : { refused: "none", parts: 0 }, false, { key: userMessage.id, held: opts?.recallHeld === true, pin: pinMemoryLine(threadId, memoryReceipt?.bundle) !== undefined }, fenceOmission.logCause);
       // A session an earlier release started holds the older connected-app tool names in its history, and an
       // engine runs only a tool it was listed: it is mounted the older way, so it resumes and its calls run
       // unchanged. Any session started now is shown only the plain names, and its cursor is marked so.
@@ -18410,6 +18564,13 @@ async function startTurnAdmitting(
       let directFencePreparing = false, directFencePreflight = false;
       const replayProof = captureSendReplayProof(threadId, transcript.flatMap(row => row.id && !renderedWithheld.has(row.id) ? [row.id] : []), replayCopyRoots(branchMessages));
       replayConfirmation.includeProof(replayProof);
+      // The owner's own attached pictures ride a memory-free turn with the message that names them (memoryFreeTurnImages).
+      const directTurnImages = memoryLastResort || selectiveDropped ? memoryFreeTurnImages(collectedImages, rawHumanText, directOwnerAudience) : incomingImages;
+      const directTurnImagePaths = collectedImages?.imagePaths.filter((_, i) => directTurnImages?.includes(collectedImages.images[i]!)) ?? [];
+      // A picture removed after it was read is not sent: asked again at the adapter's write (SL-H; Astra f212385: removal race).
+      submissionBoundary.alsoCheck(() => {
+        if (!submissionBoundary.hasReleasedSubmission && removedAttachmentPaths(DATA_DIR, directTurnImagePaths).length) throw turnImageUnavailable();
+      });
       submissionBoundary.alsoCheck(() => {
         try {
           refreshPreparedReplayProof(replayProof);
@@ -18487,7 +18648,7 @@ async function startTurnAdmitting(
         prepareSubmit: validate => submissionBoundary.prepare(() => { directFencePreparing = true; try { validate(); } finally { directFencePreparing = false; } }),
         beforePrepare: () => { directFencePreflight = true; try { submissionBoundary.beforePrepare(validateDirectSubmission); } finally { directFencePreflight = false; } },
         beforeSubmit: () => submissionBoundary.beforeSubmit(validateDirectSubmission),
-        images: memoryLastResort || selectiveDropped ? undefined : incomingImages,
+        images: directTurnImages,
         providerRoute,
         memoryContext:memoryLastResort || selectiveDropped ? undefined : memoryReceipt?.bundle,
         threadId,
@@ -18514,7 +18675,7 @@ async function startTurnAdmitting(
         onEngineWrite: () => { submissionBoundary.noteEngineWrite(); directAttemptWrite(dispatchClaimId); replayConfirmation.engineWritten(); },
         transcript: transcriptForDriver(transcript, instanceId),
         replayMetadata: replayMetadata(replayOmitted, sessionRestarted, replayMore),
-        system: memoryLastResort || selectiveDropped ? "" : joinShapeLayers(systemLayers),
+        system: joinShapeLayers(memoryLastResort || selectiveDropped ? recoverySystemLayers : systemLayers),
         integrations,
         preloadBrowserTools: browserIsThePlace(wants, Boolean(integrations.browser)),
         ...(threadRecallOn ? { threadRecall: true as const } : {}),
@@ -19866,9 +20027,11 @@ const channelApprovalActions: (targetBotId: string, bindingId?:()=>string|undefi
       const bot = boundBot();
       if (!bot || bot.hidden === true || inertBot(bot) || store.workspaceChief()?.id !== targetBotId) return [];
       // an approval or question card carries a request id: the open ones, from the card index
-      return [...registeredChannelQuestions(store,bot).map(question=>({...question,summary:redactSecretsInText(question.summary)})), ...store.openRequestCardRows(bot.threadId).flatMap((message): TelegramApproval[] => {
+      // A registered question is offered once, from its durable record, never again from its own card row.
+      const registered = registeredChannelQuestions(store,bot);
+      return [...registered.map(question=>({...question,summary:redactSecretsInText(question.summary)})), ...store.openRequestCardRows(bot.threadId).flatMap((message): TelegramApproval[] => {
         const card = message.card;
-        if (!card?.requestId || card.answered || card.dismissed || card.routineRequest || card.skillRequest || card.limitOffer
+        if (!card?.requestId || registered.some(question => question.id === message.id) || card.answered || card.dismissed || card.routineRequest || card.skillRequest || card.limitOffer
           || card.toolInputTruncated // a cut tool input is reviewed in-app, never approved from a chat
           || askMessageByRequest.get(`${bot.threadId}:${card.requestId}`) !== message.id) return [];
         const fingerprint = createHash("sha256").update(JSON.stringify([bot.id, bot.threadId, bot.modelSelection, message.id, card])).digest("hex");
@@ -20665,7 +20828,7 @@ const groupQueues = new Map<string, Promise<void>>();
 /** The chat round running on a room thread. A round holds each responder
  * until that responder's own turn ends (runGroupMemberTurn), not until the
  * whole round ends: a teammate that has already answered can take a handoff
- * or a direct message while the others are still speaking (0.1.61,
+ * or a direct message while the others are still speaking (0.1.61 lane T,
  * O2). One still waiting its turn stays held, so a handoff never makes it
  * miss its own room reply. */
 const roomRounds = new Map<string, GroupTurnOperation>();
@@ -21054,11 +21217,18 @@ const staleCards: StaleCardMark = { at: undefined };installProvenanceReader({
     if (!provenance) return undefined;
     const identity = service?.threadId === threadId ? { turnId: '', providerInstanceId: '' } : decisionLiveIdentity(threadId) ?? { turnId: '', providerInstanceId: turnEngineByThread.get(threadId)?.instanceId ?? '' };
     const principal = threadHumanPrincipal(threadId);
-    const settings = peerContactSettings(provenance.botId, threadId);
+    // propose-500: the Chief's hidden New project proposal turn is neither a task nor a room thread, so it has no
+    // conversation settings. Inside the project_propose route's own authority step only (the open scope), while that exact turn is
+    // held under the Chief office epoch it started in, it is read with the Chief's own profile at Ask whatever the Chief's level:
+    // proven for project_propose, no permission gained. Every other reader and every other thread is unchanged.
+    const scoped = proposalAuthorityScope.getStore();
+    const proposalTurn = scoped?.open === true && scoped.threadId === threadId && service?.threadId !== threadId && !recovering && bound?.generation === scoped.generation
+      && provenance.generation === scoped.generation && provenance.botId === scoped.botId && chiefProposals.holds(threadId, scoped.generation, scoped.botId);
+    const settings = proposalTurn ? store.bot(provenance.botId) ?? null : peerContactSettings(provenance.botId, threadId);
     if (!settings) return undefined;
     return { botId: provenance.botId, turnId: identity.turnId, providerInstanceId: identity.providerInstanceId,
       principal: JSON.stringify(principal), owner: isWorkspaceOwner(principal) && provenance.roomOwnerOnly && turnAudienceIsOwner(threadId),
-      permissionExplicit: settings.permissionExplicit, fullAccessChannelMessages: settings.fullAccessChannelMessages, level: decisionLiveLevel(provenance, settings), routine: recovering ? decisionRecoveredRoutine(provenance) : decisionRoutineLive(provenance) };
+      permissionExplicit: settings.permissionExplicit, fullAccessChannelMessages: settings.fullAccessChannelMessages, level: proposalTurn ? 'ask' : decisionLiveLevel(provenance, settings), routine: recovering ? decisionRecoveredRoutine(provenance) : decisionRoutineLive(provenance) };
   },
 });
 installDenySources({
@@ -21079,7 +21249,9 @@ installDecisionHost({ store, view: decisionEngineView, recoveredAttention: {
   if (!settings) return undefined;
   const provenance=decisionProvenance.get(turnGenerationFor(threadId)??'');
   return settings ? featureOffLine(tool,settings,builtInBrowserEnabled(cfg),provenance?decisionNoLimitsOrigin(provenance):undefined) : undefined;
-}, executionContext: wipeContextFor });
+}, executionContext: wipeContextFor,
+  // 1021 Retry: a failed engine card that ended (decision endFailed) settles its attention at once.
+  deliveryEnded: ref => settleUndeliveredCard(ref) });
 installEngineApprovalBuilder(decisionEngineApprovalAction);
 // RELEASE-BLOCKER wiring: keep this block AFTER installDecisionHost (which
 // resets decision state), and separate from the engine approval builder.
@@ -21124,7 +21296,11 @@ installDecisionTransport({
     adapter: decisionTargetAdapter,
     botFor: threadId => internalTurnOwners.get(threadId)?.botId ?? store.botByThread(threadId)?.id,
     noteHostStop: noteHostStoppedTurn,
+    patchHostStop: (threadId, rowId, name) => { try { store.patchMessagePoint(threadId, rowId, { tool: { name, ok: false } }); } catch { /* the thread may be gone */ } },
   }),
+  // 1021 Retry (RETRY-DESIGN-r2 D3/step 5): the live driver's open map is the only proof the engine still holds the ask.
+  canRedeliver: target => decisionTargetAdapter(target)?.canRedeliver?.(target.threadId, target.requestId) === true,
+  rearmRetry: target => decisionTargetAdapter(target)?.rearmRetry?.(target.threadId, target.requestId) === true,
 });
 // T22 durable browser cards: a card whose call returned WAITING stays answerable for 24 hours, restart included. Its record is in
 // browser-extension/approvals.json. Open the integration now so the card has an owner (it also settles every card without a record).
@@ -22895,7 +23071,7 @@ function projectPartFlags() {
  * is the owner only for the owner's own message (hop 0), as for a turn
  * admitted at once: a bot's mention of a busy member is the bot's
  * (lane cards review 2). */
-function queueRoomMemberTurn(group: GroupRecord, threadId: string, bot: BotRecord, refusal: Extract<AdmissionDecision, { admit: false }>, hop: number): void {
+function queueRoomMemberTurn(group: GroupRecord, threadId: string, bot: BotRecord, refusal: Extract<AdmissionDecision, { admit: false }>, hop: number, ancestry: boolean | undefined): void {
   const db = database();
   const key = roomTurnRequestKey(threadId, bot.id);
   const pending = pendingRoomTurnRequests.get(key);
@@ -22923,6 +23099,8 @@ function queueRoomMemberTurn(group: GroupRecord, threadId: string, bot: BotRecor
     deadlineAt: Date.now() + ROOM_TURN_DEADLINE_MS,
     now: Date.now(),
   });
+  // PHONEAUD (arbiter3 G2): the queued turn keeps the phone ancestry it was summoned with; never lowered (recordRequestAncestry)
+  if (ancestry !== undefined && (created || ancestry)) recordRequestAncestry(request.id, ancestry);
   if (!created) return;
   recordRoomRequestRefusal(db, request.id, refusal.reason);
   roomMurageLine(threadId, `${bot.name} is busy right now and will answer here as soon as they are free.`, { kind: "queue" }, { requestId: request.id, ...(source ? { replyToId: source.id } : {}) });
@@ -22930,6 +23108,22 @@ function queueRoomMemberTurn(group: GroupRecord, threadId: string, bot: BotRecor
 }
 
 /** A member turn claimed the room: record the request it is doing. */
+/** PHONEAUD (arbiter3 G2): the mark a queued member turn takes. A summoned member (hop > 0) carries its summoner's resolved ancestry,
+ * restricted when unknown; the owner's own queued send (hop 0) is marked only when known automation, and is otherwise proved by its
+ * request and message (roomRequestOwnerProof). */
+function queuedRoomAncestry(hop: number, inherited: boolean | undefined, turnAutomation: Message["automation"]): boolean | undefined {
+  if (inherited === true || turnAutomation !== undefined) return true;
+  return hop > 0 ? inherited !== false : undefined;
+}
+
+/** PHONEAUD (arbiter3 Astra 3): an unmarked room request proves the owner's own send only as the owner's first hop whose source line is the
+ * owner's own typed words. */
+function roomRequestOwnerProof(threadId: string, request: RoomRequest | null): boolean {
+  if (!request || request.verb !== "room_turn" || request.fromKind !== "owner" || !request.sourceMessageId) return false;
+  const source = store.messageById(threadId, request.sourceMessageId);
+  return source?.role === "user" && !source.automation && isOwnerOrigin(source.origin);
+}
+
 /** CANCEL-TREE-104 R1: has a room setup's own row ended (a missing row counts as ended: fail closed)? Read only before the claim. */
 function roomSetupRowEnded(requestId: string): boolean {
   return isTerminalRoomRequestState(roomRequest(database(), requestId)?.state ?? "cancelled");
@@ -23225,7 +23419,7 @@ const workAdmission = createWorkAdmission({
   restoreReview: () => backupRestartAdmission.held(),
   flags: () => { store.markPartitions(); return { autonomy: turnEngineFlag(cfg, "projectsAutonomy"), budgets: (cfg.features as Record<string, unknown> | undefined)?.projectsBudgets !== false, autoWake: turnEngineFlag(cfg, "projectsAutoWake") }; },
   threadRunning: (botId, threadId) => directThreadBusy(botId, threadId),
-  // the speaker of a room turn (speaker lock); the arbiter's own room
+  // the speaker of a room turn (lane T speaker lock); the arbiter's own room
   // claims cover a member still setting up its turn
   speakingInRoom: (botId) => [...groupSpeakers.values()].some((speaker) => speaker.botId === botId),
   directThreads: (botId) => {
@@ -23504,6 +23698,9 @@ function sharedTurnOptions(request: RoomRequest): Record<string, unknown> {
   const queuedSource = queuedCeiling && { ...queuedCeiling, ...(capturedRoutine ? { decisionRoutineSource: capturedRoutine } : {}) };
   const peer = queuedSource ? peerRoutineTurnOptions(target ?? undefined, source ?? undefined, request.fromBotId ?? undefined, queuedSource) : undefined;
   return { chainRootThreadId: request.rootThreadId, chainNotOwner: request.notOwnerAudience, unattended: request.unattended,
+    // PHONEAUD: the mark the request took when it was queued (handoff-boundary.ts); a request without one (restored, legacy, evicted) is
+    // restricted: only an explicit owner mark (false) leaves it to the chain root's record (arbiter3 Astra 3)
+    ...(requestAutomationAncestry(request.id) !== false ? { automationAncestry: true } : {}),
     ...(peer ? { routineAuthority: peer.routineAuthority ?? queuedCeiling, ...(peer.decisionRoutineSource ? { decisionRoutineSource: peer.decisionRoutineSource } : {}) } : {}),
     ...(sharedRequestEventId(request) ? { eventId: sharedRequestEventId(request) } : {}),
     // F3 (02-3): the worker's trace and depth come from the request tree (or, for a parentless hand-off, its row's carried trace: handoff-dispatch.ts)
@@ -24163,6 +24360,8 @@ async function runGroupMemberTurnDispatch(
   ownerSend?: { binding: BindingKey; messageId: string },
   recallReadiness = new RecallReadiness(),
   recallHeld = false,
+  /** Server-owned (arbiter3 G2): the resolved phone ancestry of the turn this one retries or was summoned by; undefined for a first turn. */
+  inheritedPhoneAncestry?: boolean,
 ): Promise<boolean> {
   const round = orchestration ? undefined : roomRounds.get(threadId);
   if (round) round.preparingMemberId = botId;
@@ -24231,7 +24430,7 @@ async function runGroupMemberTurnDispatch(
   };
   // Why this member could not answer, said once in the room by Murage (no
   // sender, never folded with tool calls), whatever the tool-call setting
-  // (0.1.61, F9). The engine's own error row stays for its detail.
+  // (0.1.61 lane T, F9). The engine's own error row stays for its detail.
   let failureLine = false;
   const murageFailureLine = (reason: string, partial = false, localFailure?: ReturnType<typeof localSetupFailureOf>) => {
     if (failureLine || orchestration) return;
@@ -24289,7 +24488,7 @@ async function runGroupMemberTurnDispatch(
     // the owner's own words in the room are the owner's proof (Claude r3 #5)
     const admission = admitRoomMember(group, threadId, bot.id, undefined, "room_turn", hop === 0 && turnAudienceIsOwner(threadId, { origin: latestRoomUserMessage(threadId)?.origin }));
     if (!admission.admit) {
-      queueRoomMemberTurn(group, threadId, bot, admission, hop);
+      queueRoomMemberTurn(group, threadId, bot, admission, hop, queuedRoomAncestry(hop, inheritedPhoneAncestry, turnAutomation));
       leaveRound();
       return true;
     }
@@ -24330,7 +24529,7 @@ async function runGroupMemberTurnDispatch(
   // Is everyone this turn answers to the owner: the room's human, and words
   // proven to be the owner's. The same answer decides the transcript
   // (room-transcript.ts), the owner's standing material and memory: a turn
-  // that is not the owner's recalls nothing private (0.1.61).
+  // that is not the owner's recalls nothing private (0.1.61 lane T2).
   // The request this turn answers narrows it too (SPEC-P 6.1, lane E1): a
   // turn queued for words nobody proved were the owner's stays that way even
   // when an owner message arrived before it ran.
@@ -24416,7 +24615,8 @@ async function runGroupMemberTurnDispatch(
         // orchestration, automation, continuations): a retained refusal still checking:pending is terminal even when proven unwritten.
         const pendingTerminal = retainedRefusalPending(verdict) && !(roomOwnerAudience && roomMinimalInput !== undefined);
         if (!submissionBoundary.refusePreparation(error) && (pendingTerminal || !submissionBoundary.sealUnwritten(error, instance.adapter.capabilities.fencedWrites))) ledgerLease.onLedgerRefused(verdict);
-      }, database());
+        // 1.0.21 cause22: a room turn answering only the owner is the owner's own turn for its release budget (never stopped for bookkeeping)
+      }, database(), undefined, roomOwnerAudience && roomMinimalInput !== undefined);
   };
   const roomStoredMemoryMode = memoryState().mode;
   if (roomStoredMemoryMode !== "active") recallHeld = false;
@@ -24478,7 +24678,7 @@ async function runGroupMemberTurnDispatch(
   const skills = pinnedProcedures.catalogue;
   // Without memory's own transcript (prepareRoomMemory runs only when memory
   // is active): what the owner forgot stays withheld even when memory is
-  // not active, and skill choice reads the same lines (0.1.61).
+  // not active, and skill choice reads the same lines (0.1.61 lane T2).
   // Read again, by the same rule, once setup's awaits are behind it
   // (prepareRoomMemory) and once more at every write (the submission fence).
   const roomFloorNow = (reading: LineageAllowance) => {
@@ -24521,9 +24721,26 @@ async function runGroupMemberTurnDispatch(
       audienceSkills,
     ), ...attachedSkillsFor(bot, skills)],
   );
-  // The owner's own phone, for the owner's audience only, as in a 1:1 turn.
+  // PHONEAUD: whether this room turn's chain was automation (a goal or routine run, a wake, an unattended or automation-provenance request);
+  // decided once here, read by the paired phone below and recorded for the hops this turn starts
+  const roomTurnAncestry = automationAncestry({
+    automationThread: Boolean(orchestration) || isUnattended(threadId) || routines?.isActiveThread(threadId) === true,
+    // the mark the request took when it was queued (askBotRoute), its own or its root request's: the only carrier left once the owner speaks
+    // in the asking thread (a routine's run clears the unattended mark; a bot's request is not background)
+    // arbiter3 Astra 3: the actual request needs proof. A true mark on it or its root restricts; an unmarked request (restored, legacy,
+    // evicted, or a member summoned with no resolved ancestry) restricts unless it proves the owner's own send. G2: a retry or a summoned
+    // member carries the resolved ancestry of the turn before it.
+    carried: turnAutomation !== undefined || inheritedPhoneAncestry === true || roomLineageId !== undefined && (requestAutomationAncestry(roomLineageId) === true
+      || roomLineageRow?.rootId !== undefined && requestAutomationAncestry(roomLineageRow.rootId) === true
+      || requestAutomationAncestry(roomLineageId) === undefined && inheritedPhoneAncestry !== false && !roomRequestOwnerProof(threadId, roomLineageRow)),
+    unattended: roomLineageRow?.unattended,
+    chainRootThreadId: roomLineageRow?.rootThreadId && roomLineageRow.rootThreadId !== threadId ? roomLineageRow.rootThreadId : undefined, threadId,
+  });
+  // The owner's own phone, for the owner's audience only, as in a 1:1 turn, and never for a turn with automation ancestry or a project role.
+  if (!roomTurnAncestry && !roomProjectRole(group, bot.id, roomOwnerAudience)) {
   if (roomOwnerAudience && selectedSkills.some((skill) => skill.manifest.requiredCapabilities.includes("phoneMcp"))) {
     integrations.phone = phoneIntegration();
+  }
   }
   // The owner's connected apps, custom MCP servers and browser ride only a
   // turn that answers the owner, as in a 1:1 turn (humanIsOwner there, and
@@ -24580,7 +24797,7 @@ async function runGroupMemberTurnDispatch(
     // The old whole-bot test (flag off): a direct turn won the gap. Queued,
     // not skipped; the admission's claim goes back.
     roomClaim?.release();
-    queueRoomMemberTurn(group, threadId, bot, { admit: false, reason: "bot_thread_ceiling", retry: "queue", line: `${bot.name} is busy in another conversation` }, hop);
+    queueRoomMemberTurn(group, threadId, bot, { admit: false, reason: "bot_thread_ceiling", retry: "queue", line: `${bot.name} is busy in another conversation` }, hop, queuedRoomAncestry(hop, inheritedPhoneAncestry, turnAutomation));
     return true;
   }
   store.setActivity(bot.id, "working");
@@ -24769,6 +24986,8 @@ async function runGroupMemberTurnDispatch(
   const roomSessionMoved = pooledSessionAudiences.changed(threadId, instance.instanceId, roomSessionAudience);
   // a peer this room turn asks or delegates to inherits the answer
   ownerSurfacesByThread.set(threadId, roomOwnerAudience);
+  // PHONEAUD: and whether its chain was automation (a goal or routine run, a wake, an unattended or automation-provenance request)
+  recordAutomationAncestry(threadId, roomTurnAncestry);
   const roomTranscriptOwner = roomOwnerAudience;
   const roomStanding = standingContextParts(bot, { partition: bot.partitionedAt === undefined ? undefined : threadPartition(bot, threadId), ownerAudience: roomOwnerAudience, fileTools: Boolean(workspace), unattended: Boolean(orchestration) || isUnattended(threadId) });
   const roomLayers: ShapeLayer[] = [
@@ -24834,7 +25053,7 @@ async function runGroupMemberTurnDispatch(
   }
   let replyText = "";
   // Why this member's turn failed, if it did: the room gets one line from
-  // Murage saying so, whatever the tool-call setting (0.1.61, F9).
+  // Murage saying so, whatever the tool-call setting (0.1.61 lane T, F9).
   let turnFailure: string | undefined;
   // D7: the room's ONE row for a blocked rebuild (the resend line from the member, with Send again), posted at most once per turn
   let roomResendPosted = false;
@@ -25267,7 +25486,7 @@ async function runGroupMemberTurnDispatch(
       if (providerRoute) activeProviderSelections.set(threadId, { botId: bot.id, instanceId: instance.instanceId, route: providerRoute });
       turnEngineByThread.set(threadId, engineStamp(instance, bot.modelSelection.model, providerRoute?.connectionId));
       // Same as the direct path (SL-H H2b): removed images leave the text first.
-      const removedImages = removedImagePaths(DATA_DIR, [latestUser?.text ?? "", text]);
+      const removedImages = removedImagePaths(DATA_DIR, [latestUser?.text ?? "", text, roomMinimalInput ?? ""]);
       const imageSelectionText = withoutImageTags(latestUser?.text ?? "", removedImages);
       const namedByTurn = new Set(splitTranscriptAttachments(latestUser?.text ?? "").images);
       const removedFromTurn = removedImages.filter(path => namedByTurn.has(path));
@@ -25279,6 +25498,8 @@ async function runGroupMemberTurnDispatch(
         : undefined;
       const incomingImages = collectedImages?.images;
       const leftOut = turnImagesNotSent(imageSelectionText, collectedImages, removedFromTurn);
+      // The memory-free prompt loses the tags of removed and left-out pictures as roomTurnText does (Astra f212385: removed path).
+      const roomHumanSent = roomMinimalInput === undefined ? undefined : withoutImageTags(roomMinimalInput, [...removedImages, ...leftOut.paths]);
       // And the same sentence the direct path puts beside its image tools,
       // from what the attachments turned out to be: a room member is told
       // whether the picture is in front of it or only a path to open.
@@ -25296,6 +25517,9 @@ async function runGroupMemberTurnDispatch(
       // marked started when the adapter is called (roomFence.invoked), as on the direct path (1.0.10 C1)
       preparePinnedProcedures(bot.id, threadId, procedurePin, false, procedureContext(bot.id,threadId));
       const roomSystemLayers = [...roomLayers, shapeLayer("images", imagePrompt)];
+      // SABLE-IDENTITY-1020 (room member, as the direct turn's recoverySystemLayers): a room turn sent without remembered context is still
+      // this bot in this room. Only the stored-memory layers stay out (its notes, the team brief, the pinned procedures, the project brief); never an empty system.
+      const roomRecoveryLayers = roomSystemLayers.filter(layer => !ROOM_STORED_MEMORY_LAYERS.has(layer.id));
       // The clock rides the message, never the system prompt (nowPrompt).
       const nowLine = nowPrompt(new Date(), routineTimeZone());
       // The member's own recent work (working-context.ts), owner audience
@@ -25396,7 +25620,7 @@ async function runGroupMemberTurnDispatch(
       if (recoveryFrame) submissionBoundary.alsoCheck(() => {
         if (renderRecoveryFrame()?.text !== recoveryFrame.text) throw new Error("MEMORY_CONTEXT_REVOKED");
       });
-      let roomPrompt = roomLastResort ? messageOnlyPrompt(roomTurnLineage, { rawHumanText: roomMinimalInput, frame: speakerCorrection(threadId, bot.id), now: nowLine, serverFrame: recoveryFrame }) : buildPrompt(undefined, [promptPart(withNowLine(withLearned(withWorkingContext(speakerCorrection(threadId, bot.id) + roomTurnText, workingBlock), learnedText), nowLine), [
+      let roomPrompt = roomLastResort ? messageOnlyPrompt(roomTurnLineage, { rawHumanText: roomHumanSent, frame: speakerCorrection(threadId, bot.id), now: nowLine, serverFrame: recoveryFrame }) : buildPrompt(undefined, [promptPart(withNowLine(withLearned(withWorkingContext(speakerCorrection(threadId, bot.id) + roomTurnText, workingBlock), learnedText), nowLine), [
         // the room's own transcript is read by content only when everyone the turn answers to is the owner (roomOwnerAudience), as the
         // direct fence reads the owner's chat (directOwnerAudience); any other room keeps its audience reader (1.0.3 revoke storm, M1)
         { kind: "prefix", threadId, headLsn: roomTurnLineage.turnLsn, shown: roomOwnShownIds, held: roomContinuedSession && !roomMemoryReset && !roomSessionMoved ? roomSessionLastLsn : null, ...(roomSessionFirstLsn !== null ? { heldFrom: roomSessionFirstLsn } : {}), ...(roomOwnerAudience ? { content: true as const } : {}) } as LineageRef,
@@ -25407,20 +25631,21 @@ async function runGroupMemberTurnDispatch(
       if (activeOwnerInput !== undefined && !roomLastResort) {
         roomPrompt = buildPrompt(undefined, [...roomPrompt.parts, promptPart(activeOwnerInput, [noneRef("owner-turn")])]);
       }
-      const roomRawHumanText = roomMinimalInput;
+      const roomRawHumanText = roomHumanSent;
       const roomRecallPrepared = {
         system: joinShapeLayers(roomSystemLayers), integrations: Object.keys(integrations),
         historyPrepared: Boolean(roomRenderedView?.messages.some(message => message.id !== latestUser?.id && message.kind === "text" && message.text && !roomRenderedView?.withheld.has(message.id))),
         resumed: Boolean(roomContinuedSession && !roomMemoryReset && !roomSessionMoved),
         historyParts: roomPrompt.parts,
-        ...(roomLastResort || roomSelectiveDropped ? { memoryFree: true as const } : {}),
+        ...(roomLastResort || roomSelectiveDropped ? { memoryFree: true as const, memoryFreeSystem: joinShapeLayers(roomRecoveryLayers) } : {}),
       };
       if (roomLastResort || roomSelectiveDropped) {
         delete integrations.memory;
         roomPrompt = messageOnlyPrompt(roomTurnLineage, { rawHumanText: roomRawHumanText, frame: speakerCorrection(threadId, bot.id), now: nowLine, serverFrame: recoveryFrame });
       } else roomPrompt = buildPrompt(roomTurnLineage, roomPrompt.parts);
+      const roomFenceOmission = fenceOmissionCause({ workingChecking: working.omissions.checking, workingChanged: working.omissions.changed, workingUnknown: working.omissions.unknown, bundle: bundleFenceOmissionCount(memoryReceipt?.bundle) });
       const roomFenceNote = prepareFenceNotice(threadId, `${memoryCauseKey}:${speechPromptId ?? roomTurnLineage.turnId}`, Math.min(2, memoryRedispatch) as FenceTier,
-        (roomRenderedView?.withheld.size ?? 0) + (roomSelectiveDropped ? 1 : 0) + working.omissions.checking + working.omissions.changed + working.omissions.unknown + bundleFenceOmissionCount(memoryReceipt?.bundle), memoryRedispatch > 0 ? memoryCause : working.omissions.checking ? "checking" : working.omissions.changed ? "changed" : "unknown", roomRawHumanText !== undefined, { botId: bot.id, name: bot.name, color: bot.color }, memoryRedispatch > 0 ? memoryDiagnosis : { refused: "none", parts: 0 }, false, { key: `${memoryCauseKey}:${speechPromptId ?? roomTurnLineage.turnId}`, held: recallHeld, pin: pinMemoryLine(threadId, memoryReceipt?.bundle) !== undefined });
+        (roomRenderedView?.withheld.size ?? 0) + (roomSelectiveDropped ? 1 : 0) + working.omissions.checking + working.omissions.changed + working.omissions.unknown + bundleFenceOmissionCount(memoryReceipt?.bundle), memoryRedispatch > 0 ? memoryCause : roomFenceOmission.cause, roomRawHumanText !== undefined, { botId: bot.id, name: bot.name, color: bot.color }, memoryRedispatch > 0 ? memoryDiagnosis : { refused: "none", parts: 0 }, false, { key: `${memoryCauseKey}:${speechPromptId ?? roomTurnLineage.turnId}`, held: recallHeld, pin: pinMemoryLine(threadId, memoryReceipt?.bundle) !== undefined }, roomFenceOmission.logCause);
       // The room's retained-session decision is complete here. Bind its durable open before the engine sees the prompt.
       // Prompt construction may already have marked the turn; carry that mark across a fresh session start.
       const roomOutsideMark = turnOutsideMark(threadId);
@@ -25447,6 +25672,15 @@ async function runGroupMemberTurnDispatch(
         memoryReceipt?.accepted(!roomFencePreparing&&!roomFencePreflight);
       };
       let roomFencePreparing = false, roomFencePreflight = false;
+      // As the direct path: the owner's pictures of the message a memory-free room turn carries ride with it (memoryFreeTurnImages);
+      // a line nobody proved was the owner's carries none (Astra f212385: unproven room line). Pictures are collected from the newest
+      // line; one the carried message does not name never rides (a queued turn carries a server frame and sends none).
+      const roomTurnImages = roomLastResort || roomSelectiveDropped ? memoryFreeTurnImages(collectedImages, roomRawHumanText, roomOwnerAudience) : incomingImages;
+      const roomTurnImagePaths = collectedImages?.imagePaths.filter((_, i) => roomTurnImages?.includes(collectedImages.images[i]!)) ?? [];
+      // A picture removed after it was read is not sent: asked again at the adapter's write (SL-H; Astra f212385: removal race).
+      submissionBoundary.alsoCheck(() => {
+        if (!submissionBoundary.hasReleasedSubmission && removedAttachmentPaths(DATA_DIR, roomTurnImagePaths).length) throw turnImageUnavailable();
+      });
       submissionBoundary.alsoCheck(() => { if (!roomFencePreparing && !roomFencePreflight) roomFenceNote?.(providerTurnId); });
       if (roomLastResort) console.warn(`[memory] starting turn without recalled memory thread=${threadId} route=room`);
       return guardTurnDispatch(sendProjectUsageTurn(instance, {
@@ -25467,12 +25701,12 @@ async function runGroupMemberTurnDispatch(
         prepareSubmit: validate => submissionBoundary.prepare(() => { roomFencePreparing = true; try { validate(); } finally { roomFencePreparing = false; } }),
         beforePrepare: () => { roomFencePreflight = true; try { submissionBoundary.beforePrepare(validateRoomSubmission); } finally { roomFencePreflight = false; } },
         beforeSubmit: () => submissionBoundary.beforeSubmit(validateRoomSubmission),
-        images: roomLastResort || roomSelectiveDropped ? undefined : incomingImages,
+        images: roomTurnImages,
         providerRoute,
         memoryContext:roomLastResort || roomSelectiveDropped ? undefined : memoryReceipt?.bundle,
         threadId,
         prompt: roomPrompt,
-        system: roomLastResort || roomSelectiveDropped ? "" : joinShapeLayers(roomSystemLayers),
+        system: joinShapeLayers(roomLastResort || roomSelectiveDropped ? roomRecoveryLayers : roomSystemLayers),
         cwd,
         integrations,
         preloadBrowserTools: browserIsThePlace(readyBot.computer, Boolean(integrations.browser)),
@@ -25692,7 +25926,12 @@ async function runGroupMemberTurnDispatch(
       const current = internalCapabilities.activeGeneration(threadId);
       return current !== undefined && current !== internalGeneration;
     };
-    const settled = await settleRefusedFence(database(), roomMemoryRefusal, stopped, undefined, () => schedulePendingFenceCheck(stopped));
+    // 1.0.20 A-3: the owner's card continuation or routine in a room (hop 0, no orchestration) takes the same last resort (server frame only)
+    const roomOwnerTurn = roomOwnerAudience && (roomMinimalInput !== undefined || (hop === 0 && !orchestration && (continuationPrompt !== undefined || turnAutomation !== undefined)));
+    // MAIN-RULING local-memory-budget (cause 25): that owner turn never waits on the pending check either (one read, no timer).
+    const ownerBound = pendingWaitBound(roomOwnerTurn, roomMemoryRefusal);
+    const settled = await settleRefusedFence(database(), roomMemoryRefusal, stopped, ownerBound, () => schedulePendingFenceCheck(stopped));
+    if (!settled && ownerBound !== undefined && !stopped()) noteOwnerPendingSkip(threadId);
     if (stopped()) {
       const current = internalCapabilities.activeGeneration(threadId);
       // Stop may already have admitted a replacement with the same speaker.
@@ -25700,9 +25939,7 @@ async function runGroupMemberTurnDispatch(
       if (current && current !== internalGeneration) return false;
       outcome = "cancelled";
     }
-    // 1.0.20 A-3: the owner's card continuation or routine in a room (hop 0, no orchestration) takes the same last resort (server frame only)
-    else if (!settled && roomOwnerAudience && (roomMinimalInput !== undefined || (hop === 0 && !orchestration && (continuationPrompt !== undefined || turnAutomation !== undefined)))
-      && fenceRefusalDiagnosis(roomMemoryRefusal).refused === "checking:pending") {
+    else if (!settled && roomOwnerTurn && fenceRefusalDiagnosis(roomMemoryRefusal).refused === "checking:pending") {
       roomPendingFallback = true;
     }
     else if (!settled) {
@@ -25834,6 +26071,8 @@ async function runGroupMemberTurnDispatch(
       ownerSend,
       recallReadiness,
       recallHeld || roomHeldRedispatch,
+      // arbiter3 G2: the retry keeps this turn's resolved phone ancestry, whatever its display or warm-pool provenance says
+      roomTurnAncestry,
     );
   }
   if (outcome === "dispatch_failed" || outcome === "spend_held") await releaseUnstartedRoomTurn();
@@ -25881,6 +26120,13 @@ async function runGroupMemberTurnDispatch(
         // the summoned teammate inherits this turn's provenance: a background
         // continuation that summons another member keeps it background
         turnAutomation,
+        false,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        // arbiter3 G2: and its resolved phone ancestry (the first answer's request is settled by now), also when it is queued
+        roomTurnAncestry,
       ))) {
         return false;
       }
@@ -26620,7 +26866,7 @@ function roomSetupPending(group: GroupRecord): boolean {
 /** The reply a message quotes, as the prompt may carry it: a reply withheld
  * from bots (or, for words nobody proved are the owner's, any reply made with
  * memory) is quoted as the withheld line, like the transcript shows it
- * (0.1.61). */
+ * (0.1.61 lane T2). */
 function replyForPrompt(threadId: string, target: Message | undefined, notOwnerAudience: boolean): Message | undefined {
   if (!target || target.role !== "bot" || !target.text) return target;
   // (a send that is not a turn start has an allowance of its own)
@@ -28847,6 +29093,15 @@ function rosterAudience(req: IncomingMessage, url: URL): RosterAudience {
   if (requestSurface(req.headers, url.searchParams) === "desktop") return "owner-desktop";
   return companionAuthorized(req.headers) || doorAuthorized(req.headers) ? "owner-scoped" : "other";
 }
+/** CTXREV H2 A-2 (cause1 r6): the kept reply of an owner turn whose held context an own privacy revoke withdrew mid-turn is the owner's
+ * alone (Sean revokekeep). The owner's own surfaces (this desktop, the paired phone; never a script's grant) read it; every other caller
+ * of a transcript page, an around window, a branch page or an export (an MCP grant or door key, a bot's own shell) gets the withheld line.
+ * The roster (/api/bots page and sidebar line, a script's grant included) and the routes that answer a bot or room page (task switch, open
+ * cards, import, share, channel switch/delete) take the same gate (cause1-fix-roster). A lookup that fails withholds (fail closed). */
+function hiddenReplyGate(req: IncomingMessage, url: URL, threadId: string): HiddenReply | undefined {
+  if (!grantOfRequest.has(req) && (requestSurface(req.headers, url.searchParams) === "desktop" || companionAuthorized(req.headers))) return undefined;
+  return messageId => { try { return replyHiddenFromBots(database(), threadId, messageId); } catch { return true; } };
+}
 /** This opt-in is for the owner's authenticated private task view. Shared tasks and channel runs keep the conservative projection. */
 function ownerOnlyTranscript(req: IncomingMessage, url: URL, threadId: string): boolean {
   if (grantOfRequest.has(req) || (requestSurface(req.headers, url.searchParams) !== "desktop" && !companionAuthorized(req.headers))) return false;
@@ -30099,7 +30354,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       let client: ReturnType<BrowserExtensionClients["authorize"]>;
       try { client = browserExtensionClients().authorize(String(req.headers["x-murage-browser-client"] ?? ""), String(req.headers.authorization ?? "").replace(/^Bearer /, "")); }
       catch { return json(res, 403, { error: "Browser client is disabled, revoked or unpaired." }); }
-      const parsed = z.object({ method: z.enum(["tools/list", "tools/call"]), params: z.object({ name: z.string().max(128).optional(), arguments: z.record(z.string(), z.unknown()).optional() }).strict().optional() }).strict().safeParse(await readBody(req));
+      const parsed = z.object({ method: z.enum(["tools/list", "tools/call"]), params: z.object({ name: z.string().max(128).optional(), arguments: z.record(z.string(), z.unknown()).optional() }).strict().optional() }).strict().safeParse(await readBody(req, Number.POSITIVE_INFINITY));
       if (!parsed.success) return json(res, 400, { error: "Invalid browser client request." });
       const body = parsed.data;
       const bot = store.bot(client.botId);
@@ -30455,35 +30710,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
     // discover peers and hand a message to one. Not part of the public API.
     // Dedicated control authority. This response terminates at the release
     // client, never at the ordinary tool-response facade or engine stdin.
-    if (path === TURN_RELEASE_VERDICT_PATH) {
-      const claim = internalCapabilities.resolve(req.headers.authorization);
-      const control = claim && internalCapabilities.releaseControl(claim);
-      if (method !== "POST" || !claim || !control) {
-        logSwallowedConsumingError("http.turn-release:unauthorized", Object.assign(new Error("TURN_RELEASE_UNAUTHORIZED"), {
-          code: method !== "POST" ? "method" : !claim ? "no-claim" : "no-control" }));
-        if (claim) proxyReleaseAuthority.seal(claim);
-        return denyConsumingHttp(res);
-      }
-      const seal = () => proxyReleaseAuthority.seal(claim);
-      const deadline = setTimeout(() => { seal(); req.destroy(); }, 5000);
-      deadline.unref();
-      try {
-        req.once("aborted", seal);
-        res.once("close", () => { if (!res.writableFinished) seal(); });
-        res.once("error", seal);
-        const body = await readBody(req, 16 * 1024 * 1024 + 1024);
-        if (body && typeof body === "object" && (body as { operation?: unknown }).operation === "upstream") {
-          proxyReleaseAuthority.reserveUpstream(claim, body);
-          return json(res, 200, { reserved: true });
-        }
-        const envelope = proxyReleaseAuthority.verdict(claim, body);
-        return json(res, 200, envelope);
-      } catch (error) {
-        logSwallowedConsumingError("http.turn-release", error);
-        seal();
-        return denyConsumingHttp(res);
-      } finally { clearTimeout(deadline); }
-    }
+    if (path === TURN_RELEASE_VERDICT_PATH) return await handleTurnReleaseDoor(req, res, { capabilities: internalCapabilities, authority: proxyReleaseAuthority, json });
     if (path.startsWith("/api/internal/")) {
       const internalClaim = requestClaim;
       if (!internalClaim) {
@@ -30546,7 +30773,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
         if(method!=="POST"||!internalCapabilities.isActive(internalClaim))return localJson(res,401,{error:"MCP capability is no longer active"});
         const mounts=customMcpServerDescriptors(cfg),name=wipeMetadata[1]!;
         if(!(name in mounts.stdio)&&!(name in mounts.remote))return localJson(res,403,{error:"MCP server is not mounted"});
-        const body=z.object({tools:z.array(z.object({tool:z.string().max(200),destructive:z.boolean(),bulk:z.boolean()}).strict()).max(8192),replace:z.boolean()}).strict().parse(await readBody(req,2_000_000));
+        const body=z.object({tools:z.array(z.object({tool:z.string().max(200),destructive:z.boolean(),bulk:z.boolean()}).strict()).max(8192),replace:z.boolean()}).strict().parse(await readBody(req,Number.POSITIVE_INFINITY));
         const ok=recordMcpWipeHints(internalClaim.threadId,name,body.tools,body.replace);
         return localJson(res,ok?200:400,{ok});
       }
@@ -30556,9 +30783,17 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       if (path === PROJECT_PROPOSE_ROUTE) {
         if (!internalCapabilities.isActive(internalClaim)) return localJson(res, 401, { error: "internal turn capability is no longer active" });
         // NOLIMITS v1 V6: this route answers before the own-tool step below, so it takes the same step here
-        const proposeHeld = ownToolGate({ threadId: internalClaim.threadId, botId: internalClaim.botId, tool: "project_propose", authority: await issueDecisionAuthority(internalClaim), ...ownPermissionFacts(internalClaim.botId, internalClaim.threadId, internalClaim.generation), lane: ownLaneTurn(internalClaim.botId, internalClaim.threadId, internalClaim.generation) });
+        // propose-500: an ended turn or a Chief that lost its office is refused before any authority step
+        if (!chiefProposals.holds(internalClaim.threadId, internalClaim.generation, internalClaim.botId)) return localJson(res, 403, { error: "This proposal turn has ended." });
+        const proposalScope: ProposalAuthorityScope = { threadId: internalClaim.threadId, generation: internalClaim.generation, botId: internalClaim.botId, open: true };
+        const proposeAuthority = await proposalAuthorityScope.run(proposalScope, () => issueDecisionAuthority(internalClaim)).finally(() => { proposalScope.open = false; });
+        const proposeHeld = ownToolGate({ threadId: internalClaim.threadId, botId: internalClaim.botId, tool: "project_propose", authority: proposeAuthority, ...ownPermissionFacts(internalClaim.botId, internalClaim.threadId, internalClaim.generation), lane: ownLaneTurn(internalClaim.botId, internalClaim.threadId, internalClaim.generation) });
         if (proposeHeld) return localJson(res, 403, { error: proposeHeld.refuse });
-        const submitted = chiefProposals.submit(internalClaim.threadId, internalClaim.generation, await readBody(req));
+        const proposalBody = await readBody(req, Number.POSITIVE_INFINITY);
+        // The authority holds through delivery: no await from here to submit. A capability revoked during the body read is refused
+        // here; a Chief that lost its office during the read (even if it has it back) is refused by submit itself.
+        if (!internalCapabilities.isActive(internalClaim)) return localJson(res, 401, { error: "internal turn capability is no longer active" });
+        const submitted = chiefProposals.submit(internalClaim.threadId, internalClaim.generation, proposalBody);
         return localJson(res, submitted.status, submitted.body);
       }
       const requireActiveInternal = () => {
@@ -30593,7 +30828,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
         if (method === "POST" && (path === "/api/internal/create-bot" || path === "/api/internal/bot-management" || path === "/api/internal/device/call" || path === "/api/internal/memory/save" || path === "/api/internal/memory/propose-correction"
           || path === "/api/internal/project/card-manage" || path === "/api/internal/project/assign"
           || (method === "POST" && LISTING_RPC_MOUNTS.has(path)))) {
-          const read = await readBody(req);
+          const read = await readBody(req, Number.POSITIVE_INFINITY);
           preReadBodies.set(req, { body: read, bytes: Buffer.byteLength(JSON.stringify(read ?? null)) });
           if (read && typeof read === "object" && !Array.isArray(read)) ownBody = read as Record<string, unknown>;
         }
@@ -30740,7 +30975,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       requireActiveInternal();
 
       if (path === "/api/internal/register-artifact" && method === "POST") {
-        const body = z.object({ relativePath: z.string().min(1).max(4096), name: z.string().min(1).max(200).optional() }).strict().parse(await readBody(req));
+        const body = z.object({ relativePath: z.string().min(1).max(4096), name: z.string().min(1).max(200).optional() }).strict().parse(await readBody(req, Number.POSITIVE_INFINITY));
         requireActiveInternal();
         const scope = artifactScopes().find(scope => scope.botId === internalClaim.botId && scope.threadId === internalClaim.threadId && scope.managedOutput !== true);
         if (!scope) return localJson(res, 404, { error: "This task has no file workspace." });
@@ -30758,7 +30993,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       // run (run:<runId>, shared with the run's failed / needs-you fact), any other turn on its generation.
       if (path === "/api/internal/needs-owner-now") {
         if (method !== "POST") return localJson(res, 405, { error: "needs_owner_now requires POST" });
-        const parsed = z.object({ line: z.string().max(2000) }).strict().safeParse(await readBody(req, 16 * 1024));
+        const parsed = z.object({ line: z.string().max(2000) }).strict().safeParse(await readBody(req, Number.POSITIVE_INFINITY));
         requireActiveInternal();
         if (parsed.success) botCalls.fact({ kind: "needs_owner_now", botId: internalClaim.botId, threadId: internalClaim.threadId, runId: needsOwnerNowRunId(String(internalClaim.generation), callRunByTurn.get(String(internalClaim.generation)) ?? routineRunByTurn.get(String(internalClaim.generation)) ?? currentTurnRoutineRunId(internalClaim.threadId)), line: parsed.data.line, at: Date.now(), outside: turnOutsideRead(internalClaim.threadId) });
         res.setHeader("Cache-Control", "no-store");
@@ -30769,7 +31004,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       // voice, left in this conversation as an audio message and held for a
       // channel that is waiting on this turn.
       if (path === "/api/internal/voice-note" && method === "POST") {
-        const body = z.object({ text: z.string().min(1).max(VOICE_NOTE_MAX_CHARS), title: z.string().min(1).max(120).optional() }).strict().parse(await readBody(req));
+        const body = z.object({ text: z.string().min(1).max(VOICE_NOTE_MAX_CHARS), title: z.string().min(1).max(120).optional() }).strict().parse(await readBody(req, Number.POSITIVE_INFINITY));
         requireActiveInternal();
         if (!admitVoiceNote(`${internalClaim.threadId}:${internalClaim.generation}`)) {
           return localJson(res, 429, { error: `Only ${VOICE_NOTES_PER_TURN} voice notes per turn. Put the rest in your reply.` });
@@ -30796,7 +31031,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       // a place the owner's own latest message names, and always with a note
       // in the chat saying exactly what was allowed.
       if (path === "/api/internal/stop-line-allowance" && method === "POST") {
-        const body = z.object({ kind: z.enum(["delete", "message", "pay"]), place: z.string().min(1).max(500), app: z.string().min(1).max(60).optional() }).strict().parse(await readBody(req));
+        const body = z.object({ kind: z.enum(["delete", "message", "pay"]), place: z.string().min(1).max(500), app: z.string().min(1).max(60).optional() }).strict().parse(await readBody(req, Number.POSITIVE_INFINITY));
         requireActiveInternal();
         if (fullAccessTurnOrigin(internalClaim.threadId) !== "owner" || internalClaim.depth !== 0 || internalEventId) {
           return localJson(res, 403, { error: "Only the owner can allow this, in a conversation they are having with you right now. Ask the owner to confirm it on the card instead." });
@@ -30841,7 +31076,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
           return toolJson(res, 200, internalClaim.threadId, { blocks }, memoryRefs(blocks.map(block => imageLibraryRef(actor.botId, "prompt-block", String(block.name)))));
         }
         if (path === "/api/internal/image-prompt-blocks" && method === "POST") {
-          const body = z.object({ name: z.string().max(64), text: z.string().max(IMAGE_PROMPT_HARD_MAX + 1_000) }).strict().parse(await readBody(req, 2_000_000));
+          const body = z.object({ name: z.string().max(64), text: z.string().max(IMAGE_PROMPT_HARD_MAX + 1_000) }).strict().parse(await readBody(req, Number.POSITIVE_INFINITY));
           requireActiveInternal();
           const saved = savePromptBlock(database(), { scope: "bot", botId: actor.botId, name: body.name, text: body.text, createdBy: `bot:${internalClaim.botId}` });
           // the block's words are the bot's, written in this turn: they rest on it (DESIGN-WRITETIME 2.5)
@@ -30861,7 +31096,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
           return toolJson(res, 200, internalClaim.threadId, { packs }, memoryRefs(packs.map(pack => imageLibraryRef(actor.botId, "reference-pack", String(pack.name)))));
         }
         if (path === "/api/internal/image-reference-packs" && method === "POST") {
-          const body = z.object({ name: z.string().max(64), referenceIds: z.array(z.string().max(180)).min(1).max(IMAGE_GENERATION_REFERENCE_MAX) }).strict().parse(await readBody(req));
+          const body = z.object({ name: z.string().max(64), referenceIds: z.array(z.string().max(180)).min(1).max(IMAGE_GENERATION_REFERENCE_MAX) }).strict().parse(await readBody(req, Number.POSITIVE_INFINITY));
           requireActiveInternal();
           const references = await imageReferences(store, internalClaim.threadId, body.referenceIds, requireActiveInternal);
           const saved = saveReferencePack(database(), DATA_DIR, { scope: "bot", botId: actor.botId, name: body.name, references, createdBy: `bot:${internalClaim.botId}` });
@@ -30874,8 +31109,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       if ((path === "/api/internal/publish-site" || path === "/api/internal/take-down-site") && method === "POST") {
         const takeDown = path === "/api/internal/take-down-site";
         const body = takeDown
-          ? z.object({ siteId: z.string().min(1).max(64), deployId: z.string().min(1).max(64).optional() }).strict().parse(await readBody(req))
-          : z.object({ folder: z.string().max(300).optional(), name: z.string().max(80).optional(), siteId: z.string().max(64).optional() }).strict().parse(await readBody(req));
+          ? z.object({ siteId: z.string().min(1).max(64), deployId: z.string().min(1).max(64).optional() }).strict().parse(await readBody(req, Number.POSITIVE_INFINITY))
+          : z.object({ folder: z.string().max(300).optional(), name: z.string().max(80).optional(), siteId: z.string().max(64).optional() }).strict().parse(await readBody(req, Number.POSITIVE_INFINITY));
         requireActiveInternal();
         // Putting something on the internet is the owner's decision, on a turn the owner is at.
         if (!imageLibraryOwnerAudience(internalClaim)) return localJson(res, 403, { error: "Publishing is only available in a conversation with the owner." });
@@ -30906,7 +31141,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
           width: z.number().int().optional(), height: z.number().int().optional(), fit: z.enum(["nearest", "exact"]).optional(), n: z.number().int().optional(),
           outputFormat: z.enum(["png", "jpeg", "webp"]).optional(), outputCompression: z.number().int().optional(), background: z.enum(["transparent"]).optional(),
           seed: z.number().int().optional(), negativePrompt: z.string().max(IMAGE_NEGATIVE_PROMPT_MAX).optional(), condensedFromChars: z.number().int().optional(),
-          referenceIds: z.array(z.string().max(180)).max(64).optional() }).strict().parse(await readBody(req));
+          referenceIds: z.array(z.string().max(180)).max(64).optional() }).strict().parse(await readBody(req, Number.POSITIVE_INFINITY));
         requireActiveInternal();
         // A saved block or pack is the owner's: refused before anything is read.
         const libraryRefusal = imageLibraryRouteRefusal({ path, body, claim: internalClaim });
@@ -30958,7 +31193,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
         } catch (error) { noteToolBudget(error); throw error; } finally { clearInterval(revoked); res.off("close", disconnected); }
       }
       if (method === "POST" && path === "/api/internal/web-read") {
-        const body = await readBody(req);
+        const body = await readBody(req, Number.POSITIVE_INFINITY);
         assertInternalIdentity(body);
         requireActiveInternal();
         try {
@@ -30974,7 +31209,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
         }
       }
       if (method === "POST" && path === "/api/internal/web-search") {
-        const body = await readBody(req);
+        const body = await readBody(req, Number.POSITIVE_INFINITY);
         assertInternalIdentity(body);
         requireActiveInternal();
         const provider = cfg.webSearch?.provider ?? "engine";
@@ -31008,7 +31243,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
         } finally { clearInterval(revoked); res.off("close", disconnected); }
       }
       if (path === IMAGE_REFERENCE_ROUTE) {
-        const delegated = { method, path, url, headers: req.headers, desktop: false, readBody: (maxBytes?: number) => readBody(req, maxBytes) };
+        const delegated = { method, path, url, headers: req.headers, desktop: false, readBody: (maxBytes = Number.POSITIVE_INFINITY) => readBody(req, maxBytes) };
         return sendDelegated(res, method, await resolveImageReferenceRoute(delegated, {
           botId: internalClaim.botId, threadId: internalClaim.threadId, generation: internalClaim.generation,
           turnId: internalCapabilities.providerTurnOf(internalClaim.threadId, internalClaim.generation),
@@ -31023,7 +31258,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
         const registry = phoneRegistryNow();
         // Not offered (flag off, Cloud home, shared workspace): the same answer as an unknown route, and nothing is read.
         if (!registry) return localJson(res, 200, { ok: false, code: "off", text: "Phone tools are off. Turn them on in Settings → Feature previews → Phone tools." });
-        const parsed = z.object({ tool: z.string().max(64), args: z.unknown() }).strict().safeParse(await readBody(req));
+        const parsed = z.object({ tool: z.string().max(64), args: z.unknown() }).strict().safeParse(await readBody(req, Number.POSITIVE_INFINITY));
         // Asked again after the body's await: phone tools turned off while it was read must not open a job behind the revoke. Nothing awaits from here to the job.
         if (!phoneRegistryNow()) return localJson(res, 200, { ok: false, code: "off", text: "Phone tools are off. Turn them on in Settings → Feature previews → Phone tools." });
         const result = !parsed.success || !(PHONE_TOOL_NAMES as readonly string[]).includes(parsed.data.tool)
@@ -31055,7 +31290,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
           && hostControlRevision === revision
           && !store.bots.some(bot => botUsesHostComputer(bot.computer) && computerControl.snapshot(bot.id).held);
         if (!authorized()) return localJson(res, 403, { error: "computer turn is no longer authorized or a person has control" });
-        const body = z.object({ method: z.enum(["tools/list", "tools/call"]), params: z.record(z.string(), z.unknown()).optional() }).strict().parse(await readBody(req));
+        const body = z.object({ method: z.enum(["tools/list", "tools/call"]), params: z.record(z.string(), z.unknown()).optional() }).strict().parse(await readBody(req, Number.POSITIVE_INFINITY));
         requireActiveInternal();
         // A bot on Auto reaches this computer only once its owner has said so
         // (server/host-computer-consent.ts). Listing tools touches nothing, so
@@ -31130,7 +31365,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
           && builtInBrowserEnabled(cfg) && store.bot(entry.botId)?.browser !== false
           && store.bot(entry.botId)?.browserProfile === entry.profile;
         if (!authorized()) return localJson(res, 403, { error: "browser turn is no longer authorized" });
-        const body = await readBody(req); requireActiveInternal();
+        const body = await readBody(req, Number.POSITIVE_INFINITY); requireActiveInternal();
         res.once("close", disconnected);
         if (res.destroyed) disconnected();
         let result: unknown;
@@ -31219,7 +31454,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       url.searchParams.set("botId", internalClaim.botId);
       url.searchParams.set("fromThreadId", internalClaim.threadId);
       const readInternalBody = async () => {
-        const body = await readBody(req);
+        const body = await readBody(req, Number.POSITIVE_INFINITY);
         requireActiveInternal();
         if (!body || typeof body !== "object" || (Array.isArray(body) && path !== "/api/internal/connectors/mcp")) {
           throw Object.assign(new Error("invalid internal request body"), { status: 400 });
@@ -32097,6 +32332,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
             throw error;
           }
           if (!relayed.ok) {
+            // 1.0.21 cause6: the one line that names why a call to an owner's server failed (name, method and code words only).
+            console.warn(`[mcp-relay] call failed server=${name} method=${String(valid.message.method ?? "response").toLowerCase().replace(/[^a-z0-9_/.-]+/g, "-").slice(0, 48)} code=${relayed.body.code} status=${relayed.status}`);
             if (serviceNoLimits(internalClaim.generation, internalClaim.threadId, internalClaim.botId) && ['sign-in-ended', 'needs-sign-in', 'needs-more-access', 'needs-key', 'key-rejected'].includes(relayed.body.code)) {
               return localJson(res, relayed.status, { code: relayed.body.code, error: `${name} is signed out; turn it on in App Settings → Connections → Your MCP servers.` });
             }
@@ -32557,7 +32794,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       }
       const group = ensureCalendarCallRoom(call);
       // the newest page with `hasMore`, like every other room open; older rows page back
-      return json(res, 200, { group: pagedGroupWithThread(group, SWITCH_FRAME_PAGE, takesCardsBeside(req.headers, url.searchParams)) });
+      return json(res, 200, { group: pagedGroupWithThread(group, SWITCH_FRAME_PAGE, takesCardsBeside(req.headers, url.searchParams), hiddenReplyGate(req, url, group.threadId)) });
     }
     const calendarCallMatch = path.match(/^\/api\/calendar-calls\/([\w-]+)$/);
     if (calendarCallMatch && method === "PATCH") {
@@ -32769,7 +33006,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       if (grantBotId) {
         const only = store.bots.filter(bot => bot.id === grantBotId && visibleToCompanion(store, { scope: "bot", botId: bot.id }));
         return json(res, 200, {
-          bots: only.map(bot => sidebar ? sidebarBot(bot) : pagedPublicBot(bot, limit, takesCardsBeside(req.headers, url.searchParams))),
+          bots: only.map(bot => {
+            const hiddenReply = hiddenReplyGate(req, url, bot.threadId);
+            return sidebar ? sidebarBot(bot, false, hiddenReply) : pagedPublicBot(bot, limit, takesCardsBeside(req.headers, url.searchParams), false, false, hiddenReply);
+          }),
           groups: [],
           computerControl: {},
           sidebarSectionOrder: null,
@@ -32790,12 +33030,16 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
         pendingSends: pendingSendsSnapshot(new Set(bots.map((bot) => bot.id)), new Set(groups.map((group) => group.id))),
         bots: bots.map(bot => {
           const ownerOnly = (sidebar || limit > 0) && ownerOnlyTranscript(req, url, bot.threadId);
-          return sidebar ? sidebarBot(bot, ownerOnly) : pagedPublicBot(bot, limit, takesCardsBeside(req.headers, url.searchParams), roster, ownerOnly);
+          const hiddenReply = hiddenReplyGate(req, url, bot.threadId);
+          return sidebar ? sidebarBot(bot, ownerOnly, hiddenReply) : pagedPublicBot(bot, limit, takesCardsBeside(req.headers, url.searchParams), roster, ownerOnly, hiddenReply);
         }),
-        groups: groups.map((g) => sidebar ? sidebarGroup(g) : ({
-          ...publicGroupState(g, ROSTER_TASK_WINDOW),
-          ...groupPageWithCards(g.threadId, limit, takesCardsBeside(req.headers, url.searchParams)),
-        })),
+        groups: groups.map((g) => {
+          const hiddenReply = hiddenReplyGate(req, url, g.threadId);
+          return sidebar ? sidebarGroup(g, hiddenReply) : ({
+            ...publicGroupState(g, ROSTER_TASK_WINDOW),
+            ...groupPageWithCards(g.threadId, limit, takesCardsBeside(req.headers, url.searchParams), hiddenReply),
+          });
+        }),
         computerControl: Object.fromEntries(
           bots.map((bot) => {
             const snapshot = computerControl.snapshot(bot.id);
@@ -32827,7 +33071,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
         return json(res, 404, { error: "no such conversation" });
       }
       const outside = store.openCardsOutsideStatus(threadId, [{ id: "" }]);
-      return json(res, 200, wireThread(store, threadId, { activeLeafId: store.activeLeafOf(threadId), openCards: outside.cards, pending: outside.pending }));
+      return json(res, 200, wireThread(store, threadId, { activeLeafId: store.activeLeafOf(threadId), openCards: outside.cards, pending: outside.pending }, { hiddenReply: hiddenReplyGate(req, url, threadId) }));
     }
 
     // U36: whether a send this device pinned to a draft reached the server, for a reloaded tab (read only). The same
@@ -32854,6 +33098,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
         return json(res, 404, { error: "no such conversation" });
       }
       const ownerOnly = ownerOnlyTranscript(req, url, threadId);
+      const hiddenReply = hiddenReplyGate(req, url, threadId);
       const limit = pageSize(url.searchParams.get("limit"));
       if (limit === null) return json(res, 400, { error: "limit must be a non-negative whole number" });
       const before = url.searchParams.get("before");
@@ -32869,10 +33114,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
         const switchLimit = limit ?? DEFAULT_PAGE;
         const version = threadVersions.token();
         const ids = threadVersions.since(threadId, url.searchParams.get("since"), switchLimit);
-        if (ids) return json(res, 200, wireThread(store, threadId, { delta: true, version, activeLeafId: store.leafOf(threadId), messages: store.messagesByIds(threadId, ids) }, { ownerOnly }));
+        if (ids) return json(res, 200, wireThread(store, threadId, { delta: true, version, activeLeafId: store.leafOf(threadId), messages: store.messagesByIds(threadId, ids) }, { ownerOnly, hiddenReply }));
         const beside = takesCardsBeside(req.headers, url.searchParams);
         const page = transcriptPage(store, threadId, switchLimit, beside);
-        return json(res, 200, { ...wirePage(store, threadId, page, beside, true, ownerOnly), activeLeafId: page.activeLeafId, version });
+        return json(res, 200, { ...wirePage(store, threadId, page, beside, true, ownerOnly, hiddenReply), activeLeafId: page.activeLeafId, version });
       }
       // The next page back of a branch page: the rows of the active branch from
       // this ancestor up, by parent links (Store.branchPage), with the cursor
@@ -32882,16 +33127,16 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
         const branch = store.branchPage(threadId, limit ?? DEFAULT_PAGE, branchFrom);
         if (!branch) return json(res, 404, { error: "no such message" });
         // a branch page is in parent-link order: gated legacy: no number on the rows or the envelope (bots stay legacy here)
-        return json(res, 200, wireThread(store, threadId, { messages: branch.messages, hasMore: branch.hasMore, ...(branch.olderFrom ? { olderFrom: branch.olderFrom } : {}) }, { legacy: true, ownerOnly }));
+        return json(res, 200, wireThread(store, threadId, { messages: branch.messages, hasMore: branch.hasMore, ...(branch.olderFrom ? { olderFrom: branch.olderFrom } : {}) }, { legacy: true, ownerOnly, hiddenReply }));
       }
       if (around) {
-        const window = messageWindow(threadId, around, limit ?? DEFAULT_PAGE, ownerOnly);
+        const window = messageWindow(threadId, around, limit ?? DEFAULT_PAGE, ownerOnly, hiddenReply);
         if (!window) return json(res, 404, { error: "no such message" });
         return json(res, 200, window);
       }
       // An unknown cursor must not silently answer with the newest page —
       // the client would paginate in a circle and never reach the top.
-      const page = messagePage(threadId, limit ?? DEFAULT_PAGE, before, ownerOnly);
+      const page = messagePage(threadId, limit ?? DEFAULT_PAGE, before, ownerOnly, hiddenReply);
       if (!page) return json(res, 404, { error: "no such message" });
       return json(res, 200, page);
     }
@@ -33276,11 +33521,12 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       // Read and write the branch in slices. Outside the owner's private
       // view, export the same conservative projection as an ordinary page.
       const reader = store.branchExportReader(threadId);
+      const hiddenReply = hiddenReplyGate(req, url, threadId);
       await streamThreadExport({
-        res, reader: ownerOnlyTranscript(req, url, threadId) ? reader : {
+        res, reader: ownerOnlyTranscript(req, url, threadId) && !hiddenReply ? reader : {
           next: budgetMs => {
             const page = reader.next(budgetMs);
-            return { ...page, messages: page.messages.map(row => sanitizeBotDisplayMessage(row, storedRowDisplayMetadata(row)) as unknown as Message) };
+            return { ...page, messages: page.messages.map(stored => { const row = withholdHiddenReply(stored, hiddenReply); return sanitizeBotDisplayMessage(row, storedRowDisplayMetadata(row)) as unknown as Message; }) };
           },
         }, format, name: title, threadId, filename, ...exportSpeakers(userName, bot?.name),
       });
@@ -34309,9 +34555,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
         // trips the single-holder guard when someone else took the chair.
         const archivedBots = archived.flatMap(({ id }) => {
           const bot = store.patchBot(id, { hidden: true, chiefOfStaff: false });
-          return bot ? [publicBot(bot)] : [];
+          return bot ? [publicBot(bot, hiddenReplyGate(req, url, bot.threadId))] : [];
         });
-        const publicBots = importedBots.map((bot) => publicBot(store.bot(bot.id)!));
+        const publicBots = importedBots.map((bot) => publicBot(store.bot(bot.id)!, hiddenReplyGate(req, url, bot.threadId)));
         for (const bot of archivedBots) broadcast({ kind: "bot", bot });
         for (const bot of publicBots) broadcast({ kind: "bot", bot });
 
@@ -34510,7 +34756,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       // as it always was, and only that branch materializes it.
       const responseGroup = requestedMessages === "0"
         ? publicGroupState(switched)
-        : pagedGroupWithThread(switched, switchLimit ?? SWITCH_FRAME_PAGE, takesCardsBeside(req.headers, url.searchParams));
+        : pagedGroupWithThread(switched, switchLimit ?? SWITCH_FRAME_PAGE, takesCardsBeside(req.headers, url.searchParams), hiddenReplyGate(req, url, switched.threadId));
       return json(res, 200, { group: responseGroup });
     }
     if (m && method === "PATCH") {
@@ -34553,7 +34799,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       // like a switch frame.
       broadcastGroupPage(updated.id, (current, beside) => pagedGroupWithThread(current, SWITCH_FRAME_PAGE, beside));
       // the channel's next conversation as the newest page, like the frame above (older rows page back)
-      return json(res, 200, { group: pagedGroupWithThread(updated, SWITCH_FRAME_PAGE, takesCardsBeside(req.headers, url.searchParams)), ...deletionLeftovers(report) });
+      return json(res, 200, { group: pagedGroupWithThread(updated, SWITCH_FRAME_PAGE, takesCardsBeside(req.headers, url.searchParams), hiddenReplyGate(req, url, updated.threadId)), ...deletionLeftovers(report) });
     }
 
     m = path.match(/^\/api\/groups\/([\w-]+)$/);
@@ -35196,7 +35442,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       if (!mayReadThread(req, url, m[1])) return json(res, 404, { error: "no such message" });
       const patched = store.toggleReaction(m[1], m[2], emoji, typeof body.by === "string" ? body.by : "user");
       if (!patched) return json(res, 404, { error: "no such message" });
-      return json(res, 200, wireThread(store, m[1], { message: patched }, { slim: false }));
+      // a reaction patches someone else's row: the answer is gated like a page read (cause1-fix-roster)
+      return json(res, 200, wireThread(store, m[1], { message: patched }, { slim: false, hiddenReply: hiddenReplyGate(req, url, m[1]) }));
     }
     // Owner team management (server/team-sections.ts). Desktop only, like
     // every other route that changes who leads and who can reach whom.
@@ -35645,7 +35892,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       const grantBotId = grantOfRequest.get(req)?.botId;
       const visible = bot && (grantBotId ? grantBotId === bot.id : requestSurface(req.headers, url.searchParams) === "desktop" || visibleToCompanion(store, { scope: "bot", botId: bot.id }));
       if (!bot || !visible) return json(res, 404, { error: "no such bot" });
-      const sidebarLine = sidebarLineFor(bot.threadId, "leaf", ownerOnlyTranscript(req, url, bot.threadId));
+      const sidebarLine = sidebarLineFor(bot.threadId, "leaf", ownerOnlyTranscript(req, url, bot.threadId), hiddenReplyGate(req, url, bot.threadId));
       return json(res, 200, { bot: { ...wireBot(bot, ROSTER_TASK_WINDOW), ...(sidebarLine ? { sidebarLine } : {}), tasksSeq: taskDelta.seq(bot.id), tasksEpoch: taskDelta.epoch } });
     }
     if (m && method === "PATCH") {
@@ -36518,7 +36765,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       // an existing bot: its newest page, never its whole conversation
       broadcastPage("bot", (beside) => pagedPublicBot(store.bot(target.id)!, SWITCH_FRAME_PAGE, beside));
       return json(res, 200, {
-        bot: pagedPublicBot(store.bot(target.id)!, SWITCH_FRAME_PAGE, takesCardsBeside(req.headers, url.searchParams)),
+        bot: pagedPublicBot(store.bot(target.id)!, SWITCH_FRAME_PAGE, takesCardsBeside(req.headers, url.searchParams), false, false, hiddenReplyGate(req, url, target.threadId)),
         profile: { slug: parsed.data.slug, name: persona.name },
         installed,
         playbooks: packagePlaybooks.map(({ key, name, summary }) => ({ key, name, summary })),
@@ -36689,7 +36936,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
         deps: { store, generationFor: turnGenerationFor } });
       if (sharing) {
         const made = (sharing.body as { bot?: { id: string } } | null)?.bot;
-        return json(res, sharing.status, made ? { bot: publicBot(store.bot(made.id)!) } : sharing.body);
+        return json(res, sharing.status, made ? { bot: publicBot(store.bot(made.id)!, hiddenReplyGate(req, url, store.bot(made.id)!.threadId)) } : sharing.body);
       }
     }
     m = path.match(/^\/api\/bots\/([\w-]+)\/memory$/);
@@ -37371,6 +37618,26 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
     // Answer by THREAD, so a request raised inside a room can be answered
     // too: a member's turn runs on the room's thread, and the bot that
     // owns the pending request is the one currently speaking there.
+    // 1021 Retry (RETRY-DESIGN-r2): "Send again" on a card whose answer did not reach the engine. No body: the stored
+    // answer is re-sent through the decision layer's send() and its release gate; nothing new is asked or approved.
+    m = path.match(/^\/api\/threads\/([\w-]+)\/requests\/([^/]+)\/retry-delivery$/);
+    if (m && method === "POST") {
+      // Owner-authenticated (RETRY-DESIGN-r3 step 2): the stored answer may be an Allow, and a loopback script or a bot's own
+      // shell may never release one (mayApprove). A stored Deny has no owner-only path here either: fail closed for both.
+      // MUTANT:retry-owner-gate
+      if (!mayApprove(req, url)) return json(res, 403, { error: APPROVAL_NEEDS_OWNER });
+      const threadId = m[1], requestId = decodeURIComponent(m[2]);
+      const message = cardByRequest(threadId, requestId);
+      const registered = message ? lookupApproval(threadId, message.id) : undefined;
+      if (!registered) return json(res, 404, { error: "nothing is waiting on an answer for that request", code: "not_found" });
+      const result = await retryDelivery(registered.ref);
+      if (result === "accepted") { settleUndeliveredCard(registered.ref); return json(res, 200, { ok: true, outcome: "accepted" }); }
+      settleUndeliveredCard(registered.ref);
+      if (result === "delivery_pending") return json(res, 409, { ok: false, code: "delivery_pending", error: "Your earlier answer is still being delivered." });
+      if (result === "delivery_retry") return json(res, 503, { ok: false, code: "delivery_retry", error: "That answer could not be delivered. Nothing was confirmed. Please try again.", outcome: "unavailable" });
+      if (result === "delivery_unconfirmed") return json(res, 503, { ok: false, code: "delivery_unconfirmed", error: "The answer could not be confirmed. The bot was stopped.", outcome: "unavailable" });
+      return json(res, 503, { ok: false, code: "delivery_failed_terminal", error: "The tool permission could not be delivered. Nothing was confirmed.", outcome: "unavailable" });
+    }
     m = path.match(/^\/api\/threads\/([\w-]+)\/respond$/);
     if (m && method === "POST") {
       const threadId = m[1];
@@ -37648,10 +37915,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       // parameter the newest SWITCH_FRAME_PAGE messages plus hasMore.
       // A switch back to a page the client holds asks for what changed since.
       const ownerOnly = ownerOnlyTranscript(req, url, switched.threadId);
-      const delta = switchLimit ? switchDeltaBot(switched, url.searchParams.get("since"), switchLimit, ownerOnly) : null;
+      const hiddenReply = hiddenReplyGate(req, url, switched.threadId);
+      const delta = switchLimit ? switchDeltaBot(switched, url.searchParams.get("since"), switchLimit, ownerOnly, hiddenReply) : null;
       const responseBot = delta ?? (requestedMessages === "0"
         ? wireBot(switched)
-        : pagedPublicBot(switched, switchLimit ?? SWITCH_FRAME_PAGE, takesCardsBeside(req.headers, url.searchParams), false, ownerOnly));
+        : pagedPublicBot(switched, switchLimit ?? SWITCH_FRAME_PAGE, takesCardsBeside(req.headers, url.searchParams), false, ownerOnly, hiddenReply));
       return json(res, 200, { bot: responseBot });
     }
     if (m && method === "PATCH") {
@@ -37740,7 +38008,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       // Deleting the open task moves the bot to another one: a switch frame.
       broadcastPage("bot", (beside) => pagedPublicBot(updated, SWITCH_FRAME_PAGE, beside));
       // the bot's next conversation as the newest page, like the frame above (older rows page back)
-      return json(res, 200, { bot: pagedPublicBot(updated, SWITCH_FRAME_PAGE, takesCardsBeside(req.headers, url.searchParams)), ...deletionLeftovers(report) });
+      return json(res, 200, { bot: pagedPublicBot(updated, SWITCH_FRAME_PAGE, takesCardsBeside(req.headers, url.searchParams), false, false, hiddenReplyGate(req, url, updated.threadId)), ...deletionLeftovers(report) });
     }
 
     // what the user's machine can host: which runtime is installed, whether
@@ -38237,7 +38505,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
         jobs: restoreJobs,
         heldAlerts: () => heldOutboxEvents(),
         closeForSwap: () => dataWriterGate.stop(),
-        restart: () => { restoreRestartPending = true; setTimeout(() => gracefulShutdown(), 1500).unref?.(); },
+        restart: () => { restoreRestartPending = true; serverExitNote.closeRequested("restart"); setTimeout(() => gracefulShutdown(), 1500).unref?.(); },
       }, {
         method, path, body: restoreBody, surface: requestSurface(req.headers, url.searchParams) === "desktop" ? "desktop" : ownerActs(req.headers) ? "phone" : null,
         botCredential: Boolean(req.headers.authorization && internalCapabilities.resolve(req.headers.authorization)),
@@ -40925,8 +41193,34 @@ server.listen(PORT, "127.0.0.1", () => {
     if (openTurnsBootCounted) try { startOpenTurnsReconcile(database(), interruptOpenTurn, { admit: awaitWriterGate, busy: () => workAdmission.liveTurns({}).some(t => t.kind === "owner_direct"), onError: error => console.warn(`[memory] open turns: ${error instanceof Error ? error.message : String(error)}; the next start carries on`) }); }
     catch (error) { console.warn(`[memory] open turns: ${error instanceof Error ? error.message : String(error)}; the next start carries on`); }
     } },
+    // MEMORY V2 section 5: the migration of an existing profile (M2 to M5) and the retention lap run after listen on lane W's wake bus,
+    // one slice of at most 8 ms per wake, half while an owner turn is live, M5 only while none is (memory/migration-v2.ts).
+    { name: "memoryV2Migration", run: () => {
+    try { startMigrationV2(ownerTurnLive, () => ioBudget.shouldDefer("memory-upgrade")); }
+    catch (error) { console.warn(`[memory] v2 migration: ${error instanceof Error ? error.message : String(error)}; the next start carries on`); }
+    } },
     // REPLY-WITHHELD-CONTRACT C5: replies an earlier build froze as withheld, judged again in bounded slices (server/frozen-replies.ts)
     { name: "frozenReplies", run: () => { startRecovery(() => recoverFrozenRepliesInBackground(), error => console.warn(`[delegations] recovery of earlier delegated replies: ${error instanceof Error ? error.message : String(error)}; the next start carries on`)); } },
+    // The 1.0.21 repair of a file 1.0.20 left refusing every turn (memory/selfheal-1021.ts): receipts citing unchanged re-imported notebook
+    // chunks are re-pointed, and the write-time revokes of only those chunks are undone through the paced runner. Slices of ~20 ms; each waits
+    // for the owner and the writer gate and holds back (bounded) while an owner turn is live or io is deferred; a bounded run rests and the
+    // next carries on in this process (cursors kept for a restart); a stop ends it with its cursors kept. Counted as start-up work until the
+    // first run ends.
+    { name: "selfheal1021", run: () => {
+      trackBootJob(selfHeal.first);
+      const rest = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+      void startSelfHeal1021(database(), DATA_DIR, {
+        restMs: 1_000,
+        onFirstRun: () => selfHeal.firstRunEnded(),
+        yieldSlice: async () => {
+          await new Promise<void>(resolve => setImmediate(resolve));
+          for (let i = 0; i < 40 && !keepAllRepair.stopping && (ownerTurnLive() || ioBudget.shouldDefer("memory-upgrade") || ownerFirst.pressure() !== null); i++) await rest(250);
+          await ownerFirst.wait("memory-upgrade");
+          await awaitWriterGate();
+          return !keepAllRepair.stopping;
+        },
+      });
+    } },
     // The one-time 1.0.3 repair of a file 1.0.2 left refusing every turn after Keep all or an install-wide revoke (memory/keepall-unwedge.ts):
     // before the runner wakes, so the jobs it drains are the ones left after the repair. ALL.eld250 (ELD250-KEEPALL-R3): the deletes run in
     // ~20 ms background slices after this step returns; the drain, the cursor judgment, the clear, the flush and the flag stay one task.
@@ -41096,9 +41390,11 @@ const dataWriterGate = createDataWriterGate(
   async () => { await joinKeepAllRepair(keepAllRepair); await transcriptReader.close(); return stopDataWriters({ closeDatabase: closeMessageDb, stopEngineHistory, stopWalMaintenance, stopSearchIndex, stopLedgerCheckpoints: stopFileCheckpoints }); },
   () => { dataWritersStopped = true; },
 );
+/** The close steps in the order they ran, one line each on stderr (cause12: a close the log cannot narrate reads like a kill). */
+const shutdownStep = (step: "app-close-begun" | "graceful-started" | "cleanup-done" | "sealed"): void => { writeExitLineSync(`event=server-shutdown step=${step}\n`); };
 const gracefulShutdown = createGracefulShutdown({
   // ALL.eld250 B6: the keep-all repair's stop latch, synchronously at shutdown entry, before any cleanup job runs
-  onStart: () => { stopConnectorHealthMonitor?.(); stopConnectorRecovery?.(); stopConnectorChanges?.(); keepAllRepair.stop(); },
+  onStart: () => { shutdownStep("graceful-started"); stopConnectorHealthMonitor?.(); stopConnectorRecovery?.(); stopConnectorChanges?.(); keepAllRepair.stop(); },
   cleanup: [
     // Earliest: no new stream opens, and open ones are told going_away and closed
     // 1001 (a Flux that ignores session.close is cut at its own 2 s deadline,
@@ -41148,10 +41444,11 @@ const gracefulShutdown = createGracefulShutdown({
       // ended, and the checkpointer's connection closes after the server's. The lease is released only once every one of them
       // has really exited (a stalled one keeps it; the next start recovers the stale record and replays the deletion).
       await dataWriterGate.stop();
+      shutdownStep("cleanup-done");
     },
   ],
   // Last, after every cleanup job has completed and the engine fleet has closed.
-  finalCleanup: sealOutsideStore,
+  finalCleanup: () => { sealOutsideStore(); shutdownStep("sealed"); },
   // Every clean exit passes the writer gate: a stop that arrived before the writers started (or whose writer step was skipped by an
   // earlier job failing) stops them here, so the lease is released on this path too. A stalled writer still keeps the lease.
   exit: (code) => { joinAttentionShutdown(); void dataWriterGate.stop().finally(() => exitWithChildIoReceipt(restoreRestartPending ? 75 : code)); },
@@ -41184,6 +41481,7 @@ let appClosing = false;
 function beginAppClose(): void {
   if (appClosing) return;
   appClosing = true;
+  shutdownStep("app-close-begun");
   const noted = new Set<string>();
   const noteClosing = (threadId: string, botId: string) => {
     noted.add(threadId);
@@ -41202,7 +41500,8 @@ function beginAppClose(): void {
   });
 }
 
-function closeRequested(): void {
+function closeRequested(via: "SIGINT" | "SIGTERM" | "message"): void {
+  serverExitNote.closeRequested(via);
   beginAppClose();
   try { phoneJobs.shutdown(); } catch { /* the process is closing; open phone jobs die with it and are never re-sent */ }
   // Deferred store writes (unread badges, open task) reach disk before shutdown.
@@ -41225,14 +41524,14 @@ async function flushRequested(ack: string | null): Promise<{ type: typeof APP_FL
   if (ack) writeFlushAck(ack, ok);
   return { type: APP_FLUSHED_TYPE, ok };
 }
-for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, closeRequested);
+for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => closeRequested(signal));
 // The desktop asks over its private port before it kills this process (the
 // port's one listener, above): on Windows the kill is TerminateProcess and no
 // signal handler runs (G12). A plain Node parent with an IPC channel (the
 // harness tests) asks the same way.
 if (!utilityParentPort && typeof process.send === "function") {
   process.on("message", (message) => {
-    if (isAppCloseRequest(message)) closeRequested();
+    if (isAppCloseRequest(message)) closeRequested("message");
     else if (isAppFlushRequest(message)) void flushRequested(flushAckPath(message)).then((reply) => process.send?.(reply));
   });
 }

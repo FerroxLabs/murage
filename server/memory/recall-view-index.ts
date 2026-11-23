@@ -41,6 +41,26 @@ export const VIEW_JOBS_PAGE_SQL=`SELECT job_id AS id,sequence AS rowid FROM memo
   WHERE view_id=? AND generation=? AND sequence<? ORDER BY sequence DESC LIMIT ?`;
 export const VIEW_TERM_PAGE_SQL=`SELECT record_id AS id,version,sequence AS rowid FROM memory_recall_view_terms
   WHERE view_id=? AND generation=? AND term=? AND sequence<? AND ${LIVE_VIEW_ROW('memory_recall_view_terms')} ORDER BY sequence DESC LIMIT ?`;
+/** memv2 lane A (A5, MISSED 3). A word search that can only be answered by live versions (every mode but the historical one, readable.ts
+ *  RECORD_SQL) skips the term rows of superseded and archived versions inside the statement, before the limit, by the view's own record
+ *  row (one key seek): the dead versions of a much-revised note no longer take the page from live records, also while the paced pass
+ *  that removes stored dead terms (recall-view.ts recallDeadTermsStep) has not finished. Dead versions get no terms any more; the
+ *  historical search reads their words from their text (VIEW_DEAD_PAGE_SQL, lexicalViewPage). */
+export const VIEW_LIVE_TERM_PAGE_SQL=`SELECT record_id AS id,version,sequence AS rowid FROM memory_recall_view_terms
+  WHERE view_id=? AND generation=? AND term=? AND sequence<? AND ${LIVE_VIEW_ROW('memory_recall_view_terms')}
+  AND EXISTS (SELECT 1 FROM memory_recall_view_records vr WHERE vr.view_id=memory_recall_view_terms.view_id AND vr.generation=memory_recall_view_terms.generation
+    AND vr.record_id=memory_recall_view_terms.record_id AND vr.version=memory_recall_view_terms.version AND vr.state IN ('active','candidate'))
+  ORDER BY sequence DESC LIMIT ?`;
+/** The superseded and archived versions a view holds, in key order, through the view's own (pinned, state) index: two seeks a state, no
+ *  walk over live rows. The historical word search matches their words from the record text (they carry no term rows, A5).
+ *  Exactly the versions that had term rows before A5, and no other: never a PIP kind (pip-kinds.ts A1: never through search, never
+ *  ranked) and never a rolled checkpoint (a dead checkpoint version with a newer one), the two rules of the term writer
+ *  (recall-view.ts projectRecord / recordFacts). Named bound: the scan reads the first rows of that key order its budget allows and
+ *  says `bounded` when it was cut; it has no continuation of its own. */
+export const VIEW_DEAD_PAGE_SQL=`SELECT record_id AS id,version,sequence AS rowid FROM memory_recall_view_records INDEXED BY memory_recall_records_pins
+  WHERE view_id=?1 AND generation=?2 AND pinned IN (0,1) AND state IN ('superseded','archived') AND kind NOT IN ${PIP_ALL_KINDS_SQL}
+  AND NOT (kind='checkpoint' AND EXISTS (SELECT 1 FROM memory_records nv WHERE nv.id=memory_recall_view_records.record_id AND nv.version>memory_recall_view_records.version))
+  AND ${LIVE_VIEW_ROW('memory_recall_view_records')} ORDER BY pinned,state,record_id,version LIMIT ?3`;
 function refs(rows: Array<Record<string,unknown>>): ViewRef[] { return rows.map(row=>({id:String(row.id),version:Number(row.version),rowid:Number(row.rowid)})); }
 export function eligibleViewPage(db: DatabaseSync,view: RecallViewHandle,cursor: string,limit: number,budget=new RecallWorkBudget()): ViewRef[] {
   view=readableRecallView(db,view);
@@ -93,20 +113,34 @@ export function viewRecordText(db: DatabaseSync,ref: {id:string;version:number},
 }
 const lexicalWindows=new WeakMap<RecallWorkBudget,{key:string;hits:IndexHit[];bounded:boolean}>();
 /** Probe aggregate term lists, never scope postings or shared FTS. A raw LIMIT precedes all content/evidence gates. */
-export function lexicalViewPage(db: DatabaseSync,query: string,view: RecallViewHandle,limit: number,offset=0,budget=new RecallWorkBudget()) {
+export function lexicalViewPage(db: DatabaseSync,query: string,view: RecallViewHandle,limit: number,offset=0,budget=new RecallWorkBudget(),liveOnly=false,historical=false) {
   view=readableRecallView(db,view);
-  const key=JSON.stringify([view,query]);let window=lexicalWindows.get(budget);
+  const key=JSON.stringify([view,query,liveOnly,historical]);let window=lexicalWindows.get(budget);
   if(!window || window.key!==key) {
     const tokens=wordTerms(query).slice(0,8), ranked=new Map<string,IndexHit & {sequence:number}>();
     // A big thread's view indexes words of its newest window only (RECALL_VIEW_TERM_BUDGET): the answer says it is bounded, older records stay pageable.
     let bounded=!!db.prepare('SELECT 1 FROM memory_recall_view_terms WHERE view_id=? AND generation=? AND term=? LIMIT 1').get(view.viewId,view.generation,RECALL_VIEW_WINDOW_TERM);
     const share=Math.floor(budget.remaining/Math.max(1,tokens.length));
-    const pick=db.prepare(VIEW_TERM_PAGE_SQL);
+    const pick=db.prepare(liveOnly?VIEW_LIVE_TERM_PAGE_SQL:VIEW_TERM_PAGE_SQL);
     for(const term of tokens) {
       const rows=pick.all(view.viewId,view.generation,term,Number.MAX_SAFE_INTEGER,Math.min(share,budget.remaining));budget.candidates(rows.length);
       if(rows.length===share)bounded=true;
       for(const row of rows) { const id=String(row.id),version=Number(row.version),key=`${id}:${version}`,previous=ranked.get(key);
         ranked.set(key,{id,version,score:(previous?.score??0)+1,lexical:true,sequence:Number(row.rowid)}); }
+    }
+    // A5: the historical search also answers from superseded and archived versions, which carry no terms. Their words are read from
+    // the record text, each row and its bytes charged to the request's budget; a scan the budget cuts says so (bounded).
+    if(historical && !liveOnly && tokens.length) {
+      const room=Math.max(0,Math.min(share,budget.remaining));
+      const dead=room>0?db.prepare(VIEW_DEAD_PAGE_SQL).all(view.viewId,view.generation,room):[];budget.candidates(dead.length);
+      if(dead.length===room)bounded=true;
+      for(const row of dead) {
+        const id=String(row.id),version=Number(row.version),text=viewRecordText(db,{id,version},budget);
+        if(text===null){bounded=true;break;}
+        const words=new Set(wordTerms(text));let score=0;for(const term of tokens)if(words.has(term))score++;
+        const key=`${id}:${version}`,previous=ranked.get(key);
+        if(score>(previous?.score??0))ranked.set(key,{id,version,score,lexical:true,sequence:Number(row.rowid)});
+      }
     }
     const hits=[...ranked.values()].sort((a,b)=>b.score-a.score || a.id.localeCompare(b.id) || a.version-b.version).map(({sequence,...hit})=>hit);
     window={key,hits,bounded};lexicalWindows.set(budget,window);

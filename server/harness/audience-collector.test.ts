@@ -271,7 +271,7 @@ it.each(['masked', 'exhausted'] as const)('collector.post-latch-flood-bounds-ret
   const state = (collector as unknown as { admissions: WeakMap<object, {
     snapshots: Map<string, string>; regions: Set<string>; items: Map<string, string>; anonymousAssistant: number;
   }> }).admissions.get(cap)!;
-  collector.intake(rawEvent({ type: 'item.completed', itemType: 'assistant_text', text: latch === 'masked' ? '**password**:' : 'x'.repeat(262_145) }), source);
+  collector.intake(rawEvent({ type: 'item.completed', itemType: 'assistant_text', text: latch === 'masked' ? '**password**:' : 42 }), source); // cause22-E (b), MAIN-RULING 2026-11-22T17:47:36Z: 256 KiB + 1 of text no longer masks a turn (size cut removed); the non-secret mask this row needs is now a shape refusal (text that is not a string)
   expect(collector.masked(source)).toBe(true);
   for (let i = 0; i < 2_000; i++) {
     const result = collector.intake(rawEvent({ type: 'item.completed', itemType: 'assistant_text', text: 'fixture private value' }), source);
@@ -297,7 +297,7 @@ it.each(['masked', 'exhausted'] as const)('collector.post-latch-question-keeps-o
   const attachment = collector.attach('instance');
   const cap = collector.admitNewTurn({ attachment, instanceId: 'instance', threadId: 'thread' });
   const source = collector.source(cap);
-  collector.intake(rawEvent({ type: 'item.completed', itemType: 'assistant_text', text: latch === 'masked' ? '**password**:' : 'x'.repeat(262_145) }), source);
+  collector.intake(rawEvent({ type: 'item.completed', itemType: 'assistant_text', text: latch === 'masked' ? '**password**:' : 42 }), source); // cause22-E (b), MAIN-RULING 2026-11-22T17:47:36Z: 256 KiB + 1 of text no longer masks a turn (size cut removed); the non-secret mask this row needs is now a shape refusal (text that is not a string)
   expect(collector.masked(source)).toBe(true);
   const result = collector.intake(rawEvent({ type: 'request.opened', requestType: 'question', questions: [{
     id: 'private-question-id', question: 'fixture private question', options: [{ label: 'fixture private option' }, { label: 'another private option' }],

@@ -91,21 +91,30 @@ describe("1.0.20 redact2: an owner's bot's own words are never stored as a «red
     expect(rowText(hit, `Here it is: ${FIXTURE_SECRET}`, true)).not.toContain("FIXTURESECRET");
   });
 
-  it("a shared audience keeps the marker (rooms, channel people, guests)", () => {
+  // Was "a shared audience keeps the marker (rooms, channel people, guests)": flipped by MAIN-RULING 2026-11-23T00:58:16Z redact-marker
+  // ("a marker-only reply renders as the fixed held-back sentence for EVERY reader"). The shared audience still never gets the raw words.
+  it("a shared audience gets the held-back sentence for a marker-only reply, never the raw words (rooms, channel people, guests)", () => {
     const { emit } = harness();
-    expect(rowText(emit(PROGRESS), PROGRESS, false)).toBe(MARK);
+    expect(rowText(emit(PROGRESS), PROGRESS, false)).toBe(REPLY_WITHHELD);
   });
 
   it("index.ts stores the assistant row through ownerReplyText, never a bare marker fallback", () => {
     const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
     expect(source).not.toContain('displayField("text") ?? "«redacted»"');
-    expect(source).toMatch(/const displayedText = ownerReplyText\(displayField\("text"\), text, \(\) => ownerOnlyDisplayThread\(event\.threadId\), \(\) => bus\.audienceSecretMaskedFor\(executionEvent\)\);/);
+    // cause22-E (b), MAIN-RULING 2026-11-22T18:02:24Z (1): "an owner fallback never shows an unchecked chunk". The fallback's latch is
+    // now the turn's secret latch OR its withheld-unscanned fact (one helper, used by all three owner fallback sites).
+    // redact-marker (MAIN-RULING 2026-11-23T00:58:16Z): the owner-only callback also notes a shared audience for the held-back log line
+    expect(source).toMatch(/const displayedText = ownerReplyText\(displayField\("text"\), text, \(\) => !\(sharedAudience = !ownerOnlyDisplayThread\(event\.threadId\)\), \(\) => audienceUnproven\(\)\);/);
+    expect(source).toContain("const audienceUnproven = () => bus.audienceSecretMaskedFor(executionEvent) || bus.audienceWithheldFor(executionEvent);");
+    expect(source.match(/bus\.audienceSecretMaskedFor\(/g)).toHaveLength(1);
   });
 
-  it("a row already stored as the bare marker (the routine thread's two bubbles) reads as a plain line for the owner alone", () => {
+  // Was "... for the owner alone" with the shared read keeping MARK: flipped by MAIN-RULING 2026-11-23T00:58:16Z redact-marker ("drop the
+  // owner-only condition at transcript-page.ts so already-saved replies repair on load").
+  it("a row already stored as the bare marker (the routine thread's two bubbles) reads as a plain line for every reader", () => {
     const row = { id: "row-1", role: "bot", kind: "text", text: MARK, turnId: "routine-turn" };
     expect(sanitizeBotDisplayMessage(row, { authorship: "bot", ownerOnly: true }).text).toBe(REPLY_WITHHELD);
-    expect(sanitizeBotDisplayMessage(row, { authorship: "bot", ownerOnly: false }).text).toBe(MARK);
+    expect(sanitizeBotDisplayMessage(row, { authorship: "bot", ownerOnly: false }).text).toBe(REPLY_WITHHELD);
     // an inline redaction inside real words keeps the words
     const inline = { id: "row-2", role: "bot", kind: "text", text: `Checked the table. ${MARK} Two left.`, turnId: "routine-turn" };
     expect(sanitizeBotDisplayMessage(inline, { authorship: "bot", ownerOnly: true }).text).toContain("Two left.");

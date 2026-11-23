@@ -15,7 +15,7 @@ import { BotCallFields } from './BotCallFields';
 // src/lib/pending-approval.ts and are re-exported here.
 import { LayerSurface } from "@/components/LayerSurface";
 import { memo, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { useStore, useStoreIfAny, type Bot, type GrantHolders } from "@/state/store";
+import { api, useStore, useStoreIfAny, type Bot, type GrantHolders } from "@/state/store";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import { SkillRequestPreview } from "@/components/SkillRequestPreview";
@@ -317,7 +317,13 @@ export function PendingApprovalActions({
   // Rule 83b: an answer that failed (not a cancelled device prompt) stays on
   // this card with its retry; the next press clears it.
   const [failed, setFailed] = useState<string | null>(null);
-  const status: QueueStatus = feedback.busy !== null || feedback.sent ? "sending" : failed ? "failed" : "waiting";
+  // 1021: an answer the server says can never be delivered (`delivery_failed_terminal`) closes the card at once: its plain
+  // line, no buttons to press again. The server's card patch removes it; until then nothing here offers a retry.
+  const [closed, setClosed] = useState<string | null>(null);
+  // 1021 Retry (RETRY-DESIGN-r2): an answer that did not reach a bot still waiting offers Send again, and only that.
+  const [retryBusy, setRetryBusy] = useState(false);
+  const [retryNote, setRetryNote] = useState<string | null>(null);
+  const status: QueueStatus = feedback.busy !== null || feedback.sent ? "sending" : failed || closed ? "failed" : "waiting";
   useEffect(() => onStatus?.(status), [onStatus, status]);
   // A Deny and Cancel turn are never held by an Allow in flight: a Deny goes out at once and takes over the card.
   const btn = (choice: string, classes: string) => approvalButton(feedback, choice, classes, choice === "deny");
@@ -368,7 +374,8 @@ export function PendingApprovalActions({
       onDevicePrompt: hooks.devicePrompt,
       onSuccess: () => hooks.succeed(),
       onError: (error: string, code?: string) => {
-        if (hooks.live() && code !== "cancelled") setFailed(code === "delivery_pending" ? "Your earlier answer is still being delivered." : error || "This answer could not be delivered. Please try again.");
+        if (hooks.live() && code === "delivery_failed_terminal") setClosed(error || "The tool permission could not be delivered. Nothing was confirmed.");
+        else if (hooks.live() && code !== "cancelled") setFailed(code === "delivery_pending" ? "Your earlier answer is still being delivered." : error || "This answer could not be delivered. Please try again.");
         hooks.settle();
       },
     });
@@ -435,6 +442,33 @@ export function PendingApprovalActions({
         />
       </Suspense>
     </LazyBoundary>
+  );
+  if (card?.deliveryRetry && !closed) {
+    const sending = retryBusy || card.deliveryRetry === "sending";
+    const sendAgain = async () => {
+      setRetryBusy(true); setRetryNote(null);
+      try {
+        await api(`/api/threads/${threadId}/requests/${encodeURIComponent(pending.requestId)}/retry-delivery`, { method: "POST" });
+      } catch (error) {
+        const body = (error as { body?: { code?: string; error?: string } })?.body;
+        if (body?.code === "delivery_failed_terminal") setClosed(body.error || "The tool permission could not be delivered. Nothing was confirmed.");
+        else setRetryNote(body?.code === "delivery_pending" ? "Your earlier answer is still being delivered." : body?.error || "That answer could not be delivered. Nothing was confirmed. Please try again.");
+      } finally { setRetryBusy(false); }
+    };
+    return (
+      <div role="group" aria-label="Approval" data-approval-layout={bar ? "bar" : "panel"} data-approval-retry={card.deliveryRetry} className="flex shrink-0 flex-wrap items-center justify-end gap-2 px-4 pb-3 pt-1" aria-busy={sending}>
+        <p role="status" className="w-full text-right text-[13px] text-ink-secondary">{`Your answer (${card.answered === "Denied" ? "Deny" : "Allow"}) did not reach the bot. Nothing was run. The bot is still waiting.`}</p>
+        {retryNote && <div role="alert" className="w-full text-right text-[13px] text-danger">{retryNote}</div>}
+        <button type="button" data-approval-send-again disabled={sending} onClick={() => void sendAgain()} className={cn("inline-flex min-h-11 items-center justify-center rounded-full px-3.5 py-1.5 text-[13.5px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent", "bg-accent text-white disabled:opacity-60")}>
+          {sending ? "Sending..." : "Send again"}
+        </button>
+      </div>
+    );
+  }
+  if (closed) return (
+    <div role="group" aria-label="Approval" data-approval-layout={bar ? "bar" : "panel"} data-approval-closed className="flex shrink-0 flex-wrap items-center justify-end gap-2 px-4 pb-3 pt-1">
+      <p role="status" className="w-full text-right text-[13px] text-ink-secondary">{closed}</p>
+    </div>
   );
   return (
     <div role="group" aria-label="Approval" data-approval-layout={bar ? "bar" : "panel"} className="flex shrink-0 flex-wrap items-center justify-end gap-2 px-4 pb-3 pt-1" aria-busy={feedback.busy !== null}>

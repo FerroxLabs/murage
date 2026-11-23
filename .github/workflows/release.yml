@@ -37,6 +37,10 @@ on:
         required: false
         type: boolean
         default: false
+      artifact_only:
+        description: "Build, sign and verify Actions artifacts without writing to the release repository"
+        type: boolean
+        default: false
       ci_waiver:
         description: "Optional: path of a committed, approved CI waiver (docs/releases/ci-waiver-template.md). Empty = CI must pass"
         required: false
@@ -63,11 +67,30 @@ jobs:
     # platform builds start after the token probe, beside the CI check.
     timeout-minutes: 15
     outputs:
+      artifact_only: ${{ steps.mode.outputs.artifact_only }}
       sha: ${{ steps.pin.outputs.sha }}
       version: ${{ steps.pin.outputs.version }}
       should_release: ${{ steps.pin.outputs.should_release }}
       signal_enabled: ${{ steps.signal.outputs.enabled }}
     steps:
+      - name: Select the release mode
+        id: mode
+        env:
+          ARTIFACT_ONLY: ${{ inputs.artifact_only || github.ref == 'refs/heads/rel/1.0.21-cand0' }}
+          PUBLISH: ${{ inputs.publish }}
+          PRIVATE_REPO: ${{ github.event.repository.private }}
+        run: |
+          if [ "$ARTIFACT_ONLY" = true ]; then
+            if [ "$PUBLISH" = true ]; then
+              echo "::error::artifact-only runs cannot publish"
+              exit 1
+            fi
+            if [ "$PRIVATE_REPO" != true ]; then
+              echo "::error::artifact-only runs require a private repository"
+              exit 1
+            fi
+          fi
+          echo "artifact_only=$ARTIFACT_ONLY" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # github.sha, not github.ref: on a push the branch tip can already
@@ -222,6 +245,7 @@ jobs:
           package-manager-cache: false
       - run: node scripts/release-guard.mjs bootstrap
       - run: node scripts/release-guard.mjs wait-probe
+        if: needs.prepare.outputs.artifact_only == 'false'
         env:
           GH_TOKEN: ${{ github.token }}
 
@@ -1646,7 +1670,7 @@ jobs:
   assemble:
     name: Release the verified assets
     needs: [prepare]
-    if: needs.prepare.outputs.should_release == 'true'
+    if: needs.prepare.outputs.should_release == 'true' && needs.prepare.outputs.artifact_only == 'false'
     runs-on: ubuntu-24.04
     permissions:
       contents: write

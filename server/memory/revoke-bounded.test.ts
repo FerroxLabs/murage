@@ -131,7 +131,7 @@ it("the index build survives 'table is locked' from an open statement on its con
   const held = db.prepare("SELECT bundle_id FROM memory_disclosures").iterate(); // a cursor another caller left open on the shared connection
   held.next();
   const run = startRevocationIndexBackfill(db, { slice: 10, targetMs: 0.0001, pauseMs: 1, retryMs: 1, retryCapMs: 4 });
-  await expect(run.done).resolves.toEqual({ built: true });
+  expect(await run.done).toEqual({ built: true });
   held.return?.(undefined);
   expect(revocationIndexReady(db)).toBe(true);
   expect(db.prepare("SELECT count(*) AS n FROM memory_disclosure_refs").get()!.n).toBe(600);
@@ -149,7 +149,7 @@ it("the index build retries a lock error and any other error with backoff until 
   const ready = vi.fn();
   const run = startRevocationIndexBackfill(db, { slice: 10, targetMs: 0.0001, pauseMs: 1, retryMs: 1, retryCapMs: 4, onReady: ready,
     afterChunk: () => { if (failures < 3) { failures++; throw failures === 1 ? Object.assign(new Error("database table is locked"), { errcode: 6 }) : new Error("transient failure"); } } });
-  await expect(run.done).resolves.toEqual({ built: true });
+  expect(await run.done).toEqual({ built: true });
   expect(run.stats.lockedRetries).toBe(1);
   expect(run.stats.errorRetries).toBe(2);
   expect(ready).toHaveBeenCalledTimes(1);
@@ -167,6 +167,10 @@ it("slow commits do not shrink cheap revocation batches, but still earn the full
     if (sql === "COMMIT") now += 12;
     return result;
   });
+  // MEMORY V2 lane C (mechanics only): the runner's first tick after a wake now reads the queue and stops, with no transaction, when it is
+  // empty (memory-revocation.ts tickOnce, firstTick), so the stubbed slice below was never reached on this empty file. One standing
+  // revoke job (never walked: the slice is the stub) gives the runner its queue; every oracle below is as it was.
+  db.prepare("INSERT INTO memory_revoke_jobs(revoke_id,kind,root,root_lsn,started_lsn,phase,cursor,state) VALUES(1,'content','{}',0,0,'mark','','active')").run();
   const rows: number[] = [];
   vi.spyOn(revokeBudget, "budgetedMarkerSlice").mockImplementation((_db, limit) => {
     rows.push(limit); now += 1;

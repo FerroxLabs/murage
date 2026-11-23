@@ -151,17 +151,21 @@ export interface RecallPrepared {
   readonly resumed: boolean;
   /** Room history travels in these immutable prompt parts, never in a synthetic transcript. */
   readonly historyParts?: readonly { readonly text: string }[];
-  /** The last rebuild (or a selective drop) sends only the message: no system layers and no memory tools, under the 'withheld' label. */
+  /** The last rebuild (or a selective drop): no stored-memory system layers and no memory tools, under the 'withheld' label. */
   readonly memoryFree?: true;
+  /** SABLE-IDENTITY-1020: the system a memory-free request must carry, exactly: the bot's instructions with every stored-memory layer
+   * left out. Absent (a room member's): the empty system, as before. */
+  readonly memoryFreeSystem?: string;
 }
 export function assertRecallDispatch(input: { recall?: RecallMode; recallPrepared?: RecallPrepared; system?: string; integrations?: object; transcript?: readonly unknown[]; prompt?: { readonly parts: readonly { readonly text: string }[] } }): void {
   const prepared = input.recallPrepared;
   const names = Object.keys(input.integrations ?? {}).sort();
   if (input.recall === 'withheld' || prepared?.memoryFree) {
-    // A memory-free rebuild is accepted only as exactly that: the withheld label on a request prepared memory-free, an empty
-    // system, no memory tools mounted, and every other prepared tool still there (only the memory reader was withheld).
+    // A memory-free rebuild is accepted only as exactly that: the withheld label on a request prepared memory-free, exactly the
+    // prepared memory-free system (the bot's instructions without its stored-memory layers; empty only when none was prepared), no
+    // memory tools mounted, and every other prepared tool still there (only the memory reader was withheld).
     const kept = [...(prepared?.integrations ?? [])].filter(name => name !== 'memory').sort();
-    if (input.recall !== 'withheld' || !prepared?.memoryFree || input.system !== '' || names.includes('memory') || JSON.stringify(names) !== JSON.stringify(kept)) throw new RecallDispatchPending();
+    if (input.recall !== 'withheld' || !prepared?.memoryFree || input.system !== (prepared.memoryFreeSystem ?? '') || names.includes('memory') || JSON.stringify(names) !== JSON.stringify(kept)) throw new RecallDispatchPending();
     return;
   }
   if (!prepared || !['full', 'pins', 'held', 'off'].includes(input.recall ?? '') || !prepared.system.trim()

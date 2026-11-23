@@ -262,10 +262,34 @@ function keepDecimalNumbers(text: string, shown: string): string {
 }
 
 const USER_TEXT_WORK = 1_048_576;
+/** MAIN-RULING cause22-no-transport-caps (1.0.21): a reply of any size is redacted and shown, never swapped whole for
+ * the marker because it is long. Ordinary text costs about 3 work units a character; the allowance per character keeps
+ * the scan linear in the text, so only work out of proportion to the text (not its size) still fails closed. */
+const USER_TEXT_WORK_PER_CHAR = 64;
 type TextScanResult = ReturnType<typeof scan>;
+/** A long text is scanned whole now (no size cap), and one owner line reaches this pass from several sinks in the same turn (row
+ * store, transcript, search, the engine's copy). The scan is a pure function of the text, so the last few long results are reused:
+ * the same answer, without re-paying a linear scan per sink that pushed a 900 KB steer past its 4 s acknowledgement window. */
+const USER_SCAN_MEMO_MIN = 65_536, USER_SCAN_MEMO_ENTRIES = 4, USER_SCAN_MEMO_CHARS = 16 * 1_048_576;
+const userScanMemo = new Map<string, TextScanResult>();
 function redactUserLabels(text: string): TextScanResult {
-  try { return scan(text, { mode: "user", providers: false, budget: USER_TEXT_WORK }); }
+  const memo = text.length >= USER_SCAN_MEMO_MIN && text.length <= USER_SCAN_MEMO_CHARS;
+  if (memo) {
+    const hit = userScanMemo.get(text);
+    if (hit) { userScanMemo.delete(text); userScanMemo.set(text, hit); return hit; }
+  }
+  let result: TextScanResult;
+  try { result = scan(text, { mode: "user", providers: false, budget: USER_TEXT_WORK, perChar: USER_TEXT_WORK_PER_CHAR }); }
   catch { return { text: "«redacted»", detected: true, exhausted: true, candidates: [], spans: [], workUnits: USER_TEXT_WORK }; }
+  if (memo) {
+    userScanMemo.set(text, Object.freeze(result));
+    let chars = 0; for (const key of userScanMemo.keys()) chars += key.length;
+    for (const key of userScanMemo.keys()) {
+      if (userScanMemo.size <= USER_SCAN_MEMO_ENTRIES && chars <= USER_SCAN_MEMO_CHARS) break;
+      userScanMemo.delete(key); chars -= key.length;
+    }
+  }
+  return result;
 }
 /** Forward the shared scanner's original spans through subsequent Basic masking. */
 const trackedUserLabels: TrackedRule = (text, edits) => {
@@ -447,8 +471,8 @@ function compatibilitySpans(text: string, spend: ScanCharge): SecretSpan[] {
 
 /** The complete turn checker has ONE SSB cap, including all legacy passes.
  * Meter totals are returned by scan(), even when a later pass exhausts. */
-export function scanTurnText(text: string, options: { mode?: "turn"; budget?: number; vendor?: boolean } = {}): SecretScanResult {
-  return scan(text, { mode: "turn", budget: options.budget ?? SECRET_SCAN_BUDGET, vendor: options.vendor, turnComplete: true }, (original, result, spend) => {
+export function scanTurnText(text: string, options: { mode?: "turn"; budget?: number; perChar?: number; vendor?: boolean } = {}): SecretScanResult {
+  return scan(text, { mode: "turn", budget: options.budget ?? SECRET_SCAN_BUDGET, perChar: options.perChar, vendor: options.vendor, turnComplete: true }, (original, result, spend) => {
     const spans = [...(result.spans ?? []), ...compatibilitySpans(original, spend)];
     spend(spans.length * (1 + Math.ceil(Math.log2(spans.length + 1))));
     spans.sort((a, b) => a.from - b.from || b.to - a.to);

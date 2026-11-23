@@ -20,6 +20,7 @@ import { setSendFenceDeps } from "./send-fence-deps.ts";
 import type { LineageReader, LineageVerdict, TurnLineage } from "./lineage-types.ts";
 import { withSecondLook } from "./lineage-allowance.ts";
 import { sessionKeyOf } from "./session-incarnation.ts";
+import { steerProofState, type SteerSessionState } from "./steer-door.ts";
 import { drainBranchChanges } from "./branch-change.ts";
 import { classifyDirectSettle } from "./settle-target.ts";
 
@@ -217,14 +218,17 @@ export class MemoryDispatchReceipt {
    * every pre-submit check runs, over every source disclosed to the session.
    * False when it no longer holds (or cannot be checked): the message is then
    * not steered but routed as its own turn, which resets the session. */
-  steerable(): boolean {
+  steerable(): boolean { return this.steerState()==='holds'; }
+  /** The same check, telling exactly checking:pending apart from a refusal (cause23): the steer door keeps an owner turn's steer under
+   * pending (steer-door.ts), as the owner turn's own continuation check does. A failure, a revoked frame or any other proof is refused. */
+  steerState(): SteerSessionState {
     try {
-      if(this.failure)return false;
+      if(this.failure)return 'refused';
       this.currentAccess=revalidateMemoryBundle(this.bundle,this.access);
       assertMemoryBundle(this.bundle,this.access);
       const session=this.boundSession??this.resumedSession;
-      return session===undefined||proveRetainedSession(LineageAllowance.tool(),sessionKeyOf(this.access.threadId,this.instanceId,session),{access:this.access,disclosed:true}).kind==='resume';
-    } catch { return false; }
+      return session===undefined?'holds':steerProofState(proveRetainedSession(LineageAllowance.tool(),sessionKeyOf(this.access.threadId,this.instanceId,session),{access:this.access,disclosed:true}));
+    } catch { return 'refused'; }
   }
   /** Acceptance, run by every adapter write (SendTurnInput.beforeSubmit) and
    * by the server's own acceptance: the receipt and the whole session are

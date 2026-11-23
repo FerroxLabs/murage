@@ -196,6 +196,9 @@ export const DATA_DIR_ENTRIES: Readonly<Record<string, DataDirEntry>> = Object.f
   "cloud-browser-profile-usage.json": excluded(TRUST),
 
   // Runtime and derived state.
+  // PHONEAUD: which recent turns descended from a routine (automation-ancestry.ts). Never restored: a restored home starts without it, and every
+  // reader treats a missing record as automation (no phone tools on that continuation or hop), so nothing is widened.
+  "automation-ancestry.json": excluded("Per-turn automation ancestry for owner-only mounts; not restored, a missing record fails closed"),
   "pip-tmp": excluded("Temporary reflection prompts, engine homes and logs; not restored. Durable continuity and reflection state is preserved in messages.db"),
   "messages.pre-memory-v2.db": excluded("Pre-upgrade copy of messages.db kept for manual 0.1.x rollback only; the live messages.db is the backed-up authority"),
   "messages.pre-memory-v4.db": excluded("Pre-upgrade memory v3 copy for manual reinstall; messages.db remains authoritative"),
@@ -203,6 +206,7 @@ export const DATA_DIR_ENTRIES: Readonly<Record<string, DataDirEntry>> = Object.f
   "memory-upgrade-overall.json": excluded("Start-up note holding how far the memory upgrade got, so a restart's progress bar never moves back; removed when the upgrade finishes"),
   "memory-repairs.json": excluded("Start-up note naming the one-time memory repairs already run on this memory file (by its installation id); a missing note runs them again, and they change nothing a second time"),
   "memory-repairs.json.tmp": excluded(LEFTOVER),
+  "memory-repairs-selfheal.json": excluded("Progress of the 1.0.21 memory repair, kept here only while memory-repairs.json cannot be read; a missing note walks the repair again, and it changes nothing a second time"),
   // 1.0.3 names the static scan found unclassified (each one stopped every backup once written):
   "env": excluded("Kept copy of the owner's login-shell environment (env-path.ts), used only when a fresh capture fails; the next capture writes it again, and it can hold secrets, so it is not restored"),
   "pending-grants.json": excluded("Remembered approvals still waiting for their answer to land (pending-grants.ts); no reader treats a row as a grant, and an unanswered one is simply asked again, so it is not restored"),

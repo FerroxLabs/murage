@@ -17,7 +17,7 @@ import { redactSecretsInText } from "./redact.ts";
 import { checkTurnUnit } from "./redact-stream-release.ts";
 
 const MARKER = "«redacted»";
-const MAX_UNITS = 262_144;
+
 
 /** Host facts about a thread's live audience, each read from the host's own
  * records (never a request body or provider event). */
@@ -35,8 +35,18 @@ export type OwnerDisplayFacts = Readonly<{
 }>;
 
 export function ownerOnlyDisplay(facts: OwnerDisplayFacts): boolean {
-  return facts.directBotThread === true && facts.room === false && facts.ownerPrincipal === true
-    && facts.notOwnerTurn === false && facts.pairedChannel === false;
+  return ownerDisplayFailedCheck(facts) === undefined;
+}
+
+/** redact-marker 1021: the first owner-only check above that is false (undefined when all pass), for the log line of a reply held
+ * back for a shared audience. Only the check's name is logged, never a field of the row. */
+export function ownerDisplayFailedCheck(facts: OwnerDisplayFacts): keyof OwnerDisplayFacts | undefined {
+  if (facts.directBotThread !== true) return "directBotThread";
+  if (facts.room !== false) return "room";
+  if (facts.ownerPrincipal !== true) return "ownerPrincipal";
+  if (facts.notOwnerTurn !== false) return "notOwnerTurn";
+  if (facts.pairedChannel !== false) return "pairedChannel";
+  return undefined;
 }
 
 /** Who READS stored rows (transcript reads, SSE frames): the owner-only
@@ -89,18 +99,31 @@ export const REPLY_WITHHELD = "Murage held back this message because it may repe
  * its own secret scan (a memory context revoked mid-turn, a replaced or unowned source), projected only the bare marker, and the owner's
  * thread showed his bot's own progress messages as «redacted» bubbles. The owner alone gets his bot's words when both scanners pass
  * them whole (ownerShownText; never on a turn its own secret scan latched), else the projection with its inline redactions; a message that would be only the marker becomes
- * REPLY_WITHHELD. Shared audiences keep the projection or the marker, as before. */
+ * REPLY_WITHHELD. Shared audiences keep the projection with its inline redactions; MAIN-RULING 2026-11-23T00:58:16Z (redact-marker): a
+ * message that would be only the marker is REPLY_WITHHELD for EVERY reader (a non-owner-marked turn, a live paired channel run or an
+ * owner lookup that threw used to save the bare marker, a «redacted» bubble and sidebar line). */
 export function ownerReplyText(displayed: string | undefined, raw: unknown, ownerOnly: boolean | (() => boolean), secretLatched: boolean | (() => boolean) = false): string {
   if (typeof displayed === "string" && !displayed.includes("«redacted")) return displayed;
-  if (!(typeof ownerOnly === "function" ? ownerOnly() : ownerOnly)) return displayed ?? MARKER;
-  // the turn's own secret scan latched: its raw words are never shown, only the projection's inline redactions
-  const shown = (typeof secretLatched === "function" ? secretLatched() : secretLatched) ? displayed ?? MARKER : ownerShownText(displayed, raw, true);
-  return shown.replaceAll(MARKER, "").trim() ? shown : REPLY_WITHHELD;
+  const owner = typeof ownerOnly === "function" ? ownerOnly() : ownerOnly;
+  // a shared audience, or the turn's own secret scan latched: its raw words are never shown, only the projection's inline redactions
+  const shown = !owner || (typeof secretLatched === "function" ? secretLatched() : secretLatched) ? displayed ?? MARKER : ownerShownText(displayed, raw, true);
+  return markerOnly(shown) ? REPLY_WITHHELD : shown;
+}
+
+/** MAIN-RULING 2026-11-23T00:58:16Z (redact-marker): a display text that is only the marker is the held-back sentence (the room
+ * coordinator's unmasked reply, whose sanitizer masks a unit that already quotes a marker whole). */
+export function withheldIfMarkerOnly(text: string): string {
+  return markerOnly(text) ? REPLY_WITHHELD : text;
+}
+
+/** The text is nothing but the marker (once or more, with whitespace). */
+export function markerOnly(text: string): boolean {
+  return text.includes(MARKER) && !text.replaceAll(MARKER, "").trim();
 }
 
 /** Both scanners pass the whole text unchanged, within budget. */
 export function ownerTextIsClean(text: string): boolean {
-  if (text.length > MAX_UNITS) return false;
+
   try {
     const unit = checkTurnUnit(text);
     return !unit.detected && !unit.exhausted && redactSecretsInText(text) === text;

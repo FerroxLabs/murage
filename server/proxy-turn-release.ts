@@ -3,14 +3,18 @@
 import "../shared/win-hide-child-process.mjs";
 import {childFinishKey,isOwnChildIoAcknowledgement} from "./sentinel/io-child-receipts.ts";
 // The leaf module, never ledger-refusal.ts: this file is loaded by every spawned proxy before it answers `initialize`.
-import { LEDGER_REFUSAL_LINE } from "./ledger-refusal-line.ts";
+import { BUDGET_REFUSAL_LINE, LEDGER_REFUSAL_LINE, REFUSAL_KIND_HEADER } from "./ledger-refusal-line.ts";
+import { TURN_RELEASE_WAIT_MS } from "./turn-release-wait.ts";
 import { logSwallowedConsumingError } from "./consuming-error-log.ts";
 import type { ProxyFrame, ReleaseEnvelope } from "./consuming-turn-ingress.ts";
+import { OWNER_TURN_HEADER } from "./owner-turn-caps.ts";
 
 export const TURN_RELEASE_VERDICT_PATH = "/api/internal/turn-release/v1/verdict";
-export function terminalProxyRefusal(id: string | number | null) {
+/** `budgetStop` (cause22 r2): the server's 409 said the turn was ended by its release budget (REFUSAL_KIND_HEADER), so the engine is told
+ * the budget line, never that context became unavailable. The code and data are unchanged: only the sentence differs. */
+export function terminalProxyRefusal(id: string | number | null, budgetStop = false) {
   const boundedId = typeof id === "string" && id.length > 0 && Buffer.byteLength(id) <= 128 || typeof id === "number" && Number.isSafeInteger(id) ? id : null;
-  return { jsonrpc: "2.0", id: boundedId, error: { code: -32099, message: LEDGER_REFUSAL_LINE,
+  return { jsonrpc: "2.0", id: boundedId, error: { code: -32099, message: budgetStop ? BUDGET_REFUSAL_LINE : LEDGER_REFUSAL_LINE,
     data: { code: "MEMORY_CONTEXT_REVOKED", terminal: true } } } as const;
 }
 export interface ProxyReleasePorts {
@@ -30,8 +34,7 @@ export function terminalReasonWord(value: unknown): string {
 /** Serialize releases across concurrent tool completions. Any failure permanently seals
  * this instance; there is no local JSON-RPC fallback and no refreshed environment binding. */
 export function createProxyTurnRelease(instanceId: string, ports: ProxyReleasePorts) {
-  let sealed = false, sequence = 0;
-  let queuedBytes = 0, queuedFrames = 0;
+  let sealed = false, sequence = 0, budgetStop = false;
   let queue: Promise<void> = Promise.resolve();
   const refuse = (id: string | number | null, reason = "release-refused"): never => {
     if (!sealed) {
@@ -39,20 +42,16 @@ export function createProxyTurnRelease(instanceId: string, ports: ProxyReleasePo
       logSwallowedConsumingError("proxy.refuse", new Error("PROXY_RELEASE_REFUSED"));
       sealed = true;
       try { ports.seal(); } catch { /* supervisor EOF still seals the parent lease */ }
-      try { ports.terminal(terminalProxyRefusal(id), terminalReasonWord(reason)); } catch { /* no content fallback */ }
+      try { ports.terminal(terminalProxyRefusal(id, budgetStop), terminalReasonWord(reason)); } catch { /* no content fallback */ }
       try { ports.close(); } catch { /* sealed remains permanent */ }
     }
     throw Object.assign(new Error("MEMORY_CONTEXT_REVOKED"), { code: "MEMORY_CONTEXT_REVOKED" });
   };
   return Object.freeze({
     release(id: string | number | null, frame: Omit<ProxyFrame, "instanceId" | "sequence">): Promise<void> {
-      let bytes = 0;
       try {
         if (sealed || !frame || !Array.isArray(frame.refs) || typeof frame.frame !== "string") refuse(id, sealed ? "sealed" : "frame-shape");
-        bytes = Buffer.byteLength(frame.frame);
-        if (queuedFrames >= 64 || queuedBytes + bytes > 8 * 1024 * 1024) refuse(id, "queue-cap");
         frame = Object.freeze({ ...frame, refs: Object.freeze([...frame.refs]) });
-        queuedBytes += bytes; queuedFrames++;
       } catch { try { refuse(id); } catch (error) { return Promise.reject(error); } }
       const task = queue.then(async () => {
         if (sealed) refuse(id, "sealed");
@@ -62,8 +61,9 @@ export function createProxyTurnRelease(instanceId: string, ports: ProxyReleasePo
           const rpc = JSON.parse(frame.frame);
           if (!instanceId || !rpc || rpc.jsonrpc !== "2.0" || Array.isArray(rpc) || (rpc.id ?? null) !== id
             || (id !== null && !(typeof id === "string" && id.length > 0 && Buffer.byteLength(id) <= 128 || typeof id === "number" && Number.isSafeInteger(id)))
-            || Buffer.byteLength(frame.frame) > 8 * 1024 * 1024 || /[\r\n]/.test(frame.frame)) refuse(id, "frame-invalid");
+            || /[\r\n]/.test(frame.frame)) refuse(id, "frame-invalid");
           const request = { ...frame, instanceId, sequence: ++sequence };
+          // A slow verdict or acknowledgement delays this frame (TURN_RELEASE_WAIT_MS); only a wait that never ends seals.
           await Promise.race([
             (async () => {
               const envelope = await ports.verdict(request, controller.signal);
@@ -72,7 +72,7 @@ export function createProxyTurnRelease(instanceId: string, ports: ProxyReleasePo
               // The receiving ingress rechecks immediately before actual engine delivery.
               await ports.envelope(envelope);
             })(),
-            new Promise<never>((_, reject) => { timer = setTimeout(() => { controller.abort(); try { refuse(id, "verdict-timeout"); } catch (error) { reject(error); } }, 5000); timer.unref?.(); }),
+            new Promise<never>((_, reject) => { timer = setTimeout(() => { controller.abort(); try { refuse(id, "verdict-timeout"); } catch (error) { reject(error); } }, TURN_RELEASE_WAIT_MS); timer.unref?.(); }),
           ]);
         } catch (error) {
           // The child's stderr is the only place the first cause of this refusal can be seen.
@@ -80,11 +80,12 @@ export function createProxyTurnRelease(instanceId: string, ports: ProxyReleasePo
           refuse(id, "verdict-failed");
         } finally { if (timer) clearTimeout(timer); controller.abort(); }
       });
-      const complete = task.finally(() => { queuedBytes -= bytes; queuedFrames--; });
-      queue = complete.catch(() => {});
-      return complete;
+      queue = task.catch(() => {});
+      return task;
     },
     transportLost: (reason = "transport-lost") => refuse(null, reason),
+    /** cause22 r2: the release door answered 409 with the budget word. Only chooses the sentence of the terminal refusal that follows. */
+    budgetStop(): void { budgetStop = true; },
     get sealed() { return sealed; },
   });
 }
@@ -96,6 +97,16 @@ const processReleases = new Map<string, ReturnType<typeof createProxyTurnRelease
 const spawnReleaseEnvironment = Object.freeze({ instanceId: process.env.MURAGE_RELEASE_INSTANCE ?? "",
   token: process.env.MURAGE_RELEASE_TOKEN ?? "", base: process.env.MURAGE_RELEASE_URL ?? "" });
 const closeHooks: Array<() => void> = [];
+/** cause22 caps: whose turn this process serves, as the release door last said. One process serves one admitted instance. */
+let ownerTurn: boolean | undefined;
+function noteOwnerTurn(response: { headers: { get(name: string): string | null } }): void { ownerTurn = response.headers.get(OWNER_TURN_HEADER) === "1"; }
+/** True once the release door has named this turn the owner's own. */
+export function proxyOwnerTurn(): boolean { return ownerTurn === true; }
+/** Asks the door when it has not said yet: a zero-byte reserve, answered with the header. A refused reserve has sealed already. */
+export async function learnProxyOwnerTurn(role: string): Promise<boolean> {
+  if (ownerTurn === undefined) { try { await reserveProxyUpstream(role, 0); } catch { return false; } }
+  return ownerTurn === true;
+}
 /** A spawned entry that holds a resource of its own (a broker socket) lets the release close it:
  * an open handle there would keep the sealed process alive after the release has closed. */
 export function onProxyReleaseClose(hook: () => void): void { closeHooks.push(hook); }
@@ -113,15 +124,16 @@ export function processProxyRelease(role: string) {
         headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
         body: JSON.stringify({ instanceId, sequence: frame.sequence, descriptor: `proxy:${role}:frame`, requestId: rpc.id ?? null,
           bytes: Buffer.byteLength(frame.frame), digest: createHash("sha256").update(frame.frame).digest("hex"), frame: frame.frame }) });
-      if (!response.ok) throw new Error("MEMORY_CONTEXT_REVOKED");
-      // The response is bounded before JSON parsing; no unbounded response.json().
+      if (!response.ok) { noteRefusalKind(role, response); throw new Error("MEMORY_CONTEXT_REVOKED"); }
+      noteOwnerTurn(response);
+      // Every chunk of the answer is reserved before it is kept; no response.json().
       if (!response.body) throw new Error("MEMORY_CONTEXT_REVOKED");
       const reader = response.body.getReader();
-      const chunks: Uint8Array[] = []; let size = 0;
+      const chunks: Uint8Array[] = [];
       try {
         for (;;) { const next = await reader.read(); if (next.done) break;
           await reserveProxyUpstream(role, next.value.byteLength);
-          size += next.value.byteLength; if (size > 16 * 1024 * 1024 + 1024) throw new Error("MEMORY_CONTEXT_REVOKED"); chunks.push(next.value); }
+          chunks.push(next.value); }
         return JSON.parse(Buffer.concat(chunks).toString("utf8"));
       } finally { await reader.cancel().catch(() => {}); }
     },
@@ -166,11 +178,15 @@ export function processProxyRelease(role: string) {
   processReleases.set(role, release);
   return release;
 }
+/** cause22 r2: a 409 from the release door names a budget stop with one fixed header word; anything else leaves the default line. */
+export function noteRefusalKind(role: string, response: { status: number; headers: { get(name: string): string | null } }): void {
+  if (response.status === 409 && response.headers.get(REFUSAL_KIND_HEADER) === "retained-budget") processProxyRelease(role).budgetStop();
+}
 export function releaseProxyFrame(role: string, value: unknown): Promise<void> {
   const release = processProxyRelease(role);
   try {
     const frame = typeof value === "string" ? value : JSON.stringify(value);
-    if (typeof frame !== "string" || Buffer.byteLength(frame) > 8 * 1024 * 1024 || /[\r\n]/.test(frame)) release.transportLost();
+    if (typeof frame !== "string" || /[\r\n]/.test(frame)) release.transportLost();
     const rpc = JSON.parse(frame);
     const id = rpc?.id ?? null;
     return release.release(id, { frame, refs: [], descriptor: { id: `proxy:${role}:frame`, mode: "body" } });
@@ -213,35 +229,35 @@ export async function reserveProxyUpstream(role: string, bytes: number): Promise
   const { instanceId, token, base } = spawnReleaseEnvironment;
   try {
     if (!instanceId || !token || processProxyRelease(role).sealed) throw new Error("MEMORY_CONTEXT_REVOKED");
-    const response = await fetch(new URL(TURN_RELEASE_VERDICT_PATH, base), { method: "POST", redirect: "error", signal: AbortSignal.timeout(5000),
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-      body: JSON.stringify({ operation: "upstream", instanceId, bytes }) });
-    void response.body?.cancel().catch(() => {});
-    if (!response.ok || processProxyRelease(role).sealed) throw new Error("MEMORY_CONTEXT_REVOKED");
+    // One reservation never exceeds half the door's per-call bound; a larger chunk is reserved in parts.
+    for (let left = bytes; ; left -= RESERVE_PART) {
+      const response = await fetch(new URL(TURN_RELEASE_VERDICT_PATH, base), { method: "POST", redirect: "error", signal: AbortSignal.timeout(TURN_RELEASE_WAIT_MS),
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({ operation: "upstream", instanceId, bytes: Math.max(0, Math.min(left, RESERVE_PART)) }) });
+      void response.body?.cancel().catch(() => {});
+      if (!response.ok) noteRefusalKind(role, response);
+      if (!response.ok || processProxyRelease(role).sealed) throw new Error("MEMORY_CONTEXT_REVOKED");
+      // cause22 caps: every answer of the door says whose turn this is (owner-turn-caps.ts).
+      noteOwnerTurn(response);
+      if (left <= RESERVE_PART) break;
+    }
   } catch (error) {
     if (!processProxyRelease(role).sealed) logSwallowedConsumingError("proxy.reserveUpstream", error);
     proxyTransportLost(role, "upstream-reserve"); throw error;
   }
 }
 
+const RESERVE_PART = 4 * 1024 * 1024;
+
 export function proxyUpstreamResponse(role: string, response: Response, signal?: AbortSignal | null): Response {
   if (!response.body) return response;
   const reader = response.body.getReader();
-  const sse = response.headers.get("content-type")?.includes("text/event-stream");
-  let total = 0, pending = 0, line = 0, cr = false;
   const wrapped = new Response(new ReadableStream<Uint8Array>({
     async pull(controller) {
       try {
         const next = await reader.read();
         if (next.done) { controller.close(); reader.releaseLock(); return; }
         await reserveProxyUpstream(role, next.value.byteLength);
-        total += next.value.byteLength;
-        if (!sse && total > 8 * 1024 * 1024) throw new Error("MEMORY_CONTEXT_REVOKED");
-        if (sse) for (const byte of next.value) {
-          if (++pending > 1024 * 1024) throw new Error("MEMORY_CONTEXT_REVOKED");
-          if (byte === 10) { if (!line || line === 1 && cr) pending = 0; line = 0; } else line++;
-          cr = byte === 13;
-        }
         controller.enqueue(next.value);
       } catch (error) {
         if (!callerCancelled(signal, error)) proxyTransportLost(role, "upstream-body");
@@ -254,13 +270,12 @@ export function proxyUpstreamResponse(role: string, response: Response, signal?:
   return wrapped;
 }
 
-export async function collectProxyUpstream(role: string, stream: AsyncIterable<Uint8Array>, cap = 8 * 1024 * 1024): Promise<Buffer> {
-  const chunks: Uint8Array[] = []; let size = 0;
+/** MAIN-RULING cause22-no-transport-caps: collects output of any size; every chunk is still reserved before it is kept. */
+export async function collectProxyUpstream(role: string, stream: AsyncIterable<Uint8Array>): Promise<Buffer> {
+  const chunks: Uint8Array[] = [];
   try {
     for await (const chunk of stream) {
       await reserveProxyUpstream(role, chunk.byteLength);
-      size += chunk.byteLength;
-      if (size > Math.min(cap, 8 * 1024 * 1024)) throw new Error("MEMORY_CONTEXT_REVOKED");
       chunks.push(chunk);
     }
     return Buffer.concat(chunks);

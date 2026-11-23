@@ -22,7 +22,7 @@ import { join, resolve } from "node:path";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 
 import type { ModelCatalog } from "../../contracts.ts";
-import { writeFileAtomic } from "../../atomic.ts";
+import { writeFileAtomicUnlessSame } from "../../atomic.ts";
 import { quietChildPipes } from "../../child-pipe-quiet.mjs";
 import { killCliTree, spawnCli } from "../../procs.ts";
 import { DATA_DIR } from "../../config.ts";
@@ -324,9 +324,10 @@ export function fluxHermesHome(env: Record<string, string | undefined>): string 
 /**
  * Write the scoped `config.yaml` and return the directory to set as HERMES_HOME.
  *
- * Regenerated on EVERY flux-routed spawn (Wayland hermesConfig.ts:47 does the
+ * Checked on EVERY flux-routed spawn (Wayland hermesConfig.ts:47 does the
  * same) so a rotated key can never be served from a stale file, and so a
- * half-written home from a crashed run cannot survive.
+ * half-written home from a crashed run cannot survive: anything but the exact
+ * bytes is rewritten.
  *
  * It holds NO tier. Every Flux Hermes bot shares this one file and Hermes
  * re-reads it through an mtime cache, so a `model.default` here was last
@@ -387,7 +388,9 @@ export function materializeFluxHermesHome(
   ].join("\n");
   // Hermes is not in a Cloud home's engine manifest, and the launcher renders no Hermes config.
   if (process.env.MURAGE_CLOUD_ROLE === "home") throw new Error(cloudHomeCopy.hermesOnHome);
-  writeFileAtomic(join(dir, "config.yaml"), text, { mode: 0o600 });
+  // FUIGO2BOT r2: every Flux Hermes bot's child reads this one file and may hold it open; Windows refuses a rename onto
+  // it then. The same bytes are left in place, so a second bot's launch never fails on a rewrite that changes nothing.
+  writeFileAtomicUnlessSame(join(dir, "config.yaml"), text, { mode: 0o600 });
   return dir;
 }
 
@@ -479,13 +482,10 @@ function writeHermesTurnOverlay(
   const overlay = stringifyYaml({ ...base, model: { ...asRecord(base.model), ...patch.model } }, { version: "1.1" });
   const dir = join(hermesOverlayRoot(env), `hermes-${createHash("sha256").update(overlay).digest("hex").slice(0, 16)}`);
   const file = join(dir, "config.yaml");
-  let current: string | null = null;
-  try { current = readFileSync(file, "utf8"); } catch { current = null; }
-  if (current !== overlay) {
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    try { chmodSync(dir, 0o700); } catch { /* Windows ignores POSIX modes */ }
-    writeFileAtomic(file, overlay, { mode: 0o600 });
-  }
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  try { chmodSync(dir, 0o700); } catch { /* Windows ignores POSIX modes */ }
+  // Content addressed and shared by every turn with the same overlay: a child of another turn may hold it open.
+  writeFileAtomicUnlessSame(file, overlay, { mode: 0o600 });
   env.HERMES_MANAGED_DIR = dir;
 }
 

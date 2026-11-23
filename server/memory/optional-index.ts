@@ -1,4 +1,5 @@
 import { beginWrite, endWrite, undoWrite } from "../write-tx.ts";
+import { adoptWorker, writeSetGuardCall } from "./wake.ts";
 import { windowsHidePrelude } from "../../shared/win-hide-child-process.mjs";
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
@@ -118,6 +119,7 @@ let db;
 try {
   db = new DatabaseSync(workerData.file);
   db.exec("PRAGMA busy_timeout=60000");
+  ${writeSetGuardCall("optional-index")}
   db.exec(workerData.sql);
   db.close();
   parentPort.postMessage({ ok: true });
@@ -178,6 +180,7 @@ export function buildOptionalIndexOffThread(db: DatabaseSync, index: OptionalInd
     };
     try {
       const worker = new Worker(windowsHidePrelude + WORKER_SOURCE, { eval: true, workerData: { file, sql: buildSql } });
+      adoptWorker(worker, "optional-index");
       let settled = false;
       const finish = (ok: boolean, error?: unknown) => { if (settled) return; settled = true; done(ok, error); };
       worker.on("message", (message: { ok: boolean; code?: string; errcode?: number; name?: string }) => finish(message.ok, message));

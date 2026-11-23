@@ -49,7 +49,7 @@ it('S1: dispatch rejects missing mode, empty persona, missing integrations and l
   expect(()=>assertRecallDispatch(input)).not.toThrow();
   for(const delta of [{recall:undefined},{system:''},{integrations:{}},{transcript:[]}])expect(()=>assertRecallDispatch({...input,...delta})).toThrow();
 });
-it('TRAINRED-FENCE: a memory-free rebuild dispatches only under the withheld label, prepared memory-free, with an empty system and no memory tools',()=>{
+it('TRAINRED-FENCE: a memory-free rebuild dispatches only under the withheld label, prepared memory-free, with its prepared memory-free system (empty when none was prepared) and no memory tools',()=>{
   const prepared={system:'Fixture persona',integrations:['agents','memory'],historyPrepared:true,resumed:false,memoryFree:true as const};
   const input={recall:'withheld' as const,system:'',integrations:{agents:{}},transcript:[],recallPrepared:prepared};
   expect(()=>assertRecallDispatch(input)).not.toThrow();
@@ -58,6 +58,11 @@ it('TRAINRED-FENCE: a memory-free rebuild dispatches only under the withheld lab
   // The label and the fact only work together: the same dispatch without the memory-free fact is refused, and so is
   // a fully prepared request that only puts the label on.
   expect(()=>assertRecallDispatch({...input,recallPrepared:{...prepared,memoryFree:undefined}})).toThrow('still being prepared');
+  // SABLE-IDENTITY-1020: a direct memory-free request carries exactly its prepared memory-free system, never the empty one and never the full one
+  const direct={...prepared,memoryFreeSystem:'Fixture persona only'};
+  expect(()=>assertRecallDispatch({...input,system:'Fixture persona only',recallPrepared:direct})).not.toThrow();
+  expect(()=>assertRecallDispatch({...input,system:'',recallPrepared:direct})).toThrow('still being prepared');
+  expect(()=>assertRecallDispatch({...input,system:'Fixture persona',recallPrepared:direct})).toThrow('still being prepared');
   expect(()=>assertRecallDispatch({recall:'withheld',system:'Fixture persona',integrations:{agents:{},memory:{}},transcript:[{role:'user',text:'Earlier fixture'}],recallPrepared:{...prepared,memoryFree:undefined}})).toThrow('still being prepared');
 });
 

@@ -468,7 +468,8 @@ export class UnifiedBrowserController {
       const known = new Set(kept.map(t => t.id));
       const left = [...kept, ...listed.filter(t => !known.has(t.id)).map(t => ({ id: t.id, reason }))];
       if (left.length > MAX_OWNER_TABS) return false;
-      await native.request("tools/call", { name: "agent_browser_tab_new", arguments: {} });
+      // Murage's own new tab: it neither uses up nor is stopped by a notice the bot is owed for a closed tab.
+      await native.request("tools/call", { name: "agent_browser_tab_new", arguments: {} }, { internal: true });
       const skip = new Set(left.map(t => t.id));
       // The bot's tab is the one new tab, pinned by id: exactly one listed tab outside the owner's, or nothing moves.
       const mine = (await native.pages!()).filter(t => !skip.has(t.id));
@@ -558,10 +559,22 @@ export class UnifiedBrowserController {
       const before = !noLimits() && await native.protected(true, skip);
       if (before && !leaving) { protect(e, "sensitive-page"); this.save(); throw protectionRefusal(e.protectedReason!); }
       allowed();
-      const result = call.name === "agent_browser_read"
-        ? await routeBrowserRead("unified", call.arguments, nativeReadPort(native, allowed,
-          e.readDocuments ??= new WebDocuments(undefined, undefined, e.botId), options.readScope ?? (() => { throw Error("Browser read scope is required."); })(), noLimits))
-        : await native.request(method, call);
+      // A mediated read makes its own page calls, so it is one step of the bot's tab lifecycle from beginStep to endStep (see
+      // NativeBrowser): a tab replaced before it is told in place of the read, and one replaced or lost under it in place of its result.
+      const read = async () => {
+        const step = await native.beginStep?.(call.name);
+        if (step && "notice" in step) return step.notice;
+        let outcome: { result: unknown } | { error: unknown };
+        // The reader's page calls are Murage's own, inside the bot's one step (see NativeBrowser.request `internal`).
+        try { outcome = { result: await routeBrowserRead("unified", call.arguments, nativeReadPort({ request: (readMethod, readParams) => native.request(readMethod, readParams, { internal: true, ...(step ? { stepGen: step.gen } : {}) }) }, allowed,
+          e.readDocuments ??= new WebDocuments(undefined, undefined, e.botId), options.readScope ?? (() => { throw Error("Browser read scope is required."); })(), noLimits)) }; }
+        catch (error) { outcome = { error }; }
+        const moved = step ? await native.endStep?.(step.gen) : undefined;
+        if (moved !== undefined) return moved;
+        if ("error" in outcome) throw outcome.error;
+        return outcome.result;
+      };
+      const result = call.name === "agent_browser_read" ? await read() : await native.request(method, call);
       allowed();
       await oneBotTab(native, false);
       const after = !noLimits() && await native.protected(true, skip);

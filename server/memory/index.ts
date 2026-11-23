@@ -16,7 +16,7 @@ import { scratchFrames, stepPrice } from "./postings-steps.ts";
 import { runtimeMergePages, OVERRUN_K_UNKNOWN, frameBytes, MergePredictor, mergeRoute, gateHoldMayMerge, MEMW_CALL_MS, MEMW_STEP_MAX_ROWS, WAL_HEADER_BYTES, formGroup, GroupClock, MEMW_R_W, MEMW_F_INS_FRAMES, MEMW_SEGMENT_GATE, memwLines, MEMW_KEYS_MAX_ROWS, MEMW_MERGE_PAGES, MEMW_OPEN_RESERVE, MEMW_R_D, MEMW_F_DEL_FRAMES, MEMW_ROW_BYTES, overrunK, rowX, segmentGateOpen, StepSizer, structureMergePages, structureSegments, unitCost, writesOf, type AdmitKind, type GroupUnit, type IndexWriter } from "./memw-steps.ts";
 export * from "./memw-steps.ts";
 import { checkpointCeiling, commitCeiling, ioMeterPageSize } from "../io-meter.ts";
-import { META_ENVELOPE_FRAMES, metaPutter, openIndexWal, walTestHooks, WalStop, type ChargeTransport, type IndexWalWriter, type OpenedIndexWal, type StopKind, type WalKind } from "./index-wal.ts";
+import { META_ENVELOPE_FRAMES, metaPutter, openIndexWal, walTestHooks, WalStop, type ChargeTransport, type ExitSealOutcome, type IndexWalWriter, type OpenedIndexWal, type StopKind, type WalKind } from "./index-wal.ts";
 export type { ChargeTransport } from "./index-wal.ts";
 /** The stop a helper reports in `initialised` and live (spec 4). */
 export interface IndexStopInfo{fileId:string;seq:number;kind:StopKind;reason:string}
@@ -71,6 +71,7 @@ const ALL_WAL_KINDS:readonly WalKind[]=["group","fill","keys","stage_drop","dele
 export class MemoryIndex {
   private db!: DatabaseSync;
   private readonly path: string;
+  private readonly keepGoing:()=>boolean;
   private allowedKeys=new WeakMap<object,string>();
   private matrix:{model:string;coverage:Set<string>|null;rows:Map<string,{id:string;version:number;key:string;values:Float32Array}>}|null=null;
   /** True when this file was made new by this open (absent, damaged and set aside, or replaced by a reset). */
@@ -82,7 +83,7 @@ export class MemoryIndex {
   /** The helper's open (spec 4): open rule steps 0-2 (openIndexWal), then init(): the rule's charged check, the `open` txn(s), the seal.
    * Nothing is written to the file before the rule returns writable; a refused or unanswered charge leaves the open pending and
    * maintenanceStep() tries again (T14e(i)). */
-  static async create(path:string,opts:{charge:ChargeTransport;reset?:{resetId:number;resets:number;kind:WalKind|"unknown"}}):Promise<MemoryIndex>{
+  static async create(path:string,opts:{charge:ChargeTransport;reset?:{resetId:number;resets:number;kind:WalKind|"unknown"};keepGoing?:()=>boolean}):Promise<MemoryIndex>{
     // r3.2.8 3.2 step 2, trigger A, before any SQLite open: a start that carries R finds the stop marker beside a main file: the whole set
     // goes aside under the default `.corrupt-<now>` name (the marker stays at its live name). A move that fails exits(1) with no open.
     // r3.2.8-H.1 7 (A') and H.2 1: both triggers first run the read-only probe (synchronous, no await, nothing is opened for writing).
@@ -113,13 +114,14 @@ export class MemoryIndex {
       // r3.2.8d D4: an R start does not report `initialised` while a refused or unanswered open charge leaves the open pending; init() is
       // the idempotent resume (each attempt waits for the charge answer or its own timeout). A persistent refusal returns pending and
       // r3.2.8 3.1.6's failed start applies.
-      if(opts.reset)for(let attempt=0;attempt<OPEN_RESUME_ATTEMPTS&&index.openState==="pending";attempt++)await index.init();
+      if(opts.reset)for(let attempt=0;attempt<OPEN_RESUME_ATTEMPTS&&index.openState==="pending"&&index.keepGoing();attempt++)await index.init();
     }
     catch (error) { if(isBgDeferred(error))return index;index.close(); throw error; }
     return index;
   }
-  constructor(path: string, opts:{charge:ChargeTransport;reset?:{resetId:number;resets:number;kind:WalKind|"unknown"};holdsR?:boolean}) {
+  constructor(path: string, opts:{charge:ChargeTransport;reset?:{resetId:number;resets:number;kind:WalKind|"unknown"};holdsR?:boolean;keepGoing?:()=>boolean}) {
     this.path=path;
+    this.keepGoing=opts.keepGoing??(()=>true);
     // holdsR (H.2 1): the main file is this reset's own fresh file, kept as is; every record stays owed, as for a new file.
     const rebuilt=!existsSync(path)||opts.holdsR===true;
     // `this.reset` is set before any open: the open txn writes reset_done = R and overrun_k (writeReset).
@@ -155,7 +157,7 @@ export class MemoryIndex {
   async init():Promise<void>{
     if(this.openState!=="pending")return;
     for(;;){
-      if(!(await this.settle()))return;
+      if(!(await this.settle())||!this.keepGoing())return;
       if(this.openComplete)break;
       try{this.openComplete=this.openStep();}catch(error){if(isBgDeferred(error))return;throw error;}
       if(!this.firstOpenTxnDone){this.firstOpenTxnDone=true;(walTestHooks as {afterFirstOpenTxn?:()=>void}).afterFirstOpenTxn?.();}
@@ -165,14 +167,14 @@ export class MemoryIndex {
     if(this.writer.stopped){this.openState="stopped";return;}
     this.afterOpen();
     this.openState="open";
-    if(this.scrubResumeOwed()){
+    if(this.keepGoing()&&this.scrubResumeOwed()){
       try{await this.scrubDeleted();}catch{/* the durable debt and pending receipts remain */}
       if(this.writer.stopped){this.openState="stopped";return;}
     }
     removeIndexQuarantines(this.path);
   }
-  /** Best effort before an exit (worker idle-exit/disconnect): seal and TRUNCATE bounded by the charge ack, never a close (I3). */
-  async prepareExit():Promise<void>{await this.writer.prepareExit();}
+  /** Seal and TRUNCATE before the worker sends its last receipt. */
+  prepareExit():Promise<ExitSealOutcome>{return this.writer.prepareExit();}
   private charge:ChargeTransport|null=null;
   /** Files attached so far (a reset or a local reset attaches a new one). */
   private attachCount=0;
@@ -599,6 +601,7 @@ export class MemoryIndex {
     const units=this.units(records),file=this.attachCount;
     let holdStart:number|undefined;
     while(committed<records.length){
+      if(!this.keepGoing())return {status:"failed",reason:"check-owed",committed};
       if(this.writer.stopped)return {status:"failed",reason:"wal-over",committed};
       if(this.writer.checkOwed())return {status:"failed",reason:"check-owed",committed};
       while(committed<records.length&&this.alreadyProjected(records[committed]!))committed++;
@@ -721,6 +724,7 @@ export class MemoryIndex {
    * pred over the tier ceiling answers merge-floor at once. */
   private async holdAtGate(start:number):Promise<"clear"|"segment-gate"|"merge-floor"|"wal-over"|"check-owed">{
     for(;;){
+      if(!this.keepGoing())return "check-owed";
       const table=this.gatedTable();
       if(table===null)return "clear";
       const plan=this.mergePlan(table);
@@ -744,7 +748,7 @@ export class MemoryIndex {
       if(this.now()-this.slowMergeAt>=60_000){this.slowMergeAt=this.now();console.warn(`MEMORY_INDEX_SLOW_MERGE table=${table} ms=${Math.round(step.ms)}`);}
     }
     this.tierSealOwed=true;
-    if((await this.sealAndTruncate()).truncated)this.tierSealOwed=false;
+    if(this.keepGoing()&&(await this.sealAndTruncate()).truncated)this.tierSealOwed=false;
     return {ran:"tier",...this.tierSealOwed?{drain:true}:{},gateClear:segmentGateOpen(this.writtenSegments())};
   }
   /** One tick-driven maintenance step (spec 4). Order: the owed check (nothing else while one is owed), the reset write, the tier's seal,
@@ -860,11 +864,11 @@ export class MemoryIndex {
   /** The end of a one-time rewrite of the stored text (the 1.0.4 number scrub, scrub-pass.ts settle). R3: the whole-index optimize is
    * replaced by durable merge debt the bounded passes pay; then sealAndTruncate. True when the log was truncated (false: ask again). */
   async finishRewrite():Promise<boolean>{
-    if(!(await this.settle()))return false;
+    if(!(await this.settle())||!this.keepGoing())return false;
     this.writer.write("merge",runtimeMergeWalBytes(),()=>this.setMergeOwed(true));
     this.purge.merging=true;
     if(!(await this.settle()))return false;
-    return (await this.sealAndTruncate()).truncated;
+    return this.keepGoing()&&(await this.sealAndTruncate()).truncated;
   }
   /** Durable physical deletion debt, separate from ordinary stepped merges. No schema or FTS format change. */
   deletionScrubPending():boolean{return Boolean(this.db.prepare("SELECT 1 FROM index_meta WHERE key='delete_scrub_owed'").get())||this.postingDropOwed();}
@@ -942,7 +946,7 @@ export class MemoryIndex {
     if(!this.deletionScrubPending())return true;
     // Capture before settle() copies the outstanding frames and changes the debt estimate.
     const sealNeed=this.core!.sealCeiling();
-    if(!(await this.settle())){this.scrubBlocked=true;return false;}
+    if(!(await this.settle())||!this.keepGoing()){this.scrubBlocked=true;return false;}
     // r4.1: the debt parts of oversize removals go first, one one-row transaction a call (the merge scrub follows once none is left).
     this.scrubDrain=false;
     if(this.postingDropOwed()){
@@ -967,6 +971,7 @@ export class MemoryIndex {
       this.truncatedSalt=truncated?.mxFrame===0?truncated.salt:undefined;
     }
     // Never let write() replace a cleanup-sized request with another seal-and-cleanup request.
+    if(!this.keepGoing())return false;
     if(!helperHasGrant(cleanupNeed,true))throw new BgDeferred();
     // Only metadata is written after the TRUNCATE; every page with retired text has already been drained.
     const generation=Number((JSON.parse(this.meta("delete_scrub_merge")!) as {generation:number}).generation);
@@ -1057,6 +1062,7 @@ export class MemoryIndex {
     for(let start=0;start<ids.length;start+=200){
       const chunk=JSON.stringify(ids.slice(start,start+200));
       if(!(await this.settle()))throw new Error("MEMORY_INDEX_CHECK_OWED");
+      if(!this.keepGoing())break;
       this.writer.write("delete",runtimeStepWalBytes(),()=>{
         const before=removed;
         const rowids=this.db.prepare("SELECT fts_rowid FROM lexical_keys WHERE id IN (SELECT value FROM json_each(?))").all(chunk);
@@ -1095,6 +1101,7 @@ export class MemoryIndex {
    * The walk then starts again from the beginning on the next pass. */
   async purgeRolledCheckpoints(options: {maxExamined?: number; maxMs?: number; mergePages?: number; mergeFraction?: number} = {}): Promise<{removed: number; examined: number; merged: boolean; done: boolean}> {
     if(!(await this.settle()))return {removed:0,examined:0,merged:false,done:false};
+    if(!this.keepGoing())return {removed:0,examined:0,merged:false,done:false};
     // The deletion scrub owns both word tables until its generation is checkpointed: one scrub step, never a completed pass.
     if(this.deletionScrubPending())return {removed:0,examined:0,merged:false,done:(await this.scrubDeleted())&&this.purge.cursor===null};
     const step=this.rolledWrite(options);
@@ -1218,6 +1225,7 @@ export class MemoryIndex {
   async vector(record: IndexedMemory, model: string, part: number, values: number[]) {
     const array=new Float32Array(values);
     if(!(await this.settle()))throw new Error("MEMORY_INDEX_CHECK_OWED");
+    if(!this.keepGoing())return;
     // One checked txn (I1/I2): the row's bytes x R_w plus the insert frames.
     this.writer.write("group",array.byteLength*MEMW_R_W+MEMW_F_INS_FRAMES*(this.writer.pageSize+24),()=>{
       this.db.prepare("INSERT OR REPLACE INTO vectors VALUES(?,?,?,?,?)").run(record.id,record.version,model,part,Buffer.from(array.buffer));

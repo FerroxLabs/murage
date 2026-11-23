@@ -28,6 +28,7 @@ import { requestPeerApproval, type ApprovalBus } from "./peer-approval.ts";
 import type { ContinuationResultLine } from "./project-prompt.ts";
 import { projectMainThread } from "./project-routines.ts";
 import { releaseAskReply, releaseMessage, releaseStoredResult, type ReleasedResult } from "./result-egress.ts";
+import { releaseHandoffLink } from "./turn-reply-copy.ts";
 import { WorkerText, type ReleasedText } from "./released-text.ts";
 import { MurageStatus, botName, type BotName, status, type FailureCode, type StartWhy, type Outbound } from "./murage-status.ts";
 import { type RowSink, botBody, botReply, sendBot, writeActivityRow, writeBotRow, type BotBodyInput, type BotReply } from "./bot-egress.ts";
@@ -44,6 +45,7 @@ import { type HumanPrincipal } from "./human-principals.ts";
 import { type ProjectCard } from "./project-records.ts";
 import { APP_CHILD_NOT_ALLOWED, assertNotAppChild, refuseAppChild } from "./app-trigger-zero.ts";
 import { readDoneWhen } from "./done-when.ts";
+import { recordRequestAncestry, threadAutomationAncestry } from "./automation-ancestry.ts";
 import type { PackAuthority } from "./delegation-pack/types.ts";
 
 export type EventReply = { status: number; body: unknown };
@@ -266,9 +268,12 @@ function finalizeWatched(
   const gate = !deliverRefused && watched.sourceThreadId && (askRequestId || (succeeded && recorded.present))
     // SL-E E1: the peer turn this watch settles was started with this same not-owner audience (handoff-dispatch.ts sets chainNotOwner and begins
     // the watch from one `notOwnerAudience`), so its reply is judged as that audience's own, exactly as the sync ask route does
-    ? releaseStoredResult({ origin: { threadId, messageIds: recordedCopyOf?.messageIds ?? [] }, ...(askRequestId ? { requestId: askRequestId } : {}),
+    // 1.0.21 cause15 r2: `recordedCopyOf` is the WHOLE link (every line the turn wrote), kept whole across re-runs. A turn with more lines
+    // than one copy may name is judged in groups, every line by this same gate at this very run, and released only when every group reads
+    // text (turn-reply-copy.ts releaseHandoffLink): no line is left out of the judgement, and no re-run judges a shortened link.
+    ? releaseHandoffLink(recordedCopyOf?.messageIds ?? [], messageIds => releaseStoredResult({ origin: { threadId, messageIds }, ...(askRequestId ? { requestId: askRequestId } : {}),
       ...(watched.notOwnerAudience === true ? { peerTurnNotOwner: true as const } : {}) },
-      watched.toBotId, watched.sourceThreadId, { fromBotId: store.botByThread(watched.sourceThreadId)?.id ?? "" }, watched.notOwnerAudience === true, recorded.text)
+      watched.toBotId, watched.sourceThreadId!, { fromBotId: store.botByThread(watched.sourceThreadId!)?.id ?? "" }, watched.notOwnerAudience === true, recorded.text))
     : undefined;
   const ok = deliverRefused || gate?.kind === "refused" ? false : succeeded;
   const target = store.bot(watched.toBotId);
@@ -760,6 +765,9 @@ export async function askBotRoute(bx: AskBotRouteContext): Promise<void> {
       now: Date.now(), parentRequestId: roomAskParent(fromBotId, fromThreadId)?.id, tag: sourceExecutionAudience(fromBotId, fromThreadId), routineAuthority: routinePeerSource(fromThreadId, fromBotId), unattended: isUnattended(fromThreadId), ...(internalEventId ? { eventId: internalEventId } : {}) });
     // Refused before anything was queued: nothing ran, so nothing is charged.
     if (!queued.ok) { unrun(); return botReply(409, { error: queued.refusal, code: queued.code }); }
+    // PHONEAUD: the request keeps its asker's automation ancestry from now on (sharedTurnOptions carries it to the worker's turn), whatever
+    // the asking thread runs later; an asker with no record counts as automation
+    recordRequestAncestry(queued.request.id, threadAutomationAncestry(fromThreadId) !== false);
     // a shared hand-off from a direct chat (no parent request) has no request tree to wake its asker through: when the asker does not get the answer
     // in its own turn (in line, or past its wait), the delivery wakes it directly (NOHOLD-DELEGATION.md, the asker's one wake). Only then is a wake
     // registered, so an answer read in the asker's own turn never owes one. One in line whose wake could not be written is cancelled before it runs.
@@ -1161,6 +1169,7 @@ function captureHeldPeerAuthority(bx: DelegateBotRouteContext | AskBotRouteConte
     version: 1, handoffId: randomUUID(), depth: claim.depth,
     notOwnerAudience: claim.notOwnerAudience === true || bx.ownerSurfacesByThread.get(claim.threadId) === false,
     unattended: bx.isUnattended(claim.threadId), eventId: bx.internalEventId ?? null,
+    automationAncestry: threadAutomationAncestry(claim.threadId) !== false,
     // The live source also carries admission/provenance metadata. Persist the
     // resolved ceiling in the held record's strict, versioned wire shape.
     routineAuthority: routine ? { permissionMode: routine.permissionMode, triggerSource: routine.triggerSource } : null,

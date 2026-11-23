@@ -7,6 +7,22 @@ import { promptPart, noneRef } from "./prompt-parts.ts";
 import { initializeTurnSourceHolds, threadRangeNow } from "../turn-source-holds.ts";
 import { WritetimeFixture, CONTENT } from "./testing/writetime-fixture.ts";
 
+describe("fence omission cause", () => {
+  it("each omission term maps to its own cause, and the owner-facing cause stays checking, changed or unknown", async () => {
+    const { fenceOmissionCause } = await import("./fence-recovery.ts");
+    expect(fenceOmissionCause({ pendingWithheld: 2 })).toEqual({ cause: "checking" });
+    expect(fenceOmissionCause({ ownerPendingKept: true })).toEqual({ cause: "checking" });
+    expect(fenceOmissionCause({ workingChecking: 3 })).toEqual({ cause: "checking" });
+    expect(fenceOmissionCause({ renderedWithheld: 1 })).toEqual({ cause: "changed" });
+    expect(fenceOmissionCause({ workingChanged: 1 })).toEqual({ cause: "changed" });
+    expect(fenceOmissionCause({ workingUnknown: 28 })).toEqual({ cause: "unknown", logCause: "lookup-failed" });
+    expect(fenceOmissionCause({ bundle: 26 })).toEqual({ cause: "unknown", logCause: "bundle-fence" });
+    expect(fenceOmissionCause({ pack: 1 })).toEqual({ cause: "unknown", logCause: "pack-unreleased" });
+    expect(fenceOmissionCause({})).toEqual({ cause: "unknown" });
+    expect(fenceOmissionCause({ bundle: 5, workingChecking: 1 })).toEqual({ cause: "checking" });
+  });
+});
+
 describe("bounded fence recovery", () => {
   it("R7 rebuilds selectively then message-only, at most twice", async () => {
     const { FENCE_REBUILDS, nextFenceTier } = await import("./fence-recovery.ts");

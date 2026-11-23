@@ -74,7 +74,7 @@ describe('a long clean ACP owner turn is never masked by a full field table', ()
     for (const i of [1, 36, 58, 72, count - 1, count]) { expect(starts[i - 1], `tool row ${i}`).toContain(command(i)); expect(results[i - 1], `result ${i}`).toContain(String(18 + i)); }
   });
 
-  it('acp-long-turn.a-wide-record-result: one result with many leaves is shortened for display, never a mask', () => {
+  it('acp-long-turn.a-wide-record-result: one result with many leaves is shown whole, never a mask', () => {
     // An MCP structuredContent or rawOutput record with more leaves than one policy batch holds (two fields per leaf).
     const { bus, seen, turn } = house();
     const source = turn('w');
@@ -89,9 +89,11 @@ describe('a long clean ACP owner turn is never masked by a full field table', ()
     const results = toolResults(rows);
     expect(results).toHaveLength(12);
     for (let i = 1; i <= 12; i++) expect(results[i - 1]).toContain(`created item ${i}`);
-    expect(results[0]).toContain('more fields not shown');
-    // the display copy of one event always fits one policy batch
-    for (const row of rows) expect(2 * ((row.event as { preview?: unknown[] }).preview?.length ?? 0) + 8).toBeLessThanOrEqual(TURN_TEXT_LIMITS.streams);
+    // MAIN-RULING 2026-11-22T17:58:19Z Q3 (C5 shortenForDisplay deleted): the record is no longer cut to 24 fields with a
+    // "more fields not shown" note; every field of it is scanned and shown. This one line flipped; the lines above are unchanged.
+    expect(results[0]).not.toContain('more fields not shown');
+    expect(results[0]).toContain('value 59');
+    // cause22-E (b), MAIN-RULING 2026-11-22T17:47:36Z (design T3): the 64-field batch cut this line measured against is deleted; a batch of any width is scanned.
   });
 
   it('acp-long-turn.three-long-turns-at-once: a third turn is still shown when the process table is full', () => {

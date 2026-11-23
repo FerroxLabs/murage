@@ -16,6 +16,7 @@ import { CLAIMABLE_SOURCE, settleRows, TOMBSTONED } from "./claim-settle.ts";
 import { DENIED_PLACE } from "./deny.ts";
 import { inheritEdge } from "./revoke-commit.ts";
 import { insertMemoryRecord } from "./record-write.ts";
+import { oweThreadCheckpoint } from "./checkpoint-debt.ts";
 
 let lastScope = "";
 const workListeners=new Set<()=>void>();
@@ -37,6 +38,13 @@ const CAPTURE_PROBE_ROWS=32;
 /** An open and due job is at the capture stage (the work loop's short retry behind a live reservation is for capture only). */
 export function hasClaimableCaptureJob(now=Date.now()):boolean {
   return Boolean(database().prepare("SELECT 1 FROM (SELECT stage FROM memory_jobs INDEXED BY memory_jobs_pending WHERE status IN ('pending','partial','deferred') AND retry_at<=? LIMIT ?) WHERE stage='capture' LIMIT 1").get(now,CAPTURE_PROBE_ROWS));
+}
+
+/** An open and due capture-stage job exists, however many other due rows sit ahead of it in the queue index (no row limit: the
+ * idle start and the idle-exit hold of worker-controller.ts must not take a short probe for "nothing is owed"). Every job the
+ * product enqueues is a capture, so the first index row answers; the scan is only as long as the non-capture rows ahead. */
+export function hasDueCaptureJob(now=Date.now()):boolean {
+  return Boolean(database().prepare("SELECT 1 FROM memory_jobs INDEXED BY memory_jobs_pending WHERE status IN ('pending','partial','deferred') AND retry_at<=? AND stage='capture' LIMIT 1").get(now));
 }
 
 /** Future retries and expiring leases keep their due time between notifications: four index seeks in one statement, no source join. */
@@ -486,8 +494,8 @@ export function publishMemoryWork(work: MemoryWork, worker: string, input: Memor
     db.prepare("UPDATE memory_jobs SET status=?,cursor=?,coverage=?,lease_owner=NULL,lease_until=0,error=NULL WHERE id=?")
       .run(result.status,result.nextCursor,JSON.stringify({throughByte:result.nextCursor,totalBytes:work.totalBytes}),work.id);
     if(result.status==="complete"){
-      db.prepare("INSERT INTO memory_scope_bindings VALUES(?,?,'system','checkpoint-pending',0,'granted',?)")
-        .run('checkpoint-debt:'+work.id,work.scopeId,JSON.stringify({jobId:work.id,sourceId:work.sourceId,revision:work.revision}));
+      // the thread's one debt marker (memv2 E3, checkpoint-debt.ts): a thread already owed adds no row
+      oweThreadCheckpoint(db,{jobId:work.id,sourceId:work.sourceId,revision:work.revision,scopeId:work.scopeId});
       recordMemoryProcessing(now);
     }
   }, options.busyMs===undefined?{}:{ op: "publish", busyMs: options.busyMs });

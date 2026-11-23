@@ -70,12 +70,13 @@ describe("item 2: an oversized payload is shortened, never a turn-wide mask", ()
     expect(bus.audienceMaskedFor(reply)).toBe(false);
     expect(shown(reply).map(e => e.type)).toEqual(["item.completed"]);
     expect(storedSharedText(bus, reply)).toBe(ANSWER);
-    // the tool row: shown, with its preview shortened and a plain note
+    // the tool row: shown WHOLE. MAIN-RULING 2026-11-22T17:58:19Z Q3 "DELETE C5 shortenForDisplay": the 4 KiB cut and its
+    // "[shortened: N more characters not shown]" note were a size cut on shown text (ruling 17:47:36Z b); these two lines flipped.
     const row = shown(started).find(e => e.type === "item.started")!;
     expect(row.title).toBe("Write");
     const content = (row.preview as { key: string; value: string }[]).find(p => p.key === "content")!.value;
-    expect(content.length).toBeLessThan(4_200);
-    expect(content).toMatch(/\[shortened: \d+ more characters not shown\]$/);
+    expect(content.length).toBe(200_000);
+    expect(content).toBe(words(200_000));
     expect(content.startsWith("const value = compute(input);")).toBe(true);
     expect(JSON.stringify(shown(started))).not.toContain(MARK);
   });
@@ -89,8 +90,9 @@ describe("item 2: an oversized payload is shortened, never a turn-wide mask", ()
     expect(storedSharedText(bus, reply)).toBe(ANSWER);
     const preview = shown(done).find(e => e.type === "item.completed")!.preview as { key: string; value: string }[];
     const data = preview.find(p => p.key === "content.0.data")!.value;
-    // a word-less blob is not cut mid-way: none of it is shown, only the note
-    expect(data).toBe("[shortened: 2200000 more characters not shown]");
+    // MAIN-RULING 2026-11-22T17:58:19Z Q3 (C5 deleted): the field is no longer replaced by a "[shortened: ...]" note. It is
+    // scanned whole and shown as it is; the reply and the rest of the turn stay shown (asserted above and below, unchanged).
+    expect(data).toBe("iVBORw0KGgo".repeat(200_000));
     expect(JSON.stringify(shown(done))).not.toContain(MARK);
   });
 

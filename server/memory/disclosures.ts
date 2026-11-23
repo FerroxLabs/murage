@@ -9,7 +9,7 @@ import { assertMemoryBundle, hydrateDisclosedMemoryRecord } from "./bundle.ts";
 import { authorityStamp } from "./authority-epoch.ts";
 import { integrityUntrusted, isLineageLimit, LineageAllowance, contentRevoked, messageCopy, forgottenMessageSources, recordSessionRoots, replayExclusions, type Disclosure, type ReplayAudience, type ReplayMessage } from "./replay-lineage.ts";
 import { isWorkspaceOwner, threadHumanPrincipal } from "../human-principals.ts";
-import { denyGeneration, denyLookup, denyReadMeter, lineageLive, sessionLookup } from "./deny-read.ts";
+import { denyGeneration, denyLookup, carriedRevision, denyReadMeter, lineageLive, reimportCarry, reimportCarryKey, reimportedReceiptVerdict, sessionLookup, type ReimportCarry } from "./deny-read.ts";
 import { totalChanges } from "./revoke-marker.ts";
 import { STALE_MEM_LSN, type LineageReader, type LineageRef, type TurnLineage } from "./lineage-types.ts";
 import { addTurnParents, checkedOpenTurns, currentLsn, extendLineage, runningTurnFor } from "./lineage-write.ts";
@@ -84,6 +84,19 @@ export function revokedReason(allowance: LineageAllowance, row: Disclosure, acce
   let step = "parse";
   try {
     const sources: Array<{id:string;revision:number}> = JSON.parse(String(row.source_versions));
+    // 1.0.20 ctxrev-h1 r3: a tracked notebook's re-import moves its revision and supersedes every chunk, the unchanged ones included. The
+    // same carry the retained fence uses (deny-read.ts reimportCarry) lets this receipt stand on an unchanged chunk's newest version and
+    // the notebook's revision it cites; anything else reads as before. A Flux/HTTP turn runs this on every tool round (dispatch.ts). Read
+    // only once a cited source's revision has moved (a carried chunk always moved its notebook), so an unchanged receipt does no more work.
+    let carry: ReimportCarry | undefined;
+    const reimported = (): ReimportCarry | string => {
+      if (carry) return carry;
+      const cited: Array<{id:string;version:number}> = JSON.parse(String(row.record_versions));
+      carry = reimportCarry(database(), Array.isArray(cited) ? cited : []);
+      if (!carry.records.size && !carry.kept.size) return carry;
+      const verdict = reimportedReceiptVerdict(database(), String(row.bundle_id), { audience: null });
+      return verdict.state === "shown" ? carry : `reimport ${verdict.state}${"reason" in verdict ? `/${String(verdict.reason)}` : ""}`;
+    };
     for (const source of sources) {
       step = `source ${source.id}@${source.revision}`;
       if (seen?.sources.has(step)) continue;
@@ -92,7 +105,11 @@ export function revokedReason(allowance: LineageAllowance, row: Disclosure, acce
       if (!current) return `${step} missing`;
       if (sourceDenied(database(), source.id)) return `${step} denied`;
       if (current.state!=="active") return `${step} state=${String(current.state)}`;
-      if (current.revision!==source.revision) return `${step} now@${String(current.revision)}`;
+      if (current.revision!==source.revision) {
+        const moved = reimported();
+        if (typeof moved === "string") return moved;
+        if (current.revision!==carriedRevision(moved,source.id,source.revision)) return `${step} now@${String(current.revision)}`;
+      }
       if (database().prepare("SELECT 1 FROM memory_tombstones WHERE target_type='source' AND target_id=? AND (revision IS NULL OR revision=?)").get(source.id,source.revision)) return `${step} tombstoned`;
       assertMemoryAccess(access,String(current.scope_id));
       seen?.sources.add(step); seen?.addedSources?.push(step);
@@ -102,7 +119,8 @@ export function revokedReason(allowance: LineageAllowance, row: Disclosure, acce
     for (const record of records) {
       const key = `${record.id}@${record.version}`;
       if (seen?.records.has(key)) continue;
-      step = `record ${key}`; allowance.spendNodes(String(row.thread_id), 1); hydrateDisclosedMemoryRecord(record.id,record.version,access,{allowance}); seen?.records.add(key); seen?.added?.push(key);
+      // a carried chunk is read as its newest version (the active replacement with the same words): access, marks and tombstones of now
+      step = `record ${key}`; allowance.spendNodes(String(row.thread_id), 1); hydrateDisclosedMemoryRecord(record.id,carry?.records.get(reimportCarryKey(record.id,record.version))??record.version,access,{allowance}); seen?.records.add(key); seen?.added?.push(key);
     }
     return null;
   } catch (error) {
@@ -445,7 +463,7 @@ function readerRuleStamp(): string | undefined {
  * group guest, a hand-off, a person's own chat, a room turn or any turn whose words were not proven). A line of the reader's own thread is
  * judged as its transcript is (filterMemoryReplay); a line of any other thread is judged with the reader's audience by the write-time
  * lookup, as the reader's own transcript would be (XTHREAD-JUDGE R2): marks including audience-only ones, pending windows, the watermark
- * and the footprint. What that rule leaves out is not handed back by recall or memory search either (0.1.61). Undefined for an
+ * and the footprint. What that rule leaves out is not handed back by recall or memory search either (0.1.61 lane T2). Undefined for an
  * owner audience, whose rule is the content rule alone (replay-lineage.ts). */
 export function readerWithheldMessage(access: MemoryAccess): ((threadId: string, messageId: string, allowance: LineageAllowance, verdict?: { checking?: boolean }) => boolean) | undefined {
   if (memoryAccessIsOwnerAudience(access)) return undefined;

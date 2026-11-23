@@ -277,6 +277,9 @@ const PRICE_KNOWN: Array<{ file: string; text: string; why: string }> = [
   { file: "src/components/SpendPauseCard.tsx", text: "/api/spend/check", why: "pause owner-action route, never shown" },
   { file: "src/components/today/MonthCard.tsx", text: "spend:paused", why: "pause Needs you row id, never shown" },
   { file: "src/lib/model-metadata.ts", text: "Price varies by route", why: "model catalogue pricing column" },
+  // Public provider pricing-page URLs cited as the source of a Gemini 4 rate; a link in the model catalogue pricing column, not our own price talk.
+  { file: "src/lib/model-metadata.ts", text: "https://aistudio.google.com/docs/pricing#", why: "public provider pricing-page citation in the model catalogue pricing column" },
+  { file: "src/lib/model-metadata.ts", text: "https://cloud.google.com/model-garden/pricing?hl=en_GB", why: "public provider pricing-page citation in the model catalogue pricing column" },
   { file: "src/lib/provider-model-picker.ts", text: "Price unavailable", why: "model catalogue pricing column" },
   { file: "src/lib/usage.ts", text: "equivalent: on your subscription, not billed", why: "Usage page cost column caption, left for the owner in 0.1.60 fix3" },
   { file: "src/lib/usage.ts", text: "billed to your API key", why: "Usage page cost column caption, left for the owner in 0.1.60 fix3" },

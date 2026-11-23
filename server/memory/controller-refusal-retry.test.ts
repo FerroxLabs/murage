@@ -129,24 +129,22 @@ it("C4 a second refusal replaces the retry timer instead of adding one; the rele
   expect(vi.mocked(releaseDeadProcessLeases)).toHaveBeenCalledTimes(3);
 });
 
-it("W13 a restarted idle server refuses the start release until the roll; the owner's next message runs it at once", async () => {
+// Flipped by MAIN-RULING 2026-11-22T19:35:00Z idle-relaunch ("no capture may wait on the owner returning ... restart mid-drain means none
+// lost and none doubled"). This row used to assert that the idle rule refused the start release until the owner's next message
+// ("expect(job(id)).toMatchObject({ status: 'leased', lease_owner: 'dead-worker' })" after an idle start). Under the ruling the release of a
+// dead process's capture lease is owed capture work: it is admitted inside the idle allowance at the start, with the owner still away.
+it("W13 a restarted idle server releases a dead capture lease at its start, with no owner message, and claims the capture inside the idle window", async () => {
   const id = deadLease();
-  // nothing runs after a restart: the idle rule refuses every BG write, and the budget names the roll (50 s away) as the retry time
   at = 10_000; ioBudget.setIsIdle(() => true);
   controller.start();
   expect(vi.mocked(releaseDeadProcessLeases)).toHaveBeenCalledTimes(1);
-  expect(job(id)).toMatchObject({ status: "leased", lease_owner: "dead-worker" });
-  // the refusal arms only its own timer: the capture queue's pacing gate is not moved to the roll (it would hold every claim,
-  // the owner's next capture included, while work is in flight and nothing clears it)
-  expect((controller as unknown as Internals).bgRetryAt, "a refused start step never paces the capture queue").toBe(0);
-  // the owner sends a message: the server is active again and the arrival wakes the worker
-  ioBudget.setIsIdle(() => false);
-  appendMessage("fixture-thread", { id: "fixture-message-2", at: 2, role: "user", kind: "text", text: "And the second preference." });
-  await vi.waitFor(() => expect(job(id).lease_owner).not.toBe("dead-worker"), { timeout: 3_000, interval: 25 });
-  expect(vi.mocked(releaseDeadProcessLeases)).toHaveBeenCalledTimes(2);
-  expect((controller as unknown as Internals).bootRecoveryTimer).toBeNull();
-  // and the capture queue is not paced to the roll the idle refusal named: this process claims the released job at once
-  await vi.waitFor(() => expect(job(id)).toMatchObject({ status: "leased", lease_owner: (controller as unknown as Internals).owner }), { timeout: 3_000, interval: 25 });
+  expect(job(id).lease_owner, "released at the idle start, not held until the owner returns").not.toBe("dead-worker");
+  expect((controller as unknown as Internals).bootSteps.release, "the release step ran and is done").toBe(true);
+  expect((controller as unknown as Internals).bgRetryAt, "a start step never paces the capture queue").toBe(0);
+  // no owner message: the server is still idle, and this process claims the released capture
+  await vi.waitFor(() => expect(job(id)).toMatchObject({ status: "leased", lease_owner: (controller as unknown as Internals).owner, attempts: 0 }), { timeout: 3_000, interval: 25 });
+  expect(ioBudget.admissionIdle()).toBe(true);
+  expect(vi.mocked(releaseDeadProcessLeases)).toHaveBeenCalledTimes(1);
 });
 
 it("C4 a deferral the budget refuses (failWork) is retried once at the named time; the lease is not left until lease_until", async () => {

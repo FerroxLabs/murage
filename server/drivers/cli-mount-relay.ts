@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { refuseConsumingTurn } from "../consuming-turn-response.ts";
 import { logSwallowedConsumingError } from "../consuming-error-log.ts";
 import { terminalReasonWord } from "../proxy-turn-release.ts";
+import { TURN_RELEASE_WAIT_MS } from "../turn-release-wait.ts";
 import { isMemoryRefusal } from "./engine-input.ts";
 import { isPendingFenceDeferral } from "../memory/send-fence.ts";
 import { PENDING_FENCE_WAIT_MS } from "../memory/fence-pending.ts";
@@ -24,7 +25,10 @@ import { unavailableLabels } from "./mcp-readiness.ts";
 import { isConnectedAppsServer } from "../../shared/connected-app-names.ts";
 import { admittedMcpMount, assertConsumingMountAdmission, type AdmittedMcpMount } from "./mcp-mounts.ts";
 import { bindCredentialPath, type TurnCredentialStore, type TurnSecrets } from "./turn-credentials.ts";
-import { CHAT_MCP_FRAME_CAP_BYTES, CHAT_MCP_MAX_FRAMES, ChatMcpDescendants, chatMcpTeardown, chatMcpChildEnv } from "./chat-mcp-client.ts";
+import { ChatMcpDescendants, chatMcpTeardown, chatMcpChildEnv } from "./chat-mcp-client.ts";
+/** The most bytes read from a connection before it has shown its ticket (the one small line the relay client writes first). It bounds a
+ * stranger on the socket, never a call: once the ticket is read, a line of any size passes (MAIN-RULING cause22-no-transport-caps). */
+const TICKET_LINE_MAX_BYTES = 2 * 1024 * 1024;
 
 type MountLoss = "spawn" | "exit" | "stdin" | "stdout" | "ipc" | "socket" | "duplicate" | "server";
 const optionalMountNames = new Set(["browser", "murage-browser", "computer", "agents", "murage-memory", "phone", "phoneJobs", "dweb", "highlevel"]);
@@ -43,7 +47,8 @@ export class RelayedMount {
   #held: Buffer[] | undefined;
   #parts: Buffer[] = [];
   #bytes = 0;
-  #frames = 0;
+  // cause22 caps (owner turn only): why the child's stdout is paused. A busy engine socket or a full held queue waits; it never seals.
+  readonly #paused = new Set<"flow" | "held">();
   stopping = false;
   readonly child: ChildProcess;
   readonly mount: AdmittedMcpMount;
@@ -52,14 +57,16 @@ export class RelayedMount {
   readonly accepted: () => void;
   readonly pendingBarrier: () => boolean;
   readonly drop: (cause: MountLoss, reason?: string) => boolean;
+  /** cause22 caps: resolves when the engine connection can take more (it needs drain now); undefined when it is not busy. */
+  readonly flow: () => Promise<void> | undefined;
   // The first bytes of the child's stderr. Only the content-free site/class/code words of its
   // "[consuming] swallowed error" lines ever reach the log (stderrCause), never the text itself.
   #stderrHead = "";
   constructor(child: ChildProcess, mount: AdmittedMcpMount,
     write: (frame: string) => void, failed: (nativeError?: unknown, refusal?: unknown) => void, accepted: () => void = () => {}, pendingBarrier: () => boolean = () => false,
-    drop: (cause: MountLoss, reason?: string) => boolean = () => false) {
+    drop: (cause: MountLoss, reason?: string) => boolean = () => false, flow: () => Promise<void> | undefined = () => undefined) {
     this.child = child; this.mount = mount; this.write = write; this.failed = failed; this.accepted = accepted;
-    this.pendingBarrier = pendingBarrier; this.drop = drop;
+    this.pendingBarrier = pendingBarrier; this.drop = drop; this.flow = flow;
     for (const event of ["error", "exit", "close", "end", "disconnect"]) child.prependOnceListener(event, () => {
       if (this.pendingBarrier()) { this.retire(); this.failed(); }
     });
@@ -102,7 +109,7 @@ export class RelayedMount {
       .map(match => [match[1], match[2], match[3]].map(terminalReasonWord).join("/"));
     return words.join(",") || "none";
   }
-  retire(): void { this.stopping = true; this.mount.ingress.retire(); this.#parts = []; this.#bytes = 0; }
+  retire(): void { this.stopping = true; this.mount.ingress.retire(); this.#parts = []; this.#bytes = 0; this.#paused.clear(); }
   /** G0-LLM: `refusal` is the fenced refusal error itself (a pre-entry ledger denial); the relay hands it to the consumer, which claims it
    * with refusalFor(target null) so the lease closes it. It never counts as a native failure. */
   fail(nativeError?: unknown, refusal?: unknown): void {
@@ -118,7 +125,8 @@ export class RelayedMount {
     let entered = false;
     try {
       if (!this.child.stdin || this.child.stdin.destroyed) { this.transportLost("stdin"); return; }
-      if (this.child.stdin.writableNeedDrain) throw new Error("MEMORY_CONTEXT_REVOKED");
+      // MAIN-RULING cause22-no-transport-caps: a busy child stdin never seals a turn. The write is taken and the engine side waits
+      // (stdinBusy, asked by the relay's connection reader).
       this.mount.ingress.request(frame, () => { entered = true; this.child.stdin!.write(frame + "\n"); }, "\n");
     } catch (error) {
       // 1.0.20 revkill: held context still checking:pending is not a revoke. Only this call waits (bounded) and is offered once more;
@@ -151,13 +159,32 @@ export class RelayedMount {
     try { this.write(JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32000, message: "Murage is still checking remembered context. Try this again in a moment." } }) + "\n"); }
     catch { /* the engine connection is gone; that loss is handled by the relay */ }
   }
+  /** cause22 caps: resolves when the child's stdin can take more; undefined when it is not busy. The relay pauses the engine connection on it. */
+  stdinBusy(): Promise<void> | undefined {
+    const stdin = this.child.stdin;
+    if (this.stopping || !stdin || stdin.destroyed || !stdin.writableNeedDrain) return undefined;
+    return new Promise<void>(resolve => { const done = () => { stdin.off("drain", done); stdin.off("close", done); stdin.off("error", done); resolve(); };
+      stdin.once("drain", done); stdin.once("close", done); stdin.once("error", done); });
+  }
+  private pause(why: "flow" | "held"): void { if (!this.#paused.size) this.child.stdout?.pause(); this.#paused.add(why); }
+  private resume(why: "flow" | "held"): void { if (this.#paused.delete(why) && !this.#paused.size && !this.stopping) this.child.stdout?.resume(); }
   data(chunk: Buffer): void {
     if (this.stopping) return;
     try { this.mount.ingress.upstream(chunk.byteLength); } // before buffering or scanning
     catch (error) { this.dataFailed(false, error); return; }
     // 1.0.20 revkill2: while a reply waits for its pending check, later child output is held behind it, in order (already charged).
-    if (this.#held) { if (this.#held.length < 256) this.#held.push(chunk); else this.dataFailed(false, new Error("MEMORY_CONTEXT_REVOKED")); return; }
+    if (this.#held) {
+      // MAIN-RULING cause22-no-transport-caps: no count of held chunks seals a turn. Past 256 the chunk is kept and the child waits.
+      this.#held.push(chunk);
+      if (this.#held.length > 256) this.pause("held");
+      return;
+    }
     this.scan(chunk);
+    // A busy engine connection makes the child wait, on every turn; it never seals the relay.
+    if (!this.stopping && !this.#paused.has("flow")) {
+      const wait = this.flow();
+      if (wait) { this.pause("flow"); void wait.catch(() => {}).then(() => this.resume("flow")); }
+    }
   }
   /** `retried`: a held reply offered once more before the held bytes after it are scanned. */
   private scan(chunk: Buffer, retried?: string): void {
@@ -168,12 +195,10 @@ export class RelayedMount {
         line = undefined; entered = false; onRetry = false;
         const end = chunk.indexOf(10, start);
         const part = chunk.subarray(start, end < 0 ? chunk.length : end);
-        if (this.#bytes + part.length > CHAT_MCP_FRAME_CAP_BYTES) throw new Error("MEMORY_CONTEXT_REVOKED");
         this.#parts.push(part); this.#bytes += part.length;
         if (end < 0) return;
         line = Buffer.concat(this.#parts).toString("utf8");
         this.#parts = []; this.#bytes = 0; start = end + 1;
-        if (++this.#frames > CHAT_MCP_MAX_FRAMES) throw new Error("MEMORY_CONTEXT_REVOKED");
         this.deliverLine(line, () => { entered = true; });
       }
     } catch (error) {
@@ -190,6 +215,7 @@ export class RelayedMount {
       .catch(() => false).then(cleared => {
         if (this.#held !== held) return;
         this.#held = undefined;
+        this.resume("held");
         if (this.stopping) return;
         // Held bytes are replayed through the same scan, in order; a later deferral holds again from there.
         const bytes = Buffer.concat(held.splice(0));
@@ -399,7 +425,8 @@ export class CliMountRelay {
         const teardown = chatMcpTeardown(child, descendants);
         const transport = new RelayedMount(child, admitted, frame => {
           const socket = relay.#connections.get(name);
-          if (!socket || socket.destroyed || socket.writableNeedDrain) throw new Error("MEMORY_CONTEXT_REVOKED");
+          // MAIN-RULING cause22-no-transport-caps: a busy engine connection never seals a turn. The write is taken and the child waits (flow).
+          if (!socket || socket.destroyed) throw new Error("MEMORY_CONTEXT_REVOKED");
           socket.write(frame);
         }, (error, refusal) => {
           // Name the mount whose child, IPC or frame sealed the relay (name and cause kind only).
@@ -413,7 +440,12 @@ export class CliMountRelay {
               killCliTree(child);
               return descendants.stop();
             }).catch(() => {});
-          }));
+          }), () => {
+          const socket = relay.#connections.get(name);
+          if (!socket || socket.destroyed || !socket.writableNeedDrain) return undefined;
+          return new Promise<void>(resolve => { const done = () => { socket.off("drain", done); socket.off("close", done); resolve(); };
+            socket.once("drain", done); socket.once("close", done); });
+        });
         // One bounded line per dropped mount, once its child has gone: how it ended and its own first refusing checks.
         child.once("close", (code, signal) => {
           if (relay.mountUnavailable(name)) console.warn(`[mount-relay] dropped mount child closed mount=${JSON.stringify(name.slice(0, 64))}`
@@ -466,6 +498,9 @@ export class CliMountRelay {
     emit({ ...event, type: "item.started", itemType: "tool", origin: "murage", toolKind: "notice", itemId, title });
     emit({ ...base(), type: "item.completed", itemType: "tool", itemId, ok: false });
   }
+  /** The engine reports this mount settled without coming up (unavailable, failed...): an optional mount is retired for the turn, like one
+   * whose child exited (dropMount decides which names may be dropped; a name it refuses stays, and the caller's gate refuses). */
+  retireSettledMount(name: string, status: string): boolean { return this.dropMount(name, "exit", status); }
   private dropMount(name: string, cause: MountLoss, reason?: string, stopChild?: () => void): boolean {
     if (this.#unavailable.has(name)) return true;
     if (this.#stopping || this.#sealed || this.#onTicketFailure || name === "muragebox") return false;
@@ -493,8 +528,17 @@ export class CliMountRelay {
   private connect(socket: Socket): void {
     this.#sockets.add(socket);
     let name: string | undefined;
-    let buffer = Buffer.alloc(0);
-    const timer = setTimeout(() => socket.destroy(), 5000); timer.unref();
+    // One engine line at a time: its parts as they arrive (never re-copied per chunk), and whether the rest of a cut line is being discarded.
+    let parts: Buffer[] = [], held = 0;
+    // Closed before its ticket was read: one line with the reason word only (never the bytes), then the close.
+    const refuse = (reason: "timeout" | "ticket" | "mount" | "frame") => {
+      if (!this.#stopping && !this.#sealed) console.warn(`[mount-relay] engine connection closed before its ticket reason=${reason}`);
+      socket.destroy();
+    };
+    // A hang guard for a connection that never sends its ticket, not a deadline for a slow server: the shim writes the
+    // ticket the moment it connects, and a busy main loop reads it late, not never (cause17: a 5 s guard closed every
+    // shim of a turn after one late loop turn). A wrong ticket still closes at once below.
+    const timer = setTimeout(() => refuse("timeout"), TURN_RELEASE_WAIT_MS); timer.unref();
     socket.on("error", error => {
       if (!name || this.#stopping || this.#sealed || this.dropConnection(name, "socket")) return;
       console.warn(`[mount-relay] engine connection error seals the relay mount=${name.slice(0, 64)}`);
@@ -508,26 +552,29 @@ export class CliMountRelay {
     });
     socket.on("data", (chunk: Buffer) => {
       if (this.#stopping || this.#sealed || (name && this.mountUnavailable(name))) { socket.destroy(); return; }
-      if (buffer.length + chunk.length > CHAT_MCP_FRAME_CAP_BYTES) {
-        if (name) { console.warn(`[mount-relay] engine frame over the cap seals the relay mount=${name.slice(0, 64)}`); this.seal(); }
-        socket.destroy(); return;
-      }
-      buffer = Buffer.concat([buffer, chunk]);
-      for (;;) {
-        const end = buffer.indexOf(10); if (end < 0) return;
-        const line = buffer.subarray(0, end).toString("utf8"); buffer = buffer.subarray(end + 1);
+      // MAIN-RULING cause22-no-transport-caps: a call of any size is read once the connection has named its mount. Only the first line
+      // of a connection that has not shown its ticket yet keeps a bound.
+      if (!name) { const end = chunk.indexOf(10); if (held + (end < 0 ? chunk.length : end) > TICKET_LINE_MAX_BYTES) { refuse("frame"); return; } }
+      let start = 0;
+      while (start < chunk.length) {
+        if (socket.destroyed || this.#stopping || this.#sealed) return;
+        const end = chunk.indexOf(10, start);
+        const part = chunk.subarray(start, end < 0 ? chunk.length : end);
+        parts.push(part); held += part.length;
+        if (end < 0) return;
+        const line = (parts.length === 1 ? parts[0]! : Buffer.concat(parts, held)).toString("utf8"); parts = []; held = 0; start = end + 1;
         if (!name) {
           try {
             const auth = JSON.parse(line);
             const ticket = Buffer.from(typeof auth.ticket === "string" ? auth.ticket : "");
-            if (ticket.length !== Buffer.byteLength(this.ticket) || !timingSafeEqual(ticket, Buffer.from(this.ticket))
-              || typeof auth.server !== "string" || !this.mounts.has(auth.server)) {
+            const ticketOk = ticket.length === Buffer.byteLength(this.ticket) && timingSafeEqual(ticket, Buffer.from(this.ticket));
+            if (!ticketOk || typeof auth.server !== "string" || !this.mounts.has(auth.server)) {
               // An expected mount with a stale/unknown ticket fails only the
               // S2 barrier. Authentication never acquires a consuming ingress.
               if (typeof auth.server === "string" && this.mounts.has(auth.server)) {
                 try { this.#onTicketFailure?.(); } catch {}
               }
-              socket.destroy(); return;
+              refuse(ticketOk ? "mount" : "ticket"); return;
             }
             // Authentication precedes association: strangers cannot refuse a turn.
             if (this.#connections.has(auth.server)) {
@@ -536,8 +583,14 @@ export class CliMountRelay {
               this.seal(); socket.destroy(); return;
             }
             name = auth.server as string; this.#connections.set(name, socket); clearTimeout(timer);
-          } catch { socket.destroy(); return; }
-        } else this.mounts.get(name)?.request(line);
+          } catch { refuse("frame"); return; }
+        } else {
+          const target = this.mounts.get(name);
+          target?.request(line);
+          // A child whose stdin is busy makes the engine connection wait, on every turn.
+          const busy = target?.stdinBusy();
+          if (busy && !socket.isPaused()) { socket.pause(); void busy.then(() => { if (!socket.destroyed) socket.resume(); }); }
+        }
       }
     });
   }
@@ -633,6 +686,14 @@ export class CliMountRelay {
     return this.#finish ??= this.#generationStop
       ? this.#generationStop.then(() => this.settle(cli)) : this.settle(cli);
   }
+  /** A stop's end of the engine (stdin end, then the tree signal). It runs one microtask after the stop began, never inside the
+   *  caller's step: ACP's interrupt starts the stop and then writes session/cancel in the same step, and an engine signalled
+   *  before that line went out never reads its cancellation (1.0.21: cause9 had moved this end above the stop's first await). */
+  async endEngine(cli: ChildProcess): Promise<boolean> {
+    await null;
+    try { this.#endCli(cli); } catch {}
+    try { killCliTree(cli); return true; } catch { return false; }
+  }
   private async settle(cli?: ChildProcess): Promise<boolean> {
     let confirmed = false;
     const owner = this.turn.warmIdentity?.botId ?? this.turn.threadId;
@@ -645,6 +706,10 @@ export class CliMountRelay {
     try {
       let stopFailed = false;
       try { this.retire(); } catch { stopFailed = true; }
+      // The engine is ended first, beside the mount servers' process list and never behind it. It is not a parent of the mount
+      // servers (Murage starts them), so their descendant snapshot does not need it alive, and a Stop must not leave it running
+      // while a slow process list is waited for.
+      const engineEnded = cli ? this.endEngine(cli).catch(() => false) : Promise.resolve(true);
       await Promise.all(this.#children.map(async ({ transport, descendants, teardown }) => {
         try {
           teardown.markStopRequested();
@@ -653,7 +718,7 @@ export class CliMountRelay {
           killCliTree(transport.child);
         } catch { stopFailed = true; }
       }));
-      if (cli) { try { this.#endCli(cli); } catch {} try { killCliTree(cli); } catch { stopFailed = true; } }
+      if (!(await engineEnded)) stopFailed = true;
       const results = await Promise.all([
         cli ? awaitCliTreeStopped(cli, undefined, CLI_CALLER_DEADLINE_MS) : Promise.resolve(true),
         ...this.#children.map(async ({ teardown, descendants }) => {

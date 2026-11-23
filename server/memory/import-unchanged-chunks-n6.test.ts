@@ -6,7 +6,7 @@
 // marker walks them, and every owner turn read checking:pending (recall=withheld). Only the chunks whose words changed may be revoked.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database } from "../database.ts";
 import { ensureWorkspace } from "../workspace.ts";
@@ -14,8 +14,9 @@ import { ownerMemoryTicket } from "./authority.ts";
 import { reconcileMemoryRoster } from "./policy.ts";
 import { commitMemoryImport, previewMemoryImport, syncTrackedMemoryImports } from "./import.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
-import { REVOKE_WRITE_BUDGET } from "./revoke-budget.ts";
+import { INLINE_FLOOR, REVOKE_WRITE_BUDGET } from "./revoke-budget.ts";
 import { PENDING_ALL_THREADS } from "./lineage-types.ts";
+import { INLINE_REVOCATION } from "./memory-revocation.ts";
 
 const roster = { bots: [{ id: "a", threadId: "thread-a" }], groups: [] };
 beforeEach(() => {
@@ -25,9 +26,23 @@ beforeEach(() => {
 });
 // Sean's 23:24Z state: the marker's minute is spent (settle outcome=budget), so no inline walk finishes a job and each one stays active,
 // holding its all-threads pending window. An exhausted budget keeps every committed job visible here, as it did there.
-const budget = REVOKE_WRITE_BUDGET.bytesPerMinute;
-afterEach(() => { REVOKE_WRITE_BUDGET.bytesPerMinute = budget; });
-const exhaust = () => { REVOKE_WRITE_BUDGET.bytesPerMinute = 1; };
+// 1.0.21 cause5: the inline floor (revoke-budget.ts INLINE_FLOOR) would finish these small walks at their commit even in a spent minute.
+// These tests count WHICH revokes an import commits, so the floor is off here and every committed job stays visible, as before.
+// 1.0.21 MEMORY V2 V13 (MEMORY-V2-DESIGN 4.3): "Owner roots always walk inline up to the inline cap, whatever the minute holds (F31)."
+// The cause5 floor is a meter only now (revoke-budget.ts budgetedMarkerSlice), so turning it off no longer keeps a job active: a changed
+// chunk's revoke is walked and closed in the commit that makes it ("An owner forget: closed in its own commit up to 576 rows"), in this
+// spent minute too. Its job ROW still stands (finished), so WHICH revokes an import commits is counted on the rows as before; "it really
+// revoked" is read from that row (its root is the changed chunk), from the revoke's log line and from the receipt that was shown the
+// chunk, which ends ('delivered' -> 'revoked'; a soft revise writes no mark of the chunk itself: revoke-commit.ts, case "memory"). The
+// revoke's own windows are gone at the commit instead of standing for the paced runner. The row may read active again afterwards: the
+// import hands the receipt it ended to the finished revoke (revoke-marker.ts enqueueReceipts), which re-opens it in mark for the runner. The inline walk's clock bound (8 ms) is lifted so the result does not depend on this machine's speed.
+const budget = REVOKE_WRITE_BUDGET.bytesPerMinute, floor = INLINE_FLOOR.changesPerMinute, inlineMs = INLINE_REVOCATION.ms;
+beforeEach(() => { INLINE_REVOCATION.ms = 1000; });
+afterEach(() => { REVOKE_WRITE_BUDGET.bytesPerMinute = budget; INLINE_FLOOR.changesPerMinute = floor; INLINE_REVOCATION.ms = inlineMs; });
+const jobAt = (id: number) => { const row = database().prepare("SELECT state,phase FROM memory_revoke_jobs WHERE revoke_id=?").get(id) as { state: string; phase: string } | undefined; return `${row?.state}/${row?.phase}`; };
+const receipt = () => (database().prepare("SELECT state FROM memory_disclosures WHERE bundle_id='shown-notebook'").get() as { state: string }).state;
+const pendingOf = (id: number) => (database().prepare("SELECT (SELECT count(*) FROM memory_deny_pending WHERE revoke_id=?)+(SELECT count(*) FROM memory_deny_pending_scope WHERE revoke_id=?) AS n").get(id, id) as { n: number }).n;
+const exhaust = () => { REVOKE_WRITE_BUDGET.bytesPerMinute = 1; INLINE_FLOOR.changesPerMinute = 0; };
 const line = (i: number) => `Line ${String(i).padStart(4, "0")}: durable owner context that a routine keeps.`;
 function seed(text: string) {
   const root = ensureWorkspace("a"), path = join(root, "MEMORY.md"), ticket = ownerMemoryTicket();
@@ -58,12 +73,21 @@ it("a routine's one-line append revokes only the chunk whose words changed, not 
   expect(show()).toBe(chunks());
   exhaust();
   const before = jobs().length, open = windows();
+  expect(receipt()).toBe("delivered");
+  const warn = vi.spyOn(console, "warn");
   writeFileSync(path, [...lines, line(600)].join("\n"));
   poll();
+  const logged = warn.mock.calls.filter(call => String(call[0]).includes("cause=import")).length;
+  warn.mockRestore();
   const added = jobs().slice(before);
-  expect(windows() - open).toBe(1);
   // the last chunk grew; every other chunk kept its id and its exact words
   expect(added.length).toBe(1);
+  // V13: that one revoke is real (its row, its log line) and closed in its own commit: finished, no window left standing, none added
+  expect(logged).toBeGreaterThan(0);
+  expect(receipt()).toBe("revoked");
+  expect(["done/done", "active/mark"]).toContain(jobAt(added[0]!.revoke_id)); // walked past its flow at the commit, never left waiting in it
+  expect(pendingOf(added[0]!.revoke_id)).toBe(0);
+  expect(windows() - open).toBe(0);
   expect(added[0]!.id).toMatch(/:chunk:\d+$/);
   const last = (database().prepare("SELECT max(CAST(substr(id, instr(id, ':chunk:') + 7) AS INTEGER)) AS n FROM memory_records WHERE id LIKE '%:chunk:%'").get() as { n: number }).n;
   expect(added[0]!.id.endsWith(`:chunk:${last}`)).toBe(true);

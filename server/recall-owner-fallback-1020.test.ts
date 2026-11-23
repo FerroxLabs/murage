@@ -68,6 +68,8 @@ async function heldReply(world: World, bot: Bot, text: string) {
   expect(calls).toHaveLength(1);
   expect(calls[0]!.prompt).toContain(text);
   expect(calls[0]).toMatchObject({ server: 'agents', tool: 'murage_help', isError: false });
+  // cause22 group A: the engine is handed the tool's whole answer, never a shortened or summarised one (the help text is over 8,192 characters).
+  expect(() => JSON.parse(calls[0]!.text), 'the tool result reaches the engine whole').not.toThrow();
   expect(JSON.parse(calls[0]!.text).topics.length).toBeGreaterThan(0);
   expect((await replies()).at(-1)?.text).toContain(`custom tool said: ${calls[0]!.text}`);
   expect(calls[0]!.prompt).not.toContain(RULE);

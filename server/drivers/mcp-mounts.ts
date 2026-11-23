@@ -123,7 +123,8 @@ export function createMcpMountAdmission(binding: ConsumingTurnBinding, authority
     dispose() { if (disposed) return; disposed = true; for (const dispose of disposals) dispose(); disposals.clear(); },
     mount(entry: Record<string, unknown>) {
     assertConsumingBinding(binding);
-    if (disposed || disposals.size >= 64) refuseConsumingTurn(binding);
+    // No count of mounts refuses the turn (MAIN-RULING cause22-no-transport-caps); a disposed admission still does.
+    if (disposed) refuseConsumingTurn(binding);
     if (!entry || typeof entry.command !== "string" || !entry.command
       || (entry.args !== undefined && (!Array.isArray(entry.args) || !entry.args.every(arg => typeof arg === "string")))
       || (entry.env !== undefined && (!entry.env || typeof entry.env !== "object" || Array.isArray(entry.env)
@@ -157,7 +158,7 @@ export function createMcpMountAdmission(binding: ConsumingTurnBinding, authority
         held = undefined;
         // Third-party stdout ends at this server-owned acceptance callback. It
         // cannot receive a raw passthrough to a CLI or mint its own permit.
-        const envelope = retry ?? (role ? decodeReleaseEnvelope(line)
+        const envelope = retry ?? (role ? decodeReleaseEnvelope(line, instance.ingress.ownerTurn)
           : instance.ingress.issue({ instanceId: instance.instanceId, sequence: sequence + 1, frame: line, descriptor, refs: [] }));
         if (!role) sequence = envelope.sequence;
         try { instance.ingress.deliver(envelope, write, delimiter); }

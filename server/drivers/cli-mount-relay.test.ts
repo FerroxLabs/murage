@@ -142,13 +142,15 @@ describe("S1 admitted relay", () => {
     await x.create({ one: { command: process.execPath, args: [SPAWNED_PROXIES.memory], env: {} } });
     expect(x.spawn).toHaveBeenCalledOnce();
   });
+  // MAIN-RULING cause22-no-transport-caps: the 64-mount bound (mcp-mounts.ts) is deleted; 65 mounts are admitted and each one spawns.
   it("T-MOUNTS-64/65: all admission precedes every spawn", async () => {
     const x = fixture();
     await x.create(Object.fromEntries(Array.from({ length: 64 }, (_, i) => [`m${i}`, custom])));
     expect(x.spawn).toHaveBeenCalledTimes(64);
     const y = fixture();
-    await expect(y.create(Object.fromEntries(Array.from({ length: 65 }, (_, i) => [`m${i}`, custom])))).rejects.toThrow();
-    expect(y.spawn).not.toHaveBeenCalled(); expect(y.f.refusals).toBe(1);
+    const refused = await y.create(Object.fromEntries(Array.from({ length: 65 }, (_, i) => [`m${i}`, custom]))).then(() => null, (error: unknown) => String(error));
+    expect([refused, y.f.refusals], "65 mounts are admitted").toEqual([null, 0]);
+    expect(y.spawn).toHaveBeenCalledTimes(65);
   });
   it("T-DRAFT: only a mount-free draft needs no admission", async () => {
     const { mountedTurn } = relayApi();
@@ -285,6 +287,38 @@ describe("S1 admitted relay", () => {
     await expect(relayApi().CliMountRelay.create(turn, { one: custom }, {}, next.cred, next.spawn))
       .rejects.toThrow("MOUNT_RELAY_STOP_UNCONFIRMED");
     expect(next.spawn).not.toHaveBeenCalled();
+  });
+  it("T-STOP-ENGINE-FIRST: a Stop ends the engine at once, while the mount servers still wait for their process list", async () => {
+    const x = fixture(); const relay = await x.create();
+    const cli = Object.assign(new EventEmitter(), { stdin: new PassThrough(), pid: undefined, exitCode: null, signalCode: null }) as unknown as ChildProcess;
+    let listAnswered!: () => void;
+    const ready = vi.spyOn(ChatMcpDescendants.prototype, "ready").mockReturnValue(new Promise<void>(resolve => { listAnswered = resolve; }));
+    vi.mocked(procs.killCliTree).mockClear();
+    try {
+      const finished = relay.finish(cli);
+      await new Promise(resolve => setTimeout(resolve, 20));
+      // the process list has not answered: the engine is already ended, the mount server is not (its descendants are still to be read)
+      expect(vi.mocked(procs.killCliTree).mock.calls.map(([child]) => child)).toEqual([cli]);
+      listAnswered();
+      expect(await finished).toBe(true);
+      expect(vi.mocked(procs.killCliTree).mock.calls.map(([child]) => child)).toEqual([cli, x.children[0]]);
+    } finally { ready.mockRestore(); }
+  });
+  it("T-STOP-CANCEL-FIRST: a cancellation the caller writes in the same step as the stop goes out before the engine is ended", async () => {
+    const x = fixture(); const relay = await x.create();
+    // the engine's stdin records, in order, what reached it: a line written, its end, and the tree signal
+    const order: string[] = [];
+    const stdin = { write: (line: string) => { order.push(`write ${line.trim()}`); return true; }, end: () => { order.push("end"); } };
+    const cli = Object.assign(new EventEmitter(), { stdin, pid: undefined, exitCode: null, signalCode: null }) as unknown as ChildProcess;
+    vi.mocked(procs.killCliTree).mockClear();
+    vi.mocked(procs.killCliTree).mockImplementation(child => { if (child === cli) order.push("kill"); });
+    try {
+      // ACP interrupt: the relay's stop starts, then session/cancel is written, in one step
+      const finished = relay.finish(cli);
+      cli.stdin!.write("session/cancel\n");
+      expect(await finished).toBe(true);
+      expect(order).toEqual(["write session/cancel", "end", "kill"]);
+    } finally { vi.mocked(procs.killCliTree).mockReset(); }
   });
   it("T-TEARDOWN-DESCENDANT: CLI death alone cannot release mount quarantine", async () => {
     const x = fixture(); const relay = await x.create();

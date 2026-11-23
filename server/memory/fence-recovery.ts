@@ -14,6 +14,20 @@ export function nextFenceTier(done: number): { tier: 1 | 2 } | undefined {
   return { tier: done === 0 ? 1 : 2 };
 }
 export type RecoveryCounts = { omitted: number; cause: "checking" | "changed" | "unknown"; duringReply?: boolean };
+/** Omission terms behind a first-dispatch fence recovery. Every field is a count (or a size) of what one door left out. */
+export type FenceOmissionTerms = { ownerPendingKept?: boolean; pendingWithheld?: number; renderedWithheld?: number; workingChecking?: number; workingChanged?: number; workingUnknown?: number; bundle?: number; pack?: number };
+/** The log-only names of the three doors the owner notice does not tell apart. */
+export type FenceOmissionLogCause = "bundle-fence" | "lookup-failed" | "pack-unreleased";
+/** The one place the cause of an omission is chosen. `cause` is what the owner notice and receipt carry (unchanged: checking, changed or
+ * unknown); `logCause` names the door when `cause` is unknown, and is only ever printed. */
+export function fenceOmissionCause(t: FenceOmissionTerms): { cause: "checking" | "changed" | "unknown"; logCause?: FenceOmissionLogCause } {
+  if (t.ownerPendingKept || t.pendingWithheld || t.workingChecking) return { cause: "checking" };
+  if (t.renderedWithheld || t.workingChanged) return { cause: "changed" };
+  if (t.workingUnknown) return { cause: "unknown", logCause: "lookup-failed" };
+  if (t.bundle) return { cause: "unknown", logCause: "bundle-fence" };
+  if (t.pack) return { cause: "unknown", logCause: "pack-unreleased" };
+  return { cause: "unknown" };
+}
 // Cause is deliberately retained even though the calm, factual copy works for
 // all three: permanent revocation and lookup failure promise no future update.
 export const LEFT_OUT_NOTE = "Murage left remembered details out of this reply.";
@@ -46,6 +60,20 @@ export function handoffFramePart(threadId: string, line: { readonly id: string; 
  * as done. It is refused like any other revoked input, so the turn ends with its card and the hand-off fails. */
 export function assertHandoffRecoveryCarriesTask(delegated: boolean, frame: PromptPart | null | undefined): void {
   if (delegated && !frame?.text.trim()) throw Object.assign(new Error("MEMORY_CONTEXT_REVOKED"), { continuationReason: "handoff-line-unavailable" });
+}
+/** SABLE-IDENTITY-1020: how many of the newest lines of its own conversation a last rebuild may carry. */
+export const LAST_RESORT_REPLAY_LINES = 40;
+/** The last rebuild of a turn a person typed, with the recent lines of its own conversation: the history part names every line it shows
+ * (never none, never the thread's prefix), so the send fence asks each again before the write and a line revoked in between refuses
+ * it. The fresh human words stay their own owner-turn part, exactly as in messageOnlyPrompt. The caller judged each line shown first. */
+export function recentReplayPrompt(turn: TurnLineage | undefined, input: { rawHumanText: string; frame: string; now: string; history: string; lines: readonly { readonly threadId: string; readonly messageId: string }[] }): BuiltPrompt {
+  if (!input.lines.length || !input.history.trim()) throw new Error("MEMORY_CONTEXT_REVOKED");
+  return buildPrompt(turn, [
+    promptPart(input.frame, [noneRef("static")]),
+    promptPart(input.history, input.lines.map((line): LineageRef => ({ kind: "line", threadId: line.threadId, messageId: line.messageId }))),
+    promptPart(input.rawHumanText, [noneRef("owner-turn")]),
+    promptPart(input.now, [noneRef("murage")]),
+  ]);
 }
 /** Only the unexpanded, freshly typed human input may be owner-turn. Automated
  * triggers without fresh human words receive a static instruction; generated

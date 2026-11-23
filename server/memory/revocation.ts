@@ -3,7 +3,7 @@
 // Offline-safe: no runtime configuration, Store or provider imports (restore.ts uses it).
 import type { DatabaseSync } from "node:sqlite";
 import { deferRecordsScan, revokeRecordsBounded } from "./memory-revocation.ts";
-import { commitRevoke } from "./revoke-commit.ts";
+import { commitRevoke, queuedFlipCites } from "./revoke-commit.ts";
 import { wakeFlipMarker } from "./receipt-outputs.ts";
 import { REF_MATCH } from "./revocation-ref-match.ts";
 import { objectCarryThread } from "./lineage-types.ts";
@@ -68,7 +68,11 @@ export function revokeRecordDisclosures(db: DatabaseSync, cause: string, affecte
   /** The one version of a record that was withdrawn, when its replacement keeps the same id (a changed notebook's chunks, import.ts): the
    * write-time revoke then names that version only, so the replacement is not denied with it. Receipts still end at any version (none can
    * cite the replacement yet: it is written in the same transaction). */
-  versions?: Readonly<Record<string, number>> }): number {
+  versions?: Readonly<Record<string, number>>;
+  /** 1.0.20 ctxrev-h1 (a changed notebook, import.ts): a receipt ends only by a record it cites, never by citing the notebook source or an
+   * evidence source of an affected record. A notebook chunk's words reach a session only through a receipt that cites the chunk, so one
+   * that cites only unchanged chunks keeps its turn; deny-read.ts contentReceiptVerdict still judges every source it cites live. */
+  receiptsByRecordOnly?: true }): number {
   // A change that withdraws nothing any session was shown and adds nothing one must not keep (designs/MEMORY-CHANGED-RESET-106.md):
   // pinning (a mark is added, never removed), keeping a learned memory (its confirmation, not its words) and remembering a brand-new
   // record (nothing can cite an id that did not exist). No receipt ends and no write-time revoke is committed, so a warm engine
@@ -97,7 +101,8 @@ export function revokeRecordDisclosures(db: DatabaseSync, cause: string, affecte
   // that cite any evidence source of an affected record, at any version and
   // in any thread, end too. Only writers that change nothing a session was
   // shown (approving a candidate, a pin flag) pass viaSources: false.
-  const viaSources = affected.viaSources !== false ? 1 : 0;
+  const viaSources = affected.viaSources !== false && !affected.receiptsByRecordOnly ? 1 : 0;
+  if (affected.receiptsByRecordOnly) sourceIds.length = 0;
   // memory_disclosure_refs (schema v8) holds, for every receipt not yet
   // revoked, exactly the ids its JSON names, so this reads the receipts that
   // cite an affected id instead of parsing every receipt ever written (F6).
@@ -121,8 +126,9 @@ export function revokeRecordDisclosures(db: DatabaseSync, cause: string, affecte
  * is shown a record only through a disclosure receipt (the file header); a live one is in memory_disclosure_refs (citing the record, or a
  * source its words travel in: the import's own sources and the record's evidence sources), a revoked one hangs a consumer edge on each item
  * it cites (revoke-commit.ts holdRevokedReceipt) or on the kind's wildcard, and one whose flip is not drained yet sits in
- * memory_receipt_flips. A record derived from it carries its words further: shown, fail closed. Any wildcard hold or queued flip answers
- * "shown" for every record (withholds more, never less). Bounded: index seeks per record, never a scan of the receipts. */
+ * memory_receipt_flips (tested by what its receipt cites: revoke-commit.ts queuedFlipCites). A record derived from it carries its words
+ * further: shown, fail closed. Any wildcard hold, or a queued flip that cannot be read, answers "shown" for every record (withholds more,
+ * never less). Bounded: index seeks per record, never a scan of the receipts. */
 function importShownProbe(db: DatabaseSync, sourceIds: readonly string[]): ((id: string) => boolean) | null {
   try {
     if (!revocationIndexReady(db)) return null;
@@ -131,18 +137,21 @@ function importShownProbe(db: DatabaseSync, sourceIds: readonly string[]): ((id:
       return no !== null && Boolean(db.prepare("SELECT 1 AS x FROM memory_lineage_carry WHERE parent_thread_no=? LIMIT 1").get(no));
     };
     if (carried("record", "*") || carried("source", "*")) return null;
-    if (db.prepare("SELECT 1 AS x FROM memory_receipt_flips LIMIT 1").get()) return null;
+    // 1.0.21 mem-f3 c: a queued flip is tested by what ITS receipt cites, not as "any flip": one flip waiting made every chunk of every
+    // re-import "shown", so each changed chunk opened a machine-wide window. A flip that cannot be read still answers for everything (null).
+    const flipped = queuedFlipCites(db);
+    if (!flipped) return null;
     const live = db.prepare(`SELECT 1 AS x FROM memory_disclosure_refs x WHERE x.kind=?2 AND ${REF_MATCH("SELECT ?1")} LIMIT 1`);
     const sourceShown = new Map<string, boolean>();
     const source = (id: string) => {
       let v = sourceShown.get(id);
-      if (v === undefined) sourceShown.set(id, v = Boolean(live.get(id, "source")) || carried("source", id));
+      if (v === undefined) sourceShown.set(id, v = Boolean(live.get(id, "source")) || flipped.sources.has(id) || carried("source", id));
       return v;
     };
     if (sourceIds.some(source)) return () => true;
     const evidence = db.prepare("SELECT DISTINCT source_id AS s FROM memory_evidence WHERE record_id=?");
     const derived = db.prepare("SELECT 1 AS x FROM memory_derivations WHERE parent_id=? LIMIT 1");
-    return id => Boolean(live.get(id, "record")) || carried("record", id) || Boolean(derived.get(id))
+    return id => Boolean(live.get(id, "record")) || flipped.records.has(id) || carried("record", id) || Boolean(derived.get(id))
       || (evidence.all(id) as Array<{ s: unknown }>).some(row => typeof row.s !== "string" || source(row.s));
   } catch { return null; } // a table missing on an older file: revoke every record, as before
 }

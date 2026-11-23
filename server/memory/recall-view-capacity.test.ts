@@ -198,6 +198,9 @@ async function silentLeases(newcomers: number): Promise<{ roster: MemoryRoster; 
 }
 async function oneUpkeepTick(roster: MemoryRoster): Promise<void> {
   vi.advanceTimersByTime(50);
+  // memv2 lane A: the upkeep is no longer a 50 ms timer. While a reader is in a turn it looks again on a deadline of lane W's registry
+  // (wall-clock times, which this file's fake setTimeout does not move), so "one tick" is one upkeep look, run here as that deadline would.
+  views.runRecallUpkeepForTest();
   await views.waitForRecallConstructionIdleForTest(roster);
 }
 

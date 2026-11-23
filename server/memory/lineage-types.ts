@@ -196,7 +196,7 @@ export type RevokeRoot =
       readonly cause: "forget" | "hide" | "edit" | "delete" | "branch-switch" | "regenerate" }
   | { readonly kind: "thread"; readonly threadId: string; readonly cause: "delete-conversation" }
   | { readonly kind: "bot"; readonly botId: string; readonly threadIds: readonly string[]; readonly cause: "delete-bot" }
-  | { readonly kind: "memory"; readonly ref: MemoryRef; readonly cause: "archive" | "correct" | "forget" | "revise" | "retire" | "delete" | "unprovable" }
+  | { readonly kind: "memory"; readonly ref: MemoryRef; readonly cause: "archive" | "correct" | "forget" | "revise" | "retire" | "delete" | "unprovable" | "hide" }
   | { readonly kind: "scope"; readonly scopeId: string; readonly cause: "scope-deny" }
   /** "receipt-revoked": the receipt's state turned 'revoked' (a roster, settings, branch or restore revoke, or a single receipt): the RC
    * withheld what rests on it from AUDIENCE readers only (replay-lineage.ts: `audience !== null && row.state === "revoked"`), never from the

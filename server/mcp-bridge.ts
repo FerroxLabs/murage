@@ -65,8 +65,6 @@ export const BRIDGE_INACTIVITY_MS = 45_000;
 // Under the native CLI’s 15 s timeout so it does not close the wipe shim first.
 const BRIDGE_START_MS = 10_000;
 const PROBE_TIMEOUT_MS = 10_000;
-// Screenshots can be large; still cap an unterminated/malformed frame.
-export const MAX_BRIDGE_FRAME_BYTES = 8 * 1024 * 1024;
 
 export interface BridgeLiveness {
   command: string;
@@ -177,7 +175,9 @@ export interface BridgeOptions {
 /** Collect a byte stream into complete newline-terminated lines. MCP's
  * stdio transport is one JSON-RPC frame per line, so line boundaries are
  * the only safe place to inspect — or inject — anything. */
-export function createLineSplitter(onLine: (line: string) => void, maxBytes = MAX_BRIDGE_FRAME_BYTES): {
+/** MAIN-RULING cause22-no-transport-caps: a line of any size is delivered whole (as upstream); nothing here cuts, counts or throws.
+ * The second parameter is ignored: it is accepted only for the callers outside this lane that still pass their old bound. */
+export function createLineSplitter(onLine: (line: string) => void, _ignored?: number): {
   push: (chunk: Buffer | string) => void;
   flush: () => void;
 } {
@@ -185,16 +185,16 @@ export function createLineSplitter(onLine: (line: string) => void, maxBytes = MA
   const decoder = new StringDecoder("utf8");
   return {
     push(chunk) {
-      if (Buffer.byteLength(chunk) > maxBytes) throw new Error("MEMORY_CONTEXT_REVOKED");
-      pending += typeof chunk === "string" ? chunk : decoder.write(chunk);
-      let newline: number;
-      while ((newline = pending.indexOf("\n")) !== -1) {
-        const line = pending.slice(0, newline);
-        if (Buffer.byteLength(line) > maxBytes) throw new Error("MCP frame exceeds bridge limit");
-        pending = pending.slice(newline + 1);
+      const text = typeof chunk === "string" ? chunk : decoder.write(chunk);
+      let from = 0, newline: number;
+      // Only the new text is searched, so a large line that arrives in many chunks is not rescanned on each of them.
+      while ((newline = text.indexOf("\n", from)) !== -1) {
+        const line = pending + text.slice(from, newline);
+        pending = "";
+        from = newline + 1;
         onLine(line);
       }
-      if (Buffer.byteLength(pending) > maxBytes) throw new Error("MCP frame exceeds bridge limit");
+      pending += from ? text.slice(from) : text;
     },
     flush() {
       pending += decoder.end();
@@ -357,6 +357,12 @@ export function writeMcpLine(destination: Writable, line: string, engineRole?: s
   return new Promise((resolve, reject) => {
     destination.write(line + "\n", (error) => error ? reject(error) : resolve());
   });
+}
+
+/** Two attempts; false when both failed. */
+async function recorded(work: () => Promise<void>): Promise<boolean> {
+  for (let attempt = 0; attempt < 2; attempt++) { try { await work(); return true; } catch { /* once more */ } }
+  return false;
 }
 
 export function runMcpBridge(options: BridgeOptions): void {
@@ -524,7 +530,15 @@ export function runMcpBridge(options: BridgeOptions): void {
     if(!options.observeTools){answer(textOnlyErrorResultLine(toolLists.rewriteResponse(line))).catch(transportFailed);return;}
     return (async()=>{
       const frame=shapeOf(line).value,replace=effectLists.get(frame?.id);
-      if(replace!==undefined){effectLists.delete(frame.id);if(Array.isArray(frame.result?.tools))await options.observeTools!(frame.result.tools,replace);}
+      if(replace!==undefined){
+        effectLists.delete(frame.id);
+        // 1.0.21 cause6: effect hints that cannot be recorded fail this one tools/list (no tool is listed without its hints); they used to seal the whole server.
+        if(Array.isArray(frame.result?.tools)&&!await recorded(()=>options.observeTools!(frame.result.tools,replace))){
+          process.stderr.write(`${options.label} bridge could not record effect hints; this tools/list is answered with an error\n`);
+          await answer(textOnlyErrorResultLine(JSON.stringify({jsonrpc:"2.0",id:frame.id,error:{code:-32000,message:"Murage could not record this server's tools. Try again in a moment."}})));
+          return;
+        }
+      }
       await answer(textOnlyErrorResultLine(toolLists.rewriteResponse(line)));
     })();
   }, () => { if (!dropDownstream() && options.releaseRole) proxyTransportLost(options.releaseRole); }, transportFailed, options.releaseRole);

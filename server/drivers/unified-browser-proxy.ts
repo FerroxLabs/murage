@@ -21,14 +21,14 @@ export async function runUnifiedBrowserProxy(env: NodeJS.ProcessEnv = process.en
   // Longer for "Use my Chrome", whose first call waits on the owner's Allow.
   const callTimeout = transport === "extension" ? BROWSER_EXTENSION_CALL_TIMEOUT_MS : Math.min(600_000, Math.max(60_000, Number(env.MURAGE_BROWSER_CALL_TIMEOUT_MS) || 60_000));
   const lines: string[] = [];
-  const splitter = createLineSplitter(line => lines.push(line), 64 * 1024);
+  const splitter = createLineSplitter(line => lines.push(line));
   const gate = transport === "builtin" ? new BuiltinFloorGate() : undefined;
   const forward = async (method: string | undefined, params: Record<string, unknown> | undefined): Promise<unknown> => {
     const response = await proxyFetch("unifiedBrowser", url, { method: "POST", headers: { authorization: `Bearer ${turnSecret("MURAGE_CONTROL_TOKEN", env)}`, "content-type": "application/json" }, body: JSON.stringify({ method, params }), redirect: "error", signal: AbortSignal.timeout(callTimeout) });
     if (!response.ok) { throw Object.assign(new Error(), { refusal: await readBrowserRefusal(response), lostReason: `http-${response.status}` }); }
     if (!response.body) throw Object.assign(new Error(), { lostReason: "no-body" });
-    const reader = response.body.getReader(); const chunks: Uint8Array[] = []; let size = 0;
-    try { for (;;) { const chunk = await reader.read(); if (chunk.done) break; size += chunk.value.length; if (size > 16 * 1024 * 1024) throw new Error(); chunks.push(chunk.value); } }
+    const reader = response.body.getReader(); const chunks: Uint8Array[] = [];
+    try { for (;;) { const chunk = await reader.read(); if (chunk.done) break; chunks.push(chunk.value); } }
     catch (error) { await reader.cancel(); throw error; }
     finally { reader.releaseLock(); }
     try { return JSON.parse(Buffer.concat(chunks).toString()); } catch { throw Object.assign(new Error(), { lostReason: "decode" }); }

@@ -402,7 +402,7 @@ function rosterSeats(botId: string, threadId: string, roster: MemoryRoster): boo
 }
 
 /** notOwnerAudience: the turn's words were not proven to be the owner's
- * (0.1.61). It reads like a stranger in the owner's own thread: the
+ * (0.1.61 lane T2). It reads like a stranger in the owner's own thread: the
  * conversation and room it runs in, never the bot's or team's memory, the
  * owner's preferences or anything the owner shared. */
 export function legacyRecallScopes(botId: string, threadId: string, roster: MemoryRoster, notOwnerAudience = false, givenPrincipal?: HumanPrincipal): string[] {

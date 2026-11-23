@@ -1,4 +1,5 @@
-import { QUESTION_LIMITS, type QuestionSpec, type QuestionAnswer } from '../../shared/questions.ts';
+import { CARD_CHOICES_MAX, QUESTION_LIMITS, foldedMarker, type QuestionSpec, type QuestionAnswer } from '../../shared/questions.ts';
+export { foldedMarker };
 // PROVISIONAL INTERFACE: the design freezes resolveDisplayAction(card, action)
 // but not the card argument. It is an authoritative stored-message view, never
 // the client display copy; live is checked by the caller for permissions only.
@@ -124,12 +125,10 @@ try {
   createPolicy = module.createTurnTextPolicy;
 } catch { /* no input text is included in the missing-policy diagnostic */ }
 
-const TURN_ITEM_LIMIT = 1024;
-const DISPLAY_STREAM_LIMIT = 256;
-const SNAPSHOT_SCALAR_LIMIT = 262_144;
-const TURN_SNAPSHOT_SCALAR_LIMIT = 64 * SNAPSHOT_SCALAR_LIMIT;
+// cause22-E (b) (MAIN-RULING 2026-11-22T17:47:36Z, designs/REDACT-AUDIENCE-1021.md C1-C4, C6, C10, C11): no item, stream, live-turn,
+// shown-text or event-size count decides what a turn shows; only the turn text policy's scan does.
 
-type AdmissionRecord = { host: TrustedSendContext; generation: number; active: boolean; masked: boolean; secret: boolean; items: Map<string, string>; regions: Set<string>; snapshotScalars: number; snapshots: Map<string, { text: string; regionId: string; revision: number; speech: 'append' | 'none' }>; streamed: Set<string>; anonymousAssistant: number };
+type AdmissionRecord = { host: TrustedSendContext; generation: number; active: boolean; masked: boolean; secret: boolean; withheld: boolean; items: Map<string, string>; regions: Set<string>; snapshotScalars: number; snapshots: Map<string, { text: string; regionId: string; revision: number; speech: 'append' | 'none' }>; streamed: Set<string>; anonymousAssistant: number };
 type AttachmentRecord = { instanceId: string; active: boolean; admissions: Set<TurnAdmission> };
 const variants: Record<ExecutionEvent['type'], ManifestVariant | ((event: ExecutionEvent) => ManifestVariant)> = {
   'turn.diagnostic': 'M01', 'session.started': 'M02', 'turn.subtask': 'M03', 'session.exited': 'M04', 'turn.started': 'M05', 'turn.retrying': 'M06', 'turn.completed': 'M07',
@@ -158,92 +157,28 @@ function toolResultDirDisplay(entry: string): string {
   return entry.slice(0, at) + SESSION_TOKEN + entry.slice(at + session.length);
 }
 
-/** Oversized tool and image payloads are SHORTENED for display, never masked
- * (owner rule, 1.0.20): one big tool input or result (a file written whole, a
- * long web page, a base64 screenshot) or an image's bytes used to exhaust the
- * per-event budgets and latch the rest of the turn «redacted», and that marker
- * was stored as the reply. Only the display copy is shortened; execution keeps
- * the original event. Each string is cut back to a word boundary (no part of a
- * cut token is ever shown) and ends with a plain note. Only own plain data is
- * copied: a proxy, accessor or foreign prototype is passed through untouched
- * so extract() still refuses it, as before. */
-export const SHOWN_STRING_CHARS = 4_096;
-// SHOWN_LEAVES: one event's fields must fit one policy batch (TURN_TEXT_LIMITS.streams = 64 fields). A preview is
-// two fields per leaf (key, value) beside the event's own (title, summary, spoken, toolKind, three identity fields,
-// detail), so 24 leaves and the note are at most 57. At 200 a record-shaped tool result (an ACP rawOutput or MCP
-// structuredContent with more than about 30 leaves) passed the batch cap and masked the whole clean turn.
-const SHOWN_TOTAL_CHARS = 32_768, SHOWN_LEAVES = 24, SHOWN_TOP_CHARS = 65_536;
-export const shortenedNote = (omitted: number) => `[shortened: ${omitted} more characters not shown]`;
-function plainData(value: object): boolean {
-  if (types.isProxy(value)) return false;
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === Array.prototype || proto === null;
-}
-function shortenString(raw: string, limit: number): string {
-  if (raw.length <= limit) return raw;
-  const head = raw.slice(0, limit);
-  const cut = Math.max(head.lastIndexOf(' '), head.lastIndexOf('\n'), head.lastIndexOf('\t'));
-  const kept = cut > 0 ? head.slice(0, cut) : '';
-  return `${kept}${kept ? '\n' : ''}${shortenedNote(raw.length - kept.length)}`;
-}
-function shortenTree(input: unknown): unknown {
-  let total = 0, leaves = 0, dropped = 0;
-  const walk = (raw: unknown, depth: number): unknown => {
-    if (typeof raw === 'string') { leaves++; const shown = shortenString(raw, Math.max(0, Math.min(SHOWN_STRING_CHARS, SHOWN_TOTAL_CHARS - total))); total += shown.length; return shown; }
-    if (raw === null || typeof raw !== 'object') { leaves++; return raw; }
-    if (depth > 40 || !plainData(raw)) return raw;
-    const out: Record<string, unknown> = Array.isArray(raw) ? [] as unknown as Record<string, unknown> : Object.getPrototypeOf(raw) === null ? Object.create(null) : {};
-    for (const k in raw) {
-      const d = Object.getOwnPropertyDescriptor(raw, k);
-      if (!d?.enumerable) continue;
-      if (!('value' in d)) return raw;
-      if (leaves >= SHOWN_LEAVES || total >= SHOWN_TOTAL_CHARS) { dropped++; continue; }
-      out[k] = walk(d.value, depth + 1);
-    }
-    return out;
-  };
-  try {
-    const shown = walk(input, 0);
-    if (dropped && shown && typeof shown === 'object' && !Array.isArray(shown)) (shown as Record<string, unknown>)['…'] = `[shortened: ${dropped} more fields not shown]`;
-    return shown;
-  } catch { return input; }
-}
-/** The display copy of one event (the event itself when nothing is too big). */
-export function shortenForDisplay(event: ExecutionEvent): ExecutionEvent {
-  if (!event || typeof event !== 'object' || !plainData(event)) return event;
-  try {
-    const entries: [string, unknown][] = [];
-    let changed = false;
-    for (const key of Object.keys(event)) {
-      const d = Object.getOwnPropertyDescriptor(event, key);
-      if (!d || !('value' in d)) return event; // an accessor stays for extract() to refuse
-      const v: unknown = d.value;
-      let shown: unknown = v;
-      if ((key === 'input' || key === 'result') && v !== null && typeof v === 'object') shown = shortenTree(v);
-      else if ((key === 'input' || key === 'result') && typeof v === 'string') shown = shortenString(v, SHOWN_STRING_CHARS);
-      // An image's bytes are never displayed as text. Any other single field is the reply or a host field: cut only when huge.
-      else if (key === 'data' && typeof v === 'string' && v.length > SHOWN_STRING_CHARS) shown = '';
-      else if (typeof v === 'string' && key !== 'text' && key !== 'delta' && v.length > SHOWN_TOP_CHARS) shown = shortenString(v, SHOWN_TOP_CHARS);
-      changed ||= shown !== v;
-      entries.push([key, shown]);
-    }
-    return changed ? Object.fromEntries(entries) as unknown as ExecutionEvent : event;
-  } catch { return event; }
-}
-
+// cause22-E (b) C5 (MAIN-RULING 2026-11-22T17:58:19Z Q3): the display copy is the event itself. shortenForDisplay (4 KiB per
+// string, 24 leaves, 32 KiB per event, 64 KiB per host field) cut tool input, tool results and long host fields by size on the
+// shown path; it is deleted. Every field is scanned whole by the turn policy and shown; an unscannable field is withheld alone.
+const PREVIEW_DEPTH = 40;
+export const PREVIEW_TOO_DEEP = '[nested too deep to show]';
 /** Explicit manifest extractor. Fixed schema reads never evaluate an accessor
  * or walk an unknown subtree. Tool previews are the only arbitrary maps, and
  * output their keys as scanned values in fixed {key,value} slots. */
-function extract(event: ExecutionEvent, envelope: HostEnvelope, stream: string): { batch: ManifestBatch; shape: Record<string, unknown> } {
-  let nodes = 0, units = 0;
+function extract(event: ExecutionEvent, envelope: HostEnvelope, stream: string): { batch: ManifestBatch; shape: Record<string, unknown>; folds: (() => void)[] } {
   const carriers: TextCarrier[] = [];
-  const charge = (n: number) => { units += n; if (units > 262_144 || ++nodes > 20_000) throw new Error('budget'); };
+  // cause22-E (b) C6: no text-size or node count; the walk ends by the depth guard (preview) and the fixed schema reads.
+  const charge = (_n: number) => {};
   const value = (object: unknown, key: string) => { charge(key.length + 4); return own(object, key); };
   const type = value(event, 'type');
   const variantFn = typeof type === 'string' ? variants[type as ExecutionEvent['type']] : undefined;
   const variant = typeof variantFn === 'function' ? variantFn(event) : variantFn ?? 'M29';
   if (variant === 'M29') throw new Error('unknown_variant');
   const shape: Record<string, unknown> = { type };
+  // Counted markers of folded lists. Each is written as a last line of a shown text field AFTER the policy filled that field: a
+  // marker is never a list entry, so it has no handle, cannot be picked and cannot stand in for a real choice or option.
+  const folds: (() => void)[] = [];
+  const foldInto = (target: Record<string, unknown>, key: string, count: number) => folds.push(() => { const shown = typeof target[key] === 'string' ? target[key] as string : ''; target[key] = shown ? `${shown}\n${foldedMarker(count)}` : foldedMarker(count); });
   const text = (object: unknown, key: string, target: Record<string, unknown>, path = key, mode: TextCarrier['mode'] = 'whole', display?: (raw: string) => string) => {
     const raw = value(object, key); if (raw === undefined) return;
     if (typeof raw !== 'string') throw new Error('text_shape');
@@ -254,36 +189,51 @@ function extract(event: ExecutionEvent, envelope: HostEnvelope, stream: string):
   const num = (object: unknown, key: string, target: Record<string, unknown>) => { const n = value(object, key); if (typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= Number.MAX_SAFE_INTEGER) target[key] = n; };
   const bool = (object: unknown, key: string, target: Record<string, unknown>) => { const b = value(object, key); if (typeof b === 'boolean') target[key] = b; };
   const enumeration = (object: unknown, key: string, target: Record<string, unknown>, allowed: readonly string[]) => { const s = value(object, key); if (typeof s === 'string' && allowed.includes(s)) target[key] = s; };
-  const array = (object: unknown, key: string, max: number, visit: (entry: unknown, i: number) => unknown): unknown[] | undefined => {
+  const array = (object: unknown, key: string, max: number | undefined, visit: (entry: unknown, i: number, folded: boolean) => unknown, more?: (count: number, shown: unknown[]) => void): unknown[] | undefined => {
     const raw = value(object, key); if (raw === undefined) return undefined;
     if (!Array.isArray(raw) || types.isProxy(raw)) throw new Error('array_shape');
     const length = own(raw, 'length') as number; charge(length);
-    if (length > max) throw new Error('array_budget');
-    return Array.from({ length }, (_, i) => visit(value(raw, String(i)), i));
+    // cause22-E (b) C8 (MAIN-RULING 17:47:36Z b): a display list has no count cut (`max` undefined).
+    // MAIN-RULING 2026-11-22T21:44:35Z redact-parse-error (b): a count never throws and never masks the turn. A card contract
+    // (question card, choices) shows its first `max` entries; every entry past it is still visited, so its text is scanned and
+    // can still latch, but it is not shown: the rest folds into ONE counted marker (`more`, a last line of a shown text field).
+    // A folded entry is scanned under a path of its own (`folded`), which has no place in the shape.
+    const all = Array.from({ length }, (_, i) => visit(value(raw, String(i)), i, max !== undefined && i >= max));
+    if (max === undefined || length <= max) return all;
+    const shown = all.slice(0, max);
+    more?.(length - max, shown);
+    return shown;
   };
-  const strings = (key: string, max = 256, display?: (raw: string) => string) => {
-    const entries = array(event, key, max, (entry, i) => { const target = { value: entry }; text(target, 'value', target, `${key}.${i}`, 'whole', display); return target.value; });
+  const strings = (key: string, max?: number, display?: (raw: string) => string) => {
+    const entries = array(event, key, max, (entry, i, folded) => { const target = { value: entry }; text(target, 'value', target, `${folded ? `${key}:folded` : key}.${i}`, 'whole', display); return target.value; }, count => foldInto(shape, 'summary', count));
     if (entries) shape[key] = entries;
   };
   const questions = () => {
-    const rows = array(event, 'questions', QUESTION_LIMITS.questions, (q, i) => {
+    const rows = array(event, 'questions', QUESTION_LIMITS.questions, (q, i, foldedQuestion) => {
       const out: Record<string, unknown> = { handle: `q.${i}`, options: [] };
-      for (const key of ['question', 'header']) text(q, key, out, `questions.${i}.${key}`);
+      const root = foldedQuestion ? 'questions:folded' : 'questions';
+      for (const key of ['question', 'header']) text(q, key, out, `${root}.${i}.${key}`);
       for (const key of ['multiSelect', 'allowOther', 'secret']) bool(q, key, out);
-      out.options = array(q, 'options', QUESTION_LIMITS.options, (o, j) => {
+      out.options = array(q, 'options', QUESTION_LIMITS.options, (o, j, foldedOption) => {
         const option: Record<string, unknown> = { handle: `o.${i}.${j}` };
-        for (const key of ['label', 'description']) text(o, key, option, `questions.${i}.options.${j}.${key}`);
+        for (const key of ['label', 'description']) text(o, key, option, `${root}.${i}.${foldedOption ? 'options:folded' : 'options'}.${j}.${key}`);
         return option;
-      }) ?? [];
+      }, count => foldInto(out, 'question', count)) ?? [];
       return out;
-    });
+    }, (count, shown) => foldInto(shown.at(-1) as Record<string, unknown>, 'question', count));
     if (rows) shape.questions = rows;
   };
   const preview = (key: string) => {
     const input = value(event, key); if (input === undefined) return;
     const rows: { key: string; value: string }[] = [];
     const visit = (raw: unknown, label: string, depth: number) => {
-      charge(label.length); if (depth > 40) throw new Error('depth');
+      charge(label.length);
+      // C7: a preview nested past PREVIEW_DEPTH withholds that one subtree under a fixed host line; it no longer throws (a
+      // throw here masked the whole turn). The guard only keeps this recursive walk off the call stack limit.
+      if (depth > PREVIEW_DEPTH && raw !== null && typeof raw === 'object') {
+        const i = rows.length, row = { key: label, value: PREVIEW_TOO_DEEP };
+        text(row, 'key', row, `preview.${i}.key`); text(row, 'value', row, `preview.${i}.value`); rows.push(row); return;
+      }
       if (typeof raw === 'string' || raw === null || typeof raw === 'boolean' || typeof raw === 'number') {
         if (typeof raw === 'string') charge(raw.length);
         const i = rows.length, row = { key: label, value: typeof raw === 'string' ? raw : String(raw) };
@@ -292,7 +242,7 @@ function extract(event: ExecutionEvent, envelope: HostEnvelope, stream: string):
       if (!raw || typeof raw !== 'object' || types.isProxy(raw)) throw new Error('preview_shape');
       if (Object.getPrototypeOf(raw) !== Object.prototype && Object.getPrototypeOf(raw) !== Array.prototype && Object.getPrototypeOf(raw) !== null) throw new Error('prototype');
       for (const k in raw) {
-        if (k.length > 1024) throw new Error('key_budget');
+        // C9: a key of any length is shown; it is scanned as a value like every other preview key.
         charge(k.length + 4);
         const d = Object.getOwnPropertyDescriptor(raw, k);
         if (!d?.enumerable) continue;
@@ -308,7 +258,7 @@ function extract(event: ExecutionEvent, envelope: HostEnvelope, stream: string):
     case 'turn.subtask': {
       const one = value(event, 'subtask');
       const source = one === undefined ? event : { subtasks: [one] };
-      shape.subtasks = array(source, 'subtasks', 64, (sub, i) => {
+      shape.subtasks = array(source, 'subtasks', undefined, (sub, i) => {
         const out: Record<string, unknown> = { id: `${envelope.eventId}-${i}` };
         text(sub, 'label', out, `subtasks.${i}.label`); enumeration(sub, 'status', out, ['started', 'running', 'done', 'failed']);
         for (const key of ['startedAt', 'endedAt', 'toolCount']) num(sub, key, out); return out;
@@ -338,7 +288,7 @@ function extract(event: ExecutionEvent, envelope: HostEnvelope, stream: string):
     }
     case 'content.delta': shape.streamKind = value(event, 'streamKind'); text(event, 'delta', shape, 'delta', 'delta'); break;
     case 'content.reset': shape.streamKind = value(event, 'streamKind'); break;
-    case 'plan.updated': shape.entries = array(event, 'entries', 256, (entry, i) => { const out = {}; text(entry, 'content', out, `entries.${i}.content`); enumeration(entry, 'status', out, ['pending', 'in_progress', 'completed']); return out; }) ?? []; break;
+    case 'plan.updated': shape.entries = array(event, 'entries', undefined, (entry, i) => { const out = {}; text(entry, 'content', out, `entries.${i}.content`); enumeration(entry, 'status', out, ['pending', 'in_progress', 'completed']); return out; }) ?? []; break;
     // Command handles depend on the authoritative bot cache. Intake never invents
     // a command handle from a provider name; the cache API constructs the menu
     // and scans the whole report itself (displayEngineCommands). The report is
@@ -346,7 +296,7 @@ function extract(event: ExecutionEvent, envelope: HostEnvelope, stream: string):
     // nothing in this turn, and a fresh session reports every command inside
     // the owner's first turn, whose per-field streams exhausted the turn budget.
     case 'engine.commands': {
-      array(event, 'commands', 300, command => { for (const key of ['name', 'description', 'hint']) { const raw = value(command, key); if (raw !== undefined && typeof raw !== 'string') throw new Error('text_shape'); } });
+      array(event, 'commands', undefined, command => { for (const key of ['name', 'description', 'hint']) { const raw = value(command, key); if (raw !== undefined && typeof raw !== 'string') throw new Error('text_shape'); } });
       shape.commands = []; break;
     }
     case 'steer.confirmed': break;
@@ -355,10 +305,10 @@ function extract(event: ExecutionEvent, envelope: HostEnvelope, stream: string):
       shape.requestType = value(event, 'requestType');
       for (const key of ['tool', 'summary', 'reason', 'toolInput', 'toolInputMissing', 'localHold']) text(event, key, shape);
       // M23/M24: toolResultDirs display copies are T. The raw provider session id stays X (M02), so the copy carries a host token; execution keeps the original paths.
-      strings('choices', 10); strings('filePaths'); strings('toolResultDirs', 256, toolResultDirDisplay); questions();
+      strings('choices', CARD_CHOICES_MAX); strings('filePaths'); strings('toolResultDirs', undefined, toolResultDirDisplay); questions();
       // Even omitted display extensions participate in the same latch.
-      const folder = value(event, 'folderTrust'); if (folder) { text(folder, 'folder', {}, 'folderTrust.folder'); array(folder, 'sources', 256, (v, i) => text({ value: v }, 'value', {}, `folderTrust.sources.${i}`)); }
-      const env = value(event, 'envInfo'); if (env) for (const key of ['names', 'absent', 'shell', 'managedEnv']) array(env, key, 256, (v, i) => text({ value: v }, 'value', {}, `envInfo.${key}.${i}`));
+      const folder = value(event, 'folderTrust'); if (folder) { text(folder, 'folder', {}, 'folderTrust.folder'); array(folder, 'sources', undefined, (v, i) => text({ value: v }, 'value', {}, `folderTrust.sources.${i}`)); }
+      const env = value(event, 'envInfo'); if (env) for (const key of ['names', 'absent', 'shell', 'managedEnv']) array(env, key, undefined, (v, i) => text({ value: v }, 'value', {}, `envInfo.${key}.${i}`));
       break;
     }
     case 'request.resolved': text(event, 'decidedBy', shape); enumeration(event, 'behavior', shape, ['allow', 'deny', 'answer']); enumeration(event, 'source', shape, ['user', 'auto', 'timeout', 'system', 'unavailable', 'peer']); break;
@@ -368,7 +318,7 @@ function extract(event: ExecutionEvent, envelope: HostEnvelope, stream: string):
       for (const key of ['message', 'details', 'errorKind', 'engineCode', 'gatewayCode', 'localFailureEngine']) text(event, key, shape);
       for (const nested of ['providerError', 'engine', 'connection']) { const v = value(event, nested); if (v) for (const key of ['providerSaid', 'providerTeam', 'preset']) text(v, key, {}, `${nested}.${key}`); } break;
   }
-  return { batch: { envelope, variant, carriers, controls: {}, ...(type === 'turn.completed' ? { terminal: 'complete' as const } : type === 'session.exited' ? { terminal: 'exit' as const } : {}) }, shape };
+  return { batch: { envelope, variant, carriers, controls: {}, ...(type === 'turn.completed' ? { terminal: 'complete' as const } : type === 'session.exited' ? { terminal: 'exit' as const } : {}) }, shape, folds };
 }
 
 function fill(shape: Record<string, unknown>, path: string, text: string) {
@@ -401,8 +351,8 @@ export class RuntimeAudienceCollector implements AudienceCollector {
     const attachment = this.attachments.get(host.attachment);
     if (!attachment?.active || attachment.instanceId !== host.instanceId) throw new Error('invalid_attachment');
     const cap = Object.freeze({}) as TurnAdmission;
-    const active = this.liveAdmissions < 256;
-    this.admissions.set(cap, { host: Object.freeze({ ...host }), generation: ++this.generation, active, masked: false, secret: false, items: new Map(), regions: new Set(), snapshotScalars: 0, snapshots: new Map(), streamed: new Set(), anonymousAssistant: 0 });
+    const active = true;
+    this.admissions.set(cap, { host: Object.freeze({ ...host }), generation: ++this.generation, active, masked: false, secret: false, withheld: false, items: new Map(), regions: new Set(), snapshotScalars: 0, snapshots: new Map(), streamed: new Set(), anonymousAssistant: 0 });
     if (active) { this.liveAdmissions++; attachment.admissions.add(cap); this.policy.admit(cap); }
     return cap;
   }
@@ -419,16 +369,29 @@ export class RuntimeAudienceCollector implements AudienceCollector {
   /** Whether the policy's own scan latched this turn (a hit, or a scan it could not finish). False for a
    * fence or budget mask (no admission, a stale attachment, a cap): those say nothing about the words. */
   maskedBySecret(source: SourceContext | undefined): boolean { return source?.admission ? this.admissions.get(source.admission)?.secret === true : false; }
+  /** Some text of this turn was withheld UNSCANNED (a BLIND chain or an unredactable field, design 5.4). The turn is not masked
+   * and the rest of it shows, but its RAW text is not proven clean: a reader of raw event text must treat it like a mask. */
+  withheld(source: SourceContext | undefined): boolean { return source?.admission ? this.admissions.get(source.admission)?.withheld === true : false; }
+  /** True when no text of this completed reply has reached its stream yet (it was not streamed), so all of it is scanned
+   * when it completes. The bus feeds such a reply in line-safe chunks so a long scan does not hold the event loop. */
+  unstreamedReply(event: ExecutionEvent, source: SourceContext | undefined): boolean {
+    const admitted = source?.admission ? this.admissions.get(source.admission) : undefined;
+    if (!admitted?.active || admitted.masked) return false;
+    try {
+      const rawItem = own(event, 'itemId'), named = typeof rawItem === 'string' && rawItem.length > 0 && rawItem.length <= 1024;
+      const item = named ? admitted.items.get(rawItem as string) : undefined;
+      if (named && !item) return true;
+      const stream = `${item ?? `anonymous-${admitted.anonymousAssistant}`}:assistant`;
+      return !admitted.streamed.has(stream) && !admitted.snapshots.has(stream);
+    } catch { return false; }
+  }
   cancel(cap: TurnAdmission): readonly AudienceEmission[] { this.policy.finish(cap, 'cancel'); this.retire(cap); return []; }
   detach(attachment: AttachmentCapability): readonly AudienceEmission[] {
     const state = this.attachments.get(attachment); if (!state) return [];
     state.active = false; for (const cap of state.admissions) this.cancel(cap); state.admissions.clear(); return [];
   }
   intake(event: ExecutionEvent, source: SourceContext | undefined): IntakeResult {
-    const original = chargeExecutionEvent(event);
-    // Budgets below read the display copy: a payload that is only too BIG is shortened, not a reason to mask the turn.
-    const shown = shortenForDisplay(event);
-    const charge = shown === event ? original : boundedEventCharge(shown);
+    chargeExecutionEvent(event);
     const admission = source?.admission;
     const admitted = admission ? this.admissions.get(admission) : undefined;
     const attachment = source ? this.attachments.get(source.attachment) : undefined;
@@ -454,7 +417,7 @@ export class RuntimeAudienceCollector implements AudienceCollector {
     try {
       const type = own(event, 'type');
       terminal = type === 'turn.completed' ? 'complete' : type === 'session.exited' ? 'exit' : undefined;
-      if (charge.oversize || !valid) {
+      if (!valid) {
         if (admitted) admitted.masked = true;
         if (admission) this.policy.retire(admission);
         const audience = [omitted(), ...pendingControl()];
@@ -466,7 +429,6 @@ export class RuntimeAudienceCollector implements AudienceCollector {
       if (typeof rawItem === 'string' && rawItem.length > 0 && rawItem.length <= 1024) {
         item = admitted!.items.get(rawItem) ?? '';
         if (!item) {
-          if (admitted!.items.size >= TURN_ITEM_LIMIT) { admitted!.masked = true; this.policy.retire(admission!); return { execution: event, audience: [omitted(), ...pendingControl()] }; }
           item = `${admitted!.generation}-${admitted!.items.size}`; admitted!.items.set(rawItem, item);
         }
       }
@@ -479,15 +441,14 @@ export class RuntimeAudienceCollector implements AudienceCollector {
       if (!item && type === 'item.completed' && kind === 'assistant_text') {
         // The retired policy needs no new anonymous region. Other event types
         // still project their control shape, including opaque question choices.
-        if (admitted!.masked || admitted!.anonymousAssistant >= TURN_ITEM_LIMIT) {
+        if (admitted!.masked) {
           admitted!.masked = true; this.policy.retire(admission!);
           return { execution: event, audience: [omitted(), ...pendingControl()] };
         }
         admitted!.anonymousAssistant++;
       }
-      const { batch, shape } = extract(shown, envelope, stream);
+      const { batch, shape, folds } = extract(event, envelope, stream);
       if (type === 'content.delta') {
-        if (!admitted!.streamed.has(stream) && admitted!.streamed.size >= DISPLAY_STREAM_LIMIT) throw new Error('stream budget');
         admitted!.streamed.add(stream);
       }
       const decisions: PolicyDecision[] = [];
@@ -504,6 +465,7 @@ export class RuntimeAudienceCollector implements AudienceCollector {
       // its words; a decision on a turn an earlier fence already retired is that fence again.
       if (!admitted!.masked && decisions.some(decision => decision.masked && !decision.exhausted)) admitted!.secret = true;
       admitted!.masked ||= decisions.some(decision => decision.masked || decision.exhausted);
+      if (decisions.some(decision => decision.withheld)) admitted!.withheld = true;
       const operations = decisions.flatMap(d => d.operations);
       const audience: AudienceEmission[] = [];
       // Buffered carriers can flush on another event or terminal. They remain
@@ -513,10 +475,6 @@ export class RuntimeAudienceCollector implements AudienceCollector {
         const previous = admitted!.snapshots.get(op.stream)?.text ?? '';
         const cumulative = op.op === 'replace' || op.op === 'omit' ? op.text : previous + op.text;
         const snapshotScalars = admitted!.snapshotScalars - previous.length + cumulative.length;
-        if (cumulative.length > SNAPSHOT_SCALAR_LIMIT || snapshotScalars > TURN_SNAPSHOT_SCALAR_LIMIT ||
-            (!admitted!.snapshots.has(op.stream) && admitted!.snapshots.size >= DISPLAY_STREAM_LIMIT)) {
-          admitted!.masked = true; this.policy.retire(admission!); return { execution: event, audience: [omitted(), ...pendingControl()] };
-        }
         admitted!.snapshotScalars = snapshotScalars;
         admitted!.snapshots.set(op.stream, { text: cumulative, regionId: op.regionId, revision: op.revision, speech: op.speech });
         const same = batch.carriers.some(c => c.path === op.path && c.stream === op.stream);
@@ -528,7 +486,6 @@ export class RuntimeAudienceCollector implements AudienceCollector {
         }
         if (op.op === 'omit') {
           if (admitted!.regions.has(op.regionId)) continue;
-          if (admitted!.regions.size >= 64) { audience.push(omitted()); continue; }
           admitted!.regions.add(op.regionId);
         }
         // A deferred release belongs to its original item, even on another item's completion.
@@ -547,6 +504,7 @@ export class RuntimeAudienceCollector implements AudienceCollector {
       if (decisions.some(d => d.masked) && Array.isArray(shape.questions)) {
         for (const q of shape.questions as { options: { label: string }[] }[]) q.options.forEach((option, i) => { option.label = `Option ${i + 1}`; });
       }
+      for (const fold of folds) fold();
       if (type !== 'content.delta') audience.push(emit({ ...skeleton, ...(item ? { itemId: item } : {}), ...shape } as AudienceEvent));
       return { execution: event, audience };
     } catch {

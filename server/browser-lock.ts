@@ -19,6 +19,12 @@ import { USER_CHROME_SETUP_MESSAGE } from "./user-chrome.ts";
 import { murageTool, murageToolOnThisServer } from "./murage-tool-surface.ts";
 
 const DO_NOT_ROUTE_AROUND = "Do not switch to another browser, a browser plugin, or run the browser program yourself.";
+/** "Use my Chrome": the bot's own tab was closed in the owner's Chrome and Murage opened a new one (browser-native-relay.ts). Said to the
+ * bot once. The step may have run before the tab closed (a page that closes itself after a submit), and the owner may already have put a
+ * page in the new tab, so neither "did not run" nor "blank" is promised. */
+export const BROWSER_TAB_REPLACED = `Your browser tab was closed, so Murage opened a new tab for you and the page you were on is gone. Your last step may not have finished. Call ${murageToolOnThisServer("agent_browser_open")} with the address you need, and check the page before you repeat anything that sends or submits. ${DO_NOT_ROUTE_AROUND}`;
+/** The same, when no new tab could be opened (the owner's Chrome is closing or not answering). Said in place of the engine's own advice. */
+export const BROWSER_TAB_CLOSED = `Your browser tab was closed and Murage could not open a new one just now, so this step did not finish. Try the step once more. If it fails again, tell the owner that their Chrome may be closed. ${DO_NOT_ROUTE_AROUND}`;
 
 export const BROWSER_REFUSALS = {
   browser_protected_owner_input: `Murage's browser is protecting this page because the owner typed or clicked in it, so you cannot read it or act on it. The page stays the owner's: your next browser call opens a new blank tab of your own. ${DO_NOT_ROUTE_AROUND}`,

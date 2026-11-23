@@ -863,6 +863,10 @@ export const RESTORE_PATH_INVENTORY: Record<string,MoveClass> = {
     "kind": "not-live-db",
     "reason": "Preserves a migration snapshot outside the live database."
   },
+  "server/memory/selfheal-1021.ts::writeState::renameSync::0": {
+    "kind": "not-live-db",
+    "reason": "Publishes the 1.0.21 memory self-heal receipt."
+  },
   "server/memory/settings.ts::downloadModel::renameSync::0": {
     "kind": "not-live-db",
     "reason": "Publishes a downloaded memory model file."

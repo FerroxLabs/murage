@@ -21,6 +21,8 @@
  *     a covered release (a valid continuous post-exit measurement shows the bytes) or a charge to the current minute.
  *     Reservations are live work, not per-minute: rotate() no longer zeroes slots 5/6.
  * Slots: 0 lock, 1 minute, 2 bg used, 3 total, 4 debt, 5 bg reserved, 6 writes reserved, 7 idle, 8 settled charge, 9/10 base,
+ * 32 planned share of the total this minute (io-budget.ts plannedWrites: recall upkeep, seed budgets and the owed captures' settled
+ *    bytes up to the BG minute ceiling; absent in a 32-slot buffer = 0),
  * 11 observed, 12/13 last reading, 14 recoveries, 15 poison, 16 table-full count, 17 reconcile count (16 and 17 are diagnostic,
  * never in a sum), 18..29 owner table, 30 recall-reclaim bucket bytes this minute, 31 reclaim copy request (minute + 1, 0 = none).
  * A torn minute rotation is redone (the minute is written last).
@@ -130,6 +132,7 @@ export function checkpointLedger(buffer:SharedArrayBuffer,owner=0,deadlineMs=200
   if(Atomics.load(slots,1)!==minute){
    // 5/6 (reservations) are live work and stay: they are released by their own settlement or reconcile.
    for(const n of [2,3,8,11,30])Atomics.store(slots,n,0n);
+   if(slots.length>32)Atomics.store(slots,32,0n);
    Atomics.store(slots,9,Atomics.load(slots,12));Atomics.store(slots,10,Atomics.load(slots,13));
    // Slot 7 (idle) is the owner's verdict, republished at every owner reading. A rotation seen first by the checkpointer thread must
    // NOT overwrite it with "idle".
@@ -143,11 +146,13 @@ export function checkpointLedger(buffer:SharedArrayBuffer,owner=0,deadlineMs=200
    if(poisoned())return null;
    rotate(now);
    const total=Number(Atomics.load(slots,3)),reserved=Number(Atomics.load(slots,6));
+   // MAIN-RULING 2026-11-22 idle-capture: the idle allowance is judged without the minute's planned share (slot 32, io-budget publishPlanned).
+   const planned=slots.length>32?Number(Atomics.load(slots,32)):0;
    const idle=Atomics.load(slots,7)!==0n;
    const minute=Atomics.load(slots,1);
    const c=BigInt(ceiling);
    let reclaim=false;
-   if(idle&&(now%60_000>55_000||total+reserved+ceiling>1024*1024-65536)){
+   if(idle&&(now%60_000>55_000||Math.max(0,total-planned)+reserved+ceiling>1024*1024-65536)){
     // Rule 5: only a copy the reclaimer asked for this minute, and only inside what is left of its bucket.
     if(Atomics.load(slots,31)!==minute+1n||Atomics.load(slots,30)+c>RECLAIM_BUCKET)return null;
     reclaim=true;
@@ -188,7 +193,8 @@ export function checkpointLedger(buffer:SharedArrayBuffer,owner=0,deadlineMs=200
    const mineEntry=Atomics.load(slots,b)===me;
    if(mineEntry){const cur=Atomics.load(slots,6);Atomics.sub(slots,6,c>cur?cur:c);} // r1
    if(reading){
-    const observed=Math.max(0,reading.os-Number(slots[9]),reading.meter-Number(slots[10]));
+    // 1.0.21 B1/I8: the OS counter is stored for the watchdog line only; the meter alone is observed.
+    const observed=Math.max(0,reading.meter-Number(slots[10]));
     Atomics.store(slots,11,BigInt(Math.max(Number(slots[11]),observed)));
     Atomics.store(slots,12,BigInt(reading.os));Atomics.store(slots,13,BigInt(reading.meter));
    }

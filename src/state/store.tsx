@@ -218,6 +218,8 @@ export interface OptionCardData {
   options: string[];
   answered?: string;
   dismissed?: boolean;
+  /** 1021 Retry: the owner's answer did not reach the bot, which still waits ('offered': Send again; 'sending'). The card is open. */
+  deliveryRetry?: "offered" | "sending";
   /** Present when this card is a live provider ask (approval/question). */
   requestId?: string;
   requestHandle?: string;
@@ -1806,7 +1808,7 @@ export type Action =
       botName?: string;
       /** Local UI recovery hook for voice flows. Never sent to the server.
        * A Face ID cancel arrives as ("", "cancelled"). */
-      onError?: (message: string, code?: import("../lib/fresh-auth").FreshAuthCode) => void;
+      onError?: (message: string, code?: import("../lib/fresh-auth").FreshAuthCode | import("../lib/fresh-auth").DeliveryCode) => void;
       /** Local UI hook: the answer was accepted by the server. Never sent. */
       onSuccess?: () => void;
       /** Local UI hook: the phone's device prompt opened (true) or closed (false). Never sent. */

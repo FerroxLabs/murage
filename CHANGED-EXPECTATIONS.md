@@ -31,7 +31,7 @@ runtime configuration key, environment lookup or deployment value changed.
 
 # Changed expectations — cfix-askcards
 
-Binding: `/work/build/askcards1/RULING-askcards-hl-MAIN.md`.
+Binding: `/root/fuigo-builds/swarm-b/askcards1/RULING-askcards-hl-MAIN.md`.
 
 No expectation is loosened.
 
@@ -52,7 +52,7 @@ The following is the complete reviewed record from hlint1; MAIN item 2 retains t
 
 # Changed expectations
 
-Binding sources: MAIN hlint1 rulings in the user instruction; `/work/build/hls0/F0.2.4-FROZEN.txt`; `/work/build/hls0/RULING-hlf-r2-MAIN.md`.
+Binding sources: MAIN hlint1 rulings in the user instruction; `/root/fuigo-builds/swarm-b/hls0/F0.2.4-FROZEN.txt`; `/root/fuigo-builds/swarm-b/hls0/RULING-hlf-r2-MAIN.md`.
 
 No expectation is relaxed. Journal fixture property names adopt `approvalJournal`/`callJournal` under MAIN (3). Fixtures supplying a plain approval journal now supply the frozen RPC journal subclass, required by the single integrated host. Existing assertions are retained unless enumerated below.
 

@@ -12,6 +12,7 @@ import type { AudienceEmission, RuntimeEvent } from '../contracts.ts';
 import { EventBus } from './bus.ts';
 import { createTurnTextPolicy, type ManifestBatch, type TurnAdmission } from '../redact-turn.ts';
 import { sanitizeBotDisplayMessage } from '../transcript-page.ts';
+import { REPLY_WITHHELD } from '../owner-display.ts';
 import { engineDividers } from '../../shared/chat-engine-notes.ts';
 
 const MARK = '«redacted»';
@@ -167,7 +168,8 @@ describe('a masked reply still names its engine', () => {
     engine: { instanceId: 'engine-b', driverKind: 'claude', model: 'fixture-model', capabilityHash: 'cap-fixture' } };
   it('engine-line.instance-survives-the-display-unit', () => {
     const out = sanitizeBotDisplayMessage(row, { authorship: 'bot' }) as { text: string; engine: Record<string, string> };
-    expect(out.text).toBe(MARK);
+    // MAIN-RULING 2026-11-23T00:58:16Z redact-marker: a marker-only reply renders as the fixed held-back sentence for EVERY reader.
+    expect(out.text).toBe(REPLY_WITHHELD);
     expect(out.engine).toMatchObject({ instanceId: 'engine-b', driverKind: 'claude', capabilityHash: 'cap-fixture' });
     // The model can be the provider's own report: still scanned with its siblings.
     expect(out.engine.model).toBe(MARK);
@@ -188,17 +190,36 @@ describe('a full turn history drops old fields, never the turn', () => {
   /** 20 tool inputs of 4 KB: more than the 64 KB turn history holds. */
   const fill = (p: ReturnType<typeof fresh>['p'], a: TurnAdmission) => { for (let i = 0; i < 20; i++) expect(p.consume(a, batch('v'.repeat(4096), `item-${i}:other:preview.0.value`)).masked, `input ${i}`).toBe(false); };
 
-  it('history.old-field-reused-after-its-history-made-room-is-withheld-alone', () => {
+  // cause22-E (b) DECISIONS D-b2: a field rewritten many times keeps only the last 64 KB of what it showed as scan context,
+  // and only when that history is closed at its end. Clean rewrites are all shown; a history left open (a label with no value
+  // yet) cannot be shortened safely, so it is let go and the next rewrite of that field is withheld alone, never shown unjoined.
+  it('history.one-field-rewritten-100-times-is-shown-each-time', () => {
+    const { p, a } = fresh();
+    for (let i = 0; i < 100; i++) {
+      const value = `rewrite ${i} ` + 'words '.repeat(680);
+      const d = p.consume(a, batch(value, OLD));
+      expect(d.masked, `rewrite ${i}`).toBe(false);
+      expect(shown(d), `rewrite ${i}`).toBe(value);
+    }
+  });
+  it('history.open-label-then-padding-then-value-in-the-next-rewrite-is-not-shown', () => {
+    const { p, a } = fresh();
+    expect(shown(p.consume(a, batch('token:' + ' '.repeat(70_000), OLD)))).toBe('token:' + ' '.repeat(70_000));
+    const next = p.consume(a, batch('hunter2X', OLD));
+    expect(JSON.stringify(next.operations)).not.toContain('hunter2X');
+    expect(shown(p.consume(a, batch('next field', 'item-next:other:title', 'title')))).toBe('next field');
+  });
+  it('history.old-field-reused-after-20-more-fields-is-shown', () => {
     const { p, a } = fresh();
     expect(shown(p.consume(a, batch('first value', OLD)))).toBe('first value');
     fill(p, a);
-    // The old field's history made room. Its new value cannot be joined to the old one for the scan:
-    // that one field is withheld; the turn is not masked and later text is shown.
+    // cause22-E (b), MAIN-RULING 2026-11-22T17:47:36Z (design T10): the 64 KB turn history no longer makes room by dropping an old field's history (that withheld
+    // the field when it was written again, for size). The history is kept, the new value is scanned joined to it, and shown.
     const reuse = p.consume(a, batch('second value', OLD));
     expect(reuse.masked).toBe(false);
     expect(reuse.exhausted).toBe(false);
     expect(reuse.operations).toHaveLength(1);
-    expect(reuse.operations[0]).toMatchObject({ op: 'omit', text: MARK, path: 'preview.0.value', stream: OLD });
+    expect(reuse.operations[0]).toMatchObject({ op: 'append', text: 'second value', path: 'preview.0.value', stream: OLD });
     expect(shown(p.consume(a, batch('next field', 'item-next:other:title', 'title')))).toBe('next field');
     expect(shown(p.consume(a, batch('newest result', 'item-19:other:preview.0.value')))).toBe('newest result');
   });

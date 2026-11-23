@@ -14,7 +14,7 @@ import { recallViewContains, type RecallViewHandle } from './recall-view.ts';
 import { isLineageLimit, warmConfirmActive, outputRootsBad, preLineageSessionRevoked, sendReplaySessionCurrent, sessionLineageBad, sessionOutputRoots } from './replay-lineage.ts';
 import { LineageAllowance, withSecondLook } from './lineage-allowance.ts';
 import type { LineageReader, MemoryRef, SessionKey } from './lineage-types.ts';
-import { SESSION_LOG_KEEP, sessionHadFrame } from './session-proof-schema.ts';
+import { SESSION_LOG_KEEP, sessionCollector, sessionHadFrame } from './session-proof-schema.ts';
 import { RECEIPT_LINE_SESSION } from './schema.ts';
 import { readTimeRetired } from './read-time-retired.ts';
 import { sessionKeyOf } from './session-incarnation.ts';
@@ -381,14 +381,22 @@ function proofWork(a:LineageAllowance,key:SessionKey,ctx:SessionProofContext,see
 export function seedSessionChecksSlice(access?:MemoryAccess):SessionProof|undefined {
  const live=access??seedAccesses.values().next().value;
  if(!live)return;
+ // Memory V2 4.7 S4: seed on events. The same empty answer is not asked again until a receipt, a session or a checkpoint changed, and an
+ // answer that is neither a resume nor more seeding waits 1 s, 2 s ... 60 s. A caller that names its own access always looks (tests, warm).
+ const db=database(),now=Date.now(),gate=sessionCollector(db,now),seed=gate.seed,gateKey=`${live.threadId}\0${readerKey(live)}`;
+ if(!access&&((seed.cleanKey===gateKey&&seed.cleanAt===gate.seedInputs)||(now<seed.holdUntil&&seed.holdAt===gate.seedInputs&&seed.holdKey===gateKey)))return;
  try{assertMemoryAccess(live);}catch{seedAccesses.delete(JSON.stringify([live.botId,live.threadId]));return;}
- const db=database();
  const row=db.prepare(`SELECT s.driver_instance,s.native_session FROM memory_session_lineage s
  WHERE s.thread_id=? AND s.native_session>? AND EXISTS(SELECT 1 FROM memory_disclosures d WHERE d.thread_id=s.thread_id AND d.driver_instance=s.driver_instance AND d.native_session=s.native_session) AND NOT EXISTS(SELECT 1 FROM memory_session_checks c WHERE c.thread_id=s.thread_id AND c.driver_instance=s.driver_instance AND c.native_session=s.native_session AND c.reader_key=? AND c.seeding=0 AND CASE WHEN json_valid(c.footprint) THEN json_extract(c.footprint,'$.v') END=2 AND NOT EXISTS(SELECT 1 FROM memory_disclosures d WHERE d.thread_id=s.thread_id AND d.driver_instance=s.driver_instance AND d.native_session=s.native_session AND d.rowid>c.up_to))
  ORDER BY s.native_session LIMIT 1`).get(live.threadId,seedAfter,readerKey(live));
- if(!row){seedAfter='';return;}
- const result=prove(LineageAllowance.tool(),sessionKeyOf(live.threadId,String(row.driver_instance),String(row.native_session)),{access:live,disclosed:false},true);
- if(result.kind==='resume')seedAfter=String(row.native_session);
+ // clean only after a pass that began at the start: a pass that began after a session it just resumed has not looked at the ones before it
+ if(!row){const full=seedAfter==='';seedAfter='';if(full){seed.cleanKey=gateKey;seed.cleanAt=gate.seedInputs;}return;}
+ let result:SessionProof;
+ try{result=prove(LineageAllowance.tool(),sessionKeyOf(live.threadId,String(row.driver_instance),String(row.native_session)),{access:live,disclosed:false},true);}
+ catch(error){seed.misses++;seed.holdUntil=now+Math.min(60_000,1000*2**(seed.misses-1));seed.holdAt=gate.seedInputs;seed.holdKey=gateKey;throw error;}
+ if(result.kind==='resume'){seedAfter=String(row.native_session);seed.misses=0;}
+ else if(result.reason==='session-seeding')seed.misses=0;
+ else{seed.misses++;seed.holdUntil=now+Math.min(60_000,1000*2**(seed.misses-1));seed.holdAt=gate.seedInputs;seed.holdKey=gateKey;}
  return result;
 }
 
