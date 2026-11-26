@@ -140,7 +140,8 @@ describe("PIP kind list", () => {
     // MAIN RULING 1115-RECALL-R7 (GrokBuild)
     expect(counts).toEqual({
       "memory/recall-view.ts": 3,
-      "memory/recall-view-index.ts": 2,
+      // q1022-recallperf item 3: +1, VIEW_UNTERMED_PAGE_SQL's point lookup of a newer checkpoint version (I-15: it names its kinds and excludes PIP kinds).
+      "memory/recall-view-index.ts": 3,
       "memory/checkpoint-schema.ts": 2,
       "memory/recall-readiness.ts": 2,
       // Integration census: existing queued-approval point reads in authority (+4) and routes (+2)

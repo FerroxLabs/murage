@@ -30,7 +30,8 @@ function alternateAudience(roster: MemoryRoster, n: number): void {
   roster.groups[1].memberIds = n % 2 ? [] : ['reader'];
 }
 
-beforeEach(() => { closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); });
+// q1022-upgradecatchup (CHANGED-EXPECTATIONS.md): this file's rows predate the build pace (recall-view.ts RECALL_BUILD_BYTES_PER_MINUTE) and test what is reclaimed and built, not how fast; the pace is opened for them. The pace has its own witnesses (upgrade-catchup-1022.test.ts W-PACE, W-CAP, W-STEADY).
+beforeEach(() => { closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); views.setRecallBuildPaceForTest(Infinity); });
 afterEach(() => { closeDatabase(); });
 
 it('W-B28 presentation save and identity writes reach the guarded dispatch bundle', async () => {

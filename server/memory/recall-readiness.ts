@@ -4,7 +4,7 @@
 // Consumer owner: recall-smoke (direct and room dispatch, before-submit fences).
 import { database, databaseGeneration } from '../database.ts';
 import { ownerPinIndexPresent } from './schema.ts';
-import { RecallCapacityPending, RecallPreparationPending, MemoryPinProjectionPending, recallPreparationFailure } from './recall-recovery.ts';
+import { RecallCapacityPending, RecallPacePending, RecallPreparationPending, MemoryPinProjectionPending, recallPreparationFailure } from './recall-recovery.ts';
 
 export class RecallHeld extends RecallPreparationPending {}
 export class RecallDispatchPending extends Error {
@@ -98,6 +98,9 @@ export class RecallReadiness {
         const failure = recallPreparationFailure(error);
         if (!(failure instanceof RecallPreparationPending)) throw error;
         this.capacity = failure instanceof RecallCapacityPending;
+        // q1023-upcatch (MAIN-RULING local-memory-budget): the view waits only on the build pace, so waiting the probes out would delay the
+        // turn for memory's own pace; a turn that would end held anyway ends held now (with pins the 2 s wait is unchanged).
+        if (failure instanceof RecallPacePending && (options.owner || noPins())) break;
       }
     }
     signal.throwIfAborted();
@@ -126,7 +129,12 @@ export class RecallReadiness {
       for (;;) {
         signal.throwIfAborted();
         try { return read(); }
-        catch (error) { if (!(recallPreparationFailure(error) instanceof RecallPreparationPending)) throw error; }
+        catch (error) {
+          const failure = recallPreparationFailure(error);
+          if (!(failure instanceof RecallPreparationPending)) throw error;
+          // q1023-upcatch (MAIN-RULING local-memory-budget): a rebuild that waits only on the build pace ends now, as it would at the deadline
+          if (failure instanceof RecallPacePending) throw new RecallViewNotReady(Math.round(performance.now() - startedAt));
+        }
         if (performance.now() >= deadline) throw new RecallViewNotReady(Math.round(performance.now() - startedAt));
         await waitForWake(deadline, signal, arm => { wake = arm; });
       }

@@ -50,8 +50,35 @@ describe("redact-turn", () => {
     expect(text(d)).not.toContain("earlier sibling"); expect(text(d)).not.toContain("pending");
   });
   it("redact-turn.reset-unfinished", () => {
-    const { p, a } = fresh(); p.consume(a, batch("**pass")); expect(p.reset(a, "assistant").masked).toBe(true); expect(text(p.consume(a, batch("hunter2\n")))).not.toContain("hunter2");
+    // 1.0.22 withheld (field gate, lane fix1022-withheld-fable): a reset that takes back an unfinished line used to mask the turn
+    // (asserted here as masked === true). Engines reset mid-line on every retry, so clean replies were withheld. The taken-back
+    // text is now scanned, never shown, and kept as the context of what follows: the label it began is still caught when its
+    // rest and value arrive after the reset (the assertion that carries the old row's intent), and a clean line is shown.
+    const { p, a } = fresh(); p.consume(a, batch("**pass")); expect(p.reset(a, "assistant").masked).toBe(false);
+    const after = p.consume(a, batch("word**: hunter2\n")); expect(after.masked).toBe(true); expect(text(after)).not.toContain("hunter2");
+    const c = fresh(); c.p.consume(c.a, batch("Checking the ta")); expect(c.p.reset(c.a, "assistant").masked).toBe(false); expect(text(c.p.consume(c.a, batch("One tab is open.\n")))).toBe("One tab is open.\n");
+    const h = fresh(); h.p.consume(h.a, batch("**password**: hunter2 and")); expect(h.p.reset(h.a, "assistant").masked).toBe(true);
     const f = fresh(); f.p.consume(f.a, batch("clean\n")); expect(f.p.reset(f.a, "assistant").masked).toBe(false);
+  });
+  // 1.0.22 withheld-compaction: a retry or compaction discards an attempt cut mid-line; its clean held words go unshown with the reset
+  it("redact-turn.reset-held-closed", () => {
+    const { p, a } = fresh(); expect(text(p.consume(a, batch("First the tab list, then")))).toBe("");
+    expect(p.reset(a, "assistant").masked).toBe(false);
+    const after = text(p.consume(a, batch("Fresh line\n"))) + text(p.finish(a, "complete"));
+    expect(after).toContain("Fresh line"); expect(after).not.toContain("then");
+    for (const closed of ["the answer is", "with the tab count and"]) { const f = fresh(); f.p.consume(f.a, batch(closed)); expect(f.p.reset(f.a, "assistant").masked, closed).toBe(false); }
+    // a label head taken back (ASTRA 2c4cea9ffe: one- and two-letter mid-word heads too) is read with what follows: a take-back never
+    // shows a value the same words streamed without it would hide (and the plain stream hides it in most rows, so this is not vacuous)
+    let hidden = 0;
+    for (const [head, rest] of [["api_", "key: hunter2\n"], ["my pass", "word: hunter2\n"], ["**tok", "en**: hunter2\n"], ["Use dbp", "assword=hunter2\n"],
+      ["xp", "assword: hunter2\n"], ["the pa", "ssword: hunter2\n"], ["api__", "key=hunter2\n"], ["pa«ss", "word: hunter2\n"], ["**p", "assword**: hunter2\n"], ["Bea", "rer\nhunter2abcdEFGH1234\n"]]) {
+      const plain = fresh(); const plainShown = text(plain.p.consume(plain.a, batch(head))) + text(plain.p.consume(plain.a, batch(rest))) + text(plain.p.finish(plain.a, "complete"));
+      if (plainShown.includes("hunter2")) continue;
+      hidden++;
+      const f = fresh(); f.p.consume(f.a, batch(head)); f.p.reset(f.a, "assistant");
+      const shown = text(f.p.consume(f.a, batch(rest))) + text(f.p.finish(f.a, "complete")); expect(shown, head).not.toContain("hunter2");
+    }
+    expect(hidden).toBeGreaterThanOrEqual(6);
   });
   for (const how of ["cancel", "exit"] as const) it(`redact-turn.${how === "cancel" ? "cancel-pending" : "session-exit"}`, () => {
     const { p, a } = fresh(); p.consume(a, batch("**pass")); const d = p.finish(a, how); if (how === "cancel") expect(text(d)).toBe("");
@@ -133,8 +160,13 @@ describe("historical shared candidates", () => {
 });
 
 it("redact-turn.snapshot-unfinished-history", () => {
+  // 1.0.22 withheld (field gate, lane fix1022-withheld-fable): was masked === true for any replacement of an unfinished line
+  // (a resent stream is that shape, so clean replies were withheld). The unfinished history is still part of the proof: the
+  // label it began masks the replacement that finishes it, and a clean replacement is the only text shown.
   const { p, a } = fresh(); p.consume(a, batch("**pass"));
-  expect(p.consume(a, batch("replacement", "assistant", "snapshot")).masked).toBe(true);
+  const clean = p.consume(a, batch("replacement", "assistant", "snapshot")); expect(clean.masked).toBe(false); expect(text(clean)).toBe("replacement");
+  const f = fresh(); f.p.consume(f.a, batch("**pass"));
+  const rest = f.p.consume(f.a, batch("word**: hunter2", "assistant", "snapshot")); expect(rest.masked).toBe(true); expect(text(rest)).not.toContain("hunter2");
 });
 it("redact-turn.accessor-carrier-fails-closed", () => {
   const { p, a } = fresh(), b = batch("clean"), getter = vi.fn(() => "SECRET");

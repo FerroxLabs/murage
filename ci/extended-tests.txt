@@ -1528,9 +1528,7 @@ server/static-ui-setup-page.test.ts	extended
 server/static-ui-setup-page.e2e.test.ts	extended
 
 server/c11-refused-resend-api.test.ts
-
 server/drivers/acp/opencode-pinned-catalog.test.ts
-
 # Existing L9 regression coverage
 server/drivers/acp/fuigo-bundled-real.test.ts	extended
 src/components/cloud/cloud-banner-waiting.test.ts	Presentation coverage; no data or authority boundary
@@ -1582,3 +1580,17 @@ server/memory/migration-v2-kill-forced.test.ts	extended
 server/memory/memv2-c-pace-backlog-1021.test.ts	extended
 server/memory/revoke-own-frames-1021.test.ts	extended
 server/memory/compat-v2-oldbuild.test.ts	extended
+server/idle-io-budget-1022.test.ts	extended
+server/idle-ordinary-files-1022.test.ts	extended
+server/heldrest-revoke-continue-1022.test.ts	extended
+server/heldrest-revoke-continue-late-1022.test.ts	extended
+server/memory/turn-spans-idle-1022.test.ts	extended
+server/memory/pip-reflect-idle-1022.test.ts	extended
+server/memory/worker-tick-idle-1022.test.ts	extended
+server/wipe/mounts-idle-1022.test.ts	extended
+server/memory/controller-checkpoint-idle-1022.test.ts	extended
+server/memory/controller-checkpoint-wait-1022.test.ts	extended
+server/heldrest-revoke-room-1022.test.ts	extended
+server/heldrest-revoke-room-mode-1022.test.ts	extended
+server/heldrest-revoke-floor-mode-1022.test.ts	extended
+server/upgrade-catchup-accept-1022.test.ts	extended

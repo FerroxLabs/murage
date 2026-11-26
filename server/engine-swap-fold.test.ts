@@ -48,6 +48,7 @@ import { EventBus } from "./harness/bus.ts";
 import { resolveDisplaySubmission } from "./harness/audience-collector.ts";
 import { questionsForCard } from "../shared/questions.ts";
 import { createTurnTextPolicy } from "./redact-turn.ts";
+import { EngineSignInOwed } from "./engine-signin-owed.ts";
 import { scanTurnText } from "./redact.ts";
 import type { Scanner } from "./redact-stream-release.ts";
 import { ownerDisplayFailedCheck, ownerOnlyDisplay, REPLY_WITHHELD } from "./owner-display.ts";
@@ -182,6 +183,8 @@ function foldFixture(policy?: ConstructorParameters<typeof EventBus>[1]) {
     windowRuntimeEvent,
     // turns that started a tool (OPENAI-TOOLS-109 s5.2: never rebuilt after a late memory refusal)
     toolStartedTurns: new Set(), TOOL_STARTED_TURNS_MAX: 4096,
+    // the engines that last said they need signing in (index.ts module declaration, engine-signin-owed.ts): the real one, none marked
+    engineSignInOwed: new EngineSignInOwed(),
     // which tools are shell commands (auto-approve.ts), the real one, as in production
     isCommandTool,
     fluxMemoryCapture: { begin() {}, observe() {} },

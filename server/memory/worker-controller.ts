@@ -18,7 +18,7 @@ import { join } from "node:path";
 import { SPAWNED_PROXIES,SERVER_ROOT } from "../proxy-paths.ts";
 import { DATA_DIR } from "../config.ts";
 import { BACKGROUND_BUSY_MS, awaitWriterGate, database,isDatabaseBusy,transaction,withBusyBudget,writersHeldForIndexBuild } from "../database.ts";
-import { BLOCK_BYTES, IO_BUDGET_BYTES_PER_MINUTE, ioBudget, withStatementReuse } from "../io-budget.ts";
+import { BG_MAX_DEFERRAL_MS, BG_RELIEF_SLICE_BYTES, BLOCK_BYTES, IO_BUDGET_BYTES_PER_MINUTE, ioBudget, withStatementReuse } from "../io-budget.ts";
 import { claimMemoryJob, deferStaleMemoryWork, hasClaimableCaptureJob, hasClaimableMemoryJob, hasDueCaptureJob, heartbeatMemoryJob, isStaleMemoryPublication, nextMemoryJobDelay, notifyMemoryWork, onMemoryWork, publishMemoryWork, redriveTransientFailedJobs, releaseDeadProcessLeases, requeueStaleMemoryWork, STALE_MEMORY_REQUEUE_LIMIT } from "./jobs.ts";
 import { memoryState } from "./repository.ts";
 import { sendSearch } from "./scope-set.ts";
@@ -257,6 +257,17 @@ export const workerSliceTestHooks:{rowWorkCpuMs:((ms:number)=>void)|null}={rowWo
 const BUSY_RETRY_MS=250;
 /** One full checked parent statement plus its WAL copy reserve. */
 const HELPER_PARENT_WRITE_ROOM=2*1_048_576;
+/** bgstarve: the smallest cut of a helper index step worth sending on relief (index-wal.ts writes under it with half kept for the copy). */
+const HELPER_RELIEF_STEP_MIN_BYTES=1_048_576;
+/** bgstarve, RELIEF DOOR = ONE DISPATCHER (MAIN ruling 2026-11-25T00:06:14Z): the memory families the dispatcher serves. */
+export type ReliefFamily="capture"|"index"|"learning"|"reflection"|"maintenance"|"notebook";
+const RELIEF_FAMILIES:readonly ReliefFamily[]=["capture","index","learning","reflection","maintenance","notebook"];
+/** The pass whose refusal by the gate (swallowed) is a real pending job of the family. */
+const RELIEF_FAMILY_OF:Readonly<Record<string,ReliefFamily>>={consolidation:"learning",continuity:"reflection",maintenance:"maintenance",notebook:"notebook"};
+/** The dispatcher's own timer comes back this long after a minute's start (the gate has read the new minute by then). */
+const RELIEF_MINUTE_START_MS=25;
+/** A helper index step the gate's own rules refused is a pending job of the index for this long after the helper's last ask. */
+const RELIEF_HELPER_ASK_MS=90_000;
 /** SEAN 1114-MEM-DELETE-IDLE-WINDOW: how long after an owner forget (or the debt marker read at boot) the physical erase counts as
  * non-idle work. A very large index can outlast it: the scrub then continues at the next forget, the next boot, or whenever the app
  * is active. Nothing here promises completion inside the window. */
@@ -265,6 +276,9 @@ const OWNER_DELETE_WINDOW_MS=60*60_000;
 const HOLD_EXEMPT_MESSAGES:ReadonlySet<string>=new Set(["bg-grant-request","bg-grant-settle","ready","model-ready","checkpoint-result","query-result","index-error","charge","wal-drain","index-opening"]);
 /** Durable checkpoint debt is revisited by one bounded controller tick. */
 const CHECKPOINT_CHECK_RETRY_MS=500;
+/** 1.0.22 idle: a debt no pass can move (a refused marker on a dormant thread) backs its retry off from 500 ms to this ceiling; any roll
+ * or a change in the debt count starts again at 500 ms. */
+export const CHECKPOINT_CHECK_MAX_MS=30*60_000;
 /** A capture's own checkpoint that its publication could not finish (evidence still being checked, or a restart lost the in-process
  * retry) keeps capture admission, so an idle minute drains it without another owner turn. The wait is bounded: past it the debt is
  * left to ordinary recovery (the next admitted active minute), never published unchecked. At most this many are carried at once. */
@@ -578,17 +592,159 @@ export class MemoryWorkerController {
   }
   private swallowed(log:WorkerSubsystem,subsystem:string,code:string,error:unknown){
     if(this.stopping)return;
-    if(isBgDeferred(error)){const delay=this.bgRetryMs(error);logSwallowed(log,error,delay);this.schedule(delay);return;}
+    if(isBgDeferred(error)){
+      // bgstarve: the gate refused this pass a write: its family has a real pending job from here (the dispatcher's ticket source)
+      const family=RELIEF_FAMILY_OF[subsystem];
+      if(family)this.reliefOwe(family);
+      const delay=this.bgRetryMs(error);logSwallowed(log,error,delay);this.schedule(delay);return;
+    }
     if(isDatabaseBusy(error)){logSwallowed(log,error,BUSY_RETRY_MS);return;}
     logSwallowed(log,error);this.setError(subsystem,code);
   }
   // A turn from its acceptance until the engine has its prompt holds the worker's main-thread steps back
   // (PROPOSAL-v2 10.1 item 7; index.ts and turn-hold.ts), for at most TURN_HOLD_MAX_MS.
   private turnHolds=0;
+  private offReliefHold:(()=>void)|null=null;
   private turnHoldSince=0;
   /** The helper failInit killed: its exit is already counted as the failed start. */
   private failedStart:ChildProcess|null=null;
   /** Held from the turn's acceptance until the engine has the prompt; call the returned function then (or when the turn is gone). */
+  // ---- bgstarve: RELIEF DOOR = ONE DISPATCHER (MAIN ruling 2026-11-25T00:06:14Z). Owners: lane q1022-bgstarve owns this dispatcher
+  // and its witnesses; io-budget.ts (ledger: scperf-p1) owns the minute's grant and its bytes; MAIN owns the ruling.
+  // A family gets a relief TICKET only when it has a real pending job that has waited BG_MAX_DEFERRAL_MS. The tickets sit in ONE
+  // array, oldest first. At a minute's start the tick pops the OLDEST ticket and that one family holds the minute's grant (at most
+  // 4 MiB, io-budget.ts grantBgRelief; its job's slices are cut to it); unfinished work goes to the BACK of the array (round-robin).
+  // Nothing is offered and nothing is kept for anybody: a family with no pending job has no ticket and can refuse or hold nothing.
+  // Held while an owner's turn is live (turnHolds), resumed by its release.
+  /** Since when each family's real pending job has waited (no entry: it has none). */
+  private reliefSince=new Map<ReliefFamily,number>();
+  /** THE ticket array: one ticket a family, the oldest first. */
+  private reliefTickets:ReliefFamily[]=[];
+  /** Refusals of a pass that reached the controller (a BgDeferred it swallowed), counted a family. */
+  private reliefRefusals=new Map<ReliefFamily,number>();
+  /** A family's refusal count (reliefMark) as of its last pass that got through with nothing refused: equal to it, nothing is owed. */
+  private reliefSettled=new Map<ReliefFamily,number>();
+  /** The pass of a family now running: the refusal count and the relief bytes written when it started. */
+  private reliefStart=new Map<ReliefFamily,{mark:number;written:number}>();
+  private reliefTimer:ReturnType<typeof setTimeout>|null=null;
+  /** When the helper last asked for an index step that the gate's own rules did not admit (-Infinity: never). */
+  private reliefHelperAskAt=-Infinity;
+  /** Tests and Memory details: the ticket array, oldest first. */
+  reliefQueue():ReliefFamily[]{return [...this.reliefTickets];}
+  /** A real pending job of the family, read from where the job lives: the capture queue, the index's pending records, and for the
+   * passes (learning, reflection, maintenance, notebook) a write the gate refused them that no later pass has got through. */
+  private reliefPending(family:ReliefFamily):boolean{
+    // (a claimed capture whose publication the gate refused is still a pending job: it is in flight, not claimable)
+    if(family==="capture")return this.work!==null||(["capture","active"].includes(memoryState().mode)&&hasClaimableMemoryJob());
+    // (the index: records waiting for a batch, or a step the helper itself asked for within RELIEF_HELPER_ASK_MS that the gate's own
+    // rules did not admit: a helper that stopped asking has no job)
+    if(family==="index")return this.indexing||Date.now()-this.reliefHelperAskAt<RELIEF_HELPER_ASK_MS||(["capture","active"].includes(memoryState().mode)&&this.pendingProjection());
+    // (a pass: the gate refused a write of the family that no later pass got through, and the pass may run at all)
+    if(family==="reflection"&&!(this.options.onContinuity&&(this.options.continuityEligible?.()??true)&&["capture","active"].includes(memoryState().mode)))return false;
+    if(family==="learning"&&!(this.options.onIdleConsolidation&&["capture","active"].includes(memoryState().mode)))return false;
+    return this.reliefOwed(family);
+  }
+  /** Every write reservation of the family the gate refused (io-budget.ts bgLaneRefusals: a real write, never a question about room,
+   * and counted whoever catches the refusal) plus the refusals that reached the controller. */
+  private reliefMark(family:ReliefFamily):number{return ioBudget.bgLaneRefusals(family)+(this.reliefRefusals.get(family)??0);}
+  private reliefOwed(family:ReliefFamily):boolean{return this.reliefMark(family)!==(this.reliefSettled.get(family)??0);}
+  /** Runs a pass of the family under its name at the gate, and notes where it started (reliefDone). */
+  private reliefLane<T>(family:ReliefFamily,run:()=>T):T{
+    this.reliefStart.set(family,{mark:this.reliefMark(family),written:ioBudget.bgReliefStats.written});
+    return ioBudget.withBgReliefLane(family,run);
+  }
+  /** A pass of the family returned without throwing. Refused a write meanwhile (caught inside the pass): still owed. It wrote on
+   * relief: it may have more, the ticket stays (at the back). Else nothing is owed: its ticket goes, and a grant it held without
+   * taking a byte of it is handed back and dispatched to the next ticket in the same minute (no job, no minute). */
+  private reliefDone(family:ReliefFamily){
+    const start=this.reliefStart.get(family);this.reliefStart.delete(family);
+    if(!start)return;
+    if(this.reliefMark(family)!==start.mark){if(!this.reliefSince.has(family))this.reliefSince.set(family,Date.now());this.armReliefTimer();return;}
+    if(ioBudget.bgReliefStats.written!==start.written)return;
+    this.reliefSettled.set(family,start.mark);
+    if(ioBudget.returnBgRelief(family)){this.reliefDropTicket(family);this.reliefSince.delete(family);this.reliefDispatch();}
+  }
+  /** The gates the family's pass has outside relief hold here too: a family whose gate is closed is passed over without spending
+   * the minute and keeps its ticket (capture and the index: the tick applies its own gates below). */
+  private reliefOpen(family:ReliefFamily):boolean{
+    if(family==="capture"||family==="index")return true;
+    if(writersHeldForIndexBuild())return false;
+    if(family==="maintenance")return ownerFirst.admit("memory-maintenance").admitted;
+    if(family==="reflection")return !this.upgradeYield()&&ownerFirst.admit("memory-continuity").admitted;
+    if(family==="learning")return !this.upgradeYield()&&ownerFirst.admit("memory-idle").admitted;
+    return ownerFirst.admit("owner-notebook").admitted;
+  }
+  /** `family` holds this minute's grant and some of it is left (the gate's answer; nothing is kept here). */
+  private reliefHolds(family:ReliefFamily):boolean{return ioBudget.withBgReliefLane(family,()=>ioBudget.bgReliefGrantRoom())>0;}
+  /** The gate refused a pass of the family a write: a real pending job from here (the dispatcher's ticket source for the passes). */
+  private reliefOwe(family:ReliefFamily){
+    this.reliefRefusals.set(family,(this.reliefRefusals.get(family)??0)+1);this.reliefStart.delete(family);
+    if(!this.reliefSince.has(family))this.reliefSince.set(family,Date.now());this.armReliefTimer();
+  }
+  private reliefDropTicket(family:ReliefFamily){const at=this.reliefTickets.indexOf(family);if(at>=0)this.reliefTickets.splice(at,1);}
+  private armReliefTimer(){
+    if(this.reliefTimer||this.stopping||!this.started||!this.reliefSince.size)return;
+    this.reliefTimer=setTimeout(()=>{this.reliefTimer=null;if(this.ticking)return;ioBudget.withSource("memory-worker",()=>this.tick());},Math.max(1,ioBudget.nextAdmissionMs())+RELIEF_MINUTE_START_MS);
+    this.reliefTimer.unref();
+  }
+  /** THE dispatcher, called from one place (the head of the tick). */
+  private reliefDispatch():void{
+    if(this.stopping||!this.started)return;
+    const now=Date.now(),due:Array<{family:ReliefFamily;since:number}>=[];
+    for(const family of RELIEF_FAMILIES){
+      let pending:boolean;
+      try{pending=this.reliefPending(family);}catch{continue;}
+      // tickets only for real pending jobs: no job, no wait and no ticket
+      if(!pending){this.reliefSince.delete(family);this.reliefDropTicket(family);continue;}
+      const since=this.reliefSince.get(family),ran=ioBudget.bgLaneRanAt(family);
+      if(since===undefined){this.reliefSince.set(family,now);continue;}
+      // a job of it ran by the gate's own rules: its wait starts again there (a relief slice never restarts it)
+      if(ran>since){this.reliefSince.set(family,ran);this.reliefDropTicket(family);continue;}
+      if(now-since>=BG_MAX_DEFERRAL_MS&&!this.reliefTickets.includes(family))due.push({family,since});
+    }
+    // enqueue time order: the longest waiter of this look first
+    for(const ticket of due.sort((a,b)=>a.since-b.since))this.reliefTickets.push(ticket.family);
+    this.armReliefTimer();
+    // held while an owner's turn is live (the gate's hold reads the live turn count, start(): not the worker's 3 s timer); its release wakes the tick
+    if(!this.reliefTickets.length||!ioBudget.bgReliefFree())return;
+    // the OLDEST ticket whose family may run now
+    const oldest=this.reliefTickets.findIndex(ticket=>this.reliefOpen(ticket));
+    if(oldest<0)return;
+    const family=this.reliefTickets.splice(oldest,1)[0]!;
+    if(!ioBudget.grantBgRelief(family,now-(this.reliefSince.get(family)??now))){this.reliefTickets.splice(oldest,0,family);return;}
+    // strict round-robin: its unfinished work is at the BACK from here (the ticket is dropped at the next look if no job is left)
+    this.reliefTickets.push(family);
+    this.reliefRun(family);
+  }
+  /** The popped ticket's one job: capture and the index are the tick's own steps (it goes on to them below, no pause left from the
+   * gate's last refusal); the passes are started here, under the family the gate was told. */
+  private reliefRun(family:ReliefFamily):void{
+    // A step of theirs the gate refused earlier (a publication, an index batch's receipts) waits on a timer for the minute's start:
+    // it is run now, under the grant, in the context it was deferred in.
+    if(family==="capture"||family==="index"){this.bgRetryAt=0;for(const step of [...this.laterSteps])step();return;}
+    const signal=this.consolidationAbort.signal;
+    if(family==="maintenance"){
+      try{ioBudget.withSource("memory-idle",()=>ioBudget.withBgReliefLane("maintenance",()=>flushMemoryCounters()));}catch(error){if(isBgDeferred(error))this.reliefOwe("maintenance");logSwallowed("maintenance",error);}
+      if(this.maintenanceTask)return;
+      this.maintenanceTask=Promise.resolve().then(()=>ioBudget.withSource("memory-idle",()=>this.reliefLane("maintenance",()=>this.options.onMaintenance?.(false,signal))))
+        .then(()=>{this.reliefDone("maintenance");this.clearError("maintenance");}).catch(error=>this.swallowed("capture","maintenance","MEMORY_MAINTENANCE_FAILED",error))
+        .finally(()=>{this.maintenanceTask=null;});
+    }else if(family==="reflection"){
+      if(this.continuityTask)return;
+      this.continuityTask=Promise.resolve().then(()=>{if(!this.stopping)return ioBudget.withSource("memory-continuity",()=>this.reliefLane("reflection",()=>this.options.onContinuity?.(signal)));})
+        .then(()=>{this.reliefDone("reflection");this.clearError("continuity");}).catch(error=>this.swallowed("reflection","continuity","MEMORY_CONTINUITY_FAILED",error))
+        .finally(()=>{this.continuityTask=null;});
+    }else if(family==="learning"){
+      if(this.idleTask)return;
+      const task=Promise.resolve().then(()=>{if(!this.stopping)return ioBudget.withSource("memory-idle",()=>this.reliefLane("learning",()=>this.options.onIdleConsolidation?.(signal)));})
+        .then(()=>{this.reliefDone("learning");this.clearError("consolidation");}).catch(error=>this.swallowed("learning","consolidation","MEMORY_CONSOLIDATION_FAILED",error))
+        .finally(()=>{if(this.idleTask===task)this.idleTask=null;});
+      this.idleTask=task;
+    }else{
+      try{ioBudget.withSource("owner-notebook",()=>this.reliefLane("notebook",()=>this.options.onNotebookSync?.()));this.reliefDone("notebook");this.clearError("notebook");}
+      catch(error){this.swallowed("maintenance","notebook","MEMORY_NOTEBOOK_SYNC_FAILED",error);}
+    }
+  }
   holdForTurn():()=>void{
     if(this.turnHolds++===0)this.turnHoldSince=performance.now();
     this.warmAfterIdleExit();
@@ -759,21 +915,21 @@ export class MemoryWorkerController {
     // A turn on its way to the engine comes first: the sweep comes back once it has gone out.
     if(this.turnHeld()){setTimeout(()=>this.independentWork(startup),100).unref();return;}
     // Retrieval counters reach the database here, once a minute, never on the recall path.
-    try{ioBudget.withSource("memory-idle",()=>flushMemoryCounters());}catch(error){logSwallowed("maintenance",error);}
+    try{ioBudget.withSource("memory-idle",()=>ioBudget.withBgReliefLane("maintenance",()=>flushMemoryCounters()));}catch(error){if(isBgDeferred(error))this.reliefOwe("maintenance");logSwallowed("maintenance",error);}
     // a refused or not yet due flush keeps its counts: with no riders' interval it is the cause of one more sweep, at the next allowed flush
     if(memoryCountersPending())this.sweepSoon(Math.max(1_000,memoryCounterFlushDelay()));
     // the figures are measured when Memory details asks for them (memv2 E6) and once at start-up, never because of a write alone
     if(startup||this.statusDirty){this.statusDirty=false;this.scanAsked||=!startup;this.scheduleStatusScan(startup?5_000:0);}
     // Maintenance and continuity (PIP reflection) yield to the owner (owner-first.ts); a deferred pass comes back with the next sweep.
     if(this.options.onMaintenance&&!this.maintenanceTask&&(startup||(!ioBudget.shouldDefer("memory-idle")&&ownerFirst.admit("memory-maintenance").admitted))){
-      this.maintenanceTask=Promise.resolve().then(()=>ioBudget.withSource("memory-idle",()=>this.options.onMaintenance!(startup,this.consolidationAbort.signal)))
-        .then(()=>{this.clearError("maintenance");}).catch(error=>this.swallowed("capture","maintenance","MEMORY_MAINTENANCE_FAILED",error))
+      this.maintenanceTask=Promise.resolve().then(()=>ioBudget.withSource("memory-idle",()=>this.reliefLane("maintenance",()=>this.options.onMaintenance!(startup,this.consolidationAbort.signal))))
+        .then(()=>{this.reliefDone("maintenance");this.clearError("maintenance");}).catch(error=>this.swallowed("capture","maintenance","MEMORY_MAINTENANCE_FAILED",error))
         .finally(()=>{this.maintenanceTask=null;});
     }
-    if(this.options.onContinuity&&!this.continuityTask&&(this.options.continuityEligible?.()??true)&&["capture","active"].includes(memoryState().mode)&&!(ioBudget.backgroundRoom()<=0)&&!this.upgradeYield()&&ownerFirst.admit("memory-continuity").admitted){
+    if(this.options.onContinuity&&!this.continuityTask&&(this.options.continuityEligible?.()??true)&&["capture","active"].includes(memoryState().mode)&&(!(ioBudget.backgroundRoom()<=0)||!this.reliefOwed("reflection"))&&!this.upgradeYield()&&ownerFirst.admit("memory-continuity").admitted){
       // under its own source: every statement of the pass (the sliced pending check included) is named on a slow line and a stall
-      this.continuityTask=Promise.resolve().then(()=>{if(!this.stopping)return ioBudget.withSource("memory-continuity",()=>this.options.onContinuity!(this.consolidationAbort.signal));})
-        .then(()=>{this.clearError("continuity");}).catch(error=>this.swallowed("reflection","continuity","MEMORY_CONTINUITY_FAILED",error))
+      this.continuityTask=Promise.resolve().then(()=>{if(!this.stopping)return ioBudget.withSource("memory-continuity",()=>this.reliefLane("reflection",()=>this.options.onContinuity!(this.consolidationAbort.signal)));})
+        .then(()=>{this.reliefDone("reflection");this.clearError("continuity");}).catch(error=>this.swallowed("reflection","continuity","MEMORY_CONTINUITY_FAILED",error))
         .finally(()=>{this.continuityTask=null;});
     }
   }
@@ -785,7 +941,7 @@ export class MemoryWorkerController {
     if(this.stopping||!this.options.onNotebookSync)return;
     if(writersHeldForIndexBuild()){this.deferForHold(this.resumeNotebook);return;}
     if(this.turnHeld()||!ownerFirst.admit("owner-notebook").admitted||ioBudget.shouldDefer("owner-notebook"))return;
-    try { ioBudget.withSource("owner-notebook",()=>this.options.onNotebookSync!()); this.clearError("notebook"); }
+    try { ioBudget.withSource("owner-notebook",()=>this.reliefLane("notebook",()=>this.options.onNotebookSync!())); this.reliefDone("notebook"); this.clearError("notebook"); }
     catch(error){this.swallowed("maintenance","notebook","MEMORY_NOTEBOOK_SYNC_FAILED",error);}
   }
 
@@ -807,6 +963,10 @@ export class MemoryWorkerController {
         const id=String(row.id);if(id.startsWith('checkpoint-debt:'))this.oweCaptureCheckpoint(id.slice('checkpoint-debt:'.length));
       }
     }catch(error){logSwallowed("capture",error);}
+    // MAIN ruling 2026-11-24 (bgstarve): no relief slice starts while an owner's turn is held (a pass already running included).
+    // Review of 9622ad0770: for as long as the turn is HELD (until its release, holdForTurn), not for TURN_HOLD_MAX_MS: the worker's
+    // own steps resume on that timer (turnHeld), relief does not resume before the owner's turn releases.
+    this.offReliefHold?.();this.offReliefHold=ioBudget.holdBgReliefWhile(()=>this.turnHolds>0);
     this.independentWork(true);
     // The 30 s sweep is kept only for lane K's riders (time-driven passes). Without one, the sweep runs on a cause (memv2 E6): a count
     // arms the counter flush (at most once a minute), an ask from Memory details the status figures (a write alone re-measures nothing).
@@ -948,6 +1108,10 @@ export class MemoryWorkerController {
       if(startingOnly&&!ownerFirst.startingThreads().includes(String(source!.thread_id)))return null;
       // The shared refresh rechecks policy, deletion, branch and lineage; its writes acquire fresh checked BG admission.
       const outcome=refreshMemoryCheckpoint(jobId);
+      // (a chunk of a larger debt moved the thread marker's start even when it published nothing: a roll, not unmoved debt)
+      if(outcome.status!=="deferred"||outcome.covered?.length||outcome.reason===CHECKPOINT_CHUNK_REASON)this.checkpointMoved=true;
+      // evidence still being checked (a forget's pending window) drains by itself: the retry is capped at one idle sweep
+      if(outcome.status==="deferred"&&outcome.reason==="evidence-checking")this.checkpointChecking=true;
       if(outcome.status!=="deferred"){
         this.clearError("checkpoint");
         // the jobs this roll covered (consolidate.ts E3) are published too: each gets the same derived-work hook as the one asked for
@@ -966,9 +1130,33 @@ export class MemoryWorkerController {
       return outcome;
     });
   }
+  /** A roll (or a chunk of one) since the last retry was armed. */
+  private checkpointMoved=false;
+  /** The I/O budget or the capture queue held the debt back since the last arm: that is not unmoved debt, the retry stays at 500 ms. */
+  private checkpointHeldBack=false;
+  /** Evidence still being checked was met in this walk of the markers, or in the last whole one: the back-off stops at
+   * MEMORY_IDLE_SWEEP_MS (base retried at 500 ms), so debt whose check has drained is rolled within one idle sweep. */
+  private checkpointChecking=false;
+  private checkpointCheckingLastWalk=false;
+  /** Passes of the marker walk so far, and of the last whole walk (the pass that finds the end included). */
+  private checkpointWalkPasses=0;
+  private checkpointLastWalkPasses=0;
+  private checkpointDebtSeen=0;
+  private checkpointRetryMs=CHECKPOINT_CHECK_RETRY_MS;
+  /** The wait before the debt is looked at again, or null when none is owed. Unmoved debt doubles it up to CHECKPOINT_CHECK_MAX_MS. */
+  private checkpointRetry(debt:number):number|null{
+    if(!debt){this.checkpointRetryMs=CHECKPOINT_CHECK_RETRY_MS;this.checkpointDebtSeen=0;this.checkpointMoved=false;this.checkpointChecking=false;this.checkpointCheckingLastWalk=false;return null;}
+    if(this.checkpointMoved||debt!==this.checkpointDebtSeen||this.checkpointHeldBack)this.checkpointRetryMs=CHECKPOINT_CHECK_RETRY_MS;
+    // checking debt: a whole walk of the markers (two a pass, then the pass that finds the end) fits in one idle sweep, never faster
+    // than base's 500 ms
+    else this.checkpointRetryMs=Math.min(this.checkpointRetryMs*2,this.checkpointChecking||this.checkpointCheckingLastWalk
+      ?Math.max(CHECKPOINT_CHECK_RETRY_MS,Math.floor(MEMORY_IDLE_SWEEP_MS/Math.max(2,this.checkpointWalkPasses,this.checkpointLastWalkPasses))):CHECKPOINT_CHECK_MAX_MS);
+    this.checkpointMoved=false;this.checkpointHeldBack=false;this.checkpointDebtSeen=debt;
+    return this.checkpointRetryMs;
+  }
   private recoverCheckpoints(startingOnly=false){
     // The capture queue owns an idle slice: owed derived work must not take it while a capture is queued or leased.
-    if(!startingOnly&&ioBudget.admissionIdle()&&(this.work||hasClaimableMemoryJob()))return;
+    if(!startingOnly&&ioBudget.admissionIdle()&&(this.work||hasClaimableMemoryJob())){this.checkpointHeldBack=true;return;}
     const statement=database().prepare(startingOnly
       ? "SELECT rowid,id FROM memory_scope_bindings WHERE id IN (SELECT 'checkpoint-debt:'||value FROM json_each(?)) AND subject_type='system' AND subject_id='checkpoint-pending' LIMIT 2"
       : "SELECT rowid,id FROM memory_scope_bindings INDEXED BY memory_bindings_subject WHERE subject_type='system' AND subject_id='checkpoint-pending' AND rowid>? ORDER BY rowid LIMIT 2");
@@ -983,14 +1171,16 @@ export class MemoryWorkerController {
     const page=starts.slice(offset).concat(starts.slice(0,offset)).slice(0,2);
     if(startingOnly)this.startingCheckpointCursor=(offset+page.length)%Math.max(1,starts.length);
     const rows=statement.all(startingOnly?JSON.stringify(page):this.checkpointCursor);
-    if(!rows.length){if(!startingOnly)this.checkpointCursor=0n;return;}
+    if(!startingOnly)this.checkpointWalkPasses++;
+    if(!rows.length){if(!startingOnly){this.checkpointCursor=0n;this.checkpointCheckingLastWalk=this.checkpointChecking;this.checkpointChecking=false;this.checkpointLastWalkPasses=this.checkpointWalkPasses;this.checkpointWalkPasses=0;}return;}
     for(const row of rows){
       if(!startingOnly)this.checkpointCursor=row.rowid as bigint;
       try{
         const id=String(row.id);
         if(!id.startsWith('checkpoint-debt:'))throw new Error("MEMORY_CHECKPOINT_DEBT_INVALID");
-        this.refreshCheckpoint(id.slice('checkpoint-debt:'.length),startingOnly);
-      }catch(error){this.swallowed("capture","checkpoint","MEMORY_CHECKPOINT_FAILED",error);if(isBgDeferred(error))return;}
+        // null is a current gate (mode, writer hold, turn hold): held back, not unmoved
+        if(this.refreshCheckpoint(id.slice('checkpoint-debt:'.length),startingOnly)===null)this.checkpointHeldBack=true;
+      }catch(error){if(isBgDeferred(error))this.checkpointHeldBack=true;this.swallowed("capture","checkpoint","MEMORY_CHECKPOINT_FAILED",error);if(isBgDeferred(error))return;}
     }
   }
   /** The last tick found nothing to do (no job, no projection, no scrub, no reset): unless a row is due, no timer is armed for the next one
@@ -1014,6 +1204,8 @@ export class MemoryWorkerController {
   private tick(requested=false) {
     if(this.stopping) return;
     this.tickFoundNothing=false;
+    // bgstarve: the ONE relief dispatcher (the oldest ticket's family holds this minute's grant)
+    try{this.reliefDispatch();}catch(error){logSwallowed("capture",error);}
     if(this.heldCompletions.size&&!this.turnHeld())this.flushHeldCompletions();
     // A turn on its way to the engine comes first: a held tick reads nothing at all and comes back when the hold
     // ends (its release wakes the worker) or at its cap. Work already handed to the helper keeps its own deadline.
@@ -1052,7 +1244,7 @@ export class MemoryWorkerController {
           const waiting=hasClaimableMemoryJob();
           const admission=ownerFirst.admit("memory-worker",{only:["owner-typing","work-starting"]});
           if(waiting&&admission.admitted&&!paced){
-            if(ioBudget.backgroundRoom()<=0){captureRetryMs=ioBudget.claimRetryMs(hasClaimableCaptureJob());return;}
+            if(this.noBackgroundRoom()){captureRetryMs=ioBudget.claimRetryMs(hasClaimableCaptureJob());return;}
             const work=ioBudget.withSource("memory-capture",()=>claimMemoryJob(this.owner));
             if(work){this.work=work;this.deadline=Date.now()+60000;this.child.send(work);this.scheduleHeartbeat(this.child);}
           }else if(waiting)captureRetryMs=admission.admitted?Math.max(1,this.nextEligibleWorkAt-performance.now()):(admission.retryInMs??BUSY_RETRY_MS);
@@ -1092,7 +1284,7 @@ export class MemoryWorkerController {
         this.nextBacklogTrace=Date.now()+5000;
         traceBacklog(Number(database().prepare("SELECT count(*) AS n FROM memory_jobs WHERE status IN ('pending','partial','deferred')").get()?.n??0));
       }
-      if(memoryOn && !ioBudget.shouldDefer("memory-idle") && this.options.onIdleConsolidation && !this.idleTask && Date.now()>=this.nextConsolidationPoll && !(ioBudget.backgroundRoom()<=0) && !this.idleHeld() && !this.idleUpgradeHeld() && this.idleTurn() && this.idleAdmitted()){
+      if(memoryOn && !ioBudget.shouldDefer("memory-idle") && this.options.onIdleConsolidation && !this.idleTask && Date.now()>=this.nextConsolidationPoll && (!(ioBudget.backgroundRoom()<=0)||!this.reliefOwed("learning")) && !this.idleHeld() && !this.idleUpgradeHeld() && this.idleTurn() && this.idleAdmitted()){
         this.nextConsolidationPoll=Date.now()+1000;
         this.consolidationWake=false;this.consolidationDue=false;this.idleBlockedSince=null;
         let worked=false;
@@ -1101,11 +1293,11 @@ export class MemoryWorkerController {
           if(this.stopping)return;
           // The pass's synchronous time is charged to the same pacing deadline as a cycle's.
           const started=performance.now();
-          try{return ioBudget.withSource("memory-idle",()=>this.options.onIdleConsolidation!(this.consolidationAbort.signal));}
+          try{return ioBudget.withSource("memory-idle",()=>this.reliefLane("learning",()=>this.options.onIdleConsolidation!(this.consolidationAbort.signal)));}
           // The cycle's own claim and this prefix are one measurement: their costs add before the pause is computed, not overlap.
           finally{this.holdTotal(cycleStart,cycle.busy+(performance.now()-started));}
         // A run that did work keeps the one-second deadline: a notification inside it waits, and the drain below continues once it passes.
-        }).then(result=>{worked=result===true;this.clearError("consolidation");})
+        }).then(result=>{worked=result===true;this.reliefDone("learning");this.clearError("consolidation");})
           .catch(error=>this.swallowed("learning","consolidation","MEMORY_CONSOLIDATION_FAILED",error))
           .finally(()=>{
             this.idleTask=null;
@@ -1116,7 +1308,7 @@ export class MemoryWorkerController {
       }
       // idle-drained: an exit costs no idle allowance, so it is looked at before the room.
       if(this.endDrainedIdleStart())return;
-      if(ioBudget.backgroundRoom()<=0){this.schedule(ioBudget.claimRetryMs(hasClaimableCaptureJob()));return;}
+      if(this.noBackgroundRoom()){this.checkpointHeldBack=true;this.schedule(ioBudget.claimRetryMs(hasClaimableCaptureJob()));return;}
       if(this.resetPending&&!this.applyIndexReset()){this.schedule(BUSY_RETRY_MS);return;}
       if(memoryOn)this.recoverCheckpoints();
       if(performance.now()<this.bgRetryAt)return;
@@ -1147,7 +1339,7 @@ export class MemoryWorkerController {
       if(!(this.child===child&&this.ready&&this.idleExit!==child))return;
       // Index/consolidation stays closed idle. A turn's durable capture debt
       // gets one bounded claim/publication slice under the idle byte ceiling.
-      if(job&&ioBudget.admissionIdle()){
+      if(job&&ioBudget.admissionIdle()&&!this.reliefHolds("index")){
         const work=ioBudget.withSource("memory-capture",()=>claimMemoryJob(this.owner));
         if(work){this.work=work;this.deadline=Date.now()+60000;this.child.send(work);this.scheduleHeartbeat(this.child);}
         return;
@@ -1167,12 +1359,24 @@ export class MemoryWorkerController {
           if(key!==this.ownerDeleteWindowBatch){this.ownerDeleteWindowBatch=key;this.openOwnerDeleteWindow();}
         }
         const exempt=ownerDelete&&this.ownerDeleteWindowOpen();
-        const ceiling=Math.min(maximum,ownerDelete?ioBudget.copyRoom(exempt):Math.max(0,ioBudget.backgroundRoom()-HELPER_PARENT_WRITE_ROOM));
+        // (the helper index is a lane of its own in the gate's relief queue: io-budget.ts withBgReliefLane)
+        let ceiling=Math.min(maximum,ownerDelete?ioBudget.copyRoom(exempt):Math.max(0,ioBudget.withBgReliefLane("index",()=>ioBudget.backgroundRoom())-HELPER_PARENT_WRITE_ROOM));
         const minimum=commitCeiling(META_ENVELOPE_FRAMES+32,4096,page)+checkpointCeiling(META_ENVELOPE_FRAMES+32,4096,page)+4*page;
         // The helper retains a paid pool across batch acknowledgements and its owed copy-back.
         // Reuse that reservation; a second maximum reservation would strand the next batch.
         const pool=[...this.helperGrants.values()].some(ticket=>ticket.bytes>=minimum&&ticket.expiresAt>ioMeterWallTime());
-        const admitted=pool||ceiling<minimum?null:ioBudget.admit(ownerDelete?"FGCOPY":"BG",ceiling,0,{ownerDeletion:exempt});
+        let admitted=pool||ceiling<minimum?null:ioBudget.withBgReliefLane("index",()=>ioBudget.admit(ownerDelete?"FGCOPY":"BG",ceiling,0,{ownerDeletion:exempt}));
+        // bgstarve (MAIN 2026-11-24T22:25:23Z, one relief door): a batch the gate's own room cannot hold is never deferred without
+        // limit. Refused for the bound, the index lane takes its turn in the gate's one relief queue, and the step is CUT to what is
+        // left of the minute's one grant (never more is reserved): the helper writes what fits and keeps the rest for a later turn.
+        let reliefStep=false;
+        if(!pool&&!admitted&&!ownerDelete){
+          const cut=ioBudget.withBgReliefLane("index",()=>{
+            const room=Math.min(maximum,ioBudget.bgReliefGrantRoom());
+            return room>=HELPER_RELIEF_STEP_MIN_BYTES?{room,ticket:ioBudget.admit("BG",room,0,{relief:true})}:null;
+          });
+          if(cut?.ticket){admitted=cut.ticket;ceiling=cut.room;reliefStep=true;}
+        }
         if(!pool&&!admitted){
           // No room for an index batch this minute. A claimable capture is a turn's durable debt and needs far less than a
           // batch: it is claimed below under its own write admission, not parked behind the index until the next minute.
@@ -1185,7 +1389,7 @@ export class MemoryWorkerController {
           // What each record was projected as, so its acknowledgement can be fenced against what it is when the ack lands.
           this.indexSent=new Map(records.map(r=>[`${String(r.id)}\u0000${Number(r.version)}`,String(r.state)]));
           this.indexRolled=new Set(records.filter(r=>Number(r.rolled)===1).map(r=>`${r.id}\u0000${r.version}`));
-          this.child.send({type:"index",...(admitted?{grant:{...admitted,id:grantId,stepBytes:ceiling,purpose:ownerDelete?"owner-delete":"bg"}}:{}),requestId:this.indexRequestId,records:records.map(r=>({id:String(r.id),version:Number(r.version),scopeId:String(r.scopeId),text:r.state==="deleted"?"":String(r.text),deleted:r.state==="deleted",archived:r.state!=="active",...Number(r.rolled)===1?{rolled:true}:{},ageKey:r.ageKey===null||r.ageKey===undefined?null:Number(r.ageKey)}))});
+          this.child.send({type:"index",...(admitted?{grant:{...admitted,id:grantId,stepBytes:ceiling,purpose:ownerDelete?"owner-delete":"bg",...reliefStep?{relief:true as const}:{}}}:{}),requestId:this.indexRequestId,records:records.map(r=>({id:String(r.id),version:Number(r.version),scopeId:String(r.scopeId),text:r.state==="deleted"?"":String(r.text),deleted:r.state==="deleted",archived:r.state!=="active",...Number(r.rolled)===1?{rolled:true}:{},ageKey:r.ageKey===null||r.ageKey===undefined?null:Number(r.ageKey)}))});
           // A queued capture predating this batch has no later arrival to wake
           // it. Revisit it after this tick's normal pacing gap.
           if(job)this.wakeOwed=true;
@@ -1222,7 +1426,8 @@ export class MemoryWorkerController {
       else {
         try{
           delay=Math.min(delay,nextMemoryJobDelay()??delay);
-          if(this.heldCompletions.size||checkpointDebtCount(database()))delay=Math.min(delay,Math.max(CHECKPOINT_CHECK_RETRY_MS,ioBudget.deferredForMs("memory-worker"),this.nextEligibleWorkAt-performance.now()));
+          const retry=this.heldCompletions.size?CHECKPOINT_CHECK_RETRY_MS:this.checkpointRetry(checkpointDebtCount(database()));
+          if(retry!==null)delay=Math.min(delay,Math.max(retry,ioBudget.deferredForMs("memory-worker"),this.nextEligibleWorkAt-performance.now()));
         }catch{/* the fallback also covers a temporarily unavailable database */}
         if(paced)delay=Math.min(delay,Math.max(1,this.nextEligibleWorkAt-performance.now()));
         else if(parkMaintenancePending())delay=Math.min(delay,Math.max(PARK_STEP_MS,this.nextEligibleWorkAt-performance.now()));
@@ -1244,8 +1449,20 @@ export class MemoryWorkerController {
   /** While the owner-first gate holds background work: claim only the newest recent capture of the threads whose turns are
    * starting (owner-first.ts startingThreads), the same recent-scopes claim a turn's own catch-up uses. Nothing to claim, no
    * helper ready yet, or no starting turn: nothing happens and the hold stands. Returns whether a job was sent. */
+  /** bgstarve 1.0.22: no background room for the worker's own slices. A capture that is owed is still tried when the capture's own
+   * admission has room (its idle allowance), and the tick goes on when the dispatcher gave this minute's relief grant to the capture
+   * or to the index (reliefDispatch): on an idle minute this check, made under the worker's own source, parked the tick before the
+   * claim for as long as other writers kept the minute spent. */
+  private noBackgroundRoom():boolean{
+    if(ioBudget.backgroundRoom()>0)return false;
+    // (the capture's relief minute: another job is claimed only while two slices of the grant are left, so the job claimed last can
+    // publish inside it and no claimed capture stands in the index's way through the minutes of the other families)
+    if(this.reliefHolds("capture"))return ioBudget.withBgReliefLane("capture",()=>ioBudget.bgReliefLeft())<2*BG_RELIEF_SLICE_BYTES&&!this.reliefHolds("index");
+    if(this.reliefHolds("index"))return false;
+    return !(hasClaimableCaptureJob()&&ioBudget.withSource("memory-capture",()=>ioBudget.backgroundRoom())>0);
+  }
   private claimTurnCritical():boolean{
-    if(ioBudget.backgroundRoom()<=0)return false;
+    if(this.noBackgroundRoom())return false;
     const threads=ownerFirst.startingThreads();
     if(!threads.length)return false;
     // Only the starting threads may publish checkpoints through the bounded debt driver while background work is held.
@@ -1409,7 +1626,12 @@ export class MemoryWorkerController {
     if(gap)this.nextEligibleWorkAt=Math.max(this.nextEligibleWorkAt,startedAt+busyMs+gap);
   }
   /** Run `step` on the next turn of the event loop (not at all once the controller is stopped). */
+  /** Deferred steps waiting on a timer (a gate refusal names the minute's start, a busy writer a moment): the relief dispatcher runs
+   * them at once when it gives the minute's grant to the capture or the index (reliefRun). */
+  private laterSteps=new Set<()=>void>();
   private later(step:()=>void,delayMs=0){
+    let timer:ReturnType<typeof setTimeout>|null=null;
+    const wait=(ms:number)=>{this.laterSteps.add(now);timer=setTimeout(now,ms);timer.unref();};
     const run=()=>{
       if(this.stopping)return;
       // While a turn is between slot and send the step waits (for at most TURN_HOLD_MAX_MS); the job stays leased and heartbeating.
@@ -1418,10 +1640,11 @@ export class MemoryWorkerController {
       if(writersHeldForIndexBuild()){this.deferForHold(run);return;}
       const started=performance.now();
       try{ioBudget.withSource("memory-worker",step);}
-      catch(error){if(isBgDeferred(error)){setTimeout(run,this.bgRetryMs(error)).unref();return;}this.swallowed("capture","helper","MEMORY_WORKER_MESSAGE_FAILED",error);}
+      catch(error){if(isBgDeferred(error)){wait(this.bgRetryMs(error));return;}this.swallowed("capture","helper","MEMORY_WORKER_MESSAGE_FAILED",error);}
       finally{traceSlowStep("memory.worker-message.deferred",performance.now()-started);}
     };
-    if(delayMs>0)setTimeout(run,delayMs).unref();else setImmediate(run);
+    const now=()=>{if(timer){clearTimeout(timer);timer=null;}this.laterSteps.delete(now);run();};
+    if(delayMs>0)wait(delayMs);else setImmediate(run);
   }
   /** The next tick after a worker message: this handler's own loop time (a cycle's claim and
    * selection were charged to that cycle) pushes the shared pacing deadline, and one wake-up is
@@ -1943,7 +2166,7 @@ export class MemoryWorkerController {
           &&this.idleAsk?.child!==child;
         const valid=Number.isSafeInteger(ceiling)&&ceiling>=0&&(exitSeal?leaving:!leaving||stopBatch);
         let ticket:ReturnType<typeof ioBudget.admit>=null;
-        let stepBytes:number|undefined;
+        let stepBytes:number|undefined,reliefStep=false;
         // Replanning producer/consumer owner: c3-memory; native caps owner: scperf-p1.
         // An adaptive write may resize to the available pool. Fixed copies
         // still require their full ceiling, and no operation runs on an offer
@@ -1965,11 +2188,24 @@ export class MemoryWorkerController {
             let room=adaptive?Math.min(ceiling,ownerDelete?ioBudget.copyRoom(exempt):Math.max(0,ioBudget.backgroundRoom()-(idleOpen?0:HELPER_PARENT_WRITE_ROOM))):ceiling;
             // Startup maintenance cannot finish its copy yet; offer one checked metadata step instead of retaining the minute's pool.
             if(adaptive&&!ownerDelete&&performance.now()-this.chargeStartEntry.at<(this.options.startHoldMs??CHARGE_START_HOLD_MS))room=Math.min(room,minimum);
-            if(room!==ceiling&&room<minimum)return {ticket:null};
+            // bgstarve (one relief door): a step the gate's own room cannot hold waits in the gate's relief queue as the index lane;
+            // on its turn it is cut to what is left of the minute's grant (never an exit seal or an owner's deletion copy)
+            const relieved=():{ticket:AdmissionTicket|null;stepBytes?:number}=>{
+              if(exitSeal||ownerDelete)return {ticket:null};
+              // (a real pending job of the index family: the dispatcher's ticket source for the helper's own steps)
+              this.reliefHelperAskAt=Date.now();if(!this.reliefSince.has("index"))this.reliefSince.set("index",Date.now());this.armReliefTimer();
+              const need=Math.min(ceiling,ioBudget.bgReliefGrantRoom());
+              if(need<HELPER_RELIEF_STEP_MIN_BYTES)return {ticket:null};
+              const step=ioBudget.admit("BG",need,0,{relief:true});
+              if(step)reliefStep=true;
+              return step?{ticket:step,stepBytes:need}:{ticket:null};
+            };
+            if(room!==ceiling&&room<minimum)return relieved();
             const admitted=ioBudget.admit(ownerDelete?"FGCOPY":"BG",room,0,{ownerDeletion:exempt});
-            return admitted&&room<ceiling?{ticket:admitted,stepBytes:room}:{ticket:admitted};
+            if(!admitted)return relieved();
+            return room<ceiling?{ticket:admitted,stepBytes:room}:{ticket:admitted};
           };
-          try{({ticket,stepBytes}=idleOpen?ioBudget.withSource("memory-capture",grant):grant());}
+          try{({ticket,stepBytes}=ioBudget.withBgReliefLane("index",()=>idleOpen?ioBudget.withSource("memory-capture",grant):grant()));}
           catch(error){logSwallowed("index",error);/* reply with the refusal */}
         }
         if(ticket&&stopBatch)this.stopBatchGranted=this.indexRequestId;
@@ -1990,7 +2226,7 @@ export class MemoryWorkerController {
         }
         const id=randomUUID();
         if(ticket)this.helperGrants.set(id,ticket);
-        child.send({type:"bg-grant",ticket:ticket?{...ticket,id,purpose:exitSeal?"exit-seal":purpose==="owner-delete"?"owner-delete":indexDebt?"index-debt":"bg",...stepBytes!==undefined?{stepBytes}:{}}:null,retryInMs:indexDebt&&!ticket?ioBudget.indexDebtRetryMs():retryInMs});return;
+        child.send({type:"bg-grant",ticket:ticket?{...ticket,id,purpose:exitSeal?"exit-seal":purpose==="owner-delete"?"owner-delete":indexDebt?"index-debt":"bg",...stepBytes!==undefined?{stepBytes}:{},...reliefStep?{relief:true as const}:{}}:null,retryInMs:indexDebt&&!ticket?ioBudget.indexDebtRetryMs():retryInMs});return;
       }
       if(event.type==="bg-grant-settle"){this.settleHelperGrant(message);return;}
       if(event.type==="io")return;
@@ -2095,7 +2331,9 @@ export class MemoryWorkerController {
         // within RECALL_PRODUCER_ROOM journal rows; the applier's own commit settles that wait (no timer). A transaction journals one
         // 'receipts' range row per 256 receipts (at most 8 for a full slice).
         let next=0,receiptRows=RECEIPT_PAGE_ROWS,roomWaiting=false;const points:Array<{rows:number;bytes:number}>=[];
-        const writeReceipts=()=>{
+        // (the receipts of an index batch are the index family's writes: the relief dispatcher's grant to the index covers them)
+        const writeReceipts=():void=>ioBudget.withBgReliefLane("index",receiptsStep);
+        const receiptsStep=():void=>{
           if(this.indexRequestId!==requestId)return;
           if(roomWaiting)return;
           if(!recallJournalRoom(database())){roomWaiting=true;void whenRecallJournalRoom(database()).then(()=>{roomWaiting=false;this.later(writeReceipts);});return;}
@@ -2345,7 +2583,8 @@ export class MemoryWorkerController {
     this.deferredFailure=null;if(this.deferredFailureTimer)clearTimeout(this.deferredFailureTimer);this.deferredFailureTimer=null;this.deferredFailureNow=false;
     this.requested=false;this.consolidationWake=false;this.captureOwedCheckpoints.clear();
     if(this.captureOwedTimer)clearTimeout(this.captureOwedTimer);this.captureOwedTimer=null;
-    if(this.maintenanceTimer)clearInterval(this.maintenanceTimer);this.maintenanceTimer=null;
+    if(this.maintenanceTimer)clearInterval(this.maintenanceTimer);this.maintenanceTimer=null;this.offReliefHold?.();this.offReliefHold=null;
+    if(this.reliefTimer)clearTimeout(this.reliefTimer);this.reliefTimer=null;this.reliefSince.clear();this.reliefTickets.length=0;this.reliefRefusals.clear();this.reliefSettled.clear();this.reliefStart.clear();this.reliefHelperAskAt=-Infinity;
     if(this.sweepTimer)clearTimeout(this.sweepTimer);this.sweepTimer=null;this.offCounted?.();this.offCounted=null;this.offAsked?.();this.offAsked=null;
     if(this.notebookTimer)clearInterval(this.notebookTimer);this.notebookTimer=null;
     if(this.bootWarmTimer)clearTimeout(this.bootWarmTimer);this.bootWarmTimer=null;

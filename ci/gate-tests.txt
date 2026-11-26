@@ -561,6 +561,7 @@ server/backup-second-audit.test.ts	all	only ciphertext sits in backup folder
 server/backup-sftp.test.ts	all	SFTP fields cannot inject ssh options
 server/backup-size-limit.test.ts	all	Backup and restore size limits agree
 server/backup-stray-files.test.ts	all	a stray file in the data folder never fails the first backup
+server/backup-unreadable-row.test.ts	all	a backup is never refused over one unreadable conversation row: the row is left out and listed, the rest restores
 server/backup-stray-scheduled-roundtrip.test.ts	all	old config.json.bak copies never stop a scheduled backup; it verifies, logs them once and restores
 server/backup-wait-space-1018.test.ts	all	A full disk or an unplugged backup drive waits and starts by itself instead of stopping backups for review
 server/backup-waiting-api.test.ts	all	Desktop backup status and engine update routes work on every supported OS
@@ -2269,6 +2270,7 @@ server/memory/learning-send-fence.test.ts	all	A learning call holding forgotten,
 server/memory/learning-send-race-engines.p1.test.ts	all	A hide cannot commit between learning authorization and the actual CLI prompt write
 server/memory/learning-send-race.p1.test.ts	all	A hide cannot commit between learning authorization and the actual CLI prompt write
 server/memory/learning-send-transports.test.ts	all	Each learning transport sends once through its gate, holds the write lock under 50 ms, and sends nothing without a gate
+server/memory/learning-hold-spawn-1022.test.ts	all	PIP Fuigo/Grok writes its prompt file and launches its CLI after the learning gate commits, never under the write lock
 server/memory/learning-send.test.ts	all	The learning send gate checks and releases under the write lock, and a held lock never sends
 server/memory/learning-sweep-integration.test.ts	all	Forget this learning data removes the bot (forget)
 server/memory/learning-usage.test.ts	all	phone learning usage exposes only owner-authorized totals and public connection fields without changing memory
@@ -3820,6 +3822,7 @@ src/components/FuigoFirstSignIn.test.ts	all	Needs you shows only a used signed-o
 src/components/GroupViewWithheld.test.ts	all	owner sees withheld and forgotten replies
 src/components/ImageMedia.test.ts	all	Workspace image rendering contracts
 src/components/InboxRequest.test.ts	all	permission card title and command not from chat text
+src/components/needs-you-approve-1022.test.ts	all	Needs you Approve/Deny posts the chat card body: unattended and attended asks answered, ended card closes (q1022-approvefix)
 src/components/LearningConsent.dom.test.ts	all	LEARNING-CONSENT disclosure and unchanged Flux extraction request
 src/components/LearningConsent.production.dom.test.ts	all	LEARNING-CONSENT production broadcast and SSE through StoreProvider
 src/components/LearningLimitCard.test.ts	all	the learning limit card loses its read states or its desktop-only write
@@ -4271,6 +4274,7 @@ server/search-index-pace-1020.test.ts	all	Search index rebuild writes are paced 
 src/components/NotifyMeSettings.test.tsx	all	Hidden menu-bar icon and missing bot pin are explained in their Notify me rows
 server/recall-owner-fallback-1020.test.ts	all	Owner turns run without recall and show the notice when the recall view cannot be built
 server/memory/recall-view-bounded-1020.test.ts	all	A big thread view holds the words of its newest records within a fixed budget; older records stay pageable (recallcap-1020-n5b)
+server/memory/recall-older-terms-1022.test.ts	all	A turn word search finds records older than the 64 MiB term window from their text; deleted ones stay gone (q1022-recallperf item 3)
 server/memory/recall-restamp-1020.test.ts	all	A routine run (a new thread binding moves the recall epoch) re-stamps an unchanged view instead of rebuilding its history; written bytes bounded by the change in every phase (reclaim-1020-n3 W1-W5)
 server/memory/import-unchanged-chunks-n6.test.ts	all	A routine's one-line notebook append write-time-revokes only the chunk whose words changed, never every chunk (reclaim-1020-n6: no per-chunk all-threads checking:pending window)
 server/memory/ctxrev-h1-import-tick.test.ts	all	A turn holding a notebook chunk whose words a re-import did not change is released, never refused withheld/deny-memory; changed, removed or tombstoned chunks still withhold (ctxrev-h1)
@@ -4279,6 +4283,7 @@ server/memory/forget-atomic-1021.test.ts	all	A Forget is complete in its own com
 server/memory/legacy-forget-pass-1021.test.ts	all	A Forget an older build left queued is keyed whole at the next open, before any job runs: copies unrecallable, kill-resumable, bounded on a 2,376-job queue (cause10 v2 legacy pass)
 server/memory/recall-view-jobs-scale-1020.test.ts	all	A view rebuild after an epoch move reads only the reader's own jobs, never every job in history (reclaim-1020-n2)
 server/drivers/mount-pending-defer-1020.test.ts	all	A routine's mount call that meets a still-pending memory check waits and runs; it never seals the relay or stops the turn (revkill-1020)
+server/drivers/owner-pending-proposal-1022.test.ts	all	An owner turn whose held context stays checking:pending is not refused by a mount reply at the release door or held on the relay; new pending refs, unwritten prompts and other audiences still refuse (userbug-sealed-1022)
 server/drivers/cause22-owner-mount-budget-1021.test.ts	all	An owner turn is never stopped by its release budget (20 MiB of held-then-dropped tool results): the budget degrades and records why, the reply is kept; a non-owner turn is still refused and told the budget line; the denial door logs the real cause (cause22)
 server/memory/cause22-owner-structural-caps-1021.test.ts	all	An owner turn streams past the upstream structural caps (a 1.5 MiB SSE event, a 12 MiB collected body) and completes with its reply; only a 64 MiB ceiling cuts one event or body, never the turn; other turns still refuse; the 409 body and the proxy terminal error tell a budget stop with the budget line (cause22 r2)
 server/cause22-no-transport-caps-witness-1021.test.ts	all	cause22-no-transport-caps: a real 20 MiB item passes every group A hop and the turn goes on (MCP bridge both directions, five tool proxies' request lines, three proxies' upstream answers through the real release door)
@@ -4298,6 +4303,8 @@ server/memory/import-identical-touch-n4.test.ts	all	A tracked notebook rewritten
 server/memory/cause5-import-window-1021.test.ts	all	A routine's count=0 notebook re-import leaves no revoke job and no all-threads window when the marker's minute is spent: a hand-off's memory is recalled and a running hand-off's reply is delivered, with the admission ledger lock held (cause5-1021)
 server/sable-identity-1020.test.ts	all	Keeps the bot's role while excluding withheld context from memory-free room turns
 server/withheld-long-brief-1021.test.ts	all	a long clean brief never withholds the owner's next message in the same turn
+server/held-back-attack-1022.test.ts	all	real server, real Claude and ACP drivers: a reply that repeats a value the turn masked (re-cased, re-spaced, quoted, split over replies or tool results, resent, taken back, encoded) is never read or stored, and a reply that repeats nothing is read word for word
+server/withheld-compaction-1022.test.ts	all	real server and ACP driver: a Fuigo turn whose think-only attempts were discarded, that compacted mid-turn and re-ran its 2 tool calls shows real tool names and its reply (no REPLY_WITHHELD); a credential is still never shown
 server/undelivered-card-attention.test.ts	all	An owner answer the engine can no longer take closes the card with the terminal code and settles its attention, so the bot never stays Waiting for you (undelivered-card-1021)
 server/undelivered-retry-live-1021.test.ts	all	Send again on a live undelivered card is the owner's alone: with the retry route reclassified in the test child only, the door gets 403 APPROVAL_NEEDS_OWNER and nothing is re-sent, and the owner's retry is taken once (undelivered-card-1021)
 src/components/undelivered-card-1021.dom.test.ts	all	A card whose answer can never be delivered shows its plain line and no Approve or Deny; a retryable one keeps its buttons (undelivered-card-1021)
@@ -4344,3 +4351,53 @@ server/memory/index-debt-matrix-1021.test.ts	all	the same memory index log gets 
 server/memory/session-collector.test.ts	all	Memory V2 session-proof collector: idle is zero, orphans by event, expiry by deadline, seed backoff, proof unchanged
 server/memory/session-collector-r3.test.ts	all	Memory V2 session-proof collector H-R3: orphans found from the rows (guard-install, foreign-delete, overflow, liveness witnesses) and the kill-matrix gate rows
 server/memory/migration-v2-killsuite-inventory.test.ts	all	KILLSUITE kill matrix generated from the design: a migration write row or a new writer caller with no reviewed disposition fails (memv2-I)
+server/memory/revoke-ioerr-1022.test.ts	all	The session collector never closes a descriptor on messages.db-shm (a foreign checkpoint cannot cut the log under a live reader: no disk I/O error), and a revocation runner meeting a lasting storage failure parks after a bounded number of tries and is reset by the next wake.
+server/withheld-retract-1022.test.ts	all	text an engine takes back (retry reset, resent stream) is not a secret finding; private text is never shown through a take-back
+server/withheld-retract-api-1022.test.ts	all	real server, real ACP and Claude drivers: a reply after an engine takes text back (retry notice, resent stream) is shown and stored, a secret in the taken-back line still holds it
+server/signin-refused-resend-1022-api.test.ts	all	a send refused again on an engine that said it needs signing in names the sign-in at both refusal rows; other refusals keep their rows
+server/engine-signin-owed.test.ts	all	the sign-in mark: set by the engine sign-in facts, cleared by a good turn, stale after its window; only a refused repeat of a send gets the sign-in line
+server/memory/revoke-runner-source-1022.test.ts	all	The revocation runner runs under no io-budget source whoever woke it: a revoke committed by a refused background slice is still walked to its end (no BG_DEFERRED retry loop, its windows close); the background gate still defers the slice itself.
+server/withheld-replay-api-1022.test.ts	all	real server, real Claude driver: a revoke woken from a refused background slice is walked to its end and holds no owner chat (no BG_DEFERRED retry, windows closed, full recall, no left-out note); a reply holding a credential stays redacted
+server/masked-values-1022.test.ts	all	a later reply of a secret-latched turn is held back only when it repeats a value the turn masked (bus, collector, policy, owner reply rule); split by a take-back, resent, carried over a re-dispatch; fail closed when the list is not proven whole
+server/withheld-redispatch-api-1022.test.ts	all	real server, late-writing fenced engine: an owner message refused at its late write and rebuilt by the server carries the values its refused attempt masked; the rebuilt reply that repeats one is held, the clean reply after it is stored word for word
+server/withheld-values-api-1022.test.ts	all	real server, real Claude driver: after a tool result with a credential the harmless reply is stored word for word; a reply or error row that repeats the masked value (prose, re-spaced, in part, resent, split across replies) stays held
+server/memory/revoke-runner-worker-slice-1022.test.ts	all	Real memory worker slice: the receipt flips and revokes a worker's consolidation commits (a superseded memory that was shown) are drained by the revocation runner while the background byte minute is spent: no BG_DEFERRED retry, nothing left queued.
+server/io-budget-unnamed-1022.test.ts	all	An io-budget trip whose bytes no source took (database bytes outside any source transaction, OS bytes above the meter) is blamed on "unnamed" with the database file the meter saw, never on a small named writer; the deferral key stays the top named source; the os/meter/named/unnamed split leads the line.
+server/io-budget-meter-1022.test.ts	linux	On the production singleton ioBudget, real meter addon, counted-fs append and real WAL writes on a temp messages.db: bytes named before the first reading are not charged to the first judged minute; database bytes no source took are named "unnamed (meter: database:messages.db)" and OS bytes no meter saw (raw fs + fsync) are named "unnamed", never the health append beside them; the deferral key stays the top named source.
+server/search-index-idle-rate-1022.test.ts	all	An idle search index costs the main thread no repeated schema probe and no empty search_intents prune (field: x154 a minute each); applied intents are still pruned in batches; a phone-delivery commit does not pay the per-commit prune.
+server/memory/capture-bounded-deferral-1022.test.ts	all	A capture owed while background load spends every minute is claimed and completed within the bound (BG_MAX_DEFERRAL_MS, then small relief slices); field: capture BG_DEFERRED for six days. The idle rule and the safety doors still refuse.
+server/inbox-routine-anchor-rate-1022.test.ts	all	The routine link anchor walk (16 routine_link_nodes reads) runs once per thread and time until that thread's rows change, not once per inbox snapshot and message patch (field: x2316 to x21516 a minute); the link is never stale.
+server/memory/pip-admission-scan-rate-1022.test.ts	all	A reflection pass the write gate refused is not read again from the first message at every sweep (field: the memory_sources page statement x3907 a minute); a new source is still seen at the next pass.
+server/memory/relief-all-subsystems-1022.test.ts	all	Learning, reflection and maintenance deferred on idle minutes other writers have spent complete within the bound in relief slices (one shared 4 MiB a minute, none while an owner turn is held); a six-day backlog of all four drains with nothing dropped or deleted.
+server/memory/helper-index-relief-1022.test.ts	linux	An index batch sent to the real helper index with a relief ticket cut below its step ceilings commits under that ticket and its records land; a write over half of what is left of a ticket is refused and commits later.
+server/memory/idle-quiet-1022.test.ts	all	A server left idle keeps writing memory work to disk (capture publish, heartbeats, recall builds, revocation tidy) at over 1 MB a minute; an owner revoke must still complete while idle.
+server/memory/idle-turn-demand-1022.test.ts	all	A turn, a Keep or the first turn after a restart fails with MEMORY_RECALL_UNAVAILABLE or loses its memory because the app was idle (recall demand and the reader's own page paused by idle DO LESS).
+server/memory/idle-lockmiss-demand-1022.test.ts	all	A turn waits on recall warming or upkeep that idle DO LESS parks because its demand's ledger reading missed the lock (AdmissionLockTimeout) on a minute the owner made active.
+server/admission-lockloop-1022.test.ts	all	A ledger-lock miss re-arms a 25 ms admission refresh that collides again and logs ERROR on every miss (IDLECPU-1022 cause 3)
+server/admission-lockloop-turn-boot-1022.test.ts	all	A real turn.started inside a held ledger window logs ERROR and waits on a grown backoff (IDLECPU-1022 cause 3, booted server)
+server/memory/closing-batch-1022.test.ts	all	An owner deletion walking on an idle store wrote about 17 MB a minute in tiny commits, and a pending row left behind by a vanished revoke kept the store at the closing budget.
+server/no-limits-owner-resumed-1022-api.test.ts	all	No limits turns resumed in the owner-only thread raise only wipe cards; Full access deny rules and unproven sends still ask
+server/memory/recallperf-1022.test.ts	all	q1022-recallperf: per-view charge counter, gate waits sleep, quota refusal time ceiling (items 1, 2, 5)
+server/memory/recallperf-meaning-1022.test.ts	all	Meaning search over a large memory scores every vector (never words only past 12,000), warm searches use resident vectors, a forgotten vector is never scored from them, and a cut-off meaning search is never reported complete
+server/channels/delivery-ledger-delta.test.ts	all	a channel receipt mutation writes only the rows that changed and the rows always read back as the live ledger
+server/channels/signal/service-redact-idle.test.ts	all	an already redacted Signal deletion starts no fold, copies no state and cancels no run again on idle ticks
+server/phone-share-scan.test.ts	all	the restart share sweep reads the attachment-name index, never every message, and keeps every named file
+server/memory/upgrade-queue-rotate-1022.test.ts	all	a busy or failing memory upgrade job no longer stalls every job queued behind it
+server/search-index-startcheck-1022.test.ts	all	a clean start no longer reads all of search.db with quick_check; an unclean stop or a week-old check still runs it
+server/startup-rebase-marker-1022.test.ts	all	after a data folder move, each start no longer rereads every message and artifact to rebase paths
+server/memory/record-keys-measured-1022.test.ts	all	the record keys backfill no longer reserves the 7-frame ceiling per record and leaves preparing far sooner
+server/message-write-current-root-1022.test.ts	all	after a data folder move, a message written with an old-root attachment path is stored under the current root, so the boot rebase cursor stays correct
+server/store-legacy-import-probe-1022.test.ts	all	a start no longer probes for a legacy transcript file once per known thread
+server/search-index-park-1022.test.ts	all	An idle search index parks its step (no 250 ms worker step, prune check and schema probe forever: x1117 a minute in the field); a write wakes it and is searchable.
+server/observe-idle-wakeups-1022.test.ts	all	The loop monitor does not wake at all when idle (was about 55 a second: battery, Idle Wake Ups); a turn's start wakes it; a stall during a turn is still reported.
+server/loop-watch-boot-1022.test.ts	linux	real server: an idle server has no stall-watch timer and the loop-delay histogram off; a turn arms the fine stall tick from its start and the watch parks again once it settles.
+server/memory/reveal-terminal-1022.test.ts	all	Reveal receipts parked on an ineligible or learning-off verdict are settled once, never rewritten again (stores with 25k-80k of them re-wrote one a second forever); nothing is swept while learning is off.
+electron/log-rotate-running-1022.test.mjs	all	q1022-disk: server.log rotates by size while the app runs, losing no line
+server/app-trigger-prune-1022.test.ts	all	q1022-disk: settled app-event history leaves after 30 days through the delivery batch pass
+server/memory/upgrade-copies-1022.test.ts	all	q1022-disk: pre-memory upgrade copies removed after 2 clean launches and 7 days, shown in Storage
+server/checkpoints-retention-1022.test.ts	all	q1022-disk: workspace checkpoints keep 50 or 14 days, prune by gc, never copy or delete a file over 20 MB
+server/checkpoints-restore-swap-1022.test.ts	all	q1022-disk: a project folder replaced during a checkpoint restore is never written by that restore
+server/memory/vectors-old-model-1022.test.ts	all	q1022-disk: an adopted model leaves no vector of the old model
+server/app-trigger-prune-boot-1022.test.ts	linux	q1022-disk: the real server prunes settled app-event history older than 30 days when it opens the store at start
+server/memory/upgrade-catchup-1022.test.ts	all	Upgrade catch-up: leftover recall views are dropped whole once, views build lazily and paced.
+server/admission-lock-short-section-1022.test.ts	all	A healthy server logs ERROR AdmissionLockTimeout and refuses an admission whenever the main thread meets the checkpointer inside its short ledger section.

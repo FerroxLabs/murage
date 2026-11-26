@@ -110,6 +110,7 @@ import { isCloudOrigin, notificationBridge } from "@/lib/cloud-workspace";
 import { applyThreadDelta, conversationCache, loadConversationCache } from "@/lib/conversation-cache-host";
 import type { CachedConversation } from "@/lib/conversation-cache";
 import { deletionErrorSentence, deletionNote, owedNote, type OwedLine } from "@/lib/deletion-notes";
+import { permissionAnswerBody } from "./permission-answer";
 import { ANSWER_TTL_MS, answerClock, carryAnswerTag, fromAnswer, sentAtOf, tagAnswer, type HttpOrigin, type RoomOrigin } from "./answer-tag";
 export { asAnswer, freshAnswer, fromAnswer } from "./answer-tag";
 import { hiddenPatchFrom } from "@/lib/record-numbers";
@@ -164,6 +165,36 @@ export function commandOutboxBody(entry: OutboxEntry): { threadId: string; comma
     throw Object.assign(new Error("Choose the engine command again."), { status: 409 });
   }
   return { threadId: entry.threadId, commandHandle: command.commandHandle, args: command.args, sendId: entry.sendId };
+}
+
+/** The chat card's Allow/Deny post (decideRequest's plain answer), through fresh authentication where the card needs it.
+ *  Exported so the chat's own code is the one a test drives (q1022-approvefix); `send` is the store's api(). */
+export function postPermissionDecision(
+  action: Extract<Action, { type: "decideRequest" }>,
+  showError: (error: unknown) => void,
+  send: typeof api = api,
+) {
+  // One body for every surface (q1022-approvefix): the Needs you row posts the same one (permission-answer.ts).
+  const answer = permissionAnswerBody(action.card, action.requestId, action.behavior, {
+    message: action.message, reviewedSha256: action.reviewedSha256, seen: action.seen, allowForTask: action.allowForTask });
+  const { allowForTask, onTaskAdded } = action;
+  return decideWithFreshAuth(
+    async (extra) => {
+      const body = await send(`/api/threads/${action.threadId}/respond`, { method: "POST", body: JSON.stringify({ ...answer, ...extra }) });
+      // UX-TRUST-MOMENTS-1012 1.3: the allowance this answer added, for the card's Undo
+      if (allowForTask && body?.outcome === "allowed-once") onTaskAdded?.(stringList(body.taskAdded));
+      return body;
+    },
+    {
+      threadId: action.threadId,
+      requestId: action.requestId,
+      decision: action.behavior === "allow" ? (action.allowForTask ? "allow-task" : "allow") : undefined,
+      card: action.card,
+      botName: action.botName,
+      onDevicePrompt: action.onDevicePrompt,
+    },
+    { onError: action.onError, onSuccess: action.onSuccess, showError },
+  );
 }
 
 export function permissionDisplayAction(requestHandle: string, action: "allow" | "deny"): DisplayAction {
@@ -5635,43 +5666,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           break;
         }
         case "decideRequest": {
-          const requestHandle = action.card && "requestHandle" in action.card && typeof action.card.requestHandle === "string"
-            ? action.card.requestHandle : action.requestId;
-          // PROVISIONAL INTERFACE: existing task-grant and fresh-auth proof
-          // fields are transport metadata. The route must separate them before
-          // strict resolveDisplayAction validation, as it does legacy proofs.
-          const answer = /^p\.[A-Za-z0-9-]+$/.test(requestHandle) && (action.behavior === "allow" || action.behavior === "deny")
-            ? { ...permissionDisplayAction(requestHandle, action.behavior), ...(action.allowForTask ? { allowForTask: true } : {}) }
-            : {
-            requestId: action.requestId,
-            behavior: action.behavior,
-            message: action.message,
-            reviewedSha256: action.reviewedSha256,
-            ...(action.seen ? { seen: action.seen } : {}),
-            ...(action.allowForTask ? { allowForTask: true } : {}),
-          };
           // SEC-006: an Allow from the phone may be met by a challenge; the
           // helper asks for Face ID and re-posts once. A deny or an answer is
           // never signed.
-          const { allowForTask, onTaskAdded } = action;
-          const respond = () =>
-            decideWithFreshAuth(
-              async (extra) => {
-                const body = await api(`/api/threads/${action.threadId}/respond`, { method: "POST", body: JSON.stringify({ ...answer, ...extra }) });
-                // UX-TRUST-MOMENTS-1012 1.3: the allowance this answer added, for the card's Undo
-                if (allowForTask && body?.outcome === "allowed-once") onTaskAdded?.(stringList(body.taskAdded));
-                return body;
-              },
-              {
-                threadId: action.threadId,
-                requestId: action.requestId,
-                decision: action.behavior === "allow" ? (action.allowForTask ? "allow-task" : "allow") : undefined,
-                card: action.card,
-                botName: action.botName,
-                onDevicePrompt: action.onDevicePrompt,
-              },
-              { onError: action.onError, onSuccess: action.onSuccess, showError },
-            );
+          const respond = () => postPermissionDecision(action, showError);
           // AMEND-13 Rule 81b (A13 C1 amendment): a remembered choice is
           // checked and staged BEFORE the answer releases the bot (it may ask
           // again within milliseconds), by the server, in the same request,

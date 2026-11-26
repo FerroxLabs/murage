@@ -4,7 +4,7 @@ import { accessSync, constants, existsSync, readdirSync, realpathSync } from 'no
 import { dirname, isAbsolute, join, posix, win32 } from 'node:path';
 import { systemPathPort, canonicalPath } from '../wipe/roots.ts';
 import { registeredWipeProjects } from '../wipe/registry.ts';
-import { mountedRoots } from '../wipe/mounts.ts';
+import { mountedRoots, refreshMountsForWipe } from '../wipe/mounts.ts';
 import { parse } from '../wipe/invocation.ts';
 import { effectsOf } from '../wipe/programs.ts';
 import { known } from '../wipe/types.ts';
@@ -207,6 +207,7 @@ export async function wipeGuardTurnEnvironment(o: TurnGuardEnvOptions): Promise<
   // Current context plus filesystem/OS roots. A producer snapshot may supply
   // the full registered-project/mount set without traversing history here.
   try {
+    if (!o.roots) await refreshMountsForWipe();
     const roots = o.roots ?? wipeGuardRootPaths(ctx, o.turn.addDirs);
     const realTools = wipeGuardRealTools(env.PATH ?? '');
     const shim = (o.installShim ?? installWipeGuardShim)(realTools);

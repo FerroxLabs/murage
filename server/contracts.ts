@@ -1134,7 +1134,8 @@ export type TextCarrier = Readonly<{ path: ManifestPath; stream: HostStreamKey; 
 export type ManifestBatch = Readonly<{ envelope: HostEnvelope; variant: ManifestVariant; carriers: readonly TextCarrier[]; controls: TrustedControlFacts; terminal?: 'complete' | 'cancel' | 'exit' }>;
 export type SafeTextOperation = Readonly<{ path: ManifestPath; stream: HostStreamKey; regionId: HostRegionId; revision: number; op: 'append' | 'replace' | 'omit'; text: string; speech: 'append' | 'none' }>;
 /** withheld: some text of this turn was withheld UNSCANNED (BLIND chain or unredactable field): not masked, yet its raw text is not proven clean. */
-export type PolicyDecision = Readonly<{ masked: boolean; exhausted: boolean; operations: readonly SafeTextOperation[]; withheld?: boolean }>;
+/** latch (1.0.22 cause B): what the policy's own latch found, for the collector's masked-value recorder (redact-turn.ts LatchPayload). */
+export type PolicyDecision = Readonly<{ masked: boolean; exhausted: boolean; operations: readonly SafeTextOperation[]; withheld?: boolean; latch?: Readonly<{ kind: 'hit' | 'unproven'; found: readonly string[] }> }>;
 export interface TurnTextPolicy {
   admit(cap: TurnAdmission): void;
   consume(cap: TurnAdmission | undefined, batch: ManifestBatch): PolicyDecision;

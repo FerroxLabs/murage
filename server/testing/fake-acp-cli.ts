@@ -681,7 +681,7 @@ const runStrandedInterjection = () => {
 // session/prompt arrives (or after Murage answers request id `after`), doing one of: `update` (a session update, on
 // `rail`, default session/update, with optional `meta`), `notify` {method, params}, `request` {id, method, params}
 // (an engine request), `result` (the prompt's result; an accepted interjection then runs as a fallback turn) or
-// `error` (the prompt's RPC error); a step with `gate`: <file> waits for the file first. Each answer to a scripted request is appended to FAKE_ACP_SCRIPT_LOG.
+// `error` (the prompt's RPC error); a step with `gate`: <file> waits for the file first. FAKE_ACP_RETRY_DISCARD=1 advertises Fuigo's retryDiscard at initialize (its discards carry streamStartMs). Each answer to a scripted request is appended to FAKE_ACP_SCRIPT_LOG.
 const scriptRequestIds = new Set<unknown>();
 const scriptAnswerWaiters = new Map<unknown, Array<() => void>>();
 let scriptStartedAt = 0;
@@ -1589,7 +1589,7 @@ function handle(msg: any) {
         writeMainDump(process.env.FAKE_ACP_DUMP, JSON.stringify(dumpState, null, 2));
       }
       const initDelay = Number(process.env.FAKE_ACP_INIT_DELAY_MS) || 0;
-      const answer = () => result(msg.id, { protocolVersion: 1, authMethods, ...(process.env.FAKE_ACP_AGENT_VERSION ? { agentInfo: { name: "fixture", version: process.env.FAKE_ACP_AGENT_VERSION } } : {}), ...(mode.startsWith("fuigo-retry:disc-") ? { agentCapabilities: { _meta: { "fuigo/capabilities": { retryDiscard: { version: 1 } } } } } : {}), _meta: { modelState: { currentModelId: "fake-acp-model" } } });
+      const answer = () => result(msg.id, { protocolVersion: 1, authMethods, ...(process.env.FAKE_ACP_AGENT_VERSION ? { agentInfo: { name: "fixture", version: process.env.FAKE_ACP_AGENT_VERSION } } : {}), ...(mode.startsWith("fuigo-retry:disc-") || process.env.FAKE_ACP_RETRY_DISCARD === "1" ? { agentCapabilities: { _meta: { "fuigo/capabilities": { retryDiscard: { version: 1 } } } } } : {}), _meta: { modelState: { currentModelId: "fake-acp-model" } } });
       if (initDelay > 0) setTimeout(answer, initDelay); else answer();
       break;
     }

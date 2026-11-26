@@ -27,7 +27,7 @@ const parked = (textOnly: boolean) => `
  const fs=await import('node:fs'),path=await import('node:path');
  const {registerHooks}=await import('node:module');
  registerHooks({load(url,context,next){const result=next(url,context);if(!url.endsWith('/server/memory/memory-revocation.ts'))return result;
-  const needle='export function wakeMemoryRevocation(getDb: () => DatabaseSync, next?: RevocationRunnerOptions): void {';
+  const needle='export function wakeMemoryRevocation(getDb: () => DatabaseSync, next?: RevocationRunnerOptions, resume = next !== undefined): void {';
   const source=String(result.source);if(source.split(needle).length!==2)throw new Error('missing revocation runner anchor');
   // the field's runner: every slice is deferred, so no job ever finishes
   return {...result,source:source.replace(needle,needle+'if(globalThis.__ctxrevParked)return;')};}});
@@ -90,7 +90,7 @@ for (const [route, jobs] of [["acp", 400], ["acp-text", 400], ["acp", 0]] as con
 const parkOnly = `
  const {registerHooks:parkHooks}=await import('node:module');
  parkHooks({load(url,context,next){const result=next(url,context);if(!url.endsWith('/server/memory/memory-revocation.ts'))return result;
-  const needle='export function wakeMemoryRevocation(getDb: () => DatabaseSync, next?: RevocationRunnerOptions): void {';
+  const needle='export function wakeMemoryRevocation(getDb: () => DatabaseSync, next?: RevocationRunnerOptions, resume = next !== undefined): void {';
   const source=String(result.source);if(source.split(needle).length!==2)throw new Error('missing revocation runner anchor');
   return {...result,source:source.replace(needle,needle+'if(globalThis.__ctxrevParked)return;')};}});
  globalThis.__ctxrevParked=true;

@@ -170,8 +170,45 @@ export const REVOKE_PACE = { bytesPerMinute: Math.round(0.8 * 1024 * 1024) };
  * changes and no window closes anywhere new (P4). `jobs` is kept as the switch only: Infinity turns the closing budget off (tests). */
 export const REVOKE_BACKLOG = { jobs: 1 };
 let closingBudget = false;
-/** The runner's word before each admission: whether a pending row (or a waiting turn) stands, so this minute is the write budget. */
-export function noteRevokeClosing(closing: boolean): void { closingBudget = closing && Number.isFinite(REVOKE_BACKLOG.jobs); }
+/** 1.0.22 q1022-closing-batch (MAIN-RULING 2026-11-25T13:41:53Z, IDLECPU-1022 Cause 1): on an idle minute (io-budget.ts idleQuiet, no live turn)
+ * closing work commits in transactions this many times bigger and this many times rarer: the runner's slice is this many 8 ms slices
+ * (its pause stays 3x the slice, the same 25% duty) and a drain commit's row cap is this many REVOKE_PACE_COMMIT caps. Each COMMIT rewrites
+ * the same hot pages (the deny tables' leaves and indexes, the cover rows, the job cursor) as whole log frames, so one commit in place of
+ * `batch` carries those pages once: the same rows a minute (V8: never paced per minute) for about 1/batch of the log. Every row is still
+ * charged rows x C to the 20 MiB ledger and admitted only inside its room (budgetedMarkerSlice), C measured on these commits as on any
+ * other. A live turn, or a minute that is not idle, keeps the 8 ms slice and the 512-row cap. 1 turns it off (the mutant).
+ * 12, not 4 or 6 (q1022-closing-opus r3, the 05b real-store shape, closing-batch-1022.test.ts WALK-05B): a commit there carries ~25 pages of
+ * b-tree interior and cursor whatever its marks, plus several leaves a mark, so the log a mark falls only as the marks a commit grow; at the
+ * field's ~3 marks a commit, 12 slices cut the log a mark about 2x on a long walk (4 and 6 cut less on the short one); past ~16 slices a commit holds no more marks.
+ * The thread is held up to 12 x 8 ms only while no turn is live; a turn's next slice is the live half (TURN). */
+export const REVOKE_IDLE_CLOSING = { batch: 12, bytesPerMinute: 4_600_000 };
+/** MAIN-RULING 2026-11-25T17:44:19Z CLOSING-1022 (option 3, on top of the batch): idle closing work is PACED to a wall-clock byte budget,
+ * REVOKE_IDLE_CLOSING.bytesPerMinute of its own commits' log in any minute (V8 reversed for idle closing only). Each idle closing COMMIT's
+ * own bytes (what endRevokeMeasure measured, else rows x the ceiling) stay in a 61 s window; the next idle closing transaction starts only
+ * when the window plus the biggest commit in it (the next one's size) fits the budget, so no wall-clock minute holds more than the budget
+ * plus that estimate's error: 4.6 MB keeps every minute <= 5 MB on the 05b shape. A live turn, a turn waiting on a window, or a minute
+ * that is not idle is never paced here (batch 1): the runner gates its next tick only, never a reply. Infinity turns it off (the mutant). */
+let idleClosing = false, idleClosingSpent = 0;
+const idleClosingDone: Array<{ at: number; bytes: number }> = [];
+const IDLE_CLOSING_WINDOW_MS = 61_000;
+/** How long the next idle closing transaction still waits for its byte budget, ms (0 when it is not idle closing work). */
+export function revokeIdleClosingWaitMs(now: number = clock()): number {
+  const budget = REVOKE_IDLE_CLOSING.bytesPerMinute;
+  if (!idleClosing || !(budget > 0) || !Number.isFinite(budget)) return 0;
+  while (idleClosingDone.length && idleClosingDone[0].at <= now - IDLE_CLOSING_WINDOW_MS) idleClosingSpent -= idleClosingDone.shift()!.bytes;
+  if (idleClosingDone.length === 0) return 0;
+  let need = 0;
+  for (const done of idleClosingDone) need = Math.max(need, done.bytes);
+  let over = idleClosingSpent + need - budget;
+  if (over <= 0) return 0;
+  for (const done of idleClosingDone) { over -= done.bytes; if (over <= 0) return Math.max(1, done.at + IDLE_CLOSING_WINDOW_MS - now); }
+  return Math.max(1, idleClosingDone[idleClosingDone.length - 1].at + IDLE_CLOSING_WINDOW_MS - now);
+}
+/** The runner's word before each admission: whether a pending row (or a waiting turn) stands, so this minute is the write budget, and
+ * whether it runs on an idle minute with no live turn (`idle`: its commits are batched, REVOKE_IDLE_CLOSING). */
+export function noteRevokeClosing(closing: boolean, idle = false): void { closingBudget = closing && Number.isFinite(REVOKE_BACKLOG.jobs); idleClosing = closingBudget && idle; }
+/** How many 8 ms slices (and REVOKE_PACE_COMMIT caps) one runner transaction is now: REVOKE_IDLE_CLOSING.batch for idle closing work, else 1. */
+export function revokeIdleClosingBatch(): number { return idleClosing ? Math.max(1, Math.floor(REVOKE_IDLE_CLOSING.batch)) : 1; }
 /** Whether the drain's minute is the write budget now (diagnostics, tests). The name is the mem-f3 one. */
 export const revokeBacklogBurst = (): boolean => closingBudget;
 /** The pace's minute now: the idle pace; none while closing work stands. Closing work is admitted by the rows x C ledger alone (20 MiB of
@@ -227,7 +264,7 @@ export const revokePaceTestHooks: { unmeasurable: boolean; osUnknown: boolean; b
 export function setRevokeBudgetClock(next?: () => number): void { clock = next ?? (() => Date.now()); }
 export function resetRevokeWriteBudget(): void {
   floorLedger.length = 0; floorRows = 0;
-  ledger.length = 0; spent = 0; paced.length = 0; paceSpent = 0; copyHeld = 0; copySince = 0; copyMark = { salt: null, lastFrame: 0 }; lateHeld = 0; lateSalt = null; lateLastFrame = 0; currentTx = 0; currentTxDb = null; txStartChanges = null; cost = null; lastCommitBytes = 0; lastCommitRows = 0; copyDeferred = false; lateDeferred = false; paceNeedNow = 0; closingBudget = false; closingDone.length = 0; closingRows = 0;
+  ledger.length = 0; spent = 0; paced.length = 0; paceSpent = 0; copyHeld = 0; copySince = 0; copyMark = { salt: null, lastFrame: 0 }; lateHeld = 0; lateSalt = null; lateLastFrame = 0; currentTx = 0; currentTxDb = null; txStartChanges = null; cost = null; lastCommitBytes = 0; lastCommitRows = 0; copyDeferred = false; lateDeferred = false; paceNeedNow = 0; closingBudget = false; idleClosing = false; idleClosingDone.length = 0; idleClosingSpent = 0; closingDone.length = 0; closingRows = 0;
   for (const key of Object.keys(revokeWriteMeter) as Array<keyof typeof revokeWriteMeter>) revokeWriteMeter[key] = 0;
 }
 
@@ -636,7 +673,7 @@ export function budgetedMarkerSlice(db: DatabaseSync, rows: number, ms: number, 
   if (opts.only === undefined) {
     settleCopies(db, now);
     if (!paceAdmits()) { revokeWriteMeter.paceWaits++; return "budget"; }
-    const left = Math.max(REVOKE_PACE_COMMIT.rows, headFlipCost(db) - MARKER_STEP_RESERVE) - txRows(db);
+    const left = Math.max(REVOKE_PACE_COMMIT.rows * revokeIdleClosingBatch(), headFlipCost(db) - MARKER_STEP_RESERVE) - txRows(db);
     room = Math.min(room, MARKER_STEP_RESERVE + Math.max(0, left));
   }
   const before = totalChanges(db);
@@ -776,6 +813,8 @@ export function endRevokeMeasure(db: DatabaseSync, from: RevokeMeasure, cost: bo
     if (write > 0) notePace(write, now, 0);
     if (committed) lastCommitRows = rows;
     if (rows > 0 && (committed || write + copy > lastCommitBytes)) lastCommitBytes = write + copy;
+    // CLOSING-1022: an idle closing commit's own bytes enter its wall-clock minute (revokeIdleClosingWaitMs)
+    if (idleClosing && committed && own > 0) { idleClosingDone.push({ at: now, bytes: own }); idleClosingSpent += own; }
     if (copy > 0) { copyHeld += copy; copySince = now; copyMark = index !== null ? { salt: index.salt, lastFrame: index.mxFrame } : { salt: null, lastFrame: 0 }; copyDeferred = index === null; }
     // the drain proves its own copy (r3.6c, H-a), with or without a checkpointer thread: right after its COMMIT, outside the transaction, it
     // copies the log itself (PASSIVE: it never waits on a reader) and resets it when that left it completely copied. A reader that pins the

@@ -19,6 +19,7 @@ import { closeDatabase, database } from "../database.ts";
 import { activateInstallation, reviewInstallation } from "../installation-activation.ts";
 import { writeInstallationArchive } from "../installation-archive.ts";
 import { inspectInstallationDatabase, snapshotInstallationDatabase } from "../installation-database-snapshot.ts";
+import { isInboxProjectionObject } from "../inbox.ts";
 import { downgradeInstallationMemorySchema } from "../installation-memory-downgrade.ts";
 import { restoreInstallation } from "../installation-restore.ts";
 import { stopSearchIndex } from "../message-search-index.ts";
@@ -61,12 +62,16 @@ it("G-COMPAT: V2 migration and retention leave sqlite_schema text-equal and the 
   const snapshot = new DatabaseSync(copy);
   try { expect(() => inspectInstallationDatabase(snapshot)).not.toThrow(); expect(schemaRows(snapshot)).toBe(before); }
   finally { snapshot.close(); }
-  // (3b) the real backup entry point (snapshotInstallationDatabase: offline installation, its own copy and inspection)
+  // (3b) the real backup entry point (snapshotInstallationDatabase: offline installation, its own copy and inspection). The backup
+  // leaves the Inbox projection out of its copy before its first delete (derived data every restore drops and rebuilds): every
+  // other object is text-equal, and the projection the source holds is not in the copy.
+  const outsideProjection = JSON.stringify((JSON.parse(before) as Array<{ type: string; name: string; tbl_name: string }>).filter(row => !isInboxProjectionObject(row)));
+  expect(outsideProjection).not.toBe(before);
   closeDatabase(); resetMigrationV2ForTests();
   const backup = join(DATA_DIR, "..", `compat-backup-${process.pid}.db`);
   await snapshotInstallationDatabase(DATA_DIR, backup);
   const restored = new DatabaseSync(backup);
-  try { expect(() => inspectInstallationDatabase(restored)).not.toThrow(); expect(() => validateMemorySchema(restored)).not.toThrow(); expect(schemaRows(restored)).toBe(before); }
+  try { expect(() => inspectInstallationDatabase(restored)).not.toThrow(); expect(() => validateMemorySchema(restored)).not.toThrow(); expect(schemaRows(restored)).toBe(outsideProjection); }
   finally { restored.close(); rmSync(backup, { force: true }); }
   // (4) a restart through the open path: the marker rows are ignored, the forgotten notebook stays refused
   closeDatabase(); resetMigrationV2ForTests();

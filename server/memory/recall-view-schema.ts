@@ -180,9 +180,30 @@ export function readRecallOldScopes(db: DatabaseSync): { notes: Map<string,Recal
   return {notes,anyJob};
 }
 export const recallOldScopeKey=(kind:'record'|'job',id:string,version:number)=>`${kind}\0${id}\0${version}`;
+/** q1022-recallperf item 1 (HIDDEN-COST-opus #10): the charged bytes of each view, kept by triggers instead of a sum over its terms (the 412 ms
+ *  statement, run per waiting build, per quota-refused turn and per cold view of a victim choice). The persisted storage triggers keep their
+ *  exact text (1.0.19 and 1.0.20 refuse a file whose recall objects differ), so the counter is connection-local, like recall_job_same: a view
+ *  is seeded from its rows once (recall-view.ts chargedViewBytes), and from then on every insert, delete or move of one of its charged rows on
+ *  this connection adds or takes that row's charge (the same arithmetic as storageTriggers). A view row's delete drops its counter. A commit
+ *  by another connection (PRAGMA data_version moved) empties the table, so a counter is never trusted past a write it did not see. */
+export const RECALL_CHARGED_TABLES=['memory_recall_view_scopes','memory_recall_view_records','memory_recall_view_terms','memory_recall_view_pending','memory_recall_view_jobs','memory_recall_contains'] as const;
+const chargeOf=(table:string,row:string)=>table==='memory_recall_view_terms'?`(512+4*length(CAST(${row}.term AS BLOB)))`:'512';
+export const RECALL_VIEW_CHARGE=`
+CREATE TEMP TABLE IF NOT EXISTS recall_view_charge(view_id TEXT NOT NULL,generation TEXT NOT NULL,bytes INTEGER NOT NULL,PRIMARY KEY(view_id,generation)) WITHOUT ROWID;
+${RECALL_CHARGED_TABLES.map(table=>`CREATE TEMP TRIGGER IF NOT EXISTS recall_view_charge_${table}_i AFTER INSERT ON main.${table} BEGIN
+ UPDATE recall_view_charge SET bytes=bytes+${chargeOf(table,'NEW')} WHERE view_id=NEW.view_id AND generation=NEW.generation; END;
+CREATE TEMP TRIGGER IF NOT EXISTS recall_view_charge_${table}_d AFTER DELETE ON main.${table} BEGIN
+ UPDATE recall_view_charge SET bytes=bytes-${chargeOf(table,'OLD')} WHERE view_id=OLD.view_id AND generation=OLD.generation; END;
+CREATE TEMP TRIGGER IF NOT EXISTS recall_view_charge_${table}_u AFTER UPDATE ON main.${table} BEGIN
+ UPDATE recall_view_charge SET bytes=bytes-${chargeOf(table,'OLD')} WHERE view_id=OLD.view_id AND generation=OLD.generation;
+ UPDATE recall_view_charge SET bytes=bytes+${chargeOf(table,'NEW')} WHERE view_id=NEW.view_id AND generation=NEW.generation; END;`).join('\n')}
+CREATE TEMP TRIGGER IF NOT EXISTS recall_view_charge_view_d AFTER DELETE ON main.memory_recall_views BEGIN
+ DELETE FROM recall_view_charge WHERE view_id=OLD.view_id AND generation=OLD.generation; END;
+`;
 export function ensureRecallJobGuard(db: DatabaseSync): void {
   if(Number(db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE type='table' AND name IN ('memory_jobs','memory_recall_changes')").get()!.n)===2)db.exec(RECALL_JOB_GUARD);
   if(Number(db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE type='table' AND name IN ('memory_jobs','memory_records','memory_sources','memory_recall_changes')").get()!.n)===4){db.exec(RECALL_OLD_SCOPE);ensureRecallJournalWake(db);}
+  if(Number(db.prepare(`SELECT count(*) AS n FROM sqlite_schema WHERE type='table' AND name IN (${[...RECALL_CHARGED_TABLES,'memory_recall_views'].map(name=>`'${name}'`).join(',')})`).get()!.n)===RECALL_CHARGED_TABLES.length+1)db.exec(RECALL_VIEW_CHARGE);
 }
 /** memv2 lane A (A6), on lane W's wake bus (wake.ts). The applier is woken by the `journal` topic, which the bus writes for every journal
  *  INSERT of this connection and raises after the commit. What the bus has no topic for is counted here: a write that could give the
@@ -230,8 +251,95 @@ export function hasRecallJournalWake(db: DatabaseSync): boolean {
 export function hasRecallOldScopes(db: DatabaseSync): boolean {
   return !!db.prepare("SELECT 1 FROM temp.sqlite_schema WHERE type='table' AND name='recall_old_scope'").get();
 }
+/** q1022-upgradecatchup. Owner of every side: this lane (the purge, the drop and the built marks here; the lazy, paced rebuild
+ * and the paced reclaim in recall-view.ts).
+ * Recall views are derived data. The views an earlier release left behind (1.0.21's rebuild loop filled the store with them) were
+ * reclaimed row by row on the first 1.0.22 start: every row delete rewrites three b-tree pages into the log, hundreds of MB a minute
+ * for minutes. They are dropped whole instead: DROP TABLE hands the pages to the free list (a few list pages are written, not one
+ * frame per row), the tables come back empty from RECALL_VIEW_SCHEMA, and the turn that needs a view builds it.
+ * WHEN: once per file (the mark), and again whenever the file holds a view this release did not build: every view built here is noted
+ * by a connection-local trigger (RECALL_BUILT_MARKS), so a view an older build wrote after a rollback has no note and the next
+ * start here drops again. A view built here survives every later start.
+ * PRIVACY (MAIN-RULING UPCATCH-1022 D1, database.ts: a deleted conversation's words are overwritten in the file): the dropped tables are
+ * derived copies of text that still exists in memory_records, so the drop itself runs with secure_delete off (on, it would write every
+ * freed page as zeros, the whole size in one transaction at the open) and nothing scrubs the freed pages afterwards. The one exception
+ * is purged FIRST, with secure_delete ON: the term rows of a record that is already forgotten (no memory_records row of that id and
+ * version any more, a row in state 'deleted', or a record tombstone); and while a forget's walk is still owed (forgetWorkOwed)
+ * the drop waits for a later open. Only memory_recall_view_terms holds words; the other derived
+ * tables hold ids. The mark is a row in transcript_index_state (the per-file progress table older releases already carry and ignore
+ * by name), so an older build that opens the file after a rollback sees ordinary empty view tables. Its `skipped` column is 1 on a
+ * file where a drop ran: there warming builds only contexts a reader asked for (recall-view.ts recallWarmActiveOnly). */
+export const RECALL_UPGRADE_MARK='recall_views_1022';
+const BUILT='recall_built_1022:';
+/** Connection-local, like the other temp fences: every view row this release writes is noted, and the note goes with the row. */
+export const RECALL_BUILT_MARKS=`
+CREATE TEMP TRIGGER IF NOT EXISTS recall_built_1022_i AFTER INSERT ON main.memory_recall_views BEGIN INSERT OR REPLACE INTO main.transcript_index_state(name,done,cursor,skipped) VALUES('${BUILT}'||NEW.view_id||':'||NEW.generation,1,0,0); END;
+CREATE TEMP TRIGGER IF NOT EXISTS recall_built_1022_d AFTER DELETE ON main.memory_recall_views BEGIN DELETE FROM main.transcript_index_state WHERE name='${BUILT}'||OLD.view_id||':'||OLD.generation; END;`;
+export const RECALL_DERIVED_TABLES=['memory_recall_view_terms','memory_recall_view_records','memory_recall_view_pending','memory_recall_view_jobs',
+  'memory_recall_view_scopes','memory_recall_contains','memory_recall_thread_readers','memory_recall_contexts','memory_recall_views'] as const;
+/** A forget or a revoke has committed but its bounded walk is still owed (memory-revocation.ts revocationWorkPending: a job row under
+ *  REVOCATION_JOB_SUBJECT 'memory-revocation'; revoke-marker.ts memory_revoke_jobs): records it will end are not marked yet, so the
+ *  purge below cannot name their terms. Read here by its durable rows (this module sits below both); any error reads as owed.
+ *  A revoke job is owed in every state but the final 'done'/'undone' (q1023-upcatch): 'active', 'undoing', a bulk 'seeding' before
+ *  its fold, a 'folded' member whose bulk carries it, and a 'quarantined' job (1.0.22 revokehealth) that a newer version retries. */
+function forgetWorkOwed(db: DatabaseSync): boolean {
+  try {
+    if(db.prepare("SELECT 1 FROM memory_scope_bindings WHERE subject_type='system' AND subject_id='memory-revocation' AND state IN ('granted','revoked') LIMIT 1").get())return true;
+    return !!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='memory_revoke_jobs'").get()
+      && !!db.prepare("SELECT 1 FROM memory_revoke_jobs WHERE state NOT IN ('done','undone') LIMIT 1").get();
+  } catch { return true; }
+}
+export function dropLeftoverRecallViews(db: DatabaseSync): number|undefined {
+  if(Number((db.prepare('PRAGMA query_only').get() as {query_only?:number}|undefined)?.query_only??0))return undefined;
+  db.exec("CREATE TABLE IF NOT EXISTS transcript_index_state(name TEXT PRIMARY KEY, done INTEGER NOT NULL, cursor INTEGER NOT NULL, skipped INTEGER NOT NULL) WITHOUT ROWID");
+  const marked=!!db.prepare('SELECT 1 FROM transcript_index_state WHERE name=?').get(RECALL_UPGRADE_MARK);
+  // a view with no note was written by a build that does not keep them: an older release ran on this file since the mark
+  const foreign=()=>!!db.prepare(`SELECT 1 FROM memory_recall_views v WHERE NOT EXISTS(SELECT 1 FROM transcript_index_state s WHERE s.name='${BUILT}'||v.view_id||':'||v.generation) LIMIT 1`).get();
+  if(marked && !foreign())return undefined;
+  const free=()=>Number((db.prepare('PRAGMA freelist_count').get() as {freelist_count?:number}|undefined)?.freelist_count??0);
+  const secure=Number((db.prepare('PRAGMA secure_delete').get() as {secure_delete?:number}|undefined)?.secure_delete??0);
+  const before=free();
+  db.exec('SAVEPOINT recall_upgrade_drop');
+  try {
+    let freed=0,dropped=false;
+    // an empty file (a new install, or one with no view yet) only gets the mark
+    if(db.prepare('SELECT 1 FROM memory_recall_views LIMIT 1').get() || db.prepare('SELECT 1 FROM memory_recall_contexts LIMIT 1').get()
+      || db.prepare('SELECT 1 FROM memory_recall_view_terms LIMIT 1').get() || db.prepare('SELECT 1 FROM memory_recall_view_records LIMIT 1').get()) {
+      // While a forget's walk is owed, the words it will remove cannot be told apart yet: nothing is dropped and no mark is written
+      // at this open (neither a residue in freed pages nor a rewrite of every page). The views stand, the walk overwrites its own
+      // rows (memory-revocation.ts, secure_delete ON), the paced reclaimer frees the rest, and a later open drops what is left.
+      if(forgetWorkOwed(db)){db.exec('RELEASE recall_upgrade_drop');return undefined;}
+      // words of an already-forgotten record are overwritten before their pages go to the free list (secure_delete ON for this delete)
+      db.exec('PRAGMA secure_delete=ON');
+      try {
+        const tombstones=!!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='memory_tombstones'").get();
+        db.prepare(`DELETE FROM memory_recall_view_terms WHERE (record_id,version) IN (SELECT d.record_id,d.version FROM (SELECT DISTINCT record_id,version FROM memory_recall_view_terms) d
+          WHERE NOT EXISTS(SELECT 1 FROM memory_records r WHERE r.id=d.record_id AND r.version=d.version AND r.state<>'deleted')
+          ${tombstones?"OR EXISTS(SELECT 1 FROM memory_tombstones t WHERE t.target_type='record' AND t.target_id=d.record_id)":''})`).run();
+      } finally {db.exec(`PRAGMA secure_delete=${secure===2?'FAST':secure?'ON':'OFF'}`);}
+      db.exec('PRAGMA secure_delete=OFF');
+      try {for(const table of RECALL_DERIVED_TABLES)db.exec(`DROP TABLE IF EXISTS ${table}`);}
+      finally {db.exec(`PRAGMA secure_delete=${secure===2?'FAST':secure?'ON':'OFF'}`);}
+      db.exec(RECALL_VIEW_SCHEMA);
+      db.exec('UPDATE memory_recall_storage SET bytes=0 WHERE id=1');
+      db.prepare('DELETE FROM transcript_index_state WHERE name>=? AND name<?').run(BUILT,BUILT.slice(0,-1)+';');
+      freed=Math.max(0,free()-before);dropped=true;
+    }
+    // done=1 at once (no scrub is owed). cursor = pages freed, skipped = 1 once a drop ran on this file (kept by a later mark).
+    const lazy=dropped || Number(db.prepare('SELECT skipped FROM transcript_index_state WHERE name=?').get(RECALL_UPGRADE_MARK)?.skipped??0)===1;
+    db.prepare('INSERT OR REPLACE INTO transcript_index_state(name,done,cursor,skipped) VALUES(?,1,?,?)').run(RECALL_UPGRADE_MARK,freed,lazy?1:0);
+    db.exec('RELEASE recall_upgrade_drop');
+    return freed;
+  } catch(error) {
+    // (a failure that already rolled the whole transaction back took the savepoint with it: the first error is the one reported)
+    try {db.exec('ROLLBACK TO recall_upgrade_drop');db.exec('RELEASE recall_upgrade_drop');} catch { /* no savepoint left */ }
+    throw error;
+  }
+}
 export function ensureRecallViewSchema(db: DatabaseSync) {
   if(!restoreDroppedPending(db))db.exec(RECALL_VIEW_SCHEMA);
+  dropLeftoverRecallViews(db);
+  if(!Number((db.prepare('PRAGMA query_only').get() as {query_only?:number}|undefined)?.query_only??0))db.exec(RECALL_BUILT_MARKS);
   ensureRecallJobGuard(db);
   db.exec(`INSERT OR IGNORE INTO memory_recall_excluded SELECT DISTINCT CAST(e.value AS TEXT) FROM memory_scope_bindings b,json_each(b.intent,'$.excludedThreadIds') e WHERE b.id='memory-owner-settings'`);
 }

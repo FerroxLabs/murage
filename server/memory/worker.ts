@@ -536,8 +536,12 @@ const idleCheck=()=>{
   exitRequested=true;process.send?.({type:"idle-exit-request"});
 };
 const startIdleCheck=()=>{if(idleTimer)clearTimeout(idleTimer);idleTimer=setTimeout(idleCheck,Math.min(15_000,Math.max(20,Math.floor(wasmIdleExitMs/4))));idleTimer.unref();};
+/** The helper tick's current wait (50 ms while there is work, up to HELPER_TICK_IDLE_MAX_MS while quiet) and its wake for a message. */
+const HELPER_TICK_IDLE_MAX_MS=60_000;
+let helperTickMs=MAINTENANCE_POLL_MS, kickHelperTick:(()=>void)|null=null;
 process.on("message",async input=>{
   lastActivity=Date.now();
+  kickHelperTick?.();
   if((input as {type?:string}|null)?.type!=="idle-exit")exitRequested=false;
   try {
     const message=input as {type?:string;requestId?:string;input?:unknown;records?:unknown;indexPath?:string;modelDirectory?:string;fallbackModelDirectory?:string;strictModelRoot?:boolean;manifest?:ModelManifest;authorityPath?:string;wasmIdleExitMs?:number};
@@ -592,14 +596,30 @@ process.on("message",async input=>{
           if(!index.opened())await new Promise<void>(resolve=>setTimeout(resolve,MAINTENANCE_POLL_MS));
         }
         if(exiting)return;
-        // The 50 ms tick (1.11): seal and truncate whenever the log is over its tick line.
-        const tickTimer=setInterval(()=>{
+        // The 50 ms tick (1.11): seal and truncate whenever the log is over its tick line. 1.0.22 idle: a tick that finds the helper quiet
+        // (no queue, no owed check, no background pass) doubles its wait up to HELPER_TICK_IDLE_MAX_MS; any message brings it back to 50 ms.
+        let tickTimer:NodeJS.Timeout|undefined;
+        const armTick=(ms:number)=>{if(tickTimer)clearTimeout(tickTimer);tickTimer=exiting?undefined:setTimeout(runTick,ms);tickTimer?.unref();};
+        const runTick=()=>{
+          tickTimer=undefined;
           // A waiting search goes first: the tick starts again 50 ms after the queue is empty (T4).
-          if(exiting||resetHeld()||busy||maintenanceBusy)return;
-          if(queries.length>0){void drain();return;}
+          if(exiting)return;
+          if(resetHeld()||busy||maintenanceBusy){armTick(MAINTENANCE_POLL_MS);return;}
+          if(queries.length>0){helperTickMs=MAINTENANCE_POLL_MS;void drain();armTick(MAINTENANCE_POLL_MS);return;}
           maintenanceBusy=true;
-          void (async()=>{try{await index?.tick?.();if(!exiting&&index?.writerCheckOwed?.()&&!agingIndex)await maintain(index);}catch(error){console.error(`index tick failed: ${describe(error)}`);}finally{maintenanceBusy=false;void drain();}})();
-        },MAINTENANCE_POLL_MS);tickTimer.unref();
+          void (async()=>{
+            let quiet=false;
+            try{
+              await index?.tick?.();
+              const owed=!exiting&&Boolean(index?.writerCheckOwed?.());
+              if(owed&&!agingIndex)await maintain(index!);
+              quiet=!owed&&!filling&&!purging&&!agingIndex&&!warming&&!queries.length&&!batches.length&&!captures.length;
+            }catch(error){console.error(`index tick failed: ${describe(error)}`);}
+            finally{maintenanceBusy=false;void drain();helperTickMs=quiet?Math.min(helperTickMs*2,HELPER_TICK_IDLE_MAX_MS):MAINTENANCE_POLL_MS;armTick(helperTickMs);}
+          })();
+        };
+        kickHelperTick=()=>{if(helperTickMs===MAINTENANCE_POLL_MS)return;helperTickMs=MAINTENANCE_POLL_MS;if(tickTimer)armTick(MAINTENANCE_POLL_MS);};
+        armTick(MAINTENANCE_POLL_MS);
         authorityPath=message.authorityPath!;indexPath=message.indexPath;
         // Owner-authored continuity is never part of the shared index: drop any an earlier build wrote.
         try{await index.purgeRecords(eligibility.pipRecordIds());}catch{/* retried at the next open */}
@@ -610,7 +630,8 @@ process.on("message",async input=>{
         // (optional call, as above) the age order of the word table, and the sweep that follows it
         void fillAgeIndex();
         embeddings=new MemoryEmbeddings(message.modelDirectory,message.manifest,{fallbackDirectory:typeof message.fallbackModelDirectory==="string"?message.fallbackModelDirectory:undefined,strictRoot:message.strictModelRoot===true});
-        try{index.prepareModel(embeddings.identity);}catch{/* capacity remains an explicit lexical degradation */}
+        // The model's vectors go resident here (bounded; never refused for size, q1022 recallperf item 4). A failed read leaves them read per search.
+        try{index.prepareModel(embeddings.identity);}catch{/* the table is read per search instead */}
         const scrubOwed=Boolean(index.deletionScrubPending?.());
         if(scrubOwed)armDeletionScrub(0);
         reportStop(index);

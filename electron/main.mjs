@@ -1952,7 +1952,7 @@ import { companionShouldStayAwake } from "./companion-keep-awake.mjs";
 import { lanPairingView } from "./companion-lan-pairing.mjs";
 import { LINUX_KEYRING_REQUIRED, secretSaveRefusedReason as saveRefusedReasonFor, secretWriteRefusal } from "./secret-storage-policy.mjs";
 import { DESK_POST_TIMEOUT_MS, startDeskPresence } from "./desk-presence.mjs";
-import { openLogStream, rotateLogAtLaunch } from "./log-rotate.mjs";
+import { createServerLog, rotateLogAtLaunch } from "./log-rotate.mjs";
 
 let companionPowerBlocker = null;
 
@@ -1971,7 +1971,7 @@ function slog(line) {
   try {
     if (!logStream) {
       fs.mkdirSync(LOG_DIR, { recursive: true });
-      logStream = openLogStream(path.join(LOG_DIR, "server.log"), (lost) => { if (logStream === lost) logStream = null; });
+      logStream = createServerLog(path.join(LOG_DIR, "server.log"));
     }
     logStream.write(`[${new Date().toISOString()}] ${line}\n`);
   } catch {

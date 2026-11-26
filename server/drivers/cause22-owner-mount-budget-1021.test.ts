@@ -142,13 +142,13 @@ it("W22-1 owner turn: 200 tool calls and 20 MiB of results held then dropped und
   expect(r.f.refusals).toBe(0);
   expect(r.failed, "the relay is not sealed").not.toHaveBeenCalled();
   expect(r.ingress().sealed).toBe(false);
-  expect(dropped, "every reply was held and then dropped at its bound").toBe(CALLS);
-  expect(r.warned.filter(line => line.startsWith("[mount-relay] a tool reply still waiting for its memory check was dropped"))).toHaveLength(CALLS);
-  // row 4: no stop line of either kind reached the engine, and nothing of a dropped result did
+  // 1.0.22 userbug-sealed (changed expectation, CHANGED-EXPECTATIONS.md): the owner's replies are delivered whole, none is held to its bound and dropped
+  expect(dropped, "no reply of the owner's turn was dropped").toBe(0);
+  expect(r.warned.filter(line => line.startsWith("[mount-relay] a tool reply still waiting for its memory check was dropped"))).toHaveLength(0);
   const told = JSON.stringify(r.engine);
   expect(told).not.toContain(LEDGER_REFUSAL_LINE);
   expect(told).not.toContain(BUDGET_REFUSAL_LINE);
-  expect(r.engineBytes, "dropped results are not released").toBeLessThan(CALLS * 512);
+  expect(r.engineBytes, "every result reached the engine").toBeGreaterThan(20 * MIB);
   // MAIN-RULING cause22-no-transport-caps (Sean 2026-11-22): no transport size or count cap refuses a turn. Before: the per-byte work of
   // the 20 MiB crossed the work limit, so the budget degraded (crossed "work", budgetDegraded on the turn, one degraded log line). Now
   // upstream bytes are counted, not charged as work: nothing crosses, nothing degrades.

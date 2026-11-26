@@ -64,7 +64,7 @@ const refLabel = (ref: LineageRef): string => ref.kind === "line" ? (ref.replay 
 export function prepareRetainedFence(turn: TurnLineage, reader: LineageReader, onRefused: (verdict: LineageVerdict) => void, db?: DatabaseSync,
   continuePending?: (verdict?: LineageVerdict) => boolean, ownerTurn = false): LineageReader {
   const authority = retainedTurnDatabase(turn);
-  const frozen = bindRetainedTurn(turn, reader, onRefused, (refs, settleHeld) => checkRetainedFence(turn, db, 0, refs, "check-only", settleHeld === true), continuePending, ownerTurn);
+  const frozen = bindRetainedTurn(turn, reader, onRefused, (refs, settleHeld, ownerProposal) => checkRetainedFence(turn, db, 0, refs, "check-only", settleHeld === true, ownerProposal === true), continuePending, ownerTurn);
   const file = db ?? authority;
   if (file !== authority) retainedRefusal(checkedOpenTurns(turn)[0]!, turn.parents, { state: "checking", reason: "not-built" });
   if (file) {
@@ -106,13 +106,15 @@ function retainedRefusal(open: OpenTurn, refs: readonly LineageRef[], verdict: L
  * Synchronous, bounded and never memoized. Composed engine validation uses
  * check-only: all work stays metered, event/bytes belong to its final wire gate. */
 export function assertRetainedFence(turn: TurnLineage, db?: DatabaseSync, bytes = 0, prospective?: readonly LineageRef[],
-  accounting: "release" | "check-only" = "check-only"): void {
-  checkRetainedFence(turn, db, bytes, prospective, accounting, false);
+  accounting: "release" | "check-only" = "check-only", ownerProposal = false): void {
+  checkRetainedFence(turn, db, bytes, prospective, accounting, false, ownerProposal);
 }
 /** The retained fence itself. `settleHeld` is set only for a proposal's first validation (lineage-write.ts proposeTurnParents, CTXREV H2);
- * true only then, and only when held context was dropped by the owner keep rule, so the proposal must be built again. */
+ * true only then, and only when held context was dropped by the owner keep rule, so the proposal must be built again.
+ * `ownerProposal` (1.0.22 userbug-sealed) is set only by the turn's tool exchange (consuming-turn-ingress.ts ownerToolExchange, an
+ * internal route's consumingHttpWriter): only such a proposal may take the owner rule for held context still checking:pending. */
 function checkRetainedFence(turn: TurnLineage, db: DatabaseSync | undefined, bytes: number, prospective: readonly LineageRef[] | undefined,
-  accounting: "release" | "check-only", settleHeld: boolean): boolean {
+  accounting: "release" | "check-only", settleHeld: boolean, ownerProposal: boolean): boolean {
   let heldSettled = false;
   const members = checkedOpenTurns(turn);
   const authority = retainedTurnDatabase(turn);
@@ -154,6 +156,16 @@ function checkRetainedFence(turn: TurnLineage, db: DatabaseSync | undefined, byt
       // refuse, settleHeldContext), they leave the turn, nothing is released by this decision and the caller proposes again from what is
       // still held (validated strictly: this branch runs once per proposal).
       if (verdict.state !== "shown" && prospective && settleHeld && settleHeldContext(open, db ?? authority)) { heldSettled = true; continue; }
+      // 1.0.22 userbug-sealed (owner report: "Murage closed this bot's tool connection before your message went out" / "memory was not
+      // ready yet" on almost every turn): the owner's turn's tool exchange (the engine's call into a mounted tool and the tool's reply, at
+      // the release door and on the relay: consuming-turn-ingress.ts ownerToolExchange; only it passes ownerProposal, every other proposal
+      // keeps the refusal) is a proposal: what
+      // the turn already holds plus the reply's refs. When the only unsettled part is context the turn ALREADY holds, still
+      // checking:pending (a revoke walk not finished, never a proven revoke), the proposal used to refuse the whole turn at the door (no
+      // deferral there) and seal its relay, or hold every reply for the full wait and then drop it. Memory readiness never refuses the
+      // owner's turn: the same A-5 hook decides (it says no while the prompt is unwritten: that turn is rebuilt as before), the owner is
+      // told once that remembered details were left out, and nothing new is released by this decision (every new ref must be shown).
+      if (prospective && ownerProposal && pendingVerdict(verdict) && ownerHeldPendingProposal(open, db ?? authority, prospective, verdict)) continue;
       if (pendingDeferrals && verdict.state === "checking" && verdict.reason === "pending") withReleaseBudgets([open.budget!], () => deferredPending(open, refs, verdict));
       if (verdict.state !== "shown") withReleaseBudgets([open.budget!], () => retainedRefusal(open, refs, verdict));
     } catch (error) {
@@ -193,6 +205,25 @@ function settleHeldContext(open: OpenTurn, file: DatabaseSync | null): boolean {
     }
   });
   return !unreadable && proven !== undefined && keepOwnerTurn(open, file, proven, true);
+}
+/** 1.0.22 userbug-sealed: a proposal on an owner turn (the keep hook is set) refused only as checking:pending. Each ref of the proposal is
+ * judged on its own: a ref the turn already holds may be shown or still pending; a NEW ref must be shown (a new ref that is pending,
+ * withheld or unreadable refuses exactly as before, and so does a held ref with a proven refusal or an unreadable one: those keep their own
+ * rules, settleHeldContext and the refusal). Only then is the owner's hook asked, last, so nothing is told for a proposal that refuses.
+ * The per-ref judging runs outside the release budget (it releases nothing) and is bounded by the retained caps. */
+function ownerHeldPendingProposal(open: OpenTurn, file: DatabaseSync | null, prospective: readonly LineageRef[], verdict: LineageVerdict): boolean {
+  if (!open.continuePending || !file || !open.reader || open.sealed || open.over) return false;
+  const reader = open.reader, held = new Set(open.parents.map(ref => JSON.stringify(ref)));
+  let heldOnly = true;
+  outsideReleaseBudgets(() => {
+    for (const ref of prospective) {
+      let own: LineageVerdict;
+      try { own = refsLookup(file, [ref], reader, true); } catch { own = { state: "checking", reason: "lookup-error" }; }
+      if (own.state === "shown" || (pendingVerdict(own) && held.has(JSON.stringify(ref)))) continue;
+      heldOnly = false; return;
+    }
+  });
+  return heldOnly && open.continuePending(verdict) === true;
 }
 /** 1.0.21 cause1: a held receipt that is malformed or cannot be read (no file to read it from included: fail closed). */
 const malformedHeldReceipt = (open: OpenTurn, file: DatabaseSync | null): boolean =>

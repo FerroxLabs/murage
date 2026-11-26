@@ -30,6 +30,7 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { lockedError } from "./revocation-index.ts";
 import { beginBackground } from "../database.ts";
+import { ioBudget } from "../io-budget.ts";
 import { scrubWalAfterDelete } from "../wal-maintenance.ts";
 import { noteRevocation, revocationIndexReady, RECORD_REVOCATION_SCAN_SQL, RECORD_TOMBSTONE_AFFECTED, RECORD_TOMBSTONE_REVOCATION_SCAN_TAIL } from "./revocation.ts";
 import { newLearningPurgeCursor, purgeLearningStep, purgeEvolutionBinding, EVOLUTION_BINDING_SUBJECTS, type LearningPurgeCursor, type LearningLookup } from "./evolution-forgetting.ts";
@@ -37,8 +38,8 @@ import { reconcilePipStances } from "./pip-stance.ts";
 import { armDeadline, bumpMemoVersion, memoVersion, onWake, wakeProbe } from "./revoke-wake.ts";
 import { onWake as onCommitWake, WAKE_PRIORITY } from "./wake.ts";
 import { revokeBackoffDueMs, revokeJobFailures, WINDOW_WAKE } from "./revoke-marker.ts";
-import { beginRevokeMeasure, budgetedMarkerSlice, chargeRevokeRows, endRevokeMeasure, floorMarkerSlice, noteRevokeClosing, revokeFloorRows, revokeFloorWaitMs, revokePaceNeed, revokePaceRows, revokePaceWaitMs, revokeSliceNeed, revokeWriteWaitMs } from "./revoke-budget.ts";
-import { enqueueReceipts, markerSlice, markerWorkPending, releaseHold, totalChanges } from "./revoke-marker.ts";
+import { beginRevokeMeasure, budgetedMarkerSlice, chargeRevokeRows, endRevokeMeasure, floorMarkerSlice, noteRevokeClosing, REVOKE_IDLE_CLOSING, revokeFloorRows, revokeIdleClosingWaitMs, revokeFloorWaitMs, revokePaceNeed, revokePaceRows, revokePaceWaitMs, revokeSliceNeed, revokeWriteWaitMs } from "./revoke-budget.ts";
+import { clearOrphanPending, enqueueReceipts, markerSlice, markerWorkPending, releaseHold, totalChanges } from "./revoke-marker.ts";
 import { coverReceiptChanges } from "./recall-view-schema.ts";
 import { setFlipWake } from "./receipt-outputs.ts";
 import { setSendFenceDeps } from "./send-fence-deps.ts";
@@ -1072,7 +1073,21 @@ const START_ROWS = 64, MIN_ROWS = 8, MAX_ROWS = 4096, LOCK_RETRY_MS = 1000, RETR
 export type RevocationRunnerOptions = { admit?: () => Promise<void>; busy?: () => boolean; sliceMs?: number; pauseMs?: number; busyPauseMs?: number; retryMs?: number };
 /** maxSliceMs is the whole slice, its COMMIT included (on a file database that can carry SQLite's WAL auto-checkpoint, a disk cost
  * every writer shares); maxWorkMs is this module's own work in a slice, before the COMMIT. */
-export const memoryRevocationStats = { slices: 0, maxSliceMs: 0, maxWorkMs: 0, busyPauses: 0, errorRetries: 0, lockedRetries: 0, workMs: 0, pauseMs: 0, maxJobBytes: 0, lateSlices: 0, markerSlices: 0, budgetWaits: 0, markerYields: 0, floorSlices: 0, jobBackoffs: 0 };
+export const memoryRevocationStats = { slices: 0, maxSliceMs: 0, maxWorkMs: 0, busyPauses: 0, errorRetries: 0, lockedRetries: 0, workMs: 0, pauseMs: 0, maxJobBytes: 0, lateSlices: 0, markerSlices: 0, budgetWaits: 0, markerYields: 0, floorSlices: 0, jobBackoffs: 0, storageParks: 0, storageResets: 0, parkedNow: 0, idlePauses: 0, idleClosingSlices: 0, idleClosingWaits: 0, orphanPendingCleared: 0 };
+// 1.0.22 fix1022-revoke-ioerr: a storage failure (SQLITE_IOERR, _CORRUPT, _NOTADB: "disk I/O error") is not a lock: a retry on the same
+// connection meets it again. 1.0.21 retried it forever (70+ "trying again" lines in the field), and the job row it could not end held every
+// chat's memory at checking:pending. After REVOKE_STORAGE_PARK_AFTER failures in a row the runner parks: the job row stays (its holds stay,
+// fail closed; no owner data is touched) and it is reset at most REVOKE_STORAGE_SELF_RESETS times a process, REVOKE_STORAGE_RESET_MS apart,
+// or by the start at listen / the owner's Forget (wakeMemoryRevocation resume). Any other wake (a turn's fence wait, wakeIfStarted, the bus) never unparks it.
+export const REVOKE_STORAGE_PARK_AFTER = 5, REVOKE_STORAGE_SELF_RESETS = 3, REVOKE_STORAGE_RESET_MS = 5 * 60_000;
+const STORAGE_CODES = new Set([10, 11, 26]);
+export function revokeStorageError(error: unknown): boolean {
+  const code = (error as { errcode?: unknown } | null)?.errcode;
+  if (typeof code === "number" && STORAGE_CODES.has(code & 0xff)) return true;
+  return /disk I\/O error|file is not a database|database disk image is malformed/.test(error instanceof Error ? error.message : String(error));
+}
+let storageFailures = 0, parked = false, parkResetAt = Number.POSITIVE_INFINITY, selfResets = 0;
+function unpark(): void { if (!parked) return; parked = false; parkResetAt = Number.POSITIVE_INFINITY; storageFailures = 0; memoryRevocationStats.parkedNow = 0; memoryRevocationStats.storageResets++; }
 let getDbRef: (() => DatabaseSync) | null = null, options: RevocationRunnerOptions = {};
 let running = false, stopped = false, rowsPerSlice = START_ROWS, backoff = LOCK_RETRY_MS, idleWaiters: Array<() => void> = [];
 
@@ -1108,19 +1123,44 @@ let emptyAt: { db: DatabaseSync; version: number } | null = null;
  * CLOSING_REPROBE_SLICES slices or after a slice that moved nothing; never a count, never per tick. */
 let closing = false, closingStale = true, sinceClosingProbe = 0;
 const CLOSING_REPROBE_SLICES = 64;
+/** H1 (q1022-closing-batch): orphan pending rows (no job row) are cleared at the start at listen (the first resume wake on a handle) and
+ * whenever the closing probe finds one (a job's tidy or prune left it). Found by one read first: no write lock is taken for nothing. */
+let orphanSweep = true, sweptDb: DatabaseSync | null = null, orphanLookOwed = false;
+const ORPHAN_SWEEP_ROWS = 256, ORPHAN_SWEEP_PAGES = 64;
+const ORPHAN_SQL = "SELECT 1 FROM memory_deny_pending p WHERE NOT EXISTS (SELECT 1 FROM memory_revoke_jobs j WHERE j.revoke_id=p.revoke_id) UNION ALL SELECT 1 FROM memory_deny_pending_scope p WHERE NOT EXISTS (SELECT 1 FROM memory_revoke_jobs j WHERE j.revoke_id=p.revoke_id) LIMIT 1";
+function orphanPendingStands(db: DatabaseSync): boolean {
+  try { return Boolean(st(db, ORPHAN_SQL).get()); } catch { return false; }
+}
+/** One bounded sweep in its own background transaction, outside the runner's slice; more left: it runs again next tick. */
+function sweepOrphanPending(db: DatabaseSync): void {
+  if (!orphanPendingStands(db)) { orphanSweep = false; sweptDb = db; return; }
+  try {
+    // a busy start throws here: the catch keeps the sweep owed, and the runner's lock retry runs it again (Astra 925dd58881 High)
+    beginBackground(db, "revocation-job");
+    // page after page in this one transaction, so the closing probe after it reads the truth (at most ORPHAN_SWEEP_PAGES pages)
+    let gone = 0, page = ORPHAN_SWEEP_ROWS;
+    for (let i = 0; i < ORPHAN_SWEEP_PAGES && page >= ORPHAN_SWEEP_ROWS; i++) { page = clearOrphanPending(db, ORPHAN_SWEEP_ROWS); gone += page; }
+    db.exec("COMMIT");
+    orphanSweep = false; sweptDb = db;
+    if (gone > 0) { memoryRevocationStats.orphanPendingCleared += gone; closingStale = true; console.warn(`[memory] revocation: cleared ${gone} pending row(s) whose revoke job no longer exists`); }
+    if (page >= ORPHAN_SWEEP_ROWS) orphanSweep = true;
+  } catch (error) { orphanSweep = true; if (db.isTransaction) { try { db.exec("ROLLBACK"); } catch { /* already rolled back */ } } throw error; }
+}
 function pendingRowStands(db: DatabaseSync): boolean {
   try { return Boolean(st(db, "SELECT 1 FROM memory_deny_pending LIMIT 1").get()) || Boolean(st(db, "SELECT 1 FROM memory_deny_pending_scope LIMIT 1").get()); }
   catch { return false; }
 }
 function onRunnerWake(): void {
   if (stopped || !getDbRef) return;
+  // parked on a storage failure: only its own reset deadline (bounded) unparks it here; a commit's bus wake does not
+  if (parked) { if (Date.now() < parkResetAt) return; unpark(); startRun(); return; }
   // a running runner ticks at its own deadline (its pause is the main thread's 75%); a wake while one is armed changes nothing
   if (running) { if (!ticking && !wakeProbe.armed(RUNNER_WAKE)) void tick(); return; }
   try { if (emptyAt && emptyAt.version === memoVersion(QUEUE_VERSION) && emptyAt.db === getDbRef()) return; } catch { return; }
   startRun();
 }
 function startRun(): void {
-  running = true; firstTick = true; closingStale = true; rowsPerSlice = START_ROWS; backoff = options.retryMs ?? LOCK_RETRY_MS; schedule(0);
+  running = true; firstTick = true; closingStale = true; rowsPerSlice = START_ROWS; backoff = options.retryMs ?? LOCK_RETRY_MS; storageFailures = 0; schedule(0);
 }
 const schedule = (delay: number, gate = false) => {
   memoryRevocationStats.pauseMs += delay; gateWait = gate;
@@ -1156,10 +1196,16 @@ function stepJobRow(db: DatabaseSync, row: Record<string, unknown>, rows: number
   return { done: true, job };
 }
 
+// 1.0.22 deep1022: the runner is nobody's background slice. Its wake is a microtask of the committing writer (wakeIfStarted) and its
+// deadline a timer armed from there (revoke-wake.ts), so Node ran every later tick inside that writer's io-budget store: woken by a memory
+// worker's commit the runner WAS "memory-worker" from then on, its writes met the background byte gate, and after one refused write of that
+// slice (the store's sticky `deferred`) every tick threw BG_DEFERRED ("revocation job: BG_DEFERRED; trying again", 105 times in the field)
+// while its '*' windows held every chat at checking:pending. A tick, and every deadline it arms, runs under no source: the runner is paced
+// by its own ledger alone (revoke-budget.ts), whoever woke it.
 async function tick(): Promise<void> {
   if (ticking) return;
   ticking = true;
-  try { await tickOnce(); } finally { ticking = false; }
+  try { await ioBudget.withoutSource(tickOnce); } finally { ticking = false; }
 }
 async function tickOnce(): Promise<void> {
   if (stopped || !getDbRef) { running = false; wakeAll(); return; }
@@ -1168,16 +1214,19 @@ async function tickOnce(): Promise<void> {
     if (options.admit) await options.admit();
     if (stopped) { running = false; wakeAll(); return; }
     const db = getDbRef();
+    // a resuming wake (wakeMemoryRevocation): a handle this runner has not swept yet owes the orphan sweep (H1)
+    if (orphanLookOwed) { orphanLookOwed = false; if (sweptDb !== db) orphanSweep = true; }
     // the first tick after a wake: a queue with nothing in it is found by a few point reads, with no write lock taken, and remembered
     if (firstTick) {
       firstTick = false;
       let none = false;
       // strict reads: one that throws proves nothing, and the tick below goes on as it always did
       try {
-        none = !db.isTransaction && !markerWorkPending(db) && !st(db, NEXT_JOB).get();
+        none = !db.isTransaction && !markerWorkPending(db) && !st(db, NEXT_JOB).get() && !(orphanSweep && orphanPendingStands(db));
         if (none) { try { none = !st(db, "SELECT 1 FROM memory_late_build WHERE ready=0 LIMIT 1").get(); } catch { /* a file with no late builds */ } }
       } catch { none = false; }
       if (none) {
+        orphanSweep = false; sweptDb = db; // the read above found no orphan on this handle
         emptyAt = { db, version: memoVersion(QUEUE_VERSION) };
         running = false; noteRevokeClosing(false); noteRevocationQueueEmpty(); wakeAll(); ranOut(); return;
       }
@@ -1191,9 +1240,28 @@ async function tickOnce(): Promise<void> {
     let marker = false;
     // MEMORY V2 V8: closing work (a pending row stands: a reader is held under it) is not paced per minute; its minute is the write budget,
     // turn or no turn. V14: while a turn waits on a window the runner has the full ledger too. Only tidy and prune keep the idle pace.
-    if (closingStale || sinceClosingProbe >= CLOSING_REPROBE_SLICES) { closing = pendingRowStands(db); closingStale = false; sinceClosingProbe = 0; }
+    if (orphanSweep && !db.isTransaction) sweepOrphanPending(db);
+    if (closingStale || sinceClosingProbe >= CLOSING_REPROBE_SLICES) {
+      closing = pendingRowStands(db); closingStale = false; sinceClosingProbe = 0;
+      // a pending row with no job row (H1): the next tick sweeps it before it reads closing again
+      if (closing && orphanPendingStands(db)) { orphanSweep = true; closingStale = true; }
+    }
     const closingNow = closing || fenceWaiters > 0;
-    noteRevokeClosing(closingNow);
+    // one look at the idle verdict a tick (io-budget.ts idleQuiet), as before for non-closing work; closing work under a live turn never asks
+    const quiet = (!closingNow || !turnLive) && ioBudget.idleQuiet();
+    // idle DO LESS (io-budget.ts idleQuiet): on an idle minute only closing work writes; tidy, prune and late builds wait for the next minute
+    if (!closingNow && quiet) { noteRevokeClosing(false); memoryRevocationStats.idlePauses++; closingStale = true; schedule(Math.max(1, ioBudget.nextAdmissionMs()), true); return; }
+    // q1022-closing-batch (revoke-budget.ts REVOKE_IDLE_CLOSING): closing work on an idle minute with no live turn runs `batch` slices in
+    // one transaction and pauses 3x that: the same duty and rows a minute, 1/batch of the COMMITs and of their hot-page log frames
+    const batch = closingNow && !turnLive && fenceWaiters === 0 && quiet ? Math.max(1, Math.floor(REVOKE_IDLE_CLOSING.batch)) : 1;
+    noteRevokeClosing(closingNow, batch > 1);
+    // CLOSING-1022 (revoke-budget.ts revokeIdleClosingWaitMs): idle closing work waits for its wall-clock byte budget. A ledger wait (gate):
+    // every wake (any commit on the handle, a turn's or a waiter's) ticks again at once, and a live turn or a waiter is never paced here
+    if (batch > 1) {
+      const paceIdle = revokeIdleClosingWaitMs();
+      if (paceIdle > 0) { memoryRevocationStats.idleClosingWaits++; schedule(Math.max(1, Math.ceil(paceIdle)), true); return; }
+      memoryRevocationStats.idleClosingSlices++;
+    }
     // the pace (revoke-budget.ts r3.5) holds every transaction of the runner, job steps and late builds too: none starts while its minute is
     // full. V8, the floor: closing work still moves REVOKE_CLOSING_FLOOR rows a minute through a shut ledger (floorMarkerSlice).
     const paceWait = revokePaceWaitMs(revokePaceNeed(db));
@@ -1210,7 +1278,7 @@ async function tickOnce(): Promise<void> {
       marker = true;
       if (live) memoryRevocationStats.markerYields++;
     }
-    const budget = (options.sliceMs ?? REVOCATION_SLICE_MS) * (live && marker ? REVOCATION_LIVE_SLICE_FRACTION : 1), t0 = performance.now();
+    const budget = (options.sliceMs ?? REVOCATION_SLICE_MS) * (live && marker ? REVOCATION_LIVE_SLICE_FRACTION : batch), t0 = performance.now();
     let more = false, budgetWait = false, workMs = 0, floorStuck = false;
     // a background runner: the write lock is taken within the background budget, never the handle's 1 s wait (a busy start retries)
     beginBackground(db, "revocation-job");
@@ -1249,6 +1317,7 @@ async function tickOnce(): Promise<void> {
       workMs = performance.now() - t0;
       memoryRevocationStats.maxWorkMs = Math.max(memoryRevocationStats.maxWorkMs, workMs);
       db.exec("COMMIT");
+      storageFailures = 0;
       // measured right after its COMMIT, before anything else runs on this thread: for the pace always (whatever it held), and into C and
       // admission only when it held the marker's slice and nothing else (a job step or a late build ran otherwise)
       endRevokeMeasure(db, measure, moved === true);
@@ -1269,6 +1338,8 @@ async function tickOnce(): Promise<void> {
       const due = revokeBackoffDueMs(db);
       const left = markerWorkPending(db);
       if (left && Number.isFinite(due)) { schedule(Math.max(1, due - Date.now()), true); return; }
+      // H1 (Astra 1019b50def): more orphan rows than one sweep's page: the next sweep is owed before the runner stops
+      if (orphanSweep) { schedule(options.pauseMs ?? REVOCATION_MIN_PAUSE_MS); return; }
       emptyAt = left ? null : { db, version: memoVersion(QUEUE_VERSION) };
       running = false; noteRevokeClosing(false); wakeAll(); ranOut(); return;
     }
@@ -1289,7 +1360,16 @@ async function tickOnce(): Promise<void> {
     // the job stays in its row: a lock is tried again shortly, anything else with a doubling delay, until it completes
     if (lockedError(error)) { memoryRevocationStats.lockedRetries++; schedule(options.retryMs ?? LOCK_RETRY_MS); return; }
     memoryRevocationStats.errorRetries++;
-    console.warn(`[memory] revocation job: ${error instanceof Error ? error.message : String(error)}; trying again`);
+    const message = error instanceof Error ? error.message : String(error);
+    if (revokeStorageError(error) && ++storageFailures >= REVOKE_STORAGE_PARK_AFTER) {
+      parked = true; running = false; memoryRevocationStats.storageParks++; memoryRevocationStats.parkedNow = 1;
+      const reset = selfResets < REVOKE_STORAGE_SELF_RESETS;
+      if (reset) { selfResets++; parkResetAt = Date.now() + REVOKE_STORAGE_RESET_MS; armDeadline(RUNNER_WAKE, parkResetAt); }
+      else { parkResetAt = Number.POSITIVE_INFINITY; armDeadline(RUNNER_WAKE, Number.POSITIVE_INFINITY); }
+      console.warn(`[memory] revocation job: storage failure ${storageFailures} times in a row (${message}); parked: the job stays queued and its holds stay (fail closed), ${reset ? `tried again in ${Math.round(REVOKE_STORAGE_RESET_MS / 60_000)} min or at` : "tried again at"} the next start`);
+      noteRevokeClosing(false); wakeAll(); return;
+    }
+    console.warn(`[memory] revocation job: ${message}; trying again`);
     // V10: a step that threw was charged to its own job (revoke-marker.ts backoff: 1 s doubling to 60 s on the deadline registry) and the
     // selectors now pass over it, so the queue behind it goes on after an ordinary pause; only a failure no job owns backs the runner off
     if (revokeJobFailures() !== failuresBefore) { memoryRevocationStats.jobBackoffs++; schedule(Math.max(options.pauseMs ?? REVOCATION_MIN_PAUSE_MS, REVOCATION_SLICE_MS * REVOCATION_PAUSE_FACTOR)); return; }
@@ -1299,11 +1379,18 @@ async function tickOnce(): Promise<void> {
 
 /** Starts (or wakes) the runner over every job row and late build: at listen (resuming what a stopped process left), and after each
  * commit that wrote one. Options given here stay for the process. */
-export function wakeMemoryRevocation(getDb: () => DatabaseSync, next?: RevocationRunnerOptions): void {
+export function wakeMemoryRevocation(getDb: () => DatabaseSync, next?: RevocationRunnerOptions, resume = next !== undefined): void {
+  // parked on a storage failure: only the start at listen (it passes options), the owner's Forget (resume) or the park's own reset deadline
+  // unpark it. A turn's fence wait, a delegated reply's recheck or any other wake is a no-op until then (Astra 73cbd5d493: each turn's wake
+  // unparked it, so the bounded resets never bounded anything)
+  if (parked && !resume && !stopped && Date.now() < parkResetAt) return;
   getDbRef = getDb; stopped = false;
   if (next) options = { ...options, ...next };
+  unpark();
   // a direct wake says work may have been queued: what the runner remembered of an empty queue is dropped and its first tick looks again
   emptyAt = null; closingStale = true;
+  // the handle is compared on the tick that opens it (orphanLookOwed), never read here: a wake never spends one of the getter's calls
+  if (resume) orphanLookOwed = true;
   if (!running) startRun();
   // waiting on a ledger: the gate may have moved (closing work or a waiter arrived), so the wait is looked at again now
   else if (gateWait && !ticking) { gateWait = false; armDeadline(RUNNER_WAKE, Date.now()); }
@@ -1547,6 +1634,7 @@ export function noteFenceWaiter(targets?: WaiterTargets): () => void {
 export const fenceWaitersNow = (): number => fenceWaiters;
 export function wakeIfStarted(): void {
   bumpMemoVersion(QUEUE_VERSION); // a write queued work: an empty queue the runner remembered is no longer known
+  // a parked runner stays parked: wakeMemoryRevocation without resume is a no-op before the park's reset deadline (the bound lives there)
   if (!getDbRef || stopped) return;
   queueMicrotask(() => { if (getDbRef && !stopped) wakeMemoryRevocation(getDbRef); });
 }
@@ -1578,6 +1666,7 @@ export function stopMemoryRevocation(): void {
   armDeadline(RUNNER_WAKE, Number.POSITIVE_INFINITY);
   offRunnerWake?.(); offRunnerWake = null;
   running = false; gateWait = false; emptyAt = null; closing = false; closingStale = true; options = {}; noteRevokeClosing(false); wakeAll();
+  parked = false; parkResetAt = Number.POSITIVE_INFINITY; storageFailures = 0; selfResets = 0; memoryRevocationStats.parkedNow = 0;
 }
 /** Test hook: back to the starting counters. */
 export function resetMemoryRevocationStats(): void { for (const key of Object.keys(memoryRevocationStats) as Array<keyof typeof memoryRevocationStats>) memoryRevocationStats[key] = 0; }

@@ -409,9 +409,10 @@ export function ApprovalCard({
             <Check size={14} className="text-success" />
             {grantAdded && card.requestId ? <GrantAddedLine requestId={card.requestId} bot={bot?.name ?? t("ux.l1.outcome.botFallback")} /> : t("ux.l1.outcome.approved")}
           </>
-        ) : settled === "unavailable" ? (
+        ) : settled === "unavailable" || (card.dismissed === true && settled?.startsWith("Cancelled") === true) ? (
           // closed by nobody: the turn stopped, the request was revoked, or
-          // the wait ran out — never the owner's own decision (H08)
+          // the wait ran out — never the owner's own decision (H08). A Stop closes it as "Cancelled": the same words,
+          // never "Denied" (q1022-approvefix: the owner denied nothing).
           <>
             <X size={14} /> {isRoutineRequest || isSkillRequest ? "Not answered" : t("ux.l1.outcome.stopped", { bot: bot?.name ?? t("ux.l1.outcome.botFallback") })}
           </>

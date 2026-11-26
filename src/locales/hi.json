@@ -3407,6 +3407,7 @@
   "memoryHealth.synthesis.disabled": "बंद",
   "memoryHealth.backlog": "{pending} कतार में · {leased} प्रोसेस हो रहे · {deferred} टाले गए · {failed} विफल",
   "memoryHealth.indexing": "खोज इंडेक्स अपडेट हो रहा है। हाल के रिकॉर्ड अभी न दिखें।",
+  "memoryHealth.capacityHit": "Murage ने पहले आपकी सबसे नई यादें खोजीं; पुरानी यादें अब भी मौजूद हैं।",
   "memoryHealth.ariaLabel": "मेमोरी की स्थिति",
   "memoryHealth.heading": "स्थिति",
   "memoryHealth.disclosure": "वर्कस्पेस में सीखने की गतिविधि",

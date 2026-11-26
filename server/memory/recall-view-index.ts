@@ -61,6 +61,16 @@ export const VIEW_DEAD_PAGE_SQL=`SELECT record_id AS id,version,sequence AS rowi
   WHERE view_id=?1 AND generation=?2 AND pinned IN (0,1) AND state IN ('superseded','archived') AND kind NOT IN ${PIP_ALL_KINDS_SQL}
   AND NOT (kind='checkpoint' AND EXISTS (SELECT 1 FROM memory_records nv WHERE nv.id=memory_recall_view_records.record_id AND nv.version>memory_recall_view_records.version))
   AND ${LIVE_VIEW_ROW('memory_recall_view_records')} ORDER BY pinned,state,record_id,version LIMIT ?3`;
+/** q1022-recallperf item 3. A view past RECALL_VIEW_TERM_BUDGET holds no term rows for its records at or below the window marker's sequence (the
+ *  build walks newest first and stops writing terms at the first record that does not fit). A word search still answers from them: their words
+ *  are read from the record text, newest first through the view's recent index, each row and its bytes charged to the request's budget, exactly
+ *  as the historical search reads dead versions. Same rules as the term writer (recall-view.ts projectRecord): live states only, never a PIP
+ *  kind; deleted records and records on a deleted source never come back (LIVE_VIEW_ROW). Only when the budget cuts this scan is the answer
+ *  bounded. Nothing is stored, so the 512 MiB quota and every forget path are unchanged. */
+export const VIEW_UNTERMED_PAGE_SQL=`SELECT record_id AS id,version,sequence AS rowid FROM memory_recall_view_records INDEXED BY memory_recall_records_recent
+  WHERE view_id=?1 AND generation=?2 AND sequence<=?3 AND state IN ('active','candidate') AND kind NOT IN ${PIP_ALL_KINDS_SQL}
+  AND NOT (kind='checkpoint' AND state<>'active' AND EXISTS (SELECT 1 FROM memory_records nv WHERE nv.id=memory_recall_view_records.record_id AND nv.version>memory_recall_view_records.version))
+  AND ${LIVE_VIEW_ROW('memory_recall_view_records')} ORDER BY sequence DESC LIMIT ?4`;
 function refs(rows: Array<Record<string,unknown>>): ViewRef[] { return rows.map(row=>({id:String(row.id),version:Number(row.version),rowid:Number(row.rowid)})); }
 export function eligibleViewPage(db: DatabaseSync,view: RecallViewHandle,cursor: string,limit: number,budget=new RecallWorkBudget()): ViewRef[] {
   view=readableRecallView(db,view);
@@ -118,8 +128,9 @@ export function lexicalViewPage(db: DatabaseSync,query: string,view: RecallViewH
   const key=JSON.stringify([view,query,liveOnly,historical]);let window=lexicalWindows.get(budget);
   if(!window || window.key!==key) {
     const tokens=wordTerms(query).slice(0,8), ranked=new Map<string,IndexHit & {sequence:number}>();
-    // A big thread's view indexes words of its newest window only (RECALL_VIEW_TERM_BUDGET): the answer says it is bounded, older records stay pageable.
-    let bounded=!!db.prepare('SELECT 1 FROM memory_recall_view_terms WHERE view_id=? AND generation=? AND term=? LIMIT 1').get(view.viewId,view.generation,RECALL_VIEW_WINDOW_TERM);
+    // A big thread's view indexes words of its newest window only (RECALL_VIEW_TERM_BUDGET); the records older than its marker are read below.
+    const marker=db.prepare('SELECT sequence FROM memory_recall_view_terms WHERE view_id=? AND generation=? AND term=? LIMIT 1').get(view.viewId,view.generation,RECALL_VIEW_WINDOW_TERM);
+    let bounded=false;
     const share=Math.floor(budget.remaining/Math.max(1,tokens.length));
     const pick=db.prepare(liveOnly?VIEW_LIVE_TERM_PAGE_SQL:VIEW_TERM_PAGE_SQL);
     for(const term of tokens) {
@@ -135,6 +146,19 @@ export function lexicalViewPage(db: DatabaseSync,query: string,view: RecallViewH
       const dead=room>0?db.prepare(VIEW_DEAD_PAGE_SQL).all(view.viewId,view.generation,room):[];budget.candidates(dead.length);
       if(dead.length===room)bounded=true;
       for(const row of dead) {
+        const id=String(row.id),version=Number(row.version),text=viewRecordText(db,{id,version},budget);
+        if(text===null){bounded=true;break;}
+        const words=new Set(wordTerms(text));let score=0;for(const term of tokens)if(words.has(term))score++;
+        const key=`${id}:${version}`,previous=ranked.get(key);
+        if(score>(previous?.score??0))ranked.set(key,{id,version,score,lexical:true,sequence:Number(row.rowid)});
+      }
+    }
+    // q1022-recallperf item 3: the records older than the window are matched from their text (VIEW_UNTERMED_PAGE_SQL).
+    if(marker && tokens.length) {
+      const room=Math.max(0,Math.min(share,budget.remaining));
+      const older=room>0?db.prepare(VIEW_UNTERMED_PAGE_SQL).all(view.viewId,view.generation,Number(marker.sequence),room):[];budget.candidates(older.length);
+      if(older.length===room)bounded=true;
+      for(const row of older) {
         const id=String(row.id),version=Number(row.version),text=viewRecordText(db,{id,version},budget);
         if(text===null){bounded=true;break;}
         const words=new Set(wordTerms(text));let score=0;for(const term of tokens)if(words.has(term))score++;

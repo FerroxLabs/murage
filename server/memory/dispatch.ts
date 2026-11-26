@@ -388,6 +388,13 @@ export class MemoryRefusalCauses {
 }
 /** D7: the one plain line under a blocked rebuild; the single shared constant lives in shared/resend-offer.ts. */
 export { RESEND_OFFER_LINE };
+/** 1.0.22 (field gate): the line for a send Murage refused to repeat on an engine that last said it needs signing in (a login that
+ * expired, then the message sent again). It says what to do; the plain refusal line only says a check did not pass. Undefined for
+ * every refusal that is not about repeating a send. */
+export function turnRefusedSignInLine(engine: string, kind: TurnRefusedKind): string | undefined {
+  if (kind !== "after-submission" && kind !== "after-submission-uncertain") return undefined;
+  return `${engine} needs you to sign in again, so Murage did not send your message again. Sign in to ${engine} in Settings, Models & engines, then send it again.`;
+}
 /** The owner-facing line for a turn refused at its send (1.0.2 Keep all P0: a refusal is never silent). Plain words naming the engine, never
  * the code: what happened and, when the reply did not run, what to do. */
 export function turnRefusedLine(engine: string, kind: TurnRefusedKind): string {

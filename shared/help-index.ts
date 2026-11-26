@@ -1125,6 +1125,45 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "text": "- A wide set of everyday improvements. Up to eight per-bot desktops, MCP tools that start from Windows command shims, remote MCP servers that get 30 seconds to list their tools, phone pairing that picks your real Wi-Fi or Ethernet address, chats that follow the newest message after you switch threads, routines that keep their detailed error, and settings files saved with a byte order mark all work as you would expect.\n- Every release is checked on Intel Macs. Each build now starts on a real Intel Mac and checks its WhatsApp connection before it is published."
   },
   {
+    "id": "changelog/v1-0-22#overview",
+    "title": "What changed in Murage 1.0.22",
+    "description": "Memory search that reaches further back, a quieter computer, and bots that keep answering through long days.",
+    "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.22",
+    "where": "Murage docs → Changelog → What changed in Murage 1.0.22",
+    "url": "https://murage.ai/docs/changelog/v1-0-22",
+    "text": "Murage 1.0.22 is out for Mac, Windows and Linux. Your computer stays calm while Murage works in the background, memory search reaches further back, and your bots keep answering through long days."
+  },
+  {
+    "id": "changelog/v1-0-22#new-in-1-0-22",
+    "title": "What changed in Murage 1.0.22",
+    "description": "Memory search that reaches further back, a quieter computer, and bots that keep answering through long days.",
+    "heading": "New in 1.0.22",
+    "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.22",
+    "where": "Murage docs → Changelog → What changed in Murage 1.0.22",
+    "url": "https://murage.ai/docs/changelog/v1-0-22#new-in-1-0-22",
+    "text": "- Memory search finds older memories. Ask for something you saved a while ago and your bot finds it, even in a very long history. The Memory page tells you when a search covered everything.\n- Faster startup. Murage gets to your chats sooner on every launch, with less work done up front.\n- Approve works the first time. The Approve button and one-tap answers in Needs you land on the first click, and a request that has ended is shown as ended.\n- Replies keep coming in long conversations. Even when a conversation grows large, your bots carry on and rebuild what they need so you still get your answer.\n- Bots with full access keep going.…"
+  },
+  {
+    "id": "changelog/v1-0-22#better-in-1-0-22",
+    "title": "What changed in Murage 1.0.22",
+    "description": "Memory search that reaches further back, a quieter computer, and bots that keep answering through long days.",
+    "heading": "Better in 1.0.22",
+    "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.22",
+    "where": "Murage docs → Changelog → What changed in Murage 1.0.22",
+    "url": "https://murage.ai/docs/changelog/v1-0-22#better-in-1-0-22",
+    "text": "- Quiet on your disk and processor. While you are away, Murage does very little background work, and the jobs that matter still run on time.\n- Background work rests when there is nothing to do. Murage's background checks wake only when there is something to look at, so your computer stays cool.\n- Your storage stays tidy. Old checkpoints and old upgrade copies are cleared on a sensible schedule, and restoring a checkpoint never touches files it did not save.\n- Lighter channels. Signal, sharing and Release cards do less work behind the scenes."
+  },
+  {
+    "id": "changelog/v1-0-22#how-to-update-in-1-0-22",
+    "title": "What changed in Murage 1.0.22",
+    "description": "Memory search that reaches further back, a quieter computer, and bots that keep answering through long days.",
+    "heading": "How to update in 1.0.22",
+    "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.22",
+    "where": "Murage docs → Changelog → What changed in Murage 1.0.22",
+    "url": "https://murage.ai/docs/changelog/v1-0-22#how-to-update-in-1-0-22",
+    "text": "Murage shows an update banner when 1.0.22 is ready, or choose Check for updates in Settings.\n- What's new: https://murage.ai/blog/whats-new-in-murage-1-0-22\n- Download: https://murage.ai/download\n- Changelog: https://murage.ai/changelog"
+  },
+  {
     "id": "changelog/v1-0-3#always-ask-in-1-0-3",
     "title": "What changed in Murage 1.0.3",
     "description": "Always ask reads commands before they run, apps get grants you control, approval cards reach your phone and calls, memory and rooms stay quick and private, and Murage comes with Fuigo 1.0.31.",

@@ -5,7 +5,7 @@ import { seedSessionChecksSlice } from './session-proof.ts';
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Producer owner: store-patchbot (roster revision); consumer owner: recall-scope (views, admission, indexes and lineage).
 // Scheduling recovery repair owner: c4-misc-a2; authority/view owner: recall-scope.
-import { RecallCapacityPending, RecallPreparationPending } from './recall-recovery.ts';
+import { RecallCapacityPending, RecallPacePending, RecallPreparationPending } from './recall-recovery.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { database, databaseGeneration, onDatabaseClose, transaction } from '../database.ts';
@@ -22,7 +22,7 @@ import type { RecallRosterCertificate } from '../store.ts';
 import { teamChangeOpen } from '../team-identities.ts';
 import { scopeRow } from './scope-id.ts';
 import { checkpointFamily } from './checkpoints.ts';
-import { hasRecallJournalWake, hasRecallOldScopes, readRecallOldScopes, recallChangeRangePage, recallOldScopeKey, RECALL_UPKEEP_TOPIC, reclaimMark, reclaimTouched, viewsMark, type RecallOldScope, type RecallRangeCursor } from './recall-view-schema.ts';
+import { hasRecallJournalWake, hasRecallOldScopes, readRecallOldScopes, recallChangeRangePage, recallOldScopeKey, RECALL_UPKEEP_TOPIC, RECALL_UPGRADE_MARK, reclaimMark, reclaimTouched, viewsMark, type RecallOldScope, type RecallRangeCursor } from './recall-view-schema.ts';
 import { armDeadline, disarmDeadline, errorClass, onWake, raise, setWakeProbe, WAKE_PRIORITY, wakeInstalled } from './wake.ts';
 import { settleWal, WAL_ADMISSION_BYTES, walBacklog } from '../wal-maintenance.ts';
 
@@ -40,6 +40,8 @@ const storagePressure=new WeakMap<DatabaseSync,boolean>();
 // demand: the parked queue is bounded, and a demand pushed out of it must still read as refused until its own view exists.
 // Like the known room contexts below, the marks are bounded by the roster's contexts, not by a constant.
 const capacityRefused=new WeakMap<DatabaseSync,Set<string>>();
+/** q1023-upcatch: context keys whose queued build stopped on the build pace at its last step (the queue sets and clears it per step). */
+const paceHeld=new WeakMap<DatabaseSync,Set<string>>();
 function clearCapacityRefusal(db:DatabaseSync,key:string):void {capacityRefused.get(db)?.delete(key);}
 const RECALL_VIEW_LIMIT=128;
 // Only these refusals mean "every view slot is taken". The quota trigger, the scope ceiling and the construction budget raise the same
@@ -115,15 +117,15 @@ export function resolveRecallView(binding: RecallViewBinding, roster: MemoryRost
   const db=database(), key=recallContextKey(binding), known=cache(db,roster).get(key);
   // Only a structurally revisioned roster can prove that an immutable view still describes its current audience.
   // A capacity refusal stays typed, so a waiting turn ends on its card and never runs without recall unannounced.
-  const capacity=()=>{if(capacityRefused.get(db)?.has(key))throw new RecallCapacityPending();};
+  const capacity=()=>{if(capacityRefused.get(db)?.has(key))throw new RecallCapacityPending();if(paceHeld.get(db)?.has(key))throw new RecallPacePending();};
   if (!known || !currentRosterRevision(roster,known)) {
-    queueRecallContext(binding,roster); capacity(); throw new RecallPreparationPending();
+    demandRecallContext(binding,roster); capacity(); throw new RecallPreparationPending();
   }
   try { if(assertRecallView(db,known.handle,binding)!==known.epoch)throw new RecallPreparationPending(); }
-  catch { queueRecallContext(binding,roster); capacity(); throw new RecallPreparationPending(); }
+  catch { demandRecallContext(binding,roster); capacity(); throw new RecallPreparationPending(); }
   // `issued`: the caller already holds an access issued from a view and only checks it against this one. A scope row created since is in
   // neither, so the reader goes on while the rebuild is queued; a new issuance waits for the rebuilt view.
-  if (known.mark!==scopeMark(db)) { queueRecallContext(binding,roster); if (!issued) { capacity(); throw new RecallPreparationPending(); } }
+  if (known.mark!==scopeMark(db)) { demandRecallContext(binding,roster); if (!issued) { capacity(); throw new RecallPreparationPending(); } }
   return known;
 }
 /** Reader lease owner: askcards-flake-b; release owner: the issuing capability's turn teardown. */
@@ -1200,7 +1202,8 @@ export function prepareRecallContextSync(botId: string,threadId: string,roster: 
  * `hydrateOnly` (the startup sweep, fablehunt-1020q T2): a context that already has a persisted view is hydrated or left alone, never rebuilt.
  * A full build copies every record and term of the reader's scopes; the startup sweep rebuilding every persisted context after any epoch move
  * wrote 12-21 GB per start. A stale persisted context stays refused (fail closed) until a reader demands it (resolveRecallView queues a
- * waiting build) or a structural writer queues the roster again. Contexts that have no persisted view yet are still built (first start). */
+ * waiting build) or a structural writer queues the roster again. Contexts that have no persisted view yet are still built (first start),
+ * except on a file where the upgrade drop ran (q1022-upgradecatchup, see below). */
 function* prepareContextSteps(binding:RecallViewBinding,roster:MemoryRoster,waiting=true,hydrateOnly:()=>boolean=()=>false):Generator<void> {
   const source=roster as CertifiedRoster,db=database(),generation=databaseGeneration(),revision=roster.memoryRosterRevision;
   if(source.recallRosterCertificate) {
@@ -1208,11 +1211,17 @@ function* prepareContextSteps(binding:RecallViewBinding,roster:MemoryRoster,wait
     const until=Date.now()+20_000;
     while(!source.recallRosterCertificate()) {
       if(generation!==databaseGeneration() || revision!==roster.memoryRosterRevision || Date.now()>until)throw new RecallPreparationPending();
-      contextStepIdle=true;yield;
+      contextStepIdle=true;contextStepGate=true;yield;
     }
     if(yield* hydrateRecallViewSteps(binding,roster))return;
   }
   if(hydrateOnly() && db.prepare('SELECT 1 FROM memory_recall_contexts WHERE context_key=?').get(recallContextKey(binding)))return;
+  // q1022-upgradecatchup (MAIN-RULING warm-active-only, bound to this lane by MAIN 2026-11-25): on a file whose leftover views were
+  // dropped (recallWarmActiveOnly), a view is built for a turn that needs it. Warming there (the startup sweep, the enumeration after
+  // a roster change) hydrates what is persisted and builds only a context a reader asked for in the last RECALL_WARM_ACTIVE_MS
+  // (W-WARM); building every context of the roster on the first start over such a store was the 847-2317 MB/min catch-up. A context
+  // nobody asked for is built by the first turn that does. A file no drop ran on warms as before (every build under the build pace).
+  if(!waiting && recallWarmActiveOnly(db) && !recentlyDemanded(db,recallContextKey(binding)))return;
   // Advance bounded reclamation with construction; timer-only cleanup can lag behind new generations.
   // Collection may retire this publication without turning its existing demand into a new admission.
   const prior=db.prepare('SELECT view_id FROM memory_recall_contexts WHERE context_key=?').get(recallContextKey(binding));
@@ -1225,8 +1234,12 @@ function* prepareContextSteps(binding:RecallViewBinding,roster:MemoryRoster,wait
     storagePressure.set(db,waiting || storagePressure.get(db)===true);
     if(!waiting)throw viewCapRefusal();
     if(hasActiveReader(db,String(prior?.view_id??''),recallContextKey(binding)))storagePressure.delete(db);
+    const sliceBefore=reclaimClock.written();
     if(collectRecallViewSlice(db)){storagePressure.set(db,true);throw viewCapRefusal();}
     reclaimed=true;
+    // q1022-upgradecatchup: the cap reclaim of a waiting build is paced like the build itself, one slice per admission
+    buildCharge(buildPace(db),reclaimClock.written()-sliceBefore);
+    while(!buildAdmitted(buildPace(db))){contextStepIdle=true;contextPaceWait=true;yield;}
     yield;
   }
   storagePressure.delete(db);
@@ -1258,11 +1271,12 @@ function* prepareContextSteps(binding:RecallViewBinding,roster:MemoryRoster,wait
       // recallcap-1020-n5b (owner copy, minutes 7 and 19 at 1180/1226 MiB: source recall-build at 798 MB/min on top of reclaim and the turn):
       // a waiting reader's build and a speculative one are charged to the same shared bucket as a woken build, so no build writes unpaced
       // on top of the reclaimer and one minute stays inside the bucket's refill.
-      {const after=reclaimClock.written();reclaim.lastWritten=after;reclaimCharge(reclaim,after-before,turnOpen || ioBudget.ownerWriteOpen());}
+      {const after=reclaimClock.written();reclaim.lastWritten=after;reclaimCharge(reclaim,after-before,turnOpen || ioBudget.ownerWriteOpen());buildCharge(buildPace(db),after-before);}
       if(done)break;
       if(!admitted && build.phase!=='oracle'){admitted=true;if(admitRecallBuild(build,waiting))continue;}
       // Every queued build also stays off the WAL gate (reclaimWalHeld) and is paced by the reclaimer's bucket.
-      while(reclaimWalHeld(database()) || !reclaimAdmitted(reclaim,reclaimClock.now())){contextStepIdle=true;yield;}
+      while(reclaimWalHeld(database()) || !reclaimAdmitted(reclaim,reclaimClock.now())){contextStepIdle=true;contextStepGate=true;yield;}
+      while(!buildAdmitted(buildPace(db))){contextStepIdle=true;contextPaceWait=true;yield;}
       yield;
     }
     sourced(()=>publishRecallView(build));
@@ -1272,16 +1286,71 @@ function* prepareContextSteps(binding:RecallViewBinding,roster:MemoryRoster,wait
 }
 export async function prepareRecallContext(botId: string,threadId: string,roster: MemoryRoster,notOwnerAudience=false): Promise<void> {
   const steps=prepareContextSteps({botId,threadId,humanPrincipal:threadHumanPrincipal(threadId),notOwnerAudience},roster);
-  try {while(!steps.next().done)await new Promise<void>(resolve=>setImmediate(resolve));}
+  try {for(;;){contextPaceWait=false;if(steps.next().done)break;const paced=contextPaceWait;await new Promise<void>(resolve=>paced?setTimeout(resolve,RECALL_PACE_WAIT_MS):setImmediate(resolve));}}
   finally {steps.return(undefined);}
 }
+/** q1022-upgradecatchup: when a reader last asked for a context (a waiting demand), per database. Warming builds only these. */
+export const RECALL_WARM_ACTIVE_MS=15*60_000;
+const demandedAt=new WeakMap<DatabaseSync,Map<string,number>>();
+function noteDemand(db:DatabaseSync,key:string):void {
+  let seen=demandedAt.get(db);if(!seen)demandedAt.set(db,seen=new Map());
+  seen.delete(key);if(seen.size>=4096)seen.delete(seen.keys().next().value!);
+  seen.set(key,Date.now());
+}
+/** True on a file where the one-time drop of an earlier release's views ran (the mark's `skipped` column, recall-view-schema.ts). */
+const warmActiveOnly=new WeakMap<DatabaseSync,boolean>();
+function recallWarmActiveOnly(db:DatabaseSync):boolean {
+  let lazy=warmActiveOnly.get(db);
+  if(lazy===undefined)warmActiveOnly.set(db,lazy=Number(db.prepare('SELECT skipped FROM transcript_index_state WHERE name=?').get(RECALL_UPGRADE_MARK)?.skipped??0)===1);
+  return lazy;
+}
+function recentlyDemanded(db:DatabaseSync,key:string):boolean {const at=demandedAt.get(db)?.get(key);return at!==undefined && Date.now()-at<RECALL_WARM_ACTIVE_MS;}
+/** q1022-upgradecatchup: every queued view build (a waiting reader's too; not the synchronous refresh inside a writer's commit,
+ *  prepareRecallContextSync), the reclaim a waiting build does at the view cap and the steady-state reclaimer write under one
+ *  pace, RECALL_BUILD_BYTES_PER_MINUTE of measured process bytes, well inside the 50 MiB foreground minute. The 700 MB/min reclaim
+ *  bucket they also draw on never held a build back. A turn never waits on this: its reader sees "catching up" (the held line) and the
+ *  reply goes out; the view is ready a little later. A paced build waits on a timer (RECALL_PACE_WAIT_MS), never on the next immediate. */
+export const RECALL_BUILD_BYTES_PER_MINUTE=24*1024*1024,RECALL_BUILD_BUCKET_ROOM=2*1024*1024,RECALL_PACE_WAIT_MS=100;
+interface BuildPace {tokens:number;refilledAt:number}
+const buildPaces=new WeakMap<DatabaseSync,BuildPace>();
+let buildBytesPerMinute=RECALL_BUILD_BYTES_PER_MINUTE;
+export function setRecallBuildPaceForTest(bytesPerMinute?:number):void {buildBytesPerMinute=bytesPerMinute??RECALL_BUILD_BYTES_PER_MINUTE;}
+function buildPace(db:DatabaseSync):BuildPace {let pace=buildPaces.get(db);if(!pace)buildPaces.set(db,pace={tokens:RECALL_BUILD_BUCKET_ROOM,refilledAt:reclaimClock.now()});return pace;}
+function buildAdmitted(pace:BuildPace):boolean {
+  // the reclaimer's clock (the process clock; a test's injected one), so the steady-state reclaimer and the builds share one time base
+  if(buildBytesPerMinute===Infinity)return true; // a fixture that opened the pace (setRecallBuildPaceForTest(Infinity))
+  const now=reclaimClock.now(),ms=now-pace.refilledAt;
+  if(ms>0)pace.tokens=Math.min(RECALL_BUILD_BUCKET_ROOM,pace.tokens+ms*buildBytesPerMinute/60_000);
+  if(ms!==0)pace.refilledAt=now;
+  return pace.tokens>0;
+}
+// The meter counts every write in the process (the start-up files worker writes GBs next to a slice), so the debt is floored at one
+// minute of the pace, like the reclaim bucket's (reclaimCharge): one polluted reading holds builds and reclaim for a minute, not hours.
+function buildCharge(pace:BuildPace,bytes:number):void {if(Number.isFinite(bytes)&&bytes>0)pace.tokens=Math.max(-Math.max(RECALL_BUILD_BUCKET_ROOM,buildBytesPerMinute),pace.tokens-bytes);}
+// Set by a step that waits for the build pace, so the queue asks again on a timer.
+let contextPaceWait=false;
 /** cause18e: the context keys whose first build this process already charged to the one-time seed source (prepareContextSteps). */
 const seeded=new WeakMap<DatabaseSync,Set<string>>();
 // Set by a step that only waits on other work (roster certification), so the queue does not spin for it.
 let contextStepIdle=false;
+// q1022-recallperf item 2 (HIDDEN-COST-fable H2): set by a step that waits on a gate (the reclaim bucket, the WAL gate, roster certification).
+// The queue looks again after RECALL_GATE_WAIT_MS, a waiting reader's build too, instead of on the next immediate (a full core while it waits).
+let contextStepGate=false;
+const RECALL_GATE_WAIT_MS=100;
+// A queue asleep on a gate; the reclaimer wakes it once its bucket would admit a demanded build again (recallReclaimStep), so a refill is not
+// waited out.
+const gateWakes=new Set<()=>void>();
 interface QueuedContext {binding:RecallViewBinding;roster:MemoryRoster;revision:number;steps?:Generator<void>;startup?:boolean;retries?:number}
 interface ContextQueue {waiting:Map<string,QueuedContext>;speculative:Map<string,QueuedContext>;parked:Map<string,QueuedContext>;scheduled:boolean;generation:number}
 const queued=new WeakMap<DatabaseSync,ContextQueue>();
+/** MAIN-RULING 2026-11-25T12:40:11Z (a turn never fails or loses memory because the app was idle): a reader that finds its view not
+ *  ready (a turn, an owner action, the first turn after a restart) is ACTIVE work. Its demand makes the minute active BEFORE the build
+ *  is requested (io-budget.ts noteRecallDemand), so the warming, the applier and the upkeep an idle minute parked (idleQuiet) run with
+ *  it; the demand itself is a waiting item, which the idle hold never parks. Only warming nobody waits on stays idle work. */
+function demandRecallContext(binding: RecallViewBinding,roster: MemoryRoster): void {
+  ioBudget.noteRecallDemand();
+  queueRecallContext(binding,roster);
+}
 function queueRecallContext(binding: RecallViewBinding,roster: MemoryRoster,waiting=true,startup=false): void {
   if(roster.memoryRosterRevision===undefined)return;
   const db=database();let queue=queued.get(db);
@@ -1294,7 +1363,7 @@ function queueRecallContext(binding: RecallViewBinding,roster: MemoryRoster,wait
   // Demand (or a structural queue) for a key the startup sweep holds takes the ordinary path from its next start.
   else if(item.startup && (waiting || !startup))item.startup=false;
   // A parked demand asks again for a waiting reader; warming never wakes it.
-  if(waiting){queue.speculative.delete(key);queue.parked.delete(key);queue.waiting.set(key,item);}else if(!queue.waiting.has(key)&&!queue.parked.has(key))queue.speculative.set(key,item);
+  if(waiting){noteDemand(db,key);queue.speculative.delete(key);queue.parked.delete(key);queue.waiting.set(key,item);}else if(!queue.waiting.has(key)&&!queue.parked.has(key))queue.speculative.set(key,item);
   scheduleContextQueue(db,queue);
 }
 /** A waiting demand refused by a store full of live views rests here. A released reader, a finished build or
@@ -1316,11 +1385,23 @@ function scheduleContextQueue(db:DatabaseSync,queue:ContextQueue):void {
   // Context steps run under their own source, never the route that queued them (a timer or immediate inherits its creator's context).
   const advance=()=>ioBudget.withSource('recall-build',()=>{
     if(queue.generation!==databaseGeneration()) {for(const items of [queue.waiting,queue.speculative,queue.parked]){for(const entry of items.values())entry.steps?.return(undefined);items.clear();}queue.scheduled=false;return;}
+    // idle DO LESS (io-budget.ts idleQuiet): no background build step (warming) on an idle minute; the queue looks again on the room
+    // wait (no timer of its own, W-A-TIMER), and a reader's demand (a turn: the minute is active) is taken at that look
+    // MAIN-RULING 2026-11-25T12:40:11Z: the boot/restart sweep (item.startup: the first enumeration of this database's roster) is what
+    // makes every view ready for the first turn or owner action after a restart, so it is ACTIVE work and is not held; it keeps its
+    // room pacing. Warming queued later (a roster change while idle) is background and stays held.
+    let boot:[string,QueuedContext]|undefined;
+    idleWait=false;
+    if(!queue.waiting.size && ioBudget.idleQuiet()) {
+      for(const entry of queue.speculative)if(entry[1].startup){boot=entry;break;}
+      idleWait=!boot;
+      if(idleWait){again(true);return;}
+    }
     const items=queue.waiting.size?queue.waiting:queue.speculative;
-    const next=items.entries().next();
+    const next:IteratorResult<[string,QueuedContext]>=boot?{done:false,value:boot}:items.entries().next();
     if(next.done){queue.scheduled=false;return;}
     const [key,item]=next.value;
-    contextStepIdle=false;roomWait=false;
+    contextStepIdle=false;contextStepGate=false;roomWait=false;contextPaceWait=false;
     try {
       // Presentation saves also advance the roster revision. Cancel the old proof,
       // but retain this demand under the live revision even when no structural
@@ -1339,7 +1420,7 @@ function scheduleContextQueue(db:DatabaseSync,queue:ContextQueue):void {
         // reclaim-1020-n1: asked again on a timer, never on the next immediate: re-asking every loop turn ran these two probes 836,863 times a
         // minute on the owner copy (100% of a core) for as long as the demand waited.
         contextStepIdle=true;roomWait=true;
-      } else {const current=item;item.steps??=prepareContextSteps(item.binding,item.roster,items===queue.waiting,()=>current.startup===true);if(item.steps.next().done)items.delete(key);}
+      } else {const current=item;item.steps??=prepareContextSteps(item.binding,item.roster,items===queue.waiting,()=>current.startup===true);paceHeld.get(db)?.delete(key);if(item.steps.next().done)items.delete(key);else if(contextPaceWait){let held=paceHeld.get(db);if(!held)paceHeld.set(db,held=new Set());held.add(key);}}
     } catch(error) {
       item.steps?.return(undefined);items.delete(key);/* Refused until the next demand or structural event. */
       if(error instanceof RecallRoomPending) {
@@ -1371,9 +1452,17 @@ function scheduleContextQueue(db:DatabaseSync,queue:ContextQueue):void {
   });
   // A turn is waiting on a waiting demand, so its bounded steps run on the next loop turn even when nothing else
   // wakes the process. Warming and steps that only wait on other work never hold the loop.
-  let roomWait=false;
+  let roomWait=false,idleWait=false;
   const again=(idle:boolean)=>{
-    if(roomWait && !queue.waiting.size){setTimeout(advance,RECALL_ROOM_WAIT_MS).unref();return;}
+    if(contextPaceWait){contextPaceWait=false;setTimeout(advance,RECALL_PACE_WAIT_MS).unref();return;}
+    if((roomWait||idleWait) && !queue.waiting.size){setTimeout(advance,RECALL_ROOM_WAIT_MS).unref();return;}
+    const gate=contextStepGate;contextStepGate=false;
+    if(gate) {
+      let fired=false;
+      const fire=()=>{if(fired)return;fired=true;clearTimeout(timer);gateWakes.delete(wake);advance();},wake=()=>{setImmediate(fire);};
+      const timer=setTimeout(fire,RECALL_GATE_WAIT_MS);if(idle||!queue.waiting.size)timer.unref();
+      gateWakes.add(wake);return;
+    }
     const next=setImmediate(advance);if(idle||!queue.waiting.size)next.unref();
   };
   again(false);
@@ -1490,6 +1579,8 @@ function runRecallApplier(_context?: unknown,force=false): void {
     // No bus on this connection (a read-only start, a process turned read-only, a failed install): nothing can be written or woken.
     if(!fleet.woken || !wakeInstalled(db))return;
     if(db.isTransaction){armDeadline('journal',Date.now()+RECALL_APPLIER_HELD_MS);return;}
+    // idle DO LESS (io-budget.ts idleQuiet): the applier writes no view rows on an idle minute; it runs at the next minute's look
+    if(!force && ioBudget.idleQuiet()){armDeadline('journal',Date.now()+ioBudget.nextAdmissionMs());return;}
     // F3: the retry after a failed run has already waited its delay (1 s, doubling); its deadline runs the page, not one more pace on
     // top, so the first retry lands within one idle wait (1 s). Wakes before the retry is due keep the pace.
     const retryDue=applierRetryMs>0 && Date.now()>=applierRetryAt;
@@ -1595,6 +1686,9 @@ const RECALL_REQUEST_TOPIC='recall-view-request';
 const requestedViews:Array<{db:DatabaseSync;generation:number;key:string;view:RecallViewHandle;queue:Set<string>}>=[];
 let requestSubscription:(()=>void)|undefined;
 function runRequestedMaintenance(): void {
+  // idle DO LESS does NOT hold this (MAIN-RULING 2026-11-25T12:40:11Z): a request is filed only by a reader that is waiting on its own
+  // view (server/index.ts buildMemoryBundle: a turn, a Keep after a restart), which retries for about a second and then fails with
+  // MEMORY_RECALL_UNAVAILABLE. One bounded page of that reader's view is active work on any minute; background upkeep stays paused.
   const item=requestedViews.shift();
   if(!item)return;
   item.queue.delete(item.key);
@@ -1714,6 +1808,8 @@ function runRecallUpkeep(): void {
     // Raised from inside a writer's statement: a transaction still open on a later turn (one held across awaits) is not joined, or
     // a rollback of the owner's work would undo a reclaim step whose in-memory state has moved on.
     if(db.isTransaction){armDeadline(RECALL_UPKEEP_TOPIC,now+RECALL_APPLIER_HELD_MS);return;}
+    // idle DO LESS (io-budget.ts idleQuiet): no reclaim, collection or rider writes on an idle minute; the upkeep looks at the next minute
+    if(ioBudget.idleQuiet()){armDeadline(RECALL_UPKEEP_TOPIC,now+ioBudget.nextAdmissionMs());return;}
     // The paced reclaimer (recalldesign-1020-n1) frees crash leftovers, superseded, stale, duplicate and (for a waiting demand) cold views. Only
     // when it has nothing to free does the 128-view cap retire one idle context, which the reclaimer then frees, paced.
     const look=reclaimLook(db);
@@ -1753,7 +1849,10 @@ export function runRecallUpkeepForTest(): void { const on=applierOn;applierOn=tr
 export function startRecallViewMaintenance(): void {
   if(!unsubscribeUpkeep)unsubscribeUpkeep=[
     onWake('journal',runRecallApplier,{priority:WAKE_PRIORITY.applier,name:'recall-applier'}),
-    onWake(RECALL_UPKEEP_TOPIC,runRecallUpkeep,{priority:WAKE_PRIORITY.background,name:'recall-upkeep'})];
+    onWake(RECALL_UPKEEP_TOPIC,runRecallUpkeep,{priority:WAKE_PRIORITY.background,name:'recall-upkeep'}),
+    // idle DO LESS: the first turn after an idle stretch (the verdict turns active) runs the applier, requested maintenance and the upkeep
+    // an idle minute paused to the next minute's look on that turn, not at the minute's end
+    ioBudget.onActiveMinute(()=>{raise('journal');raise(RECALL_UPKEEP_TOPIC);})];
   if(!closeHooked){closeHooked=true;onDatabaseClose(stopRecallViewMaintenance);}
   if(!applierOn){applierOn=true;raise('journal');raise(RECALL_UPKEEP_TOPIC);}
 }
@@ -1858,7 +1957,7 @@ interface RoomDemand {bytes:number;epoch:number;revision:number;item?:QueuedCont
 interface ReclaimState {slice:number;tokens:number;refilledAt:number;lastCost:number;pausedUntil:number;demanded:number;minute:number;minuteBase:number;lastWritten:number;victim?:Victim;
   /** cause18-idleperf: the change mark and arguments of the last victim choice that found none; progressed: a victim was marked or sliced since
    *  the last choice that found none (a step that only waits on the bucket or the log gate keeps the value it had) */
-  noVictim?:string;progressed?:boolean;demands:Map<string,RoomDemand>;woken:Set<string>;quotaRefused:Map<string,{epoch:number;revision:number;inUse:number}>}
+  noVictim?:string;progressed?:boolean;demands:Map<string,RoomDemand>;woken:Set<string>;quotaRefused:Map<string,{epoch:number;revision:number;inUse:number;at:number}>}
 export interface RecallReclaimEvent {kind:'mark'|'slice'|'drop'|'busy'|'refuse'|'wait'|'adopt'|'admit'|'wal'|'yield';cls?:RecallReclaimClass;viewId?:string;table?:string;rows?:number;holdMs?:number;source?:string;bytes?:number;free?:number}
 const reclaimStates=new WeakMap<DatabaseSync,ReclaimState>();
 const reclaimListeners=new Set<(event:Readonly<RecallReclaimEvent>)=>void>();
@@ -1884,8 +1983,23 @@ function reclaimIdle(db:DatabaseSync,viewId:string,contextKeys:readonly string[]
 function viewContextKeys(db:DatabaseSync,viewId:string,generation:string):string[] {
   return db.prepare('SELECT context_key FROM memory_recall_contexts WHERE view_id=? AND generation=?').all(viewId,generation).map(row=>String(row.context_key));
 }
-/** Charged bytes of one view (the storage triggers' arithmetic), counted over its key prefix. */
+/** Charged bytes of one view (the storage triggers' arithmetic). Read from the connection's trigger-kept counter (recall-view-schema.ts
+ *  RECALL_VIEW_CHARGE); a view without one is counted over its key prefix once and seeded. A commit by another connection empties the counters. */
+const chargeVersion=new WeakMap<DatabaseSync,number>();
 function chargedViewBytes(db:DatabaseSync,viewId:string,generation:string):number {
+  const counted=!!db.prepare("SELECT 1 FROM sqlite_temp_schema WHERE type='table' AND name='recall_view_charge'").get();
+  if(counted) {
+    const version=Number(db.prepare('PRAGMA data_version').get()!.data_version);
+    if(chargeVersion.get(db)!==version){db.prepare('DELETE FROM temp.recall_view_charge').run();chargeVersion.set(db,version);}
+    const known=db.prepare('SELECT bytes FROM temp.recall_view_charge WHERE view_id=? AND generation=?').get(viewId,generation);
+    if(known)return Number(known.bytes);
+  }
+  const bytes=countViewBytes(db,viewId,generation);
+  if(counted)db.prepare('INSERT OR REPLACE INTO temp.recall_view_charge VALUES(?,?,?)').run(viewId,generation,bytes);
+  return bytes;
+}
+export function recallChargedViewBytesForTest(db:DatabaseSync,view:Readonly<Record<string,unknown>>):number {return chargedViewBytes(db,String(view.view_id),String(view.generation));}
+function countViewBytes(db:DatabaseSync,viewId:string,generation:string):number {
   let bytes=Number(db.prepare('SELECT coalesce(sum(512+4*length(CAST(term AS BLOB))),0) AS n FROM memory_recall_view_terms WHERE view_id=? AND generation=?').get(viewId,generation)!.n);
   for(const [table] of RECLAIM_TABLES.slice(1))if(table!=='memory_recall_thread_readers')bytes+=512*Number(db.prepare(`SELECT count(*) AS n FROM ${table} WHERE view_id=? AND generation=?`).get(viewId,generation)!.n);
   return bytes;
@@ -2045,7 +2159,7 @@ export function recallReclaimStep(db:DatabaseSync):boolean {
     wakeRoomDemands(db,state);
     // recallcap-1020-n4a (Fable review of 892d3e4d6e): a demanded build outranks background reclaim. While one is in flight and no demand is
     // short of room, no victim is chosen, so the bucket and the copy's room (slot 30) are the build's; reclaim resumes when it publishes.
-    if(state.demanded>0){const need=demandRoom(state);if(need===0 || limits.quota-recallStorageBytes(db)>=need){reclaimEvent({kind:'yield'});return true;}}
+    if(state.demanded>0){const need=demandRoom(state);if(need===0 || limits.quota-recallStorageBytes(db)>=need){reclaimEvent({kind:'yield'});if(gateWakes.size && reclaimAdmitted(state,reclaimClock.now()))for(const wake of [...gateWakes])wake();return true;}}
     // A minute whose process writes already passed RECLAIM_MINUTE_YIELD_BYTES holds reclaim after an owner write for the rest of that minute.
     // It reuses the meter readings the slices take (lastWritten), so it never reads the meter itself; a minute with no reading counts 0.
     const minute=Math.floor(now/60_000);
@@ -2056,6 +2170,10 @@ export function recallReclaimStep(db:DatabaseSync):boolean {
     try {
       while(performance.now()-tickStart<RECLAIM_TICK_MS) {
         if(!reclaimAdmitted(state,reclaimClock.now()))return true;
+        // q1022-upgradecatchup (MAIN 2026-11-25: the steady-state reclaimer comes off the 700 MB/min bucket): every slice also waits for
+        // the build pace it shares with the builds (RECALL_BUILD_BYTES_PER_MINUTE), so reclaim and builds together stay inside the
+        // 50 MiB foreground minute. The 700 MB/min bucket above is only the outer bound now (and the held log copy's room).
+        if(!buildAdmitted(buildPace(db)))return true;
         if(reclaimWalHeld(db)){reclaimEvent({kind:'wal'});return true;}
         const used=recallStorageBytes(db),need=demandRoom(state);
         const demand=need>0 && limits.quota-used<need;
@@ -2075,7 +2193,7 @@ export function recallReclaimStep(db:DatabaseSync):boolean {
           victim.marked=true;state.progressed=true;reclaimEvent({kind:'mark',cls:victim.cls,viewId:victim.viewId,source:ioBudget.currentSource()});
         } else {state.progressed=true;if(reclaimVictimSlice(db,state,victim)){state.victim=undefined;wakeRoomDemands(db,state);}}
         const after=reclaimClock.written();state.lastWritten=after;
-        reclaimCharge(state,after-before);
+        reclaimCharge(state,after-before);buildCharge(buildPace(db),after-before);
       }
       return true;
     } catch(error) {
@@ -2152,17 +2270,19 @@ function admitRecallBuild(build:Build,waiting:boolean):boolean {
   // Speculative warming keeps a half-quota ceiling and never asks for room (it never triggers class E).
   if(!waiting){if(bytes>limits.quota/2 || bytes+limits.headroom>free)throw new Error('MEMORY_RECALL_STORAGE_LIMIT');return false;}
   const inUse=inUseBytes(db,build.handle.viewId);
-  if(bytes>limits.quota-inUse){state.quotaRefused.set(build.key,{epoch:build.epoch,revision:build.revision,inUse});reclaimEvent({kind:'refuse',bytes});throw new RecallQuotaRefused();}
+  if(bytes>limits.quota-inUse){state.quotaRefused.set(build.key,{epoch:build.epoch,revision:build.revision,inUse,at:reclaimClock.now()});reclaimEvent({kind:'refuse',bytes});throw new RecallQuotaRefused();}
   if(bytes+limits.headroom>free){state.demands.set(build.key,{bytes,epoch:build.epoch,revision:build.revision});reclaimEvent({kind:'wait',bytes,free,source:ioBudget.currentSource()});throw new RecallRoomPending();}
   reclaimEvent({kind:'admit',bytes,free,source:ioBudget.currentSource()});
   return false;
 }
-/** Before any build for a waiting demand: a demand already refused stays refused (no build, no evictions) until the epoch or roster moves or the
- *  bytes in use drop; a demand still waiting for room does not start a second build. */
+/** How long a quota refusal stands with nothing else moving (q1022-recallperf item 5): past it the next demand is admitted afresh. */
+export const RECALL_QUOTA_RETRY_MS=10*60_000;
+/** Before any build for a waiting demand: a demand already refused stays refused (no build, no evictions) until the epoch or roster moves, the
+ *  bytes in use drop or RECALL_QUOTA_RETRY_MS has passed; a demand still waiting for room does not start a second build. */
 function recheckRecallDemand(db:DatabaseSync,key:string,revision:number|undefined):void {
   const state=reclaimState(db),refused=state.quotaRefused.get(key);
   if(refused) {
-    if(refused.epoch===recallAuthorityEpoch(db) && refused.revision===revision && inUseBytes(db)>=refused.inUse)throw new RecallQuotaRefused();
+    if(reclaimClock.now()-refused.at<RECALL_QUOTA_RETRY_MS && refused.epoch===recallAuthorityEpoch(db) && refused.revision===revision && inUseBytes(db)>=refused.inUse)throw new RecallQuotaRefused();
     state.quotaRefused.delete(key);
   }
   const demand=state.demands.get(key);

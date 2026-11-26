@@ -453,7 +453,10 @@ it("T9/T37 crash and registry recreation retain the original stamp without redis
   expect((await messages()).find(m => m.id === owner.id).dispatchedIn).toBe(owner.dispatchedIn);
   expect(rows().filter(r => r.event === "prompt")).toHaveLength(1);
   expect((await new ToolLimitStore(file).get("a".repeat(64)))?.limit).toBe(40);
-  await recallReady(bot, bot.threadId);
+  // q1022-idlefix (MAIN-RULING 2026-11-25T12:40:11Z): the bounded fixture wait is the guarded behaviour here: after the crash and the
+  // restart, with nobody active, the bot's recall view is ready for the new send. Named assertion, not a fixture Error.
+  const recall = await recallReady(bot, bot.threadId).then(() => "ready", (error: unknown) => String((error as Error)?.message ?? error));
+  expect(recall, "after a crash and restart on an idle minute the bot's recall view is ready for the next send (a turn never loses memory because the app was idle)").toBe("ready");
   expect((await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "Explicit authorized new send" })).status).toBe(202);
   await expect.poll(() => rows().filter(r => r.event === "prompt").length, { timeout: 20000 }).toBe(2);
   await expect.poll(async () => (await api("GET", "/api/bots?messages=0")).body.bots.find((b: any) => b.id === bot.id).busy, { timeout: 20000 }).toBe(false);

@@ -23,7 +23,8 @@ export function forgetMemory(ticket: object, target: {kind:"source"|"record";id:
   const {result,pending}=forgetInTransaction(ticket,target);
   // What the forget left to do is a durable job committed with it (memory-revocation.ts): the runner takes it from here, in short
   // slices, and a restart resumes it. Readers are already protected by the deny facts committed above.
-  if(pending)wakeMemoryRevocation(database);
+  // the owner's own action: it also resumes a runner parked on a storage failure (human-bounded, never a loop)
+  if(pending)wakeMemoryRevocation(database,undefined,true);
   // The derived cleanup is not owner-gated (no engine call): the worker is told at once, not at its next idle sweep.
   if(result.derivedCleanup=="pending")notifyMemoryWork();
   return result;

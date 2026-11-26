@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { createLabelStream, scanLabelDelta, type LabelStream } from "../shared/md-secret-label.mjs";
 import { scanTurnText } from "./redact.ts";
-import { A2_STREAM, A2_WHOLE, CONTEXT_LIMIT, LOST, ScanMeter, ScanLimit, checkTurnUnit, decide, openAfter, lfDecision, joinItems, certifyRelease, type Scanner, type ChainContext, type CertifiedRelease } from "./redact-stream-release.ts";
+import { maskedSpanValues } from "./harness/masked-values.ts";
+import { A2_STREAM, A2_WHOLE, CONTEXT_LIMIT, LOST, ScanMeter, ScanLimit, checkTurnUnit, decide, openAfter, lfDecision, joinItems, certifyRelease, PROBES, type Scanner, type ChainContext, type CertifiedRelease, type ReleaseDecision } from "./redact-stream-release.ts";
 export { checkTurnUnit } from "./redact-stream-release.ts";
 
 // PROVISIONAL INTERFACE: F1/F2 are not in base contracts.ts (owned by 1B).
@@ -17,7 +18,13 @@ export type TextCarrier = Readonly<{ path: ManifestPath; stream: HostStreamKey; 
 export type ManifestBatch = Readonly<{ envelope: HostEnvelope; variant: string; carriers: readonly TextCarrier[]; controls: Readonly<Record<string, unknown>>; terminal?: "complete" | "cancel" | "exit" }>;
 export type SafeTextOperation = CertifiedRelease;
 /** withheld: some text of this turn was withheld UNSCANNED (design 5.4 BLIND): the turn is not masked, yet its raw text is not proven clean. */
-export type PolicyDecision = Readonly<{ masked: boolean; exhausted: boolean; operations: readonly SafeTextOperation[]; withheld?: boolean }>;
+export type PolicyDecision = Readonly<{ masked: boolean; exhausted: boolean; operations: readonly SafeTextOperation[]; withheld?: boolean; latch?: LatchPayload }>;
+/** 1.0.22 cause B: what the policy's own latch found (deep1022-causeB-design/DESIGN.md 3.1). `hit`: a scan found a secret; `found` is
+ * the value text of that scan's spans (empty when the label is out and its value is not yet). `unproven`: the turn latched because
+ * something could not be proven clean (lost context, a take-back past its bounds, a completion that is not the stream's
+ * continuation, too many open readings, an unfinished scan): no list of values can be claimed. `found` holds raw text only until
+ * the collector's intake has read it; it is never stored or logged. */
+export type LatchPayload = Readonly<{ kind: "hit" | "unproven"; found: readonly string[] }>;
 export interface TurnTextPolicy {
   admit(cap: TurnAdmission): void;
   consume(cap: TurnAdmission | undefined, batch: ManifestBatch): PolicyDecision;
@@ -29,19 +36,35 @@ export interface TurnTextPolicy {
 // T1-T3, T5-T8). The field table (retainedStreams/globalStreams) stays until the next build step (T4).
 export const TURN_TEXT_LIMITS = Object.freeze({ retainedStreams: 2048, globalStreams: 4096 });
 const MARKER = "«redacted»";
-type Stream = { path: string; key: string; region: string; revision: number; scanner: LabelStream; pending: string; lfEnd: number; wordEnd: number; emitted: string | undefined; started: boolean; completed: boolean; snapshot?: string; queued: number; target?: Target; d: number; decisions: number; deferred: boolean; resume?: { end: number; partial: string } };
-type Target = { items: Stream[]; last?: string; context: ChainContext; blind?: boolean };
+// back: unreleased text of this item the engine took back (retract), one piece per take-back, since the item's last release.
+type Stream = { path: string; key: string; region: string; revision: number; scanner: LabelStream; pending: string; lfEnd: number; wordEnd: number; emitted: string | undefined; started: boolean; completed: boolean; snapshot?: string; queued: number; target?: Target; d: number; decisions: number; deferred: boolean; resume?: { end: number; partial: string }; back?: string[]; pieces?: string[] };
+// alts: other open ways to read what precedes the chain's next item: tails that hold text an item took back (complete). `context` is
+// always what the audience was shown.
+type Target = { items: Stream[]; last?: string; context: ChainContext; blind?: boolean; alts?: string[] };
+/** How many take-backs one item, and open alternative tails one chain, may carry. Past it the turn fails closed. */
+const BACK_PIECES = 8, ALT_TAILS = 4;
 // shed: keys of released fields a full table let go (see letGo). A let-go key is never treated as a fresh field.
 // blind: stream keys of a BLIND chain that already carry their one marker. withheld: the turn holds unscanned withheld text.
 type Turn = { streams: Map<string, Stream>; targets: Map<string, Target>; pending: number; history: number; shed: Set<string>; blind: Set<string>; withheld: boolean };
 /** How many let-go keys one turn remembers. Past it nothing more is let go: a new field is then withheld alone. */
 const SHED_KEYS = 16_384;
 export type TurnTextPolicyOptions = { separateItemRegions?: boolean; contextFor?: (cap: TurnAdmission, target: string) => ChainContext; traceDecision?: (event: Readonly<{ stream: string; size: number; runningMax: number }>) => void; scan?: Scanner; streamAllowance?: number; wholeAllowance?: number; contexts?: Readonly<Record<string, ChainContext>> };
-const decision = (masked: boolean, exhausted: boolean, operations: SafeTextOperation[] = [], withheld = false): PolicyDecision => Object.freeze({ masked, exhausted, operations: Object.freeze(operations.map(o => Object.freeze(o))), ...(withheld ? { withheld } : {}) });
+const decision = (masked: boolean, exhausted: boolean, operations: SafeTextOperation[] = [], withheld = false, latch?: LatchPayload): PolicyDecision => Object.freeze({ masked, exhausted, operations: Object.freeze(operations.map(o => Object.freeze(o))), ...(withheld ? { withheld } : {}), ...(latch ? { latch } : {}) });
 const chainOf = (stream: string) => /(?:^|:)(assistant|reasoning)$/.exec(stream)?.[1] ?? "other";
 const unscannable = (error: unknown) => error instanceof ScanLimit && error.outcome === "FC-SCAN";
 const data = (o: object, key: string): unknown => Object.getOwnPropertyDescriptor(o, key)?.value;
-class Latch extends Error {}
+/** Every throw site names its kind (no default): a `hit` is a scan finding, `unproven` is everything else that latches. */
+class Latch extends Error {
+  readonly kind: "hit" | "unproven"; readonly found: readonly string[];
+  constructor(kind: "hit" | "unproven", found: readonly string[] = []) { super(kind); this.kind = kind; this.found = found; }
+}
+const UNPROVEN: LatchPayload = Object.freeze({ kind: "unproven", found: Object.freeze([]) as readonly string[] });
+/** The payload of a masking error: a hit carries the values of every unit its meters found one in; anything else is unproven. */
+const latchOf = (error: unknown, ...meters: ScanMeter[]): LatchPayload => {
+  if (!(error instanceof Latch) || error.kind !== "hit" || meters.some(meter => meter.hitsOverflow)) return UNPROVEN;
+  try { return Object.freeze({ kind: "hit", found: Object.freeze([...error.found, ...meters.flatMap(meter => meter.hits.flatMap(hit => maskedSpanValues(hit.text, hit.spans).values))]) }); }
+  catch { return UNPROVEN; }
+};
 
 /** Admission-scoped state. No raw text or tombstones survive retire. Siblings
  * are staged atomically: a latch discards every operation of that consume. */
@@ -56,7 +79,7 @@ export function createTurnTextPolicy(options: TurnTextPolicyOptions = {}) {
   const region = (key: string, b: ManifestBatch) => `r.${incarnation}.${b.envelope.instanceId}.${b.envelope.threadId}.${b.envelope.generation}.${key}`;
   const op = (s: Stream, value: string, kind: "append" | "replace" = "append", speech: "append" | "none" = "append"): SafeTextOperation => certifyRelease({ path: s.path, stream: s.key, regionId: s.region, revision: ++s.revision, op: kind, text: value, speech });
   const omit = (): SafeTextOperation => certifyRelease({ path: "omission", stream: "omission", regionId: "omission", revision: 0, op: "omit", text: MARKER, speech: "none" });
-  const mask = (cap: TurnAdmission | undefined, carriers: readonly TextCarrier[], b?: ManifestBatch, exhausted = false): PolicyDecision => {
+  const mask = (cap: TurnAdmission | undefined, carriers: readonly TextCarrier[], b?: ManifestBatch, exhausted = false, latch?: LatchPayload): PolicyDecision => {
     const t = get(cap), operations: SafeTextOperation[] = [], seen = new Set<string>();
     if (exhausted) { retire(cap); return decision(true, true, [omit()]); }
     if (t) for (const target of t.targets.values()) for (const s of target.items) if (s.pending || s.snapshot) { operations.push(op(s, MARKER, "append", "none")); seen.add(s.key); }
@@ -64,14 +87,14 @@ export function createTurnTextPolicy(options: TurnTextPolicyOptions = {}) {
       seen.add(c.stream);
       operations.push(certifyRelease({ path: c.path, stream: c.stream, regionId: region(c.stream, b), revision: 0, op: "omit", text: MARKER, speech: "none" }));
     }
-    retire(cap); return decision(true, false, operations);
+    retire(cap); return decision(true, false, operations, false, latch);
   };
   const checked = (value: string, budget: { left: number }) => {
     let r;
     try { r = checkTurnUnit(value, budget.left, scanner); } catch { throw new ScanLimit("FC-SCAN"); }
     units += r.workUnits;
     if (r.exhausted) throw new ScanLimit("FC-SCAN");
-    if (r.detected) throw new Latch();
+    if (r.detected) throw new Latch("hit", maskedSpanValues(value, r.spans ?? []).values);
   };
   // A long clean turn stays shown (owner rule, 1.0.20). The field table (retainedStreams per turn, globalStreams for
   // the process) used to end the turn's display when it filled: an engine whose tool results are records (an ACP
@@ -126,7 +149,7 @@ export function createTurnTextPolicy(options: TurnTextPolicyOptions = {}) {
   // chain, field and control event of the turn keeps flowing. Nothing unscanned is released; the turn is not masked.
   const marker = (path: string, key: string, regionId: string, revision: number) => certifyRelease({ path, stream: key, regionId, revision, op: "append", text: MARKER, speech: "none" });
   const blind = (t: Turn, target: Target, out: SafeTextOperation[]) => {
-    target.blind = true; target.context = LOST; t.withheld = true;
+    target.blind = true; target.context = LOST; target.alts = undefined; t.withheld = true;
     for (const s of target.items) {
       if (!t.blind.has(s.key)) { t.blind.add(s.key); out.push(marker(s.path, s.key, s.region, ++s.revision)); }
       t.pending -= s.pending.length + s.queued; s.pending = ""; s.queued = 0; s.snapshot = undefined; s.completed = true; s.deferred = false; s.resume = undefined;
@@ -137,14 +160,73 @@ export function createTurnTextPolicy(options: TurnTextPolicyOptions = {}) {
   };
   const context = (s: Stream) => {
     const ctx = s.target?.context ?? "";
-    if (ctx === LOST) throw new Latch();
+    if (ctx === LOST) throw new Latch("unproven");
     return ctx;
   };
   const eligible = (s: Stream) => !s.target || s.target.items[0] === s;
+  // 1.0.22 withheld (field gate): an engine takes back text it streamed and sends other text in its place: a retry or a compaction
+  // that voids the attempt (content.reset: ACP resetForRetry/discardForRetry, pi), or a resent stream whose completed message is
+  // not what streamed before it (Claude: a stream cut by an expired login or an API retry, then the resend). The taken-back text
+  // that was still unreleased (an unfinished last line) was never shown. That used to latch the turn as if its words held a
+  // secret, and every later message of the turn was withheld. It is not a finding by itself. The text is scanned here (a hit in
+  // it still latches) and is never released. What the audience was shown is untouched (the chain context), so the text before
+  // and after the take-back is still scanned side by side; the taken-back text is kept with its item (back) and every later
+  // unit of the item is ALSO scanned as if that text were still there: as the line before it, and joined raw (views, rawJoin).
+  // So a label or value split across a take-back latches exactly as it would have with no take-back.
+  const retract = (t: Turn, s: Stream, meter: ScanMeter) => {
+    const gone = s.pending, back = s.back ?? [], pieces = s.pieces ?? [];
+    if (!s.target || pieces.length >= BACK_PIECES || gone.length + pieces.reduce((n, g) => n + g.length, 0) > CONTEXT_LIMIT) throw new Latch("unproven");
+    // ASTRA 4ee6745319: two take-backs can split a label (`pa`, reset, `ss`, reset, `word=`): every run of consecutive pieces ending in
+    // this one (`ss`, `pass`) is a reading of its own, so `back` holds every contiguous run of the item's pieces.
+    const runs = pieces.map((_, i) => pieces.slice(i).join("") + gone).concat(gone);
+    for (const run of runs) if (!meter.clean(run)) throw new Latch("hit");
+    // the head of its chain is also read with what precedes it (an item behind the head is, when its turn comes: views)
+    if (eligible(s)) for (const c of views(s)) for (const run of runs) if (c && !meter.clean(joinItems(c, run))) throw new Latch("hit");
+    drop(t, s, gone.length); t.pending -= s.queued; s.queued = 0; s.resume = undefined; s.deferred = false;
+    s.scanner = createLabelStream({ turn: true });
+    s.back = [...back, ...runs]; s.pieces = [...pieces, gone];
+  };
+  /** Every way the text before this item's next unit can be read: what was shown (first), the chain's open alternative tails, and
+   * each of them followed by a piece this item took back. */
+  const views = (s: Stream): string[] => {
+    const shown = [context(s), ...(s.target?.alts ?? [])];
+    return [...shown, ...(s.back ?? []).flatMap(g => shown.map(c => c ? joinItems(c, g) : g))];
+  };
+  /** A unit read as the same line as a taken-back piece (no separator), alone and after each shown reading (context, alts), with
+   * the release probes. ASTRA 28cd6b9151: a value can start in the shown context (`my password:`), go on in the piece and end in U. */
+  const rawJoin = (s: Stream, U: string, partial: string, meter: ScanMeter): ReleaseDecision => {
+    let result: ReleaseDecision = "RELEASE";
+    const shown = ["", context(s), ...(s.target?.alts ?? [])];
+    for (const g of s.back ?? []) for (const c of shown) {
+      const raw = (c ? joinItems(c, g) : g) + U + partial;
+      if (!meter.clean(raw)) return partial === "" || meter.clean(partial) ? "LATCH" : "HOLD";
+      for (const probe of PROBES) if (!meter.clean(raw + probe)) result = "HOLD";
+    }
+    return result;
+  };
+  /** Scan allowance the extra readings of this item need (design 5.3: the allowance follows the text offered). */
+  const extra = (s: Stream) => { const c = s.target?.context; return (typeof c === "string" ? c.length : 0) + (s.target?.alts ?? []).reduce((n, a) => n + a.length, 0) + (s.back ?? []).reduce((n, g) => n + g.length, 0); };
+  /** The same for every item of the turn that carries a take-back, per reading (views, rawJoin). */
+  const grantReadings = (t: Turn, meter: ScanMeter, incoming: number) => {
+    for (const target of t.targets.values()) for (const s of target.items) if (s.back || target.alts) {
+      const readings = (1 + (target.alts?.length ?? 0)) * (1 + 3 * (s.back?.length ?? 0)) + (s.back?.length ?? 0);
+      meter.grant(readings * (s.pending.length + (s.snapshot?.length ?? 0) + incoming + extra(s)));
+    }
+  };
+  const settled = (s: Stream) => { s.back = undefined; s.pieces = undefined; if (s.target) s.target.alts = undefined; };
   const decideAt = (t: Turn, s: Stream, end: number, partial: string, meter: ScanMeter, out: SafeTextOperation[]) => {
     const ctx = context(s), U = s.pending.slice(0, end);
     let result;
-    try { result = decide(U, partial, meter, ctx); }
+    try {
+      result = decide(U, partial, meter, ctx);
+      // after a take-back (retract): every other reading must release it too; any LATCH latches, any HOLD holds
+      if (result !== "LATCH" && (s.back || s.target?.alts)) {
+        for (const other of [...views(s).slice(1).map(c => decide(U, partial, meter, c)), rawJoin(s, U, partial, meter)]) {
+          if (other === "LATCH") { result = other; break; }
+          if (other === "HOLD") result = other;
+        }
+      }
+    }
     catch (error) {
       if (error instanceof ScanLimit && error.outcome === "DEFER") s.resume ??= { end, partial };
       throw error;
@@ -152,8 +234,8 @@ export function createTurnTextPolicy(options: TurnTextPolicyOptions = {}) {
     s.resume = undefined;
     s.d = Math.max(s.d, ctx.length + U.length); s.decisions++; a2Decisions++;
     options.traceDecision?.(Object.freeze({ stream: s.key, size: ctx.length + U.length, runningMax: s.d }));
-    if (result === "LATCH") throw new Latch();
-    if (result === "RELEASE") { release(t, s, U, out); drop(t, s, end); if (s.target) s.target.context = ""; }
+    if (result === "LATCH") throw new Latch("hit");
+    if (result === "RELEASE") { release(t, s, U, out); drop(t, s, end); if (s.target) s.target.context = ""; settled(s); }
   };
   const complete = (t: Turn, s: Stream, meter: ScanMeter, out: SafeTextOperation[]) => {
     const snapshot = s.snapshot;
@@ -164,23 +246,45 @@ export function createTurnTextPolicy(options: TurnTextPolicyOptions = {}) {
       // latch here as if its words held a secret, and the owner's every later message in the turn was withheld (1.0.21 withheld).
       if (s.emitted === undefined) {
         if (!s.pending) { rest = snapshot; replace = true; }
-        else if (!snapshot.endsWith(s.pending)) throw new Latch();
+        else if (!snapshot.endsWith(s.pending)) throw new Latch("unproven");
       }
       else if (snapshot.startsWith(s.emitted + s.pending)) rest = snapshot.slice(s.emitted.length);
-      else { if (s.pending) throw new Latch(); rest = snapshot; replace = true; }
+      // The completed message is not what streamed (a resent stream): the streamed unfinished line is taken back (retract) and
+      // the message replaces what was shown. It is scanned whole below, with the taken-back text as its context.
+      else { if (s.pending) retract(t, s, meter); rest = snapshot; replace = true; }
     }
     const ctx = context(s), tail = ctx ? joinItems(ctx, rest) : rest;
     // Compute everything before committing: a partial scan can defer this
     // unit without having released or cleared a byte.
-    if (!meter.clean(tail)) throw new Latch();
+    if (!meter.clean(tail)) throw new Latch("hit");
     const last = rest.at(-1) ?? s.target?.last;
     const open = openAfter(tail, last, meter);
+    // after a take-back (retract): the completed text is also read every other way; a reading left open stays with the chain
+    const alts: string[] = [];
+    if (s.back || s.target?.alts) {
+      if (rawJoin(s, rest, "", meter) === "LATCH") throw new Latch("hit");
+      for (const c of views(s).slice(1)) {
+        const other = c ? joinItems(c, rest) : rest;
+        if (!meter.clean(other)) throw new Latch("hit");
+        if (other !== tail && !alts.includes(other) && openAfter(other, last, meter)) alts.push(other);
+      }
+      // ASTRA 0b17e1b5a1: the raw join (a taken-back piece and this text as one line, after each shown reading) is a reading too. A
+      // label it leaves open (`pass` taken back, `word=` completed) stays with the chain, so the value in its next item is caught.
+      for (const g of s.back ?? []) for (const c of [context(s), ...(s.target?.alts ?? [])]) {
+        const raw = (c ? joinItems(c, g) : g) + rest;
+        if (!meter.clean(raw)) throw new Latch("hit");
+        if (raw !== tail && !alts.includes(raw) && openAfter(raw, last, meter)) alts.push(raw);
+      }
+      if (alts.length > ALT_TAILS || alts.some(a => a.length > CONTEXT_LIMIT)) throw new Latch("unproven");
+    }
     release(t, s, rest, out, replace);
     drop(t, s, s.pending.length); t.pending -= s.queued; s.queued = 0; s.snapshot = undefined; s.completed = true; s.deferred = false; s.resume = undefined;
     if (s.target) {
       s.target.context = open ? tail : "";
       s.target.items.shift();
     }
+    settled(s);
+    if (s.target && alts.length) s.target.alts = alts;
     s.scanner = createLabelStream({ turn: true });
     if (t.streams.get(s.key) !== s) {
       // A later carrier can have opened the next item while this completion
@@ -244,6 +348,7 @@ export function createTurnTextPolicy(options: TurnTextPolicyOptions = {}) {
         // released (`emitted`) is never scanned on this meter, so it buys no work here: with it in the grant one held line re-decided
         // at every LF past CONTEXT_LIMIT cost work and decisions in proportion to the turn's whole history, not to the new text.
         if (options.streamAllowance === undefined) meter.grant(t.pending + carriers.reduce((n, c) => n + c.text.length, 0) + [...t.targets.values()].reduce((n, target) => n + (target.context === LOST ? 0 : target.context.length) + target.items.reduce((m, s) => m + (s.snapshot?.length ?? 0), 0), 0));
+        if (options.streamAllowance === undefined) grantReadings(t, meter, carriers.reduce((n, c) => n + c.text.length, 0));
         if (options.wholeAllowance === undefined) whole.grant(carriers.reduce((n, c) => n + (c.mode === "whole" ? c.text.length + (t.streams.get(c.stream)?.emitted?.length ?? 0) : 0), 0));
         for (const target of t.targets.values()) for (const s of target.items) { s.d = 0; s.decisions = 0; }
         // Only previously deferred/serialized work resumes here; ordinary
@@ -298,7 +403,7 @@ export function createTurnTextPolicy(options: TurnTextPolicyOptions = {}) {
           s.path = c.path; touched.add(s);
           if (c.mode === "whole") {
             // UNREDACTABLE whole field (design 5.5): this field alone is withheld; it has no later text, so nothing else is.
-            try { checked(c.text, budget); if (s.emitted !== undefined && !whole.clean(s.emitted + c.text)) throw new Latch(); }
+            try { checked(c.text, budget); if (s.emitted !== undefined && !whole.clean(s.emitted + c.text)) throw new Latch("hit"); }
             catch (error) {
               if (!(error instanceof ScanLimit)) throw error;
               t.withheld = true; t.history -= s.emitted?.length ?? 0; s.emitted = undefined;
@@ -344,7 +449,7 @@ export function createTurnTextPolicy(options: TurnTextPolicyOptions = {}) {
             const nl = c.text.indexOf("\n", at), end = nl < 0 ? c.text.length : nl + 1, part = c.text.slice(at, end);
             units += part.length;
             if (s.completed) break; // its chain went BLIND inside this carrier
-            if (scanLabelDelta(s.scanner, part) >= 0) throw new Latch();
+            if (scanLabelDelta(s.scanner, part) >= 0) throw new Latch("hit");
             const before = s.pending.length;
             s.pending += part; t.pending += part.length;
             if (nl < 0) {
@@ -373,13 +478,22 @@ export function createTurnTextPolicy(options: TurnTextPolicyOptions = {}) {
           return decision(false, false, [...operations, ...tail.operations], t.withheld);
         }
         return decision(false, false, operations, t.withheld);
-      } catch (error) { return mask(cap, carriers, batch, !(error instanceof Latch || error instanceof ScanLimit && error.outcome === "FC-SCAN")); }
+      } catch (error) {
+        const exhausted = !(error instanceof Latch || error instanceof ScanLimit && error.outcome === "FC-SCAN");
+        return mask(cap, carriers, batch, exhausted, exhausted ? undefined : latchOf(error, meter, whole));
+      }
       finally { a2Work = meter.work; a2WholeWork = whole.work; a2ScanExhausted = meter.scanExhausted + whole.scanExhausted; }
     },
     reset(cap: TurnAdmission | undefined, key: string): PolicyDecision {
       const t = get(cap); if (!t) return decision(true, false);
       const s = t.streams.get(key);
-      if (s?.pending || s?.scanner.len || s?.snapshot !== undefined) return mask(cap, [], undefined);
+      // An open item's unfinished text is taken back (retract): scanned, never shown, kept as the context of what follows.
+      if (s?.pending && s.snapshot === undefined && !s.completed) {
+        const meter = new ScanMeter(options.streamAllowance ?? A2_STREAM, scanner);
+        if (options.streamAllowance === undefined) meter.grant((2 + BACK_PIECES + ALT_TAILS) * (2 + (s.pieces?.length ?? 0)) * (1 + (s.back?.length ?? 0)) * (s.pending.length + extra(s)));
+        try { retract(t, s, meter); } catch (error) { return mask(cap, [], undefined, false, latchOf(error, meter)); }
+      }
+      else if (s?.pending || s?.scanner.len || s?.snapshot !== undefined) return mask(cap, [], undefined, false, UNPROVEN);
       // A reset retracts delivered bytes; retain the scanner and cross-item context.
       if (s) remember(t, s, "", true);
       return decision(false, false);
@@ -389,6 +503,7 @@ export function createTurnTextPolicy(options: TurnTextPolicyOptions = {}) {
       if (how === "cancel") { retire(cap); return decision(false, false); }
       const meter = new ScanMeter(options.streamAllowance ?? A2_STREAM, scanner);
       if (options.streamAllowance === undefined) meter.grant(t.pending + [...t.targets.values()].reduce((n, target) => n + (target.context === LOST ? 0 : target.context.length) + target.items.reduce((m, s) => m + (s.snapshot?.length ?? 0) + (s.emitted?.length ?? 0), 0), 0));
+      if (options.streamAllowance === undefined) grantReadings(t, meter, 0);
       a2Decisions = a2Deferred = a2WholeWork = 0;
       try {
         const operations: SafeTextOperation[] = [];
@@ -397,7 +512,10 @@ export function createTurnTextPolicy(options: TurnTextPolicyOptions = {}) {
           try { complete(t, target.items[0], meter, operations); } catch (error) { if (!(error instanceof ScanLimit)) throw error; blind(t, target, operations); }
         }
         retire(cap); return decision(false, false, operations, t.withheld);
-      } catch (error) { return mask(cap, [], undefined, !(error instanceof Latch || error instanceof ScanLimit && error.outcome === "FC-SCAN")); }
+      } catch (error) {
+        const exhausted = !(error instanceof Latch || error instanceof ScanLimit && error.outcome === "FC-SCAN");
+        return mask(cap, [], undefined, exhausted, exhausted ? undefined : latchOf(error, meter));
+      }
       finally { a2Work = meter.work; a2ScanExhausted = meter.scanExhausted; }
     },
     stats() {

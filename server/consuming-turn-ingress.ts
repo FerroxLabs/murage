@@ -72,7 +72,10 @@ export interface IngressDestination {
 
 /** One server-owned instance, one outstanding permit. Neither stdout nor a verdict
  * is engine authority. All errors permanently seal, even when a caller catches. */
-export function createConsumingIngress(binding: ConsumingTurnBinding, instanceId: string) {
+/** `ownerToolExchange` (1.0.22 userbug-sealed): this instance carries the turn's tool exchange through the release door and the relay
+ * (createProxyReleaseAuthority().register). Its requests, permits and replies may take the owner rule for held context still
+ * checking:pending (send-fence.ts ownerHeldPendingProposal); any other ingress (the own-server VPS relay) keeps the refusal. */
+export function createConsumingIngress(binding: ConsumingTurnBinding, instanceId: string, ownerToolExchange = false) {
   let issued = 0, delivered = 0, sealed = false, retired = false, ledgerRefused = false;
   const requests = new Set<string>();
   const serverRequests = new Set<string>();
@@ -167,7 +170,7 @@ export function createConsumingIngress(binding: ConsumingTurnBinding, instanceId
           // The request destination has its own concrete descriptor; this check
           // never authorizes the eventual reply or a queued write. A request carries
           // no remembered context, so held context still checking:pending defers it.
-          deferringPendingFence(() => emitConsumingTurnResponse(binding, requestDescriptor, { bytes: Buffer.byteLength(text + delimiter), refs: [], write: () => { entered = true; return write(); } }));
+          deferringPendingFence(() => emitConsumingTurnResponse(binding, requestDescriptor, { bytes: Buffer.byteLength(text + delimiter), refs: [], ownerProposal: ownerToolExchange, write: () => { entered = true; return write(); } }));
         }, () => entered, "ingress.request");
       } catch (error) {
         // Not forwarded: the same request may be offered again once its check clears.
@@ -198,8 +201,8 @@ export function createConsumingIngress(binding: ConsumingTurnBinding, instanceId
         return withReleaseBudgets(budgets, () => {
           assertConsumingDescriptor(binding, frame.descriptor);
           checkReleaseAvailable(budgets, { attempts: 1, bytes: Buffer.byteLength(frame.frame) });
-          const proposal = proposeTurnParents(binding.turn, frame.refs);
-          for (const entry of proposal.entries) assertRetainedFence(entry.open, binding.db, 0, entry.parents, "check-only");
+          const proposal = proposeTurnParents(binding.turn, frame.refs, ownerToolExchange);
+          for (const entry of proposal.entries) assertRetainedFence(entry.open, binding.db, 0, entry.parents, "check-only", ownerToolExchange);
           const refs = structuredClone(frame.refs);
           const permit = randomBytes(32).toString("base64url");
           issued = frame.sequence;
@@ -226,7 +229,7 @@ export function createConsumingIngress(binding: ConsumingTurnBinding, instanceId
         clearTimeout(accepted.deadline);
         pending = undefined;
         try {
-          emitConsumingTurnResponse(binding, accepted.descriptor, { bytes: Buffer.byteLength(envelope.frame + delimiter), refs: accepted.refs, write: () => {
+          emitConsumingTurnResponse(binding, accepted.descriptor, { bytes: Buffer.byteLength(envelope.frame + delimiter), refs: accepted.refs, ownerProposal: ownerToolExchange, write: () => {
             entered = true;
             delivered = envelope.sequence;
             if (!accepted.rpc.method) requests.delete(key(accepted.rpc.id!));
@@ -330,7 +333,8 @@ export function createProxyReleaseAuthority(capabilities: InternalCapabilities) 
     register(binding: ConsumingTurnBinding, descriptor: ConsumingDescriptor, provenance: (frame: RpcFrame) => readonly LineageRef[]) {
       assertConsumingBinding(binding);
       const instanceId = randomBytes(24).toString("base64url");
-      const ingress = createConsumingIngress(binding, instanceId);
+      // the turn's tool exchange (the release door and the relay's mounts): 1.0.22 userbug-sealed owner rule, see createConsumingIngress
+      const ingress = createConsumingIngress(binding, instanceId, true);
       const token = capabilities.mintReleaseControl(binding, instanceId);
       instances.set(instanceId, { binding, ingress, descriptor, provenance });
       return Object.freeze({ instanceId, token, identity: ingress.identity, ingress,

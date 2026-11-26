@@ -3420,6 +3420,7 @@
   "memoryHealth.synthesis.disabled": "désactivée",
   "memoryHealth.backlog": "{pending} en file · {leased} en traitement · {deferred} reportés · {failed} en échec",
   "memoryHealth.indexing": "L’index de recherche est en cours de mise à jour. Les enregistrements récents peuvent ne pas encore apparaître.",
+  "memoryHealth.capacityHit": "Murage a d’abord cherché dans tes souvenirs les plus récents ; les plus anciens sont toujours là.",
   "memoryHealth.ariaLabel": "État de la mémoire",
   "memoryHealth.heading": "État",
   "memoryHealth.disclosure": "Activité d’apprentissage de l’espace de travail",

@@ -10,6 +10,8 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { connectionId, database, transaction } from "../database.ts";
+import { BgDeferred, isBgDeferred } from "../bg-admission.ts";
+import { ioBudget } from "../io-budget.ts";
 import { reconcilePipStances } from "./pip-stance.ts";
 import { sanitizeDisplayTextUnit } from "../transcript-page.ts";
 import { ensureScope } from "./policy.ts";
@@ -92,8 +94,21 @@ export interface RunRecord {
   deadlineAt?: number; bootEpoch: BootEpoch; createdAt: number; fingerprint: string;
   families: Record<string, FamilyRecord>;
 }
-export interface ThreadCursor { cursorMessageId: string | null; cursorAt: number; lastRunAt: number; lastAppliedAt?: number; surprise: number; unreflected: string[] }
-export interface SupportEntry { probe?: { at: number; verdict: Verdict }; status: "ok" | "unsupported" | "transient"; reason: string; at: number; retryAt?: number; failures?: number; history?: MissHistory }
+export interface ThreadCursor { cursorMessageId: string | null; cursorAt: number; lastRunAt: number; lastAppliedAt?: number; surprise: number; unreflected: string[];
+  /** 1.0.22: runs of this thread that ended refused as unstable since its last applied run; at UNSTABLE_RUNS_GIVE_UP the thread is given up
+   *  (gaveUpAt = when the last one settled) until a newer turn arrives, so no paid retry repeats on the same history. */
+  unstableRuns?: number; gaveUpAt?: number }
+export const UNSTABLE_RUNS_GIVE_UP = 3;
+const FAILED_RUN_STATES: readonly string[] = ["refused:unstable", "refused:bad-output"];
+/** A given-up thread whose newest text turn is no newer than the run that gave it up is not a candidate. */
+const givenUp = (cursor: ThreadCursor | undefined, newestAt: number | undefined): boolean => cursor?.gaveUpAt !== undefined && (newestAt ?? 0) <= cursor.gaveUpAt;
+export interface SupportEntry { probe?: { at: number; verdict: Verdict }; status: "ok" | "unsupported" | "transient"; reason: string; at: number; retryAt?: number; failures?: number; history?: MissHistory;
+  /** 1.0.22 idle: rechecks that found the route still unsupported (the wait doubles from SUPPORT_RECHECK_MS to SUPPORT_RECHECK_MAX_MS), and
+   *  the thread it was resolved for, so the next recheck resolves the route before any thread is read. */
+  rechecks?: number; thread?: string;
+  /** the bot's thread list when the wait last doubled: a thread added or removed since (a new task may run another route) waits only
+   *  SUPPORT_RECHECK_MS, never the doubled wait */
+  threads?: string }
 export interface Refusal { at: number; runId: string; state: string; reason: string }
 export interface ReflectState {
   threads: Record<string, ThreadCursor>; run?: RunRecord; cooldownUntil: number;
@@ -208,7 +223,10 @@ const digest = (v: unknown) => createHash("sha256").update(JSON.stringify(v)).di
 
 // ------------------------------------------------------------------ deps ----
 
-export interface ReflectBot { id: string; name?: string; threadIds: readonly string[]; continuity: boolean; options?: ContinuityOptions; settingsGeneration?: number }
+export interface ReflectBot { id: string; name?: string; threadIds: readonly string[]; continuity: boolean; options?: ContinuityOptions; settingsGeneration?: number;
+  /** 1.0.22 idle: the owner's route choice for the bot's threads (each thread's model selection and the reflect model), read only while a held
+   *  route's doubled recheck gates: a changed choice waits SUPPORT_RECHECK_MS, never the doubled wait */
+  routeStamp?: () => string }
 export interface ResolvedRoute {
   fingerprint: string; engine: string; kind: "cli" | "http"; model: string; providerRoute?: ProviderTurnRoute;
   probeRequired?: boolean;
@@ -398,10 +416,11 @@ export function fitSnapshot(_db: DatabaseSync, snap: Snapshot, bot: ReflectBot, 
 
 export interface Candidate { bot: ReflectBot; threadId: string; surprise: number; cursorAt: number }
 
-function newestIsSettledBotReply(db: DatabaseSync, threadId: string, now: number): boolean {
+function newestIsSettledBotReply(db: DatabaseSync, threadId: string, now: number, seen?: { at?: number }): boolean {
   const row = db.prepare(`SELECT s.speaker,s.kind,json_extract(v.payload,'$.occurredAt') AS at FROM memory_sources s JOIN memory_source_versions v ON v.source_id=s.id AND v.revision=s.revision
     WHERE s.thread_id=? AND s.kind='text' AND s.state='active' ORDER BY s.rowid DESC LIMIT 1`).get(threadId);
   if (!row) return false;
+  if (seen) seen.at = Number(row.at ?? 0);
   const isOwnerish = row.speaker === "owner" || String(row.speaker).startsWith("person:");
   return !isOwnerish && now - Number(row.at ?? 0) >= REFLECTABLE_AGE_MS;
 }
@@ -435,10 +454,18 @@ async function threadStillSettled(db: DatabaseSync, threadId: string, now: numbe
 }
 /** A held route is re-resolved at most this often: a changed binary or route (new fingerprint) clears the entry then. */
 export const SUPPORT_RECHECK_MS = 5 * 60_000;
-export function routeBlocked(state: ReflectState, fingerprint: string | undefined, now: number, scheduling = false): string | null {
+/** 1.0.22 idle: each recheck that finds the same route still unsupported doubles the wait, up to a day. */
+export const SUPPORT_RECHECK_MAX_MS = 24 * 3_600_000;
+export const supportRecheckMs = (entry: SupportEntry): number => Math.min(SUPPORT_RECHECK_MS * 2 ** Math.min(entry.rechecks ?? 0, 20), SUPPORT_RECHECK_MAX_MS);
+/** What a doubled recheck wait is bound to: the bot's thread list and its route choice (an owner who moves the bot to another engine). */
+export const threadsKey = (bot: Pick<ReflectBot, "threadIds" | "routeStamp">): string => bot.threadIds.join("\n") + "\n#" + (bot.routeStamp?.() ?? "");
+export function routeBlocked(state: ReflectState, fingerprint: string | undefined, now: number, scheduling = false, threads?: () => string): string | null {
   const entry = fingerprint ? state.support[fingerprint] : undefined;
   if (!entry) return null;
-  if (entry.status === "unsupported") return scheduling && now - entry.at >= SUPPORT_RECHECK_MS ? null : "unsupported";
+  if (entry.status === "unsupported") {
+    const wait = threads !== undefined && entry.threads !== undefined && entry.threads !== threads() ? SUPPORT_RECHECK_MS : supportRecheckMs(entry);
+    return scheduling && now - entry.at >= wait ? null : "unsupported";
+  }
   if (entry.status === "transient" && (entry.retryAt ?? 0) > now) return "transient";
   return null;
 }
@@ -449,7 +476,7 @@ function reflectGateOpen(deps: ReflectDeps, bot: ReflectBot, state: ReflectState
   if (!["capture", "active"].includes(deps.memoryMode())) return false;
   if (state.run) return false;
   if (now < state.cooldownUntil) return false;
-  if (routeBlocked(state, state.lastFingerprint, now, true)) return false;
+  if (routeBlocked(state, state.lastFingerprint, now, true, () => threadsKey(bot))) return false;
   const today = dayOf(now);
   return !(state.dailyRuns.day === today && state.dailyRuns.count >= DAILY_RUN_CAP);
 }
@@ -572,7 +599,8 @@ export function movedReflectThreads(before: Pick<ReflectState, "threads" | "excl
     const a = was[threadId], b = now[threadId];
     // a stored state may hold anything under a thread (it is parsed as it was written): no cursor on either side is one that moved
     if (!a || !b) { if (a || b) moved.push(threadId); continue; }
-    if (!Object.is(a.cursorAt, b.cursorAt) || (a.cursorMessageId ?? "") !== (b.cursorMessageId ?? "") || !Object.is(a.lastRunAt, b.lastRunAt)) moved.push(threadId);
+    // (a give-up set or cleared, as owner Try again does, places the thread again)
+    if (!Object.is(a.cursorAt, b.cursorAt) || (a.cursorMessageId ?? "") !== (b.cursorMessageId ?? "") || !Object.is(a.lastRunAt, b.lastRunAt) || !Object.is(a.gaveUpAt, b.gaveUpAt)) moved.push(threadId);
   }
   for (const threadId in was) if (!(threadId in now)) moved.push(threadId);
   movedExclusions(before.excludedThreads, state.excludedThreads, moved);
@@ -656,6 +684,7 @@ function settleKnown(m: BotPending, threadId: string, now: number): boolean {
     return true;
   }
   m.unknown.delete(threadId);
+  if (givenUp(cursor, fact.newest?.at)) { m.waiting.delete(threadId); m.ready.delete(threadId); return false; }
   placeThread(m, threadId);
   const at = m.waiting.get(threadId);
   if (at === undefined || at > now) return false;
@@ -734,7 +763,8 @@ async function anyThreadPendingSliced(db: DatabaseSync, deps: ReflectDeps, bot: 
     pipPendingScanStats.threadWalks++;
     await between();
     if (signal?.aborted) return false;
-    if (!await newestIsSettledBotReplySliced(db, threadId, now, between, signal)) continue;
+    const newest = await newestTextTurn(db, threadId, between, signal);
+    if (newest === undefined || !settledBotReply(newest, now) || givenUp(cursor, newest?.at)) continue;
     const q = { threadId, afterAt: cursor?.cursorAt, afterMessageId: cursor?.cursorMessageId ?? null, excludedThreads: state.excludedThreads };
     if (await hasAdmissibleAfterSliced(db, bot.id, q, between, signal) && !signal?.aborted) return true;
   }
@@ -752,7 +782,7 @@ export function reflectableThreads(db: DatabaseSync, deps: ReflectDeps, bot: Ref
   if (state.run) return [];
   if (now < state.cooldownUntil) return [];
   // A held route does not spin the idle lane: its support entry gates it until the fingerprint changes or the owner retries.
-  if (routeBlocked(state, state.lastFingerprint, now, true)) return [];
+  if (routeBlocked(state, state.lastFingerprint, now, true, () => threadsKey(bot))) return [];
   const today = dayOf(now);
   if (state.dailyRuns.day === today && state.dailyRuns.count >= DAILY_RUN_CAP) return [];
   const out: Candidate[] = [];
@@ -760,7 +790,8 @@ export function reflectableThreads(db: DatabaseSync, deps: ReflectDeps, bot: Ref
     if (state.excludedThreads.includes(threadId)) continue;
     const cursor = state.threads[threadId];
     if (cursor && now - cursor.lastRunAt < MIN_RUN_INTERVAL_MS) continue;
-    if (!newestIsSettledBotReply(db, threadId, now)) continue;
+    const seen: { at?: number } = {};
+    if (!newestIsSettledBotReply(db, threadId, now, seen) || givenUp(cursor, seen.at)) continue;
     const q = { threadId, afterAt: cursor?.cursorAt, afterMessageId: cursor?.cursorMessageId ?? null, excludedThreads: state.excludedThreads };
     if (pendingOnly) {
       // the pending check reads the newest sources until the cursor, never the whole thread (the run keeps the full lists below)
@@ -789,7 +820,8 @@ export async function reflectableThreadsSliced(db: DatabaseSync, deps: ReflectDe
     await between();
     // a stop ends the choice at the next page: no candidate comes from a partial read
     if (signal?.aborted) return [];
-    if (!await newestIsSettledBotReplySliced(db, threadId, now, between, signal)) continue;
+    const newest = await newestTextTurn(db, threadId, between, signal);
+    if (newest === undefined || !settledBotReply(newest, now) || givenUp(cursor, newest?.at)) continue;
     const q = { threadId, afterAt: cursor?.cursorAt, afterMessageId: cursor?.cursorMessageId ?? null, excludedThreads: state.excludedThreads };
     const owner = await admissibleOwnerSourcesSliced(db, bot.id, q, between, signal), actions = await admissibleActionSourcesSliced(db, bot.id, q, between, signal);
     if (signal?.aborted) return [];
@@ -828,6 +860,7 @@ export const pipPendingScanStats = { scans: 0, memoHits: 0, threadWalks: 0 };
 /** Test hook: forget the remembered scans. */
 export function resetPipPendingScans(): void {
   pendingScans.clear(); pendingMemories = new WeakMap(); reflectEdits = new WeakMap();
+  refusedPasses = new WeakMap(); pipRefusedPassStats.held = 0; pipRefusedPassStats.probes = 0; pipRefusedPassStats.refused = 0;
   pipPendingScanStats.scans = 0; pipPendingScanStats.memoHits = 0; pipPendingScanStats.threadWalks = 0;
 }
 const PENDING_SCAN_BUCKET_MS = 60_000;
@@ -932,7 +965,8 @@ function noteSupport(state: ReflectState, fingerprint: string, now: number, stat
   const prev = state.support[fingerprint];
   if (status === "ok") { state.support[fingerprint] = { probe: prev?.probe, status: "ok", reason: "", at: now, history: history ?? prev?.history }; return; }
   const failures = status === "transient" ? (prev?.failures ?? 0) + 1 : prev?.failures;
-  state.support[fingerprint] = { probe: prev?.probe, status, reason, at: now, ...(status === "transient" ? { retryAt: now + TRANSIENT_RETRY_MS[Math.min(failures! - 1, TRANSIENT_RETRY_MS.length - 1)], failures } : {}), history: history ?? prev?.history };
+  state.support[fingerprint] = { probe: prev?.probe, status, reason, at: now, ...(status === "transient" ? { retryAt: now + TRANSIENT_RETRY_MS[Math.min(failures! - 1, TRANSIENT_RETRY_MS.length - 1)], failures } : {}), history: history ?? prev?.history,
+    ...(status === "unsupported" ? { rechecks: prev?.status === "unsupported" ? (prev.rechecks ?? 0) + 1 : 0, ...(prev?.thread ? { thread: prev.thread } : {}) } : {}) };
 }
 function noteRefusal(state: ReflectState, now: number, runId: string, stateName: string, reason: string) {
   state.refusals = [{ at: now, runId, state: stateName, reason }, ...state.refusals].slice(0, 3);
@@ -953,28 +987,111 @@ function createRun(deps: ReflectDeps, bot: ReflectBot, candidate: Candidate, rou
   };
 }
 
+// ------------------------------------------------------- a refused pass ----
+// q1022 (field log, one idle minute under a 1 MB/min background budget: the thread page statement 3,907 times). A reflection pass reads
+// before it writes: the choice of a thread walks every candidate thread whole (reflectableThreadsSliced), the snapshot and the settled
+// recheck walk the chosen one again, and only then is the first write asked (mutateReflect's BEGIN IMMEDIATE). When the background write
+// gate refuses that write (BG_DEFERRED, io-budget.ts beforeWrite) nothing is recorded, so the pending check still answers "pending" from
+// its memory and the next sweep read the whole history again, to be refused again. What a refused pass leaves here:
+//  - the pass is not started again while nothing it reads has moved (the admission vector of the bots' threads, their reflect bindings,
+//    their settings, the memory mode) and the floor has not passed: the retry the gate named, at least PIP_REFUSED_PASS_FLOOR_MS, doubled
+//    for every whole pass refused in a row over the same inputs;
+//  - before the pass is started again the gate that refused is asked first, by a transaction that writes nothing: still shut, it refuses
+//    here and no thread is read.
+// Nothing is skipped: a held pass is the same pass later, read from the start, and a new source moves the vector, which ends the hold.
+interface RefusedPass { key: string | null; until: number; times: number }
+let refusedPasses = new WeakMap<DatabaseSync, Map<string, RefusedPass>>();
+export const PIP_REFUSED_PASS_FLOOR_MS = 60_000;
+const PIP_REFUSED_PASS_CEILING_MS = 5 * 60_000;
+/** Test seam: `held` passes not started (nothing moved, floor not passed), `probes` gate questions asked, `refused` those it refused. */
+export const pipRefusedPassStats = { held: 0, probes: 0, refused: 0 };
+/** What a pass over `bots` reads, as one string of a few seeks per bot; null when it cannot be told (no counters): then only the gate is asked. */
+function refusedPassKey(db: DatabaseSync, deps: ReflectDeps, bots: readonly ReflectBot[]): string | null {
+  try {
+    const parts: unknown[] = [deps.memoryMode()];
+    for (const bot of bots) {
+      const vector = admissionVector(db, bot.threadIds);
+      if (vector === null) return null;
+      parts.push(bot.id, vector, settingsGen(bot), String(db.prepare("SELECT intent FROM memory_scope_bindings WHERE id=?").get(reflectBindingId(bot.id))?.intent ?? ""));
+    }
+    return JSON.stringify(parts);
+  } catch { return null; }
+}
+/** Runs `pass` unless the same pass was refused by the write gate and would be again (see the section note). A refusal is thrown on, as
+ *  the pass itself throws it, so the caller's retry timer is the one it already has. */
+async function unlessRefused<T>(db: DatabaseSync, deps: ReflectDeps, name: string, bots: readonly ReflectBot[], pass: () => Promise<T>): Promise<T> {
+  // (bgstarve: a pass the relief dispatcher gave this minute's grant to is run, whatever an earlier refusal left here)
+  const held = ioBudget.bgReliefGrantRoom() > 0 ? undefined : refusedPasses.get(db)?.get(name);
+  if (held) {
+    const now = nowOf(deps), key = refusedPassKey(db, deps, bots);
+    if (key !== null && key === held.key && now < held.until) { pipRefusedPassStats.held++; throw new BgDeferred(Math.max(1, held.until - now)); }
+    pipRefusedPassStats.probes++;
+    try { transaction(() => undefined); }
+    catch (error) {
+      // only the gate's own refusal ends the pass here; any other failure of the question (a busy writer) is the pass's to meet
+      if (isBgDeferred(error)) { pipRefusedPassStats.refused++; held.key = key; held.until = now + Math.max(PIP_REFUSED_PASS_FLOOR_MS, error.retryInMs); throw error; }
+    }
+  }
+  try {
+    const out = await pass();
+    refusedPasses.get(db)?.delete(name);
+    return out;
+  } catch (error) {
+    if (isBgDeferred(error) && database() === db && !db.isTransaction) {
+      let passes = refusedPasses.get(db);
+      if (!passes) refusedPasses.set(db, passes = new Map());
+      const key = refusedPassKey(db, deps, bots), prior = passes.get(name), times = prior && key !== null && prior.key === key ? prior.times + 1 : 1;
+      const floor = Math.min(PIP_REFUSED_PASS_CEILING_MS, Math.max(PIP_REFUSED_PASS_FLOOR_MS, error.retryInMs) * 2 ** Math.min(times - 1, 5));
+      passes.set(name, { key, until: nowOf(deps) + floor, times });
+    }
+    throw error;
+  }
+}
+
 /** Pick one thread (unease first once P3 lands, then surprise, then oldest cursor) and run it to a terminal state. */
 export async function runPipReflect(deps: ReflectDeps, botIdHint: string | undefined, signal: AbortSignal): Promise<ReflectOutcome> {
   const db = database(), now0 = nowOf(deps);
   await reconcilePipRuns(deps, { signal });
   if (signal.aborted) return { status: "idle" };
   const bots = deps.bots().filter(b => b.continuity && (!botIdHint || b.id === botIdHint));
-  for (const bot of bots) {
-    const state = readReflectState(db, bot.id);
-    // An unfinished run (restart, catch-up) resumes before anything new starts.
-    if (state.run) { const resumed = await driveRun(deps, bot, signal); if (resumed.status !== "idle") return resumed; continue; }
-    // in slices (reflectableThreadsSliced): the choice of a thread reads every candidate thread's sources
-    const candidates = await reflectableThreadsSliced(db, deps, bot, state, now0, sliceBetween(), signal);
-    // the loop was handed back: a stop, or a data folder changed meanwhile, ends the pass
-    if (signal.aborted || database() !== db) return { status: "idle" };
-    for (const candidate of candidates) {
-      const started = await startRun(deps, bot, candidate, signal);
-      if (started.status !== "idle") return started;
+  // q1022: a pass the write gate refused is not read again from the start at every sweep (unlessRefused)
+  return unlessRefused<ReflectOutcome>(db, deps, "reflect:" + (botIdHint ?? ""), bots, async () => {
+    for (const bot of bots) {
+      const state = readReflectState(db, bot.id);
+      // An unfinished run (restart, catch-up) resumes before anything new starts.
+      if (state.run) { const resumed = await driveRun(deps, bot, signal); if (resumed.status !== "idle") return resumed; continue; }
+      // 1.0.22 idle: a held route's recheck resolves the route first; one still unsupported reads no thread and waits twice as long
+      if (await stillUnsupported(deps, bot, state, now0)) continue;
+      if (signal.aborted || database() !== db) return { status: "idle" };
+      // in slices (reflectableThreadsSliced): the choice of a thread reads every candidate thread's sources
+      const candidates = await reflectableThreadsSliced(db, deps, bot, state, now0, sliceBetween(), signal);
+      // the loop was handed back: a stop, or a data folder changed meanwhile, ends the pass
+      if (signal.aborted || database() !== db) return { status: "idle" };
+      for (const candidate of candidates) {
+        const started = await startRun(deps, bot, candidate, signal);
+        if (started.status !== "idle") return started;
+      }
     }
-  }
-  return { status: "idle" };
+    return { status: "idle" };
+  });
 }
 
+/** The recheck of a held route, before any thread is read: true when the route of every thread of the bot (routes are per thread: a task
+ *  thread may run another engine) resolves to the held fingerprint and is still unsupported (its wait is doubled). Any thread on a changed or
+ *  supported route, an older entry with no thread, or a throw reads the threads as before. */
+async function stillUnsupported(deps: ReflectDeps, bot: ReflectBot, state: ReflectState, now: number): Promise<boolean> {
+  const fingerprint = state.lastFingerprint, entry = fingerprint ? state.support[fingerprint] : undefined;
+  if (!fingerprint || entry?.status !== "unsupported" || !entry.thread || !bot.threadIds.includes(entry.thread)) return false;
+  if (!reflectGateOpen(deps, bot, state, now)) return false;
+  for (const threadId of bot.threadIds) {
+    if (state.excludedThreads.includes(threadId)) continue;
+    let route: ResolvedRoute;
+    try { route = await deps.resolveRoute(bot, threadId); } catch { return false; }
+    if (route.fingerprint !== fingerprint || !(route.unsupported || !route.textOnlyTurn)) return false;
+  }
+  mutateReflect(bot.id, (s) => { const e = s.support[fingerprint]; if (e && e.status === "unsupported") { e.at = now; e.rechecks = (e.rechecks ?? 0) + 1; e.threads = threadsKey(bot); } });
+  return true;
+}
 async function startRun(deps: ReflectDeps, bot: ReflectBot, candidate: Candidate, signal: AbortSignal): Promise<ReflectOutcome> {
   const db = database(), now = nowOf(deps);
   let route: ResolvedRoute;
@@ -999,12 +1116,13 @@ async function startRun(deps: ReflectDeps, bot: ReflectBot, candidate: Candidate
   const pre = readReflectState(db, bot.id);
   const blocked = routeBlocked(pre, route.fingerprint, now);
   if (blocked) {
-    // Still held: re-arm the recheck timer so the idle lane does not spin on an unchanged fingerprint.
-    mutateReflect(bot.id, (s) => { const e = s.support[route.fingerprint]; if (e && e.status === "unsupported") e.at = now; });
+    // Still held: re-arm the recheck timer so the idle lane does not spin on an unchanged fingerprint. The wait doubles only in
+    // stillUnsupported (every thread on this route): a bot with another thread on a supported route keeps the 5 min recheck.
+    mutateReflect(bot.id, (s) => { const e = s.support[route.fingerprint]; if (e && e.status === "unsupported") { e.at = now; e.thread = candidate.threadId; } });
     return { status: "idle", reason: blocked };
   }
   if (route.unsupported || !route.textOnlyTurn) {
-    mutateReflect(bot.id, (s) => { noteSupport(s, route.fingerprint, now, "unsupported", (route.unsupported?.reason ?? "no-text-only-turn") + (route.unsupported?.detail ? ":" + route.unsupported.detail.slice(0, 300) : "")); s.lastEngine = route.engine; });
+    mutateReflect(bot.id, (s) => { noteSupport(s, route.fingerprint, now, "unsupported", (route.unsupported?.reason ?? "no-text-only-turn") + (route.unsupported?.detail ? ":" + route.unsupported.detail.slice(0, 300) : "")); s.support[route.fingerprint]!.thread = candidate.threadId; s.lastEngine = route.engine; });
     return { status: "refused", reason: "unsupported", botId: bot.id };
   }
   const rows = currentLivedRows(db, bot.id, pre.excludedThreads);
@@ -1556,13 +1674,20 @@ export function settleRun(deps: ReflectDeps, botId: string) {
     if (fams.some(f => f.transport && f.state.startsWith("refused:"))) return;
     if (fams.every(f => f.state === "applied")) {
       const t = s.threads[r.threadId] ?? { cursorMessageId: null, cursorAt: 0, lastRunAt: now, surprise: 0, unreflected: [] };
-      s.threads[r.threadId] = { ...t, cursorMessageId: r.toMessageId, cursorAt: r.toAt, lastAppliedAt: Math.max(...fams.map(f => f.appliedAt ?? r.createdAt)), surprise: 0 };
+      s.threads[r.threadId] = { ...t, cursorMessageId: r.toMessageId, cursorAt: r.toAt, lastAppliedAt: Math.max(...fams.map(f => f.appliedAt ?? r.createdAt)), surprise: 0, unstableRuns: undefined, gaveUpAt: undefined };
       s.run = undefined; return;
     }
     // Terminal refusals clear the run but leave the cursor; the cooldown and the support entry gate the next try.
     if (fams.every(f => f.state.startsWith("refused:") || f.state === "off" || f.state === "applied")) {
       if (fams.some(f => f.state === "refused:off")) { s.run = undefined; return; }
       s.cooldownUntil = Math.max(s.cooldownUntil, fams.some(f => f.state === "refused:unstable") ? now + COOLDOWN_MS : 0);
+      // (a run refused as unstable or for bad output spent its paid calls on this history and left the cursor where it was)
+      if (fams.some(f => FAILED_RUN_STATES.includes(f.state))) {
+        const t = s.threads[r.threadId] ?? { cursorMessageId: null, cursorAt: 0, lastRunAt: now, surprise: 0, unreflected: [] };
+        // (a thread run again after a give-up had a newer turn: its count starts again)
+        const unstableRuns = (t.gaveUpAt !== undefined ? 0 : t.unstableRuns ?? 0) + 1;
+        s.threads[r.threadId] = { ...t, unstableRuns, gaveUpAt: unstableRuns >= UNSTABLE_RUNS_GIVE_UP ? now : undefined };
+      }
       s.run = undefined;
     }
   });
@@ -1828,7 +1953,7 @@ export function reflectionStatus(botId: string, now = Date.now(), fingerprint?: 
 
 /** Owner "Try again": clears a held route and the cooldown so the next idle tick may reflect. */
 export function retryReflection(botId: string): void {
-  mutateReflect(botId, (s) => { s.support = {}; s.cooldownUntil = 0; for (const f of Object.values(s.run?.families ?? {})) if (f.state.startsWith("refused:")) { /* a refused run is dropped below */ } if (s.run && Object.values(s.run.families).every(f => f.state.startsWith("refused:") && !f.transport)) s.run = undefined; });
+  mutateReflect(botId, (s) => { s.support = {}; s.cooldownUntil = 0; for (const [id, t] of Object.entries(s.threads)) if (t.gaveUpAt !== undefined || t.unstableRuns !== undefined) { const { gaveUpAt: _g, unstableRuns: _u, ...rest } = t; s.threads[id] = rest; } for (const f of Object.values(s.run?.families ?? {})) if (f.state.startsWith("refused:")) { /* a refused run is dropped below */ } if (s.run && Object.values(s.run.families).every(f => f.state.startsWith("refused:") && !f.transport)) s.run = undefined; });
 }
 export function setReflectExcluded(botId: string, threadId: string, excluded: boolean): void {
   transaction(db => {

@@ -636,6 +636,8 @@ export interface RoutineManagerOptions {
   /** A bot routine run is about to start in its conversation; `reused` says
    * an earlier run (or the owner) already worked there. */
   onRunDispatch?: (run: RoutineRun, reused: boolean) => void;
+  /** A run just became live (indexed as running): the server's loop watch wakes from it (observe.ts wakeLoopWatch). Never throws back. */
+  onRunLive?: () => void;
   /** Telegram messages continue the bot's current conversation. */
   channelMessagesOff?: (botId: string, principal?: HumanPrincipal) => { line: string; threadId?: string } | undefined;
   channelThread?: (botId: string, principal?: HumanPrincipal) => { threadId: string } | null;
@@ -1567,6 +1569,7 @@ export class RoutineManager {
     const bucket = (map: Map<string, Set<RoutineRun>>, key: string | undefined) => add ? this.bucketAdd(map, key, run) : this.bucketDelete(map, key, run);
     const trie = (map: Map<string, RoutineHistoryIndex<RoutineRun>>, bucketKey: string | undefined, key: string | undefined) => add ? this.trieAdd(map, bucketKey, key, run) : this.trieDelete(map, bucketKey, key);
     set(into.liveRuns, item.live); set(into.openRuns, item.open); set(into.queuedRuns, item.queued);
+    if (add && item.live) { try { this.options.onRunLive?.(); } catch { /* observation only */ } }
     bucket(into.liveByThread, item.live ? item.threadId : undefined);
     bucket(into.channelTurns, item.channelTurnKey);
     if (item.live && item.threadId !== undefined) {

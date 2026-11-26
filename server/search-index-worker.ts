@@ -285,19 +285,40 @@ function reset(marker) {
   });
   resetWaiting = false; send('ready',{ index_id: state('index_id'), synchronous: Number(a.prepare('PRAGMA synchronous').get().synchronous), journal_mode: a.prepare('PRAGMA journal_mode').get().journal_mode });
 }
+// 1.0.22 q1022-startup: quick_check and the FTS integrity-check read all of search.db. They run only when the last writer did not
+// stop cleanly (no clean_close mark: crash, kill, failure, reset) or the last full check is a week old or unreadable; the mark is
+// cleared before anything else on open, so a crash after this start checks again on the next one.
+const CHECK_EVERY_MS = 7 * 24 * 60 * 60 * 1000;
+// The mark names the index position at the clean stop: an older build run on the same folder (a rollback to 1.0.21) never clears it, so
+// one that indexed anything and then crashed leaves a mark that no longer matches, and the next start checks (self-review M4).
+const cleanMark = () => state('index_id')+':'+state('applied_seq')+':'+state('applied_nonce');
+function checkDue() {
+  const clean = state('clean_close') === cleanMark(), last = Number(state('checked_at')), now = Date.now();
+  return !clean || !(last > 0) || now < last || now - last >= CHECK_EVERY_MS;
+}
+function stopClean() {
+  if (!a || resetWaiting) return;
+  try { a.exec('BEGIN IMMEDIATE'); put('clean_close',cleanMark()); a.exec('COMMIT'); } catch { try { if (a.isTransaction) a.exec('ROLLBACK'); } catch {} }
+}
 function activate() {
   readOpen(); writeOpen();
-  if (a.prepare('PRAGMA quick_check').get().quick_check !== 'ok') return requestReset();
-  a.exec("INSERT INTO messages_fts(messages_fts) VALUES('integrity-check')");
+  const due = checkDue();
+  if (state('clean_close') !== undefined) { a.exec('BEGIN IMMEDIATE'); try { del('clean_close'); a.exec('COMMIT'); } catch (error) { if (a.isTransaction) a.exec('ROLLBACK'); throw error; } }
+  if (due) {
+    send('full-check');
+    if (a.prepare('PRAGMA quick_check').get().quick_check !== 'ok') return requestReset();
+    a.exec("INSERT INTO messages_fts(messages_fts) VALUES('integrity-check')");
+  }
   b.exec('BEGIN'); let ok;
   try { ok = valid(); b.exec('COMMIT'); } catch (error) { b.exec('ROLLBACK'); throw error; }
   if (!ok) return requestReset();
+  if (due) { a.exec('BEGIN IMMEDIATE'); try { put('checked_at',Date.now()); a.exec('COMMIT'); } catch (error) { if (a.isTransaction) a.exec('ROLLBACK'); throw error; } }
   send('ready',{ index_id: state('index_id'), synchronous: Number(a.prepare('PRAGMA synchronous').get().synchronous), journal_mode: a.prepare('PRAGMA journal_mode').get().journal_mode });
 }
 parentPort.on('message', message => {
   if (message.token !== token) return;
   try {
-    if (message.type === 'stop') { close(); parentPort.close(); return; }
+    if (message.type === 'stop') { stopClean(); close(); parentPort.close(); return; }
     if (message.type === 'activate') { close(); activate(); return; }
     if (message.type === 'reset') { reset(message.marker); return; }
     if (message.type === 'reset-request') { if (!resetWaiting) requestReset(); return; }

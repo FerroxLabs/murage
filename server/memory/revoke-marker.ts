@@ -875,6 +875,20 @@ function tidyStep(db: DatabaseSync, job: JobRow, budget: Budget): boolean {
   if (gone > 0) raise(WINDOW_WAKE);
   return gone < n;
 }
+/** 1.0.22 q1022-closing-batch H1 (IDLECPU-1022): a pending row whose revoke has no memory_revoke_jobs row is an orphan. Nothing walks or
+ * tidies it (tidyStep pages by its own job), and while it stands the runner reads closing work (memory-revocation.ts pendingRowStands is
+ * global), so every later prune, tidy and late build skipped the idle pause and ran at the 20 MiB/min closing budget. No job means no mark
+ * of it is still owed: its window proves nothing. Deletes at most `n` such rows (thread rows first, then scope rows; the caller's
+ * transaction) and returns how many went; the waiters under them look again. Run at the start at listen and after a job ends (runner). */
+export function clearOrphanPending(db: DatabaseSync, n: number): number {
+  let gone = 0;
+  for (const [table, key] of [["memory_deny_pending", "thread_id,since_lsn,revoke_id"], ["memory_deny_pending_scope", "scope_id,since_lsn,revoke_id"]] as const) {
+    if (gone >= n) break;
+    gone += Number(st(db, `DELETE FROM ${table} WHERE (${key}) IN (SELECT ${key} FROM ${table} p WHERE NOT EXISTS (SELECT 1 FROM memory_revoke_jobs j WHERE j.revoke_id=p.revoke_id) LIMIT ?)`).run(n - gone).changes);
+  }
+  if (gone > 0) raise(WINDOW_WAKE);
+  return gone;
+}
 function undoStep(db: DatabaseSync, job: JobRow, budget: Budget): boolean {
   const n = page(budget);
   let gone = deleteOwn(db, "memory_revoke_frontier", job.revoke_id, n);

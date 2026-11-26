@@ -18,6 +18,7 @@ import { DataRoots } from "./data-roots.ts";
 import { SEARCH_FILES } from "./message-search-index.ts";
 import { DATA_DIR_DATABASES_AFTER_102, DATA_DIR_NAMES_AFTER_102, DATA_DIR_OWNER_NOTES_AFTER_102, DATA_DIR_RECORDS_AFTER_102, downgradeInstallationMemorySchema, removeDataDirNamesAfter102 } from "./installation-memory-downgrade.ts";
 import { readOwnerPrefs } from "./owner-prefs.ts";
+import { UPGRADE_COPY_NOTE } from "./memory/upgrade-copies.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 
 /** output_publications as 1.0.2 creates it (afbf549ba server/artifacts.ts initializeArtifacts). */
@@ -138,7 +139,12 @@ describe("1.0.3 data-folder names after memory-downgrade --to 10", () => {
     writeFileSync(join(DATA_DIR, ".murage-root.json"), JSON.stringify({ schema: 1, root: DATA_DIR, previous: [] }), { mode: 0o600 });
     // the data-version marker (1.0.20 shared/data-version-marker.mjs: the newest Murage that wrote the folder; 1.0.2 never reads it)
     writeFileSync(join(DATA_DIR, "data-version.json"), JSON.stringify({ v: 1, newest: "1.0.20" }), { mode: 0o600 });
-    expect(readdirSync(DATA_DIR).filter(name => !classifiedBy102(name)).sort()).toEqual([...DATA_DIR_NAMES_AFTER_102, ...DATA_DIR_OWNER_NOTES_AFTER_102, ...DATA_DIR_DATABASES_AFTER_102, ...DATA_DIR_RECORDS_AFTER_102, ...SEARCH_FILES].sort());
+    // the pre-upgrade copies note and its unfinished write (1.0.22 memory/upgrade-copies.ts, left by any owner whose upgrade took a
+    // messages.pre-memory-v*.db copy; 1.0.2 never reads it). Named on its own below, so the folder after the downgrade decides, not the list.
+    const upgradeCopyNotes = [UPGRADE_COPY_NOTE, `${UPGRADE_COPY_NOTE}.tmp`];
+    writeFileSync(join(DATA_DIR, UPGRADE_COPY_NOTE), JSON.stringify({ "messages.pre-memory-v4.db": { size: 1, mtimeMs: 1, opens: 1, since: 1 } }), { mode: 0o600 });
+    writeFileSync(join(DATA_DIR, `${UPGRADE_COPY_NOTE}.tmp`), "{", { mode: 0o600 });
+    expect(readdirSync(DATA_DIR).filter(name => !classifiedBy102(name)).sort()).toEqual([...new Set([...DATA_DIR_NAMES_AFTER_102, ...DATA_DIR_OWNER_NOTES_AFTER_102, ...DATA_DIR_DATABASES_AFTER_102, ...DATA_DIR_RECORDS_AFTER_102, ...SEARCH_FILES, ...upgradeCopyNotes])].sort());
 
     expect(await downgradeInstallationMemorySchema(DATA_DIR, 10)).toMatchObject({ status: "downgraded", to: 10 });
 

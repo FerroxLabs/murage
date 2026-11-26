@@ -18,10 +18,10 @@ const FRAME = 8192, COPY = 4096;
 const UPKEEP_PER_SECOND = Math.round(3.9 * MB / 60);
 
 function world(startAt = START) {
-  let at = startAt, os = 0, frame = 0;
+  let at = startAt, os = 0, frame = 0, idle = true;
   const lines: string[] = [], samples: IoSample[] = [];
   // The same reading feeds the tick and admission, as in the process: cumulative OS blocks and metered bytes.
-  const budget = new IoBudget({ read: () => ({ at, fsWriteBlocks: os / BLOCK_BYTES, cpuMicros: 0, meterBytes: os }) as never, log: line => lines.push(line), isIdle: () => true, systemOverloaded: () => null, onSample: sample => samples.push(sample) });
+  const budget = new IoBudget({ read: () => ({ at, fsWriteBlocks: os / BLOCK_BYTES, cpuMicros: 0, meterBytes: os }) as never, log: line => lines.push(line), isIdle: () => idle, systemOverloaded: () => null, onSample: sample => samples.push(sample) });
   const buffer = budget.checkpointAdmissionBuffer(false);
   /** A write the process makes: observed by both counters, attributed to `source` through the production feed (noteBytes). */
   const write = (source: string | null, bytes: number) => { os += bytes; if (source) budget.noteBytes(source, bytes); };
@@ -37,48 +37,65 @@ function world(startAt = START) {
     budget.settle(ticket, need, { salt: "capture", frame: frame += frames }, frames * COPY, need);
     return true;
   });
-  return { budget, buffer, lines, samples, write, capture, clock: (next: number) => { at = next; }, now: () => at };
+  return { budget, buffer, lines, samples, write, capture, clock: (next: number) => { at = next; }, now: () => at, idle: (next: boolean) => { idle = next; } };
 }
 
-/** One idle minute: `upkeep` writes every second, and 32 owed captures arrive evenly; a refused capture is kept and retried every second
- *  (the memory worker's retry), until the minute's closing guard. Returns how many landed inside the minute. */
-function idleMinute(w: ReturnType<typeof world>, upkeep: (second: number) => void, captures = 32): number {
+/** One minute (`minute` after START): `upkeep` writes every second, and 32 owed captures arrive evenly; `carried` were owed already; a
+ *  refused capture is kept and retried every second (the memory worker's retry), until the minute's closing guard. Returns how many landed. */
+function idleMinute(w: ReturnType<typeof world>, upkeep: (second: number) => void, captures = 32, minute = 0, carried = 0): number {
   let owed = 0, landed = 0;
   for (let second = 0; second < 54; second++) {
-    w.clock(START + second * 1000 + 500);
+    w.clock(START + minute * MINUTE + second * 1000 + 500);
     upkeep(second);
-    owed = Math.min(captures, Math.floor((second + 1) * captures / 50));
+    owed = carried + Math.min(captures, Math.floor((second + 1) * captures / 50));
     while (landed < owed && w.capture()) landed++;
   }
   return landed;
 }
 
-it("WITNESS: with recall upkeep at its real rate (3.9 MB/min, planned), 32 owed captures land in one idle minute", () => {
+// CHANGED-EXPECTATION (MAIN-RULING 2026-11-25T05:54:59Z idle DO LESS, 11:49:12Z rewrite; was: 32 owed captures land in one idle minute
+// beside planned upkeep): (a) the idle minute admits none and spends nothing; (b) the next ACTIVE minute, the same upkeep running, lands the
+// 32 owed captures exactly once, and their bytes and copy debt fit the allowance as before.
+it("WITNESS: with recall upkeep at its real rate (3.9 MB/min, planned), 32 owed captures wait out the idle minute and land once on the next active minute", () => {
   const w = world();
-  const landed = idleMinute(w, () => w.write(RECALL_RECLAIM_SOURCE, UPKEEP_PER_SECOND));
+  const upkeep = () => w.write(RECALL_RECLAIM_SOURCE, UPKEEP_PER_SECOND);
+  const idleLanded = idleMinute(w, upkeep);
+  expect({ landed: idleLanded, bg: w.budget.admissionState().bg, debt: w.budget.admissionState().debt }, "idle DO LESS: the idle minute admits no capture").toEqual({ landed: 0, bg: 0, debt: 0 });
+  w.idle(false);
+  const landed = idleMinute(w, upkeep, 0, 1, 32);
   expect(landed, "every owed capture lands while planned recall upkeep runs").toBe(32);
-  // the captures' own bytes and copy debt are what the idle allowance was spent on: still inside it
+  // the captures' own bytes and copy debt are what the allowance was spent on: still inside it, and each capture counted once
   const state = w.budget.admissionState();
   expect(state.bg).toBe(32 * 2 * FRAME);
   expect(state.bg + state.debt).toBeLessThanOrEqual(IDLE_ROOM);
 });
 
+// CHANGED-EXPECTATION (idle DO LESS, 11:49:12Z; was: the capture before the burst is admitted on the idle minute): (a) on the idle minute
+// unplanned upkeep and a 4 MiB burst leave everything refused, the capture before the burst included; (b) on the next ACTIVE minute the
+// deferred captures land, each once.
 it("the idle ceiling stays: the same upkeep bytes written unplanned refuse the owed captures, and one unplanned 4 MiB write closes the minute", () => {
   // the same 3.9 MB/min, but from a source with no budget of its own: the allowance is spent by it within the minute
   const unplanned = world();
   const landed = idleMinute(unplanned, () => unplanned.write("recall-build", UPKEEP_PER_SECOND));
   expect(landed, "unplanned writes still count against the idle allowance").toBeLessThan(32);
   expect(unplanned.budget.withSource("memory-capture", () => unplanned.budget.backgroundRoom())).toBe(0);
+  unplanned.idle(false);
+  expect(idleMinute(unplanned, () => unplanned.write("recall-build", UPKEEP_PER_SECOND), 0, 1, 32 - landed), "the next active minute lands every capture the idle minute deferred").toBe(32 - landed);
   // one background burst (the perf rig's mutant write): nothing more is admitted that minute, capture included
   const burst = world();
   burst.clock(START + 1000);
-  expect(burst.capture(), "before the burst the capture is admitted").toBe(true);
+  expect(burst.capture(), "idle DO LESS: before the burst the idle capture is refused as well").toBe(false);
   burst.write("perf-background", 4 * MB);
   burst.clock(START + 2000);
   expect(burst.capture(), "after an unplanned 4 MiB write the idle capture is refused").toBe(false);
   expect(burst.budget.withSource("memory-capture", () => burst.budget.admit("BG", FRAME, COPY)), "admit itself refuses").toBeNull();
   expect(burst.budget.admit("FGCOPY", FRAME), "an idle copy is refused as well").toBeNull();
   expect(burst.budget.copyRoom()).toBe(0);
+  burst.idle(false);
+  burst.clock(START + MINUTE + 1000);
+  expect(burst.capture(), "before the burst the capture is admitted").toBe(true);
+  expect(burst.capture(), "the second deferred capture lands too").toBe(true);
+  expect(burst.budget.admissionState().bg, "each capture counted once").toBe(2 * 2 * FRAME);
 });
 
 // One row per kind of write, driven through the tick AND through admission in the same minute: what the tick excuses is exactly what
@@ -93,6 +110,9 @@ const KINDS: { name: string; planned: boolean; arrange: (w: ReturnType<typeof wo
   { name: "an unattributed background write", planned: false, arrange: (w, bytes) => w.write(null, bytes) },
   { name: "a named background write with no budget", planned: false, arrange: (w, bytes) => w.write("perf-background", bytes) },
 ];
+// CHANGED-EXPECTATION (idle DO LESS, 11:49:12Z; was: idle admission of the owed capture follows the tick's planned verdict): (a) on the idle
+// minute the tick's verdict and the planned share are as before and no capture is admitted (nothing of its own is planned); (b) on the next
+// ACTIVE minute the same write leaves the owed capture admitted, once, and admission and the tick still take off the same planned bytes.
 it.each(KINDS)("the tick and idle admission agree on $name", ({ planned, arrange }) => {
   const w = world();
   w.budget.tick();
@@ -105,20 +125,32 @@ it.each(KINDS)("the tick and idle admission agree on $name", ({ planned, arrange
   const verdict = w.budget.tick()!;
   const sample = w.samples.at(-1)!;
   expect(verdict.tripped, "the tick's verdict on the minute").toBe(!planned);
-  expect(admitted, "idle admission of the owed capture in that minute").toBe(planned);
+  expect(admitted, "idle DO LESS: no idle admission of the owed capture in that minute").toBe(false);
   expect(excusedByAdmission, "admission takes off the bytes the tick takes off").toBe(sample.plannedBytesAllowed);
-  // (idle-owed-capture: the admitted capture's own settled bytes, two frames, are planned by the same definition)
-  expect(sample.plannedBytesAllowed).toBe(planned ? 2 * MB + 2 * FRAME : 0);
+  expect(sample.plannedBytesAllowed).toBe(planned ? 2 * MB : 0);
+  // the next minute, active: the same write, and the owed capture lands
+  w.idle(false);
+  w.clock(START + MINUTE + 30_000);
+  arrange(w, 2 * MB);
+  expect(w.capture(), "the owed capture is admitted on the next active minute").toBe(true);
+  const active = w.budget.admissionState() as { total: number; idleUsed?: number };
+  w.clock(START + 2 * MINUTE);
+  const activeVerdict = w.budget.tick()!;
+  const activeSample = w.samples.at(-1)!;
+  expect(activeVerdict.tripped, "the active minute is under the active budget").toBe(false);
+  expect(active.total - (active.idleUsed ?? active.total), "admission takes off the bytes the tick takes off").toBe(activeSample.plannedBytesAllowed);
+  // (idle-owed-capture: the admitted capture's own settled bytes, two frames, are planned by the same definition, counted once)
+  expect(activeSample.plannedBytesAllowed).toBe(planned ? 2 * MB + 2 * FRAME : 2 * FRAME);
 });
 
 // SITES: every place the idle allowance is compared (grep IO_BUDGET_IDLE_BYTES_PER_MINUTE-65536 and 1024*1024-65536). One row per site,
 // each driven through that site, in a minute holding 2 MiB of planned upkeep and again holding 2 MiB of unplanned writes.
-const SITES: { site: string; open: (w: ReturnType<typeof world>) => boolean }[] = [
-  { site: "admit BG capture (io-budget.ts admit, BG clause)", open: w => { const t = w.budget.withSource("memory-capture", () => w.budget.admit("BG", FRAME, COPY)); if (t) w.budget.settle(t, 0); return t !== null; } },
+const SITES: { site: string; ticket?: true; open: (w: ReturnType<typeof world>) => boolean }[] = [
+  { site: "admit BG capture (io-budget.ts admit, BG clause)", ticket: true, open: w => { const t = w.budget.withSource("memory-capture", () => w.budget.admit("BG", FRAME, COPY)); if (t) w.budget.settle(t, 0); return t !== null; } },
   { site: "admit FGCOPY while idle (io-budget.ts admit, idle clause)", open: w => { const t = w.budget.admit("FGCOPY", FRAME); if (t) w.budget.settle(t, 0); return t !== null; } },
   { site: "copyRoom", open: w => w.budget.copyRoom() > 0 },
   { site: "backgroundRoom for the capture", open: w => w.budget.withSource("memory-capture", () => w.budget.backgroundRoom()) > 0 },
-  { site: "refusalRetry / claimRetryMs behind a live reservation (reservationOnlyRefusal)", open: w => {
+  { site: "refusalRetry / claimRetryMs behind a live reservation (reservationOnlyRefusal)", ticket: true, open: w => {
     const live = w.budget.withSource("memory-capture", () => w.budget.admit("BG", FRAME, 0));
     try { return w.budget.withSource("memory-capture", () => w.budget.refusalRetry()).reservationWait === true && w.budget.claimRetryMs(true) <= 1000; }
     finally { if (live) w.budget.settle(live, 0); }
@@ -130,11 +162,19 @@ const SITES: { site: string; open: (w: ReturnType<typeof world>) => boolean }[] 
     return ticket !== null;
   } },
 ];
-it.each(SITES)("SITE $site: planned upkeep leaves the idle allowance open", ({ open }) => {
+// CHANGED-EXPECTATION (idle DO LESS, 11:49:12Z; was: open on the idle minute at every site): the two capture-ticket sites (admit BG, the
+// reservation retry) are (a) closed on the idle minute whatever is planned, and (b) open on the next ACTIVE minute beside the same planned
+// upkeep; every other site is still open on the idle minute, as before.
+it.each(SITES)("SITE $site: planned upkeep leaves the idle allowance open", ({ ticket, open }) => {
   const w = world();
   w.clock(START + 10_000);
   w.write(RECALL_RECLAIM_SOURCE, 2 * MB);
-  expect(open(w)).toBe(true);
+  if (!ticket) { expect(open(w)).toBe(true); return; }
+  expect(open(w), "idle DO LESS: no capture ticket on the idle minute").toBe(false);
+  w.idle(false);
+  w.clock(START + MINUTE + 10_000);
+  w.write(RECALL_RECLAIM_SOURCE, 2 * MB);
+  expect(open(w), "the next active minute opens it beside the same planned upkeep").toBe(true);
 });
 it.each(SITES)("SITE $site: unplanned writes of the same size close it", ({ site, open }) => {
   const w = world();
@@ -176,13 +216,21 @@ it("the planned share is bounded by what was observed: a bucket charge larger th
   expect(w.budget.copyRoom()).toBe(IDLE_ROOM);
 });
 
+// CHANGED-EXPECTATION (idle DO LESS, 11:49:12Z; was: the planned minute's capture lands on the idle minute): (a) the idle planned minute
+// admits no capture; (b) the next ACTIVE planned minute lands it once; the idle minute after it excuses nothing of the planned share.
 it("the planned share ends with its minute, on the owner's reading and on a rotation the checkpointer sees first", () => {
   const w = world();
   w.clock(START + 10_000);
   w.write(RECALL_RECLAIM_SOURCE, 2 * MB);
-  expect(w.capture()).toBe(true);
-  // next minute, owner's reading first: 2 MiB unplanned, nothing planned
+  expect(w.capture(), "idle DO LESS: the idle minute admits no capture").toBe(false);
+  w.idle(false);
   w.clock(START + MINUTE + 10_000);
+  w.write(RECALL_RECLAIM_SOURCE, 2 * MB);
+  expect(w.capture()).toBe(true);
+  expect(w.budget.admissionState().bg, "the capture landed once").toBe(2 * FRAME);
+  w.idle(true);
+  // next minute, owner's reading first: 2 MiB unplanned, nothing planned
+  w.clock(START + 2 * MINUTE + 10_000);
   w.write("perf-background", 2 * MB);
   expect(w.capture(), "last minute's planned bytes excuse nothing in this one").toBe(false);
   const state = w.budget.admissionState() as { total: number; idleUsed?: number };

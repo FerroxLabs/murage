@@ -48,13 +48,16 @@ it('W-BOUND a big thread view stays within the term budget: newest words indexed
   // Every record is still in the view: paged recall reaches the oldest.
   expect(recordRows).toBe(RECORDS);
   expect(index.eligibleViewPage(db, access.view, '', 1).map(ref => ref.id)).toEqual(['record-000000']);
-  // Newest first: the newest record's words are indexed; the oldest one's are not, and the search says it read a bounded window.
+  // Newest first: the newest record's words are indexed. q1022-recallperf item 3 (MAIN 1.0.22 MUST-FIX, this assertion changed on purpose: the
+  // old one pinned the bug): the oldest record has no term rows, but a word search still finds it from its text, and with the whole older
+  // range read inside the request's budget the answer is complete, not bounded.
+  expect(Number(db.prepare('SELECT count(*) AS n FROM memory_recall_view_terms WHERE view_id=? AND generation=? AND record_id=?').get(access.view.viewId, access.view.generation, 'record-000000')!.n)).toBe(0);
   const newest = index.lexicalViewPage(db, 'newestzephyr', access.view, 20, 0, new index.RecallWorkBudget());
   expect(newest.hits.map(hit => hit.id)).toEqual([`record-${String(RECORDS - 1).padStart(6, '0')}`]);
-  expect(newest.bounded).toBe(true);
+  expect(newest.bounded).toBe(false);
   const oldest = index.lexicalViewPage(db, 'oldestzephyr', access.view, 20, 0, new index.RecallWorkBudget());
-  expect(oldest.hits).toEqual([]);
-  expect(oldest.bounded).toBe(true);
+  expect(oldest.hits.map(hit => hit.id)).toEqual(['record-000000']);
+  expect(oldest.bounded).toBe(false);
 }, 180_000);
 
 it('W-PACE a waiting reader\'s build is charged to the shared reclaim bucket: with the bucket spent and no refill it waits, then finishes once time refills it', async () => {

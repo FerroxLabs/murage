@@ -1378,6 +1378,26 @@ const playTurn = (prompt: JsonValue) => {
     });
   }
 
+  // FAKE_CLAUDE_SCRIPT (1.0.22 cause B witnesses): a JSON array of turns, each an array of steps played as the real CLI's frames:
+  //   ["text", s]  a completed assistant message        ["delta", s]  a streamed partial-message text delta
+  //   ["tool", s]  a tool call and its tool_result text  ["die", stderr, code]  the process writes stderr and exits before a result
+  if (process.env.FAKE_CLAUDE_SCRIPT) {
+    const turns = JSON.parse(process.env.FAKE_CLAUDE_SCRIPT) as Array<Array<[string, string?, number?]>>;
+    const index = scriptedReplyIndex++;
+    let tools = 0;
+    for (const [kind, text = "", code = 1] of turns[index] ?? [["text", "hello from fake claude"]]) {
+      if (kind === "text") out({ type: "assistant", message: { content: [{ type: "text", text }] } });
+      else if (kind === "delta") out({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text } } });
+      else if (kind === "tool") {
+        const id = `tu-script-${index}-${tools++}`;
+        out({ type: "assistant", message: { content: [{ type: "tool_use", id, name: "Bash", input: { command: "fixture step" } }] } });
+        out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, is_error: false, content: text }] } });
+      } else if (kind === "die") { process.stderr.write(text, () => process.exit(code)); return; }
+    }
+    out({ type: "result", is_error: false, stop_reason: "end_turn", total_cost_usd: 0.01, usage: { input_tokens: 10, cache_read_input_tokens: 2, output_tokens: 5 } });
+    turnRunning = false; finishIfDone(); return;
+  }
+
   // lane review: a review run answers with its verdict (fake-review.ts)
   const reviewText = fakeReviewReply(promptText(prompt));
   const mentionMarker = process.env.FAKE_CLAUDE_MENTION_MARKER;

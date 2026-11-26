@@ -17,6 +17,7 @@ import { isPhoneRequest } from "../phones/withhold.ts";
 import { PHONE_TOOL_NAMES } from "../../shared/phone-jobs-contract.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { RuntimeAudienceCollector, attachedEventCharge, chargeExecutionEvent } from "./audience-collector.ts";
+import type { MaskedValueView } from "./masked-values.ts";
 import type { AudienceEmission, SourceContext, TurnTextPolicy, AttachmentCapability } from "../contracts.ts";
 import { boundedEventCharge } from "./event-charge.ts";
 import { IntakeValve } from "./intake.ts";
@@ -271,6 +272,11 @@ export class EventBus {
   private maskedByExecution = new WeakMap<object, boolean>();
   private secretMaskedByExecution = new WeakMap<object, boolean>();
   private withheldByExecution = new WeakMap<object, boolean>();
+  /** 1.0.22 cause B: the admission's masked-value list as of each execution event's intake (masked-values.ts). */
+  private maskedValuesByExecution = new WeakMap<object, MaskedValueView>();
+  /** The source a refusal ended (refuseTurn drops it from hostSources), per thread, until the thread's next admission: a re-dispatch
+   * of the refused message reads what that attempt had masked (ASTRA N3). */
+  private refusedSources = new Map<string, SourceContext>();
   /** The last adapter event still being taken in chunk by chunk (see attach); undefined when intake is synchronous. */
   /** One queue per thread (ASTRA 0489638c7a): events of a thread wait behind that thread's chunked reply, in order, whichever
    * engine sent them; no other thread waits. `intakeDraining` counts the queued events of an attachment so that a detach or a
@@ -417,13 +423,20 @@ export class EventBus {
 
   /** The send fence allocates this before invoking any adapter. The context is
    * host-only and travels as the callback's second argument. */
-  admitNewTurn(instanceId: string, threadId: string): SourceContext {
+  admitNewTurn(instanceId: string, threadId: string, options?: Readonly<{ redispatch?: boolean }>): SourceContext {
     const attachment = this.attachments.get(instanceId);
     if (!attachment) throw new Error("instance_not_attached");
     const previous = this.hostSources.get(threadId);
     if (previous) this.terminatedSources.add(previous);
+    // 1.0.22 cause B (design section 4): the same owner message dispatched again (`redispatch`: a memory context revoked mid-turn,
+    // index.ts admitLedgerLease) while its secret-latched admission is still open. The engine session may still hold what the first
+    // attempt printed, so its masked values carry into the new admission. Read BEFORE the cancel drops them. Any other new turn
+    // starts with an empty list, also when the turn before it never completed (a latch does not outlive its turn).
+    const earlier = previous ?? this.refusedSources.get(threadId);
+    this.refusedSources.delete(threadId);
+    const carried = options?.redispatch && earlier?.admission ? this.collector.carriedValues(earlier.admission) : undefined;
     if (previous?.admission) this.collector.cancel(previous.admission);
-    const source = this.collector.source(this.collector.admitNewTurn({ instanceId, threadId, attachment }));
+    const source = this.collector.source(this.collector.admitNewTurn({ instanceId, threadId, attachment }, carried));
     this.hostSources.set(threadId, source);
     return source;
   }
@@ -433,6 +446,8 @@ export class EventBus {
     if (source) this.stoppedSources.add(source);
     if (source?.admission) this.collector.cancel(source.admission);
     if (source && this.hostSources.get(threadId) === source) this.hostSources.delete(threadId);
+    // 1.0.22 cause B: a Stop ends the message; what its refused attempt masked is not carried into anything after it
+    this.refusedSources.delete(threadId);
   }
 
   /** Host-owned terminal control for a sealed ledger. It carries no provider
@@ -440,7 +455,7 @@ export class EventBus {
   refuseTurn(threadId: string, source: SourceContext): readonly AudienceEmission[] {
     // A source Stop already cancelled still owes its one memory_refused (S1' race); a replaced or terminated source owes nothing.
     if (this.terminatedSources.has(source) || this.hostSources.get(threadId) !== source && !this.stoppedSources.has(source)) return [];
-    if (this.hostSources.get(threadId) === source) this.hostSources.delete(threadId);
+    if (this.hostSources.get(threadId) === source) { this.hostSources.delete(threadId); this.refusedSources.set(threadId, source); }
     this.terminatedSources.add(source);
     const event: RuntimeEvent = { type: "turn.completed", eventId: randomUUID(), provider: "murage",
       threadId, createdAt: new Date().toISOString(), ok: false, stopReason: "memory_refused" };
@@ -456,6 +471,8 @@ export class EventBus {
   /** The turn withheld some text unscanned (RuntimeAudienceCollector.withheld): its raw text is not proven clean, so a
    * reader of the RAW event (not the projection) treats this like a mask (cause22-E (b), FABLE design review H1). */
   audienceWithheldFor(event: RuntimeEvent): boolean { return this.withheldByExecution.get(event) === true; }
+  /** What the event's turn had masked when this event was taken in. Undefined = unavailable: the reader keeps the 1.0.21 outcome. */
+  audienceMaskedValuesFor(event: RuntimeEvent): MaskedValueView | undefined { return this.maskedValuesByExecution.get(event); }
   audienceFor(event: RuntimeEvent): readonly AudienceEmission[] { return this.audienceByExecution.get(event) ?? []; }
 
   publish(event: RuntimeEvent, source?: SourceContext) {
@@ -474,6 +491,8 @@ export class EventBus {
     this.maskedByExecution.set(event, this.collector.masked(source));
     if (this.collector.maskedBySecret(source)) this.secretMaskedByExecution.set(event, true);
     if (this.collector.withheld(source)) this.withheldByExecution.set(event, true);
+    const maskedValues = this.collector.maskedValues(source);
+    if (maskedValues) this.maskedValuesByExecution.set(event, maskedValues);
     if (route.type === "item.completed" && route.itemType === "tool") checkAllHookCanon("V-ANY");
     observeTurnEvent(route);
     const write = !this.omitThread(route.threadId) && persistsEvent(route) && !threadLogClosed(route.threadId);

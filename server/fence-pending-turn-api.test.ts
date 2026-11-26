@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Every server is control-murage's isolated fake-engine fixture. Hooks only
 // observe production boundaries or inject deterministic pre-write refusals.
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
@@ -110,7 +110,7 @@ describe("pending fence turns in an isolated server", () => {
           }
           // Park the runner only after a scenario seeds its artificial backlog.
           // Configuration revokes and ordinary checkpoint refresh stay real.
-          source=source.replace('export function wakeMemoryRevocation(getDb: () => DatabaseSync, next?: RevocationRunnerOptions): void {','export function wakeMemoryRevocation(getDb: () => DatabaseSync, next?: RevocationRunnerOptions): void { if(globalThis.__fenceParkRevocation)return;');
+          source=source.replace('export function wakeMemoryRevocation(getDb: () => DatabaseSync, next?: RevocationRunnerOptions, resume = next !== undefined): void {','export function wakeMemoryRevocation(getDb: () => DatabaseSync, next?: RevocationRunnerOptions, resume = next !== undefined): void { if(globalThis.__fenceParkRevocation)return;');
           return {format:'module-typescript',shortCircuit:true,source};
         }
         if(url.endsWith('/testing/fake-late-terminal-driver.ts'))return {format:'module-typescript',shortCircuit:true,source:fs.readFileSync(new URL(url),'utf8').replaceAll('text: "Hello from late"', "text: 'REVOKED_SENTINEL-' + turn.threadId").replaceAll('{ prompt: true, turnId', '{ prompt: true, payload: {text:turn.text,transcript:turn.transcript,system:turn.system,memoryContext:turn.memoryContext,images:turn.images}, turnId').replace('if (!twoFences && input.environment.FAKE_LATE_UNKNOWN_ACTION !== "1") beforeHandback();', 'if (!twoFences && input.environment.FAKE_LATE_UNKNOWN_ACTION !== "1") { beforeHandback(); if(dump)appendFileSync(dump,JSON.stringify({prompt:true,payload:{text:turn.text,transcript:turn.transcript,system:turn.system,memoryContext:turn.memoryContext,images:turn.images},turnId,threadId:turn.threadId})+String.fromCharCode(10)); }').replaceAll('emit({ type: "item.completed", itemType: "assistant_text"', 'turn.onEngineWrite?.(); emit({ type: "item.completed", itemType: "assistant_text"')};
@@ -199,6 +199,17 @@ describe("pending fence turns in an isolated server", () => {
         }catch(error){db.exec('ROLLBACK');throw error;}
         db.prepare("UPDATE memory_lineage_lsn_meta SET value=value+1 WHERE key='deny_generation'").run();
       };
+      // USERBUG-SEALED-W1: the same never-settling window, opened MID-TURN (after the owner's prompt was written, so the turn already holds
+      // its context) when the test drops the storm-late-flag file naming the thread (logged once to storm-late).
+      const lateStorm=setInterval(()=>{
+        const flag=path.join(root,'storm-late-flag');if(!fs.existsSync(flag))return;
+        const thread=fs.readFileSync(flag,'utf8').trim();fs.rmSync(flag);
+        const db=database();db.exec('BEGIN IMMEDIATE');
+        try{const id=openBulkRevoke(db,'fixture-storm',false);db.prepare('INSERT INTO memory_deny_pending(thread_id,since_lsn,revoke_id) VALUES(?,1,?)').run(thread,id);db.exec('COMMIT');}
+        catch(error){db.exec('ROLLBACK');throw error;}
+        db.prepare("UPDATE memory_lineage_lsn_meta SET value=value+1 WHERE key='deny_generation'").run();
+        log('storm-late',{thread});
+      },50);lateStorm.unref();
       globalThis.__finalLineage=(thread,turn,running)=>log('final-lineage',{thread,parents:turn.parents,roots:[...(running?.roots.roots??[])],sources:running?.sources});
       globalThis.__fenceNativeReplay=()=>fs.existsSync(path.join(root,'native-replay'));
       globalThis.__fenceMissingView=thread=>configFor(thread).missingView===true;
@@ -409,6 +420,8 @@ describe("pending fence turns in an isolated server", () => {
       if (route==='grokAgent') Object.assign(cfg.instances.fence.environment,{FAKE_ACP_MCP_READY:'1',FAKE_ACP_MCP_LIST:'all:ready',FAKE_ACP_MCP_READY_METHOD:'_x.ai/mcp_initialized'});
       // IMGREAD queue: a turn whose prompt says IMGREAD_HOLD waits for the gate file, so the next messages queue behind it.
       if (${JSON.stringify(task.name.includes('IMGREAD'))} && route==='claudeAgent') Object.assign(cfg.instances.fence.environment,{FAKE_CLAUDE_HOLD_MARKER:'IMGREAD_HOLD',FAKE_CLAUDE_HOLD_GATE:path.join(root,'imgread-hold-gate'),FAKE_CLAUDE_HOLD_SEEN:path.join(root,'imgread-hold-seen')});
+      // USERBUG-SEALED: the held turn's engine stays up after its prompt, and the test asks it (the tool mailbox) to call a mounted tool.
+      if (${JSON.stringify(task.name.includes('USERBUG-SEALED'))} && route==='claudeAgent') { fs.mkdirSync(path.join(root,'userbug-mailbox'),{recursive:true}); Object.assign(cfg.instances.fence.environment,{FAKE_CLAUDE_HOLD_MARKER:'USERBUG_HOLD',FAKE_CLAUDE_HOLD_GATE:path.join(root,'userbug-hold-gate'),FAKE_CLAUDE_HOLD_SEEN:path.join(root,'userbug-hold-seen'),FIELD_REPLAY_MAILBOX:path.join(root,'userbug-mailbox')}); }
       fs.writeFileSync(file,JSON.stringify(cfg));
       // Quiescence witness holds. A held checkpoint returns the product's own
       // deferred outcome, so its debt row stays owed and the worker's debt
@@ -1552,6 +1565,123 @@ describe("pending fence turns in an isolated server", () => {
     await directIdle(f);
     expect((await messages(f.thread)).filter(m => m.role === "bot" && m.kind === "text" && m.id !== "ctx-withheld").length).toBeGreaterThanOrEqual(want);
   };
+  // 1.0.22 userbug-sealed (owner report: almost every turn ended on "Murage closed this bot's tool connection ..." / "this conversation's
+  // memory was not ready yet ..."). Owners: userbug-sealed builder owns this guard and the owner rule for a mount reply
+  // (memory/send-fence.ts ownerHeldPendingProposal, witnessed in drivers/owner-pending-proposal-1022.test.ts); the recall side of a check
+  // that never settles belongs to lane fix1022-recall-checking.
+  // GUARD, not the fix's witness (it passes on 435d038d9c too): the real path of a tool reply on the owner's kept turn stays open under a
+  // check that never settles. POST /api/bots/:id/messages on a booted server, the real Claude driver, its real mount relay and shim, the
+  // real bundled agents proxy and the real release door (POST /api/internal/turn-release/v1/verdict). Only the model is scripted: the
+  // CLI stand-in holds its turn after the prompt and makes the one tool call the test asks for, on its own initialized MCP session.
+  it("T3 USERBUG-SEALED-E2E guard ['claudeAgent'] an owner's kept turn calls a bundled tool through the relay and the release door while its memory check never settles: the tool answers, the reply arrives, no card", async () => {
+    const f = await make(false);
+    await api("POST", f.route, { threadId: f.thread, text: "Previous fixture message" }); await routeFinished(f, 1);
+    await expect.poll(() => savedCursor(f), { message: "the turn must resume a retained session" }).toBeTruthy();
+    const before = new Set((await messages(f.thread)).map(m => m.id));
+    // The field shape: a revoke window that never settles, over the retained session.
+    scenario(f.thread, { storm: true });
+    await api("POST", f.route, { threadId: f.thread, text: "USERBUG_HOLD Reply with READY" });
+    const seen = join(fixture.info.dataDir, "userbug-hold-seen");
+    await expect.poll(() => existsSync(seen), { timeout: 45000, message: "the engine must hold the turn after its prompt" }).toBe(true);
+    expect(rows("storm").filter(r => r.thread === f.thread), "the fixture must plant its window over a retained session").toEqual([{ thread: f.thread, session: true }]);
+    expect(kept(f.thread), "the turn took the kept path").toBe(true);
+    const pid = readFileSync(seen, "utf8").trim().split("\n").at(-1)!;
+    const dump = JSON.parse(readFileSync(join(fixture.info.dataDir, "wire-claude"), "utf8"));
+    const server = Object.keys(dump.mcpConfig?.mcpServers ?? {}).find(name => name === "agents" || name.endsWith("-agents"));
+    expect(server, "the turn mounts the bundled agents server").toBeTruthy();
+    // The model calls a tool: engine -> shim -> relay -> agents proxy -> release door -> relay -> engine.
+    const box = join(fixture.info.dataDir, "userbug-mailbox"), response = join(box, `${pid}-call-1.json`);
+    writeFileSync(join(box, `${pid}-call-1.pending`), JSON.stringify({ id: "call-1", server, name: "list_bots", args: {} }));
+    renameSync(join(box, `${pid}-call-1.pending`), join(box, `${pid}-request.json`));
+    await expect.poll(() => existsSync(response), { timeout: 30000, message: "the tool call must be answered while the check is still pending" }).toBe(true);
+    const reply = JSON.parse(readFileSync(response, "utf8"));
+    expect(reply.error, "the engine's MCP session to the tool stays open").toBeUndefined();
+    expect(reply.result?.isError, "the tool's own answer, not a refusal").not.toBe(true);
+    expect(reply.result?.content?.[0]?.type, "the tool's own result reaches the engine").toBe("text");
+    writeFileSync(join(fixture.info.dataDir, "userbug-hold-gate"), "go");
+    await routeFinished(f, 2);
+    const shown = (await messages(f.thread)).filter(m => !before.has(m.id));
+    expect(shown.filter(m => m.tool?.ok === false), "no card").toEqual([]);
+    expect(shown.filter(m => m.text === LEDGER_REFUSAL_LINE)).toEqual([]);
+    const log = readFileSync(fixture.info.logPath, "utf8");
+    expect(log).not.toContain("seals the relay");
+    expect(log).not.toContain("reason=mount-relay-sealed");
+    expect(resets(f.thread)).toEqual([]);
+  }, 180000);
+  // W1 (ASTRA n4:5719: the production HTTP door on a booted server; this is the fix's witness, RED on 435d038d9c): POST
+  // /api/bots/:id/messages, the real Claude driver, its mount relay and shim, the real bundled agents proxy and the release door the
+  // server serves (POST /api/internal/turn-release/v1/verdict -> turn-release-door.ts handleTurnReleaseDoor). Only the model is scripted.
+  // Unlike the guard above, the window that never settles opens AFTER the prompt was written, so the turn already holds its context and
+  // every frame of its tool exchange is a proposal on that held context.
+  it("USERBUG-SEALED-W1 ['claudeAgent'] an owner's written turn whose held context turns checking:pending forever: its tool call is answered through the HTTP release door, no seal, no card", async () => {
+    const f = await make(false);
+    await api("POST", f.route, { threadId: f.thread, text: "Previous fixture message" }); await routeFinished(f, 1);
+    await expect.poll(() => savedCursor(f), { message: "the turn must resume a retained session" }).toBeTruthy();
+    const before = new Set((await messages(f.thread)).map(m => m.id));
+    await api("POST", f.route, { threadId: f.thread, text: "USERBUG_HOLD Reply with READY" });
+    const seen = join(fixture.info.dataDir, "userbug-hold-seen");
+    await expect.poll(() => existsSync(seen), { timeout: 45000, message: "the engine must hold the turn after its prompt" }).toBe(true);
+    expect(rows("writes").filter(r => r.thread === f.thread && r.text.includes("Reply with READY")), "the owner's prompt was written").toHaveLength(1);
+    writeFileSync(join(fixture.info.dataDir, "storm-late-flag"), f.thread);
+    await expect.poll(() => rows("storm-late").filter(r => r.thread === f.thread).length, { timeout: 10000, message: "the window must open mid-turn" }).toBe(1);
+    const pid = readFileSync(seen, "utf8").trim().split("\n").at(-1)!;
+    const dump = JSON.parse(readFileSync(join(fixture.info.dataDir, "wire-claude"), "utf8"));
+    const server = Object.keys(dump.mcpConfig?.mcpServers ?? {}).find(name => name === "agents" || name.endsWith("-agents"));
+    expect(server, "the turn mounts the bundled agents server").toBeTruthy();
+    // The model calls a tool: engine -> shim -> relay -> agents proxy -> HTTP release door -> relay -> engine.
+    const box = join(fixture.info.dataDir, "userbug-mailbox"), response = join(box, `${pid}-call-1.json`);
+    writeFileSync(join(box, `${pid}-call-1.pending`), JSON.stringify({ id: "call-1", server, name: "list_bots", args: {} }));
+    renameSync(join(box, `${pid}-call-1.pending`), join(box, `${pid}-request.json`));
+    for (const until = Date.now() + 30000; !existsSync(response) && Date.now() < until;) await new Promise(done => setTimeout(done, 100));
+    const log = () => readFileSync(fixture.info.logPath, "utf8");
+    // the door first: a reply the HTTP release door (turn-release-door.ts handleTurnReleaseDoor) refuses is logged there before the relay seals
+    expect(log(), "the HTTP release door refused nothing").not.toMatch(/swallowed error site=http\.turn-release\b/);
+    expect(existsSync(response), "the tool call must be answered within 30 s (the relay's pending bound is 65 s)").toBe(true);
+    const reply = JSON.parse(readFileSync(response, "utf8"));
+    expect(reply.error, "the engine's MCP session to the tool stays open (no seal) under a check that never settles").toBeUndefined();
+    expect(reply.result?.isError, "the tool's own answer, not a refusal").not.toBe(true);
+    expect(reply.result?.content?.[0]?.type, "the tool's own result reaches the engine").toBe("text");
+    writeFileSync(join(fixture.info.dataDir, "userbug-hold-gate"), "go");
+    await routeFinished(f, 2);
+    const shown = (await messages(f.thread)).filter(m => !before.has(m.id));
+    expect(shown.filter(m => m.tool?.ok === false), "no card").toEqual([]);
+    expect(shown.filter(m => m.text === LEDGER_REFUSAL_LINE)).toEqual([]);
+    expect(log()).not.toContain("seals the relay");
+    expect(log()).not.toContain("reason=mount-relay-sealed");
+  }, 180000);
+  // W3 (ASTRA pre-check r3 on 117f06c50c: the internal-route opt-in was a denylist, so the computer proxy's activity heartbeat took the owner
+  // rule): the same booted turn as W1. Its tool call is answered (RED on 435d038d9c: no owner rule there), then a POST to the heartbeat
+  // route (POST /api/internal/computer-activity, computer-proxy.ts) on the same live turn is NOT part of its tool exchange
+  // (ownerToolExchangeRoute, consuming-turn-response.ts) and keeps the base refusal (GROK-HOLD Q-G3: conservative, no security ruling).
+  // This fixture's bot has its computer off, so the turn holds no computer capability: the request carries the bundled agents proxy's
+  // own token and index.ts answers it with the capability refusal, through the route's own consuming writer. That answer is what the
+  // owner rule would have delivered (the denylist mutant delivers it); here it is refused like any response on held pending context.
+  it("USERBUG-SEALED-W3 ['claudeAgent'] an owner's written turn under a check that never settles: its tool call is answered, a response on the heartbeat route does not take the owner rule", async () => {
+    const f = await make(false);
+    await api("POST", f.route, { threadId: f.thread, text: "Previous fixture message" }); await routeFinished(f, 1);
+    await expect.poll(() => savedCursor(f), { message: "the turn must resume a retained session" }).toBeTruthy();
+    await api("POST", f.route, { threadId: f.thread, text: "USERBUG_HOLD Reply with READY" });
+    const seen = join(fixture.info.dataDir, "userbug-hold-seen");
+    await expect.poll(() => existsSync(seen), { timeout: 45000, message: "the engine must hold the turn after its prompt" }).toBe(true);
+    writeFileSync(join(fixture.info.dataDir, "storm-late-flag"), f.thread);
+    await expect.poll(() => rows("storm-late").filter(r => r.thread === f.thread).length, { timeout: 10000, message: "the window must open mid-turn" }).toBe(1);
+    const pid = readFileSync(seen, "utf8").trim().split("\n").at(-1)!;
+    const dump = withTurnSecrets(JSON.parse(readFileSync(join(fixture.info.dataDir, "wire-claude"), "utf8"))) as any;
+    const server = Object.keys(dump.mcpConfig?.mcpServers ?? {}).find(name => name === "agents" || name.endsWith("-agents"))!;
+    const token = dump.mcpConfig.mcpServers[server]?.env?.MURAGE_COMMS_TOKEN as string | undefined;
+    expect(token, "the bundled agents proxy holds this turn's token").toBeTruthy();
+    const box = join(fixture.info.dataDir, "userbug-mailbox"), response = join(box, `${pid}-call-1.json`);
+    writeFileSync(join(box, `${pid}-call-1.pending`), JSON.stringify({ id: "call-1", server, name: "list_bots", args: {} }));
+    renameSync(join(box, `${pid}-call-1.pending`), join(box, `${pid}-request.json`));
+    for (const until = Date.now() + 30000; !existsSync(response) && Date.now() < until;) await new Promise(done => setTimeout(done, 100));
+    expect(existsSync(response) && JSON.parse(readFileSync(response, "utf8")).result?.content?.[0]?.type, "the tool call is answered on the owner rule").toBe("text");
+    const beat = await fetch(`${fixture.info.url}/api/internal/computer-activity`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: "{}", signal: AbortSignal.timeout(20000) })
+      .then(async r => ({ status: r.status, body: await r.text() }), error => ({ status: 0, body: String(error) }));
+    expect(beat, "a response on the heartbeat route is refused as on 435d038d9c, not delivered on the owner rule").toEqual({ status: 409, body: LEDGER_REFUSAL_LINE });
+    // the refusal stops the turn, as on 435d038d9c (the consequence GROK-HOLD Q-G3 asks about); let it end before the next test
+    writeFileSync(join(fixture.info.dataDir, "userbug-hold-gate"), "go");
+    await directIdle(f);
+  }, 180000);
   it.each(["claudeAgent", "codex", "customAcp"])("CTX-ROUTE [%s] rebuilt history and message-only cursor suppression at the adapter write", async route => {
     const f = await make();
     await api("POST", f.route, { threadId: f.thread, text: "EARLIER_CONVERSATION_LINE" }); await routeFinished(f, 1);

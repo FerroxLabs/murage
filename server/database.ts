@@ -22,6 +22,7 @@ import { DatabaseSync } from "./sqlite-open.ts";
 import { randomUUID } from "node:crypto";
 import { DATA_DIR } from "./config.ts";
 import { MEMORY_PRE_V2_SNAPSHOT, MEMORY_PRE_V3_SNAPSHOT, MEMORY_PRE_V4_SNAPSHOT, MEMORY_SCHEMA_VERSION, lineageRepairPending, migrateMemorySchema, repairOutputRootBackfill } from "./memory/schema.ts";
+import { noteCleanMemoryOpen } from "./memory/upgrade-copies.ts";
 import type { BlockingHeartbeat } from "./memory/blocking-heartbeat.ts";
 import { writeLegacyForgetKeys } from "./memory/legacy-forget-keys.ts";
 import { setBootStep } from "./boot-progress.ts";
@@ -399,6 +400,10 @@ export function database(): DatabaseSync {
       // older build that later refuses this data can name the version to install (shared/data-version-marker.mjs). Only ever raised; a
       // source run (no released MURAGE_APP_VERSION) and a read-only start write nothing.
       if (!isReadOnly()) noteDataVersion(DATA_DIR, process.env.MURAGE_APP_VERSION);
+      // q1022-disk: a clean (not migrating) writable open counts toward removing the upgrade's copies of messages.db. Not while the
+      // integrity pass is still proving the upgraded rows, nor after it left a hold: the copy is the way back until it passed.
+      const pass = readIntegrityPass(db);
+      if (!isReadOnly() && !migrating && !freshInstallation && !integrityRunning(pass) && integrityHoldOf(pass) === null) for (const name of noteCleanMemoryOpen(DATA_DIR, Date.now())) observeLine(`[memory] removed upgrade copy ${name}`);
       // What the connection holds back until the background work has finished.
       loadBackgroundFlags(db); if (firstOpen) startupMark("database.flags");
       // The search index tail is noted here (a seek), filled in the background; the log's high-water mark is cut back while the note is

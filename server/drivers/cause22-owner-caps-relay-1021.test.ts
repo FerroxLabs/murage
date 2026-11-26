@@ -214,18 +214,20 @@ for (const owner of [false, true]) it(`R10 ${owner ? "owner turn" : "every other
   expect(r.stopped()).toBe(false);
 }, 120_000);
 
-it("R6 owner turn: 300 chunks held behind a reply that waits for its memory check pass the 256-chunk cap without sealing; each held reply is then settled in order", async () => {
+it("R6 owner turn: a reply that meets a pending memory check and 300 more chunks (past the old 256-chunk cap) behind it are delivered in order, nothing sealed", async () => {
   const r = await mounted(true);
   await r.call(1); await r.call(2);
   r.openPending();
-  // the first reply meets checking:pending and is held; 300 more chunks (one 19 MiB reply) arrive behind it before the bound
+  // the first reply meets checking:pending on what the turn already holds; 300 more chunks (one 19 MiB reply) arrive behind it
   r.emit(result(1, 1024));
   r.emit(result(2, 19 * MIB));
-  expect(r.failed, "held chunks past 256 do not seal the owner's relay").not.toHaveBeenCalled();
+  expect(r.failed, "chunks past 256 do not seal the owner's relay").not.toHaveBeenCalled();
   expect(r.verdicts).toEqual([]);
-  // the check does not settle inside the bound: each held reply is dropped with the content-free error, in order, and nothing sealed
-  expect((await answered(r, 1))?.error?.code).toBe(-32000);
-  expect((await answered(r, 2))?.error?.code).toBe(-32000);
+  // 1.0.22 userbug-sealed (changed expectation, was: each held reply dropped with the -32000 error at the bound): memory readiness never
+  // refuses or drops the owner's own running turn (send-fence.ts ownerHeldPendingProposal), so both replies reach the engine whole, in
+  // order, with no hold; the hold-then-drop at the bound stays for every other turn (mount-pending-defer-1020.test.ts REVKILL2 bound).
+  expect((await answered(r, 1))?.resultBytes).toBe(1024);
+  expect((await answered(r, 2))?.resultBytes).toBe(19 * MIB);
   expect(r.verdicts).toEqual([]);
   r.clearPending();
   await completes(r, 3);

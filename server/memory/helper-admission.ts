@@ -3,7 +3,9 @@
 import type { DatabaseSync } from "node:sqlite";
 import { BgDeferred } from "../bg-admission.ts";
 import { beginBgGrant, endBgGrant, ioGrantSnapshot, registerBgProcess, withBgGrant, type BgTicket } from "../io-meter.ts";
-export interface HelperTicket extends BgTicket { id:string; stepBytes?:number; purpose?:AdmissionPurpose }
+/** relief (1.0.22 bgstarve, io-budget.ts one relief door): the ticket is a step CUT to what was left of the minute's relief grant. It is
+ * smaller than a step's worst-case ceilings, so the helper writes under it with the native byte cap as the bound instead (index-wal.ts). */
+export interface HelperTicket extends BgTicket { id:string; stepBytes?:number; purpose?:AdmissionPurpose; relief?:true }
 // W5 (memv2-D index-debt.ts): "index-debt" is the open check's one copy of a log larger than a background ticket (io-budget admitIndexDebt)
 // idle-receipt-design: "exit-seal" is the exit path's one sealing checkpoint
 export type AdmissionPurpose="bg"|"owner-delete"|"index-debt"|"exit-seal";
@@ -25,6 +27,8 @@ let pendingReplies=0;
 const replyWaiters=new Set<()=>void>();
 function notifyReplies():void{if(!pendingReplies){for(const done of replyWaiters)done();replyWaiters.clear();}}
 let stepBudget=11*1024*1024;
+/** The step plan in force was cut by a relief ticket (below): it is smaller than one record's worst-case reserve can be. */
+let reliefPlan=false;
 let boot:HelperTicket|undefined,bootUsed=0;
 const bootText=process.env.MURAGE_BG_BOOT;
 if(bootText){
@@ -37,21 +41,32 @@ export function finishModuleBoot():void {
 export const helperAdmissionTestHooks:{capBytes?:number}={};
 export function configureHelperAdmission(value:Carrier|undefined):void {
  if(available)carrier?.settle(available,availableUsed);
- available=undefined;availableUsed=0;requested=0;pendingReplies=0;notifyReplies();retryAt=0;stepBudget=11*1024*1024;purpose="bg";availablePurpose="bg";pendingPurpose="bg";carrier=value;
+ available=undefined;availableUsed=0;requested=0;pendingReplies=0;notifyReplies();retryAt=0;stepBudget=11*1024*1024;reliefPlan=false;purpose="bg";availablePurpose="bg";pendingPurpose="bg";carrier=value;
 }
 export function acceptHelperTicket(ticket:HelperTicket|null,retryInMs=0):void {
  requested=0;
  if(pendingReplies)pendingReplies--;
- if(ticket){if(available)carrier?.settle(available,availableUsed);available=ticket;availablePurpose=ticket.purpose??pendingPurpose;availableUsed=0;retryAt=0;if(ticket.stepBytes!==undefined)stepBudget=Math.min(11*1024*1024,ticket.bytes,ticket.stepBytes);}
+ if(ticket){if(available)carrier?.settle(available,availableUsed);available=ticket;availablePurpose=ticket.purpose??pendingPurpose;availableUsed=0;retryAt=0;if(ticket.stepBytes!==undefined){stepBudget=Math.min(11*1024*1024,ticket.bytes,ticket.stepBytes);reliefPlan=ticket.relief===true;}}
  else retryAt=Date.now()+Math.max(1,retryInMs);
  notifyReplies();
 }
 export function helperEnforced():boolean{return carrier!==undefined;}
 function purposeMatches(held:AdmissionPurpose,wanted:AdmissionPurpose):boolean{return held===wanted||(wanted==="exit-seal"&&held==="bg");}
 function ticketFits(ceiling:number):boolean{return Boolean(available&&purposeMatches(availablePurpose,purpose)&&available.expiresAt>Date.now()&&available.bytes-availableUsed>=ceiling);}
-export function helperHasGrant(ceiling:number,replan=false):boolean {
+/** What is left of a held relief ticket (0: none held). */
+export function helperReliefRoom():number {
+ return available?.relief&&ticketFits(1)?available.bytes-availableUsed:0;
+}
+/** bgstarve (review of 1c98f1b0fb, the real helper path): while the step plan is a relief cut, one record whose worst-case reserve is
+ * over the cut step is still written, alone (memw-steps.ts formGroup). A plan cut to the minute's grant (at most 4 MiB, a step of 828 KiB
+ * of log; 194 KiB at the 1 MiB cut) is under the reserve of any insert (264 KiB and more), so every batch was answered "drain" and
+ * nothing was ever written or asked for. The write is bound by the native byte cap, as every relief write is (index-wal.ts write). */
+export function helperReliefPlan():boolean{return carrier!==undefined&&reliefPlan;}
+export const HELPER_RELIEF_WRITE_MIN_BYTES=512*1024;
+export function helperHasGrant(ceiling:number,replan=false,allowRelief=false):boolean {
  if(!carrier)return true;
- if(ticketFits(ceiling))return true;
+ const fits=()=>ticketFits(ceiling)||(allowRelief&&helperReliefRoom()>=HELPER_RELIEF_WRITE_MIN_BYTES);
+ if(fits())return true;
  if(available){carrier.settle(available,availableUsed);available=undefined;availableUsed=0;}
  const plannedStep=stepBudget;
  if(!requested&&!pendingReplies&&Date.now()>=retryAt){
@@ -59,7 +74,7 @@ export function helperHasGrant(ceiling:number,replan=false):boolean {
   try{carrier.request(ceiling,replan,purpose);}catch(error){requested=0;if(pendingReplies)pendingReplies--;notifyReplies();throw error;}
  }
  // Inline delivery needs no retry unless its step plan changed: the caller must first resize work to that plan.
- return plannedStep===stepBudget&&ticketFits(ceiling);
+ return plannedStep===stepBudget&&fits();
 }
 export function withHelperGrant<T>(ceiling:number,fn:()=>T,db?:DatabaseSync,reserve=ceiling,replan=false,finishCheckpoint=false):T {
  if(!carrier||ioGrantSnapshot().live)return fn();

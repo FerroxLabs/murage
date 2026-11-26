@@ -68,12 +68,24 @@ const ENTRIES_LIVE="entries_live",ENTRIES_RECOUNT="entries_live_recount";
 export const ENTRIES_RECOUNT_ROWS=4096;
 const OVERRUN_KINDS:readonly AdmitKind[]=["group","fill","keys","stage_drop","delete","merge","tier"];
 const ALL_WAL_KINDS:readonly WalKind[]=["group","fill","keys","stage_drop","delete","merge","tier","seal","open","stop"];
+/** What the resident vectors may hold (Float32 values only): about 43,000 vectors of 384 dimensions. Over it the rest is read per search.
+ * Mutable only so tests can stand a small limit in for a large memory. */
+export const residentVectorLimits={bytes:64*1024*1024};
+/** Records written between two searches beyond this drop the resident set whole (it is loaded again at the next search). */
+const RESIDENT_DIRTY_LIMIT=16384;
 export class MemoryIndex {
   private db!: DatabaseSync;
   private readonly path: string;
   private readonly keepGoing:()=>boolean;
   private allowedKeys=new WeakMap<object,string>();
-  private matrix:{model:string;coverage:Set<string>|null;rows:Map<string,{id:string;version:number;key:string;values:Float32Array}>}|null=null;
+  /** q1022 recallperf item 4: the vectors of one model kept resident, so a search scores them without reading SQLite. Keyed by the
+   * file's version: a commit by another connection (PRAGMA data_version) drops it whole, and every vector insert, update or delete on
+   * this connection (any path: forget, purge, age sweep, model change) names its record through a connection-local temp trigger, so the
+   * record is read again before the next search scores anything: a forgotten vector is never scored from memory. Bounded by
+   * residentVectorLimits.bytes; a record that does not fit is read from the table for that search, as before, never skipped. */
+  private resident:{model:string;dataVersion:number;bytes:number;complete:boolean;rows:Map<string,Float32Array[]>}|null=null;
+  private residentDirty=new Set<string>();
+  private residentHooked:DatabaseSync|null=null;
   /** True when this file was made new by this open (absent, damaged and set aside, or replaced by a reset). */
   rebuilt=false;
   /** The log-frame reader. Owned here (WIN-IOB-QUICK note rev 3): created after the final successful open of this path, before the first
@@ -186,7 +198,7 @@ export class MemoryIndex {
     this.predictor=this.newPredictor(core.pageSize);
     this.groupClock=new GroupClock();
     this.tierSealOwed=false;this.tierWait=false;
-    this.matrix=null;this.allowedKeys=new WeakMap();
+    this.resident=null;this.residentDirty.clear();this.residentHooked=null;this.allowedKeys=new WeakMap();
     this.purge={cursor:null,live:null,since:0,merging:false,mergeAt:1000,oldest:null};this.mergeStarted=false;this.deletionGen=0;this.mergeGen=0;
     this.aged=false;this.ageTables=false;this.openComplete=false;this.scrubBlocked=false;
     const reader=walFrameReader(this.path);this.wal=reader;this.attachCount++;
@@ -357,7 +369,7 @@ export class MemoryIndex {
   /** One slice of the age fill, or the cutover when the walk has ended (age-index.ts fillAgeIndexStep). `authority`: a read-only
    * handle on the main database (the key table). Never on the main thread. */
   fillAgeIndex(authority:DatabaseSync,options:{maxKeys?:number;maxMs?:number;freeBytes?:()=>number|null}={}):AgeStepResult{ // WP2b: one staged step (D0-D8); the caller awaits the check
-    const step=ageStep({db:this.db,writer:this.writer,sizer:this.sizer,authority,freeBytes:options.freeBytes,maxKeys:options.maxKeys,countEntry:(d,r)=>this.countEntry(d,r),removed:keys=>{if(this.matrix){const gone=new Set(keys);for(const [key,entry] of this.matrix.rows)if(gone.has(entry.key))this.matrix.rows.delete(key);}}});
+    const step=ageStep({db:this.db,writer:this.writer,sizer:this.sizer,authority,freeBytes:options.freeBytes,maxKeys:options.maxKeys,countEntry:(d,r)=>this.countEntry(d,r)});
     this.aged=lexicalRowidsAged(this.db);this.ageTables=!this.aged&&ageTablesPresent(this.db);
     return step;
   }
@@ -799,9 +811,7 @@ export class MemoryIndex {
         if(previous)this.moveToDebt("lexical",this.storedTextBytes(row.id,row.version));
         this.db.prepare("DELETE FROM lexical_keys WHERE id=? AND version=?").run(row.id,row.version);
         if(ageDeleteRecord(this.db,row.id,row.version)){removed=true;if(!row.rolled)forceMerge=true;} // WP2b D5/D8: lexical_age (keys, stage, emap) and lexical_retired
-        if(this.db.prepare("DELETE FROM vectors WHERE id=? AND version=?").run(row.id,row.version).changes&&this.matrix){
-          for(const [key,entry] of this.matrix.rows)if(entry.id===row.id&&entry.version===row.version)this.matrix.rows.delete(key);
-        }
+        this.db.prepare("DELETE FROM vectors WHERE id=? AND version=?").run(row.id,row.version);
         const stored=storedRow.get(row.id,row.version);
         if(row.deleted){
           if(stored){this.db.prepare("DELETE FROM entries WHERE id=? AND version=?").run(row.id,row.version);this.countEntry(-1,Number(stored.r));removed=true;if(!row.rolled)forceMerge=true;}
@@ -1079,8 +1089,6 @@ export class MemoryIndex {
     }
     await this.settle();
     if(removed){
-      const drop=new Set(ids);
-      if(this.matrix)for(const [key,entry] of this.matrix.rows)if(drop.has(entry.id))this.matrix.rows.delete(key);
       // R3: the merge debt is durable (written above) and paid by the bounded passes; no whole-index optimize.
       this.purge.merging=true;
     }
@@ -1205,7 +1213,6 @@ export class MemoryIndex {
       if(removedKeys.length||(this.purge.since&&(ended||bulk)))this.setMergeOwed(true,!bulk);
       if(removedKeys.length)this.bumpDeletionGeneration();
     });}catch(error){this.purge.oldest=heldBefore;throw error;}
-    if(removedKeys.length&&this.matrix){const gone=new Set(removedKeys);for(const [key,entry] of this.matrix.rows)if(gone.has(entry.key))this.matrix.rows.delete(key);}
     this.purge.live=Math.max(0,this.purge.live-removedKeys.length);this.purge.since+=removedKeys.length;
     this.purge.cursor=ended?null:last;
     // A bulk removal (a pass that has taken a mergeFraction of what is left, at least `mergeAt` entries) leaves emptied pages that only a
@@ -1226,38 +1233,74 @@ export class MemoryIndex {
     const array=new Float32Array(values);
     if(!(await this.settle()))throw new Error("MEMORY_INDEX_CHECK_OWED");
     if(!this.keepGoing())return;
-    // One checked txn (I1/I2): the row's bytes x R_w plus the insert frames.
-    this.writer.write("group",array.byteLength*MEMW_R_W+MEMW_F_INS_FRAMES*(this.writer.pageSize+24),()=>{
+    // One checked txn (I1/I2): the row's bytes x R_w plus the insert frames, and the delete of an older model's row of the
+    // same size (q1022-disk: once the record has its vector for this model, its vectors for any other model are dead; search
+    // reads one model, so nothing searchable goes before its replacement is in).
+    // The resident set drops the deleted rows itself (memory_vectors_resident_d marks them dirty).
+    this.writer.write("group",array.byteLength*MEMW_R_W+MEMW_F_INS_FRAMES*(this.writer.pageSize+24)+array.byteLength*MEMW_R_D+MEMW_F_DEL_FRAMES*frameBytes(this.writer.pageSize),()=>{
       this.db.prepare("INSERT OR REPLACE INTO vectors VALUES(?,?,?,?,?)").run(record.id,record.version,model,part,Buffer.from(array.buffer));
+      this.db.prepare("DELETE FROM vectors WHERE id=? AND version=? AND model<>?").run(record.id,record.version,model);
     });
     await this.settle();
-    if(this.matrix?.model===model){
-      if(this.matrix.coverage&&!this.matrix.coverage.has(`${record.id}:${record.version}`))return;
-      const key=`${record.id}:${record.version}:${part}`;
-      if(this.matrix.rows.size>=12000&&!this.matrix.rows.has(key)){this.matrix=null;return;}
-      this.matrix.rows.set(key,{id:record.id,version:record.version,key:`${record.id}:${record.version}`,values:array});
+  }
+  /** Load the model's vectors resident before readiness (up to residentVectorLimits.bytes; the rest is read per search). Never throws
+   * for size: a large memory keeps meaning search. */
+  prepareModel(model:string,_allowed?:Array<{id:string;version:number}>){this.residentFor(model);}
+  /** The temp trigger that names every vector write on this connection, installed once per attached file. */
+  private hookResident():boolean{
+    if(this.residentHooked===this.db)return true;
+    if(!this.hasTable("vectors"))return false;
+    try{
+      this.db.function("memory_vector_dirty",{deterministic:false,varargs:false},(id:unknown,version:unknown)=>{
+        if(this.residentDirty.size<RESIDENT_DIRTY_LIMIT)this.residentDirty.add(`${id}:${Number(version)}`);else this.resident=null;
+        return null;
+      });
+      this.db.exec(`CREATE TEMP TRIGGER IF NOT EXISTS memory_vectors_resident_i AFTER INSERT ON main.vectors BEGIN SELECT memory_vector_dirty(NEW.id,NEW.version); END;
+        CREATE TEMP TRIGGER IF NOT EXISTS memory_vectors_resident_u AFTER UPDATE ON main.vectors BEGIN SELECT memory_vector_dirty(OLD.id,OLD.version); SELECT memory_vector_dirty(NEW.id,NEW.version); END;
+        CREATE TEMP TRIGGER IF NOT EXISTS memory_vectors_resident_d AFTER DELETE ON main.vectors BEGIN SELECT memory_vector_dirty(OLD.id,OLD.version); END;`);
+    }catch{return false;}
+    this.residentHooked=this.db;this.resident=null;this.residentDirty.clear();
+    return true;
+  }
+  /** The resident vectors of `model`, current with the file; null when they cannot be kept (the caller reads the table). */
+  private residentFor(model:string){
+    if(!this.hookResident()||(this.db as {isTransaction?:boolean}).isTransaction)return null;
+    const dataVersion=Number(this.db.prepare("PRAGMA data_version").get()!.data_version);
+    const vector=(bytes:Uint8Array)=>new Float32Array(bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength));
+    if(!this.resident||this.resident.model!==model||this.resident.dataVersion!==dataVersion){
+      this.residentDirty.clear();
+      const resident={model,dataVersion,bytes:0,complete:true,rows:new Map<string,Float32Array[]>()};
+      let key="",parts:Float32Array[]=[],bytes=0;
+      for(const row of this.db.prepare("SELECT id,version,vector FROM vectors WHERE model=? ORDER BY id,version,part").iterate(model)){
+        const next=`${row.id}:${row.version}`,values=vector(row.vector as Uint8Array);
+        if(next!==key){if(parts.length){resident.rows.set(key,parts);resident.bytes+=bytes;}key=next;parts=[];bytes=0;}
+        if(resident.bytes+bytes+values.byteLength>residentVectorLimits.bytes){parts=[];resident.complete=false;break;}
+        parts.push(values);bytes+=values.byteLength;
+      }
+      if(parts.length){resident.rows.set(key,parts);resident.bytes+=bytes;}
+      this.resident=resident;
+      return resident;
     }
+    const resident=this.resident;
+    if(this.residentDirty.size){
+      const read=this.db.prepare("SELECT vector FROM vectors WHERE id=? AND version=? AND model=? ORDER BY part");
+      for(const key of this.residentDirty){
+        const at=key.lastIndexOf(":"),old=resident.rows.get(key);
+        if(old){resident.bytes-=old.reduce((n,v)=>n+v.byteLength,0);resident.rows.delete(key);}
+        const parts=read.all(key.slice(0,at),Number(key.slice(at+1)),model).map(row=>vector(row.vector as Uint8Array));
+        if(!parts.length)continue;
+        const bytes=parts.reduce((n,v)=>n+v.byteLength,0);
+        if(resident.bytes+bytes>residentVectorLimits.bytes){resident.complete=false;continue;}
+        resident.rows.set(key,parts);resident.bytes+=bytes;
+      }
+      this.residentDirty.clear();
+    }
+    return resident;
   }
-  /** Load retained vectors before readiness; subsequent writes maintain this cache. */
-  prepareModel(model:string,allowed?:Array<{id:string;version:number}>){
-    if(this.matrix?.model===model&&(!this.matrix.coverage||allowed?.every(row=>this.matrix!.coverage!.has(`${row.id}:${row.version}`))))return;
-    // The 12k bound applies to the authorized scan, not all retained vectors
-    // across unrelated audiences and obsolete source revisions. Keep one bounded
-    // page resident and never discard durable vectors to make room.
-    const rows=allowed
-      ?this.db.prepare("SELECT v.id,v.version,v.part,v.vector FROM json_each(?) a JOIN vectors v ON v.id=json_extract(a.value,'$.id') AND v.version=json_extract(a.value,'$.version') WHERE v.model=? LIMIT 12001").all(JSON.stringify(allowed),model)
-      :this.db.prepare("SELECT id,version,part,vector FROM vectors WHERE model=? LIMIT 12001").all(model);
-    if(rows.length>12000)throw new Error("MEMORY_SEMANTIC_CAPACITY");
-    this.matrix={model,coverage:allowed?new Set(allowed.map(row=>`${row.id}:${row.version}`)):null,rows:new Map(rows.map(row=>{
-      const bytes=row.vector as Uint8Array;
-      return [`${row.id}:${row.version}:${row.part}`,{id:String(row.id),version:Number(row.version),key:`${row.id}:${row.version}`,values:new Float32Array(bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength))}];
-    }))};
-  }
-  /** The vectors of exactly these records, read straight from the table and kept nowhere: one chunk of a scan over an
-   * eligible set larger than the resident cache. */
+  /** The vectors of exactly these records, read straight from the table and kept nowhere: the records the resident set does not
+   * hold. Every one is read (no cap): one chunk is at most the eligible chunk of records, and their parts are all scored. */
   private vectorsOf(allowed:Array<{id:string;version:number}>,model:string){
-    const rows=this.db.prepare("SELECT v.id,v.version,v.part,v.vector FROM json_each(?) a JOIN vectors v ON v.id=json_extract(a.value,'$.id') AND v.version=json_extract(a.value,'$.version') WHERE v.model=? LIMIT 12001").all(JSON.stringify(allowed),model);
-    if(rows.length>12000)throw new Error("MEMORY_SEMANTIC_CAPACITY");
+    const rows=this.db.prepare("SELECT v.id,v.version,v.part,v.vector FROM json_each(?) a JOIN vectors v ON v.id=json_extract(a.value,'$.id') AND v.version=json_extract(a.value,'$.version') WHERE v.model=?").all(JSON.stringify(allowed),model);
     return rows.map(row=>{
       const bytes=row.vector as Uint8Array;
       return {id:String(row.id),version:Number(row.version),key:`${row.id}:${row.version}`,values:new Float32Array(bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength))};
@@ -1297,7 +1340,18 @@ export class MemoryIndex {
     if(embedding){
       const scores=new Map<string,IndexHit>();
       const matrixStart=performance.now();
-      const source=this.vectorsOf(allowed,model);
+      const resident=this.residentFor(model);
+      let source:Array<{id:string;version:number;key:string;values:Float32Array}>;
+      if(!resident)source=this.vectorsOf(allowed,model);
+      else{
+        source=[];const absent:Array<{id:string;version:number}>=[];
+        for(const row of allowed){
+          const key=`${row.id}:${row.version}`,parts=resident.rows.get(key);
+          if(parts)for(const values of parts)source.push({id:row.id,version:row.version,key,values});
+          else if(!resident.complete)absent.push(row);
+        }
+        if(absent.length)for(const row of this.vectorsOf(absent,model))source.push(row);
+      }
       matrixMs=performance.now()-matrixStart;
       const permitted=new Set(allowed.map(row=>`${row.id}:${row.version}`));
       for(const row of source){

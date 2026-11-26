@@ -1,4 +1,5 @@
 import { CARD_CHOICES_MAX, QUESTION_LIMITS, foldedMarker, type QuestionSpec, type QuestionAnswer } from '../../shared/questions.ts';
+import { createMaskedValueRecorder, UNAVAILABLE_VIEW, type MaskedValueRecorder, type MaskedValueView } from './masked-values.ts';
 export { foldedMarker };
 // PROVISIONAL INTERFACE: the design freezes resolveDisplayAction(card, action)
 // but not the card argument. It is an authoritative stored-message view, never
@@ -128,7 +129,7 @@ try {
 // cause22-E (b) (MAIN-RULING 2026-11-22T17:47:36Z, designs/REDACT-AUDIENCE-1021.md C1-C4, C6, C10, C11): no item, stream, live-turn,
 // shown-text or event-size count decides what a turn shows; only the turn text policy's scan does.
 
-type AdmissionRecord = { host: TrustedSendContext; generation: number; active: boolean; masked: boolean; secret: boolean; withheld: boolean; items: Map<string, string>; regions: Set<string>; snapshotScalars: number; snapshots: Map<string, { text: string; regionId: string; revision: number; speech: 'append' | 'none' }>; streamed: Set<string>; anonymousAssistant: number };
+type AdmissionRecord = { host: TrustedSendContext; generation: number; active: boolean; masked: boolean; secret: boolean; withheld: boolean; items: Map<string, string>; regions: Set<string>; snapshotScalars: number; snapshots: Map<string, { text: string; regionId: string; revision: number; speech: 'append' | 'none' }>; streamed: Set<string>; anonymousAssistant: number; values: MaskedValueRecorder | undefined; retiredValues?: MaskedValueView };
 type AttachmentRecord = { instanceId: string; active: boolean; admissions: Set<TurnAdmission> };
 const variants: Record<ExecutionEvent['type'], ManifestVariant | ((event: ExecutionEvent) => ManifestVariant)> = {
   'turn.diagnostic': 'M01', 'session.started': 'M02', 'turn.subtask': 'M03', 'session.exited': 'M04', 'turn.started': 'M05', 'turn.retrying': 'M06', 'turn.completed': 'M07',
@@ -334,6 +335,14 @@ function freeze<T>(value: T): T {
   return value;
 }
 
+/** Test seam (deep1022-causeB-design W8 a): the scanner the masked-value recorders of later admissions read with. */
+let valueScanner: Parameters<typeof createMaskedValueRecorder>[0] extends infer O ? O extends { scan?: infer S } ? S : never : never;
+export function setMaskedValueScannerForTest(scan: typeof valueScanner): () => void {
+  if (process.env.NODE_ENV !== 'test') throw new Error('test instrumentation only');
+  const before = valueScanner; valueScanner = scan;
+  return () => { valueScanner = before; };
+}
+
 export class RuntimeAudienceCollector implements AudienceCollector {
   private readonly incarnation = randomUUID();
   private readonly attachments = new WeakMap<AttachmentCapability, AttachmentRecord>();
@@ -347,13 +356,34 @@ export class RuntimeAudienceCollector implements AudienceCollector {
     const attachment = Object.freeze({}) as AttachmentCapability;
     this.attachments.set(attachment, { instanceId, active: true, admissions: new Set() }); return attachment;
   }
-  admitNewTurn(host: TrustedSendContext): TurnAdmission {
+  /** 1.0.22 cause B: what a secret-latched admission masked, read by the bus BEFORE it cancels that admission for a re-dispatch of
+   * the same owner message (the engine session may still hold the earlier attempt's output). The earlier attempt may already have
+   * ended (a refusal is its terminal, bus.refuseTurn): its last view is kept for this one read (ASTRA N3: that case never starts
+   * empty and unlatched). Undefined when the admission was never secret-latched or is unknown. Only a re-dispatch reads this: any
+   * other new turn starts with an empty list (a latch does not outlive its turn). */
+  carriedValues(cap: TurnAdmission | undefined): MaskedValueView | undefined {
+    const state = cap ? this.admissions.get(cap) : undefined;
+    if (!state?.secret) return undefined;
+    try { return (state.active ? state.values?.view() : state.retiredValues) ?? UNAVAILABLE_VIEW; } catch { return UNAVAILABLE_VIEW; }
+  }
+  /** The masked-value list of the admission as of now (the bus snapshots it per execution event, right after that event's intake).
+   * Undefined = nothing can be said (no admission, retired, no recorder): the host keeps the 1.0.21 outcome. */
+  maskedValues(source: SourceContext | undefined): MaskedValueView | undefined {
+    const state = source?.admission ? this.admissions.get(source.admission) : undefined;
+    if (!state) return undefined;
+    try { return state.values?.view(); } catch { return undefined; }
+  }
+  admitNewTurn(host: TrustedSendContext, carried?: MaskedValueView): TurnAdmission {
     const attachment = this.attachments.get(host.attachment);
     if (!attachment?.active || attachment.instanceId !== host.instanceId) throw new Error('invalid_attachment');
     const cap = Object.freeze({}) as TurnAdmission;
     const active = true;
-    this.admissions.set(cap, { host: Object.freeze({ ...host }), generation: ++this.generation, active, masked: false, secret: false, withheld: false, items: new Map(), regions: new Set(), snapshotScalars: 0, snapshots: new Map(), streamed: new Set(), anonymousAssistant: 0 });
-    if (active) { this.liveAdmissions++; attachment.admissions.add(cap); this.policy.admit(cap); }
+    let values: MaskedValueRecorder | undefined;
+    try { values = createMaskedValueRecorder({ scan: valueScanner }); if (carried) values.carryFrom(carried); } catch { values = undefined; }
+    // a re-dispatch after a latch starts latched with the earlier attempt's values: its policy is never admitted, so every reply of
+    // the new attempt is judged against that list (owner-display.ts ownerLatchedReplyText) and every other audience keeps the mask
+    this.admissions.set(cap, { host: Object.freeze({ ...host }), generation: ++this.generation, active, masked: Boolean(carried), secret: Boolean(carried), withheld: false, items: new Map(), regions: new Set(), snapshotScalars: 0, snapshots: new Map(), streamed: new Set(), anonymousAssistant: 0, values });
+    if (active) { this.liveAdmissions++; attachment.admissions.add(cap); if (!carried) this.policy.admit(cap); }
     return cap;
   }
   source(cap: TurnAdmission): SourceContext {
@@ -363,7 +393,10 @@ export class RuntimeAudienceCollector implements AudienceCollector {
   private retire(cap: TurnAdmission) {
     const state = this.admissions.get(cap); if (!state) return;
     if (state.active) this.liveAdmissions--;
-    state.active = false; state.items.clear(); state.regions.clear(); state.snapshotScalars = 0; state.snapshots.clear(); state.streamed.clear(); this.attachments.get(state.host.attachment)?.admissions.delete(cap); this.policy.retire(cap);
+    state.active = false; state.items.clear(); state.regions.clear(); state.snapshotScalars = 0; state.snapshots.clear(); state.streamed.clear();
+    // derived forms only (no raw text), and only of a secret-latched turn: read once more by a re-dispatch (carriedValues)
+    if (state.values) { try { state.retiredValues = state.secret ? state.values.view() : undefined; } catch { state.retiredValues = undefined; } }
+    state.values = undefined; this.attachments.get(state.host.attachment)?.admissions.delete(cap); this.policy.retire(cap);
   }
   masked(source: SourceContext | undefined): boolean { return source?.admission ? this.admissions.get(source.admission)?.masked ?? true : true; }
   /** Whether the policy's own scan latched this turn (a hit, or a scan it could not finish). False for a
@@ -418,6 +451,8 @@ export class RuntimeAudienceCollector implements AudienceCollector {
       const type = own(event, 'type');
       terminal = type === 'turn.completed' ? 'complete' : type === 'session.exited' ? 'exit' : undefined;
       if (!valid) {
+        // FABLE design review M4: an intake the recorder never reads leaves its list unproven
+        try { admitted?.values?.incomplete('recorder-error'); } catch { /* the list is dropped with the admission */ }
         if (admitted) admitted.masked = true;
         if (admission) this.policy.retire(admission);
         const audience = [omitted(), ...pendingControl()];
@@ -438,16 +473,24 @@ export class RuntimeAudienceCollector implements AudienceCollector {
       // shared assistant context across items and retains its turn limits.
       const anonymous = kind === 'assistant_text' ? `anonymous-${admitted!.anonymousAssistant}` : 'anonymous';
       const stream = `${item || anonymous}:${kind === 'reasoning_text' || kind === 'reasoning' ? 'reasoning' : kind === 'assistant_text' ? 'assistant' : 'other'}`;
+      const { batch, shape, folds } = extract(event, envelope, stream);
+      // 1.0.22 cause B: the recorder reads every carrier of the admission, also after the latch retired the policy (a value a tool
+      // prints AFTER the latch, a reply that repeats one): the harvest runs before the early return below. Any failure of the
+      // recorder makes the list unproven (every later reply keeps the 1.0.21 outcome); it never changes what the policy decides.
+      const record = (work: (values: MaskedValueRecorder) => void) => {
+        const values = admitted!.values;
+        try { if (values) work(values); } catch { try { values?.incomplete('recorder-error'); } catch { admitted!.values = undefined; } }
+      };
       if (!item && type === 'item.completed' && kind === 'assistant_text') {
         // The retired policy needs no new anonymous region. Other event types
         // still project their control shape, including opaque question choices.
         if (admitted!.masked) {
+          record(values => values.absorb(batch, String(type), stream));
           admitted!.masked = true; this.policy.retire(admission!);
           return { execution: event, audience: [omitted(), ...pendingControl()] };
         }
         admitted!.anonymousAssistant++;
       }
-      const { batch, shape, folds } = extract(event, envelope, stream);
       if (type === 'content.delta') {
         admitted!.streamed.add(stream);
       }
@@ -460,12 +503,21 @@ export class RuntimeAudienceCollector implements AudienceCollector {
       decisions.push(this.policy.consume(admission, batch));
       // F2 consumes a terminal batch atomically, including its buffered tail.
       // Calling finish again here would turn an already retired CLEAN result into MASKED.
-      if (decisions.some(d => d.exhausted)) { admitted!.masked = true; return { execution: event, audience: [omitted(), ...pendingControl(), ...(terminal ? [emit({ ...skeleton, type } as AudienceEvent)] : [])] }; }
+      if (decisions.some(d => d.exhausted)) { record(values => values.incomplete('recorder-error')); admitted!.masked = true; return { execution: event, audience: [omitted(), ...pendingControl(), ...(terminal ? [emit({ ...skeleton, type } as AudienceEvent)] : [])] }; }
       // Only a live turn's own Latch or unfinished scan (masked, not exhausted) is a finding about
       // its words; a decision on a turn an earlier fence already retired is that fence again.
-      if (!admitted!.masked && decisions.some(decision => decision.masked && !decision.exhausted)) admitted!.secret = true;
+      const latching = !admitted!.masked && decisions.some(decision => decision.masked && !decision.exhausted);
+      if (latching) admitted!.secret = true;
       admitted!.masked ||= decisions.some(decision => decision.masked || decision.exhausted);
       if (decisions.some(decision => decision.withheld)) admitted!.withheld = true;
+      // the policy's payload goes straight into the recorder inside this intake and is not kept past it
+      const payload = latching ? decisions.find(decision => decision.masked && !decision.exhausted)?.latch : undefined;
+      record(values => {
+        if (latching) values.latch(payload?.found ?? [], payload?.kind, batch, String(type), stream);
+        else values.absorb(batch, String(type), stream);
+        // text withheld UNSCANNED (a BLIND chain, an unredactable field): nothing later can be proven against the list
+        if (admitted!.withheld) values.incomplete('blind');
+      });
       const operations = decisions.flatMap(d => d.operations);
       const audience: AudienceEmission[] = [];
       // Buffered carriers can flush on another event or terminal. They remain
@@ -508,6 +560,7 @@ export class RuntimeAudienceCollector implements AudienceCollector {
       if (type !== 'content.delta') audience.push(emit({ ...skeleton, ...(item ? { itemId: item } : {}), ...shape } as AudienceEvent));
       return { execution: event, audience };
     } catch {
+      try { admitted?.values?.incomplete('recorder-error'); } catch { /* the list is dropped with the admission */ }
       if (admitted) admitted.masked = true;
       if (admission) this.policy.retire(admission);
       return { execution: event, audience: [omitted(), ...pendingControl(), ...(terminal ? [emit({ ...skeleton, type: terminal === 'complete' ? 'turn.completed' : 'session.exited' } as AudienceEvent)] : [])] };

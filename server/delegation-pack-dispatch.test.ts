@@ -24,7 +24,8 @@ import { turnSucceeded } from "./turn-outcome.ts";
 import { TurnSubmissionBoundary } from "./turn-dispatch-guard.ts";
 import { IndependentThreadRuns } from "./independent-thread-runs.ts";
 import { RecallViewLost } from "./memory/recall-recovery.ts";
-import { MemoryRefusalCauses, nextMemoryRebuild, turnRefusedLine, submissionRefusalKind, MEMORY_REDISPATCH_ATTEMPTS } from "./memory/dispatch.ts";
+import { MemoryRefusalCauses, nextMemoryRebuild, turnRefusedLine, turnRefusedSignInLine, submissionRefusalKind, MEMORY_REDISPATCH_ATTEMPTS } from "./memory/dispatch.ts";
+import { EngineSignInOwed } from "./engine-signin-owed.ts";
 import { once } from "./fold-steps.ts";
 import { commitRevoke } from "./memory/revoke-commit.ts";
 import { drainRevokeMarker } from "./memory/memory-revocation.ts";
@@ -50,6 +51,9 @@ function shippedFunction(name: string, env: Record<string, unknown>) {
   expect(node, `index must define ${name}`).toBeDefined();
   return evaluate(`${node!.getText(ast)}; return ${name};`, env);
 }
+/** 1.0.22: the late refusal callbacks name the sign-in through index.ts signInRefusedLine; the shipped one, over a real, empty mark set. */
+const shippedSignInRefusedLine = (engineNameOf: (instance: unknown) => string) =>
+  shippedFunction("signInRefusedLine", { engineSignInOwed: new EngineSignInOwed(), turnRefusedSignInLine, engineNameOf });
 const put = (thread: string, id: string, text: string, parentId: string | null = null, extra = {}) =>
   appendMessage(thread, { id, role: "bot", kind: "text", text, parentId, at: 1000, ...extra });
 let roster: MemoryRoster;
@@ -100,7 +104,7 @@ function rig(opts: { packSuppressed?: true } = {}, lend = true, retained = false
     limitActiveDispatches, ownerLimitSnapshot: () => null, DirectTurnSetupCancelled: Error,
   });
   const validationEnv = { assertEngineInput, directPrompt: prompt, directFence: { reader: { audience: null }, ...(retained ? { retained: turn } : {}), onRefused: (e: unknown) => boundary.refuse(e) },
-    dispatchClaimId: "g", validateOwnerLimitDispatch, memoryState: () => ({ mode: "active" }), directStoredMemoryMode: "active", recallReadiness: {}, assertMemoryPinsAtSubmission: () => {}, submissionBoundary: boundary, packGuard: guard, limitTurns: { assertCanSubmit: () => {} },
+    dispatchClaimId: "g", validateOwnerLimitDispatch, memoryState: () => ({ mode: "active" }), directStoredMemoryMode: "active", directMemoryModeMoved: () => false /* 1.0.22 heldrest C: the mode above never moves (shipped: mode moved && !directMessageOnly) */, recallReadiness: {}, assertMemoryPinsAtSubmission: () => {}, submissionBoundary: boundary, packGuard: guard, limitTurns: { assertCanSubmit: () => {} },
     assertCursorNotSealed: () => {}, store: { taskByThread: () => ({}) }, bot: { id: "ember" }, threadId: "destination", instanceId: "codex", resumeCursor: undefined,
     providerRouteIsCurrent: () => true, providerRoute: undefined, assertBackupStillUsable: () => {}, turnSelection: {}, opts: { delegationRun: { submitted } },
     trace: { mark: () => {} }, memoryReceipt: undefined };
@@ -306,7 +310,9 @@ it.each([0, 1])("T-WRITE-CHAIN / Codex setup + late refusal: site %s retains sup
 
 it("T-WRITE-THREE / T-WRITE-CAP: every replay pack stays suppressed across 600 settled inputs; fresh inputs stay eligible", () => {
   const r = rig(); const literal = redispatchLiterals()[0].arguments[2].getText(ast);
-  const next = evaluate(`return (opts, packRefusedHere) => (${literal});`, { recallReadiness: {}, heldRecall: false, threadId: "destination", userMessage: { id: "input" }, attempt: 3, rebuildOf: "g" });
+  const next = evaluate(`return (opts, packRefusedHere) => (${literal});`, { recallReadiness: {}, heldRecall: false, threadId: "destination", userMessage: { id: "input" }, attempt: 3, rebuildOf: "g",
+    // 1.0.22 heldrest C: the literal reads the rebuild it runs for (an ordinary memory rebuild here: no message-only floor)
+    rebuild: { attempt: 3, lastResort: true } });
   const original = next({}, true);
   const runs = new IndependentThreadRuns<BotRecord>(), bot = { id: "ember" } as BotRecord;
   const activeOriginal = runs.admit("ember", "destination", bot, []);
@@ -374,11 +380,11 @@ it.each([["claude", false, false], ["claude", true, false], ["codex", false, fal
   const settleDirectAttempts = vi.fn();
   const callback = evaluate(`return (${late.arguments[0].getText(ast)});`, {
     isMemoryContextRevoked: (e: Error) => e.message === "MEMORY_CONTEXT_REVOKED", turnRefused: () => {}, threadId: "destination", userMessage: { id: "input" },
-    instance: { driverKind }, opts: {}, nextMemoryRebuild, engineNameOf: () => driverKind, lateMemoryRefusalLine: () => "Changed context",
+    instance: { driverKind }, opts: {}, nextMemoryRebuild, directRevokeRebuild: nextMemoryRebuild /* 1.0.22 heldrest C: no floor owed here */, engineNameOf: () => driverKind, lateMemoryRefusalLine: () => "Changed context",
     turnExhausted: () => {}, store: { appendMessage: (_thread: string, row: any) => cards.push(row) }, murageLine: (row: any) => row,
     accepted: { turnId: "provider" }, turnFailureBuzzes: () => false, routineToken: undefined, MEMORY_REDISPATCH_ATTEMPTS,
     resendOfRow, settleDirectAttempts, dispatchClaimId: held.generation,
-    once, turnRefusedLine, refusalKind, submissionBoundary: r.boundary, memoryRefusalCauses: causes,
+    once, turnRefusedLine, signInRefusedLine: shippedSignInRefusedLine(() => driverKind), refusalKind, submissionBoundary: r.boundary, memoryRefusalCauses: causes,
     recordMemoryRefusal: (error: unknown) => causes.record("input", error, true),
     refusalCauseNote: () => "", lateMemoryRedispatches: tickets, console: { warn: () => {} },
     // this direct turn runs no hand-off: no watch entry, so the late ticket finalizes none (lateRebuildWatches stays empty)
@@ -420,9 +426,9 @@ it.each([[true, "lost", true], [false, "lost", false], [true, "denied", false], 
   const opts = handoff ? { delegationRun: { id: "job", turnKey: "input" } } : {};
   const callback = evaluate(`return (${late.arguments[0].getText(ast)});`, {
     isMemoryContextRevoked: (e: Error) => e.message === "MEMORY_CONTEXT_REVOKED", turnRefused: () => {}, threadId: "destination", userMessage: { id: "input" },
-    instance: { driverKind: "claude" }, opts, nextMemoryRebuild, engineNameOf: () => "claude", lateMemoryRefusalLine: () => "Changed context",
+    instance: { driverKind: "claude" }, opts, nextMemoryRebuild, directRevokeRebuild: nextMemoryRebuild /* 1.0.22 heldrest C: no floor owed here */, engineNameOf: () => "claude", lateMemoryRefusalLine: () => "Changed context",
     turnExhausted: () => {}, store: { appendMessage: () => {} }, murageLine: (row: any) => row, accepted: { turnId: "provider" }, turnFailureBuzzes: () => false,
-    routineToken: undefined, MEMORY_REDISPATCH_ATTEMPTS, resendOfRow: {}, settleDirectAttempts: vi.fn(), dispatchClaimId: held.generation, once, turnRefusedLine,
+    routineToken: undefined, MEMORY_REDISPATCH_ATTEMPTS, resendOfRow: {}, settleDirectAttempts: vi.fn(), dispatchClaimId: held.generation, once, turnRefusedLine, signInRefusedLine: shippedSignInRefusedLine(() => "claude"),
     refusalKind: () => "before-submission", submissionBoundary: r.boundary, memoryRefusalCauses: new MemoryRefusalCauses(), recordMemoryRefusal: (error: unknown) => recorded.push(error),
     refusalCauseNote: () => "", console: { warn: () => {} }, registerLateTicket: (id: string, ticket: unknown) => tickets.set(id, ticket), refusalNoted: false,
     recallReadiness: { renewAfterContextChange: vi.fn() }, sealDirectAttempts: vi.fn(), run: held, admitted: { rejectionOwner: { current: () => true } }, directRuns: runs,

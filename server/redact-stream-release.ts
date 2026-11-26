@@ -49,6 +49,11 @@ export class ScanLimit extends Error {
 export class ScanMeter {
   work = 0;
   scanExhausted = 0;
+  /** 1.0.22 cause B (masked values): every unit this meter found a hit in, with the scan's spans, for the life of the meter (one
+   * consume, reset or finish). The policy turns them into its latch payload (redact-turn.ts latchOf); raw text never outlives the call. */
+  readonly hits: { text: string; spans: readonly { from: number; to: number; wrapped?: boolean }[] }[] = [];
+  /** More hit units than the meter keeps: the payload cannot name every value (the latch is then unproven). */
+  hitsOverflow = false;
   allowance: number;
   readonly scan: Scanner;
   constructor(allowance = A2_STREAM, scan: Scanner = scanTurnText) { this.allowance = allowance; this.scan = scan; }
@@ -71,8 +76,13 @@ export class ScanMeter {
       this.scanExhausted++;
       throw new ScanLimit("FC-SCAN");
     }
+    if (result.detected) {
+      if (this.hits.length >= ScanMeter.HITS_MAX) this.hitsOverflow = true;
+      else this.hits.push({ text, spans: result.spans ?? [] });
+    }
     return result;
   }
+  static readonly HITS_MAX = 64;
   clean(text: string): boolean { const r = this.check(text); return !r.detected && r.text === text; }
 }
 

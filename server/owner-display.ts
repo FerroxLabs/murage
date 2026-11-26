@@ -15,6 +15,7 @@
 // fallback of owner2 (ownerView over every field) is NOT taken: see fableclose-b/rd/DECISIONS.md.
 import { redactSecretsInText } from "./redact.ts";
 import { checkTurnUnit } from "./redact-stream-release.ts";
+import { MASKED_VALUE_BOUNDS, lightValue, normValue, skeletonValue, type MaskedValueView } from "./harness/masked-values.ts";
 
 const MARKER = "«redacted»";
 
@@ -108,6 +109,88 @@ export function ownerReplyText(displayed: string | undefined, raw: unknown, owne
   // a shared audience, or the turn's own secret scan latched: its raw words are never shown, only the projection's inline redactions
   const shown = !owner || (typeof secretLatched === "function" ? secretLatched() : secretLatched) ? displayed ?? MARKER : ownerShownText(displayed, raw, true);
   return markerOnly(shown) ? REPLY_WITHHELD : shown;
+}
+
+/** 1.0.22 cause B: the second step of the reply row (index.ts item.completed assistant_text, right after ownerReplyText). `stored`
+ * is what ownerReplyText gave, the 1.0.21 outcome. In the owner's own direct chat, on a turn its own secret scan latched (or that
+ * withheld text unscanned), the reply's own words are stored instead when ownerLatchedVerdict says "shown": the turn's masked-value
+ * list is complete and the reply repeats none of it. A clean projection, a shared audience and a turn that is not latched keep
+ * `stored` untouched. */
+export function ownerLatchedReplyText(stored: string, displayed: string | undefined, raw: unknown, ownerOnly: boolean, secretLatched: boolean | (() => boolean), maskedValues: (() => MaskedValueView | undefined) | undefined): string {
+  if (typeof displayed === "string" && !displayed.includes("«redacted")) return stored;
+  if (!ownerOnly || !(typeof secretLatched === "function" ? secretLatched() : secretLatched)) return stored;
+  return ownerLatchedVerdict(raw, maskedValues) === "shown" ? raw as string : stored;
+}
+
+/** Why a row of a latched owner turn is, or is not, shown raw. Only this code is ever logged: never a value, a length or an index. */
+export type OwnerLatchedVerdict = "shown" | "value" | "scan" | "carry" | "unavailable" | `incomplete:${NonNullable<MaskedValueView["reason"]>}`;
+/** 1.0.22 cause B (deep1022-causeB-design/DESIGN.md 5.1; MAIN-RULING 2026-11-22T18:02:24Z (1) narrowed for the owner's own direct
+ * chat): a later text of a secret-latched turn is a CHECKED chunk only when ALL hold: (a) the turn's masked-value list exists and is
+ * complete; (b) the text is a string; (c) both scanners pass it whole; (d) both scanners pass it joined to the end of the previous
+ * reply (a label or half a value at the end of reply N is read with reply N+1); (e) it repeats none of the masked values, whole,
+ * re-spaced, re-cased, quoted or in part. Anything else, and any throw, keeps the 1.0.21 outcome. */
+export function ownerLatchedVerdict(raw: unknown, maskedValues: (() => MaskedValueView | undefined) | undefined): OwnerLatchedVerdict {
+  try {
+    const view = maskedValues?.();
+    if (!view) return "unavailable";
+    if (view.complete !== true) return `incomplete:${view.reason ?? "unavailable"}`;
+    if (typeof raw !== "string" || !ownerTextIsClean(raw)) return "scan";
+    if (!cleanAfter(view.carry, raw)) return "carry";
+    if (repeatsMaskedValue(view, raw)) return "value";
+    return "shown";
+  } catch { return "unavailable"; }
+}
+
+/** The text read after the end of the previous reply, as the same line and as the next line: neither scanner finds anything that
+ * reaches into the text. */
+function cleanAfter(carry: string, raw: string): boolean {
+  if (!carry) return true;
+  for (const left of carry.endsWith("\n") ? [carry] : [carry, `${carry}\n`]) {
+    const joined = left + raw, unit = checkTurnUnit(joined);
+    if (unit.exhausted || (unit.detected && !unit.spans)) return false;
+    if ((unit.spans ?? []).some(span => span.to > left.length)) return false;
+    if (!redactSecretsInText(joined).endsWith(raw)) return false;
+  }
+  return true;
+}
+
+/** Design 2.3: the text (read after the previous reply's end, `view.carry`) holds a value the turn masked. A match counts only when
+ * it ends inside the text itself. WHOLE: a value's normalised form occurs (re-spaced, re-cased, backticked, split over lines).
+ * PART: any 6-char window that mixes letters, digits or other characters, or any 12-char window, of a value occurs. SHORT values
+ * (under 8 normalised chars) count whole only, and a single-class one only as a word of its own. Linear in the text. */
+export function repeatsMaskedValue(view: MaskedValueView, text: string): boolean {
+  if (repeatsIn(view, text)) return true;
+  // ASTRA N1: the same text with its percent-escapes decoded (a value written %-encoded)
+  if (text.includes("%")) { let decoded = text; try { decoded = decodeURIComponent(text); } catch { decoded = text.replace(/%([0-9A-Fa-f]{2})/g, (_m, hex: string) => String.fromCharCode(parseInt(hex, 16))); } if (decoded !== text && repeatsIn(view, decoded)) return true; }
+  return false;
+}
+function repeatsIn(view: MaskedValueView, text: string): boolean {
+  const joined = normValue(view.carry + text), boundary = normValue(view.carry).length;
+  if (joined.length <= boundary) return false;
+  const light = lightValue(view.carry + text), lightBoundary = lightValue(view.carry).length;
+  for (const value of view.values) {
+    const n = value.norm.length;
+    if (n >= 8 || value.mixed) {
+      for (let at = joined.indexOf(value.norm); at >= 0; at = joined.indexOf(value.norm, at + 1)) if (at + n > boundary) return true;
+      continue;
+    }
+    // SHORT, one class of character: only as a word of its own (`admin` in "log in as admin", not in "administrator"), also when
+    // its characters are set apart or it holds a character the normal form drops (`blue_sky`, `o'brien`, `d-r-a-g-o-n`: up to
+    // three characters that are not letters or digits between two of its own; self-review H1, ASTRA N4)
+    const spaced = new RegExp(`(?<![\\p{L}\\p{N}])${[...value.norm].map(ch => ch.replace(/[.*+?^${}()|[\]\\\/]/g, "\\$&")).join("[^\\p{L}\\p{N}]{0,3}")}(?![\\p{L}\\p{N}])`, "gu");
+    for (let m = spaced.exec(light); m; m = spaced.exec(light)) { if (m.index + m[0].length > lightBoundary) return true; if (m[0].length === 0) spaced.lastIndex++; }
+  }
+  // ASTRA N2: the value with other separators between its characters (`ab-cd-ef-gh` written `ab.cd.ef.gh`): letters and digits only
+  const bones = skeletonValue(joined), bonesBoundary = skeletonValue(joined.slice(0, boundary)).length;
+  for (const value of view.values) {
+    const bone = skeletonValue(value.norm);
+    // only where it says something the WHOLE rule above did not: the value or the text holds another character
+    if (bone.length >= 8 && (bone.length !== value.norm.length || bones.length !== joined.length)) for (let at = bones.indexOf(bone); at >= 0; at = bones.indexOf(bone, at + 1)) if (at + bone.length > bonesBoundary) return true;
+  }
+  const { MIXED_GRAM, ANY_GRAM } = MASKED_VALUE_BOUNDS;
+  for (let at = Math.max(0, boundary - MIXED_GRAM + 1); at + MIXED_GRAM <= joined.length; at++) if (view.gramsMixed.has(joined.slice(at, at + MIXED_GRAM))) return true;
+  for (let at = Math.max(0, boundary - ANY_GRAM + 1); at + ANY_GRAM <= joined.length; at++) if (view.gramsAny.has(joined.slice(at, at + ANY_GRAM))) return true;
+  return false;
 }
 
 /** MAIN-RULING 2026-11-23T00:58:16Z (redact-marker): a display text that is only the marker is the held-back sentence (the room

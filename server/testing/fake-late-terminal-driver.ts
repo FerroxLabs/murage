@@ -57,6 +57,9 @@
 //   FAKE_LATE_DUMP_CONTEXT   "1": each dump line also says whether the turn carried a memory frame (`memoryContext`), the memory mount
 //                            (`memory`), a session reset (`sessionReset`) and a resume cursor (`resumed`).
 //   FAKE_LATE_TEARDOWN       "1": the adapter has awaitTurnTeardown, confirming the close 50 ms after the terminal event.
+//   FAKE_LATE_TEXT_FIRST     text (with FAKE_LATE_HANDBACK): on the first send of a thread one assistant message with this text is
+//                            completed before the late write (1.0.22 cause B: what a refused attempt printed).
+//   FAKE_LATE_REPLIES        JSON string list (with FAKE_LATE_HANDBACK): the messages a written turn completes (default one reply).
 //   FAKE_LATE_TOOL_FIRST     "1" (with FAKE_LATE_HANDBACK): a tool starts and completes before the late write (a later round's
 //                            submission, as openai-chat runs one per round), so a refusal there must card the turn, never rebuild it.
 //   FAKE_LATE_PRE_HANDBACK_GATE path (with FAKE_LATE_HANDBACK): sendTurn hands the id back only once this file exists (writes
@@ -75,6 +78,12 @@
 //                            the engine relaunches: the launch fence passes (a fenced attempt, no prompt bytes), the session gate holds the turn,
 //                            then the prompt's own second fence runs. The driver settles the launch attempt (attemptSettled) BEFORE that fence and
 //                            attemptNotWritten after it, in claude.ts's order. Refused there, the turn is entirely unwritten and must rebuild.
+//   FAKE_LATE_AUTH_REQUIRED  "1" (with FAKE_LATE_HANDBACK): the engine says it needs signing in (runtime.error, setup + authRequired, as
+//                            claude.ts does for an expired login) before a refusal of FAKE_LATE_REFUSE_AFTER_FENCE or FAKE_LATE_RESEND_GATE.
+//   FAKE_LATE_RESEND_GATE    path (with FAKE_LATE_HANDBACK): the Claude relaunch shape on a turn whose prompt was already written: after the
+//                            first write the engine stops, waits for this file (writes `<path>.waiting`), then sends the same turn again
+//                            through the fence. Refused there (the harness never sends one message twice once its checks fail), the
+//                            turn ends "submission_refused"; passed, the usual reply follows.
 // An uninterrupted turn replies "Hello from late" and completes on its own.
 import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type {
@@ -116,6 +125,7 @@ export function makeLateTerminalDriver(options: { fencedDefaults?: boolean } = {
     decodeConfig: (raw: unknown) => (raw ?? {}) as Record<string, unknown>,
     defaultConfig: () => ({}),
     async create(input: DriverCreateInput<Record<string, unknown>>): Promise<ProviderInstance> {
+      const textFirstSent = new Set<string>();
       const sessionGate = input.environment.FAKE_LATE_SESSION_GATE;
       const terminalGate = input.environment.FAKE_LATE_TERMINAL_GATE;
       const dump = input.environment.FAKE_LATE_DUMP;
@@ -213,6 +223,13 @@ export function makeLateTerminalDriver(options: { fencedDefaults?: boolean } = {
                   emit({ type: "item.started", itemType: "tool", origin: "engine", itemId: `tool-${turnId}`, title: "write_file", threadId: turn.threadId, turnId });
                   emit({ type: "item.completed", itemType: "tool", itemId: `tool-${turnId}`, ok: true, result: "written", threadId: turn.threadId, turnId });
                 }
+                // FAKE_LATE_TEXT_FIRST: on the FIRST send of a thread the engine completes one message before its late write (a
+                // resumed session replaying what it holds); later sends of the thread do not repeat it
+                const textFirst = input.environment.FAKE_LATE_TEXT_FIRST;
+                if (textFirst && !textFirstSent.has(turn.threadId)) {
+                  textFirstSent.add(turn.threadId);
+                  emit({ type: "item.completed", itemType: "assistant_text", origin: "engine", text: textFirst, threadId: turn.threadId, turnId });
+                }
                 if (relaunch) turn.attemptSettled?.(launchAttempt);
                 let writing = false;
                 try {
@@ -230,14 +247,35 @@ export function makeLateTerminalDriver(options: { fencedDefaults?: boolean } = {
                   emit({ type: "turn.completed", ok: false, stopReason: "submission_refused", threadId: turn.threadId, turnId });
                   return;
                 }
+                const signInError = () => { if (input.environment.FAKE_LATE_AUTH_REQUIRED === "1") emit({ type: "runtime.error", message: "The fixture engine needs you to sign in. Open engine setup to continue.", setup: true, authRequired: true, threadId: turn.threadId, turnId }); };
                 // A released attempt without a confirmed write stays uncertain.
                 if (input.environment.FAKE_LATE_REFUSE_AFTER_FENCE === "1") {
+                  signInError();
                   active.delete(turn.threadId);
                   emit({ type: "turn.completed", ok: false, stopReason: "submission_refused", threadId: turn.threadId, turnId });
                   return;
                 }
                 turn.onEngineWrite?.();
+                const resendGate = input.environment.FAKE_LATE_RESEND_GATE;
+                if (resendGate) {
+                  signInError();
+                  if (!existsSync(resendGate)) { writeFileSync(`${resendGate}.waiting`, turnId); await waitForFile(resendGate, 25); }
+                  if (entry.interrupted || active.get(turn.threadId) !== entry) return;
+                  try { turn.beforeSubmit?.(); }
+                  catch {
+                    if (active.get(turn.threadId) === entry) active.delete(turn.threadId);
+                    emit({ type: "turn.completed", ok: false, stopReason: "submission_refused", threadId: turn.threadId, turnId });
+                    return;
+                  }
+                }
+                // FAKE_LATE_REPLIES: a JSON list of the messages the written turn completes, in place of the one default reply. The default
+                // reply stays the exact base statement on its own line, in a block: tests rewrite that source text, some into several
+                // statements (fence-pending-turn-api R11 and its onEngineWrite prefix, approval-notification-api, the no-limits suites)
+                if (input.environment.FAKE_LATE_REPLIES) {
+                  for (const text of JSON.parse(input.environment.FAKE_LATE_REPLIES) as string[]) { emit({ type: "item.completed", itemType: "assistant_text", origin: "engine", text, threadId: turn.threadId, turnId }); }
+                } else {
                 emit({ type: "item.completed", itemType: "assistant_text", origin: "engine", text: "Hello from late", threadId: turn.threadId, turnId });
+                }
                 active.delete(turn.threadId);
                 emit({ type: "turn.completed", ok: true, threadId: turn.threadId, turnId });
               })();

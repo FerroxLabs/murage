@@ -14,7 +14,7 @@
 // applies (like memory/age-index.ts).
 import { BgDeferred } from "../bg-admission.ts";
 import { BgRefused, commitCeiling, checkpointCeiling, ioGrantSnapshot, registerBg } from "../io-meter.ts";
-import { helperEnforced, helperHasGrant, helperStepBudget, withHelperGrant } from "./helper-admission.ts";
+import { helperEnforced, helperHasGrant, helperReliefRoom, helperStepBudget, withHelperGrant } from "./helper-admission.ts";
 import { withIndexDebtPurpose } from "./index-debt.ts";
 import { bgFrames, classifyIndexLog, copyCeiling, indexDebtPage, type QuarantineCause } from "./index-debt-ceiling.ts";
 import { writeSync } from "../counted-fs.ts";
@@ -354,7 +354,7 @@ export class IndexWalWriter implements IndexWal {
       const h=this.shm(),debt=h?(h.mxFrame-h.nBackfill)*this.pageSize:this.chargeBytes();
       const pages=Math.ceil(reserve/this.frameBytes);
       if(debt+pages*this.pageSize>this.liveBound())return false;
-      if(!helperHasGrant(commitCeiling(pages,this.pageSize)+checkpointCeiling(pages,this.pageSize)+4*ioGrantSnapshot().pageSize,true))throw new BgDeferred();
+      if(!helperHasGrant(commitCeiling(pages,this.pageSize)+checkpointCeiling(pages,this.pageSize)+4*ioGrantSnapshot().pageSize,true,true))throw new BgDeferred();
     }
     if (L + reserve + this.sealRoom > MEMW_C_BYTES) return false;
     if (STEP_KINDS.has(kind) && L > MEMW_STEP_ADMIT_BYTES) return false;
@@ -423,8 +423,16 @@ export class IndexWalWriter implements IndexWal {
   write<T>(kind: WalKind, reserve: number, body: (meta: (key: string, value: string) => void) => T): T {
     const frames=Math.ceil(reserve/this.frameBytes);
     if(helperEnforced()&&this.chargeBytes()+frames*this.pageSize>this.liveBound())throw new BgDeferred();
-    const ceiling=commitCeiling(frames,this.pageSize,ioGrantSnapshotIfEnforced())+2*ioGrantSnapshotIfEnforced();
-    try{return withHelperGrant(ceiling,()=>this.writeGranted(kind,reserve,body),this.db,ceiling+checkpointCeiling(frames,this.pageSize,ioGrantSnapshotIfEnforced())+2*ioGrantSnapshotIfEnforced(),true);}
+    const page=ioGrantSnapshotIfEnforced();
+    const ceiling=commitCeiling(frames,this.pageSize,page)+2*page;
+    const planned=ceiling+checkpointCeiling(frames,this.pageSize,page)+2*page;
+    // bgstarve (io-budget.ts one relief door): a step cut to the minute's relief grant is smaller than the worst-case ceilings. The
+    // write runs under the ticket with the native byte cap as its bound: half of what is left (the other half is the copy it owes);
+    // a write that would pass the cap is refused by the meter and rolled back (BgRefused below), and waits for a larger grant.
+    if(helperEnforced()&&!ioGrantSnapshot().live&&!helperHasGrant(planned,true,true))throw new BgDeferred();
+    const relief=helperEnforced()?helperReliefRoom():0;
+    const native=relief?Math.min(ceiling,(Math.floor(relief/(2*page))-2)*page):ceiling;
+    try{return withHelperGrant(native,()=>this.writeGranted(kind,reserve,body),this.db,relief||planned,true);}
     catch(error){
       if(error instanceof BgRefused){this.owedCheck=null;throw new BgDeferred();}
       throw error;

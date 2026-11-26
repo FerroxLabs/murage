@@ -10,7 +10,7 @@ import {ownedChildIoBytes} from "./sentinel/io-child-receipts.ts";
 // cores busy, children and other apps included), not only Murage's own process.
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
-import { BLOCK_BYTES, osWriteBlocks, takeWrittenBytes, walFrameReader, walIndexReader } from "./io-written.ts";
+import { BLOCK_BYTES, osWriteBlocks, takeDatabaseBuckets, takeWrittenBytes, walFrameReader, walIndexReader } from "./io-written.ts";
 import { ioMeterTotal, ioMeterCoverageKnown, ioMeterSnapshot, ioGrantSnapshot, beginBgGrant, endBgGrant, commitCeiling, withForegroundCopy, ioMeterWallTime } from "./io-meter.ts";
 import { darwinWrittenBytes } from "./os-disk-written.ts";
 import { turnTraceEnabled } from "./turn-trace.ts";
@@ -126,6 +126,9 @@ export interface IoBudgetOptions {
   netMinute?: () => NetMinute;
   /** Takes the logical output bytes noted since the last call (io-written.ts takeWrittenBytes; the process singleton only). */
   written?: () => Iterable<[string, number]>;
+  /** q1022-ordfiles: what the native meter saw per database file since the last call (database:* bucket deltas). Database bytes are named
+   *  by the source whose transaction wrote them (takeWrittenBytes leaves these buckets out); this reader only names the bytes no source took. */
+  databaseBuckets?: () => Iterable<[string, number]>;
 }
 
 /** The process's cumulative writes and CPU. macOS (IO-IDLE r3.6): getrusage's block count reads 0 there, so the OS floor is the addon's
@@ -150,10 +153,45 @@ export function readProcess(platform: string = process.platform, disk: () => num
 
 // Ledger owner: scperf-p1. VFS and checkpoint consumers: scperf-p1.
 export const BG_MINUTE_BYTES = 12 * 1024 * 1024;
+/** 1.0.22 bgstarve (field: "[memory-worker] subsystem=capture cause=BG_DEFERRED ... since=2026-11-18 next=later", capture, index,
+ *  learning, reflection and maintenance refused for six days while other writers spent every minute's allowance): background memory work
+ *  is never deferred without limit. MAIN ruling 2026-11-25T00:06:14Z, RELIEF DOOR = ONE DISPATCHER:
+ *  the gate keeps NO queue, NO clock and NO offer. The dispatcher (worker-controller.ts reliefDispatch, the worker's tick) keeps the one
+ *  ticket array (a family with a real pending job that has waited BG_MAX_DEFERRAL_MS), and at a minute's start names the ONE family
+ *  that holds the minute's grant (grantBgRelief). What the gate does:
+ *  - a reservation of the holding family that the gate's own clauses refuse is taken from the minute's ONE grant of at most
+ *    BG_RELIEF_MINUTE_BYTES (every relief ticket of the minute, so what is open plus what was written never passes it); the gate's
+ *    own room is used first (relief is looked at only after the gate's own clauses refused);
+ *  - nothing reserves more than what is left of the grant (a helper index step is cut to it: worker-controller.ts, index-wal.ts);
+ *  - no grant and no relief ticket while an owner's turn is held (holdBgReliefWhile);
+ *  - a question about room (backgroundRoom, bgReliefGrantRoom) changes nothing: it reads the holder and what is left;
+ *  - it records when a job of a lane last RAN by the gate's own rules (a whole slice admitted and settled with bytes written,
+ *    bgLaneRanAt): the dispatcher restarts that family's wait from it. A relief ticket never does.
+ *  Owner: lane q1022-bgstarve (this rule and its witnesses); scperf-p1 owns the ledger it sits on. The safety doors stay closed (WAL
+ *  half gate, poisoned or stuck ledger, full ticket table, the minute's last 5 s). */
+export const BG_MAX_DEFERRAL_MS = 10 * 60_000;
+/** One slice: what the gate's own largest background slice reserves (beforeWrite: 1 MiB of writes plus the copy they owe). A smaller one
+ *  cannot hold a capture's publication transaction, which would then be granted and refused for ever. */
+export const BG_RELIEF_SLICE_BYTES = 1536 * 1024;
+/** The room at which the write gate's reservation is the largest it ever takes (beforeWrite: half the room, at most 1 MiB of writes). */
+export const BG_WRITE_GATE_FULL_ROOM = 2 * 1024 * 1024;
+/** The minute's one relief grant: what its tickets have open plus what the settled ones wrote. */
+export const BG_RELIEF_MINUTE_BYTES = 4 * 1024 * 1024;
+/** The judge's allowance for a minute's relief grant: the granted bytes times this (MAIN 2026-11-24T23:23:46Z: the OS amplification). */
+export const BG_RELIEF_JUDGE_FACTOR = 1.2;
 const CAPTURE_RESERVATION_RETRY_MS = 1000;
 /** 1.0.21 B3 (MEMORY-V2-DESIGN 4.8, F16): a refusal caused by a missed ledger lock (lock() has already spun to its bounded deadline) is retried
  * after this short step, never deferred to the next minute: the lock is held for microseconds by a checkpointer, not by spent bytes. */
 export const LOCK_MISS_RETRY_MS = 250;
+/** IDLECPU-1022 cause 3 (MAIN-RULING 2026-11-25T13:37:06Z): the admission refresh runs every ADMISSION_REFRESH_MS while it is needed; after a
+ *  main-thread lock miss it waits ADMISSION_MISS_BACKOFF_MS, doubling per further miss up to ADMISSION_MISS_BACKOFF_MAX_MS, until a section takes
+ *  the lock again. A miss is a WARN line (at most one per ADMISSION_MISS_WARN_MS); ERROR only after ADMISSION_MISS_ERROR_MS of misses with no
+ *  section taking the lock. */
+export const ADMISSION_REFRESH_MS = 25;
+export const ADMISSION_MISS_BACKOFF_MS = 250;
+export const ADMISSION_MISS_BACKOFF_MAX_MS = 2_000;
+export const ADMISSION_MISS_WARN_MS = 60_000;
+export const ADMISSION_MISS_ERROR_MS = 60_000;
 /** 1.0.21 B4/B5 (MEMORY-V2-DESIGN 4.8): background memory writes stop first, at half the 512 MiB hard gate of un-copied WAL
  * (wal-maintenance.ts WAL_ADMISSION_BYTES), so owner sends are the last thing refused. A refusal at the half gate retries after
  * WAL_HALF_RETRY_MS (the off-thread copy, not the minute, reopens it). */
@@ -219,11 +257,15 @@ export class IoBudget {
   private onSample?: (sample: IoSample) => void;
   private netMinute?: () => NetMinute;
   private written?: () => Iterable<[string, number]>;
+  private databaseBuckets?: () => Iterable<[string, number]>;
   private deferredSource: string | null = null;
   private deferUntil = 0;
   /** A leaky bucket's finish time: constant state, including an oversized slice's debt, independent of history or writer count. */
   private backgroundDebtAt = 0;
   private foregroundActivity = false;
+  /** idle DO LESS (idleQuiet): told once when a section turns the published idle verdict back to active (the first turn after an idle
+   *  stretch), outside the ledger lock and never inline, so work paused to the next minute's look runs on that turn. */
+  private readonly onActiveListeners = new Set<() => void>();
   /** Bytes written in the last minute under a budget of their own (the revoke marker's, revoke-budget.ts): planned, capped there, and
    *  taken off the minute's writes before the verdict, so a walk at its allowance is not reported as a fault and punished with a slower poll
    *  rate for everything else (SELF-OVERLOAD-105 item 1b). */
@@ -257,8 +299,12 @@ export class IoBudget {
   }
   private lockTimeouts=0;private lastLockTimeout:{site:string;at:number}|null=null;private lockTimeoutLoggedAt=0;private lockTimeoutSuppressed=0;
   private admissionMinute=-1;
-  private admissionTimer:ReturnType<typeof setInterval>|null=null;
+  private admissionTimer:ReturnType<typeof setTimeout>|null=null;
   private admissionArms=0;private admissionFires=0;
+  /** IDLECPU-1022 cause 3 (MAIN-RULING 2026-11-25T13:37:06Z): main-thread lock misses since the last section that took the lock, the first
+   * miss's time, the armed refresh's delay and the last miss line. A miss backs the refresh off (ADMISSION_MISS_BACKOFF_MS doubling to
+   * ADMISSION_MISS_BACKOFF_MAX_MS); a section that takes the lock resets it. */
+  private missStreak=0;private missSince:number|null=null;private admissionDelay=0;private admissionFiring=false;private missWarnAt=0;private missWarnSuppressed=0;
   /** B4 diagnostics: BG admissions refused at the WAL half gate. */
   halfGateRefusals=0;
   /** Open main-thread tickets. Reservations are live work: a minute flip never clears them; settle or expiry releases each exactly once. */
@@ -346,7 +392,7 @@ export class IoBudget {
   }
   private readonly isLiveOwner=(o:bigint)=>this.liveOwners.has(o);
   private readonly coveredFor=(_o:bigint,minute:number)=>this.covered(minute);
-  /** Every main operation takes the ledger lock ONCE (one compare-exchange, never waits). Order inside: rotate, publish the reading,
+  /** Every main operation takes the ledger lock ONCE (a compare-exchange retried for at most a quarter of a millisecond, never a sleep). Order inside: rotate, publish the reading,
    * evaluate the stuck predicate, drain deferred work into the now-current minute, then the operation. On a failed CAS nothing runs:
    * the failure is counted and logged, deferred work stays pending, and `closed` is returned. */
   private critical<T>(site:string,op:(reading:IoReading,stuck:boolean)=>T,closed:T,failClosedIdle=false):T {
@@ -358,10 +404,10 @@ export class IoBudget {
     try{a.lock();}catch(error){
       // A miss never leaves a looser verdict than the one just computed: an idle verdict is stored even where the caller asked not to fail closed,
       // so a stale "active" mark from before the server turned idle cannot admit a copy past the idle allowance (only an active verdict is skipped).
-      if(isAdmissionLockTimeout(error)){this.lastSectionMissed=true;this.noteLockTimeout(site);if(failClosedIdle||idle!==0n)Atomics.store(a.slots,7,1n);this.armAdmission();return closed;}
+      if(isAdmissionLockTimeout(error)){this.lastSectionMissed=true;this.missStreak++;this.missSince??=Date.now();this.noteLockTimeout(site,true);if(failClosedIdle||idle!==0n)Atomics.store(a.slots,7,1n);this.armAdmission();return closed;}
       throw error;
     }
-    this.lastSectionMissed=false;
+    this.lastSectionMissed=false;this.missStreak=0;this.missSince=null;
     try{
       a.rotate(reading.at);
       this.admissionMinute=Math.floor(reading.at/IO_BUDGET_INTERVAL_MS);
@@ -373,7 +419,9 @@ export class IoBudget {
       Atomics.store(a.slots,3,a.slots[11]+a.slots[8]);
       Atomics.store(a.slots,12,BigInt(os));Atomics.store(a.slots,13,BigInt(meter));
       this.publishPlanned();
+      const wasIdle=a.slots[7]!==0n;
       Atomics.store(a.slots,7,idle);
+      if(wasIdle&&idle===0n&&this.onActiveListeners.size)setImmediate(()=>{for(const listener of [...this.onActiveListeners]){try{listener();}catch{/* a listener never changes the ledger */}}});
       this.sectionReading=reading;
       const age=this.pendingSince===null?0:reading.at-this.pendingSince;
       const stuck=this.pendingSince!==null&&age>SETTLEMENT_STUCK_MS;
@@ -407,14 +455,26 @@ export class IoBudget {
     return this.lastSectionMissed||this.reserved.size>0||this.pendingSince!==null||this.pendingDelta!==null||this.retryMarks.size>0
       ||this.copyDebt.some(e=>e.pending>0||e.pendingMoved>0)||Atomics.load(this.admissionShared.slots,7)===0n;
   }
+  /** The refresh's next delay: ADMISSION_REFRESH_MS, or after a lock miss ADMISSION_MISS_BACKOFF_MS doubling per miss up to
+   * ADMISSION_MISS_BACKOFF_MAX_MS, so a miss never re-arms a 25 ms loop that collides again (IDLECPU-1022 cause 3). */
+  private admissionDelayMs():number {
+    return this.missStreak===0?ADMISSION_REFRESH_MS:Math.min(ADMISSION_MISS_BACKOFF_MAX_MS,ADMISSION_MISS_BACKOFF_MS*2**Math.min(8,this.missStreak-1));
+  }
+  /** One-shot refresh, re-armed after each fire while admissionNeeded(). A section that takes the lock while a backed-off refresh waits
+   * brings it forward to the plain delay. */
   private armAdmission():void {
-    if(this.admissionTimer||!this.timer||!this.admissionNeeded())return;
-    this.admissionArms++;
-    this.admissionTimer=setInterval(()=>{
+    if(!this.timer||!this.admissionNeeded())return;
+    const delay=this.admissionDelayMs();
+    if(this.admissionTimer){if(this.admissionDelay<=delay)return;clearTimeout(this.admissionTimer);}
+    else if(!this.admissionFiring)this.admissionArms++;
+    this.admissionDelay=delay;
+    this.admissionTimer=setTimeout(()=>{
+      this.admissionTimer=null;
       this.admissionFires++;
-      try{this.readingOrNull("timer");}catch{/* admission stays conservative */}
-      if(!this.admissionNeeded()&&this.admissionTimer){clearInterval(this.admissionTimer);this.admissionTimer=null;}
-    },25);
+      this.admissionFiring=true;
+      try{this.readingOrNull("timer");}catch{/* admission stays conservative */}finally{this.admissionFiring=false;}
+      if(!this.admissionTimer){this.admissionFiring=true;try{this.armAdmission();}finally{this.admissionFiring=false;}}
+    },delay);
     this.admissionTimer.unref?.();
   }
   /** B2 diagnostics: whether the admission refresh is armed now, how often it was armed and how often it fired. */
@@ -454,6 +514,9 @@ export class IoBudget {
   }
   private unreserve(ticket:AdmissionTicket,rec:{write:number;debt:number}):void {
     this.reserved.delete(ticket);this.sumWrite-=rec.write;if(ticket.cls!=="FGCOPY")this.sumBg-=rec.write+rec.debt;
+    // (a settled slice was given its unused bytes back first; an expired one is charged whole, to the judge's allowance too)
+    const expired=this.bgReliefTickets.get(ticket);if(expired)this.bgReliefJudged+=expired.bytes;
+    this.bgReliefTickets.delete(ticket);this.bgOwnTickets.delete(ticket);
     this.ownerIdleBytes();
     const exemptBytes=this.ownerIdle.tickets.get(ticket);
     if(exemptBytes!==undefined){this.ownerIdle.tickets.delete(ticket);this.ownerIdle.reserved-=exemptBytes;}
@@ -522,11 +585,20 @@ export class IoBudget {
   private readingOrNull(site="admissionReading",failClosedIdle=true):IoReading|null {
     return this.critical<IoReading|null>(site,reading=>reading,null,failClosedIdle);
   }
-  /** Every AdmissionLockTimeout lands here: a counter, the health field and a loud line (first at once, then at most one per 10 s). */
-  noteLockTimeout(site:string):void {
+  /** Every AdmissionLockTimeout lands here: a counter and the health field. A main-thread miss (mainMiss, critical()) is a WARN line at
+   * most once per ADMISSION_MISS_WARN_MS while the lock is taken again in between; it is an ERROR only once misses have persisted, with no
+   * section taking the lock, for more than ADMISSION_MISS_ERROR_MS. A checkpointer timeout (it waited its whole deadline) stays an ERROR.
+   * ERROR lines: first at once, then at most one per 10 s. */
+  noteLockTimeout(site:string,mainMiss=false):void {
     this.lockTimeouts++;this.lastLockTimeout={site,at:Date.now()};
     if(this.siteCounts.has(site)||this.siteCounts.size<16)this.siteCounts.set(site,(this.siteCounts.get(site)??0)+1);
     const now=Date.now();
+    if(mainMiss&&!(this.missSince!==null&&now-this.missSince>ADMISSION_MISS_ERROR_MS)){
+      if(now-this.missWarnAt<ADMISSION_MISS_WARN_MS){this.missWarnSuppressed++;return;}
+      const suppressed=this.missWarnSuppressed;this.missWarnAt=now;this.missWarnSuppressed=0;
+      try{this.log(`[io-budget] WARN AdmissionLockTimeout at ${site}: the admission ledger lock was busy (${this.lockTimeouts} so far, ${suppressed} lines suppressed); this admission or copy is refused, the refresh backs off and retries`);}catch{/* a line never changes the ledger */}
+      return;
+    }
     if(this.lockTimeouts>1&&now-this.lockTimeoutLoggedAt<10_000){this.lockTimeoutSuppressed++;return;}
     const suppressed=this.lockTimeoutSuppressed;this.lockTimeoutLoggedAt=now;this.lockTimeoutSuppressed=0;
     try{this.log(`[io-budget] ERROR AdmissionLockTimeout at ${site}: the admission ledger lock stayed held past its deadline (${this.lockTimeouts} so far, ${suppressed} lines suppressed); this admission or copy is refused and nothing is admitted without the lock`);}catch{/* a line never changes the ledger */}
@@ -620,12 +692,133 @@ export class IoBudget {
     };
   }
   private bootRecoveryPermitted():boolean {
-    return !isReadOnly()&&!this.foregroundActivity&&this.bootRecoveryAllowed?.()===true&&ownerFirst.pressure({only:["owner-turn","work-starting","owner-typing"]})===null;
+    // MAIN-RULING 2026-11-25T07:09:02Z (idle DO LESS, no starvation): paused on an idle minute (the write gate's idleQuiet), admitted on an
+    // ACTIVE minute under the BG minute cap even after owner activity this minute (foregroundActivity: an owner-only store has no other active
+    // minute); it still yields while a turn streams or starts and while the owner types
+    return !isReadOnly()&&this.bootRecoveryAllowed?.()===true&&ownerFirst.pressure({only:["owner-turn","work-starting","owner-typing"]})===null;
+  }
+  /** bgstarve, the minute's ONE relief grant: the family the dispatcher named for it (null: nobody yet) and what its tickets have open
+   *  or wrote. There is no queue here (worker-controller.ts reliefDispatch owns the one ticket array). */
+  private bgRelief:{minute:number;lane:string|null;used:number}={minute:-1,lane:null,used:0};
+  /** The family of the work asking: named by its caller (the passes that share a source, the helper index), else its source; the capture
+   *  pipeline's two sources ("memory-capture" and the worker's own slices "memory-worker") are one family. */
+  private bgLane=new AsyncLocalStorage<string>();
+  withBgReliefLane<T>(lane:string,run:()=>T):T {return this.bgLane.run(lane,run);}
+  private bgLaneName():string {const source=this.currentSource();return this.bgLane.getStore()??(source==="memory-capture"||source==="memory-worker"?"capture":source??"");}
+  /** Diagnostics and tests: every relief ticket (grants), their reserved bytes, what the settled ones wrote, the minutes that had a grant. */
+  readonly bgReliefStats={grants:0,bytes:0,written:0,minutes:0};
+  /** Diagnostics and tests: one row per minute that had a grant (the last 240): its one family, all its tickets, tagged or not. */
+  readonly bgReliefLog:Array<{minute:number;lane:string;tickets:number;reserved:number;peak:number;written:number}>=[];
+  private bgReliefRoll():void {
+    if(this.bgRelief.minute!==this.admissionMinute)this.bgRelief={minute:this.admissionMinute,lane:null,used:0};
+  }
+  /** When a job of the family last ran by the gate's own rules (0: never seen). A fact for the dispatcher, set only by a settlement. */
+  private bgRanAt=new Map<string,number>();
+  bgLaneRanAt(lane:string):number {return this.bgRanAt.get(lane)??0;}
+  /** How many write reservations of the family the gate's own clauses refused (and the relief grant did not cover). A fact for the
+   *  dispatcher: a refused reservation is a real write somebody tried, never a question about room. */
+  private bgRefusals=new Map<string,number>();
+  bgLaneRefusals(lane:string):number {return this.bgRefusals.get(lane)??0;}
+  /** A write of the current family was refused: by admit, by the write gate before it could size a reservation (no room: admit is
+   *  never asked), or by the native grant (the transaction is larger than what was reserved). Counted whoever catches the refusal
+   *  (review of 6ebaf6f091: a pass that catches it itself on a minute with no room was never owed). Never a question about room. */
+  noteBgRefusal():void {const lane=this.bgLaneName();if(lane&&(this.bgRefusals.has(lane)||this.bgRefusals.size<64))this.bgRefusals.set(lane,(this.bgRefusals.get(lane)??0)+1);}
+  /** The dispatcher hands back a grant its family took no ticket of (it had nothing to write): the minute is free for the next ticket. */
+  returnBgRelief(lane:string):boolean {
+    const relief=this.bgRelief,row=this.bgReliefLog[this.bgReliefLog.length-1];
+    if(relief.minute!==this.admissionMinute||relief.lane!==lane||relief.used!==0||!row||row.minute!==relief.minute||row.tickets!==0)return false;
+    relief.lane=null;this.bgReliefLog.pop();this.bgReliefStats.minutes--;
+    return true;
+  }
+  /** On an idle minute the gate's own rules admit only an owed capture (the idle rule): every other source is refused there. */
+  private bgIdleRefused(idle:boolean):boolean {return idle&&this.currentSource()!=="memory-capture";}
+  /** An owner's turn on its way to the engine (worker-controller.ts holdForTurn): no relief grant or ticket starts while one is held. */
+  private bgReliefHolds=new Set<()=>boolean>();
+  holdBgReliefWhile(held:()=>boolean):()=>void {this.bgReliefHolds.add(held);return ()=>{this.bgReliefHolds.delete(held);};}
+  private bgReliefHeld():boolean {for(const held of this.bgReliefHolds){try{if(held())return true;}catch{return true;}}return false;}
+  /** The doors admit keeps closed whatever the dispatcher says, read outside its section. */
+  private bgDoorsClosed():boolean {
+    return this.lastSectionMissed||this.admissionShared.poisoned()||this.settlementStuck||this.counters.debtFull>this.debtFullHandled||this.reserved.size>=RESERVED_MAX
+      ||this.lastReadingAt>(this.admissionMinute+1)*IO_BUDGET_INTERVAL_MS-5000||this.walHalfGate()
+      // idle DO LESS (idleQuiet): no relief grant or ticket on an idle minute (the callers read the section first: admissionState)
+      ||this.admissionShared.poisoned()||Atomics.load(this.admissionShared.slots,7)!==0n;
+  }
+  /** The dispatcher's question: may this minute's grant still be given (nobody holds it, no turn is held, no door is closed)? */
+  bgReliefFree():boolean {
+    this.admissionState();
+    if(this.bgDoorsClosed()||this.bgReliefHeld())return false;
+    this.bgReliefRoll();
+    return this.bgRelief.lane===null;
+  }
+  /** The dispatcher's ONE act a minute: `lane` holds this minute's grant. False (and nothing changed) when the minute has a holder, a
+   *  turn is held or a door is closed. */
+  grantBgRelief(lane:string,waitedMs=0):boolean {
+    if(!lane||!this.bgReliefFree())return false;
+    this.bgRelief.lane=lane;this.bgReliefStats.minutes++;
+    this.bgReliefLog.push({minute:this.bgRelief.minute,lane,tickets:0,reserved:0,peak:0,written:0});if(this.bgReliefLog.length>240)this.bgReliefLog.shift();
+    this.loud("bgRelief",10*60_000,`background memory work (${lane}) was deferred for ${Math.round(waitedMs/1000)} s (other writers spent each minute's allowance); deferred memory work now runs one job a minute, at most ${BG_RELIEF_MINUTE_BYTES/1024} KiB written a minute, until the gate admits it again`);
+    return true;
+  }
+  /** Bytes the current family may reserve on relief now: 0 unless it holds this minute's grant and no turn is held. The holder may
+   *  take all that is left of the grant, whatever its family (review of 6ebaf6f091: a pass capped to one slice had its write
+   *  reservation halved to 768 KiB, under the 1 MiB the gate's own rules give one transaction, so a transaction in that band was
+   *  refused on every relief turn with the whole grant free). The minute's grant is the one cap. Reads only. */
+  private bgReliefRoom():number {
+    const relief=this.bgRelief;
+    if(relief.minute!==this.admissionMinute||relief.lane===null||relief.lane!==this.bgLaneName()||this.bgReliefHeld())return 0;
+    return Math.max(0,BG_RELIEF_MINUTE_BYTES-relief.used);
+  }
+  /** All that is left of this minute's grant, for the family that holds it (0 for anybody else). Reads only. */
+  bgReliefLeft():number {
+    this.admissionState();
+    const relief=this.bgRelief;
+    return this.bgDoorsClosed()||this.bgReliefRoom()<=0?0:Math.max(0,BG_RELIEF_MINUTE_BYTES-relief.used);
+  }
+  /** What the current family may reserve on relief now (admit with relief), 0 for none. Reads only. */
+  bgReliefGrantRoom():number {
+    this.admissionState();
+    return this.bgDoorsClosed()?0:this.bgReliefRoom();
+  }
+  /** MAIN ruling 2026-11-24T23:23:46Z IDLE HEADROOM (b): the relief grant is an authorised over-budget. What the relief tickets wrote
+   *  since the judge's last minute (a settled ticket: what it wrote; an expired one: what it reserved), at most the grant a minute. */
+  private bgReliefJudged=0;
+  /** The part of it the judge already leaves out as planned (an owed capture's settled bytes, owedTick): allowed once, not twice. */
+  private bgReliefPlanned=0;
+  /** The open relief tickets: each is charged to its minute's grant what it reserved, and gives back what it did not write when it
+   *  settles (a claim or a lease beat reserves a whole slice and writes a few pages); one that expires is charged whole. */
+  private bgReliefTickets=new Map<AdmissionTicket,{bytes:number;minute:number}>();
+  /** Tickets the gate admitted by its own rules to a lane that is in the queue: the lane's clock ends when one settles with bytes written. */
+  private bgOwnTickets=new Map<AdmissionTicket,string>();
+  /** Tests: forget this minute's grant and the record. */
+  resetBgRelief():void {this.bgRefusals.clear();this.bgReliefJudged=0;this.bgReliefPlanned=0;this.bgRanAt.clear();this.bgRelief={minute:-1,lane:null,used:0};this.bgReliefTickets.clear();this.bgOwnTickets.clear();this.bgReliefLog.length=0;this.bgReliefStats.grants=0;this.bgReliefStats.bytes=0;this.bgReliefStats.written=0;this.bgReliefStats.minutes=0;}
+  private settleBgRelief(ticket:AdmissionTicket,wrote:number):void {
+    const own=this.bgOwnTickets.get(ticket);
+    if(own!==undefined){
+      this.bgOwnTickets.delete(ticket);
+      // the job actually ran by the gate's own rules: the dispatcher restarts this family's wait from here
+      if(wrote>0&&(this.bgRanAt.has(own)||this.bgRanAt.size<64))this.bgRanAt.set(own,Date.now());
+      return;
+    }
+    const slice=this.bgReliefTickets.get(ticket);if(!slice)return;
+    this.bgReliefTickets.delete(ticket);
+    const used=Math.min(slice.bytes,Math.max(0,wrote));
+    this.bgReliefStats.written+=used;this.bgReliefJudged+=used;if(this.captureTickets.has(ticket))this.bgReliefPlanned+=used;
+    for(let i=this.bgReliefLog.length-1;i>=0;i--)if(this.bgReliefLog[i].minute===slice.minute){this.bgReliefLog[i].written+=used;break;}
+    if(this.bgRelief.minute===slice.minute)this.bgRelief.used=Math.max(0,this.bgRelief.used-(slice.bytes-used));
+  }
+  /** One relief ticket of the holding family, reserved from the minute's one grant. */
+  private takeBgRelief(bytes:number):{bytes:number;minute:number} {
+    const relief=this.bgRelief;
+    relief.used+=bytes;
+    const row=this.bgReliefLog[this.bgReliefLog.length-1];
+    if(row&&row.minute===relief.minute){row.tickets++;row.reserved+=bytes;row.peak=Math.max(row.peak,relief.used);}
+    this.bgReliefStats.grants++;this.bgReliefStats.bytes+=bytes;
+    return {bytes,minute:relief.minute};
   }
   /** Reserve both the write and the copy it creates. Settlement releases only unused room. */
   /** ownerDeletion (SEAN 1114-MEM-DELETE-IDLE-WINDOW): a foreground copy for an owner's deletion scrub, asked while the controller's
    * window is open, skips ONLY the idle clause and is paced at OWNER_DELETE_IDLE_BYTES_PER_MINUTE instead. BG never qualifies. */
-  admit(cls:"BG"|"BOOT_RECOVERY"|"FGCOPY",ceiling:number,debtBytes=0,options?:{ownerDeletion?:boolean}):AdmissionTicket|null {
+  admit(cls:"BG"|"BOOT_RECOVERY"|"FGCOPY",ceiling:number,debtBytes=0,options?:{ownerDeletion?:boolean;relief?:boolean}):AdmissionTicket|null {
     if(!Number.isSafeInteger(ceiling)||ceiling<0||!Number.isSafeInteger(debtBytes)||debtBytes<0)throw new Error("BG_CEILING_INVALID");
     // B4: background work stops first at the WAL half gate; FGCOPY (a copy returns log space) is never stopped by it
     if(cls!=="FGCOPY"&&this.walHalfGate()){this.lastSectionMissed=false;this.halfGateRefusals++;return null;}
@@ -637,6 +830,7 @@ export class IoBudget {
       const poisoned=a.poisoned();
       const idle=a.slots[7]!==0n||poisoned;
       const exempt=cls==="FGCOPY"&&idle&&!poisoned&&options?.ownerDeletion===true;
+      let relief:{bytes:number;minute:number}|null=null,own:string|null=null;
       if(cls==="BOOT_RECOVERY"&&(poisoned||!this.bootRecoveryPermitted()))return null;
       if(this.reserved.size>=RESERVED_MAX){this.counters.reservedFull++;this.loud("reservedFull",10_000,`admission refused: ${RESERVED_MAX} tickets are open (${this.counters.reservedFull} refusals so far)`);return null;}
       if(cls==="BOOT_RECOVERY"){
@@ -644,6 +838,9 @@ export class IoBudget {
       }else if(cls==="BG"){
         // X2: the stuck predicate was evaluated at the section's entry, before the drain; it refuses background admission only.
         if(stuck||this.counters.debtFull>this.debtFullHandled)return null;
+        // idle DO LESS (idleQuiet, the same verdict): no background ticket on an idle minute, the owed capture and relief included (the
+        // helper's start and index steps ask here directly); an owner's deletion copy is FGCOPY and keeps its own idle exemption
+        if(idle)return null;
         // Only the capture already owed by a message can drain while idle, and never while the ledger is poisoned
         // (the strict idle rule applies then). Active turns keep the same BG ceiling. Idle writes reserve their
         // copy as well, under the existing idle ceiling and closing guard.
@@ -653,12 +850,21 @@ export class IoBudget {
         // idle allowance when it is made (admission-shared.ts beginCopy). The capture still reserves its own copy (debtBytes) and stays
         // under the BG minute ceiling; every other background source is refused while idle, as before.
         const carried=idle&&capture?0:debt;
-        if((idle&&(!capture||this.idleUsed()+writes+reserved+ceiling+debtBytes>IO_BUDGET_IDLE_BYTES_PER_MINUTE-65536))||reading.at>end-5000||bg+carried+reserved+ceiling+debtBytes>BG_MINUTE_BYTES||total+writes+ceiling>49*1024*1024)return null;
+        if(reading.at>end-5000)return null;
+        // (relief: the caller found the gate's own room too small for its job and asks for what is left of the minute's relief grant)
+        if(options?.relief===true||(idle&&(!capture||this.idleUsed()+writes+reserved+ceiling+debtBytes>IO_BUDGET_IDLE_BYTES_PER_MINUTE-65536))||bg+carried+reserved+ceiling+debtBytes>BG_MINUTE_BYTES||total+writes+ceiling>49*1024*1024){
+          // bgstarve: the gate's own clauses refuse. Only the family the dispatcher named for this minute is served, from the one grant.
+          if(poisoned||ceiling+debtBytes<=0)return null;
+          if(ceiling+debtBytes>this.bgReliefRoom()){this.noteBgRefusal();return null;}
+          relief=this.takeBgRelief(ceiling+debtBytes);
+        // a whole slice admitted by the gate's own rules: settled with bytes written, a job of this family ran (bgLaneRanAt)
+        }else if(ceiling+debtBytes>=BG_RELIEF_SLICE_BYTES)own=this.bgLaneName();
       }else if(exempt){
         if(this.ownerIdleBytes()+ceiling>OWNER_DELETE_IDLE_BYTES_PER_MINUTE)return null;
       }else if(idle&&(reading.at>end-5000||this.idleUsed()+writes+ceiling>IO_BUDGET_IDLE_BYTES_PER_MINUTE-65536))return null;
       const ticket:AdmissionTicket=Object.freeze({bytes:ceiling,debtBytes,expiresAt:ioMeterWallTime()+end-reading.at,minute:this.admissionMinute,cls,observed:Number(a.slots[11])});
       this.reserved.set(ticket,{write:ceiling,debt:debtBytes,end});this.sumWrite+=ceiling;if(cls!=="FGCOPY")this.sumBg+=ceiling+debtBytes;
+      if(relief)this.bgReliefTickets.set(ticket,relief);else if(own!==null)this.bgOwnTickets.set(ticket,own);
       if(exempt){this.ownerIdle.tickets.set(ticket,ceiling);this.ownerIdle.reserved+=ceiling;}
       if(cls==="BG"&&this.currentSource()==="memory-capture")this.captureTickets.add(ticket);
       if(cls!=="FGCOPY")Atomics.add(a.slots,5,BigInt(ceiling+debtBytes));
@@ -736,6 +942,7 @@ export class IoBudget {
     if(ticket.debtBytes&&used&&!mark)throw new Error("BG_DEBT_MARK_REQUIRED");
     if(debtUsed!==undefined&&(!Number.isSafeInteger(debtUsed)||debtUsed<0||debtUsed>ticket.debtBytes))throw new Error("BG_DEBT_CEILING_MISS");
     const a=this.admissionShared;
+    this.settleBgRelief(ticket,used+(ticket.debtBytes?debtUsed??Math.min(used,ticket.debtBytes):0));
     const exemptBytes=this.ownerIdle.tickets.get(ticket);
     if(exemptBytes!==undefined){this.ownerIdleBytes();this.ownerIdle.settled+=used;}
     // idle-owed-capture: the tick's window takes the bytes this owed capture WROTE (rawUsed, what the meter counted and so what the
@@ -799,13 +1006,36 @@ export class IoBudget {
   }
   /** Idle verdict for the capture drain. A missed ledger lock or a poisoned ledger reads as idle (the strict rule). */
   admissionIdle():boolean {this.readingOrNull("admissionIdle");return this.admissionShared.poisoned()||Atomics.load(this.admissionShared.slots,7)!==0n;}
+  /** MAIN-RULING 2026-11-25T05:54:59Z idle DO LESS: THE one decision point. While this minute is judged idle (admissionIdle: the idle
+   *  verdict the admission section publishes; a missed lock or a poisoned ledger reads as idle, the strict rule), no background memory
+   *  work writes: the write gate refuses every background memory source (capture publish and its relief, deferred-job heartbeats), the
+   *  relief grant stays closed, the revocation runner holds its non-closing tidy, and recall view builds, the applier, requested
+   *  maintenance and the reclaimer wait. Each resumes on the next active minute under its existing caps. Closing work (an owner's
+   *  forget/revoke) never asks. */
+  // (a poisoned ledger on a minute the owner made active is not an idle minute: admit's own strict rule refuses background tickets then,
+  // as before; only the published idle verdict (slot 7; a missed lock publishes idle there) pauses the work below)
+  // int-1022q-w1 H2: a minute the owner made active (a turn, an owner request, a reader's demand: foregroundActivity) is never quiet, even
+  // when that activity's ledger reading missed the lock. The miss still publishes the strict idle verdict for admission (slot 7, copies at
+  // the idle allowance); it no longer parks the warming and upkeep a waiting turn needs until a later section takes the lock.
+  idleQuiet():boolean {return this.admissionIdle()&&!this.foregroundActivity&&(!this.admissionShared.poisoned()||Atomics.load(this.admissionShared.slots,7)!==0n);}
   backgroundRoom():number {
     const s=this.admissionState();
     // (the same terms as admit's BG clause: an idle owed capture is not charged the carried copy debt or the captures' own settled bytes)
     const idleCapture=this.currentSource()==="memory-capture"&&Atomics.load(this.admissionShared.slots,7)!==0n&&!this.admissionShared.poisoned();
     const idleRoom=this.currentSource()==="memory-capture"&&Atomics.load(this.admissionShared.slots,7)!==0n
       ? IO_BUDGET_IDLE_BYTES_PER_MINUTE-65536-s.idleUsed-s.reserved-Number(Atomics.load(this.admissionShared.slots,6)) : Infinity;
-    return Math.max(0,Math.min(idleRoom,BG_MINUTE_BYTES-s.bg-(idleCapture?0:s.debt)-s.reserved,49*1024*1024-s.total-s.reserved));
+    const room=Math.max(0,Math.min(idleRoom,BG_MINUTE_BYTES-s.bg-(idleCapture?0:s.debt)-s.reserved,49*1024*1024-s.total-s.reserved));
+    // bgstarve: the family that holds this minute's relief grant is told what is left of it for it (callers park on room <= 0 without
+    // asking admit, and the write gate sizes its reservation from this figure). A question only: nothing is recorded here.
+    if(this.lastSectionMissed||this.admissionShared.poisoned())return room;
+    const idle=Atomics.load(this.admissionShared.slots,7)!==0n;
+    // (review of 91f1fb7727: with room for a slice but under BG_WRITE_GATE_FULL_ROOM the write gate's reservation, half the room, is
+    // under the 1 MiB it gives one transaction; the holder of the grant is told the grant then, or its transaction in that band is
+    // refused on every relief turn. At BG_WRITE_GATE_FULL_ROOM and over the reservation is the largest there is: the room is the answer.)
+    if(!this.bgIdleRefused(idle)&&room>=BG_WRITE_GATE_FULL_ROOM)return room;
+    const relief=this.bgDoorsClosed()?0:this.bgReliefRoom();
+    // (an idle minute, not the owed capture: admit refuses this source whatever the room, so the relief is what it may reserve)
+    return this.bgIdleRefused(idle)&&relief>0?relief:Math.max(room,relief);
   }
   /** A capture write refused only because other holders' live reservations fill the minute retries at a short step; spent bytes wait for the minute. */
   refusalRetry():BgDeferred {
@@ -849,6 +1079,7 @@ export class IoBudget {
     this.onSample = options.onSample;
     this.netMinute = options.netMinute;
     this.written = options.written;
+    this.databaseBuckets = options.databaseBuckets;
     if(options.read){try{this.readingOrNull("admissionReading");}catch{Atomics.store(this.admissionShared.slots,7,1n);}}
     else {
       // Establish the process floor without loading a native extension during module evaluation.
@@ -861,6 +1092,8 @@ export class IoBudget {
   /** Replace the listener told when the scale changes. */
   setOnScale(listener: (scale: number) => void): void { this.onScale = listener; }
   setIsIdle(read: () => boolean): void { this.isIdle = read; this.readingOrNull(); }
+  /** idle DO LESS: subscribe to the idle -> active edge of the published verdict (see onActiveListeners). Returns the unsubscribe. */
+  onActiveMinute(listener: () => void): () => void { this.onActiveListeners.add(listener); return () => { this.onActiveListeners.delete(listener); }; }
   setOnMemoryWork(listener: () => void): void { this.onMemoryWork = listener; }
   setOnSample(listener: ((sample: IoSample) => void) | undefined): void { this.onSample = listener; }
   /** A reader of the bytes a writer with its own budget wrote in the last minute (null: none), and the most it is believed for (its budget
@@ -919,6 +1152,11 @@ export class IoBudget {
   /** A turn's start and completion both mark the sampled interval, even if the engine is already idle at the minute tick. */
   noteForegroundActivity(): void { this.foregroundActivity = true; this.readingOrNull(); }
 
+  /** MAIN-RULING 2026-11-25T12:40:11Z: a reader that finds its recall view not ready (recall-view.ts demandRecallContext) is
+   *  a turn or an owner action in the making, before any turn.started: the minute is active from here, so nothing that reader needs
+   *  rests on idleQuiet. Only the first demand of a minute takes the reading (the published verdict turns active there and the
+   *  idle -> active listeners run); the rest cost one flag read. */
+  noteRecallDemand(): void { if (!this.foregroundActivity) this.noteForegroundActivity(); }
   /** Use the same owner-action classification as the idle clock; presence beats do not buy an active minute. */
   noteOwnerRequest(method: string | undefined, rawUrl: string | undefined): void {
     if (countsAsOwnerAction(method, rawUrl)) this.noteForegroundActivity();
@@ -978,6 +1216,15 @@ export class IoBudget {
       }
       return result;
     } finally { this.syncSource = outer; }
+  }
+  /** 1.0.22 deep1022 (field: "revocation job: BG_DEFERRED; trying again" for 27 hours): runs `operation`, and every timer, microtask and
+   *  promise it starts, under NO source. A job with a pace ledger of its own (the revocation runner, revoke-budget.ts) is woken by whatever
+   *  writer committed its work, and Node hands that writer's store on to the wake's microtask and timer: woken by a background slice it ran
+   *  as that slice for good, met the background byte gate (beforeWrite) and, once the slice was refused a write, its sticky `deferred`. */
+  withoutSource<T>(operation: () => T): T {
+    const outer = this.syncSource, outerDeadline = this.syncDeadline;
+    this.syncSource = undefined; this.syncDeadline = undefined;
+    try { return this.sourceContext.exit(operation); } finally { this.syncSource = outer; this.syncDeadline = outerDeadline; }
   }
   /** Names the SYNCHRONOUS part of `operation` only: the timers and promises it starts do not inherit the source (an after-listen step
    *  starts long-lived loops, whose later slices must keep their own source, or none). */
@@ -1061,8 +1308,11 @@ export class IoBudget {
     const applicationBytes=Math.max(meterBytes,Math.max(0,attributedBytes-childBytes))+childBytes;
     let net: NetMinute | null = null;
     try { net = this.netMinute?.() ?? null; } catch { /* traffic counts are diagnostics */ }
-    if (!previous) { this.bytes.clear(); this.childBytes=0; this.owedTick=0; this.bucketBytes = 0; this.foregroundActivity = false; return null; }
+    // q1022-ordfiles: the database files the meter saw move this minute (names only; the first reading takes the baseline)
+    const takeDatabaseMoved = (): Array<[string, number]> => { try { return [...(this.databaseBuckets?.() ?? [])].filter(([, bytes]) => Number.isFinite(bytes) && bytes > 0).sort((a, b) => b[1] - a[1]); } catch { return []; } };
+    if (!previous) { this.bgReliefJudged=0; this.bgReliefPlanned=0; this.bytes.clear(); takeDatabaseMoved(); this.childBytes=0; this.owedTick=0; this.bucketBytes = 0; this.foregroundActivity = false; return null; }
     if (reading.at <= previous.at) return null;
+    const databaseMoved = takeDatabaseMoved();
     const minutes = (reading.at - previous.at) / 60_000;
     // fail closed (IO-IDLE r3.6): a minute either end of which could not read the OS count is UNKNOWN, not 0: it is never calm (the poll
     // rate stays at least halved and never steps back), its sample is never valid evidence, and it says so once an hour
@@ -1094,7 +1344,18 @@ export class IoBudget {
     this.foregroundActivity = false;
     this.armAdmission(); // B2: a stale ACTIVE verdict is refreshed (and the refresh disarms once idle is published)
     const budget = idle ? IO_BUDGET_IDLE_BYTES_PER_MINUTE : this.bytesPerMinute;
-    const writing = writeBytesPerMinute > budget;
+    // MAIN ruling 2026-11-24T23:23:46Z IDLE HEADROOM (b): the one relief door's grant (at most BG_RELIEF_MINUTE_BYTES a minute) is an
+    // authorised over-budget. The granted bytes x1.2 (the measured OS amplification) are added to THIS minute's judged allowance, and
+    // a minute they alone carried over the budget says so on one "relief grant" line instead of an over-budget line; bytes beyond
+    // grant x1.2 are over budget as before.
+    const reliefGrant = Math.min(this.bgReliefJudged, BG_RELIEF_MINUTE_BYTES * Math.max(1, Math.ceil(minutes)));
+    // (relief bytes of an owed capture are planned already: the allowance adds only what is not left out above)
+    const reliefAllowance = Math.max(0, Math.ceil(reliefGrant * BG_RELIEF_JUDGE_FACTOR) - Math.min(reliefGrant, this.bgReliefPlanned)) / minutes;
+    this.bgReliefJudged = 0; this.bgReliefPlanned = 0;
+    const writing = writeBytesPerMinute > budget + reliefAllowance;
+    if (!writing && writeBytesPerMinute > budget) {
+      try { this.log(`[io-budget] relief grant: deferred memory work wrote ${(reliefGrant / 1048576).toFixed(1)} MB through the relief door; ${(reliefAllowance / 1048576).toFixed(1)} MB/min (grant x${BG_RELIEF_JUDGE_FACTOR}) added to this minute's allowance; wrote ${(writeBytesPerMinute / 1048576).toFixed(1)} MB/min against the budget of ${(budget / 1048576).toFixed(0)}: not over budget`); } catch { /* a line never changes the minute */ }
+    }
     const spinning = this.hotCpuMinutes >= this.cpuMinutes;
     const tripped = writing || spinning;
     const traffic = net ? netText(net, reading.at - previous.at) : "";
@@ -1105,13 +1366,25 @@ export class IoBudget {
       // (the reclaimer's own bucket is planned too: its bytes never tripped the minute)
       const judged = (entry: [string, number]) => entry[0] === RECALL_RECLAIM_SOURCE ? Math.max(0, entry[1] - RECALL_RECLAIM_BYTES_PER_MINUTE * minutes) : entry[1] - (seedAllowed.get(entry[0]) ?? 0);
       this.deferredSource = [...this.bytes].sort((a,b) => judged(b)-judged(a))[0]?.[0] ?? this.topStatements(1)[0]?.sql ?? "process";
+      // q1022-ordfiles: the minute is judged on the largest of the OS count, the meter and the named sources, but its line named the largest
+      // NAMED source only. A minute whose bytes nobody named (a database write no source's transaction took: a WAL copy, a worker thread's
+      // own connection; or an OS count above the meter) was blamed on whatever small writer it also saw: on an idle minute the health log's
+      // ~1 KB append (source: ordinary-files). When the bytes no source took outweigh every named byte, the LINE says so, with the database
+      // file the meter saw. The deferral key stays the top named source (a real writer keeps its deferral; nothing is deferred as "unnamed").
+      const unnamed = Math.max(0, totalWriteBytes - attributedBytes);
+      const fileName = (bucket: string) => `database:${bucket.slice("database:".length).split(/[\\/]/).pop()}`;
+      const blamed = this.bytes.size > 0 && unnamed > attributedBytes ? `unnamed${databaseMoved[0] ? ` (meter: ${fileName(databaseMoved[0][0])})` : ""}` : this.deferredSource;
       this.deferUntil = reading.at + next * IO_BUDGET_INTERVAL_MS;
       const category = writing ? (spinning ? "both" : "writing") : "cpu";
       const lastLog = this.diagnosticLogs.get(category);
       if (!lastLog || reading.at - lastLog.at >= IO_BUDGET_INTERVAL_MS) {
-        const top = this.topStatements().map(cost => `${Math.round(cost.ms)}ms x${cost.calls} ${cost.sql}`).join(" | ") || "none recorded";
+        const topText = this.topStatements().map(cost => `${Math.round(cost.ms)}ms x${cost.calls} ${cost.sql}`).join(" | ") || "none recorded";
+        const mb = (bytes: number) => (bytes / 1048576).toFixed(1);
+        // The split comes first (a copied log line is often cut short): what the OS counted, what the meter counted, what sources named.
+        const named = [...this.bytes].filter(([, bytes]) => bytes > 0).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([name, bytes]) => `${name.startsWith("database:") ? fileName(name) : name} ${mb(bytes)}`).join(", ");
+        const split = `os ${osUnavailable ? "unknown" : mb(osBytes)} MB, meter ${mb(meterBytes)} MB, named ${mb(attributedBytes)} MB${named && ` (${named})`}, unnamed ${mb(Math.max(0, totalWriteBytes - attributedBytes))} MB${databaseMoved.length ? ` (meter by file: ${databaseMoved.slice(0, 2).map(([name, bytes]) => `${fileName(name)} ${mb(bytes)}`).join(", ")})` : ""}`;
         const line = `[io-budget] ${writing ? `writing ${(writeBytesPerMinute / 1048576).toFixed(1)} MB/min (budget ${(budget / 1048576).toFixed(0)}${planned > 0 ? `, ${(planned / minutes / 1048576).toFixed(1)} MB/min planned not counted` : ""})` : ""}`
-          + `${writing && spinning ? ", " : ""}${spinning ? `cpu ${(cpu * 100).toFixed(0)}%${systemHot ? ` (computer: ${system!.why})` : ""} for ${this.hotCpuMinutes} min` : ""}; source: ${this.deferredSource}; top statements: ${top}; poll rate x1/${next}${traffic && `; ${traffic}`}`;
+          + `${writing && spinning ? ", " : ""}${spinning ? `cpu ${(cpu * 100).toFixed(0)}%${systemHot ? ` (computer: ${system!.why})` : ""} for ${this.hotCpuMinutes} min` : ""}; source: ${blamed}; bytes: ${split}; top statements: ${topText}; poll rate x1/${next}${traffic && `; ${traffic}`}`;
         // Bound diagnostics too: custom source names and load descriptions need not be short.
         this.log(`${line.length > 4096 ? `${line.slice(0, 4096)}…` : line}; osBytes=${Math.round(osBytes)}; applicationBytes=${Math.round(applicationBytes)}; suppressed=${lastLog?.suppressed ?? 0}`);
         this.diagnosticLogs.set(category, { at: reading.at, suppressed: 0 });
@@ -1188,7 +1461,7 @@ export class IoBudget {
   }
 
   stop(): void {
-    if(this.admissionTimer)clearInterval(this.admissionTimer);this.admissionTimer=null;
+    if(this.admissionTimer)clearTimeout(this.admissionTimer);this.admissionTimer=null;this.missStreak=0;this.missSince=null;
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
     this.backgroundDebtAt = 0;
@@ -1237,7 +1510,7 @@ export function ioSourceClass(source: string | undefined): IoSourceClass {
   }
 }
 
-export const ioBudget = new IoBudget({ onSample: sample => recordFact({ kind: "io-minute", ...sample }), netMinute: () => netMeter.take(), written: takeWrittenBytes });
+export const ioBudget = new IoBudget({ onSample: sample => recordFact({ kind: "io-minute", ...sample }), netMinute: () => netMeter.take(), written: takeWrittenBytes, databaseBuckets: takeDatabaseBuckets });
 // Disjoint from the memory helper, which retains its existing source.
 ioBudget.registerByteSource("owned-node-children",ownedChildIoBytes,{child:true});
 ioBudget.registerByteSource("sentinel-file-receipts",sentinelExternalIoBytes,{child:true});
@@ -1472,7 +1745,7 @@ export function instrumentDatabase(db: DatabaseSync, budget: IoBudget = ioBudget
     const rolledBack=state.refusedWrites>autoRefused&&frames===0;
     budget.settle(ticket,rolledBack?0:state.usedBytes,{salt:mark?.salt??"unreadable",frame:mark?.mxFrame??Number.MAX_SAFE_INTEGER},rolledBack?0:debt,rolledBack?0:state.rawBytes);
     if(sqlDeadline){sqlDeadline=false;prepare('SELECT murage_grant_deadline(0)').get();}
-    if(state.refusedWrites>autoRefused)throw new BgDeferred(budget.nextAdmissionMs());
+    if(state.refusedWrites>autoRefused){budget.noteBgRefusal();throw new BgDeferred(budget.nextAdmissionMs());}
   };
   const beforeWrite=(writing:boolean)=>{
     const current=budget.currentSource();
@@ -1480,13 +1753,15 @@ export function instrumentDatabase(db: DatabaseSync, budget: IoBudget = ioBudget
     if(!writing||!(current?.startsWith("memory-")||current==="owner-notebook"))return;
     budget.assertCurrentSlice();
     if(auto||ioGrantSnapshot().live)return;
+    // idle DO LESS (idleQuiet): on an idle minute no background memory write starts; the slice waits for the next minute's look
+    if(budget.idleQuiet())throw new BgDeferred(budget.nextAdmissionMs());
     // An owed capture reserves its copy at the exact per-frame bound: the meter charges every WAL frame at least one OS page
     // of header plus its page span, and the frame owes one page span of copy. Other writers keep the half split.
     const room=budget.backgroundRoom(),osPage=ioGrantSnapshot().pageSize,copy=Math.ceil(sqlitePage/osPage)*osPage,frame=osPage+copy;
     const capture=current==="memory-capture";
     const cap=Math.min(capture?Math.floor(room*frame/(frame+copy)):Math.floor(room/2),1024*1024);
     const ticket=cap>=commitCeiling(1,sqlitePage,osPage)?budget.admit(current==="memory-boot-recovery"?"BOOT_RECOVERY":"BG",cap,wal?(capture?Math.floor(cap/frame)*copy:cap):0):null;
-    if(!ticket)throw budget.refusalRetry();
+    if(!ticket){if(cap<commitCeiling(1,sqlitePage,osPage))budget.noteBgRefusal();throw budget.refusalRetry();}
     beforeMark=wal?.()??null;
     try{
       if(Number.isFinite(budget.currentSliceDeadline())){prepare('SELECT murage_grant_deadline(1)').get();sqlDeadline=true;}

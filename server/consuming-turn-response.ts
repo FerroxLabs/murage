@@ -130,6 +130,11 @@ interface ConsumingEmission<T> {
   /** The destination reports failure after write() has returned (a socket: Node never throws for a dead one). write() then calls
    * `confirm` once the destination itself reported the frame taken; a write() that merely returned accepted nothing. */
   confirms?: boolean;
+  /** 1.0.22 userbug-sealed: set only by the turn's tool exchange (consuming-turn-ingress.ts ownerToolExchange: the engine's call into a
+   * mounted tool and the tool's reply; consumingHttpWriter ownerToolExchange: an internal route answering a bundled tool of the turn).
+   * Only such an emission may take the owner rule for held context still checking:pending (send-fence.ts ownerHeldPendingProposal); every
+   * other emission (engine input, the model gateway, the outer error writer, the own-server VPS relay) keeps the refusal unchanged. */
+  ownerProposal?: boolean;
 }
 export function emitConsumingTurnResponse<T>(binding: ConsumingTurnBinding, descriptor: ConsumingDescriptor,
   emission: ConsumingEmission<T>): T {
@@ -173,8 +178,9 @@ function emitPreparedConsumingResponse<T>(binding: ConsumingTurnBinding, descrip
         const captured = emission.prepareAttribution
           ? captureTurnParentAdditions(binding.turn, () => attribution(emission.prepareAttribution!)) : [];
         const refs = [...emission.refs, ...preparedParents, ...captured];
-        const proposal = proposeTurnParents(binding.turn, refs);
-        for (const entry of proposal.entries) assertRetainedFence(entry.open, db, 0, entry.parents, "check-only");
+        const owner = emission.ownerProposal === true;
+        const proposal = proposeTurnParents(binding.turn, refs, owner);
+        for (const entry of proposal.entries) assertRetainedFence(entry.open, db, 0, entry.parents, "check-only", owner);
         // Rollback hooks stay under the writer owner until final acceptance.
         if (refs.length) commitTurnParents(proposal);
         if (emission.commitAttribution) {
@@ -231,8 +237,33 @@ function emitPreparedConsumingResponse<T>(binding: ConsumingTurnBinding, descrip
 
 /** A restricted destination facade: raw writes remain private to this module.
  * Header, data and final data (including SSE DONE) each cross the same gate. */
+/** 1.0.22 userbug-sealed (ASTRA n4:5920, ASTRA pre-check r3): which internal routes answer a bundled tool of the turn (its tool exchange).
+ * An ALLOWLIST by method and route: a route not named here (a new one included) keeps the refusal unchanged. Not named, because the
+ * response is the proxy's own control or publication traffic, not a tool's answer: the computer proxy's activity heartbeat
+ * (POST computer-activity, computer-proxy.ts) and its hold/help/release control (computer-control, control-client.ts), the headless
+ * browser's authority read and cleanup (headless-browser), the proxy's save of an oversized result (POST tool-result: the engine gets the
+ * preview), the cloud MCP catalog and MCP wipe-metadata publications, and a box's wake and state poll (POST .../resume, GET .../<id>).
+ * Whether proxy control on the owner's turn should take the owner rule is GROK-HOLD (userbug-sealed-fable-r4 QUESTIONS.md Q-G3).
+ * index.ts passes this to consumingHttpWriter. */
+const OWNER_TOOL_EXCHANGE_ROUTES: ReadonlySet<string> = new Set([
+  ...["project/propose", ...["thread-search", "thread-list", "thread-read", "search", "get", "save", "propose-correction"].map(name => `memory/${name}`),
+    "register-artifact", "needs-owner-now", "voice-note", "stop-line-allowance", "publish-site", "take-down-site", "generate-image", "web-read",
+    "web-search", "resolve-image-reference", "device/call", "host-computer", "unified-browser", "venue/read-messages", "venue/post",
+    "room-share/ask", "bot-management", "access-request", "permission-status", "outcome-proposals", "routine-requests", "skills/stage",
+    "ask-bot", "delegate-bot", "create-bot", "request-browser-connection", "mcp-servers", "ask-user", "show-widget", "update-widget",
+    "request-credential", "connectors/mcp", "connectors/request", "image-prompt-blocks", "image-reference-packs"].map(name => `POST /api/internal/${name}`),
+  ...["image-models", "image-prompt-block", "agents", "routines", "skills", "image-prompt-blocks", "image-reference-packs", "tool-result"]
+    .map(name => `GET /api/internal/${name}`),
+]);
+export const ownerToolExchangeRoute = (method: string, path: string): boolean =>
+  OWNER_TOOL_EXCHANGE_ROUTES.has(`${method} ${path}`)
+  || method === "POST" && /^\/api\/internal\/(?:project|email|mcp-remote)\/[a-z][a-z0-9_-]*$/.test(path)
+  || method === "POST" && /^\/api\/internal\/box\/v1\/boxes\/[A-Za-z0-9_-]{1,128}\/commands$/.test(path)
+  || method === "GET" && /^\/api\/internal\/(?:delegations\/[\w-]{4,64}|box\/v1\/boxes\/[A-Za-z0-9_-]{1,128}\/(?:artifacts|files))$/.test(path);
+/** `ownerToolExchange` (1.0.22 userbug-sealed): this response answers a bundled tool of the turn on an internal route (index.ts), so it is
+ * part of the turn's tool exchange and may take the owner rule for held context still checking:pending (ConsumingEmission.ownerProposal). */
 export function consumingHttpWriter(raw: ServerResponse, binding: ConsumingTurnBinding,
-  descriptors: Readonly<{ headers: ConsumingDescriptor; body: ConsumingDescriptor; chunk: ConsumingDescriptor }>): ServerResponse {
+  descriptors: Readonly<{ headers: ConsumingDescriptor; body: ConsumingDescriptor; chunk: ConsumingDescriptor }>, ownerToolExchange = false): ServerResponse {
   let status = 200, sealed = false, declared = false;
   const headers = new Map<string, string | number | string[]>();
   const staged: { refs: LineageRef[]; prepares: Array<() => void>; commits: Array<() => void> } = { refs: [], prepares: [], commits: [] };
@@ -275,7 +306,7 @@ export function consumingHttpWriter(raw: ServerResponse, binding: ConsumingTurnB
         }
         if (sealed || !declared) refuseConsumingTurn(binding);
         const finalBytes = typeof data === "string" ? Buffer.byteLength(data, encoding) : data?.byteLength ?? 0;
-        return { bytes: finalBytes, refs: mode === "headers" ? [] : staged.refs,
+        return { bytes: finalBytes, refs: mode === "headers" ? [] : staged.refs, ownerProposal: ownerToolExchange,
         ...(mode !== "headers" && staged.prepares.length ? { prepareAttribution: () => { for (const prepare of staged.prepares) synchronousAttribution(prepare); } } : {}),
         commitAttribution: () => { if (mode !== "headers") for (const commit of staged.commits) synchronousAttribution(commit); },
         confirms: true,

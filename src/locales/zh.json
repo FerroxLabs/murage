@@ -3420,6 +3420,7 @@
   "memoryHealth.synthesis.disabled": "已停用",
   "memoryHealth.backlog": "{pending} 个排队中 · {leased} 个处理中 · {deferred} 个已推迟 · {failed} 个失败",
   "memoryHealth.indexing": "搜索索引正在更新。最近的记录可能还不会显示。",
+  "memoryHealth.capacityHit": "Murage 先搜索了你最近的记忆；较早的记忆仍然都在。",
   "memoryHealth.ariaLabel": "记忆健康状况",
   "memoryHealth.heading": "健康状况",
   "memoryHealth.disclosure": "工作区学习活动",

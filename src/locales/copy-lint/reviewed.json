@@ -7593,6 +7593,10 @@
       "review": "2026-11-06-l-copy-final-4f9b825938fb",
       "sha256": "b0f54fb768cec4a32b6ac203b36a64895baed644e286e7dfd46f507895ac0cbb"
     },
+    "de:memoryHealth.capacityHit": {
+      "review": "2026-11-25-q1022-recallperf-capacity-ea5b8453af0f",
+      "sha256": "250106098feec305621f0d4d3e97c6a077cca76a0bc3f141c4e067506a176620"
+    },
     "de:memoryHealth.captured": {
       "review": "2026-11-06-l-copy-final-4f9b825938fb",
       "sha256": "3742b8a8d8ab38e0e4fa4cee145847b404be8e2a303d93d29a27cf6d52f5b8a6"
@@ -31752,6 +31756,10 @@
     "en:memoryHealth.backlog": {
       "review": "2026-11-06-l-copy-final-4f9b825938fb",
       "sha256": "a3105f149f70e55ed05cff773bee67c07959d75a16862a6567ab3e6fe09ee690"
+    },
+    "en:memoryHealth.capacityHit": {
+      "review": "2026-11-25-q1022-recallperf-capacity-ea5b8453af0f",
+      "sha256": "43e43bcd004f32a8fba12fef41ee618bae3e6b0cafb525c3def46fdb73b690e3"
     },
     "en:memoryHealth.captured": {
       "review": "2026-11-06-l-copy-final-4f9b825938fb",
@@ -55913,6 +55921,10 @@
       "review": "2026-11-06-l-copy-final-4f9b825938fb",
       "sha256": "f1fb9c28d7fbeb81db8d4f77461525a887b4e3955ff2f478091ad37db8b2cb1e"
     },
+    "es:memoryHealth.capacityHit": {
+      "review": "2026-11-25-q1022-recallperf-capacity-ea5b8453af0f",
+      "sha256": "12bf86d3dace2261358b46b3fd49f212f11d2a1527e3c28f5a55801e643df851"
+    },
     "es:memoryHealth.captured": {
       "review": "2026-11-06-l-copy-final-4f9b825938fb",
       "sha256": "d62431e1746cb432b51927f3c9130caf41ed742e7bc05390b718bf33d0849a2e"
@@ -80072,6 +80084,10 @@
     "fr:memoryHealth.backlog": {
       "review": "2026-11-06-l-copy-final-4f9b825938fb",
       "sha256": "26bf45e1556ff8d029f643192f2272e173531a32833710acc6d1e95442d95333"
+    },
+    "fr:memoryHealth.capacityHit": {
+      "review": "2026-11-25-q1022-recallperf-capacity-ea5b8453af0f",
+      "sha256": "f24109656e904f2eb0400da50e25f5e65a6bbdb309d7649a5b6ed47a923d7343"
     },
     "fr:memoryHealth.captured": {
       "review": "2026-11-06-l-copy-final-4f9b825938fb",
@@ -104233,6 +104249,10 @@
       "review": "2026-11-06-l-copy-final-4f9b825938fb",
       "sha256": "89002bd3ae9f2eba2f724abe771a77f7d5ff493df070aafd765dd55b7e8541cf"
     },
+    "hi:memoryHealth.capacityHit": {
+      "review": "2026-11-25-q1022-recallperf-capacity-ea5b8453af0f",
+      "sha256": "89d4a91c235ffd32020d8f7c8dccd005a18f7e1874de53910adf34395f1534b5"
+    },
     "hi:memoryHealth.captured": {
       "review": "2026-11-06-l-copy-final-4f9b825938fb",
       "sha256": "b56a0c3af1fd2592f4cc47bb50beb11ac97981fd2c18e885ac731412c8de48ee"
@@ -128393,6 +128413,10 @@
       "review": "2026-11-06-l-copy-final-4f9b825938fb",
       "sha256": "cb855a7d6916ddeadbfff93e5c6422eee52856be0253a2fc7664884f22227d6a"
     },
+    "ja:memoryHealth.capacityHit": {
+      "review": "2026-11-25-q1022-recallperf-capacity-ea5b8453af0f",
+      "sha256": "1aa564bbb6ce8ceb746669e48300c2ea7bf2b57fbc2807ac06a9123c5c9a8d4d"
+    },
     "ja:memoryHealth.captured": {
       "review": "2026-11-06-l-copy-final-4f9b825938fb",
       "sha256": "8208a7f6764fb5c304416fe04298df82025f5e894d41c2a816c73550da198e4f"
@@ -152552,6 +152576,10 @@
     "pt-br:memoryHealth.backlog": {
       "review": "2026-11-06-l-copy-final-4f9b825938fb",
       "sha256": "1860af973943247613b0470ba4fe4ab2083149f74bd0869da4fa52f3fde34dca"
+    },
+    "pt-br:memoryHealth.capacityHit": {
+      "review": "2026-11-25-q1022-recallperf-capacity-ea5b8453af0f",
+      "sha256": "6d69d66ef7703753fe2b3e4983532a70bb9a8ac49abc99bd1d320f1907f054ce"
     },
     "pt-br:memoryHealth.captured": {
       "review": "2026-11-06-l-copy-final-4f9b825938fb",
@@ -180937,6 +180965,10 @@
       "review": "2026-11-06-l-copy-final-4f9b825938fb",
       "sha256": "6245cd23a0be2f5bfb38f8c0ac0e315f945892905c1c7e98107f5e4d8880f99a"
     },
+    "zh:memoryHealth.capacityHit": {
+      "review": "2026-11-25-q1022-recallperf-capacity-ea5b8453af0f",
+      "sha256": "bcd766bba9db51a8e3177d7bfe1d1e8bf49327323d90439b12a0cef4e1814995"
+    },
     "zh:memoryHealth.captured": {
       "review": "2026-11-06-l-copy-final-4f9b825938fb",
       "sha256": "5ebeeb543bc60d3cacf5bb84375f3c9a9e5e58b4acbc9f869349dc5b54a37a3b"
@@ -197520,8 +197552,8 @@
       "sha256": "3ff4375ad85231c4b3120ffab036916b95189731094df87d10662e80163f08a7"
     },
     "reviewers.json": {
-      "review": "2026-11-18-ctxstop-lease-a2-5580f71089f4",
-      "sha256": "91b395a2fe8db5c6abc99095b1a50f3828dec2b8726807b55d8c899f09214fa0"
+      "review": "2026-11-25-q1022-recallperf-reviewers-b94728d66bc1",
+      "sha256": "f723a21f26d02b4eec78aca94e5666808159395c5b0438547c01179434c4b0a7"
     },
     "same-as-english.json": {
       "review": "2026-11-19-hlstrip-same-as-english-144174443259",

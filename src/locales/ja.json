@@ -3420,6 +3420,7 @@
   "memoryHealth.synthesis.disabled": "無効",
   "memoryHealth.backlog": "待機中 {pending} 件 · 処理中 {leased} 件 · 保留 {deferred} 件 · 失敗 {failed} 件",
   "memoryHealth.indexing": "検索インデックスを更新中です。最近の記録はまだ表示されないことがあります。",
+  "memoryHealth.capacityHit": "Murage は新しいメモリから先に検索しましたが、古いメモリもそのまま残っています。",
   "memoryHealth.ariaLabel": "メモリの状態",
   "memoryHealth.heading": "状態",
   "memoryHealth.disclosure": "ワークスペースの学習状況",

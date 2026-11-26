@@ -8,11 +8,16 @@
  *  1. A lock is NEVER taken over by time. A holder that is slow, descheduled or paused might be alive, and a live holder that
  *     lost its lock would keep writing without owning it. Only the main thread, after it has CONFIRMED the holder's exit (the
  *     worker's 'exit' event), may clear the word, and only if it still holds that thread's token: recoverAfterExit(id).
- *  2. The MAIN THREAD (owner 0) never waits or spins: lock() is ONE non-blocking compare-exchange and, when the word is busy,
- *     throws an error named AdmissionLockTimeout at once (Atomics.wait is not allowed on the main thread and a busy loop would
- *     stop the event loop). A worker thread may wait in Atomics.wait slices under ONE total deadline (deadlineMs, measured once
+ *  2. The MAIN THREAD (owner 0) never sleeps on the lock: when the word is busy it retries the compare-exchange for at most
+ *     MAIN_RETRY_MS (a quarter of a millisecond: a live section is a few shared-memory operations, so it ends well inside that)
+ *     and then throws an error named AdmissionLockTimeout (Atomics.wait is not allowed on the main thread and a longer loop
+ *     would stop the event loop). A single compare-exchange turned every meeting with the checkpointer's section into an ERROR
+ *     line and a refused admission (q1022 upgrade catch-up: 1 or 2 such lines per 10 minutes on a healthy server). A holder that
+ *     is paused, swapped out or dead still gives the timeout. A worker thread may wait in Atomics.wait slices under ONE total deadline (deadlineMs, measured once
  *     at entry, independent of token changes or owner progress) and then throws the same error. Every caller fails closed
- *     (see io-budget.ts for the main thread and wal-maintenance.ts for the worker) and retries on its normal next tick.
+ *     (see io-budget.ts for the main thread and wal-maintenance.ts for the worker) and retries on its normal next tick. A main-thread miss
+ *     backs io-budget's admission refresh off (250 ms doubling to 2 s, reset when a section takes the lock) and is a rate-limited WARN, an ERROR only
+ *     once misses persist past 60 s (IDLECPU-1022 cause 3), so a busy word never drives a 25 ms retry loop that collides again.
  *  3. Recovery is conservative: the ledger is marked POISONED (slot 15) instead of trusting counters the dead thread may have
  *     left half updated. While poisoned no copy is admitted; rebuild recomputes the shared counters from the owner's real state.
  *  4. (D6) A worker's in-flight reservation is an OWNED entry in a table of TABLE_N entries (slots 18..29, three slots each:
@@ -34,7 +39,7 @@
 export function isAdmissionLockTimeout(error:unknown):boolean {return error instanceof Error&&error.name==="AdmissionLockTimeout";}
 export function checkpointLedger(buffer:SharedArrayBuffer,owner=0,deadlineMs=2000,opts?:{gen?:number}) {
  const slots=new BigInt64Array(buffer);
- const LOCK_SPINS=2048,mainThread=owner===0,TABLE_N=4,TABLE_AT=18;
+ const LOCK_SPINS=2048,MAIN_RETRY_MS=0.25,mainThread=owner===0,TABLE_N=4,TABLE_AT=18;
  // Self-contained (the worker evaluates this function's source): equal to io-budget RECALL_RECLAIM_BYTES_PER_MINUTE, pinned by a test.
  const RECLAIM_BUCKET=700_000_000n;
  const me=(BigInt(owner)<<32n)|BigInt((opts?.gen??0)>>>0);
@@ -47,6 +52,7 @@ export function checkpointLedger(buffer:SharedArrayBuffer,owner=0,deadlineMs=200
   for(;;){
    if(Atomics.compareExchange(slots,0,0n,mine)===0n){held=mine;return;}
    if(mainThread){
+    if(performance.now()-t0<MAIN_RETRY_MS)continue;
     const error=new Error("ADMISSION_LOCK_TIMEOUT: the ledger lock is held (the main thread never waits for it)");
     error.name="AdmissionLockTimeout";
     throw error;

@@ -38,8 +38,8 @@ import type { ConnectedAppAccess } from "../shared/bot-access.ts";
 import { mentionedPeers, mentionsEveryone } from "../shared/mention-boundary.ts";
 import type { LocalSetupFailure, ProviderErrorInfo } from "../shared/provider-error.ts";
 import type { RuntimeErrorDiagnostic } from "../shared/error-diagnostic.ts";
-import { existsSync, mkdirSync, rmSync, unlinkSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readdirSync, rmSync, unlinkSync } from "node:fs";
+import { basename, join } from "node:path";
 
 import { cancelCoalesced, flushCoalesced, hasPendingCoalesced, scheduleCoalesced, tightenOwnerOnlyFile, writeFileAtomic } from "./atomic.ts";
 import { readPersistedRecords } from "./persisted-state.ts";
@@ -1425,6 +1425,12 @@ export interface InstalledPlaybook {
 const BOTS_FILE = join(DATA_DIR, "bots.json");
 const GROUPS_FILE = join(DATA_DIR, "groups.json");
 const messagesFile = (threadId: string) => join(DATA_DIR, `messages-${threadId}.json`);
+/** The pending legacy transcripts (messages-<thread>.json, not yet renamed .imported) in one read of the data folder; an unreadable folder
+ * holds none, as an existsSync probe would have said. */
+function legacyTranscriptNames(): Set<string> {
+  try { return new Set(readdirSync(DATA_DIR).filter(name => name.startsWith("messages-") && name.endsWith(".json"))); }
+  catch { return new Set(); }
+}
 
 const COLORS: EmberColor[] = [
   "green",
@@ -2463,11 +2469,13 @@ export class Store {
       ...this.bots.flatMap((b) => [b.threadId, ...(b.tasks ?? []).map((task) => task.threadId)]),
       ...this.groups.flatMap((group) => [group.threadId, ...(group.tasks ?? []).map((task) => task.threadId)]),
     ]);
+    // q1022-startup item 7: one listing of the data folder names every pending file, not one existsSync probe per known thread.
+    const pendingLegacy = legacyTranscriptNames();
     for (const threadId of knownThreads) {
       const legacyFile = messagesFile(threadId);
       // A thread that already has rows is not read: readThread would load all of them (one whole-thread read per conversation, 29 s for 12,000 on
       // a heavy install) only to return, because the import below it runs only for a thread with no rows.
-      if (existsSync(legacyFile) && !mdb.threadHasRows(threadId)) mdb.readThread(threadId, legacyFile);
+      if (pendingLegacy.has(basename(legacyFile)) && !mdb.threadHasRows(threadId)) mdb.readThread(threadId, legacyFile);
     }
     // The one-time Auto confirmation starts from what each bot has already
     // done, once per record: a bot that already used this computer keeps

@@ -94,13 +94,26 @@ describe("1.0.21 withheld: a long clean brief never withholds the owner's next m
     expect(stored.replaceAll(MARK, "").trim()).not.toBe("");
   });
 
-  it("guard: a completed snapshot that does not end with the streamed unfinished line still fails closed", () => {
+  // 1.0.22 withheld (field gate, lane fix1022-withheld-fable): this guard asserted masked/secret === true for ANY completed text
+  // that disagrees with the streamed unfinished line. A resent stream is that shape, and clean replies were withheld for it. The
+  // disagreeing line is now taken back (scanned, never shown, kept as scan context) and the completed text, scanned whole, is
+  // shown; the guard that remains is the one about words: a secret in the taken-back line still latches the turn.
+  it("guard: a completed snapshot that does not end with the streamed unfinished line replaces it; a secret in that line still fails closed", () => {
     const { bus, stream } = harness();
     const source = bus.admitNewTurn("claude-fixture", THREAD);
     const streamed = longBrief("Have a good day.");
-    // the engine's final text for the item disagrees with the streamed tail, and the let-go history cannot be compared
-    const first = stream("brief", streamed, source, `${streamed.slice(0, -16)}Something else entirely.`);
-    expect(first.masked).toBe(true);
-    expect(first.secret).toBe(true);
+    const completed = `${streamed.slice(0, -16)}Something else entirely.`;
+    const first = stream("brief", streamed, source, completed);
+    expect(first.masked).toBe(false);
+    expect(first.secret).toBe(false);
+    expect(rowText(first, completed)).toBe(completed);
+    const held = harness();
+    const heldSource = held.bus.admitNewTurn("claude-fixture", THREAD);
+    const secretTail = longBrief(`The deploy key is ${FIXTURE_SECRET}`);
+    const clean = `${secretTail.slice(0, secretTail.lastIndexOf("The deploy key"))}Something else entirely.`;
+    const second = held.stream("brief", secretTail, heldSource, clean);
+    expect(second.masked).toBe(true);
+    expect(second.secret).toBe(true);
+    expect(rowText(second, clean)).not.toContain("FIXTURESECRET");
   });
 });

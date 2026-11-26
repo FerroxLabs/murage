@@ -178,13 +178,22 @@ describe("stream scheduling, limits and completion", () => {
     const stuck = new ScanMeter(undefined, () => ({ text: "«redacted»", detected: true, exhausted: true, workUnits: 0, candidates: [] })); expect(() => stuck.check("z")).toThrow(new ScanLimit("FC-SCAN"));
   });
   it("odes3-M2 and osec2-H3: cumulative proof never forgets pending history", () => {
-    const f = fixture(); f.feed("unfinished"); expect(f.feed("replacement", "a:assistant", "snapshot").masked).toBe(true);
+    // 1.0.22 withheld (field gate, lane fix1022-withheld-fable): a completed message that is not what streamed used to mask the
+    // turn whenever an unfinished line was pending (asserted here as masked === true); a resent stream is that shape, so clean
+    // replies were withheld. The pending history is still never forgotten: it is scanned and stays the context of the
+    // replacement (R5a's label then its value, across the replacement, still masks), and only the replacement is shown.
+    const f = fixture(); f.feed("unfinished"); const replaced = f.feed("replacement", "a:assistant", "snapshot");
+    expect(replaced.masked).toBe(false); expect(replaced.operations.at(-1)!.op).toBe("replace"); expect(shown(replaced)).toBe("replacement");
+    const k = fixture(); k.feed("Bearer\n"); const value = k.feed(D + "\n", "a:assistant", "snapshot"); expect(value.masked).toBe(true); expect(shown(value)).not.toContain(D);
     const g = fixture();
     for (let i = 0; i < 80; i++) expect(g.feed("x".repeat(1023) + "\n").masked).toBe(false);
-    g.feed("unfinished"); expect(g.feed("replacement", "a:assistant", "snapshot").masked).toBe(true);
+    g.feed("Bearer\n"); const late = g.feed(D + "\n", "a:assistant", "snapshot"); expect(late.masked).toBe(true); expect(shown(late)).not.toContain(D);
   });
   it("T40-RESET/STOP/EXIT and T40-U6-SHAPE2", () => {
-    const f = fixture(); f.feed("Bearer\n"); expect(f.policy.reset(f.cap, "a:assistant").masked).toBe(true);
+    // 1.0.22 withheld (field gate): the reset no longer masks by itself (was masked === true); the open label it takes back is
+    // still the context of what follows, so its value after the reset masks and is never shown.
+    const f = fixture(); f.feed("Bearer\n"); expect(f.policy.reset(f.cap, "a:assistant").masked).toBe(false);
+    const afterReset = f.feed(D + "\n"); expect(afterReset.masked).toBe(true); expect(shown(afterReset)).not.toContain(D);
     const g = fixture(); g.feed("Bearer\n"); expect(shown(g.policy.finish(g.cap, "cancel"))).toBe(""); expect(g.feed(D).masked).toBe(true);
     const h = fixture(); h.feed("plain final line"); expect(shown(h.policy.finish(h.cap, "exit"))).toBe("plain final line");
     const j = fixture(); expect(shown(j.feed("You will need a token\n"))).toBe("");

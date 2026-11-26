@@ -424,8 +424,9 @@ export interface OpenTurn extends TurnLineage {
   onLedgerRefused?: (verdict: LineageVerdict) => void;
   /** `settleHeld` (CTXREV H2, set only by proposeTurnParents): when the refs are refused because of what the turn ALREADY holds, the owner's
    * running turn drops that held context by the keep rule instead of being sealed (send-fence.ts settleHeldContext). True then: the held
-   * parents changed and the caller must build its proposal again; that second proposal is validated strictly. */
-  validateParents?: (refs: readonly LineageRef[], settleHeld?: boolean) => boolean | void;
+   * parents changed and the caller must build its proposal again; that second proposal is validated strictly.
+   * `ownerProposal` (1.0.22 userbug-sealed, set only by the turn's tool exchange): see proposeTurnParents. */
+  validateParents?: (refs: readonly LineageRef[], settleHeld?: boolean, ownerProposal?: boolean) => boolean | void;
   /** 1.0.20 A-5: set only for an owner-audience direct turn. A later release whose re-check of the context the engine ALREADY holds (no
    * prospective refs) is still checking:pending lets the running turn continue when this returns true (it tells the one left-out note);
    * a proven revoke, new context, or any other audience still refuses. 1.0.20 revokekeep (SEAN RULING): asked with the verdict for any
@@ -571,7 +572,7 @@ export function freezeLineageReader(reader: LineageReader): LineageReader {
 
 /** Finalize once, before authoritative preparation and receipt joins. */
 export function bindRetainedTurn(turn: TurnLineage, reader: LineageReader, onRefused: (verdict: LineageVerdict) => void,
-  validate: (refs: readonly LineageRef[], settleHeld?: boolean) => boolean | void, continuePending?: (verdict?: LineageVerdict) => boolean,
+  validate: (refs: readonly LineageRef[], settleHeld?: boolean, ownerProposal?: boolean) => boolean | void, continuePending?: (verdict?: LineageVerdict) => boolean,
   ownerTurn = false): LineageReader {
   const members = checkedOpenTurns(turn, false);
   if (members.length !== 1 || members[0]!.reader) throw new Error("RETAINED_READER_ALREADY_BOUND");
@@ -759,7 +760,10 @@ export function captureTurnParentAdditions(turn: TurnLineage, work: () => void):
 }
 
 export interface TurnParentsProposal { readonly turn: TurnLineage; readonly entries: readonly { open: OpenTurn; revision: number; parents: LineageRef[] }[] }
-export function proposeTurnParents(turn: TurnLineage, refs: readonly LineageRef[]): TurnParentsProposal {
+/** `ownerProposal` (1.0.22 userbug-sealed): only a tool's reply to the turn (the ingress at the release door and on the relay, and a
+ * consuming response) may take the owner rule for held context still checking:pending (send-fence.ts ownerHeldPendingProposal). Every other
+ * proposal (a steer's quote, a bring-in, a prompt's or a receipt's parents) keeps the refusal unchanged. */
+export function proposeTurnParents(turn: TurnLineage, refs: readonly LineageRef[], ownerProposal = false): TurnParentsProposal {
   const members = checkedOpenTurns(turn, false);
   reserveRelease(members.flatMap(open => open.budget ? [open.budget] : []), { work: 1 });
   const entries = members.map(open => withReleaseBudgets(open.budget ? [open.budget] : [], () => {
@@ -790,9 +794,9 @@ export function proposeTurnParents(turn: TurnLineage, refs: readonly LineageRef[
     // since (an install-wide receipt revoke flips the running turn's own receipt) is not new context: the owner's running turn drops it
     // by the keep rule (SEAN RULING revokekeep) and the proposal is built again from what it still holds. That second proposal is
     // validated strictly, so a NEW ref that is withheld or unsettled is refused exactly as before and never released to the engine.
-    if (open.validateParents?.(parents, true) === true) {
+    if (open.validateParents?.(parents, true, ownerProposal) === true) {
       parents = prospective();
-      open.validateParents(parents);
+      open.validateParents(parents, false, ownerProposal);
     }
     return { open, revision: open.revision, parents };
   }));

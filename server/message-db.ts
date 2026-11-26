@@ -2,6 +2,7 @@ import { routineMessageAnchor } from "./routine-message-links.ts";
 import { assertCardAuthorized, terminalLegacy } from './decision/records.ts';
 import { DATA_DIR } from "./config.ts";
 import { dataRoots, ownedPath } from "./data-roots.ts";
+import { rebaseDone, rebaseInputKey, rebaseStart } from "./stored-paths.ts";
 import { rebaseAttachmentRecord } from "./attachment-paths.ts";
 // SQLite persistence for thread transcripts.
 //
@@ -864,6 +865,15 @@ export function messageWrite(database: DatabaseSync, sql: typeof MESSAGE_REPLACE
   return statement;
 }
 
+/** MAIN-RULING STARTUP-1022 H2-sameKey: both message writes (replaceRow, updateMessage) store attachment paths under the current data
+ * root by the boot pass's own rule (attachment-paths.ts), so no row written after that pass holds an old-root path and its high-water
+ * cursor (stored-paths.ts rebaseStart) stays correct. The caller's object takes the stored paths: every delivery path hands it on. */
+function currentRootAttachments(message: Message): void {
+  if (!Array.isArray(message.attachments) || !message.attachments.length) return;
+  const next = rebaseAttachmentRecord(message);
+  if (next !== message) message.attachments = next.attachments;
+}
+
 /** INSERT OR REPLACE one row and keep its search-index entry in step: a
  * replace deletes the old row (new rowid), so the old rowid's entry goes too.
  * The row's number (r7 R1): a REPLACE keeps the held key's number (bound explicitly); else a numbered thread (one with no rows
@@ -871,6 +881,7 @@ export function messageWrite(database: DatabaseSync, sql: typeof MESSAGE_REPLACE
  * set to what was stored (removed for NULL): every delivery path hands this same object on. The JSON never holds it. */
 function replaceRow(insert: StatementSync, threadId: string, message: Message, structure: "append" | "none" = "append", preview: "sync" | "defer" = "sync"): void {
   assertCardAuthorized(db(), threadId, message);
+  currentRootAttachments(message);
   const prior = db().prepare("SELECT rowid AS position, seq FROM messages WHERE thread_id = ? AND id = ?").get(threadId, message.id) as
     | { position: number; seq: number | null }
     | undefined;
@@ -1235,6 +1246,7 @@ export function updateMessage(threadId: string, message: Message, within?: () =>
     // the patched object carries the row's number from this read (r7 R3), never one copied from elsewhere; the JSON never holds it
     if (prior) { if (prior.seq === null) delete message.seq; else message.seq = Number(prior.seq); }
     const hide = redactRevoked(threadId, message);
+    currentRootAttachments(message);
     const encoded = storedJson(message);
     const encodedCopy = JSON.parse(encoded).copyOf;
     const copyChanged = prior?.prior_copy !== (encodedCopy === undefined || encodedCopy === null ? null : typeof encodedCopy === "object" ? JSON.stringify(encodedCopy) : typeof encodedCopy === "boolean" ? Number(encodedCopy) : encodedCopy);
@@ -2032,9 +2044,13 @@ export function newestVisibleHit(query: string, thread: string, budget: number, 
 export function rebaseMessageAttachmentPaths(): number {
   if (!dataRoots().previousRoots().length) return 0;
   ownedPath(DATA_DIR, { create: false });
+  const key = rebaseInputKey();
   const count = transaction(database => {
     let changed = 0;
-    const rows = database.prepare("SELECT thread_id, id, json FROM messages WHERE json_valid(json) AND json_type(json, '$.attachments') = 'array'").all() as Array<{ thread_id: string; id: string; json: string }>;
+    // rows the marker for these roots already covered are not read again (a start after the move reads only rows written since)
+    const after = rebaseStart(database, "attachments", key, "messages");
+    const through = Number((database.prepare("SELECT COALESCE(MAX(rowid), 0) AS top FROM messages").get() as { top: number }).top);
+    const rows = database.prepare("SELECT thread_id, id, json FROM messages WHERE rowid > ? AND json_valid(json) AND json_type(json, '$.attachments') = 'array'").all(after) as Array<{ thread_id: string; id: string; json: string }>;
     const update = database.prepare("UPDATE messages SET json=? WHERE thread_id=? AND id=?");
     for (const row of rows) {
       // the one decoder and the one encoder of a stored row (stored-row-check.test.ts, transcript-seq.server.test.ts)
@@ -2046,6 +2062,7 @@ export function rebaseMessageAttachmentPaths(): number {
       trackAttachmentNames(database, row.thread_id, next);
       changed++;
     }
+    rebaseDone(database, "attachments", key, through, "messages");
     return changed;
   });
   if (count) console.warn(`data-dir-rebase kind=attachment count=${count}`);

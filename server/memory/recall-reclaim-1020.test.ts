@@ -23,6 +23,8 @@ let unsubscribe: () => void = () => {};
 beforeEach(() => {
   closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true });
   events.length = 0; unsubscribe = views.subscribeRecallReclaim(event => events.push({ ...event }));
+  // q1022-upgradecatchup (CHANGED-EXPECTATIONS.md): this file's rows predate the build pace (recall-view.ts RECALL_BUILD_BYTES_PER_MINUTE) and test what is reclaimed and built, not how fast; the pace is opened for them. The pace has its own witnesses (upgrade-catchup-1022.test.ts W-PACE, W-CAP, W-STEADY).
+  views.setRecallBuildPaceForTest(Infinity);
 });
 afterEach(() => {
   unsubscribe(); views.stopRecallViewMaintenance(); views.setRecallReclaimClockForTest(); views.setRecallReclaimLimitsForTest();

@@ -1,7 +1,8 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Producer owner: recall-s1s2g (durable proof). Consumer owners: recall-s1s2g (dispatch), warm-keep (continuation).
-import { closeSync, openSync, readSync, statSync } from 'node:fs';
+import { statSync } from 'node:fs';
+import { readShmHeader } from '../io-written.ts';
 import { DatabaseSync } from '../sqlite-open.ts';
 import { copyFieldsChanged } from '../message-copy-fields.ts';
 import type { SessionKey } from './lineage-types.ts';
@@ -236,14 +237,19 @@ function foreignCheck(db: DatabaseSync, st: SessionCollector, now: number): void
  * reads data_version (one PRAGMA statement), so another connection's delete is seen on the next slice, not 30 s later. Unreadable files
  * give a fixed sign: the 30 s look stays the fallback. Our own commits move it too; they cost that one read, then it is quiet again. */
 const SHM_HEADER = Buffer.alloc(48);
+/** 1.0.22 fix1022-revoke-ioerr: the -shm header is read through the descriptor io-written.ts keeps for that shm inode (readShmHeader).
+ * POSIX drops every fcntl lock a process holds on a file when ANY descriptor on it closes, and all of SQLite's WAL locks (read marks,
+ * writer, DMS) live on -shm: 1.0.21 opened and closed one here every slice, so a memory worker's connection (another process) saw no
+ * reader, checkpointed and cut the log under the server's live readers ("disk I/O error" on a healthy disk, the revocation job's endless
+ * retry). The kept descriptor goes once SQLite deletes or replaces the sidecar; on Windows none is kept (a held handle there leaves the
+ * deleted sidecar delete-pending and the next open fails). */
 function commitSign(db: DatabaseSync): string {
  let file: string|null|undefined;
  try { file=(db as unknown as {location(): string|null}).location(); } catch { return 'closed'; }
  if(!file)return 'memory';
  let sign='';
  try {
-  const fd=openSync(`${file}-shm`,'r');
-  try { const n=readSync(fd,SHM_HEADER,0,48,0); sign+=SHM_HEADER.toString('hex',0,n); } finally { closeSync(fd); }
+  const n=readShmHeader(`${file}-shm`,SHM_HEADER,48); sign+=SHM_HEADER.toString('hex',0,n);
  } catch { sign+='-'; }
  for(const name of [`${file}-wal`,file]) {
   try { const st=statSync(name,{bigint:true,throwIfNoEntry:false}); sign+=st?`|${st.ino}:${st.size}:${st.mtimeNs}`:'|-'; } catch { sign+='|?'; }

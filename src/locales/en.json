@@ -3532,6 +3532,7 @@
   "memoryHealth.synthesis.disabled": "disabled",
   "memoryHealth.backlog": "{pending} queued · {leased} processing · {deferred} deferred · {failed} failed",
   "memoryHealth.indexing": "Search index is updating. Recent records may not appear yet.",
+  "memoryHealth.capacityHit": "Murage searched your most recent memories first; older ones are still there.",
   "memoryHealth.ariaLabel": "Memory health",
   "memoryHealth.heading": "Health",
   "memoryHealth.disclosure": "Workspace learning activity",
