@@ -85,7 +85,8 @@ it('accepted question receipts retain their recorded answer when a different cli
   const receipt={delivery:'accepted',answer:{behavior,answers:[{id:'q',selected:['Original']}]}};
   const row={id:'message',card:{questions:[{id:'q'}],answered:behavior==='deny'?'skipped':'answer',answers:receipt.answer.answers}};
   const store={messageById:()=>row,patchMessagePoint:vi.fn((_thread:any,_id:any,patch:any)=>Object.assign(row,patch))};
-  const evaluate=new Function('answerApproval','readApprovalExecution','readApproval','store','isQuestionCard','recordableAnswers','questionsForCard','return async function(ref,answer)'+body)(
+  // MAIN RULING F §1.3: this source-evaluation fixture supplies the new server-only argument; OPEN for GrokBuild.
+  const evaluate=new Function('answerApproval','readApprovalExecution','readApproval','store','isQuestionCard','recordableAnswers','questionsForCard','return async function(ref,answer,settlement={kind:"automatic",cause:"replay"})'+body)(
    vi.fn(async()=>{}),()=>receipt,()=>({threadId:'t',chatMessageId:'message'}),store,()=>true,(_questions:any,answers:any)=>answers,()=>[]);
   await evaluate({approvalId:'approval'},{behavior:behavior==='deny'?'answer':'deny'});
   expect(row.card.answered).toBe(behavior==='deny'?'skipped':'answer');

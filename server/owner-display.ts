@@ -13,12 +13,18 @@
 // On the late tip (fix/1020-redact-residual-fable) only two call sites use it: the error row the host writes
 // (index.ts runtime.error) and the read of a room the owner runs (ownerOnlyTranscript). The broad reply/tool
 // fallback of owner2 (ownerView over every field) is NOT taken: see fableclose-b/rd/DECISIONS.md.
-import { redactSecretsInText } from "./redact.ts";
+import { TEXT_RULES, redactOwnerZone, redactSecretsInText } from "./redact.ts";
+import { ENGINE_ERROR_KIND_PREFIX, engineErrorCategory, engineKindReason } from "../shared/provider-error.ts";
 import { checkTurnUnit } from "./redact-stream-release.ts";
-import { MASKED_VALUE_BOUNDS, lightValue, normValue, skeletonValue, type MaskedValueView } from "./harness/masked-values.ts";
+import { MASKED_VALUE_BOUNDS, lightValue, mixedValue, normValue, skeletonValue, type MaskedClass, type MaskedValueView } from "./harness/masked-values.ts";
 
 const MARKER = "«redacted»";
 
+
+/** Keep display text with inline redactions and omit projections made entirely of markers. */
+export function visibleProjectedText(text: unknown): string | undefined {
+  return typeof text === "string" && text.replaceAll(MARKER, "").trim() ? text : undefined;
+}
 
 /** Host facts about a thread's live audience, each read from the host's own
  * records (never a request body or provider event). */
@@ -63,14 +69,19 @@ export function ownerOnlyRead(facts: OwnerDisplayFacts): boolean {
 export const ERROR_REASON_WITHHELD = "Murage could not show the reason for this error.";
 /** An error row's reason: the owner's own scan of it (ownerShownText), but a
  * bare marker is never the reason: Murage says so in its own words instead. */
-export function shownErrorReason(displayed: string | undefined, raw: unknown, ownerOnly: boolean | (() => boolean)): string {
+export function shownErrorReason(displayed: string | undefined, raw: unknown, ownerOnly: boolean | (() => boolean), kind?: unknown): string {
   const shown = ownerShownText(displayed, raw, ownerOnly);
-  return shown.replaceAll(MARKER, "").trim() ? shown : ERROR_REASON_WITHHELD;
+  // An error that carries an engine kind is never "could not show the reason": the kind is a field the driver checked
+  // against its own list (never message text), so Murage words it itself for every audience.
+  return shown.replaceAll(MARKER, "").trim() ? shown : engineKindReason(kind) ?? ERROR_REASON_WITHHELD;
 }
 /** An error row's details: absent rather than a bare marker. */
-export function shownErrorDetails(displayed: string | undefined, raw: unknown, ownerOnly: boolean | (() => boolean)): string | undefined {
+export function shownErrorDetails(displayed: string | undefined, raw: unknown, ownerOnly: boolean | (() => boolean), kind?: unknown): string | undefined {
   const shown = typeof raw === "string" ? ownerShownOptional(displayed, raw, ownerOnly) : displayed;
-  return typeof shown === "string" && shown.replaceAll(MARKER, "").trim() ? shown : undefined;
+  if (typeof shown === "string" && shown.replaceAll(MARKER, "").trim()) return shown;
+  // details the audience may not read still name the engine kind (a checked token, not provider text)
+  const category = engineErrorCategory(kind);
+  return category ? `${ENGINE_ERROR_KIND_PREFIX}${category}` : undefined;
 }
 
 /** 1.0.20 redact-1020: what a routine run reads of a runtime event (RoutineManager.handleRuntimeEvent's presentation). A turn the collector
@@ -89,7 +100,7 @@ export function routinePresentation<T extends object>(event: T, displayed: T | u
   const message = own(event, "message");
   if (message !== undefined) {
     const shown = own(displayed, "message");
-    out.message = shownErrorReason(typeof shown === "string" ? shown : undefined, message, ownerOnly);
+    out.message = shownErrorReason(typeof shown === "string" ? shown : undefined, message, ownerOnly, own(event, "errorKind"));
   }
   return out as T;
 }
@@ -122,6 +133,52 @@ export function ownerLatchedReplyText(stored: string, displayed: string | undefi
   return ownerLatchedVerdict(raw, maskedValues) === "shown" ? raw as string : stored;
 }
 
+/** q1023-ownermask (MAIN PREPARED OPTION B, as upstream OpenMausBot): in the owner's OWN private direct chat a reply is never held
+ * back. When the projection is not clean (a «redacted» span, a bare marker, or none at all), the owner reads his bot's own words with
+ * only the high-precision credential shapes masked in place (redact.ts redactCredentialShapesInText: PEM blocks, Bearer, JWT, sk-,
+ * ghp_, xox… as «redacted N chars»); everything else word for word, whatever the turn latched or its masked-value list says
+ * (incomplete, bound, unsure: shown). Undefined keeps today's outcome: a clean projection (the same for every reader), any shared
+ * audience (ownerOnly false: rooms, groups, channels, other people), a raw that is not a string, or a mask that threw. */
+export function ownerMaskedReplyText(displayed: string | undefined, raw: unknown, ownerOnly: () => boolean, maskedValues?: () => MaskedValueView | undefined): string | undefined {
+  if (typeof displayed === "string" && !displayed.includes("«redacted")) return undefined;
+  if (typeof raw !== "string" || !raw.trim()) return undefined;
+  // q1023-ownershow: the one owner-zone rule (redact.ts redactOwnerZone: shapes, and a labelled value only at 16+ chars or a shape)
+  try { return ownerOnly() ? maskRepeatsInPlace(redactOwnerZone(raw), maskedValues) : undefined; } catch { return undefined; }
+}
+/** q1023-rcready (MAIN-RULING 2026-11-26T21:44:41Z HB-API-pem/jwt): a quote of a key or token the turn's tools printed (40 chars of
+ * a PEM body or a JWT, no armour, so no credential shape) is masked IN PLACE too, never shown in clear: every whitespace-separated
+ * token that by itself repeats a CREDENTIAL-GRADE masked value (credentialGradeView; the same matcher as the shared-audience hold)
+ * becomes «redacted N chars». Fail closed: when the text still repeats such a value after that (a value spread over spaced tokens),
+ * the whole text is masked. No list, or no credential-grade value in it, leaves the shape-masked text as it is. */
+function maskRepeatsInPlace(text: string, maskedValues: (() => MaskedValueView | undefined) | undefined): string {
+  const view = maskedValues?.(), grade = view && credentialGradeView(view);
+  if (!grade) return text;
+  const alone: MaskedValueView = { ...grade, carry: "" };
+  // the token's own edge punctuation stays (`VM.` -> `«redacted 20 chars».`) when its core alone still repeats the value; else the
+  // whole token is masked (fail closed)
+  const masked = text.replace(/\S+/g, token => {
+    if (repeatedClass(alone, token) === undefined) return token;
+    const [, lead = "", core = "", tail = ""] = /^([^\p{L}\p{N}]*)([\s\S]*?)([^\p{L}\p{N}]*)$/u.exec(token) ?? [];
+    return core && core !== token && repeatedClass(alone, core) !== undefined ? `${lead}«redacted ${core.length} chars»${tail}` : `«redacted ${token.length} chars»`;
+  });
+  return repeatedClass(grade, masked) !== undefined ? `«redacted ${text.length} chars»` : masked;
+}
+/** The turn's masked-value view cut down to its credential-grade values (MaskedValue.shape: recorded from a PEM body or a span that
+ * holds a credential shape, or right after a credential label: MAIN-RULING 2026-11-26T23:37:25Z W9), with gram windows of those
+ * values only. Option B's unsure values with no credential label before them (a URL, an id), however long, are not in it: the owner
+ * reads them word for word. */
+function credentialGradeView(view: MaskedValueView): MaskedValueView | undefined {
+  const values = view.values.filter(value => value.shape === true);
+  if (!values.length) return undefined;
+  const { MIXED_GRAM, ANY_GRAM } = MASKED_VALUE_BOUNDS, mixed = new Set<string>(), any = new Set<string>();
+  for (const { norm } of values) for (let at = 0; at + Math.min(MIXED_GRAM, ANY_GRAM) <= norm.length; at++) {
+    const gram = norm.slice(at, at + MIXED_GRAM);
+    if (gram.length === MIXED_GRAM && mixedValue(gram)) mixed.add(gram);
+    if (at + ANY_GRAM <= norm.length) any.add(norm.slice(at, at + ANY_GRAM));
+  }
+  return { ...view, values, gramsMixed: { has: gram => mixed.has(gram) }, gramsAny: { has: gram => any.has(gram) } };
+}
+
 /** Why a row of a latched owner turn is, or is not, shown raw. Only this code is ever logged: never a value, a length or an index. */
 export type OwnerLatchedVerdict = "shown" | "value" | "scan" | "carry" | "unavailable" | `incomplete:${NonNullable<MaskedValueView["reason"]>}`;
 /** 1.0.22 cause B (deep1022-causeB-design/DESIGN.md 5.1; MAIN-RULING 2026-11-22T18:02:24Z (1) narrowed for the owner's own direct
@@ -141,6 +198,34 @@ export function ownerLatchedVerdict(raw: unknown, maskedValues: (() => MaskedVal
   } catch { return "unavailable"; }
 }
 
+/** q1023-heldscan: the line the host logs for a reply held back for the owner: the verdict code, then only CLASS NAMES (never a value,
+ * a length or an index): `value class=<kind of the masked value the reply repeats>`, `scan rules=<the scanner rules that fire on the
+ * reply>`, and for every hold the kinds of token the turn masked (`masked=uuid:2,digits:1`). The first word is the verdict code. */
+export function ownerLatchedWhy(raw: unknown, maskedValues: (() => MaskedValueView | undefined) | undefined): string {
+  const verdict = ownerLatchedVerdict(raw, maskedValues);
+  try {
+    const view = maskedValues?.();
+    const parts: string[] = [verdict];
+    if (verdict === "value" && view && typeof raw === "string") parts.push(`class=${repeatedClass(view, raw) ?? "other"}`);
+    if (verdict === "scan" && typeof raw === "string") parts.push(`rules=${scanRuleNames(raw).join("+") || "none"}`);
+    if (view) {
+      const counts = new Map<string, number>();
+      for (const value of view.values) counts.set(value.cls ?? "other", (counts.get(value.cls ?? "other") ?? 0) + 1);
+      parts.push(`masked=${[...counts].map(([cls, n]) => `${cls}:${n}`).join(",") || "none"}`);
+    }
+    return parts.join(" ");
+  } catch { return verdict; }
+}
+/** The names of the secret-scanner rules that fire on the text (redact.ts TEXT_RULES), "label" when only the label scanner does. */
+export function scanRuleNames(text: string): string[] {
+  const names: string[] = [];
+  try {
+    for (const [name, rule] of TEXT_RULES) { let hit = false; rule(text, () => { hit = true; }); if (hit) names.push(name); }
+    if (!names.length && !ownerTextIsClean(text)) names.push("label");
+  } catch { names.push("error"); }
+  return names;
+}
+
 /** The text read after the end of the previous reply, as the same line and as the next line: neither scanner finds anything that
  * reaches into the text. */
 function cleanAfter(carry: string, raw: string): boolean {
@@ -158,39 +243,42 @@ function cleanAfter(carry: string, raw: string): boolean {
  * it ends inside the text itself. WHOLE: a value's normalised form occurs (re-spaced, re-cased, backticked, split over lines).
  * PART: any 6-char window that mixes letters, digits or other characters, or any 12-char window, of a value occurs. SHORT values
  * (under 8 normalised chars) count whole only, and a single-class one only as a word of its own. Linear in the text. */
-export function repeatsMaskedValue(view: MaskedValueView, text: string): boolean {
-  if (repeatsIn(view, text)) return true;
+export function repeatsMaskedValue(view: MaskedValueView, text: string): boolean { return repeatedClass(view, text) !== undefined; }
+/** The class of the masked value the text repeats (the first rule that matches), undefined when it repeats none. */
+export function repeatedClass(view: MaskedValueView, text: string): MaskedClass | undefined {
+  const own = repeatsIn(view, text);
+  if (own) return own;
   // ASTRA N1: the same text with its percent-escapes decoded (a value written %-encoded)
-  if (text.includes("%")) { let decoded = text; try { decoded = decodeURIComponent(text); } catch { decoded = text.replace(/%([0-9A-Fa-f]{2})/g, (_m, hex: string) => String.fromCharCode(parseInt(hex, 16))); } if (decoded !== text && repeatsIn(view, decoded)) return true; }
-  return false;
+  if (text.includes("%")) { let decoded = text; try { decoded = decodeURIComponent(text); } catch { decoded = text.replace(/%([0-9A-Fa-f]{2})/g, (_m, hex: string) => String.fromCharCode(parseInt(hex, 16))); } if (decoded !== text) { const found = repeatsIn(view, decoded); if (found) return found; } }
+  return undefined;
 }
-function repeatsIn(view: MaskedValueView, text: string): boolean {
+function repeatsIn(view: MaskedValueView, text: string): MaskedClass | undefined {
   const joined = normValue(view.carry + text), boundary = normValue(view.carry).length;
-  if (joined.length <= boundary) return false;
+  if (joined.length <= boundary) return undefined;
   const light = lightValue(view.carry + text), lightBoundary = lightValue(view.carry).length;
   for (const value of view.values) {
     const n = value.norm.length;
     if (n >= 8 || value.mixed) {
-      for (let at = joined.indexOf(value.norm); at >= 0; at = joined.indexOf(value.norm, at + 1)) if (at + n > boundary) return true;
+      for (let at = joined.indexOf(value.norm); at >= 0; at = joined.indexOf(value.norm, at + 1)) if (at + n > boundary) return value.cls ?? "other";
       continue;
     }
     // SHORT, one class of character: only as a word of its own (`admin` in "log in as admin", not in "administrator"), also when
     // its characters are set apart or it holds a character the normal form drops (`blue_sky`, `o'brien`, `d-r-a-g-o-n`: up to
     // three characters that are not letters or digits between two of its own; self-review H1, ASTRA N4)
     const spaced = new RegExp(`(?<![\\p{L}\\p{N}])${[...value.norm].map(ch => ch.replace(/[.*+?^${}()|[\]\\\/]/g, "\\$&")).join("[^\\p{L}\\p{N}]{0,3}")}(?![\\p{L}\\p{N}])`, "gu");
-    for (let m = spaced.exec(light); m; m = spaced.exec(light)) { if (m.index + m[0].length > lightBoundary) return true; if (m[0].length === 0) spaced.lastIndex++; }
+    for (let m = spaced.exec(light); m; m = spaced.exec(light)) { if (m.index + m[0].length > lightBoundary) return value.cls ?? "other"; if (m[0].length === 0) spaced.lastIndex++; }
   }
   // ASTRA N2: the value with other separators between its characters (`ab-cd-ef-gh` written `ab.cd.ef.gh`): letters and digits only
   const bones = skeletonValue(joined), bonesBoundary = skeletonValue(joined.slice(0, boundary)).length;
   for (const value of view.values) {
     const bone = skeletonValue(value.norm);
     // only where it says something the WHOLE rule above did not: the value or the text holds another character
-    if (bone.length >= 8 && (bone.length !== value.norm.length || bones.length !== joined.length)) for (let at = bones.indexOf(bone); at >= 0; at = bones.indexOf(bone, at + 1)) if (at + bone.length > bonesBoundary) return true;
+    if (bone.length >= 8 && (bone.length !== value.norm.length || bones.length !== joined.length)) for (let at = bones.indexOf(bone); at >= 0; at = bones.indexOf(bone, at + 1)) if (at + bone.length > bonesBoundary) return value.cls ?? "other";
   }
   const { MIXED_GRAM, ANY_GRAM } = MASKED_VALUE_BOUNDS;
-  for (let at = Math.max(0, boundary - MIXED_GRAM + 1); at + MIXED_GRAM <= joined.length; at++) if (view.gramsMixed.has(joined.slice(at, at + MIXED_GRAM))) return true;
-  for (let at = Math.max(0, boundary - ANY_GRAM + 1); at + ANY_GRAM <= joined.length; at++) if (view.gramsAny.has(joined.slice(at, at + ANY_GRAM))) return true;
-  return false;
+  for (let at = Math.max(0, boundary - MIXED_GRAM + 1); at + MIXED_GRAM <= joined.length; at++) { const gram = joined.slice(at, at + MIXED_GRAM); if (view.gramsMixed.has(gram)) return view.gramsMixed.classOf?.(gram) ?? "other"; }
+  for (let at = Math.max(0, boundary - ANY_GRAM + 1); at + ANY_GRAM <= joined.length; at++) { const gram = joined.slice(at, at + ANY_GRAM); if (view.gramsAny.has(gram)) return view.gramsAny.classOf?.(gram) ?? "other"; }
+  return undefined;
 }
 
 /** MAIN-RULING 2026-11-23T00:58:16Z (redact-marker): a display text that is only the marker is the held-back sentence (the room

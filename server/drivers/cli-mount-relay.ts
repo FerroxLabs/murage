@@ -1,6 +1,7 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import "../../shared/win-hide-child-process.mjs";
+import { NotModelRequest } from "../../shared/engine-transport.ts";
 import {isObservedChildIoMessage} from "../sentinel/io-child-receipts.ts";
 import { cliStdinEnd } from "./cli-stdin-eof.ts";
 import { probeFolder } from "../probe-folder.ts";
@@ -9,7 +10,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { chmodSync, statSync, unlinkSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
-import { refuseConsumingTurn } from "../consuming-turn-response.ts";
+import { refuseConsumingTurn, refuseEngineOwnTurn } from "../consuming-turn-response.ts";
 import { logSwallowedConsumingError } from "../consuming-error-log.ts";
 import { terminalReasonWord } from "../proxy-turn-release.ts";
 import { TURN_RELEASE_WAIT_MS } from "../turn-release-wait.ts";
@@ -39,12 +40,14 @@ const transportClosed = () => Object.assign(new Error("MCP_TRANSPORT_CLOSED"), {
 /** Shared by ChatMcpConnection and the CLI relay. One immutable admission owns
  * all stdin, stdout, IPC and transport failure for this child. */
 export class RelayedMount {
+  declare readonly engineTransport: true;
   /** 1.0.20 revkill: the longest a call waits for a pending memory check before only that call is answered with an error. */
   static pendingWaitMs = PENDING_FENCE_WAIT_MS;
   // Engine frames held, in order, while the first of them waits for its pending memory check.
   #waiting: string[] | undefined;
   // 1.0.20 revkill2: child output held, in order, behind a tool reply that waits for its pending memory check.
   #held: Buffer[] | undefined;
+  // 1.0.21 revkill3: the held bytes (bounded by one frame cap, not a chunk count) and the early end of that wait when they pass it.
   #parts: Buffer[] = [];
   #bytes = 0;
   // cause22 caps (owner turn only): why the child's stdout is paused. A busy engine socket or a full held queue waits; it never seals.
@@ -127,7 +130,7 @@ export class RelayedMount {
       if (!this.child.stdin || this.child.stdin.destroyed) { this.transportLost("stdin"); return; }
       // MAIN-RULING cause22-no-transport-caps: a busy child stdin never seals a turn. The write is taken and the engine side waits
       // (stdinBusy, asked by the relay's connection reader).
-      this.mount.ingress.request(frame, () => { entered = true; this.child.stdin!.write(frame + "\n"); }, "\n");
+      NotModelRequest("Local MCP admission checks a capability-bound tool request.", this.mount.ingress.request(frame, () => { entered = true; NotModelRequest("Writes a capability-bound MCP request to the local child.", this.child.stdin!.write(frame + "\n")); }, "\n"));
     } catch (error) {
       // 1.0.20 revkill: held context still checking:pending is not a revoke. Only this call waits (bounded) and is offered once more;
       // the relay and the turn stay open. A proven revoke on that retry refuses as before.
@@ -145,9 +148,9 @@ export class RelayedMount {
         this.#waiting = undefined;
         if (this.stopping) return;
         const [first, ...rest] = waiting;
-        if (cleared) this.request(first!, true);
+        if (cleared) NotModelRequest("Retries the held MCP request after its local context check.", this.request(first!, true));
         else this.refuseCall(first!);
-        for (const next of rest) this.request(next);
+        for (const next of rest) NotModelRequest("Drains queued MCP requests held behind a local context check.", this.request(next));
       });
   }
   /** The fixed, content-free answer for the one call whose check did not settle in time. Nothing of the call is forwarded. */
@@ -156,7 +159,7 @@ export class RelayedMount {
     let id: unknown;
     try { const rpc = JSON.parse(frame) as { id?: unknown; method?: unknown }; if (typeof rpc.method === "string") id = rpc.id; } catch { return; }
     if (typeof id !== "string" && typeof id !== "number") return;
-    try { this.write(JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32000, message: "Murage is still checking remembered context. Try this again in a moment." } }) + "\n"); }
+    try { NotModelRequest("Local MCP reply reports that the context check is still pending.", this.write(JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32000, message: "Murage is still checking remembered context. Try this again in a moment." } }) + "\n")); }
     catch { /* the engine connection is gone; that loss is handled by the relay */ }
   }
   /** cause22 caps: resolves when the child's stdin can take more; undefined when it is not busy. The relay pauses the engine connection on it. */
@@ -175,6 +178,7 @@ export class RelayedMount {
     // 1.0.20 revkill2: while a reply waits for its pending check, later child output is held behind it, in order (already charged).
     if (this.#held) {
       // MAIN-RULING cause22-no-transport-caps: no count of held chunks seals a turn. Past 256 the chunk is kept and the child waits.
+      // rel/1023: no count of held BYTES ends the wait either (MAIN-RULING cause22-no-transport-caps; the 1.0.21 revkill3 byte bound is gone).
       this.#held.push(chunk);
       if (this.#held.length > 256) this.pause("held");
       return;
@@ -211,7 +215,7 @@ export class RelayedMount {
   private holdReply(line: string, error: unknown, retried: boolean, rest: Buffer): void {
     const held = this.#held = rest.length ? [rest] : [];
     console.warn(`[mount-relay] a tool reply waits for a pending memory check retried=${retried}`);
-    void (retried ? Promise.resolve(false) : this.mount.ingress.waitPending(error, () => this.stopping, RelayedMount.pendingWaitMs))
+    void (retried ? Promise.resolve(false) : this.mount.ingress.waitPending(error, () => this.stopping || this.#held !== held, RelayedMount.pendingWaitMs))
       .catch(() => false).then(cleared => {
         if (this.#held !== held) return;
         this.#held = undefined;
@@ -220,28 +224,28 @@ export class RelayedMount {
         // Held bytes are replayed through the same scan, in order; a later deferral holds again from there.
         const bytes = Buffer.concat(held.splice(0));
         if (cleared) this.scan(bytes, line);
-        else { this.dropReply(line); this.scan(bytes); }
+        else { this.dropReply(); this.scan(bytes); }
       });
   }
   /** The one reply whose check did not settle in time is never released; the call it answered gets the fixed, content-free error. */
-  private dropReply(line: string): void {
+  private dropReply(): void {
     console.warn("[mount-relay] a tool reply still waiting for its memory check was dropped; the turn continues");
-    try { this.mount.drop?.(); } catch { /* the permit then lapses at its own deadline */ }
-    let id: unknown;
-    try { const rpc = JSON.parse(line) as { id?: unknown; method?: unknown }; if (rpc.method === undefined) id = rpc.id; } catch { return; }
-    if (typeof id !== "string" && typeof id !== "number") return;
-    try { this.write(JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32000, message: "Murage is still checking remembered context. Try this again in a moment." } }) + "\n"); }
+    // 1.0.21 revkill3: the call id comes from the frame the ingress checked, so an enveloped (bundled proxy) reply is answered too.
+    let id: string | number | undefined;
+    try { id = this.mount.drop?.(); } catch { /* the permit then lapses at its own deadline */ }
+    if (id === undefined) return;
+    try { NotModelRequest("Local MCP reply reports that the context check is still pending.", this.write(JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32000, message: "Murage is still checking remembered context. Try this again in a moment." } }) + "\n")); }
     catch { /* the engine connection is gone; that loss is handled by the relay */ }
   }
   private deliverLine(line: string, enter: () => void): void {
-    const envelope = this.mount.accept(line, frame => { enter(); return this.write(frame); }, "\n");
+    const envelope = this.mount.accept(line, frame => { enter(); return NotModelRequest("Local CLI relay writes a capability-bound MCP response.", this.write(frame)); }, "\n");
     this.accepted();
     if (envelope) {
       // The response has already left. Losing the acknowledgement cannot
       // turn that release into a ledger denial or authorize a replay.
       try {
         if (!this.child.connected || !this.child.send) throw transportClosed();
-        this.child.send({ type: "turn-release-ack", instanceId: envelope.instanceId, sequence: envelope.sequence }, error => { if (error) this.transportLost("ipc", error); });
+        NotModelRequest("IPC acknowledges an accepted local MCP response.", this.child.send({ type: "turn-release-ack", instanceId: envelope.instanceId, sequence: envelope.sequence }, error => { if (error) this.transportLost("ipc", error); }));
       } catch (error) { this.transportLost("ipc", error); }
     }
   }
@@ -299,9 +303,10 @@ function allocateMounts(turn: SendTurnInput, servers: Record<string, unknown>, s
   assertConsumingMountAdmission(turn, "server", true);
   const entries = new Map<string, Record<string, unknown>>();
   for (const [name, entry] of Object.entries(servers)) {
-    if (!name || Buffer.byteLength(name) > 128) refuseConsumingTurn(turn.releaseBinding!);
+    // 1.0.20 busy-engines: a mount name or env the relay cannot carry is its own refusal (ENGINE_OWN_REFUSAL): a rebuild meets it again.
+    if (!name || Buffer.byteLength(name) > 128) refuseEngineOwnTurn(turn.releaseBinding!);
     const spec = entry as Record<string, unknown>;
-    if (spec?.env !== undefined && (!spec.env || typeof spec.env !== "object" || Array.isArray(spec.env) || Object.values(spec.env).some(value => typeof value !== "string"))) refuseConsumingTurn(turn.releaseBinding!);
+    if (spec?.env !== undefined && (!spec.env || typeof spec.env !== "object" || Array.isArray(spec.env) || Object.values(spec.env).some(value => typeof value !== "string"))) refuseEngineOwnTurn(turn.releaseBinding!);
     entries.set(name, turn.mountAdmission!.mount({ ...spec, env: { ...(spec?.env as Record<string, string> ?? {}), ...secrets[name] } }));
   }
   return entries;
@@ -427,7 +432,7 @@ export class CliMountRelay {
           const socket = relay.#connections.get(name);
           // MAIN-RULING cause22-no-transport-caps: a busy engine connection never seals a turn. The write is taken and the child waits (flow).
           if (!socket || socket.destroyed) throw new Error("MEMORY_CONTEXT_REVOKED");
-          socket.write(frame);
+          NotModelRequest("Local MCP relay delivers a capability-bound tool response.", socket.write(frame));
         }, (error, refusal) => {
           // Name the mount whose child, IPC or frame sealed the relay (name and cause kind only).
           if (!relay.#stopping && !relay.#sealed) console.warn(`[mount-relay] mount failure seals the relay mount=${name.slice(0, 64)}`
@@ -586,7 +591,7 @@ export class CliMountRelay {
           } catch { refuse("frame"); return; }
         } else {
           const target = this.mounts.get(name);
-          target?.request(line);
+          NotModelRequest("Local MCP relay dispatches to the mounted tool channel.", target?.request(line));
           // A child whose stdin is busy makes the engine connection wait, on every turn.
           const busy = target?.stdinBusy();
           if (busy && !socket.isPaused()) { socket.pause(); void busy.then(() => { if (!socket.destroyed) socket.resume(); }); }

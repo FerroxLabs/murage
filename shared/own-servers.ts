@@ -148,6 +148,7 @@ export const OWN_ALWAYS_ASK: readonly { mount: `own:${OwnBuiltin}`; tool: string
   { mount: "own:agents", tool: "publish_site" },
   { mount: "own:agents", tool: "take_down_site" },
   { mount: "own:agents", tool: "skill_manage" },
+  { mount: "own:agents", tool: "skill_switch" },
   { mount: "own:dweb", tool: "dweb_opencode_run" },
   // per handler, read at build step 3: a workspace path leaf (relative_path,
   // the file a report is saved from) or text that leaves the machine (a

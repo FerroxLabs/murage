@@ -168,6 +168,37 @@ it("USERBUG-SEALED-G6 scope guard: a consuming emission that is not the tool exc
   expect(t.told, "the owner rule was not asked").toEqual([]);
 });
 
+/** G9 (ASTRA q1023-rcfix-b pass 1): the writer exactly as index.ts builds it for each internal route (consumingHttpWriter(..., ownerToolExchangeRoute(method, path))),
+ * driven under a check that never settles on the owner's turn. Rows 1-3 are the routes line H added (the phone tool's two calls, the skill switch): they answer a
+ * bundled tool, so their reply is released; the proxy's heartbeat is not the tool exchange and keeps the refusal. */
+for (const [method, path, released] of [["POST", "/api/internal/phone/phone_call_place", true], ["POST", "/api/internal/phone/phone_call_result", true],
+  ["POST", "/api/internal/skills/switch", true], ["POST", "/api/internal/computer-activity", false]] as const) {
+  it(`USERBUG-SEALED-G9 dispatch ${method} ${path}: ${released ? "a bundled tool's reply is released on the owner's turn" : "proxy control keeps the refusal"}`, async () => {
+    const { consumingHttpWriter, ownerToolExchangeRoute, stageConsumingResponse } = await import("../consuming-turn-response.ts");
+    const { consumingResponseRecorder } = await import("../testing/consuming-fixture.ts");
+    const t = ownerTurn(true);
+    door(t).instance.ingress.request(call(1, "tools/call"), () => {});
+    t.neverSettles();
+    const sink = consumingResponseRecorder();
+    const writer = consumingHttpWriter(sink.raw as never, t.f.binding, {
+      headers: registerConsumingDescriptor(`${method} ${path}:headers`, "headers"),
+      body: registerConsumingDescriptor(`${method} ${path}:body`, "body"),
+      chunk: registerConsumingDescriptor(`${method} ${path}:chunk`, "chunk"),
+    }, ownerToolExchangeRoute(method, path));
+    stageConsumingResponse(writer, []);
+    if (released) {
+      let thrown: unknown;
+      try { writer.end("tool reply"); } catch (error) { thrown = error; }
+      expect(thrown, "the reply is released, not refused").toBeUndefined();
+      expect(sink.output.map(row => row.body).filter(Boolean), "the reply reaches the caller").toEqual(["tool reply"]);
+      expect(t.f.refusals, "memory readiness never refuses the owner's turn").toBe(0);
+    } else {
+      expect(() => writer.end("heartbeat ack")).toThrow("MEMORY_CONTEXT_REVOKED");
+      expect(t.f.refusals).toBe(1);
+    }
+  });
+}
+
 it("USERBUG-SEALED-G7 scope guard: an ingress that is not the turn's tool exchange (the own-server VPS relay creates its own) does not forward a call on the owner rule", () => {
   const t = ownerTurn(true);
   const vps = createConsumingIngress(t.f.binding, "fixture-vps-instance");

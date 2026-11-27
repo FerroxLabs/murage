@@ -578,7 +578,7 @@ export class MemoryWorkerController {
       catch(error){
         // its own delay, not bgRetryMs: an idle refusal names the roll, and pacing every claim to it would hold the owner's next
         // capture back after the owner's action has cleared idle (the arrival below retries this step at once instead)
-        // a lock miss (reservationWait) retries at its own short delay, never the minute (memv2-D B3)
+        // row 56 / memv2-D B3: bgRetryDelay keeps a lock miss (reservationWait, 250 ms) short instead of waiting for the next minute
         if(isBgDeferred(error)){const delay=this.bgRetryDelay(error);logSwallowed("capture",error,delay);retryMs=Math.min(retryMs??delay,delay);}
         else if(isDatabaseBusy(error)){logSwallowed("capture",error,BUSY_RETRY_MS);retryMs=Math.min(retryMs??BUSY_RETRY_MS,BUSY_RETRY_MS);}
         else{logSwallowed("capture",error);this.bootSteps[key]=true;}

@@ -897,6 +897,12 @@ const support: AcpSupport = {
   /** Per-server status (fuigo-shell extensions/mcp.rs `fuigo/mcp/list`, sent
    *  with the ACP `_` prefix): read before the prompt for Murage's required servers. */
   mcpListMethod: "_fuigo/mcp/list",
+  /** Fuigo 1.0.47 holds a changed disk server until the owner approves it; list entries carry `held`, `heldReason` and
+   *  `heldDigest`, and this ext request (snake_case params) clears one. */
+  mcpToggleMethod: "_fuigo/mcp/toggle",
+  /** Fuigo 1.0.47 sends an outside-workspace destructive change to the client as `session/request_permission` in every mode
+   *  only to a client that says it can ask; without it the engine denies silently (Generic client). */
+  clientCapabilitiesMeta: { "fuigo/permissionPrompts": true },
 
   /** One process per thread between turns (upstream #1575, core.ts pool
    *  notes). Safe here because `load_session` on a session already resident

@@ -11,6 +11,8 @@
 // on that seam: `input`/`instructions`, `store:false`, stream, strip
 // `max_output_tokens` (chatgptOAuth.ts, registerChatGptSubscription).
 
+import { registerBusyloopPayloadSite } from "../shared/flux-route.ts";
+
 type Json = Record<string, unknown>;
 const record = (value: unknown): value is Json => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 const DEFAULT_INSTRUCTIONS = "You are a helpful assistant.";
@@ -129,7 +131,7 @@ export function createSseParser(onEvent: (data: Json) => void, maxBytes = 1024 *
     const data = block.split(/\r?\n/).filter(line => line.startsWith("data:")).map(line => line.slice(5).replace(/^ /, "")).join("\n");
     if (!data || data === "[DONE]") return;
     let parsed: unknown;
-    try { parsed = JSON.parse(data); } catch { return; /* a keep-alive or a torn frame */ }
+    try { parsed = registerBusyloopPayloadSite("read", JSON.parse(data)); } catch { return; /* a keep-alive or a torn frame */ }
     // Consumer failures, including a final-writer refusal, must stop the reader.
     if (record(parsed)) onEvent(parsed);
   };
@@ -274,7 +276,7 @@ export function createResponsesPassthrough(write: (text: string) => void): { pus
   const forward = (block: string) => {
     const data = block.split(/\r?\n/).filter(line => line.startsWith("data:")).map(line => line.slice(5).replace(/^ /, "")).join("\n");
     let event: Json | null = null;
-    if (data && data !== "[DONE]") { try { const parsed = JSON.parse(data); if (record(parsed)) event = parsed; } catch { event = null; } }
+    if (data && data !== "[DONE]") { try { const parsed = registerBusyloopPayloadSite("read", JSON.parse(data)); if (record(parsed)) event = parsed; } catch { event = null; } }
     if (data === "[DONE]" && !terminal) fail();
     if (event) {
       const type = event.type;
@@ -311,7 +313,7 @@ export function createResponsesPassthrough(write: (text: string) => void): { pus
       if (tail) {
         const data = tail.split(/\r?\n/).filter(line => line.startsWith("data:")).map(line => line.slice(5).replace(/^ /, "")).join("\n");
         let whole = data === "[DONE]";
-        if (!whole && data) { try { whole = record(JSON.parse(data)); } catch { whole = false; } }
+        if (!whole && data) { try { whole = record(registerBusyloopPayloadSite("read", JSON.parse(data))); } catch { whole = false; } }
         if (whole) forward(tail);
       }
       if (!terminal) fail();

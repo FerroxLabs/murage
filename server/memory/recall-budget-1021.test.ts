@@ -22,9 +22,12 @@ import { removeTempDirSync } from "../testing/cleanup.ts";
 import { setAuthorizeSliceMsForTest } from "./search.ts";
 import * as budget from "./recall-budget.ts";
 
-const { RECALL_WAIT_MS, withRecallBudget } = budget;
+const { withRecallBudget } = budget;
+// The step-charging mechanism is witnessed with its own 300 ms budget (withRecallBudget takes the budget as an argument): the production default is 3,000
+// since dev/1022 mem-strict (RECALL_WAIT_MS, witnessed in mem-strict-1022*.test.ts), and these scenarios are timed around 300.
+const A9_BUDGET_MS = 300;
 // Absent on a tree before the fix (the RED run on f6ae52c670): the ceiling there is the 300 ms wall clock itself.
-const CEILING_MS = RECALL_WAIT_MS * ((budget as { RECALL_WAIT_CEILING_FACTOR?: number }).RECALL_WAIT_CEILING_FACTOR ?? 1);
+const CEILING_MS = A9_BUDGET_MS * ((budget as { RECALL_WAIT_CEILING_FACTOR?: number }).RECALL_WAIT_CEILING_FACTOR ?? 1);
 
 beforeEach(() => { closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); });
 afterEach(() => { setAuthorizeSliceMsForTest(8); closeDatabase(); });
@@ -66,17 +69,17 @@ it("F10-W a warm turn whose thread is held by other work for longer than the rec
     setTimeout(again, 0);
     await new Promise<void>(resolve => setTimeout(resolve, 2));
     const started = performance.now(), heldBefore = held;
-    // As the dispatch step does (server/index.ts awaitRecall): the early bundle is already building, the wait is RECALL_WAIT_MS.
+    // As the dispatch step does (server/index.ts awaitRecall): the early bundle is already building, the wait is A9_BUDGET_MS.
     const early = buildMemoryBundle("report colour", access, bridge, { allowance: LineageAllowance.tool() });
-    waited = await withRecallBudget(early, RECALL_WAIT_MS);
+    waited = await withRecallBudget(early, A9_BUDGET_MS);
     wall = performance.now() - started; heldDuring = held - heldBefore;
   } finally { on = false; }
-  console.log(`GATE-MEASURE F10-W recall ${"value" in waited ? "used" : "skipped"} wall_ms=${wall.toFixed(0)} held_by_other_work_ms=${heldDuring.toFixed(0)} holds=${holds} own_work_ms=${Math.max(0, wall - heldDuring).toFixed(0)} budget_ms=${RECALL_WAIT_MS}`);
-  expect(wall, "the scenario kept the thread busy past the wait").toBeGreaterThan(RECALL_WAIT_MS);
+  console.log(`GATE-MEASURE F10-W recall ${"value" in waited ? "used" : "skipped"} wall_ms=${wall.toFixed(0)} held_by_other_work_ms=${heldDuring.toFixed(0)} holds=${holds} own_work_ms=${Math.max(0, wall - heldDuring).toFixed(0)} budget_ms=${A9_BUDGET_MS}`);
+  expect(wall, "the scenario kept the thread busy past the wait").toBeGreaterThan(A9_BUDGET_MS);
   expect("value" in waited, "the recall was dropped although its own work was a few milliseconds").toBe(true);
   if ("value" in waited) expect(waited.value.text).toContain("charcoal");
   // recall's own share stayed far inside the budget
-  expect(wall - heldDuring).toBeLessThan(RECALL_WAIT_MS);
+  expect(wall - heldDuring).toBeLessThan(A9_BUDGET_MS);
 }, 30_000);
 
 it("W-A9-CAP a recall that really needs more than its budget of own work is dropped on time, and the turn still gets a bundle", async () => {
@@ -86,12 +89,12 @@ it("W-A9-CAP a recall that really needs more than its budget of own work is drop
   // extra second stands for any recall step that is still out when the budget ends).
   const early = buildMemoryBundle("report colour", access, immediate, { allowance: LineageAllowance.tool() })
     .then(bundle => new Promise<typeof bundle>(resolve => setTimeout(() => resolve(bundle), 1_000)));
-  const waited = await withRecallBudget(early, RECALL_WAIT_MS);
+  const waited = await withRecallBudget(early, A9_BUDGET_MS);
   const wall = performance.now() - started;
-  console.log(`GATE-MEASURE W-A9-CAP recall ${"value" in waited ? "used" : "skipped"} wall_ms=${wall.toFixed(0)} budget_ms=${RECALL_WAIT_MS} bound_ms=${RECALL_WAIT_MS * 2}`);
+  console.log(`GATE-MEASURE W-A9-CAP recall ${"value" in waited ? "used" : "skipped"} wall_ms=${wall.toFixed(0)} budget_ms=${A9_BUDGET_MS} bound_ms=${A9_BUDGET_MS * 2}`);
   expect(waited).toEqual({ skipped: "budget" });
-  expect(wall).toBeGreaterThanOrEqual(RECALL_WAIT_MS - 5);
-  expect(wall).toBeLessThan(RECALL_WAIT_MS * 2);
+  expect(wall).toBeGreaterThanOrEqual(A9_BUDGET_MS - 5);
+  expect(wall).toBeLessThan(A9_BUDGET_MS * 2);
   // what the dispatch step builds instead: no query, so no excerpts, and it is a bundle
   const fallback = await buildMemoryBundle("", access, immediate, { allowance: LineageAllowance.tool() });
   expect(typeof fallback.text).toBe("string");
@@ -105,9 +108,9 @@ it("W-A9-CEILING on a thread that is held again and again the wait goes on past 
   setTimeout(again, 0);
   const started = performance.now();
   try {
-    const waited = await withRecallBudget(never, RECALL_WAIT_MS);
+    const waited = await withRecallBudget(never, A9_BUDGET_MS);
     const wall = performance.now() - started;
-    console.log(`GATE-MEASURE W-A9-CEILING skipped wall_ms=${wall.toFixed(0)} holds=${holds} ceiling_ms=${CEILING_MS} uncapped_ms=${holds ? Math.round(wall / holds) * (RECALL_WAIT_MS / 10) : 0}`);
+    console.log(`GATE-MEASURE W-A9-CEILING skipped wall_ms=${wall.toFixed(0)} holds=${holds} ceiling_ms=${CEILING_MS} uncapped_ms=${holds ? Math.round(wall / holds) * (A9_BUDGET_MS / 10) : 0}`);
     expect(waited).toEqual({ skipped: "budget" });
     // each step came back about 150 ms late: 30 steps would be about 4.5 s; the ceiling ends it, one hold late at most
     expect(wall).toBeGreaterThanOrEqual(CEILING_MS - 5);
@@ -122,14 +125,14 @@ it("W-A9-STEPS on a free thread the wait is the budget exactly: used one step be
   try {
     let done!: (value: string) => void;
     const slow = new Promise<string>(resolve => { done = resolve; });
-    const used = withRecallBudget(slow, RECALL_WAIT_MS);
-    await vi.advanceTimersByTimeAsync(RECALL_WAIT_MS - 10);
+    const used = withRecallBudget(slow, A9_BUDGET_MS);
+    await vi.advanceTimersByTimeAsync(A9_BUDGET_MS - 10);
     done("bundle");
     await expect(used).resolves.toEqual({ value: "bundle" });
     let settled: unknown;
-    const dropped = withRecallBudget(new Promise<string>(() => {}), RECALL_WAIT_MS);
+    const dropped = withRecallBudget(new Promise<string>(() => {}), A9_BUDGET_MS);
     void dropped.then(value => { settled = value; });
-    await vi.advanceTimersByTimeAsync(RECALL_WAIT_MS - 1);
+    await vi.advanceTimersByTimeAsync(A9_BUDGET_MS - 1);
     expect(settled).toBeUndefined();
     await vi.advanceTimersByTimeAsync(1);
     expect(settled).toEqual({ skipped: "budget" });

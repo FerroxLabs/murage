@@ -33,6 +33,7 @@ import { currentLsn } from "./lineage-write.ts";
 import { threadIdOf, threadNo } from "./thread-no.ts";
 import { FLIP_DRAIN_MAX, receiptStart } from "./receipt-outputs.ts";
 import { AUDIENCE_COALESCED, CONSUMED_REF_KINDS, COVER_REVOKE, decodeCarryChild, decodeNode, DENY_RANGE_COALESCE, encodeNode, MARKER_SLICE_ROWS, objectCarryThread, PENDING_ALL_SCOPES, PENDING_ALL_THREADS, UNKNOWN_LSN, WALKER_REVOKE, type FrontierNode, type MemoryRefKind } from "./lineage-types.ts";
+import { LATE_REVOKE } from "./late-revoke.ts";
 
 export { PENDING_ALL_SCOPES };
 /** Whether every writer records its memory_thread_flow edges: S1's line, session and record writers (thread -> thread, scope -> thread,
@@ -254,10 +255,10 @@ export function writeRange(db: DatabaseSync, revokeId: number, threadId: string,
   }
 }
 export function writeLine(db: DatabaseSync, revokeId: number, threadId: string, lsn: number, reason: string): void {
-  st(db, "INSERT OR IGNORE INTO memory_deny_line(thread_id,lsn,revoke_id,mark_lsn,reason) VALUES(?,?,?,?,?)").run(threadId, lsn, revokeId, currentLsn(db), reason);
+  st(db, "INSERT OR IGNORE INTO memory_deny_point(thread_id,lsn,revoke_id,mark_lsn,reason) VALUES(?,?,?,?,?)").run(threadId, lsn, revokeId, currentLsn(db), reason);
 }
 export function writeMemory(db: DatabaseSync, revokeId: number, kind: MemoryRefKind, id: string, version: number): void {
-  st(db, "INSERT OR IGNORE INTO memory_deny_memory(kind,id,version,revoke_id) VALUES(?,?,?,?)").run(kind, id, Math.max(0, version), revokeId);
+  st(db, "INSERT OR IGNORE INTO memory_deny_object(kind,id,version,revoke_id) VALUES(?,?,?,?)").run(kind, id, Math.max(0, version), revokeId);
 }
 export function writeSession(db: DatabaseSync, revokeId: number, threadId: string, driverInstance: string, nativeSession: string): void {
   st(db, "INSERT OR IGNORE INTO memory_deny_session(thread_id,driver_instance,native_session,revoke_id) VALUES(?,?,?,?)").run(threadId, driverInstance, nativeSession, revokeId);
@@ -272,6 +273,28 @@ const visit = (db: DatabaseSync, revokeId: number, key: string): boolean => {
 };
 /** Holds keep the revoke's pending rows while a bookkeeping job (memory-revocation.ts) still has work readers depend on. */
 export const HOLD_PREFIX = "hold:";
+/** D3 late-child rescan (MAIN-RULING 2026-11-26T22:27:29Z, 2026-11-27T01:12:43Z): a child written while a parent sits in this revoke's open
+ * window and has no mark yet is noted at its write (revoke-commit.ts inheritMarks, ONE `late:` row of memory_revoke_reached under
+ * LATE_REVOKE, removed once no revoke is in flight). At its hold step, once every mark of the walk is written, the background job looks the
+ * noted children's parents up again and marks those now denied (their nodes re-enter the walk). Nothing of this runs on a turn. */
+export const LATE_PREFIX = "late:";
+/** A late note, stored once under this reserved id however many revokes hold the child (`late:<head lsn>:<count>:<hash>:<json>`, write order).
+ * Defined in late-revoke.ts (no imports): memory-revocation.ts reads it in a module-level SQL string, inside this module's import cycle. */
+export { LATE_REVOKE };
+export type LateRescan = (db: DatabaseSync, revokeId: number, limit: number, after: string) => { spent: number; after: string };
+/** Set by revoke-commit.ts (the lookups are the writers' own), as setFlipDrain is, and for the same reason a `var` with no initializer: the
+ * set can land while this module is still being evaluated (a process entering revoke-marker.ts or revoke-budget.ts first). */
+// eslint-disable-next-line no-var
+var lateRescan: LateRescan | undefined;
+export function setLateRescan(rescan: LateRescan): void { lateRescan = rescan; }
+/** D3: whether revoke R's hold step still has late work: a note past its cursor, or (R the last revoke in flight) notes to remove. */
+function lateWorkLeft(db: DatabaseSync, R: number, after: string): boolean {
+  if (st(db, "SELECT 1 AS x FROM memory_revoke_reached WHERE revoke_id=? AND thread_id>? AND thread_id>=? AND thread_id<? LIMIT 1").get(LATE_REVOKE, after, LATE_PREFIX, "late;")) return true;
+  if (!st(db, "SELECT 1 AS x FROM memory_revoke_reached WHERE revoke_id=? AND thread_id>=? AND thread_id<? LIMIT 1").get(LATE_REVOKE, LATE_PREFIX, "late;")) return false;
+  return !st(db, "SELECT 1 AS x FROM memory_revoke_jobs WHERE state IN ('active','seeding') AND revoke_id<>? LIMIT 1").get(R);
+}
+/** Tests only: `on` false leaves the noted children unread, as before D3; `judged` counts the notes a job looked up. */
+export const LATE_RESCAN = { on: true, judged: 0 };
 export function holdRevoke(db: DatabaseSync, revokeId: number, bookkeepingJobId: string): void {
   if (revokeId > 0 && hasWritetime(db)) revokeId = resolveRevoke(db, revokeId);
   if (revokeId > 0 && hasWritetime(db)) st(db, "INSERT OR IGNORE INTO memory_revoke_reached(revoke_id,thread_id,from_lsn) VALUES(?,?,0)").run(revokeId, `${HOLD_PREFIX}${bookkeepingJobId}`);
@@ -523,8 +546,23 @@ function coverPop(db: DatabaseSync, job: JobRow, node: FrontierNode, c: Cursor, 
   return "skip";
 }
 
+/** 1.0.23 deny rule, writer side (BUILD-PLAN R2; the readers' side is deny-rule.ts). A mark is left out only where a reader already
+ * reaches the same verdict under the SAME revoke id from rows this job has written or is about to write:
+ *  - a line: a range row of this revoke on its thread already denies it as a generated line (deny-read.ts lookupPage's range test). Not in
+ *    a bulk job: a root added to it later may rewrite that range row with a proven, lower bound (writeRange, BOUNDED_RANGE);
+ *  - a source: it has an anchor line, which sourceNode enqueues (lineNode then writes the line's row, or finds it under a range);
+ *  - a record version: it was reached through the evidence hop of sourceNode (node.via "ev"), whose source is withheld as above.
+ * Every other mark is written as before. `on` false writes every mark as 1.0.22 did (tests only: the differential baseline). */
+export const MARK_SUPPRESSION = { on: true };
+function rangeDeniesLine(db: DatabaseSync, job: JobRow, threadId: string, lsn: number): boolean {
+  if (!MARK_SUPPRESSION.on || job.kind === "bulk") return false;
+  const no = threadNo(db, threadId);
+  const turn = no === null ? null : st(db, "SELECT turn_lsn FROM memory_line_lineage WHERE thread_no=? AND lsn=?").get(no, lsn)?.turn_lsn;
+  if (turn === null || turn === undefined) return false; // an owner or person line, or no lineage row: no range denies it
+  return Boolean(st(db, "SELECT 1 AS x FROM memory_deny_range WHERE thread_id=? AND from_lsn<? AND revoke_id=? AND until_turn_lsn>? LIMIT 1").get(threadId, lsn, job.revoke_id, Number(turn)));
+}
 function lineNode(db: DatabaseSync, job: JobRow, node: { threadId: string; lsn: number; from?: number }): boolean {
-  writeLine(db, job.revoke_id, node.threadId, node.lsn, reasonOf(job));
+  if (!rangeDeniesLine(db, job, node.threadId, node.lsn)) writeLine(db, job.revoke_id, node.threadId, node.lsn, reasonOf(job));
   enqueueNode(db, job.revoke_id, { kind: "range", threadId: node.threadId, fromLsn: node.from ?? node.lsn });
   return true;
 }
@@ -687,15 +725,14 @@ function sourceNode(db: DatabaseSync, job: JobRow, node: { id: string }, c: Curs
   const R = job.revoke_id, id = node.id;
   if (!c.stage) {
     if (!visit(db, R, `s:${id}`)) return true;
-    writeMemory(db, R, "source", id, 0);
-    // the revoked receipts that cite it (their refs left the index when they were revoked: revoke-commit.ts holdRevokedReceipt)
-    for (const child of [{ kind: "object", objectKind: "source", id }, { kind: "object", objectKind: "source", id: "*" }] as const) enq(db, R, child);
     // a forgotten source forgets its line: the line and every generated line after it in its thread (revbound's positional rule)
     const at = st(db, "SELECT thread_id,message_id FROM memory_sources WHERE id=?").get(id);
-    if (typeof at?.thread_id === "string" && typeof at.message_id === "string") {
-      const line = lineOf(db, at.thread_id, at.message_id);
-      if (line) enqueueNode(db, R, { kind: "line", threadId: at.thread_id, lsn: Number(line.lsn) });
-    }
+    const line = typeof at?.thread_id === "string" && typeof at.message_id === "string" ? lineOf(db, at.thread_id, at.message_id) : undefined;
+    // 1.0.23 (MARK_SUPPRESSION): a source with an anchor line takes no row of its own; the line enqueued below is its mark
+    if (!line || !MARK_SUPPRESSION.on) writeMemory(db, R, "source", id, 0);
+    // the revoked receipts that cite it (their refs left the index when they were revoked: revoke-commit.ts holdRevokedReceipt)
+    for (const child of [{ kind: "object", objectKind: "source", id }, { kind: "object", objectKind: "source", id: "*" }] as const) enq(db, R, child);
+    if (line) enqueueNode(db, R, { kind: "line", threadId: String(at!.thread_id), lsn: Number(line.lsn) });
     c.stage = "recs"; spend(budget, 3);
     return false;
   }
@@ -706,7 +743,7 @@ function sourceNode(db: DatabaseSync, job: JobRow, node: { id: string }, c: Curs
       ? st(db, "SELECT source_revision AS r,record_id AS i,record_version AS v,start_byte AS b FROM memory_evidence_by_source WHERE source_id=? AND (source_revision,record_id,record_version,start_byte)>(?,?,?,?) ORDER BY source_revision,record_id,record_version,start_byte LIMIT ?").all(id, ...(c.at as [number, string, number, number]), n)
       : st(db, "SELECT source_revision AS r,record_id AS i,record_version AS v,start_byte AS b FROM memory_evidence_by_source WHERE source_id=? ORDER BY source_revision,record_id,record_version,start_byte LIMIT ?").all(id, n)) as Array<{ r: number; i: string; v: number; b: number }>;
     let last = "";
-    for (const row of rows) { const key = `${row.i}\u0000${row.v}`; if (key !== last) enq(db, R, { kind: "record", id: String(row.i), version: Number(row.v) }); last = key; }
+    for (const row of rows) { const key = `${row.i}\u0000${row.v}`; if (key !== last) enq(db, R, { kind: "record", id: String(row.i), version: Number(row.v), via: "ev" }); last = key; }
     spend(budget, rows.length);
     if (rows.length === n) { const l = rows[rows.length - 1]!; c.at = [Number(l.r), String(l.i), Number(l.v), Number(l.b)]; return false; }
     c.stage = "copies"; c.at = null;
@@ -723,11 +760,12 @@ function sourceNode(db: DatabaseSync, job: JobRow, node: { id: string }, c: Curs
   }
   return citing(db, job, "source", id, 0, c, budget);
 }
-function recordNode(db: DatabaseSync, job: JobRow, node: { id: string; version: number }, c: Cursor, budget: Budget): boolean {
+function recordNode(db: DatabaseSync, job: JobRow, node: { id: string; version: number; via?: "ev" }, c: Cursor, budget: Budget): boolean {
   const R = job.revoke_id, soft = node.version < 0, version = soft ? -node.version - 1 : node.version, id = node.id;
   if (!c.stage) {
     if (!visit(db, R, `r:${soft ? "~" : ""}${id}:${version}`)) return true;
-    if (!soft) writeMemory(db, R, "record", id, version);
+    // 1.0.23 (MARK_SUPPRESSION): a version reached through its evidence takes no row of its own; the source that led here is its mark
+    if (!soft && !(MARK_SUPPRESSION.on && node.via === "ev" && version > 0)) writeMemory(db, R, "record", id, version);
     for (const child of [{ kind: "object", objectKind: "record", id }, { kind: "object", objectKind: "record", id: "*" }] as const) enq(db, R, child);
     // the forgotten record's own supporting sources go with it (forget.ts tombstones the newest; the rest are reached here, so a record
     // citing one of them is withheld by mark, not when the bookkeeping job gets to it); a room's notes keep what they quoted
@@ -855,8 +893,8 @@ function markStep(db: DatabaseSync, job: JobRow, c: Cursor, budget: Budget, ctx:
 
 // ---- tidy and undo: pages through the `_revoke` indexes
 const BY_REVOKE: Array<[string, string]> = [
-  ["memory_deny_line", "thread_id,lsn,revoke_id"], ["memory_deny_range", "thread_id,from_lsn,revoke_id"],
-  ["memory_deny_session", "thread_id,driver_instance,native_session,revoke_id"], ["memory_deny_memory", "kind,id,version,revoke_id"],
+  ["memory_deny_point", "thread_id,lsn,revoke_id"], ["memory_deny_range", "thread_id,from_lsn,revoke_id"],
+  ["memory_deny_session", "thread_id,driver_instance,native_session,revoke_id"], ["memory_deny_object", "kind,id,version,revoke_id"],
   ["memory_deny_pending", "thread_id,since_lsn,revoke_id"], ["memory_deny_pending_scope", "scope_id,since_lsn,revoke_id"],
 ];
 function deletePage(db: DatabaseSync, table: string, key: string, revokeId: number, n: number): number {
@@ -954,7 +992,8 @@ function advance(db: DatabaseSync, job: JobRow, budget: Budget, late: LateBuild 
         }
         return progressed ? "progress" : "wait";
       }
-      if (done) { job.phase = "hold"; c = {}; }
+      // (the job's place in the late notes, c.late, outlives a walk its own rescan reopened: a note is judged once per job)
+      if (done) { job.phase = "hold"; c = typeof c.late === "string" ? { late: c.late } : {}; }
     } else if (job.phase === "hold") {
       const hold = st(db, "SELECT thread_id FROM memory_revoke_reached WHERE revoke_id=? AND thread_id>=? AND thread_id<? LIMIT 1").get(job.revoke_id, HOLD_PREFIX, "hold;");
       spend(budget, 1);
@@ -963,7 +1002,15 @@ function advance(db: DatabaseSync, job: JobRow, budget: Budget, late: LateBuild 
         if (hasTable(db, "memory_scope_bindings") && st(db, "SELECT 1 FROM memory_scope_bindings WHERE id=?").get(`memory-revocation:${jobId}`)) { countWork = false; save(); return progressed ? "progress" : "wait"; }
         releaseHold(db, job.revoke_id, jobId); // the bookkeeping job is gone (finished or dropped): nothing left to wait for
       } else if (st(db, "SELECT 1 FROM memory_revoke_frontier WHERE revoke_id=? LIMIT 1").get(job.revoke_id)) job.phase = "mark"; // inherited since
-      else { job.phase = "tidy"; c = {}; }
+      else if (LATE_RESCAN.on && job.revoke_id > 0 && lateWorkLeft(db, job.revoke_id, typeof c.late === "string" ? c.late : "")) {
+        // D3: every mark of the walk is in; the children written under its window meanwhile are looked up again, a page per step. One
+        // now denied is marked and its node enqueued (the job walks on); the rest stay shown. The job reaches its tidy only with none left.
+        // (q1023-leftout: the notes are one shared list in write order; this job's place in it is its cursor, c.late)
+        if (!lateRescan) throw new Error("MEMORY_REVOKE_LATE_RESCAN_UNSET");
+        const read = lateRescan(db, job.revoke_id, page(budget), typeof c.late === "string" ? c.late : "");
+        spend(budget, read.spent); c.late = read.after;
+        if (st(db, "SELECT 1 FROM memory_revoke_frontier WHERE revoke_id=? LIMIT 1").get(job.revoke_id)) job.phase = "mark";
+      } else { job.phase = "tidy"; c = {}; }
     } else if (job.phase === "tidy") {
       if (st(db, "SELECT 1 FROM memory_revoke_frontier WHERE revoke_id=? LIMIT 1").get(job.revoke_id)) { job.phase = "mark"; continue; }
       if (tidyStep(db, job, budget)) {
@@ -1003,7 +1050,33 @@ function coverQuiet(db: DatabaseSync, self: number): boolean {
   if (flipQueued(db)) return false;
   return !st(db, `SELECT 1 AS x FROM memory_revoke_jobs WHERE state IN ('active','undoing','seeding') AND revoke_id<>? AND ${coverableIn()} LIMIT 1`).get(self);
 }
-const ACTIVE_JOBS = "SELECT revoke_id,kind,root,root_lsn,started_lsn,phase,cursor,state FROM memory_revoke_jobs WHERE state IN ('active','undoing') ORDER BY revoke_id LIMIT 16";
+/** A page of the queue's jobs after a revoke id, oldest first (queuedJobs). */
+const QUEUE_PAGE = 16;
+const JOBS_AFTER = { queue: `SELECT revoke_id,kind,root,root_lsn,started_lsn,phase,cursor,state FROM memory_revoke_jobs WHERE state IN ('active','undoing') AND revoke_id>? ORDER BY revoke_id LIMIT ${QUEUE_PAGE}`,
+  undoing: `SELECT revoke_id,kind,root,root_lsn,started_lsn,phase,cursor,state FROM memory_revoke_jobs WHERE state='undoing' AND revoke_id>? ORDER BY revoke_id LIMIT ${QUEUE_PAGE}` } as const;
+/** The oldest QUEUE_PAGE jobs of the queue (or its undoing jobs) that are not sitting out a failure (V10). A job sitting out is paged
+ * past, so a page of failing jobs never hides the healthy ones behind it (FABLE/OPUS 60fe2e2655 HIGH-4: with no settle at open the paced
+ * runner is the only path that ends a walk or an undo). With nothing sitting out this is the one page it always was; the extra pages
+ * are bounded by the jobs sitting out (one page per QUEUE_PAGE of them). Tests may turn the paging off (the 1.0.22 selection). */
+export const QUEUE_PAGING = { on: true };
+function queuedJobs(db: DatabaseSync, kind: keyof typeof JOBS_AFTER): JobRow[] {
+  const out: JobRow[] = [];
+  const more = QUEUE_PAGING.on ? Math.ceil((jobBackoff.get(db)?.size ?? 0) / QUEUE_PAGE) : 0;
+  let after = 0;
+  for (let pages = 0; pages <= more && out.length < QUEUE_PAGE; pages++) {
+    const rows = st(db, JOBS_AFTER[kind]).all(after) as unknown as JobRow[];
+    for (const row of rows) {
+      chargeReleaseWork();
+      const job = { ...row, revoke_id: Number(row.revoke_id) } as JobRow;
+      if (backedOff(db, job.revoke_id)) continue;
+      out.push(job);
+      if (out.length >= QUEUE_PAGE) break;
+    }
+    if (rows.length < QUEUE_PAGE) break;
+    after = Number(rows[rows.length - 1]!.revoke_id);
+  }
+  return out;
+}
 /** The oldest job still narrowing (1.0.3 revoke drain, F3). */
 const FLOW_JOB = "SELECT revoke_id,kind,root,root_lsn,started_lsn,phase,cursor,state FROM memory_revoke_jobs WHERE state='active' AND phase='flow' ORDER BY revoke_id LIMIT 1";
 const FLOW_JOB_AFTER = "SELECT revoke_id,kind,root,root_lsn,started_lsn,phase,cursor,state FROM memory_revoke_jobs WHERE state='active' AND phase='flow' AND revoke_id>? ORDER BY revoke_id LIMIT 1";
@@ -1179,11 +1252,10 @@ function runMarkerSlice(db: DatabaseSync, rows: number, ms: number, late: LateBu
     } catch (error) { soloSlices.set(db, MARKER_SLICE_JOBS.soloAfterError); throw error; }
     return { outcome: "progress" };
   }
-  for (const row of st(db, opts.only === undefined ? ACTIVE_JOBS : ACTIVE_JOB_ONE).all(...(opts.only === undefined ? [] : [opts.only])) as JobRow[]) {
-    chargeReleaseWork();
+  // an owner's inline walk (`only`) is asked for by name and always tried; the queue passes over a job sitting out a failure (V10, queuedJobs)
+  for (const row of opts.only === undefined ? queuedJobs(db, "queue") : st(db, ACTIVE_JOB_ONE).all(opts.only) as unknown as JobRow[]) {
+    if (opts.only !== undefined) chargeReleaseWork();
     const job = { ...row, revoke_id: Number(row.revoke_id) } as JobRow;
-    // an owner's inline walk (`only`) is asked for by name and always tried; the queue passes over a job sitting out a failure (V10)
-    if (opts.only === undefined && backedOff(db, job.revoke_id)) continue;
     if (served(db, job.revoke_id, () => advance(db, job, budget, late, false, false, prune)) === "progress") return { outcome: "progress" };
   }
   return { outcome: "idle" };
@@ -1244,11 +1316,10 @@ function roundRobin(db: DatabaseSync, sql: string, args: unknown[], last: () => 
 }
 function walkerSlice(db: DatabaseSync, budget: Budget, late: LateBuild | null): boolean {
   const note = (job: JobRow, cls: "undo" | "content" | "walker" | "others") => { if (COVER_TRACE.on) COVER_TRACE.served.push({ job: job.revoke_id, cls }); };
-  for (const row of st(db, `SELECT ${JOB_COLS} FROM memory_revoke_jobs WHERE state='undoing' ORDER BY revoke_id LIMIT 16`).all()) {
-    chargeReleaseWork();
-    if (backedOff(db, Number(row.revoke_id))) continue; // V10: an undo that failed sits out; the jobs behind it move
-    note(asJob(row), "undo");
-    if (served(db, Number(row.revoke_id), () => advance(db, asJob(row), budget, late)) === "progress") return true;
+  // V10: an undo that failed sits out; the jobs behind it move, however many sit out (queuedJobs)
+  for (const job of queuedJobs(db, "undoing")) {
+    note(job, "undo");
+    if (served(db, job.revoke_id, () => advance(db, job, budget, late)) === "progress") return true;
   }
   let rot = rotations.get(db);
   if (!rot) rotations.set(db, rot = { lastContent: 0, lastOther: 0, audienceTurn: false, parity: false });

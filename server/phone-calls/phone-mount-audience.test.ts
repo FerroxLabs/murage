@@ -76,13 +76,15 @@ it("mounts phone tools only on the owner turn, including on every hop a routine 
   const js = ts.transpileModule(`
     ${section("setAutomationProbe((botId, threadId)", "\n")}
     globalThis.startRoutineTurn = ${section("startTurn: (botId, threadId, prompt, runOn, triggerSource,", ",\n  startGoal:").slice("startTurn: ".length)};
-    globalThis.list = (bot, opts) => {
-      const threadId = opts.threadId;
+    globalThis.list = (fixtureBot, opts) => {
+      const threadId = opts.threadId, botId = fixtureBot.id, text = "", selectedTask = undefined;
+      // the launcher now projects the bot for the task itself (const bot = {...projected, modelSelection}): same name as production
+      const turnSelection = { selection: fixtureBot.modelSelection, restore: undefined };
       ${section("const humanIsOwner=", "const memoryLastResort =", directStart)}
       ${section("ownerSurfacesByThread.set(threadId,surfacesForOwner);", "\n  // A scheduled or manual routine run", directStart)}
       // the admitted start's record (published after directRuns.admit, arbiter3 Astra 1), as written
       ${source.includes("  recordAutomationAncestry(threadId, turnPhoneAncestry);") ? section("  recordAutomationAncestry(threadId, turnPhoneAncestry);", "\n", directStart) : ""}
-      const dispatchClaimId = threadId, commsDepth = opts.commsDepth ?? 0, skillAuthoring = false;
+      const dispatchClaimId = threadId, skillAuthoring = false;
       const memoryLastResort = false, integrations = {};
       let phonePrimerLine;
       ${section("  const noLimitsPhone =", "\n", directStart)}
@@ -99,6 +101,8 @@ it("mounts phone tools only on the owner turn, including on every hop a routine 
     isUnattended, unattendedMarkAction, markUnattended: (thread: string) => unattended.add(thread),
     clearUnattended: (thread: string) => unattended.delete(thread), phoneMount,
     serviceNoLimits: (...args: Parameters<typeof serviceNoLimits>) => noLimitsOn || serviceNoLimits(...args),
+    // no engine command in this schedule: the launcher's own commsDepth / commandEngine lines run against an engine-less registry
+    registry: { get: () => undefined }, phoneReadyService: () => ({}), phoneKeyPresent: () => true, phoneAdmission: { botMayPhone: () => true }, codexDefaultEffort: () => undefined, threadHumanPrincipal: () => ({ kind: "owner" }), assertHumanPrincipal: () => {},
     phonesOfferedNow: () => true, PHONE_TICKET: "fixture-ticket", phoneIntegration: () => ({}),
     // as production: mounted only while this generation holds a live phone authority
     phoneJobsIntegration: () => (context.liveAuthority ? {} : undefined),
@@ -111,7 +115,7 @@ it("mounts phone tools only on the owner turn, including on every hop a routine 
   vm.runInContext(js, context);
   const { startRoutineTurn, list } = context as unknown as {
     startRoutineTurn: ConstructorParameters<typeof RoutineManager>[0]["startTurn"];
-    list: (bot: typeof from, opts: Record<string, unknown> & { threadId: string }) => string[];
+    list: (fixtureBot: typeof from, opts: Record<string, unknown> & { threadId: string }) => string[];
   };
 
   const ownerTools = list(from, { threadId: from.threadId, origin: "desktop" });

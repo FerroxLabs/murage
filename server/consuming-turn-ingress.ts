@@ -78,6 +78,8 @@ export interface IngressDestination {
 export function createConsumingIngress(binding: ConsumingTurnBinding, instanceId: string, ownerToolExchange = false) {
   let issued = 0, delivered = 0, sealed = false, retired = false, ledgerRefused = false;
   const requests = new Set<string>();
+  // Engine requests withdrawn by the engine's own notifications/cancelled. A late reply for one is consumed and never released.
+  const withdrawn = new Set<string>();
   const serverRequests = new Set<string>();
   const key = (id: ProtocolId) => JSON.stringify([typeof id, id]);
   const owner = () => ownerTurnBinding(binding);
@@ -86,7 +88,7 @@ export function createConsumingIngress(binding: ConsumingTurnBinding, instanceId
     if (sealed || retired) return;
     sealed = true; ledgerRefused = memoryRefusal;
     if (pending) clearTimeout(pending.deadline);
-    pending = undefined; requests.clear(); serverRequests.clear();
+    pending = undefined; requests.clear(); withdrawn.clear(); serverRequests.clear();
     if (memoryRefusal) {
       try { binding.onLedgerRefused({ state: "checking", reason: "not-built" }); } catch { /* sealed before teardown; no fallback */ }
     }
@@ -120,7 +122,7 @@ export function createConsumingIngress(binding: ConsumingTurnBinding, instanceId
     retire(): void {
       retired = true;
       if (pending) clearTimeout(pending.deadline);
-      pending = undefined; requests.clear(); serverRequests.clear();
+      pending = undefined; requests.clear(); withdrawn.clear(); serverRequests.clear();
     },
     /** MAIN-RULING cause22-no-transport-caps: whether `id` is a call of this instance still waiting for its reply, so a relay can answer a
      * malformed reply to it with a JSON-RPC error instead of leaving it pending. Read-only; never authority (issue() still checks). */
@@ -142,6 +144,12 @@ export function createConsumingIngress(binding: ConsumingTurnBinding, instanceId
       requests.clear();
       try { return (JSON.parse(only!) as [string, ProtocolId])[1]; } catch { return undefined; }
     },
+    /** OLDWIT-BUG: the relay answered a call whose reply never held a permit (a raw reply dropped at the bound). Closes that call exactly as
+     * drop() closes a permit's call, so the engine can reuse the completed id; any owner turn or routine turn. False when nothing was in flight. */
+    completeCall(id: ProtocolId): boolean {
+      if (sealed || retired || !validProtocolId(id)) return false;
+      return requests.delete(key(id));
+    },
     /** The sole application-level bypass: seal first, then name only a request
      * this exact instance already owns. No reason, input, approval or success. */
     cancel(id: ProtocolId, write: (frame: string) => void): void {
@@ -151,7 +159,7 @@ export function createConsumingIngress(binding: ConsumingTurnBinding, instanceId
     },
     /** Observe the actual engine request before forwarding it to the child. */
     request(text: string, write: () => void, delimiter: "" | "\n" = ""): void {
-      let entered = false, undo: (() => void) | undefined;
+      let entered = false, undo: (() => void) | undefined, withdraw: string | undefined;
       try {
         guarded(() => {
           if (delimiter !== "" && delimiter !== "\n") reject();
@@ -163,14 +171,24 @@ export function createConsumingIngress(binding: ConsumingTurnBinding, instanceId
           } else if (rpc.id !== undefined) {
             const id = key(rpc.id);
             // MAIN-RULING cause22-no-transport-caps: no count of calls in flight; a repeated id is still a protocol fault.
-            if (requests.has(id)) reject();
+            // A withdrawn id stays reserved until its late reply is consumed: a reuse would take that reply for the new call's answer.
+            if (requests.has(id) || withdrawn.has(id)) reject();
             requests.add(id);
             undo = () => requests.delete(id);
+          } else if (rpc.method === "notifications/cancelled") {
+            // MCP: the engine withdrew one of its own requests and ignores any answer to it. Only an id this instance owns is retired.
+            const target = (rpc.params as { requestId?: unknown } | undefined)?.requestId;
+            if (validProtocolId(target) && requests.has(key(target))) withdraw = key(target);
           }
           // The request destination has its own concrete descriptor; this check
           // never authorizes the eventual reply or a queued write. A request carries
           // no remembered context, so held context still checking:pending defers it.
-          deferringPendingFence(() => emitConsumingTurnResponse(binding, requestDescriptor, { bytes: Buffer.byteLength(text + delimiter), refs: [], ownerProposal: ownerToolExchange, write: () => { entered = true; return write(); } }));
+          deferringPendingFence(() => emitConsumingTurnResponse(binding, requestDescriptor, { bytes: Buffer.byteLength(text + delimiter), refs: [], ownerProposal: ownerToolExchange, write: () => {
+            entered = true;
+            // Retired as the cancellation is forwarded: from here on no reply for that id is released to the engine.
+            if (withdraw !== undefined && requests.delete(withdraw)) withdrawn.add(withdraw);
+            return write();
+          } }));
         }, () => entered, "ingress.request");
       } catch (error) {
         // Not forwarded: the same request may be offered again once its check clears.
@@ -192,7 +210,7 @@ export function createConsumingIngress(binding: ConsumingTurnBinding, instanceId
         if (rpc.method && !(rpc.id === undefined
           ? ["notifications/tools/list_changed", "notifications/resources/list_changed", "notifications/resources/updated", "notifications/prompts/list_changed", "notifications/message", "notifications/progress", "notifications/cancelled"]
           : ["ping", "roots/list", "sampling/createMessage", "elicitation/create"]).includes(rpc.method)) reject();
-        if (!rpc.method && !requests.has(key(rpc.id!))) reject();
+        if (!rpc.method && !requests.has(key(rpc.id!)) && !withdrawn.has(key(rpc.id!))) reject();
         // MAIN-RULING cause22-no-transport-caps: no count of server requests in flight; a repeated id is still a protocol fault.
         if (rpc.method && rpc.id !== undefined && serverRequests.has(key(rpc.id))) reject();
         // A permit is preparation, never released engine content. Validate and
@@ -228,6 +246,12 @@ export function createConsumingIngress(binding: ConsumingTurnBinding, instanceId
         if (members.length !== accepted.revisions.length || members.some((member, i) => member.revision !== accepted.revisions[i])) reject();
         clearTimeout(accepted.deadline);
         pending = undefined;
+        if (!accepted.rpc.method && withdrawn.delete(key(accepted.rpc.id!))) {
+          // The reply to a request the engine withdrew (it may have been sent before the tool saw the cancellation): its permit is
+          // consumed and nothing is written or charged. The mount stays open; a second reply for the same id is unknown and seals.
+          delivered = envelope.sequence;
+          return;
+        }
         try {
           emitConsumingTurnResponse(binding, accepted.descriptor, { bytes: Buffer.byteLength(envelope.frame + delimiter), refs: accepted.refs, ownerProposal: ownerToolExchange, write: () => {
             entered = true;
@@ -247,13 +271,16 @@ export function createConsumingIngress(binding: ConsumingTurnBinding, instanceId
         }
       }, () => entered, "ingress.deliver");
     },
-    /** 1.0.20 revkill2: void the permit of a reply whose check did not clear in time. Nothing of it is released; a call it answered is closed. */
-    drop(): void {
-      if (!pending || sealed || retired) return;
+    /** 1.0.20 revkill2: void the permit of a reply whose check did not clear in time. Nothing of it is released; a call it answered is closed.
+     * 1.0.21 revkill3: returns that call's id (from the checked frame, enveloped or not) so the relay can answer it with the fixed error. */
+    drop(): string | number | undefined {
+      if (!pending || sealed || retired) return undefined;
       clearTimeout(pending.deadline);
       delivered = pending.sequence;
-      if (!pending.rpc.method) requests.delete(key(pending.rpc.id!));
+      const id = pending.rpc.method ? undefined : pending.rpc.id;
+      if (id !== undefined) requests.delete(key(id));
       pending = undefined;
+      return typeof id === "string" || typeof id === "number" ? id : undefined;
     },
     async accept(envelope: ReleaseEnvelope, destination: IngressDestination): Promise<void> {
       try { await destination.capacity(); }

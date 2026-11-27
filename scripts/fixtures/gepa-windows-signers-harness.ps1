@@ -30,8 +30,21 @@ function Set-Signers([string]$Root, [hashtable]$Embedded, $Catalog) {
     if ($Catalog -is [hashtable]) { foreach ($key in $Catalog.Keys) { $script:Catalog[[System.IO.Path]::GetFullPath((Join-Path $Root $key))] = $Catalog[$key] } }
     else { foreach ($key in @($Catalog)) { $script:Catalog[[System.IO.Path]::GetFullPath((Join-Path $Root $key))] = $true } }
 }
-function New-Signer([string]$Name) {
+function New-FixtureRoot {
+    $key = [System.Security.Cryptography.ECDsa]::Create()
+    $root = [System.Security.Cryptography.X509Certificates.CertificateRequest]::new('CN=Fixture Root', $key, [System.Security.Cryptography.HashAlgorithmName]::SHA256)
+    $root.CertificateExtensions.Add([System.Security.Cryptography.X509Certificates.X509BasicConstraintsExtension]::new($true, $false, 0, $true))
+    return $root.CreateSelfSigned([DateTimeOffset]::UtcNow.AddDays(-2), [DateTimeOffset]::UtcNow.AddDays(2))
+}
+$fixtureRoot = New-FixtureRoot
+$otherRoot = New-FixtureRoot
+$rootHash = [System.Security.Cryptography.HashAlgorithmName]::SHA256
+function New-Signer([string]$Name, [bool]$Alternate) {
     $request = [System.Security.Cryptography.X509Certificates.CertificateRequest]::new("CN=`"$Name`"", [System.Security.Cryptography.ECDsa]::Create(), [System.Security.Cryptography.HashAlgorithmName]::SHA256)
+    if ($Name -in @('Microsoft Corporation', 'Microsoft Windows')) {
+        $root = if ($Alternate) { $otherRoot } else { $fixtureRoot }
+        return $request.Create($root, [DateTimeOffset]::UtcNow.AddDays(-1), [DateTimeOffset]::UtcNow.AddDays(1), [Guid]::NewGuid().ToByteArray())
+    }
     return $request.CreateSelfSigned([DateTimeOffset]::UtcNow.AddDays(-1), [DateTimeOffset]::UtcNow.AddDays(1))
 }
 function New-SignerDn([string]$Subject) {
@@ -41,20 +54,31 @@ function New-SignerDn([string]$Subject) {
 # Ordinal keys: subjects differing only in case (O=microsoft corporation) must get their own certificate.
 $script:Certificates = [hashtable]::new([StringComparer]::Ordinal); $script:SubjectCertificates = [hashtable]::new([StringComparer]::Ordinal)
 function Get-SignerDn([string]$Subject) { if (-not $script:SubjectCertificates[$Subject]) { $script:SubjectCertificates[$Subject] = New-SignerDn $Subject }; return $script:SubjectCertificates[$Subject] }
-function Get-Signer([string]$Name) { if (-not $script:Certificates[$Name]) { $script:Certificates[$Name] = New-Signer $Name }; return $script:Certificates[$Name] }
+function Get-Signer([string]$Name, [bool]$Alternate = $false) { $key = "${Alternate}:$Name"; if (-not $script:Certificates[$key]) { $script:Certificates[$key] = New-Signer $Name $Alternate }; return $script:Certificates[$key] }
 $readers = {
+    $script:MicrosoftSignerRootSha256 = @($fixtureRoot.GetCertHashString($rootHash))
+    function New-MicrosoftSignerChain {
+        $chain = [System.Security.Cryptography.X509Certificates.X509Chain]::new()
+        $chain.ChainPolicy.TrustMode = [System.Security.Cryptography.X509Certificates.X509ChainTrustMode]::CustomRootTrust
+        $chain.ChainPolicy.CustomTrustStore.Add($fixtureRoot) | Out-Null
+        $chain.ChainPolicy.CustomTrustStore.Add($otherRoot) | Out-Null
+        return $chain
+    }
     function Get-AuthenticodeSignature([string]$LiteralPath) {
         $path = [System.IO.Path]::GetFullPath($LiteralPath)
         $catalog = $script:Catalog[$path]
+        if ($catalog -is [hashtable] -and $catalog.ContainsKey('Alternate')) { return [pscustomobject]@{ Status = 'Valid'; SignatureType = 'Catalog'; SignerCertificate = (Get-Signer 'Microsoft Windows' $catalog.Alternate); TimeStamperCertificate = (Get-Signer 'Timestamp') } }
         if ($catalog -is [hashtable]) { return [pscustomobject]@{ Status = $(if ($catalog.Status) { $catalog.Status } else { 'Valid' }); SignatureType = 'Catalog'; SignerCertificate = (Get-SignerDn $catalog.Subject); TimeStamperCertificate = (Get-Signer 'Timestamp') } }
         if ($catalog) { return [pscustomobject]@{ Status = 'Valid'; SignatureType = 'Catalog'; SignerCertificate = (Get-Signer 'Microsoft Windows'); TimeStamperCertificate = (Get-Signer 'Timestamp') } }
         $name = $script:Embedded[$path]
         # A full signature record: embedded signer plus what Get-AuthenticodeSignature reports for it.
         if ($name -is [hashtable]) { return [pscustomobject]@{ Status = $name.Status; SignatureType = $name.Type; SignerCertificate = (Get-SignerDn $name.Subject); TimeStamperCertificate = $(if ($name.Timestamped) { Get-Signer 'Timestamp' } else { $null }) } }
         if (-not $name) { return [pscustomobject]@{ Status = 'NotSigned'; SignatureType = 'None'; SignerCertificate = $null; TimeStamperCertificate = $null } }
-        return [pscustomobject]@{ Status = 'Valid'; SignatureType = 'Authenticode'; SignerCertificate = (Get-Signer $name); TimeStamperCertificate = (Get-Signer 'Timestamp') }
+        $alternate = $name -eq 'AlternateMicrosoft'
+        $publisher = if ($alternate) { 'Microsoft Corporation' } else { $name }
+        return [pscustomobject]@{ Status = 'Valid'; SignatureType = 'Authenticode'; SignerCertificate = (Get-Signer $publisher $alternate); TimeStamperCertificate = (Get-Signer 'Timestamp') }
     }
-    function Get-EmbeddedPublisher([string]$Path) { $value = $script:Embedded[[System.IO.Path]::GetFullPath($Path)]; if ($value -is [hashtable]) { return $value.Embedded }; return $value }
+    function Get-EmbeddedPublisher([string]$Path) { $value = $script:Embedded[[System.IO.Path]::GetFullPath($Path)]; if ($value -is [hashtable]) { return $value.Embedded }; if ($value -eq 'AlternateMicrosoft') { return 'Microsoft Corporation' }; return $value }
     # A fresh copy each call: the helper disposes what it reads. EmbeddedSubject (default Subject) is the embedded
     # signer's DN; an empty EmbeddedSubject models a file whose embedded certificate cannot be read.
     function Get-EmbeddedCertificate([string]$Path) {
@@ -65,7 +89,9 @@ $readers = {
             return [System.Security.Cryptography.X509Certificates.X509Certificate2]::new((Get-SignerDn $subject).RawData)
         }
         if (-not $value) { return $null }
-        return [System.Security.Cryptography.X509Certificates.X509Certificate2]::new((Get-Signer $value).RawData)
+        $alternate = $value -eq 'AlternateMicrosoft'
+        $publisher = if ($alternate) { 'Microsoft Corporation' } else { $value }
+        return [System.Security.Cryptography.X509Certificates.X509Certificate2]::new((Get-Signer $publisher $alternate).RawData)
     }
     if ($script:PinOverride) { $script:PinnedRuntime = $script:PinOverride }
 }
@@ -112,6 +138,20 @@ $root = New-Tree 'ours-catalog'; Set-Signers $root $signed @('_internal/python31
 $results.oursCatalog = Invoke-Gepa 'verify-windows.ps1' @{ Bundle = $root; Receipt = (Join-Path $Work 'evidence/ours-catalog.json') }
 $receipt = Get-Content -Raw -LiteralPath (Join-Path $Work 'evidence/good-True.json') -ErrorAction SilentlyContinue | ConvertFrom-Json
 $results.receipt = ($receipt | Sort-Object path | ForEach-Object { "$($_.path.Replace('\', '/'))=$($_.publisher)" }) -join ','
+
+# This alternate root has the same subject and is also trusted by the fixture chain builder.
+# One Microsoft DLL per invocation, with both roots in the fixture's trust store.
+$dll = '_internal/MSVCP140.dll'
+$root = Join-Path $Work 'root-pins'
+New-Pe (Join-Path $root 'gepa-worker.exe') 'worker'
+New-Pe (Join-Path $root $dll) 'runtime'
+foreach ($case in @('PinnedEmbedded', 'OtherEmbedded', 'PinnedCatalog', 'OtherCatalog', 'OtherEmbeddedUnderCatalog')) {
+    $embedded = if ($case -in @('OtherEmbedded', 'OtherEmbeddedUnderCatalog')) { 'AlternateMicrosoft' } else { $ms }
+    $catalog = if ($case -match 'Catalog') { @{ $dll = @{ Alternate = ($case -eq 'OtherCatalog') } } } else { @() }
+    Set-Signers $root @{ 'gepa-worker.exe' = $us; $dll = $embedded } $catalog
+    $results["${case}Verify"] = Invoke-Gepa 'verify-windows.ps1' @{ Bundle = $root; Receipt = (Join-Path $Work "evidence/$case.json") }
+    $results["${case}List"] = Invoke-Gepa 'sign-list-windows.ps1' @{ Bundle = $root; List = (Join-Path $Work "evidence/$case.txt") }
+}
 
 # 10-. Microsoft Windows Software Compatibility Publisher: admitted only for the pinned bytes of the two runtime names.
 $cp = 'Microsoft Windows Software Compatibility Publisher'
@@ -186,10 +226,14 @@ foreach ($variant in $variants.Keys) {
 $winCat = 'CN=Microsoft Windows, O=Microsoft Corporation, L=Redmond, S=Washington, C=US'
 $corpCat = 'CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US'
 $bothCatalog = @{ '_internal/VCRUNTIME140.dll' = @{ Subject = $winCat }; '_internal/vcruntime140_1.dll' = @{ Subject = $winCat } }
-$null = Invoke-Compat 'catWindows' $compatSigned $fixturePins @() $bothCatalog
+$catRoot = Invoke-Compat 'catWindows' $compatSigned $fixturePins @() $bothCatalog
+$catList = Join-Path $Work 'evidence/catWindows-list.txt'
+$listed = Get-Content -LiteralPath $catList -ErrorAction SilentlyContinue | ForEach-Object { [System.IO.Path]::GetRelativePath($catRoot, [System.IO.Path]::GetFullPath((Join-Path (Split-Path $catList) $_))).Replace('\', '/') } | Sort-Object
+$results.catWindowsListed = $listed -join ','
 $receipt = Get-Content -Raw -LiteralPath (Join-Path $Work 'evidence/catWindows.json') -ErrorAction SilentlyContinue | ConvertFrom-Json
 $results.catReceipt = ($receipt | Sort-Object path | ForEach-Object { "$($_.path.Replace('\', '/'))=$($_.publisher)" }) -join ','
 $null = Invoke-Compat 'catCorporation' $one $fixturePins @() @{ '_internal/VCRUNTIME140.dll' = @{ Subject = $corpCat } }
+$null = Invoke-Compat 'catOrganizationFallback' $one $fixturePins @() @{ '_internal/VCRUNTIME140.dll' = @{ Subject = 'O=Microsoft Corporation, C=US' } }
 $catSigners = [ordered]@{
     catOtherName = 'CN=Contoso, O=Microsoft Corporation'
     catOtherOrg = 'CN=Microsoft Windows, O=Contoso'

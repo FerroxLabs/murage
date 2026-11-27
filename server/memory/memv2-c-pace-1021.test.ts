@@ -159,9 +159,9 @@ it("V10-W: a job that throws on every step does not stop the jobs behind it; it 
   runner.wakeMemoryRevocation(() => f.db, { busy: () => false });
   await advance(30_000);
   const left = activeJobs(), errors = runner.memoryRevocationStats.errorRetries;
-  console.log(`MEMV2C V10-W jobsBehind=39 leftActive=${left} errorsIn30s=${errors} badPending=${pendingRows("bad")} marks=${count(f.db, "SELECT count(DISTINCT revoke_id) AS n FROM memory_deny_line")}`);
+  console.log(`MEMV2C V10-W jobsBehind=39 leftActive=${left} errorsIn30s=${errors} badPending=${pendingRows("bad")} marks=${count(f.db, "SELECT count(DISTINCT revoke_id) AS n FROM memory_deny_point")}`);
   expect(left).toBe(1);
-  expect(count(f.db, "SELECT count(DISTINCT revoke_id) AS n FROM memory_deny_line")).toBe(39);
+  expect(count(f.db, "SELECT count(DISTINCT revoke_id) AS n FROM memory_deny_point")).toBe(39);
   // fail closed: the failing job is still active, in flow, with its window
   expect(String(f.db.prepare("SELECT state||'/'||phase AS s FROM memory_revoke_jobs WHERE revoke_id=1").get()!.s)).toBe("active/flow");
   expect(pendingRows("bad")).toBe(1);

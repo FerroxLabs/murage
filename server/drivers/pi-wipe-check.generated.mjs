@@ -16296,6 +16296,7 @@ var RootClassifier = class {
     const s = raw.startsWith("/") ? posix3.resolve("/", cleanText(raw)) : canonicalPath(raw, this.ctx.platform);
     if (/^\/dev\/(?:null|zero|full|random|urandom|tty[^/]*|console|ptmx|fuse|std(?:in|out|err))$|^\/dev\/(?:fd|pts|shm|mqueue|net)\//.test(s)) return false;
     if (/^\/dev\/disk\/by-id\/[^/]+$/.test(s)) return true;
+    if (/^\/dev\/(?:mem|kmem)$/.test(s)) return true;
     if (/^\/dev\/(?:r?disk\d|sd[a-z]|hd[a-z]|nvme\d|mmcblk\d|vd[a-z]|xvd[a-z]|dm-\d|md\d|loop\d)/.test(s)) return true;
     let block;
     try {

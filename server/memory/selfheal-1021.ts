@@ -27,6 +27,7 @@
 // a restart carries on where it stopped. The pass is complete once both cursors reached
 // the ends taken at its start; the flag keeps the memory_records mark of that start, so data a later 1.0.20 (a rollback) left stuck is walked
 // again at the next start.
+import { anchorRevokesSql, evidenceRevokesSql } from "./deny-rule.ts";
 import type { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, renameSync } from "node:fs";
@@ -49,8 +50,11 @@ export const SELFHEAL_LIMITS: Readonly<SelfHealLimits> = Object.freeze({ receipt
 const RECEIPT_REFS_MAX = 256;
 
 /** A deny mark that still stands: its revoke is not being (or was not) undone. ?3: the revoke judged, whose own marks do not count. */
-const STANDING_MARK = (kind: string, id: string, version: string) => `EXISTS (SELECT 1 FROM memory_deny_memory k LEFT JOIN memory_revoke_jobs kj ON kj.revoke_id=k.revoke_id
-    WHERE k.kind='${kind}' AND k.id=${id} AND k.version IN (0,${version}) AND k.revoke_id IS NOT ?3 AND (kj.revoke_id IS NULL OR kj.state NOT IN ('undoing','undone')))`;
+const STANDING = "k.revoke_id IS NOT ?3 AND (kj.revoke_id IS NULL OR kj.state NOT IN ('undoing','undone'))";
+/** (1.0.23: an explicit row, or the deny rule's rows under the same revoke ids, deny-rule.ts: a source's anchor line, a record's evidence) */
+const STANDING_MARK = (kind: "record" | "source", id: string, version: string) => `(EXISTS (SELECT 1 FROM memory_deny_object k LEFT JOIN memory_revoke_jobs kj ON kj.revoke_id=k.revoke_id
+    WHERE k.kind='${kind}' AND k.id=${id} AND k.version IN (0,${version}) AND ${STANDING})
+  OR EXISTS (SELECT 1 FROM (${kind === "source" ? anchorRevokesSql(id) : evidenceRevokesSql(id, version)}) k LEFT JOIN memory_revoke_jobs kj ON kj.revoke_id=k.revoke_id WHERE ${STANDING}))`;
 /** The active version of record (?1, version ?2) when that version is an import chunk superseded only by versions with its exact words,
  * kind and scope (exactly one of them active), with no version missing between them (import.ts writes a chunk at the notebook revision, so a
  * gap is a revision that dropped it: the words came back, they were not kept), and nothing withdrew it: no tombstone on the record (any revision), no deny on its scope, no
@@ -79,9 +83,9 @@ const UNCHANGED_REIMPORT = `SELECT n.version AS target FROM memory_records o JOI
  * no deny mark on anything else, and no receipt job that will hand it more receipts (memory-revocation.ts job.revokeId). */
 const ROOT_ONLY = `SELECT NOT EXISTS (SELECT 1 FROM memory_revoke_frontier f WHERE f.revoke_id=?1 AND f.seq>0
       AND (NOT json_valid(f.node) OR json_extract(f.node,'$.kind') IS NOT 'record' OR json_extract(f.node,'$.id') IS NOT ?2))
-  AND NOT EXISTS (SELECT 1 FROM memory_deny_line WHERE revoke_id=?1) AND NOT EXISTS (SELECT 1 FROM memory_deny_range WHERE revoke_id=?1)
+  AND NOT EXISTS (SELECT 1 FROM memory_deny_point WHERE revoke_id=?1) AND NOT EXISTS (SELECT 1 FROM memory_deny_range WHERE revoke_id=?1)
   AND NOT EXISTS (SELECT 1 FROM memory_deny_session WHERE revoke_id=?1)
-  AND NOT EXISTS (SELECT 1 FROM memory_deny_memory WHERE revoke_id=?1 AND NOT (kind='record' AND id=?2 AND version=?3))
+  AND NOT EXISTS (SELECT 1 FROM memory_deny_object WHERE revoke_id=?1 AND NOT (kind='record' AND id=?2 AND version=?3))
   AND NOT EXISTS (SELECT 1 FROM memory_scope_bindings b WHERE b.subject_id='${REVOCATION_JOB_SUBJECT}' AND json_valid(b.intent) AND json_extract(b.intent,'$.revokeId')=?1) AS ok`;
 
 export interface SelfHealCounts { receiptsScanned: number; receiptsRepointed: number; refsRepointed: number; jobsScanned: number; jobsUndone: number; jobsKept: number }

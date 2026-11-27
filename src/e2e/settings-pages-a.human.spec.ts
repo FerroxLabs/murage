@@ -464,6 +464,8 @@ test("Auto stays chosen after a Tavily key is saved, and saving a key changes no
   await open(page, "webSearch");
   await dialog(page).locator("#web-search-provider").selectOption("auto");
   await expect.poll(() => fx.webSearch.provider).toBe("auto");
+  // polish-1021: a search service with no key and not chosen waits behind "Other search services".
+  await dialog(page).locator("#search-keys-heading").getByRole("button", { name: "Other search services", exact: true }).click();
   await dialog(page).locator("#tavily-search-key").fill("tvly-fixture");
   await dialog(page).locator("#search-keys-heading").getByRole("button", { name: "Save Tavily key", exact: true }).click();
   await expect.poll(() => fx.webSearch.tavilyConfigured).toBe(true);
@@ -532,8 +534,11 @@ for (const { w, h } of widths) {
         if (entry.id === "webSearch") await expect(dialog(page).locator("#web-search-provider")).toBeEnabled();
         if (entry.id === "calls") await populateCalls(page);
         if (entry.id === "skills") {
-          await expect(dialog(page).getByLabel("AssemblyAI API key")).toBeEnabled();
+          // The transcription key card left Skills (56891c6b16, Sean 11-06): no key field and no vendor name here.
           await expect(dialog(page).getByRole("button", { name: /Weekly brief/ })).toBeVisible();
+          await expect(dialog(page).locator("#voice-key-heading")).toHaveCount(0);
+          await expect(dialog(page).getByLabel("Your own transcription key")).toHaveCount(0);
+          await expect(dialog(page)).not.toContainText("AssemblyAI");
         }
         if (entry.id === "models") await expect(dialog(page).locator("[data-engine-row]")).toHaveCount(3);
         if (entry.id === "memory") {
@@ -710,6 +715,7 @@ test("web search: failed key save keeps the input and retry persists only the ke
   await mount(page, "advanced");
   await open(page, "webSearch");
   const card = dialog(page).locator("#search-keys-heading");
+  await card.getByRole("button", { name: "Other search services", exact: true }).click();
   const key = card.locator("#tavily-search-key");
   await key.fill("tvly-retry-fixture");
   fx.failNext = "web-search-key";

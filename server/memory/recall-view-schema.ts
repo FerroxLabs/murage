@@ -336,6 +336,31 @@ export function dropLeftoverRecallViews(db: DatabaseSync): number|undefined {
     throw error;
   }
 }
+/** 13 -> 14 (q1023-oneindex; MAIN: the shared bump 14 is q1023-denyrule's and oneindex adds its step to the same migration). Runs inside
+ *  the one schema transaction of migrateMemorySchema, after denyRuleUpgradeRows. Recall reads the one shared index through the computed
+ *  scope set (oneindex.ts), so every per-view copy goes in that transaction, forget work owed or not (dropLeftoverRecallViews waits while
+ *  a walk is owed; a 1.0.22 file with a stuck revoke queue never dropped them). PRIVACY: while a forget's walk is owed its words cannot be
+ *  told apart from live ones, so EVERY term row is deleted with secure_delete ON (freed pages zeroed) before the tables drop; the other
+ *  derived tables hold ids only. The tables come back empty, the storage meter reads 0 and the upgrade mark is written with skipped=1
+ *  (warm-active-only: a view is built only for a reader that asks). A crash before the commit leaves the file at 13 with its views. */
+export function dropRecallViewsAtSchema14(db: DatabaseSync): { terms: number; views: number } {
+  if(!db.isTransaction)throw new Error('MEMORY_RECALL_DROP_NO_TRANSACTION');
+  if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='memory_recall_views'").get())return { terms: 0, views: 0 };
+  const secure=Number((db.prepare('PRAGMA secure_delete').get() as {secure_delete?:number}|undefined)?.secure_delete??0);
+  const restore=()=>db.exec(`PRAGMA secure_delete=${secure===2?'FAST':secure?'ON':'OFF'}`);
+  const free=()=>Number((db.prepare('PRAGMA freelist_count').get() as {freelist_count?:number}|undefined)?.freelist_count??0);
+  const before=free(),views=Number((db.prepare('SELECT count(*) AS n FROM memory_recall_views').get() as {n:number}).n);
+  let terms=0;
+  db.exec('PRAGMA secure_delete=ON');
+  try {terms=Number(db.prepare('DELETE FROM memory_recall_view_terms').run().changes);for(const table of RECALL_DERIVED_TABLES)db.exec(`DROP TABLE IF EXISTS ${table}`);}
+  finally {restore();}
+  db.exec(RECALL_VIEW_SCHEMA);
+  db.exec('UPDATE memory_recall_storage SET bytes=0 WHERE id=1');
+  db.exec("CREATE TABLE IF NOT EXISTS transcript_index_state(name TEXT PRIMARY KEY, done INTEGER NOT NULL, cursor INTEGER NOT NULL, skipped INTEGER NOT NULL) WITHOUT ROWID");
+  db.prepare('DELETE FROM transcript_index_state WHERE name>=? AND name<?').run(BUILT,BUILT.slice(0,-1)+';');
+  db.prepare('INSERT OR REPLACE INTO transcript_index_state(name,done,cursor,skipped) VALUES(?,1,?,1)').run(RECALL_UPGRADE_MARK,Math.max(0,free()-before));
+  return { terms, views };
+}
 export function ensureRecallViewSchema(db: DatabaseSync) {
   if(!restoreDroppedPending(db))db.exec(RECALL_VIEW_SCHEMA);
   dropLeftoverRecallViews(db);

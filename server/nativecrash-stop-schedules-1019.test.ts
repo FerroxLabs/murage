@@ -78,6 +78,8 @@ async function setup(opts: { holdBrowser?: boolean; holdLease?: boolean; holdSto
     transaction: (fn: (db: unknown) => void) => fn({}), captureSource: noop, memoryDispatches: new Map(),
     store: { markTurnToolsUnrecorded: noop, appendMessage, setTaskActivity: noop }, watchdog: { settle: noop, settleSetup: noop },
     refusedLeases, admittedLedgerLeases: new Map(), ledgerCompletionSources: new WeakMap(), ledgerLeasesByAdmission: new WeakMap(),
+    // N5: the lease reads the engine-command marks the direct dispatch writes; none here, so the refusal path is the ordinary one
+    dispatchedEngineCommands: new WeakMap(),
     ledgerProviderInstances: new WeakMap(), internalTurnOwners: new Map(), revokeInternalGeneration: noop, retireProviderTurn: noop,
     sendNoticeLine: (notice: string) => ({ notice }), murageLine: (m: unknown) => m, randomUUID: () => "uuid", Error,
     projectTurnLeases: { abandon: noop, markStopAsked: noop, releaseClosed: noop, markStopRequested: noop }, trackStopAskedInterrupt: noop, closeTurnLineage: noop, directRuns,

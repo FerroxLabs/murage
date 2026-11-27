@@ -54,6 +54,7 @@ const GENERAL: SettingsCard[] = [
 // ---- Calls (1.0.19 shell: the page the notifications card's calls part moved to) ----
 const CALLS: SettingsCard[] = [
   card("calls", "calls", "calls-settings-title", { keywords: ["calls", "call history", "off for today"] }),
+  card("phone-calls", "calls", "phone-calls-heading", { idSection: "connections", keywords: ["phone calls", "call a business", "make a call", "vapi", "voice account", "caller", "outbound calls", "phone number"] }),
 ];
 
 // ---- Bots (L4) ----
@@ -120,7 +121,6 @@ const TOOLS: SettingsCard[] = [
 const REACH: SettingsCard[] = [
   card("apps", "connections", "connections-heading", { keywords: ["connected apps", "apps", "connections", "integrations", "gmail", "notion", "keys", "api"] }),
   card("bot-email", "connections", "bot-email-heading", { keywords: ["bot email", "email", "mail", "inbox", "address", "agentmail", "send email", "flux"] }),
-  card("phone-calls", "connections", "phone-calls-heading", { keywords: ["phone calls", "call a business", "make a call", "vapi", "voice account", "caller", "outbound calls", "phone number"] }),
   card("mcp", "connections", "mcp-servers-heading", { keywords: ["mcp", "mcp servers", "servers"], advanced: true }),
   card("claude-code", "connections", "claude-code-import-heading", { keywords: ["claude code", "claude code setup", "import", "copy", "bring", "sync"], advanced: true }),
   card("telegram", "connections", "telegram-settings-title", { idSection: "channels", keywords: ["telegram", "bot token", "botfather", "pair", "messaging", "channels"] }),

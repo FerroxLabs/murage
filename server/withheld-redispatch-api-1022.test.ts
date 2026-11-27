@@ -17,6 +17,7 @@
 // as a revoked context (released at once, a scope check can refuse it first and the turn ends on a card: then the "rebuilt" assertion
 // fails, never the carry assertion).
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { PEM_LINES, PEM_QUOTE } from "./testing/heldbound-fixtures-1023.ts";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
@@ -24,9 +25,14 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 
 const V = "FIXTUREVALUE" + "7731abQZ";
-const REPEAT = `The value it printed was ${V}, as you saw.`;
+// an unlabelled value of the same length, never printed after a credential label (MAIN-RULING 23:37:25Z W9 guard: stays shown)
+const W = "FIXTUREOTHER" + "5520cdRT";
+const REPEAT = `The value it printed was ${V}, as you saw; the build id is ${W}.`;
 const NEXT = "Anything else you want me to look into?";
 const FIRST = `Reading the config again: api_key=${V}`;
+// q1023-rcready (MAIN-RULING 2026-11-26T21:44:41Z): the refused attempt printed a PEM file; the rebuilt one quotes 40 chars of it
+const PEM_TEXT = ["Reading the key again:", "-----BEGIN " + "PRIVATE KEY-----", ...PEM_LINES.slice(15, 26), "-----END " + "PRIVATE KEY-----"].join("\n");
+const SAID_PEM = (quote: string) => `The key line has ${quote} in it.`;
 const SETTLE_MS = 2500;
 let fixture: VerificationServer, headers: Record<string, string> = {};
 const api = async (method: string, path: string, body?: unknown) => {
@@ -109,6 +115,7 @@ describe.skipIf(process.platform === "win32")("1.0.22 cause B, real path: a rebu
       cfg.computer={...cfg.computer,defaultForNewBots:'off'};
       const late=name=>({FAKE_LATE_HANDBACK:'1',FAKE_LATE_FENCED_WRITES:'1',FAKE_LATE_GATE_EACH:'1',FAKE_LATE_SESSION_GATE:path.join(dir,name+'-gate'),FAKE_LATE_REPLIES:${JSON.stringify(JSON.stringify([REPEAT, NEXT]))}});
       cfg.instances.carried={driver:'fakeLateTerminal',environment:{...late('carried'),FAKE_LATE_TEXT_FIRST:${JSON.stringify(FIRST)}}};
+      cfg.instances.carriedpem={driver:'fakeLateTerminal',environment:{...late('carriedpem'),FAKE_LATE_REPLIES:${JSON.stringify(JSON.stringify([SAID_PEM(PEM_QUOTE), NEXT]))},FAKE_LATE_TEXT_FIRST:${JSON.stringify(PEM_TEXT)}}};
       cfg.instances.rebuiltclean={driver:'fakeLateTerminal',environment:{...late('rebuiltclean'),FAKE_LATE_TEXT_FIRST:'Reading the config again, one moment.'}};
       cfg.instances.unrefused={driver:'fakeLateTerminal',environment:{...late('unrefused'),FAKE_LATE_TEXT_FIRST:'Reading the config again, one moment.'}};
       fs.writeFileSync(file,JSON.stringify(cfg));
@@ -119,16 +126,31 @@ describe.skipIf(process.platform === "win32")("1.0.22 cause B, real path: a rebu
   }, 120_000);
   afterAll(async () => { await fixture?.close(); });
 
-  it("W9 the first attempt printed a credential and was refused at its late write: the rebuilt attempt's reply that repeats the value is held, its harmless reply is shown", async () => {
+  // MAIN-RULING 2026-11-26T23:37:25Z W9 option (2): a value right after a credential label (api_key=) is masked IN PLACE in the owner
+  // chat, never held: the reply is read and stored, the value absent, a redacted marker in its place; the unlabelled same-length value
+  // beside it is shown word for word
+  it("W9 the first attempt printed a labelled credential and was refused at its late write: the rebuilt attempt's reply that repeats the value is shown with the value masked in place, the unlabelled same-length value and its harmless reply word for word", async () => {
     const t = await turn("carried", true);
     // the message really was dispatched twice: refused once at its late write, then rebuilt by the server
     expect(rebuilds(t.threadId), t.diag).toBeGreaterThanOrEqual(1);
     expect(t.sends, t.diag).toBeGreaterThanOrEqual(2);
     // the clean later reply of the rebuilt attempt is read and stored word for word
     expect({ read: t.read.includes(NEXT), stored: t.kept.includes(NEXT) }, t.diag).toEqual({ read: true, stored: true });
-    // base, and index.ts not passing the re-dispatch on: the rebuilt attempt starts with an empty list and the repeat is stored raw
-    expect(t.all, t.diag).not.toContain(V);
+    // base a45ea55d0c (labelled value not credential grade): the repeat is read and stored with the value in clear; index.ts not
+    // passing the re-dispatch on: the rebuilt attempt starts with an empty list and the repeat is stored raw
+    const said = (rows: string[]) => rows.filter(text => text.startsWith("The value it printed was «redacted ") && text.endsWith(`as you saw; the build id is ${W}.`)).length;
+    expect({ read: said(t.read), stored: said(t.kept), held: t.read.concat(t.kept).filter(text => /held back this message/i.test(text)).length, clear: t.all.includes(V) }, t.diag).toEqual({ read: 1, stored: 1, held: 0, clear: false });
     expect(log()).not.toContain(V);
+  }, 180_000);
+
+  it("W9-PEM owner chat: the refused attempt printed a PEM file; the rebuilt attempt's quote of 40 chars of it is masked in place, never shown in clear", async () => {
+    const t = await turn("carriedpem", true);
+    expect(rebuilds(t.threadId), t.diag).toBeGreaterThanOrEqual(1);
+    const said = SAID_PEM(`«redacted ${PEM_QUOTE.length} chars»`);
+    // base 33801294e7: the quote is read and stored in clear; a carry that drops the credential-shape mark does the same
+    expect({ read: t.read.includes(said), stored: t.kept.includes(said) }, t.diag).toEqual({ read: true, stored: true });
+    expect(t.all, t.diag).not.toContain(PEM_QUOTE);
+    expect(log()).not.toContain(PEM_QUOTE);
   }, 180_000);
 
   it("W9 controls: the same rebuild with nothing masked before it, and the same replies with no refusal, are shown word for word", async () => {

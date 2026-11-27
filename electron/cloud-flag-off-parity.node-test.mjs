@@ -25,7 +25,8 @@ const snapshot = JSON.parse(read("ipc-channels.flag-off.snapshot.json"));
 const localHandles = ["browser-popout:close", "browser-popout:open", "browser-popout:state-now"];
 // The window follows a restarted engine (server-follow.mjs, 1.0.19 port fallback): two main-window-only listeners and two bridge members.
 const localOns = ["desktop:open-chat", "desktop:server-launch"];
-const localBridgeMembers = ["reportOpenChat()", "serverLaunch", "browserPopout", "browserPopout.close()", "browserPopout.currentState()", "browserPopout.onState()", "browserPopout.open()"];
+const localBridgeMembers = ["reportOpenChat()", "serverLaunch", "browserPopout", "browserPopout.close()", "browserPopout.currentState()", "browserPopout.onState()", "browserPopout.open()", "storeBuild"];
+// Row 50 (star prompt): storeBuild tells the page it is a Mac App Store or Windows Store build (main passes --murage-store=1), so the star card stays hidden there.
 const MAIN_ORIGIN = "http://127.0.0.1:8799";
 
 function bridgeMembers({ cloud }) {
@@ -62,8 +63,10 @@ test("flag on adds only the Cloud pairing and engine sign-in members to the brid
   assert.deepEqual(on.filter((member) => !off.includes(member)), [
     "cloudEngineLogin", "cloudEngineLogin.input()", "cloudEngineLogin.onClosed()", "cloudEngineLogin.onData()", "cloudEngineLogin.openLink()", "cloudEngineLogin.start()", "cloudEngineLogin.stop()",
     "cloudHome", "cloudHome.connectCancel()", "cloudHome.connectPaste()", "cloudHome.connectStart()", "cloudHome.connectStatus()", "cloudHome.disconnect()",
+    // CONTRACT-REQ 3217 (cl-lend-a4): the main window's "Lend this computer" entry, flag on only; the flag-off test above keeps them out.
+    "cloudHome.lendOpenApproval()", "cloudHome.lendState()",
     // MAIN RULING 5e20ce2770: Cloud sign-in offers now reach the existing Connect flow.
-    "cloudHome.listBots()", "cloudHome.listHomes()", "cloudHome.onLinkEvent()", "cloudHome.onLive()", "cloudHome.onShowConnect()", "cloudHome.onSignInRequested()", "cloudHome.open()", "cloudHome.state()",
+    "cloudHome.listBots()", "cloudHome.listEngines()", "cloudHome.listHomes()", "cloudHome.onLinkEvent()", "cloudHome.onLive()", "cloudHome.onShowConnect()", "cloudHome.onSignInRequested()", "cloudHome.open()", "cloudHome.state()",
   ]);
 });
 

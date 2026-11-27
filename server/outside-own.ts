@@ -82,7 +82,7 @@ export function ownToolMark(tool: string): OutsideSource | null {
   // Skill management files a local proposal; it does not read outside words
   // or activate the proposed skill. Its managed approval and clean-settle
   // checks still govern activation, and an existing outside mark stays put.
-  if (tool === "skill_manage") return null;
+  if (tool === "skill_manage" || tool === "skill_switch") return null;
   if (F1_READERS.has(tool) && anyOwnWrite()) return "earlier turn";
   if (READ_CLEAN.has(tool)) return null;
   if (RELEASE_JUDGED.has(tool)) return null;
@@ -110,7 +110,7 @@ const POSTS: Readonly<Record<string, string>> = {
   "/api/internal/ask-user": "ask_user", "/api/internal/voice-note": "send_voice_note", "/api/internal/stop-line-allowance": "allow_for_task",
   "/api/internal/generate-image": "generate_image", "/api/internal/resolve-image-reference": "resolve_image_reference",
   "/api/internal/register-artifact": "register_artifact", "/api/internal/publish-site": "publish_site", "/api/internal/take-down-site": "take_down_site",
-  "/api/internal/web-search": "web_search", "/api/internal/skills/stage": "skill_manage", "/api/internal/venue/read-messages": "venue_read_messages",
+  "/api/internal/web-search": "web_search", "/api/internal/skills/stage": "skill_manage", "/api/internal/skills/switch": "skill_switch", "/api/internal/venue/read-messages": "venue_read_messages",
   "/api/internal/venue/post": "venue_post",
   "/api/internal/needs-owner-now": "needs_owner_now",
   "/api/internal/room-share/ask": "ask_owner_to_share", "/api/internal/connectors/request": "connectors_request",

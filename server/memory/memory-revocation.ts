@@ -38,13 +38,14 @@ import { reconcilePipStances } from "./pip-stance.ts";
 import { armDeadline, bumpMemoVersion, memoVersion, onWake, wakeProbe } from "./revoke-wake.ts";
 import { onWake as onCommitWake, WAKE_PRIORITY } from "./wake.ts";
 import { revokeBackoffDueMs, revokeJobFailures, WINDOW_WAKE } from "./revoke-marker.ts";
-import { beginRevokeMeasure, budgetedMarkerSlice, chargeRevokeRows, endRevokeMeasure, floorMarkerSlice, noteRevokeClosing, REVOKE_IDLE_CLOSING, revokeFloorRows, revokeIdleClosingWaitMs, revokeFloorWaitMs, revokePaceNeed, revokePaceRows, revokePaceWaitMs, revokeSliceNeed, revokeWriteWaitMs } from "./revoke-budget.ts";
+import { beginRevokeMeasure, budgetedMarkerSlice, chargeRevokeRows, endRevokeMeasure, floorMarkerSlice, noteRevokeClosing, REVOKE_IDLE_CLOSING, revokeClosingWaitMs, revokeFloorRows, revokeIdleClosingWaitMs, revokeFloorWaitMs, revokePaceNeed, revokePaceRows, revokePaceWaitMs, revokeSliceNeed, revokeWriteWaitMs } from "./revoke-budget.ts";
 import { clearOrphanPending, enqueueReceipts, markerSlice, markerWorkPending, releaseHold, totalChanges } from "./revoke-marker.ts";
 import { coverReceiptChanges } from "./recall-view-schema.ts";
 import { setFlipWake } from "./receipt-outputs.ts";
 import { setSendFenceDeps } from "./send-fence-deps.ts";
 import { MARKER_SLICE_ROWS, PENDING_ALL_SCOPES, PENDING_ALL_THREADS } from "./lineage-types.ts";
 import { bumpDenyGeneration } from "./revoke-marker.ts";
+import { LATE_REVOKE } from "./late-revoke.ts";
 import { recordCounter } from "../health/counters.ts";
 import { noteRevocationJobCreated, noteRevocationJobEnded, noteRevocationQueueEmpty } from "../health/pending-revocations.ts";
 
@@ -1073,7 +1074,7 @@ const START_ROWS = 64, MIN_ROWS = 8, MAX_ROWS = 4096, LOCK_RETRY_MS = 1000, RETR
 export type RevocationRunnerOptions = { admit?: () => Promise<void>; busy?: () => boolean; sliceMs?: number; pauseMs?: number; busyPauseMs?: number; retryMs?: number };
 /** maxSliceMs is the whole slice, its COMMIT included (on a file database that can carry SQLite's WAL auto-checkpoint, a disk cost
  * every writer shares); maxWorkMs is this module's own work in a slice, before the COMMIT. */
-export const memoryRevocationStats = { slices: 0, maxSliceMs: 0, maxWorkMs: 0, busyPauses: 0, errorRetries: 0, lockedRetries: 0, workMs: 0, pauseMs: 0, maxJobBytes: 0, lateSlices: 0, markerSlices: 0, budgetWaits: 0, markerYields: 0, floorSlices: 0, jobBackoffs: 0, storageParks: 0, storageResets: 0, parkedNow: 0, idlePauses: 0, idleClosingSlices: 0, idleClosingWaits: 0, orphanPendingCleared: 0 };
+export const memoryRevocationStats = { slices: 0, maxSliceMs: 0, maxWorkMs: 0, busyPauses: 0, errorRetries: 0, lockedRetries: 0, workMs: 0, pauseMs: 0, maxJobBytes: 0, lateSlices: 0, markerSlices: 0, budgetWaits: 0, markerYields: 0, floorSlices: 0, jobBackoffs: 0, storageParks: 0, storageResets: 0, parkedNow: 0, idlePauses: 0, idleClosingSlices: 0, idleClosingWaits: 0, liveClosingWaits: 0, orphanPendingCleared: 0 };
 // 1.0.22 fix1022-revoke-ioerr: a storage failure (SQLITE_IOERR, _CORRUPT, _NOTADB: "disk I/O error") is not a lock: a retry on the same
 // connection meets it again. 1.0.21 retried it forever (70+ "trying again" lines in the field), and the job row it could not end held every
 // chat's memory at checking:pending. After REVOKE_STORAGE_PARK_AFTER failures in a row the runner parks: the job row stays (its holds stay,
@@ -1254,13 +1255,20 @@ async function tickOnce(): Promise<void> {
     // q1022-closing-batch (revoke-budget.ts REVOKE_IDLE_CLOSING): closing work on an idle minute with no live turn runs `batch` slices in
     // one transaction and pauses 3x that: the same duty and rows a minute, 1/batch of the COMMITs and of their hot-page log frames
     const batch = closingNow && !turnLive && fenceWaiters === 0 && quiet ? Math.max(1, Math.floor(REVOKE_IDLE_CLOSING.batch)) : 1;
-    noteRevokeClosing(closingNow, batch > 1);
+    // `waited`: a reader is held under this walk (a turn on a window, fence-pending.ts)
+    noteRevokeClosing(closingNow, batch > 1, fenceWaiters > 0);
     // CLOSING-1022 (revoke-budget.ts revokeIdleClosingWaitMs): idle closing work waits for its wall-clock byte budget. A ledger wait (gate):
     // every wake (any commit on the handle, a turn's or a waiter's) ticks again at once, and a live turn or a waiter is never paced here
     if (batch > 1) {
       const paceIdle = revokeIdleClosingWaitMs();
       if (paceIdle > 0) { memoryRevocationStats.idleClosingWaits++; schedule(Math.max(1, Math.ceil(paceIdle)), true); return; }
       memoryRevocationStats.idleClosingSlices++;
+    } else if (closingNow && fenceWaiters === 0) {
+      // q1023-leftout (revoke-budget.ts REVOKE_LIVE_CLOSING): closing work on a minute that is not idle (a turn live, or the owner between
+      // two turns) with no turn waiting on a window keeps its own wall-clock byte budget: the owner's own turn reads the durable rows, so
+      // this walk holds nobody and gates only its own next tick
+      const paceLive = revokeClosingWaitMs();
+      if (paceLive > 0) { memoryRevocationStats.liveClosingWaits++; schedule(Math.max(1, Math.ceil(paceLive)), true); return; }
     }
     // the pace (revoke-budget.ts r3.5) holds every transaction of the runner, job steps and late builds too: none starts while its minute is
     // full. V8, the floor: closing work still moves REVOKE_CLOSING_FLOOR rows a minute through a shut ledger (floorMarkerSlice).
@@ -1440,28 +1448,47 @@ export function drainRevokeMarker(db: DatabaseSync, maxSlices = 50_000_000): { s
  * frontier row (revoke-marker.ts tidyStep's own precondition; an inherit hold pushes a frontier row and sends the revoke back to 'mark').
  * Before that nothing goes early: a mark into a thread can come from any frontier node. Its own background transaction (bounded lock wait,
  * re-checked inside), measured into the revoke pace like any runner commit, at most WAITED_PENDING_ROWS rows a call and
- * WAITED_PENDING_ROWS_PER_MIN a minute for the whole process (every waiter shares it). Busy or any error deletes nothing (the wait goes on).
- * True when it deleted a row. */
+ * WAITED_PENDING_ROWS_PER_MIN in any rolling minute for the whole process (every waiter shares it). Busy or any error deletes nothing (the
+ * wait goes on). 1.0.21 closer2: the '*' rows always count once there is a target (no any-scope pick: it would examine the whole backlog,
+ * Astra H1). True when it deleted a row. */
 export const WAITED_PENDING_ROWS = 32;
 export const WAITED_PENDING_ROWS_PER_MIN = 256;
+export const WAITED_EXAMINE_ROWS = 256;
 const WAITED_WINDOW_MS = 60_000;
-let waitedFrom = 0, waitedRows = 0;
-export function resetWaitedPendingAllowance(): void { waitedFrom = 0; waitedRows = 0; }
-const READY_REVOKE = "SELECT 1 FROM memory_revoke_jobs j WHERE j.revoke_id=p.revoke_id AND j.state='active' AND j.phase='tidy' AND NOT EXISTS (SELECT 1 FROM memory_revoke_frontier f WHERE f.revoke_id=j.revoke_id)";
+// 1.0.21 closer2 (C2): a rolling minute of (time, rows) charges, never a fixed window (two windows across a boundary admitted 512 rows in 60 s).
+// At most WAITED_PENDING_ROWS_PER_MIN entries: each charge is at least one row.
+const waitedLog: Array<{ at: number; rows: number }> = [];
+export function resetWaitedPendingAllowance(): void { waitedLog.length = 0; }
+function waitedInMinute(now: number): number {
+  while (waitedLog.length && now - waitedLog[0].at >= WAITED_WINDOW_MS) waitedLog.shift();
+  let rows = 0;
+  for (const entry of waitedLog) rows += entry.rows;
+  return rows;
+}
+// 1.0.21 closer2 (C3): every mark written = active, no frontier row and no hold row (revoke-marker.ts HOLD_PREFIX 'hold:'), in 'tidy' or in the
+// 'mark'/'hold' it still reads until the paced runner's next ticks: markStep with no frontier row goes to 'hold', and 'hold' with no hold row and
+// no frontier row goes to 'tidy', with no mark written in between. A frontier row (still walking, or an inherit since), a hold or an unread late note keeps the row.
+const READY_REVOKE = "SELECT 1 FROM memory_revoke_jobs j WHERE j.revoke_id=p.revoke_id AND j.state='active' AND j.phase IN ('mark','hold','tidy') AND NOT EXISTS (SELECT 1 FROM memory_revoke_frontier f WHERE f.revoke_id=j.revoke_id) AND NOT EXISTS (SELECT 1 FROM memory_revoke_reached h WHERE h.revoke_id=j.revoke_id AND h.thread_id>='hold:' AND h.thread_id<'hold;')"
+  // 1.0.23 D3 (FABLE 067e8a15c9 HIGH-1 on the denyfable lineage; ASTRA precheck of cbd526caf8 here): a late note past the job's place in the
+  // shared list (revoke-marker.ts LATE_REVOKE, the job's cursor c.late) is a child written under its window that its hold step has not
+  // looked up again yet; its mark may still be owed, so the pending row that holds it is not closed before the rescan.
+  + ` AND NOT EXISTS (SELECT 1 FROM memory_revoke_reached l WHERE l.revoke_id=${LATE_REVOKE} AND l.thread_id>='late:' AND l.thread_id<'late;' AND l.thread_id>coalesce(CASE WHEN json_valid(j.cursor) THEN json_extract(j.cursor,'$.late') END,''))`;
 export function closeWaitedPending(db: DatabaseSync, threads: readonly string[], scopes: readonly string[]): boolean {
   if (db.isTransaction || (!threads.length && !scopes.length)) return false;
   const now = performance.now();
-  if (now - waitedFrom >= WAITED_WINDOW_MS) { waitedFrom = now; waitedRows = 0; }
-  const room = Math.min(WAITED_PENDING_ROWS, WAITED_PENDING_ROWS_PER_MIN - waitedRows);
+  const room = Math.min(WAITED_PENDING_ROWS, WAITED_PENDING_ROWS_PER_MIN - waitedInMinute(now));
   if (room <= 0) return false;
-  const pick = (table: "memory_deny_pending" | "memory_deny_pending_scope", column: string, all: string, keys: readonly string[], n: number) => keys.length && n > 0
-    ? st(db, `SELECT p.${column} AS k,p.since_lsn AS s,p.revoke_id AS r FROM ${table} p WHERE p.${column} IN (SELECT value FROM json_each(?1) UNION SELECT ?2) AND EXISTS (${READY_REVOKE}) LIMIT ?3`)
-      .all(JSON.stringify(keys), all, n) : [];
+  // the '*' row of either table counts for every target (deny-read.ts memoryPendingSince reads both), so it is always a candidate. At most
+  // WAITED_EXAMINE_ROWS raw rows per table are examined BEFORE the READY guard (as deny-read.ts rawPending): a backlog of revokes still
+  // walking costs a bounded read and charges nothing; a ready row past it waits for the paced tidy (fail closed). Astra H1.
+  const pick = (table: "memory_deny_pending" | "memory_deny_pending_scope", column: string, all: string, keys: readonly string[], n: number) => n <= 0 ? []
+    : st(db, `WITH p AS MATERIALIZED (SELECT ${column},since_lsn,revoke_id FROM ${table} WHERE ${column} IN (SELECT value FROM json_each(?1) UNION SELECT ?2) LIMIT ?4) SELECT p.${column} AS k,p.since_lsn AS s,p.revoke_id AS r FROM p WHERE EXISTS (${READY_REVOKE}) LIMIT ?3`)
+      .all(JSON.stringify(keys), all, n, WAITED_EXAMINE_ROWS);
   try {
     const rows = pick("memory_deny_pending", "thread_id", PENDING_ALL_THREADS, threads, room);
     const scoped = pick("memory_deny_pending_scope", "scope_id", PENDING_ALL_SCOPES, scopes, room - rows.length);
     if (!rows.length && !scoped.length) return false;
-    waitedRows += rows.length + scoped.length; // charged before the write: a failed attempt still spends its share
+    waitedLog.push({ at: now, rows: rows.length + scoped.length }); // charged before the write: a failed attempt still spends its share
     beginBackground(db, "waited-pending");
     let measure: ReturnType<typeof beginRevokeMeasure> | null = null, gone = 0;
     try {

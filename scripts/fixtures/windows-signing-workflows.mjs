@@ -77,7 +77,10 @@ export function signingWorkflowFixture() {
       "azure-client-id": "${{ secrets.AZURE_CLIENT_ID }}", "azure-client-secret": "${{ secrets.AZURE_CLIENT_SECRET }}", "files-folder": "fixture" } },
     { run: "pnpm package:win", env: { NODE_OPTIONS: "--max-old-space-size=6144", ...Object.fromEntries(azureSigningKeys.map(key => [key, `\${{ secrets.${key} }}`])) } },
   ] } } };
-  workflows["release.yml"].jobs.windows.steps[1].env.MURAGE_TYPECHECK_CAP_MIB = "8192";
+  Object.assign(workflows["release.yml"].jobs.windows.steps[1].env, {
+    NODE_OPTIONS: "--max-old-space-size=8192",
+    MURAGE_TYPECHECK_CAP_MIB: "8192",
+  });
   return workflows;
 }
 
@@ -101,6 +104,8 @@ export const signingWorkflowViolations = [
     [`${file} extra env`, workflows => job(workflows, file).steps[1].env.FIXTURE = "1"],
     [`${file} preload NODE_OPTIONS`, workflows => job(workflows, file).steps[1].env.NODE_OPTIONS = "--require=fixture.cjs"],
   ]),
+  ["non-numeric release compiler cap", workflows => job(workflows, "release.yml").steps[1].env.MURAGE_TYPECHECK_CAP_MIB = "fixture"],
+  ["release compiler cap outside release.yml", workflows => job(workflows, "package-win.yml").steps[1].env.MURAGE_TYPECHECK_CAP_MIB = "8192"],
   ["unexpected release compiler cap", workflows => job(workflows, "release.yml").steps[1].env.MURAGE_TYPECHECK_CAP_MIB = "8193"],
   ["release compiler cap in package-win.yml", workflows => job(workflows, "package-win.yml").steps[1].env.MURAGE_TYPECHECK_CAP_MIB = "8192"],
   ...["gepa-intel-qualification.yml", "other.yml"].flatMap(file => [

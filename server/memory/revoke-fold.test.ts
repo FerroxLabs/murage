@@ -89,7 +89,7 @@ describe("T1 backlog fold", () => {
       drainAll(db);
       expect(n(db, "SELECT count(*) AS n FROM memory_revoke_jobs WHERE revoke_id IN (SELECT value FROM json_each(?))", JSON.stringify(jobs))).toBe(0);
       expect(n(db, "SELECT count(*) AS n FROM memory_deny_pending WHERE revoke_id=?", B!.r)).toBe(0);
-      expect(n(db, "SELECT count(*) AS n FROM memory_deny_memory WHERE kind='record' AND id=?", SHARED.id)).toBeGreaterThanOrEqual(1);
+      expect(n(db, "SELECT count(*) AS n FROM memory_deny_object WHERE kind='record' AND id=?", SHARED.id)).toBeGreaterThanOrEqual(1);
     } finally { fx.close(); }
   });
 
@@ -103,9 +103,9 @@ describe("T1 backlog fold", () => {
       try { drainAll(b.fx.db); } finally { REVOKE_FOLD.enabled = true; }
       expect(foldJob(b.fx.db)).toHaveLength(0);
       const set = (db: Db, sql: string) => new Set((db.prepare(sql).all() as Array<{ k: string }>).map(r => r.k));
-      const lines = "SELECT DISTINCT thread_id||':'||lsn AS k FROM memory_deny_line WHERE revoke_id>0";
+      const lines = "SELECT DISTINCT thread_id||':'||lsn AS k FROM memory_deny_point WHERE revoke_id>0";
       const sessions = "SELECT DISTINCT thread_id||':'||driver_instance||':'||native_session AS k FROM memory_deny_session";
-      const memory = "SELECT DISTINCT kind||':'||id||':'||version AS k FROM memory_deny_memory";
+      const memory = "SELECT DISTINCT kind||':'||id||':'||version AS k FROM memory_deny_object";
       expect(set(a.fx.db, lines)).toEqual(set(b.fx.db, lines));
       expect(set(a.fx.db, sessions)).toEqual(set(b.fx.db, sessions));
       for (const k of set(b.fx.db, memory)) expect(set(a.fx.db, memory).has(k)).toBe(true);
@@ -177,7 +177,7 @@ describe("T3 undo", () => {
       drainAll(db);
       tx(db, () => undoRevoke(db, F));
       drainAll(db);
-      expect(n(db, "SELECT count(*) AS n FROM memory_deny_memory WHERE id=? AND revoke_id=?", SHARED.id, B)).toBe(1);
+      expect(n(db, "SELECT count(*) AS n FROM memory_deny_object WHERE id=? AND revoke_id=?", SHARED.id, B)).toBe(1);
       // B pruned (a later job is newer): still refused
       expect(n(db, "SELECT count(*) AS n FROM memory_revoke_jobs WHERE revoke_id=?", B)).toBe(0);
       refused(B); refused(jobs[1]!);
@@ -188,7 +188,7 @@ describe("T3 undo", () => {
       INHERIT_CLOSE.inline = false;
       try { tx(db, () => inheritMarks(db, { kind: "line", threadId: "late", lsn: 4000 }, [], [{ threadId: THREADS[0]!, from: 10, to: 10 }])); } finally { INHERIT_CLOSE.inline = true; }
       expect(db.prepare("SELECT kind FROM memory_revoke_jobs WHERE revoke_id=?").get(B)).toMatchObject({ kind: "inherit" });
-      expect(n(db, "SELECT count(*) AS n FROM memory_deny_line WHERE thread_id='late' AND lsn=4000 AND revoke_id=?", B)).toBe(1);
+      expect(n(db, "SELECT count(*) AS n FROM memory_deny_point WHERE thread_id='late' AND lsn=4000 AND revoke_id=?", B)).toBe(1);
       refused(B);
       const other = new DatabaseSync(pathOf(db));
       try { slice(other); expect(n(other, "SELECT count(*) AS n FROM memory_revoke_fold WHERE old_id=?", B)).toBe(0); } finally { other.close(); }
@@ -200,7 +200,7 @@ describe("T3 undo", () => {
       const inlineMs = INLINE_REVOCATION.ms;
       INLINE_REVOCATION.ms = 1000; // the close is under test, not this machine's clock
       try { tx(db, () => inheritMarks(db, { kind: "line", threadId: "late", lsn: 4001 }, [], [{ threadId: THREADS[0]!, from: 10, to: 10 }])); } finally { INLINE_REVOCATION.ms = inlineMs; }
-      expect(n(db, "SELECT count(*) AS n FROM memory_deny_line WHERE thread_id='late' AND lsn=4001 AND revoke_id=?", B)).toBe(1);
+      expect(n(db, "SELECT count(*) AS n FROM memory_deny_point WHERE thread_id='late' AND lsn=4001 AND revoke_id=?", B)).toBe(1);
       expect(n(db, "SELECT count(*) AS n FROM memory_revoke_jobs WHERE state IN ('active','undoing','seeding')")).toBe(0);
       expect(n(db, "SELECT count(*) AS n FROM memory_revoke_jobs WHERE revoke_id=? AND state<>'done'", B)).toBe(0);
       expect(n(db, "SELECT count(*) AS n FROM memory_deny_pending WHERE revoke_id=?", B)).toBe(0);
@@ -219,7 +219,7 @@ describe("T3 undo", () => {
       expect(() => tx(s.db, () => undoRevoke(s.db, bulk!))).toThrow("MEMORY_REVOKE_UNDO_BULK");
       expect(n(s.db, "SELECT count(*) AS n FROM memory_revoke_jobs WHERE state='undoing'")).toBe(before);
       drainAll(s.db);
-      expect(n(s.db, "SELECT count(*) AS n FROM memory_deny_memory WHERE revoke_id=?", bulk!)).toBeGreaterThan(0);
+      expect(n(s.db, "SELECT count(*) AS n FROM memory_deny_object WHERE revoke_id=?", bulk!)).toBeGreaterThan(0);
     } finally { s.close(); }
   });
 });
@@ -244,7 +244,7 @@ describe("T4 a turn during the fold", () => {
         expect(denyLookup(db, { threadId: THREADS[0]!, lines: [{ messageId: "room-late", author: "bot" as never }] }, MEMBER).get("room-late")!.state).not.toBe("shown");
         slice(db);
       }
-      expect(n(db, "SELECT count(*) AS n FROM memory_deny_line WHERE thread_id=? AND lsn=3100 AND revoke_id=?", THREADS[0]!, B)).toBe(1);
+      expect(n(db, "SELECT count(*) AS n FROM memory_deny_point WHERE thread_id=? AND lsn=3100 AND revoke_id=?", THREADS[0]!, B)).toBe(1);
       expect(denyLookup(db, { threadId: THREADS[0]!, lines: [{ messageId: "room-late", author: "bot" as never }] }, MEMBER).get("room-late")!.state).toBe("withheld");
     } finally { fx.close(); }
   });

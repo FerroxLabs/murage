@@ -160,6 +160,28 @@ export interface RoutineInstructionPromotion {
   evidence: Array<{ kind: "source" | "record"; id: string; revision: number; scopeId: string }>;
 }
 
+/** Said when a person saves a routine switched on with a one-time moment that passed more than ONCE_JUST_PASSED_MS ago. */
+export const ONCE_IN_PAST_MESSAGE = "That one-time moment has already passed. Choose a time in the future.";
+/** Said (with code once_just_passed) when the moment passed only a moment ago: the app offers to run it now instead. */
+export const ONCE_JUST_PASSED_MESSAGE = "That time just passed. Run it now instead?";
+/** A one-time moment this recent is offered as "run now" rather than refused cold. */
+export const ONCE_JUST_PASSED_MS = 10 * 60_000;
+
+export type RoutineOnceInPast = { code: "once_in_past" | "once_just_passed"; error: string } | { runNowAt: number };
+
+/** A routine created through the app with a one-time moment already gone would fire on the next tick and switch itself off:
+ *  it would come up Paused. The create route answers it here. Passed within ONCE_JUST_PASSED_MS: accepted as a run-now (the
+ *  moment becomes now) when the body says runNow, else refused with code once_just_passed so the app can offer it. Older: refused
+ *  with code once_in_past. (The manager keeps its late-run and missed receipts for a computer that was off, which is a different
+ *  case.) Null when the body is fine. */
+export function routineOnceInPastRefusal(body: { enabled?: unknown; runNow?: unknown; schedule?: { type?: unknown; at?: unknown } | null }, now: number): RoutineOnceInPast | null {
+  if (body.enabled === false || body.schedule?.type !== "once") return null;
+  const at = Number(body.schedule.at);
+  if (!Number.isFinite(at) || at > now) return null;
+  if (now - at > ONCE_JUST_PASSED_MS) return { code: "once_in_past", error: ONCE_IN_PAST_MESSAGE };
+  return body.runNow === true ? { runNowAt: now } : { code: "once_just_passed", error: ONCE_JUST_PASSED_MESSAGE };
+}
+
 export interface Routine {
   /** Durable ordering for definitions created between owner checkpoints. */
   proposalOrder?: number;

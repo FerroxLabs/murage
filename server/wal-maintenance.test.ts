@@ -2152,6 +2152,16 @@ async function parkNextPass(db: DatabaseSync, slots: BigInt64Array, site: 1 | 2)
   fill(db, 8); // a pass is due
   await vi.waitFor(() => expect(barrier.parkedAt(), "the pass is parked before the admission call").toBe(site), { timeout: 15_000, interval: 10 });
 }
+/** Row 56: the main thread's line for a worker's lock miss, read off ioBudget's own log function (swapped for the read, restored after).
+ *  The worker message (wal-maintenance.ts:718) still goes through the real noteLockTimeout, which formats the line. Setup only: the 10 s line
+ *  limit is cleared just before a wal-* site's call, because the main thread's own sections (timer, tick, requested-pass refreshes) also miss
+ *  while the holder keeps the lock and would otherwise take the limit first. */
+function d6Lines() {
+  const budget = ioBudget as any, prior = budget.log, note = budget.noteLockTimeout, seen: string[] = [];
+  budget.log = (line: string) => { seen.push(line); prior(line); };
+  budget.noteLockTimeout = (site: string) => { if (String(site).startsWith("wal-")) budget.lockTimeoutLoggedAt = -Infinity; return note.call(budget, site); };
+  return { lines: (site: string) => seen.filter(l => l.includes(`AdmissionLockTimeout at ${site}:`)).map(l => l.replace(/\(\d+ so far, \d+ lines suppressed\)/, "(N)")), restore: () => { budget.log = prior; delete budget.noteLockTimeout; } };
+}
 /** Resolves with the next pass the worker reports. The worker posts its admission-timeout message BEFORE its pass message on the one port, so
  *  once this resolves the main thread has already counted the timeout: the caller then asserts the counter directly (no waiting predicate). */
 const nextPass = () => new Promise<WalPass>(resolve => { const off = onWalPass(pass => { off(); resolve(pass); }); });
@@ -2170,8 +2180,13 @@ it("D6-R3e the holder meets the pass at endCopy: the endCopy timeout is kept and
   const held = d6Msg(holder, "held"), released = d6Msg(holder, "released");
   try {
     await held; // the lock is held before the pass makes its endCopy call
+    const log = d6Lines();
     await releaseAndFinish();
     expect(d6Sites().end, "the worker's endCopy lock timeout was counted").toBe(before.end + 1);
+    try {
+      await vi.waitFor(() => expect(log.lines("wal-endCopy"), "row 56: the endCopy miss is a busy ledger the checkpointer retries, not an ERROR refusal").toEqual([
+        "[io-budget] AdmissionLockTimeout at wal-endCopy: the admission ledger was busy (N); the checkpointer will retry"]), { timeout: 2000, interval: 20 });
+    } finally { log.restore(); }
     expect(d6Sites().begin, "it met the holder at endCopy, not at beginCopy").toBe(before.begin);
     expect(d6Owners(slots).length, "the entry stays charged meanwhile").toBe(1);
     await released;
@@ -2193,8 +2208,13 @@ it("D6-R3b the holder meets the pass at beginCopy: the copy is refused and nothi
   const held = d6Msg(holder, "held"), released = d6Msg(holder, "released");
   try {
     await held; // the lock is held before the pass makes its beginCopy call
+    const log = d6Lines();
     await releaseAndFinish();
     expect(d6Sites().begin, "the worker's beginCopy lock timeout was counted").toBe(before.begin + 1);
+    try {
+      await vi.waitFor(() => expect(log.lines("wal-beginCopy"), "row 56: the beginCopy miss is a busy ledger the checkpointer retries, not an ERROR refusal").toEqual([
+        "[io-budget] AdmissionLockTimeout at wal-beginCopy: the admission ledger was busy (N); the checkpointer will retry"]), { timeout: 2000, interval: 20 });
+    } finally { log.restore(); }
     expect(d6Sites().end, "it met the holder at beginCopy, not at endCopy").toBe(before.end);
     expect(d6Owners(slots), "a refused copy holds no entry").toEqual([]);
     expect(Number(slots[6]), "and no reservation").toBe(0);

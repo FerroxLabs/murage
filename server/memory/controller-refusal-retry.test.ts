@@ -5,12 +5,14 @@
 // (C6). When the I/O budget refuses that release (BgDeferred), the controller used to log `next=later` and never try again, so
 // the dead lease held the thread's capture until its lease_until. C4: every refusal schedules exactly one retry at the budget's
 // named time. The refusals here are real: the BG ledger is full, so the instrumented connection refuses the memory writer.
-import { EventEmitter } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { execFileSync, fork } from "node:child_process";
 import { mkdtempSync, rmSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { Worker } from "node:worker_threads";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { checkpointLedger } from "../admission-shared.ts";
 import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database } from "../database.ts";
 import { ioBudget } from "../io-budget.ts";
@@ -228,4 +230,35 @@ it("crashlock H2 (D5) a failWork deferral refused while the server is idle never
   expect(performance.now() - sentAt).toBeLessThan(8_000);
   expect(job(arrival)).toMatchObject({ status: "leased", lease_owner: i.owner });
   expect(i.bgRetryAt, "a refused failWork deferral never paces the capture queue").toBe(0);
+}, 30_000);
+
+// Row 56 (fix1022-row56-admlock, FABLE/ASTRA e3f963a337 High): the start's release step is an instrumented write under
+// withSource("memory-worker"). Refused only because a checkpointer held the admission ledger lock (BgDeferred 250 ms, reservationWait),
+// it is retried at that short step, not at the next minute 50 s away. A real thread holds the real ledger lock; the owner never arrives
+// (no wake), so only the step's own retry timer can release the dead lease.
+it("R56-BOOT a start release refused only by a held ledger lock is retried at the short step, not at the roll 50 s away", async () => {
+  const id = deadLease();
+  at = 10_000; // the roll is 50 s away: a retry paced to the next minute cannot run inside this test
+  const buf = ioBudget.checkpointAdmissionBuffer();
+  const gate = new Int32Array(new SharedArrayBuffer(4));
+  const holder = new Worker(`const { parentPort, workerData, threadId } = require("node:worker_threads");
+    const ledger = (0, eval)("(" + workerData.src + ")")(workerData.buf, threadId);
+    ledger.lock(); parentPort.postMessage("held"); Atomics.wait(new Int32Array(workerData.gate), 0, 0, 20000); ledger.unlock();`,
+  { eval: true, workerData: { buf, src: checkpointLedger.toString(), gate: gate.buffer } });
+  const exited = new Promise<number>(resolve => holder.once("exit", resolve));
+  let released = false;
+  const release = async () => { if (released) return; released = true; Atomics.store(gate, 0, 1); Atomics.notify(gate, 0); expect(await exited).toBe(0); };
+  try {
+    await once(holder, "message");
+    controller.start();
+    // the start's release was really refused by the lock miss: the dead lease is still there and one retry timer is armed
+    expect(vi.mocked(releaseDeadProcessLeases)).toHaveBeenCalledTimes(1);
+    expect(job(id)).toMatchObject({ status: "leased", lease_owner: "dead-worker" });
+    expect((controller as unknown as Internals).bootRecoveryTimer, "a lock-missed start release arms its retry").not.toBeNull();
+    // the checkpointer lets go; the clock stays 50 s before the roll
+    const releasedAt = performance.now();
+    await release();
+    await vi.waitFor(() => expect(job(id).lease_owner, "R56-BOOT the lock-missed release is retried at the short step").not.toBe("dead-worker"), { timeout: 3_000, interval: 25 });
+    expect(performance.now() - releasedAt, "R56-BOOT retried within seconds, not at the roll").toBeLessThan(3_000);
+  } finally { await release(); }
 }, 30_000);

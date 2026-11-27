@@ -35,10 +35,10 @@ const activeJobs = (db: DatabaseSync) => n(db, "SELECT count(*) AS n FROM memory
 const pendingRows = (db: DatabaseSync) => n(db, "SELECT (SELECT count(*) FROM memory_deny_pending)+(SELECT count(*) FROM memory_deny_pending_scope) AS n");
 /** Every mark, as rows (mark_lsn left out: it is the slot the mark was written at, not what it denies). */
 const marks = (db: DatabaseSync, withId = true) => JSON.stringify({
-  line: db.prepare(`SELECT thread_id,lsn,reason${withId ? ",revoke_id" : ""} FROM memory_deny_line ORDER BY 1,2,3${withId ? ",4" : ""}`).all(),
+  line: db.prepare(`SELECT thread_id,lsn,reason${withId ? ",revoke_id" : ""} FROM memory_deny_point ORDER BY 1,2,3${withId ? ",4" : ""}`).all(),
 
   session: db.prepare(`SELECT thread_id,driver_instance,native_session${withId ? ",revoke_id" : ""} FROM memory_deny_session ORDER BY 1,2,3${withId ? ",4" : ""}`).all(),
-  memory: db.prepare(`SELECT kind,id,version${withId ? ",revoke_id" : ""} FROM memory_deny_memory ORDER BY 1,2,3${withId ? ",4" : ""}`).all(),
+  memory: db.prepare(`SELECT kind,id,version${withId ? ",revoke_id" : ""} FROM memory_deny_object ORDER BY 1,2,3${withId ? ",4" : ""}`).all(),
 });
 /** Range rows, read apart from the other marks. */
 type Range = { thread_id: string; from_lsn: number; until_turn_lsn: number; reason: string; revoke_id: number };
@@ -101,7 +101,7 @@ it("V3-W: 1,000 inheriting writes under a coalesced range leave no job and no pe
   expect(queued).toEqual({ jobs: 1000, pending: 1000 }); // the oracle really queued (the seam is not a no-op)
   drain(base.f.db);
   expect(pendingRows(base.f.db)).toBe(0);
-  expect(n(closed.f.db, "SELECT count(*) AS n FROM memory_deny_line WHERE reason='inherit'")).toBe(1000);
+  expect(n(closed.f.db, "SELECT count(*) AS n FROM memory_deny_point WHERE reason='inherit'")).toBe(1000);
   expect(n(closed.f.db, "SELECT count(*) AS n FROM memory_deny_range WHERE revoke_id>0")).toBe(1000); // every walk ran: its range
   expect(n(closed.f.db, "SELECT count(*) AS n FROM memory_deny_session")).toBe(1000);                 // and its session stage
   expect(allMarks(closed.f.db)).toBe(allMarks(base.f.db)); // every mark, row by row, under the same revoke ids and caps
@@ -183,7 +183,7 @@ it("W-COALESCE: 100 children in one transaction give one job whose marks and hol
   expect(marks(closed.db, false)).toBe(marks(many.db, false));
   rangesWithin(closed, many);
   expect(verdictsOf(closed)).toEqual(verdictsOf(many));
-  expect(n(closed.db, "SELECT count(DISTINCT revoke_id) AS n FROM memory_deny_line WHERE reason='inherit'")).toBe(1);
+  expect(n(closed.db, "SELECT count(DISTINCT revoke_id) AS n FROM memory_deny_point WHERE reason='inherit'")).toBe(1);
   expect({ jobs: activeJobs(closed.db), pending: pendingRows(closed.db) }).toEqual({ jobs: 0, pending: 0 });
 });
 it("W-COALESCE: nothing is folded across transactions", () => {
@@ -195,7 +195,7 @@ it("W-COALESCE: nothing is folded across transactions", () => {
   tx(f.db, () => write(0));
   tx(f.db, () => write(1)); // the next transaction of the same synchronous run
   expect(tx(f.db, () => write(2))).toBeUndefined();
-  expect(f.db.prepare("SELECT lsn,revoke_id FROM memory_deny_line WHERE reason='inherit' ORDER BY lsn").all().map(row => Number(row.revoke_id))).toEqual([1, 2, 3]);
+  expect(f.db.prepare("SELECT lsn,revoke_id FROM memory_deny_point WHERE reason='inherit' ORDER BY lsn").all().map(row => Number(row.revoke_id))).toEqual([1, 2, 3]);
   const caps = f.db.prepare("SELECT started_lsn FROM memory_revoke_jobs ORDER BY revoke_id").all().map(row => Number(row.started_lsn));
   expect(new Set(caps).size).toBe(caps.length);
 });
@@ -216,7 +216,7 @@ it("V4-W: for 200 random (range, line) pairs the write-time verdict is the read 
     f.db.prepare("UPDATE memory_lsn SET next=max(next,10000) WHERE id=1").run();
     const read = denyLookup(f.db, { threadId: thread, lines: [{ messageId: "p", author: "generated" }] }, CONTENT).get("p")!;
     tx(f.db, () => inheritMarks(f.db, { kind: "line", threadId: thread, lsn: 9000 }, [], [{ threadId: thread, from: lsn, to: lsn }]));
-    const mark = n(f.db, "SELECT count(*) AS n FROM memory_deny_line WHERE thread_id=? AND lsn=9000", thread);
+    const mark = n(f.db, "SELECT count(*) AS n FROM memory_deny_point WHERE thread_id=? AND lsn=9000", thread);
     const hold = n(f.db, "SELECT count(*) AS n FROM memory_deny_pending WHERE thread_id=? AND since_lsn=9000", thread);
     const wrote = mark ? "withheld" : hold ? "checking" : "shown";
     expect(`${i}:${from}-${until}:${lsn}/${turn}:${window}:${wrote}`).toBe(`${i}:${from}-${until}:${lsn}/${turn}:${window}:${read.state}`);
@@ -263,7 +263,7 @@ it("V3 error path: an error that rolls the writer's transaction back during the 
   f.reply("rx", "child", 1000, { turnLsn: 995 });
   f.db.prepare("UPDATE memory_lsn SET next=max(next,?) WHERE id=1").run(1001);
   f.db.exec("CREATE TEMP TRIGGER simulated_full BEFORE UPDATE OF state ON main.memory_revoke_jobs WHEN NEW.state='done' BEGIN SELECT RAISE(ROLLBACK,'simulated: database or disk is full'); END");
-  const jobs0 = n(f.db, "SELECT count(*) AS n FROM memory_revoke_jobs"), marks0 = n(f.db, "SELECT count(*) AS n FROM memory_deny_line");
+  const jobs0 = n(f.db, "SELECT count(*) AS n FROM memory_revoke_jobs"), marks0 = n(f.db, "SELECT count(*) AS n FROM memory_deny_point");
   let thrown: unknown = null, returned = false;
   f.db.exec("BEGIN IMMEDIATE");
   try { inheritMarks(f.db, { kind: "line", threadId: "rx", lsn: 1000 }, [], [{ threadId: "rx", from: 50, to: 50 }]); returned = true; }
@@ -274,12 +274,12 @@ it("V3 error path: an error that rolls the writer's transaction back during the 
   expect(returned).toBe(false);      // and the writer was told: it does not go on in autocommit
   expect(String((thrown as Error | null)?.message)).toMatch(/simulated/);
   expect(n(f.db, "SELECT count(*) AS n FROM memory_revoke_jobs")).toBe(jobs0);
-  expect(n(f.db, "SELECT count(*) AS n FROM memory_deny_line")).toBe(marks0);
+  expect(n(f.db, "SELECT count(*) AS n FROM memory_deny_point")).toBe(marks0);
   // control: a step that fails INSIDE the savepoint (no transaction-wide rollback) is absorbed and the job stays queued, window open
   f.db.exec("DROP TRIGGER simulated_full; CREATE TEMP TRIGGER simulated_step BEFORE UPDATE OF state ON main.memory_revoke_jobs WHEN NEW.state='done' BEGIN SELECT RAISE(ABORT,'simulated: step failed'); END");
   tx(f.db, () => inheritMarks(f.db, { kind: "line", threadId: "rx", lsn: 1000 }, [], [{ threadId: "rx", from: 50, to: 50 }]));
   expect(activeJobs(f.db)).toBe(1);
   expect(pendingRows(f.db)).toBeGreaterThan(0);
-  expect(n(f.db, "SELECT count(*) AS n FROM memory_deny_line WHERE reason='inherit'")).toBe(1);
+  expect(n(f.db, "SELECT count(*) AS n FROM memory_deny_point WHERE reason='inherit'")).toBe(1);
   f.close();
 });

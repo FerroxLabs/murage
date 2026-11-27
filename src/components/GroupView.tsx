@@ -1,3 +1,4 @@
+import { imeComposing } from "@/lib/composer-enter";
 import { OwnWriteCard } from "./LazyChatCards";
 import { EngineLimitRow } from "./EngineLimitRow";
 import { engineLimitNotice } from "../../shared/web-read-routing";
@@ -862,6 +863,9 @@ function RoomWorkingFolder({ group }: { group: Group }) {
       ) : (
         <form
           className="mt-3 flex items-center gap-2"
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && imeComposing(event.nativeEvent)) event.preventDefault();
+          }}
           onSubmit={(e) => {
             e.preventDefault();
             // an emptied field clears the folder — the server wants null
@@ -1049,6 +1053,9 @@ function RoomSetup({ group, members }: { group: Group; members: Bot[] }) {
       </div>
       <form
         className="space-y-5 px-5 py-5 sm:px-7 sm:py-6"
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && imeComposing(event.nativeEvent)) event.preventDefault();
+        }}
         onSubmit={(event) => {
           event.preventDefault();
           void finish("complete");
@@ -1368,6 +1375,9 @@ export function RenameChannelDialog({ group, onClose }: { group: Group; onClose:
         ref={dialogRef} tabIndex={-1} role="dialog"
         aria-modal="true"
         aria-labelledby="rename-channel-title"
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && imeComposing(event.nativeEvent)) event.preventDefault();
+        }}
         onSubmit={(event) => {
           event.preventDefault();
           save();
@@ -1426,6 +1436,9 @@ export function MakeProjectDialog({ group, onClose, onMade }: { group: Group; on
         ref={dialogRef} tabIndex={-1} role="dialog"
         aria-modal="true"
         aria-labelledby="make-project-title"
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && imeComposing(event.nativeEvent)) event.preventDefault();
+        }}
         onSubmit={(event) => {
           event.preventDefault();
           save();
@@ -1448,7 +1461,7 @@ export function MakeProjectDialog({ group, onClose, onMade }: { group: Group; on
           maxLength={CHANNEL_PROJECT_GOAL_MAX}
           onChange={(event) => setGoal(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) save();
+            if (event.key === "Enter" && !imeComposing(event.nativeEvent) && (event.metaKey || event.ctrlKey)) save();
           }}
           rows={4}
           placeholder="For example: Get the new website open in time for the spring."
@@ -2037,6 +2050,7 @@ export function GroupView({ group }: { group: Group }) {
               onChange={(e) => setInstructionsDraft(e.target.value)}
               onBlur={saveInstructions}
               onKeyDown={(e) => {
+                if (imeComposing(e.nativeEvent)) return;
                 if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) saveInstructions();
                 if (e.key === "Escape") {
                   setInstructionsDraft(group.bulletin);

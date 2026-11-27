@@ -652,6 +652,101 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     expect(recorder.events.find((e) => e.type === "item.completed" && (e as any).itemType === "assistant_text")).toMatchObject({ text: "FAKE_CONTEXT 12k of 200k tokens used" });
   });
 
+  it("W6d keeps a failed native /compact resume on the requested session", async () => {
+    process.env.FAKE_CLAUDE_COMMANDS = "1";
+    process.env.FAKE_CLAUDE_RESUMED_API_ERROR = "1";
+    const dump = join(scratch, "compact-resume.json");
+    process.env.FAKE_CLAUDE_DUMP = dump;
+    try {
+      await create();
+      await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "compact-resume", text: "/compact",
+        resumeCursor: "original-session", engineCommand: { name: "compact", args: "" } });
+      expect(await recorder.until(event => event.type === "turn.completed")).toMatchObject({ ok: false });
+      const captured = JSON.parse(readFileSync(dump, "utf8"));
+      expect(captured.argv.slice(captured.argv.indexOf("--resume"), captured.argv.indexOf("--resume") + 2)).toEqual(["--resume", "original-session"]);
+      expect(captured.argv).not.toContain("--session-id");
+      expect(captured.prompt.message.content).toBe("/compact");
+      expect(recorder.events.filter(event => event.type === "session.started")).toEqual([expect.objectContaining({ sessionId: "original-session" })]);
+    } finally {
+      delete process.env.FAKE_CLAUDE_RESUMED_API_ERROR;
+    }
+  });
+
+  it.each([false, true])("W2 writes /compact to the same Claude session (cold=%s)", async cold => {
+    process.env.FAKE_CLAUDE_COMMANDS = "1";
+    process.env.FAKE_CLAUDE_DUMP_EACH_TURN = "1";
+    const dump = join(scratch, "compact-exact.json");
+    process.env.FAKE_CLAUDE_DUMP = dump;
+    try {
+      await create();
+      const threadId = "compact-exact";
+      const cwd = fixtureBotFolder();
+      const turn = { draftOnly: true as const, cwd, threadId, system: TURN_ASK_RULES };
+      const first = await instance.adapter.sendTurn({ ...turn, text: "First ordinary message" });
+      const native = await recorder.until(event => event.type === "session.started" && event.turnId === first.turnId);
+      expect(native.type).toBe("session.started");
+      if (native.type !== "session.started") throw new Error("Claude did not publish a session");
+      const resumeCursor = native.sessionId!;
+      await recorder.until(event => event.type === "turn.completed" && event.turnId === first.turnId);
+      const second = await instance.adapter.sendTurn({ ...turn, text: "Second ordinary message", resumeCursor });
+      await recorder.until(event => event.type === "turn.completed" && event.turnId === second.turnId);
+      const previous = JSON.parse(readFileSync(dump, "utf8"));
+      if (cold) await instance.adapter.resetSession!(threadId);
+      const compact = await instance.adapter.sendTurn({ ...turn, text: "/compact", resumeCursor, engineCommand: { name: "compact", args: "" } });
+      expect(await recorder.until(event => event.type === "turn.completed" && event.turnId === compact.turnId)).toMatchObject({ ok: true });
+      const captured = JSON.parse(readFileSync(dump, "utf8"));
+      expect(captured.prompt.message.content).toBe("/compact");
+      if (cold) {
+        expect(captured.pid).not.toBe(previous.pid);
+        expect(captured.argv.slice(captured.argv.indexOf("--resume"), captured.argv.indexOf("--resume") + 2)).toEqual(["--resume", resumeCursor]);
+      } else {
+        expect(captured.pid).toBe(previous.pid);
+      }
+    } finally {
+      delete process.env.FAKE_CLAUDE_DUMP_EACH_TURN;
+    }
+  });
+
+  it("W6e refuses if the warm Claude session changes before stdin is written", async () => {
+    process.env.FAKE_CLAUDE_COMMANDS = "1";
+    process.env.FAKE_CLAUDE_DUMP_EACH_TURN = "1";
+    const dump = join(scratch, "compact-warm.json");
+    process.env.FAKE_CLAUDE_DUMP = dump;
+    const spawned = vi.spyOn(procs, "spawnCli");
+    try {
+      await create();
+      const turn = { draftOnly: true as const, cwd: fixtureBotFolder(), threadId: "compact-warm-race", system: TURN_ASK_RULES };
+      const first = await instance.adapter.sendTurn({ ...turn, text: "Ordinary turn" });
+      const native = await recorder.until(event => event.type === "session.started" && event.turnId === first.turnId);
+      if (native.type !== "session.started" || !native.sessionId) throw new Error("Claude did not publish a session");
+      await recorder.until(event => event.type === "turn.completed" && event.turnId === first.turnId);
+      const child = spawned.mock.results.at(-1)?.value;
+      expect(child?.stdout).toBeDefined();
+      const before = readFileSync(dump, "utf8");
+      let changed = false;
+      const unsubscribe = instance.adapter.onEvent(event => {
+        if (event.type !== "turn.started" || event.turnId === first.turnId || changed) return;
+        changed = true;
+        child.stdout.emit("data", Buffer.from('{"type":"system","subtype":"init","session_id":"other-session"}\n'));
+      });
+      try {
+        const compact = await instance.adapter.sendTurn({
+          ...turn, text: "/compact", resumeCursor: native.sessionId, engineCommand: { name: "compact", args: "" },
+        });
+        expect(await recorder.until(event => event.type === "turn.completed" && event.turnId === compact.turnId))
+          .toMatchObject({ ok: false, stopReason: "command_needs_session" });
+        expect(changed).toBe(true);
+        expect(spawned).toHaveBeenCalledTimes(1);
+        expect(readFileSync(dump, "utf8")).toBe(before);
+      } finally {
+        unsubscribe();
+      }
+    } finally {
+      spawned.mockRestore();
+      delete process.env.FAKE_CLAUDE_DUMP_EACH_TURN;
+    }
+  });
+
   it("normalizes a full turn into the canonical event sequence", async () => {
     await create();
     const { turnId } = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-happy", text: "hi", model: "claude-sonnet-5" });
@@ -4657,6 +4752,15 @@ describe("ClaudeDriver snapshot auth (fake CLI)", () => {
     process.env.FAKE_CLAUDE_AUTH = "out";
     await create();
     expect(await instance.snapshot()).toMatchObject({ state: "available", authenticated: false });
+  });
+
+  it.each(["nonboolean", "malformed", "unsupported"])("leaves Claude sign-in unknown after a %s probe", async auth => {
+    process.env.FAKE_CLAUDE_AUTH = auth;
+    await create();
+    const snapshot = await instance.snapshot();
+    expect(snapshot).toMatchObject({ state: "available", authUnverified: true, reason: expect.any(String) });
+    expect(snapshot).not.toHaveProperty("authenticated");
+    expect(snapshot).not.toHaveProperty("billing");
   });
 
   it("never trusts stale credential storage, and shows a probe that gave no status as the CLI's own words, not as signed out", async () => {

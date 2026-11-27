@@ -19,7 +19,8 @@ import { recordEvents, type EventRecorder } from "../testing/events.ts";
 import { removeTempDir } from "../testing/cleanup.ts";
 import { ClaudeDriver, claudeMcpStartupEnv, resetClaudeMcpReadinessForTests } from "./claude.ts";
 import { resetClaudeVersionGate } from "./claude-guards.ts";
-import { mountNeverConnectedLine } from "./stop-copy.ts";
+import { mountNeverConnectedLine, mountStoppedLine } from "./stop-copy.ts";
+import { REPLY_MEMORY_CHECK_FAILED } from "../../shared/memory-reply-copy.ts";
 import { CliMountRelay } from "./cli-mount-relay.ts";
 import { MCP_OPTIONAL_WAIT_MS, toolsMayBeLoadingNotice } from "./mcp-readiness.ts";
 import { windowsPerfBudget } from "../testing/windows-hosted.ts";
@@ -273,6 +274,25 @@ describe("Claude turns wait for their required MCP servers", () => {
       expect(errors.map((e) => e.message)).toEqual(["Claude stopped because this conversation's memory was not ready yet, so Murage held your message back. Nothing was sent. Send your message again in a moment."]);
       expect(errors[0]!.message).not.toMatch(/connected app|did not connect/i);
       expect(errors[0]!.details).toBe(`${errors[0]!.message}\nCause code: memory-fence:not-built`);
+      expect(existsSync(dump)).toBe(false);
+    } finally { spy.mockRestore(); }
+  }, 60_000);
+  // Row 66 W1a: only an owner's foreground turn gets the compact memory-check line (and the chat's Retry); a background turn and a
+  // non-owner audience keep the train line. Same real relay seal as above, driven through the real driver dispatch.
+  const fenceTrainLine = mountStoppedLine("Claude", { kind: "memory", code: "memory-fence:not-built" });
+  for (const [name, extra, expected] of [
+    ["owner foreground", { warmIdentity: { botId: "fixture-bot", audience: "owner" } }, REPLY_MEMORY_CHECK_FAILED],
+    ["owner background", { warmIdentity: { botId: "fixture-bot", audience: "owner" }, background: true }, fenceTrainLine],
+    ["non-owner audience", { warmIdentity: { botId: "fixture-bot", audience: "non-owner" } }, fenceTrainLine],
+  ] as const) it(`a fence-sealed relay on an ${name} turn ends with ${expected === REPLY_MEMORY_CHECK_FAILED ? "the compact memory-check line" : "the train memory line"}`, async () => {
+    const refusal = Object.assign(new Error("MEMORY_CONTEXT_REVOKED"), { code: "MEMORY_CONTEXT_REVOKED", fence: { state: "checking", reason: "not-built" } });
+    const spy = sealAtAttach(() => [undefined, refusal]);
+    try {
+      const { turnId } = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: `t-fence-${name.replace(/ /g, "-")}`, text: "Founders sweep", integrations: { composio }, ...extra } as Parameters<typeof instance.adapter.sendTurn>[0]);
+      expect(await completed(turnId)).toMatchObject({ ok: false });
+      const errors = errorsOf(turnId);
+      expect(errors.map((e) => e.message)).toEqual([expected]);
+      expect(errors[0]!.details).toBe(`${expected}\nCause code: memory-fence:not-built`);
       expect(existsSync(dump)).toBe(false);
     } finally { spy.mockRestore(); }
   }, 60_000);

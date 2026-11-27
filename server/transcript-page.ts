@@ -1,3 +1,4 @@
+import { project } from "./mailbox/projection.ts";
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
@@ -5,8 +6,9 @@
 // asking client takes (lane E, 1.0.2).
 import { markerOnly, REPLY_WITHHELD } from "./owner-display.ts";
 import type { IncomingHttpHeaders } from "node:http";
+import { createHash } from "node:crypto";
 
-import { redactSecretsInText } from "./redact.ts";
+import { redactOwnerZone, redactSecretsInText } from "./redact.ts";
 import type { Message, Store } from "./store.ts";
 import { CARDS_BESIDE_HEADER, CARDS_BESIDE_QUERY, CARDS_BESIDE_VALUE } from "./task-delta.ts";
 
@@ -21,6 +23,30 @@ const DISPLAY_MARKER = "«redacted»";
 // «redacted» on every page load); redactSecretsInText is work per character. The depth guard and the accessor refusals stay.
 /** Host-built control metadata of one row (ids, paging); never reply text. */
 const ROOT_METADATA_UNITS = 256 * 1024;
+
+/** q1023-ownershow: the owner's own view of a stored reply built under the owner mask (store.ts Message.ownerText), bound to the strict
+ * text it belongs to. `row` is the row as stored (its `text` already strict), `raw` the text the writer handed in (owner-zone form).
+ * A view the row already carries is kept while it is still bound to the row's text (a patch that left the text alone); any other
+ * text drops it. Undefined: no owner view (not ownerMasked, no string text, the same as the strict text, or a throw). */
+const bindOwnerText = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 32);
+export function ownerTextFor(row: { ownerMasked?: true; text?: string; ownerText?: unknown }, raw: unknown): { text: string; of: string } | undefined {
+  try {
+    if (row.ownerMasked !== true || typeof row.text !== "string") return undefined;
+    const of = bindOwnerText(row.text), prior = row.ownerText as { text?: unknown; of?: unknown } | undefined;
+    if (prior && typeof prior.text === "string" && prior.of === of) return { text: prior.text, of };
+    if (typeof raw !== "string") return undefined;
+    const text = redactOwnerZone(raw);
+    return text === row.text ? undefined : { text, of };
+  } catch { return undefined; }
+}
+/** The owner view of a stored row, only while it is bound to the row's own strict text (a later rewrite of `text` drops it). */
+export function ownerTextOf(row: unknown): string | undefined {
+  try {
+    if (!row || typeof row !== "object" || ownValue(row, "ownerMasked") !== true) return undefined;
+    const text = ownValue(row, "text"), view = ownValue(row, "ownerText") as { text?: unknown; of?: unknown } | undefined;
+    return typeof text === "string" && view && typeof view.text === "string" && view.of === bindOwnerText(text) ? view.text : undefined;
+  } catch { return undefined; }
+}
 
 /** One bounded standalone display unit. Call BEFORE shortening, flattening,
  * quoting or encoding. The input must be a host-built list of text fields,
@@ -49,7 +75,7 @@ export function sanitizeDisplayTextUnit(texts: readonly string[], redact: (text:
 // or copied, even on exhaustion. This includes previews' arbitrary keys.
 const ROOT_DISPLAY_KEYS = ("text removedText removedSpeaker tool card emailDisplay connector mcpSignIn secret routineRun goalRun from reactions comm routineRunPrompt engine servedModel turnHelpers attachments widget actionCheck murage botCall automation handoffOf postedFrom sharedFrom copyOf routineRunAgain delegationWait delegationHeld folderPrompt intake resendOf").split(" ");
 const ROOT_CONTROL_KEYS = ("id at seq parentId insertedBefore replyToId role kind externalContent inboundKind turnId turnTerminal sendId channelMode responderBotId queued queueId origin postTo quoteMessageId roomShareId via steered steerUnconfirmed steerId setupEcho imagesNotSent artifactIds withheldFromBots actorKind requestId to workItemId murageLine handoffFrom memoryNote resendUsed dispatchedIn speechGenerationId provenance").split(" ");
-const DISPLAY_KEYS = ("name title subtitle summary detail spoken text removedText label description question header options questions answers selected other tool wants held pushBody error errorDetails errorKind providerError providerSaid providerTeam engine connection preset kind httpStatus localFailure localFailureEngine diagnostic imageRecord prompt doneWhen steps action ok notice setup authRequired claudeUpdate unrecorded stepCount busy reason resetsAt id handle requestHandle questionHandle optionHandles requestId status scope slug alias resumeKey failure authorizedAt dismissed resumed target placeholder helpUrl requestKey provided host bot botId origin phone body routineId runId routineName executionThreadId nextStep moreFiles goal goalStatus coordinatorBotId coordinatorName turnCount maxTurns startedAt finishedAt turnId sendId answered expired sentAsMessage answerAsSend fenceOf messageId index orphaned unattended multiSelect allowOther secret approvalScope cardClass lowRisk toolInputTruncated browserCardKind folderTrust folder sources v2 late grantRequest rows arguments subject operation operations changes routine webhook create update remove limitOffer outsideEngine why key params routineRequest undone routineProposalDigest skillRequest gist source warnings sha256 writer holdId stateRevision bodyHash ref restored publish emailSend emailTrustOffer mcpEnable browserSetup intake setup content preview caption alt mime path png color emoji by groupId withBotId withName withColor routed requested instanceId model capabilityHash toolCount durationMs at started ended state outcome tier minutes intentId version rev root children props type value values confirm cancel actionType settled fallback sourceId threadId messageIds trigger channel connectionId webhookId memberIds taskId projectId url href urlLabel enabled checked disabled required choices mode style size weight align icon data columns series x y progress total completed count severity digestDay desk result deliveryId met").split(" ");
+const DISPLAY_KEYS = ("name title subtitle summary detail spoken text removedText label description question header options questions answers selected other tool wants held pushBody error errorDetails errorKind providerError providerSaid providerTeam engine connection preset kind httpStatus localFailure localFailureEngine diagnostic imageRecord prompt doneWhen steps action ok notice setup authRequired claudeUpdate unrecorded stepCount busy reason resetsAt id handle requestHandle questionHandle optionHandles requestId status scope slug alias resumeKey failure authorizedAt dismissed resumed target placeholder helpUrl requestKey provided host bot botId origin phone body routineId runId routineName executionThreadId nextStep moreFiles goal goalStatus coordinatorBotId coordinatorName turnCount maxTurns startedAt finishedAt turnId sendId answered expired sentAsMessage answerAsSend fenceOf messageId index orphaned unattended multiSelect allowOther secret approvalScope cardClass lowRisk toolInputTruncated browserCardKind folderTrust folder sources v2 late grantRequest rows arguments subject operation operations changes routine webhook create update remove limitOffer outsideEngine why key params routineRequest undone routineProposalDigest skillRequest gist source warnings sha256 writer holdId stateRevision bodyHash ref restored publish emailSend emailTrustOffer mcpEnable browserSetup intake setup content preview caption alt mime path png color emoji by groupId withBotId withName withColor routed requested instanceId model capabilityHash toolCount durationMs at started ended state outcome tier minutes intentId version rev root children props type value values confirm cancel actionType settled fallback sourceId threadId messageIds trigger channel connectionId webhookId memberIds taskId projectId url href urlLabel enabled checked disabled required choices mode style size weight align icon data columns series x y progress total completed count severity digestDay desk result deliveryId met verdictHash").split(" ");
 // Scope facts and keys are host-built card display data. They are scanned with
 // every sibling field; execution always resolves the original stored card.
 DISPLAY_KEYS.push(..."allowKey allowKeys exactAllowKey taskAllowKey routineAllowKey routineOffer cardClass keys stop public placed places unread unattended automated n2 initiator".split(" "));
@@ -59,6 +85,14 @@ DISPLAY_KEYS.push(..."Badge Box Button Caption Card Chart Checkbox Col DatePicke
 // Only these exact paths carry identities created by the host. Familiar
 // provider field names (id, handle, turnId) are ordinary scanned text.
 const HOST_CONTROL_PATHS = new Set("routineRun.runId routineRun.routineId routineRun.executionThreadId goalRun.runId goalRun.coordinatorBotId from.botId from.groupId connector.slug connector.resumeKey mcpSignIn.resumeKey mcpSignIn.botId secret.target secret.requestKey".split(" "));
+// Host-minted ids and digests of a skill request card. The secret scan reads a random UUID or 64-hex digest as a secret about
+// 1 in 5,000 (UUID) to 1 in 50,000 (digest) values, and a hit masks every sibling of the card (name and action included), so a
+// fresh approval card sometimes arrived as «redacted». Exact shape only: any other value in these fields is still scanned.
+const UUID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/, DIGEST_SHAPE = /^[0-9a-f]{64}$/;
+const HOST_ID_SHAPES = new Map<string, RegExp>([
+  ...["card.requestId", "card.skillRequest.id", "card.skillRequest.requestId", "card.skillRequest.botId", "card.skillRequest.threadId"].map(path => [path, UUID_SHAPE] as const),
+  ...["card.skillRequest.sha256", "card.skillRequest.verdictHash"].map(path => [path, DIGEST_SHAPE] as const),
+]);
 const HOST_ENGINE_PATHS = new Set(["engine.instanceId", "engine.driverKind", "engine.connectionId", "engine.capabilityHash"]);
 const HOST_ROOT_IDS = new Set("id parentId insertedBefore replyToId sendId responderBotId queueId quoteMessageId roomShareId steerId artifactIds withheldFromBots workItemId handoffFrom dispatchedIn speechGenerationId".split(" "));
 
@@ -175,7 +209,7 @@ export function sanitizeBotDisplayMessage(row: unknown, trustedRowMetadata: Trus
       // A validated host stamp names the engine even when the row text is withheld.
       const isEngineIdentity = HOST_ENGINE_PATHS.has(path) && value.length <= 1024 &&
         !value.includes("«redacted") && redactSecretsInText(value) === value;
-      const isControl = isEngineIdentity || HOST_CONTROL_PATHS.has(path) && value.length <= 1024;
+      const isControl = isEngineIdentity || HOST_CONTROL_PATHS.has(path) && value.length <= 1024 || HOST_ID_SHAPES.get(path)?.test(value) === true;
       const isEnum = ["kind", "status", "type", "state", "reason", "role", "origin", "verification", "reportedOutcome", "approvalScope"].includes(field) && CONTROL_VALUES.has(value);
       const isPermissionLabel = path.startsWith("card.options.") && PERMISSION_LABELS.has(value);
       if (!isControl && !isEnum && !isPermissionLabel) slots.push({ target, key, text: value });
@@ -249,7 +283,12 @@ export function sanitizeBotDisplayMessage(row: unknown, trustedRowMetadata: Trus
         if (optionIndex >= 0) out.limitApplication = { optionIndex, nextTime: ownValue(answer, 'nextTime'), routines: ownValue(answer, 'routines') };
       }
     }
-    const safe = sanitizeDisplayTextUnit(slots.map(slot => slot.text), redactSecretsInText, trustedRowMetadata.ownerOnly);
+    // q1023-ownershow: the owner's own read (ownerOnly: his desktop or paired phone, his private direct chat) of a reply stored under the
+    // owner mask reads its owner view (store.ts ownerText) through the same owner-zone rule (redact.ts redactOwnerZone); every other
+    // reader, and every other row, reads the strict stored text through the strict pass
+    const ownerText = trustedRowMetadata.ownerOnly === true ? ownerTextOf(row) : undefined;
+    if (ownerText !== undefined) for (const slot of slots) if (slot.target === out && slot.key === "text") slot.text = ownerText;
+    const safe = sanitizeDisplayTextUnit(slots.map(slot => slot.text), ownerText !== undefined ? redactOwnerZone : redactSecretsInText, trustedRowMetadata.ownerOnly);
     for (let i = 0; i < slots.length; i++) (slots[i].target as Record<string | number, unknown>)[slots[i].key] = safe[i];
     // redact2-1020: an assistant message stored as the bare marker (before ownerReplyText) reads as a plain line; MAIN-RULING
     // 2026-11-23T00:58:16Z (redact-marker): for every reader, so already-saved replies repair on load
@@ -318,7 +357,7 @@ function slimMessage(message: Message): Message | Record<string, unknown> {
 export const ROSTER_DESCRIPTION_CHARS = 240;
 
 /** What the delivery gate asks of the store: one probe, the newest number, one row's number. */
-export type SeqStore = Pick<Store, "threadNumbered" | "newestSeq" | "messageSeq"> & Partial<Pick<Store, "displayHostRequestId">>;
+export type SeqStore = Pick<Store, "threadNumbered" | "newestSeq" | "messageSeq"> & Partial<Pick<Store, "displayHostRequestId" | "isMailboxSealed">>;
 export type TranscriptStore = Pick<Store, "messagePage" | "newestPageSpan" | "branchHeadSpan" | "branchPage" | "openCardsOutside"> & Partial<Pick<Store, "openCardsOutsideStatus">> & SeqStore;
 
 type Row = Message | Record<string, unknown>;
@@ -371,9 +410,12 @@ export function withholdHiddenReply(row: unknown, hidden: HiddenReply | undefine
 export function wireThread<B extends { message?: unknown; messages?: readonly unknown[]; openCards?: readonly unknown[] }>(store: SeqStore, threadId: string, body: B, options: { slim?: boolean; legacy?: boolean; ownerOnly?: boolean; hiddenReply?: HiddenReply } = {}): Gated<B> {
   const numbered = !options.legacy && store.threadNumbered(threadId);
   const slim = options.slim !== false;
+  const sealed = store.isMailboxSealed?.(threadId) === true;
   const wire = (stored: unknown): unknown => {
     const row = withholdHiddenReply(stored, options.hiddenReply);
-    const safe = sanitizeBotDisplayMessage(row, storedRowReadMetadata(row, options.ownerOnly, store.displayHostRequestId?.(threadId, row)));
+    const safe = sealed
+      ? project(row as Message)
+      : sanitizeBotDisplayMessage(row, storedRowReadMetadata(row, options.ownerOnly, store.displayHostRequestId?.(threadId, row)));
     const shaped = (slim ? slimMessage(safe as unknown as Message) : safe) as Row;
     const { seq, ...rest } = shaped as Record<string, unknown>;
     if (!numbered) return rest;

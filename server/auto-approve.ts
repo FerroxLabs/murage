@@ -1364,7 +1364,7 @@ const OWN_ALWAYS_ASK_CARDS: ReadonlySet<AutoVerdictSource> = new Set<AutoVerdict
 
 /** Every mode, grant and guard after the always-ask reader. Rule 51: below
  * Full access, an OWN_ALWAYS_ASK tool (publish_site, take_down_site,
- * skill_manage, ...) is judged with every remembered answer taken away: no
+ * skill_manage, skill_switch, ...) is judged with every remembered answer taken away: no
  * "Always allow" (tool, exact command, app action or stop-line place), no task
  * allowance, no routine grant. Auto mode's own answer is the same as for any
  * tool. A card it raises offers no grant (source always-ask); a guard keeps its

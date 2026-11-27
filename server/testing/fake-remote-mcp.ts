@@ -78,6 +78,9 @@ export interface FakeRemoteMcpOptions {
   toolResultPadBytes: number;
   /** Bytes of body the legacy /messages POST answers with its 202 (cause22: a server whose acknowledgement is large). 0 = "Accepted". */
   messageAckBytes: number;
+  /** q1022-connparity: initialize, notifications/initialized and tools/list are answered without credentials (many signed-in
+   * servers list their tools to anyone and ask only on a call); every other request still needs them. */
+  listsWithoutSignIn: boolean;
 }
 
 export interface RecordedRequest {
@@ -111,6 +114,7 @@ export interface FakeRemoteMcp {
   /** Every access token becomes expired: the next call answers 401 invalid_token. */
   expireAccessTokens(): void;
   /** Every refresh token becomes dead: the next refresh answers invalid_grant. */
+  addRegisteredClient(clientId: string, redirectUri: string): void;
   revokeRefreshTokens(): void;
   close(): Promise<void>;
 }
@@ -165,6 +169,7 @@ const DEFAULT_OPTIONS: FakeRemoteMcpOptions = {
   answerContentType: "application/json",
   toolResultPadBytes: 0,
   messageAckBytes: 0,
+  listsWithoutSignIn: false,
 };
 
 const DEFAULT_SCOPE = "tools:call";
@@ -484,7 +489,10 @@ export async function startFakeRemoteMcp(overrides: Partial<FakeRemoteMcpOptions
       res.end();
       return;
     }
-    const denied = authorize(req);
+    const listing = options.listsWithoutSignIn && req.method === "POST" && (() => {
+      try { return ["initialize", "notifications/initialized", "tools/list"].includes(String(JSON.parse(body).method)); } catch { return false; }
+    })();
+    const denied = listing ? null : authorize(req);
     if (denied) {
       res.writeHead(denied.status, { "content-type": "application/json", ...denied.headers });
       res.end(denied.body);
@@ -598,6 +606,7 @@ export async function startFakeRemoteMcp(overrides: Partial<FakeRemoteMcpOptions
     expireAccessTokens: () => {
       for (const record of accessTokens.values()) record.expiresAt = Date.now() - 1;
     },
+    addRegisteredClient: (clientId, redirectUri) => { clients.set(clientId, { redirectUris: [redirectUri] }); },
     revokeRefreshTokens: () => {
       for (const record of refreshTokens.values()) record.alive = false;
     },

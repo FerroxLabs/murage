@@ -5,6 +5,8 @@ export interface ChatToolCall {
   id: string;
   type: "function";
   function: { name: string; arguments: string };
+  /** Opaque provider metadata, including Gemini's signed thought blocks. */
+  extra_content?: Record<string, unknown>;
 }
 
 // MAIN-RULING cause22-no-transport-caps (1.0.21): no size cap on a reply's tool-call arguments or reasoning details and no cap on
@@ -51,12 +53,18 @@ export class ChatToolCalls {
       }
       const call = this.calls.get(Number(index)) ?? { id: "", type: "function", function: { name: "", arguments: "" } };
       if (!omitted(delta.type) && delta.type !== "function") throw new ChatProtocolError("unsupported tool-call type");
-      if (!omitted(delta.id)) {
+      if (!omitted(delta.id) && !(streaming && delta.id === "")) {
         if (typeof delta.id !== "string" || !delta.id || delta.id.length > 256 || (call.id && call.id !== delta.id)) {
           throw new ChatProtocolError("provider changed or omitted a tool-call ID");
         }
         call.id = delta.id;
         this.slots.set(delta.id, Number(index));
+      }
+      if (!omitted(delta.extra_content)) {
+        const extra = object(delta.extra_content);
+        if (!extra) throw new ChatProtocolError("provider returned invalid tool-call metadata");
+        // Whole metadata is repeated on some continuation chunks; it replaces the earlier copy. No size limit (MAIN-RULING cause22-no-transport-caps).
+        call.extra_content = extra;
       }
       if (!omitted(delta.function)) {
         const fn = object(delta.function);
@@ -67,7 +75,9 @@ export class ChatToolCalls {
           call.function[field] += fn[field];
         }
       }
-      if (call.function.name.length > 64) throw new ChatProtocolError("provider tool calls exceeded the size limit");
+      if (call.function.name.length > 64) {
+        throw new ChatProtocolError("provider tool calls exceeded the size limit");
+      }
       this.calls.set(Number(index), call);
       if (Number(index) > this.last) this.last = Number(index);
     }

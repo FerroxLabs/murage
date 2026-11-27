@@ -224,6 +224,14 @@ export const RESTORE_PATH_INVENTORY: Record<string,MoveClass> = {
   "server/atomic.ts::renameWithRetry::rename::0": {
     "kind": "generic"
   },
+  "server/atomic.ts::renameAndSyncParent::renameSync::0": {
+    "kind": "not-live-db",
+    "reason": "Publishes the per-turn folder trust seed record on Windows when the native write-through move is absent."
+  },
+  "server/atomic.ts::renameAndSyncParent::renameSync::1": {
+    "kind": "not-live-db",
+    "reason": "Publishes the per-turn folder trust seed record, then syncs its directory."
+  },
   "server/atomic.ts::writeFileAtomicInner::renameWithRetry::0": {
     "kind": "not-live-db",
     "reason": "Publishes bytes written to a new inode, not an installation directory."
@@ -640,10 +648,6 @@ export const RESTORE_PATH_INVENTORY: Record<string,MoveClass> = {
   "server/email/send-service.ts::withdraw::move::1": {
     "kind": "not-live-db",
     "reason": "Transitions an email send state in SQLite; this move method does not move a file."
-  },
-  "server/folder-trust-seed.ts::writeFuigoSeed::renameSync::0": {
-    "kind": "not-live-db",
-    "reason": "Publishes the folder trust seed record."
   },
   "server/fuigo-turn-logs.ts::copyRegular::copyFileSync::0": {
     "kind": "not-live-db",

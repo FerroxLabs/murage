@@ -67,12 +67,12 @@ export function resolveDisplaySubmission(card: DisplayActionCard, submission: un
   | Extract<DisplayActionResolution, { ok: false }> {
   if (!record(submission)) return invalidAction();
   const action = { ...submission }, transport: Record<string, unknown> = {};
-  for (const key of ['allowForTask', 'freshAuth', 'seen', 'reviewedSha256', 'reviewDigest']) {
+  for (const key of ['allowForTask', 'freshAuth', 'seen', 'reviewedSha256', 'reviewedVerdictHash', 'reviewDigest']) {
     if (!Object.hasOwn(action, key)) continue;
     const value = action[key];
     if (key === 'allowForTask' && (value !== true || card.requestType !== 'permission' || action.action !== 'allow')) return invalidAction();
     if ((key === 'freshAuth' || key === 'seen') && !record(value)) return invalidAction();
-    if ((key === 'reviewedSha256' || key === 'reviewDigest') && typeof value !== 'string') return invalidAction();
+    if ((key === 'reviewedSha256' || key === 'reviewedVerdictHash' || key === 'reviewDigest') && typeof value !== 'string') return invalidAction();
     transport[key] = value; delete action[key];
   }
   const resolved = resolveDisplayAction(card, action);

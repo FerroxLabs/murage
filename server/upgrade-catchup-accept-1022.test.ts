@@ -176,6 +176,8 @@ describe.skipIf(!linux)("q1022-upgradecatchup: the first ten minutes on a store 
     }
     const timeoutLines = output.split("\n").filter(line => line.includes("AdmissionLockTimeout")).map(line => line.slice(0, 200));
     const timeouts = timeoutLines.length;
+    // q1022-jam (owner copy 2026-11-26: a 29 s loop stall while the views were reclaimed and rebuilt): the server's own loop monitor
+    const stalls = [...output.matchAll(/\[loop\] stall blocked=(\d+)ms/g)].map(match => Number(match[1]));
     const health = (await api("GET", "/api/health")).body;
     const over = output.split("\n").filter(line => /\[io-budget\] writing .*\(budget \d+/.test(line)).map(line => line.slice(0, 300));
     // the last minute's fact is published with the next health line
@@ -191,7 +193,7 @@ describe.skipIf(!linux)("q1022-upgradecatchup: the first ten minutes on a store 
       left = Number(check.prepare("SELECT count(*) AS n FROM memory_recall_views WHERE view_id LIKE 'leftover-%'").get()!.n);
       state = check.prepare("SELECT done,cursor,skipped FROM transcript_index_state WHERE name='recall_views_1022'").get();
     } finally { check.close(); }
-    console.info(`[upcatch-accept] ${JSON.stringify({ fileMiB: Math.round(size / 1048576), leftoverRows: LEFTOVER_ROWS, liveRecords, bootMs, bootWrittenMiB: bootWritten, bootCpuMs, chargedMiBPerJudgedMinute: mib, writtenMiBPerJudgedMinute: written, idle: facts.map(fact => fact.idle), cpuPercentPerMinute: cpus, turns, timeouts, leftoverViews: left, mark: state })}\n[upcatch-accept] over-budget lines: ${over.length}\n${over.join("\n")}\n[upcatch-accept] AdmissionLockTimeout lines: ${timeouts}\n${timeoutLines.join("\n")}\n[upcatch-accept] health admission: ${JSON.stringify(health?.admission ?? health?.admissionHealth ?? Object.keys(health ?? {})).slice(0, 600)}`);
+    console.info(`[upcatch-accept] ${JSON.stringify({ fileMiB: Math.round(size / 1048576), leftoverRows: LEFTOVER_ROWS, liveRecords, bootMs, bootWrittenMiB: bootWritten, bootCpuMs, chargedMiBPerJudgedMinute: mib, writtenMiBPerJudgedMinute: written, idle: facts.map(fact => fact.idle), cpuPercentPerMinute: cpus, turns, timeouts, stallsMs: stalls, leftoverViews: left, mark: state })}\n[upcatch-accept] over-budget lines: ${over.length}\n${over.join("\n")}\n[upcatch-accept] AdmissionLockTimeout lines: ${timeouts}\n${timeoutLines.join("\n")}\n[upcatch-accept] health admission: ${JSON.stringify(health?.admission ?? health?.admissionHealth ?? Object.keys(health ?? {})).slice(0, 600)}`);
     expect(mib.filter(value => value > 50), `MiB charged per judged minute: ${JSON.stringify(mib)}`).toEqual([]);
     if (bootWritten !== null) expect(bootWritten, "MiB written from the process start to the first health reply (the open: purge and drop)").toBeLessThanOrEqual(50);
     expect(bootMs, "ms from the process start to the first health reply").toBeLessThan(30_000);
@@ -202,6 +204,7 @@ describe.skipIf(!linux)("q1022-upgradecatchup: the first ten minutes on a store 
     expect(Math.max(0, ...mib), "the ledger saw the server's writes").toBeGreaterThan(0);
     expect(cpus.filter(cpu => cpu >= 50), `CPU % per minute: ${JSON.stringify(cpus)}`).toEqual([]);
     expect(timeouts).toBe(0);
+    expect(stalls.filter(ms => ms > 2000), `loop stalls over 2 s: ${JSON.stringify(stalls)}`).toEqual([]);
     expect(turns.filter(ms => ms < 0), `reply times: ${JSON.stringify(turns)}`).toEqual([]);
     expect(left).toBe(0);
     // no scrub is owed (MAIN-RULING UPCATCH-1022 D1): the mark reads done, on a file a drop ran on

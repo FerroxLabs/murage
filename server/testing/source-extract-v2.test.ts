@@ -508,8 +508,8 @@ it("H-SCOPE-1020 the not-started line, Murage's own setup codes and the pending 
   expect(codes).toBeInstanceOf(Set);
   expect([...codes]).toEqual(expected);
   expect(indexSourceData("MURAGE_NOT_STARTED_LINE")).toBe("Murage couldn't start this reply. Send it again.");
-  expect(indexSourceData("OWNER_PENDING_HURRY_MS")).toBe(2_000);
+  // OWNER_PENDING_HURRY_MS was deleted with the owner turn's marker hurry (MAIN-RULING 2026-11-27T02:36:43Z REMOVAL, q1023-ownerfence)
   const ports = new Map(freshIndexPorts().map(port => [port.name, port]));
-  for (const name of ["MURAGE_INTERNAL_CODES", "MURAGE_NOT_STARTED_LINE", "OWNER_PENDING_HURRY_MS"]) expect(ports.has(name), name).toBe(true);
+  for (const name of ["MURAGE_INTERNAL_CODES", "MURAGE_NOT_STARTED_LINE"]) expect(ports.has(name), name).toBe(true);
   expect([...(ports.get("MURAGE_INTERNAL_CODES")!.fresh() as ReadonlySet<string>)]).toEqual(expected);
 });

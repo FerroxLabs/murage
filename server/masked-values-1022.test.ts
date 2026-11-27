@@ -14,6 +14,7 @@
 // H1-H3: the FABLE design review's three Highs (dr-causeB-fable/REVIEW.md), MAIN-RULING 2026-11-24T19:07:24Z.
 import { describe, expect, it } from "vitest";
 import type { ProviderInstance, RuntimeEvent, SourceContext } from "./contracts.ts";
+import { maskedSpanValues } from "./harness/masked-values.ts";
 import { EventBus } from "./harness/bus.ts";
 import * as ownerDisplay from "./owner-display.ts";
 import { ERROR_REASON_WITHHELD, ownerReplyText, REPLY_WITHHELD, shownErrorReason } from "./owner-display.ts";
@@ -31,7 +32,7 @@ const BASIC_VALUE = "dXNlcjpw" + "YXNz";
 let seq = 0;
 
 type Frame = Record<string, unknown>;
-type Seen = { source: SourceContext; verdict?: string; type: string; raw?: string; displayed?: string; secret: boolean; withheld: boolean; row?: string; shared?: string; error?: string; live: string; reason?: string; complete?: boolean };
+type Seen = { source: SourceContext; verdict?: string; why?: string; type: string; raw?: string; displayed?: string; secret: boolean; withheld: boolean; row?: string; shared?: string; masked?: string; error?: string; live: string; reason?: string; complete?: boolean };
 // the modules of the fix; on the base they do not exist and every view below is undefined (the 1.0.21 outcome)
 const viewOf = (bus: EventBus, event: RuntimeEvent) => (bus as unknown as { audienceMaskedValuesFor?: (e: RuntimeEvent) => { complete: boolean; reason?: string } | undefined }).audienceMaskedValuesFor?.(event); const latchedReply = ((ownerDisplay as any).ownerLatchedReplyText ?? ((stored: string) => stored)) as (...args: any[]) => string;
 
@@ -57,9 +58,11 @@ function harness(policy?: ReturnType<typeof createTurnTextPolicy>, force?: (view
     const audienceUnproven = () => secret || withheld;
     const maskedValues = () => { const view = viewOf(bus, execution); return force ? force(view) : view; };
     const view = viewOf(bus, execution);
-    return { source, verdict: reply ? (ownerDisplay as any).ownerLatchedVerdict?.(fields.text, maskedValues) : undefined, type: String(fields.type), raw: reply ? String(fields.text) : undefined, displayed, secret, withheld, reason: view?.reason, complete: view?.complete,
+    return { source, verdict: reply ? (ownerDisplay as any).ownerLatchedVerdict?.(fields.text, maskedValues) : undefined, why: reply ? (ownerDisplay as any).ownerLatchedWhy?.(fields.text, maskedValues) : undefined, type: String(fields.type), raw: reply ? String(fields.text) : undefined, displayed, secret, withheld, reason: view?.reason, complete: view?.complete,
       // index.ts item.completed assistant_text: displayedText = ownerReplyText(displayField("text"), text, ownerOnly, audienceUnproven); then replyText = ownerLatchedReplyText(displayedText, displayField("text"), text, !sharedAudience, audienceUnproven, maskedValues)
       row: reply ? latchedReply(ownerReplyText(displayed, fields.text, true, audienceUnproven), displayed, fields.text, true, audienceUnproven, maskedValues) : undefined,
+      // index.ts item.completed assistant_text: ownerMasked = ownerMaskedReplyText(displayField("text"), text, () => ownerOnlyDisplayThread(threadId), maskedValues), the owner's own chat reply (masked in place, never held)
+      masked: reply ? (ownerDisplay as any).ownerMaskedReplyText?.(displayed, fields.text, () => true, maskedValues) : undefined,
       shared: reply ? latchedReply(ownerReplyText(displayed, fields.text, false, audienceUnproven), displayed, fields.text, false, audienceUnproven, maskedValues) : undefined,
       // index.ts runtime.error: errorOwnerView = () => !audienceUnproven() && ownerOnlyDisplayThread(...); shownErrorReason(displayField("message"), event.message, errorOwnerView)
       error: fields.type === "runtime.error" ? shownErrorReason(typeof own?.message === "string" ? own.message : undefined, fields.message, () => !audienceUnproven() && true) : undefined,
@@ -348,7 +351,9 @@ describe("1.0.22 cause B, W8 fail closed: when the list of masked values cannot 
   // ignores `complete` (owner-display.ts ownerLatchedVerdict) turns each RED.
   const throwing = (text: string, options: any) => { if (text.includes("SCANNER-FIXTURE-THROWS")) throw new Error("fixture scanner"); return scanTurnText(text, options); };
   const CASES: ReadonlyArray<{ id: string; reason: string; frames: readonly Frame[]; policy?: () => ReturnType<typeof createTurnTextPolicy> }> = [
-    { id: "(b) 300 distinct masked values", reason: "bound", frames: [tool("call-1"), toolDone("call-1", Array.from({ length: 300 }, (_, i) => `SVC${i}_TOKEN=FIXTUREMANY${String(i).padStart(4, "0")}abQZ`).join("\n"))] },
+    // q1023-heldbound: MAX_VALUES is 1024 now (was 256; 300 values are a whole list, heldbound-1023.test.ts HB-MAX_VALUES), so the
+    // overflow row is past the new bound
+    { id: "(b) 1068 distinct masked values (MAX_VALUES + 44)", reason: "bound", frames: [tool("call-1"), toolDone("call-1", Array.from({ length: 1068 }, (_, i) => `SVC${i}_TOKEN=FIXTUREMANY${String(i).padStart(5, "0")}abQZ`).join("\n"))] },
     { id: "(c) an unproven latch: more take-backs of one item than the policy reads (redact-turn.ts retract bounds)", reason: "unproven-latch", frames: Array.from({ length: 9 }, () => [delta("word ", "text-1"), reset("text-1")]).flat() },
     { id: "(d) a BLIND chunk (a unit the scanner could not finish), then a latch", reason: "blind", policy: () => createTurnTextPolicy({ separateItemRegions: true, scan: throwing as any }),
       frames: [delta("SCANNER-FIXTURE-THROWS here\n", "text-1"), done("SCANNER-FIXTURE-THROWS here\n", "text-1"), ...LATCH] },
@@ -447,4 +452,317 @@ describe("1.0.22 cause B, unit rows (design 2.1-2.3)", () => {
     expect(repeatsMaskedValue(view, V2)).toBe(false);
     expect(repeatsMaskedValue(recorder.view(), V2)).toBe(true);
   });
+});
+
+// q1023-heldscan: a masked region (a private-key block cut off before its END line, or any label whose span runs to the end of the
+// text) swallowed every later line of the tool result, and the recorder kept each token-shaped line as a masked value, so the
+// ordinary ids and hashes the same tool printed after it (a listing) held the owner's own reply. Narrowed: a bare UUID or hex
+// digest line past the first three lines of a region is the next item of the listing, not the label's value. Real keys stay held.
+const PEM_OPEN = "-----BEGIN " + "PRIVATE KEY-----";
+const KEYBODY = ["Zm9vYmFyYmF6cXV4", "eHl6enl4d3Z1dHNy", "cXBvbm1sa2pp"].map((part, i) => part + "QZ" + (7731 + i) + "kT");
+const KEYTAIL = "TAILFIXTURE" + "8812pqRSvw";
+const LIST_UUID = "3f2b8c1d-9a4e-4b7a-8c3d-5e6f7a8b9c0d", LIST_UUID_2 = "0a1b2c3d-4e5f-4a6b-9c7d-8e9f0a1b2c3d";
+const LIST_SHA1 = "9fceb02d0ae598e95dc970b74767f19372d61af8", LIST_SHA256 = "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae";
+const LISTING_OUT = [PEM_OPEN, ...KEYBODY, LIST_UUID, LIST_UUID_2, LIST_SHA1, LIST_SHA256, KEYTAIL].join("\n");
+// the same listing after a marked label (a region of prose lines, no key block): digests are ordinary there too
+const PW_OUT = ["**Password**:", ...KEYBODY, LIST_UUID, LIST_UUID_2, LIST_SHA1, LIST_SHA256, KEYTAIL].join("\n");
+describe("q1023-heldscan, BUS rows: ordinary ids and hashes the turn printed do not hold the owner's own reply; a real key still does", () => {
+  const LATCH_LIST: readonly Frame[] = [tool("call-1"), toolDone("call-1", LISTING_OUT)];
+  const LATCH_PW: readonly Frame[] = [tool("call-1"), toolDone("call-1", PW_OUT)];
+  const REPLIES = { uuid: `I created record ${LIST_UUID_2} for you.`, sha1: `The commit is ${LIST_SHA1}.`, sha256: `The checksum is ${LIST_SHA256}.`, both: `Records ${LIST_UUID} and ${LIST_SHA256} are ready.` };
+  // a UUID line from the listing is an ordinary id; a hex digest line never is (it may be the credential itself)
+  for (const [name, reply, latch] of [["uuid", REPLIES.uuid, LATCH_PW], ["uuid-after-key-block", REPLIES.uuid, LATCH_LIST]] as const) it(`HS1 ${name}: an id from the listing after a masked region is the reply, not held`, () => {
+    const seen = harness().turn([...latch, delta(reply), done(reply)]);
+    expect(seen[1]!.secret).toBe(true);
+    expect(seen.at(-1)!.verdict).toBe("shown");
+    expect(seen.at(-1)!.row).toBe(reply);
+    expect(seen.at(-1)!.shared).toBe(REPLY_WITHHELD);
+  });
+  for (const name of ["sha1", "sha256", "both"] as const) it(`HS1h ${name}: a hex digest from the listing after a label is still held (hex never corroborates hex)`, () => {
+    const seen = harness().turn([...LATCH_PW, delta(REPLIES[name]), done(REPLIES[name])]);
+    expect(seen.at(-1)!.verdict).toBe("value");
+    expect(seen.at(-1)!.row).toBe(REPLY_WITHHELD);
+  });
+  for (const [name, part] of [["the key body line", KEYBODY[1]!], ["a line of the region past the first three", KEYTAIL], ["the key body in part", KEYBODY[2]!.slice(3, 17)]] as const)
+    it(`HS2 ${name}: a real key line repeated is still held, class named, and the id reply after it is shown`, () => {
+      const held = `The key is ${part}.`;
+      const seen = harness().turn([...LATCH_LIST, delta(held), done(held), delta(REPLIES.uuid), done(REPLIES.uuid)]);
+      expect(seen[3]!.verdict).toBe("value");
+      expect(seen[3]!.row).toBe(REPLY_WITHHELD);
+      expect(seen.at(-1)!.row).toBe(REPLIES.uuid);
+    });
+  it("HS4 a hex-digest-shaped line inside a key block is still recorded: its repeat is held (key material may be hex-shaped)", () => {
+    const reply = `The checksum is ${LIST_SHA256}.`;
+    const seen = harness().turn([...LATCH_LIST, delta(reply), done(reply)]);
+    expect(seen.at(-1)!.verdict).toBe("value");
+    expect(seen.at(-1)!.row).toBe(REPLY_WITHHELD);
+  });
+  it("HS5 a reply that itself trips a scanner is held as scan, naming the rule that fired (never the text)", () => {
+    const reply = `Open https://example.test/map?key=${"Qz7731" + "abKT5520xyWNmP4401hgRS"} please.`;
+    const seen = harness().turn([...LATCH_LIST, delta(reply), done(reply)]);
+    expect(seen.at(-1)!.verdict).toBe("scan");
+    expect(String(seen.at(-1)!.why)).toMatch(/^scan rules=QUERY_KEY masked=[a-z0-9-]+:\d+/);
+    expect(String(seen.at(-1)!.why)).not.toContain("Qz7731");
+  });
+  it("HS6 one hex line after a label (not a listing of ids) may be the credential itself: its verbatim repeat is held", () => {
+    const lone = ["**Password**:", ...KEYBODY, LIST_SHA256].join("\n");
+    const reply = `The secret is ${LIST_SHA256}.`;
+    const seen = harness().turn([tool("call-1"), toolDone("call-1", lone), delta(reply), done(reply)]);
+    expect(seen.at(-1)!.verdict).toBe("value");
+    expect(seen.at(-1)!.row).toBe(REPLY_WITHHELD);
+  });
+  it("HS7 a hex credential beside two UUIDs after a label is not a listing of three: its verbatim repeat is held", () => {
+    const out = ["**Password**:", ...KEYBODY, LIST_UUID, LIST_UUID_2, LIST_SHA256].join("\n");
+    const reply = `The secret is ${LIST_SHA256}.`;
+    const seen = harness().turn([tool("call-1"), toolDone("call-1", out), delta(reply), done(reply)]);
+    expect(seen.at(-1)!.verdict).toBe("value");
+    expect(seen.at(-1)!.row).toBe(REPLY_WITHHELD);
+  });
+  it("HS9 a hex credential beside three UUIDs after a label is still held: a hash listing has another hash in it", () => {
+    const out = ["**Password**:", ...KEYBODY, LIST_UUID, LIST_UUID_2, "5d6e7f80-1a2b-4c3d-8e4f-9a0b1c2d3e4f", LIST_SHA256].join("\n");
+    const reply = `The secret is ${LIST_SHA256}.`;
+    const seen = harness().turn([tool("call-1"), toolDone("call-1", out), delta(reply), done(reply)]);
+    expect(seen.at(-1)!.verdict).toBe("value");
+    expect(seen.at(-1)!.row).toBe(REPLY_WITHHELD);
+  });
+  it("HS10 a hex credential printed twice beside two UUIDs after a label is still held: a repeat does not corroborate itself", () => {
+    const out = ["**Password**:", ...KEYBODY, LIST_UUID, LIST_UUID_2, LIST_SHA256, LIST_SHA256].join("\n");
+    const reply = `The secret is ${LIST_SHA256}.`;
+    const seen = harness().turn([tool("call-1"), toolDone("call-1", out), delta(reply), done(reply)]);
+    expect(seen.at(-1)!.verdict).toBe("value");
+    expect(seen.at(-1)!.row).toBe(REPLY_WITHHELD);
+  });
+  it("HS11 a hex credential printed in two letter cases beside two UUIDs after a label is still held", () => {
+    const out = ["**Password**:", ...KEYBODY, LIST_UUID, LIST_UUID_2, LIST_SHA256, LIST_SHA256.toUpperCase()].join("\n");
+    const reply = `The secret is ${LIST_SHA256}.`;
+    const seen = harness().turn([tool("call-1"), toolDone("call-1", out), delta(reply), done(reply)]);
+    expect(seen.at(-1)!.verdict).toBe("value");
+    expect(seen.at(-1)!.row).toBe(REPLY_WITHHELD);
+  });
+  it("HS12 two distinct hex credentials beside two UUIDs after a label do not corroborate each other: each verbatim repeat is held", () => {
+    const out = ["**Password**:", ...KEYBODY, LIST_UUID, LIST_UUID_2, LIST_SHA1, LIST_SHA256].join("\n");
+    for (const hex of [LIST_SHA1, LIST_SHA256]) {
+      const reply = `The secret is ${hex}.`;
+      const seen = harness().turn([tool("call-1"), toolDone("call-1", out), delta(reply), done(reply)]);
+      expect(seen.at(-1)!.verdict).toBe("value");
+      expect(seen.at(-1)!.row).toBe(REPLY_WITHHELD);
+    }
+  });
+  const CRED_UUID = "6a7b8c9d-0e1f-4a2b-8c3d-4e5f6a7b8c9d";
+  // a credential-labelled line keeps its UUID held, on the label's own line or on the line after a label-only line (MAIN-RULING 2026-11-26T17:44Z)
+  for (const [name, tail] of [
+    ["HS13 bearer, same line", [`Authorization: Bearer ${CRED_UUID}`]], ["HS14 api key, same line", [`api_key=${CRED_UUID}`]],
+    ["HS15 token, same line", [`token: ${CRED_UUID}`]], ["HS16 bare bearer, same line", [`Bearer ${CRED_UUID}`]],
+    ["HS21 password table row", [`| password | ${CRED_UUID} |`]], ["HS22 secret, no separator", [`secret ${CRED_UUID}`]],
+    ["HS31 bearer with a colon", [`Bearer: ${CRED_UUID}`]], ["HS32 bearer table row", [`| Bearer | ${CRED_UUID} |`]],
+    ["HS17 bearer, next line", ["Authorization: Bearer", CRED_UUID]], ["HS18 api key, next line", ["api_key:", CRED_UUID]],
+    ["HS19 password, next line", ["**Password**:", CRED_UUID]], ["HS20 secret, next line", ["Client secret =", CRED_UUID]],
+  ] as const)
+    it(`${name}: a UUID on a credential-labelled line after a label is held when repeated (only plain id listings are ordinary)`, () => {
+      const out = ["**Password**:", ...KEYBODY, LIST_UUID, LIST_UUID_2, ...tail].join("\n");
+      const reply = `I created record ${CRED_UUID} for you.`;
+      const seen = harness().turn([tool("call-1"), toolDone("call-1", out), delta(reply), done(reply)]);
+      expect(seen.at(-1)!.verdict).toBe("value");
+      expect(seen.at(-1)!.row).toBe(REPLY_WITHHELD);
+    });
+  // ASTRA pass 2 (405b3deeaa): a token-shaped line with a credential word and a separator whose fragments are all short is still recorded whole, as on d68d5db8d8
+  for (const [name, line] of [["HS35 auth: with a short value", "auth:Zq7Lm2Xp9Rk"], ["HS36 pwd= with a short value", "pwd=Zq7Lm2Xp9R"]] as const)
+    it(`${name}: the whole line repeated is held`, () => {
+      const out = ["**Password**:", ...KEYBODY, LIST_UUID, LIST_UUID_2, line].join("\n");
+      const reply = `The line was ${line} in that output.`;
+      const seen = harness().turn([tool("call-1"), toolDone("call-1", out), delta(reply), done(reply)]);
+      expect(seen.at(-1)!.verdict).toBe("value");
+      expect(seen.at(-1)!.row).toBe(REPLY_WITHHELD);
+    });
+  // ASTRA pass 3 (a6ff7006af): a heading that only CONTAINS a credential word ("Bypass", "Keyboard") is not a credential label; its UUID listing stays ordinary
+  for (const [name, heading] of [["HS37 Bypass results", "Bypass results:"], ["HS38 Keyboard shortcuts", "Keyboard shortcuts for the monkey"]] as const)
+    it(`${name}: a plain UUID listing under a heading that merely contains a credential word is shown`, () => {
+      const out = ["**Password**:", ...KEYBODY, heading, LIST_UUID, LIST_UUID_2, "5d6e7f80-1a2b-4c3d-8e4f-9a0b1c2d3e4f"].join("\n");
+      const reply = `I created record ${LIST_UUID} for you.`;
+      const seen = harness().turn([tool("call-1"), toolDone("call-1", out), delta(reply), done(reply)]);
+      expect(seen.at(-1)!.verdict).toBe("shown");
+      expect(seen.at(-1)!.row).toBe(reply);
+    });
+  // MAIN (q1023-rcready-r12 HELD): a JOINED credential label (accesstoken, clientsecret) is one word and was missed by the word match; camelCase, snake and kebab forms too
+  for (const [name, label] of [
+    ["HS39 accesstoken", "accesstoken"], ["HS40 apikey (regression: held on 07c2257291 e2e; the recorder rows HS52-HS59 carry the RED)", "apikey"], ["HS41 authtoken (regression: held on 07c2257291 e2e; the recorder rows HS52-HS59 carry the RED)", "authtoken"], ["HS42 secretkey", "secretkey"],
+    ["HS43 clientsecret", "clientsecret"], ["HS44 refreshtoken", "refreshtoken"], ["HS45 bearertoken", "bearertoken"],
+    ["HS46 ACCESSTOKEN upper", "ACCESSTOKEN"], ["HS47 accessToken camel (regression: held on 07c2257291 e2e; the recorder rows HS52-HS59 carry the RED)", "accessToken"], ["HS48 access_token snake (regression: held on 07c2257291 e2e; the recorder rows HS52-HS59 carry the RED)", "access_token"],
+    ["HS49 refresh-token kebab (regression: held on 07c2257291 e2e; the recorder rows HS52-HS59 carry the RED)", "refresh-token"], ["HS50 client_secret snake (regression: held on 07c2257291 e2e; the recorder rows HS52-HS59 carry the RED)", "client_secret"],
+  ] as const) {
+    it(`${name}: a UUID on the labelled line is held when repeated`, () => {
+      const out = ["**Password**:", ...KEYBODY, LIST_UUID, LIST_UUID_2, `${label}: ${CRED_UUID}`].join("\n");
+      const reply = `I created record ${CRED_UUID} for you.`;
+      const seen = harness().turn([tool("call-1"), toolDone("call-1", out), delta(reply), done(reply)]);
+      expect(seen.at(-1)!.verdict).toBe("value");
+      expect(seen.at(-1)!.row).toBe(REPLY_WITHHELD);
+    });
+    it(`${name}: a bare UUID on the line after the label is held when repeated`, () => {
+      const out = ["**Password**:", ...KEYBODY, LIST_UUID, LIST_UUID_2, `${label}:`, CRED_UUID].join("\n");
+      const reply = `I created record ${CRED_UUID} for you.`;
+      const seen = harness().turn([tool("call-1"), toolDone("call-1", out), delta(reply), done(reply)]);
+      expect(seen.at(-1)!.verdict).toBe("value");
+      expect(seen.at(-1)!.row).toBe(REPLY_WITHHELD);
+    });
+  }
+  it("HS8 three plain UUIDs after a label are a listing: a repeat of one is shown", () => {
+    const out = ["**Password**:", ...KEYBODY, LIST_UUID, LIST_UUID_2, "5d6e7f80-1a2b-4c3d-8e4f-9a0b1c2d3e4f"].join("\n");
+    const reply = `I created record ${LIST_UUID_2} for you.`;
+    const seen = harness().turn([tool("call-1"), toolDone("call-1", out), delta(reply), done(reply)]);
+    expect(seen.at(-1)!.verdict).toBe("shown");
+    expect(seen.at(-1)!.row).toBe(reply);
+  });
+  it("HS3 the hold names the class of what the turn masked and of the value repeated (class names only), never a value", () => {
+    const held = `The key is ${KEYBODY[1]}.`;
+    const seen = harness().turn([...LATCH_LIST, delta(held), done(held)]);
+    const why = String(seen.at(-1)!.why);
+    // the repeated line is a base64-shaped value; the turn masked key lines and their encoded forms, and NO uuid of the listing (a digest line inside a key block is recorded, HS4)
+    expect(why).toMatch(/^value class=base64 masked=base64:\d+,encoded:\d+(,[a-z0-9-]+:\d+)*$/);
+    expect(why).not.toMatch(/uuid/);
+    for (const secret of [...KEYBODY, KEYTAIL, LIST_UUID]) expect(why).not.toContain(secret);
+  });
+});
+
+describe("q1023-heldscan r5, unit rows: a UUID on or after a credential-labelled line is recorded; a plain id listing is not", () => {
+  const U = "6a7b8c9d-0e1f-4a2b-8c3d-4e5f6a7b8c9d", A = "3f2b8c1d-9a4e-4b7a-8c3d-5e6f7a8b9c0d", B = "0a1b2c3d-4e5f-4a6b-9c7d-8e9f0a1b2c3d";
+  const region = (...tail: string[]) => { const t = ["**Password**:", ...KEYBODY, A, B, ...tail].join("\n"); return { t, values: maskedSpanValues(t, [{ from: 0, to: t.length, wrapped: true }]).values }; };
+  for (const [name, tail] of [["HS23 bearer on the next line", ["Authorization: Bearer", U]], ["HS24 api key on the next line", ["api_key:", U]], ["HS25 secret on the next line", ["Client secret =", U]]] as const)
+    it(`${name}: the bare UUID line is recorded`, () => { expect(region(...tail).values).toContain(U); });
+  for (const [name, tail] of [["HS26 table row", [`| password | ${U} |`]], ["HS27 word and value", [`secret ${U}`]], ["HS28 bearer", [`Authorization: Bearer ${U}`]], ["HS29 api key", [`api_key=${U}`]], ["HS33 bearer colon", [`Bearer: ${U}`]], ["HS34 bearer table row", [`| Bearer | ${U} |`]]] as const)
+    it(`${name}: the UUID on the labelled line is recorded`, () => { expect(region(...tail).values).toContain(U); });
+  for (const [name, label] of [["HS51 accesstoken", "accesstoken"], ["HS52 authtoken", "authtoken"], ["HS53 secretkey", "secretkey"], ["HS54 clientsecret", "clientsecret"], ["HS55 refreshtoken", "refreshtoken"], ["HS56 bearertoken", "bearertoken"], ["HS57 apikey (regression: recorded on 07c2257291)", "apikey"], ["HS58 ApiKey camel (regression: recorded on 07c2257291)", "ApiKey"], ["HS59 api-key kebab (regression: recorded on 07c2257291)", "api-key"], ["HS60 githubToken camel with a free prefix (regression: recorded on 07c2257291)", "githubToken"]] as const) {
+    it(`${name}: the UUID on the labelled line is recorded`, () => { expect(region(`${label}: ${U}`).values).toContain(U); });
+    it(`${name}: the bare UUID line after the label is recorded`, () => { expect(region(`${label}:`, U).values).toContain(U); });
+  }
+  it("HS30 three plain UUIDs after a label are a listing: none is recorded", () => {
+    const { values } = region(U);
+    for (const id of [A, B, U]) expect(values).not.toContain(id);
+  });
+});
+
+describe("q1023-heldscan r7, fail-closed SUFFIX label: any single word ending in token/key/secret/passwd/password/pwd/credential(s) names a credential", () => {
+  const U = "6a7b8c9d-0e1f-4a2b-8c3d-4e5f6a7b8c9d", A = "3f2b8c1d-9a4e-4b7a-8c3d-5e6f7a8b9c0d", B = "0a1b2c3d-4e5f-4a6b-9c7d-8e9f0a1b2c3d";
+  const region = (...tail: string[]) => { const t = ["**Password**:", ...KEYBODY, A, B, ...tail].join("\n"); return { t, values: maskedSpanValues(t, [{ from: 0, to: t.length, wrapped: true }]).values }; };
+  const LABELS = ["oauthtoken", "webhooksecret", "encryptionkey", "deploy_key", "GithubToken", "deploykey", "githubtoken", "DEPLOYKEY", "OAuthToken", "dbpassword", "adminpasswd", "rootpwd", "awscredentials", "dbpassWord", "myToKen", "password2", "bearer2", "api key1", "clientsecret2", "oauthtoken2", "Key", "2auth", "2bearer", "2passphrase", "slackbottoken", "stripe-secret", "jwtsecret", "sshkey", "Webhook_Secret"];
+  for (const [i, label] of LABELS.entries()) {
+    it(`HS${61 + i} ${label}: the UUID on the labelled line is recorded`, () => { expect(region(`${label}: ${U}`).values).toContain(U); });
+    it(`HS${61 + i} ${label}: the bare UUID line after the label is recorded`, () => { expect(region(`${label}:`, U).values).toContain(U); });
+  }
+  for (const label of ["oauthtoken", "webhooksecret", "encryptionkey", "deploy_key", "GithubToken"])
+    it(`HS90 ${label} (bus): a UUID on the labelled line is held when repeated`, () => {
+      const out = ["**Password**:", ...KEYBODY, LIST_UUID, LIST_UUID_2, `${label}: ${U}`].join("\n");
+      const reply = `I created record ${U} for you.`;
+      const seen = harness().turn([tool("call-1"), toolDone("call-1", out), delta(reply), done(reply)]);
+      expect(seen.at(-1)!.verdict).toBe("value");
+      expect(seen.at(-1)!.row).toBe(REPLY_WITHHELD);
+    });
+  // guards: a word that merely ends in "key" is not a credential label; its listing stays ordinary (GREEN on base and on the fix)
+  for (const word of ["Monkey", "Turkey", "Hockey", "Whiskey", "Donkey", "Jockey", "Monkeys", "Turnkey", "Keyboard", "Bypass", "Passenger", "Tokenize"])
+    it(`HS91 ${word}: a heading naming it is not a credential label, the id listing under it is not recorded`, () => {
+      const { values } = region(`${word} results:`, U);
+      expect(values).not.toContain(U);
+    });
+  for (const label of ["hmackey", "oauthtoken", "Authorization", "password", "Bearer", "client_secret"])
+    it(`HS93 ${label}: a bare heading with no colon, the UUID on the next line is recorded`, () => { expect(region(label, U).values).toContain(U); });
+  for (const word of ["Monkey", "Hockey", "Keyboard"])
+    it(`HS94 ${word}: a bare ordinary heading with no colon, the UUID under it is not recorded`, () => { expect(region(word, U).values).not.toContain(U); });
+  it("HS92 a lone `key` word still names a credential (Escape key is two words, fail closed)", () => { expect(region("Escape key:", U).values).toContain(U); });
+});
+
+// q1023-heldscan2 (MAIN-RULING 2026-11-27T00:51Z, Astra r18 pass 2): a value on a credential-LABELLED line is always listed, whatever its
+// character classes and however deep in the wrapped region it stands; the label wins. A single-class hex credential (letters a-f only,
+// or digits only) past the label's first three lines was dropped by tokenShaped's mixed-class test.
+describe("q1023-heldscan2: a single-class hex value on a credential-labelled line deep in a wrapped region is listed; the reply route holds it", () => {
+  const HEX_LETTERS = "deadbeef" + "cafebabe" + "facefeed" + "deedbade", HEX_DIGITS = "40291578" + "36150429" + "81736402" + "59174063";
+  const A = "3f2b8c1d-9a4e-4b7a-8c3d-5e6f7a8b9c0d", B = "0a1b2c3d-4e5f-4a6b-9c7d-8e9f0a1b2c3d";
+  const out = (...tail: string[]) => ["**Password**:", ...KEYBODY, A, B, ...tail].join("\n");
+  const cases = [["token", `token: ${HEX_LETTERS}`, HEX_LETTERS], ["api_key", `api_key=${HEX_DIGITS}`, HEX_DIGITS], ["bearer", `Authorization: Bearer ${HEX_LETTERS}`, HEX_LETTERS], ["table", `| secret | ${HEX_DIGITS} |`, HEX_DIGITS], ["suffix", `deploy_key: ${HEX_LETTERS}`, HEX_LETTERS]] as const;
+  for (const [name, line, hex] of cases) {
+    it(`HS100 ${name} (recorder): the hex on the labelled line is listed`, () => {
+      const t = out(line);
+      expect(maskedSpanValues(t, [{ from: 0, to: t.length, wrapped: true }]).values).toContain(hex);
+    });
+    it(`HS101 ${name} (reply route): owner chat masks it in place (not held)`, () => {
+      const reply = `The value is ${hex}.`;
+      const seen = harness().turn([tool("call-1"), toolDone("call-1", out(line)), delta(reply), done(reply)]);
+      expect(seen.at(-1)!.masked).toBe(`The value is «redacted ${hex.length} chars».`);
+    });
+    // GUARD (green on base too): a shared room already holds any reply of a secret-latched turn; the fix must keep it so
+    it(`HS106 ${name} (reply route, guard): the shared room holds it`, () => {
+      const reply = `The value is ${hex}.`;
+      const seen = harness().turn([tool("call-1"), toolDone("call-1", out(line)), delta(reply), done(reply)]);
+      expect(seen.at(-1)!.shared).toBe(REPLY_WITHHELD);
+    });
+  }
+  it("HS107 bare heading then the hex on the next line (reply route): owner chat masks it, the shared room holds it", () => {
+    const reply = `The value is ${HEX_LETTERS}.`;
+    const seen = harness().turn([tool("call-1"), toolDone("call-1", out("api_key", HEX_LETTERS)), delta(reply), done(reply)]);
+    expect(seen.at(-1)!.masked).toBe(`The value is «redacted ${HEX_LETTERS.length} chars».`);
+    expect(seen.at(-1)!.shared).toBe(REPLY_WITHHELD);
+  });
+  for (const [value, line] of [["sunshinekey", "password: sunshinekey"], ["abc", "secret: abc"], ["f00", "| token | f00 |"], ["appkey", "password: appkey"], ["tokn1", "api key: tokn1"]] as const) it(`HS108 ${value}: a short or label-ending value on a labelled line is listed (label wins)`, () => {
+    const t = out(line);
+    expect(maskedSpanValues(t, [{ from: 0, to: t.length, wrapped: true }]).values).toContain(value);
+  });
+  it("HS102 bare heading then the hex on the next line (recorder): listed", () => {
+    const t = out("api_key", HEX_LETTERS);
+    expect(maskedSpanValues(t, [{ from: 0, to: t.length, wrapped: true }]).values).toContain(HEX_LETTERS);
+  });
+  // guard (GREEN on base and fix): the same hex with NO label stays an ordinary line of the listing and is shown in owner chat
+  for (const hex of [HEX_LETTERS, HEX_DIGITS]) it("HS103 an unlabelled single-class hex line after a masked region stays shown in owner chat", () => {
+    const reply = `The checksum is ${hex}.`;
+    const seen = harness().turn([tool("call-1"), toolDone("call-1", out(hex)), delta(reply), done(reply)]);
+    expect(seen.at(-1)!.verdict).toBe("shown");
+    expect(seen.at(-1)!.row).toBe(reply);
+  });
+  it("HS105 a short (8 to 11 characters) value with a digit on a labelled line past the first lines is listed", () => {
+    const t = out("password: sunshine7");
+    expect(maskedSpanValues(t, [{ from: 0, to: t.length, wrapped: true }]).values).toContain("sunshine7");
+  });
+  it("HS104 the label's own words on a labelled line are not values", () => {
+    const t = out("Authorization: Bearer " + HEX_LETTERS);
+    const values = maskedSpanValues(t, [{ from: 0, to: t.length, wrapped: true }]).values;
+    expect(values).not.toContain("Authorization"); expect(values).not.toContain("Bearer");
+  });
+});
+
+// q1023-labelfloor (MAIN-RULING 2026-11-27T03:17:37Z, labelled-value floor): a value after a credential label is masked in place in the
+// owner's own chat only when it is 16 or more characters (or holds a provider/credential shape); a shorter labelled value is shown
+// word for word. The shared room is unchanged: it holds the reply either way. Reply route: the same bus turn the other rows use.
+describe("q1023-labelfloor: a labelled value under 16 characters is shown in the owner chat; 16 or more is masked in place; shared rooms hold both", () => {
+  const LONG24 = "Qz7731" + "abKT5520" + "xyWNmP4401", EDGE15 = "Qz7731" + "abKT5520" + "x", EDGE16 = EDGE15 + "y";
+  const turnOf = (tool_out: string, reply: string) => harness().turn([tool("call-1"), toolDone("call-1", tool_out), delta(reply), done(reply)]).at(-1)!;
+  for (const [name, line, value] of [["token short", "token: D-4821", "D-4821"], ["password short", "password: ab12", "ab12"], ["secret short", "secret: Zk4471", "Zk4471"], ["token 15", `token: ${EDGE15}`, EDGE15]] as const) {
+    it(`LF1 ${name} (reply route): the owner chat shows the reply word for word`, () => {
+      const reply = `The value is ${value}.`;
+      expect(turnOf(line, reply).masked).toBe(reply);
+    });
+    it(`LF3 ${name} (reply route, guard): the shared room still holds it`, () => {
+      expect(turnOf(line, `The value is ${value}.`).shared).toBe(REPLY_WITHHELD);
+    });
+  }
+  for (const [name, line, value] of [["token 24", `token: ${LONG24}`, LONG24], ["DB_PASSWORD 16", `DB_PASSWORD=${EDGE16}`, EDGE16], ["secret 24", `secret: ${LONG24}`, LONG24]] as const) {
+    it(`LF2 ${name} (reply route): the owner chat masks it in place`, () => {
+      expect(turnOf(line, `The value is ${value}.`).masked).toBe(`The value is «redacted ${value.length} chars».`);
+    });
+    it(`LF3 ${name} (reply route, guard): the shared room still holds it`, () => {
+      expect(turnOf(line, `The value is ${value}.`).shared).toBe(REPLY_WITHHELD);
+    });
+  }
+  it("LF4 a short labelled value deep in a wrapped region (reply route): shown in the owner chat, held in the shared room", () => {
+    const t = ["**Password**:", ...KEYBODY, "3f2b8c1d-9a4e-4b7a-8c3d-5e6f7a8b9c0d", "0a1b2c3d-4e5f-4a6b-9c7d-8e9f0a1b2c3d", "token: D-4821"].join("\n"), reply = "The value is D-4821.";
+    const seen = turnOf(t, reply);
+    expect(seen.masked).toBe(reply);
+    expect(seen.shared).toBe(REPLY_WITHHELD);
+  });
+  // ASTRA/FABLE q1023-heldscan 3f7013d354 High: a labelled value on line 2 or 3 of a wrapped region was listed but not credential grade
+  const D32 = "40291578" + "36150429" + "81736402" + "59174063", H32 = "deadbeef" + "cafebabe" + "facefeed" + "deedbade", UU = "3f2b8c1d-9a4e-4b7a-8c3d-5e6f7a8b9c0d";
+  for (const [name, lines, value] of [["table row on line 2", ["**Password**:", `| secret | ${D32} |`], D32], ["table row on line 3", ["**Password**:", UU, `| secret | ${D32} |`], D32], ["heading line 2 hex line 3", ["**Password**:", "api_key", H32], H32], ["heading line 3 hex line 4", ["**Password**:", UU, "api_key", H32], H32]] as const) {
+    it(`LF5 ${name} (reply route): the owner chat masks it in place`, () => {
+      expect(turnOf(lines.join("\n"), `The value is ${value}.`).masked).toBe(`The value is «redacted ${value.length} chars».`);
+    });
+    it(`LF6 ${name} (reply route, guard): the shared room holds it`, () => {
+      expect(turnOf(lines.join("\n"), `The value is ${value}.`).shared).toBe(REPLY_WITHHELD);
+    });
+  }
 });

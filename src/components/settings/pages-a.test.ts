@@ -23,14 +23,11 @@ import { InAdvanced, Part, PartSlot, PartsHost } from "../SettingsPrimitives";
 import { OwnTranscriptionKey, VoiceNotesStatus } from "../TranscriptionSettings";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
-/** Section 2.4 of the split with SETPAGES-B: connections.phone-calls renders on Calls. The registry line is B's; until the
- *  branches meet, the registry here still says connections, so this view applies the move. */
-const registry = SETTINGS_CARDS.map((entry) => (entry.id === "connections.phone-calls" ? { ...entry, section: "calls" as const } : entry));
 const on = { desktop: true as const, cloud: false };
 /** memory.limit (the monthly learning limit) is SETPAGES-B's: it moves to Usage there. Until the branches meet, the registry
  *  here still lists it on Memory, so pages 5 to 7 are checked against the registry without it. */
 // The browser is a nested search destination within the existing people card, not another page-level slot.
-const registryA = registry.filter((entry) => entry.id !== "memory.limit" && entry.id !== "memory.browser");
+const registryA = SETTINGS_CARDS.filter((entry) => entry.id !== "memory.limit" && entry.id !== "memory.browser");
 
 it("reports the configured voice-note route without claiming service health or guessing a missing route", () => {
   const voice = (route?: string | null) => renderToStaticMarkup(createElement(VoiceNotesStatus, { route }));
@@ -114,9 +111,10 @@ describe("a page that owns no anchor twice", () => {
 });
 
 describe("Models & engines in Simple and Advanced", () => {
-  it("Simple keeps Engines, the model connections, Paste keys and the existing keys, in page order", () => {
+  it("Simple keeps the model connections (Flux first), Engines and Paste keys, in page order", () => {
     // G9 Fable H2: Existing/default connections left Simple (a third key field with an interrupt warning).
-    expect(modelsCards(on).filter((card) => card.simple).map((card) => card.id)).toEqual(["models.engines", "models.providers", "models.paste-keys"]);
+    // 1.0.21 (Sean, standing): Flux Router leads the page, so models.providers moved ahead of the engines.
+    expect(modelsCards(on).filter((card) => card.simple).map((card) => card.id)).toEqual(["models.providers", "models.engines", "models.paste-keys"]);
   });
   it("lists the new-bot effort here under its old id, and How every bot behaves no longer lists it", () => {
     expect(modelsCards(on).map((card) => card.id)).toContain("botDefaults.new-bot-effort");

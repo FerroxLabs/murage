@@ -1,6 +1,7 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { BUDGET_VERDICT, checkReleaseAvailable, chargeUpstream, reserveRelease, RELEASE_CHUNK_MAX, ReleaseBudget } from "./release-budget.ts";
+import { fluxRouteFor } from "../../shared/flux-route.ts";
 import type { LineageVerdict } from "./lineage-types.ts";
 
 /** Charges every raw chunk before the caller can decode or retain it.
@@ -87,7 +88,7 @@ export function accountedResponse(response: Response, collect = false): Response
   return wrapped;
 }
 export async function accountedFetch(input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]): Promise<Response> {
-  return accountedResponse(await fetch(input, init), true);
+  return accountedResponse(await fetch(fluxRouteFor(input).requestUrl, init), true);
 }
 
 export function accountedChunks(stream: AsyncIterable<Uint8Array | string>, mode: "sse" | "collection") {

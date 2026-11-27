@@ -274,7 +274,7 @@ it("H1 never undoes a revoke that carries more than its own unchanged chunk: ano
   expect(frontierNodes(first)).toContainEqual({ kind: "receipt", bundleId: "withdrawn" });
   // a revoke the marker already walked: its line marks cannot be told apart from the batch's
   const walked = oldRevoke(c3!.id, 1);
-  database().prepare("INSERT INTO memory_deny_line(thread_id,lsn,revoke_id,mark_lsn,reason) VALUES('thread-b',7,?,7,'receipt')").run(walked);
+  database().prepare("INSERT INTO memory_deny_point(thread_id,lsn,revoke_id,mark_lsn,reason) VALUES('thread-b',7,?,7,'receipt')").run(walked);
   // a revoke a deferred receipt job still names (revokeRecordsBounded with the batch's revoke id): it enqueues more receipts later
   const named = oldRevoke(c4!.id, 1);
   const inline = { ...INLINE_REVOCATION };
@@ -288,7 +288,7 @@ it("H1 never undoes a revoke that carries more than its own unchanged chunk: ano
   expect(jobState(first)).toBe("active");
   expect(frontierNodes(first)).toContainEqual({ kind: "receipt", bundleId: "withdrawn" });
   expect(jobState(walked)).toBe("active");
-  expect(Number((database().prepare("SELECT count(*) AS n FROM memory_deny_line WHERE revoke_id=?").get(walked) as { n: number }).n)).toBe(1);
+  expect(Number((database().prepare("SELECT count(*) AS n FROM memory_deny_point WHERE revoke_id=?").get(walked) as { n: number }).n)).toBe(1);
   expect(jobState(named)).toBe("active");
   expect(jobState(alone)).toBe("undoing");
   expect(receiptState("withdrawn")).toBe("revoked");
@@ -318,10 +318,10 @@ it("H2 a deny mark the marker wrote on the cited version, by a revoke that still
   const [, c1] = chunks();
   const hidden = prompt([receipt("hidden", "thread-a", [c1!]), OWNER_TURN]);
   reimport([...lines, line(600)].join("\n"));
-  // a removing revoke naming chunk 1's cited version (revoke-commit.ts REMOVING writes its memory_deny_memory mark at commit; deny-read.ts
+  // a removing revoke naming chunk 1's cited version (revoke-commit.ts REMOVING writes its memory_deny_object mark at commit; deny-read.ts
   // memoryVerdict enforces it), still standing (active, not undone)
   oldRevoke(c1!.id, 1, "retire");
-  expect(database().prepare("SELECT 1 AS x FROM memory_deny_memory WHERE kind='record' AND id=? AND version IN (0,1)").get(c1!.id)).toBeTruthy();
+  expect(database().prepare("SELECT 1 AS x FROM memory_deny_object WHERE kind='record' AND id=? AND version IN (0,1)").get(c1!.id)).toBeTruthy();
 
   expect(await startSelfHeal1021(database(), DATA_DIR, quiet)).toBe("healed");
   expect(cites("hidden")).toEqual([{ id: c1!.id, version: 1 }]);
@@ -443,7 +443,7 @@ it("R3 removal gap: a chunk the notebook dropped at one revision and got back wi
   expect(history(kept.id).map(h => h.version)).toEqual([1, 2, 3]);
   expect(receiptState("gap")).toBe("delivered");
   // nothing else withholds it: no deny mark on the chunk (the removing re-import's ends are left to the durable job, as in the field)
-  expect(database().prepare("SELECT 1 FROM memory_deny_memory WHERE kind='record' AND id=?").all(gap.id)).toEqual([]);
+  expect(database().prepare("SELECT 1 FROM memory_deny_object WHERE kind='record' AND id=?").all(gap.id)).toEqual([]);
   expect(await startSelfHeal1021(database(), DATA_DIR, quiet)).toBe("healed");
   // the heal ran (the contiguous chunk moved) but the receipt on the removed chunk stays where 1.0.20 left it
   expect(cites("kept")).toEqual([{ id: kept.id, version: 3 }]);

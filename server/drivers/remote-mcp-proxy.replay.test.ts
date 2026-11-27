@@ -53,14 +53,18 @@ const SCENARIOS: Scenario[] = [
     steps: [...CONNECT, ...LOSE, A("reopen-init", "init-ok"), E("initialize+elicit"), A("engine-init", "init-ok"), A("handshake", "html-503"), E("notifications/initialized"), A("handshake", "accepted"), A("call/tools/list", "ok")], sealed: null, logs: ["stale handshake"] },
   { name: "Z4 (T21) a call still streaming on a session another call found gone gets its own error once",
     steps: [...closedUnder("resources/list"), A("call/resources/list", "break"), A("reopen-init", "init-ok"), A("handshake", "accepted"), A("call/tools/list", "ok")], sealed: null, logs: ["stale stream-read"], ownErrors: 1 },
-  { name: "Z5 (T22, design 399) the same late break on a tool call still seals",
-    steps: [...closedUnder("tools/call"), A("call/tools/call", "break")], sealed: /^upstream-body$/ },
-  { name: "T22 a tool call's stream on a closed session ends with no answer: sealed by the stale disposition itself",
-    steps: [...closedUnder("tools/call"), A("call/tools/call", "end")], sealed: /^stale-tool:stream-no-answer$/ },
+  // MAIN-RULING 2026-11-25T17:42:59Z CONNPARITY-1022 supersedes design 399 / T14g for a body that breaks: never a seal.
+  { name: "Z5 (T22 superseded, CONNPARITY-1022) the same late break on a tool call fails it by name; nothing seals",
+    steps: [...closedUnder("tools/call"), A("call/tools/call", "break")], sealed: null },
+  // CHANGED q1022-connparity (MAIN-RULING SEAN 2026-11-25 "transport-lost reconnects instead of dropping"): this was
+  // "sealed by the stale disposition itself" (/^stale-tool:stream-no-answer$/). A stream that ends with no answer now
+  // fails that call alone (the may-have-run line); the server stays mounted for the turn.
+  { name: "T22 a tool call's stream on a closed session ends with no answer: that call alone fails, nothing seals",
+    steps: [...closedUnder("tools/call"), A("call/tools/call", "end")], sealed: null },
   { name: "T22 a tool call's POST on a closed session is cut: still sealed in the transport",
     steps: [...CONNECT, E("tools/call"), ...LOSE, A("call/tools/call", "reject")], sealed: /^fetch:/ },
-  { name: "Z6 the current reopen's own body breaking still seals",
-    steps: [...CONNECT, ...LOSE, A("reopen-init", "sse-hold"), A("reopen-init", "break")], sealed: /^upstream-body$/ },
+  { name: "Z6 (CONNPARITY-1022) the current reopen's own body breaking closes it; nothing seals",
+    steps: [...CONNECT, ...LOSE, A("reopen-init", "sse-hold"), A("reopen-init", "break")], sealed: null },
   { name: "Z7 an engine initialize a second one superseded gets its own error when its stream breaks",
     steps: [E("initialize"), A("engine-init", "sse-hold"), E("initialize+elicit"), A("engine-init@last", "init-ok"), E("notifications/initialized"), A("handshake", "accepted"), A("engine-init", "break")], sealed: null, logs: ["stale stream-read"], ownErrors: 1 },
   { name: "Z8 an engine initialize answered with an error, on a stream that then breaks: closed, nothing opened after it",
@@ -91,8 +95,8 @@ const SCENARIOS: Scenario[] = [
     sealed: null, logs: ["stale handshake"], posts: { "reopen-init initialize": 1 } },
   { name: "live: a call's POST on the live session is cut",
     steps: [...CONNECT, E("tools/list"), A("call/tools/list", "reject")], sealed: /^fetch:/ },
-  { name: "live: a call's body on the live session breaks",
-    steps: [...CONNECT, E("tools/list"), A("call/tools/list", "sse-hold"), A("call/tools/list", "break")], sealed: /^upstream-body$/ },
+  { name: "live: a call's body on the live session breaks (CONNPARITY-1022: reconnect once, fail by name, no seal)",
+    steps: [...CONNECT, E("tools/list"), A("call/tools/list", "sse-hold"), A("call/tools/list", "break")], sealed: null },
   // ASTRA cause6-v2 a2efdf95e5: a POST that lost the turn's authority seals, whatever its session
   { name: "T24 (ASTRA a2efdf95e5) the turn refuses a chunk on a superseded reopen: the mount is sealed",
     steps: [...CONNECT, ...LOSE, A("reopen-init", "sse-hold"), ...SUPERSEDE, A("reopen-init", "reserve-refused")], sealed: /^upstream-reserve$/, inProcess: null, logs: ["stale reopen-read"] },

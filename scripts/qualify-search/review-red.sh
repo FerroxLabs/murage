@@ -15,6 +15,7 @@ for file in review.qual.test.ts review-mutations.py vitest.config.ts; do
 done
 if [ "$MODE" = mutants ]; then
   tar -C "$W/scripts/qualify-search" -cf - . | tar -x -C "$R/scripts/qualify-search"
+  cp "$W/scripts/evidence-path.mjs" "$R/scripts/evidence-path.mjs"
   cp "$W/docs/verification/search-qualification-amend.md" "$R/docs/verification/search-qualification-amend.md"
 fi
 LH=$(sha256sum "$R/pnpm-lock.yaml" | cut -c1-16)

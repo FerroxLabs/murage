@@ -1,3 +1,5 @@
+import { privateSkillReviewDigest, privateSkillReviewVerdict, useSkillSwitchReview } from "@/lib/skill-switch-review";
+import { isSkillSwitchAction, skillSwitchAllowLabel } from "../../shared/skill-request";
 import { BotCallFields } from './BotCallFields';
 // Pending approval, ported from the upstream pattern: an approval does
 // not sit in the transcript waiting to be noticed — it takes over the
@@ -155,7 +157,7 @@ export const PendingApprovalPanel = memo(function PendingApprovalPanel({
             />
           )}
           {pending.message.card?.skillRequest && (
-            <SkillRequestPreview request={pending.message.card.skillRequest} />
+            <SkillRequestPreview request={pending.message.card.skillRequest} messageId={pending.message.id} />
           )}
           <PendingGrantRows pending={pending} />
         </>
@@ -256,7 +258,7 @@ export function ApprovalDetailsSheet({
               bare
             />
           )}
-          {pending.message.card?.skillRequest && <SkillRequestPreview request={pending.message.card.skillRequest} />}
+          {pending.message.card?.skillRequest && <SkillRequestPreview request={pending.message.card.skillRequest} messageId={pending.message.id} />}
           <PendingGrantRows pending={pending} />
           {fold && <div className="mt-3">{fold}</div>}
         </BoxBody>
@@ -291,9 +293,12 @@ export function PendingApprovalActions({
   const eventLimit = isEventLimitApproval(pending);
   const durableRequest = isRoutineRequest || isSkillRequest;
   const card = pending.message.card;
+  useSkillSwitchReview(card?.skillRequest, pending.message.id);
   const reviewedSha256 = card?.skillRequest
-    ? reviewedSkillSha256(card.skillRequest)
+    ? reviewedSkillSha256(card.skillRequest) ?? privateSkillReviewDigest(card.skillRequest, pending.message.id)
     : undefined;
+  const reviewedVerdictHash=card?.skillRequest?.preview ? card.skillRequest.verdictHash
+    : card?.skillRequest ? privateSkillReviewVerdict(card.skillRequest,pending.message.id) : undefined;
   const offer = card?.grantRequest?.routine;
   const allowHidden = computerOnly;
   const verb = special ? undefined : cardVerb(card);
@@ -366,6 +371,7 @@ export function PendingApprovalActions({
       ...(card?.botAuthority && !card.botAuthority.cut ? { seen: { renderer: 'bot-card@1', digest: card.botAuthority.specDigest } } : {}),
       botName: bot?.name,
       reviewedSha256: behavior === "allow" ? reviewedSha256 : undefined,
+      reviewedVerdictHash: behavior === "allow" ? reviewedVerdictHash : undefined,
       alwaysAllow: botGrant,
       ...(routineGrant ? { alwaysAllowRoutine: routineGrant } : {}),
       // the allowance the server says this answer added (none when it was already held)
@@ -390,10 +396,10 @@ export function PendingApprovalActions({
   const level = bot ? levelName(permissionModeOf(bot)) : "";
   const narrowWipe = card?.options?.length === 2 && card.options[0] === 'Run' && card.options[1] === "Don't";
   const primaryLabel = narrowWipe ? 'Run' : isSkillRequest
-    ? card?.skillRequest?.action === "update" ? "Update" : "Enable"
+    ? isSkillSwitchAction(card?.skillRequest?.action) ? (skillSwitchAllowLabel(card?.skillRequest, card?.options) ?? "") : card?.skillRequest?.action === "update" ? "Update" : "Enable"
     : isRoutineRequest ? "Confirm" : hostConsent ? "Allow for this bot" : eventLimit ? "Allow" : verbLabel;
-  const denyLabel = narrowWipe ? "Don't" : isRoutineRequest || isSkillRequest ? "Cancel" : hostConsent ? "Don't allow" : eventLimit ? "Not now" : dontWord(verb ?? "allow");
-  const primaryDisabled = (isSkillRequest && !reviewedSha256) || needsRoutineReview(pending);
+  const denyLabel = narrowWipe ? "Don't" : isSkillSwitchAction(card?.skillRequest?.action) ? "Deny" : isRoutineRequest || isSkillRequest ? "Cancel" : hostConsent ? "Don't allow" : eventLimit ? "Not now" : dontWord(verb ?? "allow");
+  const primaryDisabled = (isSkillRequest && !reviewedSha256) || (isSkillSwitchAction(card?.skillRequest?.action) && (!primaryLabel || !reviewedVerdictHash)) || needsRoutineReview(pending);
   const cancelTurn = !durableRequest && (
     <button onClick={onCancelTurn} className={cn(base, PRESSED, "text-ink-secondary hover:bg-control hover:text-ink", !bar && "mr-auto")}>
       Cancel turn

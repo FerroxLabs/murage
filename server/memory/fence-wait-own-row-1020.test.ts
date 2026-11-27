@@ -20,7 +20,7 @@ beforeEach(() => {
   for (let t = 0; t < THREADS; t++) f.pending(`th-${t}`, 1);
   f.pending("zz-owner", 1);
   resetRevokeWriteBudget(); revokePaceTestHooks.osUnknown = false; resetWaitedPendingAllowance();
-});
+}, 120_000); // 1,600 fixture lines: a loaded shard box needs more than the 30 s default hook bound
 afterEach(() => { stopMemoryRevocation(); f.close(); resetRevokeWriteBudget(); revokePaceTestHooks.osUnknown = false; });
 function refusal(listed = false) {
   // listed: the prefix names the line it shows (the shown chunk a revoke can mark)
@@ -55,9 +55,11 @@ it("a deny mark on the shown line still withholds after the waiter's row closes"
   expect(() => assertSendFence(built, CONTENT, f.db)).toThrow("MEMORY_CONTEXT_REVOKED");
 }, 30_000);
 
-// W4: a revoke whose walk has not written every mark keeps the waiter's row. Each guard alone: still in 'mark' (no frontier row), and in
-// 'tidy' with a frontier row an inherit hold pushed. The runner is not woken here, so only the waiter's own close could delete the row.
-for (const [label, phase, frontier] of [["still marking", "mark", false], ["tidy with an inherited frontier row", "tidy", true]] as const)
+// W4: a revoke whose walk has not written every mark keeps the waiter's row: still in 'mark' with a frontier row left to walk, and in 'tidy'
+// with a frontier row an inherit hold pushed. The runner is not woken here, so only the waiter's own close could delete the row.
+// 1.0.21 closer2 (C3): 'mark' with NO frontier row (and no hold row) has written every mark and now closes (fence-wait-residuals-1021 W-C3);
+// the hold-row guard alone is fence-wait-residuals-1021's 'hold'/'tidy' with a hold row.
+for (const [label, phase, frontier] of [["still marking", "mark", true], ["tidy with an inherited frontier row", "tidy", true]] as const)
   it(`a revoke ${label} keeps the waiter's pending row (fail closed)`, async () => {
     const { error } = refusal();
     f.db.prepare("UPDATE memory_revoke_jobs SET phase=? WHERE revoke_id=1").run(phase);

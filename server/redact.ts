@@ -211,15 +211,20 @@ const NUMERIC_VALUE = /^\d+$/;
  * in the word `Bearer`, and masking that first would hide the token after it
  * from BEARER. JWT stays ahead of the prefixes for the reason above: a `-sk-…`
  * run inside a signature must not split the token. */
-export const TEXT_RULES: readonly (readonly [string, TrackedRule])[] = [
-  ["PEM_BLOCK", redactPemBlocks],
-  ["BEARER", (text, edits) => replaceTracked(text, BEARER, (_m, lead: string, tok: string) => `${lead}${mask(tok)}`, edits)],
+/** The rules that mask the VALUE after a key or label (`api_key=v`, `?token=v`), with the value's mask passed in: `mask` for every
+ * strict reader, the owner-zone floor (ownerZoneMask) for the owner's own direct chat. */
+const labelValueRules = (maskValue: (value: string) => string): readonly (readonly [string, TrackedRule])[] => [
   ["KEY_VALUE", (text, edits) => replaceTracked(text,
     KEY_VALUE,
     (_m, _q: string, leadA: string | undefined, keyA: string | undefined, leadB: string | undefined, keyB: string | undefined, sep: string, quote: string, value: string) =>
-      `${leadA ?? leadB}${keyA ?? keyB}${sep}${quote}${mask(value)}${quote}`, edits,
+      `${leadA ?? leadB}${keyA ?? keyB}${sep}${quote}${maskValue(value)}${quote}`, edits,
   )],
-  ["QUERY_KEY", (text, edits) => replaceTracked(text, QUERY_KEY, (match: string, lead: string, value: string) => (NUMERIC_VALUE.test(value) ? match : `${lead}${mask(value)}`), edits)],
+  ["QUERY_KEY", (text, edits) => replaceTracked(text, QUERY_KEY, (match: string, lead: string, value: string) => (NUMERIC_VALUE.test(value) ? match : `${lead}${maskValue(value)}`), edits)],
+];
+export const TEXT_RULES: readonly (readonly [string, TrackedRule])[] = [
+  ["PEM_BLOCK", redactPemBlocks],
+  ["BEARER", (text, edits) => replaceTracked(text, BEARER, (_m, lead: string, tok: string) => `${lead}${mask(tok)}`, edits)],
+  ...labelValueRules(mask),
   ["JWT", (text, edits) => replaceTracked(text, JWT, (_m, lead: string, tok: string) => `${lead}${mask(tok)}`, edits)],
   ...KEY_PREFIXES.map((re, index) => [`KEY_PREFIXES[${index}]`, (text: string, edits?: EditCollector) => replaceTracked(text, re, (m) => mask(m), edits)] as const),
   // Bank, card, account and personal id numbers keep their shape and lose
@@ -322,6 +327,81 @@ const formatDiagnostic:TrackedRule=(text,edits)=>replaceTracked(text,
   (_m,name,mark)=>`${name} ${mark}`,edits);
 export const DIAGNOSTIC_SECRET_STAGES = [basicStage(textRules,textMarker),tracked(formatDiagnostic),...TEXT_SECRET_STAGES];
 export const baseSecretsInText=(text:string)=>runStages(text,TEXT_SECRET_STAGES);
+/** q1023-ownermask (MAIN PREPARED OPTION B, the owner's own private direct chat, as upstream OpenMausBot): only the high-precision
+ * credential SHAPES are masked in place (a PEM private-key block, a Bearer token, a JWT, the vendor-prefix keys of KEY_PREFIXES and
+ * the vendor rules of shared/provider-secret-mask.mjs), each as the same «redacted N chars» marker. Label, key=value, query, financial
+ * and user-label rules are not run: an unsure value is shown. Every other reader keeps redactSecretsInText. */
+const CREDENTIAL_SHAPE_RULES = TEXT_RULES.filter(([name]) => name === "PEM_BLOCK" || name === "BEARER" || name === "JWT" || name.startsWith("KEY_PREFIXES[")).map(([,rule])=>rule);
+export const CREDENTIAL_SHAPE_STAGES = [basicStage(CREDENTIAL_SHAPE_RULES,textMarker)];
+export function redactCredentialShapesInText(text:string):string {
+  if(!text)return text;
+  return maskVendorLast(text,CREDENTIAL_SHAPE_STAGES,textMarker);
+}
+/** q1023-ownershow (MAIN option B + MAIN-RULING 2026-11-27T03:17:37Z labelled-value floor): THE owner-zone rule, the one test every
+ * masker on the owner's own direct-chat path applies to a value after a credential label: it is masked in place only when it is
+ * LABEL_FLOOR (16) or more characters or itself holds a credential shape; a shorter labelled value (`token: D-4821`) is shown.
+ * harness/masked-values.ts grades the turn's recorded values with it; redactOwnerZone masks the owner's reply text with it. */
+export const LABEL_FLOOR = 16;
+/** The value's own characters: the quotes, backticks, brackets and Markdown emphasis around it and the punctuation after it are not
+ * counted (`token: D-4821`, **token:** D-4821). */
+const ownValueOf = (value: string) => {
+  // a bold label's closer before the value (`** D-4821`), then quotes/backticks/brackets and trailing punctuation, then emphasis only
+  // as a matched pair around the value (`**D-4821**`): a lone `_` or `*` at one edge is part of the value and counted
+  const bare = value.trim().replace(/^[*_~]+(?=\s)/, "").trim().replace(/^[`'"([{<]+/, "").replace(/[`'")\]}>.,;:!?]+$/, "");
+  return (/^([*_~]+)(.+?)\1$/.exec(bare)?.[2] ?? bare).trim();
+};
+const credentialShapeIn = (value: string) => { try { return redactCredentialShapesInText(value) !== value; } catch { return true; } };
+export function ownerZoneGrade(value: string): boolean {
+  return ownValueOf(value).length >= LABEL_FLOOR || credentialShapeIn(value);
+}
+/** A user-label span (the scanner may wrap it over the lines after the label): graded by the label's OWN value, its first line, or the
+ * next non-empty line when the label's line holds none (`token:` then the value). A later line counts only when it is itself key-like
+ * (one token with no spaces that grades: a key wrapped below its label), never a sentence that follows a short value. Any credential
+ * shape anywhere in the span masks it. */
+const ownerZoneSpan = (rest: string) => {
+  if (credentialShapeIn(rest)) return true;
+  const lines = rest.split("\n").map(ownValueOf), at = lines.findIndex(line => line.length > 0);
+  if (at < 0) return false;
+  // key-like: one token with letters AND digits that grades (key material), never a heading or link text like `[DocumentationLinks]`
+  return ownerZoneGrade(lines[at]!) || lines.slice(at + 1).some(line => !/\s/.test(line) && /\p{L}/u.test(line) && /\d/.test(line) && ownerZoneGrade(line));
+};
+const ownerZoneMask = (value: string) => ownerZoneGrade(value) ? mask(value) : value;
+/** The user-label scan (shared/md-secret-label.mjs, the same spans the strict pass masks), each span masked only when its value
+ * passes ownerZoneGrade. Fail closed to the strict text when the scan is exhausted or its own rendering is not exactly the span
+ * splice this rebuilds. */
+const ownerZoneUserLabels: TrackedRule = (text, edits) => {
+  const result = redactUserLabels(text);
+  const spans = result.spans ?? [];
+  if (result.exhausted || !spans.length) return trackedUserLabels(text, edits);
+  const render = (masked: (rest: string) => boolean) => {
+    const parts: string[] = [], out: Array<{ start: number; end: number; length: number }> = []; let at = 0;
+    for (const span of spans) {
+      const detail = span as typeof span & { wrapped?: boolean; pem?: boolean };
+      const rest = text.slice(span.from, span.to);
+      parts.push(text.slice(at, span.from)); at = span.to;
+      if ((detail.wrapped || detail.pem) && secretLabels.isExactMarker(rest.trim()) || !masked(rest)) { parts.push(rest); continue; }
+      const shown = detail.pem ? `\n«redacted ${rest.trim().length} chars»\n` : `${detail.wrapped ? " " : ""}«redacted ${rest.length} chars»`;
+      parts.push(shown); out.push({ start: span.from, end: span.to, length: shown.length });
+    }
+    parts.push(text.slice(at));
+    return { text: parts.join(""), edits: out };
+  };
+  if (render(() => true).text !== result.text) return trackedUserLabels(text, edits);
+  const floored = render(ownerZoneSpan);
+  for (const edit of floored.edits) edits?.(edit);
+  return floored.text;
+};
+const ownerZoneLabelRules = new Map(labelValueRules(ownerZoneMask));
+// the strict chain (TEXT_SECRET_STAGES) rule for rule, in the same order; only the labelled-value rules take the floor
+const OWNER_ZONE_RULES = [ownerZoneUserLabels, ...TEXT_RULES.map(([name, rule]) => ownerZoneLabelRules.get(name) ?? rule)];
+const OWNER_ZONE_STAGES = [basicStage(OWNER_ZONE_RULES, textMarker)];
+/** The owner's own direct chat (owner-display.ts ownerMaskedReplyText, the store's write of an ownerMasked row, the owner's own read
+ * and live frame of it): the strict pass (redactSecretsInText) with every labelled value graded by ownerZoneGrade. Credential shapes,
+ * vendor keys, basic-auth and financial ids are masked as for every reader. Shared rooms, channels, diagnostics and logs never use it. */
+export function redactOwnerZone(text: string): string {
+  if (!text) return text;
+  return maskVendorLast(text, OWNER_ZONE_STAGES, textMarker);
+}
 export const baseSecretsForSink=(text:string)=>runStages(text,SINK_SECRET_STAGES);
 export const baseDiagnosticCredentials=(text:string)=>runStages(text,DIAGNOSTIC_SECRET_STAGES);
 export function redactEngineDiagnosticCredentials(text:string):string {

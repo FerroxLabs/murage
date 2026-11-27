@@ -82,6 +82,9 @@ export const DATA_DIR_ENTRIES: Readonly<Record<string, DataDirEntry>> = Object.f
   "power-guard-notice.json": excluded("Start-up note saying the one-time line about this computer's protections was shown; not restored"),
   "send-ledger.json": excluded("Retired: sends are rows of messages.db now (owner_sends). A leftover file is deleted at startup, not restored"),
   "sentinel-io": excluded("Authenticated Sentinel runtime receipts and host key; never restored"),
+  // The ChatGPT plan models the plan refused for the current sign-in revision (model-signin.ts planRefusalsPath). Runtime state of this
+  // installation tied to one sign-in: a restore never brings back a refusal for an account it did not see.
+  "chatgpt-refused-models.json": excluded("ChatGPT plan models refused for the current sign-in, kept so a restart does not offer them again; runtime state, not restored"),
   "mcp-access.token": excluded("Local tool access key, created again at startup; not restored"),
   // CLOUD-COMPUTER-BOOT-105 (cloud-computer-turns.ts): the prompts this installation has handed to its bots' cloud computers until each is known to
   // be done there, and an unreadable copy of that record set aside. Runtime state of this installation: a restore never brings back stops for

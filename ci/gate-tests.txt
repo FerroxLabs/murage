@@ -1,4 +1,17 @@
 # GATE tests: they block CI and a release. One file per line: path <TAB> OSes <TAB> the user failure it prevents.
+src/components/ChatMarkdown.tables.test.ts	all	Chat table repair keeps every cell visible and preserves fenced code and valid delimiters
+src/components/ChatView.reading.dom.test.ts	all	Chat source mode preserves masked message bytes at wide and narrow widths
+src/components/RawMarkdownToggle.dom.test.ts	all	Source toggles retain exact masked text and independent message choices
+src/lib/markdown-tables.test.ts	all	Table repair preserves original code and declines candidates with overflowing rows
+src/components/TaskPickerFlow.dom.test.ts	all	Deleting the open chat follows the sorted, filtered visible list through the picker, client, HTTP route and saved store
+src/components/ChatFlowNotice.test.ts	all	The independent chat deletion attribution does not cover existing copied or ported upstream entries
+server/store-chat-flow.test.ts	all	Chat deletion validates a preferred neighbor on the same bot and preserves inactive and last-chat behavior
+src/components/RoutineCalendarFlow.dom.test.ts	all	A deleted room cannot save a goal and a past run retains its own destination
+src/components/ImeGuard.dom.test.ts	all	Confirm input-method candidates without submitting text-field actions
+server/turn-images-replay.test.ts	all	Mark earlier images in engine history without changing the live turn
+src/lib/up-media-small-api.test.ts	all	Mark earlier images through engine handoff and preserve scoped video playback
+shared/usage-ring.test.ts	all	Usage rings show the tightest live account window and drop expired allowance and refusals
+scripts/check-repository-custody.test.mjs	linux	Keep newly added Windows account identities and private operational records out of the public repository
 # *.node-test.mjs rows run in the blocking quality job via test:electron; other rows run in Vitest shards.
 # OSes: all, or linux / mac / windows joined by + (only where the behaviour exists). Rule: docs/testing.md.
 # electron/mac-install-guard.node-test.mjs	all	Node regressions run by electron/macwd.test.mjs and test:electron
@@ -99,6 +112,7 @@ companion/test/wire.test.ts	all	phone-to-desktop door and its auth
 electron/assemblyai.test.mjs	all	protects user-visible behaviour in core flows
 electron/attention-notice.electron.test.mjs	mac+windows	A real OS notification survives a renderer reload and a crash, and settle closes the same one once (needs a display: Linux gate hosts have none, so mac and windows only)
 electron/attention-refresh-race.node-test.mjs	all	Notify integrated refresh, draft and pill behavior cannot regress during OS qualification
+electron/attention-focus-leave.node-test.mjs	all	An approval kept in the app while Murage had focus reaches the owner once after they leave Murage (N3, GitHub #33/#30)
 electron/backup-budget-a.test.mjs	all	a backup that runs past 30 minutes is left to finish
 electron/backup-closed-controller.test.mjs	all	protects user-visible behaviour in core flows
 electron/backup-offline-return.test.mjs	all	a backup taken with Murage closed always ends with Murage open again
@@ -118,6 +132,10 @@ electron/cloud-home-integration.test.mjs	all	cloud home, enrolment and key custo
 electron/cloud-home-ipc.test.mjs	all	cloud home, enrolment and key custody
 electron/quit-notice.test.mjs	all	a separate-profile Murage closing silently when another app quits it
 electron/cloud-home-startup.test.mjs	all	Cloud cold open activation reconnects for at most 150 seconds and hard failures bypass grace
+electron/cloud-home-download.test.mjs	all	Cloud window saves its own home files through the save dialog and cancels every other download
+electron/cloud-home-permissions.test.mjs	all	Cloud window grants microphone audio and notifications to its own home top frame only
+electron/cloud-home-real-electron.node-test.mjs	linux	On real Electron the Cloud window page gets notifications and the microphone, pop-outs and subframes are refused, and only this home's own files get the save dialog options (data:, other-home and redirect downloads refused; saving supplies only the dialog result)
+electron/cloud-engine-signin.test.mjs	all	Cloud window opens an engine sign-in on this computer and the Connect panel reads the home engine inventory
 electron/cloud-signin-bridge.test.mjs	all	Cloud sign-in and account state preserve owner authorization and recoverable diagnostics
 electron/cloud-step-up-label.test.mjs	all	step-up really demanded on credential routes; no secret printed
 electron/cloud-step-up-locale.test.mjs	all	a step-up confirmation or Touch ID prompt shows English, a raw key or a changed meaning to a person using another app language
@@ -158,6 +176,8 @@ electron/managed-composio.test.mjs	all	cloud home, enrolment and key custody
 electron/mcp-signin-deadend.test.mjs	all	a failed MCP sign-in says what happened and leaves a way to give a token
 electron/memory-upgrade-window.test.mjs	all	Upgrade timeout and blocked exit retain splash until recovery exists without quitting
 electron/newer-data-start.test.mjs	all	Data saved by a newer Murage ends the start on one install screen with Download, never the restore page or a restart loop; on the newest build an unknown memory object opens the recovery window, never the install screen
+server/email/fprod3-send-fence.test.ts	all	archived bots cannot send email or receive actionable email cards
+server/fprod3-handoff-fence.test.ts	all	archiving the sender or recipient stops a handoff before it starts
 server/newer-data-start.test.ts	all	A newer-data refusal leaves its own note and messages.db unchanged; each release start raises the data-version marker
 electron/model-signin-device.test.mjs	all	protects user-visible behaviour in core flows
 electron/password-process-protection.node-test.mjs	all	Private user creation cannot expose process memory through reports, inspectors or crash dumps
@@ -165,6 +185,7 @@ electron/phone-secrets.test.mjs	all	the Vapi key is kept encrypted by the deskto
 electron/pill-guards.node-test.mjs	all	Notify integrated refresh, draft and pill behavior cannot regress during OS qualification
 electron/pill-window.node-test.mjs	all	Notify integrated refresh, draft and pill behavior cannot regress during OS qualification
 electron/boot-progress-startup.test.mjs	all	every step before listen: the shell waits while the child's own start-up note moves, never past the absolute limit
+electron/boot-step-progress.test.mjs	all	a slow start names its inner step on the start screen in plain words after 5 s, from the start-up note the wait already reads
 electron/prelisten-index-boot.test.mjs	all	one-time index startup waits while progress is fresh and offers a restart after a stopped beat
 electron/prelisten-index-owner.test.mjs	all	desktop startup and recovery preserve the one-time index contract
 electron/preload-dictation.test.mjs	all	calls and push-to-talk never receive composer dictation events, and the composer receives only its own
@@ -329,6 +350,7 @@ scripts/signal-runtime.test.mjs	all	Amendments 1/2/3/8: root archive layout, out
 scripts/signal-sync-proof.test.mjs	all	Signal sync proof retains pinned dependency URLs and the correct authenticated-sender comparison at line 623
 scripts/smoke-memory-packaged-resources.test.mjs	all	Packaged memory smoke hands the worker the Resources folder: a copied loader finds Resources/engine-exclusion.node, never fails closed for want of it
 scripts/smoke-memory-packaged-cutoff.test.mjs	all	Packaged memory smoke asks again while the helper misses searchMemory's cutoff (bounded) and fails at once on any denied/deleted hit, partial answers included
+scripts/smoke-memory-packaged-worker.test.mjs	all	Packaged memory smoke answers the worker's byte permits and checks prepared recall with a real worker and retained index
 scripts/smoke-whatsapp-packaged.test.mjs	all	packaging, upgrade and release integrity
 scripts/smoothness/evidence.test.mjs	linux	a smoothness leg records its first-send and failure evidence without losing or rewriting it
 scripts/smoothness/g8-host.node-test.mjs	linux	Fixture preparation and launcher failures refuse boundedly while retaining diagnostics and cleaning owned resources
@@ -391,6 +413,7 @@ scripts/windows-qualsign-aothang.test.mjs	linux	The pinned collector publish chi
 scripts/windows-qualsign-crossos.test.mjs	linux	The pinned collector publish child keeps MSBuild OS native so a win-x64 publish is not refused as cross-OS
 scripts/windows-qualsign-verify.test.mjs	linux	Blocking Node runner rejects forged qualification artifacts, signer chains and premature pins
 scripts/windows-qualsign-workflow.test.mjs	all	Qualification signing isolates OIDC, binds inputs and rejects identity and pack mutants
+scripts/windows-qualsign-spaced-root.test.mjs	linux	Qualification suites resolve their checkout root as a filesystem path, so a spaced checkout runs them
 scripts/windows-sac-inventory.test.mjs	all	Rejects untrusted or changed packaged Windows executable inventories
 scripts/windows-sac-promotion.test.mjs	linux	Refuses staging and publication without authenticated exact-candidate enforcing SAC proof
 scripts/windows-sac-provenance.test.mjs	all	Binds Windows signing admission to independently pinned source records
@@ -557,11 +580,11 @@ server/backup-restore-phone-tables.test.ts	all	a backup with the phone tables re
 server/backup-restore-roundtrip.test.ts	all	Backup restores every byte after destruction
 server/backup-restore-routine-policy.test.ts	all	restored routine drops grants and follows bot
 server/backup-restore-speech-tables.test.ts	all	a backup with the speech tables restores, and a downgrade never cuts off or re-speaks a voice reply
+server/backup-unreadable-row.test.ts	all	a backup is never refused over one unreadable conversation row: the row is left out and listed, the rest restores
 server/backup-second-audit.test.ts	all	only ciphertext sits in backup folder
 server/backup-sftp.test.ts	all	SFTP fields cannot inject ssh options
 server/backup-size-limit.test.ts	all	Backup and restore size limits agree
 server/backup-stray-files.test.ts	all	a stray file in the data folder never fails the first backup
-server/backup-unreadable-row.test.ts	all	a backup is never refused over one unreadable conversation row: the row is left out and listed, the rest restores
 server/backup-stray-scheduled-roundtrip.test.ts	all	old config.json.bak copies never stop a scheduled backup; it verifies, logs them once and restores
 server/backup-wait-space-1018.test.ts	all	A full disk or an unplugged backup drive waits and starts by itself instead of stopping backups for review
 server/backup-waiting-api.test.ts	all	Desktop backup status and engine update routes work on every supported OS
@@ -874,6 +897,12 @@ server/child-pipe-quiet.test.ts	linux+mac	child pipe cannot kill the server
 server/claude-accounts.test.ts	all	Claude account environments isolated, no inherited credentials
 server/claude-code-import.native.test.ts	windows	the Windows Claude Code copy has no native helper, so it fails closed instead of opening outside its folder
 server/claude-code-import.test.ts	all	the Claude Code copy reads outside its folder, follows a link out, copies a key, or lets a stale review import
+server/engine-setup-readers/codex.test.ts	linux+mac	Codex source import leaks a value or falls back to another account
+server/engine-setup-readers/confinement.test.ts	all	engine setup import follows links, returns partial data or exceeds its read budget
+server/engine-setup-readers/fuigo.test.ts	all	unqualified Fuigo discovery opens personal setup
+server/engine-setup-readers/grok.test.ts	linux+mac	Grok Build source import loses personal or shared skills or reads another account
+server/engine-setup-readers/paths.test.ts	linux+mac	engine setup import opens a private file or merges independently requested scopes
+server/engine-setup-readers/toml.test.ts	linux+mac	malformed engine config produces a partial import or unsupported execution fields are discarded
 server/claude-recall-admission.test.ts	all	Provider dispatch cannot send recall under stale reader or session authority
 server/claude-resume-slow-check.test.ts	all	a chat keeps its native session across a restart on a slow machine
 server/claude-update-route.test.ts	all	Desktop backup status and engine update routes work on every supported OS
@@ -958,6 +987,7 @@ server/cloud-home/flux-renewal-e2e.test.ts	linux	the home's Flux key renewal wor
 server/cloud-home/flux-renewal-wire.test.ts	linux	the renewal wire schema in the server and the root poller cannot drift apart
 server/cloud-home/flux-subkey-delivery.test.ts	linux	a delivered Flux key is kept sealed on the home and a stale hand-off never replaces a newer key
 server/cloud-home/fresh-home-launcher.test.ts	linux	turn starts with nothing from previous turn
+server/cloud-home/fuigo-pending-dispatch.test.ts	linux	A Cloud room skips pending Fuigo members on send and Retry and routines refuse a blank model
 server/cloud-home/fuigo-seed-launcher.test.ts	linux	Cloud routed turn starts with its folder answers or not at all
 server/cloud-home/fuigo-userns-launcher.test.ts	linux	Fuigo policy holds under the turn user namespace: fail_closed first, read-only root, env scrub, masked .fuigo
 server/cloud-home/home-commands.test.ts	linux	restart and safe-mode commands run once
@@ -979,6 +1009,7 @@ server/cloud-home/model-signin-integration.test.ts	linux	paired owner sign-in cu
 server/cloud-home/model-signin.test.ts	linux	sealed custody, revoke and sign-out
 server/cloud-home/opencode-destination.test.ts	linux	Cloud static destination through the turn launcher
 server/cloud-home/opencode-key-wiring.test.ts	linux	saved OpenCode key never reaches other engines
+server/cloud-home/own-server-omitted-1021.test.ts	linux	Cloud home omits a VPS computer before admission and preserves ordinary turn lifecycle
 server/cloud-home/own-server.test.ts	linux	own-server host validation refuses private addresses
 server/cloud-home/owner-code.test.ts	linux	a fresh emailed code proves exactly one act; a replayed, expired or locked code opens nothing
 server/cloud-home/placeholder-launcher-root.test.ts	linux	antigravity .agents frozen for the turn only and cleaned after, run as root
@@ -1058,6 +1089,13 @@ server/connector-card-label.test.ts	all	a chat connect card signs in under the c
 server/connector-health-scheduled-workflow.test.ts	all	scheduled Buffer failure, idle probe and safe continuation after owner reconnect
 server/connector-health-store.test.ts	all	durable connector incidents, credential ordering and bounded idle checks
 server/connector-health-workflow.test.ts	all	isolated idle lapse, restart, authenticated phone reconnect and verified recovery
+server/phone-calls/archive-admission.test.ts	all	a stale Archive request leaves vendor calls untouched
+server/phone-calls/archive-abandoned.test.ts	all	Archive waits until every abandoned call of the bot has a confirmed vendor stop
+server/phone-calls/fake-vapi-server.test.ts	all	the offline vendor fixture models blocked requests, list paging and vendor refusal
+server/phone-calls/fprod3-archive-phone.test.ts	all	archive fences calls, checks cancellation and holds legacy scheduled calls
+server/phone-calls/fprod3-place-fence.test.ts	all	a fenced bot cannot place a vendor call
+server/phone-calls/held-cancel-race.test.ts	all	an acknowledged Cancel on a held call stops the replacement Keep is placing and is never overwritten
+server/phone-calls/trusted-ask.test.ts	all	phone Ask previews bind to the admitted owner message, ignoring tool-supplied identity
 server/reconnect-apps-workflow.test.ts	all	one app with two lapsed accounts shows twice on the reconnect line
 server/connector-proxy.test.ts	all	Connector bridge authorization and account handling
 server/connector-reconnect-r2-reactive-workflow.test.ts	all	Reactive connector authentication failures retain safe recovery and continuation in an isolated fixture
@@ -1291,6 +1329,7 @@ server/drivers/acp/approval-delivery-108.test.ts	all	ACP approval write failures
 server/drivers/acp/catalog-registration-lifetime.test.ts	linux	Cloud catalog setup cancellation retires pending registrations without evicting attached or pooled publishers
 server/drivers/acp/cline.test.ts	all	Cline engine turn behaviour
 server/drivers/acp/cloud-retry-notice.test.ts	linux	a Cloud home words Fuigo's 402, 401 and 403 retry-notice refusals itself, and a 429 keeps its own card
+server/drivers/acp/command-code.test.ts	all	command-code local engine registration, discovery and permission
 server/drivers/acp/config-options.test.ts	all	ACP model and thinking metadata preserves native selections
 server/drivers/acp/copilot-config-lifetime.test.ts	all	Copilot credential file lifetime
 server/drivers/acp/copilot-launch-contract.test.ts	all	Copilot scoped launcher files and credential rotation preserve broker approvals
@@ -1306,6 +1345,7 @@ server/drivers/acp/custom-selection.test.ts	all	ACP model discovery and per-bot 
 server/drivers/acp/deepseek-destination.test.ts	all	Merged regression retains authority, bounded work and exact state transitions.
 server/drivers/acp/deepseek-env.test.ts	all	Merged regression retains authority, bounded work and exact state transitions.
 server/drivers/acp/deepseek.test.ts	all	DeepSeek Harness can select a model and thinking, resume a conversation, and keeps its key out of other engines.
+server/drivers/acp/devin.test.ts	all	Devin discovery, permission mode and prompt fencing
 server/drivers/acp/droid-host-computer.test.ts	all	Droid host-computer actions are asked by Murage, not skipped
 server/drivers/acp/effective-destination.test.ts	all	Effective destination ordering and stop lifecycle
 server/drivers/acp/engine-isolation.test.ts	all	OpenCode personal setup isolated from bot
@@ -1349,8 +1389,10 @@ server/drivers/acp/hermes.test.ts	all	routeAsks overrides skip-all permissions; 
 server/drivers/acp/hook-isolation-106.test.ts	all	a Fuigo or Grok bot turn or reflection on Windows runs the owner's personal hooks or plugins
 server/drivers/acp/host-action-ask.test.ts	all	a host-computer action asks the owner at Ask before it runs
 server/drivers/acp/issue-perms-1010.test.ts	all	ISSUE-PERMS-1010: a Full access routine applies Fuigo codex apply_patch edits and runs commands after a slow environment check with no card; key files, the stop line and unreadable patches still wait
+server/drivers/acp/kimi-schema-rest.test.ts	all	Kimi MCP catalog size and diagnostics
 server/drivers/acp/kimi-signin-regression.test.ts	all	Kimi credential hints must not gate turns or leak scan state across processes
 server/drivers/acp/kimi-signin.test.ts	all	Kimi credential scans bound work and close handles without exposing tokens
+server/drivers/acp/kiro.test.ts	all	kiro local engine registration, discovery and permission
 server/drivers/acp/launch-executable.test.ts	all	an ACP driver's checked engine file is the one probed and launched
 server/drivers/acp/native-retirement.test.ts	all	Stalled native answer receipts cannot leave a pooled child or suppress the terminal turn event
 server/drivers/acp/nativecrash-acp-1019.test.ts	all	A shipped turn loses its native refusal, close proof, or bounded memory recovery
@@ -1361,6 +1403,7 @@ server/drivers/acp/nativecrash-acp-rpc-1019.test.ts	all	A shipped turn loses its
 server/drivers/acp/nativecrash-acp-trust-1019.test.ts	all	A shipped turn loses its native refusal, close proof, or bounded memory recovery
 server/drivers/acp/no-limits-power.test.ts	all	Provider adapters preserve No limits and visible wipe checks
 server/drivers/acp/no-limits-uncovered-native.test.ts	all	No limits native web fetching reaches the broker on every affected ACP driver
+server/drivers/acp/omp.test.ts	all	omp local engine registration, discovery and permission
 server/drivers/acp/open-session.test.ts	all	ACP fallback session ownership before same-write updates
 server/drivers/acp/openclaw-deny.test.ts	all	OpenClaw checks the owner deny set before every prompt, including reused and retried sessions
 server/drivers/acp/openclaw-no-limits.test.ts	all	Provider adapters preserve No limits and visible wipe checks
@@ -1383,12 +1426,14 @@ server/drivers/acp/r2-mounted.test.ts	all	Mounted tools cannot release stale or 
 server/drivers/acp/relay-quarantine.test.ts	all	Merged regression retains authority, bounded work and exact state transitions.
 server/drivers/acp/send-fence.test.ts	all	the send-fence registry: one token per send, stop and reset retire it, a second send on the thread is refused, dispose is not a stop
 server/drivers/acp/session-model-controls.test.ts	all	ACP confirms model changes before a prompt and rejects stale thinking options
+server/drivers/acp/setup-boundary.test.ts	all	O1M2-EXTRACT: the ACP setup boundary cut out of sendTurnFenced keeps recorded turns byte-identical and hands one content-free record per completed setup
 server/drivers/acp/stop-fence-cards.test.ts	all	STOP-FENCE card and Fuigo-seed paths: a stop during the folder-trust card, seedFuigoHome or the policy write leaves no policy file, no spawn and no stray approval line
 server/drivers/acp/stop-fence.test.ts	all	STOP-FENCE: a Stop, reset or Stop All before the prompt is written ends the send as the stopped receipt (turn.started + turn.completed cancelled), never a card or spawn_error; dispose still rejects
 server/drivers/acp/stop-retire-1019.test.ts	all	ACP Stop joins pending native receipts through crash, repeated Stop and late answers before reporting completion
 server/drivers/acp/tool-identity-reload.test.ts	all	Retain orphan-port routine and tool identity regression coverage.
 server/drivers/acp/tool-tripwire.test.ts	all	Hermes execution binds one actual allow in its own turn and session
 server/drivers/acp/u2-replies.test.ts	all	a reply shown twice
+server/drivers/acp/work-ahead-rest.test.ts	all	ACP session replay, steering and Kimi mount isolation
 server/drivers/acp/x4-send-stop-race.test.ts	all	X4 stop-path: Stop, reset, Stop all and dispose during a send never let a late launch through (version probe and destination probe fences)
 server/drivers/agents-email-venue-no-limits-1019.test.ts	all	No limits preserves full wipe inputs and authenticated recovery while email, venue, publishing and legacy inheritance use live authority
 server/drivers/agents-proxy-delegated-email.test.ts	all	delegated email tools cannot widen their mounted permission; delegated email is exposed only through the admitted catalog
@@ -1413,6 +1458,7 @@ server/drivers/browser-extension-mcp-deadline.test.ts	all	owner approval card an
 server/drivers/browser-extension-mcp.test.ts	all	does not forward approval or identity methods
 server/drivers/browser-extension-release.test.ts	all	Mounted tools cannot release stale or unadmitted context, bypass final wire accounting, or outlive their exact turn.
 server/drivers/browser-proxy-decode-seal.test.ts	all	Mounted tools cannot release stale or unadmitted context, bypass final wire accounting, or outlive their exact turn.
+server/drivers/busy-engines-mount-1020.test.ts	all	A direct turn the engine itself refused stays busy through re-prepares instead of ending with its refusal row
 server/drivers/busyloop-review.test.ts	all	Flux review witnesses retain terminal decisions and prescribed retry waits
 server/drivers/busyloop-sites.test.ts	all	Every driver response site reaches the Flux classifier; removal mutants fail
 server/drivers/busyloop-transport.test.ts	all	Flux refusal TSV through HTTP, Fuigo ACP and Claude CLI frame readers
@@ -1772,7 +1818,7 @@ server/env-path.test.ts	all	engine PATH resolution so tools launch
 server/erasable-runtime-syntax.test.ts	all	one TypeScript-only construct in a server file stops the server booting under Node type stripping, so every request fails
 server/event-handoff-shared.api.test.ts	all	shared bot handoff limits and refusal charging
 server/event-limit.test.ts	all	event run limits ask the owner
-server/evidence-privacy.test.ts	all	Committed evidence contains no email address or private home path
+server/evidence-privacy.test.ts	all	Retired evidence roots stay empty and remaining evidence contains no private contact or home paths
 server/execution-audience-hotpath.test.ts	all	a task's audience being wrong or re-written after a revoke while the hot path stops scanning every task
 server/execution-audience-lineage.test.ts	all	Child turns inherit parent audience
 server/execution-audience.test.ts	all	work task audience and home thread selection
@@ -1784,6 +1830,9 @@ server/feature-route-seams-api.test.ts	all	workspace file save refuses stale wri
 server/feedback-relay.test.ts	all	tester feedback leaves with no secrets and is bounded
 server/fence-pending-rebuild.test.ts	all	Pending settlement failure cannot consume another direct rebuild; recall recovery remains independent
 server/fence-pending-turn-api.test.ts	all	Pending memory fences recover direct and room turns without replaying revoked text or draining background work
+server/grokwarm-resume-1022.test.ts	all	Refresh settled partial replay sessions and resume the complete replacement
+server/sable-identity-1020.test.ts	all	Keep the bot identity and authorized history during last-resort replay
+server/drivers/acp/grokwarm-mcp-gate-1022.test.ts	all	a bound mounted Grok/Fuigo turn refused because a non-required server was slow, or a required server not ready no longer refusing
 server/first-run-business-crew.test.ts	all	Business job installs expected bots and routine
 server/first-run-email-trust.test.ts	all	remembered approval narrowing for email
 server/flux-admission.lint.test.ts	all	Every Flux call site retains an explicit reviewed admission declaration
@@ -1821,8 +1870,8 @@ server/folder-trust-api.test.ts	all	folder trust card before engine starts
 server/folder-trust-paths.test.ts	all	S5 boot trust-key reconstruction and collision consent preservation
 server/folder-trust-reporting.test.ts	all	Settings does not report legacy upstream trust as effective on generation 2 or a Cloud launcher home as the owner home.
 server/folder-trust-v2-api.test.ts	all	forgetting a folder decision reaches a new process
-server/folder-trust-v2-seeds-cloud.test.ts	linux+mac	a Cloud turn with no route starts with its folder answers
-server/folder-trust-v2-seeds.test.ts	linux+mac	a routed turn keeps every earlier folder answer
+server/folder-trust-v2-seeds-cloud.test.ts	all	a Cloud turn with no route starts with its folder answers
+server/folder-trust-v2-seeds.test.ts	all	a routed turn keeps every earlier folder answer
 server/folder-trust-v2-settings.test.ts	all	Settings promises match what Forget does
 server/folder-trust-v2.test.ts	all	Fuigo trust replies grant only what was decided
 server/folder-trust.test.ts	all	Untrusted folder markers raise trust card
@@ -1853,7 +1902,7 @@ server/full-access-options.test.ts	all	Full access owner channel behaviour
 server/full-access-projected-writes.test.ts	linux+mac	Full access continues to card protected archive and link write destinations
 server/full-access-unreadable-d-108.test.ts	all	Deferred D keeps unreadable commands, wipes and secrets asking at every level
 server/full-access.test.ts	all	Full access verdicts still stop before keys
-server/full-deny-1018.test.ts	all	A protected system path (climbs, /proc, /dev disks, system folders) stops at every access level, while ordinary owner work and the /dev/null, tty, stderr and fd sinks keep running
+server/full-deny-1018.test.ts	all	Full access protects system paths. Owner No limits cards for whole-root wipes and destructive device writes while ordinary work runs
 server/g2-approval-receipt-http.test.ts	all	Integrated release regression preserves isolated fixture contracts and consuming mount authority Approval receipts and project bindings retain the admitted task and final authority.
 server/g2-dependency-contracts.test.ts	all	Integrated release regression preserves isolated fixture contracts and consuming mount authority Approval receipts and project bindings retain the admitted task and final authority.
 server/g2-fresh-replay-session.test.ts	all	Merged regression retains authority, bounded work and exact state transitions.
@@ -2202,6 +2251,7 @@ server/memory/fence-pending.test.ts	all	Content and audience pending obligations
 server/memory/fence-wait-closer-live-1020.test.ts	all	A turn waiting on a checking window over many threads settles in seconds, not the 65 s bound that starts it with recall withheld
 server/memory/fence-wait-own-row-1020.test.ts	all	The waiting turn closes only its own pending row once every mark is written; a real mark still withholds and the background walk stays paced
 server/memory/fence-recovery.test.ts	all	Bounded recovery tiers preserve owner input and report withheld context honestly
+server/memory/fencebundle-1023.test.ts	all	A thread checkpoint with an owner-hidden line keeps its other lines, never shows the hidden one, and its receipts and dispatch re-check agree
 server/memory/field-replay-denials.test.ts	all	Saved host denials fence permission answers and native replay
 server/memory/field-replay.e2e.test.ts	all	Memory capture and replay preserve data and access boundaries
 server/memory/field-replay/review-regressions.test.ts	all	Memory capture and replay preserve data and access boundaries
@@ -2582,6 +2632,8 @@ server/memory/writetime-readers.test.ts	all	denied replies withheld; send fence 
 server/memory/writetime-schema.test.ts	all	v10 to v9 downgrade (downgrade)
 server/memory/xthread-audience-recall.test.ts	all	memory never crosses audiences
 server/memstart-notice-api.test.ts	all	MEMSTART direct and room fallback notices preserve logical cause history and remain silent on failure or Stop
+server/memstart-changed-row-api.test.ts	all	Row 66 W1b: a direct reply that ran as the last rebuild after memory changed stores the engine-neutral memory-changed row
+server/mount-sealed-owner-claude.test.ts	linux	An owner chat shows one retryable failure when startup memory checks seal the Claude mount relay
 server/message-allow.test.ts	all	message allow reach rules
 server/message-automation.test.ts	all	Automated runs stamped by true origin
 server/message-db.test.ts	all	message persistence and legacy import
@@ -2608,6 +2660,7 @@ server/model-gateway.test.ts	all	sign-in tokens held in memory, never listed
 server/model-order-surfaces.test.ts	all	Server model options retain the configured power and price ordering across engine surfaces
 server/move-in-found.test.ts	all	move-in opens a file that is not an export, or shows a path, a chat, a cookie or a secret
 server/move-in-roster.e2e.test.ts	all	A roster-only Move my bots offer imports a usable bot and survives retry and restart
+server/move-in-stall-api.test.ts	all	a first start freezes behind the terms screen while the macOS Downloads question is unanswered
 server/muse-wiring.test.ts	all	the Meta key reaching another engine, Muse Code offered on Cloud or through Flux, or Fuigo losing first place
 server/native-deny/backstop.test.ts	all	Native deny backstop rejects malformed, mismatched and revoked authority
 server/native-deny/compile.test.ts	all	Native deny compilation preserves protected roots and approved path rules
@@ -2886,6 +2939,8 @@ server/phone-ask-targets-api.test.ts	all	the ask paths answer only to the ask en
 server/phone-authority-api.test.ts	all	credentials, pairing and access control
 server/phone-calls-backup.test.ts	all	a backup keeps every phone call, transcript and settings revision and restores them
 server/phone-calls-downgrade.test.ts	all	downgrade refuses unfinished calls and preserves phone history and abandoned cancellation intent outside the legacy data directory
+server/phone-calls/d5-reconcile.test.ts	all	D5 vendor discovery is bounded, resumable and fair after a lost phone call response
+server/phone-calls/d5-store.test.ts	all	D5 phone call storage preserves intent identity and commits call, index and report changes together
 server/phone-calls/owner-routes.test.ts	all	a bot or engine credential never reaches the phone call owner routes, and status never returns the key
 server/phone-calls/phone-bridge.test.ts	all	the phone call tools mount only for the owner with a key on the desktop shell, on every engine
 server/phone-calls/phone-calls.test.ts	all	a bot phone call follows the owner's frozen settings revision, crosses back only the allowlisted result, and never leaks the Vapi key or vendor text
@@ -3371,6 +3426,7 @@ server/skills-library-shipped.test.ts	all	Every shipped skill and topic remains 
 server/skills-library-v2.test.ts	all	Library paging and copy reverts preserve bot installations and review boundaries
 server/skills.test.ts	all	rejects traversal names; manifest migration
 server/sl-i-routine-limit.test.ts	all	routine refused by an engine limit runs again, never lost
+server/limit-line.test.ts	all	the limit handler never blanks a transcript row that has text
 server/slack-api.test.ts	all	Slack owner DM binding and revocation
 server/slack-config.test.ts	all	Slack identity preserved, arbitrary fields rejected
 server/sleep-clock.test.ts	all	sleep not counted as silence or toward a card deadline
@@ -3524,6 +3580,7 @@ server/turn-refused-late-terminal-api.test.ts	all	refused turn re-dispatched run
 server/turn-resources.test.ts	all	Shared resources held per generation
 server/turn-rows-bounded.test.ts	all	per-turn work stays bounded as history grows
 server/turn-usage-routine.test.ts	all	a routine's turns stay in its Usage share when its run was cancelled, redelivered or is a project routine already queued
+server/turn-watchdog-first-response.test.ts	all	a routine turn with no first response is stopped with a named cause
 server/turn-watchdog.test.ts	all	silent turn stalled once and surfaced
 server/turnctx-r3-repros.test.ts	all	Turn context regression reproductions
 server/typed-stop-api.test.ts	all	a typed 'stop' stops the running turn (steering and queueing engines) and a 'stop' sent as a reply stays an ordinary message
@@ -3609,6 +3666,7 @@ server/wipe-guard/server.test.ts	all	Guard callback rejects forged, stale and re
 server/wipe-guard/shim-fast-path.test.ts	all	Git Bash guard shim fast path starts no process (no command substitution or external binary), so the 10 ms limit holds
 server/wipe-guard/shim-lazy-load.test.ts	linux+mac	an ordinary rm through the Git Bash guard shim parses no path or argv scanner, so the 10 ms limit holds
 server/wipe-guard/shim-perf-1020.test.ts	linux+mac	a guarded rm with an 8,192-root writer-format guard file is asked well within 15 s (it took 36 s under dash and 5 min under Bash 3.2), and malformed compact root lists keep the full parser's fail-open decision
+server/wipe-guard/shim-win-1020.test.ts	linux+mac	Windows drive lists preserve shim decisions, including the 1 MiB file limit with 2,300 task folders
 server/wipe-project-roots-api.test.ts	all	Merged regression retains authority, bounded work and exact state transitions.
 server/wipe-proof/regression.test.mjs	linux	Proof fixture rejects outside targets and detects weakened safety oracles; requires /bin/sh and a case-sensitive filesystem
 server/wipe/branch-effects.test.ts	all	Ordinary Boolean cleanup runs while conditional root alternatives and concrete wipe evidence retain their cards.
@@ -3789,6 +3847,7 @@ src/components/ClaudeAccountsSettings.test.ts	all	Claude account list and creden
 src/components/ClaudeCodeImportCard.test.ts	all	the import card shows a raw path, hides a refusal reason or drops the linked-folder line
 src/components/ComposerDictation.dom.test.ts	all	the real composer keeps one reachable stop control whenever the recognizer may be running, and no transcript lands after a send
 src/components/ComposerPlusMenu.test.ts	all	on a phone the composer + menu keeps Attach, Finish together and the approval level reachable
+src/components/ComposerPlusSheet.dom.test.ts	all	on a phone the composer + opens a sheet of Camera, Photos and Files that feed one intake
 src/components/ComposerRecordedDictation.dom.test.ts	all	Recorded dictation obeys cleanup consent and shows its one-time disclosure
 src/components/ComposerResend.test.ts	all	Refused messages resend once with durable replacement identity and keep dismissal
 src/components/ConfirmDelete.email.dom.test.ts	all	Email Keep and Remove decisions use the latest view and preserve deletion receipts
@@ -3905,6 +3964,8 @@ src/components/call-budget-behavior.test.ts	all	a budget refusal ends the call a
 src/components/charge-lower-bound-ui.test.ts	all	CHARGE-UNKNOWN-1018 the strip and the goal view say at least for a lower-bound charge
 src/components/chat-obsidian-links.test.ts	all	an obsidian:// note link in a reply opens the note instead of rendering dead
 src/components/cloud-email-signin.dom.test.ts	all	Cloud email connect appears only while available and rapid clicks send one start
+src/components/cloud/cloud-engine-signin.dom.test.ts	all	One paired home opens its signed-out engine sign-in from the switch and from the Cloud window
+src/components/cloud/workspace-topbar.dom.test.ts	all	Workspace strip: Mac window-button inset, no strip without Cloud in hand, Connect only inside the Cloud home view, one line + Connect
 src/components/cloud/CloudUnreachableBanner.dom.test.ts	all	Cloud boot and reconnect grace expires within 150 seconds, preserves wake timing and never hides a refusal
 src/components/cloud/Door.test.ts	all	cloud door sign-in routing
 src/components/cloud/EngineSignInAgain.test.ts	all	engine sign-in again card on a Cloud home
@@ -3945,6 +4006,7 @@ src/components/limit-backup-account.test.ts	all	Account-backed limit backups off
 src/components/loaded-modal-layers.dom.test.ts	all	PULLBACK independent loaded modal opener and crash leases
 src/components/modal-inventory.dom.test.ts	all	PULLBACK mounted independent modal and calendar ownership and inline approval semantics
 src/components/model-order.surfaces.test.ts	all	Model picker and Settings surfaces apply the shared model ordering consistently
+src/components/models-engines-polish.test.ts	all	Flux Router and Fuigo lead Models & engines, uninstalled engines fold away with their commands, and no connection reads 0 chat models
 src/components/native-layers.dom.test.ts	all	PULLBACK actual native hook show order and registry cleanup contract
 src/components/needs/NeedsRow.test.ts	all	a collapsed Needs you row shows no answer buttons, the door renders owed rows through it, and a snooze can be undone before it is written
 src/components/needs/needs-inline-approve.test.ts	all	a one-click Approve on a Needs you row approves something the owner could not see, or answers a card the open view would not settle with one press
@@ -3953,6 +4015,7 @@ src/components/nolim-approve-all-thread-1019.dom.test.ts	all	Chat Approve all fo
 src/components/notebook-save-gate.test.ts	all	the notebook Save waits for a loaded revision
 src/components/palette-layer.dom.test.ts	all	PULLBACK actual palette request lifetime and stale completion ownership
 src/components/pb14-drawer-escape.dom.test.ts	all	PULLBACK (c) after Fable 17: the open drawer wins Escape over a loading page shell while rail search and the + menu keep their own Escape
+src/components/Sidebar.sections-count.dom.test.ts	all	Row 73 chat-sections: the real Sidebar renders a folded and an open department header with no total
 src/components/pb14-lows.dom.test.ts	all	PULLBACK Fable Lows: IME Escape rule, Announcement/Files/Inbox native layers, drawer wins Escape over a loading page shell
 src/components/phone-ui-1019.test.ts	all	the phone chat keeps overlay scroll bars, no help tab over the transcript, a centred composer field and aligned approval card
 src/components/phone/PhoneLevelSheet.test.ts	all	a phone offering Full access or No limits as a pick, or Needs you on a phone without swipe to Not now or Next
@@ -4124,6 +4187,7 @@ src/lib/spend-meter.test.ts	all	A figure and its heads-ups show only for the cur
 src/lib/spend-pause-controls.dom.test.ts	all	Owner spending controls preserve pending, failure, guarded writes and credential scope
 src/lib/spend-pause-readers.dom.test.ts	all	Account figures follow the current credential inventory and every mounted reader refreshes after owner changes
 src/lib/spend-pause-ui.test.ts	all	PAUSE100 exposes one primary recovery action, scopes email holds, and shows the active account meter accurately
+src/lib/star-prompt.test.ts	all	GitHub star prompt uses local live turns on the owner's computer, respects dismissals and surface gates, and opens the project page on click
 src/lib/stream-uplink.test.ts	all	voice ticket request refuses redirects
 src/lib/team-import.test.ts	all	team import preview rejects bad files
 src/lib/terms.test.ts	all	terms accepted once, reprompt on version change
@@ -4181,6 +4245,7 @@ src/state/store.delete-drafts.test.ts	all	deleting a conversation purges its sto
 src/state/store.delete-email-confirm.test.ts	all	Bot deletion carries the exact email confirmation to the server
 src/state/store.deleteemail.test.ts	all	Email Keep and Remove decisions use the latest view and preserve deletion receipts
 src/state/store.deletestream.dom.test.ts	all	Email Keep and Remove decisions use the latest view and preserve deletion receipts
+src/state/store.attention-stream.dom.test.ts	all	Ask-card recovery controls cross renderer hydration and replay uses the server read
 src/state/store.order.test.ts	all	bot reconciliation event orders invariants
 src/state/store.roomadmission.test.ts	all	room admission/rename races across windows
 src/state/store.shell-views.test.ts	all	Today, Needs you or Health open under a dialog, or a returning owner lands in the wrong place
@@ -4232,7 +4297,11 @@ server/memory/upgrade-from-1019.test.ts	all	An upgrade from 1.0.19 refuses to op
 electron/data-dir-lease-stuck.node-test.mjs	all	A Mac renamed by another network after a restart stays on the recovery window at every start because its own leftover lock reads as another computer's
 server/memory/roster-own-turn-1020.test.ts	all	a lead turn that builds a team mid-turn keeps its own receipts (it was refused: context no longer available)
 server/memory/roster-library-create-1020.test.ts	all	a Library bot filed into a team ends only its own threads and rooms, not every receipt (a running owner turn was refused)
+server/memory/roster-room-remove-1021.test.ts	all	removing a bot from a team room ends only that room and the leaver's threads, not every receipt (a running turn elsewhere was refused)
+server/memory/roster-room-dispatch-rr7-1023.test.ts	all	removing a bot from a room while the server's own dispatch holds a turn on its thread (before turn.started) stays an audience change
 server/memory/recall-membership-bounded-1020.test.ts	all	an owner recall view reads only its own bindings (a rebuild storm walked every binding and held the admission lock)
+server/memory/recall-membership-nonowner-1021.test.ts	all	a linked person's recall view reads its bindings by index, not every binding per build (50k bindings bounded)
+server/memory/recall-live-reader-walk-1022.test.ts	all	bot deletion's live rebuild of linked-person views stays within one bounded slice allowance under its lock; owner readers rebuild in full
 src/components/notice-lane.test.tsx	all	floating notices stack over each other in the bottom-left corner
 src/components/interim-steps-1020.dom.test.ts	all	Interim text, a step and the answer of one turn render as one reply with the step named between (1020 double answer)
 electron/update-launch-pause.node-test.mjs	all	The timed OS jobs that start Murage (Mac closed-app backup agent, Windows Sentinel task) are down for quitAndInstall and put back after a failed install or at the next start
@@ -4261,6 +4330,28 @@ server/wipe-guard/routine-workfolders-1020.test.ts	all	an owner routine on an in
 server/io-meter-worker-copy.test.ts	linux	600 workers load the main thread's one meter copy (one temp folder, one addon image); a worker never copies; one start sweeps a 600-folder backlog
 server/drivers/codex-web-search-1020.test.ts	all	a Codex bot at Ask searches the web with its own free web search, no approval card (the turn waited 6 min on a card for the hosted search tool)
 server/stop-prep-queued-1020-api.test.ts	all	Words sent while a turn is still in dispatch preparation are lost by a Stop and the next send is never answered
+server/decision/trust-origin.test.ts	all	Generation-bound owner origin excludes webhook, peer, delegation and stale authority
+server/folder-trust-v2-seeds-cloud-launcher.test.ts	linux	A Cloud seed is synced with its directory before the engine starts, or the turn fails with no seed left
+server/folder-trust-bounds.test.ts	all	Turn preparation reads the published trust index and never enumerates saved records
+server/folder-trust-transaction.test.ts	all	A failed Forget keeps the live decision; the seed barrier and isolated Fuigo homes are durable and swept
+server/folder-trust-index.test.ts	all	The trust index answers exact and prefix lookups and reports decline coverage
+server/folder-trust-cache-page.test.ts	all	The upstream store cache withholds authority while stale and saved answers page by 50
+server/folder-trust-notice-lifetime.test.ts	all	The saved-no notice survives 4,097 threads and a restart; activity rows leave with their thread
+server/fuigo-trust-primary-api.test.ts	all	Isolated server trust routing, current owner proof and Settings observations
+server/fuigo-trust-primary-production.test.ts	all	Exact picked owner process trust, configuration isolation and no persistent grants
+src/components/FolderTrustNote.test.ts	all	Folder trust note, explicit choices, saved decline copy and transient process copy
+scripts/fuigo-trust-release.test.mjs	all	Independent final release identity; historical schema and owed evidence cannot pass readiness
+scripts/fuigo-trust-evidence-v3.test.mjs	all	Schema-3 raw RPC, actor, key, process, lifecycle, source and artifact clauses
+scripts/fuigo-trust-acceptance.test.mjs	all	Structural T4 mandatory gate inventory and unconditional release qualification
+server/fuigo-trust-donor-regressions.test.ts	all	Trust donor lifecycle, dispatch bounds and Settings mutation regressions
+server/drivers/acp/fuigo-trust-reply.test.ts	all	Exact automatic configuration rejection reasons and durable activity recording
+scripts/smoothness/loader-fixture.test.mjs	all	Native preflight fixtures retain direct and transitive loader modules without copying erased type imports
+server/folder-trust-backup-exclusion.test.ts	all	a booted profile with folder-trust activity still backs up; the activity and its once-only claim are never carried or restored
+src/components/SearchSettings.dom.test.ts	all	Search service key fields stay hidden unless that service is chosen or has a saved key
+src/locales/settings-no-slash-commands.test.ts	all	Skill recorder copy names no slash command in any language
+shared/image-model-labels.test.ts	all	Flux image model ids read as words in Settings, a router label that repeats the id gets the friendly name, and Grok keeps its spelling
+src/components/settings-developer-detail.dom.test.ts	all	Computer & browser keeps install commands, image digests, capability limits and the SSH alias behind a closed developer detail
+src/components/EngineSetup.more-engines.dom.test.ts	all	An engine opened from More engines shows its install command and Node.js note only in Advanced
 server/browser-fresh-tab-1020.test.ts	all	a protected page is left to the owner and the bot gets a new blank tab, never asked to hand back
 server/memory/recall-view-quota-loop-1020.test.ts	all	A build over the recall view quota at the view cap is refused once, never rebuilt on every wake
 src/lib/routine-error-1020.test.ts	all	A routine run that failed on 1.0.19 with a delete-check code still reads as the raw code (wipe-guard-invalid-turn) on every routine surface after the update
@@ -4283,6 +4374,105 @@ server/memory/forget-atomic-1021.test.ts	all	A Forget is complete in its own com
 server/memory/legacy-forget-pass-1021.test.ts	all	A Forget an older build left queued is keyed whole at the next open, before any job runs: copies unrecallable, kill-resumable, bounded on a 2,376-job queue (cause10 v2 legacy pass)
 server/memory/recall-view-jobs-scale-1020.test.ts	all	A view rebuild after an epoch move reads only the reader's own jobs, never every job in history (reclaim-1020-n2)
 server/drivers/mount-pending-defer-1020.test.ts	all	A routine's mount call that meets a still-pending memory check waits and runs; it never seals the relay or stops the turn (revkill-1020)
+server/drivers/mount-withdrawn-reply.test.ts	all	A late tool reply for a call the engine withdrew is never shown; the computer mount stays open and the next action is answered (redfix-e2-1022)
+server/memory/import-identical-touch-n4.test.ts	all	A tracked notebook rewritten with the same bytes is a no-op before any revoke (checkfix-1020-n4: no checking window, no import revoke line); a real change still revokes
+src/components/InspectorPanel.perf.dom.test.ts	all	Inspector retention, stream refresh, and following the last live row
+server/bot-shapes-prefix.test.ts	all	Volatile turn layers cannot interrupt the authorized configuration prefix
+server/drivers/claude-cost.test.ts	linux+mac	Default isolated Claude sessions skip unusable tools and disclose bounded masked resume failures
+shared/prompt-cache-usage.test.ts	all	Unknown provider usage cannot become complete cache evidence
+shared/prompt-cache-validation.test.ts	all	Invalid provider cache reads cannot become a fabricated cached lower bound
+server/drivers/acp/acp-usage-coverage.test.ts	all	ACP incomplete usage cannot claim complete input
+server/task-window-coverage.test.ts	all	Task totals preserve independent reporting coverage across deltas and source removal
+server/prompt-cache-cost.test.ts	all	Prompt assembly and incremental usage do no history work after aggregate load
+scripts/prompt-cache-qualify.test.mjs	all	Qualification exports bounded numeric cache evidence with reporting coverage
+server/drivers/agents-proxy-tool-list-cache.test.ts	all	Identical authorized tool catalogs preserve their exact byte order
+server/drivers/claude-limit-intake.test.ts	linux+mac	Private Claude allowance reports stay out of diagnostics and turn control
+server/memory/fence-wait-residuals-1021.test.ts	all	A record/source-only checking:pending refusal closes its scope window once the revoke wrote every mark (unknown-scope refs wait for tidy); a close examines at most 256 rows before its READY guard; the waiter allowance is a rolling minute; mark/hold revokes with no frontier and no hold row close (closer2-1021 O6)
+server/bot-mcp-servers.test.ts	all	U8 regressions for skill ownership and MCP visibility
+server/mcp-sign-in-check.test.ts	all	U8 regressions for skill ownership and MCP visibility
+server/skills-every-bot.test.ts	all	U8 regressions for skill ownership and MCP visibility
+server/skills-every-bot-fresh.test.ts	all	U8 regressions for skill ownership and MCP visibility
+server/skills-every-bot-crash.test.ts	all	U8 regressions for skill ownership and MCP visibility
+electron/mcp-signin-own-app.node-test.mjs	all	Own MCP app sign-in preserves the pinned redirect and credential custody
+src/components/McpOwnAppForm.dom.test.ts	all	Own MCP app sign-in preserves the pinned redirect and credential custody
+server/skill-settlement-work.test.ts	all	Skill switch approval, durable receipts and private review
+server/skill-switch-api.test.ts	linux+mac	Skill switch approval, durable receipts and private review
+server/skill-switch-bounds.test.ts	linux+mac	Skill switch approval, durable receipts and private review
+server/skill-switch-crash-process.test.ts	linux+mac	Skill switch approval, durable receipts and private review
+server/skill-switch-queue.test.ts	all	Skill switch approval, durable receipts and private review
+server/skill-switch-settlement.test.ts	linux+mac	Skill switch approval, durable receipts and private review
+server/skill-switch-storage.test.ts	all	Skill switch approval, durable receipts and private review
+server/skill-switch.test.ts	all	Skill switch approval, durable receipts and private review
+shared/skill-request.test.ts	all	Skill switch approval, durable receipts and private review
+src/components/ApprovalCard.skill-switch.test.ts	all	Skill switch approval, durable receipts and private review
+src/components/SkillSwitchReview.dom.test.ts	all	Skill switch approval, durable receipts and private review
+server/mailbox/testing/commit-gate.test.ts	linux	Mailbox fixture checks both SQLite commit crash boundaries
+test/mailbox/durable-write-gate.test.mjs	linux	Mailbox fixture checks both durable rename crash boundaries
+server/mailbox/testing/packaging.test.ts	all	Server and Electron packages exclude mailbox test instruments
+server/move-in-never-released.test.ts	all	a first Downloads listing that is never released still lets setup post the Flux connect/skip card
+server/phone-calls/number-policy.test.ts	all	D5 number policy at placement with a loopback vendor
+server/phone-calls/bot-permission.test.ts	all	D5 phone permission is checked again within the admitted turn
+server/phone-calls/admission.test.ts	all	D5 phone agent mounts and tool dispatch use turn authority
+server/drivers/acp/fuigo-1047.test.ts	all	Fuigo 1.0.47 Murage side: permission prompts flag, S1 decision path, held MCP server approval
+server/fuigo-1047-s1-route-api.test.ts	all	Fuigo 1.0.47 S1 ask through the booted server: No limits allow_once no card, wipe card, Ask card (engine-side answer)
+electron/cua-mac-env.test.mjs	all	no-telemetry rule: Mac driver env
+server/computer-handover.test.ts	all	browser to computer handover prompt and trigger list
+server/computer-handover-turn-api.test.ts	all	browser to computer handover wired into a real turn admission
+src/components/Avatar.recovery.dom.test.ts	all	Bot portraits keep initials visible while loading and recover after startup or reconnect
+scripts/release-canary/verdict.test.mjs	all	canary flip evidence binds phase verdicts and current draft bytes to one manifest
+scripts/release-canary/memory.test.mjs	all	canary recall refuses checking even when a turn produces the expected reply
+scripts/release-canary/leg.test.mjs	all	canary leg observation and baseline classification preserve launch evidence before restore
+scripts/release-canary/pack-copy.test.mjs	all	canary synthetic pack copies only approved data inventory entries
+server/host/hosted-s1a.test.ts	all	O1 m2 S1a: HOSTED off in every shipped build, claim-capture refusal, coordinator boot trace
+server/host/hosted-host.test.ts	all	O1 m2 S1a: W0 host hello, custody record order, identity reap, channel EOF exit
+server/host/hosted-f3-reap.test.ts	all	O1 m2 S1a: F3 reap of a leftover custody file on a production boot (base-runnable, no lane imports)
+server/host/custody-durability.test.ts	all	O1 m2 S1a: custody file and its rewrite fsync the data dir entry
+server/host/hosted-stale-executor.test.ts	all	O1 m2 S1a: unresolved custody refuses Fuigo turns with the engine-unavailable row (stale_executor)
+server/drivers/warm-active-bot-1022.test.ts	all	a warm engine kept for an idle bot (memory held with no owner turn), or a second active bot losing its engine
+server/drivers/acp/grokwarm-pscope-1022.test.ts	all	a stale frame from an earlier prompt acting in a reused Fuigo turn, a busy process parked, or the flag-off pool changed
+server/drivers/acp/grokwarm-pool-acp-1022.test.ts	all	a parked Fuigo engine kept for an idle bot, or a second active bot losing its engine
+server/drivers/acp/warm-fuigo-split-1022.test.ts	all	a Fuigo frame begun before a handoff acting in, or shown in, the reused turn
+server/mailbox/deps-review.test.ts	all	Mailbox dependencies are exactly pinned and every transitive package has a licence and install-script review
+server/mailbox/library-probe.test.ts	linux	Pinned TLS mail clients read every recipient reply before DATA and keep IMAP ID off the wire
+server/mailbox/microsoft-client.test.ts	all	Microsoft sign-in stays unavailable until registration and endpoint authorization are present
+server/mailbox/response-custody.app.test.ts	all	Sealed desktop approvals and paired Inbox privacy through the HTTP routes
+server/mailbox/projection.test.ts	all	Sealed message and frame projections discard every field outside the content-free allow-list
+server/mailbox/custody.test.ts	all	Mailbox writes and branch splices preserve lineage without leaking content into generic rows or events
+server/mailbox/migration-custody.test.ts	all	Pending mailbox seals close generic reads and resume committed row migration after an interruption
+server/mailbox/stream-custody.test.ts	all	Mailbox projection covers each live frame encoding and applies the current seal to replay
+server/memory/pip-epoch-retry.test.ts	all	A deferred pip admission epoch install is retried, runs off the background source, and a real error stays fail closed
+server/memory/lineage-warm-log-level.test.ts	all	A deferred lineage warming step logs at info, any other failure stays a warning
+server/compact-command-live-1021.test.ts	linux+mac	engine commands preserve the active continuation
+server/drivers/codex-command-exact-1021.test.ts	linux+mac	Codex commands write only to the requested conversation
+server/drivers/acp/command-exact-1021.test.ts	linux+mac	ACP commands preserve the exact native conversation
+src/components/command-notice-1021.test.tsx	all	Command refusals use localized notice rows and refused chips
+src/state/star-turn-stream.dom.test.ts	all	The mounted store counts finished live turns for the star card, skips replayed frames and non-computer surfaces
+electron/star-store-bridge.node-test.mjs	all	The real preload reports a store build only when main passes the store flag
+server/drivers/warm-presence-1022.test.ts	all	warm engines kept while the owner is away (locked, asleep or idle 15 min), or an unused prewarm held past 120 s
+server/warm-presence-server-1022.test.ts	linux+mac	a lock report that leaves warm engines running, or a chat open that never warms its engine
+server/warm-presence-rebuild-1022.test.ts	linux+mac	an owner turn rebuilt after a memory refusal that leaves the owner reading present forever, so warm engines never retire
+server/drivers/warm-presence-detach-1022.test.ts	linux+mac	a send behind a hung prewarm that waits for it, fails, or runs on the hung process
+server/warm-presence-cloud-1022.test.ts	linux	a Cloud home whose owner phone can report the machine locked and retire warm engines
+src/hooks/use-warm-intent-presence.test.tsx	all	opening a chat that never warms it, or a reload that marks the owner present
+companion/test/warm-presence-door-1022.test.ts	all	a phone's composer beats that never count as the owner's input on a local install
+server/turn-restart-wait-1022.test.ts	linux+mac	an owner turn sent while its engine restarts that is failed instead of waiting for the engine
+server/turn-server-restart-1022.test.ts	linux+mac	an owner turn still being prepared when the server closes for a restart that is stopped or failed instead of running on the next start
+server/turn-server-restart-lease-1022.test.ts	linux+mac	an owner turn refused at its lease terminal and held for its rebuild when the server closes for a restart that is kept or silenced instead of ending with the close line
+server/fuigo-emptyresp-label-1022.test.ts	all	Fuigo empty_response error kind is worded by Murage and never reads could not show the reason
+electron/cua-windows-runtime.test.mjs	all	Windows Local control never spawns a driver after a stop, kills only its own leftover driver by pid and start time, and fails closed when it cannot tell
+server/host-computer-win-gate.test.ts	all	A locked or switched-off Windows PC refuses computer actions with a plain tool error instead of sealing the computer tool
+server/host-computer-owner-path.test.ts	all	Taking a bot off this computer stops every thread of that bot from acting on the screen
+src/components/LinuxLocalControl.test.tsx	all	Disable local control always disables, even when the stop sweep fails or hangs
+scripts/cua-windows-release.test.mjs	all	The Windows build ships only the two pinned driver files, from the published release, with no network library in the cursor helper
+server/host-computer-auto-owner-path.test.ts	all	The macOS Auto mount binds the setting it was decided on, so revoking this computer during the resource wait refuses the queued thread
+electron/cua-windows-main-wiring.test.mjs	all	main.mjs wires the Windows computer-use runtime: server start, harness messages, quit stage
+server/fuigo-1047-held-idle-api.test.ts	all	Fuigo 1.0.47 held MCP card vs the idle guard through the booted server (silent engine still stopped; real ask holds the turn)
+src/components/memory-check-row.dom.test.ts	all	The stored memory-check row shows one reason and one Retry through the chat transcript, in the owner language
+server/memory/recall-reclaim-pacing-n5.test.ts	all	Recall reclaim pacing safety net: per-counter write meter (no lifetime-gap charge) and carried debt keep every phase under 1000 MB/min (reclaim-1020-n5)
+server/memory/recall-roster-save-rebuild-1020.test.ts	all	A presentation roster save or a count=0 import during a history build never restarts it (rows written = one build); an unsettled revision between saves still fences it (reclaim-1020-n4 W-ROSTER-SAVE, closer2-1021 W-R2-GAP)
+server/memory/recall-jobs-page-1021.test.ts	all	A recall build jobs slice examines at most RECALL_BUILD_SLICE sources and jobs: job-less sources page by rowid, one source's jobs by an index cursor with no per-slice sort (closer2-1021 O11 R3)
+server/memory/recall-hydrate-save-1021.test.ts	all	A presentation roster save during hydration keeps the re-stamp (no history copy); an unproved revision still ends the hydration (closer2-1021 O11 R2)
+server/handoff-notice-api.test.ts	linux+mac	Hand-off completion notice, real server
 server/drivers/owner-pending-proposal-1022.test.ts	all	An owner turn whose held context stays checking:pending is not refused by a mount reply at the release door or held on the relay; new pending refs, unwritten prompts and other audiences still refuse (userbug-sealed-1022)
 server/drivers/cause22-owner-mount-budget-1021.test.ts	all	An owner turn is never stopped by its release budget (20 MiB of held-then-dropped tool results): the budget degrades and records why, the reply is kept; a non-owner turn is still refused and told the budget line; the denial door logs the real cause (cause22)
 server/memory/cause22-owner-structural-caps-1021.test.ts	all	An owner turn streams past the upstream structural caps (a 1.5 MiB SSE event, a 12 MiB collected body) and completes with its reply; only a 64 MiB ceiling cuts one event or body, never the turn; other turns still refuse; the 409 body and the proxy terminal error tell a budget stop with the budget line (cause22 r2)
@@ -4299,9 +4489,7 @@ server/cause22-owner-caps-permission-1021.test.ts	linux+mac	An owner turn is nev
 server/cause22-owner-caps-reply-1021.test.ts	linux+mac	An owner turn is never ended by the size of a permission reply: one table row per reply cap, through the real server, driver, broker, decision layer and permission proxy; a reply over the cap denies that one request with a fixed note and the engine ends its own turn
 server/drivers/remote-mcp-proxy.interleave.test.ts	all	an online MCP server the owner added drops for the whole turn when an answer for a replaced session arrives late (500 seeded interleavings)
 server/drivers/remote-mcp-proxy.replay.test.ts	all	the test of the owner's online MCP server sealing could pass while the real proxy process no longer sealed (every scenario replayed on the spawned proxy)
-server/memory/import-identical-touch-n4.test.ts	all	A tracked notebook rewritten with the same bytes is a no-op before any revoke (checkfix-1020-n4: no checking window, no import revoke line); a real change still revokes
 server/memory/cause5-import-window-1021.test.ts	all	A routine's count=0 notebook re-import leaves no revoke job and no all-threads window when the marker's minute is spent: a hand-off's memory is recalled and a running hand-off's reply is delivered, with the admission ledger lock held (cause5-1021)
-server/sable-identity-1020.test.ts	all	Keeps the bot's role while excluding withheld context from memory-free room turns
 server/withheld-long-brief-1021.test.ts	all	a long clean brief never withholds the owner's next message in the same turn
 server/held-back-attack-1022.test.ts	all	real server, real Claude and ACP drivers: a reply that repeats a value the turn masked (re-cased, re-spaced, quoted, split over replies or tool results, resent, taken back, encoded) is never read or stored, and a reply that repeats nothing is read word for word
 server/withheld-compaction-1022.test.ts	all	real server and ACP driver: a Fuigo turn whose think-only attempts were discarded, that compacted mid-turn and re-ran its 2 tool calls shows real tool names and its reply (no REPLY_WITHHELD); a credential is still never shown
@@ -4361,6 +4549,8 @@ server/withheld-replay-api-1022.test.ts	all	real server, real Claude driver: a r
 server/masked-values-1022.test.ts	all	a later reply of a secret-latched turn is held back only when it repeats a value the turn masked (bus, collector, policy, owner reply rule); split by a take-back, resent, carried over a re-dispatch; fail closed when the list is not proven whole
 server/withheld-redispatch-api-1022.test.ts	all	real server, late-writing fenced engine: an owner message refused at its late write and rebuilt by the server carries the values its refused attempt masked; the rebuilt reply that repeats one is held, the clean reply after it is stored word for word
 server/withheld-values-api-1022.test.ts	all	real server, real Claude driver: after a tool result with a credential the harmless reply is stored word for word; a reply or error row that repeats the masked value (prose, re-spaced, in part, resent, split across replies) stays held
+server/heldbound-1023.test.ts	all	q1023-heldbound: a long masked value (one-line PEM, JWT, long token) is recorded whole so the harmless owner reply after it is shown; a quote of it, and every overflow past the bounds, stays held
+server/heldbound-api-1023.test.ts	all	q1023-heldbound real server, real Claude driver: after a 3 KB one-line PEM or a 2 KB JWT in a tool result the harmless replies are stored word for word and a 40-char quote is held
 server/memory/revoke-runner-worker-slice-1022.test.ts	all	Real memory worker slice: the receipt flips and revokes a worker's consolidation commits (a superseded memory that was shown) are drained by the revocation runner while the background byte minute is spent: no BG_DEFERRED retry, nothing left queued.
 server/io-budget-unnamed-1022.test.ts	all	An io-budget trip whose bytes no source took (database bytes outside any source transaction, OS bytes above the meter) is blamed on "unnamed" with the database file the meter saw, never on a small named writer; the deferral key stays the top named source; the os/meter/named/unnamed split leads the line.
 server/io-budget-meter-1022.test.ts	linux	On the production singleton ioBudget, real meter addon, counted-fs append and real WAL writes on a temp messages.db: bytes named before the first reading are not charged to the first judged minute; database bytes no source took are named "unnamed (meter: database:messages.db)" and OS bytes no meter saw (raw fs + fsync) are named "unnamed", never the health append beside them; the deferral key stays the top named source.
@@ -4371,6 +4561,9 @@ server/memory/pip-admission-scan-rate-1022.test.ts	all	A reflection pass the wri
 server/memory/relief-all-subsystems-1022.test.ts	all	Learning, reflection and maintenance deferred on idle minutes other writers have spent complete within the bound in relief slices (one shared 4 MiB a minute, none while an owner turn is held); a six-day backlog of all four drains with nothing dropped or deleted.
 server/memory/helper-index-relief-1022.test.ts	linux	An index batch sent to the real helper index with a relief ticket cut below its step ceilings commits under that ticket and its records land; a write over half of what is left of a ticket is refused and commits later.
 server/memory/idle-quiet-1022.test.ts	all	A server left idle keeps writing memory work to disk (capture publish, heartbeats, recall builds, revocation tidy) at over 1 MB a minute; an owner revoke must still complete while idle.
+src/components/needs/needs-cards-1022.dom.test.ts	all	a Needs you card moves under the pointer so a click answers the wrong card, or Approve all from a bot answers a card twice or off the one answer path
+server/connparity-settings-chat-1022.test.ts	all	Settings Test and a chat turn see the same link-server tools (q1022-connparity)
+server/drivers/remote-mcp-proxy-reconnect-1022.test.ts	all	dropped tool call reconnects within the turn; server/discover answered locally (q1022-connparity)
 server/memory/idle-turn-demand-1022.test.ts	all	A turn, a Keep or the first turn after a restart fails with MEMORY_RECALL_UNAVAILABLE or loses its memory because the app was idle (recall demand and the reader's own page paused by idle DO LESS).
 server/memory/idle-lockmiss-demand-1022.test.ts	all	A turn waits on recall warming or upkeep that idle DO LESS parks because its demand's ledger reading missed the lock (AdmissionLockTimeout) on a minute the owner made active.
 server/admission-lockloop-1022.test.ts	all	A ledger-lock miss re-arms a 25 ms admission refresh that collides again and logs ERROR on every miss (IDLECPU-1022 cause 3)
@@ -4400,4 +4593,37 @@ server/checkpoints-restore-swap-1022.test.ts	all	q1022-disk: a project folder re
 server/memory/vectors-old-model-1022.test.ts	all	q1022-disk: an adopted model leaves no vector of the old model
 server/app-trigger-prune-boot-1022.test.ts	linux	q1022-disk: the real server prunes settled app-event history older than 30 days when it opens the store at start
 server/memory/upgrade-catchup-1022.test.ts	all	Upgrade catch-up: leftover recall views are dropped whole once, views build lazily and paced.
+server/memory/reset-hidden-rules-1023.test.ts	all	One-time memory clean-up: every stuck revoke job and pending window ends, real records stay, leftover views drop at the next start.
+electron/memory-reset-entry.node-test.mjs	all	The hidden clean-up flag runs only the bundled command and never starts the app.
 server/admission-lock-short-section-1022.test.ts	all	A healthy server logs ERROR AdmissionLockTimeout and refuses an admission whenever the main thread meets the checkpointer inside its short ledger section.
+server/drivers/codex-windows-sandbox-1022.test.ts	all	Bot Codex: unelevated Windows sandbox pin, no owner notify, named sandbox setup failure (q1022-winterry)
+server/mcp-test-release.test.ts	all	Settings Test's own release at the door fails closed (q1022-connparity)
+server/connparity-command-chat-1023.e2e.test.ts	linux	Settings Test and a real chat turn agree on a command server: same tools, same wrapper process (q1023-connparity-fix)
+server/move-in-start-hold.test.ts	all	a Downloads listing the OS never releases freezes health and bots after the terms are accepted
+server/memory/deny-rule-1023.test.ts	all	Protects forget/revoke, upgrade or privacy-withholding correctness
+server/memory/deny-rule-migrate-1023.test.ts	all	Protects forget/revoke, upgrade or privacy-withholding correctness
+server/memory/deny-rule-rename-carry-1023.test.ts	all	Protects forget/revoke, upgrade or privacy-withholding correctness
+server/memory/deny-owner-recall-1023.test.ts	all	Protects forget/revoke, upgrade or privacy-withholding correctness
+server/memory/deny-owner-settled-1023.test.ts	all	Protects forget/revoke, upgrade or privacy-withholding correctness
+server/memory/revoke-late-fold-1023.test.ts	all	Protects forget/revoke: a late child noted under a revoke that is folded into a bulk is still looked up by the bulk and withheld
+server/memory/revoke-late-rescan-1023.test.ts	all	Protects forget/revoke: a child written under a revoke window before its parent is marked is looked up again by the background job and withheld
+server/memory/revoke-queue-paging-1023.test.ts	all	Protects forget/revoke: failing undo jobs sitting out a backoff never hide the healthy jobs behind them from the paced runner
+server/memory/deny-rule-settle-1023.test.ts	all	Protects forget/revoke, upgrade or privacy-withholding correctness
+server/queued-send-claude-ends-api.test.ts	all	A line steered into a Claude turn is sent once whether the turn ends by answer, Stop, the background cap, an error or a crash
+server/queued-send-ends-api.test.ts	all	A line queued or steered behind a running turn is sent when the turn ends, however it ends (queueing and Fuigo-steering engines)
+server/queued-send-held-rebuild-api.test.ts	all	A line steered into a turn that is refused at its send and held for its rebuild is sent after the rebuild
+server/queued-send-browser-failed-api.test.ts	all	A line steered into a Claude turn that failed with its browser check note on screen is sent once
+# electron/updater-refusal-log.node-test.mjs	all	Node regressions run by test:electron: a refused Restart to update leaves its reason code in updater.log
+server/owner-mask-shapes-1023.test.ts	all	In the owner's own chat only credential shapes (sk-, ghp_, xox, PEM) are masked in place; label values, long values and numbers are shown word for word (q1023-ownermask)
+server/archive-app-choices-1023-api.test.ts	linux+mac	the 1.0.22 sidebar archives a bot with saved app choices in one click and Restore brings it back (Settings v10 archive guard reverted with its dialog)
+src/components/skills/skills-page-1022-library-1023.dom.test.ts	all	Settings > Skills draws the 1.0.22 library (Your skills, Library topic prompt, search), not the v10 library that moved to 1.0.24
+server/drivers/mount-pending-defer-oldwit-1023.test.ts	all	O7 held output past 256 chunks never refuses the turn (closer2 Astra witness); OLDWIT-RAW a dropped raw reply releases its call id
+server/memory/oneindex.test.ts	all	ONEINDEX R1: the computed reader scope set and every scope-set page reader equal the view reader they replace; computing the set writes nothing.
+server/memory/oneindex-issue.test.ts	all	ONEINDEX: MemoryAccess issued from the computed scope set with no built view (first owner turn), H4 cold-index recall not empty, H1 mid-turn room revoke refused, issuance writes nothing.
+server/memory/oneindex-worker.test.ts	all	ONEINDEX H-A: the helper thread answers a search whose access carries a scope-set handle (real worker.ts message path, no INVALID_MEMORY_SEARCH).
+server/memory/oneindex-migrate-1023.test.ts	all	ONEINDEX migration: the shared 13 -> 14 open drops every per-view recall copy (forget work owed or not), word pages zeroed, upgrade mark skipped=1.
+server/leftout-pace-1023-api.test.ts	linux+mac	An owner turn rebuilt after a refused send keeps its recall while no recall view can be built: never the last resort on a view build pace (q1023-leftout)
+server/leftout-recall-cut-1023-api.test.ts	linux+mac	An owner turn whose recall ran without the word index (cut at its own budget) still recalls and raises no left-out note (q1023-leftout)
+server/memory/leftout-receipt-1023.test.ts	all	A turn whose bundle kept a checkpoint without its hidden line passes the retained send fence with its receipt; a shown hidden line or an unexplained mark still refuses (q1023-leftout)
+server/memory-gh18-v14-preview-api.test.ts	all	owner fresh-start on a store at this build's memory schema previews through the real route and planner, never blocked as unsupported-schema
+src/components/ComputerPanelWinDefault.test.ts	all	On Windows the Runs on card never says Auto uses this computer, and the This computer box never says cloud or VM while Local control is ready

@@ -8,6 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { preListenIndexes, buildIndexes, verifyIndexes, schemaVersion } from "./prebuild-index.mjs";
 import { seedPrebuildFixture } from "./prebuild-fixture.mjs";
+import { safeWipeSync } from "../../server/testing/safe-wipe.mjs";
 
 const cli = fileURLToPath(new URL("./prebuild-index.mjs", import.meta.url));
 const guard = fileURLToPath(new URL("./prebuild-before-listen.sh", import.meta.url));
@@ -121,6 +122,6 @@ for (const product of products) {
       const absent = join(root, "absent.db");
       assert.equal(run("--build", product, absent).status, 4);
       assert.equal(existsSync(absent), false);
-    } finally { db?.close(); rmSync(root, { recursive: true, force: true }); }
+    } finally { db?.close(); safeWipeSync(root); }
   });
 }

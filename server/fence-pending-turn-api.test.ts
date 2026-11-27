@@ -124,17 +124,18 @@ describe("pending fence turns in an isolated server", () => {
         }
         if(!url.endsWith('/server/index.ts'))return next(url,context);
         let source=fs.readFileSync(new URL(url),'utf8');
-        source=source.replace('  const trace = beginTurnTrace(threadId);', '  const fixtureTier=globalThis.__routeTier?.(threadId),historyId=globalThis.__seedRouteHistory?.(threadId); if(historyId)store.appendMessage(threadId,{id:historyId,role:"user",kind:"text",text:"EARLIER_CONVERSATION_LINE"}); if(fixtureTier){const fixtureMessage=store.appendMessage(threadId,{role:"user",kind:"text",text});opts={...opts,memoryRedispatch:fixtureTier,userMessage:fixtureMessage};} if(globalThis.__seedVisible?.(threadId)){store.appendMessage(threadId,{id:"ctx-visible",role:"bot",kind:"text",text:"VISIBLE_CONVERSATION_LINE",at:Date.now(),from:{botId,name:"fixture",color:"blue"}});} if(globalThis.__seedPrivate?.(threadId)){store.appendMessage(threadId,{id:"ctx-withheld",role:"bot",kind:"text",text:"WITHHELD_CONVERSATION_LINE",at:Date.now(),withheldFromBots:"forgotten",from:{botId,name:"fixture",color:"blue"}});} const trace = beginTurnTrace(threadId);');
+        source=source.replace('  const trace = beginTurnTrace(threadId);', '  if(globalThis.__seedFullFixtureHistory?.(threadId)){for(let i=0;i<60;i++)store.appendMessage(threadId,{id:"wm-history-"+i,role:"user",kind:"text",text:"Seeded exchange "+String(i).padStart(2,"0")});} const fixtureQuoted=globalThis.__seedQuotingLine?.(threadId); if(fixtureQuoted)store.appendMessage(threadId,{id:"wm-quoting",role:"user",kind:"text",text:"Fixture quoting line",replyToId:fixtureQuoted}); const fixtureTier=globalThis.__routeTier?.(threadId),historyId=globalThis.__seedRouteHistory?.(threadId); if(historyId)store.appendMessage(threadId,{id:historyId,role:"user",kind:"text",text:"EARLIER_CONVERSATION_LINE"}); if(fixtureTier){const fixtureMessage=store.appendMessage(threadId,{role:"user",kind:"text",text});opts={...opts,memoryRedispatch:fixtureTier,userMessage:fixtureMessage};} if(globalThis.__seedVisible?.(threadId)){store.appendMessage(threadId,{id:"ctx-visible",role:"bot",kind:"text",text:"VISIBLE_CONVERSATION_LINE",at:Date.now(),from:{botId,name:"fixture",color:"blue"}});} if(globalThis.__seedPrivate?.(threadId)){store.appendMessage(threadId,{id:"ctx-withheld",role:"bot",kind:"text",text:"WITHHELD_CONVERSATION_LINE",at:Date.now(),withheldFromBots:"forgotten",from:{botId,name:"fixture",color:"blue"}});} const trace = beginTurnTrace(threadId);');
         { const wait='    if (!projection || Number(projection.watermark) >= Number(projection.latest)) {'; if(source.split(wait).length!==2)throw new Error('missing bundle wait observer anchor'); source=source.replace(wait,'    globalThis.__fenceBundleWait?.(projection,remaining);'+wait); }
         { // A routine run handed to startTurn as webhook-triggered (outside input) when its scenario says so; a real webhook needs the ingress stack.
           const hand='startTurn(botId, prompt, { threadId, runOn, automationSource: triggerSource, onDispatchError'; if(source.split(hand).length!==2)throw new Error('missing routine hand-off anchor');
           source=source.replace(hand,'startTurn(botId, prompt, { threadId, runOn, automationSource: globalThis.__outsideTrigger?.(threadId) ? "webhook" : triggerSource, onDispatchError'); }
         { // T3: a revoke window that never settles (the live start-up storm) appears just before the direct turn's continuation check.
           const early='    let earlyContinuityKey: string | undefined;'; if(source.split(early).length!==2)throw new Error('missing continuation check anchor');
-          source=source.replace(early,'    globalThis.__fenceStorm?.(threadId);'+early); }
+          source=source.replace(early,'    const stormSettlement=globalThis.__fenceSettle?.(threadId); if(stormSettlement)await stormSettlement; globalThis.__fenceStorm?.(threadId);'+early); }
         { // T3 guard: a direct turn on the bot's own thread handed in as webhook-triggered (outside input), when its scenario says so.
           const entry='  const threadId = opts?.threadId ?? defaultThreadId(profile);'; if(source.split(entry).length!==2)throw new Error('missing turn entry anchor');
           source=source.replace(entry,entry+' if(globalThis.__outsideDirect?.(threadId))opts={...opts,automationSource:"webhook"};'); }
+        { const judge='      let lastResortReplay = false;\\n'; if(source.split(judge).length!==2)throw new Error('missing last-resort judge anchor'); source=source.replace(judge,'      await globalThis.__fenceHoldJudge?.(threadId, memoryLastResort);\\n'+judge); }
         { // IMGREAD: a room turn whose words nobody proved were the owner's (as an unproven origin is), when its scenario says so.
           const audience='  const roomOwnerAudience = turnAudienceIsOwner(threadId, { origin: latestUser?.origin })'; if(source.split(audience).length!==2)throw new Error('missing room audience anchor');
           source=source.replace(audience,'  const roomOwnerAudience = !globalThis.__roomUnproven?.(threadId) && turnAudienceIsOwner(threadId, { origin: latestUser?.origin })'); }
@@ -154,7 +155,7 @@ describe("pending fence turns in an isolated server", () => {
         source=source.replaceAll('text: turnPrompt','text: turnPrompt + '+JSON.stringify(String.fromCharCode(10)+'EXPANDED_SECRET_SENTINEL')).replaceAll('text:turnPrompt','text:turnPrompt + '+JSON.stringify(String.fromCharCode(10)+'EXPANDED_SECRET_SENTINEL'));
         source=source.replace('function commitFenceReset(botId: string, threadId: string, instanceId: string, cursor: unknown, incarnation: number | undefined): void {', 'function commitFenceReset(botId: string, threadId: string, instanceId: string, cursor: unknown, incarnation: number | undefined): void { globalThis.__fenceCrash?.(threadId,"before-reset");');
         source=source.replace('  const previous = store.messageById(notice.threadId, notice.id);', '  globalThis.__fenceCrash?.(notice.threadId,"before-note"); const previous = store.messageById(notice.threadId, notice.id);');
-        source=source.replace('  unlinkSync(file); syncParentDirectory(file);', '  globalThis.__fenceCrash?.(notice.threadId,"after-note"); unlinkSync(file); syncParentDirectory(file);');
+        source=source.replace('  unlinkSync(file); syncParentDirectory(file);', '  globalThis.__fenceCrash?.(notice.threadId,"after-note",file); unlinkSync(file); syncParentDirectory(file);');
         source=source.replace('      let selectiveDropped = false;', '      if(globalThis.__fenceMemoryMount?.(threadId,integrations))threadRecallOn=true; let selectiveDropped = false;');
         source=source.replace('      let roomSelectiveDropped = false;', '      globalThis.__fenceMemoryMount?.(threadId,integrations); let roomSelectiveDropped = false;');
         source=source.replace('      let roomShownRefs: LineageRef[] = [];','      if(globalThis.__fenceMissingView?.(threadId))roomRenderedView=undefined; let roomShownRefs: LineageRef[] = [];');
@@ -191,13 +192,30 @@ describe("pending fence turns in an isolated server", () => {
         cfg.stormed=true;fs.writeFileSync(file,JSON.stringify(cfg));
         const db=database();db.exec('BEGIN IMMEDIATE');
         try{
-          const id=openBulkRevoke(db,'fixture-storm',false);db.prepare('INSERT INTO memory_deny_pending(thread_id,since_lsn,revoke_id) VALUES(?,1,?)').run(thread,id);
+          const id=openBulkRevoke(db,'fixture-storm',false);
+          const since=cfg.stormSince ? db.prepare('SELECT l.lsn FROM memory_line_lineage l JOIN memory_thread_no t ON t.no=l.thread_no WHERE t.thread_id=? AND l.message_id=?').get(thread,cfg.stormSince).lsn : 1;
+          db.prepare('INSERT INTO memory_deny_pending(thread_id,since_lsn,revoke_id) VALUES(?,?,?)').run(thread,since,id);
           const key=db.prepare('SELECT * FROM memory_session_lineage WHERE thread_id=? ORDER BY last_lsn DESC LIMIT 1').get(thread);
           if(cfg.settledDeny)db.prepare('INSERT INTO memory_deny_session(thread_id,driver_instance,native_session,revoke_id) VALUES(?,?,?,999998)').run(key.thread_id,key.driver_instance,key.native_session);
           db.exec('COMMIT');
           log('storm',{thread,session:Boolean(key)});
         }catch(error){db.exec('ROLLBACK');throw error;}
         db.prepare("UPDATE memory_lineage_lsn_meta SET value=value+1 WHERE key='deny_generation'").run();
+      };
+      // Seeded once per thread: a refused turn's rebuilds enter startTurn again and must find the same history.
+      const seeded=(thread,id)=>!!database().prepare('SELECT 1 FROM messages WHERE thread_id=? AND id=?').get(thread,id);
+      globalThis.__seedFullFixtureHistory=thread=>configFor(thread).fullFixtureHistory===true&&!seeded(thread,'wm-history-0');
+      globalThis.__seedQuotingLine=thread=>seeded(thread,'wm-quoting')?undefined:configFor(thread).seedQuoting;
+      // WM-Q1/WM-Q2: every build reports whether the production gate (takeLastResort) made it the last resort; observed, never set.
+      // WM-Q2: the last resort waits after render and before it judges its recent window.
+      globalThis.__fenceHoldJudge=async (thread,lastResort)=>{log('judge-entry',{thread,lastResort});if(!configFor(thread).holdBeforeJudge||!lastResort)return;log('held-before-judge',{thread});const gate=path.join(root,'judge-'+thread);while(!fs.existsSync(gate))await new Promise(resolve=>setTimeout(resolve,50));};
+      globalThis.__fenceSettle=thread=>{
+        if(!configFor(thread).settleStorm)return;
+        const db=database();
+        const hold=db.prepare("SELECT p.revoke_id FROM memory_deny_pending p JOIN memory_revoke_jobs j USING(revoke_id) WHERE p.thread_id=? AND j.kind='bulk' AND j.state='seeding'").get(thread);
+        if(!hold)throw new Error('fixture has no pending bulk check to settle');
+        activateBulkRevoke(db,Number(hold.revoke_id));
+        return settleRevokesForTurn(db,3000).then(()=>log('settled-storm',{thread,held:!!db.prepare('SELECT 1 FROM memory_deny_pending WHERE thread_id=? AND revoke_id=?').get(thread,hold.revoke_id)}));
       };
       // USERBUG-SEALED-W1: the same never-settling window, opened MID-TURN (after the owner's prompt was written, so the turn already holds
       // its context) when the test drops the storm-late-flag file naming the thread (logged once to storm-late).
@@ -213,7 +231,8 @@ describe("pending fence turns in an isolated server", () => {
       globalThis.__finalLineage=(thread,turn,running)=>log('final-lineage',{thread,parents:turn.parents,roots:[...(running?.roots.roots??[])],sources:running?.sources});
       globalThis.__fenceNativeReplay=()=>fs.existsSync(path.join(root,'native-replay'));
       globalThis.__fenceMissingView=thread=>configFor(thread).missingView===true;
-      globalThis.__fenceCrash=(thread,site)=>{
+      globalThis.__fenceCrash=(thread,site,file)=>{
+        if(site==='after-note'&&configFor(thread).saveReleasedNotice)fs.copyFileSync(file,path.join(root,'released-'+thread+'.json'));
         if(configFor(thread).crashSite!==site||fs.existsSync(path.join(root,'crashed')))return;
         log('reset-disk',{thread,bots:JSON.parse(fs.readFileSync(path.join(root,'bots.json'),'utf8'))});
         fs.writeFileSync(path.join(root,'crashed'),site);process.kill(process.pid,'SIGKILL');
@@ -238,8 +257,9 @@ describe("pending fence turns in an isolated server", () => {
         if(!db.prepare('SELECT 1 FROM messages WHERE thread_id=? AND id=?').get(thread,id))appendMessage(thread,{id,role:'bot',kind:'text',text:'OMITTED_REMEMBERED_TEXT_SENTINEL',at:Date.now(),...(configFor(input.currentThreadId).dropContext?{}:{withheldFromBots:'forgotten'}),from:{botId:input.botId,name:'fixture',color:'blue'}});
         return {...input,bots:input.bots.map(bot=>bot.id===input.botId?{...bot,tasks:[...(bot.tasks??[]),{threadId:thread,title:'Omitted fixture'}]}:bot)};
       };
-      globalThis.__seedRouteHistory=thread=>{const cfg=configFor(thread),id=cfg.seedReplayUser?"ctx-route-replay":cfg.rebuildTier?"ctx-route-earlier":undefined;return route&&id&&!database().prepare("SELECT 1 FROM messages WHERE thread_id=? AND id=?").get(thread,id)?id:undefined;};
-      globalThis.__routeTier=thread=>route?(configFor(thread).rebuildTier??0):0;
+      globalThis.__seedRouteHistory=thread=>{const cfg=configFor(thread),id=cfg.seedReplayUser?"ctx-route-replay":cfg.rebuildTier&&!cfg.noReplaySeed?"ctx-route-earlier":undefined;return route&&id&&!database().prepare("SELECT 1 FROM messages WHERE thread_id=? AND id=?").get(thread,id)?id:undefined;};
+      // Every non-zero tier this harness hands to the server (the :112 redispatch injection and the :124 last-resort rewrite both read it) is logged as a route-tier-served row.
+      globalThis.__routeTier=thread=>{const tier=route?(configFor(thread).rebuildTier??0):0;if(tier)log('route-tier-served',{thread,tier});return tier;};
       globalThis.__legacyCursor=thread=>configFor(thread).legacyCursor===true;
       globalThis.__seedVisible=thread=>configFor(thread).seedVisible===true&&!database().prepare('SELECT 1 FROM messages WHERE thread_id=? AND id=?').get(thread,'ctx-visible');
       globalThis.__seedPrivate=thread=>configFor(thread).seedPrivate===true&&!database().prepare('SELECT 1 FROM messages WHERE thread_id=? AND id=?').get(thread,'ctx-withheld');
@@ -297,7 +317,7 @@ describe("pending fence turns in an isolated server", () => {
       const {assertSendFence}=await import(${importUrl("server/memory/send-fence.ts")});
       const {buildPrompt}=await import(${importUrl("server/memory/prompt-parts.ts")});
       const {markTurnOutside}=await import(${importUrl("server/email/external-marks.ts")});
-      const {stopMemoryRevocation,memoryRevocationIdle}=await import(${importUrl("server/memory/memory-revocation.ts")});
+      const {stopMemoryRevocation,memoryRevocationIdle,settleRevokesForTurn}=await import(${importUrl("server/memory/memory-revocation.ts")});
       const {maintainRecallViewSlice}=await import(${importUrl("server/memory/recall-view.ts")});
       let frozenGraph=false;
       globalThis.__fenceUpkeepTick=()=>{if(frozenGraph)log('upkeep-after-freeze',{});};
@@ -331,6 +351,11 @@ describe("pending fence turns in an isolated server", () => {
         // synchronously emits the terminal event, with no child left to close.
         const interrupt=instance.adapter.interruptTurn.bind(instance.adapter);
         if(!route)instance.adapter.interruptTurn=async(...args)=>{await interrupt(...args);return {closeConfirmed:true};};
+        if (${JSON.stringify(task.name.includes("WM-D4"))}) instance.adapter.interruptTurn=async (...args)=>{
+          const receipt=await interrupt(...args);
+          log('stop-close',{thread:args[0],confirmed:receipt?.closeConfirmed===true});
+          return receipt;
+        };
         instance.adapter.sendTurn=async turn=>{
           const file=path.join(root,'fence-'+turn.threadId+'.json');
           const cfg=fs.existsSync(file)?JSON.parse(fs.readFileSync(file,'utf8')):{};
@@ -338,6 +363,8 @@ describe("pending fence turns in an isolated server", () => {
           const attempt=cfg.attempt??0;cfg.attempt=attempt+1;fs.writeFileSync(file,JSON.stringify(cfg));
           input.environment.FAKE_LATE_HANDBACK=cfg.late?'1':'0';
           if(cfg.refusals>attempt)pending.set(turn.threadId,'pending');
+          // WM-Q1: the built turn waits here, after render and before its send fence, while the test forgets a line through the real route.
+          if(cfg.holdForRevoke&&attempt===(cfg.holdAttempt??0)){log('held-for-revoke',{thread:turn.threadId,attempt,text:turn.text,transcript:turn.transcript});const gate=path.join(root,'release-'+turn.threadId);while(!fs.existsSync(gate))await new Promise(resolve=>setTimeout(resolve,50));}
           if(cfg.permanentMark&&!attempt){
             const db=database();
             const key=db.prepare('SELECT * FROM memory_session_lineage WHERE thread_id=? ORDER BY last_lsn DESC LIMIT 1').get(turn.threadId);
@@ -355,7 +382,10 @@ describe("pending fence turns in an isolated server", () => {
               const cap=Number(db.prepare('SELECT next FROM memory_lsn WHERE id=1').get().next)+1;
               const insert=db.prepare("INSERT INTO memory_revoke_jobs(revoke_id,kind,root,root_lsn,started_lsn,phase,cursor,state) VALUES(?,'line','{}',1,?,'mark','','active')");
               const hold=db.prepare("INSERT INTO memory_deny_pending(thread_id,since_lsn,revoke_id) VALUES('*',1,?)");
-              for(let i=0;i<cfg.backlog;i++){insert.run(800001+i,cap);hold.run(800001+i);}
+              // 1.0.21 closer2 (C3): a parked revoke still walking has a frontier row; 'mark' with no frontier row and no hold row is a walk that
+              // wrote every mark, which a waiter may now close (memory-revocation.ts READY_REVOKE), so the backlog states what it models.
+              const walking=db.prepare("INSERT INTO memory_revoke_frontier(revoke_id,seq,node) VALUES(?,1,'{}')");
+              for(let i=0;i<cfg.backlog;i++){insert.run(800001+i,cap);hold.run(800001+i);walking.run(800001+i);}
               // A real revoke commit changes the generation between build and submit.
               commitRevoke(db,{kind:'line',threadId:turn.threadId,messageIds:[],cause:'forget'});
               db.exec('COMMIT'); beforeQueue=queueSnapshot();beforeRecordGraph=recordGraph();resetDenyReadMeter();sqlWork.clear();sqlStacks.clear();
@@ -404,11 +434,19 @@ describe("pending fence turns in an isolated server", () => {
       const pre=path.join(root,'ready');fs.writeFileSync(pre,'');
       const file=path.join(root,'config.json'),cfg=JSON.parse(fs.readFileSync(file,'utf8'));
       const fake=route==='codex'?'fake-codex-app-server.ts':route==='customAcp'||route==='fuigoAgent'||route==='grokAgent'?'fake-acp-cli.ts':'fake-claude-cli.ts';
-      // The real Fuigo ACP driver on the scripted ACP CLI needs only a signed-in marker in the child home.
-      if(route==='fuigoAgent'){fs.mkdirSync(path.join(process.env.HOME,'.fuigo'),{recursive:true});fs.writeFileSync(path.join(process.env.HOME,'.fuigo','auth.json'),'{}');}
       let cli=new URL(${importUrl("server/testing/fake-claude-cli.ts")}).pathname.replace("fake-claude-cli.ts",fake);
       if(route){fs.chmodSync(cli,0o755);const {recordingCli}=await import(${importUrl("server/testing/transport-bytes.test-helper.ts")});cli=recordingCli(cli,root);}
-      cfg.instances.fence={driver:route||'fakeLateTerminal',...(route?{config:{cli},environment:{FAKE_CLAUDE_MODE:'happy',FAKE_CLAUDE_DUMP:path.join(root,'wire-claude'),FAKE_CLAUDE_DUMP_EACH_TURN:'1',FAKE_CLAUDE_DUMP_HISTORY:path.join(root,'wire-history'),FAKE_CODEX_WARM:'1',FAKE_CODEX_DUMP:path.join(root,'wire-codex'),FAKE_ACP_TEXT_ONLY:'1',FAKE_ACP_PROMPT_DUMP:path.join(root,'wire-acp')}}:{environment:{FAKE_LATE_DUMP:path.join(root,'wire-late'),FAKE_LATE_FENCED_WRITES:'1',FAKE_LATE_PLAIN_SESSION:'1',FAKE_LATE_PRE_HANDBACK_GATE:pre}})};
+      const warmRoute=route==='grokAgent'||route==='fuigoAgent' ? {FAKE_ACP_UNIQUE_SESSIONS:'1',FAKE_ACP_MCP_READY:'1',FAKE_ACP_MCP_LIST:'all:ready',FAKE_ACP_MCP_READY_METHOD:route==='grokAgent'?'_x.ai/mcp_initialized':'_fuigo/mcp_initialized',FAKE_ACP_RPC_FULL_LOG:path.join(root,'wire-rpc')} : {};
+      cfg.instances.fence={driver:route||'fakeLateTerminal',...(route?{config:{cli},environment:{FAKE_CLAUDE_MODE:'happy',FAKE_CLAUDE_DUMP:path.join(root,'wire-claude'),FAKE_CLAUDE_DUMP_EACH_TURN:'1',FAKE_CLAUDE_DUMP_HISTORY:path.join(root,'wire-history'),FAKE_CODEX_WARM:'1',FAKE_CODEX_DUMP:path.join(root,'wire-codex'),FAKE_ACP_TEXT_ONLY:'1',FAKE_ACP_PROMPT_DUMP:path.join(root,'wire-acp'),...warmRoute}}:{environment:{FAKE_LATE_DUMP:path.join(root,'wire-late'),FAKE_LATE_FENCED_WRITES:'1',FAKE_LATE_PLAIN_SESSION:'1',FAKE_LATE_PRE_HANDBACK_GATE:pre}})};
+      if (${JSON.stringify(task.name.includes("WM-D4"))}) {
+        const gate=path.join(root,'hold-session-new');
+        if(!fs.existsSync(gate))fs.writeFileSync(gate,'');
+        cfg.instances.fence.environment.FAKE_ACP_SESSION_NEW_GATE=gate;
+      }
+      if(route==='fuigoAgent'){
+        const home=path.join(process.env.HOME,'.fuigo');
+        fs.mkdirSync(home,{recursive:true});fs.writeFileSync(path.join(home,'auth.json'),'{}');
+      }
       cfg.instances.handoff={...cfg.instances.verification,environment:{FAKE_CLAUDE_MODE:'hang'}};
       if (${JSON.stringify(task.name.includes('memory recovery retains authorized integrations'))}) cfg.instances.fence.environment.FAKE_LATE_MEMORY_MCP='1';
       if (${JSON.stringify(task.name.includes('UNFENCED adapter'))}) cfg.instances.fence.environment.FAKE_LATE_FENCED_WRITES='0';
@@ -479,9 +517,9 @@ describe("pending fence turns in an isolated server", () => {
     console.warn(`revokefence isolated fixture ${JSON.stringify(fixture.info)}`);
   }, 120000);
   afterEach(async ({ task }) => { if (fixture) { if(task.name.includes("CTX-"))console.warn("CTX captures "+JSON.stringify({attempts:rows("attempts"),writes:rows("writes"),legacy:rows("legacy-lineage")})); console.warn(`revokefence log ${fixture.info.logPath}\n${readFileSync(fixture.info.logPath, "utf8")}`); await fixture.close(); } });
-  const make = async (room = false, project = false) => {
+  const make = async (room = false, project = false, model?: string) => {
     const grokModels = currentRoute === "grokAgent" ? (await api("GET", "/api/instances")).instances.find((entry: any) => entry.instanceId === "fence").models : undefined;
-    const bot = (await api("POST", "/api/bots", { name: "Fence fixture", modelSelection: { instanceId: "fence", model: grokModels ? grokModels.options[0]?.id ?? grokModels.default : currentRoute === "claudeAgent" ? "claude-sonnet-5-5" : currentRoute === "codex" ? "gpt-6.1-sol" : currentRoute === "customAcp" ? "agent-default" : currentRoute === "fuigoAgent" ? "fake-acp-model" : "late-1" } })).bot;
+    const bot = (await api("POST", "/api/bots", { name: "Fence fixture", modelSelection: { instanceId: "fence", model: model ?? (grokModels ? grokModels.options[0]?.id ?? grokModels.default : currentRoute === "claudeAgent" ? "claude-sonnet-5-5" : currentRoute === "codex" ? "gpt-6.1-sol" : currentRoute === "customAcp" ? "agent-default" : currentRoute === "fuigoAgent" ? "fake-acp-model" : "late-1") } })).bot;
     await api("PATCH", `/api/bots/${bot.id}`, { computer: "off", browser: false, composio: false });
     const group = room ? (await api("POST", "/api/groups", { name: "Fence room", memberIds: [bot.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: bot.id } }, ...(project ? { channelProject: { goal: "Fixture project" } } : {}) })).group : undefined;
     return { bot, thread: group?.threadId ?? bot.threadId, route: group ? `/api/groups/${group.id}/messages` : `/api/bots/${bot.id}/messages` };
@@ -521,9 +559,13 @@ describe("pending fence turns in an isolated server", () => {
     const previousNotes = new Set((await messages(f.thread)).map(m => m.id));
     scenario(f.thread, { refusals: 1, pendingDeadline: true });
     await api("POST", f.route, { threadId: f.thread, text: "New owner message" });
-    await expect.poll(() => readFileSync(fixture.info.logPath, "utf8"), { timeout: 15000 }).toContain("pending fence settle outcome=deadline");
-    const log = readFileSync(fixture.info.logPath, "utf8");
-    expect(log).toMatch(/send fence refused \(checking:pending,.+refused refs: (?:own-)?prefix(?:-shown)? 1/);
+    // FLIPPED for room=false by 1.0.23 q1023-denyfable (MAIN-RULING 2026-11-27T01:12:43Z: "owner turns read durable deny rows, no pending window"): the
+    // owner's own direct turn no longer meets this window at all, so there is no checking:pending refusal and no deadline wait. The
+    // fixture's one forced refusal is rebuilt at once and the turn is written with its context and NO left-out note. The room row is unchanged.
+    if (room) {
+      await expect.poll(() => readFileSync(fixture.info.logPath, "utf8"), { timeout: 15000 }).toContain("pending fence settle outcome=deadline");
+      expect(readFileSync(fixture.info.logPath, "utf8")).toMatch(/send fence refused \(checking:pending,.+refused refs: (?:own-)?prefix(?:-shown)? 1/);
+    }
     await expect.poll(() => rows("writes").filter(r => r.thread === f.thread && r.text.includes("New owner message")).length, { timeout: 6000 }).toBe(1);
     const write = rows("writes").find(r => r.thread === f.thread && r.text.includes("New owner message"));
     expect(write.attempt).toBe(1);
@@ -542,8 +584,17 @@ describe("pending fence turns in an isolated server", () => {
     await finished(f.thread, 2);
     const shown = await messages(f.thread);
     expect(shown.filter(m => m.text === "New owner message")).toHaveLength(1);
+    // (the fixture's forced refusal is still rebuilt once, and that rebuild still carries its one note, on both rows)
     expect(shown.filter(m => m.memoryNote === "without-memory" && !previousNotes.has(m.id))).toHaveLength(1);
     expect(shown.filter(m => m.tool?.ok === false)).toEqual([]);
+    if (!room) {
+      const log = readFileSync(fixture.info.logPath, "utf8");
+      expect(log).toContain(`context revoked during dispatch on thread ${f.thread}; re-preparing`);
+      expect(log.split("\n").filter(line => line.includes(f.thread) && /pending fence (settle|skipped)|send fence refused \(checking:pending/.test(line)), "the owner's own turn met no pending window").toEqual([]);
+      const recalls = log.split("\n").filter(line => line.includes("turn dispatch recall=") && line.includes(`thread=${f.thread}`)).map(line => /recall=([\w-]+)/.exec(line)?.[1]);
+      expect(recalls.length).toBeGreaterThanOrEqual(2);
+      expect(recalls.filter(recall => recall !== "full"), "every dispatch of the owner's turn recalled in full").toEqual([]);
+    }
   }, 90000);
   // 1.0.20 A-3: the owner's routine is owner-originated work, not a fresh line: at the same pending deadline it takes the same message-only
   // last resort (the server frame, no stored context, no earlier text), never the refusal line.
@@ -559,11 +610,13 @@ describe("pending fence turns in an isolated server", () => {
     const before = rows("writes").filter(r => r.thread === thread).length;
     scenario(thread, { refusals: 1, pendingDeadline: true });
     await api("POST", `/api/routines/${routine.id}/run`, {});
-    await expect.poll(() => readFileSync(fixture.info.logPath, "utf8"), { timeout: 20000 }).toContain("pending fence settle outcome=deadline");
-    await expect.poll(() => rows("writes").filter(r => r.thread === thread).length, { timeout: 10000 }).toBe(before + 1);
+    // FLIPPED by 1.0.23 q1023-denyfable (MAIN-RULING 2026-11-27T01:12:43Z): the owner's routine is the owner's own work and reads no pending window, so
+    // there is no deadline wait and no message-only last resort: the fixture's one forced refusal is rebuilt at once, with its context.
+    await expect.poll(() => rows("writes").filter(r => r.thread === thread).length, { timeout: 30000 }).toBe(before + 1);
     const write = rows("writes").filter(r => r.thread === thread).at(-1);
     expect(write.attempt).toBe(1);
-    expect(write.transcript ?? []).toEqual([]);
+    expect(readFileSync(fixture.info.logPath, "utf8").split("\n").filter(line => line.includes(thread) && /pending fence (settle|skipped)|send fence refused \(checking:pending/.test(line)), "the owner's routine met no pending window").toEqual([]);
+    expect((write.transcript ?? []).length, "the rebuilt routine run carries its context").toBeGreaterThanOrEqual(1);
     expect(JSON.stringify(write)).not.toContain("REVOKED_SENTINEL-" + thread);
     // MAIN RULING 2026-11-19: the routine's last resort carries its own task line, never only the static instruction (a run that did nothing)
     expect(write.text).toContain("Routine fixture prompt");
@@ -788,12 +841,20 @@ describe("pending fence turns in an isolated server", () => {
     await api("POST", f.route, { threadId: f.thread, text: "earlier human input" }); await finished(f.thread);
     await expect.poll(async () => (await api("GET", `/api/bots/${f.bot.id}/tasks/${f.thread}`)).task?.busy).not.toBe(true);
     scenario(f.thread, { backlog: 10, retainedOnly: true });
+    const before = await ids(f.thread);
     await api("POST", f.route, { threadId: f.thread, text: "RAW_HUMAN_INPUT" });
     await expect.poll(() => rows("refused-submits").some(r => r.thread === f.thread && r.text.includes("RAW_HUMAN_INPUT")), { timeout: 30000 }).toBe(true);
     // The fenced cases release the thread within one poll of the refused submission; give the unfenced one well over that.
     await new Promise(resolve => setTimeout(resolve, 5000));
     expect(rows("not-launched"), "an unfenced invoked engine is never closed as not launched").toEqual([]);
-    expect(await busy(f, false), "the refused turn stays held: its close is not proven").toBe(true);
+    // FLIPPED by 1.0.23 q1023-denyfable (MAIN-RULING 2026-11-27T02:36:43Z REMOVAL: on the owner's own direct turn there is no checking/pending-check
+    // wait): this line asserted the refused turn stayed held on its pending check (busy true). The owner's own turn has no pending window to
+    // be held on, so it ENDS, and it ends fail closed: the card that says the earlier attempt may have started, never the "not launched"
+    // close (above), never a second send to an engine that proved nothing, and no write (below, unchanged).
+    expect(await busy(f, false), "the owner's own turn is not held on a pending check: it ended").toBe(false);
+    const ended = (await messages(f.thread)).filter(m => !before.has(m.id) && m.role === "bot");
+    expect(ended.map(m => [m.kind, m.tool?.ok, String(m.tool?.name).includes("previous attempt may have started")]), "it ended on the fail-closed card and nothing else").toEqual([["activity", false, true]]);
+    expect(rows("attempts").filter(r => r.thread === f.thread && r.text.includes("RAW_HUMAN_INPUT")), "the unfenced engine was not sent the turn a second time").toHaveLength(1);
     expect(rows("writes").filter(r => r.thread === f.thread && r.text.includes("RAW_HUMAN_INPUT"))).toEqual([]);
   }, 120000);
   it.each([false, true])("B2 dropped tier-one context leaves no output roots or turn/session parents (room=%s)", async room => {
@@ -1015,6 +1076,61 @@ describe("pending fence turns in an isolated server", () => {
       expect(JSON.stringify(writes)).not.toContain(secret);
     }
   }, 90000);
+  // q1023-ownerfence, MAIN-RULING 2026-11-27T02:36:43Z REMOVAL: the owner's own direct turn is built once from the durable rows and sent.
+  // A forget committed while it runs (here through the real route, between render and the send fence) applies from the next turn: no
+  // send-fence refusal, no rebuild, no left-out note, no last resort. A shared room under the same forget keeps every fence (room=true).
+  it.each([false, true])("OWNERFENCE-W1 a line forgotten between render and send (room=%s): the owner's direct turn is sent as built, a room still refuses", async room => {
+    const f = await make(room);
+    await api("POST", f.route, { threadId: f.thread, text: "OWNERFENCE_SOURCE_LINE fixture words" }); await finished(f.thread);
+    await expect.poll(() => busy(f, room), { timeout: 30000 }).toBe(false);
+    const source = (await messages(f.thread)).find(m => m.role === "user" && m.text === "OWNERFENCE_SOURCE_LINE fixture words");
+    expect(source?.id).toBeTruthy();
+    const priorNotes = await ids(f.thread);
+    scenario(f.thread, { holdForRevoke: true, holdAttempt: 0 });
+    await api("POST", f.route, { threadId: f.thread, text: "OWNERFENCE_NEXT input" });
+    await expect.poll(() => rows("held-for-revoke").filter(r => r.thread === f.thread).length, { timeout: 60000 }).toBe(1);
+    await api("POST", "/api/memory/action", { action: "forget", kind: "source", id: `message:${f.thread}:${source.id}` });
+    writeFileSync(join(fixture.info.dataDir, `release-${f.thread}`), "1");
+    await expect.poll(() => rows("writes").filter(r => r.thread === f.thread && String(r.text).includes("OWNERFENCE_NEXT")).length, { timeout: 60000 }).toBeGreaterThan(0);
+    await expect.poll(() => busy(f, room), { timeout: 60000 }).toBe(false);
+    const attempts = rows("attempts").filter(r => r.thread === f.thread && String(r.text).includes("OWNERFENCE_NEXT"));
+    const writes = rows("writes").filter(r => r.thread === f.thread && String(r.text).includes("OWNERFENCE_NEXT"));
+    const notes = (await messages(f.thread)).filter(m => m.memoryNote === "without-memory" && !priorNotes.has(m.id));
+    const recovery = readFileSync(fixture.info.logPath, "utf8").split("\n").filter(line => line.includes("[memory] fence recovery") && line.includes(`thread=${f.thread} `));
+    if (room) {
+      // shared audience unchanged: the room's send fence refuses the forgotten line and the room rebuilds without it
+      expect(attempts.length, "the room was refused at its send fence and rebuilt").toBeGreaterThan(1);
+      for (const write of writes) expect(JSON.stringify(write), "the forgotten line reached the room's engine").not.toContain("OWNERFENCE_SOURCE_LINE");
+      return;
+    }
+    expect(attempts.map(r => r.attempt), "the owner's turn was built once and never refused at the send fence").toEqual([0]);
+    expect(writes).toHaveLength(1);
+    await finished(f.thread, 2); // the owner's reply is posted, not dropped
+    expect(notes, "no left-out note on the owner's own turn").toEqual([]);
+    expect(recovery, "no fence recovery on the owner's own turn").toEqual([]);
+    expect(readFileSync(fixture.info.logPath, "utf8")).not.toContain(`turn dispatch recall=withheld thread=${f.thread}`);
+    // the forget applies from the next turn: it never carries the forgotten line
+    scenario(f.thread, {});
+    await api("POST", f.route, { threadId: f.thread, text: "OWNERFENCE_AFTER input" });
+    await expect.poll(() => rows("writes").filter(r => r.thread === f.thread && String(r.text).includes("OWNERFENCE_AFTER")).length, { timeout: 60000 }).toBe(1);
+    expect(JSON.stringify(rows("writes").filter(r => r.thread === f.thread && String(r.text).includes("OWNERFENCE_AFTER"))), "the next turn carried the forgotten line").not.toContain("OWNERFENCE_SOURCE_LINE");
+  }, 180000);
+  // q1023-ownerfence REMOVAL: with memory on, what the owner's own direct turn leaves out at build (here a forgotten working-context line) is
+  // the owner's own forget: no left-out note and no recovery line; the line itself still never reaches the engine. A room keeps its note.
+  it.each([false, true])("OWNERFENCE-W2 a tier 0 omission with memory on (room=%s): no left-out note on the owner's direct turn, a room keeps its note", async room => {
+    const f = await make(room); scenario(f.thread, { workingOmission: true });
+    await api("POST", f.route, { threadId: f.thread, text: "RAW_HUMAN_INPUT" }); await finished(f.thread);
+    await expect.poll(() => busy(f, room), { timeout: 30000 }).toBe(false);
+    const notes = (await messages(f.thread)).filter(m => m.memoryNote === "without-memory");
+    const recovery = readFileSync(fixture.info.logPath, "utf8").split("\n").filter(line => line.includes("[memory] fence recovery") && line.includes(`thread=${f.thread} `));
+    const writes = rows("writes").filter(r => r.thread === f.thread);
+    expect(writes).toHaveLength(1);
+    expect(rows("attempts").filter(r => r.thread === f.thread)).toHaveLength(1);
+    for (const secret of ["OMITTED_THREAD_ID_SENTINEL", "OMITTED_MESSAGE_ID_SENTINEL", "OMITTED_REMEMBERED_TEXT_SENTINEL"]) expect(JSON.stringify(writes)).not.toContain(secret);
+    if (room) { expect(notes, "the room keeps its left-out note").toHaveLength(1); expect(recovery).toHaveLength(1); return; }
+    expect(notes, "no left-out note on the owner's own turn").toEqual([]);
+    expect(recovery, "no fence recovery line on the owner's own turn").toEqual([]);
+  }, 90000);
 
   it.each([false, true].flatMap(room => [1, 2].map(tier => ({ room, tier }))))("memory recovery retains authorized integrations (room=$room, tier=$tier)", async ({ room, tier }) => {
     await api("POST", "/api/memory/action", { action: "configure", mode: "off" });
@@ -1155,14 +1271,20 @@ describe("pending fence turns in an isolated server", () => {
       expect(recovery[0].transcript ?? []).toEqual([]);
     } else {
       // SABLE-IDENTITY-1020 (this pin was v1.0.20's message-only tier-2): the last rebuild of a typed turn replays the recent lines judged
-      // shown. Its session is still marked message-only, so the cursor below stays unpublished and the next turn starts fresh.
+      // shown.
       expect(recovery[0].text, "the tier-2 rebuild of a typed turn carries the judged-shown conversation").toMatch(/^User: .*EARLIER_CONVERSATION_LINE/m);
     }
-    expect(savedCursor(f), "a message-only dispatch must never publish its cursor").toBeUndefined();
+    // WARM-GROK-1022 D1 (this pin was "a message-only dispatch never publishes its cursor"): a tier-2 rebuild that replayed the
+    // conversation keeps its session, so its cursor is published; the tier-1 selective drop still goes out message-only and publishes none.
+    if ("dropContext" in input) expect(savedCursor(f), "a message-only dispatch must never publish its cursor").toBeUndefined();
+    else expect(savedCursor(f), "the replay session publishes its cursor").toBeTruthy();
     scenario(f.thread, {});
     await api("POST", f.route, { threadId: f.thread, text: "NEXT_ORDINARY_TURN" }); await finished(f.thread, 3);
     const next = rows("attempts").filter(r => r.thread === f.thread && r.text.includes("NEXT_ORDINARY_TURN"));
     expect(next).toHaveLength(1);
+    // D4: the check has settled by this turn, so the shortened replay session is refreshed and the turn still starts fresh with the
+    // whole conversation (assertions below unchanged).
+    if (!("dropContext" in input)) expect(resets(f.thread).some(line => line.includes("reason=partial-replay-settled")), "the settled check refreshed the replay session").toBe(true);
     expect(next[0].resumed, "the message-only session must not be resumed").toBe(false);
     const nextText: string = next[0].text, nextEnd = nextText.indexOf("[Now reply to the user's latest message:]");
     expect(nextEnd, "the next turn must carry an inline replay").toBeGreaterThan(-1);
@@ -1201,11 +1323,16 @@ describe("pending fence turns in an isolated server", () => {
     expect(healthy).toHaveLength(1);
     expect(healthy[0].resumed).toBe(true);
   }, 150000);
-  // T3 (DESIGN-T3.md, MAIN approved): the live shape is a revoke window that does not settle inside 3 x 5 s. An owner's resumed direct turn
-  // whose continuation check is exactly checking:pending keeps its session: no "continuation reset", no rebuild, one write on the SAME
-  // session, nothing remembered added, one left-out note. A settled deny and outside input keep today's reset.
+  // T3 (DESIGN-T3.md, MAIN approved): the live shape is a revoke window that does not settle inside 3 x 5 s.
+  // FLIPPED by 1.0.23 q1023-denyfable (MAIN-RULING 2026-11-26T22:27:29Z D2: "owner turns read the durable deny rows directly ... no
+  // pending window"; MAIN-RULING 20:15:28Z "owner turns use the last settled view"). This row asserted the T3 keep: the owner's resumed
+  // turn under such a window kept its session but was sent with nothing remembered (attempt memory-free, an empty transcript, one
+  // "without-memory" left-out note). The owner's own turn now reads no pending window: same session, no reset, no rebuild, one write, and
+  // the turn is dispatched with full recall and NO left-out note. A settled deny and outside input keep today's reset (the two guards below,
+  // unchanged). The other rows of the T3 "kept on checking:pending" family in this file still plant this window over an owner turn and
+  // are NOT re-targeted yet (q1023-denyfable NEXT.md 3).
   const resets = (thread: string) => readFileSync(fixture.info.logPath, "utf8").split("\n").filter(line => line.includes(`memory continuation reset thread=${thread} `));
-  it("T3 an owner's resumed turn keeps its session while the continuation check stays checking:pending", async () => {
+  it("T3 an owner's resumed turn under a revoke window that never settles keeps its session and is sent with full recall (no kept path, no left-out note)", async () => {
     const f = await make(false);
     await api("POST", f.route, { threadId: f.thread, text: "Previous fixture message" });
     await finished(f.thread);
@@ -1222,16 +1349,19 @@ describe("pending fence turns in an isolated server", () => {
     expect(attempts).toHaveLength(1);
     expect(attempts[0].resumed).toBe(true);
     expect(attempts[0].reset).not.toBe(true);
-    expect(attempts[0].memory).toBe(false);
     const write = rows("writes").find(r => r.thread === f.thread && r.text.includes("New owner message"));
     expect(write.attempt).toBe(0);
-    expect(write.transcript ?? []).toEqual([]);
-    expect(JSON.stringify(write)).not.toContain("Previous fixture message");
-    expect(readFileSync(fixture.info.logPath, "utf8")).not.toContain(`context revoked during dispatch on thread ${f.thread}; re-preparing`);
-    expect(readFileSync(fixture.info.logPath, "utf8")).not.toContain(`context revoked at a late submission on thread ${f.thread}; re-preparing`);
+    const log = readFileSync(fixture.info.logPath, "utf8");
+    expect(log).not.toContain(`context revoked during dispatch on thread ${f.thread}; re-preparing`);
+    expect(log).not.toContain(`context revoked at a late submission on thread ${f.thread}; re-preparing`);
+    // the owner's own turn was not "kept" memory-free, nothing was left out, and both of the thread's turns were dispatched with full recall
+    expect(log).not.toContain(`memory continuation kept thread=${f.thread} `);
+    const dispatched = log.split("\n").filter(line => line.includes("turn dispatch recall=") && line.includes(`thread=${f.thread}`)).map(line => /recall=([\w-]+)/.exec(line)?.[1]);
+    expect(dispatched).toEqual(["full", "full"]);
+    expect(log.split("\n").filter(line => line.includes("[memory] fence recovery") && line.includes(`thread=${f.thread} `))).toEqual([]);
     const shown = (await messages(f.thread)).filter(m => !previousNotes.has(m.id));
     expect(shown.filter(m => m.text === "New owner message")).toHaveLength(1);
-    expect(shown.filter(m => m.memoryNote === "without-memory")).toHaveLength(1);
+    expect(shown.filter(m => m.memoryNote === "without-memory")).toEqual([]);
     expect(shown.filter(m => m.tool?.ok === false)).toEqual([]);
     expect(shown.filter(m => m.text === LEDGER_REFUSAL_LINE)).toEqual([]);
   }, 120000);
@@ -1292,9 +1422,11 @@ describe("pending fence turns in an isolated server", () => {
     await api("POST", f.route, { threadId: f.thread, text: `IMGREAD_SECOND_LOOK\n\n<attached-image path="${picture.path}" />` });
     await expect.poll(() => rows("writes").filter(r => r.thread === f.thread && r.text.includes("IMGREAD_SECOND_LOOK")).length, { timeout: 45000 }).toBe(1);
     await routeFinished(f, 2);
-    // The turn really took the kept, memory-free path (else this proves nothing).
+    // FLIPPED by 1.0.23 q1023-denyfable (MAIN-RULING 2026-11-27T01:12:43Z): under the planted window the owner's own turn is no longer "kept" memory-free;
+    // it resumes its session as an ordinary turn (no kept line, no reset). The picture assertions below are unchanged.
     expect(rows("storm").filter(r => r.thread === f.thread)).toEqual([{ thread: f.thread, session: true }]);
-    expect(readFileSync(fixture.info.logPath, "utf8")).toContain(`memory continuation kept thread=${f.thread} `);
+    expect(readFileSync(fixture.info.logPath, "utf8")).not.toContain(`memory continuation kept thread=${f.thread} `);
+    expect(resets(f.thread)).toEqual([]);
     const attempt = rows("attempts").filter(r => r.thread === f.thread && r.text.includes("IMGREAD_SECOND_LOOK"));
     expect(attempt).toHaveLength(1);
     expect(attempt[0].resumed).toBe(true);
@@ -1305,8 +1437,9 @@ describe("pending fence turns in an isolated server", () => {
     // And on the engine's own transport, as that engine takes a picture.
     await expect.poll(() => engineWire(route)).toContain("IMGREAD_SECOND_LOOK");
     expect(engineWire(route)).toContain(route === "claudeAgent" ? `"data":"${picture.data}"` : `data:image/png;base64,${picture.data}`);
-    // Nothing remembered rode along with it.
-    expect(JSON.stringify(write)).not.toContain("IMGREAD_FIRST_LOOK");
+    // FLIPPED by 1.0.23 q1023-denyfable (MAIN-RULING 2026-11-27T01:12:43Z): the turn is not memory-free any more, so the owner's own
+    // earlier line rides along as context; the earlier line's PICTURE still does not (next assertion, unchanged).
+    expect(JSON.stringify(write)).toContain("IMGREAD_FIRST_LOOK");
     expect(JSON.stringify(write.images)).not.toContain(before.data);
   }, 180000);
   it.each(["claudeAgent"])("IMGREAD [%s] the owner's attached picture reaches the engine on the last, message-only rebuild", async route => {
@@ -1343,7 +1476,8 @@ describe("pending fence turns in an isolated server", () => {
     // and replays its recent lines judged shown, as CTX-ROUTE tier 2 does. The transcript field is not asserted: this adapter does not replay
     // it natively; the text is what goes out. The picture is still sent once (write.images below).
     expect(last.memory).toBe(false); expect(last.system).toContain("You are Fence fixture");
-    expect(last.text).toMatch(/^User: .*IMGREAD_BOUND_LOOK/m);
+    // rel/1023: a replayed line that carries an image is annotated first (turn-context.ts replayImageText), so the words follow on the next line.
+    expect(last.text).toMatch(/^User: \[These images were attached to an earlier message\.[^\n]*\]\n.*IMGREAD_BOUND_LOOK/m);
     expect((last.transcript ?? []).some((entry: { text: string }) => entry.text.includes("IMGREAD_BOUND_LOOK")), "the replay is the judged earlier line").toBe(true);
     const write = rows("writes").filter(r => r.thread === f.thread && r.text.includes("IMGREAD_MESSAGE_ONLY")).at(-1)!;
     expect(write.images).toEqual([{ mimeType: "image/png", data: picture.data }]);
@@ -1388,8 +1522,10 @@ describe("pending fence turns in an isolated server", () => {
     scenario(f.thread, { storm: true });
     await api("POST", f.route, { threadId: f.thread, text: `IMGREAD_OWNER_MESSAGE\n<attached-image path="${saved.path}" />` }); await routeFinished(f, 2);
     expect(rows("storm").filter(r => r.thread === f.thread), "the fixture must plant its window over a retained session").toEqual([{ thread: f.thread, session: true }]);
-    expect(kept(f.thread), "the turn must take the T3 kept path").toBe(true);
+    // FLIPPED by 1.0.23 q1023-denyfable (MAIN-RULING 2026-11-27T01:12:43Z): the owner's own turn is not kept memory-free under the window; it resumes.
+    expect(kept(f.thread), "the owner's own turn reads no pending window: no kept path").toBe(false);
     expect(resets(f.thread)).toEqual([]);
+    expect(rows("attempts").filter(r => r.thread === f.thread && r.text.includes("IMGREAD_OWNER_MESSAGE")).map(r => r.resumed)).toEqual([true]);
     const received = receivedAfter("IMGREAD_OWNER_MESSAGE");
     expect(received, "the turn's own frame reached the engine").toContain("IMGREAD_OWNER_MESSAGE");
     expect(received, "the attached picture's bytes reached the engine with the kept turn").toContain("iVBORw0KGgo");
@@ -1404,7 +1540,9 @@ describe("pending fence turns in an isolated server", () => {
     await expect.poll(() => savedCursor(f)).toBeTruthy();
     scenario(f.thread, { storm: true });
     await api("POST", f.route, { threadId: f.thread, text: `IMGREAD_FOREIGN_MESSAGE\n<attached-image path="${foreign.path}" />` }); await routeFinished(f, 2);
-    expect(kept(f.thread)).toBe(true);
+    // FLIPPED by 1.0.23 q1023-denyfable (MAIN-RULING 2026-11-27T01:12:43Z): no kept path on the owner's own turn; the binding rule below is unchanged.
+    expect(kept(f.thread)).toBe(false);
+    expect(resets(f.thread)).toEqual([]);
     const received = receivedAfter("IMGREAD_FOREIGN_MESSAGE");
     expect(received).toContain("IMGREAD_FOREIGN_MESSAGE");
     expect(received, "a path bound to another conversation is never read into this turn").not.toContain("iVBORw0KGgo");
@@ -1444,14 +1582,19 @@ describe("pending fence turns in an isolated server", () => {
     await expect.poll(() => marked(f.thread, "IMGREAD_QUEUED_B").length, { timeout: 60000 }).toBe(1);
     await routeFinished(f, 3);
     expect(rows("storm").filter(r => r.thread === f.thread), "the fixture must plant its window over a retained session").toEqual([{ thread: f.thread, session: true }]);
-    expect(kept(f.thread), "the batch must take the T3 kept path").toBe(true);
+    // FLIPPED by 1.0.23 q1023-denyfable (MAIN-RULING 2026-11-27T02:36:43Z REMOVAL, with 01:12:43Z "owner turns read durable deny rows, no pending
+    // window"): this row asserted the owner's drained batch took the kept path and was cut to a memory-free turn of its last line and that
+    // line's picture only. The owner's own turn reads no pending window, so there is no kept path and nothing is cut: the batch is written
+    // once, with both queued lines, and each line's own picture reaches the engine. (Which rebuild carries it is the bundle fence's
+    // business, removed for owner turns by q1023-ownerfence: not asserted here.)
+    expect(kept(f.thread), "the owner's own batch reads no pending window: no kept path").toBe(false);
+    expect(resets(f.thread).filter(line => line.includes("checking:pending"))).toEqual([]);
     const write = marked(f.thread, "IMGREAD_QUEUED_B")[0];
-    expect(write.memory).toBe(false);
-    expect(write.text, "the memory-free turn carries the last queued line only").not.toContain("IMGREAD_QUEUED_A");
-    expect(write.images, "the last line's own picture rides with it; the earlier line's does not").toEqual([{ mimeType: "image/png", data: b.data }]);
+    expect(write.text, "the batch is not cut to its last line: the earlier queued line is written with it").toContain("IMGREAD_QUEUED_A");
+    expect(write.images, "each queued line's own picture rides with the batch, in order").toEqual([{ mimeType: "image/png", data: a.data }, { mimeType: "image/png", data: b.data }]);
     await expect.poll(() => engineWire("claudeAgent")).toContain("IMGREAD_QUEUED_B");
     expect(engineWire("claudeAgent")).toContain(`"data":"${b.data}"`);
-    expect(engineWire("claudeAgent")).not.toContain(a.data);
+    expect(engineWire("claudeAgent"), "the earlier line's picture reached the engine too").toContain(`"data":"${a.data}"`);
   }, 180000);
   it.each([false, true])("IMGREAD [claudeAgent] a removed picture's path never reaches the engine on the last, message-only rebuild (room=%s)", async room => {
     const f = await make(room);
@@ -1565,6 +1708,244 @@ describe("pending fence turns in an isolated server", () => {
     await directIdle(f);
     expect((await messages(f.thread)).filter(m => m.role === "bot" && m.kind === "text" && m.id !== "ctx-withheld").length).toBeGreaterThanOrEqual(want);
   };
+  for (const route of ["grokAgent", "fuigoAgent", "claudeAgent"]) it.each([
+    { cell: "WM-D1", restart: false },
+    { cell: "WM-D1r", restart: true },
+  ])(`T3 $cell [${route}] reuses a replay session while the owner check remains pending`, async ({ restart }) => {
+    const f = await make();
+    await api("POST", f.route, { threadId: f.thread, text: "Earlier fixture conversation" });
+    await routeFinished(f, 1);
+    scenario(f.thread, { rebuildTier: 2, saveReleasedNotice: restart });
+    await api("POST", f.route, { threadId: f.thread, text: "Fixture recovery input" });
+    await routeFinished(f, 2);
+    const replay = rows("writes").find(r => r.thread === f.thread && r.text.includes("Fixture recovery input"));
+    expect(JSON.stringify(replay), "the last resort carried the prior exchange").toContain("Earlier fixture conversation");
+    const cursor = savedCursor(f);
+    expect(cursor, "the replay session publishes a cursor").toBeTruthy();
+    const note = (await messages(f.thread)).findLast(m => m.memoryNote === "without-memory");
+    const databaseFile = join(fixture.info.dataDir, "messages.db");
+    if (restart) {
+      // Reconcile a released obligation over the activity row written by an older build.
+      const released = readFileSync(join(fixture.info.dataDir, `released-${f.thread}.json`));
+      const obligation = join(fixture.info.dataDir, "fence-notices", `${note?.id}.json`);
+      await fixture.stop();
+      const old = new DatabaseSync(databaseFile);
+      try {
+        old.prepare("UPDATE messages SET json=json_remove(json,'$.memoryReplay') WHERE thread_id=? AND id=?").run(f.thread, note?.id ?? "");
+      } finally { old.close(); }
+      writeFileSync(obligation, released);
+      scenario(f.thread, {});
+      await fixture.restart(); await login();
+      await expect.poll(() => existsSync(obligation)).toBe(false);
+    }
+    const db = new DatabaseSync(databaseFile, { readOnly: true });
+    try {
+      const stored = db.prepare("SELECT json_extract(json,'$.memoryReplay') AS replay FROM messages WHERE thread_id=? AND id=?").get(f.thread, note?.id ?? "");
+      expect(stored?.replay, "the stored recovery note records a replay").toBe(1);
+    } finally { db.close(); }
+    const priorClaude = rows("wire-history").at(-1);
+    scenario(f.thread, { storm: true });
+    await api("POST", f.route, { threadId: f.thread, text: "Fixture pending input" });
+    await routeFinished(f, 3);
+    const attempts = rows("attempts").filter(r => r.thread === f.thread && r.text.includes("Fixture pending input"));
+    // FLIPPED by 1.0.23 q1023-denyfable (MAIN-RULING 2026-11-27T01:12:43Z): this row asserted that the owner's turn under a never-settling window kept
+    // the partial-replay session (reason checking:pending). The owner's own turn reads no pending window, so its check is settled: the
+    // partial-replay session is refreshed at once (the WM-D5 reset, reason partial-replay-settled), the turn is written once on a fresh
+    // session with its history, and nothing is kept memory-free.
+    expect(attempts.map(r => r.cursor), "the owner turn does not ride the partial-replay session: it is refreshed").toEqual([undefined]);
+    expect(attempts.map(r => r.resumed)).toEqual([false]);
+    // on the engine's own wire: the prompt did not go to the partial-replay session (ASTRA 27730b83cb: wire-level coverage kept)
+    if (route === "claudeAgent") {
+      const next = rows("wire-history").findLast(row => JSON.stringify(row.prompt).includes("Fixture pending input"));
+      expect(next, "Claude received the owner prompt").toBeTruthy();
+      const resume = next.argv.indexOf("--resume");
+      expect(resume !== -1 && next.argv[resume + 1] === cursor, "Claude was not resumed on the partial-replay session").toBe(false);
+      void priorClaude;
+    } else {
+      const prompt = rows("wire-rpc").findLast(row => row.method === "session/prompt" && JSON.stringify(row.params.prompt).includes("Fixture pending input"));
+      expect(prompt?.params.sessionId, "ACP wrote the owner prompt to a session").toBeTruthy();
+      expect(prompt?.params.sessionId, "ACP did not write the owner prompt to the partial-replay session").not.toBe(cursor);
+    }
+    expect(rows("writes").filter(r => r.thread === f.thread && r.text.includes("Fixture pending input"))).toHaveLength(1);
+    expect(resets(f.thread).filter(line => line.includes("checking:pending"))).toEqual([]);
+    expect(resets(f.thread).some(line => line.includes("reason=partial-replay-settled")), "the settled check refreshed the partial-replay session").toBe(true);
+    expect(readFileSync(fixture.info.logPath, "utf8")).not.toContain(`memory continuation kept thread=${f.thread} `);
+  }, 150000);
+
+  it("WM-D2 [grokAgent] a last resort with no replay leaves no cursor", async () => {
+    const f = await make();
+    scenario(f.thread, { rebuildTier: 2, noReplaySeed: true });
+    await api("POST", f.route, { threadId: f.thread, text: "Fixture message without history" });
+    await routeFinished(f, 1);
+    const write = rows("writes").find(r => r.thread === f.thread);
+    expect(write?.transcript ?? []).toEqual([]);
+    expect(savedCursor(f), "a message-only rebuild left its cursor unpublished").toBeUndefined();
+    scenario(f.thread, {});
+    await api("POST", f.route, { threadId: f.thread, text: "Fixture follow-up after message-only recovery" });
+    await routeFinished(f, 2);
+    expect(rows("attempts").find(r => r.thread === f.thread && r.text.includes("Fixture follow-up"))?.resumed).toBe(false);
+  }, 120000);
+
+  for (const route of ["grokAgent", "fuigoAgent", "claudeAgent"]) {
+    it.each([
+      { cell: "WM-D3", denySession: false },
+      { cell: "WM-D7", denySession: true },
+    ])(`T3 $cell [${route}] retires the replay session after revocation`, async ({ denySession }) => {
+      const f = await make();
+      await api("POST", f.route, { threadId: f.thread, text: "Earlier fixture conversation" });
+      await routeFinished(f, 1);
+      const priorText = rows("terminal-replies").find(r => r.thread === f.thread)?.text;
+      const oldReply = (await messages(f.thread)).find(m => m.role === "bot" && m.kind === "text" && m.text === priorText);
+      expect(oldReply?.text).toBeTruthy();
+      scenario(f.thread, { rebuildTier: 2 });
+      await api("POST", f.route, { threadId: f.thread, text: "Fixture recovery input" });
+      await routeFinished(f, 2);
+      const replay = rows("writes").find(r => r.thread === f.thread && r.text.includes("Fixture recovery input"));
+      expect(JSON.stringify(replay), "the last resort carried the old reply").toContain(oldReply.text);
+      const cursor = savedCursor(f);
+      if (denySession) {
+        scenario(f.thread, { storm: true, settledDeny: true });
+      } else {
+        await api("POST", "/api/memory/action", { action: "forget", kind: "source", id: `message:${f.thread}:${oldReply.id}` });
+        scenario(f.thread, {});
+      }
+      await api("POST", f.route, { threadId: f.thread, text: "Fixture input after revocation" });
+      await routeFinished(f, 3);
+      expect(resets(f.thread).some(line => line.includes("deny-session")), "the replay session reached the denial reset").toBe(true);
+      const next = rows("attempts").find(r => r.thread === f.thread && r.text.includes("Fixture input after revocation"));
+      expect(next?.resumed).toBe(false);
+      expect(savedCursor(f)).not.toEqual(cursor);
+      if (!denySession) expect(next?.transcript?.map((line: { id?: string }) => line.id) ?? []).not.toContain(oldReply.id);
+    }, 150000);
+  }
+
+  // WM-Q1/WM-Q2 (ASTRA ecfe16d56a, index.ts last-resort replay; ASTRA 4b40881687: reach it through production admission). A replayed entry
+  // carries the excerpt of the line it replies to (transcriptText). The quoted line sits outside the last resort's recent window, so only
+  // the quote carries its words. The recovery turn is refused twice at the real send fence (a pending check over the thread), the real
+  // rebuild marks the third dispatch as the last resort and takeLastResort admits it: no tier or redispatch state is injected.
+  const quotedLastResort = async (route: string, hold: object) => {
+    const f = await make(false, false, route === "grokAgent" ? "grok-4.7" : undefined);
+    await api("POST", f.route, { threadId: f.thread, text: "QUOTED_SOURCE_LINE fixture words" });
+    await routeFinished(f, 1);
+    const quoted = (await messages(f.thread)).find(m => m.role === "user" && m.text === "QUOTED_SOURCE_LINE fixture words");
+    expect(quoted?.id).toBeTruthy();
+    // The history and the quoting line are seeded when the recovery turn starts, so no engine session ever held the quoted line's words.
+    scenario(f.thread, { refusals: 2, fullFixtureHistory: true, seedQuoting: quoted.id, ...hold });
+    await api("POST", f.route, { threadId: f.thread, text: "Fixture recovery input" });
+    return { f, quoted };
+  };
+  const admittedLastResort = (f: { thread: string }) => {
+    expect(rows("route-tier-served").filter(r => r.thread === f.thread), "the harness injected no redispatch tier for this thread").toEqual([]);
+    const refused = rows("refused-submits").filter(r => r.thread === f.thread && String(r.text).includes("Fixture recovery input"));
+    expect(refused.map(r => r.attempt), "the recovery turn was refused twice at the send fence").toEqual([0, 1]);
+    expect(rows("judge-entry").filter(r => r.thread === f.thread).at(-1)?.lastResort, "production admission made the third build the last resort").toBe(true);
+  };
+
+  it.each(["grokAgent", "claudeAgent"])("T3 WM-Q1 [%s] a quoted line forgotten between render and send never reaches the engine", async route => {
+    // The last resort waits after render and before its send fence, while the test forgets the quoted line through the real route.
+    const { f, quoted } = await quotedLastResort(route, { holdForRevoke: true, holdAttempt: 2 });
+    // Held, or (when the harness injected a tier, which the next call refuses) already served.
+    await expect.poll(() => rows("held-for-revoke").filter(r => r.thread === f.thread).length === 1
+      || rows("route-tier-served").some(r => r.thread === f.thread), { timeout: 90000 }).toBe(true);
+    admittedLastResort(f);
+    const rendered = JSON.stringify(rows("held-for-revoke").find(r => r.thread === f.thread));
+    expect(rendered, "the last resort rendered the quoting entry").toContain("Fixture quoting line");
+    expect(rendered, "the quoting entry carried the quoted words when rendered").toContain("QUOTED_SOURCE_LINE");
+    expect(rendered, "the last resort kept only its recent window").not.toContain("Seeded exchange 00");
+    await api("POST", "/api/memory/action", { action: "forget", kind: "source", id: `message:${f.thread}:${quoted.id}` });
+    writeFileSync(join(fixture.info.dataDir, `release-${f.thread}`), "1");
+    const recovery = (file: string) => rows(file).filter(r => r.thread === f.thread && JSON.stringify(r).includes("Fixture recovery input"));
+    await expect.poll(async () => (await api("GET", `/api/bots/${f.bot.id}/tasks/${f.thread}`)).task?.busy, { timeout: 60000 }).not.toBe(true);
+    const thread = await messages(f.thread), ended = thread.slice(thread.findIndex(m => m.text === "Fixture recovery input") + 1);
+    expect(recovery("writes").length > 0 || ended.some(m => m.role !== "user"), "the recovery turn ended visibly: " + JSON.stringify(ended)).toBe(true);
+    for (const write of recovery("writes")) expect(JSON.stringify(write), "the forgotten quoted line reached the engine").not.toContain("QUOTED_SOURCE_LINE");
+  }, 240000);
+
+  // WM-Q2: the quoted line is forgotten after the last resort rendered its excerpt and before it judges its recent window. The entry that
+  // quotes it is left out, the rest of the window is kept and the turn is written.
+  it.each(["grokAgent", "claudeAgent"])("T3 WM-Q2 [%s] an entry quoting a line forgotten before the judge is left out of the last-resort replay", async route => {
+    const { f, quoted } = await quotedLastResort(route, { holdBeforeJudge: true });
+    // Held, or (when production admission did not make it the last resort) all four builds of this thread judged without the hold.
+    await expect.poll(() => rows("held-before-judge").filter(r => r.thread === f.thread).length === 1
+      || rows("judge-entry").filter(r => r.thread === f.thread && r.lastResort === false).length >= 4, { timeout: 90000 }).toBe(true);
+    admittedLastResort(f);
+    await api("POST", "/api/memory/action", { action: "forget", kind: "source", id: `message:${f.thread}:${quoted.id}` });
+    writeFileSync(join(fixture.info.dataDir, `judge-${f.thread}`), "1");
+    await expect.poll(async () => (await api("GET", `/api/bots/${f.bot.id}/tasks/${f.thread}`)).task?.busy, { timeout: 60000 }).not.toBe(true);
+    const recovery = rows("writes").filter(r => r.thread === f.thread && JSON.stringify(r).includes("Fixture recovery input"));
+    expect(recovery.length, "the last resort was written").toBeGreaterThan(0);
+    const write = JSON.stringify(recovery);
+    expect(write, "the forgotten quoted line reached the engine").not.toContain("QUOTED_SOURCE_LINE");
+    expect(write, "the entry quoting the forgotten line was left out").not.toContain("Fixture quoting line");
+    expect(write, "the rest of the recent window was kept").toContain("Seeded exchange 59");
+  }, 240000);
+
+  it.each(["grokAgent", "fuigoAgent", "claudeAgent"])("T3 WM-D5 [%s] restores history after the pending check settles", async route => {
+    // The Grok row runs on the Grok driver's own grok-4.7 entry (drivers/acp/grok.ts, 500k context window), so its replay is sized by a
+    // byte budget like Claude's and the refreshed session can reach lines older than the newest-40 floor.
+    const f = await make(false, false, route === "grokAgent" ? "grok-4.7" : undefined);
+    const post = async (text: string, count: number) => {
+      await api("POST", f.route, { threadId: f.thread, text });
+      await routeFinished(f, count);
+    };
+    const attempt = (text: string) => rows("attempts").find(r => r.thread === f.thread && r.text.includes(text));
+    scenario(f.thread, { fullFixtureHistory: true });
+    await post("Fixture setup turn", 1);
+    scenario(f.thread, { rebuildTier: 2, storm: true });
+    await post("Fixture short replay", 2);
+    const short = JSON.stringify(attempt("Fixture short replay"));
+    expect(short, "the last resort replayed its recent window").toContain("Seeded exchange 59");
+    expect(short, "the last resort kept only its recent window").not.toContain("Seeded exchange 00");
+    scenario(f.thread, {});
+    await post("Fixture pending continuation", 3);
+    // FLIPPED by 1.0.23 q1023-denyfable (MAIN-RULING 2026-11-27T02:36:43Z REMOVAL, with 01:12:43Z; the same flip as WM-D1 above): this line asserted
+    // the owner's turn under the unsettled window rode the last resort's replay cursor (resumed true) and got its history back only after
+    // the storm settled. The owner's own turn reads no pending window, so its check is settled already: the partial-replay session is
+    // refreshed on THIS turn, which carries the history the last resort left out. The steps after it are unchanged.
+    const pendingTurn = attempt("Fixture pending continuation");
+    expect(pendingTurn?.resumed, "the owner's turn does not ride the last resort's replay cursor").toBe(false);
+    expect(resets(f.thread).some(line => line.includes("reason=partial-replay-settled")), "the session is refreshed before the storm settles").toBe(true);
+    expect(resets(f.thread).filter(line => line.includes("checking:pending"))).toEqual([]);
+    expect(JSON.stringify(pendingTurn), "the refreshed turn carries the recent window").toContain("Seeded exchange 59");
+    if (route !== "fuigoAgent") expect(JSON.stringify(pendingTurn), "history older than the window is back on this very turn").toContain("Seeded exchange 00");
+    scenario(f.thread, { settleStorm: true });
+    await post("Fixture conversation after settlement", 4);
+    expect(rows("settled-storm")).toContainEqual({ thread: f.thread, held: false });
+    expect(resets(f.thread).some(line => line.includes("reason=partial-replay-settled")), "the settled check refreshed this session").toBe(true);
+    const refreshed = attempt("Fixture conversation after settlement");
+    expect(refreshed?.resumed).toBe(false);
+    // The Fuigo fixture model has no known context window, so every direct replay there is the newest-40 floor
+    // (memory/disclosures.ts replayWindow); the Claude and Grok rows have a byte budget that reaches lines older than that window.
+    if (route !== "fuigoAgent") expect(JSON.stringify(refreshed), "the refreshed session carries history older than the window").toContain("Seeded exchange 00");
+    expect(JSON.stringify(refreshed), "the refreshed session carries the turn sent while the check was pending").toContain("Fixture pending continuation");
+    scenario(f.thread, {});
+    await post("Fixture next owner message", 5);
+    expect(attempt("Fixture next owner message")?.resumed).toBe(true);
+  }, 150000);
+
+  it("WM-D4 [grokAgent] confirmed Stop before session start leaves no replay cursor", async () => {
+    const f = await make();
+    await api("POST", f.route, { threadId: f.thread, text: "Earlier fixture conversation" });
+    await routeFinished(f, 1);
+    expect(savedCursor(f)).toBeTruthy();
+    const gate = join(fixture.info.dataDir, "hold-session-new");
+    rmSync(gate);
+    scenario(f.thread, { rebuildTier: 2 });
+    await api("POST", f.route, { threadId: f.thread, text: "Fixture input to stop" });
+    await expect.poll(() => existsSync(gate + ".waiting")).toBe(true);
+    expect(await api("POST", f.route.replace(/\/messages$/, "/interrupt"), { threadId: f.thread })).toMatchObject({ ok: true });
+    await directIdle(f);
+    expect(rows("stop-close"), "the Grok adapter closed before the cursor could be published").toContainEqual({ thread: f.thread, confirmed: true });
+    expect(savedCursor(f), "the stopped last-resort replay leaves no cursor").toBeUndefined();
+    writeFileSync(gate, "");
+    scenario(f.thread, {});
+    await api("POST", f.route, { threadId: f.thread, text: "Fixture input after Stop" });
+    await routeFinished(f, 2);
+    const next = rows("attempts").find(r => r.thread === f.thread && r.text.includes("Fixture input after Stop"));
+    expect(next?.resumed).toBe(false);
+    expect(JSON.stringify(next)).toContain("Earlier fixture conversation");
+  }, 150000);
+
   // 1.0.22 userbug-sealed (owner report: almost every turn ended on "Murage closed this bot's tool connection ..." / "this conversation's
   // memory was not ready yet ..."). Owners: userbug-sealed builder owns this guard and the owner rule for a mount reply
   // (memory/send-fence.ts ownerHeldPendingProposal, witnessed in drivers/owner-pending-proposal-1022.test.ts); the recall side of a check
@@ -1584,7 +1965,9 @@ describe("pending fence turns in an isolated server", () => {
     const seen = join(fixture.info.dataDir, "userbug-hold-seen");
     await expect.poll(() => existsSync(seen), { timeout: 45000, message: "the engine must hold the turn after its prompt" }).toBe(true);
     expect(rows("storm").filter(r => r.thread === f.thread), "the fixture must plant its window over a retained session").toEqual([{ thread: f.thread, session: true }]);
-    expect(kept(f.thread), "the turn took the kept path").toBe(true);
+    // FLIPPED by 1.0.23 q1023-denyfable (MAIN-RULING 2026-11-27T01:12:43Z): no kept path on the owner's own turn; the tool path below is unchanged.
+    expect(kept(f.thread), "the owner's own turn reads no pending window: no kept path").toBe(false);
+    expect(resets(f.thread)).toEqual([]);
     const pid = readFileSync(seen, "utf8").trim().split("\n").at(-1)!;
     const dump = JSON.parse(readFileSync(join(fixture.info.dataDir, "wire-claude"), "utf8"));
     const server = Object.keys(dump.mcpConfig?.mcpServers ?? {}).find(name => name === "agents" || name.endsWith("-agents"));
@@ -1677,10 +2060,19 @@ describe("pending fence turns in an isolated server", () => {
     expect(existsSync(response) && JSON.parse(readFileSync(response, "utf8")).result?.content?.[0]?.type, "the tool call is answered on the owner rule").toBe("text");
     const beat = await fetch(`${fixture.info.url}/api/internal/computer-activity`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: "{}", signal: AbortSignal.timeout(20000) })
       .then(async r => ({ status: r.status, body: await r.text() }), error => ({ status: 0, body: String(error) }));
-    expect(beat, "a response on the heartbeat route is refused as on 435d038d9c, not delivered on the owner rule").toEqual({ status: 409, body: LEDGER_REFUSAL_LINE });
-    // the refusal stops the turn, as on 435d038d9c (the consequence GROK-HOLD Q-G3 asks about); let it end before the next test
+    // FLIPPED by 1.0.23 q1023-denyfable (MAIN-RULING 2026-11-27T02:36:43Z REMOVAL, with 01:12:43Z): this row asserted 409 + the refusal line, a
+    // response refused because the turn's held context was checking:pending, and the turn stopped by that refusal. The owner's own turn
+    // reads no pending window, so its held context is not pending and no response of it is refused for that: the heartbeat route gives
+    // its OWN answer (this bot has no computer: the capability refusal, 403), the turn is not stopped, and it ends with its reply and no
+    // card. The allowlist itself (ownerToolExchangeRoute) is still witnessed over the whole route inventory: drivers/owner-pending-proposal-1022.test.ts.
+    expect(beat, "the heartbeat route's own capability refusal, not a pending-context refusal").toEqual({ status: 403, body: JSON.stringify({ error: "capability cannot access this service" }) });
+    const before = await ids(f.thread);
     writeFileSync(join(fixture.info.dataDir, "userbug-hold-gate"), "go");
-    await directIdle(f);
+    await routeFinished(f, 2);
+    const shown = (await messages(f.thread)).filter(m => !before.has(m.id));
+    expect(shown.filter(m => m.tool?.ok === false), "the heartbeat did not stop the owner's turn: no card").toEqual([]);
+    expect(shown.filter(m => m.text === LEDGER_REFUSAL_LINE)).toEqual([]);
+    expect(resets(f.thread)).toEqual([]);
   }, 180000);
   it.each(["claudeAgent", "codex", "customAcp"])("CTX-ROUTE [%s] rebuilt history and message-only cursor suppression at the adapter write", async route => {
     const f = await make();
@@ -1710,10 +2102,16 @@ describe("pending fence turns in an isolated server", () => {
     await expect.poll(wire).toContain("MESSAGE_ONLY_LATEST"); expect(wire()).toContain("EARLIER_CONVERSATION_LINE");
     const messageOnly = rows("attempts").filter(r => r.thread === g.thread && r.text.includes("MESSAGE_ONLY_LATEST")).at(-1)!;
     expect(messageOnly.text).toMatch(/^User: .*EARLIER_CONVERSATION_LINE/m);
-    expect(savedCursor(g), "the real adapter's message-only session must never be published").toBeUndefined();
+    // WARM-GROK-1022 D1 (this pin was "the real adapter's message-only session must never be published"): the tier-2 rebuild replayed
+    // the conversation, so the adapter's real session is kept and its cursor published.
+    expect(savedCursor(g), "the real adapter's replay session publishes its cursor").toBeTruthy();
     scenario(g.thread, { seedReplayUser: true });
     await api("POST", g.route, { threadId: g.thread, text: "ROUTE_NEXT_ORDINARY" }); await routeFinished(g, 2);
     const next = rows("attempts").filter(r => r.thread === g.thread && r.text.includes("ROUTE_NEXT_ORDINARY"));
+    // D4: the check has settled, so the replay session is refreshed and the next turn is still fresh (resumed false, unchanged). The Codex
+    // row reaches this turn with no resume cursor (turn context builds it with resume=false, so the resumeCursor guard of the D4 check at
+    // the continuation step never runs) and there is nothing to refresh; its fresh start and replayed line are still asserted below. Codex is not a WARM-GROK-1022 D row.
+    if (route !== "codex") expect(resets(g.thread).some(line => line.includes("reason=partial-replay-settled")), "the settled check refreshed the replay session").toBe(true);
     expect(next).toHaveLength(1); expect(next[0].resumed).toBe(false);
     expect(next[0].text).toMatch(/^User: .*EARLIER_CONVERSATION_LINE/m);
     await expect.poll(wire).toContain("ROUTE_NEXT_ORDINARY"); expect(wire()).toContain("EARLIER_CONVERSATION_LINE");
@@ -1800,7 +2198,11 @@ describe("pending fence turns in an isolated server", () => {
     await api("POST", f.route, { threadId: f.thread, text: "GROK_OWNER_LINE" });
     await expect.poll(() => rows("writes").filter(r => r.thread === f.thread && r.text.includes("GROK_OWNER_LINE")).length, { timeout: 30000 }).toBe(1);
     // the scenario is real: the first prompt met the production send fence on a pending window that never settles
-    expect(readFileSync(fixture.info.logPath, "utf8")).toMatch(/send fence refused \(checking:pending,/);
+    // FLIPPED for the direct owner row by 1.0.23 q1023-denyfable (MAIN-RULING 2026-11-27T01:12:43Z): the owner's own direct turn reads no pending window,
+    // so its forced refusal is not a checking:pending one, nothing is skipped and nothing is left out. Room and Grok-field rows unchanged.
+    const ownerZone = !room && !field;
+    if (ownerZone) expect(readFileSync(fixture.info.logPath, "utf8").split("\n").filter(line => line.includes(f.thread) && /send fence refused \(checking:pending/.test(line))).toEqual([]);
+    else expect(readFileSync(fixture.info.logPath, "utf8")).toMatch(/send fence refused \(checking:pending,/);
     expect(readFileSync(fixture.info.logPath, "utf8")).toContain(`context revoked during dispatch on thread ${f.thread}; re-preparing`);
     const attempts = rows("attempts").filter(r => r.thread === f.thread && r.text.includes("GROK_OWNER_LINE"));
     expect(attempts).toHaveLength(2);
@@ -1809,7 +2211,7 @@ describe("pending fence turns in an isolated server", () => {
     expect(fenceWaitMs(), "fake-clock ms the owner turn waited on its pending check before its engine was spawned").toBeLessThan(1000);
     // MAIN-RULING local-memory-budget: no wait at all, not a short one. The fake clock moves only when the wait sleeps, so 0 means no timer.
     expect(fenceWaitMs(), "fake-clock ms of any sleep in the owner's pending wait").toBe(0);
-    expect(skipped(f.thread), "the skip is recorded").toBe(true);
+    expect(skipped(f.thread), "the skip is recorded (never on the owner's own direct turn: nothing to skip)").toBe(!ownerZone);
     // the rebuilt turn ran on the real engine process: the scripted CLI received the owner's line on its stdin
     if (field) await expect.poll(() => existsSync(join(fixture.info.dataDir, "wire-bytes")) && readFileSync(join(fixture.info.dataDir, "wire-bytes"), "utf8").includes("GROK_OWNER_LINE"), { timeout: 30000 }).toBe(true);
     await expect.poll(() => rows("terminal-replies").filter(r => r.thread === f.thread).length, { timeout: 60000 }).toBe(2);
@@ -1854,7 +2256,10 @@ describe("pending fence turns in an isolated server", () => {
     scenario(f.thread, { storm: true });
     await api("POST", f.route, { threadId: f.thread, text: "CLAUDE_KEPT_LINE" });
     await routeFinished(f, 2);
-    expect(readFileSync(fixture.info.logPath, "utf8")).toContain(`memory continuation kept thread=${f.thread} `);
+    // FLIPPED by 1.0.23 q1023-denyfable (MAIN-RULING 2026-11-27T01:12:43Z): the owner's resumed turn is no longer kept memory-free under the window: it
+    // resumes its session with no kept line and no reset, and still never reaches the skip or a wait.
+    expect(readFileSync(fixture.info.logPath, "utf8")).not.toContain(`memory continuation kept thread=${f.thread} `);
+    expect(resets(f.thread)).toEqual([]);
     const attempts = rows("attempts").filter(r => r.thread === f.thread && r.text.includes("CLAUDE_KEPT_LINE"));
     expect(attempts).toHaveLength(1);
     expect(attempts[0].resumed).toBe(true);

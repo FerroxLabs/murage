@@ -472,7 +472,7 @@ export class ChatMcpConnection implements ChatMcpSession, EngineTransport {
     if (this.#closed) return false;
     try {
       const frame = JSON.stringify(message);
-      this.#transport.request(frame);
+      NotModelRequest("Local MCP protocol for capability-bound chat tools and cancellation.", this.#transport.request(frame));
       if (this.#closed) return false;
       return true;
     } catch {
@@ -504,7 +504,7 @@ export class ChatMcpConnection implements ChatMcpSession, EngineTransport {
       const stop = (kind: "aborted" | "timeout") => {
         if (!this.#pending.delete(id)) return;
         cleanup();
-        try { this.#mount.ingress.cancel(id, frame => { this.#child.stdin?.write(frame + "\n"); }); }
+        try { this.#mount.ingress.cancel(id, frame => { NotModelRequest("Local MCP protocol for capability-bound chat tools and cancellation.", this.#child.stdin?.write(frame + "\n")); }); }
         catch { this.#mount.ingress.seal(); }
         this.#shutdown(CHAT_MCP_CANCEL_GRACE_MS);
         reject(new ChatMcpError(kind));

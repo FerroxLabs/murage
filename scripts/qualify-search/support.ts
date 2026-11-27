@@ -1,3 +1,4 @@
+import { evidencePath } from '../evidence-path.mjs';
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -51,7 +52,7 @@ export class Report {
   bar(id: string, value: boolean) { this.computedPass[id] = value; this.pass[id] = value; }
   finish() {
     if (failBar) expect(Object.hasOwn(this.pass, failBar), 'unknown injected bar').toBe(true);
-    const file = join(process.env.MURAGE_QUAL_EVIDENCE ?? 'evidence/r4', this.leg + '.json');
+    const file = evidencePath(this.leg + '.json', process.env.MURAGE_QUAL_EVIDENCE ?? evidencePath('evidence/r4'));
     json(file, { schema: 1, leg: this.leg, qualification: !smoke, smoke, injectedBar: failBar, raw: this.raw, computedPass: this.computedPass, pass: this.pass });
     expect(Object.entries(this.pass).filter(([, pass]) => !pass), 'ORACLE:' + this.leg).toEqual([]);
   }

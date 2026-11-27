@@ -752,13 +752,6 @@
     "spec": "Engine search"
    }
   ],
-  "webSearch.images::Allow image requests": [
-   {
-    "dim": "default",
-    "shipped": false,
-    "spec": "on when a route exists"
-   }
-  ],
   "webSearch.images::Connection": "no-model-control",
   "webSearch.images::Check this model now (+ confirm / cancel)": "no-model-control",
   "webSearch.images::Refresh connections": "no-model-control",
@@ -3143,8 +3136,16 @@
      "kind": "select",
      "key": "config.webSearch.provider via PUT /api/config {webSearch:{provider}} (engine|auto|flux|tavily|exa|firecrawl|off)",
      "default": "engine",
-     "source": "src/components/SearchSettings.tsx:60-70",
+     "source": "src/components/SearchSettings.tsx",
      "modelControl": "service"
+    },
+    {
+     "control": "Allow Murage to read web pages",
+     "kind": "switch",
+     "key": "config.webSearch.readEnabled via PUT /api/config",
+     "default": "on unless search is off",
+     "source": "src/components/SearchSettings.tsx",
+     "modelControl": "read-pages"
     }
    ]
   },
@@ -3155,7 +3156,7 @@
      "control": "Allow image requests",
      "kind": "switch",
      "key": "POST /api/images/settings {enabled}",
-     "default": false,
+     "default": "on when a route exists",
      "source": "src/components/ImageSettings.tsx:201",
      "modelControl": "on"
     },

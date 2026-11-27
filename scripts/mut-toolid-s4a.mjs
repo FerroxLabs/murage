@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { evidencePath } from './evidence-path.mjs';
 // S6 judge-only mutation pass. Hand-translated anchors from r1.2 mutate.py.
 // Run on the host: node scripts/mut-toolid-s4a.mjs
 // Tests run ONLY through it-remote.sh, sequentially in one networkless container.
@@ -18,8 +19,8 @@ const spec = '/root/fuigo-builds/swarm-b/nolimint-redesign/spec/mutate.py';
 const specHash = '6bee697b2c86bb0621a0f2a7de7992059ea45c42ccf591ff4338dd7145237f4f';
 const corpus = 'server/testing/fixtures/no-limits-r12/judge_expected.tsv';
 const corpusHash = 'bca5ba97c9d70a49ea7c8d274969b8ec17d79f87b274383c0870c9e405097134';
-const artifacts = join(root, 'evidence/mut-toolid-s4a-logs');
-const evidence = join(root, 'evidence/mut-toolid-s4a.tsv');
+const artifacts = evidencePath('evidence/mut-toolid-s4a-logs');
+const evidence = evidencePath('evidence/mut-toolid-s4a.tsv');
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const code = 'server/no-limits-code.ts';
 const py = 'server/no-limits-python.ts';

@@ -30,7 +30,7 @@ export function useIdStream(on: boolean): void { nodeCrypto.randomUUID = on ? st
 
 /** The tables lane C's drain writes (queue, frontier, reached, audience, holds, marks, receipts): a killed drain must leave every row as it was. */
 export const DRAIN_TABLES = ["memory_revoke_jobs", "memory_revoke_frontier", "memory_revoke_reached", "memory_revoke_audience", "memory_deny_pending", "memory_deny_pending_scope",
-  "memory_deny", "memory_deny_line", "memory_deny_memory", "memory_deny_range", "memory_deny_session", "memory_disclosures"];
+  "memory_deny", "memory_deny_point", "memory_deny_object", "memory_deny_range", "memory_deny_session", "memory_disclosures"];
 
 /** What the harness asks its child to do, and what the child reports at its cut (one line on stdout, then it parks until it is killed). */
 export type ForcedKind = "begin" | "precommit" | "rollback" | "publish" | "fence" | "noprogress";

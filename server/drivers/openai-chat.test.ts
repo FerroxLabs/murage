@@ -433,11 +433,41 @@ describe("createOpenAIChatRuntime stream contract", () => {
   });
 
   it("fails an empty stream that closes without any frame", async () => {
-    const { completed, events, instance } = await runTurn("t-empty-eof", [() => sse([])]);
+    const { completed, events, instance } = await runTurn("t-empty-eof", [() => sse([]), () => sse([])], { retryScale: 0.001 });
     expect(completed).toMatchObject({ ok: false, stopReason: "incomplete" });
     expect(replies(events)).toEqual([]);
     expect(errors(events)).toEqual(['The model server stopped before it finished this answer.']);
     expect(instance.adapter.hasSession("t-empty-eof")).toBe(false);
+  });
+
+  it("resends an unfinished empty stream once by default", async () => {
+    const { completed, events } = await runTurn("t-empty-resend", [
+      () => sse([frame({ choices: [{ delta: { role: "assistant" } }] })]),
+      () => sse([contentFrame("recovered", "stop"), DONE]),
+    ]);
+    expect(completed).toMatchObject({ ok: true });
+    expect(replies(events)).toEqual(["recovered"]);
+    expect(calls).toBe(2);
+    expect(events.filter(event => event.type === "turn.retrying")).toHaveLength(1);
+  });
+
+  it("stops after one resend when the empty stream keeps closing", async () => {
+    const { completed, events } = await runTurn("t-empty-resend-cap", [
+      () => sse([]), () => sse([]), () => sse([contentFrame("unexpected", "stop"), DONE]),
+    ], { retryScale: 0.001 });
+    expect(completed).toMatchObject({ ok: false, stopReason: "incomplete" });
+    expect(calls).toBe(2);
+    expect(events.filter(event => event.type === "turn.retrying")).toHaveLength(1);
+  });
+
+  it.each(["eof", "error"])("never resends after a tool delta before %s", async end => {
+    const { completed, events } = await runTurn("t-call-no-resend", [
+      () => sse([frame({ choices: [{ delta: { tool_calls: [{ index: 0, id: "call_fixture", type: "function", function: { name: "echo", arguments: "{}" } }] } }] })], end === "error" ? new Error("socket hang up") : undefined),
+      () => sse([contentFrame("unexpected", "stop"), DONE]),
+    ], { retryScale: 0.001 });
+    expect(completed).toMatchObject({ ok: false, stopReason: "incomplete" });
+    expect(calls).toBe(1);
+    expect(events.some(event => event.type === "turn.retrying")).toBe(false);
   });
 
   it("surfaces an in-band error after output, keeps the partial and never replays it", async () => {
@@ -474,6 +504,33 @@ describe("createOpenAIChatRuntime stream contract", () => {
       expect.objectContaining({ attempt: 1, reason: "overloaded" }),
     ]);
     expect(calls).toBe(2);
+  });
+
+  it.each([
+    { firstUsage: { prompt_tokens: 6, completion_tokens: 2, prompt_tokens_details: { cached_tokens: 3 }, cost_usd: 0.1 }, expected: { input: 16, output: 7, cachedInput: 11, inputComplete: true, cacheComplete: true }, charge: 0.30000000000000004 },
+    { firstUsage: undefined, expected: { input: 10, output: 5, cachedInput: 8, inputComplete: false, cacheComplete: false }, charge: 0.2 },
+  ])("accounts for both issued attempts when a stream retries before output ($expected.inputComplete)", async ({ firstUsage, expected, charge }) => {
+    const { completed, events } = await runTurn("t-retry-usage", [
+      () => sse([
+        ...(firstUsage ? [frame({ choices: [], usage: firstUsage })] : []),
+        frame({ error: { message: "The server is overloaded" } }),
+      ]),
+      () => sse([
+        contentFrame("recovered", "stop"),
+        frame({ choices: [], usage: { prompt_tokens: 10, completion_tokens: 5, prompt_tokens_details: { cached_tokens: 8 }, cost_usd: 0.2 } }),
+        DONE,
+      ]),
+    ], { retryScale: 0.001 });
+
+    const { inputComplete, cacheComplete, ...counts } = expected;
+    const usage = { ...counts, usageAccounting: { version: 1, inputComplete, cacheComplete } };
+    expect(calls).toBe(2);
+    expect(replies(events)).toEqual(["recovered"]);
+    expect(events.filter(event => event.type === "turn.retrying")).toHaveLength(1);
+    expect(events.filter(event => event.type === "thread.token-usage.updated").at(-1)).toMatchObject(usage);
+    expect(completed).toMatchObject({ ok: true, usage, charge });
+    if (firstUsage) expect(completed).not.toHaveProperty("chargePartial");
+    else expect(completed).toMatchObject({ chargePartial: true });
   });
 
   it("1.0.18 (f): a Flux free_cap_reached 429 is sent exactly once, and its code travels on the error", async () => {

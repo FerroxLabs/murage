@@ -167,7 +167,7 @@ export function startHeadlessEngine(spec: AgentBrowserSpec, upstreamRole: "headl
           const item = pending.get(id);
           if (stopped || !item) return;
           if (upstreamRole) proxyTransportLost(upstreamRole);
-          void writeMcpLine(child.stdin, JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: id } })).catch(fail);
+          void NotModelRequest("MCP cancellation notification to the local browser child.", writeMcpLine(child.stdin, JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: id } }))).catch(fail);
           // a request with no clock still ends after a Stop
           if (options?.timeoutMs === null) { clearTimeout(item.timer); item.timer = setTimeout(kill, WITHDRAW_GRACE_MS); }
         };
@@ -363,7 +363,7 @@ export async function runHeadlessBrowserProxy(input: Readable = process.stdin, o
       try { message = JSON.parse(line); } catch { seal(); throw new Error("MEMORY_CONTEXT_REVOKED"); }
       if (!message || typeof message !== "object") { seal(); throw new Error("MEMORY_CONTEXT_REVOKED"); }
       const response = await proxy.handle(message);
-      if (response !== undefined) await writeMcpLine(output, JSON.stringify(response), "headlessBrowser");
+      if (response !== undefined) await NotModelRequest("MCP response to the browser tool client.", writeMcpLine(output, JSON.stringify(response), "headlessBrowser"));
     }
   };
   try {
@@ -378,5 +378,5 @@ export async function runHeadlessBrowserProxy(input: Readable = process.stdin, o
   }
 }
 if (process.argv[1] && existsSync(process.argv[1]) && /headless-browser-proxy\.(?:ts|js)$/.test(process.argv[1])) {
-  void runHeadlessBrowserProxy().catch(() => { process.stderr.write("proxy cleanup failures=1\n"); process.exitCode = 1; });
+  void runHeadlessBrowserProxy().catch(() => { NotModelRequest("Process diagnostic to stderr before exit.", process.stderr.write("proxy cleanup failures=1\n")); process.exitCode = 1; });
 }

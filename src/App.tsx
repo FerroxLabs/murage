@@ -16,12 +16,13 @@ import { Sidebar } from "@/components/Sidebar";
 import { ChatView } from "@/components/ChatView";
 import { preloadConnectedApps } from "@/lib/connected-apps-preload";
 import { UpdateBanner } from "@/components/UpdateBanner";
+import { StarPrompt } from "@/components/StarPrompt";
 import { UpdateStaleNotice } from "@/components/UpdateStaleNotice";
 import { HighLevelMovedNotice } from "@/components/HighLevelMovedNotice";
 import { ServerLifecycleBanner } from "@/components/ServerLifecycleBanner";
 import { LazyMemoryIntegrityStrip } from "@/components/MemoryIntegrityStripLazy";
 import { CloudUnreachableBanner } from "@/components/cloud/CloudUnreachableBanner";
-import { WorkspaceSwitch } from "@/components/cloud/WorkspaceSwitch";
+import { AppUnderCloud, WorkspaceSwitch } from "@/components/cloud/WorkspaceSwitch";
 import { isCloudHome, isCloudOrigin, notificationBridge } from "@/lib/cloud-workspace";
 import { RemoteConnectionBanner } from "@/components/RemoteConnectionBanner";
 import { FluxKeyProblemBanner } from "@/components/FluxKeyProblemBanner";
@@ -192,6 +193,9 @@ function Shell() {
   }, [language, configLoaded]);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [localVmWorkspaceBotId, setLocalVmWorkspaceBotId] = useState<string | null>(null);
+  // "Cloud home" chosen on the workspace strip: its view stands where the main area is (WorkspaceSwitch.tsx).
+  const [cloudHomeView, setCloudHomeView] = useState(false);
+  const [cloudSlot, setCloudSlot] = useState<HTMLDivElement | null>(null);
   // the Browser tab, expanded into the main column (the small preview in
   // the panel hands off to this and back)
   const [browserWorkspaceBotId, setBrowserWorkspaceBotId] = useState<string | null>(null);
@@ -475,7 +479,8 @@ function Shell() {
       {desktop === true && <LazyMemoryIntegrityStrip />}
       <CloudUnreachableBanner />
       <OwnerExpiredBanner />
-      <WorkspaceSwitch />
+      {/* Only for an owner with Cloud in hand. Its Cloud home view goes in cloudSlot, over the main area; the app stays mounted under it. */}
+      <WorkspaceSwitch macInset={capabilities.windowChrome === "mac-inset"} onViewChange={setCloudHomeView} cloudSlot={cloudSlot} />
       {/* The remote counterpart: a phone or browser whose computer went quiet. */}
       {desktop === false && <RemoteConnectionBanner connected={state.connected} signedOut={state.signedOut === true} />}
       {/* An owner's browser on a Cloud home counts as the desktop surface, so it needs its own ask. The Cloud window has CloudUnreachableBanner. */}
@@ -506,7 +511,10 @@ function Shell() {
       {/* The cached start-up picture (FIRSTRUN-1019 slice B): the next start's tip and the Chief's own face, drawn off screen. Nothing on screen; held while the welcome is up. */}
       {desktop === true && <StartupPictureWriter chiefBotId={setupView?.chiefBotId ?? null} suspended={pictureHeld(setupView ?? null)} />}
       <div className="relative flex min-h-0 flex-1">
+      {/* The Cloud home view's layer: over the rail and the main view (z-20), under the drawer, calls, dialogs, toasts and help (z-30 and up). */}
+      <div ref={setCloudSlot} data-cloud-home-slot="" className={cloudHomeView ? "absolute inset-0 z-20 flex bg-app" : "hidden"} />
       <BotListDrawerProvider value={drawerControl}>
+      <AppUnderCloud covered={cloudHomeView}>
       {/* The "Open bot list" button is not drawn here. Each main view's header
           draws it as the first item of its own row (OpenBotListButton.tsx), so
           it is centred with the name and the ••• instead of floating over
@@ -587,6 +595,7 @@ function Shell() {
           </div>
         </main>
       )}
+      </AppUnderCloud>
       {state.settingsOpen && settingsBot && (
         <LazyOverlay name="bot-settings" kind="window" covers="always" opener={settingsSession.current} holdFocus={false} onRetry={BotSettings.retry} onDismiss={() => dispatch({ type: "toggleSettings", open: false })}>
             {LoadedBotSettings ? <LoadedBotSettings key={settingsBot.id} bot={settingsBot} /> : <BotSettingsDialog key={settingsBot.id} bot={settingsBot} />}
@@ -698,6 +707,8 @@ export default function App() {
         {/* The update pop-up (above the sidebar footer once it mounts; a top-layer popover inside an open modal window). Beside the gate, not behind it: an update that downloads
             while the terms screen is up still shows, and it sends nothing. It renders nothing without the updater bridge. */}
         <UpdateBanner />
+        {/* A quiet ask for a GitHub star: local counts only, owner's own computer only (lib/star-prompt.ts). */}
+        <StarPrompt />
         {/* A CONFIRMED remote surface only. The desktop app is already an app;
             `undefined` renders nothing, the same neutral answer the welcome
             gate above takes. */}

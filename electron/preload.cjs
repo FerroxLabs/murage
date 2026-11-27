@@ -89,8 +89,9 @@ const browserSurfaceSupported = process.platform === "darwin" || process.platfor
 let pendingCloudSignIn = null;
 const cloudSignInListeners = new Set();
 if (cloudFlagOn()) ipcRenderer.on("cloud-home:sign-in-requested", (_event, request) => {
-  if (!request || typeof request.homeId !== "string" || typeof request.bot !== "string" || typeof request.engine !== "string") return;
-  const checked = { homeId: request.homeId, bot: request.bot, engine: request.engine };
+  if (!request || typeof request.homeId !== "string" || typeof request.engine !== "string" || (request.bot !== undefined && typeof request.bot !== "string")) return;
+  // S2: an engine's own sign-in (from the Cloud window's setup card) names no bot.
+  const checked = { homeId: request.homeId, ...(typeof request.bot === "string" ? { bot: request.bot } : {}), engine: request.engine };
   if (!cloudSignInListeners.size) pendingCloudSignIn = checked;
   for (const listener of cloudSignInListeners) listener(checked);
 });
@@ -162,6 +163,8 @@ contextBridge.exposeInMainWorld("muragebox", {
   platform: process.platform,
   /** CPU architecture ("arm64" | "x64"), for the version line a support message carries. */
   arch: process.arch,
+  /** True in the Mac App Store and Windows Store builds (main passes --murage-store=1): outbound asks stay hidden there. */
+  storeBuild: (() => { try { return (process.argv ?? []).includes("--murage-store=1"); } catch { return false; } })(),
   backup: {
     status: () => ipcRenderer.invoke("backup-mode:status"),
     restart: () => ipcRenderer.invoke("backup-mode:restart"),
@@ -240,12 +243,15 @@ contextBridge.exposeInMainWorld("muragebox", {
     state: () => invokeShown("cloud-home:state"),
     listHomes: () => invokeShown("cloud-home:list-homes"),
     listBots: homeId => invokeShown("cloud-home:list-bots", homeId),
+    listEngines: homeId => invokeShown("cloud-home:list-engines", homeId),
     connectStart: () => invokeShown("cloud-home:connect-start"),
     connectCancel: () => invokeShown("cloud-home:connect-cancel"),
     /** "Use copied link": no arguments. Main reads the clipboard itself; the link never passes through this window. */
     connectPaste: () => invokeShown("cloud-home:connect-paste"),
     connectStatus: () => invokeShown("cloud-home:connect-status"),
     disconnect: homeId => invokeShown("cloud-home:disconnect", homeId),
+    lendState: () => invokeShown("lent-computer:state"),
+    lendOpenApproval: () => invokeShown("lent-computer:open-approval"),
     open: (homeId, reconnecting) => invokeShown("cloud-home:open", homeId, ...(reconnecting === true ? [true] : [])),
     /** Main tells the window when Cloud goes live (or stops being), so the entry appears without a restart. */
     onLive: cb => { const handler = (_event, state) => cb(state?.live === true); ipcRenderer.on("cloud-home:live", handler); return () => ipcRenderer.removeListener("cloud-home:live", handler); },
@@ -617,6 +623,7 @@ contextBridge.exposeInMainWorld("muragebox", {
     mode: () => ipcRenderer.invoke("mcp-servers:mode"),
     saveSecrets: (name, input) => ipcRenderer.invoke("mcp-servers:save-secrets", name, input),
     signIn: (name) => ipcRenderer.invoke("mcp-servers:sign-in", name),
+    useOwnApp: (name, input) => ipcRenderer.invoke("mcp-servers:use-own-app", name, input),
     cancelSignIn: (name) => ipcRenderer.invoke("mcp-servers:cancel-sign-in", name),
     signOut: (name) => ipcRenderer.invoke("mcp-servers:sign-out", name),
     remove: (name) => ipcRenderer.invoke("mcp-servers:remove", name),

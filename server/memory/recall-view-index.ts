@@ -6,6 +6,7 @@ import { noteViewCandidates, noteViewText, readableRecallView, RECALL_VIEW_WINDO
 import { wordTerms } from './postings.ts';
 import type { IndexHit } from './index.ts';
 import { PIP_ALL_KINDS_SQL } from './pip-kinds.ts';
+import { coldTextPage, eligibleScopePage, frameScopePage, pendingScopePage, recentScopePage, scopeSetOf, type RecentCut } from './oneindex.ts';
 
 export const RECALL_RAW_LIMIT=16_384, RECALL_TEXT_LIMIT=8*1024*1024;
 export class RecallWorkBudget {
@@ -72,13 +73,18 @@ export const VIEW_UNTERMED_PAGE_SQL=`SELECT record_id AS id,version,sequence AS 
   AND NOT (kind='checkpoint' AND state<>'active' AND EXISTS (SELECT 1 FROM memory_records nv WHERE nv.id=memory_recall_view_records.record_id AND nv.version>memory_recall_view_records.version))
   AND ${LIVE_VIEW_ROW('memory_recall_view_records')} ORDER BY sequence DESC LIMIT ?4`;
 function refs(rows: Array<Record<string,unknown>>): ViewRef[] { return rows.map(row=>({id:String(row.id),version:Number(row.version),rowid:Number(row.rowid)})); }
-export function eligibleViewPage(db: DatabaseSync,view: RecallViewHandle,cursor: string,limit: number,budget=new RecallWorkBudget()): ViewRef[] {
+/** `cut` (scope-set handles): set to the continuation cursor when the page stopped at the raw budget, not at the end of the set (oneindex.ts). */
+export function eligibleViewPage(db: DatabaseSync,view: RecallViewHandle,cursor: string,limit: number,budget=new RecallWorkBudget(),cut?: {next?:string}): ViewRef[] {
+  { const held=scopeSetOf(view);if(held)return eligibleScopePage(db,held.set,cursor,limit,budget,cut); }
   view=readableRecallView(db,view);
   let id='',version=-1;
   if(cursor!=='') { try { const pair=JSON.parse(cursor);if(!Array.isArray(pair)||typeof pair[0]!=='string'||!Number.isInteger(pair[1]))throw 0;[id,version]=pair; } catch { throw new Error('INVALID_MEMORY_CURSOR'); } }
   const rows=db.prepare(VIEW_RECORD_PAGE_SQL).all(view.viewId,view.generation,id,version,Math.min(limit,budget.remaining));budget.candidates(rows.length);return refs(rows);
 }
-export function recentViewPage(db: DatabaseSync,view: RecallViewHandle,before: number,limit: number,budget=new RecallWorkBudget()): ViewRef[] {
+/** `cut` (scope-set handles): a page the raw budget ended sets `cut.before`; a short page is the end of the set only when it stays unset.
+ * The same `cut` object passed to the next page of one walk continues it from the rows already read and charged (oneindex.ts RecentCut). */
+export function recentViewPage(db: DatabaseSync,view: RecallViewHandle,before: number,limit: number,budget=new RecallWorkBudget(),cut?: RecentCut): ViewRef[] {
+  { const held=scopeSetOf(view);if(held)return recentScopePage(db,held.set,before,limit,budget,cut); }
   view=readableRecallView(db,view);
   const rows=db.prepare(VIEW_RECENT_PAGE_SQL).all(view.viewId,view.generation,before,Math.min(limit,budget.remaining));budget.candidates(rows.length);return refs(rows);
 }
@@ -86,20 +92,28 @@ export function recentViewPage(db: DatabaseSync,view: RecallViewHandle,before: n
  * budget, so a backlog of pending receipts that belong to other views costs the request its allowance, never unbounded time. A window that holds no
  * member of this view is followed by the next one; a statement's rows count as settled only up to the least key every unfinished statement has reached. */
 export function pendingViewPage(db: DatabaseSync,view: RecallViewHandle,cursor: string,limit: number,budget=new RecallWorkBudget()): ViewRef[] {
+  { const held=scopeSetOf(view);if(held)return pendingScopePage(db,held.set,cursor,limit,budget); }
   view=readableRecallView(db,view);
   let id='',version=-1;
   if(cursor!=='') { try { const pair=JSON.parse(cursor);if(!Array.isArray(pair)||typeof pair[0]!=='string'||!Number.isInteger(pair[1]))throw 0;[id,version]=pair; } catch { throw new Error('INVALID_MEMORY_CURSOR'); } }
+  return pendingWindows(VIEW_PENDING_PAGE_SQL.map(sql=>{ const stmt=db.prepare(sql);return (from:{id:string;version:number},n:number)=>stmt.all(view.viewId,view.generation,from.id,from.version,n); }),{id,version},limit,budget);
+}
+/** The bounded walk both pending pages share (the view's and the scope set's, oneindex.ts pendingScopePage): one keyed read per status, raw rows
+ * LIMITed and charged, a row counts when its `hit` is 1, and a statement's rows count as settled only up to the least key every unfinished read reached. */
+export function pendingWindows(reads0: Array<(from:{id:string;version:number},n:number)=>Array<Record<string,unknown>>>,start:{id:string;version:number},limit: number,budget: RecallWorkBudget): ViewRef[] {
+  const {id,version}=start;
   const binary=(a:string,b:string)=>a<b?-1:a>b?1:0,order=(a:{id:string;version:number},b:{id:string;version:number})=>binary(a.id,b.id)||a.version-b.version;
-  const reads=VIEW_PENDING_PAGE_SQL.map(sql=>({stmt:db.prepare(sql),from:{id,version},done:false}));
+  const reads=reads0.map(run=>({run,from:{id,version},done:false}));
   const found=new Map<string,ViewRef>();
   const unfinished=()=>reads.filter(read=>!read.done).sort((a,b)=>order(a.from,b.from))[0];
   const settled=()=>{ const open=unfinished();return [...found.values()].filter(ref=>!open||order(ref,open.from)<=0).sort(order).slice(0,limit); };
   for(let open=unfinished();open;open=unfinished()) {
-    const n=Math.min(limit,budget.remaining);
-    if(n<=0)break;
+    if(Math.min(limit,budget.remaining)<=0)break;
     for(const read of reads) {
-      if(read.done||order(read.from,open.from)!==0)continue;
-      const rows=read.stmt.all(view.viewId,view.generation,read.from.id,read.from.version,n);budget.candidates(rows.length);
+      // n per read: the reads of one pass never take more together than the budget holds (a shared n read 3 x n and threw WORK_LIMIT).
+      const n=Math.min(limit,budget.remaining);
+      if(n<=0||read.done||order(read.from,open.from)!==0)continue;
+      const rows=read.run(read.from,n);budget.candidates(rows.length);
       for(const row of rows) { const ref={id:String(row.id),version:Number(row.version),rowid:Number(row.rowid)},key=JSON.stringify([ref.id,ref.version]),seen=found.get(key);
         if(Number(row.hit)===1&&(!seen||ref.rowid<seen.rowid))found.set(key,ref); }
       if(rows.length<n)read.done=true;
@@ -110,6 +124,7 @@ export function pendingViewPage(db: DatabaseSync,view: RecallViewHandle,cursor: 
   return settled();
 }
 export function catchUpViewPage(db: DatabaseSync,view: RecallViewHandle,before: number,limit: number,budget=new RecallWorkBudget()): Array<{id:string;rowid:number}> {
+  if(scopeSetOf(view))return [];
   view=readableRecallView(db,view);
   const rows=db.prepare(VIEW_JOBS_PAGE_SQL).all(view.viewId,view.generation,before,Math.min(limit,budget.remaining));budget.candidates(rows.length);
   return rows.map(row=>({id:String(row.id),rowid:Number(row.rowid)}));
@@ -124,6 +139,7 @@ export function viewRecordText(db: DatabaseSync,ref: {id:string;version:number},
 const lexicalWindows=new WeakMap<RecallWorkBudget,{key:string;hits:IndexHit[];bounded:boolean}>();
 /** Probe aggregate term lists, never scope postings or shared FTS. A raw LIMIT precedes all content/evidence gates. */
 export function lexicalViewPage(db: DatabaseSync,query: string,view: RecallViewHandle,limit: number,offset=0,budget=new RecallWorkBudget(),liveOnly=false,historical=false) {
+  { const held=scopeSetOf(view);if(held)return coldTextPage(db,held.set,query,limit,offset,budget,wordTerms); }
   view=readableRecallView(db,view);
   const key=JSON.stringify([view,query,liveOnly,historical]);let window=lexicalWindows.get(budget);
   if(!window || window.key!==key) {
@@ -173,7 +189,10 @@ export function lexicalViewPage(db: DatabaseSync,query: string,view: RecallViewH
 }
 
 /** Frame pins and identity have their own aggregate drivers; unrelated history cannot hide a mandatory pin behind a global window. */
-export function frameViewPage(db: DatabaseSync,view: RecallViewHandle,kinds: readonly string[] | null,limit: number,budget: RecallWorkBudget): Array<{id:string;version:number}> {
+/** `cut` (scope-set handles): a frame walk the raw budget ended sets `cut.next`; the frame is whole only when it stays unset (`after` walks on;
+ * `within` narrows the walk to those scopes of the set). */
+export function frameViewPage(db: DatabaseSync,view: RecallViewHandle,kinds: readonly string[] | null,limit: number,budget: RecallWorkBudget,cut?: {next?:string},after='',within?: readonly string[]): Array<{id:string;version:number}> {
+  { const held=scopeSetOf(view);if(held)return frameScopePage(db,held.set,kinds,limit,budget,cut,after,within); }
   view=readableRecallView(db,view);
   const sql=kinds===null
     ? `SELECT record_id AS id,version FROM memory_recall_view_records INDEXED BY memory_recall_records_pins WHERE view_id=?1 AND generation=?2 AND pinned=1 AND state='active' ORDER BY record_id,version LIMIT ?3`

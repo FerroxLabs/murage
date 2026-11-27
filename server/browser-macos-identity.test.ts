@@ -24,7 +24,7 @@ vi.mock("node:fs", async (original) => {
     openSync: (p: string) => { mock.opened.push(p); return mock.opened.length - 1; }, closeSync: (fd: number) => mock.closed.push(fd),
     readFileSync: (fd: number) => { mock.reads.push(mock.opened[fd]); const bytes = mock.bytes.get(mock.opened[fd]); if (!bytes) throw new Error("missing fixture"); return bytes; } };
 });
-import { MAC_BROWSER_PAYLOADS, checkPackagedMacBrowserAsync, clearMacBrowserCodesignCache, packagedMacBrowserState, verifyMacBrowserImage, verifyPackagedMacBrowser, verifyPackagedMacBrowserAsync } from "./browser-macos-identity.ts";
+import { MAC_BROWSER_PAYLOADS, MAC_CHROME_EXECUTABLE_BYTES, checkPackagedMacBrowserAsync, clearMacBrowserCodesignCache, packagedMacBrowserState, verifyMacBrowserImage, verifyPackagedMacBrowser, verifyPackagedMacBrowserAsync } from "./browser-macos-identity.ts";
 
 const root = "/fixture/Murage.app/Contents/Resources", directory = `${root}/browser-engine`;
 const spec = browserBundleSpec("darwin-arm64");
@@ -53,7 +53,7 @@ beforeEach(() => {
   mock.bytes.clear();
   mock.bytes.set(`${directory}/manifest.json`, Buffer.from(JSON.stringify({ ...spec, files: [
     { path: spec.engine.executable, kind: "file", bytes: spec.engine.bytes, sha256: spec.engine.sha256 },
-    { path: spec.chrome.executable, kind: "file", bytes: 166887216, sha256: spec.chrome.executableSha256 },
+    { path: spec.chrome.executable, kind: "file", bytes: MAC_CHROME_EXECUTABLE_BYTES, sha256: spec.chrome.executableSha256 },
   ] })));
   mock.bytes.set(`${directory}/${spec.engine.executable}`, images.get("engine")!);
   mock.bytes.set(`${directory}/${spec.chrome.executable}`, images.get("chrome")!);

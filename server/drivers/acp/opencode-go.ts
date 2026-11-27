@@ -690,7 +690,7 @@ export function applyOpenCodeTurnPermission(env: Record<string, string | undefin
 
 /** Append catalog permissions from an immutable baseline on every revision. */
 export function applyToolCatalogDenies(env: Record<string, string | undefined>, restrictions: readonly Restriction[], base?: Record<string, unknown>): void {
-  const overlay = base ?? JSON.parse(env.OPENCODE_CONFIG_CONTENT ?? "{}");
+  const overlay = base ?? registerBusyloopPayloadSite("read", JSON.parse(env.OPENCODE_CONFIG_CONTENT ?? "{}"));
   env.OPENCODE_CONFIG_CONTENT = JSON.stringify(applyCatalogRestrictions(overlay, restrictions));
 }
 

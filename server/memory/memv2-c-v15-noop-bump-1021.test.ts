@@ -17,7 +17,7 @@ let f: WritetimeFixture;
 beforeEach(() => { f = storm(4); INLINE_REVOCATION.ms = 0; });
 afterEach(() => { stopMemoryRevocation(); f.close(); Object.assign(INLINE_REVOCATION, inline); resetRevokeWriteBudget(); });
 
-const TABLES = ["memory_deny_line", "memory_deny_range", "memory_deny_session", "memory_deny_memory", "memory_deny_pending", "memory_deny_pending_scope"];
+const TABLES = ["memory_deny_point", "memory_deny_range", "memory_deny_session", "memory_deny_object", "memory_deny_pending", "memory_deny_pending_scope"];
 /** Every mark and window row, as text: equal before and after means none was written or deleted. */
 const rows = () => JSON.stringify(TABLES.map(table => f.db.prepare(`SELECT * FROM ${table} ORDER BY 1,2,3`).all()));
 const tx = <T>(run: () => T): T => { f.db.exec("BEGIN IMMEDIATE"); try { const out = run(); f.db.exec("COMMIT"); return out; } catch (error) { f.db.exec("ROLLBACK"); throw error; } };

@@ -369,7 +369,11 @@ export class InboxRoutineLifecycle {
       return;
     }
     if (change.type === "thread") return;
-    const access = inboxAccessFor(this.store, "companion"), key = JSON.stringify(access.threads);
+    this.refreshScope(inboxAccessFor(this.store, "companion"));
+  }
+
+  private refreshScope(access: InboxAccess): void {
+    const key = JSON.stringify(access.threads);
     const known = this.knownThreads;
     this.knownThreads = new Set(inboxThreads(this.store).map(thread => thread.threadId));
     if (key === this.scopeKey) return;
@@ -401,9 +405,13 @@ export class InboxRoutineLifecycle {
 
   badgeAccess(legacy: () => InboxRoutineRun[]): InboxAccess {
     this.start();
-    if (this.ready) this.serviceExpiry();
-    return this.ready ? { ...inboxAccessFor(this.store, "companion"), routineRollup: this.aggregate, routinePreparing: this.expiryPending() }
-      : { ...inboxAccessFor(this.store, "companion"), routineRuns: legacy() };
+    const access = inboxAccessFor(this.store, "companion");
+    if (this.ready) {
+      if (JSON.stringify(access.threads) !== this.scopeKey) this.refreshScope(access);
+      this.serviceExpiry();
+      return { ...access, routineRollup: this.aggregate, routinePreparing: this.expiryPending() };
+    }
+    return { ...access, routineRuns: legacy() };
   }
 }
 

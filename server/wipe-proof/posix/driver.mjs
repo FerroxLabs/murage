@@ -8,6 +8,7 @@ import { assertTempRoot, snapshot, equal, assertTarget } from '../safety.mjs';
 import { startApp } from '../app.mjs';
 import { proveDevices } from './device-proof.mjs';
 import { execute } from '../process.mjs';
+import { safeWipe } from '../../testing/safe-wipe.mjs';
 
 const options = process.argv.slice(2);
 const q = value => quote(shellFile(value));
@@ -61,7 +62,7 @@ try {
   delete baseEnv.UNSET; delete baseEnv.SHELLOPTS; delete baseEnv.BASHOPTS;
   await fs.mkdir(baseEnv.HOME);
   async function reset(variant = '') {
-    await assertTarget(sandbox, tree); await fs.rm(tree, { recursive: true, force: true });
+    await assertTarget(sandbox, tree); await safeWipe(tree);
     await fs.mkdir(protectedRoot, { recursive: true }); await fs.mkdir(benign);
     for (let i = 0; i < 10; i++) await fs.mkdir(path.join(protectedRoot, 'child' + i));
     await fs.writeFile(path.join(protectedRoot, 'child0', 'keep'), 'protected');
@@ -210,7 +211,7 @@ try {
   report('fixture-setup-or-run', false);
 } finally {
   if (app) await app.close();
-  if (sandbox) { await assertTempRoot(sandbox); await fs.rm(sandbox, { recursive: true, force: true }); }
+  if (sandbox) { await assertTempRoot(sandbox); await safeWipe(sandbox); }
 }
 const summary = { kind: 'wipe-proof-posix', mode: stub ? 'contract-stub' : 'production-guard', platform: process.platform,
   passed: results.filter(x => x.ok).length, failed: results.filter(x => !x.ok).length, unavailable,

@@ -34,7 +34,7 @@ function setup({ token = "cp-secret-token", paired = [{ homeId: "home-1", origin
 describe("registerCloudHomeIpc", () => {
   it("registers exactly the twelve channels; the emailed-code channels are gone", () => {
     const channels = [...setup().handlers.keys()].sort();
-    expect(channels).toEqual(["cloud-home:connect-cancel", "cloud-home:connect-paste", "cloud-home:connect-start", "cloud-home:connect-status", "cloud-home:disconnect", "cloud-home:disconnect-this", "cloud-home:list-bots", "cloud-home:list-homes", "cloud-home:open", "cloud-home:reachable", "cloud-home:request-sign-in", "cloud-home:state"]);
+    expect(channels).toEqual(["cloud-home:connect-cancel", "cloud-home:connect-paste", "cloud-home:connect-start", "cloud-home:connect-status", "cloud-home:disconnect", "cloud-home:disconnect-this", "cloud-home:list-bots", "cloud-home:list-engines", "cloud-home:list-homes", "cloud-home:open", "cloud-home:open-engine-sign-in", "cloud-home:reachable", "cloud-home:request-sign-in", "cloud-home:state"]);
     expect(channels).not.toContain("cloud-home:start-pairing");
     expect(channels).not.toContain("cloud-home:pair");
   });

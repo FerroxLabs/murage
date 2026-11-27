@@ -3,6 +3,8 @@ import { enforceProxyLaunchGuard } from "./proxy-launch-guard.mjs";
 // 1.0.9 Sentinel: right after the guard module (which only defines the guard), so a Windows Sentinel task launch runs
 // its one scan and exits before any other module of the app evaluates.
 import "./sentinel-trampoline-entry.mjs";
+// q1023-seanclean: the hidden one-time memory clean-up (--memory-reset-hidden-rules) runs and exits here, before the app.
+import "./memory-reset-entry.mjs";
 import { protectPasswordProcess } from "../shared/password-process-protection.mjs";
 import { loadPasswordNativeAddon } from "./password-native-addon.mjs";
 import { withHideInherit } from "../shared/win-hide-child-process.mjs";
@@ -106,7 +108,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { startCua, stopCua, registerCuaIpc, setCuaStateListener } from "./cua.mjs";
+import { startCua, stopCua, registerCuaIpc, setCuaStateListener, setCuaHarnessPort, onCuaHarnessMessage, onCuaHarnessExit } from "./cua.mjs";
 import { createAndroidDeviceController } from "./android-device.mjs";
 import { assemblyAICredential, mintAssemblyAIStreamingToken } from "./assemblyai.mjs";
 import { feedSpeech, finishSpeech, startSpeech, stopSpeech, speechActive, speechToken } from "./speech.mjs";
@@ -146,6 +148,7 @@ import { activateExistingWindow } from "./single-instance.mjs";
 import { pollServerIdentity } from "./server-boot-probe.mjs";
 import { clearMemoryUpgradeStatus, copiedBytes, describeBytes, isOneTimeIndexNote, MEMORY_INDEX_STOPPED, memoryUpgradeBlockedSentence, readMemoryUpgradeStatus, upgradeTimeoutCode, watchMemoryUpgrade } from "./memory-upgrade-status.mjs";
 import { watchBootProgress } from "./boot-progress-watch.mjs";
+import { bootStepLine } from "./boot-step-words.mjs";
 import { createUpgradeScreen } from "./upgrade-screen.mjs";
 import { openNewerDataWindow } from "./newer-data-window.mjs";
 import { newerDataVersion, readDataVersion, showsNewerDataScreen } from "../shared/data-version-marker.mjs";
@@ -316,8 +319,11 @@ const cloudLive = createCloudLiveGate({ resolve: () => resolveCloudControlPlane(
   hardOff: () => process.env.MURAGE_DESKTOP_CLOUD === "0" });
 // NOTIFY-EVERYWHERE-1019 S4a: set at app ready (initializeAttentionActions); the callbacks below tolerate null.
 let attentionActions=null,attentionWiring=null,attentionMain=null,attentionSurfaces=null,bannerNative=null,trayIcon=null;
+// DESIGN 1022-cua-windows D10 a: the lock tracker, and its wiring to the current server process (win32 only).
+let hostDesktopLock=null,hostDesktopWire=null;
+const { cuaCleanupStage, cuaStopStageMs, routeHarnessMessage, wireHostDesktop } = require("./cua-windows-runtime.cjs");
 const cloudHome = installCloudHome({ liveGate: cloudLive, packaged: app.isPackaged, protocol: electronProtocol, session, BrowserWindow, shell: osShell, net, env: process.env,
-  userDataDir: () => app.getPath("userData"), distDir: path.join(__dirname, "..", "dist"), warn: (m) => console.warn(`[cloud-home] ${m}`),
+  userDataDir: () => app.getPath("userData"), downloadsDir: () => app.getPath("downloads"), distDir: path.join(__dirname, "..", "dist"), warn: (m) => console.warn(`[cloud-home] ${m}`),
   createClient: () => createCloudHomeClient({ cp: cloudCp ? { [cloudCp.environment]: cloudCp } : {}, appVersion: app.getVersion(), cpEnvironment: CLOUD_CP_ENVIRONMENT,
     openExternal: (url) => osShell.openExternal(url),
     store: createCloudHomeStore({ safeStorage, directory: cloudHomesDirectory() }),
@@ -464,6 +470,7 @@ function initializeAttentionActions(){
   const logind=process.platform==="linux"?createLogindWatcher({spawn: spawnInherited}):null;
   const lock=createLockState({powerMonitor,readLocked:createLockReader({platform:process.platform,getSystemIdleState:seconds=>powerMonitor.getSystemIdleState(seconds),execFile: execFileInherited,env:process.env,healthy:()=>logind?.healthy()??true})});
   attentionActions=createAttentionActions({lock,log:line=>slog(line)});
+  hostDesktopLock=lock;
   attentionWiring=wireAttentionInvalidation({actions:attentionActions,lock,powerMonitor,logind});
   // NOTIFY-EVERYWHERE-1019 S3: the router. Windows send routing ids only; main answers with the decision and, for the notification rungs,
   // tells the offering window to show it (S4a/b/c replace that with native actionable banners). Presence (full screen, sharing, Focus,
@@ -494,7 +501,10 @@ function initializeAttentionActions(){
   attentionMain=createAttentionMain({
     connectorReceipts:createConnectorNoticeReceipts(path.join(ownedDesktopDataDir(),"connector-notice-receipts.json")),
     isAppFocused:()=>BrowserWindow.getFocusedWindow() !== null,
-    prefs:()=>notifySurfaces?.get()??null,
+    prefs:()=>notifySurfaces?.get()??null,prefsTrusted:()=>notifySurfaces?.trusted===true,
+    shuttingDown:()=>desktopShutdownStarted,
+    homes:()=>["local",...(cloudHome?.windows().keys()??[])],
+    homeExpected:home=>home==="local"?!desktopShutdownStarted:cloudHome?.windows().get(home)?.isDestroyed()===false,
     presence:presenceGuard,watchPresence:()=>presenceGuard.watch(),
     sendToSession:(home,session,message)=>{
       const win=home==="local"?mainWindow:cloudHome?.windows().get(home);
@@ -539,6 +549,15 @@ function initializeAttentionActions(){
       if(win.isMinimized())win.restore();win.show();win.focus();
       win.webContents.send("approval-notification:open",{botId:target.botId,threadId:target.threadId,messageId:target.messageId,...(target.reconnectIncidentId?{reconnectIncidentId:target.reconnectIncidentId}:{})});
     },
+    openRecovered:target=>{
+      const candidate=target.home==="local"?mainWindow:cloudHome?.windows().get(target.home);
+      if(candidate&&!candidate.isDestroyed()&&(target.home==="local"||cloudHome?.client?.homeOrigin(target.home))){
+        bannerOpen(target,target.home);return;
+      }
+      if(mainWindow&&!mainWindow.isDestroyed()){
+        if(mainWindow.isMinimized())mainWindow.restore();mainWindow.show();mainWindow.focus();
+      }
+    },
     transportFor:attentionTransportFor,
     invalidateTokens:()=>{},
     onPreviewsChanged:()=>{attentionWiring?.previewsChanged();attentionSurfaces?.invalidateAll();void attentionSurfaces?.sync();},
@@ -546,12 +565,15 @@ function initializeAttentionActions(){
       let config;
       if(home==="local")config=await harnessJson("/api/config");
       else{const client=cloudHome?.client;if(!client)return null;const response=await client.fetch(home,"/api/config");if(response.status!==200)return null;config=JSON.parse(await response.text());}
-      return config?.notifications?.previewContent!==false;
+      const previews=config?.notifications?.previewContent;
+      return typeof previews==="boolean"?previews:null;
     },
     onCounts:()=>{attentionSurfaces?.changed();},pillAvailable:()=>false,pinnedBotId:()=>notifySurfaces?.get()?.pinnedBotId??null,
     log:line=>slog(line)});
   // R6: every presence event bumps the guard's revision and asks for a complete read; only the guard's committed change releases held items.
   wirePresence({lock,presenceGuard,attentionMain,powerMonitor});
+  app.on("browser-window-blur",attentionMain.focusChanged);
+  app.on("browser-window-focus",attentionMain.focusChanged);
   // The attention windows' OWN gate (never the owned-main gate), registered on Electron's ipcMain directly, on purpose: S6 tray panel and
   // S9 bubble/dock windows. One loadUrlFor serves the gate and every window; the panel is built the first time the tray asks for it.
   attentionSurfaces=createAttentionSurfaces({
@@ -2588,6 +2610,16 @@ function closeMemoryUpgradeWindow(ready = false) {
   upgradeScreen = null; lastUpgradeView = "";
   // showDesktopRecovery or the main window reveal owns the splash close.
 }
+let lastBootStepLine = "";
+/** One look at the start-up note (server/boot-progress.ts) while the child boots: after the first 5 s the start screen names the inner step in
+ * plain words (boot-step-words.mjs); no note clears it. A line that changes nothing is not sent again. It never touches the wait. */
+function showBootStep(status, { sinceMs } = {}) {
+  if (desktopShutdownStarted) return;
+  try {
+    const line = bootStepLine(status, { language: systemLanguage(), sinceMs }) ?? "";
+    if (line !== lastBootStepLine && startupSplash?.step(line)) lastBootStepLine = line;
+  } catch { /* a screen glitch never blocks startup */ }
+}
 
 function syncBrowserConnection(proc) {
   try {
@@ -2783,6 +2815,9 @@ async function startServerOn(port) {
     try {
       if (receiveComposioChildMessage(proc, message)) return;
       if (message?.type === "murage:sentinel-io-ready") { sentinelIoServer = proc; sentinelHost?.replayIo(); return; }
+      // Windows computer use (DESIGN 1022-cua-windows D10 a, D16, D20): the harness is listening, or reports a stuck
+      // or failed driver generation. The runtime decides; -ready also re-sends the desktop state.
+      if (routeHarnessMessage(message, { isCurrent: proc === serverProc, wire: hostDesktopWire, deliver: (routed) => onCuaHarnessMessage(routed, proc) })) return;
       if (message?.type === "murage:sentinel-io-ack") { if (sentinelIoServer === proc) sentinelHost?.acceptIo(message.event); return; }
       if (message?.type === "startup-stage") {
         const stage = String(message.stage);
@@ -2900,8 +2935,9 @@ async function startServerOn(port) {
   const upgradeWatch = desktopDataDir
     ? watchMemoryUpgrade({ dataDir: desktopDataDir, pid: () => proc.pid, onReading: showMemoryUpgradeProgress })
     : null;
-  // every step before listen writes its own note (server/boot-progress.ts): while it is this child's and moving, the 5-minute limit waits
-  const bootWatch = desktopDataDir ? watchBootProgress({ dataDir: desktopDataDir, pid: () => proc.pid }) : null;
+  // every step before listen writes its own note (server/boot-progress.ts): while it is this child's and moving, the 5-minute limit waits;
+  // after 5 s the start screen names the step it is in (showBootStep)
+  const bootWatch = desktopDataDir ? watchBootProgress({ dataDir: desktopDataDir, pid: () => proc.pid, onReading: (status, at) => showBootStep(status, at) }) : null;
   try {
     identity = await Promise.race([pollServerIdentity({
     extendWhile: () => upgradeWatch?.active() ?? false,
@@ -2977,6 +3013,12 @@ async function startServerPackaged() {
       const started = await startServerOn(port);
       if (started.proc) {
         serverProc = started.proc;
+        if (process.platform === "win32") {
+          setCuaHarnessPort(started.proc);
+          hostDesktopWire?.dispose();
+          hostDesktopWire = hostDesktopLock ? wireHostDesktop({ lock: hostDesktopLock, port: started.proc }) : null;
+          started.proc.once?.("exit", () => onCuaHarnessExit(started.proc));
+        }
         SERVER_PORT = port;
         serverLaunchId = started.launch ?? "";
         superviseServerChild(started.proc, started.lifecycle);
@@ -3999,7 +4041,7 @@ async function harnessJson(route,body){
 }
 // The tray's Inbox change watcher (electron/inbox-watch.mjs), bound to this
 // process's server port and desktop surface proof.
-const watchTrayInbox=onChange=>watchInboxChanges(change=>{attentionMain?.reconcile();if(change?.scale===undefined)void attentionMain?.previewsCheck("local");void attentionSurfaces?.sync();onChange(change);},{
+const watchTrayInbox=onChange=>watchInboxChanges(change=>{attentionMain?.reconcile();if(change?.connected===true){void attentionMain?.previewsCheck("local");attentionMain?.trayConnected();}void attentionSurfaces?.sync();onChange(change);},{
   onFrame:frame=>{attentionMain?.watcherFrame(frame);attentionSurfaces?.botFrame(frame);},
   ready:()=>serverReady&&Boolean(desktopSurfaceSecret)&&!desktopShutdownStarted,
   url:()=>`http://127.0.0.1:${SERVER_PORT}/api/events?screens=off`,
@@ -4139,7 +4181,7 @@ function createWindow({quiet=false,url=null}={}) {
       contextIsolation: true,
       preload: path.join(__dirname, "preload.cjs"),
       // The preload exposes the bridge only on this origin (B6).
-      additionalArguments: [...rendererOriginArguments(trustedRendererOrigin()), ...(cloudHome ? ["--murage-cloud=1"] : [])],
+      additionalArguments: [...rendererOriginArguments(trustedRendererOrigin()), ...(cloudHome ? ["--murage-cloud=1"] : []), ...(process.mas || process.windowsStore ? ["--murage-store=1"] : [])],
     },
   });
   // The origin this window was created for: its preload's bridge belongs to that origin only (B6, followRestartedServer).
@@ -5230,6 +5272,7 @@ async function mcpServersGate() {
 ipcMain.handle("mcp-servers:mode", () => (app.isPackaged ? "desktop" : "local-config"));
 ipcMain.handle("mcp-servers:save-secrets", async (_event, name, input) => (await mcpServersGate()) ?? mcpServers.saveSecrets(name, input));
 ipcMain.handle("mcp-servers:sign-in", async (_event, name) => (await mcpServersGate()) ?? mcpServers.signIn(name));
+ipcMain.handle("mcp-servers:use-own-app", async (_event, name, input) => (await mcpServersGate()) ?? mcpServers.useOwnApp(name, input));
 ipcMain.handle("mcp-servers:cancel-sign-in", async (_event, name) => {
   if (!(await ensureDesktopSurfaceSecret())) throw new Error("Desktop authorization is not ready. Try again shortly.");
   return mcpServers.cancelSignIn(name);
@@ -5891,7 +5934,7 @@ void androidDevice.reclaimOrphan().catch(() => {});
   // connection descriptor on first render. Never blocks window creation on
   // failure — computer use degrades to "unavailable", the rest still works.
   cuaReady =
-    process.platform === "darwin" || process.platform === "linux"
+    process.platform === "darwin" || process.platform === "linux" || process.platform === "win32"
       ? startCua().catch((e) => {
           console.error("[cua] start failed:", e);
           return { mode: "unavailable", reason: String(e) };
@@ -6120,7 +6163,8 @@ function cleanupDesktopForExit(reason="user-stop",token) {
   if(token?.cancelled)throw Error("BACKUP_ADMISSION_STOPPED");
   serverStopReason.logOnce();
   stopDeskPresence();stopDeskPresence=()=>{};
-  // 1.0.9 Sentinel: flush the desktop producer. Quitting never unregisters Sentinel or stops its scanner.
+  // 1.0.9 Sentinel: flush the desktop producer. Quitting never unregisters Sentinel or stops a scheduled scanner; on
+  // Windows it ends only the fallback supervisor this app started (sentinel-host.mjs shutdown).
   void sentinelHost?.shutdown().catch(()=>{});
   stopAutomaticRemoteBackups();
   backupScheduleHost?.stopPolling();
@@ -6128,7 +6172,7 @@ function cleanupDesktopForExit(reason="user-stop",token) {
   const localEngineLoginEnded = localEngineLogin.shutdown().catch(() => {});
   modelSignIn.dispose();
   mcpServers.dispose();
-  notificationAuthorization.invalidate();showApprovalNotification.dispose();bannerNative?.dispose();attentionSurfaces?.dispose();
+  notificationAuthorization.invalidate();showApprovalNotification.dispose();bannerNative?.dispose();attentionMain?.stopRecovery();attentionSurfaces?.dispose();
   desktopBackupTool.invalidate();
   desktopResticTool?.invalidate();
   remoteBackupAttestation.abort();
@@ -6186,8 +6230,13 @@ function cleanupDesktopForExit(reason="user-stop",token) {
     desktopCleanupStage = "browser host";
     await awaitOwnedWork(browserHost?.stop() ?? Promise.resolve(), "The owned browser host has not stopped");
     desktopCleanupStage = "computer-use startup/cleanup";
-    await awaitOwnedWork(cuaReady, "Computer-use startup has not settled", CUA_STOP_TIMEOUT_MS);
-    await awaitOwnedWork(stopCua(), "Computer-use cleanup has not completed", CUA_STOP_TIMEOUT_MS);
+    if (process.platform === "win32") {
+      // D14: ONE barrier on win32. The runtime's stop handles a pending start itself, so no cuaReady await first.
+      await awaitOwnedWork(cuaCleanupStage({ stop: stopCua, ms: cuaStopStageMs("win32") }), "Computer-use cleanup has not completed");
+    } else {
+      await awaitOwnedWork(cuaReady, "Computer-use startup has not settled", CUA_STOP_TIMEOUT_MS);
+      await awaitOwnedWork(stopCua(), "Computer-use cleanup has not completed", CUA_STOP_TIMEOUT_MS);
+    }
     desktopCleanupStage = "android helper";
     // Both Android stop and a sign-in already finishing can remain pending.
     // A backup return must report that uncertainty, retaining the lease, just

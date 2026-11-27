@@ -1,3 +1,4 @@
+import { privateSkillReviewDigest, privateSkillReviewVerdict } from "@/lib/skill-switch-review";
 import type { TurnStateCapabilities, TurnStateEnvelope, ResendAction, ResendActionResult, SendActionTarget } from "../../shared/help-turn-state";
 import { chatsGenHello, chatsGenFrame, chatsGenUnproven, registerChatsGenReplacement } from "@/lib/chats-gen";
 import { createStoreSubscriptions } from "./store-subscriptions";
@@ -83,7 +84,8 @@ import type { Routine, RoutineInput, RoutineRun } from "@/lib/routines";
 import type { WebhookAttempt, WebhookIngressStatus, WebhookTrigger } from "@/lib/webhooks";
 import { currentCall } from "@/lib/call";
 import { isDiskNotice, isHealthPage, showDiskNotice, showHealthPage, showNotification } from "@/lib/notify";
-import { forwardAttentionConfig, forwardAttentionSettled, reportAttentionVisible, routeNotification } from "@/lib/attention-offer";
+import { notificationSoundsEnabled } from "@/lib/notification-sounds";
+import { dropReplayedNotify, forwardAttentionBot, forwardAttentionConfig, forwardAttentionResync, forwardAttentionSettled, reportAttentionVisible, routeNotification } from "@/lib/attention-offer";
 import { replyController } from "@/lib/tts/reply-speech";
 import { knownComputer, surface } from "@/lib/surface";
 import { refreshAfterFluxKey } from "@/lib/flux-key-paste";
@@ -96,6 +98,7 @@ import { sameSidebarLine, sidebarLineOf, type SidebarLine } from "../../shared/s
 import { ThreadSettingsWrites } from "./thread-settings-writes";
 import { persistCardPatch } from "./card-persist";
 import { noteTurnEvent } from "./turn-status";
+import { noteStarTurn } from "@/lib/star-prompt";
 import { applyTranscriptInput, hydrateTranscript, legacyTranscriptInput, transcriptState, vouches, type InputKind, type SeqTranscript } from "./transcript-seq";
 import { skillRecorderEnabled } from "@/lib/feature-flags";
 import { desktopSurfaceHeaders, ensureDesktopSurfaceSecret, openLiveEvents, responderIsOurs } from "@/lib/live-events";
@@ -175,8 +178,14 @@ export function postPermissionDecision(
   send: typeof api = api,
 ) {
   // One body for every surface (q1022-approvefix): the Needs you row posts the same one (permission-answer.ts).
-  const answer = permissionAnswerBody(action.card, action.requestId, action.behavior, {
-    message: action.message, reviewedSha256: action.reviewedSha256, seen: action.seen, allowForTask: action.allowForTask });
+  // rel/1023 merge: the skill review proofs (reviewedSha256, and the skill-switch reviewedVerdictHash) ride with the display
+  // action too, as the chat card's decideRequest posted them before this body moved into permissionAnswerBody.
+  const answer = {
+    ...permissionAnswerBody(action.card, action.requestId, action.behavior, {
+      message: action.message, reviewedSha256: action.reviewedSha256, seen: action.seen, allowForTask: action.allowForTask }),
+    ...(action.reviewedSha256 ? { reviewedSha256: action.reviewedSha256 } : {}),
+    ...(action.reviewedVerdictHash ? { reviewedVerdictHash: action.reviewedVerdictHash } : {}),
+  };
   const { allowForTask, onTaskAdded } = action;
   return decideWithFreshAuth(
     async (extra) => {
@@ -1058,7 +1067,7 @@ export interface ConfigStatus extends TurnStateCapabilities {
   flux?: { configured: boolean; keyState?: FluxKeyState };
   /** Decision model switches (never a key). Absent from an older harness. */
   decider?: { enabled: boolean; /** false while this key's plan cannot use it */ available?: boolean; byoKeyConfigured?: boolean; jobs?: { roomRouting?: boolean } };
-  webSearch?: { provider: "engine" | "auto" | "flux" | "tavily" | "exa" | "firecrawl" | "off"; tavilyConfigured: boolean; exaConfigured: boolean; firecrawlConfigured: boolean; fluxConfigured?: boolean };
+  webSearch?: { provider: "engine" | "auto" | "flux" | "tavily" | "exa" | "firecrawl" | "off"; readEnabled?: boolean; tavilyConfigured: boolean; exaConfigured: boolean; firecrawlConfigured: boolean; fluxConfigured?: boolean };
   notifications?: import("../../shared/notification-preferences").NotificationPreferences;
   /** who's using the app — collected in onboarding, shown in the sidebar */
   profile?: { name: string; email: string };
@@ -1179,7 +1188,7 @@ export interface InstanceInfo {
     setUpOnHome?: boolean;
     renewSignIn?: boolean;
   };
-  models: { default: string; options: Array<{ id: string; label: string; custom?: boolean; loaded?: boolean; provider?: string; variants?: Array<{ id: string; label: string }> }> };
+  models: { default: string; note?: string; options: Array<{ id: string; label: string; custom?: boolean; loaded?: boolean; provider?: string; variants?: Array<{ id: string; label: string }> }> };
   capabilities?: {
     computerMcp?: boolean;
     agentsMcp?: boolean;
@@ -1815,6 +1824,7 @@ export type Action =
       message?: string;
       /** Exact proposal hash displayed by a current learned-skill client. */
       reviewedSha256?: string;
+      reviewedVerdictHash?: string;
       seen?: { renderer: string; digest: string };
       /** remember this exact grant (the server's allowKey) for the bot, or a
        * several-action card's whole set (its allowKeys, Rule 78c) */
@@ -1896,7 +1906,7 @@ export type Action =
   | ({ type: "threadDeltaApplied"; bot: BotAnnouncement & { threadDelta: { messages: Message[]; activeLeafId?: string | null } }; intent: number } & HttpOrigin)
   | { type: "renameTask"; botId: string; threadId: string; title: string }
   | { type: "pinTask"; botId: string; threadId: string; pinned: boolean }
-  | { type: "deleteTask"; botId: string; threadId: string }
+  | { type: "deleteTask"; botId: string; threadId: string; nextThreadId?: string }
   /** `profile`: hire in one sentence (UX-L6A part 2, src/lib/hire-defaults.ts). The engine is still the server's birth rule. */
   | { type: "newBot"; profile?: { name: string; description: string }; onSettled?: (error: unknown | null) => void }
   | { type: "botComputerNotice"; botId: string; message: string }
@@ -5035,6 +5045,8 @@ export function BrowserStoreProvider({ botId, children }: { botId: string; child
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;
 }
 
+let attentionStreamGeneration = 0;
+
 export function StoreProvider({ children }: { children: ReactNode }) {
   const [state, rawDispatch] = useReducer(reducer, initialState);
   const [selections] = useState(() => createStoreSubscriptions(state));
@@ -5046,7 +5058,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   useEffect(() => { syncReplyContext(); }, [state.hydrated, state.selectedId, state.activeView, state.bots, state.groups]);
   // NOTIFY-EVERYWHERE-1019 S3: tell the router which conversation is on screen and whether this window has focus (changes only).
   useEffect(() => {
-    const report = () => reportAttentionVisible(visibleNotificationThread(stateRef.current), document.hasFocus() && document.visibilityState !== "hidden");
+    const report = () => reportAttentionVisible(visibleNotificationThread(stateRef.current), document.hasFocus() && document.visibilityState !== "hidden", undefined, notificationSoundsEnabled());
     report();
     window.addEventListener("focus", report);
     window.addEventListener("blur", report);
@@ -5813,12 +5825,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           const card = bot?.messages.find((m) => m.id === action.messageId)?.card;
           if (card?.requestId) {
             const behavior = card.skillRequest
-              ? skillRequestBehavior(action.answer)
+              ? skillRequestBehavior(action.answer, card.skillRequest, card.options)
               // a held Post in… card (server/venue-post-held.ts): Post it is the owner's yes, Don't post a no
               : card.requestId.startsWith("venue-post-") ? (action.answer === "Post it" ? "allow" : "deny")
               : action.answer === "Allow" ? "allow" : action.answer === "Deny" ? "deny" : "answer";
             const requestId = card.requestId;
-            const reviewedSha256 = behavior === "allow" && card.skillRequest ? reviewedSkillSha256(card.skillRequest) : undefined;
+            const reviewedSha256 = behavior === "allow" && card.skillRequest ? (reviewedSkillSha256(card.skillRequest) ?? privateSkillReviewDigest(card.skillRequest, action.messageId)) : undefined;
             // An Allow goes through fresh authentication like every other
             // phone Allow; a deny or an answer is posted as it always was.
             void decideWithFreshAuth(
@@ -5830,6 +5842,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                   behavior,
                   message: behavior === "answer" ? action.answer : undefined,
                   reviewedSha256,
+                  reviewedVerdictHash:card.skillRequest?.preview ? card.skillRequest.verdictHash : card.skillRequest ? privateSkillReviewVerdict(card.skillRequest,action.messageId) : undefined,
                   ...extra,
                 }),
               }),
@@ -6145,7 +6158,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             // record already moved to it and waits for its snapshot), not by intent: the server's deletion frame, which precedes this
             // answer, is the server's own intent and moves it.
             const intent = requestPage(rawDispatch, stateRef.current, action.botId);
-            api(`/api/bots/${action.botId}/tasks/${action.threadId}`, { method: "DELETE" })
+            const next = action.nextThreadId === undefined ? "" : `?nextThreadId=${encodeURIComponent(action.nextThreadId)}`;
+            api(`/api/bots/${action.botId}/tasks/${action.threadId}${next}`, { method: "DELETE" })
               .then((r: any) => {
                 showDeletionNote(r);
                 const current = stateRef.current.bots.find(bot => bot.id === action.botId);
@@ -6619,6 +6633,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     let liveGen = 0;
     const pendingFrames: Array<{ frame: any; replayed: boolean; liveGen: number }> = [];
     let handleFrame: (frame: any, replayed?: boolean) => void;
+    let attentionGen = 0;
+    const forwardedAttention = new WeakSet<object>();
+    function forwardAttentionControl(frame: { kind: string; threadId?: unknown; requestId?: unknown; bot?: { id?: unknown } }) {
+      if (forwardedAttention.has(frame)) return;
+      if (frame.kind === "attention.settled") forwardAttentionSettled(frame);
+      else if (frame.kind === "config") forwardAttentionConfig();
+      else if (frame.kind === "bot") forwardAttentionBot(frame.bot?.id);
+      else return;
+      forwardedAttention.add(frame);
+    }
     // What is still owed for deleted conversations is asked for on every connect and reconnect: a notice raised while this
     // window was closed or disconnected is never broadcast again, and one that was settled meanwhile must go.
     const refreshOwed = () => {
@@ -6659,10 +6683,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     // server replays what we missed when it can, and re-downloading every
     // transcript on a reconnect it already covered is pure waste.
     handleFrame = (frame, replayed = false) => {
+      forwardAttentionControl(frame);
       frame = normalizeAudienceWire(frame);
       if (frame.kind === "inbox.changed") { emitInboxChanged(frame.pollScale); return; }
-      if (frame.kind === "attention.settled") { forwardAttentionSettled(frame); return; }
-      if (frame.kind === "config") forwardAttentionConfig(); // a content-free signal; the handling below is unchanged
+      if (frame.kind === "attention.settled") return;
       // A memory the bot just kept (B5m): the open chat attaches its chip under the reply it came from.
       if (frame.kind === "learning.remembered" || frame.kind === "learning.improved") { window.dispatchEvent(new CustomEvent(REMEMBERED_EVENT, { detail: frame })); return; }
       // How many memories wait for the owner (counts only): the shared counts, the badge and the Memory screen move at once.
@@ -6771,7 +6795,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         // the harness decided this was worth interrupting for; the toggle
         // in each bot's settings is what gates it, server-side
         case "notify":
-          if (frame.notification?.kind === "approval" && replayed) break;
+          if (dropReplayedNotify(frame.notification?.kind, replayed)) break;
           // A read-only start (boot tolerance D3): one fixed line in the owner's language, opens the Inbox where the same line and the restart button are.
           if (isDiskNotice(frame.notification)) {
             if (!replayed) showDiskNotice({ title: "Murage", body: t("ux.l2b.disk.readOnly") }, () => dispatch({ type: "showNeedsYou" }));
@@ -6832,6 +6856,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           const event = frame.event;
           // Whether the thread's turn has ended keeps the mascot for the whole turn (turn-status.ts).
           noteTurnEvent(event);
+          // The star card counts days of use and whether the last turn went well; local only (lib/star-prompt.ts).
+          noteStarTurn(event, knownComputer(), replayed);
           if (event.type === "content.delta") {
             // Batch token deltas per animation frame (t3code-style): a fast
             // stream dispatches once per frame instead of once per token, so
@@ -6932,12 +6958,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         screens: phone ? false : undefined,
         taskDelta: true,
         cardsBeside: true,
-        onOpen: () => { rawDispatch({ type: "connected", value: true }); requestMemoryWake("RECONNECT"); refreshOwed(); deleteControl.current.kick(); },
+        onOpen: () => { attentionGen = ++attentionStreamGeneration; forwardAttentionResync(attentionGen); rawDispatch({ type: "connected", value: true }); requestMemoryWake("RECONNECT"); refreshOwed(); deleteControl.current.kick(); },
         onError: () => { chatsGenUnproven(); replyController.disconnect(); streamProof.live = false; rawDispatch({ type: "connected", value: false }); },
         onHello: (resumed, chatsGen) => { chatsGenHello(chatsGen); streamProof.live = resumed; },
         onConnection: identity => replyController.hello(identity.connectionId, identity.bootId),
         onCaughtUp: () => { syncReplyContext(hydrated); replyController.caughtUp(); },
         onSnapshotRequired: () => {
+          forwardAttentionResync(attentionGen);
           syncReplyContext(false);
           projectEvents.replayGap();
           clearTimeout(hydrationFallback);
@@ -6949,6 +6976,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           return hydrate().then((loaded) => { if (loaded) streamProof.live = true; return loaded; });
         },
         onFrame: (frame, delivery) => {
+          forwardAttentionControl(frame);
           if (frame.kind === "chats.forgot") { if (frame.gen) chatsGenFrame(frame.gen, delivery?.replayed === true); return; }
           syncReplyContext(hydrated);
           replyController.receive(frame as unknown as Record<string, unknown>, delivery?.replayed === true);

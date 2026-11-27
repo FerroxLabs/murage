@@ -31,6 +31,8 @@ function waitFor(ms: number, signal: AbortSignal): Promise<void> {
 }
 /** A rebuild after a roster revoke waits at most this long for its own view (equal to the pinned-owner probe ceiling, so no new limit). */
 export const REBUILD_VIEW_WAIT_MS = 2000;
+/** q1022-jam: how often a redispatch's wait asks its read again (a build that stops on the build pace publishes nothing). */
+export const REBUILD_PROBE_MS = 100;
 /** The rebuild's view was not published in time. This is not a refusal: the caller takes the last resort and the rebuild count does not move. */
 export class RecallViewNotReady extends Error {
   readonly waitedMs: number;
@@ -136,7 +138,10 @@ export class RecallReadiness {
           if (failure instanceof RecallPacePending) throw new RecallViewNotReady(Math.round(performance.now() - startedAt));
         }
         if (performance.now() >= deadline) throw new RecallViewNotReady(Math.round(performance.now() - startedAt));
-        await waitForWake(deadline, signal, arm => { wake = arm; });
+        // q1022-jam (MAIN-RULING local-memory-budget): the read above may be the one that queued the build, before any step of it met
+        // the build pace; no publication follows a build that stops on the pace, so the read is asked again every REBUILD_PROBE_MS
+        // and the wait ends as soon as the queue reports the pace, not at the deadline.
+        await waitForWake(Math.min(deadline, performance.now() + REBUILD_PROBE_MS), signal, arm => { wake = arm; });
       }
     } finally { wake = undefined; unsubscribe(); }
   }

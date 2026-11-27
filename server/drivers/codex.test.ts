@@ -2362,6 +2362,27 @@ describe("CodexDriver turns (fake app-server)", () => {
     expect(readCodexLogin(false, "\n")).toBeUndefined();
   });
 
+  it("reads the current Codex API-key status as a metered sign-in", async () => {
+    await create({ mode: "api-key-configured" });
+    await expect(instance.snapshot()).resolves.toMatchObject({ state: "available", authenticated: true, billing: "metered" });
+  });
+
+  it("asks Codex again after a turn finds its own login gone", async () => {
+    await create({ mode: "unauthorized", environment: { CODEX_HOME: scratch } });
+    await expect(instance.snapshot()).resolves.toMatchObject({ authenticated: true });
+    const first = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "first", text: "hi" });
+    await expect(recorder.until(e => e.type === "turn.completed" && e.turnId === first.turnId))
+      .resolves.toMatchObject({ ok: false, stopReason: "auth_required" });
+    const spawn = vi.spyOn(procs, "spawnCli");
+    onTestFinished(() => { spawn.mockRestore(); });
+    process.env.FAKE_CODEX_MODE = "logged-out";
+    const second = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "second", text: "hi" });
+    await expect(recorder.until(e => e.type === "turn.completed" && e.turnId === second.turnId))
+      .resolves.toMatchObject({ ok: false, stopReason: "auth_required" });
+    expect(recorder.events).toContainEqual(expect.objectContaining({ turnId: second.turnId, type: "runtime.error", setup: true }));
+    expect(spawn.mock.calls.some(([, args]) => args[0] === "app-server")).toBe(false);
+  });
+
   it("also accepts login status from older Codex versions that used stdout", async () => {
     await create({ mode: "logged-in-stdout" });
     await expect(instance.snapshot()).resolves.toMatchObject({
@@ -4398,6 +4419,8 @@ describe("Codex PreToolUse gate (fake app-server)", () => {
       const held = gate();
       const spy = vi.spyOn(localInject, "codexLocalProviderArgs").mockImplementation(async () => { await held.promise; throw new Error("late provider failure"); });
       const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      // sweep-1021 N1: swallowing a late rejection is a note (nothing is lost), not a warning
+      const info = vi.spyOn(console, "info").mockImplementation(() => {});
       const heldChildren: ChildProcess[] = [];
       const kill = vi.spyOn(procs, "killCliTree").mockImplementation(child => { heldChildren.push(child); });
       const confirm = vi.spyOn(procs, "awaitCliTreeStopped").mockResolvedValue(false);
@@ -4407,12 +4430,13 @@ describe("Codex PreToolUse gate (fake app-server)", () => {
         await expect(instance.dispose()).rejects.toThrow("listeners remain attached");
         expect(endings(sent.turnId)).toEqual([expect.objectContaining({ ok: false, stopReason: "exit_before_result" })]);
         held.open();
-        await vi.waitFor(() => expect(warn.mock.calls.some((c) => String(c[0]).includes("late rejection after the turn ended"))).toBe(true));
+        await vi.waitFor(() => expect(info.mock.calls.some((c) => String(c[0]).includes("late rejection after the turn ended"))).toBe(true));
+        expect(warn.mock.calls.some((c) => String(c[0]).includes("late rejection after the turn ended"))).toBe(false);
         await new Promise((resolve) => setTimeout(resolve, 300));
         expect(endings(sent.turnId)).toHaveLength(1);
         expect(errorsOf(sent.turnId)).toHaveLength(1);
         expect(instance.adapter.hasSession("t-lr1")).toBe(false);
-      } finally { spy.mockRestore(); warn.mockRestore(); kill.mockRestore(); confirm.mockRestore(); for (const child of heldChildren) { procs.killCliTree(child); await procs.awaitCliTreeStopped(child); } held.open(); }
+      } finally { spy.mockRestore(); warn.mockRestore(); info.mockRestore(); kill.mockRestore(); confirm.mockRestore(); for (const child of heldChildren) { procs.killCliTree(child); await procs.awaitCliTreeStopped(child); } held.open(); }
     }, 30_000);
 
     it.each(["Stop", "dispose"] as const)("USAGE-1 codex %s on a live turn that already reported usage keeps it on the final turn.completed", async (kind) => {

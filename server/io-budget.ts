@@ -231,10 +231,17 @@ export function readAdmissionProcess():IoReading {
  const blocks=osWriteBlocks(usage);
  return {at,fsWriteBlocks:blocks,cpuMicros,...meter,os:{total:blocks*BLOCK_BYTES,known:true}};
 }
+/** The readers wal-maintenance hands in (B4 walBacklog, the index-debt disk gate) live beside the instance, not on it: the fixture port
+ * integrity (server/testing/port-integrity.ts) snapshots the exported singleton's own properties and treats a function that appears on it
+ * later as tampering, and a booted app sets both at its first database open. rel/1023: same behaviour, per instance. */
+const walBacklogReaders=new WeakMap<object,(()=>number|null)|null>();
+const indexDebtDiskReaders=new WeakMap<object,(()=>{refusing:boolean;free:number|null})|null>();
 export class IoBudget {
   private readonly read: () => IoReading;
   private readonly admissionRead: () => IoReading;
   private readonly log: (line: string) => void;
+  /** Diagnostics that are not a fault (a normal minute-boundary measurement break): the injected log if there is one, else console.info, never a warning. */
+  private readonly notice: (line: string) => void;
   private onScale: (scale: number) => void;
   private readonly bytesPerMinute: number;
   private readonly cpuFraction: number;
@@ -289,12 +296,11 @@ export class IoBudget {
   /** B3: the latest critical section missed the ledger lock (true) or took it (false). */
   private lastSectionMissed=false;
   /** B4: the reader of the un-copied WAL bytes (wal-maintenance). */
-  private walBacklogOf:(()=>number|null)|null=null;
   /** wal-maintenance.ts hands in its un-copied log reading (walBacklog) at start and null at stop. */
-  setWalBacklog(read:(()=>number|null)|null):void {this.walBacklogOf=read;}
+  setWalBacklog(read:(()=>number|null)|null):void {walBacklogReaders.set(this,read);}
   /** B4: at or past the half gate. An unreadable log reads as past it (background work waits; the owner path never asks). */
   walHalfGate():boolean {
-    const read=this.walBacklogOf;if(!read)return false;
+    const read=walBacklogReaders.get(this);if(!read)return false;
     try{const bytes=read();return bytes!==null&&!(bytes<WAL_HALF_GATE_BYTES);}catch{return true;}
   }
   private lockTimeouts=0;private lastLockTimeout:{site:string;at:number}|null=null;private lockTimeoutLoggedAt=0;private lockTimeoutSuppressed=0;
@@ -377,7 +383,7 @@ export class IoBudget {
       if(ok)st.prev=s!.total;
       if(broke){
         st.last=Math.max(st.last,r.at);
-        if(!first&&wasValid&&Date.now()-this.breakLoggedAt>60_000){this.breakLoggedAt=Date.now();try{this.log(`[io-budget] ERROR admission measurement break: the ${which} source was not continuously valid; reservations older than this are charged, not released`);}catch{/* a line never changes the ledger */}}
+        if(!first&&wasValid&&Date.now()-this.breakLoggedAt>60_000){this.breakLoggedAt=Date.now();try{this.notice(`[io-budget] admission measurement break: the ${which} source was not continuously valid; reservations older than this are charged, not released`);}catch{/* a line never changes the ledger */}}
       }
     }
   }
@@ -601,7 +607,10 @@ export class IoBudget {
     }
     if(this.lockTimeouts>1&&now-this.lockTimeoutLoggedAt<10_000){this.lockTimeoutSuppressed++;return;}
     const suppressed=this.lockTimeoutSuppressed;this.lockTimeoutLoggedAt=now;this.lockTimeoutSuppressed=0;
-    try{this.log(`[io-budget] ERROR AdmissionLockTimeout at ${site}: the admission ledger lock stayed held past its deadline (${this.lockTimeouts} so far, ${suppressed} lines suppressed); this admission or copy is refused and nothing is admitted without the lock`);}catch{/* a line never changes the ledger */}
+    const retry = site === "checkpointAdmissionBuffer" ? "; retry on the next ledger refresh"
+      : site === "wal-beginCopy" || site === "wal-endCopy" ? "; the checkpointer will retry"
+        : "";
+    try{this.log(`[io-budget] AdmissionLockTimeout at ${site}: the admission ledger was busy (${this.lockTimeouts} so far, ${suppressed} lines suppressed)${retry}`);}catch{/* a line never changes the ledger */}
   }
   /** A checkpointer worker found its owner table full (worker message "admission-table-full"). */
   noteTableFull():void {this.counters.tableFull++;this.loud("tableFull",10_000,`admission owner table is full (${this.counters.tableFull} refusals so far): this copy is not admitted`);}
@@ -923,10 +932,9 @@ export class IoBudget {
   indexDebtCharged=0;
   /** W5 disk door (D-R4 1.5, R10): the W4 low-disk verdict, or free space under the copy's bytes plus the floor. Unknown free space is no
    * verdict (the W4 verdict covers the main log's volume; the index sits beside it). */
-  private diskOf:(()=>{refusing:boolean;free:number|null})|null=null;
-  setIndexDebtDisk(read:(()=>{refusing:boolean;free:number|null})|null):void {this.diskOf=read;}
+  setIndexDebtDisk(read:(()=>{refusing:boolean;free:number|null})|null):void {indexDebtDiskReaders.set(this,read);}
   private indexDebtDiskLow(frames:number):boolean {
-    const read=this.diskOf;if(!read)return false;
+    const read=indexDebtDiskReaders.get(this);if(!read)return false;
     try{const d=read();return d.refusing||(d.free!==null&&d.free<frames*INDEX_SQLITE_PAGE+INDEX_DEBT_DISK_FLOOR_BYTES);}catch{return true;}
   }
   /** W5 (R11): when a refused index-debt ask is retried: at the door's own time and never sooner than 1 s (no re-ask loop). */
@@ -1037,6 +1045,13 @@ export class IoBudget {
     // (an idle minute, not the owed capture: admit refuses this source whatever the room, so the relief is what it may reserve)
     return this.bgIdleRefused(idle)&&relief>0?relief:Math.max(room,relief);
   }
+  /** The refusal of a background write on an idle minute (idle DO LESS): the next minute's look, unless the idle verdict was itself read
+   *  across a missed ledger lock (B3: the miss, not the minute, closed the door, so it retries at the short step like every other lock
+   *  miss). Read lastSectionMissed before nextAdmissionMs, which takes its own section. */
+  idleRefusal():BgDeferred {
+    if(this.lastSectionMissed)return new BgDeferred(LOCK_MISS_RETRY_MS,true);
+    return new BgDeferred(this.nextAdmissionMs());
+  }
   /** A capture write refused only because other holders' live reservations fill the minute retries at a short step; spent bytes wait for the minute. */
   refusalRetry():BgDeferred {
     // B3: a refusal that was a lock miss (the admit's own section) retries at a short step; it is marked reservationWait so every consumer
@@ -1069,6 +1084,7 @@ export class IoBudget {
     this.admissionRead = options.read ?? (()=>readAdmissionProcess());
     this.admissionShared=checkpointLedger(new SharedArrayBuffer(33*BigInt64Array.BYTES_PER_ELEMENT),0);
     this.log = options.log ?? ((line) => console.warn(line));
+    this.notice = options.log ?? ((line) => console.info(line));
     this.onScale = options.onScale ?? (() => {});
     this.bytesPerMinute = options.bytesPerMinute ?? IO_BUDGET_BYTES_PER_MINUTE;
     this.cpuFraction = options.cpuFraction ?? IO_BUDGET_CPU_FRACTION;
@@ -1179,6 +1195,14 @@ export class IoBudget {
       if (this.byteSources.get(name) === source) this.byteSources.delete(name);
       try { (read as { close?: () => void }).close?.(); } catch { /* releasing is best effort */ }
     };
+  }
+
+  /** q1023-recallpace: a registered source's cumulative bytes now, read without charging or sampling anything (the view-build pace
+   *  measures one database's own log frames around a slice, recall-view.ts viewWritten). null when no such source is registered. */
+  byteSourceTotal(name: string): number | null {
+    const source = this.byteSources.get(name);
+    if (!source) return null;
+    try { const current = source.read(); return Number.isFinite(current) && current >= 0 ? current : null; } catch { return null; }
   }
 
   /** Observe a writer at a transaction boundary, or leave it to the minute tick. */
@@ -1318,6 +1342,10 @@ export class IoBudget {
     // rate stays at least halved and never steps back), its sample is never valid evidence, and it says so once an hour
     const osUnavailable = reading.osKnown === false || previous.osKnown === false;
     const osUnknown = osUnavailable || reading.coverageKnown===false || previous.coverageKnown===false || reading.sentinelGeneration!==previous.sentinelGeneration;
+    // B7 (sweep-1021): name the cause that made the minute unknown; only the first of these is the diskWritten reader.
+    const unknownWhy = osUnavailable ? "the engine-exclusion helper's diskWritten could not be read"
+      : reading.coverageKnown===false || previous.coverageKnown===false ? "the write meter does not cover every writer yet"
+      : "the write meter restarted, so this minute does not compare with the last";
     const osBytes = osUnavailable ? 0 : Math.max(0, (reading.fsWriteBlocks - previous.fsWriteBlocks) * BLOCK_BYTES);
     // ONE definition of planned (plannedWrites), shared with idle admission (publishPlanned): the reader's budgeted bytes, the recall
     // reclaimer's bucket, the named seed budgets and the owed captures' settled bytes up to the BG minute ceiling (idle-owed-capture).
@@ -1400,8 +1428,9 @@ export class IoBudget {
       const lastLog = this.diagnosticLogs.get("unknown");
       if (!lastLog || reading.at - lastLog.at >= 60 * 60_000) {
         // osUnavailable: the OS count itself could not be read (macOS without the addon's diskWritten). Otherwise the count was read and
-        // what is unknown is COVERAGE (io-meter.ts ioMeterCoverageKnown, or a new sentinel generation): the line names the real cause.
-        const why = osUnavailable ? "os writes unknown (the engine-exclusion helper's diskWritten could not be read)" : "write coverage unknown (the file-write coverage of this minute could not be confirmed; the os write count was read)";
+        // what is unknown is COVERAGE (io-meter.ts ioMeterCoverageKnown, or a new sentinel generation): the line names the real cause
+        // (B7 sweep-1021: unknownWhy, a meter that does not cover every writer or one that restarted).
+        const why = osUnavailable ? `os writes unknown (${unknownWhy})` : `write coverage unknown (${unknownWhy}; the os write count was read)`;
         try { this.log(`[io-budget] ${why}: background work runs at half rate; applicationBytes=${Math.round(applicationBytes)}; suppressed=${lastLog?.suppressed ?? 0}`); } catch { /* a line never changes the minute */ }
         this.diagnosticLogs.set("unknown", { at: reading.at, suppressed: 0 });
       } else lastLog.suppressed++;
@@ -1754,7 +1783,7 @@ export function instrumentDatabase(db: DatabaseSync, budget: IoBudget = ioBudget
     budget.assertCurrentSlice();
     if(auto||ioGrantSnapshot().live)return;
     // idle DO LESS (idleQuiet): on an idle minute no background memory write starts; the slice waits for the next minute's look
-    if(budget.idleQuiet())throw new BgDeferred(budget.nextAdmissionMs());
+    if(budget.idleQuiet())throw budget.idleRefusal();
     // An owed capture reserves its copy at the exact per-frame bound: the meter charges every WAL frame at least one OS page
     // of header plus its page span, and the frame owes one page span of copy. Other writers keep the half split.
     const room=budget.backgroundRoom(),osPage=ioGrantSnapshot().pageSize,copy=Math.ceil(sqlitePage/osPage)*osPage,frame=osPage+copy;

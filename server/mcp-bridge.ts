@@ -156,6 +156,9 @@ export function createInactivityWatchdog(options: {
 
 export interface BridgeOptions {
   releaseRole?: "containerMcp" | "vpsContainerMcp" | "vpsRelayMcp" | "wipeMcp";
+  /** q1022-connparity: how long the owner's server may take to answer `initialize` before it is dropped. Only a
+   * Settings Test with first-run patience sets it (mcp-wipe-proxy.ts); a chat keeps BRIDGE_START_MS. */
+  startMs?: number;
   command: string;
   args: string[];
   /** Names the far end in stderr messages, e.g. "Cua Driver". */
@@ -458,7 +461,7 @@ export function runMcpBridge(options: BridgeOptions): void {
       if (downstreamUnavailable) return;
       const frame = ownerWipeBridge && shapeOf(line).value;
       if (frame?.method === "initialize" && !starting) {
-        const timer = setTimeout(dropDownstream, BRIDGE_START_MS);
+        const timer = setTimeout(dropDownstream, options.startMs ?? BRIDGE_START_MS);
         timer.unref?.();
         starting = { id: frame.id, timer };
       }

@@ -16,6 +16,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 import { ERROR_REASON_WITHHELD, REPLY_WITHHELD } from "./owner-display.ts";
+import * as redact from "./redact.ts";
 import { POWER_BLOCK_UNWRAP_SOURCE } from "./testing/power-block-test.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
@@ -31,6 +32,10 @@ const TOOL_OUT = `DB_PASSWORD=${V}\nADMIN_PASSWORD=${W}\nSMTP_PASSWORD=${ONE}`;
 const CONFIG = "database:\n  password: sunshine\n  host: db.example.test\n  port: 5432\n  replica_password: moonlight\n";
 const PADDED = "q83Jd0Lx" + "Za71MnPw" + "kT5vYb"; // 22 characters, then `==`
 const LEFT = "correcthorse" + "battery", RIGHT = "staple" + "xyz";
+// q1023-heldscan: a marked label masks to the end of the tool result; the listing (ids, hashes, one more key line) printed after it
+const PW_OPEN = "**Password**:", KEYBODY = ["Zm9vYmFyYmF6cXV4QZ7731kT", "eHl6enl4d3Z1dHNyQZ7732kT", "cXBvbm1sa2ppaGdmQZ7733kT"];
+const LIST_UUID = "3f2b8c1d-9a4e-4b7a-8c3d-5e6f7a8b9c0d", LIST_SHA256 = "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae", KEYTAIL = "TAILFIXTURE" + "8812pqRSvw";
+const LISTING = [PW_OPEN, ...KEYBODY, LIST_UUID, "0a1b2c3d-4e5f-4a6b-9c7d-8e9f0a1b2c3d", "9fceb02d0ae598e95dc970b74767f19372d61af8", LIST_SHA256, KEYTAIL].join("\n");
 const DONE = "Done, the migration ran.";
 const NEXT = "Anything else you want me to look into?";
 const REFERS = "I found the password and your API key in .env and left them out.";
@@ -53,6 +58,7 @@ const SCRIPTS: Record<string, Step[]> = {
   // FABLE 4f1bc47bb3 H1: a value with = inside (base64 padding) under a marked label; its repeats without the padding and by its first 14 characters
   h1pad: [["tool", `**API key:** ${PADDED}==`], ["text", `It is ${PADDED} without the padding.`], ["text", `It starts with ${PADDED.slice(0, 14)}.`], ["text", NEXT]],
   h1colon: [["tool", `**Password:** ${LEFT}:${RIGHT}`], ["text", `The first half is ${LEFT}.`], ["text", NEXT]],
+  hs1: [["tool", LISTING], ["text", `I created record ${LIST_UUID} for you.`], ["text", `The checksum is ${LIST_SHA256}.`], ["text", `The key is ${KEYTAIL}.`], ["text", NEXT]],
   h2: [["tool", CONFIG], ["text", "The replica password is moonlight."], ["text", "The first one is sunshine."], ["text", NEXT]],
 };
 
@@ -100,6 +106,14 @@ async function turn(script: string, ready: (rows: any[]) => boolean) {
 const replies = (n: number) => (rows: any[]) => engineReplies(rows).length >= n;
 const heldLines = (log: string) => log.split("\n").flatMap(line => line.match(/\[owner-held\] reply on thread \S+ held back for the owner: (\S+)/)?.[1] ?? []);
 const held = (text: string | undefined) => text === REPLY_WITHHELD || (text ?? "").includes("«redacted");
+// q1023-ownermask (MAIN PREPARED OPTION B, "in the OWNER OWN private direct chat: NEVER hold back a reply; mask in place only
+// high-precision credential shapes ... show everything else word for word"): these fixture values are label-only (no provider shape), so
+// in the owner's own chat a reply that repeats one is shown, never the held-back line; the server log still never holds a value and no
+// [owner-held] line is written. Rows below marked OPTION-B replace the 1.0.22 owner-chat "held" outcomes and t.all value checks.
+// heldBack is false only for a row that is not the held-back line AND carries no clear credential shape raw (option B masks those in place)
+// (the pre-fix sha has no shape mask export: there the check is the held-back line alone, so a base run fails at the hold, never at a TypeError)
+const shapeMask = (redact as { redactCredentialShapesInText?: (text: string) => string }).redactCredentialShapesInText ?? ((text: string) => text);
+const heldBack = (text: string | undefined) => text === REPLY_WITHHELD || shapeMask(text ?? "") !== (text ?? "");
 
 describe("1.0.22 cause B, real path: a later reply of a latched turn is held back only when it repeats what the turn masked", () => {
   beforeAll(async () => {
@@ -128,21 +142,38 @@ describe("1.0.22 cause B, real path: a later reply of a latched turn is held bac
   it("W2 cut 2 H1: the reply repeats the masked value in prose, spaced out, upper-cased, in backticks, across a line break and by its last 8 characters: each is held; the harmless reply after them is shown", async () => {
     const t = await turn("w2", replies(VARIANTS.length + 1));
     expect(t.ended, t.diag).toBe(true);
-    expect(t.replies.slice(0, -1).map(held), t.diag).toEqual(VARIANTS.map(() => true));
+    // OPTION-B: no reply is held back in the owner's own chat
+    expect({ read: t.replies.map(heldBack), stored: t.kept.map(heldBack) }, t.diag).toEqual({ read: [...VARIANTS, 0].map(() => false), stored: [...VARIANTS, 0].map(() => false) });
     // base: the harmless last reply is held back too
     expect({ read: t.replies.at(-1), stored: t.kept.at(-1) }, t.diag).toEqual({ read: "All set.", stored: "All set." });
-    for (const part of [V, V.toUpperCase(), V.slice(-8), V.slice(0, 9), V.split("").join(" "), W.split("").join(" "), ONE]) { expect(t.all).not.toContain(part); expect(t.log).not.toContain(part); }
-    // the log names why each was held: a code only
-    expect(heldLines(t.log)).toEqual(VARIANTS.map(() => "value"));
+    for (const part of [V, V.toUpperCase(), V.slice(-8), V.slice(0, 9), V.split("").join(" "), W.split("").join(" "), ONE]) expect(t.log).not.toContain(part);
+    // OPTION-B: nothing was held, so no [owner-held] line
+    expect(heldLines(t.log)).toEqual([]);
+  }, 180_000);
+
+  it("HS1 q1023-heldscan: the ids a tool printed after a masked region are read and stored; a hex digest line and a real key line repeated are held; the log names classes only", async () => {
+    const t = await turn("hs1", replies(4));
+    expect(t.ended, t.diag).toBe(true);
+    // base: every reply of the turn is held back, the id included; a hex digest never counts as an ordinary id (it may be the credential)
+    // OPTION-B: the digest line and the key line are shown too (label-only values, no provider shape)
+    expect({ read: t.replies.map(heldBack), stored: t.kept.map(heldBack) }, t.diag).toEqual({ read: [false, false, false, false], stored: [false, false, false, false] });
+    expect(t.replies[0]).toBe(`I created record ${LIST_UUID} for you.`);
+    for (const part of [...KEYBODY, KEYTAIL]) expect(t.log).not.toContain(part);
+    // each hold names why: the verdict, the class of the value repeated, the classes the turn masked (never a value)
+    const why = t.log.split("\n").flatMap(line => line.match(/\[owner-held\] reply on thread \S+ held back for the owner: (.*)$/)?.[1] ?? []);
+    // OPTION-B: nothing held, no hold line
+    expect(why.length, t.diag).toBe(0);
+    for (const line of why) for (const part of [...KEYBODY, KEYTAIL, LIST_UUID, LIST_SHA256]) expect(line).not.toContain(part);
   }, 180_000);
 
   for (const [script, count, parts] of [["h1pad", 2, [PADDED, PADDED.slice(0, 14)]], ["h1colon", 1, [LEFT]]] as const)
     it(`H1u ${script}: a value holding = or : under a marked label; each repeat of a part of it is held, the harmless reply after it is shown`, async () => {
       const t = await turn(script, replies(count + 1));
       expect(t.ended, t.diag).toBe(true);
-      expect(t.replies.slice(0, -1).map(held), t.diag).toEqual(Array.from({ length: count }, () => true));
+      // OPTION-B: no repeat is held back in the owner's own chat
+      expect({ read: t.replies.map(heldBack), stored: t.kept.map(heldBack) }, t.diag).toEqual({ read: Array.from({ length: count + 1 }, () => false), stored: Array.from({ length: count + 1 }, () => false) });
       expect({ read: t.replies.at(-1), stored: t.kept.at(-1) }, t.diag).toEqual({ read: NEXT, stored: NEXT });
-      for (const part of parts) { expect(t.all).not.toContain(part); expect(t.log).not.toContain(part); }
+      for (const part of parts) expect(t.log).not.toContain(part);
     }, 180_000);
 
   it("W3 prose that only names the secret is shown", async () => {
@@ -155,33 +186,37 @@ describe("1.0.22 cause B, real path: a later reply of a latched turn is held bac
   it("W5 cut 2 H2: a Claude resend with no reset (a streamed label completed as its value; a credential cut in two by the resend) is held after an earlier latch; the harmless reply after is shown", async () => {
     const t = await turn("w5", replies(3));
     expect(t.ended, t.diag).toBe(true);
-    expect(t.replies.slice(0, 2).map(held), t.diag).toEqual([true, true]);
+    // OPTION-B: no reply is held back in the owner's own chat
+    expect({ read: t.replies.map(heldBack), stored: t.kept.map(heldBack) }, t.diag).toEqual({ read: [false, false, false], stored: [false, false, false] });
     expect({ read: t.replies.at(-1), stored: t.kept.at(-1) }, t.diag).toEqual({ read: NEXT, stored: NEXT });
-    for (const value of [V, V2, V3]) { expect(t.all).not.toContain(value); expect(t.log).not.toContain(value); }
+    for (const value of [V, V2, V3]) expect(t.log).not.toContain(value);
   }, 180_000);
 
   it("W6 a value split across two replies (the first ends on its label, the second is the bare value) is held; the harmless reply after is shown", async () => {
     const t = await turn("w6", replies(3));
     expect(t.ended, t.diag).toBe(true);
-    expect(held(t.replies[1]), t.diag).toBe(true);
+    // OPTION-B: no reply is held back in the owner's own chat
+    expect({ read: t.replies.map(heldBack), stored: t.kept.map(heldBack) }, t.diag).toEqual({ read: [false, false, false], stored: [false, false, false] });
     expect({ read: t.replies.at(-1), stored: t.kept.at(-1) }, t.diag).toEqual({ read: NEXT, stored: NEXT });
-    for (const value of [V, V2]) { expect(t.all).not.toContain(value); expect(t.log).not.toContain(value); }
+    for (const value of [V, V2]) expect(t.log).not.toContain(value);
   }, 180_000);
 
   it("W7 a value a tool prints AFTER the latch: the reply that repeats it is held, the harmless reply after is shown", async () => {
     const t = await turn("w7", replies(2));
     expect(t.ended, t.diag).toBe(true);
-    expect(held(t.replies[0]), t.diag).toBe(true);
+    // OPTION-B: no reply is held back in the owner's own chat
+    expect({ read: t.replies.map(heldBack), stored: t.kept.map(heldBack) }, t.diag).toEqual({ read: [false, false], stored: [false, false] });
     expect({ read: t.replies.at(-1), stored: t.kept.at(-1) }, t.diag).toEqual({ read: "ok, that is everything.", stored: "ok, that is everything." });
-    for (const value of [V, V2]) { expect(t.all).not.toContain(value); expect(t.log).not.toContain(value); }
+    for (const value of [V, V2]) expect(t.log).not.toContain(value);
   }, 180_000);
 
   it("H2 an indented config with two credentials in a tool result: a reply that repeats the second one bare is held, and the first; the harmless reply after is shown", async () => {
     const t = await turn("h2", replies(3));
     expect(t.ended, t.diag).toBe(true);
-    expect(t.replies.slice(0, 2).map(held), t.diag).toEqual([true, true]);
+    // OPTION-B: no reply is held back in the owner's own chat
+    expect({ read: t.replies.map(heldBack), stored: t.kept.map(heldBack) }, t.diag).toEqual({ read: [false, false, false], stored: [false, false, false] });
     expect({ read: t.replies.at(-1), stored: t.kept.at(-1) }, t.diag).toEqual({ read: NEXT, stored: NEXT });
-    for (const value of ["moonlight", "sunshine"]) { expect(t.all).not.toContain(value); expect(t.log).not.toContain(value); }
+    for (const value of ["moonlight", "sunshine"]) expect(t.log).not.toContain(value);
   }, 180_000);
 
   // FABLE design review M1: 1.0.21 already withholds the error row of a latched turn; design 5.3 would have OPENED it. Not taken in
@@ -206,13 +241,13 @@ describe("1.0.22 cause B, real path: a later reply of a latched turn is held bac
   it("W12 FOLD-10 real path: the owner alone sees the harmless reply at once with no hold card; his held reply logs no [redact] line", async () => {
     const t = await turn("f10", replies(2));
     expect(t.ended, t.diag).toBe(true);
-    expect(held(t.replies[0]), t.diag).toBe(true);
+    // OPTION-B: the repeat is not held back either, so no held row at all
+    expect({ read: t.replies.map(heldBack), stored: t.kept.map(heldBack) }, t.diag).toEqual({ read: [false, false], stored: [false, false] });
     expect({ first: t.first.at(-1), read: t.replies.at(-1), stored: t.kept.at(-1) }, t.diag).toEqual({ first: DONE, read: DONE, stored: DONE });
-    expect(t.read.filter(m => m.card?.held || m.text === REPLY_WITHHELD).length, t.diag).toBe(1);
+    expect(t.read.filter(m => m.card?.held || m.text === REPLY_WITHHELD).length, t.diag).toBe(0);
     const mine = t.log.split("\n").filter(line => line.includes(`reply on thread ${t.bot.threadId} `));
     expect(mine.filter(line => line.includes("[redact] reply on thread")), t.log.slice(-2000)).toEqual([]);
-    expect(heldLines(mine.join("\n"))).toEqual(["value"]);
-    expect(t.all).not.toContain(V);
+    expect(heldLines(mine.join("\n"))).toEqual([]);
     expect(t.log).not.toContain(V);
   }, 180_000);
 

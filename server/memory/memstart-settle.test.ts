@@ -130,7 +130,7 @@ describe("MEMSTART D / T11 observes existing settle exits", () => {
     expect(match).not.toBeNull();
     expect(Number(match![1])).toBeLessThan(2_000);
     expect(count("SELECT count(*) AS n FROM memory_deny_pending")).toBe(0);
-    expect(count("SELECT count(*) AS n FROM memory_deny_line WHERE revoke_id=1")).toBe(1);
+    expect(count("SELECT count(*) AS n FROM memory_deny_point WHERE revoke_id=1")).toBe(1);
     expect(markerWorkPending(f.db)).toBe(false);
   });
 

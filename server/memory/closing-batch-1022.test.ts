@@ -79,8 +79,8 @@ function walkFixture05b(): WritetimeFixture {
   const fx = new WritetimeFixture().cert(false);
   fx.db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;");
   fx.db.exec("BEGIN");
-  const line = fx.db.prepare("INSERT OR IGNORE INTO memory_deny_line(thread_id,lsn,revoke_id,mark_lsn,reason) VALUES(?,?,?,?,'delete-conversation')");
-  const mem = fx.db.prepare("INSERT OR IGNORE INTO memory_deny_memory(kind,id,version,revoke_id) VALUES('record',?,0,?)");
+  const line = fx.db.prepare("INSERT OR IGNORE INTO memory_deny_point(thread_id,lsn,revoke_id,mark_lsn,reason) VALUES(?,?,?,?,'delete-conversation')");
+  const mem = fx.db.prepare("INSERT OR IGNORE INTO memory_deny_object(kind,id,version,revoke_id) VALUES('record',?,0,?)");
   const reached = fx.db.prepare("INSERT OR IGNORE INTO memory_revoke_reached(revoke_id,thread_id,from_lsn) VALUES(?,?,?)");
   for (let i = 0; i < STORE; i++) {
     const old = 1000 + (i % 64);
@@ -99,7 +99,7 @@ function walkFixture05b(): WritetimeFixture {
   fx.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
   return fx;
 }
-const marks05 = (fx: WritetimeFixture) => Number(fx.db.prepare("SELECT (SELECT count(*) FROM memory_deny_line WHERE revoke_id=1)+(SELECT count(*) FROM memory_deny_memory WHERE revoke_id=1) AS n").get()!.n);
+const marks05 = (fx: WritetimeFixture) => Number(fx.db.prepare("SELECT (SELECT count(*) FROM memory_deny_point WHERE revoke_id=1)+(SELECT count(*) FROM memory_deny_object WHERE revoke_id=1) AS n").get()!.n);
 /** CLOSING-1022 TURN-05B: turns arriving at random real times, from another thread on their own connection (a turn's write queues behind the
  * runner's write lock exactly as the server's does): every 4-20 ms for `ms` of real time, BEGIN IMMEDIATE (the write lock) then ROLLBACK
  * (nothing written, so the runner's own log measure is never refused); each arrival's wait for the lock, ms. */
@@ -139,7 +139,7 @@ function commitMeter(db: WritetimeFixture["db"]): { bytes: () => number; commits
 const meters = new WeakMap<WritetimeFixture["db"], { bytes: () => number; commits: () => number }>();
 const commitMeterTotal = (fx: WritetimeFixture) => meters.get(fx.db)!.bytes();
 const pendingStands = (fx: WritetimeFixture) => Boolean(fx.db.prepare("SELECT 1 FROM memory_deny_pending WHERE revoke_id=1 UNION ALL SELECT 1 FROM memory_deny_pending_scope WHERE revoke_id=1 LIMIT 1").get());
-const marked = (fx: WritetimeFixture) => Number(fx.db.prepare("SELECT count(*) AS n FROM memory_deny_line WHERE revoke_id=1").get()!.n);
+const marked = (fx: WritetimeFixture) => Number(fx.db.prepare("SELECT count(*) AS n FROM memory_deny_point WHERE revoke_id=1").get()!.n);
 /** Runs the walk on an idle minute until its '*' rows are gone (or `capMs` of runner time): fake minutes, log bytes, commits, rows. */
 async function idleWalk(fx: WritetimeFixture, capMs = 20 * 60_000, opts: { rows?: (fx: WritetimeFixture) => number; sliceMs?: number } = {}): Promise<{ ms: number; bytes: number; commits: number; rows: number; done: boolean; maxMinuteBytes: number }> {
   ledgerIdle(() => true);

@@ -1,3 +1,4 @@
+import { isSkillSwitchAction } from "../../shared/skill-request";
 import { BotReviewSheet } from './BotReviewSheet';
 import { BotCallFields } from './BotCallFields';
 // The approval box: what the bot wants to do, and three ways to answer.
@@ -279,6 +280,9 @@ function automationUndoOffered(card: NonNullable<Message["card"]>, now = Date.no
 const SKILL_SETTLED_LABEL = {
   create: "Skill enabled",
   update: "Skill updated",
+  turn_on: "Skill turned on",
+  turn_off: "Skill turned off",
+  delete: "Skill deleted",
 } as const;
 
 /** Kept here for the callers that import it from the card. */
@@ -316,7 +320,11 @@ export function ApprovalCard({
   const routineSettledLabel = !routineAction ? undefined
     : isWebhookRequest ? (routineAction === "run_now" ? undefined : t(WEBHOOK_SETTLED_LABEL[routineAction]))
       : ROUTINE_SETTLED_LABEL[routineAction];
-  const skillSettledLabel = skillAction ? SKILL_SETTLED_LABEL[skillAction] : undefined;
+  const switching = isSkillSwitchAction(skillAction);
+  const skillSettledLabel = skillAction === "delete" && (/^(collection|library):/.test(card.skillRequest?.source ?? "") || card.subtitle?.startsWith("Your other bots and the shared copy keep it."))
+    ? t("approval.skillTakenOff") : skillAction === "turn_on" ? t("approval.skillTurnedOn")
+    : skillAction === "turn_off" ? t("approval.skillTurnedOff") : skillAction === "delete" ? t("approval.skillDeleted")
+    : skillAction ? SKILL_SETTLED_LABEL[skillAction] : undefined;
   // The one-time "use this computer" question (server/host-computer-consent.ts)
   // is not a tool call: it reads as a sentence with a plain explanation.
   const isHostConsent = card.tool === "local_computer_consent";
@@ -328,7 +336,7 @@ export function ApprovalCard({
     ? isWebhookRequest ? routineAction === "create" ? "create_webhook" : "manage_webhook"
       : routineAction === "create" ? "schedule_routine" : "manage_routine"
     : isSkillRequest
-      ? skillAction === "update" ? "update_skill" : "stage_skill"
+      ? switching ? "switch_skill" : skillAction === "update" ? "update_skill" : "stage_skill"
     : card.tool;
   // An engine's request, said in plain words (shared/approval-plain.ts).
   // Until they load, an ACP "other" request reads "wants to use a tool" with
@@ -348,6 +356,7 @@ export function ApprovalCard({
         <div className="text-[15px] font-semibold text-ink">
           {isHostConsent
             ? `${bot ? `@${bot.name}` : "This bot"} wants to use this computer`
+            : switching ? card.title
             : card.tool === "browser_extension_action" && card.title ? card.title
             : <>{bot ? `${bot.name} wants to ` : "Wants to "}{(delegation && knownToolAction(displayTool ?? "other", card.subtitle ?? "", peerTarget ? { who: peerTarget } : undefined)) || plain?.action || (plainReady && (displayTool === "other") && knownToolAction("other", card.subtitle ?? "")) || toolLabel(displayTool)}</>}
         </div>
@@ -373,7 +382,7 @@ export function ApprovalCard({
             preClassName="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-inset px-3 py-2 font-mono text-[12.5px] leading-relaxed text-ink"
             bare
           />
-          {card.skillRequest && <SkillRequestPreview request={card.skillRequest} />}
+          {card.skillRequest && (!settled || card.skillRequest.preview) && <SkillRequestPreview request={card.skillRequest} messageId={message.id} />}
           </>
         )}
       </details>
@@ -418,7 +427,7 @@ export function ApprovalCard({
           </>
         ) : settled ? (
           <>
-            <X size={14} /> {isRoutineRequest || isSkillRequest ? "Cancelled" : isHostConsent ? "Not allowed" : t("ux.l1.outcome.denied")}
+            <X size={14} /> {switching ? t("approval.skillNotChanged") : isRoutineRequest || isSkillRequest ? "Cancelled" : isHostConsent ? "Not allowed" : t("ux.l1.outcome.denied")}
           </>
         ) : card.dismissed ? (
           // closed without an answer: the same words as a stopped wait

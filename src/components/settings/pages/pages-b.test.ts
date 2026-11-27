@@ -59,11 +59,11 @@ describe("About and help (page 13)", () => {
 
 describe("Connected apps (page 8)", () => {
   const cards = connectionsCards({ desktop: true, cloud: false });
-  it("lists every registered card once; Simple has the apps and tools cards, Advanced adds bot email and phone calls", () => {
+  it("lists every registered card once; Simple has the apps and tools cards, Advanced adds bot email and Claude Code import", () => {
     expect(pageCardProblems("connections", [...cards, ...channelsCards({ desktop: true })], SETTINGS_CARDS)).toEqual([]);
     expect(ids(visibleCards(cards, "simple").shown)).toEqual(["connections.apps", "connections.mcp"]);
-    expect(visibleCards(cards, "simple").hidden).toBe(3);
-    expect(ids(visibleCards(cards, "advanced").shown)).toEqual(["connections.apps", "connections.bot-email", "connections.mcp", "connections.claude-code", "connections.phone-calls"]);
+    expect(visibleCards(cards, "simple").hidden).toBe(2);
+    expect(ids(visibleCards(cards, "advanced").shown)).toEqual(["connections.apps", "connections.bot-email", "connections.mcp", "connections.claude-code"]);
   });
   it("on a phone keeps every card and its computer-action stub, including app and email readouts", () => {
     for (const card of connectionsCards({ desktop: false, cloud: false })) expect(html(card.render() as never), card.id).toContain("data-settings-stub");

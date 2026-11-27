@@ -8,8 +8,10 @@ import { browserBundlePaths, browserBundleSpec } from "./browser-bundle-release.
 // with the signed 0.1.53 bundle. No x64 or general Mach-O normalization is implied.
 export const MAC_BROWSER_PAYLOADS = {
   engine: { signatureCommand: 2200, signatureOffset: 12365616, linkeditCommand: 1600, payloadSha256: "c9b6cfe2018396161f02b8b81580fd7fd25ff2c0c5cef30726d009d8d90c25b5" },
-  chrome: { signatureCommand: 9176, signatureOffset: 165593360, linkeditCommand: 3352, payloadSha256: "103235dc0c917ffbaa9a45cc261e4e6ad20466751c5752debed96d7fa70a22b0" },
+  chrome: { signatureCommand: 9680, signatureOffset: 177561904, linkeditCommand: 3752, payloadSha256: "8a0bf263e93cc60b85e2493349aadf861a1e5f281a809b53caafbce575f86dda" },
 } as const;
+/** Size of the pinned chrome-headless-shell arm64 executable (Chrome for Testing 158), as shipped signed. */
+export const MAC_CHROME_EXECUTABLE_BYTES = 178949264;
 type Image = keyof typeof MAC_BROWSER_PAYLOADS;
 const sha = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 
@@ -135,7 +137,7 @@ export function packagedMacBrowserState(resources: string, currentExecutable = p
     if (JSON.stringify(recorded) !== JSON.stringify(spec) || !Array.isArray(files)) return "failed";
     for (const [image, file, relative, rawHash, rawSize] of [
       ["engine", paths.engine, spec.engine.executable, spec.engine.sha256, spec.engine.bytes],
-      ["chrome", paths.chrome, spec.chrome.executable, spec.chrome.executableSha256, 166887216],
+      ["chrome", paths.chrome, spec.chrome.executable, spec.chrome.executableSha256, MAC_CHROME_EXECUTABLE_BYTES],
     ] as const) {
       const records = files.filter((entry: { path?: unknown }) => entry?.path === relative);
       if (records.length !== 1 || records[0].kind !== "file" || records[0].sha256 !== rawHash || records[0].bytes !== rawSize) return "failed";

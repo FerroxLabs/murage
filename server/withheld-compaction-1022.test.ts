@@ -239,9 +239,15 @@ describe("1.0.22 withheld-compaction: a discarded or compacted attempt of a clea
     expect(read.some(m => isMarked(shown(m))), rowsLine(read)).toBe(true);
   }, 120_000);
 
-  it("C2 privacy: an open label head held by a discarded attempt still holds the turn; the value it may name is never shown or stored", async () => {
+  // q1023-ownermask (MAIN-RULING 2026-11-26T19:04:19Z, option B): this is the owner's own direct chat and LABELLED_VALUE is a label-only
+  // value (no credential shape), so the owner reads his bot's words and no reply row is the held-back line. Replaces the 1.0.22
+  // expectation (the value in no row, a marked row in the read). Shared audiences keep the hold (owner-mask-1023.test.ts W-OM3).
+  // MAIN-RULING 2026-11-26T23:37:25Z W9 (supersedes "reads the value word for word"): LABELLED_VALUE stands right after a credential
+  // label (`password**:`), so the owner chat masks it IN PLACE: still never the held-back line, the value absent, a redacted mark shown
+  it("C2 owner chat (option B + W9): an open label head held by a discarded attempt no longer holds the owner's reply; the labelled value is masked in place", async () => {
     const { read, stored } = await ownerTurn("Label head row", "labelopen");
-    expect([...read, ...stored].map(shown).join("\n"), rowsLine(read)).not.toContain(LABELLED_VALUE);
-    expect(read.some(m => isMarked(shown(m))), rowsLine(read)).toBe(true);
+    const replies = (rows: any[]) => rows.filter(m => m.role === "bot" && m.kind === "text").map(m => String(m.text ?? ""));
+    expect({ read: replies(read).filter(text => text === REPLY_WITHHELD), stored: replies(stored).filter(text => text === REPLY_WITHHELD) }, rowsLine(read)).toEqual({ read: [], stored: [] });
+    expect({ clear: [...read, ...stored].map(shown).join("\n").includes(LABELLED_VALUE), marked: replies(read).some(text => /«redacted \d+ chars»/.test(text)) }, rowsLine(read)).toEqual({ clear: false, marked: true });
   }, 120_000);
 });

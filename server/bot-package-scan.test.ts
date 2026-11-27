@@ -33,6 +33,18 @@ describe("selected package content scan", () => {
     expect(scanBotPackageContents(tooMany)).toMatchObject({ blocked: true, truncated: true });
     expect(scanBotPackageContents([{ path: "large.txt", content: new Uint8Array(MAX_BOT_PACKAGE_EXPANDED_BYTES + 1) }])).toMatchObject({ blocked: true, truncated: true });
   });
+  it("counts each grouped review match against the finding limit", () => {
+    const scan = (count: number) => scanBotPackageContents([
+      { path: "manifest.json", content: JSON.stringify({ notes: "See ~/notes\n".repeat(count) }) },
+    ]);
+    for (const [count, blocked] of [[1000, false], [1001, true]] as const) {
+      const result = scan(count);
+      expect(result).toMatchObject({ blocked, truncated: blocked, reviewRequired: true });
+      expect(result.findings).toEqual([
+        expect.objectContaining({ rule: "machine-local-path", count: 1000, evidence: "~/notes" }),
+      ]);
+    }
+  });
   it("caps findings and sanitizes credential-bearing or local finding paths", () => {
     const secret = "sk-" + "F".repeat(40);
     const result = scanBotPackageContents([{ path: `${secret}.txt`, content: "Bearer fake_canary_token_1234567890\n".repeat(1100) }]);

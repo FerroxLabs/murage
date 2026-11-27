@@ -77,7 +77,7 @@ export interface DeletionLeftover { what: string; where: string }
 export const ENGINE_LABEL: Readonly<Record<string, string>> = {
   fuigoAgent: "Fuigo", grokAgent: "Grok", claudeAgent: "Claude Code", codex: "Codex", piAgent: "Pi", opencodeGo: "OpenCode",
   geminiAgent: "Gemini CLI", qwenAgent: "Qwen Code", kimiAgent: "Kimi", cursorAgent: "Cursor", droidAgent: "Droid",
-  antigravityAgent: "Antigravity", hermesAgent: "Hermes", openclawAgent: "OpenClaw", clineAgent: "Cline", museCode: "Muse Code", deepseekAgent: "DeepSeek Harness", copilotAgent: "GitHub Copilot", customAcp: "your custom engine",
+  antigravityAgent: "Antigravity", hermesAgent: "Hermes", openclawAgent: "OpenClaw", clineAgent: "Cline", commandCodeAgent: "Command Code", kiroAgent: "Kiro", ompAgent: "OMP", devinAgent: "Devin", museCode: "Muse Code", deepseekAgent: "DeepSeek Harness", copilotAgent: "GitHub Copilot", customAcp: "your custom engine",
 };
 const engineLabel = (kind: string) => ENGINE_LABEL[kind] ?? "An engine";
 /** The driver kind whose label names an engine (codex -> Codex, grok -> Grok). */
@@ -435,6 +435,8 @@ export interface DeletionServiceOptions {
   /** New turns on these homes wait from this moment, in one synchronous step, and until the returned function is called. Before the port
    * opens nothing runs, so there is nothing to wait for: a crash journal is repaired before any turn can read the file it names. */
   holdHomesNow?: (homes: DeletionEngineHome[]) => () => void;
+  /** Boot records share this gate even when attachment indexing wakes them before the boot pass. */
+  bootSettled?: () => Promise<void>;
   /** What is owed to the owner changed (a notice appeared, changed or went away). */
   onOwed?: (notices: OwnerNotice[], rev: number) => void;
   /** How long a home that keeps changing is left alone before it is planned again (default 10 s). */
@@ -588,6 +590,12 @@ export class ConversationDeletions {
   private recovery: Promise<void> = Promise.resolve();
   private bootRelease: (() => void) | undefined;
   private resumed = false;
+  private bootPreparation: Promise<void> | undefined;
+
+  // Both callers share the original startup deadline.
+  private waitForBootPreparation(): Promise<void> | undefined {
+    return this.bootPreparation ??= this.options.bootSettled?.();
+  }
 
   /** The attachment-name index has reached every row (or a later pass cleared deferrals): decide the files a deletion had to keep, now,
    * without a restart. Returns how many records it finished. A deletion that fails here stays pending for the next pass or the next boot. */
@@ -1733,6 +1741,7 @@ export class ConversationDeletions {
     let running = this.preparing.get(entry.id);
     if (!running) {
       running = (async () => {
+        await this.waitForBootPreparation();
         for (const threadId of entry.threadIds) this.prepareRows?.(threadId);
         await this.options.forgetThreads?.(entry.threadIds.filter((id) => ID.test(id)));
         this.unprepared.delete(entry.id);
@@ -1742,7 +1751,7 @@ export class ConversationDeletions {
     return running;
   }
 
-  /** The rows of every boot record, one per turn of the event loop, straight after the first health answer. */
+  /** The rows of every boot record, one per turn of the event loop. */
   async prepareBoot(ids: readonly string[]): Promise<void> {
     for (const id of ids) {
       const entry = this.unprepared.get(id);
@@ -1797,13 +1806,13 @@ export class ConversationDeletions {
     return finished;
   }
 
-  /** The rest of the start-up pass, once, after the port is open: the rows now, the engine work once the start's own work has settled. */
-  async resumeAfterBoot(ids: readonly string[], settled: () => Promise<void>): Promise<void> {
+  /** Triage keeps the records hidden while startup writes settle, so resumed deletes do not fill the WAL alongside them. */
+  async resumeAfterBoot(ids: readonly string[]): Promise<void> {
     if (this.resumed) return;
     this.resumed = true;
     try {
+      await this.waitForBootPreparation();
       await this.prepareBoot(ids);
-      await settled();
     } catch (error) {
       console.error("conversation deletion: the start-up pass stopped", error);
     }

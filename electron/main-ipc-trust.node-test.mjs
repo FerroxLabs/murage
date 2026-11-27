@@ -512,7 +512,7 @@ test("main.mjs routes its registrars and the main window through the B6 policy",
 
   const start = source.indexOf("function createWindow(");
   const createWindow = source.slice(start, source.indexOf("\n}\n", start));
-  assert.match(createWindow, /preload: path\.join\(__dirname, "preload\.cjs"\),\s*\/\/[^\n]*\n\s*additionalArguments: \[\.\.\.rendererOriginArguments\(trustedRendererOrigin\(\)\), \.\.\.\(cloudHome \? \["--murage-cloud=1"\] : \[\]\)\],/);
+  assert.match(createWindow, /preload: path\.join\(__dirname, "preload\.cjs"\),\s*\/\/[^\n]*\n\s*additionalArguments: \[\.\.\.rendererOriginArguments\(trustedRendererOrigin\(\)\), \.\.\.\(cloudHome \? \["--murage-cloud=1"\] : \[\]\), \.\.\.\(process\.mas \|\| process\.windowsStore \? \["--murage-store=1"\] : \[\]\)\],/);
   assert.match(createWindow, /win\.webContents\.on\("will-navigate", navigationGuard\.willNavigate\);/);
   assert.match(createWindow, /win\.webContents\.on\("will-redirect", navigationGuard\.willRedirect\);/);
   assert.match(createWindow, /createMainNavigationGuard\(\{\s*origin: trustedRendererOrigin,/);

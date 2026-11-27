@@ -1,3 +1,4 @@
+import { isSkillSwitchAction } from "../../shared/skill-request";
 // Call mode — the bot on the line.
 //
 // The loop is deliberately HALF-DUPLEX: the microphone is live only when
@@ -2160,7 +2161,9 @@ export function Call({
         submitted: false,
       };
       spokenIds.current.add(approval.message.id);
-      const skillPrompt = approval.message.card?.skillRequest?.action === "update"
+      const skillPrompt = isSkillSwitchAction(approval.message.card?.skillRequest?.action)
+        ? `${approval.message.card?.title} Open this chat to review the complete skill. You can say no to deny it.`
+        : approval.message.card?.skillRequest?.action === "update"
         ? `${bot.name} wants to update a learned skill. Open this chat to review the complete skill before replacing the current version. You can say no to deny it.`
         : `${bot.name} wants to enable a new learned skill. Open this chat to review the complete skill before enabling it. You can say no to deny it.`;
       // Rule 83c: with more than one waiting the count leads and the owner is

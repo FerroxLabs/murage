@@ -35,6 +35,7 @@ import { isOwnUnasked, OWN_WEB_SEARCH_TOOL, ownWebSearchRunsUnasked } from "../.
 import { ABSENT_PINS } from "../../shared/arg-vocabulary.ts";
 import { GATE_MESSAGE_BYTES, HOOK_LIVENESS_MS } from "../../shared/scan-limits.ts";
 import type { McpMountRecord } from "../../shared/mount-identity.ts";
+import type { PhoneAskTurn } from "../phone-calls/contracts.ts";
 import { phoneAskLine } from "./phone-tool-schemas.ts";
 
 export { HOOK_LIVENESS_MS };
@@ -469,7 +470,9 @@ export function writeHookFiles(scopedHome: string, socketPath: string, token: st
 
 /** Rule 68a: the config.toml copy without the owner's `hooks` table (the `[hooks]` definitions, `[hooks.state]`, the owner's trust
  *  records, and any top-level `hooks.*` key or inline `hooks = {...}`), so no owner hook is defined, trusted or runnable in a bot's
- *  scope. Murage's own trust write lands in the copy afterwards. Everything else is kept byte for byte. */
+ *  scope. Murage's own trust write lands in the copy afterwards. The owner's top-level `notify` program goes too (1.0.22 q1022-winterry):
+ *  Codex runs it after every turn, and a Windows Codex app that set it to itself brought its own window up over Murage on a bot's turn.
+ *  Everything else is kept byte for byte. */
 export function stripOwnerHooks(toml: string): string {
   const lines = toml.split("\n");
   const out: string[] = [];
@@ -492,7 +495,7 @@ export function stripOwnerHooks(toml: string): string {
       continue;
     }
     if (dropping) continue;
-    if (!inTable && /^hooks(\s*\.|\s*=)/.test(line)) {
+    if (!inTable && /^(hooks(\s*\.|\s*=)|(notify|"notify"|'notify')\s*=)/.test(line)) {
       depth = Math.max(0, bracketBalance(line.slice(line.indexOf("=") + 1)));
       continue;
     }
@@ -1027,6 +1030,7 @@ export type HookRoute =
   | { route: "ask"; tool: string; summary: string; toolCall: { name: string; input?: unknown }; toolInputMissing?: string; cwd?: string; destinations?: string[]; command?: string; filePaths?: string[]; localHold?: string };
 
 export interface RouteContext {
+  phoneTurn?: PhoneAskTurn;
   /** No limits bypasses no producer: the broker reads the full input. */
   noLimits?: true;
   /** F4: the mounts this app-server loads; undefined = unstated, so no MCP call is proven. */
@@ -1094,7 +1098,7 @@ export function routeDelivery(delivery: HookDelivery, ctx: RouteContext): HookRo
     // name as mounted or as Codex writes it. Two records that fit the same written name prove nothing.
     const matches = (ctx.mounts ?? []).filter((r) => r.engineName === server || codexToolServerName(r.engineName) === server);
     // BOT-CALLS-1020 3f: the phone call card line (number, goal, details, limits, when, language, revision)
-    const ask = (asName = name): HookRoute => ({ route: "ask", tool: tool || name, summary: phoneAskLine(name, input) ?? (tool || name), toolCall: { name: asName, ...(delivery.tool_input === undefined ? {} : { input: delivery.tool_input }) },
+    const ask = (asName = name): HookRoute => ({ route: "ask", tool: tool || name, summary: phoneAskLine(name, input, ctx.phoneTurn) ?? (tool || name), toolCall: { name: asName, ...(delivery.tool_input === undefined ? {} : { input: delivery.tool_input }) },
       ...(delivery.tool_input === undefined ? { toolInputMissing: "tool_input" } : {}) });
     // CODEX-WEB-1020: the ChatGPT apps web tool, on a turn where no mount has that server's name and Murage's own agents mount
     // is proven once, is denied with the working tool's name (never allowed, never a card)

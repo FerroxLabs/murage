@@ -433,11 +433,13 @@ posixOnly("ACP steer final writer", () => {
     const source = readFileSync(new URL("./drivers/acp/core.ts", import.meta.url), "utf8");
     expect(source.replace(/\s+/g, " ")).toContain(`if (steerWrite) return emitEngineWire(beforeWrite, wire, write, () => {
       if (turnHalted()) throw new Error("ACP_TURN_STOPPED");
+      checkTrustEpoch();
       if (!beforeWrite) throw new Error("MEMORY_CONTEXT_REVOKED");
       beforeWrite();
     });
     return fencedSubmit(turn, write, wire, () => {
       if (turnHalted()) throw new Error("ACP_TURN_STOPPED");
+      checkTrustEpoch();
       fenceBeforeWrite(fence, state, obj, settleHalted);
     });
     } catch (error) { if (!steerWrite) submissionRefused = true; throw error; }`.replace(/\s+/g, " "));
@@ -451,7 +453,8 @@ posixOnly("ACP steer final writer", () => {
       ts.forEachChild(node, walk);
     };
     walk(tree);
-    expect(callers).toEqual(['request("session/prompt", { sessionId, prompt: [{ type: "text", text }] }, undefined, acpPromptIdleTimeoutMs(), undefined, undefined, undefined, beforeWrite, true)']);
+    // design-1022-grokwarm B3: the steer prompt carries its prompt id when this dispatch classifies frames (flag ON + capability)
+    expect(callers).toEqual(['request("session/prompt", { sessionId, prompt: [{ type: "text", text }], ...(pscope.on ? promptMetaOf() : {}) }, undefined, acpPromptIdleTimeoutMs(), undefined, undefined, undefined, beforeWrite, true)']);
   });
 });
 

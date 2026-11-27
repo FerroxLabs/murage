@@ -106,6 +106,24 @@ it("REDACT-1020-2b a shared audience: the engine's words stay withheld and the r
   expect(JSON.stringify(card)).not.toContain("memory was not ready");
 });
 
+it("EMPTYRESP-1022-R a routine run's error whose reason is withheld reads Murage's line for its engine kind (shared audience)", async () => {
+  {
+    const { run } = await routineRun(false, [
+      { type: "runtime.error", message: MEMORY_LINE, errorKind: "empty_response" } as Partial<RuntimeEvent>,
+      { type: "turn.completed", ok: false, stopReason: "error" },
+    ]);
+    expect(run.error).toBe("The model thought it through but sent no reply. Try again or switch model.");
+  }
+});
+
+it("EMPTYRESP-1022-R2 the routine's failed card carries the same engine-kind line", async () => {
+  const { card } = await routineRun(false, [
+    { type: "runtime.error", message: MEMORY_LINE, errorKind: "empty_response" } as Partial<RuntimeEvent>,
+    { type: "turn.completed", ok: false, stopReason: "error" },
+  ]);
+  expect(card.error).toBe("The model thought it through but sent no reply. Try again or switch model.");
+});
+
 it("REDACT-1020-3 privacy: an error that carries a secret stays redacted even for the owner", async () => {
   const secret = "api_key=" + "FIXTURESECRET123456";
   const { run, card } = await routineRun(true, [

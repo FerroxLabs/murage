@@ -67,11 +67,33 @@ it('C23-W3 an owner steer while the session is checking:pending is steered: no r
   expect(continuationResetCounts()).toEqual([]);
   expect(logged(warn)).not.toMatch(/continuation reset|steer-refused session-invalid/);
   expect(logged(warn)).toContain('memory steer kept thread=thread engine=engine reason=checking:pending');
-  // the session's hold is not consumed: the next owner turn still keeps it under the same verdict (continuation kept, resumed)
+  // the session's hold is not consumed
   expect(lose).not.toHaveBeenCalled();
+  // FLIPPED by 1.0.23 q1023-denyfable (MAIN-RULING 2026-11-26T20:15:28Z "owner turns use the last settled view"): the next owner turn's own
+  // check asserted { reason: 'checking:pending', kept: true } here (resumed with nothing remembered added). That turn now reads no pending
+  // window: its check proves the session, and nothing is "kept".
   const why: { reason?: string; kept?: boolean } = {};
   expect(continuationMemoryRevoked(LineageAllowance.turn(), key.threadId, key.driverInstance, key.nativeSession, accessFor().access, why, true)).toBe(false);
-  expect(why).toEqual({ reason: 'checking:pending', kept: true });
+  expect(why).toEqual({});
+});
+
+// 1.0.23 q1023-denyfable: the running receipt of the owner's OWN turn (index.ts marks it: memoryReceipt.ownersTurn() when ownerMayKeepPending)
+// reads the last settled view, so under the same pending window it holds and the steer needs no owner rule; a receipt not so marked (any
+// other turn in the owner's chat: outside input, a hand-off) still reads pending and is deferred without the rule (C23-W3b below, unchanged).
+it('C23-W3o the owner turn\'s own receipt holds under a pending window: steered with or without the owner rule, no kept line, no reset', async () => {
+  const w = session();
+  w.f.pending('thread', 1);
+  const plain = await runningReceipt();
+  expect(plain.steerState()).toBe('pending');
+  const receipt = await runningReceipt();
+  // (optional call: on a tree without the method the row fails at its own assertion below, not on a missing method)
+  (receipt as unknown as { ownersTurn?: () => void }).ownersTurn?.();
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  expect(receipt.steerState()).toBe('holds');
+  expect(door(receipt, false)).toBe(true);
+  expect(door(receipt, true)).toBe(true);
+  expect(continuationResetCounts()).toEqual([]);
+  expect(logged(warn)).not.toMatch(/continuation reset|steer-refused|memory steer kept|memory steer deferred/);
 });
 
 it('C23-W3b a steer under checking:pending that the owner rule does not cover (not an owner turn, or a quote) is deferred, never counted as a reset', async () => {

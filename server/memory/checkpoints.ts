@@ -57,8 +57,10 @@ export function supersededThreadCheckpoint(id: string, version: number, access: 
   return Boolean(db.prepare("SELECT 1 FROM memory_records WHERE id=? AND version>? AND state='active' ORDER BY version DESC LIMIT 1").get(id,version));
 }
 
-/** Discovery selects one head; exact citation lookup deliberately does not use this filter. */
-export const CURRENT_CHECKPOINT_SQL = `NOT EXISTS(SELECT 1 FROM memory_checkpoint_members cm WHERE cm.record_id=r.id AND NOT EXISTS(SELECT 1 FROM memory_checkpoint_heads ch WHERE ch.family_id=cm.family_id AND ch.record_id=r.id AND ch.record_version=r.version AND ch.state='active'))`;
+/** Discovery selects one head; exact citation lookup deliberately does not use this filter. The text lives in checkpoint-sql.ts (a module
+ * with no imports): this file imports database.ts, whose imports reach policy.ts and oneindex.ts, and oneindex.ts reads the constant while
+ * its module is evaluated, so a start that enters here first (memory/worker.ts through eligibility.ts) met it uninitialised. */
+export { CURRENT_CHECKPOINT_SQL } from "./checkpoint-sql.ts";
 /** Owner history shows one archived family entry so its exact head can be restored.
  * Retrieval still requires the active selection predicate above. */
 export const DISPLAY_CHECKPOINT_SQL = `NOT EXISTS(SELECT 1 FROM memory_checkpoint_members cm WHERE cm.record_id=r.id AND NOT EXISTS(SELECT 1 FROM memory_checkpoint_heads ch WHERE ch.family_id=cm.family_id AND ((ch.record_id=r.id AND ch.record_version=r.version) OR (ch.state='archived' AND ch.sequence=cm.sequence AND r.version=(SELECT max(cr.version) FROM memory_records cr WHERE cr.id=r.id)))))`;

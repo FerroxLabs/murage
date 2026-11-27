@@ -1,3 +1,4 @@
+import { recordImpliedSql } from "./deny-rule.ts";
 import { type Partition, partitionScopeKey, isHomePartition } from "../execution-audience.ts";
 import { teamMemoryKey } from "../team-identities.ts";
 import { notebookRoot } from "../workspace.ts";
@@ -178,7 +179,8 @@ const KEEPABLE_CHUNK=`SELECT r.version FROM memory_records r WHERE r.id=?1 AND r
   AND (SELECT count(*) FROM memory_evidence e WHERE e.record_id=r.id AND e.record_version=r.version)=1
   AND EXISTS (SELECT 1 FROM memory_evidence e WHERE e.record_id=r.id AND e.record_version=r.version AND e.source_id=?2 AND e.source_revision=?3)
   AND NOT EXISTS (SELECT 1 FROM memory_tombstones t WHERE t.target_type='record' AND t.target_id=r.id)
-  AND NOT EXISTS (SELECT 1 FROM memory_deny_memory d WHERE d.kind='record' AND d.id=r.id AND d.version IN (0,r.version))`;
+  AND NOT EXISTS (SELECT 1 FROM memory_deny_object d WHERE d.kind='record' AND d.id=r.id AND d.version IN (0,r.version))
+  AND ${recordImpliedSql("r.id","r.version",false)}=0`;
 /** `retryLater`: the tracked sync and the notebook walk, which leave the link as it was and look again. Anything else is told to try again in a moment. */
 function commitImportItems(items:ImportItem[], track=false, retryLater=false){
   return transaction(db=>{

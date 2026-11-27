@@ -1,3 +1,4 @@
+import { evidencePath, assertExternalEvidencePath } from '../evidence-path.mjs';
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -36,8 +37,8 @@ export function mergedShardSource(source) {
   return source.replaceAll(anchor,'-e MURAGE_FTS_MERGED_SHA="${MURAGE_FTS_MERGED_SHA:?merged marker required}" '+anchor);
 }
 export function mergedShardArgs(out) { return ['--force','--out',out]; }
-export async function runRig({worktree,tip,base='b4dc27ea9',tools='/root/fuigo-builds/tools',registry='/root/fuigo-builds/shared-base',out='evidence/r4',smoke=false}) {
-  worktree=resolve(worktree);out=resolve(out);mkdirSync(out,{recursive:true});
+export async function runRig({worktree,tip,base='b4dc27ea9',tools='/root/fuigo-builds/tools',registry='/root/fuigo-builds/shared-base',out=evidencePath('evidence/r4'),smoke=false}) {
+  worktree=resolve(worktree);out=assertExternalEvidencePath(resolve(out));mkdirSync(out,{recursive:true});
   const commands=[];
   const merged=process.env.MURAGE_FTS_MERGED_SHA;
   if(merged&&merged!==tip&&!smoke)throw Error('merged marker must equal the sharded tip');
@@ -98,6 +99,6 @@ if(process.argv[1]&&resolve(process.argv[1])===resolve(new URL(import.meta.url).
     const child=spawnSync('flock',[join(locks,'container-1'),'flock',join(locks,'container-2'),process.execPath,...process.argv.slice(1)],{stdio:'inherit',env:{...process.env,MURAGE_QUAL_RIG_LOCKED:'1'}});
     if(child.error)throw child.error;process.exit(child.status??1);
   }
-  const result=await runRig({worktree,tip:process.argv[3]??'HEAD',out:process.argv[4]??'evidence/r4'});
+  const result=await runRig({worktree,tip:process.argv[3]??'HEAD',out:process.argv[4]??evidencePath('evidence/r4')});
   if(!Object.values(result.pass).every(Boolean))process.exitCode=1;
 }

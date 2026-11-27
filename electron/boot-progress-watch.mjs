@@ -31,12 +31,16 @@ export function readBootProgress(dataDir, { pid } = {}) {
 
 /** Looks at the note every `intervalMs` while the child boots. `fresh()` is true while the current child's note keeps moving (alive) and
  * its step advanced within `stepStallMs` (getting somewhere), both measured on THIS clock (a child with a wrong clock still counts); the
- * first sight of a child's note counts as its step starting. `stop()` ends it. */
-export function watchBootProgress({ dataDir, pid, intervalMs = 400, read = readBootProgress, setTimer = setInterval, clearTimer = clearInterval, now = Date.now, freshMs = BOOT_PROGRESS_FRESH_MS, stepStallMs = BOOT_STEP_STALL_MS }) {
+ * first sight of a child's note counts as its step starting. `stop()` ends it. `onReading(status, { sinceMs })` gets every look (null when
+ * there is no note of this child's) and the time since the watch began: the start screen names the step from it (1.0.21 N2 bootprog,
+ * boot-step-words.mjs); it never changes what `fresh()` says. */
+export function watchBootProgress({ dataDir, pid, intervalMs = 400, read = readBootProgress, setTimer = setInterval, clearTimer = clearInterval, now = Date.now, freshMs = BOOT_PROGRESS_FRESH_MS, stepStallMs = BOOT_STEP_STALL_MS, onReading = () => {} }) {
   let seen = "", movedAt = null, stepSeen = "", steppedAt = null, current = null;
+  const startedAt = now();
   const tick = () => {
     const status = read(dataDir, { pid: typeof pid === "function" ? pid() : pid });
     current = status;
+    try { onReading(status, { sinceMs: now() - startedAt }); } catch { /* a screen glitch never changes the wait */ }
     if (!status) return;
     const life = JSON.stringify([status.pid, status.updatedAt, status.seq, status.step]);
     if (life !== seen) { seen = life; movedAt = now(); }

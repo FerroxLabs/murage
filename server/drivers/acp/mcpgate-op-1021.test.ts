@@ -191,12 +191,16 @@ describe("1.0.20 ctxrev cause 3: the mounted gate's list wait", () => {
     expect(prompts()).toEqual([]);
   }, 60_000);
 
-  it("A11 guard: an optional mount still starting keeps the bounded fail-closed wait and refusal", async () => {
+  // design-1022-grokwarm r2 C3 (acp/core.ts checkedNames = requiredNames; grokwarm-mcp-gate-1022.test.ts WM-C3 pins the same rule): only Murage's
+  // REQUIRED mounts (agents, memory, connected apps) can refuse or hold a turn, so an optional mount still starting connects in the background
+  // and never refuses it. 1.0.21 had it keep the bounded fail-closed wait and refusal; A10 and the all:initializing rows keep a required one refused.
+  it("A11 an optional mount still starting never refuses the turn (grokwarm r2 C3); the required mount it sits beside is ready", async () => {
     vi.stubEnv("FAKE_ACP_MCP_LIST", JSON.stringify({ agents: "ready", browser: "initializing" }));
     vi.stubEnv("MURAGE_MCP_RECOVERY_MS", "2000");
     const records = await create();
     const sent = await instance!.adapter.sendTurn(mountedWithBrowser());
-    expect(await completion(records, sent.turnId)).toMatchObject({ ok: false, stopReason: "memory-refused" });
-    expect(prompts()).toEqual([]);
+    expect(await completion(records, sent.turnId)).toMatchObject({ ok: true });
+    expect(refusalLines(records)).toEqual([]);
+    expect(prompts()).toHaveLength(1);
   }, 60_000);
 });

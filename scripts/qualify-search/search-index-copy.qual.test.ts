@@ -1,5 +1,6 @@
+import { evidencePath } from '../evidence-path.mjs';
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
 import { searchMessagesWithMeta } from '../../server/message-db.ts';
@@ -94,8 +95,7 @@ it.runIf(leg === 'q3-copy')('Q3 fresh copy gate, read-only original', { tags: ['
     hooks.event=null; trace.restore();
     report.bar('original-unchanged',JSON.stringify(manifest(original))===JSON.stringify(before));
     // A failing intermediate assertion still leaves a text-free source audit.
-    mkdirSync(process.env.MURAGE_QUAL_EVIDENCE ?? 'evidence/r4',{recursive:true});
-    writeFileSync(join(process.env.MURAGE_QUAL_EVIDENCE ?? 'evidence/r4','q3-source-audit.json'),JSON.stringify({before:sourceHash,after:digest(JSON.stringify(manifest(original))),unchanged:report.pass['original-unchanged']})+'\n',{mode:0o600});
+    writeFileSync(evidencePath('q3-source-audit.json', process.env.MURAGE_QUAL_EVIDENCE ?? evidencePath('evidence/r4')),JSON.stringify({before:sourceHash,after:digest(JSON.stringify(manifest(original))),unchanged:report.pass['original-unchanged']})+'\n',{mode:0o600});
   }
   report.finish();
 });

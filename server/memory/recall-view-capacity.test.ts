@@ -19,7 +19,8 @@ const REVIEWED_CARD = 'This reply is still being prepared, so this message was n
 const registries: InternalCapabilities[] = [];
 // Reader leases are process-wide, so a lease taken without a registry must be released at teardown or it outlives its database.
 const releases: (() => void)[] = [];
-beforeEach(() => { closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); database().exec(OWNER_PIN.sql); });
+// q1022-rvh (CHANGED-EXPECTATIONS.md, q1022-upgradecatchup build pace): this file's rows predate the build pace (recall-view.ts RECALL_BUILD_BYTES_PER_MINUTE) and test what is built, reclaimed and refused, not how fast; the pace is opened for them. The pace has its own witnesses (upgrade-catchup-1022.test.ts W-PACE, W-CAP, W-STEADY, W-TURN-PACE).
+beforeEach(() => { closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); database().exec(OWNER_PIN.sql); views.setRecallBuildPaceForTest(Infinity); });
 afterEach(() => { vi.useRealTimers(); for (const release of releases.splice(0)) release(); for (const registry of registries.splice(0)) registry.revokeAll(); views.stopRecallViewMaintenance(); closeDatabase(); });
 
 const binding = (botId: string, threadId: string) => ({ botId, threadId, humanPrincipal: OWNER, notOwnerAudience: false });

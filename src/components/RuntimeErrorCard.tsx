@@ -1,3 +1,4 @@
+import { REPLY_MEMORY_CHECK_FAILED } from "../../shared/memory-reply-copy";
 import { recallNoticeText } from '@/lib/recall-copy';
 import { toolBudgetLabel } from "@/lib/tool-budget-copy";
 import { useId, type ReactNode } from "react";
@@ -19,6 +20,12 @@ export function RuntimeErrorCard({ message: rawMessage, details, errorKind, loca
   onRetry?: () => void; retryLabel?: string; onOpenProviderSettings: () => void;
 }) {
   const titleId = useId();
+  if (rawMessage === REPLY_MEMORY_CHECK_FAILED) return (
+    <div role="alert" className="flex max-w-full flex-wrap items-center gap-x-3 text-[13px] text-ink-secondary">
+      <span>{t("memoryRecall.replyCheckFailed")}</span>
+      {onRetry && <button type="button" onClick={onRetry} className={"min-h-11 rounded px-2 font-medium text-ink hover:bg-raised " + focus}>{retryLabel ?? t("providerError.retry")}</button>}
+    </div>
+  );
   // The store apps show no provider-written payment wording (no purchase or top-up pointers).
   const message = inNativeShell() ? withoutProviderSentence(rawMessage) : rawMessage;
   const conflict = setup ? undefined : classifyLocalResourceConflict(message, details);

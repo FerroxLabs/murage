@@ -22,7 +22,7 @@ import { classifyDataDirEntryForBackup, DATA_DIR_RECORDS, classifyDataDirEntry }
 // name that list does not know).
 const JSON_COMPONENTS = new Set(DATA_DIR_RECORDS);
 const isProjectedRecord = (path: string) => JSON_COMPONENTS.has(path) || classifyDataDirEntry(path)?.backup === "record";
-const SAFE_CONFIG_FIELDS = ["settingsDefaultMode", "profile", "language", "rooms", "localVm", "features", "browserProfiles", "notifications", "hermesProfilesPinned", "newBots"] as const;
+const SAFE_CONFIG_FIELDS = ["settingsDefaultMode", "profile", "language", "rooms", "localVm", "features", "browserProfiles", "notifications", "hermesProfilesPinned", "newBots", "webSearch"] as const;
 type JsonObject = Record<string, unknown>;
 function object(value: unknown): value is JsonObject { return value !== null && typeof value === "object" && !Array.isArray(value); }
 function fail(code: string, path?: string): never { throw new InstallationSnapshotError(code, path ? { path } : undefined); }
@@ -104,9 +104,26 @@ function rebuildableFolder(absolute: string, name: string): boolean {
 // Kimi audit #5) is left out and listed like an unreadable one.
 const deniedRead = (error: unknown) => ["EACCES", "EPERM", "EBUSY"].includes(String((error as NodeJS.ErrnoException)?.code));
 
+// Search connections require setup again. Carry the owner's read preference and Search Off through recovery.
+export function projectWebSearchPermission(value: unknown, invalidConfig: "INVALID_CONFIG_COMPONENT" | "INVALID_RESTORE_CONFIG") {
+  if (value === undefined) return;
+  if (!object(value) || (value.readEnabled !== undefined && typeof value.readEnabled !== "boolean")) fail(invalidConfig, "config.json/webSearch");
+  const permission: { provider?: "off"; readEnabled?: boolean } = {};
+  if (value.provider === "off") permission.provider = "off";
+  if (value.readEnabled !== undefined) permission.readEnabled = value.readEnabled;
+  if (Object.keys(permission).length) return permission;
+}
+
 function projectConfig(value: unknown, omit: (path: string, reason: string) => void): JsonObject {
   if (!object(value)) fail("INVALID_CONFIG_COMPONENT");
   const projected: JsonObject = {};
+  const webSearch = projectWebSearchPermission(value.webSearch, "INVALID_CONFIG_COMPONENT");
+  if (webSearch) projected.webSearch = webSearch;
+  if (object(value.webSearch)) {
+    for (const key of Object.keys(value.webSearch)) {
+      if (!webSearch || !Object.hasOwn(webSearch, key)) omit(`config.json/webSearch/${key}`, "Search connection or unknown configuration excluded");
+    }
+  }
   const fields: Record<string, Record<string, string>> = {
     profile: { name: "string", email: "string", timeZone: "string" },
     rooms: { turnTimeoutMinutes: "number" },

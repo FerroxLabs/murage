@@ -148,7 +148,25 @@ it("W3: a room the moved bot sits in ends with it (its audience reads the member
   for (const id of w.receipts.get(w.lead.id)!) expect(receiptState(id)).toBe("delivered");
 });
 
-it("W4: removing a bot from a shared room is still an audience change: every receipt ends and the running handle is refused", async () => {
+// 1.0.21 O5 (ROSTER RESIDUAL 2, revoke2-1021): W4 used to assert that removing a bot from a shared room ends every receipt on the machine.
+// That global revoke refused every running turn ("a running turn is never refused when someone is removed from a team"). The protection
+// half stays: the room's threads and the leaver's threads end (roster-room-remove-1021 RR2/RR3); a room fact other than members still ends
+// everything (RR4a), and this file's room-section row below keeps the "running handle is refused" check.
+it("W4: removing a bot from a shared room ends that room and the leaver's threads; the remaining member's own chat keeps its receipts", async () => {
+  const w = world(), log = lines();
+  await w.turn(w.lead.id, 1);
+  const other = w.libraryCreates("Alita", { section: "Agency" });
+  const room = w.store.createGroup("Pitch room", [w.lead.id, other.id], false, "Agency");
+  await w.turn(w.lead.id, 2);
+  const seq = authorityParts()!.seq, before = memoryState().policyRevision;
+  w.store.patchGroup(room.id, { memberIds: [w.lead.id] });
+  expect(log.filter(line => line.includes("scope=global"))).toEqual([]);
+  expect(memoryState().policyRevision).toBe(before);
+  for (const id of w.receipts.get(w.lead.id)!) expect(receiptState(id)).toBe("delivered");
+  expect([...softChangedSince(seq) ?? []]).toEqual(expect.arrayContaining([`thread:${room.threadId}`, `thread:${other.threadId}`]));
+});
+
+it("W4b: a room's section change is still an audience change: every receipt ends and the running handle is refused", async () => {
   const w = world(), log = lines();
   await w.turn(w.lead.id, 1);
   const other = w.libraryCreates("Alita", { section: "Agency" });
@@ -156,7 +174,7 @@ it("W4: removing a bot from a shared room is still an audience change: every rec
   await w.turn(w.lead.id, 2);
   const live = w.access(w.lead.id, w.lead.threadId);
   const before = memoryState().policyRevision;
-  w.store.patchGroup(room.id, { memberIds: [w.lead.id] });
+  w.store.patchGroup(room.id, { section: "Research" } as never);
   expect(log.some(line => line.includes("rule=4-room-fact"))).toBe(true);
   expect(log.some(line => line.includes("scope=global"))).toBe(true);
   expect(memoryState().policyRevision).toBeGreaterThan(before);

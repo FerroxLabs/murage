@@ -8,6 +8,7 @@ import { randomUUID } from "node:crypto";
 import { writeFileSync } from "./counted-fs.ts";
 import { chmodSync, closeSync, fsyncSync, lstatSync, openSync, readFileSync, renameSync, unlinkSync } from "node:fs";
 import { dirname } from "node:path";
+import { loadExclusionAddon } from "./engine-exclusion.ts";
 import { registerTestHandle } from "./test-handle-registry.ts";
 import { assertFileWriteAdmission } from "./read-only-start.ts";
 
@@ -98,6 +99,27 @@ export function syncParentDirectoryStatus(path: string, platform: NodeJS.Platfor
   try { fsyncSync(fd); return "synced"; }
   catch (error) { if (!DIRECTORY_SYNC_UNSUPPORTED.has(String((error as { code?: unknown } | null)?.code))) throw error; return "unsupported"; }
   finally { closeSync(fd); }
+}
+
+/** What a published name guarantees: "synced" the rename reached the disk (POSIX directory fsync, or the Windows write-through move);
+ * "uncertain" the name is published but nothing proves the directory entry is durable (Windows without the native move, or a
+ * filesystem that refuses a directory sync). Never "synced" without a real barrier. */
+export type PublishDurability = "synced" | "uncertain";
+export interface PublishDurableOptions { platform?: NodeJS.Platform; /** test seam: the native move; default is the packaged addon's export when present */ renameDurable?: ((from: string, to: string) => number) | null }
+
+/** Renames `temp` onto `final` and says how durable the new name is. Windows: the addon's `renameDurable` (MoveFileExW
+ * REPLACE_EXISTING|WRITE_THROUGH) when present; otherwise a plain rename plus a flush of the re-opened file, reported "uncertain". */
+export function renameAndSyncParent(temp: string, final: string, options: PublishDurableOptions = {}): PublishDurability {
+  const platform = options.platform ?? process.platform;
+  if (platform === "win32") {
+    const native = options.renameDurable === undefined ? loadExclusionAddon()?.renameDurable?.bind(loadExclusionAddon()) : options.renameDurable;
+    if (native) { native(temp, final); return "synced"; }
+    renameSync(temp, final);
+    try { const fd = openSync(final, "r+"); try { fsyncSync(fd); } finally { closeSync(fd); } } catch { /* the name is published; durability stays uncertain */ }
+    return "uncertain";
+  }
+  renameSync(temp, final);
+  return syncParentDirectoryStatus(final, platform) === "synced" ? "synced" : "uncertain";
 }
 
 /** `syncDir` (opt-in): also fsync the parent directory after the rename, for stores whose loss across a power

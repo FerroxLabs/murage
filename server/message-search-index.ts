@@ -54,6 +54,8 @@ export function searchDbPath(dir: string): string { return join(dir, SEARCH_FILE
 export function openSearchIndex(dir: string): DatabaseSync { return new DatabaseSync(searchDbPath(dir), { readOnly: true }); }
 type RecoveryState = "HEALTHY" | "RECOVERING" | "DEFERRED" | "THROTTLED" | "PARKED";
 interface Recovery { state: RecoveryState; consecutive: number; cycleStarts: number[]; markerSeq?: number; refusals?: number }
+// Admission refusals (a WAL over its admission size) and busy writer locks never consume a reset cycle, so they back off on their own
+// count: 100 ms doubling to SEARCH_ADMISSION_BACKOFF_CAP_MS (declared once, above).
 export function recovery(db: DatabaseSync): { state: RecoveryState; consecutive: number; windowCount: number } {
   const current = runs.get(db)?.recovery;
   return { state: current?.state ?? "HEALTHY", consecutive: current?.consecutive ?? 0,
@@ -173,6 +175,7 @@ interface SearchRun {
   db: DatabaseSync; file: string; token: string; worker: Worker; reader: DatabaseSync | null;
   indexId: string | null; cache: Cache | null; stopped: boolean; exited: Promise<void>;
   recovery: Recovery; resetMarker?: { seq: number; nonce: string };
+  pruneHold?: { until: number; refusals: number };
   inflight: boolean; pruned?: { indexId: string; applied: number; more: boolean }; scrubTimer?: boolean; parked?: boolean; nudged?: boolean; requestedThrough?: number; ioState?: RecoveryState; timer?: ReturnType<typeof setTimeout>; firstDeferredAt?: number;
 }
 const runs = new WeakMap<DatabaseSync, SearchRun>();
@@ -287,6 +290,17 @@ function admissionRefused(run: SearchRun, error: unknown): void {
   run.timer = setTimeout(() => { run.timer = undefined; if (!run.stopped) acknowledgeSearchReset(run); }, Math.round(base * (1 + Math.random() * 0.25)));
   run.timer.unref();
 }
+/** Idle prune gate: a refused WAL gate holds the prune off (250 ms doubling to the cap) instead of retrying on every idle reply. */
+function pruneAdmitted(run: SearchRun, file: string): boolean {
+  try { assertWalWriteAdmission(file); } catch (refused) {
+    const n = run.pruneHold?.refusals ?? 0;
+    run.pruneHold = { until: searchIndexTestHooks.now() + Math.min(250 * 2 ** n, SEARCH_ADMISSION_BACKOFF_CAP_MS), refusals: n + 1 };
+    if ((n & (n - 1)) === 0) recoveryWarning(refused);
+    return false;
+  }
+  run.pruneHold = undefined;
+  return true;
+}
 function acknowledgeSearchReset(run: SearchRun): void {
   if (run.stopped || (!run.ioState && !recoveryBudget(run))) return;
   const { db } = run;
@@ -301,7 +315,7 @@ function acknowledgeSearchReset(run: SearchRun): void {
     setBusy(db,Math.min(priorBusy,BACKGROUND_BUSY_MS));
     // A single retained marker serves every retry until ready. Admission refusal
     // and failed marker transactions do not consume a reset cycle.
-    assertWalWriteAdmission(run.file);
+    try { assertWalWriteAdmission(run.file); } catch (refused) { admissionRefused(run, refused); return; }
     if (!run.resetMarker) {
       db.exec("BEGIN IMMEDIATE"); began = true;
       const n = nonce();
@@ -458,8 +472,7 @@ export function startSearchIndex(db: DatabaseSync, file: string): void {
       let settled = false;
       try {
         if (!event.worked && !db.isTransaction && !searchIndexTestHooks.fence() && ioBudget.deferredForMs("search-index") === 0 &&
-            ownerFirst.admit("search-index-prune").admitted) {
-          assertWalWriteAdmission(file);
+            (run.pruneHold?.until ?? 0) <= searchIndexTestHooks.now() && ownerFirst.admit("search-index-prune").admitted && pruneAdmitted(run, file)) {
           ioBudget.withSource("search-index", () => {
           pruneAppliedIntents(db, run);
           // A ready event alone only proves an empty index. An idle completed

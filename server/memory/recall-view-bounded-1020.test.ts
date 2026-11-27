@@ -18,7 +18,8 @@ import { RecallPreparationPending } from './recall-recovery.ts';
 // The ruled budget, written out so a tree without the bound fails on bytes, not on a missing name.
 const TERM_BUDGET = 64 * 1024 * 1024;
 
-beforeEach(() => { closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); });
+// q1022-rvh (CHANGED-EXPECTATIONS.md, q1022-upgradecatchup build pace): this file's rows predate the build pace (recall-view.ts RECALL_BUILD_BYTES_PER_MINUTE) and test what is built, reclaimed and refused, not how fast; the pace is opened for them. The pace has its own witnesses (upgrade-catchup-1022.test.ts W-PACE, W-CAP, W-STEADY, W-TURN-PACE).
+beforeEach(async () => { closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); (await import('./recall-view.ts')).setRecallBuildPaceForTest(Infinity); });
 afterEach(async () => { (await import('./recall-view.ts')).stopRecallViewMaintenance(); closeDatabase(); });
 
 it('W-BOUND a big thread view stays within the term budget: newest words indexed, oldest records pageable, search says bounded', async () => {

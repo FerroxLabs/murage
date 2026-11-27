@@ -802,6 +802,34 @@ describe("ACP turns (fake CLI)", () => {
     } finally { delete process.env.FAKE_ACP_USAGE_ROOT; }
   });
 
+  // The driver's settlement (core.ts acpRequestUsage at the prompt result, usageAccounting forwarded on the
+  // usage event and the settled usage) is what the card reads; drive it through the real driver and fake agent.
+  const KNOWN = { version: 1, inputComplete: true, cacheComplete: true };
+  const PARTIAL = { version: 1, inputComplete: true, cacheComplete: false };
+  const UNKNOWN = { version: 1, inputComplete: false, cacheComplete: false };
+  it.each([
+    ["cache-beside", KNOWN],
+    ["cache-inside", KNOWN],
+    ["1", PARTIAL],
+    ["incomplete", UNKNOWN],
+    ["overflow", UNKNOWN],
+    ["fuigo", KNOWN],
+  ] as const)("reports prompt usage coverage on the usage event and the settled turn (%s)", async (shape, want) => {
+    process.env.FAKE_ACP_USAGE_ROOT = shape;
+    await create(shape === "fuigo" ? createAcpDriver({ ...SELECT_MODEL_SUPPORT, driverKind: FuigoAgentDriver.driverKind, selectModel: undefined }) as typeof GrokAgentDriver : GrokAgentDriver);
+    try {
+      const sent = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: `t-cover-${shape}`, text: "go" });
+      await recorder.until((e) => e.type === "turn.completed" && e.turnId === sent.turnId);
+      expect(recorder.events.find((e) => e.type === "thread.token-usage.updated")).toMatchObject({ usageAccounting: want });
+      expect(recorder.events.find((e) => e.type === "turn.completed")).toMatchObject({ usage: { usageAccounting: want } });
+      // a beside-input overflow is unavailable, never a wrapped or clamped number
+      if (shape === "overflow") {
+        expect(recorder.events.find((e) => e.type === "thread.token-usage.updated")).toMatchObject({ input: Number.NaN });
+        expect(recorder.events.find((e) => e.type === "turn.completed")?.usage).not.toHaveProperty("cachedInput");
+      }
+    } finally { delete process.env.FAKE_ACP_USAGE_ROOT; }
+  });
+
   it("splits cache reads: no total means beside, absent or bad is not zero, Fuigo counts inside", () => {
     expect(splitAcpCacheReads({ inputTokens: 10, outputTokens: 5, cachedReadTokens: 90 }, false)).toEqual({ input: 100, cachedInput: 90 });
     expect(splitAcpCacheReads({ inputTokens: 10, outputTokens: 5, cachedReadTokens: 0 }, false)).toEqual({ input: 10, cachedInput: 0 });
@@ -5579,7 +5607,7 @@ it("c11-version-route: OpenCode respects failed-probe backoff while production D
 
 describe("C11 bounded tool-budget recovery", () => {
   const controls = ["murage_help", "tool_result_read", "allow_for_task", "ask_user", "show_widget", "update_widget", "request_credential", "list_bots", "ask_bot", "delegate_bot", "check_delegation", "wait_delegation", "get_permission_status", "propose_outcome", "get_bot"];
-  async function fixture(options: { native?: number; cached?: number; output?: object; replay?: boolean; loadNull?: boolean; limit?: number; refuseSecond?: boolean; hold?: "learn" | "margin"; failPersist?: "learn" | "margin"; ephemeral?: boolean; proposal?: boolean; renamed?: boolean; unknown?: boolean; growth?: "optional" | "agents" | "resources" | "shrink"; loadError?: object; stopAt?: "initialize" | "load" | "prompt"; holdCatalog?: boolean; optionalUnknown?: "browser" | "phoneJobs" | "localComputer" | "computer"; stopSecond?: boolean; crashReplacement?: boolean; nextTurn?: boolean; noStricter?: boolean; closeBarrier?: "stop" | "continue"; dirtyAfterOutput?: boolean; stopOnFailure?: boolean; proposalOnly?: boolean } = {}) {
+  async function fixture(options: { native?: number; cached?: number; output?: object; replay?: boolean; loadNull?: boolean; limit?: number; refuseSecond?: boolean; hold?: "learn" | "margin"; failPersist?: "learn" | "margin"; ephemeral?: boolean; proposal?: boolean; renamed?: boolean; unknown?: boolean; growth?: "optional" | "agents" | "resources" | "shrink"; loadError?: object; stopAt?: "initialize" | "load" | "prompt"; holdCatalog?: boolean; optionalUnknown?: "browser" | "phoneJobs" | "localComputer" | "computer"; stopSecond?: boolean; crashReplacement?: boolean; nextTurn?: boolean; noStricter?: boolean; closeBarrier?: "stop" | "continue"; dirtyAfterOutput?: boolean; stopOnFailure?: boolean; proposalOnly?: boolean; boundedWait?: boolean } = {}) {
     const { createHash } = await import("node:crypto");
     const { ToolLimitStore } = await import("./opencode-tool-budget.ts");
     const { classifyOpenCodeError } = await import("./opencode-go.ts");
@@ -5649,7 +5677,9 @@ describe("C11 bounded tool-budget recovery", () => {
         const stopping = instance.adapter.interruptTurn(key, started.turnId);
         writeFileSync(handshake, "release"); await stopping;
       }
-      const terminal = await recorder.until(e => e.type === "turn.completed");
+      const terminal = options.boundedWait
+        ? await Promise.race([recorder.until(e => e.type === "turn.completed"), new Promise<undefined>(resolve => setTimeout(() => resolve(undefined), 8_000))])
+        : await recorder.until(e => e.type === "turn.completed");
       await stopDuringFence;
       if (options.nextTurn) {
         const next = await instance.adapter.sendTurn(input);
@@ -5752,6 +5782,15 @@ describe("C11 bounded tool-budget recovery", () => {
     expect(run.writes).toBe(2);
     expect(run.record).toMatchObject({ limit: 40, margin: 4 });
   });
+  // O1M2-EXTRACT RETRY edge: the budget rebuild reruns setup through the boundary's ACP_SETUP_RETRY (the loop's former
+  // `continue`). Without it no second process is spawned and no prompt is written. boundedWait lets the fixture return what
+  // the fake CLI actually logged, so the assertions below name the missing rebuilt process and prompt (not a timer).
+  it("c11-retry-edge: the rebuilt process runs setup again and gets the prompt", async () => {
+    const run = await fixture({ cached: 40, boundedWait: true });
+    expect(run.rows.filter(r => r.event === "spawn")).toHaveLength(2);
+    expect(run.rows.filter(r => r.event === "prompt").map(r => r.count)).toEqual([36]);
+    expect(run.terminal).toMatchObject({ ok: true });
+  }, 60_000);
   it("c11-known-route and c11-notice-order disclose before the only write", async () => {
     const run = await fixture({ cached: 40 });
     const prompts = run.rows.filter(r => r.event === "prompt");

@@ -241,6 +241,10 @@ if (argv[0] === "auth" && argv[1] === "status") {
     process.stderr.write("error: unknown command 'auth'\n");
     process.exit(1);
   }
+  if (auth === "nonboolean") {
+    process.stdout.write('{"loggedIn":"false"}\n');
+    process.exit(0);
+  }
   if (auth === "malformed") {
     process.stdout.write("not json\n");
     process.exit(0);
@@ -320,7 +324,7 @@ if (process.env.FAKE_CLAUDE_LAUNCH_WRITE) writeFileSync(process.env.FAKE_CLAUDE_
 if (process.env.FAKE_CLAUDE_PRE_ACCEPT_TRANSIENTS && process.env.FAKE_CLAUDE_STATE) {
   const launched = countLaunch();
   if (launched < (Number(process.env.FAKE_CLAUDE_PRE_ACCEPT_TRANSIENTS) || 0)) {
-    process.stderr.write("claude: API error: read ECONNRESET\n", () => process.exit(5));
+    process.stderr.write(`${process.env.FAKE_CLAUDE_PRE_ACCEPT_STDERR ?? "claude: API error: read ECONNRESET"}\n`, () => process.exit(5));
     await new Promise(() => {});
   }
 }
@@ -743,12 +747,20 @@ const playCustomTool = async (name: string, prompt: JsonValue): Promise<void> =>
  *   FAKE_CLAUDE_BG_TASKS  number of tasks (default 3)
  *   FAKE_CLAUDE_BG_ASKS   asks the subagents raise after the first result (default 2)
  *   FAKE_CLAUDE_BG_HOLD   "1": the tasks never finish (Stop and cap tests)
+ *   FAKE_CLAUDE_BG_GATE   file: the turn works silently, with no first result, until it exists
  *   FAKE_CLAUDE_BG_LOG    file that gets one line per ask verdict and per finish
  *   FAKE_CLAUDE_BG_STAGGER_DIR  rendered-proof mode: each helper has its own label and
  *                       reports task_progress (2, 4, 6 tools); helper N then finishes only
  *                       when the file `finish-N` (1-based) appears in this folder (it is consumed), so
  *                       they end at different times, as real ones do. No tool asks. */
 const playBackground = async (): Promise<void> => {
+  // FAKE_CLAUDE_BG_GATE: the turn is still working (nothing sent, no result yet) until this file exists, so a line can be steered into it first
+  const bgGate = process.env.FAKE_CLAUDE_BG_GATE;
+  if (bgGate) {
+    out({ type: "assistant", message: { content: [{ type: "tool_use", id: "tu-bg-gate", name: "Bash", input: { command: "echo working" } }] } });
+    out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "tu-bg-gate", content: "working" }] } });
+  }
+  while (bgGate && !existsSync(bgGate)) await new Promise((resolve) => setTimeout(resolve, 20));
   const count = Number(process.env.FAKE_CLAUDE_BG_TASKS ?? "3");
   const askCount = Number(process.env.FAKE_CLAUDE_BG_ASKS ?? (process.env.FAKE_CLAUDE_BG_STAGGER_DIR ? "0" : "2"));
   const log = (line: string) => {
@@ -1381,10 +1393,12 @@ const playTurn = (prompt: JsonValue) => {
   // FAKE_CLAUDE_SCRIPT (1.0.22 cause B witnesses): a JSON array of turns, each an array of steps played as the real CLI's frames:
   //   ["text", s]  a completed assistant message        ["delta", s]  a streamed partial-message text delta
   //   ["tool", s]  a tool call and its tool_result text  ["die", stderr, code]  the process writes stderr and exits before a result
+  //   ["read", path]  a Read of that file, its bytes as the tool_result   ["quote", prefix]  a reply quoting the read line starting with prefix
   if (process.env.FAKE_CLAUDE_SCRIPT) {
     const turns = JSON.parse(process.env.FAKE_CLAUDE_SCRIPT) as Array<Array<[string, string?, number?]>>;
     const index = scriptedReplyIndex++;
     let tools = 0;
+    let lastRead = "";
     for (const [kind, text = "", code = 1] of turns[index] ?? [["text", "hello from fake claude"]]) {
       if (kind === "text") out({ type: "assistant", message: { content: [{ type: "text", text }] } });
       else if (kind === "delta") out({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text } } });
@@ -1392,6 +1406,16 @@ const playTurn = (prompt: JsonValue) => {
         const id = `tu-script-${index}-${tools++}`;
         out({ type: "assistant", message: { content: [{ type: "tool_use", id, name: "Bash", input: { command: "fixture step" } }] } });
         out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, is_error: false, content: text }] } });
+      } else if (kind === "read") {
+        // a Read of a real workspace file: the tool_result is the file's bytes as they are on disk now
+        const id = `tu-script-${index}-${tools++}`;
+        lastRead = readFileSync(text, "utf8");
+        out({ type: "assistant", message: { content: [{ type: "tool_use", id, name: "Read", input: { file_path: text } }] } });
+        out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, is_error: false, content: lastRead }] } });
+      } else if (kind === "quote") {
+        // the engine echoes the line of the last read file that starts with `text`, as a model quoting it word for word
+        const lines = lastRead.split("\n"), at = lines.findIndex(line => line.startsWith(text));
+        out({ type: "assistant", message: { content: [{ type: "text", text: `Line ${at + 1} of the file reads:\n\n\`${lines[at] ?? ""}\`` }] } });
       } else if (kind === "die") { process.stderr.write(text, () => process.exit(code)); return; }
     }
     out({ type: "result", is_error: false, stop_reason: "end_turn", total_cost_usd: 0.01, usage: { input_tokens: 10, cache_read_input_tokens: 2, output_tokens: 5 } });
@@ -1478,8 +1502,20 @@ const playTurn = (prompt: JsonValue) => {
     };
     const gate = process.env.FAKE_CLAUDE_REPLY_GATE;
     const gateSteers = Number(process.env.FAKE_CLAUDE_REPLY_GATE_STEERS ?? 0) || 0;
+    // FAKE_CLAUDE_FAIL_GATE: once this file exists the turn ends without its reply (the file is removed, so a later turn replies):
+    // FAKE_CLAUDE_FAIL_KIND "exit" = the CLI dies mid-turn, anything else = an error result
+    const failGate = process.env.FAKE_CLAUDE_FAIL_GATE;
     if (gate) {
       const timer = setInterval(() => {
+        if (failGate && existsSync(failGate)) {
+          clearInterval(timer);
+          unlinkSync(failGate);
+          if (process.env.FAKE_CLAUDE_FAIL_KIND === "exit") { process.exit(1); }
+          out({ type: "assistant", is_api_error_message: true, message: { model: "<synthetic>", content: [{ type: "text", text: "API Error: 400 fixture" }] } });
+          out({ type: "result", is_error: true, stop_reason: "stop_sequence", terminal_reason: "api_error" });
+          turnRunning = false; finishIfDone();
+          return;
+        }
         if (!existsSync(gate) || steered.length < gateSteers) return;
         clearInterval(timer);
         finishSlow();
@@ -1521,6 +1557,15 @@ if (wedged) {
   }
 }
 
+// FAKE_CLAUDE_HANG_FILE  path: a CLI started while this file exists hangs at start (reads and writes nothing), appends its pid to
+// FAKE_CLAUDE_HANG_LOG and outlives a SIGTERM by FAKE_CLAUDE_HANG_TERM_MS (a slow shutdown). One started after the file is gone runs normally.
+if (process.env.FAKE_CLAUDE_HANG_FILE && existsSync(process.env.FAKE_CLAUDE_HANG_FILE)) {
+  if (process.env.FAKE_CLAUDE_HANG_LOG) appendFileSync(process.env.FAKE_CLAUDE_HANG_LOG, `${process.pid}\n`);
+  process.stdin.pause();
+  process.on("SIGTERM", () => { setTimeout(() => process.exit(0), Number(process.env.FAKE_CLAUDE_HANG_TERM_MS ?? 0)); });
+  setInterval(() => {}, 60_000);
+  await new Promise<never>(() => {});
+}
 // A slow start (a wrapper, a loaded machine): nothing is read or written for
 // FAKE_CLAUDE_START_DELAY_MS, then the CLI reads its --mcp-config and
 // --append-system-prompt-file, the way the real one does at startup, and

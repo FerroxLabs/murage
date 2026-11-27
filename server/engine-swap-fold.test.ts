@@ -1,6 +1,7 @@
 import { appendFixtureMessage } from './testing/approval-card.ts';
 import { BotOutsideWrites } from "./bot-outside-writes.ts";
 import { useOutsideStoreFixture } from "./testing/outside-store-fixture.ts";
+import { productionAdmittedInstance } from "./testing/admission-fence.ts";
 import { isRestoreHeld, releaseHeldContinuation, runnableContinuation } from "./restore-fence.ts";
 import { heldScanYield } from "./held-scan.ts";
 import { createHash, randomUUID } from "node:crypto";
@@ -24,6 +25,9 @@ import { checkReplyActions, completedToolAction, startedToolAction, toolAction }
 import { renderDriverReplay, replayMetadata } from "./turn-context.ts";
 import { plainConnectedAppText } from "../shared/connected-app-tools.ts";
 import { engineStamp } from "./engine-profile.ts";
+import { ERROR_REASON_WITHHELD } from "./owner-display.ts";
+import { ENGINE_ERROR_KIND_PREFIX } from "../shared/provider-error.ts";
+import { EXPECTED_KIND_LINES } from "./testing/engine-kind-lines.ts";
 import { memberTurnProvenance, turnIsBackground } from "./message-automation.ts";
 import { isLiveRoutineRunStatus } from "./routines.ts";
 import { adoptStagedImages, replyForStagedImages, memoryEchoDecision, retainSession } from "./fold-steps.ts";
@@ -161,6 +165,9 @@ function foldFixture(policy?: ConstructorParameters<typeof EventBus>[1]) {
     outputPublisher: { publishTerminalOutputs: async () => {} }, terminalPublications: new Map(), routinePublicationStarted: noop,
     activeVpsThreads: new Map(), activeProviderSelections: new Map(), askTurnDevices: new Map(),
     fluxSpend: { markStale: noop }, spendGate: { endTurn: noop, onSettled: noop },
+    // index.ts module declarations the terminal fold reads (1.0.23 queuedsend): the background-cap stop reason, and the line-requeue
+    // step (its own witnesses are in the queuedsend lane's tests; this fixture owns no send queue).
+    BACKGROUND_CAP_STOP_REASON: "background_wait_cap", requeueUnansweredSteers: noop,
     drainQueuedSends: noop, finishDirectAttemptEffects: noop, retryDelegationsWaitingOn: noop, finalizeDelegationWatch: noop,
     turnReplyCopy: () => undefined, refusedBeforeHandback: new Map(), TURN_REFUSAL_NOTES_MAX: 4096,
     randomUUID, screenPollers: new Map(), generatedImageTurnKey: (threadId: string, turnId?: string) => `${threadId}:${turnId ?? "active"}`,
@@ -503,8 +510,10 @@ it("F11 room continuation admission preserves the originating connection card", 
   // the real provenance seam: a room turn is told its automation by memberTurnAutomation, so it is extracted, not stubbed
   const memberStart = source.indexOf("function memberTurnAutomation(");
   const memberEnd = source.indexOf("/** The message the owner pinned", memberStart);
+  // O1 m2 S1a D1.6: the dispatch reads its engine through the real admission fence, compiled over this case's registry
+  const registry = { get: () => ({ adapter: { capabilities: {} } }) };
   const scope = { RecallReadiness, LineageAllowance, store, homeExecutionGate: undefined, memberTurnProvenance, turnIsBackground, isLiveRoutineRunStatus, backupRestartAdmission: { held: () => false }, routineRunLevel: () => null, roomRounds: new Map(), cfg: {}, decisionServiceContext: { exit: (work: () => unknown) => work() },
-    registry: { get: () => ({ adapter: { capabilities: {} } }) }, routeHasTools: () => false,
+    registry, admittedInstance: productionAdmittedInstance(registry), routeHasTools: () => false,
     threadHumanPrincipal: () => ({ kind: "owner" }), routines: fixtureRoutines(),
     botPermissionMode: () => "ask", resolveTurnFor: (_task: unknown, profile: { modelSelection: unknown }) => ({ selection: profile.modelSelection }), routinePeerSource: () => undefined, turnSessionAudience: () => "audience", latestRoomUserMessage: () => undefined, noteHeldQueue: () => {}, heldScanYield, runnableContinuation, isRestoreHeld, releaseHeldContinuation, currentRestoreGeneration: () => null,
     // CANCEL-TREE-104 R1: the setup reads its own room row before the claim; no room request is bound to this turn here
@@ -512,7 +521,10 @@ it("F11 room continuation admission preserves the originating connection card", 
     roomSetupRowEnded: () => { throw new Error("no room row is bound to this turn"); }, settleRoomTurnRequest: () => { throw new Error("no room row is bound to this turn"); } };
   const run = runInNewContext(stripTypeScriptTypes(source.slice(memberStart, memberEnd) + source.slice(start, end) + "\n}") + "\nrunGroupMemberTurnDispatch;", scope);
   // noMentionChain (mobile lane) precedes memoryRedispatch, heldContinuation and continuationCardId
-  expect(await run(group.id, group.threadId, bot.id, 0, new Set(), "Continue", undefined, undefined, undefined, undefined, undefined, undefined, false, false, undefined, original.id)).toBe(false);
+  // the compiled dispatch resolves its engine (index.ts admittedInstance) and admits nothing new: a throw is the wrong outcome, not a pass
+  const dispatched = await run(group.id, group.threadId, bot.id, 0, new Set(), "Continue", undefined, undefined, undefined, undefined, undefined, undefined, false, false, undefined, original.id)
+    .catch((error: unknown) => String((error as { message?: unknown }).message));
+  expect(dispatched, "room continuation dispatch returns false through the production admission fence").toBe(false);
   expect(store.continuationHolder(bot.id, group.threadId)?.heldContinuations?.[0].cardId).toBe(original.id);
 });
 
@@ -802,6 +814,52 @@ describe("provider reload retires hosted-row anchors", () => {
   });
 });
 
+// ── 1.0.22 fuigo-emptyresp-label: an engine error row whose reason cannot be shown reads Murage's words for its kind, through the production fold ──
+describe("the production fold words a masked engine error by its kind (fuigo-emptyresp-label-1022)", () => {
+  const SECRET_TEXT = "api_key=" + "FIXTURESECRET123456";
+  function errorRow(fields: Record<string, unknown>) {
+    const fixture = foldFixture();
+    Object.assign(fixture.scope, { redactSecretsInText: (text: string) => text, parseRuntimeErrorDiagnostic: () => undefined, ERROR_MESSAGE_MAX: 200, RETRY_MAX_ATTEMPTS: 3 });
+    fixture.fold({ threadId: fixture.bot.threadId, turnId: "turn-1", providerInstanceId: "fixture", provider: "fixture", eventId: "kind-err", type: "runtime.error", message: SECRET_TEXT, details: `ACP request: ${SECRET_TEXT}`, ...fields });
+    return fixture.store.activePath(fixture.bot.threadId).filter(row => row.role === "bot").map(row => row.tool).find(tool => tool?.ok === false);
+  }
+  it.each(Object.keys(EXPECTED_KIND_LINES))("kind %s: the stored error row says Murage's line for it and keeps the kind, never the withheld sentence", kind => {
+    const tool = errorRow({ errorKind: kind });
+    expect(tool?.name).toBe(`error: ${EXPECTED_KIND_LINES[kind]}`);
+    expect(tool?.name).not.toContain(ERROR_REASON_WITHHELD);
+    expect(tool?.errorKind).toBe(kind);
+  });
+  it.each(Object.keys(EXPECTED_KIND_LINES))("kind %s: the stored technical details still name the kind when the engine's text is withheld", kind => {
+    const tool = errorRow({ errorKind: kind });
+    expect(tool?.errorDetails).toBe(`${EXPECTED_KIND_LINES[kind]}\n${ENGINE_ERROR_KIND_PREFIX}${kind}`);
+  });
+  // The routine path: the fold itself hands RoutineManager.handleRuntimeEvent the presented event (index.ts routinePresentation call),
+  // so a fold that stops passing the kind there leaves a routine run's card reading the withheld sentence.
+  function routineSeen(fields: Record<string, unknown>) {
+    const fixture = foldFixture();
+    const seen: Array<Record<string, unknown>> = [];
+    Object.assign(fixture.scope, { redactSecretsInText: (text: string) => text, parseRuntimeErrorDiagnostic: () => undefined, ERROR_MESSAGE_MAX: 200, RETRY_MAX_ATTEMPTS: 3,
+      routines: { handleRuntimeEvent: (_event: unknown, presented: Record<string, unknown>) => { seen.push(presented); return null; }, usageRunForThread: () => null, routineRunForThread: () => null, newestLiveRunInThread: () => undefined, listRuns: () => [], getEventBudget: () => ({ closed: false }) } });
+    fixture.fold({ threadId: fixture.bot.threadId, turnId: "turn-1", providerInstanceId: "fixture", provider: "fixture", eventId: "kind-routine", type: "runtime.error", message: SECRET_TEXT, details: `ACP request: ${SECRET_TEXT}`, ...fields });
+    return seen.filter(event => event.type === "runtime.error");
+  }
+  it.each(Object.keys(EXPECTED_KIND_LINES))("kind %s: the routine run is handed Murage's line for it, never the withheld sentence", kind => {
+    const seen = routineSeen({ errorKind: kind });
+    expect(seen).toHaveLength(1);
+    expect(seen[0].message).toBe(EXPECTED_KIND_LINES[kind]);
+  });
+  it("a routine run on an error with no kind is handed the withheld sentence", () => {
+    expect(routineSeen({}).map(event => event.message)).toEqual([ERROR_REASON_WITHHELD]);
+  });
+  it("empty_response reads the exact owner-facing sentence", () => {
+    expect(errorRow({ errorKind: "empty_response" })?.name).toBe("error: The model thought it through but sent no reply. Try again or switch model.");
+  });
+  it("no kind, or a kind the driver does not know, keeps the withheld sentence", () => {
+    expect(errorRow({})?.name).toBe(`error: ${ERROR_REASON_WITHHELD}`);
+    expect(errorRow({ errorKind: "not_a_kind" })?.name).toBe(`error: ${ERROR_REASON_WITHHELD}`);
+  });
+});
+
 // ── what the production fold counts as the provider's reply to a hand-off (DESIGN-r26 §1) ──
 describe("the production fold marks only the engine's own reply as the proof that a hand-off ran", () => {
   let handoffs = 0;
@@ -1008,7 +1066,10 @@ it("FOLD-2 a turn that withheld unscanned text broadcasts its coordinator reply 
   expect(JSON.stringify(frames)).not.toContain(canary);
 });
 
-it("FOLD-3 the owner's thread never stores the raw words of a reply whose chain was withheld unscanned (foldRuntimeEvent owner fallback)", () => {
+// q1023-ownermask (MAIN PREPARED OPTION B, "NEVER hold back a reply ... No hold on incomplete/bound/unsure: unsure means show"): the owner's
+// own thread stores his bot's words with only credential shapes masked in place, also on a turn that withheld text unscanned. Replaces the
+// 1.0.21 expectation (REPLY_WITHHELD, neither the canary nor the sentinel stored).
+it("FOLD-3 the owner's own thread stores the words of a reply whose chain was withheld unscanned, never the held-back line (option B)", () => {
   const { fold, scope, base, texts } = withheldTurn();
   scope.ownerOnlyDisplayThread = () => true; // the owner's own direct thread
   const canary = "fixture-canary-owner-Rk27Mx9Qa";
@@ -1018,8 +1079,8 @@ it("FOLD-3 the owner's thread never stores the raw words of a reply whose chain 
   fold({ ...base, type: "item.completed", itemType: "assistant_text", itemId: "reply", text });
   const stored = texts();
   expect(stored).toHaveLength(1);
-  expect(stored[0]!.includes(canary) || stored[0]!.includes(WITHHELD_SENTINEL), `stored ${stored[0]!.length} of ${text.length}`).toBe(false);
-  expect(stored[0]).toBe(REPLY_WITHHELD);
+  expect(stored[0]).not.toBe(REPLY_WITHHELD);
+  expect(stored[0]).toBe(text);
 });
 
 // MAIN-RULING 2026-11-22T21:44:35Z redact-parse-error (b): every reader the withheld fact feeds has a fold row of its own.

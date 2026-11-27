@@ -29,10 +29,10 @@ import { accountedPrepare, chargeReleaseWork, chargeReleaseStatement } from "./r
 import { ReplayWalk, walkOf, replayShadowEnabled, replayNodeKey, adoptReplayProof } from "./replay-walk.ts";
 import { advanceDurableReplay, durableReplayAlive, invalidateDurableReplay, loadDurableReplay, saveDurableReplayBase, type SendReplayWriteReceipt } from "./replay-durable.ts";
 export type { SendReplayWriteReceipt } from "./replay-durable.ts";
-import { setReplayEligibilityObserver, type ReplayEligibilityChange } from "../send-attempt-state.ts";
+import { setReplayEligibilityObserver, type BindingKey, type ReplayEligibilityChange } from "../send-attempt-state.ts";
 import { onRollback } from "../tx-scope.ts";
 import type { DatabaseSync } from "node:sqlite";
-import { ancestryUnrepaired, connectionId, database } from "../database.ts";
+import { ancestryUnrepaired, connectionId, database, transaction } from "../database.ts";
 import { memoryGate } from "./memory-gate.ts";
 import { setMemoryCheckingSource } from "./integrity-flags.ts";
 import { authorityParts } from "./authority-epoch.ts";
@@ -361,6 +361,29 @@ export function sendReplaySessionCurrent(threadId: string, instanceId: string, s
       && stmt(db, "SELECT 1 FROM send_restore_generation WHERE id=1").get();
     return !restored && (!sendReplaySchema(db) || !stmt(db, "SELECT 1 FROM send_replay_epochs WHERE revision>0 UNION ALL SELECT 1 FROM send_replay_epochs WHERE revision<0 LIMIT 1").get());
   } catch (error) { rethrowReplayShadow(error); return false; }
+}
+// N5's terminal fold proves that this command ended before a model write.
+// The replay store can remove that attempt's hold while keeping its delivery receipt intact.
+export function confirmUnwrittenCommandReplay(key: SessionKey, binding: BindingKey, providerTurnId: string): void {
+  transaction(db => {
+    if (binding.threadId !== key.threadId || binding.providerInstanceId !== key.driverInstance) return;
+    const session = heldReplaySession(db, key.threadId, key.driverInstance, key.nativeSession);
+    if (!session || session.invalid || session.pending.size !== 1 || session.walk.witnessCurrent(db) !== "current") return;
+    const row = stmt(db, `SELECT a.message_id FROM send_attempts a JOIN send_attempt_bindings b
+      ON b.attempt_id=a.attempt_id AND b.binding_epoch=a.binding_epoch
+      WHERE a.attempt_id=? AND a.thread_id=? AND a.binding_epoch=? AND a.phase='terminal'
+        AND a.terminal_outcome='failed' AND a.delivery='uncertain'
+        AND b.generation=? AND b.provider_instance_id=? AND b.provider_turn_id=?
+        AND b.active=0 AND b.released_writes=0`)
+      .get(binding.attemptId, key.threadId, binding.bindingEpoch, binding.generation, key.driverInstance, providerTurnId);
+    if (typeof row?.message_id !== "string") return;
+    const node = replayNodeKey(key.threadId, row.message_id);
+    if (session.pending.get(node) !== binding.attemptId || session.walk.touched.has(node)) return;
+    const pending = session.pending;
+    if (session.written) advanceDurableReplay(db, session.key, session.walk, [], false);
+    onRollback(() => { session.pending = pending; });
+    session.pending = new Map();
+  });
 }
 // Producer owner: recall-s1s2j (MAIN RULING 1115-RECALL-GROK-Q1Q2).
 // Consumer owner: recall-s1s2j, MemoryDispatchReceipt submission checks only.
@@ -1925,7 +1948,10 @@ function lineageJudge(allowance: LineageAllowance, threadId: string, audience: R
  * once per call (0.1.61.1 memreplay). */
 /** `checking`: filled with the excluded ids that were left out only because the allowance (or a check's budget) ran out, not because
  * anything they used was withdrawn or forgotten: what the owner is told is that earlier context is still being checked. */
-export interface ReplayOptions { invalidBundles?: Set<string>; failClosed?: boolean; checking?: Set<string> }
+export interface ReplayOptions { invalidBundles?: Set<string>; failClosed?: boolean; checking?: Set<string>;
+  /** 1.0.23 deny rule: the content reader the write-time layer judges the lines for (retiredExclusions). Only the owner's own direct turn
+   *  passes one (disclosures.ts filterDirectReplay -> roomReplayWithheld: lineage-types.ts OWNER_TURN_READER); absent = every window counts. */
+  reader?: import("./lineage-types.ts").LineageReader }
 function replayExclusionsWork(allowance: LineageAllowance, threadId: string, messages: readonly ReplayMessage[], audience: ReplayAudience | null, options: ReplayOptions = {}): Set<string> {
   // one synchronous pass: the stamp and the dirty list are not asked for again by each of the check's thousands of verdicts (see verdictCache)
   return heldStep("memory.replay-exclusions", () => withStatementReuse(() => {
@@ -1955,12 +1981,12 @@ function replayExclusionsWork(allowance: LineageAllowance, threadId: string, mes
 }
 /** The generated lines of `messages` the write-time lookup (deny-read.ts) does not show a content reader, a line that reads "checking" also
  * added to `checking`. One page lookup: a fixed number of seeks per page, whatever the history. */
-function writetimeContentWithheld(db: DatabaseLike, threadId: string, messages: readonly ReplayMessage[], checking?: Set<string>): Set<string> {
+function writetimeContentWithheld(db: DatabaseLike, threadId: string, messages: readonly ReplayMessage[], checking?: Set<string>, reader: import("./lineage-types.ts").LineageReader = { audience: null }): Set<string> {
   const out = new Set<string>();
   // (the copy-origin probe is not a stored line: only the original it points at is judged, below)
   messages = messages.filter(message => message.id !== COPY_ORIGIN_PROBE);
   if (!messages.length) return out;
-  const verdicts = denyLookup(db, { threadId, lines: messages.map(message => ({ messageId: message.id, author: message.role === "user" ? "owner" as const : "generated" as const })) }, { audience: null });
+  const verdicts = denyLookup(db, { threadId, lines: messages.map(message => ({ messageId: message.id, author: message.role === "user" ? "owner" as const : "generated" as const })) }, reader);
   for (const message of messages) {
     chargeReleaseWork();
     const verdict = verdicts.get(message.id);
@@ -1980,14 +2006,14 @@ function retiredExclusions(threadId: string, messages: readonly ReplayMessage[],
   const generated = messages.filter(message => message.role !== "user");
   if (generated.length && integrityUntrusted(db)) return new Set(generated.map(message => message.id));
   if (audience !== null) return new Set();
-  const excluded = writetimeContentWithheld(db, threadId, messages, options.checking);
+  const excluded = writetimeContentWithheld(db, threadId, messages, options.checking, options.reader);
   // a copy is withheld with its original (its own line carries the original too; this covers a copy not yet written, the egress probe)
   for (const message of messages) {
     chargeReleaseWork();
     if (!message.copyOf || excluded.has(message.id)) continue;
     const origin = message.copyOf;
     const roles = new Map(stmt(db, "SELECT id,role FROM messages WHERE thread_id=? AND id IN (SELECT value FROM json_each(?))").all(origin.threadId, JSON.stringify(origin.messageIds)).map(row => [String(row.id), String(row.role)]));
-    const verdicts = denyLookup(db, { threadId: origin.threadId, lines: origin.messageIds.map(id => ({ messageId: id, author: roles.get(id) === "user" ? "owner" as const : "generated" as const })) }, { audience: null });
+    const verdicts = denyLookup(db, { threadId: origin.threadId, lines: origin.messageIds.map(id => ({ messageId: id, author: roles.get(id) === "user" ? "owner" as const : "generated" as const })) }, options.reader ?? { audience: null });
     let bad = origin.messageIds.length > COPY_ORIGINS;
     for (const id of origin.messageIds) { const verdict = verdicts.get(id); if (!verdict || verdict.state !== "shown") { bad = true; if (!verdict || verdict.state === "checking") options.checking?.add(message.id); } }
     if (bad) excluded.add(message.id);
@@ -2579,7 +2605,9 @@ function installEpoch(db: ReturnType<typeof database>): boolean {
   const retry = epochRetry.get(db);
   if (retry && retry.at > Date.now() && budgetedSource()) return false;
   try {
-    db.exec(withoutDroppedTableTriggers(db, EPOCH_SCHEMA));
+    // sweep-1021 B3: the temp triggers write no page of the main file, so the install is never the background budget's write. A caller inside a
+    // memory-* source (the start-up capture) and a timer whose context snapshot was taken inside one would both be charged and refused (BG_DEFERRED).
+    ioBudget.withSource("lineage-epoch", () => db.exec(withoutDroppedTableTriggers(db, EPOCH_SCHEMA)));
     epochReady.set(db, true);
     if (retry) {
       if (retry.timer) clearTimeout(retry.timer);
@@ -3019,7 +3047,11 @@ export function capturedSourceWithheld(allowance: LineageAllowance, source: {thr
  * memory search and the thread checkpoint leave it out, so a withheld reply
  * does not come back as a remembered line. `alsoWithheld` adds a reader's
  * own transcript rule (a room turn that is not the owner's). */
-function recordRestsOnWithheldMessageWork(allowance: LineageAllowance, recordId: string, version: number, alsoWithheld?: (threadId: string, messageId: string, allowance: LineageAllowance, verdict?: { checking?: boolean }) => boolean, requireComplete = false): boolean {
+function recordRestsOnWithheldMessageWork(allowance: LineageAllowance, recordId: string, version: number, alsoWithheld?: (threadId: string, messageId: string, allowance: LineageAllowance, verdict?: { checking?: boolean }) => boolean, requireComplete = false,
+  /** 1.0.23 deny rule: the reader the record's own write-time mark is read for (readable.ts and bundle.ts pass the owner's own turn's
+   *  reader, lineage-types.ts OWNER_TURN_READER; every other caller keeps the content reader, every pending window counted). Only this
+   *  uncached lookup takes it: the per-message verdicts below are cached per message and stay as every reader gets them. */
+  markReader: import("./lineage-types.ts").LineageReader = { audience: null }): boolean {
   // The record and every record it was derived from (an approved projection
   // carries no evidence of its own): a line resting on a withheld reply
   // anywhere up that chain rests on it.
@@ -3030,7 +3062,7 @@ function recordRestsOnWithheldMessageWork(allowance: LineageAllowance, recordId:
   // retired (S6): the record's own write-time mark first (the marker walks evidence and derivations from a denied line); a record it does not
   // show is withheld whatever its chain holds. The chain walk below then still answers a reader's own transcript rule (`alsoWithheld`).
   if (readTimeRetired(db)) {
-    const verdict=memoryLookup(db, [{ kind: "record", id: recordId, version }], { audience: null }).get(memoryRefKey({ kind: "record", id: recordId, version }));
+    const verdict=memoryLookup(db, [{ kind: "record", id: recordId, version }], markReader).get(memoryRefKey({ kind: "record", id: recordId, version }));
     if (requireComplete && (!verdict || verdict.state === "checking")) throw new MemoryPinProjectionPending();
     if (verdict?.state !== "shown") return true;
   }
@@ -3086,6 +3118,35 @@ function recordRestsOnWithheldMessageWork(allowance: LineageAllowance, recordId:
     // PIN-6: an unfinished audience lookup is not a decided pin omission.
     if (requireComplete && audience.checking) throw new MemoryPinProjectionPending();
     return withheld;
+  });
+}
+
+/** 1.0.23 fencebundle: recordRestsOnWithheldMessage's per-message rules (a failed owner input or its copy, a withheld generated reply, the
+ * reader's own rule) judged for each line of a checkpoint read by lines (readable.ts CheckpointLines), never for the record as a whole: the
+ * lines it returns rest on a withheld message and are left out. The record's own mark is judged by the caller (checkpointLineRefusal), and a
+ * checkpoint derives from no record (one that does is refused whole there), so there is no chain to walk. */
+export function checkpointLinesOnWithheldMessage<T extends { sourceId: unknown }>(allowance: LineageAllowance, lines: readonly T[], alsoWithheld?: (threadId: string, messageId: string, allowance: LineageAllowance, verdict?: { checking?: boolean }) => boolean, seen?: { checking?: boolean }): Set<T> {
+  return allowance.timed(() => {
+    const db = database(), out = new Set<T>();
+    allowance.reserveRows("", Math.max(1, lines.length) * 2);
+    const read = stmt(db, "SELECT thread_id,message_id,speaker FROM memory_sources WHERE id=? AND thread_id IS NOT NULL AND message_id IS NOT NULL");
+    const rows = lines.map(line => ({ line, row: read.get(String(line.sourceId)) }));
+    allowance.spendRows("", Math.max(1, lines.length) * 2);
+    for (const { line, row } of rows) {
+      if (!row) continue;
+      const thread = String(row.thread_id), message = String(row.message_id);
+      if (captureSendReplayProof(thread, [message]).excludedIds.size) { out.add(line); continue; }
+      if (generatedSpeaker(row.speaker)) {
+        // r3 (Astra 47ebd52cfd): a reply withheld only because it is not proven yet (unproven: still being checked) is checking, not settled
+        const captured = capturedMessageVerdict(allowance, thread, message);
+        if (captured.withheld) { out.add(line); if (captured.unproven && seen) seen.checking = true; continue; }
+      }
+      // r3 (Astra 34edc0e4a5): the rule's own "checking" (not known now) reaches the caller, so a line it leaves out as checking is never
+      // taken as settled (readable.ts CheckpointLines.checking: told as left out, never settledEmpty)
+      const verdict: { checking?: boolean } = {};
+      if (alsoWithheld?.(thread, message, allowance, verdict) === true) { out.add(line); if (verdict.checking && seen) seen.checking = true; }
+    }
+    return out;
   });
 }
 

@@ -147,11 +147,12 @@ export const LEDGER_ALLOWED = ["Atomics", "BigInt", "BigInt64Array", "Error", "M
 export const PINS = {
   overrideAllowed: "60fadd187e73002860ea77879bafa8f51ab0308d7fbaef600da296321837d750",
   explicitOverride: "58586fa2246420147392651082e62050bb043ef40a3b2547a880163d5937d29e",
-  candidates: "d2be05d29a76a863c82cd55ce99d5e0548dd7583caccb684f2f1573569fa8278",
+  moduleFile: "fea7a96d071ac9a0d71e333905df14ea181b27c24178596e40252a2aa4342da4",
+  candidates: "56ed05423ab84b744a4ec0c83ec611f15477baaf6af5c5045f2cfbcfe5489205",
   loadIoMeterAddon: "a364a2fd8a1630df08c1d3de23dc203b548ac4f7381f58a0fc9c9fda260185b8", // re-pinned (METERDL): a worker returns the main thread's handed copy and never makes its own
   loadHandedIoMeter: "2a29cc9d35d74114cf8ec22a3cc28d4502e36d7c423af2a8e29ec94534af654c", // METERDL: the worker's re-check of the handed copy (canonical file, dev/ino/size/sha256) before require
-  privateCopy: "640e758ca00036f5a34b0010da9ab6322bcda6f9b0feecb5f6790b2bc4eb220e", // re-pinned: the copy is written in full and proven by a no-follow read-back (inode, size, sha256) like the worker's loadNativeMeter, instead of fsync barriers
-  loadExclusionAddon: "05390c26b2a0ef62b3e1dc0f14f4d182375b6576b064c5473172d7424b88254c", // re-pinned for bd9a612caa: the catch records the Windows code-integrity verdict only (no candidate is admitted differently)
+  privateCopy: "2211e345986d71f230ed459eda02cbe5002ec5cb1cc4a597dcc53d9f765809d4",
+  loadExclusionAddon: "cbfcc9594d5846c3d1f4de32f1a8b75f13d78bf526e63a06d3e79b5c67d2f058",
   ensureIoMeter: "d143eff95191a0309976397ef9ed8ae229bbae4dde643537d7af6286ebc406d8",
   ioMeterNativePath: "5b7ad4c0169959994279c0228b263a500eee230658f7179911e568e667f6dfb7",
   loadNativeMeter: "2916598ff02e989c5ff5bd9dd8c436fe58131309757886892753635654902ae6",
@@ -232,7 +233,7 @@ export function walGuard(src: GuardSources): string[] {
   if (inp) { const rs: ts.ReturnStatement[] = []; walk(inp, n => { if (ts.isReturnStatement(n)) rs.push(n); }); if (rs.length !== 1 || !rs[0]!.expression || norm(rs[0]!.expression, sfs[IM]) !== "nativeMeterPath") v.push("P4: ioMeterNativePath returns something other than nativeMeterPath"); }
   // ---- P5c-P5g: exact pins on the loader chain (hash of the printed function) and the worker's own check
   const eeTexts: Record<string, string | null> = {};
-  for (const n of ["overrideAllowed", "explicitOverride", "candidates", "loadIoMeterAddon", "privateCopy", "loadExclusionAddon", "loadHandedIoMeter"]) eeTexts[n] = fnText(sfs[EE], n);
+  for (const n of ["overrideAllowed", "explicitOverride", "moduleFile", "candidates", "loadIoMeterAddon", "privateCopy", "loadExclusionAddon", "loadHandedIoMeter"]) eeTexts[n] = fnText(sfs[EE], n);
   for (const [n, t] of Object.entries(eeTexts)) if (t === null || sha(t) !== (PINS as Record<string, string>)[n]) v.push(`P5: engine-exclusion.ts ${n} differs from its pin`);
   const ensT = fnText(sfs[IM], "ensureIoMeter"), nat = fnText(sfs[IM], "ioMeterNativePath");
   if (ensT === null || sha(ensT) !== PINS.ensureIoMeter) v.push("P5b: io-meter.ts ensureIoMeter differs from its pin");

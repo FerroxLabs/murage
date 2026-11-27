@@ -1,3 +1,5 @@
+// Settlement issuer/caller owner: skills lane. Queue transport/receipt owner: decision lane.
+import type { Settlement, SkillDeliveryContext } from '../skill-switch-settlement.ts';
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import type { OwnerNlAuthority, OwnerNlDecision } from '../no-limits-authority.ts';
 import type { AutoVerdict } from '../auto-approve.ts';
@@ -184,6 +186,7 @@ export interface DecisionHost {
     present(record: ApprovalRecordView): void;
     close(threadId: string, approvalId: string): void;
   };
+  skillSettlementPolicy?(item:PendingQueueApproval,cause:string):{kind:'eligible'|'needs-review'|'stale';retire:boolean;message?:string};
   featureOff?(threadId: string, botId: string, tool: string): string | undefined;
   executionContext?(threadId:string,botId:string): {cwd?:string;project?:string;home?:string;projects?:readonly string[];dataDir?:string};
   view(registration: Readonly<Registration>): ApprovalView;
@@ -210,6 +213,12 @@ export type QueueCancellationReason = 'unverifiable' | 'conflict' | 'missing-rec
 export interface QueueRecoverySource {
   readonly kind: ServiceId;
   pendingApprovals(): readonly PendingQueueApproval[];
+  approval?(approvalId: string): PendingQueueApproval | undefined;
+  receipt?(item: PendingQueueApproval): RequestDelivery | undefined;
+  switchDeliverySlotAvailable?(): boolean;
+  hasPendingProof?(proof:unknown): boolean;
+  refuseBeforeEffect?(item:PendingQueueApproval,code:string,message:string):RequestDelivery;
+  pendingPage?(after?: string, limit?: number): { items: readonly PendingQueueApproval[]; next?: string };
   /** Fresh verifier-issued claim from server-validated durable proof. Undefined
    * means refuse/cancel, never silently grant owner authority. S1 verifies the
    * returned service, call, queueRef, epoch and claim against the pending item.
@@ -221,7 +230,7 @@ export interface QueueRecoverySource {
    * same-answerId pending/accepted/failed dedup match DecisionTransport/S3.
    * Acknowledges durable queue acceptance, not completion of the side effect.
    */
-  respond(item: PendingQueueApproval, answer: ApprovalAnswer, options: Readonly<RequestAnswerOptions>): Promise<RequestDelivery>;
+  respond(item: PendingQueueApproval, answer: ApprovalAnswer, options: Readonly<RequestAnswerOptions>, settlement?: Settlement): Promise<RequestDelivery>;
   /** Durably remove the item from awaiting_owner on failed authentication,
    * timeout or cancellation. Must be idempotent. Throw/reject is surfaced by
    * recover (never success); S1 retains retryable failure, no stranded success.
@@ -331,7 +340,7 @@ export type EngineApprovalBuilder = (registration: Readonly<Registration>, why: 
 
 export interface SynchronousQueueDelivery {
   readonly kind: ServiceId;
-  respondNow(item: PendingQueueApproval, answer: ApprovalAnswer, options: Readonly<RequestAnswerOptions>): RequestDelivery;
+  respondNow(item: PendingQueueApproval, answer: ApprovalAnswer, options: Readonly<RequestAnswerOptions>, settlement?: Settlement): RequestDelivery;
 }
 /** S4 supplies authenticated live authority; S2 never serializes a claim.
  * Durable proof names a server-owned continuation/job, not caller bot/thread ids.
@@ -366,12 +375,13 @@ export interface ProducerOpenRequest {
 }
 
 export interface ProducerQueue extends ProducerQueuePort {
+  switchCapacity?(): boolean;
   /** Bind the actual acceptor for live and recovered items before recover. */
-  bindAcceptance(tool: string, accept: (item: PendingQueueApproval, answer: ApprovalAnswer) => void | Promise<void>): () => void;
+  bindAcceptance(tool: string, accept: (item: PendingQueueApproval, answer: ApprovalAnswer, delivery?: SkillDeliveryContext) => void | Promise<void>, acceptNow?: (item:PendingQueueApproval,answer:ApprovalAnswer,delivery?:SkillDeliveryContext)=>void): () => void;
   open(input: ProducerRequest): ProducerOpenRequest;
-  execute<T>(request: ProducerOpenRequest, operation: (call: ServiceCall) => Promise<T>): Promise<ServiceExecution<T>>;
+  execute<T>(request: ProducerOpenRequest, operation: (call: ServiceCall, delivery?: SkillDeliveryContext) => Promise<T>): Promise<ServiceExecution<T>>;
   present(request: ProducerOpenRequest, ref: ApprovalRef,
-    accept?: (item: PendingQueueApproval, answer: ApprovalAnswer) => void | Promise<void>): Promise<PendingQueueApproval>;
+    accept?: (item: PendingQueueApproval, answer: ApprovalAnswer, delivery?: SkillDeliveryContext) => void | Promise<void>): Promise<PendingQueueApproval>;
 }
 
 export type ProducerQueueFactory = (kind: ServiceId) => ProducerQueue;

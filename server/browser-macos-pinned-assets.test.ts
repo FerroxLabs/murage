@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import yauzl from "yauzl";
 import { describe, expect, it } from "vitest";
 import { browserBundleSpec } from "./browser-bundle-release.ts";
-import { MAC_BROWSER_PAYLOADS, verifyMacBrowserImage } from "./browser-macos-identity.ts";
+import { MAC_BROWSER_PAYLOADS, MAC_CHROME_EXECUTABLE_BYTES, verifyMacBrowserImage } from "./browser-macos-identity.ts";
 
 const cacheDir = resolve(process.env.MURAGE_PIN_FIXTURE_DIR || join(dirname(fileURLToPath(import.meta.url)), "..", "node_modules", ".cache", "browser-pin-fixtures"));
 const sha = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
@@ -61,7 +61,7 @@ async function fixture(sha256: string, fetchBytes: () => Promise<Buffer>): Promi
 
 const ASSETS = {
   engine: { sha256: spec.engine.sha256, bytes: spec.engine.bytes, fetch: () => download(spec.engine.url, spec.engine.sha256) },
-  chrome: { sha256: spec.chrome.executableSha256, bytes: 166887216,
+  chrome: { sha256: spec.chrome.executableSha256, bytes: MAC_CHROME_EXECUTABLE_BYTES,
     fetch: async () => zipEntry(await download(spec.chrome.url, spec.chrome.sha256), spec.chrome.executable.replace(/^chrome\//, "")) },
 } as const;
 

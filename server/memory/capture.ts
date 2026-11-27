@@ -398,7 +398,7 @@ export function captureThreadDeletion(db: DatabaseSync, threadId: string) {
   // unknown phase or format included (memory-revocation.ts stepJobRow, MEMDEL-SIMPLIFY-109). So both standing means the cleanup is
   // finished or still durably owed: a replay of this deletion (the boot reconcile) writes nothing.
   const committed = Boolean(db.prepare("SELECT 1 FROM memory_deny WHERE kind='thread' AND id=?").get(threadId)) && hasWritetime(db)
-    && Boolean(db.prepare("SELECT 1 FROM memory_deny_line WHERE thread_id=? AND lsn=? AND reason='delete-conversation' LIMIT 1").get(threadId, FIRST_LSN));
+    && Boolean(db.prepare("SELECT 1 FROM memory_deny_point WHERE thread_id=? AND lsn=? AND reason='delete-conversation' LIMIT 1").get(threadId, FIRST_LSN));
   if (committed) return;
   // The deny row is written whatever memory captured from the conversation (revbound r3 A1, Fable P1-2): a line
   // carried out of it, or a lesson citing one of its messages, has no source row to be refused by, only the conversation's deny.

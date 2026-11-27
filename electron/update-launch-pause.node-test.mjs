@@ -5,13 +5,14 @@
 // recorded instead of run (this host has neither).
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { chownSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chownSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 
 import { createUpdaterCoordinator } from "./updater-coordinator.mjs";
 import { createUpdateLaunchPause } from "./update-launch-pause.mjs";
+import { safeWipeSync } from "../server/testing/safe-wipe.mjs";
 
 const LABEL = `com.murage.backup.${"a".repeat(64)}`;
 const TASK = `\\FerroxLabs\\Murage\\Sentinel\\${"b".repeat(32)}`;
@@ -22,7 +23,7 @@ const own = file => { if (process.getuid() === 0) chownSync(file, uid, uid); };
 
 function macHome(t) {
   const home = mkdtempSync(path.join(tmpdir(), "launch-pause-"));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
+  t.after(() => safeWipeSync(home));
   const agents = path.join(home, "Library", "LaunchAgents");
   mkdirSync(agents, { recursive: true, mode: 0o700 });
   writeFileSync(path.join(agents, `${LABEL}.plist`), "<plist/>", { mode: 0o600 });
@@ -129,7 +130,7 @@ test("macOS: a marker naming a plist outside LaunchAgents is never bootstrapped"
 
 test("Windows: the Sentinel task is disabled and ended before quitAndInstall and enabled again on failure", async t => {
   const dir = mkdtempSync(path.join(tmpdir(), "launch-pause-win-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => safeWipeSync(dir));
   const markerPath = path.join(dir, "update-launch-pause.json"), os = recorder();
   const launchPause = createUpdateLaunchPause({ platform: "win32", markerPath, env: { SystemRoot: "C:\\Windows" }, windowsTasks: () => [TASK, "\\Other\\Task"], run: os.run });
   // Windows has no installerFallback: a quitAndInstall that throws routes the error.
@@ -146,7 +147,7 @@ test("Windows: the Sentinel task is disabled and ended before quitAndInstall and
 
 test("Windows: the next start enables the task; a task gone since is dropped, not retried forever", async t => {
   const dir = mkdtempSync(path.join(tmpdir(), "launch-pause-win-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => safeWipeSync(dir));
   const markerPath = path.join(dir, "update-launch-pause.json");
   createUpdateLaunchPause({ platform: "win32", markerPath, env: {}, windowsTasks: () => [TASK], run: recorder().run }).pause();
   const gone = recorder({ "/Change": 1, "/Query": 1 });
@@ -157,7 +158,7 @@ test("Windows: the next start enables the task; a task gone since is dropped, no
 
 test("Windows: a hand-written marker with a UTF-8 BOM (the 1.0.19 -> 1.0.20 release step) is honoured", async t => {
   const dir = mkdtempSync(path.join(tmpdir(), "launch-pause-win-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => safeWipeSync(dir));
   const markerPath = path.join(dir, "update-launch-pause.json"), os = recorder();
   writeFileSync(markerPath, `\uFEFF${JSON.stringify({ version: 1, jobs: [{ kind: "task", task: TASK }] })}`);
   createUpdateLaunchPause({ platform: "win32", markerPath, env: {}, run: os.run }).resume();

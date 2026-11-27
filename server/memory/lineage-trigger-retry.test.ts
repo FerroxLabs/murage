@@ -16,13 +16,13 @@ import { THREAD, freshDataDir } from './testing/recall-fixture.ts';
 vi.hoisted(() => vi.resetModules());
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); closeDatabase(); });
 
-/** The background budget refuses the trigger setup while `deferred`, as instrumentDatabase's exec does: only for a memory source's write (a
- * look from outside every source is not charged to the background budget). */
-function deferTriggerSetup(retryInMs: number): { resume(): void; refusals(): number } {
+/** The install is refused while `deferred` whatever the cause (a lock wait that ran out, or a budget refusal as instrumentDatabase's exec
+ * raises it). The install itself runs off the background budget (sweep-1021 B3, the source witness below). */
+function deferTriggerSetup(retryInMs: number, limit = Infinity): { resume(): void; refusals(): number } {
   let deferred = true, refusals = 0;
   const exec = DatabaseSync.prototype.exec;
   vi.spyOn(DatabaseSync.prototype, 'exec').mockImplementation(function (this: DatabaseSync, sql) {
-    if (deferred && ioBudget.currentSource()?.startsWith('memory-') && sql.includes('CREATE TEMP TABLE IF NOT EXISTS lineage_epoch')) { refusals++; throw new BgDeferred(retryInMs); }
+    if (deferred && refusals < limit && sql.includes('CREATE TEMP TABLE IF NOT EXISTS lineage_epoch')) { refusals++; throw new BgDeferred(retryInMs); }
     return exec.call(this, sql);
   });
   return { resume: () => { deferred = false; }, refusals: () => refusals };
@@ -68,8 +68,8 @@ it('a deferred first install is installed by the owner look after background wor
   expect(replayRowsRead()).toBe(warm);
 });
 
-it('without any owner look, the install retries on its own timer outside the deferred source, bounded by its backoff', async () => {
-  const gate = deferTriggerSetup(1);
+it('without any owner look, the install retries on its own timer after a refusal, bounded by its backoff', async () => {
+  const gate = deferTriggerSetup(1, 2);
   freshDataDir('active');
   expect(ioBudget.withSource('memory-capture', () => lineageTriggersInstalled())).toBe(false);
   expect(installedNow()).toBe(false);
@@ -145,4 +145,22 @@ it('a retry scheduled on a connection cannot reopen the database after close', a
   const closed = databaseGeneration();
   await vi.advanceTimersByTimeAsync(retryDelay);
   expect(databaseGeneration()).toBe(closed);
+});
+
+it('sweep-1021 B3: the trigger install is never a memory-source write, from a capture caller or from its retry timer', async () => {
+  const seen: Array<string | undefined> = [];
+  const exec = DatabaseSync.prototype.exec;
+  let refuseOnce = true;
+  vi.spyOn(DatabaseSync.prototype, 'exec').mockImplementation(function (this: DatabaseSync, sql) {
+    if (sql.includes('CREATE TEMP TABLE IF NOT EXISTS lineage_epoch')) {
+      seen.push(ioBudget.currentSource());
+      if (refuseOnce) { refuseOnce = false; throw new BgDeferred(1); }
+    }
+    return exec.call(this, sql);
+  });
+  freshDataDir('active');
+  expect(ioBudget.withSource('memory-capture', () => lineageTriggersInstalled())).toBe(false);
+  await vi.waitFor(() => expect(installedNow()).toBe(true), { timeout: 3_000, interval: 50 });
+  expect(seen.length).toBeGreaterThanOrEqual(2);
+  expect(seen.filter(source => source?.startsWith('memory-'))).toEqual([]);
 });

@@ -1,3 +1,4 @@
+import { evidencePath } from '../evidence-path.mjs';
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { closeSync, existsSync, openSync, statfsSync, unlinkSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
@@ -162,7 +163,7 @@ it.runIf(/^q[12]-(103k|1m)$/.test(leg ?? ''))('Q1 sustained search qualification
     }
     // Raw per-leg report is also consumed by compare.ts; this enforces exact
     // T-BOUND equality across the two containers rather than independent caps.
-    json(join(process.env.MURAGE_QUAL_EVIDENCE ?? 'evidence/r4', leg! + '-bound.json'), bound);
+    json(evidencePath(leg! + '-bound.json', process.env.MURAGE_QUAL_EVIDENCE ?? evidencePath('evidence/r4')), bound);
   } finally {
     if (pin) { try { pin.exec('ROLLBACK'); } finally { pin.close(); } }
     finishELD?.(); trace.restore();
@@ -253,7 +254,7 @@ it.runIf(leg === 'q3-bound-1k')('Q3 synthetic 1k owner reference', {tags:['qual'
     const db=await fresh();seed(db,1000);await start(db);await until(()=>healthy(db),'Q3-1k');
     for(let i=0;i<20;i++)send(60_000+i);
     const bound=boundSample(trace,70_000,100);
-    json(join(process.env.MURAGE_QUAL_EVIDENCE??'evidence/r4','q3-1k-bound.json'),bound);
+    json(evidencePath('q3-1k-bound.json', process.env.MURAGE_QUAL_EVIDENCE ?? evidencePath('evidence/r4')),bound);
     expect(bound.every(x=>!x.scans.length),'ORACLE:Q3-1k-scans').toBe(true);
   }finally{trace.restore();}
 });

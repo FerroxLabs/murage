@@ -58,12 +58,15 @@ it("narrower: after a peer's notebook is deleted the old handle throws; the re-v
   expect(() => assertMemoryAccess(live)).not.toThrow();
   expect(live.scopeIds).toContain(own);
   expect(live.scopeIds).not.toContain(gone);
-  // the deny wins at once: the issued view no longer answers for the deleted scope, and reads are served from the narrower view
+  // the deny wins at once: the issued view no longer answers for the deleted scope, and reads are served from the narrower view.
+  // ONEINDEX (designs/ONEINDEX-DESIGN.md, MAIN-GO 15:10:36Z): no narrowed view copy exists any more. The deletion moved the authority
+  // epoch, so the issued scope-set handle answers for no scope at all (fail closed, recall-view.ts recallViewHasScope) and refuses a
+  // read-through at the epoch fence; the narrower reads go through the re-validated access, which holds its own scope and not the deleted one.
   expect(recallViewHasScope(database(), access.view, gone)).toBe(false);
-  expect(recallViewHasScope(database(), access.view, own)).toBe(true);
-  const through = readableRecallView(database(), access.view);
-  expect(through.viewId === access.view.viewId && through.generation === access.view.generation).toBe(false);
-  expect(recallViewHasScope(database(), through, gone)).toBe(false);
+  expect(recallViewHasScope(database(), access.view, own)).toBe(false);
+  expect(() => readableRecallView(database(), access.view)).toThrow("MEMORY_CONTEXT_REVOKED");
+  expect(recallViewHasScope(database(), live.view, own)).toBe(true);
+  expect(recallViewHasScope(database(), live.view, gone)).toBe(false);
   expect(await ids(live)).toEqual(["own-record"]);
   // the old handle is refused by bundle building too: it reads on only through the re-validated access
   await expect(ids(access)).rejects.toThrow("MEMORY_CONTEXT_REVOKED");
@@ -84,8 +87,9 @@ it("wider: a room added after an access was issued never reaches that access, ol
   expect(() => assertMemoryAccess(live)).not.toThrow();
   expect(() => assertMemoryAccess(live, room)).toThrow("MEMORY_SCOPE_DENIED");
   expect(live.scopeIds).not.toContain(room);
-  // no read-through to the wider view: the issued view does not widen, and the old handle's read is refused (19:46Z Q3), never widened
-  expect(() => readableRecallView(database(), access.view)).toThrow("MEMORY_RECALL_UNAVAILABLE");
+  // no read-through to the wider view: the issued view does not widen, and the old handle's read is refused (19:46Z Q3), never widened.
+  // ONEINDEX (designs/ONEINDEX-DESIGN.md, MAIN-GO 15:10:36Z): no narrowed view copy exists any more; the stale scope-set handle refuses at the epoch fence (MEMORY_CONTEXT_REVOKED), not as an unavailable view.
+  expect(() => readableRecallView(database(), access.view)).toThrow("MEMORY_CONTEXT_REVOKED");
   await expect(ids(access)).rejects.toThrow("MEMORY_CONTEXT_REVOKED");
   expect(await ids(live)).toEqual(["own-record"]);
   const fresh = w.access("a");
@@ -115,7 +119,8 @@ it("narrowed then widened again: an access that lost a scope does not get it bac
   expect(again.scopeIds).not.toContain(peer);
   expect(() => assertMemoryAccess(again, peer)).toThrow("MEMORY_SCOPE_DENIED");
   expect(recallViewHasScope(database(), access.view, peer)).toBe(false);
-  expect(() => readableRecallView(database(), access.view)).toThrow("MEMORY_RECALL_UNAVAILABLE");
+  // ONEINDEX (designs/ONEINDEX-DESIGN.md, MAIN-GO 15:10:36Z): no narrowed view copy exists any more; the stale scope-set handle refuses at the epoch fence (MEMORY_CONTEXT_REVOKED), not as an unavailable view.
+  expect(() => readableRecallView(database(), access.view)).toThrow("MEMORY_CONTEXT_REVOKED");
   await expect(ids(access)).rejects.toThrow("MEMORY_CONTEXT_REVOKED");
   expect(await ids(again)).toEqual(["own-record"]);
   const fresh = w.access("a");
@@ -140,7 +145,8 @@ function reconcileStatements(generations: number): number {
   const count = spy.mock.calls.length; spy.mockRestore();
   expect(() => assertMemoryAccess(access)).toThrow("MEMORY_CONTEXT_REVOKED");
   expect(() => assertMemoryAccess(live)).not.toThrow();
-  expect(readableRecallView(db, issued.view)).not.toEqual(issued.view);
+  // ONEINDEX (designs/ONEINDEX-DESIGN.md, MAIN-GO 15:10:36Z): no narrowed view copy exists any more; the issued handle never reads as itself after the epoch moved: it refuses at the epoch fence.
+  expect(() => readableRecallView(db, issued.view)).toThrow("MEMORY_CONTEXT_REVOKED");
   return count;
 }
 it("Q3: the recompute at a roster reconcile costs the same after 3 and after 24 past generations", async () => {
@@ -208,7 +214,9 @@ it("Q3: a roster write that seats 1 or 6 new members builds the live readers' vi
   const one = rosterWriteBuilds(1);
   closeDatabase(); await stopWalMaintenance(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true });
   const six = rosterWriteBuilds(6);
-  expect(one).toBeGreaterThan(0);
+  // ONEINDEX (designs/ONEINDEX-DESIGN.md, MAIN-GO 15:10:36Z): no narrowed view copy exists any more; a roster write and the re-validations build no view at all (the scope set is computed, never built),
+  // so the count is 0 for 1 and for 6 new members; the re-validated readers still read (asserted in rosterWriteBuilds).
+  expect(one).toBe(0);
   expect(six).toBe(one);
 });
 
@@ -223,6 +231,9 @@ it("F3: an oldest issued view evicted by newer leases refuses after the epoch mo
   });
   database().prepare("UPDATE memory_scopes SET audience=audience WHERE id=?").run(ensureScope("bot", "a"));
   reconcileMemoryRoster(w.roster);
-  expect(() => readableRecallView(database(), oldest.view)).toThrow("MEMORY_RECALL_UNAVAILABLE");
-  expect(() => readableRecallView(database(), newer.at(-1)!.view)).not.toThrow();
+  // ONEINDEX (designs/ONEINDEX-DESIGN.md, MAIN-GO 15:10:36Z): no narrowed view copy exists any more; no live reader is recomputed in place (19:46Z Q3), so every handle from before the move refuses at the epoch
+  // fence, the oldest and the newest alike; the newest reads on only by re-validating.
+  expect(() => readableRecallView(database(), oldest.view)).toThrow("MEMORY_CONTEXT_REVOKED");
+  expect(() => readableRecallView(database(), newer.at(-1)!.view)).toThrow("MEMORY_CONTEXT_REVOKED");
+  expect(() => assertMemoryAccess(revalidateMemoryAccess(newer.at(-1)!))).not.toThrow();
 });

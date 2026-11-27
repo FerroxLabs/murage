@@ -98,7 +98,7 @@ function verdict(db: DatabaseSync, t: string, id: string): V {
   if (!row) return "checking";
   const lsn = Number(row.lsn);
   if (db.prepare("SELECT 1 FROM memory_deny WHERE kind='thread' AND id=?").get(t)) return "withheld";
-  if (db.prepare("SELECT 1 FROM memory_deny_line WHERE thread_id=? AND lsn=?").get(t, lsn)) return "withheld";
+  if (db.prepare("SELECT 1 FROM memory_deny_point WHERE thread_id=? AND lsn=?").get(t, lsn)) return "withheld";
   if (Number(row.generated) !== 1) return "shown";
   const turn = row.turn_lsn === null ? lsn : Number(row.turn_lsn);
   if (db.prepare("SELECT 1 FROM memory_deny_range WHERE thread_id=? AND from_lsn<? AND ?<until_turn_lsn").get(t, lsn, turn)) return "withheld";
@@ -106,7 +106,7 @@ function verdict(db: DatabaseSync, t: string, id: string): V {
   return "shown";
 }
 function memVerdict(db: DatabaseSync, kind: "record" | "source", id: string, version: number, scopeId: string): V {
-  if (db.prepare("SELECT 1 FROM memory_deny_memory WHERE kind=? AND id=? AND version IN (0,?)").get(kind, id, version)) return "withheld";
+  if (db.prepare("SELECT 1 FROM memory_deny_object WHERE kind=? AND id=? AND version IN (0,?)").get(kind, id, version)) return "withheld";
   if (db.prepare("SELECT 1 FROM memory_deny WHERE kind='scope' AND id=?").get(scopeId)) return "withheld";
   const created = kind === "record" ? db.prepare("SELECT created_lsn AS c FROM memory_record_lsn WHERE id=? AND version=?").get(id, version)?.c : undefined;
   const pending = db.prepare("SELECT 1 FROM memory_deny_pending_scope WHERE scope_id IN (?,'*') AND (? IS NULL OR since_lsn<=?)").get(scopeId, created ?? null, created ?? null);
@@ -194,7 +194,7 @@ it("forgetting an early line in a 200k-line thread: the commit is flat, every de
   expect(run.maxStatements).toBeLessThanOrEqual(400);
   expect(run.slices).toBeGreaterThan(1);
   // each capture after the forgotten line was reached as a source (one deny_memory row each); the ones before were not
-  expect(count(db, "SELECT count(*) AS n FROM memory_deny_memory WHERE kind='source'")).toBe(count(db, "SELECT count(*) AS n FROM memory_line_capture WHERE lsn>?", a));
+  expect(count(db, "SELECT count(*) AS n FROM memory_deny_object WHERE kind='source'")).toBe(count(db, "SELECT count(*) AS n FROM memory_line_capture WHERE lsn>?", a));
   for (const id of copies) expect(verdict(db, "U", id)).toBe("withheld");
   expect(verdict(db, "V", "v-0")).toBe("shown"); // its parent came before the forgotten line
   for (let i = 11; i < ids.length; i += 2) expect(verdict(db, "T", ids[i]!)).toBe("withheld");
@@ -282,7 +282,7 @@ it("undo by revoke id restores what that revoke alone withheld, and keeps anothe
   expect(verdict(db, "T", ids[201]!)).toBe("shown");
   expect(verdict(db, "U", "u-1")).toBe("shown");
   expect(verdict(db, "T", ids[601]!)).toBe("withheld"); // the forget's own marks stay
-  for (const table of ["memory_deny_line", "memory_deny_range", "memory_deny_pending", "memory_deny_pending_scope", "memory_revoke_frontier", "memory_revoke_reached"])
+  for (const table of ["memory_deny_point", "memory_deny_range", "memory_deny_pending", "memory_deny_pending_scope", "memory_revoke_frontier", "memory_revoke_reached"])
     expect(count(db, `SELECT count(*) AS n FROM ${table} WHERE revoke_id=?`, hide), table).toBe(0);
   expect(count(db, "SELECT count(*) AS n FROM memory_deny_range WHERE revoke_id=?", forget)).toBe(1);
 });
@@ -311,7 +311,7 @@ it("inheritance at write: a child of a marked line enters the revoke's frontier 
   expect(verdict(db, "Y", "y-1")).toBe("withheld"); // its own deny row at its write (DELETION-DRAIN-V2 2.3), not only held until the pop
   drain(db);
   expect(verdict(db, "Y", "y-1")).toBe("withheld");
-  expect(count(db, "SELECT count(*) AS n FROM memory_deny_line WHERE thread_id='Y' AND revoke_id=?", R)).toBe(1);
+  expect(count(db, "SELECT count(*) AS n FROM memory_deny_point WHERE thread_id='Y' AND revoke_id=?", R)).toBe(1);
 });
 
 it("a new memory record version carries its created lsn (memory_record_lsn, the one v10 column S3 adds)", () => {
@@ -377,13 +377,15 @@ it("A2: forgetting a record with more supporting rows than the commit tombstones
   // refusal from the commit.
   expect(db.prepare("SELECT 1 FROM memory_tombstones WHERE target_type='source' AND target_id='s-1' AND revision=1 AND reason='forgotten-supporting-source'").get()).toBeDefined();
   expect(memoryLookup(db, [{ kind: "source", id: "s-1", version: 1 }], { audience: null }).values().next().value!.state).toBe("withheld");
-  // cause10 v2 r2: this file's memVerdict reads only the write-time marks (memory_deny_memory) and the revoke's pending window, never
+  // cause10 v2 r2: this file's memVerdict reads only the write-time marks (memory_deny_object) and the revoke's pending window, never
   // a tombstone. Those marks are still the marker's and the job's work, so it answers "checking" (held, not shown) until the drain, as
   // r3 asserted; v2 changed these two lines to "withheld" in a commit that never ran (red on ff40e6d6ac: logs a2-base).
   expect(memVerdict(db, "record", "C", 1, scope)).toBe("checking");
   expect(memVerdict(db, "source", "s-1", 0, scope)).toBe("checking");
   drainAll();
-  expect(memVerdict(db, "record", "C", 1, scope)).toBe("withheld");
+  // 1.0.23 deny rule: C was reached through its evidence (s-1), so it takes no row of its own; the production reader withholds it through
+  // s-1's row (deny-rule.ts). memVerdict reads explicit rows only, so C is asked of the reader itself.
+  expect(memoryLookup(db, [{ kind: "record", id: "C", version: 1 }], { audience: null }).values().next().value!.state).toBe("withheld");
   expect(memVerdict(db, "source", "s-1", 0, scope)).toBe("withheld");
   expect(memVerdict(db, "record", "R", 1, scope)).toBe("withheld");
 });
@@ -401,7 +403,7 @@ it("A2b: a record resting on an older supporting source of a forgotten record (p
   record("C", scope, 1, [["s-1", 1]]);
   expect(recallVerdict(database(), "C", 1, [["s-1", 1]])).toBe("shown");
   // cause10 v2 r4 (ASTRA cbea3962df A2 evidence gap): A2 asks the mark-only helper while the job is pending, and on the live file the
-  // revoke's marker withholds C on its own (memory_deny_memory). A restore carries neither the job nor those marks, only the ledger.
+  // revoke's marker withholds C on its own (memory_deny_object). A restore carries neither the job nor those marks, only the ledger.
   const candidate = join(DATA_DIR, "restore-candidate");
   mkdirSync(candidate, { recursive: true });
   await backup(database(), join(candidate, "messages.db"));
@@ -413,7 +415,7 @@ it("A2b: a record resting on an older supporting source of a forgotten record (p
   try { await backup(restored, join(DATA_DIR, "messages.db")); } finally { restored.close(); }
   const db = database();
   expect(count(db, "SELECT count(*) AS n FROM memory_scope_bindings WHERE subject_id='memory-revocation'")).toBe(0);
-  expect(count(db, "SELECT count(*) AS n FROM memory_deny_memory")).toBe(0);
+  expect(count(db, "SELECT count(*) AS n FROM memory_deny_object")).toBe(0);
   expect(recallVerdict(db, "C", 1, [["s-1", 1]])).toBe("withheld");
 });
 

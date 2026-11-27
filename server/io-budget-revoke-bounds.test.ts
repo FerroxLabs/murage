@@ -600,6 +600,30 @@ describe("r3.6: the macOS OS write floor and the unknown minute", () => {
   });
 });
 
+describe("sweep-1021 B7: the os-unknown line names the cause that made the minute unknown", () => {
+  const unknownLine = (reading: (k: number) => Record<string, unknown>): string => {
+    let at = 0, k = 0;
+    const lines: string[] = [];
+    const budget = new IoBudget({ read: () => ({ at, fsWriteBlocks: 0, cpuMicros: 0, ...reading(k) }), log: (l: string) => lines.push(l), onScale: () => {}, isIdle: () => true, systemOverloaded: () => null, onSample: () => {} } as never);
+    for (k = 0; k <= 3; k++) { at = k * MINUTE; budget.tick(); }
+    // rel/1023: the line is "os writes unknown (...)" when the os count was unreadable and "write coverage unknown (...)" when it was read (io-budget-idle-planned.test.ts)
+    return lines.find(l => l.includes("os writes unknown") || l.includes("write coverage unknown")) ?? "";
+  };
+  it("a meter that does not cover every writer is not blamed on the diskWritten reader", () => {
+    const line = unknownLine(() => ({ coverageKnown: false }));
+    expect(line).toContain("does not cover every writer");
+    expect(line).not.toContain("diskWritten");
+  });
+  it("a restarted meter is not blamed on the diskWritten reader", () => {
+    const line = unknownLine(k => ({ coverageKnown: true, sentinelGeneration: `gen-${k}` }));
+    expect(line).toContain("restarted");
+    expect(line).not.toContain("diskWritten");
+  });
+  it("an unreadable OS count still names the diskWritten reader", () => {
+    expect(unknownLine(() => ({ osKnown: false }))).toContain("diskWritten could not be read");
+  });
+});
+
 /** A copied log before any drain commit, with another connection in this process for the reset window. */
 function resetFixture() {
   const fx = walStorm(500), other = new DatabaseSync(dbFile(fx.db));

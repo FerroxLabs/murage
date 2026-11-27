@@ -894,6 +894,18 @@ export class SendStore {
     if (row) this.notify(row.threadId);
   }
 
+  /** A steered line whose running turn ended (stopped or failed) before the engine answered it: back to waiting, running from the
+   * transcript line it already has (never a second copy), with its words kept until it starts. Only a "delivered" row moves. */
+  requeueDelivered(seq: number, messageId: string, text: string): boolean {
+    const info = this.db().prepare("UPDATE owner_sends SET status='queued', dispatched=0, existing_message_id=?, text=?, updated_at=? WHERE seq=? AND status='delivered'")
+      .run(messageId, text, Date.now(), seq);
+    if (Number(info.changes) !== 1) return false;
+    this.lateOpen.delete(seq);
+    const row = this.bySeq(seq);
+    if (row) this.notify(row.threadId);
+    return true;
+  }
+
   /**
    * An outcome. "started" and "delivered" need the id of the transcript line
    * that is the person's receipt: without it the row would hide an accepted

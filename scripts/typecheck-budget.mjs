@@ -3,11 +3,12 @@
 // Owner: build tooling owns compiler partitions and budgets; CI owns runner allocation.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir, totalmem } from 'node:os';
 import { createRequire } from 'node:module';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { safeWipeSync } from '../server/testing/safe-wipe.mjs';
 
 export const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const budgets = JSON.parse(readFileSync(join(root, 'ci/typecheck-budgets.json'), 'utf8'));
@@ -127,7 +128,7 @@ export async function runProgram(name, { list = false, original = false, noEmit 
       if (tests.length) throw new Error(`${name} imports test files: ${tests.map(file => relative(root, file)).join(', ')}`);
     }
     return files;
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { safeWipeSync(dir); }
 }
 
 export async function coverage() {

@@ -56,6 +56,8 @@ export interface ExclusionAddon {
   /** Renames `from` to `to` atomically and never over an existing name: 0 done, 1 `to` exists, 2 the file system cannot do that.
    * Any other failure throws with the errno name as `code`. */
   renameNoReplace(from: string, to: string): number;
+  /** Windows only, additive (no ADDON_VERSION change, not in WINDOWS_NATIVE_FUNCTIONS): MoveFileExW REPLACE_EXISTING|WRITE_THROUGH. Returns 0 once the move is on disk; throws with an errno code. Absent in an older build and on other systems. */
+  renameDurable?(from: string, to: string): number;
   /** Windows: kind 0 share-none, 1 share-none with the right to delete, 2 shared with every other opener (for a lock), 3 shared and
    * read only (to look at a lock), 4 a plain directory opened writable for a namespace durability barrier. null when something else has the file open. */
   openFile?(path: string, kind: number): NativeHandle | null;
@@ -103,6 +105,8 @@ export interface ExclusionAddon {
   jobStop?(name: string, waitMs: number): Promise<{ state: "absent" } | { state: "present"; activeProcesses: number }>;
   /** The process's creation FILETIME in decimal (.NET StartTime.ToFileTimeUtc()), or null when it cannot be read. */
   processStart?(pid: number): string | null;
+  terminateIfStart?(pid: number, start: string): string;
+  processPresence?(pid: number): string;
   /** The drive type (.NET DriveInfo names: Fixed, Removable, Network, ...) and file system of the volume holding `path`, or null. */
   driveInfo?(path: string): { type: string; format: string } | null;
   /** The owner SID of the file or folder itself (a link is not followed), or null. */

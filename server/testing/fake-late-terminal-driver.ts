@@ -175,7 +175,7 @@ export function makeLateTerminalDriver(options: { fencedDefaults?: boolean } = {
         snapshot: async () => ({ state: "available", version: "0.0.0-late" }),
         adapter: {
           provider: LATE_TERMINAL_DRIVER_KIND,
-          capabilities: { sessionModelSwitch: "unsupported", agentsMcp: true, browserMcp: true, ...(input.environment.FAKE_LATE_MEMORY_MCP === "1" ? { memoryMcp: true } : {}), ...((input.environment.FAKE_LATE_FENCED_WRITES === "1" || options.fencedDefaults && input.environment.FAKE_LATE_UNKNOWN_ACTION !== "1") ? { fencedWrites: true } : {}) },
+          capabilities: { sessionModelSwitch: "unsupported", agentsMcp: true, browserMcp: true, ...(input.environment.FAKE_LATE_STEER === "1" ? { queueing: true } : {}), ...(input.environment.FAKE_LATE_MEMORY_MCP === "1" ? { memoryMcp: true } : {}), ...((input.environment.FAKE_LATE_FENCED_WRITES === "1" || options.fencedDefaults && input.environment.FAKE_LATE_UNKNOWN_ACTION !== "1") ? { fencedWrites: true } : {}) },
           sendTurn: async (turn) => {
             const turnId = `late-turn-${++turnCounter}`;
             if (turn.sourceContext) sources.set(turnId, turn.sourceContext);
@@ -336,6 +336,8 @@ export function makeLateTerminalDriver(options: { fencedDefaults?: boolean } = {
             }, 25);
             return { turnId };
           },
+          // FAKE_LATE_STEER: the engine takes a line typed into the running turn (recorded in the dump as `steered`)
+          ...(input.environment.FAKE_LATE_STEER === "1" ? { resetSession: async () => {}, steer: async (threadId: string, text: string, beforeWrite?: () => void) => { beforeWrite?.(); if (dump) appendFileSync(dump, `${JSON.stringify({ steered: true, threadId, text })}\n`); return "delivered" as const; } } : {}),
           interruptTurn: async (threadId) => {
             asking.delete(threadId);
             const entry = active.get(threadId);

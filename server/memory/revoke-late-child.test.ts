@@ -43,7 +43,7 @@ const forms = ["closed", "queued"] as const;
 const setForm = (form: typeof forms[number]): void => { commit.INHERIT_CLOSE.inline = form === "closed"; if (form === "closed") INLINE_REVOCATION.ms = 1000; };
 const maxJob = (db: Db) => n(db, "SELECT coalesce(max(revoke_id),0) AS n FROM memory_revoke_jobs");
 const jobsAbove = (db: Db, id: number) => db.prepare("SELECT revoke_id,kind,state FROM memory_revoke_jobs WHERE revoke_id>? ORDER BY revoke_id").all(id) as Array<{ revoke_id: number; kind: string; state: string }>;
-const marksOf = (db: Db, T: string, lsn: number) => (db.prepare("SELECT DISTINCT revoke_id AS r FROM memory_deny_line WHERE thread_id=? AND lsn=? ORDER BY revoke_id").all(T, lsn) as Array<{ r: number }>).map(row => Number(row.r));
+const marksOf = (db: Db, T: string, lsn: number) => (db.prepare("SELECT DISTINCT revoke_id AS r FROM memory_deny_point WHERE thread_id=? AND lsn=? ORDER BY revoke_id").all(T, lsn) as Array<{ r: number }>).map(row => Number(row.r));
 const active = (db: Db) => n(db, "SELECT count(*) AS n FROM memory_revoke_jobs WHERE state IN ('active','undoing')");
 
 describe("T3: a late child of a deleted conversation is withheld whatever job row marked its parent (2.3)", () => {
@@ -163,7 +163,7 @@ describe("T3: a late child of a deleted conversation is withheld whatever job ro
       expect(n(db, "SELECT count(*) AS n FROM memory_deny_range WHERE thread_id='T'")).toBe(1);
       expect(n(db, "SELECT count(*) AS n FROM memory_deny_range WHERE thread_id='T' AND revoke_id=-1")).toBe(1);
       // the deletion's receipt (a line row at FIRST_LSN under J) survives both
-      expect(n(db, "SELECT count(*) AS n FROM memory_deny_line WHERE thread_id='T' AND lsn=? AND revoke_id=?", Number.MIN_SAFE_INTEGER, J)).toBe(1);
+      expect(n(db, "SELECT count(*) AS n FROM memory_deny_point WHERE thread_id='T' AND lsn=? AND revoke_id=?", Number.MIN_SAFE_INTEGER, J)).toBe(1);
       const jobsBefore = n(db, "SELECT count(*) AS n FROM memory_revoke_jobs"), top = maxJob(db);
       // T2's turn at 200 carries T's whole prefix (FIRST_LSN .. 4) and replies at 201
       tx(db, () => {

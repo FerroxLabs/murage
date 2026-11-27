@@ -7,6 +7,7 @@
 //
 // State lives in `memory_scope_bindings` id `pip-reflect:<botId>`. Every mutation is a read-modify-write inside
 // one SQLite transaction, so a restart never sees half a transition.
+import { registerBusyloopPayloadSite } from "../../shared/flux-route.ts";
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { connectionId, database, transaction } from "../database.ts";
@@ -17,12 +18,12 @@ import { sanitizeDisplayTextUnit } from "../transcript-page.ts";
 import { ensureScope } from "./policy.ts";
 import { memoryCaptureRoster } from "./capture-scope.ts";
 import { withContinuityInferenceLease, continuityDay, reportMemoryUsage, reconcileRecentMonths, type TextOnlyExtractor } from "./extract.ts";
-import { digestOf, isMemorySendBusy, learningGate, sampleLearningFence } from "./learning-send.ts";
+import { digestOf, isMemorySendBusy, learningGate, sampleLearningFence, sourceDigest } from "./learning-send.ts";
 import { admissibleActionSources, admissibleOwnerSources, admissionStamp, admissionVector, pendingChanges, threadIsBotsOwn, eachPageNow, forEachThreadSourcePage, hasAdmissibleAfter, hasAdmissibleAfterSliced, livedRowAdmissible, livedRowStillShown, newestThreadSource, readShownNow, readShownSliced, settingsGen, compareAdmitted, stampMoved, THREAD_SOURCE_PAGE_ROWS, visitAdmittedActionSourcesSliced, visitAdmittedOwnerSourcesSliced, admissibleOwnerSourcesSliced, admissibleActionSourcesSliced, type AdmissionStamp, type AdmittedSource, type StampCheck, type WalkAnswer } from "./pip-admission.ts";
 import { heldStep } from "../observe.ts";
 import { applyLivedResult, expireProposals, validOwnerNominations, LIVED_SCHEMA, validLivedResult, type LivedResult } from "./pip-lived.ts";
 import { EPISODE_MAX_HANDLES, writeEpisode, writeTraceEpisode, type TraceThread } from "./pip-episodes.ts";
-import { admissibleSentenceRanges } from "./pip-claims.ts";
+import { admissibleSentenceRanges, sentenceSpans } from "./pip-claims.ts";
 import { MAX_ATTEMPTS, deadlinePassed, ensureDeadline, reconcileAttempt, sweepOrphanTempDirs, sweepStaleCredentialCopies, type ReaperDeps } from "./pip-reaper.ts";
 import { HELD_PLUGIN_COPY, LOGIN_ROUTE_COPY, MAX_OUTPUT_BYTES, emptyMissHistory, isReadMoved, readMoved, recordMiss, runAdmissionFence, type AdmissionFenceAnswer, type AttemptTransport, type BootEpoch, fixedPrompt, type IsolationReport, type MissHistory, type TextOnlyTurnInput, type TextOnlyTurnResult, type TransportIntent, type Verdict } from "./pip-transport.ts";
 import type { ProviderTurnRoute } from "../provider-routing.ts";
@@ -45,9 +46,13 @@ export const TRANSIENT_RETRY_MS = [3_600_000, 4 * 3_600_000, 24 * 3_600_000] as 
 // Whoever enables them must decide whether that shared cooldown should stand.
 export const FAMILIES = ["lived"] as const;
 /** Reads of one family in one run that may move (PIP-REDESIGN 2.4) before it is refused as unstable: a moved read is not a provider
- *  failure, so it never spends a transport attempt; the fourth move refuses with the cooldown, and nothing is ever published from a read
- *  that did not verify. */
-export const READ_MOVE_BUDGET = 3;
+ *  failure, so it never spends a transport attempt, and nothing is ever published from a read that did not verify. 1.0.22 (mem-strict):
+ *  10 moves, and the refusal past them takes no cooldown (an owner who keeps talking moves the read; that is no reason to pause). */
+export const READ_MOVE_BUDGET = 10;
+/** The family reason of a run-bound refusal whose reads alone moved (attempt 1, no paid call): no cooldown, as for `read-moved`. */
+const MOVED_ONLY_RUN_BOUND = "run-bound-moved";
+/** The family reason of a refusal whose paid calls were all spent and each result lost to a moved read: the history's failed run, so it counts toward the give-up (unlike `read-moved`, which spent nothing). */
+const PAID_READ_MOVED = "read-moved-paid";
 /** One family-wide cap on calls that reach a provider within a run, probes included (r7, Astra pip-build r5 High). */
 export const MAX_PAID_CALLS = 3;
 /** The family's paid calls so far: the stored count, or what the durable record shows was sent, whichever is higher (r8, Astra pip-build r6
@@ -82,6 +87,8 @@ export interface FamilyRecord {
   shown?: Array<[string, number]>;
   /** Reads of this family in this run whose admission stamp moved (READ_MOVE_BUDGET). */
   readMoves?: number;
+  /** The piece of a split source this request showed (1.0.22 Q5): publication takes only whole sentences offered inside it. */
+  part?: SourcePart;
   /** Calls of this family in this run that reached a provider, probes and content alike (MAX_PAID_CALLS, r7). Charged by the adapter's
    *  fence, synchronously and immediately before the request leaves or the process starts; a record without it (an older build's) counts
    *  every attempt before the current one as paid. */
@@ -93,8 +100,18 @@ export interface RunRecord {
   window: { bytes: number; truncatedBeforeMessageId?: string };
   deadlineAt?: number; bootEpoch: BootEpoch; createdAt: number; fingerprint: string;
   families: Record<string, FamilyRecord>;
+  /** 1.0.22 Q5 (Astra 8f0e715746): a must-split source the request never saw lies in what the cursor would pass (stored late, while the
+   *  request was out): the run applies but settleRun keeps the cursor where it was, so that source is split next, never passed. */
+  hold?: boolean;
 }
-export interface ThreadCursor { cursorMessageId: string | null; cursorAt: number; lastRunAt: number; lastAppliedAt?: number; surprise: number; unreflected: string[];
+/** One piece of an owner source too large for one request (1.0.22, MAIN ruling Q5: split, never trimmed). `start` and `end` are byte offsets
+ *  in the stored text and `total` its byte length. A piece is whole units (paragraphs, else sentences); only a single sentence that cannot
+ *  fit one request by itself is cut inside (`cut`), and a cut piece offers no sentence, so nothing of it is ever published as one. */
+export interface SourcePart { sourceId: string; revision: number; digest: string; start: number; end: number; total: number; cut: boolean }
+/** How far a split source is reflected: every byte before `offset` was shown in a piece whose run applied. The cursor moves past the source
+ *  only when `offset` reaches its end; a piece that fails leaves this as it was, and the next run asks for the same piece again. */
+export interface SplitProgress { sourceId: string; revision: number; digest: string; offset: number; advancedAt: number }
+export interface ThreadCursor { cursorMessageId: string | null; cursorAt: number; lastRunAt: number; lastAppliedAt?: number; surprise: number; unreflected: string[]; split?: SplitProgress;
   /** 1.0.22: runs of this thread that ended refused as unstable since its last applied run; at UNSTABLE_RUNS_GIVE_UP the thread is given up
    *  (gaveUpAt = when the last one settled) until a newer turn arrives, so no paid retry repeats on the same history. */
   unstableRuns?: number; gaveUpAt?: number }
@@ -126,7 +143,7 @@ export function readReflectState(db: DatabaseSync, botId: string): ReflectState 
 /** The state a reflect binding row holds (readReflectState, for a row already read). */
 function reflectStateOf(row: Record<string, unknown> | undefined): ReflectState {
   if (!row) return fresh();
-  try { return { ...fresh(), ...JSON.parse(String(row.intent)) }; } catch { return fresh(); }
+  try { return { ...fresh(), ...registerBusyloopPayloadSite("read", JSON.parse(String(row.intent))) }; } catch { return fresh(); }
 }
 /** A family state nothing further is asked or published from. */
 export const isTerminalFamilyState = (state: FamilyStateName): boolean => state.startsWith("refused:") || state === "applied" || state === "off";
@@ -207,9 +224,13 @@ function leaveReflectEdit(db: DatabaseSync, botId: string, fromText: string, toT
 /** Read-modify-write in one transaction; nothing holds a state object across an await. The cursors the edit touched are left for the
  *  pending check (ReflectEdit); a rollback around this leaves an edit whose `to` is not the row's text, which the check never takes. */
 export function mutateReflect<T>(botId: string, fn: (state: ReflectState, db: DatabaseSync) => T): T {
-  return transaction(db => {
+  // 1.0.22: a top-level write first settles the refunds owed to the run's attempts (owedRefunds); they leave memory only once it committed
+  const top = !database().isTransaction;
+  let settled: string[] = [];
+  const result = transaction(db => {
     const row = db.prepare("SELECT intent FROM memory_scope_bindings WHERE id=?").get(reflectBindingId(botId));
     const state = reflectStateOf(row), recorded = recordCursorEdits(state);
+    if (top) settled = settleOwedRefunds(state, botId);
     let names: Set<string> | null;
     let out: T;
     try { out = fn(state, db); } finally { names = recorded.done(); }
@@ -217,6 +238,8 @@ export function mutateReflect<T>(botId: string, fn: (state: ReflectState, db: Da
     leaveReflectEdit(db, botId, row ? String(row.intent) : "", to, state, names);
     return out;
   });
+  for (const key of settled) owedRefunds.delete(key);
+  return result;
 }
 const dayOf = continuityDay;
 const digest = (v: unknown) => createHash("sha256").update(JSON.stringify(v)).digest("hex");
@@ -246,6 +269,21 @@ export interface ReflectDeps {
 }
 const activeAttempts = new Set<string>();
 const attemptKey = (botId: string, runId: string, family: string, attempt: number) => JSON.stringify([botId, runId, family, attempt]);
+/** 1.0.22 (MAIN on Astra 5460ee9b24): refunds of charges whose release never happened that the write lock refused twice (the gate's, then the
+ *  turn's), owed to that attempt: its cap check discounts them and the next top-level reflect write (the busy deferral that follows the turn,
+ *  or the next charge) settles them in its own transaction, so a restart after it reads the refunded count. */
+const owedRefunds = new Map<string, number>();
+const owedOf = (botId: string, runId: string, family: string, attempt: number) => owedRefunds.get(attemptKey(botId, runId, family, attempt)) ?? 0;
+function settleOwedRefunds(s: ReflectState, botId: string): string[] {
+  const keys: string[] = [];
+  if (!owedRefunds.size || !s.run) return keys;
+  for (const family of FAMILIES) {
+    const f = s.run.families[family], key = f && attemptKey(botId, s.run.runId, family, f.attempt), owed = key ? owedRefunds.get(key) : undefined;
+    if (!f || !key || !owed) continue;
+    f.paidCalls = Math.max(f.attempt - 1, (f.paidCalls ?? 0) - owed); keys.push(key);
+  }
+  return keys;
+}
 const nowOf = (deps: ReflectDeps) => (deps.now ?? Date.now)();
 
 function settingsCurrent(deps: ReflectDeps, bot: ReflectBot, run?: RunRecord): boolean {
@@ -276,13 +314,13 @@ export function sentenceRanges(text: string, options: { botName?: string } = {})
   return admissibleSentenceRanges(text, options).map(({ start, end, text }) => ({ start, end, text }));
 }
 
-export interface Snapshot { sources: AdmittedSource[]; replies: Array<{ at: number; chars: number }>; truncated: AdmittedSource[]; bytes: number }
+export interface Snapshot { sources: AdmittedSource[]; replies: Array<{ at: number; chars: number }>; truncated: AdmittedSource[]; bytes: number; part?: SourcePart }
 
 /** One text row for replyCharsIn: a reply's size when it is not the owner's or a person's and falls in (afterAt, untilAt]. */
 function replyChars(r: Record<string, unknown>, afterAt: number, untilAt: number, out: Array<{ at: number; chars: number }>): void {
   const speaker = String(r.speaker);
   if (speaker === "owner" || speaker.startsWith("person:")) return;
-  try { const p = JSON.parse(String(r.payload)); const at = Number(p.occurredAt) || 0; if (at > afterAt && at <= untilAt && typeof p.text === "string") out.push({ at, chars: p.text.length }); } catch { /* skip */ }
+  try { const p = registerBusyloopPayloadSite("read", JSON.parse(String(r.payload))); const at = Number(p.occurredAt) || 0; if (at > afterAt && at <= untilAt && typeof p.text === "string") out.push({ at, chars: p.text.length }); } catch { /* skip */ }
 }
 /** The thread's replies in (afterAt, untilAt], read in pages of the thread index (pip-admission.ts threadSourcePager): no statement reads the
  *  whole thread. */
@@ -334,10 +372,17 @@ class NewestTail {
  *  and the newest SKIPPED_KEPT of the prefix the window skips), then the replies inside the window's time range. Every page is checked
  *  against the admission stamp (`check`): a read that moved answers "moved" or "off" and no snapshot. */
 export async function readSnapshotSliced(db: DatabaseSync, botId: string, threadId: string, cursor: ThreadCursor | undefined, excluded: readonly string[],
-  between: () => Promise<void>, signal?: AbortSignal, check?: StampCheck): Promise<{ answer: WalkAnswer; snap?: Snapshot }> {
+  between: () => Promise<void>, signal?: AbortSignal, check?: StampCheck, oversized: (s: AdmittedSource) => boolean = oversizedSource): Promise<{ answer: WalkAnswer; snap?: Snapshot }> {
   const q = { threadId, afterAt: cursor?.cursorAt, afterMessageId: cursor?.cursorMessageId ?? null, excludedThreads: excluded };
   const tail = new NewestTail(WINDOW_MAX_SOURCES + SKIPPED_KEPT);
-  const owner = await visitAdmittedOwnerSourcesSliced(db, botId, q, between, signal, check, a => tail.add(a));
+  // a source whose split is under way is kept whatever the tail drops: newer sources never push it out before its last piece. So is the
+  // oldest source that must be split and has no progress yet (Astra 9961b72a77): no number of newer sources skips it before its first piece.
+  const pinned: { under?: AdmittedSource; oldest?: AdmittedSource } = {};
+  const owner = await visitAdmittedOwnerSourcesSliced(db, botId, q, between, signal, check, a => {
+    if (splitOf(cursor, a)) pinned.under = a;
+    else if ((!pinned.oldest || byTime(a, pinned.oldest) < 0) && oversized(a)) pinned.oldest = a;
+    tail.add(a);
+  });
   if (owner !== "none") return { answer: owner };
   if (signal?.aborted) return { answer: "aborted" };
   await between();
@@ -349,14 +394,36 @@ export async function readSnapshotSliced(db: DatabaseSync, botId: string, thread
   await between();
   const readDone = check?.();
   if (readDone && readDone !== "none") return { answer: readDone };
-  const { repliesAfter, untilAt, ...window } = snapshotWindow(tail.sorted(), cursor);
+  const newest = tail.sorted();
+  const kept = [pinned.under, pinned.oldest].filter((p): p is AdmittedSource => !!p && !newest.includes(p));
+  const { repliesAfter, untilAt, ...window } = snapshotWindow(kept.length ? [...kept, ...newest] : newest, cursor, oversized);
   const replies = await replyCharsInSliced(db, threadId, repliesAfter, untilAt, between, signal, check);
   if (replies.answer !== "none") return { answer: replies.answer };
   if (signal?.aborted) return { answer: "aborted" };
   return { answer: "none", snap: { ...window, truncated: window.truncated.slice(-SKIPPED_KEPT), replies: replies.replies } };
 }
-function snapshotWindow(admitted: AdmittedSource[], cursor: ThreadCursor | undefined): Omit<Snapshot, "replies"> & { repliesAfter: number; untilAt: number } {
-  const all = admitted.sort(byTime);
+/** An owner source no window can hold whole: it is split across requests (fitRequest), never skipped for its size and never trimmed. */
+function oversizedSource(s: AdmittedSource): boolean { return s.kind === "owner" && Buffer.byteLength(s.text) + 96 > WINDOW_BYTES; }
+/** An owner source whose request alone is over REQUEST_BYTES though the read window holds it (many short sentences: each is listed again
+ *  with its range). */
+const requestOversized = (s: AdmittedSource, bot: ReflectBot, rows: readonly CurrentRow[]): boolean =>
+  s.kind === "owner" && Buffer.byteLength(s.text) > 1024 && requestBytes(buildEnvelope({ sources: [s], replies: [], truncated: [], bytes: 0 }, bot, rows)) > REQUEST_BYTES;
+/** Every owner source that must be split, by either budget: what the read (readSnapshotSliced, snapshotWindow) may never skip or drop. */
+const mustSplit = (bot: ReflectBot, rows: readonly CurrentRow[]) => (s: AdmittedSource): boolean => oversizedSource(s) || requestOversized(s, bot, rows);
+const splitOf = (cursor: ThreadCursor | undefined, s: AdmittedSource): SplitProgress | undefined =>
+  cursor?.split && cursor.split.sourceId === s.sourceId && cursor.split.revision === s.revision ? cursor.split : undefined;
+function snapshotWindow(admitted: AdmittedSource[], cursor: ThreadCursor | undefined, oversized: (s: AdmittedSource) => boolean = oversizedSource): Omit<Snapshot, "replies"> & { repliesAfter: number; untilAt: number } {
+  const sorted = admitted.sort(byTime);
+  // 1.0.22 Q5: sources are reflected in order around one that must be split. A source whose split is under way is the window, alone, until
+  // its last piece; otherwise the oldest oversized source bounds the window: what precedes it goes first, then it goes alone, piece by piece.
+  // An older must-split source that turns up while a newer one is mid-split (a late-stored turn) goes first, from its own start: the
+  // cursor passes the newer one only after it, so it is never left behind (Astra 11b10b9290). The newer one is then asked again.
+  const under = sorted.findIndex(s => splitOf(cursor, s)), first = sorted.findIndex(oversized), big = under >= 0 && (first < 0 || first >= under) ? under : first;
+  if (big >= 0 && (big === under || big === 0)) {
+    const lone = sorted[big];
+    return { sources: [lone], truncated: sorted.slice(0, big), bytes: Buffer.byteLength(lone.text) + 96, repliesAfter: lone.occurredAt - 1, untilAt: lone.occurredAt };
+  }
+  const all = big > 0 ? sorted.slice(0, big) : sorted;
   // Keep the newest sources that fit; the skipped prefix is `unreflected`, never described as reflected.
   let bytes = 0; const kept: AdmittedSource[] = [];
   for (let i = all.length - 1; i >= 0; i--) {
@@ -377,8 +444,12 @@ function recordUnreflected(botId: string, threadId: string, sources: AdmittedSou
 }
 
 /** Identity of what the request shows: any change in sources, exclusion or the thread's membership re-snapshots. */
-export const snapshotGen = (sources: readonly AdmittedSource[], excluded: readonly string[], threadId: string) =>
-  digest([sources.map(s => [s.sourceId, s.revision]), [...excluded].sort(), excluded.includes(threadId)]);
+export const snapshotGen = (sources: readonly AdmittedSource[], excluded: readonly string[], threadId: string, part?: SourcePart) =>
+  digest([sources.map(s => [s.sourceId, s.revision]), [...excluded].sort(), excluded.includes(threadId), ...(part ? [["part", part.digest, part.start, part.end, part.cut]] : [])]);
+/** snapshotGen of a window re-read by identity: a piece counts only while the re-read source still holds the bytes the piece was cut from
+ *  (a rewrite at the same revision moves every offset), so a changed source never digests as the request's. */
+const rereadGen = (shown: readonly AdmittedSource[], excluded: readonly string[], threadId: string, part: SourcePart | undefined) =>
+  snapshotGen(shown, excluded, threadId, part && shown.length === 1 && shown[0].sourceId === part.sourceId && digest(shown[0].text) === part.digest ? part : undefined);
 
 interface CurrentRow { id: string; version: number; kind: string; text: string; /** sha256 of the stored bytes at read time: the gate holds it */ digest: string }
 /** The rows the request shows the model as `current`: the newest active commitments and self-traits that pass source admission
@@ -392,10 +463,26 @@ export function currentLivedRows(db: DatabaseSync, botId: string, excluded: read
 }
 
 
+/** The sentence ranges of the last large text asked for (a split source is asked for once per candidate piece while it is planned). */
+let rangesMemo: { text: string; botName: string | undefined; ranges: ReturnType<typeof sentenceRanges> } | undefined;
+function rangesOf(text: string, botName: string | undefined): ReturnType<typeof sentenceRanges> {
+  if (rangesMemo && rangesMemo.text === text && rangesMemo.botName === botName) return rangesMemo.ranges;
+  const ranges = sentenceRanges(text, { botName });
+  rangesMemo = Buffer.byteLength(text) + 96 > WINDOW_BYTES ? { text, botName, ranges } : undefined;
+  return ranges;
+}
+/** The owner turn of one piece of a split source: the piece's own bytes, and only the sentences of the WHOLE stored text that lie inside
+ *  the piece, at their offsets in the whole text (the offsets publication checks, pip-lived.ts validOwnerNominations). A cut piece (part of
+ *  one sentence too long for a request) is marked and offers none. */
+function partTurn(s: AdmittedSource, part: SourcePart, botName: string | undefined): unknown {
+  const text = Buffer.from(s.text).subarray(part.start, part.end).toString();
+  const sentences = part.cut ? [] : rangesOf(s.text, botName).filter(r => r.start >= part.start && r.end <= part.end);
+  return { sourceId: s.sourceId, at: s.occurredAt, from: "owner", part: { start: part.start, end: part.end, of: part.total, ...(part.cut ? { cut: true } : {}) }, text, sentences };
+}
 export function buildEnvelope(snap: Snapshot, bot: ReflectBot, rows: readonly CurrentRow[]): string {
-  const turns: unknown[] = snap.sources.map(s => s.kind === "owner"
-    ? { sourceId: s.sourceId, at: s.occurredAt, from: "owner", text: s.text, sentences: sentenceRanges(s.text, { botName: bot.name }) }
-    : { sourceId: s.sourceId, at: s.occurredAt, from: "action", label: s.text });
+  const turns: unknown[] = snap.sources.map(s => s.kind !== "owner" ? { sourceId: s.sourceId, at: s.occurredAt, from: "action", label: s.text }
+    : snap.part?.sourceId === s.sourceId ? partTurn(s, snap.part, bot.name)
+    : { sourceId: s.sourceId, at: s.occurredAt, from: "owner", text: s.text, sentences: sentenceRanges(s.text, { botName: bot.name }) });
   for (const r of snap.replies) turns.push({ at: r.at, from: "assistant", note: `[reply, ${r.chars} chars]` });
   turns.sort((a: any, b: any) => a.at - b.at);
   return JSON.stringify({ assistant: bot.name ?? "assistant", turns, current: rows.map(r => ({ id: r.id, kind: r.kind, text: r.text })) });
@@ -411,6 +498,94 @@ export function fitSnapshot(_db: DatabaseSync, snap: Snapshot, bot: ReflectBot, 
     current = { ...current, bytes: current.bytes - Buffer.byteLength(current.sources[0].text) - 96, sources: current.sources.slice(1), replies: current.replies.filter(r => r.at >= (current.sources[1]?.occurredAt ?? Infinity)), truncated: [...current.truncated, current.sources[0]] };
   }
 }
+
+// ------------------------------------------------- a source split in pieces ----
+
+const requestBytes = (envelope: string): number => Buffer.byteLength(JSON.stringify([{ role: "user", content: envelope }]));
+/** A place a source may be divided without cutting a sentence: the start of one of its sentence pieces (pip-claims.ts sentenceSpans, the
+ *  split publication validates against), or its end. `paragraph`: a blank line precedes it. */
+export interface CutPoint { char: number; byte: number; paragraph: boolean }
+export function sourceCutPoints(text: string): CutPoint[] {
+  const normalized = text.replace(/\r\n/g, "\n"), offsets: number[] = [];
+  for (let i = 0; i < text.length; i++) if (!(text[i] === "\r" && text[i + 1] === "\n")) offsets.push(i);
+  offsets.push(text.length);
+  const out: CutPoint[] = [];
+  let lastChar = 0, lastByte = 0;
+  const add = (char: number, paragraph: boolean) => {
+    if (char <= lastChar) return;
+    lastByte += Buffer.byteLength(text.slice(lastChar, char)); lastChar = char;
+    out.push({ char, byte: lastByte, paragraph });
+  };
+  for (const span of sentenceSpans(normalized)) add(offsets[span.index], /\n[^\S\n]*\n[^\S\n]*$/.test(normalized.slice(Math.max(0, span.index - 64), span.index)));
+  add(text.length, true);
+  return out;
+}
+/** The next piece of `source` from byte `offset`: as many whole paragraphs as one request holds; when not even one fits, as many whole
+ *  sentences; when not even one sentence fits, the longest run of that one sentence that does, marked `cut` (and so are the pieces that
+ *  finish it). Each piece fits both the read window (WINDOW_BYTES) and the serialized request (REQUEST_BYTES), measured on the request
+ *  itself. Undefined when nothing fits at all. */
+function planPart(source: AdmittedSource, offset: number, bot: ReflectBot, rows: readonly CurrentRow[], truncated: AdmittedSource[]): { snap: Snapshot; envelope: string } | undefined {
+  const text = source.text, total = Buffer.byteLength(text), textDigest = digest(text), points = sourceCutPoints(text);
+  let startChar = 0, start = 0;
+  if (offset > 0 && offset < total) {
+    // the character the offset falls on, by the same byte count every offset here is made with (a lone surrogate counts as it is
+    // encoded); an offset that is not a character boundary of this text is no progress on it: the split starts over
+    let lo = 0, hi = text.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (Buffer.byteLength(text.slice(0, mid)) < offset) lo = mid + 1; else hi = mid; }
+    if (Buffer.byteLength(text.slice(0, lo)) === offset) { startChar = lo; start = offset; }
+  }
+  const build = (endChar: number, cut: boolean) => {
+    const end = start + Buffer.byteLength(text.slice(startChar, endChar));
+    if (end - start + 96 > WINDOW_BYTES) return undefined;
+    const snap: Snapshot = { sources: [source], replies: [], truncated, bytes: end - start + 96, part: { sourceId: source.sourceId, revision: source.revision, digest: textDigest, start, end, total, cut } };
+    const envelope = buildEnvelope(snap, bot, rows);
+    return requestBytes(envelope) <= REQUEST_BYTES ? { snap, envelope } : undefined;
+  };
+  /** The largest of `ends` (ascending) whose piece fits: a longer piece is never smaller, so the fit is searched by halving. */
+  const furthest = (ends: number[], cut: boolean) => {
+    let lo = 0, hi = ends.length - 1, best: ReturnType<typeof build>;
+    while (lo <= hi) { const mid = (lo + hi) >> 1, got = build(ends[mid], cut); if (got) { best = got; lo = mid + 1; } else hi = mid - 1; }
+    return best;
+  };
+  const ahead = points.filter(p => p.char > startChar);
+  if (!ahead.length) return undefined;
+  if (startChar === 0 || points.some(p => p.char === startChar)) {
+    const whole = furthest(ahead.filter(p => p.paragraph).map(p => p.char), false) ?? furthest(ahead.map(p => p.char), false);
+    if (whole) return whole;
+  }
+  // one sentence longer than a request: cut inside it, never inside a character, and never past its end
+  const unitEnd = ahead[0].char, ends: number[] = [];
+  for (let c = startChar + 1; c <= unitEnd; c++) { const code = text.charCodeAt(c - 1); if (c === unitEnd || !(code >= 0xD800 && code <= 0xDBFF)) ends.push(c); }
+  return furthest(ends, true);
+}
+/** fitSnapshot, and when one owner source alone is over a budget (the read window or the request), its next piece instead of a refusal
+ *  (1.0.22, MAIN ruling Q5). A source whose split is under way continues from the offset its thread holds. */
+export function fitRequest(db: DatabaseSync, raw: Snapshot, bot: ReflectBot, rows: readonly CurrentRow[], cursor: ThreadCursor | undefined): { snap: Snapshot; envelope: string } {
+  // A source that must be split by either budget arrives here alone: the read (snapshotWindow, mustSplit) sends what precedes it first and
+  // never puts it in a window with others, so the loop below never drops one as "the oldest" to make room.
+  let current = raw;
+  while (current.sources.length) {
+    const lone = current.sources.length === 1 ? current.sources[0] : undefined;
+    const progress = lone ? splitOf(cursor, lone) : undefined;
+    if (!lone || !(progress || oversizedSource(lone))) {
+      const envelope = buildEnvelope(current, bot, rows);
+      if (requestBytes(envelope) <= REQUEST_BYTES) return { snap: current, envelope };
+    }
+    if (lone) {
+      const planned = lone.kind === "owner" ? planPart(lone, progress && progress.digest === digest(lone.text) ? progress.offset : 0, bot, rows, current.truncated) : undefined;
+      if (planned) return planned;
+      break;
+    }
+    current = { ...current, bytes: current.bytes - Buffer.byteLength(current.sources[0].text) - 96, sources: current.sources.slice(1), replies: current.replies.filter(r => r.at >= (current.sources[1]?.occurredAt ?? Infinity)), truncated: [...current.truncated, current.sources[0]] };
+  }
+  return fitSnapshot(db, raw, bot, rows);
+}
+/** §3.2 spacing: a thread waits MIN_RUN_INTERVAL_MS between runs, except while a split source is going through piece by piece: the run
+ *  that follows an applied piece is the same piece of work (each still counts toward DAILY_RUN_CAP). Any run that starts later than that
+ *  piece was applied, a failed one included, puts the thread back under the spacing. */
+const splitAdvancing = (cursor: ThreadCursor): boolean => !!cursor.split && cursor.split.advancedAt > cursor.lastRunAt;
+const spacedOut = (cursor: ThreadCursor | undefined, now: number): boolean =>
+  !!cursor && now - cursor.lastRunAt < MIN_RUN_INTERVAL_MS && !splitAdvancing(cursor);
 
 // --------------------------------------------------------- reflectability ----
 
@@ -439,7 +614,7 @@ async function newestTextTurn(db: DatabaseSync, threadId: string, between: () =>
   if (!newest) return null;
   const speaker = String(newest.speaker);
   let at = 0;
-  try { at = Number((JSON.parse(String(newest.payload)) as { occurredAt?: unknown }).occurredAt ?? 0); } catch { at = 0; }
+  try { at = Number((registerBusyloopPayloadSite("read", JSON.parse(String(newest.payload))) as { occurredAt?: unknown }).occurredAt ?? 0); } catch { at = 0; }
   return { ownerish: speaker === "owner" || speaker.startsWith("person:"), at };
 }
 /** The settled test itself: the newest text source is a reply (not the owner's or a person's words) at least REFLECTABLE_AGE_MS old. */
@@ -577,7 +752,8 @@ function placeThread(m: BotPending, threadId: string): void {
   const cursor = m.state.threads[threadId];
   if (fact.admissible && fact.admissible.after === afterKey(cursor) && !fact.admissible.value) return;
   // reflectableThreads: `now - at >= REFLECTABLE_AGE_MS` and not `now - lastRunAt < MIN_RUN_INTERVAL_MS`, as one instant
-  const settles = fact.newest.at + REFLECTABLE_AGE_MS, spaced = cursor ? cursor.lastRunAt + MIN_RUN_INTERVAL_MS : -Infinity;
+  // (spacedOut: a split source going through piece by piece is not spaced)
+  const settles = fact.newest.at + REFLECTABLE_AGE_MS, spaced = cursor && !splitAdvancing(cursor) ? cursor.lastRunAt + MIN_RUN_INTERVAL_MS : -Infinity;
   // a reply with no readable time never settles (`now - NaN >= age` is false); a run with no readable time spaces nothing (`now - NaN < interval` is false)
   if (Number.isNaN(settles)) return;
   waitUntil(m, threadId, Number.isNaN(spaced) ? settles : Math.max(settles, spaced));
@@ -678,7 +854,7 @@ function settleKnown(m: BotPending, threadId: string, now: number): boolean {
   const fact = m.facts.get(threadId), cursor = m.state.threads[threadId];
   if (!fact) {
     // reflectableThreads does not read a thread reflected this recently: it is read when the spacing has passed
-    if (cursor && now - cursor.lastRunAt < MIN_RUN_INTERVAL_MS) { m.unknown.delete(threadId); waitUntil(m, threadId, cursor.lastRunAt + MIN_RUN_INTERVAL_MS); return false; }
+    if (cursor && spacedOut(cursor, now)) { m.unknown.delete(threadId); waitUntil(m, threadId, cursor.lastRunAt + MIN_RUN_INTERVAL_MS); return false; }
     // read now: unknown until it has been
     m.waiting.delete(threadId); m.unknown.add(threadId);
     return true;
@@ -759,7 +935,7 @@ async function anyThreadPendingSliced(db: DatabaseSync, deps: ReflectDeps, bot: 
   for (const threadId of bot.threadIds) {
     if (state.excludedThreads.includes(threadId)) continue;
     const cursor = state.threads[threadId];
-    if (cursor && now - cursor.lastRunAt < MIN_RUN_INTERVAL_MS) continue;
+    if (spacedOut(cursor, now)) continue;
     pipPendingScanStats.threadWalks++;
     await between();
     if (signal?.aborted) return false;
@@ -789,7 +965,7 @@ export function reflectableThreads(db: DatabaseSync, deps: ReflectDeps, bot: Ref
   for (const threadId of bot.threadIds) {
     if (state.excludedThreads.includes(threadId)) continue;
     const cursor = state.threads[threadId];
-    if (cursor && now - cursor.lastRunAt < MIN_RUN_INTERVAL_MS) continue;
+    if (spacedOut(cursor, now)) continue;
     const seen: { at?: number } = {};
     if (!newestIsSettledBotReply(db, threadId, now, seen) || givenUp(cursor, seen.at)) continue;
     const q = { threadId, afterAt: cursor?.cursorAt, afterMessageId: cursor?.cursorMessageId ?? null, excludedThreads: state.excludedThreads };
@@ -816,7 +992,7 @@ export async function reflectableThreadsSliced(db: DatabaseSync, deps: ReflectDe
   for (const threadId of bot.threadIds) {
     if (state.excludedThreads.includes(threadId)) continue;
     const cursor = state.threads[threadId];
-    if (cursor && now - cursor.lastRunAt < MIN_RUN_INTERVAL_MS) continue;
+    if (spacedOut(cursor, now)) continue;
     await between();
     // a stop ends the choice at the next page: no candidate comes from a partial read
     if (signal?.aborted) return [];
@@ -1107,7 +1283,9 @@ async function startRun(deps: ReflectDeps, bot: ReflectBot, candidate: Candidate
   const stamp = admissionStamp(db, deps, bot.id, [candidate.threadId], { reflect: true }), cursorState = readReflectState(db, bot.id);
   // "off" here is not a reason to stop reading: the run's first attempt refuses it with its refusal recorded, before anything is sent
   const check = () => { const answer = stampMoved(db, deps, bot.id, stamp); return answer === "off" ? "none" : answer; };
-  const read = await readSnapshotSliced(db, bot.id, candidate.threadId, cursorState.threads[candidate.threadId], cursorState.excludedThreads, sliceBetween(), signal, check);
+  // This first read decides whether there is anything to start on and what the run notes as skipped; what is sent is read again by the
+  // attempt. Both size requests the same way (mustSplit), so a turn that goes before a must-split source is not noted as skipped.
+  const read = await readSnapshotSliced(db, bot.id, candidate.threadId, cursorState.threads[candidate.threadId], cursorState.excludedThreads, sliceBetween(), signal, check, mustSplit(bot, currentLivedRows(db, bot.id, cursorState.excludedThreads)));
   if (signal.aborted || database() !== db) return { status: "idle" };
   if (read.answer !== "none" || !read.snap) return { status: "idle", reason: "unsettled" };
   const raw = read.snap;
@@ -1127,9 +1305,11 @@ async function startRun(deps: ReflectDeps, bot: ReflectBot, candidate: Candidate
   }
   const rows = currentLivedRows(db, bot.id, pre.excludedThreads);
   if (!raw.sources.length) { recordUnreflected(bot.id, candidate.threadId, raw.truncated, now); return { status: "idle" }; }
-  const { snap, envelope } = fitSnapshot(db, raw, bot, rows);
+  const { snap, envelope } = fitRequest(db, raw, bot, rows, pre.threads[candidate.threadId]);
   if (!snap.sources.length || Buffer.byteLength(JSON.stringify([{ role: "user", content: envelope }])) > REQUEST_BYTES) { recordUnreflected(bot.id, candidate.threadId, snap.truncated, now); return { status: "refused", reason: "input-limit" }; }
-  const gen = snapshotGen(snap.sources, pre.excludedThreads, candidate.threadId);
+  const gen = snapshotGen(snap.sources, pre.excludedThreads, candidate.threadId, snap.part);
+  // a source going through in pieces is unreflected until its last piece is applied (settleRun)
+  const skipped = [...snap.truncated, ...(snap.part ? snap.sources : [])];
   const run = createRun(deps, bot, candidate, route, snap, gen, rows);
   const admitted = mutateReflect(bot.id, (s) => {
     if (s.run) return false;
@@ -1139,7 +1319,7 @@ async function startRun(deps: ReflectDeps, bot: ReflectBot, candidate: Candidate
     s.dailyRuns.count++;
     s.lastEngine = route.engine;
     s.threads[candidate.threadId] = { ...(s.threads[candidate.threadId] ?? { cursorMessageId: null, cursorAt: 0, surprise: 0, unreflected: [] }), lastRunAt: now,
-      surprise: candidate.surprise, unreflected: [...new Set([...(s.threads[candidate.threadId]?.unreflected ?? []), ...snap.truncated.map(t => t.messageId ?? t.sourceId)])].slice(-200) };
+      surprise: candidate.surprise, unreflected: [...new Set([...(s.threads[candidate.threadId]?.unreflected ?? []), ...skipped.map(t => t.messageId ?? t.sourceId)])].slice(-200) };
     s.run = run;
     return true;
   });
@@ -1197,11 +1377,13 @@ async function attemptFamily(deps: ReflectDeps, bot: ReflectBot, runId: string, 
     return { status: "refused", reason: "off", runId, botId: bot.id };
   }
   // every paid call of this family in this run, probes included, is spent: nothing more is asked (r7)
-  if (paidCallsOf(state0, run0, rec0) >= MAX_PAID_CALLS) return refusePaidCap(deps, bot.id, runId, family, rec0.attempt);
+  if (paidCallsOf(state0, run0, rec0) - owedOf(bot.id, runId, family, rec0.attempt) >= MAX_PAID_CALLS) return refusePaidCap(deps, bot.id, runId, family, rec0.attempt);
   const withDeadline = ensureDeadline(run0, now);
-  // a run whose reads keep moving cannot outlive its deadline on attempt 1 either (2.4)
+  // a run whose reads keep moving cannot outlive its deadline on attempt 1 either (2.4). 1.0.22 (mem-strict): when only its reads moved
+  // (attempt 1, no paid call), the refusal takes no cooldown, like the refusal past READ_MOVE_BUDGET; a spent attempt still does
   if (deadlinePassed(withDeadline.deadlineAt, now) && (rec0.attempt > 1 || (rec0.readMoves ?? 0) > 0)) {
-    mutateReflect(bot.id, (s) => { const f = s.run?.families[family]; if (f) { f.state = "refused:unstable"; f.reason = "run-bound"; } if (s.run) noteRefusal(s, now, runId, "refused:unstable", "run-bound"); s.cooldownUntil = now + COOLDOWN_MS; });
+    const movedOnly = rec0.attempt === 1 && paidCallsOf(state0, run0, rec0) === 0;
+    mutateReflect(bot.id, (s) => { const f = s.run?.families[family]; if (f) { f.state = "refused:unstable"; f.reason = movedOnly ? MOVED_ONLY_RUN_BOUND : "run-bound"; } if (s.run) noteRefusal(s, now, runId, "refused:unstable", "run-bound"); if (!movedOnly) s.cooldownUntil = now + COOLDOWN_MS; });
     return { status: "refused", reason: "unstable", runId, botId: bot.id };
   }
   // Fresh snapshot for this attempt; a stale one re-renders the span. The admission stamp is taken first: it is checked after every page, after
@@ -1214,12 +1396,16 @@ async function attemptFamily(deps: ReflectDeps, bot: ReflectBot, runId: string, 
   const stamp = admissionStamp(db, deps, bot.id, [run0.threadId], { run: { runId, family, attempt: rec0.attempt }, reflect: true, covered: bot.threadIds.filter(t => t !== run0.threadId) });
   const check = () => stampMoved(db, deps, bot.id, stamp);
   const rows = currentLivedRows(db, bot.id, state0.excludedThreads);
-  const read = await readSnapshotSliced(db, bot.id, run0.threadId, state0.threads[run0.threadId], state0.excludedThreads, sliceBetween(), signal, check);
+  const read = await readSnapshotSliced(db, bot.id, run0.threadId, state0.threads[run0.threadId], state0.excludedThreads, sliceBetween(), signal, check, mustSplit(bot, rows));
   if (read.answer === "aborted" || signal.aborted) return { status: "uncertain", reason: "cancelled", runId, botId: bot.id };
   // The snapshot was read across turns of the loop: the toggle, the mode, an exclusion, a forget, a branch, the run itself may have moved
   // meanwhile, and none of them aborts this signal. Checked again before anything is recorded or sent.
   const state1 = readReflectState(db, bot.id), run1 = state1.run, rec1 = run1?.families[family];
   if (!run1 || run1.runId !== runId || !rec1 || rec1.state !== rec0.state || rec1.attempt !== rec0.attempt) return { status: "idle" };
+  // 1.0.22 mem-strict (ASTRA 674acab22b): the payload digest of every source read, taken before the unheld check below, so when nothing
+  // moved since the stamp (sampled before the read) these are the bytes the envelope shows; the gate holds them, and the held send-time
+  // check skips the commit counters, so an in-place rewrite of a shown source at the same revision (a scrub) must refuse there instead
+  const readDigests = new Map((read.snap?.sources ?? []).map(x => [x.sourceId, sourceDigest(db, x.sourceId, x.revision)] as const));
   const answer = read.answer !== "none" ? read.answer : check();
   if (answer === "off" || !settingsCurrent(deps, bot, run1)) {
     mutateReflect(bot.id, (s) => { const f = s.run?.families[family]; if (f) { f.state = "refused:off"; } if (s.run) noteRefusal(s, now, runId, "refused:off", "switched-off"); });
@@ -1228,18 +1414,18 @@ async function attemptFamily(deps: ReflectDeps, bot: ReflectBot, runId: string, 
   if (answer === "moved" || !read.snap) return noteReadMove(deps, bot, runId, family, rec0.attempt, rec0.state, withDeadline.deadlineAt);
   const raw = read.snap;
   if (!raw.sources.length) { mutateReflect(bot.id, (s) => { s.run = undefined; }); return { status: "idle" }; }
-  const { snap, envelope } = fitSnapshot(db, raw, bot, rows);
+  const { snap, envelope } = fitRequest(db, raw, bot, rows, state1.threads[run0.threadId]);
   if (!snap.sources.length || Buffer.byteLength(JSON.stringify([{ role: "user", content: envelope }])) > REQUEST_BYTES) {
     recordUnreflected(bot.id, run0.threadId, snap.truncated, now);
     mutateReflect(bot.id, s => { const f = s.run?.families[family]; if (f) { f.state = "refused:cap"; f.reason = "input-limit"; } });
     return { status: "refused", reason: "input-limit" };
   }
-  const gen = snapshotGen(snap.sources, state0.excludedThreads, run0.threadId);
+  const gen = snapshotGen(snap.sources, state0.excludedThreads, run0.threadId, snap.part);
   // Persist the intent (attempt, deadline, snapshot) durably before anything is spawned.
   mutateReflect(bot.id, (s) => {
     const r = s.run!, f = r.families[family];
     r.deadlineAt = withDeadline.deadlineAt; f.state = "requested"; f.snapshotGen = gen; f.fromAt = snap.sources[0]?.occurredAt ?? 0; f.targets = rows.map(t => ({ id: t.id, version: t.version }));
-    f.shown = snap.sources.map(x => [x.sourceId, x.revision]);
+    f.shown = snap.sources.map(x => [x.sourceId, x.revision]); f.part = snap.part;
     f.transport = undefined; f.reason = undefined;
     r.toMessageId = snap.sources[snap.sources.length - 1]?.messageId ?? r.toMessageId; r.toAt = snap.sources[snap.sources.length - 1]?.occurredAt ?? r.toAt;
   });
@@ -1254,32 +1440,50 @@ async function attemptFamily(deps: ReflectDeps, bot: ReflectBot, runId: string, 
   // turn of the loop, before the request is sent; one past MAX_PAID_CALLS is refused and nothing is sent (r7).
   // An adapter that never calls its fence is charged when its call returns (the next attempt's cap check sees it).
   let charged = false;
-  const fence = (): AdmissionFenceAnswer => { const answer = check(); if (answer !== "none") return answer; const paid = chargePaidCall(bot.id, runId, family, attempt); charged = paid === "none"; return paid; };
+  // 1.0.22 (MAIN on Astra 5460ee9b24): a call (a split piece too) stays charged only once it is dispatched. The charge is made durably before
+  // the release transaction (a crash after the bytes left still counts it); a charge whose release never happened (a refusal or a busy lock
+  // at BEGIN) is refunded, and a refund the same busy lock refused is made again when the turn ends, never left standing.
+  const turnCharges = { made: 0, refunded: 0 };
+  const refund = () => {
+    mutateReflect(bot.id, s => {
+      const f = s.run?.families[family];
+      if (s.run?.runId === runId && f?.attempt === attempt) f.paidCalls = Math.max(attempt - 1, (f.paidCalls ?? 0) - 1);
+    });
+    turnCharges.refunded++;
+  };
+  // 1.0.22 (mem-strict): every send-time check is `held`: the gate below holds every shown row and re-checks them (and any withdrawal) when
+  // anything moved, so an unrelated tombstone, deny, Forget or another connection's commit never drops the send (pip-admission.ts stampMoved)
+  const sendCheck = () => stampMoved(db, deps, bot.id, stamp, { held: true });
+  const fence = (): AdmissionFenceAnswer => { const answer = sendCheck(); if (answer !== "none") return answer; const paid = chargePaidCall(bot.id, runId, family, attempt); charged = paid === "none"; return paid; };
   // Charge durably before the send transaction; the stamp and held rows remain the release fence.
   let movedKind: Exclude<AdmissionFenceAnswer, "none"> = "moved";
   // Holds every `current` row the envelope shows (id, version, read-time digest: an owner edit supersedes it, identity.ts:120) and every
   // shown source at its revision (Astra code r1 H1); the admission stamp stays as the extra check.
-  const shownRefs = { records: rows.map(r => ({ id: r.id, version: r.version, digest: r.digest })), sources: snap.sources.map(x => ({ id: x.sourceId, revision: x.revision })) };
+  const shownRefs = { records: rows.map(r => ({ id: r.id, version: r.version, digest: r.digest })), sources: snap.sources.map(x => ({ id: x.sourceId, revision: x.revision, digest: readDigests.get(x.sourceId) })) };
   const gate = learningGate("continuity", fenceAt, shownRefs, {
-    checks: [() => { const answer = check(); if (answer !== "none") { movedKind = answer; throw readMoved(answer); } }],
+    checks: [() => { const answer = sendCheck(); if (answer !== "none") { movedKind = answer; throw readMoved(answer); } }],
     preSend: () => {
       const paid = chargePaidCall(bot.id, runId, family, attempt);
       if (paid !== "none") throw readMoved(paid);
-      charged = true;
-      return () => {
-        mutateReflect(bot.id, s => {
-          const f = s.run?.families[family];
-          if (s.run?.runId === runId && f?.attempt === attempt) f.paidCalls = Math.max(attempt - 1, (f.paidCalls ?? 0) - 1);
-        });
-      };
+      charged = true; turnCharges.made++;
+      return refund;
     },
     refuse: () => readMoved(movedKind),
   });
   const turn = async (call: TextOnlyTurnInput): Promise<TextOnlyTurnResult> => {
-    charged = false;
-    const got = await route.textOnlyTurn!(call);
-    if (!charged) chargePaidCall(bot.id, runId, family, attempt, true);
-    return got;
+    charged = false; turnCharges.made = 0; turnCharges.refunded = 0;
+    const released = gate.released;
+    try {
+      const got = await route.textOnlyTurn!(call);
+      if (!charged) chargePaidCall(bot.id, runId, family, attempt, true);
+      return got;
+    } finally {
+      // every charge is either released (dispatched) or refunded; one left is a refund that failed: made now, outside the release
+      // (a refund the lock refuses again is owed to the attempt: settled by its next charge, discounted by its cap check)
+      for (let unsent = turnCharges.made - (gate.released - released) - turnCharges.refunded; unsent > 0; unsent--) {
+        try { refund(); } catch { owedRefunds.set(attemptKey(bot.id, runId, family, attempt), owedOf(bot.id, runId, family, attempt) + unsent); break; }
+      }
+    }
   };
   let acceptingHooks = true;
   const hooks = {
@@ -1298,10 +1502,10 @@ async function attemptFamily(deps: ReflectDeps, bot: ReflectBot, runId: string, 
         // the lease passes `text` through unchanged; the system slot takes the fixed prompt itself, never a value that could carry words
         system: requestSystem, text: envelope, model: route.model, providerRoute: route.providerRoute, outputSchema: LIVED_SCHEMA as unknown as Record<string, unknown>,
         signal: requestSignal, maxOutputTokens: maxTokens, maxOutputBytes: MAX_OUTPUT_BYTES, context: ctx,
-        transport: { bootEpoch: deps.bootEpoch, deadlineAt: withDeadline.deadlineAt, hooks, history, fence, recheck: check, gate },
+        transport: { bootEpoch: deps.bootEpoch, deadlineAt: withDeadline.deadlineAt, hooks, history, fence, recheck: sendCheck, gate },
       };
       // a cheap early exit before the adapter; the adapter checks again after its own last await, immediately before dispatch
-      runAdmissionFence(check);
+      runAdmissionFence(sendCheck);
       if (needsProbe) {
         const probe = await turn({ ...input, system: requestSystem, text: requestText, outputSchema: { type: "object", properties: { ok: { const: true } }, required: ["ok"], additionalProperties: false } });
         mutateReflect(bot.id, s => {
@@ -1380,7 +1584,7 @@ function deferBusy(botId: string, runId: string, family: Family, attempt: number
 }
 /** A read of `family` moved (2.4): the family goes back to `restore` (pending or catch-up for an attempt, validated for a publication) with
  *  `readMoves` counted and `attempt` unchanged, and the run waits for the next idle pass; the move past READ_MOVE_BUDGET refuses it as
- *  unstable (`read-moved`) with the cooldown and drops any validated result. The run's deadline is fixed by the first move, so a run whose
+ *  unstable (`read-moved`), with no cooldown unless paid calls were spent (1.0.22 mem-strict), and drops any validated result. The run's deadline is fixed by the first move, so a run whose
  *  first attempt keeps moving is still bounded. */
 function noteReadMove(deps: ReflectDeps, bot: ReflectBot, runId: string, family: Family, attempt: number, restore: FamilyStateName, deadlineAt: number, spent = false): ReflectOutcome {
   const now = nowOf(deps);
@@ -1391,8 +1595,10 @@ function noteReadMove(deps: ReflectDeps, bot: ReflectBot, runId: string, family:
     f.readMoves = (f.readMoves ?? 0) + 1; f.transport = undefined;
     // `spent`: the move dropped words a paid call returned (a held result), so that call counts toward MAX_ATTEMPTS like any other
     if (f.readMoves > READ_MOVE_BUDGET || (spent && f.attempt >= MAX_ATTEMPTS)) {
-      f.state = "refused:unstable"; f.reason = "read-moved"; f.result = undefined;
-      noteRefusal(s, now, runId, "refused:unstable", "read-moved"); s.cooldownUntil = now + COOLDOWN_MS;
+      f.state = "refused:unstable"; f.reason = spent && f.attempt >= MAX_ATTEMPTS ? PAID_READ_MOVED : "read-moved"; f.result = undefined;
+      noteRefusal(s, now, runId, "refused:unstable", "read-moved");
+      // moved reads alone take no cooldown (READ_MOVE_BUDGET); paid calls whose results were all dropped (MAX_ATTEMPTS spent) still do
+      if (spent && f.attempt >= MAX_ATTEMPTS) s.cooldownUntil = now + COOLDOWN_MS;
       return { status: "refused", reason: "unstable", runId, botId: bot.id };
     }
     if (spent) { f.attempt++; f.resultDigest = undefined; }
@@ -1472,7 +1678,7 @@ function conclude(deps: ReflectDeps, bot: ReflectBot, runId: string, family: Fam
     switch (verdict.state) {
       case "validated": {
         let parsed: unknown;
-        try { parsed = JSON.parse(result.text); } catch { parsed = undefined; }
+        try { parsed = registerBusyloopPayloadSite("read", JSON.parse(result.text)); } catch { parsed = undefined; }
         if (!validLivedResult(parsed)) return retryOrStop(s, f, "schema", "unstable");
         f.transport = undefined; f.result = undefined; f.resultAdmitted = undefined;
         // Revalidate admission in this BEGIN IMMEDIATE transaction (no writer interleaves) before anything of the result is stored.
@@ -1516,7 +1722,7 @@ function conclude(deps: ReflectDeps, bot: ReflectBot, runId: string, family: Fam
 
 /** `validated` to `applied` in one transaction: revalidate, write, mark. Replays make no model call. */
 /** What applyFamilySliced read outside the publication transaction: the request's window re-read by identity, and the stamp taken before. */
-interface PublicationRead { shown: AdmittedSource[]; stamp: AdmissionStamp; held?: LivedResult }
+interface PublicationRead { shown: AdmittedSource[]; stamp: AdmissionStamp; held?: LivedResult; hold?: boolean }
 /** applyFamily with the window read outside its transaction (rc13 Astra High: the whole-thread read inside the write transaction held the loop
  *  436-557 ms on 100,000 sources; r3 M3: no time range and no sort of a list either). The request persisted its window by identity
  *  (`f.shown`); this re-reads exactly those rows in pages of 64, then the transaction compares the admission stamp and the digest of what it
@@ -1545,10 +1751,39 @@ async function applyFamilySliced(deps: ReflectDeps, bot: ReflectBot, runId: stri
   await sliceBetween()();
   if (signal.aborted || database() !== db) return cancelled();
   if (read.answer === "moved") return noteReadMove(deps, bot, runId, family, f0.attempt, restore, r0.deadlineAt ?? nowOf(deps), Boolean(held));
-  // "off" is refused by the transaction's own check
-  const outcome = applyFamily(deps, bot, runId, family, { shown: read.rows, stamp, held });
+  // 1.0.22 Q5 (Astra 8f0e715746): the publication that moves the cursor (every other family applied, no piece of a split after this one)
+  // also reads what the cursor would pass for a must-split source the request never saw: one stored while the request was out. The run then
+  // holds the cursor (settleRun). One stored after the stamp moves it (a source insert bumps the thread epoch): the transaction answers
+  // read-moved and the next pass reads again. "off" is refused by the transaction's own check.
+  let hold = false;
+  if (movesCursor(r0, family)) {
+    const late = await lateMustSplit(db, bot, s0, r0, f0.shown ?? read.rows.map(x => [x.sourceId, x.revision]), signal, check);
+    if (late === "aborted" || signal.aborted || database() !== db) return cancelled();
+    if (late === "moved") return noteReadMove(deps, bot, runId, family, f0.attempt, restore, r0.deadlineAt ?? nowOf(deps), Boolean(held));
+    hold = late === "found";
+    await sliceBetween()();
+    if (signal.aborted || database() !== db) return cancelled();
+  }
+  const outcome = applyFamily(deps, bot, runId, family, { shown: read.rows, stamp, held, hold });
   if (outcome.reason === "read-moved") return noteReadMove(deps, bot, runId, family, f0.attempt, restore, r0.deadlineAt ?? nowOf(deps), Boolean(held));
   return outcome;
+}
+/** Whether applying `family` moves the thread's cursor in settleRun: every other family is applied and the run is not a piece of a split
+ *  source with more after it. */
+const movesCursor = (r: RunRecord, family: Family): boolean => {
+  const part = r.families[family]?.part;
+  return Object.entries(r.families).every(([name, f]) => name === family || f.state === "applied") && (!part || part.end >= part.total);
+};
+/** "found" when an admitted owner source that must be split, and that the request did not show, lies between the thread's cursor and the
+ *  run's end (what settleRun would pass); a read that moved or stopped answers as readSnapshotSliced does. */
+async function lateMustSplit(db: DatabaseSync, bot: ReflectBot, s: ReflectState, r: RunRecord, shown: ReadonlyArray<readonly [string, number]>,
+  signal: AbortSignal, check: StampCheck): Promise<WalkAnswer | "found"> {
+  const t = s.threads[r.threadId], seen = new Set(shown.map(([id]) => id)), split = mustSplit(bot, currentLivedRows(db, bot.id, s.excludedThreads));
+  const passed = (a: AdmittedSource) => a.occurredAt < r.toAt || (a.occurredAt === r.toAt && (a.messageId ?? "") <= (r.toMessageId ?? ""));
+  let found = false;
+  const answer = await visitAdmittedOwnerSourcesSliced(db, bot.id, { threadId: r.threadId, afterAt: t?.cursorAt, afterMessageId: t?.cursorMessageId ?? null, untilAt: r.toAt, excludedThreads: s.excludedThreads },
+    sliceBetween(), signal, check, a => { if (!found && !seen.has(a.sourceId) && passed(a) && split(a)) found = true; });
+  return answer !== "none" ? answer : found ? "found" : "none";
 }
 /** A validated family whose result was never stored (held in memory by an attempt that stopped, or a process that died first): the family
  *  asks again with the next attempt, or is refused as unstable after the last; nothing of the result exists to clear. */
@@ -1570,7 +1805,7 @@ function storedResultHolds(db: DatabaseSync, deps: ReflectDeps, botId: string, s
   const bot = deps.bots().find(b => b.id === botId);
   if (!bot || !f.shown || !settingsCurrent(deps, bot, r) || !["capture", "active"].includes(deps.memoryMode()) || s.excludedThreads.includes(r.threadId)) return false;
   const rows = readShownNow(db, botId, r.threadId, f.shown, s.excludedThreads);
-  if (snapshotGen(rows, s.excludedThreads, r.threadId) !== f.snapshotGen) return false;
+  if (rereadGen(rows, s.excludedThreads, r.threadId, f.part) !== f.snapshotGen) return false;
   return (f.targets ?? []).every(t => livedRowStillShown(db, botId, t.id, t.version, s.excludedThreads));
 }
 /** Clears a stored result: the family asks again with the next attempt (the paid call that made it is spent), or is refused as unstable
@@ -1631,7 +1866,7 @@ export function applyFamily(deps: ReflectDeps, bot: ReflectBot, runId: string, f
     // The request showed `f.shown`; anything older was cut at a source boundary and is `unreflected`. The re-read keeps only what is still
     // admissible, so a source retired, denied, tombstoned or re-revisioned since the request changes the digest and re-snapshots.
     const shown = read.shown;
-    const gen = snapshotGen(shown, s.excludedThreads, r.threadId);
+    const gen = rereadGen(shown, s.excludedThreads, r.threadId, f.part);
     // A `current` row the request showed that was deleted, forgotten or denied while the model ran, or (edited since or not) whose
     // shown words rested on evidence since retired (Astra pip-build H2, r2): the result was shaped by words the owner has since
     // removed, so nothing of it is written; the family re-snapshots without the row.
@@ -1647,8 +1882,12 @@ export function applyFamily(deps: ReflectDeps, bot: ReflectBot, runId: string, f
     const scopeId = ensureScope("bot", bot.id);
     // Only target record versions changed (owner edit, Keep): drop stance events on those targets, apply the rest.
     const moved = new Set((f.targets ?? []).filter(t => { const cur = db.prepare("SELECT MAX(version) AS v FROM memory_records WHERE id=?").get(t.id); return Number(cur?.v ?? 0) !== t.version; }).map(t => t.id));
-    const result: LivedResult = { ...kept, stance: kept.stance.filter(x => !moved.has(x.targetId)) };
-    if (!validOwnerNominations(shown, result, { botName: bot.name })) {
+    // A piece of a split source (1.0.22 Q5) publishes only a sentence its request offered: one that lies whole inside the piece, and none
+    // from a cut piece; the range is then checked against the whole stored text like any other. One owner turn makes no episode.
+    const part = f.part;
+    const result: LivedResult = { ...kept, stance: kept.stance.filter(x => !moved.has(x.targetId)), ...(part ? { episode: null } : {}) };
+    const offered = (x: { sourceId: string; start: number; end: number }) => !part || (!part.cut && x.sourceId === part.sourceId && x.start >= part.start && x.end <= part.end);
+    if (!result.proposals.every(p => p.spans.every(offered)) || !result.stance.every(x => offered(x.span)) || !validOwnerNominations(shown, result, { botName: bot.name })) {
       f.result = undefined; f.reason = "bad-output:owner-evidence";
       noteRefusal(s, now, runId, "refused:bad-output", f.reason);
       if (f.attempt < MAX_ATTEMPTS) { f.state = "pending"; f.attempt++; }
@@ -1661,6 +1900,7 @@ export function applyFamily(deps: ReflectDeps, bot: ReflectBot, runId: string, f
       writeEpisode(db, { botId: bot.id, scopeId, threadId: r.threadId, closingMessageId: lastMessage, day: r.toAt, text: applied.episode.text, handles: applied.episode.handles });
     }
     f.state = "applied"; f.appliedAt = now; f.reason = moved.size ? "partial" : undefined; f.result = undefined; f.resultAdmitted = undefined;
+    if (read.hold) r.hold = true;
     return { status: "applied", runId, botId: bot.id };
   });
 }
@@ -1674,15 +1914,30 @@ export function settleRun(deps: ReflectDeps, botId: string) {
     if (fams.some(f => f.transport && f.state.startsWith("refused:"))) return;
     if (fams.every(f => f.state === "applied")) {
       const t = s.threads[r.threadId] ?? { cursorMessageId: null, cursorAt: 0, lastRunAt: now, surprise: 0, unreflected: [] };
-      s.threads[r.threadId] = { ...t, cursorMessageId: r.toMessageId, cursorAt: r.toAt, lastAppliedAt: Math.max(...fams.map(f => f.appliedAt ?? r.createdAt)), surprise: 0, unstableRuns: undefined, gaveUpAt: undefined };
+      // 1.0.22 Q5: a piece of a split source that is not its last moves the split's offset and nothing else: the cursor stays before the
+      // source, which stays `unreflected`, until the run of its last piece is applied (an applied piece is an applied run: the unstable count
+      // starts again)
+      const part = fams.map(f => f.part).find(p => p !== undefined);
+      if (part && part.end < part.total) {
+        s.threads[r.threadId] = { ...t, split: { sourceId: part.sourceId, revision: part.revision, digest: part.digest, offset: part.end, advancedAt: now }, unstableRuns: undefined, gaveUpAt: undefined };
+        s.run = undefined; return;
+      }
+      // a must-split source stored while the request was out lies before the run's end (applyFamilySliced): the cursor stays, so it is
+      // split next; a split under way starts again after it (D14)
+      if (r.hold) { s.threads[r.threadId] = { ...t, split: undefined, unstableRuns: undefined, gaveUpAt: undefined }; s.run = undefined; return; }
+      s.threads[r.threadId] = { ...t, cursorMessageId: r.toMessageId, cursorAt: r.toAt, lastAppliedAt: Math.max(...fams.map(f => f.appliedAt ?? r.createdAt)), surprise: 0, split: undefined,
+        unreflected: part ? t.unreflected.filter(id => id !== r.toMessageId && id !== part.sourceId) : t.unreflected, unstableRuns: undefined, gaveUpAt: undefined };
       s.run = undefined; return;
     }
     // Terminal refusals clear the run but leave the cursor; the cooldown and the support entry gate the next try.
     if (fams.every(f => f.state.startsWith("refused:") || f.state === "off" || f.state === "applied")) {
       if (fams.some(f => f.state === "refused:off")) { s.run = undefined; return; }
-      s.cooldownUntil = Math.max(s.cooldownUntil, fams.some(f => f.state === "refused:unstable") ? now + COOLDOWN_MS : 0);
-      // (a run refused as unstable or for bad output spent its paid calls on this history and left the cursor where it was)
-      if (fams.some(f => FAILED_RUN_STATES.includes(f.state))) {
+      // a family refused only because its reads moved takes no cooldown (READ_MOVE_BUDGET, or the run bound with no paid call)
+      const readMoved = (f: { state: string; reason?: string }) => f.state === "refused:unstable" && (f.reason === "read-moved" || f.reason === MOVED_ONLY_RUN_BOUND);
+      s.cooldownUntil = Math.max(s.cooldownUntil, fams.some(f => f.state === "refused:unstable" && !readMoved(f)) ? now + COOLDOWN_MS : 0);
+      // (a run refused as unstable or for bad output spent its paid calls on this history and left the cursor where it was; a refusal only
+      // because its reads moved is not the history's fault and does not count toward giving the thread up)
+      if (fams.some(f => FAILED_RUN_STATES.includes(f.state) && !readMoved(f))) {
         const t = s.threads[r.threadId] ?? { cursorMessageId: null, cursorAt: 0, lastRunAt: now, surprise: 0, unreflected: [] };
         // (a thread run again after a give-up had a newer turn: its count starts again)
         const unstableRuns = (t.gaveUpAt !== undefined ? 0 : t.unstableRuns ?? 0) + 1;
@@ -1698,7 +1953,7 @@ export function settleRun(deps: ReflectDeps, botId: string) {
 function persistedReflectStates(): Map<string, ReflectState> {
   return new Map(database().prepare("SELECT id,intent FROM memory_scope_bindings WHERE id GLOB 'pip-reflect:*'").all().map(row => {
     let state = fresh();
-    try { state = { ...state, ...JSON.parse(String(row.intent)) }; } catch { /* match readReflectState */ }
+    try { state = { ...state, ...registerBusyloopPayloadSite("read", JSON.parse(String(row.intent))) }; } catch { /* match readReflectState */ }
     return [String(row.id).slice("pip-reflect:".length), state];
   }));
 }

@@ -139,11 +139,23 @@ describe("the Tell box", () => {
     expect(todayChiefId(team, null)).toBe("chief");
     expect(todayChiefId(team, "lead")).toBe("lead");
     expect(todayChiefId([{ id: "lead", chiefOfStaff: true }], null)).toBeNull();
-    const view = read("./TodayView.tsx");
-    const firstRunBranch = view.indexOf("{model.firstRun ? (");
-    expect(firstRunBranch).toBeGreaterThan(0);
-    expect(view.indexOf("<TellChiefBox")).toBeGreaterThan(view.indexOf(") : (", firstRunBranch));
-    expect(view).toContain("const tellBot = tellChief(state.bots, chief, model.firstRun);");
+  });
+
+  // GH#47: setup keeps the Chief it first recorded for as long as that bot exists, and the app passes it in as the
+  // setup view's chiefBotId. After the owner moves the role, the box follows the current Chief.
+  it("follows the current Chief when the setup view still names the first one (hidden, or stepped down)", () => {
+    const team = [
+      { id: "first", name: "Ember", chiefOfStaff: false, hidden: true },
+      { id: "now", name: "Atlas", chiefOfStaff: true, chiefScope: "workspace" as const, hidden: false },
+    ];
+    expect(tellChief(team, "first", false)?.id).toBe("now");
+    expect(tellChief(team.map((bot) => ({ ...bot, hidden: false })), "first", false)?.id).toBe("now");
+    expect(tellChief(team, "now", false)?.id).toBe("now");
+    // still hidden during first run, and never a hidden Chief
+    expect(tellChief(team, "first", true)).toBeNull();
+    expect(tellChief(team.map((bot) => ({ ...bot, hidden: true })), "first", false)).toBeNull();
+    // with no workspace Chief, the setup view's own visible pick stands (setup adopted the oldest bot)
+    expect(tellChief([{ id: "oldest", name: "Max", hidden: false }], "oldest", false)?.id).toBe("oldest");
   });
 
   it("is the Chief's own Composer: it sends to the Chief's current chat and clears through the composer", () => {

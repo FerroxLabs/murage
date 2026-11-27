@@ -13,7 +13,7 @@ import { threadHumanPrincipal } from '../human-principals.ts';
 import { ioBudget, RECALL_RECLAIM_BYTES_PER_MINUTE } from '../io-budget.ts';
 import { removeTempDirSync } from '../testing/cleanup.ts';
 import { reconcileMemoryRoster, type MemoryRoster } from './policy.ts';
-import { RecallCapacityPending } from './recall-recovery.ts';
+import { RecallCapacityPending, RecallPreparationPending } from './recall-recovery.ts';
 import * as views from './recall-view.ts';
 import * as wal from '../wal-maintenance.ts';
 
@@ -160,6 +160,36 @@ it('W7: a view larger than quota minus in-use bytes is refused at once with noth
   expect(Number(db.prepare('SELECT count(*) AS n FROM memory_recall_views').get()!.n)).toBe(viewsAfterFirst);
   expect(drops()).toHaveLength(0);
   expect(events.filter(event => event.kind === 'mark')).toHaveLength(0);
+});
+
+it('a quota refusal holds until a live reader releases its view, then the same demand is served', async () => {
+  const { db, roster } = seed(['direct', 'late']);
+  const live = views.resolveRecallView(binding('direct'), roster).handle;
+  terms(db, contextView(db, 'direct'), 600);
+  views.setRecallReclaimLimitsForTest({ quota: views.recallStorageBytes(db), headroom: 1 });
+  const read = () => views.resolveRecallView(binding('late'), roster);
+  const release = views.retainRecallView(live, binding('direct'), () => true);
+  try {
+    // Give the charged view different membership so the demand cannot adopt it.
+    db.prepare("UPDATE memory_recall_views SET digest='another-membership' WHERE view_id=?").run(live.viewId);
+    expect(read).toThrow(RecallPreparationPending);
+    await views.waitForRecallConstructionIdleForTest(roster);
+    expect(events.filter(event => event.kind === 'refuse')).toHaveLength(1);
+    const before = views.recallViewCounters().oracleComputes;
+    expect(read).toThrow(RecallCapacityPending);
+    expect(views.recallViewCounters().oracleComputes).toBe(before);
+    expect(events.filter(event => event.kind === 'wait')).toHaveLength(0);
+  } finally { release(); }
+
+  steppedClock();
+  expect(read).toThrow(RecallCapacityPending);
+  await settle();
+  expect(events.filter(event => event.kind === 'wait')).toHaveLength(1);
+  drain(db);
+  await views.waitForRecallConstructionIdleForTest(roster);
+  expect(events.filter(event => event.kind === 'refuse')).toHaveLength(1);
+  expect(events.filter(event => event.kind === 'admit')).toHaveLength(1);
+  expect(read().handle.viewId).toEqual(expect.any(String));
 });
 
 // W8 + W5 (class E only for a demand) + W1 (the source): from a full store, a demand that fits waits for room; the reclaimer frees the cold

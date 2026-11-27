@@ -1,3 +1,4 @@
+import { initializeMailboxCustody } from "./mailbox/custody.ts";
 import { ensureExternalRecallEpoch } from './memory/recall-view-schema.ts';
 import { prepareReclaimSchema } from "./memory/root-set-reclaim.ts";
 import { initializeOwnWriteHolds } from "./own-write-holds.ts";
@@ -383,6 +384,7 @@ export function database(): DatabaseSync {
     if (migrating) { try { db.exec("PRAGMA cache_size=-524288"); } catch { /* the default stays */ } }
     try {
       schemaStep(db, "messages", local => initializeMessageTables(local, { defer: true }));
+      schemaStep(db, "mailbox_sealed_threads", initializeMailboxCustody);
       // the hold log a turn's sources are checked against (turn-source-holds.ts): its triggers record every change from here on
       schemaStep(db, "turn_source_holds", initializeTurnSourceHolds);
     }
@@ -394,6 +396,9 @@ export function database(): DatabaseSync {
     if (firstOpen) setBootStep("database.memory");
     try {
       migrateMemorySchema(db, freshInstallation ? "active" : "off", { snapshotPath: join(DATA_DIR, MEMORY_PRE_V2_SNAPSHOT), snapshotV2Path: join(DATA_DIR, MEMORY_PRE_V3_SNAPSHOT), snapshotV3Path: join(DATA_DIR, MEMORY_PRE_V4_SNAPSHOT), onPhase: event => upgrade.phase(event), onValidating: () => upgrade.checking(), onBlocking: (first, from) => upgrade.blocking(first, from) });
+      // 1.0.23 (MAIN-RULING 2026-11-26T22:27:29Z D2): nothing of the revoke jobs a 1.0.22 file carries is walked here. The start opens at
+      // once; the paced runner ends those walks in the background in bounded slices (memory-revocation.ts, as on 1.0.22), and the owner's
+      // own turn reads the durable deny rows directly, never a pending window (lineage-types.ts LineageReader.settled).
       // A migration rewrites memory tables: whatever figures an earlier launch cached are void.
       if (migrating) { try { bumpWriteEpoch(db); } catch { /* as above */ } }
       // This release accepted the memory tables (and migrated them if it had to): the data folder records it as the newest writer, so an

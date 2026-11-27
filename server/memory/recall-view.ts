@@ -10,11 +10,12 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { database, databaseGeneration, onDatabaseClose, transaction } from '../database.ts';
 import { BACKGROUND_BUSY_MS, DatabaseBusyError } from '../db-busy.ts';
-import { BLOCK_BYTES, ioBudget, readProcess, RECALL_RECLAIM_BYTES_PER_MINUTE, RECALL_RECLAIM_SOURCE, RECALL_RECLAIM_YIELD_MS, RECALL_SEED_SOURCE } from '../io-budget.ts';
-import { assertHumanPrincipal, threadHumanPrincipal, type HumanPrincipal } from '../human-principals.ts';
+import { BLOCK_BYTES, ioBudget, isBgDeferred, readProcess, RECALL_RECLAIM_BYTES_PER_MINUTE, RECALL_RECLAIM_SOURCE, RECALL_RECLAIM_YIELD_MS, RECALL_SEED_SOURCE } from '../io-budget.ts';
+import { assertHumanPrincipal, isGroupPrincipal, isWorkspaceOwner, threadHumanPrincipal, type HumanPrincipal } from '../human-principals.ts';
 import { ensureScope, recallPolicyHeader, recallRosterMatchesPolicySteps, prepareLegacyRecallRosterSteps, type MemoryAccess, type MemoryRoster } from './policy.ts';
 import { recallMembershipSteps } from './recall-membership.ts';
-import { ConstructionBudget, constructionJson } from './recall-construction.ts';
+import { recallScopesHave, scopeSetOf } from './oneindex.ts';
+import { ConstructionBudget, constructionJson, RECALL_CONSTRUCTION_BYTES } from './recall-construction.ts';
 import { wordTerms } from './postings.ts';
 import { sharePreparedAudience } from './audience-cache.ts';
 import { isPipKind } from './pip-kinds.ts';
@@ -72,6 +73,26 @@ const runningBuilds=new WeakMap<DatabaseSync,Set<Build>>();
 const hydratingViews=new WeakMap<DatabaseSync,Map<string,number>>();
 function activeBuild(build:Build,active:boolean) {let set=activeBuilds.get(build.db);if(!set)activeBuilds.set(build.db,set=new Set());let running=runningBuilds.get(build.db);if(!running)runningBuilds.set(build.db,running=new Set());if(active){set.add(build.handle.viewId);running.add(build);}else {set.delete(build.handle.viewId);running.delete(build);journalRoomChanged(build.db);raise(RECALL_UPKEEP_TOPIC);build.budget.release();wakeParkedContexts(build.db);}}
 const acknowledged=new WeakMap<MemoryRoster,{epoch:number;revision:number}>();
+/** reclaim-1020-n4: the audience the roster held when it last matched its persisted facts. A changed persist (queueRecallRosterPreparation)
+ *  starts a new token; a proven-unchanged save (acknowledgeRecallRosterRevision) moves the same token to its revision. A presentation save (a
+ *  routine turn's status, a task stamp) bumps memoryRosterRevision without changing who reads what, so an in-flight build or queued demand
+ *  holding the live token keeps its work: before this, every such save cancelled the build and its partial copy of the whole history
+ *  (records, terms, jobs) was reclaimed and copied again from the start, once per save (the 1.0.20 storm, 23:00Z owner log). */
+interface Settled {revision:number}
+const settledRosters=new WeakMap<MemoryRoster,Settled>();
+function settledToken(roster:MemoryRoster,revision:number|undefined):Settled|undefined {
+  const token=settledRosters.get(roster);return token && revision!==undefined && token.revision===revision?token:undefined;
+}
+/** closer2-1021 (O11 M3): the build's own token is still live and a later bump awaits its proof (a deferred save's flush, coalesced 250 ms):
+ *  nothing proved the audience changed. A build whose membership is fixed keeps copying; publishing waits for the proof (or a fresh token). */
+function rosterAwaitingProof(roster:MemoryRoster,token:Settled|undefined):boolean {
+  return !!token && settledRosters.get(roster)===token && roster.memoryRosterRevision!==undefined && token.revision<roster.memoryRosterRevision;
+}
+/** The roster still has the audience a build or demand began under: the same revision, or only proven-unchanged saves since (same token). */
+function rosterUnchangedSince(roster:MemoryRoster,revision:number,token:Settled|undefined):boolean {
+  if(roster.memoryRosterRevision===revision)return true;
+  return !!token && settledRosters.get(roster)===token && token.revision===roster.memoryRosterRevision;
+}
 function currentRosterRevision(roster:MemoryRoster,known:Held):boolean {
   return roster.memoryRosterRevision!==undefined && (known.revision===roster.memoryRosterRevision
     || acknowledged.get(roster)?.revision===roster.memoryRosterRevision && acknowledged.get(roster)?.epoch===known.epoch);
@@ -99,6 +120,7 @@ export function recallAuthorityEpoch(db: DatabaseSync): number {
   return Number(row.epoch);
 }
 export function assertRecallView(db: DatabaseSync, view: RecallViewHandle, binding?: RecallViewBinding): number {
+  { const held=scopeSetOf(view);if(held){ if(recallAuthorityEpoch(db)!==held.epoch || !db.prepare("SELECT 1 FROM memory_scope_bindings WHERE id='memory-roster-policy' AND state='granted'").get())throw new Error('MEMORY_CONTEXT_REVOKED');return held.epoch; } }
   // A live issued reader may finish on its superseded view; bound admission still requires the current publication.
   // Read every live fence in one SQLite snapshot, including foreign commits; no authority answer is memoized.
   const row=db.prepare(`SELECT v.authority_epoch,v.state,v.digest,v.scope_count,v.watermark,
@@ -117,7 +139,7 @@ export function resolveRecallView(binding: RecallViewBinding, roster: MemoryRost
   const db=database(), key=recallContextKey(binding), known=cache(db,roster).get(key);
   // Only a structurally revisioned roster can prove that an immutable view still describes its current audience.
   // A capacity refusal stays typed, so a waiting turn ends on its card and never runs without recall unannounced.
-  const capacity=()=>{if(capacityRefused.get(db)?.has(key))throw new RecallCapacityPending();if(paceHeld.get(db)?.has(key))throw new RecallPacePending();};
+  const capacity=()=>{if(capacityRefused.get(db)?.has(key))throw new RecallCapacityPending();if(paceHeld.get(db)?.has(key) || (queued.get(db)?.paced && queued.get(db)!.waiting.has(key)))throw new RecallPacePending();};
   if (!known || !currentRosterRevision(roster,known)) {
     demandRecallContext(binding,roster); capacity(); throw new RecallPreparationPending();
   }
@@ -130,6 +152,7 @@ export function resolveRecallView(binding: RecallViewBinding, roster: MemoryRost
 }
 /** Reader lease owner: askcards-flake-b; release owner: the issuing capability's turn teardown. */
 export function retainRecallView(view:RecallViewHandle,binding:RecallViewBinding,active:()=>boolean,roster?:()=>MemoryRoster,issued=false):()=>void {
+  if(scopeSetOf(view))return ()=>{};
   const db=database();assertIssuedRecallView(db,view);
   const readers=activeReaders;
   if(readSinceBoot.size>=4096)readSinceBoot.delete(readSinceBoot.values().next().value!);
@@ -155,6 +178,11 @@ export function retainRecallView(view:RecallViewHandle,binding:RecallViewBinding
     } finally {wakeParkedContexts(db);}
   };
 }
+/** 1.0.21 roster2: a running turn's live recall reader on one of `threads` (a roster save that would narrow them stays global then). */
+export function liveRecallReaderOn(threads: ReadonlySet<string>): boolean {
+  for(const reader of activeReaders)if(threads.has(reader.binding.threadId) && reader.active())return true;
+  return false;
+}
 /** cause18-idleperf: moves when a lease is taken or released, and (the active count) when one ends without its release call. No SQL. */
 let readerEpoch=0;
 function leaseMark():string {let live=0;for(const reader of activeReaders)if(reader.active())live++;return `${readerEpoch}:${live}`;}
@@ -171,6 +199,9 @@ function hasActiveReader(_db:DatabaseSync,viewId:string,contextKey?:string):bool
   return false;
 }
 export function recallViewHasScope(db: DatabaseSync, view: RecallViewHandle, scope: string, lineage = false, personOnly = false): boolean {
+  // ONEINDEX: a scope-set handle computed at a past authority epoch answers for no scope (fail closed): a grant, binding, team or room
+  // revoke with the same roster object moves the epoch, and the stale set must not keep the lost scope (the built view's narrowed copy did).
+  { const held=scopeSetOf(view);if(held){counters.membershipProbes++;return held.epoch===recallAuthorityEpoch(db) && recallScopesHave(held.set,scope,lineage,personOnly);} }
   // Q5: a scope the narrower current view lost is gone from the issued view's answer too.
   const next=narrowed.get(viewKey(view));
   if(next && !viewHasScope(db,next,scope,lineage,personOnly))return false;
@@ -188,6 +219,7 @@ function recallViewNotWider(db: DatabaseSync, current: RecallViewHandle, issued:
 }
 /** The view an in-flight read is served from: the issued one while it is current, otherwise its not-wider current view, otherwise refused. */
 export function readableRecallView(db: DatabaseSync, view: RecallViewHandle): RecallViewHandle {
+  if(scopeSetOf(view)){assertRecallView(db,view);return view;}
   try{assertRecallView(db,view);return view;}
   catch(error){
     const next=narrowed.get(viewKey(view));
@@ -201,13 +233,14 @@ function viewHasScope(db: DatabaseSync, view: RecallViewHandle, scope: string, l
     .get(view.viewId,view.generation,scope);
 }
 export function recallViewRoom(access: MemoryAccess): boolean {
+  { const held=scopeSetOf(access.view);if(held)return held.set.room; }
   const row=database().prepare('SELECT room_reader FROM memory_recall_views WHERE view_id=? AND generation=?').get(access.view.viewId,access.view.generation);
   return !row || !!Number(row.room_reader);
 }
 interface Build {
   db: DatabaseSync; databaseGeneration: number; binding: RecallViewBinding; roster: MemoryRoster; key: string; handle: RecallViewHandle;
-  epoch: number; revision: number; mark: number; scopes: string[]; lineage: string[]; personScopes: ReadonlySet<string>; room: boolean;
-  scopeAt: number; lineageAt: number; recordBefore: number; jobScopeAt: number; jobSourceAfter: number; jobAfter: number; watermark: number; range?: RangeResume;
+  epoch: number; revision: number; settled?: Settled; mark: number; scopes: string[]; lineage: string[]; personScopes: ReadonlySet<string>; room: boolean;
+  scopeAt: number; lineageAt: number; recordBefore: number; jobScopeAt: number; jobSourceAfter: number; jobSource?: string; jobKey?: [number,string,string]; watermark: number; range?: RangeResume;
   /** Term bytes this build may still write (RECALL_VIEW_TERM_BUDGET): the records phase walks newest first and an older record past the budget
    *  keeps its record row (paged recall still reaches it) without terms. windowed is set once a record went without its terms. */
   termRoom: {left:number;windowed:boolean};
@@ -245,9 +278,9 @@ function startBuild(binding: RecallViewBinding,roster: MemoryRoster,waiting=true
       .run(handle.viewId,handle.generation,epoch,revision);
     let order=viewOrder.get(db);if(!order)viewOrder.set(db,order=new Map());
     order.set(handle.viewId,++viewSequence);
-    const build:Build={db,databaseGeneration:databaseGeneration(),binding,roster,key:recallContextKey(binding),handle,epoch,revision,mark,
+    const build:Build={db,databaseGeneration:databaseGeneration(),binding,roster,key:recallContextKey(binding),handle,epoch,revision,settled:settledToken(roster,revision),mark,
       verifyAfter:'',verified:0,prior,containsAfter:'',containsPrior:true,
-      scopes:[],lineage:[],personScopes:new Set(),room:false,scopeAt:0,lineageAt:0,recordBefore:Number.MAX_SAFE_INTEGER,jobScopeAt:0,jobSourceAfter:0,jobAfter:0,termRoom:{left:RECALL_VIEW_TERM_BUDGET,windowed:false},
+      scopes:[],lineage:[],personScopes:new Set(),room:false,scopeAt:0,lineageAt:0,recordBefore:Number.MAX_SAFE_INTEGER,jobScopeAt:0,jobSourceAfter:0,termRoom:{left:RECALL_VIEW_TERM_BUDGET,windowed:false},
       watermark:Number(db.prepare('SELECT coalesce(max(sequence),0) AS n FROM memory_recall_changes').get()!.n),phase:'oracle',oracleTxn:!!recallPolicyHeader()?.legacy,oracle:undefined!,budget:new ConstructionBudget(true)};
     build.oracle=constructMembership(build);
     let latest=latestBuilds.get(db);if(!latest)latestBuilds.set(db,latest=new Map());
@@ -298,8 +331,8 @@ function* constructMembership(build:Build): Generator<void> {
   });
 }
 
-function fence(build: Build): void {
-  if (latestBuilds.get(build.db)?.get(build.key)!==build.handle.viewId || databaseGeneration()!==build.databaseGeneration || build.roster.memoryRosterRevision!==build.revision || build.watermark<Number(build.db.prepare('SELECT projection_floor FROM memory_recall_epoch WHERE id=1').get()!.projection_floor) || recallAuthorityEpoch(build.db)!==build.epoch) throw new Error('MEMORY_CONTEXT_REVOKED');
+function fence(build: Build,publishing=false): void {
+  if (latestBuilds.get(build.db)?.get(build.key)!==build.handle.viewId || databaseGeneration()!==build.databaseGeneration || !rosterUnchangedSince(build.roster,build.revision,build.settled) && (publishing || build.phase==='oracle' || !rosterAwaitingProof(build.roster,build.settled)) || build.watermark<Number(build.db.prepare('SELECT projection_floor FROM memory_recall_epoch WHERE id=1').get()!.projection_floor) || recallAuthorityEpoch(build.db)!==build.epoch) throw new Error('MEMORY_CONTEXT_REVOKED');
 }
 /** MAIN 1.0.20 ruling (recallcap-1020-n5b): a view is bounded for big threads. Its word index holds the newest records within this many term bytes
  *  (charged as projectedRecallViewBytes charges them); older records keep their record rows, so eligible/recent paging still reaches them, and
@@ -927,16 +960,28 @@ export function buildRecallViewSlice(build: Build): boolean {
       // reclaim-1020-n2: only the reader's own jobs, reached through its scopes (memory_sources_scope, then the jobs' source key). Walking every
       // job on the machine and dropping the ones outside the view made each rebuild after an epoch move (a revoke, an import, a routine turn's
       // fence) cost one lookup and one delete per job in history: 397,432 a minute and 9457.9 MB/min of recall-reclaim on the owner copy.
-      // A scope with no jobs costs one seek; a page holds at most RECALL_BUILD_SLICE jobs and scopes.
-      const page=db.prepare(`SELECT s.rowid AS src,j.rowid AS seq,j.id FROM memory_sources s JOIN memory_jobs j ON j.source_id=s.id
-        WHERE s.scope_id=? AND s.rowid>=? AND (s.rowid>? OR j.rowid>?) ORDER BY s.rowid,j.rowid LIMIT ?`);
+      // closer2-1021 (O11 R3, Astra M5): a slice examines at most RECALL_BUILD_SLICE units, one per source seek and one per job row. Sources
+      // of a scope page by rowid (memory_sources_scope), then one source's jobs by its unique key (source_id,source_revision,stage,
+      // stage_version) after a cursor kept across slices. The n2 join counted joined rows in its LIMIT, so one statement walked every job-less
+      // source of a scope, and its ORDER BY j.rowid read and sorted a source's whole job history before yielding.
+      const source=db.prepare('SELECT rowid AS src,id FROM memory_sources WHERE scope_id=? AND rowid>? ORDER BY rowid LIMIT 1');
+      const first=db.prepare('SELECT rowid AS seq,id,source_revision AS r,stage,stage_version AS v FROM memory_jobs WHERE source_id=? ORDER BY source_revision,stage,stage_version LIMIT ?');
+      const next=db.prepare('SELECT rowid AS seq,id,source_revision AS r,stage,stage_version AS v FROM memory_jobs WHERE source_id=?1 AND (source_revision,stage,stage_version)>(?2,?3,?4) ORDER BY source_revision,stage,stage_version LIMIT ?5');
       const add=db.prepare('INSERT OR IGNORE INTO memory_recall_view_jobs VALUES(?,?,?,?)');
-      let seeks=0;
-      while(left>0 && seeks++<RECALL_BUILD_SLICE && build.jobScopeAt<build.scopes.length){
-        const rows=page.all(build.scopes[build.jobScopeAt],build.jobSourceAfter,build.jobSourceAfter,build.jobAfter,left);
-        for(const row of rows){add.run(handle.viewId,handle.generation,row.seq,String(row.id));build.jobSourceAfter=Number(row.src);build.jobAfter=Number(row.seq);}
-        left-=rows.length;
-        if(left>0){build.jobScopeAt++;build.jobSourceAfter=0;build.jobAfter=0;}
+      // the slice's shared allowance (`left`, RECALL_BUILD_SLICE for the whole slice): one unit per source seek and one per job row
+      while(left>0 && build.jobScopeAt<build.scopes.length){
+        if(build.jobSource===undefined) {
+          left--;
+          const row=source.get(build.scopes[build.jobScopeAt],build.jobSourceAfter);
+          if(!row){build.jobScopeAt++;build.jobSourceAfter=0;continue;}
+          build.jobSourceAfter=Number(row.src);build.jobSource=String(row.id);build.jobKey=undefined;
+          continue;
+        }
+        const key=build.jobKey,rows=key?next.all(build.jobSource,key[0],key[1],key[2],left):first.all(build.jobSource,left);
+        for(const row of rows){add.run(handle.viewId,handle.generation,row.seq,String(row.id));build.jobKey=[Number(row.r),String(row.stage),String(row.v)];}
+        // fewer rows than asked: this source is done (a full page keeps the cursor; the next slice asks again)
+        if(rows.length<left)build.jobSource=undefined;
+        left-=Math.max(1,rows.length);
       }
       if(build.jobScopeAt>=build.scopes.length)build.phase='changes';
       // a page cut by its seek bound ends the slice (the bound is per slice)
@@ -951,10 +996,10 @@ export function buildRecallViewSlice(build: Build): boolean {
   }, { busyMs: BACKGROUND_BUSY_MS, op: 'recall-view' });
 }
 export function publishRecallView(build: Build): void {
-  fence(build);
+  fence(build,true);
   let handle=build.handle;
   transaction(db=>{
-    fence(build);
+    fence(build,true);
     if(build.phase!=='done')throw new RecallPreparationPending();
     if(build.adopt) {
       // The adopted view must still be ready under the same key; else this demand fails closed and the next one builds.
@@ -1037,7 +1082,7 @@ export function* hydrateRecallViewSteps(binding:RecallViewBinding,roster:MemoryR
     assertHumanPrincipal(binding.humanPrincipal);
     const certificate=source.recallRosterCertificate?.();
     if(!certificate)return false;
-    const key=recallContextKey(binding),epoch=recallAuthorityEpoch(db),revision=roster.memoryRosterRevision,mark=scopeMark(db);
+    const key=recallContextKey(binding),epoch=recallAuthorityEpoch(db),revision=roster.memoryRosterRevision,mark=scopeMark(db),settled=settledToken(roster,revision);
     const read=()=>db.prepare(`SELECT v.* FROM memory_recall_contexts c JOIN memory_recall_views v USING(view_id,generation) WHERE c.context_key=?`).get(key);
     const row=read();
     // reclaim-1020-n3 (FINAL6 storm 2300Z): a stale epoch alone no longer rebuilds. Every new thread (a scheduled routine run) binds its human
@@ -1052,16 +1097,27 @@ export function* hydrateRecallViewSteps(binding:RecallViewBinding,roster:MemoryR
     if(!hydrating)hydratingViews.set(db,hydrating=new Map());
     viewId=String(row.view_id);hydrating.set(viewId,(hydrating.get(viewId)??0)+1);
     const valid=()=>{
-      if(generation!==databaseGeneration() || revision!==roster.memoryRosterRevision || certificate.databaseGeneration!==generation
+      // closer2-1021 (Astra H2): a proven-unchanged save since hydration began (same settled token, store.ts ACK_RECALL_ROSTER re-issued the
+      // live certificate at the new revision under the same epoch) keeps the hydration; any other revision move still returns false.
+      if(generation!==databaseGeneration() || revision===undefined || !rosterUnchangedSince(roster,revision,settled) || certificate.databaseGeneration!==generation
         || certificate.epoch!==epoch || certificate.rosterRevision!==revision || recallAuthorityEpoch(db)!==epoch)return false;
       const live=source.recallRosterCertificate?.();
       const current=read();
-      return !!live && live.databaseGeneration===generation && live.epoch===epoch && live.rosterRevision===revision
+      return !!live && live.databaseGeneration===generation && live.epoch===epoch && live.rosterRevision===roster.memoryRosterRevision
         && !!current && current.view_id===row.view_id && current.generation===row.generation && current.state==='ready'
         && current.authority_epoch===row.authority_epoch && current.digest===row.digest && current.scope_count===row.scope_count
         && current.room_reader===row.room_reader && current.watermark===row.watermark;
     };
-    if(!valid())return false;
+    // closer2-1021 (M3): a bump still awaiting its proof (a deferred save's flush) is waited out here, bounded, before any check or oracle
+    // batch: the oracle reads the roster only in synchronous batches begun after a proven-unchanged check, never a transient state.
+    const proven=function*():Generator<void,boolean> {
+      for(const until=Date.now()+20_000;revision!==undefined && rosterAwaitingProof(roster,settled) && !rosterUnchangedSince(roster,revision,settled);){
+        if(Date.now()>until)return false;
+        contextStepIdle=true;yield;
+      }
+      return valid();
+    };
+    if(!(yield* proven()))return false;
     counters.oracleComputes++;
     const oracle=recallMembershipSteps(db,binding,roster,budget,(kind,key)=>{
       const scope=scopeRow(db,kind,key);
@@ -1071,9 +1127,9 @@ export function* hydrateRecallViewSteps(binding:RecallViewBinding,roster:MemoryR
     let result:ReturnType<typeof oracle.next>;
     try {
       for(;;){
-        if(!valid())return false;
+        if(!(yield* proven()))return false;
         for(let n=0;n<RECALL_BUILD_SLICE;n++){result=oracle.next();if(result.done)break;}
-        if(!valid())return false;
+        if(!(yield* proven()))return false;
         if(result!.done)break;
         yield;
       }
@@ -1085,13 +1141,13 @@ export function* hydrateRecallViewSteps(binding:RecallViewBinding,roster:MemoryR
     if(Number(eligibility()?.eligible)!==Number(!!expected.threadRecall))return false;
     const hash=createHash('sha256');let chunks=0;
     for(const bytes of constructionJson([expected.scopes,expected.lineage,expected.room])) {
-      hash.update(bytes);if(++chunks%RECALL_BUILD_SLICE===0){yield;if(!valid())return false;}
+      hash.update(bytes);if(++chunks%RECALL_BUILD_SLICE===0){yield;if(!(yield* proven()))return false;}
     }
     if(hash.digest('hex')!==row.digest)return false;
     const has=(values:string[],scope:string)=>{let a=0,b=values.length;while(a<b){const mid=(a+b)>>>1;if(values[mid]<scope)a=mid+1;else b=mid;}return values[a]===scope;};
     let after='',scopes=0,lineage=0;
     for(;;) {
-      if(!valid())return false;
+      if(!(yield* proven()))return false;
       const rows=db.prepare('SELECT scope_id,lineage_only,person_scope FROM memory_recall_view_scopes WHERE view_id=? AND generation=? AND scope_id>? ORDER BY scope_id LIMIT ?')
         .all(row.view_id,row.generation,after,RECALL_BUILD_SLICE);
       for(const entry of rows) {
@@ -1107,12 +1163,12 @@ export function* hydrateRecallViewSteps(binding:RecallViewBinding,roster:MemoryR
     if(scopes!==expected.scopes.length || lineage!==expected.lineage.length)return false;
     // Deliberate final suspension: races after equality still have to pass the publication fence.
     yield;
-    if(!valid())return false;
+    if(!(yield* proven()))return false;
     const handle=Object.freeze({viewId:String(row.view_id),generation:String(row.generation),digest:String(row.digest)});
     transaction(()=>{
       // The public certificate getter refuses inside transactions. Recheck its captured fields,
       // the live authority, granted policy and context pointer in this same transaction instead.
-      if(generation!==databaseGeneration() || revision!==roster.memoryRosterRevision || recallAuthorityEpoch(db)!==epoch
+      if(generation!==databaseGeneration() || revision===undefined || !rosterUnchangedSince(roster,revision,settled) || recallAuthorityEpoch(db)!==epoch
         || certificate.databaseGeneration!==generation || certificate.epoch!==epoch || certificate.rosterRevision!==revision
         || !db.prepare("SELECT 1 FROM memory_scope_bindings WHERE id='memory-roster-policy' AND state='granted'").get()
         || teamChangeOpen(db))throw new RecallPreparationPending();
@@ -1147,7 +1203,7 @@ export function prepareActiveRecallReaders(): void {
   if(preparingReaders || deferredReaders || !activeReaders.size)return;
   preparingReaders=true;
   try {
-    const db=database(),current=new Map<string,RecallViewHandle|null>(),kept=new Set<string>(),live=new Set<string>();
+    const db=database(),current=new Map<string,RecallViewHandle|null>(),kept=new Set<string>(),live=new Set<string>(),linked={slices:RECALL_SYNC_READER_SLICES};
     for(const reader of [...activeReaders].reverse()) {
       counters.readerVisits++;
       if(!reader.active()){activeReaders.delete(reader);continue;}
@@ -1163,7 +1219,7 @@ export function prepareActiveRecallReaders(): void {
         now=null;
         try {
           const roster=reader.roster();
-          prepareRecallContextSync(reader.binding.botId,reader.binding.threadId,roster,reader.binding.notOwnerAudience);
+          prepareRecallContextSync(reader.binding.botId,reader.binding.threadId,roster,reader.binding.notOwnerAudience,linked);
           now=cache(db,roster).get(reader.contextKey)?.handle??null;
         } catch{/* no current view: the reader's next assertion refuses */}
         current.set(reader.contextKey,now);
@@ -1185,15 +1241,30 @@ export function deferActiveRecallReaders<T>(work:()=>T): T {
   deferredReaders++;
   try{return work();}finally{deferredReaders--;}
 }
-export function prepareRecallContextSync(botId: string,threadId: string,roster: MemoryRoster,notOwnerAudience=false): void {
+/** 1022 RECALLWALK row 39: a linked person's membership oracle walks the human-thread range, where another person's thread or a withdrawn
+ * grant spends a step but no budget. A rebuild inside another writer's transaction (prepareActiveRecallReaders: bot deletion, roster
+ * reconcile) holds that writer's lock, so the oracle slices of all linked-person rebuilds of one such pass share what one charged walk could
+ * take before the budget refused it (v1.0.20: 4 KiB a row, 32,768 rows). Past that the context is queued for the background builder, which
+ * commits each slice on its own, and the reader stays without a current view until then (its reads refuse). Owner and group (room)
+ * principals do not walk that range (recall-membership.ts) and are not bounded here (MAIN-RULING local-memory-budget); the copy phases after
+ * the oracle are not counted. */
+export const RECALL_SYNC_READER_SLICES=RECALL_CONSTRUCTION_BYTES/4096/RECALL_BUILD_SLICE;
+/** Contexts a writer's pass left to the background builder. A later pass only queues them again (no second walk under its lock) until a
+ * build of that context publishes. */
+const syncDeferred=new WeakMap<DatabaseSync,Set<string>>();
+const walksHumanThreads=(principal:HumanPrincipal)=>!isWorkspaceOwner(principal)&&!isGroupPrincipal(principal);
+export function prepareRecallContextSync(botId: string,threadId: string,roster: MemoryRoster,notOwnerAudience=false,writer?:{slices:number}): void {
   if(roster.memoryRosterRevision===undefined)return;
   const binding={botId,threadId,humanPrincipal:threadHumanPrincipal(threadId),notOwnerAudience};
   const known=cache(database(),roster).get(recallContextKey(binding));
   if(known && known.epoch===recallAuthorityEpoch(database()) && currentRosterRevision(roster,known) && known.mark===scopeMark(database())){try{assertRecallView(database(),known.handle,binding);return;}catch{/* Rebuild only at this explicit preparation boundary. */}}
+  const db=database(),key=recallContextKey(binding),bounded=writer&&walksHumanThreads(binding.humanPrincipal)?writer:undefined;
+  const pending=()=>{let deferred=syncDeferred.get(db);if(!deferred)syncDeferred.set(db,deferred=new Set());deferred.add(key);queueRecallContext(binding,roster);return new RecallPreparationPending();};
+  if(bounded&&(bounded.slices<=0||syncDeferred.get(db)?.has(key)))throw pending();
   const build=startBuild(binding,roster);activeBuild(build,true);
   try{
-    while(!buildRecallViewSlice(build)){ /* Explicit structural/fixture preparation only. */ }
-    publishRecallView(build);
+    for(;;){const oracle=build.phase==='oracle',done=buildRecallViewSlice(build);if(bounded&&oracle)bounded.slices--;if(done)break;if(bounded&&bounded.slices<=0&&build.phase==='oracle')throw pending();}
+    publishRecallView(build);syncDeferred.get(db)?.delete(key);
     storagePressure.delete(build.db);
     while(!collectRecallViewSlice(build.db)){ /* Synchronous preparation also drains reader-free superseded storage. */ }
   }finally{activeBuild(build,false);}
@@ -1205,12 +1276,12 @@ export function prepareRecallContextSync(botId: string,threadId: string,roster: 
  * waiting build) or a structural writer queues the roster again. Contexts that have no persisted view yet are still built (first start),
  * except on a file where the upgrade drop ran (q1022-upgradecatchup, see below). */
 function* prepareContextSteps(binding:RecallViewBinding,roster:MemoryRoster,waiting=true,hydrateOnly:()=>boolean=()=>false):Generator<void> {
-  const source=roster as CertifiedRoster,db=database(),generation=databaseGeneration(),revision=roster.memoryRosterRevision;
+  const source=roster as CertifiedRoster,db=database(),generation=databaseGeneration(),revision=roster.memoryRosterRevision,settled=settledToken(roster,revision);
   if(source.recallRosterCertificate) {
     source.queueRecallRosterCertification?.();
     const until=Date.now()+20_000;
     while(!source.recallRosterCertificate()) {
-      if(generation!==databaseGeneration() || revision!==roster.memoryRosterRevision || Date.now()>until)throw new RecallPreparationPending();
+      if(generation!==databaseGeneration() || revision===undefined || !rosterUnchangedSince(roster,revision,settled) || Date.now()>until)throw new RecallPreparationPending();
       contextStepIdle=true;contextStepGate=true;yield;
     }
     if(yield* hydrateRecallViewSteps(binding,roster))return;
@@ -1227,18 +1298,18 @@ function* prepareContextSteps(binding:RecallViewBinding,roster:MemoryRoster,wait
   const prior=db.prepare('SELECT view_id FROM memory_recall_contexts WHERE context_key=?').get(recallContextKey(binding));
   let reclaimed=false;
   while(Number(db.prepare('SELECT count(*) AS n FROM memory_recall_views').get()!.n)>=128) {
-    if(generation!==databaseGeneration() || revision!==roster.memoryRosterRevision)throw new Error('MEMORY_CONTEXT_REVOKED');
+    if(generation!==databaseGeneration() || revision===undefined || !rosterUnchangedSince(roster,revision,settled))throw new Error('MEMORY_CONTEXT_REVOKED');
     // At the cap, a live-roster write that already published this audience's current view leaves nothing to build or refuse.
     const current=cache(db,roster).get(recallContextKey(binding));
     if(current && current.epoch===recallAuthorityEpoch(db) && currentRosterRevision(roster,current)){try{assertRecallView(db,current.handle,binding);return;}catch{/* build below */}}
     storagePressure.set(db,waiting || storagePressure.get(db)===true);
     if(!waiting)throw viewCapRefusal();
     if(hasActiveReader(db,String(prior?.view_id??''),recallContextKey(binding)))storagePressure.delete(db);
-    const sliceBefore=reclaimClock.written();
+    const sliceBefore=viewWritten(db);
     if(collectRecallViewSlice(db)){storagePressure.set(db,true);throw viewCapRefusal();}
     reclaimed=true;
     // q1022-upgradecatchup: the cap reclaim of a waiting build is paced like the build itself, one slice per admission
-    buildCharge(buildPace(db),reclaimClock.written()-sliceBefore);
+    buildCharge(buildPace(db),viewWritten(db)-sliceBefore);
     while(!buildAdmitted(buildPace(db))){contextStepIdle=true;contextPaceWait=true;yield;}
     yield;
   }
@@ -1264,22 +1335,33 @@ function* prepareContextSteps(binding:RecallViewBinding,roster:MemoryRoster,wait
   try {
     let admitted=false;
     for(;;) {
-      const before=reclaimClock.written(),turnOpen=ioBudget.ownerWriteOpen();
+      const before=reclaimClock.written(),viewBefore=viewWritten(db),turnOpen=ioBudget.ownerWriteOpen();
       const done=sourced(()=>buildRecallViewSlice(build));
       // Every slice is charged its own measured bytes; while an owner write is open the process meter also counts the turn, so the
       // bytes are still taken from the bucket but never become the slice cost the next admission waits for.
       // recallcap-1020-n5b (owner copy, minutes 7 and 19 at 1180/1226 MiB: source recall-build at 798 MB/min on top of reclaim and the turn):
       // a waiting reader's build and a speculative one are charged to the same shared bucket as a woken build, so no build writes unpaced
       // on top of the reclaimer and one minute stays inside the bucket's refill.
-      {const after=reclaimClock.written();reclaim.lastWritten=after;reclaimCharge(reclaim,after-before,turnOpen || ioBudget.ownerWriteOpen());buildCharge(buildPace(db),after-before);}
+      {const after=reclaimClock.written();reclaim.lastWritten=after;reclaimCharge(reclaim,after-before,turnOpen || ioBudget.ownerWriteOpen());buildCharge(buildPace(db),viewWritten(db)-viewBefore);}
       if(done)break;
       if(!admitted && build.phase!=='oracle'){admitted=true;if(admitRecallBuild(build,waiting))continue;}
       // Every queued build also stays off the WAL gate (reclaimWalHeld) and is paced by the reclaimer's bucket.
       while(reclaimWalHeld(database()) || !reclaimAdmitted(reclaim,reclaimClock.now())){contextStepIdle=true;contextStepGate=true;yield;}
       while(!buildAdmitted(buildPace(db))){contextStepIdle=true;contextPaceWait=true;yield;}
       yield;
+      // closer2-1021 (M3): membership is not fixed yet: a bump awaiting its proof is waited out (bounded) before the next oracle slice, so the
+      // oracle never reads a roster state nothing proved; a fresh token (changed) makes the fence throw as before.
+      for(const until=Date.now()+20_000;build.phase==='oracle' && rosterAwaitingProof(build.roster,build.settled) && !rosterUnchangedSince(build.roster,build.revision,build.settled);){
+        if(Date.now()>until)throw new Error('MEMORY_CONTEXT_REVOKED');
+        contextStepIdle=true;yield;
+      }
     }
-    sourced(()=>publishRecallView(build));
+    // closer2-1021 (M3): a bump still awaiting its proof holds the publication (bounded; never published under it). Changed: fence throws.
+    for(const until=Date.now()+20_000;rosterAwaitingProof(build.roster,build.settled) && !rosterUnchangedSince(build.roster,build.revision,build.settled);){
+      if(Date.now()>until)throw new Error('MEMORY_CONTEXT_REVOKED');
+      contextStepIdle=true;yield;
+    }
+    sourced(()=>publishRecallView(build));syncDeferred.get(build.db)?.delete(key);
   }
   finally {activeBuild(build,false);if(demanded)reclaim.demanded--;}
   if(reclaimed)for(let slice=0;slice<RECLAIM_SLICES_PER_TICK&&!collectRecallViewSlice(db);slice++)yield;
@@ -1307,7 +1389,7 @@ function recallWarmActiveOnly(db:DatabaseSync):boolean {
 function recentlyDemanded(db:DatabaseSync,key:string):boolean {const at=demandedAt.get(db)?.get(key);return at!==undefined && Date.now()-at<RECALL_WARM_ACTIVE_MS;}
 /** q1022-upgradecatchup: every queued view build (a waiting reader's too; not the synchronous refresh inside a writer's commit,
  *  prepareRecallContextSync), the reclaim a waiting build does at the view cap and the steady-state reclaimer write under one
- *  pace, RECALL_BUILD_BYTES_PER_MINUTE of measured process bytes, well inside the 50 MiB foreground minute. The 700 MB/min reclaim
+ *  pace, RECALL_BUILD_BYTES_PER_MINUTE of the bytes they themselves put in this database's log (viewWritten), well inside the 50 MiB foreground minute. The 700 MB/min reclaim
  *  bucket they also draw on never held a build back. A turn never waits on this: its reader sees "catching up" (the held line) and the
  *  reply goes out; the view is ready a little later. A paced build waits on a timer (RECALL_PACE_WAIT_MS), never on the next immediate. */
 export const RECALL_BUILD_BYTES_PER_MINUTE=24*1024*1024,RECALL_BUILD_BUCKET_ROOM=2*1024*1024,RECALL_PACE_WAIT_MS=100;
@@ -1324,8 +1406,24 @@ function buildAdmitted(pace:BuildPace):boolean {
   if(ms!==0)pace.refilledAt=now;
   return pace.tokens>0;
 }
-// The meter counts every write in the process (the start-up files worker writes GBs next to a slice), so the debt is floored at one
-// minute of the pace, like the reclaim bucket's (reclaimCharge): one polluted reading holds builds and reclaim for a minute, not hours.
+/** q1023-recallpace (CATCHUP: the first-minute turn after an upgrade went out held): what the build pace is charged with. The process
+ *  meter counts every byte the process writes (the open, the index builds, the files worker), so one slice read next to them spent the
+ *  whole bucket and a view first asked for in minute 1 waited a minute on writes that were never its own. The pace is charged the bytes
+ *  THIS database's log took during the slice (the wal-index frame count the budget already reads for this connection, io-budget.ts
+ *  instrumentDatabase): the build's and the reclaim's own writes. Total process writes stay under the budget's own minute (io-budget.ts)
+ *  and the reclaim bucket, both still fed by the process meter. A connection the budget does not read (a bare fixture handle) has no
+ *  frame count, so it keeps the process meter: never unpaced. */
+const viewLogs=new WeakMap<DatabaseSync,string>();
+function viewWritten(db:DatabaseSync):number {
+  if(reclaimClock.built)return reclaimClock.built(db);
+  let name=viewLogs.get(db);
+  if(name===undefined){const file=db.prepare('PRAGMA database_list').all().find(row=>row.name==='main')?.file;viewLogs.set(db,name=file?`database:${String(file)}`:'');}
+  const frames=name?ioBudget.byteSourceTotal(name):null;
+  return frames??reclaimClock.written();
+}
+// A reading can still over-count (another connection's commit to this file inside the slice, the header fallback to log growth, a
+// bare handle on the process meter), so the debt is floored at one minute of the pace, like the reclaim bucket's (reclaimCharge):
+// one such reading holds builds and reclaim for a minute, not hours.
 function buildCharge(pace:BuildPace,bytes:number):void {if(Number.isFinite(bytes)&&bytes>0)pace.tokens=Math.max(-Math.max(RECALL_BUILD_BUCKET_ROOM,buildBytesPerMinute),pace.tokens-bytes);}
 // Set by a step that waits for the build pace, so the queue asks again on a timer.
 let contextPaceWait=false;
@@ -1340,8 +1438,11 @@ const RECALL_GATE_WAIT_MS=100;
 // A queue asleep on a gate; the reclaimer wakes it once its bucket would admit a demanded build again (recallReclaimStep), so a refill is not
 // waited out.
 const gateWakes=new Set<()=>void>();
-interface QueuedContext {binding:RecallViewBinding;roster:MemoryRoster;revision:number;steps?:Generator<void>;startup?:boolean;retries?:number}
-interface ContextQueue {waiting:Map<string,QueuedContext>;speculative:Map<string,QueuedContext>;parked:Map<string,QueuedContext>;scheduled:boolean;generation:number}
+interface QueuedContext {binding:RecallViewBinding;roster:MemoryRoster;revision:number;settled?:Settled;steps?:Generator<void>;startup?:boolean;retries?:number}
+interface ContextQueue {waiting:Map<string,QueuedContext>;speculative:Map<string,QueuedContext>;parked:Map<string,QueuedContext>;scheduled:boolean;generation:number;
+  /** q1022-jam: the queue's last step ended on the build pace, so the whole queue sleeps (it steps only its head): every waiting demand
+   *  is held by the pace, not just the head's. Cleared at the next step. */
+  paced?:boolean}
 const queued=new WeakMap<DatabaseSync,ContextQueue>();
 /** MAIN-RULING 2026-11-25T12:40:11Z (a turn never fails or loses memory because the app was idle): a reader that finds its view not
  *  ready (a turn, an owner action, the first turn after a restart) is ACTIVE work. Its demand makes the minute active BEFORE the build
@@ -1358,8 +1459,8 @@ function queueRecallContext(binding: RecallViewBinding,roster: MemoryRoster,wait
   const key=recallContextKey(binding),known=cache(db,roster).get(key);
   if(known && known.epoch===recallAuthorityEpoch(db) && currentRosterRevision(roster,known) && known.mark===scopeMark(db)){try{assertRecallView(db,known.handle,binding);return;}catch{/* stale context */}}
   let item=queue.waiting.get(key)??queue.speculative.get(key)??queue.parked.get(key);
-  if(item && (item.roster!==roster || item.revision!==roster.memoryRosterRevision)){item.steps?.return(undefined);queue.waiting.delete(key);queue.speculative.delete(key);queue.parked.delete(key);item=undefined;}
-  if(!item)item={binding,roster,revision:roster.memoryRosterRevision,startup};
+  if(item && (item.roster!==roster || !rosterUnchangedSince(roster,item.revision,item.settled) && !rosterAwaitingProof(roster,item.settled))){item.steps?.return(undefined);queue.waiting.delete(key);queue.speculative.delete(key);queue.parked.delete(key);item=undefined;}
+  if(!item)item={binding,roster,revision:roster.memoryRosterRevision,settled:settledToken(roster,roster.memoryRosterRevision),startup};
   // Demand (or a structural queue) for a key the startup sweep holds takes the ordinary path from its next start.
   else if(item.startup && (waiting || !startup))item.startup=false;
   // A parked demand asks again for a waiting reader; warming never wakes it.
@@ -1395,20 +1496,21 @@ function scheduleContextQueue(db:DatabaseSync,queue:ContextQueue):void {
     if(!queue.waiting.size && ioBudget.idleQuiet()) {
       for(const entry of queue.speculative)if(entry[1].startup){boot=entry;break;}
       idleWait=!boot;
-      if(idleWait){again(true);return;}
+      if(idleWait){queue.paced=false;again(true);return;}
     }
     const items=queue.waiting.size?queue.waiting:queue.speculative;
     const next:IteratorResult<[string,QueuedContext]>=boot?{done:false,value:boot}:items.entries().next();
-    if(next.done){queue.scheduled=false;return;}
+    if(next.done){queue.paced=false;queue.scheduled=false;return;}
     const [key,item]=next.value;
-    contextStepIdle=false;contextStepGate=false;roomWait=false;contextPaceWait=false;
+    contextStepIdle=false;contextStepGate=false;roomWait=false;contextPaceWait=false;queue.paced=false;
     try {
       // Presentation saves also advance the roster revision. Cancel the old proof,
       // but retain this demand under the live revision even when no structural
       // publication follows that save. Every fence still applies to the new proof.
-      if(item.revision!==item.roster.memoryRosterRevision) {
+      // closer2-1021 (M3): a bump still awaiting its proof is not a change: the in-flight steps keep going (their own fences decide)
+      if(!rosterUnchangedSince(item.roster,item.revision,item.settled) && !rosterAwaitingProof(item.roster,item.settled)) {
         item.steps?.return(undefined);
-        items.set(key,{binding:item.binding,roster:item.roster,revision:item.roster.memoryRosterRevision!,startup:item.startup});
+        items.set(key,{binding:item.binding,roster:item.roster,revision:item.roster.memoryRosterRevision!,settled:settledToken(item.roster,item.roster.memoryRosterRevision),startup:item.startup});
       } else if(activeBuilds.get(db)?.has(latestBuilds.get(db)?.get(key)??'') && !item.steps){items.delete(key);}
       else if(items===queue.speculative && !item.steps && !db.prepare('SELECT 1 FROM memory_recall_contexts WHERE context_key=?').get(key)
         && Number(db.prepare("SELECT count(*) AS n FROM memory_recall_views v WHERE v.state='building' OR EXISTS(SELECT 1 FROM memory_recall_contexts c WHERE c.view_id=v.view_id AND c.generation=v.generation)").get()!.n)>=127) {
@@ -1420,19 +1522,19 @@ function scheduleContextQueue(db:DatabaseSync,queue:ContextQueue):void {
         // reclaim-1020-n1: asked again on a timer, never on the next immediate: re-asking every loop turn ran these two probes 836,863 times a
         // minute on the owner copy (100% of a core) for as long as the demand waited.
         contextStepIdle=true;roomWait=true;
-      } else {const current=item;item.steps??=prepareContextSteps(item.binding,item.roster,items===queue.waiting,()=>current.startup===true);paceHeld.get(db)?.delete(key);if(item.steps.next().done)items.delete(key);else if(contextPaceWait){let held=paceHeld.get(db);if(!held)paceHeld.set(db,held=new Set());held.add(key);}}
+      } else {const current=item;item.steps??=prepareContextSteps(item.binding,item.roster,items===queue.waiting,()=>current.startup===true);paceHeld.get(db)?.delete(key);if(item.steps.next().done)items.delete(key);else if(contextPaceWait){let held=paceHeld.get(db);if(!held)paceHeld.set(db,held=new Set());held.add(key);queue.paced=true;}}
     } catch(error) {
       item.steps?.return(undefined);items.delete(key);/* Refused until the next demand or structural event. */
       if(error instanceof RecallRoomPending) {
         // Waiting for room is not a refusal: the reader sees "catching up" and the reclaimer asks again once the room exists.
-        const demand=reclaimState(db).demands.get(key);if(demand)demand.item={binding:item.binding,roster:item.roster,revision:item.revision};
+        const demand=reclaimState(db).demands.get(key);if(demand)demand.item={binding:item.binding,roster:item.roster,revision:item.revision,settled:item.settled};
         clearCapacityRefusal(db,key);again(contextStepIdle);return;
       }
       // A waiting reader's build revoked by a fence move (a turn's own scope insert moves the epoch) asks again under the new fences, at most
       // three times; the new build re-checks every fence from its start, so nothing stale is published.
-      if(items===queue.waiting && error instanceof Error && error.message==='MEMORY_CONTEXT_REVOKED' && item.revision===item.roster.memoryRosterRevision
+      if(items===queue.waiting && error instanceof Error && error.message==='MEMORY_CONTEXT_REVOKED' && rosterUnchangedSince(item.roster,item.revision,item.settled)
         && databaseGeneration()===queue.generation && (item.retries??0)<3 && !queue.waiting.has(key)) {
-        queue.waiting.set(key,{binding:item.binding,roster:item.roster,revision:item.revision,retries:(item.retries??0)+1});
+        queue.waiting.set(key,{binding:item.binding,roster:item.roster,revision:item.revision,settled:item.settled,retries:(item.retries??0)+1});
         again(contextStepIdle);return;
       }
       if(error instanceof RecallQuotaRefused && items===queue.waiting) {
@@ -1440,12 +1542,12 @@ function scheduleContextQueue(db:DatabaseSync,queue:ContextQueue):void {
         refused.add(key);reportMaintenanceError(db,error);again(contextStepIdle);return;
       }
       // A waiting reader refused only because every view is live is parked and marked, never dropped.
-      if(items===queue.waiting && isViewCapRefusal(error) && item.revision===item.roster.memoryRosterRevision
+      if(items===queue.waiting && isViewCapRefusal(error) && rosterUnchangedSince(item.roster,item.revision,item.settled)
         && Number(db.prepare('SELECT count(*) AS n FROM memory_recall_views').get()!.n)>=RECALL_VIEW_LIMIT) {
         let refused=capacityRefused.get(db);if(!refused)capacityRefused.set(db,refused=new Set());
         // The oldest parked demand makes room; its mark stays, so its turn still ends on the card and its next ask builds it.
         if(queue.parked.size>=RECALL_VIEW_LIMIT&&!queue.parked.has(key))queue.parked.delete(queue.parked.keys().next().value!);
-        refused.add(key);queue.parked.set(key,{binding:item.binding,roster:item.roster,revision:item.revision});
+        refused.add(key);queue.parked.set(key,{binding:item.binding,roster:item.roster,revision:item.revision,settled:item.settled});
       } else if(items===queue.waiting)clearCapacityRefusal(db,key);
     }
     again(contextStepIdle);
@@ -1538,6 +1640,7 @@ export async function waitForRecallConstructionIdleForTest(roster:MemoryRoster):
  *  transaction) and has its own watermark written; a view behind the fleet, one that is not maintained, or a call from inside a
  *  transaction (whose commit this code cannot see) reads its own page alone, exactly, with its watermark written at once. */
 export function maintainRecallViewSlice(view: RecallViewHandle): boolean {
+  if(scopeSetOf(view))return true;
   const db=database();assertRecallView(db,view);
   if(!db.isTransaction){const page=applyRecallChanges(db,view);if(page.joined)return page.done;}
   return maintainAlone(db,view);
@@ -1698,6 +1801,16 @@ function runRequestedMaintenance(): void {
   }
   if(requestedViews.length)raise(RECALL_REQUEST_TOPIC);
 }
+/** node:sqlite reports every engine failure as code ERR_SQLITE_ERROR with the engine's result in errcode (extended codes keep the primary one in the low byte);
+ *  a background deferral has no engine code at all. Both used to print as "unexpected storage failure", which hid a plain busy/deferral from a real fault. */
+const SQLITE_PRIMARY:Readonly<Record<number,string>>={5:'SQLITE_BUSY',6:'SQLITE_LOCKED',7:'SQLITE_NOMEM',8:'SQLITE_READONLY',10:'SQLITE_IOERR',11:'SQLITE_CORRUPT',13:'SQLITE_FULL',14:'SQLITE_CANTOPEN',26:'SQLITE_NOTADB'};
+function storageDiagnostic(error:unknown,code:string):string {
+  if(/^SQLITE_[A-Z_]+$/.test(code))return code;
+  if(isBgDeferred(error))return 'background write deferred';
+  if(error instanceof DatabaseBusyError)return 'database busy';
+  const errcode=error&&typeof error==='object'&&'errcode' in error?Number((error as {errcode?:unknown}).errcode):NaN;
+  return Number.isInteger(errcode)?SQLITE_PRIMARY[errcode&0xff]??`sqlite result ${errcode&0xff}`:'unexpected storage failure';
+}
 function reportMaintenanceError(db:DatabaseSync|undefined,error:unknown):void {
   const message=error instanceof Error?error.message:'';
   const code=error && typeof error==='object' && 'code' in error?String(error.code):'';
@@ -1710,7 +1823,7 @@ function reportMaintenanceError(db:DatabaseSync|undefined,error:unknown):void {
     console.warn(`[memory] recall reclaim paused: ${reclaimCode}`);return;
   }
   // Fixed diagnostics never include stored text, SQL, filenames or bindings.
-  const diagnostic=message==='MEMORY_RECALL_STORAGE_LIMIT'?'recall storage quota full':/^SQLITE_[A-Z_]+$/.test(code)?code:'unexpected storage failure';
+  const diagnostic=message==='MEMORY_RECALL_STORAGE_LIMIT'?'recall storage quota full':storageDiagnostic(error,code);
   if(db){let seen=maintenanceWarnings.get(db);if(!seen)maintenanceWarnings.set(db,seen=new Set());if(seen.has(diagnostic))return;seen.add(diagnostic);}
   console.warn(`[memory] recall view maintenance failed (${diagnostic}); retrying`);
 }
@@ -1874,7 +1987,10 @@ setWakeProbe('journal',db=>{
 const rosterPreparations=new WeakMap<MemoryRoster,boolean>();
 /** Called by the structural writer BEFORE returning to its publisher. Read the live roster only on the next tick, after staging finished. */
 export function queueRecallRosterPreparation(roster: () => MemoryRoster): void {
-  const current=roster();if(rosterPreparations.has(current))return;
+  const current=roster();
+  // a changed audience: every build and demand begun before this persist is fenced out (a new token), as before
+  if(current.memoryRosterRevision!==undefined)settledRosters.set(current,{revision:current.memoryRosterRevision});
+  if(rosterPreparations.has(current))return;
   rosterPreparations.set(current,true);const generation=databaseGeneration();
   setImmediate(()=>{rosterPreparations.delete(current);if(generation!==databaseGeneration())return;try{prepareRosterRecallViews(roster());}catch{/* unavailable until a fresh structural publication */}}).unref();
 }
@@ -1887,9 +2003,23 @@ export function recallViewContains(db: DatabaseSync,current: RecallViewHandle,pr
 
 /** The structural writer proved the proposed roster has exactly the granted audience facts, or exactly the last persisted bytes.
  * A presentation/engine save may advance its bookkeeping revision without changing any view membership. */
-export function acknowledgeRecallRosterRevision(roster: MemoryRoster): void {
-  if(roster.memoryRosterRevision!==undefined)acknowledged.set(roster,{revision:roster.memoryRosterRevision,epoch:recallAuthorityEpoch(database())});
+export function acknowledgeRecallRosterRevision(roster: MemoryRoster,provenFrom?: number): void {
+  if(roster.memoryRosterRevision===undefined)return;
+  acknowledged.set(roster,{revision:roster.memoryRosterRevision,epoch:recallAuthorityEpoch(database())});
+  // closer2-1021 (P3): the proof is "same audience as the LAST persist", so the token is carried only across one revision that this ack
+  // settles (r-1 -> r; a repeated ack of r keeps it), or (M3) across every bump since the store's previous proof `provenFrom` when the store
+  // flushed all of them through this proof (deferred saves coalesced in one 250 ms window bump twice before one ack). A revision nothing
+  // settled (store.ts skips the proof while a team change is open, memory is not ready, or a package publishes; it passes no provenFrom)
+  // breaks the chain: a fresh token fences every earlier build.
+  const token=settledRosters.get(roster),revision=roster.memoryRosterRevision;
+  if(token && (token.revision===revision || token.revision===revision-1 || provenFrom!==undefined && token.revision===provenFrom))token.revision=revision;else settledRosters.set(roster,{revision});
 }
+
+/** closer2-1021 (O11 M3): the store bumped the revision on a write that skipped the roster proof (memory not ready, a team change open, a
+ *  package publication). Nothing will prove that bump, so every build and demand holding the live token is fenced now (fail closed, no
+ *  20 s wait for a proof): the token becomes one no revision equals (NaN), so no build begun under the unproven state adopts it either. The
+ *  next acknowledgement or persist mints a fresh token. */
+export function unsettleRecallRoster(roster: MemoryRoster): void { settledRosters.set(roster,{revision:Number.NaN}); }
 
 /** Reclaim in bounded slices. Neither supersession nor storage pressure can revoke a live reader. */
 export function collectRecallViewSlice(db: DatabaseSync): boolean {
@@ -1926,6 +2056,7 @@ export function collectRecallViewSlice(db: DatabaseSync): boolean {
 
 /** Only policy.ts calls this after validating the private issued capability and resolving a ready current view. */
 export function assertIssuedRecallView(db: DatabaseSync,view: RecallViewHandle): void {
+  if(scopeSetOf(view))return;
   const row=db.prepare('SELECT digest,state FROM memory_recall_views WHERE view_id=? AND generation=?').get(view.viewId,view.generation);
   if(!row || row.state!=='ready' || row.digest!==view.digest)throw new RecallPreparationPending();
 }
@@ -1963,8 +2094,22 @@ const reclaimStates=new WeakMap<DatabaseSync,ReclaimState>();
 const reclaimListeners=new Set<(event:Readonly<RecallReclaimEvent>)=>void>();
 /** Views a reader was issued since boot (class E: never read since boot goes first). */
 const readSinceBoot=new Set<string>();
-interface ReclaimClock {now():number;written():number;wal?:()=>{size:number;backlog:number}|null}
-const processClock:ReclaimClock={wal:()=>walBacklog(),now:()=>Date.now(),written:()=>{const reading=readProcess();return Math.max(reading.fsWriteBlocks*BLOCK_BYTES,reading.meterBytes??0);}};
+interface ReclaimClock {now():number;written():number;built?:(db:DatabaseSync)=>number;wal?:()=>{size:number;backlog:number}|null}
+/** reclaim-1020-n5 (FINAL6 23:11Z, 9457.9 MB/min with osBytes 991 MB): the meter is a running total of per-counter deltas, never max(os,meter)
+ *  of one reading. A reading whose OS count is unknown (the helper's diskWritten could not be read, so fsWriteBlocks is 0) used to make the next
+ *  max() jump by the whole gap between the two lifetime counters, and that gap was charged to one slice. Each counter now contributes only its
+ *  own growth between two consecutive readings where it is known; a step is charged the larger of the two growths (never their sum, never their gap). */
+export function recallReclaimWrittenMeter(read:()=>{fsWriteBlocks:number;meterBytes?:number;osKnown?:boolean}=readProcess):()=>number {
+  let total=0,os:number|undefined,meter:number|undefined;
+  return ()=>{
+    const reading=read(),nextOs=reading.osKnown===false?undefined:reading.fsWriteBlocks*BLOCK_BYTES,nextMeter=reading.meterBytes;
+    const grew=Math.max(os!==undefined&&nextOs!==undefined?Math.max(0,nextOs-os):0,meter!==undefined&&nextMeter!==undefined?Math.max(0,nextMeter-meter):0);
+    // A counter unknown on this reading starts again from its next known one, so no delta ever spans an unknown reading.
+    os=nextOs;meter=nextMeter;
+    return total+=grew;
+  };
+}
+const processClock:ReclaimClock={wal:()=>walBacklog(),now:()=>Date.now(),written:recallReclaimWrittenMeter()};
 let reclaimClock=processClock;
 /** Tests inject a clock and a write meter (W10); production measures the process's OS write bytes, which can only over-count. */
 export function setRecallReclaimClockForTest(clock?:ReclaimClock):void {reclaimClock=clock??processClock;lastRestartAt=-Infinity;walNudgeAt=-Infinity;}
@@ -2102,7 +2247,10 @@ function reclaimCharge(state:ReclaimState,bytes:number,polluted=false):void {
   // floored at one burst room: the reclaimer pauses about 10 s after such a step, never for minutes.
   const cost=Math.max(0,bytes);
   if(!polluted)state.lastCost=cost;
-  state.tokens=Math.max(-RECLAIM_BUCKET_ROOM,state.tokens-cost);
+  // reclaim-1020-n5: the reclaimer's and every build phase's own bytes (jobs, records, terms, view_jobs deletes) carry their whole debt up to
+  // one minute's budget. With the old one-room floor a slice dearer than the room was forgiven all but 58 MB, so ~6 such slices ran a minute
+  // whatever they wrote. Only a step polluted by an open owner write (the turn's bytes are in the process meter) keeps the one-room floor.
+  state.tokens=Math.max(polluted?-RECLAIM_BUCKET_ROOM:-RECALL_RECLAIM_BYTES_PER_MINUTE,state.tokens-cost);
   ioBudget.noteBytes(RECALL_RECLAIM_SOURCE,cost);
   // The shared bucket a held log copy is admitted under (admission-shared rule 5) takes the same floored charge, so unrelated metered writes
   // cannot use up the copy's room.
@@ -2187,13 +2335,13 @@ export function recallReclaimStep(db:DatabaseSync):boolean {
           if(!state.victim){state.noVictim=mark;state.progressed=false;return false;}
           state.noVictim=undefined;
         }
-        const victim=state.victim,before=reclaimClock.written();
+        const victim=state.victim,before=reclaimClock.written(),viewBefore=viewWritten(db);
         if(!victim.marked) {
           if(!markVictim(db,victim)){state.victim=undefined;continue;}
           victim.marked=true;state.progressed=true;reclaimEvent({kind:'mark',cls:victim.cls,viewId:victim.viewId,source:ioBudget.currentSource()});
         } else {state.progressed=true;if(reclaimVictimSlice(db,state,victim)){state.victim=undefined;wakeRoomDemands(db,state);}}
         const after=reclaimClock.written();state.lastWritten=after;
-        reclaimCharge(state,after-before);buildCharge(buildPace(db),after-before);
+        reclaimCharge(state,after-before);buildCharge(buildPace(db),viewWritten(db)-viewBefore);
       }
       return true;
     } catch(error) {
@@ -2215,7 +2363,7 @@ function wakeRoomDemands(db:DatabaseSync,state:ReclaimState):void {
   const queue=queued.get(db),free=limits.quota-recallStorageBytes(db),epoch=recallAuthorityEpoch(db);
   for(const [key,demand] of state.demands) {
     // A demand whose fences moved is dropped: the next demand re-computes P under the new epoch and roster.
-    if(demand.epoch!==epoch || demand.item && demand.item.roster.memoryRosterRevision!==demand.revision){state.demands.delete(key);continue;}
+    if(demand.epoch!==epoch || demand.item && !rosterUnchangedSince(demand.item.roster,demand.item.revision,demand.item.settled)){state.demands.delete(key);continue;}
     if(free<demand.bytes+limits.headroom || !demand.item)continue;
     state.demands.delete(key);
     if(queue && queue.generation===databaseGeneration() && !queue.waiting.has(key)){state.woken.add(key);queue.waiting.set(key,demand.item);scheduleContextQueue(db,queue);}

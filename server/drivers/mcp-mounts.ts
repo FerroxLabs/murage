@@ -85,7 +85,7 @@ export function piMountRecords(turn: SendTurnInput, servers: Record<string, unkn
   return records;
 }
 
-import { assertConsumingBinding, refuseConsumingTurn, registerConsumingDescriptor, type ConsumingTurnBinding } from "../consuming-turn-response.ts";
+import { assertConsumingBinding, refuseConsumingTurn, refuseEngineOwnTurn, registerConsumingDescriptor, type ConsumingTurnBinding } from "../consuming-turn-response.ts";
 import { createProxyReleaseAuthority, createConsumingIngress } from "../consuming-turn-ingress.ts";
 import type { ReleaseEnvelope } from "../consuming-turn-ingress.ts";
 import { deferringPendingFence, isPendingFenceDeferral } from "../memory/send-fence.ts";
@@ -93,8 +93,8 @@ export interface AdmittedMcpMount {
   readonly ingress: ReturnType<typeof createConsumingIngress>;
   readonly enveloped: boolean;
   accept(line: string, write: (frame: string) => void, delimiter?: "\n"): ReleaseEnvelope | undefined;
-  /** 1.0.20 revkill2: void a reply that met a pending check (see accept); nothing of it is released. */
-  drop?(): void;
+  /** 1.0.20 revkill2: void a reply that met a pending check (see accept); nothing of it is released. Returns the id of the call it answered. */
+  drop?(): string | number | undefined;
   close(): void;
 }
 const admittedMounts = new WeakMap<object, AdmittedMcpMount>();
@@ -128,16 +128,16 @@ export function createMcpMountAdmission(binding: ConsumingTurnBinding, authority
     if (!entry || typeof entry.command !== "string" || !entry.command
       || (entry.args !== undefined && (!Array.isArray(entry.args) || !entry.args.every(arg => typeof arg === "string")))
       || (entry.env !== undefined && (!entry.env || typeof entry.env !== "object" || Array.isArray(entry.env)
-        || Object.values(entry.env).some(value => typeof value !== "string")))) refuseConsumingTurn(binding);
+        || Object.values(entry.env).some(value => typeof value !== "string")))) refuseEngineOwnTurn(binding);
     const args = entry.args as string[] | undefined;
     const role = entry.command === process.execPath ? Object.entries(SPAWNED_PROXIES).find(([, path]) => args?.[0] === path)?.[0] : undefined;
     // External Pi and the nested VPS pipe have no same-process final acceptance.
-    if (role === "cliMountShim" || role === "vpsRelayMcp" || role === "piMcpExtension" || role === "piPermissionGate") refuseConsumingTurn(binding);
+    if (role === "cliMountShim" || role === "vpsRelayMcp" || role === "piMcpExtension" || role === "piPermissionGate") refuseEngineOwnTurn(binding);
     let descriptor: ReturnType<typeof registerConsumingDescriptor>;
     try { descriptor = registerConsumingDescriptor(`proxy:${role ?? "custom"}:frame`, "body"); }
     catch {
       console.warn(`[memory] mount admission refused cause=unregistered-descriptor role=${role ?? "custom"}`);
-      return refuseConsumingTurn(binding);
+      return refuseEngineOwnTurn(binding);
     }
     // Internal stored-content routes have already staged provenance in Area A;
     // external MCP output has no Murage stored-source refs. No child supplies refs.
@@ -150,20 +150,28 @@ export function createMcpMountAdmission(binding: ConsumingTurnBinding, authority
     const result = Object.freeze({ ...entry, args: Object.freeze([...(args ?? [])]), env: Object.freeze(env) });
     // 1.0.20 revkill2: a frame that met held context still checking:pending keeps its envelope; the relay offers the same line once more.
     let held: { line: string; envelope: ReleaseEnvelope } | undefined;
+    // 1.0.21 revkill3: the frame (a raw line, or an envelope's checked frame) that last met a pending check, whether issue or deliver deferred it.
+    let deferred: string | undefined;
     admittedMounts.set(result, Object.freeze({ ingress: instance.ingress, enveloped: Boolean(role), close: instance.dispose,
-      drop() { held = undefined; instance.ingress.drop(); },
+      drop() { const frame = deferred; held = undefined; deferred = undefined; const permitted = instance.ingress.drop(); if (permitted !== undefined) return permitted;
+        // OLDWIT-BUG: a raw reply never had a permit, but answering it completes its call exactly as the permit path does, so the id is released.
+        const raw = replyId(frame); if (raw !== undefined) instance.ingress.completeCall(raw); return raw; },
       accept(line: string, write: (frame: string) => void, delimiter?: "\n") {
       return deferringPendingFence(() => {
         const retry = held?.line === line ? held.envelope : undefined;
-        held = undefined;
-        // Third-party stdout ends at this server-owned acceptance callback. It
-        // cannot receive a raw passthrough to a CLI or mint its own permit.
-        const envelope = retry ?? (role ? decodeReleaseEnvelope(line, instance.ingress.ownerTurn)
-          : instance.ingress.issue({ instanceId: instance.instanceId, sequence: sequence + 1, frame: line, descriptor, refs: [] }));
-        if (!role) sequence = envelope.sequence;
-        try { instance.ingress.deliver(envelope, write, delimiter); }
-        catch (error) { if (isPendingFenceDeferral(error) && !instance.ingress.sealed) held = { line, envelope }; throw error; }
-        return role ? envelope : undefined;
+        held = undefined; deferred = undefined;
+        let frame: string | undefined = role ? undefined : line;
+        try {
+          // Third-party stdout ends at this server-owned acceptance callback. It
+          // cannot receive a raw passthrough to a CLI or mint its own permit.
+          const envelope = retry ?? (role ? decodeReleaseEnvelope(line, instance.ingress.ownerTurn)
+            : instance.ingress.issue({ instanceId: instance.instanceId, sequence: sequence + 1, frame: line, descriptor, refs: [] }));
+          frame = envelope.frame;
+          if (!role) sequence = envelope.sequence;
+          try { instance.ingress.deliver(envelope, write, delimiter); }
+          catch (error) { if (isPendingFenceDeferral(error) && !instance.ingress.sealed) held = { line, envelope }; throw error; }
+          return role ? envelope : undefined;
+        } catch (error) { if (isPendingFenceDeferral(error)) deferred = frame; throw error; }
       });
     } }));
     return result;
@@ -178,6 +186,12 @@ export function createMcpMountAdmission(binding: ConsumingTurnBinding, authority
   return admission;
 }
 import { decodeReleaseEnvelope } from "../consuming-turn-ingress.ts";
+/** The id of the engine call a reply frame answers (a request or notification answers none). */
+function replyId(frame: string | undefined): string | number | undefined {
+  if (frame === undefined) return undefined;
+  try { const rpc = JSON.parse(frame) as { id?: unknown; method?: unknown }; return rpc.method === undefined && (typeof rpc.id === "string" || typeof rpc.id === "number") ? rpc.id : undefined; }
+  catch { return undefined; }
+}
 export function admittedMcpMount(entry: unknown): AdmittedMcpMount {
   const admitted = entry && typeof entry === "object" ? admittedMounts.get(entry) : undefined;
   if (!admitted) throw new Error("MEMORY_CONTEXT_REVOKED");

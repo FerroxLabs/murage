@@ -152,6 +152,16 @@ export function createUpdaterCoordinator(updater, setState, { handOffInstall = n
   }
 
   const routeError = (manual, error) => {
+    // A check that refused the restart before anything stopped (work-in-progress probe, backup check): the card message stays
+    // plain, the reason code and message go to updater.log so a "could not check current work" has a cause to read.
+    const refusedBeforeRestart = Boolean(installOperation && !installOperation.launched);
+    const reasonIsCode = /^[A-Z][A-Z0-9_]{3,}$/.test(String(error?.message));
+    if (refusedBeforeRestart) {
+      const cause = error instanceof Error && error.cause ? ` cause=${error.cause?.name ?? "Error"}: ${error.cause?.message ?? error.cause}` : "";
+      // a refusal without a .code (the backup host throws Error("BACKUP_REVIEW_REQUIRED")) is its own code when its message reads as one
+      const reason = error?.code ?? (reasonIsCode ? error.message : "none");
+      logWarn(`restart to update refused before it started: code=${reason} message=${String(error?.message ?? error)}${cause}`);
+    }
     // After quitAndInstall the server is already stopped; an install error must bring the app back, not strand it.
     if (installerFallback && installOperation?.launched) {
       logWarn(`install failed after the restart was requested: ${updateErrorMessage(error)}`);
@@ -160,9 +170,11 @@ export function createUpdaterCoordinator(updater, setState, { handOffInstall = n
       return;
     }
     if(installOperation&&!installOperation.launched)returnAuthority?.releasePendingInstall?.();
+    // a refusal that is only a reason code (the backup host's) never reaches the card as that token: the log has it
+    const shown = refusedBeforeRestart && reasonIsCode ? "Murage could not start the update because a check before restarting did not pass. Try again later; the reason is in the update log." : updateErrorMessage(error);
     const message = installOperation?.prepared && !isUpdateVerificationError(error)
-      ? `Murage has finished closing. Retry the update, or quit and reopen Murage. ${updateErrorMessage(error)}`
-      : updateErrorMessage(error);
+      ? `Murage has finished closing. Retry the update, or quit and reopen Murage. ${shown}`
+      : shown;
     if (installOperation) retryAction = "install";
     else if (downloadOperation) retryAction = "download";
     actionOwnsState = manual;

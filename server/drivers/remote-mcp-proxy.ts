@@ -99,11 +99,12 @@ export interface RelayPorts {
   lost(reason: string): void;
 }
 /** proxyFetch with ONE addition (1.0.21 cause6 r3, DESIGN-R3 3.3): `sealGate` is asked immediately before
- * each of the two TRANSPORT seals (the fetch was rejected; the upstream body could not be read). When it
+ * each of the two TRANSPORT seals (the fetch was rejected; a chunk could not be reserved; a body that broke
+ * mid-read no longer seals, q1022-connparity). When it
  * says no, the fault is about a session that is no longer the live one: the seal is skipped and the same
  * error still reaches the reader, whose own continuation decides. Every chunk is still reserved against
- * the turn first, and a refused reserve seals whatever the gate says (the turn's authority is gone for
- * every session). The size caps are the ones proxyUpstreamResponse has. */
+ * the turn first, and a refused reserve seals whatever the gate says: reserveProxyUpstream seals it itself
+ * (the turn's authority is gone for every session). The size caps are the ones proxyUpstreamResponse has. */
 async function gatedFetch(url: string, init: RequestInit & { signal: AbortSignal }, sealGate: () => boolean, ports: RelayPorts): Promise<Response> {
   const signal = init.signal;
   let response: Response;
@@ -117,15 +118,23 @@ async function gatedFetch(url: string, init: RequestInit & { signal: AbortSignal
   const reader = response.body.getReader();
   const wrapped = new Response(new ReadableStream<Uint8Array>({
     async pull(controller) {
+      let next: Awaited<ReturnType<typeof reader.read>>;
       try {
-        const next = await reader.read();
-        if (next.done) { controller.close(); reader.releaseLock(); return; }
-        await ports.reserve(next.value.byteLength);
-        controller.enqueue(next.value);
+        next = await reader.read();
       } catch (error) {
-        if (!callerCancelled(signal, error) && sealGate()) ports.lost("upstream-body");
-        void reader.cancel().catch(() => {}); controller.error(error);
+        // q1022-connparity (MAIN-RULING CONNPARITY-1022): a body that broke mid-read no longer seals here; the reader
+        // reconnects once and fails its call by name.
+        void reader.cancel().catch(() => {}); controller.error(error); return;
       }
+      if (next.done) { controller.close(); reader.releaseLock(); return; }
+      try {
+        await ports.reserve(next.value.byteLength);
+      } catch (error) {
+        // a chunk the turn refused still seals (T24)
+        if (!callerCancelled(signal, error) && sealGate()) ports.lost("upstream-body");
+        void reader.cancel().catch(() => {}); controller.error(error); return;
+      }
+      controller.enqueue(next.value);
     },
     cancel(reason) { return reader.cancel(reason); },
   }, { highWaterMark: 0 }), { status: response.status, statusText: response.statusText, headers: response.headers });
@@ -214,6 +223,13 @@ const NO_ANSWER: RelayFailed = { status: 502, body: { code: "no-answer", error: 
  * a result: a failed open, in the relay's words for a server that had a problem answering. Nothing of the
  * server's own text is in it. */
 const OPEN_REFUSED: RelayFailed = { status: 502, body: { code: "server-error", error: "The server had a problem answering. Try again in a moment." } };
+/** q1022-connparity: what a tool call gets when the server's side of it dropped (the relay's own 5xx for it, or its
+ * answer stream ended with no answer). It may have run, so it is never told to try again. */
+/** q1022-connparity (MAIN-RULING CONNPARITY-1022): the relay's answer broke mid-stream. The proxy has reconnected
+ * once through the relay; the call itself fails by name (a tool call may have run, so it is never resent). */
+export const STREAM_BROKE_CALL = "stream-broke: the connection to this server broke during this call. Murage reconnected, but cannot tell whether the call ran. Check before you run it again.";
+export const STREAM_BROKE = "stream-broke: the connection to this server broke before it answered. Murage reconnected; try again.";
+export const CALL_DROPPED = "The connection to this server dropped during this call, so Murage cannot tell whether it ran. Check before you run it again.";
 /** What an engine request gets when its POST failed after its session was replaced or closed (T21). */
 const SESSION_REPLACED = "The server's session was replaced during this call. Try again.";
 /** An initialize is answered by its BODY, not by its HTTP status: only a result object opens a session.
@@ -436,10 +452,11 @@ export function createProxySession(deps: ProxySessionDeps): { handle(message: Js
    * failure, no answer in time) leaves the session as it is. */
   let probe: { f: Fence; verdict: Promise<boolean> } | null = null;
   let probeSeq = 0;
-  function confirmGone(f: Fence): Promise<boolean> {
+  function confirmGone(f: Fence, afterBreak = false): Promise<boolean> {
     if (probe && probe.f.epoch === f.epoch) return probe.verdict;
     const verdict = (async () => {
-      const response = await ownPost({ jsonrpc: "2.0", id: `murage-probe-${++probeSeq}`, method: "ping" }, f.session.id, gate(f));
+      // the reconnect after a break never seals, nor does its ping (ASTRA 49dd8dd7dd)
+      const response = await ownPost({ jsonrpc: "2.0", id: `murage-probe-${++probeSeq}`, method: "ping" }, f.session.id, afterBreak ? () => false : gate(f));
       if (!response) return false;
       if (response.ok) {
         await drop(response);
@@ -487,11 +504,12 @@ export function createProxySession(deps: ProxySessionDeps): { handle(message: Js
    *   is closed unused, so the next call opens another; when that one's handshake is not answered either,
    *   it is used: the server does not answer the notification, and each session still got it exactly once.
    * An answer that comes after the session was replaced or closed changes nothing and seals nothing (T20). */
-  async function shake(session: Session, frame: JsonRpcMessage): Promise<void> {
+  async function shake(session: Session, frame: JsonRpcMessage, afterBreak = false): Promise<void> {
     const f = fenceNow();
-    const { failure, seal: reason } = await postHandshake(session, frame, gate(f));
+    const { failure, seal: found } = await postHandshake(session, frame, afterBreak ? () => false : gate(f));
+    const reason = afterBreak ? null : found;
     let gone = false;
-    if (failure !== null && session.id !== "" && sessionLost(failure.body) && fresh(f)) gone = await confirmGone(f);
+    if (failure !== null && session.id !== "" && sessionLost(failure.body) && fresh(f)) gone = await confirmGone(f, afterBreak);
     fenced(f, "handshake", () => {
       if (reason) seal(reason);
       session.handshake = "done";
@@ -506,18 +524,22 @@ export function createProxySession(deps: ProxySessionDeps): { handle(message: Js
    * handshake. One at a time; every call that waits on it shares the result. An open that an engine
    * initialize superseded is no longer the one to wait on. Called only from code that has just read `cur`. */
   let reopening: { session: Session; running: boolean; done: Promise<void> } | null = null;
-  function reopen(): Promise<void> {
+  function reopen(afterBreak = false): Promise<void> {
     if (reopening && reopening.running && reopening.session === cur) return reopening.done;
     const frame = m.initializeFrame;
     if (!frame || !isClosed(cur)) return Promise.resolve();
     const mine = { session: begin("auto"), running: true, done: Promise.resolve() };
-    mine.done = openAutomatic(mine.session, frame).finally(() => { mine.running = false; wake(); });
+    mine.done = openAutomatic(mine.session, frame, afterBreak).finally(() => { mine.running = false; wake(); });
     reopening = mine;
     return mine.done;
   }
-  async function openAutomatic(session: Session, frame: JsonRpcMessage): Promise<void> {
+  /** `afterBreak` (q1022-connparity, MAIN-RULING CONNPARITY-1022 "never seals"; OPUS 4ed978c679 H2): the one
+   * reconnect after a stream broke mid-call. However it ends (rejected POST, any failed status, no answer
+   * frame, a failed handshake) it only closes, and the call gets its named error. A chunk the turn refused
+   * still seals in reserveProxyUpstream itself. */
+  async function openAutomatic(session: Session, frame: JsonRpcMessage, afterBreak = false): Promise<void> {
     const f = fenceNow();
-    const sealGate = gate(f);
+    const sealGate = afterBreak ? () => false : gate(f);
     const id = `reopen-${Date.now()}`;
     // The proxy's own deadline covers the POST and the reading of an ok answer. Passing it is "no answer in
     // time" for the call that waited, never a seal; any other failed POST or read seals the mount, but
@@ -536,7 +558,7 @@ export function createProxySession(deps: ProxySessionDeps): { handle(message: Js
         deadline.pause();
         const failure = await failedAnswer(opened);
         fenced(f, "reopen-status", () => {
-          const reason = lossReason(failure, "initialize");
+          const reason = afterBreak ? null : lossReason(failure, "initialize");
           if (reason) seal(reason);
           close(failure);
         });
@@ -547,11 +569,8 @@ export function createProxySession(deps: ProxySessionDeps): { handle(message: Js
         const asked = opened.headers.get("mcp-session-id") ?? "";
         answer = await answerIn(opened, id, (ask) => void post(serverRequestReply(ask), deps.replySignal(30_000), asked, sealGate).then(drop, () => undefined));
       } catch {
-        const timedOut = deadline.signal.aborted;
-        fenced(f, "reopen-read", () => {
-          if (!timedOut) seal("relay-read");
-          close(NO_ANSWER);
-        });
+        // q1022-connparity (MAIN-RULING CONNPARITY-1022): a reopen whose answer broke mid-read closes; it never seals.
+        fenced(f, "reopen-read", () => close(NO_ANSWER));
         return;
       }
     } finally {
@@ -566,7 +585,7 @@ export function createProxySession(deps: ProxySessionDeps): { handle(message: Js
     let opens = false;
     fenced(f, "reopen-answer", () => {
       if (read === null) {
-        seal("no-answer");
+        if (!afterBreak) seal("no-answer");
         return close(OPEN_REFUSED);
       }
       if (!opensSession(read)) return close(OPEN_REFUSED);
@@ -575,7 +594,7 @@ export function createProxySession(deps: ProxySessionDeps): { handle(message: Js
       session.handshake = "sending";
       opens = true;
     });
-    if (opens) await shake(session, { jsonrpc: "2.0", method: "notifications/initialized" });
+    if (opens) await shake(session, { jsonrpc: "2.0", method: "notifications/initialized" }, afterBreak);
   }
 
   /** One answer frame to the engine request `call`. */
@@ -586,16 +605,44 @@ export function createProxySession(deps: ProxySessionDeps): { handle(message: Js
   /** The answer for one call the relay failed: its own error, or the seal (through the call's fence `f`;
    * `also` is session state the same continuation changes). A notification is owed nothing. */
   async function fail(failed: RelayFailed, call: Call, f: Fence, also?: () => void): Promise<void> {
-    const reason = lossReason(failed, call.method);
+    // q1023-connparity-fix (MAIN-RULING CONNPARITY-1022; ASTRA 14d1f27d48 High 3): the relay says a legacy SSE server's
+    // stream broke under this call. That is the same break as a streamable answer that breaks mid-body, and it gets
+    // the same treatment: one reconnect now, the call's named stream-broke error, never a seal.
+    if (failed.status >= 500 && isRelayDecision(failed.body) && relayCode(failed) === "stream-broke") return broke(call, f, "relay-stream-broke", also);
+    // q1022-connparity (MAIN-RULING SEAN 2026-11-25, metricool 208 drops): the relay's own 5xx for a tool call (the
+    // server erred, could not be reached or did not answer) used to seal the whole server for the rest of the turn
+    // (design 399). Now that call alone gets CALL_DROPPED and its session is closed, so the next call reconnects.
+    // A 5xx that is not the relay's own answer still seals.
+    const dropped = call.method === "tools/call" && failed.status >= 500 && isRelayDecision(failed.body);
+    const reason = dropped ? null : lossReason(failed, call.method);
     fenced(f, "call-status", () => {
       if (reason) seal(reason);
+      if (dropped && !isClosed(cur)) close(failed);
       also?.();
     }, reason ? call : undefined);
     if (reason) return call.done;
     if (call.id !== undefined && !call.answered) {
       call.answered = true;
-      await call.req.respond(failureFrame(call.method, call.id, failureText(failed.body, "The server could not be reached.")));
+      await NotModelRequest("Local MCP error synthesized for an unreachable tool server.", call.req.respond(failureFrame(call.method, call.id, dropped ? CALL_DROPPED : failureText(failed.body, "The server could not be reached."))));
     }
+  }
+
+  /** q1022-connparity (MAIN-RULING CONNPARITY-1022): the relay's answer for `call` broke mid-body (its upstream stream
+   * broke). Never a seal. On a fresh fence the session is closed and ONE reconnect goes through the relay now (the
+   * engine's own initialize is not reopened for); then the call gets its named error. On a stale fence (the session
+   * was already replaced) a request other than a tool call still gets SESSION_REPLACED (T21); a tool call gets the
+   * named error, never the seal it used to get (T22 superseded). `also` is session state the same continuation changes. */
+  async function broke(call: Call, f: Fence, site: string, also?: () => void): Promise<void> {
+    const current = fenced(f, site, () => {
+      also?.();
+      if (!isClosed(cur)) close(NO_ANSWER);
+    }, call.method === "tools/call" ? undefined : call);
+    if (current && call.method !== "initialize") await reopen(true);
+    if (call.id !== undefined && !call.answered) {
+      call.answered = true;
+      call.done = call.req.respond(failureFrame(call.method, call.id, call.method === "tools/call" ? STREAM_BROKE_CALL : STREAM_BROKE));
+    }
+    await call.done;
   }
 
   async function handle(message: JsonRpcMessage, req: McpRequest, resent = false): Promise<void> {
@@ -608,6 +655,14 @@ export function createProxySession(deps: ProxySessionDeps): { handle(message: Js
       return;
     }
     const call: Call = { method, id, req, answered: false, done: Promise.resolve() };
+    // q1022-connparity: Claude Code opens every MCP server with a `server/discover` probe before `initialize`
+    // (BROWSERROOT-1020). Forwarded, it reached the link server with no session, the server refused it, and the
+    // relay logged `server/discover code=wrong-address` on every turn. No link server is asked it: it is answered
+    // here as unknown, as the browser and computer proxies answer it, and the engine goes on to initialize.
+    if (method === "server/discover") {
+      if (id !== undefined) await answerCall(call, { jsonrpc: "2.0", id, error: { code: -32601, message: "Method not found: server/discover" } });
+      return;
+    }
     const outgoing = rewriteInitializeCapabilities(message);
     let session: Session;
     if (method === "initialize") {
@@ -692,11 +747,15 @@ export function createProxySession(deps: ProxySessionDeps): { handle(message: Js
     try {
       text = await readBounded(response);
     } catch {
-      fenced(f, "call-read", () => {
-        seal("relay-read");
-        settleFx?.(null);
-      }, call);
-      return call.done;
+      // The call's own deadline passing is no break (the server did not answer): it still seals, as before.
+      if (deadline.signal.aborted) {
+        fenced(f, "call-read", () => {
+          seal("relay-read");
+          settleFx?.(null);
+        }, call);
+        return call.done;
+      }
+      return broke(call, f, "call-read", settleFx ? () => settleFx(null) : undefined);
     }
     if (!response.ok) {
       const failed: RelayFailed = { status: response.status, body: parseJson(text) };
@@ -776,12 +835,25 @@ export function createProxySession(deps: ProxySessionDeps): { handle(message: Js
       for (const frame of frames.push(decoder.decode())) await take(frame);
       for (const frame of frames.end()) await take(frame);
     } catch {
-      fenced(f, "stream-read", () => seal("stream-read"), call);
       faulted = true;
     } finally {
       withdraw([...opened], "The server's call ended before the answer.");
     }
-    if (call.id !== undefined && !call.answered && !faulted) fenced(f, "stream-no-answer", () => seal("stream-no-answer"), call);
+    // q1022-connparity (MAIN-RULING CONNPARITY-1022): the stream broke mid-call. Before its answer: reconnect once, then
+    // the call fails by name. After its answer: nothing is owed and nothing is sealed (a stale break is still logged).
+    // The call's own deadline passing is no break (the server did not answer): it still seals, as before.
+    if (faulted && deadline.signal.aborted) { fenced(f, "stream-read", () => seal("stream-read"), call); return call.done; }
+    if (faulted && call.answered) { fenced(f, "stream-read", () => {}); return call.done; }
+    if (faulted) return broke(call, f, "stream-read");
+    if (call.id !== undefined && !call.answered && !faulted) {
+      // q1022-connparity: the server's stream for this call ended with no answer (it dropped). That call alone
+      // fails and its session is closed, so the next call reconnects; the server stays mounted for the turn.
+      fenced(f, "stream-no-answer", () => { if (!isClosed(cur)) close(NO_ANSWER); });
+      if (!call.answered) {
+        call.answered = true;
+        call.done = call.req.respond(failureFrame(call.method, call.id, call.method === "tools/call" ? CALL_DROPPED : failureText(NO_ANSWER.body, "The server did not answer in time.")));
+      }
+    }
     await call.done;
   }
 
@@ -794,7 +866,7 @@ function main(): void {
   const token = () => turnSecret("MURAGE_MCP_TOKEN");
   const serverIndex = process.argv.indexOf("--server");
   const NAME = serverIndex >= 0 ? process.argv[serverIndex + 1] ?? "" : "";
-  const catalog = createMcpCatalogWriter(process.env, process.stdout, "remoteMcp");
+  const catalog = NotModelRequest("MCP catalog observer emits local tool discovery metadata to child stdout.", createMcpCatalogWriter(process.env, process.stdout, "remoteMcp"));
   const send = (message: JsonRpcMessage) => NotModelRequest(NOT_MODEL, catalog.send(message));
 
   /** The answer the engine gets for a tools/list: the server's own, once its effect hints are recorded

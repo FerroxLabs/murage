@@ -126,7 +126,7 @@ it("the reader sees pending windows until the batched marks commit", () => {
     expect(verdicts()).toEqual(["checking", "checking"]);
     reader.exec("COMMIT");
     expect(reader.prepare("SELECT count(*) AS n FROM memory_deny_pending").get()).toEqual({ n: 0 });
-    expect(reader.prepare("SELECT revoke_id FROM memory_deny_line ORDER BY revoke_id").all()).toEqual([{ revoke_id: 1 }, { revoke_id: 2 }]);
+    expect(reader.prepare("SELECT revoke_id FROM memory_deny_point ORDER BY revoke_id").all()).toEqual([{ revoke_id: 1 }, { revoke_id: 2 }]);
     expect(verdicts()).toEqual(["withheld", "withheld"]);
   } finally {
     reader.close();
@@ -139,11 +139,11 @@ it("a corrupt second job rolls back the first job and the next commit can serve 
   seedLineJob(3);
   f.db.exec("UPDATE memory_revoke_frontier SET node='invalid' WHERE revoke_id=2");
   expect(() => pacedCommit()).toThrow("MEMORY_REVOKE_NODE_UNREADABLE");
-  expect(f.db.prepare("SELECT revoke_id FROM memory_deny_line").all()).toEqual([]);
+  expect(f.db.prepare("SELECT revoke_id FROM memory_deny_point").all()).toEqual([]);
   expect(f.db.prepare("SELECT revoke_id FROM memory_deny_pending ORDER BY revoke_id").all()).toEqual([{ revoke_id: 1 }, { revoke_id: 2 }, { revoke_id: 3 }]);
 
   expect(pacedCommit().moved).toBe(true);
-  expect(f.db.prepare("SELECT revoke_id FROM memory_deny_line").all()).toEqual([{ revoke_id: 3 }]);
+  expect(f.db.prepare("SELECT revoke_id FROM memory_deny_point").all()).toEqual([{ revoke_id: 3 }]);
   expect(f.db.prepare("SELECT revoke_id FROM memory_deny_pending ORDER BY revoke_id").all()).toEqual([{ revoke_id: 1 }, { revoke_id: 2 }]);
 });
 
@@ -194,7 +194,7 @@ it(`the owner's file (${MAC_JOBS} active jobs in mark) settles within ${MAC_SETT
   expect(marker.markerWorkPending(f.db)).toBe(false);
   expect(elapsed).toBeLessThanOrEqual(MAC_SETTLE_MS);
   expect(f.db.prepare("SELECT count(*) AS n FROM memory_deny_pending").get()).toEqual({ n: 0 });
-  expect(Number(f.db.prepare("SELECT count(DISTINCT revoke_id) AS n FROM memory_deny_line").get()!.n)).toBe(MAC_JOBS);
+  expect(Number(f.db.prepare("SELECT count(DISTINCT revoke_id) AS n FROM memory_deny_point").get()!.n)).toBe(MAC_JOBS);
   expect(refused()).toBeNull();
 }, 300_000);
 
@@ -207,7 +207,7 @@ it("the owner's file, privacy on the way: after every commit each revoked line r
   // line then reads withheld, the stricter answer, exactly as the title says ("withheld once it is marked"); the test used to take
   // "active" for "not yet marked". The rule is now asserted on the mark itself: no mark -> checking (and the job must still be active, its window open);
   // marked -> withheld, whether or not its job row is still active; a finished job is always marked. Never shown, after every commit.
-  const marked = f.db.prepare("SELECT 1 FROM memory_deny_line WHERE thread_id=? AND lsn=? AND revoke_id=?");
+  const marked = f.db.prepare("SELECT 1 FROM memory_deny_point WHERE thread_id=? AND lsn=? AND revoke_id=?");
   const phaseOf = f.db.prepare("SELECT phase FROM memory_revoke_jobs WHERE revoke_id=?");
   let checking = 0, withheld = 0, ownerRefused = 0, markedActive = 0;
   const markedActivePhases = new Map<string, number>();

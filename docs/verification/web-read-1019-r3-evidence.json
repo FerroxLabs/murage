@@ -2,7 +2,7 @@
   "base": "9e6f55e19857ca403bfec8723403090e1c29a724",
   "job": "fix-webread-r3",
   "environment": {
-    "wrapper": "/root/fuigo-builds/tools/it-remote.sh",
+    "wrapper": "$JOB_TEST_RUNNER",
     "network": "none",
     "maximumConcurrentContainers": 1,
     "fakesOnly": true

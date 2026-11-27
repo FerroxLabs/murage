@@ -34,7 +34,7 @@ export interface RunningTurnLineage { roots: OutputRoots; instanceId: string; se
   /** Thread recall (THREAD-SEAL 3.2): the seal generation this turn's session started under, captured at dispatch before the prompt goes
    * (a resumed session inherits the generation bound to its cursor), and the two records the fold and the acceptance step share: the
    * provider turn this dispatch was handed back, and a session.started that folded before that hand-back. */
-  startGeneration: number; acceptedTurnId?: string; pendingSeal?: { turnId: string; cursor: string };
+  startGeneration: number; acceptedTurnId?: string; pendingSeal?: { turnId: string; cursor: string }; partialReplay?: true;
   /** A resumed turn's raw cursor and the incarnation it was started under (S6 rule 27): `session` is the memory key formed from both. */
   cursor?: string; incarnation?: number;
   /** Whole stretches of conversations the turn carries (server/turn-source-holds.ts): its own conversation up to the newest line when it began,

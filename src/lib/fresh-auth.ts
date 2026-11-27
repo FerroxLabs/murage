@@ -1,3 +1,5 @@
+import { privateSkillReviewRequest } from "@/lib/skill-switch-review";
+import type { SkillRequestCardData } from "../../shared/skill-request";
 // SEC-006 on the page: a high-risk Allow from the phone app is answered with
 // a challenge. Check it names the card on screen, ask native for Face ID,
 // Touch ID or the passcode, and send the signature back. One signed retry,
@@ -90,7 +92,14 @@ export async function respondWithFreshAuth<T>(
     if (!globalThis.crypto?.subtle) throw new FreshAuthError("update");
     if (!context.card || (await approvalDigest(context.threadId, context.requestId, context.card)) !== challenge.digest) throw new FreshAuthError("changed");
     // A skill request signs only if the preview on screen is the preview its hash names.
-    if (!(await skillPreviewMatchesHash(context.card))) throw new FreshAuthError("changed");
+    if (!(await skillPreviewMatchesHash(context.card))) {
+      // A shared transcript holds only a switch digest. The owner-only view
+      // must have loaded, verified and painted those exact bytes before signing.
+      const handle = (context.card as DigestCard & { requestHandle?: string }).requestHandle ?? context.requestId;
+      const request = context.card.skillRequest as SkillRequestCardData | undefined;
+      const shown = request && /^p\.[\w-]+$/.test(handle) ? privateSkillReviewRequest(request, handle.slice(2)) : undefined;
+      if (!shown || !(await skillPreviewMatchesHash({ skillRequest: shown }))) throw new FreshAuthError("changed");
+    }
     if (!(await nativeAvailable("approveWithDevice"))) throw new FreshAuthError("update");
     let signed: unknown;
     context.onDevicePrompt?.(true);

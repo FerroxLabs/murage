@@ -25,6 +25,9 @@ const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const IDLE_LOAD_PRELOAD = pathToFileURL(join(SERVER_DIR, "testing", "idle-load-preload.mjs")).href;
 const FAKE_CLI = join(SERVER_DIR, "testing", "fake-acp-cli.ts");
 const MARKER = "«redacted»";
+// 1.0.20 redact2 (cca0c51c82): a hit the owner may not see whole shows as plain language, not the bare marker.
+const WITHHELD = ["Murage held back this message because it may repeat something that must stay hidden.", "Tool details withheld"];
+const isMarked = (text: string) => text.includes(MARKER) || WITHHELD.some(line => text.includes(line));
 const STEPS = 72;
 // The fixture credential of the redact witnesses (joined at run time).
 const FIXTURE_VALUE = "FIXTURESECRET" + "123456";
@@ -128,7 +131,7 @@ async function ownerTurn(botName: string, instanceId: string, count = STEPS) {
   const ended = await poll(async () => {
     const rows = (await transcript(bot.threadId)).filter(m => !seeded.has(m.id));
     const final = engineReplies(rows).at(-1);
-    const done = final !== undefined && (String(final.text ?? "").includes("RESEARCH_DONE") || (String(final.text ?? "").includes(MARKER) && rows.length > count));
+    const done = final !== undefined && (String(final.text ?? "").includes("RESEARCH_DONE") || (isMarked(String(final.text ?? "")) && rows.length > count));
     still = rows.length === last ? still + 1 : 0; last = rows.length;
     return done && still >= 4 ? rows : null;
   }, 180_000);
@@ -146,7 +149,7 @@ describe("a long clean owner turn on an ACP engine (Fuigo shapes) is shown and s
     expect(() => assertSafeToWipe(home)).not.toThrow();
     mkdirSync(join(home, ".murage"), { recursive: true });
     const engine = (script: unknown[]) => ({ driver: "grokAgent", config: { cli: FAKE_CLI, fullAuto: true },
-      environment: { FAKE_ACP_MODE: "fuigo-script", FAKE_ACP_SCRIPT: JSON.stringify(script) } });
+      environment: { FAKE_ACP_MODE: "fuigo-script", FAKE_ACP_MCP_LIST: "all:ready", FAKE_ACP_SCRIPT: JSON.stringify(script) } });
     writeFileSync(join(home, ".murage", "config.json"), JSON.stringify({ instances: { clean: engine(fuigoTurn(STEPS)), secret: engine(fuigoTurn(STEPS, 50)), wide: engine(fuigoTurn(WIDE_STEPS, 0, true)), table: engine(fuigoTurn(TABLE_STEPS, 0, false, false)) } }));
     child = spawn(process.execPath, ["--import", new URL("./testing/recall-ready-preload.mjs", import.meta.url).href, "--import", IDLE_LOAD_PRELOAD,
       "--import", "data:text/javascript," + encodeURIComponent("globalThis[Symbol.for('murage.hostPower.testUnwrapped')]=true;"), join(SERVER_DIR, "index.ts")], {
@@ -174,7 +177,7 @@ describe("a long clean owner turn on an ACP engine (Fuigo shapes) is shown and s
     const diag = () => `rows ${read.length}, stored ${stored.length}, kinds ${JSON.stringify(read.slice(0, 8).map(m => [m.role, m.kind, shown(m).slice(0, 90)]))}; ${tail()}`;
     expect(ended, diag()).toBe(true);
     // the transcript read (the owner view)
-    const masked = read.filter(m => shown(m).includes(MARKER));
+    const masked = read.filter(m => isMarked(shown(m)));
     expect(masked.length, `first masked rows: ${JSON.stringify(masked.slice(0, 3).map(m => [m.kind, shown(m).slice(0, 80)]))}; ${diag()}`).toBe(0);
     const replies = engineReplies(read).map(m => String(m.text ?? ""));
     for (const n of [1, 2, 36, 50, 71, STEPS]) expect(replies.some(text => text.includes(stepText(n))), `step ${n} reply`).toBe(true);
@@ -183,7 +186,7 @@ describe("a long clean owner turn on an ACP engine (Fuigo shapes) is shown and s
     for (const n of [1, 2, 36, 50, 71, STEPS]) expect(readTools, `step ${n} tool row`).toContain(stepCommand(n));
     // the store itself
     const storedAll = stored.map(shown).join("\n");
-    expect(storedAll).not.toContain(MARKER);
+    expect(isMarked(storedAll)).toBe(false);
     for (const n of [1, 36, 50, STEPS]) { expect(storedAll).toContain(stepText(n)); expect(storedAll).toContain(stepCommand(n)); }
     expect(storedAll).toContain(DONE_LINE);
     expect(stored.filter(m => m.tool && shown(m).includes("research-step-")).length).toBeGreaterThanOrEqual(STEPS);
@@ -194,7 +197,7 @@ describe("a long clean owner turn on an ACP engine (Fuigo shapes) is shown and s
 
   it("W3 130 clean steps (more fields than the turn's table holds): the late rows and the reply are shown and stored", async () => {
     const { read, stored, ended } = await ownerTurn("Longer research", "table", TABLE_STEPS);
-    const first = [...read, ...stored].filter(m => shown(m).includes(MARKER)).slice(0, 3).map(m => [m.kind, shown(m).slice(0, 80)]);
+    const first = [...read, ...stored].filter(m => isMarked(shown(m))).slice(0, 3).map(m => [m.kind, shown(m).slice(0, 80)]);
     expect(ended, JSON.stringify(first)).toBe(true);
     expect(first).toEqual([]);
     const replies = engineReplies(read).map(m => String(m.text ?? ""));
@@ -207,7 +210,7 @@ describe("a long clean owner turn on an ACP engine (Fuigo shapes) is shown and s
 
   it("W2 12 steps whose results are wide records (an MCP object result): nothing reads «redacted»", async () => {
     const { read, stored, ended } = await ownerTurn("Wide results", "wide", WIDE_STEPS);
-    const first = [...read, ...stored].filter(m => shown(m).includes(MARKER)).slice(0, 3).map(m => [m.kind, shown(m).slice(0, 80)]);
+    const first = [...read, ...stored].filter(m => isMarked(shown(m))).slice(0, 3).map(m => [m.kind, shown(m).slice(0, 80)]);
     expect(ended, JSON.stringify(first)).toBe(true);
     expect(first).toEqual([]);
     const replies = engineReplies(read).map(m => String(m.text ?? ""));
@@ -223,8 +226,8 @@ describe("a long clean owner turn on an ACP engine (Fuigo shapes) is shown and s
     const all = [...read, ...stored].map(shown).join("\n");
     expect(all).not.toContain(FIXTURE_VALUE);
     // the hit is marked, and the existing secret rule covers the rest of this turn
-    expect(read.some(m => shown(m).includes(MARKER))).toBe(true);
-    expect(stored.some(m => shown(m).includes(MARKER))).toBe(true);
+    expect(read.some(m => isMarked(shown(m)))).toBe(true);
+    expect(stored.some(m => isMarked(shown(m)))).toBe(true);
     // what was shown before the hit stays real
     expect(read.map(shown).join("\n")).toContain(stepText(1));
   }, 240_000);

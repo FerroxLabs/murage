@@ -12,7 +12,8 @@ import { LineageAllowance } from './lineage-allowance.ts';
 import { removeTempDirSync } from '../testing/cleanup.ts';
 import { sendSearch } from './scope-set.ts';
 
-beforeEach(() => { closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); });
+// q1022-rvh (CHANGED-EXPECTATIONS.md, q1022-upgradecatchup build pace): this file's rows predate the build pace (recall-view.ts RECALL_BUILD_BYTES_PER_MINUTE) and test what is built, reclaimed and refused, not how fast; the pace is opened for them. The pace has its own witnesses (upgrade-catchup-1022.test.ts W-PACE, W-CAP, W-STEADY, W-TURN-PACE).
+beforeEach(async () => { closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); (await import('./recall-view.ts')).setRecallBuildPaceForTest(Infinity); });
 
 async function sample(count: number, room: boolean, fallback: boolean) {
   closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true });

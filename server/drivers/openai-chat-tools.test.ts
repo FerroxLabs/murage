@@ -31,7 +31,7 @@ import { engineSeenInFull } from "../email/external-marks.ts";
 import { openLearningGate } from "../testing/open-learning-gate.ts";
 import { fixtureMountTurn } from "../testing/mcp-admission-fixture.ts";
 import {
-  MAX_CHAT_ROUNDS, NUDGE_ANNOUNCED_ACTION, PERMISSION_DENIED, TEXT_ONLY_NOTICE, CLOUD_HOME_TOOLS_NOTICE, TOOL_CALLS_TO_HELPER,
+  NUDGE_ANNOUNCED_ACTION, PERMISSION_DENIED, TEXT_ONLY_NOTICE, CLOUD_HOME_TOOLS_NOTICE, TOOL_CALLS_TO_HELPER,
   TOOL_INTERRUPTED,
 } from "./openai-chat-tools.ts";
 
@@ -326,6 +326,42 @@ afterAll(() => {
 
 describe.each(NAMES)("%s: tool round loop (OPENAI-TOOLS-109 s11)", (name) => {
   const spec = DRIVERS[name];
+
+  it.each([true, false])("replays Gemini call metadata through the next request, streaming=%s", async streaming => {
+    const instance = await make(name);
+    allowAll(instance);
+    const log = newLog();
+    const extra_content = { google: { thought_signature: "fixture-signature" } };
+    const call = { id: "signature_call", type: "function", function: { name: "fake_noop", arguments: "{}" }, extra_content };
+    script = [
+      () => streaming ? sse([
+        frame({ choices: [{ delta: { tool_calls: [{ index: 0, ...call }] } }] }),
+        frame({ choices: [{ delta: {}, finish_reason: "tool_calls" }] }), DONE,
+      ]) : Response.json({ choices: [{ message: { content: null, tool_calls: [call] }, finish_reason: "tool_calls" }] }),
+      () => textReply("done"),
+    ];
+    const { completed } = await run(instance, { threadId: threadId(), text: "run once", integrations: { custom: { fake: mount(log) } } });
+    expect(completed.ok).toBe(true);
+    expect(ran(log)).toEqual([{ name: "noop", arguments: {} }]);
+    expect(bodies[1]!.messages.find((message: any) => message.role === "assistant").tool_calls[0].extra_content).toEqual(extra_content);
+  });
+
+  it("1b. every request that carries tools says tool_choice auto, never a forced tool (a thinking-mode model answers 400 to a forced one), for a chat turn and a routine turn", async () => {
+    const instance = await make(name);
+    allowAll(instance);
+    const log = newLog();
+    script = [
+      ({ body }) => callsReply([{ id: "call_1", name: "fake_echo", args: { text: "hi" } }], body.tools ? "tool_calls" : "stop"),
+      () => textReply("done"),
+      ({ body }) => callsReply([{ id: "call_2", name: "fake_echo", args: { text: "hi" } }], body.tools ? "tool_calls" : "stop"),
+      () => textReply("done"),
+    ];
+    await run(instance, { threadId: threadId(), text: "echo hi", integrations: { custom: { fake: mount(log) } } });
+    await run(instance, { threadId: threadId(), text: "echo hi", automationSource: "schedule", integrations: { custom: { fake: mount(log) } } } as never);
+    const withTools = bodies.filter((body) => Array.isArray(body.tools));
+    expect(withTools.length).toBeGreaterThanOrEqual(2);
+    for (const body of withTools) expect(body.tool_choice).toBe("auto");
+  });
 
   it("1. advertises the mounted tools with safe schemas, runs an allowed call and returns its result to the model", async () => {
     const instance = await make(name);
@@ -674,6 +710,40 @@ describe.each(NAMES)("%s: tool round loop (OPENAI-TOOLS-109 s11)", (name) => {
     for (const message of toolMessages(bodies.at(-1)!)) expect(JSON.parse(message.content).ok).toBe(false);
   });
 
+  it("replays rejected arguments through a retry without leaking escaped values or executing the calls", async () => {
+    const instance = await make(name);
+    allowAll(instance);
+    const log = newLog();
+    const thread = threadId();
+    const unicode = String.raw`"\u006frchid-value"`;
+    const escaped = JSON.stringify(PASSWORD);
+    const args = [`[${unicode}]`, unicode, `[${escaped}]`, `{"note":${unicode}`];
+    script = [
+      () => callsReply(args.map((value, index) => ({ id: `bad_${index}`, name: "fake_echo", args: value }))),
+      () => httpError(400, { error: { code: "tool_use_failed", failed_generation: args[0] } }),
+      () => textReply("done"),
+    ];
+    const turn = await run(instance, {
+      threadId: thread, text: "run tools",
+      integrations: { custom: { fake: mount(log, { FAKE_TOKEN: "orchid-value", FAKE_PASSWORD: PASSWORD }) } },
+    });
+    expect(turn.completed.ok).toBe(true);
+    expect(ofType(turn.events, "request.opened")).toHaveLength(0);
+    expect(ran(log)).toEqual([]);
+    expect(ofType(turn.events, "turn.retrying")).toEqual([expect.objectContaining({ reason: "tool_use_failed", attempt: 1 })]);
+    expect(bodies).toHaveLength(3);
+    for (const body of bodies.slice(1)) {
+      const results = toolMessages(body).map(message => JSON.parse(message.content));
+      expect(results).toEqual(args.map(() => ({
+        ok: false, result: "The tool arguments were not a JSON object, so nothing ran. Send the arguments as one JSON object.",
+      })));
+      const replay = body.messages.find((message: any) => message.role === "assistant" && message.tool_calls);
+      expect(replay.tool_calls.map((call: any) => call.function.arguments)).toEqual(args.map(() => "{}"));
+      expect(JSON.stringify(body)).not.toMatch(/rchid-value|Zk8-Mv3#Lr9/);
+    }
+    expect(nativeText(thread)).not.toMatch(/rchid-value|Zk8-Mv3#Lr9/);
+  });
+
   it("7. text-only fallback: a refused tools parameter resends once without tools, says so once, and later turns mount nothing", async () => {
     const instance = await make(name);
     allowAll(instance);
@@ -732,26 +802,29 @@ describe.each(NAMES)("%s: tool round loop (OPENAI-TOOLS-109 s11)", (name) => {
     for (const body of bodies) expect(toolNames(body)).toContain("fake_echo");
   });
 
-  it("8. the 64-step cap: every step ran, the turn fails plainly, and the last step refuses a steer", async () => {
+  it("8. finishes after more than 64 tool rounds and delivers both steers once", async () => {
     const instance = await make(name);
     allowAll(instance);
     const log = newLog();
     const thread = threadId();
     const steers: Record<number, Promise<unknown>> = {};
     fallback = ({ index }) => {
-      if (index === 10 || index === MAX_CHAT_ROUNDS - 1) steers[index] = instance.adapter.steer!(thread, `steer at ${index}`);
-      return callsReply([{ id: `c${index}`, name: "fake_noop" }]);
+      if (index === 10 || index === 63) steers[index] = instance.adapter.steer!(thread, `steer at ${index}`);
+      return index < 70 ? callsReply([{ id: `c${index}`, name: "fake_noop" }]) : textReply("finished");
     };
     const { completed, events } = await run(instance, { threadId: thread, text: "loop", integrations: { custom: { fake: mount(log) } } });
-    expect(completed).toMatchObject({ ok: false, stopReason: "error" });
-    expect(bodies).toHaveLength(MAX_CHAT_ROUNDS);
-    expect(ran(log)).toHaveLength(MAX_CHAT_ROUNDS);
-    expect(errors(events).at(-1)).toContain(`Stopped after ${MAX_CHAT_ROUNDS} steps`);
-    expect(await steers[10]).toBe("delivered");
-    expect(await steers[MAX_CHAT_ROUNDS - 1]).toBe("rejected");
-    const carrying = bodies.flatMap((body, index) => (body.messages as Array<Record<string, any>>).some((message) => message.content === "steer at 10") ? [index] : []);
-    expect(carrying[0]).toBe(11);
-    expect(bodies.some((body) => (body.messages as Array<Record<string, any>>).some((message) => message.content === `steer at ${MAX_CHAT_ROUNDS - 1}`))).toBe(false);
+    expect(completed).toMatchObject({ ok: true });
+    expect(bodies).toHaveLength(71);
+    expect(ran(log)).toHaveLength(70);
+    expect(errors(events)).toEqual([]);
+    expect(answers(events)).toEqual(["finished"]);
+    for (const at of [10, 63]) {
+      expect(await steers[at]).toBe("delivered");
+      const before = bodies[at]!.messages as Array<Record<string, unknown>>;
+      const after = bodies[at + 1]!.messages as Array<Record<string, unknown>>;
+      expect(before.filter(message => message.content === `steer at ${at}`)).toHaveLength(0);
+      expect(after.filter(message => message.content === `steer at ${at}`)).toHaveLength(1);
+    }
   });
 
   it("8b. no per-turn tool-call count: 201 calls over seven batches all run and the turn answers (MAIN-RULING cause22-E-remainder 2026-11-22: MAX_TURN_TOOL_CALLS is a count seal, deleted; this row asserted the old stop at 200)", async () => {
@@ -1143,7 +1216,13 @@ describe.each(NAMES)("%s: tool round loop (OPENAI-TOOLS-109 s11)", (name) => {
     expect(text).not.toContain(PASSWORD_CORE);
     expect(replay.content).toBe("using [redacted]");
     expect(JSON.parse(replay.tool_calls[0].function.arguments)).toEqual({ note: "[redacted]", pw: "[redacted]" });
-    expect(replay.tool_calls[1].function.arguments).toBe('{"note":"[redacted]"');
+    expect(replay.tool_calls[1].function.arguments).toBe("{}");
+    const refused = toolMessages(bodies[1]!).find(message => message.tool_call_id === "rp_2")!;
+    const failure = JSON.parse(refused.content);
+    expect(failure).toMatchObject({ ok: false, result: expect.stringContaining("Send the arguments as one JSON object.") });
+    expect(failure.result).not.toContain("note");
+    expect(failure.result).not.toContain(PASSWORD_CORE);
+    expect(ran(log)).toHaveLength(1);
     if (spec.reasoning) expect(replay.reasoning_content).toBe("plan with [redacted]");
   });
 
@@ -1266,6 +1345,28 @@ describe.each(NAMES)("%s: tool round loop (OPENAI-TOOLS-109 s11)", (name) => {
     expect(ran(log)).toHaveLength(1);
   });
 
+  it("keeps echoed arguments out of terminal details when tool-call retries are exhausted", async () => {
+    const instance = await make(name);
+    const log = newLog();
+    const thread = threadId();
+    const generation = String.raw`["\u006frchid-value",${JSON.stringify(PASSWORD)}]`;
+    fallback = () => httpError(400, { error: { code: "tool_use_failed", message: `Invalid call ${generation}`, failed_generation: generation } });
+    const turn = await run(instance, {
+      threadId: thread, text: "run tools",
+      integrations: { custom: { fake: mount(log, { FAKE_TOKEN: "orchid-value", FAKE_PASSWORD: PASSWORD }) } },
+    });
+    expect(turn.completed.ok).toBe(false);
+    expect(bodies).toHaveLength(3);
+    expect(ofType(turn.events, "turn.retrying").map(event => event.reason)).toEqual(["tool_use_failed", "tool_use_failed"]);
+    const failures = ofType(turn.events, "runtime.error");
+    expect(failures).toHaveLength(1);
+    expect(failures[0]!.details).toContain("tool_use_failed");
+    expect(JSON.stringify(failures)).not.toMatch(/rchid-value|Zk8-Mv3#Lr9/);
+    expect(JSON.stringify(bodies)).not.toMatch(/rchid-value|Zk8-Mv3#Lr9/);
+    expect(nativeText(thread)).not.toMatch(/rchid-value|Zk8-Mv3#Lr9/);
+    expect(ran(log)).toEqual([]);
+  });
+
   it("15. caps: 129 tools, an oversized schema or an oversized catalog drop that server whole, with a notice", async () => {
     const instance = await make(name);
     allowAll(instance);
@@ -1354,15 +1455,17 @@ describe("openai-compat on a local endpoint: announcement nudges (s5.4)", () => 
     expect((bodies[2]!.messages as Array<Record<string, any>>).at(-1)).toEqual({ role: "user", content: NUDGE_ANNOUNCED_ACTION });
   });
 
-  it("never nudges on the last allowed step", async () => {
+  it("nudges an announced action even after a long sequence of tool rounds", async () => {
     const instance = await make("openai-compat", LOCAL);
     allowAll(instance);
     const log = newLog();
-    fallback = ({ index }) => index < MAX_CHAT_ROUNDS - 1 ? callsReply([{ id: `l${index}`, name: "fake_noop" }]) : textReply("Let me check the logs:");
+    fallback = ({ index }) => index < 63 ? callsReply([{ id: `l${index}`, name: "fake_noop" }])
+      : textReply(index === 63 ? "Let me check the logs:" : "The logs are ready.");
     const { completed, events } = await run(instance, { threadId: threadId(), text: "go", integrations: { custom: { fake: mount(log) } } });
     expect(completed.ok).toBe(true);
-    expect(bodies).toHaveLength(MAX_CHAT_ROUNDS);
-    expect(answers(events).at(-1)).toBe("Let me check the logs:");
+    expect(bodies).toHaveLength(65);
+    expect((bodies[64]!.messages as Array<Record<string, unknown>>).at(-1)).toEqual({ role: "user", content: NUDGE_ANNOUNCED_ACTION });
+    expect(answers(events).at(-1)).toBe("The logs are ready.");
   });
 });
 

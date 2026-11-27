@@ -133,6 +133,8 @@ describe("1.0.3 data-folder names after memory-downgrade --to 10", () => {
     for (const name of SEARCH_FILES) writeFileSync(join(DATA_DIR, name), "", { mode: 0o600 });
     // the start-up note a start that died before listen leaves (1.0.20 boot-progress.ts; 1.0.2 never reads it)
     writeFileSync(join(DATA_DIR, "boot-progress.json"), JSON.stringify({ v: 1, state: "starting", pid: 1, step: "database.memory", seq: 1, startedAt: 0, updatedAt: 0 }), { mode: 0o600 });
+    // the saved ChatGPT plan refusals (1.0.22 model-signin.ts via index.ts; runtime state, 1.0.2 never reads it)
+    writeFileSync(join(DATA_DIR, "chatgpt-refused-models.json"), JSON.stringify({ revision: "r1", models: [] }), { mode: 0o600 });
     // the automation ancestry ledger (1.0.21 automation-ancestry.ts, owner-only; 1.0.2 never reads it)
     writeFileSync(join(DATA_DIR, "automation-ancestry.json"), JSON.stringify({ v: 1, threads: {}, requests: {} }), { mode: 0o600 });
     // the S5 root record (1.0.18 data-roots.ts; 1.0.2 never reads it)

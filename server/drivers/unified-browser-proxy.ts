@@ -1,3 +1,4 @@
+import { NotModelRequest } from "../../shared/engine-transport.ts";
 import "../../shared/win-hide-child-process.mjs";
 import { createMcpCatalogWriter } from "../mcp-listed.ts";
 // No native ports, encryption keys, or engine paths cross the turn boundary.
@@ -10,7 +11,7 @@ import { BuiltinFloorGate, floorToolResult, readBrowserRefusal } from "../browse
 import { BROWSER_EXTENSION_CALL_TIMEOUT_MS } from "../../shared/browser-extension-protocol.ts";
 import { turnSecret, turnSecretWired } from "../turn-credential.ts";
 export async function runUnifiedBrowserProxy(env: NodeJS.ProcessEnv = process.env, options: { transport?: "builtin" | "extension"; input?: Readable } = {}) {
-  const catalog = createMcpCatalogWriter(env, process.stdout, "unifiedBrowser");
+  const catalog = NotModelRequest("MCP catalog observer emits local tool discovery metadata to child stdout.", createMcpCatalogWriter(env, process.stdout, "unifiedBrowser"));
   // Only the owner-controlled mount selects the extension executor as the floor authority.
   const transport = options.transport ?? env.MURAGE_BROWSER_TRANSPORT ?? "builtin";
   if (transport !== "builtin" && transport !== "extension") throw new Error("Unknown browser transport");
@@ -66,7 +67,23 @@ export async function runUnifiedBrowserProxy(env: NodeJS.ProcessEnv = process.en
           }
         }
       } catch (error) {
-        const failure = (error as { refusal?: { code: string; text: string } } | undefined)?.refusal;
+        let failure = (error as { refusal?: { code: string; text: string } } | undefined)?.refusal;
+        // sweep-1021 B6: an uncoded HTTP 500 is the local route failing on THIS request: it answered, authenticated, and never executed a fallback.
+        // It used to seal the mount, so one route error took every browser tool away for the rest of the turn. It now fails that request only (the
+        // body is still never read or forwarded). A tool listing is retried once, being a read; a tool call is not replayed, since the step may have run.
+        // Every other loss (no connection, decode, no body, 401/403, 502..504) still seals.
+        if (!failure && (error as { lostReason?: unknown } | undefined)?.lostReason === "http-500") {
+          if (rpc.method === "tools/list") {
+            const again = await forward(rpc.method, rpc.params).then(value => ({ value }), (retryError: unknown) => ({ retryError }));
+            if ("value" in again) { await req.respond({ jsonrpc: "2.0", id: rpc.id, result: again.value }); continue; }
+            const retried = again.retryError as { refusal?: { code: string; text: string }; lostReason?: unknown } | undefined;
+            if (retried?.refusal) failure = retried.refusal;
+            else if (retried?.lostReason !== "http-500") { proxyTransportLost("unifiedBrowser", `tools-list:${String(retried?.lostReason ?? "fetch").slice(0, 40)}`); continue; }
+            else failure = { code: "browser_route_error", text: "The browser is not available right now. Try again in a moment." };
+          } else if (rpc.method === "tools/call") {
+            failure = { code: "browser_route_error", text: "The browser step failed inside Murage and may have happened. Check the page before repeating it." };
+          }
+        }
         // A recognized policy answer is an application response. Transport,
         // decoding and unknown failures still seal before any local fallback.
         // The terminal message names this cause (a status or code word, never the body).
@@ -88,6 +105,9 @@ export async function runUnifiedBrowserProxy(env: NodeJS.ProcessEnv = process.en
 // which the relay names on its dropped-mount line.
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) void runUnifiedBrowserProxy().catch(error => {
   const shape = error as { name?: unknown; code?: unknown } | null;
-  try { process.stderr.write(`[browser-proxy] start failed class=${String(shape?.name ?? typeof error).slice(0, 40)} code=${String(shape?.code ?? "-").slice(0, 40)}\n`); } catch { /* exit code still says it */ }
+  try {
+    NotModelRequest("Local browser proxy startup records only the failure class and code on stderr.", process.stderr.write(
+      `[browser-proxy] start failed class=${String(shape?.name ?? typeof error).slice(0, 40)} code=${String(shape?.code ?? "-").slice(0, 40)}\n`));
+  } catch { /* exit code still says it */ }
   process.exitCode = 1;
 });

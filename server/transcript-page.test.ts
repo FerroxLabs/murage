@@ -262,3 +262,23 @@ it("an old marker keeps its field without blanking its owner-only row siblings",
   expect(guarded.message.tool?.name).toBe(marker);
   expect(guarded.message.removedText).not.toContain(credential);
 });
+
+// q1023-skillflake: the secret scan read some random host-minted ids (about 1 in 5,000 UUIDs, 1 in 50,000 digests) as secrets, and a hit masks every
+// sibling of the card. These values were drawn from random UUIDs and digests the scan flags, so the witness is deterministic.
+describe("a skill switch card keeps its words when a host-minted id looks like a secret", () => {
+  const flaggedIds = ["67530864-9570-4616-863d-e96b1ee904ff", "fae48247-5717-49fe-8385-c1ee65db5d13", "ba07099c-ffd3-4946-8976-2c9c090ad47f", "ade1659f-f31f-4ac2-8d9e-63d6cb51b7e4", "d8d2540b-3697-4f0b-be71-407d6ebe9bfd"];
+  const flaggedDigests = ["ae21fc492ae7350d7581d0a388469385ebfd217e0a53e37741b021c413f9da67", "ead7691fd992a0ad0c137b3fa5b5b794c722dc0f27029c65ccae0309cf7bf552"];
+  const cardRow = (id: string, digest: string, patch: Record<string, unknown> = {}) => ({ id: "row", at: 1, role: "bot", kind: "options", card: {
+    title: 'Turn off skill "sample-skill"?', subtitle: "Your other bots keep it.", options: ["Turn off", "Deny"], tool: "switch_skill", requestId: id,
+    skillRequest: { version: 1, id, requestId: id, botId: id, threadId: id, stagedId: "", action: "turn_off", name: "sample-skill", sha256: digest, verdictHash: digest, createdAt: 1, ...patch } } });
+  it.each(flaggedIds.flatMap(id => flaggedDigests.map(digest => [id, digest])))("%s with digest %s", (id, digest) => {
+    const shown = sanitizeBotDisplayMessage(cardRow(id, digest), { authorship: "bot" }) as any;
+    expect(shown.card).toMatchObject({ title: 'Turn off skill "sample-skill"?', skillRequest: { action: "turn_off", name: "sample-skill", botId: id, threadId: id, sha256: digest, verdictHash: digest } });
+  });
+  it("an id field that is not exactly an id is still scanned and still masks the card", () => {
+    const credential = "sk-" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6";
+    const shown = sanitizeBotDisplayMessage(cardRow(flaggedIds[0], flaggedDigests[0], { botId: credential }), { authorship: "bot" }) as any;
+    expect(JSON.stringify(shown)).not.toContain(credential);
+    expect(shown.card.skillRequest.name).toBe("«redacted»");
+  });
+});

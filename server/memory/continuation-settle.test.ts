@@ -161,20 +161,27 @@ for (const kind of ['active', 'retained'] as const) {
   });
 }
 
-// T3 (DESIGN-T3.md): the owner turn's check on exactly checking:pending keeps the session and never consumes (or grants) its hold; the
-// probe is read-only; a settled revoke still resets with keepPending.
-it('T3 keepPending: a pending window keeps the session without consuming or granting the hold; without it the hold is consumed', () => {
+// T3 (DESIGN-T3.md), FLIPPED by 1.0.23 q1023-denyfable (MAIN-RULING 2026-11-26T20:15:28Z DENY-RULE "owner turns use the last settled view";
+// MAIN brief: "no pending windows on owner turns"). This row asserted that a pending window made the owner turn's probe true and its
+// check "kept" (the session resumed with nothing remembered added). The owner's OWN turn (keepPending = index.ts ownerMayKeepPending) now
+// reads no window in its check: the check proves the session (its hold granted as for any proven session, never "kept"); the probe is as before.
+// Unchanged, asserted in the same row: the same check NOT made for the owner's own turn (no keepPending: outside input such as a webhook,
+// a tool or submission check without the owner-turn fact) still resets on checking:pending and consumes the hold. A settled revoke still
+// resets the owner's turn too (next row, unchanged).
+it('T3 owner turn under a pending window: the check proves the session (never kept); without the owner turn it still resets', () => {
   const w = world();
   w.f.pending('thread', 1);
   const access = accessFor().access;
-  const lose = vi.spyOn(verdictStore, 'loseHold'), set = vi.spyOn(verdictStore, 'setHold'), touch = vi.spyOn(verdictStore, 'touchHold');
+  const lose = vi.spyOn(verdictStore, 'loseHold'), set = vi.spyOn(verdictStore, 'setHold');
+  expect(sessionLookup(w.db, key, CONTENT_SESSION_READER)).toMatchObject({ state: 'checking', reason: 'pending' });
+  // the probe still counts the window (unchanged: the owner's turn still hurries the marker before its check)
   expect(continuationPendingProbe(key.threadId, key.driverInstance, key.nativeSession, access)).toBe(true);
   expect(lose).not.toHaveBeenCalled();
   const kept: { reason?: string; kept?: boolean } = {};
   expect(continuationMemoryRevoked(LineageAllowance.turn(), key.threadId, key.driverInstance, key.nativeSession, access, kept, true)).toBe(false);
-  expect(kept).toEqual({ reason: 'checking:pending', kept: true });
-  expect(lose).not.toHaveBeenCalled(); expect(set).not.toHaveBeenCalled(); expect(touch).not.toHaveBeenCalled();
-  // the same verdict without the owner's keepPending: today's reset, the hold consumed
+  expect(kept).toEqual({});
+  expect(lose).not.toHaveBeenCalled(); expect(set).toHaveBeenCalledTimes(1);
+  // the same verdict without the owner's own turn: today's reset, the hold consumed
   const reset: { reason?: string; kept?: boolean } = {};
   expect(continuationMemoryRevoked(LineageAllowance.turn(), key.threadId, key.driverInstance, key.nativeSession, access, reset)).toBe(true);
   expect(reset).toEqual({ reason: 'checking:pending' });

@@ -2,10 +2,12 @@ import { t } from "@/lib/i18n";
 import { SEND_KEYS, chooseSendKey, currentSendKey, isMacPlatform, sendKeyName, subscribeSendKey } from "@/lib/send-key";
 import { useEffect, useRef, useState, useSyncExternalStore, } from "react";
 import { api, useStore, type ConfigStatus } from "@/state/store";
+import { getStarState, isStoreBuild, starAllowedInStores, starPromptSetting, subscribeStarState, switchStarPrompt } from "@/lib/star-prompt";
 import { localeChoices } from "@/locales";
 import { Card, Switch } from "../../SettingsPrimitives";
 import { cn } from "@/lib/cn";
-import { useDesktopSurface, } from "@/lib/use-surface";
+import { useDesktopSurface } from "@/lib/use-surface";
+import { knownComputer } from "@/lib/surface";
 import {
   chooseAutoRail,
   chooseSidebarDensity,
@@ -78,6 +80,23 @@ export function ProfileFields() {
       {(status === "saving" || status === "saved") && <p role="status" className="text-[12px] text-ink-secondary">{status === "saving" ? "Saving…" : "Saved"}</p>}
       {status === "error" && <div role="alert" className="text-[12px] text-danger">{error} <button type="button" onClick={() => void save()} className="rounded px-1 underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent">Retry save</button></div>}
     </div>
+  );
+}
+
+/** Turns the "Like Murage so far?" card off or on. Local only; it is not offered where the card never shows. */
+export function StarPromptRow() {
+  // useDesktopSurface re-renders this when the harness answers; `computer` is stored by that same answer.
+  const computer = useDesktopSurface() === true && knownComputer() === true;
+  const star = useSyncExternalStore(subscribeStarState, getStarState, getStarState);
+  if (!computer || (isStoreBuild() && !starAllowedInStores())) return null;
+  return (
+    <Card title={t("starPrompt.setting.title")} subtitle={t("starPrompt.setting.note")}>
+      <Switch
+        checked={starPromptSetting(star)}
+        aria-label={t("starPrompt.setting.title")}
+        onClick={() => switchStarPrompt(!starPromptSetting(star))}
+      />
+    </Card>
   );
 }
 

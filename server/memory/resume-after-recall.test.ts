@@ -103,7 +103,7 @@ it("the dispatch path rechecks after the recall await and before the receipt is 
   const awaitAt = source.indexOf("bundle=await buildMemoryBundle(query,access,memoryWorker,memoryOptions)");
   const recheckAt = source.indexOf("resumedSessionInvalidAfterRecall(allowance,threadId,instanceId,resumeKey().nativeSession,access,checkedStamp");
   const resetAt = source.indexOf("bundle=await buildMemoryBundleAfterReset(");
-  const receiptAt = source.indexOf("memoryReceipt=new MemoryDispatchReceipt(bundle,access,instanceId,turnLineage)");
+  const receiptAt = source.indexOf("memoryReceipt=new MemoryDispatchReceipt(bundle,access,instanceId,turnLineage");
   expect(awaitAt).toBeGreaterThan(0);
   expect(recheckAt).toBeGreaterThan(awaitAt);
   expect(resetAt).toBeGreaterThan(recheckAt);

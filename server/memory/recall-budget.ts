@@ -7,14 +7,15 @@
 // turn is late.
 
 /** What dispatch waits for an overlapped recall: milliseconds of recall's OWN elapsed work (MEMORY-V2-DESIGN 4.2 A9, audit F10), counted
- * in steps of RECALL_WAIT_STEP_MS during which this thread was free to run recall's continuations. */
-export const RECALL_WAIT_MS = 300;
+ * in steps of RECALL_WAIT_STEP_MS during which this thread was free to run recall's continuations. 1.0.22 (mem-strict): 3,000, was 300;
+ * a loaded box missed 300 daily and the turn went out with no excerpts. */
+export const RECALL_WAIT_MS = 3000;
 /** One step of the wait. A step charges exactly its own length, however late it comes back: the lateness is time this thread spent in
  * other work (another turn, view upkeep, a collection), during which recall could not have finished whatever it had left to do. So a
  * recall is given RECALL_WAIT_MS / RECALL_WAIT_STEP_MS turns of the event loop at least, and on a free thread the wait is RECALL_WAIT_MS
  * of wall clock as before. */
 export const RECALL_WAIT_STEP_MS = 10;
-/** The wall-clock ceiling of the wait, for a thread that is held again and again: RECALL_WAIT_CEILING_FACTOR x the budget (2,400 ms for
+/** The wall-clock ceiling of the wait, for a thread that is held again and again: RECALL_WAIT_CEILING_FACTOR x the budget (24,000 ms for
  * the default). Past it the recall is dropped whatever was charged. Memory is never why a turn is late by more than this, and while the
  * thread is held the dispatch step could not have gone on either. */
 export const RECALL_WAIT_CEILING_FACTOR = 8;

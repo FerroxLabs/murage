@@ -29,11 +29,12 @@ export interface SinkInventoryEntry {
 // they cannot inherit a successful route's provenance classification.
 export const INTERNAL_HTTP_ROUTES = Object.freeze([
   ["POST", "project/propose", "ChiefProposalTurns", "23605"],
+  ...["phone_call_place", "phone_call_result"].map(name => ["POST", `phone/${name}`, "servePhoneTool", "phone tool dispatch"]),
   ...["thread-search", "thread-list", "thread-read"].map(name => ["POST", `memory/${name}`, "threadRecallRoute", "23649"]),
   ...["search", "get", "save", "propose-correction"].map(name => ["POST", `memory/${name}`, "memoryAgentRoute", "23663"]),
   ...["register-artifact", "needs-owner-now", "voice-note", "stop-line-allowance", "publish-site", "take-down-site", "generate-image", "web-read", "web-search",
     "resolve-image-reference", "device/call", "host-computer", "unified-browser", "headless-browser", "venue/read-messages", "venue/post", "room-share/ask",
-    "bot-management", "access-request", "permission-status", "outcome-proposals", "routine-requests", "skills/stage", "ask-bot", "delegate-bot", "create-bot",
+    "bot-management", "access-request", "permission-status", "outcome-proposals", "routine-requests", "skills/stage", "skills/switch", "ask-bot", "delegate-bot", "create-bot",
     "request-browser-connection", "mcp-servers", "ask-user", "show-widget", "update-widget", "request-credential", "connectors/mcp", "computer-activity", "connectors/request"]
     .map(name => ["POST", name, "internal dispatch", "23589–25056"]),
   ...["image-models", "image-prompt-block", "agents", "routines", "skills"].map(name => ["GET", name, "internal dispatch", "23589–25056"]),

@@ -64,9 +64,9 @@ describe("the owner's MCP session source: one fence", () => {
   };
   const all = (text: string, pattern: RegExp) => [...text.matchAll(pattern)].map((match) => match.index!);
   // where session state may be written: a fenced fx, an engine event's same-tick code, the state change `fail`
-  // runs inside its own fenced fx, and the bodies of the four functions that ARE the fence
+  // (and `broke`, q1022-connparity) runs inside its own fenced fx, and the bodies of the four functions that ARE the fence
   const allowed: Array<[number, number]> = [
-    ...all(machine, /\b(?:fenced|engineTick|fail)\(/g).map((at) => span(machine, at, "(", ")")),
+    ...all(machine, /\b(?:fenced|engineTick|fail|broke)\(/g).map((at) => span(machine, at, "(", ")")),
     ...all(machine, /function (?:seal|begin|close|fenced|engineTick)\(/g).map((at) => span(machine, machine.indexOf("{", machine.indexOf(")", at)), "{", "}")),
     ...all(machine, /const settleFx = /g).map((at) => span(machine, machine.indexOf("{", at), "{", "}")),
   ];

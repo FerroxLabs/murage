@@ -92,18 +92,18 @@ export function scanBotPackageContents(files: readonly BotPackageScanFile[], onP
   // times is one readable row with its text, not fifteen bare lines. Block
   // findings stay one row per match.
   const grouped = new Map<string, BotPackageFinding>();
+  let matches = 0;
   const add = (path: string, rule: string, severity: "block" | "review", offset = 0, line = 0, matched?: string) => {
     if (severity === "block") result.blocked = true;
     else result.reviewRequired = true;
+    if (++matches > MAX_FINDINGS) { result.blocked = true; result.truncated = true; return; }
     const key = severity === "review" ? `${path}\u0000${rule}` : null;
     const seen = key === null ? undefined : grouped.get(key);
     if (seen) { seen.count = (seen.count ?? 1) + 1; return; }
-    if (result.findings.length < MAX_FINDINGS) {
-      const finding: BotPackageFinding = { path, rule, severity, offset, line };
-      if (matched !== undefined) finding.evidence = redactSecrets(matched).slice(0, EVIDENCE_LIMIT);
-      result.findings.push(finding);
-      if (key !== null) grouped.set(key, finding);
-    } else { result.blocked = true; result.truncated = true; }
+    const finding: BotPackageFinding = { path, rule, severity, offset, line };
+    if (matched !== undefined) finding.evidence = redactSecrets(matched).slice(0, EVIDENCE_LIMIT);
+    result.findings.push(finding);
+    if (key !== null) grouped.set(key, finding);
   };
   if (files.length > MAX_BOT_PACKAGE_ENTRIES) {
     add("package", "file-count-limit", "block"); result.truncated = true; return result;

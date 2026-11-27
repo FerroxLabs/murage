@@ -1,3 +1,5 @@
+import { deleteFolderTrustActivity } from "./folder-trust-activity.ts";
+import { copyMailboxMessage, genericMailboxMessage, mailboxMessageForRewrite, mailboxSealed, sealSplit } from "./mailbox/custody.ts";
 import { routineMessageAnchor } from "./routine-message-links.ts";
 import { assertCardAuthorized, terminalLegacy } from './decision/records.ts';
 import { DATA_DIR } from "./config.ts";
@@ -17,7 +19,7 @@ import { rebaseAttachmentRecord } from "./attachment-paths.ts";
 // no rows pulls the old file in, after which the DB is the source of
 // truth (the JSON file is left behind as a one-time backup).
 import { stampEmailDerived } from "./email/external-marks.ts";
-import { syncThreadSummary } from "./thread-summary.ts";
+import { redactThreadSummary, syncThreadSummary } from "./thread-summary.ts";
 import { noteThreadChanged, threadActivitySeq, threadsChangedSince } from "./thread-activity.ts";
 import { bumpForMessage, bumpMessagesVersion } from "./inbox-version.ts";
 import { initializeOwnerSends } from "./send-store.ts";
@@ -37,6 +39,7 @@ import { checkStoredRow } from "./stored-row-check.ts";
 import { database as db, databaseGeneration, closeDatabase, transaction, withBusyBudget, BACKGROUND_BUSY_MS, isDatabaseBusy } from "./database.ts";
 import { browserCheckIndexExists, isPendingBrowserCheck } from "./message-tables.ts";
 import type { Message } from "./store.ts";
+import { project } from "./mailbox/projection.ts";
 // runtime use only (inside searchDoor): bot-read.ts imports this module, so nothing of it is read while the modules load
 import { rowsShown, type Viewer } from "./bot-read.ts";
 import { attachmentReferencesIn, messageJsonReferences } from "./attachment-access.ts";
@@ -96,9 +99,10 @@ export function readThread(threadId: string, legacyFile: string): ThreadRows {
     const state = db()
       .prepare("SELECT active_leaf_id FROM thread_state WHERE thread_id = ?")
       .get(threadId) as { active_leaf_id: string | null } | undefined;
-    return { messages: rows.map(rowToMessage), activeLeafId: state?.active_leaf_id ?? null };
+    const messages = rows.map(rowToMessage);
+    return { messages: mailboxSealed(db(), threadId) ? messages.map(project) : messages, activeLeafId: state?.active_leaf_id ?? null };
   }
-  return importLegacy(threadId, legacyFile);
+  return mailboxSealed(db(), threadId) ? { messages: [], activeLeafId: null } : importLegacy(threadId, legacyFile);
 }
 
 /** A bounded, chronological slice of one thread's rows, untransformed.
@@ -167,15 +171,17 @@ export function firstMessageSince(threadId: string, at: number): Message | null 
  * thread has no such message. */
 export function readMessage(threadId: string, messageId: string): Message | null {
   const row = db().prepare("SELECT seq, json FROM messages WHERE thread_id = ? AND id = ?").get(threadId, messageId) as { json: string } | undefined;
-  return row ? rowToMessage(row) : null;
+  return row ? genericMailboxMessage(db(), threadId, rowToMessage(row)) : null;
 }
 
 /** `limit` rows ending just before `rowid` (or at the newest row). */
 function sliceEndingBefore(threadId: string, limit: number, key: PageKey, before?: number): ThreadSlice & { empty: boolean } {
   const rows = rowsDescending(threadId, limit + 1, key, before);
   const hasMore = rows.length > limit;
-  const kept = rows.slice(0, limit).reverse().map(rowToMessage);
-  return { messages: kept, previous: hasMore && kept.length ? rowToMessage(rows[limit]) : null, hasMore, empty: rows.length === 0 };
+  const sealed = mailboxSealed(db(), threadId);
+  const decode = (row: typeof rows[number]) => sealed ? project(rowToMessage(row)) : rowToMessage(row);
+  const kept = rows.slice(0, limit).reverse().map(decode);
+  return { messages: kept, previous: hasMore && kept.length ? decode(rows[limit]) : null, hasMore, empty: rows.length === 0 };
 }
 
 /** How many rows a thread holds, read through the thread index. */
@@ -271,7 +277,8 @@ export function readThreadAfter(threadId: string, messageId: string, limit: numb
   const anchor = messageRowid(threadId, messageId);
   if (anchor === null) return null;
   const rows = db().prepare("SELECT seq, json FROM messages WHERE thread_id = ? AND rowid > ? ORDER BY rowid LIMIT ?").all(threadId, anchor, limit) as Array<{ json: string }>;
-  return rows.map(rowToMessage);
+  const sealed = mailboxSealed(db(), threadId);
+  return rows.map(row => sealed ? project(rowToMessage(row)) : rowToMessage(row));
 }
 
 export { TURN_INDEX_NOT_READY, TurnIndexNotReadyError };
@@ -437,6 +444,7 @@ export function rowPlace(threadId: string, leafId: string | null, mrow: number, 
 
 /** The newest `limit` text lines of the branch ending at `leafId`, oldest first, and whether the branch has older ones. */
 export function activeTextLines(threadId: string, leafId: string | null, limit: number): { messages: Message[]; hasMore: boolean; exact: boolean } {
+  if (mailboxSealed(db(), threadId)) return { messages: [], hasMore: false, exact: true };
   const top = topRowsOnBranch(threadId, leafId, LINE_TEXT, limit);
   return { messages: top.rows.map((row) => row.message), hasMore: top.hasMore, exact: top.exact };
 }
@@ -449,6 +457,7 @@ export function newestLinesOf(threadId: string, classes: readonly number[], limi
 
 /** The newest `limit` text lines, oldest first. */
 export function newestTextLines(threadId: string, limit: number): Message[] {
+  if (mailboxSealed(db(), threadId)) return [];
   return newestLines(threadId, LINE_TEXT, limit).reverse().map((row) => row.message);
 }
 
@@ -469,7 +478,7 @@ export function branchStepAt(threadId: string, id: string): { position: number; 
  * thread reads it), or null when `id` is not a row of this thread. */
 export function branchStep(threadId: string, id: string): { message: Message; parent: string | null } | null {
   const step = stepUp(threadId, id);
-  return step ? { message: step.message, parent: step.parent } : null;
+  return step ? { message: genericMailboxMessage(db(), threadId, step.message), parent: step.parent } : null;
 }
 
 /** The thread's onboarding suggestion cards nobody has typed past yet, oldest
@@ -626,6 +635,13 @@ function openCardsLongWay(threadId: string, limit: number, order: "ASC" | "DESC"
 /** The thread's open request cards, newest first, at most `limit`, with whether the answer is known to be complete: through the card index when it can
  * answer for the thread (never the thread's rows), else from a bounded look at its newest rows. */
 export function openRequestCardsStatus(threadId: string, limit: number): { cards: Array<{ message: Message; rowid: number }>; incomplete: boolean } {
+  const status = openCanonicalRequestCardsStatus(threadId, limit);
+  if (!mailboxSealed(db(), threadId)) return status;
+  return { ...status, cards: status.cards.map(card => ({ ...card, message: project(card.message) })) };
+}
+
+/** Decision lookup and recovery need the original signed cards. */
+export function openCanonicalRequestCardsStatus(threadId: string, limit: number): { cards: Array<{ message: Message; rowid: number }>; incomplete: boolean } {
   if (limit <= 0) return { cards: [], incomplete: false };
   if (!openCardIndexUsable(threadId)) return openCardsLongWay(threadId, limit, "DESC");
   const rows = db()
@@ -636,7 +652,7 @@ export function openRequestCardsStatus(threadId: string, limit: number): { cards
 /** Rev 3.3 X2: the open request cards of one thread whose `card.requestId` is in `requestIds` (at most 200), in ONE query, with no LIMIT:
  *  independent of the sweep and history limits. Orphaned rows are read apart (keyed family, matched in JS by the caller). `unknown` when the
  *  card index cannot answer for the thread yet; the thread is then queued for the walker. */
-export function openCardsForRequests(threadId: string, requestIds: readonly string[]): { found: Map<string, Message>; unknown: boolean } {
+export function openCanonicalCardsForRequests(threadId: string, requestIds: readonly string[]): { found: Map<string, Message>; unknown: boolean } {
   const found = new Map<string, Message>();
   if (!requestIds.length) return { found, unknown: false };
   if (!openCardIndexUsable(threadId)) { prioritizeThread(db(), threadId); return { found, unknown: true }; }
@@ -762,7 +778,8 @@ export function branchChain(threadId: string, fromId: string, limit: number): { 
   }
   const olderFrom = next && !seen.has(next) && stepUp(threadId, next) ? next : null;
   rows.sort((x, y) => x.position - y.position);
-  return { messages: rows.map((row) => row.message), hasMore: olderFrom !== null, olderFrom };
+  const sealed = mailboxSealed(db(), threadId);
+  return { messages: rows.map(row => sealed ? project(row.message) : row.message), hasMore: olderFrom !== null, olderFrom };
 }
 
 /** A `limit`-row window containing `messageId`, positioned exactly as the
@@ -781,10 +798,12 @@ export function readThreadAround(threadId: string, messageId: string, limit: num
   // start = max(0, min(index - leading, length - limit)); expressed relative
   // to the anchor, `newer.length` (capped at limit) is sufficient.
   const included = Math.min(older.length, Math.max(0, -Math.min(-leading, newer.length - limit)));
-  const messages = [...older.slice(0, included).reverse(), ...newer.slice(0, limit - included)].map(rowToMessage);
+  const sealed = mailboxSealed(db(), threadId);
+  const decode = (row: typeof newer[number]) => sealed ? project(rowToMessage(row)) : rowToMessage(row);
+  const messages = [...older.slice(0, included).reverse(), ...newer.slice(0, limit - included)].map(decode);
   return {
     messages,
-    previous: older.length > included && messages.length ? rowToMessage(older[included]) : null,
+    previous: older.length > included && messages.length ? decode(older[included]) : null,
     hasMore: older.length > included,
   };
 }
@@ -879,24 +898,24 @@ function currentRootAttachments(message: Message): void {
  * The row's number (r7 R1): a REPLACE keeps the held key's number (bound explicitly); else a numbered thread (one with no rows
  * included) takes MAX(seq)+1 in this same write transaction; else NULL, and the walk numbers it at its rowid. `message.seq` is
  * set to what was stored (removed for NULL): every delivery path hands this same object on. The JSON never holds it. */
-function replaceRow(insert: StatementSync, threadId: string, message: Message, structure: "append" | "none" = "append", preview: "sync" | "defer" = "sync"): void {
+function replaceRow(insert: StatementSync, threadId: string, message: Message, structure: "append" | "none" = "append", preview: "sync" | "defer" = "sync", generic = message): void {
   assertCardAuthorized(db(), threadId, message);
   currentRootAttachments(message);
   const prior = db().prepare("SELECT rowid AS position, seq FROM messages WHERE thread_id = ? AND id = ?").get(threadId, message.id) as
     | { position: number; seq: number | null }
     | undefined;
   const seq = prior && prior.seq !== null ? Number(prior.seq) : threadNumbered(db(), threadId) ? nextSeq(db(), threadId) : null;
-  const result = insert.run(threadId, message.id, message.at, message.role, message.kind, message.text ?? null, storedJson(message), seq);
+  const result = insert.run(threadId, message.id, message.at, message.role, message.kind, generic.text ?? null, storedJson(message), seq);
   if (seq === null) delete message.seq; else message.seq = seq;
   if (prior) syncMessageSearchRow(db(), prior.position, null);
   trackOpenCard(db(), threadId, message);
   trackBrowserCheck(db(), threadId, message);
   trackKeyedCards(db(), threadId, message, Boolean(prior));
   afterInsert(db(), threadId, message, Number(result.lastInsertRowid), prior?.position, structure, preview);
-  trackImages(db(), threadId, message);
-  trackAttachmentNames(db(), threadId, message);
+  trackImages(db(), threadId, generic);
+  trackAttachmentNames(db(), threadId, generic);
   if (message.turnId) trackTurnFirst(threadId, message, Number(result.lastInsertRowid));
-  const text = searchableText(message);
+  const text = generic.sealed ? null : searchableText(generic);
   syncMessageSearchRow(db(), Number(result.lastInsertRowid), text);
   pruneMessageSearchIntents(db());
 }
@@ -1132,19 +1151,18 @@ function writeMessage(threadId: string, message: Message, lineage: LineageToken,
     if (exportPasteNoted(db(), threadId, message)) message.memoryNote = "export-paste";
     else delete message.memoryNote;
   }
-  replaceRow(
-    messageWrite(db(), MESSAGE_REPLACE_SQL),
-    threadId,
-    message,
-    structure,
-    preview,
-  );
+  const { stored, generic } = sealSplit(db(), threadId, message);
+  if (stored !== message) assertCardAuthorized(db(), threadId, message);
+  replaceRow(messageWrite(db(), MESSAGE_REPLACE_SQL), threadId, stored, structure, preview, generic);
+  if (stored.seq === undefined) delete message.seq; else message.seq = stored.seq;
   hideReplay(db(), threadId, message.id, hide);
   // the Flux Memory number hold, before capture and whatever the memory mode (flux-capture-hold.ts)
-  noteFluxCaptureHold(db(), threadId, message);
-  captureMessage(db(), threadId, message);
-  // the engine's reply to a hand-off's prompt is the evidence that the hand-off ran, recorded in this same transaction (server/handoff-evidence.ts)
-  noteHandoffEvidence(db(), threadId, message, reply);
+  if (!generic.sealed) {
+    noteFluxCaptureHold(db(), threadId, message);
+    captureMessage(db(), threadId, message);
+    // The engine's reply is evidence for the hand-off, recorded in this transaction.
+    noteHandoffEvidence(db(), threadId, message, reply);
+  }
   bumpForMessage(message);
   noteThreadChanged(threadId);
 }
@@ -1170,6 +1188,7 @@ function observeAdoption(message: Message): void {
   } catch { /* optional signal */ }
 }
 function observeCommitted(threadId: string, message: Message): void {
+  if (mailboxSealed(db(), threadId)) return;
   observeAdoption(message);
   if (botReplyObserver && message.role === "bot" && message.kind === "text" && message.text?.trim()) { try { botReplyObserver(threadId, message); } catch { /* optional signal */ } }
   if (!feedbackObserver || message.role !== "user" || message.kind !== "text") return;
@@ -1224,14 +1243,45 @@ export function appendMessage(threadId: string, message: Message, within?: () =>
   observeCommitted(threadId, message);
 }
 
+/** A pending seal already closes readers. Each commit copies and advances exactly the same bounded set of rows. */
+export function migrateMailboxMessageBatch(threadId: string): { copied: number; done: boolean } {
+  return transaction(database => {
+    const marker = database.prepare("SELECT state, cursor FROM mailbox_sealed_threads WHERE thread_id=?").get(threadId);
+    if (marker?.state !== "pending") throw new Error("Mailbox seal is not pending");
+    redactThreadSummary(database, threadId);
+    const rows = database.prepare(`
+      SELECT rowid AS cursor, seq, json FROM messages
+      WHERE thread_id=? AND rowid>? ORDER BY rowid LIMIT 500
+    `).all(threadId, marker.cursor) as Array<{ cursor: number; seq: number | null; json: string }>;
+    for (const row of rows) {
+      const original = rowToMessage(row);
+      const generic = project(original);
+      const signed = Boolean(original.card?.approvalId);
+      if (!signed) copyMailboxMessage(database, threadId, original);
+      database.prepare("UPDATE messages SET text=?, json=? WHERE rowid=?").run(
+        generic.text ?? null, signed ? row.json : storedJson(generic), row.cursor,
+      );
+      syncMessageSearchRow(database, row.cursor, null);
+      trackImages(database, threadId, generic);
+      trackAttachmentNames(database, threadId, generic);
+    }
+    if (rows.length) {
+      database.prepare("UPDATE mailbox_sealed_threads SET cursor=? WHERE thread_id=?").run(rows.at(-1)!.cursor, threadId);
+      pruneMessageSearchIntents(database);
+    }
+    return { copied: rows.length, done: rows.length < 500 };
+  });
+}
+
 /** True while a splice rewrites the parent of the rows it moves: that rewrite is part of the splice, not a change the branch index must refill for. */
 let splicing = false;
 
 /** `within` runs in the same transaction as the update (a change to another row that must commit or roll back with this message); if it throws, nothing is written. */
 export function updateMessage(threadId: string, message: Message, within?: () => void): void {
-  stampEmailDerived(threadId, message);
-  assertStillClassified(db(), threadId, message);
   transaction(database => {
+    message = mailboxMessageForRewrite(database, threadId, message);
+    stampEmailDerived(threadId, message);
+    assertStillClassified(database, threadId, message);
     const cardKind = message.kind === 'options' || ['secret','mcpSignIn','connector'].includes(message.kind);
     const prior = database.prepare(
       "SELECT rowid AS position, seq, kind, text, CASE WHEN json_valid(json) THEN json_extract(json,'$.copyOf') ELSE 'invalid' END AS prior_copy, CASE WHEN kind='activity' AND json_valid(json) THEN json_extract(json, '$.tool.name') END AS tool_name, CASE WHEN json_valid(json) THEN json_type(json, '$.parentId') END AS parent_type, CASE WHEN json_valid(json) THEN json_extract(json, '$.parentId') END AS parent, CASE WHEN kind='options' OR ? THEN json END AS card_json, CASE WHEN json_valid(json) THEN json_remove(json, '$.dispatchedIn', '$.turnTerminal', '$.turnHelpers') END AS replay_json FROM messages WHERE thread_id=? AND id=?",
@@ -1247,7 +1297,8 @@ export function updateMessage(threadId: string, message: Message, within?: () =>
     if (prior) { if (prior.seq === null) delete message.seq; else message.seq = Number(prior.seq); }
     const hide = redactRevoked(threadId, message);
     currentRootAttachments(message);
-    const encoded = storedJson(message);
+    const { stored, generic } = sealSplit(database, threadId, message);
+    const encoded = storedJson(stored);
     const encodedCopy = JSON.parse(encoded).copyOf;
     const copyChanged = prior?.prior_copy !== (encodedCopy === undefined || encodedCopy === null ? null : typeof encodedCopy === "object" ? JSON.stringify(encodedCopy) : typeof encodedCopy === "boolean" ? Number(encodedCopy) : encodedCopy);
     // Authorization still precedes serialization. Compare the exact stored
@@ -1256,7 +1307,7 @@ export function updateMessage(threadId: string, message: Message, within?: () =>
       && (message.copyOf || message.kind === "text" || prior.kind === "text")
       && prior.replay_json === database.prepare("SELECT json_remove(?, '$.dispatchedIn', '$.turnTerminal', '$.turnHelpers') AS shape").get(encoded)?.shape;
     messageWrite(database, MESSAGE_PATCH_SQL)
-      .run(message.at,message.role,message.kind,message.text??null,encoded,threadId,message.id);
+      .run(message.at,message.role,message.kind,generic.text??null,encoded,threadId,message.id);
     // A generated line patched inside its turn (a streamed reply growing) also rests on what its turn was shown since it was first written:
     // only the refs it does not carry yet are added. A row that is not that turn's engine output (a routine card turned Completed) adds only
     // the refs of what it now quotes. A line with no lineage row keeps none (it reads "checking" until the backfill).
@@ -1273,7 +1324,7 @@ export function updateMessage(threadId: string, message: Message, within?: () =>
     // re-index when what the index holds for this row would change.
     if (prior) {
       const before = searchableText({ kind: prior.kind, text: prior.text, tool: { name: prior.tool_name } });
-      const after = searchableText(message);
+      const after = generic.sealed ? null : searchableText(generic);
       if (before !== after) { syncMessageSearchRow(database, prior.position, after); pruneMessageSearchIntents(database); }
     }
     // An answered or dismissed card is no longer open, or sought on any branch.
@@ -1281,10 +1332,12 @@ export function updateMessage(threadId: string, message: Message, within?: () =>
     trackBrowserCheck(database, threadId, message);
     trackKeyedCards(database, threadId, message, prior?.kind === "options" || mayBeKeyed(message));
     if (prior) afterUpdate(database, threadId, message, prior.position, (prior.parent_type === null ? undefined : prior.parent) !== message.parentId, splicing, prior.kind, Boolean(replayUnchanged), copyChanged);
-    trackImages(database, threadId, message);
-    trackAttachmentNames(database, threadId, message);
-    noteFluxCaptureHold(database,threadId,message);
-    captureMessage(database,threadId,message);
+    trackImages(database, threadId, generic);
+    trackAttachmentNames(database, threadId, generic);
+    if (!generic.sealed) {
+      noteFluxCaptureHold(database,threadId,message);
+      captureMessage(database,threadId,message);
+    }
     setupFactsCache(database).touch(threadId);
     bumpForMessage(message);
     within?.();
@@ -1602,8 +1655,11 @@ export function deleteThread(threadId: string): void {
     recordOwnerDeletion(database, threadId);
     dropThreadSearchRows(database, threadId); // one fixed-size intent in this transaction
     database.prepare("DELETE FROM messages WHERE thread_id=?").run(threadId);
+    database.prepare("DELETE FROM mailbox_sealed_rows WHERE thread_id=?").run(threadId);
+    database.prepare("UPDATE mailbox_sealed_threads SET state='deleted', cursor=0 WHERE thread_id=?").run(threadId);
     lowerSweepMarks(database);
     setupFactsCache(database).forget(threadId);
+    deleteFolderTrustActivity(database, threadId);
     database.prepare("DELETE FROM thread_state WHERE thread_id=?").run(threadId);
     database.prepare("DELETE FROM open_card WHERE thread_id=?").run(threadId);
     database.prepare("DELETE FROM browser_check_pending WHERE thread_id=?").run(threadId);
@@ -1615,6 +1671,7 @@ export function deleteThread(threadId: string): void {
     // the owner's sends for this conversation go with it (the words of a waiting or unconfirmed one live there)
     initializeOwnerSends(database);
     database.prepare("DELETE FROM owner_sends WHERE thread_id=?").run(threadId);
+    database.prepare("DELETE FROM turn_cleanup_owed WHERE thread_id=? AND kind='publication' AND status='owner_stop'").run(threadId);
     // ...with their spoken-reply prompt markers (D24-SPEECH-RETENTION design r5.1 P)
     deleteSpeechSendMarkers(database, threadId, "thread");
     // ...and so do the words of its room requests (a request closed later must not make a chip for a conversation that is gone)
@@ -1806,7 +1863,7 @@ export function searchMessagesWithMeta(
     if (ids.length === 0) return [];
     const rows = handle.prepare(
       "SELECT m.thread_id, m.id, m.at, m.role, m.kind, m.text, json_extract(m.json, '$.tool.name') AS tool_name, json_extract(m.json, '$.from.name') AS from_name, m.rowid AS rid" +
-      `${audience.owner && !audience.rendered ? "" : ", m.seq AS seq, m.json AS json"} FROM json_each(?) c CROSS JOIN messages m ON m.rowid = c.value WHERE ${scope}${verify}${withheld}${forgotten}${beforeSql}`,
+      `${audience.owner && !audience.rendered ? "" : ", m.seq AS seq, m.json AS json"} FROM json_each(?) c CROSS JOIN messages m ON m.rowid = c.value WHERE ${scope}${verify}${withheld}${forgotten}${beforeSql} AND NOT EXISTS (SELECT 1 FROM mailbox_sealed_threads s WHERE s.thread_id = m.thread_id)`,
     ).all(JSON.stringify(ids), ...scopeParams, ...verifyParams(), ...beforeParams) as unknown as Array<SearchRow & { seq?: number | null; json?: string }>;
     // a `judge: "door"` caller (thread recall) runs the same door over every hit itself, so it can count what it holds back (checking,
     // could not be judged, partial); judged here too, those rows would vanish uncounted
@@ -2026,7 +2083,7 @@ export function threadsReferencingAttachment(name: string): string[] {
 export function storedMessage(threadId: string, id: string): Message | null {
   const row = db().prepare("SELECT seq, json FROM messages WHERE thread_id=? AND id=?").get(threadId, id) as { seq: number | null; json?: string } | undefined;
   if (!row?.json) return null;
-  try { return rowToMessage({ seq: row.seq, json: row.json }); } catch { return null; }
+  try { return genericMailboxMessage(db(), threadId, rowToMessage({ seq: row.seq, json: row.json })); } catch { return null; }
 }
 
 export const GROUPED_THREAD_ROWS = 4_000;

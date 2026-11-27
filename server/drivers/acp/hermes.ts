@@ -1072,6 +1072,7 @@ const support: AcpSupport = {
   // U2 C7: with reasoning on, Hermes re-sends its streamed reply whole under the same messageId, after its
   // reasoning block; that chunk is dropped so the reply shows once (upstream 40deb33ce).
   resendsReasoningReply: true,
+  steer: true,
   spawnArgs: (config, turn, ctx) => {
     // held pending addendum, MurageMain
     try {

@@ -22,6 +22,13 @@ describe("1.0.20 T1/B2: Murage's own setup failure card", () => {
     expect(visible).not.toContain("wipe-guard");
     expect(details).toContain("wipe-guard-invalid-turn");
   });
+  it("renders the blocked memory check with one reason and one Retry button", () => {
+    const markup = render("Murage couldn’t check memory, so your message was not sent.");
+    expect(markup.match(/Murage couldn’t check memory, so your message was not sent\./g)).toHaveLength(1);
+    expect(markup.match(/<button\b/g)).toHaveLength(1);
+    expect(markup).toContain(">Retry</button>");
+    expect(markup).not.toContain("<details");
+  });
   it.each(["invalid_api_key", "usage_limit_reached", "rate_limit_exceeded", "model_not_found"])("an engine's own bare code %s keeps its card: Models offered, not Murage's line", code => {
     const [visible, details] = render(code, code).split("<details");
     expect(visible).toContain("Models");

@@ -247,7 +247,7 @@ const storedRow = (db: ReturnType<typeof database>, threadId: string, id: string
 
 const markCounts = (db: ReturnType<typeof database>) => {
   const n = (table: string) => Number((db.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n);
-  return { line: n("memory_deny_line"), range: n("memory_deny_range"), session: n("memory_deny_session") };
+  return { line: n("memory_deny_point"), range: n("memory_deny_range"), session: n("memory_deny_session") };
 };
 
 it("A2-1 a memory receipt revoked mid-turn: the kept reply that used its detail is never replayed to bots; the owner still sees it", () => {

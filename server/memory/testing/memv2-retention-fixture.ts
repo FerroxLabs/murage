@@ -53,7 +53,7 @@ export function protectedDigest(db: DatabaseSync = database()): Record<string, u
     versions: all("SELECT source_id,revision,content_hash FROM memory_source_versions ORDER BY 1,2"),
     evidence: all("SELECT record_id,record_version,source_id,source_revision,start_byte,end_byte FROM memory_evidence ORDER BY 1,2,3,4,5"),
     records: all("SELECT id,version,state,text FROM memory_records ORDER BY 1,2"),
-    deny: count("memory_deny") + count("memory_deny_line") + count("memory_deny_range") + count("memory_deny_session") + count("memory_deny_memory"),
+    deny: count("memory_deny") + count("memory_deny_point") + count("memory_deny_range") + count("memory_deny_session") + count("memory_deny_object"),
     // one read (lane C's P4-a pins every file holding the pending tables' names as bare literals; this fixture only counts them)
     pending: Number(db.prepare("SELECT (SELECT count(*) FROM memory_deny_pending)+(SELECT count(*) FROM memory_deny_pending_scope) AS n").get()!.n),
     checkpoints: count("memory_checkpoint_heads") + count("memory_checkpoint_members") + count("memory_checkpoint_publications") + count("memory_checkpoint_exclusions"),

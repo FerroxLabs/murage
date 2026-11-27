@@ -169,6 +169,15 @@ Both native cases carry `// MAIN RULING 1115-ACP-MOUNTED-SINGLEUSE`. No other li
   assistant text row stored as ONLY «redacted» now expects REPLY_WITHHELD (owner-display.ts), not the bare marker. Sean reported those
   bubbles in a routine thread (1.0.20 pre9); the sibling field (removedText) assertion and the shared-audience assertions are unchanged.
 
+## Desktop action cancellation
+
+E2 owns the desktop witnesses and host-computer proxy change. MAIN owns INT-CONFLICT-DEFAULT and native qualification.
+
+- Under MAIN INT-CONFLICT-DEFAULT 0058cec1be9 / 6a9dfe7db86, the header Stop, computer Off and local-computer interrupt revoke the consuming turn. The pending tool call now requires the authenticated terminal refusal in place of the pre-fence tool result. The witnesses still require timely settlement, the exact driver cancellation ID, a blocked driver, zero additional actions and the exact owner-facing warning. The screen-take witness retains its cancellation result and effect warning.
+- MCP engine withdrawal retains the original request-only contract. The driver receives the exact cancellation ID, the withdrawn request receives no response, and the same authorized turn can use the mount after the driver settles. The separate transport-loss and tool-closure witnesses require one authenticated terminal receipt.
+
+- fix1022-muse-powerblock: muse-code.missing.test.ts "profile" stage: the probe passes and the wrapper refuses every launch, so Muse tries all 7 rule sets (7 wrapper spawns) and then the turn is refused; the warning filter counts "engine launch refused" lines only, because host-power now also logs the rules it dropped. W2 now records a launch refusal for one session (never process-wide). Owner: fix1022-muse-powerblock.
+- fix1022-muse-powerblock: no-limits-power-session.test.ts "N6 E2 ... after failed probe" expected exactly one probe call; a session now probes each of its rule sets (No limits: three, a lower-level host: its own seven) and caches every answer, so the test asserts that no exact profile is probed twice. The warning count, notice count and turn results are unchanged. host-power.test.ts E2 keeps its title and assertions except the probe count (3) and the lower-level plan, which is now "refuse" because every rule set was probed and rejected (it was a full-profile seatbelt plan that the launch then refused: the same outcome one step earlier). Owner: fix1022-muse-powerblock.
 ## userbug-sealed-1022 (fix/1022-userbug-sealed-fable)
 - server/drivers/cause22-owner-caps-relay-1021.test.ts "R6 owner turn": the two replies that meet a pending memory check on the owner's
   running turn are now delivered whole and in order (1024 bytes and 19 MiB); before, each was held to the bound and answered with the
@@ -383,3 +392,33 @@ Authority: MAIN-RULING 2026-11-25T15:18:33Z HIDDEN-COST triage (q1022-idleburn a
   build, W-CAP the cap reclaim of a waiting build, W-STEADY the steady-state reclaimer). What changes for an owner: a demanded view
   on a busy store is ready later (its turn goes out with the held line meanwhile, never delayed), which W-PRIO's "ready within 2
   simulated minutes" no longer measures with the pace closed.
+- `server/memory/recall-view-capacity.test.ts`, `server/memory/recall-view-bounded-1020.test.ts`, `server/memory/recall-view-work.test.ts`
+  (q1022-rvh, same change and authority as the row above: q1022-upgradecatchup build pace, MAIN-RULING 2026-11-25T15:24:30Z, and
+  MAIN-RULING local-memory-budget for the turn that ends held at once): no expectation is changed; the FIXTURE opens the build pace
+  (`setRecallBuildPaceForTest(Infinity)` in `beforeEach`), as the three files above already do. These rows build 128 views, 220
+  generations or a 4000/20000-record view through the queue and assert what is built, kept, reclaimed and refused (W1, W3, W4, W6, W9,
+  W10; W-BOUND; "RED-2 populated history"); with the pace closed (24 MiB a minute, recall-view.ts RECALL_BUILD_BYTES_PER_MINUTE) the
+  queued builds wait, so the rows time out or the fixture's pinned, non-owner turn waits its unchanged 2 s and ends
+  `MEMORY_RECALL_UNAVAILABLE` (MemoryPinProjectionPending, recall-readiness.ts; the fixtures put the pace in debt with 128+ builds
+  first), 8 rows RED on d11e43d8c6. What changes for an owner is unchanged from the row above: a demanded view on a busy store is
+  ready later; an owner turn or a turn on a home with no pins goes out with the held line at once (witnessed in
+  `server/memory/upgrade-catchup-1022.test.ts` W-PACE, W-CAP, W-TURN-PACE, W-TURN-PACE-REBUILD), and a pinned non-owner turn keeps
+  its 2 s wait and its existing not-ready ending when the view is still not built (recall-readiness.ts "with pins the 2 s wait is
+  unchanged"; that pace-closed case has no row of its own, named OPEN by q1022-rvh). Every refusal, card and handle assertion in
+  the three files is as it was.
+- `server/memory/upgrade-catchup-1022.test.ts` W-FLOOR (q1023-recallpace, MAIN-RULING 2026-11-26T08:29:23Z "charge the view pace only
+  with view-build bytes"): was "a process meter that reads a terabyte more at every reading holds the build, a minute at most per
+  reading". The build pace no longer reads the process meter (recall-view.ts viewWritten: the bytes the slice put in this database's
+  log), so that meter alone holds nothing now, which is the fix (W-VIEW-BYTES build / cap reclaim / steady reclaimer, RED on
+  d11e43d8c6). W-FLOOR keeps every assertion it had and now injects the same polluted reading as the log reading too (the clock's
+  `built`), so it still proves the floor: an over-counted reading holds the pace for a minute at most, never for hours.
+
+## rel/1023 merge reconciliations (int-1023-fwd-r2)
+- server/drivers/mount-pending-defer-1020.test.ts "REVKILL3-1021 bound, bytes" (past one frame cap of held output the waiting reply is dropped early) now asserts the opposite and is renamed "no byte bound": MAIN-RULING cause22-no-transport-caps (11-22) removes size-triggered transport failures, and Astra's pre-push review of rel/1023 5fb0766a87 named the retained byte bound (cli-mount-relay.ts) a High. Unchanged: the held reply is never forwarded unchecked, the turn is never refused or sealed by held output.
+- server/drivers/openai-chat-protocol.test.ts "bounds signature storage across calls and replacement chunks" is now "reads signatures whole ... with no size limit": same ruling, same Astra High (the 256,000-character extra_content bound in openai-chat-protocol.ts). Unchanged: a call name over 64 characters is still refused.
+- server/drivers/acp/grokwarm-mcp-gate-1022.test.ts WM-C4 / WM-C4t pin MURAGE_MCP_RECONNECT_WAIT_MS=15000 and MURAGE_MCP_RECOVERY_MS=20000 (the pre-winfu windows): an explicit window is never extended by winfu's bound-starting wait (mcp-readiness.ts mcpBoundStartingWaitMs), so both guards still end in the refusal they assert.
+- src/components/UsagePopover.test.ts "says on the control what the single click will do": the title now comes from skillRemoveWords (row 45); the test asserts that wiring and both consequence sentences.
+- server/fence-pending-turn-api.test.ts IMGREAD [codex]: a replayed line that carries an image is annotated first (turn-context.ts replayImageText), so the words follow on the next line.
+- server/io-budget-revoke-bounds.test.ts B7: the unknown line is "os writes unknown" or "write coverage unknown" depending on whether the OS count was read.
+- server/shopify-unattended.test.ts: the sliced connectors route also reads relayInventory (sv10-access), given as an argument.
+- server/memory/recall-budget-1021.test.ts: memv2-A rb1124 4aa32d20a0 (the A9 step mechanism is witnessed with its own 300 ms budget; the production default is 3,000).

@@ -360,13 +360,22 @@ export async function runSchedule(seed: number | null, replay: Action[] | null =
         sealingFault = engineOwned;
         if (!post.answered) initFailed();
       } else if (as === "break") {
-        sealingFault = true;
+        // q1022-connparity (MAIN-RULING 2026-11-25T17:42:59Z CONNPARITY-1022): a stream that breaks mid-call never seals
+        // (design 399 / T14g superseded). An engine request's own break closes its session if it is the live one; the
+        // proxy reconnects once and fails that request by name.
+        const engineBreak = (post.kind === "call" || post.kind === "engine-init") && !post.answered && post.rpcId !== undefined;
+        sealingFault = false;
         if (!post.answered) initFailed();
+        if (engineBreak && !init && liveNow && post.generation.closes === 0) closes(post);
         post.state = "done";
         rig.breakBody(post.handle);
       } else if (as === "end") {
-        sealingFault = !post.answered && (post.rpcId !== undefined);
+        // q1022-connparity (MAIN-RULING SEAN 2026-11-25): an engine request's stream that ends with no answer fails
+        // that request alone and closes its session if it is the live one (the next call reconnects); never a seal.
+        const engineEnd = (post.kind === "call" || post.kind === "engine-init") && !post.answered && post.rpcId !== undefined;
+        sealingFault = !engineEnd && !post.answered && (post.rpcId !== undefined);
         if (!post.answered) initFailed();
+        if (engineEnd && !init && liveNow && post.generation.closes === 0) closes(post);
         post.state = "done";
         rig.end(post.handle);
       } else if (as === "reserve-refused") {
@@ -450,7 +459,9 @@ export async function runSchedule(seed: number | null, replay: Action[] | null =
         break;
       default: return null;
     }
-    if (relayDecision && tool) return { faulted: true, mustSeal: true, mayCascade: false };
+    // q1022-connparity: the relay's own answer for a tool call (the server erred, dropped or did not answer) fails that
+    // call alone with the may-have-run line and closes its session if live, so the next call reconnects (was design 399: seal).
+    if (relayDecision && tool) { if (liveNow && post.generation.closes === 0) closes(post); return { faulted: false, mustSeal: false, mayCascade: true }; }
     return { faulted: sealingFault, mustSeal: sealingFault && (liveNow || tool), mayCascade: !sealingFault };
   }
 

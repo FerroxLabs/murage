@@ -9,6 +9,44 @@ const completeCall = {
 };
 
 describe("streamed chat tool calls", () => {
+  it("keeps a Gemini thought signature and counts a repeated signature once", () => {
+    const calls = new ChatToolCalls();
+    const extra_content = { google: { thought_signature: "s".repeat(140_000) } };
+    calls.add([{ index: 0, ...completeCall, extra_content }], true);
+    calls.add([{ index: 0, extra_content }], true);
+    expect(calls.finish("tool_calls", false)).toEqual([{ ...completeCall, extra_content }]);
+  });
+
+  // rel/1023: MAIN-RULING cause22-no-transport-caps removes the 1.0.21 retained-signature bound (256,000 characters); the signatures are read whole.
+  it("reads signatures whole across calls and replacement chunks, with no size limit", () => {
+    const calls = new ChatToolCalls();
+    const first = { signature: "s".repeat(140_000) }, second = { signature: "t".repeat(140_000) };
+    calls.add([{ index: 0, ...completeCall, extra_content: first }], true);
+    calls.add([{ index: 1, ...completeCall, id: "second", extra_content: second }], true);
+    expect(calls.finish("tool_calls", false)).toEqual([{ ...completeCall, extra_content: first }, { ...completeCall, id: "second", extra_content: second }]);
+    const replacement = new ChatToolCalls();
+    const big = { signature: "u".repeat(256_001) };
+    replacement.add([{ index: 0, ...completeCall, extra_content: { signature: "first" } }], true);
+    replacement.add([{ index: 0, extra_content: big }], true);
+    expect(replacement.finish("tool_calls", false)).toEqual([{ ...completeCall, extra_content: big }]);
+  });
+
+  it("keeps whole-reply thought signatures", () => {
+    const calls = new ChatToolCalls();
+    const extra_content = { google: { thought_signature: "fixture-signature" } };
+    calls.add([{ ...completeCall, extra_content }], false);
+    expect(calls.finish("tool_calls", false)).toEqual([{ ...completeCall, extra_content }]);
+  });
+
+  it("treats a Qwen empty continuation id as absent, keeping other field checks", () => {
+    const calls = new ChatToolCalls();
+    calls.add([{ index: 0, ...completeCall, function: { name: "echo", arguments: "{" } }], true);
+    calls.add([{ index: 0, id: "", function: { arguments: "}" } }], true);
+    expect(calls.finish("tool_calls", false)).toEqual([completeCall]);
+    expect(() => new ChatToolCalls().add([{ ...completeCall, id: "" }], false)).toThrow();
+    expect(() => calls.add([{ index: 0, type: "" }], true)).toThrow(/unsupported/);
+  });
+
   it("treats explicit null continuation fields as absent", () => {
     const calls = new ChatToolCalls();
     calls.add([{ index: 0, ...completeCall, function: { ...completeCall.function, arguments: "" } }], true);

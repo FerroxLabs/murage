@@ -26,7 +26,7 @@ import { Worker } from "node:worker_threads";
 import { settleWal } from "../wal-maintenance.ts";
 import { integrityFlags } from "./integrity-flags.ts";
 import { lineageRepairPending } from "./schema.ts";
-import { reclaimVacuumWaiting, nextReclaimStep, reclaimApplies, reclaimCertified, reclaimShortOfDisk, rootSetReclaimStatus } from "./root-set-reclaim.ts";
+import { reclaimVacuumWaiting, readTimeJudgeRetired, nextReclaimStep, reclaimApplies, reclaimCertified, reclaimShortOfDisk, rootSetReclaimStatus } from "./root-set-reclaim.ts";
 import { ensureRootSetWorklist, ROOT_SET_WORKLIST_TABLE } from "./upgrade-app-tables.ts";
 import { verifyDerivedRows } from "../branch-index.ts";
 
@@ -100,7 +100,7 @@ export function lineageStorageStatus(db: DatabaseSync): LineageStorageStatus {
     try { step = nextReclaimStep(db).kind; } catch { /* an unreadable file offers nothing */ }
     const base = { total: 0, done: 0, freeBytes, walBytes, legacyIndexPending: legacyIndexPending(db) };
     if (step === "done") return { state: "idle", percent: 100, ...base };
-    if (!reclaimCertified(db)) return { state: "waiting", reason: "checking", percent: 0, ...base };
+    if (!reclaimCertified(db) || !readTimeJudgeRetired()) return { state: "waiting", reason: "checking", percent: 0, ...base };
     if (markerJobsWaiting(db)) return { state: "waiting", reason: "marker", percent: 0, ...base };
     if (reclaimVacuumWaiting()) return { state: "waiting", reason: "vacuum-idle", percent: 90, ...base };
     if (reclaimShortOfDisk(db)) return { state: "waiting-for-disk", percent: 0, ...base, message: WAITING_MESSAGE };

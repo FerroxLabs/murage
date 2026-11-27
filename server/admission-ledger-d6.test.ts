@@ -6,7 +6,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { checkpointLedger } from "./admission-shared.ts";
 import * as budgetModule from "./io-budget.ts";
 import { BLOCK_BYTES, IoBudget, osWriteBlocks } from "./io-budget.ts";
@@ -14,14 +14,14 @@ import { BLOCK_BYTES, IoBudget, osWriteBlocks } from "./io-budget.ts";
 const MIN = 60_000, M0 = 1_000_000 * MIN;
 type Any = any; // the D6 surface is absent on the pre-D6 code: calls are made through `any` so the failure is behavioral
 
-function fx(startAt = M0 - 2 * MIN, realOs = false) {
+function fx(startAt = M0 - 2 * MIN, realOs = false, defaultLog = false) {
   const st = { at: startAt, os: 0, osKnown: true, meter: 0, meterKnown: true };
   const read = () => {
     if (realOs) { const blocks = osWriteBlocks(process.resourceUsage()); return { at: st.at, cpuMicros: 0, fsWriteBlocks: blocks, osKnown: st.osKnown, os: { total: blocks * BLOCK_BYTES, known: st.osKnown } } as never; }
     return { at: st.at, cpuMicros: 0, fsWriteBlocks: st.os / BLOCK_BYTES, osKnown: st.osKnown, meterBytes: st.meter, meter: { total: st.meter, known: st.meterKnown }, os: { total: st.os, known: st.osKnown } } as never;
   };
   const lines: string[] = [];
-  const b = new IoBudget({ read, log: l => lines.push(l), isIdle: () => false });
+  const b = new IoBudget({ read, ...(defaultLog ? {} : { log: (l: string) => lines.push(l) }), isIdle: () => false });
   const buf = b.checkpointAdmissionBuffer(), s = new BigInt64Array(buf);
   return { st, b, a: b as Any, lines, buf, s, n: (i: number) => Number(s[i]), owners: () => [18, 21, 24, 27].map(i => s[i]!).filter(o => o !== 0n) };
 }
@@ -177,6 +177,15 @@ it("D6-R2b a measurement break inside the entry's minute: charge, not release", 
   const f = fx();
   await r2(f, f => { f.st.meter += 777; f.st.os += 777; }, f => { f.st.at = M0 + 30_000; f.st.meterKnown = false; f.st.osKnown = false; section(f); f.st.meterKnown = true; f.st.osKnown = true; section(f); });
   expect(f.n(8)).toBe(1_000_000); expect(f.n(6)).toBe(0);
+});
+it("sweep-1021 N5: with the default log a measurement break is a console note, never a warning", async () => {
+  const info = vi.spyOn(console, "info").mockImplementation(() => {}), warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const f = fx(M0 - 2 * MIN, false, true);
+    await r2(f, f => { f.st.meter += 777; f.st.os += 777; }, f => { f.st.at = M0 + 30_000; f.st.meterKnown = false; f.st.osKnown = false; section(f); f.st.meterKnown = true; f.st.osKnown = true; section(f); });
+    expect(info.mock.calls.map(call => String(call[0])).filter(line => line.includes("admission measurement break"))).toHaveLength(1);
+    expect(warn.mock.calls.map(call => String(call[0])).filter(line => line.includes("admission measurement break"))).toEqual([]);
+  } finally { info.mockRestore(); warn.mockRestore(); }
 });
 function winFx(snap: () => { total: number; known?: boolean } | null) {
   const st = { at: M0 - 2 * MIN };

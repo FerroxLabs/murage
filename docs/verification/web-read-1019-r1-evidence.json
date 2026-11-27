@@ -408,5 +408,5 @@
     ],
     "limitation": "Full page reconstruction passes in five offline real-driver launch paths. The first follow-on command is refused by existing policy. No limits acceptance remains OPEN for MAIN after bld8 integration; no policy source changed."
   },
-  "artifactRoot": "/root/fuigo-builds/swarm-b/bld-webread/wt/.webread-evidence/r1"
+  "artifactRoot": "$JOB_EVIDENCE_ROOT"
 }

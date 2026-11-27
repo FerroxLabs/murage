@@ -15,7 +15,7 @@ const names = [
   "GROUP_GOAL_WAIT_MAX_MS", "IMAGE_PRESETS", "LEGACY_IMAGE_IDS", "AGENTS_NODE_FLAG",
   "signalCustodyHeld", "signalAuthorityReplayHeld",
   "TURN_STALL_MS", "TURN_HEARTBEAT_ONLY_MS", "MAX_GROUP_HOPS", "REQUEST_ENDED_LINE", "ROOM_TURN_REVOKED_BEFORE_DISPATCH",
-  "OWNER_PENDING_HURRY_MS", "MURAGE_NOT_STARTED_LINE", "MURAGE_INTERNAL_CODES",
+  "MURAGE_NOT_STARTED_LINE", "MURAGE_INTERNAL_CODES", "DELETION_HOLD_WAIT_MS", "ENGINE_START_WAIT_MS",
   "watchdog.stallMs", "watchdog.setupStallMs", "watchdog.heartbeatOnlyMs", "watchdog.checkMs",
   "repeats.thresholds", "repeats.maxKeysPerThread",
   "routines.catchUpStaggerMs", "routines.dispatchStaggerMs", "routines.maxConcurrentAutomaticRuns", "routines.automaticCapCeiling",

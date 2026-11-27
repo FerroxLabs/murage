@@ -15,7 +15,10 @@ import { connect } from "node:net";
 import { PassThrough } from "node:stream";
 import type { ChildProcess } from "node:child_process";
 import { consumingFixture } from "../testing/consuming-fixture.ts";
-import { createProxyReleaseAuthority } from "../consuming-turn-ingress.ts";
+import { WINDOW_WAKE } from "../memory/revoke-marker.ts";
+import { raise } from "../memory/revoke-wake.ts";
+import { createProxyReleaseAuthority, frameDigest } from "../consuming-turn-ingress.ts";
+import { SPAWNED_PROXIES } from "../proxy-paths.ts";
 import { InternalCapabilities } from "../internal-capabilities.ts";
 import { createMcpMountAdmission } from "./mcp-mounts.ts";
 import { createTurnCredentialStore } from "./turn-credentials.ts";
@@ -43,20 +46,22 @@ const request = (id: number, method = "tools/call") => JSON.stringify({ jsonrpc:
 const held = { kind: "line", threadId: "T", messageId: "X" } as const;
 
 /** A routine turn (no owner continuation hook) with a mounted muragebox, attached to its CLI. */
-async function routine() {
+async function routine(bundled = false) {
   const f = consumingFixture(undefined, { botId: randomUUID() }); cleanups.push(() => f.close());
   const caps = new InternalCapabilities(); caps.begin(f.binding.identity.botId, f.turn.threadId, f.binding.identity.dispatchGeneration);
-  const admission = createMcpMountAdmission(f.binding, createProxyReleaseAuthority(caps), "http://127.0.0.1:1");
+  const authority = createProxyReleaseAuthority(caps);
+  const admission = createMcpMountAdmission(f.binding, authority, "http://127.0.0.1:1");
   const cred = createTurnCredentialStore(); cleanups.push(() => cred.dispose());
   const turn: SendTurnInput = { threadId: f.turn.threadId, text: "morning brief", warmIdentity: { botId: f.binding.identity.botId, audience: "non-owner" },
     releaseBinding: f.binding, mountAdmission: admission };
-  const children: ChildProcess[] = [];
-  const spawn = vi.fn(() => {
+  const children: ChildProcess[] = [], envs: Record<string, string>[] = [];
+  const spawn = vi.fn((_command: string, _args: string[], env: Record<string, string>) => {
+    envs.push(env);
     const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
       pid: undefined, exitCode: null, signalCode: null, connected: false, send: vi.fn() }) as unknown as ChildProcess;
     children.push(child); return child;
   });
-  const relay = await CliMountRelay.create(turn, { muragebox: { command: "fixture-mcp", args: [], env: {} } }, {}, cred, spawn);
+  const relay = await CliMountRelay.create(turn, { muragebox: bundled ? { command: process.execPath, args: [SPAWNED_PROXIES.memory], env: {} } : { command: "fixture-mcp", args: [], env: {} } }, {}, cred, spawn);
   cleanups.push(() => relay.finish());
   const cli = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), exitCode: null, pid: undefined }) as unknown as ChildProcess;
   const failed = vi.fn();
@@ -69,11 +74,13 @@ async function routine() {
   // the first call is checked and answered before the revoke: the held line X is in the turn's context
   socket.write(request(1, "tools/list") + "\n");
   await vi.waitFor(() => expect(forwarded).toHaveLength(1));
-  return { f, relay, failed, socket, engine, forwarded, child: children[0]!,
+  return { f, relay, failed, socket, engine, forwarded, child: children[0]!, caps, authority, env: envs[0]!,
     ingress: () => relay.mounts.get("muragebox")!.mount.ingress,
     /** A revoke opens a pending window over the thread: the held line is checking:pending until its walk ends. */
     openPending: () => { f.f.job(1, 50).pending("T", 1); expect(refsLookup(f.f.db, [held], MEMBER)).toMatchObject({ state: "checking", reason: "pending" }); },
-    clearPending: () => { f.f.db.exec("DELETE FROM memory_deny_pending"); f.f.db.prepare("UPDATE memory_revoke_jobs SET state='done'").run(); },
+    // MEMORY V2 V14: a waiting call wakes on the `window` topic (no poll). The runner's commit on the main connection raises it in production;
+    // this fixture deletes on its own connection, so it raises the same topic the production commit hook raises.
+    clearPending: () => { f.f.db.exec("DELETE FROM memory_deny_pending"); f.f.db.prepare("UPDATE memory_revoke_jobs SET state='done'").run(); raise(WINDOW_WAKE); },
   };
 }
 
@@ -200,6 +207,72 @@ it("REVKILL2-1020 bound: a reply whose check is still pending at the bound is dr
   await vi.waitFor(() => expect(ids(r.engine)).toContain(2));
   expect(r.engine.filter(line => JSON.parse(line).id === 1), "the dropped reply is never delivered late").toHaveLength(1);
   expect(r.f.refusals).toBe(0);
+});
+
+// 1.0.21 revkill3 (O7, the two REVKILL2 Mediums). Owners: revoke2-1021 owns the dropped reply's error and the held-output bound in
+// RelayedMount and ingress drop(); the fence, ledger and refusal latch are unchanged.
+// M1: a bundled proxy's reply arrives as a release envelope (permit, instanceId, sequence, frame); the drop read the call id from the envelope's
+// top level, found none, and the engine's call waited forever. M2: the 257th chunk held behind a waiting reply refused the whole turn
+// (MEMORY_CONTEXT_REVOKED) although nothing was proven revoked.
+it("REVKILL3-1021 bound, enveloped: a bundled proxy's reply still pending at the bound is dropped; its call gets the content-free error", async () => {
+  const bound = RelayedMount.pendingWaitMs;
+  RelayedMount.pendingWaitMs = 200; cleanups.push(() => { RelayedMount.pendingWaitMs = bound; });
+  const r = await routine(true);
+  r.socket.write(request(2) + "\n");
+  await vi.waitFor(() => expect(ids(r.forwarded)).toEqual([1, 2]));
+  // the proxy mints its release permit for the reply to call 2 (the real authority), then the revoke opens a pending window
+  const claim = r.caps.resolve(`Bearer ${r.env.MURAGE_RELEASE_TOKEN}`)!;
+  const frame = reply(2).trimEnd();
+  const permit = r.authority.verdict(claim, { bytes: Buffer.byteLength(frame), descriptor: "proxy:memory:frame", digest: frameDigest(frame), frame,
+    instanceId: r.env.MURAGE_RELEASE_INSTANCE, requestId: 2, sequence: 1 });
+  r.openPending();
+  r.child.stdout!.emit("data", Buffer.from(JSON.stringify(permit) + "\n"));
+  await vi.waitFor(() => expect(ids(r.engine)).toContain(2), { timeout: 5000 });
+  const answer = JSON.parse(r.engine.find(line => JSON.parse(line).id === 2)!);
+  expect(answer.error).toMatchObject({ code: -32000 });
+  expect(JSON.stringify(answer)).not.toMatch(/fixture|words/);
+  expect(r.f.refusals).toBe(0);
+  expect(r.failed).not.toHaveBeenCalled();
+  expect(r.ingress().sealed).toBe(false);
+});
+
+it("REVKILL3-1021 a waiting reply with more than 256 chunks of later output behind it does not refuse the turn; all of it is checked, in order", async () => {
+  const r = await routine();
+  r.socket.write(request(2) + "\n");
+  await vi.waitFor(() => expect(ids(r.forwarded)).toEqual([1, 2]));
+  r.openPending();
+  r.child.stdout!.emit("data", Buffer.from(reply(1)));
+  // a chatty tool: its next reply arrives in 300 small pieces while reply 1 waits
+  const text = "later reply words ".repeat(40);
+  const later = Buffer.from(reply(2, text));
+  const size = Math.ceil(later.length / 300);
+  for (let at = 0; at < later.length; at += size) r.child.stdout!.emit("data", later.subarray(at, at + size));
+  expect(Math.ceil(later.length / size)).toBeGreaterThan(256);
+  await new Promise(resolve => setTimeout(resolve, 150));
+  expect(r.f.refusals, "held output is not a revoke: the turn is not refused").toBe(0);
+  expect(r.failed, "the relay is not sealed by held output").not.toHaveBeenCalled();
+  expect(r.ingress().sealed).toBe(false);
+  expect(ids(r.engine), "nothing unchecked reaches the engine").toEqual([]);
+  r.clearPending();
+  await vi.waitFor(() => expect(ids(r.engine)).toEqual([1, 2]), { timeout: 5000 });
+  expect(JSON.parse(r.engine[1]!).result.content[0].text).toBe(text);
+  expect(r.f.refusals).toBe(0);
+});
+
+// rel/1023: MAIN-RULING cause22-no-transport-caps removes the 1.0.21 byte bound. This row was "past one frame cap of held output the waiting reply is
+// dropped early"; it now asserts the opposite: ~3 MiB of later output behind a still-pending reply neither drops that reply early nor refuses the turn.
+it("REVKILL3-1021 no byte bound: ~3 MiB of held output behind a pending reply does not drop it early and does not refuse the turn", async () => {
+  const r = await routine();
+  r.openPending();
+  r.child.stdout!.emit("data", Buffer.from(reply(1)));
+  const line = Buffer.from(JSON.stringify({ jsonrpc: "2.0", method: "notifications/message", params: { level: "info", data: "p".repeat(60_000) } }) + "\n");
+  for (let n = 0; n < 50; n++) r.child.stdout!.emit("data", line);
+  await new Promise(resolve => setTimeout(resolve, 400));
+  expect(ids(r.engine), "the waiting reply is not answered early").not.toContain(1);
+  expect(r.engine.filter(text => JSON.parse(text).method !== undefined), "no held output is forwarded unchecked").toEqual([]);
+  expect(r.f.refusals).toBe(0);
+  expect(r.failed).not.toHaveBeenCalled();
+  expect(r.ingress().sealed).toBe(false);
 });
 
 // 1.0.21 cause1 defer (ASTRA BLOCK dc8bbebef2, MAIN ruling (a)): a malformed held receipt fails closed on the deferred path too. The turn holds

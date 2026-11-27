@@ -7,9 +7,9 @@
 // REAL wrapper the way the CLI does.
 
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 import { claudeMcpLaunch } from "../testing/fake-custom-tool.ts";
@@ -70,6 +70,20 @@ describe.skipIf(!BASH)(`murage-exec in front of MCP servers${BASH ? "" : " (skip
   afterEach(() => removeTempDirSync(proj));
   // Run the wrapper as Claude's shell does (through bash: a Windows file has no shebang to execute).
   const runWrapper = (command: string, env: Record<string, string>, script = wrapper) => spawnSync(BASH!, [WIN ? script.replace(/\\/g, "/") : script, command], { windowsHide: true, env: { ...winBase(), ...homeBase(), PATH: hostPath(), MURAGE_EXEC_ENV_FILE: envFile, ...env }, encoding: "utf8" });
+
+  it.skipIf(!WIN)("native Git Bash accepts the backslash launch and a same-file turn map", () => {
+    expect(wrapper).toContain("\\");
+    const alias = join(proj, basename(envFile));
+    linkSync(envFile, alias);
+    const out = spawnSync(BASH!, ["-p", wrapper, 'printf "%s|%s" "$SHARED" "$NEEDED"'], {
+      windowsHide: true,
+      env: { ...winBase(), PATH: hostPath(), MURAGE_EXEC_ENV_FILE: alias, [EXEC_NONCE]: NONCE, [EXEC_KEEP]: `${HEAD}NEEDED`, NEEDED: "server" },
+      encoding: "utf8",
+    });
+    expect(out.stderr).toBe("");
+    expect(out.status).toBe(0);
+    expect(out.stdout).toBe("turn|server");
+  });
 
   const hostile = `it's "here" $(touch /nonexistent) \`x\`\nsecond line`;
 
@@ -254,12 +268,14 @@ describe.skipIf(WIN)("murage-exec Git Bash branch (MSYS spellings, simulated)", 
   });
   /** X3 W1: the wrapper sets PATH=/usr/bin:/bin first, so a stand-in on the caller's PATH is never used. The simulation runs a
    * fixture copy (beside the installed wrapper, so W2 holds) whose only difference is the stand-in folder in that line. */
-  const msysWrapper = (): string => {
+  const msysWrapper = (traceMap = false): string => {
     const installed = installMurageExec();
     const copy = join(dirname(installed), `msys-sim-${process.pid}-${Math.random().toString(16).slice(2, 8)}`);
     const source = readFileSync(installed, "utf8");
     expect(source.split("\nPATH=/usr/bin:/bin\n").length - 1).toBe(1);
-    writeFileSync(copy, source.replace("\nPATH=/usr/bin:/bin\n", `\nPATH=${bin}:/usr/bin:/bin\n`), { mode: 0o755 });
+    // Linux can report the actual pathname of the open descriptor, even when two hard links have the same inode.
+    const traceRead = traceMap ? 'read() { readlink /proc/self/fd/0 >> "$MAP_READ_PATH" || return; builtin read "$@"; }\n' : "";
+    writeFileSync(copy, source.replace("\nPATH=/usr/bin:/bin\n", `\nPATH=${bin}:/usr/bin:/bin\n${traceRead}`), { mode: 0o755 });
     writeFileSync(`${copy}.shapes`, readFileSync(`${installed}.shapes`, "utf8"));
     return copy;
   };
@@ -340,6 +356,51 @@ describe.skipIf(WIN)("murage-exec Git Bash branch (MSYS spellings, simulated)", 
     expect(out.status).toBe(126);
     expect(out.stderr).toContain("the turn environment is not Murage's");
     expect(existsSync(join(launchDir, "ran"))).toBe(false);
+  });
+
+  it.each(["POSIX", "Windows"])("W2 accepts a same-file %s alias of the turn map", (spelling) => {
+    const envFile = writeExecEnvFile(`t-msys-alias-${process.pid}`, { PATH: "W:/usr/bin", SHARED: "turn" }, `W:${proj}`, "W:/bin/bash");
+    const alias = join(proj, basename(envFile));
+    linkSync(envFile, alias);
+    const handed = spelling === "Windows" ? `W:${alias.replace(/\//g, "\\")}` : alias;
+    if (handed !== alias) linkSync(envFile, join(proj, handed));
+    const out = spawnSync("/bin/bash", ["-p", msysWrapper(), 'printf "%s" "$SHARED"'], {
+      cwd: proj, env: { MURAGE_EXEC_ENV_FILE: handed }, encoding: "utf8",
+    });
+    expect(out.status, out.stderr).toBe(0);
+    expect(out.stdout).toBe("turn");
+  });
+
+  it.skipIf(process.platform !== "linux").each(["matching", "alternate"])("W2 opens the wrapper-owned map for the %s spelling", (spelling) => {
+    const envFile = writeExecEnvFile(`t-msys-read-${process.pid}`, { PATH: "W:/usr/bin", SHARED: "turn" }, `W:${proj}`, "W:/bin/bash");
+    const translated = spelling === "matching" ? envFile : join(proj, basename(envFile));
+    if (translated !== envFile) linkSync(envFile, translated);
+    const handed = `W:${translated.replace(/\//g, "\\")}`;
+    linkSync(envFile, join(proj, handed));
+    const trace = join(proj, "map-read-path");
+    const out = spawnSync("/bin/bash", ["-p", msysWrapper(true), 'printf "%s" "$SHARED"'], {
+      cwd: proj, env: { MURAGE_EXEC_ENV_FILE: handed, MAP_READ_PATH: trace }, encoding: "utf8",
+    });
+    expect(out.status, out.stderr).toBe(0);
+    expect(out.stdout).toBe("turn");
+    // Every line the wrapper read came from the wrapper-owned file, never from the handed spelling.
+    expect([...new Set(readFileSync(trace, "utf8").trimEnd().split("\n"))]).toEqual([envFile]);
+  });
+
+  it("W2 refuses a map with an invalid name inside the wrapper's own folder", () => {
+    const envFile = writeExecEnvFile(`t-msys-invalid-${process.pid}`, { PATH: "W:/usr/bin" }, `W:${proj}`, "W:/bin/bash");
+    const invalid = `${envFile}.invalid`;
+    linkSync(envFile, invalid);
+    try {
+      const out = spawnSync("/bin/bash", ["-p", msysWrapper(), "touch ran"], {
+        cwd: proj, env: { MURAGE_EXEC_ENV_FILE: invalid }, encoding: "utf8",
+      });
+      expect(out.status).toBe(126);
+      expect(out.stderr).toContain("the turn environment is not Murage's");
+      expect(existsSync(join(proj, "ran"))).toBe(false);
+    } finally {
+      rmSync(invalid);
+    }
   });
 
   it("a Windows file with no cygpath on the wrapper's PATH stops with the reason, running nothing", () => {

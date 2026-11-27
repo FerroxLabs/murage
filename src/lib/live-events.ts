@@ -9,6 +9,8 @@ import { onNativeEvent } from "./native-shell";
  * this supervisor uses it as liveness, owns reconnects itself, and carries an
  * explicit replay cursor whenever it replaces the native EventSource.
  */
+export const liveEventsOpened = new EventTarget();
+
 export const LIVE_EVENTS_PATH = "/api/events";
 export const LIVE_EVENTS_STALE_MS = 40_000;
 export const LIVE_EVENTS_RETRY_MIN_MS = 500;
@@ -572,6 +574,7 @@ export function openLiveEvents(
     current.onopen = () => {
       if (stopped || source !== current) return;
       lastHeardAt = platform.now();
+      liveEventsOpened.dispatchEvent(new Event("open"));
       handlers.onOpen?.();
     };
     current.onerror = () => connectionLost(current);

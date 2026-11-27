@@ -19,6 +19,10 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 
 const ENTRY = join(dirname(fileURLToPath(import.meta.url)), "remote-mcp-proxy.ts");
+/** The tool-call line the proxy answers a dropped call with (remote-mcp-proxy.ts CALL_DROPPED; that module runs main() on import). */
+const CALL_DROPPED = "The connection to this server dropped during this call, so Murage cannot tell whether it ran. Check before you run it again.";
+/** remote-mcp-proxy.ts STREAM_BROKE_CALL: a tool call whose answer stream broke (MAIN-RULING CONNPARITY-1022). */
+const STREAM_BROKE_CALL = "stream-broke: the connection to this server broke during this call. Murage reconnected, but cannot tell whether the call ran. Check before you run it again.";
 let server: Server | null = null;
 let child: ChildProcessWithoutNullStreams | null = null;
 /** C11 v3.1 P-1: how many of the next catalog publications the stand-in refuses. */
@@ -141,7 +145,9 @@ describe("the stdio proxy for one link server", () => {
       write({ jsonrpc: "2.0", id: 2, method: "tools/call", params: {} });
       // red-at-4df086541: design 399; an unknown transport failure cannot
       // become a tool result. Preserve the exact no-retry assertions below.
-      if (status >= 500 || label === "a bare 404") {
+      // CHANGED q1022-connparity (MAIN-RULING SEAN 2026-11-25): the relay's own 502 for a tool call no longer seals; the
+      // call alone gets the may-have-run line (never retried, asserted below). A bare 404 (no relay decision) still seals.
+      if (label === "a bare 404") {
         await terminal;
         expect(accepted).toEqual([]);
         // MAIN RULING INT-CONFLICT-DEFAULT 0058cec1be9 / 6a9dfe7db86: also require the authenticated fixed terminal receipt.
@@ -164,11 +170,13 @@ describe("the stdio proxy for one link server", () => {
     accepted.length = 0;
     const terminal = Promise.race([once(child!, "close"), once(child!.stdout, "data")]);
     write({ jsonrpc: "2.0", id: 2, method: "tools/call", params: {} });
-    // red-at-4df086541: exhausted session recovery is terminal (design 399).
-    await terminal;
-    expect(accepted).toEqual([]);
-    // MAIN RULING INT-CONFLICT-DEFAULT 0058cec1be9 / 6a9dfe7db86: also require the authenticated fixed terminal receipt.
-    expect(boundProxyState(child!)).toEqual({ sealed: true, refusals: 1, terminal: sealedProxyRefusal });
+    // red-at-4df086541: exhausted session recovery was terminal (design 399).
+    // CHANGED q1022-connparity (MAIN-RULING SEAN 2026-11-25): the call alone fails with the may-have-run line; the server
+    // stays mounted. Still retried exactly once.
+    void terminal;
+    expect(await next()).toEqual({ jsonrpc: "2.0", id: 2, result: { content: [{ type: "text", text: CALL_DROPPED }], isError: true } });
+    expect(accepted).toHaveLength(1);
+    expect(boundProxyState(child!)).toMatchObject({ sealed: false, refusals: 0 });
     expect(posted.filter((entry) => entry.body.method === "tools/call")).toHaveLength(2);
   });
 
@@ -587,19 +595,20 @@ describe("1.0.21 cause6: one failed call never seals the owner's server for the 
     });
   }
 
-  it("a tool call the relay failed at 502 still seals (design 399: it may have run, so it is never a tool result)", async () => {
-    const { next, write, accepted } = await start((entry) => {
+  // CHANGED q1022-connparity (MAIN-RULING SEAN 2026-11-25 "transport-lost reconnects instead of dropping"; metricool
+  // dropped 208 times): this test asserted design 399, a tool call the relay failed at 502 sealed the whole server for
+  // the turn. It now fails that call alone with CALL_DROPPED (never "try again": it may have run) and the server stays
+  // mounted; the reconnect itself is witnessed in remote-mcp-proxy-reconnect-1022.test.ts.
+  it("a tool call the relay failed at 502 fails alone with the may-have-run line, and nothing seals", async () => {
+    const { next, write } = await start((entry) => {
       if (entry.body.method === "initialize") return initialized(entry);
       return { status: 502, body: JSON.stringify({ code: "server-error", error: "The server had a problem." }) };
     });
     write(hello);
     await next();
-    accepted.length = 0;
-    const terminal = Promise.race([once(child!, "close"), once(child!.stdout, "data")]);
     write({ id: 2, method: "tools/call", params: { name: "echo", arguments: {} } });
-    await terminal;
-    expect(accepted).toEqual([]);
-    expect(boundProxyState(child!)).toEqual({ sealed: true, refusals: 1, terminal: sealedProxyRefusal });
+    expect(await next()).toEqual({ jsonrpc: "2.0", id: 2, result: { content: [{ type: "text", text: CALL_DROPPED }], isError: true } });
+    expect(boundProxyState(child!)).toMatchObject({ sealed: false, refusals: 0 });
   });
 
   it("a failed notification is owed no answer and seals nothing", async () => {
@@ -1188,7 +1197,8 @@ describe("1.0.21 cause6-v2: one session state machine, a stale reply never chang
       expect(boundProxyState(child!)).toMatchObject({ sealed: false, refusals: 0 });
     });
 
-    it("X3 a tool call that waited on a refused reopen seals, as it does for a reopen refused by status (design 399), and is never sent without a session", async () => {
+    // CHANGED q1022-connparity (MAIN-RULING SEAN 2026-11-25): this sealed (design 399); the call now fails alone.
+    it("X3 a tool call that waited on a refused reopen fails alone with the may-have-run line, and is never sent without a session", async () => {
       let refuse = 0;
       const { state, answer } = harness((entry, method) => method === "initialize" && isReopen(entry) && refuse > 0 && refuse-- ? forms[0]![1](entry) : null);
       const run = await start(answer);
@@ -1199,11 +1209,11 @@ describe("1.0.21 cause6-v2: one session state machine, a stale reply never chang
       const terminal = Promise.race([once(child!, "close"), once(child!.stdout, "data")]);
       run.write({ id: 2, method: "tools/call", params: { name: "echo", arguments: {} } });
       await terminal;
-      expect(run.accepted.slice(before)).toEqual([]);
+      expect(run.accepted.slice(before)).toEqual([{ jsonrpc: "2.0", id: 2, result: { content: [{ type: "text", text: CALL_DROPPED }], isError: true } }]);
       expect(sessionless(state.order)).toEqual([]);
       expect(state.order.slice(state.order.lastIndexOf("tools/call@sess-1"))).toEqual(["tools/call@sess-1", "ping@sess-1", "initialize@"]); // sent once, probed, one refused open, nothing after
       expect(reopens(run)).toBe(1);
-      expect(boundProxyState(child!)).toMatchObject({ sealed: true, terminal: sealedProxyRefusal });
+      expect(boundProxyState(child!)).toMatchObject({ sealed: false });
     });
 
     for (const [label, body] of [
@@ -1507,12 +1517,15 @@ describe("1.0.21 cause6-v2: one session state machine, a stale reply never chang
       expect(boundProxyState(child!)).toMatchObject({ sealed: false, refusals: 0 });
     });
 
-    // Guard (design 399): the same late break on a TOOL call is an unknown outcome and still seals.
-    it("Z5 a tool call still streaming on a session another call found gone still seals when its stream breaks", async () => {
+    // Was a guard of design 399 (the same late break on a TOOL call sealed). MAIN-RULING 2026-11-25T17:42:59Z
+    // CONNPARITY-1022 supersedes it: a stream that breaks mid-call never seals the connector; the tool call fails by
+    // name, once (its outcome is unknown, so it is never resent), and the mount stays.
+    it("Z5 a tool call still streaming on a session another call found gone fails by name when its stream breaks; nothing seals", async () => {
       const { run, body } = await closedUnderACall({ method: "tools/call", params: { name: "echo", arguments: {} } });
       body.destroy();
-      expect(await sealedNow()).toMatchObject({ sealed: true, terminal: sealedProxyRefusal });
-      expect(run.accepted.filter((frame) => frame.id === 2)).toEqual([]);
+      expect(await run.next()).toEqual({ jsonrpc: "2.0", id: 2, result: { content: [{ type: "text", text: STREAM_BROKE_CALL }], isError: true } });
+      expect(boundProxyState(child!)).toMatchObject({ sealed: false, refusals: 0 });
+      expect(run.accepted.filter((frame) => frame.id === 2)).toHaveLength(1);
     });
 
     // Guard (fail closed): the CURRENT generation's own fault still seals.

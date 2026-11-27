@@ -1,3 +1,4 @@
+import { REPLY_MEMORY_CHANGED } from "../../shared/memory-reply-copy.ts";
 import { initializeFreshSessionProof, proveRetainedSession, proveRetainedSessionAtSubmission, type SessionProofContext } from './session-proof.ts';
 import type { FreshReplaySessionConfirmation } from './fresh-replay-session.ts';
 import { noteSessionFrame, sessionHadFrame } from './session-proof-schema.ts';
@@ -63,10 +64,12 @@ export function memorySessionRevoked(threadId:string,instanceId:string,session:s
  * session must reset and rebuild its authorized replay. The full check is
  * skipped only while the authority epoch is unmoved since `checkedStamp`, the stamp
  * taken right after the last full check passed. */
-export function resumedSessionInvalid(allowance:LineageAllowance,threadId:string,instanceId:string,session:string,access:MemoryAccess,checkedStamp:string|undefined,why?:{reason?:string}):boolean { return heldStep("memory.session-check", () => resumedSessionInvalidUnheld(allowance, threadId, instanceId, session, access, checkedStamp, why)); }
-function resumedSessionInvalidUnheld(allowance:LineageAllowance,threadId:string,instanceId:string,session:string,access:MemoryAccess,checkedStamp:string|undefined,why?:{reason?:string}):boolean {
+export function resumedSessionInvalid(allowance:LineageAllowance,threadId:string,instanceId:string,session:string,access:MemoryAccess,checkedStamp:string|undefined,why?:{reason?:string},checkpoint=true,ownerTurn=false):boolean { return heldStep("memory.session-check", () => resumedSessionInvalidUnheld(allowance, threadId, instanceId, session, access, checkedStamp, why, checkpoint, ownerTurn)); }
+function resumedSessionInvalidUnheld(allowance:LineageAllowance,threadId:string,instanceId:string,session:string,access:MemoryAccess,checkedStamp:string|undefined,why:{reason?:string}|undefined,checkpoint:boolean,ownerTurn:boolean):boolean {
   void checkedStamp;
-  return continuationMemoryRevoked(allowance,threadId,instanceId,session,access,why);
+  // ownerTurn (the owner's own direct turn, index.ts ownerMayKeepPending): the recheck reads what the turn's first check read
+  // (the durable deny rows, session-proof.ts); nothing is kept here (keepPending stays false)
+  return continuationMemoryRevoked(allowance,threadId,instanceId,session,access,why,false,checkpoint,ownerTurn);
 }
 /** A retained native session checked in EVERY memory mode, with no reader
  * access (memory off mints none): true when it was shown memory and that
@@ -153,9 +156,11 @@ export class MemoryDispatchReceipt {
   private observedOutput = false;
   private failure: unknown;
   private readonly retainedTurn?: TurnLineage;
-  constructor(bundle: MemoryBundle, access: MemoryAccess, instanceId: string, retainedTurn?: TurnLineage) {
+  private readonly checkpoint: boolean;
+  constructor(bundle: MemoryBundle, access: MemoryAccess, instanceId: string, retainedTurn?: TurnLineage, checkpoint = true) {
     // A rebuilt dispatch owns one concrete generation, including later lookups.
     this.retainedTurn=retainedTurn;
+    this.checkpoint=checkpoint;
     this.bundle=bundle; this.currentAccess=access; this.instanceId=instanceId;
     // 1.0.7 routine-replay-limit: preparing re-proves the frame (assertMemoryBundle, a tool read's 100 ms): a record not proven within it
     // is "not known now", refused as a revoked context so the turn takes the rebuild path, never a raw MEMORY_REPLAY_LIMIT that fails it
@@ -177,6 +182,7 @@ export class MemoryDispatchReceipt {
    * lose its empty-session bit before its first frame can reach an adapter.
    * The real reader checkpoint is proved here with ordinary retained S1. */
   private bindFirstRetainedFrame(session:string) {
+    if(!this.checkpoint)return;
     const key=sessionKeyOf(this.access.threadId,this.instanceId,session);
     if(sessionHadFrame(database(),key)!==false)return;
     this.currentAccess=revalidateMemoryBundle(this.bundle,this.access);
@@ -192,10 +198,13 @@ export class MemoryDispatchReceipt {
    * MEMORY_CONTEXT_REVOKED, which re-dispatches the turn once while no prompt
    * was submitted; the re-dispatch finds the session invalid and resets. */
   private replayConfirmation?:FreshReplaySessionConfirmation;
+  /** The owner's own direct turn (index.ts ownerMayKeepPending): its session proofs read the last settled view (session-proof.ts ownerTurn). */
+  private ownerTurn=false;
+  ownersTurn(){this.ownerTurn=true;}
   submissionReplayConfirmation(confirmation:FreshReplaySessionConfirmation){this.replayConfirmation=confirmation;}
   private assertSessionCurrent(submission=false) {
     if(this.resumedSession===undefined)return;
-    const key=sessionKeyOf(this.access.threadId,this.instanceId,this.resumedSession),ctx={access:this.access,disclosed:this.retainedContext?.disclosed??true};
+    const key=sessionKeyOf(this.access.threadId,this.instanceId,this.resumedSession),ctx={access:this.access,disclosed:this.retainedContext?.disclosed??true,checkpoint:this.checkpoint,ownerTurn:this.ownerTurn};
     const proof=submission&&this.replayConfirmation&&!this.retainedContext?proveRetainedSessionAtSubmission(LineageAllowance.tool(),key,ctx,this.replayConfirmation):proveRetainedSession(LineageAllowance.tool(),key,ctx);
     if(proof.kind==='fresh'){
       console.warn(`memory continuation refused thread=${this.access.threadId} engine=${this.instanceId} reason=${proof.reason}`);
@@ -204,11 +213,11 @@ export class MemoryDispatchReceipt {
       throw refusal;
     }
   }
-  assertCurrent(submission=false) { if(this.failure)throw this.failure; revokedIfUnknown(()=>{this.currentAccess=revalidateMemoryBundle(this.bundle,this.access);assertMemoryBundle(this.bundle,this.access);}); this.assertSessionCurrent(submission); }
+  assertCurrent(submission=false) { if(this.failure)throw this.failure; if(this.ownerTurn)return; revokedIfUnknown(()=>{this.currentAccess=revalidateMemoryBundle(this.bundle,this.access);assertMemoryBundle(this.bundle,this.access);}); this.assertSessionCurrent(submission); }
   private boundSession?: string;
   /** Native-start producer owner: recall-fix-a (index.ts); first-reader consumer owner: recall-fix-a. */
   sessionStarted(sessionId:string,fresh=false,birthConfirmation?:FreshReplaySessionConfirmation) {
-    this.currentAccess=revalidateMemoryBundle(this.bundle,this.access);
+    if(!this.ownerTurn)this.currentAccess=revalidateMemoryBundle(this.bundle,this.access);
     const key=sessionKeyOf(this.access.threadId,this.instanceId,sessionId);
     const bind=()=>{noteSessionFrame(database(),key,true);bindMemoryDisclosureSession(this.bundle.bundleId,sessionId);};
     initializeFreshSessionProof(key,this.access,bind,{fresh,confirmation:this.replayConfirmation??birthConfirmation});
@@ -227,7 +236,7 @@ export class MemoryDispatchReceipt {
       this.currentAccess=revalidateMemoryBundle(this.bundle,this.access);
       assertMemoryBundle(this.bundle,this.access);
       const session=this.boundSession??this.resumedSession;
-      return session===undefined?'holds':steerProofState(proveRetainedSession(LineageAllowance.tool(),sessionKeyOf(this.access.threadId,this.instanceId,session),{access:this.access,disclosed:true}));
+      return session===undefined?'holds':steerProofState(proveRetainedSession(LineageAllowance.tool(),sessionKeyOf(this.access.threadId,this.instanceId,session),{access:this.access,disclosed:true,ownerTurn:this.ownerTurn}));
     } catch { return 'refused'; }
   }
   /** Acceptance, run by every adapter write (SendTurnInput.beforeSubmit) and
@@ -239,13 +248,16 @@ export class MemoryDispatchReceipt {
   private validateAcceptance(submission:boolean):boolean {
     if(this.failure)throw this.failure;
     if(this.finished&&this.delivered)return false;
+    // MAIN-RULING 2026-11-27T02:36:43Z REMOVAL: the owner's own direct turn was proven when its bundle was built and is sent as built (no
+    // bundle fence at the write); a forget committed meanwhile applies from the next turn
+    if(this.ownerTurn)return true;
     revokedIfUnknown(()=>{this.currentAccess=revalidateMemoryBundle(this.bundle,this.access);assertMemoryDisclosureCurrent(this.bundle.bundleId,this.access);});
     this.assertSessionCurrent(submission);
     return true;
   }
   private recordDelivery() {
     if(!this.delivered){
-      revokedIfUnknown(()=>deliverMemoryDisclosure(this.bundle.bundleId,this.access));this.delivered=true;
+      revokedIfUnknown(()=>deliverMemoryDisclosure(this.bundle.bundleId,this.access,undefined,this.ownerTurn));this.delivered=true;
       for(const listener of this.deliveredListeners){try{listener(this.bundle);}catch{/* a bookkeeping failure never fails the turn */}}
     }
   }
@@ -395,15 +407,14 @@ export function turnRefusedSignInLine(engine: string, kind: TurnRefusedKind): st
   if (kind !== "after-submission" && kind !== "after-submission-uncertain") return undefined;
   return `${engine} needs you to sign in again, so Murage did not send your message again. Sign in to ${engine} in Settings, Models & engines, then send it again.`;
 }
-/** The owner-facing line for a turn refused at its send (1.0.2 Keep all P0: a refusal is never silent). Plain words naming the engine, never
- * the code: what happened and, when the reply did not run, what to do. */
-export function turnRefusedLine(engine: string, kind: TurnRefusedKind): string {
+/** Plain copy for the turn's memory outcome and the next action when a reply could not run. */
+export function turnRefusedLine(_engine: string, kind: TurnRefusedKind): string {
   if (kind === "unknown-submission") return "Context changed; previous attempt may have started. Review its output before trying again.";
   if (kind === "resend-offer") return RESEND_OFFER_LINE;
   if (kind === "after-submission" || kind === "after-submission-uncertain") return `${kind === "after-submission" ? "The original message was submitted." : "The earlier submission may have started."} Murage could not send it again because the submission checks failed. It was not automatically sent again.`;
   return kind === "without-memory-checking" ? MESSAGE_ONLY_NOTE
     : kind === "without-memory-unknown" ? "This reply ran without remembered context."
-    : kind === "without-memory" ? `Memory changed while ${engine} was starting, so this reply ran without remembered context.`
+    : kind === "without-memory" ? REPLY_MEMORY_CHANGED
     // 1.0.20 A-2: a turn refused at its send was stopped by Murage's own checks, never by the engine (Fuigo had started correctly): the
     // line names Murage (src/lib/recall-copy.ts memoryRecall.murageNotStarted). Inline: FencePendingCard.test.ts runs this function's source.
     : "Murage couldn't start this reply. Send it again.";

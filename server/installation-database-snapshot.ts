@@ -38,7 +38,9 @@ import { initializeBotCalls } from "./bot-calls-schema.ts";
 import { initializeAppTriggers } from "./app-trigger-store.ts";
 import { initializeTurnSourceHolds } from "./turn-source-holds.ts";
 import { initializeEmailTables } from "./email/email-store.ts";
+import { initializeMailboxCustody } from "./mailbox/custody.ts";
 import { RESTORE_JOB_MARKS_DDL, RESTORE_BOOT_WAIT_DDL } from "./email/restore-job-marks-ddl.ts";
+import { initializeFolderTrustActivity } from "./folder-trust-activity.ts";
 import { initializeVenuePosts } from "./venue-post-held.ts";
 import { initializeRoomShares } from "./room-shares-schema.ts";
 import { initializeReplySchema } from "./tts/reply-schema.ts";
@@ -90,6 +92,8 @@ const APP_TABLES = new Map<string, { required: boolean; optional: string[] }>(Ob
   // the bot create commit marker (bot-create-rollback.ts), new in 1.0.19: made at the first bot create and kept, empty, after it
   bot_create_commits: { required: false, optional: [] },
   messages: { required: true, optional: ["seq", "turn_id"] },
+  mailbox_sealed_threads: { required: false, optional: [] },
+  mailbox_sealed_rows: { required: false, optional: [] },
   // L8/I0: optional for pre-1.0.19 archives; definitions come from the serving initializers.
   send_attempts: { required: false, optional: [] },
   send_attempt_bindings: { required: false, optional: [] },
@@ -236,6 +240,11 @@ const APP_TABLES = new Map<string, { required: boolean; optional: string[] }>(Ob
   // copy drops it (sanitizeStagedRestoreMarks), because a marker of THIS installation's restore means nothing in another installation.
   restore_job_marks: { required: false, optional: [] },
   restore_boot_wait: { required: false, optional: [] },
+  // Fuigo folder-trust activity (folder-trust-activity.ts, 1.0.21): the latest observation per thread, with its engine identity and
+  // destination, and the once-only notice claim. Accepted on the live source so a booted profile still backs up; the staged copy drops
+  // it (sanitizeStagedFolderTrustActivity) and restore preparation drops it again: folder execution authority needs fresh trust and is
+  // never restored (data-dir-inventory.ts TRUST). The identity columns were appended by ALTER.
+  thread_folder_trust_activity: { required: false, optional: ["instance_id", "generation", "destination"] },
   // Flux Memory spaces (server/flux-memory-spaces.ts), new in 1.0.6: the space salt, the keys Flux Memory is off for, the bot
   // space and thread tag each capture went to, the capture receipts, the forgets owed for deleted conversations and bots, the
   // tombstones of what is never captured again, the bot spaces at Flux's limit, and where a capture was accepted
@@ -302,6 +311,8 @@ function referenceSchema(): Map<string, ReferenceObject> {
     ensureGH18Operations(db);
     db.exec(RESTORE_JOB_MARKS_DDL);
     db.exec(RESTORE_BOOT_WAIT_DDL);
+    initializeFolderTrustActivity(db);
+    initializeMailboxCustody(db);
     ensureIndexOverrun(db);
     db.exec(BOT_CREATE_COMMITS_DDL);
     const objects = new Map<string, ReferenceObject>();
@@ -457,6 +468,9 @@ export function inspectInstallationDatabase(db: DatabaseSync) {
     // The text matched; the columns SQLite built from it must match too.
     const actual = JSON.stringify(columnShape(db, table));
     if (!expected.get(table)!.columns.some(shape => JSON.stringify(shape) === actual)) fail("DATABASE_SCHEMA_UNSUPPORTED");
+    // M3 owns sealed-content omission and ledger restore. Keep populated custody on hold until then.
+    if ((table === "mailbox_sealed_threads" || table === "mailbox_sealed_rows") &&
+      db.prepare(`SELECT 1 FROM main."${table}" LIMIT 1`).get()) fail("DATABASE_SCHEMA_UNSUPPORTED");
   }
   const integrity = db.prepare("PRAGMA integrity_check").all();
   if (integrity.length !== 1 || Object.values(integrity[0])[0] !== "ok") throw new InstallationSnapshotError("DATABASE_INTEGRITY_FAILED");
@@ -878,7 +892,7 @@ async function snapshotSqliteWhileOwned<T extends object>(dataDir: string, desti
         } catch (error) { throw error instanceof InstallationSnapshotError ? error : new InstallationSnapshotError(rowRefusal ?? "DATABASE_SCHEMA_UNSUPPORTED", { cause: error }); }
       }
     }, beforeVacuum: db => {
-      sanitizeStagedEmailRows(db); sanitizeOwnWriteHoldsForRestore(db); sanitizeStagedRestoreMarks(db); } });
+      sanitizeStagedEmailRows(db); sanitizeOwnWriteHoldsForRestore(db); sanitizeStagedRestoreMarks(db); sanitizeStagedFolderTrustActivity(db); } });
     report("database-verify");
     const copied = new DatabaseSync(staged, { readOnly: true, timeout: 1000 });
     let counts;
@@ -946,6 +960,14 @@ export function sanitizeStagedRestoreMarks(db: DatabaseSync): void {
     db.exec("DELETE FROM send_replay_session_nodes");
   db.exec("DROP TABLE IF EXISTS restore_boot_wait");
   db.exec("DROP TABLE IF EXISTS restore_job_marks");
+}
+
+/** Folder-trust activity (MAIN ruling 1.0.21 fuigo-trust Q36/Q44) is left out of every backup format: the latest observation, its
+ * instance, generation and destination, and the once-only notice claim stay on this installation only. Dropped from the STAGED file on
+ * the settle's own connection, before its VACUUM, so no freed page keeps the rows; the live source keeps them. A restored install has
+ * no row, so the notice may show once more (it errs toward disclosure). Restore preparation drops the table too (restore-prep-core.ts). */
+export function sanitizeStagedFolderTrustActivity(db: DatabaseSync): void {
+  db.exec("DROP TABLE IF EXISTS thread_folder_trust_activity");
 }
 
 function snapshotDatabaseWhileOwned(dataDir: string, destination: string, onProgress?: BackupProgressReport) {

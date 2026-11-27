@@ -1241,7 +1241,7 @@ export default function piPermissionGate(pi: GateApi, options: GateOptions = {})
   const offlineContext = (cwd: string) => {
     if (!descriptor) {
       if (!wipeContextFile) throw Error("missing wipe context");
-      const value: unknown = JSON.parse(new TextDecoder("utf-8", {fatal:true}).decode(readBounded(wipeContextFile, 64 * 1024).bytes));
+      const value: unknown = registerBusyloopPayloadSite("read", JSON.parse(new TextDecoder("utf-8", {fatal:true}).decode(readBounded(wipeContextFile, 64 * 1024).bytes)));
       if (!value || typeof value !== "object" || Array.isArray(value)) throw Error("invalid wipe context");
       const {context: supplied, inventoryPath: path} = value as {context?: unknown; inventoryPath?: unknown};
       if (!supplied || typeof supplied !== "object" || Array.isArray(supplied) || typeof path !== "string" || !path || Buffer.byteLength(path) > MAX_PATH_BYTES || path.includes("\0")) throw Error("invalid wipe context");
@@ -1260,7 +1260,7 @@ export default function piPermissionGate(pi: GateApi, options: GateOptions = {})
       const started = performance.now();
       const full = readInventory(descriptor.path, false);
       if (full.revision !== current.revision) throw Error("wipe inventory changed");
-      const roots: unknown = JSON.parse(new TextDecoder("utf-8", {fatal:true}).decode(full.body));
+      const roots: unknown = registerBusyloopPayloadSite("read", JSON.parse(new TextDecoder("utf-8", {fatal:true}).decode(full.body)));
       if (!Array.isArray(roots) || roots.length > MAX_ROOT_FORMS) throw Error("invalid wipe inventory roots");
       const registry = new RootRegistry();
       for (const [index, root] of roots.entries()) {

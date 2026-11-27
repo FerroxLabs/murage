@@ -69,6 +69,14 @@ export function refuseConsumingTurn(binding: ConsumingTurnBinding, verdict: Line
     throw error;
   }
 }
+/** 1.0.20 busy-engines: the verdict of a refusal an engine's driver raises itself, with no ledger verdict behind it (its servers never listed
+ * or readied, the engine exited, a capacity or mount rule). Every driver uses this one mark: the direct turn's lease ends such a turn at once
+ * unless its context really was revoked (index.ts admitLedgerLease seal), as on 1.0.19; a rebuild would meet the same refusal again. */
+export const ENGINE_OWN_REFUSAL: LineageVerdict = Object.freeze({ state: "checking", reason: "not-built", driverRaised: true } as const);
+/** refuseConsumingTurn for a refusal the engine's own driver raised (ENGINE_OWN_REFUSAL). */
+export function refuseEngineOwnTurn(binding: ConsumingTurnBinding): never {
+  return refuseConsumingTurn(binding, ENGINE_OWN_REFUSAL);
+}
 export function bindConsumingTurn(binding: ConsumingTurnBinding): ConsumingTurnBinding {
   const identity = Object.freeze({ ...binding.identity, lineageTurnIds: Object.freeze([...binding.identity.lineageTurnIds]) });
   const result = Object.freeze({ ...binding, identity });
@@ -248,7 +256,7 @@ function emitPreparedConsumingResponse<T>(binding: ConsumingTurnBinding, descrip
 const OWNER_TOOL_EXCHANGE_ROUTES: ReadonlySet<string> = new Set([
   ...["project/propose", ...["thread-search", "thread-list", "thread-read", "search", "get", "save", "propose-correction"].map(name => `memory/${name}`),
     "register-artifact", "needs-owner-now", "voice-note", "stop-line-allowance", "publish-site", "take-down-site", "generate-image", "web-read",
-    "web-search", "resolve-image-reference", "device/call", "host-computer", "unified-browser", "venue/read-messages", "venue/post",
+    "web-search", "resolve-image-reference", "device/call", "phone/phone_call_place", "phone/phone_call_result", "skills/switch", "host-computer", "unified-browser", "venue/read-messages", "venue/post",
     "room-share/ask", "bot-management", "access-request", "permission-status", "outcome-proposals", "routine-requests", "skills/stage",
     "ask-bot", "delegate-bot", "create-bot", "request-browser-connection", "mcp-servers", "ask-user", "show-widget", "update-widget",
     "request-credential", "connectors/mcp", "connectors/request", "image-prompt-blocks", "image-reference-packs"].map(name => `POST /api/internal/${name}`),

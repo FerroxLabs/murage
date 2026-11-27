@@ -78,7 +78,7 @@ function measure(f: WritetimeFixture, work: (db: DatabaseSync) => void): Cost {
   return cost;
 }
 const verdict = (f: WritetimeFixture, id: string) => denyLookup(f.db, { threadId: T, lines: [{ messageId: id, author: "generated" }] }, CONTENT).get(id)!;
-const denyRows = (f: WritetimeFixture, lsn: number, thread = T) => Number(f.db.prepare("SELECT count(*) AS n FROM memory_deny_line WHERE thread_id=? AND lsn=?").get(thread, lsn)!.n);
+const denyRows = (f: WritetimeFixture, lsn: number, thread = T) => Number(f.db.prepare("SELECT count(*) AS n FROM memory_deny_point WHERE thread_id=? AND lsn=?").get(thread, lsn)!.n);
 const holdRows = (f: WritetimeFixture, lsn: number, thread = T) => Number(f.db.prepare("SELECT count(*) AS n FROM memory_deny_pending WHERE thread_id=? AND since_lsn=?").get(thread, lsn)!.n);
 
 it("a captured line under a standing queue reads its lineage a fixed number of times, not once per queued job", () => {

@@ -302,7 +302,9 @@ it('W-FLOOR: a meter reading polluted by other writers holds the pace for a minu
   forgetContexts();
   // every reading of the meter is another terabyte (the start-up files worker writes next to a slice on the same process meter)
   let skew = 0, written = 0;
-  views.setRecallReclaimClockForTest({ now: () => Date.now() + skew, written: () => (written += 1e12) });
+  // q1023-recallpace: the pace reads the database's own log bytes (built); the floor is for a polluted reading of THAT (W-VIEW-BYTES
+  // below is the process meter alone, which no longer holds the pace at all)
+  views.setRecallReclaimClockForTest({ now: () => Date.now() + skew, written: () => (written += 1e12), built: () => (written += 1e12) });
   try {
     expect(() => views.resolveRecallView(binding(store), store)).toThrow('MEMORY_RECALL_UNAVAILABLE');
     await sleep(1500);
@@ -394,4 +396,103 @@ it('W-TURN-PACE-REBUILD: a redispatch whose context build waits on the pace ends
   const waitedMs = Math.round(performance.now() - t0);
   console.info('W-TURN-PACE-REBUILD', JSON.stringify({ outcome, waitedMs }));
   expect({ outcome, waitedUnder100ms: waitedMs < 100 }).toEqual({ outcome: 'RecallViewNotReady', waitedUnder100ms: true });
+}, 120_000);
+
+// q1022-jam (FABLE review of 06722546e7, H1; MAIN-RULING local-memory-budget): the queue steps only its head and sleeps whole while that
+// build waits on the pace, so a turn for ANOTHER context queued behind it is held by the same pace. It ends at once too (the owner
+// turn with the held line, the redispatch with "view not ready"), never after the probe wait or the 2 s rebuild wait.
+it.each([['owner turn', false, 'held'], ['redispatch', true, 'RecallViewNotReady']] as const)('W-TURN-PACE-BEHIND %s: a turn whose context is queued behind another context\'s paced build ends at once', async (_name, rebuild, expected) => {
+  const store = await start(300);
+  forgetContexts();
+  setPace(1);
+  expect(() => views.resolveRecallView(binding(store), store)).toThrow('MEMORY_RECALL_UNAVAILABLE'); // context A: the head, paced
+  await sleep(3000);
+  const other = binding(store, store.bots[1]); // context B: first asked by this turn, behind A
+  const t0 = performance.now();
+  const outcome = await new RecallReadiness().access(() => views.resolveRecallView(other, store), new AbortController().signal, undefined, { owner: true, rebuild })
+    .then(() => 'recalled', (error: unknown) => error instanceof RecallHeld ? 'held' : (error as Error)?.constructor?.name ?? String(error));
+  const waitedMs = Math.round(performance.now() - t0);
+  console.info('W-TURN-PACE-BEHIND', JSON.stringify({ rebuild, outcome, waitedMs }));
+  expect({ outcome, waitedUnder100ms: waitedMs < 100 }).toEqual({ outcome: expected, waitedUnder100ms: true });
+  setPace(1e15);
+  await views.waitForRecallConstructionIdleForTest(store); views.stopRecallViewMaintenance();
+  // once the pace allows it both builds publish, and B's next turn gets its recall
+  expect(await new RecallReadiness().access(() => views.resolveRecallView(other, store).handle.viewId !== '', new AbortController().signal, undefined, { owner: true })).toBe(true);
+}, 120_000);
+
+// q1022-jam (ASTRA precheck of 2623edea82, High 2): the redispatch's own first read queues the build, before any step of it met the
+// pace. Nothing publishes when that build then stops on the pace, so the wait asks again (REBUILD_PROBE_MS) and ends there, not at 2 s.
+it('W-TURN-PACE-REBUILD-FIRST: a redispatch that queues its own build ends once that build meets the pace, not at the 2 s deadline', async () => {
+  const store = await start(300);
+  forgetContexts();
+  setPace(Infinity); // context A is built with the pace open: its bytes are charged, so the room is spent and nothing is queued or paced
+  expect(() => views.resolveRecallView(binding(store), store)).toThrow('MEMORY_RECALL_UNAVAILABLE');
+  await views.waitForRecallConstructionIdleForTest(store); views.stopRecallViewMaintenance();
+  setPace(1);
+  const other = binding(store, store.bots[1]); // context B: never asked before, queued by the redispatch's own first read
+  const t0 = performance.now();
+  const outcome = await new RecallReadiness().access(() => views.resolveRecallView(other, store), new AbortController().signal, undefined, { owner: true, rebuild: true })
+    .then(() => 'recalled', (error: unknown) => (error as Error)?.constructor?.name ?? String(error));
+  const waitedMs = Math.round(performance.now() - t0);
+  console.info('W-TURN-PACE-REBUILD-FIRST', JSON.stringify({ outcome, waitedMs }));
+  expect({ outcome, waitedUnder1000ms: waitedMs < 1000 }).toEqual({ outcome: 'RecallViewNotReady', waitedUnder1000ms: true });
+}, 120_000);
+
+// q1023-recallpace (CATCHUP q1022-catchup: on the 6.6 GiB store the first-minute owner turn after the upgrade went out held, 1/9, where
+// 1.0.21 had 0/9; MAIN-RULING 2026-11-26T08:29Z). The build pace was charged every byte the PROCESS wrote while a slice ran (the open, the
+// index builds, the files worker: 30.7 MiB in minute 1, 2.7 MB of it the view), so one slice spent the whole minute of the pace and the
+// view a turn asked for waited on writes that were never its own. One row per site that charges the pace (SITES: the build slice, the
+// cap reclaim of a waiting build, the steady-state reclaimer). The process meter here reads 26 MiB more at every reading (more than
+// the pace's whole minute, as CATCHUP measured: 30.7 MiB in minute 1), the real pace is on, and the owner turn enters through the readiness wait every owner dispatch runs
+// (RecallReadiness.access -> resolveRecallView). It must get its recall inside 30 s; the tree before the fix holds every slice of the build for a minute.
+const OTHER_WRITERS = 26 * 1024 * 1024;
+async function ownerTurns(store: Store, context: views.RecallViewBinding, limitMs: number): Promise<{ outcome: string; ms: number; held: number }> {
+  const t0 = performance.now(); let outcome = 'held', held = 0;
+  while (performance.now() - t0 < limitMs) {
+    outcome = await new RecallReadiness().access(() => views.resolveRecallView(context, store), new AbortController().signal, undefined, { owner: true })
+      .then(() => 'recalled', (error: unknown) => error instanceof RecallHeld ? 'held' : String(error));
+    if (outcome !== 'held') break;
+    held++; await sleep(250);
+  }
+  return { outcome, ms: Math.round(performance.now() - t0), held };
+}
+it.each([['build', 'build'], ['cap reclaim', 'cap'], ['steady reclaimer', 'steady']] as const)('W-VIEW-BYTES %s: what other writers of the process write is not charged to the view pace, so a first-minute owner turn gets its recall', async (_name, site) => {
+  const store = await start(40);
+  forgetContexts();
+  if (site !== 'build') {
+    leftoverViews(site === 'cap' ? 129 : 20, 2000); // cap: the waiting build reclaims first; steady: the reclaimer has victims
+    database().prepare("INSERT OR IGNORE INTO transcript_index_state(name,done,cursor,skipped) VALUES('recall_views_1022',1,0,0)").run();
+  }
+  if (site === 'steady') await sleep(1500); // past the reclaimer's yield to the fixture's own writes (500 ms), as W-STEADY
+  let written = 0;
+  views.setRecallReclaimClockForTest({ now: () => Date.now(), written: () => (written += OTHER_WRITERS) });
+  try {
+    const terms = termCounters();
+    if (site === 'steady') for (let look = 0; look < 50; look++) views.runRecallUpkeepForTest(); // the reclaimer's own slices, under the polluted meter
+    const steadyReclaimed = terms().deleted;
+    const first = await ownerTurns(store, binding(store), 30_000);
+    // ... and a second context right behind it (another bot of the room) is not held behind the first either
+    const second = await ownerTurns(store, binding(store, store.bots[1]), 30_000);
+    console.info('W-VIEW-BYTES', JSON.stringify({ site, first, second, reclaimed: terms().deleted, steadyReclaimed }));
+    // the site of the row really ran under the polluted meter: the reclaimer freed rows before the turn (steady), the waiting build at the cap (cap)
+    const siteRan = site === 'build' || (site === 'steady' ? steadyReclaimed : terms().deleted) > 0;
+    expect({ site, first: first.outcome, second: second.outcome, siteRan }).toEqual({ site, first: 'recalled', second: 'recalled', siteRan: true });
+  } finally { views.setRecallReclaimClockForTest(); views.stopRecallViewMaintenance(); }
+}, 240_000);
+
+// The other half: the build's OWN bytes are still what the pace counts. With a quiet process meter (it never moves here) and a pace of
+// one byte a minute, the demanded build spends the first room on its own log bytes and stops; the turn is held at once (W-TURN-PACE).
+it('W-VIEW-BYTES own: with a process meter that never moves, the build is still paced by its own log bytes', async () => {
+  const store = await start(300);
+  forgetContexts();
+  views.setRecallReclaimClockForTest({ now: () => Date.now(), written: () => 0 });
+  setPace(1);
+  try {
+    expect(() => views.resolveRecallView(binding(store), store)).toThrow('MEMORY_RECALL_UNAVAILABLE');
+    await sleep(3000);
+    const turn = await ownerTurns(store, binding(store), 1);
+    const built = count('memory_recall_view_terms');
+    console.info('W-VIEW-BYTES own', JSON.stringify({ turn, built }));
+    expect({ outcome: turn.outcome, started: built > 0 }).toEqual({ outcome: 'held', started: true });
+  } finally { views.setRecallReclaimClockForTest(); }
 }, 120_000);

@@ -57,7 +57,7 @@ export async function runBrowserExtensionMcp(options: { config: BrowserExtension
           const supplied=rpc.params as Record<string,unknown>;params=validateHeadlessBrowserCall(supplied.name,supplied.arguments??{});
         } else if(rpc.params!==undefined && (!rpc.params||typeof rpc.params!=="object"||Array.isArray(rpc.params)||Object.keys(rpc.params).length))throw new Error("Invalid tool list request");
         readingUpstream = true;
-        const response=proxyUpstreamResponse("browser-extension",await request(config.endpoint,{method:"POST",headers:{authorization:`Bearer ${config.token}`,"x-murage-browser-client":config.clientId,"content-type":"application/json"},body:JSON.stringify({method:rpc.method,params}),redirect:"error",signal:AbortSignal.any([AbortSignal.timeout(BROWSER_EXTENSION_CALL_TIMEOUT_MS),cancel.signal])}));
+        const response=proxyUpstreamResponse("browser-extension",await NotModelRequest("Sends a browser extension tool request to its registered local broker.", request(config.endpoint,{method:"POST",headers:{authorization:`Bearer ${config.token}`,"x-murage-browser-client":config.clientId,"content-type":"application/json"},body:JSON.stringify({method:rpc.method,params}),redirect:"error",signal:AbortSignal.any([AbortSignal.timeout(BROWSER_EXTENSION_CALL_TIMEOUT_MS),cancel.signal])})));
         readingUpstream = false;
         result=await boundedResponse(response);
         if(rpc.method==="tools/list")result={tools:listHeadlessBrowserTools((result as {tools?:unknown}|null)?.tools)};

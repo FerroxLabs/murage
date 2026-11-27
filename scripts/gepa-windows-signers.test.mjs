@@ -37,12 +37,18 @@ it.skipIf(!pwsh)("lists every image except Microsoft's runtime, and verifies one
   expect(result.listForeign).toBe("Microsoft redistributable without Microsoft's embedded signature: vcruntime140_1.dll");
   expect(result.goodCatalogFalse).toBe("ok");
   expect(result.goodCatalogTrue).toBe("ok");
+  for (const entry of ["Verify", "List"]) {
+    for (const variant of ["PinnedEmbedded", "PinnedCatalog"]) expect(result[variant + entry], variant + entry).toBe("ok");
+    for (const variant of ["OtherEmbedded", "OtherCatalog", "OtherEmbeddedUnderCatalog"]) {
+      expect.soft(result[variant + entry], variant + entry).toBe("Microsoft redistributable signer root is not pinned: MSVCP140.dll");
+    }
+  }
   // The old pipeline's output (everything ours) and a single re-signed runtime are refused on every runner image.
   for (const [name, file] of [["resigned", "VCRUNTIME140.dll"], ["allOurs", "vcruntime140_1.dll"]]) {
     expect(result[`${name}CatalogFalse`]).toBe(`Microsoft redistributable without Microsoft's embedded signature: ${file}`);
     expect(result[`${name}CatalogTrue`]).toBe(result[`${name}CatalogFalse`]);
   }
-  expect(result.oursCatalog).toBe("Unexpected native publisher: _internal/python313.dll");
+  expect(result.oursCatalog).toBe(`Unexpected native publisher: ${path.join("_internal", "python313.dll")}`);
   expect(result.receipt).toBe("_internal/_socket.pyd=Ferrox Labs, LLC,_internal/nested/VCRUNTIME140.dll=Ferrox Labs, LLC,_internal/python313.dll=Ferrox Labs, LLC,_internal/vcruntime140_1.dll=Microsoft Corporation,_internal/VCRUNTIME140.dll=Microsoft Corporation,gepa-worker.exe=Ferrox Labs, LLC");
 });
 
@@ -89,8 +95,8 @@ it.skipIf(!pwsh)("admits the Software Compatibility Publisher leaf only for the 
     expect(result[`compatName${file}`], file).toBe(`Compatibility-signed Microsoft redistributable is not a pinned VC++ runtime name: ${file}.dll`);
     expect(result[`compatName${file}List`], file).toBe(result[`compatName${file}`]);
   }
-  expect(result.compatOurName).toBe("Unexpected native publisher: _internal/python313.dll");
-  expect(result.compatNested).toBe("Unexpected native publisher: _internal/nested/VCRUNTIME140.dll");
+  expect(result.compatOurName).toBe(`Unexpected native publisher: ${path.join("_internal", "python313.dll")}`);
+  expect(result.compatNested).toBe(`Unexpected native publisher: ${path.join("_internal", "nested", "VCRUNTIME140.dll")}`);
   // RED: pinned bytes without a valid, timestamped, embedded (not catalog) signature by exactly CN + O=Microsoft Corporation.
   for (const name of ["compatUntimestamped", "compatHashMismatch", "compatNotSigned"]) {
     expect(result[name], name).toBe("Invalid pinned VC++ runtime signature: VCRUNTIME140.dll");
@@ -122,7 +128,10 @@ it.skipIf(!pwsh)("admits the pinned compat-embedded VC++ runtime through a Micro
   const result = JSON.parse(out.trim().split("\n").at(-1));
   const cp = "Microsoft Windows Software Compatibility Publisher";
   // GREEN: pinned bytes + embedded CN/O + Valid Catalog by Microsoft Windows or Microsoft Corporation; never on our sign list.
-  for (const name of ["catWindows", "catWindowsList", "catCorporation", "catCorporationList"]) expect(result[name], name).toBe("ok");
+  for (const name of ["catWindows", "catWindowsList", "catCorporation", "catCorporationList", "catOrganizationFallback", "catOrganizationFallbackList"]) {
+    expect.soft(result[name], name).toBe("ok");
+  }
+  expect(result.catWindowsListed).toBe("_internal/_socket.pyd,_internal/nested/VCRUNTIME140.dll,_internal/python313.dll,gepa-worker.exe");
   expect(result.catReceipt).toBe(`_internal/_socket.pyd=Ferrox Labs, LLC,_internal/nested/VCRUNTIME140.dll=Ferrox Labs, LLC,_internal/python313.dll=Ferrox Labs, LLC,_internal/vcruntime140_1.dll=${cp},_internal/VCRUNTIME140.dll=${cp},gepa-worker.exe=Ferrox Labs, LLC`);
   // RED: pinned bytes, but the catalog is signed by any other name or organisation.
   for (const name of ["catOtherName", "catOtherOrg", "catNoOrg", "catTwoOrgs", "catOrgCase", "catLookalike", "catCompatLeaf", "catSelfName"]) {
@@ -146,4 +155,5 @@ it.skipIf(!pwsh)("admits the pinned compat-embedded VC++ runtime through a Micro
   }
   // RED: a Microsoft catalog does not widen the names.
   expect(result.catNameMSVCP140).toBe("Compatibility-signed Microsoft redistributable is not a pinned VC++ runtime name: MSVCP140.dll");
+  expect(result.catNameMSVCP140List).toBe(result.catNameMSVCP140);
 });

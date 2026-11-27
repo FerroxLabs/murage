@@ -1,4 +1,4 @@
-import { noLimitsPowerFallbackActive, takeNoLimitsPowerFallbackNotice } from "../host-power.ts";
+import { noLimitsPowerRetry, SEATBELT_LAUNCH_ATTEMPTS, takeNoLimitsPowerFallbackNotice } from "../host-power.ts";
 import { NotModelRequest } from "../../shared/engine-transport.ts";
 import { registerBusyloopRequestSite, fluxRouteFor } from "../../shared/flux-route.ts";
 import { registerBusyloopPayloadSite } from "../../shared/flux-route.ts";
@@ -11,7 +11,7 @@ import { engineJsonLine } from "./engine-wire.ts";
 import { fencedSubmit, releaseNativeAnswer, refusalFor, fencedOf, composeClose, type FencedRefusal, type ConfirmedClose } from "./engine-input.ts";
 import { piGateControlAnswer } from "./hook-control.ts";
 export { piGateControlAnswer } from "./hook-control.ts";
-import { refuseConsumingTurn } from "../consuming-turn-response.ts";
+import { refuseEngineOwnTurn } from "../consuming-turn-response.ts";
 import { LEDGER_REFUSAL_LINE } from "../ledger-refusal.ts";
 import { mountedTurn } from "./cli-mount-relay.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -89,6 +89,7 @@ import { localContextWindow, type LocalHost } from "./local-inject.ts";
 import { isPlainObject, readNativeJsonConfig } from "./native-config-file.ts";
 import { primeLocalContext } from "../local-server-probe.ts";
 import { approvalSummary } from "../../shared/approval-summary.ts";
+import type { PhoneAskTurn } from "../phone-calls/contracts.ts";
 import { phoneAskLine } from "./phone-tool-schemas.ts";
 import { boundedToolInput } from "../approval-text.ts";
 import type { McpMountRecord } from "../../shared/mount-identity.ts";
@@ -684,15 +685,15 @@ export const PI_UNPROVEN_IDENTITY = { namespace: "", name: "" } as const;
  * is a cut call: it is marked so, and never filed under the engine's own name
  * as if that named the tool (Astra r3).
  */
-export function piGateAsk(message: string, mounts: readonly McpMountRecord[] = []): PiGateAsk {
-  const ask = piGateCall(message, mounts);
+export function piGateAsk(message: string, mounts: readonly McpMountRecord[] = [], phoneTurn?: PhoneAskTurn): PiGateAsk {
+  const ask = piGateCall(message, mounts, phoneTurn);
   // 1.0.4 09-1: the gate's own key-file verdict (it follows links); it can only add a hold
   let hold: unknown;
   try { hold = (registerBusyloopPayloadSite("read", JSON.parse(message)) as { sensitive?: unknown } | null)?.sensitive; } catch { hold = undefined; }
   return typeof hold === "string" && hold ? { ...ask, localHold: hold.slice(0, 80) } : ask;
 }
 
-function piGateCall(message: string, mounts: readonly McpMountRecord[]): PiGateAsk {
+function piGateCall(message: string, mounts: readonly McpMountRecord[], phoneTurn?: PhoneAskTurn): PiGateAsk {
   let parsed: { tool?: unknown; input?: unknown; truncated?: unknown; mount?: unknown; mcpTool?: unknown; note?: unknown } = {};
   let readable = false;
   try {
@@ -719,7 +720,7 @@ function piGateCall(message: string, mounts: readonly McpMountRecord[]): PiGateA
     const identity = { namespace: "mcp", name: `${mount}__${mcpTool}` };
     if (cut) return { tool: name, summary: `${mcpTool.slice(0, 300)} (the call was cut)${note}`, truncated: true, toolIdentity: identity };
     if (!input) return { tool: name, summary: `${mcpTool.slice(0, 300)} (the call was cut)${note}`, truncated: true, toolInputMissing: "input", toolIdentity: identity };
-    return { tool: name, summary: phoneAskLine(name, input) ?? `${mcpTool.slice(0, 300)}${note}`, ...(boundedToolInput(input) ? { toolInput: boundedToolInput(input) } : {}), toolCall: { name, input }, toolIdentity: identity, gateInput: input };
+    return { tool: name, summary: phoneAskLine(name, input, phoneTurn) ?? `${mcpTool.slice(0, 300)}${note}`, ...(boundedToolInput(input) ? { toolInput: boundedToolInput(input) } : {}), toolCall: { name, input }, toolIdentity: identity, gateInput: input };
   }
   const display = tool === "bash" ? "Bash" : tool === "powershell" ? "PowerShell" : tool === "edit" ? "Edit" : tool === "write" ? "Write" : tool || "pi";
   if (cut) return { tool: display, summary: `${shown} (the call was cut)${note}`, truncated: true };
@@ -906,7 +907,8 @@ export const PiDriver: ProviderDriver<PiConfig> = {
         return runTurn(turn, entry);
       }, () => null).finally(handedBack);
     };
-    const runTurn = async (turn: SendTurnInput, e: GateEntry, powerRetried = false): Promise<{ turnId: string }> => {
+    const runTurn = async (turn: SendTurnInput, e: GateEntry, powerRetries = 0): Promise<{ turnId: string }> => {
+      const powerRetried = powerRetries > 0, powerRetryLeft = powerRetries < SEATBELT_LAUNCH_ATTEMPTS;
       const originalTurn = turn;
       const { threadId } = turn;
       // A terminal event does not prove the previous process tree is dead.
@@ -1187,9 +1189,9 @@ export const PiDriver: ProviderDriver<PiConfig> = {
       child.stdin.on("error", () => {
         // EPIPE can arrive before close has classified a Seatbelt refusal.
         // Keep startup pending until that exact child's close confirms the cause.
-        if (!powerRetried && !sessionReady && (turn.permissionNow?.() ?? turn).noLimits === true) {
+        if (powerRetryLeft && !sessionReady && (turn.permissionNow?.() ?? turn).noLimits === true) {
           void teardown.wait(stopBudget(0)).then(() => {
-            if (hostPowerRefused(child) && noLimitsPowerFallbackActive(powerSession)) retryingPower = true;
+            if (hostPowerRefused(child) && noLimitsPowerRetry(powerSession, child.pid)) retryingPower = true;
             rejectWaiters(new Error(`${ENGINE} stopped taking input.`));
           });
         } else rejectWaiters(new Error(`${ENGINE} stopped taking input.`));
@@ -1311,7 +1313,9 @@ export const PiDriver: ProviderDriver<PiConfig> = {
         // Discard buffered content before the synchronous lease refusal interrupts us.
         assistantText = "";
         todo = createTodoBlockFilter();
-        try { if (turn.releaseBinding) refuseConsumingTurn(turn.releaseBinding); }
+        // 1.0.20 busy-engines: pi itself ended the bound turn (exited, errored, closed its output): ENGINE_OWN_REFUSAL, so a direct turn
+        // whose context is still current ends at once. A lease that refused first keeps its own verdict (the first verdict wins).
+        try { if (turn.releaseBinding) refuseEngineOwnTurn(turn.releaseBinding); }
         catch { /* the lease handler owns its terminal refusal */ }
         finally {
           closeTurn(failed(LEDGER_REFUSAL_LINE, { stopReason: "memory-refused" }));
@@ -1537,7 +1541,7 @@ export const PiDriver: ProviderDriver<PiConfig> = {
               const mountRecords = piMountRecords(turn, mcpServers);
               // Murage's own gate, recognised by this turn's secret: the call it
               // carries is what the stop line and the card read.
-              const gate = isGateAsk ? piGateAsk(typeof evt.prefill === "string" ? evt.prefill : "", mountRecords) : null;
+              const gate = isGateAsk ? piGateAsk(typeof evt.prefill === "string" ? evt.prefill : "", mountRecords, turn.releaseBinding?.identity) : null;
               const slot: NativeAskSlot = {closed:false};
               // PIN: a refused answer write claims BEFORE commit(false) (native-ask runs refused first); the winner's close starts after
               // the commit (microtask) so closeTurn finds no pending entry to deny a second time. `writing` never awaits the close.
@@ -1575,7 +1579,7 @@ export const PiDriver: ProviderDriver<PiConfig> = {
                 return decision.behavior === 'deny' ? {type:'extension_ui_response',id:reqId,cancelled:true} : {type:'extension_ui_response',id:reqId,confirmed:true};
                 };
                 const frame=response();
-                return deliverNative(slot,mode,JSON.stringify(frame),()=>send(frame),()=>child.stdin.writable && !child.stdin.destroyed,accepted=>{
+                return deliverNative(slot,mode,JSON.stringify(frame),()=>NotModelRequest("Pi extension UI response answers an existing permission request.", send(frame)),()=>child.stdin.writable && !child.stdin.destroyed,accepted=>{
                   pending.delete(reqId); const wasScoped=scopedRequests.delete(reqId);
                   timer?.clear(); if(timer) askTimers.delete(timer);
                   answerTransport.confirm(threadId,reqId,Promise.resolve(accepted));
@@ -1724,7 +1728,7 @@ export const PiDriver: ProviderDriver<PiConfig> = {
         if ((turn.releaseBinding ?? null) !== null) { refuseBoundExit(); return; }
         // S4 power (design sections 2 and 8): bwrap or sandbox-exec refused before pi ran; nothing it was sent was delivered.
         if (!settled && hostPowerRefused(child)) {
-          if (!sessionReady && !powerRetried && (turn.permissionNow?.() ?? turn).noLimits === true && noLimitsPowerFallbackActive(powerSession)) {
+          if (!sessionReady && powerRetryLeft && (turn.permissionNow?.() ?? turn).noLimits === true && noLimitsPowerRetry(powerSession, child.pid)) {
             retryingPower = true;
             rejectWaiters(new Error("power startup retry"));
             return;
@@ -1786,7 +1790,7 @@ export const PiDriver: ProviderDriver<PiConfig> = {
           const closed = await stopGate.step(e, teardown.wait(stopBudget(0)));
           if (closed.closeConfirmed) {
             active.delete(threadId); e.live = false; e.stopLive = undefined;
-            return stopGate.step(e, runTurn(originalTurn, e, true));
+            return stopGate.step(e, runTurn(originalTurn, e, powerRetries + 1));
           }
           console.warn(`${ENGINE} power fallback: refused startup could not be stopped`);
         }

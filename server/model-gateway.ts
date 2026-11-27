@@ -32,7 +32,7 @@ import { LEDGER_REFUSAL_LINE } from "./ledger-refusal.ts";
 import { providerDispatcher } from "./provider-dispatcher.ts";
 import { CHATGPT_IDENTITY_HEADERS, SIGNIN_PRESETS, signInProviderForConnection } from "../electron/model-signin-presets.mjs";
 import type { ProviderCatalog, SignInPreset } from "../shared/provider-connections.ts";
-import { type ModelSignIns, needsSignInLine, planLimitLine } from "./model-signin.ts";
+import { type ModelSignIns, needsSignInLine, PLAN_MODEL_UNAVAILABLE, planLimitLine } from "./model-signin.ts";
 import { UpstreamStreamError, chatToResponses, collectResponse, createChatStreamTranslator, createResponsesPassthrough, createSseParser, normalizeResponsesBody, responseToChatCompletion } from "./model-gateway-translate.ts";
 
 export const MODEL_GATEWAY_PREFIX = "/api/model-gateway/";
@@ -61,7 +61,7 @@ export function gatewayBaseUrl(port: number, connectionId: string): string {
   return `http://127.0.0.1:${port}${MODEL_GATEWAY_PREFIX}${connectionId}/v1`;
 }
 
-function isLoopback(address: string | undefined): boolean {
+export function isLoopback(address: string | undefined): boolean {
   return address === "127.0.0.1" || address === "::1" || address === "::ffff:127.0.0.1";
 }
 
@@ -228,6 +228,14 @@ async function handleGatewayRequest(req: IncomingMessage, res: ServerResponse, p
     else ({ request: upstreamBody, wantStream } = normalizeResponsesBody(body));
   } else { upstreamBody = body; wantStream = body.stream === true; }
 
+  const revision = provider === "chatgpt" ? deps.signIns.chatGptPlanRevision() : undefined;
+  const requestedModel = typeof upstreamBody.model === "string" ? upstreamBody.model : undefined;
+  const unavailableModel = () => sendError(res, 400, PLAN_MODEL_UNAVAILABLE, "plan_model_unavailable");
+  if (revision && requestedModel && deps.signIns.isPlanModelRefused(revision, requestedModel)) {
+    unavailableModel();
+    return true;
+  }
+
   if (!binding) throw new Error("MEMORY_CONTEXT_REVOKED");
   const controller = upstreamController!;
   // MAIN-RULING cause22-no-transport-caps: the translator has no event or collection bound of its own on any turn.
@@ -304,6 +312,12 @@ async function handleGatewayRequest(req: IncomingMessage, res: ServerResponse, p
       return true;
     }
     const vendor = record(parsed) && record(parsed.error) && typeof parsed.error.message === "string" ? parsed.error.message : record(parsed) && typeof parsed.detail === "string" ? parsed.detail : "";
+    if (upstream.status === 400 && revision && requestedModel
+        && /model is not supported when using Codex with a ChatGPT account/i.test(vendor)) {
+      deps.signIns.recordPlanModelRefusal(revision, requestedModel);
+      unavailableModel();
+      return true;
+    }
     sendError(res, upstream.status >= 400 && upstream.status < 600 ? upstream.status : 502,
       redact(`The ${provider === "chatgpt" ? "ChatGPT" : "xAI"} service answered ${upstream.status}${vendor ? `: ${vendor.slice(0, 2000)}` : "."}`, secrets), "upstream_error");
     return true;

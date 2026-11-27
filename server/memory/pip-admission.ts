@@ -9,6 +9,8 @@ import type { DatabaseSync } from "node:sqlite";
 import { connectionId } from "../database.ts";
 import { audienceFingerprint, turnAudienceIsOwner } from "../owner-audience.ts";
 import { heldStep } from "../observe.ts";
+import { isDatabaseBusy } from "../db-busy.ts";
+import { ioBudget } from "../io-budget.ts";
 import { DENIED_PLACE, DENIED_RECORD_SCOPE, threadDenied } from "./deny.ts";
 import { isLearnableSource } from "./learnable.ts";
 import { learningSourceBot } from "./learning-guard.ts";
@@ -411,6 +413,10 @@ CREATE TEMP TRIGGER IF NOT EXISTS pip_adm_deny_delete AFTER DELETE ON main.memor
 `;
 export const ADMISSION_TRIGGERS = [...ADMISSION_EPOCH_SQL.matchAll(/TRIGGER IF NOT EXISTS (\w+)/g), ...ADMISSION_DENY_SQL.matchAll(/TRIGGER IF NOT EXISTS (\w+)/g)].map(m => m[1]);
 const epochsReady = new WeakMap<DatabaseSync, boolean>();
+/** A "not now" refusal (the background budget's BG_DEFERRED, a lock wait that ran out) is never kept as the answer (sweep-1021 B2): the install is tried
+ *  again on a later look, no sooner than this floor, doubling to the ceiling. Any other error keeps the fail-closed answer for the connection. */
+const epochsRetry = new WeakMap<DatabaseSync, { at: number; delayMs: number }>();
+export const ADMISSION_EPOCH_RETRY_FLOOR_MS = 250, ADMISSION_EPOCH_RETRY_CEILING_MS = 60_000;
 let epochsWarned = false;
 /** Makes the counters and their triggers on this connection (once; outside a transaction, so a rollback never takes them away unseen).
  *  False when they are not there: every stamp then compares as moved (fail closed). */
@@ -418,13 +424,24 @@ export function ensureAdmissionEpochs(db: DatabaseSync): boolean {
   const known = epochsReady.get(db);
   if (known !== undefined) return known && present(db);
   if (db.isTransaction) return false;
+  const retry = epochsRetry.get(db);
+  if (retry && retry.at > Date.now()) return false;
   let ready = false;
   try {
-    db.exec(ADMISSION_EPOCH_SQL);
-    if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='memory_deny'").get()) db.exec(ADMISSION_DENY_SQL);
+    // Temp objects write no page of the main file: the install is no background source's write, whichever source the first reflection read runs in.
+    ioBudget.withSource("pip-epoch", () => {
+      db.exec(ADMISSION_EPOCH_SQL);
+      if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='memory_deny'").get()) db.exec(ADMISSION_DENY_SQL);
+    });
     ready = true;
+    epochsRetry.delete(db);
   } catch (error) {
     if (!epochsWarned) { epochsWarned = true; console.warn(`[memory] pip admission epochs could not be installed; reflection reads compare as moved (${error instanceof Error ? error.message : String(error)})`); }
+    if (isDatabaseBusy(error)) {
+      const delayMs = Math.min(ADMISSION_EPOCH_RETRY_CEILING_MS, Math.max(ADMISSION_EPOCH_RETRY_FLOOR_MS, (retry?.delayMs ?? 0) * 2));
+      epochsRetry.set(db, { at: Date.now() + delayMs, delayMs });
+      return false;
+    }
   }
   epochsReady.set(db, ready);
   return ready;
@@ -512,7 +529,11 @@ export const pipFenceHooks: { step?: (step: StampStep) => void } = {};
  *  another connection at any point between the stamp and that sample (including during the checks above it) answers "moved"; the
  *  counters this connection's own triggers keep cannot move while a synchronous function runs. The adapters call this after their last
  *  await and immediately before dispatch, so nothing can commit between the sample and the send. */
-export function stampMoved(db: DatabaseSync, deps: StampDeps, botId: string, stamp: AdmissionStamp): StampAnswer {
+/** `held` (1.0.22 mem-strict): the caller sends only through a learning gate that holds every row the request shows (learning-send.ts
+ *  HeldRefs) and re-checks those rows, and any withdrawal, whenever anything moved. Then the global counter and data_version (an unrelated
+ *  tombstone, deny, Forget or another connection's commit) are that gate's to judge, never a refusal here; every bot, thread, mode,
+ *  settings, exclusion and audience check above still applies. */
+export function stampMoved(db: DatabaseSync, deps: StampDeps, botId: string, stamp: AdmissionStamp, options: { held?: boolean } = {}): StampAnswer {
   const step = pipFenceHooks.step;
   const bot = deps.bots().find(b => b.id === botId);
   if (!bot?.continuity || (stamp.needsReflect && !bot.options?.reflect)) return "off";
@@ -536,6 +557,7 @@ export function stampMoved(db: DatabaseSync, deps: StampDeps, botId: string, sta
   for (const t of threads) if (audienceOf(botId, t) !== stamp.audience[t]) return "moved";
   step?.("audience");
   // last, after every read above: a commit elsewhere since the stamp, whenever it landed, shows here
+  if (options.held) return "none";
   const c = counters(db);
   if (Number(c?.v ?? 0) !== stamp.version || Number(c?.g ?? 0) !== stamp.global) return "moved";
   return "none";

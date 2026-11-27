@@ -172,6 +172,7 @@ export const ROUTE_POLICY: readonly RoutePolicyEntry[] = [
   { methods: "*", path: /^\/api\/restore-job(?:\/|$)/, class: "desktop", cloudWrite: "step-up", why: "the owner restores a backup on this computer, reads where a restore stands, and clears a failed one (email/restore-owner-routes.ts); a bot or engine credential is refused first" },
   { methods: "*", path: /^\/api\/email(?:\/|$)/, class: "companion", cloudWrite: "step-up", why: "bot email owner routes (email/owner-routes.ts): the account switch answers the desktop only, every phone act carries a fresh device proof, and a bot or engine credential is refused first (F18)" },
   { methods: "*", path: /^\/api\/mobile\/push\//, class: "companion", cloudWrite: "ordinary", why: "push enrolment and notification actions, each proved by the companion door (mobile/v1)" },
+  { methods: ["GET"], path: re(`/api/threads/${ID}/skill-switch-review/${ID}`), class: "companion", why: "masked skill text and findings are private to the owner app or paired phone; never a shared transcript" },
   { methods: "*", path: re(`/api/threads/${ID}/browser-setup/${ID}`), class: "companion", cloudWrite: "ordinary", why: "answering a bot's browser setup card, like any card: the desktop or the paired phone (mayApprove)" },
   { methods: "*", path: /^\/api\/bots\/[^/]+\/browser-extension$/, class: "companion", cloudWrite: "ordinary", why: "connecting, pausing or stopping a bot's Murage for Chrome session: the desktop or the paired phone (mayApprove)" },
   { methods: "*", path: /^\/api\/bots\/[^/]+\/browser-extension\/activity$/, class: "companion", cloudWrite: "step-up", why: "reading what a bot did in the owner's browser: the desktop or the paired phone (mayApprove); the handler answers GET only, with unsupported writes retaining the conservative step-up gate" },
@@ -201,6 +202,7 @@ export const ROUTE_POLICY: readonly RoutePolicyEntry[] = [
   { methods: ["GET"], path: re(`/api/bots/${ID}/engine-commands`), class: "conversation", why: "names of the bot's own engine commands for the composer menu" },
   { methods: ["GET"], path: re(`/api/bots/${ID}/postable-venues`), class: "conversation", why: "the Post in… picker's list of projects and channels the bot may post in (VENUE-POST-1017); the route's own isOwnerOrigin check keeps venue names from door guests, and the send re-checks every pick" },
   { methods: ["POST"], path: re(`/api/bots/${ID}/avatar/generate`), class: "conversation", cloudWrite: "ordinary", why: "draw a new avatar for a bot" },
+  { methods: ["GET"], path: re(`/api/bots/${ID}/mcp-servers`), class: "conversation", why: "a phone reads one bot's MCP server names and switches (G43); the settings list and every change stay on the desktop" },
   { methods: ["GET"], path: re(`/api/bots/${ID}/skills`), class: "conversation", why: "the list of a bot's skills the new-bot intake counts; installing stays on the desktop" },
   { methods: ["GET", "POST"], path: re(`/api/bots/${ID}/tasks`), class: "conversation", cloudWrite: "ordinary", why: "start a separate task conversation, or page back through the older ones the roster window leaves out" },
   { methods: ["GET", "POST", "PATCH"], path: re(`/api/bots/${ID}/tasks/${ID}`), class: "conversation", cloudWrite: "body", why: "read, open or rename a task conversation; its settings stay on the desktop (ifRev: an Undo restores only the record it changed, UX-TRUST-L1B-1013)" },
@@ -441,7 +443,7 @@ export const ROUTE_POLICY: readonly RoutePolicyEntry[] = [
  * desktop gets the same answer for a hidden bot or a bot-to-bot room as for
  * one that does not exist (visibleToCompanion), whatever the route. */
 export function conversationSubject(target: string): { scope: "bot"; botId: string } | { scope: "group"; groupId: string } | null {
-  const bot = /^\/api\/bots\/([\w-]+)\/(?:turn-state|send-actions|queue\/[\w-]+|messages(?:\/[\w-]+\/edit)?|calls\/rules|interrupt|message-allow|read|warm|typing|active-branch|engine-commands|postable-venues|avatar\/generate|profile|respond|review|cards\/[\w-]+|skills|browser-choice\/(?:preview|preflight|retry|cancel|switch-now|setup|open-chrome)|browser-extension(?:\/(?:activity|mode|sites))?|work-threads|tasks(?:\/[\w-]+)?|task-allow\/(?:remove|clear))$/.exec(target);
+  const bot = /^\/api\/bots\/([\w-]+)\/(?:turn-state|send-actions|queue\/[\w-]+|messages(?:\/[\w-]+\/edit)?|calls\/rules|interrupt|message-allow|read|warm|typing|active-branch|engine-commands|postable-venues|avatar\/generate|profile|respond|review|cards\/[\w-]+|skills|mcp-servers|browser-choice\/(?:preview|preflight|retry|cancel|switch-now|setup|open-chrome)|browser-extension(?:\/(?:activity|mode|sites))?|work-threads|tasks(?:\/[\w-]+)?|task-allow\/(?:remove|clear))$/.exec(target);
   if (bot) return { scope: "bot", botId: bot[1]! };
   const group = /^\/api\/groups\/([\w-]+)\/(?:send-actions|queue\/[\w-]+|messages|interrupt|read|tasks(?:\/[\w-]+)?|project(?:\/[\w-]+)*|board(?:\/[\w-]+)*|activity|usage|room-shares|requests(?:\/[\w-]+)*)$/.exec(target);
   if (group) return { scope: "group", groupId: group[1]! };
@@ -544,6 +546,12 @@ export function cloudRouteDecision(method: string, targetRoute: string, scope: i
   if (SENTINEL_OWNER_ROUTE.test(targetRoute)) return sentinelCloudDecision(method, scope);
   // Remove deletes files for good: local desktop only, never a Cloud home (1.0.4 SL-H)
   if (targetRoute === "/api/storage/attachments/remove") return "deny";
+  if (method === "PUT" && /^\/api\/skills\/[^/]+\/every-bot$/.test(targetRoute) && scope !== "owner-desktop") return "deny";
+  const privateDeviceRead = method === "GET" && (
+    /^\/api\/bots\/[\w-]+\/mcp-servers$/.test(targetRoute)
+    || /^\/api\/threads\/[\w-]+\/skill-switch-review\/[\w-]+$/.test(targetRoute)
+  );
+  if (privateDeviceRead && !["owner-desktop", "owner-phone"].includes(scope)) return "deny";
   // A Voice Library add takes a voice slot on the owner's own ElevenLabs account: the paired owner desktop only,
   // never a phone or a browser, stepped up or not (C31, GrokBuild r1)
   if (["/api/tts/reply", "/api/tts/reply/session", "/api/tts/reply/cancel", "/api/tts/reply/target"].includes(targetRoute) && scope !== "owner-desktop") return "deny";

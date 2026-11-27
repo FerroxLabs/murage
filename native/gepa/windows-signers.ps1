@@ -12,6 +12,10 @@
 $script:MicrosoftRedistributables = @('VCRUNTIME140.dll', 'VCRUNTIME140_1.dll', 'MSVCP140.dll', 'MSVCP140_1.dll', 'MSVCP140_2.dll')
 $script:FerroxPublisher = 'Ferrox Labs, LLC'
 $script:MicrosoftPublisher = 'Microsoft Corporation'
+$script:MicrosoftSignerRootSha256 = @(
+    'DF545BF919A2439C36983B54CDFC903DFA4F37D3996D8D84B4C31EEC6F3C163E' # Microsoft Root Certificate Authority 2010
+    '847DF6A78497943F27FC72EB93F9A637320A02B561D0A91B09E87A7807ED7C61' # Microsoft Root Certificate Authority 2011
+)
 $script:CompatibilityPublisher = 'Microsoft Windows Software Compatibility Publisher'
 $script:CompatibilityRuntimeNames = @('VCRUNTIME140.dll', 'VCRUNTIME140_1.dll')
 
@@ -73,19 +77,43 @@ function Write-RedistributableDiagnostics([System.IO.FileInfo]$File, $Embedded) 
         (Get-FileHash -Algorithm SHA256 -LiteralPath $File.FullName).Hash, $File.Length)
 }
 
-# A Microsoft redistributable is admitted only with Microsoft's own embedded signature, validated either through that
-# signature (then timestamped) or through a Microsoft catalog that vouches for the same image bytes.
+function New-MicrosoftSignerChain {
+    return [System.Security.Cryptography.X509Certificates.X509Chain]::new()
+}
+
+function Test-MicrosoftSignerRoot([System.Security.Cryptography.X509Certificates.X509Certificate2]$Certificate) {
+    $chain = New-MicrosoftSignerChain
+    try {
+        $chain.ChainPolicy.DisableCertificateDownloads = $true
+        $chain.ChainPolicy.RevocationMode = [System.Security.Cryptography.X509Certificates.X509RevocationMode]::NoCheck
+        # Authenticode supplies the validity verdict, including timestamp handling. This chain supplies the root identity.
+        $chain.ChainPolicy.VerificationFlags = [System.Security.Cryptography.X509Certificates.X509VerificationFlags]::IgnoreNotTimeValid
+        if (-not $chain.Build($Certificate) -or $chain.ChainElements.Count -lt 2) { return $false }
+        $root = $chain.ChainElements[$chain.ChainElements.Count - 1].Certificate
+        return $script:MicrosoftSignerRootSha256 -ccontains $root.GetCertHashString([System.Security.Cryptography.HashAlgorithmName]::SHA256)
+    } finally { $chain.Dispose() }
+}
+
+# Microsoft's ordinary redistributables need an embedded signer and a valid, pinned Authenticode or catalog signer.
 function Assert-MicrosoftRedistributable([System.IO.FileInfo]$File) {
     $embedded = Get-EmbeddedPublisher $File.FullName
     if ($embedded -ceq $script:CompatibilityPublisher) { return Assert-PinnedCompatibilityRuntime $File }
     if ($embedded -ne $script:MicrosoftPublisher) { Write-RedistributableDiagnostics $File $embedded; throw "Microsoft redistributable without Microsoft's embedded signature: $($File.Name)" }
     $signature = Get-AuthenticodeSignature -LiteralPath $File.FullName
-    if ($signature.Status -ne 'Valid') { throw "Invalid Microsoft redistributable signature: $($File.Name)" }
-    $publisher = $signature.SignerCertificate.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false)
-    if ($signature.SignatureType -eq 'Catalog') {
-        if ($publisher -notin @($script:MicrosoftPublisher, 'Microsoft Windows')) { throw "Unexpected Microsoft redistributable catalog signer: $($File.Name)" }
-    } elseif ($publisher -ne $script:MicrosoftPublisher -or -not $signature.TimeStamperCertificate) { throw "Unexpected Microsoft redistributable signer: $($File.Name)" }
-    return $embedded
+    if ($signature.Status -ne 'Valid' -or -not $signature.SignerCertificate) { throw "Invalid Microsoft redistributable signature: $($File.Name)" }
+    $certificate = Get-EmbeddedCertificate $File.FullName
+    try {
+        if (-not $certificate -or $certificate.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false) -ne $script:MicrosoftPublisher) { throw "Microsoft redistributable without Microsoft's embedded signature: $($File.Name)" }
+        if ($signature.SignatureType -eq 'Catalog') {
+            $publisher = $signature.SignerCertificate.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false)
+            if ($publisher -notin @($script:MicrosoftPublisher, 'Microsoft Windows')) { throw "Unexpected Microsoft redistributable catalog signer: $($File.Name)" }
+            if (-not (Test-MicrosoftSignerRoot $signature.SignerCertificate)) { throw "Microsoft redistributable signer root is not pinned: $($File.Name)" }
+        } elseif ($signature.SignatureType -ne 'Authenticode' -or -not $signature.TimeStamperCertificate -or -not $certificate.Equals($signature.SignerCertificate)) {
+            throw "Unexpected Microsoft redistributable signer: $($File.Name)"
+        }
+        if (-not (Test-MicrosoftSignerRoot $certificate)) { throw "Microsoft redistributable signer root is not pinned: $($File.Name)" }
+        return $embedded
+    } finally { if ($certificate) { $certificate.Dispose() } }
 }
 
 # Single-valued subject attribute values for one OID; a multi-valued RDN anywhere in the subject is refused.
@@ -102,10 +130,11 @@ function Get-SubjectAttribute([System.Security.Cryptography.X509Certificates.X50
 # two pinned names directly in _internal (callers check the folder through Test-MicrosoftRedistributable), the exact
 # pinned bytes, and an embedded signer certificate (read from the file) whose subject is that CN with O=Microsoft
 # Corporation. Get-AuthenticodeSignature must then report Valid either as that timestamped embedded Authenticode signature
-# or as a Microsoft catalog (CN=Microsoft Windows or Microsoft Corporation, O=Microsoft Corporation) vouching for the same
+# or as a Microsoft catalog (SimpleName Microsoft Windows or Microsoft Corporation, O=Microsoft Corporation) vouching for the same
 # bytes. MAIN 23:22Z ruling: release run 44636264306 read the pinned VCRUNTIME140.dll as type=Catalog, signer Microsoft
 # Windows, while 44616560307 read the same bytes as Authenticode; the runner's catalog database varies, the pin does not.
-# The hash is read again after the signature so every verdict is about the same bytes.
+# The hash is checked again after signature validation. Separate path opens cannot establish continuity, so the
+# release runner must keep exclusive control of the staging tree throughout.
 function Test-PinnedSigner([System.Security.Cryptography.X509Certificates.X509Certificate2]$Certificate, [string[]]$CommonNames) {
     if (-not $Certificate) { return $false }
     $commonName = Get-SubjectAttribute $Certificate '2.5.4.3'
@@ -121,7 +150,15 @@ function Assert-PinnedCompatibilityRuntime([System.IO.FileInfo]$File) {
     $authenticode = $signature.SignatureType -eq 'Authenticode' -and $signature.TimeStamperCertificate
     if ($signature.Status -ne 'Valid' -or -not $signature.SignerCertificate -or -not ($authenticode -or $signature.SignatureType -eq 'Catalog')) { Write-RedistributableDiagnostics $File $script:CompatibilityPublisher; throw "Invalid pinned VC++ runtime signature: $($File.Name)" }
     if ($authenticode -and -not (Test-PinnedSigner $signature.SignerCertificate @($script:CompatibilityPublisher))) { Write-RedistributableDiagnostics $File $script:CompatibilityPublisher; throw "Unexpected pinned VC++ runtime signer: $($File.Name)" }
-    if (-not $authenticode -and -not (Test-PinnedSigner $signature.SignerCertificate @('Microsoft Windows', $script:MicrosoftPublisher))) { Write-RedistributableDiagnostics $File $script:CompatibilityPublisher; throw "Unexpected pinned VC++ runtime catalog signer: $($File.Name)" }
+    if (-not $authenticode) {
+        $catalogSigner = $signature.SignerCertificate
+        $publisher = $catalogSigner.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false)
+        $organization = Get-SubjectAttribute $catalogSigner '2.5.4.10'
+        if ($publisher -cnotin @('Microsoft Windows', $script:MicrosoftPublisher) -or $organization.Count -ne 1 -or $organization[0] -cne $script:MicrosoftPublisher) {
+            Write-RedistributableDiagnostics $File $script:CompatibilityPublisher
+            throw "Unexpected pinned VC++ runtime catalog signer: $($File.Name)"
+        }
+    }
     $embedded = Get-EmbeddedCertificate $File.FullName
     try { $embeddedOk = Test-PinnedSigner $embedded @($script:CompatibilityPublisher) } finally { if ($embedded) { $embedded.Dispose() } }
     if (-not $embeddedOk) { Write-RedistributableDiagnostics $File $script:CompatibilityPublisher; throw "Unexpected pinned VC++ runtime signer: $($File.Name)" }

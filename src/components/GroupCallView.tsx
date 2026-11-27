@@ -1,3 +1,4 @@
+import { isSkillSwitchAction } from "../../shared/skill-request";
 // Conference call mode — one microphone, several room members.
 //
 // Capture stays half-duplex for the same reason as one-to-one calls: the
@@ -897,7 +898,9 @@ export function GroupCall({
       };
       spokenIds.current.add(approval.message.id);
       const name = member?.name ?? approval.message.from?.name ?? "A channel member";
-      const skillPrompt = approval.message.card?.skillRequest?.action === "update"
+      const skillPrompt = isSkillSwitchAction(approval.message.card?.skillRequest?.action)
+        ? `${approval.message.card?.title} Open this chat to review the complete skill. You can say no to deny it.`
+        : approval.message.card?.skillRequest?.action === "update"
         ? `${name} wants to update a learned skill. Open the channel chat to review the complete skill before replacing the current version. You can say no to deny it.`
         : `${name} wants to enable a new learned skill. Open the channel chat to review the complete skill before enabling it. You can say no to deny it.`;
       // Rule 83c: with more than one waiting the count leads and every request is offered.

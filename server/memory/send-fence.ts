@@ -6,7 +6,7 @@
 // and left a module constant uninitialised in the memory worker). Its database is handed in by dispatch.ts when it loads.
 import type { DatabaseSync } from "node:sqlite";
 import { denyGeneration, fenceVerdict, preparedWindowIdentity, prepareWindowMemory, receiptMalformed, refsLookup } from "./deny-read.ts";
-import type { BuiltPrompt, LineageReader, LineageRef, LineageVerdict, TurnLineage } from "./lineage-types.ts";
+import { readsSettledView, type BuiltPrompt, type LineageReader, type LineageRef, type LineageVerdict, type MemoryRef, type TurnLineage } from "./lineage-types.ts";
 import { bindRetainedTurn, checkedOpenTurns, dropRetainedParents, refuseRetainedTurn, retainedTurnDatabase, type OpenTurn } from "./lineage-write.ts";
 import { LineageAllowance } from "./lineage-allowance.ts";
 import { sendFenceDeps } from "./send-fence-deps.ts";
@@ -38,6 +38,9 @@ export function drainMarkerForTurn(db: DatabaseSync): void {
  * recovery waits outside this read-only boundary for its pending obligation. */
 export function assertSendFence(built: BuiltPrompt, reader: LineageReader, db?: DatabaseSync): void {
   chargeReleaseWork();
+  // MAIN-RULING 2026-11-27T02:36:43Z REMOVAL: the owner's own direct turn (LineageReader.settled) was judged once, when its bundle and
+  // replay were built from the durable rows; it is sent as built. A forget committed while it runs applies from the next turn.
+  if (readsSettledView(reader)) return;
   // a prompt resting only on none(reason) parts holds nothing stored that a revoke could reach (fenceVerdict says the same; asked first so
   // such a send never needs the database)
   if (built.parts.length && built.parts.every(part => part.lineageOf.length > 0 && part.lineageOf.every(ref => ref.kind === "none"))) return;
@@ -124,6 +127,8 @@ function checkRetainedFence(turn: TurnLineage, db: DatabaseSync | undefined, byt
   }
   reserveRelease(members.map(open => open.budget!), { attempts: accounting === "release" ? 1 : 0, bytes: accounting === "release" ? bytes : 0, work: 1 });
   for (const open of members) {
+    // MAIN-RULING REMOVAL: nothing re-judges the owner's own direct turn at a release (assertSendFence above)
+    if (open.reader && readsSettledView(open.reader)) continue;
     const refs = prospective ?? open.parents;
     if (open.over) retainedRefusal(open, refs, { state: "checking", reason: "retained-over" });
     const allowance = LineageAllowance.tool();
@@ -295,11 +300,27 @@ function rememberPendingFence(verdict: LineageVerdict, refs: Iterable<LineageRef
     for (const ref of snapshot) {
       if (ref.kind === "line" || ref.kind === "prefix") threads.add(ref.threadId);
       else if (ref.kind === "receipt") for (const scope of ref.scopeIds) scopes.add(scope);
+      // 1.0.21 closer2 (C1): a memory ref reads its scope's window (deny-read.ts memoryPendingSince). One whose scope is unknown reads ANY
+      // window: it adds no target and waits for the paced tidy as before (fail closed; an unbounded any-scope pick was Astra H1)
+      else if (ref.kind === "memory") { const scope = memoryRefScope(file, ref.ref); if (scope) scopes.add(scope); }
     }
     pendingTargets.set(verdict, { threads: [...threads], scopes: [...scopes] });
   } catch { /* unable to capture: recovery stays closed */ }
 }
 const pendingTargets = new WeakMap<object, { threads: string[]; scopes: string[] }>();
+/** The scope a memory ref is read under, resolved as deny-read.ts memoryVerdict does: a record's row at its exact version or, unversioned,
+ * its latest; a source's stored row (by id); any other object its scopeId. null = unknown (no row, or an object with no scope). One indexed
+ * read, ids only; a failed read adds no target (the wait relies on the paced tidy, as before). */
+function memoryRefScope(db: DatabaseSync, ref: MemoryRef): string | null {
+  if (ref.kind !== "record" && ref.kind !== "source") return ref.scopeId ?? null;
+  try {
+    chargeReleaseWork();
+    const row = (ref.kind === "source" ? db.prepare("SELECT scope_id FROM memory_sources WHERE id=?").get(ref.id)
+      : ref.version ? db.prepare("SELECT scope_id FROM memory_records WHERE id=? AND version=?").get(ref.id, ref.version)
+      : db.prepare("SELECT scope_id FROM memory_records WHERE id=? ORDER BY version DESC LIMIT 1").get(ref.id)) as { scope_id?: unknown } | undefined;
+    return typeof row?.scope_id === "string" ? row.scope_id : null;
+  } catch { return null; }
+}
 /** The threads and scopes a checking:pending refusal's obligation reads (fence-pending.ts closes their pending rows first). */
 export function pendingFenceTargets(error: unknown): { threads: string[]; scopes: string[] } | undefined {
   if (!error || typeof error !== "object") return undefined;

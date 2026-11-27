@@ -3238,7 +3238,6 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
                   <SidebarSectionHeader
                     name={sectionLabel(id)}
                     collapsed={collapsed}
-                    count={(collapsed || fold.hidden.length > 0) && sectionBotItems.length ? sectionChiefItems.length + sectionBotItems.length : undefined}
                     attention={attention}
                     onToggle={layoutInteractive ? () => toggleSection(id) : undefined}
                     reorderable={layoutInteractive && sectionIds.length > 1}
@@ -3345,7 +3344,7 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
 
       {/* Footer. Below md the drawer runs to the bottom of the screen, so the
           last row owes the home indicator its inset. */}
-      <div data-update-popup-anchor="" ref={updatePopupAnchorRef} className={cn("pb-3 pt-2 max-md:pb-[calc(0.75rem+var(--inset-bottom))]", density === "icons" ? "px-2" : "px-3")}>
+      <div data-update-popup-anchor="" ref={updatePopupAnchorRef} className={cn("relative pb-3 pt-2 max-md:pb-[calc(0.75rem+var(--inset-bottom))]", density === "icons" ? "px-2" : "px-3")}>
         {/* Announcements: an info notice is a banner here; an important or
             security one opens as a card, after What's new has closed. */}
         <AnnouncementsHost desktop={desktop} request={api} showBanner={density !== "icons"} suspended={whatsNew.open} onNavigate={onNavigate} />

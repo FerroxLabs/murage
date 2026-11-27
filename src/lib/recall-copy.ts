@@ -1,8 +1,11 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Producer owner: recall-s1s2 (server readiness notices). Consumer owner: recall-smoke (localized chat and room notices).
+import { REPLY_MEMORY_CHANGED, REPLY_MEMORY_CHECK_FAILED } from "../../shared/memory-reply-copy";
 import { languageCode, t } from '@/lib/i18n';
 export function recallNoticeText(text: string): string | undefined {
+  if (text === REPLY_MEMORY_CHECK_FAILED) return t("memoryRecall.replyCheckFailed");
+  if (text === REPLY_MEMORY_CHANGED || /^Memory changed while .+ was starting, so this reply ran without remembered context\.$/.test(text)) return t("memoryRecall.replyMemoryChanged");
   if(text==='Memory is still catching up, so this reply did not use recalled memories.')return t('memoryRecall.held');
   if(text==='This reply is still being prepared, so this message was not sent. Send it again in a moment.')return t('memoryRecall.dispatchPending');
   // 1.0.20: producers write the Murage line below; this older wording is read only from rows stored by earlier builds.

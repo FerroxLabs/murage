@@ -1,5 +1,6 @@
 import { catchUpViewPage } from './recall-view-index.ts';
 import { recallViewHasScope, type RecallViewHandle } from './recall-view.ts';
+import { scopeSetOf } from './oneindex.ts';
 import { sourceDenied } from "./deny.ts";
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
@@ -251,6 +252,8 @@ function pickFromWindows(db: DatabaseSync, now: number): bigint | null {
 function claimOnce(worker: string, now: number, recentScopes: readonly string[] | RecallViewHandle | undefined, busyMs: number, exclude?: ClaimOptions["exclude"], recentWithinMs?: number, onlyJobId?: string): MemoryWork | null {
   // Idle guard: with nothing open this is one indexed probe, not a write transaction. A claim by id is its own probe (the primary key).
   if (onlyJobId === undefined && !database().prepare(MEMORY_CLAIM_SQL.anyOpen).get(now,now)) return null;
+  // ONEINDEX: a scope-set reader claims by its scopes (the index path below), never through a built view's job list.
+  if (recentScopes && !Array.isArray(recentScopes)) { const held=scopeSetOf(recentScopes as RecallViewHandle); if (held) recentScopes=held.set.scopes; }
   return transaction(db => {
     const meta = db.prepare("SELECT * FROM memory_meta WHERE id=1").get()!;
     if (!["capture","active"].includes(String(meta.mode))) return null;

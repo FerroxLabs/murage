@@ -38,7 +38,7 @@ Tags below are in `FerroxLabs/murage`, except Signal tags in `FerroxLabs/murage-
 | D031 | linux-musl-x64 engine | Publish the same 0.36.0-omb.2 release; retained unpackaged musl pin. | OPEN-MAIN-PUBLICATION |
 | D032 | linux-x64 engine | Publish the same 0.36.0-omb.2 release before Linux package preparation. | OPEN-MAIN-PUBLICATION |
 | D033 | win32-x64 engine | Publish `browser-engine-v0.36.0-omb.3` before Windows package preparation; asset `agent-browser-win32-x64-0.36.0-omb.3.exe`. | OPEN-MAIN-PUBLICATION |
-| D034 | desktop Chromium darwin-arm64 | No GitHub release to publish. Use the existing pinned Chrome for Testing 152.0.7977.82 mac-arm64 ZIP during package preparation. | Existing FIXED |
+| D034 | desktop Chromium darwin-arm64 | No GitHub release to publish. Use the existing pinned Chrome for Testing 158.0.8127.36 mac-arm64 ZIP during package preparation. | Existing FIXED |
 | D035 | desktop Chromium darwin-x64 | Same upstream version, mac-x64 ZIP, during package preparation. | Existing FIXED |
 | D036 | desktop Chromium linux-x64 | Same upstream version, linux64 ZIP, during package preparation. | Existing FIXED |
 | D037 | desktop Chromium win32-x64 | Same upstream version, win64 ZIP, during package preparation. | Existing FIXED |

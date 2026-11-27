@@ -5,8 +5,8 @@
     "bot": 39,
     "botIndexed": 39,
     "dataSetting": 39,
-    "controlAnchors": 68,
-    "dynamicControlAnchors": 16
+    "controlAnchors": 69,
+    "dynamicControlAnchors": 15
   },
   "dataSetting": [
     "bot.access.app-access",
@@ -95,6 +95,7 @@
     "room-routing-label",
     "room-turn-timeout",
     "script-access-heading",
+    "search-keys-heading",
     "search-settings-heading",
     "setup-heading",
     "shortcuts-heading",
@@ -299,6 +300,10 @@
     {
       "anchor": "script-access-heading",
       "owner": "companion.script-access"
+    },
+    {
+      "anchor": "search-keys-heading",
+      "owner": "webSearch.provider-keys"
     },
     {
       "anchor": "search-settings-heading",
@@ -735,6 +740,156 @@
       "default": false,
       "source": "src/components/CallsSettings.tsx:88",
       "modelControl": "off-today"
+    },
+    {
+      "card": "connections.phone-calls",
+      "control": "Voice account key (field + Save)",
+      "kind": "password",
+      "key": "window.muragebox.phoneKey.save(value) (desktop bridge, handed to server)",
+      "default": "",
+      "source": "src/components/PhoneCallsSettings.tsx:131-135",
+      "modelControl": "voice-account-key"
+    },
+    {
+      "card": "connections.phone-calls",
+      "control": "Remove key",
+      "kind": "button",
+      "key": "window.muragebox.phoneKey.remove()",
+      "default": null,
+      "source": "src/components/PhoneCallsSettings.tsx:127",
+      "modelControl": "voice-account-key"
+    },
+    {
+      "card": "connections.phone-calls",
+      "control": "Find numbers",
+      "kind": "button",
+      "key": "POST /api/phone-calls/setup {}",
+      "default": null,
+      "source": "src/components/PhoneCallsSettings.tsx:174",
+      "modelControl": "find-numbers"
+    },
+    {
+      "card": "connections.phone-calls",
+      "control": "Phone number radios",
+      "kind": "choice",
+      "key": "PUT /api/phone-calls/settings {phoneNumberId}",
+      "default": "",
+      "source": "src/components/PhoneCallsSettings.tsx:180",
+      "modelControl": null
+    },
+    {
+      "card": "connections.phone-calls",
+      "control": "AI line (checkbox + own words)",
+      "kind": "composite",
+      "key": "PUT /api/phone-calls/settings {aiLine:{on, edits[lang]}}",
+      "default": {
+        "on": true,
+        "edits": {}
+      },
+      "source": "src/components/PhoneCallsSettings.tsx:228-233",
+      "modelControl": null
+    },
+    {
+      "card": "connections.phone-calls",
+      "control": "Recording notice line (checkbox + own words)",
+      "kind": "composite",
+      "key": "PUT /api/phone-calls/settings {notice:{on, edits[lang]}}",
+      "default": {
+        "on": true,
+        "edits": {}
+      },
+      "source": "src/components/PhoneCallsSettings.tsx:228-233",
+      "modelControl": null
+    },
+    {
+      "card": "connections.phone-calls",
+      "control": "Your name",
+      "kind": "text",
+      "key": "PUT /api/phone-calls/settings {ownerName} (max 80)",
+      "default": "",
+      "source": "src/components/PhoneCallsSettings.tsx:197",
+      "modelControl": "owner-name"
+    },
+    {
+      "card": "connections.phone-calls",
+      "control": "Language",
+      "kind": "select",
+      "key": "PUT /api/phone-calls/settings {language}",
+      "default": "auto",
+      "source": "src/components/PhoneCallsSettings.tsx:201",
+      "modelControl": null
+    },
+    {
+      "card": "connections.phone-calls",
+      "control": "Longest call, minutes",
+      "kind": "number",
+      "key": "PUT /api/phone-calls/settings {maxSeconds} (minutes x 60, 1-60)",
+      "default": 300,
+      "source": "src/components/PhoneCallsSettings.tsx:208",
+      "modelControl": "max-minutes"
+    },
+    {
+      "card": "connections.phone-calls",
+      "control": "Record audio",
+      "kind": "switch",
+      "key": "PUT /api/phone-calls/settings {recordAudio}",
+      "default": false,
+      "source": "src/components/PhoneCallsSettings.tsx:215",
+      "modelControl": "record-audio"
+    },
+    {
+      "card": "connections.phone-calls",
+      "control": "Save",
+      "kind": "button",
+      "key": "PUT /api/phone-calls/settings (whole form)",
+      "default": null,
+      "source": "src/components/PhoneCallsSettings.tsx:217",
+      "modelControl": "save"
+    },
+    {
+      "card": "connections.phone-calls",
+      "control": "Older scheduled calls list + Cancel",
+      "kind": "list",
+      "key": "POST /api/phone-calls/:id/cancel",
+      "default": null,
+      "source": "src/components/PhoneCallsSettings.tsx:240-256",
+      "modelControl": "upcoming"
+    },
+    {
+      "card": "connections.phone-calls",
+      "control": "Recent calls list (status, cost, length) + Cancel",
+      "kind": "list",
+      "key": "GET /api/phone-calls; POST /api/phone-calls/:id/cancel",
+      "default": null,
+      "source": "src/components/PhoneCallsSettings.tsx:330-345",
+      "modelControl": "past"
+    },
+    {
+      "card": "connections.phone-calls",
+      "control": "Show / Hide transcript",
+      "kind": "button",
+      "key": "none (local expand)",
+      "default": null,
+      "source": "src/components/PhoneCallsSettings.tsx:346",
+      "modelControl": "past"
+    },
+    {
+      "card": "connections.phone-calls",
+      "control": "Share transcript with bot",
+      "kind": "button",
+      "key": "POST /api/phone-calls/:id/share",
+      "default": null,
+      "source": "src/components/PhoneCallsSettings.tsx:347",
+      "modelControl": "past"
+    },
+    {
+      "card": "connections.phone-calls",
+      "control": "Ask {chief}",
+      "kind": "button",
+      "key": "none (prefills a chat draft)",
+      "default": null,
+      "source": "src/components/PhoneCallsSettings.tsx:76",
+      "modelControl": "ask-bot"
     },
     {
       "card": "botDefaults.tool-calls",
@@ -2092,15 +2247,24 @@
       "kind": "select",
       "key": "config.webSearch.provider via PUT /api/config {webSearch:{provider}} (engine|auto|flux|tavily|exa|firecrawl|off)",
       "default": "engine",
-      "source": "src/components/SearchSettings.tsx:60-70",
+      "source": "src/components/SearchSettings.tsx",
       "modelControl": "service"
+    },
+    {
+      "card": "webSearch.search",
+      "control": "Allow Murage to read web pages",
+      "kind": "switch",
+      "key": "config.webSearch.readEnabled via PUT /api/config",
+      "default": "on unless search is off",
+      "source": "src/components/SearchSettings.tsx",
+      "modelControl": "read-pages"
     },
     {
       "card": "webSearch.images",
       "control": "Allow image requests",
       "kind": "switch",
       "key": "POST /api/images/settings {enabled}",
-      "default": false,
+      "default": "on when a route exists",
       "source": "src/components/ImageSettings.tsx:201",
       "modelControl": "on"
     },
@@ -2319,156 +2483,6 @@
       "default": null,
       "source": "src/components/BotEmailSettings.tsx:60-110",
       "modelControl": null
-    },
-    {
-      "card": "connections.phone-calls",
-      "control": "Voice account key (field + Save)",
-      "kind": "password",
-      "key": "window.muragebox.phoneKey.save(value) (desktop bridge, handed to server)",
-      "default": "",
-      "source": "src/components/PhoneCallsSettings.tsx:131-135",
-      "modelControl": "voice-account-key"
-    },
-    {
-      "card": "connections.phone-calls",
-      "control": "Remove key",
-      "kind": "button",
-      "key": "window.muragebox.phoneKey.remove()",
-      "default": null,
-      "source": "src/components/PhoneCallsSettings.tsx:127",
-      "modelControl": "voice-account-key"
-    },
-    {
-      "card": "connections.phone-calls",
-      "control": "Find numbers",
-      "kind": "button",
-      "key": "POST /api/phone-calls/setup {}",
-      "default": null,
-      "source": "src/components/PhoneCallsSettings.tsx:174",
-      "modelControl": "find-numbers"
-    },
-    {
-      "card": "connections.phone-calls",
-      "control": "Phone number radios",
-      "kind": "choice",
-      "key": "PUT /api/phone-calls/settings {phoneNumberId}",
-      "default": "",
-      "source": "src/components/PhoneCallsSettings.tsx:180",
-      "modelControl": null
-    },
-    {
-      "card": "connections.phone-calls",
-      "control": "AI line (checkbox + own words)",
-      "kind": "composite",
-      "key": "PUT /api/phone-calls/settings {aiLine:{on, edits[lang]}}",
-      "default": {
-        "on": true,
-        "edits": {}
-      },
-      "source": "src/components/PhoneCallsSettings.tsx:228-233",
-      "modelControl": null
-    },
-    {
-      "card": "connections.phone-calls",
-      "control": "Recording notice line (checkbox + own words)",
-      "kind": "composite",
-      "key": "PUT /api/phone-calls/settings {notice:{on, edits[lang]}}",
-      "default": {
-        "on": true,
-        "edits": {}
-      },
-      "source": "src/components/PhoneCallsSettings.tsx:228-233",
-      "modelControl": null
-    },
-    {
-      "card": "connections.phone-calls",
-      "control": "Your name",
-      "kind": "text",
-      "key": "PUT /api/phone-calls/settings {ownerName} (max 80)",
-      "default": "",
-      "source": "src/components/PhoneCallsSettings.tsx:197",
-      "modelControl": "owner-name"
-    },
-    {
-      "card": "connections.phone-calls",
-      "control": "Language",
-      "kind": "select",
-      "key": "PUT /api/phone-calls/settings {language}",
-      "default": "auto",
-      "source": "src/components/PhoneCallsSettings.tsx:201",
-      "modelControl": null
-    },
-    {
-      "card": "connections.phone-calls",
-      "control": "Longest call, minutes",
-      "kind": "number",
-      "key": "PUT /api/phone-calls/settings {maxSeconds} (minutes x 60, 1-60)",
-      "default": 300,
-      "source": "src/components/PhoneCallsSettings.tsx:208",
-      "modelControl": "max-minutes"
-    },
-    {
-      "card": "connections.phone-calls",
-      "control": "Record audio",
-      "kind": "switch",
-      "key": "PUT /api/phone-calls/settings {recordAudio}",
-      "default": false,
-      "source": "src/components/PhoneCallsSettings.tsx:215",
-      "modelControl": "record-audio"
-    },
-    {
-      "card": "connections.phone-calls",
-      "control": "Save",
-      "kind": "button",
-      "key": "PUT /api/phone-calls/settings (whole form)",
-      "default": null,
-      "source": "src/components/PhoneCallsSettings.tsx:217",
-      "modelControl": "save"
-    },
-    {
-      "card": "connections.phone-calls",
-      "control": "Older scheduled calls list + Cancel",
-      "kind": "list",
-      "key": "POST /api/phone-calls/:id/cancel",
-      "default": null,
-      "source": "src/components/PhoneCallsSettings.tsx:240-256",
-      "modelControl": "upcoming"
-    },
-    {
-      "card": "connections.phone-calls",
-      "control": "Recent calls list (status, cost, length) + Cancel",
-      "kind": "list",
-      "key": "GET /api/phone-calls; POST /api/phone-calls/:id/cancel",
-      "default": null,
-      "source": "src/components/PhoneCallsSettings.tsx:330-345",
-      "modelControl": "past"
-    },
-    {
-      "card": "connections.phone-calls",
-      "control": "Show / Hide transcript",
-      "kind": "button",
-      "key": "none (local expand)",
-      "default": null,
-      "source": "src/components/PhoneCallsSettings.tsx:346",
-      "modelControl": "past"
-    },
-    {
-      "card": "connections.phone-calls",
-      "control": "Share transcript with bot",
-      "kind": "button",
-      "key": "POST /api/phone-calls/:id/share",
-      "default": null,
-      "source": "src/components/PhoneCallsSettings.tsx:347",
-      "modelControl": "past"
-    },
-    {
-      "card": "connections.phone-calls",
-      "control": "Ask {chief}",
-      "kind": "button",
-      "key": "none (prefills a chat draft)",
-      "default": null,
-      "source": "src/components/PhoneCallsSettings.tsx:76",
-      "modelControl": "ask-bot"
     },
     {
       "card": "connections.mcp",
@@ -4393,6 +4407,19 @@
       }
     },
     {
+      "id": "connections.phone-calls",
+      "section": "calls",
+      "anchor": "phone-calls-heading",
+      "advanced": false,
+      "surface": "desktop",
+      "label": "Phone calls",
+      "home": {
+        "page": "calls",
+        "card": "calls.outbound",
+        "mode": "Advanced"
+      }
+    },
+    {
       "id": "botDefaults.tool-calls",
       "section": "botDefaults",
       "anchor": "tool-calls-heading",
@@ -4896,19 +4923,6 @@
       "home": {
         "page": "connections",
         "card": "connections.bot-email",
-        "mode": "Advanced"
-      }
-    },
-    {
-      "id": "connections.phone-calls",
-      "section": "connections",
-      "anchor": "phone-calls-heading",
-      "advanced": false,
-      "surface": "desktop",
-      "label": "Phone calls",
-      "home": {
-        "page": "calls",
-        "card": "calls.outbound",
         "mode": "Advanced"
       }
     },

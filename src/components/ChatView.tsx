@@ -90,6 +90,7 @@ import { toolFailureSummary } from "../../shared/tool-activity";
 import { resourceWaitLabel } from "@/lib/resource-wait";
 import { liveActivityLabel, modelStillThinking, turnStatusLabel } from "@/lib/live-activity";
 import { ChatMarkdown } from "./ChatMarkdown";
+import { RawMarkdownToggle } from "./RawMarkdownToggle";
 import { LiveReplyBubble, useStreamPaint } from "./LiveReplyBubble";
 import { streamPaintText } from "@/lib/stream-paint";
 import { OptionCard, shouldHideOnboardingCard, permissionCardRenderable } from "./OptionCard";
@@ -867,7 +868,7 @@ function Bubble({
                   className={text ? "justify-start" : "mb-0 justify-start"}
                 />
               ) : null}
-              {text ? <ChatMarkdown text={text} questionCards={questionCards} scope={{ botId: bot.id, threadId: bot.threadId }} /> : null}
+              {text ? <RawMarkdownToggle text={text} questionCards={questionCards} scope={{ botId: bot.id, threadId: bot.threadId }} /> : null}
               {message.artifactIds?.length ? <ArtifactCards ids={message.artifactIds} voiceNote={message.role === "bot" ? { threadId: bot.threadId, messageId: message.id } : undefined} /> : null}
               {message.kind === "text" && <ServedModelNote served={message.servedModel} />}
               {message.withheldFromBots && (
@@ -984,13 +985,14 @@ function ActivityChip({ message, botName }: { message: Message; botName: string 
   // bot⇄bot comm chip: opens the channel where the exchange lives
   const comm = message.comm;
   if (comm) {
+    const commFailed = tool.ok === false;
     if (commChipAction({ phone: isPhoneClient(), groupId: comm.groupId, groups: groupVisible ? [{ id: comm.groupId }] : [] }) === "blocked") {
       return (
         <div className="flex justify-start">
           <div
             aria-disabled="true"
             title={`This conversation between ${botName} and ${comm.withName} is only on your Mac.`}
-            className={cn(CHIP, "cursor-default text-left text-ink-secondary")}
+            className={cn(CHIP, "cursor-default text-left", commFailed ? "text-danger" : "text-ink-secondary")}
           >
             <span className="shrink-0">
               <CommAvatar comm={comm} bots={peer ? [peer] : []} />
@@ -1005,7 +1007,7 @@ function ActivityChip({ message, botName }: { message: Message; botName: string 
         <button
           onClick={() => dispatch({ type: "select", id: comm.groupId })}
           title={`Open the conversation with ${comm.withName}`}
-          className={cn(CHIP, "text-left text-ink-secondary hover:bg-raised hover:text-ink")}
+          className={cn(CHIP, "text-left hover:bg-raised", commFailed ? "text-danger" : "text-ink-secondary hover:text-ink")}
         >
           <span className="shrink-0">
             <CommAvatar comm={comm} bots={peer ? [peer] : []} />

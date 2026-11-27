@@ -107,7 +107,7 @@ it("a3: 300 queued jobs drain on a busy Mac while a turn starts every 10 s (each
   expect(activeJobs()).toBe(0);
   expect(count(f.db, "SELECT count(*) AS n FROM memory_deny_pending")).toBe(0);
   // privacy: every revoked line took its permanent mark
-  expect(count(f.db, "SELECT count(DISTINCT revoke_id) AS n FROM memory_deny_line")).toBe(JOBS);
+  expect(count(f.db, "SELECT count(DISTINCT revoke_id) AS n FROM memory_deny_point")).toBe(JOBS);
   for (const id of [1, 150, JOBS]) expect(lineVerdict(`line-${id}`)).toBe("withheld");
 }, 300_000);
 
@@ -454,4 +454,66 @@ it("backlog, a live turn waiting on the fence: the runner has the full ledger an
   expect(closing).toBeGreaterThan(0);
   expect(memoryRevocationStats.markerYields).toBe(0); // not slowed for the waiting turn
   expect(revokeWriteMeter.paceDated).toBeLessThanOrEqual(2 * (REVOKE_WRITE_BUDGET.bytesPerMinute + 2 * (REVOKE_PACE_COMMIT.rows + marker.MARKER_STEP_RESERVE) * revokeChangeCeiling(f.db)));
+}, 600_000);
+
+// q1023-ownerfence (MAIN-RULING 2026-11-27T02:36:43Z: 55.5 MiB written in a turn minute on the real copy against the 50 MiB gate): closing
+// work beside a live turn keeps a measured minute, REVOKE_CLOSING_PACE (40 MiB in the app). The pace is scaled down here so this fixture's
+// walk reaches it: through the real runner, no wall-clock minute of measured drain bytes reaches twice the pace (its own room plus copies dated from the minute before), and
+// the queue still drains. (Read through the module namespace: a build without the pace has nothing to scale, and its walk is unpaced.)
+it("OWNERFENCE-PACE backlog, a turn live throughout: closing work's measured bytes stay inside the closing pace every minute", async () => {
+  seedBacklog();
+  const budget = await import("./revoke-budget.ts") as { REVOKE_CLOSING_PACE?: { bytesPerMinute: number } };
+  const pace = Number(process.env.OWNERFENCE_PACE ?? 1024 * 1024), prior = budget.REVOKE_CLOSING_PACE?.bytesPerMinute;
+  if (budget.REVOKE_CLOSING_PACE) budget.REVOKE_CLOSING_PACE.bytesPerMinute = pace;
+  const minutes: number[] = [];
+  let last = 0, closing = 0;
+  try {
+    await runRunner(3, () => true, second => {
+      if (revokeBacklogBurst()) closing++;
+      if (second % 60 === 59) { minutes.push(revokeWriteMeter.paceDated - last); last = revokeWriteMeter.paceDated; }
+    });
+  } finally { if (budget.REVOKE_CLOSING_PACE && prior !== undefined) budget.REVOKE_CLOSING_PACE.bytesPerMinute = prior; }
+  // a minute holds what the pace admitted in it plus copy halves dated into it from the minute before: at most one more pace
+  const excess = pace;
+  console.log(`OWNERFENCE-PACE pace=${pace} excess=${excess} minutes=${minutes.join(",")} closingSeconds=${closing} left=${activeJobs()}`);
+  expect(closing).toBeGreaterThan(0);
+  expect(Math.max(...minutes), "a minute of closing work passed the closing pace").toBeLessThan(pace + excess);
+  expect(BACKLOG - activeJobs()).toBeGreaterThan(0);
+}, 600_000);
+
+// q1023-leftout (MAIN-RULING 2026-11-27T02:36:43Z; real copy c18a83804d: 110 MiB written in a turn minute against the 50 MiB gate, 4 MiB in an
+// idle one): closing work on a minute that is not idle, with no turn waiting on a window, keeps a wall-clock budget of its own commits' log
+// bytes (REVOKE_LIVE_CLOSING, 16 MiB in the app). Scaled down here so this fixture's walk reaches it, through the real runner with a turn
+// live throughout. Own bytes = half of what endRevokeMeasure metered (it meters each commit as write + copy). A minute holds the budget plus
+// at most the commit that crossed it. (Read through the module namespace: a build without the budget has nothing to scale.)
+const LIVE_CAP = 512 * 1024;
+async function liveClosingMinutes(waiter: boolean): Promise<{ minutes: number[]; closing: number; waits: number }> {
+  seedBacklog();
+  const budget = await import("./revoke-budget.ts") as { REVOKE_LIVE_CLOSING?: { bytesPerMinute: number } };
+  const prior = budget.REVOKE_LIVE_CLOSING?.bytesPerMinute;
+  if (budget.REVOKE_LIVE_CLOSING) budget.REVOKE_LIVE_CLOSING.bytesPerMinute = LIVE_CAP;
+  const done = waiter ? noteFenceWaiter() : () => {};
+  const minutes: number[] = [];
+  const own = () => (revokeWriteMeter.paceMeasured + revokeWriteMeter.paceUnmeasured) / 2;
+  let last = 0, closing = 0;
+  try {
+    await runRunner(3, () => true, second => {
+      if (revokeBacklogBurst()) closing++;
+      if (second % 60 === 59) { minutes.push(own() - last); last = own(); }
+    });
+  } finally { done(); if (budget.REVOKE_LIVE_CLOSING && prior !== undefined) budget.REVOKE_LIVE_CLOSING.bytesPerMinute = prior; }
+  return { minutes, closing, waits: (memoryRevocationStats as { liveClosingWaits?: number }).liveClosingWaits ?? 0 };
+}
+it("LEFTOUT-LIVE backlog, a turn live throughout and no reader waiting: closing commits' own log bytes stay inside the live closing budget every minute, and the queue still drains", async () => {
+  const run = await liveClosingMinutes(false);
+  console.log(`LEFTOUT-LIVE cap=${LIVE_CAP} minutes=${run.minutes.join(",")} closingSeconds=${run.closing} waits=${run.waits} left=${activeJobs()}`);
+  expect(run.closing).toBeGreaterThan(0);
+  expect(Math.max(...run.minutes), "a minute of closing work beside a turn passed the live closing budget").toBeLessThanOrEqual(1.5 * LIVE_CAP);
+  expect(BACKLOG - activeJobs()).toBeGreaterThan(0);
+}, 600_000);
+it("LEFTOUT-LIVE twin, a turn waiting on a window: its walk is never held to the live closing budget", async () => {
+  const run = await liveClosingMinutes(true);
+  console.log(`LEFTOUT-LIVE-WAITER cap=${LIVE_CAP} minutes=${run.minutes.join(",")} closingSeconds=${run.closing} waits=${run.waits} left=${activeJobs()}`);
+  expect(run.waits).toBe(0);
+  expect(Math.max(...run.minutes), "a waited walk was held to the live closing budget").toBeGreaterThan(4 * LIVE_CAP);
 }, 600_000);

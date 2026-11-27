@@ -132,6 +132,65 @@ export function seedRecallFixture(api) {
   return { db, records: records.map(({ wasText, ...record }) => record), allowed, denied, view: access.view, access };
 }
 
+const workerProgress = trail => `Worker messages: ${trail.length ? collapse(trail) : "(none)"}`;
+
+export function startProbeWorker(workerPath, { cwd, env = process.env, execArgv = [], onOutput, output, trail = [], settled = [] }) {
+  const progress = () => workerProgress(trail);
+  const forkedAt = Date.now();
+  const child = fork(workerPath, [], { cwd, execPath: process.execPath, execArgv, env, stdio: ["ignore", "pipe", "pipe", "ipc"] });
+  const mailbox = [];
+  // Each waiting call has its own waker: a recall cut by searchMemory's cutoff may still be waiting when the next one starts.
+  const wakers = new Set();
+  const wake = () => { for (const waker of [...wakers]) waker(); };
+  // Progress for a failure report: every message the worker sent, with the time since the probe forked it.
+  child.on("message", message => {
+    trail.push(`${message?.type ?? "?"}@${Date.now() - forkedAt}ms`);
+    if (trail.length > 400) trail.splice(1, trail.length - 400);
+    try { if (answerHelperProtocol(child, message, settled)) return; } catch (error) { mailbox.push({ type: "spawn-error", reason: `protocol answer failed: ${error.message}` }); }
+    mailbox.push(message); wake();
+  });
+  child.on("exit", () => wake());
+  child.on("error", error => { mailbox.push({ type: "spawn-error", reason: error.message }); wake(); });
+  child.stdout.on("data", onOutput);
+  child.stderr.on("data", onOutput);
+  child.wait = async (type, requestId, timeout = 120000, signal) => {
+    const deadline = Date.now() + timeout;
+    for (;;) {
+      if (signal?.aborted) throw Error(`Stopped waiting for ${type}`);
+      const error = mailbox.find(message => ["error", "index-error", "spawn-error"].includes(message.type));
+      if (error) throw Error(`Worker failure: ${JSON.stringify(error)}\n${output()}`);
+      const position = mailbox.findIndex(message => message.type === type && (!requestId || message.requestId === requestId));
+      if (position >= 0) return mailbox.splice(position, 1)[0];
+      if (child.exitCode !== null || child.signalCode !== null) throw Error(`Worker exited waiting for ${type}: ${child.exitCode}/${child.signalCode}\n${output()}`);
+      if (Date.now() >= deadline) throw Error(`Worker timed out waiting for ${type}\n${progress()}\n${output()}`);
+      await new Promise(done => {
+        const waker = () => { clearTimeout(timer); wakers.delete(waker); done(); };
+        const timer = setTimeout(waker, Math.min(250, deadline - Date.now()));
+        wakers.add(waker);
+      });
+    }
+  };
+  return child;
+}
+
+export async function attemptProbeRecall(worker, api, access, nextRequestId, text) {
+  let raw;
+  const bridge = { async search(input, signal) {
+    const requestId = nextRequestId();
+    worker.send({ type: "query", requestId, input });
+    const cut = new Promise((_, reject) => signal?.addEventListener("abort", () => {
+      if (worker?.connected) worker.send({ type: "cancel", requestId });
+      reject(Error("MEMORY_QUERY_DEADLINE"));
+    }, { once: true }));
+    cut.catch(() => {});
+    ({ result: raw } = await Promise.race([worker.wait("query-result", requestId, 120000, signal), cut]));
+    return raw;
+  } };
+  api.clearMemorySearchCache();
+  const answer = await api.searchMemory(text, access, bridge, { allowance: api.LineageAllowance.tool(), caller: "tool" });
+  return { raw, answer };
+}
+
 async function probe(configPath) {
   const config = JSON.parse(readFileSync(configPath, "utf8"));
   const schemaPath = [config.schemaModule, join(config.server, "server/memory/schema.js"), join(config.server, "memory/schema.js")].filter(Boolean).find(existsSync);
@@ -165,7 +224,7 @@ async function probe(configPath) {
   // Recalls the helper answered only after one or more cutoff misses (recallUntilAnswered), reported with the result.
   const cutoffs = [];
   const trail = [], settled = [];
-  const progress = () => `Worker messages: ${trail.length ? collapse(trail) : "(none)"}`;
+  const progress = () => workerProgress(trail);
   // On the harness deadline, reap the task-owned worker before the parent removes its fixture.
   const terminate = async () => {
     console.error(`Probe hit the harness deadline after: ${checks.at(-1) ?? "no check"}\n${progress()}\nWorker output:\n${workerOutput || "(none)"}`);
@@ -176,45 +235,11 @@ async function probe(configPath) {
   };
   process.once("SIGTERM", terminate);
 
-  function start() {
-    const forkedAt = Date.now();
-    const child = fork(workerPath, [], { cwd: config.root, execPath: process.execPath, execArgv: [], env: process.env, stdio: ["ignore", "pipe", "pipe", "ipc"] });
-    const mailbox = [];
-    // Each waiting call has its own waker: a recall cut by searchMemory's cutoff may still be waiting when the next one starts.
-    const wakers = new Set();
-    const wake = () => { for (const waker of [...wakers]) waker(); };
-    // Progress for a failure report: every message the worker sent, with the time since the probe forked it.
-    child.on("message", message => {
-      trail.push(`${message?.type ?? "?"}@${Date.now() - forkedAt}ms`);
-      if (trail.length > 400) trail.splice(1, trail.length - 400);
-      try { if (answerHelperProtocol(child, message, settled)) return; } catch (error) { mailbox.push({ type: "spawn-error", reason: `protocol answer failed: ${error.message}` }); }
-      mailbox.push(message); wake();
-    });
-    child.on("exit", () => wake());
-    child.on("error", error => { mailbox.push({ type: "spawn-error", reason: error.message }); wake(); });
-    child.stdout.on("data", data => { workerOutput = (workerOutput + data).slice(-16000); });
-    child.stderr.on("data", data => { workerOutput = (workerOutput + data).slice(-16000); });
-    child.wait = async (type, requestId, timeout = 120000, signal) => {
-      const deadline = Date.now() + timeout;
-      for (;;) {
-        if (signal?.aborted) throw Error(`Stopped waiting for ${type}`);
-        const error = mailbox.find(message => ["error", "index-error", "spawn-error"].includes(message.type));
-        if (error) throw Error(`Worker failure: ${JSON.stringify(error)}\n${workerOutput}`);
-        const position = mailbox.findIndex(message => message.type === type && (!requestId || message.requestId === requestId));
-        if (position >= 0) return mailbox.splice(position, 1)[0];
-        if (child.exitCode !== null || child.signalCode !== null) throw Error(`Worker exited waiting for ${type}: ${child.exitCode}/${child.signalCode}\n${workerOutput}`);
-        if (Date.now() >= deadline) throw Error(`Worker timed out waiting for ${type}\n${progress()}\n${workerOutput}`);
-        await new Promise(done => {
-          const waker = () => { clearTimeout(timer); wakers.delete(waker); done(); };
-          const timer = setTimeout(waker, Math.min(250, deadline - Date.now()));
-          wakers.add(waker);
-        });
-      }
-    };
-    return child;
-  }
   async function initialize() {
-    worker = start();
+    worker = startProbeWorker(workerPath, {
+      cwd: config.root, trail, settled, output: () => workerOutput,
+      onOutput: data => { workerOutput = (workerOutput + data).slice(-16000); },
+    });
     await worker.wait("ready");
     worker.send({ type: "init", indexPath, authorityPath, modelDirectory: config.model, manifest });
     return worker.wait("initialised");
@@ -253,25 +278,8 @@ async function probe(configPath) {
   // readable.ts. The answer must be exactly gold: no denied scope, no deleted record, no record of a deleted source.
   // A helper that misses searchMemory's cutoff is told to drop the query (the worker's "cancel"), and the smoke asks again
   // (recallUntilAnswered); the answer it finally checks is one the worker gave.
-  async function attempt(text) {
-    let raw;
-    const bridge = { async search(input, signal) {
-      const requestId = `query-${++sequence}`;
-      worker.send({ type: "query", requestId, input });
-      const cut = new Promise((_, reject) => signal?.addEventListener("abort", () => {
-        if (worker?.connected) worker.send({ type: "cancel", requestId });
-        reject(Error("MEMORY_QUERY_DEADLINE"));
-      }, { once: true }));
-      cut.catch(() => {});
-      ({ result: raw } = await Promise.race([worker.wait("query-result", requestId, 120000, signal), cut]));
-      return raw;
-    } };
-    api.clearMemorySearchCache();
-    const answer = await api.searchMemory(text, access, bridge, { allowance: api.LineageAllowance.tool(), caller: "tool" });
-    return { raw, answer };
-  }
   async function query(text) {
-    const { raw, answer, cutoffRetries } = await recallUntilAnswered(() => attempt(text));
+    const { raw, answer, cutoffRetries } = await recallUntilAnswered(() => attemptProbeRecall(worker, api, access, () => `query-${++sequence}`, text));
     cutoffs.push({ text, retries: cutoffRetries });
     assert(!raw.degradedReason, `Query degraded: ${raw.degradedReason}`);
     assert(!answer.degradedReason && !answer.partial, `Recall degraded: ${answer.degradedReason ?? "partial"}`);

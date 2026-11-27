@@ -361,7 +361,7 @@ it.each(["empty", "child-started", "unknown"])("a waiting setup inherits the war
   const stopped = new Error("stopped");
   const run = new Function("relaunch", "prewarming", "threadId", "turnId", "stopGate", "e", "active", "setupEnds",
     "return (async () => {" + stripTypeScriptTypes(source.slice(from, to)) + "})();");
-  await expect(run(false, { has: () => true, wait: async () => { warm.mcp = state === "child-started"; } }, "thread", "waiting",
+  await expect(run(false, { has: () => true, claim: async () => { warm.mcp = state === "child-started"; return true; } }, "thread", "waiting",
     { step: async (_entry: unknown, pending: Promise<void>) => { await pending; throw stopped; } }, {},
     new Map([["thread", { turnId: "warm" }]]), records)).rejects.toBe(stopped);
   expect(waiting.mcp).toBe(state !== "empty");

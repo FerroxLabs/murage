@@ -24,7 +24,7 @@ import { StartupSettings } from "../../StartupSettings";
 import { TimeZoneSettings } from "../../TimeZoneSettings";
 import { AdvancedModeCard } from "../AdvancedModeCard";
 import { PageCards } from "../PageCards";
-import { FontRow, LanguageRow, ProfileFields, SendKeyRow, SidebarDensityRow } from "../rows/GeneralRows";
+import { FontRow, LanguageRow, ProfileFields, SendKeyRow, SidebarDensityRow, StarPromptRow } from "../rows/GeneralRows";
 import { Card } from "../../SettingsPrimitives";
 import type { ReactNode } from "react";
 import type { Bot } from "@/state/store";
@@ -60,6 +60,7 @@ export default function GeneralPage({ mode, desktop, cloud }: SettingsPageProps)
   return (
     <>
       <PageCards cards={generalCards({ desktop, cloud })} mode={mode} />
+      {desktop === true && <StarPromptRow />}
       {desktop !== true && <p className="text-[12px] text-ink-secondary">{t("settings.general.remoteNote")}</p>}
       {/* Confirmed remote only: the desktop has no session to sign out of, and `undefined` renders the neutral thing. */}
       {desktop === false && <RemoteSignOut />}

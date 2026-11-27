@@ -11,12 +11,13 @@ import { integrityUntrusted, isLineageLimit, LineageAllowance, contentRevoked, m
 import { isWorkspaceOwner, threadHumanPrincipal } from "../human-principals.ts";
 import { denyGeneration, denyLookup, carriedRevision, denyReadMeter, lineageLive, reimportCarry, reimportCarryKey, reimportedReceiptVerdict, sessionLookup, type ReimportCarry } from "./deny-read.ts";
 import { totalChanges } from "./revoke-marker.ts";
-import { STALE_MEM_LSN, type LineageReader, type LineageRef, type TurnLineage } from "./lineage-types.ts";
+import { OWNER_TURN_READER, STALE_MEM_LSN, type LineageReader, type LineageRef, type TurnLineage } from "./lineage-types.ts";
 import { addTurnParents, checkedOpenTurns, currentLsn, extendLineage, runningTurnFor } from "./lineage-write.ts";
 import { noteReceiptOutput, noteReceiptSession, wakeFlipMarker } from "./receipt-outputs.ts";
 import { threadNo } from "./thread-no.ts";
 import { sessionKeyOf } from "./session-incarnation.ts";
 import { captureSendReplayProof, replayCopyRoots } from "./replay-lineage.ts";
+import type { CheckpointLines } from "./readable.ts";
 
 /** Persist before dispatch; records contain references, never duplicated memory text. */
 export function prepareMemoryDisclosure(bundle: MemoryBundle, access: MemoryAccess, driverInstance: string) {
@@ -49,8 +50,9 @@ export function bindMemoryDisclosureSession(bundleId: string, nativeSession: str
  * this BEFORE terminal capability revocation, then skip duplicate finalization
  * at promise resolution. Session binding alone is not acceptance.
  */
-export function deliverMemoryDisclosure(bundleId: string, access: MemoryAccess, nativeSession?: string) {
-  assertMemoryDisclosureCurrent(bundleId, access);
+export function deliverMemoryDisclosure(bundleId: string, access: MemoryAccess, nativeSession?: string, ownerTurn = false) {
+  // the owner's own direct turn is delivered as built (dispatch.ts validateAcceptance, MAIN-RULING REMOVAL)
+  if (!ownerTurn) assertMemoryDisclosureCurrent(bundleId, access);
   if (nativeSession) bindMemoryDisclosureSession(bundleId,nativeSession);
   // The companion receipt (noteMemoryLookup) takes its frame's state when it
   // is made; one made before delivery (the quoted working context and project
@@ -120,7 +122,18 @@ export function revokedReason(allowance: LineageAllowance, row: Disclosure, acce
       const key = `${record.id}@${record.version}`;
       if (seen?.records.has(key)) continue;
       // a carried chunk is read as its newest version (the active replacement with the same words): access, marks and tombstones of now
-      step = `record ${key}`; allowance.spendNodes(String(row.thread_id), 1); hydrateDisclosedMemoryRecord(record.id,carry?.records.get(reimportCarryKey(record.id,record.version))??record.version,access,{allowance}); seen?.records.add(key); seen?.added?.push(key);
+      step = `record ${key}`; allowance.spendNodes(String(row.thread_id), 1);
+      const version = carry?.records.get(reimportCarryKey(record.id,record.version))??record.version;
+      try { hydrateDisclosedMemoryRecord(record.id,version,access,{allowance}); seen?.records.add(key); seen?.added?.push(key); }
+      catch (error) {
+        // 1.0.23 fencebundle: a checkpoint the whole read refuses is read by lines, as the bundle read it: a receipt that never showed a
+        // line left out since still stands; one that showed it keeps the whole read's refusal (that session saw the words). Not cached in
+        // `seen`: the next receipt citing the record is judged against its own sources.
+        if (isLineageLimit(error)) throw error;
+        const lines: CheckpointLines = { disclosed: new Set(sources.map(source => String(source.id))) };
+        try { hydrateDisclosedMemoryRecord(record.id,version,access,{allowance,checkpointLines:lines}); } catch { throw error; }
+        if (!lines.omitted) throw error;
+      }
     }
     return null;
   } catch (error) {
@@ -353,7 +366,7 @@ export function replayWindow<T extends {text?: string}>(lines: readonly T[], opt
  * turn never silently misses its own words; without it the line is left out.
  * Every other direct turn (words nobody proved are the owner's, a person's
  * chat) keeps filterMemoryReplay. */
-export function filterDirectReplay<T extends ReplayMessage & {kind?: string; text?: string; replyToId?: string}>(allowance: LineageAllowance, threadId: string, messages: readonly T[], access: MemoryAccess, skip: ReadonlySet<string>, options: ReplayWindowOptions & { withheldLine?: (message: T, forgotten: boolean, checking?: boolean) => string } = {}): {allowed: T[]; replayed: T[]; omitted: number; withheld: Set<string>; checking: Set<string>} {
+export function filterDirectReplay<T extends ReplayMessage & {kind?: string; text?: string; replyToId?: string}>(allowance: LineageAllowance, threadId: string, messages: readonly T[], access: MemoryAccess, skip: ReadonlySet<string>, options: ReplayWindowOptions & { withheldLine?: (message: T, forgotten: boolean, checking?: boolean) => string; ownerTurn?: boolean } = {}): {allowed: T[]; replayed: T[]; omitted: number; withheld: Set<string>; checking: Set<string>} {
   const minLines = options.minLines ?? DIRECT_REPLAY_LINES;
   const replayable = (message: T) => message.kind === "text" && Boolean(message.text) && !skip.has(message.id);
   const lines = messages.filter(replayable);
@@ -367,7 +380,8 @@ export function filterDirectReplay<T extends ReplayMessage & {kind?: string; tex
     fresh = fresh.filter(m => !attempts.excludedIds.has(m.id));
     if (!ownerChat) return filterMemoryReplay(allowance, threadId, fresh, access, { failClosed: true });
     const pendingIds = new Set<string>();
-    const held = roomReplayWithheld(allowance, threadId, fresh, pendingIds);
+    // ownerChat here = the owner's direct chat; ownerTurn = the owner's OWN turn in it (index.ts ownerMayKeepPending)
+    const held = roomReplayWithheld(allowance, threadId, fresh, pendingIds, options.ownerTurn === true ? OWNER_TURN_READER : undefined);
     const heldIds = fresh.filter(message => held.has(message.id)).map(message => message.id), gone = forgottenMessageSources(threadId, heldIds);
     for (const id of heldIds) {
       withheld.add(id);
@@ -430,15 +444,18 @@ export function ownerDirectChat(threadId: string, access: MemoryAccess): boolean
  * Every other room turn (a channel person's pair room, a chain a channel
  * person started, words nobody proved are the owner's) keeps
  * filterMemoryReplay. */
-export function roomReplayWithheld(allowance: LineageAllowance, threadId: string, messages: readonly (ReplayMessage & {role?: string})[], checking?: Set<string>): Set<string> {
+export function roomReplayWithheld(allowance: LineageAllowance, threadId: string, messages: readonly (ReplayMessage & {role?: string})[], checking?: Set<string>,
+  /** 1.0.23 deny rule: the owner's own direct turn passes OWNER_TURN_READER (filterDirectReplay options.ownerTurn): its transcript replay is
+   *  judged by the durable deny rows, never a pending window. A room turn passes none: every window counts, as before. */
+  reader?: LineageReader): Set<string> {
   if (!isWorkspaceOwner(threadHumanPrincipal(threadId))) throw new Error("MEMORY_SCOPE_DENIED");
   // A check that cannot finish withholds the reply; it never fails the turn.
-  const withheld = replayExclusions(allowance, threadId, messages, null, { failClosed: true, ...(checking ? { checking } : {}) });
+  const withheld = replayExclusions(allowance, threadId, messages, null, { failClosed: true, ...(checking ? { checking } : {}), ...(reader ? { reader } : {}) });
   // A line the owner forgot from memory is withheld itself, receipt or not. The
   // owner's own forgotten words are excluded by replayExclusions (1.0.2 revoke-bounded r3).
   for (const id of forgottenMessageSources(threadId, messages.filter(m => m.role !== "user" && !withheld.has(m.id)).map(m => m.id))) { withheld.add(id); checking?.delete(id); }
   // the write-time layer: a room message is a room record, judged on content (no audience: marks and direct facts, no watermark or footprint)
-  for (const id of writetimeReplayWithheld(threadId, messages, { audience: null }, checking)) withheld.add(id);
+  for (const id of writetimeReplayWithheld(threadId, messages, reader ?? { audience: null }, checking)) withheld.add(id);
   return withheld;
 }
 
@@ -528,7 +545,9 @@ export function readerWithheldMessage(access: MemoryAccess): ((threadId: string,
 
 // ---- the entry points of the lineage reads, each timed (see LineageAllowance.timed) ----
 /** continuationMemoryRevoked, timed against the allowance's wall-clock budget (1.0.2 lineage-cold r3: nodes bound the count, this bounds the time), with one second look when the clock stopped it. */
-/** T3 (DESIGN-T3.md, MAIN approved): the non-destructive probe before the one real continuation check. It reads only the retained
+/** 1.0.23 deny rule: the probe still counts every pending window (it is NOT the settled view), so the owner's turn still hurries the marker
+ * (index.ts settleRevokesForTurn) before its one real check; that check then reads the last settled view for what is still pending.
+ * T3 (DESIGN-T3.md, MAIN approved): the non-destructive probe before the one real continuation check. It reads only the retained
  * session's write-time verdict: no hold is lost or granted, no receipt is marked. True only for exactly checking:pending. */
 export function continuationPendingProbe(threadId: string, driverInstance: string, nativeSession: string, access: MemoryAccess): boolean {
   try {
@@ -538,10 +557,14 @@ export function continuationPendingProbe(threadId: string, driverInstance: strin
     return verdict.state === "checking" && verdict.reason === "pending";
   } catch { return false; }
 }
-/** keepPending (T3: an owner-audience direct turn only): a proof that is exactly checking:pending (a revoke walk not finished, never a
+/** ownerTurn = the owner's OWN direct turn (index.ts ownerMayKeepPending; defaults to keepPending, which only that turn passes). 1.0.23 deny
+ * rule: that turn's proof reads the last settled view (session-proof.ts ownerTurn), so a pending WINDOW no longer reaches the keep below; what
+ * can still read checking:pending for it is a bounded read that did not fit, which is kept as before. The after-recall recheck of the same
+ * turn (dispatch.ts resumedSessionInvalid) passes ownerTurn without keepPending: it reads the same view and keeps nothing.
+ * keepPending (T3: an owner-audience direct turn only): a proof that is exactly checking:pending (a revoke walk not finished, never a
  * settled deny, never lineage-warming or another checking cause) keeps the session. It neither consumes nor grants the hold, sets
  * why.kept, and returns false; the caller sends without new remembered context and the next turn checks again. */
-export function continuationMemoryRevoked(allowance: LineageAllowance, threadId: string, driverInstance: string, nativeSession: string, access: MemoryAccess, why: { reason?: string; kept?: boolean } = {}, keepPending = false): boolean { assertMemoryAccess(access); const proof=proveRetainedSession(allowance,sessionKeyOf(threadId,driverInstance,nativeSession),{access,disclosed:true}); const key=sessionHoldKey(threadId,driverInstance,nativeSession,access);if(proof.kind==='fresh'&&keepPending&&proof.cause==='checking'&&proof.reason==='checking'&&proof.detail==='pending'){why.reason='checking:pending';why.kept=true;return false;}if(proof.kind==='fresh'){verdictStore.loseHold(key,'consumed');why.reason=proof.cause==='checking'?(proof.reason==='checking'&&proof.detail?`checking:${proof.detail}`:'lineage-warming'):proof.reason;return true;}if(!closeHooked){closeHooked=true;onDatabaseClose(resetSessionHolds);}if(verdictStore.getHold(key))verdictStore.touchHold(key);else verdictStore.setHold(key,{stamp:authorityStamp()},SESSION_HOLDS_MAX);return false; }
+export function continuationMemoryRevoked(allowance: LineageAllowance, threadId: string, driverInstance: string, nativeSession: string, access: MemoryAccess, why: { reason?: string; kept?: boolean } = {}, keepPending = false, checkpoint = true, ownerTurn = keepPending): boolean { assertMemoryAccess(access); const proof=proveRetainedSession(allowance,sessionKeyOf(threadId,driverInstance,nativeSession),{access,disclosed:true,checkpoint,ownerTurn}); const key=sessionHoldKey(threadId,driverInstance,nativeSession,access);if(proof.kind==='fresh'&&keepPending&&proof.cause==='checking'&&proof.reason==='checking'&&proof.detail==='pending'){why.reason='checking:pending';why.kept=true;return false;}if(proof.kind==='fresh'){verdictStore.loseHold(key,'consumed');why.reason=proof.cause==='checking'?(proof.reason==='checking'&&proof.detail?`checking:${proof.detail}`:'lineage-warming'):proof.reason;return true;}if(!closeHooked){closeHooked=true;onDatabaseClose(resetSessionHolds);}if(verdictStore.getHold(key))verdictStore.touchHold(key);else verdictStore.setHold(key,{stamp:authorityStamp()},SESSION_HOLDS_MAX);return false; }
 
 /** A receipt as a write-time ref (DESIGN-WRITETIME 2.2, "receipts"): its lsn for the watermark, and the scopes of the records and sources it
  * holds for the footprint. A receipt already stale against the current policy revision or deletion epoch takes STALE_MEM_LSN, below every

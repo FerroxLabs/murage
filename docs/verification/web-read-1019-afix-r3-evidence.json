@@ -7,7 +7,7 @@
     "P2 immediate and delayed Never Allow answers"
   ],
   "environment": {
-    "wrapper": "/root/fuigo-builds/tools/it-remote.sh",
+    "wrapper": "$JOB_TEST_RUNNER",
     "network": "none",
     "maximumConcurrentContainers": 1,
     "fakesOnly": true,

@@ -166,6 +166,14 @@ describe("plain-text sidebar message previews", () => {
     expect(sidebarBotPreview(bot([failed({ name: "Bash", ok: true })]))).toBe("Bash");
   });
 
+  it("keeps the failed step in the sidebar after an earlier reply", () => {
+    const earlier = message("I will check the plan.", { id: "earlier" });
+    const failed = message("", {
+      id: "later", parentId: earlier.id, kind: "activity", tool: { name: "error: Unable to continue", ok: false },
+    });
+    expect(sidebarBotPreview(bot([earlier, failed], { activeLeafId: failed.id }))).toBe("This request hit a problem.");
+  });
+
   it("strips team message Markdown while preserving the sender label", () => {
     const original = message("**Ready** with [notes](https://example.com)", { from: { botId: "preview-bot", name: "Kessler", color: "blue" } });
     const group = room([original]);

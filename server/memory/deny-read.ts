@@ -1,3 +1,4 @@
+import { anchorRevokesSql, evidenceRevokesSql, recordImpliedSql, sourceImpliedSql } from "./deny-rule.ts";
 import { assertRecallView, recallViewHasScope } from './recall-view.ts';
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
@@ -21,7 +22,7 @@ import { threadNo } from "./thread-no.ts";
 import { murageAnchor, murageAnchorOf } from "../murage-anchor.ts";
 import { FOOTPRINT_STAR, memoryRefKey, PENDING_ALL_SCOPES, PENDING_ALL_THREADS, worstVerdict, type BuiltPrompt, type CheckingReason, type DenyReason, type LineageReader, type LineageRef,
   type LinePage, type LineageVerdict, type MemoryRef, type PageLine, type SessionKey } from "./lineage-types.ts";
-import { AUDIENCE_COALESCED } from "./lineage-types.ts";
+import { AUDIENCE_COALESCED, readsSettledView } from "./lineage-types.ts";
 import { normalizeRetainedRefs, prefixLineJudge } from "./retained-refs.ts";
 import { accountedPrepare, chargeReleaseWork } from "./release-budget.ts";
 import { createHash } from "node:crypto";
@@ -81,6 +82,13 @@ function rawMarks(db: DatabaseSync, sql: string, args: Array<string | number>, c
   if (rows.length > RANGE_READ_LIMIT) throw new Error("MEMORY_MARK_READ_LIMIT");
   return content ? rows.filter(row => (!skipCoalesced || Number(row.revoke_id) !== AUDIENCE_COALESCED) && !audienceOnly(db, row.revoke_id)) : rows;
 }
+/** The deny rule's rows for one object (deny-rule.ts: anchorRevokesSql, evidenceRevokesSql) for a content reader: 1 = one of them is a
+ * content mark, -1 = more rows than one read takes and none of those read is one (unknown), 0 = none. Metered as every read here. */
+function ruleMarks(db: DatabaseSync, sql: string, args: Array<string | number>): 1 | 0 | -1 {
+  const rows = all(db, sql, ...args);
+  if (rows.some(row => Number(row.revoke_id) !== AUDIENCE_COALESCED && !audienceOnly(db, row.revoke_id))) return 1;
+  return rows.length > RANGE_READ_LIMIT ? -1 : 0;
+}
 
 // ---- shared facts (each a seek or two) ----
 
@@ -110,6 +118,8 @@ interface PendingWindow { since: number; cap: number }
 const PENDING_READ_LIMIT = 256;
 /** "Hold everything": every line from lsn 0, whatever its turn. Today's answer past PENDING_READ_LIMIT rows, and the fallback of every unknown. */
 const HOLD_EVERYTHING: readonly PendingWindow[] = Object.freeze([Object.freeze({ since: 0, cap: Infinity })]);
+/** No window: what a reader of the last settled view (the owner's own turn) is given in place of the pending rows. */
+const NO_WINDOWS: readonly PendingWindow[] = Object.freeze([]);
 
 // ---- Memory V2 V5 (MEMORY-V2-DESIGN 4.3): the window reads, memoised; a strict summary past 256 rows ----
 // "(1) At most 256 rows on a key: today's exact read and today's per-row rules, memoised per (key, reader kind) under windowsVersion.
@@ -310,7 +320,8 @@ function lookupPage(db: DatabaseSync, threadId: string, lines: readonly PageLine
   // generated lines: lineage row, ready thread, marks, the pending window, then the reader's watermark and footprint
   const ready = threadReady(db, threadId);
   const content = reader.audience === null;
-  const windows = pendingWindows(db, threadId, content);
+  // the owner's own turn reads the last settled view: marks only, no window of a walk still in flight (lineage-types.ts LineageReader.settled)
+  const windows = readsSettledView(reader) ? NO_WINDOWS : pendingWindows(db, threadId, content);
   const withRows = generatedIds.filter(id => lineage.has(id));
   const denied = new Set<number>();
   let ranges: Array<{ from: number; until: number }> = [], overRanges = false;
@@ -318,7 +329,7 @@ function lookupPage(db: DatabaseSync, threadId: string, lines: readonly PageLine
   if (withRows.length) {
     const lsns = withRows.map(id => lineage.get(id)!.lsn);
     for (let at = 0; at < lsns.length; at += BATCH)
-      for (const row of rawMarks(db, "SELECT lsn,revoke_id FROM memory_deny_line WHERE thread_id=? AND lsn IN (SELECT value FROM json_each(?))", [threadId, JSON.stringify(lsns.slice(at, at + BATCH))], content)) denied.add(Number(row.lsn));
+      for (const row of rawMarks(db, "SELECT lsn,revoke_id FROM memory_deny_point WHERE thread_id=? AND lsn IN (SELECT value FROM json_each(?))", [threadId, JSON.stringify(lsns.slice(at, at + BATCH))], content)) denied.add(Number(row.lsn));
     const top = Math.max(...lsns);
     const raw = all(db, "SELECT from_lsn,until_turn_lsn,revoke_id FROM memory_deny_range WHERE thread_id=? AND from_lsn<? ORDER BY from_lsn LIMIT ?", threadId, top, RANGE_READ_LIMIT + 1);
     const rows = content ? raw.filter(row => Number(row.revoke_id) !== AUDIENCE_COALESCED && !audienceOnly(db, row.revoke_id)) : raw;
@@ -458,8 +469,9 @@ function memoryVerdict(db: DatabaseSync, ref: MemoryRef, memo: MemoryMemo, prepa
   const batched = ref.kind === "record" && version ? memo.records.get(memoryRefKey(ref)) : undefined;
   if (batched !== undefined) {
     if (batched === null) return withheld("tombstone");
-    if (Number(batched.marked) === -1) return checking("lookup-error");
-    if (Number(batched.marked)) return withheld("deny-memory");
+    // 1.0.23 deny rule (deny-rule.ts): no explicit row, but an evidence source of this version is withheld (its own row, or its anchor line)
+    if (Number(batched.marked) === 1 || Number(batched.implied) === 1) return withheld("deny-memory");
+    if (Number(batched.marked) === -1 || Number(batched.implied) === -1) return checking("lookup-error");
     if (Number(batched.tomb)) return withheld("tombstone");
     const anchored = recordAnchorVerdict(db, ref.id, version, memo);
     if (anchored) return anchored;
@@ -467,11 +479,16 @@ function memoryVerdict(db: DatabaseSync, ref: MemoryRef, memo: MemoryMemo, prepa
   }
   // a versioned source read by batchSources: the same facts as the seeks below, decided by the same steps
   const fact = ref.kind === "source" && version ? memo.sources.get(memoryRefKey(ref)) : undefined;
-  if (fact && Number(fact.marked) === -1) return checking("lookup-error");
+  if (fact && Number(fact.marked) === -1 && Number(fact.implied) !== 1) return checking("lookup-error");
   const marked = fact ? Number(fact.marked) : version
-    ? rawMarks(db, "SELECT revoke_id FROM memory_deny_memory WHERE kind=? AND id=? AND version IN (0,?)", [ref.kind, ref.id, version], true, true).length
-    : rawMarks(db, "SELECT revoke_id FROM memory_deny_memory WHERE kind=? AND id=?", [ref.kind, ref.id], true, true).length;
+    ? rawMarks(db, "SELECT revoke_id FROM memory_deny_object WHERE kind=? AND id=? AND version IN (0,?)", [ref.kind, ref.id, version], true, true).length
+    : rawMarks(db, "SELECT revoke_id FROM memory_deny_object WHERE kind=? AND id=?", [ref.kind, ref.id], true, true).length;
   if (marked) return withheld("deny-memory");
+  // 1.0.23 deny rule (deny-rule.ts): a source through its anchor line, a record through an evidence source; the content class, as above
+  const implied = fact ? Number(fact.implied) : ref.kind === "source" ? ruleMarks(db, anchorRevokesSql("?1"), [ref.id])
+    : ref.kind === "record" ? (version ? ruleMarks(db, evidenceRevokesSql("?1", "?2"), [ref.id, version]) : ruleMarks(db, evidenceRevokesSql("?1", null), [ref.id])) : 0;
+  if (implied === 1) return withheld("deny-memory");
+  if (implied === -1) return checking("lookup-error");
   let scopeId: string | null = ref.scopeId ?? null, created: () => number | null = () => null;
   if (ref.kind === "record") {
     const row = version ? one(db, "SELECT version,scope_id FROM memory_records WHERE id=? AND version=?", ref.id, version) : one(db, "SELECT version,scope_id FROM memory_records WHERE id=? ORDER BY version DESC LIMIT 1", ref.id);
@@ -622,7 +639,8 @@ function batchRecords(db: DatabaseSync, refs: readonly MemoryRef[], memo: Memory
     const slice = wanted.slice(at, at + BATCH);
     for (const ref of slice) memo.records.set(memoryRefKey(ref), null);
     const rows = all(db, `SELECT r.id,r.version,r.scope_id,l.created_lsn AS stamp,l.id IS NOT NULL AS stamped,
-        (WITH candidates AS MATERIALIZED (SELECT revoke_id FROM memory_deny_memory WHERE kind='record' AND id=r.id AND version IN (0,r.version) LIMIT 257) SELECT CASE WHEN count(*)>256 THEN -1 ELSE coalesce(max(${NOT_AUDIENCE_ONLY} AND revoke_id<>${AUDIENCE_COALESCED}),0) END FROM candidates) AS marked,
+        (WITH candidates AS MATERIALIZED (SELECT revoke_id FROM memory_deny_object WHERE kind='record' AND id=r.id AND version IN (0,r.version) LIMIT 257) SELECT CASE WHEN count(*)>256 THEN -1 ELSE coalesce(max(${NOT_AUDIENCE_ONLY} AND revoke_id<>${AUDIENCE_COALESCED}),0) END FROM candidates) AS marked,
+        ${recordImpliedSql("r.id", "r.version", true)} AS implied,
         EXISTS (SELECT 1 FROM memory_tombstones t WHERE t.target_type='record' AND t.target_id=r.id AND (t.revision IS NULL OR t.revision=r.version)) AS tomb
       FROM json_each(?) j JOIN memory_records r ON r.id=json_extract(j.value,'$[0]') AND r.version=json_extract(j.value,'$[1]')
       LEFT JOIN memory_record_lsn l ON l.id=r.id AND l.version=r.version`, JSON.stringify(slice.map(ref => [ref.id, ref.version])));
@@ -638,7 +656,8 @@ function batchRecords(db: DatabaseSync, refs: readonly MemoryRef[], memo: Memory
  * check stay their own seeks. The work follows the refs, never the history. */
 const SOURCE_BATCH = `SELECT j.key AS i, s.id,s.scope_id,s.state,s.kind,s.content_hash,s.thread_id,s.message_id,
     CASE WHEN s.id IS NULL THEN 0 ELSE ${DENIED_SOURCE("s")} END AS denied,
-    (WITH candidates AS MATERIALIZED (SELECT revoke_id FROM memory_deny_memory WHERE kind='source' AND id=json_extract(j.value,'$[0]') AND version IN (0,json_extract(j.value,'$[1]')) LIMIT 257) SELECT CASE WHEN count(*)>256 THEN -1 ELSE coalesce(max(${NOT_AUDIENCE_ONLY} AND revoke_id<>${AUDIENCE_COALESCED}),0) END FROM candidates) AS marked,
+    (WITH candidates AS MATERIALIZED (SELECT revoke_id FROM memory_deny_object WHERE kind='source' AND id=json_extract(j.value,'$[0]') AND version IN (0,json_extract(j.value,'$[1]')) LIMIT 257) SELECT CASE WHEN count(*)>256 THEN -1 ELSE coalesce(max(${NOT_AUDIENCE_ONLY} AND revoke_id<>${AUDIENCE_COALESCED}),0) END FROM candidates) AS marked,
+    ${sourceImpliedSql("json_extract(j.value,'$[0]')", true)} AS implied,
     EXISTS (SELECT 1 FROM memory_tombstones t WHERE t.target_type='source' AND t.target_id=json_extract(j.value,'$[0]') AND (t.revision IS NULL OR t.revision=json_extract(j.value,'$[1]'))) AS tomb,
     l.created_lsn AS stamp, m.id IS NOT NULL AS anchor_found, m.json AS anchor_json
   FROM json_each(?) j LEFT JOIN memory_sources s ON s.id=json_extract(j.value,'$[0]')
@@ -666,7 +685,9 @@ function memoryLookupWithWindow(db: DatabaseSync, refs: readonly MemoryRef[], re
   return lookupMemory(db, refs, reader, true, preparedKeys);
 }
 function lookupMemory(db: DatabaseSync, refs: readonly MemoryRef[], reader: LineageReader, batched: boolean, preparedKeys?: ReadonlySet<string>): Map<string, LineageVerdict> {
-  void reader; // a memory object's own facts and marks are the same for every reader; scope access is the caller's assertMemoryAccess
+  // a memory object's own facts and marks are the same for every reader; scope access is the caller's assertMemoryAccess. Only the pending
+  // scope window differs: it is no verdict for the owner's own turn (LineageReader.settled), exactly as for a prepared key.
+  const settled = readsSettledView(reader);
   const out = new Map<string, LineageVerdict>();
   const fresh = (): MemoryMemo => ({ scopes: new Map(), denied: new Map(), records: new Map(), sources: new Map(), anchored: new Map() });
   const memo = batched ? livePassLookup(db, lookupMemory, fresh) : fresh();
@@ -676,7 +697,7 @@ function lookupMemory(db: DatabaseSync, refs: readonly MemoryRef[], reader: Line
     chargeReleaseWork();
     const key = memoryRefKey(ref);
     if (out.has(key)) continue;
-    try { out.set(key, memoryVerdict(db, ref, memo, preparedKeys?.has(key) === true)); }
+    try { out.set(key, memoryVerdict(db, ref, memo, settled || preparedKeys?.has(key) === true)); }
     catch { out.set(key, checking("lookup-error")); }
   }
   return out;
@@ -704,6 +725,15 @@ export function doorEpochVerdict(db: DatabaseSync, session: SessionKey): Lineage
   } catch { return withheld("door-epoch"); }
 }
 
+/** Whether a span of a thread that an engine session holds (begun at `first`, run to `last`) rests on a revoked line, read from the durable
+ * range rows alone: the write-time rule's own statement (lineage-write.ts sessionMarks, which marks a session row at its write) and the
+ * walk's session stage (revoke-marker.ts): from_lsn <= last AND until_turn_lsn > first, never a row of a revoke being or already undone.
+ * A revoke's commit writes these rows in its own transaction (revoke-commit.ts: a line, a bot, a forgotten source's capture line, the
+ * capture lines of a forgotten record's supporting sources), so the answer does not wait for any walk. More rows than one read takes
+ * throws (rawMarks): the caller reads that as "checking", never as shown. */
+function heldSpanRevoked(db: DatabaseSync, threadId: string, first: number, last: number, content: boolean): boolean {
+  return rawMarks(db, "SELECT d.revoke_id FROM memory_deny_range d WHERE d.thread_id=? AND d.from_lsn<=? AND d.until_turn_lsn>? AND NOT EXISTS (SELECT 1 FROM memory_revoke_jobs j WHERE j.revoke_id=d.revoke_id AND j.state IN ('undoing','undone'))", [threadId, last, first], content, true).length > 0;
+}
 /** The verdict for a retained session (deny_session, rs-forgotten, memorySessionRevoked, pending). Not shown = the session resets.
  * A content reader (audience null: the owner's own direct chat) judges the session by content, as its replay does (disclosures.ts
  * filterDirectReplay, 1.0.1.1): an audience-only revoke (a receipt flipped by a roster or settings change, memory_revoke_audience) changes
@@ -739,6 +769,14 @@ export function sessionLookup(db: DatabaseSync, session: SessionKey, reader: Lin
     // jobs and seeding windows keep their uncapped fail-closed behavior.
     const first = num(row.first_lsn), last = Number(row.last_lsn);
     if (first === null || !Number.isFinite(first) || !Number.isFinite(last)) return checking("no-lineage");
+    if (readsSettledView(reader)) {
+      // The owner's own turn (LineageReader.settled): no window. What a walk's session stage would mark is read from the durable range row
+      // the revoke's COMMIT wrote in its own transaction (revoke-commit.ts writeRange), by the stage's own test (revoke-marker.ts: a session
+      // begun before the range's cap that ran to or past its line held it): first_lsn < until AND last_lsn >= from. So a revoke of a line
+      // this session held resets it at once, walk finished or not. More rows than one read takes is an error: "checking", never shown.
+      if (heldSpanRevoked(db, threadId, first, last, content)) return withheld("deny-session");
+      return SHOWN;
+    }
     if (pendingWindows(db, threadId, content).some(window => window.since <= last && first < window.cap)) return checking("pending");
     return SHOWN;
   } catch { return checking("lookup-error"); }
@@ -767,7 +805,7 @@ export function refsLookup(db: DatabaseSync, refs: readonly LineageRef[], reader
       else if (ref.kind === "line") { const list = lines.get(ref.threadId) ?? []; list.push(ref.messageId); lines.set(ref.threadId, list); }
       else if (ref.kind === "memory") memory.push(ref.ref);
       else if (ref.kind === "prefix") {
-        worst = worstVerdict(worst, prefixVerdict(db, ref, reader.audience === null || ref.content === true));
+        worst = worstVerdict(worst, prefixVerdict(db, ref, reader.audience === null || ref.content === true, readsSettledView(reader)));
         if (ref.shown?.length) {
           for (const id of ref.shown) {
     chargeReleaseWork();
@@ -841,12 +879,22 @@ export function prepareWindowMemory(db: DatabaseSync, refs: readonly LineageRef[
     if (known) prepared.memoryKeys.add(memoryRefKey(value));
   }
 }
-function prefixVerdict(db: DatabaseSync, ref: Extract<LineageRef, { kind: "prefix" }>, content: boolean): LineageVerdict {
+function prefixVerdict(db: DatabaseSync, ref: Extract<LineageRef, { kind: "prefix" }>, content: boolean, settled = false): LineageVerdict {
   const { threadId } = ref;
   const bound = ref.held === undefined ? ref.headLsn : ref.held;
   if (threadDenied(db, threadId)) return withheld("thread-deny");
   if (!threadReady(db, threadId)) return checking("thread-not-ready");
   if (bound === null) return SHOWN;
+  if (settled) {
+    // The owner's own turn (LineageReader.settled): no window. The span the engine session already holds is judged as the session is
+    // (sessionLookup): withheld when a committed range row says it held a revoked line. A prefix with no held span lists its lines, and
+    // each is judged by lookupPage (point and range rows).
+    if (ref.heldFrom !== undefined && bound !== undefined) {
+      if (!Number.isSafeInteger(ref.heldFrom) || !Number.isSafeInteger(bound) || ref.heldFrom > bound) return checking("no-lineage");
+      return heldSpanRevoked(db, threadId, ref.heldFrom, bound, content) ? withheld("deny-range") : SHOWN;
+    }
+    return SHOWN;
+  }
   // A retained session's first prompt was fenced at its head. Apply the same
   // commit cap as sessionLookup; listed lines are still judged independently.
   // Without both bounds the legacy wholesale rule below remains fail closed.
@@ -1010,6 +1058,7 @@ function contentReceiptVerdict(db: DatabaseSync, bundleId: string, reader: Linea
   const anchored = receiptAnchorVerdict(db, bundleId);
   if (anchored) return anchored;
   const refs: MemoryRef[] = [];
+  const lineCheckpoints = new Map<string, { record: { id: string; version: number }; leftOut: () => string[] }>();
   // a re-imported notebook's source revision the receipt's unchanged chunks were cited at -> the revision their replacements cite
   const carry = reimportCarry(db, records);
   for (const record of records) {
@@ -1029,6 +1078,14 @@ function contentReceiptVerdict(db: DatabaseSync, bundleId: string, reader: Linea
     if (one(db, "SELECT 1 FROM memory_deny WHERE kind='scope' AND id=?", String(current.scope_id))
       || one(db, `SELECT 1 FROM memory_tombstones WHERE target_type='record' AND target_id=? AND (revision IS NULL OR revision=?${replacement ? " OR revision>?" : ""}) LIMIT 1`, record.id, record.version, ...replacement ? [record.version] : [])) return withheld("deny-memory");
     refs.push({ kind: "record", id: record.id, version: record.version, scopeId: String(current.scope_id) });
+    // an active thread checkpoint: the lines this receipt did not show are the evidence sources it does not cite (bounded; more than the
+    // receipt walk allows is not read and nothing is excused)
+    if (current.kind === "checkpoint" && current.state === "active") lineCheckpoints.set(memoryRefKey({ kind: "record", id: record.id, version: record.version }), { record: { id: record.id, version: record.version }, leftOut: () => {
+      const evidence = db.prepare("SELECT DISTINCT source_id FROM memory_evidence WHERE record_id=? AND record_version=? LIMIT ?").all(record.id, record.version, RECEIPT_ANCHORS + 1).map(row => String(row.source_id));
+      if (evidence.length > RECEIPT_ANCHORS) return [];
+      const cited = new Set((sources as Array<{ id?: unknown }>).map(source => String(source?.id)));
+      return evidence.filter(id => !cited.has(id));
+    } });
   }
   for (const source of sources) {
     chargeReleaseWork();
@@ -1043,14 +1100,36 @@ function contentReceiptVerdict(db: DatabaseSync, bundleId: string, reader: Linea
     // the stored speaker is human. Audience-only marks still do not deny content.
     if (current.thread_id !== null && current.message_id !== null && one(db,
       `SELECT 1 FROM memory_thread_no t JOIN memory_line_lineage l ON l.thread_no=t.no
-       JOIN memory_deny_line d ON d.thread_id=t.thread_id AND d.lsn=l.lsn
+       JOIN memory_deny_point d ON d.thread_id=t.thread_id AND d.lsn=l.lsn
        WHERE t.thread_id=? AND l.message_id=? AND ${NOT_AUDIENCE_ONLY} LIMIT 1`, String(current.thread_id), String(current.message_id))) return withheld("deny-line");
     refs.push({ kind: "source", id: source.id, version: source.revision });
     if (moved !== undefined && moved !== source.revision) refs.push({ kind: "source", id: source.id, version: moved });
   }
   let worst: LineageVerdict = SHOWN;
-  for (const verdict of memoryLookup(db, refs, reader).values()) worst = worstVerdict(worst, verdict);
+  for (const [key, verdict] of memoryLookup(db, refs, reader)) {
+    // q1023-leftout (banner run 12d08fbe19 t2/t3): a thread checkpoint is disclosed by lines (1.0.23 fencebundle, readable.ts
+    // checkpointLineRefusal): the bundle kept it with the hidden lines left out, and this receipt cites exactly the sources of the lines it
+    // showed (each judged above and below on its own). The record's own deny-memory mark is then only the mark of the lines it did NOT
+    // show, by the same rule the reader used; judged whole here, every such send was refused, rebuilt, refused again and sent from the
+    // message alone. Any other verdict, any other record kind and a mark no left-out line explains refuse as before.
+    const lines = lineCheckpoints.get(key);
+    if (lines && verdict.state === "withheld" && verdict.reason === "deny-memory" && checkpointMarksExplained(db, lines.record, lines.leftOut())) continue;
+    worst = worstVerdict(worst, verdict);
+  }
   return worst;
+}
+/** The 1.0.23 fencebundle rule, one copy for the reader (readable.ts checkpointLineRefusal) and the send fence's receipt check
+ * (contentReceiptVerdict): a thread checkpoint's own deny-memory mark is explained by the lines left out when the record is no derivation's
+ * child and every revoke that marked the record also marked a left-out line's source (on schema 14 the record carries no mark of its own:
+ * the rule reaches it through those lines). False with no line left out: the record then showed everything it rests on. */
+export function checkpointMarksExplained(db: DatabaseSync, record: { id: string; version: number }, leftOutSourceIds: readonly string[]): boolean {
+  if (!leftOutSourceIds.length || db.prepare("SELECT 1 FROM memory_derivations WHERE child_id=? AND child_version=? LIMIT 1").get(record.id, record.version)) return false;
+  const ruled = Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='memory_deny_object'").get());
+  const table = ruled ? "memory_deny_object" : "memory_deny_memory";
+  const marks = db.prepare(`SELECT DISTINCT revoke_id FROM ${table} WHERE kind='record' AND id=? AND version IN (0,?)`).all(record.id, record.version);
+  const explained = new Set(db.prepare(`SELECT DISTINCT revoke_id FROM ${table} WHERE kind='source' AND id IN (SELECT value FROM json_each(?))`)
+    .all(JSON.stringify(leftOutSourceIds)).map(row => Number(row.revoke_id)));
+  return (marks.length > 0 || ruled) && marks.every(mark => explained.has(Number(mark.revoke_id)));
 }
 
 /** The send fence (driver submission and steer): shown when deny_generation has not moved since the prompt was built, or when it moved
@@ -1069,7 +1148,7 @@ export function fenceVerdict(db: DatabaseSync, built: BuiltPrompt, reader: Linea
 /** The content reader derived from another (LINEAGE-DESIGN-S6 15c): content checks only, carrying the judge (ownFlag) of the reader the
  * build used, never rebuilt. The only place deny-read.ts derives a reader. */
 export function contentReader(reader: LineageReader): LineageReader {
-  return { audience: null, ownFlag: reader.ownFlag !== false };
+  return { audience: null, ownFlag: reader.ownFlag !== false, ...(readsSettledView(reader) ? { settled: true as const } : {}) };
 }
 /** Nothing was revoked since the prompt was built: deny_generation is where it was, or every value it moved through was produced by the
  * building turn's own committed writes (its session row, its lines' carries: BuiltPrompt.ownGenerations). Those hold what the turn carried
@@ -1256,7 +1335,7 @@ export function ownLineVerdicts(db: DatabaseSync, threadId: string, messageIds: 
       .filter(row => Number(row.revoke_id) !== AUDIENCE_COALESCED && content(row));
   }
   for (const [id, lin] of generated) {
-    const marks = work.rows(db, "SELECT revoke_id FROM memory_deny_line WHERE thread_id=? AND lsn=? ORDER BY revoke_id LIMIT ?", threadId, lin.lsn);
+    const marks = work.rows(db, "SELECT revoke_id FROM memory_deny_point WHERE thread_id=? AND lsn=? ORDER BY revoke_id LIMIT ?", threadId, lin.lsn);
     let verdict = marks.some(content) ? withheld("deny-line") : SHOWN;
     if (verdict.state === "shown" && (ranges.length > RANGE_READ_LIMIT ? Number(ranges[0]!.from_lsn) < lin.lsn : ranges.some(row => Number(row.from_lsn) < lin.lsn && (lin.turnLsn ?? 0) < Number(row.until_turn_lsn)))) verdict = withheld("deny-range");
     if (verdict.state !== "withheld") {

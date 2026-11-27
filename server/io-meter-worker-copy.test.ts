@@ -133,6 +133,37 @@ it.skipIf(process.platform !== "linux")("METERORDER-W4: a worker started right a
   expect(run.metered, "the early worker's SQLite write went through the meter").toBe(true);
 }, 120_000);
 
+// METERORDER-W5b: the same contract on the real module graph, not on import text. A loader hook stamps every server/*.ts module the moment its
+// body starts (an ES module body runs after all of its dependencies), and stops the process when io-copy-bootstrap.ts's own body runs. The
+// modules stamped before that point must be exactly the bootstrap's own dependency closure (measured in a second process that imports only the
+// bootstrap): any other server module evaluated first, whatever it is, would have run (and may have started a Worker) before the hand-off.
+it.skipIf(process.platform !== "linux")("METERORDER-W5b: booting server/index.ts evaluates io-copy-bootstrap before any other server module", () => {
+  const tmp = realpathSync(mkdtempSync(join(root, "tmp-")));
+  const hook = join(root, `order-hook-${Math.random().toString(36).slice(2)}.mjs`);
+  writeFileSync(hook, `export async function load(href, context, next) {
+    const out = await next(href, context);
+    if (!/^file:.*\\/server\\/[^?]*\\.ts$/.test(href) || out.source == null) return out;
+    const stamp = \`(globalThis.__order ??= []).push(\${JSON.stringify(href)});
+      if (\${JSON.stringify(href)}.endsWith("/server/io-copy-bootstrap.ts")) { process.stdout.write("ORDER " + JSON.stringify(globalThis.__order) + "\\\\n"); process.exit(0); }\\n\`;
+    return { ...out, source: stamp + String(out.source) };
+  }`);
+  const register = join(root, `order-register-${Math.random().toString(36).slice(2)}.mjs`);
+  writeFileSync(register, `import { register } from "node:module"; register(${JSON.stringify(pathToFileURL(hook).href)});`);
+  const env: NodeJS.ProcessEnv = { ...process.env, NODE_ENV: "test", MURAGE_ENGINE_EXCLUSION_PATH: binary, TMPDIR: tmp, MURAGE_DATA_DIR: join(root, "data-order-graph") };
+  for (const key of ["MURAGE_PACKAGED", "MURAGE_RESOURCES_PATH", "OMB_RESOURCES_PATH"]) delete env[key];
+  const orderOf = (entry: string): string[] => {
+    const entryFile = join(root, `order-entry-${Math.random().toString(36).slice(2)}.mjs`);
+    writeFileSync(entryFile, `await import(${url(entry)});`);
+    const raw = execFileSync(process.execPath, ["--import", pathToFileURL(register).href, entryFile], { env, cwd: process.cwd(), encoding: "utf8", maxBuffer: 16 << 20, timeout: 100_000 });
+    const line = raw.split("\n").find(row => row.startsWith("ORDER "));
+    expect(line, "the process reached io-copy-bootstrap.ts's own body (an earlier module's failure or exit would hide it)").toBeDefined();
+    return (JSON.parse(line!.slice("ORDER ".length)) as string[]).map(href => href.slice(href.indexOf("/server/")));
+  };
+  const closure = orderOf("server/io-copy-bootstrap.ts");
+  expect(closure.at(-1)).toBe("/server/io-copy-bootstrap.ts");
+  expect(orderOf("server/index.ts"), "every server module that ran before the bootstrap is one of its own dependencies").toEqual(closure);
+}, 240_000);
+
 it("METERORDER-W5: server/index.ts imports io-copy-bootstrap before every other server module, so the hand-off precedes the first worker", () => {
   const source = readFileSync(resolve("server/index.ts"), "utf8");
   const local = [...source.matchAll(/^import\s[^;]*?["'](\.\/[^"']+)["'];?/gm)].map(m => m[1]);

@@ -194,7 +194,7 @@ describe("S2: C is measured only on the runner's own commits, seeded at the ceil
       // past one commit's rebalances it still counts, however few the rows
       noteRevokeCost(fx.db, (5 * 2 + REVOKE_COMMIT_REBALANCE_FRAMES + 1) * F, 5);
       expect(revokeWriteMeter.overCeiling).toBe(1);
-      // real one-row commits into a table and its one index (as memory_deny_memory and its revoke index): measured as the runner measures,
+      // real one-row commits into a table and its one index (as memory_deny_object and its revoke index): measured as the runner measures,
       // each splitting commit writes more than 2 frames for its one row, and none counts over the ceiling
       fx.db.exec("CREATE TABLE b14_probe(id INTEGER PRIMARY KEY, k TEXT, v TEXT); CREATE INDEX b14_probe_k ON b14_probe(k)");
       fx.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
