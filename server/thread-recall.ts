@@ -247,8 +247,12 @@ function threadInfo(botId: string, threadId: string): ThreadInfo {
   };
 }
 const speakerName = (row: BotRow): string => row.role === "user" ? "owner" : row.speaker?.name || "bot";
+/** F2 S3 (W8c): a page stays text; a picture on a read row reads as a plain marker, never its stored path (lent pictures go to the engine apart). */
+const PICTURE_NOT_SHOWN = "[picture not shown]";
+const pictureMarked = (text: string): string => text.replace(/<attached-image\b[^>]*>/g, PICTURE_NOT_SHOWN);
 function readRow(row: BotRow, carried?: () => void, whole = false, metadata: Pick<Message, "id" | "externalContent"> = row) {
-  const shown = whole ? { text: row.text, cut: false } : cut(row.text, TEXT_CHARS);
+  const text = pictureMarked(row.text);
+  const shown = whole ? { text, cut: false } : cut(text, TEXT_CHARS);
   return { messageId: row.id, at: iso(row.at), speaker: speakerName(row), text: emailDerivedText(metadata, shown.text, carried), ...(shown.cut ? { truncated: true as const } : {}) };
 }
 const snippetOf = (text: string, needle: string): string => {

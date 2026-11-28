@@ -39,6 +39,15 @@ export function serviceNoLimits(generation: string, threadId?: string, botId?: s
     return turn.active() && noLimitsAppliesTo(facts.origin, { autoApprove: facts.noLimits, fullAccess: facts.noLimits, noLimits: facts.noLimits, draftOnly: facts.draftOnly, // Owner flags already include the live task/routine ceiling.
     permissionExplicit: facts.ownerAudience ? true : facts.explicitNoLimits, fullAccessChannelMessages: facts.channelMessages }); } catch { return false; }
 }
+/** The live owner-audience proof alone (no level). False without a live bound turn. */
+export function serviceOwnerAudience(generation: string, threadId: string, botId: string): boolean {
+  const turn = turns.get(generation);
+  if (!turn) {
+    try { return readTurnPolicy({ generation, threadId })?.actor === 'owner'; } catch { return false; }
+  }
+  if (turn.threadId !== threadId || turn.botId !== botId) return false;
+  try { return turn.active() && turn.read().ownerAudience === true; } catch { return false; }
+}
 export function serviceThreadNoLimits(threadId: string, botId?: string): boolean {
   return serviceThreadNoLimitsPolicy(threadId, botId) ?? false;
 }
@@ -52,11 +61,8 @@ export function serviceThreadNoLimitsPolicy(threadId: string, botId?: string): b
   return botId ? producerNoLimitsPolicyFor(threadId, botId) : undefined;
 }
 
-/** A turn-only trust grant. It never changes the owner's saved folder records. */
-export function serviceFolderTrust(generation: string, threadId: string, botId: string, gate: SendTurnInput['folderTrust']): SendTurnInput['folderTrust'] {
-  if (!gate || !serviceNoLimits(generation, threadId, botId)) return gate;
-  // Saved folder trust denials are permission rules. Waive them for this turn;
-  // the stored records remain intact for lower levels.
-  return { ...gate, rejects: [], decision: 'trust', fromRecord: undefined, managedDesk: undefined,
-    storedNoPick: undefined, trustKeys: [...new Set([...(gate.trustKeys ?? []), gate.key])] };
+/** Configuration eligibility belongs to the ACP consumer. Command authority
+ * never rewrites the saved seed snapshot or waives a saved folder decline. */
+export function serviceFolderTrust(_generation: string, _threadId: string, _botId: string, gate: SendTurnInput['folderTrust']): SendTurnInput['folderTrust'] {
+  return gate;
 }

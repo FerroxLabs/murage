@@ -134,7 +134,7 @@ export function bulkEligibility(card: unknown, requestId: string): BulkVerdict {
   if (has(c, "questions") || has(c, "folderTrust") || has(c, "intake") || has(c, "setup") || has(c, "answerAsSend")) return no("not-approval");
   if (has(c, "routineRequest")) return no("routine");
   if (has(c, "botReviewId")) return no("needs-look");
-  if (has(c, "skillRequest")) return no("needs-look");
+  if (has(c, "skillRequest") || has(c, "libraryAdd")) return no("needs-look");
   if (typeof c.tool !== "string" || !c.tool) return no("not-approval");
   if (/^(?:image|publish|limit|email)-/.test(requestId)) return no("needs-look");
   if (c.kind !== undefined) return c.kind === "email-send" ? no("message") : no("needs-look");

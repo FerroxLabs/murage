@@ -83,6 +83,7 @@ export const ADDED_TABLE_LIFECYCLE: Readonly<Record<string, Lifecycle>> = {
   turn_source_holds: { kind: "marker", reason: "one small row per line withheld, forgotten or replaced; kept so every turn's starting entry in the log stays exact" },
   pending_delegations: { kind: "marker", reason: "a row lives until its hand-off finishes and is removed with it" },
   pending_delegations_import: { kind: "marker", reason: "one row: the one-time import of the older queue file" },
+  handoff_status: { kind: "marker", reason: "one status row per hand-off chip (ids, state words only); the chip row owns the words; removed with the source conversation and by downgrade (F2)" },
   delegation_packs: { kind: "marker", reason: "one metadata row per delegation, retained after queue cleanup for replay; source or destination deletion and restore preparation own removal (L5b-1)" },
   // 1.0.9 phone tools and share and ask (server/phones/): small tables made only while the flag is on
   phone_registrations: { kind: "marker", reason: "one row per phone, replaced by its next report and removed when the phone is removed" },
