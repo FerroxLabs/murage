@@ -1,4 +1,5 @@
-import { recentViewPage, viewRecordText, RecallWorkBudget } from './recall-view-index.ts';
+import { pendingViewPage, recentViewPage, viewRecordText, RecallWorkBudget } from './recall-view-index.ts';
+import { scopeSetOf, type RecentCut } from './oneindex.ts';
 import { randomUUID } from "node:crypto";
 import { BACKGROUND_BUSY_MS, database, DatabaseBusyError, isDatabaseBusy, withBusyBudget } from "../database.ts";
 import { assertMemoryAccess, type MemoryAccess } from "./policy.ts";
@@ -28,7 +29,7 @@ export function materializeRecentMemory(access: MemoryAccess, signal?: AbortSign
     if(result.status==="complete"){
       const id=work.id;
       const checkpoint=refreshMemoryCheckpoint(id);
-      if(checkpoint.status!=="deferred"&&onCompleted)setImmediate(()=>onCompleted(id));
+      if(checkpoint.status!=="deferred"&&onCompleted)for(const done of [id,...checkpoint.covered??[]])setImmediate(()=>onCompleted(done));
     }
   }
   return completed;
@@ -70,6 +71,8 @@ export async function recentMemoryHitsSliced(query:string,access:MemoryAccess,op
   const terms=keywordTerms(query);if(!terms.length)return {hits:[],complete:true};
   const db=database(),budget=options.workBudget??new RecallWorkBudget(),hits:IndexHit[]=[];
   let before=Number.MAX_SAFE_INTEGER,visited=0,texts=0;
+  // one cut object for the whole walk: each page continues from the rows the last one read and charged (oneindex.ts RecentCut)
+  const cut:RecentCut={};
   const finish=(complete:boolean)=>{
     options.signal?.throwIfAborted();assertMemoryAccess(access);
     return {hits:hits.sort(byScore),complete:complete&&performance.now()<options.deadlineAt};
@@ -78,7 +81,7 @@ export async function recentMemoryHitsSliced(query:string,access:MemoryAccess,op
     options.signal?.throwIfAborted();assertMemoryAccess(access);
     if(performance.now()>=options.deadlineAt || budget.remaining===0)return finish(false);
     const limit=Math.min(RECENT_VIEW_SLICE,RECENT_VISIT_ROWS-visited,budget.remaining);
-    const rows=recentViewPage(db,access.view,before,limit,budget);visited+=rows.length;
+    const rows=recentViewPage(db,access.view,before,limit,budget,cut);visited+=rows.length;
     for(const ref of rows){
       options.signal?.throwIfAborted();
       if(performance.now()>=options.deadlineAt)return finish(false);
@@ -88,11 +91,96 @@ export async function recentMemoryHitsSliced(query:string,access:MemoryAccess,op
       hits.push(...keywordScore([{...ref,text}],terms));
       if(texts>=RECENT_TEXT_ROWS)return finish(false);
     }
+    // MAIN-RULING 2026-11-26T22:06Z (a): a page the raw budget ended (cut) is short without being the end of the reader's records
+    if(cut.before!==undefined)return finish(false);
     if(rows.length<limit)return finish(true);
     before=rows.at(-1)!.rowid;
     await yieldTurn();
   }
   return finish(false);
+}
+
+/** MAIN-RULING memint-3 (4): the records the word index has not indexed yet are the reader's pending projections (a fresh save, the capture
+ * backlog). Read to their END, in key order, and scored by their words like the recent fallback, they cover what that fallback is for: with the
+ * word index answering for every indexed record, a complete walk means the whole store was searched. Bounded by the backlog, never by the size of
+ * the store (the newest-first walk reads at most RECENT_VISIT_ROWS rows and cannot finish on a large one). complete=false: the work budget, the
+ * byte ceiling or the deadline ended the walk first. */
+export const PENDING_KEYWORD_PAGE=256;
+export async function pendingMemoryHitsSliced(query:string,access:MemoryAccess,options:{deadlineAt:number;signal?:AbortSignal;workBudget?:RecallWorkBudget}):Promise<{hits:IndexHit[];complete:boolean}>{
+  options.signal?.throwIfAborted();assertMemoryAccess(access);
+  const terms=keywordTerms(query);if(!terms.length)return {hits:[],complete:true};
+  const db=database(),budget=options.workBudget??new RecallWorkBudget(),hits:IndexHit[]=[];
+  const finish=(complete:boolean)=>{
+    options.signal?.throwIfAborted();assertMemoryAccess(access);
+    return {hits:hits.sort(byScore),complete:complete&&performance.now()<options.deadlineAt};
+  };
+  for(let after='';;){
+    if(performance.now()>=options.deadlineAt || budget.remaining===0)return finish(false);
+    const refs=pendingViewPage(db,access.view,after,PENDING_KEYWORD_PAGE,budget);
+    if(!refs.length)return finish(budget.remaining>0);
+    for(const ref of refs){
+      options.signal?.throwIfAborted();
+      if(performance.now()>=options.deadlineAt)return finish(false);
+      const row=db.prepare(`SELECT r.kind,r.state FROM memory_records r WHERE r.id=? AND r.version=? AND ${CURRENT_MEMORY} AND ${REACHABLE_RECORD}`).get(ref.id,ref.version);
+      if(!row || row.state!=='active' || isPipKind(String(row.kind)))continue;
+      const text=viewRecordText(db,ref,budget);if(text===null)return finish(false);
+      hits.push(...keywordScore([{...ref,text}],terms));
+    }
+    after=JSON.stringify([refs[refs.length-1].id,refs[refs.length-1].version]);
+    await yieldTurn();
+  }
+}
+
+/** MAIN-RULING 2026-11-28T17:46:44Z (s-memrows row 1, option Z): the owner's own explicit saves the word index has not taken yet are
+ * answered IN ADDITION to the ranked list (search.ts), newest first, at most OWNER_SAVE_EXTRA of them, whatever the words of the question:
+ * a fresh save has no place in a BM25 list that the store's older records already fill, so a natural question never reached it until the
+ * background run indexed it. No storage, no second index writer and no BM25 copy: the receipts are read, and the text comes from the
+ * record when search.ts reads it (readableMemoryRecord), so forget, pause, deny and the reader's place apply as for every hit.
+ *
+ * An explicit save = an active fact, procedure or canon line in the reader's own scopes whose receipt is still pending and that automatic
+ * learning did not make current itself. Automatic learning writes a line in the learning ledger for every record version it makes current
+ * ('activated', automatic-learning.ts activateGroundedMemory, or 'superseded' when it replaces an older fact, consolidate.ts and
+ * routes.ts): an extracted fact, and a bot's save that the learning policy activated, carry one and stay with the background run, as
+ * before. What the owner made current carries none: memory_save in the owner's own turn, Remember, Copy to, an approval or Keep on the
+ * Memory screen (of an extracted fact too) and an owner edit (a new version). MAIN-RULING 2026-11-28T21:45:21Z (option A): anything the
+ * learning policy activated is not the owner's explicit save here, even a memory_save in the owner's own turn that also read outside
+ * content (it goes through the policy and carries an 'activated' line); it stays fully findable by BM25. A No-limits auto-approval
+ * (authority.ts applyMemoryApproval) is the owner's standing approval and counts. Capture windows are kind 'source'; checkpoints, imports,
+ * episodes and Continuity rows have their own kinds.
+ *
+ * The walk is bounded by the receipts it visits and by its own clock, never by the size of the store or of the pending backlog: receipts
+ * are read newest first (a save writes its receipt last; a receipt set back to pending keeps its old place), OWNER_SAVE_SLICE at a time
+ * with the loop released between slices, until OWNER_SAVE_CANDIDATES are found, OWNER_SAVE_VISIT receipts were read, OWNER_SAVE_WALK_MS
+ * have passed or the caller's deadline does. Whatever ends it, what was found is the newest (an add-on only fails to add). The reader's
+ * scopes are part of the statement, so another bot's or place's saves never take a candidate's place; up to OWNER_SAVE_CANDIDATES are
+ * handed back so that a record this reader is refused does not use up one of the OWNER_SAVE_EXTRA places. */
+export const OWNER_SAVE_EXTRA=5;
+export const OWNER_SAVE_CANDIDATES=32;
+export const OWNER_SAVE_SLICE=512;
+export const OWNER_SAVE_VISIT=4096;
+export const OWNER_SAVE_WALK_MS=20;
+const OWNER_SAVE_KINDS="('fact','procedure','character-canon')";
+export async function pendingOwnerSaves(access:MemoryAccess,options:{deadlineAt:number;signal?:AbortSignal}):Promise<Array<{id:string;version:number;at:number}>>{
+  options.signal?.throwIfAborted();assertMemoryAccess(access);
+  const held=scopeSetOf(access.view);
+  // (a reader with no scope set, an older view handle, gets the ranked list alone)
+  if(!held)return [];
+  const db=database(),scopes=JSON.stringify(held.set.scopes),endAt=Math.min(options.deadlineAt,performance.now()+OWNER_SAVE_WALK_MS);
+  const page=db.prepare(`SELECT p.rowid AS rowid,p.record_id AS id,p.record_version AS version,CASE WHEN p.lexical_status='pending' THEN (SELECT r.created_at FROM memory_records r
+      WHERE r.id=p.record_id AND r.version=p.record_version AND r.scope_id IN (SELECT value FROM json_each(?1)) AND r.kind IN ${OWNER_SAVE_KINDS}
+      AND NOT EXISTS (SELECT 1 FROM memory_learning_events e WHERE e.record_id=r.id AND e.record_version=r.version AND e.kind IN ('activated','superseded'))
+      AND ${CURRENT_MEMORY} AND ${REACHABLE_RECORD}) END AS at
+    FROM memory_projection_receipts p WHERE p.rowid<?2 ORDER BY p.rowid DESC LIMIT ?3`);
+  const found=new Map<string,{id:string;version:number;at:number}>();
+  for(let before=Number.MAX_SAFE_INTEGER,visited=0;visited<OWNER_SAVE_VISIT&&found.size<OWNER_SAVE_CANDIDATES;){
+    const rows=page.all(scopes,before,OWNER_SAVE_SLICE);visited+=rows.length;
+    for(const row of rows)if(row.at!==null)found.set(`${row.id}:${row.version}`,{id:String(row.id),version:Number(row.version),at:Number(row.at)});
+    if(rows.length<OWNER_SAVE_SLICE||performance.now()>=endAt)break;
+    before=Number(rows[rows.length-1].rowid);
+    await yieldTurn();
+    options.signal?.throwIfAborted();assertMemoryAccess(access);
+  }
+  return [...found.values()].sort((a,b)=>b.at-a.at||(a.id<b.id?-1:a.id>b.id?1:b.version-a.version)).slice(0,OWNER_SAVE_CANDIDATES);
 }
 
 function keywordTerms(query:string):string[]{
@@ -131,12 +219,14 @@ export async function keywordMemoryHits(query:string,access:MemoryAccess,options
   const started=performance.now(),deadline=started+Math.min(KEYWORD_FALLBACK_BUDGET_MS,options.budgetMs??KEYWORD_FALLBACK_BUDGET_MS);
   const budget=options.workBudget??new RecallWorkBudget(),db=database(),terms=keywordTerms(query);
   const scan:KeywordScan={hits:[],visited:0,bytes:0,slices:0,complete:false};let before=Number.MAX_SAFE_INTEGER,window=0;
+  const cut:RecentCut={};
   while(budget.remaining>0 && window<KEYWORD_FALLBACK_WINDOW) {
     assertMemoryAccess(access);
     if(options.signal?.aborted || performance.now()>=deadline)break;
-    const rows=recentViewPage(db,access.view,before,Math.min(KEYWORD_FALLBACK_SLICE,KEYWORD_FALLBACK_MAX_ROWS-scan.visited),budget);
+    const rows=recentViewPage(db,access.view,before,Math.min(KEYWORD_FALLBACK_SLICE,KEYWORD_FALLBACK_MAX_ROWS-scan.visited),budget,cut);
     scan.slices++;scan.visited+=rows.length;
-    if(!rows.length){scan.complete=true;break;}
+    // MAIN-RULING 2026-11-26T22:06Z (a): a cut page (the raw budget ended it) is never the end of the walk, so the scan is not complete
+    if(!rows.length){scan.complete=cut.before===undefined;break;}
     for(const ref of rows) {
       const row=db.prepare('SELECT kind,state FROM memory_records WHERE id=? AND version=?').get(ref.id,ref.version);
       if(!row || row.state!=='active' || isPipKind(String(row.kind)))continue;
@@ -145,6 +235,7 @@ export async function keywordMemoryHits(query:string,access:MemoryAccess,options
       scan.bytes+=budget.bytes-bytesBefore;scan.hits.push(...keywordScore([{...ref,text}],terms));
     }
     before=rows.at(-1)!.rowid;
+    if(cut.before!==undefined)break;
     if(rows.length<KEYWORD_FALLBACK_SLICE){scan.complete=true;break;}
     await yieldTurn();
   }

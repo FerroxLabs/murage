@@ -95,15 +95,30 @@ const sites: Array<[string, (w: World) => unknown]> = [
     finally { eligibility.close(); }
   }],
   ['answerQuery: missing reader', w => answerQuery(null as any, null as any, { view: w.access.view } as any, null, 'fixture')],
-  ['serveQueries: missing view', async () => {
-    const worker = ts.createSourceFile('worker.ts', readFileSync(new URL('./worker.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
-    const fn = worker.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'serveQueries')!;
-    const compiled = ts.transpileModule(fn.getText(worker), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-    const serve = new Function('queries', 'cancelled', 'expired', 'RecallPreparationPending', 'captures', 'wakeCaptures', 'activeQueries', compiled + ';return serveQueries;')(
-      [{ requestId: 'fixture', input: { semantic: false } }], new Set(), () => false, RecallPreparationPending, [], vi.fn(), []);
-    await serve();
-  }],
+  // q1024-s-memrows ed78e8e826 (DEEPDIVE-memory row 2): the helper's serveQueries no longer lets this typed availability throw leave the
+  // batch (it dropped up to 15 neighbour queries). The site is still the typed RecallPreparationPending, observed here where it is thrown,
+  // and the query is answered as unavailable. The batch side has its own witness: worker-priority.test.ts "a query without a recall view is
+  // answered as unavailable; its neighbour in the same batch is answered and the index batch in flight completes".
+  ['serveQueries: missing view', async () => { throw (await serveMissingView()).thrown[0]; }],
 ];
+// The helper's own serveQueries (compiled from worker.ts) given one query that carries no recall view: what it sent and the typed throws it built.
+async function serveMissingView() {
+  const worker = ts.createSourceFile('worker.ts', readFileSync(new URL('./worker.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
+  const fn = worker.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'serveQueries')!;
+  const compiled = ts.transpileModule(fn.getText(worker), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const thrown: RecallPreparationPending[] = [], sent: unknown[] = [];
+  class ObservedPending extends RecallPreparationPending { constructor() { super(); thrown.push(this); } }
+  const serve = new Function('queries', 'cancelled', 'expired', 'RecallPreparationPending', 'captures', 'wakeCaptures', 'activeQueries', 'process', compiled + ';return serveQueries;')(
+    [{ requestId: 'fixture', input: { semantic: false } }], new Set(), () => false, ObservedPending, [], vi.fn(), [], { send: (message: unknown) => { sent.push(message); } });
+  await serve();
+  return { sent, thrown };
+}
+// Its own row, so each expectation fails at its own line (inside the table below a failed expectation was only "not a RecallPreparationPending").
+it('serveQueries: a query without a recall view builds the typed availability error once and is answered as unavailable', async () => {
+  const { sent, thrown } = await serveMissingView();
+  expect(sent).toEqual([{ type: 'query-result', requestId: 'fixture', result: { hits: [], vectorRows: 0, degradedReason: 'MEMORY_RECALL_UNAVAILABLE', coverageComplete: false } }]);
+  expect(thrown).toHaveLength(1);
+});
 for (const [name, invoke] of sites) {
   it(`${name}: availability is typed and genuine denials remain terminal`, async () => {
     const w = fixture();
@@ -119,8 +134,15 @@ for (const [name, invoke] of sites) {
 }
 it('inventories every availability throw so a new untyped reader site cannot escape review', () => {
   const converted = source.match(/throw new RecallPreparationPending\(\)/g) ?? [];
-  // MAIN RULING 1114-RECALL-S1-TYPED-AVAILABILITY: retain all 13 S1 sites and include the four merged S4 background sites.
-  expect(converted).toHaveLength(17);
+  // MAIN RULING 2026-11-17T19:46Z: the merged SELECT has one throw; invalid-view and wrong-binding rows above witness both refusals.
+  // recallrest-1020 (port onto 1.0.19): 19 = the lane's 16 and three sites the 1.0.19 side keeps: the wrong-binding refusal on its own line
+  // in assertRecallView, and in resolveRecallView the epoch-mismatch refusal inside the fence and the stale scope mark that holds a new
+  // issuance for a fresh view (recall-read-through.test.ts). 1.0.19 itself has 18 against a pinned 17, so this row was already red there.
+  // recallcap-1020-n3c (recalldesign-1020-n1 adoption): 20 = one more site, publishRecallView's adopted-view fence (the adopted view is no longer
+  // ready under the same key, so the demand fails closed and the next one builds its own).
+  // restamp-1020 (n3 dcece4f39a): 21 = one more site, hydrateRecallViewSteps' re-stamp fence (an epoch-only-stale view is re-stamped only while
+  // this context alone binds it and the CAS on its old epoch wins; otherwise the hydration fails closed and the view rebuilds).
+  expect(converted).toHaveLength(21);
   for (const file of ['recall-view.ts', 'worker.ts', 'eligibility.ts', 'worker-query.ts']) {
     expect(readFileSync(new URL(file, import.meta.url), 'utf8')).not.toMatch(/throw new Error\(['"]MEMORY_RECALL_UNAVAILABLE['"]\)/);
   }

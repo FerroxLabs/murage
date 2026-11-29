@@ -39,6 +39,24 @@ export function nativeProcessList(): NativeProcess[] | null {
   }
 }
 
+/** The system clock in epoch ms as the native addon reads it from the kernel (exclusion.c systemClock), the clock every creation
+ * time in the table is a reading of. Null when the addon is missing, has no such export (an older build) or answers something that
+ * is not a time: the caller then proves no parent link (cold).
+ * Why not Date.now() (review of 50a627e02e, High): on Windows the JavaScript engine serves Date.now() from a base time plus a
+ * tick counter and looks at the system clock again only once a minute, or when the system clock is below that base. A clock set
+ * back by less than the time since that last look is invisible to Date.now() for up to a minute, while processes created
+ * meanwhile already carry the stepped time: every check against "now" would pass a link it must refuse. */
+export function windowsSystemClockMs(): number | null {
+  try {
+    const seconds = loadExclusionAddon()?.systemClock?.();
+    if (typeof seconds !== "number" || !Number.isFinite(seconds)) return null;
+    const ms = seconds * 1_000 - FILETIME_EPOCH_OFFSET_MS;
+    return ms > 0 ? ms : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Exported for tests: parse `tasklist /FO CSV /NH`. pid -> working set bytes. Null unless every line is a well-formed five-field row
  * (a cut-off or damaged answer proves nothing); a row whose "Mem Usage" has no digits (N/A) is simply not in the map. */
 export function parseTasklistMemory(stdout: string): Map<number, number> | null {
@@ -90,6 +108,49 @@ export function rowsFromNative(list: readonly NativeProcess[], memory: ReadonlyM
     const stale = row.pid === row.ppid || (parentStart != null && row.startMs !== null && parentStart > row.startMs);
     return stale ? { ...row, ppid: 0 } : row;
   });
+}
+
+/** The system clock and a process's creation time are read at different moments and with different grain (the clock's tick is up
+ * to 16 ms on Windows): a process this close to the first read is treated as created during the reads. */
+export const WINDOWS_CLOCK_SLACK_MS = 50;
+
+/** r3.5 R2 on Windows (S04; owner q1024-warmmcp-fable): pid -> parent pid of every running process in `rows`, where a link counts
+ * only when it is PROVEN: the parent is in the same listing, both creation times are known, the parent was created strictly before
+ * the child, and BOTH ends are the same process (same pid, same creation time) in `earlier`, a listing that was finished before
+ * this one began. Windows keeps a dead parent's pid on its children and later gives that pid to another process; that process is
+ * always created after the child, so it can never pass.
+ * Why two listings (ASTRA n4:9432): one listing is not one instant. The native list takes pid and parent pid from a Toolhelp
+ * snapshot and only then opens each pid for its creation time; a pid that ended and was given out again in between yields the OLD
+ * process's parent with the NEW process's creation time, and the age rule alone accepts that pair. A pid with one creation time
+ * is one process, so a process read in `earlier` and read again here was alive from one read to the other, and this listing's
+ * snapshot lies between them: the snapshot's parent pid is that process's own.
+ * A creation time is the system clock's reading, so "one creation time is one process" holds only while that clock does not
+ * come back to the same reading (ASTRA r10 pass 1: the clock is set back between the reads and the pid's next holder is created
+ * at the very same time). `createdBeforeMs` closes that: an end counts only when it was created before that instant, which the
+ * caller sets to the clock at the start of the first read, less any backward step it measured across the two reads, less
+ * WINDOWS_CLOCK_SLACK_MS. A process created during the reads cannot carry a creation time that old.
+ * An unknown time, an equal one, a parent that is not listed or an end the earlier listing does not confirm proves nothing: the
+ * process is in the map (it is alive) with parent 0, so a chain through it never reaches the kept CLI and the turn goes cold.
+ * `createdAfterMs` (ASTRA r11): an end counts only when it was created after that instant, the floor of the caller's watch on the
+ * system clock (process-tree.ts windowsClockWatch): creation times from before the clock was last not vouched for say nothing
+ * about which process is older.
+ * `olderByMs` (ASTRA r11 pass 3): the parent must read older than the child by MORE than this, the largest fall of the system
+ * clock the caller's watch can miss (process-tree.ts WINDOWS_PARENT_MARGIN_MS). A process that took a dead parent's pid after
+ * the child was created reads older than the child only by less than such a fall. Creation times are compared in ticks (100 ns). */
+export function provenParents(rows: readonly WindowsProcessRow[], earlier: readonly WindowsProcessRow[], createdBeforeMs: number, createdAfterMs: number, olderByMs: number): Map<number, number> {
+  const before = new Map(earlier.map((row) => [row.pid, row.start]));
+  const now = new Map(rows.map((row) => [row.pid, row]));
+  /** The creation time of `pid` when both listings read the same one and it is older than the reads; null otherwise. */
+  const sameLife = (pid: number): number | null => {
+    const row = now.get(pid);
+    return row && row.start && before.get(pid) === row.start && row.startMs !== null && row.startMs < createdBeforeMs && row.startMs > createdAfterMs ? Number(row.start) : null;
+  };
+  const out = new Map<number, number>();
+  for (const row of rows) {
+    const own = sameLife(row.pid), parent = sameLife(row.ppid);
+    out.set(row.pid, row.ppid > 0 && row.ppid !== row.pid && own !== null && parent !== null && parent + olderByMs * 10_000 < own ? row.ppid : 0);
+  }
+  return out;
 }
 
 /** The Windows process table; null when it could not be read in full (callers then fail closed: never reuse). `memory`: also read

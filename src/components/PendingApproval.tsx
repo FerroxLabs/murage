@@ -1,3 +1,5 @@
+import { privateSkillReviewDigest, privateSkillReviewVerdict, useSkillSwitchReview } from "@/lib/skill-switch-review";
+import { isSkillSwitchAction, skillSwitchAllowLabel } from "../../shared/skill-request";
 import { BotCallFields } from './BotCallFields';
 // Pending approval, ported from the upstream pattern: an approval does
 // not sit in the transcript waiting to be noticed — it takes over the
@@ -15,13 +17,12 @@ import { BotCallFields } from './BotCallFields';
 // src/lib/pending-approval.ts and are re-exported here.
 import { LayerSurface } from "@/components/LayerSurface";
 import { memo, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { useStore, useStoreIfAny, type Bot, type GrantHolders } from "@/state/store";
+import { api, useStore, useStoreIfAny, type Bot, type GrantHolders } from "@/state/store";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import { SkillRequestPreview } from "@/components/SkillRequestPreview";
 import { ApprovalDetailBody } from "@/components/ApprovalDetailBody";
 import { CollapsibleText } from "@/components/CollapsibleText";
-import { HighLevelReviewValues, highlevelAllowDigest, highlevelReviewId, useHighLevelReview } from "@/components/HighLevelReviewValues";
 import { reviewedSkillSha256 } from "../../shared/skill-request";
 import { usePlainApprovalReady } from "@/lib/plain-approval";
 import { useDesktopSurface } from "@/lib/use-surface";
@@ -36,9 +37,9 @@ import { type QueueStatus } from "@/lib/approval-queue";
 import { GrantRequestRows, RoutineGrantChoice } from "@/components/RoutineGrantParts";
 import { noteRoutineSaved } from "@/lib/routine-grant-saved";
 import { routineChoiceElsewhereWords } from "@/lib/routine-grant-words";
-import { ChevronDown } from "lucide-react";
+import { BellOff, ChevronDown } from "lucide-react";
 import type { FoldScope } from "../../shared/fold-scopes";
-import { cardFoldRows, cardVerb, dontWord, foldRowWords, levelName, verbWord } from "@/lib/fold-words";
+import { cardFoldRows, cardVerb, dontWord, foldRowWords, levelName, noFoldKey, verbWord } from "@/lib/fold-words";
 import { noteGrantAdded, type AddedScope } from "@/lib/grant-added";
 import { permissionModeOf } from "@/lib/permission-mode";
 import { LazyBoundary, retryableLazy } from "@/components/LazyBoundary";
@@ -80,14 +81,18 @@ function useFoldRows(pending: Pending, threadId: string, bot: Bot | undefined) {
   const refused = useComputerOnlyRefusal(threadId, pending.requestId);
   const card = pending.message.card;
   const computerOnly = allowNeedsComputer(surface, card, refused);
-  // a HighLevel change is approved one exact review at a time: never a remembered or standing answer (HL-S2-WRITES (a)4)
-  const special = isSpecialApproval(pending) || highlevelReviewId(pending.requestId) !== undefined;
+  const special = isSpecialApproval(pending);
   // 1.2: the rows the server would save; the desktop app and the paired phone
   // app give them (a browser pairing writes no grant), and bot rows need the bot
   const owner = desktop === true || surface === "app";
   const rows = special || !owner || !bot || computerOnly ? [] : cardFoldRows(card);
-  return { desktop, surface, computerOnly, owner, rows, special };
+  const noFold = rows.length ? undefined : noFoldKey(card, { special, computerOnly, owner, browser: surface === "browser", bot: !!bot });
+  return { desktop, surface, computerOnly, owner, rows, special, noFold };
 }
+
+/** #37: the way into the fold reads as a button (an outline pill with its
+ * icon), never as a word in the sentence before it. */
+const STOP_ASKING_BUTTON = "inline-flex min-h-11 items-center gap-1.5 rounded-full border border-accent/50 px-3 text-[13px] font-medium text-accent hover:bg-accent/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent";
 
 
 export const PendingApprovalPanel = memo(function PendingApprovalPanel({
@@ -108,12 +113,12 @@ export const PendingApprovalPanel = memo(function PendingApprovalPanel({
 }) {
   usePlainApprovalReady();
   const bar = useApprovalBar();
-  const { rows } = useFoldRows(pending, threadId ?? "", bot);
+  const { rows, noFold } = useFoldRows(pending, threadId ?? "", bot);
   const { why, held } = approvalReason(pending);
   const skill = isSkillApproval(pending);
   const routine = isRoutineApproval(pending);
-  // The desktop's why-line ends with the way into the fold; on the phone bar
-  // the fold rows sit in the Details sheet instead.
+  // The desktop's panel offers the way into the fold under the why-line; on
+  // the phone bar the fold rows sit in the Details sheet instead.
   const stopAsking = !bar && rows.length > 0;
   return (
     <div
@@ -126,23 +131,16 @@ export const PendingApprovalPanel = memo(function PendingApprovalPanel({
       <h2 aria-live="polite" data-approval-title className={cn("break-words font-semibold text-ink", bar ? "text-[15px] leading-snug" : "text-[15px]")}>
         {approvalTitle(pending, who)}
       </h2>
-      {why && (
-        <p data-why-line className="mt-1 text-[13px] leading-relaxed text-ink-secondary">
-          {why}
-          {stopAsking && (
-            <>
-              {" "}
-              <button type="button" data-stop-asking onClick={() => openGrantFold(pending.requestId)} className="inline-flex min-h-11 items-center text-accent underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent">
-                {t("ux.l1.card.stopAsking")}
-              </button>
-            </>
-          )}
-        </p>
+      {why && <p data-why-line className="mt-1 text-[13px] leading-relaxed text-ink-secondary">{why}</p>}
+      {noFold && <p data-no-fold className="mt-1 text-[12.5px] leading-relaxed text-ink-secondary">{t(noFold)}</p>}
+      {stopAsking && (
+        <button type="button" data-stop-asking onClick={() => openGrantFold(pending.requestId)} className={cn(STOP_ASKING_BUTTON, "mt-2")}>
+          <BellOff size={14} aria-hidden="true" />
+          {t("ux.l1.card.stopAsking")}
+        </button>
       )}
       {held && <CollapsibleText text={held} className="mt-1 text-[12.5px] text-warning" />}
       <OutsideEngineNote card={pending.message.card} bot={bot} />
-      {/* a HighLevel change: every value it would send, read live from the open review; Allow waits on it */}
-      {highlevelReviewId(pending.requestId) && <HighLevelReviewValues reviewId={highlevelReviewId(pending.requestId)!} />}
       {!held && needsRoutineReview(pending) && <p className="mt-2 text-[12px] text-warning">This older routine request needs a fresh review. Cancel it and ask the bot to propose it again.</p>}
       {!bar && (
         <>
@@ -159,7 +157,7 @@ export const PendingApprovalPanel = memo(function PendingApprovalPanel({
             />
           )}
           {pending.message.card?.skillRequest && (
-            <SkillRequestPreview request={pending.message.card.skillRequest} />
+            <SkillRequestPreview request={pending.message.card.skillRequest} messageId={pending.message.id} />
           )}
           <PendingGrantRows pending={pending} />
         </>
@@ -174,6 +172,12 @@ export const PendingApprovalPanel = memo(function PendingApprovalPanel({
  * (a long email body) collapsed with a real toggle (Fable H4, M9). */
 function ownWordsBody(pending: Pending, note?: string): ReactNode | undefined {
   const noteLine = note ? <p data-held-note className="mt-1 whitespace-pre-wrap break-words text-[12px] text-warning">{note}</p> : null;
+  if (pending.message.card?.libraryAdd) {
+    return <div className="mt-2 whitespace-pre-wrap break-words text-[13px] text-ink-secondary">
+      <p>{pending.detail}</p>
+      {pending.message.card.detail && <p className="mt-2">{pending.message.card.detail}</p>}
+    </div>;
+  }
   if (isHostConsentApproval(pending)) {
     return <p data-approval-own-words className="mt-2 text-[13px] leading-relaxed text-ink-secondary">{pending.detail}</p>;
   }
@@ -251,7 +255,6 @@ export function ApprovalDetailsSheet({
         <BoxBody className="px-4 pb-2">
           {why && <p data-why-line className="mt-1 text-[13px] leading-relaxed text-ink-secondary">{why}</p>}
           {pending.held && <p data-held-note className="mt-1 whitespace-pre-wrap break-words text-[12.5px] text-warning">{pending.held}</p>}
-          {highlevelReviewId(pending.requestId) && <HighLevelReviewValues reviewId={highlevelReviewId(pending.requestId)!} />}
           {ownWordsBody(pending) ?? (
             <ApprovalDetailBody
               tool={skill || routine ? undefined : pending.tool}
@@ -261,7 +264,7 @@ export function ApprovalDetailsSheet({
               bare
             />
           )}
-          {pending.message.card?.skillRequest && <SkillRequestPreview request={pending.message.card.skillRequest} />}
+          {pending.message.card?.skillRequest && <SkillRequestPreview request={pending.message.card.skillRequest} messageId={pending.message.id} />}
           <PendingGrantRows pending={pending} />
           {fold && <div className="mt-3">{fold}</div>}
         </BoxBody>
@@ -294,18 +297,17 @@ export function PendingApprovalActions({
   const isSkillRequest = isSkillApproval(pending);
   const hostConsent = isHostConsentApproval(pending);
   const eventLimit = isEventLimitApproval(pending);
-  const durableRequest = isRoutineRequest || isSkillRequest;
   const card = pending.message.card;
+  const isLibraryAdd = Boolean(card?.libraryAdd);
+  const durableRequest = isRoutineRequest || isSkillRequest || isLibraryAdd;
+  useSkillSwitchReview(card?.skillRequest, pending.message.id);
   const reviewedSha256 = card?.skillRequest
-    ? reviewedSkillSha256(card.skillRequest)
+    ? reviewedSkillSha256(card.skillRequest) ?? privateSkillReviewDigest(card.skillRequest, pending.message.id)
     : undefined;
+  const reviewedVerdictHash=card?.skillRequest?.preview ? card.skillRequest.verdictHash
+    : card?.skillRequest ? privateSkillReviewVerdict(card.skillRequest,pending.message.id) : undefined;
   const offer = card?.grantRequest?.routine;
-  // HL-S2-WRITES (a)4: Allow waits until the values answered 200 and are on screen, and carries their digest; a surface
-  // refused the values (a phone, a browser) shows Deny only
-  const highlevelId = highlevelReviewId(pending.requestId);
-  const highlevelReview = useHighLevelReview(highlevelId);
-  const highlevelDigest = highlevelAllowDigest(highlevelReview);
-  const allowHidden = computerOnly || highlevelReview?.phase === "refused";
+  const allowHidden = computerOnly;
   const verb = special ? undefined : cardVerb(card);
   const verbLabel = verb ? verbWord(verb) : "";
   // Rule 81c: each recipient is its own choice, unticked until the owner ticks it
@@ -327,7 +329,13 @@ export function PendingApprovalActions({
   // Rule 83b: an answer that failed (not a cancelled device prompt) stays on
   // this card with its retry; the next press clears it.
   const [failed, setFailed] = useState<string | null>(null);
-  const status: QueueStatus = feedback.busy !== null || feedback.sent ? "sending" : failed ? "failed" : "waiting";
+  // 1021: an answer the server says can never be delivered (`delivery_failed_terminal`) closes the card at once: its plain
+  // line, no buttons to press again. The server's card patch removes it; until then nothing here offers a retry.
+  const [closed, setClosed] = useState<string | null>(null);
+  // 1021 Retry (RETRY-DESIGN-r2): an answer that did not reach a bot still waiting offers Send again, and only that.
+  const [retryBusy, setRetryBusy] = useState(false);
+  const [retryNote, setRetryNote] = useState<string | null>(null);
+  const status: QueueStatus = feedback.busy !== null || feedback.sent ? "sending" : failed || closed ? "failed" : "waiting";
   useEffect(() => onStatus?.(status), [onStatus, status]);
   // A Deny and Cancel turn are never held by an Allow in flight: a Deny goes out at once and takes over the card.
   const btn = (choice: string, classes: string) => approvalButton(feedback, choice, classes, choice === "deny");
@@ -370,7 +378,7 @@ export function PendingApprovalActions({
       ...(card?.botAuthority && !card.botAuthority.cut ? { seen: { renderer: 'bot-card@1', digest: card.botAuthority.specDigest } } : {}),
       botName: bot?.name,
       reviewedSha256: behavior === "allow" ? reviewedSha256 : undefined,
-      ...(behavior === "allow" && highlevelDigest ? { reviewDigest: highlevelDigest } : {}),
+      reviewedVerdictHash: behavior === "allow" ? reviewedVerdictHash : undefined,
       alwaysAllow: botGrant,
       ...(routineGrant ? { alwaysAllowRoutine: routineGrant } : {}),
       // the allowance the server says this answer added (none when it was already held)
@@ -379,7 +387,8 @@ export function PendingApprovalActions({
       onDevicePrompt: hooks.devicePrompt,
       onSuccess: () => hooks.succeed(),
       onError: (error: string, code?: string) => {
-        if (hooks.live() && code !== "cancelled") setFailed(code === "delivery_pending" ? "Your earlier answer is still being delivered." : error || "This answer could not be delivered. Please try again.");
+        if (hooks.live() && code === "delivery_failed_terminal") setClosed(error || "The tool permission could not be delivered. Nothing was confirmed.");
+        else if (hooks.live() && code !== "cancelled") setFailed(code === "delivery_pending" ? "Your earlier answer is still being delivered." : error || "This answer could not be delivered. Please try again.");
         hooks.settle();
       },
     });
@@ -393,11 +402,11 @@ export function PendingApprovalActions({
   const foldId = `grant-fold-${pending.requestId}`;
   const level = bot ? levelName(permissionModeOf(bot)) : "";
   const narrowWipe = card?.options?.length === 2 && card.options[0] === 'Run' && card.options[1] === "Don't";
-  const primaryLabel = narrowWipe ? 'Run' : isSkillRequest
-    ? card?.skillRequest?.action === "update" ? "Update" : "Enable"
+  const primaryLabel = isLibraryAdd ? "Add" : narrowWipe ? 'Run' : isSkillRequest
+    ? isSkillSwitchAction(card?.skillRequest?.action) ? (skillSwitchAllowLabel(card?.skillRequest, card?.options) ?? "") : card?.skillRequest?.action === "update" ? "Update" : "Enable"
     : isRoutineRequest ? "Confirm" : hostConsent ? "Allow for this bot" : eventLimit ? "Allow" : verbLabel;
-  const denyLabel = narrowWipe ? "Don't" : isRoutineRequest || isSkillRequest ? "Cancel" : hostConsent ? "Don't allow" : eventLimit ? "Not now" : dontWord(verb ?? "allow");
-  const primaryDisabled = (isSkillRequest && !reviewedSha256) || needsRoutineReview(pending) || (highlevelId !== undefined && !highlevelDigest);
+  const denyLabel = isLibraryAdd ? "Not now" : narrowWipe ? "Don't" : isSkillSwitchAction(card?.skillRequest?.action) ? "Deny" : isRoutineRequest || isSkillRequest ? "Cancel" : hostConsent ? "Don't allow" : eventLimit ? "Not now" : dontWord(verb ?? "allow");
+  const primaryDisabled = (isSkillRequest && !reviewedSha256) || (isSkillSwitchAction(card?.skillRequest?.action) && (!primaryLabel || !reviewedVerdictHash)) || needsRoutineReview(pending);
   const cancelTurn = !durableRequest && (
     <button onClick={onCancelTurn} className={cn(base, PRESSED, "text-ink-secondary hover:bg-control hover:text-ink", !bar && "mr-auto")}>
       Cancel turn
@@ -417,7 +426,7 @@ export function PendingApprovalActions({
       disabled={primaryDisabled}
       {...btn("allow", cn(base, "bg-accent font-medium text-white hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40", caret && "rounded-r-none"))}
     >
-      <ApprovalBusyLabel busy={feedback.busy === "allow"}>{highlevelReview?.phase === "loaded" && highlevelReview.operation === "users.create" ? "Add user" : primaryLabel}</ApprovalBusyLabel>
+      <ApprovalBusyLabel busy={feedback.busy === "allow"}>{primaryLabel}</ApprovalBusyLabel>
     </button>
   );
   const foldChunk = (variant: "menu" | "sheet", onClose: () => void, autoFocus = true) => (
@@ -446,6 +455,33 @@ export function PendingApprovalActions({
         />
       </Suspense>
     </LazyBoundary>
+  );
+  if (card?.deliveryRetry && !closed) {
+    const sending = retryBusy || card.deliveryRetry === "sending";
+    const sendAgain = async () => {
+      setRetryBusy(true); setRetryNote(null);
+      try {
+        await api(`/api/threads/${threadId}/requests/${encodeURIComponent(pending.requestId)}/retry-delivery`, { method: "POST" });
+      } catch (error) {
+        const body = (error as { body?: { code?: string; error?: string } })?.body;
+        if (body?.code === "delivery_failed_terminal") setClosed(body.error || "The tool permission could not be delivered. Nothing was confirmed.");
+        else setRetryNote(body?.code === "delivery_pending" ? "Your earlier answer is still being delivered." : body?.error || "That answer could not be delivered. Nothing was confirmed. Please try again.");
+      } finally { setRetryBusy(false); }
+    };
+    return (
+      <div role="group" aria-label="Approval" data-approval-layout={bar ? "bar" : "panel"} data-approval-retry={card.deliveryRetry} className="flex shrink-0 flex-wrap items-center justify-end gap-2 px-4 pb-3 pt-1" aria-busy={sending}>
+        <p role="status" className="w-full text-right text-[13px] text-ink-secondary">{`Your answer (${card.answered === "Denied" ? "Deny" : "Allow"}) did not reach the bot. Nothing was run. The bot is still waiting.`}</p>
+        {retryNote && <div role="alert" className="w-full text-right text-[13px] text-danger">{retryNote}</div>}
+        <button type="button" data-approval-send-again disabled={sending} onClick={() => void sendAgain()} className={cn("inline-flex min-h-11 items-center justify-center rounded-full px-3.5 py-1.5 text-[13.5px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent", "bg-accent text-white disabled:opacity-60")}>
+          {sending ? "Sending..." : "Send again"}
+        </button>
+      </div>
+    );
+  }
+  if (closed) return (
+    <div role="group" aria-label="Approval" data-approval-layout={bar ? "bar" : "panel"} data-approval-closed className="flex shrink-0 flex-wrap items-center justify-end gap-2 px-4 pb-3 pt-1">
+      <p role="status" className="w-full text-right text-[13px] text-ink-secondary">{closed}</p>
+    </div>
   );
   return (
     <div role="group" aria-label="Approval" data-approval-layout={bar ? "bar" : "panel"} className="flex shrink-0 flex-wrap items-center justify-end gap-2 px-4 pb-3 pt-1" aria-busy={feedback.busy !== null}>

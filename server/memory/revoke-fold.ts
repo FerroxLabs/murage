@@ -21,7 +21,10 @@ import { openTurnPositions } from "./lineage-write.ts";
 import { FLIP_DRAIN_MAX } from "./receipt-outputs.ts";
 import { MARKER_SLICE_ROWS, PENDING_ALL_THREADS } from "./lineage-types.ts";
 import { activateBulkRevoke, commitRevoke, openBulkRevoke, receiptCommitCost } from "./revoke-commit.ts";
-import { bumpDenyGeneration, HOLD_PREFIX, hasFoldMap, hasWritetime, markPending, PENDING_ALL_SCOPES, seedFlow, setFoldHooks, st, totalChanges, type FoldBudget } from "./revoke-marker.ts";
+/** A member row's carry into the fold bulk (WARM C-R3 / F2): its slot (NULL = an older build's row) and its three late columns. */
+const pendingCarryOf = (w: unknown, l: unknown, o: unknown, h: unknown): PendingCarry =>
+  ({ slot: w === null || w === undefined ? null : Number(w), late: Number(l) === 1, origin: o === null || o === undefined ? null : Number(o), hold: Number(h) === 1 });
+import { bumpDenyGeneration, HOLD_PREFIX, hasFoldMap, hasWritetime, markPending, PENDING_ALL_SCOPES, seedFlow, setFoldHooks, st, totalChanges, type FoldBudget, type PendingCarry } from "./revoke-marker.ts";
 
 export const FOLD_CAUSE = "fold";
 /** Tests only (a per-job baseline run for the differential test): false leaves every job to walk on its own. */
@@ -204,11 +207,12 @@ function runFold(db: DatabaseSync, B: number, rootJson: string, cursorJson: stri
       // the copy records the member's index in root.closureIds (a set: repairFoldMap's rewind re-runs the copy).
       const id = ids[c.job]!, [table, key, since] = c.pk;
       const rows = (table === 0
-        ? st(db, "SELECT thread_id AS k,since_lsn AS s FROM memory_deny_pending WHERE revoke_id=?1 AND (thread_id,since_lsn)>(?2,?3) ORDER BY thread_id,since_lsn LIMIT ?4").all(id, key, since, n)
-        : st(db, "SELECT scope_id AS k,since_lsn AS s FROM memory_deny_pending_scope WHERE revoke_id=?1 AND (scope_id,since_lsn)>(?2,?3) ORDER BY scope_id,since_lsn LIMIT ?4").all(id, key, since, n)) as Array<{ k: string; s: number }>;
+        ? st(db, "SELECT thread_id AS k,since_lsn AS s,written_lsn AS w,late_attach AS l,origin_lsn AS o,late_hold AS h FROM memory_deny_pending WHERE revoke_id=?1 AND (thread_id,since_lsn)>(?2,?3) ORDER BY thread_id,since_lsn LIMIT ?4").all(id, key, since, n)
+        : st(db, "SELECT scope_id AS k,since_lsn AS s,NULL AS w,0 AS l,NULL AS o,0 AS h FROM memory_deny_pending_scope WHERE revoke_id=?1 AND (scope_id,since_lsn)>(?2,?3) ORDER BY scope_id,since_lsn LIMIT ?4").all(id, key, since, n)) as Array<{ k: string; s: number; w: number | null; l: number; o: number | null; h: number }>;
       for (const row of rows) {
         if (table === 0 ? row.k === PENDING_ALL_THREADS : row.k === PENDING_ALL_SCOPES) continue;
-        seedFlow(db, B, table === 0 ? String(row.k) : `scope:${row.k}`, Number(row.s));
+        // WARM C-R3 / F2 fold carry: B's row keeps the member row's slot and all three late columns, never a fresh smaller slot
+        seedFlow(db, B, table === 0 ? String(row.k) : `scope:${row.k}`, Number(row.s), table === 0 ? pendingCarryOf(row.w, row.l, row.o, row.h) : undefined);
       }
       if (rows.length) { const last = rows[rows.length - 1]!; c.pk = [table, String(last.k), Number(last.s)]; }
       if (rows.length < n) {
@@ -235,10 +239,11 @@ function runFold(db: DatabaseSync, B: number, rootJson: string, cursorJson: stri
       if (rows.length) c.after = Number(rows[rows.length - 1]!.seq);
       if (rows.length < n) c = FOLD_CLOSURE.enabled ? { ...c, pk: [0, "", Number.MIN_SAFE_INTEGER] } : { stage: "holds", job: c.job }; // then its pending copy (c2), in this stage
     } else if (c.stage === "holds") {
+      // (D3, ASTRA 27730b83cb: the member's late: notes go with its hold: rows, so the bulk's hold step looks its late children up)
       // (d) only hold: rows (B walks every thread itself), a page per step in thread_id order from the saved key (a member's rows are
       // static while B seeds: holdRevoke and releaseHold resolve its id to B); (e) the member retires in the transaction of the last page
       const id = ids[c.job]!;
-      const holds = st(db, `SELECT thread_id FROM memory_revoke_reached WHERE revoke_id=? AND thread_id>='hold:' AND thread_id>? AND thread_id<'hold;'
+      const holds = st(db, `SELECT thread_id FROM memory_revoke_reached WHERE revoke_id=? AND ((thread_id>='hold:' AND thread_id<'hold;') OR (thread_id>='late:' AND thread_id<'late;')) AND thread_id>?
         ORDER BY thread_id LIMIT ?`).all(id, c.key ?? "", n);
       const insert = st(db, "INSERT OR IGNORE INTO memory_revoke_reached(revoke_id,thread_id,from_lsn) VALUES(?,?,0)");
       for (const row of holds) insert.run(B, String(row.thread_id));
@@ -337,9 +342,9 @@ function moveMember(db: DatabaseSync, R: number, B: number): { moved: number; fl
     } else insert.run(B, seq++, String(row.node));
     moved++;
   }
-  for (const row of st(db, "SELECT thread_id,since_lsn FROM memory_deny_pending WHERE revoke_id=?").all(R)) { markPending(db, B, String(row.thread_id), Number(row.since_lsn)); moved++; }
+  for (const row of st(db, "SELECT thread_id,since_lsn,written_lsn,late_attach,origin_lsn,late_hold FROM memory_deny_pending WHERE revoke_id=?").all(R)) { markPending(db, B, String(row.thread_id), Number(row.since_lsn), pendingCarryOf(row.written_lsn, row.late_attach, row.origin_lsn, row.late_hold)); moved++; }
   for (const row of st(db, "SELECT scope_id,since_lsn FROM memory_deny_pending_scope WHERE revoke_id=?").all(R)) { markPending(db, B, `scope:${String(row.scope_id)}`, Number(row.since_lsn)); moved++; }
-  moved += Number(st(db, "INSERT OR IGNORE INTO memory_revoke_reached(revoke_id,thread_id,from_lsn) SELECT ?,thread_id,0 FROM memory_revoke_reached WHERE revoke_id=? AND thread_id>=? AND thread_id<'hold;'").run(B, R, HOLD_PREFIX).changes);
+  moved += Number(st(db, "INSERT OR IGNORE INTO memory_revoke_reached(revoke_id,thread_id,from_lsn) SELECT ?,thread_id,0 FROM memory_revoke_reached WHERE revoke_id=? AND ((thread_id>=? AND thread_id<'hold;') OR (thread_id>='late:' AND thread_id<'late;'))").run(B, R, HOLD_PREFIX).changes);
   for (const [table] of MEMBER_TABLES) moved += Number(st(db, `DELETE FROM ${table} WHERE revoke_id=?`).run(R).changes);
   const reset = Number(st(db, "UPDATE memory_revoke_jobs SET state='folded' WHERE revoke_id=? AND state='active'").run(R).changes) > 0;
   return { moved, flow, reset };

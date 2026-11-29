@@ -36,8 +36,6 @@ import { ownerOnly } from "./owner-audience.ts";
 import type { SendTurnInput } from "./contracts.ts";
 import type { BrowserProtection } from "./browser-lock.ts";
 import { driverMountsPhoneJobs } from "./phone-jobs-engines.ts";
-import { highlevelEngineTurnLine } from "./highlevel/offered.ts";
-import { HIGHLEVEL_CLOSED_LINE } from "./highlevel/owner-turn.ts";
 
 /** Exactly the integrations the harness can hand a driver. Taken from the
  * contract rather than restated, so the two cannot drift. */
@@ -69,11 +67,11 @@ export const INTEGRATION_FACTS = {
   // the imageProvider clause, because the tool mounts here whether or not a
   // provider is behind it.
   agents: {
-    present: "work with the peers your coordination instructions name, propose routines, and fall back on Murage's web-search backup",
+    present: "ask peers named in your instructions, propose routines, search or suggest Library templates, or use backup web search",
     // The peer half is dropped, not the whole clause: the tools ARE mounted,
     // so routines and the search backup still work, and the matching `cannot`
     // line still has to say that calling a peer tool will find nobody.
-    presentWithoutPeers: "propose routines and fall back on Murage's web-search backup",
+    presentWithoutPeers: "propose routines, search or suggest Library templates, or use backup web search",
     absent: "peer bots, routines, image generation and the Murage web-search backup (this engine cannot mount Murage's own tools)",
   },
   composio: {
@@ -105,12 +103,6 @@ export const INTEGRATION_FACTS = {
   // The owner's own phone through the harness (1.0.9): present only on a turn the owner started, for the tools they allowed.
   phoneJobs: {
     present: "use the phone tools listed for you, each of which the owner confirms on their phone",
-    absent: "",
-  },
-  // Native HighLevel (HL-S2): present only on an owner turn for a bot the owner gave a confirmed location.
-  highlevel: {
-    // The host checks the operation against the owner's grant and approval basis.
-    present: "manage the owner's HighLevel account within what they allowed. Changes wait for the owner's approval on their computer unless they set you to No limits; deletes, payments, user changes and bulk sends also need them at their computer",
     absent: "",
   },
   memory: {
@@ -177,9 +169,6 @@ export interface PrimerFacts {
   readonly emailMode?: "send" | "read";
   /** Bot email: why an owner turn has no email tools on this engine or in this mode (BOT-EMAIL-MURAGE-109 3.2), when it has none. */
   readonly emailAbsentLine?: string;
-  /** HL-RO (1.0.17): the bot holds a HighLevel grant, but this owner turn is not a message the owner sent it directly in its chat. */
-  readonly highlevelClosed?: boolean;
-  readonly highlevelAbsentLine?: string;
   /** Phone calls are set up but this engine has no Murage tools on the turn (BOT-CALLS-1020). */
   readonly phoneAbsentLine?: string;
   /** True when the turn is with the owner (their own chat), the only audience
@@ -335,6 +324,8 @@ export function capabilitiesPrimer(facts: PrimerFacts): string {
     else cannot.push(`image generation (no image provider is connected in this workspace; ${IMAGE_KEY_PROVIDERS} adds one)`);
     if (facts.voice) can.push(`send the owner a voice note in your own voice (${murageTool("send_voice_note")}), when they ask for one or would rather hear it`);
   }
+  // q1024-memhonest (GAPCHECK 14c): memory is on but its tools are not mounted this turn, so nothing can be saved: the bot says so
+  if (!facts.mounted.memory && (facts.memory === "active" || facts.memory === "capture")) cannot.push("saving to memory (if the owner asks you to remember something, say you cannot save it this turn)");
   if (facts.mounted.agents && facts.peers === 0) {
     cannot.push("any peer to hand work to (Murage's roster shows no other bot you are allowed to reach)");
   }
@@ -401,8 +392,6 @@ export function capabilitiesPrimer(facts: PrimerFacts): string {
       ? `Read recent lines from your projects and channels with ${murageTool("venue_read_messages")}.`
       : "",
     emailPrimer(facts.mounted.agents ? facts.emailMode : undefined, facts.emailAbsentLine, facts.ownerAudience === true),
-    facts.highlevelAbsentLine && !facts.mounted.highlevel && facts.ownerAudience ? facts.highlevelAbsentLine : "",
-    facts.highlevelClosed && !facts.mounted.highlevel && facts.ownerAudience ? HIGHLEVEL_CLOSED_LINE : "",
     phonePrimer(facts.phoneAbsentLine, facts.ownerAudience === true),
     facts.mounted.agents && facts.peers > 0
       ? "The only bots you can reach are the ones your coordination instructions above name; follow that chain rather than picking a bot yourself, and never write or act in another bot's name."
@@ -428,6 +417,10 @@ const ENGINE_LABELS: Readonly<Record<string, string>> = {
   hermesAgent: "Hermes",
   openclawAgent: "OpenClaw",
   clineAgent: "Cline",
+  commandCodeAgent: "Command Code",
+  kiroAgent: "Kiro",
+  ompAgent: "OMP",
+  devinAgent: "Devin",
   museCode: "Muse Code",
   opencodeGo: "OpenCode",
   deepseekAgent: "DeepSeek Harness", copilotAgent: "GitHub Copilot",
@@ -472,9 +465,6 @@ export function turnCapabilityFacts(input: {
   browserLock?: BrowserProtection;
   /** Bot email: the mount's line for an owner turn without the tools (email/admission.ts). */
   emailAbsentLine?: string | null;
-  /** HL-RO: set at the mount when a granted bot's turn did not pass the allow proof. */
-  highlevelClosed?: boolean;
-  highlevelGrantCount?: number;
   phoneAbsentLine?: string | null;
   /** The computer this harness runs on; a test passes it, a live turn reads the process. */
   platform?: NodeJS.Platform;
@@ -487,8 +477,6 @@ export function turnCapabilityFacts(input: {
   }
   // 1.0.9 S13b: an engine whose driver does not mount the phone-jobs server is never told it has phone tools.
   if (mounted.phoneJobs && !driverMountsPhoneJobs(input.instance.driverKind)) delete mounted.phoneJobs;
-  // HighLevel rides the same per-turn internal-token mount, so the same table decides it.
-  if (mounted.highlevel && !driverMountsPhoneJobs(input.instance.driverKind)) delete mounted.highlevel;
   const engineAcceptsImages = input.instance.adapter.capabilities.images === true;
   const agentsEnv = (input.integrations.agents as { env?: Record<string, string> } | undefined)?.env;
   const imageInput: ImageInput = !engineAcceptsImages
@@ -504,7 +492,7 @@ export function turnCapabilityFacts(input: {
   return {
     engine: ENGINE_LABELS[input.instance.driverKind] ?? input.instance.displayName ?? input.instance.driverKind,
     model: label,
-    toolAccess: !mounted.agents && !mounted.composio && !mounted.custom && !mounted.browser && !mounted.computer && !mounted.localComputer && !mounted.memory && !mounted.phone && !mounted.phoneJobs && !mounted.highlevel && !mounted.dweb
+    toolAccess: !mounted.agents && !mounted.composio && !mounted.custom && !mounted.browser && !mounted.computer && !mounted.localComputer && !mounted.memory && !mounted.phone && !mounted.phoneJobs && !mounted.dweb
       ? "none"
       : input.instance.adapter.mcpToolSurface?.kind === "none" ? "none" : input.instance.adapter.mcpToolSurface?.kind === "search-then-call" ? "search-first" : input.instance.adapter.mcpToolSurface?.kind === "neutral" ? "neutral" : "direct",
     imageInput,
@@ -512,8 +500,6 @@ export function turnCapabilityFacts(input: {
     ...(agentsEnv?.MURAGE_VENUE_READ === "1" && !agentsEnv.MURAGE_PROJECT_ROLE ? { venueRead: true } : {}),
     ...((agentsEnv?.MURAGE_EMAIL === "send" || agentsEnv?.MURAGE_EMAIL === "read") && !agentsEnv.MURAGE_PROJECT_ROLE ? { emailMode: agentsEnv.MURAGE_EMAIL } : {}),
     ...(input.emailAbsentLine ? { emailAbsentLine: input.emailAbsentLine } : {}),
-    ...(input.highlevelClosed ? { highlevelClosed: true } : {}),
-    highlevelAbsentLine: highlevelEngineTurnLine({ driverKind: input.instance.driverKind, grants: input.highlevelGrantCount ?? 0, ownerAudience: input.ownerAudience === true }),
     ...(input.phoneAbsentLine ? { phoneAbsentLine: input.phoneAbsentLine } : {}),
     memory: input.memory,
     imageProvider: input.imageProvider,
