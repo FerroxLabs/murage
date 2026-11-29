@@ -1,0 +1,52 @@
+// The engine version manifest cannot drift from the constants that actually pin each engine.
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+
+const root = new URL("../", import.meta.url);
+const manifest = JSON.parse(readFileSync(new URL("scripts/engine-versions.json", root), "utf8"));
+
+describe("engine version manifest", () => {
+  it("lists every bundled engine", () => {
+    expect(Object.keys(manifest.engines).sort()).toEqual([
+      "age", "agent-browser", "chrome-headless-shell", "cloudflared", "cua-driver", "cua-driver-container",
+      "electron", "fuigo", "fuigo-qualified", "hermes", "restic",
+    ]);
+  });
+  for (const [name, entry] of Object.entries(manifest.engines)) {
+    it(`${name} equals the version its source pins`, () => {
+      const match = new RegExp(entry.pattern).exec(readFileSync(new URL(entry.source, root), "utf8"));
+      expect(match, `${entry.source} no longer matches ${entry.pattern}`).not.toBeNull();
+      expect(entry.version).toBe(match[1]);
+    });
+  }
+});
+
+const asNums = (v) => v.split(".").map(Number);
+const newer = (a, b) => { const x = asNums(a), y = asNums(b); for (let i = 0; i < Math.max(x.length, y.length); i++) { if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) > (y[i] ?? 0); } return false; };
+
+describe("engine minimums and the latest-published sweep", () => {
+  it("records the date of the sweep", () => {
+    expect(String(manifest.lastSweep?.date), "no sweep recorded").toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  });
+  for (const name of ["claude-code", "codex"]) {
+    const entry = manifest.minimums?.[name];
+    it(`${name} floor equals the one its source enforces`, () => {
+      expect(entry, `${name} has no minimum in the manifest`).toBeDefined();
+      const match = new RegExp(entry.pattern).exec(readFileSync(new URL(entry.source, root), "utf8"));
+      expect(match, `${entry.source} no longer matches ${entry.pattern}`).not.toBeNull();
+      expect(entry.version).toBe(entry.join ? match[1].split(/, */).join(entry.join) : match[1]);
+    });
+    it(`${name} floor is not above the latest published`, () => {
+      const published = manifest.lastSweep?.published?.[name];
+      expect(typeof published, `${name} has no published version`).toBe("string");
+      expect(newer(entry.version, published)).toBe(false);
+    });
+  }
+  for (const name of ["fuigo", "hermes"]) {
+    it(`${name} bundled pin is not above the latest published`, () => {
+      const published = manifest.lastSweep?.published?.[name];
+      expect(typeof published, `${name} has no published version`).toBe("string");
+      expect(newer(manifest.engines[name].version, published), name).toBe(false);
+    });
+  }
+});

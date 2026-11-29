@@ -866,6 +866,14 @@ describe("T86 and T103: a Codex delivery as a decision", () => {
     expect(routeDelivery(delivery("mcp__agents__publish_site", undefined), ctx())).toMatchObject({ route: "ask", toolInputMissing: "tool_input" });
   });
 
+  it("1.0.24 engines row (Codex): the bot saving to its own memory is never carded, the hook allows the write under both server spellings", () => {
+    for (const name of ["mcp__murage-memory__memory_save", "mcp__murage_memory__memory_save", "mcp__murage_memory__memory_propose_correction"]) {
+      expect(routeDelivery(delivery(name, { text: "the launch is Friday" }), ctx()), name).toEqual({ route: "allow", final: true, why: "own-unasked" });
+    }
+    // a memory tool outside the own-write rows keeps asking
+    expect(routeDelivery(delivery("mcp__murage_memory__memory_delete", { id: "m-1" }), ctx())).toMatchObject({ route: "ask" });
+  });
+
   it("matches the server name the way Codex writes it in a tool name (real codex: a hyphen becomes an underscore)", () => {
     // Real-engine gate (Linux, d612d17e0): the hook got `mcp__murage_memory__memory_search` for the
     // `murage-memory` mount; no record matched, the read was asked as unproven and the turn waited on the card.

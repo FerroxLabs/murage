@@ -4,7 +4,7 @@ import { withHideInherit } from "../../shared/win-hide-child-process.mjs";
 // Bash call left running) is background work that must not outlive the turn
 // inside a process we keep warm, so the driver recycles the process instead.
 import { execFile } from "node:child_process";
-import { windowsProcessTable, type WindowsProcessRow } from "./win-process-table.ts";
+import { provenParents, windowsProcessTable, windowsSystemClockMs, WINDOWS_CLOCK_SLACK_MS, type WindowsProcessRow } from "./win-process-table.ts";
 import { realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -45,6 +45,114 @@ const winWalkLines = (rows: readonly WindowsProcessRow[]) => rows.map((row) => `
  * the table comes from the native process list, see windowsListing). Callers treat null as "no extra evidence". */
 export function descendantPids(root: number): Promise<Set<number> | null> {
   return processTreeWalk(root, null);
+}
+
+/** Windows: the watch on the system clock. Creation times are readings of the system clock, and "the parent was created before
+ * the child" is only as good as that clock: after it is set back, a process created later can read older than one created
+ * earlier (a dead parent's pid given to a new process then passes as the parent).
+ * A LOOK (windowsClockLook) compares the system clock, as the kernel reads it through the native addon, with the monotonic one,
+ * and with the look before. A look is UNSURE when the clock cannot be shown to have run on since the look before: there was no
+ * look before (the first one of this app run, or the one before had no reading), the system clock fell against the monotonic
+ * one by more than the allowance (measured from the highest it stood at any sure look, see windowsClockLook), or more than WINDOWS_CLOCK_GAP_MAX_MS lie between the two looks (ASTRA r11: an allowance that
+ * grows with the gap hides a set-back of seconds after hours without a look; so does a clock that ran fast and was then set
+ * back). A heartbeat looks every WINDOWS_CLOCK_LOOK_MS from the first listing on, so an idle app stays inside the gap.
+ * After an unsure look nothing created up to then is proven again: the next listing sets `floor` to the newest creation time it
+ * names (and the clock then), and a link counts only between processes created AFTER the floor. Those were all created after
+ * that listing, under looks that were sure, so their creation times are in the order they were created.
+ * `offset`: system clock less monotonic clock, the highest any look since the last unsure one saw it, less the drift allowed
+ * since (null: no look, or no reading). `at`: the last look's monotonic time.
+ * `unsure`: an unsure look has not been answered by a listing yet. Exported for tests. */
+export const windowsClockWatch: { offset: number | null; at: number; unsure: boolean; floor: number; timer: ReturnType<typeof setInterval> | null } =
+  { offset: null, at: 0, unsure: true, floor: Number.POSITIVE_INFINITY, timer: null };
+/** How far the two clocks may drift apart on their own (the system clock is slewed, never by more than this), per ms. */
+const WINDOWS_CLOCK_DRIFT = 0.001;
+/** The heartbeat's period, and the longest time between two looks that still says something about the clock in between. */
+export const WINDOWS_CLOCK_LOOK_MS = 15_000, WINDOWS_CLOCK_GAP_MAX_MS = 60_000;
+/** How much older than its child a parent must read (ASTRA r11 pass 3, High: the looks cannot see every set-back). Between two
+ * sure looks the clock may have run fast and then been set back by that much plus the allowance, unseen; a process that took a
+ * dead parent's pid just after the child was created then reads OLDER than the child, by less than the unseen fall. The largest
+ * such fall, for a child created after look A and a later process created before look B (A, B and every look between them
+ * sure): the clock gains at most DRIFT x (A to the child's creation), falls unseen by at most the slack, one clock tick (a
+ * reading is up to a tick stale) and DRIFT x (A to B) against A's reading, and gains at most DRIFT x (the later creation to B)
+ * before B reads it; a creation time is itself up to a tick stale. With each partial gap at most WINDOWS_CLOCK_GAP_MAX_MS that
+ * is slack + 2 ticks + 4 x DRIFT x gap, 322 ms. A link whose two creation times are closer than this proves nothing (cold):
+ * a wrapper that starts its child within that time of its own start is never reused on Windows.
+ * Still not covered (declared, r10 D29): a forward STEP and a backward step between the same two looks. */
+export const WINDOWS_CLOCK_TICK_MS = 16;
+export const WINDOWS_PARENT_MARGIN_MS = WINDOWS_CLOCK_SLACK_MS + 2 * WINDOWS_CLOCK_TICK_MS + 4 * WINDOWS_CLOCK_DRIFT * WINDOWS_CLOCK_GAP_MAX_MS;
+
+/** One look at the clocks (see windowsClockWatch); the samples it took, or null when the system clock could not be read.
+ * The order of the samples matters: the monotonic clock is read on both sides of the system clock. The look before is kept as
+ * its highest possible value (monotonic sample taken first) and this one is taken as its lowest (monotonic sample taken last),
+ * so a real fall is never measured smaller, and time this thread spends held between two samples only makes it larger (colder). */
+function windowsClockLook(): { steadyAt: number; wallAt: number } | null {
+  const watch = windowsClockWatch;
+  // The system clock is the kernel's reading through the native addon (windowsSystemClockMs), the clock the creation times
+  // come from, never Date.now(); without it nothing can be compared, so no link is proven.
+  const steadyAt = performance.now(), wallAt = windowsSystemClockMs(), steadyAfter = performance.now();
+  if (wallAt === null) { watch.offset = null; watch.unsure = true; return null; }
+  const gap = steadyAfter - watch.at;
+  // `ran`: the highest the clock stood at any look since the last unsure one, less what it may have drifted down since. The
+  // clock is compared with that, not with the look before alone: many small set-backs, each inside one look's allowance, add up
+  // against it and are seen (the look before alone would forgive each of them in turn).
+  const ran = watch.offset === null ? null : watch.offset - gap * WINDOWS_CLOCK_DRIFT;
+  const sure = ran !== null && gap <= WINDOWS_CLOCK_GAP_MAX_MS && ran - (wallAt - steadyAfter) <= WINDOWS_CLOCK_SLACK_MS;
+  if (!sure) watch.unsure = true;
+  watch.offset = sure ? Math.max(ran, wallAt - steadyAt) : wallAt - steadyAt;
+  watch.at = steadyAt;
+  return { steadyAt, wallAt };
+}
+
+/** Every live process and its parent (one listing; a plain zombie runs nothing and is left out). Null where the listing failed.
+ * Windows: the native table read twice in a row, with a parent only where the link is proven by creation times and both ends are
+ * the same processes in both reads, created before the reads began and after the watch's floor (win-process-table.ts
+ * provenParents); either read failing (no addon, an incomplete list), no reading of the system clock, or an unsure look at it
+ * (windowsClockWatch) is null, so callers fail closed. */
+export async function processParents(): Promise<Map<number, number> | null> {
+  if (process.platform === "win32") {
+    const watch = windowsClockWatch;
+    const look = windowsClockLook();
+    if (!watch.timer) { watch.timer = setInterval(() => { windowsClockLook(); }, WINDOWS_CLOCK_LOOK_MS); watch.timer.unref?.(); }
+    if (!look) return null;
+    const { steadyAt, wallAt } = look;
+    // two listings, the first finished before the second begins: a link counts only between processes both of them read.
+    const earlier = await windowsProcessTable().catch(() => null);
+    if (!earlier?.length) return null;
+    if (watch.unsure) {
+      // An unsure look: this call proves nothing. The listing just read names every process there is, so the newest creation
+      // time in it (and the clock after it) is the floor from here on, unless the clock fell while it was read.
+      const wallNow = windowsSystemClockMs(), steadyNow = performance.now();
+      if (wallNow !== null && (steadyNow - steadyAt) - (wallNow - wallAt) <= WINDOWS_CLOCK_SLACK_MS) {
+        watch.floor = earlier.reduce((newest, row) => (row.startMs !== null && row.startMs > newest ? row.startMs : newest), Math.max(wallAt, wallNow) + WINDOWS_CLOCK_SLACK_MS);
+        watch.unsure = false;
+      }
+      return null;
+    }
+    const rows = await windowsProcessTable().catch(() => null);
+    // The system clock against the monotonic one across both reads: how far the system clock was set BACK meanwhile (0 when it
+    // was not). A process created during the reads can carry a creation time that much before the first read, and no earlier.
+    // The monotonic clock is read OUTSIDE the two system-clock samples (ASTRA r10 pass 2).
+    const wallEnd = windowsSystemClockMs(), steadySpan = performance.now() - steadyAt;
+    if (wallEnd === null) return null;
+    const wallSpan = wallEnd - wallAt;
+    // Plus what the clock may have gained by drift meanwhile (ASTRA r12 pass 1: the clock is set back right after the opening look
+    // and the reads then take so long, the app held, that the clock drifts back up; the net change is nothing, and a process
+    // created after the look reads older than the look by the whole step). A process created at any moment of the reads reads
+    // at least the opening clock less the measured fall, less that drift, less one tick; the slack covers the tick.
+    const setBackMs = Math.max(0, steadySpan - wallSpan) + steadySpan * WINDOWS_CLOCK_DRIFT;
+    return rows?.length ? provenParents(rows, earlier, wallAt - setBackMs - WINDOWS_CLOCK_SLACK_MS, watch.floor, WINDOWS_PARENT_MARGIN_MS) : null;
+  }
+  return new Promise((resolve) => {
+    execFile("ps", ["-A", "-o", "pid=,ppid=,stat="], withHideInherit({ timeout: 5_000, killSignal: "SIGKILL", maxBuffer: 4 * 1024 * 1024, env: PS_LOOKUP_ENV }), (error, stdout) => {
+      if (error) return resolve(null);
+      const out = new Map<number, number>();
+      for (const line of String(stdout ?? "").split("\n")) {
+        const row = /^\s*(\d+)\s+(\d+)\s+(\S+)/.exec(line);
+        if (row && !ZOMBIE_STAT.test(row[3]!)) out.set(Number(row[1]), Number(row[2]));
+      }
+      resolve(out.size ? out : null);
+    });
+  });
 }
 
 const PS_ARGS = ["-A", "-o", "pid=,ppid=,comm="];
@@ -356,10 +464,24 @@ async function identityListing(): Promise<ReturnType<typeof parseIdentityListing
     const rows = await windowsListing();
     return rows ? rows.map((row) => ({ pid: row.pid, ppid: row.ppid, start: row.start, rest: "" })) : null;
   }
-  return new Promise((resolve) => {
-    execFile("ps", [...PS_ID_ARGS], withHideInherit({ timeout: 5_000, killSignal: "SIGKILL", maxBuffer: 4 * 1024 * 1024, env: PS_ENV }), (error, stdout) => {
-      if (error) return resolve(null);
-      resolve(parseIdentityListing(String(stdout)));
+  return sharedIdentityListing();
+}
+
+/** The full `ps` listing, shared by every caller of the same turn of the event loop. A stop ends several MCP servers at once and
+ *  each asks for the whole process table; on a loaded machine eight listings side by side each took longer than the stop waited.
+ *  The listing is started on the next loop turn (setImmediate), after every caller that shares it asked, so its rows are never
+ *  older than a caller's request. A caller that arrives once it started gets a new listing, never the running one. */
+let gatheringListing: Promise<ReturnType<typeof parseIdentityListing> | null> | null = null;
+function sharedIdentityListing(): Promise<ReturnType<typeof parseIdentityListing> | null> {
+  return gatheringListing ??= new Promise((resolve) => {
+    setImmediate(() => {
+      gatheringListing = null;
+      try {
+        execFile("ps", [...PS_ID_ARGS], withHideInherit({ timeout: 5_000, killSignal: "SIGKILL", maxBuffer: 4 * 1024 * 1024, env: PS_ENV }), (error, stdout) => {
+          if (error) return resolve(null);
+          resolve(parseIdentityListing(String(stdout)));
+        });
+      } catch { resolve(null); }
     });
   });
 }

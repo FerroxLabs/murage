@@ -1,4 +1,3 @@
-import { LearningConsentNotice } from "./LearningConsentNotice";
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
@@ -109,7 +108,6 @@ export function MemorySectionContent({ status, bots, events, cursor, filter, bus
   const composite = settings ? learnAsWeTalk(settings) : null;
   const memories = status.records?.active ?? 0;
   return <div className="min-w-0 space-y-4" data-testid="memory-section">
-    <LearningConsentNotice />
     <Part id="memory.overview">
     <section aria-label={t("memoryPage.title")}><Card>
       <div className="flex flex-wrap items-center justify-between gap-2"><h2 id="memory-status-heading" className="text-[15px] font-medium">{t("memoryPage.title")}</h2><ActionBtn label={t("memoryPage.refresh")} pending={t("memoryPage.refreshing")} blocked={busy || historyBusy} success={t("memoryPage.upToDate")} failure={t("memoryPage.refreshFailed")} run={onRefresh} /></div>
@@ -161,8 +159,7 @@ export function MemorySectionContent({ status, bots, events, cursor, filter, bus
       <section aria-label={t("memoryPage.mode.title")} className="rounded-lg border border-hairline/40 p-3 text-[13px]">
         <h3 id="memory-mode-title" className="text-[14px] font-medium">{t("memoryPage.mode.title")}</h3>
         <div role="group" aria-label={t("memoryPage.mode.title")} className="mt-2 flex flex-wrap items-start gap-2">
-          {([["active", t("memoryPage.mode.on")], ["capture", t("memoryPage.mode.capture")], ["paused", t("memoryPage.mode.paused")]] as const).map(([mode, label], index) => <ActionBtn key={mode} data-setting-control={index === 0 ? "memory-mode-heading" : undefined} label={label} aria-pressed={status.mode === mode} blocked={busy || status.mode === mode} className={`${buttonClass} ${status.mode === mode ? "border-focus bg-inset" : ""}`} success={t("memoryPage.mode.set", { label })} run={setMode(mode)} />)}
-          {status.mode === "off" && <span className="inline-flex min-h-11 items-center px-2 text-ink-secondary">{t("memoryPage.mode.offNow")}</span>}
+          {([["active", t("memoryPage.mode.on")], ["capture", t("memoryPage.mode.capture")], ["paused", t("memoryPage.mode.paused")], ["off", t("memorySettings.mode.off")]] as const).map(([mode, label], index) => <ActionBtn key={mode} data-setting-control={index === 0 ? "memory-mode-heading" : undefined} label={label} aria-pressed={status.mode === mode} blocked={busy || status.mode === mode} className={`${buttonClass} ${status.mode === mode ? "border-focus bg-inset" : ""}`} success={t("memoryPage.mode.set", { label })} run={setMode(mode)} />)}
         </div>
         <p className="mt-2 text-[12px] text-ink-secondary">{modeSentence(status.mode)}</p>
         <div className="mt-2 space-y-1">

@@ -1,6 +1,7 @@
 // Runner side owner: MAIN (T2/T3). Receipt review side owner: MAIN.
 // Collected only by qualify-claude-s2.mjs; every case uses an isolated home,
 // real CLI, real admission and real mounted child. No production unlock exists.
+import { NotModelRequest } from "../../shared/engine-transport.ts";
 import { afterEach, expect, it, vi } from "vitest";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { join, dirname } from "node:path";
@@ -13,6 +14,9 @@ import { ClaudeDriver, resetClaudeMcpReadinessForTests } from "./claude.ts";
 import { resetClaudeVersionGate } from "./claude-guards.ts";
 import { CliMountRelay } from "./cli-mount-relay.ts";
 import * as qualification from "./claude-s2-qualification.ts";
+import { setWarmS2rSource } from "./warm-s2r-flag.ts";
+// S04: mounted reuse is the warm.s2r flag (MAIN flips it); these suites exercise the reuse path, so it is ON here.
+setWarmS2rSource(() => ({ warmS2r: true }));
 import * as procs from "../procs.ts";
 import { ensureDirs } from "../config.ts";
 import { fixtureMountTurn } from "../testing/mcp-admission-fixture.ts";
@@ -82,9 +86,9 @@ async function fixture(retain = true, ask = false) {
         let frame: { type?: string; response?: { response?: { action?: string } } } | undefined;
         try { frame = JSON.parse(String(values[0])); } catch {}
         if (ask && !held && frame?.type === "control_response" && frame.response?.response?.action === "accept") {
-          held = () => { write(...values); }; return true;
+          held = () => { NotModelRequest("Native qualification fixture forwards synthetic MCP or stale-ticket frames.", write(...values)); }; return true;
         }
-        return write(...values);
+        return NotModelRequest("Native qualification fixture forwards synthetic MCP or stale-ticket frames.", write(...values));
       }) as typeof child.stdin.write;
     }
     return child;
@@ -147,7 +151,7 @@ it("T-S2-PLATFORM-NO-CROSS real delayed generation callback", async () => {
   x.held()!();
   const stale = connect(x.relays[1]!.socketPath); stale.on("error", () => {});
   await once(stale, "connect"); const closed = once(stale, "close");
-  stale.write(JSON.stringify({ server: Object.keys(x.relays[1]!.servers)[0], ticket: oldTicket }) + "\n"); await closed;
+  NotModelRequest("Native qualification fixture forwards synthetic MCP or stale-ticket frames.", stale.write(JSON.stringify({ server: Object.keys(x.relays[1]!.servers)[0], ticket: oldTicket }) + "\n")); await closed;
   await until(() => x.rows().some(r => r.generation === 2 && r.req?.method === "tools/call"));
   expect(x.rows().filter(r => r.generation === 2).some(r => r.req?.id === "old-server-request")).toBe(false);
 }, 240_000);

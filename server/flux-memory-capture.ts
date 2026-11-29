@@ -84,7 +84,7 @@ export interface FluxCaptureDeps {
     setKeyOff: (keyFp: string, code: string | null) => void;
     /** Flux accepted the capture (2xx): the receipt; a late 2xx on a tombstoned space or thread re-owes its forget, and answers
      * true then (the forget worker is woken: `onReowe`). */
-    accepted: (input: { threadId: string; botId: string; keyFp: string; space: string; tag: string; sourceId: unknown }) => boolean | void;
+    accepted: (input: { threadId: string; botId: string; keyFp: string; space: string; tag: string; sourceId: unknown; messageId?: string; turnId?: string }) => boolean | void;
     /** Flux's spaces route is proven for this space and key (an earlier 2xx or a receipt): any 404 there means the space is gone. */
     routeProven?: (space: string, keyFp: string) => boolean;
     /** 409 memory_thread_forgotten: the thread is never captured again. */
@@ -105,7 +105,7 @@ export interface FluxCaptureDeps {
   now?: () => number;
 }
 
-interface Pending { context: FluxMemoryContext; botId: string; userText: string; userTruncated: boolean; reply: string[] }
+interface Pending { context: FluxMemoryContext; botId: string; userText: string; userTruncated: boolean; reply: string[]; messageId: string }
 
 type TurnStart = Pick<SendTurnInput, "threadId" | "background" | "prewarm" | "warmIdentity" | "engineCommand" | "fluxCaptureHold" | "ownerMessageId">;
 const BODY_MAX = 65_536;
@@ -181,7 +181,7 @@ export class FluxMemoryCapture {
     if (!userText?.trim()) return;
     // secrets are redacted as Murage's own capture redacts them (memory/capture.ts captureSource)
     const redacted = redactSecretsInText(userText), excerpt = cut(redacted);
-    this.pending.set(turn.threadId, { context, botId: botId!, userText: excerpt, userTruncated: excerpt !== redacted, reply: [] });
+    this.pending.set(turn.threadId, { context, botId: botId!, userText: excerpt, userTruncated: excerpt !== redacted, reply: [], messageId: turn.ownerMessageId ?? "" });
   }
 
   /** The conversation was deleted (memory/capture.ts captureThreadDeletion): drop its entry and abort its request in flight. It
@@ -279,7 +279,7 @@ export class FluxMemoryCapture {
         const sourceId = answer && typeof answer === "object" ? (answer as { source_id?: unknown }).source_id : undefined;
         this.proven.add(`${keyFp} ${space}`);
         let reowed = false;
-        try { reowed = this.deps.ledger.accepted({ threadId, botId: entry.botId, keyFp, space, tag, sourceId }) === true; }
+        try { reowed = this.deps.ledger.accepted({ threadId, botId: entry.botId, keyFp, space, tag, sourceId, messageId: entry.messageId, turnId: turnId ?? "" }) === true; }
         catch { this.logFailure("ledger-receipt"); return; }
         if (reowed) { try { this.deps.onReowe?.(); } catch { /* the worker's own timer still runs */ } }
         log(`[flux] memory-capture ok status=${status}`);
