@@ -182,7 +182,7 @@ fail-closed on Wayland. XWayland's `DISPLAY` never bypasses the Wayland safety g
 
 ## Enable local control
 
-Installed `.deb` and AppImage builds include the certified **Cua Driver 0.19.3** CLI and cursor-theme sidecar.
+Installed `.deb` and AppImage builds include the certified **Cua Driver 0.69.2** CLI and cursor-theme sidecar.
 On GNOME Xorg, open Settings, choose **Enable local control (Beta)**, wait for **Ready**, then explicitly assign a bot
 to **This computer**. No driver download, terminal command, `chmod`, or daemon setup is required. The owned daemon
 starts with `--no-overlay`, so Cua's decorative full-screen X11 cursor surface is never created.
@@ -205,10 +205,10 @@ controlled by an environment override.
 The upstream release has no signature or GitHub artifact attestation and is not immutable, so the build uses an
 explicit reviewed digest as its trust anchor:
 
-- source commit: `a1672e7b11951275ecfba3384264d4530185d0db`;
-- archive SHA-256: `3db9d4257d84bacaf7eb104d225f85613ce67edbb20d6eeb83c1384b6d8a5b10`;
-- packaged driver SHA-256: `ed5844fadf07b9b72c4a3b3802e1c47233c166d66d6198608d5991f807aab4ac`;
-- packaged cursor-theme SHA-256: `e589b2b7521bbfeaf9e2bfce668a38e80ed1b9790b1327b13d374fc331d8312a`.
+- source commit: `49458aa04a3c0a8ecf89ed2ffdfb3eca9d9efa88`;
+- archive SHA-256: `a5230c0e2796fe76cc32e039dcf46ddf83f5fc9f3928312a6781a3692db0e7e2`;
+- packaged driver SHA-256: `d88266bf509d8939f4f153b8a4058659bcc914f4865f48719bdf9a45c2132774`;
+- packaged cursor-theme SHA-256: `7fafd3d893b1413293030fbc28a967660a2910a2e26aa275029023c623188e7a`.
 
 Packaging verifies the exact archive size, checksum, member names/types/sizes, and inner hashes before extracting
 only those two executables. The app performs no runtime driver download or self-update. Cua's MIT license, the
@@ -238,7 +238,7 @@ pnpm typecheck
 pnpm test
 pnpm check:electron
 pnpm build:cua:linux          # networked, checksum-pinned staging
-dbus-run-session -- xvfb-run -a pnpm smoke:cua-x11-input
+dbus-run-session -- xvfb-run -a sh -c 'xfwm4 --compositor=off & sleep 2; exec pnpm smoke:cua-x11-input'  # cua-driver 0.55.0+ needs a window manager
 pnpm package:linux:offline    # CUA staging is offline; builder caches must already be available
 node scripts/verify-linux-package.mjs
 pnpm smoke:linux-package

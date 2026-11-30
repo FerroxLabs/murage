@@ -45,7 +45,8 @@ describe("the keep-all repair gate in index.ts (ALL.eld250)", () => {
     expect(step.slice(0, wakeAt).split("\n").filter(line => line.trim() && !line.trim().startsWith("//")).length).toBe(1);
     expect(after.split("\n").filter(line => line.trim()).map(line => line.trim()).slice(0, 5)).toEqual([
       "wakeAfterKeepAllRepair(keepAllRepair, () => {",
-      "try { wakeMemoryRevocation(database, { admit: awaitWriterGate, busy: () => workAdmission.liveTurns({}).length > 0 }); }",
+      // 1.0.24 q1024-revokecatchup: the start at listen arms the catch-up of what this start owes (memory/revoke-catchup-1024.test.ts, this options shape)
+      "try { wakeMemoryRevocation(database, { admit: awaitWriterGate, busy: () => workAdmission.liveTurns({}).length > 0, catchup: true }); }",
       "catch (error) { console.warn(`[memory] revocation jobs: ${error instanceof Error ? error.message : String(error)}; the next start carries on`); }",
       "});",
       "} },",

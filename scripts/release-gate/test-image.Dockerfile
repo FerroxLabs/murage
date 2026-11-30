@@ -5,7 +5,7 @@ RUN apt-get update \
  && apt-get clean
 # Keep the desktop runtime outside the shared, read-only dependency cache.
 # This version is the electron pin in pnpm-lock.yaml; no runtime download.
-RUN npm install --prefix /opt/murage-test-electron --ignore-scripts --no-audit --no-fund electron@43.8.1 \
+RUN npm install --prefix /opt/murage-test-electron --ignore-scripts --no-audit --no-fund electron@45.5.0 \
  && env -u ELECTRON_SKIP_BINARY_DOWNLOAD node /opt/murage-test-electron/node_modules/electron/install.js \
  && test -x /opt/murage-test-electron/node_modules/electron/dist/electron
 ENV ELECTRON_OVERRIDE_DIST_PATH=/opt/murage-test-electron/node_modules/electron/dist

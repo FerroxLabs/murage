@@ -45,13 +45,25 @@ const REPLY_ACTION = /^app-action:[A-Z0-9_]*REPLY/;
 const OPEN_TOOL = /^(?:WebFetch|fetch|open_url|browse)$/i;
 const ASK_TOOL = /^(?:ask_bot|delegate|handoff)$|__ask_bot$/i;
 
+/** The card says Murage could not read what it asks about: the always-ask reader's `unreadable` hold (stamped on the
+ *  class as `unreadable` or `unreadable-held`), or a stop the stop line filed without reading the call. */
+function cardUnread(cardClass: CardClass | undefined): boolean {
+  if (!cardClass) return false;
+  if (cardClass.stop?.unread === true) return true;
+  return cardClass.reason === "always-ask" && (cardClass.rule === "unreadable" || cardClass.rule === "unreadable-held");
+}
+
 /** 1.1: the verb from the engine's call. Unknown is "allow" (Allow once). */
 export function cardVerb(card: FoldCard | undefined): CardVerb {
   if (!card) return "allow";
   const stop = card.cardClass?.stop;
-  if (stop) return stop.kind === "pay" ? "pay" : stop.kind === "delete" ? "delete" : stop.public ? "post" : "send";
+  // The verb says what Murage positively found. A card whose own line says Murage could not read the command (the
+  // reader gave up: `unreadable`, or the stop line held a call it could not read) found no delete, payment or send,
+  // so it never offers "Delete": it falls through to the tool's own verb (Run for a command, else Allow once).
+  const unread = cardUnread(card.cardClass);
+  if (stop && !unread) return stop.kind === "pay" ? "pay" : stop.kind === "delete" ? "delete" : stop.public ? "post" : "send";
   // a card from an older build: its stop key still names the kind
-  const stopKey = [card.taskAllowKey, card.allowKey].find((key) => key?.startsWith("stop:"));
+  const stopKey = unread ? undefined : [card.taskAllowKey, card.allowKey].find((key) => key?.startsWith("stop:"));
   if (stopKey) {
     if (stopKey.startsWith("stop:pay:")) return "pay";
     if (stopKey.startsWith("stop:delete:")) return "delete";
@@ -109,6 +121,26 @@ export function foldRowWords(row: FoldScope, ctx: { bot: string }): string {
     case "ask-bot": return t("ux.l1.row.alwaysAskBot", { bot: target.bot });
     case "routine": return t("ux.l1.row.routine", { routine: target.routineName ?? t("ux.l1.row.thisRoutine") });
   }
+}
+
+/** #36: the why-lines whose card asks again each time, whatever is chosen.
+ * None today: a guard Full access skips (a command that may wait for hidden
+ * input, a command text the reader could not follow) and an unread call that
+ * is not a wipe (owner No limits runs it) can all stop asking another way, so
+ * no card may promise "every time" (1.0.24 grant-fold). A why-line joins only
+ * when every level, No limits included, still asks. */
+const ASKS_EACH_TIME = new Set<string>();
+
+/** #36: the one line a card says when it offers no Stop asking choice here.
+ * Elsewhere: the card has rows, but this surface cannot give them (a browser
+ * pairing; a surface not yet known says nothing). Every time: the card has no
+ * rows and its why-line is one that asks each time, so a missing caret is not
+ * a hidden choice. Nothing for the special cards, for a card only the computer
+ * may allow (its own notice says so), and for a card with no asking bot. */
+export function noFoldKey(card: (FoldCard & { why?: { key?: unknown } }) | undefined, ctx: { special: boolean; computerOnly: boolean; owner: boolean; browser: boolean; bot: boolean }): LocaleKey | undefined {
+  if (!card || ctx.special || ctx.computerOnly || !ctx.bot) return undefined;
+  if (cardFoldRows(card).length > 0) return !ctx.owner && ctx.browser ? "ux.l1.card.noFoldElsewhere" : undefined;
+  return typeof card.why?.key === "string" && ASKS_EACH_TIME.has(card.why.key) ? "ux.l1.card.noFoldEachTime" : undefined;
 }
 
 /** The level's frozen name. */

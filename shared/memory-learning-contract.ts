@@ -53,7 +53,12 @@ export interface LearningCeilingStatus {
 export type SemanticIndexState = "ready" | "indexing" | "keyword-only";
 /** `status.semantic`: smart search over memories. `indexing` while the records
  *  indexed before the bundled model was adopted get their embeddings. */
-export interface SemanticIndexStatus { state: SemanticIndexState; done: number; total: number }
+/** capacityHitAt (q1022-recallperf item 4): when a meaning search last stopped at its scan budget (8 chunks of 12,000 records or 700 ms)
+ *  with records left unscored, so the owner learns that the memory outgrew one search; absent when no search has since process start. */
+/** q1024-memhonest (GAPCHECK 13): how the newest turn recall went. `smart`: the helper's meaning search answered it (false = words only);
+ * `cut`: recall came back partial or found nothing because its sources could not answer. Codes and counts only. */
+export interface LastRecallHealth { at: number; smart: boolean; hits: number; cut: "partial" | "unavailable" | null }
+export interface SemanticIndexStatus { state: SemanticIndexState; done: number; total: number; capacityHitAt?: number; lastRecall?: LastRecallHealth }
 
 /** One slice a consolidation gave up on after SLICE_ATTEMPT_LIMIT attempts (r3.2). */
 export interface SkippedSlice { cursor: number; length: number; reason: string; at: number }
@@ -83,6 +88,8 @@ export function ceilingAdmits(ceiling: LearningCeiling, used: { input: number; o
 
 /** The smart search phrase of the Memory status line (copy rules: no em dashes). */
 export function semanticStatusPhrase(semantic: SemanticIndexStatus): string {
+  if (semantic.lastRecall?.cut === "unavailable") return "The last recall could not read memory, so the bot got nothing from it.";
+  if (semantic.state === "ready" && semantic.lastRecall && !semantic.lastRecall.smart) return "Smart search did not answer the last recall, so it used keywords only.";
   if (semantic.state === "keyword-only") return "Memory search uses keywords until smart search is ready.";
   if (semantic.state === "ready") return "Smart search ready.";
   if (semantic.total <= 0) return "Getting smart search ready.";

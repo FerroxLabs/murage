@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { MESSAGE_ONLY_NOTE, NO_HUMAN_NOTE } from "./memory/fence-recovery.ts";
 import type { BotRow } from "./bot-read.ts";
+import { splitTranscriptAttachments } from "../src/lib/composer-attachments.ts";
 import { assertSendReplayProof, type SendReplayProof } from "./memory/replay-lineage.ts";
 
 /** Which engine wrote an assistant line: the provider instance id and the
@@ -96,7 +97,7 @@ export function engineIsFresh(input: {
   instanceId: string;
   lastInstanceId: string | undefined;
   resumeCursors: Record<string, unknown>;
-  transcript: TranscriptEntry[];
+  transcript: ReadonlyArray<{ role: TranscriptEntry["role"]; engine?: Pick<TranscriptEngine, "instanceId"> }>;
 }): boolean {
   const { instanceId, lastInstanceId, resumeCursors, transcript } = input;
   if (!transcript.some((m) => m.role === "user")) return false;
@@ -140,7 +141,7 @@ export function isLegacyMessageOnlySession(db: DatabaseSync, threadId: string, i
   const noteRow = db.prepare("SELECT json FROM messages WHERE thread_id=? AND id=?").get(threadId, id);
   if (!noteRow) return false;
   const note = JSON.parse(String(noteRow.json));
-  if (note.role !== "bot" || note.kind !== "activity" || note.murageLine !== true || note.memoryNote !== "without-memory"
+  if (note.role !== "bot" || note.kind !== "activity" || note.murageLine !== true || note.memoryNote !== "without-memory" || note.memoryReplay === true
     || !note.turnId || (note.tool?.name !== MESSAGE_ONLY_NOTE && note.tool?.name !== NO_HUMAN_NOTE)) return false;
   // A note for another provider turn on the same input cannot identify this
   // cursor. Bind it to the first lineage row of the session's starting turn.
@@ -192,7 +193,15 @@ export function runHeaders(transcript: readonly TranscriptEntry[], currentInstan
 export function transcriptForDriver(transcript: readonly TranscriptEntry[], currentInstanceId?: string, replayProof?: SendReplayProof): Array<{ id?: string; role: "user" | "assistant"; text: string; header?: string }> {
   transcript = checkedTranscript(transcript, replayProof);
   const headers = runHeaders(transcript, currentInstanceId);
-  return transcript.map((m, i) => ({ ...(m.id ? { id: m.id } : {}), role: m.role, text: m.text, ...(headers[i] ? { header: headers[i] } : {}) }));
+  return transcript.map((m, i) => ({ ...(m.id ? { id: m.id } : {}), role: m.role, text: replayImageText(m.text), ...(headers[i] ? { header: headers[i] } : {}) }));
+}
+
+/** Annotate only bounded, authorized history, including the rendered replay budget. */
+function replayImageText(text: string): string {
+  return splitTranscriptAttachments(text).images.length
+    ? `[These images were attached to an earlier message. They do not show the current screen.]
+${text}`
+    : text;
 }
 
 function checkedTranscript(transcript: readonly TranscriptEntry[], proof?: SendReplayProof): TranscriptEntry[] {
@@ -209,8 +218,15 @@ function checkedTranscript(transcript: readonly TranscriptEntry[], proof?: SendR
 /** Shared by native messages, inline history and session recovery. */
 export function replayMetadata(omitted = 0, sessionRestarted = false, more = false): string {
   const notice = omittedNotice(omitted, more);
-  return [sessionRestarted ? RESTARTED_PREAMBLE : FRESH_PREAMBLE, ...(notice ? [notice] : [])].join("\n");
+  return [sessionRestarted ? RESTARTED_PREAMBLE : FRESH_PREAMBLE, ...(notice ? [notice, PARTIAL_HISTORY_RECOVERY] : [])].join("\n");
 }
+
+/** q1024-memtruth (ASTRA-MEMCLAIMS row 4): follows every omitted-lines notice. A fresh or reset engine session that got only part of the
+ * history recovers durable facts through the same scoped lookup the bot already has, and says so when it cannot. */
+/** q1024-memtruth row 4: rides on the first turn after the engine compacted its own context (a native session keeps resuming, so no
+ * replay notice is sent). */
+export const ENGINE_COMPACTED_RECOVERY = "[This engine compacted its context since your last reply, so earlier details may be summarized or missing. Murage keeps the full record: before relying on an earlier detail, look it up with memory_search or thread_search when those tools are available, and if you cannot, tell the user you only have part of the history.]";
+export const PARTIAL_HISTORY_RECOVERY = "[This engine session was given only part of the conversation. Murage keeps the full record: before relying on an earlier detail that is not shown, look it up with memory_search or thread_search when those tools are available, and if you cannot, tell the user you only have part of the history.]";
 
 /** The line that says how much of the conversation the replay leaves out.
  * `more`: the turn read only the newest rows and older ones exist, so the
@@ -263,10 +279,10 @@ export function buildTurnContext(input: TurnContextInput): {
     turnText: [
       rewound ? REWOUND_PREAMBLE : memoryRefreshed ? "[Your authorized memory context was refreshed. Continue using only the current memory and conversation history below:]" : externallyUpdated ? EXTERNAL_UPDATE_PREAMBLE : restarted ? RESTARTED_PREAMBLE : FRESH_PREAMBLE,
       ...(rewound || memoryRefreshed || externallyUpdated || restarted ? ["[Replies written on other engines are part of this bot's record; do not restate, summarise, correct or disown them. Where your own limits differ, say your own limit and continue with what you can do.]"] : []),
-      ...(notice ? [notice] : []),
+      ...(notice ? [notice, PARTIAL_HISTORY_RECOVERY] : []),
       "",
       ...transcript.flatMap((m, i) => {
-        const line = `${m.role === "user" ? "User" : "Assistant"}: ${m.text}`;
+        const line = `${m.role === "user" ? "User" : "Assistant"}: ${replayImageText(m.text)}`;
         return headers[i] ? [headers[i]!, line] : [line];
       }),
       "",

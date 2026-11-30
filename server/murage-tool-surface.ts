@@ -74,6 +74,8 @@ export function murageToolHowTo(surface: McpToolSurface, mounts: MurageToolMount
 /** Thread recall (r6 rule 22): said once, in the turn's own text and only when the turn reaches the thread tools. It never rides the
  * system stack, and the tool descriptions stay audience-neutral. */
 export const THREAD_RECALL_LINE = "Your past conversations with the owner, in this chat and in your task threads, are yours to read: before saying you do not know, do not remember, or cannot see another thread, call thread_search; thread_read opens the thread around a hit.";
+/** q1024-chatrecall: said with THREAD_RECALL_LINE when the replay left earlier lines of this chat out (SendTurnInput.earlierLines). */
+export const EARLIER_LINES_LINE = "This chat is longer than what you can see of it: its earlier lines are saved, and you can look them up. To find something said earlier in this chat, call thread_search with a few words of it; thread_read opens the lines around a hit.";
 /** F4b: a per-turn memory mount name (Fuigo's rotating alias) must not sit in
  * the system stack, or its hash changes every turn and the once-per-session
  * cache never hits. With `stableMemory`, the system stack (rewritten tool
@@ -91,7 +93,8 @@ export function renderMurageTurn(turn: SendTurnInput, surface: McpToolSurface, m
   const askRules = turn.engineCommand || turn.system?.includes(TURN_ASK_RULES) ? "" : TURN_ASK_RULES;
   turn.onToolSurface?.(surface, systemMounts, { mounts, binding, askRules });
   const rendered = turn.engineCommand ? turn.text : renderMurageTools(turn.text, surface, mounts);
-  const recall = turn.threadRecall === true && mounts.memory && !turn.engineCommand && surface.kind !== "none" ? THREAD_RECALL_LINE : "";
+  const recall = turn.threadRecall === true && mounts.memory && !turn.engineCommand && surface.kind !== "none"
+    ? turn.earlierLines === true ? `${THREAD_RECALL_LINE}\n${EARLIER_LINES_LINE}` : THREAD_RECALL_LINE : "";
   // CAPABILITY-DB-1010 route B: a turn with no agents mount (OpenClaw's own tools, a tool-less or draft-only chat turn, a
   // text-only model) cannot call murage_help, so the capability records that match the owner's words ride with the
   // message. Engine commands carry no product question. In the text, not the system stack, so the cached system prefix

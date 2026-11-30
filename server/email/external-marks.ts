@@ -10,28 +10,23 @@ import { isReadOnly } from "../read-only-start.ts";
 // The mark is per thread and per turn: it is set by the read call (or by a prompt that carried a marked row) and cleared when the thread's
 // next turn starts building its prompt, which sets it again if that prompt carries a marked row.
 import { randomUUID } from "node:crypto";
-import { HIGHLEVEL_READ_TOOL_NAMES, HIGHLEVEL_WRITE_TOOLS } from "../../shared/highlevel.ts";
 import { fencePageText } from "../browser-untrusted.ts";
 import { DownloadRegistry, type RegistryRows } from "../download-registry.ts";
 
 /** A tool whose result is outside content that marks the turn, under any engine's naming (bare, mcp__server__name, server.name,
- *  server/name): email_read / email_list, and HighLevel's CRM reads (HL-S2-RO 1.0.18; its changes mark only when applied, in the host). */
+ *  server/name): email_read / email_list, and any HIGHLEVEL_* tool (1.0.20: Murage's own HighLevel is removed, so such a tool can only be
+ *  an owner MCP server's; every one of them answers with the CRM's own words, so every one marks: fail closed). */
 export function isEmailReadToolName(name: string | undefined | null): boolean {
   return typeof name === "string" && (/(?:^|__|[.:/])email_(?:read|list)$/.test(name) || isHighLevelReadToolName(name));
 }
-/** The HighLevel tools whose answer carries HighLevel's own words: every CRM read, and the connections list (the location's name). */
-const HIGHLEVEL_OUTSIDE_TOOLS: ReadonlySet<string> = new Set([...HIGHLEVEL_READ_TOOL_NAMES, "HIGHLEVEL_LIST_CONNECTIONS"]);
-/** One of those tools under any engine's naming: bare, mcp__highlevel__NAME, highlevel.NAME / highlevel:NAME / highlevel/NAME, or Pi's
- *  lowercase highlevel_highlevel_name (pi-mcp-extension.ts sanitizeToolName). Only the exact names count, never a lookalike. */
+/** A HIGHLEVEL_* tool under any engine's naming: bare, mcp__highlevel__NAME, highlevel.NAME / highlevel:NAME / highlevel/NAME, or Pi's
+ *  lowercase highlevel_highlevel_name (pi-mcp-extension.ts sanitizeToolName). */
 export function isHighLevelReadToolName(name: string | undefined | null): boolean {
-  const bare = highlevelBareName(name);
-  return bare !== undefined && HIGHLEVEL_OUTSIDE_TOOLS.has(bare);
+  return highlevelBareName(name) !== undefined;
 }
-/** A HighLevel change tool, or the change status helper, under the same namings: an applied change answers with HighLevel's own record
- *  and the status with the record id HighLevel gave (both fenced, kind highlevel-crm). */
+/** The same tools for memory capture: an answer with the CRM's own records is never captured as the owner's words. */
 export function isHighLevelChangeToolName(name: string | undefined | null): boolean {
-  const bare = highlevelBareName(name);
-  return bare !== undefined && (bare === "HIGHLEVEL_ACTION_STATUS" || HIGHLEVEL_WRITE_TOOLS.has(bare as never));
+  return highlevelBareName(name) !== undefined;
 }
 function highlevelBareName(name: string | undefined | null): string | undefined {
   if (typeof name !== "string") return undefined;
@@ -113,6 +108,9 @@ const outsideMarks = new Map<string, OutsideMarkRow>();
 /** 1.0.19 A3: per thread, the call key of the running turn's first mark (`by`), whether its one clean read was used, and
  *  whether a mark by anything else came after it. Cleared with the mark at the next turn start. */
 const callExemptions = new Map<string, { by: string; consumed: boolean; contested: boolean }>();
+/** MEMREMOVE-1024 R1 (P6): per thread, whether the running turn saw any source but a recalled memory, at any position (the live
+ *  view keeps only the first). Cleared with the mark at the next turn start. In memory only: every mark reloaded at boot sets it. */
+const sawOutsideContent = new Set<string>();
 /** the running turn of each thread, as beginOutsideTurn opened it (build note 3: the turn id `markedTurns` names) */
 const runningTurns = new Map<string, { turnId?: string; instanceId: string; begunAt?: number; edits?: Set<string> }>();
 const sessions = new Map<string, SessionState>();
@@ -274,7 +272,9 @@ export function wireOutsideStore(store: OutsideStore | null, now: () => number =
       else firstMarkedBegun.delete(threadId);
     }
     recoveredTurns.clear();
-    for (const row of loaded.marks) outsideMarks.set(row.threadId, row);
+    // MEMREMOVE-1024 R1 (P6): the later sources of a reloaded turn are not on disk, so its thread counts as having read outside content
+    // (fail closed) until its next turn start clears it
+    for (const row of loaded.marks) { outsideMarks.set(row.threadId, row); sawOutsideContent.add(row.threadId); }
     for (const row of loaded.sessions) sessions.set(sessionKey(row.threadId, row.instanceId), { ...bindingOf(row), tainted: row.tainted, wrote: row.wrote, edits: new Set(row.edits), ...(row.startedAt !== undefined ? { startedAt: row.startedAt } : {}) });
     addMarkedTurnsBulk(loaded.markedTurns);
     // A session record that reads clean but whose thread holds a marked turn begun at or after the session began (or from a row with no start)
@@ -410,6 +410,7 @@ export function markTurnOutside(threadId: string, source: OutsideSource, by?: st
   if (refuseProducer()) return;
   // Every source reaches the settle ledger, including marks hidden by the first-source live view.
   for (const observer of outsideMarkObservers) observer(threadId, source, source === "helper" && helperLifecycle);
+  if (source !== "memory") sawOutsideContent.add(threadId);
   noteOutsideStoreWrite();
   if (outsideMarks.has(threadId)) {
     // 1.0.19 A3: a later mark never overwrites `by`; one from another call (or none) voids the first call's exemption
@@ -436,6 +437,13 @@ export function markTurnOutside(threadId: string, source: OutsideSource, by?: st
 export function turnOutsideRead(threadId: string): OutsideSource | null {
   if (!ready) return "outside tool";
   return outsideMarks.get(threadId)?.source ?? null;
+}
+/** MEMREMOVE-1024 R1 (P6): whether the running turn read outside content, i.e. any source but a recalled memory, first or later.
+ *  Not ready reads as outside. */
+export function turnReadOutsideContent(threadId: string): boolean {
+  if (!ready) return true;
+  const first = outsideMarks.get(threadId)?.source;
+  return sawOutsideContent.has(threadId) || (first !== undefined && first !== "memory");
 }
 /** 1.0.19 A3 (design r3): whether the ask of call `key` reads its turn clean because the turn's only mark is that call's own
  *  first mark (the call that brings content in is judged clean, the calls after it marked). One-shot: the first such read
@@ -469,6 +477,7 @@ export function beginOutsideTurn(threadId: string, instanceId: string, turnId: s
   begun ??= clock();
   if (outsideMarks.delete(threadId)) durableWrite((store) => store.clearMark(threadId));
   callExemptions.delete(threadId);
+  sawOutsideContent.delete(threadId);
   runningTurns.set(threadId, { instanceId, begunAt: begun, edits:new Set(), ...(turnId ? { turnId } : {}) });
   const key = sessionKey(threadId, instanceId);
   if (!resumed) {
@@ -679,7 +688,7 @@ export function engineSeenInFull(driverKind: string | undefined): boolean { retu
 
 /** Tests and a closed database: drop every outside state (not ready until wired again). */
 export function forgetOutsideState(): void {
-  pendingBindings.clear(); outsideMarks.clear(); callExemptions.clear(); runningTurns.clear(); sessions.clear(); markedTurnsByThread.clear(); markedTurnIds.clear(); firstMarkedBegun.clear(); recoveredTurns.clear(); ownWrites.clear();
+  pendingBindings.clear(); outsideMarks.clear(); callExemptions.clear(); sawOutsideContent.clear(); runningTurns.clear(); sessions.clear(); markedTurnsByThread.clear(); markedTurnIds.clear(); firstMarkedBegun.clear(); recoveredTurns.clear(); ownWrites.clear();
   outsideStore = null; outsideSinceAt = undefined; ready = false; clock = Date.now; registry = new DownloadRegistry();
 }
 

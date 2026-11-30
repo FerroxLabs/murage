@@ -3,7 +3,7 @@
 import { readWithBrowserAuthority, type EngineReadContext, type EngineReadOptions } from "./browser-extension-engine-read.ts";
 import { validateWebRange, type WebDocuments, type WebPage } from "./web-documents.ts";
 
-export type WebReadContext = Pick<EngineReadContext, "fetch" | "admitUrl" | "authorize"> & { documents: WebDocuments; scope: string };
+export type WebReadContext = Pick<EngineReadContext, "fetch" | "admitUrl" | "authorize" | "fenceOrigin"> & { documents: WebDocuments; scope: string };
 /** URL reads and browser reads use the same conversion and saved-range contract.
  * URL mode fetches the requested document once, without speculative .md/llms reads. */
 export async function readWebPage(input: EngineReadOptions, context: WebReadContext): Promise<WebPage> {

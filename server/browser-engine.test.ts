@@ -26,7 +26,7 @@ describe("optional browser resolver and installation", () => {
     writeFileSync(join(bundle, "chrome/chrome-headless-shell-mac-arm64/chrome-headless-shell"), "signed Chrome", { mode: 0o700 });
     const options = { platform: "darwin" as const, arch: "arm64", env: { MURAGE_RESOURCES_PATH: resources, PATH: bundle } };
     macAdmission.mockReturnValue(true);
-    expect(browserEngineStatus(options)).toMatchObject({ kind: "ready", version: `${AGENT_BROWSER_VERSION}-omb.2`, runtimeVerified: false });
+    expect(browserEngineStatus(options)).toMatchObject({ kind: "ready", version: `${AGENT_BROWSER_VERSION}-omb.1`, runtimeVerified: false });
     expect(macAdmission).toHaveBeenCalledWith(resources, expect.any(String), true);
     macAdmission.mockReturnValue(false);
     expect(resolveAgentBrowserBinary(options)).toBeNull();
@@ -127,12 +127,12 @@ describe("optional browser resolver and installation", () => {
   });
   // D6: the check is the signature, not the path. A copy under /private/tmp fails because a copy loses its seal, and the message says to move the app.
   it("tells a Mac app running outside Applications to move the original there, and a normal install to reinstall", () => {
-    const outside = packagedBrowserRefusedReason("/private/tmp/Murage.app/Contents/Resources", "darwin", "/Users/alex");
+    const outside = packagedBrowserRefusedReason("/private/tmp/Murage.app/Contents/Resources", "darwin", "/Users/exampleuser");
     expect(outside).toContain("Move the original Murage.app into Applications");
     expect(outside).toContain("didn't pass its signature check");
-    expect(packagedBrowserRefusedReason("/Applications/Murage.app/Contents/Resources", "darwin", "/Users/alex")).toBe("The browser that comes with Murage didn't pass its signature check, so it wasn't started. Reinstall Murage from the download to fix it.");
-    expect(packagedBrowserRefusedReason("/Users/alex/Applications/Murage.app/Contents/Resources", "darwin", "/Users/alex")).toContain("Reinstall Murage");
-    expect(packagedBrowserRefusedReason("/Applications/Murage.app-copy/Contents/Resources", "darwin", "/Users/alex")).toContain("Move the original");
+    expect(packagedBrowserRefusedReason("/Applications/Murage.app/Contents/Resources", "darwin", "/Users/exampleuser")).toBe("The browser that comes with Murage didn't pass its signature check, so it wasn't started. Reinstall Murage from the download to fix it.");
+    expect(packagedBrowserRefusedReason("/Users/exampleuser/Applications/Murage.app/Contents/Resources", "darwin", "/Users/exampleuser")).toContain("Reinstall Murage");
+    expect(packagedBrowserRefusedReason("/Applications/Murage.app-copy/Contents/Resources", "darwin", "/Users/exampleuser")).toContain("Move the original");
     expect(packagedBrowserRefusedReason("/private/tmp/Murage.app/Contents/Resources", "linux", "/home/x")).toContain("Reinstall Murage");
     expect(outside).not.toMatch(/safe|unsafe|—/i);
   });
@@ -334,24 +334,24 @@ describe("optional browser resolver and installation", () => {
       const asset = resolveAgentBrowserReleaseAsset(platform, arch, musl)!;
       expect(asset.sha256).toMatch(/^[a-f0-9]{64}$/u);
       expect(asset.bytes).toBeGreaterThan(12_000_000);
-      const revision = platform === "win32" ? "0.36.0-omb.3" : platform === "linux" && arch === "x64" && !musl ? "0.36.0-omb.4" : "0.36.0-omb.2"; // Windows alone carries the no-console patch; linux-x64 alone is the glibc-floor rebuild
+      const revision = "0.45.0-omb.1"; // one revision for every target (Windows adds the no-console patch; linux-x64 is the glibc-floor build)
       expect(asset.version).toBe(revision);
       expect(agentBrowserReleaseUrl(asset)).toBe(`https://github.com/FerroxLabs/murage/releases/download/browser-engine-v${revision}/${asset.asset}`);
       expect(asset.asset).toBe(`agent-browser-${asset.target}-${revision}${platform === "win32" ? ".exe" : ""}`);
     }
   });
-  it("linux-x64 resolves from omb.4 (own tag and asset) and every other target is unchanged", () => {
-    const expected = { "darwin-arm64": "omb.2", "darwin-x64": "omb.2", "linux-arm64": "omb.2", "linux-musl-arm64": "omb.2", "linux-musl-x64": "omb.2", "linux-x64": "omb.4", "win32-x64": "omb.3" } as const;
+  it("every target resolves from the one 0.45.0-omb.1 release (own tag and asset per target)", () => {
+    const expected = { "darwin-arm64": "omb.1", "darwin-x64": "omb.1", "linux-arm64": "omb.1", "linux-musl-arm64": "omb.1", "linux-musl-x64": "omb.1", "linux-x64": "omb.1", "win32-x64": "omb.1" } as const;
     const lookups = [["darwin", "arm64", false], ["darwin", "x64", false], ["linux", "arm64", false], ["linux", "arm64", true], ["linux", "x64", true], ["linux", "x64", false], ["win32", "x64", false]] as const;
     for (const [platform, arch, musl] of lookups) {
       const asset = resolveAgentBrowserReleaseAsset(platform, arch, musl)!;
       const rev = expected[asset.target as keyof typeof expected];
-      expect(asset.version).toBe(`0.36.0-${rev}`);
-      expect(asset.url).toBe(`https://github.com/FerroxLabs/murage/releases/download/browser-engine-v0.36.0-${rev}/${asset.asset}`);
+      expect(asset.version).toBe(`0.45.0-${rev}`);
+      expect(asset.url).toBe(`https://github.com/FerroxLabs/murage/releases/download/browser-engine-v0.45.0-${rev}/${asset.asset}`);
     }
     const linux = resolveAgentBrowserReleaseAsset("linux", "x64", false)!;
-    expect(linux.asset).toBe("agent-browser-linux-x64-0.36.0-omb.4");
-    expect(linux.url).toBe("https://github.com/FerroxLabs/murage/releases/download/browser-engine-v0.36.0-omb.4/agent-browser-linux-x64-0.36.0-omb.4");
+    expect(linux.asset).toBe("agent-browser-linux-x64-0.45.0-omb.1");
+    expect(linux.url).toBe("https://github.com/FerroxLabs/murage/releases/download/browser-engine-v0.45.0-omb.1/agent-browser-linux-x64-0.45.0-omb.1");
   });
   it("promotes only exact size/digest downloads, preserving an existing binary on rejection", async () => {
     const dataDir = temporary();
@@ -528,7 +528,7 @@ describe("owned engine process commands", () => {
     await closeAgentBrowserSession({ command: binary, args: [], env: { RECEIPT: receipt, AGENT_BROWSER_SESSION: "owned-session" } });
     expect(readFileSync(receipt, "utf8")).toBe("--session\nowned-session\nclose\n");
     writeFileSync(binary, "#!/bin/sh\necho agent-browser 0.1.0\n", { mode: 0o700 });
-    await expect(verifyAgentBrowserBinary(binary, { PATH: "/bin" })).rejects.toThrow(/0.36.0/u);
+    await expect(verifyAgentBrowserBinary(binary, { PATH: "/bin" })).rejects.toThrow(/0.45.0/u);
   });
 });
 
@@ -536,11 +536,13 @@ describe("browser prompt for a protected profile", () => {
   it("is the unchanged browser prompt while the profile is not locked", () => {
     expect(unifiedBrowserSystemPrompt(null)).toBe(UNIFIED_BROWSER_SYSTEM_PROMPT);
   });
-  it("says the owner's lock is the owner's to clear, and forbids routing around it", () => {
+  it("says the owner's page stays the owner's and the bot gets a new tab, and forbids routing around it", () => {
     const text = unifiedBrowserSystemPrompt("owner-input");
     expect(text.startsWith(UNIFIED_BROWSER_SYSTEM_PROMPT)).toBe(true);
     expect(text).toContain("Your browser is locked: the owner typed or clicked in its page");
-    expect(text).toContain("Take control and then Reopen blank page");
+    // Sean 1.0.20 ruling: the owner is never asked to hand a browser back; the bot moves to a new blank tab of its own.
+    expect(text).toContain("Your next browser call opens a new blank tab of your own;");
+    expect(text).not.toContain("Reopen blank page");
     expect(text).not.toContain("agent_browser_open with a different address");
     expect(text).toContain("never use another browser, a browser plugin, or run the browser program yourself instead");
   });
@@ -570,12 +572,12 @@ for (const arch of ["x64", "arm64"] as const) {
       Object.defineProperty(process, "arch", { ...descriptor, value: arch });
       const asset = resolveAgentBrowserReleaseAsset("linux", arch)!;
       expect(asset.target).toBe(`linux-${arch}`);
-      expect(asset.version).toBe("0.38.1-omb.2");
+      expect(asset.version).toBe("0.45.0-omb.1");
       const dataDir = temporary();
       const good = join(dataDir, "cloud-engine");
       const old = join(dataDir, "old-engine");
-      writeFileSync(good, "#!/bin/sh\necho 'agent-browser 0.38.1'\n", { mode: 0o700 });
-      writeFileSync(old, "#!/bin/sh\necho 'agent-browser 0.38.0'\n", { mode: 0o700 });
+      writeFileSync(good, "#!/bin/sh\necho 'agent-browser 0.45.0'\n", { mode: 0o700 });
+      writeFileSync(old, "#!/bin/sh\necho 'agent-browser 0.38.1'\n", { mode: 0o700 });
       await expect(verifyAgentBrowserBinary(good, { PATH: "/bin" })).resolves.toBeUndefined();
       await expect(verifyAgentBrowserBinary(old, { PATH: "/bin" })).rejects.toThrow(/required/);
     } finally {
