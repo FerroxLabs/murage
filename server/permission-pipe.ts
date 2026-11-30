@@ -44,3 +44,7 @@ export function brokerPathAccepted(path: string, platform: NodeJS.Platform = pro
   if (platform === "win32") return /^\\\\\.\\pipe\\murage-perm-[\w-]+$/.test(path);
   return path.startsWith("/") && path.endsWith(".sock") && path.length > "/.sock".length;
 }
+
+/** r3.5 B8 (e) (S04; owner: q1024-warmmcp-fable): third argv word by which the Claude driver asks the permission proxy to name its
+ * own pid first on the broker connection. Only passed while warm.s2r is on; without it the proxy writes nothing but asks. */
+export const PROXY_REPORT_PID_ARG = "report-pid";

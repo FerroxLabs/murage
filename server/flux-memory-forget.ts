@@ -17,8 +17,8 @@ import { fluxUsageHeaders } from "./flux-usage-tags.ts";
 import { FLUX_MEMORY_API_BASE } from "./flux-memory-capture.ts";
 import { FLUX_MEMORY_APP, FLUX_MEMORY_APP_HEADER } from "./flux-memory-wire.ts";
 import {
-  dropFluxReceipts, dueFluxForgets, finishFluxForget, fluxKeyFingerprint, fluxThreadReceipts, nextFluxForgetAt, setFluxKeyOff, updateFluxForget,
-  type FluxForgetRow,
+  dropFluxReceipts, dueFluxForgets, dueFluxMessageForgets, finishFluxForget, finishFluxMessageForget, fluxKeyFingerprint, fluxMessageReceipts, fluxThreadReceipts,
+  nextFluxForgetAt, setFluxKeyOff, updateFluxForget, updateFluxMessageForget, type FluxForgetRow, type FluxMessageForgetRow,
 } from "./flux-memory-spaces.ts";
 
 /** DELETE backoff by attempts, then SLOW_MS. */
@@ -148,6 +148,45 @@ export class FluxMemoryForget {
         try { updateFluxForget(this.deps.db(), row, { nextAt: this.now() + ERROR_MS }); } catch { /* the next pass sees it */ }
       }
     }
+    let messages: FluxMessageForgetRow[];
+    try { messages = dueFluxMessageForgets(this.deps.db(), this.now()); } catch { return; }
+    for (const row of messages) {
+      if (this.stopped) return;
+      try { await this.forgetMessage(row); }
+      catch { try { updateFluxMessageForget(this.deps.db(), row, { attempts: row.attempts, nextAt: this.now() + ERROR_MS, lastStatus: row.lastStatus }); } catch { /* the next pass sees it */ } }
+    }
+  }
+
+  /** GAPCHECK row 5: one forgotten memory's message, forgotten by id in each (space, key) its turn was captured to. Sent only when every
+   * capture is forgotten (200, 410, already_deleted, or the whole thread already forgotten); a capture under another key is never sent
+   * with this one and keeps the row on the slow cadence. */
+  private async forgetMessage(row: FluxMessageForgetRow): Promise<void> {
+    const db = this.deps.db();
+    const key = this.deps.key();
+    const later = (ms: number, status: number | null, attempts = row.attempts) => updateFluxMessageForget(db, row, { attempts, nextAt: this.now() + ms, lastStatus: status });
+    if (!key) { later(NO_KEY_MS, row.lastStatus); return; }
+    const thread = { space: "", keyFp: "", kind: "thread", threadId: row.threadId, threadTag: "", botId: "", state: "owed", opId: null, attempts: 0, polls: 0, nextAt: 0, createdAt: 0, lastStatus: null, fallbackAt: null } as FluxForgetRow;
+    if (this.deps.busy(thread)) { later(BUSY_MS, row.lastStatus); return; }
+    const fp = fluxKeyFingerprint(key);
+    let otherKey = false;
+    for (const capture of fluxMessageReceipts(db, row)) {
+      if (this.stopped) return;
+      if (capture.keyFp !== fp) { otherKey = true; continue; }
+      const answer = await this.request("POST", `${FLUX_MEMORY_API_BASE}/spaces/${encodeURIComponent(capture.space)}/forget`, key, { source_ids: [capture.sourceId] }, { ...thread, space: capture.space, keyFp: fp });
+      const code = errorCode(answer.body);
+      if (answer.status === 409 && code !== "memory_thread_forgotten") {
+        setFluxKeyOff(db, fp, code, this.now());
+        later(SLOW_MS, 409);
+        return;
+      }
+      // forgotten: 200, gone (410 / already_deleted), the whole thread forgotten (409) or the space shredded (404 memory_not_found)
+      const ok = answer.status === 200 || answer.status === 410 || code === "already_deleted" || answer.status === 409 || (answer.status === 404 && code === "memory_not_found")
+        || (answer.status >= 200 && answer.status < 300 && readOperation(answer.body).status === "already_deleted");
+      if (!ok) { later(backoff(FORGET_BACKOFF_MS, row.attempts, SLOW_MS), answer.status, row.attempts + 1); return; }
+    }
+    if (otherKey) { later(SLOW_MS, -1); return; }
+    finishFluxMessageForget(db, row, row.lastStatus);
+    this.log("[flux] memory-forget ok kind=message");
   }
 
   private async request(method: "DELETE" | "GET" | "POST", url: string, key: string, payload?: unknown, row?: FluxForgetRow): Promise<Answer> {

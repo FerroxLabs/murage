@@ -9,7 +9,6 @@
 // ACP's hosted tools, Pi's unasked rows are its exact mount/tool pairs). A
 // tool on an own mount that is NOT in OWN_UNASKED asks.
 
-import { HIGHLEVEL_HELPER_NAMES, HIGHLEVEL_MCP_SERVER, HIGHLEVEL_FAMILY_TOOLS } from "./highlevel.ts";
 import { PHONE_TOOL_NAMES } from "./phone-jobs-contract.ts";
 
 /** The built-in own mounts, by the `mountId` suffix of Rule 54
@@ -23,11 +22,47 @@ export const OWN_BUILTINS = {
   browser: "browser",
   phone: "phone",
   phoneJobs: "phoneJobs",
-  highlevel: HIGHLEVEL_MCP_SERVER,
   dweb: "dweb",
 } as const;
 
 export type OwnBuiltin = keyof typeof OWN_BUILTINS;
+
+/** Murage's own web search on the agents mount (CODEX-WEB-1020). A Codex turn with this mount has no native search (codex.ts
+ *  turns it off there), so this is its search. */
+export const OWN_WEB_SEARCH_TOOL = "web_search";
+
+/** The Settings search providers under which own web_search runs with no card: the free default ("engine" and "auto" both go to
+ *  Parallel then DuckDuckGo, anonymous, no account and no charge) and "off" (the handler refuses before anything leaves). Every
+ *  other value is a paid provider the owner chose (flux, tavily, exa, firecrawl): it keeps the OWN_ALWAYS_ASK card. */
+export const OWN_WEB_SEARCH_NO_CARD_PROVIDERS: readonly string[] = ["engine", "auto", "off"];
+
+let ownWebSearchProvider: (() => string | undefined) | undefined;
+/** The server names where the live provider setting is read (server/index.ts, beside the config). Unset, the search asks. */
+export function setOwnWebSearchProviderProbe(probe: (() => string | undefined) | undefined): void { ownWebSearchProvider = probe; }
+
+/** Whether own:agents/web_search runs with no card right now. Read per call, never stored on a turn, so a switch to a paid
+ *  provider asks on the next call. Fail-closed: no probe, a probe that throws, or a value outside the list is an ask. The table
+ *  is not changed by this: web_search is an OWN_ALWAYS_ASK row and never an OWN_UNASKED one, so no engine pre-allows it. */
+export function ownWebSearchRunsUnasked(mountId: string, tool: string): boolean {
+  if (mountId !== "own:agents" || tool !== OWN_WEB_SEARCH_TOOL || !ownWebSearchProvider) return false;
+  try {
+    const provider = ownWebSearchProvider();
+    return typeof provider === "string" && OWN_WEB_SEARCH_NO_CARD_PROVIDERS.includes(provider);
+  } catch { return false; }
+}
+
+/** N1 (1.0.21): `web_read {result}` names a result id the server minted for this turn's own web_search. A pure rule on the call's
+ *  shape: it reads and changes no turn state, so an ask judged several times gets one answer. Every condition (audience, level,
+ *  settings, budget, liveness) is enforced once per call at the route, which answers a refusal with no network for an id that is
+ *  not live. `url` and `handle` reads never match, so they keep today's card. */
+export const WEB_RESULT_ID = /^[0-9a-f]{4}-\d{1,3}-\d{1,2}$/;
+export function ownWebReadResultRunsUnasked(mountId: string, tool: string, input: unknown): boolean {
+  if (mountId !== "own:agents" || tool !== "web_read" || !input || typeof input !== "object" || Array.isArray(input)) return false;
+  if (Object.getPrototypeOf(input) !== Object.prototype && Object.getPrototypeOf(input) !== null) return false;
+  const record = input as Record<string, unknown>;
+  return Object.keys(record).every(key => key === "result" || key === "offset" || key === "length")
+    && typeof record.result === "string" && WEB_RESULT_ID.test(record.result);
+}
 
 export interface OwnUnaskedRow {
   mount: `own:${OwnBuiltin}`;
@@ -52,7 +87,7 @@ export const OWN_UNASKED: readonly OwnUnaskedRow[] = [
     tools: [
       "list_bots", "get_bot", "check_delegation", "wait_delegation", "get_permission_status", "list_routines", "skills_list",
       "list_reference_packs", "list_prompt_blocks", "get_prompt_block", "list_image_models", "tool_result_read", "murage_help",
-      "project_read_messages", "venue_read_messages", "email_list", "email_read",
+      "project_read_messages", "venue_read_messages", "email_list", "email_read", "search_library",
     ],
     boundary: "read handlers over Murage's own records for this bot's permitted roster; bot_id resolves against the roster; email_list and email_read read only the bot's own inbox with its own key, on a turn the email mount admitted, every sender-written field fenced (server/email/tools.ts)",
   },
@@ -82,6 +117,11 @@ export const OWN_UNASKED: readonly OwnUnaskedRow[] = [
     mount: "own:agents",
     tools: ["create_bot", "update_bot", "archive_bot", "restore_bot", "move_bot", "set_team_lead"],
     boundary: "Chief-only, revision-checked management over the owner's own roster; a created bot starts with apps, peer comms and computer control off",
+  },
+  {
+    mount: "own:agents",
+    tools: ["propose_library_add"],
+    boundary: "owner-only proposal bound to a pinned revision; Add requires the owner's Library card tap, except for signed shipped templates with a clean Guard scan at No limits",
   },
   // The per-handler rows of Rule 51, read in code at build step 3:
   {
@@ -119,11 +159,6 @@ export const OWN_UNASKED: readonly OwnUnaskedRow[] = [
     tools: PHONE_TOOL_NAMES,
     boundary: "1.0.9 phone tools (ruling in the ledger): the live phone authority, the grant intersection and the phone's own confirmation card are the gate; the owner started the turn directly",
   },
-  {
-    mount: "own:highlevel",
-    tools: [...Object.values(HIGHLEVEL_FAMILY_TOOLS), ...HIGHLEVEL_HELPER_NAMES],
-    boundary: "native HighLevel: every family call reaches the host, which checks the owner turn, family level, operation, scope and connection, and requires the applicable owner approval before a change",
-  },
 ];
 
 /** Own tools that ASK on every engine, by design (Rule 51). */
@@ -131,12 +166,15 @@ export const OWN_ALWAYS_ASK: readonly { mount: `own:${OwnBuiltin}`; tool: string
   { mount: "own:agents", tool: "publish_site" },
   { mount: "own:agents", tool: "take_down_site" },
   { mount: "own:agents", tool: "skill_manage" },
+  { mount: "own:agents", tool: "skill_switch" },
   { mount: "own:dweb", tool: "dweb_opencode_run" },
   // per handler, read at build step 3: a workspace path leaf (relative_path,
   // the file a report is saved from) or text that leaves the machine (a
   // search query) is judged by the verdict, so these ask
   { mount: "own:agents", tool: "resolve_image_reference" },
   { mount: "own:agents", tool: "register_artifact" },
+  // CODEX-WEB-1020: web_search stays in this table. Its one exception is read live, per call (ownWebSearchRunsUnasked above):
+  // no card while the search provider in Settings is the free default. A paid provider the owner chose keeps this ask.
   { mount: "own:agents", tool: "web_search" },
   { mount: "own:agents", tool: "web_read" },
 ];
@@ -147,6 +185,7 @@ export const OWN_HANDLER_CARDED: readonly { mount: `own:${OwnBuiltin}`; tool: st
   { mount: "own:agents", tool: "email_send" },
   { mount: "own:agents", tool: "email_reply" },
   { mount: "own:agents", tool: "email_trust_offer" },
+  { mount: "own:agents", tool: "propose_library_add" },
   // VENUE-POST-1017: admitted only on a turn that mounts it (agentsIntegration sets MURAGE_VENUE_POST=1); held on the Post it card
   { mount: "own:agents", tool: "venue_post", mountEnv: "MURAGE_VENUE_POST" },
 ];
@@ -215,16 +254,20 @@ export const OWN_READS: readonly { mount: `own:${OwnBuiltin}`; tools: readonly s
 /** The owner's phone tools, run with no desktop card at every level on every engine. Not reads: add, change, compose
  * and dial act, but the live phone authority, the grant intersection and the phone's own confirmation card are the gate
  * (OWN_UNASKED ruling). Kept apart from OWN_READS so that set stays read-only. */
-export const PHONE_PREALLOWED: readonly { mount: "own:phoneJobs" | "own:highlevel"; tools: readonly string[] }[] = [
+export const PHONE_PREALLOWED: readonly { mount: "own:phoneJobs"; tools: readonly string[] }[] = [
   { mount: "own:phoneJobs", tools: PHONE_TOOL_NAMES },
-  // HighLevel family tools are handler-carded: the host decides reads, changes and approvals per operation
-  { mount: "own:highlevel", tools: [...Object.values(HIGHLEVEL_FAMILY_TOOLS), ...HIGHLEVEL_HELPER_NAMES] },
 ];
 
-/** Whether an own tool runs with no desktop card as a read or as a phone tool: an OWN_READS or PHONE_PREALLOWED row,
- * and an OWN_UNASKED one. */
+/** 1.0.24 memhold (MAIN-RULING memory): a bot writing its own memory is never an edge. These run with no desktop card at every
+ * level on every engine, Ask included; the memory route's own authority and evidence checks are the gate. */
+export const OWN_MEMORY_WRITES: readonly { mount: "own:memory"; tools: readonly string[] }[] = [
+  { mount: "own:memory", tools: ["memory_save", "memory_propose_correction"] },
+];
+
+/** Whether an own tool runs with no desktop card as a read, a phone tool or an own memory write: an OWN_READS, PHONE_PREALLOWED
+ * or OWN_MEMORY_WRITES row, and an OWN_UNASKED one. */
 export function isOwnQuiet(mountId: string, tool: string): boolean {
-  return (isOwnRead(mountId, tool) || PHONE_PREALLOWED.some((row) => row.mount === mountId && row.tools.includes(tool))) && isOwnUnasked(mountId, tool);
+  return (isOwnRead(mountId, tool) || [...PHONE_PREALLOWED, ...OWN_MEMORY_WRITES].some((row) => row.mount === mountId && row.tools.includes(tool))) && isOwnUnasked(mountId, tool);
 }
 
 /** Whether an own tool only reads: its mount and exact name are an OWN_READS row (and so also an OWN_UNASKED one). */

@@ -3,18 +3,21 @@
 //
 // On an overloaded laptop, what the owner is doing comes first. Background
 // engine work (memory extraction, PIP reflection and continuity,
-// consolidation, the idle learning lanes, maintenance) and automatic routine
-// starts ask this gate before they begin, and wait while:
+// consolidation, the idle learning lanes, maintenance) asks this gate before
+// it begins, and waits while:
 //  - an owner turn is anywhere between its slot and the end of its reply
 //    (admitted, preparing, sending or streaming);
 //  - the owner is typing or has just focused a conversation (the composer's
 //    typing beat, sent on the first key and every few seconds while typing);
 //  - a routine run or an engine is starting (1.0.2 bgwork): from a due run's
 //    dispatch to its engine send, background work waits, so a cold engine's
-//    handshake is never queued behind it. Routine admission itself does not
-//    wait on starts (runs would hold each other back);
+//    handshake is never queued behind it;
 //  - the whole computer is overloaded (system-load.ts: load average above the
 //    core count, or every core busy; children and other apps included).
+// Automatic routines never ask this gate (1.0.24, Sean: a routine waited hours
+// while he typed): they run on schedule beside owner turns in other
+// conversations, and wait only for an owner turn in their own conversation
+// (routines.ts threadBusy).
 // Waiting backs off with jitter, and never starves: work that has waited
 // MAX_DEFER_MS is admitted anyway. Deferrals are logged once per minute per
 // kind of work, with counts and reasons, never per attempt.
@@ -104,8 +107,8 @@ export class OwnerFirstGate {
   /** The owner is typing or just focused a conversation. */
   noteOwnerInteraction(holdMs = OWNER_INTERACTION_HOLD_MS): void { this.interactionUntil = Math.max(this.interactionUntil, this.now() + holdMs); }
 
-  /** Why background work should wait right now, or null. `ignoreStarts`: routine admission (starts do not hold
-   * each other back). `only`: the reasons this caller yields to (default all). */
+  /** Why background work should wait right now, or null. `ignoreStarts`: starts do not hold this caller
+   * back. `only`: the reasons this caller yields to (default all). */
   pressure(options: { ignoreStarts?: boolean; only?: readonly OwnerFirstReason[] } = {}): OwnerFirstReason | null {
     const wants = (reason: OwnerFirstReason) => !options.only || options.only.includes(reason);
     if (wants("owner-turn")) {

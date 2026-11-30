@@ -51,6 +51,14 @@ it("advertises and forwards typed grounded memory and fictional invitation evide
   requests=[];await call("memory_save",{...input,claimType:"grant-permission"});expect(requests).toEqual([]);
 });
 
+// q1024-memhonest W3 (GAPCHECK 8b): the schema the engine reads says "remember" goes to memory_save with the owner's exact words, and what is active now.
+it("W3 memory_save describes claimType: remember = the owner's exact words, owner-statement is active now", async () => {
+  const listed=await rpc("tools/list");
+  const save=listed.result.tools.find((tool:Json)=>tool.name==="memory_save");
+  expect(String(save.inputSchema.properties.claimType.description)).toMatch(/When the owner asks you to remember something, call memory_save with the owner's exact words/);
+  expect(String(save.inputSchema.properties.claimType.description)).toMatch(/owner-statement \(the default\) with the owner's exact words is active now/);
+});
+
 // 1.0.5: a bot cites a conversation line by its words. No tool hands it a conversation line's sourceId, so before this a bot
 // could save nothing it heard (Ember on the training rig: "needs conversation sources in a specific format I couldn't provide").
 it("advertises and forwards evidence given as the quoted words, with or without a messageId, and names a malformed item", async () => {
@@ -136,7 +144,6 @@ async function terminalRequest(frame: unknown, parentRefusal = false) {
     expect(boundProxyState(child)).toEqual({ sealed: true, refusals: 1, terminal: sealedProxyRefusal });
   }
 }
-const terminalCall = (name: string, args: unknown) => terminalRequest({ jsonrpc: "2.0", id: nextId++, method: "tools/call", params: { name, arguments: args } });
 
 it("negotiates MCP and exposes only the bounded memory and thread tools", async () => {
   const initialized = await rpc("initialize", { protocolVersion: "2024-11-05" });
@@ -221,9 +228,12 @@ it("says which argument a refused memory call got wrong, so the model can correc
 });
 
 // control migration: design §12.1 H1a-REFUSE (line 399) makes timeout terminal.
-it("seals memory taking too long without a recoverable diagnostic reply", async () => {
+// memremove-b R6 (MAIN-RULING simplify, SIMPLIFY.md R6): a read past its 5 s deadline was a seal; it is now a plain tool error and the
+// mount stays open (memremove-b-read-transport-1024.test.ts drives the rest of the turn).
+it("a memory read taking too long is a plain tool error and the mount stays open", async () => {
   holdMs = 8000; rpcTimeoutMs = 20000; // the stub holds the reply past the search deadline
-  await terminalCall("memory_search", { query: "backups" });
+  const reply = await call("memory_search", { query: "backups" });
+  expect([reply.result.isError, boundProxyState(child).sealed]).toEqual([true, false]);
   expect(requests).toHaveLength(1);
 }, 15000);
 
@@ -236,8 +246,9 @@ it("preserves API failure and degraded results without claiming success", async 
   reply = await call("memory_save", { text: "candidate", evidence, idempotencyKey: "k" });
   expect(reply.result.isError).toBe(true);
   response = "not json";
-  // control: §12.1 H1a-REFUSE, malformed upstream transport seals the lease.
-  await terminalCall("memory_search", { query: "backups" });
+  // memremove-b R6 (MAIN-RULING simplify): a malformed upstream body on a read was a seal (§12.1 H1a-REFUSE); it is a plain tool error.
+  reply = await call("memory_search", { query: "backups" });
+  expect([reply.result.isError, boundProxyState(child).sealed]).toEqual([true, false]);
 });
 
 it("refuses oversized response frames and never executes tool notifications", async () => {
@@ -246,8 +257,10 @@ it("refuses oversized response frames and never executes tool notifications", as
   await rpc("ping");
   expect(requests).toHaveLength(count);
   response = JSON.stringify({ text: "x".repeat(32769) });
-  // control: §12.1 H1a-REFUSE; zero frames is stronger than a bounded error.
-  await terminalCall("memory_get", { handles: [{ id: "r", version: 1 }] });
+  // memremove-b R6 (MAIN-RULING simplify): an oversized read answer was a seal (§12.1 H1a-REFUSE); it is a bounded plain tool error,
+  // and none of the oversized body reaches the engine.
+  const reply = await call("memory_get", { handles: [{ id: "r", version: 1 }] });
+  expect([reply.result.isError, reply.result.content[0].text, boundProxyState(child).sealed]).toEqual([true, "MEMORY_UNAVAILABLE", false]);
   expect(requests).toHaveLength(count + 1);
 });
 
@@ -257,6 +270,8 @@ it("forwards the thread tools to their fixed routes and rejects bad arguments be
     ["thread_search", "thread-search", { query: "vault", before: "2026-01-01T10:00:00.123Z" }],
     // L2: two characters, six UTF-8 bytes: inside the 3 to 512 byte bound
     ["thread_search", "thread-search", { query: "東京" }],
+    ["thread_search", "thread-search", { query: "vault", since: "last month", until: "2026-01-01" }],
+    ["memory_search", "search", { query: "vault", since: "3 days ago", until: "yesterday" }],
     ["thread_list", "thread-list", {}],
     ["thread_list", "thread-list", { before: "2026-01-01" }],
     ["thread_read", "thread-read", { message_id: "m-1", direction: "around", limit: 40 }],
@@ -273,7 +288,7 @@ it("forwards the thread tools to their fixed routes and rejects bad arguments be
   requests = [];
   const bad: Array<[string, unknown]> = [
     ["thread_search", { query: "ab" }], ["thread_search", { query: "é" }], ["thread_search", { query: "あ".repeat(171) }], ["thread_search", { query: "x".repeat(513) }], ["thread_search", { query: "vault", before: "yesterday" }],
-    ["thread_search", { query: "vault", before: "m-1" }], ["thread_search", { query: "vault", extra: 1 }], ["thread_list", { before: 12 }],
+    ["thread_search", { query: "vault", before: "m-1" }], ["thread_search", { query: "vault", extra: 1 }], ["thread_search", { query: "vault", since: "" }], ["memory_search", { query: "vault", until: "x".repeat(41) }], ["thread_list", { before: 12 }],
     ["thread_read", { message_id: "m", direction: "sideways" }], ["thread_read", { message_id: "m", direction: "before", limit: 41 }],
     ["thread_read", { message_id: "m", direction: "before", limit: 0 }], ["thread_read", { message_id: "x".repeat(257), direction: "before" }],
     ["thread_read", { direction: "before" }],
