@@ -57,10 +57,12 @@ function fromClockTime(text: string, now: number): number | undefined {
   if (!match) return undefined;
   let hour = Number(match[1]) % 12; if (match[3].toLowerCase() === "pm") hour += 12;
   const minute = Number(match[2] ?? 0);
-  const at = new Date(now); at.setHours(hour, minute, 0, 0);
-  let value = at.getTime();
-  if (value <= now) value = now - value <= MINUTE_END_MS ? value + MINUTE_END_MS : value + 86_400_000;
-  return value;
+  const value = laterOfRepeated(new Date(now).setHours(hour, minute, 0, 0));
+  if (value > now) return value;
+  if (now - value <= MINUTE_END_MS) return value + MINUTE_END_MS;
+  // tomorrow's clock time, not 24 hours on: a DST change makes that night 23 or 25 hours long
+  const tomorrow = new Date(now); tomorrow.setDate(tomorrow.getDate() + 1);
+  return laterOfRepeated(tomorrow.setHours(hour, minute, 0, 0));
 }
 
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
@@ -130,4 +132,24 @@ export function limitRefusal(family: EngineFamily, refusal: { status?: number; t
     default: resetsAt = fromJson(text, now) ?? fromRetryAfter(text, now) ?? fromDuration(text, now) ?? fromClockTime(text, now);
   }
   return resetsAt !== undefined && Number.isFinite(resetsAt) ? { resetsAt } : {};
+}
+
+/** 7A-DF D4: a rate limit that clears in moments, as opposed to a used-up quota. */
+export const BRIEF_MAX_MS = 5 * 60_000;
+/** After this many brief refusals in the streak window the engine is treated as limited for BRIEF_ESCALATE_MS. */
+export const BRIEF_ESCALATE_MS = 10 * 60_000;
+const RATE_TEXT = /rate[ _-]?limit|too many requests|\b429\b/i;
+const QUOTA_TEXT = /quota|usage[ _-]?limit|plan[ _-]?limit|\bcredits?\b|insufficient|out of (?:credits|usage)|billing|payment|\b402\b|limit resets|hit your (?:usage )?limit/i;
+
+/** True for a rate limit worded or coded as one, with no quota signal and no reset more than BRIEF_MAX_MS away.
+ * Any doubt (both signals) is a quota: today's limit path. `limitRefusal` itself is unchanged. */
+export function briefRateLimit(family: EngineFamily, refusal: { status?: number; text?: string | null; kind?: string; code?: string; resetsAt?: number }, now = Date.now()): boolean {
+  const found = limitRefusal(family, refusal, now);
+  if (!found) return false;
+  const text = refusal.text ?? "";
+  const rate = (refusal.kind !== undefined && RATE_KIND.test(refusal.kind)) || refusal.status === 429 || RATE_TEXT.test(text);
+  const quota = (refusal.kind !== undefined && LIMIT_KIND.test(refusal.kind) && !RATE_KIND.test(refusal.kind))
+    || refusal.code === "QUOTA_EXCEEDED" || /QUOTA_EXCEEDED/.test(text) || refusal.status === 402 || QUOTA_TEXT.test(text);
+  if (!rate || quota) return false;
+  return found.resetsAt === undefined || found.resetsAt - now <= BRIEF_MAX_MS;
 }

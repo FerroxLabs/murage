@@ -50,6 +50,7 @@ const LEFTOVER = "Temporary files left by an interrupted task; not restored";
 const DERIVED_SKILLS = "Derived skill search index rebuilt from the skill library; not restored";
 const RESTORE_MARKER = "Written by a restore into the installation it made; not restored";
 const OS_METADATA = "Folder metadata the operating system writes; not restored";
+const VM_WORKSPACE = "VM workspace: not quiesced, holds browser credentials; never in a backup";
 const UNRECOGNISED_WHY = "Not recognised by Murage, so the backup leaves it out; it stays where it is in the data folder";
 
 const record = (): DataDirEntry => ({ backup: "record", why: APPLICATION });
@@ -82,6 +83,9 @@ export const DATA_DIR_ENTRIES: Readonly<Record<string, DataDirEntry>> = Object.f
   "power-guard-notice.json": excluded("Start-up note saying the one-time line about this computer's protections was shown; not restored"),
   "send-ledger.json": excluded("Retired: sends are rows of messages.db now (owner_sends). A leftover file is deleted at startup, not restored"),
   "sentinel-io": excluded("Authenticated Sentinel runtime receipts and host key; never restored"),
+  // The ChatGPT plan models the plan refused for the current sign-in revision (model-signin.ts planRefusalsPath). Runtime state of this
+  // installation tied to one sign-in: a restore never brings back a refusal for an account it did not see.
+  "chatgpt-refused-models.json": excluded("ChatGPT plan models refused for the current sign-in, kept so a restart does not offer them again; runtime state, not restored"),
   "mcp-access.token": excluded("Local tool access key, created again at startup; not restored"),
   // CLOUD-COMPUTER-BOOT-105 (cloud-computer-turns.ts): the prompts this installation has handed to its bots' cloud computers until each is known to
   // be done there, and an unreadable copy of that record set aside. Runtime state of this installation: a restore never brings back stops for
@@ -187,6 +191,7 @@ export const DATA_DIR_ENTRIES: Readonly<Record<string, DataDirEntry>> = Object.f
   "memory-index.db": { backup: "retained", why: "Consistent memory search projection retained encrypted only; rebuild from paused messages.db authority after review" },
   "decision-gate.jsonl": excluded("Release gate diagnostic observations; not restored"),
   "decision-queues": { backup: "retained", why: "Durable approval source data retained encrypted only; requests from the prior installation never resume after restore" },
+  "library-proposals": { backup: "retained", why: "Library approval pins, owner taps and import journals retained encrypted only; restoring a backup never resumes a proposal" },
   "channels": { backup: "retained", why: "Channel bindings and receipt history retained encrypted only; re-pairing required before use" },
   "highlevel": excluded("HighLevel connection record (ids, location name and a token fingerprint, never the token) and change journal; not in a backup: the token is added again and the location checked again on the restored computer"),
   // MAIN 20:09Z: this formerly unclassified owner file must survive backup plus restore.
@@ -196,13 +201,19 @@ export const DATA_DIR_ENTRIES: Readonly<Record<string, DataDirEntry>> = Object.f
   "cloud-browser-profile-usage.json": excluded(TRUST),
 
   // Runtime and derived state.
+  // PHONEAUD: which recent turns descended from a routine (automation-ancestry.ts). Never restored: a restored home starts without it, and every
+  // reader treats a missing record as automation (no phone tools on that continuation or hop), so nothing is widened.
+  "automation-ancestry.json": excluded("Per-turn automation ancestry for owner-only mounts; not restored, a missing record fails closed"),
   "pip-tmp": excluded("Temporary reflection prompts, engine homes and logs; not restored. Durable continuity and reflection state is preserved in messages.db"),
   "messages.pre-memory-v2.db": excluded("Pre-upgrade copy of messages.db kept for manual 0.1.x rollback only; the live messages.db is the backed-up authority"),
   "messages.pre-memory-v4.db": excluded("Pre-upgrade memory v3 copy for manual reinstall; messages.db remains authoritative"),
   "messages.pre-memory-v3.db": excluded("Pre-upgrade copy of messages.db (memory v2) kept for a manual 0.1.60 reinstall only; the live messages.db is the backed-up authority"),
+  "memory-upgrade-copies.json": excluded("Start-up note counting clean opens since each pre-upgrade copy appeared, so the copy is removed after 2 launches and 7 days; a missing note starts the count again"),
+  "memory-upgrade-copies.json.tmp": excluded(LEFTOVER),
   "memory-upgrade-overall.json": excluded("Start-up note holding how far the memory upgrade got, so a restart's progress bar never moves back; removed when the upgrade finishes"),
   "memory-repairs.json": excluded("Start-up note naming the one-time memory repairs already run on this memory file (by its installation id); a missing note runs them again, and they change nothing a second time"),
   "memory-repairs.json.tmp": excluded(LEFTOVER),
+  "memory-repairs-selfheal.json": excluded("Progress of the 1.0.21 memory repair, kept here only while memory-repairs.json cannot be read; a missing note walks the repair again, and it changes nothing a second time"),
   // 1.0.3 names the static scan found unclassified (each one stopped every backup once written):
   "env": excluded("Kept copy of the owner's login-shell environment (env-path.ts), used only when a fresh capture fails; the next capture writes it again, and it can hold secrets, so it is not restored"),
   "pending-grants.json": excluded("Remembered approvals still waiting for their answer to land (pending-grants.ts); no reader treats a row as a grant, and an unanswered one is simply asked again, so it is not restored"),
@@ -212,6 +223,12 @@ export const DATA_DIR_ENTRIES: Readonly<Record<string, DataDirEntry>> = Object.f
   // on every start. The recovery is idempotent (a restored reply is found by its id and left alone), so a missing note reads the file again
   // from the start and changes nothing a second time; it is keyed on rowids a restored copy need not keep, so it never travels.
   "frozen-replies-recovery.json": excluded("Start-up note saying how far the recovery of earlier withheld delegated replies has read; read again from the start when absent, changing nothing a second time"),
+  "boot-progress.json": excluded("Start-up note naming the step before listen this start is in (server/boot-progress.ts); removed at listen, read by the next start when left behind"),
+  // The newest Murage version that opened this data (shared/data-version-marker.mjs), so an older build can say which version to install.
+  // It describes this folder only: a restore leaves the destination's own.
+  "data-version.json": excluded("Which Murage version last wrote this data folder at the newest; written again by each start; not restored"),
+  "memory-rescue.json.next": excluded(LEFTOVER),
+  "memory-rescue.json": excluded("Start-up note naming the one rescue copy made when memory could not be read (1.0.22); local to this computer"),
   "memory-upgrade-status.json": excluded("Start-up note written while the memory upgrade runs (progress, or why it could not run); removed when the upgrade finishes"),
   // Installation-local recovery notice obligations must not replay in a restored installation.
   "fence-notices": excluded(RUNTIME),
@@ -345,10 +362,10 @@ export const DATA_DIR_ENTRIES: Readonly<Record<string, DataDirEntry>> = Object.f
 
   ".DS_Store": excluded(OS_METADATA), "Thumbs.db": excluded(OS_METADATA), "desktop.ini": excluded(OS_METADATA),
 
-  // Workspaces bind-mounted into a local VM also hold native browser
-  // profiles the installation lease cannot quiesce.
-  "vm-home": { backup: "refused", why: "VM workspace not quiesced; includes native browser credentials", code: "VM_WORKSPACE_BACKUP_UNSUPPORTED" },
-  "vm-homes": { backup: "refused", why: "VM workspace not quiesced; includes native browser credentials", code: "VM_WORKSPACE_BACKUP_UNSUPPORTED" },
+  // Workspaces bind-mounted into a local VM (container-computer.ts) also hold native browser profiles the installation lease cannot
+  // quiesce. They are left out and listed, never stored (1.0.24 q1024-s-data: refusing them stopped every backup from the first use of
+  // the container computer on, and nothing ever removes the folder); the damaged-installation export already left them out.
+  "vm-home": excluded(VM_WORKSPACE), "vm-homes": excluded(VM_WORKSPACE),
   // An interrupted bot-package import is recovered at the next start. Until
   // then bots.json may sit between two rosters, so it stays refused.
   ".package-import-transaction": { backup: "refused", why: "Bot import not yet recovered", code: "BACKUP_UNCLASSIFIED_COMPONENT" },
@@ -389,7 +406,9 @@ export const DATA_DIR_PATTERNS: ReadonlyArray<{ pattern: RegExp; entry: DataDirE
   // start deletes it), and the status note's own temp file.
   { pattern: /^messages\.pre-memory-v[234]\.db\.partial(?:-settle)?(?:-journal|-wal|-shm)?$/, entry: excluded(LEFTOVER), example: "messages.pre-memory-v3.db.partial-journal" },
   { pattern: /^memory-upgrade-(?:overall|counts)\.json\.\d+\.tmp$/, entry: excluded(LEFTOVER), example: "memory-upgrade-overall.json.4242.tmp" },
+  { pattern: /^boot-progress\.json\.\d+\.tmp$/, entry: excluded(LEFTOVER), example: "boot-progress.json.4242001.tmp" },
   { pattern: /^memory-upgrade-status\.json\.\d+\.tmp$/, entry: excluded(LEFTOVER), example: "memory-upgrade-status.json.4242.tmp" },
+  { pattern: /^data-version\.json\.\d+\.tmp$/, entry: excluded(LEFTOVER), example: "data-version.json.4242.tmp" },
   // A skill index build stopped before its rename (skill-search.ts).
   { pattern: /^skill-index\.db\.\d+\.[a-z0-9]{1,8}\.tmp(?:-journal|-wal|-shm)?$/, entry: excluded(DERIVED_SKILLS), example: "skill-index.db.1268.ffjn5f.tmp" },
   // writeFileAtomic (atomic.ts) writes `<name>.<pid>.<uuid>.tmp` beside the

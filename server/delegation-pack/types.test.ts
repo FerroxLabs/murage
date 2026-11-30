@@ -107,7 +107,7 @@ describe("L5b-0 contracts", () => {
         { readonly fromBotId: string; readonly fromThreadId: string; readonly generation: string; readonly inputMessageId: string }>>;
       type BindingFields = Assert<Equal<keyof PackBinding, "packId" | "destinationThreadId" | "generation" | "sourceThreadId" | "sourceLeafId" | "refs" | "anchor" | "driverKind" | "page">>;
       type PageField = Assert<Equal<PackBinding["page"], true | undefined>>;
-      type RowFields = Assert<Equal<keyof DelegationPack, "id" | "delegation_id" | "source_thread_id" | "source_bot_id" | "target_bot_id" | "destination_thread_id" | "refs" | "prepared" | "cut_at" | "created_at">>;
+      type RowFields = Assert<Equal<keyof DelegationPack, "id" | "delegation_id" | "source_thread_id" | "source_bot_id" | "target_bot_id" | "destination_thread_id" | "refs" | "prepared" | "cut_at" | "kind" | "created_at">>;
       type StorageFields = Assert<Equal<keyof DelegationPackRow, keyof DelegationPack>>;
     `)).toEqual([]);
   });

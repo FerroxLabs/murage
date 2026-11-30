@@ -22,6 +22,7 @@ import { ensureForgetTable } from "./harness/event-log.ts";
 import { listPromptBlocksForOwner } from "./image-library.ts";
 import { initializeImageOperations } from "./image-operations-schema.ts";
 import { initializeFluxSpaces } from "./flux-memory-spaces.ts";
+import { initializeNotebookForgetOwed } from "./memory/notebook-forget-owed.ts";
 import { isInboxProjectionObject } from "./inbox.ts";
 import { inspectInstallationDatabase, registeredSnapshotObjects, snapshotInstallationDatabase } from "./installation-database-snapshot.ts";
 import { MESSAGE_SEARCH_DDL } from "./message-tables.ts";
@@ -129,6 +130,7 @@ function runFeatureCreationPaths(db: DatabaseSync, withEmail: boolean): void {
   listPromptBlocksForOwner(db);        // image-library.ts prepared(): the lazy initializeImageLibrary (image-operations-schema.ts) on first use
   initializeImageOperations(db);       // image-operations-schema.ts, image startup recovery
   initializeFluxSpaces(db);            // flux-memory-spaces.ts, first memory capture or deletion
+  initializeNotebookForgetOwed(db);    // memory/notebook-forget-owed.ts, the first Memory screen Forget (memory/settings.ts) and the boot drain
   ensureForgetTable(db);               // harness/event-log.ts, upgrade path: tables 1.0.2 added to an older file
   ensureUpgradeAppTables(db);          // memory/upgrade-app-tables.ts, upgrade path
   for (const { schema } of LEGACY_UPGRADE_TABLES.values()) db.exec(schema); // upgrade path: a file an early 1.0.2 preview wrote (card_branch, branch_walk, upgrade_root_set_proofs)
