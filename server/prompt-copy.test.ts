@@ -33,7 +33,7 @@ import {
 } from "./bot-shapes.ts";
 import { INTEGRATION_FACTS, capabilitiesPrimer, type ImageInput, type IntegrationKey, type MemoryMode, type PrimerFacts, type ToolAccess } from "./capabilities-primer.ts";
 import { connectorSystemPrompt, requiredAppsSystemPrompt, type ConnectorAccess } from "./composio.ts";
-import { TURN_ASK_RULES } from "../shared/ask-wording.ts";
+import { TURN_ASK_FENCE_RULES, TURN_ASK_RULES } from "../shared/ask-wording.ts";
 import { unifiedBrowserSystemPrompt } from "./browser-engine.ts";
 import { DEFAULT_HOUSE_RULES } from "./house-rules/default.ts";
 import { IMAGE_DELIVERY_PROMPT } from "./turn-image-dispatch.ts";
@@ -163,6 +163,8 @@ add("room bulletin", roomBulletinLine("Ship on Thursdays."));
 add("speak-as", speakAsLine("Moss"));
 // The ask and widget rules every engine turn carries (murage-tool-surface.ts), shown as the "ask-rules" shape row.
 add("ask-rules", TURN_ASK_RULES);
+// q1024-toolgaps2: the same rules for a tool turn that does not serve ask_user or show_widget (fenced blocks only)
+add("ask-rules-fences", TURN_ASK_FENCE_RULES);
 add("peer-task", peerTaskPrompt("[Delegated by @Moss, task 1] Tidy the notes.", true));
 add("computer-unavailable", COMPUTER_UNAVAILABLE);
 for (const status of ["active", "paused", "done"] as const) add(`project ${status}`, channelProjectSystemLine({ goal: "Launch the site", status, createdAt: 1, updatedAt: 1 } as never));

@@ -166,6 +166,19 @@ export class DurableDelivery {
       } finally { store.release(); }
     }
   }
+  /** CHIEF-TRANSFER: a moved pairing keeps its receipts. The key the ledger checks is a digest of the whole binding, which names the Chief, so a move
+   * changes it. This rewrites only that key (records, tombstones and recipient are untouched); a re-run after a crash finds `to` already there. */
+  static rekey(options: { file: string; recipient: string; from: string; to: string; writeFile?: Options["writeFile"] }): void {
+    if (!ledgerExists(options.file)) return;
+    const store = new LedgerStore(options.file, options.writeFile);
+    try {
+      const row = store.row(), found = store.load(20_000, { migrate: false });
+      if (!found) return;
+      if (found.state.bindingKey === options.to && found.state.recipient === options.recipient) return;
+      if (found.state.bindingKey !== options.from || found.state.recipient !== options.recipient) throw new Error("Channel receipt binding mismatch");
+      store.commit({ ...found.state, bindingKey: options.to }, !row && found.row.legacy === "kept" ? { legacy: "kept", sha: found.row.legacy_sha256, by: store.nonce } : undefined);
+    } finally { store.release(); }
+  }
   /** True when a store row or a v1 root exists for this ledger. Never creates the store; a read error answers true (the constructor then fails closed). */
   static exists(file: string): boolean { return ledgerExists(file); }
 

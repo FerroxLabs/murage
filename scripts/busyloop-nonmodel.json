@@ -213,7 +213,6 @@
   "server/group-goal-run.ts": {"sha256": "2029972bcbf0c2844059449bc0312c013c748730f8734426a0e94eafd8d7b318", "reason": "non-inference service, local persistence or transport utility; source pinned for review"},
   "server/harness/event-log.ts": {"sha256": "fe05c6a71cf179b3d7da94407d9221c8cf7e40a382b8c205c6c16e174ed1dcf1", "reason": "non-inference service, local persistence or transport utility; source pinned for review"},
   "server/health/publisher.ts": {"sha256": "514a40b1fab32dfa93f2b75bf02eaddb689ea605bf55d41de2966cfd31b94b67", "reason": "non-inference service, local persistence or transport utility; source pinned for review"},
-  "server/highlevel-moved-notice.ts": {"sha256": "9f33e257a34660b401803e1bd1ceae8974791464dc3652f8bb833c23b26d2d7a", "reason": "Reads the saved display flag for the moved-tool notice."},
   "server/home-events.ts": {"sha256": "d5f0be20f9dff87ae235bb93d63c8c3738a47a7c8349bce7a028b9afdc7fbc96", "reason": "Reads the local Cloud Home events stream and replay sidecars."},
   "server/host-power.ts": {"sha256": "314b7e8c9be111479ebe366770a6969faf2a4b9dcc792c63826f3d20914b6214", "reason": "non-inference service, local persistence or transport utility; source pinned for review"},
   "server/house-rules.ts": {"sha256": "70c5e99c6f75e457e2b1875e3457d24f6c937a18e6cb69e804276718e3a97aa9", "reason": "non-inference service, local persistence or transport utility; source pinned for review"},

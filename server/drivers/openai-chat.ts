@@ -54,7 +54,7 @@ import { approvalSummary } from "../../shared/approval-summary.ts";
 import { phoneAskLine } from "./phone-tool-schemas.ts";
 import { boundedToolInput } from "../approval-text.ts";
 import {
-  announcesAction, capUtf8, chatToolCatalog, FENCE_AFTER_TOOLS, isLocalModelUrl, MAX_ANNOUNCEMENT_NUDGES,
+  announcesAction, callSignature, capUtf8, chatToolCatalog, FENCE_AFTER_TOOLS, isLocalModelUrl, MAX_ANNOUNCEMENT_NUDGES, MAX_SAME_CALL_RUN, parseTextToolCalls, STOPPED_REPEATING,
   McpTurnTeardowns, NATIVE_TOOL_RESULT_MAX_BYTES, NUDGE_ANNOUNCED_ACTION, PERMISSION_DENIED,
   providerArguments, refusedToolCall, rejectsReasoningReplay, rejectsToolsParameter, SCREENSHOT_NOT_SHOWN, scrubKnown, scrubKnownLeaves,
   SecretStreamFilter, secretList,
@@ -1343,6 +1343,8 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
       const denials: string[] = [];
       let total: Usage | null = null;
       let nudges = 0;
+      let lastCall = "";
+      let sameCall = 0;
       let deniedAny = false;
       let toolProgress = false;
       const fail = (message: string, details?: string) => {
@@ -1361,7 +1363,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
         // s3: one mount per turn; every child is tracked from its spawn, before any await can lose it.
         let catalog: ChatToolCatalog = { definitions: [], routes: new Map(), dropped: [] };
         if (servers) {
-          const opened = await openChatMcpServers(servers, { cwd: turn.cwd, signal: abort.signal, onSpawn: (_server, teardown) => mcpTeardowns.track(threadId, turnId, teardown) });
+          const opened = await openChatMcpServers(servers, { cwd: turn.cwd, signal: abort.signal, ownerTurn: turn.hostPowerOwnerTurn === true, onSpawn: (_server, teardown) => mcpTeardowns.track(threadId, turnId, teardown) });
           sessions = opened.sessions;
           for (const server of opened.failed) notice(`The ${server.slice(0, 64)} tools could not start, so this turn runs without them.`);
           if (abort.signal.aborted) { cancelled(); return; }
@@ -1531,7 +1533,24 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
             total = addUsage(total, completion.usage ?? requestUsage(undefined, undefined, undefined));
             if (completion.usage) emit({ ...base(threadId, turnId), type: "thread.token-usage.updated", ...total });
           }
+          // U11 G12: a tool call written as text runs like a structured one (local endpoints, a mounted tool only).
+          if (nudgeOn && toolsOn && !completion.toolCalls?.length) {
+            const written = parseTextToolCalls(completion.text, catalog.routes);
+            if (written) {
+              completion = { ...completion, text: written.text, toolCalls: written.calls.map((call) => ({ id: `text-${newId()}`, type: "function" as const, function: call })) };
+              // the markup already streamed as answer text: void that draft, the stripped text follows in the completed item
+              if (streamedText) emit({ ...base(threadId, turnId), type: "content.reset", streamKind: "assistant_text" });
+            }
+          }
           const calls = completion.toolCalls ?? [];
+          // U11 G12 loop stop: the same round of calls this many times in a row (local endpoints) ends the turn before it runs again.
+          // One round is one unit however many calls it holds, so a batch of identical polls is not a loop.
+          if (nudgeOn && calls.length) {
+            const signature = calls.map((call) => callSignature(call.function.name, call.function.arguments)).join("\u0001");
+            sameCall = signature === lastCall ? sameCall + 1 : 1;
+            lastCall = signature;
+            if (sameCall >= MAX_SAME_CALL_RUN) { fail(STOPPED_REPEATING, `${label} repeated one tool call ${sameCall} times`); return; }
+          }
           const answerText = completion.text.trim() ? scrub(completion.text) : "";
           const answer = answerText ? extractTodoBlocks(answerText) : { text: "", plans: [] };
           if (!streamedPlans) emitPlans(answer.plans);

@@ -33,7 +33,7 @@ export type CommandRunner = (
 ) => Promise<{ stdout: string }>;
 
 // The Local VM installs Cua's PyPI wheel, not the npm/GitHub build the Linux and
-// Mac hosts bundle (0.55.0). PyPI publishes no cua-driver 0.55.0 wheel, so this pin
+// Mac hosts bundle (0.69.2). PyPI publishes no cua-driver 0.69.2 wheel (newest 0.68.0 on 2026-11-30), so this pin
 // cannot follow the host bundle; move it only to a published wheel, with both wheel
 // hashes, IMAGE_LAYER_VERSION and the serve/status/call readiness CLI checked together.
 export const CUA_DRIVER_VERSION = "0.20.0";

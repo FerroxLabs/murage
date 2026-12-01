@@ -123,6 +123,26 @@ export function foldRowWords(row: FoldScope, ctx: { bot: string }): string {
   }
 }
 
+/** #36: the why-lines whose card asks again each time, whatever is chosen.
+ * None today: a guard Full access skips (a command that may wait for hidden
+ * input, a command text the reader could not follow) and an unread call that
+ * is not a wipe (owner No limits runs it) can all stop asking another way, so
+ * no card may promise "every time" (1.0.24 grant-fold). A why-line joins only
+ * when every level, No limits included, still asks. */
+const ASKS_EACH_TIME = new Set<string>();
+
+/** #36: the one line a card says when it offers no Stop asking choice here.
+ * Elsewhere: the card has rows, but this surface cannot give them (a browser
+ * pairing; a surface not yet known says nothing). Every time: the card has no
+ * rows and its why-line is one that asks each time, so a missing caret is not
+ * a hidden choice. Nothing for the special cards, for a card only the computer
+ * may allow (its own notice says so), and for a card with no asking bot. */
+export function noFoldKey(card: (FoldCard & { why?: { key?: unknown } }) | undefined, ctx: { special: boolean; computerOnly: boolean; owner: boolean; browser: boolean; bot: boolean }): LocaleKey | undefined {
+  if (!card || ctx.special || ctx.computerOnly || !ctx.bot) return undefined;
+  if (cardFoldRows(card).length > 0) return !ctx.owner && ctx.browser ? "ux.l1.card.noFoldElsewhere" : undefined;
+  return typeof card.why?.key === "string" && ASKS_EACH_TIME.has(card.why.key) ? "ux.l1.card.noFoldEachTime" : undefined;
+}
+
 /** The level's frozen name. */
 export function levelName(mode: "ask" | "auto" | "full" | "unlimited"): string {
   return mode === "unlimited" ? "No limits" : mode === "full" ? "Full access" : mode === "auto" ? "Auto" : "Ask";

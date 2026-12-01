@@ -1,0 +1,99 @@
+// Copyright 2026 Ferrox Labs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// Q1024-CONCIERGE (GAPCHECK-1024-RELEASE row 21): the concierge answers a product question from murage_help (searchHelp) or, on a
+// turn with no agents mount, from capabilityFacts. Run on real engines, both sources knew nothing of Automatic, so the engines said
+// "the documentation does not cover it" or named the old four levels. Each row asks the question a customer asks, through the two
+// production routes, and checks the 1.0.24 facts come back.
+import { describe, expect, it } from "vitest";
+import { capabilityFacts } from "../shared/capability-facts.ts";
+import { HELP_INDEX } from "../shared/help-index.ts";
+import { searchHelp } from "../shared/help-search.ts";
+import { NO_TOOL_SURFACE, renderMurageTurn } from "./murage-tool-surface.ts";
+import { CAPABILITY_ENTRIES } from "../shared/capability-db.ts";
+
+const ALWAYS_ASKS = ["deleting a lot at once", "spending money", "messaging someone new", "posting where other people will see it"];
+const QUESTIONS = [
+  "What does Automatic mean in Murage and is it the default for my new bots?",
+  "How do I make my bot ask me before every action?",
+  "Switch a bot to Ask first",
+  "What does Murage always ask me about even in Automatic?",
+  "I upgraded from an older version. Will my bots suddenly stop asking permission?",
+  "What permission levels can I pick, and what are they called?",
+];
+
+describe("1.0.24 Automatic mode self-knowledge", () => {
+  it.each(QUESTIONS)("murage_help ranks the Automatic record first: %s", (question) => {
+    expect(searchHelp(question, { limit: 5 })[0]?.id).toBe("cap:bots.automatic-mode");
+  });
+
+  it.each(QUESTIONS)("the no-agents facts block names Automatic, Ask first and what always asks: %s", (question) => {
+    // the production route for a turn with no agents mount (murage-tool-surface.ts renderMurageTurn)
+    const block = renderMurageTurn({ text: question } as never, NO_TOOL_SURFACE, {}).text;
+    expect(block).toContain(capabilityFacts(question));
+    expect(block).toContain("Automatic");
+    expect(block).toContain("Ask first");
+    for (const item of ALWAYS_ASKS) expect(block.toLowerCase()).toContain(item);
+    expect(block).toContain("keeps every bot's level");
+  });
+
+  it("no capability record still teaches the pre-1.0.24 four level names", () => {
+    for (const entry of CAPABILITY_ENTRIES) expect(`${entry.text} ${entry.answer}`, entry.capability).not.toMatch(/Ask, Auto, Full access/);
+  });
+
+  it("the approvals help page no longer teaches the pre-1.0.24 level names", () => {
+    const levels = HELP_INDEX.filter((entry) => entry.id.startsWith("features/approvals-and-inspector#approval-levels"));
+    expect(levels.length).toBeGreaterThan(0);
+    for (const entry of levels) {
+      expect(entry.id).toContain("automatic-ask-first");
+      expect(entry.text).toContain("Automatic");
+      expect(entry.text).not.toContain("**Ask** (Ask for approval)");
+    }
+  });
+  it("no current help page outside the changelog still teaches the pre-1.0.24 four level names", () => {
+    const stale = HELP_INDEX.filter((entry) => !entry.id.startsWith("changelog") && /Ask, Auto,? (and |or )?Full access/.test(entry.text)).map((entry) => entry.id);
+    expect(stale).toEqual([]);
+  });
+
+  it("the Muse Code limits record names the 1.0.24 levels", () => {
+    const entry = CAPABILITY_ENTRIES.find((candidate) => candidate.id === "cap:engines.muse-code");
+    expect(entry?.text ?? "").toContain("writes files only at Automatic or No limits");
+    expect(entry?.text ?? "").not.toContain("(Full access)");
+  });
+
+  // Round 5: one row per retired page, read from the shipped help index the concierge searches (a revert of any single page goes RED here).
+  const RETIRED_PAGES = [
+    { id: "features#automation", now: "Ask first, Automatic, Auto and No limits" },
+    { id: "features/automation#routine-approval-level", now: "Ask first, Automatic, Auto or No limits" },
+    { id: "providers#muse-code", now: "it writes files only at Automatic or No limits" },
+    { id: "computers/local-computer#ubuntu", now: "At Ask first, every local action asks you first; Automatic, Auto and No limits act without asking" },
+  ];
+  it.each(RETIRED_PAGES)("help page $id names the 1.0.24 levels and not Full access", ({ id, now }) => {
+    const entry = HELP_INDEX.find((candidate) => candidate.id === id);
+    expect(entry, id).toBeDefined();
+    expect(entry?.text ?? "").toContain(now);
+    expect(entry?.text ?? "").not.toContain("Full access");
+  });
+});
+
+// Q1024-CONCIERGE round 3: the five other stale answers. One row per question, each driven through both production routes.
+const STALE = [
+  { id: "cap:engines.bundled-fuigo", question: "Which Fuigo version does Murage bundle?", facts: ["1.0.49 is the current one", "Desktop Murage bundles"] },
+  { id: "cap:memory.unreachable", question: "What happens if a bot cannot reach its memory?", facts: ["still catching up", "Nothing is lost"] },
+  { id: "cap:settings.whats-new", question: "Where do I find what's new in this version?", facts: ["menu under your name", "Read the full release notes"] },
+  { id: "cap:engines.connect-provider", question: "How do I connect a model provider?", facts: ["Murage starts the AI apps installed", "Continue with ChatGPT"] },
+  { id: "cap:settings.phone-app", question: "How do I set up Murage on my phone?", facts: ["Phone and other devices", "Tailscale"] },
+  { id: "cap:settings.needs-you", question: "What is the Needs you list in the sidebar?", facts: ["waiting for your answer", "See all in Inbox"] },
+];
+
+describe("1.0.24 stale answers: memory unreachable, What's new, model provider, phone, Needs you", () => {
+  it.each(STALE)("murage_help ranks $id first: $question", ({ id, question }) => {
+    expect(searchHelp(question, { limit: 5 })[0]?.id).toBe(id);
+  });
+
+  it.each(STALE)("the no-agents facts block carries the answer for $id", ({ question, facts }) => {
+    const block = renderMurageTurn({ text: question } as never, NO_TOOL_SURFACE, {}).text;
+    expect(block).toContain(capabilityFacts(question));
+    for (const fact of facts) expect(block).toContain(fact);
+  });
+});

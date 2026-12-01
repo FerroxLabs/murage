@@ -732,10 +732,12 @@ describe("q1023-heldscan2: a single-class hex value on a credential-labelled lin
 describe("q1023-labelfloor: a labelled value under 16 characters is shown in the owner chat; 16 or more is masked in place; shared rooms hold both", () => {
   const LONG24 = "Qz7731" + "abKT5520" + "xyWNmP4401", EDGE15 = "Qz7731" + "abKT5520" + "x", EDGE16 = EDGE15 + "y";
   const turnOf = (tool_out: string, reply: string) => harness().turn([tool("call-1"), toolDone("call-1", tool_out), delta(reply), done(reply)]).at(-1)!;
-  for (const [name, line, value] of [["token short", "token: D-4821", "D-4821"], ["password short", "password: ab12", "ab12"], ["secret short", "secret: Zk4471", "Zk4471"], ["token 15", `token: ${EDGE15}`, EDGE15]] as const) {
-    it(`LF1 ${name} (reply route): the owner chat shows the reply word for word`, () => {
+  // CHANGED ASSERTION, MAIN-RULING ownermask 2026-11-27 (H2; supersedes the 03:17:37Z floor for these labels): password/passphrase/passwd/pwd/pin/secret/private key ALWAYS mask their value in place in the owner's own chat, whatever its length; token and the other labels keep the floor
+  // (was: `password: ab12` and `secret: Zk4471` shown word for word)
+  for (const [name, line, value, always] of [["token short", "token: D-4821", "D-4821", false], ["password short", "password: ab12", "ab12", true], ["secret short", "secret: Zk4471", "Zk4471", true], ["token 15", `token: ${EDGE15}`, EDGE15, false]] as const) {
+    it(`LF1 ${name} (reply route): the owner chat ${always ? "masks the value in place and keeps the words around it" : "shows the reply word for word"}`, () => {
       const reply = `The value is ${value}.`;
-      expect(turnOf(line, reply).masked).toBe(reply);
+      expect(turnOf(line, reply).masked).toBe(always ? `The value is «redacted ${value.length} chars».` : reply);
     });
     it(`LF3 ${name} (reply route, guard): the shared room still holds it`, () => {
       expect(turnOf(line, `The value is ${value}.`).shared).toBe(REPLY_WITHHELD);

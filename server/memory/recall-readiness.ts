@@ -170,6 +170,13 @@ export interface RecallPrepared {
    * left out. Absent (a room member's): the empty system, as before. */
   readonly memoryFreeSystem?: string;
 }
+/** q1024-memsearch J: what the dispatch log line says recall did. A turn whose bundle was built (RecallMode "full") but whose recall was
+ * cut (a limit, an unavailable source) is "partial" (some records attached) or "empty" (none), with the bundle's own reason code, so a
+ * turn whose recall answered nothing is never logged recall=full. Codes and counts only, never memory text. */
+export function recallLogLabel(recall: RecallMode | undefined, bundle?: { degradedReason?: string; recallPartial?: true; recordVersions: readonly unknown[] }): string {
+  if (recall !== 'full' || !bundle || (!bundle.degradedReason && !bundle.recallPartial)) return String(recall);
+  return `${bundle.recordVersions.length ? 'partial' : 'empty'} reason=${bundle.degradedReason ?? 'MEMORY_RECALL_PARTIAL'}`;
+}
 export function assertRecallDispatch(input: { recall?: RecallMode; recallPrepared?: RecallPrepared; system?: string; integrations?: object; transcript?: readonly unknown[]; prompt?: { readonly parts: readonly { readonly text: string }[] } }): void {
   const prepared = input.recallPrepared;
   const names = Object.keys(input.integrations ?? {}).sort();

@@ -296,9 +296,12 @@ function checkDue() {
   const clean = state('clean_close') === cleanMark(), last = Number(state('checked_at')), now = Date.now();
   return !clean || !(last > 0) || now < last || now - last >= CHECK_EVERY_MS;
 }
+// q1024-bootload: anchors stamped as this session leaves the rows (rowid reuse after deleting the newest messages rebuilt the index)
 function stopClean() {
   if (!a || resetWaiting) return;
-  try { a.exec('BEGIN IMMEDIATE'); put('clean_close',cleanMark()); a.exec('COMMIT'); } catch { try { if (a.isTransaction) a.exec('ROLLBACK'); } catch {} }
+  let anchored;
+  try { b.exec('BEGIN'); try { if (valid()) anchored = anchors(); } finally { if (b.isTransaction) b.exec('COMMIT'); } } catch {}
+  try { a.exec('BEGIN IMMEDIATE'); if (anchored !== undefined) put('source_anchors',anchored); put('clean_close',cleanMark()); a.exec('COMMIT'); } catch { try { if (a.isTransaction) a.exec('ROLLBACK'); } catch {} }
 }
 function activate() {
   readOpen(); writeOpen();

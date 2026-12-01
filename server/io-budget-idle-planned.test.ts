@@ -165,15 +165,16 @@ const SITES: { site: string; ticket?: true; open: (w: ReturnType<typeof world>) 
 // CHANGED-EXPECTATION (idle DO LESS, 11:49:12Z; was: open on the idle minute at every site): the two capture-ticket sites (admit BG, the
 // reservation retry) are (a) closed on the idle minute whatever is planned, and (b) open on the next ACTIVE minute beside the same planned
 // upkeep; every other site is still open on the idle minute, as before.
+// CHANGED-EXPECTATION (MAIN-RULING 2026-11-30T20:14:18Z, idle bar 1 -> 4 MiB): the SITE rows write 5 MB, was 2 MB (2 MB no longer spends the idle allowance)
 it.each(SITES)("SITE $site: planned upkeep leaves the idle allowance open", ({ ticket, open }) => {
   const w = world();
   w.clock(START + 10_000);
-  w.write(RECALL_RECLAIM_SOURCE, 2 * MB);
+  w.write(RECALL_RECLAIM_SOURCE, 5 * MB);
   if (!ticket) { expect(open(w)).toBe(true); return; }
   expect(open(w), "idle DO LESS: no capture ticket on the idle minute").toBe(false);
   w.idle(false);
   w.clock(START + MINUTE + 10_000);
-  w.write(RECALL_RECLAIM_SOURCE, 2 * MB);
+  w.write(RECALL_RECLAIM_SOURCE, 5 * MB);
   expect(open(w), "the next active minute opens it beside the same planned upkeep").toBe(true);
 });
 it.each(SITES)("SITE $site: unplanned writes of the same size close it", ({ site, open }) => {
@@ -182,12 +183,12 @@ it.each(SITES)("SITE $site: unplanned writes of the same size close it", ({ site
   // (the retry row needs its live reservation admitted first: the burst lands after it, as in the minute it describes)
   if (site.startsWith("refusalRetry")) {
     const live = w.budget.withSource("memory-capture", () => w.budget.admit("BG", FRAME, 0))!;
-    w.write("perf-background", 2 * MB);
+    w.write("perf-background", 5 * MB);
     expect(w.budget.withSource("memory-capture", () => w.budget.refusalRetry()).reservationWait).toBe(false);
     w.budget.settle(live, 0);
     return;
   }
-  w.write("perf-background", 2 * MB);
+  w.write("perf-background", 5 * MB);
   expect(open(w)).toBe(false);
 });
 

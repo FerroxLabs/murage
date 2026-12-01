@@ -170,8 +170,10 @@ describe("q1023-ownershow, real turn path: the owner's own direct chat shows a s
       expect(where.join("\n"), t.diag).not.toContain(REPLY16);
       expect(where.join("\n"), t.diag).not.toContain(QUERY20);
       expect(where[0], t.diag).toMatch(/^Set it as password: «redacted \d+ chars» and then restart\.$/);
-      expect(where[1], t.diag).toBe(REPLY_SHORT);
-      expect(where[2], t.diag).toBe(REPLY_QUERY_SHORT);
+      // CHANGED ASSERTION, MAIN-RULING ownermask 2026-11-27 (H2; supersedes the 03:17:37Z floor for these labels): password/passphrase/passwd/pwd/pin/secret/private key ALWAYS mask their value in place in the owner's own chat, whatever its length; token and the other labels keep the floor (was: toBe(REPLY_SHORT))
+      expect(where[1], t.diag).toBe("Your password: «redacted 4 chars»");
+      // CHANGED ASSERTION, MAIN-RULING ownermask 2026-11-27 (H1 + H2): the 4-char value is the password the reply before it gave, always masked (H2); this reply repeats it inside a link, so it is masked in place there and the link and the words stay (H1: "masking replaces ONLY the secret value in place; it NEVER drops words after it or cuts the reply") (was: toBe(REPLY_QUERY_SHORT), the value shown, when a short password was shown too)
+      expect(where[2], t.diag).toBe(REPLY_QUERY_SHORT.replace(/=[^=]*$/, "=«redacted 4 chars»"));
       expect(where[3], t.diag).toMatch(/^Callback: https:\/\/example\.invalid\/cb\?token=«redacted \d+ chars»$/);
     }
   }, 180_000);
@@ -190,7 +192,8 @@ describe("q1023-ownershow, real turn path: the owner's own direct chat shows a s
   it("OS6 owner chat: a 15-char labelled value quoted in inline code is shown word for word (the floor counts the value, not its backticks)", async () => {
     const t = await direct("os6", 1);
     expect(t.ended, t.diag).toBe(true);
-    const want = quoted(`password: ${DIGITS15}`, 2);
+    // CHANGED ASSERTION, MAIN-RULING ownermask 2026-11-27 (H2; supersedes the 03:17:37Z floor for these labels): password/passphrase/passwd/pwd/pin/secret/private key ALWAYS mask their value in place in the owner's own chat, whatever its length; token and the other labels keep the floor (was: the 15-char value shown); only the value is replaced, the backticks and the label stay
+    const want = quoted("password: «redacted 15 chars»", 2);
     for (const where of [t.stored, t.read, t.live]) expect(where[0], t.diag).toBe(want);
   }, 180_000);
 

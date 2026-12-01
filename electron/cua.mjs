@@ -23,6 +23,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { createRequire } from "node:module";
 import fs from "node:fs";
 import net from "node:net";
+import { release } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -50,7 +51,7 @@ const STANDALONE_SOCKET = path.join(
   "Library/Caches/cua-driver/cua-driver.sock",
 );
 const HOST_BUNDLE_ID = "com.murage.app";
-// 0.55.0 sends product telemetry by default and checks GitHub for updates at
+// cua-driver (0.55.0 and later) sends product telemetry by default and checks GitHub for updates at
 // startup; both stay off for every driver process we start or embed.
 const CUA_ENV = { CUA_DRIVER_RS_TELEMETRY_ENABLED: "0", CUA_DRIVER_RS_UPDATE_CHECK: "false" };
 process.env.CUA_DRIVER_RS_TELEMETRY_ENABLED = "0";
@@ -59,9 +60,11 @@ process.env.CUA_DRIVER_RS_UPDATE_CHECK = "false";
 let embeddedHost = null; // EmbeddedCuaDriverHost | null
 let startup = null;
 let startupAbort = null;
+let startupGrant = false;
 let stopping = null;
 let lifecycleGeneration = 0;
 let macRetry = null;
+let macRetryGrant = false;
 let cleanupFailure = null;
 const commands = new Map();
 let linuxRuntime = null;
@@ -267,7 +270,25 @@ async function attachStandalone(signal) {
   };
 }
 
-async function startEmbedded(binary, signal) {
+// Startup reads grants without asking: `permissions status` never raises an OS
+// prompt. Anything unreadable counts as not granted (fail closed, no prompt).
+async function readMacPermissionGrants(binary, signal) {
+  const out = await runCommand(binary, ["permissions", "status", "--json"], {
+    encoding: "utf8",
+    timeout: 5000,
+    maxBuffer: 65536,
+    env: { ...process.env, ...CUA_ENV },
+  }, signal);
+  try {
+    const status = JSON.parse(out.stdout);
+    const screen = status.screenRecording ?? status.screen_recording ?? status.screenCapture;
+    return status.accessibility === true && screen === true;
+  } catch {
+    return false;
+  }
+}
+
+async function startEmbedded(binary, signal, { request }) {
   // Import from the staged Resources tree in production. The app intentionally
   // excludes general node_modules, so a bare package import only works in dev.
   const sdk = await loadEmbeddedSdk();
@@ -275,13 +296,18 @@ async function startEmbedded(binary, signal) {
   // CUA's embedding contract requires grants before the child daemon starts;
   // these SDK calls execute in Electron main so macOS attributes them to
   // Murage rather than to a terminal or helper process.
-  const permissionStatus = sdk.requestMacOSPermissions();
-  if (!sdk.hasRequiredMacOSPermissions(permissionStatus)) {
-    const missing = [
-      !permissionStatus.accessibility && "Accessibility",
-      !permissionStatus.screenRecording && "Screen Recording",
-    ].filter(Boolean).join(" and ");
-    throw new Error(`${missing || "macOS permissions"} required; grant access in System Settings and restart Murage`);
+  // Only an owner action (the owner turning computer use on or clicking Retry)
+  // may raise the macOS Accessibility / Screen Recording prompts; a plain
+  // launch passes request:false after a status-only read found both granted.
+  if (request) {
+    const permissionStatus = sdk.requestMacOSPermissions();
+    if (!sdk.hasRequiredMacOSPermissions(permissionStatus)) {
+      const missing = [
+        !permissionStatus.accessibility && "Accessibility",
+        !permissionStatus.screenRecording && "Screen Recording",
+      ].filter(Boolean).join(" and ");
+      throw new Error(`${missing || "macOS permissions"} required; grant access in System Settings and restart Murage`);
+    }
   }
   const host = new sdk.EmbeddedCuaDriverHost(binary, HOST_BUNDLE_ID);
   embeddedHost = host;
@@ -309,17 +335,27 @@ async function startEmbedded(binary, signal) {
   }
 }
 
-export async function startCua() {
+// grant: true is the owner's action (computer use turned on, or the engine's
+// first computer-use tool call with a permission missing) and the only way macOS gets asked for Accessibility / Screen
+// Recording. Launch calls startCua() with no options: status read only.
+export async function startCua({ grant = false } = {}) {
   if (process.platform === "linux") return ensureLinuxRuntime().initialize();
   if (process.platform === "win32") return ensureWindowsRuntime().initialize();
   if (stopping) await stopping;
   if (cleanupFailure) throw cleanupFailure;
+  if (startup && grant && !startupGrant) {
+    // A launch-time status-only start must not swallow the owner's grant.
+    await startup.catch(() => {});
+    if (stopping) await stopping;
+    if (cleanupFailure) throw cleanupFailure;
+  }
   if (startup) return startup;
   if (embeddedHost) return connectionStore.get();
   lifecycleGeneration++;
   startupAbort = new AbortController();
-  const operation = initializeMacCua(startupAbort.signal);
+  const operation = initializeMacCua(startupAbort.signal, grant);
   startup = operation;
+  startupGrant = grant;
   try { return await operation; }
   finally {
     if (startup === operation) {
@@ -329,7 +365,19 @@ export async function startCua() {
   }
 }
 
-async function initializeMacCua(signal) {
+function macDriverUnsupported() {
+  const darwinMajor = Number(release().split(".")[0]);
+  return process.platform === "darwin" && darwinMajor > 0 && darwinMajor < 22;
+}
+
+async function initializeMacCua(signal, grant) {
+  if (macDriverUnsupported()) {
+    return persistAndNotify({
+      mode: "unavailable",
+      reasonCode: "macos-version-unsupported",
+      reason: "Local desktop control needs macOS 13 Ventura or later.",
+    });
+  }
   const binary = resolveDriverBinary();
   if (!binary) {
     return persistAndNotify({
@@ -344,7 +392,19 @@ async function initializeMacCua(signal) {
 
   if (wantEmbedded) {
     try {
-      nextConnection = await startEmbedded(binary, signal);
+      if (!grant && !(await readMacPermissionGrants(binary, signal))) {
+        signal.throwIfAborted();
+        // Nothing asked yet: report it, never prompt at launch.
+        nextConnection =
+          (await attachStandalone(signal)) ?? {
+            mode: "unavailable",
+            reasonCode: "permissions-required",
+            reason: "Accessibility and Screen Recording are not granted yet; use Allow control of this computer to grant them.",
+          };
+        signal.throwIfAborted();
+        return persistAndNotify(nextConnection);
+      }
+      nextConnection = await startEmbedded(binary, signal, { request: grant });
     } catch (err) {
       signal.throwIfAborted();
       // A failed SDK cleanup still owns a host: no fallback or replacement.
@@ -380,6 +440,7 @@ async function initializeMacCua(signal) {
 }
 
 export async function cuaPermissionsStatus() {
+  if (macDriverUnsupported()) return { available: false };
   if (stopping) await stopping;
   const binary = resolveDriverBinary();
   if (!binary) return { available: false };
@@ -432,6 +493,65 @@ export async function stopCua(cause = "quit") {
   return operation;
 }
 
+// The owner's one click (Retry, or turning computer use on): the only path
+// that restarts the host with grant:true, so the macOS prompts appear here.
+async function macEnable({ restart, grant = true }) {
+  // A no-grant re-read in flight must not swallow the owner's grant click.
+  if (macRetry && grant && !macRetryGrant) await macRetry.catch(() => {});
+  if (macRetry) return macRetry;
+  if (!restart && ["embedded", "standalone"].includes(connectionStore.get()?.mode)) {
+    return Promise.resolve({ enabled: true, status: "ready" });
+  }
+  macRetryGrant = grant;
+  macRetry = (async () => {
+  try {
+    const stopped = stopCua();
+    const generation = lifecycleGeneration;
+    await stopped;
+    if (generation !== lifecycleGeneration) throw new Error("Computer use restart cancelled");
+    const connection = await startCua({ grant });
+    const ready = connection?.mode === "embedded" || connection?.mode === "standalone";
+    return {
+      enabled: ready,
+      status: ready ? "ready" : "error",
+      reasonCode: ready ? undefined : connection?.reasonCode ?? "permissions-required",
+      message: connection?.reason,
+    };
+  } catch (error) {
+    console.error("[cua] macOS retry failed:", error);
+    return {
+      enabled: false,
+      status: "error",
+      reasonCode: "permissions-required",
+      message: error instanceof Error ? error.message : String(error),
+    };
+  }
+  })().finally(() => { macRetry = null; });
+  return macRetry;
+}
+
+// The engine's first computer-use tool call of this launch (the server tells
+// main once, the moment a turn actually calls a computer tool). Asks macOS only
+// when a status read says a permission is missing, and only once per launch;
+// it is the one asker besides the owner's own click.
+let toolCallAsked = false;
+export async function requestCuaGrantForToolCall() {
+  if (process.platform !== "darwin" || toolCallAsked) return;
+  toolCallAsked = true;
+  if (macDriverUnsupported()) return;
+  const binary = resolveDriverBinary();
+  if (!binary) return;
+  if (await readMacPermissionGrants(binary, new AbortController().signal)) return;
+  await macEnable({ restart: true });
+}
+
+// The server's one message that can ask: its first computer-use tool call of the run.
+export function onServerCuaMessage(message, fromCurrentServer) {
+  if (message?.type !== "murage:cua-tool-call") return false;
+  if (fromCurrentServer) void requestCuaGrantForToolCall().catch(() => {});
+  return true;
+}
+
 // main.mjs passes its owned-main-window gate (main-ipc-trust.mjs, B6).
 export function registerCuaIpc(ipcMain = electronIpcMain) {
   ipcMain.handle("cua:connection", () => connectionStore.get());
@@ -446,6 +566,7 @@ export function registerCuaIpc(ipcMain = electronIpcMain) {
           : { enabled: false, status: "unavailable", reasonCode: "unsupported-platform" },
   );
   ipcMain.handle("cua:linux-enable", async () => {
+    if (process.platform === "darwin") return macEnable({ restart: false });
     // win32: errors reach the card (D17 d: a failed save is told, the stop has already happened)
     if (process.platform === "win32") return ensureWindowsRuntime().enable();
     if (process.platform !== "linux") {
@@ -471,35 +592,9 @@ export function registerCuaIpc(ipcMain = electronIpcMain) {
     }
     return ensureLinuxRuntime().getStatus();
   });
-  ipcMain.handle("cua:linux-retry", async () => {
-    if (process.platform === "darwin") {
-      if (macRetry) return macRetry;
-      macRetry = (async () => {
-      try {
-        const stopped = stopCua();
-        const generation = lifecycleGeneration;
-        await stopped;
-        if (generation !== lifecycleGeneration) throw new Error("Computer use restart cancelled");
-        const connection = await startCua();
-        const ready = connection?.mode === "embedded" || connection?.mode === "standalone";
-        return {
-          enabled: ready,
-          status: ready ? "ready" : "error",
-          reasonCode: ready ? undefined : "permissions-required",
-          message: connection?.reason,
-        };
-      } catch (error) {
-        console.error("[cua] macOS retry failed:", error);
-        return {
-          enabled: false,
-          status: "error",
-          reasonCode: "permissions-required",
-          message: error instanceof Error ? error.message : String(error),
-        };
-      }
-      })().finally(() => { macRetry = null; });
-      return macRetry;
-    }
+  ipcMain.handle("cua:linux-retry", async (_event, options) => {
+    // grant:false is the return from System Settings: re-read, never ask again.
+    if (process.platform === "darwin") return macEnable({ restart: true, grant: options?.grant !== false });
     if (process.platform === "win32") return ensureWindowsRuntime().retry();
     if (process.platform !== "linux") {
       return { enabled: false, status: "unavailable", reasonCode: "unsupported-platform" };

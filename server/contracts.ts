@@ -216,6 +216,8 @@ export type RuntimeEvent = RuntimeEventBase &
     /** A steer the driver reported "uncertain" was taken into the turn after
      * all (Fuigo echoed it late). Names the steer by the id the server sent with it. */
     | { type: "steer.confirmed"; interjectionId: string }
+    /** 7A-DF D2: steers written into a turn that ended before the engine could have read them (never re-sent). */
+    | { type: "steer.unread"; interjectionIds: string[] }
     /** QW Q3 (173): the engine asked the owner and kept working (Codex request_user_input_async). No adapter ask is
      * open: the server shows the answer-as-send question card, and the answer is the owner's next message. */
     | { type: "question.async"; questions: QuestionSpec[] }
@@ -423,6 +425,8 @@ export type PrewarmFence = (cursor: string | null) => void;
 export interface SendTurnInput {
   /** Server-owned readiness of this ordinary conversation dispatch. */
   recall?: import('./memory/recall-readiness.ts').RecallMode;
+  /** Server-only: what the dispatch log says recall did (recall-readiness.ts recallLogLabel); removed before the adapter receives it. */
+  recallLog?: string;
   /** Server-only comparison facts, removed before the adapter receives the request. */
   recallPrepared?: import('./memory/recall-readiness.ts').RecallPrepared;
   /** Immutable admission identity and exact lease, propagated through relaunches.
@@ -516,6 +520,9 @@ export interface SendTurnInput {
   fuigoResume?: import("./drivers/acp/fuigo-policy.ts").FuigoResumeContext;
   /** Native ACP thinking choice, scoped to the selected model. */
   variant?: string;
+  /** ACP-EFFORT r9 W7: the live, store-backed record of what Murage ever sent to each engine session (never a snapshot). With none, the driver
+   * keeps a per-process map; after a restart it is empty, and a missing key reads as touched. */
+  effortTouch?: { get(sessionId: string): "clean" | "pending" | "set" | undefined; set(sessionId: string, state: "clean" | "pending" | "set"): boolean };
   resumeCursor?: unknown;
   /** Start without the previous native context, including a retained idle
    * process. Takes precedence over resumeCursor. Set whenever the harness
@@ -544,6 +551,9 @@ export interface SendTurnInput {
   engineCommand?: { name: string; args: string };
   /** Thread recall (r6 rule 22): this turn reaches the thread tools through its memory mount, so renderMurageTurn says so once in the turn text. */
   threadRecall?: boolean;
+  /** q1024-chatrecall: the replay this turn carries leaves earlier lines of this chat out (turn-context.ts omittedNotice), so with
+   * threadRecall renderMurageTurn tells the bot they are saved and how to find them. */
+  earlierLines?: boolean;
   /** Per-bot integrations the driver may hand to the agent as tools. */
   integrations?: {
     memory?: { command: string; args: string[]; env: Record<string, string> };
@@ -640,6 +650,8 @@ export interface SendTurnInput {
    * every other instance mode. Full access and No limits use stopLine above.
    * Engines without a permission setting have nothing to override. */
   routeAsks?: true;
+  /** Native tool names this turn must not offer (Claude's WebSearch when search is off app-wide or for the bot; server/settings/tools-off.ts claudeSearchDeny). Applies at every permission level, No limits included. */
+  nativeDeny?: readonly string[];
   /** The bot is at Ask for this turn (a routine run's effective level included); sent with routeAsks. An engine
    * that cannot ask before every change (Cursor, OpenClaw, Antigravity) runs read-only on this turn: it may read
    * and plan, and every file change or command is refused before it runs (server/drivers/ask-stop.ts). Engines
@@ -653,6 +665,9 @@ export interface SendTurnInput {
    * an open run holds back its routine's next occurrences, so one unanswered question would stop the routine (House
    * Rule 8), and a question, unlike an approval, can be gone past. Permission cards never take the note. */
   unattendedAskNote?: true;
+  /** The owner's own turn (harness/power-owner-adapter.ts, the registry decorator alone): the power block does not wrap it
+   *  (OVERREACH #5). Absent on a guest or unattended turn and whenever the turn is not known to be the owner's, which are wrapped. */
+  hostPowerOwnerTurn?: true;
   /** The Chief's hidden New project proposal turn (lane N/N2): it answers
    * with a proposal block in its reply; where the turn mounts the agents
    * server, project_propose is the one Murage tool it may use. A driver that
@@ -673,6 +688,8 @@ export interface FolderTrustTurnInput {
   /** Revision-bound saved records; production turn work never enumerates them. */
   snapshot?: import('./folder-trust-index.ts').FolderTrustSnapshot;
   sourceNow?: () => { revision: string; storeRevision?: string; readable: boolean; declined: boolean; seedComplete: boolean; picked: boolean };
+  /** One fresh off-thread stat of the engine's trust file; an automatic grant awaits it so `sourceNow` sees the file as it is now. */
+  sourceRefresh?: () => Promise<void>;
   upstreamReadable?: boolean;
   upstreamDeclined?: true;
   seedComplete?: boolean;
@@ -810,6 +827,8 @@ export interface ProviderAdapter<Delivery extends RequestOutcome | RequestDelive
      * the driver cannot set effort, so the app never offers the control —
      * same rule as computerMcp: never show a knob the driver cannot turn. */
     effortLevels?: readonly EffortLevel[];
+    /** "model": the engine picks effort per model on the live session (ACP model variants), so the engine-wide effort field never gates a turn. */
+    effortMode?: "model";
     /** True when the driver keeps a live session across turns and can take
      * a user message MID-TURN (delivered before the model's next call —
      * "steer"). The composer stays open during a turn on such an engine;
@@ -823,6 +842,10 @@ export interface ProviderAdapter<Delivery extends RequestOutcome | RequestDelive
      * MCP servers from config). Same rule as composioMcp: an entry in the
      * config says the servers exist, not that this engine can reach them. */
     customMcp?: boolean;
+    /** GH22: how long the engine itself waits for a handed MCP server to start before it runs the turn without it
+     * (Fuigo 1.0.48: 30 s, its gate reason `timeout-30s`). Murage's wrapper around the owner's command servers lets a
+     * slow server go a little earlier than this (custom-mcp-mounts.ts wipeStartMs); absent = the wrapper's own 10 s. */
+    mcpStartTimeoutMs?: number;
     /** True when the engine gates a folder's repo-local sources (AGENTS.md,
      * .mcp.json, skills, hooks) behind a per-folder trust decision that the
      * driver takes from `SendTurnInput.folderTrust` (Fuigo 1.0.13). The

@@ -13,7 +13,8 @@ import { fluxRouteFor, registerBusyloopPayloadSite } from "../shared/flux-route.
 //   - non-owner turns, unproven room turns, prewarm, every background call:
 //       x-flux-memory-capture: off  +  x-flux-memory-inject: off
 //   - owner turns: no off headers (interim, Sean's accounts), unless the owner
-//     posture is "off" (after the Flux gates), "Use Flux memory" is off, the bot asks first, the kill
+//     posture is "off" (after the Flux gates), Murage memory is paused or off (no capture; inject only while it recalls),
+//     "Use Flux memory" is off, the bot asks first, the kill
 //     switch is on, or the latency breaker is open (inject only).
 //   - unknown purpose: off/off.
 //
@@ -93,6 +94,9 @@ let configLayer: FluxMemoryConfig = {};
 let externalSaved: boolean | undefined;
 /** Config loader and Settings: flux.memory.external. Absent = the default (on when a key is present). */
 export function setFluxExternalMemory(value: boolean | undefined): void { externalSaved = value; }
+/** Murage's own memory mode (capture.ts localMemory): paused and off send Flux nothing to keep and take nothing from it. */
+let localMemoryNow: () => { capture: boolean; recall: boolean } = () => ({ capture: true, recall: true });
+export function setFluxLocalMemory(read: () => { capture: boolean; recall: boolean }): void { localMemoryNow = read; }
 /** "Use Flux memory": the saved choice, else on. Nothing reaches Flux without a Flux key, so it only has effect with one. */
 export function fluxExternalMemoryOn(): boolean { return externalSaved !== false; }
 
@@ -260,7 +264,7 @@ export function fluxMemoryContextForTurn(
 
 export type FluxMemoryReason =
   | "owner" | "non-owner" | "background" | "prewarm" | "unknown" | "asks-first" | "kill-switch" | "owner-gated" | "external-off" | "breaker" | "inject-off"
-  | "number-hold";
+  | "number-hold" | "memory-off";
 
 export interface FluxMemoryDecision {
   headers: Record<string, string>;
@@ -304,6 +308,12 @@ export function fluxMemoryDecision(
     reason = "owner";
     if (settings.inject === "off") { inject = "off"; reason = "inject-off"; }
     else if (breaker.isOpen()) { inject = "off"; reason = "breaker"; }
+  }
+  if (context.audience === "owner" && !settings.killSwitch) {
+    // an unreadable memory mode (a sealed database at shutdown) sends nothing to Flux and takes nothing from it
+    const local = (() => { try { return localMemoryNow(); } catch { return { capture: false, recall: false }; } })();
+    if (!local.capture && capture === "on") { capture = "off"; reason = "memory-off"; }
+    if (!local.recall && inject === "on") { inject = "off"; reason = "memory-off"; }
   }
   return decisionOf(context, settings, capture, inject, reason);
 }

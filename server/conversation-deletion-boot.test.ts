@@ -22,6 +22,7 @@ import { resetDeletionObserverForTests } from "./health/deletion-observer.ts";
 import { assertWalWriteAdmission, setWalRecoveryKnobsForTest } from "./wal-maintenance.ts";
 import { notifyAttachmentIndexComplete, onAttachmentIndexComplete } from "./transcript-backfill.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
+import { probeSecureDelete } from "./testing/secure-delete-probe.ts";
 
 vi.mock("./health/counters.ts", async (original) => ({ ...(await original<typeof import("./health/counters.ts")>()), recordFact: vi.fn() }));
 
@@ -393,6 +394,18 @@ it("a boot record's saved files leave at triage, before the port opens, and no e
   db.prepare("INSERT INTO artifacts(id,thread_id) VALUES('mine',?),('other','another-thread')").run(THREAD);
   deletions.triage(never, rows);
   expect((db.prepare("SELECT id FROM artifacts").all() as Array<{ id: string }>).map((row) => row.id)).toEqual(["other"]);
+});
+
+// 1.0.22 q1022-sqlite (MAIN-RULING SQLITE-1022 item 1a, witness per site; owner: q1022-sqlite-opus): the deleted chat's artifact rows
+// (names and paths) leave at secure_delete=ON on a connection whose default is FAST (conversation-deletion.ts deleteArtifactRows)
+it("SITE deleted chat's artifact rows (conversation-deletion.ts deleteArtifactRows) leave at secure_delete ON", () => {
+  const { deletions, db } = artifactService();
+  db.exec("PRAGMA secure_delete=FAST");
+  db.prepare("INSERT INTO artifacts(id,thread_id) VALUES('mine',?)").run(THREAD);
+  const probe = probeSecureDelete(db, "artifacts");
+  try { deletions.triage(never, rows); } finally { probe.stop(); }
+  expect(probe.modes.length, "deleteArtifactRows reached its delete").toBeGreaterThan(0);
+  expect(probe.modes, "deleteArtifactRows ran at secure_delete ON (1), not FAST (2)").toEqual(probe.modes.map(() => 1));
 });
 
 it("saved-file rows triage could not remove go in the first attempt", async () => {

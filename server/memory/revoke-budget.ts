@@ -785,6 +785,23 @@ export function beginRevokeMeasure(db: DatabaseSync): RevokeMeasure {
   txStartChanges = inside ? changes : null;
   return { mark, dataVersion, changes, os: null, charged: revokeWriteMeter.charged, tx };
 }
+/** 1.0.24 q1024-walreads (READGATE-1024): the start's revoke catch-up's own slice counter (memory-revocation.ts revokeCatchupStats; index.ts
+ * hands the object in where it arms the catch-up at listen; null = no catch-up in this process, as in a unit test). The catch-up counts a
+ * slice inside that slice's transaction, right before its COMMIT, and nothing else runs on this thread until the measure that ends it:
+ * a measure that finds the counter moved is ending the catch-up's OWN transaction (one look per slice: the count is taken whatever the
+ * transaction did, so no later transaction inherits it). The catch-up passes by the pace and every write ledger, so its commits also pass
+ * the idle rule for the COPY of their own frames: each one grants this minute's off-thread copies (io-budget.ts grantCatchupCopy,
+ * admission-shared rule 6). Without it the idle rule refused every copy while the walk wrote, and the log grew for as long as it ran.
+ * Any other transaction measured while the walk is on (an owner's drain, a continuation settle) grants nothing, and so does every
+ * transaction before the walk begins and after it has ended (the counter no longer moves). */
+let catchupStats: { readonly slices: number } | null = null, catchupSlicesSeen = 0;
+export function setRevokeCatchupWalking(stats: { readonly slices: number } | null): void { catchupStats = stats; catchupSlicesSeen = stats?.slices ?? 0; }
+function catchupSliceEnding(): boolean {
+  if (catchupStats === null) return false;
+  const counted = catchupStats.slices > catchupSlicesSeen;
+  catchupSlicesSeen = catchupStats.slices;
+  return counted;
+}
 /** Right after that transaction's own COMMIT (or its ROLLBACK: `cost` false), before anything else runs on this thread.
  * 1.0.21 B1 (MEMORY-V2-DESIGN 4.8, one measure everywhere, never another writer's bytes): a transaction that changed 0 rows costs 0 and
  * takes no sample. Otherwise it costs its own log frames (mxFrame now minus mxFrame right after its BEGIN) ONLY when that difference is
@@ -800,6 +817,8 @@ export function beginRevokeMeasure(db: DatabaseSync): RevokeMeasure {
  * marker's slice and nothing else (`cost`), its own frames over the rows it changed go into C (noteRevokeCost). The measured own log bytes,
  * or null. */
 export function endRevokeMeasure(db: DatabaseSync, from: RevokeMeasure, cost: boolean = true, committed: boolean = true): number | null {
+  // q1024-walreads: taken first and on every path (a rolled-back or empty slice's count is spent here too)
+  const catchupSlice = catchupSliceEnding();
   try {
     chargeReleaseWork();
     const unreadable = revokePaceTestHooks.unmeasurable;
@@ -827,6 +846,8 @@ export function endRevokeMeasure(db: DatabaseSync, from: RevokeMeasure, cost: bo
     else revokeWriteMeter.paceMeasured += write + copy;
     if (write > 0) notePace(write, now, 0);
     if (committed) lastCommitRows = rows;
+    // q1024-walreads: a commit of the start's catch-up lets the off-thread pass copy its frames in this minute, idle or not
+    if (committed && rows > 0 && catchupSlice) ioBudget.grantCatchupCopy();
     if (rows > 0 && (committed || write + copy > lastCommitBytes)) lastCommitBytes = write + copy;
     // CLOSING-1022: an idle closing commit's own bytes enter its wall-clock minute (revokeIdleClosingWaitMs)
     // q1023-leftout: so does a closing commit no reader waits under, on any minute (revokeClosingWaitMs)

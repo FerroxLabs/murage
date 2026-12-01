@@ -1,12 +1,16 @@
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
 import { README_NOTICE_PHRASES, STDIO_PATCH_PACKAGE_VERSION, VENDOR_SETS, VENDOR_TARGETS, parseVendorBuildArgs, reportedEngineVersion, stampPackageVersion, vendorAssetName, vendorAssetUrl, vendorTag, vendorVersion, verifyReadmeNotice, verifyVendorPatch } from "./build-browser-vendor.mjs";
 import { checkVendorEngineOutput, pinnedDesktopAsset } from "./check-vendor-engine-version.mjs";
 import { cloudHomeReleaseAsset, agentBrowserVersionOutputAccepted } from "../server/browser-engine-release.ts";
 
 const browser = (name) => readFileSync(new URL(`../third_party/browser/${name}`, import.meta.url));
 
-describe("reviewed browser vendor build (omb.2, Windows omb.3)", () => {
+describe("reviewed browser vendor build (0.45.0-omb.1; history: omb.2, Windows omb.3, linux-x64 omb.4)", () => {
   it("pins every patch to its committed bytes and refuses changed bytes", () => {
     const token = browser("patches/murage-control-token.fix1.patch");
     expect(() => verifyVendorPatch("token036", token)).not.toThrow();
@@ -16,6 +20,23 @@ describe("reviewed browser vendor build (omb.2, Windows omb.3)", () => {
     const noConsole = browser("patches/murage-windows-no-console.patch");
     expect(() => verifyVendorPatch("noconsole", noConsole)).not.toThrow();
     expect(() => verifyVendorPatch("noconsole", Buffer.concat([noConsole, Buffer.from("\n")]))).toThrow(/SHA-256/);
+    const token0450 = browser("patches/murage-control-token.v0450.patch");
+    expect(() => verifyVendorPatch("token0450", token0450)).not.toThrow();
+    expect(() => verifyVendorPatch("token0450", Buffer.concat([token0450, Buffer.from("\n")]))).toThrow(/SHA-256/);
+    const noConsole0450 = browser("patches/murage-windows-no-console.v0450.patch");
+    expect(() => verifyVendorPatch("noconsole0450", noConsole0450)).not.toThrow();
+    expect(() => verifyVendorPatch("noconsole0450", Buffer.concat([noConsole0450, Buffer.from("\n")]))).toThrow(/SHA-256/);
+    const noAdvisory = browser("patches/murage-no-chrome-advisory.v0450.patch");
+    expect(() => verifyVendorPatch("noadvisory0450", noAdvisory)).not.toThrow();
+    expect(noAdvisory.toString("utf8")).toContain('AGENT_BROWSER_CHROME_ADVISORY');
+    expect(() => verifyVendorPatch("noadvisory0450", Buffer.concat([noAdvisory, Buffer.from("\n")]))).toThrow(/SHA-256/);
+  });
+
+  it("the 0.45.0 no-console patch reaches upstream's own Windows Chrome spawn (CreateProcessW), not a dead Command", () => {
+    const text = browser("patches/murage-windows-no-console.v0450.patch").toString("utf8");
+    for (const site of ["cdp/windows_process.rs", "cdp/lightpanda.rs", "recording.rs", "providers.rs", "stream/dashboard.rs", "stream/chat.rs", "webdriver/appium.rs", "no_console.rs"]) expect(text).toContain(`b/cli/src/native/${site}`);
+    expect(text).toContain("+                EXTENDED_STARTUPINFO_PRESENT | crate::native::no_console::CREATE_NO_WINDOW,");
+    expect(text).not.toContain("b/cli/src/native/cdp/chrome.rs");
   });
 
   it("the no-console patch mentions the expected files and flag", () => {
@@ -51,6 +72,20 @@ describe("reviewed browser vendor build (omb.2, Windows omb.3)", () => {
     expect(vendorAssetUrl("0.38.1", "linux-x64")).toBe("https://github.com/FerroxLabs/murage/releases/download/browser-engine-v0.38.1-omb.2/agent-browser-linux-x64-0.38.1-omb.2");
   });
 
+  it("0.45.0 is one revision (omb.1) for every target, desktop and Cloud home alike, without the stdio patch", () => {
+    expect([...VENDOR_SETS["0.45.0"].targets].sort()).toEqual(Object.keys(VENDOR_TARGETS).sort());
+    for (const target of VENDOR_SETS["0.45.0"].targets) {
+      expect(vendorVersion("0.45.0", target)).toBe("0.45.0-omb.1");
+      expect(vendorTag("0.45.0", target)).toBe("browser-engine-v0.45.0-omb.1");
+      expect(reportedEngineVersion("0.45.0", target)).toBe("0.45.0");
+      expect(VENDOR_SETS["0.45.0"].patches(target)).toEqual(target === "win32-x64" ? ["token0450", "noconsole0450", "noadvisory0450"] : ["token0450", "noadvisory0450"]);
+    }
+    expect(VENDOR_SETS["0.45.0"].source.commit).toBe("f0a98351ec920bd826b22c98dacf8414f04b9832");
+    expect(vendorAssetName("0.45.0", "win32-x64")).toBe("agent-browser-win32-x64-0.45.0-omb.1.exe");
+    expect(vendorAssetUrl("0.45.0", "linux-arm64")).toBe("https://github.com/FerroxLabs/murage/releases/download/browser-engine-v0.45.0-omb.1/agent-browser-linux-arm64-0.45.0-omb.1");
+    expect(parseVendorBuildArgs(["--set", "0.45.0", "--target", "darwin-x64", "--output", "/tmp/new"])).toEqual({ set: "0.45.0", target: "darwin-x64", output: "/tmp/new" });
+  });
+
   it("parses only a full, absolute, known invocation", () => {
     expect(parseVendorBuildArgs(["--set", "0.36.0", "--target", "linux-x64", "--output", "/tmp/new"])).toEqual({ set: "0.36.0", target: "linux-x64", output: "/tmp/new" });
     expect(() => parseVendorBuildArgs(["--set", "0.38.1", "--target", "darwin-arm64", "--output", "/tmp/new"])).toThrow(/does not build/);
@@ -70,16 +105,21 @@ describe("reviewed browser vendor build (omb.2, Windows omb.3)", () => {
   });
 
   it("smoke version gate: an engine Murage would refuse never passes (omb.1 Windows regression)", () => {
-    const win = { set: "0.36.0", target: "win32-x64" };
-    expect(() => checkVendorEngineOutput({ ...win, output: "agent-browser 0.36.0-omb.1" })).toThrow(/launch check would refuse/);
-    expect(() => checkVendorEngineOutput({ ...win, output: "agent-browser 0.36.0" })).toThrow(/expected "agent-browser 0.36.0-omb.3"/);
-    expect(() => checkVendorEngineOutput({ ...win, output: "agent-browser 0.36.0-omb.2" })).toThrow(/launch check would refuse/);
-    expect(() => checkVendorEngineOutput({ ...win, output: "agent-browser 0.36.0-omb.3" })).not.toThrow();
-    expect(() => checkVendorEngineOutput({ set: "0.36.0", target: "linux-musl-x64", output: "agent-browser 0.36.0" })).not.toThrow();
-    expect(() => checkVendorEngineOutput({ set: "0.36.0", target: "linux-x64", output: "agent-browser 0.36.0-omb.1" })).toThrow();
-    expect(() => checkVendorEngineOutput({ set: "0.38.1", target: "linux-x64", output: "agent-browser 0.38.1" })).not.toThrow();
+    const win = { set: "0.45.0", target: "win32-x64" };
+    expect(() => checkVendorEngineOutput({ ...win, output: "agent-browser 0.36.0-omb.3" })).toThrow(/launch check would refuse/);
+    expect(() => checkVendorEngineOutput({ ...win, output: "agent-browser 0.45.0-omb.1" })).toThrow(/expected "agent-browser 0.45.0"/);
+    expect(() => checkVendorEngineOutput({ ...win, output: "agent-browser 0.44.0" })).toThrow(/launch check would refuse/);
+    expect(() => checkVendorEngineOutput({ ...win, output: "agent-browser 0.45.0" })).not.toThrow();
+    expect(() => checkVendorEngineOutput({ set: "0.45.0", target: "linux-musl-x64", output: "agent-browser 0.45.0" })).not.toThrow();
+    // linux-x64 and linux-arm64 serve the Cloud home too, so both pin tables must name this build
+    expect(() => checkVendorEngineOutput({ set: "0.45.0", target: "linux-x64", output: "agent-browser 0.45.0" })).not.toThrow();
+    expect(() => checkVendorEngineOutput({ set: "0.45.0", target: "linux-x64", output: "agent-browser 0.38.1" })).toThrow();
+    // builds of the sets the pins left are refused, as Murage's launch check would refuse them
+    expect(() => checkVendorEngineOutput({ set: "0.36.0", target: "win32-x64", output: "agent-browser 0.36.0-omb.3" })).toThrow(/pinned win32-x64 asset is 0.45.0-omb.1/);
+    expect(() => checkVendorEngineOutput({ set: "0.36.0", target: "linux-musl-x64", output: "agent-browser 0.36.0" })).toThrow();
+    expect(() => checkVendorEngineOutput({ set: "0.38.1", target: "linux-x64", output: "agent-browser 0.38.1" })).toThrow(/pinned Cloud home engine is 0.45.0-omb.1/);
     // the same comparison the launch check runs, on the pinned Windows asset
-    expect(agentBrowserVersionOutputAccepted("agent-browser 0.36.0-omb.1", pinnedDesktopAsset("win32-x64"))).toBe(false);
+    expect(agentBrowserVersionOutputAccepted("agent-browser 0.36.0-omb.3", pinnedDesktopAsset("win32-x64"))).toBe(false);
     expect(agentBrowserVersionOutputAccepted(`agent-browser ${pinnedDesktopAsset("win32-x64").version}`, pinnedDesktopAsset("win32-x64"))).toBe(true);
   });
 
@@ -90,19 +130,28 @@ describe("reviewed browser vendor build (omb.2, Windows omb.3)", () => {
   });
 });
 
-for (const [set, plan] of Object.entries(VENDOR_SETS)) {
-  for (const target of plan.targets) {
-    it(`every vendor build's declared output passes Murage's launch check: ${set} ${target}`, () => {
-      const asset = set === "0.36.0" ? pinnedDesktopAsset(target) : cloudHomeReleaseAsset(target === "linux-arm64" ? "arm64" : "x64");
-      expect(agentBrowserVersionOutputAccepted(`agent-browser ${reportedEngineVersion(set, target)}`, asset)).toBe(true);
-      expect(agentBrowserVersionOutputAccepted(`agent-browser ${set}-omb.1`, asset)).toBe(false);
-    });
-  }
+for (const target of VENDOR_SETS["0.45.0"].targets) {
+  it(`the pinned 0.45.0 build's declared output passes Murage's launch check: ${target}`, () => {
+    const assets = [pinnedDesktopAsset(target)];
+    if (target === "linux-x64" || target === "linux-arm64") assets.push(cloudHomeReleaseAsset(target === "linux-arm64" ? "arm64" : "x64"));
+    for (const asset of assets) {
+      expect(asset.version).toBe("0.45.0-omb.1");
+      expect(agentBrowserVersionOutputAccepted(`agent-browser ${reportedEngineVersion("0.45.0", target)}`, asset)).toBe(true);
+      for (const old of ["0.36.0", "0.36.0-omb.3", "0.38.1", "0.44.0"]) expect(agentBrowserVersionOutputAccepted(`agent-browser ${old}`, asset)).toBe(false);
+    }
+  });
 }
+it("the Cloud home pins name the same 0.45.0-omb.1 Linux assets as the desktop pins", () => {
+  for (const arch of ["x64", "arm64"]) {
+    const desktop = pinnedDesktopAsset(`linux-${arch}`), cloud = cloudHomeReleaseAsset(arch);
+    expect({ sha256: cloud.sha256, bytes: cloud.bytes, url: cloud.url, version: cloud.version })
+      .toEqual({ sha256: desktop.sha256, bytes: desktop.bytes, url: desktop.url, version: desktop.version });
+  }
+});
 it("checks the Cloud arm64 smoke output and refuses old revisions", () => {
-  const build = { set: "0.38.1", target: "linux-arm64" };
-  expect(() => checkVendorEngineOutput({ ...build, output: "agent-browser 0.38.1" })).not.toThrow();
-  for (const output of ["agent-browser 0.38.1-omb.1", "agent-browser 0.37.0"]) {
+  const build = { set: "0.45.0", target: "linux-arm64" };
+  expect(() => checkVendorEngineOutput({ ...build, output: "agent-browser 0.45.0" })).not.toThrow();
+  for (const output of ["agent-browser 0.38.1", "agent-browser 0.38.1-omb.2", "agent-browser 0.44.0"]) {
     expect(() => checkVendorEngineOutput({ ...build, output })).toThrow();
   }
 });
@@ -111,7 +160,8 @@ describe("packaged linux-x64 engine is built inside the glibc floor image", () =
   const workflow = readFileSync(new URL("../.github/workflows/build-browser-vendor.yml", import.meta.url), "utf8");
   const floorScript = readFileSync(new URL("./build-browser-vendor-floor.sh", import.meta.url), "utf8");
   const matrices = [...workflow.matchAll(/matrix='(\{"include":.*?\]\})'/g)].map((m) => JSON.parse(m[1]));
-  const matrix = matrices.find((m) => m.include.length > 1);
+  const matrix = matrices.find((m) => m.include.length > 1 && m.include.some((item) => item.set === "0.36.0"));
+  const matrix045 = matrices.find((m) => m.include.some((item) => item.set === "0.45.0"));
   const entry = (set, target) => matrix.include.find((item) => item.set === set && item.target === target);
 
   it("routes the desktop linux-x64 build through the floor script and no other target", () => {
@@ -138,6 +188,61 @@ describe("packaged linux-x64 engine is built inside the glibc floor image", () =
     expect(workflow).not.toContain('must list $bin exactly once');
     expect(workflow).toContain('"0.36.0:omb.2:5" "0.36.0:omb.3:1" "0.36.0:omb.4:1"');
     expect(workflow).toContain("needs.gate.outputs.only == 'linux-x64' && needs.smoke-windows.result == 'skipped'");
+  });
+
+  it("the set: 0.45.0 marker builds all seven targets once, linux-x64 in the floor image, and creates no release", () => {
+    expect(matrix045.include.every((item) => item.set === "0.45.0")).toBe(true);
+    expect(matrix045.include.map((item) => item.target).sort()).toEqual(Object.keys(VENDOR_TARGETS).sort());
+    for (const item of matrix045.include) {
+      expect(item.floor).toBe(item.target === "linux-x64" ? true : undefined);
+      expect(item.runner).toBe(matrix.include.find((old) => old.set === "0.36.0" && old.target === item.target).runner);
+    }
+    expect(workflow).toContain('case "$set_" in ""|0.45.0) ;;');
+    expect(workflow).toContain("set: and only: cannot be combined");
+    const checksums = workflow.slice(workflow.indexOf("  set-checksums:"));
+    expect(checksums).not.toMatch(/gh release|contents: write/);
+    expect(workflow).toContain("name: vendor-${{ needs.gate.outputs.set || '0.36.0' }}-win32-x64");
+  });
+
+  // The release job never runs for a set: build; only the checksums artifact does. The gate decides that (go=false), because
+  // the draft-release job body is pinned by the release capability audit and must stay byte-identical to its review.
+  it("the real gate step gives a set: run build=true but go=false, so draft-release is skipped and nothing else is", () => {
+    const jobs = parse(workflow).jobs;
+    const gate = (marker) => {
+      const dir = mkdtempSync(join(tmpdir(), "vendor-gate-"));
+      try {
+        mkdirSync(join(dir, "third_party/browser/patches"), { recursive: true });
+        if (marker !== null) {
+          writeFileSync(join(dir, "third_party/browser/VENDOR_BUILD"), marker);
+          writeFileSync(join(dir, "third_party/browser/patches/murage-control-token.fix1.patch"), "");
+        }
+        writeFileSync(join(dir, "step.sh"), jobs.gate.steps.find((step) => step.id === "g").run);
+        writeFileSync(join(dir, "out"), "");
+        // GitHub runs a `shell: bash` step as: bash --noprofile --norc -eo pipefail {0}
+        execFileSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "step.sh"], { cwd: dir, env: { ...process.env, GITHUB_OUTPUT: join(dir, "out") }, stdio: "pipe" });
+        const out = Object.fromEntries(readFileSync(join(dir, "out"), "utf8").trim().split("\n").map((line) => line.split(/=(.*)/s).slice(0, 2)));
+        return { build: out.build, go: out.go, set: out.set };
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    };
+    expect(gate("set: 0.45.0\n")).toEqual({ build: "true", go: "false", set: "0.45.0" });
+    expect(gate("")).toEqual({ build: "true", go: "true", set: "" });
+    expect(gate("only: linux-x64\n")).toEqual({ build: "true", go: "true", set: "" });
+    expect(gate("only: win32-x64\n")).toEqual({ build: "true", go: "true", set: "" });
+    expect(gate(null)).toEqual({ build: "false", go: "false", set: "" });
+    expect(jobs.gate.outputs).toMatchObject({ build: "${{ steps.g.outputs.build }}", go: "${{ steps.g.outputs.go }}", set: "${{ steps.g.outputs.set }}" });
+    expect(jobs["draft-release"].if).toContain("needs.gate.outputs.go == 'true' && needs.build.result == 'success'");
+    expect(jobs.build.if).toBe("needs.gate.outputs.build == 'true'");
+    expect(jobs["smoke-windows"].if).toBe("needs.gate.outputs.build == 'true' && (needs.gate.outputs.only == '' || needs.gate.outputs.only == 'win32-x64')");
+    expect(jobs["set-checksums"].if).toBe("${{ !cancelled() && needs.gate.outputs.build == 'true' && needs.gate.outputs.set != '' && needs.build.result == 'success' && needs.smoke-windows.result == 'success' }}");
+  });
+
+  it("the floor build makes the static dashboard with webpack (Next 16 has no native swc for glibc 2.28)", () => {
+    expect(floorScript).toContain("export MURAGE_VENDOR_DASHBOARD_BUNDLER=webpack");
+    const build = readFileSync(new URL("./build-browser-vendor.mjs", import.meta.url), "utf8");
+    expect(build).toContain('command("pnpm", ["--filter", "dashboard", "exec", "next", "build", "--webpack"], source)');
+    expect(build).toContain("dashboardBundler,");
   });
 
   it("the floor script runs in the pinned floor image and gates the output at the floor", () => {

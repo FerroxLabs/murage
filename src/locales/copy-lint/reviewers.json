@@ -85,6 +85,31 @@
       "kind": "agent",
       "name": "rel1023-copyrev",
       "account": "claude opus 5.5, independent read-only copy seat for the 1.0.23 integrator merge of the reviewers list and the phone removal outcome strings"
+    },
+    {
+      "kind": "agent",
+      "name": "cr1023-copyrev",
+      "account": "claude opus 5.5, independent read-only copy seat for the 1.0.23 CHROME-RESUME-FROM-APP strings"
+    },
+    {
+      "kind": "agent",
+      "name": "int1023n2-copyrev",
+      "account": "claude opus 5.5, independent read-only copy seat for the 1.0.23 integrator merge of dev/1022 into dev/1023 (union of the reviewers list)"
+    },
+    {
+      "kind": "agent",
+      "name": "grantux1023-copyrev",
+      "account": "claude opus 5.5, independent read-only copy seat for the 1.0.23 T6 grant fold lines"
+    },
+    {
+      "kind": "agent",
+      "name": "int1023n5-copyrev",
+      "account": "claude sonnet 5.5, integrator seat int-1023-n5: mechanical union of the dev/1023 and dev/1022 reviewers lists, checked by diff against both sides (not an independent copy review)"
+    },
+    {
+      "kind": "agent",
+      "name": "cifix1024-copyrev",
+      "account": "claude opus 5.5 subagent, independent read-only copy review of the 1.0.24 cifix strings (not their author)"
     }
   ]
 }

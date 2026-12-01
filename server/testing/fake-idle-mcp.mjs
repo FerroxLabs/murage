@@ -8,6 +8,11 @@ if (process.env.FIXTURE_REVISION_RECEIPT) appendFileSync(process.env.FIXTURE_REV
 import { createMcpCatalogWriter } from "../mcp-listed.ts";
 const catalog = createMcpCatalogWriter();
 
+// `fake-idle-mcp.mjs fixture-memory-tools <call log>`: a memory server stand-in that lists the memory tools and answers each
+// tools/call with a fixture text, appending {name, arguments} to the call log (the proof a call reached the server).
+const [role, callLog] = process.argv.slice(2);
+const memoryTools = role === "fixture-memory-tools" ? ["memory_search", "memory_get", "memory_propose_correction", "thread_search"] : null;
+
 const input = createInterface({ input: process.stdin });
 input.on("line", line => {
   const request = JSON.parse(line);
@@ -17,7 +22,9 @@ input.on("line", line => {
   if (request.method === "tools/list" && process.env.FIXTURE_TOOLS_LIST_HOLD === "1") return;
   const result = request.method === "initialize"
     ? { protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "fixture", version: "1" } }
-    : request.method === "tools/list" ? { tools: [] }
+    : request.method === "tools/list" ? { tools: (memoryTools ?? []).map((name) => ({ name, description: `fixture ${name}`, inputSchema: { type: "object" } })) }
+    : request.method === "tools/call" && memoryTools?.includes(request.params?.name) ? (appendFileSync(callLog, JSON.stringify({ name: request.params.name, arguments: request.params.arguments ?? {} }) + "\n"),
+      { content: [{ type: "text", text: `fixture ${request.params.name} answer` }] })
     : request.method === "ping" ? {}
     : undefined;
   const observed = catalog.observeRequest(request);

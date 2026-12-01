@@ -19,7 +19,7 @@ import type { ModelCatalog, ProviderErrorCode, SendTurnInput } from "../../contr
 import { engineJob, execCli, killCliTree, spawnCli } from "../../procs.ts";
 import { quietChildPipes } from "../../child-pipe-quiet.mjs";
 import { removeLink } from "../../link-removal.ts";
-import { OWN_BUILTINS, OWN_HANDLER_CARDED, OWN_READS } from "../../../shared/own-servers.ts";
+import { OWN_BUILTINS, OWN_HANDLER_CARDED, OWN_MEMORY_WRITES, OWN_READS } from "../../../shared/own-servers.ts";
 import { EMAIL_TOOLS_ENV } from "../email-tool-schemas.ts";
 import { createAcpDriver, type AcpSupport } from "./core.ts";
 import { engineReach } from "../../flux-engine-reach.ts";
@@ -555,6 +555,8 @@ export function cursorOwnReadAllow(turn: Pick<SendTurnInput, "integrations">): s
   const allow: string[] = [];
   const add = (server: string, mount: string) => {
     for (const tool of OWN_READS.find((row) => row.mount === mount)?.tools ?? []) allow.push(`Mcp(${server}:${tool})`);
+    // 1.0.24 (MAIN-RULING memory): the bot saving to its own memory is never an edge, so no cursor ask either
+    for (const tool of OWN_MEMORY_WRITES.find((row) => row.mount === mount)?.tools ?? []) allow.push(`Mcp(${server}:${tool})`);
   };
   if (turn.integrations?.agents) add(turn.integrations.agents.serverName ?? OWN_BUILTINS.agents, "own:agents");
   if (turn.integrations?.memory) add(OWN_BUILTINS.memory, "own:memory");

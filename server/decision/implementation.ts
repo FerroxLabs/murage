@@ -4,8 +4,10 @@ import { sanitizeDisplayTextUnit } from '../transcript-page.ts';
 import {skillSettlementWork,installSkillSettlementWork} from '../skill-settlement-work.ts';
 import { automaticSettlement, UNCONFIRMED_SKILL_SWITCH, type Settlement } from '../skill-switch-settlement.ts';
 import { approveTextExecWipeOnce } from '../drivers/murage-exec-wipe.ts';
-import { wipeBreaker, nativeEffectsWipe, nativeWipeBreaker, wipeCheckFault } from '../wipe-breaker.ts';
+import { nativeEffectsWipe, nativeWipeBreaker, wipeCheckFault } from '../wipe-breaker.ts';
+import { noLimitsWipe } from '../no-limits-wipe.ts';
 import { degradedWipeContext, wipeContextFor, wipeEnvironment } from '../wipe/context.ts';
+import { sessionScriptContext } from '../no-limits-wipe-scripts.ts';
 import { completeDecisionGeneration, installGenerationRetirement } from "./generation-retirement.ts";
 import { turnSucceeded } from "../turn-outcome.ts";
 import {explicitNoLimits} from '../permission-inheritance.ts';
@@ -109,7 +111,7 @@ function authority(threadId:string,botId?:string,generation?:string):Authority {
  if(live.owner!==true)return a;
  a.level=live.level;
  const k=p.initiator.k;
- if(!['owner-typed','owner-channel-dm','routine-run','routine-wake','project-room-routine','routine-peer','webhook','other-human','guest','delegation','peer'].includes(k)){a.level='ask';return a;}
+ if(!['owner-typed','owner-channel-dm','routine-run','routine-wake','project-room-routine','routine-peer','webhook','other-human','guest','delegation','peer','murage'].includes(k)){a.level='ask';return a;}
  a.fullAccessChannelMessages=live.fullAccessChannelMessages;
  // MM-2: explicit guest/human provenance cannot inherit an unattended owner's No limits authority.
  a.noLimitsOrigin=k==='guest'?'guest':k==='other-human'?'other-human':k==='webhook'?'webhook':k==='peer'||k==='delegation'?'unattended':!live.owner||!p.roomOwnerOnly?'other-human':k==='owner-channel-dm'?'owner-channel':'unattended';
@@ -209,6 +211,7 @@ function describeNoLimits(input:T.RequestSnapshot|T.ServiceCall,threadId:string,
  let context=degradedWipeContext({},botId);
  try{context=wipeContextFor(threadId,botId);}catch{}
  try{context={...context,...host?.executionContext?.(threadId,botId)};}catch{context={...context,degraded:true};}
+ context={...context,...sessionScriptContext(threadId)};
  if(raw===null)return unread();
  // The entire received input is available even when provider metadata says
  // truncated. Presentation limits and native-effect extraction are irrelevant
@@ -233,7 +236,7 @@ function describeNoLimits(input:T.RequestSnapshot|T.ServiceCall,threadId:string,
    const ctx={...context,cwd:operation.cwd??context.cwd,cwdOpaque:operation.cwdInvalid,env:commandEnv};
    let hit;
    try{hit=operation.kind==='native'?(operation.effects.length?nativeEffectsWipe(operation.effects,ctx):nativeWipeBreaker(operation.rawTool??source.tool,operation.rawInput??source.input,ctx))
-    :wipeBreaker(operation.text,{...ctx,...(operation.kind==='code'?{lang:operation.lang}:{dialect:operation.dialect})});}
+    :noLimitsWipe(operation.text,{...ctx,...(operation.kind==='code'?{lang:operation.lang}:{dialect:operation.dialect})});}
    catch{hit=wipeCheckFault();}
    const additional:T.ActionEvidence={...inspected,deletes:hit?[{path:({'delete-root':'root','delete-home':'home','delete-system-folder':'system','disk-erase':'disk'} as Record<string,string>)[hit.rule]??hit.rule,op:'delete',note:hit.what}]:[]};
    const deletes=additional.deletes.filter(row=>!inspected.deletes.some(prior=>prior.path===row.path&&prior.op===row.op));
@@ -686,11 +689,36 @@ function patchRetry(row:records.RecordRow,value?:'offered'|'sending'):void{
 }
 function settleFailed(id:string,e:Entry|undefined):void{
  const row=records.readRecord(database(),id);if(!row)return;
- if(retryable(row,e)){patchRetry(row,'offered');return;}
+ if(retryable(row,e)){patchRetry(row,'offered');boundOffer(row.id,e);return;}
  endFailed(row,e);
+}
+/** 1024 hygiene: a Send again offer nobody takes does not stay open for ever. After RETRY_OFFER_MS the card ends as a failed card
+ * (endFailed, the one terminal path) unless the offer was already taken or ended; a sent retry or an ended record is left alone. */
+const RETRY_OFFER_MS=10*60_000;
+const offerTimers=new Map<string,ReturnType<typeof setTimeout>>();
+function boundOffer(id:string,e:Entry|undefined):void{
+ clearTimeout(offerTimers.get(id));
+ const answerId=records.readRecord(database(),id)?.answer_id;
+ const timer=setTimeout(()=>{
+  offerTimers.delete(id);
+  void (async()=>{
+   try{
+    const row=records.readRecord(database(),id);if(!row||row.delivery!=='failed'||row.state!=='answered'||row.answer_id!==answerId||endedRecords.has(id))return;
+    const m=requiredHost().store.messageById(row.thread_id,row.chat_message_id,{buildIndex:false});if(m?.card?.deliveryRetry!=='offered')return;
+    // Same close as a refused retry (retryWork): the ask may still be live, and a card nobody can answer must not leave it waiting.
+    const target=e?.registration.snapshot?targetOf(e.registration.snapshot):undefined;
+    const stop=!!e&&!!target&&!e.cancelled&&safely(()=>transport?.canRedeliver?.(target)===true,false);
+    // The stop never depends on the card writes: a refused write must not leave the ask waiting on a closed card.
+    try{endFailed(row,e);}finally{if(stop)await stopAttempt(e!,target!);}
+   }catch{/* the host or database is gone: nothing left to close */}
+  })();
+ },RETRY_OFFER_MS);
+ timer.unref?.();
+ offerTimers.set(id,timer);
 }
 /** The only terminal transition of a failed engine card, idempotent per record: read-only card, one text row, attention settled. */
 function endFailed(row:records.RecordRow,e:Entry|undefined):void{
+ clearTimeout(offerTimers.get(row.id));offerTimers.delete(row.id);
  if(e)e.endedFailed=true;
  if(endedRecords.has(row.id))return;endedRecords.add(row.id);
  if(endedRecords.size>4096)endedRecords.delete(endedRecords.values().next().value!);

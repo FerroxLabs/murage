@@ -7,7 +7,8 @@ import { executionStore, threadPartition, isHomePartition, partitionScopeKey, sa
 import { teamChangeOpen, teamMemoryKey } from "../team-identities.ts";
 import { isGroupPrincipal, threadHumanPrincipal, assertHumanPrincipal, isWorkspaceOwner, WORKSPACE_OWNER, type HumanPrincipal } from "../human-principals.ts";
 import { createHash, randomUUID } from "node:crypto";
-import { database, transaction } from "../database.ts";
+import { database, memoryHoldCode, transaction } from "../database.ts";
+import { MEMORY_OPEN_HOLD } from "./open-set-aside.ts";
 import { beginRead, endWrite } from "../write-tx.ts";
 import { liveTurnGenerationOn, type InternalCapability, type InternalCapabilities } from "../internal-capabilities.ts";
 import type { MemoryScopeKind } from "../../shared/memory.ts";
@@ -346,6 +347,8 @@ export function persistMemoryRoster(roster: MemoryRoster, persist: () => void) {
  * Producer owner: recall-s3; consumer owner: recall-scope (S4 restart hydration).
  * The compatibility option never substitutes a process-local fingerprint for live authority. */
 export function reconcileMemoryRoster(roster: MemoryRoster, _options: { unlessUnchanged?: boolean } = {}) {
+  // (1.0.22 q1022-startmem: memory set aside at open, memory/open-set-aside.ts: the roster lives in the tables that failed, and is reconciled at the next start)
+  if (memoryHoldCode() === MEMORY_OPEN_HOLD) return;
   const reconcile = (db: ReturnType<typeof database>, apply: boolean): boolean => {
     const prior = db.prepare("SELECT state,intent,scope_id,revision,subject_type,subject_id FROM memory_scope_bindings WHERE id=?").get(POLICY_ID);
     const intent = rosterIntent(roster), state = memoryState();
@@ -673,7 +676,7 @@ export function packLoan(pack: DelegationPack, access: MemoryAccess, turn: PackL
       const anchor = turn.anchor;
       const stored = db.prepare("SELECT rowid AS mrow FROM messages WHERE thread_id=? AND id=?").get(access.threadId, anchor.messageId);
       const message = readMessage(access.threadId, anchor.messageId) as (MessageWithPack | undefined);
-      if (!stored || Number(stored.mrow) !== anchor.mrow || message?.packId !== pack.id || message.automation?.kind !== "delegation"
+      if (!stored || Number(stored.mrow) !== anchor.mrow || message?.packId !== pack.id || message.automation?.kind !== (pack.kind === "continuation" ? "continuation" : "delegation")
         || branchRows(access.threadId, readActiveLeafOrNewest(access.threadId)).contains(anchor.mrow) !== true) return null;
     } else {
       if (turn.delegationId !== pack.delegation_id) return null;

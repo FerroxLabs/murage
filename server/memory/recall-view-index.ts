@@ -13,9 +13,19 @@ export class RecallWorkBudget {
   raw=0; bytes=0;
   private maxRaw: number;
   private parent?:RecallWorkBudget;
+  private byteCap?:number;
   constructor(maxRaw=RECALL_RAW_LIMIT,parent?:RecallWorkBudget) { this.maxRaw=maxRaw;this.parent=parent; }
   get remaining():number { return Math.min(Math.max(0,this.maxRaw-this.raw),this.parent?.remaining??Infinity); }
-  get byteRemaining():number { return this.parent?.byteRemaining??Math.max(0,RECALL_TEXT_LIMIT-this.bytes); }
+  get byteRemaining():number {
+    const base=this.parent?.byteRemaining??Math.max(0,RECALL_TEXT_LIMIT-this.bytes);
+    return this.byteCap===undefined?base:Math.min(base,Math.max(0,this.byteCap-this.bytes));
+  }
+  /** A budget that charges this one, and may read at most half of what is left after `keep` bytes (search.ts: add-on reads leave the final read its room). */
+  forkAfterReserve(keep:number):RecallWorkBudget {
+    const fork=new RecallWorkBudget(this.maxRaw,this);
+    fork.byteCap=Math.max(0,Math.floor((this.byteRemaining-keep)/2));
+    return fork;
+  }
   /** Scans share this request's counters and byte ceiling, leaving raw work for authorization. */
   reserveCandidates(n:number):RecallWorkBudget { return new RecallWorkBudget(Math.max(0,this.remaining-n),this); }
   candidates(n: number) { if(n>this.remaining)throw new Error('MEMORY_RECALL_WORK_LIMIT');if(this.parent)this.parent.candidates(n);else noteViewCandidates(n);this.raw+=n; }
@@ -74,8 +84,8 @@ export const VIEW_UNTERMED_PAGE_SQL=`SELECT record_id AS id,version,sequence AS 
   AND ${LIVE_VIEW_ROW('memory_recall_view_records')} ORDER BY sequence DESC LIMIT ?4`;
 function refs(rows: Array<Record<string,unknown>>): ViewRef[] { return rows.map(row=>({id:String(row.id),version:Number(row.version),rowid:Number(row.rowid)})); }
 /** `cut` (scope-set handles): set to the continuation cursor when the page stopped at the raw budget, not at the end of the set (oneindex.ts). */
-export function eligibleViewPage(db: DatabaseSync,view: RecallViewHandle,cursor: string,limit: number,budget=new RecallWorkBudget(),cut?: {next?:string}): ViewRef[] {
-  { const held=scopeSetOf(view);if(held)return eligibleScopePage(db,held.set,cursor,limit,budget,cut); }
+export function eligibleViewPage(db: DatabaseSync,view: RecallViewHandle,cursor: string,limit: number,budget=new RecallWorkBudget(),cut?: {next?:string},activeOnly=false): ViewRef[] {
+  { const held=scopeSetOf(view);if(held)return eligibleScopePage(db,held.set,cursor,limit,budget,cut,activeOnly); }
   view=readableRecallView(db,view);
   let id='',version=-1;
   if(cursor!=='') { try { const pair=JSON.parse(cursor);if(!Array.isArray(pair)||typeof pair[0]!=='string'||!Number.isInteger(pair[1]))throw 0;[id,version]=pair; } catch { throw new Error('INVALID_MEMORY_CURSOR'); } }

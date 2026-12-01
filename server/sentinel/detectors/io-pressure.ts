@@ -10,14 +10,15 @@
 // IO_RING_MINUTES minute buckets (the work per evaluation never grows with history); the source class is an annotation
 // (metrics.topSourceClass), never a separate series. A minute with no valid sample is a gap: it breaks every
 // consecutive run and every recovery window and makes coverage partial; it is never a calm minute.
-import { IO_SOURCE_CLASSES, chargedRatePerMin, isValidIoSample, type IoMinuteFact } from "../../../shared/health-protocol.mjs";
+import { IO_BUDGET_IDLE_BYTES_PER_MINUTE, IO_SOURCE_CLASSES, chargedRatePerMin, isValidIoSample, type IoMinuteFact } from "../../../shared/health-protocol.mjs";
 import type { Coverage, Detector, DetectorInput, DetectorResult, EvidenceRef, Severity } from "../types.ts";
 import { type BucketRow, type HighWater, type Ring, completeRun, evidenceFor, ingest, maxSeverity, makeResult, minutesWindow, runLength, tupleOf, upsertBucket, worseCoverage } from "./common.ts";
 
 export const IO_VERSION = 2;
 const MiB = 1024 * 1024;
-/** An idle minute breaches above this charged rate (bytes/min). */
-export const IO_IDLE_LIMIT = 1 * MiB;
+/** An idle minute breaches above this charged rate (bytes/min): the watchdog's idle bar, the one constant (4 MiB, MAIN-RULING
+ *  2026-11-30T20:14:18Z q1024-catchup; was 1 MiB here). */
+export const IO_IDLE_LIMIT = IO_BUDGET_IDLE_BYTES_PER_MINUTE;
 /** An active minute breaches above this charged rate (bytes/min). */
 export const IO_ACTIVE_LIMIT = 50 * MiB;
 /** Idle charged writes at or above this rate for IO_IDLE_HEAVY_MINUTES consecutive minutes: High, page. */

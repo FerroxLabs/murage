@@ -143,7 +143,6 @@ export function providerFixturePorts(context: InternalPortContext): StatePort[] 
       dispatchHeld: production<NonNullable<RoutineManagerOptions["dispatchHeld"]>>("routines.dispatchHeld"),
       automaticPaused: production<NonNullable<RoutineManagerOptions["automaticPaused"]>>("routines.automaticPaused"),
       startupReady: production<NonNullable<RoutineManagerOptions["startupReady"]>>("routines.startupReady"),
-      admitAutomatic: production<NonNullable<RoutineManagerOptions["admitAutomatic"]>>("routines.admitAutomatic"),
       beginStart: production<NonNullable<RoutineManagerOptions["beginStart"]>>("routines.beginStart"),
       activeProjectRoutineRuns: production<NonNullable<RoutineManagerOptions["activeProjectRoutineRuns"]>>("routines.activeProjectRoutineRuns"),
       connectorsMissing: production<NonNullable<RoutineManagerOptions["connectorsMissing"]>>("routines.connectorsMissing"),

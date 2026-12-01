@@ -32,3 +32,14 @@ it.each(['turn_on','turn_off','delete'].flatMap(action=>['async','sync','immedia
     expect(read).not.toHaveBeenCalled();expect(effect).not.toHaveBeenCalled();expect(JSON.parse(readFileSync(path,'utf8'))).toEqual(saved);
   }finally{host.dispose();}
 });
+it('a skill deleted and installed again with changed content can be deleted again',()=>{
+  const host=fixture('ask');
+  const install=(body:string)=>skills.installSkill('b','learn:conversation',[{path:'SKILL.md',content:`---\nname: sample-skill\ndescription: Sample instructions\n---\n${body}\n`}]);
+  const remove=()=>{const target=skills.readSkillSwitchTarget('b','sample-skill')!;skills.prepareSkillSwitch(target,'delete');skills.applySkillSwitchTarget(target,'delete');};
+  try{
+    install('Read supplied notes.');remove();
+    install('Read different supplied notes.');
+    expect(()=>remove()).not.toThrow();
+    expect(skills.readSkillSwitchTarget('b','sample-skill')).toBeUndefined();
+  }finally{host.dispose();}
+});

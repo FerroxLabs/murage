@@ -61,6 +61,8 @@ files:
   - shared/windows-signed-pe.mjs
   - shared/provider-secret-mask.mjs
   - shared/update-candidate.mjs
+  - shared/rings-manifest.mjs
+  - shared/kill-switch-ids.mjs
   - shared/backup-capture-failure.mjs
   - shared/backup-progress.mjs
   - shared/backup-space.mjs
@@ -74,6 +76,7 @@ files:
   - shared/spawned-proxies.mjs
   - shared/win-hide-child-process.mjs
   - shared/win-hide-child-process.cjs
+  - shared/configured-value-redaction.cjs
   # Keep the preload inside ASAR even when its source also ships outside.
   - from: dist-server/shared
     to: shared
@@ -237,6 +240,10 @@ mac:
     - target: zip
       arch: [arm64, x64]
   icon: build/icon.icns
+  # Electron 45 (from 44) is built for macOS 13. This writes the app's
+  # LSMinimumSystemVersion, and offline-update-metadata.mjs carries the same
+  # floor into latest-mac.yml so older Macs are never offered this update.
+  minimumSystemVersion: "13.0"
   category: public.app-category.productivity
   hardenedRuntime: true
   gatekeeperAssess: false
@@ -432,7 +439,9 @@ win:
   # publisherName must match the certificate subject EXACTLY. Trusted Signing
   # issues short-lived (3-day) certificates that rotate constantly, but the
   # subject CN stays stable, which is the part electron-updater checks:
-  #   CN="Ferrox Labs, LLC", O="Ferrox Labs, LLC", L=Austin, S=Texas, C=US
+  #   CN="Ferrox Labs, LLC", O="Ferrox Labs, LLC"
+  # The certificate's locality fields are not checked and are not the company
+  # address: Ferrox Labs, LLC is a Florida LLC in Miami.
   # If that subject ever changes, list BOTH the old and new names here or every
   # already-installed user is stranded on a dead update channel.
   # publisherName lives ONLY inside azureSignOptions — electron-builder 26
@@ -529,7 +538,7 @@ linux:
       Comment: Your own team of AI bots, in a chat app
       Keywords: AI;Agents;Chat;Productivity;
       Actions: new-chief;needs-you;pause;
-    # electron-builder 26.15.3: desktopActions is a sibling of entry.
+    # electron-builder 26.18.0 (as 26.15.3): desktopActions is a sibling of entry.
     # beforePack generates Exec from the target's main entry (AppRun for
     # AppImage, the installed absolute executable for deb), plus the task id.
     desktopActions:

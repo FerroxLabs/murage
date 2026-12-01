@@ -32,11 +32,12 @@ import { chmodSync, readFileSync, renameSync } from "node:fs";
 import type { DatabaseSync, SQLInputValue, StatementSync } from "node:sqlite";
 
 import { isOpenCardJson } from "./message-tables.ts";
-import { prioritizeThread, stepPriorityThreads, threadCardsReady, readIndexState, writeIndexState, attachmentNamesIn, keyedCardsOf, mayBeKeyed, startTranscriptBackfill, stepUpRow, type KeyedFamily } from "./transcript-backfill.ts";
+import { prioritizeThread, stepPriorityThreads, threadCardsReady, readIndexState, writeIndexState, attachmentNamesIn, keyedCardsOf, mayBeKeyed, startTranscriptBackfill, onAttachmentIndexDone, stepUpRow, type KeyedFamily } from "./transcript-backfill.ts";
 
 import { SEQ_INDEX, newestSeqOf, nextSeq, rowToMessage, seqOfRow, storedJson, threadNumbered } from "./transcript-seq.ts";
 import { checkStoredRow } from "./stored-row-check.ts";
-import { database as db, databaseGeneration, closeDatabase, transaction, withBusyBudget, BACKGROUND_BUSY_MS, isDatabaseBusy } from "./database.ts";
+import { dropsWords, secureDeleteOn, withSecureDelete } from "./secure-delete.ts";
+import { database as openDatabase, databaseGeneration, closeDatabase, closeDatabaseForShutdown, transaction, withBusyBudget, BACKGROUND_BUSY_MS, isDatabaseBusy } from "./database.ts";
 import { browserCheckIndexExists, isPendingBrowserCheck } from "./message-tables.ts";
 import type { Message } from "./store.ts";
 import { project } from "./mailbox/projection.ts";
@@ -551,7 +552,10 @@ function trackAttachmentNames(database: DatabaseSync, threadId: string, message:
   const names = attachmentNamesIn(JSON.stringify(message));
   if (!names.length) return;
   const put = database.prepare("INSERT OR IGNORE INTO attachment_name(name, thread_id, id) VALUES (?, ?, ?)");
-  for (const name of names) put.run(name, threadId, message.id);
+  for (const name of names) {
+    put.run(name, threadId, message.id);
+    if (name.length === 42 && tailPointers?.generation === databaseGeneration()) addTailPointer(tailPointers.byTail, name, { thread_id: threadId, id: message.id });
+  }
 }
 
 /** Keep message_image in step with a written row: every image path it names, by attachment or by tag. A path a later
@@ -758,6 +762,20 @@ export function startBackfill(): void {
   const handle = db();
   startTranscriptBackfill(handle, () => { try { return db() === handle; } catch { return false; } });
 }
+
+/** The message database handle. The first use of each open handle (the server's first read at start, long before a phone asks) also reads the rare
+ * 42-character attachment-name pointers (indexedAttachmentRows) once, when the index is already complete, so no phone's request ever pays for that
+ * scan; an index that completes later reads them in the very step that completes it (transcript-backfill.ts indexAttachmentNamesChunk). A failure leaves the first lookup to read them. */
+let warmedGeneration = -1;
+function db(): DatabaseSync {
+  const handle = openDatabase();
+  if (warmedGeneration !== databaseGeneration()) { warmedGeneration = databaseGeneration(); warmTailPointers(handle); }
+  return handle;
+}
+function warmTailPointers(handle: DatabaseSync): void {
+  try { if (readIndexState(handle, "attachment_name").done) tailPointersOf(handle); } catch { /* read at the first lookup instead */ }
+}
+onAttachmentIndexDone(handle => warmTailPointers(handle));
 
 /** Up to `limit` rows of the branch that ends at `fromId`, oldest stored
  * first, found by walking real parent links (never storage order, which says
@@ -1306,8 +1324,17 @@ export function updateMessage(threadId: string, message: Message, within?: () =>
     const replayUnchanged = prior?.replay_json !== null && prior !== undefined
       && (message.copyOf || message.kind === "text" || prior.kind === "text")
       && prior.replay_json === database.prepare("SELECT json_remove(?, '$.dispatchedIn', '$.turnTerminal', '$.turnHelpers') AS shape").get(encoded)?.shape;
-    messageWrite(database, MESSAGE_PATCH_SQL)
-      .run(message.at,message.role,message.kind,generic.text??null,encoded,threadId,message.id);
+    // 1.0.22 item 1a (Astra 6c3e3bcb62, 689b95a1f2): a patch that drops words the row held, in its text or anywhere in its JSON (an owner
+    // edit, a redaction, a card draft cleared) frees their pages at secure_delete=ON; a row that only grows (each old string a prefix of the
+    // new one at the same place, a streamed reply) keeps every word and stays FAST. A prior JSON that cannot be read counts as dropped.
+    let jsonDrops = false;
+    if (prior) { try { jsonDrops = prior.replay_json === null || dropsWords(JSON.parse(prior.replay_json), JSON.parse(encoded)); } catch { jsonDrops = true; } }
+    const dropsText = dropsWords(prior?.text ?? null, generic.text ?? null) || jsonDrops;
+    const restoreDelete = dropsText ? secureDeleteOn(database) : () => {};
+    try {
+      messageWrite(database, MESSAGE_PATCH_SQL)
+        .run(message.at,message.role,message.kind,generic.text??null,encoded,threadId,message.id);
+    } finally { restoreDelete(); }
     // A generated line patched inside its turn (a streamed reply growing) also rests on what its turn was shown since it was first written:
     // only the refs it does not carry yet are added. A row that is not that turn's engine output (a routine card turned Completed) adds only
     // the refs of what it now quotes. A line with no lineage row keeps none (it reads "checking" until the backfill).
@@ -1647,7 +1674,8 @@ export function setActiveLeaf(threadId: string, leafId: string | null): void {
 }
 
 export function deleteThread(threadId: string): void {
-  transaction(database => {
+  // 1.0.22 item 1a: the conversation's pages freed by this delete are zeroed (secure_delete=ON for this transaction, server/secure-delete.ts)
+  withSecureDelete(db(), () => transaction(database => {
     // deleting the conversation is one revoke of the whole thread (its lineage rows stay: the marker walks out of them). The capture
     // commits it (capture.ts captureThreadDeletion), whatever memory captured; a second commit here doubled every deletion's mark walk.
     captureThreadDeletion(database,threadId);
@@ -1664,6 +1692,11 @@ export function deleteThread(threadId: string): void {
     database.prepare("DELETE FROM open_card WHERE thread_id=?").run(threadId);
     database.prepare("DELETE FROM browser_check_pending WHERE thread_id=?").run(threadId);
     database.prepare("DELETE FROM keyed_card WHERE thread_id=?").run(threadId);
+    // L5H lifecycle: an app-origin thread's origin row and turn rows leave only with the thread itself (a deleted thread runs no turn)
+    if (database.prepare("SELECT 1 AS x FROM sqlite_master WHERE type='table' AND name='app_origin_threads'").get()) {
+      database.prepare("DELETE FROM app_event_turns WHERE thread_id=?").run(threadId);
+      database.prepare("DELETE FROM app_origin_threads WHERE thread_id=?").run(threadId);
+    }
     database.prepare("DELETE FROM turn_first WHERE thread_id=?").run(threadId);
     forgetThread(database, threadId);
     database.prepare("DELETE FROM message_image WHERE thread_id=?").run(threadId);
@@ -1678,7 +1711,7 @@ export function deleteThread(threadId: string): void {
     scrubOwnerSendsOfThread(database, threadId);
     bumpMessagesVersion();
     noteThreadChanged(threadId);
-  });
+  }));
   closeThreadTurns(threadId);
 }
 
@@ -1816,6 +1849,8 @@ export function searchMessagesWithMeta(
   groupedWalk?: { budget: number; walked: number; position?: { at: number; rowid: number } },
 ): { hits: SearchHit[]; partial: boolean } {
   let partial = false;
+  /** The index candidates came back capped by insertion order, not by time: a hit older than a floor proves nothing about newer rows the cap cut. */
+  let capped = false;
   const needle = query.trim().toLowerCase();
   if (!needle) return { hits: [], partial };
   const threadIds = typeof threads === "string" ? [threads] : threads;
@@ -1892,6 +1927,7 @@ export function searchMessagesWithMeta(
   } else if ([...needle].length >= MIN_INDEXED_QUERY_CODEPOINTS) {
     const candidates = readMessageSearchCandidates(handle, trigramQuery(needle), TRIGRAM_CANDIDATE_CAP);
     partial = candidates.partial;
+    capped = candidates.partial;
     if (!threadIds) verifyNewestCandidates(candidates.rowids);
     else {
       // Scope probes on main follow the already-capped search.db snapshot.
@@ -1988,8 +2024,13 @@ export function searchMessagesWithMeta(
       ...(row.from_name ? { from: row.from_name } : {}),
     };
   });
-  return { hits, partial };
+  const answer = { hits, partial };
+  if (capped) cappedAnswers.add(answer);
+  return answer;
 }
+/** Answers whose index candidate list was cut at its cap (ordered by insertion, not time); a separate set so the answer's shape stays {hits, partial}. */
+const cappedAnswers = new WeakSet<object>();
+export const searchAnswerWasCapped = (answer: object): boolean => cappedAnswers.has(answer);
 
 interface RowPosition { rowid: number; at: number }
 const newerFirst = (x: RowPosition, y: RowPosition) => y.at - x.at || y.rowid - x.rowid;
@@ -2065,18 +2106,80 @@ export function closeMessageDb(): void {
   closeDatabase();
 }
 
+/** Shutdown only: closes the handle and keeps it closed (a later database() refuses instead of reopening the file). */
+export function closeMessageDbForShutdown(): void {
+  closeDatabaseForShutdown();
+}
+
 /** Every thread whose messages mention this stored attachment name (a bare
  * generated filename such as `<uuid>.png`). A bare name carries no LIKE
  * wildcards, and anything else matches nothing. Used to decide whether a
- * paired phone may be shown an image (attachment-access.ts). */
-export function threadsReferencingAttachment(name: string): string[] {
+ * paired phone may be shown an image (attachment-access.ts).
+ * `remote` is the paired phone's or the browser door's request: its work must not grow with history, so a name that is not
+ * `<uuid>.<ext>` (no build stores one: attachments.ts uploadId is a UUID) answers [] at once instead of reading every message.
+ * The desktop's own callers (an upload retry) keep the full read for such a name. */
+export function threadsReferencingAttachment(name: string, opts: { remote?: boolean } = {}): string[] {
   if (!/^[A-Za-z0-9-]+\.(png|jpg|jpeg|gif|webp)$/.test(name)) return [];
+  if (opts.remote && !STORED_ATTACHMENT_NAME.test(name)) return [];
   // LIKE narrows the rows; the shared reference definition decides (a name that only
   // appears inside a longer filename-shaped token is not a reference, for adoption or here).
-  const rows = db().prepare("SELECT thread_id, seq, json FROM messages WHERE json LIKE ?").iterate(`%${name}%`) as Iterable<{ thread_id: string; json: string }>;
+  const rows = (indexedAttachmentRows(name, opts.remote === true) ?? db().prepare("SELECT thread_id, seq, json FROM messages WHERE json LIKE ?").iterate(`%${name}%`)) as Iterable<{ thread_id: string; json: string }>;
   const threads = new Set<string>();
   for (const row of rows) if (!threads.has(row.thread_id) && messageJsonReferences(row.json, name)) threads.add(row.thread_id);
   return [...threads];
+}
+
+/** The rows that may reference a stored `<uuid>.<ext>` name, read through the attachment-name index (trackAttachmentNames) instead of
+ * every message: each phone image GET asks this three times. The indexer holds a reference under the prefix `<uuid>.` (whatever letters or
+ * digits follow it), except where its match for an earlier `<other uuid>.` took the first characters of this uuid as its extension: right
+ * after that dot, or after a picture extension there (`<a>.<uuid>.png`, `<a>.png<uuid>.png`). Those are 42-character names with one of six
+ * extensions, found in tailPointers. Null (the caller reads every row) for a name of another shape, which the index does not hold, and
+ * until the index backfill has reached every row (a remote caller then reads what the index holds, never every row). */
+function indexedAttachmentRows(name: string, remote: boolean): Array<{ thread_id: string; json: string }> | null {
+  const key = name.toLowerCase();
+  if (!STORED_ATTACHMENT_NAME.test(key)) return null;
+  const database = db();
+  // Until the backfill has reached every row a remote request answers from what the index holds (every row written since the table existed, and
+  // the rows the pass has covered) and misses a picture only an older, uncovered row names: a request's work never grows with history, and a
+  // miss only hides a picture for the minutes the one-time pass takes. The desktop's callers read every row instead.
+  const complete = Boolean(readIndexState(database, "attachment_name").done);
+  if (!complete) { tailPointers = null; if (!remote) return null; }
+  // '/' is the character after '.', so the range is exactly the names that start with `<uuid>.`
+  const pointers = database.prepare("SELECT thread_id, id FROM attachment_name WHERE name >= ? AND name < ?").all(key.slice(0, 37), `${key.slice(0, 36)}/`) as AttachmentPointer[];
+  if (complete) {
+    const tails = tailPointersOf(database);
+    const two = key.slice(0, 2), one = key.slice(0, 1);
+    for (const tail of [key.slice(0, 5), `png${two}`, `jpg${two}`, `gif${two}`, `jpeg${one}`, `webp${one}`]) pointers.push(...tails.get(tail) ?? []);
+  }
+  const row = database.prepare("SELECT thread_id, json FROM messages WHERE thread_id = ? AND id = ?");
+  const seen = new Set<string>();
+  return pointers.flatMap(p => {
+    const at = `${p.thread_id}\n${p.id}`;
+    if (seen.has(at)) return [];
+    seen.add(at);
+    const found = row.get(p.thread_id, p.id) as { thread_id: string; json: string } | undefined;
+    return found ? [found] : [];
+  });
+}
+const STORED_ATTACHMENT_NAME = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\./i;
+type AttachmentPointer = { thread_id: string; id: string };
+/** The attachment-name pointers whose name is 42 characters (`<uuid>.` and a 5-character extension), by extension: read once per open
+ * database (they are rare: a picture name is 40 or 41), then kept by trackAttachmentNames. A pointer whose row is gone is skipped by its reader. */
+let tailPointers: { generation: number; byTail: Map<string, AttachmentPointer[]> } | null = null;
+function tailPointersOf(database: DatabaseSync): Map<string, AttachmentPointer[]> {
+  if (tailPointers?.generation !== databaseGeneration()) {
+    const byTail = new Map<string, AttachmentPointer[]>();
+    for (const row of database.prepare("SELECT name, thread_id, id FROM attachment_name WHERE length(name) = 42").iterate() as Iterable<AttachmentPointer & { name: string }>) {
+      addTailPointer(byTail, row.name, row);
+    }
+    tailPointers = { generation: databaseGeneration(), byTail };
+  }
+  return tailPointers.byTail;
+}
+function addTailPointer(byTail: Map<string, AttachmentPointer[]>, name: string, pointer: AttachmentPointer): void {
+  const tail = name.slice(37);
+  const list = byTail.get(tail);
+  if (list) { if (!list.some(p => p.thread_id === pointer.thread_id && p.id === pointer.id)) list.push({ thread_id: pointer.thread_id, id: pointer.id }); } else byTail.set(tail, [{ thread_id: pointer.thread_id, id: pointer.id }]);
 }
 
 /** The stored message with this id, if one exists (a redelivered provider event finds the copy it already wrote). */

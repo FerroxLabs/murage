@@ -435,7 +435,7 @@ describe("Full access default and its options", () => {
   );
 
   it(
-    "a folder's own instructions keep asking under Full access unless setup requests are allowed",
+    "a folder's own instructions stay out under Full access unless setup requests are allowed (no card on the owner's turn)",
     async () => {
       const bot = await makeBot("Folder", "fuigo");
       expect((await raiseLevel(desktopApi, bot.id, { fullAccess: true, acknowledgeFullAccess: true })).status).toBe(200);
@@ -447,9 +447,14 @@ describe("Full access default and its options", () => {
       plant(bot.threadId);
       rmSync(acpDump, { force: true });
       expect((await desktopApi("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "go" })).status).toBe(202);
-      const card = await poll(async () => (await threadMessages(bot.threadId)).find((m) => m.card?.folderTrust && !m.card.answered), 20_000);
-      expect(card, "Full access answered a folder-trust card on its own").not.toBeNull();
-      await stopTurn(bot.id, bot.threadId);
+      // CHANGED-EXPECTATIONS F15 (1.0.24, q1024-trustquiet r4): was "the card stays open"; the owner's own turn is never carded now, so without
+      // the setup-requests option the folder's own files stay out and the turn still finishes.
+      // a card holds the turn busy: wait for the settle OR a card, then require that none showed
+      await expect.poll(async () => (await threadMessages(bot.threadId)).some((m) => m.card?.folderTrust) || (await taskState(bot.id, bot.threadId))?.busy === false, { timeout: 30_000 }).toBe(true);
+      expect((await threadMessages(bot.threadId)).some((m) => m.card?.folderTrust)).toBe(false);
+      expect(await waitIdle(bot.id, bot.threadId, 30_000)).not.toBeNull();
+      expect(JSON.parse(readFileSync(acpDump, "utf8")).argv).not.toContain("--trust");
+      expect((await threadMessages(bot.threadId)).some((m) => m.role === "bot" && String(m.text ?? "").includes("canary-folder-wren"))).toBe(false);
 
       expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { fullAccessSetupRequests: true })).status).toBe(200);
       const next = await desktopApi("POST", `/api/bots/${bot.id}/tasks`, { title: "trusted" });

@@ -24,7 +24,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DATA_DIR } from "./config.ts";
 import { closeDatabase, database, finishBackgroundUpgradeWorkNow, memoryHoldCode } from "./database.ts";
 import { writeInstallationArchive } from "./installation-archive.ts";
-import { inspectInstallationDatabase } from "./installation-database-snapshot.ts";
+import { MEMORY_LEFT_OUT_ITEM, inspectInstallationDatabase } from "./installation-database-snapshot.ts";
 import { MESSAGE_SEARCH_DDL } from "./message-tables.ts";
 import { ftsSettled } from "./settle-copy.ts";
 import { prepareInstallationRestore } from "./installation-restore-preparation.ts";
@@ -480,7 +480,8 @@ describe("a backup of a database the app opens is never refused over one memory 
     plantMemory(`${sql}; ${KEPT_LESSON}`);
     // the reported state: the reader refuses this database as an unsupported schema ...
     const live = new DatabaseSync(join(DATA_DIR, "messages.db"), { readOnly: true });
-    try { expect(() => inspectInstallationDatabase(live)).toThrow(/\(DATABASE_SCHEMA_UNSUPPORTED\)/); } finally { live.close(); }
+    // (GitHub #50, 1.0.24: the refusal now names its object, here memory's schema)
+    try { expect(() => inspectInstallationDatabase(live)).toThrow(/\(DATABASE_SCHEMA_UNSUPPORTED: schema memory\)/); } finally { live.close(); }
     // ... while this build opens it normally, as often as the person likes, and its own integrity pass sets memory aside and carries on
     expect(() => database()).not.toThrow(); await settle();
     // an upgrade that skips the full sweep begins this pass (memory/schema.ts beginIntegrityPass); it runs in the background of a normal open
@@ -531,6 +532,17 @@ describe("a backup of a database the app opens is never refused over one memory 
     expect(ids(file)).toEqual(["hurt/h1", "hurt/h3", "kept/k1", "kept/k2"]);
   });
 
+  // q1024-memtruth (ASTRA-MEMCLAIMS row 8): memory the backup left out is shown in the restore result, never silently missing.
+  it("W8-RESTORE memory a backup left out is named in the restore result the owner reviews", { timeout: 120_000 }, async () => {
+    database(); await settle(); asInstallation();
+    plant(KEPT, { kept: "k2", hurt: "h3" });
+    plantMemory(`${LESSON}NULL)`);
+    const { refused, restored } = await backUpAndCheck();
+    expect(refused).toBeNull();
+    expect(restored.manifest.skipped).toEqual([{ path: "messages.db/memory/lesson l1", reason: "unreadable" }]);
+    expect(restored.modifications.filter(note => note.action.startsWith("Memory omitted:"))).toEqual([{ component: "messages.db", action: "Memory omitted: 1 memory item(s) could not be read when this backup was made and are not in this restore; chats and files are restored" }]);
+  });
+
   it("a broken reference in a table that is not memory's still refuses, and no memory row is left out for it", { timeout: 120_000 }, async () => {
     const db = database();
     const child = (db.prepare("SELECT m.name AS name FROM sqlite_schema m WHERE m.type='table' AND m.name NOT LIKE 'memory\\_%' ESCAPE '\\' AND m.name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND EXISTS (SELECT 1 FROM pragma_foreign_key_list(m.name)) ORDER BY m.name").all() as Array<{ name: string }>).map(row => row.name);
@@ -547,11 +559,18 @@ describe("a backup of a database the app opens is never refused over one memory 
     await expect(writeInstallationArchive(DATA_DIR, join(parent, "backup.murage-backup.zip"))).rejects.toMatchObject({ code: "DATABASE_SCHEMA_UNSUPPORTED" });
   });
 
-  it("a memory schema this build does not write still refuses, with or without a failed proof", { timeout: 120_000 }, async () => {
+  // CHANGED EXPECTATION (1.0.22 q1022-startmem, MAIN-RULING 2026-11-25T15:37Z "backups must still succeed without memory"): this used to
+  // refuse the backup. Memory this build does not write is now left out of the backup whole (named in its list), and nothing of it,
+  // the unknown object included, reaches the restore; the chats come through. 1.0.24 q1024-s-data keeps it (FABLE/OPUS 21741a54c3 High:
+  // refusing here refuses every backup of an app whose start set this memory aside; the code stays in MEMORY_LEFT_OUT_REFUSALS).
+  it("a memory schema this build does not write leaves memory out of the backup, with or without a failed proof", { timeout: 120_000 }, async () => {
     database(); await settle(); asInstallation();
     plant(KEPT, { kept: "k2", hurt: "h3" });
     plantMemory(`${LESSON}NULL); CREATE INDEX memory_stranger ON memory_lessons(text)`);
-    const parent = mkdtempSync(join(tmpdir(), "murage-row-backup-test-")); parents.push(parent);
-    await expect(writeInstallationArchive(DATA_DIR, join(parent, "backup.murage-backup.zip"))).rejects.toMatchObject({ code: "DATABASE_SCHEMA_UNSUPPORTED" });
+    const { refused, restored, file } = await backUpAndCheck();
+    expect(refused).toBeNull();
+    expect(restored.manifest.skipped?.map(item => item.path) ?? []).toContain(`messages.db/memory/${MEMORY_LEFT_OUT_ITEM}`);
+    expect(memoryObjects(file)).toBe(0);
+    expect(ids(file)).toEqual(["hurt/h1", "hurt/h3", "kept/k1", "kept/k2"]);
   });
 });

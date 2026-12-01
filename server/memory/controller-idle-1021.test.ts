@@ -164,13 +164,15 @@ it("W-E6-STATUS the figures are measured when Details asks: a write nobody asks 
   add(1, 5001);
   controller = new MemoryWorkerController({});
   controller.start();
-  // the start-up pass, before anyone asks
-  expect((await walked(() => vi.advanceTimersByTimeAsync(60_000))).health, "the start-up pass").toBeGreaterThan(0);
+  // q1024-bootload: a start alone walks nothing (the start-up pass is gone); the first Details ask is the cause of the first pass
+  expect(await walked(() => vi.advanceTimersByTimeAsync(60_000)), "a start with no ask walks nothing").toEqual({ health: 0, retention: 0 });
+  memoryHealth(null);
+  expect((await walked(() => vi.advanceTimersByTimeAsync(60_000))).health, "the first ask's pass").toBeGreaterThan(0);
   // Details reads the stored figures: the serving thread walks nothing
   let figures = 0, bytes = 0;
   expect(await walked(() => { figures = memoryHealth(null).captured.sources; bytes = memoryRetentionStatus().sourceBytes; }), "an ask reads, it does not walk").toEqual({ health: 0, retention: 0 });
   expect(figures).toBe(5001);
-  // that ask came inside the start-up pass's interval: settled at the interval's end, nothing changed, so nothing walked
+  // that ask came inside the first pass's interval: settled at the interval's end, nothing changed, so nothing walked
   expect(await walked(() => vi.advanceTimersByTimeAsync(10 * 60_000)), "an ask with nothing changed walks nothing").toEqual({ health: 0, retention: 0 });
   // a write nobody asks about: 30 minutes, three intervals, and the figures' passes never walk (r3: re-walked at the interval's end)
   add(5002, 1); notifyMemoryWork();

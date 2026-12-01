@@ -17,7 +17,8 @@ import { MANAGED_COMPOSIO_UPDATE_OPTIONS } from "./managed-composio.mjs";
 import { deriveManagedComposioCredentials } from "./testing/composio-fixture.mjs";
 import { createComposioLifecycle } from "./composio-lifecycle.mjs";
 import { createSecureCredentialState } from "./secure-credential-state.mjs";
-import { trackedCredentialUpdate } from "./secure-credentials.mjs";
+import * as secureCredentials from "./secure-credentials.mjs";
+const { trackedCredentialUpdate, readSecureCredentials, reportCredentialStoreFailure } = secureCredentials;
 import { createServerConnections, openServerPrompt } from "./server-connection.mjs";
 import { launchSecretVia, sendLaunchSecretParent } from "./launch-secret.mjs";
 import { closedControlDirectory } from "./backup-closed-controller.mjs";
@@ -365,7 +366,7 @@ test("actual canonical root resolver rejects empty override without acquiring or
 
 function shutdownFixture({stop=async()=>{},writes=[],backupOperations=[],cleanups=[],startup=Promise.resolve(),cua=async()=>{},release=()=>true,managedComposioShutdown=new AbortController(),androidStop=async()=>{},relaunchStop=null,deadlineMs=25}={}) {
   const text=source.slice(source.indexOf("function cleanupDesktopForExit("));
-  const messages=[];let quit=0,backgroundQuits=0,androidStops=0;let trigger,ownerRequest=false;
+  const messages=[];let quit=0,backgroundQuits=0,androidStops=0,recoveryStops=0;let trigger,ownerRequest=false;
   const scope={
     startupDecisionPending:false,updateRecoveryDescriptor:null,updateRequester:false,returnAuthority:createReturnAuthority(),revokeReturn,joinExplicitQuit:options=>joinExplicitQuit({...options,setTimer:()=>{}}),finishUpdateWait:()=>{},takeBackupProgress:()=>null,messages,
     // meetgreet quit notice (main.mjs announceQuit, inside the shutdown-cause slice): the real module, default profile.
@@ -392,7 +393,7 @@ function shutdownFixture({stop=async()=>{},writes=[],backupOperations=[],cleanup
     stopAutomaticRemoteBackups:()=>{},backupScheduleHost:null,closedBackupRequested:false,internalBackupQuit:false,
     // The Sentinel host flushes its desktop producer on exit; it is never a release barrier.
     sentinelHost:{shutdown:async()=>{}},
-    notificationAuthorization:{invalidate(){}},showApprovalNotification:{dispose(){}},bannerNative:{dispose(){}},attentionSurfaces:{dispose(){}},modelSignIn:{dispose(){}},localEngineLogin:{shutdown:async()=>{}},mcpServers:{dispose(){}},
+    notificationAuthorization:{invalidate(){}},showApprovalNotification:{dispose(){}},bannerNative:{dispose(){}},attentionMain:{stopRecovery(){recoveryStops++;}},attentionSurfaces:{dispose(){}},modelSignIn:{dispose(){}},localEngineLogin:{shutdown:async()=>{}},mcpServers:{dispose(){}},
     desktopBackupTool:{invalidate(){},settled:()=>Promise.resolve()},backupToolCheck:Promise.resolve(),desktopResticTool:null,remoteBackupAttestation:{abort(){}},
     // The bundled adb daemon is not an owned child: it forks itself off the
     // first adb command and stays, so quitting has to stop it by name.
@@ -412,7 +413,7 @@ function shutdownFixture({stop=async()=>{},writes=[],backupOperations=[],cleanup
     const exitedServerChildren=[];const ownedServerChildren=new Set([{stop}]),credentialWrites=new Set(writes),backupRemoteOperations=new Set(backupOperations),companionStarts=new Set();
     ${text};return {ownerQuit:requestOwnerQuit,get cause(){return shutdownCause;},cleanupWithoutQuit:cleanupDesktopForExit,get cleanup(){return desktopCleanup;},get owned(){return Boolean(desktopDataOwner);}};
   `)(...Object.values(scope),stop,writes,backupOperations,release,relaunchStop);
-  return {state,messages,quit:()=>quit,backgroundQuits:()=>backgroundQuits,androidStops:()=>androidStops,trigger:()=>{ownerRequest=true;try{state.ownerQuit();assert.equal(state.cause,"owner");}finally{ownerRequest=false;}}};
+  return {state,messages,recoveryStops:()=>recoveryStops,quit:()=>quit,backgroundQuits:()=>backgroundQuits,androidStops:()=>androidStops,trigger:()=>{ownerRequest=true;try{state.ownerQuit();assert.equal(state.cause,"owner");}finally{ownerRequest=false;}}};
 }
 
 test("actual before-quit waits for child exit AND pending credentials before releasing",async()=>{
@@ -426,6 +427,8 @@ test("actual before-quit waits for child exit AND pending credentials before rel
   assert.equal(released,1);assert.equal(f.quit(),0);await nextTurn();assert.equal(f.quit(),1);assert.equal(f.state.owned,false);
   // The bundled adb daemon outlives the app unless quit stops it by name.
   assert.equal(f.androidStops(),1);
+  // Ask-card recovery (46a65758ed) is stopped by the same cleanup.
+  assert.equal(f.recoveryStops(),1);
 });
 
 test("actual quit waits for the adb helper to stop and never fails on it",async()=>{
@@ -657,4 +660,43 @@ for(const winner of ["old","candidate"])test(`F11 T18 production startup exclude
   assert.equal(counts[operations.settleRequestedInstall.name]??0,won&&winner==='old'?1:0);
   assert.equal(counts.completeUpgrade??0,won&&winner==='candidate'?1:0);
  }
+});
+
+// #29: the shell half of the cause. These run the actual main.mjs lines, so deleting either one fails here.
+const runCredentialLoader = async (decryptError) => {
+  const loader = between("let credentialStoreUnavailable = false;", "/** Audit C7:");
+  const logs = [];
+  const run = new AsyncFunction("readSecureCredentials", "reportCredentialStoreFailure", "safeStorage", "fs", "CREDENTIALS_FILE", "slog", `${loader}
+    await loadSecureCredentials(); return { credentialStoreUnavailable, credentialStoreCause: typeof credentialStoreCause === "undefined" ? undefined : credentialStoreCause };`);
+  const state = await run(
+    (deps) => readSecureCredentials({ ...deps, delays: [] }),
+    reportCredentialStoreFailure,
+    { isAsyncEncryptionAvailable: async () => true, decryptStringAsync: async () => { throw new Error(decryptError); } },
+    { existsSync: () => true, readFileSync: () => Buffer.from("x") },
+    "/fixture/creds.bin",
+    (line) => logs.push(line),
+  );
+  return { state, logs };
+};
+
+test("loadSecureCredentials logs the cause in plain words and keeps it for the server", async () => {
+  const { state, logs } = await runCredentialLoader("keychain is locked");
+  assert.equal(state.credentialStoreUnavailable, true);
+  assert.equal(state.credentialStoreCause, "locked");
+  assert.match(logs.join("\n"), /keychain or keyring is locked/);
+});
+
+test("loadSecureCredentials logs an unrecognised failure with its scrubbed OS detail", async () => {
+  const { state, logs } = await runCredentialLoader("weird failure at /home/someone/x");
+  assert.equal(state.credentialStoreCause, "unknown");
+  assert.match(logs.join("\n"), /\[os: weird failure at <path>\]/);
+});
+
+test("the server child gets MURAGE_CREDENTIAL_STORE_CAUSE only while the store is unreadable", () => {
+  const block = between('MURAGE_CREDENTIAL_STORE: credentialStoreUnavailable', "MURAGE_MODEL_PROVIDER_COMMIT_TOKEN");
+  const envFor = (credentialStoreUnavailable, credentialStoreCause) =>
+    new Function("credentialStoreUnavailable", "credentialStoreCause", `return {${block}};`)(credentialStoreUnavailable, credentialStoreCause);
+  assert.deepEqual(envFor(true, "locked"), { MURAGE_CREDENTIAL_STORE: "unavailable", MURAGE_CREDENTIAL_STORE_CAUSE: "locked" });
+  assert.deepEqual(envFor(false, "locked"), { MURAGE_CREDENTIAL_STORE: "ok" });
+  assert.deepEqual(envFor(true, ""), { MURAGE_CREDENTIAL_STORE: "unavailable" });
 });

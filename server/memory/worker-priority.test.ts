@@ -83,19 +83,24 @@ it("a query whose deadline has passed is dropped: no model work, no result", asy
 
 const work = (id: string) => ({ id, sourceId: "s", revision: 1, leaseGeneration: 1, policyRevision: 0, deletionEpoch: 0, scopeId: "scope", stage: "capture", kind: "text", speaker: "owner", outcome: "recorded", cursor: 0, totalBytes: 5, text: "hello" });
 
-it("a query without a recall view is refused, and a later bound query still runs", async () => {
+// q1024-s-memrows (DEEPDIVE-memory row 2): this test used to pin the opposite (index-error and no answer). One query that cannot be
+// answered threw out of the whole batch: its neighbours were never answered and the index batch in flight was reported failed.
+it("a query without a recall view is answered as unavailable; its neighbour in the same batch is answered and the index batch in flight completes", async () => {
   await withWorker(async ({ emit, sent }) => {
-    const unbound = input("unbound", { view: undefined, semantic: false });
-    const error = vi.spyOn(console, "error").mockImplementation(() => {});
-    try {
-      emit({ type: "query", requestId: "unbound", input: unbound });
-      await vi.waitFor(() => expect(sent.some(message => message.type === "index-error")).toBe(true));
-      expect(error).toHaveBeenCalledWith(expect.stringContaining("MEMORY_RECALL_UNAVAILABLE"));
-      expect(sent.some(message => message.requestId === "unbound" && message.type === "query-result")).toBe(false);
-      expect(state.started).toEqual([]);
-      emit({ type: "query", requestId: "bound", input: input("bound", { semantic: false }) });
-      await vi.waitFor(() => expect(sent.some(message => message.requestId === "bound" && message.type === "query-result")).toBe(true));
-    } finally { error.mockRestore(); }
+    const results = () => (sent as Array<{ type: string; requestId?: string; result?: { hits: unknown[]; degradedReason?: string } }>).filter(message => message.type === "query-result");
+    // an index batch is in its first slice (held), so both queries wait and are taken as one batch between slices
+    emit({ type: "index", requestId: "big", records: Array.from({ length: 12 }, (_, i) => ({ id: `r${i}`, version: 1, scopeId: "scope", text: `r${i}`, deleted: false })) });
+    await vi.waitFor(() => expect(state.started).toHaveLength(1));
+    emit({ type: "query", requestId: "unbound", input: input("unbound", { view: undefined, semantic: false }) });
+    emit({ type: "query", requestId: "bound", input: input("bound", { semantic: false }) });
+    for (let i = 0; i < 8; i++) { while (state.release.length) state.release.shift()!(); await new Promise(resolve => setTimeout(resolve, 5)); }
+    await vi.waitFor(() => expect(results().map(message => message.requestId)).toEqual(["unbound", "bound"]));
+    expect(results()[0].result).toMatchObject({ hits: [], degradedReason: "MEMORY_RECALL_UNAVAILABLE" });
+    expect(results()[1].result!.degradedReason).toBeUndefined();
+    for (let i = 0; i < 8; i++) { while (state.release.length) state.release.shift()!(); await new Promise(resolve => setTimeout(resolve, 5)); }
+    await vi.waitFor(() => expect(sent.filter(message => message.requestId === "big" && message.type === "index-result")).toHaveLength(1));
+    expect(state.indexed).toHaveLength(12);
+    expect(sent.filter(message => message.type === "index-error")).toEqual([]);
   });
 });
 

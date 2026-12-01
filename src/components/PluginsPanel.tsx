@@ -1,5 +1,5 @@
 import { CONNECTOR_SAFE_READS } from "../../shared/connector-safe-reads";
-import { cachedConnectedAppsAdmission, rememberConnectedAppsAdmission, subscribeConnectedAppsAdmission, type ConnectedAppsAdmission, cachedConnectorStatus, cachedConnectorStatusAuthoritative, inventoryApps, preloadConnectedApps, pendingConnectedApps, isCredentialStoreUnreadable, rememberConnectedApps, type ConnectorStatus } from "@/lib/connected-apps-preload";
+import { cachedConnectedAppsAdmission, rememberConnectedAppsAdmission, subscribeConnectedAppsAdmission, type ConnectedAppsAdmission, cachedConnectorStatus, inventoryApps, preloadConnectedApps, pendingConnectedApps, isCredentialStoreUnreadable, credentialStoreCause, credentialStoreCauseAdvice, isRememberedUnconfirmed, rememberConnectedApps, type ConnectorStatus } from "@/lib/connected-apps-preload";
 export { preloadConnectedApps, pendingConnectedApps, isCredentialStoreUnreadable, type ConnectorStatus, type ConnectorInventory } from "@/lib/connected-apps-preload";
 // Connected apps marketplace, backed by Composio Sessions. The catalog is
 // 1,500+ apps (server/app-catalog.ts): first paint is the featured apps
@@ -10,7 +10,7 @@ import { ArrowLeft, Check, Loader2, RefreshCw, Search, TriangleAlert, X } from "
 import { api, useStore } from "@/state/store";
 import { cn } from "@/lib/cn";
 import { BOX_FRAME, BoxBody, BoxHead } from "./ui/BoxShell";
-import { opensPurchasePages } from "@/lib/native-shell";
+import { openPurchasePage, opensPurchasePages } from "@/lib/native-shell";
 import { readCachedInventory, writeCachedInventory } from "@/lib/connected-apps-cache";
 // The MCP servers tab is desktop-only and heavy (the paste parser rides with it),
 // so it loads when the tab is opened, not with the first paint.
@@ -670,8 +670,10 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
     () => cachedConnectorStatus ?? readCachedInventory()?.services ?? {},
   );
   /** true when what is on screen is remembered rather than confirmed */
+  // Whatever is painted before this mount's first answer is remembered, never confirmed: the owner may have changed in
+  // this process since the module list was fetched, and only the server's scope can say.
   const [stale, setStale] = useState(
-    cachedConnectorStatus !== null && !cachedConnectorStatusAuthoritative,
+    () => cachedConnectorStatus !== null || isRememberedUnconfirmed(),
   );
   const [pendingUrls, setPendingUrls] = useState<Record<string, string>>({});
   /** the open label form, and the account a Reconnect replaces while it is open */
@@ -712,7 +714,8 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
         if (r.credentialStore === "unavailable") {
           setStale(true);
           setInventoryPhase("error");
-          throw new Error("Connection status could not be checked because the credential store is unavailable. Showing the previous account status.");
+          const advice = credentialStoreCauseAdvice(typeof r.credentialStoreCause === "string" ? r.credentialStoreCause : "");
+          throw new Error(`Connection status could not be checked because the credential store is unavailable. ${advice ? `${advice} ` : ""}Showing the previous account status.`);
         }
         const services = onlyLatestConnectorResponses(
           r.services ?? {},
@@ -868,7 +871,7 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
     if (action === "billing") {
       // the system browser on desktop, Cloud and phone (a blank tab opened first in a plain browser, no opener): the billing page
       // goes through Flux sign-in (shared/flux-links.ts), and a raw window.open answered nothing on Cloud and phone.
-      void openExternalPage(FLUXROUTER_BILLING_URL, t("modelSignIn.error.browser"))
+      void openPurchasePage(() => openExternalPage(FLUXROUTER_BILLING_URL, t("modelSignIn.error.browser")))
         .catch(() => setError(t("modelSignIn.error.browser")));
       return;
     }
@@ -1455,6 +1458,7 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
             <span>
               Showing the previous account inventory; connection status could not be checked just now.
               Refresh connection status before adding another account.
+              {isCredentialStoreUnreadable() && credentialStoreCauseAdvice(credentialStoreCause()) ? ` ${credentialStoreCauseAdvice(credentialStoreCause())}` : ""}
             </span>
           </div>
         )}

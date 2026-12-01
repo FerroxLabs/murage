@@ -309,7 +309,7 @@ it('the assembly source revision changes when an unknown upstream cache becomes 
   const snapshot = { revision: 'saved-revision', seedComplete: true, lookup: () => ({ picked: true }) };
   const upstream = { readable: false, declined: false, revision: 'same-file-identity' };
   const context = { createHash, folderTrust: { readable: true, snapshot: () => snapshot, decision: () => undefined }, fuigoHomeForTrust: () => null,
-    folderTrustKeyForTurn: () => '/fixture/workspace', upstreamTrustForTurn: () => upstream,
+    folderTrustKeyForTurn: () => '/fixture/workspace', upstreamTrustForTurn: () => upstream, upstreamTrustNow: () => upstream,
     scanFolderTrustSources: () => ({ key: '/fixture/workspace', folder: '/fixture/workspace', sources: [] }),
     isUnrecordableTrustRoot: () => false, noCardPickFields: () => ({}) };
   const gate = runInNewContext(ts.transpileModule(source.slice(start, end) + '; folderTrustForTurn({adapter:{capabilities:{folderTrust:true}}},"/fixture/workspace",false)', { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, context);

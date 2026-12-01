@@ -9,7 +9,7 @@ import { commandCwdFromToolInput, commandFromToolInput } from "../shared/exact-c
 import type { AutoContext } from "./auto-approve.ts";
 import {
   downloadRegistry, markTurnOutside, noteSessionEdits, noteSessionWrote, outsideTurnKey, ownWrite, ownWritten, readOnlySoFar, runningOutsideInstance, sessionEdits,
-  SESSION_EDITS_OVERFLOW, turnBegunAt, turnOutsideExempt, turnOutsideRead, type OutsideSource,
+  SESSION_EDITS_OVERFLOW, turnBegunAt, turnOutsideExempt, turnOutsideRead, turnReadOutsideContent, type OutsideSource,
 } from "./email/external-marks.ts";
 import { engineEnvDenied, enginePathOf, installPrograms, scanFailClosed, noteEnginePath, outsideScanMarks, readOnlyShape, type DiskProbe, type OutsideScanHooks, type ReadOnlyHooks } from "./outside-scan.ts";
 import { closeSync, existsSync, openSync, readSync, readdirSync, realpathSync, statSync } from "node:fs";
@@ -25,6 +25,10 @@ const LOCAL_NAMES: ReadonlySet<string> = new Set([
   "killshell", "exitplanmode", "commandexecution", "filechange", "reasoning", "plan",
   // 1.0.19 A6: Codex's shell identity and the stamped engine shell; 4.6: Claude's own local tools
   "shell", "run_terminal_command", "run_terminal_cmd", "askuserquestion", "skill", "slashcommand", "enterplanmode",
+  // 1.0.24 q1024-linuxmem: Claude's deferred-tool lookup and its to-do list (the successors of TodoWrite). They read and write
+  // only the CLI's own tool catalogue and task list, nothing from outside. Left out, the lookup the CLI makes before every
+  // deferred MCP call marked the turn, so the memory_save that followed was held behind a card and the bot saw it fail.
+  "toolsearch", "taskcreate", "taskget", "tasklist", "taskupdate",
 ]);
 /** M2: ACP `toolKind` values that are local (contracts.ts). */
 const LOCAL_KINDS: ReadonlySet<string> = new Set(["read", "edit", "delete", "move", "search", "execute", "think", "switch_mode"]);
@@ -867,6 +871,7 @@ export function noteAcpCallOutside(threadId: string, call: ToolStart, cwd?: stri
 export function acpOutsideHooks(cwdOf: (threadId: string) => string | undefined, authorityOf?: (threadId: string) => OutsideFilesystemAuthority): {
   judge(threadId: string, call: ToolStart, register: boolean): void;
   mark(threadId: string, source: OutsideSource, site?: string, lifecycle?: boolean): void;
+  marked(threadId: string): boolean;
 } {
   return {
     judge: (threadId, call, register) => { noteAcpCallOutside(threadId, call, cwdOf(threadId), register, { authority: authorityOf?.(threadId) }); },
@@ -874,6 +879,10 @@ export function acpOutsideHooks(cwdOf: (threadId: string) => string | undefined,
       markTurnOutside(threadId, source, undefined, undefined, site, lifecycle);
       if (!authorityOf || authorityOf(threadId).kind === "local") spanTurn(threadId, cwdOf(threadId));
     },
+    // q1024-fuigooutside: the driver's clean-turn read (core.ts AcpOutsideHooks.marked; the session_summary exemption needs it). Without it the
+    // server's hooks read every turn as marked, so Fuigo's own summary of a clean owner turn marked it. Any source but the owner's own memory
+    // counts, the forget gate's rule (turnReadOutsideContent); a store not ready reads as marked.
+    marked: (threadId) => turnReadOutsideContent(threadId),
   };
 }
 

@@ -105,10 +105,25 @@ it("W-SEARCH-PRUNE-SOURCE a commit made by a phone-delivery slice does not pay t
   expect(await until(30_000, () => search.messageSearchIndexReady(f.db) && f.idle.length >= 1), f.trace()).toBe(true);
   for (let n = 1; n <= 6; n++) f.append(n, `fixture source line ${n} zeta eta`);
   expect(await until(30_000, () => search.intentCount(f.db) <= 1), f.trace()).toBe(true);
-  const before = f.ran(search.PRUNE_SQL);
-  ioBudget.withSource("push-delivery", () => search.pruneMessageSearchIntents(f.db));
-  const background = f.ran(search.PRUNE_SQL) - before;
-  search.pruneMessageSearchIntents(f.db);
-  const owner = f.ran(search.PRUNE_SQL) - before - background;
+  // CHANGED-EXPECTATION (q1022-sqlite item 6, MAIN 1.0.22 MUST-FIX: PRUNE_SQL on every write gated on owed work): an owner commit pays the
+  // prune only while one is owed. Judge the source rule on an owed prune: right after the worker's next acknowledgement of new rows (a worked
+  // reply moves the applied watermark and runs no idle batch), in a microtask after that reply's handler.
+  const hook = search.searchIndexTestHooks.event;
+  const measured = new Promise<{ background: number; owner: number }>(resolve => {
+    search.searchIndexTestHooks.event = (e: { [key: string]: unknown; type: string; token: string }) => {
+      hook?.(e);
+      if (e.type !== "stepped" || !e.worked) return;
+      search.searchIndexTestHooks.event = hook;
+      queueMicrotask(() => {
+        const before = f.ran(search.PRUNE_SQL);
+        ioBudget.withSource("push-delivery", () => search.pruneMessageSearchIntents(f.db));
+        const background = f.ran(search.PRUNE_SQL) - before;
+        search.pruneMessageSearchIntents(f.db);
+        resolve({ background, owner: f.ran(search.PRUNE_SQL) - before - background });
+      });
+    };
+  });
+  for (let n = 7; n <= 9; n++) f.append(n, `fixture source line ${n} zeta eta`);
+  const { background, owner } = await measured;
   expect({ background, owner }).toEqual({ background: 0, owner: 1 });
 }, 90_000);

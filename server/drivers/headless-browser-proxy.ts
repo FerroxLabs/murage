@@ -1,4 +1,5 @@
 import "../../shared/win-hide-child-process.mjs";
+import { redactConfiguredValues } from "../../shared/configured-value-redaction.cjs";
 import { withHideInherit } from "../../shared/win-hide-child-process.mjs";
 import type { EngineTransport } from "../../shared/engine-transport.ts";
 import { NotModelRequest } from "../../shared/engine-transport.ts";
@@ -14,7 +15,7 @@ import type { Readable, Writable } from "node:stream";
 import { existsSync } from "node:fs";
 import type { AgentBrowserSpec } from "../browser-engine.ts";
 import { createLineSplitter, writeMcpLine, registerChildMcpInput } from "../mcp-bridge.ts";
-import { BuiltinFloorGate, floorToolResult } from "../browser-floor-builtin.ts";
+import { BuiltinFloorGate, builtinNoLimits, floorToolResult } from "../browser-floor-builtin.ts";
 import { BEFOREUNLOAD_GUARD_SCRIPT } from "../browser-beforeunload-guard.ts";
 import { cdpUrlFromCli, startTargetGuard, type TargetGuard } from "./headless-target-guard.ts";
 import { HEADLESS_MODEL_TOOLS, listHeadlessBrowserTools, validateHeadlessBrowserCall } from "../browser-engine-policy.ts";
@@ -224,6 +225,8 @@ export function createHeadlessBrowserProxy(options: {
   startTargetGuard?: (url: string, source: string) => Promise<TargetGuard>;
   /** The engine's browser endpoint; by default asked of the engine's own CLI for this session. */
   cdpUrl?: (spec: AgentBrowserSpec) => Promise<string | undefined>;
+  /** The owner's own turn at No limits: the floor is skipped as on the extension path. */
+  noLimits?: boolean;
 }) {
   const documents = new WebDocuments();
   let engine: EngineClient | null = null;
@@ -262,12 +265,10 @@ export function createHeadlessBrowserProxy(options: {
   const clean = (value: unknown) => {
     let serialized = JSON.stringify(value);
     if (serialized === undefined) throw new Error(FAILURE);
-    for (const secret of [...(typeof options.secrets === "function" ? options.secrets() : options.secrets ?? []), spec?.env.AGENT_BROWSER_ENCRYPTION_KEY]) {
-      if (secret) serialized = serialized.replaceAll(secret, "[redacted]");
-    }
+    serialized = redactConfiguredValues(serialized, [...(typeof options.secrets === "function" ? options.secrets() : options.secrets ?? []), spec?.env.AGENT_BROWSER_ENCRYPTION_KEY ?? ""]);
     return JSON.parse(serialized);
   };
-  const gate = new BuiltinFloorGate();
+  const gate = new BuiltinFloorGate(options.noLimits === true);
   return {
     async handle(message: Rpc): Promise<unknown | undefined> {
       if (message.id === undefined) return undefined;
@@ -281,7 +282,7 @@ export function createHeadlessBrowserProxy(options: {
           const upstreamTools = (upstream as { tools?: unknown } | null)?.tools;
           const tools = listHeadlessBrowserTools(Array.isArray(upstreamTools) ? upstreamTools.filter((t) => HEADLESS_MODEL_TOOLS.includes((t as { name?: string } | null)?.name ?? "")) : upstreamTools);
           await authorized();
-          return result({ tools });
+          return result(clean({ tools }));
         }
         if (message.method === "tools/call") {
           if (!HEADLESS_MODEL_TOOLS.includes(String(message.params?.name))) return result({ isError: true, content: [{ type: "text", text: TOOL_NOT_AVAILABLE }] });
@@ -349,7 +350,7 @@ export function createHeadlessBrowserProxy(options: {
 }
 
 export async function runHeadlessBrowserProxy(input: Readable = process.stdin, output: Writable = process.stdout, env: NodeJS.ProcessEnv = process.env): Promise<void> {
-  const proxy = createHeadlessBrowserProxy({ authorize: createHeadlessAuthorityReader(env), closeSession: () => closeHeadlessAuthority(env), secrets: () => [turnSecret("MURAGE_CONTROL_TOKEN", env)] });
+  const proxy = createHeadlessBrowserProxy({ noLimits: builtinNoLimits(env), authorize: createHeadlessAuthorityReader(env), closeSession: () => closeHeadlessAuthority(env), secrets: () => [turnSecret("MURAGE_CONTROL_TOKEN", env)] });
   const seal = () => proxyTransportLost("headlessBrowser");
   const stop = () => { seal(); input.destroy(); void proxy.close().catch(() => { process.exitCode = 1; }); };
   input.once("end", seal); input.once("error", seal); input.once("close", seal);

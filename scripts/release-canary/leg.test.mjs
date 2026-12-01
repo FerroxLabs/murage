@@ -10,7 +10,7 @@ afterEach(async () => {
   for (const dir of dirs.splice(0)) await removeTempDir(dir);
 });
 
-async function fixture(work, { restoreFails = false, quitFails = false } = {}) {
+async function fixture(work, { restoreFails = false, quitFails = false, phase = "latest" } = {}) {
   const dir = await mkdtemp(join(tmpdir(), "canary-leg-"));
   dirs.push(dir);
   const order = [];
@@ -18,7 +18,10 @@ async function fixture(work, { restoreFails = false, quitFails = false } = {}) {
     order.push("restore");
     if (restoreFails) throw new Error("fixture restore unavailable");
   };
+  let enterSegment;
   const launch = async (register, { baseline = false, line = "", crash = "" } = {}) => {
+    // O23 section 5: the harness, not a flag, says which segment owns a launch. Launching N is the CANDIDATE segment.
+    if (!baseline && phase !== "pre") enterSegment("CANDIDATE");
     const id = order.filter((step) => step.startsWith("start:")).length + 1;
     const log = join(dir, `log-${id}`);
     const crashes = join(dir, `crashes-${id}`);
@@ -42,7 +45,13 @@ async function fixture(work, { restoreFails = false, quitFails = false } = {}) {
       },
     });
   };
-  const result = await runLeg({ phase: "latest", attempt: 1, restore, work: (register) => work(register, launch) });
+  const result = await runLeg({
+    phase, attempt: 1, restore,
+    work: (register, ctx) => {
+      enterSegment = ctx?.enter ?? (() => {});
+      return work(register, launch, enterSegment);
+    },
+  });
   return { result, order };
 }
 
@@ -104,9 +113,10 @@ test("W17b any baseline turn or log failure is held without attributing it to th
 test.each(["FEED", "CONSUMED_MISMATCH", "RELAUNCH", "IDENTITY"])(
   "in-app %s after a healthy baseline enters confirming",
   async (reason) => {
-    const { result, order } = await fixture(async (register, launch) => {
+    const { result, order } = await fixture(async (register, launch, enter) => {
       const baseline = await launch(register, { baseline: true });
       await baseline.turns([async () => recall]);
+      enter("UPDATE");
       throw new LegFailure(reason, "IN-APP", { baseline: false, probe: "healthy" });
     });
     expect(result).toMatchObject({
@@ -124,8 +134,9 @@ test.each([
   ["CONSUMED_MISMATCH", "CONSUMED_MISMATCH", "FAIL", "confirming"],
   ["IDENTITY", "IDENTITY", "FAIL", "confirming"],
 ])("in-app %s with an unhealthy probe yields %s", async (reason, expected, verdict, latest_state) => {
-  const { result } = await fixture(async (register, launch) => {
+  const { result } = await fixture(async (register, launch, enter) => {
     await launch(register, { baseline: true });
+    enter("UPDATE");
     throw new LegFailure(reason, "IN-APP", { probe: "unhealthy" });
   });
   expect(result).toMatchObject({ verdict, reason: expected, latest_state });
@@ -133,7 +144,6 @@ test.each([
 
 test.each([
   ["turn callback rejects, flag omitted", "TURN_ERROR", "TURNS", undefined, true],
-  ["turn callback rejects, flag false", "TURN_ERROR", "TURNS", false, true],
   ["turn callback rejects with a mislabelled stage", "TURN_TIMEOUT", "IN-APP", undefined, true],
   ["thrown after the baseline turns, flag omitted", "TURN_ERROR", "TURNS", undefined, false],
 ])("a thrown N-1 turn failure (%s) is held and never confirms N", async (_, reason, stage, baseline, inTurn) => {
@@ -194,9 +204,15 @@ test("W1 each required turn is judged even when an earlier turn fails", async ()
 });
 
 test("a pre-launch error restores without creating launch evidence", async () => {
-  const { result, order } = await fixture(async () => { throw new LegFailure("OFFLINE", "PREFLIGHT"); });
+  const { result, order } = await fixture(async () => { throw new LegFailure("OFFLINE", "PREFLIGHT"); }, { phase: "pre" });
   expect(order).toEqual(["restore"]);
   expect(result).toMatchObject({ verdict: "INCOMPLETE", reason: "OFFLINE", observed_build: null });
+});
+
+test("O23 a POST or LATEST leg starts on N-1: a pre-launch OFFLINE is held as the baseline", async () => {
+  const { result, order } = await fixture(async () => { throw new LegFailure("OFFLINE", "PREFLIGHT"); });
+  expect(order).toEqual(["restore"]);
+  expect(result).toMatchObject({ verdict: "INCOMPLETE", reason: "BASELINE_UNHEALTHY", latest_state: "held" });
 });
 
 test("an explicit baseline install failure is held before the first launch", async () => {
@@ -224,4 +240,79 @@ test("W15a a held recall with the expected code still fails the leg", async () =
     verdict: "FAIL", reason: "MEMORY_STUCK",
     recall: [{ thread: "sample", dispatch: "held", fence_checking: true }],
   });
+});
+
+const turnError = { kind: "claude", outcome: "error", channelOpen: true, appAlive: true };
+
+test("W13 an N-1 turn callback throwing the default-flag TURN_ERROR is held, never charged to N", async () => {
+  const { result } = await fixture(async (register, launch) => {
+    const n1 = await launch(register, { baseline: true });
+    await n1.turns([async () => { throw new LegFailure("TURN_ERROR", "TURNS"); }]);
+  });
+  expect(new LegFailure("TURN_ERROR", "TURNS").baseline).toBeUndefined();
+  expect(result).toMatchObject({
+    verdict: "INCOMPLETE", reason: "BASELINE_UNHEALTHY", latest_state: "held",
+    reasons: [{ reason: "BASELINE_UNHEALTHY", original_reason: "TURN_ERROR", stage: "TURNS", launch: 1 }],
+  });
+});
+
+test("W13b launch-bound finally rows follow the launch's segment, install failures follow the segment at the throw", async () => {
+  const post = await fixture(async (register, launch, enter) => {
+    const n1 = await launch(register, { baseline: true, line: "engine seals the relay" });
+    await n1.turns([async () => recall]);
+    enter("UPDATE");
+    enter("CANDIDATE");
+  }, { quitFails: true });
+  const rows = post.result.reasons.concat(post.result.cleanup_reasons);
+  expect(rows.map((row) => [row.reason, row.original_reason])).toEqual([
+    ["BASELINE_UNHEALTHY", "TEARDOWN"], ["BASELINE_UNHEALTHY", "LOG_DENY:D2"],
+  ]);
+  expect(post.result).toMatchObject({ verdict: "INCOMPLETE", latest_state: "held" });
+  const pre = await fixture(async () => { throw new LegFailure("INSTALL", "CANDIDATE"); }, { phase: "pre" });
+  expect(pre.result).toMatchObject({ verdict: "FAIL", reason: "INSTALL" });
+  const relaunch = await fixture(async (register, launch, enter) => {
+    const n1 = await launch(register, { baseline: true });
+    await n1.turns([async () => recall]);
+    enter("UPDATE");
+    await launch(register, { line: "engine seals the relay" });
+  });
+  expect(relaunch.result).toMatchObject({ verdict: "FAIL", reason: "LOG_DENY:D2", latest_state: "confirming" });
+  expect(relaunch.result.reasons).toEqual([expect.objectContaining({ reason: "LOG_DENY:D2", launch: 2 })]);
+});
+
+test("W14 segment decides attribution; contradictions are held ATTRIBUTION_CONFLICT", async () => {
+  const feed = await fixture(async (register, launch, enter) => {
+    await (await launch(register, { baseline: true })).turns([async () => recall]);
+    enter("UPDATE");
+    throw new LegFailure("FEED", "IN-APP", { probe: "healthy" });
+  });
+  expect(feed.result).toMatchObject({ verdict: "FAIL", reason: "FEED", latest_state: "confirming" });
+  const consumed = await fixture(async (register, launch, enter) => {
+    await launch(register, { baseline: true });
+    enter("UPDATE");
+    throw new LegFailure("CONSUMED_MISMATCH", "IN-APP", { probe: "unhealthy" });
+  });
+  expect(consumed.result).toMatchObject({ verdict: "FAIL", reason: "CONSUMED_MISMATCH", latest_state: "confirming" });
+  const flagged = await fixture(async (register, launch, enter) => {
+    await launch(register, { baseline: true });
+    enter("CANDIDATE");
+    throw new LegFailure("TURN_ERROR", "TURNS", { baseline: true });
+  });
+  expect(flagged.result).toMatchObject({ verdict: "FAIL", reason: "ATTRIBUTION_CONFLICT", reason_class: "harness", latest_state: "held" });
+  const backward = await fixture(async (register, launch, enter) => {
+    await launch(register, { baseline: true });
+    enter("CANDIDATE");
+    enter("UPDATE");
+  });
+  expect(backward.result).toMatchObject({ reason: "ATTRIBUTION_CONFLICT", latest_state: "held" });
+  const forgot = await fixture(async (register, launch) => {
+    await launch(register, { baseline: true });
+    throw new LegFailure("CONSUMED_MISMATCH", "IN-APP");
+  });
+  expect(forgot.result).toMatchObject({ reason: "ATTRIBUTION_CONFLICT", latest_state: "held" });
+  const never = await fixture(async (register, launch) => {
+    await (await launch(register, { baseline: true })).turns([async () => recall]);
+  });
+  expect(never.result).toMatchObject({ verdict: "FAIL", reason: "ATTRIBUTION_CONFLICT", latest_state: "held" });
+  expect(turnError.outcome).toBe("error");
 });

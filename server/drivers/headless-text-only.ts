@@ -1,4 +1,5 @@
 import { registerBusyloopPayloadSite, fluxRouteFor, registerBusyloopRequestSite } from "../../shared/flux-route.ts";
+import { classifyBedrockName } from "../bedrock-env.ts";
 import { cliRefusal, fluxResponseDecision } from "./flux-busyloop-readers.ts";
 import { isTerminal, type Decision } from "../../shared/flux-busyloop.ts";
 import { botFolderOrThrow } from "../bot-folder.ts";
@@ -49,6 +50,8 @@ export interface HeadlessRunOptions {
   /** Which engine answers: decides the result fallback the gate may use (A.1). */
   engine: PipEngine;
   requestBytes?: number;
+  /** Runs synchronously right before the spawn; a throw ends the run with no process. */
+  beforeSpawn?: () => void;
   maxOutputBytes?: number; maxOutputTokens?: number; firstByteMs?: number; deadlineAt?: number;
   context: { runId: string; family: string; attempt: number; botId?: string };
   bootEpoch?: BootEpoch; history?: MissHistory; hooks?: TransportHooks; binaryIdentity?: string | null;
@@ -115,6 +118,8 @@ async function runHeadlessCliNow(o: HeadlessRunOptions): Promise<TextOnlyTurnRes
     if (o.signal.aborted) throw cancelled();
     // the last await before the spawn: a read that moved meanwhile throws here, the root is removed and no process ever exists
     if (o.gate) o.gate.check(); else runAdmissionFence(o.fence);
+    // M9 FENCE: the Bedrock epoch checked at launch must still be the binding here, in the same synchronous step as the spawn
+    o.beforeSpawn?.();
   } catch (error) { finish(true); throw error; }
 
   let child: ReturnType<typeof spawnCli>;
@@ -469,6 +474,9 @@ export function claudeAllowlistEnv(full: NodeJS.ProcessEnv, temp: TempRoot, maxO
   };
   for (const key of CLAUDE_ENV_KEEP) if (typeof full[key] === "string" && full[key]) env[key] = full[key] as string;
   if (loginNamespace !== null) env.CLAUDE_SECURESTORAGE_CONFIG_DIR = loginNamespace;
+  // M9: a text-only run on a Bedrock engine keeps the Bedrock Set (the bound profile and its two AWS files) and the proxy, CA and model names, and so
+  // never runs first-party. Its temp HOME hides the SSO token cache, so an SSO profile fails closed here as an expired sign-in, never on another account.
+  if (full.CLAUDE_CODE_USE_BEDROCK === "1") for (const [key, value] of Object.entries(full)) if (typeof value === "string" && ["set", "keep"].includes(classifyBedrockName(key))) env[key] = value;
   return env;
 }
 
@@ -609,6 +617,8 @@ export interface ClaudeTextOnlyConfig {
   platform?: NodeJS.Platform; keychainLookup?: KeychainLookup;
   preflight?: PreflightOptions; binaryIdentity?: string | null;
   firstByteMs?: number; postResultGraceMs?: number; allowedHomeNew?: RegExp[];
+  /** Runs synchronously right before the spawn; a throw ends the run with no process. */
+  beforeSpawn?: () => void;
 }
 
 export async function claudeTextOnlyTurn(input: TextOnlyTurnInput, cfg: ClaudeTextOnlyConfig): Promise<TextOnlyTurnResult> {
@@ -642,7 +652,7 @@ export async function claudeTextOnlyTurn(input: TextOnlyTurnInput, cfg: ClaudeTe
     requestBytes: Buffer.byteLength(input.system)+Buffer.byteLength(input.text),
     requestUrl: fluxRouteFor(cfg.env.ANTHROPIC_BASE_URL).requestUrl,
     fluxUsage: fluxRouteFor(cfg.env.ANTHROPIC_BASE_URL).routed,
-    stdinText: input.text, allowedHomeNew: cfg.allowedHomeNew ?? CLAUDE_ALLOWED_HOME_NEW, postResultGraceMs: cfg.postResultGraceMs,
+    beforeSpawn: cfg.beforeSpawn, stdinText: input.text, allowedHomeNew: cfg.allowedHomeNew ?? CLAUDE_ALLOWED_HOME_NEW, postResultGraceMs: cfg.postResultGraceMs,
   }).then((result) => {
     // a run that did not validate may be a sign-in that moved: the Keychain answer is asked again next time
     if (result.verdict.state !== "validated") forgetClaudeLoginProbes();

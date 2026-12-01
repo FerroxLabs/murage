@@ -12,7 +12,9 @@ import { fixtureCredentialFingerprint } from "../testing/fixture-dump.ts";
 //
 // The fake is a shebang script — the same constraint codex.cmd itself
 // hits on Windows. resolveCliSpawn covers both, so these run everywhere.
-import { TURN_ASK_RULES } from "../../shared/ask-wording.ts";
+// q1024-toolgaps2: these turns mount no agents server, so nothing serves ask_user or show_widget: the rule line is the
+// fenced-block one (TURN_ASK_FENCE_RULES), never a tool the turn does not have.
+import { TURN_ASK_FENCE_RULES } from "../../shared/ask-wording.ts";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -47,6 +49,7 @@ import { resolveCall } from "../../shared/app-action-grant.ts";
 import { isMountRecord } from "../../shared/mount-identity.ts";
 import { autoVerdict } from "../auto-approve.ts";
 import { HOOK_DENY_REASONS } from "./hook-control.ts";
+import { hiddenToolNames } from "../settings/tools-off.ts";
 import { execChecks, gate, resetExecChecks as resetProbeChecks, withExecCheckSpy } from "../testing/exec-check-spy.ts";
 import { approveStartupWrite } from "../testing/startup-write.ts";
 import * as codexHookModule from "./codex-hook.ts";
@@ -347,6 +350,122 @@ describe("CodexDriver turns (fake app-server)", () => {
       expect(recorder.events.filter((e) => e.type === "item.started")).toMatchObject([{ itemType: "tool", title: "compact" }]);
     });
 
+    // q1024-memtruth (ASTRA-MEMCLAIMS row 4): the native session keeps resuming after /compact, so no replay notice is sent; the first
+    // turn after it is told the engine compacted its context and to recover details through the scoped lookup. Only that one turn.
+    it("W4-COMPACT the first turn after /compact carries the recovery line, and only that turn", async () => {
+      process.env.FAKE_CODEX_DUMP = join(scratch, "dump.json");
+      await create();
+      // each turn may run on a fresh app-server process (its dump holds that process's calls only): read the turn's own last call
+      const sentTexts: string[] = [];
+      let compacts = 0;
+      const run = async (text: string, engineCommand?: { name: string; args: string }) => {
+        const sent = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-compact-next", text, ...engineCommand ? { engineCommand } : {} });
+        expect(await recorder.until((e: any) => e.type === "turn.completed" && e.turnId === sent.turnId)).toMatchObject({ ok: true });
+        const last = calls().filter(call => call.method === "turn/start" || call.method === "thread/compact/start").at(-1)!;
+        if (last.method === "thread/compact/start") compacts++;
+        else sentTexts.push(String(last.params.input.find((item: { type: string }) => item.type === "text")?.text ?? ""));
+      };
+      await run("first question");
+      await run("/compact", { name: "compact", args: "" });
+      await run("second question");
+      await run("third question");
+      expect(compacts).toBe(1);
+      expect(sentTexts.map(text => /\[This engine compacted its context since your last reply, so earlier details may be summarized or missing\. Murage keeps the full record: before relying on an earlier detail, look it up with memory_search or thread_search when those tools are available, and if you cannot, tell the user you only have part of the history\.\]\n\n/.test(text))).toEqual([false, true, false]);
+      expect(sentTexts[1]).toMatch(/second question$/);
+    });
+
+    // q1024-memtruth (Astra/Fable/Opus row 4 High): a turn that took the recovery line but then failed (turn/start accepted, turn/completed
+    // failed) never spent it: the next turn carries it again, and only a turn that ends ok clears it.
+    it("W4-COMPACT-FAIL a turn that failed after its prompt was taken leaves the recovery line for the next turn", async () => {
+      process.env.FAKE_CODEX_DUMP = join(scratch, "dump.json");
+      const modeFile = join(scratch, "mode.txt");
+      process.env.FAKE_CODEX_MODE_FILE = modeFile;
+      onTestFinished(() => { delete process.env.FAKE_CODEX_MODE_FILE; });
+      writeFileSync(modeFile, "happy");
+      await create();
+      const sentTexts: string[] = [];
+      const run = async (text: string, ok: boolean, engineCommand?: { name: string; args: string }) => {
+        const sent = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-compact-fail", text, ...engineCommand ? { engineCommand } : {} });
+        expect(await recorder.until((e: any) => e.type === "turn.completed" && e.turnId === sent.turnId)).toMatchObject({ ok });
+        if (!ok || engineCommand) return;
+        const last = calls().filter(call => call.method === "turn/start").at(-1)!;
+        sentTexts.push(String(last.params.input.find((item: { type: string }) => item.type === "text")?.text ?? ""));
+      };
+      await run("/compact", true, { name: "compact", args: "" });
+      writeFileSync(modeFile, "limit-text");
+      await run("failed question", false);
+      writeFileSync(modeFile, "happy");
+      await run("second question", true);
+      await run("third question", true);
+      const recovery = /\[This engine compacted its context since your last reply, so earlier details may be summarized or missing\. Murage keeps the full record: before relying on an earlier detail, look it up with memory_search or thread_search when those tools are available, and if you cannot, tell the user you only have part of the history\.\]\n\n/;
+      expect(sentTexts.map(text => recovery.test(text))).toEqual([true, false]);
+    });
+
+    // q1024-memtruth (Astra b8b37e13eb High): a replay into a fresh thread carries the conversation, not the recovery line, so it never
+    // spends a pending compaction mark; the next written prompt still carries the line.
+    it("W4-COMPACT-REPLAY a replay turn after /compact leaves the recovery line for the next turn", async () => {
+      process.env.FAKE_CODEX_DUMP = join(scratch, "dump.json");
+      await create();
+      const sentTexts: string[] = [];
+      const run = async (text: string, extra: Record<string, unknown> = {}) => {
+        const sent = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-compact-replay", text, ...extra });
+        expect(await recorder.until((e: any) => e.type === "turn.completed" && e.turnId === sent.turnId)).toMatchObject({ ok: true });
+        if (extra.engineCommand) return;
+        const last = calls().filter(call => call.method === "turn/start").at(-1)!;
+        sentTexts.push(String(last.params.input.find((item: { type: string }) => item.type === "text")?.text ?? ""));
+      };
+      await run("/compact", { engineCommand: { name: "compact", args: "" } });
+      await run("replayed question", { resumeCursor: "gone-thread", transcript: [{ role: "user", text: "Remember ALPHA." }, { role: "assistant", text: "Remembered." }] });
+      await run("next question");
+      // the second turn really was a replay (the setup this row needs), and the line went to the first prompt after it
+      expect(sentTexts[0]).toMatch(/could not be restored[\s\S]*replayed question$/);
+      const recovery = /\[This engine compacted its context since your last reply, so earlier details may be summarized or missing\. Murage keeps the full record: before relying on an earlier detail, look it up with memory_search or thread_search when those tools are available, and if you cannot, tell the user you only have part of the history\.\]\n\n/;
+      expect(sentTexts.map(text => recovery.test(text))).toEqual([false, true]);
+    });
+
+    // q1024-memtruth (Astra/Fable High): the mark outlives a Murage restart, so the compacted native session resumed afterwards is told.
+    it("W4-COMPACT-RESTART a restart between /compact and the next turn keeps the recovery line", async () => {
+      process.env.FAKE_CODEX_DUMP = join(scratch, "dump.json");
+      await create();
+      const first = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-compact-restart", text: "/compact", engineCommand: { name: "compact", args: "" } });
+      expect(await recorder.until((e: any) => e.type === "turn.completed" && e.turnId === first.turnId)).toMatchObject({ ok: true });
+      recorder.stop();
+      await instance.dispose();
+      // what a new process reads: the mark is on disk once this one is gone
+      const marksFile = join(DATA_DIR, "engine-compaction-marks.json");
+      const onDisk = existsSync(marksFile) ? Object.keys(JSON.parse(readFileSync(marksFile, "utf8")) as object) : [];
+      await create();
+      const next = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-compact-restart", text: "after restart", resumeCursor: "codex-thread-1" });
+      expect(await recorder.until((e: any) => e.type === "turn.completed" && e.turnId === next.turnId)).toMatchObject({ ok: true });
+      const sent = String(calls().filter(call => call.method === "turn/start").at(-1)!.params.input.find((item: { type: string }) => item.type === "text")?.text ?? "");
+      expect(sent).toMatch(/after restart$/);
+      expect(/\[This engine compacted its context since your last reply, so earlier details may be summarized or missing\. Murage keeps the full record: before relying on an earlier detail, look it up with memory_search or thread_search when those tools are available, and if you cannot, tell the user you only have part of the history\.\]\n\n/.test(sent)).toBe(true);
+      expect(onDisk).toContain("t-compact-restart");
+    });
+
+    // q1024-memtruth (Astra 9b11d75935 High): a Stop settles the carrying turn ok as "cancelled"; it never completed, so the line stays.
+    it("W4-COMPACT-STOP a stopped turn that carried the recovery line leaves it for the next turn", async () => {
+      process.env.FAKE_CODEX_DUMP = join(scratch, "dump.json");
+      const modeFile = join(scratch, "mode-stop.txt");
+      process.env.FAKE_CODEX_MODE_FILE = modeFile;
+      onTestFinished(() => { delete process.env.FAKE_CODEX_MODE_FILE; });
+      writeFileSync(modeFile, "happy");
+      await create();
+      const compact = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-compact-stop", text: "/compact", engineCommand: { name: "compact", args: "" } });
+      expect(await recorder.until((e: any) => e.type === "turn.completed" && e.turnId === compact.turnId)).toMatchObject({ ok: true });
+      writeFileSync(modeFile, "tool-hold");
+      const held = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-compact-stop", text: "held question" });
+      await recorder.until((e) => e.type === "item.started" && e.turnId === held.turnId && JSON.stringify(e).includes("sleep 3600"));
+      await instance.adapter.interruptTurn("t-compact-stop");
+      expect(await recorder.until((e: any) => e.type === "turn.completed" && e.turnId === held.turnId)).toMatchObject({ stopReason: "cancelled" });
+      writeFileSync(modeFile, "happy");
+      const next = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-compact-stop", text: "next question" });
+      expect(await recorder.until((e: any) => e.type === "turn.completed" && e.turnId === next.turnId)).toMatchObject({ ok: true });
+      const sent = String(calls().filter(call => call.method === "turn/start").at(-1)!.params.input.find((item: { type: string }) => item.type === "text")?.text ?? "");
+      expect(sent).toMatch(/next question$/);
+      expect(/\[This engine compacted its context since your last reply, so earlier details may be summarized or missing\. Murage keeps the full record: before relying on an earlier detail, look it up with memory_search or thread_search when those tools are available, and if you cannot, tell the user you only have part of the history\.\]\n\n/.test(sent)).toBe(true);
+    }, 30_000);
+
     it("runs a skill as turn/start carrying the skill", async () => {
       process.env.FAKE_CODEX_SKILLS = JSON.stringify([SKILL]);
       process.env.FAKE_CODEX_DUMP = join(scratch, "dump.json");
@@ -561,7 +680,7 @@ describe("CodexDriver turns (fake app-server)", () => {
     expect(methods).toEqual(["initialize", "initialized", "thread/start", "skills/list", "turn/start"]);
     // persona rides in front of the prompt text — codex has no system slot
     const turnStart = seen.calls.at(-1);
-    expect(turnStart.params.input[0].text).toBe(`You are Testy.\n\n${TURN_ASK_RULES}\n\nlist files`);
+    expect(turnStart.params.input[0].text).toBe(`You are Testy.\n\n${TURN_ASK_FENCE_RULES}\n\nlist files`);
     const threadStart = seen.calls.find((c: { method: string }) => c.method === "thread/start");
     expect(threadStart.params).toMatchObject({ model: "gpt-5.6-sol", modelProvider: "openai" });
   });
@@ -1299,7 +1418,6 @@ describe("CodexDriver turns (fake app-server)", () => {
             MURAGE_BOT_ID: "captain",
             MURAGE_THREAD_ID: "t-agents",
             MURAGE_COMMS_TOKEN: "peer-comms-secret",
-            MURAGE_TURN_DEPTH: "0",
           },
         },
       },
@@ -1458,7 +1576,7 @@ describe("CodexDriver turns (fake app-server)", () => {
     });
     await recorder.until((e) => e.type === "turn.completed");
     const calls = JSON.parse(readFileSync(dump, "utf8")).calls as Array<{ method: string; params: any }>;
-    expect(calls.find((c) => c.method === "turn/start")!.params.input[0].text).toBe(`${TURN_ASK_RULES}\n\nagain`);
+    expect(calls.find((c) => c.method === "turn/start")!.params.input[0].text).toBe(`${TURN_ASK_FENCE_RULES}\n\nagain`);
   });
 
   it("on a Cloud home names the bot, renders the resumed thread's policy and resumes under the start policy", async () => {
@@ -2030,7 +2148,7 @@ describe("CodexDriver turns (fake app-server)", () => {
     const agentsMount = {
       command: process.execPath,
       args: [fileURLToPath(new URL("../testing/fake-idle-mcp.mjs", import.meta.url))],
-      env: { ELECTRON_RUN_AS_NODE: "1", MURAGE_HARNESS_URL: "http://127.0.0.1:8799", MURAGE_BOT_ID: "captain", MURAGE_THREAD_ID: "t", MURAGE_COMMS_TOKEN: "peer", MURAGE_TURN_DEPTH: "0" },
+      env: { ELECTRON_RUN_AS_NODE: "1", MURAGE_HARNESS_URL: "http://127.0.0.1:8799", MURAGE_BOT_ID: "captain", MURAGE_THREAD_ID: "t", MURAGE_COMMS_TOKEN: "peer" },
     };
     const mcpAsk = (serverName: string, meta: Record<string, unknown>) => {
       process.env.FAKE_CODEX_APPROVAL = JSON.stringify({
@@ -2999,7 +3117,7 @@ describe("CodexDriver turns (fake app-server)", () => {
     const seen = JSON.parse(readFileSync(dump, "utf8"));
     const turnStart = seen.calls.find((c: any) => c.method === "turn/start");
     expect(turnStart.params.input).toEqual([
-      { type: "text", text: `${TURN_ASK_RULES}\n\nwhat is this` },
+      { type: "text", text: `${TURN_ASK_FENCE_RULES}\n\nwhat is this` },
       { type: "image", url: `data:image/png;base64,${data}` },
     ]);
     expect(instance.adapter.capabilities.imagesInline).toBe(true);
@@ -3015,7 +3133,7 @@ describe("CodexDriver turns (fake app-server)", () => {
 
     const seen = JSON.parse(readFileSync(dump, "utf8"));
     const turnStart = seen.calls.find((c: any) => c.method === "turn/start");
-    expect(turnStart.params.input).toEqual([{ type: "text", text: `${TURN_ASK_RULES}\n\nhi` }]);
+    expect(turnStart.params.input).toEqual([{ type: "text", text: `${TURN_ASK_FENCE_RULES}\n\nhi` }]);
   });
 
   it("sends no effort key when the turn has none", async () => {
@@ -3704,6 +3822,41 @@ describe("Codex PreToolUse gate (fake app-server)", () => {
     expect(dump.argv.join(" ")).toMatch(/shell_environment_policy\.set=\{[^}]*PAGER="cat"/);
     expect(dump.env.PAGER).toBe("cat");
   });
+
+  // q1024-toolgaps M1 (OPUS :11744 H1, ASTRA :11957), on the real driver: the bot's Tools switches become the agents mount's
+  // MURAGE_TOOLS_HIDDEN exactly as index.ts agentsIntegration builds it, the turn is bound, the fake app-server runs the generated hook
+  // script, and the hook log holds the words Codex hands the model for a native web call and for the ChatGPT apps web tool. Those words
+  // name every web tool the bot still has and never one its switches hide.
+  const WEB_SWITCH_ROWS: Array<{ toolsOff: string[]; hidden: string[]; offered: string[] }> = [
+    { toolsOff: [], hidden: [], offered: ["web_search", "web_read"] },
+    { toolsOff: ["web_search"], hidden: ["web_search"], offered: ["web_read"] },
+    { toolsOff: ["web_read"], hidden: ["web_read"], offered: ["web_search"] },
+    { toolsOff: ["web_search", "web_read"], hidden: ["web_search", "web_read"], offered: [] },
+  ];
+  const WEB_CALLS = [
+    { site: "native web name", call: { kind: "other", id: "w1", name: "web__run", input: {} } },
+    { site: "ChatGPT apps web tool", call: { kind: "mcp", id: "w1", server: "codex_apps", tool: "search_service__web_run", input: {} } },
+  ];
+  for (const { site, call } of WEB_CALLS) for (const row of WEB_SWITCH_ROWS) {
+    it(`q1024-toolgaps M1: ${site}, Tools switches off [${row.toolsOff.join(", ")}]: the model is told only the web tools the bot has`, async () => {
+      await create();
+      const hiddenSet = hiddenToolNames({}, { id: "bot-web", toolsOff: row.toolsOff });
+      expect([...hiddenSet].filter((name) => name.startsWith("web_")).sort()).toEqual([...row.hidden].sort());
+      const agents = { ...AGENTS, env: { MURAGE_TOOLS_HIDDEN: JSON.stringify([...hiddenSet]) } };
+      const r = await run(`t-web-${site.length}-${row.toolsOff.length}-${row.hidden[0] ?? "none"}`, [call], () => ({ behavior: "deny", message: "no" }), { integrations: { agents } });
+      expect(r.done).toMatchObject({ ok: true });
+      const w1 = r.dump().hookLog.find((h: any) => h.id === "w1"), told = String(w1?.reason ?? "");
+      const named = (tool: string) => new RegExp(`(?<![A-Za-z0-9])${tool}(?![A-Za-z0-9_])`).test(told);
+      const wrong = [
+        ...row.hidden.filter(named).map((tool) => `names hidden ${tool}`),
+        ...row.offered.filter((tool) => !told.includes(`mcp__agents__${tool}`)).map((tool) => `does not offer ${tool}`),
+        ...(row.hidden.length && !told.includes("switched off for this bot in Settings (Tools)") ? ["does not say what is switched off"] : []),
+      ];
+      expect(wrong, `told: ${told}`).toEqual([]);
+      expect(w1).toMatchObject({ verdict: "deny" });
+      expect(r.opened).toEqual([]);
+    });
+  }
 
   // T86 and T103, Codex half
   it("an unbound turn that mounts agents is refused before any launch, so a mounted Codex gate turn is always a bound one (this suite binds every turn that does not state releaseBinding: null)", async () => {

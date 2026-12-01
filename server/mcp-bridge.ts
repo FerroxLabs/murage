@@ -157,7 +157,8 @@ export function createInactivityWatchdog(options: {
 export interface BridgeOptions {
   releaseRole?: "containerMcp" | "vpsContainerMcp" | "vpsRelayMcp" | "wipeMcp";
   /** q1022-connparity: how long the owner's server may take to answer `initialize` before it is dropped. Only a
-   * Settings Test with first-run patience sets it (mcp-wipe-proxy.ts); a chat keeps BRIDGE_START_MS. */
+   * Settings Test with first-run patience sets it (mcp-wipe-proxy.ts); a chat keeps BRIDGE_START_MS unless its engine waits
+   * longer for a starting server (GH22, custom-mcp-mounts.ts wipeStartMs: Fuigo's 30 s gives 25 s). */
   startMs?: number;
   command: string;
   args: string[];

@@ -236,7 +236,7 @@ const INTERNAL_ONLY: Record<string, string> = {
   "shared/connected-app-readonly.ts": "the service's tool id",
   "shared/engine-switch.ts": "a capability key",
   "src/components/PluginsPanel.tsx": "an error code",
-  "src/components/SettingsPanel.tsx": "a settings section id",
+  "src/components/bot-pages/context.tsx": "a bot field name in the PATCH key type (moved out of SettingsPanel.tsx)",
   "src/state/bot-patch-queue.ts": "a bot field name",
   "src/state/store.tsx": "a config section id",
 };

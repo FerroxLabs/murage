@@ -27,7 +27,7 @@ it("requested search still respects its own measured writing backoff", () => {
   vi.useFakeTimers(); vi.setSystemTime(0);
   const budget = new IoBudget({ read: () => ({ at: Date.now(), fsWriteBlocks: 0, cpuMicros: 0 }), isIdle: () => true, systemOverloaded: () => null, log: () => {} });
   budget.start(); cleanup.push(() => budget.stop());
-  budget.noteBytes("search-index", 2 * MB); vi.advanceTimersByTime(60_000);
+  budget.noteBytes("search-index", 5 * MB); vi.advanceTimersByTime(60_000); // (idle bar 4 MiB, MAIN-RULING 2026-11-30T20:14:18Z: was 2 MB against 1)
   expect(budget.deferredForMs("search-index", { requested: true })).toBeGreaterThan(0);
 });
 async function projection(count: number, reset = false) {

@@ -49,3 +49,11 @@ it("keeps a message's choice separate from another message", () => {
   expect(container.querySelectorAll("pre")).toHaveLength(1);
   expect(container.querySelector("strong")?.textContent).toBe("Second");
 });
+it("a plain reply carries no label; formatted source still does", () => {
+  const plain = mount(h(RawMarkdownToggle, { text: "I'm a test bot. I run on the Claude engine." }));
+  expect(plain.container.querySelector("button")).toBeNull();
+  expect(plain.container.textContent).not.toContain("Markdown text");
+  cleanup();
+  const formatted = mount(h(RawMarkdownToggle, { text: "A **bold** claim" }));
+  expect(formatted.container.querySelector("button")?.textContent).toBe("Markdown text");
+});

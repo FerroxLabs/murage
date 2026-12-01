@@ -63,7 +63,7 @@ const permission = { type: "request.opened", requestType: "permission", requestI
   toolKind: LABEL, toolIdentity: { namespace: LABEL, name: LABEL, kind: LABEL },
   filePaths: [LABEL], toolResultDirs: [LABEL], folderTrust: { key: RAW, folder: LABEL, sources: [LABEL] },
   toolCall: { name: RAW, input: { original: RAW } }, execEnv: { ORIGINAL: RAW }, mcpMounts: [{ private: RAW }] };
-// Every concrete (type,itemType/streamKind/requestType) row in M01–M29.
+// Every concrete (type,itemType/streamKind/requestType) row in M01–M30.
 // These fixtures test unadmitted intake: absence of host authority must mask
 // text even when a provider supplies familiar structural names or well-shaped IDs.
 const MANIFEST = [
@@ -95,7 +95,8 @@ const MANIFEST = [
   ["M26", { type: "thread.token-usage.updated", input: 1, output: 2 }],
   ["M27", { type: "turn.served-model", routed: LABEL, requested: LABEL }],
   ["M28", { type: "runtime.error", message: LABEL, details: LABEL, errorKind: LABEL, engineCode: LABEL, gatewayCode: LABEL, localFailureEngine: LABEL, providerError: { providerSaid: LABEL, providerTeam: LABEL }, diagnostic: { method: RAW } }],
-  ["M29", { type: "unknown.provider.variant", [UNKNOWN]: SECRET }],
+  ["M29", { type: "steer.unread", interjectionIds: [RAW] }],
+  ["M30", { type: "unknown.provider.variant", [UNKNOWN]: SECRET }],
 ] as const;
 
 // Compile-time coverage: adding a RuntimeEvent discriminator requires a row.
@@ -103,7 +104,7 @@ const VARIANTS = {
   "turn.diagnostic": true, "session.started": true, "turn.subtask": true, "session.exited": true,
   "turn.started": true, "turn.retrying": true, "turn.completed": true, "item.started": true,
   "item.updated": true, "item.completed": true, "content.delta": true, "content.reset": true,
-  "plan.updated": true, "engine.commands": true, "steer.confirmed": true, "question.async": true,
+  "plan.updated": true, "engine.commands": true, "steer.confirmed": true, "steer.unread": true, "question.async": true,
   "request.opened": true, "request.resolved": true, "thread.token-usage.updated": true,
   "turn.served-model": true, "runtime.error": true,
 } satisfies Record<RuntimeEvent["type"], true>;
@@ -173,7 +174,7 @@ const localSinkWitnesses:Record<string,()=>unknown>={
 };
 
 it("manifest.exhaustive", () => {
-  expect(MANIFEST.map(([id]) => id)).toEqual(Array.from({ length: 29 }, (_, n) => `M${String(n + 1).padStart(2, "0")}`));
+  expect(MANIFEST.map(([id]) => id)).toEqual(Array.from({ length: 30 }, (_, n) => `M${String(n + 1).padStart(2, "0")}`));
   expect([...new Set(MANIFEST.slice(0, -1).map(([, row]) => row.type))].sort()).toEqual(Object.keys(VARIANTS).sort());
 });
 

@@ -75,6 +75,21 @@ export interface RemoteMountContext {
   harnessUrl: string;
   /** This turn's "mcp" capability token. Called once per turn, and only when a link server is mounted. */
   token: () => string;
+  /** GH22: the turn's engine's own start bound for a handed server (capabilities.mcpStartTimeoutMs); absent on a Settings Test. */
+  engineStartTimeoutMs?: number;
+}
+
+/** GH22: how much earlier than the engine's own start bound the wrapper lets a slow server go, so the engine never times the
+ * wrapper out first (the same margin as the 10 s window under the Claude CLI's 15 s). */
+export const WIPE_START_MARGIN_MS = 5_000;
+/** GH22: how long a chat lets the owner's command server take to answer `initialize` before the wipe wrapper lets it go
+ * (mcp-bridge.ts startMs). A connector stays optional: one that does not answer in time is let go and the turn runs without it,
+ * as before; it only stops being let go long before the engine itself would. Undefined (the wrapper's own 10 s) unless the
+ * engine names a longer bound; never more than 30 s. */
+export function wipeStartMs(engineStartTimeoutMs: number | undefined): number | undefined {
+  if (engineStartTimeoutMs === undefined || !Number.isSafeInteger(engineStartTimeoutMs)) return undefined;
+  const ms = engineStartTimeoutMs - WIPE_START_MARGIN_MS;
+  return ms > 10_000 && ms <= 30_000 ? ms : undefined;
 }
 
 /** The mount for one link server: the proxy, named in argv (Codex shares one
@@ -95,8 +110,9 @@ export function buildRemoteMount(name: string, context: RemoteMountContext, toke
 export function customIntegrations(cfg: AppConfig, context: RemoteMountContext): Record<string, CustomMountInput> | undefined {
   const { stdio, remote } = customMcpServerDescriptors(cfg);
   const out: Record<string, CustomMountInput> = {};
+  const startMs = wipeStartMs(context.engineStartTimeoutMs);
   for (const [name, server] of Object.entries(stdio)) out[name] = context.wipeProxyPath ? {
-    command:context.execPath,args:[context.wipeProxyPath,name,JSON.stringify({command:server.command,args:server.args})],env:server.env,
+    command:context.execPath,args:[context.wipeProxyPath,name,JSON.stringify({command:server.command,args:server.args,...(startMs?{startMs}:{})})],env:server.env,
     harnessEnv:{ELECTRON_RUN_AS_NODE:"1",MURAGE_HARNESS_URL:context.harnessUrl,MURAGE_MCP_TOKEN:context.token(),MURAGE_MCP_WIPE_METADATA:"1"},
   } : server;
   const remoteNames = Object.keys(remote);

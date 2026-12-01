@@ -97,6 +97,9 @@ export const BROWSER_COMMAND_BOUND_MS = 20_000;
  * first launch after an idle exit, when the OS checks the bundled Chrome
  * again, and 20 s was not enough there. 60 s leaves that room. */
 export const BROWSER_START_BOUND_MS = 60_000;
+/** `get cdp-url` is the cheap probe a turn waits on: a launch that has not answered in this long is stopped (the daemon it
+ * started keeps going), so the turn's retry finds it starting or running instead of waiting the full start bound. */
+export const CDP_URL_START_BOUND_MS = 20_000;
 /** Cloud home: while the browser is in use, the relay checks at most this often whether its browser host
  * restarted (a new restore generation) without the relay knowing, e.g. after an idle exit. */
 export const CLOUD_RESTORE_REFRESH_MS = 60_000;
@@ -105,7 +108,7 @@ export const CLOUD_RESTORE_SUSPECT_MS = 5_000;
 export type NativeBrowserOptions = {
   /** Recovery must receive an acknowledgement even when this relay never launched anything. */
   closeOnly?: boolean;
-  commandBoundMs?: number; startBoundMs?: number;
+  commandBoundMs?: number; startBoundMs?: number; cdpUrlStartBoundMs?: number;
   /** Arguments placed before the engine's own, for an engine run through an
    * interpreter (a test runs a script with process.execPath on every OS). */
   cliPrefix?: string[];
@@ -183,6 +186,7 @@ export function windowsDaemonStopDecision(entry: Pick<NativeProcess, "exe" | "st
 export function createNativeBrowser(spec: AgentBrowserSpec, options: NativeBrowserOptions = {}): NativeBrowser {
   const commandBoundMs = options.commandBoundMs ?? BROWSER_COMMAND_BOUND_MS;
   const startBoundMs = options.startBoundMs ?? BROWSER_START_BOUND_MS;
+  const cdpUrlStartBoundMs = options.cdpUrlStartBoundMs ?? CDP_URL_START_BOUND_MS;
   let client: EngineClient | undefined;
   let socket: WebSocket | undefined;
   let initialized: Promise<void> | undefined;
@@ -440,7 +444,7 @@ export function createNativeBrowser(spec: AgentBrowserSpec, options: NativeBrows
     // No daemon for this session yet (first use, or after its idle exit): this
     // command starts Chrome and restores the session, so it gets the start bound.
     const starting = !attached && !cloud && sessionPid() === null;
-    const bound = attached ? USER_CHROME_ALLOW_WAIT_MS : starting ? startBoundMs : commandBoundMs;
+    const bound = attached ? USER_CHROME_ALLOW_WAIT_MS : starting ? (args[0] === "get" && args[1] === "cdp-url" ? Math.min(startBoundMs, cdpUrlStartBoundMs) : startBoundMs) : commandBoundMs;
     const started = Date.now();
     const child = spawnCloudBrowser(["--json", ...args], spec.env) ?? spawn(spec.command, [...(options.cliPrefix ?? []), "--json", ...args], withHideInherit({ env: spec.env, cwd: spec.env.HOME, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] }));
     commands.add(child); child.once("close", () => commands.delete(child));

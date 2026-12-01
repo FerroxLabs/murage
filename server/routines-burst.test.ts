@@ -157,28 +157,11 @@ describe("routine bursts at the top of the hour", () => {
     expect([...runsPerRoutine(second.manager).values()].every(count => count === 1)).toBe(true);
   });
 
-  it("waits for the owner (owner-first gate) and keeps the run queued, not missed", async () => {
-    let ownerBusy = true;
-    const asked: number[] = [];
-    const h = fleet({ admitAutomatic: run => { asked.push(run.scheduledFor); return !ownerBusy; } });
-    addRoutines(h.manager, 5);
-    h.setNow(TOP);
-    await h.manager.tick();
-    expect(h.started).toHaveLength(0);
-    expect(asked.every(at => at === TOP)).toBe(true);
-    expect(h.manager.listRuns().filter(run => run.status === "queued")).toHaveLength(5);
-    h.setNow(TOP + 10_000);
-    await h.manager.tick();
-    expect(h.started).toHaveLength(0);
-    ownerBusy = false;
-    h.setNow(TOP + 20_000);
-    await h.manager.tick();
-    expect(h.started).toHaveLength(5);
-    expect([...runsPerRoutine(h.manager).values()].every(count => count === 1)).toBe(true);
-  });
+  // 1.0.24 (Sean): the owner-first gate no longer holds routines (it held one 5.8 hours while he typed elsewhere);
+  // the booted witness is routine-owner-elsewhere-1024-api.test.ts, and the old "waits for the owner" case is gone with the gate.
 
   it("manual runs are the owner's own: neither capped nor held", async () => {
-    const h = fleet({ maxConcurrentAutomaticRuns: 1, admitAutomatic: () => false });
+    const h = fleet({ maxConcurrentAutomaticRuns: 1 });
     const [a, b] = addRoutines(h.manager, 2, TOP + 3_600_000);
     h.manager.runNow(a!.id); h.manager.runNow(b!.id);
     await h.manager.tick();
@@ -231,9 +214,8 @@ describe("routine bursts at the top of the hour", () => {
     expect(queued.every(run => run.scheduledFor >= newestStart)).toBe(true);
   });
 
-  it("a run held back past the aging bound gets past the cap (up to twice the cap), and the gate is told how long it waited", async () => {
-    const waited: number[] = [];
-    const h = fleet({ maxConcurrentAutomaticRuns: 1, automaticAgingMs: 120_000, admitAutomatic: (_run, waitedMs) => { waited.push(waitedMs); return true; } });
+  it("a run held back past the aging bound gets past the cap (up to twice the cap)", async () => {
+    const h = fleet({ maxConcurrentAutomaticRuns: 1, automaticAgingMs: 120_000 });
     const [first] = addRoutines(h.manager, 1, TOP);
     h.setNow(TOP);
     await h.manager.tick();
@@ -248,7 +230,6 @@ describe("routine bursts at the top of the hour", () => {
     h.setNow(TOP + 10_000 + 120_000);
     await h.manager.tick();
     expect(h.started).toHaveLength(2);
-    expect(waited.at(-1)).toBe(120_000);
     expect(h.manager.listRuns().filter(run => run.status === "running").map(run => run.routineId).sort()).toEqual([first!.id, second!.id].sort());
     // a third run, also aged, finds twice the cap taken and waits
     addRoutines(h.manager, 1, TOP + 140_000);
@@ -259,9 +240,8 @@ describe("routine bursts at the top of the hour", () => {
 
   // Round 2: the 120 s is elapsed time. A Mac asleep moves the wall clock and not the monotonic one; a relaunch must not reset it.
   it("sleep counts toward the aging bound (the wall clock moved while the monotonic clock did not)", async () => {
-    const waited: number[] = [];
     let mono = 0;
-    const h = fleet({ maxConcurrentAutomaticRuns: 1, automaticAgingMs: 120_000, monotonicNow: () => mono, admitAutomatic: (_run, waitedMs) => { waited.push(waitedMs); return true; } });
+    const h = fleet({ maxConcurrentAutomaticRuns: 1, automaticAgingMs: 120_000, monotonicNow: () => mono });
     addRoutines(h.manager, 1, TOP);
     h.setNow(TOP); await h.manager.tick();
     expect(h.started).toHaveLength(1);
@@ -271,7 +251,6 @@ describe("routine bursts at the top of the hour", () => {
     h.setNow(TOP + 10_000 + 200_000); mono += 1_000; // the lid was closed for 200 s
     await h.manager.tick();
     expect(h.started).toHaveLength(2);
-    expect(waited.at(-1)).toBeGreaterThanOrEqual(120_000);
   });
 
   it("a wall clock set back adds nothing, and the monotonic wait still counts", async () => {
@@ -290,39 +269,32 @@ describe("routine bursts at the top of the hour", () => {
   it("a relaunch keeps the wait a queued run had, short of the aging bound", async () => {
     const dir = mkdtempSync(join(tmpdir(), "murage-burst-")); dirs.push(dir);
     const file = join(dir, "routines.json");
-    let now = START;
-    const base = (waits: number[]): RoutineManagerOptions => ({ file, now: () => now, botState: () => "ready", createTask: () => ({ threadId: "t" }), startTurn: async () => {},
-      maxConcurrentAutomaticRuns: 4, automaticAgingMs: 120_000, admitAutomatic: (_run, waitedMs) => { waits.push(waitedMs); return false; } });
-    const first: number[] = [];
-    const a = new RoutineManager(base(first));
+    let now = START, started = 0;
+    // one project execution holds the whole cap of 1, before and after the relaunch
+    const base = (): RoutineManagerOptions => ({ file, now: () => now, botState: () => "ready", createTask: () => ({ threadId: "t" }), startTurn: async () => { started++; },
+      maxConcurrentAutomaticRuns: 1, automaticAgingMs: 120_000, activeProjectRoutineRuns: () => 1 });
+    const a = new RoutineManager(base());
     addRoutines(a, 1, TOP);
     now = TOP; await a.tick();
     now = TOP + 100_000; await a.tick();
-    expect(first.at(-1)).toBe(100_000);
+    expect(started).toBe(0);
     now = TOP + 105_000; // the app was quit and opened again
-    const second: number[] = [];
-    const b = new RoutineManager(base(second));
+    const b = new RoutineManager(base());
     await b.tick();
-    expect(second[0]).toBeGreaterThanOrEqual(100_000);
-    expect(second[0]).toBeLessThan(120_000);
+    expect(started).toBe(0); // short of the bound: not aged at once
+    now = TOP + 120_000; await b.tick();
+    expect(started).toBe(1); // 105 s carried + 15 s: aged past the cap
   });
 
-  // Review finding 4: projectRoutine() delivered and continued before the cap and the owner-first gate.
-  it("project routines ask the gate and the cap before delivery, and active project work counts against the cap", async () => {
-    let admit = false, projectActive = 0;
-    const asked: string[] = [];
+  // Review finding 4: projectRoutine() delivered and continued before the cap.
+  it("project routines take the cap before delivery, and active project work counts against the cap", async () => {
+    let projectActive = 0;
     const delivered: string[] = [];
     const h = fleet({ maxConcurrentAutomaticRuns: 2, goalState: () => "ready", activeProjectRoutineRuns: () => projectActive,
-      admitAutomatic: run => { asked.push(run.id); return admit; },
       projectRoutine: run => { delivered.push(run.id); projectActive++; return { threadId: "project-chat" }; } });
     for (let index = 0; index < 5; index++) h.manager.create({ name: `Project ${index}`, prompt: "check", target: "room-goal", botId: "chief-1", groupId: "room-1",
       schedule: { type: "once", at: TOP } });
     h.setNow(TOP);
-    await h.manager.tick();
-    expect(delivered).toHaveLength(0);
-    expect(asked.length).toBeGreaterThan(0);
-    admit = true;
-    h.setNow(TOP + 1_000);
     await h.manager.tick();
     expect(delivered).toHaveLength(2); // the cap: two project executions are active
     h.setNow(TOP + 2_000);

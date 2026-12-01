@@ -7,7 +7,7 @@ import { createLineSplitter } from "../mcp-bridge.ts";
 import { proxyTransportLost, proxyFetch } from "../proxy-turn-release.ts";
 // No native ports, encryption keys, or engine paths cross the turn boundary.
 import type { Readable } from "node:stream";
-import { BuiltinFloorGate, floorToolResult, readBrowserRefusal } from "../browser-floor-builtin.ts";
+import { BuiltinFloorGate, builtinNoLimits, floorToolResult, readBrowserRefusal } from "../browser-floor-builtin.ts";
 import { BROWSER_EXTENSION_CALL_TIMEOUT_MS } from "../../shared/browser-extension-protocol.ts";
 import { turnSecret, turnSecretWired } from "../turn-credential.ts";
 export async function runUnifiedBrowserProxy(env: NodeJS.ProcessEnv = process.env, options: { transport?: "builtin" | "extension"; input?: Readable } = {}) {
@@ -23,7 +23,6 @@ export async function runUnifiedBrowserProxy(env: NodeJS.ProcessEnv = process.en
   const callTimeout = transport === "extension" ? BROWSER_EXTENSION_CALL_TIMEOUT_MS : Math.min(600_000, Math.max(60_000, Number(env.MURAGE_BROWSER_CALL_TIMEOUT_MS) || 60_000));
   const lines: string[] = [];
   const splitter = createLineSplitter(line => lines.push(line));
-  const gate = transport === "builtin" ? new BuiltinFloorGate() : undefined;
   const forward = async (method: string | undefined, params: Record<string, unknown> | undefined): Promise<unknown> => {
     const response = await proxyFetch("unifiedBrowser", url, { method: "POST", headers: { authorization: `Bearer ${turnSecret("MURAGE_CONTROL_TOKEN", env)}`, "content-type": "application/json" }, body: JSON.stringify({ method, params }), redirect: "error", signal: AbortSignal.timeout(callTimeout) });
     if (!response.ok) { throw Object.assign(new Error(), { refusal: await readBrowserRefusal(response), lostReason: `http-${response.status}` }); }
@@ -34,6 +33,8 @@ export async function runUnifiedBrowserProxy(env: NodeJS.ProcessEnv = process.en
     finally { reader.releaseLock(); }
     try { return JSON.parse(Buffer.concat(chunks).toString()); } catch { throw Object.assign(new Error(), { lostReason: "decode" }); }
   };
+  // The flag only says the mount was made for an owner at No limits; the host re-reads the live policy and marks on every held step.
+  const gate = transport === "builtin" ? new BuiltinFloorGate(builtinNoLimits(env), async () => ((await forward("murage/floor-lift", {})) as { lift?: unknown })?.lift === true) : undefined;
   const drain = async () => {
     for (const line of lines.splice(0)) {
       let rpc: { id?: number | string; method?: string; params?: Record<string, unknown> };

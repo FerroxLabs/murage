@@ -22,7 +22,10 @@ import { stopDataWriters } from "./data-writers.ts";
 import { appendMessage, closeMessageDb } from "./message-db.ts";
 import { maintainLineageStorage } from "./memory/root-set-compaction.ts";
 import type { Message } from "./store.ts";
-import { checkpointPassive, readWalHeader, scrubWalAfterDelete, settleWal, startWalMaintenance, stopWalMaintenance, walMark, walMaintenanceReady, walMaintenanceTestHooks, walScrubPending, walScrubbed, type WalPass } from "./wal-maintenance.ts";
+import { checkpointPassive, readWalHeader, scrubWalAfterDelete, settleWal, startWalMaintenance, stopWalMaintenance, walMark, walMaintenanceReady, walMaintenanceTestHooks, walScrubPending, walScrubbed, WAL_PACE, type WalPass } from "./wal-maintenance.ts";
+// 1.0.22 q1022-sqlite item 2: this suite proves the pre-1.0.22 timed rules (a pass DUE_MS after the last one, a restarted log is work); the
+// quiet cadence that replaced them for production is proven in sqlite-cost-items12-1022.test.ts W2. Workers here get the old pace.
+WAL_PACE.quietMs = 0;
 import { installWalBarrier } from "./testing/wal-barrier.ts";
 import { searchCleanupPending, stopSearchIndex } from "./message-search-index.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
@@ -32,6 +35,14 @@ const barrier = installWalBarrier();
 const messagesFile = () => join(DATA_DIR, "messages.db");
 const walFile = () => `${messagesFile()}-wal`;
 const fileHas = (file: string, text: string) => existsSync(file) && readFileSync(file).includes(text);
+/** 1.0.22 (q1022-sqlite): true while any whole frame in the log carries `mark`'s salts (a frame of that generation is still in the file). */
+const walHasGeneration = (file: string, mark: ReturnType<typeof walMark>) => {
+  if (!mark || mark === "unknown" || !existsSync(file)) return mark === "unknown";
+  const bytes = readFileSync(file); if (bytes.length < 32) return false;
+  const frame = 24 + bytes.readUInt32BE(8);
+  for (let at = 32; at + frame <= bytes.length; at += frame) if (bytes.readUInt32BE(at + 8) === mark.salt1 && bytes.readUInt32BE(at + 12) === mark.salt2) return true;
+  return false;
+};
 const unhandled: unknown[] = [];
 const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
 const message = (id: string, text: string): Message => ({ id, role: "user", kind: "text", text, at: Date.now() });
@@ -769,6 +780,7 @@ function stepPorts(db: DatabaseSync) {
     },
     journalSizeLimit: () => Number(db.prepare("PRAGMA journal_size_limit").get()!.journal_size_limit),
     pinJournalSizeLimit: () => { db.exec(`PRAGMA journal_size_limit=${JOURNAL_SIZE_LIMIT_BYTES}`); },
+    setJournalSizeLimit: (bytes: number) => { db.exec(`PRAGMA journal_size_limit=${bytes}`); }, // 1.0.22: as the server ports (database.ts)
   };
 }
 async function stepSettle() {
@@ -1550,7 +1562,7 @@ it("T-STEP-PIN work", { timeout: 60_000 }, async () => {
   const db = await stepReady();
   const limit = () => Number(db.prepare("PRAGMA journal_size_limit").get()!.journal_size_limit);
   const autocheckpoint = () => Number((db.prepare("PRAGMA wal_autocheckpoint").get() as Record<string, number>).wal_autocheckpoint);
-  expect(JOURNAL_SIZE_LIMIT_BYTES).toBe(0); // prod value, server/database.ts:429, applied at open (database.ts:295)
+  expect(JOURNAL_SIZE_LIMIT_BYTES).toBe(16 * 1024 * 1024); // prod value (1.0.22 MAIN-RULING SQLITE-1022 item 1b), applied at open in database.ts
   expect(limit()).toBe(JOURNAL_SIZE_LIMIT_BYTES);
   db.exec("PRAGMA journal_size_limit=-1");
   expect(await stopWalMaintenance()).toBe(true);
@@ -1852,7 +1864,10 @@ async function stepBurst(which: "a" | "b") {
     // REPORTED only: the 100 ms wall-clock budget is NOT asserted for either one-burst case.
     stepAssertBeats(result);
     expect(scrubbed).toBe(true);
-    expect(walScrubbed(walFile(), mark)).toBe(true);
+    // 1.0.22 MAIN-RULING SQLITE-1022 item 1b: the scrub proved the log clean (scrubbed); once the limit is back at 16 MiB a later ordinary
+    // restart may keep a tail of post-scrub frames, so "the last frame is the newest generation" no longer holds by itself. What the scrub
+    // guarantees is checked directly: no whole frame of the deleted (marked) generation is left, and (next lines) no deleted byte.
+    expect(walScrubbed(walFile(), mark) || !walHasGeneration(walFile(), mark), `frames of the deleted generation left: ${JSON.stringify({ mark, size: statSync(walFile()).size })}`).toBe(true);
     expect(fileHas(walFile(), canary)).toBe(false);
     expect(fileHas(messagesFile(), canary)).toBe(false);
     expect(passes.some(pass => pass.gen === gated.gen && pass.id === gated.passSeq && !pass.cancelled)).toBe(true);

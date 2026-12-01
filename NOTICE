@@ -50,7 +50,7 @@ Muse Code engine
 
 Murage talks to a Muse Code CLI the owner installs from Meta through the
 Muse Session Protocol SDK (https://github.com/meta-models/muse-code-sdk, npm
-package "@muse-code/sdk" 1.4.14), Copyright (c) Meta Platforms, Inc. and
+package "@muse-code/sdk" 1.4.25), Copyright (c) Meta Platforms, Inc. and
 affiliates, licensed under the MIT License (third_party/muse-code-sdk/
 LICENSE). The Muse Code CLI itself is not part of this distribution: Murage
 never ships, mirrors or installs it. Meta's terms apply to its use.
@@ -275,6 +275,51 @@ Behaviour taken from upstream, implemented independently in Murage code:
   These five behaviors were implemented from the lane brief without copying
   upstream source or tests. Upstream's server prefix was not taken. Merge
   identifiers above are the prefixes recorded in the offline brief.
+  OpenMausBot PR #4540
+    merge 15ee2b097776
+    Behaviour taken from upstream, implemented independently in Murage code.
+    Consume native allowance reports before diagnostics or turn-state handling.
+    Murage: server/drivers/claude.ts, server/drivers/claude-limit-intake.test.ts
+
+  OpenMausBot PR #6150
+    merge b28ce347f
+    Behaviour taken from upstream, implemented independently in Murage code.
+    Let a chat finish past 64 model rounds while retaining the per-turn tool
+    allowance, request fences, interruption, and nudge limits.
+    Murage: server/drivers/openai-chat.ts, server/drivers/openai-chat-tools.ts,
+    server/drivers/openai-chat-tools.test.ts
+
+  OpenMausBot PR #6410
+    merge 990a858ca
+    Behaviour taken from upstream, implemented independently in Murage code.
+    Preserve validated cached input and distinguish reported from partial totals
+    across OpenAI-compatible chat rounds and streamed retries.
+    Murage: server/drivers/openai-chat.ts, server/runtime-event-out.ts,
+    shared/prompt-cache-usage.ts
+
+  OpenMausBot PR #4420
+    merge 04a3d0a55e3e
+    Behaviour taken from upstream, implemented independently in Murage code.
+    Omit unusable native host tools from default isolated Claude bot turns.
+    Explicit tool lists, other audiences and No limits keep their policy.
+    Upstream code and token-savings estimates were not taken.
+    Murage: server/drivers/claude.ts, server/drivers/claude-unusable-tools.ts,
+    server/drivers/claude-cost.test.ts
+
+  OpenMausBot PR #5559
+    merge 5fe9b0a64537
+    Behaviour taken from upstream, implemented independently in Murage code.
+    Log why a saved Claude session could not start, with bounded, masked
+    diagnostics. Upstream code and session retry behavior were not taken.
+    Murage: server/drivers/claude.ts, server/drivers/claude-cost.test.ts,
+    server/testing/fake-claude-cli.ts
+
+  OpenMausBot PRs #4425 and #4427
+    merges fe626fd57b41 and 63d17bc5bfe7
+    Behaviour taken from upstream, implemented independently in Murage code.
+    Keep authorized bot configuration together before turn-specific instructions.
+    Murage: server/bot-shapes.ts, server/prompt-cache-plan.ts,
+    server/bot-shapes-prefix.test.ts
 
   OpenMausBot PR #988
     commit 1e6737b0db71f65ec22644756be9ac2b7bf3e20f
@@ -454,6 +499,43 @@ Behaviour taken from upstream, implemented independently in Murage code:
     Keep the bot's color picker available when the avatar shows a photo.
     Murage: src/components/BotProfileAvatarCard.tsx
 
+  OpenMausBot chat performance carry
+    downstream donor 65540f266ca0bf81b26240489b1b9a58f7b78467
+    Behaviour taken from upstream, implemented independently in Murage code.
+    Keep the warm transcript and decision-card indexes incremental during
+    batched chat appends and card settlement.
+    Murage: src/lib/persistent-array.ts, src/state/transcript-index.ts,
+    src/state/store.tsx
+
+  OpenMausBot PR #5651
+    merge e63241bf3c99
+    Accept opaque archive uploads and keep their bytes unchanged.
+    Murage: shared/attachment-types.ts, server/attachments.ts,
+    server/attachment-read.ts, src/lib/composer-attachments.ts
+
+  OpenMausBot PR #5825
+    merge ccbe58b7a6a7
+    Recognize additional archive suffixes, including compressed tar files,
+    when attaching files from a browser or desktop composer.
+    Murage: shared/attachment-types.ts, src/lib/composer-attachments.ts,
+    src/lib/composer-intake.ts, src/lib/composer-file-upload.ts,
+    src/components/Composer.tsx,
+    src/components/ComposerAttachments.tsx
+
+  OpenMausBot PR #5265
+    merge 3147f692ecbb
+    Convert XMind files to a masked Markdown outline with bounded ZIP
+    reads. Only content.json or content.xml is read, without extraction.
+    Murage: server/xmind.ts, server/attachments.ts,
+    src/lib/composer-attachments.ts, src/lib/attachment-upload-copy.ts,
+    src/locales/{en,de,es,fr,hi,ja,pt-br,zh}.json
+
+  The upstream composer wording and archive extraction were not taken.
+  PR #5842 (merge a6cd67c78610) required no production port: Murage's
+  register_artifact already preserves and downloads opaque files. Its
+  archive and XMind behavior is covered by server/artifacts.test.ts.
+  The merge identifiers above are the offline brief's 12-character pins.
+
   OpenMausBot PR #3224
     merge 86d57558277d (commit prefix supplied in the offline lane brief)
     Deleting the open chat selects its next visible neighbor in the sorted,
@@ -462,7 +544,125 @@ Behaviour taken from upstream, implemented independently in Murage code:
     Murage: src/components/TaskPicker.tsx, src/state/store.tsx,
     server/index.ts, server/store.ts
 
+  OpenMausBot PR #3469
+    merge ffa5265a74a0b7dd4b923328a4399bced856c9e1
+    Optional short delegation title, carried in Murage's saved hand-off
+    headline and tool result. Upstream storage and catalog goldens not taken.
+    Murage: server/drivers/agents-proxy.ts
+  OpenMausBot commit d6306866f
+    Delegate catalog wording and UTF-8 byte budgets checked on listed tools.
+    Upstream catalog files and golden snapshots not taken.
+    Murage: server/drivers/agents-proxy.ts and agents-proxy-polish.test.ts
+  OpenMausBot PR #1511
+    merge 18d6542634cdfc43aa7aec70aa573b181a313d73
+    Settled direct hand-offs announce their delivered reply in the asking
+    chat; the parent's resumed reply retains Murage's existing done notice.
+    Upstream notification transport and wording not taken.
+    Murage: server/notify.ts, server/index.ts
+  OpenMausBot commit 7eaaac9c7
+    Repeated slot losses share the first goal-step wait deadline.
+    Upstream one-on-one goal runner not taken.
+    Murage: server/index.ts
+  OpenMausBot commit dd070353c
+    Failed hand-off activity chips use the failed color on both surfaces.
+    Upstream HandoffReply component not taken.
+    Murage: src/components/ChatView.tsx
+
+  OpenMausBot PR #4700
+    merge 0f5ca7aea93649a1e4410d0aea676bf66c016fe3
+    Keep recorded voice notes above failed or stopped turn endings; isolated
+    fixture coverage verifies playable audio and no output-triggered turns.
+    Murage already saves notes directly. Upstream parked-file storage,
+    automatic every-reply speech, locale files and voice routing not taken.
+    Murage: server/voice/voice-notes-kept.e2e.test.ts
+  OpenMausBot PR #4712
+    merge 8fe81b20d91b40f112e5ad34ccc189e41241d634
+    Acknowledge a voice note only after verifying its saved audio and chat
+    attachment; the tool requires the saved filename and artifact identity.
+    Upstream host layout and speech configuration not taken; Flux stays first.
+    Murage: server/index.ts, server/drivers/agents-proxy.ts,
+    server/drivers/agents-proxy-voice.test.ts, server/voice/voice-notes.ts,
+    server/voice/voice-notes.test.ts
+  OpenMausBot PR #4481
+    merge 9244ed1dd59281f3ad8a5d55e6030b59a744e5da
+    Verify that a note recorded before failure remains attached and playable,
+    with the failure ending last. Existing direct-save behaviour is retained.
+    Upstream attachment queue and stopped-note deletion rule not taken.
+    Murage: server/voice/voice-notes-kept.e2e.test.ts
+  OpenMausBot PR #5707
+    merge ef7618815823dd191a886073740455eee18ce67e
+    Thai speech selects Eleven v3; an owner's ElevenLabs key also supports
+    listening when no existing transcription route is configured. Other
+    speech keeps Flash and existing transcription routes stay first.
+    Fish Audio and OpenAI realtime
+    readout were not taken. No upstream source code was copied.
+    Murage: server/tts/elevenlabs.ts, server/tts/index.ts, server/index.ts,
+    src/components/TranscriptionSettings.tsx, src/components/PushToTalk.tsx,
+    src/lib/tts/index.ts, src/locales and ElevenLabs regression tests
+  OpenMausBot PR #4926
+    merge db061488e8facb464d0ff52a11da4f8151452fb2
+    Behaviour taken from upstream, implemented independently in Murage code.
+    Wake/sleep keys and UTF-8 text through targeted ADBKeyBoard broadcasts.
+    Upstream app lookup, claim protocol, docs and skill edits were not taken.
+    Murage: server/drivers/phone-proxy.ts, shared/phone-steps.ts,
+      server/drivers/phone-input.test.ts
+  OpenMausBot PR #5530
+    merge 8f8ff543a8df3a22592e9e066c1161ac887cddd2
+    Behaviour taken from upstream, implemented independently in Murage code.
+    Clear a focused input field before sending replacement text.
+    Upstream docs and permissive handling of missing input state were not taken.
+    Murage: server/drivers/phone-proxy.ts, server/drivers/phone-input.test.ts
+  OpenMausBot PR #5614
+    merge 417c9e95b99aa4be2a864d238016e8e2b706198b
+    Behaviour taken from upstream, implemented independently in Murage code.
+    Validate all Android batch steps before running any, then stop on failure or cancellation.
+    Upstream scope tables, claim protocol, coercions and skill edits were not taken.
+    Murage: server/drivers/phone-proxy.ts, shared/phone-steps.ts,
+      server/drivers/phone-input.test.ts
+
 Adapted from upstream source:
+  OpenMausBot PRs #4390 and #5226
+    Behaviour taken from upstream, implemented independently in Murage code.
+    Owners can review a bot's request to turn a skill on or off or remove it.
+    Murage: server/skill-switch.ts, server/skill-switch-settlement.ts,
+    server/drivers/agents-proxy.ts, src/components/SkillRequestPreview.tsx.
+
+  OpenMausBot PRs #5621 (def49c546daa), #5086 (b9db6fbb87de),
+  and #5251 (dac2d258f842)
+    Behaviour taken from upstream, implemented independently in Murage code.
+    Identify the configured MCP server and failure kind in redacted diagnostics.
+    Preserve split CRLF and bounded final events in the legacy SSE transport.
+    Murage: server/mcp-relay.ts, server/remote-mcp-client.ts.
+
+  OpenMausBot PR #5860 (63c826842449)
+    Behaviour taken from upstream, implemented independently in Murage code.
+    Treat an empty SSE event type as a message in the legacy MCP transport.
+    Murage: server/remote-mcp-client.ts, server/remote-mcp-sse-sessions.test.ts.
+
+  OpenMausBot PR #6630 (e8e5eb9bb)
+    Behaviour taken from upstream, implemented independently in Murage code.
+    Finish loading connected tools when a browser has translated the page.
+    Murage: src/components/McpServersPanel.tsx.
+
+  OpenMausBot PR #5336 (1ca2f3c5876b)
+    Behaviour taken from upstream, implemented independently in Murage code.
+    Sweep generated media and partition desks in the durable deletion journal.
+    Keep bot pictures with a current reference.
+    Murage: server/conversation-deletion.ts,
+    server/conversation-leftovers.test.ts, server/conversation-leftovers-api.test.ts.
+
+  OpenMausBot PR #5282 (b29fb8f4453e)
+    Behaviour taken from upstream, implemented independently in Murage code.
+    Merge overlapping configured-value matches before replacing the text.
+    Murage: shared/configured-value-redaction.cjs, electron/browser-surface.cjs,
+    server/browser-extension-snapshot.ts, server/drivers/headless-browser-proxy.ts,
+    server/drivers/openai-chat-tools.ts, server/index.ts, server/mcp-probe.ts,
+    server/model-gateway.ts, server/remote-mcp-client.ts.
+
+  OpenMausBot commits 154a4bedb and d9420e36d, and PR #3572 (11344a4cf99b)
+    Compatibility witnesses for masking stored answers before clipping and
+    validating the current webhook secret before resolving duplicate delivery.
+    Murage: server/stored-answer-redaction-order.test.ts, server/webhooks.test.ts.
 
   OpenMausBot Muse Code driver (server/drivers/muse-code.ts and its tests)
     commit eea36bdb1cd76f5fda659e68f564f106d177cbc1 (driver history head
@@ -610,6 +810,29 @@ Upstream adaptations for the next Murage version (unreleased)
 The following changes selectively adapt OpenMausBot work under Apache-2.0,
 reviewed at the exact upstream commits named. None is a wholesale import.
 
+  OpenMausBot PR #5191 (built-in browser: optional SOCKS5 proxy and locale)
+    merge f9fa011131791ba1c6b08e54943ffd29f6c7878f
+    Behaviour taken from upstream, implemented independently in Murage code:
+    the built-in browser can use a SOCKS5 proxy and a chosen locale, both off
+    by default, with the proxy address and login kept in the encrypted store.
+    Not taken: upstream's server/browser/chrome and egress files, and any
+    Settings layout.
+    Murage: electron/browser-proxy-settings.mjs, electron/browser-surface.cjs,
+    electron/main.mjs
+
+  OpenMausBot PR #4263 (DG10 container image)
+    commit f12a834e56cef9c8926812a1d7d32b5a45fc57d6
+    Behaviour taken from upstream, implemented independently in Murage code.
+    A non-root server container for Linux amd64 and arm64, built with Docker
+    or Podman, with offline health and layer secret checks.
+    Not taken: upstream installer, update.sh, file-mode changes, or DuckDB
+    preparation. Murage uses its existing packaged runtime and SQLite.
+    Murage: Containerfile, Containerfile.dockerignore, .containerignore,
+    .github/workflows/container-image.yml, scripts/container-image-health.mjs,
+    scripts/smoke-container-image.mjs, scripts/container-image.node-test.mjs,
+    scripts/container-image-scan.mjs, scripts/container-image-scan-allowlist.json,
+    docs/container-image.md
+
   OpenMausBot PR #1097 (Windows transient rename retry)
     commit e32c64b903f6c59a541a046724849c6c7712dac2
     Bounded retry of EPERM/EACCES/EBUSY when atomically replacing a file,
@@ -630,6 +853,44 @@ reviewed at the exact upstream commits named. None is a wholesale import.
     Resolve npm's own npm.cmd/npx.cmd to their Node CLI entry, bound to the
     launcher's own name, without a shell.
     Murage: server/env-path.ts
+
+  OpenMausBot PR #6456 (login shell capture)
+    merge 9b496b147ac0a4ed309807927b727f501c9549b0
+    Behaviour taken from upstream, implemented independently in Murage code.
+    Read a completed environment from an exited login shell even if a
+    background job still holds the capture pipe open.
+    Murage: server/env-path.ts
+
+  OpenMausBot PR #5886 (Windows unread overlay)
+    merge 91ebb1d84b279d4fa355b3858ff6721577ca5309
+    Behaviour taken from upstream, implemented independently in Murage code.
+    Use a red dot with native-scale representations.
+    Murage: electron/badge-surfaces.mjs, electron/main.mjs
+
+  OpenMausBot PR #6581 (Plasma Wayland color manager)
+    merge 630712556abfcd9b56480894ff1b75a0bd20bb5a
+    Behaviour taken from upstream, implemented independently in Murage code.
+    Disable the noisy Chromium color manager for Plasma sessions.
+    Murage: electron/linux-gpu.mjs, electron/main.mjs
+
+  OpenMausBot PR #6516 (macOS local control version requirement)
+    merge 9dc2ee4f0cc9b3aed2cb8f1f4dc07fa41c117e32
+    Behaviour taken from upstream, implemented independently in Murage code.
+    Report macOS 13 as the minimum for local control before loading its driver.
+    Murage: electron/cua.mjs, electron/cua-connection.cjs,
+    src/lib/local-computer.ts, src/components/MacLocalControl.tsx
+
+  OpenMausBot PR #6413 (Stop before email dispatch)
+    merge dc948b87787ced3eaa0044dfa136796cb350f5da
+    Behaviour taken from upstream, implemented independently in Murage code.
+    A stopped bot send is refused before handing it to the email provider.
+    Murage: server/email/send-service.ts, server/email/flux-email-client.ts
+
+  OpenMausBot #4241 and #4252 (start a stopped Podman machine)
+    commit ef2210793 and eea36bdb1
+    Behaviour taken from upstream, implemented independently in Murage code.
+    On a Mac, start the already-set-up stopped Podman machine for a Local VM turn.
+    Murage: server/podman-machine.ts, server/index.ts
 
   OpenMausBot PR #1344 (repository-root SKILL.md links)
     commit 3621c6fe63d742352d901e03b420a2fb59eaaa9c

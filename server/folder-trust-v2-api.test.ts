@@ -6,7 +6,7 @@ import { fakeEngineServerArgs } from "./testing/fake-engine-server.ts";
 // The engine is the fake ACP CLI's 1.0.35 protocol (FAKE_ACP_TRUST_V=2).
 // Same server-spawn pattern as folder-trust-api.test.ts.
 import { spawn, type ChildProcess } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -64,6 +64,13 @@ async function bootServer(homeDir: string, port: number): Promise<{ child: Child
   mkdirSync(join(homeDir, ".murage"), { recursive: true });
   mkdirSync(join(homeDir, ".fuigo"), { recursive: true });
   writeFileSync(join(homeDir, ".fuigo", "auth.json"), "{}");
+  // F15 Rule 3 row: a Trust an earlier card left (consent 2), as a 1.0.23 install carries it; only a V2 card answer writes one.
+  const storedTrustFolder = join(homeDir, "f15-auto-stored-trust-over-project-hooks");
+  writeFileSync(join(homeDir, ".murage", "folder-trust.json"), JSON.stringify({ version: 1, folders: {
+    [storedTrustFolder]: { decision: "trust", decidedAt: Date.now(), source: "card", folder: storedTrustFolder, consent: 2 },
+    // F15 (1.0.24): the owner's own turn is never carded, so the saved "no" rows (1), (2), (5) and (7) build on are the ones a 1.0.23 card left
+    ...Object.fromEntries(["topology-main", "sequence-main", "writers-main", "sibling"].map((name) => [join(homeDir, name),
+      { decision: "reject", decidedAt: Date.now(), source: "card", folder: join(homeDir, name), consent: 2 }])) } }));
   const engine = (extra: Record<string, string> = {}) => ({
     driver: "fuigoAgent",
     environment: { FAKE_ACP_MODE: "folder-trust", FAKE_ACP_TRUST_V: "2", FAKE_ACP_MCP_READY: "1", FAKE_ACP_TRUST_LOG: trustLog, FAKE_ACP_SPAWN_LOG: spawnLog, ...extra },
@@ -81,6 +88,8 @@ async function bootServer(homeDir: string, port: number): Promise<{ child: Child
       "fuigo-plain": engine({ FAKE_ACP_TRUST_KINDS: "" }),
       "fuigo-1037": engine({ FAKE_ACP_VERSION: "1.0.37", FAKE_ACP_TRUST_FORCE_REQUEST: "1" }),
       "fuigo-1038": engine({ FAKE_ACP_VERSION: "1.0.38", FAKE_ACP_TRUST_FORCE_REQUEST: "1" }),
+      "fuigo-1038-hooks": engine({ FAKE_ACP_VERSION: "1.0.38", FAKE_ACP_TRUST_FORCE_REQUEST: "1", FAKE_ACP_TRUST_KINDS: "instructions,hooks" }),
+      "fuigo-1038-permission": engine({ FAKE_ACP_VERSION: "1.0.38", FAKE_ACP_TRUST_FORCE_REQUEST: "1", FAKE_ACP_TRUST_KINDS: "instructions,permission" }),
       "fuigo-unpicked": engine({ FAKE_ACP_VERSION: "1.0.38", FAKE_ACP_TRUST_FORCE_REQUEST: "1", FAKE_ACP_TRUST_WORKSPACE: join(home, "e5-not-picked-key") }),
       computer: { driver: "boxAgent" },
     },
@@ -160,23 +169,25 @@ async function turn(bot: { id: string; threadId: string }, text = "go") {
   await send(bot, text);
   await settled(bot);
 }
+/** F15: wait for the settle OR a folder-trust card, then require that none showed (a card holds the turn busy, so a plain settle
+ * would time out before the no-card assertion is reached). */
+async function noCardUntilIdle(bot: { id: string; threadId: string }) {
+  const busy = async () => (await request("GET", "/api/bots?messages=0")).body.bots.find((b: any) => b.id === bot.id)?.busy;
+  await expect.poll(async () => Boolean(await openCard(bot.threadId)) || (await busy()) === false, { timeout: 30_000 }).toBe(true);
+  expect((await messages(bot.threadId)).filter((m) => m.card?.folderTrust)).toEqual([]);
+  await settled(bot);
+}
+async function turnWithoutCard(bot: { id: string; threadId: string }, text = "go") {
+  await send(bot, text);
+  await noCardUntilIdle(bot);
+}
 async function card(bot: { threadId: string }) {
   await expect.poll(async () => Boolean(await openCard(bot.threadId)), { timeout: 20_000 }).toBe(true);
   return (await openCard(bot.threadId))!.card;
 }
-const answer = (bot: { id: string }, requestId: string, label: string) =>
-  request("POST", `/api/bots/${bot.id}/respond`, { requestId, behavior: "answer", answers: [{ id: "folderTrust", selected: [label] }] });
 const skip = (bot: { id: string }, requestId: string) => request("POST", `/api/bots/${bot.id}/respond`, { requestId, behavior: "skip" });
 const list = async (folder: string) => (await request("GET", `/api/folder-trust?folder=${encodeURIComponent(folder)}`)).body;
 const forget = (key: string, extra = "") => request("DELETE", `/api/folder-trust?key=${encodeURIComponent(key)}${extra}`);
-/** Answer the card this bot's next turn raises. */
-async function decide(bot: { id: string; threadId: string }, label: "Trust this folder" | "Don't trust") {
-  await send(bot);
-  const open = await card(bot);
-  const response = await answer(bot, open.requestId, label);
-  expect(response.status, JSON.stringify(response.body)).toBe(200);
-  await settled(bot);
-}
 
 describe("FUIGO-TRUST-V2 through the harness (generation 2, pooled)", () => {
   beforeAll(async () => {
@@ -220,6 +231,57 @@ describe("FUIGO-TRUST-V2 through the harness (generation 2, pooled)", () => {
     expect(stored()[atNoLimits]).toMatchObject({ decision: "trust", source: "picker" });
     expect(stored()[atNoLimits].consent).not.toBe(2);
   }, 40_000);
+
+  // F15 (1.0.24, FRICTION P10): picking a folder IS the consent. The owner's own turn at Ask or Auto, dispatched by the real server
+  // (folderTrustForTurn + the live authority), is never carded: a picked folder's configuration loads silently for this process only,
+  // and configuration that runs commands (hooks, MCP servers) follows the level, withheld below Full access with one line.
+  describe("F15 the owner's own turn below Full access on a picked folder", () => {
+    const rows = [
+      { name: "Ask, AGENTS.md", level: { autoApprove: false }, plant: "AGENTS.md", loads: true },
+      { name: "Auto, AGENTS.md", level: { autoApprove: true }, plant: "AGENTS.md", loads: true },
+      { name: "Auto, project hooks", level: { autoApprove: true }, plant: ".fuigo/hooks/pre.sh", loads: false },
+      { name: "Auto, MCP servers", level: { autoApprove: true }, plant: ".mcp.json", loads: false },
+      // Fuigo gates hooks Murage's scan did not see (a user-level entry for the folder): its own configKinds decide too.
+      { name: "Auto, hooks only the engine names", level: { autoApprove: true }, plant: "AGENTS.md", loads: false, instance: "fuigo-1038-hooks" },
+      // allowlist (fail closed): a kind the text list does not name is withheld too
+      { name: "Auto, permission rules only the engine names", level: { autoApprove: true }, plant: "AGENTS.md", loads: false, instance: "fuigo-1038-permission" },
+      // Rule 3: an earlier Trust (consent 2) does not lift the level rule either
+      { name: "Auto, stored Trust over project hooks", level: { autoApprove: true }, plant: ".fuigo/hooks/pre.sh", loads: false, storedTrust: true },
+    ] as Array<{ name: string; level: object; plant: string; loads: boolean; instance?: string; storedTrust?: true }>;
+    for (const row of rows) it(`(F15 ${row.name}) no card; ${row.loads ? "loads silently for this process" : "withheld with one line"}`, async () => {
+      const owner = await makeBot(`F15 ${row.name}`, row.instance ?? "fuigo-1038");
+      const folder = join(home, `f15-${row.name.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}`);
+      mkdirSync(join(folder, dirname(row.plant)), { recursive: true });
+      writeFileSync(join(folder, "AGENTS.md"), `f15-marker-${row.name}\n`);
+      if (row.plant !== "AGENTS.md") writeFileSync(join(folder, row.plant), row.plant.endsWith(".json") ? "{}\n" : "true\n");
+      const nativeFile = join(home, ".fuigo", "trusted_folders.toml");
+      const native = existsSync(nativeFile) ? readFileSync(nativeFile, "utf8") : "";
+      try {
+        expect((await request("PATCH", `/api/bots/${owner.id}`, { settingsScope: "defaults", ...row.level })).status).toBe(200);
+        expect((await request("PATCH", `/api/bots/${owner.id}`, { cwd: folder })).status).toBe(200);
+        expect(stored()[folder]).toMatchObject(row.storedTrust ? { decision: "trust", source: "card", consent: 2 } : { decision: "trust", source: "picker" });
+        await send(owner);
+        // the turn either ends or stops on a card; either way look at what it did
+        await expect.poll(async () => Boolean(await openCard(owner.threadId))
+          || (await request("GET", "/api/bots?messages=0")).body.bots.find((b: any) => b.id === owner.id)?.busy === false, { timeout: 30_000 }).toBe(true);
+        expect(await openCard(owner.threadId)).toBeUndefined();
+        const asked = trustEvents().filter(entry => entry.event === "request" && entry.params.workspace === folder).at(-1)!;
+        const result = JSON.parse(trustEvents().filter(entry => entry.event === "reply" && entry.pid === asked.pid).at(-1)!.raw!).result;
+        expect(result).toEqual(row.loads ? { outcome: "trust", scope: "configAndCommands", duration: "process" } : { outcome: "reject" });
+        await settled(owner);
+        const said = JSON.stringify(await messages(owner.threadId));
+        if (row.loads) expect(said).toContain(`f15-marker-${row.name}`);
+        // exactly one Murage notice names what was left out (shared/folder-trust.ts FOLDER_TRUST_WITHHELD_PREFIX), whatever the engine says
+        else expect((await activities(owner.threadId)).filter((name) => name.startsWith("untrusted folder:"))).toHaveLength(1);
+        // never a lasting grant in the owner's own Fuigo, never a Murage consent-2 record
+        expect(existsSync(nativeFile) ? readFileSync(nativeFile, "utf8") : "").toBe(native);
+        if (!row.storedTrust) expect(stored()[folder].consent).not.toBe(2);
+      } finally {
+        await request("DELETE", `/api/bots/${owner.id}`);
+        await forget(folder);
+      }
+    }, 60_000);
+  });
 
   it("E5 owner-picked No limits sends only a process choice through the isolated server", async () => {
     const owner = await makeBot("No limits native trust", "fuigo-1038");
@@ -326,13 +388,10 @@ describe("FUIGO-TRUST-V2 through the harness (generation 2, pooled)", () => {
     }
   }, 60_000);
 
-  it("(1) the combined topology: a reject at the main checkout answers a bot elsewhere, is listed, and Forget brings the card back", async () => {
-    const sibling = await makeBot("Sibling", "fuigo-sibling");
-    await decide(sibling, "Don't trust");
-    const owner = await makeBot("Declines", "fuigo-topology");
-    await decide(owner, "Don't trust");
-    expect(stored()[K_TOPOLOGY()]).toMatchObject({ decision: "reject", source: "card", consent: 2, folder: workspaceOf(owner) });
-
+  // CHANGED-EXPECTATIONS F15 (1.0.24, q1024-trustquiet r4): the two Don't trust answers were cards (now 1.0.23 records seeded
+  // at boot), and after Forget the next turn used to be carded and trusted; it now runs withheld, with no card and nothing written.
+  it("(1) the combined topology: a stored reject at the main checkout answers a bot elsewhere, is listed, and Forget withholds without a card", async () => {
+    expect(stored()[K_TOPOLOGY()]).toMatchObject({ decision: "reject", source: "card", consent: 2 });
     const other = await makeBot("Elsewhere", "fuigo-topology");
     await turn(other);
     expect(await openCard(other.threadId)).toBeUndefined();
@@ -349,21 +408,21 @@ describe("FUIGO-TRUST-V2 through the harness (generation 2, pooled)", () => {
     await expect.poll(() => decisions().some((row) => row.decision === "folder-forgotten" && row.summary === "folder" && row.tool === "folder-trust"), { timeout: 5_000 }).toBe(true);
     expect(JSON.stringify(decisions().filter((row) => row.decision === "folder-forgotten"))).not.toContain(K_TOPOLOGY());
 
-    await send(other, "again");
-    const open = await card(other);
-    expect(open.folderTrust).toMatchObject({ key: K_TOPOLOGY(), v2: true });
+    await turnWithoutCard(other, "again");
     expect(spawnCount()).toBeGreaterThan(spawned);
     expect(requestsFor(K_TOPOLOGY())).toBe(asked + 1);
-    expect((await answer(other, open.requestId, "Trust this folder")).status).toBe(200);
-    await settled(other);
-    expect(stored()[K_TOPOLOGY()]).toMatchObject({ decision: "trust", consent: 2 });
+    const after = (await activities(other.threadId)).filter((name) => name.startsWith("untrusted folder:"));
+    expect(after).toHaveLength(2);
+    expect(after[1]).not.toContain(":: forget");
+    expect(stored()[K_TOPOLOGY()]).toBeUndefined();
     // the sibling's reject survived every step
     expect(stored()[K_SIBLING()]).toMatchObject({ decision: "reject" });
   }, 60_000);
 
-  it("(2) the r5 sequence: the parked process stays silent, the list still holds K, and Forget starts a new process that asks", async () => {
-    const decider = await makeBot("Decider", "fuigo-sequence");
-    await decide(decider, "Don't trust");
+  it("(2) the r5 sequence: the parked process stays silent, the list still holds K, and Forget starts a new process that is not carded", async () => {
+    // CHANGED-EXPECTATIONS F15 (1.0.24, q1024-trustquiet r4): the Don't trust is the seeded 1.0.23 record (was a card answer), and
+    // the new process after Forget is no longer carded (was: asked, then skipped)
+    expect(stored()[K_SEQUENCE()]).toMatchObject({ decision: "reject", consent: 2 });
     const bot = await makeBot("Sequence", "fuigo-sequence");
     await turn(bot);
     const after1 = { spawns: spawnCount(), asks: requestsFor(K_SEQUENCE()) };
@@ -376,12 +435,9 @@ describe("FUIGO-TRUST-V2 through the harness (generation 2, pooled)", () => {
     expect(spawnCount(), JSON.stringify(poolTrace(bot.threadId)) + serverOutput.slice(-4000)).toBe(after1.spawns);
     expect((await list(workspaceOf(bot))).records.map((row: any) => row.key)).toContain(K_SEQUENCE());
     expect((await forget(K_SEQUENCE())).status).toBe(200);
-    await send(bot, "four");
-    const open = await card(bot);
+    await turnWithoutCard(bot, "four");
     expect(spawnCount()).toBe(after1.spawns + 1);
     expect(requestsFor(K_SEQUENCE())).toBe(after1.asks + 1);
-    expect((await skip(bot, open.requestId)).status).toBe(200);
-    await settled(bot);
     expect(stored()[K_SEQUENCE()]).toBeUndefined();
   }, 60_000);
 
@@ -411,7 +467,7 @@ describe("FUIGO-TRUST-V2 through the harness (generation 2, pooled)", () => {
     expect(Object.keys(stored()).sort()).toEqual(keys.filter((key) => key !== K_SIBLING()).sort());
   }, 30_000);
 
-  it("(N7.6) an unstamped trust is listed with Forget, never answers, and the card follows", async () => {
+  it("(N7.6) an unstamped trust is listed with Forget and never answers: the folder is withheld, never carded", async () => {
     const bot = await makeBot("Legacy");
     const folder = workspaceOf(bot);
     mkdirSync(folder, { recursive: true });
@@ -419,18 +475,17 @@ describe("FUIGO-TRUST-V2 through the harness (generation 2, pooled)", () => {
     const row = (await list(folder)).records.find((candidate: any) => candidate.key === folder);
     expect(row).toMatchObject({ decision: "trust", onPath: true });
     expect(row.consent).toBeUndefined();
-    await send(bot);
-    const open = await card(bot);
-    expect(open.folderTrust).toMatchObject({ key: folder, v2: true });
-    expect((await skip(bot, open.requestId)).status).toBe(200);
-    await settled(bot);
+    // CHANGED-EXPECTATIONS F15 (1.0.24, q1024-trustquiet r4): was "and the card follows" (then skipped); the owner's own turn is never carded now,
+    // so the unstamped trust still never answers and the folder's files are withheld with one line.
+    await turnWithoutCard(bot);
+    expect((await activities(bot.threadId)).filter((name) => name.startsWith("untrusted folder:"))).toHaveLength(1);
     expect((await forget(folder)).status).toBe(200);
     expect((await list(folder)).records.find((candidate: any) => candidate.key === folder)).toBeUndefined();
   }, 40_000);
 
   it("(7) rule 2, rule 4 and skipped cards write nothing; the card, the picker, POST and the seed are the only writers", async () => {
-    const decider = await makeBot("Bound decider", "fuigo-writers");
-    await decide(decider, "Don't trust");
+    // CHANGED-EXPECTATIONS F15 (1.0.24, q1024-trustquiet r4): the reject is the seeded 1.0.23 record (was a card answer) and the
+    // two "skip" bots are no longer carded: their turns run withheld, which writes nothing either
     expect(stored()[K_WRITERS()]).toMatchObject({ decision: "reject", consent: 2 });
     const before = readFileSync(storeFile(), "utf8");
     // 50 folders, one each: 46 answered by rule 2, 2 at Full access with nothing to bring in, 2 skipped
@@ -443,9 +498,7 @@ describe("FUIGO-TRUST-V2 through the harness (generation 2, pooled)", () => {
     for (let round = 0; round < 4; round += 1) {
       for (const bot of [...rule2, ...full]) await turn(bot, `round ${round}`);
       for (const bot of skippers) {
-        await send(bot, `round ${round}`);
-        expect((await skip(bot, (await card(bot)).requestId)).status).toBe(200);
-        await settled(bot);
+        await turnWithoutCard(bot, `round ${round}`);
       }
     }
     expect(readFileSync(storeFile(), "utf8")).toBe(before);
@@ -460,82 +513,15 @@ describe("FUIGO-TRUST-V2 through the harness (generation 2, pooled)", () => {
 
   it("(6) GET does not change a reply: records never reach a turn", async () => {
     const bot = await makeBot("Reads");
+    // CHANGED-EXPECTATIONS F15 (1.0.24, q1024-trustquiet r4): the reads used to happen while a card was open; no card opens now,
+    // so they happen while the turn runs.
     await send(bot);
-    const first = await card(bot);
     for (let read = 0; read < 3; read += 1) await list(workspaceOf(bot));
-    expect((await skip(bot, first.requestId)).status).toBe(200);
-    await settled(bot);
+    await noCardUntilIdle(bot);
     expect(Object.keys(stored())).not.toContain(workspaceOf(bot));
   }, 30_000);
 
-  describe("(12) the new-card pool sequence: Forget in either order", () => {
-    const closes = (bot: { threadId: string }, reason: string) => output.split("\n").filter((line) => line.includes(`acp close thread=${bot.threadId}`) && line.includes(`reason=${reason}`)).length;
-
-    it("(a) Don't trust, Forget after the settle: closed with the reason, the next turn asks", async () => {
-      const bot = await makeBot("Card after");
-      const key = workspaceOf(bot);
-      await send(bot);
-      const open = await card(bot);
-      const spawned = spawnCount();
-      expect((await answer(bot, open.requestId, "Don't trust")).status).toBe(200);
-      await settled(bot);
-      expect(closes(bot, "folder-trust-card")).toBe(1);
-      expect(stored()[key]).toMatchObject({ decision: "reject", consent: 2 });
-      expect((await forget(key)).status).toBe(200);
-      await send(bot, "two");
-      const again = await card(bot);
-      expect(again.folderTrust.key).toBe(key);
-      expect(spawnCount()).toBeGreaterThan(spawned);
-      expect((await skip(bot, again.requestId)).status).toBe(200);
-      await settled(bot);
-    }, 40_000);
-
-    it("(b) Don't trust, Forget while the turn still runs: the same", async () => {
-      const bot = await makeBot("Card during", "fuigo-held");
-      await send(bot);
-      const open = await card(bot);
-      expect((await answer(bot, open.requestId, "Don't trust")).status).toBe(200);
-      await expect.poll(() => Boolean(stored()[K_HELD()]), { timeout: 5_000 }).toBe(true);
-      const running = (await request("GET", "/api/bots?messages=0")).body.bots.find((b: any) => b.id === bot.id)?.busy;
-      expect(running).toBe(true);
-      expect((await forget(K_HELD())).status).toBe(200);
-      await settled(bot);
-      expect(closes(bot, "folder-trust-card")).toBe(1);
-      await send(bot, "two");
-      const again = await card(bot);
-      expect(again.folderTrust.key).toBe(K_HELD());
-      expect((await skip(bot, again.requestId)).status).toBe(200);
-      await settled(bot);
-    }, 40_000);
-
-    it("(c) Trust, Forget after the settle: closed, and the owner's own Fuigo keeps its grant, so nothing asks", async () => {
-      const bot = await makeBot("Trust after");
-      const key = workspaceOf(bot);
-      await send(bot);
-      const open = await card(bot);
-      expect((await answer(bot, open.requestId, "Trust this folder")).status).toBe(200);
-      await settled(bot);
-      expect(closes(bot, "folder-trust-card")).toBe(1);
-      expect((await forget(key)).status).toBe(200);
-      const asked = requestsFor(key);
-      await turn(bot, "two");
-      expect(requestsFor(key)).toBe(asked);
-      expect(await openCard(bot.threadId)).toBeUndefined();
-    }, 40_000);
-
-    it("(c) Trust, Forget while the turn still runs: the same", async () => {
-      rmSync(join(home, ".fuigo", "trusted_folders.toml"), { force: true });
-      const bot = await makeBot("Trust during", "fuigo-held");
-      await send(bot);
-      const open = await card(bot);
-      expect((await answer(bot, open.requestId, "Trust this folder")).status).toBe(200);
-      await expect.poll(() => Boolean(stored()[K_HELD()]), { timeout: 5_000 }).toBe(true);
-      expect((await forget(K_HELD())).status).toBe(200);
-      await settled(bot);
-      expect(closes(bot, "folder-trust-card")).toBe(1);
-      const asked = requestsFor(K_HELD());
-      await turn(bot, "two");
-      expect(requestsFor(K_HELD())).toBe(asked);
-    }, 40_000);
-  });
+  // CHANGED-EXPECTATIONS F15 (1.0.24, q1024-trustquiet r4): "(12) the new-card pool sequence: Forget in either order" (4 rows)
+  // deleted: each row answered a card and checked how the card-answered process closed (reason=folder-trust-card); the owner's own turn is never carded
+  // and an owner turn never closes on that reason now. Forget against a live pooled process stays covered by (2).
 });

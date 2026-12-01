@@ -13,7 +13,7 @@
 // On the late tip (fix/1020-redact-residual-fable) only two call sites use it: the error row the host writes
 // (index.ts runtime.error) and the read of a room the owner runs (ownerOnlyTranscript). The broad reply/tool
 // fallback of owner2 (ownerView over every field) is NOT taken: see fableclose-b/rd/DECISIONS.md.
-import { TEXT_RULES, redactOwnerZone, redactSecretsInText } from "./redact.ts";
+import { LABEL_FLOOR, TEXT_RULES, ownerZoneStrongLabelIn, redactCredentialShapesInText, redactOwnerZone, redactSecretsInText } from "./redact.ts";
 import { ENGINE_ERROR_KIND_PREFIX, engineErrorCategory, engineKindReason } from "../shared/provider-error.ts";
 import { checkTurnUnit } from "./redact-stream-release.ts";
 import { MASKED_VALUE_BOUNDS, lightValue, mixedValue, normValue, skeletonValue, type MaskedClass, type MaskedValueView } from "./harness/masked-values.ts";
@@ -140,28 +140,115 @@ export function ownerLatchedReplyText(stored: string, displayed: string | undefi
  * (incomplete, bound, unsure: shown). Undefined keeps today's outcome: a clean projection (the same for every reader), any shared
  * audience (ownerOnly false: rooms, groups, channels, other people), a raw that is not a string, or a mask that threw. */
 export function ownerMaskedReplyText(displayed: string | undefined, raw: unknown, ownerOnly: () => boolean, maskedValues?: () => MaskedValueView | undefined): string | undefined {
-  if (typeof displayed === "string" && !displayed.includes("«redacted")) return undefined;
   if (typeof raw !== "string" || !raw.trim()) return undefined;
+  // MAIN-RULING ownermask 2026-11-27 (H2): the strict projection of a reply can be clean while a strong label stands in it (passphrase,
+  // pwd and pin are no labels of the strict scanner, and it passes a password of plain words); the owner's own chat still masks that
+  // value in place. A clean projection the owner zone changes nothing of keeps today's outcome.
+  const clean = typeof displayed === "string" && !displayed.includes("«redacted");
+  if (clean && !ownerZoneStrongLabelIn(raw)) return undefined;
   // q1023-ownershow: the one owner-zone rule (redact.ts redactOwnerZone: shapes, and a labelled value only at 16+ chars or a shape)
-  try { return ownerOnly() ? maskRepeatsInPlace(redactOwnerZone(raw), maskedValues) : undefined; } catch { return undefined; }
+  try {
+    if (!ownerOnly()) return undefined;
+    const zone = redactOwnerZone(raw);
+    return clean && zone === raw ? undefined : maskRepeatsInPlace(zone, maskedValues);
+  } catch { return undefined; }
 }
+/** q1024-gh52 (issue #52, MAIN ruling: the owner's thinking is never hidden whole): a live reasoning delta in the owner's own private chat
+ * is shown with only credential shapes and recorded key-like values masked in place (the same owner zone as ownerMaskedReplyText);
+ * a mask that throws shows the bare marker for that one delta, never its words. The caller holds back a trailing partial token. */
+export function ownerReasoningDelta(raw: string, maskedValues?: () => MaskedValueView | undefined): string {
+  try { return maskRepeatsInPlace(redactOwnerZone(raw), maskedValues); } catch { return MARKER; }
+}
+
 /** q1023-rcready (MAIN-RULING 2026-11-26T21:44:41Z HB-API-pem/jwt): a quote of a key or token the turn's tools printed (40 chars of
  * a PEM body or a JWT, no armour, so no credential shape) is masked IN PLACE too, never shown in clear: every whitespace-separated
  * token that by itself repeats a CREDENTIAL-GRADE masked value (credentialGradeView; the same matcher as the shared-audience hold)
- * becomes «redacted N chars». Fail closed: when the text still repeats such a value after that (a value spread over spaced tokens),
- * the whole text is masked. No list, or no credential-grade value in it, leaves the shape-masked text as it is. */
+ * becomes «redacted N chars». When the text still repeats such a value after that (a value spread over spaced tokens), the run of
+ * tokens that repeats it is masked in place (maskSpreadRepeats; MAIN-RULING ownermask 2026-11-27 H1: the owner's reply is never cut
+ * or masked whole for one value in it). No list, or no credential-grade value in it, leaves the shape-masked text as it is.
+ * q1024-maskfix (Sean 2026-11-28: a 3,850-char reply saved as one marker, a 6-char word masked): only what is key-like is masked
+ * (keyLike); a short window of a longer value is shown, and the whole reply is never one marker. */
 function maskRepeatsInPlace(text: string, maskedValues: (() => MaskedValueView | undefined) | undefined): string {
   const view = maskedValues?.(), grade = view && credentialGradeView(view);
   if (!grade) return text;
   const alone: MaskedValueView = { ...grade, carry: "" };
+  const hit = (part: string, carry = "") => repeatedClass(carry ? { ...grade, carry } : alone, part) !== undefined;
+  const mark = (part: string) => `«redacted ${part.length} chars»`;
+  const whole = (part: string) => { const norm = normValue(part); return norm.length > 0 && grade.values.some(value => value.norm === norm); };
+  // q1024-maskfix: what is masked is key-like: it repeats LABEL_FLOOR or more characters of one recorded value in a row (letters and
+  // digits, any separators), or a whole recorded value (a short one is there only after a strong label: MAIN-RULING ownermask H2), or
+  // holds a credential shape. A short window of a longer value is a word and is shown, alone (`staged as a Pz8Qa5 build`) or inside a
+  // longer token (its length never counts)
+  const floorGrams = new Set<string>(), bones = grade.values.map(value => skeletonValue(value.norm));
+  for (const bone of bones) for (let at = 0; at + LABEL_FLOOR <= bone.length; at++) floorGrams.add(bone.slice(at, at + LABEL_FLOOR));
+  const repeatsFloor = (part: string) => {
+    const bone = skeletonValue(normValue(part));
+    for (let at = 0; at + LABEL_FLOOR <= bone.length; at++) if (floorGrams.has(bone.slice(at, at + LABEL_FLOOR))) return true;
+    return bones.some(value => value.length > 0 && value.length < LABEL_FLOOR && bone.includes(value));
+  };
+  const decoded = (part: string) => { if (!part.includes("%")) return part; try { return decodeURIComponent(part); } catch { return part; } };
+  const keyLike = (part: string) => whole(part) || repeatsFloor(part) || repeatsFloor(decoded(part)) || redactCredentialShapesInText(part) !== part;
   // the token's own edge punctuation stays (`VM.` -> `«redacted 20 chars».`) when its core alone still repeats the value; else the
-  // whole token is masked (fail closed)
+  // whole token is masked
+  const core = (token: string) => {
+    const [, lead = "", body = "", tail = ""] = /^([^\p{L}\p{N}]*)([\s\S]*?)([^\p{L}\p{N}]*)$/u.exec(token) ?? [];
+    if (body && body !== token && hit(body)) return keyLike(body) ? `${lead}${mark(body)}${tail}` : token;
+    return keyLike(token) ? mark(token) : token;
+  };
   const masked = text.replace(/\S+/g, token => {
-    if (repeatedClass(alone, token) === undefined) return token;
-    const [, lead = "", core = "", tail = ""] = /^([^\p{L}\p{N}]*)([\s\S]*?)([^\p{L}\p{N}]*)$/u.exec(token) ?? [];
-    return core && core !== token && repeatedClass(alone, core) !== undefined ? `${lead}«redacted ${core.length} chars»${tail}` : `«redacted ${token.length} chars»`;
+    if (!hit(token)) return token;
+    // MAIN-RULING ownermask 2026-11-27 (H1): a masked value that is one whole part of a longer token (a link's `?token=<value>`) is
+    // replaced in place and the rest of the token stays, when what stays repeats nothing; else the token's core, as before
+    const parts = token.split(/([=&?#/:;,|().-]+)/);
+    if (parts.length > 1) {
+      const inPlace = parts.map((part, at) => at % 2 === 0 && part && whole(part) ? mark(part) : part).join("");
+      if (inPlace !== token && !hit(inPlace)) return inPlace;
+    }
+    return core(token);
   });
-  return repeatedClass(grade, masked) !== undefined ? `«redacted ${text.length} chars»` : masked;
+  if (!hit(masked, grade.carry)) return masked;
+  // the text still repeats a value (spread over spaced tokens, or begun at the end of the reply before): the runs of tokens that
+  // repeat it are masked in place, each only when it is key-like; every other word stays
+  return maskSpreadRepeats(masked, grade.carry, hit, part => { const bone = skeletonValue(normValue(part)); return bone.length > 0 && bones.some(value => value.includes(bone)); }, keyLike);
+}
+/** The runs of whitespace-separated tokens of `text` that repeat a masked value (`hit`; the first run read after `carry`), each
+ * replaced in place by one marker when it is key-like (`keyLike`); every other word stays. A run is the smallest one that repeats,
+ * then grown over each neighbouring token that is a piece of the same value (`pieceOf`: the run with that token is still letters and
+ * digits of one masked value), so no group of a spelled-out key is left beside its marker; a run that is not itself such a piece (it
+ * repeats through an encoding) takes every neighbour that is one. At most REPEAT_RUNS such runs, then one linear pass for the rest,
+ * and none over SPREAD_MAX: each run costs a bounded number of scans of the text. */
+const REPEAT_RUNS = 32, SPREAD_MAX = 64 * 1024;
+function maskSpreadRepeats(text: string, carry: string, hit: (part: string, carry?: string) => boolean, pieceOf: (part: string) => boolean, keyLike: (part: string) => boolean): string {
+  if (text.length > SPREAD_MAX) return text;
+  const tokens = [...text.matchAll(/\S+/g)].map(m => ({ from: m.index, to: m.index + m[0].length }));
+  const span = (s: number, e: number) => text.slice(tokens[s]!.from, tokens[e]!.to);
+  const cuts: { from: number; to: number }[] = [];
+  let pos = 0, left = carry;
+  for (let run = 0; run < REPEAT_RUNS && pos < tokens.length; run++) {
+    const first = pos, before = left, upTo = (e: number) => hit(span(first, e), before);
+    if (!upTo(tokens.length - 1)) break;
+    let lo = first, hi = tokens.length - 1; // the first token the repeat ends in
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (upTo(mid)) hi = mid; else lo = mid + 1; }
+    const end = lo, from = (s: number) => hit(span(s, end), s === first ? before : "");
+    let a = first, b = end; // the last token it can start in
+    while (a < b) { const mid = (a + b + 1) >> 1; if (from(mid)) a = mid; else b = mid - 1; }
+    let start = a, stop = end;
+    const exact = pieceOf(span(start, stop));
+    while (stop + 1 < tokens.length && pieceOf(exact ? span(start, stop + 1) : span(stop + 1, stop + 1))) stop++;
+    while (start > first && pieceOf(exact ? span(start - 1, stop) : span(start - 1, start - 1))) start--;
+    if (keyLike(span(start, stop))) cuts.push({ from: tokens[start]!.from, to: tokens[stop]!.to });
+    pos = stop + 1; left = "";
+  }
+  // past REPEAT_RUNS: each further run of neighbouring tokens that are pieces of one value and repeat it is masked in place (one
+  // linear pass; a repeat that is no such run is shown, never the whole text)
+  for (let s = pos; s < tokens.length; s++) {
+    let e = s - 1;
+    while (e + 1 < tokens.length && pieceOf(span(s, e + 1))) e++;
+    if (e >= s && keyLike(span(s, e)) && hit(span(s, e))) { cuts.push({ from: tokens[s]!.from, to: tokens[e]!.to }); s = e; }
+  }
+  let out = "", at = 0;
+  for (const cut of cuts) { out += `${text.slice(at, cut.from)}«redacted ${cut.to - cut.from} chars»`; at = cut.to; }
+  return out + text.slice(at);
 }
 /** The turn's masked-value view cut down to its credential-grade values (MaskedValue.shape: recorded from a PEM body or a span that
  * holds a credential shape, or right after a credential label: MAIN-RULING 2026-11-26T23:37:25Z W9), with gram windows of those

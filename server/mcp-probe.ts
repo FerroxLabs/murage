@@ -1,3 +1,4 @@
+import { redactConfiguredValues } from "../shared/configured-value-redaction.cjs";
 import { probeFolder } from "./probe-folder.ts";
 import type { TestRelease } from "./mcp-test-release.ts";
 import { augmentedPath } from "./env-path.ts";
@@ -118,14 +119,6 @@ function publicProbeError(kind: "spawn" | "timeout" | "initialize" | "protocol" 
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-function redactConfiguredValues(value: string, env: Record<string, string>): string {
-  let redacted = value;
-  for (const secret of Object.values(env)) {
-    if (secret) redacted = redacted.split(secret).join("[redacted]");
-  }
-  return redacted;
 }
 
 /** Start one stdio server long enough to prove the MCP handshake and list its
@@ -252,9 +245,9 @@ export function probeMcpServer(
         const candidate = raw as Record<string, unknown>;
         if (typeof candidate.name !== "string" || !candidate.name.trim()) continue;
         tools.push({
-          name: redactConfiguredValues(candidate.name, server.env).slice(0, 200),
+          name: redactConfiguredValues(candidate.name, Object.values(server.env)).slice(0, 200),
           ...(typeof candidate.description === "string"
-            ? { description: redactConfiguredValues(candidate.description, server.env).slice(0, 500) }
+            ? { description: redactConfiguredValues(candidate.description, Object.values(server.env)).slice(0, 500) }
             : {}),
         });
       }

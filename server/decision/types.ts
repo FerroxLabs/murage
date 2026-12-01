@@ -62,7 +62,8 @@ export type Initiator =
   | { readonly k: 'routine-run' | 'routine-wake' | 'project-room-routine' | 'routine-peer';
       readonly form: 'run' | 'wake' | 'project-room' | 'peer'; readonly sourceRunId: string;
       readonly sourceBotId: string; readonly recipientGeneration: string; readonly trigger: 'manual' | 'schedule' }
-  | { readonly k: 'webhook' | 'other-human' | 'guest' | 'delegation' }
+  /** 'murage': a turn Murage started itself (a team-incident report), unattended, with no person's words. */
+  | { readonly k: 'webhook' | 'other-human' | 'guest' | 'delegation' | 'murage' }
   | { readonly k: 'peer'; readonly fromBotId: string };
 export interface TurnProvenance {
   /** Captured permission of a durable continuation, independent of later bot edits. */

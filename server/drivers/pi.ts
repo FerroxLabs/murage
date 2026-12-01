@@ -1,3 +1,5 @@
+import { clearCompaction, markCompacted, pendingCompaction } from "./compaction-marks.ts";
+import { ENGINE_COMPACTED_RECOVERY } from "../turn-context.ts";
 import { noLimitsPowerRetry, SEATBELT_LAUNCH_ATTEMPTS, takeNoLimitsPowerFallbackNotice } from "../host-power.ts";
 import { NotModelRequest } from "../../shared/engine-transport.ts";
 import { registerBusyloopRequestSite, fluxRouteFor } from "../../shared/flux-route.ts";
@@ -854,6 +856,8 @@ export const PiDriver: ProviderDriver<PiConfig> = {
     // One logical turn may replace a refused startup wrapper. Each child has
     // its own teardown identity; exact public-turn waits follow the live child.
     const retryLeases = new Map<string, string>();
+    // q1024-memtruth row 4: threads whose pi compacted its context are marked on disk (compaction-marks.ts); the next prompt is told to
+    // recover details through lookup, and the mark goes only when the turn that carried it ends done with no newer compaction
     const teardownId = (turnId: string | undefined) => turnId === undefined ? undefined : retryLeases.get(turnId) ?? turnId;
     const powerSession = {};
     // Pi's abort response follows its session flush; the close budget starts after that bounded grace.
@@ -934,6 +938,8 @@ export const PiDriver: ProviderDriver<PiConfig> = {
       const pending = new Map<string, PiAskAnswer>();
       const scopedRequests = new Set<string>();
       let settled = false;
+      /** row 4: the compaction serial the written prompt carried (closeTurn clears the mark on a done end only) */
+      let recoveryCarried: string | undefined;
       let retryingPower = false;
       // Token use summed over every model round of this turn (adapted from OpenMausBot 97d7c6df3). A round is counted at
       // the first place pi reports it, normally its message_end, which precedes the round's tools.
@@ -1111,7 +1117,7 @@ export const PiDriver: ProviderDriver<PiConfig> = {
             stdio: ["pipe", "pipe", "pipe"],
             cwd: botFolderOrThrow(turn),
             env: handed.env,
-          }, engineJob({ noLimits: (turn.permissionNow?.() ?? turn).noLimits === true, powerSession }), undefined, threadId);
+          }, engineJob({ noLimits: (turn.permissionNow?.() ?? turn).noLimits === true, powerSession, ownerTurn: turn.hostPowerOwnerTurn === true }), undefined, threadId);
           // Register before any runtime emission can reenter Store. A failed
           // invalidation terminates the exact owned engine without Pi's abort
           // grace period, even when the stale inventory could not be removed.
@@ -1260,6 +1266,8 @@ export const PiDriver: ProviderDriver<PiConfig> = {
         // reaches this settle ends the turn memory-refused (lease mode: no turn.completed of its own), never cancelled.
         const fenced = fencedOf(refusalOwner);
         if (fenced && fenced.kind !== "submission") end = failed(LEDGER_REFUSAL_LINE, { stopReason: "memory-refused" });
+        // row 4: the recovery line is spent only by a turn that carried it and ended done (a failed or stopped one leaves it for the next)
+        if (end.kind === "done" && recoveryCarried !== undefined) clearCompaction(threadId, recoveryCarried);
         for (const answer of pending.values()) void answer({behavior:'deny'}, 'retire', 'system');
         scopedRequests.clear();
         for (const timer of askTimers) timer.clear();
@@ -1432,6 +1440,7 @@ export const PiDriver: ProviderDriver<PiConfig> = {
           }
           case "compaction_end": {
             closeCompaction(!evt.errorMessage && evt.aborted !== true);
+            if (!evt.errorMessage && evt.aborted !== true) markCompacted(threadId);
             // Only recovery can fail a turn; compaction after a finished reply never does.
             if (evt.errorMessage && evt.reason === "overflow" && evt.aborted !== true && lastAssistant?.stopReason !== "stop") recoveryFailure = String(evt.errorMessage);
             return;
@@ -1840,7 +1849,10 @@ export const PiDriver: ProviderDriver<PiConfig> = {
       // cancelled or exited while pinning: nothing left to prompt
       if (settled) return { turnId };
 
-      const message = turn.system ? `${turn.system}\n\n${turn.text}` : turn.text;
+      // the notice is cleared only when this turn ends done (closeTurn): a refused, unwritten or failed attempt keeps it for the next one
+      const compactionPending = pendingCompaction(threadId);
+      const userText = compactionPending !== undefined ? `${ENGINE_COMPACTED_RECOVERY}\n\n${turn.text}` : turn.text;
+      const message = turn.system ? `${turn.system}\n\n${userText}` : userText;
       // Keep the refused child addressable until the harness binds its lease
       // and performs exact-turn teardown. Never submit across this refusal.
       // D5: a refusal is recorded by the boundary itself (a first refusal withdraws; a refused retry never undoes an earlier write). Only a
@@ -1858,6 +1870,7 @@ export const PiDriver: ProviderDriver<PiConfig> = {
       try {
         stopGate.launch(e, () => registerBusyloopRequestSite(fluxRouteFor(piRequestUrl(requestedModel, turnEnv)), send({ type: "prompt", message })));
         turn.attemptWritten?.(attempt);
+        recoveryCarried = compactionPending;
       } catch (error) {
         if (turn.attemptNotWritten) turn.attemptNotWritten(attempt);
         // PISUB: the prompt send's own boundary entry refused (a second, still-unwritten attempt): kind submission, one terminal

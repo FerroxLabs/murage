@@ -24,6 +24,10 @@ const DDL = [
   "CREATE TABLE IF NOT EXISTS flux_mem_limit (space TEXT NOT NULL, key_fp TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(space, key_fp))",
   // a (space, key) Flux has answered a capture 2xx for: the route is proven there, so a later 404 can only mean the space is gone
   "CREATE TABLE IF NOT EXISTS flux_mem_proven (space TEXT NOT NULL, key_fp TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(space, key_fp))",
+  // GAPCHECK row 5: a forgotten message of a captured thread; its turn captures (receipts naming the message or its turn) are forgotten by
+  // id. A row that was sent stays as the marker a late capture of that message re-owes (noteFluxCaptureAccepted)
+  "CREATE TABLE IF NOT EXISTS flux_mem_forget_msg (thread_id TEXT NOT NULL, message_id TEXT NOT NULL, turn_id TEXT NOT NULL DEFAULT '', after_at INTEGER, before_at INTEGER, state TEXT NOT NULL CHECK(state IN ('owed','sent')), attempts INTEGER NOT NULL DEFAULT 0, next_at INTEGER NOT NULL, created_at INTEGER NOT NULL, last_status INTEGER, PRIMARY KEY(thread_id, message_id))",
+  "CREATE INDEX IF NOT EXISTS flux_mem_forget_msg_due ON flux_mem_forget_msg(state, next_at)",
   "CREATE INDEX IF NOT EXISTS flux_mem_owed_thread ON flux_mem_owed(kind, thread_id)",
   "CREATE INDEX IF NOT EXISTS flux_mem_owed_due ON flux_mem_owed(next_at, created_at)",
   "CREATE INDEX IF NOT EXISTS flux_mem_receipt_thread ON flux_mem_receipt(space, key_fp, thread_id, at, source_id)",
@@ -70,6 +74,24 @@ const ready = new WeakSet<DatabaseSync>();
 export function initializeFluxSpaces(db: DatabaseSync, now: number = Date.now()): void {
   if (ready.has(db)) return;
   for (const statement of DDL) db.exec(statement);
+  // GAPCHECK row 5: a receipt names the owner message and the turn it captured (empty on receipts written before this build)
+  const columns = new Set((db.prepare("PRAGMA table_info(flux_mem_receipt)").all() as Array<{ name: string }>).map((c) => String(c.name)));
+  for (const name of ["message_id", "turn_id"]) if (!columns.has(name)) db.exec(`ALTER TABLE flux_mem_receipt ADD COLUMN ${name} TEXT NOT NULL DEFAULT ''`);
+  // the forget table of the earlier 1.0.24 build had no turn window: rebuilt into the current layout (the snapshot registry knows one layout), rows kept
+  const forgetColumns = new Set((db.prepare("PRAGMA table_info(flux_mem_forget_msg)").all() as Array<{ name: string }>).map((c) => String(c.name)));
+  if (!forgetColumns.has("after_at") || !forgetColumns.has("before_at")) {
+    const create = DDL.find((statement) => statement.includes("TABLE IF NOT EXISTS flux_mem_forget_msg (")) as string;
+    atomically(db, "flux_mem_forget_rebuild", () => {
+      db.exec("ALTER TABLE flux_mem_forget_msg RENAME TO flux_mem_forget_msg_old");
+      db.exec(create);
+      db.exec("INSERT INTO flux_mem_forget_msg(thread_id, message_id, turn_id, state, attempts, next_at, created_at, last_status) SELECT thread_id, message_id, turn_id, state, attempts, next_at, created_at, last_status FROM flux_mem_forget_msg_old");
+      db.exec("DROP TABLE flux_mem_forget_msg_old");
+      db.exec("DROP INDEX IF EXISTS flux_mem_forget_msg_due");
+      db.exec("CREATE INDEX flux_mem_forget_msg_due ON flux_mem_forget_msg(state, next_at)");
+    });
+  }
+  db.exec("CREATE INDEX IF NOT EXISTS flux_mem_receipt_msg ON flux_mem_receipt(thread_id, message_id)");
+  db.exec("CREATE INDEX IF NOT EXISTS flux_mem_receipt_turn ON flux_mem_receipt(thread_id, turn_id)");
   migrateOldTables(db, now);
   // inside a transaction the tables are only kept if it commits: remembered only outside one
   if (!db.isTransaction) ready.add(db);
@@ -146,21 +168,25 @@ const REOWE =
 /** Flux accepted a capture (2xx). The receipt is kept (the ids fallback forgets it); a limit on the space is lifted; the route is
  * proven for this space and key. A 2xx that lands for a tombstoned space or thread re-owes the shred or the thread forget now, and
  * the answer is true then, so the caller wakes the forget worker (Astra M1: an idle worker would otherwise sleep on it). */
-export function noteFluxCaptureAccepted(db: DatabaseSync, input: { threadId: string; botId: string; keyFp: string; space: string; tag: string; sourceId: unknown }, now: number = Date.now()): boolean {
+export function noteFluxCaptureAccepted(db: DatabaseSync, input: { threadId: string; botId: string; keyFp: string; space: string; tag: string; sourceId: unknown; messageId?: string; turnId?: string }, now: number = Date.now()): boolean {
   initializeFluxSpaces(db);
   const { threadId, botId, keyFp, space, tag } = input;
   return atomically(db, "flux_mem_accepted", () => {
     db.prepare("INSERT OR IGNORE INTO flux_mem_used(thread_id, key_fp, space, bot_id, thread_tag, first_at) VALUES(?,?,?,?,?,?)").run(threadId, keyFp, space, botId, tag, now);
     db.prepare("INSERT OR IGNORE INTO flux_mem_proven(space, key_fp, at) VALUES(?,?,?)").run(space, keyFp, now);
     if (typeof input.sourceId === "string" && SOURCE_ID.test(input.sourceId)) {
-      db.prepare("INSERT OR IGNORE INTO flux_mem_receipt(space, key_fp, thread_id, source_id, at) VALUES(?,?,?,?,?)").run(space, keyFp, threadId, input.sourceId, now);
+      db.prepare("INSERT OR IGNORE INTO flux_mem_receipt(space, key_fp, thread_id, source_id, at, message_id, turn_id) VALUES(?,?,?,?,?,?,?)").run(space, keyFp, threadId, input.sourceId, now, input.messageId ?? "", input.turnId ?? "");
     }
+    // a capture of a message the owner already forgot (its turn was still running then): its forget is owed again, now
+    const messageId = input.messageId ?? "", turnId = input.turnId ?? "";
+    const forgotten = Number(db.prepare("UPDATE flux_mem_forget_msg SET state='owed', next_at=? WHERE thread_id=? AND ((?<>'' AND message_id=?) OR (?<>'' AND turn_id=?))")
+      .run(now, threadId, messageId, messageId, turnId, turnId).changes) > 0;
     db.prepare("DELETE FROM flux_mem_limit WHERE space=? AND key_fp=?").run(space, keyFp);
     const botGone = tombstoned(db, "space", space, keyFp)
       || (tableExists(db, "owner_deleted_threads") && Boolean(db.prepare("SELECT 1 AS x FROM owner_deleted_threads WHERE thread_id=?").get(`bot:${botId}`)));
     if (botGone) { db.prepare(REOWE).run(space, keyFp, "bot", "", "", botId, now, now); return true; }
     if (!fluxThreadOpen(db, threadId)) { db.prepare(REOWE).run(space, keyFp, "thread", threadId, tag, botId, now, now); return true; }
-    return false;
+    return forgotten;
   });
 }
 
@@ -244,6 +270,47 @@ export function oweFluxBotDeletion(db: DatabaseSync, botId: string, attempt: str
   return owed;
 }
 
+/** In the Forget's own transaction (forgotten-messages-hook.ts): every forgotten message gets a row. In a thread captured to Flux it is owed a
+ * forget by id of every capture that names it (the owner message a turn answered) or its turn (a bot line); a capture written before
+ * receipts carried those ids is never placed by time: the hook owes its thread forgotten whole (oweFluxThreadForget).
+ * Elsewhere the row is a sent marker: a capture of that message landing later (the thread's first included) re-owes it. */
+export function oweFluxMessageForget(db: DatabaseSync, threadId: string, messageId: string, turnId: string, now: number = Date.now()): boolean {
+  initializeFluxSpaces(db);
+  if (!messageId) return false;
+  const used = Boolean(db.prepare("SELECT 1 AS x FROM flux_mem_used WHERE thread_id=? LIMIT 1").get(threadId));
+  db.prepare("INSERT INTO flux_mem_forget_msg(thread_id, message_id, turn_id, after_at, before_at, state, attempts, next_at, created_at) VALUES(?,?,?,NULL,NULL,?,0,?,?) " +
+    "ON CONFLICT(thread_id, message_id) DO UPDATE SET state=CASE WHEN excluded.state='owed' THEN 'owed' ELSE state END, next_at=excluded.next_at")
+    .run(threadId, messageId, turnId, used ? "owed" : "sent", now + FLUX_FORGET_GRACE_MS, now);
+  return used;
+}
+
+export interface FluxMessageForgetRow { threadId: string; messageId: string; turnId: string; afterAt: number | null; beforeAt: number | null; attempts: number; nextAt: number; lastStatus: number | null }
+
+export function dueFluxMessageForgets(db: DatabaseSync, now: number, limit = 20): FluxMessageForgetRow[] {
+  initializeFluxSpaces(db);
+  return (db.prepare("SELECT * FROM flux_mem_forget_msg WHERE state='owed' AND next_at<=? ORDER BY next_at, created_at LIMIT ?").all(now, limit) as Array<Record<string, unknown>>)
+    .map((row) => ({ threadId: String(row.thread_id), messageId: String(row.message_id), turnId: String(row.turn_id ?? ""), afterAt: num(row.after_at), beforeAt: num(row.before_at), attempts: Number(row.attempts) || 0, nextAt: Number(row.next_at) || 0, lastStatus: num(row.last_status) }));
+}
+
+/** Every capture of a forgotten message that names it: the receipts of its thread carrying the message, or its turn. A receipt with neither id
+ * (written before this build) is never placed by a time window: the thread is forgotten whole instead (forgotten-messages-hook.ts;
+ * MAIN-RULING 2026-11-28T16:44Z on :9879). */
+export function fluxMessageReceipts(db: DatabaseSync, row: Pick<FluxMessageForgetRow, "threadId" | "messageId" | "turnId">): Array<{ space: string; keyFp: string; sourceId: string }> {
+  initializeFluxSpaces(db);
+  return (db.prepare("SELECT space, key_fp, source_id FROM flux_mem_receipt WHERE thread_id=? AND message_id=? AND message_id<>'' UNION SELECT space, key_fp, source_id FROM flux_mem_receipt WHERE thread_id=? AND turn_id=? AND turn_id<>'' ORDER BY 1, 2, 3")
+    .all(row.threadId, row.messageId, row.threadId, row.turnId) as Array<{ space: string; key_fp: string; source_id: string }>)
+    .map((r) => ({ space: String(r.space), keyFp: String(r.key_fp), sourceId: String(r.source_id) }));
+}
+
+export function updateFluxMessageForget(db: DatabaseSync, row: Pick<FluxMessageForgetRow, "threadId" | "messageId">, patch: { attempts: number; nextAt: number; lastStatus: number | null }): void {
+  db.prepare("UPDATE flux_mem_forget_msg SET attempts=?, next_at=?, last_status=? WHERE thread_id=? AND message_id=? AND state='owed'").run(patch.attempts, patch.nextAt, patch.lastStatus, row.threadId, row.messageId);
+}
+
+/** Every capture known now is forgotten: the row stays, sent, as the marker a late capture re-owes. */
+export function finishFluxMessageForget(db: DatabaseSync, row: Pick<FluxMessageForgetRow, "threadId" | "messageId">, status: number | null): void {
+  db.prepare("UPDATE flux_mem_forget_msg SET state='sent', attempts=0, last_status=? WHERE thread_id=? AND message_id=?").run(status, row.threadId, row.messageId);
+}
+
 /** A deletion that did not commit (the bot's registry save failed): only the rows THIS attempt wrote, and only owed rows never sent. */
 export function withdrawFluxForget(db: DatabaseSync, attempt: string): void {
   initializeFluxSpaces(db);
@@ -270,7 +337,7 @@ export function allFluxForgets(db: DatabaseSync): FluxForgetRow[] {
 /** The soonest a forget row is due (null with none). */
 export function nextFluxForgetAt(db: DatabaseSync): number | null {
   initializeFluxSpaces(db);
-  const row = db.prepare("SELECT MIN(next_at) AS at FROM flux_mem_owed").get() as { at?: number | null } | undefined;
+  const row = db.prepare("SELECT MIN(at) AS at FROM (SELECT MIN(next_at) AS at FROM flux_mem_owed UNION ALL SELECT MIN(next_at) FROM flux_mem_forget_msg WHERE state='owed')").get() as { at?: number | null } | undefined;
   return row?.at === null || row?.at === undefined ? null : Number(row.at);
 }
 

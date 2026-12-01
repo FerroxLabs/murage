@@ -127,10 +127,12 @@ describe("q1023-heldbound, real path: after a tool printed a long key or token, 
       for (const part of [script === "pem" ? PEM_QUOTE : JWT_QUOTE, secret.slice(600, 640)]) { expect(t.all).not.toContain(part); expect(t.log).not.toContain(part); }
     }, 180_000);
 
-  it("HB-API-pemsp owner chat: the 40 characters quoted in groups of 4 (no single word repeats the key) are masked whole, never shown in clear", async () => {
+  it("HB-API-pemsp owner chat: the 40 characters quoted in groups of 4 (no single word repeats the key) are masked in place as one run, never shown in clear", async () => {
     const t = await turn("pemsp", replies(3));
     expect(t.ended, t.diag).toBe(true);
-    expect({ read: t.replies, stored: t.kept }, t.diag).toEqual({ read: [DONE, `«redacted ${SAID_PEM(PEM_SPACED).length} chars»`, NEXT], stored: [DONE, `«redacted ${SAID_PEM(PEM_SPACED).length} chars»`, NEXT] });
+    // CHANGED ASSERTION, MAIN-RULING ownermask 2026-11-27 (H1: "Owner's own chat: masking replaces ONLY the secret value in place; it NEVER drops words after it or cuts the reply"): the spaced groups are one run masked in place and the words around them stay (was: the whole reply one marker, `«redacted ${SAID_PEM(PEM_SPACED).length} chars»`); the two lines below still prove no group of the key is shown
+    const spaced = SAID_PEM(`«redacted ${PEM_SPACED.length} chars»`);
+    expect({ read: t.replies, stored: t.kept }, t.diag).toEqual({ read: [DONE, spaced, NEXT], stored: [DONE, spaced, NEXT] });
     for (const part of PEM_SPACED.split(" ").slice(0, 10).map((_, k, all) => all.slice(k, k + 2).join(" ")).filter(p => p.length > 5)) expect(t.all).not.toContain(part);
     expect(t.log).not.toContain(PEM_SPACED);
   }, 180_000);

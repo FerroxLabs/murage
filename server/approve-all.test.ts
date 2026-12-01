@@ -84,6 +84,7 @@ describe("bulkEligibility: a positive allowlist, fail closed", () => {
     ["needs-look", { emailTrustOffer: {} }, {}],
     ["needs-look", { limitOffer: {} }, {}],
     ["needs-look", { browserSetup: {} }, {}],
+    ["needs-look", { libraryAdd: {} }, {}],
     ["delete", { browserCardKind: "delete" }, {}],
     ["message", { browserCardKind: "newRecipient" }, {}],
     ["not-approval", { questions: [{ question: "?" }] }, {}],

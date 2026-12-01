@@ -60,7 +60,10 @@ function resetExecChecks(): void {
   onTestFinished(() => spy.mockRestore());
 }
 import { removeTempDirSync } from "../testing/cleanup.ts";
-import { TURN_ASK_RULES } from "../../shared/ask-wording.ts";
+import { TURN_ASK_FENCE_RULES } from "../../shared/ask-wording.ts";
+import { setWarmS2rSource } from "./warm-s2r-flag.ts";
+// S04: mounted reuse is the warm.s2r flag (MAIN flips it); these suites exercise the reuse path, so it is ON here.
+setWarmS2rSource(() => ({ warmS2r: true }));
 
 // Explicit receipt injection for the scripted executable's identity I/O
 // edge; native qualification and environment handling remain production code.
@@ -681,7 +684,8 @@ describe("ClaudeDriver turns (fake CLI)", () => {
       await create();
       const threadId = "compact-exact";
       const cwd = fixtureBotFolder();
-      const turn = { draftOnly: true as const, cwd, threadId, system: TURN_ASK_RULES };
+      // q1024-toolgaps2: a draft turn mounts no agents server, so its rule line (pre-set here so /compact keeps the warm process) is the fenced-block one
+      const turn = { draftOnly: true as const, cwd, threadId, system: TURN_ASK_FENCE_RULES };
       const first = await instance.adapter.sendTurn({ ...turn, text: "First ordinary message" });
       const native = await recorder.until(event => event.type === "session.started" && event.turnId === first.turnId);
       expect(native.type).toBe("session.started");
@@ -715,7 +719,7 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     const spawned = vi.spyOn(procs, "spawnCli");
     try {
       await create();
-      const turn = { draftOnly: true as const, cwd: fixtureBotFolder(), threadId: "compact-warm-race", system: TURN_ASK_RULES };
+      const turn = { draftOnly: true as const, cwd: fixtureBotFolder(), threadId: "compact-warm-race", system: TURN_ASK_FENCE_RULES };
       const first = await instance.adapter.sendTurn({ ...turn, text: "Ordinary turn" });
       const native = await recorder.until(event => event.type === "session.started" && event.turnId === first.turnId);
       if (native.type !== "session.started" || !native.sessionId) throw new Error("Claude did not publish a session");
@@ -994,7 +998,8 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     expect(JSON.stringify(seen.argv)).not.toContain("You are Testy.");
     expect(seen.prompt).toMatchObject({ type: "user", message: { role: "user", content: "the secret prompt" } });
     expect(seen.argv).toContain("--append-system-prompt-file");
-    expect(seen.systemPrompt).toBe(`You are Testy.\n\n${TURN_ASK_RULES}`);
+    // q1024-toolgaps2: this turn mounts no agents server, so the rule line is the fenced-block one, naming no tool it lacks
+    expect(seen.systemPrompt).toBe(`You are Testy.\n\n${TURN_ASK_FENCE_RULES}`);
     expect(existsSync(seen.argv[seen.argv.indexOf("--append-system-prompt-file") + 1])).toBe(false);
     expect(seen.argv).toContain("--session-id");
     expect(seen.env.ANTHROPIC_API_KEY).toBeUndefined();
@@ -1387,7 +1392,8 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     await recorder.until((e) => e.type === "turn.completed");
 
     const seen = JSON.parse(readFileSync(dump, "utf8"));
-    expect(seen.systemPrompt).toBe(`${system}\n\n${TURN_ASK_RULES}`);
+    // q1024-toolgaps2: no agents server mounted on this turn, so the fenced-block rule line
+    expect(seen.systemPrompt).toBe(`${system}\n\n${TURN_ASK_FENCE_RULES}`);
     expect(JSON.stringify(seen.argv)).not.toContain("room instructions");
     expect(JSON.stringify(seen.argv).length).toBeLessThan(8_000);
   });
@@ -1488,7 +1494,7 @@ describe("ClaudeDriver turns (fake CLI)", () => {
         agents: {
           command: process.execPath,
           args: ["/fake/agents-proxy.js"],
-          env: { MURAGE_HARNESS_URL: "http://127.0.0.1:1", MURAGE_BOT_ID: "b1", MURAGE_COMMS_TOKEN: "tok", MURAGE_TURN_DEPTH: "0" },
+          env: { MURAGE_HARNESS_URL: "http://127.0.0.1:1", MURAGE_BOT_ID: "b1", MURAGE_COMMS_TOKEN: "tok" },
         },
       },
     });
@@ -1538,7 +1544,7 @@ describe("ClaudeDriver turns (fake CLI)", () => {
         agents: {
           command: process.execPath,
           args: ["/fake/agents-proxy.js"],
-          env: { MURAGE_HARNESS_URL: "http://127.0.0.1:1", MURAGE_BOT_ID: "b1", MURAGE_COMMS_TOKEN: "tok", MURAGE_TURN_DEPTH: "0" },
+          env: { MURAGE_HARNESS_URL: "http://127.0.0.1:1", MURAGE_BOT_ID: "b1", MURAGE_COMMS_TOKEN: "tok" },
         },
       },
     });
@@ -1624,7 +1630,7 @@ describe("ClaudeDriver turns (fake CLI)", () => {
 
     const seen = JSON.parse(readFileSync(dump, "utf8"));
     expect(seen.argv[seen.argv.indexOf("--tools") + 1]).toBe("Read,WebFetch");
-    expect(seen.argv[seen.argv.indexOf("--disallowedTools") + 1]).toBe(process.platform === "win32" ? "Bash(git *),Edit,PowerShell" : "Bash(git *),Edit"); // Windows: the wrapped Bash turn denies the CLI's PowerShell tool (claudeShellSetup)
+    expect(seen.argv[seen.argv.indexOf("--disallowedTools") + 1]).toBe(process.platform === "win32" ? "Bash(git *),Edit,mcp__computer-use,mcp__claude-in-chrome,PowerShell" : "Bash(git *),Edit,mcp__computer-use,mcp__claude-in-chrome"); // q1024-screentool: the CLI's own servers are denied on every turn. Windows: the wrapped Bash turn denies the CLI's PowerShell tool (claudeShellSetup)
   });
 
   it("passes an explicit empty available set to disable every Claude built-in", async () => {
@@ -1637,9 +1643,9 @@ describe("ClaudeDriver turns (fake CLI)", () => {
 
     const seen = JSON.parse(readFileSync(dump, "utf8"));
     expect(seen.argv[seen.argv.indexOf("--tools") + 1]).toBe("");
-    // Windows: the murage-exec turn always denies the CLI's PowerShell tool (claudeShellSetup), so the owner's empty list gains just that
-    if (process.platform === "win32") expect(seen.argv[seen.argv.indexOf("--disallowedTools") + 1]).toBe("PowerShell");
-    else expect(seen.argv).not.toContain("--disallowedTools");
+    // q1024-screentool: the owner's empty list still gains the CLI's own computer-use and Chrome servers (denied on every turn);
+    // Windows: the murage-exec turn also denies the CLI's PowerShell tool (claudeShellSetup)
+    expect(seen.argv[seen.argv.indexOf("--disallowedTools") + 1]).toBe(process.platform === "win32" ? "mcp__computer-use,mcp__claude-in-chrome,PowerShell" : "mcp__computer-use,mcp__claude-in-chrome");
   });
 
   // red-at-4df086541 admission; control configuration (design line 397).
@@ -2410,6 +2416,84 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     }
   }, 15_000);
 
+  // ---- 7A-DF D2 (design-1023-7a-df-r3 W2-1, W2-2, W2-3, W2-6): a steer the CLI may never have read says so, once, and never re-runs.
+  const unreadEvents = () => recorder.events.filter((e) => e.type === "steer.unread") as Array<{ type: "steer.unread"; interjectionIds: string[]; turnId?: string }>;
+  const pidOfLastProcess = () => (JSON.parse(readFileSync(process.env.FAKE_CLAUDE_DUMP!, "utf8")) as { pid: number }).pid;
+
+  /** the final answer is being written; the CLI's follow-up turn starts 6 s later, past the driver's 2 s wait, so the steer is never read in time */
+  const steerIntoFinalAnswer = async (threadId: string, id: string, words = "and also this") => {
+    await create("final-steer", { FAKE_CLAUDE_FOLLOWUP_DELAY_MS: "6000" });
+    const sent = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId, text: "first" });
+    await recorder.until((e) => e.type === "content.delta" && (e as { delta?: string }).delta === "Writing the final answer");
+    await expect(instance.adapter.steer!(threadId, words, undefined, id)).resolves.toBe(true);
+    return sent;
+  };
+
+  it("W2-1 a steer written after the last tool result with no follow-up init emits exactly one steer.unread, before turn.completed", async () => {
+    try {
+      var { turnId } = await steerIntoFinalAnswer("t-unread-1", "ij-unread");
+      await recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId, 8_000);
+    } finally { delete process.env.FAKE_CLAUDE_FOLLOWUP_DELAY_MS; }
+    expect(unreadEvents()).toEqual([expect.objectContaining({ interjectionIds: ["ij-unread"], turnId })]); // @T:W2-1-unread
+    expect(recorder.events.map((e) => e.type).filter((t) => t === "steer.unread" || t === "turn.completed")).toEqual(["steer.unread", "turn.completed"]);
+  }, 15_000);
+
+  it("W2-2 a steer joined by the CLI's own follow-up init is never flagged", async () => {
+    process.env.FAKE_CLAUDE_FOLLOWUP_DELAY_MS = "300";
+    try {
+      await create("final-steer");
+      const { turnId } = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-unread-2", text: "first" });
+      await recorder.until((e) => e.type === "content.delta" && (e as { delta?: string }).delta === "Writing the final answer");
+      await expect(instance.adapter.steer!("t-unread-2", "and also this", undefined, "ij-joined")).resolves.toBe(true);
+      await recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId, 8_000);
+      expect(recorder.events.some((e) => e.type === "item.completed" && e.itemType === "assistant_text" && (e as { text: string }).text === "reply to: and also this")).toBe(true);
+      expect(unreadEvents()).toEqual([]); // @T:W2-2-none
+    } finally {
+      delete process.env.FAKE_CLAUDE_FOLLOWUP_DELAY_MS;
+    }
+  }, 15_000);
+
+  it("W2-3 a Stop before any read ends the turn cancelled with its steer flagged", async () => {
+    try {
+      var { turnId } = await steerIntoFinalAnswer("t-unread-3", "ij-stopped");
+      await instance.adapter.interruptTurn("t-unread-3");
+      var done = await recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId);
+    } finally { delete process.env.FAKE_CLAUDE_FOLLOWUP_DELAY_MS; }
+    expect(done).toMatchObject({ stopReason: "cancelled" });
+    expect(unreadEvents()).toEqual([expect.objectContaining({ interjectionIds: ["ij-stopped"], turnId })]); // @T:W2-3-unread
+  }, 15_000);
+
+  it("W2-6 after steer.unread the process is retired before the turn is announced: a send dispatched inside turn.completed runs on a fresh process", async () => {
+    process.env.FAKE_CLAUDE_DUMP = join(scratch, "unread-dump.json");
+    process.env.FAKE_CLAUDE_DUMP_EACH_TURN = "1";
+    try {
+      const { turnId } = await steerIntoFinalAnswer("t-unread-6", "ij-again");
+      const firstPid = pidOfLastProcess();
+      let listenerSend: Promise<{ turnId: string }> | undefined;
+      // closeSession logs synchronously, so the order is read inside the listener: the retirement must already be on record when the turn is announced
+      const closes: string[] = [];
+      const info = vi.spyOn(console, "info").mockImplementation((line: unknown) => { if (String(line).startsWith("claude close thread=t-unread-6")) closes.push(String(line)); });
+      onTestFinished(() => info.mockRestore());
+      let closedBeforeAnnounce: boolean | undefined;
+      const off = instance.adapter.onEvent((e) => {
+        if (e.type === "turn.completed" && e.turnId === turnId && !listenerSend) {
+          closedBeforeAnnounce = closes.some((line) => line.includes("reason=unread steer"));
+          listenerSend = instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-unread-6", text: "and also this" });
+        }
+      });
+      await recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId, 8_000);
+      off?.();
+      info.mockRestore();
+      expect(closedBeforeAnnounce).toBe(true); // @T:W2-6-order
+      const second = await listenerSend!;
+      await recorder.until((e) => e.type === "turn.completed" && e.turnId === second.turnId, 8_000);
+      expect(pidOfLastProcess()).not.toBe(firstPid); // @T:W2-6-pid
+      expect(unreadEvents()).toHaveLength(1);
+    } finally {
+      delete process.env.FAKE_CLAUDE_DUMP_EACH_TURN; delete process.env.FAKE_CLAUDE_FOLLOWUP_DELAY_MS;
+    }
+  }, 20_000);
+
   it("a Stop while the turn waits for a steer's follow-up ends it as cancelled, never as the earlier success", async () => {
     // `slow` folds a steer written after its tool result into the reply, so no follow-up comes: the turn waits up to 2 s
     await create("slow");
@@ -2632,21 +2716,36 @@ describe("ClaudeDriver turns (fake CLI)", () => {
   // later as ps gets slower, so under load a relay process fell out of the baseline and the kept process was
   // closed at settle ("child processes alive at settle (1)"). Here the fake forces that order: one of its
   // server processes starts 50 ms before init, inside init's own clock second. Linux reads exact starts and keeps it.
-  it.runIf(process.platform === "linux")("keeps a process whose server child started inside init's own clock second", async () => {
+  // S04 (q1024-warmmcp-fable, r3.5 R2; CHANGED-EXPECTATIONS.md): the first-init baseline decides only for a turn with no mounts.
+  // Row 1 is the guard above on that path, unchanged in what it asserts. Row 2: with warm.s2r on, a MOUNTED process is parked only
+  // when nothing it started is alive (the baseline exempts nothing for it), so the same long-lived child closes it at settle and
+  // the next turn runs on a fresh process.
+  for (const { name, mounted } of [
+    { name: "keeps a process whose server child started inside init's own clock second", mounted: false },
+    { name: "S04 R2: a mounted process whose child from before init is still alive is closed at settle (warm.s2r on)", mounted: true },
+  ]) it.runIf(process.platform === "linux")(name, async () => {
     await create(undefined, { FAKE_CLAUDE_CHILD_IN_INIT_SECOND: "1" });
     const dump = join(scratch, "init-second.json");
     process.env.FAKE_CLAUDE_DUMP = dump;
     const closes: string[] = [];
     const info = vi.spyOn(console, "info").mockImplementation((line: unknown) => { if (String(line).startsWith("claude close thread=t-init-second")) closes.push(String(line)); });
+    const mountFree = mounted ? {} : { draftOnly: true as const, integrations: undefined };
     try {
-      const first = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-init-second", text: "first" });
+      const first = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-init-second", text: "first", ...mountFree });
       await recorder.until((e) => e.type === "turn.completed" && e.turnId === first.turnId);
       const kept = JSON.parse(readFileSync(dump, "utf8")).pid;
       const session = (recorder.events.filter((e) => e.type === "session.started").at(-1) as { sessionId: string }).sessionId;
-      const next = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-init-second", text: "continue", resumeCursor: session });
+      // the settle check answers after turn.completed: wait for its close line (bounded; row 2 asserts it below)
+      for (const until = Date.now() + 10_000; mounted && !closes.length && Date.now() < until;) await new Promise(resolve => setTimeout(resolve, 50));
+      const next = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-init-second", text: "continue", resumeCursor: session, ...mountFree });
       await recorder.until((e) => e.type === "turn.completed" && e.turnId === next.turnId);
-      expect(closes).toEqual([]);
-      expect(JSON.parse(readFileSync(dump, "utf8")).pid).toBe(kept);
+      if (mounted) {
+        expect(closes[0], "R2: nothing a mounted kept process started may be alive when it is parked").toBe("claude close thread=t-init-second reason=child processes alive at settle (1)");
+        expect(JSON.parse(readFileSync(dump, "utf8")).pid, "R2: the next turn runs on a fresh process").not.toBe(kept);
+      } else {
+        expect(closes).toEqual([]);
+        expect(JSON.parse(readFileSync(dump, "utf8")).pid).toBe(kept);
+      }
     } finally { info.mockRestore(); }
   });
 
@@ -2816,7 +2915,7 @@ describe("ClaudeDriver turns (fake CLI)", () => {
   };
   const idleMcp = fileURLToPath(new URL("../testing/fake-idle-mcp.mjs", import.meta.url));
   const stubServer = { command: process.execPath, args: [idleMcp], env: {} };
-  const harnessEnv = { MURAGE_HARNESS_URL: "http://127.0.0.1:1", MURAGE_BOT_ID: "b1", MURAGE_COMMS_TOKEN: "tok", MURAGE_TURN_DEPTH: "0" };
+  const harnessEnv = { MURAGE_HARNESS_URL: "http://127.0.0.1:1", MURAGE_BOT_ID: "b1", MURAGE_COMMS_TOKEN: "tok" };
 
   it("T63 T74: every ask carries toolEngine claude and records for exactly the written mcp-config keys", async () => {
     const project = join(scratch, "project");
@@ -2897,7 +2996,7 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     let resumeCursor: string | undefined;
     for (const token of ["first-fake-capability", "first-fake-capability", "rotated-fake-capability"]) {
       const integrations = {
-        agents: { command: process.execPath, args: [fileURLToPath(new URL("../testing/fake-idle-mcp.mjs", import.meta.url))], env: { MURAGE_COMMS_TOKEN: token, MURAGE_TURN_DEPTH: "0" } },
+        agents: { command: process.execPath, args: [fileURLToPath(new URL("../testing/fake-idle-mcp.mjs", import.meta.url))], env: { MURAGE_COMMS_TOKEN: token } },
         composio: { command: process.execPath, args: [fileURLToPath(new URL("../testing/fake-idle-mcp.mjs", import.meta.url))], env: { MURAGE_CONNECTORS_TOKEN: token } },
       };
       const sent = await instance.adapter.sendTurn(fixtureMountTurn({ cwd: fixtureBotFolder(), threadId, text: "__fixture_hold_authority__", resumeCursor, integrations }));
@@ -4387,7 +4486,7 @@ describe("ClaudeDriver turns (fake CLI)", () => {
   // broker and the stop line, and `mcp__agents` / `mcp__dweb` did the same for web_search, register_artifact
   // and dweb_opencode_run.
   const ownMounts = {
-    agents: { command: process.execPath, args: [idleMcp], env: { MURAGE_HARNESS_URL: "http://127.0.0.1:1", MURAGE_BOT_ID: "b1", MURAGE_COMMS_TOKEN: "tok", MURAGE_TURN_DEPTH: "0" } },
+    agents: { command: process.execPath, args: [idleMcp], env: { MURAGE_HARNESS_URL: "http://127.0.0.1:1", MURAGE_BOT_ID: "b1", MURAGE_COMMS_TOKEN: "tok" } },
     memory: { command: process.execPath, args: [idleMcp], env: { MURAGE_HARNESS_URL: "http://127.0.0.1:1" } },
     phone: { command: process.execPath, args: [idleMcp], env: {} },
     phoneJobs: { command: process.execPath, args: [idleMcp], env: {} },

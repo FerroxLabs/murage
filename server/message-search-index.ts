@@ -540,8 +540,15 @@ export function pruneMessageSearchIntents(db: DatabaseSync, count = PRUNE_PER_CO
       run.cache = { indexId: String(row.id), applied: Number(row.seq) };
     } catch { run.cache = null; return; }
   }
-  if (run.cache.indexId === run.indexId) return Number(db.prepare(PRUNE_SQL).run(run.cache.applied, Math.min(count, IDLE_PRUNE_ROWS)).changes);
-  return undefined;
+  if (run.cache.indexId !== run.indexId) return undefined;
+  // 1.0.22 q1022-sqlite (HIDDEN-COST: PRUNE_SQL on every message write and streaming patch): the per-commit prune runs only while it is
+  // owed, by the same rule as the idle batch: the applied watermark moved past the last prune's, or the last prune was full. A commit made
+  // before the worker acknowledged anything new removes nothing, so it pays no statement; the applied rows wait for the next owed prune.
+  const applied = run.cache.applied, limit = Math.min(count, IDLE_PRUNE_ROWS);
+  if (run.pruned && run.pruned.indexId === run.indexId && !run.pruned.more && applied <= run.pruned.applied) return 0;
+  const removed = Number(db.prepare(PRUNE_SQL).run(applied, limit).changes);
+  run.pruned = { indexId: run.indexId, applied, more: removed >= limit };
+  return removed;
 }
 export function messageSearchIndexReady(db: DatabaseSync): boolean { return !!runs.get(db)?.reader; }
 export function disableMessageSearchIndex(db: DatabaseSync, _error: unknown): void {

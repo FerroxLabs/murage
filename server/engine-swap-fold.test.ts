@@ -4,6 +4,8 @@ import { useOutsideStoreFixture } from "./testing/outside-store-fixture.ts";
 import { productionAdmittedInstance } from "./testing/admission-fence.ts";
 import { isRestoreHeld, releaseHeldContinuation, runnableContinuation } from "./restore-fence.ts";
 import { heldScanYield } from "./held-scan.ts";
+import { chatAllowance } from "./stop-line-state.ts";
+import { stopLineKey as stopLineKeyOf } from "./stop-line.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
@@ -30,7 +32,8 @@ import { ENGINE_ERROR_KIND_PREFIX } from "../shared/provider-error.ts";
 import { EXPECTED_KIND_LINES } from "./testing/engine-kind-lines.ts";
 import { memberTurnProvenance, turnIsBackground } from "./message-automation.ts";
 import { isLiveRoutineRunStatus } from "./routines.ts";
-import { adoptStagedImages, replyForStagedImages, memoryEchoDecision, retainSession } from "./fold-steps.ts";
+import { adoptStagedImages, replyForStagedImages, memoryEchoDecision, retainSession, PendingTurnKeys } from "./fold-steps.ts";
+import { WebResults } from "./web-results.ts";
 import { providerReplyOf } from "./provider-reply.ts";
 import { murageLine } from "./murage-line.ts";
 import { isEngineOutput } from "./message-db.ts";
@@ -81,7 +84,11 @@ const INDEX_SOURCE = readFileSync(new URL("./index.ts", import.meta.url), "utf8"
 // declaration, so an absent trailing substring cannot pull server startup in.
 const INDEX_AST = ts.createSourceFile("index.ts", INDEX_SOURCE, ts.ScriptTarget.Latest, true);
 const FOLD_SOURCE = [...INDEX_AST.statements.filter(statement => ts.isFunctionDeclaration(statement)
-  && ["runtimeMessageWriter", "prepareTerminalEvent", "terminalDirectContext", "terminalDispatchFor"].includes(statement.name?.text ?? "")),
+  && ["runtimeMessageWriter", "prepareTerminalEvent", "terminalDirectContext", "terminalDispatchFor", "ownerStreamEmission"].includes(statement.name?.text ?? "")),
+  // q1024-gh52: the fold calls ownerStreamEmission, which keeps the owner's held stream tails in these module declarations
+  ...INDEX_AST.statements.filter(statement => ts.isVariableStatement(statement)
+    && statement.declarationList.declarations.some(declaration => ts.isIdentifier(declaration.name)
+      && ["ownerStreamTail", "ownerStreamOverWord", "OWNER_STREAM_TAIL_MAX", "OWNER_STREAM_KINDS", "streamDelta"].includes(declaration.name.text))),
   INDEX_AST.statements.find(statement => ts.isVariableStatement(statement)
     && statement.declarationList.declarations.some(declaration => ts.isIdentifier(declaration.name) && declaration.name.text === "foldRuntimeEvent"))!
 ].map(statement => statement.getText(INDEX_AST)).join("\n");
@@ -184,6 +191,10 @@ function foldFixture(policy?: ConstructorParameters<typeof EventBus>[1]) {
     botOutsideWrites: new BotOutsideWrites(store, () => null),
     store, toolAction, startedToolAction, completedToolAction, engineStamp, plainConnectedAppMessage: (row: unknown) => row,
     internalCapabilities: new InternalCapabilities(),
+    // index.ts module declarations the fold reads since the web-result store and the JOINT RULING STOP-VS-REFUSAL (confirmed owner Stop
+    // keyed thread + turn): the real classes and key builder, none held by this fixture.
+    webResults: new WebResults(() => undefined), confirmedStopTurns: new PendingTurnKeys(), unconfirmedStoppedHandoffs: new Map<string, string>(),
+    stopTurnKey: (threadId: string, turnId: string | undefined) => turnId ? `${threadId}\n${turnId}` : undefined,
     // what index.ts imports for every permission event (engine-env.ts Rule 74a, shared/exact-command.ts): the real ones, as in production
     noteStartupFileEvent, handedPinsOf, promptFactsOf, commandCwdFromToolInput, commandFromToolInput, turnCwdByThread: new Map(), turnDriverByThread: new Map(), routineCardFields, grantRequestFor,
     // the window's copy of every runtime event (runtime-event-out.ts), the real one, as in production
@@ -779,7 +790,9 @@ describe("provider reload retires hosted-row anchors", () => {
       projectTurnLeases: { generations: () => [], generationsForThreads: () => [], disposed: () => undefined, threadIds: () => [] },
       // rev 5, H2: no engine left a child open here, so nothing is retained
       unconfirmedCloses: async () => new Map(), reloadRetained: new RetainedCloses(), threadsWithWorkInFlight: () => new Map(), localVmThreadTargets: new Map(), Map,
-      bus: { detachAll: () => undefined, detach: () => undefined, attach: () => undefined },
+      bus: { detachAll: () => undefined, detach: () => undefined, attach: () => undefined, detachCount: () => 0 },
+      // E15-V3: the reload captures and settles its ended turns (reload-ended-turns.ts; witnesses in tool-no-result-reload.test.ts)
+      reloadEnded: { capture: () => ({ turns: [], groups: [] }), settle: async () => undefined },
       registry: { disposeAll: async () => undefined, load: async () => undefined, reload: scopedReload, instances: () => [], get: () => undefined },
       scopedReloadUnsafe: () => false, Set, Promise,
     };
@@ -1359,3 +1372,41 @@ it("FOLD-10 control: the owner alone in his own bot's thread (every host fact pa
 
 // Adapter turns in this suite use an isolated durable store.
 useOutsideStoreFixture();
+
+// q1024-suitefix-d (index-4 chat allowance, NEXT.md item 9): the owner's chat words that name a place pre-choose "Allow for this task" on the
+// card the action raises. /api/internal/stop-line-allowance (index.ts) stores them per turn generation in taskAllowanceSuggestions; the
+// card builder (index.ts decisionEngineApprovalAction -> approval-card-grants.ts) must carry them as card.taskAllowSuggested, which the
+// app shows as "You said: ..." (PendingApproval.tsx). Entry: the production fold (foldRuntimeEvent request.opened -> handleDecisionRequest).
+describe("the owner's chat words reach the approval card (taskAllowSuggested)", () => {
+  const OWNER_WORDS = "you can delete anything in ~/Projects/site today";
+  const hit = { kind: "delete", what: "Delete files outside its folder", place: "/home/fixture-owner/Projects/site" } as const;
+  const rows = [
+    ["the words name this card's place", "match", { words: OWNER_WORDS, suggestKey: "same" }],
+    ["the owner named a different place", "other", { words: OWNER_WORDS, suggestKey: "other" }],
+    ["no suggestion was stored for this turn", "none", { words: OWNER_WORDS, suggestKey: "none" }],
+  ] as const;
+  it.each(rows)("%s", async (_name, mode) => {
+    const fixture = foldFixture();
+    const { scope, bot, store, fold } = fixture;
+    const key = stopLineKeyOf(hit);
+    const decided = chatAllowance({ kind: "delete", place: "~/Projects/site" }, OWNER_WORDS, "/home/fixture-owner", (value: string) => value);
+    const taskAllowanceSuggestions = new Map<string, { key: string; ownerWords: string }>();
+    // the key the route stores is the key the card's stop-line hit carries
+    expect(decided).toMatchObject({ ok: true, key });
+    if (mode === "match") taskAllowanceSuggestions.set("gen-1", { key: (decided as { key: string }).key, ownerWords: OWNER_WORDS });
+    if (mode === "other") taskAllowanceSuggestions.set("gen-1", { key: stopLineKeyOf({ ...hit, place: "~/Documents" })!, ownerWords: OWNER_WORDS });
+    (scope.botOutsideWrites as BotOutsideWrites).ledger.bind("gen-1", "turn");
+    Object.assign(scope, { taskAllowanceSuggestions, stopLineFor: () => hit, stopLineRowsFor: () => undefined,
+      pushStore: { rateRisk: () => undefined }, pushWriteInside: () => true, pushWarn: () => undefined,
+      baseEngineVerdict: () => ({ approve: null, source: "stop-line" }) });
+    const builder = runInNewContext(stripTypeScriptTypes(BUILDER_SOURCE) + "\ndecisionEngineApprovalAction;", Object.assign(scope, { ...builderImports, ...scope, exactAllowKeyFor: () => undefined, botForDirectThread: () => bot, approveAllTurnOrigin: () => "owner" }));
+    decisionReleases.push(decision.installEngineApprovalBuilder(builder));
+    fixture.approvalAttention.admit(bot.threadId, "turn");
+    fold({ threadId: bot.threadId, turnId: "turn", providerInstanceId: "fixture", eventId: "event", type: "request.opened", requestType: "permission", requestId: "perm", tool: "write_file", summary: "Remove the site folder",
+      toolCall: { name: "write_file", input: { path: "fixture.txt" } } });
+    await vi.waitFor(() => expect(store.activePath(bot.threadId).some(row => row.kind === "options")).toBe(true));
+    const card = store.activePath(bot.threadId).findLast(row => row.kind === "options")!.card as { taskAllowKey?: string; taskAllowSuggested?: { ownerWords: string } };
+    expect(card.taskAllowKey).toBe(key);
+    expect(card.taskAllowSuggested).toEqual(mode === "match" ? { ownerWords: OWNER_WORDS } : undefined);
+  });
+});
