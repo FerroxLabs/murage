@@ -1,12 +1,14 @@
 // Owners: composio-429-e owns both the runtime authority and its request consumers.
 // All lifecycle transports are private. Callers can submit intents, never an
 // executable callback, an admission exemption, or a caller-selected scope.
-import { FLUX_BROKER_TOKEN, FLUX_BROKER_TOKEN_REMINT_WINDOW_MS, brokerTokenFingerprint, fluxKeyFingerprint, clearFluxComposioBrokerToken, sha256Hex } from "./flux-composio-token.mjs";
+import { FLUX_BROKER_TOKEN, FLUX_BROKER_TOKEN_REMINT_WINDOW_MS, FLUX_REFUSAL_RETRY_MS, brokerTokenFingerprint, fluxKeyFingerprint, clearFluxComposioBrokerToken, sha256Hex } from "./flux-composio-token.mjs";
 import { readComposioCustody, normalizeManagedComposioBrokerUrl, readComposioLegacyClaim, writeComposioLegacyClaim } from "./managed-composio.mjs";
 import { COMPOSIO_ADMISSION_NAMESPACE as ADMISSION_NAMESPACE } from "./composio-release-config.mjs";
 import { LEGACY_CLAIM_AUDIENCE } from "./composio-legacy-claim.mjs";
 import { isFluxKeyShape } from "./provider-connections.mjs";
 const ERROR_CODE = /^[a-z_]{1,64}$/;
+/** When this process last saw Flux refuse a key, by broker URL and key fingerprint. Memory only. */
+const REFUSALS = new Map();
 /** Best effort: a revoked or unreachable token is fine either way. */
 async function revokeFluxComposioBrokerToken({
   fluxBrokerUrl,
@@ -85,8 +87,14 @@ async function ensureFluxComposioBrokerToken({
     for (const [field, value] of Object.entries(kept)) if (value !== undefined) cleared[field] = value;
     return cleared;
   };
-  // Flux refused this exact key before: do not ask again until it changes.
-  if (!force && next.fluxComposioTokenRefusedKeyFingerprint === fingerprint) return await withoutStale(next);
+  // Flux refused this exact key recently: do not ask again until it changes,
+  // the owner asks (force), or the refusal is old. A refusal must never be
+  // permanent: a 401 from a broker that was briefly wrong would otherwise hold
+  // the install tokenless for good, through restarts and re-saved keys (#29).
+  // The time is kept in memory only, so a restart asks once more.
+  const refusalKey = `${url}|${fingerprint}`;
+  const refusedAt = REFUSALS.get(refusalKey);
+  if (!force && next.fluxComposioTokenRefusedKeyFingerprint === fingerprint && refusedAt !== undefined && now - refusedAt < FLUX_REFUSAL_RETRY_MS) return await withoutStale(next);
   const expiresAt = Date.parse(next.fluxComposioBrokerTokenExpiresAt ?? "");
   if (
     !force
@@ -124,6 +132,7 @@ async function ensureFluxComposioBrokerToken({
     next.fluxComposioAccountKind = kind;
     delete next.fluxComposioTokenError;
     delete next.fluxComposioTokenRefusedKeyFingerprint;
+    REFUSALS.delete(refusalKey);
     onMinted({ token: body.token, forced: force });
     if (previousToken !== body.token) {
       // Mint first, then end THIS install's own previous token (never another
@@ -136,7 +145,7 @@ async function ensureFluxComposioBrokerToken({
     log("FluxRouter connected-apps token ready");
     return next;
   }
-  if (response.status === 401 || response.status === 403) next.fluxComposioTokenRefusedKeyFingerprint = fingerprint;
+  if (response.status === 401 || response.status === 403) { next.fluxComposioTokenRefusedKeyFingerprint = fingerprint; REFUSALS.set(refusalKey, now); }
   if ([401, 402, 403].includes(response.status) && typeof body?.code === "string" && ERROR_CODE.test(body.code)) {
     // Keep a token this key minted: data routes never consult the key's model
     // budget, so a token minted before the budget ran out keeps working.

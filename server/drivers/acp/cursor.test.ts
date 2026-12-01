@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { DATA_DIR, ensureDirs } from "../../config.ts";
 import { engineJob, spawnCli, type execCli } from "../../procs.ts";
 import type { SendTurnInput } from "../../contracts.ts";
-import { OWN_READS } from "../../../shared/own-servers.ts";
+import { OWN_MEMORY_WRITES, OWN_READS } from "../../../shared/own-servers.ts";
 import { recordEvents } from "../../testing/events.ts";
 import { removeTempDir } from "../../testing/cleanup.ts";
 import {
@@ -665,11 +665,16 @@ describe("Murage's own reads run unasked by cursor on every turn (real-engine ga
     expect(allow).toEqual([
       ...reads("own:agents").map((tool) => `Mcp(agents:${tool})`),
       ...reads("own:memory").map((tool) => `Mcp(murage-memory:${tool})`),
+      ...OWN_MEMORY_WRITES.flatMap((row) => row.tools.map((tool) => `Mcp(murage-memory:${tool})`)),
     ]);
     expect(allow).toContain("Mcp(agents:list_bots)");
     expect(allow).toContain("Mcp(murage-memory:memory_search)");
+    // MAIN-RULING memory: the owner's own memory writes run with no cursor ask, on the memory server only
+    expect(allow).toContain("Mcp(murage-memory:memory_save)");
+    expect(allow).toContain("Mcp(murage-memory:memory_propose_correction)");
+    expect(allow).not.toContain("Mcp(agents:memory_save)");
     // a tool that acts keeps cursor's own ask (and Murage's card)
-    for (const acts of ["ask_bot", "delegate_bot", "publish_site", "create_bot", "memory_save"]) {
+    for (const acts of ["ask_bot", "delegate_bot", "publish_site", "create_bot", "memory_delete"]) {
       expect(allow.some((entry) => entry.endsWith(`:${acts})`))).toBe(false);
     }
     expect(allow.some((entry) => entry.includes("*"))).toBe(false);

@@ -24,7 +24,7 @@ import { closeDatabase, database } from "../database.ts";
 import { InternalCapabilities } from "../internal-capabilities.ts";
 import { eligibleLimits, MemoryEligibility } from "./eligibility.ts";
 import { MemoryIndex, type IndexedMemory } from "./index.ts";
-import { closeMemoryIndexReader, lexicalPage } from "./index-reader.ts";
+import { blockMemoryIndexReader, closeMemoryIndexReader, lexicalPage, unblockMemoryIndexReader } from "./index-reader.ts";
 import { MEMORY_CURSOR_MAX_CHARS } from "./cursor-limits.ts";
 import { MAINTENANCE_MAX_DEFER_MS, MAINTENANCE_POLL_MS, maintenanceMayRun, type MaintenanceClock } from "./maintenance-schedule.ts";
 import { ensureScope, reconcileMemoryRoster, type MemoryAccess, type MemoryRoster } from "./policy.ts";
@@ -33,6 +33,7 @@ import { recentMemoryHits } from "./recent.ts";
 import { pageByRank } from "./rank-ties.ts";
 import { setMemoryMode } from "./repository.ts";
 import { clearMemorySearchCache, searchMemory, type MemorySearchBridge } from "./search.ts";
+import { resetObserveWindows, setObserveSink } from "../observe.ts";
 import { answerQuery, scanLimits } from "./worker-query.ts";
 import { workerMemoryGate } from "./worker-rss-gate.ts";
 import type { MemorySearchInput } from "./worker-protocol.ts";
@@ -48,7 +49,11 @@ beforeEach(() => {
   removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true });
   reconcileMemoryRoster(ROSTER); setMemoryMode("active");
 });
-afterEach(() => { closeMemoryIndexReader(); eligibleLimits.chunk = 12000; scanLimits.chunks = 8; scanLimits.budgetMs = 700; });
+// q1024-memrecall-fable (MAIN DESIGN RULING 2026-11-28T11:20Z: "BM25 over FTS5 is the PRIMARY path ... vector/meaning search is an ADD-ON ... it can
+// only fail to add hits, never remove BM25 hits or mark the answer failed ... delete the checks that cut a finished BM25 answer"): with the word index
+// answering, the helper's coverage, paging and cursor no longer mark the answer. The rows that assert those marks keep every assertion and now run
+// with the word index NOT answering (blockMemoryIndexReader below), the path where the helper's list is the only source and the marks still stand.
+afterEach(() => { unblockMemoryIndexReader(); closeMemoryIndexReader(); eligibleLimits.chunk = 12000; scanLimits.chunks = 8; scanLimits.budgetMs = 700; });
 
 function accessOf(bot = "a", thread = "thread-a"): MemoryAccess {
   const registry = new InternalCapabilities(), generation = registry.begin(bot, thread);
@@ -251,6 +256,7 @@ describe("P1: coverage, paging and cursors are decided over records the reader m
     add("zz-waiting", scope, "harbour lantern waiting for its vector", true);
     records.push(entry("zz-waiting", scope, "harbour lantern waiting for its vector"));
     const index = await world(records, vectors);
+    blockMemoryIndexReader();
     const answer = await searchMemory(QUERY, accessOf(), helper(index, [1, 0]), { allowance: LineageAllowance.tool(1_000_000_000), caller: "tool", limit: 20 });
     index.close();
     expect(answer.coverageComplete).toBe(false);
@@ -310,8 +316,13 @@ describe("P1: coverage, paging and cursors are decided over records the reader m
   it("a scan that stops before the end pages on only when a record the reader may read is past the stop", async () => {
     scanLimits.chunks = 2; // two chunks of 40 scanned; the readable record is in the fourth
     const { index } = await overChunk(130);
-    const stopped = await searchMemory(QUERY, accessOf(), helper(index, [1, 0]), { allowance: LineageAllowance.tool(1_000_000_000), caller: "tool", limit: 20 });
-    expect(stopped.degradedReason).toBe("semantic-capacity-paged");
+    blockMemoryIndexReader();
+    const logged: string[] = []; resetObserveWindows(); setObserveSink(line => logged.push(line));
+    let stopped: Awaited<ReturnType<typeof searchMemory>>;
+    try { stopped = await searchMemory(QUERY, accessOf(), helper(index, [1, 0]), { allowance: LineageAllowance.tool(1_000_000_000), caller: "tool", limit: 20 }); } finally { setObserveSink(); }
+    expect(stopped.degradedReason).toBe("MEMORY_RECALL_PARTIAL"); // memremove-b R5 (MAIN-RULING simplify): a paged answer is partial; the separate label is deleted
+    // memremove-b (ASTRA 6c2d1a799b): a page with no readable hit is logged partial, never empty, since a readable record lies past it
+    expect(logged.filter(line => line.startsWith("[memory] recall ")).map(line => line.match(/outcome=(\w+)/)?.[1])).toEqual(["partial"]);
     expect(stopped.coverageComplete).toBe(false);
     expect(stopped.nextCursor).toBeTruthy();
     expect(stopped.hits).toEqual([]);
@@ -358,8 +369,11 @@ describe("P1: coverage, paging and cursors are decided over records the reader m
     add("kept", scope, kept, true);
     const failing: MemorySearchBridge = { search: async () => { throw new Error("MEMORY_WORKER_EXITED"); } };
     const index = await world([entry("kept", scope, kept)]);
+    blockMemoryIndexReader();
     const quiet = shown(await searchMemory(QUERY, accessOf(), failing, { allowance: LineageAllowance.tool(1_000_000_000), caller: "tool", limit: 20 }));
-    expect(quiet.coverageComplete).toBe(true);
+    // q1022 recallperf item 4 (changed expectation): the meaning search did not run, so words alone are never complete coverage.
+    // What this test guards is unchanged: records the reader may not read do not move the answer (busy equals quiet below).
+    expect(quiet.coverageComplete).toBe(false);
     // somebody else's record is still owed its projection, and so is a record of this reader's that it may not read
     clearMemorySearchCache();
     add("theirs", other, kept, true, "pending");

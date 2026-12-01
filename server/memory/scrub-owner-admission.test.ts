@@ -99,7 +99,7 @@ it("production idle: the native minimum cannot fit and owner debt awaits the own
   const room = Reflect.get(ioBudget, "copyRoom");
   expect(room).toBeTypeOf("function");
   const before = (room as () => number).call(ioBudget);
-  expect(before).toBe(1024 * 1024 - 65536);
+  expect(before).toBe(4 * 1024 * 1024 - 65536); // (idle bar 4 MiB, MAIN-RULING 2026-11-30T20:14:18Z: was 1 MiB - 64 KiB)
   // MAIN RULING 1114-C3-MEMORY-REV1 (MAIN addendum 2): idle progress = 0 pending SEAN.
   expect(before).toBeLessThan(minimum());
   expect(offer("owner-delete")).toBeNull();

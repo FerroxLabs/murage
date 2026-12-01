@@ -19,7 +19,9 @@
 //
 // The hook (detectFeedback) is async and must run AFTER the message
 // transaction commits; see INTEGRATOR-PATCHES/b2.md for the wiring.
+import { registerBusyloopPayloadSite } from "../../shared/flux-route.ts";
 import { memoryGate } from "./memory-gate.ts";
+import { memoryCaptures } from "./capture-gate.ts";
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { isOwnerOrigin, type Message } from "../store.ts";
@@ -227,7 +229,7 @@ export function parseClassification(raw: unknown): FeedbackClassification | null
   if (typeof raw === "string") {
     const trimmed = raw.replace(/^```(?:json)?\s*|\s*```$/g, "").trim();
     const slice = trimmed.slice(Math.max(0, trimmed.indexOf("{")), trimmed.lastIndexOf("}") + 1);
-    try { value = JSON.parse(slice); } catch { return null; }
+    try { value = registerBusyloopPayloadSite("read", JSON.parse(slice)); } catch { return null; }
   }
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const o = value as Record<string, unknown>;
@@ -719,7 +721,7 @@ export function suppressedPhrases(db: DatabaseSync, botId: string): Set<string> 
   const seen = new Map<string, Set<string>>();
   for (const r of rows) {
     let phrase: unknown;
-    try { phrase = (JSON.parse(r.evidence) as { phrase?: unknown }).phrase; } catch { continue; }
+    try { phrase = (registerBusyloopPayloadSite("read", JSON.parse(r.evidence)) as { phrase?: unknown }).phrase; } catch { continue; }
     if (typeof phrase !== "string" || !phrase) continue;
     (seen.get(phrase) ?? seen.set(phrase, new Set()).get(phrase)!).add(r.id);
   }
@@ -808,7 +810,8 @@ export function feedbackGate(db: DatabaseSync, threadId: string, message: Messag
   if (message.role !== "user" || message.kind !== "text" || message.queued) return { ok: false, reason: "not-owner-text" };
   const text = message.text ?? "";
   if (!text.trim()) return { ok: false, reason: "empty" };
-  if (db.prepare("SELECT mode FROM memory_meta WHERE id=1").get()?.mode === "off") return { ok: false, reason: "memory-off" };
+  // paused and off note nothing from the conversation, feedback included (GAPCHECK row 10)
+  if (!memoryCaptures(db.prepare("SELECT mode FROM memory_meta WHERE id=1").get()?.mode as string | undefined, null)) return { ok: false, reason: "memory-off" };
   if (message.automation && message.automation.kind !== "channel") return { ok: false, reason: "automation" };
   if (!message.automation && message.origin !== "desktop" && message.origin !== "companion") return { ok: false, reason: "not-attended-origin" };
   if (words(text).length > FEEDBACK_MAX_WORDS) return { ok: false, reason: "too-long" };
@@ -821,7 +824,7 @@ export function feedbackGate(db: DatabaseSync, threadId: string, message: Messag
   if (message.automation?.kind === "channel") {
     const principal = threadHumanPrincipal(threadId, db);
     const binding = db.prepare("SELECT intent FROM memory_scope_bindings WHERE id=? AND subject_type='human-binding'").get(principal.bindingId);
-    const value = binding ? JSON.parse(String(binding.intent)) : null;
+    const value = binding ? registerBusyloopPayloadSite("read", JSON.parse(String(binding.intent))) : null;
     if (principal.bindingId === "local" || !value?.active || value.personId !== principal.personId || value.revision !== principal.revision) return { ok: false, reason: "not-owner" };
   }
   return { ok: true };
@@ -855,6 +858,9 @@ export async function detectFeedback(db: DatabaseSync, threadId: string, message
   if (result.kind !== "feedback") return { status: "none", reason: result.reason };
   // SEC-09: the model call took time. If the owner's message was edited or forgotten meanwhile, nothing it said is written.
   if (deps.stillCurrent && !deps.stillCurrent(threadId, message, turn?.messageId ?? null)) return { status: "none", reason: "source-changed" };
+  // The owner may have pressed Paused or Off while the model call ran: decided again now, nothing is written (GAPCHECK row 10).
+  const still = feedbackGate(db, threadId, message);
+  if (!still.ok) return { status: "skipped", reason: still.reason };
   const decision = result.decision;
   const fresh = recordFeedback(db, { id, botId, threadId, messageId: message.id, turn, decision, now, sourceText: message.text ?? "" });
   if (!fresh) return { status: "none", reason: "already-seen" };

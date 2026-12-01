@@ -9,7 +9,7 @@ import { delimiter, isAbsolute, join } from "node:path";
 import { execCli, resolveCli } from "../procs.ts";
 import { engineLaunchFile } from "./isolation-cache.ts";
 
-/** The pinned 2.1.292 artifact contains Sonnet 5.5; see the captured support
+/** The 2.1.292 floor artifact contains Sonnet 5.5; see the captured support
  * evidence in docs/verification/model-defaults-artifacts.json. */
 export const CLAUDE_MIN_VERSION = "2.1.292";
 
@@ -160,7 +160,7 @@ export const CLAUDE_LAUNCH_FLAGS = [
   "--strict-mcp-config", "--mcp-config", "--settings", "--disallowedTools", "--allowedTools", "--tools", "--effort",
   "--append-system-prompt-file", "--include-partial-messages", "--no-session-persistence", "--add-dir",
   "--permission-mode", "--permission-prompt-tool", "--session-id", "--resume", "--model", "--output-format",
-  "--input-format", "--verbose",
+  "--input-format", "--verbose", "--no-chrome",
 ] as const;
 const LAUNCH_FLAG = new Set<string>(CLAUDE_LAUNCH_FLAGS);
 
