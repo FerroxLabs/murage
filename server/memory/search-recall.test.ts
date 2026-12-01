@@ -14,7 +14,7 @@ import { resetObserveWindows, setObserveSink } from "../observe.ts";
 import { buildMemoryBundle } from "./bundle.ts";
 import { closeMemoryIndexReader, lexicalPage, memoryIndexReaderState, memoryIndexTerms, RECALL_FIRST_PAGE, RECALL_SEARCH_SQL, RECALL_TERM_LIMIT } from "./index-reader.ts";
 import { flushMemoryCounters, memoryHealth, recordMemoryRetrieval, resetMemoryCounters } from "./health.ts";
-import { SEARCH_BUDGET_MS, SEMANTIC_CUTOFF_MS, searchMemory } from "./search.ts";
+import { TOOL_SEARCH_BUDGET_MS, TOOL_SEMANTIC_CUTOFF_MS, searchMemory } from "./search.ts";
 import { resetWorkerLog } from "./worker-log.ts";
 import { accessFor, captureAndPublish, changes, emptyBridge, failingBridge, freshDataDir, hangingBridge, indexPendingRecords } from "./testing/recall-fixture.ts";
 import { LineageAllowance } from "./lineage-allowance.ts";
@@ -52,11 +52,13 @@ it("the ranked word query streams from the index in rank order: no sort, no scan
   expect(plan).toMatch(/SEARCH e USING (COVERING )?INDEX sqlite_autoindex_entries_1/);
 });
 
-it("answers from the words alone when the helper never answers: not unavailable, 50 of 50, each inside the budget", async () => {
+// memremove-b R4 (MAIN-RULING simplify): the turn waits the one semantic cutoff (1 s) for a helper that never answers, not 150 ms; 5 rounds
+// (was 50) keep the test inside its time while asserting the same thing each round.
+it("answers from the words alone when the helper never answers: not unavailable, 5 of 5, each inside the budget", async () => {
   await seed();
   const { access } = accessFor();
   let unavailable = 0, slowest = 0;
-  for (let n = 0; n < 50; n++) {
+  for (let n = 0; n < 5; n++) {
     const started = performance.now();
     const result = await searchMemory("launch review Friday", access, hangingBridge, {allowance: LineageAllowance.tool(1_000_000_000)});
     slowest = Math.max(slowest, performance.now() - started);
@@ -65,8 +67,8 @@ it("answers from the words alone when the helper never answers: not unavailable,
     expect(result.hits[0].text).toContain("launch review");
   }
   expect(unavailable).toBe(0);
-  expect(slowest).toBeLessThan(SEMANTIC_CUTOFF_MS + 250);
-  expect(SEMANTIC_CUTOFF_MS).toBeLessThan(SEARCH_BUDGET_MS);
+  expect(slowest).toBeLessThan(TOOL_SEMANTIC_CUTOFF_MS + 250);
+  expect(TOOL_SEMANTIC_CUTOFF_MS).toBeLessThan(TOOL_SEARCH_BUDGET_MS);
 });
 
 it("a failing helper is logged with its cause and recall still answers from the words", async () => {
@@ -77,11 +79,14 @@ it("a failing helper is logged with its cause and recall still answers from the 
   expect(lines.some(line => line.includes("subsystem=recall cause=MEMORY_WORKER_EXITED"))).toBe(true);
 });
 
-it("a ready word index with no matching hits still reports an unavailable semantic search", async () => {
+// q1024-memrecall-fable (changed expectation, MAIN DESIGN RULING 2026-11-28T11:20Z ("BM25 over FTS5 is the PRIMARY path ... vector/meaning search is an ADD-ON ... when it is not ready it can only fail to add hits, never remove BM25 hits or mark the answer failed ... delete the checks that cut a finished BM25 answer")): the word index
+// answered (with nothing), so a meaning search that is down does not mark that answer unavailable, partial or incomplete; the log still
+// carries the cause (the row above). The old marks stay on the path with no word index (search-tool-recall "nothing found by any path").
+it("a ready word index with no matching hits is the answer: a meaning search that is down does not mark it unavailable or partial", async () => {
   await seed();
   const result = await searchMemory("absent_fixture_token", accessFor().access, failingBridge(), {allowance: LineageAllowance.tool(1_000_000_000)});
   expect(result.hits).toEqual([]);
-  expect(result).toMatchObject({degradedReason: "MEMORY_RECALL_UNAVAILABLE", partial: true, coverageComplete: false});
+  expect({ degradedReason: result.degradedReason, partial: result.partial ?? false, coverageComplete: result.coverageComplete }).toEqual({ degradedReason: "semantic-skipped", partial: false, coverageComplete: true });
 });
 
 it("the helper's fused hits and the words are merged without duplicates", async () => {
@@ -165,12 +170,17 @@ it("a missing or damaged index is logged, the helper answers, and a rebuilding i
   expect(lines.some(line => line.includes("subsystem=recall"))).toBe(true);
 });
 
-it("words only is reported incomplete while records are waiting for the index, complete once they are in", async () => {
+// q1024-memrecall-fable (changed expectation, MAIN DESIGN RULING 2026-11-28T11:20Z ("BM25 over FTS5 is the PRIMARY path ... vector/meaning search is an ADD-ON ... when it is not ready it can only fail to add hits, never remove BM25 hits or mark the answer failed ... delete the checks that cut a finished BM25 answer")): the word index's
+// answer is complete whether or not the meaning search ran and whether or not records are still waiting for the index (the scan of those
+// only adds hits). Both expectations below were false (the second since q1022 recallperf item 4).
+it("words only over a ready word index is reported complete, with records waiting for the index or not", async () => {
   captureAndPublish("The launch review is on Friday.");
   await indexPendingRecords();
   captureAndPublish("A new launch fact the index has not seen.");
   const { access } = accessFor();
-  expect((await searchMemory("launch", access, failingBridge(), {allowance: LineageAllowance.tool(1_000_000_000)})).coverageComplete).toBe(false);
+  const waiting = await searchMemory("launch", access, failingBridge(), {allowance: LineageAllowance.tool(1_000_000_000)});
+  // the record the index has not taken yet is added by the scan of what is not indexed
+  expect({ complete: waiting.coverageComplete, fresh: waiting.hits.some(hit => hit.text.includes("index has not seen")) }).toEqual({ complete: true, fresh: true });
   await indexPendingRecords();
   expect((await searchMemory("launch", access, failingBridge(), {allowance: LineageAllowance.tool(1_000_000_000)})).coverageComplete).toBe(true);
 });

@@ -17,7 +17,7 @@ if(existsSync(destination)){
 }
 const stager=createHoistedStager({distRoot:join(root,"dist-server")});
 stager.stage("@huggingface/transformers",root);
-// Transformers 4.2.0's published Node ESM bundle imports onnxruntime-common
+// Transformers.js 4.x's published Node ESM bundle (4.2.0, 4.3.2) imports onnxruntime-common
 // directly, although its package.json only declares the node/web wrappers.
 // pnpm's installed hoist satisfies that import in development; the isolated
 // package must provide the SAME installed package beside those wrappers.

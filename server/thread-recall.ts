@@ -26,7 +26,7 @@ import { transcriptRowCheck } from "./partition-sources.ts";
 import { denyLookup, lineageLive } from "./memory/deny-read.ts";
 import { forgottenMessageSources } from "./memory/replay-lineage.ts";
 import { executionStore } from "./execution-audience.ts";
-import { lineAuthor, newestMessageAt, readActiveLeafOrNewest, readMessage, searchMessagesWithMeta, textLinesAlongBranch } from "./message-db.ts";
+import { lineAuthor, newestMessageAt, readActiveLeafOrNewest, readMessage, searchAnswerWasCapped, searchMessagesWithMeta, textLinesAlongBranch } from "./message-db.ts";
 import { isTurnOpen, recordTurnReads } from "./memory/lineage-write.ts";
 import { addRootsToRunningTurn, addSourcesToRunningTurn, shownLinesRoots, sourcesRoom, TURN_SOURCES_MAX, type RunningTurnLineage, type ShownLine } from "./steer-lineage.ts";
 import { LineageAllowance } from "./memory/lineage-allowance.ts";
@@ -37,6 +37,7 @@ import { branchRows } from "./branch-store.ts";
 import { fencePageText } from "./browser-untrusted.ts";
 import { PACK_LENT_MAX, PACK_PAGE, type DelegationPack, type DelegationPackRow, type PackBinding } from "./delegation-pack/types.ts";
 import type { Message } from "./store.ts";
+import { resolveTimeWindow } from "./time-window.ts";
 
 /** Rule 14: calls per generation (the 13th is refused). */
 export const THREAD_CALLS_PER_TURN = 12;
@@ -100,7 +101,8 @@ export interface ThreadRecallHost {
 
 const dateOrTime = z.string().regex(/^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}:\d{2}\.\d{3}Z)?$/, "before must be YYYY-MM-DD or YYYY-MM-DDTHH:MM:SS.sssZ");
 const queryText = z.string().refine(value => { const bytes = Buffer.byteLength(value, "utf8"); return bytes >= 3 && bytes <= 512; }, "query must be 3 to 512 UTF-8 bytes");
-const searchArgs = z.object({ query: queryText, before: dateOrTime.optional() }).strict();
+const windowEnd = z.string().min(1).max(40);
+const searchArgs = z.object({ query: queryText, before: dateOrTime.optional(), since: windowEnd.optional(), until: windowEnd.optional() }).strict();
 const listArgs = z.object({ before: dateOrTime.optional() }).strict();
 const readArgs = z.object({ message_id: z.string().min(1).max(256), direction: z.enum(["before", "after", "around"]), limit: z.number().int().min(1).max(40).optional() }).strict();
 
@@ -247,8 +249,12 @@ function threadInfo(botId: string, threadId: string): ThreadInfo {
   };
 }
 const speakerName = (row: BotRow): string => row.role === "user" ? "owner" : row.speaker?.name || "bot";
+/** F2 S3 (W8c): a page stays text; a picture on a read row reads as a plain marker, never its stored path (lent pictures go to the engine apart). */
+const PICTURE_NOT_SHOWN = "[picture not shown]";
+const pictureMarked = (text: string): string => text.replace(/<attached-image\b[^>]*>/g, PICTURE_NOT_SHOWN);
 function readRow(row: BotRow, carried?: () => void, whole = false, metadata: Pick<Message, "id" | "externalContent"> = row) {
-  const shown = whole ? { text: row.text, cut: false } : cut(row.text, TEXT_CHARS);
+  const text = pictureMarked(row.text);
+  const shown = whole ? { text, cut: false } : cut(text, TEXT_CHARS);
   return { messageId: row.id, at: iso(row.at), speaker: speakerName(row), text: emailDerivedText(metadata, shown.text, carried), ...(shown.cut ? { truncated: true as const } : {}) };
 }
 const snippetOf = (text: string, needle: string): string => {
@@ -276,7 +282,7 @@ interface Plan {
 
 // ── thread_search ───────────────────────────────────────────────────────────────────────────────────────────────────
 
-function planSearch(access: MemoryAccess, set: readonly string[], args: z.infer<typeof searchArgs>, cutoff: number | undefined, carried?: () => void): Plan {
+function planSearch(access: MemoryAccess, set: readonly string[], args: z.infer<typeof searchArgs>, cutoff: number | undefined, since: number | undefined, carried?: () => void): Plan {
   const needle = args.query.trim().toLowerCase();
   const collected: Seen[] = [];
   const seenIds = new Set<string>();
@@ -289,7 +295,7 @@ function planSearch(access: MemoryAccess, set: readonly string[], args: z.infer<
     const items: Array<{ threadId: string; message: Message }> = [];
     for (const hit of found.hits) {
       const message = readMessage(hit.threadId, hit.messageId);
-      if (message) items.push({ threadId: hit.threadId, message });
+      if (message && (since === undefined || message.at >= since)) items.push({ threadId: hit.threadId, message });
     }
     const judged = judgeRows(access, items);
     for (const { threadId, message } of items) if (!judged.gone.has(`${threadId}\u0000${message.id}`)) oldestExamined = { threadId, id: message.id, at: message.at };
@@ -301,8 +307,16 @@ function planSearch(access: MemoryAccess, set: readonly string[], args: z.infer<
       if (seenIds.has(key)) continue;
       seenIds.add(key); collected.push(seen);
     }
+    // newest first: a hit older than the window's floor means everything after it is older still, so the search is complete. A batch that
+    // filled only says older rows exist (and those are below the floor), so that partial is not carried; a short batch's partial is kept.
+    const reachedFloor = since !== undefined && found.hits.length > 0 && found.hits[found.hits.length - 1]!.at < since;
+    // (an index list cut at its cap is ordered by insertion, not time: a hit below the floor then says nothing about newer rows the cap cut)
     // rule 6: the search's own partial is never discarded, whether or not the page filled
-    if (found.partial) partial = true;
+    if (found.partial && !(reachedFloor && found.hits.length >= PAGE + 1 && !searchAnswerWasCapped(found))) partial = true;
+    if (reachedFloor) {
+      if (undecided > 0 && collected.length <= PAGE) partial = true;
+      break;
+    }
     if (found.hits.length < PAGE + 1) {
       // rule 6: a short batch ends the search, but a candidate the door could not decide has no replacement unless the page is already full
       if (undecided > 0 && collected.length <= PAGE) partial = true;
@@ -692,10 +706,16 @@ export async function threadRecallRoute(tool: ThreadRecallTool, body: unknown, a
   state.calls += 1;
   if (state.calls > THREAD_CALLS_PER_TURN) return refuse(host, 409, CALLS_LINE);
 
-  let args: z.infer<typeof searchArgs> | z.infer<typeof listArgs> | z.infer<typeof readArgs>, cutoff: number | undefined;
+  let args: z.infer<typeof searchArgs> | z.infer<typeof listArgs> | z.infer<typeof readArgs>, cutoff: number | undefined, since: number | undefined;
   try {
     args = (tool === "thread_search" ? searchArgs : tool === "thread_list" ? listArgs : readArgs).parse(body ?? {});
     cutoff = tool === "thread_read" ? undefined : beforeMs((args as { before?: string }).before);
+    if (tool === "thread_search") {
+      // the time window: `until` ends the search like `before` does (the older of the two wins), `since` is its floor
+      const { since: from, until } = resolveTimeWindow(args as { since?: string; until?: string });
+      since = from;
+      if (until !== undefined) cutoff = cutoff === undefined ? until : Math.min(cutoff, until);
+    }
   } catch (error) {
     const problem = error instanceof z.ZodError ? error.issues.slice(0, 4).map(issue => `${issue.path.join(".") || "request"}: ${issue.message}`).join("; ") : error instanceof Error ? error.message : "bad request";
     return refuse(host, 400, `Thread request rejected: ${problem}`);
@@ -713,7 +733,7 @@ export async function threadRecallRoute(tool: ThreadRecallTool, body: unknown, a
   if (!bindTurn(host)) return refuse(host, 409, NOT_ACTIVE_LINE);
 
   let plan: Plan | "not-reachable", listed: ListedThread[] | undefined, listHeld = false;
-  if (tool === "thread_search") plan = planSearch(access, set, args as z.infer<typeof searchArgs>, cutoff, () => markTurnEmailDerived(host.claim.threadId));
+  if (tool === "thread_search") plan = planSearch(access, set, args as z.infer<typeof searchArgs>, cutoff, since, () => markTurnEmailDerived(host.claim.threadId));
   else if (tool === "thread_read") plan = planRead(access, set, args as z.infer<typeof readArgs>, state.released, () => markTurnEmailDerived(host.claim.threadId));
   else {
     const listing = listThreads(access, set, cutoff);

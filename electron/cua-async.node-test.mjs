@@ -16,6 +16,7 @@ const sources = {
   electron: `export const app={isPackaged:false,getPath:()=>globalThis.__cuaFixture().home}; export const ipcMain={handle:(name,fn)=>globalThis.__cuaFixture().handlers.set(name,fn)};`,
   "node:child_process": `export const execFile=(...args)=>globalThis.__cuaFixture().exec(...args);`,
   "node:fs": `export default {existsSync:()=>true};`,
+  "node:os": `export const release=()=>globalThis.__cuaFixture().release;`,
   "node:net": `export default {createConnection:()=>globalThis.__cuaFixture().socket()};`,
   "@trycua/cua-driver/embedded": `export class EmbeddedCuaDriverHost { constructor(...args){return globalThis.__cuaFixture().host(...args);} }`,
   "@trycua/cua-driver/electron": `export const requestMacOSPermissions=()=>{globalThis.__cuaFixture().permissionRequests++;return {};}; export const hasRequiredMacOSPermissions=()=>globalThis.__cuaFixture().permissions;`,
@@ -46,7 +47,7 @@ let sequence = 0;
 async function setup(t) {
   fixture = {
     home: mkdtempSync(path.join(tmpdir(), "murage-cua-async-")), handlers: new Map(),
-    children: [], hosts: [], sockets: [], permissions: false, permissionRequests: 0,
+    children: [], hosts: [], sockets: [], permissions: false, permissionRequests: 0, release: "22.0.0",
     socketReady: false, holdSocket: false,
     exec(command,args,options,callback) {
       const child={ command,args,options, stdout:new EventEmitter(), stderr:new EventEmitter(), signals:[],
@@ -80,8 +81,27 @@ async function setup(t) {
   return import(`./cua.mjs?fixture=${++sequence}`);
 }
 
+test("macOS before Ventura reports the version requirement before launching Cua Driver", async (t) => {
+  const cua = await setup(t);
+  fixture.release = "21.6.0";
+  let result;
+  const pending = cua.startCua({grant:true}).then(value => { result = value; });
+  await until(() => result || fixture.children.length > 0);
+  if (fixture.children[0]) {
+    fixture.socketReady = true;
+    fixture.children[0].close();
+  }
+  await pending;
+  assert.equal(result.mode, "unavailable");
+  assert.equal(result.reasonCode, "macos-version-unsupported");
+  assert.match(result.reason, /macOS 13/);
+  assert.equal(fixture.permissionRequests, 0);
+  assert.equal(fixture.children.length, 0);
+  assert.deepEqual(await cua.cuaPermissionsStatus(), { available: false });
+});
+
 test("async launch/status preserve outputs and exact command bounds", async(t)=>{
-  const cua=await setup(t); const started=cua.startCua();
+  const cua=await setup(t); const started=cua.startCua({grant:true});
   await until(()=>fixture.children.length===1);
   let responsive=false; await tick(); responsive=true; assert.ok(responsive);
   const launch=fixture.children[0];
@@ -100,7 +120,7 @@ test("async launch/status preserve outputs and exact command bounds", async(t)=>
 });
 
 test("stop cancels exact pending launcher and waits for close",async(t)=>{
-  const cua=await setup(t);const result=cua.startCua().catch(e=>e);
+  const cua=await setup(t);const result=cua.startCua({grant:true}).catch(e=>e);
   await until(()=>fixture.children.length===1);let stopped=false;
   const stop=cua.stopCua().then(()=>{stopped=true;});await tick();
   assert.deepEqual(fixture.children[0].signals,["SIGKILL"]);assert.equal(stopped,false);
@@ -110,7 +130,7 @@ test("stop cancels exact pending launcher and waits for close",async(t)=>{
 
 test("existing standalone socket avoids launcher",async(t)=>{
   const cua=await setup(t);fixture.socketReady=true;
-  assert.equal((await cua.startCua()).mode,"standalone");assert.equal(fixture.children.length,0);
+  assert.equal((await cua.startCua({grant:true})).mode,"standalone");assert.equal(fixture.children.length,0);
   await cua.stopCua();
 });
 
@@ -118,16 +138,16 @@ test("stop drains status helper; canceled socket is destroyed",async(t)=>{
   const cua=await setup(t);const status=cua.cuaPermissionsStatus();await until(()=>fixture.children.length===1);
   let done=false;const stop=cua.stopCua().then(()=>{done=true;});await tick();assert.equal(done,false);
   assert.deepEqual(fixture.children[0].signals,["SIGKILL"]);fixture.children[0].close(new Error("timeout"));await status;await stop;
-  fixture.holdSocket=true;const starting=cua.startCua().catch(e=>e);await until(()=>fixture.sockets.length===1);
+  fixture.holdSocket=true;const starting=cua.startCua({grant:true}).catch(e=>e);await until(()=>fixture.sockets.length===1);
   await cua.stopCua();assert.equal((await starting).name,"AbortError");assert.equal(fixture.sockets[0].destroyed,true);
 });
 
 test("SDK late startup and cleanup bar replacement; concurrent starts share host",async(t)=>{
   const cua=await setup(t);fixture.permissions=true;
-  const first=cua.startCua().catch(e=>e);const duplicate=cua.startCua().catch(e=>e);
+  const first=cua.startCua({grant:true}).catch(e=>e);const duplicate=cua.startCua({grant:true}).catch(e=>e);
   await until(()=>fixture.hosts.length===1);const host=fixture.hosts[0];
   assert.equal(host.bundleId,"com.murage.app");assert.equal(fixture.permissionRequests,1);
-  const stopped=cua.stopCua();const replacement=cua.startCua();await tick();assert.equal(host.signal.aborted,true);
+  const stopped=cua.stopCua();const replacement=cua.startCua({grant:true});await tick();assert.equal(host.signal.aborted,true);
   host.startGate.resolve({socketPath:"/fixture/old"});await until(()=>host.stops===1);
   assert.equal(fixture.hosts.length,1);host.stopGate.resolve();await stopped;
   assert.equal((await first).name,"AbortError");assert.equal((await duplicate).name,"AbortError");
@@ -137,15 +157,15 @@ test("SDK late startup and cleanup bar replacement; concurrent starts share host
 });
 
 test("cleanup failure blocks fallback and replacement",async(t)=>{
-  const cua=await setup(t);fixture.permissions=true;const first=cua.startCua();const failed=assert.rejects(first,/cleanup failed/);
+  const cua=await setup(t);fixture.permissions=true;const first=cua.startCua({grant:true});const failed=assert.rejects(first,/cleanup failed/);
   await until(()=>fixture.hosts.length===1);const host=fixture.hosts[0];host.startGate.reject(new Error("start failed"));
   await until(()=>host.stops===1);host.stopGate.reject(new Error("cleanup failed"));await failed;
-  await assert.rejects(cua.startCua(),/cleanup failed/);await assert.rejects(cua.stopCua(),/cleanup failed/);
+  await assert.rejects(cua.startCua({grant:true}),/cleanup failed/);await assert.rejects(cua.stopCua(),/cleanup failed/);
   assert.equal(fixture.children.length,0);assert.equal(fixture.hosts.length,1);assert.equal(host.destroys,0);
 });
 
 test("retries share cleanup and explicit stop prevents replacement",async(t)=>{
-  const cua=await setup(t);fixture.permissions=true;const first=cua.startCua();await until(()=>fixture.hosts.length===1);
+  const cua=await setup(t);fixture.permissions=true;const first=cua.startCua({grant:true});await until(()=>fixture.hosts.length===1);
   const host=fixture.hosts[0];host.startGate.resolve({socketPath:"/fixture/initial"});await first;
   cua.registerCuaIpc();const retry=fixture.handlers.get("cua:linux-retry");
   const a=retry(),b=retry();await until(()=>host.stops===1);

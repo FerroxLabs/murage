@@ -7,10 +7,12 @@ import { createMemoryEmailSecrets } from "../testing/email-store-fixture.ts";
 import { serviceQueueFixture } from '../testing/service-queue-fixture.ts';
 import { Store } from '../store.ts';
 import { DatabaseSync } from "node:sqlite";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DatabaseBusyError, DiskFloorRefusal } from "../db-busy.ts";
+import { WAL_ADMISSION_BYTES, assertWalWriteAdmission } from "../wal-maintenance.ts";
 import { FluxEmailClient } from "./flux-email-client.ts";
 import { emailCredentialProvider } from "./email-secrets.ts";
 import { EmailStore, type BindingState } from "./email-store.ts";
@@ -260,5 +262,166 @@ describe("what the bot sees of filtered and held mail (5.2)", () => {
     const result = await tools().handle("email_read", record, "gen-1", { message_id: "msg_spam" });
     expect(result.text).toBe(EMAIL_LINES.noMatch);
     expect(isFilteredMail({ direction: "outbound", spam: true })).toBe(false);
+  });
+});
+
+describe("1.0.22 idle: an empty long-poll writes nothing (q1022-idlerest W-EMAIL-CURSOR-IDLE)", () => {
+  beforeEach(() => bind());
+  it("ten idle minutes of empty 25 s polls make 0 cursor writes; an event still advances the cursor", async () => {
+    fake.on("GET", /\/v1\/email\/events$/, page([received("eev_1", "alex@example.com")], "c_1"));
+    expect(await reader.pollOnce()).toBe("ok");
+    expect(store.getCursor(EVENT_CURSOR_SCOPE)).toBe("c_1");
+    const stamp = () => store.db.prepare("SELECT updated_at FROM email_event_cursor WHERE scope=?").get(EVENT_CURSOR_SCOPE)?.updated_at;
+    const changes = () => Number(store.db.prepare("SELECT total_changes() AS n").get()!.n);
+    const before = { stamp: stamp(), changes: changes() };
+    fake.on("GET", /\/v1\/email\/events$/, page([], "c_1"), 24);
+    for (let polls = 0; polls < 24; polls++) { clock += 25_000; expect(await reader.pollOnce()).toBe("ok"); }
+    expect(fake.calls("GET", /\/v1\/email\/events$/).length).toBe(25);
+    expect({ stamp: stamp(), writes: changes() - before.changes }).toEqual({ stamp: before.stamp, writes: 0 });
+    // the effect is kept: a moved cursor on an empty page and a real event are both still written
+    fake.on("GET", /\/v1\/email\/events$/, page([], "c_2"));
+    clock += 25_000; expect(await reader.pollOnce()).toBe("ok");
+    expect(store.getCursor(EVENT_CURSOR_SCOPE)).toBe("c_2");
+    fake.on("GET", /\/v1\/email\/events$/, page([received("eev_2", "sam@example.org")], "c_3"));
+    clock += 25_000; expect(await reader.pollOnce()).toBe("ok");
+    expect(store.getCursor(EVENT_CURSOR_SCOPE)).toBe("c_3");
+    expect(store.hasEvent("eev_2")).toBe(true);
+  });
+});
+
+describe("the loop on a local database refusal (TRAIN-1024 S06)", () => {
+  beforeEach(() => bind());
+  const logs: string[] = [];
+  const run = (stopAfterSleeps: number) => {
+    const sleeps: number[] = [];
+    logs.length = 0;
+    const looped = new EmailEventReader({ store, client, send, bindings, enabled: () => enabled, now: () => clock, log: line => logs.push(line),
+      sleep: async ms => { sleeps.push(ms); if (sleeps.length >= stopAfterSleeps) looped.stop(); } });
+    return { looped, sleeps };
+  };
+  const settle = () => new Promise<void>(resolve => setTimeout(resolve, 50));
+
+  it("a busy gate under the batch is retried at a short fixed wait for the first few answers, never doubled and never logged as an outage", async () => {
+    fake.always("GET", /\/v1\/email\/events$/, page([received("eev_1", "alex@example.com")]));
+    const tx = vi.spyOn(store, "tx").mockImplementation(() => { throw new DatabaseBusyError("email-events", 1000); });
+    const { looped, sleeps } = run(5);
+    looped.start();
+    await settle();
+    tx.mockRestore(); looped.stop();
+    expect(sleeps).toEqual([1_000, 1_000, 1_000, 1_000, 1_000]);
+    expect(looped.backoff()).toBe(0);
+    expect(logs.filter(line => /Busy for a moment/.test(line))).toHaveLength(0);
+  });
+
+  it("a batch that met a busy gate lands once the gate opens (same events, same cursor)", async () => {
+    fake.on("GET", /\/v1\/email\/events$/, page([received("eev_1", "alex@example.com")], "c_9"), 3);
+    let refusals = 2;
+    const real = store.tx.bind(store);
+    const tx = vi.spyOn(store, "tx").mockImplementation(((fn: () => unknown) => { if (refusals-- > 0) throw new DatabaseBusyError("email-events", 1000); return real(fn); }) as typeof store.tx);
+    const { looped, sleeps } = run(3);
+    looped.start();
+    await settle();
+    tx.mockRestore(); looped.stop();
+    expect(sleeps.slice(0, 2)).toEqual([1_000, 1_000]);
+    expect(store.hasEvent("eev_1")).toBe(true);
+    expect(store.getCursor(EVENT_CURSOR_SCOPE)).toBe("c_9");
+  });
+
+  it("a closed handle ends the loop: no further poll, no retry on the closed database", async () => {
+    fake.always("GET", /\/v1\/email\/events$/, page([received("eev_1", "alex@example.com")]));
+    const closed = Object.assign(new Error("database is not open"), { code: "ERR_INVALID_STATE" });
+    const tx = vi.spyOn(store, "tx").mockImplementation(() => { throw closed; });
+    const { looped, sleeps } = run(5);
+    looped.start();
+    await settle();
+    tx.mockRestore(); looped.stop();
+    expect(fake.requests.filter(request => /\/v1\/email\/events/.test(request.path))).toHaveLength(1);
+    expect(sleeps).toEqual([]);
+  });
+
+  it("any other failure still backs off and doubles", async () => {
+    fake.always("GET", /\/v1\/email\/events$/, page([received("eev_1", "alex@example.com")]));
+    const tx = vi.spyOn(store, "tx").mockImplementation(() => { throw new Error("disk exploded"); });
+    const { looped, sleeps } = run(3);
+    looped.start();
+    await settle();
+    tx.mockRestore(); looped.stop();
+    expect(sleeps).toEqual([2_000, 4_000, 8_000]);
+  });
+  /** The real admission gate (assertWalWriteAdmission) on a retained log past the admission size, ahead of the real store transaction, as database.ts transaction() orders them. */
+  const heldLog = () => {
+    const dir = mkdtempSync(join(tmpdir(), "murage-evt-gate-"));
+    const file = join(dir, "messages.db");
+    writeFileSync(file, ""); writeFileSync(`${file}-wal`, ""); truncateSync(`${file}-wal`, WAL_ADMISSION_BYTES + 4096);
+    return { dir, file, open: () => truncateSync(`${file}-wal`, 0) };
+  };
+  const throughGate = (file: string) => {
+    const real = store.tx.bind(store);
+    return vi.spyOn(store, "tx").mockImplementation(((fn: () => unknown) => { assertWalWriteAdmission(file); return real(fn); }) as typeof store.tx);
+  };
+  const eventRequests = () => fake.requests.filter(request => /\/v1\/email\/events/.test(request.path)).length;
+
+  it("a gate that stays shut (held log): a bounded run of short waits, then the wait grows to the ceiling, and the Flux request count stays bounded", async () => {
+    const g = heldLog();
+    try {
+      fake.always("GET", /\/v1\/email\/events$/, page([received("eev_1", "alex@example.com")]));
+      const tx = throughGate(g.file);
+      const { looped, sleeps } = run(14);
+      looped.start();
+      await settle();
+      tx.mockRestore(); looped.stop();
+      expect(sleeps).toEqual([1_000, 1_000, 1_000, 1_000, 1_000, 2_000, 4_000, 8_000, 16_000, 32_000, 64_000, 128_000, 256_000, 300_000]);
+      expect(eventRequests()).toBe(14);
+      expect(looped.backoff()).toBe(0);
+      expect(logs.filter(line => /stays busy/.test(line))).toHaveLength(9);
+    } finally { removeTempDirSync(g.dir); }
+  });
+
+  it("a gate that opens after a long refusal lands the batch with the same events and cursor", async () => {
+    const g = heldLog();
+    try {
+      fake.on("GET", /\/v1\/email\/events$/, page([received("eev_1", "alex@example.com")], "c_9"), 8);
+      const tx = throughGate(g.file);
+      const sleeps: number[] = [];
+      const looped = new EmailEventReader({ store, client, send, bindings, enabled: () => enabled, now: () => clock,
+        sleep: async ms => { sleeps.push(ms); if (sleeps.length === 7) g.open(); if (sleeps.length >= 8) looped.stop(); } });
+      looped.start();
+      await settle();
+      tx.mockRestore(); looped.stop();
+      expect(sleeps.slice(0, 7)).toEqual([1_000, 1_000, 1_000, 1_000, 1_000, 2_000, 4_000]);
+      expect(store.hasEvent("eev_1")).toBe(true);
+      expect(store.getCursor(EVENT_CURSOR_SCOPE)).toBe("c_9");
+    } finally { removeTempDirSync(g.dir); }
+  });
+
+  it("a disk-floor refusal and a paused worker go to the growing wait from the first answer, and are logged", async () => {
+    for (const refusal of [() => new DiskFloorRefusal("disk-floor"), () => new DatabaseBusyError("wal-recovery-paused", 0)]) {
+      fake.requests.length = 0;
+      fake.always("GET", /\/v1\/email\/events$/, page([received("eev_1", "alex@example.com")]));
+      const tx = vi.spyOn(store, "tx").mockImplementation(() => { throw refusal(); });
+      const { looped, sleeps } = run(3);
+      looped.start();
+      await settle();
+      tx.mockRestore(); looped.stop();
+      expect(sleeps).toEqual([2_000, 4_000, 8_000]);
+      expect(eventRequests()).toBe(3);
+      expect(logs.filter(line => /^\[email\] events: /.test(line))).toHaveLength(3);
+    }
+  });
+
+  it("nothing waits (the launch switch goes off during a busy run): the waits had grown, then the reader stops asking Flux and idles", async () => {
+    const g = heldLog();
+    try {
+      fake.always("GET", /\/v1\/email\/events$/, page([received("eev_1", "alex@example.com")]));
+      const tx = throughGate(g.file);
+      const sleeps: number[] = [];
+      const looped = new EmailEventReader({ store, client, send, bindings, enabled: () => enabled, now: () => clock,
+        sleep: async ms => { sleeps.push(ms); if (sleeps.length === 7) enabled = false; if (sleeps.length >= 9) looped.stop(); } });
+      looped.start();
+      await settle();
+      tx.mockRestore(); looped.stop();
+      expect(eventRequests()).toBe(7);
+      expect(sleeps).toEqual([1_000, 1_000, 1_000, 1_000, 1_000, 2_000, 4_000, 30_000, 30_000]);
+    } finally { removeTempDirSync(g.dir); }
   });
 });

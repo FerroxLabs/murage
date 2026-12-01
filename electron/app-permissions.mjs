@@ -46,10 +46,12 @@ export function webOrigin(value) {
 /**
  * Pure policy: may this permission be granted to a page on this origin?
  *
- * Electron 43 routes getDisplayMedia through permission "media" with an empty
- * `mediaTypes` array before calling the display-media request handler, so an
- * empty list is allowed here and the guarded handler still decides. Omitted,
- * unknown, video, mixed and conflicting media details are refused.
+ * Electron 45 routes getDisplayMedia through permission "display-capture"
+ * with `mediaTypes` naming what is captured, before calling the display-media
+ * request handler. Only a video-only capture is allowed here and the guarded
+ * handler still decides; display audio, omitted and unknown types are refused.
+ * "media" is now only the camera/microphone, so it admits the microphone alone
+ * (Electron 43's empty-list screen-capture routing is no longer honoured).
  *
  * @param {string} permission Electron/Chromium permission name
  * @param {string} requestingUrlOrOrigin URL or origin asking for it
@@ -68,10 +70,17 @@ export function appPermissionAllowed(permission, requestingUrlOrOrigin, renderer
     if (details.securityOrigin !== undefined && webOrigin(details.securityOrigin) !== allowed) return false;
     if (details.mediaType !== undefined && details.mediaType !== "audio") return false;
     if (details.mediaTypes !== undefined) {
-      // [] is Electron's getDisplayMedia routing; ["audio"] is the microphone.
-      return Array.isArray(details.mediaTypes) && details.mediaTypes.every((type) => type === "audio");
+      // ["audio"] is the microphone; [] no longer means screen capture.
+      return Array.isArray(details.mediaTypes) && details.mediaTypes.length > 0 && details.mediaTypes.every((type) => type === "audio");
     }
     return details.mediaType === "audio";
+  }
+
+  if (permission === "display-capture") {
+    if (!details || typeof details !== "object") return false;
+    if (details.securityOrigin !== undefined && webOrigin(details.securityOrigin) !== allowed) return false;
+    // Screen preview is video only; display audio is refused here and by the handler.
+    return Array.isArray(details.mediaTypes) && details.mediaTypes.length === 1 && details.mediaTypes[0] === "video";
   }
 
   return ALLOWED_APP_PERMISSIONS.has(permission);

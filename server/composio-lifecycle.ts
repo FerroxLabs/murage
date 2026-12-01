@@ -128,8 +128,17 @@ export function composioAdmissionStatus(url?: string): AdmissionStatus {
   return localComposioAuthority().inspect(url);
 }
 /** Only an explicit owner action resets the protected recovery episode. */
-export async function retryComposioRecovery(): Promise<LifecycleResult> {
-  if (!required) return localComposioAuthority().request({ operation: "reconnect", force: true, retryRecovery: true });
+export function retryComposioRecovery(): Promise<LifecycleResult> { return askComposioAuthority("recovery-retry"); }
+/** The broker is configured but no token is held: mint one now. Not an owner
+ * action, so it does not reset the protected recovery episode. */
+export function mintMissingComposioToken(): Promise<LifecycleResult> {
+  // Only the parent that owns the credential store mints; an embedded or
+  // plain harness without that parent never mints for itself here.
+  if (!required) return Promise.resolve({ outcome: "deferred", reason: "admission_parent_required", attempted: false, reconnected: false });
+  return askComposioAuthority("mint-missing");
+}
+async function askComposioAuthority(operation: "recovery-retry" | "mint-missing"): Promise<LifecycleResult> {
+  if (!required) return localComposioAuthority().request(operation === "recovery-retry" ? { operation: "reconnect", force: true, retryRecovery: true } : { operation: "reconnect", force: true });
   if (!port || !generation || pending.size >= 200) return { outcome: "deferred", reason: "admission_port_unavailable", attempted: false, reconnected: false };
   const requestId = randomUUID(), boundGeneration = generation, boundPort = port;
   let finish!: (result: LifecycleResult) => void;
@@ -138,7 +147,7 @@ export async function retryComposioRecovery(): Promise<LifecycleResult> {
   pending.set(requestId, { generation: boundGeneration, url: "recovery", permit() {}, finish, cancel, permitted: false });
   const timer = setTimeout(cancel, 31_000); timer.unref?.();
   try {
-    boundPort.postMessage({ type: "murage:connected-apps-admission-request", requestId, generation: boundGeneration, operation: "recovery-retry" });
+    boundPort.postMessage({ type: "murage:connected-apps-admission-request", requestId, generation: boundGeneration, operation });
     return await result;
   } finally { clearTimeout(timer); pending.delete(requestId); }
 }
