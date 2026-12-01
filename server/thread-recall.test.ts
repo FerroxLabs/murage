@@ -11,7 +11,7 @@ import { useOutsideStoreFixture } from "./testing/outside-store-fixture.ts";
 import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { beginOutsideTurn, forgetOutsideState, markTurnOutside, turnOutsideRead, wireOutsideStore } from "./email/external-marks.ts";
 import { fileOutsideStore } from "./outside-store.ts";
 import { DATA_DIR } from "./config.ts";
@@ -227,6 +227,72 @@ describe("thread_search (rules 4 to 8, 16)", () => {
     const bad = await r.call("thread_search", { query: "needle", before: "d1" });
     expect(bad.status).toBe(400);
   });
+  it("TIME WINDOW: since and until keep only the lines sent inside the span, ISO or plain words", async () => {
+    // a pinned mid-month clock: on the 1st of a month "yesterday" falls inside "last month"
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.UTC(2026, 5, 20, 15));
+    try {
+    const day = 86_400_000, now = new Date(), today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+    const lastMonth = Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 15, 12);
+    put("t-main", "w-old", "window needle old", Date.parse("2026-01-10T10:00:00.000Z"));
+    put("t-main", "w-lm", "window needle last month", lastMonth);
+    put("t-main", "w-yd", "window needle yesterday", today - day / 2);
+    const r = rig();
+    const ids = async (args: Json) => { const answer = await r.call("thread_search", { query: "needle", ...args }); return answer.body.hits?.map((hit: Json) => hit.messageId) ?? answer.body; };
+    expect(await ids({})).toEqual(["w-yd", "w-lm", "w-old"]);
+    expect(await ids({ since: "2026-01-10" })).toEqual(["w-yd", "w-lm", "w-old"]);
+    expect(await ids({ since: "2026-01-11" })).toEqual(["w-yd", "w-lm"]);
+    expect(await ids({ since: "2026-01-10", until: "2026-01-10" })).toEqual(["w-old"]);
+    expect(await ids({ until: "2026-01-09" })).toEqual([]);
+    expect(await ids({ since: "last month", until: "last month" })).toEqual(["w-lm"]);
+    expect(await ids({ since: "yesterday" })).toEqual(["w-yd"]);
+    expect(await ids({ since: "yesterday", until: "yesterday" })).toEqual(["w-yd"]);
+    expect(await ids({ since: "today" })).toEqual([]);
+    expect(await ids({ since: "2026-01-11", before: new Date(lastMonth).toISOString() })).toEqual([]);
+    expect(await ids({ since: "2026-01-01", until: "today", before: new Date(lastMonth + 1).toISOString() })).toEqual(["w-lm", "w-old"]);
+    } finally { vi.useRealTimers(); }
+  });
+  it("TIME WINDOW: paging inside a window ends at the floor and reaches every line above it", async () => {
+    for (let i = 0; i < 25; i++) put("t-main", `p${String(i).padStart(2, "0")}`, `paged needle ${i}`, 10_000 + i * 10);
+    const r = rig();
+    await rebuildSearchFixture();
+    const first = (await r.call("thread_search", { query: "needle", since: new Date(10_000 + 10).toISOString() })).body;
+    expect(first.hits).toHaveLength(20);
+    const second = (await r.call("thread_search", { query: "needle", since: new Date(10_000 + 10).toISOString(), before: first.oldest_at })).body;
+    expect(second.hits.map((hit: Json) => hit.messageId)).toEqual(["p04", "p03", "p02", "p01"]);
+    expect(second).toMatchObject({ more: false, partial: false });
+  });
+  it("TIME WINDOW: a floor above a long older history ends the search complete, not partial", async () => {
+    for (let i = 0; i < 100; i++) put("t-main", `h${String(i).padStart(3, "0")}`, `deep needle ${i}`, 1_000 + i);
+    for (let i = 0; i < 3; i++) put("t-main", `n${i}`, `deep needle recent ${i}`, 900_000 + i);
+    const r = rig();
+    await rebuildSearchFixture();
+    const answer = await r.call("thread_search", { query: "needle", since: new Date(500_000).toISOString() });
+    expect(answer.body.hits?.map((hit: Json) => hit.messageId)).toEqual(["n2", "n1", "n0"]);
+    expect(answer.body).toMatchObject({ more: false, partial: false });
+    // control: with no floor the same history is searched to its REFILLS bound and says so
+    expect((await rig().call("thread_search", { query: "needle" })).body.more).toBe(true);
+  });
+  it("TIME WINDOW: a floor does not complete a search whose index list was cut at its cap by insertion order", async () => {
+    // the in-window lines were stored first, 2,100 older matches after: the cap keeps the newest-stored rows, so the in-window ones are cut
+    for (let i = 0; i < 3; i++) put("t-main", `in${i}`, `capped needle recent ${i}`, 900_000 + i);
+    for (let i = 0; i < 2_100; i++) put("t-main", `o${String(i).padStart(4, "0")}`, `capped needle old ${i}`, 1_000 + i);
+    const r = rig();
+    await rebuildSearchFixture();
+    const answer = await r.call("thread_search", { query: "needle", since: new Date(500_000).toISOString() });
+    expect(answer.body).toMatchObject({ partial: true, more: true });
+  });
+  it("TIME WINDOW: a bad window is a 400 and a non-owner audience reaches no thread at all", async () => {
+    put("t-main", "w1", "window needle", 5_000);
+    const r = rig();
+    for (const args of [{ since: "whenever" }, { until: "" }, { since: "2026-05-01", until: "2026-04-01" }, { since: "2026-02-30" }]) {
+      const bad = await r.call("thread_search", { query: "needle", ...args });
+      expect(bad.status, JSON.stringify(args)).toBe(400);
+    }
+    const guest = await rig({ notOwnerAudience: true }).call("thread_search", { query: "needle", since: "last month" });
+    expect(guest.body).toMatchObject({ status: NO_THREADS_STATUS });
+    expect(guest.body.hits).toBeUndefined();
+  });
   it("counts rows at the same instant as oldest_at instead of claiming nothing is missing", async () => {
     for (let i = 0; i < 22; i++) put("t-main", `s${String(i).padStart(2, "0")}`, `tie needle ${i}`, 50_000);
     const body = (await rig().call("thread_search", { query: "tie needle" })).body;
@@ -255,7 +321,7 @@ describe("thread_search (rules 4 to 8, 16)", () => {
   });
   it("counts a line whose check is still pending as being checked, and says so", async () => {
     put("t-main", "p1", "plain needle line", 300);
-    db().prepare("INSERT INTO memory_deny_pending VALUES('t-main', 0, 99)").run();
+    db().prepare("INSERT INTO memory_deny_pending(thread_id,since_lsn,revoke_id) VALUES('t-main', 0, 99)").run();
     const body = (await rig().call("thread_search", { query: "needle" })).body;
     expect(body.hits).toEqual([]);
     expect(body.checking).toBe(1);

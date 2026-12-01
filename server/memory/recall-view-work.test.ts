@@ -12,7 +12,8 @@ import { LineageAllowance } from './lineage-allowance.ts';
 import { removeTempDirSync } from '../testing/cleanup.ts';
 import { sendSearch } from './scope-set.ts';
 
-beforeEach(() => { closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); });
+// q1022-rvh (CHANGED-EXPECTATIONS.md, q1022-upgradecatchup build pace): this file's rows predate the build pace (recall-view.ts RECALL_BUILD_BYTES_PER_MINUTE) and test what is built, reclaimed and refused, not how fast; the pace is opened for them. The pace has its own witnesses (upgrade-catchup-1022.test.ts W-PACE, W-CAP, W-STEADY, W-TURN-PACE).
+beforeEach(async () => { closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); (await import('./recall-view.ts')).setRecallBuildPaceForTest(Infinity); });
 
 async function sample(count: number, room: boolean, fallback: boolean) {
   closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true });
@@ -73,12 +74,14 @@ it('RED-2 populated history, cache misses and pagination share hard raw and text
   expect(next.hits).toHaveLength(100);expect(next.hits[0].id).not.toBe(first.hits[0].id);
   expect(common.raw).toBeLessThanOrEqual(index.RECALL_RAW_LIMIT);
   expect(common.bytes).toBeLessThanOrEqual(index.RECALL_TEXT_LIMIT);
-  for(const sql of [index.VIEW_RECORD_PAGE_SQL,index.VIEW_RECENT_PAGE_SQL,index.VIEW_PENDING_PAGE_SQL,index.VIEW_JOBS_PAGE_SQL,index.VIEW_TERM_PAGE_SQL]) {
-    const args=sql===index.VIEW_RECORD_PAGE_SQL?[access.view.viewId,access.view.generation,'',-1,10]:sql===index.VIEW_TERM_PAGE_SQL?[access.view.viewId,access.view.generation,'commonword',Number.MAX_SAFE_INTEGER,10]:[access.view.viewId,access.view.generation,Number.MAX_SAFE_INTEGER,10];
+  for(const sql of [index.VIEW_RECORD_PAGE_SQL,index.VIEW_RECENT_PAGE_SQL,...index.VIEW_PENDING_PAGE_SQL,index.VIEW_JOBS_PAGE_SQL,index.VIEW_TERM_PAGE_SQL]) {
+    const pending=index.VIEW_PENDING_PAGE_SQL.includes(sql);
+    const args=sql===index.VIEW_RECORD_PAGE_SQL||pending?[access.view.viewId,access.view.generation,'',-1,10]:sql===index.VIEW_TERM_PAGE_SQL?[access.view.viewId,access.view.generation,'commonword',Number.MAX_SAFE_INTEGER,10]:[access.view.viewId,access.view.generation,Number.MAX_SAFE_INTEGER,10];
     const planRows=db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...args);
-    expect(String(planRows[0].detail)).toMatch(/SEARCH memory_recall_view_/);
+    // The pending page drives from the receipts' own pending index (key order), then probes view membership by key.
+    expect(String(planRows[0].detail)).toMatch(pending?/SEARCH r USING (COVERING )?INDEX memory_projection_pending \(lexical_status=\?/:/SEARCH memory_recall_view_/);
     const plan=planRows.map(row=>String(row.detail)).join(' | ');
-    expect(plan).toMatch(/SEARCH memory_recall_view_/);expect(plan).toMatch(/view_id=\? AND generation=\?/);expect(plan).not.toMatch(/SCAN memory_records|TEMP B-TREE/);
+    expect(plan).toMatch(/SEARCH (memory_recall_view_|v USING PRIMARY KEY \(view_id=\? AND generation=\?)/);expect(plan).toMatch(/view_id=\? AND generation=\?/);expect(plan).not.toMatch(/SCAN memory_records|TEMP B-TREE/);
   }
 },120_000);
 it('RED-4 raw limits precede residual authorization, and oversized text is never hydrated', async () => {
@@ -110,6 +113,9 @@ it('semantic continuation pages share one helper ceiling and a new request gets 
   const views=await import('./recall-view.ts'),{MemoryEligibility}=await import('./eligibility.ts'),{answerQuery}=await import('./worker-query.ts'),{join}=await import('node:path');
   const roster:MemoryRoster={memoryRosterRevision:1,bots:[{id:'reader',threadId:'direct'}],groups:[]};reconcileMemoryRoster(roster);
   const db=database(),scope=ensureScope('conversation','direct');
+  // the raw-row ceiling guards the walk without the eligible-walk index (a start that left its build to after listen); every open makes the index
+  // now (q1024-memsearch, MAIN-RULING memint-6 (2)), so this row drops it first. The indexed walk is the row below.
+  db.exec('DROP INDEX IF EXISTS memory_records_scope_key');
   db.exec('SAVEPOINT fixture_records');
   try {
     const put=db.prepare("INSERT INTO memory_records VALUES(?,1,?,'constraint','fixture','owner-statement','active',0,1,NULL,NULL,1)");
@@ -129,6 +135,33 @@ it('semantic continuation pages share one helper ceiling and a new request gets 
       expect(result.vectorRows).toBeGreaterThan(4096);
       expect(result.resumeAfter).toBeTruthy();
       expect(views.recallViewCounters().candidateVisits-before).toBeLessThanOrEqual(8192);
+    }
+  } finally {eligibility.close();}
+},120_000);
+// q1024-memsearch MAIN-RULING memint-6 (1) 'full': with the eligible-walk index (made by database() itself) the reader's own held rows are not charged
+// against the raw ceiling, so the same 9,000 records are every one considered in one helper answer, which then says full (no resumeAfter), twice.
+it('W-ELIG-FULL with the eligible-walk index one helper answer considers every one of the reader\'s 9,000 records and does not page',async()=>{
+  const views=await import('./recall-view.ts'),{MemoryEligibility}=await import('./eligibility.ts'),{answerQuery}=await import('./worker-query.ts'),{join}=await import('node:path');
+  const roster:MemoryRoster={memoryRosterRevision:1,bots:[{id:'reader',threadId:'direct'}],groups:[]};reconcileMemoryRoster(roster);
+  const db=database(),scope=ensureScope('conversation','direct');
+  db.exec('SAVEPOINT fixture_records');
+  try {
+    const put=db.prepare("INSERT INTO memory_records VALUES(?,1,?,'constraint','fixture','owner-statement','active',0,1,NULL,NULL,1)");
+    for(let n=0;n<9000;n++)put.run(`record-${String(n).padStart(6,'0')}`,scope);
+  } finally {db.exec('RELEASE fixture_records');}
+  await views.prepareRecallContext('reader','direct',roster);views.stopRecallViewMaintenance();
+  const registry=new InternalCapabilities();registry.begin('reader','direct','generation');
+  const token=registry.mint({botId:'reader',threadId:'direct',generation:'generation',depth:0,kind:'memory',skillAuthoring:false});
+  const access=memoryAccess(registry,registry.resolve(`Bearer ${token}`)!,()=>roster);
+  const input={view:access.view,reader:{botId:access.botId,threadId:access.threadId,humanPrincipal:access.humanPrincipal,notOwnerAudience:false},scopeIds:[],policyRevision:access.policyRevision,deletionEpoch:access.deletionEpoch,historical:false,cursor:'',query:'absent',limit:10,semantic:true};
+  const eligibility=new MemoryEligibility(join(DATA_DIR,'messages.db'));
+  const index={search(_query:string,allowed:unknown[]){return {hits:[],vectorRows:allowed.length,lexicalRanked:[],vectorRanked:[],unvectored:[],unvectoredMore:false,timings:{}};}} as unknown as import('./index.ts').MemoryIndex;
+  try {
+    for(let n=0;n<2;n++) {
+      const before=views.recallViewCounters().candidateVisits;
+      const result=answerQuery(index,eligibility,input,[1,0],'fixture').result;
+      expect({vectorRows:result.vectorRows,resumeAfter:result.resumeAfter ?? null,index:Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='memory_records_scope_key'").get()),visits:views.recallViewCounters().candidateVisits-before<=9000})
+        .toEqual({vectorRows:9000,resumeAfter:null,index:true,visits:true});
     }
   } finally {eligibility.close();}
 },120_000);

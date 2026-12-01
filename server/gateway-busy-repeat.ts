@@ -10,6 +10,11 @@ const keyOf = ({ driverKind, selection: s }: Selection) => JSON.stringify([drive
 export class GatewayBusyStreaks {
   private readonly entries = new Map<string, { count: number; lastAt: number; reason: GatewayBusyReason }>();
   succeeded(turn: Selection): void { this.entries.delete(keyOf(turn)); }
+  /** The count the next refusal on this selection would make; writes nothing. */
+  peek(turn: Selection, now: number): number {
+    const previous = this.entries.get(keyOf(turn));
+    return previous?.reason === "busy" && now - previous.lastAt <= 600_000 ? previous.count + 1 : 1;
+  }
   refused(turn: Selection, reason: GatewayBusyReason, now: number, firstJob: boolean): { count: number; repeated: boolean } {
     const key = keyOf(turn), previous = this.entries.get(key);
     if (reason !== "busy" && reason !== "unknownLimit") { this.entries.delete(key); return { count: 0, repeated: false }; }

@@ -40,7 +40,7 @@ const pack = (extra: Partial<DelegationPack> = {}): DelegationPack => ({
   destination_thread_id: "destination", refs: ["lent"], prepared: [], cut_at: 1000, created_at: 1000, ...extra,
 });
 function save(p = pack()) {
-  db().prepare("INSERT OR REPLACE INTO delegation_packs VALUES(?,?,?,?,?,?,?,?,?,?)").run(
+  db().prepare("INSERT OR REPLACE INTO delegation_packs(id,delegation_id,source_thread_id,source_bot_id,target_bot_id,destination_thread_id,refs,prepared,cut_at,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)").run(
     p.id, p.delegation_id, p.source_thread_id, p.source_bot_id, p.target_bot_id, p.destination_thread_id,
     JSON.stringify(p.refs), JSON.stringify(p.prepared), p.cut_at, p.created_at);
 }
@@ -111,6 +111,16 @@ describe("delegation loan and release", () => {
     r.state.released.set("lent", "source");
     expect((await r.call("thread_read", { message_id: "lent", direction: "around" })).body).toEqual({ rows: [], status: "not-reachable" });
     expect(db().prepare("SELECT prepared FROM delegation_packs WHERE id='pack'").get()!.prepared).toBe("[]");
+  });
+
+  it("F2 S3 W8c: a picture on a row read through thread_read reads [picture not shown], never its stored path", async () => {
+    const r = rig();
+    put("destination", "own-pic", 'Look at this.\n<attached-image path="uploads/fixture-picture.png" />', "own");
+    r.state.released.set("own-pic", "destination");
+    const rows = (await r.call("thread_read", { message_id: "own-pic", direction: "around" })).body.rows as Array<{ messageId: string; text: string }>;
+    const read = rows.find(row => row.messageId === "own-pic");
+    expect(read?.text).toContain("[picture not shown]");
+    expect(read?.text).not.toContain("fixture-picture.png");
   });
 
   it.each([
