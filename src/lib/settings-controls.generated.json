@@ -2,9 +2,9 @@
   "generatedBy": "src/lib/settings-controls.test.ts (SETTINGS_CONTROLS_WRITE=1)",
   "counts": {
     "app": 82,
-    "bot": 39,
-    "botIndexed": 39,
-    "dataSetting": 39,
+    "bot": 40,
+    "botIndexed": 40,
+    "dataSetting": 40,
     "controlAnchors": 69,
     "dynamicControlAnchors": 15
   },
@@ -20,6 +20,7 @@
     "bot.access.sites",
     "bot.email.email",
     "bot.history.history",
+    "bot.identity.archive",
     "bot.identity.avatar",
     "bot.identity.instructions",
     "bot.identity.name",
@@ -5427,6 +5428,22 @@
         "page": "bot",
         "section": "identity",
         "row": "bot.identity.personality",
+        "mode": "Simple"
+      }
+    },
+    {
+      "id": "bot.identity.archive",
+      "indexed": true,
+      "anchor": "bot-setting-archive",
+      "surface": "any",
+      "label": "Archive or delete",
+      "kind": "button",
+      "key": "none (owner action: archive, or delete behind its own confirmation)",
+      "default": null,
+      "home": {
+        "page": "bot",
+        "section": "identity",
+        "row": "bot.identity.archive",
         "mode": "Simple"
       }
     },

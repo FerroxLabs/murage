@@ -77,6 +77,17 @@ it.each([false, true])("joins owner DM binding, restart and revocation (scripted
       expect(traces.filter(t => t.op === "send")[2]).toMatchObject({ channel: "DOWNER", text: "hello from fake claude" });
       const model = JSON.parse(readFileSync(join(home, "unexpected-model-turn.json"), "utf8"));
       expect(JSON.stringify(model.prompt)).toContain("the blue fixture is ready");
+      // 1.0.25 remotedm (A) A-SLACK: paused, a Slack DM starts nothing and is told so; before that, the feed lists the Slack DM's run.
+      // The feed lists the DM's run first (soft, so a build without the feed still reaches the pause rows below).
+      const feed = (await request("GET", "/api/remote-control")).body;
+      expect.soft(((feed.actions ?? []) as any[]).find(row => String(row.what).includes("the blue fixture is ready"))?.channel).toBe("slack");
+      const pause = await request("POST", "/api/remote-control", { channel: "slack", paused: true });
+      event("EvPAUSED", "Synthetic paused note: archive the green fixture.");
+      await expect.poll(() => traces.filter(t => t.op === "send").length, { timeout: 15000 }).toBe(4);
+      expect(traces.filter(t => t.op === "send")[3]).toMatchObject({ channel: "DOWNER", text: expect.stringContaining("Remote control is paused in Murage, so this message did not start anything.") });
+      expect(pause.body.paused).toEqual({ telegram: false, slack: true, discord: false });
+      expect(JSON.stringify(JSON.parse(readFileSync(join(home, "unexpected-model-turn.json"), "utf8")).prompt)).not.toContain("archive the green fixture");
+      expect((await request("POST", "/api/remote-control", { channel: "slack", paused: false })).status).toBe(200);
     }
     expect((await request("PATCH", "/api/config?secretStorage=external", { slack: { botToken: "replacement" } })).status).toBe(409);
     // Quit as the desktop does (a SIGTERM on Windows is TerminateProcess): ask, and it exits by itself.
@@ -88,7 +99,12 @@ it.each([false, true])("joins owner DM binding, restart and revocation (scripted
     if (withModel) event("EvWORK", "Summarize this synthetic note: the blue fixture is ready.");
     await expect.poll(() => traces.filter(t => t.op === "ack" && t.eventId === "EvOTHERDM").length).toBe(1);
     expect(traces.filter(t => t.op === "send")).toHaveLength(count);
-    expect((await request("PATCH", `/api/bots/${chief.id}`, { chiefOfStaff: false })).status).toBe(200);
+    // CHIEF-TRANSFER-1023: the Chief can no longer be demoted by PATCH (409). The owner hands the role to another bot with no app moved, which
+    // pauses this pairing exactly as the old demotion did.
+    const heir = (await request("POST", "/api/bots", { name: "Fictional heir", modelSelection: { instanceId: "fixtureClaude", model: "claude-sonnet-5" } })).body.bot;
+    const preview = await request("GET", `/api/chief-transfer/preview?from=${chief.id}&to=${heir.id}`);
+    expect(preview.status, JSON.stringify(preview.body)).toBe(200);
+    expect((await request("POST", "/api/chief-transfer", { fence: preview.body.fence, move: [] })).status).toBe(200);
     await expect.poll(async () => (await request("GET", "/api/slack/status")).body.state).toBe("blocked");
     expect((await request("POST", "/api/slack/revoke", {})).status).toBe(200);
     expect((await request("GET", "/api/slack/status")).body).toMatchObject({ paired: false, enabled: false, requiresRevoke: false });

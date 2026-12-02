@@ -6,7 +6,7 @@
 // SQLite stores). Each is the engine's removal body with every write replaced by a step; the keys, ownership checks and SQL
 // predicates are unchanged. No fs, no sqlite, no try: reads go through `pl.fs` only.
 import { claudeProjectKey, fuigoMemoryKey, fuigoSessionKey } from "./engine-keys.ts";
-import { ASIDE_SUFFIX, DEFAULT_PRAGMAS, pathApiFor, rolloutEvidence, sameFolder, slugsReferenced, type Planner, type SqlStatement } from "./engine-plan-core.ts";
+import { ASIDE_SUFFIX, DEFAULT_PRAGMAS, transcriptName, pathApiFor, rolloutEvidence, sameFolder, slugsReferenced, type Planner, type SqlStatement } from "./engine-plan-core.ts";
 
 const ID = /^[\w-]+$/;
 const FIRST_LINE_BYTES = 1024 * 1024;
@@ -100,7 +100,9 @@ export function planClaudeProjects(pl: Planner, home: string, folders: string[],
     for (const file of files) {
       // Every physical transcript is read and judged on its own, the original and a copy of it a crash left aside alike: neither
       // stands in for the other, so what one names (a plan slug, another working folder) is never lost behind the other.
-      const plain = file.endsWith(ASIDE_SUFFIX) ? file.slice(0, -ASIDE_SUFFIX.length) : file;
+      // The copies a custom-endpoint resume keeps or leaves beside a transcript (transcriptName) are transcripts too: each is read and
+      // judged by what it names, so it goes with its session, also when the session file itself is already gone.
+      const plain = transcriptName(file);
       if (!plain.endsWith(".jsonl")) continue;
       const found = pl.associationsOf(api.join(dir, file), folders);
       sessions.push({ file, id: plain.slice(0, -".jsonl".length), ...found });

@@ -643,7 +643,9 @@ async function consolidateSource(completedJobId:string,extractor:TextOnlyExtract
     chargeDb.prepare("UPDATE memory_scope_bindings SET intent=? WHERE id=?").run(JSON.stringify(intent),id);
   });
   return transaction(()=>{
-    const current=db.prepare("SELECT policy_revision,deletion_epoch FROM memory_meta").get()!;
+    const current=db.prepare("SELECT mode,policy_revision,deletion_epoch FROM memory_meta").get()!;
+    // a pause no longer moves policy_revision: a pass that began while memory was on writes nothing once it is paused or off
+    if(!['capture','active'].includes(String(current.mode)))throw new Error("MEMORY_CONSOLIDATION_REVOKED");
     completedSource(completedJobId);
     const intent=JSON.parse(String(db.prepare("SELECT intent FROM memory_scope_bindings WHERE id=?").get(id)!.intent));
     if(readMemoryLearning(db).revision!==learningRevision||intent.generation!==generation||(Number(intent.queueRevision)||0)!==(Number(state!.queueRevision)||0)||current.policy_revision!==meta!.policy_revision||current.deletion_epoch!==meta!.deletion_epoch||learningDeletionEpoch(db)!==claim.deletionFence||sourceIsWithheldMessage(LineageAllowance.tool(),source!)||writetimeSourceState(source!)!=="shown")throw new Error("MEMORY_CONSOLIDATION_REVOKED");

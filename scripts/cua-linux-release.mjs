@@ -31,15 +31,15 @@ export const LICENSE_FILES = Object.freeze([
 ]);
 
 export const LINUX_CUA_RELEASE = Object.freeze({
-  version: "0.55.0",
-  archiveName: "cua-driver-rs-0.55.0-linux-x86_64-binary.tar.gz",
-  archiveSize: 30_235_418,
-  archiveSha256: "1cb8aa6d30e5cdf5bf4d222cb3693a50af2c178073a49dc59e88737c5f7807e6",
-  driverSha256: "5d7ff450488e6a3e796d5c69c6d835dda71933c15c572097bc3bc6707212f826",
-  cursorThemeSha256: "b69b09dc7ab54cba4e565d863f6f03bb30a9af251d538813dd74b11c37089e67",
+  version: "0.69.2",
+  archiveName: "cua-driver-rs-0.69.2-linux-x86_64-binary.tar.gz",
+  archiveSize: 30_546_116,
+  archiveSha256: "a5230c0e2796fe76cc32e039dcf46ddf83f5fc9f3928312a6781a3692db0e7e2",
+  driverSha256: "d88266bf509d8939f4f153b8a4058659bcc914f4865f48719bdf9a45c2132774",
+  cursorThemeSha256: "7fafd3d893b1413293030fbc28a967660a2910a2e26aa275029023c623188e7a",
   url:
-    "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.55.0/" +
-    "cua-driver-rs-0.55.0-linux-x86_64-binary.tar.gz",
+    "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.69.2/" +
+    "cua-driver-rs-0.69.2-linux-x86_64-binary.tar.gz",
   maxArchiveBytes: 64 * MIB,
   maxExpandedBytes: 128 * MIB,
 });
@@ -50,7 +50,7 @@ export const LINUX_CUA_RELEASE = Object.freeze({
 const ARCHIVE_MEMBERS = Object.freeze({
   "cua-driver": Object.freeze({
     kind: "file",
-    size: 37_376_944,
+    size: 37_827_504,
     sha256: LINUX_CUA_RELEASE.driverSha256,
     staged: true,
     mode: 0o755,
@@ -64,13 +64,13 @@ const ARCHIVE_MEMBERS = Object.freeze({
   }),
   "libcua_driver_sdk.so": Object.freeze({
     kind: "file",
-    size: 32_343_528,
-    sha256: "dde5fb33b9bf9f9c03300eddc74956f80951dc41d5afafe06d8c3cfd798f7e5c",
+    size: 32_662_392,
+    sha256: "91ed841e4dc3ff8490b5b9faf73e00986d946f44777defb901d3ac00b48c4433",
   }),
   "cua_driver_node_runtime.node": Object.freeze({
     kind: "file",
-    size: 972_512,
-    sha256: "1530bd6d1381cb7c2ef238bb4145de8e5b894a9ffbfd643aaee02a1e14ee79dd",
+    size: 972_688,
+    sha256: "c0a65330ca9b1dce9235269363a3fa47930196c167156474d0add22bba3e8579",
   }),
   "cua_driver_abi.h": Object.freeze({
     kind: "file",
@@ -96,8 +96,8 @@ const ARCHIVE_MEMBERS = Object.freeze({
   }),
   "wayland-helper/README.md": Object.freeze({
     kind: "file",
-    size: 8_974,
-    sha256: "359bc52eb9639b7242a05d597e4a2ac6d0ea91622d4d4eed89412b594d5f2e17",
+    size: 9_148,
+    sha256: "fe4bd79c67176d1ee04f6e017026d1b2d9fd8be195d9a23163159aa57f89d32c",
   }),
 });
 
@@ -240,7 +240,7 @@ function releaseManifest() {
       size: LINUX_CUA_RELEASE.archiveSize,
       sha256: LINUX_CUA_RELEASE.archiveSha256,
     },
-    sourceCommit: "8f484f30586eef722bede7a5ce315de1148cca96",
+    sourceCommit: "49458aa04a3c0a8ecf89ed2ffdfb3eca9d9efa88",
     files: {
       "cua-driver": {
         sha256: LINUX_CUA_RELEASE.driverSha256,

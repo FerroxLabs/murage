@@ -103,7 +103,7 @@ it("T1 Astra's path through the real downgrade: a 1.0.2 copy folded under an act
   db = database();
   expect(version(db)).toBe(MEMORY_SCHEMA_VERSION);
   const S = cap(db, 4);
-  expect(S).toBe(next(db) - 1);
+  expect(S).toBe(next(db) - 2); // the v15 step's stamp slot (C-R4) is the one after the activation slot S
   expect(highestStored(db)).toBeLessThanOrEqual(S);
   expect(page(db, "T", "early", "copy")).toEqual({ early: "checking:pending", copy: "checking:pending" });
   // a turn begun after the open is a new turn: outside every capped window
@@ -121,7 +121,7 @@ it("T2 the same round trip moves an ordinary line revoke and an inherit job to t
   const before = next(db);
   migrateMemorySchema(db, "active");
   const S = before;
-  expect(next(db)).toBe(S + 1);
+  expect(next(db)).toBe(S + 2); // the activation takes S; the v15 step's one stamp slot (C-R4) takes S + 1
   expect([cap(db, 7), cap(db, 8)]).toEqual([S, S]);
   expect(page(db, "T", "t-copy")["t-copy"]).toBe("checking:pending");
   expect(page(db, "U", "u-copy")["u-copy"]).toBe("checking:pending");

@@ -91,14 +91,20 @@ it("a browser client paired just before a writer hold begins is created once the
   expect(preview.status).toBe(200);
   const paired = await postAcrossHold("/api/browser-extension/clients", { action: "pair", label: "Paired fixture", profileId: "fixture_profile", disclosureKey: preview.body.disclosure.disclosureKey }, owner);
   expect(paired.status, paired.text).toBe(201);
-  expect((await api("GET", "/api/bots")).body.bots.filter((bot: { name: string }) => bot.name === "Paired fixture")).toHaveLength(1);
+  const bots = (await api("GET", "/api/bots")).body.bots.filter((bot: { name: string }) => bot.name === "Paired fixture");
+  expect(bots).toHaveLength(1);
+  expect(bots[0].fullAccess).not.toBe(true);
+  expect(bots[0].tasks[0].fullAccess).not.toBe(true);
 });
 
 it("a Hermes profile imported just before a writer hold begins is created once the hold ends", { timeout: 60_000 }, async () => {
   const imported = await postAcrossHold("/api/hermes/profiles/import", { profiles: ["fred"] }, owner);
   expect(imported.status, imported.text).toBe(200);
   expect(JSON.parse(imported.text).created).toHaveLength(1);
-  expect((await api("GET", "/api/bots")).body.bots.filter((bot: { name: string }) => bot.name === "fred")).toHaveLength(1);
+  const bots = (await api("GET", "/api/bots")).body.bots.filter((bot: { name: string }) => bot.name === "fred");
+  expect(bots).toHaveLength(1);
+  expect(bots[0].fullAccess).not.toBe(true);
+  expect(bots[0].tasks[0].fullAccess).not.toBe(true);
 });
 
 it("a lead's create_bot asked for just before a writer hold begins is created once the hold ends", { timeout: 120_000 }, async () => {
@@ -113,7 +119,10 @@ it("a lead's create_bot asked for just before a writer hold begins is created on
   const token = turn!.mcpConfig.mcpServers.agents.env.MURAGE_COMMS_TOKEN;
   const made = await postAcrossHold("/api/internal/create-bot", { fromBotId: lead.id, fromThreadId: lead.threadId, name: "Held specialist", role: "Specialist", instructions: "Serve the client." }, { authorization: `Bearer ${token}` });
   expect(made.status, made.text).toBe(201);
-  expect((await api("GET", "/api/bots")).body.bots.filter((bot: { name: string }) => bot.name === "Held specialist")).toHaveLength(1);
+  const bots = (await api("GET", "/api/bots")).body.bots.filter((bot: { name: string }) => bot.name === "Held specialist");
+  expect(bots).toHaveLength(1);
+  expect(bots[0].fullAccess).not.toBe(true);
+  expect(bots[0].tasks[0].fullAccess).not.toBe(true);
 });
 
 it("a reviewed legacy browser PATCH without baseRevision waits out a writer hold", { timeout: 60_000 }, async () => {

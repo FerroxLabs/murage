@@ -134,6 +134,9 @@ export function manageBot(store: Store, sender: BotRecord, input: unknown, optio
     if (!moved.ok) fail("The destination is unavailable or already has a team lead.", 409);
     options.revoke(target.id);
   } else {
+    // CHIEF-TRANSFER D4 Authority: set-lead is section-scoped and setChiefOfStaff(.., "section") deletes the Chief's `chiefScope`, so the
+    // workspace Chief is refused for EVERY sender (a No-limits one skips the checks above), before anything is staged
+    if (isWorkspaceChief(target)) throw Object.assign(new Error("The owner hands over the Chief of Staff role. Choose a new Chief first."), { status: 409, code: "chief-transfer-required" });
     if (!noLimits && (!isWorkspaceChief(sender) || target.id === sender.id)) fail("Only the Chief of Staff can appoint a team lead.");
     if (target.hidden) fail("Restore this bot before appointing it as lead.", 409);
     const affected = store.bots.filter(bot => sectionKey(bot.section) === sectionKey(target.section) && bot.chiefOfStaff && !isWorkspaceChief(bot));

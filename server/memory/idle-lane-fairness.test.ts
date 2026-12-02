@@ -19,18 +19,15 @@ import { memoryAccess, reconcileMemoryRoster, type MemoryRoster } from "./policy
 import { setMemoryMode } from "./repository.ts";
 import { MemoryWorkerController } from "./worker-controller.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
-import { searchCleanupPending, stopSearchIndex } from "../message-search-index.ts";
 
 type Internals = { child: unknown; ready: boolean; onWorkerMessage(child: unknown, message: unknown): void };
 let controller: MemoryWorkerController | undefined;
 let release: (() => void) | undefined;
 beforeEach(async () => {
-  closeDatabase(); await stopSearchIndex(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true });
+  closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true });
   // The controller's fake clock cannot advance the independent search worker.
   // Settle that profile's startup reset before observing deletion admission.
-  const db = database();
-  await vi.waitFor(() => expect(searchCleanupPending(db)).toBe(false), { timeout: 10_000, interval: 10 });
-  await stopSearchIndex();
+  database();
   vi.useFakeTimers(); vi.setSystemTime(new Date("2026-10-10T00:00:00Z"));
   vi.spyOn(console, "log").mockImplementation(() => {});
 });

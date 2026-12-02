@@ -18,6 +18,7 @@ import { addTarget, bringInCopiesOf, deferRecordsScan, endSourceWork, forgetJob,
 import { noteRevocation, RECORD_TOMBSTONE_AFFECTED, RECORD_TOMBSTONE_REVOCATION_SCAN_TAIL, revocationIndexReady, revokeAllDisclosures } from "./revocation.ts";
 import { REF_MATCH } from "./revocation-ref-match.ts";
 import { completeLegacyForgetsBeforeRestore } from "./legacy-forget-keys.ts";
+import { secureDeleteOn } from "../secure-delete.ts";
 export { RECORD_TOMBSTONE_AFFECTED, RECORD_TOMBSTONE_REVOCATION_SCAN_TAIL };
 
 /** Main holds both stopped installations' leases until selection publication. */
@@ -124,6 +125,8 @@ export { addTarget };
  * applyMemoryTombstones keeps its installation-wide behaviour for every other
  * caller. Caller owns the surrounding transaction. */
 export function applyRecordTombstone(db: DatabaseSync, recordId: string) {
+  const restoreDelete = secureDeleteOn(db); // 1.0.22 item 1a: removes owner-visible text: freed pages zeroed (server/secure-delete.ts)
+  try {
   const affected=RECORD_TOMBSTONE_AFFECTED;
   db.prepare(`${affected} UPDATE memory_records SET state='deleted',owner_pinned=0 WHERE (id,version) IN (SELECT id,version FROM affected)`).run(recordId);
   // an owner identity delete forgets the words too, the same end state as every other forget (memory-revocation.ts affect)
@@ -136,6 +139,7 @@ export function applyRecordTombstone(db: DatabaseSync, recordId: string) {
   const deferred=revocationIndexReady(db)?null:deferRecordsScan(db,{recordIds:[recordId],sourceIds:[],via:1,cause:"record-tombstone",tombstoneOf:recordId});
   if(deferred){noteRevocation("records",deferred.deferred?"record-tombstone-deferred":"record-tombstone",deferred.revoked);return;}
   noteRevocation("records","record-tombstone",Number(db.prepare(`${affected} ${revocationIndexReady(db)?RECORD_TOMBSTONE_REVOCATION_TAIL:RECORD_TOMBSTONE_REVOCATION_SCAN_TAIL}`).run(recordId).changes));
+  } finally { restoreDelete(); }
 }
 
 /** The receipts that cite forgotten material, read through the revocation

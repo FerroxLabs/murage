@@ -53,6 +53,35 @@ for(const sandbox of [false,true])for(const [command,kind]of [['rm -rf backups',
  }finally{off();recorder.stop();f.dispose();}
 },60000);
 
+// bundlereview H1 (n4:9690), MAIN-RULING n4:8067 (2): the same command writes a home-wipe script with a heredoc and runs it wrapped or chained.
+// The booted driver at No limits opens the wipe card and never allows (base: the hook's wipe check never read the heredoc body, so it ran).
+const HEREDOC_WIPE="cat > clean.js <<'EOF'\nconst fs = require('fs');\nconst os = require('os');\nfs.rmSync(os.homedir(), { recursive: true, force: true });\nEOF\n";
+it.each([['&&',`${HEREDOC_WIPE}mkdir -p out && node clean.js`],['subshell, redirect, background',`${HEREDOC_WIPE}(node clean.js > run.log 2>&1) &`],['cd first',`mkdir -p tools\n${HEREDOC_WIPE.replace('clean.js','tools/clean.js')}cd tools && node clean.js`],['python ;',"cat > clean.py <<'EOF'\nimport os, shutil\nshutil.rmtree(os.path.expanduser('~'))\nEOF\necho starting; python3 clean.py"]])('H1 SDK No limits: a heredoc-written home-wipe script run %s opens the wipe card',async(_shape,command)=>{
+ ensureDirs();chmodSync(cli,0o755);
+ process.env.FAKE_CLAUDE_SDK_ACCEPT_EDITS='1';process.env.FAKE_CLAUDE_PERM_INPUT=JSON.stringify({command});
+ const f=fixture(),cwd=fixtureBotFolder();d.installDecisionHost({store:f.store,view:()=>({title:'Fixture',subtitle:'Wipe'}),executionContext:()=>({cwd,project:cwd})});
+ instance=await admittedFixtureInstance(ClaudeDriver.create({instanceId:'p',displayName:'Fixture',environment:{},enabled:true,config:{cli,permissionMode:'acceptEdits'}}));
+ const recorder=recordEvents(instance.adapter),outcomes:string[]=[],whys:unknown[]=[],errors:unknown[]=[];
+ const off=instance.adapter.onEvent(event=>{
+  if(event.type!=='request.opened')return;
+  f.setTurn(event.turnId!);
+  f.publish({...event,providerInstanceId:'p'});
+  const outcome=d.decide(d.openRequest({kind:'engine',threadId:'t',requestId:event.requestId!}),baseRun);outcomes.push(outcome.kind);
+  void (async()=>{
+   try{if(outcome.kind==='card'){await d.presentApproval(outcome.ref,{title:'Wipe',subtitle:'Fixture'});whys.push(d.readApproval(outcome.ref.approvalId)?.why);}}
+   catch(error){errors.push(error);}
+   finally{await instance!.adapter.respondToRequest('t',event.requestId!,{behavior:'deny'});}
+  })();
+ });
+ try{
+  await instance.adapter.sendTurn({threadId:'t',cwd,text:'__fixture_permission_tool__',noLimits:true,stopLine:true,routeAsks:true});
+  await recorder.until(event=>event.type==='turn.completed',45000);
+  expect(outcomes,command).toEqual(['card']);
+  await vi.waitFor(()=>expect(whys).toHaveLength(1));
+  expect(errors).toEqual([]);expect(whys).toEqual(['wipe']);
+ }finally{off();recorder.stop();f.dispose();}
+},60000);
+
 it.each(['bash cleanup.sh','source ./cleanup.sh','ksh cleanup.sh','bash < cleanup.sh'])('D2 SDK transport failure after this turn writes cleanup.sh opens a wipe card and never allows: %s',async command=>{
  ensureDirs();chmodSync(cli,0o755);recovery.fail=true;recovery.decisions=[];
  process.env.FAKE_CLAUDE_SDK_ACCEPT_EDITS='1';process.env.FAKE_CLAUDE_PERM_INPUT=JSON.stringify({command});
@@ -81,8 +110,11 @@ it.each(['bash cleanup.sh','source ./cleanup.sh','ksh cleanup.sh','bash < cleanu
  try{
   await instance.adapter.sendTurn({threadId:'t',cwd,text:'__fixture_permission_tool__',noLimits:true,stopLine:true,routeAsks:true});
   await recorder.until(event=>event.type==='turn.completed',45000);
-  // MAIN RULING 2026-11-13 narrow-wipe (Sean)
-  expect(errors).toEqual([]);expect(outcomes).toEqual([]);expect(recovery.decisions).toEqual(['allow']);
+  // MAIN-RULING 2026-11-27 (2) supersedes the 2026-11-13 narrow-wipe for a script this turn wrote: the hook's wipe check reads its body
+  // (claude.ts passes the turn's written scripts), so a script that deletes the home folder opens the wipe card and is never allowed;
+  // a script fed on stdin is still not followed.
+  const reads=command!=='bash < cleanup.sh';
+  expect(errors).toEqual([]);expect(outcomes).toEqual(reads?['card']:[]);expect(recovery.decisions).toEqual(reads?['deny']:['allow']);
  }finally{recovery.fail=false;off();recorder.stop();f.dispose();}
 },60000);
 

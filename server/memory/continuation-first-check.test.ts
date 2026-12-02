@@ -10,7 +10,6 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import { afterEach as thawAfterEach, beforeEach as thawBeforeEach } from "vitest";
 import { thawRootSetWritesForTest } from "./replay-lineage.ts";
 import { closeDatabase, database } from "../database.ts";
-import { stopSearchIndex } from "../message-search-index.ts";
 import { stopWalMaintenance } from "../wal-maintenance.ts";
 import { ioBudget } from "../io-budget.ts";
 import { continuationMemoryRevoked, resetSessionHolds } from "./disclosures.ts";
@@ -32,7 +31,7 @@ const SESSION = "session-0";
 const RECORDS = 500;
 /** closeDatabase() only starts stopping the search index and the WAL checkpointer: wait for both, so no writer of the last store is left
  * when the next seed wipes the data directory (search-index-review-bound.test.ts does the same) */
-async function quiesce() { await stopSearchIndex(); closeDatabase(); await stopWalMaintenance(); }
+async function quiesce() { closeDatabase(); await stopWalMaintenance(); }
 /** the 80-receipt session over `cited` records, with `unrelated` more sources and pending jobs no receipt cites */
 async function seed(cited: number, unrelated = 0) {
   // These pin what a check hydrates and prepares on a session of 80 receipts citing 500 records, which costs more than the allowance of one turn
@@ -43,7 +42,7 @@ async function seed(cited: number, unrelated = 0) {
   // awaited: the fixture writes the index file after the store; the next seed must not reset the directory under it
   await buildPerfFixture({ sources: cited + 40 + unrelated, indexedRecords: cited, cited, active: 300, waiting: 0, extraWaiting: 0, deferredJobs: 0, pendingJobs: unrelated, disclosures: 80, disclosureEntries: 30 });
   // the fixture closes and reopens the store: its stops are waited for too, before this seed writes on
-  database(); await stopSearchIndex(); await stopWalMaintenance();
+  database(); await stopWalMaintenance();
   // every stored line carries its lineage row (lineage-write.ts; lineage-backfill.ts for older lines): the proof looks up the message behind
   // each cited source by it, and a cited message with none ends the check as "cold-withhold-unproven" before the work pinned below is done
   {

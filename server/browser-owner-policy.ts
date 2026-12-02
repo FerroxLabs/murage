@@ -97,7 +97,7 @@ const emptyish = (value: unknown) => value === false || value === null || value 
 /** PATCH /api/bots/:id, field by field (read from the handler in server/index.ts and parseBotProfilePatch). An unknown field is `code`. */
 export const BOT_PATCH_FIELDS: Readonly<Record<string, FieldSpec>> = {
   // profile (server/bot-profile.ts)
-  name: plain, title: plain, description: plain, persona: plain, notifications: plain, avatarUrl: plain, avatarCrop: plain, avatarZoom: plain, avatarFocusX: plain, avatarFocusY: plain, mascotBody: plain,
+  name: plain, title: plain, description: plain, persona: plain, replyLanguage: plain, notifications: plain, avatarUrl: plain, avatarCrop: plain, avatarZoom: plain, avatarFocusX: plain, avatarFocusY: plain, mascotBody: plain,
   voice: plain, voiceProvider: plain, speakReplies: plain,
   // the owner's ordinary settings
   sidebarHidden: plain, section: plain, unread: plain, color: plain, mascotExpression: plain, pinned: plain, hidden: plain, pinnedMessageId: plain,
@@ -115,6 +115,8 @@ export const BOT_PATCH_FIELDS: Readonly<Record<string, FieldSpec>> = {
   approvePeerComms: narrowing(value => value === false),
   // widening
   autoReview: code("bot_widen"), cloudBackend: code("bot_widen"), autoStartVps: code("bot_widen"),
+  // sv10done toolOff came with no browser decision: pinned at what an unlisted key already gets (a code), fail closed
+  toolOff: code("bot_widen"),
 };
 /** PATCH /api/bots/:id/tasks/:id and /api/groups/:id/tasks/:id (the handler's own supported list). */
 export const TASK_PATCH_FIELDS: Readonly<Record<string, FieldSpec>> = {
@@ -147,6 +149,9 @@ export const CONFIG_PATCH_FIELDS: Readonly<Record<string, ConfigSpec>> = {
   spend: code("config_change"), highlevel: code("config_change"), computer: code("config_change"), claudeCodeImport: code("config_change"),
   features: code("config_change"), rooms: code("config_change"), localVm: code("config_change"), vps: code("config_change"),
   browserProfiles: code("config_change"), engineDiscovery: code("config_change"), modelProviders: code("config_change"),
+  // 1.0.24 fields that came with no browser decision (dev/1023 engineSetup, sv10done webRead/webSearchLast, autodefault automaticNotice):
+  // pinned at what an unlisted field already gets (a code), fail closed; an owner may lower one by design
+  engineSetup: code("config_change"), webRead: code("config_change"), webSearchLast: code("config_change"), automaticNotice: code("config_change"),
 };
 
 function fieldAnswer(body: unknown, spec: Readonly<Record<string, FieldSpec>>, unknownLabel: OwnerCodeLabel, what: string): BrowserOwnerAnswer {
@@ -281,6 +286,9 @@ export const BROWSER_OWNER_RULES: readonly BrowserOwnerRule[] = [
   needCode("bot_reach", re(`/api/groups/${ID}/project/(?:budget|work-roots|work-profile|settings)`), "A project's budget, folders and work profile.", ["PATCH", "POST", "PUT"]),
   needCode("bot_reach", /^\/api\/teams\/(?:import|export)$/, "Moving whole teams in or out.", ["POST"]),
   needCode("new_skill", "/api/skills/import", "New executable instructions.", ["POST"]),
+  // TEACH-ENTRY D6: reading who may use a taught skill is a read; changing it widens or narrows a bot's reach.
+  ok("/api/skills/taught", "Reading which bots may use a taught skill.", ["GET"]),
+  needCode("bot_reach", re(`/api/skills/taught/[a-z0-9-]+`), "Changing which bots may use a skill.", ["PATCH"]),
   needCode("new_skill", re(`/api/skills/[^/]+/duplicate`), "A copy of a skill into the collection.", ["POST"]),
   ok(re(`/api/skills/collection/[^/]+`), "The skill handler asks for a code bound to the final files, assets and enabled bots before saving.", ["PUT"]),
   ok(re(`/api/skills/[^/]+/revert`), "The skill handler asks for a content-bound code before switching any bot to the original.", ["POST"]),
@@ -346,6 +354,9 @@ export const BROWSER_OWNER_RULES: readonly BrowserOwnerRule[] = [
   ok(re(`/api/bots/${ID}/mcp-sign-in-cards/${ID}/(?:resume|dismiss)`), "A tool sign in card.", ["POST"]),
   ok(re(`/api/bots/${ID}/secret-cards/${ID}/(?:provided|resume|dismiss|value)`), "A key the owner hands to a bot's card.", ["POST"]),
   ok(/^\/api\/(?:telegram|slack|discord)\/(?:status|resume|revoke)$/, "Status and subtractive acts.", WRITES),
+  // 1.0.25 remotedm: pausing DM control is a subtractive act; resuming gives a paired app's messages the owner's reach again, as pairing does.
+  door("fresh_door", "/api/remote-control", "Resuming DM control gives a paired app's messages the owner's reach again.", ["POST"],
+    { decide: ({ body }) => object(body).paused === true ? { tier: "plain", why: "Pausing DM control is a subtractive act." } : undefined }),
   ok(/^\/api\/whatsapp\/(?:status|groups|resume|revoke|unlink|dismiss)$/, "Status and subtractive acts.", WRITES),
   ok(/^\/api\/phone\/bindings\/[\w-]{1,64}$/, "Rings for calls, on one phone.", ["PATCH"]),
   ok(/^\/api\/mobile\/push\//, "Push registration.", WRITES),
