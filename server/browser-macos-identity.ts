@@ -7,8 +7,8 @@ import { browserBundlePaths, browserBundleSpec } from "./browser-bundle-release.
 // Derived from the exact pinned arm64 upstream assets and compared byte-for-byte
 // with the signed 0.1.53 bundle. No x64 or general Mach-O normalization is implied.
 export const MAC_BROWSER_PAYLOADS = {
-  engine: { signatureCommand: 2200, signatureOffset: 12365616, linkeditCommand: 1600, payloadSha256: "c9b6cfe2018396161f02b8b81580fd7fd25ff2c0c5cef30726d009d8d90c25b5" },
-  chrome: { signatureCommand: 9680, signatureOffset: 177561904, linkeditCommand: 3752, payloadSha256: "8a0bf263e93cc60b85e2493349aadf861a1e5f281a809b53caafbce575f86dda" },
+  engine: { signatureCommand: 2296, signatureOffset: 20308208, linkeditCommand: 1600, payloadSha256: "5b6c6940bdb6d52c61b874308f890c3b10a8e3cf19ab7e91f6bc89d6e0253fea" },
+  chrome: { signatureCommand: 9680, signatureOffset: 177561904, linkeditCommand: 3752, payloadSha256: "26d75e8c235d125a98df6bcbca0bfdf286e5b3861bed21d79bc6e9e0ff17cf98" },
 } as const;
 /** Size of the pinned chrome-headless-shell arm64 executable (Chrome for Testing 158), as shipped signed. */
 export const MAC_CHROME_EXECUTABLE_BYTES = 178949264;

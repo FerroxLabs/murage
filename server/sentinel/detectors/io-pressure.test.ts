@@ -26,13 +26,13 @@ function run(minutes: Minute[], extra: { start?: number } = {}) {
 }
 const sev = (scan: readonly DetectorResult[]) => scan[0]?.triggered ?? null;
 const severities = (minutes: Minute[]) => run(minutes).results.map(sev);
-const B = 2 * MIB; // an idle breach
+const B = 5 * MIB; // an idle breach (idle bar 4 MiB, MAIN-RULING 2026-11-30T20:14:18Z: was 2 MiB against 1)
 const OK = 0;
 
 describe("S02 io-pressure detector", () => {
-  it("idle budget: exactly 1 MiB/min is within budget, one byte more breaches", () => {
-    expect(severities([MIB, MIB, MIB, OK, OK]).at(-1)).toBeNull();
-    expect(severities([MIB + 1, MIB + 1, MIB + 1, OK, OK]).at(-1)).toBe("medium");
+  it("idle budget: exactly 4 MiB/min is within budget, one byte more breaches (MAIN-RULING 2026-11-30T20:14:18Z: was 1 MiB)", () => {
+    expect(severities([4 * MIB, 4 * MIB, 4 * MIB, OK, OK]).at(-1)).toBeNull();
+    expect(severities([4 * MIB + 1, 4 * MIB + 1, 4 * MIB + 1, OK, OK]).at(-1)).toBe("medium");
   });
 
   it("active budget: exactly 50 MiB/min is within budget, one byte more breaches", () => {

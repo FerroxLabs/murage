@@ -46,15 +46,39 @@ on:
         required: false
         type: string
         default: ""
-  # Merging a version bump to main IS the release trigger. `publish` is a
-  # workflow_dispatch input only, so a push-started run leaves a DRAFT — a
-  # human still publishes it. The should_release guard below is what keeps
-  # an unrelated package.json edit from starting a signed build.
-  push:
-    branches:
-      - main
-    paths:
-      - package.json
+      # Rings (designs/RINGS-DESIGN.md sections 5-6, docs/releasing.md "Rings"). A ring_op run builds nothing: every
+      # build job is skipped and only the assemble job runs the op (it holds RELEASES_PAT and the release key).
+      ring_op:
+        description: "Ring operation instead of a release (empty = normal release run)"
+        required: false
+        type: choice
+        default: ""
+        options: ["", "publish-internal", "advance-beta", "promote-all", "halt", "resume", "kill", "resign", "pin-latest"]
+      ring_version:
+        description: "Ring op: the version (x.y.z) it acts on (halt: the bad version)"
+        required: false
+        type: string
+        default: ""
+      ring_args:
+        description: "Ring op: ring=<internal|beta|all> previous=<x.y.z> kill_id=<id> kill_versions=<range> kill_code=<code>, space-separated"
+        required: false
+        type: string
+        default: ""
+      ring_receipts:
+        description: "advance-beta: the three board lines BANNERGATE / RING0-MAC / RING0-WIN for this version, joined with ' | '"
+        required: false
+        type: string
+        default: ""
+      ring_ruling:
+        description: "promote-all: the MAIN-RULING ... SEAN YES rings bootstrap <v> line (bootstrap only) or a Sean waiver line"
+        required: false
+        type: string
+        default: ""
+  # Daily resign (R3): seq+1, content unchanged, so a replay window is at most 72 h. Builds nothing.
+  schedule:
+    - cron: "17 6 * * *"
+  # No push trigger: a commit landing on public main (including the post-release
+  # merge commit) never starts a signed build. Releases are dispatched by hand.
 
 permissions:
   contents: read
@@ -67,6 +91,7 @@ jobs:
     # platform builds start after the token probe, beside the CI check.
     timeout-minutes: 15
     outputs:
+      ring_op: ${{ steps.mode.outputs.ring_op }}
       artifact_only: ${{ steps.mode.outputs.artifact_only }}
       sha: ${{ steps.pin.outputs.sha }}
       version: ${{ steps.pin.outputs.version }}
@@ -79,7 +104,13 @@ jobs:
           ARTIFACT_ONLY: ${{ inputs.artifact_only || github.ref == 'refs/heads/rel/1.0.21-cand0' }}
           PUBLISH: ${{ inputs.publish }}
           PRIVATE_REPO: ${{ github.event.repository.private }}
+          RING_OP: ${{ github.event_name == 'schedule' && 'resign' || inputs.ring_op }}
         run: |
+          if [ -n "$RING_OP" ] && { [ "$PUBLISH" = true ] || [ "$ARTIFACT_ONLY" = true ]; }; then
+            echo "::error::a ring_op run builds and publishes nothing; clear publish/artifact_only"
+            exit 1
+          fi
+          if [ -n "$RING_OP" ]; then echo "ring_op=$RING_OP" >> "$GITHUB_OUTPUT"; fi
           if [ "$ARTIFACT_ONLY" = true ]; then
             if [ "$PUBLISH" = true ]; then
               echo "::error::artifact-only runs cannot publish"
@@ -121,6 +152,7 @@ jobs:
       - id: pin
         env:
           BEFORE: ${{ github.event.before }}
+          RING_OP: ${{ steps.mode.outputs.ring_op }}
         run: |
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           current=$(node scripts/release-guard.mjs version)
@@ -138,6 +170,8 @@ jobs:
             previous=$(git show "$BEFORE:package.json" | node -e 'let s=""; process.stdin.on("data", d => s += d).on("end", () => console.log(JSON.parse(s).version))')
             should_release=$(node scripts/release-guard.mjs should-release "$current" "$previous")
           fi
+          # A ring op (or the scheduled resign) builds nothing: every build job keys on should_release.
+          if [ -n "$RING_OP" ]; then should_release=false; fi
           echo "should_release=$should_release" >> "$GITHUB_OUTPUT"
       - name: Require the curated release notes for this version
         # package:prepare stages release-notes/<version>.md for the update card
@@ -160,9 +194,9 @@ jobs:
     # assemble creates only its throwaway probe before CI, and waits for stage
     # before creating an installer draft or uploading any release asset.
     # Audit C8: a release must not be cut from a commit CI never passed. The
-    # CI workflow is ci.yml (name: CI). A push to main starts both, so a run
-    # still in progress is waited for; a failed, cancelled or missing one
-    # fails this job.
+    # CI workflow is ci.yml (name: CI). A CI run still in progress on the
+    # pinned commit is waited for; a failed, cancelled or missing one fails
+    # this job.
     needs: prepare
     if: needs.prepare.outputs.should_release == 'true'
     runs-on: ubuntu-24.04
@@ -315,6 +349,13 @@ jobs:
       # committed placeholder fails here, so a release cannot ship without it.
       - name: Murage for Chrome release identity
         run: node scripts/release-guard.mjs browser-extension extensions/murage-browser/release.json >> "$GITHUB_ENV"
+      # Rings R2: the build floor = the seq of the ring manifest live now (0 before the first manifest). The
+      # client never accepts a manifest below it; the check fails the build when the file is missing or malformed.
+      - name: Write and check the ring build floor
+        shell: bash
+        run: |
+          node scripts/release-guard.mjs rings-floor electron/rings-floor.json
+          node scripts/release-guard.mjs rings-floor-check electron/rings-floor.json
       - name: Clean generated output
         run: rm -rf dist dist-server dist-native release qualification-evidence
 
@@ -538,7 +579,7 @@ jobs:
             test "$(lipo -archs "$cloudflared")" = "$expected_arch" || {
               echo "::error::$cloudflared is not the expected $expected_arch executable"; exit 1; }
             if [ "$(uname -m)" = "$expected_arch" ]; then
-              "$cloudflared" version | grep -Fq "cloudflared version 2026.10.3 " || {
+              "$cloudflared" version | grep -Fq "cloudflared version 2026.11.2 " || {
                 echo "::error::$cloudflared has the wrong version"; exit 1; }
             fi
           done
@@ -768,7 +809,7 @@ jobs:
             const m = require(process.argv[1] + "/server/memory-runtime-manifest.json");
             if (m.platform !== "darwin" || m.arch !== "x64") throw Error("not the x64 runtime manifest");
             if (m.nativeBackendAvailable !== false) throw Error("an Intel package unexpectedly carries a native ONNX binding");
-            if (m.wasmBackendAvailable !== true || m.wasmBackend?.version !== "1.24.3") throw Error("WebAssembly backend missing");
+            if (m.wasmBackendAvailable !== true || m.wasmBackend?.version !== "1.30.0") throw Error("WebAssembly backend missing");
           ' "$R"
           test -f "$R/memory-model/onnx/model_quantized.onnx"
           test ! -e "$R/memory-model/NOT-BUNDLED.txt"
@@ -912,6 +953,13 @@ jobs:
       - name: Murage for Chrome release identity
         shell: bash
         run: node scripts/release-guard.mjs browser-extension extensions/murage-browser/release.json >> "$GITHUB_ENV"
+      # Rings R2: the build floor = the seq of the ring manifest live now (0 before the first manifest). The
+      # client never accepts a manifest below it; the check fails the build when the file is missing or malformed.
+      - name: Write and check the ring build floor
+        shell: bash
+        run: |
+          node scripts/release-guard.mjs rings-floor electron/rings-floor.json
+          node scripts/release-guard.mjs rings-floor-check electron/rings-floor.json
       - name: Clean generated output
         shell: bash
         run: rm -rf dist dist-server dist-native release qualification-evidence
@@ -1107,7 +1155,7 @@ jobs:
           expected=$(node --input-type=module -e "import { CLOUDFLARED_ASSETS } from './scripts/prepare-cloudflared.mjs'; console.log(CLOUDFLARED_ASSETS['win32-x64'].binarySha256)")
           actual=$(sha256sum "$res/cloudflared/cloudflared.exe" | cut -d' ' -f1)
           [ "$actual" = "$expected" ] || { echo "::error::cloudflared hash is $actual"; exit 1; }
-          "$res/cloudflared/cloudflared.exe" version | grep -Fq "cloudflared version 2026.10.3 " || {
+          "$res/cloudflared/cloudflared.exe" version | grep -Fq "cloudflared version 2026.11.2 " || {
             echo "::error::cloudflared has the wrong version"; exit 1; }
           [ -f "$res/app-update.yml" ] || { echo "::error::missing app-update.yml"; exit 1; }
           grep -Eq '^owner: FerroxLabs$' "$res/app-update.yml" || { echo "::error::wrong update owner"; exit 1; }
@@ -1261,12 +1309,19 @@ jobs:
       # committed placeholder fails here, so a release cannot ship without it.
       - name: Murage for Chrome release identity
         run: node scripts/release-guard.mjs browser-extension extensions/murage-browser/release.json >> "$GITHUB_ENV"
+      # Rings R2: the build floor = the seq of the ring manifest live now (0 before the first manifest). The
+      # client never accepts a manifest below it; the check fails the build when the file is missing or malformed.
+      - name: Write and check the ring build floor
+        shell: bash
+        run: |
+          node scripts/release-guard.mjs rings-floor electron/rings-floor.json
+          node scripts/release-guard.mjs rings-floor-check electron/rings-floor.json
       - name: Clean generated output
         run: pnpm clean && rm -rf qualification-evidence
       - name: Stage the pinned CUA runtime
         run: pnpm build:cua:linux
       - name: Prove overlay-free X11 input routing
-        # cua-driver 0.55.0 sends foreground input only after a window manager
+        # cua-driver (0.55.0 and later) sends foreground input only after a window manager
         # has made the target window active (_NET_ACTIVE_WINDOW).
         run: dbus-run-session -- xvfb-run -a sh -c 'xfwm4 --compositor=off & sleep 2; exec pnpm smoke:cua-x11-input'
       # Mirrors package-linux.yml: build-linux.py verifies the pinned toolchain
@@ -1580,9 +1635,11 @@ jobs:
           previous="$RUNNER_TEMP/capability-db-previous.json"
           # A failed lookup fails the step: only a release that was read and carries no export is the bootstrap.
           latest="$RUNNER_TEMP/previous-release.json"
+          # Rings B6: the newest published release older than this one, prereleases included (an N+1 cut during
+          # N's day 0-2 diffs against N, not N-1; releases/latest would still be N-1).
           curl -fsSL --retry 3 -H "Accept: application/vnd.github+json" -H "Authorization: Bearer $GH_TOKEN" \
-            https://api.github.com/repos/FerroxLabs/murage-releases/releases/latest -o "$latest"
-          url=$(node -e 'const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));if(!r.tag_name||!Array.isArray(r.assets))process.exit(2);const a=r.assets.find(x=>/^capability-db-.*\.json$/.test(x.name));process.stdout.write(a?a.browser_download_url:"")' "$latest")
+            "https://api.github.com/repos/FerroxLabs/murage-releases/releases?per_page=100" -o "$latest"
+          url=$(node scripts/release-guard.mjs capability-baseline "$VERSION" "$latest")
           if [ -n "$url" ]; then
             curl -fsSL --retry 3 "$url" -o "$previous"
           else
@@ -1680,14 +1737,19 @@ jobs:
   assemble:
     name: Release the verified assets
     needs: [prepare]
-    if: needs.prepare.outputs.should_release == 'true' && needs.prepare.outputs.artifact_only == 'false'
+    if: (needs.prepare.outputs.should_release == 'true' && needs.prepare.outputs.artifact_only == 'false') || needs.prepare.outputs.ring_op != ''
     runs-on: ubuntu-24.04
     permissions:
       contents: write
       actions: read
     timeout-minutes: 360
     concurrency:
-      group: release-assemble-v${{ needs.prepare.outputs.version }}
+      # Rings: every writing ring op runs in ONE group (release-rings), so a halt and a promote can never interleave
+      # (Astra r4 pass 3), and none queues behind a release run of the same package version. The daily resign has
+      # its own group so it can never cancel a pending halt; it keeps content, and a stale resign write is refused
+      # by the fast-forward-only ref update (writes are based on the commit they read). docs/releasing.md: never
+      # dispatch a second ring op while one is pending (GitHub cancels an older pending run in the same group).
+      group: ${{ needs.prepare.outputs.ring_op == 'resign' && format('release-rings-resign-{0}', github.run_id) || needs.prepare.outputs.ring_op != '' && 'release-rings' || format('release-assemble-v{0}', needs.prepare.outputs.version) }}
       cancel-in-progress: false
     # This is the only release-write capability in the repository. All shell
     # commands are fixed guard entrypoints; no action may extend this allowlist.
@@ -1703,19 +1765,23 @@ jobs:
       - name: Install the pinned guard dependencies without lifecycle scripts
         run: node scripts/release-guard.mjs bootstrap
       - name: Probe release token before builds
+        if: needs.prepare.outputs.ring_op == ''
         env:
           GH_TOKEN: ${{ secrets.RELEASES_PAT }}
           VERSION: ${{ needs.prepare.outputs.version }}
         run: node scripts/release-guard.mjs probe-prepared
       - name: Wait for successful CI and verified staging
+        if: needs.prepare.outputs.ring_op == ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/release-guard.mjs wait-stage
       - name: Download only this run's verified installer artifact
+        if: needs.prepare.outputs.ring_op == ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/release-guard.mjs download
       - name: Generate notes and record any approved CI waiver
+        if: needs.prepare.outputs.ring_op == ''
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.prepare.outputs.version }}
@@ -1723,21 +1789,46 @@ jobs:
           REVIEW_FILE: release-review/review.json
         run: node scripts/release-guard.mjs notes-file
       - name: Create or update the draft with the complete asset set
+        if: needs.prepare.outputs.ring_op == ''
         id: upload
         env:
           GH_TOKEN: ${{ secrets.RELEASES_PAT }}
           VERSION: ${{ needs.prepare.outputs.version }}
         run: node scripts/release-guard.mjs upload-prepared
       - name: Prove the draft holds the exact staged bytes
+        if: needs.prepare.outputs.ring_op == ''
         env:
           GH_TOKEN: ${{ secrets.RELEASES_PAT }}
           VERSION: ${{ needs.prepare.outputs.version }}
           RELEASE_ID: ${{ steps.upload.outputs.release_id }}
         run: node scripts/release-guard.mjs verify-digests
       - name: Publish (only when asked to)
-        if: ${{ inputs.publish }}
+        if: ${{ inputs.publish && needs.prepare.outputs.ring_op == '' }}
         env:
           GH_TOKEN: ${{ secrets.RELEASES_PAT }}
           VERSION: ${{ needs.prepare.outputs.version }}
           RELEASE_ID: ${{ steps.upload.outputs.release_id }}
         run: node scripts/release-guard.mjs publish-prepared
+      # Rings D0 (designs/RINGS-DESIGN.md section 5): publish made a prerelease that is not latest; now the signed
+      # manifest names it for the internal ring only. verify-published runs inside the op before signing. Both ring
+      # steps are fixed guard commands (MAIN-RULING 2026-11-27 option A): the guard imports the signing key itself.
+      - name: Name the published prerelease in the internal ring
+        if: ${{ inputs.publish && needs.prepare.outputs.ring_op == '' }}
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_PAT }}
+          GPG_PRIVATE_KEY: ${{ secrets.RELEASE_GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.RELEASE_GPG_PASSPHRASE }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: node scripts/release-guard.mjs ring-publish-internal
+      - name: Ring operation
+        if: needs.prepare.outputs.ring_op != ''
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_PAT }}
+          GPG_PRIVATE_KEY: ${{ secrets.RELEASE_GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.RELEASE_GPG_PASSPHRASE }}
+          RING_OP: ${{ needs.prepare.outputs.ring_op }}
+          RING_VERSION: ${{ inputs.ring_version }}
+          RING_ARGS: ${{ inputs.ring_args }}
+          RING_RECEIPTS: ${{ inputs.ring_receipts }}
+          RING_RULING: ${{ inputs.ring_ruling }}
+        run: node scripts/release-guard.mjs ring-op

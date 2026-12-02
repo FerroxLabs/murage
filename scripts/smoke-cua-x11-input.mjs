@@ -164,7 +164,7 @@ try {
     return stdout.trim().split(/\s+/)[0] || null;
   }, "the unrelated X11 test window");
   if (!windowId) throw new Error("xev test window did not appear");
-  // 0.55.0 sends foreground input only to the window a window manager made active.
+  // cua-driver (0.55.0 and later) sends foreground input only to the window a window manager made active.
   await until(async () => /window id/.test((await execFileAsync("xprop", ["-root", "_NET_SUPPORTING_WM_CHECK"])).stdout),
     "an EWMH window manager (run one, e.g. xfwm4 --compositor=off, before this smoke)");
 
@@ -176,7 +176,7 @@ try {
     },
     "the overlay-free driver handshake",
   );
-  if (metadata.driver_version !== "0.55.0" || metadata.embedded !== true) {
+  if (metadata.driver_version !== "0.69.2" || metadata.embedded !== true) {
     throw new Error(`unexpected driver metadata: ${JSON.stringify(metadata)}`);
   }
 
@@ -194,7 +194,7 @@ try {
   xevOutput = "";
   const ident = { pid: xev.pid, window_id: Number(windowId) };
   const target = { ...ident, x: 80, y: 80, scope: "window", delivery_mode: "foreground" };
-  // 0.55.0 refuses a pixel action on a window this connection has not read.
+  // cua-driver (0.55.0 and later) refuses a pixel action on a window this connection has not read.
   // Another bot (and the same bot after a person took control, a new control
   // revision) must not act on bot A's read.
   assertToolResult(await call(turn("bot-a"), "get_window_state", ident), "get_window_state");

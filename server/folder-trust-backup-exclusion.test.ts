@@ -48,7 +48,8 @@ async function fixture(populated: boolean) {
 const activityObjects = (db: DatabaseSync) => db.prepare("SELECT type, name FROM sqlite_schema WHERE tbl_name='thread_folder_trust_activity' ORDER BY name").all().map(row => `${row.type}:${row.name}`);
 // the custody schema must SURVIVE an accepted backup/restore (empty, same tables), unlike the folder-trust table
 const custodyTables = (db: DatabaseSync) => db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name LIKE 'mailbox_sealed_%' ORDER BY name").all().map(row => String(row.name));
-const CUSTODY = ["mailbox_sealed_rows", "mailbox_sealed_threads"];
+// the media ledger and its cursor (mailbox/media-custody.ts) are custody too: created with it, accepted empty, refused populated
+const CUSTODY = ["mailbox_sealed_media", "mailbox_sealed_media_cursor", "mailbox_sealed_rows", "mailbox_sealed_threads"];
 const rowCount = (db: DatabaseSync) => Number(db.prepare("SELECT count(*) AS n FROM thread_folder_trust_activity").get()!.n);
 
 it.each([false, true])("a booted profile with the folder-trust table backs up (populated=%s)", async populated => {
@@ -99,6 +100,7 @@ it("restore never writes folder-trust activity back, so the once-only notice may
 it.each([
   ["a pending seal", "INSERT INTO mailbox_sealed_threads (thread_id, generation, state) VALUES ('thread-a', 1, 'pending')"],
   ["a canonical row", "INSERT INTO mailbox_sealed_rows (thread_id, message_id, json) VALUES ('thread-a', 'message-a', '{}')"],
+  ["a held media row", "INSERT INTO mailbox_sealed_media (thread_id, name, sha256, bytes) VALUES ('thread-a', 'media-a.png', 'aa', 1)"],
 ])("SFX-CUSTODY backs up an empty custody schema and refuses %s", async (custody, insert) => {
   const f = await fixture(false);
   const outcome = (target: string) => snapshotInstallationDatabase(f.data, target).then(result => result.status, (error: unknown) => {

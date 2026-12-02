@@ -310,6 +310,14 @@ export function ApprovalCard({
   // APPROVAL-ONE-CARD: while the composer panel holds the card, the chat
   // keeps one line. The panel is the one place to answer it.
   if (isPendingApprovalMessage(message)) return <ApprovalWaitingRow bot={bot} message={message} />;
+  if (card.libraryAdd) return (
+    <div className="w-full max-w-[840px] rounded-2xl border border-hairline/30 bg-card p-4">
+      <h3 className="text-[15px] font-semibold text-ink">{card.title}</h3>
+      <p className="mt-2 whitespace-pre-wrap break-words text-[13px] text-ink-secondary">{card.subtitle}</p>
+      {card.detail && <p className="mt-2 whitespace-pre-wrap break-words text-[13px] text-ink-secondary">{card.detail}</p>}
+      <p role="status" className="mt-3 text-[13px] text-ink">{card.held ?? "Your answer has not been confirmed yet."}</p>
+    </div>
+  );
   const settled = card.answered;
   const isRoutineRequest = Boolean(card.routineRequest);
   const routineFailed = isRoutineRequest && Boolean(card.held && settled);

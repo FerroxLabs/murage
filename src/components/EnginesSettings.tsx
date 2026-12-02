@@ -563,7 +563,7 @@ export function EnginesSettings() {
   // (and a Set CLI… path) for engines the running build doesn't recognize.
   const rows = state.instances.filter((i) => i.enabled !== undefined || i.cli !== undefined || i.cliDefault !== undefined || i.snapshot.state === "unavailable");
   const shellLine = shellEnvironmentLine(state.shellEnvironment);
-  // Engine copies of deleted conversations Murage is still removing: one quiet line, no action (it retries by itself).
+  // Engine copies of deleted conversations Murage is still removing: one quiet line, no action here (the next start clears them; Health has Try again now).
   const owedLines = owedSettingsLines(state.owedNote);
   // 1.0.21 (Sean's live 1.0.20 walk): Fuigo leads, then every engine that is on this computer; the ones that are not
   // installed wait behind one "More engines" row, closed, so a dozen install commands never fill the first screen.

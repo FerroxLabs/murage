@@ -28,6 +28,9 @@ let child: ChildProcess;
 let stderr = "";
 let desktopHeaders: Record<string, string>;
 let chat: string;
+let chatBot: string;
+let heldCard: string;
+let live: Store;
 let hidden: string;
 let other: string;
 let revoked: string;
@@ -57,7 +60,7 @@ describe("thread-scoped Approve all preview over HTTP", () => {
     const otherBot = seed.createBot();
     seed.patchBot(hiddenBot.id, { hidden: true });
     const revokedBot = seed.createBot();
-    chat = bot.threadId; hidden = hiddenBot.threadId; other = otherBot.threadId; revoked = revokedBot.threadId; revokedId = revokedBot.id;
+    chat = bot.threadId; chatBot = bot.id; hidden = hiddenBot.threadId; other = otherBot.threadId; revoked = revokedBot.threadId; revokedId = revokedBot.id;
     // bots only: a card on disk at start is retired (orphaned) by the boot sweep, so the cards are written once the server is up
     void seed;
     flushCoalesced();
@@ -87,13 +90,18 @@ describe("thread-scoped Approve all preview over HTTP", () => {
     expect(proof.status).toBe(200);
     desktopHeaders = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.body.secret };
     // the running server reads these through the card index (a second writer on the same WAL database)
-    const live = new Store(selection);
+    live = new Store(selection);
     let at = 1_700_000_000_000;
     const card = (threadId: string, requestId: string) => live.appendMessage(threadId, openFixtureApproval(database(), threadId, {
       id: randomUUID(), role: "bot", kind: "options", text: "May I?", at: at++,
       card: { title: "Approval needed", subtitle: "ls", options: ["Allow", "Deny"], requestId, tool: "bash", cardClass: OWNER },
     }) as never);
     card(chat, "chat-old"); // the OLDEST open card on the machine: far past page 0 of the Inbox
+    heldCard = randomUUID();
+    live.appendMessage(chat, openFixtureApproval(database(), chat, {
+      id: heldCard, role: "bot", kind: "options", text: "May I?", at: at++,
+      card: { title: "Approval needed", subtitle: "ls", options: ["Allow", "Deny"], requestId: "chat-held", tool: "bash", cardClass: OWNER },
+    }) as never);
     card(hidden, "hid-1");
     for (let i = 0; i < 120; i++) card(other, `other-${i}`);
     card(revoked, "rev-1");
@@ -187,6 +195,30 @@ describe("thread-scoped Approve all preview over HTTP", () => {
     expect(apply.body.code).toBe("batch_unknown");
     const again = await request("POST", PREVIEW, thread(revoked, ["rev-1"]), desktopHeaders);
     expect(again.body.eligible.map((c: any) => c.requestId)).toEqual(["rev-1"]);
+  });
+
+  // KILLLIST-1025 L1 keep-list (MAIN-RULING 2026-12-02T07:44:55Z): with no batch clock, the bulk digest compare
+  // (freshAuthRefusalBulk, server/index.ts) is the wall for a card whose content changes between preview and apply while it stays
+  // open and eligible. The writer is the real Store.holdTaskContinuation (store.ts), which stamps the card held; a No limits owner
+  // card stays bulk-eligible with held set (approve-all.ts nlOwner), so only the digest refuses it.
+  it("L1-DIGEST: a card whose content changed between preview and apply is refused fresh_auth_changed and stays open", async () => {
+    const shown = await request("POST", PREVIEW, thread(chat, ["chat-held"]), desktopHeaders);
+    expect(shown.status, stderr.slice(-800)).toBe(200);
+    expect(shown.body.eligible.map((c: any) => c.requestId)).toEqual(["chat-held"]);
+    expect(shown.body.eligible[0].card.held).toBeUndefined();
+    live.holdTaskContinuation(chatBot, chat, "continue the task", { cardId: heldCard });
+    flushCoalesced();
+    // the server's own read of the changed card: still open, now held, and still bulk-eligible (the live re-check admits it)
+    const again = await request("POST", PREVIEW, thread(chat, ["chat-held"]), desktopHeaders);
+    expect(again.body.eligible.map((c: any) => c.requestId)).toEqual(["chat-held"]);
+    expect(again.body.eligible[0].card.held).toBe("Waiting for an engine with tools.");
+    expect(again.body.eligible[0].digest).not.toBe(shown.body.eligible[0].digest);
+    const applied = await request("POST", "/api/inbox/approve-all/apply", { batchId: shown.body.batchId, requestIds: ["chat-held"] }, desktopHeaders);
+    expect(applied.status, stderr.slice(-800)).toBe(200);
+    expect(applied.body.approved).toBe(0);
+    expect(applied.body.results).toEqual([expect.objectContaining({ requestId: "chat-held", reason: "fresh_auth_changed" })]); // TARGET:L1-DIGEST
+    const after = await request("POST", PREVIEW, thread(chat, ["chat-held"]), desktopHeaders);
+    expect(after.body.eligible.map((c: any) => c.requestId)).toEqual(["chat-held"]);
   });
 
   it("S10: a browser, a paired browser, a keyless app and a loopback caller are refused with the same body as the screen path", async () => {

@@ -27,6 +27,7 @@ import { assertMemoryAccess, identityRecordReadable, type MemoryAccess } from ".
 import { checkpointLinesOnWithheldMessage, derivationAncestryCurrent, recordRestsOnWithheldMessage, type LineageAllowance } from "./replay-lineage.ts";
 import { DENIED_RECORD_SCOPE, DENIED_SOURCE } from "./deny.ts";
 import { checkpointMarksExplained, memoryLookup } from "./deny-read.ts";
+import { holdsForgottenWords, sourcesOfForgotten } from "./forget-siblings.ts";
 import { AUDIENCE_COALESCED, memoryRefKey, OWNER_TURN_READER, type LineageReader, type MemoryRef } from "./lineage-types.ts";
 import { ownerDirectChat, readerWithheldMessage } from "./disclosures.ts";
 import { redactSecretsInText } from "../redact.ts";
@@ -76,6 +77,23 @@ export function withReaderRule<T extends { allowance: LineageAllowance; withheld
   return rule ? { ...options, withheldMessage: rule } : options;
 }
 
+/** q1024-memsearch-fable2: which of `refs` have their OWN write-time verdict withheld for this reader. It is the refusal readRecord reaches at
+ * writetimeRecordRefusal for a read without checkpoint lines (the same memoryLookup, the same reader, the record's own ref with its scope), asked
+ * once for a batch, so a search that must pass thousands of withheld records to reach its readable ones does not pay a whole read for each.
+ * A verdict still "checking" is not in the set: the full read decides it (the limit error), as before. Never wider: every ref it leaves is
+ * still read by readableMemoryRecord before it is used. Keys are `${id}:${version}`. */
+export function writetimeWithheldRecords(refs: ReadonlyArray<{ id: string; version: number }>, access: MemoryAccess, ownerTurn: boolean): Set<string> {
+  const withheld = new Set<string>();
+  if (!refs.length) return withheld;
+  const db = database();
+  const reader = ownerTurn && ownerDirectChat(access.threadId, access) ? OWNER_TURN_READER : CONTENT_READER;
+  const rows = db.prepare("SELECT r.id,r.version,r.scope_id FROM json_each(?) j JOIN memory_records r ON r.id=json_extract(j.value,'$[0]') AND r.version=json_extract(j.value,'$[1]')").all(JSON.stringify(refs.map(ref => [ref.id, ref.version])));
+  const records: MemoryRef[] = rows.map(row => ({ kind: "record" as const, id: String(row.id), version: Number(row.version), scopeId: String(row.scope_id) }));
+  const verdicts = memoryLookup(db, records, reader);
+  for (const record of records) if (verdicts.get(memoryRefKey(record))?.state === "withheld") withheld.add(`${record.id}:${record.version}`);
+  return withheld;
+}
+
 /** The version lookup per mode: the state filter is part of the statement (the session checks count these by text). */
 const RECORD_SQL: Record<MemoryReadMode, string> = {
   current: "SELECT * FROM memory_records WHERE id=? AND version=? AND state='active'",
@@ -114,6 +132,10 @@ function readRecord(id: string, version: number, access: MemoryAccess, options: 
     ? `${RECORD_SQL[mode].replace('memory_records WHERE','memory_records r WHERE')} AND ${CURRENT_CHECKPOINT_SQL}`
     : RECORD_SQL[mode]).get(id, version);
   if (!row) return "MEMORY_RECORD_UNAVAILABLE";
+  // PEERS 6 (q1024-memsupersede): an active version past its `until` (valid_to, routes.ts untilAt) is no longer current, for every
+  // current reader at once (bundle, search, get); history still reads it. Only an active row: a superseded or archived row's
+  // valid_to is the date it was replaced or archived, and so may be a checkpoint's restored on 1.0.23 (no until is ever set on one).
+  if (mode !== "historical" && row.state === "active" && row.kind !== "checkpoint" && row.valid_to !== null && Number(row.valid_to) <= Date.now()) return "MEMORY_RECORD_UNAVAILABLE";
   // forgotten (a record tombstone), or in a deleted bot's scope (deny.ts: refused from the deletion's commit, before its job marks it)
   if (db.prepare("SELECT 1 WHERE EXISTS(SELECT 1 FROM memory_tombstones WHERE target_type='record' AND target_id=?1 AND (revision IS NULL OR revision=?2)) OR EXISTS(SELECT 1 FROM memory_deny WHERE kind='scope' AND id=?3)").get(id, version, String(row.scope_id))) return "MEMORY_RECORD_UNAVAILABLE";
   if (!derivationAncestryCurrent(options.allowance, db, id, version, row.supersedes_id, mode === "historical")) return "MEMORY_RECORD_UNAVAILABLE";
@@ -188,6 +210,10 @@ function readRecord(id: string, version: number, access: MemoryAccess, options: 
   const ref = { kind: "record" as const, id, version, scopeId: String(row.scope_id) };
   // the owner's own direct turn recalls by the last settled view (lineage-types.ts LineageReader.settled): a walk in flight is no refusal
   const reader = options.ownerTurn === true && ownerDirectChat(access.threadId, access) ? OWNER_TURN_READER : CONTENT_READER;
+  // memfinal: a source a sibling memory keeps is not ended by the Forget (forget-siblings.ts), so what else rests on it is judged here: a
+  // version on the forgotten memory's own bytes (a copy, a checkpoint or line record quoting the line) is not read; a
+  // checkpoint read by lines leaves the lines on such a source out (checkpointLineRefusal).
+  if (!lines && holdsForgottenWords(db, id, version)) return "MEMORY_EVIDENCE_UNAVAILABLE";
   const refusal = lines ? checkpointLineRefusal(db, ref, evidence, omitted, lines, reader) : writetimeRecordRefusal(db, ref, evidence, reader);
   if (refusal) return refusal;
   // A line resting on a withheld message (the reader's own rule included) is left out like a line whose source is withheld; the whole-record
@@ -236,7 +262,10 @@ function checkpointLineRefusal(db: ReturnType<typeof database>, record: MemoryRe
   const kept = evidence.filter(handle => !omitted.has(handle));
   const sources: MemoryRef[] = kept.map(handle => ({ kind: "source", id: String(handle.sourceId), version: Number(handle.revision) }));
   const verdicts = memoryLookup(db, [record, ...sources], reader);
+  // memfinal: a line quoting a source an owner-forgotten memory rested on is left out, also when a sibling memory keeps that source
+  const forgotten = sourcesOfForgotten(db, sources.map(source => source.id));
   kept.forEach((handle, index) => {
+    if (forgotten.has(sources[index]!.id)) { omitted.add(handle); return; }
     const verdict = verdicts.get(memoryRefKey(sources[index]!));
     if (verdict?.state === "shown") return;
     if (verdict?.state !== "withheld") lines.checking = true;

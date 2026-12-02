@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { spawn } from "node:child_process";
 import { spawnCli } from "../procs.ts";
-import { CLAUDE_ALLOWED_HOME_NEW, claudeLoginNamespace, claudeTextOnlyTurn, headlessTextOnlyTurn, type ClaudeTextOnlyConfig, type HeadlessEngineConfig } from "./headless-text-only.ts";
+import { claudeLoginNamespace, claudeTextOnlyTurn, headlessTextOnlyTurn, type ClaudeTextOnlyConfig, type HeadlessEngineConfig } from "./headless-text-only.ts";
 import {
   FUIGO_OFF_SWITCHES, FUIGO_REFLECTION_COMPAT_OFF, GROK_OFF_SWITCHES, GROK_REFLECTION_COMPAT_OFF, emptyMissHistory, managedConfigIdentity, preflightRoute, preflightTargets, recordMiss,
   type AttemptTransport, type TextOnlyTurnInput, type TransportChild, type TransportIntent,
@@ -440,12 +440,12 @@ posix("audit findings 6, 7 and 15: the per-run gate", () => {
     const grok = await headlessTextOnlyTurn(input(), cfg("startup-artifacts", { engine: "grok", parentGrokHome: grokParent() }));
     expect(grok.verdict.state).toBe("validated");
   });
-  it("Claude no longer admits arbitrary top-level files: an instruction file in its config dir is an isolation miss", async () => {
+  // 1.0.25 (MAIN-RULING 2026-12-02T06:44:54Z): the per-file home allowlist is deleted. A file the child writes into its own fresh
+  // temp config dir is reported, not a miss; the init, tool and MCP checks prove it could not act (reflect-home-files-1025.test.ts).
+  it("a file the Claude child writes into its own temp config dir is reported, not an isolation miss", async () => {
     const r = await claudeTextOnlyTurn(input(), claudeCfg("home-instruction"));
-    expect(r.verdict).toMatchObject({ state: "refused", reason: "isolation", missKey: "home:CLAUDE.md" });
-    expect(CLAUDE_ALLOWED_HOME_NEW.some((re) => re.test("CLAUDE.md"))).toBe(false);
-    expect(CLAUDE_ALLOWED_HOME_NEW.some((re) => re.test(".claude.json"))).toBe(true);
-    expect(CLAUDE_ALLOWED_HOME_NEW.some((re) => re.test("settings.json"))).toBe(false);
+    expect(r.verdict.state).toBe("validated");
+    expect(r.isolation.homeNewFiles).toContain("CLAUDE.md");
   });
   it("the real HOME (the temp root) is inventoried too, not only T/home and T/work", async () => {
     const r = await headlessTextOnlyTurn(input(), cfg("root-file"));

@@ -13,7 +13,6 @@ import { ownerFirst } from "../owner-first.ts";
 import { resetHealthScan } from "./health.ts";
 import { resetRetentionScan } from "./retention.ts";
 import { notifyMemoryWork } from "./jobs.ts";
-import { stopSearchIndex } from "../message-search-index.ts";
 import { stopWalMaintenance } from "../wal-maintenance.ts";
 import { ensureScope } from "./policy.ts";
 import { setMemoryMode } from "./repository.ts";
@@ -33,7 +32,7 @@ afterEach(async () => { await controller?.stop(); controller = undefined; closeD
 const wakes = () => (controller as unknown as { wakes: number }).wakes;
 
 it("a refused checkpoint marker: ten idle minutes wake the controller at most once a minute; a new marker is looked at again at once", async () => {
-  const db = database(); await stopWalMaintenance(); await stopSearchIndex();
+  const db = database(); await stopWalMaintenance();
   // the marker names a job that does not exist: every pass refuses it, and nothing else will ever move it
   db.prepare("INSERT INTO memory_scope_bindings VALUES('checkpoint-debt:none',?,'system','checkpoint-pending',0,'granted','{}')").run(ensureScope("conversation", "idle-fixture"));
   controller = new MemoryWorkerController({});
@@ -55,7 +54,7 @@ it("a refused checkpoint marker: ten idle minutes wake the controller at most on
 // Self-review H3: debt the I/O budget defers is held back, not unmoved. Unfixed, ten minutes of deferral doubled the wait to minutes, so
 // the debt sat after the budget freed. Now a deferral keeps the 500 ms retry: the debt is looked at within a second of the budget freeing.
 it("W-CHECKPOINT-HELD-BACK: debt the I/O budget defers for ten minutes is looked at again within a second of the budget freeing", async () => {
-  const db = database(); await stopWalMaintenance(); await stopSearchIndex();
+  const db = database(); await stopWalMaintenance();
   db.prepare("INSERT INTO memory_scope_bindings VALUES('checkpoint-debt:none',?,'system','checkpoint-pending',0,'granted','{}')").run(ensureScope("conversation", "idle-fixture"));
   const proto = MemoryWorkerController.prototype as unknown as { refreshCheckpoint: (...args: unknown[]) => unknown };
   const real = proto.refreshCheckpoint;

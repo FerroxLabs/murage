@@ -15,6 +15,7 @@ import { FolderTrustRow } from "./FolderTrustRow";
 import { folderTrustLabel, folderTrustNotice } from "@/lib/folder-trust";
 import { FOLDER_TRUST_STORED_NO_LINE, FOLDER_TRUST_STORED_NO_NAME, folderTrustDisplayName, folderTrustPassedName } from "../../shared/folder-trust";
 import { FolderTrustNoteView, folderTrustStatusKind, folderTrustStatusLabel, folderTrustVerdicts, type FolderTrustResult, type FolderTrustStatus } from "./FolderTrustNote";
+import { settingsPanelSource } from "./bot-pages/panel-source";
 
 const read = (file: string) => readFileSync(fileURLToPath(new URL(file, import.meta.url)), "utf8");
 
@@ -136,7 +137,7 @@ describe("folderTrustVerdicts", () => {
 
 describe("where it is rendered", () => {
   const group = read("./GroupView.tsx");
-  const settings = read("./SettingsPanel.tsx");
+  const settings = settingsPanelSource();
   const note = read("./FolderTrustNote.tsx");
 
   it("a room passes its Fuigo members, chosen by the engine their selection runs on; a bot's settings pass the bot", () => {

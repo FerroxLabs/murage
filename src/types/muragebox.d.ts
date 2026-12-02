@@ -32,6 +32,8 @@ type NativeSkillRecordingEvent = {
 type SkillRecordingPayload = {
   name: string;
   description: string;
+  /** TEACH-ENTRY D5: "Only {bot}" sends [botId]; absent = All my bots. */
+  bots?: string[];
   durationMs: number;
   transcript: string;
   transcription?: { provider: "assemblyai"; model: string };
@@ -182,6 +184,8 @@ type SkillRecordingPayload = {
       };
       homeId: string;
       platform: NodeJS.Platform;
+      /** A Mac App Store or Windows Store build (preload-cloud.cjs): the star ask stays hidden. */
+      storeBuild?: boolean;
       setUnreadCount(count: number): void;
       /** Seam S2 (provider MAIN): focus the main window's sign-in row for this engine. Absent until it lands. */
       openEngineSignIn?(engine: string): Promise<unknown> | void;
@@ -354,7 +358,8 @@ type SkillRecordingPayload = {
         status(): Promise<LinuxLocalControlStatus>;
         enable(): Promise<LinuxLocalControlStatus>;
         disable(): Promise<LinuxLocalControlStatus>;
-        retry(): Promise<LinuxLocalControlStatus>;
+        /** grant:false re-reads the permissions without asking macOS (the return from System Settings). */
+        retry(options?: { grant?: boolean }): Promise<LinuxLocalControlStatus>;
       };
       /** Arms one user-initiated display capture request from this frame. */
       beginScreenPreviewIntent(): boolean;
@@ -563,6 +568,9 @@ type SkillRecordingPayload = {
         /** apply the download: quit-and-install, or copy the command and open a terminal */
         install(): Promise<void>;
         retry(): Promise<void>;
+        /** "Get updates early" (ring beta), stored only on this computer; absent on older builds */
+        getUpdatesEarly?(): Promise<boolean>;
+        setUpdatesEarly?(early: boolean): Promise<boolean>;
         /** start the step back to the previous version (a native confirm follows); absent on older builds */
         preparePreviousVersion?(): Promise<{ started: boolean }>;
         onState(cb: (s: UpdaterState) => void): () => void;

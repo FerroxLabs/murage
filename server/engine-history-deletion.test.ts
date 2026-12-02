@@ -259,7 +259,7 @@ describe("removing one conversation's engine history", () => {
     store.prepare("INSERT INTO sessions VALUES(?,?,?)").run(child, sid, "{}");
     store.prepare("INSERT INTO messages(session_id,content) VALUES(?,?)").run(child, SECRET);
     store.close();
-    expect(await new ConversationDeletions({ dataDir: data, database: () => db, retryDelaysMs: [] }).reconcile(() => false, () => undefined)).toBe(1);
+    expect(await new ConversationDeletions({ dataDir: data, database: () => db }).reconcile(() => false, () => undefined)).toBe(1);
     const after = new DatabaseSync(file);
     expect(after.prepare("SELECT count(*) AS n FROM sessions").get()?.n).toBe(0);
     after.close();
@@ -314,7 +314,7 @@ describe("removing one conversation's engine history", () => {
     store.prepare("INSERT INTO session VALUES(?,?,?)").run("ses_child", "ses_a", "/sub/dir");
     store.prepare("INSERT INTO message VALUES(?,?,?)").run("m1", "ses_child", SECRET);
     store.close();
-    expect(await new ConversationDeletions({ dataDir: data, database: () => db, retryDelaysMs: [] }).reconcile(() => false, () => undefined)).toBe(1);
+    expect(await new ConversationDeletions({ dataDir: data, database: () => db }).reconcile(() => false, () => undefined)).toBe(1);
     const after = new DatabaseSync(file);
     expect(after.prepare("SELECT count(*) AS n FROM session").get()?.n).toBe(0);
     expect(after.prepare("SELECT count(*) AS n FROM message").get()?.n).toBe(0);

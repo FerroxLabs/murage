@@ -11,7 +11,7 @@ import { pageCardProblems } from "@/lib/settings-page-contract";
 import { SETTINGS_CARDS } from "@/lib/settings-card-registry";
 import { cardForAnchor } from "@/lib/settings-cards";
 import { isAdvancedOnlyCard, isSimpleCard } from "@/lib/settings-simple-cards";
-import { SETTINGS_PAGE_LOADERS } from "./page-registry";
+import { SETTINGS_V10_PAGE_LOADERS } from "./page-registry";
 import { botDefaultsCards } from "./pages/BotDefaultsPage";
 import { callsCards } from "./pages/CallsPage";
 import { generalCards } from "./pages/GeneralPage";
@@ -21,6 +21,7 @@ import { webSearchCards } from "./pages/SearchImagesDictationPage";
 import { skillsCards } from "./pages/SkillsPage";
 import { InAdvanced, Part, PartSlot, PartsHost } from "../SettingsPrimitives";
 import { OwnTranscriptionKey, VoiceNotesStatus } from "../TranscriptionSettings";
+import { settingsPanelSource } from "../bot-pages/panel-source";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
 const on = { desktop: true as const, cloud: false };
@@ -44,7 +45,7 @@ describe("pages 1 to 4 list every registered card once", () => {
   it.each([
     ["general", generalCards(on)],
     ["calls", callsCards(on)],
-    ["botDefaults", botDefaultsCards(on)],
+    ["rules", botDefaultsCards(on)],
     ["skills", skillsCards(on)],
     ["memory", memoryCards(on)],
     ["models", modelsCards(on)],
@@ -55,8 +56,8 @@ describe("pages 1 to 4 list every registered card once", () => {
 
   it("each page has a loader and no legacy block left in the modal", () => {
     const modal = read("../SettingsModal.tsx");
-    for (const page of ["general", "calls", "botDefaults", "skills", "memory", "models", "webSearch"] as const) {
-      expect(SETTINGS_PAGE_LOADERS[page], page).toBeTypeOf("function");
+    for (const page of ["general", "calls", "rules", "skills", "memory", "models", "webSearch"] as const) {
+      expect(SETTINGS_V10_PAGE_LOADERS[page], page).toBeTypeOf("function");
       expect(modal, page).not.toContain(`section === "${page}"`);
     }
   });
@@ -126,7 +127,7 @@ describe("Models & engines in Simple and Advanced", () => {
     expect(engines).toContain("const route = routeState(null, instance, null, creditFromHealth(useEngineHealthAnswer()));");
     expect(engines).toContain("<EngineRow name={instance.displayName} state={route} onFix={onFix}");
     expect(read("../ModelPickerDialog.tsx")).toContain("<ModelRouteRow engine={engine} manage={manage}");
-    expect(read("../SettingsPanel.tsx")).toContain("<ModelRouteRow engine={engine}");
+    expect(settingsPanelSource()).toContain("<ModelRouteRow engine={engine}");
     expect(read("../ModelRouteRow.tsx")).toContain("if (!route.fix) return null;");
   });
 });

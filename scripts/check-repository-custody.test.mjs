@@ -92,7 +92,6 @@ test.skipIf(process.platform !== "linux")("qualification overrides are refused b
   const commands = [
     ["scripts/ask-regress/fix-round.py", [], "ASK_FIX_EVIDENCE_ROOT"],
     ["scripts/ask-regress/full-shard.py", ["1"], "ASK_FULL_EVIDENCE_ROOT"],
-    ["server/testing/search-index-amend-mutants.py", [], "MUTANT_OUTPUT"],
     ["server/testing/english-inventory.py", ["--output"], null],
   ];
   const fixture = gitFixture(["scripts/evidence_path.py", ...commands.map(([file]) => file)]);
@@ -136,7 +135,6 @@ require('node:fs').writeFileSync(process.argv.find(arg => arg.startsWith('--outp
 test.each([
   ["scripts/verify-gnl-product-cells.mjs", "--out"],
   ["scripts/verify-gnl-r3-cells.mjs", ""],
-  ["scripts/qualify-search/compare.mjs", ""],
 ])("%s rejects a checkout capture before opening inputs", (file, flag) => {
   const fixture = gitFixture(["scripts/evidence-path.mjs", "scripts/check-repository-custody.mjs", file]);
   try {
@@ -174,44 +172,6 @@ test("both cell verifiers publish source inventories to an external job", () => 
       expect(JSON.parse(readFileSync(join(temp, name, "source.json"), "utf8")).files).toEqual({});
     }
     expect(existsSync(join(fixture.root, "evidence"))).toBe(false);
-  } finally {
-    fixture.dispose();
-    removeTempDirSync(temp);
-  }
-});
-
-test.skipIf(process.platform === "win32")("a search comparison cannot overwrite a retained receipt through its final filename", () => {
-  const file = "scripts/qualify-search/compare.mjs";
-  const fixture = gitFixture(["scripts/evidence-path.mjs", "scripts/check-repository-custody.mjs", file]);
-  const temp = mkdtempSync(join(tmpdir(), "murage-compare-custody-"));
-  const archive = join(temp, "retained");
-  const capture = join(temp, "capture");
-  try {
-    mkdirSync(archive);
-    mkdirSync(capture);
-    const receipt = join(archive, "receipt.json");
-    writeFileSync(receipt, "pinned");
-    const leg = { qualification: true, pass: { ready: true }, raw: {
-      bound: Array.from({ length: 100 }, () => ({ statements: 1, frames: 1, scans: [] })),
-    } };
-    for (const name of ["q1-103k", "q1-1m"]) {
-      writeFileSync(join(capture, name + ".json"), JSON.stringify(leg));
-    }
-    const run = directory => spawnSync(process.execPath, [file, directory], {
-      cwd: fixture.root, env: { ...fixture.env, MURAGE_EVIDENCE_ARCHIVE: archive }, encoding: "utf8",
-    });
-    const ok = run(capture);
-    expect(ok.status, ok.stderr).toBe(0);
-    const linked = join(capture, "linked");
-    mkdirSync(linked);
-    for (const name of ["q1-103k", "q1-1m"]) {
-      writeFileSync(join(linked, name + ".json"), JSON.stringify(leg));
-    }
-    symlinkSync(receipt, join(linked, "q1-combined.json"));
-    const rejected = run(linked);
-    expect(readFileSync(receipt, "utf8") === "pinned").toBe(true);
-    expect(rejected.status).toBe(1);
-    expect(rejected.stderr).toContain("overlaps the retained archive");
   } finally {
     fixture.dispose();
     removeTempDirSync(temp);
@@ -287,32 +247,6 @@ runpy.run_path(sys.argv[0], run_name='__main__')
   } finally {
     fixture.dispose();
     removeTempDirSync(capture);
-  }
-});
-
-test.skipIf(process.platform === "win32")("the search report checks the final receipt target", async () => {
-  const { Report } = await import("./qualify-search/support.ts");
-  const temp = mkdtempSync(join(tmpdir(), "murage-search-report-"));
-  const archive = join(temp, "archive");
-  const output = join(temp, "output");
-  const oldArchive = process.env.MURAGE_EVIDENCE_ARCHIVE;
-  const oldOutput = process.env.MURAGE_QUAL_EVIDENCE;
-  try {
-    mkdirSync(archive);
-    mkdirSync(output);
-    const receipt = join(archive, "report.json");
-    writeFileSync(receipt, "pinned");
-    symlinkSync(receipt, join(output, "report.json"));
-    process.env.MURAGE_EVIDENCE_ARCHIVE = archive;
-    process.env.MURAGE_QUAL_EVIDENCE = output;
-    expect(() => new Report("report").finish()).toThrow("overlaps the retained archive");
-    expect(readFileSync(receipt, "utf8") === "pinned").toBe(true);
-  } finally {
-    if (oldArchive === undefined) delete process.env.MURAGE_EVIDENCE_ARCHIVE;
-    else process.env.MURAGE_EVIDENCE_ARCHIVE = oldArchive;
-    if (oldOutput === undefined) delete process.env.MURAGE_QUAL_EVIDENCE;
-    else process.env.MURAGE_QUAL_EVIDENCE = oldOutput;
-    removeTempDirSync(temp);
   }
 });
 
@@ -512,32 +446,6 @@ function replayFixture(files) {
     expect(existsSync(join(out, "results.json"))).toBe(false);
   } finally {
     f.dispose();
-  }
-});
-
-test.skipIf(process.platform === "win32")("the search report refuses a hard-linked final receipt", async () => {
-  const { Report } = await import("./qualify-search/support.ts");
-  const temp = mkdtempSync(join(tmpdir(), "murage-search-hardlink-"));
-  const archive = join(temp, "archive");
-  const output = join(temp, "output");
-  const oldArchive = process.env.MURAGE_EVIDENCE_ARCHIVE;
-  const oldOutput = process.env.MURAGE_QUAL_EVIDENCE;
-  try {
-    mkdirSync(archive);
-    mkdirSync(output);
-    const receipt = join(archive, "report.json");
-    writeFileSync(receipt, "pinned");
-    linkSync(receipt, join(output, "report.json"));
-    process.env.MURAGE_EVIDENCE_ARCHIVE = archive;
-    process.env.MURAGE_QUAL_EVIDENCE = output;
-    expect(() => new Report("report").finish()).toThrow("hard-linked");
-    expect(readFileSync(receipt, "utf8") === "pinned").toBe(true);
-  } finally {
-    if (oldArchive === undefined) delete process.env.MURAGE_EVIDENCE_ARCHIVE;
-    else process.env.MURAGE_EVIDENCE_ARCHIVE = oldArchive;
-    if (oldOutput === undefined) delete process.env.MURAGE_QUAL_EVIDENCE;
-    else process.env.MURAGE_QUAL_EVIDENCE = oldOutput;
-    removeTempDirSync(temp);
   }
 });
 

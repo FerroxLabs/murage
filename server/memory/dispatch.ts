@@ -6,7 +6,7 @@ import { continuationSessionVerdict } from "./continuation-settle.ts";
 import { FENCE_REBUILDS, MESSAGE_ONLY_NOTE, nextFenceTier } from "./fence-recovery.ts";
 import { MemoryPinProjectionPending, MemoryPinSetTooLarge } from './recall-recovery.ts';
 import type { MemoryBundle } from "../../shared/memory.ts";
-import { RESEND_OFFER_LINE } from "../../shared/resend-offer.ts";
+import { RESEND_OFFER_LINE, OUTSIDE_INPUT_REFUSED_LINE } from "../../shared/resend-offer.ts";
 import { database } from "../database.ts";
 import { onRollback } from "../tx-scope.ts";
 import { assertMemoryAccess, type MemoryAccess } from "./policy.ts";
@@ -399,7 +399,7 @@ export class MemoryRefusalCauses {
   delete(messageId: string): void { this.causes.delete(messageId); this.diagnoses.delete(messageId); }
 }
 /** D7: the one plain line under a blocked rebuild; the single shared constant lives in shared/resend-offer.ts. */
-export { RESEND_OFFER_LINE };
+export { RESEND_OFFER_LINE, OUTSIDE_INPUT_REFUSED_LINE };
 /** 1.0.22 (field gate): the line for a send Murage refused to repeat on an engine that last said it needs signing in (a login that
  * expired, then the message sent again). It says what to do; the plain refusal line only says a check did not pass. Undefined for
  * every refusal that is not about repeating a send. */
@@ -407,8 +407,14 @@ export function turnRefusedSignInLine(engine: string, kind: TurnRefusedKind): st
   if (kind !== "after-submission" && kind !== "after-submission-uncertain") return undefined;
   return `${engine} needs you to sign in again, so Murage did not send your message again. Sign in to ${engine} in Settings, Models & engines, then send it again.`;
 }
-/** Plain copy for the turn's memory outcome and the next action when a reply could not run. */
-export function turnRefusedLine(_engine: string, kind: TurnRefusedKind): string {
+/** Outside input: a webhook, channel or app trigger (index.ts startTurn automationSource), never the owner's own text or routine. */
+export function isOutsideInputSource(source: unknown): boolean {
+  return source === "webhook" || source === "channel" || source === "app";
+}
+/** Plain copy for the turn's memory outcome and the next action when a reply could not run. An outside-input turn has no owner message to
+ * send again, so a refusal of its send says the memory check did not pass and nothing about sending it again. */
+export function turnRefusedLine(_engine: string, kind: TurnRefusedKind, outsideInput = false): string {
+  if (outsideInput && (kind === "after-submission" || kind === "after-submission-uncertain" || kind === "not-started" || kind === "unknown-submission")) return OUTSIDE_INPUT_REFUSED_LINE;
   if (kind === "unknown-submission") return "Context changed; previous attempt may have started. Review its output before trying again.";
   if (kind === "resend-offer") return RESEND_OFFER_LINE;
   if (kind === "after-submission" || kind === "after-submission-uncertain") return `${kind === "after-submission" ? "The original message was submitted." : "The earlier submission may have started."} Murage could not send it again because the submission checks failed. It was not automatically sent again.`;
@@ -457,8 +463,8 @@ export function refusalCauseNote(error: unknown): string {
 }
 /** The owner-facing line when a turn's memory context was revoked at every send, the last rebuild included (index.ts
  * MEMORY_REDISPATCH_ATTEMPTS): what happened and what to do, naming the engine, never the code. */
-export function lateMemoryRefusalLine(engine: string): string {
-  return turnRefusedLine(engine, "not-started");
+export function lateMemoryRefusalLine(engine: string, outsideInput = false): string {
+  return turnRefusedLine(engine, "not-started", outsideInput);
 }
 
 /** Murage's line when a turn went without an owner pin because the pin rests

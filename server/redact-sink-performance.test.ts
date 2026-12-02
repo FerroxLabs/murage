@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createLabelStream, findSecretLabels, scanLabelDelta } from "../shared/md-secret-label.mjs";
 import type { RuntimeEvent } from "./contracts.ts";
 import { EventBus } from "./harness/bus.ts";
-import { redactSecretsForSink } from "./redact.ts";
+import { redactOwnerZone, redactSecretsForSink } from "./redact.ts";
 
 // PROVISIONAL INTERFACE: frozen F4 exists only after 1B. The base raw path is
 // exercised unchanged, so a safety assertion fails on leaked bytes, not import.
@@ -89,6 +89,81 @@ describe("redact-performance", () => {
     expect(large).toBeLessThanOrEqual(small * 4 + 128);
     expect(large).toBeLessThan(64 * 1024 * 40);
     console.info(JSON.stringify({ path: "one-unit-scanner-state", operations16Ki: small, operations64Ki: large }));
+  });
+
+  it("redact-performance.owner-json", { tags: ["perf-budget"], timeout: 60_000 }, () => {
+    const json = (size: number) => JSON.stringify(Array.from({ length: size }, (_, id) => ({ id, name: "fixture" })));
+    const small = json(2_500), large = json(10_000);
+    expect(redactOwnerZone(small)).toBe(small);
+    const t64 = medianRun(() => { redactOwnerZone(small); });
+    const t256 = medianRun(() => { redactOwnerZone(large); });
+    console.info(JSON.stringify({ path: "owner-json", load: loadavg(), t64, t256 }));
+    expect(t256).toBeLessThan(250);
+    expect(t256 / Math.max(t64, 0.1)).toBeLessThan(6);
+  });
+
+  // q1025-int (OPUS 8941 / FABLE 8038 r1redact High): every label of a whitespace-free run took the whole rest of the run as its token,
+  // graded it, and moved on without copying, so K labels cost K x run length. Each row is a different joiner (the delimiter class
+  // OWNER_TOKEN does not stop at); a short-valued id is no secret, so the clean text stays as written.
+  const OWNER_RUNS: Array<[string, string, (n: number) => string]> = [
+    ["query-and", "&", n => "https://example.invalid/x?" + Array.from({ length: n }, (_, id) => `id=${id}`).join("&")],
+    ["pipe-code", "|", n => Array.from({ length: n }, (_, id) => `code=${id}`).join("|")],
+    ["inline-code", " ", n => "`" + Array.from({ length: n }, (_, id) => `id=${id}`).join(" ") + "`"],
+    // tokens of 16+ characters: the span grades as key material, so each id label reaches the credential-shape check
+    ["inline-code-long", " ", n => "`" + Array.from({ length: n }, () => "id=abcdefghijklmnopqr").join(" ") + "`"],
+    ["path-code", "/", n => "https://example.invalid" + Array.from({ length: n }, (_, id) => `/code=${id}`).join("")],
+    // ASTRA a50dc73618 High: each label of one inline-code span searched for the same closing backtick and trimmed the same run of spaces before it
+    ["inline-code-trail", " ", n => "`" + Array.from({ length: n }, (_, id) => `id=${id}`).join(" ") + " ".repeat(24 * n) + "`"],
+    // OPUS eff256c6ff High: an asymmetric closer ( [ { is one far close shared by every label before it, so each label graded the whole rest of the span
+    ["paren-id", " ", n => Array.from({ length: n }, (_, id) => `id=(${id}`).join(" ") + " )"],
+    ["bracket-code", " ", n => Array.from({ length: n }, (_, id) => `code=[${id}`).join(" ") + " ]"],
+    ["brace-id", " ", n => Array.from({ length: n }, (_, id) => `id={${id}`).join(" ") + " }"],
+    // OPUS/ASTRA c28a303ea5 High: each label searched for the next newline and the next backtick from the label onward, so a line of labels
+    // followed by a long tail with neither searched the whole tail once per label (a two-byte string: a one-byte tail is searched by memchr,
+    // too fast at this size to tell x4 from x16 by time)
+    ["newline-free-tail-wide", " ", n => Array.from({ length: n }, (_, id) => `id=${id}`).join(" ") + " kept → words".repeat(3 * n)],
+  ];
+  // Not a perf-budget row (those skip on a busy host): the margin is two orders of magnitude (several seconds on the quadratic code at this size
+  // against tens of ms), so one bound holds on any host.
+  for (const [shape, joiner, build] of OWNER_RUNS) {
+    it(`redact-performance.owner-run.${shape}`, { timeout: 400_000 }, () => {
+      const text = build(32_000), secret = ["Zq7vN2", "xK9mWp", "4TdR8c"].join("");
+      expect(text.length).toBeGreaterThan(250_000);
+      const timed = (input: string) => { const started = performance.now(); const shown = redactOwnerZone(input); return { shown, ms: performance.now() - started }; };
+      const small = timed(build(8_000)), large = timed(text);
+      expect(small.shown).toBe(build(8_000));
+      expect(large.shown).toBe(text);
+      // linear: x4 the input is about x4 the time (x16 when quadratic); the floor keeps a quiet 8k run from setting the ratio
+      expect(large.ms / Math.max(small.ms, 25), `${shape}: ${Math.round(small.ms)} ms at 8k, ${Math.round(large.ms)} ms at 32k`).toBeLessThan(9);
+      expect(large.ms, `${shape}: ${Math.round(large.ms)} ms for ${text.length} characters`).toBeLessThan(2_000);
+      // the run's last label is a secret: the bounded scan still masks it in place (a scan that does nothing fails here)
+      const masked = redactOwnerZone(text + joiner + "password=" + secret + " and then kept words");
+      expect(masked.startsWith(text + joiner + "password=")).toBe(true);
+      expect(masked).not.toContain(secret);
+      expect(masked.endsWith(" and then kept words")).toBe(true);
+      expect(masked.length).toBeLessThan(text.length + 200);
+    });
+  }
+
+  // the same High counted, not timed: time barely tells x4 from x16 on this row (one of the two searches put back is ~x10 on a busy host),
+  // so this counts the characters the owner pass searches with indexOf on the text itself; linear in the text, not labels x tail
+  it("redact-performance.owner-run.newline-free-tail-searched", () => {
+    const run = Array.from({ length: 8_000 }, (_, id) => `id=${id}`).join(" ") + " kept → words".repeat(24_000);
+    const secret = ["Zq7vN2", "xK9mWp", "4TdR8c"].join(""), text = run + " password=" + secret + " and then kept words";
+    const indexOf = String.prototype.indexOf;
+    let searched = 0;
+    const spy = vi.spyOn(String.prototype, "indexOf").mockImplementation(function (this: string, search: string, from?: number) {
+      const found = indexOf.call(this, search, from);
+      if (this.length === text.length) searched += (found === -1 ? text.length : found + 1) - Math.max(0, from ?? 0);
+      return found;
+    });
+    let shown: string;
+    try { shown = redactOwnerZone(text); } finally { spy.mockRestore(); }
+    // the pass still runs and masks in place (a pass that does nothing searches nothing), and the rest is kept
+    expect(shown.startsWith(run + " password=")).toBe(true);
+    expect(shown).not.toContain(secret);
+    expect(shown.endsWith(" and then kept words")).toBe(true);
+    expect(searched, `${searched} characters searched in a ${text.length}-character text`).toBeLessThan(8 * text.length);
   });
 
   it("redact-performance.many-streams", () => {

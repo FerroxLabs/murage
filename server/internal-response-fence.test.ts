@@ -670,7 +670,7 @@ it.each([0, 1])("T-ALL-RETURNS valid-capability concrete local and delegated pro
     "POST generate-image": { status: 409, contains: "Choose an image connection", body: { requestId: "fixture" } },
     // settings-truth: the shared cfg turns web search Off, which also turns page reading off before any read.
     "POST web-read": { status: 409, contains: "Web page reading is off in Settings.", body: { input: {} } },
-    "POST web-search": { status: 409, contains: "Native web search is disabled" },
+    "POST web-search": { status: 409, contains: "Web search is switched off" },
     // MAIN RULING: "keep only the wipe check, everything else is NO LIMITS".
     // BASE and HEAD return the disabled phone service's explicit off envelope, not a permission card.
     "POST device/call": { status: 200, contains: '"code":"off"' },
@@ -687,6 +687,7 @@ it.each([0, 1])("T-ALL-RETURNS valid-capability concrete local and delegated pro
     "POST skills/stage": { status: 403, contains: "skill authoring is not enabled" },
     "GET agents": { status: 200, contains: '"bots":[]' },
     "GET routines": { status: 200, contains: '"routines":[]' },
+    "GET tool-switches": { status: 200, contains: "\"toolsOff\"" },
     "POST outcome-proposals": { status: 200, contains: "learning is off" },
     "POST routine-requests": { status: 400, contains: "invalid routine proposal" },
     "POST access-request": { status: 404, contains: "Bot not found" },
@@ -1027,7 +1028,7 @@ it.each([0, 1, 2, 3])("SC-SAFETY added assertions: T-ALL-RETURNS valid-capabilit
     "POST generate-image": { status: 409, contains: "Choose an image connection", body: { requestId: "fixture" } },
     // settings-truth: the shared cfg turns web search Off, which also turns page reading off before any read.
     "POST web-read": { status: 409, contains: "Web page reading is off in Settings.", body: { input: {} } },
-    "POST web-search": { status: 409, contains: "Native web search is disabled" },
+    "POST web-search": { status: 409, contains: "Web search is switched off" },
     // MAIN RULING: "keep only the wipe check, everything else is NO LIMITS".
     // BASE and HEAD return the disabled phone service's explicit off envelope, not a permission card.
     "POST device/call": { status: 200, contains: '"code":"off"' },
@@ -1044,6 +1045,7 @@ it.each([0, 1, 2, 3])("SC-SAFETY added assertions: T-ALL-RETURNS valid-capabilit
     "POST skills/stage": { status: 403, contains: "skill authoring is not enabled" },
     "GET agents": { status: 200, contains: '"bots":[]' },
     "GET routines": { status: 200, contains: '"routines":[]' },
+    "GET tool-switches": { status: 200, contains: "\"toolsOff\"" },
     "POST outcome-proposals": { status: 200, contains: "learning is off" },
     "POST routine-requests": { status: 400, contains: "invalid routine proposal" },
     "POST access-request": { status: 404, contains: "Bot not found" },
@@ -1715,15 +1717,17 @@ it("T-ALL-RETURNS inventory artifact, allowance and browser-setup delegates afte
     else await dispatch(scope);
     ids.mockRestore();
     const request=browser?observations.spy("browserSetup.request"):undefined,append=observations.spy("store.appendMessage");
-    expect(browser ? request : file ? artifact : allowance).toHaveBeenCalledTimes(1);
-    expect(append).toHaveBeenCalledTimes(browser ? 1 : 0);
+    // W3 (DESIGN-JOURNEY-1024 section 6): the bot browser-setup route is retired after its fences: its delegate never runs and
+    // it posts nothing (was: one browserSetup.request + one card message).
+    expect(browser ? request : file ? artifact : allowance).toHaveBeenCalledTimes(browser ? 0 : 1);
+    expect(append).toHaveBeenCalledTimes(0);
     if (revoked) {
       expect(f.verdicts).toEqual([{ state: "withheld", reason: "deny-line" }]);
       expect(sink.output).toEqual([{ status: 409 }, { status: 409, body: LEDGER_REFUSAL_LINE }]);
       expect(f.refusals).toBe(1);
     } else {
-      expect(sink.output[0]?.status).toBe(browser ? 201 : 400);
-      expect(sink.output.at(-1)?.body).toContain(browser ? '"messageId":"setup-card"' : file ? "Use a relative file path inside this task's workspace." : "Give the folder as a full path or starting with ~/.");
+      expect(sink.output[0]?.status).toBe(browser ? 410 : 400);
+      expect(sink.output.at(-1)?.body).toContain(browser ? "Bots no longer ask for browser setup." : file ? "Use a relative file path inside this task's workspace." : "Give the folder as a full path or starting with ~/.");
       expect(f.refusals).toBe(0);
     }
   }
@@ -2332,12 +2336,14 @@ it("T-ALL-RETURNS inventory connector relay after authorization", async () => {
   const dispatch = await internalDispatchFixture();
   const routes = INTERNAL_HTTP_ROUTES.filter(route => route.path === "/api/internal/connectors/mcp");
   expect(routes).toHaveLength(1);
-  let onReply = () => {}, calls = 0;
+  let onReply = () => {}, calls = 0, inventoryReads = 0;
   const broker = createServer((req, res) => {
     let raw = ""; req.on("data", chunk => { raw += chunk; });
     req.on("end", () => {
       res.setHeader("content-type", "application/json");
       if (req.url?.endsWith("/health")) return res.end('{"service":"flux-composio","ready":true,"claims":true}');
+      // The relay checks the bot's account against the connected-app inventory first: a GET, not a JSON-RPC call.
+      if (req.method === "GET" && req.url?.endsWith("/v1/connectors/connected")) { inventoryReads++; return res.end('{"services":{},"complete":true}'); }
       const rpc = JSON.parse(raw); calls++; onReply();
       res.end(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: { fixture: "authorized relay" } }));
     });
@@ -2350,7 +2356,7 @@ it("T-ALL-RETURNS inventory connector relay after authorization", async () => {
       composio.applyManagedBrokerMessage({ type: "murage:managed-composio", access: null, fluxBrokerUrl: base,
         fluxAccess: { url: base, token: "b".repeat(64) }, legacyUntil: "", legacyClaim: { state: "claimed" }, accountKind: null, tokenError: null });
       await composio.primeBrokerReadiness();
-      const f = fixture(), sink = consumingResponseRecorder(), before = calls;
+      const f = fixture(), sink = consumingResponseRecorder(), before = calls, readsBefore = inventoryReads;
       onReply = () => { if (revoke) f.flip(); };
       const admitted = await validDispatchScope(f, route.path, route.method);
       const scope = { ...admitted, res: sink.raw,
@@ -2368,6 +2374,7 @@ it("T-ALL-RETURNS inventory connector relay after authorization", async () => {
         expect(JSON.parse(sink.output.at(-1)!.body!)).toEqual({ jsonrpc: "2.0", id: 1, result: { fixture: "authorized relay" } });
       }
       expect(calls - before).toBe(1);
+      expect(inventoryReads - readsBefore).toBe(1);
     }
   } finally { composio.resetManagedBrokerState(); broker.closeAllConnections(); await new Promise<void>(resolve => broker.close(() => resolve())); }
 });

@@ -67,11 +67,11 @@ export const INTEGRATION_FACTS = {
   // the imageProvider clause, because the tool mounts here whether or not a
   // provider is behind it.
   agents: {
-    present: "work with the peers your coordination instructions name, propose routines, and fall back on Murage's web-search backup",
+    present: "ask peers named in your instructions, propose routines, search or suggest Library templates, or use backup web search",
     // The peer half is dropped, not the whole clause: the tools ARE mounted,
     // so routines and the search backup still work, and the matching `cannot`
     // line still has to say that calling a peer tool will find nobody.
-    presentWithoutPeers: "propose routines and fall back on Murage's web-search backup",
+    presentWithoutPeers: "propose routines, search or suggest Library templates, or use backup web search",
     absent: "peer bots, routines, image generation and the Murage web-search backup (this engine cannot mount Murage's own tools)",
   },
   composio: {
@@ -198,6 +198,9 @@ export interface PrimerFacts {
   /** This bot's voice can speak (send_voice_note has something to say it
    *  with). Absent is the same as false. */
   readonly voice?: boolean;
+  /** q1024-toolgaps M1: the agents tools the Tools switches hide this turn (tools-off.ts hiddenToolNames, the same set the
+   *  agents server leaves out of its list). A hidden tool is never promised. Absent means none hidden. */
+  readonly toolsHidden?: ReadonlySet<string>;
   /** What Murage decided about the working folder.
    *  - `trusted`/`untrusted`: an actual folder-trust decision was taken.
    *  - `ungated`: there is a folder, but this engine does not carry Murage's
@@ -234,7 +237,7 @@ const IMAGE_KEY_PROVIDERS = "an OpenAI, xAI, OpenRouter, Google or Flux Router k
 /** The image connections as one plain sentence, or "" when not reported. */
 function imageConnectionsLine(facts: PrimerFacts): string {
   const connections = facts.imageConnections;
-  if (!facts.mounted.agents || !connections?.length) return "";
+  if (!facts.mounted.agents || !connections?.length || facts.toolsHidden?.has("generate_image")) return "";
   const names = connections.slice(0, 12).map(connection => connection.inUse
     ? `${connection.label} (in use${connection.model ? `, model ${connection.model}` : ""})`
     : connection.label);
@@ -303,7 +306,10 @@ export function capabilitiesPrimer(facts: PrimerFacts): string {
     // One block must never assert a capability and its absence. The peer half
     // of a clause comes out here, at the one place that also decides what goes
     // into `cannot` below, so the two halves are chosen together.
-    const present = facts.peers === 0 ? fact.presentWithoutPeers ?? fact.present : fact.present;
+    let present = facts.peers === 0 ? fact.presentWithoutPeers ?? fact.present : fact.present;
+    // q1024-toolgaps M1: a routine or search tool the Tools switches hide is not offered
+    if (key === "agents" && facts.toolsHidden?.has("propose_routine")) present = present.replace("propose routines, ", "");
+    if (key === "agents" && facts.toolsHidden?.has("web_search")) present = present.replace(", or use backup web search", "");
     // A locked browser is still mounted (its tools are listed), but "you can
     // browse" would be a promise every call refuses. The browser prompt above
     // says why it is locked and how it clears.
@@ -317,13 +323,16 @@ export function capabilitiesPrimer(facts: PrimerFacts): string {
   // integration their absence is already stated, and saying it twice reads as
   // two separate problems.
   if (facts.mounted.agents) {
-    if (facts.imageProvider) can.push("create and edit images");
+    if (facts.toolsHidden?.has("generate_image")) cannot.push("image generation (switched off for this bot in Settings, Tools)");
+    else if (facts.imageProvider) can.push("create and edit images");
     // Connections exist but the owner switched image requests off: saying
     // "none is connected" sent people hunting for a key they already had.
     else if (facts.imageConnections?.length) cannot.push(`image generation (image requests are switched off in ${IMAGE_SETTINGS})`);
     else cannot.push(`image generation (no image provider is connected in this workspace; ${IMAGE_KEY_PROVIDERS} adds one)`);
-    if (facts.voice) can.push(`send the owner a voice note in your own voice (${murageTool("send_voice_note")}), when they ask for one or would rather hear it`);
+    if (facts.voice && !facts.toolsHidden?.has("send_voice_note")) can.push(`send the owner a voice note in your own voice (${murageTool("send_voice_note")}), when they ask for one or would rather hear it`);
   }
+  // q1024-memhonest (GAPCHECK 14c): memory is on but its tools are not mounted this turn, so nothing can be saved: the bot says so
+  if (!facts.mounted.memory && (facts.memory === "active" || facts.memory === "capture")) cannot.push("saving to memory (if the owner asks you to remember something, say you cannot save it this turn)");
   if (facts.mounted.agents && facts.peers === 0) {
     cannot.push("any peer to hand work to (Murage's roster shows no other bot you are allowed to reach)");
   }
@@ -457,6 +466,7 @@ export function turnCapabilityFacts(input: {
   imageProvider: boolean;
   imageConnections?: readonly ImageConnectionFact[];
   voice?: boolean;
+  toolsHidden?: ReadonlySet<string>;
   canAskOwner: boolean;
   /** The turn is with the owner themselves (not a contact or a channel person). */
   ownerAudience?: boolean;
@@ -503,6 +513,7 @@ export function turnCapabilityFacts(input: {
     imageProvider: input.imageProvider,
     ...(input.imageConnections ? { imageConnections: input.imageConnections } : {}),
     ...(input.voice ? { voice: true } : {}),
+    ...(input.toolsHidden?.size ? { toolsHidden: input.toolsHidden } : {}),
     // `folderTrustForTurn` returns undefined whenever the engine does not
     // carry the gate (index.ts:1486), which is most of the fleet. That is NOT
     // a trust decision, and folding it into "trusted" made Murage vouch for a
