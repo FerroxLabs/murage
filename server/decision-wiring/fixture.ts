@@ -21,7 +21,7 @@ export function wiring(names: string[], globals: Record<string, unknown> = {}) {
   }).join('\n');
   const js = ts.transpileModule(`${bodies}\n;globalThis.result={${names.join(',')}};`, { compilerOptions: { target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.None } }).outputText;
   const context = vm.createContext({ console, Date, Map, Set, Object, JSON, Promise, URL, automaticSettlement, autoAnsweredAsks: new Set<string>(),
-    internalTurnOwners: new Map(), readApproval: () => undefined, setRuntimeCredentialRoot, randomUUID, realpathSync,
+    internalTurnOwners: new Map(), decisionProvenance: new Map(), readApproval: () => undefined, setRuntimeCredentialRoot, randomUUID, realpathSync,
     shellSessions: new ShellSessionRegistry(),
     // The card-attention writer (approval-attention.ts) is a dependency too; a test that reaches it injects its own.
     approvalAttention: { scopeFor: () => undefined, scopeOf: () => undefined, holderOf: () => undefined, register: () => "moved", present: () => "moved", ask: () => "moved", settle: () => "moved", settleRequest: () => {},

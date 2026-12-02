@@ -17,6 +17,7 @@ import type { WipeContext } from '../wipe/types.ts';
 import { envGeneration, wipeGuardEnvironment, wipeGuardRuntimeDirectory, wipeGuardShimDirectory } from '../env-path.ts';
 import { installWipeGuardShim, wipeGuardPrivateDirectory } from './murage-exec.ts';
 import { gitBashPath } from '../tool-discovery.ts';
+import { murageStartFailureLine } from '../../shared/murage-start-failure.ts';
 
 // Structural seam while G2 builds in its separate worktree. The shipped server
 // is a standalone bundle; no missing-module import is hidden from the packager.
@@ -124,7 +125,9 @@ export function askExecWipe(port: ExecWipeCardPort, threadId: string, turnId: st
       done = true; signal.removeEventListener('abort', abort); port.remove(requestId);
       port.confirm(requestId);
       resolve(allow ? 'allow' : 'deny');
-      port.emit({ ...base(), type: 'request.resolved', requestId, behavior: allow ? 'allow' : 'deny', source });
+      // q1024-gh52: a Run the owner pressed after the turn ended or stopped is nobody's refusal: it closes as the system's, so the card
+      // says the request was closed (stopped), never "Denied" for a command the owner allowed
+      port.emit({ ...base(), type: 'request.resolved', requestId, behavior: allow ? 'allow' : 'deny', source: behavior === 'allow' && !allow ? 'system' : source });
       return true;
     };
     const abort = () => { void finish('deny', 'system'); };
@@ -229,9 +232,9 @@ export async function wipeGuardTurnEnvironment(o: TurnGuardEnvOptions): Promise<
 
 /** A guard that cannot start refuses the turn (No limits never runs unguarded),
  * but the owner reads a plain line, never a raw probe code. */
-export const GUARD_START_FAILED_LINE = "Murage couldn't start this reply. Send it again.";
+export const GUARD_START_FAILED_LINE = murageStartFailureLine("wipe-guard");
 function plainGuardFailure(error: unknown): unknown {
-  return error instanceof Error && /^wipe-[a-z-]+$/.test(error.message) ? Object.assign(new Error(GUARD_START_FAILED_LINE, { cause: error }), { code: error.message }) : error;
+  return error instanceof Error && /^wipe-[a-z0-9-]+$/.test(error.message) ? Object.assign(new Error(GUARD_START_FAILED_LINE, { cause: error }), { code: error.message }) : error;
 }
 
 /** Trusted owner-card bridge. Only one entirely literal simple rm is concrete;

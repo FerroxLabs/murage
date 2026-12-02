@@ -17,6 +17,7 @@ export function RenameTitle({
   className,
   inputClassName,
   editButtonClassName,
+  title = "Double-click to rename",
 }: {
   value: string;
   onCommit: (next: string) => void;
@@ -30,6 +31,9 @@ export function RenameTitle({
   /** For callers that have to drop the pencil when the row runs out of width;
    * the rest of the profile (rename included) is still one tap away. */
   editButtonClassName?: string;
+  /** Hover text for the plain title. A caller whose box clips the name passes
+   * the full name here, since this span is what the pointer is over. */
+  title?: string;
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(value);
@@ -120,7 +124,7 @@ export function RenameTitle({
   return (
     <span
       className={cn("cursor-text", className)}
-      title="Double-click to rename"
+      title={title}
       tabIndex={0}
       role="button"
       aria-label={`Rename ${value}`}

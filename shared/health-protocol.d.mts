@@ -57,6 +57,7 @@ export const EXTRACTION_OUTCOMES: readonly ExtractionOutcome[];
 export const BACKUP_PHASES: readonly BackupPhase[];
 export const BACKUP_RESULTS: readonly BackupResult[];
 export const BACKUP_FAILURE_CODES: readonly BackupFailureCode[];
+export const IO_BUDGET_IDLE_BYTES_PER_MINUTE: number;
 export const IO_SOURCE_CLASSES: readonly IoSourceClass[];
 export const HOLDER_STATES: readonly HolderState[];
 export const OBLIGATION_CODES: readonly ObligationCode[];

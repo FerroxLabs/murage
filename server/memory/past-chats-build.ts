@@ -46,12 +46,20 @@ export function memoryUpgradeFlipDue(db: DatabaseSync): boolean {
   if (!meta || String(meta.mode) !== "off" || Number(meta.rev) !== 0) return false;
   return lastRunVersion(db) === null;
 }
+/** q1024-memtruth (ASTRA-MEMCLAIMS row 8): the past-chats build is owed. Committed with the flip, cleared in the transaction that lists the
+ * conversations, so a crash between the flip and the listing never strands the first backfill (the flip itself is never due again). */
+export const BACKFILL_NEEDED_MARKER = "memory-backfill-needed";
+export function pastChatsBackfillNeeded(db: DatabaseSync): boolean {
+  return Boolean(db.prepare("SELECT 1 FROM memory_scope_bindings WHERE id=?").get(BACKFILL_NEEDED_MARKER));
+}
 /** Flips memory on, once, in one transaction with the marker: true when it flipped. */
 export function flipMemoryOnForUpgrade(version: string | null): boolean {
   return transaction(tx => {
     if (!memoryUpgradeFlipDue(tx)) { noteLastRunVersion(tx, version); return false; }
     tx.exec("UPDATE memory_meta SET mode='active',policy_revision=policy_revision+1,data_revision=data_revision+1 WHERE id=1");
     noteLastRunVersion(tx, version);
+    tx.prepare("INSERT INTO memory_scope_bindings VALUES(?,?,'system','backfill-needed',0,'granted',?) ON CONFLICT(id) DO NOTHING")
+      .run(BACKFILL_NEEDED_MARKER, ensureScope("workspace", memoryState().installationId), JSON.stringify({ at: Date.now() }));
     return true;
   });
 }
@@ -59,13 +67,17 @@ export function flipMemoryOnForUpgrade(version: string | null): boolean {
 export interface PastChatsCounters { threads: number; threadsDone: number; messagesQueued: number; running: boolean }
 /** The figures of the build, from its table: conversations listed and done, messages queued (each capped at 1,000 for the screen). */
 export function pastChatsCounters(db: DatabaseSync): PastChatsCounters | null {
-  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(BACKFILL_THREADS_TABLE)) return null;
+  // q1024-memtruth row 8: an upgrade whose conversations are not listed yet is rebuilding, never "nothing to read"
+  const owed = pastChatsBackfillNeeded(db) ? { threads: 0, threadsDone: 0, messagesQueued: 0, running: true } : null;
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(BACKFILL_THREADS_TABLE)) return owed;
   const row = db.prepare(`SELECT count(*) AS n,coalesce(sum(done),0) AS d,coalesce(sum(queued),0) AS q FROM ${BACKFILL_THREADS_TABLE}`).get();
-  if (!row || Number(row.n) === 0) return null;
+  if (!row || Number(row.n) === 0) return owed;
   return { threads: Number(row.n), threadsDone: Number(row.d), messagesQueued: Number(row.q), running: Number(row.d) < Number(row.n) };
 }
 /** Whether the build has conversations left. */
 export function pastChatsOwed(db: DatabaseSync): boolean {
+  // q1024-memtruth row 8: a start that ended after the flip and before the listing still owes the build (startPastChatsBuild lists them)
+  if (pastChatsBackfillNeeded(db)) return true;
   if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(BACKFILL_THREADS_TABLE)) return false;
   return Boolean(db.prepare(`SELECT 1 FROM ${BACKFILL_THREADS_TABLE} WHERE done=0 LIMIT 1`).get());
 }
@@ -76,6 +88,7 @@ export function listPastChatThreads(roster: MemoryRoster): number {
     const add = tx.prepare(`INSERT OR IGNORE INTO ${BACKFILL_THREADS_TABLE}(thread_id,last_message_id,listed,queued,done) VALUES(?,NULL,1,0,0)`);
     let added = 0;
     for (const threadId of threads) added += Number(add.run(threadId).changes);
+    tx.prepare("DELETE FROM memory_scope_bindings WHERE id=?").run(BACKFILL_NEEDED_MARKER);
     return added;
   });
 }

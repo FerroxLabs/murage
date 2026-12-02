@@ -70,6 +70,7 @@ export const BOOT_STEPS = [
   "projects.linkLegacyRuns", "projects.migrateChannel", "projects.prune", "projects.reconcileRecords", "sends.importLegacyQueue", "sends.recoverOwner",
   "sends.purge", "sends.recover", "venue.recoverPosts", "task.heldContinuations", "teams.finishSharingBoot", "teams.tidyImported",
   "teams.reconcileIdentities", "channels.slack.resume", "channels.discord.resume", "channels.whatsapp.resume", "channels.signal.start", "approvals.staleCardPage", "decisions.recover", "flux.memoryForget", "rooms.boot", "writer.ownWriteHolds", "routines.start",
+  "memory.notebookForgets",
 ] as const;
 export type BootStepName = typeof BOOT_STEPS[number];
 

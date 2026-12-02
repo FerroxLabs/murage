@@ -12,15 +12,17 @@ export const CLIPBOARD_MAX_BYTES = 1024 * 1024;
 /**
  * @param {{ sender?: any, senderFrame?: any } | null | undefined} event IPC event
  * @param {unknown} text
- * @param {{ clipboard: { writeText(text: string): void }, window: any, origin: string | null | undefined }} deps
- * @returns {boolean} true when the text reached the clipboard
+ * @param {{ clipboard: { writeText(text: string): Promise<void> | void }, window: any, origin: string | null | undefined }} deps
+ * @returns {Promise<boolean>} true when the text reached the clipboard
  */
-export function writeClipboardText(event, text, { clipboard, window, origin }) {
+// Electron 45 made clipboard.writeText asynchronous: a failed write rejects
+// instead of throwing, so it is awaited or it would report success.
+export async function writeClipboardText(event, text, { clipboard, window, origin }) {
   if (!isOwnedMainSender(event, { window, origin })) return false;
   if (typeof text !== "string" || text.length === 0) return false;
   if (Buffer.byteLength(text, "utf8") > CLIPBOARD_MAX_BYTES) return false;
   try {
-    clipboard.writeText(text);
+    await clipboard.writeText(text);
     return true;
   } catch {
     return false;

@@ -14,23 +14,44 @@ afterEach(() => { vi.unstubAllGlobals(); for (const root of fixtures.splice(0)) 
 
 describe("pinned desktop browser preparation", () => {
   it("pins the exact headless vendor archives for only shipped targets", () => {
-    expect(CHROME_VERSION).toBe("158.0.8127.36");
+    expect(CHROME_VERSION).toBe("158.0.8127.88");
     expect(SUPPORTED_BROWSER_TARGETS).toEqual(["darwin-arm64", "darwin-x64", "linux-x64", "win32-x64"]);
     const pins = {
-      "darwin-arm64": [105057133, "c24d40a3786322ff3a5e3ac6eed162226cbaf07ebe468715407827226b0f8897"],
-      "darwin-x64": [112306247, "e0c5d07d8f5bcc5bdd5ef370e7daf3770856b585fcc9eecf441c7e3bb2e3d1cf"],
-      "linux-x64": [132087165, "2d3a23017323c54fd457a678e4351f895c4076d8050e39d5aa6247f93448b73a"],
-      "win32-x64": [127876264, "9655950dfeddf565561cd64cfe8ee716ccd6482fa3798503b632219efc65a71e"],
+      "darwin-arm64": [105060087, "69320f6869c4defbbdac8b8fa83aef65dc63975e83bbd06899b75dbea5c464b3"],
+      "darwin-x64": [112314759, "dc1ac31965cb2ec7794aed8c66127aceea304ae15353cd56fc4b8bde44091548"],
+      "linux-x64": [132091593, "63401333cc587645bfaeea7f0c90958b327d249251e23954a47f30112ca23d5b"],
+      "win32-x64": [127879225, "e935ea2d4633495b5e9ab7bc66bcd982806329c0ee9ecbafc1ac9596a3b34cdb"],
+    };
+    const executables = {
+      "darwin-arm64": "94aa2ddc006b462298814c4f4ed86f13bd834223c28e3f3d60218773a8960ccc",
+      "darwin-x64": "408f411de4c6d9757e047c1be0812c622b360620497e271fce173db07ff4cf27",
+      "linux-x64": "ff725c1ed878243206416340acd981e9f60bb8265557f927967c782cfa480db4",
+      "win32-x64": "d91b470cb8433104e63b6678793d481f8385a52bf32c3f0e6a60cb583b9d6c06",
     };
     for (const target of SUPPORTED_BROWSER_TARGETS) {
       const spec = browserBundleSpec(target);
       expect([spec.chrome.bytes, spec.chrome.sha256]).toEqual(pins[target]);
-      expect(spec.chrome.url).toMatch(/^https:\/\/storage.googleapis.com\/chrome-for-testing-public\/158\.0\.8127\.36\/[^/]+\/chrome-headless-shell-[^/]+\.zip$/);
+      expect(spec.chrome.executableSha256).toBe(executables[target]);
+      expect(spec.chrome.url).toMatch(/^https:\/\/storage.googleapis.com\/chrome-for-testing-public\/158\.0\.8127\.88\/[^/]+\/chrome-headless-shell-[^/]+\.zip$/);
       const [platform, arch] = target.split("-");
       const engine = resolveAgentBrowserReleaseAsset(platform, arch);
       expect(spec.engine).toMatchObject({ bytes: engine.bytes, sha256: engine.sha256, asset: engine.asset });
       expect(spec.chrome.license).toMatch(/LICENSE\.headless_shell$/);
     }
+  });
+
+  it("the build-input pins and the Windows signing allowlist carry the same Chrome archive as the bundle spec", () => {
+    const inputs = JSON.parse(readFileSync(new URL("./build-inputs.json", import.meta.url), "utf8"));
+    for (const [id, target] of [["D034", "darwin-arm64"], ["D035", "darwin-x64"], ["D036", "linux-x64"], ["D037", "win32-x64"]]) {
+      const spec = browserBundleSpec(target);
+      expect([inputs[id].bytes, inputs[id].sha256], id).toEqual([spec.chrome.bytes, spec.chrome.sha256]);
+      expect(inputs[id].urls[0], id).toBe(spec.chrome.url);
+    }
+    const allowlist = JSON.parse(readFileSync(new URL("./windows-sac-allowlist.json", import.meta.url), "utf8"));
+    const rows = allowlist.files.filter((row) => row.component === "chrome-headless-shell");
+    expect(rows.length).toBeGreaterThan(0);
+    const win = browserBundleSpec("win32-x64").chrome;
+    for (const row of rows) expect([row.version, row.sourceReceiptSha256], row.path).toEqual([CHROME_VERSION, win.sha256]);
   });
 
   it("chooses host targets and rejects unsupported/cross-directory inputs", () => {

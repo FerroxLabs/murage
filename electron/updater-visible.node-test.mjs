@@ -146,7 +146,7 @@ test("fallback feed switches to a generic provider and back to GitHub", async ()
   feed.reset();
   feed.reset();
   assert.deepEqual(calls, [
-    { provider: "generic", url: "https://example.test/d" },
+    { provider: "generic", url: "https://example.test/d", useMultipleRangeRequest: false },
     { provider: "github", owner: "FerroxLabs", repo: "murage-releases" },
   ]);
 });

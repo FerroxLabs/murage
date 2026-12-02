@@ -22,6 +22,7 @@ import { ensureForgetTable } from "./harness/event-log.ts";
 import { listPromptBlocksForOwner } from "./image-library.ts";
 import { initializeImageOperations } from "./image-operations-schema.ts";
 import { initializeFluxSpaces } from "./flux-memory-spaces.ts";
+import { initializeNotebookForgetOwed } from "./memory/notebook-forget-owed.ts";
 import { isInboxProjectionObject } from "./inbox.ts";
 import { inspectInstallationDatabase, registeredSnapshotObjects, snapshotInstallationDatabase } from "./installation-database-snapshot.ts";
 import { MESSAGE_SEARCH_DDL } from "./message-tables.ts";
@@ -34,7 +35,6 @@ import { initializePhoneReceipts } from "./phones/receipts.ts";
 import { initializePhones } from "./phones/registry.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 import { stopWalMaintenance } from "./wal-maintenance.ts";
-import { stopSearchIndex } from "./message-search-index.ts";
 
 /** Tables the snapshot registry does not list, each with the reason. A new table belongs in the registry (APP_TABLES in
  *  installation-database-snapshot.ts) unless it is added here with a reason. Names SQLite itself keeps (sqlite_*) are not ours and are filtered
@@ -57,7 +57,6 @@ const OUTSIDE_THE_FIXTURE: Readonly<Record<string, string>> = {
   "channels/delivery-ledger-test-support.ts": "the test helper that writes the same channel receipt store (delivery-ledger.db) as a second connection",
   "connected-app-journal.ts": "connected_app_ops and connected_app_receipts live in their own journal file (defaultJournalFile), opened by SqliteReceiptStore",
   "highlevel/users-create-identity.ts": "user_create_claims lives in highlevel/user-create-claims.sqlite, opened by the HighLevel runtime",
-  "search-index-worker.ts": "search_state and docs live in search.db, the separate search index rebuilt from the read-only messages.db source",
   "web-document-budget.ts": "reservations lives in the per-user temporary reservations.sqlite byte-budget database, outside the installation",
   "skill-search.ts": "the skills full-text index is built in a temp file and published as its own database, and in :memory: for the schema check",
   "phone-calls/store.ts": "phone_calls and phone_call_settings live in phone-calls.db (PhoneCallsDatabase), snapshotted by snapshotPhoneCalls",
@@ -129,6 +128,7 @@ function runFeatureCreationPaths(db: DatabaseSync, withEmail: boolean): void {
   listPromptBlocksForOwner(db);        // image-library.ts prepared(): the lazy initializeImageLibrary (image-operations-schema.ts) on first use
   initializeImageOperations(db);       // image-operations-schema.ts, image startup recovery
   initializeFluxSpaces(db);            // flux-memory-spaces.ts, first memory capture or deletion
+  initializeNotebookForgetOwed(db);    // memory/notebook-forget-owed.ts, the first Memory screen Forget (memory/settings.ts) and the boot drain
   ensureForgetTable(db);               // harness/event-log.ts, upgrade path: tables 1.0.2 added to an older file
   ensureUpgradeAppTables(db);          // memory/upgrade-app-tables.ts, upgrade path
   for (const { schema } of LEGACY_UPGRADE_TABLES.values()) db.exec(schema); // upgrade path: a file an early 1.0.2 preview wrote (card_branch, branch_walk, upgrade_root_set_proofs)
@@ -147,7 +147,6 @@ async function homeThatFinishedARestore(withEmail = true): Promise<string> {
   runFeatureCreationPaths(db, withEmail);
   closeDatabase();
   await stopWalMaintenance();
-  expect(await stopSearchIndex()).toBe(true);
   const live = join(DATA_DIR, "messages.db");
   // A read-only search connection can close last and leave the newest schema in WAL.
   // Fold those frames into the main file before this fixture copies only messages.db.
@@ -177,7 +176,7 @@ async function homeThatFinishedARestore(withEmail = true): Promise<string> {
 
 describe("installation snapshot schema coverage", () => {
   let archives = "";
-  beforeEach(async () => { closeDatabase(); await stopWalMaintenance(); expect(await stopSearchIndex()).toBe(true); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); });
+  beforeEach(async () => { closeDatabase(); await stopWalMaintenance(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); });
   afterEach(() => { closeDatabase(); if (archives) removeTempDirSync(archives); archives = ""; });
 
   it("every table of a home that finished an owner restore is in the snapshot registry or the commented exclusion list", async () => {
@@ -237,6 +236,8 @@ describe("installation snapshot schema coverage", () => {
     const legacy = new DatabaseSync(":memory:");
     try {
       legacy.exec(MESSAGE_SEARCH_DDL);
+      // and the intents queue earlier builds kept beside it (1.0.25 removes both from a live install, search-removal.ts; archives still carry it)
+      legacy.exec("CREATE TABLE search_intents(seq INTEGER PRIMARY KEY AUTOINCREMENT, nonce INTEGER NOT NULL, rowid INTEGER, thread_key TEXT)");
       const legacyTables = tablesOf(legacy), known = registeredSnapshotObjects();
       expect(legacyTables).toContain("messages_fts");
       for (const name of legacyTables) expect(known.has(name), `${name} must be registered`).toBe(true);
