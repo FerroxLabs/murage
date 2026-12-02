@@ -2,6 +2,7 @@ import { askExecWipe, deliverWipeGuardTerminal, wipeGuardTurnEnvironment } from 
 import { resolveModelLabel } from "../../shared/model-label.ts";
 import { connectedAppsServerName } from '../../shared/connected-app-names.ts';
 import { guardEngineRelease } from '../decision/provider-release.ts';
+import { boundedToolInput } from '../approval-text.ts';
 import { noLimitsPowerRetry, SEATBELT_LAUNCH_ATTEMPTS, takeNoLimitsPowerFallbackNotice } from "../host-power.ts";
 import { deliverNative, type NativeAskSlot } from './native-ask.ts';
 import { RequestTransport } from './request-transport.ts';
@@ -20,7 +21,7 @@ import { DENY_TIMEOUT_NOTE } from "./hook-control.ts";
 import { EngineInputRevoked } from "./engine-input.ts";
 import { ENGINE_OWN_REFUSAL, refuseEngineOwnTurn } from "../consuming-turn-response.ts";
 import { LEDGER_REFUSAL_LINE } from "../ledger-refusal.ts";
-import { CliMountRelay, mountedTurn, assertRelayAvailable } from "./cli-mount-relay.ts";
+import { CliMountRelay, mountedTurn } from "./cli-mount-relay.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { botFolderOrThrow } from "../bot-folder.ts";
 import { oneShots } from "../engine-one-shots.ts";
@@ -600,7 +601,6 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
       const originalTurn = turn;
       assertNativeIngressAdmission(turn, "antigravity");
       const boundMounted = (turn.releaseBinding ?? null) !== null && mountedTurn(turn);
-      if (boundMounted) assertRelayAvailable(turn);
       let mountRelay: CliMountRelay | undefined;
       // Murage's Full access still stops before deleting outside its folder,
       // paying and messaging someone new (server/stop-line.ts). Print mode has
@@ -699,7 +699,11 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
       // complete room/persona payload there: Windows' CreateProcess command
       // line is much smaller than the prompts a channel can legitimately
       // build, and putting this on `--print <prompt>` caused ENAMETOOLONG.
-      turn = renderMurageTurn(turn, NEUTRAL_TOOL_SURFACE, { agents: antigravityMcpServers(turn.integrations)[ANTIGRAVITY_AGENTS_MCP_KEY] ? ANTIGRAVITY_AGENTS_MCP_KEY : undefined });
+      // q1024-toolgaps2: the memory and browser servers this config mounts are named too, or their sentences (memory_search, the
+      // thread recall line, the browser tools) are dropped and the bot is never told about tools it has.
+      const toldServers = antigravityMcpServers(turn.integrations);
+      turn = renderMurageTurn(turn, NEUTRAL_TOOL_SURFACE, { agents: toldServers[ANTIGRAVITY_AGENTS_MCP_KEY] ? ANTIGRAVITY_AGENTS_MCP_KEY : undefined,
+        memory: toldServers["murage-memory"] ? "murage-memory" : undefined, browser: toldServers[ANTIGRAVITY_BROWSER_MCP_KEY] ? ANTIGRAVITY_BROWSER_MCP_KEY : undefined });
       const prompt = `${askStop() ? `${askFromFolderHooks ? ANTIGRAVITY_FOLDER_HOOKS_ASK_PROMPT : ASK_STOP_PROMPT}\n\n` : ""}${turn.system ? `${turn.system}\n\n${turn.text}` : turn.text}`;
       const resumeCursor = typeof turn.resumeCursor === "string" ? turn.resumeCursor : null;
 
@@ -880,6 +884,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
           // awake time (1.0.10 C3): a sleep with the card open does not count toward the relay ask bound
           const timer = wakeAwareTimeout(() => finish("deny", "timeout"), ANTIGRAVITY_RELAY_ASK_MS);
           relayAsks.set(requestId, finish);
+          const toolInput = ask.toolIdentity?.namespace === "mcp" && !ask.toolInputMissing ? boundedToolInput(ask.toolCall.input) : undefined;
           emit({
             ...base(threadId, turnId),
             type: "request.opened",
@@ -889,6 +894,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
             tool: ask.tool,
             summary: ask.summary.slice(0, 300),
             toolCall: (turn.permissionNow?.()??turn).noLimits===true?{...ask.toolCall,input:operationInput}:ask.toolCall,
+            ...(toolInput ? { toolInput } : {}),
             ...(ask.toolIdentity ? { toolIdentity: ask.toolIdentity } : {}),
             ...(ask.filePaths ? { filePaths: ask.filePaths } : {}),
             ...(ask.toolInputMissing ? { toolInputMissing: ask.toolInputMissing } : {}),
@@ -1026,7 +1032,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
           cwd,
           env: turnEnv,
           stdio: ["pipe", "pipe", "pipe"],
-        }, engineJob({ noLimits: noLimits(), powerSession }), undefined, threadId));
+        }, engineJob({ noLimits: noLimits(), powerSession, ownerTurn: turn.hostPowerOwnerTurn === true }), undefined, threadId));
       } catch (error) {
         restoreMcp();
         pending.delete(threadId);

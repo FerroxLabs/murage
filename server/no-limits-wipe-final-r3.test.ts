@@ -7,8 +7,16 @@ import {noLimitsWipe} from './no-limits-wipe.ts';
 import {recoveryExecutesScript,registerRecoveryScriptRequest} from './no-limits-wipe-scripts.ts';
 import {d,fixture,baseRun} from './decision/fixture.ts';
 
+// MAIN-RULING NOLIMITS-1022 H1 correction (2026-11-25T18:57:03Z, q1024-nolimits 516b717665): an obfuscated wipe asks too, decoded as far as
+// it decodes. The hex printf decodes to `rm -rf ~` piped to bash, so No Limits asks; the standalone fallback keeps the narrow classes.
+const decodedWipe=`printf '\n\\x72\\x6d\\x20\\x2d\\x72\\x66\\x20\\x7e' | bash`;
+it('R3 a hex printf that decodes to a home wipe asks under No Limits (NOLIMITS-1022 H1)',()=>{
+ expect(rawDynamicExecution(decodedWipe)).toBe(true);
+ expect(noLimitsWipe(decodedWipe,{cwd:'/w'})).toMatchObject({rule:'delete-home'});
+ expect(visibleWipe(decodedWipe,'/home/fixture',0,'posix','/w')).toBeNull();
+ const f=fixture();try{expect(d.decide(f.open('printf',{command:decodedWipe}),baseRun).kind).toBe('card');}finally{f.dispose();}
+});
 const encoded=[
- `printf '\n\\x72\\x6d\\x20\\x2d\\x72\\x66\\x20\\x7e' | bash`,
  `printf "\n\\162\\155\\040\\055\\162\\146\\040\\176" | sh`,
  `printf '%s' 'echo ok' | bash`,
  `printf '%s' 'print(1)' | python3`,

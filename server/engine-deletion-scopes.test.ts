@@ -210,7 +210,7 @@ function service(w: ReturnType<typeof world>, hold?: (homes: DeletionEngineHome[
   db.exec("CREATE TABLE IF NOT EXISTS messages(thread_id TEXT NOT NULL,id TEXT NOT NULL,at INTEGER NOT NULL,role TEXT NOT NULL,kind TEXT NOT NULL,text TEXT,json TEXT NOT NULL,PRIMARY KEY(thread_id,id))");
   const asked: DeletionEngineHome[][] = [];
   const deletions = new ConversationDeletions({
-    dataDir: w.data, database: () => db, retryDelaysMs: [], staleQuietMs: 10,
+    dataDir: w.data, database: () => db, staleQuietMs: 10,
     holdHomes: async (homes) => { asked.push(homes); return { release: () => {}, skipped: hold?.(homes) ?? [] }; },
   });
   return { deletions, asked };

@@ -47,14 +47,14 @@ afterAll(async () => { await fixture?.close(); });
 const userLines = async (threadId: string) => (await messages(threadId)).filter((m) => m.role === "user").map((m) => String(m.text));
 
 /** Send, let the turn reach dispatch preparation, send again (the words wait behind it), Stop, then check what the owner sees. */
-const stopWithWordsQueued = async (name: string) => {
+const stopWithWordsQueued = async (name: string, afterMs = 1_200) => {
   const bot = await createBot(name);
   const first = `${name}: first words, stopped in preparation`;
   const queued = `${name}: words sent while the turn was preparing`;
   const next = `${name}: the next send after the Stop`;
   expect((await send(bot, first)).status).toBe(202);
   await expect.poll(() => busy(bot), { timeout: 10_000 }).toBe(true);
-  await sleep(1_200);
+  await sleep(afterMs);
   expect((await send(bot, queued)).status).toBe(202);
   expect((await stop(bot)).status).toBe(200);
   // (1) the waiting words are kept: they become the owner's line and the thread answers them, after the stopped turn ends
@@ -74,6 +74,14 @@ const stopWithWordsQueued = async (name: string) => {
   const lines = await userLines(bot.threadId);
   for (const text of [first, queued, next]) expect(lines.filter((line) => line === text)).toHaveLength(1);
 };
+
+// suitefix-a: the same promise one step earlier. The first turn of a fresh start gives its cold memory helper the whole recall deadline
+// (1 s since memremove-b R4, search.ts TOOL_SEMANTIC_CUTOFF_MS), so 300 ms in the turn is still preparing its memory (setup, before
+// dispatch). The Stop route releases that setup itself; it started nothing waiting behind it, so the words never became a line. This row
+// runs first: it needs the fresh start, and it leaves the helper answered, so the row below is stopped in dispatch preparation.
+it("words queued behind a turn still preparing its memory survive a Stop and run, and the next send answers", async () => {
+  await stopWithWordsQueued("Stop recall queued", 300);
+}, 180_000);
 
 it("words queued behind a turn in dispatch preparation survive a Stop and run, and the next send answers", async () => {
   await stopWithWordsQueued("Stop prep queued");

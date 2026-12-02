@@ -116,7 +116,8 @@ it('artifact-only releases keep the build gates and cannot start the release wri
  expect(workflow.on.workflow_dispatch.inputs.artifact_only).toMatchObject({ type: 'boolean', default: false });
  expect(mode.env.ARTIFACT_ONLY).toBe("${{ inputs.artifact_only || github.ref == 'refs/heads/rel/1.0.21-cand0' }}");
  expect(prepare.outputs.artifact_only).toBe('${{ steps.mode.outputs.artifact_only }}');
- expect(assemble.if).toBe(`needs.prepare.outputs.should_release == 'true' && ${writeMode}`);
+ // Rings B7: assemble also runs a ring_op (prepare forces should_release=false then, so nothing builds).
+ expect(assemble.if).toBe(`(needs.prepare.outputs.should_release == 'true' && ${writeMode}) || needs.prepare.outputs.ring_op != ''`);
  expect(preflight.steps.at(-1).if).toBe(writeMode);
  expect(stage.needs).toEqual(['prepare', 'ci-gate', 'mac', 'mac-x64', 'windows', 'linux']);
  expect(mode.env.PRIVATE_REPO).toBe('${{ github.event.repository.private }}');

@@ -16,7 +16,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { awaitWriterGate, DEFAULT_BUSY_MS, isDatabaseBusy, setBusy } from "../database.ts";
 import { ownerFirst, type OwnerFirstGate } from "../owner-first.ts";
-import { ioBudget, IO_BUDGET_IDLE_BYTES_PER_MINUTE } from "../io-budget.ts";
+import { ioBudget } from "../io-budget.ts";
 import { frameBytes, REVOKE_WRITE_WINDOW_MS, walIndexMark } from "./revoke-budget.ts";
 import { AGE_KEY_MAX, AGE_KEY_WINDOW, ageKeyAllocationSql, ensureRecordKeys, RECORD_KEYS_BUILD, RECORD_KEYS_TABLE, recordKeysPresent, recordKeysReady } from "./schema.ts";
 
@@ -39,7 +39,8 @@ export const RECORD_KEYS_PAUSE_MS = 5;
 export const RECORD_KEYS_LOCKED_RETRY_MS = 1000;
 
 /** WAL allowance per sliding minute. The remaining idle allowance covers checkpoint copies. Tests may change it. */
-export const RECORD_KEYS_WRITE_BUDGET = { bytesPerMinute: IO_BUDGET_IDLE_BYTES_PER_MINUTE / 2 };
+// a pace, not the idle bar: half of the old 1 MiB bar, kept when the bar was raised to 4 MiB (MAIN-RULING 2026-11-30T20:14:18Z)
+export const RECORD_KEYS_WRITE_BUDGET = { bytesPerMinute: 512 * 1024 };
 /** Normal WAL reservation cap per tick; larger pages may reserve one record plus transaction overhead. */
 export const RECORD_KEYS_SLICE_WRITE_BYTES = 128 * 1024;
 /** Conservative frames per keyed record: its table leaf, five index leaves, and interior/progress overhead. */
