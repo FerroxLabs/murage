@@ -83,7 +83,7 @@ export function ProfileFields() {
   );
 }
 
-/** Turns the "Like Murage so far?" card off or on. Local only; it is not offered where the card never shows. */
+/** Turns the star ask (the modal and the Today card) off or on: the same flag as "Don't ask again". Not offered where it never shows. */
 export function StarPromptRow() {
   // useDesktopSurface re-renders this when the harness answers; `computer` is stored by that same answer.
   const computer = useDesktopSurface() === true && knownComputer() === true;

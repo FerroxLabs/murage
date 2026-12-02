@@ -1,0 +1,111 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "memforget2-copyrev",
+    "account": "claude opus 5.5 subagent, independent read-only copy review of the q1025-memforget2 paused Settings line (not their author)"
+  },
+  "author": "claude-opus-5-5",
+  "date": "2026-11-28",
+  "base": "d3e1e6a2eb",
+  "scope": "q1025-memforget2: paused-with-capture Settings line and pause message per MAIN-RULING 2026-11-28T22:44:58Z",
+  "strings": {
+    "en:memoryStrip.mode.pausedNoted": {
+      "text": "Memory is paused for new messages. Your chats work as usual, and new things are still noted.",
+      "en": "Memory is paused for new messages. Your chats work as usual, and new things are still noted.",
+      "verdict": "pass",
+      "note": "Ruling sentence verbatim; 'still noted' reads as deliberate exception, not contradiction."
+    },
+    "en:memoryPage.on.pausedDone": {
+      "text": "Memory is paused for new messages. What is saved stays saved.",
+      "en": "Memory is paused for new messages. What is saved stays saved.",
+      "verdict": "pass",
+      "note": "Ruling sentence verbatim; short, calm, clear."
+    },
+    "de:memoryStrip.mode.pausedNoted": {
+      "text": "Das Gedächtnis ist für neue Nachrichten pausiert. Deine Chats funktionieren wie gewohnt, und Neues wird weiterhin festgehalten.",
+      "en": "Memory is paused for new messages. Your chats work as usual, and new things are still noted.",
+      "verdict": "pass",
+      "note": "Accurate, natural, informal du; matches sibling first sentence."
+    },
+    "de:memoryPage.on.pausedDone": {
+      "text": "Das Gedächtnis ist für neue Nachrichten pausiert. Was gespeichert ist, bleibt gespeichert.",
+      "en": "Memory is paused for new messages. What is saved stays saved.",
+      "verdict": "pass",
+      "note": "Accurate, natural; matches sibling first sentence."
+    },
+    "es:memoryStrip.mode.pausedNoted": {
+      "text": "La memoria está en pausa para los mensajes nuevos. Tus chats funcionan como siempre y lo nuevo se sigue anotando.",
+      "en": "Memory is paused for new messages. Your chats work as usual, and new things are still noted.",
+      "verdict": "pass",
+      "note": "Accurate, natural, tú form; matches sibling first sentence."
+    },
+    "es:memoryPage.on.pausedDone": {
+      "text": "La memoria está en pausa para los mensajes nuevos. Lo guardado se conserva.",
+      "en": "Memory is paused for new messages. What is saved stays saved.",
+      "verdict": "pass",
+      "note": "Accurate, natural; matches sibling first sentence."
+    },
+    "fr:memoryStrip.mode.pausedNoted": {
+      "text": "La mémoire est en pause pour les nouveaux messages. Tes conversations fonctionnent comme d'habitude, et les nouveautés sont toujours notées.",
+      "en": "Memory is paused for new messages. Your chats work as usual, and new things are still noted.",
+      "verdict": "pass",
+      "note": "Accurate, natural, tu form; matches sibling first sentence."
+    },
+    "fr:memoryPage.on.pausedDone": {
+      "text": "La mémoire est en pause pour les nouveaux messages. Ce qui est enregistré reste enregistré.",
+      "en": "Memory is paused for new messages. What is saved stays saved.",
+      "verdict": "pass",
+      "note": "Accurate, natural; matches sibling first sentence."
+    },
+    "hi:memoryStrip.mode.pausedNoted": {
+      "text": "नए संदेशों के लिए मेमोरी रुकी हुई है। आपकी चैट हमेशा की तरह चलती हैं, और नई बातें अब भी दर्ज होती हैं।",
+      "en": "Memory is paused for new messages. Your chats work as usual, and new things are still noted.",
+      "verdict": "pass",
+      "note": "Accurate, natural; matches sibling first sentence."
+    },
+    "hi:memoryPage.on.pausedDone": {
+      "text": "नए संदेशों के लिए मेमोरी रुकी हुई है। जो सहेजा है वह सहेजा रहता है।",
+      "en": "Memory is paused for new messages. What is saved stays saved.",
+      "verdict": "pass",
+      "note": "Accurate, natural; matches sibling first sentence."
+    },
+    "ja:memoryStrip.mode.pausedNoted": {
+      "text": "新しいメッセージに対してメモリは一時停止中です。チャットはいつも通り使え、新しい内容も引き続き記録されます。",
+      "en": "Memory is paused for new messages. Your chats work as usual, and new things are still noted.",
+      "verdict": "pass",
+      "note": "Accurate, natural; matches sibling first sentence."
+    },
+    "ja:memoryPage.on.pausedDone": {
+      "text": "新しいメッセージに対してメモリは一時停止中です。保存済みの内容は残ります。",
+      "en": "Memory is paused for new messages. What is saved stays saved.",
+      "verdict": "pass",
+      "note": "Accurate; state form matches en 'is paused' and sibling sentence."
+    },
+    "pt-br:memoryStrip.mode.pausedNoted": {
+      "text": "A memória está em pausa para novas mensagens. Seus chats funcionam como sempre, e as novidades continuam sendo anotadas.",
+      "en": "Memory is paused for new messages. Your chats work as usual, and new things are still noted.",
+      "verdict": "pass",
+      "note": "Accurate, natural; matches sibling first sentence."
+    },
+    "pt-br:memoryPage.on.pausedDone": {
+      "text": "A memória está em pausa para novas mensagens. O que está salvo continua salvo.",
+      "en": "Memory is paused for new messages. What is saved stays saved.",
+      "verdict": "pass",
+      "note": "Accurate, natural; matches sibling first sentence."
+    },
+    "zh:memoryStrip.mode.pausedNoted": {
+      "text": "记忆已对新消息暂停。你的聊天照常使用，新的内容仍会被记录。",
+      "en": "Memory is paused for new messages. Your chats work as usual, and new things are still noted.",
+      "verdict": "pass",
+      "note": "the reviewer's own suggested text verbatim (full-width comma); first pass failed the ASCII comma"
+    },
+    "zh:memoryPage.on.pausedDone": {
+      "text": "记忆已对新消息暂停。已保存的内容仍会保留。",
+      "en": "Memory is paused for new messages. What is saved stays saved.",
+      "verdict": "pass",
+      "note": "Accurate, natural; matches sibling first sentence."
+    }
+  },
+  "files": {}
+}

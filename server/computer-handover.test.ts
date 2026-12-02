@@ -44,7 +44,7 @@ describe("browser to computer handover", () => {
   it("extension setup required + local computer: one labelled line, continue on the computer, and it overrides the wait instruction", () => {
     const hint = readBrowserFailure(codedBrowserReason("browser_extension_setup_required", "Connect the extension.", 0))!;
     const trigger = handoverTriggerForUnavailable(hint.code);
-    const browser = extensionBrowserUnavailablePrompt("Connect the extension.", true) + computerHandoverLayer({ browserMounted: false, trigger, computerGranted: true });
+    const browser = extensionBrowserUnavailablePrompt("Connect the extension.") + computerHandoverLayer({ browserMounted: false, trigger, computerGranted: true });
     const out = prompt(browser, { computerKind: "local" });
     expect(handoverStatusLine("setup_required")).toBe("Switching to the computer: the browser extension is not set up, so I'll use the screen instead.");
     expect(out).toContain(handoverStatusLine("setup_required"));

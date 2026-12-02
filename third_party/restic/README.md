@@ -1,6 +1,6 @@
-# Restic 0.19.1
+# Restic 0.20.0
 
-Upstream: https://github.com/restic/restic/tree/v0.19.1
+Upstream: https://github.com/restic/restic/tree/v0.20.0
 BSD-2-Clause; upstream LICENSE retained here. Restic is a separate executable,
 not a custom Murage encryption implementation. Build pins live in
 shared/backup-restic-pin.mjs. Only darwin-arm64 is currently admitted.

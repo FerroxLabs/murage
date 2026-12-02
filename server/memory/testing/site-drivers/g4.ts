@@ -1,7 +1,7 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// W-COMMIT per-site drivers (commit-site-harness.ts): message-search-index.ts, search-index-worker.ts, message-db.ts, message-tables.ts,
+// W-COMMIT per-site drivers (commit-site-harness.ts): message-db.ts, message-tables.ts,
 // message-walker.ts, inbox.ts, inbox-fill-worker.ts, transcript-backfill.ts, transcript-seq.ts, skill-search.ts, branch-fill.ts,
 // flux-memory-spaces.ts, engine-exec.ts.
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -15,10 +15,6 @@ import type { HomePlanData } from "../../../engine-plan-core.ts";
 import { initializeFluxSpaces, noteFluxCaptureAccepted } from "../../../flux-memory-spaces.ts";
 import { drainInboxDeferredInline, inboxProjectionSlice, reclaimRetiredInboxProjection } from "../../../inbox.ts";
 import { insertMessage, readThread } from "../../../message-db.ts";
-import {
-  disableMessageSearchIndex, messageSearchIndexReady, readMessageSearchCandidates, recovery, searchIndexTestHooks, settleInheritedSearchMerge,
-  startSearchIndex, stopSearchIndex, trigramQuery,
-} from "../../../message-search-index.ts";
 import { ensureBrowserCheckIndex, indexBrowserCheckChunk } from "../../../message-tables.ts";
 import { walkMessagesChunk } from "../../../message-walker.ts";
 import { resetCatalogIndex, resetSkillIndex, searchCatalog, skillIndexStats } from "../../../skill-search.ts";
@@ -27,36 +23,7 @@ import { indexOpenCardsChunk } from "../../../transcript-backfill.ts";
 import { downgradeTranscriptSeqTo102 } from "../../../transcript-seq.ts";
 import type { SiteDriver } from "../commit-site-harness.ts";
 
-type Db = DatabaseSync;
 const msg = (id: string, text: string): Message => ({ id, role: "user", kind: "text", text, at: Date.now() });
-/** Waits on real timers (setup, own runs, and real-timer commits only). */
-async function until(ok: () => boolean, what: string, ms = 20_000): Promise<void> {
-  const end = Date.now() + ms;
-  while (!ok()) {
-    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
-    await new Promise(resolve => setTimeout(resolve, 10));
-  }
-}
-
-// ---- the search index (search.db worker, started by database()) ----
-const searchFile = () => join(DATA_DIR, "messages.db");
-const healthy = (db: Db) => until(() => messageSearchIndexReady(db) && recovery(db).state === "HEALTHY", "a healthy search index");
-/** Every worker event from now on. */
-function listen(): Array<{ type: string; [key: string]: unknown }> {
-  const events: Array<{ type: string; [key: string]: unknown }> = [];
-  searchIndexTestHooks.event = event => { events.push(event); };
-  return events;
-}
-const newestIntent = (db: Db) => Number((db.prepare("SELECT COALESCE(MAX(seq),0) AS n FROM search_intents").get() as { n: number }).n);
-/** A message indexed by a worker step: the step's snapshot (B) and its write (A) both committed. */
-async function indexedStep(db: Db, id: string): Promise<boolean> {
-  await healthy(db);
-  const events = listen();
-  insertMessage("s1", msg(id, "hello search world"));
-  const seq = newestIntent(db);
-  await until(() => events.some(e => e.type === "stepped" && e.worked === true && Number(e.applied) >= seq), "a worked step");
-  return true;
-}
 
 // ---- an engine home (engine-exec.ts runs plans on the engine's own SQLite file) ----
 function engineHome(): { home: string; file: string } {
@@ -134,36 +101,6 @@ export const DRIVERS: Record<string, SiteDriver> = {
     setup: () => { writeFileSync(join(DATA_DIR, "messages-l1.json"), JSON.stringify({ messages: [msg("m1", "legacy line")], activeLeafId: "m1" })); },
     commit: () => readThread("l1", join(DATA_DIR, "messages-l1.json")),
   },
-  "message-search-index.ts settleInheritedSearchMerge#3": {
-    // an inherited messages_fts on the main file (a pre-worker build). A plain table stands in for the FTS5 one: the harness cannot put
-    // its triggers on FTS5 shadow tables ("cannot create triggers on shadow tables"), and the site only probes the name and renames it.
-    conn: "main",
-    setup: db => { db.exec("CREATE TABLE messages_fts(t)"); },
-    commit: db => settleInheritedSearchMerge(db, false),
-  },
-  "message-search-index.ts settleInheritedSearchMerge#1": {
-    conn: "nested",
-    why: "the retire-name savepoint is opened inside the merge's own BEGIN IMMEDIATE (or the caller's transaction): its RELEASE never ends one",
-    setup: db => { db.exec("CREATE TABLE messages_fts(t)"); },
-    commit: db => settleInheritedSearchMerge(db, false),
-  },
-  "message-search-index.ts acknowledgeSearchReset#1": {
-    // a failed read asks the worker for a reset; its reset-needed is acknowledged with the marker intent on main
-    conn: "main",
-    realTimers: true,
-    setup: db => healthy(db),
-    commit: async db => { disableMessageSearchIndex(db, new Error("fixture read failure")); await until(() => recovery(db).state !== "HEALTHY", "the reset acknowledgement"); },
-  },
-  "message-search-index.ts readMessageSearchCandidates#1": {
-    conn: "own",
-    why: "the read-only search.db reader of the run, not the main handle",
-    run: async db => {
-      await indexedStep(db, "m1");
-      const rowid = Number((db.prepare("SELECT rowid AS r FROM messages WHERE thread_id='s1' AND id='m1'").get() as { r: number }).r);
-      const found = readMessageSearchCandidates(db, trigramQuery("search"), 10);
-      return found.rowids.includes(rowid) && messageSearchIndexReady(db);
-    },
-  },
   "message-tables.ts indexBrowserCheckChunk#1": {
     // a file from a build that kept the partial index: filled from it in one statement
     conn: "main",
@@ -179,58 +116,6 @@ export const DRIVERS: Record<string, SiteDriver> = {
     conn: "main",
     setup: db => { insertMessage("w1", msg("m1", "one")); db.exec("DELETE FROM transcript_index_state WHERE name='turn_first'"); },
     commit: db => walkMessagesChunk(db),
-  },
-  "search-index-worker.ts SEARCH_INDEX_WORKER_SOURCE>valid#1": {
-    conn: "own",
-    why: "the search worker's own connections (eval'd worker source)",
-    // anchors are stamped by a reset taken after a message exists; a schema change on main then makes the next snapshot adopt it
-    setup: async db => {
-      insertMessage("s1", msg("m1", "anchored"));
-      await healthy(db);
-      disableMessageSearchIndex(db, new Error("fixture read failure"));
-      await until(() => recovery(db).state !== "HEALTHY", "the reset"); await healthy(db);
-    },
-    run: async db => {
-      const events = listen();
-      db.exec("CREATE TABLE w_site_schema_bump(x)");
-      insertMessage("s1", msg("m2", "after the schema change"));
-      await until(() => events.some(e => e.type === "source-adopted"), "the source schema adoption");
-      return true;
-    },
-  },
-  "search-index-worker.ts SEARCH_INDEX_WORKER_SOURCE>snapshot#2": {
-    conn: "own",
-    why: "the search worker's read-only snapshot of messages.db (eval'd worker source)",
-    run: db => indexedStep(db, "m1"),
-  },
-  "search-index-worker.ts SEARCH_INDEX_WORKER_SOURCE>write#1": {
-    conn: "own",
-    why: "the search worker's own search.db (eval'd worker source)",
-    run: db => indexedStep(db, "m1"),
-  },
-  "search-index-worker.ts SEARCH_INDEX_WORKER_SOURCE>reset#1": {
-    conn: "own",
-    why: "the search worker's read-only snapshot of messages.db (eval'd worker source)",
-    setup: db => healthy(db),
-    run: async db => {
-      const events = listen();
-      disableMessageSearchIndex(db, new Error("fixture read failure"));
-      await until(() => events.some(e => e.type === "ready"), "the reset's ready");
-      return events.some(e => e.type === "reset-ack");
-    },
-  },
-  "search-index-worker.ts SEARCH_INDEX_WORKER_SOURCE>activate#1": {
-    // a restart on a valid index: activate's snapshot commits and the index is ready with no reset
-    conn: "own",
-    why: "the search worker's read-only snapshot of messages.db (eval'd worker source)",
-    setup: db => healthy(db),
-    run: async db => {
-      await stopSearchIndex();
-      const events = listen();
-      startSearchIndex(db, searchFile());
-      await until(() => events.some(e => e.type === "ready"), "the restarted worker's ready");
-      return !events.some(e => e.type === "reset-needed" || e.type === "failure");
-    },
   },
   "skill-search.ts buildIndexFile#1": {
     conn: "own",

@@ -1,12 +1,14 @@
 // Owners: composio-429-e owns both the runtime authority and its request consumers.
 // All lifecycle transports are private. Callers can submit intents, never an
 // executable callback, an admission exemption, or a caller-selected scope.
-import { FLUX_BROKER_TOKEN, FLUX_BROKER_TOKEN_REMINT_WINDOW_MS, brokerTokenFingerprint, fluxKeyFingerprint, clearFluxComposioBrokerToken, sha256Hex } from "./flux-composio-token.mjs";
+import { FLUX_BROKER_TOKEN, FLUX_BROKER_TOKEN_REMINT_WINDOW_MS, FLUX_REFUSAL_RETRY_MS, brokerTokenFingerprint, fluxKeyFingerprint, clearFluxComposioBrokerToken, sha256Hex } from "./flux-composio-token.mjs";
 import { readComposioCustody, normalizeManagedComposioBrokerUrl, readComposioLegacyClaim, writeComposioLegacyClaim } from "./managed-composio.mjs";
 import { COMPOSIO_ADMISSION_NAMESPACE as ADMISSION_NAMESPACE } from "./composio-release-config.mjs";
 import { LEGACY_CLAIM_AUDIENCE } from "./composio-legacy-claim.mjs";
 import { isFluxKeyShape } from "./provider-connections.mjs";
 const ERROR_CODE = /^[a-z_]{1,64}$/;
+/** When this process last saw Flux refuse a key, by broker URL and key fingerprint. Memory only. */
+const REFUSALS = new Map();
 /** Best effort: a revoked or unreachable token is fine either way. */
 async function revokeFluxComposioBrokerToken({
   fluxBrokerUrl,
@@ -85,8 +87,14 @@ async function ensureFluxComposioBrokerToken({
     for (const [field, value] of Object.entries(kept)) if (value !== undefined) cleared[field] = value;
     return cleared;
   };
-  // Flux refused this exact key before: do not ask again until it changes.
-  if (!force && next.fluxComposioTokenRefusedKeyFingerprint === fingerprint) return await withoutStale(next);
+  // Flux refused this exact key recently: do not ask again until it changes,
+  // the owner asks (force), or the refusal is old. A refusal must never be
+  // permanent: a 401 from a broker that was briefly wrong would otherwise hold
+  // the install tokenless for good, through restarts and re-saved keys (#29).
+  // The time is kept in memory only, so a restart asks once more.
+  const refusalKey = `${url}|${fingerprint}`;
+  const refusedAt = REFUSALS.get(refusalKey);
+  if (!force && next.fluxComposioTokenRefusedKeyFingerprint === fingerprint && refusedAt !== undefined && now - refusedAt < FLUX_REFUSAL_RETRY_MS) return await withoutStale(next);
   const expiresAt = Date.parse(next.fluxComposioBrokerTokenExpiresAt ?? "");
   if (
     !force
@@ -124,6 +132,7 @@ async function ensureFluxComposioBrokerToken({
     next.fluxComposioAccountKind = kind;
     delete next.fluxComposioTokenError;
     delete next.fluxComposioTokenRefusedKeyFingerprint;
+    REFUSALS.delete(refusalKey);
     onMinted({ token: body.token, forced: force });
     if (previousToken !== body.token) {
       // Mint first, then end THIS install's own previous token (never another
@@ -136,7 +145,7 @@ async function ensureFluxComposioBrokerToken({
     log("FluxRouter connected-apps token ready");
     return next;
   }
-  if (response.status === 401 || response.status === 403) next.fluxComposioTokenRefusedKeyFingerprint = fingerprint;
+  if (response.status === 401 || response.status === 403) { next.fluxComposioTokenRefusedKeyFingerprint = fingerprint; REFUSALS.set(refusalKey, now); }
   if ([401, 402, 403].includes(response.status) && typeof body?.code === "string" && ERROR_CODE.test(body.code)) {
     // Keep a token this key minted: data routes never consult the key's model
     // budget, so a token minted before the budget ran out keeps working.
@@ -645,9 +654,10 @@ export function createComposioLifecycle(dependencies) {
     if (family === "health") keys.push(hash(`${base}|${owner}|data`));
     return { own, origin, keys, lifecycle, family, base };
   }
-  const heldFor = scope => {
+  // `ownerClicked`: the owner's own Refresh goes past a hold this build recorded as a plain fault (a 5xx or a dropped connection, `ownerBypass`), never past a 429, an answer that carried Retry-After, a hold restored from an older build or the unreadable-store fallback (none carry the marker).
+  const heldFor = (scope, ownerClicked) => {
     const now = clock();
-    const entry = scope.keys.map(key => holds.get(key)).filter(row => row && row.notBefore > now).sort((a,b) => b.notBefore - a.notBefore)[0];
+    const entry = scope.keys.map(key => holds.get(key)).filter(row => row && row.notBefore > now && !(ownerClicked && row.ownerBypass === true)).sort((a,b) => b.notBefore - a.notBefore)[0];
     return entry ? { outcome: "held", reason: storageError ?? (entry.status === 429 ? "rate_limited" : "upstream_unavailable"),
       retryAt: entry.notBefore, status: entry.status, attempted: false } : null;
   };
@@ -664,7 +674,7 @@ export function createComposioLifecycle(dependencies) {
     const streak = (previous?.failureStreak ?? 0) + 1;
     const delay = Math.round(nominal(streak, code, scope.lifecycle) * (0.5 + 0.5 * Math.min(1, Math.max(0, random(scope.lifecycle ? "lifecycle" : "broker")))));
     const notBefore = Math.max(previous?.notBefore ?? 0, now + delay, retryAfterDeadline(retryAfter, receivedAt));
-    const row = { scope: scope.own, failureStreak: streak, status: code, notBefore, generation: (previous?.generation ?? 0) + 1 };
+    const row = { scope: scope.own, failureStreak: streak, status: code, notBefore, generation: (previous?.generation ?? 0) + 1, ...(retryAfter ? { retryAfter: true } : code !== 429 && (!previous || previous.notBefore <= now || previous.ownerBypass === true) ? { ownerBypass: true } : {}) };
     holds.set(scope.own, row);
     if (scope.lifecycle) {
       const key = hash("lifecycle"), old = holds.get(key);
@@ -686,7 +696,7 @@ export function createComposioLifecycle(dependencies) {
     await persistChain;
     let scope = scopes(String(url), context.lifecycle);
     if (!online()) { context.held = { outcome: "deferred", reason: "offline", attempted: false }; throw new AdmissionHeld(context.held); }
-    const held = heldFor(scope);
+    const held = heldFor(scope, context.ownerClicked);
     if (held) { context.held = held; throw new AdmissionHeld(held); }
     if (holds.size >= 192) {
       for (const [key, row] of holds) if (row.notBefore <= clock() && !scope.keys.includes(key) && !activeScopes.has(key)) holds.delete(key);
@@ -708,7 +718,7 @@ export function createComposioLifecycle(dependencies) {
         context.held = { outcome: "deferred", reason: "credentials_changed", attempted: false }; throw new AdmissionHeld(context.held);
       }
     }
-    const finalHold = heldFor(scope);
+    const finalHold = heldFor(scope, context.ownerClicked);
     if (!online() || finalHold) { context.held = finalHold ?? { outcome: "deferred", reason: "offline", attempted: false }; throw new AdmissionHeld(context.held); }
     const floorKeys = [scope.own, scope.origin, ...(scope.lifecycle ? [hash("lifecycle")] : [])];
     const occupied = new Set([...holds.keys(), ...reservedScopes.keys(), ...floorKeys]);
@@ -778,7 +788,7 @@ export function createComposioLifecycle(dependencies) {
     if (intent.operation !== "broker") loadCleanup();
     const config = configuration();
     const snapshot = { ...d.getCredentials() };
-    const context = { lifecycle: intent.operation !== "broker", operation: intent.operation, snapshot, tokenFingerprint: intent.tokenFingerprint, attempted: false, failure: false };
+    const context = { lifecycle: intent.operation !== "broker", operation: intent.operation, snapshot, tokenFingerprint: intent.tokenFingerprint, ownerClicked: intent.operation === "broker" && intent.ownerClicked === true, attempted: false, failure: false };
     if (intent.operation === "broker") {
       const url = String(intent.url);
       const parsed = new URL(url);

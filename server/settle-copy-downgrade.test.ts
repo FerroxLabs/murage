@@ -12,7 +12,6 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import { DATA_DIR } from "./config.ts";
 import { closeDatabase, database } from "./database.ts";
 import { downgradeInstallationMemorySchema, type DowngradeSearchPoint } from "./installation-memory-downgrade.ts";
-import { stopSearchIndex } from "./message-search-index.ts";
 import { stopWalMaintenance } from "./wal-maintenance.ts";
 import { backfillMessageSearchIndex as resumeAs101 } from "./testing/message-search-index-1.0.1.ts";
 import { ftsSettled } from "./settle-copy.ts";
@@ -22,12 +21,10 @@ import { removeTempDirSync } from "./testing/cleanup.ts";
 const open: DatabaseSync[] = [];
 beforeEach(async () => {
   closeDatabase();
-  expect(await stopSearchIndex()).toBe(true);
   expect(await stopWalMaintenance()).toBe(true);
   removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true });
   // These exercise offline legacy files. Serving search (5d5a791f19) must not run against the fixture.
   database();
-  expect(await stopSearchIndex()).toBe(true);
   expect(await stopWalMaintenance()).toBe(true);
 });
 afterEach(async () => { for (const db of open.splice(0)) { try { db.close(); } catch { /* closed */ } } closeDatabase(); });

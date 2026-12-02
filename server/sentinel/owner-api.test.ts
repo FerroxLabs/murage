@@ -164,6 +164,22 @@ describe("reading the committed issues", () => {
     store.close();
   });
 
+  it("W8 (ALLCLEAR-V3 P3): the summary's view.storeRevision is the issues storeRevision after a publish, and differs after a commit without one", () => {
+    const { location, store } = seeded(2);
+    publishView(location.outputRoot, viewFromStore(store, T0, "running", "complete", T0, T0));
+    const revisions = () => ({
+      view: (read("/api/sentinel/summary", "", owner(location))!.body as { view: { storeRevision: number } }).view.storeRevision,
+      issues: (read("/api/sentinel/issues", "state=open", owner(location))!.body as { storeRevision: number }).storeRevision,
+    });
+    const first = revisions();
+    expect(first.view).toBeGreaterThan(0);
+    expect(first.view).toBe(first.issues);
+    store.commit({ issues: [issueRecord(99)] });
+    const moved = revisions();
+    expect(moved.issues).toBeGreaterThan(moved.view);
+    store.close();
+  });
+
   it("a store of another installation is unavailable, never read", () => {
     const { fx, store } = seeded(2);
     const foreign = { installationId: "f".repeat(32), outputRoot: fx.descriptor.outputRoot };

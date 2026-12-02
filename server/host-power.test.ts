@@ -115,22 +115,40 @@ describe("where the block is applied (section 2)", () => {
     });
   });
 
+  it("OVERREACH #5: the owner's own turn is not wrapped on any system, a guest or unattended turn still is", () => {
+    for (const platform of ["linux", "darwin"] as const) asPlatform(platform, () => {
+      expect(engineJob({ ownerTurn: true })).toBeUndefined();
+      expect(engineWrapsHostPower({ ownerTurn: true })).toBe(false);
+      expect(hostPowerKeyField({ ownerTurn: true })).toEqual({});
+      expect(engineJob({ ownerTurn: false })).toEqual({ hostPower: true });
+      expect(hostPowerKeyField({ ownerTurn: false })).toEqual({ hostPower: 1 });
+    });
+    asPlatform("win32", () => {
+      // the containment job stays (U24 R3); only the privilege removal, and with it the EPOWER refusal, is left off the owner's turn
+      expect(engineJob({ ownerTurn: true })).toEqual({ name: expect.stringMatching(/^Local\\murage-pip-eng-/) });
+      expect(engineWrapsHostPower({ ownerTurn: true })).toBe(false);
+      expect(engineJob({ ownerTurn: false })).toMatchObject({ hostPower: true });
+    });
+  });
+
   it("the drivers mark their spawns as the design says", () => {
     const claude = source("drivers/claude.ts"), codex = source("drivers/codex.ts"), acp = source("drivers/acp/core.ts"), antigravity = source("drivers/antigravity.ts"), pi = source("drivers/pi.ts");
     // Claude turn and review spawns: the Windows job, no hostPower on Mac or Linux.
-    expect(claude.match(/engineJob\(\{ posixHostPower: false \}\)/g)).toHaveLength(2);
+    // OVERREACH #5: the turn spawn passes the owner-turn mark (the owner's own turn is not wrapped); the helper spawn has no turn.
+    expect(claude.match(/engineJob\(\{ posixHostPower: false \}\)/g)).toHaveLength(1);
+    expect(claude).toContain("engineJob({ posixHostPower: false, ownerTurn: turn.hostPowerOwnerTurn === true })");
     expect(claude).not.toMatch(/engineJob\(\)\)/);
     // Codex: Windows only (revision 4.1).
     // NOLIMITS 1.0.18 envfix c0f4afed4: spawnCli also takes the thread whose PATH it notes; the job is unchanged
     // STOP-NONACP 628bc2fab: the spawn now sits inside gate.launch(entry, () => spawnCli(...)); the job and thread arguments are unchanged
-    expect(codex).toContain("}, engineJob({ posixHostPower: false }), undefined, threadId));");
+    expect(codex).toContain("}, engineJob({ posixHostPower: false, ownerTurn: turn.hostPowerOwnerTurn === true }), undefined, threadId));");
     // ACP: Fuigo is not wrapped on Mac or Linux, every other ACP engine is.
-    expect(acp).toMatch(/const hostPowerOptions = \{ posixHostPower: support\.driverKind !== "fuigoAgent",\s+noLimits: .*powerSession \};/);
+    expect(acp).toMatch(/const hostPowerOptions = \{ posixHostPower: support\.driverKind !== "fuigoAgent",\s+noLimits: .*powerSession, ownerTurn: turn\.hostPowerOwnerTurn === true \};/);
     expect(acp).toContain("}, engineJob(hostPowerOptions), undefined, threadId);"); // envfix c0f4afed4
     // Antigravity: the turn and the helper prompt pass engineJob() on every OS; Pi's turn too.
-    expect(antigravity).toContain("engineJob({ noLimits: noLimits(), powerSession })");
+    expect(antigravity).toContain("engineJob({ noLimits: noLimits(), powerSession, ownerTurn: turn.hostPowerOwnerTurn === true })");
     expect(antigravity.match(/engineJob\(/g)!.length).toBeGreaterThanOrEqual(2);
-    expect(pi).toContain("}, engineJob({ noLimits: (turn.permissionNow?.() ?? turn).noLimits === true, powerSession }), undefined, threadId);"); // envfix c0f4afed4
+    expect(pi).toContain("}, engineJob({ noLimits: (turn.permissionNow?.() ?? turn).noLimits === true, powerSession, ownerTurn: turn.hostPowerOwnerTurn === true }), undefined, threadId);"); // envfix c0f4afed4
     // The block does not read the channel flag, and this phase does not edit auto-approve.ts.
     expect(source("host-power.ts")).not.toContain("fullAccessChannelMessages");
   });
@@ -172,8 +190,8 @@ describe("reuse (section 7)", () => {
       expect(hostPowerKeyField({ posixHostPower: false })).toEqual({});
       expect(hostPowerKeyField()).toEqual({ hostPower: 1 });
     });
-    expect(source("drivers/claude.ts")).toContain("...hostPowerKeyField({ posixHostPower: false }),");
-    expect(source("drivers/codex.ts")).toContain("...hostPowerKeyField({ posixHostPower: false }),");
+    expect(source("drivers/claude.ts")).toContain("...hostPowerKeyField({ posixHostPower: false, ownerTurn: turn.hostPowerOwnerTurn === true }),");
+    expect(source("drivers/codex.ts")).toContain("...hostPowerKeyField({ posixHostPower: false, ownerTurn: turn.hostPowerOwnerTurn === true }),");
     expect(source("drivers/acp/core.ts")).toContain("...(engineWrapsHostPower(hostPowerOptions) ? [{ hostPower: 1 }] : []),");
   });
 });
@@ -891,6 +909,21 @@ describe("Windows privilege removal (section 6)", () => {
     // The job flags are unchanged and no UI-limited job is made.
     const native = readFileSync(new URL("../native/engine-exclusion/exclusion.c", import.meta.url), "utf8");
     expect(native).not.toContain("JOB_OBJECT_UILIMIT_EXITWINDOWS");
+  });
+
+  it("simulated Windows: the owner's own turn is not refused for a failed drop (OVERREACH #5); a guest's is", async () => {
+    resetShutdownDropForTests();
+    withAddon({ dropShutdownPrivileges: () => ({ ok: false, step: "adjust", error: 5 }) });
+    const errors: NodeJS.ErrnoException[] = [];
+    const owner = asPlatform("win32", () => spawnCli(process.execPath, ["-e", ""], { cwd: fixtureBotFolder(), stdio: ["pipe", "pipe", "pipe"] }, engineJob({ ownerTurn: true })));
+    owner.on("error", (error) => errors.push(error));
+    await new Promise((resolve) => owner.on("close", resolve));
+    expect(hostPowerRefused(owner)).toBe(false);
+    expect(errors.map((error) => error.code)).not.toContain(HOST_POWER_CODE);
+    const guest = asPlatform("win32", () => spawnCli(process.execPath, ["-e", ""], { cwd: fixtureBotFolder(), stdio: ["pipe", "pipe", "pipe"] }, engineJob()));
+    guest.on("error", () => {});
+    await new Promise((resolve) => guest.on("close", resolve));
+    expect(hostPowerRefused(guest)).toBe(true);
   });
 
   it("simulated Windows: a failed drop refuses the engine launch (no pid, EPOWER, the sentence); non-engine spawns are not refused", async () => {
@@ -1742,8 +1775,8 @@ describe("environment gap: the turn runs without the block (1.0.9)", () => {
 
   it("the drivers the block does not wrap are exactly the ones that pass posixHostPower false", () => {
     expect([...HOST_POWER_UNWRAPPED_DRIVERS].sort()).toEqual(["claudeAgent", "codex", "fuigoAgent"]);
-    expect(source("drivers/claude.ts")).toContain("engineJob({ posixHostPower: false })");
-    expect(source("drivers/codex.ts")).toContain("engineJob({ posixHostPower: false })");
+    expect(source("drivers/claude.ts")).toContain("engineJob({ posixHostPower: false");
+    expect(source("drivers/codex.ts")).toContain("engineJob({ posixHostPower: false");
     expect(source("drivers/acp/core.ts")).toContain('{ posixHostPower: support.driverKind !== "fuigoAgent",');
     expect(source("index.ts")).toContain("!HOST_POWER_UNWRAPPED_DRIVERS.has(instance.driverKind) && hostPowerGapNoticeDue(");
   });

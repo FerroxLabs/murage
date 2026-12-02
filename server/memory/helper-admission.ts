@@ -84,12 +84,16 @@ export function withHelperGrant<T>(ceiling:number,fn:()=>T,db?:DatabaseSync,rese
  try{return withBgGrant({...ticket,bytes:helperAdmissionTestHooks.capBytes??ceiling,...finishCheckpoint?{expiresAt:Number.MAX_SAFE_INTEGER}:{}},fn,db);}
  finally{availableUsed+=ioGrantSnapshot().usedBytes;}
 }
-export function withHelperBoot<T>(fn:()=>T):T {
+/** `resume` (q1024-recallreader): an error it accepts leaves the start's ticket unsettled, with what was used counted, so the open that
+ * is made again after the main process answered (index.ts create, the set-aside ask) writes under the same ticket and not under none. */
+export function withHelperBoot<T>(fn:()=>T,resume?:(error:unknown)=>boolean):T {
  if(!boot)return fn();
  finishModuleBoot();
  const ticket=boot;boot=undefined;
+ let kept=false;
  try{return withBgGrant({...ticket,bytes:Math.max(0,ticket.bytes-bootUsed)},fn);}
- finally{carrier?.settle(ticket,bootUsed+ioGrantSnapshot().usedBytes);}
+ catch(error){kept=resume?.(error)===true;throw error;}
+ finally{if(kept){bootUsed+=ioGrantSnapshot().usedBytes;boot=ticket;}else carrier?.settle(ticket,bootUsed+ioGrantSnapshot().usedBytes);}
 }
 export function stopHelperAdmission():void {
  if(available){carrier?.settle(available,availableUsed);available=undefined;availableUsed=0;}

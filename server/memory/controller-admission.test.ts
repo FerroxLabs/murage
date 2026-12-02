@@ -12,7 +12,6 @@ import { ioBudget, writeStatementCount } from "../io-budget.ts";
 import { forgetExclusionAddon } from "../engine-exclusion.ts";
 import { checkpointCeiling, commitCeiling, ioGrantSnapshot, ioMeterPageSize, resetIoMeterForTest } from "../io-meter.ts";
 import { appendMessage } from "../message-db.ts";
-import { stopSearchIndex } from "../message-search-index.ts";
 import { stopWalMaintenance } from "../wal-maintenance.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 import { setMemoryMode } from "./repository.ts";
@@ -45,7 +44,7 @@ beforeEach(async()=>{
  closeDatabase();removeTempDirSync(DATA_DIR);mkdirSync(DATA_DIR,{recursive:true});setMemoryMode("capture");
  // The ledger clock below is controlled. Real-clock worker threads must
  // finish before it replaces the process reader; native VFS grants stay real.
- await stopWalMaintenance();await stopSearchIndex();
+ await stopWalMaintenance();
  // The train separates pacing samples from admission's native clock. Both
  // readers must use the fixture minute; advancing only pacing cannot rotate grants.
  at=0;const read=()=>({at,fsWriteBlocks:0,cpuMicros:0});

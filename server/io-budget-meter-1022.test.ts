@@ -87,7 +87,8 @@ it("W-UNNAMED-OS-PROD: bytes the OS counted that no meter saw, beside the health
   nextMinute();
   // a write outside every Murage meter (raw node:fs, not counted-fs: as a native library or a non-routed writer would), flushed to disk
   const fd = openSync(join(disk, "outside-the-meter.bin"), "w");
-  try { for (let i = 0; i < 48; i++) rawWriteSync(fd, Buffer.alloc(64 * 1024, i & 255)); fsyncSync(fd); } finally { closeSync(fd); }
+  // (6 MiB: over the 4 MiB idle bar, MAIN-RULING 2026-11-30T20:14:18Z; was 48 x 64 KiB = 3 MiB against 1)
+  try { for (let i = 0; i < 96; i++) rawWriteSync(fd, Buffer.alloc(64 * 1024, i & 255)); fsyncSync(fd); } finally { closeSync(fd); }
   healthAppend(800);
   const verdict = nextMinute();
   expect(verdict?.tripped).toBe(true);

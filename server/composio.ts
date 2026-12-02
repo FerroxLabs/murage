@@ -5,7 +5,7 @@ import { channelReplyLanguage, channelReplyPacks } from "./channels/reply-text.t
 // still hold a Worker identity, the legacy broker until it is claimed). No key
 // a person typed in is ever read here: a stored own key stays on disk, unused.
 import { toolSlugsOf, withScopeHint, type ScopeRoute } from "./connector-scope-hint.ts";
-import { composioFetch, composioAdmissionStatus, retryComposioRecovery, configureComposioLifecycle, applyComposioAdmissionStatus, resetComposioLifecycleForTests } from "./composio-lifecycle.ts";
+import { composioFetch, asOwnerClick, composioAdmissionStatus, retryComposioRecovery, mintMissingComposioToken, configureComposioLifecycle, applyComposioAdmissionStatus, resetComposioLifecycleForTests } from "./composio-lifecycle.ts";
 import { withForeignTimesNote } from "./connector-time-note.ts";
 import { ownerTimeZone } from "./owner-time-zone.ts";
 import { DATA_DIR, type AppConfig } from "./config.ts";
@@ -74,6 +74,8 @@ import {
   hasInventory,
   invalidateInventory,
   rekeyInventory,
+  inventoryIsFresh,
+  inventoryScope,
   inventoryVersion,
   peekInventory,
   readInventory,
@@ -138,7 +140,7 @@ const connectorServiceSchema = z.object({
     expiresAt: z.number().finite().optional(),
   })).optional(),
 });
-const connectorServicesResponseSchema = z.object({ services: z.record(z.string(), connectorServiceSchema).optional() });
+const connectorServicesResponseSchema = z.object({ services: z.record(z.string(), connectorServiceSchema).optional(), complete: z.boolean().optional() });
 const removalResponseSchema = z.object({ removed: z.number() });
 const authUrlResponseSchema = z.object({ url: z.string().optional() });
 
@@ -395,6 +397,7 @@ export function resetManagedBrokerState(): void {
   idleProbeAt.clear();
   fluxReadiness = null;
   fluxReadinessProbe = null;
+  missingTokenMintAt = 0;
   fluxAccountStatus = null;
   fluxAccountStatusFailure = null;
   resetComposioLifecycleForTests();
@@ -731,8 +734,9 @@ function healReadiness(url: string): void {
  * per negative TTL. A connector MOUNT passes `{ turn: true, mount: true }`: it
  * joins a probe already running (the same promise, so no second probe) for at
  * most FLUX_MOUNT_WAIT_CAP_MS, then proceeds with whatever state exists. */
-export async function primeBrokerReadiness(options: { turn?: boolean; mount?: boolean; waitMs?: number } = {}): Promise<void> {
+export async function primeBrokerReadiness(options: { turn?: boolean; mount?: boolean; waitMs?: number; mint?: boolean } = {}): Promise<void> {
   await primeDevFluxToken(options);
+  await mintMissingFluxToken(options);
   const candidate = fluxBrokerCandidate();
   if (!candidate) return;
   if (admissionFor("health").outcome === "held") return;
@@ -754,6 +758,26 @@ export async function primeBrokerReadiness(options: { turn?: boolean; mount?: bo
   const settled = probe.promise.finally(() => { if (fluxReadinessProbe === probe) fluxReadinessProbe = null; });
   if (options.turn && lastReady) { void settled.catch(() => {}); return; }
   await settled;
+}
+
+/** At most one ask per this long for a token the desktop failed to mint. */
+export const MISSING_TOKEN_MINT_GAP_MS = 60_000;
+let missingTokenMintAt = 0;
+let missingTokenMint: Promise<void> | null = null;
+/** The desktop told us the Flux broker is on but holds no token (its launch
+ * mint failed, or the failure was kept). A connector route (Refresh, the
+ * catalog, a page open) asks the desktop to mint now; the new token comes back
+ * on the private port and replaces the missing one in this running engine, no
+ * restart. Only an owner-driven connector route asks (`mint: true`); a turn, the
+ * background health pass and a bot's connect-app card never do, and one ask runs
+ * at a time (#29). */
+async function mintMissingFluxToken(options: { turn?: boolean; mint?: boolean }): Promise<void> {
+  if (options.turn || options.mint !== true || managedFluxAccess !== null || !managedFluxBrokerUrl || managedTokenError === "token_taken_over") return;
+  if (missingTokenMint) return missingTokenMint;
+  if (Date.now() - missingTokenMintAt < MISSING_TOKEN_MINT_GAP_MS) return;
+  missingTokenMintAt = Date.now();
+  missingTokenMint = mintMissingComposioToken().then(() => {}, () => {}).finally(() => { missingTokenMint = null; });
+  return missingTokenMint;
 }
 
 /** Forget the readiness answer; the next primed request probes again. */
@@ -1068,8 +1092,11 @@ function ownKeyRetired(cfg: AppConfig): boolean {
 
 /** The connected-apps facts every panel response carries. `fluxConfigured`
  * is a boolean only; the Flux key never leaves the server. */
-export function connectorPanelFields(cfg: AppConfig, fluxIsConfigured: boolean) {
+export function connectorPanelFields(cfg: AppConfig, fluxIsConfigured: boolean, scoped = false) {
   return {
+    // Names the owner incarnation the list belongs to. Non-null only on an answer that carries the owner's own
+    // list (`scoped`, never minted here); everywhere else null = "the server could not say", never "a new owner".
+    inventoryScope: scoped ? scopeOfHeldList(cfg) : null,
     broker: connectionBroker(cfg),
     migration: connectorMigration(cfg),
     fluxConfigured: fluxIsConfigured,
@@ -1078,6 +1105,11 @@ export function connectorPanelFields(cfg: AppConfig, fluxIsConfigured: boolean) 
     ownKeyRetired: ownKeyRetired(cfg),
     admission: composioAdmissionStatus(),
   };
+}
+
+function scopeOfHeldList(cfg: AppConfig): string | null {
+  const owner = inventoryOwner(cfg);
+  return owner ? inventoryScope(owner) : null;
 }
 
 // Adapted from upstream52cd9563. Credentials are hashed, never duplicated in
@@ -1157,6 +1189,14 @@ export function connectorAvailability(
 ): ConnectorAvailability {
   if (configured(cfg)) return "configured";
   return storeState === "unavailable" ? "unreadable" : "unconfigured";
+}
+
+const STORE_CAUSES = ["locked", "denied", "missing", "timeout", "corrupt", "unknown"] as const;
+export type CredentialStoreCause = typeof STORE_CAUSES[number];
+
+/** Why the desktop shell could not read credentials.bin, from a closed set; never the raw OS text. */
+export function credentialStoreCause(raw: string | undefined = process.env.MURAGE_CREDENTIAL_STORE_CAUSE): CredentialStoreCause {
+  return (STORE_CAUSES as readonly string[]).includes(raw ?? "") ? raw as CredentialStoreCause : "unknown";
 }
 
 /** Why THIS turn does or does not carry the user's connected apps.
@@ -2394,7 +2434,17 @@ export async function relayConnectedAppCall(
     if (slugs.length) await checkIdleConnectorHealth(cfg, slugs);
     beforeDispatch?.();
   }
-  const blocked = reconnectAppsForCall(cfg, payload);
+  let blocked = reconnectAppsForCall(cfg, payload);
+  // A mark can outlive the fix (reconnected elsewhere): when this call's rows are blocked and the list is not fresh,
+  // ask once, bounded, and decide again. A failed refresh never becomes "sign in again".
+  let refreshFailed = false;
+  if (blocked.length) {
+    const owner = inventoryOwner(cfg);
+    if (owner && !inventoryIsFresh(owner)) {
+      refreshFailed = !(await refreshForMarkedCall(cfg, owner));
+      if (!refreshFailed) blocked = reconnectAppsForCall(cfg, payload);
+    }
+  }
   if (!blocked.length && !appsNeedingReconnect(cfg).some(app => app.slug === "shopify")) shopifyReconnectShown.delete(inventoryOwner(cfg) ?? "none");
   if (blocked.length) {
     if (options.noLimits) {
@@ -2410,7 +2460,9 @@ export async function relayConnectedAppCall(
         for (const account of accountsForRow(owner, slug, row)) {
           if (!incident.accounts.some(failed => failed.id === account.id)) continue;
           failedRows.add(row.index);
-          lines.set(JSON.stringify([slug, account.id]), `Reconnect ${reconnectLabel(slug)} (${account.alias ?? account.id}) in App Settings → Connections → Connected apps.`);
+          lines.set(JSON.stringify([slug, account.id]), refreshFailed
+            ? `${reconnectLabel(slug)} (${account.alias ?? account.id}): ${INVENTORY_UNAVAILABLE_LINE}`
+            : `Reconnect ${reconnectLabel(slug)} (${account.alias ?? account.id}) in App Settings → Connections → Connected apps.`);
         }
       }
       const note = [...lines.values()].join("\n");
@@ -2434,17 +2486,19 @@ export async function relayConnectedAppCall(
       }
       return { ...textReply(action.id, note), delivery: "not-sent" };
     }
+    if (refreshFailed) return { ...textReply(action.id, blocked.map(slug => `${reconnectLabel(slug)}: ${INVENTORY_UNAVAILABLE_LINE}`).join("\n"), true), delivery: "not-sent" };
     const reconnectMessage = reconnectFailureText(blocked);
     announceReconnect(cfg, blocked, reconnectMessage, options.onReconnect);
     return { ...textReply(action.id, reconnectMessage + reconnectPromptFor(blocked.map(reconnectLabel)), true), delivery: "not-sent" };
   }
-  const waitMs = Math.max(0, Math.min(options.waitMs ?? CONNECTED_APP_ACTION_TIMEOUT_MS, CONNECTED_APP_ACTION_TIMEOUT_MS));
+  // a timer past 2^31 ms would fire at once
+  const waitMs = Math.min(2_147_483_647, Math.max(0, options.waitMs ?? CONNECTED_APP_ACTION_TIMEOUT_MS));
   // Identity is the tool and its effect-bearing arguments; the model's
   // commentary (`thought`, step labels) changes on every retry and is left out.
   const key = operationKey(connectedAppToolId(action.name), connectedAppEffectArgs(action.args));
   // Only a call whose every action is a verified read runs fresh each time;
-  // writes, unknown tools, mixed batches and code tools keep the one-send guard.
-  const fresh = options.noLimits === true || classifyConnectedAppCall(action.name, action.args) === "read"
+  // Writes, unknown tools, mixed batches and code tools keep the one-send guard at every permission level.
+  const fresh = classifyConnectedAppCall(action.name, action.args) === "read"
     // A direct provider read names its entire operation too. It must be able
     // to verify recovery immediately rather than replaying a cached auth error.
     || isVerifiedReadTool(connectedAppToolId(action.name));
@@ -2557,8 +2611,12 @@ function inventoryOwner(_cfg: AppConfig): string | null {
   return access ? backendFingerprint("inventory-managed", access.url, access.token) : null;
 }
 
-function loadInventory(cfg: AppConfig, owner: string, signal?: AbortSignal): () => Promise<InventoryServices> {
-  return async () => {
+function loadInventory(cfg: AppConfig, owner: string, signal?: AbortSignal, ownerClicked = false): () => Promise<InventoryServices> {
+  const load = (): Promise<InventoryServices> => loadInventoryOnce(cfg, owner, signal);
+  return ownerClicked ? () => asOwnerClick(load) : load;
+}
+function loadInventoryOnce(cfg: AppConfig, owner: string, signal?: AbortSignal): Promise<InventoryServices> {
+  return (async () => {
     const version = inventoryVersion(owner);
     // A background refresh re-checks the broker first, so an outage that has
     // ended is noticed without anyone opening a panel.
@@ -2606,7 +2664,7 @@ function loadInventory(cfg: AppConfig, owner: string, signal?: AbortSignal): () 
       withAppHealth(cfg, owner, services);
     });
     return services;
-  };
+  })();
 }
 
 /** Why an inventory read opened an incident: a row that is not active, alone or right after a failed call. */
@@ -2744,6 +2802,19 @@ export function scheduledConnectorToolkits(cfg: AppConfig, routines: readonly { 
   return owner ? connectorHealthStore().scheduledToolkits(owner, routines, now) : [];
 }
 
+const INVENTORY_UNAVAILABLE_LINE = "Murage can't reach the connected-apps service right now, so it can't tell whether this sign-in still works. Nothing was sent. Try again in a moment.";
+
+/** One bounded fresh read for a call whose rows are marked. False when the answer is not a new one: the service is
+ * backing off or did not answer inside the bound (`revalidating`), or the read threw. */
+async function refreshForMarkedCall(cfg: AppConfig, owner: string): Promise<boolean> {
+  try {
+    const read = await readInventory(owner, loadInventory(cfg, owner), { fresh: true, waitMs: 3_000, boundFresh: true });
+    return read.services !== null && !read.revalidating;
+  } catch {
+    return false;
+  }
+}
+
 /** Guard and attribution resolve precisely the same normalized accounts. */
 function reconnectAppsForCall(cfg: AppConfig, payload: JsonValue): string[] {
   const request = payload as { params?: { name?: string; arguments?: unknown } };
@@ -2783,7 +2854,7 @@ export async function connectedInventory(cfg: AppConfig, options: InventoryReadO
 async function readConnectedInventory(cfg: AppConfig, options: InventoryReadOptions & { signal?: AbortSignal } = {}): Promise<InventoryRead> {
   const owner = inventoryOwner(cfg);
   if (!owner) throw new Error(BROKER_UNAVAILABLE);
-  const read = await readInventory(owner, loadInventory(cfg, owner, options.signal), { waitMs: 3_000, ...options });
+  const read = await readInventory(owner, loadInventory(cfg, owner, options.signal, options.ownerClicked), { waitMs: 3_000, ...options });
   if (options.signal?.aborted || inventoryOwner(cfg) !== owner) throw new Error("Stale inventory check");
   return read.services ? { ...read, services: withAppHealth(cfg, owner, read.services, !read.revalidating) } : read;
 }
@@ -2797,14 +2868,15 @@ export type PanelInventory =
  * broker call before its first paint) and refreshes behind it; only a first
  * ever open, or the panel's own Retry (`force`), waits, and then for at most
  * three seconds. */
-export async function connectedPanelInventory(cfg: AppConfig, options: { force?: boolean } = {}): Promise<PanelInventory> {
+export async function connectedPanelInventory(cfg: AppConfig, options: { force?: boolean; ownerClick?: boolean } = {}): Promise<PanelInventory> {
   noteConnectorUse();
   const owner = inventoryOwner(cfg);
   const remembered = owner !== null && hasInventory(owner);
-  if (!remembered || options.force) await primeBrokerReadiness();
+  if (!remembered || options.force) await primeBrokerReadiness({ mint: true });
   const availability = connectorAvailability(cfg);
   if (!remembered && availability !== "configured") return { kind: "unavailable", availability };
-  return { kind: "ok", read: await connectedInventory(cfg, { force: options.force }) };
+  // `ownerClick` is the owner's own Refresh or Retry press (the route's ?click=1), not an automatic reload: it goes past an upstream backoff, but not past a 429 or a Retry-After.
+  return { kind: "ok", read: await connectedInventory(cfg, { force: options.force, ownerClicked: options.force && options.ownerClick }) };
 }
 
 /** The slugs the owner holds a connection on, from what is remembered (no broker call). The catalog never hides these as duplicates. */
@@ -2816,10 +2888,32 @@ export function rememberedConnectedSlugs(cfg: AppConfig): Set<string> | null {
   return new Set(Object.entries(held).filter(([, state]) => state.connected || state.accounts?.length).map(([slug]) => slug));
 }
 
+/** F11-V3: the connected account ids per toolkit from what is remembered (no broker call); null when unknown. A service flagged as needing sign-in again lists none. Only the plain-name tool rows read it. */
+export function rememberedConnectedAccounts(cfg: AppConfig): Record<string, string[]> | null {
+  const owner = inventoryOwner(cfg);
+  if (!owner || !hasInventory(owner)) return null;
+  const held = peekInventory(owner);
+  if (held === null) return null;
+  return Object.fromEntries(Object.entries(held).map(([slug, state]) => [slug, state.needsReconnect ? [] : (state.accounts ?? []).map((account) => account.id)]));
+}
+
 /** True when a connected-apps list is already remembered, so a view can show it without a broker call. */
 export function hasRememberedConnected(cfg: AppConfig): boolean {
   const owner = inventoryOwner(cfg);
   return owner !== null && hasInventory(owner);
+}
+
+/** The remembered inventory without any read (for the synchronous list scope). */
+export function rememberedInventory(cfg: AppConfig): Record<string, ConnectorServiceState> | null {
+  const owner = inventoryOwner(cfg);
+  return owner === null ? null : peekInventory(owner);
+}
+
+/** What the relay checks a levels bot's account against: the remembered inventory, with one awaited read when nothing is remembered. */
+export async function relayInventory(cfg: AppConfig): Promise<Record<string, ConnectorServiceState> | null> {
+  const owner = inventoryOwner(cfg);
+  if (owner === null) return null;
+  return peekInventory(owner) ?? await connectedServices(cfg).catch(() => null);
 }
 
 /** The inventory for a view or a count: one shared, single-flight read. Waits
@@ -2866,13 +2960,19 @@ function connectionsRemoved(): void {
  * the cached readers below are what views use.
  */
 async function fetchConnectedServices(cfg: AppConfig): Promise<Record<string, ConnectorServiceState>> {
+  return (await fetchConnectedInventory(cfg)).services;
+}
+
+/** One broker round trip. `complete` is true only when the broker says the account sweep finished: an answer without the
+ * flag (older broker) or with `complete: false` may omit accounts, so it never reads as the whole list. */
+async function fetchConnectedInventory(cfg: AppConfig): Promise<{ services: Record<string, ConnectorServiceState>; complete: boolean }> {
   if (activeBroker(cfg)) {
     const response = await brokerRequest(cfg, "/v1/connectors/connected");
     if (!response.ok) await throwStatusFailure(response, "managed inventory");
     const body = connectorServicesResponseSchema.parse(await response.json());
     // A 200 without a services map is not an inventory: it must never read as "nothing connected" (bot calls free/busy r1).
     if (!body.services) throw new Error("Connected-app inventory answer had no services list");
-    return Object.fromEntries(
+    const services = Object.fromEntries(
       Object.entries(body.services).map(([slug, state]) => [slug, {
         connected: state.connected,
         pending: state.pending ?? false,
@@ -2882,8 +2982,17 @@ async function fetchConnectedServices(cfg: AppConfig): Promise<Record<string, Co
         ...(state.createdAt ? { createdAt: state.createdAt } : {}),
       }]),
     );
+    return { services, complete: body.complete === true };
   }
   throw new Error(BROKER_UNAVAILABLE);
+}
+
+/** A fresh, uncached read for a save that must know the list is whole (levels Keep current apps). */
+export async function connectedServicesSettled(cfg: AppConfig): Promise<{ services: Record<string, ConnectorServiceState>; settled: boolean; complete: boolean }> {
+  const owner = inventoryOwner(cfg);
+  if (!owner) throw new Error(BROKER_UNAVAILABLE);
+  const read = await fetchConnectedInventory(cfg);
+  return { services: await withAppHealth(cfg, owner, read.services, read.complete), settled: true, complete: read.complete };
 }
 
 export async function connectionStatus(cfg: AppConfig, slugs: string[]) {

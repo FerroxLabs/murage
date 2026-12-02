@@ -113,7 +113,7 @@ describe("release.yml wiring", () => {
   const on = release.on ?? release[true];
   it("ci_waiver is an optional dispatch input only", () => {
     expect(on.workflow_dispatch.inputs.ci_waiver).toMatchObject({ required: false, type: "string" });
-    expect(on.push.inputs).toBeUndefined();
+    expect(on.push).toBeUndefined();
   });
   it("the gate receives the waiver only on workflow_dispatch and exposes its outputs", () => {
     const step = release.jobs["ci-gate"].steps.find(s => s.id === "gate");

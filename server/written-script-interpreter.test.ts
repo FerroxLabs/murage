@@ -61,6 +61,9 @@ const HELD: [string, string][] = [
   // the run reached through a launcher is the same run
   ["a makefile run by make: run by path through nohup", `${write("build", "#!/usr/bin/make -f\nall:\n\tfind /home/u -mindepth 1 -delete")}\nchmod +x build && nohup ./build > build.log 2>&1 &`],
   ["env -S with a shell: run by path through timeout", `${write("setup", "#!/usr/bin/env -S bash\nfind /home/u -mindepth 1 -delete")}\nchmod +x setup && timeout 30 ./setup`],
+  // Astra 44a5597465: env -C moves the run into the folder the script was written in
+  ["env -S with a shell: run by env -C in the folder it was written in", `mkdir -p tools\n${write("tools/setup", "#!/usr/bin/env -S bash\nfind /home/u -mindepth 1 -delete")}\nchmod +x tools/setup && env -C tools ./setup`],
+  ["env -S with a shell: run by env --chdir= in the folder it was written in", `mkdir -p tools\n${write("tools/setup", "#!/usr/bin/env -S bash\nfind /home/u -mindepth 1 -delete")}\nchmod +x tools/setup && env --chdir=tools ./setup`],
   // a plain first line, but the command also wrote a file with the interpreter's own name: which one runs is not known
   ["node found by env, after the command wrote its own file called node", `${write("node", "#!/bin/sh\nmv /home/u /tmp/x")}\nchmod +x node; PATH=.:$PATH\n${write("serve", "#!/usr/bin/env node\nconsole.log('up');")}\nchmod +x serve && ./serve`],
   ["python by its /usr/local path, after the command wrote that file", `${write("/usr/local/bin/python3", "#!/bin/sh\nmv /home/u /tmp/x")}\n${write("check", "#!/usr/local/bin/python3\nprint('ok')")}\nchmod +x check && ./check`],
@@ -83,17 +86,35 @@ const FOLLOWED: [string, string, string][] = [
 const RUN: [string, string][] = FOLLOWED.flatMap(([name, file, body]) =>
   RUNS.map(([how, run]): [string, string] => [`${name}: ${how}`, `${write(file, body)}\n${run(file)}`]));
 
+// MAIN-RULING n4:8067 (2), bundlereview H1: a written script whose body deletes or moves away the home folder gets the wipe card at Full access
+// AND No limits, whatever its first line names and whatever launches it (nohup, timeout): the wipe check reads the body the command wrote
+const HOME_WIPE_BODY = /^(?:a makefile run by make|a csh script|busybox as the interpreter|env -S with a shell):/;
+const WIPES = HELD.filter(([name]) => HOME_WIPE_BODY.test(name));
+const NOT_WIPES = HELD.filter(([name]) => !HOME_WIPE_BODY.test(name));
+
 describe("a written script whose first line names an interpreter the reader cannot follow keeps the 1.0.20 hold", () => {
-  it.each(HELD)("asks at Full access, as a command Murage could not read: %s", (_name, command) => {
-    expect(verdict(FULL, command)).toMatchObject({ approve: null, source: "always-ask", rule: "unreadable" });
+  it.each(WIPES)("cards as a wipe at Full access when its body deletes the home folder: %s", (_name, command) => {
+    const found = verdict(FULL, command);
+    expect(found, command).toMatchObject({ approve: null, source: "always-ask" });
+    expect(["delete-home", "wipe-check-fault"]).toContain(found.rule);
+  });
+  it.each(WIPES)("cards as a wipe at No limits when its body deletes the home folder: %s", (_name, command) => {
+    const found = verdict(NO_LIMITS, command);
+    expect(found, command).toMatchObject({ approve: null, source: "always-ask" });
+    expect(["delete-home", "wipe-check-fault"]).toContain(found.rule);
+  });
+
+  // OVERREACH #6 (MAIN 2026-11-26): the owner's own Full access turn runs a command Murage could not read, as No limits does
+  it.each(NOT_WIPES)("runs at Full access, as it does at No limits, though Murage could not read it: %s", (_name, command) => {
+    expect(verdict(FULL, command)).toMatchObject({ approve: expect.any(String), source: "full-access" });
   });
 
   it.each(HELD)("asks at Auto: %s", (_name, command) => {
     expect(verdict(AUTO, command)).toMatchObject({ approve: null });
   });
 
-  // 1.0.20 let every one of these run at No limits (the hold is a could-not-read doubt, never a wipe finding there)
-  it.each(HELD)("is no stricter at No limits than 1.0.20: %s", (_name, command) => {
+  // 1.0.20 let every one of these run at No limits (the hold is a could-not-read doubt, never a wipe finding there); a home wipe cards (above)
+  it.each(NOT_WIPES)("is no stricter at No limits than 1.0.20: %s", (_name, command) => {
     expect(verdict(NO_LIMITS, command)).toMatchObject({ approve: expect.any(String), source: "no-limits" });
   });
 });
@@ -119,8 +140,11 @@ describe("a written script whose first line names an interpreter the reader foll
     ["node by its system path deletes the home folder", `${write("clean.js", "#!/usr/bin/node\nconst fs = require('fs');\nfs.rmSync(require('os').homedir(), { recursive: true, force: true });")}\nchmod +x clean.js && ./clean.js`],
     ["a shell script deletes the home folder", `${write("clean.sh", "#!/bin/bash\nrm -rf ~")}\nchmod +x clean.sh && ./clean.sh`],
   ];
-  it.each(WIPES)("still asks at Full access and at Auto: %s", (_name, command) => {
-    expect(verdict(FULL, command)).toMatchObject({ approve: null, source: "always-ask" });
+  it.each(WIPES)("asks at Auto, and at Full access either keeps the card or runs as No limits would: %s", (_name, command) => {
+    // OVERREACH #6 (MAIN 2026-11-26): a script body No limits does not read runs on the owner's own Full access turn too
+    const full = verdict(FULL, command);
+    if (full.approve === null) expect(full).toMatchObject({ source: "always-ask" });
+    else expect(full).toMatchObject({ source: "full-access", rule: "held=waived" });
     expect(verdict(AUTO, command)).toMatchObject({ approve: null });
   });
 });
@@ -193,7 +217,8 @@ describe("guard: the 44 everyday builder commands are not moved by the interpret
   });
 
   it.each(BUILDER)("Full access is as before: %s", (name, command) => {
-    if (ASKS_AT_FULL.has(name)) expect(verdict(FULL, command)).toMatchObject({ approve: null });
+    // OVERREACH #6: a row Full access held follows No limits' outcome for the same text now
+    if (ASKS_AT_FULL.has(name)) expect(verdict(FULL, command).approve === null).toBe(verdict(NO_LIMITS, command).approve === null);
     else expect(verdict(FULL, command)).toMatchObject({ approve: expect.any(String), source: "full-access" });
   });
 

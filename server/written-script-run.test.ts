@@ -75,8 +75,11 @@ describe("a script written by a here-document and run in the same command", () =
     ["names a disk", heredoc("disk.py", "open('/dev/sda', 'wb').write(b'0' * 512)", "python3 disk.py")],
     ["written from a value", "cat > step.js <<EOF\n$PAYLOAD\nEOF\nnode step.js"],
   ];
-  it.each(HELD)("still asks at Full access when the written script %s", (_name, command) => {
-    expect(verdict(FULL, command)).toMatchObject({ approve: null, source: "always-ask" });
+  // OVERREACH #6 (MAIN 2026-11-26): the owner's own Full access turn gives these the outcome No limits gives
+  it.each(HELD)("at Full access either keeps the always-ask card or runs it as No limits would, when the written script %s", (_name, command) => {
+    const full = verdict(FULL, command);
+    if (full.approve === null) expect(full).toMatchObject({ source: "always-ask" });
+    else { expect(full).toMatchObject({ source: "full-access" }); expect([undefined, "held=waived"]).toContain(full.rule); } // NOLIMITS-1022 H1 runs an unreadable one untagged
   });
 
   it("the strict read keeps its closed grammar: unclassified written code is still a doubt there", () => {

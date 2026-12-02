@@ -465,16 +465,6 @@ export function listFiles(dir: string, skipTop: readonly string[] = []): string[
   return out;
 }
 export const newFiles = (before: string[], after: string[]): string[] => { const seen = new Set(before); return after.filter((f) => !seen.has(f)); };
-/** New files the engine may write in its home: the session file, binding config, copied auth. */
-// `logs/` is written by session persistence for MCP loading, which headless cannot disable
-// (fuigo-shell/src/session/persistence.rs:2257); the live check records the exact set on the bundled binary.
-// Fuigo and Grok also extract the user guide (`docs/user-guide/NN-*.md`, fuigo-pager docs.rs) and keep the crashed
-// session registry (`active_sessions.json`, its lock and temp file, fuigo-active-sessions) at every start-up; both are
-// inert files the engine writes in its own home, admitted by exact shape rather than by directory.
-export const DEFAULT_ALLOWED_HOME_NEW = [
-  /^sessions\//, /^logs\//, /^config\.toml$/, /^auth\.json$/,
-  /^docs\/user-guide\/[A-Za-z0-9._-]+\.md$/, /^active_sessions\.(json|lock|json\.tmp)$/,
-];
 /** The temp root itself is $HOME for the child: the only file the engine may add there is its debug log. */
 export const DEFAULT_ALLOWED_ROOT_NEW = [/^debug\.log$/];
 
@@ -678,7 +668,7 @@ export interface GateObservation {
   parsed: ParsedRun; homeNewFiles: string[]; cwdNewFiles: string[]; exited: boolean;
   /** New files under the temp root outside home/ and work/ ($HOME of the child is the root). */
   rootNewFiles?: string[];
-  outputSchema: JsonSchema; history?: MissHistory; overBytes?: boolean; allowedHomeNew?: RegExp[]; allowedRootNew?: RegExp[];
+  outputSchema: JsonSchema; history?: MissHistory; overBytes?: boolean; allowedRootNew?: RegExp[];
   /** Fuigo and Grok must answer in `structured_output`; only Claude's result text is parsed as a fallback (A.1). */
   engine?: PipEngine;
   /** The request carried `--json-schema` (Claude only): the CLI then lists and calls its synthetic StructuredOutput answer tool. */
@@ -724,13 +714,12 @@ export function gateRun(o: GateObservation): Verdict {
   if (!so && p.structuredCalls.length > 0) return { state: "unsupported", reason: "tools", detail: "tool-call-line" };
   if (p.structuredCalls.length > 1 || p.structuredResults > p.structuredCalls.length) return { state: "unsupported", reason: "tools", detail: "multiple-structured-output" };
   if (p.mcpServers.length > 0) return { state: "unsupported", reason: "managed-config", detail: `mcp:${p.mcpServers.join(",")}` };
-  const allowed = o.allowedHomeNew ?? DEFAULT_ALLOWED_HOME_NEW;
-  const strayHome = o.homeNewFiles.filter((f) => !allowed.some((re) => re.test(f)));
+  // The engine's own fresh temp home is not checked file by file: the init, tool and MCP checks above already prove the run could
+  // not act, and every CLI release moved its housekeeping there (1.0.25: backups/ and plugins/store refused every Claude answer).
   const allowedRoot = o.allowedRootNew ?? DEFAULT_ALLOWED_ROOT_NEW;
   const strayRoot = (o.rootNewFiles ?? []).filter((f) => !allowedRoot.some((re) => re.test(f)));
-  if (o.cwdNewFiles.length || strayHome.length || strayRoot.length) {
-    const key = o.cwdNewFiles.length ? `cwd:${[...o.cwdNewFiles].sort().join(",")}`
-      : strayHome.length ? `home:${[...strayHome].sort().join(",")}` : `root:${[...strayRoot].sort().join(",")}`;
+  if (o.cwdNewFiles.length || strayRoot.length) {
+    const key = o.cwdNewFiles.length ? `cwd:${[...o.cwdNewFiles].sort().join(",")}` : `root:${[...strayRoot].sort().join(",")}`;
     if (h.isolationMissKeys.includes(key)) return { state: "unsupported", reason: "managed-config", detail: key };
     return { state: "refused", reason: "isolation", detail: key, counted: true, missKey: key };
   }

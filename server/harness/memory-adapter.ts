@@ -1,7 +1,7 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { memoryRequestPrefix } from "../../shared/memory.ts";
 import { buildFluxMemoryEnvelope, fluxEnvelopeApplies, recordFluxMemoryReport } from "../flux-memory-envelope.ts";
-import { fluxMemoryContextForTurn, fluxMemoryDecision } from "../flux-memory-headers.ts";
+import { fluxMemoryContextForTurn, fluxMemoryDecision, fluxMemorySettings } from "../flux-memory-headers.ts";
 import type { ProviderAdapter, ProviderInstance, SendTurnInput } from "../contracts.ts";
 
 /** One delivery contract for every registered adapter. This is a user-message
@@ -32,13 +32,18 @@ export function decorateMemoryInstance(live: ProviderInstance): ProviderInstance
     // An engine command reaches the engine as the command alone, so it
     // carries no reference, and counts as an unbundled turn below: the next
     // ordinary turn delivers the bundle again.
-    // Flux memory envelope (lane 2.2): on a Flux turn with the switch on, Murage sends its recall as the
-    // fallback and injects nothing locally, so exactly one memory block reaches the model. The turn must also be one the
+    // Flux memory envelope (live contract, board :12391): on a Flux turn with the switch on, Murage asks Flux to read the bot space.
+    // Fallback, fail-closed: Murage's own recall stays in the prompt on every turn (the receipt saying whether Flux recalled comes only
+    // with the answer); Flux injects its own block and Murage never adds a copy of it. The receipt is recorded. The turn must also be one the
     // 1.0.2 Flux memory headers inject on (the owner's own turn, no kill switch, no breaker, flux-memory-headers.ts): a
     // non-owner audience, a background or prewarm turn keeps local injection, as its headers already say inject off.
-    const envelope = original.capabilities.fluxEnvelope === true && fluxEnvelopeApplies(input, { driverCarries: true })
+    // Flux reads the bot space back (1.0.25) only for a driver that sends the envelope, and the envelope goes only with a proven read
+    // space: with none (route not proven, a pasted key, a CLI engine) Murage's own recall stays in the prompt, exactly as before.
+    const envelope = original.capabilities.fluxEnvelope === true && input.fluxReadSpaces?.length && fluxMemorySettings().spaces && fluxEnvelopeApplies(input, { driverCarries: true })
       && fluxMemoryDecision(fluxMemoryContextForTurn(input)).inject === "on"
-      ? buildFluxMemoryEnvelope(bundled?.text ?? "") : undefined;
+      ? buildFluxMemoryEnvelope(randomUUID()) : undefined;
+    // the read spaces ride on the turn only together with the envelope: a header-only engine never sends a read header
+    if (!envelope) delete turn.fluxReadSpaces;
     if (envelope) {
       turn.fluxMemory = envelope;
       const bundleId = bundled?.bundleId;
@@ -47,7 +52,7 @@ export function decorateMemoryInstance(live: ProviderInstance): ProviderInstance
         input.onFluxMemory?.(report);
       };
     }
-    const memoryContext = input.engineCommand || envelope ? undefined : bundled;
+    const memoryContext = input.engineCommand ? undefined : bundled;
     if (input.integrations?.memory) {
       const { memory, ...integrations } = input.integrations;
       if (Object.hasOwn(integrations.custom ?? {}, "murage-memory")) throw new Error("MEMORY_MCP_NAME_COLLISION");

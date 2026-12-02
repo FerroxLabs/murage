@@ -21,7 +21,8 @@ import { localEngineSupport } from "../../shared/local-models";
 import { cn } from "@/lib/cn";
 import { Card, InAdvanced } from "./SettingsPrimitives";
 import { EngineRow } from "./EngineRow";
-import { routeState, type RouteFixAction } from "@/lib/route-state";
+import { isNetworkOnly, routeState, type RouteFixAction } from "@/lib/route-state";
+import { routeConnectionFor, useModelsKeyConnections } from "./use-models-key";
 import { creditFromHealth } from "@/lib/flux-credit";
 import { useEngineHealthAnswer } from "@/components/today/use-engine-health";
 
@@ -241,10 +242,11 @@ function EngineBlock({ instance, settingControl, commandInAdvanced = false }: { 
   const [saved, setSaved] = useState<string | null>(null);
   const root = useRef<HTMLDivElement>(null);
   // Engine-level reading: no selection and no account; a Flux-routed engine reads its credit from the engine-health answer (4.2).
-  const route = routeState(null, instance, null, creditFromHealth(useEngineHealthAnswer()));
+  const route = routeState(null, instance, routeConnectionFor(instance, useModelsKeyConnections([instance])), creditFromHealth(useEngineHealthAnswer()));
   const onFix = (action: RouteFixAction) => {
     if (action === "turnOn") { void setEnabled(); return; }
     if (action === "addCredit") { window.open("https://flux.ferroxlabs.com", "_blank", "noopener,noreferrer"); return; }
+    if (action === "addKey") { dispatch({ type: "toggleAppSettings", open: true, section: "models", anchor: "models-heading" }); return; }
     // Install, repair, sign in and renew: the steps are the setup card right below this row.
     const target = root.current?.querySelector<HTMLElement>("[data-engine-fix-target]");
     if (!target) {
@@ -343,13 +345,13 @@ function EngineBlock({ instance, settingControl, commandInAdvanced = false }: { 
           </>}
         </p>
       )}
-      {instance.enabled !== false && instance.install && (needsCli(instance) || needsSignIn(instance)) && (
+      {instance.enabled !== false && instance.install && !isNetworkOnly(instance) && (needsCli(instance) || needsSignIn(instance)) && (
         <div data-engine-fix-target tabIndex={-1} className="outline-none"><EngineSetup instance={instance} className="mt-2" commandInAdvanced={commandInAdvanced} /></div>
       )}
       {instance.enabled !== false && !instance.install && instance.snapshot.renewSignIn !== true && instance.snapshot.reason && (route.state === "signIn" || route.state === "install" || route.state === "repair") && (
         <p role="status" data-engine-fix-target tabIndex={-1} className="mt-1 text-[12px] text-ink outline-none">{instance.snapshot.reason}</p>
       )}
-      {instance.enabled !== false && !(instance.install?.native && needsCli(instance)) && <EngineManagement instance={instance} />}
+      {instance.enabled !== false && !isNetworkOnly(instance) && !(instance.install?.native && needsCli(instance)) && <EngineManagement instance={instance} />}
       {confirmationOpen && (
         <div className="mt-2 rounded-lg bg-inset p-3 text-[12px] text-ink">
           <p>{t("ux.lcopyb.engines.availabilityNote")}</p>
@@ -544,7 +546,7 @@ type EngineFamily = { primary: InstanceInfo; members: InstanceInfo[] };
 /** Not on this computer: no program found, no path the owner chose, nothing installed to repair or update. Fuigo is
  *  built in and never counts. */
 export function engineNotInstalled(instance: InstanceInfo): boolean {
-  return instance.driverKind !== "fuigoAgent" && instance.snapshot.state !== "available" && instance.snapshot.setupAction !== "repair"
+  return instance.driverKind !== "fuigoAgent" && !isNetworkOnly(instance) && instance.snapshot.state !== "available" && instance.snapshot.setupAction !== "repair"
     && !instance.cli && !instance.snapshot.version;
 }
 /** Fuigo first, then the installed engines in the server's order; a family whose every member is not installed goes to "More engines". */
@@ -563,7 +565,7 @@ export function EnginesSettings() {
   // (and a Set CLI… path) for engines the running build doesn't recognize.
   const rows = state.instances.filter((i) => i.enabled !== undefined || i.cli !== undefined || i.cliDefault !== undefined || i.snapshot.state === "unavailable");
   const shellLine = shellEnvironmentLine(state.shellEnvironment);
-  // Engine copies of deleted conversations Murage is still removing: one quiet line, no action (it retries by itself).
+  // Engine copies of deleted conversations Murage is still removing: one quiet line, no action here (the next start clears them; Health has Try again now).
   const owedLines = owedSettingsLines(state.owedNote);
   // 1.0.21 (Sean's live 1.0.20 walk): Fuigo leads, then every engine that is on this computer; the ones that are not
   // installed wait behind one "More engines" row, closed, so a dozen install commands never fill the first screen.

@@ -1,12 +1,13 @@
 // Static assertions over the release workflows.
 //
-// These exist because merging a version bump to main now auto-starts a signed,
-// notarized build that uploads to a public releases repo. Nothing in the repo
-// executes that path before it runs for real, so the properties that keep it
-// safe are asserted here instead of discovered in production:
+// These exist because a Release run is a signed, notarized build that uploads
+// to a public releases repo. Nothing in the repo executes that path before it
+// runs for real, so the properties that keep it safe are asserted here instead
+// of discovered in production:
 //
-//   - the push trigger is narrow (main + package.json only)
-//   - a push-started run cannot publish; `publish` is a dispatch input only
+//   - no push trigger: a commit landing on public main never starts a build;
+//     releases start only from workflow_dispatch (plus the build-nothing resign)
+//   - `publish` is a dispatch input only
 //   - the release repo is ours, reached with RELEASES_PAT
 //   - the should_release guard fails closed when the pre-push blob is missing
 //   - every expensive job is gated on that guard
@@ -196,23 +197,22 @@ describe("Linux Vitest cage preparation", () => {
 // but read both so this does not silently assert on `undefined`.
 const triggers = (doc) => doc.on ?? doc[true];
 
-describe("release.yml push trigger", () => {
+describe("release.yml triggers", () => {
   const release = load("release.yml");
 
-  it("starts only on main, and only when package.json changed", () => {
-    const push = triggers(release).push;
-    expect(push.branches).toEqual(["main"]);
-    expect(push.paths).toEqual(["package.json"]);
+  it("never starts from a push: a commit merged to public main cannot start a signed build", () => {
+    // Releases are dispatched by hand (workflow_dispatch); the schedule only runs the
+    // build-nothing ring resign. Any other event key (push, pull_request, release, ...)
+    // would let a public-history commit start the signed workflow.
+    const on = triggers(release);
+    expect(Object.keys(on).sort()).toEqual(["schedule", "workflow_dispatch"]);
+    expect(on.push).toBeUndefined();
   });
 
-  it("keeps publish a manual input, so a merge can only ever draft", () => {
+  it("keeps publish a manual input that defaults to a draft", () => {
     const on = triggers(release);
     expect(Object.keys(on.workflow_dispatch.inputs)).toContain("publish");
     expect(on.workflow_dispatch.inputs.publish.default).toBe(false);
-    // If `publish` were readable on a push it would be the empty string, and
-    // every `inputs.publish` check downstream would have to be falsy-safe.
-    // It is not settable from `push` at all: assert nothing added it there.
-    expect(on.push.inputs).toBeUndefined();
   });
 
   it("pins the exact pushed commit rather than a moving branch tip", () => {
@@ -254,9 +254,13 @@ describe("release.yml should_release guard", () => {
     for (const job of ["mac", "mac-x64", "windows", "linux", "ci-gate", "stage"]) {
       expect(release.jobs[job].if, job).toBe("needs.prepare.outputs.should_release == 'true'");
     }
-    // assemble publishes: it keeps the should_release guard and, since the
-    // artifact-only rehearsal (a724ab3ba0), also refuses an artifact_only run.
-    expect(release.jobs.assemble.if).toBe("needs.prepare.outputs.should_release == 'true' && needs.prepare.outputs.artifact_only == 'false'");
+    // Rings B7: assemble (the only RELEASES_PAT job) also runs a ring_op; prepare forces should_release=false then,
+    // so nothing is built (scripts/release-guard-rings.node-test.mjs B6(f)) and every release step is ring_op-gated.
+    expect(release.jobs.assemble.if).toBe("(needs.prepare.outputs.should_release == 'true' && needs.prepare.outputs.artifact_only == 'false') || needs.prepare.outputs.ring_op != ''");
+    for (const step of release.jobs.assemble.steps.filter(step => step.env?.GH_TOKEN || step.env?.RELEASE_ID)) {
+      const ring = /ring|internal ring/i.test(step.name);
+      expect(String(step.if), step.name).toMatch(ring ? /ring_op (?:!= ''|== '' }}$)/ : /^(?:needs\.prepare\.outputs\.ring_op == ''|\$\{\{ inputs\.publish && needs\.prepare\.outputs\.ring_op == '' }})$/);
+    }
     expect(JSON.stringify(release.jobs.prepare)).not.toContain("RELEASES_PAT");
   });
 });
@@ -292,7 +296,7 @@ describe("release mutation boundaries", () => {
   const release = load("release.yml");
   const assemble = release.jobs.assemble;
   it("serializes assembly and publication by version", () => {
-    expect(assemble.concurrency.group).toBe("release-assemble-v${{ needs.prepare.outputs.version }}");
+    expect(assemble.concurrency.group).toBe("${{ needs.prepare.outputs.ring_op == 'resign' && format('release-rings-resign-{0}', github.run_id) || needs.prepare.outputs.ring_op != '' && 'release-rings' || format('release-assemble-v{0}', needs.prepare.outputs.version) }}");
     expect(assemble.concurrency["cancel-in-progress"]).toBe(false);
   });
   it("checks out the pinned guard and carries the exact draft ID through publication", () => {

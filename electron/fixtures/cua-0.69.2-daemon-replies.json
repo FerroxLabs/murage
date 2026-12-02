@@ -1,0 +1,224 @@
+{
+ "note": "Real cua-driver 0.69.2 (linux x86_64, sha256 d88266bf509d8939f4f153b8a4058659bcc914f4865f48719bdf9a45c2132774) serve --embedded replies to {method:metadata} and {method:list}, captured offline 2026-11-30; list trimmed to tool names (descriptions and schemas dropped).",
+ "metadata": {
+  "ok": true,
+  "result": {
+   "capability_version": "1",
+   "contract_version": "0.9.0",
+   "driver_version": "0.69.2",
+   "embedded": true,
+   "host_bundle_id": "com.murage.app",
+   "mcp_protocol_version": "2025-06-18",
+   "permissions_pending": false,
+   "pid": 12,
+   "tools_list_schema_version": "1"
+  }
+ },
+ "list": {
+  "ok": true,
+  "result": {
+   "schema_version": "1",
+   "capability_version": "1",
+   "tools": [
+    {
+     "name": "list_apps"
+    },
+    {
+     "name": "list_windows"
+    },
+    {
+     "name": "get_window_state"
+    },
+    {
+     "name": "verify_state"
+    },
+    {
+     "name": "launch_app"
+    },
+    {
+     "name": "kill_app"
+    },
+    {
+     "name": "bring_to_front"
+    },
+    {
+     "name": "set_window_frame"
+    },
+    {
+     "name": "invoke_menu"
+    },
+    {
+     "name": "click"
+    },
+    {
+     "name": "double_click"
+    },
+    {
+     "name": "right_click"
+    },
+    {
+     "name": "drag"
+    },
+    {
+     "name": "mouse_button_down"
+    },
+    {
+     "name": "mouse_drag"
+    },
+    {
+     "name": "mouse_button_up"
+    },
+    {
+     "name": "parallel_mouse_drag"
+    },
+    {
+     "name": "type_text"
+    },
+    {
+     "name": "press_key"
+    },
+    {
+     "name": "hotkey"
+    },
+    {
+     "name": "set_value"
+    },
+    {
+     "name": "scroll"
+    },
+    {
+     "name": "clipboard_read"
+    },
+    {
+     "name": "clipboard_write"
+    },
+    {
+     "name": "get_screen_size"
+    },
+    {
+     "name": "get_desktop_state"
+    },
+    {
+     "name": "get_cursor_position"
+    },
+    {
+     "name": "move_cursor"
+    },
+    {
+     "name": "set_agent_cursor_enabled"
+    },
+    {
+     "name": "set_agent_cursor_motion"
+    },
+    {
+     "name": "get_agent_cursor_state"
+    },
+    {
+     "name": "set_agent_cursor_theme"
+    },
+    {
+     "name": "set_agent_cursor_badge"
+    },
+    {
+     "name": "check_permissions"
+    },
+    {
+     "name": "health_report"
+    },
+    {
+     "name": "get_config"
+    },
+    {
+     "name": "set_config"
+    },
+    {
+     "name": "get_accessibility_tree"
+    },
+    {
+     "name": "zoom"
+    },
+    {
+     "name": "page"
+    },
+    {
+     "name": "get_browser_state"
+    },
+    {
+     "name": "browser_prepare"
+    },
+    {
+     "name": "browser_navigate"
+    },
+    {
+     "name": "browser_motion_policy"
+    },
+    {
+     "name": "browser_click"
+    },
+    {
+     "name": "browser_type"
+    },
+    {
+     "name": "browser_select"
+    },
+    {
+     "name": "browser_dialog"
+    },
+    {
+     "name": "browser_set_input_files"
+    },
+    {
+     "name": "browser_download"
+    },
+    {
+     "name": "browser_pointer"
+    },
+    {
+     "name": "start_recording"
+    },
+    {
+     "name": "stop_recording"
+    },
+    {
+     "name": "get_recording_state"
+    },
+    {
+     "name": "replay_trajectory"
+    },
+    {
+     "name": "install_ffmpeg"
+    },
+    {
+     "name": "start_session"
+    },
+    {
+     "name": "get_session"
+    },
+    {
+     "name": "list_sessions"
+    },
+    {
+     "name": "end_session"
+    },
+    {
+     "name": "get_guide"
+    },
+    {
+     "name": "run_steps"
+    },
+    {
+     "name": "run_script"
+    },
+    {
+     "name": "check_for_update"
+    },
+    {
+     "name": "install_extension"
+    },
+    {
+     "name": "parse_visual_regions"
+    }
+   ]
+  }
+ }
+}

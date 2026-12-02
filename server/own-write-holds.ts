@@ -10,8 +10,11 @@ import { redactSecrets, redactSecretsForSink } from "./redact.ts";
 
 export const OWN_WRITE_TTL_MS = 24 * 60 * 60_000;
 export const OWN_WRITE_APPLY_MS = 30_000;
+// 1.0.24 memhold (MAIN-RULING memory, LINUXMEM-1023): a bot saving or correcting ITS OWN memory is never an edge, so memory_save and
+// memory_propose_correction are not held here (no card, no wait): they run on the direct memory route. A row an older build already
+// persisted still applies through prepareOwnWrite.
 export const OWN_WRITE_TOOLS = new Set([
-  "update_bot", "create_bot", "memory_save", "memory_propose_correction",
+  "update_bot", "create_bot",
   "phone_calendar_read", "phone_calendar_find_free_time", "phone_calendar_add", "phone_calendar_change",
   "phone_reminders_read", "phone_reminders_add", "phone_reminders_complete", "phone_contacts_search", "phone_contacts_get",
   "phone_location_get", "phone_alarm_set", "phone_timer_set", "phone_text_compose", "phone_call_dial",

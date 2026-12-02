@@ -6,7 +6,8 @@ Sync API decorators forward untouched arguments to Node and temporarily decorate
 `process.binding('spawn_sync').spawn`, restoring it in `finally`. No production
 native call is stubbed, and no overload positions are inferred. This private
 binding boundary is qualified against Node 24.11.0 and the pinned Electron
-43.8.1; upgrades must repeat the differential tests.
+45.5.0 (Node 24.22.3; the differential tests were re-run under that runtime with
+ELECTRON_RUN_AS_NODE for the 45.5.0 bump); upgrades must repeat the differential tests.
 
 There are no approved `windowsHide:false` sites. The normalized boundary always
 sets true: Node itself turns an omitted flag into false, so the normalized

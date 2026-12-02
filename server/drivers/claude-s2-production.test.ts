@@ -1,10 +1,11 @@
 import * as processTree from "./process-tree.ts";
+import * as s2ProcessWitness from "./claude-s2-process-witness.ts";
 import { DatabaseSync } from "node:sqlite";
 import { steerBuilt } from "./engine-input.ts";
 import { fencedTurnInput } from "./engine-input.ts";
 import { buildPrompt, promptPart, noneRef } from "../memory/prompt-parts.ts";
 import { checkedOpenTurns } from "../memory/lineage-write.ts";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi, beforeEach } from "vitest";
 import { mkdtempSync, readFileSync, writeFileSync, chmodSync, rmSync, existsSync, appendFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,6 +20,16 @@ import { createMcpMountAdmission } from "./mcp-mounts.ts";
 import { recordEvents } from "../testing/events.ts";
 import { hasClaudeS2Pending, claudeS2HasLiveTurn, claudeS2SteerAdapter } from "./claude-s2-pending.ts";
 import type { SendTurnInput } from "../contracts.ts";
+import { decorateOwnerTurnInstance, setOwnerTurnResolver } from "../harness/power-owner-adapter.ts";
+import { setWarmS2rSource } from "./warm-s2r-flag.ts";
+// S04: mounted reuse is the warm.s2r flag (MAIN flips it); these suites exercise the reuse path, so it is ON here.
+setWarmS2rSource(() => ({ warmS2r: true }));
+import { CliMountRelay } from "./cli-mount-relay.ts";
+// S04 R1 (relay ticket witness) is proven on the real relay path (claude-s2r-reuse.test.ts W2). This suite's CLI fixture answers
+// reconnects without real relay shims, so the witness reads every mount authenticated, as the allowlist receipt was stubbed before.
+beforeEach(() => { vi.spyOn(CliMountRelay.prototype, "authenticatedMounts").mockImplementation(function (this: CliMountRelay) { return new Set(Object.keys(this.servers)); }); });
+// r3.5 R2: these peers do not start the real mount shims, so no shim pid is ever reported; the process witness has its own rows (claude-s2r-reuse W9-W11).
+beforeEach(() => { vi.spyOn(s2ProcessWitness, "claudeS2ProcessWitness").mockResolvedValue(true); });
 
 // The executable is an isolated wire-protocol fixture, so qualification is
 // an explicit injected receipt at this I/O edge, never an ambient test unlock.
@@ -35,9 +46,19 @@ vi.mock("./process-tree.ts", async original => ({ ...await original<typeof impor
   descendantBaseline: async () => new Set<number>(), untrackedDescendants: async () => new Set<number>(),
 }));
 const stdinProbe = vi.hoisted(() => ({ write: undefined as undefined | ((wire: string) => void) }));
+// q1024-steerquar H1: a kept CLI whose stop can never be confirmed (it is not signalled and never reads stopped).
+const heldProbe = vi.hoisted(() => ({ pid: null as number | null }));
 vi.mock("../procs.ts", async original => {
   const api = await original<typeof import("../procs.ts")>();
-  return { ...api, spawnCli: (...args: Parameters<typeof api.spawnCli>) => {
+  const held = (child: { pid?: number }) => heldProbe.pid !== null && child.pid === heldProbe.pid;
+  return { ...api,
+    killCliTree: (...args: Parameters<typeof api.killCliTree>) => { if (!held(args[0])) api.killCliTree(...args); },
+    awaitCliTreeStopped: (...args: Parameters<typeof api.awaitCliTreeStopped>) => held(args[0]) ? Promise.resolve(false) : api.awaitCliTreeStopped(...args),
+    cliTreeStoppedSignal: (...args: Parameters<typeof api.cliTreeStoppedSignal>) => held(args[0])
+      ? new Promise<void>(resolve => { const t = setInterval(() => { if (!held(args[0])) { clearInterval(t); resolve(); } }, 50); }).then(() => api.cliTreeStoppedSignal(...args))
+      : api.cliTreeStoppedSignal(...args),
+    cliTreeConfirmedStopped: (...args: Parameters<typeof api.cliTreeConfirmedStopped>) => held(args[0]) ? false : api.cliTreeConfirmedStopped(...args),
+    spawnCli: (...args: Parameters<typeof api.spawnCli>) => {
     const child = api.spawnCli(...args);
     const write = child.stdin.write.bind(child.stdin);
     child.stdin.write = ((chunk: any, ...rest: any[]) => {
@@ -51,6 +72,7 @@ const cleanup: Array<() => unknown> = [];
 afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close();
   stdinProbe.write = undefined;
+  if (heldProbe.pid !== null) { try { process.kill(heldProbe.pid, "SIGKILL"); } catch {} heldProbe.pid = null; }
   vi.unstubAllEnvs(); resetClaudeMcpReadinessForTests(); resetClaudeVersionGate();
 });
 async function until(check: () => boolean) {
@@ -345,3 +367,45 @@ it.each([true, false])("S2 exact-turn lease waits for idle inspection, reusable=
     else expect(() => process.kill(x.pid, 0)).toThrow();
   } finally { release(null); inspect.mockRestore(); }
 }, 30_000);
+
+// q1024-steerquar H1 (FABLE/ASTRA/OPUS 583d64b809, MAIN "owner sends never fail"): the owner's own send is never refused because
+// this thread's kept CLI (and so its relay) cannot be confirmed stopped, at the S2 key-change retire (claude.ts retained CLI retire)
+// or the S2 cold fallback. It goes on to a fresh process after the bounded wait; any other audience is still refused there.
+// Entry: the registry's owner decorator over the real ClaudeDriver and the isolated S2 wire fixture.
+it.each([
+  ["key-change retire", false, true], ["key-change retire", false, false], ["cold fallback", true, true], ["cold fallback", true, false],
+] as const)("q1024-steerquar H1 Claude S2 %s with the kept CLI unconfirmed: cold=%s owner=%s", async (_row, cold, ownerTurn) => {
+  const x = await fixture(cold);
+  // Before the instance is disposed: the held CLI really ends and its confirmation is no longer withheld.
+  cleanup.push(() => { heldProbe.pid = null; try { process.kill(x.pid, "SIGKILL"); } catch {} });
+  setOwnerTurnResolver(threadId => ownerTurn && threadId === x.threadId);
+  cleanup.push(() => setOwnerTurnResolver(() => false));
+  const adapter = decorateOwnerTurnInstance(x.instance).adapter;
+  heldProbe.pid = x.pid;
+  // The S2 wire fixture answers a fresh process's first prompt only when it says "first".
+  const input = cold ? x.turn("first again") : { ...x.turn("first again"), sessionReset: true };
+  const sent = adapter.sendTurn(input).then(({ turnId }) => turnId, (error: unknown) => `refused: ${String(error)}`);
+  if (cold) {
+    await until(() => x.rows().some(r => r.frame.request?.subtype === "mcp_reconnect"));
+    writeFileSync(x.release, "release");
+  }
+  const turnId = await sent;
+  if (!ownerTurn) {
+    expect(turnId, "q1024-relayquar (MAIN: a held mount never blocks a turn): a non-owner send beside the unconfirmed kept CLI is not refused").not.toMatch(/^refused:/);
+    return;
+  }
+  expect(turnId, "the owner's send is never refused by its own kept CLI's unconfirmed stop").not.toMatch(/^refused:/);
+  const completed = await x.events.until(e => e.type === "turn.completed" && e.turnId === turnId, 30_000).catch((error: unknown) => {
+    console.log(`DIAG events=${JSON.stringify(x.events.events.map(e => [e.type, (e as any).turnId, (e as any).message ?? (e as any).error ?? ""]))}`);
+    console.log(`DIAG rows=${JSON.stringify(x.rows().map(r => [r.pid, r.frame.type, r.frame.request?.subtype ?? r.frame.message?.content ?? ""]))} held=${x.pid}`);
+    throw error;
+  });
+  expect(completed, "the owner's turn runs to its reply").toMatchObject({ ok: true });
+  const users = x.rows().filter(r => r.frame.type === "user");
+  const owned = users.filter(r => JSON.stringify(r.frame.message.content).includes("first again"));
+  expect(owned.length, "the owner's prompt reached one process").toBe(1);
+  expect(owned[0]!.pid, "a fresh process, not the unconfirmed kept CLI").not.toBe(x.pid);
+  // Only the kept CLI is unconfirmed; its mount child was confirmed gone, so the owner's relay starts that integration again.
+  const notices = x.events.events.filter(e => e.type === "item.started" && (e as { toolKind?: string }).toolKind === "notice").map(e => String((e as { title?: string }).title));
+  expect(notices, "no integration is dropped when only the kept CLI is unconfirmed").toEqual([]);
+}, 90_000);

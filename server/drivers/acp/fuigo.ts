@@ -787,6 +787,10 @@ const support: AcpSupport = {
     }
   },
   nativeSource: "fuigo.acp",
+  // GH22: Fuigo waits 30 s for a handed MCP server to start, then runs the turn without it (1.0.48, real binary: its gate
+  // reason `timeout-30s`, and session/new waits for a starting server meanwhile). Murage's wrapper let the owner's slow
+  // server (TVControl, 100 tools) go at 10 s, the bound sized for the Claude CLI's 15 s, so the engine's discovery found none.
+  mcpStartTimeoutMs: 30_000,
   loginNote: "Fuigo has no credential: add a Flux Router key in App Settings, or run `fuigo login` in a terminal",
 
   // Murage SHIPS this engine (scripts/prepare-fuigo.mjs stages it into

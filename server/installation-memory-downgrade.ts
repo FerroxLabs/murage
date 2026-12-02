@@ -5,7 +5,6 @@ import { snapshotChannelLedgerWhileOwned } from "./installation-database-snapsho
 import { downgradeInboxProjectionToV4 } from "./inbox.ts";
 import { dropRecallViewSchema } from "./memory/recall-view-schema.ts";
 import { beginWrite, endWrite, undoWrite } from "./write-tx.ts";
-import { payDownInheritedSearchPile } from "./legacy-search-merge.ts";
 import { syncDirectory } from "./atomic.ts";
 import { assertEmptySendAttemptTablesFor101, assertNoFluxMemoryForDowngrade, downgradeFluxMemoryTables } from "./installation-app-schema-downgrade.ts";
 import { assertNoDecisionContinuations, DATA_DIR_NAMES_AFTER_118, downgradeDecisionTables, preservePost118Data, removePost118Data } from "./installation-decision-downgrade.ts";
@@ -16,7 +15,7 @@ import { downgradeTranscriptSeqTo102 } from "./transcript-seq.ts";
 import { copyFileSync } from "./counted-fs.ts";
 import { chmodSync, closeSync, fsyncSync, mkdtempSync, openSync, existsSync, lstatSync, readFileSync, rmSync, unlinkSync } from "node:fs";
 import { downgradePushPhoneUsedTo102, downgradePushRetentionIndexesTo102 } from "./mobile-push-store.ts";
-import { downgradeAppTriggers } from "./app-trigger-store.ts";
+import { assertNoAppResultsOwedForDowngrade, downgradeAppTriggers, downgradeL5hObjects } from "./app-trigger-store.ts";
 import { downgradeBotCallsTo108 } from "./bot-calls-schema.ts";
 import { downgradeMessageIdIndexTo102 } from "./message-id-index.ts";
 import { downgradeOutputPublicationTurnTo102 } from "./artifacts.ts";
@@ -24,7 +23,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "./sqlite-open.ts";
 import { acquireDataDirLeaseForProcess, dataDirLeasePaths } from "../electron/data-dir-lease.mjs";
-import { downgradeMemorySchema, dropIndexOverrun, suffixedSessionKeys, validateMemorySchema, type MemoryDowngradeTarget } from "./memory/schema.ts";
+import { assertNoLateMemoryWork, downgradeMemorySchema, dropIndexOverrun, suffixedSessionKeys, validateMemorySchema, type MemoryDowngradeTarget } from "./memory/schema.ts";
 import { askTombstonePathFor, readAskTombstone, readTombstone, tombstonePathFor } from "./phones/revocation-tombstone.ts";
 import { downgradeMemoryIndexFile } from "./memory/age-index.ts";
 import { downgradeEmptySendAttemptTables, downgradeRoomRequestPark, downgradeRoutineMessageLinks, downgradeTurnIndexTo117, assertNoHeldVenuePosts, assertNoRestoreWindowOpen, assertNoOwedWorkForDowngrade, assertNoPendingPhoneWork, assertNoSpeechHeld, downgradeApplicationSchemaTo101, downgradeMessageSearch, finishBranchChangeForDowngrade, downgradeCardTablesTo117, downgradeDelegationPacks, downgradePhoneAskOptIns, downgradePhoneObjectsTo108, downgradeOwnerSendAskProof, downgradeSpeechTablesTo117, markInFlightSpeechInterrupted } from "./installation-app-schema-downgrade.ts";
@@ -64,7 +63,7 @@ export function resetRetainedSessionCursors(root: string): number {
     let changed = false;
     const clear = (holder: Record<string, unknown>) => {
       if (Object.hasOwn(holder, "resumeCursors") && nonEmpty(holder.resumeCursors)) { holder.resumeCursors = {}; cleared++; changed = true; }
-      for (const field of ["resumePolicies", "replayPending"]) if (Object.hasOwn(holder, field)) { delete holder[field]; changed = true; }
+      for (const field of ["resumePolicies", "replayPending", "effortTouch"]) if (Object.hasOwn(holder, field)) { delete holder[field]; changed = true; }
       if (Object.hasOwn(holder, "resumeSeals")) { delete holder.resumeSeals; changed = true; }
     };
     for (const record of records) {
@@ -112,7 +111,7 @@ function clearRetainedContext(root: string): number {
       if (!holder || typeof holder !== "object" || Array.isArray(holder)) throw new Error(`Invalid retained context holder: ${name}`);
       const row = holder as Record<string, unknown>;
       let touched = false;
-      for (const field of ["resumeCursors", "resumePolicies", "replayPending", "resumeSeals", "resumeIncarnations"]) {
+      for (const field of ["resumeCursors", "resumePolicies", "replayPending", "effortTouch", "resumeSeals", "resumeIncarnations"]) {
         if (Object.hasOwn(row, field)) { delete row[field]; touched = true; }
       }
       if (touched) { cleared++; changed = true; }
@@ -181,7 +180,7 @@ export function resetIncarnatedSessionCursors(root: string, db: DatabaseSync): n
         if (!later.has(pair(instance, String(cursor))) && !(n >= 2)) continue;
         delete (cursors as Record<string, unknown>)[instance];
         if (counted) delete counted[instance];
-        for (const field of ["resumePolicies", "replayPending"]) if (holder[field] && typeof holder[field] === "object") delete (holder[field] as Record<string, unknown>)[instance];
+        for (const field of ["resumePolicies", "replayPending", "effortTouch"]) if (holder[field] && typeof holder[field] === "object") delete (holder[field] as Record<string, unknown>)[instance];
         if (holder.resumeSeals && typeof holder.resumeSeals === "object") delete (holder.resumeSeals as Record<string, unknown>)[instance];
         cleared++; changed = true;
       }
@@ -435,8 +434,12 @@ export async function downgradeInstallationMemorySchema(dataDir: string, to: Mem
         assertNoDecisionContinuations(probe);
         if (to <= 6) assertEmptySendAttemptTablesFor101(probe);
         assertNoFluxMemoryForDowngrade(probe);
+        // WARM C-R4 [R3.4-M3]: unfinished late-attach work refuses here, on the read-only probe, before the real downgrade changes any file
+        assertNoLateMemoryWork(probe);
         if (probe.prepare("SELECT 1 FROM sqlite_schema WHERE name='own_write_holds'").get() && probe.prepare("SELECT 1 FROM own_write_holds WHERE state='applying' LIMIT 1").get()) throw new Error('A reviewed change may still be running. Check its result before downgrading.');
         assertNoOwedWorkForDowngrade(probe, root);
+        // L5H: an unfinished connected-app run or a result still owed or held refuses here, on every target, before anything is written
+        assertNoAppResultsOwedForDowngrade(probe);
         if (!probe.prepare("SELECT 1 FROM sqlite_schema WHERE name='memory_meta'").get()) fail("MEMORY_SCHEMA_UNSUPPORTED");
         validateMemorySchema(probe);
         if (ftsProbeBoth(probe) === "unknown") fail("SEARCH_INDEX_NOT_SETTLED");
@@ -499,6 +502,8 @@ export async function downgradeInstallationMemorySchema(dataDir: string, to: Mem
       downgradeRoomRequestPark(db);
       downgradeChatsPreviewTables(db);
       if (!to117) downgradeBotCallsTo108(db);
+      // every older build lacks the L5H lineage and results objects (1.0.17 included): they leave first, whatever the target (app-trigger-store.ts)
+      downgradeL5hObjects(db);
       // every build before 1.0.12 lacks the connected-app trigger tables: they leave first on the way to one (app-trigger-store.ts)
       if (!to117) downgradeAppTriggers(db);
       // every older build lacks the 1.0.18 card tables (venue_posts, room_shares): they leave first, whatever the target (installation-app-schema-downgrade.ts)
@@ -512,6 +517,10 @@ export async function downgradeInstallationMemorySchema(dataDir: string, to: Mem
       // HighLevel marks are newer than every supported downgrade target.
       // DROP TABLE also removes its primary-key index before the legacy stamp.
       db.exec("DROP TABLE IF EXISTS highlevel_thread_marks");
+      // Removal receipts (settings v10 P1) are newer than every supported downgrade target; DROP TABLE takes its indexes with it.
+      db.exec("DROP TABLE IF EXISTS push_removal_receipts");
+      // the notebook clean-up owed after a Forget (1.0.24, memory/notebook-forget-owed.ts) is newer than every supported downgrade target
+      db.exec("DROP TABLE IF EXISTS notebook_forget_owed");
       // The device-id disclosure choice is 1.0.19 state. Every supported
       // downgrade target predates it, including 1.0.17 which keeps phone registrations.
       downgradePhoneAskOptIns(db);
@@ -585,4 +594,16 @@ export async function downgradeInstallationMemorySchema(dataDir: string, to: Mem
       return app.exported || app.interrupted ? { ...reported, handoffs: app.exported, handoffsStarted: app.interrupted } : reported;
     } finally { db.close(); }
   } finally { lease.release(); }
+}
+
+/** Offline: pays the inherited 1.0.1 index's owed merges down in separate bounded steps before the downgrade settles it (moved here
+ * whole from legacy-search-merge.ts, its only caller). */
+function payDownInheritedSearchPile(db: DatabaseSync): void {
+  const changes = db.prepare("SELECT total_changes() AS n");
+  for (let steps = 0; steps < 1_000_000; steps++) {
+    const before = Number(changes.get()!.n);
+    db.exec("INSERT INTO messages_fts(messages_fts, rank) VALUES('merge', 16)");
+    if (Number(changes.get()!.n) - before < 2) return;
+  }
+  throw new Error("inherited search merge did not settle");
 }

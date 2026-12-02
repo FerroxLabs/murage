@@ -91,3 +91,59 @@ it("does not use missing-decision audit annotations as procedural evidence",()=>
   const negative={text:"Do not grant access without approval.",similarity:0.8};
   expect(selectMemoryEvidence("What approval is required to grant access?",[negative])).toEqual([negative]);
 });
+
+// A date is a date, never a file path: "/05/23" inside 2023/05/23 must not become a reference every hit has to contain.
+const DATE_QUERIES=["What did I say on 2026/11/20?","What did I say on 20/11/2026?","What did I say on 11/20/26?","What did I say on 2026-11-20 or 2026/11/20, about shipping?"];
+it("never treats a calendar date in the query as a path reference (selection)",()=>{
+  const hit={text:"I told the team the shipping review is on Friday.",similarity:0.8};
+  for(const query of DATE_QUERIES)expect(selectMemoryEvidence(query+" shipping review",[hit]),query).toEqual([hit]);
+  // real path references still bind
+  expect(selectMemoryEvidence("Show /srv/data/config.",[hit])).toEqual([]);
+  expect(selectMemoryEvidence("Show /srv/data/config on 2026/11/20.",[hit])).toEqual([]);
+  const withPath={text:"The config lives at /srv/data/config for shipping review.",similarity:0.3};
+  expect(selectMemoryEvidence("Show /srv/data/config on 2026/11/20.",[hit,withPath])).toEqual([withPath]);
+});
+
+// Each (hit kind x surface) is its own test so an early failure cannot hide a later surface. A hit with no similarity is a words-only (BM25) hit.
+for(const kind of ["vector","bm25"] as const)for(const surface of ["searchMemory","buildMemoryBundle"] as const){
+  it(`a dated recall query still returns the ${kind} hit through ${surface} (real search path)`,async()=>{
+    const roster={bots:[{id:"bot",threadId:"thread"}],groups:[]};reconcileMemoryRoster(roster);
+    const scope=ensureScope("bot","bot");
+    database().prepare("INSERT INTO memory_records VALUES('said',1,?,'fact','I told the team the shipping review is on Friday.','owner-statement','active',0,1,NULL,NULL,1)").run(scope);
+    const registry=new InternalCapabilities(),generation=registry.begin("bot","thread"),token=registry.mint({botId:"bot",threadId:"thread",generation,depth:0,kind:"memory",skillAuthoring:false});
+    const access=memoryAccess(registry,registry.resolve(`Bearer ${token}`)!,()=>roster);
+    const bridge={search:async()=>({hits:[{id:"said",version:1,score:0.032,...kind==="vector"?{similarity:0.9}:{}}],vectorRows:kind==="vector"?1:0})};
+    for(const query of DATE_QUERIES){
+      const text=query+" shipping review";
+      const ids=surface==="searchMemory"
+        ?(await searchMemory(text,access,bridge,{allowance:LineageAllowance.tool(1_000_000_000)})).hits.map(hit=>hit.id)
+        :(await buildMemoryBundle(text,access,bridge,{allowance:LineageAllowance.tool()})).evidence.map(hit=>hit.id);
+      expect(ids,query).toEqual(["said"]);
+      // ASTRA :10221: the ids above can also come from the recent-scan fallback, which finds this record by its words. A historical search skips
+      // that scan, so the hit can only have come through the bridge's list: its retention by the date-query rules is what is asserted here.
+      if(surface==="buildMemoryBundle"&&kind==="vector"){
+        // buildMemoryBundle takes no historical switch, so its bridge-only case is a record the recent scan cannot find: its text shares no word
+        // with the question, so only the bridge's list (the meaning search) can bring it, and the date-query rules must keep it.
+        database().prepare("INSERT OR REPLACE INTO memory_records VALUES('idea',1,?,'fact','Quarterly crew planning call is set for Friday.','owner-statement','active',0,1,NULL,NULL,1)").run(scope);
+        const ideaBridge={search:async()=>({hits:[{id:"idea",version:1,score:0.032,similarity:0.9}],vectorRows:1})};
+        const only=(await buildMemoryBundle(text,access,ideaBridge,{allowance:LineageAllowance.tool()})).evidence.map(hit=>hit.id);
+        expect(only,`${query} (bundle, bridge only)`).toContain("idea");
+        database().prepare("DELETE FROM memory_records WHERE id='idea'").run();
+      }
+      if(surface==="buildMemoryBundle"&&kind==="bm25"){
+        // ASTRA :10459: the recent scan finds "said" by its words, so the ids above prove nothing about the bridge's word hit. A record the word
+        // index has taken (an indexed receipt) is not the scan's to find, so here only the bridge's list can bring it: the date-query rules must keep it.
+        database().prepare("INSERT INTO memory_projection_receipts VALUES('said',1,1,'indexed','unavailable',NULL)").run();
+        try{
+          const only=(await buildMemoryBundle(text,access,bridge,{allowance:LineageAllowance.tool()})).evidence.map(hit=>hit.id);
+          expect(only,`${query} (bundle, bm25 bridge only)`).toEqual(["said"]);
+        }finally{database().prepare("DELETE FROM memory_projection_receipts WHERE record_id='said'").run();}
+      }
+      if(surface==="searchMemory"){
+        const bridged=(await searchMemory(text,access,bridge,{allowance:LineageAllowance.tool(1_000_000_000),historical:true})).hits;
+        expect(bridged.map(hit=>hit.id),`${query} (bridge only)`).toEqual(["said"]);
+        if(kind==="vector")expect(bridged[0].similarity,`${query} (bridge only)`).toBe(0.9);
+      }
+    }
+  });
+}

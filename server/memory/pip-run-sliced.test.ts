@@ -8,7 +8,7 @@ import { mkdirSync } from "node:fs";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database } from "../database.ts";
-import { captureMessage } from "./capture.ts";
+import { captureStoredMessage } from "./testing/captured-message.ts";
 import { setMemoryCaptureRoster } from "./capture-scope.ts";
 import { reconcileMemoryRoster } from "./policy.ts";
 import { setMemoryMode } from "./repository.ts";
@@ -36,8 +36,8 @@ function seed(count: number): void {
   const db = database();
   db.exec("BEGIN");
   for (let i = 1; i <= count; i++) {
-    captureMessage(db, "private", { id: `o${i}`, at: T0 + i * 1000, role: "user", kind: "text", text: `Please be brief ${i}.`, origin: "desktop" } as never);
-    captureMessage(db, "private", { id: `b${i}`, at: T0 + i * 1000 + 500, role: "bot", kind: "text", text: "Sure.", turnTerminal: true, from: { botId: "moss" } } as never);
+    captureStoredMessage(db, "private", { id: `o${i}`, at: T0 + i * 1000, role: "user", kind: "text", text: `Please be brief ${i}.`, origin: "desktop" } as never);
+    captureStoredMessage(db, "private", { id: `b${i}`, at: T0 + i * 1000 + 500, role: "bot", kind: "text", text: "Sure.", turnTerminal: true, from: { botId: "moss" } } as never);
   }
   db.exec("COMMIT");
   db.exec("UPDATE memory_jobs SET status='complete',cursor=100");
@@ -88,7 +88,7 @@ it("the run's sliced choice of threads is the one-hold choice, and the loop turn
   expect(sliced.map(c => [c.threadId, c.surprise, c.cursorAt])).toEqual(whole.map(c => [c.threadId, c.surprise, c.cursorAt]));
   expect(turns).toBeGreaterThan(5);
   // a newest reply from the owner is not settled: no candidate either way
-  captureMessage(db, "private", { id: "o-last", at: LATER - 1000, role: "user", kind: "text", text: "One more thing.", origin: "desktop" } as never);
+  captureStoredMessage(db, "private", { id: "o-last", at: LATER - 1000, role: "user", kind: "text", text: "One more thing.", origin: "desktop" } as never);
   expect(reflectableThreads(db, deps, bot, state, LATER)).toEqual([]);
   expect(await reflectableThreadsSliced(db, deps, bot, state, LATER, async () => {})).toEqual([]);
 });
@@ -115,9 +115,9 @@ function seedShuffled(count: number): void {
   db.exec("BEGIN");
   for (let i = 1; i <= count; i++) {
     const key = String((i * 7919) % 10007).padStart(5, "0"), at = T0 + (i * 10 + (i * 37) % 29) * 1000;
-    captureMessage(db, "private", { id: `${key}-o`, at, role: "user", kind: "text", text: `Note ${i}.`, origin: i % 3 === 1 ? "unproven" : "desktop" } as never);
-    if (i % 5 === 0) captureMessage(db, "private", { id: `${key}-t`, at: at + 100, role: "bot", kind: "activity", tool: { name: `tool-${i}`, ok: true }, text: "done", from: { botId: "moss" } } as never);
-    captureMessage(db, "private", { id: `${key}-b`, at: at + 500, role: "bot", kind: "text", text: "Sure.", turnTerminal: true, from: { botId: "moss" } } as never);
+    captureStoredMessage(db, "private", { id: `${key}-o`, at, role: "user", kind: "text", text: `Note ${i}.`, origin: i % 3 === 1 ? "unproven" : "desktop" } as never);
+    if (i % 5 === 0) captureStoredMessage(db, "private", { id: `${key}-t`, at: at + 100, role: "bot", kind: "activity", tool: { name: `tool-${i}`, ok: true }, text: "done", from: { botId: "moss" } } as never);
+    captureStoredMessage(db, "private", { id: `${key}-b`, at: at + 500, role: "bot", kind: "text", text: "Sure.", turnTerminal: true, from: { botId: "moss" } } as never);
   }
   db.exec("COMMIT");
   db.exec("UPDATE memory_jobs SET status='complete',cursor=100");
@@ -200,8 +200,8 @@ it("a walk ends at the bound it read when it began: a thread that keeps growing 
   // every page, two more turns arrive whose message ids sort after every message id the walk has
   await forEachThreadSourcePage(db, "private", "text", async () => {
     appended++;
-    captureMessage(db, "private", { id: `zz${String(appended).padStart(5, "0")}-o`, at: LATER - 10_000 + appended, role: "user", kind: "text", text: "More.", origin: "desktop" } as never);
-    captureMessage(db, "private", { id: `zz${String(appended).padStart(5, "0")}-b`, at: LATER - 9_000 + appended, role: "bot", kind: "text", text: "Ok.", turnTerminal: true, from: { botId: "moss" } } as never);
+    captureStoredMessage(db, "private", { id: `zz${String(appended).padStart(5, "0")}-o`, at: LATER - 10_000 + appended, role: "user", kind: "text", text: "More.", origin: "desktop" } as never);
+    captureStoredMessage(db, "private", { id: `zz${String(appended).padStart(5, "0")}-b`, at: LATER - 9_000 + appended, role: "bot", kind: "text", text: "Ok.", turnTerminal: true, from: { botId: "moss" } } as never);
   }, page => { for (const r of page) seen.push(String(r.id)); }, "asc", 16);
   expect(appended).toBeLessThanOrEqual(Math.ceil(atStart.length / 16));
   expect([...seen].sort()).toEqual([...atStart].sort());
@@ -241,7 +241,7 @@ it("an owner message that arrives after the thread was chosen leaves it unsettle
   seed(50);
   // it lands while the route is resolved, after the sliced choice of the thread
   const arriving = { ...deps, resolveRoute: async () => {
-    captureMessage(database(), "private", { id: "late-o", at: LATER - 1000, role: "user", kind: "text", text: "Wait, one more thing.", origin: "desktop" } as never);
+    captureStoredMessage(database(), "private", { id: "late-o", at: LATER - 1000, role: "user", kind: "text", text: "Wait, one more thing.", origin: "desktop" } as never);
     return lateRoute;
   } } as ReflectDeps;
   // startRun answers { idle, unsettled }; the pass then has no other candidate and ends idle
