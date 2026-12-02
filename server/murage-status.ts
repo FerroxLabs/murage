@@ -127,6 +127,7 @@ const TABLE = {
   source_not_sender: () => "source conversation does not belong to sender",
   source_gone: () => "source conversation no longer exists",
   source_deleted: () => "this conversation was deleted",
+  fresh_needs_owner: () => "a new chat for this task needs the owner's own request: hand it off without destination \"new\"",
   no_longer_on_roster: () => "that bot is no longer on your roster",
   handoff_limit: (p: { max: number }) => `at most ${p.max} peer handoffs are allowed per turn`,
   task_other_conversation: () => "that task belongs to a different conversation",

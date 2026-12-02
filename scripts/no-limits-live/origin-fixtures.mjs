@@ -31,6 +31,9 @@ export function installOriginFixtures(f) {
       check((f.data?storedBot(f.data,bot.id):(await c.api('GET',`/api/bots/${bot.id}`)).bot)?.permissionExplicit===undefined,'Legacy profile still carries explicit-permission metadata');
     }
     await c.api('POST','/api/telegram/revoke',{});
+    // CHIEF-TRANSFER-1023: with another workspace Chief seated the role moves only through the transfer (a PATCH election is 409).
+    const sitting=(await c.api('GET','/api/bots')).bots.find(row=>row.chiefOfStaff&&row.chiefScope==='workspace'&&!row.hidden);
+    if(sitting&&sitting.id!==bot.id) await c.api('POST','/api/chief-transfer',{fence:(await c.api('GET',`/api/chief-transfer/preview?from=${sitting.id}&to=${bot.id}`)).fence,move:[]});
     await c.api('PATCH',`/api/bots/${bot.id}`,{chiefOfStaff:true,chiefScope:'workspace',fullAccessChannelMessages:spec.channelMessages!==false});
     await c.api('PATCH','/api/config',{telegram:{botToken:'123:abcdefghijklmnopqrstuvwxyz123456'}});
     const pairing=await c.api('POST','/api/telegram/pair',{targetBotId:bot.id});

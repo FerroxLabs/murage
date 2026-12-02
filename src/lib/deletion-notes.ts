@@ -26,8 +26,8 @@ export function deletionConsequenceLines(savedFiles: number | null | undefined, 
   return lines;
 }
 
-/** The title over the lines for engine copies still owed: short, and it says Murage does the rest by itself. */
-export const OWED_TITLE = "Deleted. Murage finishes the rest by itself:";
+/** The title of the owed note. Not shown: chats drop the owed note (chatDeletionNote) and Health and Settings show owedSettingsLines. */
+export const OWED_TITLE = "Deleted. Murage finishes the rest at the next start:";
 /** The title when every copy still owed waits for Murage's next update (its helper cannot load on this system): no promise of a finish. */
 export const OWED_UPDATE_TITLE = "Deleted. Murage tries the rest again after its next update:";
 
@@ -37,8 +37,8 @@ export interface OwedLine { text: string; tryAgain: boolean; covers: string[]; l
 export interface OwedNote { title: string; items: string[]; retry: false; owed: true; ids: string[]; covers: string[]; lines: OwedLine[] }
 
 /** The engine copies still owed after a Delete (the server's fixed sentences, one line per engine), kept with the ids of the lines and
- * the obligations they cover. 1.0.7 (Sean, 10-26): this is never a banner over a chat and never offers "Try again now": Murage retries
- * by itself, and the owner sees it as one quiet line in Settings > Engines and on the Health screen, the only place with Try again now (owedSettingsLines). */
+ * the obligations they cover. 1.0.7 (Sean, 10-26): this is never a banner over a chat and never offers "Try again now": the next start
+ * clears it, and the owner sees it as one quiet line in Settings > Engines and on the Health screen, the only place with Try again now (owedSettingsLines). */
 export function owedNote(notices: unknown): OwedNote | null {
   const list = (Array.isArray(notices) ? (notices as Array<{ id?: unknown; text?: unknown; tryAgain?: unknown; covers?: unknown; label?: unknown; waitsForUpdate?: unknown; byItself?: unknown } | null>) : [])
     .filter((item): item is { id?: unknown; text: string; tryAgain?: unknown; covers?: unknown; label?: unknown; waitsForUpdate?: unknown; byItself?: unknown } => Boolean(item) && typeof item!.text === "string" && item!.text !== "");
@@ -56,35 +56,20 @@ export function chatDeletionNote<T extends { title: string; items: string[]; owe
   return note && !note.owed ? note : null;
 }
 
-const listOf = (names: readonly string[]): string => names.length <= 1 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
-
-/** The quiet lines Settings > Engines shows while engine copies are still owed: one sentence for every copy still being removed (how
- * many deleted conversations, from which engines), then the server's own line for each engine whose copy waits for Murage's next update
- * (its helper cannot load on this system: "does this by itself" would not be true), then any line that says a copy is gone (a synced
- * folder's note). Empty when nothing is owed. */
+/** The quiet lines Health and Settings > Engines show while engine copies are still owed: the server's own line for each engine, as
+ * sent (MAIN 12-01T20:44:38Z: it says what the code does), the copies still being removed first, then those waiting for Murage's next
+ * update, then any line that says a copy is gone (a synced folder's note). Empty when nothing is owed. */
 export function owedSettingsLines(note: { owed?: boolean; lines?: OwedLine[] } | null | undefined): string[] {
   if (!note?.owed || !note.lines?.length) return [];
-  const pending = note.lines.filter((line) => line.tryAgain && !line.waitsForUpdate);
-  const out: string[] = [];
-  if (pending.length) {
-    const deletions = new Set(pending.flatMap((line) => line.covers.map((cover) => cover.slice(0, cover.lastIndexOf(":")))).filter(Boolean));
-    const labels = [...new Set(pending.map((line) => line.label).filter((label): label is string => Boolean(label)))];
-    const n = deletions.size;
-    const what = n > 1 ? `${n.toLocaleString("en-US")} deleted conversations` : "a deleted conversation";
-    out.push(labels.length
-      ? `Murage is still removing ${what} from ${listOf(labels)}. It does this by itself, and nothing is needed from you.`
-      : pending[0]!.text);
-  }
-  for (const line of note.lines) if (line.tryAgain && line.waitsForUpdate) out.push(line.text);
-  for (const line of note.lines) if (!line.tryAgain) out.push(line.text);
-  return out;
+  const lines = note.lines;
+  return [...lines.filter((line) => line.tryAgain && !line.waitsForUpdate), ...lines.filter((line) => line.tryAgain && line.waitsForUpdate), ...lines.filter((line) => !line.tryAgain)].map((line) => line.text);
 }
 
 /** The one short line that answers "Try again now" (the server's `result`). An answer without one (an older server) still says it ran. */
 export function retryResultLine(result: unknown): string {
   const answer = result as { line?: unknown; finished?: unknown; unchanged?: unknown } | null | undefined;
   if (answer && typeof answer.line === "string" && answer.line) return answer.line;
-  if (answer && answer.unchanged === true) return "Nothing changed yet. Murage keeps trying by itself.";
+  if (answer && answer.unchanged === true) return "Nothing changed yet. A folder in use is cleared at the next start, or press Try again now once it is closed.";
   return "Tried again just now.";
 }
 
@@ -95,7 +80,7 @@ export function deletionNote(response: { leftovers?: unknown; failed?: unknown }
       Boolean(item) && typeof (item as DeletionLeftover).what === "string" && typeof (item as DeletionLeftover).where === "string")
     : [];
   const items = leftovers.map((item) => `${item.what}, in ${item.where}.`);
-  // Files not removed yet (an engine the owner has open, a file in use) are not a line here: Murage finishes them by itself, and an
+  // Files not removed yet (an engine the owner has open, a file in use) are not a line here: the next start clears them, and an
   // engine copy still owed is the quiet line in Settings > Engines (1.0.7, Sean 10-26: never a banner over the chat for it).
   if (!items.length) return null;
   return { title: "Deleted. Murage will finish removing these when it can:", items };

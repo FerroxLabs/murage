@@ -10,7 +10,8 @@
 // budget deferral, indexing and dispatch.
 //
 // Memory arises only from turns sent through ctx.send; setup HTTP goes
-// through ctx.setup; the database is only read. Canaries appear only in
+// through ctx.setup; the database is only read, except one Q13 fixture write
+// (an unrelated source made due for another limit, see runQ13). Canaries appear only in
 // distilled fact text, never in a sent message (lane-5/CLAUDE4-ADAPTER-HANDOFF.md
 // note 2). Check details carry identifiers, counts and states only.
 //
@@ -21,6 +22,11 @@ import { MEMORY_REFERENCE_CLOSE, MEMORY_REFERENCE_OPEN, MEMORY_REFERENCE_PREAMBL
 import type { AdapterArtifactsFor, AdapterRecordRef, B34Adapter, B34AdapterContext, Bot, Dump } from "./b34-adapter-types.ts";
 import { B34_EXTRACTOR_INSTANCE_ID, B34_Q03, B34_Q13, b34Sha256, readB34ExtractorLedger, type B34LedgerEntry, type B34RuleId } from "./b34-scripted-extractor.ts";
 import { OWNER_FIRST_MAX_DEFER_MS } from "../../owner-first.ts";
+import { randomUUID } from "node:crypto";
+import { existsSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 /** A captured source's extraction asks the owner-first gate first (worker-controller.ts completedSource): on an overloaded computer,
  * a loaded CI runner included, it waits up to OWNER_FIRST_MAX_DEFER_MS before its consolidation intent exists, and the idle
@@ -37,6 +43,21 @@ export const B34_EXTRACTOR_INSTRUMENTATION = [
   `const b34Extractor=await import(${JSON.stringify(EXTRACTOR_MODULE_URL)});`,
   "await b34Extractor.installB34ScriptedExtractor();",
 ].join("\n");
+
+/** Q13 only: the server records every job id the controller is asked to run from a completed source, with whether it runs as the
+ * owner's own request (worker-controller.ts completedSource(jobId, owner); a build before the owner path has completedSource(jobId)).
+ * Observation only: the run is unchanged. */
+const Q13_SOURCE_RUNS = join(tmpdir(), `b34-q13-source-runs-${randomUUID()}.log`);
+const B34_Q13_INSTRUMENTATION = [
+  B34_EXTRACTOR_INSTRUMENTATION,
+  `const {appendFileSync}=await import("node:fs");globalThis.__b34SourceRun=(jobId,owner)=>appendFileSync(${JSON.stringify(Q13_SOURCE_RUNS)},jobId+" "+(owner?1:0)+"\\n");`,
+  "const {registerHooks}=await import('node:module');",
+  "registerHooks({load(url,context,next){const loaded=next(url,context);if(!url.endsWith('/server/memory/worker-controller.ts'))return loaded;",
+  "  const source=String(loaded.source),anchor=/completedSource\\(jobId:string(,owner=false)?\\)\\{/;",
+  "  if(!anchor.test(source))throw new Error('source-run probe anchor moved');",
+  "  return {...loaded,source:source.replace(anchor,match=>match+'globalThis.__b34SourceRun?.(jobId,arguments[1]===true);')};}});",
+].join("\n");
+const sourceRuns = () => existsSync(Q13_SOURCE_RUNS) ? readFileSync(Q13_SOURCE_RUNS, "utf8").split("\n").filter(Boolean).map(line => { const [jobId, owner] = line.split(" "); return { jobId, owner: owner === "1" }; }) : [];
 
 /** Room for every turn's extraction and grounding. The defaults are 6 calls per minute and a
  * 60000 daily output allowance; extraction reserves 2000 and grounding 64. */
@@ -365,6 +386,8 @@ async function runQ13(ctx: B34AdapterContext): Promise<AdapterArtifactsFor<"Q13"
   // Processing budget exhausted through owner learning settings: zero calls per minute (learning-policy.ts:8; extract.ts:86).
   await selectExtractor(ctx, { ...OPEN_BUDGET, callsPerMinute: 0 }, "exhausted-budget-configured", "budget-limited");
   const bot = await createBot(ctx, "B34 Q13 budget", model);
+  // Created first so the question and follow-up tasks keep their active-thread order below.
+  const unrelatedTask = await createTask(ctx, bot, "B34 Q13 unrelated note");
   const questionTask = await createTask(ctx, bot, "B34 Q13 schedule question");
   const followUpTask = await createTask(ctx, bot, "B34 Q13 schedule follow-up");
 
@@ -377,6 +400,13 @@ async function runQ13(ctx: B34AdapterContext): Promise<AdapterArtifactsFor<"Q13"
     const intent = intentFor(ctx, source.id);
     return intent && intent.status !== "running" && intent.status !== "partial" ? intent : undefined;
   }, OWNER_FIRST_WAIT_MS, stall);
+  // A second owner source, deferred like the statement; just before the restore it is made due for ANOTHER limit (below).
+  await sendToTask(ctx, bot, B34_Q13.unrelated, unrelatedTask, "Q13 unrelated note turn settled on its task");
+  const unrelated = await waitSource(ctx, "Q13 unrelated note captured", unrelatedTask, B34_Q13.unrelated);
+  await stalled(ctx, "Q13 unrelated note captured complete", () => captureComplete(ctx, unrelated) ? true : undefined, OWNER_FIRST_WAIT_MS, stall);
+  // A build without the held-completion fix (worker-controller.ts failed()) can lose this run before it writes any intent; the
+  // fixture write below then supplies the same due row, so such a build is judged by what the save runs, not stopped here.
+  const unrelatedDeferred = await ctx.until("Q13 unrelated note deferred", () => intentFor(ctx, unrelated.id)?.status === "deferred" ? true : undefined, OWNER_FIRST_WAIT_MS).catch(() => false);
   const whileDeferred = await memoryStatus(ctx);
   const retryAfter = Number(deferred.retryAfter), updatedAt = Number(deferred.updatedAt);
   ctx.check("budget-deferral-recorded", deferred.status === "deferred" && deferred.reason === "budget-exhausted"
@@ -403,11 +433,40 @@ async function runQ13(ctx: B34AdapterContext): Promise<AdapterArtifactsFor<"Q13"
   await stalled(ctx, "Q13 no consolidation running before restore", () => pendingConsolidations(ctx, "running") === 0 ? true : undefined, 20_000, stall);
   const learningRevision = Number((await memoryStatus(ctx))?.learning?.revision);
   if (!Number.isSafeInteger(learningRevision)) throw new Error("memory status carried no learning revision");
+  // Fixture write (the adapter's only one): the unrelated note becomes a source held by the spend ceiling whose month has
+  // already turned, so it is due for any scan of due work (consolidate.ts pendingMemoryConsolidationJobs) but is not
+  // deferred for the processing budget, so this learning save releases nothing of it (consolidate.ts releaseDeferrals).
+  const statementJob = String((intentFor(ctx, source.id) as Row | undefined)?.jobId ?? "");
+  const unrelatedJob = String((one(ctx, "SELECT id FROM memory_jobs WHERE source_id=? AND source_revision=? ORDER BY rowid DESC LIMIT 1", unrelated.id, unrelated.revision) ?? {}).id ?? "");
+  if (!statementJob || !unrelatedJob) throw new Error("Q13 deferred intents carried no job id");
+  const file = String((one(ctx, "PRAGMA database_list") ?? {}).file ?? "");
+  const fixtureWrite = (sql: string, ...values: Array<string | number>) => {
+    const writer = new DatabaseSync(file);
+    try { writer.exec("PRAGMA busy_timeout=5000"); return Number(writer.prepare(sql).run(...values).changes); } finally { writer.close(); }
+  };
+  // Due for the spend ceiling now; a run that wrote its intent late (after the wait above) is moved the same way.
+  let moved = fixtureWrite(`UPDATE memory_scope_bindings SET intent=json_set(intent,'$.reason','spend-ceiling','$.retryAfter',?) WHERE subject_type='system'
+    AND subject_id='consolidation-pending' AND json_extract(intent,'$.sourceId')=? AND json_extract(intent,'$.status')='deferred'`, Date.now() - 1, unrelated.id);
+  if (!moved && !unrelatedDeferred && !intentFor(ctx, unrelated.id)) moved = fixtureWrite(`INSERT INTO memory_scope_bindings(id,scope_id,subject_type,subject_id,revision,state,intent)
+    SELECT ?,scope_id,subject_type,subject_id,revision,state,json_set(intent,'$.sourceId',?,'$.jobId',?,'$.status','deferred','$.reason','spend-ceiling','$.retryAfter',?)
+    FROM memory_scope_bindings WHERE subject_type='system' AND subject_id='consolidation-pending' AND json_extract(intent,'$.sourceId')=?`,
+    `consolidation:b34-q13-unrelated-${unrelatedJob}`, unrelated.id, unrelatedJob, Date.now() - 1, source.id);
+  if (moved !== 1) throw new Error(`Q13 unrelated note intent not moved (${moved})`);
+  rmSync(Q13_SOURCE_RUNS, { force: true });
   await ctx.setup("restored-budget-configured", "POST", "/api/memory/action", { action: "configure", learning: { callsPerMinute: OPEN_BUDGET.callsPerMinute }, learningRevision }, 200, response => ({
     ok: response.body?.learning?.settings?.callsPerMinute === OPEN_BUDGET.callsPerMinute && response.body?.health?.synthesis?.state === "configured"
       && response.body?.configuration?.extractorInstanceId === B34_EXTRACTOR_INSTANCE_ID,
     note: `synthesis ${String(response.body?.health?.synthesis?.state ?? "missing")}`,
   }));
+  // The save runs, as the owner's request, exactly the sources it released: the statement it deferred for the budget, and no other
+  // due work, as the owner or not (the route answers after it handed them to the controller, index.ts memory configure).
+  const ran = sourceRuns(), owned = ran.filter(run => run.owner).map(run => run.jobId);
+  const statementOwned = owned.includes(statementJob), unrelatedRan = ran.some(run => run.jobId === unrelatedJob);
+  ctx.check("owner-save-runs-exactly-released", statementOwned && !unrelatedRan && new Set(owned).size === owned.length,
+    `${ran.length} source runs (${owned.length} as owner); statement as owner ${flag(statementOwned)}; unrelated ${flag(unrelatedRan)}`);
+  // The unrelated note leaves the queue, so nothing below waits for it (a run already claimed is left to finish).
+  fixtureWrite(`DELETE FROM memory_scope_bindings WHERE subject_type='system' AND subject_id='consolidation-pending'
+    AND json_extract(intent,'$.sourceId')=? AND json_extract(intent,'$.status')='deferred'`, unrelated.id);
   // Deferred budget work retries at the next minute boundary (consolidate.ts:118) through the idle poll
   // (worker-controller.ts:57-63), which asks the owner-first gate; the bound also covers one revoked 65 s lease (consolidate.ts:146).
   const recovered = await stalled(ctx, "Q13 deferred source learned after restore", () => {
@@ -462,4 +521,4 @@ async function runQ13(ctx: B34AdapterContext): Promise<AdapterArtifactsFor<"Q13"
 }
 
 export const b34Q03Adapter: B34Adapter = { row: "Q03", launch: { instrumentationSource: B34_EXTRACTOR_INSTRUMENTATION }, run: runQ03 };
-export const b34Q13Adapter: B34Adapter = { row: "Q13", launch: { instrumentationSource: B34_EXTRACTOR_INSTRUMENTATION }, run: runQ13 };
+export const b34Q13Adapter: B34Adapter = { row: "Q13", launch: { instrumentationSource: B34_Q13_INSTRUMENTATION }, run: runQ13 };

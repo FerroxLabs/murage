@@ -5,6 +5,8 @@ import { enforceProxyLaunchGuard } from "./proxy-launch-guard.mjs";
 import "./sentinel-trampoline-entry.mjs";
 // q1023-seanclean: the hidden one-time memory clean-up (--memory-reset-hidden-rules) runs and exits here, before the app.
 import "./memory-reset-entry.mjs";
+// Electron 44: the app's own net requests never hand over a platform client certificate (registered before any request).
+import "./net-client-certificate.mjs";
 import { protectPasswordProcess } from "../shared/password-process-protection.mjs";
 import { loadPasswordNativeAddon } from "./password-native-addon.mjs";
 import { withHideInherit } from "../shared/win-hide-child-process.mjs";
@@ -41,6 +43,7 @@ import { desktopStepUpLanguage } from "./step-up-locale.mjs";
 import { voiceFinishingDialog } from "./prepare-voice-finishing.mjs";
 import { downgradeWorkPendingMessage } from "./prepare-work-pending.mjs";
 import { createCloudHomeStore } from "./cloud-home-store.mjs";
+import { applyBrowserNetwork, createBrowserProxyStore, runBrowserNetworkCommand } from "./browser-proxy-settings.mjs";
 import { registerCloudHomeIpc } from "./cloud-home-ipc.mjs";
 import { doorLinkFromCommandLine, doorLinkFromDeepLink, parseDoorLink, parseOpenCloudLink } from "./cloud-door-link.mjs";
 import { createCloudLinkQueue } from "./cloud-link-queue.mjs";
@@ -75,7 +78,7 @@ import { createBackgroundLifecycle, linuxTrayHostAvailable } from "./background-
 import { createNotifySurfaces } from "./notify-surfaces.mjs";
 import { notifyCapabilities, linuxSessionType } from "./notify-capabilities.mjs";
 import { createGlobalShortcut, enableGlobalShortcutPortal, globalShortcutPortalAvailable } from "./global-shortcut.mjs";
-import { createBadgeSurfaces, parseMurageTask, routeMurageTask } from "./badge-surfaces.mjs";
+import { createBadgeSurfaces, createUnreadBadgeIcon, parseMurageTask, routeMurageTask } from "./badge-surfaces.mjs";
 import { badgeSurfaceText } from "./badge-surface-copy.mjs";
 import { createAttentionActions } from "./attention-actions.mjs";
 import { createConnectorNoticeReceipts } from "./connector-notice-receipts.mjs";
@@ -96,7 +99,7 @@ import { wirePresence } from "./presence-wiring.mjs";
 import { attachLoadFailureRecovery } from "./load-failure-recovery.mjs";
 import { recordedPreviousDataRoots } from "./data-root-history.mjs";
 import { applyLoginProfileArguments, createBackgroundLogin } from "./background-login.mjs";
-import { createStartupSplash, splashPage, splashMode, noteVersionStarted } from "./startup-splash.mjs";
+import { createStartupSplash, splashPage, splashMode, noteVersionStarted, showBootStep as showStartupBootStep } from "./startup-splash.mjs";
 import { readStartupPicture } from "./startup-picture.mjs";
 import { registerStartupIpc } from "./startup-ipc.mjs";
 import { createRequire } from "node:module";
@@ -108,7 +111,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { startCua, stopCua, registerCuaIpc, setCuaStateListener, setCuaHarnessPort, onCuaHarnessMessage, onCuaHarnessExit } from "./cua.mjs";
+import { startCua, stopCua, beginCuaShutdown, registerCuaIpc, onServerCuaMessage, setCuaStateListener, setCuaHarnessPort, onCuaHarnessMessage, onCuaHarnessExit } from "./cua.mjs";
 import { createAndroidDeviceController } from "./android-device.mjs";
 import { assemblyAICredential, mintAssemblyAIStreamingToken } from "./assemblyai.mjs";
 import { feedSpeech, finishSpeech, startSpeech, stopSpeech, speechActive, speechToken } from "./speech.mjs";
@@ -128,7 +131,7 @@ import { hasCustomUpdaterProfile, prepareUpdaterRestart } from "./updater-restar
 import { quitAnnouncement } from "./quit-notice.mjs";
 import { prepareBackedUpInstall, resumeBackedUpInstall } from "./preupgrade-continuation.mjs";
 import { createMacInstallerFallback, nativeContractSupported, observeRequestedInstall, decideRequestedInstall, landedArgument, LANDED_ARGUMENT_PREFIX, newer, OFFER_MAX_AGE_MS } from "./mac-install-guard.mjs";
-import { runStartGate, refusal } from "./update-start-gate.mjs";
+import { runStartGate, refusal, cleanupRefusal } from "./update-start-gate.mjs";
 import { backupSentenceWords, updateRecoveryWords } from "./update-recovery-copy.mjs";
 import {
   buildDiagnosticsReport,
@@ -188,7 +191,7 @@ import { activeDesktopDataRoot, createSaveFileHandler, createSkillRecordingSaveH
 import { createConfirmDialogHandler } from "./confirm-dialog.mjs";
 import { verifiedArtifactNativePath } from "./artifact-action.mjs";
 import { createWorkspaceFileActionHandler } from "./workspace-file-actions.mjs";
-import { linuxGpuDecision } from "./linux-gpu.mjs";
+import { configureWaylandColorManager, linuxGpuDecision } from "./linux-gpu.mjs";
 import { pasteMenuItem } from "./paste-menu-item.mjs";
 import { createServerConnections, openServerPrompt } from "./server-connection.mjs";
 import {
@@ -219,7 +222,7 @@ import {
 } from "./managed-companion-tunnel.mjs";
 import { createSecureCredentialState } from "./secure-credential-state.mjs";
 import { isKnownSkin, skinChrome } from "./skin-overlay.cjs";
-import { readSecureCredentials, trackedCredentialUpdate } from "./secure-credentials.mjs";
+import { readSecureCredentials, trackedCredentialUpdate, reportCredentialStoreFailure } from "./secure-credentials.mjs";
 import { answerWhatsAppAuthKeyRequest, isWhatsAppAuthKeyRequest } from "./whatsapp-auth-key.mjs";
 import { createControlPlaneClient } from "./control-plane-client.mjs";
 import {
@@ -306,6 +309,7 @@ const { normalizeUnreadCount, parseWindowState, resolveWindowState } = require("
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 /** Where Cloud keeps its sealed files: home records, the pending Connect, the revocation queue, the door link handoff. */
+const browserProxyStore = () => createBrowserProxyStore({ safeStorage, directory: path.join(app.getPath("userData"), "browser-network") });
 const cloudHomesDirectory = () => path.join(app.getPath("userData"), "cloud-homes");
 // Murage Cloud (B3): null only under MURAGE_DESKTOP_CLOUD=0; otherwise inert until the live gate (or, unpackaged only, the force-on flag) turns it on.
 // Flag on: registers the murage-home scheme (before app ready) and starts the WP2 store/client; the proxy gets client.provider
@@ -852,7 +856,7 @@ function ensureDesktopUpdater(scheduleChecks=true){
         const response=await fetch(`http://127.0.0.1:${SERVER_PORT}/api/bots?messages=0`,{
           headers:{"x-murage-surface":"desktop","x-murage-surface-secret":desktopSurfaceSecret},signal:AbortSignal.timeout(5000),redirect:"error"});
         if(!response.ok)throw Error("Updater activity check unavailable");return response.json();
-      },cleanup:()=>{serverStopReason.note("update");return cleanupDesktopForExit("internal").catch(error=>{returnAuthority.releasePendingInstall();cleanupFailed(error);throw refusal("BACKUP_UPGRADE_CLEANUP_FAILED");});},
+      },cleanup:()=>{serverStopReason.note("update");return cleanupDesktopForExit("internal").catch(error=>{returnAuthority.releasePendingInstall();cleanupFailed(error);throw cleanupRefusal(desktopCleanupStage,error);});},
     });},
   })});
   return desktopUpdater;
@@ -1020,7 +1024,8 @@ ipcMain.handle("backup-schedule:finish-first-run",async(_event,...args)=>{if(arg
   if(backupScheduleHost)return backupScheduleHost.finishFirstRun(args[0]);
   if(args[0]!=="off")throw new Error("BACKUP_UNAVAILABLE");
   await harnessJson("/api/setup/backup",{choice:"off"});return hostlessBackupStatus();});
-ipcMain.handle("backup-schedule:configure",(_event,...args)=>{if(args.length!==2||!Number.isSafeInteger(args[0])||args[0]<0||!backupScheduleHost||backupMode.isPreparing())throw new Error("INVALID_BACKUP_REQUEST");return backupScheduleHost.configure(args[0],args[1]);});
+ipcMain.handle("backup-schedule:configure",(_event,...args)=>{if((args.length!==2&&args.length!==3)||!Number.isSafeInteger(args[0])||args[0]<0||(args.length===3&&typeof args[2]!=="string")||!backupScheduleHost||backupMode.isPreparing())throw new Error("INVALID_BACKUP_REQUEST");return backupScheduleHost.configure(args[0],args[1],args[2]);});
+ipcMain.handle("backup-schedule:changes",(_event,...args)=>{if(args.length!==1||!Number.isSafeInteger(args[0])||args[0]<0||!backupScheduleHost)throw new Error("INVALID_BACKUP_REQUEST");return backupScheduleHost.changeLog(args[0]);});
 for(const action of ["status","stage","install","disable"]){
   ipcMain.handle(`backup-closed:${action}`,(_event,...args)=>{
     if(args.length||!closedBackupController||closedBackupRequested||backupMode.isPreparing()||backupScheduleHost?.isPreparing())throw Error("BACKUP_CLOSED_UNAVAILABLE");
@@ -1241,7 +1246,7 @@ function initializeBadgeSurfaces() {
   badgeSurfaces = createBadgeSurfaces({ app, Menu, platform: process.platform,
     prefs: () => notifySurfaces?.get(), onTask: dispatchBadgeTask,
     t: (key, values) => badgeSurfaceText(language, key, values), window: () => mainWindow,
-    overlayIcon: () => (unreadOverlayIcon ??= nativeImage.createFromPath(APP_ICON).resize({ width: 16, height: 16 })),
+    overlayIcon: () => (unreadOverlayIcon ??= createUnreadBadgeIcon(nativeImage)),
   });
   refreshBadgePreferences();
 }
@@ -1273,9 +1278,16 @@ function applyUnreadBadge(win = mainWindow) {
 // identities match. This must run before Electron becomes ready. Software
 // rendering is kept only where the GPU process is unreliable (NVIDIA and
 // nouveau, or MURAGE_LINUX_GPU=off); see electron/linux-gpu.mjs.
+// The smoke reads the rule back here, before ready: from Electron 44 on,
+// isHardwareAccelerationEnabled() later also turns false when Chromium gives
+// up on a GPU process that cannot start (a host with no usable GL, such as
+// Xvfb on a GPU-less runner), so a later reading cannot tell the two apart.
+let linuxGpuAtStartup = null;
 if (process.platform === "linux") {
+  configureWaylandColorManager(app.commandLine);
   const gpu = linuxGpuDecision();
   if (gpu.disable) app.disableHardwareAcceleration();
+  linuxGpuAtStartup = app.isHardwareAccelerationEnabled();
   console.log(`[desktop] Linux GPU acceleration ${gpu.disable ? "off" : "on"} (${gpu.reason})`);
   app.setDesktopName("com.murage.app.desktop");
 }
@@ -1676,7 +1688,45 @@ function acquireDesktopDataOwner() {
   desktopDataOwner = owner;
 }
 
+/** Dev/test only: an unpackaged start may use the folder named by MURAGE_DEV_DATA_DIR. Never read when packaged; an unset, relative
+ * or empty value gives null. The real data folders (MURAGE_DATA_DIR, ~/.murage, the app's userData, which holds the restored and
+ * recovered installations) are refused, as is any folder inside one of them or holding one of them, checked before it is created. */
+function unpackagedDevDataDir() {
+  const raw = process.env.MURAGE_DEV_DATA_DIR;
+  if (typeof raw !== "string" || !raw.trim() || !path.isAbsolute(raw)) return null;
+  // The real path of the deepest folder that exists, plus the rest: symlinks are followed even when the folder is new.
+  const real = (p) => {
+    const rest = [];
+    let at = path.resolve(p);
+    for (;;) {
+      try { return path.join(fs.realpathSync(at), ...rest.reverse()); } catch {
+        const parent = path.dirname(at);
+        if (parent === at) return path.resolve(p);
+        rest.push(path.basename(at)); at = parent;
+      }
+    }
+  };
+  // macOS and Windows folders are case-insensitive: ~/.MURAGE is the real ~/.murage there, so the comparison folds case.
+  const fold = process.platform === "darwin" || process.platform === "win32" ? (p) => p.toLowerCase() : (p) => p;
+  const within = (child, parent) => { const rel = path.relative(fold(parent), fold(child)); return rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)); };
+  const chosen = real(raw);
+  for (const protectedDir of [process.env.MURAGE_DATA_DIR, path.join(app.getPath("home"), ".murage"), app.getPath("userData")]) {
+    if (!protectedDir) continue;
+    // MURAGE_DATA_DIR is canonicalized the way the packaged owner does it (symlinks before ".."), so both name the same folder.
+    let canonical = protectedDir;
+    try { canonical = dataDirLeasePaths(protectedDir).canonicalDataDir; } catch { /* an invalid value protects its plain path */ }
+    const there = real(canonical);
+    if (within(chosen, there) || within(there, chosen)) throw new Error("MURAGE_DEV_DATA_DIR must not be, hold or sit inside a real data folder");
+  }
+  fs.mkdirSync(chosen, { recursive: true, mode: 0o700 });
+  return chosen;
+}
+
 function ownedDesktopDataDir() {
+  if (!app.isPackaged) {
+    const dev = unpackagedDevDataDir();
+    if (dev) return dev;
+  }
   if (!app.isPackaged || !desktopDataOwner || !desktopDataDir) {
     throw new Error("The packaged desktop does not own this installation");
   }
@@ -1782,6 +1832,8 @@ const modelProviderCommitToken = randomBytes(32).toString("hex");
 // must not be enough to push or clear link secrets (MCP-LINK M2).
 const mcpCommitToken = randomBytes(32).toString("hex");
 let credentialStoreUnavailable = false;
+/** Why the store could not be read (a closed word, see secure-credentials.mjs); "" when it could. */
+let credentialStoreCause = "";
 
 async function loadSecureCredentials() {
   const result = await readSecureCredentials({
@@ -1795,7 +1847,9 @@ async function loadSecureCredentials() {
   if (credentialStoreUnavailable) {
     // Deliberately loud. A silent {} here is what made a keychain hiccup
     // look like "your connected apps are gone".
-    slog(`credential store unreadable after retries (${result.error}); saved keys are not loaded this launch`);
+    credentialStoreCause = reportCredentialStoreFailure(result, slog);
+  } else {
+    credentialStoreCause = "";
   }
   return result.credentials;
 }
@@ -1954,6 +2008,7 @@ import {
   companionCloudDesktopAccess,
   companionShareAskAccess,
   companionRevoke,
+  companionRemovalStatus,
   companionLanPairingAtRest,
   companionRunning,
   companionState,
@@ -2602,6 +2657,15 @@ function showMemoryUpgradeProgress(status, percent) {
     if (json !== lastUpgradeView) { lastUpgradeView = json; startupSplash.set(view); }
   } catch { /* a screen glitch never blocks the upgrade */ }
 }
+/** 1.0.22 q1022-startmem (MAIN-RULING 2026-11-25T18:04Z): the rescue copy made before listen when memory cannot be read shows its progress
+ * in the start-up window (startup-splash.mjs bootStep turns the note's step into "Making a copy first (42%)"). A start with no splash
+ * (unpackaged, or opened at login) gets one, as an upgrade does. Every other step is not shown. */
+function showRescueCopyStep(step) {
+  if (desktopShutdownStarted) return;
+  try {
+    startupSplash = showStartupBootStep(startupSplash, step, () => createStartupSplash({ BrowserWindow, dark: nativeTheme.shouldUseDarkColors, icon: APP_ICON, language: systemLanguage(), onUserClose: requestOwnerQuit, mode: "update", grace: 0 }));
+  } catch { /* a screen glitch never blocks the start */ }
+}
 /** The upgrade is over. Keep its splash until the main window paints or
  * recovery creates a replacement. Closing the only window here can quit
  * Linux/Windows while the failed child is still being stopped. */
@@ -2779,6 +2843,7 @@ async function startServerOn(port) {
       : {}),
     // "we could not read your keys" must not reach the UI as "you have none"
     MURAGE_CREDENTIAL_STORE: credentialStoreUnavailable ? "unavailable" : "ok",
+    ...(credentialStoreUnavailable && credentialStoreCause ? { MURAGE_CREDENTIAL_STORE_CAUSE: credentialStoreCause } : {}),
     MURAGE_MODEL_PROVIDER_COMMIT_TOKEN: modelProviderCommitToken,
     MURAGE_MCP_COMMIT_TOKEN: mcpCommitToken,
     // one env var per stored workspace secret (xai/box/voice/OpenCode Go);
@@ -2817,6 +2882,8 @@ async function startServerOn(port) {
       if (message?.type === "murage:sentinel-io-ready") { sentinelIoServer = proc; sentinelHost?.replayIo(); return; }
       // Windows computer use (DESIGN 1022-cua-windows D10 a, D16, D20): the harness is listening, or reports a stuck
       // or failed driver generation. The runtime decides; -ready also re-sends the desktop state.
+      // MAC LAUNCH PROMPT: the engine called its first computer-use tool; ask macOS once if a permission is missing.
+      if (onServerCuaMessage(message, proc === serverProc)) return;
       if (routeHarnessMessage(message, { isCurrent: proc === serverProc, wire: hostDesktopWire, deliver: (routed) => onCuaHarnessMessage(routed, proc) })) return;
       if (message?.type === "murage:sentinel-io-ack") { if (sentinelIoServer === proc) sentinelHost?.acceptIo(message.event); return; }
       if (message?.type === "startup-stage") {
@@ -2937,7 +3004,7 @@ async function startServerOn(port) {
     : null;
   // every step before listen writes its own note (server/boot-progress.ts): while it is this child's and moving, the 5-minute limit waits;
   // after 5 s the start screen names the step it is in (showBootStep)
-  const bootWatch = desktopDataDir ? watchBootProgress({ dataDir: desktopDataDir, pid: () => proc.pid, onReading: (status, at) => showBootStep(status, at) }) : null;
+  const bootWatch = desktopDataDir ? watchBootProgress({ dataDir: desktopDataDir, pid: () => proc.pid, onReading: (status, at) => showBootStep(status, at), onStatus: status => showRescueCopyStep(status.step) }) : null;
   try {
     identity = await Promise.race([pollServerIdentity({
     extendWhile: () => upgradeWatch?.active() ?? false,
@@ -3510,6 +3577,7 @@ async function startBrowserSurface(owner) {
       owner,
       partitionFor: desktopBrowserPartition,
       profilePartitionFor: desktopBrowserProfilePartition,
+      applyNetwork: async (ses) => applyBrowserNetwork(ses, await browserProxyStore().read()),
       createView: (options) => new WebContentsView(options),
       notify: (state) => {
         if (!owner.isDestroyed() && !owner.webContents.isDestroyed()) owner.webContents.send("browser:state", state);
@@ -3831,7 +3899,7 @@ function showDesktopRecovery(reasonCode = "STARTUP_FAILED", descriptor = {}) {
       backupScheduleHost?.noteStop?.();
       if(backupScheduleHost?.reconcileStartup?.().blocked)throw refusal("BACKUP_STATE_SAVE_FAILED");
       try { await returnToWorkspaceAfterBackup({retry:true,prepare:()=>prepareUpdateReturn(true)}); }
-      catch(error){if(error?.code)throw error;throw refusal("BACKUP_UPGRADE_CLEANUP_FAILED");}
+      catch(error){if(error?.code)throw error;throw cleanupRefusal(desktopCleanupStage,error);}
     },
     openDiagnostics: async () => { const error = await osShell.openPath(LOG_DIR); if (error) throw new Error("DIAGNOSTICS_UNAVAILABLE"); },
     onClosed: () => { if (recoveryAttempt === attempt) { recoveryAttempt = null; recoveryWindow = null; } },
@@ -3986,6 +4054,8 @@ async function runDesktopRecovery(operation, parameters, separate = null) {
     args.push("--max-bytes",String(parameters.maxBytes),"--max-duration-ms",String(parameters.maxDurationMs));
   }
   await awaitOwnedWork(desktopStartup.catch(() => {}), "Desktop startup has not settled");
+  // As in cleanupDesktopForExit: the harness exit below must not restart the win32 computer-use driver before stopCua.
+  beginCuaShutdown();
   await awaitOwnedWork(Promise.all([...ownedServerChildren].map(child => child.stop())), "Owned writers have not exited");
   serverProc = null;
   await awaitOwnedWork(Promise.allSettled([...credentialWrites]), "Credential writes have not settled");
@@ -4338,7 +4408,7 @@ function createWindow({quiet=false,url=null}={}) {
 
   // Native context menu for text inputs — without this, right-click does
   // nothing in the Electron window (no Cut/Copy/Paste/Select All).
-  win.webContents.on("context-menu", (_event, params) => {
+  win.webContents.on("context-menu", async (_event, params) => {
     // nothing actionable here — no menu at all, rather than a wall of
     // disabled items
     if (!params.isEditable && !params.linkURL && !params.misspelledWord && !params.selectionText) return;
@@ -4354,7 +4424,7 @@ function createWindow({quiet=false,url=null}={}) {
     }
     if (params.linkURL) {
       menuItems.push(
-        { label: "Copy Link", click: () => clipboard.writeText(params.linkURL) },
+        { label: "Copy Link", click: () => { clipboard.writeText(params.linkURL).catch(() => {}); } },
         { type: "separator" },
       );
     }
@@ -4364,11 +4434,13 @@ function createWindow({quiet=false,url=null}={}) {
       { type: "separator" },
       { label: "Cut", role: "cut", enabled: params.editFlags.canCut },
       { label: "Copy", role: "copy", enabled: params.editFlags.canCopy },
-      pasteMenuItem(params, clipboard, win.webContents),
+      await pasteMenuItem(params, clipboard, win.webContents),
       { label: "Paste and Match Style", role: "pasteAndMatchStyle", enabled: params.editFlags.canPaste },
       { type: "separator" },
       { label: "Select All", role: "selectAll", enabled: params.editFlags.canSelectAll },
     );
+    // The paste probe awaits the clipboard (Electron 45), so the window may be gone by now.
+    if (win.isDestroyed()) return;
     Menu.buildFromTemplate(menuItems).popup({ window: win, frame: params.frame });
   });
 
@@ -4471,7 +4543,12 @@ function createWindow({quiet=false,url=null}={}) {
             mcpEnv: connection?.mcp?.env,
           };
         }
+        result.hardwareAccelerationAtStartup = linuxGpuAtStartup;
         result.hardwareAccelerationEnabled = app.isHardwareAccelerationEnabled();
+        result.gpuAccess = await app.getGPUInfo("basic").then(
+          () => "available",
+          (error) => String(error?.message ?? error),
+        );
         result.displayMediaRequests = displayMediaRequestCount;
         console.log(`[smoke] renderer-ready ${JSON.stringify(result)}`);
       } catch (error) {
@@ -4527,7 +4604,7 @@ ipcMain.handle("clipboard:write", (event, text) => writeClipboardText(event, tex
 // Returns false when the renderer should show the clipboard fallback.
 ipcMain.handle("engine:open-terminal", async (_event, command) => {
   if (typeof command !== "string" || !command.trim()) return false;
-  clipboard.writeText(command);
+  try { await clipboard.writeText(command); } catch { return false; }
   return openBlankTerminal();
 });
 
@@ -4546,7 +4623,7 @@ ipcMain.handle("engine:open-setup-terminal", async (event, input) => {
     });
     const result = await response.json();
     if (!response.ok || typeof result.command !== "string" || !result.command.trim() || result.command.length > 2000) return false;
-    clipboard.writeText(result.command);
+    await clipboard.writeText(result.command);
     return openBlankTerminal();
   } catch { return false; }
 });
@@ -4975,9 +5052,11 @@ ipcMain.handle("companion:cloud-desktop", (_event, deviceId, allowed) =>
 ipcMain.handle("companion:share-ask", (_event, deviceId, allowed) =>
   companionShareAskAccess(deviceId, Boolean(allowed)).then(() => desktopCompanionState()),
 );
-ipcMain.handle("companion:revoke", (_event, deviceId) =>
-  companionRevoke(deviceId).then(() => desktopCompanionState()),
-);
+ipcMain.handle("companion:revoke", async (_event, deviceId) => {
+  const { removal } = await companionRevoke(deviceId);
+  return { ...(await desktopCompanionState()), ...(removal ? { removal } : {}) };
+});
+ipcMain.handle("companion:removal-status", (_event, deviceId) => companionRemovalStatus(deviceId));
 
 // Auth and connector credentials never cross this boundary. Every handler
 // returns the same deliberately tiny, secret-free public account state.
@@ -5687,7 +5766,17 @@ app.whenReady().then(() => {
   powerMonitor.on("suspend", () => { bootSystemSuspended = true; try { upgradeScreen?.suspend(); } catch { /* cosmetic */ } });
   powerMonitor.on("resume", () => { bootSystemSuspended = false; try { upgradeScreen?.wake(); } catch { /* cosmetic */ } });
 }).catch(() => { /* without the hook the boot probe simply keeps its own clock */ });
+// The explicit configuration command owns stdin; it exits before desktop
+// startup and never places proxy credentials in process arguments or logs.
+// Do not await at module scope: Electron must finish loading main before ready.
+const browserNetworkConfiguration = runBrowserNetworkCommand({
+  argv: process.argv, input: process.stdin, store: browserProxyStore(),
+  ready: () => app.whenReady(), exit: code => app.exit(code),
+  write: line => process.stdout.write(line),
+});
+
 const desktopStartup = app.whenReady().then(async () => {
+  if (process.argv.includes("--browser-network-config")) { await browserNetworkConfiguration; return; } // configuration exits without starting the desktop
   if (await takeLaunchCloudLink()) return; // a cold-start door link was handed to a relaunched copy; this one exits
   cloudLive.start(); // schedules the first probe ~15 s out, unref'd; never awaited, never blocks the first paint
   desktopMark("app.ready");
@@ -5723,16 +5812,19 @@ const desktopStartup = app.whenReady().then(async () => {
   const connectionError = error => dialog.showErrorBox("Murage server connection", error.message);
   const serverConnections = createServerConnections({ BrowserWindow, session, onError: connectionError });
   const serverMenu = Menu.buildFromTemplate([{ label: "Server", submenu: [{ label: "Connect to server…", click: () => openServerPrompt({ BrowserWindow, session, connections: serverConnections, parent: mainWindow ?? undefined, onError: connectionError }) }] }]);
+  // Electron 45 has no Menu.clear (it was never public), so the menu is rebuilt rather than emptied and refilled.
   function ownerQuitMenu(menu) {
-    const items = menu.items.map(item => {
-      if (item.submenu) ownerQuitMenu(item.submenu);
-      return item.role === "quit" ? new MenuItem({ label: item.label, accelerator: item.accelerator, click: requestOwnerQuit }) : item;
-    });
-    menu.clear(); for (const item of items) menu.append(item);
+    const rebuilt = new Menu();
+    for (const item of menu.items) {
+      if (item.role === "quit") rebuilt.append(new MenuItem({ label: item.label, accelerator: item.accelerator, click: requestOwnerQuit }));
+      else if (item.submenu) rebuilt.append(new MenuItem({ id: item.id, label: item.label, sublabel: item.sublabel, toolTip: item.toolTip, role: item.role,
+        type: "submenu", enabled: item.enabled, visible: item.visible, submenu: ownerQuitMenu(item.submenu) }));
+      else rebuilt.append(item);
+    }
+    return rebuilt;
   }
-  const applicationMenu = Menu.getApplicationMenu();
+  const applicationMenu = Menu.getApplicationMenu() && ownerQuitMenu(Menu.getApplicationMenu());
   if (applicationMenu) {
-    ownerQuitMenu(applicationMenu);
     applicationMenu.append(serverMenu.items[0]);
     Menu.setApplicationMenu(applicationMenu);
   } else Menu.setApplicationMenu(serverMenu);
@@ -5801,7 +5893,7 @@ const desktopStartup = app.whenReady().then(async () => {
       }else if(upgrade.phase==="install-requested")void desktopStartup.then(startUpdateGate).catch(()=>pauseForReview("BACKUP_UPGRADE_REVIEW_REQUIRED"));
       else{
         const operation = deferredStartup.begin();
-        void desktopStartup.then(()=>resumeBackedUpInstall({backup:backupScheduleHost,updater,currentVersion:app.getVersion(),operation,cleanup:()=>{noteShutdownCause("automatic");serverStopReason.note("update");return cleanupDesktopForExit("internal").catch(error=>{returnAuthority.releasePendingInstall();cleanupFailed(error);throw refusal("BACKUP_UPGRADE_CLEANUP_FAILED");});}})).then(result => { operation.observe(Promise.resolve(result)); }, error => { if(error?.code==="BACKUP_UPGRADE_CLEANUP_FAILED")operation.terminal();else operation.fail(error); });
+        void desktopStartup.then(()=>resumeBackedUpInstall({backup:backupScheduleHost,updater,currentVersion:app.getVersion(),operation,cleanup:()=>{noteShutdownCause("automatic");serverStopReason.note("update");return cleanupDesktopForExit("internal").catch(error=>{returnAuthority.releasePendingInstall();cleanupFailed(error);throw cleanupRefusal(desktopCleanupStage,error);});}})).then(result => { operation.observe(Promise.resolve(result)); }, error => { if(error?.code==="BACKUP_UPGRADE_CLEANUP_FAILED")operation.terminal();else operation.fail(error); });
       }
       return;
     }
@@ -5851,7 +5943,7 @@ const desktopStartup = app.whenReady().then(async () => {
   const hostedAccount = ensureCompanionAccountService();
   // Main-app permissions (S1-T2, adapted from OpenMausBot #986). Only the owned
   // main window's top frame on the renderer origin gets the microphone,
-  // notifications, clipboard and full screen, plus Electron's empty media
+  // notifications, clipboard and full screen, plus Electron 45's video-only display-capture
   // routing into the guarded display handler below. Camera, devices and every
   // foreign, opaque, subframe or unowned-window request are refused. The viewer,
   // browser, VM workspace and server windows keep their own deny-by-default
@@ -6169,6 +6261,8 @@ function cleanupDesktopForExit(reason="user-stop",token) {
   stopAutomaticRemoteBackups();
   backupScheduleHost?.stopPolling();
   desktopShutdownStarted = true;
+  // Before the harness stop below: its exit would otherwise restart the win32 computer-use driver mid-cleanup.
+  beginCuaShutdown();
   const localEngineLoginEnded = localEngineLogin.shutdown().catch(() => {});
   modelSignIn.dispose();
   mcpServers.dispose();

@@ -24,9 +24,11 @@ export const PHONE_TOOLS = [
     description: "Phone a business for the owner, like booking a table, using the owner's own phone call settings (opening lines, recording, language, max length). Returns a call id; read the outcome later with phone_call_result. Callee speech never comes back as text.",
     annotations: { readOnlyHint: false, openWorldHint: true },
     inputSchema: {
-      type: "object", additionalProperties: false, required: ["to", "goal"],
+      type: "object", additionalProperties: false, required: ["goal"],
       properties: {
-        to: { type: "string", maxLength: 16, description: "The number to call, in +E.164 form." },
+        purpose: { type: "string", enum: ["ask", "book", "cancel"], description: "ask (default), book, or cancel a booking this bot made earlier." },
+        booking: { type: "string", pattern: "^call_[0-9a-f]{24}$", description: "For cancel: the call id of the booking to cancel." },
+        to: { type: "string", maxLength: 16, description: "The number to call, in +E.164 form. Required unless purpose is cancel, which calls the booking's own number." },
         goal: { type: "string", minLength: 1, maxLength: 500, description: "What the call is for, in one or two lines." },
         details: { type: "string", maxLength: 2000, description: "Facts the caller may give, such as names, party size, times." },
         limits: { type: "string", maxLength: 1000, description: "What the caller must not agree to." },
@@ -65,8 +67,11 @@ export function phoneAskLine(tool: string | undefined, input: Record<string, unk
   if (!tool || !input || !PHONE_PLACE_NAME.test(tool.trim())) return null;
   const p = askPreviewImpl?.(input, turn);
   if (!p) return null;
-  return [`Call ${p.to}`, `Goal: ${p.goal}`, p.details && `Details: ${p.details}`, p.limits && `Limits: ${p.limits}`, p.when && `When: ${p.when}`,
-    `Language: ${p.language}`, `Settings revision ${p.settings_revision}`].filter(Boolean).join("\n").slice(0, 3200);
+  const max = p.max_seconds === undefined ? undefined : p.max_seconds % 60 === 0 ? `${p.max_seconds / 60} min` : `${p.max_seconds} s`;
+  return [p.sameRequest && "This is the same request as a call already made in this chat. Approving returns that call's result; it doesn't call again.",
+    p.cancelOf && `Cancel your booking at ${p.cancelOf.business}${p.cancelOf.time ? ` (${p.cancelOf.time})` : ""}`,
+    `Call ${p.to}`, `Goal: ${p.goal}`, p.details && `Details: ${p.details}`, p.limits && `Limits: ${p.limits}`, p.when && `When: ${p.when}`,
+    `Language: ${p.language}`, max && `Max length: ${max}`, `Settings revision ${p.settings_revision}`].filter(Boolean).join("\n").slice(0, 3200);
 }
 
 const plainRecord = (value: unknown): Record<string, unknown> | undefined =>

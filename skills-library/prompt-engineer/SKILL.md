@@ -146,7 +146,7 @@ response = client.chat.completions.create(
 
 # Anthropic structured output
 response = client.messages.create(
-    model="claude-sonnet-4-20250514",
+    model="claude-sonnet-5-5",
     messages=[{"role": "user", "content": prompt}],
     # Prefill assistant response to force JSON
     system="Respond with valid JSON only. No markdown, no explanation."

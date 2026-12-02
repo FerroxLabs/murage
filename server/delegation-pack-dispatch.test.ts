@@ -1,6 +1,7 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Recall-view producer: recall-scope; delegation fixture consumer: r2-delegation.
+import { continuationAnchor, continuationInputIsOwners } from "./continuation.ts";
 import { mkdirSync, readFileSync } from "node:fs";
 import ts from "typescript";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -24,7 +25,7 @@ import { turnSucceeded } from "./turn-outcome.ts";
 import { TurnSubmissionBoundary } from "./turn-dispatch-guard.ts";
 import { IndependentThreadRuns } from "./independent-thread-runs.ts";
 import { RecallViewLost } from "./memory/recall-recovery.ts";
-import { MemoryRefusalCauses, nextMemoryRebuild, turnRefusedLine, turnRefusedSignInLine, submissionRefusalKind, MEMORY_REDISPATCH_ATTEMPTS } from "./memory/dispatch.ts";
+import { MemoryRefusalCauses, nextMemoryRebuild, turnRefusedLine, isOutsideInputSource, OUTSIDE_INPUT_REFUSED_LINE, turnRefusedSignInLine, submissionRefusalKind, MEMORY_REDISPATCH_ATTEMPTS } from "./memory/dispatch.ts";
 import { EngineSignInOwed } from "./engine-signin-owed.ts";
 import { once } from "./fold-steps.ts";
 import { commitRevoke } from "./memory/revoke-commit.ts";
@@ -68,7 +69,7 @@ beforeEach(() => {
   put("source", "lent", "Juniper is the restaurant."); put("source", "leaf", "Newest line", "lent");
   put("destination", "own", "Owner note");
   database().prepare("INSERT INTO pending_delegations(id,source_thread_id,to_bot_id,from_bot_id,phase,item,origin,target_thread_id,started_at) VALUES('job','source','ember','sable','started','{}','owner','destination',1)").run();
-  database().prepare("INSERT INTO delegation_packs VALUES('pack','job','source','sable','ember','destination','[\"lent\"]','[]',1000,1000)").run();
+  database().prepare("INSERT INTO delegation_packs(id,delegation_id,source_thread_id,source_bot_id,target_bot_id,destination_thread_id,refs,prepared,cut_at,created_at) VALUES('pack','job','source','sable','ember','destination','[\"lent\"]','[]',1000,1000)").run();
 });
 afterAll(() => { closeMessageDb(); closeDatabase(); setExecutionStore({ bots: [], groups: [], bot: () => undefined } as unknown as Store); });
 useOutsideStoreFixture();
@@ -274,12 +275,15 @@ function directRelease(r: ReturnType<typeof rig>, opts: any, branchMessages: any
   // 60b8718354 (merged e26e91e77d) hoisted directHumanInput to the turn's top; the pack release still ends at its guard, before the recall frame
   const to = source.indexOf("      const directRecallPrepared =", from);
   expect(from).toBeGreaterThan(0); expect(to).toBeGreaterThan(from);
-  return evaluate(`let packRefusedHere = false; ${source.slice(from, to)}; return { packRelease, packGuard, refused: () => packRefusedHere };`, {
+  // The lent-picture collection (an await, covered by its own witnesses) sits between the pack release and its guard: skip it here
+  const lentAt = source.indexOf("      const lent = await collectLentImages", from), guardAt = source.indexOf("      const packGuard =", lentAt);
+  expect(lentAt).toBeGreaterThan(from); expect(guardAt).toBeGreaterThan(lentAt); expect(guardAt).toBeLessThan(to);
+  return evaluate(`let packRefusedHere = false; ${source.slice(from, lentAt)}${source.slice(guardAt, to)}; return { packRelease, packGuard, refused: () => packRefusedHere };`, {
     opts, memoryLastResort, selectiveDropped, engineCommand: false, resumeCursor: undefined, sessionReset: true, branchMessages, userMessage: { id: "input" },
     database, threadId: "destination", bot: { id: "ember" }, dispatchClaimId: "g", instance: { driverKind: "codex" },
     internalCapabilities: r.registry, internalToken: () => r.registry.mint({ ...r.host.claim, depth: 0, skillAuthoring: false, kind: "memory" }), turnMemoryAccess: r.host.access,
     turnOutputRoots: new Map([["destination", r.lineage]]), internalTurnOwners: new Map([["destination", { generation: "g", threadRecall: r.host.state() }]]),
-    store: { sealThread: () => {} }, isUnattended: () => false, releaseDelegationPacks,
+    store: { sealThread: () => {} }, isUnattended: () => false, releaseDelegationPacks, continuationAnchor, continuationInputIsOwners,
     delegationPackGuard: (bindings: any, host: any, refused: any) => shippedFunction("delegationPackGuard", {
       internalCapabilities: r.registry, database, transaction, readDelegationPack, packLoan, readActiveLeafOrNewest, branchRows, readMessage, EngineInputRevoked, console,
     })(bindings, host, refused),
@@ -346,7 +350,7 @@ it("T-WRITE-THREE / T-WRITE-CAP: every replay pack stays suppressed across 600 s
   const branch: any[] = [];
   let parent = "own";
   for (const id of ["p1", "p2", "p3"]) {
-    database().prepare("INSERT INTO delegation_packs SELECT ?,?,source_thread_id,source_bot_id,target_bot_id,destination_thread_id,refs,prepared,cut_at,created_at FROM delegation_packs WHERE id='pack'").run(id, `job-${id}`);
+    database().prepare("INSERT INTO delegation_packs(id,delegation_id,source_thread_id,source_bot_id,target_bot_id,destination_thread_id,refs,prepared,cut_at,created_at) SELECT ?,?,source_thread_id,source_bot_id,target_bot_id,destination_thread_id,refs,prepared,cut_at,created_at FROM delegation_packs WHERE id='pack'").run(id, `job-${id}`);
     put("destination", `anchor-${id}`, "Delegated note", parent, { automation: { kind: "delegation" }, packId: id });
     branch.push(readMessage("destination", `anchor-${id}`)); parent = `anchor-${id}`;
   }
@@ -384,7 +388,7 @@ it.each([["claude", false, false], ["claude", true, false], ["codex", false, fal
     turnExhausted: () => {}, store: { appendMessage: (_thread: string, row: any) => cards.push(row) }, murageLine: (row: any) => row,
     accepted: { turnId: "provider" }, turnFailureBuzzes: () => false, routineToken: undefined, MEMORY_REDISPATCH_ATTEMPTS,
     resendOfRow, settleDirectAttempts, dispatchClaimId: held.generation,
-    once, turnRefusedLine, signInRefusedLine: shippedSignInRefusedLine(() => driverKind), refusalKind, submissionBoundary: r.boundary, memoryRefusalCauses: causes,
+    once, turnRefusedLine, isOutsideInputSource, OUTSIDE_INPUT_REFUSED_LINE, signInRefusedLine: shippedSignInRefusedLine(() => driverKind), refusalKind, submissionBoundary: r.boundary, memoryRefusalCauses: causes,
     recordMemoryRefusal: (error: unknown) => causes.record("input", error, true),
     refusalCauseNote: () => "", lateMemoryRedispatches: tickets, console: { warn: () => {} },
     // this direct turn runs no hand-off: no watch entry, so the late ticket finalizes none (lateRebuildWatches stays empty)
@@ -428,7 +432,7 @@ it.each([[true, "lost", true], [false, "lost", false], [true, "denied", false], 
     isMemoryContextRevoked: (e: Error) => e.message === "MEMORY_CONTEXT_REVOKED", turnRefused: () => {}, threadId: "destination", userMessage: { id: "input" },
     instance: { driverKind: "claude" }, opts, nextMemoryRebuild, directRevokeRebuild: nextMemoryRebuild /* 1.0.22 heldrest C: no floor owed here */, engineNameOf: () => "claude", lateMemoryRefusalLine: () => "Changed context",
     turnExhausted: () => {}, store: { appendMessage: () => {} }, murageLine: (row: any) => row, accepted: { turnId: "provider" }, turnFailureBuzzes: () => false,
-    routineToken: undefined, MEMORY_REDISPATCH_ATTEMPTS, resendOfRow: {}, settleDirectAttempts: vi.fn(), dispatchClaimId: held.generation, once, turnRefusedLine, signInRefusedLine: shippedSignInRefusedLine(() => "claude"),
+    routineToken: undefined, isOutsideInputSource, OUTSIDE_INPUT_REFUSED_LINE, MEMORY_REDISPATCH_ATTEMPTS, resendOfRow: {}, settleDirectAttempts: vi.fn(), dispatchClaimId: held.generation, once, turnRefusedLine, signInRefusedLine: shippedSignInRefusedLine(() => "claude"),
     refusalKind: () => "before-submission", submissionBoundary: r.boundary, memoryRefusalCauses: new MemoryRefusalCauses(), recordMemoryRefusal: (error: unknown) => recorded.push(error),
     refusalCauseNote: () => "", console: { warn: () => {} }, registerLateTicket: (id: string, ticket: unknown) => tickets.set(id, ticket), refusalNoted: false,
     recallReadiness: { renewAfterContextChange: vi.fn() }, sealDirectAttempts: vi.fn(), run: held, admitted: { rejectionOwner: { current: () => true } }, directRuns: runs,

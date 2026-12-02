@@ -16,7 +16,7 @@ import { unreadTaskLabel } from "@/lib/project-presentation";
 import { allHeldTasks, taskCount } from "@/lib/task-window";
 import { useOlderTasks } from "@/lib/use-ensure-task";
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { BellOff, Check, ChevronDown, ChevronRight, Clock, Download, Link2Off, Loader2, Maximize2, Pencil, Pin, Plus, Search, Trash2 } from "lucide-react";
+import { BellOff, Check, ChevronDown, ChevronRight, Clock, CornerDownRight, Download, Link2Off, Loader2, Maximize2, Pencil, Pin, Plus, Search, Trash2 } from "lucide-react";
 import { api, useStore, type Bot, type Group, type Task } from "@/state/store";
 import { deletionConsequenceLines } from "@/lib/deletion-notes";
 import { useDeletionCounts } from "./ConfirmDelete";
@@ -235,6 +235,7 @@ export function ConversationTaskPicker({
   onDelete,
   onTogglePin,
   onRemoveLink,
+  onContinue,
   routineOf = NO_ROUTINES,
   initialOpen = false,
   now,
@@ -279,6 +280,8 @@ export function ConversationTaskPicker({
   onTogglePin?: (threadId: string, pinned: boolean) => void;
   /** Take the link off a conversation; absent where links are not offered. */
   onRemoveLink?: (threadId: string) => void;
+  /** F2 S1: the owner's "Continue in a new chat"; absent off the owner's desktop and in channels. */
+  onContinue?: (threadId: string) => void;
   /** which routine a task thread is a run of, if any */
   routineOf?: (threadId: string) => RoutineRef | undefined;
   /** Render with the menu open (static-markup tests). */
@@ -734,6 +737,17 @@ export function ConversationTaskPicker({
             <Pencil size={13} />
           </button>
         )}
+        {onContinue && renaming !== task.threadId && (
+          <button
+            type="button"
+            onClick={() => { clearDismiss(); onContinue(task.threadId); }}
+            aria-label={`Continue ${name} in a new chat`}
+            title="Continue in a new chat"
+            className="rounded p-1 text-ink-secondary opacity-0 hover:bg-raised hover:text-ink focus-visible:opacity-100 group-hover:opacity-100"
+          >
+            <CornerDownRight size={13} />
+          </button>
+        )}
         {onTogglePin && renaming !== task.threadId && (
           <button
             type="button"
@@ -1079,6 +1093,24 @@ async function newTaskInFolder(bot: Bot, dispatch: (action: { type: "newTask"; b
   dispatch({ type: "newTask", botId: bot.id, cwd: chosen });
 }
 
+/** F2 S1: POST /api/threads/:id/continue (owner only, server/continuation.ts) with one nonce per source chat and target bot, kept across retries
+ *  until a valid answer, so a retry after a lost response lands on the same new chat instead of making another; a second click while one is
+ *  in flight sends nothing. Then opens it. A refusal reads as the server's own copy. */
+const continueNonces = new Map<string, string>();
+const continueInFlight = new Set<string>();
+export async function continueInNewChat(bot: Bot, threadId: string, dispatch: ReturnType<typeof useStore>["dispatch"]): Promise<void> {
+  const key = `${bot.id}\0${threadId}`;
+  if (continueInFlight.has(key)) return;
+  let nonce = continueNonces.get(key);
+  if (!nonce) { nonce = (globalThis.crypto?.randomUUID?.() ?? `${Date.now()}${Math.random()}`).replace(/[^A-Za-z0-9]/g, "").slice(0, 64); continueNonces.set(key, nonce); }
+  continueInFlight.add(key);
+  try {
+    const answer = await api(`/api/threads/${encodeURIComponent(threadId)}/continue`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ nonce, targetBotId: bot.id }) });
+    if (typeof answer?.threadId === "string") { continueNonces.delete(key); dispatch({ type: "switchTask", botId: bot.id, threadId: answer.threadId }); }
+  } catch (error) { dispatch({ type: "error", message: error instanceof Error ? error.message : String(error) }); }
+  finally { continueInFlight.delete(key); }
+}
+
 export function TaskPicker({ bot }: { bot: Bot }) {
   const { state, dispatch } = useStore();
   const older = useOlderTasks("bot", bot.id);
@@ -1114,6 +1146,7 @@ export function TaskPicker({ bot }: { bot: Bot }) {
       onPrefetch={(threadId) => startConversationPrefetch(api, { ownerId: bot.id, threadId, pageSize: MESSAGE_PAGE_SIZE })}
       onTogglePin={(threadId, pinned) => dispatch({ type: "pinTask", botId: bot.id, threadId, pinned })}
       onRemoveLink={(threadId) => dispatch({ type: "updateTask", botId: bot.id, threadId, patch: { link: null } })}
+      onContinue={desktop ? (threadId) => void continueInNewChat(bot, threadId, dispatch) : undefined}
       heading={`Chats with ${bot.name}`}
       onExpand={() => dispatch({ type: "showAllChats", botId: bot.id })}
       shortcuts

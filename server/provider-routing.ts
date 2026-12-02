@@ -134,7 +134,8 @@ export function validateProviderTurnRoute(driver: string, route: ProviderTurnRou
   if (process.env.MURAGE_CLOUD_ROLE === "home" && driver === "codex" && (route.preset === "flux" || looksLikeFlux(route.baseUrl) || looksLikeFlux(route.apiKey))) throw new Error(cloudHomeCopy.signInEnginesNoFlux);
   // Hole 7: on a home, a provider/Fuigo route never carries the owner's primary Flux key, and the home key goes only to Flux.
   if (process.env.MURAGE_CLOUD_ROLE === "home") { const policy = fluxKeyPolicyError(route.apiKey, route.baseUrl); if (policy) throw new Error(policy); }
-  if (!route.apiKey || !route.connectionId || !route.revision || !route.model || route.model.length > 512 || !/^[A-Za-z0-9][A-Za-z0-9_./:@+-]*$/.test(route.model)) throw new Error("Selected provider connection is incomplete");
+  // A model id may start with "~" (OpenRouter's "Latest" aliases, murage-releases#17); never with "-", which a CLI could read as a flag.
+  if (!route.apiKey || !route.connectionId || !route.revision || !route.model || route.model.length > 512 || !/^[A-Za-z0-9~][A-Za-z0-9_./:@+-]*$/.test(route.model)) throw new Error("Selected provider connection is incomplete");
   if (!providerEngineProtocol(driver, route.preset, route.protocol)) throw new Error("This engine does not support the selected provider protocol");
   const url = new URL(route.baseUrl);
   if ((url.protocol !== "https:" && !(url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))) || url.username || url.password || url.search || url.hash) throw new Error("Selected provider endpoint is invalid");

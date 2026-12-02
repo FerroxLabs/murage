@@ -9,9 +9,11 @@
 // key-bearing files, and no name rule can catch a copy saved as `myconfig.json` or `backup.tar`. So a
 // top-level name that is not an exact inventory row is never stored, under any name: left out, listed
 // with a true reason, never written back by a restore. Exact rows behave as before.
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { pipeline } from "node:stream/promises";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import * as encryption from "./installation-backup-encryption.ts";
 import { classifyDataDirEntry, classifyDataDirEntryForBackup, DATA_DIR_ENTRIES, DATA_DIR_PATTERNS } from "./data-dir-inventory.ts";
 import { withOfflineInstallation } from "./installation-database-snapshot.ts";
 import { stageInstallationStateWhileOwned } from "./installation-state-snapshot.ts";
@@ -141,3 +143,36 @@ it("a present health metadata root is left out intentionally: capture completes,
     expect(existsSync(join(f.data, "health", "backup-status.json"))).toBe(true); // never deleted or touched
   } finally { f.db.close(); removeTempDirSync(f.parent); }
 });
+
+// 1.0.24 q1024-s-data (DEEPDIVE-data row 4): the container computer makes vm-home / vm-homes and nothing removes them. Both the stage
+// and the fidelity inventory refused the whole backup on them (VM_WORKSPACE_BACKUP_UNSUPPORTED), so every backup after its first use
+// failed. They are left out and listed like any excluded name: the encrypted backup completes, stores none of the workspace (its browser
+// credentials included), its restore writes none of it back, and the live folder stays as it is. The real encrypted backup and restore
+// run; only the age process is a pass-through (as gh50-backup-1024.test.ts), so no fixture tool is needed.
+it("a VM workspace (vm-home, vm-homes) is left out and listed: the encrypted backup completes and its restore writes none of it", async () => {
+  const f = backupFixture();
+  const encrypt = vi.spyOn(encryption, "encryptBackupStream").mockImplementation(async (_tool, _recipient, input, output) => { await pipeline(input, createWriteStream(output)); return undefined as never; });
+  const decrypt = vi.spyOn(encryption, "decryptBackupFile").mockImplementation(async (_tool, _identity, input, output) => { copyFileSync(input, output); return undefined as never; });
+  try {
+    const canary = "fake-browser-credential-canary";
+    for (const workspace of [join(f.data, "vm-home"), join(f.data, "vm-homes", "0123456789abcdef")]) {
+      mkdirSync(join(workspace, ".browser-profiles", "chromium"), { recursive: true });
+      writeFileSync(join(workspace, ".browser-profiles", "chromium", "Cookies"), canary);
+      writeFileSync(join(workspace, "user-document.txt"), "persistent user work");
+    }
+    const keys = { ageExecutable: "/nonexistent/age", identity: "AGE-SECRET-KEY-FIXTURE", recipient: "age1fixture" };
+    const archive = join(f.parent, "vm.age");
+    let refused: string | null = null;
+    const saved = await writeEncryptedInstallationBackup(f.data, archive, { ...keys, selection }).catch(error => { refused = String((error as { code?: unknown })?.code ?? error); return null; });
+    expect(refused).toBeNull();
+    const coverage = (saved as unknown as { coverage?: { components: Array<{ path: string; status: string; reason: string }> } }).coverage;
+    for (const name of ["vm-home", "vm-homes"]) expect(coverage?.components.find(item => item.path === name), name).toEqual({ path: name, status: "excluded", reason: DATA_DIR_ENTRIES[name]!.why });
+    const restored = join(f.parent, "restored");
+    await restoreEncryptedInstallationNew(restored, archive, saved!.sha256, keys);
+    expect(existsSync(join(restored, "bots.json"))).toBe(true);
+    for (const name of ["vm-home", "vm-homes"]) expect(existsSync(join(restored, name)), name).toBe(false);
+    for (const file of walk(restored)) expect(readFileSync(file).includes(canary), file).toBe(false);
+    expect(readFileSync(join(f.data, "vm-home", ".browser-profiles", "chromium", "Cookies"), "utf8")).toBe(canary);
+    expect(readFileSync(join(f.data, "vm-homes", "0123456789abcdef", "user-document.txt"), "utf8")).toBe("persistent user work");
+  } finally { encrypt.mockRestore(); decrypt.mockRestore(); f.db.close(); removeTempDirSync(f.parent); }
+}, 120_000);

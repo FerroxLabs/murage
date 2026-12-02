@@ -9,6 +9,8 @@ import { type ChildProcessWithoutNullStreams } from "node:child_process";
 import readline from "node:readline";
 import { afterEach, describe, expect, it } from "vitest";
 import { bumpGeneration } from "./connector-cache.ts";
+import { STANDARD_SESSION_TOOLS } from "./composio-standard-tools.ts";
+import { exposedTool } from "../shared/connected-app-names.ts";
 import { Store } from "./store.ts";
 import { assertConnectedAppCall, reviewBotAccess } from "./bot-access.ts";
 import { connectedAppTimeoutText, LEGACY_DAILY_LIMIT } from "../shared/connected-app-calls.ts";
@@ -759,7 +761,7 @@ describe("connector MCP bridge", () => {
       });
     };
 
-    it("an upstream that stalls (90 s) still yields a mounted server with the bundled tools in under 10 s, with a one-line notice, and a call says plainly that apps are still loading", async () => {
+    it("an upstream that stalls (90 s) still yields a mounted server with the bundled tools in under 10 s, each as its own definition says, and a call says plainly that apps are still loading", async () => {
       const url = await upstream(realTools("A"), null);
       const lines = await start({ MURAGE_CONNECTOR_UPSTREAM_URL: url, MURAGE_CONNECTOR_TOOLS_CACHE_DIR: cacheDir(), MURAGE_BOT_ID: "bot-a" });
       const began = Date.now();
@@ -767,7 +769,8 @@ describe("connector MCP bridge", () => {
       const reply = await nextJson(lines);
       expect(Date.now() - began).toBeLessThan(10_000);
       expect(Date.now() - began).toBeGreaterThan(7_000); // held for the real list first
-      expect(reply.result.tools[0].description).toContain("Some connected-app tools are still loading and are checked again next turn.");
+      // KILLLIST-1025 K1: a working tool's description is its own, never rewritten with a loading notice.
+      expect(reply.result.tools[0].description).toBe((exposedTool(STANDARD_SESSION_TOOLS[0]) as { description: string }).description);
       expect(reply.result.tools[0].description).not.toMatch(/—|composio/i);
       expect(reply.id).toBe(1);
       expect(reply.result.tools.map((t: { name: string }) => t.name)).toEqual(expect.arrayContaining(["APPS_SEARCH_TOOLS", "APPS_MULTI_EXECUTE_TOOL"]));
@@ -1116,7 +1119,7 @@ describe("connector MCP bridge", () => {
       expect(asked).toBeGreaterThanOrEqual(2);
     }, 20_000);
 
-    it("after a degraded mount the model is told once in the turn's own result, and the engine gets list_changed when the real list lands", async () => {
+    it("[KM-W2] while the real list is still loading, the working tools offered keep their own descriptions and their results are not rewritten; the engine gets list_changed when the real list lands", async () => {
       const url = await listen((request, response) => {
         let body = "";
         request.on("data", (chunk) => { body += chunk; });
@@ -1134,14 +1137,18 @@ describe("connector MCP bridge", () => {
       lines.on("line", (line) => { try { seen.push(JSON.parse(line)); } catch { /* ignore */ } });
       child!.stdin.write(listReq(1));
       await new Promise((resolve) => setTimeout(resolve, 4_000));
-      expect(seen[0]!.result.tools[0].description).toContain("Some connected-app tools are still loading and are checked again next turn.");
+      // KILLLIST-1025 K1 (L2): every working tool offered while another is still loading is exactly as its definition says.
+      const own = new Map(STANDARD_SESSION_TOOLS.map((tool) => exposedTool(tool) as { name: string; description: string }).map((tool) => [tool.name, tool.description]));
+      const offered = (seen[0]!.result.tools as { name: string; description: string }[]).filter((tool) => own.has(tool.name));
+      expect(offered.length).toBe(STANDARD_SESSION_TOOLS.length);
+      expect(offered.map((tool) => tool.description)).toEqual(offered.map((tool) => own.get(tool.name)));
       expect(seen.some((m) => m.method === "notifications/tools/list_changed")).toBe(true);
       child!.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "REAL_LATE", arguments: {} } })}\n`);
       child!.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "REAL_LATE", arguments: {} } })}\n`);
       await new Promise((resolve) => setTimeout(resolve, 1_000));
       const first = seen.find((m) => m.id === 2)!;
       const second = seen.find((m) => m.id === 3)!;
-      expect(first.result.content.map((c: { text: string }) => c.text)).toEqual(["ok", "Some connected-app tools are still loading and are checked again next turn."]);
+      expect(first.result.content.map((c: { text: string }) => c.text)).toEqual(["ok"]);
       expect(second.result.content.map((c: { text: string }) => c.text)).toEqual(["ok"]);
     }, 30_000);
 

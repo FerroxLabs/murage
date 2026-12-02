@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs/promises';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import {fixture as decisionFixture,d} from './decision/fixture.ts';
 import { createBrowserExtensionService } from './browser-extension-service.ts';
@@ -71,7 +72,7 @@ async function fixture(extraOptions: Record<string, unknown> = {}, frameReply?: 
   }), broker, workspaceId: 'workspace', stateFile, askSite: async () => consent ? 'allow' as const : 'never' as const, askAction: async (_c: unknown, a: { summary: string }) => { cards.push({ summary: a.summary }); return approve(); }, ...extraOptions };
   const service = await createBrowserExtensionService(options); services.push(service);
   const binding = await service.ensureBinding({ botId: 'bot', threadId: 'thread', profileId: 'profile' });
-  return { service, binding, calls, bindings, options, cards, setEngineReply: (fn: typeof engineReply) => { engineReply = fn; }, onCdp: (hook: typeof onCdp) => { onCdp = hook; }, offline: () => { connected = false; }, denySite: () => { consent = false; }, setApproval: (fn: typeof approve) => { approve = fn; } };
+  return { service, binding, calls, bindings, options, cards, setEngineReply: (fn: typeof engineReply) => { engineReply = fn; }, onCdp: (hook: typeof onCdp) => { onCdp = hook; }, offline: () => { connected = false; }, online: () => { connected = true; }, denySite: () => { consent = false; }, setApproval: (fn: typeof approve) => { approve = fn; } };
 }
 describe('browser extension service using fake broker', () => {
   it.each([
@@ -95,6 +96,52 @@ describe('browser extension service using fake broker', () => {
     expect(f.calls.some(call => call.operation === 'cdp' && call.params.method === 'Murage.getAllFrames')).toBe(true);
   });
 
+  // ASTRA a35cca5ed3 High: a fresh binding its caller refused after the save gives back its policy slot, so refusals never use up the 256.
+  it('S1 a refused fresh binding gives back its policy slot: after 255 refusals a bind still succeeds', async () => {
+    const f = await fixture();
+    for (let i = 0; i < 255; i++) await expect(f.service.ensureBinding({ botId: 'bot', threadId: `refused-${i}`, profileId: 'profile' }, () => false)).rejects.toMatchObject({ code: 'binding_unauthorized' });
+    await expect(f.service.ensureBinding({ botId: 'bot', threadId: 'after', profileId: 'profile' }), 'refused binds used up the policy slots').resolves.toMatchObject({ threadId: 'after' });
+  }, 60_000);
+  // r87 NEXT 1: the save that drops a refused binding's record fails. The caller still gets the refusal, and the next save leaves no record of it.
+  it('S2 a refused fresh binding whose cleanup save fails still reports binding_unauthorized, and the next save drops its record', async () => {
+    const f = await fixture(); const stateFile = f.options.stateFile;
+    const refuseAndBreakSave = () => { rmSync(stateFile, { force: true }); mkdirSync(stateFile); writeFileSync(path.join(stateFile, 'held'), ''); return false; };
+    await expect(f.service.ensureBinding({ botId: 'bot', threadId: 'refused', profileId: 'profile' }, refuseAndBreakSave), 'the failed cleanup save replaced the refusal').rejects.toMatchObject({ code: 'binding_unauthorized' });
+    // The failed save is on record, so a restart before the next save treats every saved task as uncertain (EXT-RESTART 3.5).
+    expect(existsSync(`${stateFile}.unconfirmed`), 'the drop of the refused record was never saved or marked unconfirmed').toBe(true);
+    rmSync(stateFile, { recursive: true, force: true });
+    await f.service.ensureBinding({ botId: 'bot', threadId: 'after', profileId: 'profile' });
+    const saved = (JSON.parse(readFileSync(stateFile, 'utf8')) as { bindings: { context: { threadId: string } }[] }).bindings.map(binding => binding.context.threadId);
+    expect(saved).toContain('after');
+    expect(saved, 'the refused record stayed on disk').not.toContain('refused');
+  });
+  // FABLE 5f3ff669da Medium 3: the FIRST save of a fresh binding fails. Nothing was sent to Chrome, so nothing of it stays: the next
+  // admission for that thread binds anew, and no record of the failed one is ever saved.
+  it('S3 a fresh binding whose first save fails leaves no record and gives back its policy slot: the next admission for that thread binds anew', async () => {
+    const f = await fixture(); const stateFile = f.options.stateFile;
+    rmSync(stateFile, { force: true }); mkdirSync(stateFile); writeFileSync(path.join(stateFile, 'held'), '');
+    for (let i = 0; i < 255; i++) await expect(f.service.ensureBinding({ botId: 'bot', threadId: `unsaved-${i}`, profileId: 'profile' })).rejects.toThrow();
+    const kept = f.service.status().bindings.filter(binding => binding.threadId.startsWith('unsaved-'));
+    rmSync(stateFile, { recursive: true, force: true });
+    expect(kept, 'the never-sent records of the failed saves stayed in memory').toEqual([]);
+    const binding = await f.service.ensureBinding({ botId: 'bot', threadId: 'unsaved-0', profileId: 'profile' }).catch(error => error);
+    expect(binding, 'the failed saves used up the policy slots').toMatchObject({ threadId: 'unsaved-0' });
+    const saved = (JSON.parse(readFileSync(stateFile, 'utf8')) as { bindings: { context: { threadId: string; bindingId: string } }[] }).bindings.filter(item => item.context.threadId.startsWith('unsaved-')).map(item => item.context.bindingId);
+    expect(saved, 'a record of a failed save was written to disk').toEqual([binding.bindingId]);
+  }, 60_000);
+  // The other caller of the same fresh-binding path: Start a new browser task after Stop.
+  it('S3b a new task after Stop whose first save fails leaves no record: the next Start binds anew', async () => {
+    const f = await fixture(); const stateFile = f.options.stateFile; const old = f.binding.bindingId;
+    await f.service.stop(old);
+    rmSync(stateFile, { force: true }); mkdirSync(stateFile); writeFileSync(path.join(stateFile, 'held'), '');
+    await expect(f.service.startNewTask(old)).rejects.toThrow();
+    const kept = f.service.status().bindings.filter(binding => binding.bindingId !== old);
+    rmSync(stateFile, { recursive: true, force: true });
+    expect(kept, 'the never-sent record of the failed Start stayed in memory').toEqual([]);
+    const next = await f.service.startNewTask(old);
+    const saved = (JSON.parse(readFileSync(stateFile, 'utf8')) as { bindings: { context: { bindingId: string } }[] }).bindings.map(item => item.context.bindingId).filter(id => id !== old);
+    expect(saved, 'a record of the failed Start was written to disk').toEqual([next.bindingId]);
+  });
   it('asks site before any CDP observation and remembers allowed reads', async () => {
     const f = await fixture(); await f.service.dispatch(f.binding.bindingId, 'agent_browser_snapshot', {}, () => true);
     expect(f.service.taskInfo(f.binding.bindingId)?.sites.map(site => site.origin)).toContain('https://fixture.test'); // T20: Allow for this task, not remembered
@@ -273,8 +320,25 @@ describe('browser extension service using fake broker', () => {
       await expect(f.service.ensureBinding({ botId: 'bot', threadId: 'thread', profileId: 'profile' })).resolves.toMatchObject({ bindingId: f.binding.bindingId });
       b.tabs[0].origin = 'https://other.test';
       await expect(f.service.ensureBinding({ botId: 'bot', threadId: 'thread', profileId: 'profile' })).resolves.toBeDefined();
-      await expect(f.service.stop(f.binding.bindingId)).resolves.toBeUndefined();
+      // F32 (6d48f61fda): stop() says whether it is what stopped a task Chrome still held live. The owner had paused this one, so it is not
+      // (Off then On never turns a Pause into a fresh live task).
+      await expect(f.service.stop(f.binding.bindingId), 'stop counted an owner-paused task as stopped live').resolves.toBe(false);
       expect(f.service.status().bindings[0].state).toBe('stopped');
+    });
+    it('M2: Stop counts a task as stopped live only when the app held it active, not when it held the owner\'s Pause made while Chrome was away', async () => {
+      // F32 Off then On (service.ts stop: `live && wasActive && ...`). The control: an active task Chrome holds live, stopped and accepted.
+      const live = await fixture();
+      await expect(live.service.stop(live.binding.bindingId), 'stop did not count an active task Chrome held live').resolves.toBe(true);
+      // An active task stopped while Chrome is away: the stop never reached Chrome, so it is not what stopped a live task.
+      const away = await fixture(); away.offline();
+      await expect(away.service.stop(away.binding.bindingId), 'stop counted a task Chrome never heard stopped').resolves.toBe(false);
+      // The owner pauses while Chrome is away: the app holds the Pause, nothing reaches Chrome, so no read ever sees Chrome paused.
+      const f = await fixture(); const id = f.binding.bindingId;
+      f.offline(); await f.service.pause(id); f.online();
+      expect(f.bindings.get(id)!.state, 'the Pause reached Chrome').toBe('active');
+      const stopped = await f.service.stop(id);
+      expect(f.bindings.get(id)!.state, 'Stop did not reach Chrome').toBe('stopped');
+      expect(stopped, 'stop counted the owner\'s Pause as a task stopped live').toBe(false);
     });
     it('M2: an active binding reporting a tab with no URL fails with a code, not a TypeError', async () => {
       const f = await fixture();

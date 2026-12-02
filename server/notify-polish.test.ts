@@ -50,14 +50,15 @@ it("a direct delegation announces its delivered reply once, while room and ordin
   const end = source.indexOf('        if (screenPollers.get(bot.id)', start);
   expect(start).toBeGreaterThan(0); expect(end).toBeGreaterThan(start);
   const code = ts.transpileModule(source.slice(start, end), { compilerOptions: { target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.None } }).outputText;
-  for (const [delegated, directSource, expected] of [[true, true, 0], [true, false, 1], [false, false, 1]] as const) {
+  for (const [delegated, directSource, expected, pending] of [[true, true, 0, true], [true, true, 1, false], [true, false, 1, true], [false, false, 1, true]] as const) {
     const notify = vi.fn();
     const deps = {
-      routineRun: undefined, replacementOwnsThread: false, commandRefusal: false, event: { threadId: "worker-thread" }, turnStopped: () => false,
+      routineRun: undefined, replacementOwnsThread: false, commandRefusal: undefined, event: { threadId: "worker-thread" }, turnStopped: () => false,
       reply: "Reply saved", routineReportThread: undefined, turnStartedAtMs: new Map(), notify,
       buildNotification: () => ({ kind: "done" }), bot: peer, randomUUID: () => "delivery-1", engineLabelOf: () => "Fixture", filesTouchedSince: () => 0, askDevice: undefined,
-      delegationWatch: new Map(delegated ? [["worker-thread", { sourceThreadId: "source-thread" }]] : []),
+      delegationWatch: new Map(delegated ? [["worker-thread", { sourceThreadId: "source-thread", taskId: "task-1" }]] : []),
       store: { botByThread: () => directSource ? asker : undefined },
+      askerWakes: { intends: (taskId: string) => pending && taskId === "task-1" },
     };
     new Function(...Object.keys(deps), code)(...Object.values(deps));
     expect(notify.mock.calls.length).toBe(expected);

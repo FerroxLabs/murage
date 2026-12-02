@@ -125,6 +125,12 @@ jobs:
           cache: npm
           cache-dependency-path: cloud-portal/package-lock.json
       - run: npm ci
+      # e2e/fake-cp.ts imports the control plane's own modules (cloudflare/control-plane/src), which resolve
+      # their packages (zod, better-auth) from that workspace, not from cloud-portal/node_modules.
+      - uses: pnpm/action-setup@ff378ebe6b225b0680b81c1ad4498ae0d1d3a5e3 # v6.0.10
+      - name: Install the control plane's runtime packages that fake-cp.ts loads
+        working-directory: .
+        run: pnpm install --frozen-lockfile --prod --ignore-scripts --filter @murage/control-plane
       - run: npx playwright install --with-deps chromium
       - run: npm run build
       # playwright.config.ts owns all three local servers, including fake-cp.ts;
@@ -153,12 +159,21 @@ jobs:
           CLOUD_PORTAL: ${{ needs.cloud-portal.result }}
           REAL_ENGINE_PACKAGE: ${{ needs.real-engine-package.result }}
           REAL_ENGINE: ${{ needs.real-engine.result }}
+          REAL_ENGINE_RUNNER: ${{ vars.MURAGE_REAL_ENGINE_RUNNER }}
         run: |
           echo "nightly tests: $SLOW"
           echo "real-engine package: $REAL_ENGINE_PACKAGE; real-engine matrix: $REAL_ENGINE"
           test "$SLOW" = success
           test "$SCALE" = success
           test "$CLOUD_PORTAL" = success
+          # With the real-engine runner off by config both legs are skipped: NOT-RUN, not a failure. The release still
+          # needs its own real-engine verdict (release-ci-gate.mjs realEngineVerdict) and the kit's real canaries.
+          if [ "$REAL_ENGINE_RUNNER" != on ]; then
+            echo "real-engine: NOT-RUN by config (vars.MURAGE_REAL_ENGINE_RUNNER=${REAL_ENGINE_RUNNER:-unset})"
+            test "$REAL_ENGINE_PACKAGE" = skipped
+            test "$REAL_ENGINE" = skipped
+            exit 0
+          fi
           test "$REAL_ENGINE_PACKAGE" = success
           test "$REAL_ENGINE" = success
 

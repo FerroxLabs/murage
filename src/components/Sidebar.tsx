@@ -9,6 +9,7 @@ const NewProject = retryableLazy(() => import("./NewProjectDialog"));
 import { useProject } from "@/lib/use-project";
 import { projectSurfaceEnabled } from "@/lib/project-client";
 import { prepareArchiveFlight } from "@/lib/archive-flight";
+import { onBotCommand, type BotCommandRequest } from "@/lib/bot-command-request";
 import { errorPreview } from "@/lib/error-preview";
 import { escapePassesModals, takeDrawerEscape } from "@/lib/escape-layer";
 import { hostStoppedLabel } from "@/lib/host-stop";
@@ -109,6 +110,7 @@ import {
 import { RenameTitle } from "./RenameTitle";
 import { RoleIcon } from "./RoleBadge";
 import { botRole, botRolePatch, BOT_ROLE_BADGE, BOT_ROLE_TITLE } from "@/lib/bot-role";
+import { openChiefTransfer, undoTouchesChief } from "@/lib/chief-transfer";
 import { BotPickerList } from "./BotPickerList";
 import {
   AUTO_RAIL_QUERY,
@@ -709,7 +711,7 @@ function GroupListItem({
         density !== "icons" && "pr-12",
         sidebarGroupRowTone(selected),
       )}
-      title={density === "icons" ? group.name : undefined}
+      title={group.name}
       aria-label={
         density === "icons" ? [group.name, markLabel].filter(Boolean).join(" · ") : undefined
       }
@@ -1319,6 +1321,17 @@ export function sidebarThreadOwed(threadId: string, bots: readonly Bot[], questi
   return (task ? task.activity : bot?.threadId === threadId ? bot.activity : undefined) === "waiting-on-you";
 }
 
+/** Why this bot cannot be archived right now, or undefined when it can. Both roles are blocked from archiving (a team with no
+ * lead is the state `create_bot` refuses to add to), but the reason has to name the role being blocked: a team leader was told
+ * to choose another Chief of Staff, which is neither what happened nor something it would fix. The row menu uses this. */
+export function archiveRefusal(bot: Bot, visibleBotCount: number): string | undefined {
+  const role = botRole(bot);
+  if (role === "chief") return "Choose another Chief of Staff first";
+  if (role === "leader") return `Choose another lead for ${bot.section?.trim() || "this team"} first`;
+  if (visibleBotCount <= 1) return "Keep at least one active bot";
+  return undefined;
+}
+
 export function BotContextMenu({
   menu,
   onClose,
@@ -1366,19 +1379,8 @@ export function BotContextMenu({
   const canCoordinate = engine?.capabilities?.agentsMcp === true;
   const visibleBotCount = state.bots.filter((candidate) => !candidate.hidden).length;
   const role = botRole(bot);
-  // Both roles are still blocked from archiving — a team with no lead is the
-  // state `create_bot` refuses to add to — but the reason has to name the role
-  // being blocked. A team leader was told to choose another Chief of Staff,
-  // which is neither what happened nor something it would fix.
-  const archiveBlocked = role === "chief" || role === "leader" || visibleBotCount <= 1;
-  const archiveHint =
-    role === "chief"
-      ? "Choose another Chief of Staff first"
-      : role === "leader"
-        ? `Choose another lead for ${bot.section?.trim() || "this team"} first`
-        : visibleBotCount <= 1
-          ? "Keep at least one active bot"
-          : undefined;
+  const archiveHint = archiveRefusal(bot, visibleBotCount);
+  const archiveBlocked = archiveHint !== undefined;
   const item = (
     icon: React.ReactNode,
     label: string,
@@ -1456,15 +1458,18 @@ export function BotContextMenu({
           role === "chief" || role === "leader"
             ? `Remove ${BOT_ROLE_TITLE[role]}`
             : "Make Team leader",
-          () =>
-            dispatch({
-              type: "updateBot",
-              botId: bot.id,
-              patch:
-                role === "chief" || role === "leader"
-                  ? botRolePatch("member")
-                  : botRolePatch("leader"),
-            }),
+          // CHIEF-TRANSFER D1: the workspace Chief is never demoted from here; the same sheet as "Choose new Chief" opens and no PATCH is sent
+          role === "chief"
+            ? () => openChiefTransfer({ from: bot.id, source: "sidebar" })
+            : () =>
+              dispatch({
+                type: "updateBot",
+                botId: bot.id,
+                patch:
+                  role === "leader"
+                    ? botRolePatch("member")
+                    : botRolePatch("leader"),
+              }),
           {
             disabled: leadershipPromotionBlocked(role, canCoordinate),
             hint: leadershipPromotionBlocked(role, canCoordinate) ? LEADERSHIP_BLOCKED_HINT : undefined,
@@ -1504,7 +1509,21 @@ export function BotContextMenu({
         divider("d3"),
         item(bot.sidebarHidden ? <Eye size={16} /> : <EyeOff size={16} />,
           bot.sidebarHidden ? "Restore to sidebar" : "Hide from sidebar", () => onToggleHidden(bot)),
-        item(
+        // CHIEF-TRANSFER D1: the workspace Chief gets a way forward instead of a disabled Archive: the same sheet the role control opens
+        role === "chief" ? (
+          <div key="chief-archive-hint" data-chief-archive-hint className="px-3.5 py-2 text-[13px]">
+            <div className="font-medium text-ink">Choose a new Chief first.</div>
+            <div className="mt-0.5 text-ink-secondary">{bot.name} runs the workspace. Hand the role over, then you can archive it.</div>
+            <button
+              type="button"
+              role="menuitem"
+              className="mt-1.5 rounded-lg border border-hairline/50 px-2.5 py-1.5 text-[13px] text-ink hover:bg-raised"
+              onClick={() => { openChiefTransfer({ from: bot.id, source: "archive" }); onClose(); }}
+            >
+              Choose new Chief
+            </button>
+          </div>
+        ) : item(
           <Archive size={16} className="text-ink-secondary" />,
           "Archive",
           () => onArchive(bot),
@@ -1622,6 +1641,9 @@ export const BotListItem = memo(function BotListItem({
               onCommit={(name) => dispatch({ type: "updateBot", botId: bot.id, patch: { name } })}
               onEditingChange={setRenaming}
               className="pointer-events-auto min-h-6 min-w-6 truncate"
+              // The name is clipped on a narrow row, so the hover text is the
+              // whole name (the rename hint follows it on its own line).
+              title={`${bot.name}\nDouble-click to rename`}
               inputClassName="pointer-events-auto w-full rounded bg-inset px-1 py-0.5 text-[15px] font-semibold"
             />
           </span>
@@ -1692,7 +1714,7 @@ export const BotListItem = memo(function BotListItem({
   // still open the bot while the name is being edited.
   const showInlineArchive = inlineArchiveAvailable({ role: botRole(bot), archiveDisabled, renaming, iconOnly });
   return (
-    <div className="group relative" title={workingTip ?? (iconOnly ? bot.name : undefined)}>
+    <div className="group relative" title={workingTip ? `${bot.name}\n${workingTip}` : bot.name}>
       <div
         data-sidebar-bot-row={bot.id}
         draggable={Boolean(onBotDragStart) && !renaming}
@@ -2469,6 +2491,11 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
 
   const undoTeamLoad = async (result: TeamImportResult) => {
     setTeamFeedback(null);
+    // CHIEF-TRANSFER D1: check before deleting any routine or group, so the undo never half-runs and then meets the 409
+    if (undoTouchesChief(state.bots, result.importedBotIds)) {
+      setTeamFeedback({ error: true, text: "Choose a new Chief first. The imported Chief of Staff runs the workspace, so this undo changes nothing." });
+      return;
+    }
     try {
       await Promise.all([
         ...result.importedRoutineIds.map((routineId) =>
@@ -2539,6 +2566,14 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
       setTeamFeedback({ error: true, text: cause instanceof Error ? cause.message : String(cause) });
     }
   };
+
+  // `/delete` typed in a bot's message box (src/lib/bot-command-request.ts) lands on the typed-name confirm the row menu uses.
+  const botCommand = useRef<(request: BotCommandRequest) => void>(() => {});
+  botCommand.current = ({ botId }) => {
+    const bot = state.bots.find((candidate) => candidate.id === botId);
+    if (bot) setPendingDelete({ kind: "bot", id: bot.id, name: bot.name });
+  };
+  useEffect(() => onBotCommand((request) => botCommand.current(request)), []);
 
   const toggleSidebarHidden = async (bot: Bot) => {
     if (hiddenChange.current) return;
@@ -2874,7 +2909,7 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
     ...(narrow ? [{ key: "help", label: t("ux.l4a.panel.label"), icon: <CircleHelp size={17} />, onSelect: () => { onNavigate(); openHelpAfterDrawer(); } }] : []),
     { key: "keyboard-shortcuts", label: t("settings.about.shortcutsTitle"), icon: <Keyboard size={17} />, onSelect: () => setShortcutsOpen(true) },
     ...(skillRecorderAvailable(state.config, desktop, isCloudOrigin(), capabilities.host.platform)
-      ? [{ key: "skill-recorder", label: t("nav.teachSkill"), icon: <Sparkles size={17} />, onSelect: () => { dispatch({ type: "showSkillRecorder" }); onNavigate(); } }]
+      ? [{ key: "skill-recorder", label: t("nav.teachSkill"), icon: <Sparkles size={17} />, onSelect: () => { dispatch({ type: "showSkillRecorder", via: "entry" }); onNavigate(); } }]
       : []),
     ...(desktop === true ? [{ key: "get-set-up", label: t("nav.getSetUp"), icon: <Compass size={17} />, onSelect: () => { onNavigate(); openFirstRun(); } }] : []),
     { key: "settings", label: t("settings.title"), icon: <Settings size={17} />, hint: modShortcut(","), onSelect: () => openSettings() },

@@ -461,10 +461,12 @@ export function promoteDueSkippedSlices(limit=1,now=Date.now()):number{
   return promoted;
 }
 let skipDueScanCursor=0;
-/** A raised ceiling applies now: every source waiting for next month's ceiling is due at once. Caller owns the transaction. */
-export function releaseCeilingDeferrals(db:DatabaseSync,now=Date.now()){
-  return Number(db.prepare(`UPDATE memory_scope_bindings SET intent=json_set(intent,'$.retryAfter',?) WHERE subject_type='system' AND subject_id='consolidation-pending'
-    AND json_extract(intent,'$.status')='deferred' AND json_extract(intent,'$.reason')='spend-ceiling'`).run(now).changes);
+/** A raised limit applies now: every source deferred for that limit is due at once (`spend-ceiling`: a raised ceiling;
+ * `budget-exhausted`: a learning save, which can raise the pace). The claim checks the limit again. Caller owns the transaction.
+ * Answers the completed-source job ids it released (the owner's save runs exactly those, index.ts memory configure). */
+export function releaseDeferrals(db:DatabaseSync,reason:"spend-ceiling"|"budget-exhausted",now=Date.now()):string[]{
+  return db.prepare(`UPDATE memory_scope_bindings SET intent=json_set(intent,'$.retryAfter',?) WHERE subject_type='system' AND subject_id='consolidation-pending'
+    AND json_extract(intent,'$.status')='deferred' AND json_extract(intent,'$.reason')=? RETURNING json_extract(intent,'$.jobId') AS jobId`).all(now,reason).map(row=>String(row.jobId));
 }
 
 /** Existing metadata supplies bounded restart discovery. The controller owns its
@@ -496,7 +498,7 @@ export function pendingMemoryConsolidationJobs(limit=4):string[]{
 }
 let consolidationScanCursor=0;
 /** When a deferred slice is due again. `spend-ceiling`: the server-local 1st of next month (a raise moves it to now,
- * releaseCeilingDeferrals); `budget-exhausted` is pacing only, the next minute. */
+ * releaseDeferrals); `budget-exhausted` is pacing only, the next minute (a learning save moves it to now). */
 export function retryAfter(reason:string,now=Date.now()):number {
   if(reason==="spend-ceiling"){const d=new Date(now);return new Date(d.getFullYear(),d.getMonth()+1,1).getTime();}
   if(reason==="budget-exhausted")return (Math.floor(now/60000)+1)*60000;
@@ -643,7 +645,9 @@ async function consolidateSource(completedJobId:string,extractor:TextOnlyExtract
     chargeDb.prepare("UPDATE memory_scope_bindings SET intent=? WHERE id=?").run(JSON.stringify(intent),id);
   });
   return transaction(()=>{
-    const current=db.prepare("SELECT policy_revision,deletion_epoch FROM memory_meta").get()!;
+    const current=db.prepare("SELECT mode,policy_revision,deletion_epoch FROM memory_meta").get()!;
+    // a pause no longer moves policy_revision: a pass that began while memory was on writes nothing once it is paused or off
+    if(!['capture','active'].includes(String(current.mode)))throw new Error("MEMORY_CONSOLIDATION_REVOKED");
     completedSource(completedJobId);
     const intent=JSON.parse(String(db.prepare("SELECT intent FROM memory_scope_bindings WHERE id=?").get(id)!.intent));
     if(readMemoryLearning(db).revision!==learningRevision||intent.generation!==generation||(Number(intent.queueRevision)||0)!==(Number(state!.queueRevision)||0)||current.policy_revision!==meta!.policy_revision||current.deletion_epoch!==meta!.deletion_epoch||learningDeletionEpoch(db)!==claim.deletionFence||sourceIsWithheldMessage(LineageAllowance.tool(),source!)||writetimeSourceState(source!)!=="shown")throw new Error("MEMORY_CONSOLIDATION_REVOKED");

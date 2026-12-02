@@ -21,12 +21,12 @@ import { restoreInstallation } from "./installation-restore.ts";
 import { backupFixture } from "./testing/backup-fixture.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 
+// (1.0.24 q1024-s-data: a local VM's workspace is left out and listed, no longer refused; installation-state-snapshot.test.ts)
 it.each([
   ["an interrupted bot import", ".package-import-transaction", "BACKUP_UNCLASSIFIED_COMPONENT"],
-  ["a local VM's workspace", "vm-home", "VM_WORKSPACE_BACKUP_UNSUPPORTED"],
 ])("the .zip recovery file refuses %s and names it", async (_label, name, code) => {
   const f = backupFixture();
-  if (name === "vm-home") mkdirSync(join(f.data, name)); else writeFileSync(join(f.data, name), "{}");
+  writeFileSync(join(f.data, name), "{}");
   const out = join(f.parent, "out"); mkdirSync(out);
   try {
     const error = await writeInstallationArchive(f.data, join(out, "recovery.zip")).then(() => null, (caught: { code?: string; path?: string }) => caught);

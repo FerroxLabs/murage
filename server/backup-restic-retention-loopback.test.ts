@@ -9,11 +9,12 @@ import type { ResticS3Target } from "./backup-restic-target.ts";
 import { startLoopbackS3 } from "./backup-restic-loopback-s3.fixture.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 
-// Retention/maintenance with actual pinned restic 0.19.1 against the scripted
+// Retention/maintenance with actual pinned restic 0.20.0 against the scripted
 // loopback S3 service. The fixture lets the writer key delete only lock objects,
 // so any snapshot or pack deletion proves the separate maintenance key was used.
 const tool=process.env.MURAGE_BACKUP_TEST_RESTIC;
-const qualified=!!tool&&process.platform==="darwin"&&process.arch==="arm64";
+// linux-x64 is a shipped target too: the runner admits only its pinned executable.
+const qualified=!!tool&&(process.platform==="darwin"&&process.arch==="arm64"||process.platform==="linux"&&process.arch==="x64");
 const sha=(bytes:Buffer)=>createHash("sha256").update(bytes).digest("hex");
 const hex=/^[a-f0-9]{64}$/;
 const cleanups:(()=>unknown)[]=[];
