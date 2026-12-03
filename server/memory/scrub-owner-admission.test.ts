@@ -10,7 +10,6 @@ import { closeDatabase } from "../database.ts";
 import { BG_MINUTE_BYTES, OWNER_DELETE_IDLE_BYTES_PER_MINUTE, ioBudget } from "../io-budget.ts";
 import { REVOKE_WRITE_BUDGET } from "./revoke-budget.ts";
 import { checkpointCeiling, commitCeiling, ioMeterPageSize } from "../io-meter.ts";
-import { stopSearchIndex } from "../message-search-index.ts";
 import { stopWalMaintenance } from "../wal-maintenance.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 import { META_ENVELOPE_FRAMES } from "./index-wal.ts";
@@ -56,7 +55,7 @@ const realAdmissionRead = Reflect.get(ioBudget, "admissionRead");
 const minimum = () => { const p = ioMeterPageSize(); return commitCeiling(META_ENVELOPE_FRAMES + 32, 4096, p) + checkpointCeiling(META_ENVELOPE_FRAMES + 32, 4096, p) + 4 * p; };
 
 beforeEach(async () => {
-  closeDatabase(); await stopWalMaintenance(); await stopSearchIndex();
+  closeDatabase(); await stopWalMaintenance();
   removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); setMemoryMode("capture");
   Reflect.set(ioBudget, "read", () => ({ at: 0, fsWriteBlocks: 0, cpuMicros: 0 }));
   Reflect.set(ioBudget, "admissionRead", () => ({ at: 0, fsWriteBlocks: 0, cpuMicros: 0 }));
@@ -67,7 +66,7 @@ afterEach(async () => {
   vi.unstubAllGlobals(); vi.useRealTimers();
   await controller?.stop(); controller = undefined;
   (await import("./helper-admission.ts")).configureHelperAdmission(undefined);
-  vi.restoreAllMocks(); closeDatabase(); await stopWalMaintenance(); await stopSearchIndex();
+  vi.restoreAllMocks(); closeDatabase(); await stopWalMaintenance();
   Reflect.set(ioBudget, "read", realRead); Reflect.set(ioBudget, "admissionRead", realAdmissionRead); ioBudget.setIsIdle(() => false); ioBudget.resetAdmissionForFixture();
   vi.resetModules();
 });
@@ -99,7 +98,7 @@ it("production idle: the native minimum cannot fit and owner debt awaits the own
   const room = Reflect.get(ioBudget, "copyRoom");
   expect(room).toBeTypeOf("function");
   const before = (room as () => number).call(ioBudget);
-  expect(before).toBe(1024 * 1024 - 65536);
+  expect(before).toBe(4 * 1024 * 1024 - 65536); // (idle bar 4 MiB, MAIN-RULING 2026-11-30T20:14:18Z: was 1 MiB - 64 KiB)
   // MAIN RULING 1114-C3-MEMORY-REV1 (MAIN addendum 2): idle progress = 0 pending SEAN.
   expect(before).toBeLessThan(minimum());
   expect(offer("owner-delete")).toBeNull();

@@ -20,7 +20,6 @@ import {MemoryIndex,type IndexedMemory} from "./memory/index.ts";
 import {configureHelperAdmission,acceptHelperTicket} from "./memory/helper-admission.ts";
 import {isBgDeferred} from "./bg-admission.ts";
 import {stopWalMaintenance} from "./wal-maintenance.ts";
-import {stopSearchIndex} from "./message-search-index.ts";
 import {removeTempDirSync} from "./testing/cleanup.ts";
 const root=mkdtempSync(join(tmpdir(),"admission-scale-")),prior=process.env.MURAGE_ENGINE_EXCLUSION_PATH;
 beforeAll(()=>{
@@ -40,7 +39,7 @@ async function seedIndex(index:MemoryIndex,count:number){
  await index.sealAndTruncate();
 }
 async function sample(history:number,corpus:number){
- closeDatabase();await stopWalMaintenance();await stopSearchIndex();removeTempDirSync(DATA_DIR);mkdirSync(DATA_DIR,{recursive:true});setMemoryMode("capture");
+ closeDatabase();await stopWalMaintenance();removeTempDirSync(DATA_DIR);mkdirSync(DATA_DIR,{recursive:true});setMemoryMode("capture");
  const db=database(),scope=captureScopeId(db,"fixture-thread");
  transaction(()=>{
   const message=db.prepare("INSERT INTO messages(thread_id,id,at,role,kind,text,json) VALUES(?,?,1,'bot','text',?,?)");
@@ -48,7 +47,7 @@ async function sample(history:number,corpus:number){
   const record=db.prepare("INSERT INTO memory_records(id,version,scope_id,kind,text,assertion,state,valid_from,created_at) VALUES(?,1,?,'fact',?,'owner-statement','active',0,0)");
   for(let n=0;n<corpus;n++)record.run(`corpus-${String(n).padStart(6,"0")}`,scope,"fixture history alpha "+"x".repeat(180));
  });
- prepareThreadSync("fixture-thread");await stopSearchIndex();await stopWalMaintenance();
+ prepareThreadSync("fixture-thread");await stopWalMaintenance();
  const index=await MemoryIndex.create(join(root,`index-${history}.db`),{charge:async()=>true});await seedIndex(index,corpus);
  const handle=(index as unknown as {db:ReturnType<typeof database>}).db;
  db.exec("PRAGMA shrink_memory");handle.exec("PRAGMA shrink_memory");expect(registerBg(handle)).toBe(true);

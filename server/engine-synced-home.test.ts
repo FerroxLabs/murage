@@ -170,7 +170,7 @@ describe("the owner is told once, in the deletion result, only for a synced home
     const data = join(fx.root, "data");
     const db = new DatabaseSync(join(data, "messages.db"));
     openDatabases.push(db);
-    const deletions = new ConversationDeletions({ dataDir: data, database: () => db, retryDelaysMs: [] });
+    const deletions = new ConversationDeletions({ dataDir: data, database: () => db });
     await runConversationDeletion(deletions, { threadIds: [THREAD], engineHomes: fx.homes }, () => true);
     const notices = deletions.notices().map((item) => item.text);
     deletions.dispose();

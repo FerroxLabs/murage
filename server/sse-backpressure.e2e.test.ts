@@ -20,6 +20,12 @@ const streams: SseRecorder[] = [];
 const sockets: Socket[] = [];
 let stderrTail = "";
 const testBots: Array<{ id: string; threadId: string }> = [];
+// One fixture engine turn is a fixed CPU cost of the runner, not the SSE behaviour under test: about 2.6 s on an idle
+// Linux container and twice that with the CPU shared. Hosted, the whole first test (that turn plus the SSE checks) took
+// 6.8-7.3 s on ubuntu and 9.0 s on the 3-core macOS runner beside the memory matrix files; nightly 47090023563 then failed
+// its old 10 s wait at the setup turn, before any stalled reader existed. Waits that only end when such a turn ends use
+// this, inside each test's timeout.
+const fixtureTurnMs = 30_000;
 
 function closeConnections() {
   for (const recorder of streams.splice(0)) recorder.close();
@@ -41,9 +47,9 @@ async function failureDiagnostics() {
     const messages = await read(`/api/threads/${bot.threadId}/messages`);
     return {
       id: bot.id, busy: current?.busy,
-      messages: messages.messages?.slice(-8).map((message: { text?: string; role?: string }) => ({
-        role: ["user", "assistant", "system"].includes(message.role ?? "") ? message.role : "other",
-        textLength: typeof message.text === "string" ? message.text.length : 0,
+      messages: messages.messages?.slice(-8).map((message: { text?: string; role?: string; kind?: string; at?: number }) => ({
+        role: ["user", "assistant", "system"].includes(message.role ?? "") ? message.role : "other", kind: message.kind,
+        textLength: typeof message.text === "string" ? message.text.length : 0, msBeforeSnapshot: typeof message.at === "number" ? Date.now() - message.at : null,
       })),
     };
   }));
@@ -132,7 +138,7 @@ describe.skipIf(process.platform === "win32")("bounded SSE at the actual TCP bou
     await expect.poll(async () => {
       const list = await api("GET", "/api/bots?messages=0");
       return list.bots.find((entry: { id: string }) => entry.id === bot.id)?.busy === false;
-    }, { timeout: 10_000 }).toBe(true);
+    }, { timeout: fixtureTurnMs }).toBe(true);
     const messageId = sent.message.id;
     const healthy = await stream();
     const hello = await healthy.until((frame) => frame.kind === "hello");
@@ -183,11 +189,11 @@ describe.skipIf(process.platform === "win32")("bounded SSE at the actual TCP bou
     const start = await first.until((frame) => frame.kind === "hello");
     const before = await metrics();
     await api("POST", `/api/bots/${bot.id}/messages`, { text: "produce a large terminal message" });
-    await expect.poll(async () => (await metrics()).oversizedDisconnects, { timeout: 10_000 }).toBeGreaterThan(before.oversizedDisconnects);
+    await expect.poll(async () => (await metrics()).oversizedDisconnects, { timeout: fixtureTurnMs }).toBeGreaterThan(before.oversizedDisconnects);
     await expect.poll(async () => {
       const list = await api("GET", "/api/bots?messages=0");
       return list.bots.find((entry: { id: string }) => entry.id === bot.id)?.busy === false;
-    }, { timeout: 10_000 }).toBe(true);
+    }, { timeout: fixtureTurnMs }).toBe(true);
     const second = await stream(`?since=${encodeURIComponent(start.cursor)}`);
     const snapshot = await second.until((frame) => frame.kind === "hello");
     expect(snapshot.resumed).toBe(false);
@@ -202,7 +208,7 @@ describe.skipIf(process.platform === "win32")("bounded SSE at the actual TCP bou
     first.close();
     third.close();
     await expect.poll(async () => (await metrics()).clients).toBe(0);
-  }, 30_000);
+  }, 60_000);
 
   it("bounds client admission and releases a slot after disconnect", async () => {
     const limit = (await metrics()).limits.clients;

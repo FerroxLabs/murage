@@ -14,7 +14,6 @@ import { thawRootSetWritesForTest } from "./replay-lineage.ts";
 import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database, DEFAULT_BUSY_MS, finishBackgroundUpgradeWorkNow } from "../database.ts";
 import { walMaintenanceReady } from "../wal-maintenance.ts";
-import { stopSearchIndex } from "../message-search-index.ts";
 import { ownerMemoryTicket } from "./authority.ts";
 import { forgetMemory } from "./forget.ts";
 import { reconcileMemoryRoster } from "./policy.ts";
@@ -272,7 +271,6 @@ it("background maintenance only takes short steps: unused sets in small batches,
   // This oracle measures the reader below, after the independent search
   // reader has left and the off-thread checkpointer is ready (as in the
   // dedicated WAL fixture). Startup timing is covered separately below.
-  await stopSearchIndex();
   await vi.waitFor(() => expect(walMaintenanceReady()).toBe(true), { timeout: 10_000 });
   // a reader holds a snapshot: the sweep neither waits for it nor stalls the app
   const reader = new DatabaseSync(live());

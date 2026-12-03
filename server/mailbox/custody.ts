@@ -3,6 +3,12 @@ import type { Message } from "../store.ts";
 import { storedJson } from "../transcript-seq.ts";
 import { MAILBOX_PLACEHOLDER, project } from "./projection.ts";
 
+/** W's sealed file custody ledger and its walk cursor (media-custody.ts), created with the rest of custody and empty until a seal. */
+export const MAILBOX_SEALED_MEDIA_DDL = `
+    CREATE TABLE IF NOT EXISTS mailbox_sealed_media (thread_id TEXT NOT NULL, name TEXT NOT NULL, sha256 TEXT NOT NULL, bytes INTEGER NOT NULL, PRIMARY KEY (thread_id, name));
+    CREATE TABLE IF NOT EXISTS mailbox_sealed_media_cursor (thread_id TEXT PRIMARY KEY, cursor INTEGER NOT NULL);
+  `;
+
 export function initializeMailboxCustody(db: DatabaseSync): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS mailbox_sealed_threads (
@@ -18,6 +24,7 @@ export function initializeMailboxCustody(db: DatabaseSync): void {
       PRIMARY KEY (thread_id, message_id)
     );
   `);
+  db.exec(MAILBOX_SEALED_MEDIA_DDL);
 }
 
 const lookups = new WeakMap<DatabaseSync, StatementSync>();

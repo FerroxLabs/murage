@@ -17,7 +17,7 @@ socket.on("error", fail);
 process.stdin.on("error", fail);
 process.stdout.on("error", fail);
 socket.once("connect", () => {
-  NotModelRequest("Local CLI relay socket authenticates the mounted MCP server using its ticket.", socket.write(JSON.stringify({ ticket, server }) + "\n"));
+  NotModelRequest("Local CLI relay socket authenticates the mounted MCP server using its ticket.", socket.write(JSON.stringify({ ticket, server, pid: process.pid }) + "\n"));
   process.stdin.pipe(socket);
   socket.pipe(process.stdout);
 });

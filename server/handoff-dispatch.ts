@@ -15,6 +15,7 @@
 //   dispatch admit, the origin's pre-steps (the peer approval, or the shared request's dispatch and owner approval), admit AGAIN after every wait, then the
 //            start on the STORED destination with the ticket.
 //   failure  decided by the row's state, never by an error's text (delegations.ts settleAfterFailure): a start that never began waits, it is not ended.
+import { createHash } from "node:crypto";
 import { refuseAppChild } from "./app-trigger-zero.ts";
 import { database, transaction } from "./database.ts";
 import { startFailureCodeFrom, type StartFailureCode } from "./failure-code.ts";
@@ -37,7 +38,7 @@ import type { BotRecord, Message } from "./store.ts";
 import {
   DELEGATION_DELETED, DELEGATION_NOT_STARTABLE, DELETED_NOTE, MAX_BUSY_ATTEMPTS, acknowledgeDelegation, announceHeld, appendDelegationRow, cancelForDeletion, clearWaitLine,
   appendHandoffClosingLine, requestEndedForHandoff, coded, keepRealOutcome, countPersistWrite, DELEGATION_REQUEST_ENDED, deletionOf, dropForRoster, findDelegationReceipt, settleReceipted, handoffRow, holdBusyGaveUp, handoffItem, parkForRetry, parkUnresolvedIfDue, parkWaiting, queuedHandoff, recordDelegationReceipt,
-  saveHandoffItem, settleAfterFailure, settleLateAcceptance, sourceStillOwned, storeHandoffDestination, unmigratedOwnerRecordRan, unreachableVerdict,
+  saveHandoffItem, projectHandoffStatus, settleAfterFailure, settleLateAcceptance, sourceStillOwned, storeHandoffDestination, unmigratedOwnerRecordRan, unreachableVerdict,
   type DelegationOrigin, type DelegationReceipt, type HandoffRow, type HeldDelegation, type HeldReason, type PendingDelegationItem, type SettleOptions,
 } from "./delegations.ts";
 
@@ -190,13 +191,22 @@ const revoke = (ticket: DispatchTicket): void => { minter.revoke(ticket); };
  *    dispatched before its approval wait) and is only checked here;
  *  - nothing starts while the gate is closed, or while an earlier build's record still says the hand-off ran.
  * `held` is the single re-dispatch after a restart: the prompt is already in the thread and the row was reset by settleAfterFailure, which counted the earlier attempt. */
+/** The recovered-start hard zero (L5H C2 with the stored generation). Exported for its witness; startDelegation is its one caller. */
+export function recoveredHandoffRefused(row: { source_thread_id: string; item: string | null }): boolean {
+  const sourceGeneration = storedSourceGeneration(row.item);
+  return refuseAppChild({ threadId: row.source_thread_id, ...(sourceGeneration ? { generation: sourceGeneration } : {}) }, "recovered") !== null;
+}
+function storedSourceGeneration(item: string | null): string | undefined {
+  try { const value = item ? (JSON.parse(item) as { sourceGeneration?: unknown }).sourceGeneration : undefined; return typeof value === "string" && value ? value : undefined; }
+  catch { return undefined; }
+}
 function startDelegation(ticket: DispatchTicket, targetThreadId: string, options: { held?: boolean; now?: number } = {}): StartStamp {
   if (!isLiveTicket(ticket)) throw coded(DELEGATION_NOT_STARTABLE, "this handoff was not dispatched, or its dispatch ended");
   const id = ticket.id;
   const db = database();
   if (gateClosed()) throw coded(DELEGATION_NOT_STARTABLE, "hand-offs wait until the start-up clean-up has finished");
-  const row = db.prepare("SELECT source_thread_id, to_bot_id, from_bot_id, origin, phase, start_attempts, target_thread_id FROM pending_delegations WHERE id=?").get(id) as
-    { source_thread_id: string; to_bot_id: string; from_bot_id: string | null; origin: DelegationOrigin; phase: string; start_attempts: number | null; target_thread_id: string | null } | undefined;
+  const row = db.prepare("SELECT source_thread_id, to_bot_id, from_bot_id, origin, phase, start_attempts, target_thread_id, item FROM pending_delegations WHERE id=?").get(id) as
+    { source_thread_id: string; to_bot_id: string; from_bot_id: string | null; origin: DelegationOrigin; phase: string; start_attempts: number | null; target_thread_id: string | null; item: string | null } | undefined;
   if (!row || row.phase === "started") throw coded(DELEGATION_NOT_STARTABLE, "this handoff already started or is gone");
   if (row.target_thread_id !== targetThreadId || ticket.destination !== targetThreadId) throw coded(DELEGATION_NOT_STARTABLE, "this handoff is stored for another conversation");
   if (unmigratedOwnerRecordRan(db, id)) throw coded(DELEGATION_NOT_STARTABLE, "an earlier build's record says this handoff already ran");
@@ -204,11 +214,14 @@ function startDelegation(ticket: DispatchTicket, targetThreadId: string, options
   if (deletionOf(row.source_thread_id, row.from_bot_id, row.to_bot_id)) throw coded(DELEGATION_DELETED, DELETED_NOTE);
   // The hard zero (app-trigger-zero.ts): a queued or recovered hand-off from a connected-app run never starts, before the
   // started-state mutation and whatever approval it carries.
-  if (refuseAppChild({ threadId: row.source_thread_id }, "recovered")) throw coded(DELEGATION_NOT_STARTABLE, "a connected-app routine never hands work to other bots");
+  // L5H C2 (Fable r2 H1): the queueing turn's stored generation names the run that owned it, also after that run settled or a
+  // restart; a row queued before the generation was kept reads thread-only (no run credited: fail closed).
+  if (recoveredHandoffRefused(row)) throw coded(DELEGATION_NOT_STARTABLE, "a connected-app routine never hands work to other bots");
   const now = options.now ?? Date.now();
   const changed = db.prepare("UPDATE pending_delegations SET phase='started', started_at=?, target_thread_id=?, retry_at=NULL, start_attempts=COALESCE(start_attempts,0)+1 WHERE id=? AND phase<>'started'").run(now, targetThreadId, id);
   if (Number(changed.changes) !== 1) throw coded(DELEGATION_NOT_STARTABLE, "this handoff already started");
   countPersistWrite();
+  projectHandoffStatus(id);
   let groupId: string | undefined, returnThreadId: string | null | undefined;
   if (row.origin === "room") {
     const request = handoffRequest(db, id);
@@ -406,6 +419,14 @@ function decide(id: string, env: HandoffEnv, options: AdmitOptions, taken: { cla
 function destinationOf(row: HandoffRow, item: PendingDelegationItem, request: RoomRequest | null, shared: boolean, target: BotRecord, sender: BotRecord, source: string, probe: boolean): string | "gone" | "unresolved" {
   const owned = (threadId: string): boolean => target.threadId === threadId || Boolean(target.tasks?.some((task) => task.threadId === threadId));
   let stored = row.target_thread_id;
+  // F2 S2: a fresh-chat hand-off (owner proof checked at accept) runs in its own chat keyed on `freshKey`, so a Send again keeps the same chat. Decided before
+  // the shared, stored and admission branches; never re-resolved. A chat the owner deleted is gone, never re-created.
+  if (item.destination === "new" && item.freshRooted === true && item.freshKey && !shared) {
+    const fresh = freshChatOf(item.freshKey);
+    if (ownerDeletedThread(database(), fresh)) return "gone";
+    if (stored !== fresh && !probe) storeHandoffDestination(row.id, fresh, stored);
+    return fresh;
+  }
   if (shared) {
     const named = request!.targetThreadId;
     if (!named) return "unresolved";
@@ -425,6 +446,29 @@ function destinationOf(row: HandoffRow, item: PendingDelegationItem, request: Ro
   const destination = resolved ?? target.threadId;
   if (destination !== stored && !probe) storeHandoffDestination(row.id, destination, stored);
   return destination;
+}
+/** F2 S2: the fresh chat of a hand-off, `ho-` + 24 hex of sha256(freshKey). */
+export function freshChatOf(freshKey: string): string {
+  return `ho-${createHash("sha256").update(freshKey).digest("hex").slice(0, 24)}`;
+}
+type FreshTaskStore = Pick<import("./store.ts").Store, "bots" | "taskByThread" | "messageCount" | "deleteTask">;
+/** F2 S2: a fresh hand-off chat that holds nothing (made, then the start never wrote its prompt or its refusal: a crash, a throw) is removed with a
+ *  plain deleteTask, never an owner deletion, so no tombstone is left and a later run of the same hand-off makes the chat again (destinationOf). A chat the
+ *  owner has open, or one with any message, is kept. */
+export function removeEmptyFreshTask(store: FreshTaskStore, botId: string, threadId: string): boolean {
+  if (!threadId.startsWith("ho-")) return false;
+  const bot = store.bots.find(b => b.id === botId);
+  if (!bot || bot.threadId === threadId || !store.taskByThread(botId, threadId) || store.messageCount(threadId) !== 0) return false;
+  try { return store.deleteTask(botId, threadId) !== null; } catch { return false; }
+}
+/** F2 S2 crash safety: at boot, before the hand-off recovery starts any run, every empty fresh chat left by an earlier process is removed. A hand-off
+ *  still owed a run makes its chat again right before its start; `live` skips a chat with a turn running. */
+export function sweepEmptyFreshTasks(store: FreshTaskStore, live: (threadId: string) => boolean = () => false): number {
+  let removed = 0;
+  for (const bot of [...store.bots]) for (const task of [...(bot.tasks ?? [])]) {
+    if (task.threadId.startsWith("ho-") && !live(task.threadId) && removeEmptyFreshTask(store, bot.id, task.threadId)) removed++;
+  }
+  return removed;
 }
 function promptExists(threadId: string, turnKey: string): boolean {
   return database().prepare("SELECT 1 AS x FROM messages WHERE thread_id=? AND id=?").get(threadId, turnKey) !== undefined;
@@ -751,6 +795,11 @@ async function launch(ctx: StartContext, env: HandoffEnv, running?: SharedRun, s
     running?.abandon();
     return apply(id, env, { kind: "cancel", receipt: { status: "cancelled", result: status("receipt_cancelled") }, quiet: true });
   }
+  // F2 S2: the fresh chat is created only now, right before the start (probe, busy, Stop while waiting and a held hand-off never make one). activate=false keeps
+  // the target's main chat where it is; the existence guard keeps one TaskRecord across retries, Send again and a crash before the start.
+  if (item.destination === "new" && item.freshRooted === true && item.freshKey && destination === freshChatOf(item.freshKey) && !bus.store.taskByThread(target.id, destination)) {
+    try { bus.store.createTask(target.id, item.reason?.slice(0, 75) || `From ${sender.name}`, false, undefined, destination); } catch { /* the start below fails into its own refusal if the chat is missing */ }
+  }
   // THE start: nothing else passes a hand-off's run to a turn
   try {
     await h.startTurn(target.id, text, {
@@ -765,6 +814,8 @@ async function launch(ctx: StartContext, env: HandoffEnv, running?: SharedRun, s
     // A refusal before the turn began (an unsupported setting, a closed gate) leaves no error of its own in the worker's conversation: the owner reads
     // the full explanation there; the delegating bot is told only the kind of failure.
     try { recordRefusedStart(bus.store, destination, error instanceof Error ? error.message : String(error)); } catch { /* the explanation is a courtesy; the failure is handled below */ }
+    // F2 S2: a fresh chat the refusal could not be written into is not left empty
+    removeEmptyFreshTask(bus.store, target.id, destination);
     return failure(error);
   }
   // The turn was started when the prompt and the row's start committed together; nothing else is "started".

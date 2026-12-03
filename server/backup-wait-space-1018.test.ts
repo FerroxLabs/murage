@@ -21,7 +21,7 @@ function desktopStop(host:ReturnType<typeof createBackupScheduleHost>,action:str
  const noop=()=>{}, disposable={dispose:noop,invalidate:noop};
  // announceQuit (meetgreet quit notice, 1.0.20) is declared above the before-quit slice; its line is not what these tests check.
  const scope={announceQuit:noop,backupScheduleHost:host,bannerNative:null,attentionSurfaces:null,internalBackupQuit:false,quitRequested:false,backgroundLifecycle:null,cuaCleanedUp:false,
-  desktopCleanup:pending,desktopShutdownStarted:false,serverStopReason:{logOnce:noop},stopDeskPresence:noop,sentinelHost:null,
+  desktopCleanup:pending,desktopShutdownStarted:false,beginCuaShutdown:noop,serverStopReason:{logOnce:noop},stopDeskPresence:noop,sentinelHost:null,
   stopAutomaticRemoteBackups:noop,localEngineLogin:{shutdown:async()=>{}},modelSignIn:disposable,mcpServers:disposable,
   notificationAuthorization:disposable,showApprovalNotification:disposable,
   // Module lets cleanupDesktopForExit now disposes (Notify 1.0.19, b0cdd0b7a, electron/main.mjs:5883); null as at startup.
