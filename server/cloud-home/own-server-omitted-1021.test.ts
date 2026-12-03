@@ -207,7 +207,7 @@ describe.skipIf(process.platform === "win32")("Cloud-home own-server omission", 
                   for (const source of sources) {
                     const lsn = sourceLsn(source.threadId, source.id);
                     if (!lsn || !job) throw new Error("Fixture obligation requires a concrete source");
-                    if (op === "pending") tx.prepare("INSERT INTO memory_deny_pending VALUES (?, ?, ?)").run(source.threadId, lsn, job);
+                    if (op === "pending") tx.prepare("INSERT INTO memory_deny_pending(thread_id,since_lsn,revoke_id) VALUES (?, ?, ?)").run(source.threadId, lsn, job);
                     else tx.prepare("INSERT INTO memory_deny_point VALUES (?, ?, ?, ?, 'fixture-withheld')").run(source.threadId, lsn, job, lsn);
                   }
                   if (op === "withhold") {

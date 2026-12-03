@@ -1,0 +1,188 @@
+// Copyright 2026 Ferrox Labs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// @vitest-environment jsdom
+// U4 slash-archive (T14 / U-F10): `/delete` typed in a bot's message box acts on that bot; `/archive` never does. The REAL Composer and
+// the REAL Sidebar are mounted together (shared store fixture); the only stubs are the store and the network, so an archive
+// would be observed as the PATCH the sidebar menu sends and the delete as the typed-name confirm the sidebar menu opens.
+import { act, createElement as h } from "react";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, installDOMHarness, mount, press, settle } from "../testing/dom-harness";
+import { initialState, type Bot } from "../state/store";
+import { answerClock, tagAnswer } from "../state/answer-tag";
+import { readFirstRunPhases } from "../lib/first-run";
+import { Composer } from "./Composer";
+import { Sidebar } from "./Sidebar";
+
+const fixture = vi.hoisted(() => ({
+  state: {} as Record<string, unknown>,
+  dispatch: vi.fn(),
+  api: vi.fn(async (_path: string, _init?: { method?: string; body?: string }): Promise<unknown> => ({})),
+}));
+vi.mock("../lib/updater", () => ({ useUpdaterState: () => ({ status: "idle", version: "fixture" }) }));
+vi.mock("../state/store", async (original) => ({
+  ...(await original<typeof import("../state/store")>()),
+  useStore: () => ({ state: fixture.state, dispatch: fixture.dispatch, refreshAfterKey: vi.fn() }),
+  useStoreActions: () => ({ dispatch: fixture.dispatch }),
+  api: fixture.api,
+}));
+vi.mock("@/state/store", async (original) => ({
+  ...(await original<typeof import("../state/store")>()),
+  useStore: () => ({ state: fixture.state, dispatch: fixture.dispatch, refreshAfterKey: vi.fn() }),
+  useStoreActions: () => ({ dispatch: fixture.dispatch }),
+  api: fixture.api,
+}));
+vi.mock("@/lib/use-surface", async (original) => ({ ...(await original<typeof import("@/lib/use-surface")>()), useDesktopSurface: () => true }));
+vi.mock("./DesktopCapabilities", async (original) => ({
+  ...(await original<typeof import("./DesktopCapabilities")>()),
+  useDesktopCapabilities: () => ({ capabilities: { dictation: { available: false }, host: { platform: "darwin", label: "Desktop" } } }),
+}));
+vi.mock("./PendingApprovalQueue", () => ({ PendingApprovalQueue: () => null }));
+vi.mock("./PushToTalk", () => ({ PushToTalk: () => null, browserPushToTalkFacts: () => ({}) }));
+
+const bot = (id: string, name: string, patch: Record<string, unknown> = {}) =>
+  ({ id, name, threadId: `th-${id}`, busy: false, messages: [], tasks: [], modelSelection: { instanceId: "inst1" }, ...patch }) as unknown as Bot;
+// A draft journal outlives a test, so each test gets its own bot (and thread).
+let seq = 0;
+const fresh = (name: string, patch: Record<string, unknown> = {}) => bot(`b${++seq}`, name, patch);
+const patches = () => fixture.api.mock.calls.filter(([path, init]) => String(path).startsWith("/api/bots/") && init?.method === "PATCH");
+const sends = () => fixture.dispatch.mock.calls.map(([a]) => a as { type: string; text?: string }).filter((a) => a.type === "send");
+const textarea = () => document.querySelector<HTMLTextAreaElement>("[data-composer] textarea")!;
+
+async function typeAndEnter(value: string) {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(textarea(), value);
+    textarea().dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  press("Enter", textarea());
+  await act(async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); });
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 600)); });
+}
+
+let current: Bot;
+let restore: () => void;
+function start(chat: Bot, others: Bot[] = [bot("other", "Other")]) {
+  current = chat;
+  fixture.state = { ...initialState, instances: [], bots: [chat, ...others], selectedId: chat.id };
+  mount(h("div", null, h(Sidebar, { open: true, onClose: vi.fn() }), h(Composer, { key: chat.threadId, bot: chat })));
+}
+
+beforeAll(() => {
+  restore = installDOMHarness();
+  Element.prototype.scrollIntoView ??= () => {};
+  (globalThis as { CSS?: { escape(value: string): string } }).CSS ??= { escape: (value: string) => value };
+  window.matchMedia ??= ((query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, onchange: null, dispatchEvent: () => false })) as unknown as typeof window.matchMedia;
+});
+afterAll(() => restore());
+beforeEach(() => {
+  fixture.dispatch.mockReset();
+  fixture.api.mockReset();
+  // api() tags every answer with its send time; the sidebar's dispatch reads it back.
+  fixture.api.mockImplementation(async (_path, init) => {
+    const answer = init?.method === "PATCH" ? { bot: { ...current, hidden: JSON.parse(init.body ?? "{}").hidden === true } } : {};
+    tagAnswer(answer, answerClock.now());
+    return answer;
+  });
+  vi.stubGlobal("fetch", vi.fn(() => Promise.resolve({ ok: true, json: async () => ({}) })));
+});
+afterEach(async () => {
+  cleanup();
+  await settle();
+  vi.unstubAllGlobals();
+  document.body.replaceChildren();
+  localStorage.clear();
+});
+
+// Archive is never reached from the message box (MAIN-RULING n4:12876 on FINDING :12843): the picker matched "/s" (meant for
+// /setup) on Archive's description and Enter archived the bot at once. Archive stays in the bot's sidebar menu only.
+describe("/delete in a bot's message box; Archive is never a slash command", () => {
+  it("WITNESS: /s + Enter in an eligible one-to-one chat never archives the bot", async () => {
+    start(fresh("Fixture"));
+    await typeAndEnter("/s");
+    expect(patches()).toEqual([]);
+    expect(document.body.textContent).not.toContain("Fixture archived");
+  });
+
+  it("WITNESS: /a + Enter (a prefix of the old /archive row) never archives the bot", async () => {
+    start(fresh("Fixture"));
+    await typeAndEnter("/a");
+    expect(patches()).toEqual([]);
+  });
+
+  it("WITNESS: a typed /archive + Enter never archives the bot; it is an ordinary message", async () => {
+    start(fresh("Fixture"));
+    await typeAndEnter("/archive");
+    expect(patches()).toEqual([]);
+    expect(sends().map((a) => a.text)).toEqual(["/archive"]);
+  });
+
+  it("WITNESS: the picker offers no Archive row in a one-to-one chat", async () => {
+    start(fresh("Fixture"));
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(textarea(), "/");
+      textarea().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await settle();
+    const rows = [...document.querySelectorAll("[data-composer] [role=option]")].map((row) => row.textContent ?? "");
+    expect(rows.some((row) => row.includes("/setup"))).toBe(true);
+    expect(rows.some((row) => row.includes("/archive"))).toBe(false);
+  });
+
+  it("/delete + Enter opens the typed-name confirm for that bot and deletes nothing until it is typed", async () => {
+    start(fresh("Fixture"));
+    await typeAndEnter("/delete");
+    expect(document.body.textContent).toContain("Delete bot");
+    expect(sends()).toEqual([]);
+    expect(fixture.dispatch.mock.calls.some(([a]) => (a as { type: string }).type === "deleteBot")).toBe(false);
+    const field = document.querySelector<HTMLInputElement>("[role=dialog] input")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, "Fixture");
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => { [...document.querySelectorAll<HTMLButtonElement>("[role=dialog] button")].find((b) => /^Delete/.test(b.textContent ?? ""))!.click(); });
+    expect(fixture.dispatch.mock.calls.filter(([a]) => (a as { type: string }).type === "deleteBot").map(([a]) => (a as { botId: string }).botId)).toEqual([current.id]);
+  });
+
+  it("GUARD: more than the bare word is still a message to the bot", async () => {
+    start(fresh("Fixture"));
+    await typeAndEnter("/delete the old report");
+    expect(patches()).toEqual([]);
+    expect(sends().map((a) => a.text)).toEqual(["/delete the old report"]);
+  });
+});
+
+// Murage's own rows match on the command id prefix only (MAIN-RULING n4:12894 on QUESTION :12887): "/s" matched /delete on its
+// description ("...confirm its name"), and /delete is listed first, so Enter opened the delete confirm instead of the first run.
+describe("Murage slash rows match on the id prefix only", () => {
+  const rowsFor = async (query: string) => {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(textarea(), query);
+      textarea().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await settle();
+    return [...document.querySelectorAll("[data-composer] [role=option]")].map((row) => row.querySelector(".font-medium")?.textContent ?? "");
+  };
+
+  it("WITNESS: /s + Enter in a one-to-one chat opens the first run, not the delete confirm", async () => {
+    start(fresh("Fixture"));
+    const before = readFirstRunPhases().requests;
+    await typeAndEnter("/s");
+    expect(readFirstRunPhases().requests).toBe(before + 1);
+    expect(document.body.textContent).not.toContain("Delete bot");
+    expect(sends()).toEqual([]);
+  });
+
+  it("WITNESS: /d offers /delete alone and /s offers /setup alone", async () => {
+    start(fresh("Fixture"));
+    expect(await rowsFor("/d")).toEqual(["/delete"]);
+    expect(await rowsFor("/s")).toEqual(["/setup"]);
+  });
+
+  it("/d + Enter opens the delete confirm, not the first run, and deletes nothing yet", async () => {
+    start(fresh("Fixture"));
+    const before = readFirstRunPhases().requests;
+    await typeAndEnter("/d");
+    expect(document.body.textContent).toContain("Delete bot");
+    expect(readFirstRunPhases().requests).toBe(before);
+    expect(fixture.dispatch.mock.calls.some(([a]) => (a as { type: string }).type === "deleteBot")).toBe(false);
+  });
+});

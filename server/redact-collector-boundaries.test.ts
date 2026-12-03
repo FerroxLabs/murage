@@ -22,7 +22,7 @@ const fixtures = [
   { type: 'content.reset', streamKind: 'assistant_text' }, { type: 'content.reset', streamKind: 'reasoning_text' },
   { type: 'plan.updated', entries: [{ content: 'SECRET', status: 'pending' }] },
   { type: 'engine.commands', commands: [{ name: 'SECRET', description: 'SECRET' }] },
-  { type: 'steer.confirmed', interjectionId: 'SECRET' }, { type: 'question.async', questions: [{ id: 'SECRET', question: 'SECRET' }] },
+  { type: 'steer.confirmed', interjectionId: 'SECRET' }, { type: 'steer.unread', interjectionIds: ['SECRET'] }, { type: 'question.async', questions: [{ id: 'SECRET', question: 'SECRET' }] },
   { type: 'request.opened', requestType: 'permission', tool: 'SECRET', summary: 'SECRET', toolCall: { name: 'SECRET', input: 'SECRET' } },
   { type: 'request.opened', requestType: 'question', summary: 'SECRET', questions: [{ id: 'SECRET', question: 'SECRET' }] },
   { type: 'request.resolved', behavior: 'allow', source: 'user', decidedBy: 'SECRET' },

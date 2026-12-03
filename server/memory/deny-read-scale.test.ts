@@ -99,10 +99,10 @@ function scans(f: WritetimeFixture, sql: readonly string[], queries: readonly Qu
   const bad: string[] = [];
   for (const text of sql) {
     const plan = f.db.prepare(`EXPLAIN QUERY PLAN ${text}`).all() as Array<{ detail: string }>;
-    const raw = /^WITH raw AS MATERIALIZED \(SELECT since_lsn,revoke_id FROM (memory_deny_pending(?:_scope)?) WHERE (?:thread_id|scope_id)=\? LIMIT \?\)/.exec(text);
+    const raw = /^WITH raw AS MATERIALIZED \(SELECT since_lsn,revoke_id(?:,written_lsn,late_attach,late_hold)? FROM (memory_deny_pending(?:_scope)?) WHERE (?:thread_id|scope_id)=\? LIMIT \?\)/.exec(text);
     const executions = queries.filter(query => query.sql === text);
     const boundedRaw = raw && executions.length > 0 && executions.every(query => {
-      const bound = query.args.at(-1); return typeof bound === "number" && Number.isInteger(bound) && bound > 0 && bound <= 257;
+      const bound = query.args.find(arg => typeof arg === "number"); return typeof bound === "number" && Number.isInteger(bound) && bound > 0 && bound <= 257;
     }) && plan.some(row => row.detail.startsWith(`SEARCH ${raw[1]} `));
     const boundedCandidates = /WITH candidates AS MATERIALIZED \(SELECT revoke_id FROM memory_deny_object WHERE kind='(?:record|source)' AND id=[^;]+? LIMIT 257\) SELECT CASE WHEN count\(\*\)>256 THEN -1/.test(text)
       && plan.some(row => row.detail.startsWith("SEARCH memory_deny_object "));

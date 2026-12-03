@@ -15,6 +15,9 @@ import { bindFixtureAdapter } from "../testing/mcp-admission-fixture.ts";
 import { useOutsideStoreFixture } from "../testing/outside-store-fixture.ts";
 import { ClaudeDriver, resetClaudeMcpReadinessForTests, type ClaudeConfig } from "./claude.ts";
 import { resetClaudeVersionGate } from "./claude-guards.ts";
+import { setWarmS2rSource } from "./warm-s2r-flag.ts";
+// S04: mounted reuse is the warm.s2r flag (MAIN flips it); these suites exercise the reuse path, so it is ON here.
+setWarmS2rSource(() => ({ warmS2r: true }));
 
 vi.mock("node:child_process", async original => (await import("../testing/exec-check-spy.ts")).withExecCheckSpy(await original()));
 vi.mock("./claude-s2-qualification.ts", async original => {
@@ -98,6 +101,17 @@ for (const [name, extra] of [
     else expect(denied()).toContain("Edit");
   });
 }
+
+it("names no saved-session cursor in the launch failure it logs", async () => {
+  const cursor = "cursor-9f3a7c1e5b2d";
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  await create({ tools: [] }, { FAKE_CLAUDE_PRE_ACCEPT_TRANSIENTS: "9", FAKE_CLAUDE_STATE: join(scratch, "launches"),
+    FAKE_CLAUDE_PRE_ACCEPT_STDERR: `no conversation found with session ID: ${cursor}` });
+  expect(await send({ resumeCursor: cursor })).toMatchObject({ ok: false });
+  const logs = warn.mock.calls.flat().join("\n");
+  expect(logs).toContain("no conversation found");
+  expect(logs).not.toContain(cursor);
+});
 
 it("logs a saved-session launch failure with its redacted reason and no replay", async () => {
   const secret = "Q7x".repeat(70);

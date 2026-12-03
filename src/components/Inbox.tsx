@@ -14,7 +14,7 @@ import { InboxQuickAnswer, InboxRequestAnswer, inlineAnswerKind, readRequestCard
 import { useSetupView } from "./FirstRunChrome";
 import { inboxTabCounts, signedOutCopy, signedOutEngineIds, signedOutEngineRows, type SignedOutEngineRow } from "@/lib/signed-out-engines";
 import { usePageVisible } from "@/lib/page-visible";
-import { onInboxChanged } from "@/lib/inbox-changed";
+import { onInboxChanged, refreshInboxCounts } from "@/lib/inbox-changed";
 import { backupWaitingSentence } from "../../shared/backup-waiting";
 import { backupNoticeSentence } from "../../shared/backup-capture-failure.mjs";
 import { t } from "@/lib/i18n";
@@ -331,6 +331,8 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenMe
   const [readError, setReadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [revision, setRevision] = useState(0);
+  // A resolve refreshes the page AND the sidebar badge (they read the same Inbox answer, so they only disagree while one is stale).
+  const settle = () => { setRevision(current => current + 1); refreshInboxCounts(); };
   // Refresh presses only (APPROVALS-SIMPLE-1018 3b): each closes anything Approve all has open, whatever the list reads.
   const [refreshes, setRefreshes] = useState(0);
   // What the person has already answered here: item ids, and `engine:<id>`.
@@ -578,6 +580,29 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenMe
   // The list can go while held (its last card answered, a tab change): no mouseleave fires then, so let go here.
   const doorShown = doorRows && list.length > 0;
   useEffect(() => { if (!doorShown) setHeld(null); }, [doorShown]);
+  // q1024-gh46 (#46): a finger or the keyboard holds the list as the pointer does (a touch sends no mouse event until
+  // the tap ends, and Tab/Enter sends none at all). The hold lets go only once none of them is in the list: the pointer
+  // leaving while focus is still inside (or focus leaving while the pointer is still over a row) keeps it.
+  const doorOver = useRef(false);
+  const doorFocus = useRef(false);
+  // Focus counts only after a key was pressed (anywhere, so Tab in from outside counts): the list moves focus itself after an answer, and that is not the keyboard's hold.
+  const doorKeys = useRef(false);
+  const releaseDoor = () => { if (!doorOver.current && !doorFocus.current) setHeld(null); };
+  useEffect(() => {
+    if (!doorShown) { doorOver.current = false; doorFocus.current = false; doorKeys.current = false; return; }
+    const outside = (event: Event) => {
+      if (doorBox.current?.contains(event.target as Node)) return;
+      if (event.type === "pointerdown") doorOver.current = false;
+      doorFocus.current = false;
+      releaseDoor();
+    };
+    // Tab into the list from a control outside it: the key is pressed there, the focus lands here.
+    const keyed = () => { doorKeys.current = true; if (doorBox.current?.contains(document.activeElement)) doorFocus.current = true; };
+    document.addEventListener("keydown", keyed, true);
+    document.addEventListener("pointerdown", outside, true);
+    document.addEventListener("focusin", outside, true);
+    return () => { document.removeEventListener("keydown", keyed, true); document.removeEventListener("pointerdown", outside, true); document.removeEventListener("focusin", outside, true); };
+  }, [doorShown]);
   // Rows answered here, so a held slot says "Answered" only for those (a snooze or a row that left says it is no longer waiting).
   const answeredHere = useRef(new Set<string>());
   // The page's Approve all counts as there only if it took room when the hold began (Fable r3 LATE H1: the hint is
@@ -717,7 +742,7 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenMe
     if (next && next !== item.id) focusAfter.current = { id: next, into: false };
     // the last row answered: the page's heading, so focus is never dropped (Astra full review Medium)
     else requestAnimationFrame(() => document.getElementById("inbox-title")?.focus());
-    setRevision(current => current + 1);
+    settle();
   };
   const snooze = (item: InboxItem) => {
     const target = snoozeTarget(Date.now());
@@ -738,7 +763,7 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenMe
         snoozeReturns.cancel(item.id);
         if (!committed) return;
         // After the snooze write settles, so the clear can never land first.
-        void (written ?? Promise.resolve()).catch(() => undefined).then(() => saveState(item, { snoozedUntil: null })).then(() => setRevision(current => current + 1), () => setActionError(t("ux.l2b.snooze.undoFailed")));
+        void (written ?? Promise.resolve()).catch(() => undefined).then(() => saveState(item, { snoozedUntil: null })).then(() => settle(), () => setActionError(t("ux.l2b.snooze.undoFailed")));
       },
       commit: () => {
         written = saveState(item, { snoozedUntil: target.until });
@@ -747,9 +772,9 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenMe
           snoozeWritten.current.set(item.id, revisionNow.current + 1);
           snoozeReturns.schedule(item.id, target.until, Date.now(), () => {
             showSnoozeReturn(`${item.id}:${target.until}`, { title: t("ux.l2b.snooze.returnTitle"), body: t("ux.l2b.snooze.returnBody") }, () => store?.dispatch({ type: "showNeedsYou" }));
-            setRevision(current => current + 1);
+            settle();
           });
-          setRevision(current => current + 1);
+          settle();
         }, () => { putBack(); setActionError(t("ux.l2b.snooze.failed")); });
       },
     });
@@ -824,7 +849,7 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenMe
                   setGone(current => new Set([...current, item.id]));
                   openAfter(item.id);
                 }
-                setRevision(current => current + 1);
+                settle();
               }} />}
               <div className="mt-3 flex flex-wrap gap-2">
                 <button className={button} onClick={() => onOpen(item.link)}>Open {item.kind === "artifact" ? "file" : item.kind === "routine" || item.kind === "goal" ? "report" : "request"}</button>
@@ -868,7 +893,7 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenMe
     {/* Approve all (APPROVE-ALL-1016): Approvals and Needs you; the server says whether this surface shows it, and under 2 waiting approvals it stays away (NOLIM-1019 N3: eligible or not) */}
     {/* q1022-cards (#46): while the pointer is over the list its slot keeps the height it had, so the list never jumps up when it goes. */}
     <div ref={approveAllSlot} data-approve-all-slot style={!held ? undefined : held.approveAllShown ? { minHeight: held.approveAllHeight } : { height: 0, overflow: "hidden" }}>
-    {approveAllEligible !== null && <ApproveAllButton ready={approveAllReady} listed={approveAllListed} counts={approveAllDisplayed} screen={approveAllScreen} refreshes={refreshes} onApplied={() => setRevision(current => current + 1)} onChanged={() => setRevision(current => current + 1)} />}
+    {approveAllEligible !== null && <ApproveAllButton ready={approveAllReady} listed={approveAllListed} counts={approveAllDisplayed} screen={approveAllScreen} refreshes={refreshes} onApplied={() => settle()} onChanged={() => settle()} />}
     </div>
     {/* FIVE LISTS, AND ONLY THREE OF THEM CARRY A NUMBER.
         The owner opened this with thirty six against it, and thirty five of
@@ -950,17 +975,17 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenMe
     )}
     {learningPaused && (
       <InboxSection label={t("settings.l6.paused.section")}>
-        <LearningPausedCard row={learningPaused} onSettled={() => setRevision(current => current + 1)} />
+        <LearningPausedCard row={learningPaused} onSettled={() => settle()} />
       </InboxSection>
     )}
     {memoryRows.length > 0 && (
       <InboxSection label="Memories">
-        <LazyBoundary inline onRetry={MemoryWaitingCards.retry}><Suspense fallback={null}><MemoryWaitingCards.Component rows={memoryRows} onSettled={() => setRevision(current => current + 1)} onOpenMemory={onOpenMemory} /></Suspense></LazyBoundary>
+        <LazyBoundary inline onRetry={MemoryWaitingCards.retry}><Suspense fallback={null}><MemoryWaitingCards.Component rows={memoryRows} onSettled={() => settle()} onOpenMemory={onOpenMemory} /></Suspense></LazyBoundary>
       </InboxSection>
     )}
     {suggestionRows.length > 0 && (
       <InboxSection label={t("inboxLearning.section")}>
-        <LazyBoundary inline onRetry={LearningSuggestions.retry}><Suspense fallback={null}><LearningSuggestions.Component rows={suggestionRows} onSettled={() => setRevision(current => current + 1)} onOpenLearning={onOpenLearning} /></Suspense></LazyBoundary>
+        <LazyBoundary inline onRetry={LearningSuggestions.retry}><Suspense fallback={null}><LearningSuggestions.Component rows={suggestionRows} onSettled={() => settle()} onOpenLearning={onOpenLearning} /></Suspense></LazyBoundary>
       </InboxSection>
     )}
     {backupWaiting && (
@@ -1062,7 +1087,7 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenMe
         </ul>
       </InboxSection>
     )}
-    {projectRows.length>0&&<Suspense fallback={<p>Loading project decisions</p>}><ProjectRows onOpen={onOpen} rows={projectRows} onSettled={()=>setRevision(value=>value+1)}/></Suspense>}
+    {projectRows.length>0&&<Suspense fallback={<p>Loading project decisions</p>}><ProjectRows onOpen={onOpen} rows={projectRows} onSettled={()=>settle()}/></Suspense>}
     {list.length > 0 && (
       <InboxSection
         label={sections ? "From your bots" : "Items"}
@@ -1074,7 +1099,7 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenMe
           {clearable.length > 1 && <button className={button} disabled={saving} aria-label={`Clear all ${clearable.length} that need nothing from you`} onClick={() => void clearAll(clearable)}>Clear all {clearable.length}</button>}
         </>}
       >
-        {doorRows ? <div data-needs-door ref={doorBox} onMouseOver={holdDoor} onMouseLeave={() => setHeld(null)}>
+        {doorRows ? <div data-needs-door ref={doorBox} onMouseOver={() => { doorOver.current = true; doorKeys.current = false; holdDoor(); }} onPointerDown={() => { doorKeys.current = false; holdDoor(); }} onKeyDown={() => { doorKeys.current = true; doorFocus.current = true; }} onFocus={() => { if (!doorKeys.current) return; doorFocus.current = true; holdDoor(); }} onMouseLeave={() => { doorOver.current = false; releaseDoor(); }}>
           {chipBots.length > 1 && <div role="group" aria-label={t("ux.l2b.door.chipsLabel")} data-needs-chips className="mb-3 flex flex-wrap gap-2 max-md:flex-nowrap max-md:overflow-x-auto max-md:py-0.5 max-md:[&>button]:shrink-0">
             <button type="button" className={viewTab(!picked)} aria-pressed={!picked} onClick={() => { setHeld(null); setBotFilter(""); }}>{t("ux.l2b.door.chipAll", { n: ordered.length })}</button>
             {chipBots.map(bot => <button key={bot} type="button" className={viewTab(picked === bot)} aria-pressed={picked === bot} onClick={() => { setHeld(null); setBotFilter(bot); }}>{t("ux.l2b.door.chip", { bot, n: chips.find(chip => chip.bot === bot)?.count ?? 0 })}</button>)}

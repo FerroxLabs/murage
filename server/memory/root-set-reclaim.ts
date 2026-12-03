@@ -27,6 +27,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { statfsSync, statSync } from "node:fs";
 import { dirname } from "node:path";
 import { Worker } from "node:worker_threads";
+import { sealedForShutdown, trackFileWorker } from "../shutdown-seal.ts";
 
 /** The v6 member index, then the tables, in drop order (a table's own indexes and triggers go with it). */
 export const ROOT_SET_MEMBER_INDEX = "memory_root_set_members_root";
@@ -339,9 +340,11 @@ function runWorker(source: string, workerData: Record<string, unknown>, poll?: (
   return new Promise(resolve => {
     let settled = false, timer: ReturnType<typeof setInterval> | undefined;
     const finish = (value: { ok: boolean; stats?: ReclaimStats; ms?: number; message?: string }) => { if (settled) return; settled = true; if (timer) clearInterval(timer); resolve(value); };
+    if (sealedForShutdown()) { finish({ ok: false, message: "the server is shutting down" }); return; } // the worker opens the file by name: not after the shutdown close
     try {
       const worker = new Worker(windowsHidePrelude + source, { eval: true, workerData });
       adoptWorker(worker, "root-set-reclaim");
+      trackFileWorker(worker);
       worker.on("message", (message: { ok: boolean; stats?: ReclaimStats; ms?: number; message?: string }) => finish(message));
       worker.on("error", (error: Error) => finish({ ok: false, message: error.message }));
       worker.on("exit", () => finish({ ok: false, message: "the worker ended early" }));

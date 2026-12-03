@@ -152,6 +152,10 @@ export const CLI_FORCE_WAIT_MS = 1_000;
 export const CLI_CONFIRM_CAP_MS = 2_500;
 /** The deadline a reset or dispatch caller passes for the default SIGTERM grace. */
 export const CLI_CALLER_DEADLINE_MS = CLI_TERM_GRACE_MS + CLI_CONFIRM_CAP_MS;
+/** q1024-relayquar: whether a pid still names a live process (signal 0; EPERM is alive under another uid). */
+export function pidAlive(pid: number): boolean {
+  try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException | null)?.code === "EPERM"; }
+}
 /** How long a pending confirmation stays cached as THE pending stop; past it a
  * retry starts a fresh attempt (the old one may still succeed and is honoured). */
 export const CLI_LIFECYCLE_CAP_MS = 20_000;
@@ -227,24 +231,26 @@ let containmentWarned = false;
  *  because the block does not nest with their own sandboxes there (section 2, revision 4.1). A Windows build that cannot contain
  *  engines (no usable addon, no launcher file) says so once in the app log; its launches are refused by spawnCli, never run
  *  uncontained. */
-export function engineJob(options: { posixHostPower?: boolean; noLimits?: boolean; powerSession?: object } = {}): EngineSpawnJob | undefined {
+export function engineJob(options: { posixHostPower?: boolean; noLimits?: boolean; powerSession?: object; ownerTurn?: boolean } = {}): EngineSpawnJob | undefined {
   if (process.platform !== "win32") return engineWrapsHostPower(options) ? { hostPower: true, ...(options.powerSession ? { powerSession: options.powerSession } : {}), ...(options.noLimits && options.powerSession ? { noLimitsSession: options.powerSession } : {}) } : undefined;
   if (!containmentWarned && !containmentAvailable()) {
     containmentWarned = true;
     console.warn("[procs] engine turns on this Windows build cannot be contained (no usable engine-exclusion addon or job launcher) and will be refused");
   }
-  return { name: `Local\\murage-pip-eng-${randomUUID()}`, hostPower: true };
+  // The owner's own turn keeps the containment job but not the privilege removal (OVERREACH #5): no refusal can come from it.
+  return options.ownerTurn === true ? { name: `Local\\murage-pip-eng-${randomUUID()}` } : { name: `Local\\murage-pip-eng-${randomUUID()}`, hostPower: true };
 }
 
 /** Whether an engine spawn with these options is under the power block on this system (Windows: always; Mac and Linux: unless
  *  `posixHostPower` is false; elsewhere: no). A warm key whose spawn is under the block carries `hostPower: 1` (section 7). */
-export function engineWrapsHostPower(options: { posixHostPower?: boolean } = {}): boolean {
+export function engineWrapsHostPower(options: { posixHostPower?: boolean; ownerTurn?: boolean } = {}): boolean {
+  if (options.ownerTurn === true) return false; // OVERREACH #5: only guest and unattended turns are wrapped; the owner's own turn runs as the owner
   if (process.platform === "win32") return true;
   if (process.platform !== "linux" && process.platform !== "darwin") return false;
   return options.posixHostPower !== false;
 }
 /** Section 7: the constant warm-key field for a spawn under the block, nothing for one that is not. */
-export function hostPowerKeyField(options: { posixHostPower?: boolean } = {}): { hostPower?: 1 } {
+export function hostPowerKeyField(options: { posixHostPower?: boolean; ownerTurn?: boolean } = {}): { hostPower?: 1 } {
   return engineWrapsHostPower(options) ? { hostPower: 1 } : {};
 }
 

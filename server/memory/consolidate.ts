@@ -63,6 +63,28 @@ function completedSource(jobId:string){
   if(database().prepare("SELECT 1 FROM memory_tombstones WHERE target_type='source' AND target_id=? AND (revision IS NULL OR revision=?)").get(row.id,row.revision))throw new Error("MEMORY_SOURCE_UNAVAILABLE");
   return row;
 }
+/** q1025-int Q13: a message whose send is still under way (its attempt not terminal) is withheld (send_replay_exclusions) only until it is
+ * submitted: what judges it then (the checkpoint roll, consolidation) checks it again later ("open") instead of settling it as withheld for good.
+ * An attempt a crash left open (restart recovery settles only active bindings): unchanged since before this process started and for
+ * OPEN_SEND_WAIT_MS, is "stranded": the captured message is judged on its own words from then on (MAIN-RULING :13820), so no debt retries
+ * forever. A send still waiting in the owner's queue (queued or sending, also after a restart: send-store.ts recover) or one this process is
+ * still handling is never stranded: the owner can still cancel it, so it keeps the retry until it is submitted or ends (ASTRA :13892).
+ * "Unchanged" means the attempt AND its queue row: a row the queue drain has just taken (started, its turn still being prepared, the attempt
+ * not yet bound) may go back to the queue, so it waits too (_small/DESIGN-Q13RESTART-1025.md rev5, step R). A send
+ * whose queue row ended without going out (refused, failed, cancelled) is withheld for good, as a terminal attempt. */
+export const OPEN_SEND_WAIT_MS=10*60_000;
+function openSend(source:Record<string,unknown>):"open"|"stranded"|null{
+  const db=database();
+  if(typeof source.thread_id!=="string"||typeof source.message_id!=="string"||!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='send_attempts'").get())return null;
+  // its queue row: 2 = still waiting (queued, sending), 1 = ended without going out (refused, failed, cancelled: withheld for good, as a terminal attempt)
+  const rows=db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='owner_sends'").get();
+  const queue=rows?"(SELECT max(CASE WHEN o.status IN ('queued','sending') THEN 2 WHEN o.status IN ('refused','failed','cancelled') THEN 1 ELSE 0 END) FROM owner_sends o WHERE o.thread_id=a.thread_id AND o.send_id=a.send_id)":"0";
+  // the later of the attempt's and its queue row's last change (a missing row counts as 0)
+  const changed=rows?"max(a.updated_at,coalesce((SELECT max(o.updated_at) FROM owner_sends o WHERE o.thread_id=a.thread_id AND o.send_id=a.send_id),0))":"a.updated_at";
+  const row=db.prepare(`SELECT max(a.updated_at) AS at,max(${changed}) AS changed,max(${queue}) AS queue FROM send_replay_exclusions e JOIN send_attempts a ON a.attempt_id=e.attempt_id WHERE e.thread_id=? AND e.message_id=? AND a.phase<>'terminal'`).get(source.thread_id,source.message_id);
+  if(row?.at==null||row.queue===1)return null;
+  return row.queue!==2&&Number(row.at)<performance.timeOrigin&&Date.now()-Number(row.changed)>=OPEN_SEND_WAIT_MS?"stranded":"open";
+}
 function checkpointEvidence(handle:Handle,scopeId:string,pending?:{checking:boolean},maxPayloadBytes?:number){
   const db=database();
   if(maxPayloadBytes!==undefined){
@@ -80,7 +102,13 @@ function checkpointEvidence(handle:Handle,scopeId:string,pending?:{checking:bool
   if(unsettledIntention(db,source))return null;
   // A reply withheld from bots (replay-lineage.ts) is not carried forward
   // either: the next checkpoint is rebuilt without it.
-  if(sourceIsWithheldMessage(LineageAllowance.tool(),source))return null;
+  if(sourceIsWithheldMessage(LineageAllowance.tool(),source)){
+    // q1025-int Q13: a message whose send is still under way (its attempt not terminal) is withheld only until it is submitted; captured
+    // before that, it is checked again like a pending window, never settled as no evidence (that ends its debt, so it is never learned).
+    // A stranded send (openSend) is judged on its words below.
+    const send=openSend(source);
+    if(send!=="stranded"){if(pending&&send==="open")pending.checking=true;return null;}
+  }
   // "checking" is a revoke still being marked (a pending window), not a verdict: the roll waits for it (below) instead of dropping this evidence
   const verdict=writetimeSourceState(source);
   if(verdict!=="shown"){if(verdict==="checking"&&pending)pending.checking=true;return null;}
@@ -461,16 +489,41 @@ export function promoteDueSkippedSlices(limit=1,now=Date.now()):number{
   return promoted;
 }
 let skipDueScanCursor=0;
-/** A raised ceiling applies now: every source waiting for next month's ceiling is due at once. Caller owns the transaction. */
-export function releaseCeilingDeferrals(db:DatabaseSync,now=Date.now()){
-  return Number(db.prepare(`UPDATE memory_scope_bindings SET intent=json_set(intent,'$.retryAfter',?) WHERE subject_type='system' AND subject_id='consolidation-pending'
-    AND json_extract(intent,'$.status')='deferred' AND json_extract(intent,'$.reason')='spend-ceiling'`).run(now).changes);
+/** A raised limit applies now: every source deferred for that limit is due at once (`spend-ceiling`: a raised ceiling;
+ * `budget-exhausted`: a learning save, which can raise the pace). The claim checks the limit again. Caller owns the transaction.
+ * Answers the completed-source job ids it released (the owner's save runs exactly those, index.ts memory configure). */
+export function releaseDeferrals(db:DatabaseSync,reason:"spend-ceiling"|"budget-exhausted",now=Date.now()):string[]{
+  return db.prepare(`UPDATE memory_scope_bindings SET intent=json_set(intent,'$.retryAfter',?) WHERE subject_type='system' AND subject_id='consolidation-pending'
+    AND json_extract(intent,'$.status')='deferred' AND json_extract(intent,'$.reason')=? RETURNING json_extract(intent,'$.jobId') AS jobId`).all(now,reason).map(row=>String(row.jobId));
 }
 
+/** q1025-int (ASTRA pass 1 on ea8c989818, upgrade): a build before the open-send retry deferred an owner message captured while its send was
+ * open as reply-withheld with retryAfter null, a row no scan reads. Once per installation, a bounded page each scan (resumable by the immutable
+ * id, as backfillSkipDue), each such owner-message row is made due; the claim judges it again (a send still refused goes back to withheld). */
+function releaseOlderWithheld(db:DatabaseSync){
+  const mark=db.prepare("SELECT intent FROM memory_scope_bindings WHERE id=?").get(WITHHELD_RELEASE_ID);
+  const state=mark?JSON.parse(String(mark.intent)) as {after:string;done?:boolean}:{after:""};
+  if(state.done)return;
+  transaction(()=>{
+    const page=db.prepare("SELECT id,subject_type,subject_id,intent FROM memory_scope_bindings WHERE id>? ORDER BY id LIMIT 256").all(state.after);
+    for(const row of page){
+      if(row.subject_type!=="system"||row.subject_id!=="consolidation")continue;
+      const intent=JSON.parse(String(row.intent)) as ConsolidationIntent;
+      if(intent.status!=="deferred"||intent.reason!=="reply-withheld"||intent.retryAfter!=null)continue;
+      if(!db.prepare("SELECT 1 FROM memory_sources WHERE id=? AND speaker IN ('owner','user') AND kind<>'turn'").get(intent.sourceId))continue;
+      db.prepare("UPDATE memory_scope_bindings SET subject_id='consolidation-pending',intent=json_set(intent,'$.retryAfter',?) WHERE id=?").run(Date.now(),row.id);
+    }
+    const next=JSON.stringify({after:page.length?String(page[page.length-1]!.id):state.after,done:!page.length});
+    db.prepare("INSERT INTO memory_scope_bindings VALUES(?,?,'system',?,0,'granted',?) ON CONFLICT(id) DO UPDATE SET intent=excluded.intent").run(WITHHELD_RELEASE_ID,ensureScope("workspace",memoryState().installationId),SKIP_CURSOR,next);
+  });
+}
+const WITHHELD_RELEASE_ID="withheld-send-release-1025";
 /** Existing metadata supplies bounded restart discovery. The controller owns its
  * timer and global task slot; this function never invokes a model or changes caps. */
 export function pendingMemoryConsolidationJobs(limit=4):string[]{
-  const count=Math.min(4,Math.max(1,Math.trunc(limit)||1)),now=Date.now(),db=database();
+  const db=database();
+  releaseOlderWithheld(db);
+  const count=Math.min(4,Math.max(1,Math.trunc(limit)||1)),now=Date.now();
   // Existing (subject_type,subject_id) index bounds each polling visit to 64
   // pending receipts. Completed receipts are never JSON-scanned by the timer.
   const statement=db.prepare("SELECT rowid,intent FROM memory_scope_bindings WHERE subject_type='system' AND subject_id='consolidation-pending' AND state='granted' AND rowid>? ORDER BY rowid LIMIT 64");
@@ -496,7 +549,7 @@ export function pendingMemoryConsolidationJobs(limit=4):string[]{
 }
 let consolidationScanCursor=0;
 /** When a deferred slice is due again. `spend-ceiling`: the server-local 1st of next month (a raise moves it to now,
- * releaseCeilingDeferrals); `budget-exhausted` is pacing only, the next minute. */
+ * releaseDeferrals); `budget-exhausted` is pacing only, the next minute (a learning save moves it to now). */
 export function retryAfter(reason:string,now=Date.now()):number {
   if(reason==="spend-ceiling"){const d=new Date(now);return new Date(d.getFullYear(),d.getMonth()+1,1).getTime();}
   if(reason==="budget-exhausted")return (Math.floor(now/60000)+1)*60000;
@@ -560,11 +613,12 @@ async function consolidateSource(completedJobId:string,extractor:TextOnlyExtract
     // words never go to the extractor and nothing new rests on it.
     const lineage=LineageAllowance.tool();
     const writetime=writetimeSourceState(source);
-    if(sourceIsWithheldMessage(lineage,source)||writetime!=="shown"){
+    const withheld=sourceIsWithheldMessage(lineage,source),send=withheld?openSend(source):null;
+    if(withheld&&send!=="stranded"||writetime!=="shown"){
       // a reply only unproven for now is tried again, not given up on: the allowance ran out, a large set it rests on is still being proven,
       // or a revoke is still being marked (write-time)
       const unchecked=lineage.hit||writetime==="checking";
-      const retry=unchecked||sourceAwaitsProof(lineage,source)?Date.now()+60_000:null;
+      const retry=unchecked||sourceAwaitsProof(lineage,source)||send==="open"?Date.now()+60_000:null;
       persist(source.scope_id,{...state,status:"deferred",reason:unchecked?"reply-unchecked":"reply-withheld",retryAfter:retry});
       return {done:{status:"deferred" as const,reason:unchecked?"reply-unchecked":"reply-withheld",candidateIds:[],cursor:state.cursor,candidateCount:state.candidateCount,retryAfter:retry}};
     }
@@ -643,10 +697,12 @@ async function consolidateSource(completedJobId:string,extractor:TextOnlyExtract
     chargeDb.prepare("UPDATE memory_scope_bindings SET intent=? WHERE id=?").run(JSON.stringify(intent),id);
   });
   return transaction(()=>{
-    const current=db.prepare("SELECT policy_revision,deletion_epoch FROM memory_meta").get()!;
+    const current=db.prepare("SELECT mode,policy_revision,deletion_epoch FROM memory_meta").get()!;
+    // a pause no longer moves policy_revision: a pass that began while memory was on writes nothing once it is paused or off
+    if(!['capture','active'].includes(String(current.mode)))throw new Error("MEMORY_CONSOLIDATION_REVOKED");
     completedSource(completedJobId);
     const intent=JSON.parse(String(db.prepare("SELECT intent FROM memory_scope_bindings WHERE id=?").get(id)!.intent));
-    if(readMemoryLearning(db).revision!==learningRevision||intent.generation!==generation||(Number(intent.queueRevision)||0)!==(Number(state!.queueRevision)||0)||current.policy_revision!==meta!.policy_revision||current.deletion_epoch!==meta!.deletion_epoch||learningDeletionEpoch(db)!==claim.deletionFence||sourceIsWithheldMessage(LineageAllowance.tool(),source!)||writetimeSourceState(source!)!=="shown")throw new Error("MEMORY_CONSOLIDATION_REVOKED");
+    if(readMemoryLearning(db).revision!==learningRevision||intent.generation!==generation||(Number(intent.queueRevision)||0)!==(Number(state!.queueRevision)||0)||current.policy_revision!==meta!.policy_revision||current.deletion_epoch!==meta!.deletion_epoch||learningDeletionEpoch(db)!==claim.deletionFence||sourceIsWithheldMessage(LineageAllowance.tool(),source!)&&openSend(source!)!=="stranded"||writetimeSourceState(source!)!=="shown")throw new Error("MEMORY_CONSOLIDATION_REVOKED");
     // the counters as the reserve transactions left them
     // a call that never reached the provider gives back what it charged: a network failure is no mark against the slice
     const refund="noReply" in result&&result.noReply===true;

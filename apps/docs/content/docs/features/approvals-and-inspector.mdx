@@ -1,6 +1,6 @@
 ---
 title: Approvals and inspector
-description: How approval levels work (Ask, Auto, Full access, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.
+description: How approval levels work (Automatic, Ask first, Auto, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.
 icon: ShieldCheck
 ---
 
@@ -16,14 +16,16 @@ A card waits for you on every engine, until you answer or the turn stops. A card
 
 <ProductScreenshot name="approval-card" alt="A Murage approval card shown inside a conversation" caption="Approvals stay in context with the request and the agent's explanation." />
 
-## Approval levels: Ask, Auto, Full access and No limits
+## Approval levels: Automatic, Ask first, Auto and No limits
 
-Choose how a conversation is approved from the permission chip beside the message box. It offers four levels:
+Choose how a conversation is approved from the permission chip beside the message box. New bots start on **Automatic**, and the chip switches a conversation between Automatic and Ask first. The arrow beside it also offers Auto and No limits:
 
-- **Ask** (Ask for approval): ask before actions that need your permission.
-- **Auto** (Auto mode): keep going automatically; destructive and sensitive actions still ask.
-- **Full access**: keeps going without asking, but stops before deleting outside its folder, paying, messaging someone new, or reading your keys.
+- **Automatic** (the default for new installs): the bot reads, writes and runs things in its own folders and on your computer without asking. It still asks before deleting a lot at once, spending money because a web page, email or file told it to, messaging someone new or someone other than you, and posting where other people will see it. Reading never asks. Automatic is the level this page calls Full access below.
+- **Ask first**: ask before every action that changes something.
+- **Auto** (Auto mode): keep going automatically, but ask about more than Automatic does.
 - **No limits**: in conversations you start, runs commands and tools without asking, including reading and sending your keys. It still asks before a wipe it can read and before a command it cannot read in full. A script file can still run unread. Publishing, browser payments and new email recipients keep their own approvals, and your own Telegram, Slack and Discord messages keep the cards they have now.
+
+If you used Murage before 1.0.24, nothing changed: every bot keeps the level it had, and you will not see the first-run notice.
 
 The chip changes the level for this conversation. To set the level new conversations start at, open **Bot settings → Permissions → Approvals**. (Bot settings opens from the Bot settings button in the conversation header.)
 

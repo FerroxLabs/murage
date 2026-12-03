@@ -82,6 +82,8 @@ if (documentIsOurHome(homeId) && surface === "browser-popout" && new URLSearchPa
   contextBridge.exposeInMainWorld("muragecloud", {
     homeId,
     platform: process.platform,
+    // A Mac App Store or Windows Store build (cloud-home-window passes --murage-store=1, as main does for preload.cjs): the star ask stays hidden.
+    storeBuild: (() => { try { return (process.argv ?? []).includes("--murage-store=1"); } catch { return true; } })(),
     browserPopout: {
       ...browserPopout,
       open: botId => ipcRenderer.invoke("cloud-home:browser-popout:open", botId),

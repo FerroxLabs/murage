@@ -113,6 +113,7 @@ export const LOCAL_ONLY_CHANNELS = Object.freeze([
   "backup-mode:save-recovery-key-copy",
   "backup-mode:status",
   // backup-schedule
+  "backup-schedule:changes",
   "backup-schedule:clear-review",
   "backup-schedule:configure",
   "backup-schedule:finish-first-run",
@@ -145,6 +146,7 @@ export const LOCAL_ONLY_CHANNELS = Object.freeze([
   "companion:lan-pairing",
   "companion:pairing",
   "companion:refresh-tailscale",
+  "companion:removal-status",
   "companion:remote-access",
   "companion:revoke",
   "companion:share-ask",
