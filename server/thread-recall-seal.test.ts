@@ -134,23 +134,6 @@ async function waitForLineageReady(threadIds: string[]) {
     } finally { db.close(); }
   }, "the fixture's lineage backfill to finish");
 }
-/** Wait for the seed chapter's derived search projection before starting the deliberately delayed engine session. No recall is released here. */
-async function waitForSearchReady() {
-  await waitUntil(() => {
-    if (!existsSync(file("search.db"))) return false;
-    const db = new DatabaseSync(file("messages.db"), { readOnly: true });
-    const search = new DatabaseSync(file("search.db"), { readOnly: true });
-    try {
-      const state = search.prepare("SELECT (SELECT v FROM search_state WHERE k='owner') AS owner,(SELECT v FROM search_state WHERE k='applied_seq') AS applied,EXISTS(SELECT 1 FROM search_state WHERE k='built') AS building").get()!;
-      const owner = String(db.prepare("SELECT done FROM transcript_index_state WHERE name='search_owner'").get()!.done);
-      const newest = Number(db.prepare("SELECT COALESCE(MAX(seq),0) AS n FROM search_intents").get()!.n);
-      return state.owner === owner && Number(state.building) === 0 && Number(state.applied) >= newest;
-    } catch (error) {
-      if (error instanceof Error && /no such table|database is locked/.test(error.message)) return false;
-      throw error;
-    } finally { search.close(); db.close(); }
-  }, "the seed chapter's search projection to catch up", 60_000);
-}
 const readJson = (path: string) => { try { return existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : null; } catch { return null; } };
 const serverLog = () => readFileSync(fixture.info.logPath, "utf8");
 const logged = () => (existsSync(file("seal-turns.jsonl")) ? readFileSync(file("seal-turns.jsonl"), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as { botId: string | null; threadId: string | null; prompt?: string; steer?: string }) : []);
@@ -788,25 +771,35 @@ posixOnly("a sealed thread on every dispatch kind, and a seal written by a real 
     expect(sessionOf((await turn(bot, "AFTER_SECOND_RECALL_TWO carry on")).argv)).toBe(sessionOf(fresh.argv));
   }, 240_000);
 
-  it("with memory off the thread tools still answer, and release and seal, while memory_* keep refusing (rule 18)", async () => {
-    expect((await call("POST", "/api/memory/action", { action: "configure", mode: "off" })).status).toBe(200);
+  // WF5 (q1025-memforget2; DESIGN-MEMRAW-1025 section 6 "Off, Paused, Capture only, On", which reverses rule 18; MAIN-RULING
+  // 2026-11-28T17:44:06Z "pause stops capture and recall at once"): the transcript look-up is behind the one recall door. In off, paused
+  // and capture only a real turn's thread_search / thread_list / thread_read answer with no content, release nothing (no seal), and
+  // memory_* keep refusing; after resume the same look-up finds the same words again (pausing deletes nothing).
+  it.each(["off", "paused", "capture"] as const)("WF5 memory %s: the thread tools answer with no content and release nothing; after resume they find it again", async (mode) => {
+    const word = `PELICAN_door${mode}`;
+    const bot = await createBot("verification", `recall ${mode}`);
+    await withCursor(bot, `door${mode}`);
+    expect((await call("POST", "/api/memory/action", { action: "configure", mode })).status).toBe(200);
     try {
-      const bot = await createBot("verification", "recall off");
-      const held = await withCursor(bot, "offmode");
-      const { search, post, holding } = await recallDuringTurn(bot, "PELICAN_offmode");
-      expect(search.status, search.text).toBe(200);
-      expect(search.body.hits.length).toBeGreaterThanOrEqual(1);
-      expect((await post("thread-list", {})).status).toBe(200);
-      const refused = await post("search", { query: "PELICAN_offmode" });
-      expect(refused.status).toBe(409);
-      await waitUntil(() => (taskOnDisk(bot)?.sealGeneration ?? 0) >= 1, "the harness to seal the thread");
+      const { search, post, holding } = await recallDuringTurn(bot, word);
+      const list = await post("thread-list", {});
+      const read = await post("thread-read", { message_id: "m-any", direction: "around", limit: 3 });
+      const refused = await post("search", { query: word });
       finish(holding.pid);
-      await waitUntil(() => isIdle(bot), "the recalling turn to settle");
-      const next = await turn(bot, "AFTER_OFF_RECALL carry on");
-      expectFreshSealed(next, held);
+      await waitUntil(() => isIdle(bot), "the held turn to settle");
+      expect({ search: search.status, list: list.status, read: read.status }, `memory ${mode}: ${search.text}`).toEqual({ search: 409, list: 409, read: 409 });
+      expect([search.text, list.text, read.text].join("\n"), `memory ${mode}: a thread tool released transcript content`).not.toContain(word);
+      expect(search.body?.error).toMatch(/paused or off/);
+      expect(refused.status).toBe(409);
+      expect(taskOnDisk(bot)?.sealGeneration ?? 0, `memory ${mode}: a refused look-up released nothing, so nothing sealed`).toBe(0);
     } finally {
       expect((await call("POST", "/api/memory/action", { action: "configure", mode: "active" })).status).toBe(200);
     }
+    const again = await recallDuringTurn(bot, word);
+    finish(again.holding.pid);
+    await waitUntil(() => isIdle(bot), "the resumed turn to settle");
+    expect(again.search.status, again.search.text).toBe(200);
+    expect(again.search.text, "resumed: what was said before is found again").toContain(word);
   }, 180_000);
 });
 
@@ -962,7 +955,6 @@ posixOnly("a session that starts after the release is carried by the real sessio
     expect((await call("POST", `/api/bots/${bot.id}/messages`, { text: `${word} the other chapter`, threadId: task })).status).toBe(202);
     await busy(bot);
     await waitUntil(() => isIdle(bot), "the other conversation's turn to settle", 60_000);
-    await waitForSearchReady();
     const before = sessionCarryParents().filter((thread) => thread === task).length;
     // the first turn of the main conversation: its engine is still starting (nothing is read for 6.5 s), so no session exists yet
     expect((await call("POST", `/api/bots/${bot.id}/messages`, { text: "Start the main conversation", threadId: bot.threadId })).status).toBe(202);

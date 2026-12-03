@@ -55,7 +55,7 @@ export function fakeHostDescriptorSource({ driverSource, driverEnv }: {
     fs.writeFileSync(path.join(dataDir, 'cua-connection.json'), JSON.stringify({
       schemaVersion: 1, mode: 'linux-x11-supervised', platform: 'linux', session: 'x11', enabled: true, status: 'ready',
       ownerPid: process.pid, generation: randomUUID(),
-      driver: { path: driver, version: '0.55.0', source: 'path', manifestSchema: '1', fileIdentity },
+      driver: { path: driver, version: '0.69.2', source: 'path', manifestSchema: '1', fileIdentity },
       daemon: { socketPath, pid: process.pid, contractVersion: '0.9.0', toolsListSchemaVersion: '1', capabilityVersion: '1', mcpProtocolVersion: '2025-06-18' },
       mcp: { command: driver, args: ['mcp', '--embedded', '--socket', socketPath], env: { CUA_DRIVER_EMBEDDED: '1', CUA_DRIVER_HOST_BUNDLE_ID: 'com.murage.app', CUA_DRIVER_RS_UPDATE_CHECK: 'false', CUA_DRIVER_RS_TELEMETRY_ENABLED: 'false' } },
       toolNames: ['click', 'get_window_state', 'list_apps', 'type_text'], doctorWarnings: [],

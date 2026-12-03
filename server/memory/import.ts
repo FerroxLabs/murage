@@ -291,7 +291,7 @@ function commitImportItems(items:ImportItem[], track=false, retryLater=false){
  * intent means someone else wrote the row, so everything is read afresh), when
  * it last looked, and the file's size and modified time then. In memory: a
  * restart reads every file once. */
-const linkSeen=new Map<string,{intent:string;at:number;sig:string|undefined;fullAt:number}>();
+const linkSeen=new Map<string,{intent:string;at:number;sig:string|undefined;fullAt:number;waitEvidence?:true}>();
 /** A file that has not changed on disk is still read again this often, so a change
  * the size and time did not show, or a forgotten original, is not missed for long. */
 const LINK_FULL_RECHECK_MS=60_000;
@@ -348,13 +348,17 @@ export function syncTrackedMemoryImports(roster:MemoryRoster){
   for(const {id,intent,link:previous,fresh} of due.slice(0,4)){
     const seen=linkSeen.get(id),signature=selectionStat(previous.selection);
     if(fresh&&signature!==undefined&&signature===seen!.sig&&previous.status==="current"&&Date.now()-seen!.fullAt<LINK_FULL_RECHECK_MS){seen!.at=Date.now();continue;}
+    // 1.0.22 revokehealth item 4 (HIDDEN-COST 9): a change whose commit was deferred waits for the evidence index without reading or hashing
+    // its file on every pass (one readiness query); the first pass after the index is ready reads it in full and commits it
+    if(fresh&&seen!.waitEvidence&&!evidenceReady(db)){seen!.at=Date.now();continue;}
     let link:Link;
     try{
       const item=selectionItem(previous.selection,roster);
       // 1.0.20 checkfix-n4: byte-identical text (a file rewritten or touched with the same words: a new mtime, the same hash as the stored
       // source) is a no-op before any transaction, revoke or receipt work; only a changed hash reaches the commit and its write-time revoke.
       if(item.alreadyImported&&item.hash===previous.hash&&previous.status==="current"&&!previous.error&&unchangedActive(item)){linkSeen.set(id,{intent,at:Date.now(),sig:signature,fullAt:Date.now()});continue;}
-      if(commitImportItems([item],false,true).deferred)continue; // the evidence index is not ready: the link keeps its old hash and the next look tries again
+      // the evidence index is not ready: the link keeps its old hash and the first look once it is ready tries again
+      if(commitImportItems([item],false,true).deferred){linkSeen.set(id,{intent,at:Date.now()-LINK_POLL_MS,sig:undefined,fullAt:0,waitEvidence:true});continue;}
       link={selection:previous.selection,hash:item.hash,status:"current",checkedAt:Date.now()};
     }catch(error){
       // a held write lock is "try again shortly" (the idle pass is retried), never a link that needs review

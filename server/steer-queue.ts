@@ -24,6 +24,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, unlinkSync } from "node:fs";
 import { sendFingerprint } from "./send-idempotency.ts";
 import { sendStore, pendingItem, type SendRow } from "./send-store.ts";
+import { isLockBusy } from "./db-busy.ts";
+import { lookAgainAfterLock, waitOutLock } from "./lock-wait.ts";
 import type { BotRecord, Message, MessageOrigin } from "./store.ts";
 
 /** The slice of Store this module needs — narrow so tests can fake it. */
@@ -248,8 +250,9 @@ export function drainSteeredMessages<Command>(
       noSessionAllowed = decision.noSessionAllowed === true;
       commandStale = decision.notice !== undefined;
     }
-    // committed to draining: the marker is durable before anything runs
-    try { sendStore.markDispatchedMany(rows.map((row) => row.seq)); } catch { return false; }
+    // committed to draining: the marker is durable before anything runs. 1.0.25 S5 (DESIGN-BUSYQUEUE-1025 B2a): a held lock is looked at
+    // again, so a queued line never sits on an idle bot (the read above is never refused by another writer's lock: WAL readers do not wait)
+    try { sendStore.markDispatchedMany(rows.map((row) => row.seq)); } catch (error) { if (isLockBusy(error)) lookAgainAfterLock(); return false; }
     const appended: Message[] = [];
     // The engine is told only what committed: a row whose line could not be written became a
     // refused chip, and its words must never also run (the chip would offer a duplicate).
@@ -297,7 +300,19 @@ export function drainSteeredMessages<Command>(
             ...(row.origin ? { origin: row.origin as MessageOrigin } : {}),
             ...(row.via ? { via: row.via } : {}),
           }, lineId));
-        } catch {
+        } catch (error) {
+          // 1.0.25 S5 (DESIGN-BUSYQUEUE-1025 B2b): a held lock is not a refusal. This row and every later row of the batch (all marked
+          // dispatched above; one left behind would hold the thread) go back to waiting, owed until the lock lets them; what committed runs.
+          if (isLockBusy(error)) {
+            for (const left of rows.slice(rows.indexOf(row))) {
+              waitOutLock(`send:${left.seq}`, () => {
+                const now = sendStore.bySeq(left.seq);
+                if (!now || now.messageId || now.status !== "dispatched") return;
+                sendStore.queue(left.seq, left.existingMessageId ?? undefined);
+              });
+            }
+            break;
+          }
           // The line could not be written (the thread went away, or the write failed): the accepted
           // words are kept as a refused row, a chip the owner can send again or dismiss. Pending
           // sends and startup recovery both list refused rows.
@@ -349,12 +364,14 @@ export function drainSteeredMessages<Command>(
         // admitted: the turn now holds the thread and its own end drains; anything else (failed, or a turn already over) drains now
         if (!occupied(ownerId, threadId)) again();
       };
-      Promise.resolve(started).then(settle, () => {
-        try {
-          sendStore.within(() => committed.forEach((row, i) => sendStore.settle(row.seq, "failed", appended[i]?.id)));
-        } catch { return; } // receipt failure retains the starting barrier
-        settle(undefined);
-      });
+      // A start that failed (it resolves "failed": the line says it could not start) or rejected settles its rows failed with their lines,
+      // so none stays started with its attempt open (MAIN-RULING q1025-int :14242). Only a row still started: one the close put back to
+      // waiting meanwhile (index.ts keepQueuedOwnerStarts) runs on the next start. A receipt failure retains the starting barrier.
+      const fail = () => {
+        try { sendStore.within(() => committed.forEach((row, i) => { if (sendStore.bySeq(row.seq)?.status === "started") sendStore.settle(row.seq, "failed", appended[i]?.id); })); } catch { return false; }
+        return true;
+      };
+      Promise.resolve(started).then((outcome) => { if (outcome !== "failed" || fail()) settle(outcome); }, () => { if (fail()) settle(undefined); });
     } else {
       clearRetry(threadId);
     }

@@ -19,7 +19,7 @@ import { permissionAllowReply } from "./permission-reply.ts";
 import { connect, Socket } from "node:net";
 import { randomUUID } from "node:crypto";
 import { writeSync } from "node:fs";
-import { BROKER_UNAVAILABLE_NOTE, brokerPathAccepted, brokerPathFromArgv } from "./permission-pipe.ts";
+import { BROKER_UNAVAILABLE_NOTE, PROXY_REPORT_PID_ARG, brokerPathAccepted, brokerPathFromArgv } from "./permission-pipe.ts";
 
 const socketPath = brokerPathFromArgv(process.argv[2] ?? "");
 
@@ -64,6 +64,10 @@ const connectTimer = !accepted ? undefined : setTimeout(() => {
 }, CONNECT_DEADLINE_MS);
 connectTimer?.unref();
 conn.once("connect", () => clearTimeout(connectTimer));
+// r3.5 B8 (e) (S04; owner: q1024-warmmcp-fable): when the driver asks (third argv word, only while warm.s2r is on) this process
+// names itself to the broker once, first on its connection. The broker reads it only for the kept-engine check; it is never an ask
+// and gets no answer. Without the word nothing is written here, so every other caller sees the proxy exactly as before.
+if (process.argv[3] === PROXY_REPORT_PID_ARG) conn.once("connect", () => { try { conn.write(JSON.stringify({ t: "hello", pid: process.pid }) + "\n"); } catch { /* a dead broker is handled by close */ } });
 conn.on("error", () => {
   proxyTransportLost("permission");
   clearTimeout(connectTimer);

@@ -44,7 +44,7 @@ for (const engine of ['claude', 'acp'] as const) {
           // Unreadable frontier deliberately keeps background cleanup from hiding the defect.
           db.prepare("INSERT INTO memory_revoke_jobs(revoke_id,kind,root,root_lsn,started_lsn,phase,cursor,state) VALUES(700001,'line',?,1,1,'mark','','active')")
             .run(JSON.stringify({ kind: 'line', threadId: 'unrelated-fixture-thread', lines: 1, cause: 'edit' }));
-          db.exec("INSERT INTO memory_deny_pending VALUES('*',1,700001); INSERT INTO memory_revoke_frontier VALUES(700001,1,'{unreadable')");
+          db.exec("INSERT INTO memory_deny_pending(thread_id,since_lsn,revoke_id) VALUES('*',1,700001); INSERT INTO memory_revoke_frontier VALUES(700001,1,'{unreadable')");
         });
         const start = w.log().length;
         const sessionIds: string[] = [];

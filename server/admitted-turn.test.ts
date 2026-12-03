@@ -118,11 +118,12 @@ describe("server wiring", () => {
     const start = source.indexOf("void startAdmittedTurn(async () => {", admit);
     expect(start).toBeGreaterThan(admit);
     expect(source.slice(admit, start)).not.toMatch(/\n(?:async )?function \w+/);
-    expect(source).toMatch(/\}, \(error, phase\) => \{ allowance\.close\(\); giveBackAdmittedTurn\(run, bot\.id, threadId, admitted, phase, error, opts\?\.onDispatchError\); \}\);/);
+    // 1.0.25 S5 B2c: the callback still closes the allowance and gives the turn back; it now also passes the owed one-time re-run
+    expect(source).toMatch(/\}, \(error, phase\) => \{\s*allowance\.close\(\);[\s\S]{0,4000}?giveBackAdmittedTurn\(run, bot\.id, threadId, admitted, phase, error, opts\?\.onDispatchError, relaunch\);\s*\}\);/);
     // the unconfirmed-stop branch marks the thread kept before anything in it can throw, and each report is remembered
     expect(source).toMatch(/if\(acceptedTurnCleanupFailed\) \{\s*admitted\.keepThread = true;/);
     // REDSP2-DESIGN section 3.4 adds a fourth report: superseded after a rebuild's answer. Every callback has its own once-only mark.
-    const guarded = source.slice(admit, source.indexOf("giveBackAdmittedTurn(run, bot.id, threadId, admitted, phase, error, opts?.onDispatchError)", admit));
+    const guarded = source.slice(admit, source.indexOf("giveBackAdmittedTurn(run, bot.id, threadId, admitted, phase, error, opts?.onDispatchError, relaunch)", admit));
     expect(guarded.match(/opts\?\.onDispatchError\?\.\(/g)?.length).toBe(4);
     expect(guarded.match(/admitted\.dispatchErrorCalled = true;\s*opts\?\.onDispatchError\?\.\(/g)?.length).toBe(4);
     expect(guarded.match(/opts\?\.onDispatchError\?\.\([^;]*\);\s*admitted\.reported = true;/g)?.length).toBe(4);

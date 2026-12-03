@@ -6,7 +6,7 @@
 // equivalent in a test rather than by reading JSX.
 import { offersSkillCommand } from "../../shared/skill-command";
 
-export type ComposerSlashCommandId = "goal" | "learn" | "setup";
+export type ComposerSlashCommandId = "goal" | "learn" | "setup" | "teach" | "delete";
 
 export interface ComposerSlashCommand {
   id: ComposerSlashCommandId;
@@ -58,6 +58,14 @@ export function composerSlashTrigger(text: string, caretInput: number): Composer
 export function goalTextFromComposer(text: string): string | null {
   const match = /^\/goal(?:\s+([\s\S]*))?$/i.exec(text);
   return match ? (match[1] ?? "").trimStart() : null;
+}
+
+/** `/delete` in a direct bot chat acts on that bot, like its sidebar menu. Only the bare word counts: "/delete the old report"
+ * is still a message to the bot. Archive is never a slash command (it has no confirm). */
+export type BotSlashCommand = "delete";
+
+export function botCommandFromComposer(text: string): BotSlashCommand | null {
+  return /^\/delete\s*$/i.test(text) ? "delete" : null;
 }
 
 /** Replace the active slash token and return the caret position immediately

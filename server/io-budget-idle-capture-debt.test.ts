@@ -256,13 +256,13 @@ it("the ceiling the tick and admission share stays: an unplanned 4 MiB write in 
   const before = server.metered();
   const landed = [server.capture(), server.capture()];
   const written = server.metered() - before;
-  server.wrote("perf-background", 4 * MB);
+  server.wrote("perf-background", 5 * MB); // (idle bar 4 MiB, MAIN-RULING 2026-11-30T20:14:18Z: was a 4 MiB burst against budget 1)
   server.clock(START + 4000);
   const afterBurst = server.capture();
   const verdict = server.tick(START + MINUTE)!;
   // the tick takes off the upkeep and the bytes the landed captures wrote (none: idle DO LESS), and judges the rest: the 4 MiB burst, to the byte
-  const text = `[io-budget] writing 4.0 MB/min (budget 1, ${((UPKEEP_PER_MINUTE + written) / MB).toFixed(1)} MB/min planned not counted)`;
-  expect({ landed, written, afterBurst, tripped: verdict.tripped, judged: Math.round(verdict.writeBytesPerMinute), lines: server.overBudget().map(line => line.replace(/; source:.*$/, "")) }, "the unplanned burst is refused by admission and named by the tick").toEqual({ landed: [false, false], written: 0, afterBurst: false, tripped: true, judged: 4 * MB, lines: [text] });
+  const text = `[io-budget] writing 5.0 MB/min (budget 4, ${((UPKEEP_PER_MINUTE + written) / MB).toFixed(1)} MB/min planned not counted)`;
+  expect({ landed, written, afterBurst, tripped: verdict.tripped, judged: Math.round(verdict.writeBytesPerMinute), lines: server.overBudget().map(line => line.replace(/; source:.*$/, "")) }, "the unplanned burst is refused by admission and named by the tick").toEqual({ landed: [false, false], written: 0, afterBurst: false, tripped: true, judged: 5 * MB, lines: [text] });
   expect(activeDrain(server, 1, 3), "the next active minute drains the three deferred captures").toBe(0);
   expect({ rows: server.rows(), last: Number(server.db.prepare("SELECT max(n) AS n FROM captured").get()?.n) }, "each lands exactly once").toEqual({ rows: 3, last: 3 });
  } finally { server.close(); }

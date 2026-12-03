@@ -29,7 +29,8 @@
 
 import "../../shared/win-hide-child-process.mjs";
 import { PI_CONTROL_FRAMES, preToolCode } from "./hook-control.ts";
-import { wipeBreaker, nativeWipeBreaker, RootRegistry } from "./pi-wipe-check.generated.mjs";
+// noLimitsWipe is the No limits wipe read: the wipe check, then an obfuscated wipe decoded as far as it decodes.
+import { noLimitsWipe, nativeWipeBreaker, RootRegistry } from "./pi-wipe-check.generated.mjs";
 import { lstatSync, readdirSync, realpathSync, statSync, openSync, closeSync, fstatSync, readSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { posix, win32 } from "node:path";
@@ -931,13 +932,13 @@ export const GATE_UNASKED: ReadonlyArray<readonly [string, readonly string[]]> =
   ["own:agents", [
     "list_bots", "get_bot", "check_delegation", "wait_delegation", "get_permission_status", "list_routines", "skills_list",
     "list_reference_packs", "list_prompt_blocks", "get_prompt_block", "list_image_models", "tool_result_read", "murage_help",
-    "project_read_messages", "venue_read_messages", "email_list", "email_read",
+    "project_read_messages", "venue_read_messages", "email_list", "email_read", "search_library",
     "ask_bot", "delegate_bot", "project_assign", "project_accept", "project_card_manage", "project_review_assign",
     "project_criteria", "project_blocked", "project_brief_update", "project_card_update", "project_review_result",
     "project_suggest", "project_summary_update", "project_bring_in",
     "allow_for_task",
     "project_propose", "propose_outcome", "propose_routine", "propose_routine_action", "request_bot_access", "request_credential", "ask_user", "show_widget", "update_widget",
-    "request_browser_connection", "project_done", "add_mcp_server",
+    "project_done", "add_mcp_server", "propose_library_add",
     "create_bot", "update_bot", "archive_bot", "restore_bot", "move_bot", "set_team_lead",
     "send_voice_note", "generate_image", "email_send", "email_reply", "email_trust_offer", "venue_post", "save_prompt_block", "save_reference_pack",
   ]],
@@ -1288,7 +1289,7 @@ export default function piPermissionGate(pi: GateApi, options: GateOptions = {})
       const input=event.input as Record<string,unknown>|undefined;
       const text=input?.command??input?.code??input?.script;
       const context=offlineContext(_ctx.cwd);
-      const hit=typeof text==='string'?wipeBreaker(text,context):null;
+      const hit=typeof text==='string'?noLimitsWipe(text,context):null;
       if(hit||nativeWipeBreaker(tool,input,context))return block('This action names a wipe target. Ask the owner before running it.');
       confirmInventory();
     }catch{return block(PI_GATE_UNCHECKED); /* Unread input stays held. */}

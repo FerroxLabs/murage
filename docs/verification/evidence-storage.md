@@ -18,11 +18,10 @@ pre-migration entries are recoverable from Git commit
 directory. The repository custody check rejects these paths in the index and
 in source exports.
 
-Ordinary Vitest and Node tests resolve the inputs listed in
-`scripts/evidence-test-inputs.txt`. A full checkout materializes them locally on
-demand without fetching. Hosted CI restores them with
-`node scripts/prepare-evidence-test-inputs.mjs --allow-fetch`. Offline containers
-receive the same inputs on a read-only mount outside the source tree.
+Ordinary Vitest and Node tests resolve the inputs stored in
+`scripts/evidence-test-inputs.json`, so the public snapshot carries them and no
+runner fetches a commit. `node scripts/prepare-evidence-test-inputs.mjs` writes
+them to a temporary directory outside the source tree, on demand or in hosted CI.
 
 For historical replay, set `MURAGE_EVIDENCE_ARCHIVE` to an external directory
 containing the archived paths the replay reads. Choose a separate

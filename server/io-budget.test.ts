@@ -135,10 +135,10 @@ describe("io-budget", () => {
   it("uses the idle budget only while the caller reports idle",()=>{
     let idle=false;
     const {budget,minute}=rig({isIdle:()=>idle});
-    expect(IO_BUDGET_IDLE_BYTES_PER_MINUTE).toBe(1024*1024);
+    expect(IO_BUDGET_IDLE_BYTES_PER_MINUTE).toBe(4*1024*1024); // MAIN-RULING 2026-11-30T20:14:18Z: was 1 MiB
     expect(IO_BUDGET_IDLE_BYTES_PER_MINUTE).toBeLessThan(IO_BUDGET_BYTES_PER_MINUTE);
     budget.noteBytes("notebook-sync",2*1024*1024);expect(minute(0,0)?.tripped).toBe(false);
-    idle=true;budget.noteBytes("notebook-sync",2*1024*1024);expect(minute(0,0)?.tripped).toBe(true);
+    idle=true;budget.noteBytes("notebook-sync",5*1024*1024);expect(minute(0,0)?.tripped).toBe(true); // (idle bar 4 MiB: was 2 MiB)
   });
 
   it("notifies only completed queue writes, including prepared statements reused after registration",()=>{

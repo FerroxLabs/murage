@@ -277,6 +277,9 @@ DOOR_HEADER = ("X-Murage-Door", "v2")
 # The owner-factor capability header (CLOUD-DOOR-OWNER-FACTOR-DESIGN-r3 4.1): sent on a heartbeat only when the last probe read
 # exactly ownerFactor 1. An old app server never emits the health field, so this header is never sent and the CP stays door_proof 0.
 OWNER_FACTOR_HEADER = ("X-Murage-Owner-Factor", "1")
+# The command kinds this home runs beyond the base set, comma list, on every heartbeat (HOME-CONTRACT s1): the Cloud turns the staff
+# "back up now" button on only for a home that reports backup_now. The runner (murage-commands) always runs it.
+CAPABILITIES_HEADER = ("X-Murage-Capabilities", "backup_now")
 
 def machine_request(binding, operation, body=None, door=False, owner_factor=False):
     if operation not in ("lease", "heartbeat", "desired", "flux/subkey", "flux/renewal-due", "flux/subkey/ack"):
@@ -287,6 +290,7 @@ def machine_request(binding, operation, body=None, door=False, owner_factor=Fals
     headers = {"Authorization": "Bearer " + binding["credential"], "Content-Type": "application/json", "User-Agent": "murage-home/1"}
     if operation == "heartbeat":
         headers[EVIDENCE_HEADER[0]] = EVIDENCE_HEADER[1]
+        headers[CAPABILITIES_HEADER[0]] = CAPABILITIES_HEADER[1]
         if door:
             headers[DOOR_HEADER[0]] = DOOR_HEADER[1]
         if owner_factor:

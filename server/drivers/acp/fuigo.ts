@@ -203,7 +203,12 @@ export const FUIGO_RETRY_PINS = { FUIGO_MAX_RETRIES: "3", FUIGO_CONNECT_TIMEOUT_
  *  (fuigo-silence.ts). The Cloud launcher pins the same value (ENGINE_ENV_PIN fuigoAgent). */
 export const FUIGO_COMPACTION_PINS = { FUIGO_COMPACTION_WALL_CLOCK_SECS: "300" } as const;
 
-export const FUIGO_TURN_PINS = { ...FUIGO_MODEL_REFRESH_OFF, ...FUIGO_SUBAGENTS_OFF, ...FUIGO_AGENT_SPAWNS_OFF, ...FUIGO_ASK_CLOCK_OFF, ...FUIGO_ENVRC_OFF, ...FUIGO_RETRY_PINS, ...FUIGO_COMPACTION_PINS } as const;
+/** No telemetry: Fuigo's own telemetry and error reporting stay off on every bot turn, whatever the owner's shell exports.
+ *  Fuigo 1.0.50 reads FUIGO_TELEMETRY_ENABLED and turns both off for any NON-EMPTY DISABLE_TELEMETRY or
+ *  DISABLE_ERROR_REPORTING (an empty one leaves them on), so each is pinned to a non-empty value. */
+export const FUIGO_TELEMETRY_OFF = { FUIGO_TELEMETRY_ENABLED: "false", DISABLE_TELEMETRY: "1", DISABLE_ERROR_REPORTING: "1" } as const;
+
+export const FUIGO_TURN_PINS = { ...FUIGO_MODEL_REFRESH_OFF, ...FUIGO_SUBAGENTS_OFF, ...FUIGO_AGENT_SPAWNS_OFF, ...FUIGO_ASK_CLOCK_OFF, ...FUIGO_ENVRC_OFF, ...FUIGO_RETRY_PINS, ...FUIGO_COMPACTION_PINS, ...FUIGO_TELEMETRY_OFF } as const;
 
 /** Fuigo parks a turn on an uncharged 401 and waits for a credential to heal itself (fuigo-shell flags.rs, env "0" forces
  *  it off; sampler_turn.rs park eligibility). With Murage's Flux key on the turn nothing heals while the turn waits, so
@@ -787,6 +792,10 @@ const support: AcpSupport = {
     }
   },
   nativeSource: "fuigo.acp",
+  // GH22: Fuigo waits 30 s for a handed MCP server to start, then runs the turn without it (1.0.48, real binary: its gate
+  // reason `timeout-30s`, and session/new waits for a starting server meanwhile). Murage's wrapper let the owner's slow
+  // server (TVControl, 100 tools) go at 10 s, the bound sized for the Claude CLI's 15 s, so the engine's discovery found none.
+  mcpStartTimeoutMs: 30_000,
   loginNote: "Fuigo has no credential: add a Flux Router key in App Settings, or run `fuigo login` in a terminal",
 
   // Murage SHIPS this engine (scripts/prepare-fuigo.mjs stages it into

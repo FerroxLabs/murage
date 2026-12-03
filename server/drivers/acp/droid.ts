@@ -246,7 +246,6 @@ const MODELS = {
     { id: "claude-opus-4-5-20251101", label: "Claude Opus 4.5" },
     { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5" },
     { id: "claude-sonnet-4-6", label: "Claude Sonnet 4.6" },
-    { id: "claude-sonnet-4-5-20250929", label: "Claude Sonnet 4.5" },
     { id: "claude-haiku-5-5", label: "Claude Haiku 5.5" },
     { id: "gpt-6-astra", label: "GPT-6 Astra" },
     { id: "gpt-6.1-sol", label: "GPT-6.1 Sol" },

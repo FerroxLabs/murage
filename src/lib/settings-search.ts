@@ -39,10 +39,12 @@ const PAGE_IDS = new Set<string>(SECTION_PAGES.map((entry) => entry.id));
 function wordsFor(id: AppSettingsSection): readonly string[] {
   // The legacy Messaging route names a whole tab, not just its first card.
   if (id === "channels") return SETTINGS_CARDS.filter((card) => card.id.startsWith("channels.")).flatMap((card) => card.words);
-  const alias = (SECTION_ALIASES as Readonly<Record<string, { section: string; anchor: string }>>)[id];
+  const alias = (SECTION_ALIASES as Readonly<Record<string, { section: string; anchor: string | null }>>)[id];
+  const aliasAnchors = new Set(Object.values(SECTION_ALIASES).map((entry) => entry.anchor));
+  // An alias onto a whole page (botDefaults -> rules) names every card of that page except the ones other aliases name.
+  if (alias?.anchor === null) return SETTINGS_CARDS.filter((card) => card.section === alias.section && !aliasAnchors.has(card.anchor)).flatMap((card) => card.words);
   if (alias) return SETTINGS_CARDS.filter((card) => card.anchor === alias.anchor).flatMap((card) => card.words);
   if (!PAGE_IDS.has(id)) return [];
-  const aliasAnchors = new Set(Object.values(SECTION_ALIASES).map((entry) => entry.anchor));
   return SETTINGS_CARDS.filter((card) => card.section === id && !aliasAnchors.has(card.anchor)).flatMap((card) => card.words);
 }
 

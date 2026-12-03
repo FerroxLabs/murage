@@ -436,8 +436,7 @@ const RAW_READS: Record<string, number> = {
   "memory/continuation-settle.ts": 1,
   "memory/memory-moments.ts": 5, "memory/outcomes.ts": 4, "memory/past-chats-build.ts": 2, "memory/pip-reflect.ts": 2, "memory/policy.ts": 2, "memory/replay-lineage.ts": 6,
   "memory/restore.ts": 1, "memory/reveal-capture.ts": 1, "memory/schema.ts": 1, "memory/upgrade-counts.ts": 2, "message-db.ts": 48 /* + S5 site 14 rebaseMessageAttachmentPaths: one SELECT of attachment rows for the data-folder move rebase, decoded through rowToMessage */,
-  // 05c9ae71ff: the isolated search worker owns keyed, byte-bounded index construction reads; never a bot-facing reader.
-  "search-index-worker.ts": 4, "message-tables.ts": 7, "message-walker.ts": 2, "partition-sources.ts": 2, "project-digest.ts": 2, "project-goals.ts": 1, "project-memory-tools.ts": 4, "project-routes.ts": 1, "project-tools.ts": 1, "prompt-quotes.ts": 2,
+  "message-tables.ts": 7, "message-walker.ts": 2, "partition-sources.ts": 2, "project-digest.ts": 2, "project-goals.ts": 1, "project-memory-tools.ts": 4, "project-routes.ts": 1, "project-tools.ts": 1, "prompt-quotes.ts": 2,
   // 1.0.10 ROUTINE-DELIVER-1010: routine-delivery.ts reads back only its own result card by its stable id (rrun-<runId>) to patch it; index.ts
   // passes that one lookup through; message-db.ts artifactRowsBetween reads a routine run's own saved-file rows to list their Files ids on the
   // card. None hands a stored row's words to a bot.

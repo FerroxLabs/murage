@@ -20,7 +20,7 @@ let viaEnvProxy: EnvHttpProxyAgent | undefined;
  * (NODE_USE_ENV_PROXY, or --use-env-proxy on the command line or in
  * NODE_OPTIONS); an explicit dispatcher replaces that default, so it follows
  * the same switch. The proxy address is read once, as Node's own is. */
-const envProxyOn = (): boolean => {
+export const envProxyOn = (): boolean => {
   const flag = process.env.NODE_USE_ENV_PROXY?.trim().toLowerCase();
   return (flag !== undefined && flag !== "" && flag !== "0" && flag !== "false")
     || process.execArgv.includes("--use-env-proxy")
