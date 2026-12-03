@@ -31,9 +31,9 @@ function openCloud() {
     distDir: "/nonexistent", downloadsDir: () => DOWNLOADS, timers: { set: () => 0, clear() {} } });
   cloud.open(HOME);
   /** One download as Electron hands it over; what the listener did to it. No listener: Electron's own default, nothing set. */
-  const download = (chain, { filename = "report.pdf", wc = contents } = {}) => {
+  const download = (chain, { filename = "report.pdf", wc = contents, mimeType = "application/pdf" } = {}) => {
     const item = { dialog: undefined, cancelled: false, prevented: false,
-      getURLChain: () => chain, getURL: () => chain.at(-1), getFilename: () => filename,
+      getURLChain: () => chain, getURL: () => chain.at(-1), getFilename: () => filename, getMimeType: () => mimeType,
       setSaveDialogOptions(options) { item.dialog = options; }, cancel() { item.cancelled = true; } };
     const event = { preventDefault() { item.prevented = true; } };
     listeners.get("will-download")?.(event, item, wc);
@@ -72,6 +72,13 @@ describe("E6 Cloud window downloads", () => {
   it("a redirect chain that leaves this home is cancelled", () => {
     const w = openCloud();
     const item = w.download(["https://files.example/x.pdf", homeFile]);
+    expect([item.cancelled, item.dialog]).toEqual([true, undefined]);
+  });
+
+  // n4:11597: Electron 45 hands will-download a redirected download with its first URL only and no answer (empty MIME type).
+  it("a download of this home's file route that got no answer (a redirect Electron 45 did not follow) is cancelled", () => {
+    const w = openCloud();
+    const item = w.download([homeFile], { mimeType: "" });
     expect([item.cancelled, item.dialog]).toEqual([true, undefined]);
   });
 

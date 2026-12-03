@@ -29,13 +29,18 @@ export interface OwnerStartFacts {
   marks: StartMarks | undefined;
 }
 
-export function ownerStartedTurn(facts: OwnerStartFacts): boolean {
+/** N1 (1.0.21): the owner's own new line in a direct chat, with no No limits terms clause. It admits only card-free reads of
+ *  this turn's own search results (server/web-results.ts); the No limits permission proof below adds the terms. */
+export function ownerDirectTurn(facts: Omit<OwnerStartFacts, "termsAccepted">): boolean {
   return facts.directOwnerAudience && facts.directThread && !facts.sharedWork
     && (facts.ownerOrigin || facts.queuedOwnerProof)
     && facts.fullAccessOrigin === "owner"
     && !facts.routineLevel && !facts.inheritedRoutine
-    && facts.termsAccepted
     && NOT_THE_OWNERS_START.every((mark) => facts.marks?.[mark] === undefined);
+}
+
+export function ownerStartedTurn(facts: OwnerStartFacts): boolean {
+  return ownerDirectTurn(facts) && facts.termsAccepted;
 }
 
 /** Held for each turn that passed, by generation. A generation is one admission and is never reused. */

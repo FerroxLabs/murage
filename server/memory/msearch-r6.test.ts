@@ -23,7 +23,7 @@ import { fixtureMemoryAccess as memoryAccess } from "../testing/recall-access-fi
 import { readableMemoryRecord } from "./readable.ts";
 import { recentMemoryHits } from "./recent.ts";
 import { setMemoryMode } from "./repository.ts";
-import { clearMemorySearchCache, searchMemory, TOOL_SEARCH_BUDGET_MS, type MemorySearchBridge } from "./search.ts";
+import { clearMemorySearchCache, searchMemory, setAuthorizeSliceMsForTest, TOOL_SEARCH_BUDGET_MS, type MemorySearchBridge } from "./search.ts";
 import { LineageAllowance } from "./lineage-allowance.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 
@@ -214,8 +214,11 @@ describe("P1: a population no reader can read decides nothing the reader sees", 
     // The checked writer makes fixture construction asynchronous. Finish it
     // before measuring recall; background seeding is not part of a search.
     await fixture(true);
+    // Admission (fixtureMemoryAccess builds the reader's recall view over every record, synchronously) is fixture work, done before the
+    // settle and the measured search as recall-access-fixture.ts says; production builds that view off the loop (prepareRecallContext).
+    const access = accessOf();
     await new Promise(resolve => setTimeout(resolve, 500)); collectGarbage();
-    const crowded = await measured(() => searchMemory(QUERY, accessOf(), emptyBridge, { allowance: LineageAllowance.tool(1_000_000_000), caller: "tool", limit: 20 }));
+    const crowded = await measured(() => searchMemory(QUERY, access, emptyBridge, { allowance: LineageAllowance.tool(1_000_000_000), caller: "tool", limit: 20 }));
     console.log(`R6-100K-STATE max event-loop stall ${Math.round(crowded.longest * 10) / 10} ms (p99 ${Math.round(crowded.p99 * 10) / 10}), ${Math.round(crowded.ms)} ms, hits ${crowded.value.hits.length}, partial ${String(crowded.value.partial ?? false)}`);
     expectLoopFree(crowded);
     // What the denied population decides is fixed by work, not by the clock: the same scan with no deadline reads every match and
@@ -241,8 +244,9 @@ describe("P1: a population no reader can read decides nothing the reader sees", 
       bulk(() => { for (let n = 0; n < 99_990; n++) { const id = `a-denied-${String(n).padStart(6, "0")}`; deniedByWalk(id, scope); records.push(entry(id, scope, TEXT)); } });
       (await inheritedWorld(records)).close();
     })();
+    const access = accessOf(); // fixture admission, before the settle and the measured search (as above)
     await new Promise(resolve => setTimeout(resolve, 500)); collectGarbage();
-    const run = await measured(() => searchMemory(QUERY, accessOf(), emptyBridge, { allowance: LineageAllowance.tool(1_000_000_000), caller: "tool", limit: 20 }));
+    const run = await measured(() => searchMemory(QUERY, access, emptyBridge, { allowance: LineageAllowance.tool(1_000_000_000), caller: "tool", limit: 20 }));
     const answer = run.value;
     console.log(`R6-100K-ANCESTRY max event-loop stall ${Math.round(run.longest * 10) / 10} ms (p99 ${Math.round(run.p99 * 10) / 10}), ${Math.round(run.ms)} ms, hits ${answer.hits.length}, partial ${String(answer.partial ?? false)}`);
     expectLoopFree(run);
@@ -252,6 +256,33 @@ describe("P1: a population no reader can read decides nothing the reader sees", 
     // Not all ten: the answer says it is incomplete, cut at its deadline (partial) or past the newest matches it may read (bounded; since the
     // scoped postings, msearch2 r2c, the walk reaches that bound well inside the deadline).
     else { expect(answer.partial === true || answer.note !== undefined).toBe(true); expect(answer.coverageComplete).toBe(false); }
+  });
+
+  // q1025-nightlyfix2 r5: the ancestry row's longest stall (51.7-59.2 ms in 3 of 10 runs) was the search's first stretch: its start and its first
+  // word page ran straight into the first authorization step with no release in between (the helper and the page answer as promises), and the
+  // step's clock started only after the page.
+  it("a first word page that leaves the loop held as long as one authorization step may hold it is followed by a release before any record is read", async () => {
+    const scope = ensureScope("bot", "a");
+    const records: IndexedMemory[] = [];
+    for (let n = 0; n < 10; n++) { const id = `z-kept-${n}`; readable(id, scope); records.push(entry(id, scope, TEXT)); }
+    (await inheritedWorld(records)).close();
+    let released = false;
+    const releasedAtRead: boolean[] = [];
+    // every record read is timed on the search's allowance (readable.ts readableMemoryRecord): note, at each, whether the loop was released
+    const allowance = LineageAllowance.tool(1_000_000_000), timed = allowance.timed.bind(allowance);
+    allowance.timed = <T>(work: () => T): T => { releasedAtRead.push(released); return timed(work); };
+    const answer = await searchMemory(QUERY, accessOf(), emptyBridge, { allowance, caller: "tool", limit: 20,
+      lexical: async (q, _scopes, limit, offset) => {
+        const page = await lexicalPageSliced(q, [scope], limit, offset, undefined, { eligible: true });
+        // the real page, then the loop held 10 ms more with no release (AUTHORIZE_STEP_MS is 8): what the search's start and a slow first page cost
+        const until = performance.now() + 10;
+        while (performance.now() < until) { /* held */ }
+        setImmediate(() => { released = true; });
+        return page;
+      } });
+    expect(answer.hits.map(hit => hit.id).sort()).toEqual(Array.from({ length: 10 }, (_, n) => `z-kept-${n}`));
+    expect(releasedAtRead.length).toBeGreaterThan(0);
+    expect(releasedAtRead[0], "the first records were read on a loop the search had held since its start, with no release").toBe(true);
   });
 
   it("the index query never refuses a record readableMemoryRecord accepts (evidence, sources, tombstones, history), and refuses the ones nobody can read", async () => {
@@ -292,30 +323,45 @@ describe("P1: a population no reader can read decides nothing the reader sees", 
 describe("P1: an expired revalidation returns nothing it did not read again", () => {
   it("a record forgotten after it was accepted is not answered when the deadline ends the second read", async () => {
     const scope = ensureScope("bot", "a");
-    readable("kept", scope); readable("withdrawn", scope);
-    (await world(["kept", "withdrawn"].map(id => entry(id, scope, TEXT)))).close();
-    let stamps = 0, skew = 0, forgotten = false;
-    const originalNow = performance.now.bind(performance), db = database(), prepare = db.prepare.bind(db);
-    // The first read of the revision stamp happens when the records are accepted; the second starts the revalidation. Just before
-    // it: a record already accepted is forgotten, and the clock jumps past the hydration limit.
-    db.prepare = ((sql: string) => {
-      if (sql.includes("SELECT data_revision,policy_revision,deletion_epoch FROM memory_meta") && ++stamps === 2) {
+    readable("kept", scope); readable("withdrawn", scope); readable("yet-unread", scope);
+    (await world(["kept", "withdrawn", "yet-unread"].map(id => entry(id, scope, TEXT)))).close();
+    let skew = 0, forgotten = false, accepted = false;
+    const originalNow = performance.now.bind(performance), originalImmediate = globalThis.setImmediate, db = database(), prepare = db.prepare.bind(db);
+    // q1024-memsearch D: there is no revalidation round any more (capture moves data_revision with every message; re-reading every
+    // accepted record whenever it moved left recall empty). At the first loop release after the search began: a record is forgotten,
+    // and the clock jumps past the hydration limit. The answer is read again just before it is given, so it never carries "withdrawn".
+    setAuthorizeSliceMsForTest(0);
+    (globalThis as { setImmediate: unknown }).setImmediate = ((fn: (...args: unknown[]) => void, ...args: unknown[]) => {
+      // q1025-nightlyfix2 r5: after the first record was read (search.ts now releases a loop held since the search began before its first
+      // step reads anything; the forget and the jump belong after an acceptance, as the row says). r6: after "withdrawn" itself was accepted,
+      // so only the read just before the answer can leave it out; "yet-unread" is cut by the deadline.
+      if (!forgotten && accepted) {
         prepare("UPDATE memory_records SET state='deleted' WHERE id='withdrawn'").run();
         prepare("UPDATE memory_meta SET data_revision=data_revision+1 WHERE id=1").run();
         forgotten = true; skew = 60_000;
       }
-      return prepare(sql);
-    }) as typeof db.prepare;
+      return originalImmediate(fn, ...args);
+    }) as typeof setImmediate;
     (performance as { now: () => number }).now = () => originalNow() + skew;
     try {
-      const answer = await searchMemory(QUERY, accessOf(), emptyBridge, { allowance: LineageAllowance.tool(1_000_000_000), caller: "tool", limit: 20 });
+      const allowance = LineageAllowance.tool(1_000_000_000), timed = allowance.timed.bind(allowance);
+      allowance.timed = <T>(work: () => T): T => {
+        const read = timed(work) as unknown as { row?: { id?: unknown } };
+        if (typeof read === "object" && read?.row?.id === "withdrawn") accepted = true;
+        return read as unknown as T;
+      };
+      const answer = await searchMemory(QUERY, accessOf(), emptyBridge, { allowance, caller: "tool", limit: 20 });
       expect(forgotten).toBe(true);
       expect(answer.hits.map(hit => hit.id)).not.toContain("withdrawn");
-      expect(answer.hits).toEqual([]);
+      expect(answer.hits.map(hit => hit.id)).not.toContain("yet-unread");
+      // q1024-memsearch D (expectation changed, CHANGED-EXPECTATIONS.md): "kept" is readable throughout and is answered; the deadline no
+      // longer ends a re-read of everything accepted with an empty answer
+      expect(answer.hits.map(hit => hit.id)).toEqual(["kept"]);
       expect(answer.partial).toBe(true);
     } finally {
       (performance as { now: () => number }).now = originalNow;
-      db.prepare = prepare as typeof db.prepare;
+      (globalThis as { setImmediate: unknown }).setImmediate = originalImmediate;
+      setAuthorizeSliceMsForTest(8);
     }
   }, 60_000);
 });
@@ -377,7 +423,8 @@ describe("P2: the word scan reads one snapshot and stops at its deadline", () =>
     const records: IndexedMemory[] = [];
     bulk(() => { for (let n = 0; n < 3000; n++) { const id = `r-${String(n).padStart(4, "0")}`; readable(id, scope); records.push(entry(id, scope, TEXT)); } });
     (await world(records)).close();
-    const answer = await searchMemory(QUERY, accessOf(), emptyBridge, { allowance: LineageAllowance.tool(1_000_000_000), caller: "tool", limit: 20, lexical: (q, scopes, limit, offset) => lexicalPageSliced(q, scopes, limit, offset, undefined, { eligible: true, deadlineAt: Date.now() - 1 }) });
+    // The search hands its injected word list no scopes (it reads the reader's own through the view); this one names the reader's scope itself.
+    const answer = await searchMemory(QUERY, accessOf(), emptyBridge, { allowance: LineageAllowance.tool(1_000_000_000), caller: "tool", limit: 20, lexical: (q, _scopes, limit, offset) => lexicalPageSliced(q, [scope], limit, offset, undefined, { eligible: true, deadlineAt: Date.now() - 1 }) });
     expect(answer.partial).toBe(true);
     expect(answer.coverageComplete).toBe(false);
   }, 120_000);

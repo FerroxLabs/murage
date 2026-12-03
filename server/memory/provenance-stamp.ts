@@ -19,6 +19,7 @@ import { ancestryUnrepaired, connectionId, DEFAULT_BUSY_MS, isDatabaseBusy, setB
 import { Worker } from "node:worker_threads";
 import { pauseReclaim } from "./root-set-reclaim.ts";
 import { buildOptionalIndexOffThread, databaseFile, optionalIndexReady } from "./optional-index.ts";
+import { sealedForShutdown, trackFileWorker } from "../shutdown-seal.ts";
 import { IDENTITY_ALLOW_TABLE, IDENTITY_CANON, IDENTITY_CANON_INDEX, IDENTITY_PARTITION, IDENTITY_PARTITION_INDEX, IDENTITY_STAMP_TABLE } from "./schema.ts";
 
 // Trigger bodies name their write target unqualified: SQLite forbids a
@@ -275,9 +276,11 @@ export function recomputeIdentityOffThread(db: DatabaseSync, attempts = 6): Prom
       let sources: Set<string> | undefined;
       if (!file) { const set = new Set<string>(); for (const row of db.prepare(IDENTITY_SQL).all()) collectRow(row, set); sources = set; }
       else sources = await new Promise<Set<string> | undefined>(resolve => {
+        if (sealedForShutdown()) { resolve(undefined); return; } // the worker opens the file by name: after the shutdown close it must not
         try {
           const worker = new Worker(windowsHidePrelude + RECOMPUTE_WORKER, { eval: true, workerData: { file, sql: IDENTITY_SQL } });
           adoptWorker(worker, "provenance-stamp");
+          trackFileWorker(worker);
           let settled = false;
           const finish = (value: Set<string> | undefined) => { if (!settled) { settled = true; resolve(value); } };
           worker.on("message", (m: { ok: boolean; sources?: string[] }) => finish(m.ok ? new Set(m.sources) : undefined));

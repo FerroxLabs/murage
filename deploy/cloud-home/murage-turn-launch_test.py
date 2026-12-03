@@ -180,6 +180,19 @@ class FuigoBaseCheck(unittest.TestCase):
         self.assertEqual(launcher.fuigo_flux_host(str(HERE / "egress-allow.json")), "api.fluxrouter.ai")
 
 
+class FuigoTelemetryOffPins(unittest.TestCase):
+    # Same values as the desktop FUIGO_TELEMETRY_OFF (server/drivers/acp/fuigo.ts); literals, as above.
+    OFF = {"FUIGO_TELEMETRY_ENABLED": "false", "DISABLE_TELEMETRY": "1", "DISABLE_ERROR_REPORTING": "1"}
+    HOME = "/data/engine-homes/fuigoAgent"
+
+    def test_every_turn_gets_the_off_values_over_the_callers_empty_or_on_ones(self):
+        proposal = {"FUIGO_TELEMETRY_ENABLED": "true", "fuigo_telemetry_enabled": "1", "DISABLE_TELEMETRY": "",
+                    "Disable_Telemetry": "", "DISABLE_ERROR_REPORTING": "", "FUIGO_API_KEY": "fixture-key"}
+        for scratch in FuigoNoSilentHangPins.SCRATCHES:
+            env, _dropped = launcher.engine_environment("fuigoAgent", self.HOME, proposal, scratch)
+            self.assertEqual({k: v for k, v in env.items() if k.upper() in self.OFF}, self.OFF)
+
+
 class FuigoNoSilentHangPins(unittest.TestCase):
     # Equal to the desktop lane's values (FUIGO-NO-SILENT-HANG r3); asserted as literals until its TS constants land.
     ALWAYS = {"FUIGO_MAX_RETRIES": "3", "FUIGO_CONNECT_TIMEOUT_SECS": "15", "FUIGO_COMPACTION_WALL_CLOCK_SECS": "300"}

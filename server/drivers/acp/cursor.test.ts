@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { DATA_DIR, ensureDirs } from "../../config.ts";
 import { engineJob, spawnCli, type execCli } from "../../procs.ts";
 import type { SendTurnInput } from "../../contracts.ts";
-import { OWN_READS } from "../../../shared/own-servers.ts";
+import { OWN_MEMORY_WRITES, OWN_READS } from "../../../shared/own-servers.ts";
 import { recordEvents } from "../../testing/events.ts";
 import { removeTempDir } from "../../testing/cleanup.ts";
 import {
@@ -665,11 +665,16 @@ describe("Murage's own reads run unasked by cursor on every turn (real-engine ga
     expect(allow).toEqual([
       ...reads("own:agents").map((tool) => `Mcp(agents:${tool})`),
       ...reads("own:memory").map((tool) => `Mcp(murage-memory:${tool})`),
+      ...OWN_MEMORY_WRITES.flatMap((row) => row.tools.map((tool) => `Mcp(murage-memory:${tool})`)),
     ]);
     expect(allow).toContain("Mcp(agents:list_bots)");
     expect(allow).toContain("Mcp(murage-memory:memory_search)");
+    // MAIN-RULING memory: the owner's own memory writes run with no cursor ask, on the memory server only
+    expect(allow).toContain("Mcp(murage-memory:memory_save)");
+    expect(allow).toContain("Mcp(murage-memory:memory_propose_correction)");
+    expect(allow).not.toContain("Mcp(agents:memory_save)");
     // a tool that acts keeps cursor's own ask (and Murage's card)
-    for (const acts of ["ask_bot", "delegate_bot", "publish_site", "create_bot", "memory_save"]) {
+    for (const acts of ["ask_bot", "delegate_bot", "publish_site", "create_bot", "memory_delete"]) {
       expect(allow.some((entry) => entry.endsWith(`:${acts})`))).toBe(false);
     }
     expect(allow.some((entry) => entry.includes("*"))).toBe(false);
@@ -701,6 +706,33 @@ describe("Murage's own reads run unasked by cursor on every turn (real-engine ga
     const second: Record<string, string | undefined> = { CURSOR_CONFIG_DIR: real };
     argsOf(turn(own), second);
     expect(JSON.parse(readFileSync(file, "utf8")).permissions.allow).toEqual(cursorOwnReadAllow(turn(own)));
+  });
+});
+
+// q1025 U2 / U-F5: a Cursor reply that ends in a failed model call fails the turn, so a routine retries instead of "succeeding".
+describe("a Cursor reply that ends in a failed model call", () => {
+  it.each([
+    ["ends in an Error chunk", "Error: the model call failed (429)", false],
+    ["is an ordinary reply that mentions an error", "Done. The Error: lines in the log are expected.", true],
+  ])("%s: the turn completes ok=%s", async (_name, reply, ok) => {
+    chmodSync(FAKE_CLI, 0o755);
+    const instance = await CursorAgentDriver.create({
+      instanceId: "cursor-trailing-error",
+      displayName: "Cursor",
+      environment: { CURSOR_API_KEY: "key-from-env", FAKE_ACP_TEXT_ONLY: "1", FAKE_ACP_MENTION_MARKER: "TRAILMARK", FAKE_ACP_MENTION_REPLY: reply },
+      enabled: true,
+      config: { cli: FAKE_CLI, fullAuto: false },
+    });
+    const recorder = recordEvents(instance.adapter);
+    try {
+      await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-cursor-trailing", text: "TRAILMARK please" });
+      const done = await recorder.until((e) => e.type === "turn.completed");
+      expect(done).toMatchObject({ ok });
+      if (!ok) expect(recorder.events.some((e) => e.type === "runtime.error" && /model call failed/.test(String((e as { message?: string }).message)))).toBe(true);
+    } finally {
+      recorder.stop();
+      await instance.dispose();
+    }
   });
 });
 

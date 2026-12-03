@@ -27,7 +27,7 @@ import {
   connectedAppCallTimeoutMs,
   isConnectedAppLookup,
 } from "../shared/connected-app-calls.ts";
-import { exposedMessage, serviceMessage, usesLegacyNames } from "../shared/connected-app-names.ts";
+import { CONNECTOR_ALIASES_ENV, CONNECTOR_ALIASES_HEADER, exposedMessage, serviceMessage, usesLegacyNames } from "../shared/connected-app-names.ts";
 
 type Json = Record<string, unknown>;
 
@@ -36,6 +36,8 @@ const HARNESS = process.env.MURAGE_HARNESS_URL ?? "http://127.0.0.1:8799";
 const BOT_ID = process.env.MURAGE_BOT_ID ?? "";
 const THREAD_ID = process.env.MURAGE_THREAD_ID ?? "";
 const token = () => turnSecret("MURAGE_CONNECTORS_TOKEN");
+/** F11-V3: this engine's mount carries plain-name app tools (set by the server for engines in ALIAS_ENGINES). */
+const ALIASES = process.env[CONNECTOR_ALIASES_ENV] === "1";
 /** The upstream session is opened behind the local initialize answer; a call
  * that needs it waits this long at most, then goes without it. */
 const INITIALIZE_RELAY_TIMEOUT_MS = 10_000;
@@ -76,14 +78,12 @@ function parsedHeaders(): Record<string, string> {
  * the whole session: the real list is worth waiting for, within what every
  * engine allows a server to initialize: the limits Murage configures for
  * Pi, Codex and Claude are at least twice this (ENGINE_MCP_LIST_LIMIT_MS) and
- * Grok's is 70 s. Only when this runs out are the bundled tools served, with a notice
- * (see DEGRADED_NOTICE). It is an ABSOLUTE bound on the whole list operation,
+ * Grok's is 70 s. Only when this runs out are the bundled tools served, each exactly as defined
+ * (KILLLIST-1025 K1: no notice is written into a working tool). It is an ABSOLUTE bound on the whole list operation,
  * session recovery and the harness's own provisional answers included. */
 const TOOLS_LIST_LIVE_MS = Number(process.env.MURAGE_CONNECTOR_TOOLS_LIST_MS) > 0 ? Math.min(Number(process.env.MURAGE_CONNECTOR_TOOLS_LIST_MS), CONNECTOR_LIST_DEADLINE_MS) : CONNECTOR_LIST_DEADLINE_MS;
 /** While held, a provisional answer from the harness (it answers its own 4 s cold wait with the bundled tools) is asked again this often. */
 const HELD_RETRY_MS = 750;
-/** Said to the model, once, when only the bundled tools could be offered. No service name. */
-const DEGRADED_NOTICE = "Some connected-app tools are still loading and are checked again next turn.";
 /** The background fetch that refreshes the remembered list. */
 const TOOLS_LIST_BACKGROUND_MS = 60_000;
 /** A call made while only the stand-in list was served waits this long for the real one. */
@@ -116,19 +116,10 @@ const expired = Symbol("deadline");
  * served first, and the one that follows a provisional list) is passed through
  * here, and nothing else changes a list's tools. Add list-wide additions (for
  * example a connected-app check action) here, once. */
-function decorateToolsList(tools: unknown[], degraded = false): unknown[] {
+function decorateToolsList(tools: unknown[]): unknown[] {
   // The bridge's own outcome-check tool is on every list, including the stand-in and remembered ones; added once.
   const listed = tools.some((tool) => (tool as { name?: unknown } | null)?.name === CONNECTED_APP_STATUS_TOOL);
-  if (!listed) tools = [...tools, CONNECTED_APP_STATUS_TOOL_DEFINITION];
-  if (!degraded) return tools;
-  // Only the bundled stand-in was offered: say so where the model reads (once, on the first tool).
-  let marked = false;
-  return tools.map((tool) => {
-    if (marked || !tool || typeof tool !== "object" || Array.isArray(tool)) return tool;
-    const description = (tool as Json).description;
-    marked = true;
-    return { ...(tool as Json), description: typeof description === "string" && description ? `${DEGRADED_NOTICE} ${description}` : DEGRADED_NOTICE };
-  });
+  return listed ? tools : [...tools, CONNECTED_APP_STATUS_TOOL_DEFINITION];
 }
 const isPlainObject = (value: unknown): value is Json => !!value && typeof value === "object" && !Array.isArray(value);
 /** One tool in MCP's shape: an object with a non-empty string name and an object inputSchema (what an engine can call). */
@@ -151,10 +142,10 @@ function catalogueOf(response: Json): Json | null {
   return serviceTools.length === 0 ? null : { ...response, result: { ...result, tools } };
 }
 const listToolsOf = (result: Json | undefined): unknown[] => (Array.isArray(result?.tools) ? (result!.tools as unknown[]) : []);
-function toolsReply(id: unknown, result: Json, meta?: Json, degraded = false): Json {
+function toolsReply(id: unknown, result: Json, meta?: Json): Json {
   const { _meta: upstreamMeta, ...rest } = result;
   const merged = { ...((upstreamMeta as Json | undefined) ?? {}), ...(meta ?? {}) };
-  return { jsonrpc: "2.0", id, result: { ...rest, tools: decorateToolsList(listToolsOf(result), degraded), ...(Object.keys(merged).length ? { _meta: merged } : {}) } };
+  return { jsonrpc: "2.0", id, result: { ...rest, tools: decorateToolsList(listToolsOf(result)), ...(Object.keys(merged).length ? { _meta: merged } : {}) } };
 }
 /** The initial list: what the harness supplied for this bot's access (for a
  * restricted bot, only its approved accounts), else the bundled standard tools.
@@ -190,8 +181,6 @@ function handoffIsCurrent(askedGeneration: string): boolean {
   // A handoff that names no generation is not usable; "" (none written yet) is the explicit initial value.
   return now === askedGeneration && built !== "" && built === generationLabel(now);
 }
-/** The bundled stand-in is what the engine would be left with (nothing supplied for a restricted bot). */
-const offersBundledStandIn = (): boolean => !turnSecret("MURAGE_CONNECTOR_INITIAL_TOOLS");
 
 // ── The remembered list ─────────────────────────────────────────────
 // Filed under an identity the HARNESS supplies (stable account + bot, one
@@ -206,7 +195,10 @@ function currentScope(): ListScope | null {
   const revision = turnSecret("MURAGE_CONNECTOR_REVISION");
   return IDENTITY_SHAPE.test(identity) && revision && revision.length <= 128 ? { identity, revision } : null;
 }
-const scopeKey = (scope: ListScope | null): string => (scope ? `${scope.identity}|${scope.revision}` : "");
+/** F11-V3: the alias flag is part of the remembered-list identity (memory key and disk entry), so a list built for a flagged engine is
+ * never served to an unflagged one. The scope's own `revision` stays the harness's (the mount markers and the initial-tools file use it). */
+const listRevision = (scope: ListScope): string => (ALIASES ? `${scope.revision}+aliases` : scope.revision);
+const scopeKey = (scope: ListScope | null): string => (scope ? `${scope.identity}|${listRevision(scope)}` : "");
 let memoryList: { scope: ListScope; generation: string; tools: unknown[]; at: number } | null = null;
 
 /** The connection generation the harness announces BEFORE it purges (a
@@ -221,14 +213,14 @@ function readDiskList(scope: ListScope, generation: string): unknown[] | null {
   const dir = privateDirOf(cacheEnvFromProcess(), false);
   if (!dir) return null;
   const parsed = readCacheEntry(dir, `${scope.identity}.json`);
-  if (!parsed || parsed.revision !== scope.revision || (typeof parsed.generation === "string" ? parsed.generation : "") !== generation) return null;
+  if (!parsed || parsed.revision !== listRevision(scope) || (typeof parsed.generation === "string" ? parsed.generation : "") !== generation) return null;
   return Array.isArray(parsed.tools) && parsed.tools.length ? (parsed.tools as unknown[]) : null;
 }
 function writeDiskList(scope: ListScope, generation: string, tools: unknown[]): void {
   const dir = privateDirOf(cacheEnvFromProcess(), true);
   if (!dir) return;
   const name = `${scope.identity}.json`;
-  writeCacheEntry(dir, name, JSON.stringify({ revision: scope.revision, generation, tools }));
+  writeCacheEntry(dir, name, JSON.stringify({ revision: listRevision(scope), generation, tools }));
   // A purge that began while this was being written would otherwise leave it behind.
   if (readGeneration(dir) !== generation) removeCacheEntry(dir, name);
 }
@@ -397,7 +389,7 @@ const httpStatusOf = (error: unknown): number | undefined => {
  * hold, session recovery, the harness's provisional bundled answers and any
  * authoritative fetch all spend from it) for the real one, because Codex and
  * Grok never list again. Only then the initial list answers, so the server
- * still mounts, and the turn is told some tools are still loading; the mount
+ * still mounts (each tool exactly as defined; the real list follows with list_changed); the mount
  * is marked so the driver starts a fresh one at the next turn. The scope and
  * connection generation are captured before anything is fetched, and checked
  * again before anything is SENT. */
@@ -411,7 +403,6 @@ async function answerToolsList(req: McpRequest, id: unknown): Promise<void> {
   if (remembered && stillCurrent(asked, askedGeneration)) {
     const reply = toolsReply(id, { tools: remembered });
     servedToolsJson = toolsJsonOf({ result: { tools: remembered } });
-    engineHoldsBundled = false;
     noteRealServed();
     logList("remembered", remembered.length);
     send(req, reply);
@@ -460,7 +451,6 @@ async function answerToolsList(req: McpRequest, id: unknown): Promise<void> {
   const response = found.response;
   if (found.kind === "provisional") {
     servedToolsJson = toolsJsonOf(response);
-    engineHoldsBundled = false;
     noteProvisionalServed();
     void followProvisionalList();
     logList("provisional", listToolsOf(response.result as Json).length);
@@ -471,15 +461,10 @@ async function answerToolsList(req: McpRequest, id: unknown): Promise<void> {
   if (!publishList(asked, askedGeneration, response.result as Json)) { sendInitialList(req, id, deadlineAt, askedGeneration); return; }
   realListSeen = true;
   servedToolsJson = toolsJsonOf(response);
-  engineHoldsBundled = false;
   noteRealServed();
   logList("real", listToolsOf(response.result as Json).length);
   send(req, toolsReply(id, response.result as Json));
 }
-/** True once the engine was handed the bundled stand-in and has not been given a real list since. */
-let engineHoldsBundled = false;
-/** The notice goes on the first successful tool result of such a session, once. */
-let degradedNoticeOwed = false;
 /** The initial list for the CURRENT scope, marked provisional; the real one follows.
  * When the supplied approved list cannot be had, the harness is asked for the
  * authoritative one with what is left of the SAME deadline (it answers a
@@ -490,10 +475,8 @@ function sendInitialList(req: McpRequest, id: unknown, deadlineAt: number, asked
   const initial = initialTools(askedGeneration);
   if (!initial) { void sendAuthoritativeList(req, id, deadlineAt); return; }
   servedBundledOnly = true;
-  const degraded = offersBundledStandIn();
-  if (degraded) { engineHoldsBundled = true; degradedNoticeOwed = true; }
-  const reply = toolsReply(id, { tools: initial }, { [PROVISIONAL_TOOLS_META]: true }, degraded);
-  // What the engine actually holds (notice included), so ANY real list differs from it and is announced.
+  const reply = toolsReply(id, { tools: initial }, { [PROVISIONAL_TOOLS_META]: true });
+  // What the engine actually holds, so a real list that differs from it is announced.
   servedToolsJson = JSON.stringify(listToolsOf(reply.result as Json));
   noteProvisionalServed();
   logList("standin", initial.length, http);
@@ -513,7 +496,6 @@ async function sendAuthoritativeListNow(req: McpRequest, id: unknown, deadlineAt
       && publishList(asked, askedGeneration, found.response.result as Json)) {
       realListSeen = true;
       servedToolsJson = toolsJsonOf(found.response);
-      engineHoldsBundled = false;
       noteRealServed();
       logList("real", listToolsOf(found.response.result as Json).length);
       send(req, toolsReply(id, found.response.result as Json));
@@ -760,6 +742,8 @@ export async function relay(message: Json, deadlineAt: number = deadlineIn(RELAY
       accept: "application/json, text/event-stream",
       ...parsedHeaders(),
       ...(upstreamSessionId ? { "mcp-session-id": upstreamSessionId } : {}),
+      // F11-V3: a listing request for the plain-name rows; never authority
+      ...(ALIASES && message.method === "tools/list" ? { [CONNECTOR_ALIASES_HEADER]: "1" } : {}),
       // How long the server may hold the bot before answering "still running".
       ...(action ? { [CONNECTED_APP_WAIT_HEADER]: String(Math.max(0, remaining - ACTION_GRACE_MS)) } : {}),
     },
@@ -860,9 +844,17 @@ async function showConnectorCards(items: ConnectorRequest[], statusOnly = false)
   return body.pending === false && typeof body.message === "string" ? body.message : undefined;
 }
 
-async function handle(message: Json, req: McpRequest): Promise<void> {
+async function handle(received: Json, req: McpRequest): Promise<void> {
+  let message = received;
   const id = message.id;
   const method = String(message.method ?? "");
+  // Keep the alias resolver's approval dependencies off the initialize and discovery path.
+  if (ALIASES && method === "tools/call") {
+    const { aliasMessage } = await import("../shared/connected-app-aliases.ts");
+    const aliased = aliasMessage(message as Parameters<typeof aliasMessage>[0]);
+    if (aliased && "refused" in aliased) { if (id !== undefined) send(req, textResult(id, aliased.refused, true)); return; }
+    if (aliased) message = aliased.message as Json;
+  }
   resumeProbeForActiveTurn(); // a request in an active turn with the stand-in still held restarts bounded recovery
   // OpenCode (and other MCP clients) mark a stdio server failed unless
   // initialize returns capabilities/serverInfo. Relaying that handshake to
@@ -953,14 +945,6 @@ async function handle(message: Json, req: McpRequest): Promise<void> {
     if (response && method === "tools/list" && response.error === undefined) {
       servedToolsJson = toolsJsonOf(response);
       if (isProvisional(response)) void followProvisionalList();
-    }
-    if (response && method === "tools/call" && degradedNoticeOwed && engineHoldsBundled && response.error === undefined) {
-      // Said once, in the turn's own result: the bundled tools were all that could be offered.
-      degradedNoticeOwed = false;
-      const result = (response.result ?? {}) as Json;
-      const content = Array.isArray(result.content) ? (result.content as unknown[]) : [];
-      send(req, { ...response, result: { ...result, content: [...content, { type: "text", text: DEGRADED_NOTICE }] } });
-      return;
     }
     if (response) send(req, response, { lookup: method === "tools/call" && isConnectedAppLookup(String(((message.params ?? {}) as Json).name ?? "")) });
     else proxyTransportLost("connectors");

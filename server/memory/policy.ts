@@ -7,7 +7,8 @@ import { executionStore, threadPartition, isHomePartition, partitionScopeKey, sa
 import { teamChangeOpen, teamMemoryKey } from "../team-identities.ts";
 import { isGroupPrincipal, threadHumanPrincipal, assertHumanPrincipal, isWorkspaceOwner, WORKSPACE_OWNER, type HumanPrincipal } from "../human-principals.ts";
 import { createHash, randomUUID } from "node:crypto";
-import { database, transaction } from "../database.ts";
+import { database, databaseGeneration, memoryHoldCode, transaction } from "../database.ts";
+import { MEMORY_OPEN_HOLD } from "./open-set-aside.ts";
 import { beginRead, endWrite } from "../write-tx.ts";
 import { liveTurnGenerationOn, type InternalCapability, type InternalCapabilities } from "../internal-capabilities.ts";
 import type { MemoryScopeKind } from "../../shared/memory.ts";
@@ -48,7 +49,7 @@ export interface MemoryAccess {
   scopeDigest?: string;
   humanPrincipal: HumanPrincipal;
 }
-const contexts = new WeakMap<MemoryAccess, {claim: InternalCapability; registry: InternalCapabilities; roster: () => MemoryRoster; epoch: number; issuedSet?: RecallScopeSet; scopes?: ReadonlySet<string>; lineageScopes?: readonly string[]; revalidation?: {access: MemoryAccess; issuedViewId: string}}>();
+const contexts = new WeakMap<MemoryAccess, {claim: InternalCapability; registry: InternalCapabilities; roster: () => MemoryRoster; epoch: number; issuedSet?: RecallScopeSet; scopes?: ReadonlySet<string>; lineageScopes?: readonly string[]; opened?: number; revalidation?: {access: MemoryAccess; issuedViewId: string}}>();
 const POLICY_ID = "memory-roster-policy";
 
 export function ensureScope(kind: MemoryScopeKind, owner: string): string {
@@ -346,6 +347,8 @@ export function persistMemoryRoster(roster: MemoryRoster, persist: () => void) {
  * Producer owner: recall-s3; consumer owner: recall-scope (S4 restart hydration).
  * The compatibility option never substitutes a process-local fingerprint for live authority. */
 export function reconcileMemoryRoster(roster: MemoryRoster, _options: { unlessUnchanged?: boolean } = {}) {
+  // (1.0.22 q1022-startmem: memory set aside at open, memory/open-set-aside.ts: the roster lives in the tables that failed, and is reconciled at the next start)
+  if (memoryHoldCode() === MEMORY_OPEN_HOLD) return;
   const reconcile = (db: ReturnType<typeof database>, apply: boolean): boolean => {
     const prior = db.prepare("SELECT state,intent,scope_id,revision,subject_type,subject_id FROM memory_scope_bindings WHERE id=?").get(POLICY_ID);
     const intent = rosterIntent(roster), state = memoryState();
@@ -673,7 +676,7 @@ export function packLoan(pack: DelegationPack, access: MemoryAccess, turn: PackL
       const anchor = turn.anchor;
       const stored = db.prepare("SELECT rowid AS mrow FROM messages WHERE thread_id=? AND id=?").get(access.threadId, anchor.messageId);
       const message = readMessage(access.threadId, anchor.messageId) as (MessageWithPack | undefined);
-      if (!stored || Number(stored.mrow) !== anchor.mrow || message?.packId !== pack.id || message.automation?.kind !== "delegation"
+      if (!stored || Number(stored.mrow) !== anchor.mrow || message?.packId !== pack.id || message.automation?.kind !== (pack.kind === "continuation" ? "continuation" : "delegation")
         || branchRows(access.threadId, readActiveLeafOrNewest(access.threadId)).contains(anchor.mrow) !== true) return null;
     } else {
       if (turn.delegationId !== pack.delegation_id) return null;
@@ -752,7 +755,7 @@ export function memoryAccess(registry: InternalCapabilities, claim: InternalCapa
   if (!scopeIds.length) throw new Error("MEMORY_UNAUTHORIZED");
   const handle=scopeSetHandle(set,epoch);
   const access = Object.freeze({botId:claim.botId,threadId:claim.threadId,generation:claim.generation,policyRevision:state.policyRevision,deletionEpoch:state.deletionEpoch,humanPrincipal:principal,scopeIds,view:handle,notOwnerAudience:claim.notOwnerAudience===true});
-  contexts.set(access,{claim,registry,roster,epoch,issuedSet:set}); return access;
+  contexts.set(access,{claim,registry,roster,epoch,issuedSet:set,opened:databaseGeneration()}); return access;
 }
 
 /** MAIN RULING 2026-11-17T19:46Z: revalidation issues a new handle at this epoch, bounded by the original grant. */
@@ -762,7 +765,9 @@ export function revalidateMemoryAccess(access: MemoryAccess): MemoryAccess {
   access = issued.revalidation?.access ?? access;
   const trusted = contexts.get(access)!;
   const superseded = trusted.revalidation ? access.view.viewId : undefined;
-  try { assertMemoryAccess(access); return access; }
+  // MAIN-RULING n4:12371: an owner-audience access passes the check above across an epoch move, so the fast path is only for an unmoved
+  // epoch; otherwise it is re-certified below like any other reader and keeps only the issued-AND-current scopes (M5).
+  try { assertMemoryAccess(access); if (recallAuthorityEpoch(database()) === trusted.epoch) return access; }
   catch (error) {
     if (!(error instanceof Error) || error.message !== 'MEMORY_CONTEXT_REVOKED') throw error;
     // Only an authority-epoch move is re-certified. A policy, deletion, grant, deny or principal change can never be, so it keeps
@@ -857,12 +862,20 @@ export function assertMemoryAccess(access: MemoryAccess, scope?: string) {
   const binding={botId:access.botId,threadId:access.threadId,humanPrincipal:principal,notOwnerAudience:trusted.claim.notOwnerAudience===true};
   // H1 (FABLE ONEINDEX): the trigger-maintained authority epoch is re-read on every check (grant, binding, team, project, scope writes
   // move it), so a revoke that commits mid-turn refuses the next read; an old access never inherits a newer certificate.
-  if (recallAuthorityEpoch(database()) !== trusted.epoch) throw new Error('MEMORY_CONTEXT_REVOKED');
+  // q1025-recall-owner row 7 (MAIN-RULING n4:12371, option B): an owner-audience access does not compare it, so an unrelated epoch move
+  // never ends the owner's own recall; Forget still wins by the deletion_epoch/policy_revision compare above, and the scope check below
+  // reads the owner's current set at the live epoch (a withdrawn scope is still refused).
+  const epoch = recallAuthorityEpoch(database()), ownerAudience = !binding.notOwnerAudience && isWorkspaceOwner(principal);
+  if (!ownerAudience && epoch !== trusted.epoch) throw new Error('MEMORY_CONTEXT_REVOKED');
+  // Without the epoch compare the owner handle still never outlives a database reopen (thrust-recall DESIGN.md: typed view loss).
+  if (ownerAudience && trusted.opened !== databaseGeneration()) throw new RecallViewLost();
   if (!rosterSeats(access.botId,access.threadId,roster)) throw new RecallViewLost();
   const issued = trusted.issuedSet ?? scopeSetOf(access.view)!.set;
-  const current = cachedRecallScopes(database(),binding,roster,trusted.epoch);
+  const current = cachedRecallScopes(database(),binding,roster,ownerAudience ? epoch : trusted.epoch);
   // S2 + M5: a cited scope must be in the set this access was issued AND in the current one, so a withdrawn or narrowed scope is refused.
-  if (scope && (trusted.scopes && !trusted.scopes.has(scope) || !recallScopesHave(issued,scope) || !recallScopesHave(current,scope))) throw new Error('MEMORY_SCOPE_DENIED');
+  // n4:12371: an owner handle that outlives the epoch stays bounded by its latest re-certification, so a scope it lost there never comes back.
+  const narrowest = ownerAudience && trusted.revalidation ? contexts.get(trusted.revalidation.access)?.scopes : undefined;
+  if (scope && (trusted.scopes && !trusted.scopes.has(scope) || narrowest && !narrowest.has(scope) || !recallScopesHave(issued,scope) || !recallScopesHave(current,scope))) throw new Error('MEMORY_SCOPE_DENIED');
   checks.scopes.add(scope);
 }
 

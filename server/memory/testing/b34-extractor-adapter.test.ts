@@ -11,7 +11,7 @@ import { B34_EXTRACTION_PREFIX, B34_GROUNDING_PREFIX, B34_Q03, B34_Q13, B34_SCRI
 
 // relevance.ts:10 treats these query shapes as opaque references that candidates must contain verbatim.
 const OPAQUE_REFERENCE = /`([^`\n]+)`|\bhttps?:\/\/[^\s<>]+|\b[\p{L}\p{N}]+(?:_[\p{L}\p{N}]+)+\b|\b[A-Z][A-Z\d]*-\d+\b|(?:\/[\w.-]+){2,}/u;
-const OWNER_MESSAGES = [B34_Q03.factMessage, B34_Q03.temporaryMessage, B34_Q03.correctionMessage, B34_Q03.failedTurnMessage, B34_Q13.statement];
+const OWNER_MESSAGES = [B34_Q03.factMessage, B34_Q03.temporaryMessage, B34_Q03.correctionMessage, B34_Q03.failedTurnMessage, B34_Q13.statement, B34_Q13.unrelated];
 const MATCHES = [B34_Q03.question, B34_Q13.question, B34_Q13.followUp];
 const CANARIES = [B34_Q03.staleCanary, B34_Q03.currentCanary, B34_Q13.canary];
 const rule = (id: B34RuleId) => B34_SCRIPT.find(item => item.id === id)!;
@@ -57,7 +57,7 @@ describe("B34 scripted extractor script", () => {
       // Owner statements are paraphrases, so the product grounds them (consolidate.ts:163); the others are exact quotes.
       expect(candidates[0].text !== candidates[0].quote).toBe(item.claimType === "owner-statement");
     }
-    expect(OWNER_MESSAGES.map(text => b34ScriptedExtraction(text).rules)).toEqual([["q03-fact"], ["q03-temporary"], ["q03-correction"], [], ["q13-fact"]]);
+    expect(OWNER_MESSAGES.map(text => b34ScriptedExtraction(text).rules)).toEqual([["q03-fact"], ["q03-temporary"], ["q03-correction"], [], ["q13-fact"], []]);
     for (const text of [...MATCHES, "hello from fake claude", "Bash"]) expect(b34ScriptedExtraction(text).rules).toEqual([]);
     const owner = { claimType: "owner-statement", speaker: "owner", outcome: "recorded" };
     const fact = rule("q03-fact"), correction = rule("q03-correction"), temporary = rule("q03-temporary");
@@ -83,6 +83,11 @@ describe.skipIf(process.platform === "win32")("B34 Q03/Q13 adapters through the 
 
   it("Q13: exhausted processing budget defers learning, withholds it, then learns the source once", { tags: ["nightly"], timeout: 900_000 }, async () => {
     const result = await runAdapterLikeRunner(b34Q13Adapter);
+    // q1025-int Q13 (MAIN-RULING :13503): each restore stage on its own line, so a failure names the stage it guards.
+    const failed = (stage: string) => result.checks.filter(check => check.status !== "PASS" && (check.name === stage || check.detail?.includes(stage))).map(check => check.detail ?? check.name);
+    expect(failed("owner-save-runs-exactly-released"), "the learning save runs exactly what it released, as the owner").toEqual([]);
+    expect(failed("Q13 deferred source learned after restore"), "the released source is learned").toEqual([]);
+    expect(failed("Q13 recovered fact indexed"), "what the owner's run learned is indexed").toEqual([]);
     expectAllPass(result);
     expect(result.artifacts?.row).toBe("Q13");
     expect(result.checks.map(check => check.name)).toEqual(expect.arrayContaining(["deterministic-extractor-selected", "no-runner-pinned-memory", "distillation-provenance",

@@ -46,6 +46,7 @@ import { CueCache } from "@/lib/tts/cue-cache";
 import type { CallReplyHeard } from "@/lib/tts";
 import { ACK_KEYS, AckGate, cueMayPlay, phaseAfterCue, pickAck, type AckKey } from "@/lib/call-ack";
 import { languageCode, t } from "@/lib/i18n";
+import { CALL_ADMISSION_UNKNOWN } from "../../shared/flux-stream-contract";
 import { BRIEF_OVER_CHARS, callRouteHeaders, HOST_OFF_FOR_CALL, hostTurn, isBudgetFailure, plainFailure, warmHost, type CallHandDown, type HostTurnInput } from "@/lib/voice-host";
 import { WorkingPulse } from "@/lib/working-pulse";
 import { callMicKind, createFallbackMic, type CallMic, type MicLine } from "@/lib/call-mic";
@@ -624,7 +625,7 @@ export function Call({
     }
   }, []);
 
-  const stopForBudget = useCallback(() => {
+  const stopForBudget = useCallback((reason: "budget" | typeof CALL_ADMISSION_UNKNOWN = "budget") => {
     if (budgetStopped.current || !alive.current || currentCall() !== bot.id) return;
     budgetStopped.current = true;
     // The native microphone owns the audio session: closing it also retires
@@ -650,6 +651,11 @@ export function Call({
     owed.current = [];
     setLookingUp(false);
     move("speaking");
+    if (reason === CALL_ADMISSION_UNKNOWN) {
+      endCall(bot.id);
+      dispatch({ type: "error", message: t("providerError.unavailable.title", { provider: "Flux" }) });
+      return;
+    }
     endCall(bot.id, "budget");
     // If the closing line cannot be spoken, the same words show in the app's banner (the store's, so it outlives the call view that
     // endCall just closed), and the person still reads why the call ended.
@@ -1849,7 +1855,7 @@ export function Call({
       }
     });
     offEnd = mic.onEnd(({ code, reason }) => {
-      if (reason === "budget") { stopForBudget(); return; }
+      if (reason === "budget" || reason === CALL_ADMISSION_UNKNOWN) { stopForBudget(reason); return; }
       micLive.current = false;
       // a failed transcription ends its utterance with no line
       if (code !== 0) utteranceBegan.current = 0;

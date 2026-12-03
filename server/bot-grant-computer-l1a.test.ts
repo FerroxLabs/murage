@@ -178,7 +178,11 @@ describe("index.ts: every enumerated writer asks isOwnersComputer (B2 and B3: ma
     const gateAt = source.indexOf("if (body.alwaysAllow !== undefined && !isOwnersComputer(req.headers, url.searchParams)) return json(res, 404");
     expect(gateAt).toBeGreaterThan(-1);
     const patchAt = source.lastIndexOf('if (m && method === "PATCH") {', gateAt);
-    expect(gateAt - patchAt).toBeLessThan(500); // right after the body validation of the handler's first lines
+    // the body validation ends with SV0-core's expect envelope (sv10done); the gate is the next statement after it
+    const envelopeAt = source.indexOf("const patchEnvelope = takeExpectEnvelope(body);", patchAt);
+    expect(envelopeAt).toBeGreaterThan(patchAt);
+    expect(gateAt - envelopeAt).toBeLessThan(500);
+    expect(gateAt - patchAt).toBeLessThan(900); // the head's own lines (read, shape check, envelope) and nothing more
     for (const later of ["const patchBotId = m[1]!;", "const patch: Record<string, unknown> = {};", "patch.alwaysAllow ="]) {
       expect(source.indexOf(later, patchAt), later).toBeGreaterThan(gateAt);
     }

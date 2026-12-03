@@ -114,7 +114,9 @@ describe("language", () => {
   it("fixed owner language beats the bot", () => expect(resolveLanguage(settings({ language: "ja" }), "es", sup, "en")).toBe("ja"));
   it("auto takes a supported bot language and falls back for an unsupported one", () => {
     expect(resolveLanguage(settings(), "es", sup, "en")).toBe("es");
-    expect(resolveLanguage(settings(), "xx", sup, "fr")).toBe("fr");
+    // D5 5.5 steps 4-5 (P14c): the app language only if supported, else English; never an unsupported language.
+    expect(resolveLanguage(settings(), "xx", sup, "ja")).toBe("ja");
+    expect(resolveLanguage(settings(), "xx", sup, "fr")).toBe("en");
   });
   it("result and place return the resolved language; {{language}} is set", async () => {
     const { service, vendor } = await ready();
@@ -228,7 +230,7 @@ describe("revisions while a call starts", () => {
     expect(await service.cancel(placed.value.call as string)).toBe("cancelled");
     expect(vendor.deleted).toContain("asst-1");
   });
-  it("a definitively rejected start after a save releases the superseded assistant", async () => {
+  it("a definitively rejected start after a save leaves the superseded assistant to the owner pass", async () => {
     const vendor = fakeVendor({ createStatus: 400 });
     const hold = holdFirst(vendor.fetchImpl, "POST", "/call");
     const service = new PhoneCallService(new VapiAdapter(hold.fetchImpl), new RevisionStore(), () => "en");
@@ -239,6 +241,9 @@ describe("revisions while a call starts", () => {
     expect(vendor.deleted).not.toContain("asst-1");
     hold.release();
     expect((await placing).ok).toBe(false);
+    // D5 P8d: a turn's place() never cleans up (changed from "releases it now"): the owner pass releases it.
+    expect(vendor.deleted).not.toContain("asst-1");
+    await service.releaseOldAssistants();
     expect(vendor.deleted).toContain("asst-1");
   });
 });

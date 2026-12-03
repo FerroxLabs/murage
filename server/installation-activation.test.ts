@@ -67,6 +67,22 @@ it.each([["useMyChrome", true], ["browserTransport", "extension"], ["browserExte
   writeFileSync(path, JSON.stringify(bots));
   expect(() => reviewInstallation(f.target)).toThrowError(expect.objectContaining({ code: "RESTORE_WORK_NOT_PAUSED" }));
 });
+// DESIGN-JOURNEY-1024 W13: a restored root that still grants the owner's browser (or the screen beside it) is not paused; an Off is.
+// RED on base at "W13 grant refused" for both grant rows. Mutant M-W13a (the paused check ignores the grant) RED at the same line.
+it.each([["chrome", "on"], ["screenWithBrowser", true]] as const)("W13 restored %s=%s refuses review", async (field, value) => {
+  const f = await fixture();
+  const path = join(f.target, "bots.json"), bots = JSON.parse(readFileSync(path, "utf8"));
+  bots[0][field] = value;
+  writeFileSync(path, JSON.stringify(bots));
+  expect(() => reviewInstallation(f.target), "W13 grant refused").toThrowError(expect.objectContaining({ code: "RESTORE_WORK_NOT_PAUSED" }));
+});
+it("W13 restored chrome=off stays reviewable (an Off survives a restore)", async () => {
+  const f = await fixture();
+  const path = join(f.target, "bots.json"), bots = JSON.parse(readFileSync(path, "utf8"));
+  bots[0].chrome = "off";
+  writeFileSync(path, JSON.stringify(bots));
+  expect(() => reviewInstallation(f.target), "W13 off reviewable").not.toThrow();
+});
 it("a restored browser setup card that could still continue refuses review", async () => {
   const f = await fixture();
   const path = join(f.target, "messages-thread.json");
