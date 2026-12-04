@@ -22,7 +22,7 @@ import { closeDatabase, database } from "../database.ts";
 import { InternalCapabilities } from "../internal-capabilities.ts";
 import { eligibleLimits, MemoryEligibility } from "./eligibility.ts";
 import { MemoryIndex, type IndexedMemory } from "./index.ts";
-import { closeMemoryIndexReader, lexicalPage, lexicalPageSliced } from "./index-reader.ts";
+import { blockMemoryIndexReader, closeMemoryIndexReader, lexicalPage, lexicalPageSliced, unblockMemoryIndexReader } from "./index-reader.ts";
 import { ensureScope, reconcileMemoryRoster, type MemoryAccess, type MemoryRoster } from "./policy.ts";
 import { fixtureMemoryAccess as memoryAccess } from "../testing/recall-access-fixture.ts";
 import * as readableModule from "./readable.ts";
@@ -31,7 +31,7 @@ const { readableMemoryRecord } = readableModule;
 const plausiblyReadable = (...args: Parameters<typeof readableModule.plausiblyReadable>) => readableModule.plausiblyReadable(...args);
 import { recentMemoryHits } from "./recent.ts";
 import { setMemoryMode } from "./repository.ts";
-import { clearMemorySearchCache, searchMemory, type MemorySearchBridge } from "./search.ts";
+import { clearMemorySearchCache, searchMemory, setAuthorizeSliceMsForTest, type MemorySearchBridge } from "./search.ts";
 import { answerQuery, scanLimits } from "./worker-query.ts";
 import type { MemorySearchInput } from "./worker-protocol.ts";
 import { LineageAllowance } from "./lineage-allowance.ts";
@@ -46,7 +46,11 @@ beforeEach(() => {
   removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true });
   reconcileMemoryRoster(ROSTER); setMemoryMode("active");
 });
-afterEach(() => { closeMemoryIndexReader(); eligibleLimits.chunk = 12000; scanLimits.chunks = 8; scanLimits.budgetMs = 700; });
+// q1024-memrecall-fable (MAIN DESIGN RULING 2026-11-28T11:20Z: "BM25 over FTS5 is the PRIMARY path ... vector/meaning search is an ADD-ON ... it can
+// only fail to add hits, never remove BM25 hits or mark the answer failed ... delete the checks that cut a finished BM25 answer"): with the word index
+// answering, the helper's coverage, paging and cursor no longer mark the answer. The rows that assert those marks keep every assertion and now run
+// with the word index NOT answering (blockMemoryIndexReader below), the path where the helper's list is the only source and the marks still stand.
+afterEach(() => { unblockMemoryIndexReader(); closeMemoryIndexReader(); eligibleLimits.chunk = 12000; scanLimits.chunks = 8; scanLimits.budgetMs = 700; });
 
 function accessOf(bot = "a", thread = "thread-a"): MemoryAccess {
   const registry = new InternalCapabilities(), generation = registry.begin(bot, thread);
@@ -236,12 +240,23 @@ describe("P1: authorization never holds the event loop", () => {
     readable("kept", scope); readable("withdrawn", scope);
     const records = ["kept", "withdrawn"].map(id => entry(id, scope, TEXT));
     for (let n = 0; n < 300; n++) { const id = `a-denied-${String(n).padStart(4, "0")}`; deniedByRead(id, scope); records.push(entry(id, scope, TEXT)); }
+    // q1025-nightlyfix2 r6: one refused record after the others, so a read follows "withdrawn" and the loop is released after it
+    deniedByRead("z-denied-tail", scope); records.push(entry("z-denied-tail", scope, TEXT));
     (await world(records)).close();
-    let forgotten = false;
-    // the first release of the loop (setImmediate) forgets a record that has already been accepted
+    let forgotten = false, withdrawnAccepted = false;
+    // the first release of the loop (setImmediate) after "withdrawn" was accepted forgets it. q1025-nightlyfix2 r6: search.ts releases a
+    // loop held since the search began before its first step reads anything, so the first release no longer comes after an acceptance;
+    // the acceptance is seen on every allowance's timed read, and every slice releases the loop (0 ms slices).
+    const timedProto = LineageAllowance.prototype, originalTimed = timedProto.timed;
+    timedProto.timed = function <T>(this: LineageAllowance, work: () => T): T {
+      const read = originalTimed.call(this, work) as unknown as { row?: { id?: unknown } };
+      if (typeof read === "object" && read?.row?.id === "withdrawn") withdrawnAccepted = true;
+      return read as unknown as T;
+    };
+    setAuthorizeSliceMsForTest(0);
     const original = globalThis.setImmediate;
     (globalThis as { setImmediate: typeof setImmediate }).setImmediate = ((callback: () => void, ...rest: unknown[]) => {
-      if (!forgotten) {
+      if (!forgotten && withdrawnAccepted) {
         forgotten = true;
         database().prepare("UPDATE memory_records SET state='deleted' WHERE id='withdrawn'").run();
         database().exec("UPDATE memory_meta SET data_revision=data_revision+1 WHERE id=1");
@@ -252,7 +267,7 @@ describe("P1: authorization never holds the event loop", () => {
       const answer = await searchMemory(QUERY, accessOf(), emptyBridge, { allowance: LineageAllowance.tool(1_000_000_000), caller: "tool", limit: 20 });
       expect(forgotten).toBe(true);
       expect(answer.hits.map(hit => hit.id)).toEqual(["kept"]);
-    } finally { (globalThis as { setImmediate: typeof setImmediate }).setImmediate = original; }
+    } finally { (globalThis as { setImmediate: typeof setImmediate }).setImmediate = original; timedProto.timed = originalTimed; setAuthorizeSliceMsForTest(8); }
   }, 60_000);
 });
 
@@ -283,6 +298,7 @@ describe("P1: coverage, paging and cursors do not depend on how many refused rec
     readable("zz-waiting", scope, `${TEXT} waiting for its vector`);
     records.push(entry("zz-waiting", scope, `${TEXT} waiting for its vector`));
     const index = await world(records, vectors);
+    blockMemoryIndexReader();
     const answer = await searchMemory(QUERY, accessOf(), helper(index, [1, 0]), { allowance: LineageAllowance.tool(1_000_000_000), caller: "tool", limit: 20 });
     index.close();
     expect(answer.coverageComplete).toBe(false);
@@ -313,11 +329,32 @@ describe("P1: coverage, paging and cursors do not depend on how many refused rec
     bulk(() => { for (let n = 0; n < 1500; n++) { const id = `a-denied-${String(n).padStart(4, "0")}`; deniedByRead(id, scope, "x"); records.push(entry(id, scope, "x")); vector[id] = [1, 0]; } });
     readable("z-last", scope, "quiet quay notes about the boats"); records.push(entry("z-last", scope, "quiet quay notes about the boats")); vector["z-last"] = [0.6, 0.8];
     const index = await world(records, vector);
+    blockMemoryIndexReader();
     const answer = await searchMemory(QUERY, accessOf(), helper(index, [1, 0]), { allowance: LineageAllowance.tool(1_000_000_000), caller: "tool", limit: 20 });
     index.close();
-    expect(answer.degradedReason).toBe("semantic-capacity-paged");
+    expect(answer.degradedReason).toBe("MEMORY_RECALL_PARTIAL"); // memremove-b R5 (MAIN-RULING simplify): a paged answer is partial; the separate label is deleted
     expect(answer.nextCursor).toBeTruthy();
     expect(answer.coverageComplete).toBe(false);
+  }, 120_000);
+
+  // q1024-memsearch FABLE :9290 High 1: a finished walk of the pending projections stands for the newest-first window only for the UNINDEXED
+  // part. Here the helper stopped short of the eligible set (paged), the window cannot finish (2,500 rows) and the walk has nothing to read
+  // (no pending projection), so it finishes at once: records past the helper's stop were read by nobody, and the answer must stay cut. On
+  // c3d6ce4b15 the finished walk lifted the cut and this answered full (no partial, nothing missed) while reading a fraction of the store.
+  it("W-PAGED-WALK a helper that paged is never covered by a finished pending walk: the answer stays partial and missed", async () => {
+    eligibleLimits.chunk = 40; scanLimits.chunks = 1;
+    const scope = ensureScope("bot", "a");
+    readable("0-kept", scope, "quiet quay notes about the boats");
+    const records = [entry("0-kept", scope, "quiet quay notes about the boats")];
+    const vector: Record<string, number[]> = { "0-kept": [0.6, 0.8] };
+    bulk(() => { for (let n = 0; n < 2500; n++) { const id = `a-denied-${String(n).padStart(4, "0")}`; deniedByRead(id, scope, "x"); records.push(entry(id, scope, "x")); vector[id] = [1, 0]; } });
+    readable("z-last", scope, "quiet quay notes about the boats"); records.push(entry("z-last", scope, "quiet quay notes about the boats")); vector["z-last"] = [0.6, 0.8];
+    const index = await world(records, vector);
+    blockMemoryIndexReader();
+    const answer = await searchMemory(QUERY, accessOf(), helper(index, [1, 0]), { allowance: LineageAllowance.tool(1_000_000_000), caller: "tool", limit: 20 });
+    index.close();
+    expect({ paged: answer.nextCursor !== undefined, coverage: answer.coverageComplete }, "setup: the helper paged").toEqual({ paged: true, coverage: false });
+    expect({ partial: answer.partial ?? false, missed: answer.missed ?? false }).toEqual({ partial: true, missed: true });
   }, 120_000);
 
   it("1,500 pending projections the reader may not read leave coverage as it was; one it may read changes it", async () => {

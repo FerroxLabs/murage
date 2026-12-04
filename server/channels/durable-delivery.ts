@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { channelEnqueueRefusal } from "../remote-control.ts";
 import { channelReply } from "./reply-text.ts";
 import { buildSchema, id, type DeliveryMedia as Media, type DeliveryQuote as Quote, type State } from "./delivery-ledger-v1.ts";
 import { LEDGER_INVALID, LedgerStore, ledgerExists } from "./delivery-ledger-store.ts";
@@ -165,6 +166,19 @@ export class DurableDelivery {
         store.commit(state, v1 && v1.row.legacy === "kept" ? { legacy: "kept", sha: v1.row.legacy_sha256, by: store.nonce } : undefined);
       } finally { store.release(); }
     }
+  }
+  /** CHIEF-TRANSFER: a moved pairing keeps its receipts. The key the ledger checks is a digest of the whole binding, which names the Chief, so a move
+   * changes it. This rewrites only that key (records, tombstones and recipient are untouched); a re-run after a crash finds `to` already there. */
+  static rekey(options: { file: string; recipient: string; from: string; to: string; writeFile?: Options["writeFile"] }): void {
+    if (!ledgerExists(options.file)) return;
+    const store = new LedgerStore(options.file, options.writeFile);
+    try {
+      const row = store.row(), found = store.load(20_000, { migrate: false });
+      if (!found) return;
+      if (found.state.bindingKey === options.to && found.state.recipient === options.recipient) return;
+      if (found.state.bindingKey !== options.from || found.state.recipient !== options.recipient) throw new Error("Channel receipt binding mismatch");
+      store.commit({ ...found.state, bindingKey: options.to }, !row && found.row.legacy === "kept" ? { legacy: "kept", sha: found.row.legacy_sha256, by: store.nonce } : undefined);
+    } finally { store.release(); }
   }
   /** True when a store row or a v1 root exists for this ledger. Never creates the store; a read error answers true (the constructor then fails closed). */
   static exists(file: string): boolean { return ledgerExists(file); }
@@ -447,8 +461,10 @@ export class DurableDelivery {
         let run:{id:string};
         try{run=this.options.runs.enqueue({ deliveryId: r.deliveryId, prompt: r.prompt, ...(r.media?.length ? { media: r.media.map(m => ({ ...m })) } : {}) });}
         catch(error){
-          if(!(error instanceof Error)||!/^HUMAN_(?:LINK_REQUIRED|BINDING_REVOKED)/.test(error.message))throw error;
-          change(x=>{x.response=channelReply("channelReply.linkAccount");});
+          // remotedm (A): a paused channel and an unlinked sender are answered in the DM, never retried as a delivery failure.
+          const refusal=channelEnqueueRefusal(error);
+          if(!refusal)throw error;
+          change(x=>{x.response=refusal;});
           continue;
         }
         if (!this.active()) return;

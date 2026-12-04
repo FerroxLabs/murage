@@ -9,16 +9,27 @@ import { join } from "node:path";
 import { DatabaseSync } from "../sqlite-open.ts";
 import { prepareRestoredEmail } from "./restore.ts";
 import { bumpWriteEpoch } from "../app-write-revision.ts";
+import { dropRestoredBrowserGrants } from "../browser-grant.ts";
+import { DEFAULT_BUSY_MS } from "../db-busy.ts";
+
+const MARKER = "SELECT 1 FROM sqlite_master WHERE type='table' AND name='restore_pending'";
 
 /** True when a marker was found and consumed. A missing database is never created; an unmarked one is not touched. */
 export function consumeRestoreMarker(dataDir: string, hooks: { prepare?: (db: DatabaseSync) => unknown } = {}): boolean {
   const file = join(dataDir, "messages.db");
   if (!existsSync(file)) return false;
-  const db = new DatabaseSync(file);
+  // 1.0.25 BOOT CRASH (MAIN-RULING :14836): another writer may still hold the file at start (the old process closing after an update relaunch,
+  // a backup child). The main store's lock wait, so a short hold is waited out instead of ending the boot.
+  const db = new DatabaseSync(file, { timeout: DEFAULT_BUSY_MS });
   try {
+    // the normal boot has no marker: a plain read, no write lock, so a held lock never stops the start
+    if (!db.prepare(MARKER).get()) return false;
     db.exec("BEGIN IMMEDIATE");
     try {
-      if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='restore_pending'").get()) { db.exec("ROLLBACK"); return false; }
+      // re-checked under the lock: the writer we waited for may have removed it
+      if (!db.prepare(MARKER).get()) { db.exec("ROLLBACK"); return false; }
+      // DESIGN-JOURNEY-1024 W13: an On and the screen bit never come back from a reset; an Off survives (inside the marker transaction).
+      dropRestoredBrowserGrants(dataDir);
       (hooks.prepare ?? prepareRestoredEmail)(db);
       // M6 (J4): when an owner restore job swapped this database in, the job's boot recovery would prepare it again (a second re-key of the parks). The job's prepared
       // mark is written here, inside the same transaction, so recovery sees the preparation done. A Cloud reset no job swapped in has no swapped mark and gets none.

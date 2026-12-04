@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DATA_DIR } from "./config.ts";
 import type { ModelSelection } from "./contracts.ts";
 import { database } from "./database.ts";
+import { OWNER_SEND_QUEUE_MS, retryWhileBusy } from "./db-busy.ts";
 import { promptRows } from "./external-context-delivery.ts";
 import { botMessages, botViewer } from "./bot-read.ts";
 import { promptQuoteTargets } from "./prompt-quotes.ts";
@@ -336,6 +337,17 @@ describe("lane E round 2 findings (ui-review-r2/REPORT.md)", () => {
     for (let i = 0; i < count; i++) ids.push(store.appendMessage(threadId, { role: i % 2 ? "bot" : "user", kind: "text", text: `${tag} ${i}` }).id);
     return ids;
   };
+  /** q1025-nightlyfix: thousands of owner rows as the product writes them, through the owner write line (db-busy.ts retryWhileBusy, the
+   *  send route's), with the event loop free between messages. `lines` writes back to back on the serving thread, which no owner path
+   *  does: the off-thread log copy never finishes between two commits, so the log never restarts and the WAL gate refuses at 512 MiB. */
+  const ownerLines = async (store: Store, threadId: string, count: number, tag: string) => {
+    const ids: string[] = [], refused: string[] = [];
+    for (let i = 0; i < count; i++) {
+      try { ids.push((await retryWhileBusy(() => store.appendMessage(threadId, { role: i % 2 ? "bot" : "user", kind: "text", text: `${tag} ${i}` }), OWNER_SEND_QUEUE_MS))?.id); }
+      catch (error) { refused.push(`${tag} ${i}: ${error instanceof Error ? error.message : String(error)}`); }
+    }
+    return { ids, refused };
+  };
   const readers = (warm: boolean) => { const reader = new Store(selection); if (warm) reader.messagesFor(reader.bots[0]!.threadId); return reader; };
   /** The SQL text of every statement prepared while `run` executes. */
   const prepared = <T>(run: () => T): { result: T; sql: string[] } => {
@@ -395,7 +407,7 @@ describe("lane E round 2 findings (ui-review-r2/REPORT.md)", () => {
     }
   });
 
-  it("P2 the card-on-branch check reads the branch's parent links, not the rows stored since the card", windowsNightly(), () => {
+  it("P2 the card-on-branch check reads the branch's parent links, not the rows stored since the card", windowsNightly(), async () => {
     const store = new Store(selection);
     const { threadId } = store.createBot();
     const [root] = lines(store, threadId, 1, "start");
@@ -403,7 +415,10 @@ describe("lane E round 2 findings (ui-review-r2/REPORT.md)", () => {
     const [x] = lines(store, threadId, 1, "after the card");
     // 3,000 rows of an abandoned fork are stored after the card, then the owner returns to x
     store.branchMessage(threadId, x!, "fork");
-    lines(store, threadId, 3_000, "fork");
+    const fork = await ownerLines(store, threadId, 3_000, "fork");
+    // q1025-nightlyfix: the owner's own messages are never refused, and every one is stored
+    expect(fork.refused).toEqual([]);
+    expect(new Set(fork.ids).size).toBe(3_000);
     store.setActiveLeaf(threadId, x!);
     expect(root).toBeDefined();
     for (const warm of [false, true]) {

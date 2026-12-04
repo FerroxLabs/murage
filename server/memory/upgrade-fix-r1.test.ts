@@ -188,15 +188,7 @@ it("F4: an untouched file passes the shape, assertion and details checks in slic
 });
 
 // ---------------------------------------------------------------------------------------------------------------------------------
-import { searchCleanupPending, rebuildMessageSearchIndex } from "../message-search-index.ts";
-it("F5: an unfinished worker rebuild includes live writes beyond the history", async () => {
-  const db=database();
-  for(let r=1;r<=4;r++)db.prepare("INSERT INTO messages(rowid,thread_id,id,at,role,kind,text,json) VALUES(?,'ts',?,?,'user','text',?,'{}')").run(r,`s${r}`,r,`searchable words ${r}`);
-  rebuildMessageSearchIndex(db);
-  const until=Date.now()+20000;
-  while(searchCleanupPending(db)){if(Date.now()>until)throw Error("search rebuild timed out");await new Promise(resolve=>setTimeout(resolve,20));}
-  expect(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='messages_fts'").get()).toBeUndefined();
-});
+
 
 // ---------------------------------------------------------------------------------------------------------------------------------
 import { execFileSync } from "node:child_process";

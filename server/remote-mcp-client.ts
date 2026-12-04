@@ -17,6 +17,7 @@
 // Each security rule is a named function so the review can read and test it
 // alone: parseWwwAuthenticate, classifyUnauthorized, safeResourceMetadataUrl,
 // reasonForGuardedError, isSameOriginEndpoint, redactUpstreamText, createSseReader.
+import { redactConfiguredValues } from "../shared/configured-value-redaction.cjs";
 import { Readable } from "node:stream";
 import { currentUpstreamAccounting, type UpstreamAccounting } from "./memory/upstream-reader.ts";
 
@@ -171,11 +172,7 @@ export function isSameOriginEndpoint(serverUrl: string, endpoint: string): boole
 /** Replace every configured secret value in text with a marker. Values shorter
  * than 4 characters are not replaced (they would shred ordinary words). */
 export function redactUpstreamText(text: string, secrets: Iterable<string>): string {
-  let redacted = text;
-  for (const secret of secrets) {
-    if (secret.length >= 4) redacted = redacted.split(secret).join("[redacted]");
-  }
-  return redacted;
+  return redactConfiguredValues(text, [...secrets].filter(secret => secret.length >= 4));
 }
 
 // ── reasons and their fixed sentences ───────────────────────────────────
@@ -264,6 +261,19 @@ export function createSseReader(
     data = [];
     return out;
   };
+  // CR ends a line immediately, even on a live CR-only stream. If LF comes
+  // in the next chunk it belongs to that same terminator, not a blank line.
+  let skipLf = false;
+  const line = (text: string): SseEvent | null => {
+    if (text === "") return flush();
+    if (text.startsWith(":")) return null;
+    const colon = text.indexOf(":");
+    const field = colon === -1 ? text : text.slice(0, colon);
+    const value = colon === -1 ? "" : text.slice(colon + 1).replace(/^ /, "");
+    if (field === "event") event = value || "message";
+    else if (field === "data") data.push(value);
+    return null;
+  };
   try {
     for (;;) {
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -277,28 +287,26 @@ export function createSseReader(
       if (next.done) {
         accounting?.end();
         buffered += decoder.decode();
+        // EOF also completes an unterminated line before the final event is flushed.
+        if (buffered) line(buffered);
         break;
       }
       const chunk = next.value;
       accounting?.accept(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
-      buffered += typeof chunk === "string" ? chunk : decoder.decode(chunk, { stream: true });
+      let text = typeof chunk === "string" ? chunk : decoder.decode(chunk, { stream: true });
+      if (text.length > 0) {
+        if (skipLf && text.startsWith("\n")) text = text.slice(1);
+        skipLf = false;
+        buffered += text;
+      }
       let newline = buffered.search(/\r\n|\n|\r/);
       while (newline !== -1) {
-        const line = buffered.slice(0, newline);
+        const text = buffered.slice(0, newline);
         const eol = buffered.startsWith("\r\n", newline) ? 2 : 1;
+        skipLf = buffered[newline] === "\r" && newline + 1 === buffered.length;
         buffered = buffered.slice(newline + eol);
-        if (line === "") {
-          const out = flush();
-          if (out) yield out;
-        } else if (!line.startsWith(":")) {
-          const colon = line.indexOf(":");
-          const field = colon === -1 ? line : line.slice(0, colon);
-          const value = colon === -1 ? "" : line.slice(colon + 1).replace(/^ /, "");
-          if (field === "event") event = value;
-          else if (field === "data") {
-            data.push(value);
-          }
-        }
+        const out = line(text);
+        if (out) yield out;
         newline = buffered.search(/\r\n|\n|\r/);
       }
     }

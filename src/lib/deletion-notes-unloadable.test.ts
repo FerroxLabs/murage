@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 import { OWED_TITLE, OWED_UPDATE_TITLE, owedNote, owedSettingsLines } from "./deletion-notes.ts";
 
 const unloadable = { id: "owed:claude", text: "Murage removed this conversation, but could not clear it from Claude Code's own history on this system. Murage tries again after its next update.", tryAgain: true, waitsForUpdate: true, label: "Claude Code", covers: ["d1:claude"] };
-const open = { id: "owed:grok", text: "Grok is open. Murage finishes removing this conversation from it by itself once Grok is closed. Nothing is needed from you.", tryAgain: true, byItself: true, label: "Grok", covers: ["d2:grok"] };
+const open = { id: "owed:grok", text: "Grok is open. A folder in use is cleared at the next start, or press Try again now once it is closed. Nothing is needed from you.", tryAgain: true, byItself: true, label: "Grok", covers: ["d2:grok"] };
 
 describe("a copy that waits for Murage's next update", () => {
   it("gets a title that promises no finish when it is all that is owed", () => {
@@ -23,7 +23,7 @@ describe("a copy that waits for Murage's next update", () => {
   it("is shown in Settings > Engines in the server's own words, never summed into \"does this by itself\"", () => {
     expect(owedSettingsLines(owedNote([unloadable]))).toEqual([unloadable.text]);
     expect(owedSettingsLines(owedNote([open, unloadable]))).toEqual([
-      "Murage is still removing a deleted conversation from Grok. It does this by itself, and nothing is needed from you.",
+      open.text,
       unloadable.text,
     ]);
     for (const line of [OWED_UPDATE_TITLE, ...owedSettingsLines(owedNote([unloadable]))]) expect(line).not.toMatch(/—|–|\bsafe(ly|ty)?\b|\bunsafe\b|Composio/i);

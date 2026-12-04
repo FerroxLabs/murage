@@ -171,7 +171,8 @@ it("UX-11: the walker counts the rows it actually read, so sparse rowids are not
 
 it("UX-01 / r2-1: a hold switches capture and recall off in the contract, in /api/memory/status and in the capture path, from one predicate", () => {
   const db = database();
-  for (const [mode, capture, recall] of [["off", false, false], ["capture", true, false], ["active", true, true], ["paused", true, false]] as const) {
+  // GAPCHECK row 10 (1.0.24): the owner's Paused captures nothing, like Off; it was ["paused", true, false] while Paused still noted lines.
+  for (const [mode, capture, recall] of [["off", false, false], ["capture", true, false], ["active", true, true], ["paused", false, false]] as const) {
     expect([mode, memoryCaptures(mode, null), memoryRecalls(mode, null)]).toEqual([mode, capture, recall]);
     expect([mode, memoryCaptures(mode, "INVALID_X"), memoryRecalls(mode, "INVALID_X")]).toEqual([mode, false, false]);
   }
@@ -188,9 +189,13 @@ it("UX-01 / r2-1: a hold switches capture and recall off in the contract, in /ap
   captureSource(db, { id: "new-source", threadId: "thread-a", kind: "text", speaker: "owner", outcome: "recorded", text: "Do not capture" });
   expect(db.prepare("SELECT count(*) AS n FROM memory_sources").get()?.n).toBe(0);
   setIntegrityFlags(db, { hold: null });
+  // GAPCHECK row 10 (1.0.24): Paused now captures nothing, and the status says so (was capture "on" and one source noted)
   setMemoryMode("paused");
-  expect(memoryOwnerStatus(ownerMemoryTicket(), roster)).toMatchObject({ held: false, capture: "on", recall: "off" });
-  captureSource(db, { id: "noted", threadId: "thread-a", kind: "text", speaker: "owner", outcome: "recorded", text: "Noted while paused" });
+  expect(memoryOwnerStatus(ownerMemoryTicket(), roster)).toMatchObject({ held: false, capture: "off", recall: "off" });
+  captureSource(db, { id: "not-noted", threadId: "thread-a", kind: "text", speaker: "owner", outcome: "recorded", text: "Said while paused" });
+  expect(db.prepare("SELECT count(*) AS n FROM memory_sources").get()?.n).toBe(0);
+  setMemoryMode("capture");
+  captureSource(db, { id: "noted", threadId: "thread-a", kind: "text", speaker: "owner", outcome: "recorded", text: "Noted in capture only" });
   expect(db.prepare("SELECT count(*) AS n FROM memory_sources").get()?.n).toBe(1);
 });
 

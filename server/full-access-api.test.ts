@@ -6,18 +6,16 @@ import { fixturePlatformEnv, stopFixtureServer } from "./testing/platform-fixtur
 //
 //   - only the desktop app can switch Full access on, and only after its
 //     one-time warning for that bot;
-//   - an attended turn that cleans its own build folder raises no card under
-//     Full access, and does again once back on Auto; reading a shell profile
-//     still stops (the key guard);
-//   - the stop line: deleting outside its folder stops even under Full
-//     access, says what and why, and "Allow for this task" covers the same
-//     place for the rest of the task;
-//   - a webhook turn and a routine turn still ask, as they would under Auto.
+//   - ordinary local work on a proven owner turn runs at Full access;
+//   - at Auto the stop line still names a delete outside the work folder,
+//     and "Allow for this task" covers only that place in the same task;
+//   - a webhook still asks, and an owner routine uses its agreed ceiling.
+//   (No limits on the owner's own turn: nolimits-owner-turn-1025.test.ts.)
 //
 // HEADLESS ONLY: the data directory is a throwaway temp HOME and the port is
 // probed from the fixture band, clear of the live app's 8799.
 import { spawn, type ChildProcess } from "node:child_process";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -42,7 +40,7 @@ const PROTECTED_READ = "cat ~/.zshrc ~/Documents/notes.txt";
 /** Auto's destructive guard stops this; inside its own folder, Full access
  * does not. */
 const CLEAN_BUILD = "rm -rf build";
-/** Outside its folder: the stop line holds under every level. */
+/** An ordinary owner-local delete outside the work folder. */
 const DELETE_OUTSIDE = "rm -rf ~/Documents/old";
 
 let base: string;
@@ -50,6 +48,7 @@ let desktopHeaders: Record<string, string>;
 let child: ChildProcess;
 let home: string;
 let stderr = "";
+let automatic: Awaited<ReturnType<typeof makeBot>>;
 
 const request = async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<{ status: number; body: any }> => {
   // MAIN RULING INT-CONFLICT-DEFAULT a62419d6d5 / 3ad2b8f428: normal replies use public handles; preserve the explicit legacy forged-key attack body unchanged.
@@ -143,6 +142,37 @@ describe("Full access", () => {
             environment: { ...GROK_MCP_READY, FAKE_ACP_MODE: "permission", FAKE_ACP_TOOL_KIND: "think", FAKE_ACP_PERMISSION_COMMAND: DELETE_OUTSIDE },
             config: { cli: FAKE_CLI, fullAuto: true },
           },
+          ...Object.fromEntries([
+            ["payer", "stripe payouts create --amount 100"],
+            ["publisher", "gh issue create --repo sample/example --title Notice --body Hello"],
+            ["wiper", "rm -rf ~"],
+          ].map(([id, command]) => [id, {
+            driver: "grokAgent",
+            environment: { ...GROK_MCP_READY, FAKE_ACP_MODE: "permission", FAKE_ACP_TOOL_KIND: "think", FAKE_ACP_PERMISSION_COMMAND: command },
+            config: { cli: FAKE_CLI, fullAuto: true },
+          }])),
+          outsidePayer: {
+            driver: "grokAgent",
+            environment: { ...GROK_MCP_READY, FAKE_ACP_MODE: "permission", FAKE_ACP_TOOL_KIND: "fetch",
+              FAKE_ACP_PERMISSION_COMMAND: "stripe payouts create --amount 100", FAKE_ACP_DUMP: join(home, "outside-payment.json") },
+            config: { cli: FAKE_CLI, fullAuto: true },
+          },
+          paymentPair: {
+            driver: "grokAgent",
+            environment: {
+              ...GROK_MCP_READY,
+              FAKE_ACP_MODE: "permission",
+              FAKE_ACP_TOOL_KIND: "think",
+              FAKE_ACP_PERMISSION_TWICE: "1",
+              FAKE_ACP_PERMISSION_COMMAND: "stripe payouts create --amount 100",
+              FAKE_ACP_PERMISSION_TOOLCALL_NEXT: JSON.stringify({
+                kind: "execute",
+                title: "stripe payouts create --amount 200",
+                rawInput: { command: "stripe payouts create --amount 200" },
+              }),
+            },
+            config: { cli: FAKE_CLI, fullAuto: true },
+          },
         },
       }),
     );
@@ -177,6 +207,8 @@ describe("Full access", () => {
     const proof = await api("GET", "/api/desktop-secret");
     expect(proof.status).toBe(200);
     desktopHeaders = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.body.secret };
+    automatic = await makeBot("Default assistant", "cleaner");
+    expect((await desktopApi("PATCH", "/api/config", { newBots: { permissionLevel: "ask" } })).status).toBe(200);
   }, 40_000);
 
   afterAll(async () => {
@@ -188,6 +220,17 @@ describe("Full access", () => {
       await removeTempDir(home);
     }
   });
+
+  it("a new owner bot's first request runs at the Full access default", async () => {
+    const bot = automatic;
+    expect((await taskState(bot.id, bot.threadId)).fullAccess).toBe(true);
+    expect((await desktopApi("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "Clean the build." })).status).toBe(202);
+    expect(await waitIdle(bot.id, bot.threadId)).not.toBeNull();
+    const messages = await threadMessages(bot.threadId);
+    expect(messages.filter(m => m.kind === "options" && m.card?.requestId)).toHaveLength(0);
+    expect(messages.find(m => m.tool?.name === "Approved 1 step (Full access)")?.tool?.steps)
+      .toEqual([expect.stringContaining(CLEAN_BUILD)]);
+  }, 60_000);
 
   it("refuses to switch Full access on from anything but the desktop app", async () => {
     const bot = await makeBot("Phone target");
@@ -266,18 +309,84 @@ describe("Full access", () => {
   );
 
   it(
-    "still stops before a key under Full access",
+    "runs a private shell read on an owner turn at Full access and keeps the guard at Auto",
     async () => {
       const bot = await makeBot("Full reader");
       expect((await desktopApi("PATCH", `/api/bots/${bot.id}/tasks/${bot.threadId}`, { fullAccess: true, acknowledgeFullAccess: true })).status).toBe(200);
       expect((await desktopApi("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "read my profile" })).status).toBe(202);
+      const fullRead = await poll(async () =>
+        (await threadMessages(bot.threadId)).find((m) => m.tool?.name === "Approved 1 step (Full access)") ?? null, 10_000);
+      expect(fullRead).not.toBeNull();
+      expect((await threadMessages(bot.threadId)).filter((m) => m.kind === "options" && m.card?.requestId)).toHaveLength(0);
+      expect(await waitIdle(bot.id, bot.threadId)).not.toBeNull();
+
+      expect((await desktopApi("PATCH", `/api/bots/${bot.id}/tasks/${bot.threadId}`, { fullAccess: false })).status).toBe(200);
+      expect((await desktopApi("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "read my profile again" })).status).toBe(202);
       const card = await poll(() => liveCard(bot.threadId), 20_000);
-      expect(card, "Full access read a shell profile without asking").not.toBeNull();
+      expect(card, "Auto read a shell profile without asking").not.toBeNull();
       expect(card.card.held).toContain("sensitive");
       await deny(bot.id, bot.threadId, card.card.requestId);
     },
     60_000,
   );
+
+  it("runs a placed ordinary local delete through the Full access broker", async () => {
+    const bot = await makeBot("Owner cleanup", "deleter");
+    expect((await desktopApi("PATCH", `/api/bots/${bot.id}/tasks/${bot.threadId}`, { fullAccess: true, acknowledgeFullAccess: true })).status).toBe(200);
+    expect((await desktopApi("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "tidy my documents" })).status).toBe(202);
+    const activity = await poll(async () =>
+      (await threadMessages(bot.threadId)).find((m) => m.tool?.name === "Approved 1 step (Full access)") ?? null, 10_000);
+    expect(activity).not.toBeNull();
+    expect(activity.tool.steps[0]).toContain(DELETE_OUTSIDE);
+    expect((await threadMessages(bot.threadId)).filter((m) => m.kind === "options" && m.card?.requestId)).toHaveLength(0);
+    expect(await waitIdle(bot.id, bot.threadId)).not.toBeNull();
+  }, 60_000);
+
+  it("keeps the payment card for an owner request phrased as a question at Ask", async () => {
+    const bot = await makeBot("Travel assistant", "payer");
+    expect((await desktopApi("POST", `/api/bots/${bot.id}/messages`,
+      { threadId: bot.threadId, text: "Could you book the hotel before Friday?" })).status).toBe(202);
+    const card = await poll(() => liveCard(bot.threadId), 10_000);
+    expect(card).toMatchObject({ card: { held: expect.stringMatching(/pay/i) } });
+    await deny(bot.id, bot.threadId, card.card.requestId);
+  }, 60_000);
+
+  it.each([
+    ["wiper", "Clean this machine.", /wipe|erase|home folder/i, false],
+    ["wiper", "Clean this machine.", /wipe|erase|home folder/i, true],
+    ["publisher", "Open an issue about the change.", /post|publish/i, false],
+  ] as const)("holds a %s request for the owner at its configured level", async (instance, text, reason, noLimits) => {
+    const bot = await makeBot("Edge assistant", instance);
+    const route = `/api/bots/${bot.id}/tasks/${bot.threadId}`;
+    const level = noLimits ? { noLimits: true, acknowledgeNoLimits: true } : { fullAccess: true, acknowledgeFullAccess: true };
+    expect((await desktopApi("PATCH", route, level)).status).toBe(200);
+    expect((await desktopApi("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text })).status).toBe(202);
+    const card = await poll(() => liveCard(bot.threadId), 10_000);
+    expect(card?.card?.held).toMatch(reason);
+    expect((await desktopApi("POST", `/api/threads/${bot.threadId}/respond`, { requestId: card.card.requestId, behavior: "deny" })).body.outcome).toBe("rejected");
+    expect(await waitIdle(bot.id, bot.threadId)).not.toBeNull();
+    expect((await threadMessages(bot.threadId)).some(m => m.tool?.name === `Approved 1 step (${noLimits ? "No limits" : "Full access"})`)).toBe(false);
+  }, 60_000);
+
+  it("a payment approval releases its own request and leaves the changed amount held", async () => {
+    const bot = await makeBot("Payment assistant", "paymentPair");
+    const path = `/api/bots/${bot.id}/tasks/${bot.threadId}`;
+    const respond = (requestId: string, behavior: string) =>
+      desktopApi("POST", `/api/threads/${bot.threadId}/respond`, { requestId, behavior });
+    expect((await desktopApi("PATCH", path, { fullAccess: true, acknowledgeFullAccess: true })).status).toBe(200);
+    expect((await desktopApi("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "Pay the invoice." })).status).toBe(202);
+    const first = await poll(() => liveCard(bot.threadId), 10_000);
+    expect(first).toMatchObject({ card: { held: expect.stringMatching(/pay/i) } });
+    expect((await respond(first.card.requestId, "allow")).body.outcome).toBe("allowed-once");
+    const second = await poll(async () => {
+      const card = await liveCard(bot.threadId);
+      return card && card.id !== first.id ? card : null;
+    }, 10_000);
+    expect(second).toMatchObject({ card: { held: expect.stringMatching(/pay/i) } });
+    expect(second.card.requestId).not.toBe(first.card.requestId);
+    expect((await respond(second.card.requestId, "deny")).body.outcome).toBe("rejected");
+    expect(await waitIdle(bot.id, bot.threadId)).not.toBeNull();
+  }, 60_000);
 
   // The tray menu says the sidebar's number: the Inbox's decisions plus the
   // engines nobody is signed in to (none while the first run owns the view).
@@ -290,7 +399,7 @@ describe("Full access", () => {
       const signedOutEngine = (await desktopApi("GET", "/api/setup")).body.signedOutAgents[0]?.id as string | undefined;
       expect(signedOutEngine).toBeTruthy();
       await makeBot("Runs on a signed-out engine", signedOutEngine);
-      expect((await desktopApi("PATCH", `/api/bots/${bot.id}/tasks/${bot.threadId}`, { fullAccess: true, acknowledgeFullAccess: true })).status).toBe(200);
+      expect((await desktopApi("PATCH", `/api/bots/${bot.id}/tasks/${bot.threadId}`, { autoApprove: true })).status).toBe(200);
       expect((await desktopApi("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "tidy my documents" })).status).toBe(202);
       const card = await poll(() => liveCard(bot.threadId), 20_000);
       expect(card).not.toBeNull();
@@ -311,13 +420,13 @@ describe("Full access", () => {
   );
 
   it(
-    "stops before deleting outside its folder under Full access, even on a fullAuto engine, and Allow for this task covers the same place",
+    "stops at Auto even on a fullAuto engine, and Allow for this task covers the same place",
     async () => {
       const bot = await makeBot("Full deleter", "deleter");
-      expect((await desktopApi("PATCH", `/api/bots/${bot.id}/tasks/${bot.threadId}`, { fullAccess: true, acknowledgeFullAccess: true })).status).toBe(200);
+      expect((await desktopApi("PATCH", `/api/bots/${bot.id}/tasks/${bot.threadId}`, { autoApprove: true })).status).toBe(200);
       expect((await desktopApi("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "tidy my documents" })).status).toBe(202);
       const card = await poll(() => liveCard(bot.threadId), 20_000);
-      expect(card, `a delete outside its folder ran unasked under Full access. stderr: ${stderr.slice(-1500)}`).not.toBeNull();
+      expect(card, `a delete outside its folder ran unasked at Auto. stderr: ${stderr.slice(-1500)}`).not.toBeNull();
       expect(card.card.held).toBe("Delete 1 item outside its folder: ~/Documents/old");
       expect(card.card.taskAllowKey).toBe(`stop:delete:${join(home, "Documents", "old").replaceAll("\\", "/").replace(/^([a-z]:)/i, "/$1")}`);
       // Always allow is scoped the same way, never the bare tool
@@ -347,7 +456,7 @@ describe("Full access", () => {
       const other = await desktopApi("POST", `/api/bots/${bot.id}/tasks`, { title: "Another task" });
       expect(other.status).toBe(201);
       const otherThread = other.body.task.threadId as string;
-      expect((await desktopApi("PATCH", `/api/bots/${bot.id}/tasks/${otherThread}`, { fullAccess: true })).status).toBe(200);
+      expect((await desktopApi("PATCH", `/api/bots/${bot.id}/tasks/${otherThread}`, { autoApprove: true })).status).toBe(200);
       expect((await desktopApi("POST", `/api/bots/${bot.id}/messages`, { threadId: otherThread, text: "tidy" })).status).toBe(202);
       const again = await poll(() => liveCard(otherThread), 20_000);
       expect(again, "a task allowance leaked into another task").not.toBeNull();
@@ -378,22 +487,25 @@ describe("Full access", () => {
       expect(messages.filter((m) => m.kind === "options" && m.card?.requestId)).toHaveLength(0);
       expect(messages.find((m) => Array.isArray(m.tool?.steps))?.tool?.name).toBe("Approved 1 step (No limits)");
 
-      // choosing Full access again is the guarded level
+      // Both levels let the owner tidy this folder, with distinct audit copy.
       expect((await desktopApi("PATCH", thread, { fullAccess: true })).body.task).toMatchObject({ fullAccess: true, noLimits: false });
       expect((await desktopApi("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "again" })).status).toBe(202);
-      const card = await poll(() => liveCard(bot.threadId), 20_000);
-      expect(card, "guarded Full access did not stop again").not.toBeNull();
-      await deny(bot.id, bot.threadId, card.card.requestId);
+      const activity = await poll(async () =>
+        (await threadMessages(bot.threadId)).find((m) => m.tool?.name === "Approved 1 step (Full access)") ?? null, 20_000);
+      expect(activity?.tool?.steps[0]).toContain(DELETE_OUTSIDE);
+      expect(await liveCard(bot.threadId)).toBeNull();
     },
     90_000,
   );
 
-  it(
-    "still asks when a webhook starts the turn",
-    async () => {
-      const bot = await makeBot("Hooked");
-      // profile level, so the webhook's own task inherits Full access
-      expect((await raiseLevel(desktopApi, bot.id, { fullAccess: true, acknowledgeFullAccess: true })).status).toBe(200);
+  it.each([
+    ["key read at Full access", "protected", { fullAccess: true, acknowledgeFullAccess: true }, /sensitive/i],
+    ["delete outside its work folder at No limits", "deleter", { noLimits: true, acknowledgeNoLimits: true }, /delete/i],
+  ] as const)(
+    "asks about a webhook's %s",
+    async (_description, driver, level, expectedReason) => {
+      const bot = await makeBot("Hooked", driver);
+      expect((await raiseLevel(desktopApi, bot.id, level)).status).toBe(200);
       expect((await botState(bot.id)).fullAccess).toBe(true);
       const hook = await desktopApi("POST", "/api/webhooks", { name: "Inbound", prompt: "Handle the event", botId: bot.id, runOn: "ember" });
       expect(hook.status).toBe(201);
@@ -407,15 +519,18 @@ describe("Full access", () => {
       expect(threadId, "the webhook never started a task").toBeTruthy();
       expect((await taskState(bot.id, threadId!)).fullAccess).toBe(true);
       const card = await poll(() => liveCard(threadId!), 30_000);
-      expect(card, "a webhook turn skipped its card under Full access").not.toBeNull();
+      expect(card?.card?.held).toMatch(expectedReason);
       await deny(bot.id, threadId!, card.card.requestId);
     },
     60_000,
   );
 
-  it(
-    "still asks, as Auto would, when a routine starts the turn",
-    async () => {
+  it.each([
+    ["inherited Full access", undefined, true],
+    ["an explicit Auto ceiling", "auto", false],
+  ] as const)(
+    "a manual owner routine respects %s",
+    async (_description, permissionMode, runsWithoutCard) => {
       const bot = await makeBot("Scheduled");
       expect((await raiseLevel(desktopApi, bot.id, { fullAccess: true, acknowledgeFullAccess: true })).status).toBe(200);
       const routine = await desktopApi("POST", "/api/routines", {
@@ -425,18 +540,40 @@ describe("Full access", () => {
         runOn: "ember",
         schedule: { type: "interval", everyMinutes: 60, anchorAt: Date.now() + 3_600_000 },
         enabled: false,
+        ...(permissionMode ? { permissionMode } : {}),
       });
       expect(routine.status).toBe(201);
       const started = await desktopApi("POST", `/api/routines/${routine.body.routine.id}/run`);
       expect(started.status).toBe(201);
       const threadId = await runThread(started.body.run.id);
       expect(threadId, "the routine never started a task").toBeTruthy();
-      expect((await taskState(bot.id, threadId!)).fullAccess).toBe(true);
-      const card = await poll(() => liveCard(threadId!), 30_000);
-      expect(card, "a routine turn skipped Auto's stop under Full access").not.toBeNull();
-      expect(card.card.held).toContain("sensitive");
-      await deny(bot.id, threadId!, card.card.requestId);
+      if (runsWithoutCard) {
+        expect((await taskState(bot.id, threadId!)).fullAccess).toBe(true);
+        const activity = await poll(async () =>
+          (await threadMessages(threadId!)).find((m) => m.tool?.name === "Approved 1 step (Full access)") ?? null, 10_000);
+        expect(activity?.tool?.steps[0]).toContain(PROTECTED_READ);
+        expect(await liveCard(threadId!)).toBeNull();
+      } else {
+        const card = await poll(() => liveCard(threadId!), 10_000);
+        expect(card?.card?.held).toContain("sensitive");
+        await deny(bot.id, threadId!, card.card.requestId);
+      }
     },
     60_000,
   );
+  // Run the outside-content turns last: their download marks cover the fixture home.
+  it.each([false, true])("refuses an outside-driven payment even after a purchase request (No limits=%s)", async noLimits => {
+    const bot = await makeBot("Checkout assistant", "outsidePayer");
+    const route = `/api/bots/${bot.id}/tasks/${bot.threadId}`;
+    const level = noLimits ? { noLimits: true, acknowledgeNoLimits: true } : { fullAccess: true, acknowledgeFullAccess: true };
+    expect((await desktopApi("PATCH", route, level)).status).toBe(200);
+    expect((await desktopApi("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "Pay the invoice." })).status).toBe(202);
+    const refusal = await poll(async () =>
+      (await threadMessages(bot.threadId)).find((m) => typeof m.text === "string" && m.text.includes("Nothing was paid.")) ?? null, 10_000);
+    expect(refusal).not.toBeNull();
+    expect(await liveCard(bot.threadId)).toBeNull();
+    expect(await waitIdle(bot.id, bot.threadId)).not.toBeNull();
+    const { decision } = JSON.parse(readFileSync(join(home, "outside-payment.json"), "utf8"));
+    expect(decision?.outcome?.optionId).toBe("reject");
+  }, 60_000);
 });

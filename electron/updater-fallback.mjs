@@ -34,7 +34,8 @@ export function createGithubFallbackFeed(autoUpdater, { resolve = resolveLatestR
     async activate() {
       const feed = await resolve();
       if (!feed) return false;
-      autoUpdater.setFeedURL({ provider: "generic", url: feed.url });
+      // One range per request, as for the ring feed (updater-rings.mjs): the multi-range path reports no progress.
+      autoUpdater.setFeedURL({ provider: "generic", url: feed.url, useMultipleRangeRequest: false });
       switched = true;
       log(`Update check fell back to the latest release lookup (tag ${feed.tag})`);
       return true;

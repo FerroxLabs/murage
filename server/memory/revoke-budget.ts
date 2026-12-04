@@ -150,6 +150,8 @@ let lastCommitRows = 0;
 let txStartChanges: number | null = null;
 /** Test only: what the previous commit is taken to have cost (a forced misestimate). */
 export function setRevokeLastCommitForTest(bytes: number): void { lastCommitBytes = bytes; }
+/** The closing commits the wall-clock window still holds (closing-batch-1022.test.ts VACPACE-TRIM). */
+export function revokeClosingWindowForTest(): number { return idleClosingDone.length; }
 /** The most rows one drain commit is capped at in the pace (MurageMain: the smallest cap whose M1 stays under 86 min). The marker may run
  * past a cap by its step reserve, so one commit changes at most REVOKE_PACE_COMMIT_ROWS + MARKER_STEP_RESERVE rows: at most that x 2W
  * bytes past its bound when P is wrong. Tests may change it. */
@@ -181,7 +183,14 @@ let closingBudget = false;
  * b-tree interior and cursor whatever its marks, plus several leaves a mark, so the log a mark falls only as the marks a commit grow; at the
  * field's ~3 marks a commit, 12 slices cut the log a mark about 2x on a long walk (4 and 6 cut less on the short one); past ~16 slices a commit holds no more marks.
  * The thread is held up to 12 x 8 ms only while no turn is live; a turn's next slice is the live half (TURN). */
-export const REVOKE_IDLE_CLOSING = { batch: 12, bytesPerMinute: 4_600_000 };
+/** q1025-vacpace (MAIN-RULING 2026-12-03T23:46:50Z, the 05io idle bar 4 MiB/min of the app's disk writes, graded from 5 s windows up): on the
+ * owner's copy this walk is a real one-time backlog (~800k frontier nodes, ~30k pending rows left by 1.0.24) and it was the idle writer: 4.6 MB
+ * of log bunched at the start of each window, then copied once more by its own checkpoint (~10 MB a minute on disk). It now takes the
+ * hand-back's small steps (root-set-compaction.ts VACUUM_STEP_PAGES): one 8 ms slice a commit (batch 1) and 256 KiB of log a minute, spread
+ * evenly (revokeClosingWaitMs: each commit waits its own share of the minute), and at most `rows` changes a commit (budgetedMarkerSlice and revokePaceRows): any 5 s
+ * holds the budget's twelfth and one small commit, which the 05io rule scales x12 and the copy doubles (2 x budget + 24 x commit <= 4 MiB;
+ * closing-batch-1022.test.ts VACPACE-05IO: at 512 changes a commit the 05b walk made a 144,200-byte commit, over its 131,072-byte bound). */
+export const REVOKE_IDLE_CLOSING = { batch: 1, rows: 8, bytesPerMinute: 256 * 1024 };
 /** MAIN-RULING 2026-11-25T17:44:19Z CLOSING-1022 (option 3, on top of the batch): idle closing work is PACED to a wall-clock byte budget,
  * REVOKE_IDLE_CLOSING.bytesPerMinute of its own commits' log in any minute (V8 reversed for idle closing only). Each idle closing COMMIT's
  * own bytes (what endRevokeMeasure measured, else rows x the ceiling) stay in a 61 s window; the next idle closing transaction starts only
@@ -208,7 +217,11 @@ export function revokeIdleClosingWaitMs(now: number = clock()): number { return 
 export function revokeClosingWaitMs(now: number = clock()): number {
   const budget = idleClosing ? REVOKE_IDLE_CLOSING.bytesPerMinute : REVOKE_LIVE_CLOSING.bytesPerMinute;
   if (!wallClosing || !(budget > 0) || !Number.isFinite(budget)) return 0;
+  // q1025-vacpace: idle closing steps are spread evenly, never bunched: the next one starts once the last one's bytes are paid at the budget's rate.
+  // The window is trimmed on idle minutes too (ASTRA r6), so hours of idle catch-up never leave the next live tick a backlog of stale commits to drop
+  const last = idleClosingDone[idleClosingDone.length - 1];
   while (idleClosingDone.length && idleClosingDone[0].at <= now - IDLE_CLOSING_WINDOW_MS) idleClosingSpent -= idleClosingDone.shift()!.bytes;
+  if (idleClosing) return last ? Math.max(0, Math.ceil(last.at + last.bytes * 60_000 / budget - now)) : 0;
   if (idleClosingDone.length === 0) return 0;
   let need = 0;
   for (const done of idleClosingDone) need = Math.max(need, done.bytes);
@@ -618,7 +631,8 @@ function resetCopiedLogFenced(db: DatabaseSync, salt: string, mxFrame: number, t
  * pace does not admit it (the runner then waits revokeWriteWaitMs(revokeSliceNeed)). */
 export function revokePaceRows(db: DatabaseSync, now: number = clock()): number {
   trim(now); settleCopies(db, now);
-  return paceAdmits() ? Math.max(0, REVOKE_PACE_COMMIT.rows - txRows(db)) : 0;
+  // q1025-vacpace: an idle closing minute's job steps and late builds take the same small step as its marker slices
+  return paceAdmits() ? Math.max(0, (idleClosing ? REVOKE_IDLE_CLOSING.rows : REVOKE_PACE_COMMIT.rows) - txRows(db)) : 0;
 }
 /** Charges `changed` rows a runner job step or late build wrote in the rows x C ledger, now, tagged with the drain-owned transaction (its
  * COMMIT dates them again). The pace charges them, measured, at that COMMIT (endRevokeMeasure). */
@@ -688,7 +702,8 @@ export function budgetedMarkerSlice(db: DatabaseSync, rows: number, ms: number, 
   if (opts.only === undefined) {
     settleCopies(db, now);
     if (!paceAdmits()) { revokeWriteMeter.paceWaits++; return "budget"; }
-    const left = Math.max(REVOKE_PACE_COMMIT.rows * revokeIdleClosingBatch(), headFlipCost(db) - MARKER_STEP_RESERVE) - txRows(db);
+    // q1025-vacpace: an idle closing commit is the hand-back's small step (REVOKE_IDLE_CLOSING.rows changes; a waiting flip still gets its whole commit)
+    const left = Math.max(idleClosing ? REVOKE_IDLE_CLOSING.rows : REVOKE_PACE_COMMIT.rows * revokeIdleClosingBatch(), headFlipCost(db) - MARKER_STEP_RESERVE) - txRows(db);
     room = Math.min(room, MARKER_STEP_RESERVE + Math.max(0, left));
   }
   const before = totalChanges(db);

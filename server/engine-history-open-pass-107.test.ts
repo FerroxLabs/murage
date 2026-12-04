@@ -73,7 +73,7 @@ function world() {
   databases.push(db);
   const events: string[] = [];
   const deletions = new ConversationDeletions({
-    dataDir: data, database: () => db, retryDelaysMs: [],
+    dataDir: data, database: () => db,
     pauseBackgroundRuns: async (engines) => { events.push(`pause ${engines.join(",")}`); return () => events.push("unpause"); },
     holdHomes: async (homes) => { events.push(`hold ${homes.length}`); return { release: () => events.push("release"), skipped: [] }; },
   });

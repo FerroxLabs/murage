@@ -216,6 +216,12 @@ export function memoVersion(name: string, db?: DatabaseSync): number {
   state.lastKey = key; state.lastId = ++issued;
   return state.lastId;
 }
+/** Moves the table-backed memo `name` forward for every handle of this process, as a watched write does: for a writer whose row the
+ * memo's answer reads but its triggers do not watch (revoke-marker.ts QUARANTINE_LOW). Another connection sees the commit itself. */
+export function moveTableMemo(name: string): void {
+  if (!MEMO_TABLES[name]) throw new Error(`moveTableMemo: ${name} has no tables`);
+  ++processCounter;
+}
 const codeVersions = new Map<string, number>();
 /** Shim only: moves the code-only counter `name` forward (the stand-in for a lane W TEMP trigger bump where the writer is code). */
 export function bumpMemoVersion(name: string): void {

@@ -162,6 +162,16 @@ describe("createSseReader (review L7: idle timeout and per-event cap)", () => {
     expect(events).toEqual([{ event: "endpoint", data: "/m?id=1" }, { event: "message", data: "a\nb" }]);
     expect(failure).toMatchObject({ code: "closed" });
   });
+  it("a CR ending one chunk and the LF opening the next are one line terminator, not a blank line", async () => {
+    const { events, failure } = await read(["data: a\r", "\ndata: b\r\n\r\n"]);
+    expect(events).toEqual([{ event: "message", data: "a\nb" }]);
+    expect(failure).toMatchObject({ code: "closed" });
+  });
+  it("a last data line with no terminator before the stream ends still reaches its event", async () => {
+    const { events, failure } = await read(["data: first\n\ndata: last"]);
+    expect(events).toEqual([{ event: "message", data: "first" }, { event: "message", data: "last" }]);
+    expect(failure).toMatchObject({ code: "closed" });
+  });
   // MAIN-RULING cause22-no-transport-caps: no per-event size cap in the reader (these rows used to assert event-too-large at 1024
   // bytes). Sizes stay under the release budget's own 1 MiB event mark of a non-owner read (memory/upstream-reader.ts, not this lane).
   it("reads one large event whole, in pieces or as a single long line", async () => {
