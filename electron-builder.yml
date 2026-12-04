@@ -61,6 +61,8 @@ files:
   - shared/windows-signed-pe.mjs
   - shared/provider-secret-mask.mjs
   - shared/update-candidate.mjs
+  - shared/rings-manifest.mjs
+  - shared/kill-switch-ids.mjs
   - shared/backup-capture-failure.mjs
   - shared/backup-progress.mjs
   - shared/backup-space.mjs
@@ -74,6 +76,7 @@ files:
   - shared/spawned-proxies.mjs
   - shared/win-hide-child-process.mjs
   - shared/win-hide-child-process.cjs
+  - shared/configured-value-redaction.cjs
   # Keep the preload inside ASAR even when its source also ships outside.
   - from: dist-server/shared
     to: shared
@@ -196,12 +199,8 @@ extraResources:
     filter:
       - "**/*"
       - "!development-public-key.json"
-  # A FileMatcher skips its root node_modules directory; copy this staged
-  # runtime as its own resource root so nested dependencies remain intact.
-  - from: dist-server/node_modules
-    to: server/node_modules
-    filter:
-      - "**/*"
+  # dist-server/node_modules is copied per platform (mac:, win:, linux: below)
+  # so each package drops the native binaries it can never load.
   # The shipped skill catalog installSkillFromLibrary reads every time someone
   # hires a bot or a team. 67 MB / 4,411 files verbatim, ~20 MB compressed in
   # each artifact. Without it MURAGE_SKILL_LIBRARY points at an absent
@@ -237,6 +236,10 @@ mac:
     - target: zip
       arch: [arm64, x64]
   icon: build/icon.icns
+  # Electron 45 (from 44) is built for macOS 13. This writes the app's
+  # LSMinimumSystemVersion, and offline-update-metadata.mjs carries the same
+  # floor into latest-mac.yml so older Macs are never offered this update.
+  minimumSystemVersion: "13.0"
   category: public.app-category.productivity
   hardenedRuntime: true
   gatekeeperAssess: false
@@ -249,6 +252,21 @@ mac:
     - '/Contents/Resources/signal-runtime/jre(?:/|$)'
   # the dictation helper is a signed background app — Windows and Linux never see it
   extraResources:
+    # A FileMatcher skips its root node_modules directory; copy this staged
+    # runtime as its own resource root so nested dependencies remain intact.
+    # Dropped (DESIGN-WINPACK-1025 Step 1): onnxruntime and sharp binaries for
+    # other platforms and arches, type declarations, and .turbo build logs.
+    # Licence files are never matched by these patterns. @types packages keep
+    # their package.json and licence: the WhatsApp inventory check walks them.
+    - from: dist-server/node_modules
+      to: server/node_modules
+      filter:
+        - "**/*"
+        - "!onnxruntime-node/bin/napi-v6/!(darwin)/**"
+        - "!onnxruntime-node/bin/napi-v6/darwin/!(${arch})/**"
+        - "!@img/sharp-!(darwin-${arch}|libvips-darwin-${arch})/**"
+        - "!**/*.d.{ts,cts,mts}"
+        - "!**/.turbo/**"
     # The beforePack hook removes these entries when pin.g0 is null.
     - from: dist-native/signal-runtime/darwin-${arch}
       to: signal-runtime
@@ -331,6 +349,21 @@ win:
       arch: x64
   icon: build/icon.ico
   extraResources:
+    # A FileMatcher skips its root node_modules directory; copy this staged
+    # runtime as its own resource root so nested dependencies remain intact.
+    # Dropped (DESIGN-WINPACK-1025 Step 1): onnxruntime and sharp binaries for
+    # other platforms and arches, type declarations, and .turbo build logs.
+    # Licence files are never matched by these patterns. @types packages keep
+    # their package.json and licence: the WhatsApp inventory check walks them.
+    - from: dist-server/node_modules
+      to: server/node_modules
+      filter:
+        - "**/*"
+        - "!onnxruntime-node/bin/napi-v6/!(win32)/**"
+        - "!onnxruntime-node/bin/napi-v6/win32/!(${arch})/**"
+        - "!@img/sharp-!(win32-${arch}|libvips-win32-${arch})/**"
+        - "!**/*.d.{ts,cts,mts}"
+        - "!**/.turbo/**"
     # Windows computer-use driver (DESIGN 1022-cua-windows D2): exactly two per-file entries, never the folder: a folder
     # copy is re-signed with Murage's certificate under forceCodeSigning and breaks the pinned bytes.
     - from: dist-native/cua-win32-x64/cua-driver.exe
@@ -432,7 +465,9 @@ win:
   # publisherName must match the certificate subject EXACTLY. Trusted Signing
   # issues short-lived (3-day) certificates that rotate constantly, but the
   # subject CN stays stable, which is the part electron-updater checks:
-  #   CN="Ferrox Labs, LLC", O="Ferrox Labs, LLC", L=Austin, S=Texas, C=US
+  #   CN="Ferrox Labs, LLC", O="Ferrox Labs, LLC"
+  # The certificate's locality fields are not checked and are not the company
+  # address: Ferrox Labs, LLC is a Florida LLC in Miami.
   # If that subject ever changes, list BOTH the old and new names here or every
   # already-installed user is stranded on a dead update channel.
   # publisherName lives ONLY inside azureSignOptions — electron-builder 26
@@ -483,6 +518,21 @@ linux:
   # The reviewed x64 CLI runtime is staged before packaging and remains
   # outside ASAR so executable modes and adjacent sidecars are preserved.
   extraResources:
+    # A FileMatcher skips its root node_modules directory; copy this staged
+    # runtime as its own resource root so nested dependencies remain intact.
+    # Dropped (DESIGN-WINPACK-1025 Step 1): onnxruntime and sharp binaries for
+    # other platforms and arches, type declarations, and .turbo build logs.
+    # Licence files are never matched by these patterns. @types packages keep
+    # their package.json and licence: the WhatsApp inventory check walks them.
+    - from: dist-server/node_modules
+      to: server/node_modules
+      filter:
+        - "**/*"
+        - "!onnxruntime-node/bin/napi-v6/!(linux)/**"
+        - "!onnxruntime-node/bin/napi-v6/linux/!(${arch})/**"
+        - "!@img/sharp-!(linux-${arch}|libvips-linux-${arch})/**"
+        - "!**/*.d.{ts,cts,mts}"
+        - "!**/.turbo/**"
     # The beforePack hook removes this entry when pin.g0 is null.
     - from: dist-native/signal-runtime/linux-x64
       to: signal-runtime
@@ -529,7 +579,7 @@ linux:
       Comment: Your own team of AI bots, in a chat app
       Keywords: AI;Agents;Chat;Productivity;
       Actions: new-chief;needs-you;pause;
-    # electron-builder 26.15.3: desktopActions is a sibling of entry.
+    # electron-builder 26.18.0 (as 26.15.3): desktopActions is a sibling of entry.
     # beforePack generates Exec from the target's main entry (AppRun for
     # AppImage, the installed absolute executable for deb), plus the task id.
     desktopActions:

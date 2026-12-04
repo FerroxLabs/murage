@@ -6,7 +6,6 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database } from "../database.ts";
 import * as walMaintenance from "../wal-maintenance.ts";
-import * as searchIndex from "../message-search-index.ts";
 import * as handles from "../test-handle-registry.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 import { botRowOf, botViewer } from "../bot-read.ts";
@@ -248,11 +247,10 @@ it("F7-COPY: recall and checkpoint source readers cannot recover an excluded own
 async function restoreSnapshot(snapshot: string, file: string): Promise<void> {
   // The search worker reads this file through a read-only connection, and a read-only last closer cannot checkpoint or
   // remove the WAL. It leaves first, so the checkpointer's read-write connection is the last one to close.
-  expect(await searchIndex.stopSearchIndex()).toBe(true);
   closeDatabase();
   // Close every registered connection, including the message writer, before replacing its SQLite file.
   await handles.settleTestHandles(DATA_DIR);
-  expect(await Promise.all([walMaintenance.stopWalMaintenance(), searchIndex.stopSearchIndex()])).toEqual([true, true]);
+  expect(await walMaintenance.stopWalMaintenance()).toBe(true);
   // Shutdown precondition, never a cleanup: a WAL left behind would be replayed onto the snapshot.
   expect(existsSync(`${file}-wal`) || existsSync(`${file}-shm`)).toBe(false);
   fs.copyFileSync(snapshot, file);
@@ -263,7 +261,6 @@ it("F7-RESTORE waits for all fixture handles before copying the snapshot", async
   const closed = new Promise<void>(resolve => { release = resolve; });
   const settle = vi.spyOn(handles, "settleTestHandles").mockReturnValueOnce(closed);
   vi.spyOn(walMaintenance, "stopWalMaintenance").mockResolvedValue(true);
-  vi.spyOn(searchIndex, "stopSearchIndex").mockResolvedValue(true);
   const copy = vi.spyOn(fs, "copyFileSync").mockImplementation(() => undefined);
   const restoring = restoreSnapshot(join(DATA_DIR, "order-snapshot.sqlite"), join(DATA_DIR, "order-restored.sqlite"));
   try {
@@ -280,7 +277,6 @@ it("F7-RESTORE waits for all fixture handles before copying the snapshot", async
 it("F7-RESTORE refuses to copy over a WAL that shutdown left behind, and does not delete it", async () => {
   vi.spyOn(handles, "settleTestHandles").mockResolvedValue(undefined);
   vi.spyOn(walMaintenance, "stopWalMaintenance").mockResolvedValue(true);
-  vi.spyOn(searchIndex, "stopSearchIndex").mockResolvedValue(true);
   const copy = vi.spyOn(fs, "copyFileSync").mockImplementation(() => undefined);
   const target = join(DATA_DIR, "leftover-restored.sqlite");
   try {
@@ -308,24 +304,6 @@ it("F7-RESTORE mechanism: only a read-write last closer removes the WAL", () => 
   };
   expect(leftover(true)).toBe(true);
   expect(leftover(false)).toBe(false);
-});
-
-it("F7-RESTORE: the search worker's read-only source reader has left before the server connection closes", async () => {
-  const db = database(), file = String(db.prepare("PRAGMA database_list").all().find(r => r.name === "main")!.file);
-  row("order");
-  const snapshot = join(DATA_DIR, "f7-order-snapshot.sqlite");
-  await backup(db, snapshot);
-  const events: string[] = [];
-  const stopSearch = searchIndex.stopSearchIndex, stopWal = walMaintenance.stopWalMaintenance;
-  vi.spyOn(searchIndex, "stopSearchIndex").mockImplementation(async () => {
-    events.push("search-stop"); const left = await stopSearch(); events.push(`search-left:${left}`); return left;
-  });
-  // closeDatabase asks the checkpointer to leave immediately after it closes the server connection.
-  vi.spyOn(walMaintenance, "stopWalMaintenance").mockImplementation((...args) => { events.push("server-closed"); return stopWal(...args); });
-  await restoreSnapshot(snapshot, file);
-  expect(events.slice(0, 3)).toEqual(["search-stop", "search-left:true", "server-closed"]);
-  expect(existsSync(`${file}-wal`) || existsSync(`${file}-shm`)).toBe(false);
-  expect(database().prepare("SELECT id FROM messages WHERE thread_id=?").all(thread).map(r => r.id)).toEqual(["order"]);
 });
 
 it("F7-RESTORE: SQLite backup restores exclusions and source epochs before reader reuse", async () => {

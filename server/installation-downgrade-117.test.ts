@@ -18,7 +18,6 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import { APPROVAL_OBJECTS } from "./decision/records.ts";
 import { DATA_DIR } from "./config.ts";
 import { closeDatabase, database } from "./database.ts";
-import { stopSearchIndex } from "./message-search-index.ts";
 import { stopWalMaintenance } from "./wal-maintenance.ts";
 import { clearRetainedContextForAmbiguousAttempts, checkPhoneCallsForDowngrade, downgradeInstallationMemorySchema, preservePhoneCallsForDowngrade, removeDataDirNamesAfter102 } from "./installation-memory-downgrade.ts";
 import { downgradeDelegationPacks } from "./installation-app-schema-downgrade.ts";
@@ -51,7 +50,6 @@ const objectNames = (file: string) => {
 /** Join the workers closeDatabase() asks to stop, then prove the offline file has no sidecars before a byte-for-byte tree read. */
 async function quiesce(dir: string) {
   // Search now owns a read-only messages connection (5d5a791f19). Join it as well as the checkpointer.
-  expect(await stopSearchIndex()).toBe(true);
   expect(await stopWalMaintenance()).toBe(true);
   // A read-only last closer can leave sidecars. Checkpoint/close folds them without deleting files.
   const checkpoint = new DatabaseSync(join(dir, "messages.db"));

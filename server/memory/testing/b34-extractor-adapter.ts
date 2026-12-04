@@ -10,7 +10,8 @@
 // budget deferral, indexing and dispatch.
 //
 // Memory arises only from turns sent through ctx.send; setup HTTP goes
-// through ctx.setup; the database is only read. Canaries appear only in
+// through ctx.setup; the database is only read, except one Q13 fixture write
+// (an unrelated source made due for another limit, see runQ13). Canaries appear only in
 // distilled fact text, never in a sent message (lane-5/CLAUDE4-ADAPTER-HANDOFF.md
 // note 2). Check details carry identifiers, counts and states only.
 //
@@ -21,6 +22,11 @@ import { MEMORY_REFERENCE_CLOSE, MEMORY_REFERENCE_OPEN, MEMORY_REFERENCE_PREAMBL
 import type { AdapterArtifactsFor, AdapterRecordRef, B34Adapter, B34AdapterContext, Bot, Dump } from "./b34-adapter-types.ts";
 import { B34_EXTRACTOR_INSTANCE_ID, B34_Q03, B34_Q13, b34Sha256, readB34ExtractorLedger, type B34LedgerEntry, type B34RuleId } from "./b34-scripted-extractor.ts";
 import { OWNER_FIRST_MAX_DEFER_MS } from "../../owner-first.ts";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 /** A captured source's extraction asks the owner-first gate first (worker-controller.ts completedSource): on an overloaded computer,
  * a loaded CI runner included, it waits up to OWNER_FIRST_MAX_DEFER_MS before its consolidation intent exists, and the idle
@@ -37,6 +43,33 @@ export const B34_EXTRACTOR_INSTRUMENTATION = [
   `const b34Extractor=await import(${JSON.stringify(EXTRACTOR_MODULE_URL)});`,
   "await b34Extractor.installB34ScriptedExtractor();",
 ].join("\n");
+
+/** Q13 only: the server records every job id the controller is asked to run from a completed source, with whether it runs as the
+ * owner's own request (worker-controller.ts completedSource(jobId, owner); a build before the owner path has completedSource(jobId)).
+ * Observation only: the run is unchanged. */
+const Q13_SOURCE_RUNS = join(tmpdir(), `b34-q13-source-runs-${randomUUID()}.log`);
+const B34_Q13_INSTRUMENTATION = [
+  B34_EXTRACTOR_INSTRUMENTATION,
+  `const {appendFileSync}=await import("node:fs");globalThis.__b34SourceRun=(jobId,owner)=>appendFileSync(${JSON.stringify(Q13_SOURCE_RUNS)},jobId+" "+(owner?1:0)+"\\n");`,
+  "const {registerHooks}=await import('node:module');",
+  "registerHooks({load(url,context,next){const loaded=next(url,context);if(!url.endsWith('/server/memory/worker-controller.ts'))return loaded;",
+  "  const source=String(loaded.source),anchor=/completedSource\\(jobId:string(,owner=false)?\\)\\{/;",
+  "  if(!anchor.test(source))throw new Error('source-run probe anchor moved');",
+  "  return {...loaded,source:source.replace(anchor,match=>match+'globalThis.__b34SourceRun?.(jobId,arguments[1]===true);')};}});",
+].join("\n");
+/** Q13 terminal roll only (q1025-nightlyfix4 (D), the macOS nightly's order made deterministic): while the hold file exists the controller's
+ * checkpoint roll answers "gate closed" (worker-controller.ts refreshCheckpoint's own null), as it does under a held turn on a slow runner,
+ * so the owner statement's owed checkpoint is still unrolled when its reply ends the turn and the turn-end roll (terminal.ts) covers it. */
+const Q13_ROLL_HOLD = join(tmpdir(), `b34-q13-roll-hold-${randomUUID()}`);
+const B34_Q13_TERMINAL_ROLL_INSTRUMENTATION = [
+  B34_Q13_INSTRUMENTATION,
+  `const {existsSync:b34HoldExists}=await import("node:fs");globalThis.__b34RollHold=()=>b34HoldExists(${JSON.stringify(Q13_ROLL_HOLD)});`,
+  "registerHooks({load(url,context,next){const loaded=next(url,context);if(!url.endsWith('/server/memory/worker-controller.ts'))return loaded;",
+  "  const source=String(loaded.source),anchor=/private refreshCheckpoint\\(jobId:string,startingOnly=false,[^)]*\\)[^{]*\\{/;",
+  "  if(!anchor.test(source))throw new Error('roll-hold anchor moved');",
+  "  return {...loaded,source:source.replace(anchor,match=>match+'if(globalThis.__b34RollHold?.())return null;')};}});",
+].join("\n");
+const sourceRuns = () => existsSync(Q13_SOURCE_RUNS) ? readFileSync(Q13_SOURCE_RUNS, "utf8").split("\n").filter(Boolean).map(line => { const [jobId, owner] = line.split(" "); return { jobId, owner: owner === "1" }; }) : [];
 
 /** Room for every turn's extraction and grounding. The defaults are 6 calls per minute and a
  * 60000 daily output allowance; extraction reserves 2000 and grounding 64. */
@@ -192,6 +225,17 @@ async function stallDetail(ctx: B34AdapterContext, botId: string, threadId: stri
       return row ? code(row.s) : "none";
     });
     await part("in", () => { const intent = intentFor(ctx, source.id); return intent ? `${code(intent.status)}/${code(intent.reason)}` : "none"; });
+    // in=none: the learning hook runs only on a checkpoint publication; say where the job's debt stands and what the message's send left
+    await part("cd", () => {
+      if (jobId === undefined) return "nojob";
+      const row = one(ctx, "SELECT subject_id,json_extract(intent,'$.disposition') AS d FROM memory_scope_bindings WHERE id=?", `checkpoint-debt:${jobId}`);
+      return row ? `${code(row.subject_id)}/${code(row.d)}` : "none";
+    });
+    await part("sa", () => {
+      const rows = all(ctx, `SELECT a.phase,a.delivery,a.terminal_outcome,e.reason FROM memory_sources s JOIN send_attempts a ON a.thread_id=s.thread_id AND a.message_id=s.message_id
+        LEFT JOIN send_replay_exclusions e ON e.thread_id=a.thread_id AND e.message_id=a.message_id WHERE s.id=? AND s.revision=?`, source.id, source.revision);
+      return rows.slice(0, 2).map(row => `${code(row.phase)}/${code(row.delivery)}/${code(row.terminal_outcome)}/${code(row.reason)}`).join(",") || "none";
+    });
     await part("rev", () => { const row = one(ctx, "SELECT revision,state FROM memory_sources WHERE id=?", source.id); return `${source.revision}/${row ? `${code(row.revision)}/${code(row.state)}` : "none"}`; });
   }
   await part("ci", () => all(ctx, "SELECT subject_id,json_extract(intent,'$.status') AS s,count(*) AS n FROM memory_scope_bindings WHERE subject_type='system' AND subject_id IN ('consolidation','consolidation-pending') GROUP BY 1,2")
@@ -359,24 +403,41 @@ async function runQ03(ctx: B34AdapterContext): Promise<AdapterArtifactsFor<"Q03"
   };
 }
 
-async function runQ13(ctx: B34AdapterContext): Promise<AdapterArtifactsFor<"Q13">> {
+async function runQ13(ctx: B34AdapterContext, rollHold?: string): Promise<AdapterArtifactsFor<"Q13">> {
   const day = utcDay();
   const model = await verificationModel(ctx);
   // Processing budget exhausted through owner learning settings: zero calls per minute (learning-policy.ts:8; extract.ts:86).
   await selectExtractor(ctx, { ...OPEN_BUDGET, callsPerMinute: 0 }, "exhausted-budget-configured", "budget-limited");
   const bot = await createBot(ctx, "B34 Q13 budget", model);
+  // Created first so the question and follow-up tasks keep their active-thread order below.
+  const unrelatedTask = await createTask(ctx, bot, "B34 Q13 unrelated note");
   const questionTask = await createTask(ctx, bot, "B34 Q13 schedule question");
   const followUpTask = await createTask(ctx, bot, "B34 Q13 schedule follow-up");
 
   // bot.threadId and questionTask are not the active thread (each later createTask activates, store.ts:2092,2102-2105).
+  if (rollHold) writeFileSync(rollHold, "");
   await sendToTask(ctx, bot, B34_Q13.statement, bot.threadId, "Q13 owner statement turn settled on its thread");
   const source = await waitSource(ctx, "Q13 owner statement captured", bot.threadId, B34_Q13.statement);
+  if (rollHold) {
+    // the turn has ended under the hold: the statement's job is published only if the turn-end roll covered it
+    const job = one(ctx, "SELECT id FROM memory_jobs WHERE source_id=? AND source_revision=? AND stage='capture' ORDER BY rowid DESC LIMIT 1", source.id, source.revision);
+    const published = job !== undefined && one(ctx, "SELECT 1 AS n FROM memory_checkpoint_publications WHERE job_id=?", String(job.id)) !== undefined;
+    rmSync(rollHold, { force: true });
+    ctx.check("q13-turn-end-roll-covered-statement", published, published ? undefined : `statement job ${String(job?.id)} not published by the turn-end roll`);
+  }
   const stall = () => stallDetail(ctx, bot.id, bot.threadId, source);
   const deferred = await stalled(ctx, "Q13 consolidation deferred", () => {
     if (!captureComplete(ctx, source)) return undefined;
     const intent = intentFor(ctx, source.id);
     return intent && intent.status !== "running" && intent.status !== "partial" ? intent : undefined;
   }, OWNER_FIRST_WAIT_MS, stall);
+  // A second owner source, deferred like the statement; just before the restore it is made due for ANOTHER limit (below).
+  await sendToTask(ctx, bot, B34_Q13.unrelated, unrelatedTask, "Q13 unrelated note turn settled on its task");
+  const unrelated = await waitSource(ctx, "Q13 unrelated note captured", unrelatedTask, B34_Q13.unrelated);
+  await stalled(ctx, "Q13 unrelated note captured complete", () => captureComplete(ctx, unrelated) ? true : undefined, OWNER_FIRST_WAIT_MS, stall);
+  // A build without the held-completion fix (worker-controller.ts failed()) can lose this run before it writes any intent; the
+  // fixture write below then supplies the same due row, so such a build is judged by what the save runs, not stopped here.
+  const unrelatedDeferred = await ctx.until("Q13 unrelated note deferred", () => intentFor(ctx, unrelated.id)?.status === "deferred" ? true : undefined, OWNER_FIRST_WAIT_MS).catch(() => false);
   const whileDeferred = await memoryStatus(ctx);
   const retryAfter = Number(deferred.retryAfter), updatedAt = Number(deferred.updatedAt);
   ctx.check("budget-deferral-recorded", deferred.status === "deferred" && deferred.reason === "budget-exhausted"
@@ -403,11 +464,40 @@ async function runQ13(ctx: B34AdapterContext): Promise<AdapterArtifactsFor<"Q13"
   await stalled(ctx, "Q13 no consolidation running before restore", () => pendingConsolidations(ctx, "running") === 0 ? true : undefined, 20_000, stall);
   const learningRevision = Number((await memoryStatus(ctx))?.learning?.revision);
   if (!Number.isSafeInteger(learningRevision)) throw new Error("memory status carried no learning revision");
+  // Fixture write (the adapter's only one): the unrelated note becomes a source held by the spend ceiling whose month has
+  // already turned, so it is due for any scan of due work (consolidate.ts pendingMemoryConsolidationJobs) but is not
+  // deferred for the processing budget, so this learning save releases nothing of it (consolidate.ts releaseDeferrals).
+  const statementJob = String((intentFor(ctx, source.id) as Row | undefined)?.jobId ?? "");
+  const unrelatedJob = String((one(ctx, "SELECT id FROM memory_jobs WHERE source_id=? AND source_revision=? ORDER BY rowid DESC LIMIT 1", unrelated.id, unrelated.revision) ?? {}).id ?? "");
+  if (!statementJob || !unrelatedJob) throw new Error("Q13 deferred intents carried no job id");
+  const file = String((one(ctx, "PRAGMA database_list") ?? {}).file ?? "");
+  const fixtureWrite = (sql: string, ...values: Array<string | number>) => {
+    const writer = new DatabaseSync(file);
+    try { writer.exec("PRAGMA busy_timeout=5000"); return Number(writer.prepare(sql).run(...values).changes); } finally { writer.close(); }
+  };
+  // Due for the spend ceiling now; a run that wrote its intent late (after the wait above) is moved the same way.
+  let moved = fixtureWrite(`UPDATE memory_scope_bindings SET intent=json_set(intent,'$.reason','spend-ceiling','$.retryAfter',?) WHERE subject_type='system'
+    AND subject_id='consolidation-pending' AND json_extract(intent,'$.sourceId')=? AND json_extract(intent,'$.status')='deferred'`, Date.now() - 1, unrelated.id);
+  if (!moved && !unrelatedDeferred && !intentFor(ctx, unrelated.id)) moved = fixtureWrite(`INSERT INTO memory_scope_bindings(id,scope_id,subject_type,subject_id,revision,state,intent)
+    SELECT ?,scope_id,subject_type,subject_id,revision,state,json_set(intent,'$.sourceId',?,'$.jobId',?,'$.status','deferred','$.reason','spend-ceiling','$.retryAfter',?)
+    FROM memory_scope_bindings WHERE subject_type='system' AND subject_id='consolidation-pending' AND json_extract(intent,'$.sourceId')=?`,
+    `consolidation:b34-q13-unrelated-${unrelatedJob}`, unrelated.id, unrelatedJob, Date.now() - 1, source.id);
+  if (moved !== 1) throw new Error(`Q13 unrelated note intent not moved (${moved})`);
+  rmSync(Q13_SOURCE_RUNS, { force: true });
   await ctx.setup("restored-budget-configured", "POST", "/api/memory/action", { action: "configure", learning: { callsPerMinute: OPEN_BUDGET.callsPerMinute }, learningRevision }, 200, response => ({
     ok: response.body?.learning?.settings?.callsPerMinute === OPEN_BUDGET.callsPerMinute && response.body?.health?.synthesis?.state === "configured"
       && response.body?.configuration?.extractorInstanceId === B34_EXTRACTOR_INSTANCE_ID,
     note: `synthesis ${String(response.body?.health?.synthesis?.state ?? "missing")}`,
   }));
+  // The save runs, as the owner's request, exactly the sources it released: the statement it deferred for the budget, and no other
+  // due work, as the owner or not (the route answers after it handed them to the controller, index.ts memory configure).
+  const ran = sourceRuns(), owned = ran.filter(run => run.owner).map(run => run.jobId);
+  const statementOwned = owned.includes(statementJob), unrelatedRan = ran.some(run => run.jobId === unrelatedJob);
+  ctx.check("owner-save-runs-exactly-released", statementOwned && !unrelatedRan && new Set(owned).size === owned.length,
+    `${ran.length} source runs (${owned.length} as owner); statement as owner ${flag(statementOwned)}; unrelated ${flag(unrelatedRan)}`);
+  // The unrelated note leaves the queue, so nothing below waits for it (a run already claimed is left to finish).
+  fixtureWrite(`DELETE FROM memory_scope_bindings WHERE subject_type='system' AND subject_id='consolidation-pending'
+    AND json_extract(intent,'$.sourceId')=? AND json_extract(intent,'$.status')='deferred'`, unrelated.id);
   // Deferred budget work retries at the next minute boundary (consolidate.ts:118) through the idle poll
   // (worker-controller.ts:57-63), which asks the owner-first gate; the bound also covers one revoked 65 s lease (consolidate.ts:146).
   const recovered = await stalled(ctx, "Q13 deferred source learned after restore", () => {
@@ -461,5 +551,251 @@ async function runQ13(ctx: B34AdapterContext): Promise<AdapterArtifactsFor<"Q13"
   };
 }
 
+/** q1025-int (ASTRA :13942, upgrade through the booted idle scan): a build before the open-send retry left an owner message captured while its
+ * send was open as consolidation deferred/reply-withheld/retryAfter null, a row no scan reads. The data folder is put in that shape on a real
+ * server (the owner statement deferred for the budget, then rewritten as that build wrote it, and the once-per-installation release mark
+ * removed: the new build never ran here), the budget is restored (the save releases nothing of it) and the server restarts on the folder.
+ * The new server's own idle scan (index.ts memory.idle.consolidation-scan) must make it due and learn it; nothing else reads that row. */
+const WITHHELD_RELEASE_ID = "withheld-send-release-1025";
+async function runQ13Upgrade(ctx: B34AdapterContext): Promise<null> {
+  const model = await verificationModel(ctx);
+  await selectExtractor(ctx, { ...OPEN_BUDGET, callsPerMinute: 0 }, "exhausted-budget-configured", "budget-limited");
+  const bot = await createBot(ctx, "B34 Q13 upgrade", model);
+  await sendToTask(ctx, bot, B34_Q13.statement, bot.threadId, "Q13 upgrade owner statement turn settled on its thread");
+  const source = await waitSource(ctx, "Q13 upgrade owner statement captured", bot.threadId, B34_Q13.statement);
+  const stall = () => stallDetail(ctx, bot.id, bot.threadId, source);
+  const file = String((one(ctx, "PRAGMA database_list") ?? {}).file ?? "");
+  const fixtureWrite = (sql: string, ...values: Array<string | number>) => {
+    const writer = new DatabaseSync(file);
+    try { writer.exec("PRAGMA busy_timeout=5000"); return Number(writer.prepare(sql).run(...values).changes); } finally { writer.close(); }
+  };
+  // The older build's row: written once the budget deferral exists and is not being run (a minute-boundary retry may hold it running briefly).
+  await stalled(ctx, "Q13 upgrade statement in the older build's shape", () => fixtureWrite(`UPDATE memory_scope_bindings SET subject_id='consolidation',
+    intent=json_set(intent,'$.reason','reply-withheld','$.retryAfter',json('null')) WHERE subject_type='system' AND subject_id IN ('consolidation','consolidation-pending')
+    AND json_extract(intent,'$.sourceId')=? AND json_extract(intent,'$.status')='deferred'`, source.id) === 1 ? true : undefined, OWNER_FIRST_WAIT_MS, stall);
+  const learningRevision = Number((await memoryStatus(ctx))?.learning?.revision);
+  if (!Number.isSafeInteger(learningRevision)) throw new Error("memory status carried no learning revision");
+  await ctx.setup("restored-budget-configured", "POST", "/api/memory/action", { action: "configure", learning: { callsPerMinute: OPEN_BUDGET.callsPerMinute }, learningRevision }, 200,
+    response => ({ ok: response.body?.learning?.settings?.callsPerMinute === OPEN_BUDGET.callsPerMinute && response.body?.health?.synthesis?.state === "configured", note: `synthesis ${String(response.body?.health?.synthesis?.state ?? "missing")}` }));
+  const before = intentFor(ctx, source.id);
+  ctx.check("upgrade-row-left-withheld-before-restart", before?.status === "deferred" && before.reason === "reply-withheld" && before.retryAfter === null
+    && !recordsCiting(ctx, source.id).some(record => record.kind === "fact"), `${code(before?.status)}/${code(before?.reason)}/${JSON.stringify(before?.retryAfter)}`);
+  fixtureWrite("DELETE FROM memory_scope_bindings WHERE id=?", WITHHELD_RELEASE_ID);
+  await ctx.restart();
+  // A restart's boot writes owe background I/O: the idle pass is BG_DEFERRED for about 640 s, then runs one job a minute (io-budget relief), so the wait is long.
+  const restartedAt = Date.now();
+  const learned = await stalled(ctx, "Q13 upgrade row learned by the new server's idle scan", () => {
+    if (intentFor(ctx, source.id)?.status !== "complete") return undefined;
+    return recordsCiting(ctx, source.id).filter(record => record.kind === "fact" && record.state === "active");
+  }, 1_080_000, stall).catch((error: Error) => {
+    const row = one(ctx, "SELECT subject_id,intent FROM memory_scope_bindings WHERE subject_type='system' AND subject_id IN ('consolidation','consolidation-pending') AND json_extract(intent,'$.sourceId')=?", source.id);
+    const intent = row ? JSON.parse(String(row.intent)) as Intent : undefined, at = (value: unknown) => typeof value === "number" ? `${Math.round((value - restartedAt) / 1000)}s` : code(value);
+    ctx.check("upgrade-learned-wait", false, `${code(row?.subject_id)} up=${at(intent?.updatedAt)} retry=${at(intent?.retryAfter)} ${error.message.slice(0, 220)}`); return [];
+  });
+  ctx.check("upgrade-row-learned-after-restart", learned.length === 1 && learned[0]!.text.includes(B34_Q13.canary) && sameSet(evidenceSources(ctx, learned[0]!), [source.id]),
+    `${learned.length} active fact records after ${Math.round((Date.now() - restartedAt) / 1000)} s`);
+  return null;
+}
+
+/** q1025-int (ASTRA :13942/:13981, restart half): the owner's statement is sent and the server closes (a real SIGTERM it sends itself) while
+ * that turn is still being prepared, so the real close keeps it for the next start (index.ts keepOwnerTurnForNextStart: its send row back to
+ * queued, its attempt sealed, not settled). The next server starts on the same folder with the thread's queue held (its drain sees no row of
+ * that thread while the hold file exists, as a bot busy elsewhere would leave it), so the owner can still cancel the line. The next server
+ * starts only once OPEN_SEND_WAIT_MS has passed since the close (_small/DESIGN-Q13RESTART-1025.md rev5: Murage is down, nothing runs), so its
+ * first roll of the line is the final verdict: the debt stays owed (base 683526c663 gives it up at that roll) and nothing is learned.
+ * Fixture hooks only place the close, hold the drain and record each roll; each calls the real method. */
+/** consolidate.ts OPEN_SEND_WAIT_MS (not imported: the harness never loads the server's database modules) */
+const OPEN_SEND_WAIT_MS = 10 * 60_000;
+const RESTART_ARM = "q1025-restart-arm", RESTART_CLOSED = "q1025-restart-closed", RESTART_HOLD = "q1025-restart-hold", RESTART_ROLLS = "q1025-restart-rolls.jsonl", RESTART_ROLLS_ERROR = "q1025-restart-rolls-error", RESTART_BOOTS = "q1025-restart-boots", RESTART_PREPARE_HOLD = "q1025-restart-prepare-hold";
+/** ask-turn-device.ts PREPARE_DEADLINE_MS: a queued start whose thread fill outlasts it goes back to the queue (and is drained again) */
+const PREPARE_DEADLINE_MS = 60_000;
+const B34_Q13_RESTART_INSTRUMENTATION = [
+  B34_EXTRACTOR_INSTRUMENTATION,
+  "const q25fs=await import('node:fs'),q25path=await import('node:path'),q25dir=process.env.MURAGE_DATA_DIR;",
+  // each start notes its pid, so the rolls of the second start are told apart by process, not by a time read after its readiness
+  `q25fs.appendFileSync(q25path.join(q25dir,${JSON.stringify(RESTART_BOOTS)}),process.pid+"\\n");`,
+  `const {Store:Q25Store}=await import(${JSON.stringify(new URL("../../store.ts", import.meta.url).href)});`,
+  `const {SendStore:Q25SendStore}=await import(${JSON.stringify(new URL("../../send-store.ts", import.meta.url).href)});`,
+  // the close: at the moment the armed turn's thread turns to working (inside its preparation, before the engine is handed it)
+  "const q25activity=Q25Store.prototype.setTaskActivity;",
+  `Q25Store.prototype.setTaskActivity=function(botId,threadId,activity,...rest){const arm=q25path.join(q25dir,${JSON.stringify(RESTART_ARM)});`,
+  `  if(activity==='working'&&q25fs.existsSync(arm)&&q25fs.readFileSync(arm,'utf8')===threadId){q25fs.rmSync(arm,{force:true});q25fs.writeFileSync(q25path.join(q25dir,${JSON.stringify(RESTART_CLOSED)}),threadId);process.kill(process.pid,'SIGTERM');}`,
+  "  return q25activity.call(this,botId,threadId,activity,...rest);};",
+  // the hold: the queue drain sees no waiting row of the held thread (the rows themselves are untouched)
+  "const q25queued=Q25SendStore.prototype.queuedRows;",
+  `Q25SendStore.prototype.queuedRows=function(threadId,...rest){const hold=q25path.join(q25dir,${JSON.stringify(RESTART_HOLD)});`,
+  "  if(q25fs.existsSync(hold)&&q25fs.readFileSync(hold,'utf8')===threadId)return [];return q25queued.call(this,threadId,...rest);};",
+  // step R: the drained start's thread fill (index.ts runQueuedStart prepare) waits while the prepare hold names the thread, then runs the
+  // real fill, so the kept row stays taken (started) and its attempt unbound; the fill deadline puts it back to the queue as in production
+  "const q25prepare=Q25Store.prototype.prepareThread;",
+  `Q25Store.prototype.prepareThread=async function(threadId,...rest){const hold=q25path.join(q25dir,${JSON.stringify(RESTART_PREPARE_HOLD)});`,
+  "  while(q25fs.existsSync(hold)&&q25fs.readFileSync(hold,'utf8')===threadId)await new Promise(resolve=>setTimeout(resolve,200));return q25prepare.call(this,threadId,...rest);};",
+  // the record: each checkpoint roll the controller runs (the real method; its outcome is returned unchanged) is noted with its job and time.
+  // Patched 5 s after start, once the server's own import (index.ts) has loaded the module: importing it here, before the server, changed
+  // its load order and the second start never admitted background memory work (r101 t2*, r102 dcap*: 0 rolls past the mark on base and tip).
+  "setTimeout(()=>{",
+  `  import(${JSON.stringify(new URL("../worker-controller.ts", import.meta.url).href)}).then(({MemoryWorkerController:Q25Controller})=>{`,
+  "  const q25roll=Q25Controller.prototype.refreshCheckpoint;",
+  "  Q25Controller.prototype.refreshCheckpoint=function(jobId,...rest){const outcome=q25roll.call(this,jobId,...rest);",
+  `    if(outcome)q25fs.appendFileSync(q25path.join(q25dir,${JSON.stringify(RESTART_ROLLS)}),JSON.stringify({jobId,pid:process.pid,at:Date.now(),status:outcome.status,reason:outcome.reason??null})+"\\n");return outcome;};}).catch(error=>q25fs.writeFileSync(q25path.join(q25dir,${JSON.stringify(RESTART_ROLLS_ERROR)}),String(error)));`,
+  "},5000);",
+].join("\n");
+async function runQ13Restart(ctx: B34AdapterContext): Promise<null> {
+  const model = await verificationModel(ctx);
+  await selectExtractor(ctx, OPEN_BUDGET, "scripted-extractor-configured", "configured");
+  const bot = await createBot(ctx, "B34 Q13 restart", model);
+  writeFileSync(join(ctx.dataDir, RESTART_ARM), bot.threadId);
+  writeFileSync(join(ctx.dataDir, RESTART_HOLD), bot.threadId);
+  // the send's answer may be cut by the close it starts
+  await ctx.api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: B34_Q13.statement }).catch(() => undefined);
+  await ctx.until("Q13 restart close began in the owner turn's preparation", () => existsSync(join(ctx.dataDir, RESTART_CLOSED)) ? true : undefined, 60_000);
+  // K (DESIGN-Q13RESTART-1025 rev5): the close kept the line for the next start: its queue row queued, its attempt open, its exclusion row present
+  const keptRow = () => one(ctx, `SELECT a.updated_at AS at,o.updated_at AS rowAt,o.seq FROM send_replay_exclusions e JOIN send_attempts a ON a.attempt_id=e.attempt_id
+    JOIN owner_sends o ON o.thread_id=a.thread_id AND o.send_id=a.send_id WHERE e.thread_id=? AND a.phase<>'terminal' AND o.status='queued'`, bot.threadId);
+  const kept = await ctx.until("Q13 restart close kept the line queued", () => keptRow(), 60_000).catch(() => undefined);
+  const at = Number(kept?.at), rowAt = Number(kept?.rowAt), keptSeq = Number(kept?.seq);
+  ctx.check("restart-line-kept-queued", Number.isFinite(at) && Number.isFinite(rowAt), kept ? `attempt ${Math.round((Date.now() - at) / 1000)}s, row ${Math.round((Date.now() - rowAt) / 1000)}s old` : "no queued row with an open attempt and its exclusion");
+  if (!kept) return null;
+  // the 10 minutes pass while Murage is down (nothing runs): the new server's first roll of the line gives the final verdict
+  // the close may still be writing when K reads: the wait is re-read after it and extended until the kept line's times stop moving
+  let due = Math.max(at, rowAt) + OPEN_SEND_WAIT_MS + 5_000;
+  for (;;) {
+    await new Promise(resolve => setTimeout(resolve, Math.max(0, due - Date.now())));
+    const now = keptRow(), next = now ? Math.max(Number(now.at), Number(now.rowAt)) + OPEN_SEND_WAIT_MS + 5_000 : due;
+    if (!(next > due)) break;
+    due = next;
+  }
+  await ctx.restart();
+  const restartedAt = Date.now();
+  const boots = readFileSync(join(ctx.dataDir, RESTART_BOOTS), "utf8").split("\n").filter(Boolean), newPid = Number(boots.at(-1));
+  ctx.check("restart-second-start", boots.length === 2 && Number.isSafeInteger(newPid) && newPid !== Number(boots[0]), `starts ${JSON.stringify(boots)}`);
+  const source = await waitSource(ctx, "Q13 restart owner statement captured", bot.threadId, B34_Q13.statement);
+  const jobId = String(await ctx.until("Q13 restart line's capture job", () => one(ctx, "SELECT id FROM memory_jobs WHERE source_id=? AND stage='capture'", source.id)?.id ?? undefined, 60_000));
+  const rollsFile = join(ctx.dataDir, RESTART_ROLLS);
+  const rolls = () => (existsSync(rollsFile) ? readFileSync(rollsFile, "utf8").split("\n").filter(Boolean).map(entry => JSON.parse(entry) as { jobId: string; pid: number; at: number; status: string; reason: string | null }) : [])
+    .filter(roll => roll.pid === newPid && new Set(all(ctx, "SELECT j.id FROM memory_jobs j JOIN memory_sources s ON s.id=j.source_id WHERE s.thread_id=?", bot.threadId).map(row => String(row.id))).has(roll.jobId));
+  // checkpoint-debt.ts jobOwesCheckpoint, read in one snapshot with the capture's state: its own marker, or its thread's marker
+  // (threadDebtMarker's SQL, copied verbatim with THREAD_MARKERS, the lowest job first) whose range reaches it, with no publication of it to
+  // the thread's notes (checkpoints.ts threadCheckpointId). Copied, not imported: checkpoint-debt.ts loads the server's database module.
+  const snapshot = () => {
+    const db = ctx.db();
+    db.exec("BEGIN");
+    try {
+      const own = Boolean(one(ctx, "SELECT 1 AS x FROM memory_scope_bindings WHERE id=? AND subject_id='checkpoint-pending'", `checkpoint-debt:${jobId}`));
+      const job = one(ctx, "SELECT j.rowid AS at,s.scope_id,s.thread_id FROM memory_jobs j JOIN memory_sources s ON s.id=j.source_id WHERE j.id=?", jobId);
+      let thread = false;
+      if (typeof job?.thread_id === "string" && typeof job.scope_id === "string") {
+        const marker = one(ctx, `SELECT b.id,b.intent,j.rowid AS at FROM memory_scope_bindings b INDEXED BY memory_bindings_subject CROSS JOIN memory_jobs j CROSS JOIN memory_sources s
+    WHERE b.subject_type='system' AND b.subject_id='checkpoint-pending' AND b.state='granted' AND b.scope_id=? AND substr(b.id,1,16)='checkpoint-debt:'
+    AND coalesce(CASE WHEN octet_length(b.intent)<=4096 AND json_valid(b.intent) THEN json_extract(b.intent,'$.threadId') END,?)=?
+    AND j.id=substr(b.id,17) AND s.id=j.source_id AND s.scope_id=b.scope_id AND s.thread_id=?
+    AND j.stage='capture' AND j.status='complete' AND s.revision=j.source_revision AND s.state='active' AND json_extract(j.coverage,'$.totalBytes')=j.cursor
+    AND NOT EXISTS(SELECT 1 FROM memory_tombstones t WHERE t.target_type='source' AND t.target_id=s.id AND (t.revision IS NULL OR t.revision=s.revision))
+    AND json_extract(b.intent,'$.jobId')=j.id AND json_extract(b.intent,'$.sourceId')=s.id AND json_extract(b.intent,'$.revision')=s.revision
+    ORDER BY j.rowid LIMIT 1`, job.scope_id, job.thread_id, job.thread_id, job.thread_id);
+        if (marker) {
+          const intent = JSON.parse(String(marker.intent)) as Record<string, unknown>, markerAt = Number(marker.at);
+          const from = Number.isSafeInteger(intent.from) ? Math.min(Number(intent.from), markerAt) : markerAt;
+          const family = `checkpoint:${createHash("sha256").update(JSON.stringify([job.scope_id, job.thread_id])).digest("hex")}`;
+          thread = from <= Number(job.at) && !one(ctx, "SELECT 1 AS x FROM memory_checkpoint_publications WHERE family_id=? AND job_id=?", family, jobId);
+        }
+      }
+      return { owed: own || thread, complete: captureComplete(ctx, source) };
+    } finally { db.exec("COMMIT"); }
+  };
+  // H: the wait ends at the first recorded roll of the held thread in the new process, or once the line's capture is complete and its debt is
+  // no longer owed (given up); only the window running out is a stall, and it fails the witness, never a receipt
+  const ended = await stalled(ctx, "Q13 restart line judged by the new server", () => {
+    if (rolls().length) return "rolled";
+    const now = snapshot();
+    return now.complete && !now.owed ? "given-up" : undefined;
+  }, 600_000, () => stallDetail(ctx, bot.id, bot.threadId, source)).catch((error: Error) => {
+    if (!(error instanceof Error) || !error.message.startsWith("Timed out: ")) throw error;
+    return `stalled ${error.message.slice(0, 200)}`;
+  });
+  const final = snapshot(), judged = rolls(), keptRolls = judged.filter(roll => roll.status === "deferred" && roll.reason === "evidence-checking");
+  const facts = recordsCiting(ctx, source.id).filter(record => record.kind === "fact").length;
+  const queued = Number(one(ctx, "SELECT count(*) AS n FROM owner_sends WHERE thread_id=? AND status='queued'", bot.threadId)?.n);
+  // a wait that ran out is the witness's own failure, here, never at H1 (ASTRA r102 precheck): H1 below is read only after a judgement
+  ctx.check("restart-line-judged", ended === "rolled" || ended === "given-up", `wait ended ${ended}`);
+  ctx.check("restart-line-debt-owed", final.owed, `wait ended ${ended}, ${Math.round((Date.now() - restartedAt) / 1000)} s after the start; debt ${final.owed ? "owed" : "not owed"}, capture ${final.complete ? "complete" : "incomplete"}`);
+  const hookError = existsSync(join(ctx.dataDir, RESTART_ROLLS_ERROR)) ? readFileSync(join(ctx.dataDir, RESTART_ROLLS_ERROR), "utf8").slice(0, 120) : "";
+  ctx.check("restart-line-rolls-kept", !hookError && judged.length > 0 && keptRolls.length === judged.length, `${hookError ? `roll record not installed: ${hookError}; ` : ""}${judged.length} rolls of the held thread in the new process, ${keptRolls.length} deferred evidence-checking`);
+  ctx.check("restart-line-unlearned-queued", facts === 0 && queued === 1, `${facts} fact records; queued ${queued}`);
+  // R and S run only after H passed (rev5): on base and the H mutants H1 is the verdict, and R/S are not reached
+  if (!final.owed || !(ended === "rolled" || ended === "given-up") || facts !== 0 || queued !== 1) { rmSync(join(ctx.dataDir, RESTART_HOLD), { force: true }); return null; }
+  const keptState = () => one(ctx, "SELECT status,updated_at AS at FROM owner_sends WHERE seq=?", keptSeq);
+  const excluded = () => Boolean(one(ctx, "SELECT 1 AS x FROM send_replay_exclusions e JOIN memory_sources s ON s.thread_id=e.thread_id AND s.message_id=e.message_id WHERE s.id=?", source.id));
+  // R (rev5, the new clause): the queue drain takes the kept row (started) while its turn is still being prepared, so its attempt is not yet
+  // bound; the new server's rolls of the thread in that window keep the debt owed. Removing the hold file starts no drain: an owner line to a
+  // second bot through the same route does (its turn's end drains every queue, index.ts turn.completed). It goes to another conversation, so
+  // the kept line is the only waiting line of its thread and nothing else holds the thread's rolls (r104 M-NEWCLAUSE: a second line in the
+  // same thread is itself waiting, so R1 stayed GREEN without the clause).
+  writeFileSync(join(ctx.dataDir, RESTART_PREPARE_HOLD), bot.threadId);
+  rmSync(join(ctx.dataDir, RESTART_HOLD), { force: true });
+  const other = await createBot(ctx, "B34 Q13 restart drain", model);
+  await ctx.api("POST", `/api/bots/${other.id}/messages`, { threadId: other.threadId, text: B34_Q13_RESTART_SECOND }).catch(() => undefined);
+  let takenAt: number | undefined;
+  const taken = await stalled(ctx, "Q13 restart kept row taken by the drain and rolled while unbound", () => {
+    const row = keptState();
+    if (row?.status === "started") {
+      takenAt ??= Number(row.at);
+      if (rolls().some(roll => roll.at >= Number(row.at) && roll.at < Number(row.at) + PREPARE_DEADLINE_MS)) return "rolled-taken";
+    }
+    const now = snapshot();
+    return now.complete && !now.owed ? "given-up" : undefined;
+  }, 300_000, async () => `kept row ${JSON.stringify(keptState())}; ${await stallDetail(ctx, bot.id, bot.threadId, source)}`).catch((error: Error) => {
+    if (!(error instanceof Error) || !error.message.startsWith("Timed out: ")) throw error;
+    return `stalled ${error.message.slice(0, 200)}`;
+  });
+  const takenFinal = snapshot(), sinceTaken = takenAt === undefined ? [] : rolls().filter(roll => roll.at >= takenAt!);
+  const takenKept = sinceTaken.filter(roll => roll.status === "deferred" && roll.reason === "evidence-checking");
+  const takenFacts = recordsCiting(ctx, source.id).filter(record => record.kind === "fact").length;
+  ctx.check("restart-taken-judged", taken === "rolled-taken" || taken === "given-up", `wait ended ${taken}; kept row first taken ${takenAt === undefined ? "never" : `${Math.round((takenAt - restartedAt) / 1000)} s after the start`}`);
+  ctx.check("restart-taken-debt-owed", takenFinal.owed && sinceTaken.length > 0 && takenKept.length === sinceTaken.length && takenFacts === 0,
+    `R1: debt ${takenFinal.owed ? "owed" : "not owed"}; ${sinceTaken.length} rolls since the drain took the row, ${takenKept.length} deferred evidence-checking; ${takenFacts} fact records`);
+  if (taken !== "rolled-taken" || !takenFinal.owed || takenKept.length !== sinceTaken.length || takenFacts !== 0) { rmSync(join(ctx.dataDir, RESTART_PREPARE_HOLD), { force: true }); return null; }
+  // S (rev5): the prepare hold is removed, the turn starts and the line goes out (submitted: its exclusion row is deleted); it is then learned
+  rmSync(join(ctx.dataDir, RESTART_PREPARE_HOLD), { force: true });
+  const releasedAt = Date.now();
+  // S2 stall detail: every roll of the thread since the release, the thread's debt markers, its checkpoint publications, its jobs and the
+  // consolidation intents of its sources (where the line's debt went once it was sent)
+  const sentDetail = () => {
+    try {
+      const sinceRelease = rolls().filter(roll => roll.at >= releasedAt).map(roll => `${roll.jobId === jobId ? "K" : roll.jobId.slice(0, 6)}:${roll.status}/${roll.reason}`);
+      const markers = all(ctx, "SELECT b.id,b.intent FROM memory_scope_bindings b WHERE b.subject_id='checkpoint-pending' AND substr(b.id,1,16)='checkpoint-debt:'")
+        .filter(row => String(row.intent).includes(bot.threadId)).map(row => `${String(row.id).slice(16, 22)}${String(row.id).endsWith(jobId) ? "=K" : ""}`);
+      const jobs = all(ctx, "SELECT j.id,j.stage,j.status,s.kind,s.id AS sid FROM memory_jobs j JOIN memory_sources s ON s.id=j.source_id WHERE s.thread_id=? ORDER BY j.rowid", bot.threadId)
+        .map(row => `${String(row.id) === jobId ? "K" : String(row.id).slice(0, 6)}:${row.stage}/${row.status}/${row.kind}`);
+      const pubs = all(ctx, "SELECT p.job_id FROM memory_checkpoint_publications p JOIN memory_jobs j ON j.id=p.job_id JOIN memory_sources s ON s.id=j.source_id WHERE s.thread_id=?", bot.threadId)
+        .map(row => String(row.job_id) === jobId ? "K" : String(row.job_id).slice(0, 6));
+      const intents = all(ctx, "SELECT b.subject_id,json_extract(b.intent,'$.status') AS st,json_extract(b.intent,'$.reason') AS re,json_extract(b.intent,'$.sourceId') AS sid FROM memory_scope_bindings b WHERE b.subject_type='system' AND b.subject_id IN ('consolidation','consolidation-pending') AND json_extract(b.intent,'$.sourceId') IN (SELECT id FROM memory_sources WHERE thread_id=?)", bot.threadId)
+        .map(row => `${row.sid === source.id ? "K" : "o"}:${row.subject_id}/${row.st}/${row.re}`);
+      return `rolls ${JSON.stringify(sinceRelease)} markers ${JSON.stringify(markers)} jobs ${JSON.stringify(jobs)} pubs ${JSON.stringify(pubs)} intents ${JSON.stringify(intents)}`;
+    } catch (error) { return `sentDetail ${String(error).slice(0, 120)}`; }
+  };
+  const learned = await stalled(ctx, "Q13 restart kept line learned once sent", () => {
+    const facts = recordsCiting(ctx, source.id).filter(record => record.kind === "fact" && record.state === "active");
+    return facts.length && !excluded() ? facts : undefined;
+  }, 1_080_000, async () => `kept row ${JSON.stringify(keptState())}, excluded ${excluded()}; ${await stallDetail(ctx, bot.id, bot.threadId, source)}; ${sentDetail()}`).catch((error: Error) => {
+    if (!(error instanceof Error) || !error.message.startsWith("Timed out: ")) throw error;
+    ctx.check("restart-sent-wait", false, error.message.slice(0, 1600)); return [];
+  });
+  const sentRow = keptState();
+  // waiting = in the queue (queued, sending); a row the start admitted stays started while its turn runs, and its exclusion is gone once
+  // the line is submitted (a started row still excluded is step R's unbound state)
+  ctx.check("restart-sent-not-waiting", !excluded() && !["queued", "sending"].includes(String(sentRow?.status)), `S1: kept row ${code(sentRow?.status)}, exclusion ${excluded() ? "present" : "gone"}`);
+  ctx.check("restart-sent-learned", learned.length === 1 && learned[0]!.text.includes(B34_Q13.canary) && sameSet(evidenceSources(ctx, learned[0]!), [source.id]),
+    `S2: ${learned.length} active fact records citing the kept line ${Math.round((Date.now() - releasedAt) / 1000)} s after the release (${Math.round((Date.now() - restartedAt) / 1000)} s after the start)`);
+  return null;
+}
+/** step R's owner line to the second bot: its turn's end only starts the drain (no canary, nothing to learn from it) */
+const B34_Q13_RESTART_SECOND = "Thanks, nothing else for now.";
+
 export const b34Q03Adapter: B34Adapter = { row: "Q03", launch: { instrumentationSource: B34_EXTRACTOR_INSTRUMENTATION }, run: runQ03 };
-export const b34Q13Adapter: B34Adapter = { row: "Q13", launch: { instrumentationSource: B34_EXTRACTOR_INSTRUMENTATION }, run: runQ13 };
+export const b34Q13Adapter: B34Adapter = { row: "Q13", launch: { instrumentationSource: B34_Q13_INSTRUMENTATION }, run: ctx => runQ13(ctx) };
+export const b34Q13TerminalRollAdapter: B34Adapter = { row: "Q13", launch: { instrumentationSource: B34_Q13_TERMINAL_ROLL_INSTRUMENTATION }, run: ctx => runQ13(ctx, Q13_ROLL_HOLD) };
+/** Not a runner row: the q1025-int upgrade witness (open-send-upgrade-1025.test.ts) runs on the same isolated server; it returns no row artifacts, so the harness check adapter-artifacts-valid is FAIL by design and the witness asserts its own checks. */
+export const b34Q13UpgradeAdapter: B34Adapter = { row: "Q13", launch: { instrumentationSource: B34_EXTRACTOR_INSTRUMENTATION }, run: runQ13Upgrade };
+/** Not a runner row: the q1025-int restart witness (open-send-restart-1025.test.ts); adapter-artifacts-valid is FAIL by design, as for the upgrade adapter. */
+export const b34Q13RestartAdapter: B34Adapter = { row: "Q13", launch: { instrumentationSource: B34_Q13_RESTART_INSTRUMENTATION }, run: runQ13Restart };

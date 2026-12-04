@@ -45,6 +45,9 @@ export function markdownLinesFor(msg: Message, who: string, activityLine: (msg: 
 export function jsonElementFor(msg: Message): string {
   // pixels stripped: an export is for reading and archiving, and a base64 desktop frame is neither
   const { png: _png, mime: _mime, ...rest } = msg;
+  // q1024-maskfix: the reply as the bot wrote it (ownerText.raw) is read only through the owner's own "show original" route
+  // (index.ts /messages/:mid/original, shapes masked); an export file never carries it
+  if (rest.ownerText && typeof rest.ownerText === "object") { const { raw: _raw, ...view } = rest.ownerText; rest.ownerText = view; }
   return JSON.stringify(rest, null, 2).replace(/\n/g, "\n    ");
 }
 

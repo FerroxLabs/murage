@@ -527,8 +527,11 @@ it("a failing slice keeps the job and is tried again; an owner turn slows the ru
   db.prepare(BULK.replace(/CASE WHEN .* END,'revision'/, "'heavy','revision'")).run(0, 4_999);
   forgetMemory(ownerMemoryTicket(), { kind: "source", id: "heavy" });
   stopMemoryRevocation();
-  let fail = 2, busy = 0;
-  wakeMemoryRevocation(() => { if (fail > 0) { fail--; throw new Error("disk I/O error"); } return database(); }, { pauseMs: 1, retryMs: 1, busyPauseMs: 2, busy: () => busy++ < 3 });
+  let fail = 2, busy = 0, armed = false;
+  // The two failures belong to the runner's slices. The start pass of a wake (retryQuarantinedAtStart) reads the handle too and
+  // swallows what it throws (owed, tried again on its own timer), so it must not use them up: arm them once the wake has returned.
+  wakeMemoryRevocation(() => { if (armed && fail > 0) { fail--; throw new Error("disk I/O error"); } return database(); }, { pauseMs: 1, retryMs: 1, busyPauseMs: 2, busy: () => busy++ < 3 });
+  armed = true;
   await memoryRevocationIdle();
   expect(memoryRevocationStats.errorRetries).toBe(2);
   // a live turn: the marker yields before its slice (markerYields), any other job pauses after its slice (busyPauses)

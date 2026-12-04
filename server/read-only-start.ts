@@ -64,12 +64,13 @@ function releaseReserve(dataDir: string, freeBytes: number): void {
  * `skippedAtStart`. server/boot-steps-declared.test.ts reads the source: a `bootStep`/`bootStepAsync`/`bootCaught`/`lowDiskStep` call whose name is
  * not here fails it, and so does a name here that no call uses (a guard that was removed). "routines.start" is the scheduler, named at its own line. */
 export const BOOT_STEPS = [
-  "restore-marker", "store.seedIfEmpty", "tts.replyState", "memory.openTurnsBoot", "memory.freshStartRecover", "folderTrust.seed", "folderTrust.rebase",
+  "boot-writer-wait", "restore-marker", "store.seedIfEmpty", "tts.replyState", "memory.openTurnsBoot", "memory.freshStartRecover", "folderTrust.seed", "folderTrust.rebase",
   "attachments.rebasePaths", "artifacts.rebaseSourceRoots", "browser.recoverClosedEntries", "browser.abandonedChecks", "browser.activityPrune",
   "browser.clearCommittedProfile", "conversations.deletionTriage", "delegations.settleThenDrain", "groups.interruptedGoals", "routines.watchRunSync", "routines.commitBaseline", "routines.restartRecovery",
   "projects.linkLegacyRuns", "projects.migrateChannel", "projects.prune", "projects.reconcileRecords", "sends.importLegacyQueue", "sends.recoverOwner",
   "sends.purge", "sends.recover", "venue.recoverPosts", "task.heldContinuations", "teams.finishSharingBoot", "teams.tidyImported",
   "teams.reconcileIdentities", "channels.slack.resume", "channels.discord.resume", "channels.whatsapp.resume", "channels.signal.start", "approvals.staleCardPage", "decisions.recover", "flux.memoryForget", "rooms.boot", "writer.ownWriteHolds", "routines.start",
+  "memory.notebookForgets",
 ] as const;
 export type BootStepName = typeof BOOT_STEPS[number];
 
@@ -154,6 +155,8 @@ export function enterReadOnly(reason: string, freeBytes = 0): void {
   if (readOnly) return;
   setReadOnly({ since: Date.now(), reason, freeBytes, needBytes: Math.max(0, START_FLOOR_BYTES - freeBytes) });
   console.warn(`[startup] low disk during start at ${reason}: read-only for this run`);
+  // q1025-bootlock R0f: a disk that filled during the start gives the reserve back too, as the start check does, so the read-only opens can build -shm
+  if (dataRoot !== undefined) releaseReserve(dataRoot, freeBytes);
   becameReadOnly();
 }
 
@@ -167,6 +170,9 @@ export function lowDiskStep(name: string, error: unknown): boolean {
   skippedAtStart.push(name);
   return true;
 }
+/** How long a start waits out another writer's lock on its database (the previous process still closing, a backup step) at a step that opens its
+ * own connection (email/restore-marker.ts, 1.0.25 MAIN-RULING :14836 + :14839; the same value as MurageCloud's port). */
+export const BOOT_LOCK_WAIT_MS = 120_000;
 /** A boot recovery. Read-only: not run, named in skippedAtStart, `fallback` returned. Normal: run; a low-disk failure turns the start read-only and
  * returns `fallback`; any other failure is rethrown. */
 export function bootStep<T>(name: string, run: () => T, fallback: T): T {

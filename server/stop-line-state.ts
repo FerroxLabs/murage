@@ -16,11 +16,11 @@
 //     message to them is a reply-in-kind rather than "someone new". Durable,
 //     one small JSON file per bot under the data dir, on this desktop only.
 import { writeFileSync } from "./counted-fs.ts";
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync } from "node:fs";
 import { dirname, sep } from "node:path";
 
-import { joinReal, realDir, realPathInOrder } from "../shared/in-project.ts";
-import { canonPath, nativePath, normalizeRecipient, stopLineKey, stopLineKeyCovers, type StopHit } from "./stop-line.ts";
+import { joinReal, realDir, realPathInOrder, type RealPath } from "../shared/in-project.ts";
+import { canonPath, nativePath, normalizeRecipient, stopLineKey, stopLineKeyCovers, type GitPushFacts, type StopHit } from "./stop-line.ts";
 
 export const TASK_ALLOWANCE_TTL_MS = 12 * 60 * 60_000;
 const MAX_ALLOWANCES_PER_TASK = 50;
@@ -182,6 +182,19 @@ export function rememberRecipients(dataDir: string, botId: string, recipients: r
   renameSync(temp, file);
 }
 
+/** Settings v10 G2: the owner removes one remembered recipient; the bot's next message to it asks again. Returns whether it was
+ * listed. Same file and atomic rename as rememberRecipients. */
+export function forgetRecipient(dataDir: string, botId: string, recipient: string): boolean {
+  const file = recipientsFile(dataDir, botId);
+  const target = normalizeRecipient(recipient);
+  const known = [...knownRecipients(dataDir, botId)];
+  if (!file || !target || !known.includes(target)) return false;
+  const temp = `${file}.${process.pid}.tmp`;
+  writeFileSync(temp, JSON.stringify({ recipients: known.filter((item) => item !== target) }), { mode: 0o600 });
+  renameSync(temp, file);
+  return true;
+}
+
 export interface ChatAllowanceRequest {
   kind: "delete" | "message" | "pay";
   place: string;
@@ -287,6 +300,20 @@ export function githubRepoFromGitConfig(config: string): string | undefined {
  * unusual or anything that cannot be placed; the post then stops with no
  * repository-scoped grant. */
 export function githubRepoOf(dir: string): string | undefined {
+  const dirs = gitDirsOf(dir);
+  if (!dirs) return undefined;
+  try {
+    const config = joinReal(dirs.common, "config");
+    return "cannot" in config ? undefined : githubRepoFromGitConfig(readFileSync(config.path, "utf8"));
+  } catch {
+    return undefined;
+  }
+}
+
+/** A folder's git directories, read the way `githubRepoOf` reads them: the
+ * worktree's own (HEAD) and the common one (config, refs). Undefined for
+ * anything unusual or anything that cannot be placed. */
+function gitDirsOf(dir: string): { gitDir: RealPath; common: RealPath } | undefined {
   let current = realDir(dir);
   if (!current) return undefined;
   for (let i = 0; i < 40; i += 1) {
@@ -300,24 +327,19 @@ export function githubRepoOf(dir: string): string | undefined {
     }
     if (found) {
       try {
-        let gitDir = realDir(dotGit.path);
-        if (!statSync(dotGit.path).isDirectory()) {
-          const pointer = /^gitdir:\s*(.+)$/m.exec(readFileSync(dotGit.path, "utf8"))?.[1]?.trim();
-          if (!pointer) return undefined;
-          const placed = realPathInOrder(pointer, current);
-          if ("cannot" in placed) return undefined;
-          gitDir = placed.real;
-          const common = joinReal(placed.real, "commondir");
-          if ("cannot" in common) return undefined;
-          if (existsSync(common.path)) {
-            const shared = realPathInOrder(readFileSync(common.path, "utf8").trim(), placed.real);
-            if ("cannot" in shared) return undefined;
-            gitDir = shared.real;
-          }
+        if (statSync(dotGit.path).isDirectory()) {
+          const gitDir = realDir(dotGit.path);
+          return gitDir ? { gitDir, common: gitDir } : undefined;
         }
-        if (!gitDir) return undefined;
-        const config = joinReal(gitDir, "config");
-        return "cannot" in config ? undefined : githubRepoFromGitConfig(readFileSync(config.path, "utf8"));
+        const pointer = /^gitdir:\s*(.+)$/m.exec(readFileSync(dotGit.path, "utf8"))?.[1]?.trim();
+        if (!pointer) return undefined;
+        const placed = realPathInOrder(pointer, current);
+        if ("cannot" in placed) return undefined;
+        const common = joinReal(placed.real, "commondir");
+        if ("cannot" in common) return undefined;
+        if (!existsSync(common.path)) return { gitDir: placed.real, common: placed.real };
+        const shared = realPathInOrder(readFileSync(common.path, "utf8").trim(), placed.real);
+        return "cannot" in shared ? undefined : { gitDir: placed.real, common: shared.real };
       } catch {
         return undefined;
       }
@@ -327,6 +349,136 @@ export function githubRepoOf(dir: string): string | undefined {
     current = parent;
   }
   return undefined;
+}
+
+/** The stop line's push facts (server/stop-line.ts `StopLinePlace.gitPushFactsOf`),
+ * read without running git: the branch checked out, the default branch each
+ * remote's HEAD names, and whether the config can send a push somewhere other
+ * than the branch of the same name. Undefined when any of it cannot be read. */
+export function gitPushFactsOf(dir: string): GitPushFacts | undefined {
+  const dirs = gitDirsOf(dir);
+  if (!dirs) return undefined;
+  try {
+    const head = joinReal(dirs.gitDir, "HEAD");
+    const config = joinReal(dirs.common, "config");
+    const remotes = joinReal(dirs.common, "refs", "remotes");
+    if ("cannot" in head || "cannot" in config || "cannot" in remotes) return undefined;
+    // a reftable repository keeps no refs/ files: HEAD is a stub and the remote HEADs are unreadable here
+    if (existsSync(at(dirs.common, "reftable"))) return undefined;
+    const current = /^ref: refs\/heads\/(\S+)\s*$/.exec(readFileSync(head.path, "utf8"))?.[1];
+    if (current === ".invalid") return undefined;
+    const defaults: string[] = [];
+    const headed: string[] = [];
+    // a remote's name may hold a slash (refs/remotes/a/b/HEAD): walk the tree
+    const walk = (rel: string[], depth: number): boolean => {
+      const here = joinReal(dirs.common, "refs", "remotes", ...rel);
+      if ("cannot" in here || depth > 5) return false;
+      for (const entry of readdirSync(here.path, { withFileTypes: true })) {
+        if (entry.isDirectory()) { if (!walk([...rel, entry.name], depth + 1)) return false; continue; }
+        if (entry.name !== "HEAD" || !rel.length) continue;
+        const remote = rel.join("/");
+        const pointer = readFileSync(at(here.path, "HEAD"), "utf8").trim();
+        const prefix = `ref: refs/remotes/${remote}/`;
+        if (!pointer.startsWith(prefix)) return false;
+        const branch = pointer.slice(prefix.length);
+        // git only points a remote's HEAD at a branch it fetched: a pointer to a ref that does not exist was forged or left over, and names no default branch (the remote counts as having none)
+        if (!remoteRefExists(dirs.common, remote, branch)) continue;
+        defaults.push(branch);
+        headed.push(remote);
+      }
+      return true;
+    };
+    if (existsSync(remotes.path) && !walk([], 0)) return undefined;
+    // the repository's config, its per-worktree config and the user's and system's: any file git reads
+    const files = [config.path, at(dirs.gitDir, "config.worktree"), ...userConfigFiles()];
+    let mapped = false;
+    const pushAliases: string[] = [];
+    const aliasValues: Record<string, string> = {};
+    const configured = new Set<string>();
+    for (const file of files) {
+      if (!existsSync(file)) continue;
+      const parsed = parseGitConfig(readFileSync(file, "utf8"), current);
+      if (parsed.unreadable) return undefined;
+      mapped ||= parsed.mapped;
+      pushAliases.push(...parsed.pushAliases);
+      for (const [name, value] of Object.entries(parsed.aliasValues)) aliasValues[name] = [aliasValues[name], value].filter((v) => v !== undefined).join(" ");
+      for (const remote of parsed.remotes) configured.add(remote);
+    }
+    return { ...(current ? { current } : {}), defaults, mapped, pushAliases, aliasValues, headed, headless: [...configured].filter((remote) => !headed.includes(remote)) };
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whether refs/remotes/<remote>/<branch> exists, as a loose ref or in packed-refs. */
+function remoteRefExists(common: RealPath, remote: string, branch: string): boolean {
+  const ref = `refs/remotes/${remote}/${branch}`;
+  if (!/^[A-Za-z0-9._/@-]+$/.test(ref) || ref.split("/").includes("..")) return false;
+  const loose = joinReal(common, ...ref.split("/"));
+  if (!("cannot" in loose) && existsSync(loose.path)) return true;
+  try {
+    return readFileSync(at(common, "packed-refs"), "utf8").split(/\r?\n/).some((l) => l.trim().endsWith(` ${ref}`));
+  } catch {
+    return false;
+  }
+}
+
+/** Names under a folder already placed as a real path (the paths here are never user words). */
+const at = (...parts: string[]) => parts.join(sep);
+
+/** The config files git reads besides the repository's: system, XDG and home (or the one GIT_CONFIG_GLOBAL names). */
+function userConfigFiles(): string[] {
+  const home = process.env["HOME"] ?? process.env["USERPROFILE"];
+  const global = process.env["GIT_CONFIG_GLOBAL"];
+  const xdg = process.env["XDG_CONFIG_HOME"] || (home ? at(home, ".config") : undefined);
+  const out = global !== undefined ? [global] : [...(xdg ? [at(xdg, "git", "config")] : []), ...(home ? [at(home, ".gitconfig")] : [])];
+  if (process.env["GIT_CONFIG_NOSYSTEM"] === undefined) out.push("/etc/gitconfig");
+  return out.filter((file) => file !== "");
+}
+
+/** One config file, read without git: section and key names are case-insensitive. An include means files not read here,
+ * so it, and a reftable repository both count as a mapping Murage cannot see. */
+function parseGitConfig(text: string, current: string | undefined): { mapped: boolean; unreadable: boolean; pushAliases: string[]; aliasValues: Record<string, string>; remotes: string[] } {
+  let mapped = false;
+  const pushAliases: string[] = [];
+  const aliasValues: Record<string, string> = {};
+  const remotes: string[] = [];
+  let section = "";
+  let subsection = "";
+  // the deprecated [remote.origin] header: its name is case-insensitive like the section's
+  let dotted = false;
+  const key = (name: string, value: string) => {
+    const k = name.toLowerCase();
+    if (section === "include" || section === "includeif") mapped = true;
+    else if (section === "remote" && (k === "push" || k === "mirror")) mapped = true;
+    else if (section === "push" && k === "default" && !/^(simple|current|nothing)$/i.test(value.trim())) mapped = true;
+    else if (section === "branch" && (dotted ? subsection.toLowerCase() === current?.toLowerCase() : subsection === current) && k === "merge") {
+      const upstream = /^refs\/heads\/(\S+)$/.exec(value.trim())?.[1];
+      if (upstream !== undefined && upstream !== current) mapped = true;
+    } else if (section === "alias") {
+      // every alias is kept (one that chains to another is resolved by the reader); a name defined twice keeps both values, since git takes the later one by file order and the reader cannot, so the reader takes the union (fail closed)
+      if (/(^|[^A-Za-z0-9_-])push([^A-Za-z0-9_-]|$)/i.test(value)) pushAliases.push(name);
+      aliasValues[k] = [aliasValues[k], value.trim().replace(/^"(.*)"$/, "$1")].filter((v) => v !== undefined).join(" ");
+    }
+  };
+  for (const line of text.split(/\r?\n/)) {
+    const header = /^\s*\[\s*([A-Za-z0-9._/-]+)(?:\s+"((?:[^"\\]|\\.)*)")?\s*\](.*)$/.exec(line);
+    let body = line;
+    if (header) {
+      section = header[1]!.toLowerCase();
+      subsection = header[2] ?? "";
+      dotted = false;
+      const dot = header[2] === undefined ? section.indexOf(".") : -1;
+      if (dot > 0) { subsection = section.slice(dot + 1); section = section.slice(0, dot); dotted = true; }
+      if (section === "remote" && subsection) remotes.push(subsection);
+      if (section === "include" || section === "includeif") mapped = true;
+      body = header[3] ?? "";
+    }
+    const pair = /^\s*([A-Za-z][A-Za-z0-9-]*)\s*(?:=\s*(.*))?$/.exec(body);
+    if (pair) key(pair[1]!, pair[2] ?? "");
+    if (section === "extensions" && pair && /^refstorage$/i.test(pair[1]!) && !/^files\s*$/i.test(pair[2] ?? "")) return { mapped, unreadable: true, pushAliases, aliasValues, remotes };
+  }
+  return { mapped, unreadable: false, pushAliases, aliasValues, remotes };
 }
 
 /** The stop line's resolver (server/stop-line.ts `StopLinePlace.realpath`):

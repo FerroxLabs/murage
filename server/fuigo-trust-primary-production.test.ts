@@ -19,7 +19,7 @@ import * as wipeGuard from './drivers/murage-exec-wipe.ts';
 import { resetIsolationCache } from './drivers/isolation-cache.ts';
 import { recordEvents, type EventRecorder } from './testing/events.ts';
 import { removeTempDir } from './testing/cleanup.ts';
-import { trustOriginNow } from './decision/trust-origin.ts';
+import { folderTrustOwner, trustOriginNow } from './decision/trust-origin.ts';
 
 useOutsideStoreFixture();
 let lastRun: { timeline: string[]; activity: Array<{ kind: unknown; observation: unknown; reason: unknown }> } = { timeline: [], activity: [] };
@@ -132,7 +132,7 @@ async function run(options: { model?: string; cause?: string; version?: string; 
   const snapshot = JSON.stringify(gate);
   const input = { warmIdentity: { botId: 'b', audience: 'owner' }, threadId: 'trust-fixture-thread', text: 'go', cwd, stopLine: true, noLimits: ['actor-filtered-level', 'unavailable-provenance'].includes(cause) ? undefined : true,
     folderTrust: gate, ...(options.model ? { model: options.model } : {}), ...(options.localModel ? { model: 'omlx::fixture-model' } : {}),
-    folderTrustAuthorityNow: () => ['missing-proof', 'unavailable-provenance'].includes(cause) ? null : ({ generation: 'fixture-generation', level: 'unlimited', owner: !['actor-filtered-level'].includes(cause) && (o => o.kind !== 'ineligible' && o.noLimits)(trustOriginNow({ threadId: 'trust-fixture-thread', generation: 'fixture-generation', botId: 'b' })), revision }),
+    folderTrustAuthorityNow: () => ['missing-proof', 'unavailable-provenance'].includes(cause) ? null : ({ generation: 'fixture-generation', level: 'unlimited', owner: !['actor-filtered-level'].includes(cause) && folderTrustOwner(trustOriginNow({ threadId: 'trust-fixture-thread', generation: 'fixture-generation', botId: 'b' })), revision }),
     ...(routed ? { model: 'fixture-model', providerRoute: { connectionId: 'fixture-route', preset: 'openai', protocol: 'openai', baseUrl: 'http://127.0.0.1:49999/v1', apiKey: 'fixture-provider-key', model: 'fixture-model', revision: 'fixture-revision' } } : {}),
   } as SendTurnInput;
   const { turnId } = await instance.adapter.sendTurn(input);

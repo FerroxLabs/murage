@@ -91,6 +91,44 @@ it.each(SITES)('wait-stage exits 1 naming the CI gate when staging was skipped b
  const ok = waitStageCli(run, [stage]);
  expect(ok.status).toBe(0);
 });
+// q1025-relpath: release run 46904091218 (12-02) timed out in wait-probe because the previous run's
+// assemble job sat in wait-stage for 49 minutes after its CI gate failed (stage is skipped only once
+// every platform build ends), holding the per-version assemble lock. Shape below is that run's jobs list
+// while CI was red and the builds were still running: no stage job exists yet.
+const ciGate = {...stage, name: release.jobs['ci-gate'].name};
+const redCi = [
+ {...stage, name: release.jobs.prepare.name},
+ {...ciGate, conclusion: 'failure'},
+ {...assemble, steps: [...assemble.steps, {name: 'Wait for successful CI and verified staging', status: 'in_progress'}]},
+ {...stage, name: release.jobs.mac.name, status: 'in_progress', conclusion: null},
+];
+it.each(SITES)('R1 wait-stage exits 1 at once when the CI gate failed while builds still run (frees the assemble lock): %s', (_n, runOf) => {
+ const hit = waitStageCli(runOf(), redCi);
+ expect(hit.stderr).toContain('::error::CI gate failed; release stopped');
+ expect(hit.status).toBe(1);
+});
+it.each(['failure', 'cancelled', 'timed_out'])('R2 a finished non-green CI gate stops wait-stage on the first poll: %s', conclusion => {
+ const jobs = redCi.map(j => j.name === ciGate.name ? {...j, conclusion} : j);
+ const f = runner([jobs, jobs, jobs]);
+ expect(() => guard.waitForReleaseBarrier('stage', env, f.run, 3)).toThrow('CI gate failed; release stopped');
+ expect(f.calls).toHaveLength(1);
+});
+it('R3 a running, green or previous-attempt CI gate keeps wait-stage waiting for stage', () => {
+ const running = redCi.map(j => j.name === ciGate.name ? {...j, status: 'in_progress', conclusion: null} : j);
+ const green = redCi.map(j => j.name === ciGate.name ? {...j, conclusion: 'success'} : j);
+ const stale = redCi.map(j => j.name === ciGate.name ? {...j, run_attempt: 1} : j);
+ const f = runner([running, green, stale, [...green, stage]]);
+ expect(() => guard.waitForReleaseBarrier('stage', env, f.run, 4)).not.toThrow();
+ expect(f.calls).toHaveLength(4);
+});
+it('R4 a probe timeout while the release job is still queued names the queue, not the token', () => {
+ const queued = {...assemble, status: 'queued', steps: []};
+ const f = runner([queued, queued]);
+ expect(() => guard.waitForReleaseBarrier('probe', env, f.run, 2))
+   .toThrow('probe timed out: the release job never started (another release run of this version may still hold it); release stopped');
+ const started = runner([{...assemble, steps: []}, {...assemble, steps: []}]);
+ expect(() => guard.waitForReleaseBarrier('probe', env, started.run, 2)).toThrow('probe timed out; release stopped');
+});
 it('stale attempt and missing probe fail closed after a bounded wait',()=>{
  const f=runner([{...assemble,run_attempt:1},{...assemble,steps:[]}]);
  expect(()=>guard.waitForReleaseBarrier('probe',env,f.run,2)).toThrow(/timed out/);
@@ -116,7 +154,8 @@ it('artifact-only releases keep the build gates and cannot start the release wri
  expect(workflow.on.workflow_dispatch.inputs.artifact_only).toMatchObject({ type: 'boolean', default: false });
  expect(mode.env.ARTIFACT_ONLY).toBe("${{ inputs.artifact_only || github.ref == 'refs/heads/rel/1.0.21-cand0' }}");
  expect(prepare.outputs.artifact_only).toBe('${{ steps.mode.outputs.artifact_only }}');
- expect(assemble.if).toBe(`needs.prepare.outputs.should_release == 'true' && ${writeMode}`);
+ // Rings B7: assemble also runs a ring_op (prepare forces should_release=false then, so nothing builds).
+ expect(assemble.if).toBe(`(needs.prepare.outputs.should_release == 'true' && ${writeMode}) || needs.prepare.outputs.ring_op != ''`);
  expect(preflight.steps.at(-1).if).toBe(writeMode);
  expect(stage.needs).toEqual(['prepare', 'ci-gate', 'mac', 'mac-x64', 'windows', 'linux']);
  expect(mode.env.PRIVATE_REPO).toBe('${{ github.event.repository.private }}');

@@ -98,3 +98,35 @@ it("a helper killed by a signal before ready logs the signal name and no code",a
   expect(line).toContain("code=none");
   expect(line).toContain("signal=SIGKILL");
 });
+
+// TRIAGE-1127 N7: a send into a helper whose pipe is already closed makes the child emit `error` (EPIPE). That is the helper going away, not a
+// failed start: the status stays clean, the log carries a fixed-word reason (not the raw error), the helper is ended, and its exit restarts it.
+class PipeHelper extends Helper {
+  constructor(private readonly breakAt:string,private readonly code="EPIPE"){super(true);}
+  override send=vi.fn((message:{type?:string})=>{
+    if(message.type===this.breakAt)setTimeout(()=>this.emit("error",Object.assign(new Error("write "+this.code),{code:this.code})),0);
+    else if(message.type==="init")setTimeout(()=>this.emit("message",{type:"initialised"}),0);
+    return true;
+  });
+}
+it.each(["EPIPE","ERR_IPC_CHANNEL_CLOSED","ECONNRESET"])("%s on a starting helper's pipe is not a failed start: one calm reason instead of the raw error, the helper is ended and restarted",async code=>{
+  const lines:string[]=[];resetWorkerLog();resetObserveWindows();setObserveSink(line=>lines.push(line));
+  const pipes:PipeHelper[]=[];
+  vi.mocked(fork).mockImplementation(()=>{const next=new PipeHelper(pipes.length===0?"init":"never",code);pipes.push(next);next.boot();return next as unknown as ReturnType<typeof fork>;});
+  captureSource(database(),{id:"source",threadId:"thread",kind:"text",speaker:"owner",outcome:"recorded",text:"The smoke round is two."});
+  controller.start();
+  await vi.advanceTimersByTimeAsync(10);
+  setObserveSink();
+  expect(lines.some(line=>line.includes(`cause=${code}`))).toBe(false);
+  expect(lines.some(line=>line.includes("cause=MEMORY_WORKER_PIPE_CLOSED"))).toBe(true);
+  expect(pipes[0]!.kill).toHaveBeenCalled();
+  // The helper's exit then takes the ordinary death path (its status shows, the restart is scheduled), and the new helper is initialised.
+  expect(controller.error).toBe("MEMORY_WORKER_EXITED");
+  for(let second=0;second<2*60&&pipes.length<2;second++)await vi.advanceTimersByTimeAsync(1000);
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(pipes).toHaveLength(2);
+  expect(pipes[1]!.send).toHaveBeenCalledWith(expect.objectContaining({type:"init"}));
+  // The queued capture is claimed by the replacement, so the restart is a working one.
+  expect(pipes[1]!.send).toHaveBeenCalledWith(expect.objectContaining({id:expect.any(String)}));
+  expect(jobStatus().status).toBe("leased");
+});

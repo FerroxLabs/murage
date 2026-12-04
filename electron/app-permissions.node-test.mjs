@@ -37,9 +37,14 @@ test("accepts a bare origin or a full URL on either side", () => {
 test("allows media for audio (microphone) and guarded display-capture, denies video (camera)", () => {
   assert.equal(appPermissionAllowed("media", LOCAL_PAGE, LOCAL_ORIGIN, { mediaTypes: ["audio"] }), true);
   assert.equal(appPermissionAllowed("media", LOCAL_PAGE, LOCAL_ORIGIN, { mediaType: "audio" }), true);
-  // Electron 43 routes getDisplayMedia through permission="media" with an empty
-  // mediaTypes array before dispatching to setDisplayMediaRequestHandler.
-  assert.equal(appPermissionAllowed("media", LOCAL_PAGE, LOCAL_ORIGIN, { mediaTypes: [] }), true);
+  // Electron 45 routes getDisplayMedia through permission="display-capture"; "media"
+  // with an empty list (Electron 43's display routing) is no longer screen capture.
+  assert.equal(appPermissionAllowed("media", LOCAL_PAGE, LOCAL_ORIGIN, { mediaTypes: [] }), false);
+  assert.equal(appPermissionAllowed("display-capture", LOCAL_PAGE, LOCAL_ORIGIN, { mediaTypes: ["video"], securityOrigin: LOCAL_ORIGIN }), true);
+  for (const mediaTypes of [[], ["audio"], ["audio", "video"], ["video", "video"], "video", undefined])
+    assert.equal(appPermissionAllowed("display-capture", LOCAL_PAGE, LOCAL_ORIGIN, { mediaTypes }), false, JSON.stringify(mediaTypes));
+  assert.equal(appPermissionAllowed("display-capture", LOCAL_PAGE, LOCAL_ORIGIN, { mediaTypes: ["video"], securityOrigin: "https://example.com" }), false);
+  assert.equal(appPermissionAllowed("display-capture", "https://example.com/", LOCAL_ORIGIN, { mediaTypes: ["video"] }), false);
 
   assert.equal(appPermissionAllowed("media", LOCAL_PAGE, LOCAL_ORIGIN, { mediaTypes: ["video"] }), false);
   assert.equal(appPermissionAllowed("media", LOCAL_PAGE, LOCAL_ORIGIN, { mediaTypes: ["audio", "video"] }), false);
@@ -111,7 +116,8 @@ test("permission requests are granted only to the owned main window's top frame"
   const base = { contents: owned, ownedContents: owned, origin: LOCAL_ORIGIN };
   const microphone = { isMainFrame: true, requestingUrl: LOCAL_PAGE, mediaTypes: ["audio"], securityOrigin: LOCAL_ORIGIN };
   assert.equal(mainAppPermissionRequestAllowed({ ...base, permission: "media", details: microphone }), true);
-  assert.equal(mainAppPermissionRequestAllowed({ ...base, permission: "media", details: { ...microphone, mediaTypes: [] } }), true, "display routing");
+  assert.equal(mainAppPermissionRequestAllowed({ ...base, permission: "display-capture", details: { ...microphone, mediaTypes: ["video"] } }), true, "display routing");
+  assert.equal(mainAppPermissionRequestAllowed({ ...base, permission: "media", details: { ...microphone, mediaTypes: [] } }), false, "Electron 43 display routing");
   assert.equal(mainAppPermissionRequestAllowed({ ...base, permission: "notifications", details: { isMainFrame: true, requestingUrl: LOCAL_PAGE } }), true);
 
   assert.equal(mainAppPermissionRequestAllowed({ ...base, permission: "media", details: { ...microphone, mediaTypes: ["video"] } }), false, "camera");

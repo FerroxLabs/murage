@@ -25,7 +25,7 @@ import { createTurnTextPolicy } from '../redact-turn.ts';
 import { scanTurnText } from '../redact.ts';
 import { sanitizeBotDisplayMessage } from '../transcript-page.ts';
 import { redactPageOutput, sanitizeRawHtml } from '../browser-output-redaction.ts';
-import { ownerReplyText, REPLY_WITHHELD } from '../owner-display.ts';
+import { ownerMaskedReplyText, REPLY_WITHHELD, sharedReplyText } from '../owner-display.ts';
 import type { Scanner } from '../redact-stream-release.ts';
 
 const M20 = 20 * 1024 * 1024;
@@ -269,10 +269,15 @@ describe('cause22 GROUP E (b): a 20 MiB turn is shown as its real text (real Eve
     expect(masked().map(e => e.type)).toEqual([]);
     expect(delivered.some(e => bus.audienceSecretMaskedFor(e))).toBe(false);
     expect(seen.at(-1)!.event.type).toBe('turn.completed');
-    // MAIN-RULING 18:02:24Z (1): the owner fallback (owner-display.ts ownerReplyText, wired at index.ts with the same two bus facts)
-    // does not show the owner the RAW words of a later item of the BLIND chain, although those words scan clean on their own.
+    // FLIPPED by q1025-owner-display (SIMPLIFY row 15, DEEPDIVE-display row 4; MAIN PREPARED OPTION B q1023-ownermask, Sean ruling
+    // owner-chat-no-holds): this asserted the deleted owner fallback (ownerReplyText) held the later item of the BLIND chain back as
+    // REPLY_WITHHELD. The owner's own chat stores his bot's words with only credential shapes masked in place (the index.ts
+    // expression: ownerMaskedReplyText, else sharedReplyText); a shared audience still reads the projection's one marker as the
+    // held-back sentence.
     const laterEvent = delivered.find(e => e.type === 'item.completed' && (e as { itemId?: string }).itemId === 'reply-2')!;
-    expect(ownerReplyText(replies[1], later, true, () => bus.audienceSecretMaskedFor(laterEvent) || bus.audienceWithheldFor(laterEvent))).toBe(REPLY_WITHHELD);
+    expect(bus.audienceWithheldFor(laterEvent)).toBe(true);
+    expect(ownerMaskedReplyText(replies[1], later, () => true, () => bus.audienceMaskedValuesFor(laterEvent)) ?? sharedReplyText(replies[1])).toBe(later);
+    expect(ownerMaskedReplyText(replies[1], later, () => false) ?? sharedReplyText(replies[1])).toBe(REPLY_WITHHELD);
     // FABLE design H1: raw readers are told this turn withheld unscanned text, from the withheld chunk on and not before
     const flags = delivered.map(e => bus.audienceWithheldFor(e));
     expect({ first: flags[0], atEnd: flags.at(-1), tool: flags[delivered.findIndex(e => (e as { itemId?: string }).itemId === 'tool-7')] }).toEqual({ first: false, atEnd: true, tool: true });

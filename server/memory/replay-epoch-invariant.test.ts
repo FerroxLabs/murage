@@ -15,7 +15,6 @@ const writers: Record<string, readonly string[]> = {
   "server/testing/backup-fixture.ts": ["test fixture only: isolated test connection"],
   "server/testing/restored-by-meaning.ts": ["test fixture only: isolated test connection"],
   "server/testing/engine-history-fixtures.ts": ["test fixture only: isolated test connection", "test fixture only: isolated test connection", "test fixture only: isolated test connection"],
-  "server/testing/search-index-r3-crash-child.ts": ["test fixture only: isolated test connection", "test fixture only: isolated test connection"],
   "server/testing/fts-copy-fixture.ts": ["test fixture only: isolated test connection", "test fixture only: isolated test connection"],
   "server/memory/testing/replay-session-corpus.ts": ["test fixture only: isolated test connection", "test fixture only: isolated test connection", "test fixture only: isolated test connection", "test fixture only: isolated test connection"],
   "server/memory/testing/writetime-fixture.ts": ["test fixture only: isolated test connection"],
