@@ -1,5 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { database, transaction } from "../database.ts";
+import { isDatabaseBusy, isLockBusy, isLowDisk } from "../db-busy.ts";
+import { onRollback } from "../tx-scope.ts";
 import { readIndexState, writeIndexState } from "../transcript-backfill.ts";
 import { captureSource } from "./capture.ts";
 import { bumpOpenTurnsBoot, openTurnsStep } from "./open-turns.ts";
@@ -8,16 +10,50 @@ import { bumpOpenTurnsBoot, openTurnsStep } from "./open-turns.ts";
 export const OPEN_TURNS_OF_THREAD_SQL = "SELECT source_id AS id,turn_id FROM memory_open_turns WHERE thread_id=?";
 export type MemoryTurnOutcome = "working" | "completed" | "failed" | "cancelled" | "interrupted" | "setup-failed";
 export function recordMemorySettlement(threadId: string, turnId: string, outcome: MemoryTurnOutcome, options: { onlyTurn?: boolean } = {}) {
-  transaction(db => {
-    if (outcome !== "working" && !options.onlyTurn) {
-      // The turns still working in this thread are read from the open-turns table (memory schema v9), which holds only the turns in
-      // flight: a settlement never reads the thread's history of sources (memory_open_turns is kept by triggers on memory_sources).
-      for (const row of db.prepare(OPEN_TURNS_OF_THREAD_SQL).all(threadId)) {
-        captureSource(db,{id:String(row.id),threadId,turnId:String(row.turn_id),kind:"turn",speaker:"harness",outcome,text:`Turn ${outcome}.`});
-      }
+  const own: Settlement = { threadId, turnId, outcome, onlyTurn: options.onlyTurn === true };
+  unsettled.push(own);
+  settleQueued(own);
+}
+/** Settlements not yet written, oldest first. Most callers are catch, timer and stop paths: a write lock another connection holds (a routine runner,
+ * a second process) must never throw out of them (an unhandled rejection ends the server, q1025-settlecrash) and must never lose the settlement. A
+ * locked write keeps its place and is tried again; a newer settlement joins behind it, so a late "working" never overwrites a later outcome. */
+type Settlement = { threadId: string; turnId: string; outcome: MemoryTurnOutcome; onlyTurn: boolean };
+const unsettled: Settlement[] = [];
+const SETTLE_RETRY_MS = 1_000;
+let settleRetry: ReturnType<typeof setTimeout> | null = null;
+const retrySoon = () => { settleRetry ??= setTimeout(() => { settleRetry = null; settleQueued(null); }, SETTLE_RETRY_MS); settleRetry.unref?.(); };
+/** Writes the queue in order, each settlement in its own transaction. A lock, or for a queued settlement any refusal that passes (the disk floor,
+ * a deferred background write), stops the drain with that settlement and every newer one kept for the retry; the caller's own is thrown for the
+ * disk floor, as before. Any other error belongs to
+ * the one settlement that met it: it is dropped (thrown when it is the caller's own, as before; logged for a queued one), the rest go on. */
+function settleQueued(own: Settlement | null): void {
+  while (unsettled.length) {
+    const settlement = unsettled[0];
+    try {
+      transaction(db => {
+        // a queued settlement an enclosing transaction rolls back goes back to the front for the retry; the caller's own rolls back with it
+        // (its own failed write rolls back too, while it is still at the front: nothing to put back)
+        if (settlement !== own) onRollback(() => { if (!unsettled.includes(settlement)) unsettled.unshift(settlement); retrySoon(); });
+        writeSettlement(db, settlement);
+      });
+      unsettled.shift();
+    } catch (error) {
+      if (isLockBusy(error) || (settlement !== own && (isDatabaseBusy(error) || isLowDisk(error)))) { retrySoon(); return; }
+      unsettled.shift();
+      if (settlement === own) throw error;
+      console.error("[memory] settlement failed", error);
     }
-    captureSource(db,{id:`turn:${threadId}:${turnId}`,threadId,turnId,kind:"turn",speaker:"harness",outcome,text:`Turn ${outcome}.`});
-  });
+  }
+}
+function writeSettlement(db: DatabaseSync, { threadId, turnId, outcome, onlyTurn }: Settlement): void {
+  if (outcome !== "working" && !onlyTurn) {
+    // The turns still working in this thread are read from the open-turns table (memory schema v9), which holds only the turns in
+    // flight: a settlement never reads the thread's history of sources (memory_open_turns is kept by triggers on memory_sources).
+    for (const row of db.prepare(OPEN_TURNS_OF_THREAD_SQL).all(threadId)) {
+      captureSource(db,{id:String(row.id),threadId,turnId:String(row.turn_id),kind:"turn",speaker:"harness",outcome,text:`Turn ${outcome}.`});
+    }
+  }
+  captureSource(db,{id:`turn:${threadId}:${turnId}`,threadId,turnId,kind:"turn",speaker:"harness",outcome,text:`Turn ${outcome}.`});
 }
 /** Settles one turn a stopped process left working (open-turns.ts calls this inside its slice's transaction). */
 export function interruptOpenTurn(db: DatabaseSync, turn: { id: string; threadId: string; turnId: string }): void {

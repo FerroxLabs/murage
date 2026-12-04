@@ -38,13 +38,16 @@ function developerEnvironment(env,hostArch="x64"){
  return file;
 }
 /** The command to run an MSVC tool for `arch` (x64 or arm64): directly when the shell already is a developer prompt for that target, else
- * through cmd.exe and VsDevCmd (host architecture = the running Node's, so an x64 runner cross-compiles arm64 and an arm64 runner builds natively). */
+ * through cmd.exe and VsDevCmd (host architecture = the running Node's, so an x64 runner cross-compiles arm64 and an arm64 runner builds natively).
+ * `setupMs` is the time VsDevCmd itself may take (0 when the shell already is a developer prompt): callers add it to the tool's own timeout, because
+ * a cold VsDevCmd.bat on a hosted runner can take longer than lib.exe's whole 60 s (nightly run 46928814695, nightly-scale windows). */
+export const MSVC_ENVIRONMENT_SETUP_MS=300000;
 export function msvcCommand(tool,args,{env=process.env,environmentFile,arch="x64",hostArch=process.arch==="arm64"?"arm64":"x64"}={}){
  if(arch!=="x64"&&arch!=="arm64")throw Error("ENGINE_EXCLUSION_UNSUPPORTED_ARCH");
- if(env.VSCMD_ARG_TGT_ARCH===arch)return {command:tool,args};
+ if(env.VSCMD_ARG_TGT_ARCH===arch)return {command:tool,args,setupMs:0};
  const quote=value=>{if(!value||/[\r\n\x00"%!]/.test(value))throw Error("ENGINE_EXCLUSION_UNSAFE_ARGUMENT");return '"'+value+'"';};
  const file=environmentFile||developerEnvironment(env,hostArch);
- return {command:env.ComSpec||"C:\\Windows\\System32\\cmd.exe",args:["/d","/s","/c","call "+quote(file)+" -arch="+arch+" -host_arch="+hostArch+" && "+tool+" "+args.map(quote).join(" ")],verbatim:true};
+ return {command:env.ComSpec||"C:\\Windows\\System32\\cmd.exe",args:["/d","/s","/c","call "+quote(file)+" -arch="+arch+" -host_arch="+hostArch+" && "+tool+" "+args.map(quote).join(" ")],verbatim:true,setupMs:MSVC_ENVIRONMENT_SETUP_MS};
 }
 /** The one flag set a shipped (non-test-hooks) build compiles with: release optimisation and the static release CRT. */
 export const RELEASE_CL_FLAGS=Object.freeze(["/O2","/MT"]);
@@ -84,7 +87,7 @@ export function buildEngineExclusion({platform=process.platform,exec=execFileSyn
   const output=path.join(directory,"engine-exclusion.node");
   if(platform==="darwin"){
    exec("/usr/bin/xcrun",["clang","-std=gnu11","-O2","-Wall","-DNAPI_VERSION=9","-mmacosx-version-min=12.0","-arch",target,"-bundle","-undefined","dynamic_lookup","-I",headerDirectory,source,meterSource,"-o",output],{timeout:120000,stdio:"inherit"});
-   exec("/usr/bin/lipo",[output,"-verify_arch",target],{timeout:5000,stdio:"inherit"});
+   exec("/usr/bin/lipo",[output,"-verify_arch",target],{timeout:60000,stdio:"inherit"});
   }else if(platform==="linux"){
    exec("docker",floorDockerArgs({arch,mounts:[
     {source:path.dirname(source),target:"/source",readOnly:true},
@@ -99,7 +102,7 @@ export function buildEngineExclusion({platform=process.platform,exec=execFileSyn
    const names=[...new Set(units.flatMap(unit=>unit.match(/\bnapi_[a-z0-9_]+(?=\()/g)||[]))].sort();
    const def=path.join(directory,"node.def"),lib=path.join(directory,"node.lib");
    writeFileSync(def,"LIBRARY node.exe\nEXPORTS\n"+names.map(name=>"  "+name).join("\n")+"\n");
-   const run=(tool,args,timeout)=>{const c=msvcCommand(tool,args,{env,environmentFile,arch});exec(c.command,c.args,{timeout,stdio:"inherit",...(c.verbatim?{windowsVerbatimArguments:true}:{})});};
+   const run=(tool,args,timeout)=>{const c=msvcCommand(tool,args,{env,environmentFile,arch});exec(c.command,c.args,{timeout:timeout+c.setupMs,stdio:"inherit",...(c.verbatim?{windowsVerbatimArguments:true}:{})});};
    run("lib.exe",["/nologo","/def:"+def,"/machine:"+arch,"/out:"+lib],60000);
    run("cl.exe",["/nologo","/W3",...clFlags,...(testHooks?["/Fd"+directory.replace(/\\/g,"/")+"/anchor-test.pdb"]:[]),"/LD","/DNAPI_VERSION=9",...(testHooks?["/DANCHOR_TEST_HOOKS"]:[]),"/I"+headerDirectory,source,meterSource,lsaSource,anchorSource,"/Fo"+directory.replace(/\\/g,"/")+"/","/Fe"+output,"/link","/DELAYLOAD:node.exe","delayimp.lib","Advapi32.lib","Shell32.lib","Ole32.lib",lib],180000);
    // The test build also makes the oplock-holder fixture (CONTRACTS-B R8 ii): a child process that holds a real batch oplock and never acknowledges the break.

@@ -26,7 +26,6 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { DATA_DIR } from '../config.ts';
 import { closeDatabase, database } from '../database.ts';
 import { OWNER } from '../human-principals.ts';
-import { stopSearchIndex } from '../message-search-index.ts';
 import { removeTempDirSync } from '../testing/cleanup.ts';
 import { stopWalMaintenance } from '../wal-maintenance.ts';
 import { ensureScope, reconcileMemoryRoster, type MemoryRoster } from './policy.ts';
@@ -70,7 +69,7 @@ async function heldStore(): Promise<{ roster: MemoryRoster; db: DatabaseSync; vi
   }
   // the database's two worker threads (the search index's reset acknowledgement is one BEGIN IMMEDIATE at a real-time moment that can fall
   // inside a simulated window; the WAL checkpointer) are not the recall maintenance: stopped first, as controller-idle-1021 does
-  await stopWalMaintenance(); await stopSearchIndex();
+  await stopWalMaintenance();
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
   views.startRecallViewMaintenance();
   await run(5_000, roster);

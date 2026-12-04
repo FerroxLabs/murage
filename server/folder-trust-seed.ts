@@ -16,6 +16,7 @@ import { linkSharedEntry, LoginLinkUnavailableError } from "./drivers/shared-log
 
 import { cloudEngineHome, cloudTurnRender } from "./cloud-home/turn-process.ts";
 import { folderTrustKey, folderTrustRejectFor, isUnrecordableTrustRoot, type FolderTrustReject } from "./folder-trust.ts";
+import { answerFromTrustFs } from "./trust-fs.ts";
 
 export const FUIGO_TRUST_FILE = "trusted_folders.toml";
 /** The launcher's limits, deploy/cloud-home/murage-turn-launch.py. */
@@ -224,7 +225,8 @@ async function gitBelow(folder: string): Promise<boolean> {
 export async function folderPolicySeedAllowed(realCwd: string, rejects: readonly FolderTrustReject[]): Promise<boolean> {
   const onPath = pathsToRoot(realCwd);
   if (rejects.length) {
-    const covered = new Set(onPath.flatMap((path) => [path, folderTrustKey(path)]));
+    // each ancestor's key is a file call: answered off the serving thread (1.0.24 S03)
+    const covered = await answerFromTrustFs(new Map(), () => new Set(onPath.flatMap((path) => [path, folderTrustKey(path)])));
     if (rejects.some((reject) => covered.has(reject.key) || covered.has(reject.folder))) return false;
   }
   for (const path of onPath) if (await present(join(path, ".git"))) return false;
@@ -248,7 +250,9 @@ export async function seedFuigoHome(
 ): Promise<FuigoSeedOutcome> {
   const { trustKeys, rejects, realCwd, policyGrant, cloudHome } = input;
   const policyFolder = policyGrant && await folderPolicySeedAllowed(realCwd, rejects) ? realCwd : null;
-  const plan = planFuigoSeeds({ trustKeys, rejects, realCwd }, policyFolder, cloudHome);
+  // every saved path is checked on disk (isUnrecordableTrustRoot): answered off the serving thread, so a saved answer for a folder on a
+  // sleeping volume never freezes a turn in another folder (1.0.24 S03, Fable 49d6db4742 H1b)
+  const plan = await answerFromTrustFs(new Map(), () => planFuigoSeeds({ trustKeys, rejects, realCwd }, policyFolder, cloudHome));
   const seeded = plan.trusts.length + plan.declines.length > 0;
   const durable: SeedDurability = !seeded || home.cloud ? "synced" : writeFuigoSeedDurable(home.path, fuigoSeedText(plan));
   // Only a durable seed counts as complete; an uncertain one stays in the home but is never reported as decline coverage.

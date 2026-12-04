@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { DATA_DIR } from "./config.ts";
-import { stopSearchIndex } from "./message-search-index.ts";
 import { stopWalMaintenance } from "./wal-maintenance.ts";
 import { closeDatabase, database } from "./database.ts";
 import { initializeMessageTables } from "./message-tables.ts";
@@ -114,7 +113,6 @@ it("I0/T-BACKUP registration: snapshots retain receipts, retirement fences and i
   scratch.push(root);
   const target = join(root, "snapshot.db");
   const expected = new Map(tables.map(table => [table, db.prepare(`SELECT * FROM ${table}`).all()]));
-  expect(await stopSearchIndex()).toBe(true);
   expect(await stopWalMaintenance()).toBe(true);
   closeDatabase();
   expect(await snapshotInstallationDatabase(DATA_DIR, target)).toMatchObject({ status: "copied" });

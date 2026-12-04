@@ -59,6 +59,16 @@ describe("local computer UI eligibility", () => {
     ).toBe(false);
   });
 
+  it("requires macOS 13 for This computer and explains the disabled control", () => {
+    const capabilities = {
+      host: { platform: "darwin" },
+      localComputer: { available: false, reasonCode: "macos-version-unsupported" },
+    } as DesktopCapabilities;
+    const context = { capabilities, providerSupportsLocal: true };
+    expect(localComputerSelectable(context)).toBe(false);
+    expect(localComputerDisabledReason(context)).toContain("macOS 13");
+  });
+
   it("states that Linux Auto never selects this computer", () => {
     expect(linuxAutoDescription()).toContain("otherwise computer use stays off");
     expect(

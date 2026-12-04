@@ -311,8 +311,14 @@ export function boundProxyTerminal(child: object): unknown {
   return boundTerminals.get(child)?.();
 }
 export async function spawnBoundProxy(role: string, command: string, args: readonly string[],
-  options: SpawnOptions & { fixtureLifetime?: "test" | "suite" } = {}): Promise<ChildProcessWithoutNullStreams> {
-  const { fixtureLifetime = "test", ...spawnOptions } = options;
+  options: SpawnOptions & { fixtureLifetime?: "test" | "suite";
+    /** The release door drops the connection of the first N upstream reservations that carry bytes (it answers nothing; nothing is reserved). */
+    dropUpstreams?: number;
+    /** Asked for every door call that carries bytes, in arrival order: true drops its connection the same way (nothing is answered,
+     * nothing is issued or reserved). `verdicts` counts the verdict calls the door has answered so far. */
+    dropDoor?: (call: { kind: "verdict" | "reserve"; verdicts: number }) => boolean } = {}): Promise<ChildProcessWithoutNullStreams> {
+  const { fixtureLifetime = "test", dropUpstreams = 0, dropDoor, ...spawnOptions } = options;
+  let droppedUpstreams = 0, answeredVerdicts = 0;
   if (!hasIngress) {
     const child = spawn(command, [...args], spawnOptions) as ChildProcessWithoutNullStreams;
     boundStates.set(child, () => ({ sealed: false, refusals: 0 }));
@@ -331,8 +337,11 @@ export async function spawnBoundProxy(role: string, command: string, args: reado
       const claim = caps.resolve(req.headers.authorization);
       if (!claim) throw new Error("authority");
       const body = JSON.parse(Buffer.concat(chunks).toString());
+      if (body?.operation === "upstream" && Number(body.bytes) > 0 && droppedUpstreams < dropUpstreams) { droppedUpstreams++; req.socket.destroy(); return; }
+      if ((body?.operation !== "upstream" || Number(body.bytes) > 0) && dropDoor?.({ kind: body?.operation === "upstream" ? "reserve" : "verdict", verdicts: answeredVerdicts })) { req.socket.destroy(); return; }
       if (body?.operation === "upstream") { authority.reserveUpstream(claim, body); res.end(JSON.stringify({ reserved: true })); return; }
-      res.end(JSON.stringify(authority.verdict(claim, body)));
+      const envelope = authority.verdict(claim, body);
+      answeredVerdicts++; res.end(JSON.stringify(envelope));
     } catch { instance.ingress.seal(); res.writeHead(409).end(); }
   });
   server.on("connection", socket => { sockets.add(socket); socket.once("close", () => sockets.delete(socket)); });

@@ -1,0 +1,20 @@
+export type CloudflaredTarget = "darwin-arm64" | "darwin-x64" | "linux-x64" | "linux-arm64" | "win32-x64";
+export type CloudflaredAsset = Readonly<{ name: string; sha256: string; binarySha256: string; archive: boolean }>;
+export declare const CLOUDFLARED_VERSION: string;
+export declare const CLOUDFLARED_ASSETS: Readonly<Record<CloudflaredTarget, CloudflaredAsset>>;
+export declare function targetsForHost(platform: string): CloudflaredTarget[];
+export declare function targetForCurrentHost(platform?: string, arch?: string): CloudflaredTarget;
+export declare function targetsForPreparation(options?: { current?: boolean; platform?: string; arch?: string }): CloudflaredTarget[];
+export declare function parsePrepareCloudflaredArgs(args?: readonly string[]): { current: boolean };
+export declare function sha256(value: string | Uint8Array): string;
+export declare function verifySha256(value: string | Uint8Array, expected: string, label?: string): string;
+export declare function executableTarget(value: Uint8Array | ArrayLike<number>): CloudflaredTarget;
+export declare function verifyPinnedBinary(value: Uint8Array | ArrayLike<number>, target: string): string;
+export declare function verifyCloudflaredExecutable(binary: string, target: string): void;
+export declare const cloudflaredAssetUrl: (asset: Pick<CloudflaredAsset, "name">) => string;
+export declare function prepareCloudflared(options?: {
+  root?: string;
+  platform?: string;
+  arch?: string;
+  current?: boolean;
+}): Promise<void>;

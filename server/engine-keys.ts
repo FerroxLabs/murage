@@ -63,3 +63,5 @@ export function claudeProjectKey(cwd: string): { exact: string } | { prefix: str
   const key = cwd.replace(/[^a-zA-Z0-9]/g, "-");
   return key.length <= 200 ? { exact: key } : { prefix: `${key.slice(0, 200)}-` };
 }
+
+export { SESSION_BACKUP_SUFFIX, SESSION_TEMP_SUFFIX } from "./engine-plan-core.ts";

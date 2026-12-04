@@ -1,4 +1,5 @@
-// Restricted tool surface derived from agent-browser v0.36.0 cli/src/mcp.rs.
+// Restricted tool surface derived from agent-browser v0.36.0 cli/src/mcp.rs; re-checked against the v0.45.0 catalog
+// (packages/@agent-browser/sandbox/mcp-tools.json): every allowed tool and engine argument exists, no new required argument.
 // The harness owns session/namespace, restore policy and launch configuration.
 // No model-provided argument may override those or choose filesystem paths.
 import { WEB_READ_DESCRIPTION } from "./web-documents.ts";

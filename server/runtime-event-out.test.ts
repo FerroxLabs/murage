@@ -582,6 +582,7 @@ describe("sink allowlist: no marker reaches disk from any frame (Astra r1 H8-H11
     { ...env, type: "plan.updated", entries: [{ content, status: "pending", priority: "high" }] },
     { ...env, type: "engine.commands", commands: [{ name: "review", description: content }] },
     { ...env, type: "steer.confirmed", interjectionId: "j-1" },
+    { ...env, type: "steer.unread", interjectionIds: ["j-1"] },
     { ...env, type: "question.async", questions: [{ id: "q-1", header: content, question: content, options: [{ label: content, description: content }] }] },
     { ...env, type: "request.opened", requestId: "r-1", requestType: "permission", tool: "Write", summary: content, reason: content, choices: [content], toolKind: "edit",
       toolInput: JSON.stringify({ file_path: "/w/a.md", content }), toolCall: { name: "Write", input: { file_path: "/w/a.md", content } }, filePaths: ["/w/a.md"], toolResultDirs: ["/w/r"],

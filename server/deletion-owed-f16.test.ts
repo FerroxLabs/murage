@@ -19,6 +19,7 @@ import { runEngineHistoryJob } from "./engine-history-run.ts";
 import { useFakeExclusion, type FakeExclusion } from "./testing/engine-exclusion-fake.ts";
 import { buildFixture, THREAD, type Fixture } from "./testing/engine-history-fixtures.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
+import { owedNote, owedSettingsLines } from "../src/lib/deletion-notes.ts";
 
 const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), "murage-f16-")));
 const openDatabases: DatabaseSync[] = [];
@@ -56,7 +57,7 @@ function service(fx: Fixture, extra: Partial<DeletionServiceOptions> = {}): { de
   mkdirSync(data, { recursive: true });
   const db = new DatabaseSync(join(data, "messages.db"));
   openDatabases.push(db);
-  return { deletions: new ConversationDeletions({ dataDir: data, database: () => db, retryDelaysMs: [], ...extra } as DeletionServiceOptions), data, db };
+  return { deletions: new ConversationDeletions({ dataDir: data, database: () => db, ...extra } as DeletionServiceOptions), data, db };
 }
 
 /** A data folder whose journal already holds deletions owed by engines (the record as 1.0.3 wrote it). */
@@ -87,7 +88,7 @@ describe("one line per engine", () => {
       { id: "a1", owed: [{ engine: "claude", code: "engine-open" }] },
       { id: "b2", owed: [{ engine: "claude", code: "engine-open" }] },
     ]);
-    const notices = new ConversationDeletions({ dataDir: data, database: () => db, retryDelaysMs: [] }).notices();
+    const notices = new ConversationDeletions({ dataDir: data, database: () => db }).notices();
     expect(notices).toHaveLength(1);
     expect(notices[0]!.text).toMatch(/Claude Code/);
     expect(notices[0]!.text).toMatch(/2 /);
@@ -97,7 +98,7 @@ describe("one line per engine", () => {
 
   it("one deletion owed by two homes of the same engine, and by a second engine, shows one line per engine", () => {
     const { data, db } = journalWith([{ id: "c3", owed: [{ engine: "fuigo", code: "engine-open" }, { engine: "fuigo", code: "held" }, { engine: "codex", code: "engine-open" }] }]);
-    const notices = new ConversationDeletions({ dataDir: data, database: () => db, retryDelaysMs: [] }).notices();
+    const notices = new ConversationDeletions({ dataDir: data, database: () => db }).notices();
     expect(notices.map((item) => item.id)).toEqual(["owed:fuigo", "owed:codex"]);
     for (const notice of notices) expect(notice.text).not.toMatch(NO_DASH);
   });
@@ -106,11 +107,11 @@ describe("one line per engine", () => {
 describe("dismiss is saved", () => {
   it("a dismissed line stays gone after a reload and after a restart of the service", async () => {
     const { data, db } = journalWith([{ id: "d4", owed: [{ engine: "codex", code: "engine-open" }] }]);
-    const deletions = new ConversationDeletions({ dataDir: data, database: () => db, retryDelaysMs: [] });
+    const deletions = new ConversationDeletions({ dataDir: data, database: () => db });
     const [notice] = deletions.notices();
     await deletions.dismiss(coversOf(notice));
     expect(deletions.notices()).toEqual([]);
-    const restarted = new ConversationDeletions({ dataDir: data, database: () => db, retryDelaysMs: [] });
+    const restarted = new ConversationDeletions({ dataDir: data, database: () => db });
     expect(restarted.notices()).toEqual([]);
     // the deletion itself is still owed: it keeps being retried, it is only not shown
     expect(restarted.pending()).toHaveLength(1);
@@ -118,7 +119,7 @@ describe("dismiss is saved", () => {
 
   it("a NEWER deletion owed by the same engine shows again after a dismiss", async () => {
     const { data, db } = journalWith([{ id: "e5", owed: [{ engine: "claude", code: "engine-open" }] }]);
-    const deletions = new ConversationDeletions({ dataDir: data, database: () => db, retryDelaysMs: [] });
+    const deletions = new ConversationDeletions({ dataDir: data, database: () => db });
     await deletions.dismiss(coversOf(deletions.notices()[0]));
     expect(deletions.notices()).toEqual([]);
     appendEntry(data, "f6", [{ engine: "claude", code: "engine-open" }]);
@@ -143,7 +144,7 @@ describe("dismiss is saved", () => {
     worker.waiting()!();
     await retrying;
     expect(deletions.notices()).toEqual([]);
-    expect(new ConversationDeletions({ dataDir: data, database: () => db, retryDelaysMs: [] }).notices()).toEqual([]);
+    expect(new ConversationDeletions({ dataDir: data, database: () => db }).notices()).toEqual([]);
     release();
     deletions.dispose();
   });
@@ -209,11 +210,13 @@ describe("a journal that cannot be read is never shown as nothing owed", () => {
     openDatabases.push(db);
     const file = join(data, "pending-deletions.json");
     writeFileSync(file, '[{"id":"g7","threadIds":[], "owed":');
-    const deletions = new ConversationDeletions({ dataDir: data, database: () => db, retryDelaysMs: [] });
+    const deletions = new ConversationDeletions({ dataDir: data, database: () => db });
     const notices = deletions.notices();
     expect(notices).toHaveLength(1);
     expect(notices[0]!.tryAgain).toBe(true);
     expect(notices[0]!.text).not.toMatch(NO_DASH);
+    // what Health and Settings > Engines show of it: retried at the next start, never "by itself" (MAIN 12-01T20:44:38Z)
+    expect(owedSettingsLines(owedNote(notices))).toEqual(["Murage could not read its list of deleted conversations to finish. It tries again at the next start."]);
     expect(() => deletions.pending()).toThrow();
     expect(() => deletions.begin({ threadIds: ["h8"] })).toThrow();
     expect(readFileSync(file, "utf8")).toBe('[{"id":"g7","threadIds":[], "owed":');
@@ -224,7 +227,7 @@ describe("saved before it is published", () => {
   it("a dismiss that cannot be saved throws, tells nobody, and the line stays", async () => {
     const { data, db } = journalWith([{ id: "j9", owed: [{ engine: "codex", code: "engine-open" }] }]);
     const told: unknown[] = [];
-    const deletions = new ConversationDeletions({ dataDir: data, database: () => db, retryDelaysMs: [], onOwed: (notices) => told.push(notices) });
+    const deletions = new ConversationDeletions({ dataDir: data, database: () => db, onOwed: (notices) => told.push(notices) });
     const [notice] = deletions.notices();
     // the journal's save fails as a full disk or a folder Murage may not write fails it (on every platform: a folder's read-only mode
     // does not stop a write on Windows)
@@ -263,21 +266,3 @@ describe("an owed line is told again on every attempt (GrokBuild deletion-gate H
   });
 });
 
-describe("a dropped broadcast is told again on an automatic retry, not on every one (rc1 Grok High)", () => {
-  it("an unchanged automatic retry tells an undismissed line again once the retell interval has passed, and stops once dismissed", async () => {
-    const fx = buildFixture("fuigo", scratch);
-    scriptWorker();
-    const told: string[][] = [];
-    const { deletions } = service(fx, { owedGraceMs: 0, owedRetellMs: 0, retryDelaysMs: [10, 10, 10], slowRetryMs: 60_000, onOwed: (notices: Array<{ text: string }>) => told.push(notices.map((item) => item.text)) } as Partial<DeletionServiceOptions>);
-    const release = fake.openEngine("fuigo");
-    await runConversationDeletion(deletions, { threadIds: [THREAD], engineHomes: fx.homes }, () => true);
-    // the window dropped the first frame: only the automatic retries (no Try again, no reconnect) can tell it
-    await vi.waitFor(() => expect(told.filter((texts) => texts.length).length).toBeGreaterThanOrEqual(2), { timeout: 3000 });
-    await deletions.dismiss(coversOf(deletions.notices()[0]));
-    const afterDismiss = told.length;
-    await new Promise((resolve) => setTimeout(resolve, 150));
-    expect(told.slice(afterDismiss).every((texts) => texts.length === 0)).toBe(true);
-    release();
-    deletions.dispose();
-  });
-});

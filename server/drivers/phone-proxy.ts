@@ -12,6 +12,7 @@ import { delimiter, join } from "node:path";
 import { homedir } from "node:os";
 import { PHONE_KEYS, PHONE_STEP_TOOLS, PhoneInputError, parsePhoneSteps, validatePhoneAction, type PhoneStep } from "../../shared/phone-steps.ts";
 import { murageToolOnThisServer } from "../murage-tool-surface.ts";
+import { PhoneBusyError, withPhoneHand } from "./phone-hand-lock.ts";
 
 type Json = Record<string, unknown>;
 type Device = { serial: string; state: string; model: string; connection: "usb" | "network" | "emulator" };
@@ -396,6 +397,9 @@ const rpcError = (id: unknown, code: number, message: string) => NotModelRequest
 
 const pendingBatches = new Map<unknown, { cancelled: boolean }>();
 
+// One phone, one hand: calls run in arrival order here and hold the machine-wide lock (phone-hand-lock.ts) so another mounted proxy cannot interleave either.
+let phoneQueue: Promise<unknown> = Promise.resolve();
+
 async function handle(message: Json) {
   const id = message.id;
   const method = message.method;
@@ -414,8 +418,11 @@ async function handle(message: Json) {
     const batch = { cancelled: false };
     if (name === "batch") pendingBatches.set(id, batch);
     try {
-      return ok(id, await callPhoneTool(name, (params.arguments ?? {}) as Json, runAdb, () => batch.cancelled));
-    } catch {
+      const turn = phoneQueue.then(() => withPhoneHand(() => callPhoneTool(name, (params.arguments ?? {}) as Json, runAdb, () => batch.cancelled)));
+      phoneQueue = turn.catch(() => undefined);
+      return ok(id, await turn);
+    } catch (error) {
+      if (error instanceof PhoneBusyError) return ok(id, textResult("The phone is busy with another turn's call. Nothing was sent to it; try again in a moment.", true));
       return proxyTransportLost("phone");
     } finally {
       pendingBatches.delete(id);

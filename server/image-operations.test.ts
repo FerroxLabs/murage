@@ -9,7 +9,6 @@ import { bindServiceTurn } from './service-no-limits.ts';
 import { DATA_DIR } from "./config.ts";
 import { closeDatabase, database } from "./database.ts";
 import { stopWalMaintenance, walMaintenanceReady } from "./wal-maintenance.ts";
-import { stopSearchIndex } from "./message-search-index.ts";
 import { stopRecallViewMaintenance, waitForRecallConstructionIdleForTest } from "./memory/recall-view.ts";
 import { Store } from "./store.ts";
 import { addTurnParents, bindProviderTurn, closeThreadTurns, openTurnLineage } from "./memory/lineage-write.ts";
@@ -56,7 +55,7 @@ vi.mock("./attachments.ts", async importOriginal => {
 beforeEach(() => { faults.saveImage = 0; faults.register = 0; });
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII=", "base64");
 const detail = { connectionId: "openai", provider: "openai" as const, model: "gpt-image-2", operation: "generate" as const, count: 1 as const, referenceCount: 0 };
-beforeEach(async () => { closeDatabase(); await stopWalMaintenance(); expect(await stopSearchIndex()).toBe(true); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR,{recursive:true}); });
+beforeEach(async () => { closeDatabase(); await stopWalMaintenance(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR,{recursive:true}); });
 afterEach(() => closeDatabase());
 function fixture() {
   const store = new Store(() => ({instanceId:"fixture",model:"fixture"})); const bot = store.createBot();
@@ -79,7 +78,6 @@ async function approvalClock() {
  // or request. All service timers still belong to the fake owner's clock.
  database();
  await vi.waitFor(() => expect(walMaintenanceReady()).toBe(true));
- expect(await stopSearchIndex()).toBe(true);
  vi.useFakeTimers();
 }
 async function pauseFixtureRecallMaintenance() {
@@ -365,7 +363,6 @@ it("backs up production startup schema and WAL data with image receipts into an 
   // capturing the unchanged-byte oracle; only this test may
   // write messages.db or its WAL during the archive/restore comparison.
   await stopWalMaintenance();
-  expect(await stopSearchIndex()).toBe(true);
   const message = f.store.appendMessage(f.bot.threadId, { role: "user", kind: "text", text: "WAL backup canary" });
   db.exec("INSERT INTO memory_scopes VALUES('backup-scope','bot','backup-owner','[]',0)");
   db.exec("INSERT INTO memory_records VALUES('backup-memory',1,'backup-scope','fact','Retain this memory','owner-statement','active',0,1,NULL,NULL,1)");

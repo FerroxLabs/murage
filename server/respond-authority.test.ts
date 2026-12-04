@@ -18,6 +18,7 @@ import { prepareFixtureRecall } from './testing/recall-ready-fixture.ts';
 import { spawn, type ChildProcess } from "node:child_process";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { makeTestHome, removeTempDir, waitForExit } from "./testing/cleanup.ts";
@@ -35,6 +36,9 @@ const CLEAN_BUILD = "rm -rf build";
 /** The launch credential shared by the harness and its companion. */
 const COMPANION_TOKEN = "c".repeat(64); // the suite's launch secret (server/testing/setup.ts)
 const pairedPhone = { "x-murage-companion": "1", "x-murage-companion-token": COMPANION_TOKEN };
+/** The fake engine says its tool servers are up, as Grok does (_x.ai/mcp_initialized). Without it only an owner turn runs: every
+ * other audience refuses on unproven mounts (acp/core.ts refusalDue, fail closed), before any card can be raised. */
+const mountsReady = { FAKE_ACP_MCP_READY: "1", FAKE_ACP_MCP_READY_METHOD: "_x.ai/mcp_initialized", FAKE_ACP_MCP_LIST: "all:ready" };
 
 let base: string;
 let desktopHeaders: Record<string, string>;
@@ -118,17 +122,17 @@ describe.skipIf(process.platform === "win32")("answering a card needs the owner'
         instances: {
           deleter: {
             driver: "grokAgent",
-            environment: { FAKE_ACP_MODE: "permission", FAKE_ACP_PERMISSION_COMMAND: DELETE_OUTSIDE },
+            environment: { FAKE_ACP_MODE: "permission", FAKE_ACP_PERMISSION_COMMAND: DELETE_OUTSIDE, ...mountsReady },
             config: { cli: FAKE_CLI, fullAuto: true },
           },
           cleaner: {
             driver: "grokAgent",
-            environment: { FAKE_ACP_MODE: "permission", FAKE_ACP_PERMISSION_COMMAND: CLEAN_BUILD },
+            environment: { FAKE_ACP_MODE: "permission", FAKE_ACP_PERMISSION_COMMAND: CLEAN_BUILD, ...mountsReady },
             config: { cli: FAKE_CLI, fullAuto: false },
           },
           asker: {
             driver: "grokAgent",
-            environment: { FAKE_ACP_MODE: "elicitation-form" },
+            environment: { FAKE_ACP_MODE: "elicitation-form", ...mountsReady },
             config: { cli: FAKE_CLI, fullAuto: false },
           },
         },
@@ -176,7 +180,11 @@ describe.skipIf(process.platform === "win32")("answering a card needs the owner'
       for (const [label, headers] of unproven) {
         for (const route of [`/api/threads/${bot.threadId}/respond`, `/api/bots/${bot.id}/respond`]) {
           for (const answer of [{ behavior: "allow" }, { behavior: "allow", allowForTask: true }, { behavior: "answer", message: "go ahead" }]) {
-            const tried = await request("POST", route, { threadId: bot.threadId, requestId, ...answer }, headers());
+            // A permission card's display grammar has no typed answer (audience-collector.ts resolveDisplayAction, e972f2e4fb), so
+            // the display fixture would turn this one into a malformed action refused 400 before any authority check; send the
+            // legacy body as is, which reaches the owner gate on both routes.
+            const send = answer.behavior === "answer" ? rawRequest : request;
+            const tried = await send("POST", route, { threadId: bot.threadId, requestId, ...answer }, headers());
             expect(tried.status, `${label} answered ${JSON.stringify(answer)} on ${route}: ${JSON.stringify(tried.body)}`).toBe(403);
           }
         }
@@ -294,8 +302,16 @@ describe.skipIf(process.platform === "win32")("answering a card needs the owner'
         await request("POST", `/api/threads/${bot.threadId}/respond`, { requestId: card.card.requestId, behavior: "skip" });
         expect(await waitIdle(bot.id, bot.threadId)).not.toBeNull();
       }
-      const users = (await threadMessages(bot.threadId)).filter((m) => m.role === "user");
+      // Recorded: the thread's stored rows, not the display, which since 3ad2b8f428 shows words no owner surface proved as a
+      // redacted line (transcript-page.ts storedRowDisplayMetadata: authorship "unknown").
+      const shown = await threadMessages(bot.threadId);
+      const db = new DatabaseSync(join(home, ".murage", "messages.db"), { readOnly: true });
+      const stored = db.prepare("SELECT json FROM messages WHERE thread_id = ? ORDER BY rowid").all(bot.threadId).map((row) => JSON.parse(String(row.json)));
+      db.close();
+      const users = stored.filter((m) => m.role === "user");
       expect(users.map((m) => [m.text, m.origin])).toEqual(senders.map(([text, , origin]) => [text, origin]));
+      // and the owner is never shown an unproven line as his own words
+      expect(shown.filter((m) => m.role === "user").map((m) => [m.text, m.origin])).toEqual(senders.filter(([, , origin]) => origin !== "unproven").map(([text, , origin]) => [text, origin]));
     });
 
   it(

@@ -39,8 +39,9 @@ it("a short owner turn retains the active budget until that sample ends, then id
   const { budget, lines } = watching();
   budget.noteForegroundActivity(); budget.noteBytes("owner-turn", 10 * MB);
   vi.advanceTimersByTime(60_000); expect(lines).toEqual([]);
-  budget.noteBytes("memory-idle", 2 * MB); vi.advanceTimersByTime(60_000);
-  expect(lines).toHaveLength(1); expect(lines[0]).toContain("writing 2.0 MB/min (budget 1)");
+  // (idle bar 4 MiB, MAIN-RULING 2026-11-30T20:14:18Z: was 2 MB against budget 1)
+  budget.noteBytes("memory-idle", 5 * MB); vi.advanceTimersByTime(60_000);
+  expect(lines).toHaveLength(1); expect(lines[0]).toContain("writing 5.0 MB/min (budget 4)");
 });
 it("an active sample above fifty MB still reports its writing", () => {
   const { budget, lines } = watching();
@@ -49,9 +50,9 @@ it("an active sample above fifty MB still reports its writing", () => {
   expect(lines).toHaveLength(1); expect(lines[0]).toContain("writing 60.0 MB/min (budget 50)");
 });
 it("admission does not suppress diagnostics for an already written oversized idle slice", () => {
-  const { budget, lines } = watching(); budget.noteBytes("memory-idle", 2 * MB);
+  const { budget, lines } = watching(); budget.noteBytes("memory-idle", 5 * MB); // (idle bar 4 MiB: was 2 MB against budget 1)
   vi.advanceTimersByTime(60_000);
-  expect(lines).toHaveLength(1); expect(lines[0]).toContain("writing 2.0 MB/min (budget 1)");
+  expect(lines).toHaveLength(1); expect(lines[0]).toContain("writing 5.0 MB/min (budget 4)");
 });
 it("owner CRUD keeps its sampled writes on the active budget", () => {
   const { budget, lines } = watching();
@@ -60,9 +61,9 @@ it("owner CRUD keeps its sampled writes on the active budget", () => {
 });
 it("an automatic presence beat leaves the idle budget intact", () => {
   const { budget, lines } = watching();
-  budget.noteOwnerRequest("POST", "/api/presence"); budget.noteBytes("background", 2 * MB);
+  budget.noteOwnerRequest("POST", "/api/presence"); budget.noteBytes("background", 5 * MB); // (idle bar 4 MiB: was 2 MB against budget 1)
   vi.advanceTimersByTime(60_000);
-  expect(lines).toHaveLength(1); expect(lines[0]).toContain("writing 2.0 MB/min (budget 1)");
+  expect(lines).toHaveLength(1); expect(lines[0]).toContain("writing 5.0 MB/min (budget 4)");
 });
 it("periodic push retries share the allowance with other background writers", () => {
   const { budget } = watching(); budget.noteBytes("memory-idle", 2 * MB);
@@ -87,4 +88,13 @@ it("push's own writing backoff cannot hold delivery during a live turn", () => {
   expect(budget.shouldDefer("push-delivery")).toBe(false);
   idle = true;
   expect(budget.shouldDefer("push-delivery")).toBe(true);
+});
+it("W-IDLE-BAR-4 (MAIN-RULING 2026-11-30T20:14:18Z q1024-catchup, Sean 11-30 bar: idle 3-4 MiB/min is fine) the watchdog judges an idle minute against 4 MiB: 3 MiB says nothing, 5 MiB is over, and the active budget and its storm line are unchanged (base: the 3 MiB idle minute printed `budget 1`)", () => {
+  const { budget, lines } = watching();
+  budget.noteBytes("memory-idle", 3 * MB); vi.advanceTimersByTime(60_000);
+  expect(lines, "an idle minute of 3 MiB is under the bar").toEqual([]);
+  budget.noteBytes("memory-idle", 5 * MB); vi.advanceTimersByTime(60_000);
+  expect(lines).toHaveLength(1); expect(lines[0]).toContain("writing 5.0 MB/min (budget 4)");
+  budget.noteForegroundActivity(); budget.noteBytes("owner-turn", 60 * MB); vi.advanceTimersByTime(60_000);
+  expect(lines).toHaveLength(2); expect(lines[1]).toContain("writing 60.0 MB/min (budget 50)");
 });

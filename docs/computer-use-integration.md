@@ -24,7 +24,7 @@ Electron main process
   servers get injected into each bot's `--mcp-config`. Same pattern as Claude
   Desktop / Cherry Studio / LibreChat.
 - **Local desktop use = `cua-driver`**. macOS packages the Rust Mach-O in app
-  Resources; Ubuntu x64 packages the certified 0.55.0 ELF plus its cursor-theme
+  Resources; Ubuntu x64 packages the certified 0.69.2 ELF plus its cursor-theme
   sidecar outside ASAR. Both remain paired with the application release. This
   applies to the Ubuntu 24.04 GNOME/Xorg beta and guarded GNOME/Wayland beta;
   remote/cloud boxes and the isolated Local VM remain separate providers.
@@ -131,7 +131,8 @@ Driver tool surface (per `cua-driver list-tools`): start_session, click,
 double_click, right_click, drag, scroll, type_text, press_key, hotkey,
 move_cursor, get_window_state, get_desktop_state, get_accessibility_tree,
 list_windows, list_apps, launch_app, bring_to_front, check_permissions,
-get_screen_size, zoom, screenshot. AX element paths are preferred over pixel
+get_screen_size, zoom. There is no screenshot tool: get_desktop_state
+returns the screenshot. AX element paths are preferred over pixel
 coordinates and work on backgrounded/hidden windows.
 
 ### Policy: CUA is the only computer-use path

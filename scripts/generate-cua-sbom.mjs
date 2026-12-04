@@ -27,13 +27,13 @@ if (
   );
 }
 
-const SOURCE_COMMIT = "8f484f30586eef722bede7a5ce315de1148cca96";
+const SOURCE_COMMIT = "49458aa04a3c0a8ecf89ed2ffdfb3eca9d9efa88";
 const SOURCE_ROOT = `https://github.com/trycua/cua/tree/${SOURCE_COMMIT}/libs/cua-driver/rust`;
-const RELEASE_VERSION = "0.55.0";
+const RELEASE_VERSION = "0.69.2";
 const ARCHIVE_SHA256 =
-  "1cb8aa6d30e5cdf5bf4d222cb3693a50af2c178073a49dc59e88737c5f7807e6";
+  "a5230c0e2796fe76cc32e039dcf46ddf83f5fc9f3928312a6781a3692db0e7e2";
 const CARGO_LOCK_SHA256 =
-  "1550b8d9ba05724bdae700dc839616f6d40adb873255ca23179c40e0456b221c";
+  "23ab3535a23d023f1cbe1c333d2c3d69f7418fa51c37a52b16db64318c51c678";
 const INTER_LICENSE_SHA256 =
   "ecfea75d8a36217d19528567070745a516072ffe907c9fffecbab92eb3b6fc59";
 const INTER_FONT_SHA256 =
@@ -43,18 +43,18 @@ const INTER_COMMIT = "66647c0bbbe41a850d79d9c76fb13add3378940f";
 const REGISTRY_SOURCE_PREFIX =
   "registry+https://github.com/rust-lang/crates.io-index";
 
-const EXPECTED_DRIVER_REGISTRY_COUNT = 381;
+const EXPECTED_DRIVER_REGISTRY_COUNT = 383;
 const EXPECTED_CURSOR_THEME_REGISTRY_COUNT = 239;
-const EXPECTED_REGISTRY_UNION_COUNT = 386;
+const EXPECTED_REGISTRY_UNION_COUNT = 388;
 const EXPECTED_DRIVER_LOCAL = Object.freeze([
-  "cua-agent-setup@0.28.6",
-  "cua-driver@0.55.0",
-  "cua-home@0.28.6",
-  "cua-telemetry@0.28.6",
-  "cursor-overlay@0.55.0",
-  "platform-linux@0.55.0",
+  "cua-agent-setup@0.31.7",
+  "cua-driver@0.69.2",
+  "cua-home@0.31.7",
+  "cua-telemetry@0.31.7",
+  "cursor-overlay@0.69.2",
+  "platform-linux@0.69.2",
 ]);
-const EXPECTED_CURSOR_THEME_LOCAL = Object.freeze(["cursor-overlay@0.55.0"]);
+const EXPECTED_CURSOR_THEME_LOCAL = Object.freeze(["cursor-overlay@0.69.2"]);
 const EXPECTED_CURSOR_THEME_ONLY = Object.freeze([
   "bumpalo@3.20.2",
   "typed-path@0.12.3",
@@ -73,6 +73,7 @@ const EXPECTED_MPL_COMPONENTS = Object.freeze([
 ]);
 const TRYCUA_COMPONENTS = Object.freeze([
   "cua-agent-setup",
+  "cua-cursor-motion",
   "cua-driver",
   "cua-driver-contract",
   "cua-driver-core",
@@ -442,7 +443,7 @@ function renderLicenseHtml(records, registryPackages) {
 </head>
 <body>
   <h1>Cua Driver ${RELEASE_VERSION} third-party licenses</h1>
-  <p>This report covers all ${EXPECTED_REGISTRY_UNION_COUNT} crates.io packages in the root-scoped release build graphs for <code>cua-driver</code> and <code>cua-cursor-theme</code>, plus the embedded Inter font. Cua's eight workspace packages are covered by the accompanying MIT <code>LICENSE.md</code>.</p>
+  <p>This report covers all ${EXPECTED_REGISTRY_UNION_COUNT} crates.io packages in the root-scoped release build graphs for <code>cua-driver</code> and <code>cua-cursor-theme</code>, plus the embedded Inter font. Cua's ${TRYCUA_COMPONENTS.length} workspace packages are covered by the accompanying MIT <code>LICENSE.md</code>.</p>
   <p>Source commit: <a href="https://github.com/trycua/cua/commit/${SOURCE_COMMIT}"><code>${SOURCE_COMMIT}</code></a>. Cargo.lock SHA-256: <code>${CARGO_LOCK_SHA256}</code>.</p>
   <h2>License overview</h2>
   <ul>${overviewHtml}</ul>
@@ -464,7 +465,7 @@ const [driverBytes, cursorThemeBytes, cargoLockBytes] = await Promise.all([
 ]);
 if (sha256(cargoLockBytes) !== CARGO_LOCK_SHA256) {
   throw new Error(
-    "Cargo.lock does not match the reviewed Cua 0.55.0 source commit",
+    `Cargo.lock does not match the reviewed Cua ${RELEASE_VERSION} source commit`,
   );
 }
 
@@ -557,7 +558,7 @@ if (
   EXPECTED_REGISTRY_UNION_COUNT + TRYCUA_COMPONENTS.length + 1
 ) {
   throw new Error(
-    "SBOM component count is not the reviewed 330 + 8 + 1 inventory",
+    `SBOM component count is not the reviewed ${EXPECTED_REGISTRY_UNION_COUNT} + ${TRYCUA_COMPONENTS.length} + 1 inventory`,
   );
 }
 
@@ -607,12 +608,12 @@ const bom = {
         {
           name: "murage:file:cua-driver:sha256",
           value:
-            "5d7ff450488e6a3e796d5c69c6d835dda71933c15c572097bc3bc6707212f826",
+            "d88266bf509d8939f4f153b8a4058659bcc914f4865f48719bdf9a45c2132774",
         },
         {
           name: "murage:file:cua-cursor-theme:sha256",
           value:
-            "e589b2b7521bbfeaf9e2bfce668a38e80ed1b9790b1327b13d374fc331d8312a",
+            "7fafd3d893b1413293030fbc28a967660a2910a2e26aa275029023c623188e7a",
         },
       ],
     },
@@ -650,7 +651,7 @@ Murage redistributes two executables from the official Cua Driver ${RELEASE_VERS
 - Upstream source commit: [\`${SOURCE_COMMIT}\`](https://github.com/trycua/cua/commit/${SOURCE_COMMIT})
 - Upstream \`Cargo.lock\` SHA-256: \`${CARGO_LOCK_SHA256}\`
 - Release archive SHA-256: \`${ARCHIVE_SHA256}\`
-- Cua's eight workspace components remain under the accompanying MIT \`LICENSE.md\`.
+- Cua's ${TRYCUA_COMPONENTS.length} workspace components remain under the accompanying MIT \`LICENSE.md\`.
 - The embedded Inter ${INTER_VERSION} font remains under the accompanying SIL OFL 1.1 \`Inter-OFL-1.1.txt\`.
 - Full license texts and attribution for all ${EXPECTED_REGISTRY_UNION_COUNT} crates.io packages and Inter are in \`THIRD_PARTY_LICENSES.html\`.
 - The machine-readable inventory contains ${EXPECTED_REGISTRY_UNION_COUNT} registry packages, ${TRYCUA_COMPONENTS.length} Cua packages, and Inter in \`SBOM.cdx.json\`.
