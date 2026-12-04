@@ -57,6 +57,7 @@ export function openApprovals(threadId?: string): readonly ApprovalRecordView[] 
  * HTTP owner authentication still precedes answer handling.
  */
 export function lookupApproval(threadId: string, chatMessageId: string): ApprovalRecordView | undefined { return implementation.lookupApproval(threadId, chatMessageId); }
+export function lookupApprovalContinuation(threadId: string, botId: string, messageId: string): T.Initiator | undefined { return implementation.lookupApprovalContinuation(threadId, botId, messageId); }
 /** Install once before delivery. S1 owns persisted answerId/answer/pending,
  * acceptance, deadlines (10 s retry, 20 s interrupt), cancellation and dedup.
  * answerApproval and onLevelChange use this same transport. onLevelChange awaits

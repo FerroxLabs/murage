@@ -24,7 +24,7 @@ const block = (items: string[]) => [MEMORY_REFERENCE_PREAMBLE, MEMORY_REFERENCE_
 type Sent = { url: string; body: Record<string, unknown>; headers: Headers };
 const ok = () => new Response(`data: ${JSON.stringify({ choices: [{ delta: { content: "ok" }, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`, { status: 200, headers: { "content-type": "text/event-stream" } });
 const isOff = (request: Sent) => request.headers.get("x-flux-memory-capture") === "off" && request.headers.get("x-flux-memory-inject") === "off";
-const envelopeOf = (request: Sent) => (request.body.metadata as { flux_memory?: { mode: string } } | undefined)?.flux_memory;
+const envelopeOf = (request: Sent) => (request.body.metadata as { flux_memory?: { mode?: string; enabled?: boolean } } | undefined)?.flux_memory;
 
 describe("Flux memory decided at every request write (openai-chat)", () => {
   const instances: ProviderInstance[] = [];
@@ -37,7 +37,7 @@ describe("Flux memory decided at every request write (openai-chat)", () => {
     ensureDirs();
     clearFluxMemoryReports();
     setFluxExternalMemory(undefined);
-    setFluxMemorySettings({});
+    setFluxMemorySettings({ spaces: true }); // read-back is opt-in until Flux confirms the envelope
     previousFetch = globalThis.fetch;
     sent = [];
     answer = async () => ok();
@@ -79,7 +79,7 @@ describe("Flux memory decided at every request write (openai-chat)", () => {
     const memoryContext = recall
       ? ({ bundleId: "b1", text: recall, policyRevision: 1, deletionEpoch: 0, tokenCount: 1, recordVersions: [], sourceVersions: [] } as MemoryBundle)
       : undefined;
-    await live.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId, text: "question", providerRoute, warmIdentity, ...(memoryContext ? { memoryContext } : {}) });
+    await live.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId, text: "question", providerRoute, warmIdentity, fluxReadSpaces: [`bot:${"c".repeat(64)}`], ...(memoryContext ? { memoryContext } : {}) });
     const done = await recorder.until((event) => event.type === "turn.completed");
     recorder.stop();
     return done;
@@ -97,8 +97,8 @@ describe("Flux memory decided at every request write (openai-chat)", () => {
     const done = await turn(recall, fluxRoute, "t-307");
     expect(done).toMatchObject({ type: "turn.completed", ok: true });
     expect(sent).toHaveLength(2);
-    // Explicit-only capture stays off; recall is on at dispatch, with no envelope.
-    expect(envelopeOf(sent[0]!)).toBeUndefined();
+    // Explicit-only capture stays off; recall is on at dispatch, with the envelope.
+    expect(envelopeOf(sent[0]!)?.enabled).toBe(true);
     expect(isOff(sent[0]!)).toBe(false);
     // the hop after the switch went off: off/off, no envelope
     expect(sent[1]!.url).toContain("hop=2");
@@ -116,7 +116,7 @@ describe("Flux memory decided at every request write (openai-chat)", () => {
     const done = await turn(recall, fluxRoute, "t-503");
     expect(done).toMatchObject({ type: "turn.completed", ok: true });
     expect(sent).toHaveLength(2);
-    expect(envelopeOf(sent[0]!)).toBeUndefined();
+    expect(envelopeOf(sent[0]!)?.enabled).toBe(true);
     expect(isOff(sent[0]!)).toBe(false);
     expect(isOff(sent[1]!)).toBe(true);
     expect(envelopeOf(sent[1]!)).toBeUndefined();
@@ -140,13 +140,13 @@ describe("Flux memory decided at every request write (openai-chat)", () => {
     expect(sent).toHaveLength(2);
     for (const request of sent) {
       expect(isOff(request)).toBe(false);
-      expect(envelopeOf(request)).toBeUndefined();
+      expect(envelopeOf(request)?.enabled).toBe(true);
     }
   });
 
   it("never widens past dispatch: off at dispatch stays off on a hop after the switch comes back on", () => {
     setFluxExternalMemory(false);
-    const send = fluxMemorySend({ audience: "owner" }, { envelope: { mode: "on" } });
+    const send = fluxMemorySend({ audience: "owner" }, { envelope: { enabled: true, request_id: "req-at-send", new_message_indices: [], required: false } });
     setFluxExternalMemory(true);
     const now = fluxMemoryAtSend(send);
     expect(now.decision).toMatchObject({ capture: "off", inject: "off" });

@@ -6,7 +6,7 @@ import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { DatabaseSync } from "./sqlite-open.ts";
 import { inspectInstallationArchive, type ArchiveLimits, type InstallationArchiveManifest } from "./installation-archive.ts";
 import { InstallationSnapshotError, inspectInstallationDatabase } from "./installation-database-snapshot.ts";
-import { projectWebSearchPermission } from "./installation-state-snapshot.ts";
+import { projectWebReadPermission, projectWebSearchPermission } from "./installation-state-snapshot.ts";
 import { DEFAULT_INSTANCES } from "./default-instances.ts";
 import { RESTORED_CONNECTIONS_FILE } from "../electron/restored-connections.mjs";
 import { RESTORE_REVIEW_FILE } from "../electron/restore-review.mjs";
@@ -187,6 +187,8 @@ export async function prepareInstallationRestore(archive: string, outputParent: 
         for (const key of ["profile", "language", "rooms", "localVm", "browserProfiles", "notifications"]) if (Object.hasOwn(config, key)) safe[key] = config[key];
         const webSearch = projectWebSearchPermission(config.webSearch, "INVALID_RESTORE_CONFIG");
         if (webSearch) safe.webSearch = webSearch;
+        const webRead = projectWebReadPermission(config.webSearch, config.webRead, "INVALID_RESTORE_CONFIG");
+        if (webRead) safe.webRead = webRead;
         // Once 0.1.61 has pinned Hermes profiles, a restore must not pin them
         // again from whatever Hermes' sticky default is on this computer.
         if (config.hermesProfilesPinned === true) safe.hermesProfilesPinned = true;
@@ -246,6 +248,9 @@ export async function prepareInstallationRestore(archive: string, outputParent: 
     } else persistRosters();
     validateSharingPaused(sharingBots, sharingGroups);
     materializeOwnerEntries(state, inspected.manifest, modifications);
+    // q1024-memtruth row 8: memory the backup could not read and left out is named in the restore result, never silently missing
+    const memoryLeftOut = (inspected.manifest.skipped ?? []).filter(item => item.path.startsWith("messages.db/memory/")).length;
+    if (memoryLeftOut) modifications.push({ component: "messages.db", action: `Memory omitted: ${memoryLeftOut} memory item(s) could not be read when this backup was made and are not in this restore; chats and files are restored` });
     write(RESTORED_CONNECTIONS_FILE, { version: 1, id: randomUUID() });
     modifications.push({ component: RESTORED_CONNECTIONS_FILE, action: "Fresh Murage credentials and companion/device state; native engine globals remain untouched" });
     const notes = foldReviewNotes(modifications);

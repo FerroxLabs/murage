@@ -9,16 +9,36 @@ import { join } from "node:path";
 import { DatabaseSync } from "../sqlite-open.ts";
 import { prepareRestoredEmail } from "./restore.ts";
 import { bumpWriteEpoch } from "../app-write-revision.ts";
+import { dropRestoredBrowserGrants } from "../browser-grant.ts";
+import { BOOT_LOCK_WAIT_MS } from "../read-only-start.ts";
 
-/** True when a marker was found and consumed. A missing database is never created; an unmarked one is not touched. */
+const MARKER_SQL = "SELECT 1 FROM sqlite_master WHERE type='table' AND name='restore_pending'";
+
+/** A plain read: true when a marker is committed. Takes no write lock, so another writer holding messages.db never stops it; a reader that has
+ * to wait (a rollback-journal file mid-commit, a WAL recovery) waits out the start's lock budget instead of failing at once. */
+function markerPending(file: string): boolean {
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    db.exec(`PRAGMA busy_timeout=${BOOT_LOCK_WAIT_MS}`);
+    return Boolean(db.prepare(MARKER_SQL).get());
+  } finally { db.close(); }
+}
+
+/** True when a marker was found and consumed. A missing database is never created; an unmarked one is not touched and takes no write lock (every
+ * start but the one after a reset). A marked one waits out another writer's lock (the old process still closing, a backup step) before it consumes. */
 export function consumeRestoreMarker(dataDir: string, hooks: { prepare?: (db: DatabaseSync) => unknown } = {}): boolean {
   const file = join(dataDir, "messages.db");
   if (!existsSync(file)) return false;
+  if (!markerPending(file)) return false;
   const db = new DatabaseSync(file);
   try {
+    db.exec(`PRAGMA busy_timeout=${BOOT_LOCK_WAIT_MS}`);
     db.exec("BEGIN IMMEDIATE");
     try {
-      if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='restore_pending'").get()) { db.exec("ROLLBACK"); return false; }
+      // checked again under the write lock: the marker is consumed once, in this one transaction
+      if (!db.prepare(MARKER_SQL).get()) { db.exec("ROLLBACK"); return false; }
+      // DESIGN-JOURNEY-1024 W13: an On and the screen bit never come back from a reset; an Off survives (inside the marker transaction).
+      dropRestoredBrowserGrants(dataDir);
       (hooks.prepare ?? prepareRestoredEmail)(db);
       // M6 (J4): when an owner restore job swapped this database in, the job's boot recovery would prepare it again (a second re-key of the parks). The job's prepared
       // mark is written here, inside the same transaction, so recovery sees the preparation done. A Cloud reset no job swapped in has no swapped mark and gets none.
@@ -46,8 +66,5 @@ export function consumeRestoreMarker(dataDir: string, hooks: { prepare?: (db: Da
 export function assertNoRestoreMarkerPending(dataDir: string): void {
   const file = join(dataDir, "messages.db");
   if (!existsSync(file)) return;
-  const db = new DatabaseSync(file, { readOnly: true });
-  try {
-    if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='restore_pending'").get()) throw new Error("A restore is waiting to finish. Free some space, then restart Murage.");
-  } finally { db.close(); }
+  if (markerPending(file)) throw new Error("A restore is waiting to finish. Free some space, then restart Murage.");
 }

@@ -83,7 +83,6 @@ describe("a due routine holds background work until its engine start", () => {
     let engineStarted!: () => void;
     const h = fleet({
       beginStart: () => g.beginStart(),
-      admitAutomatic: (_run, waitedMs) => g.admit("routine", { waitedMs, ignoreStarts: true }).admitted,
       createTask: () => { seen.push({ at: "task", admitted: g.admit("memory-idle").admitted }); return { threadId: "thread-1" }; },
       // the engine handshake: background work is asked mid-way and must still be held
       startTurn: async () => {
@@ -112,7 +111,6 @@ describe("a due routine holds background work until its engine start", () => {
       dispatchStaggerMs: 60_000,
       maxConcurrentAutomaticRuns: 3,
       beginStart: () => g.beginStart(),
-      admitAutomatic: (_run, waitedMs) => g.admit("routine", { waitedMs, ignoreStarts: true }).admitted,
       startTurn: async (_botId, threadId) => {
         const run = h.manager.listRuns().find(item => item.threadId === threadId)!;
         lateness.push(h.now() - slotOf(run.routineId, run.scheduledFor));

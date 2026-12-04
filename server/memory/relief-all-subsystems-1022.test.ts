@@ -20,7 +20,7 @@ import { mkdirSync } from "node:fs";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database } from "../database.ts";
-import { BG_MINUTE_BYTES, IoBudget, ioBudget, isBgDeferred } from "../io-budget.ts";
+import { BG_MINUTE_BYTES, IoBudget, IO_BUDGET_IDLE_BYTES_PER_MINUTE, ioBudget, isBgDeferred } from "../io-budget.ts";
 import { ioMeterActive } from "../io-meter.ts";
 import { appendMessage } from "../message-db.ts";
 import { resetObserveWindows, setObserveSink } from "../observe.ts";
@@ -47,7 +47,7 @@ type Subsystem = "learning" | "reflection" | "maintenance";
 const SUBSYSTEMS: Subsystem[] = ["learning", "reflection", "maintenance"];
 type Internals = { child: unknown; ready: boolean; work: MemoryWork | null; onWorkerMessage(child: unknown, message: unknown): void };
 type Step = { key: string; bytes: number };
-type LoadShape = "spent" | "foreground" | "partial" | "active-partial" | "active-index" | "active-slice" | "quiet";
+type LoadShape = "spent" | "idle-spent" | "foreground" | "partial" | "active-partial" | "active-index" | "active-slice" | "quiet";
 let controller: MemoryWorkerController | null, internals: Internals | null, sent: Array<Record<string, any>>, lines: string[], loadShape: LoadShape;
 const resultFor = (work: MemoryWork) => ({ type: "result", result: { id: work.id, leaseGeneration: work.leaseGeneration, status: "complete", nextCursor: work.totalBytes, chunks: [{ text: work.text, startByte: 0, endByte: Buffer.byteLength(work.text) }] } });
 // (the base has no relief door and so no record of one: the replay reads zeros there and runs to its behavioural assertions)
@@ -101,9 +101,12 @@ function otherWritersSpendTheMinute(): void {
   // background memory write and the relief grant (io-budget.ts idleQuiet; witnessed in idle-quiet-1022.test.ts CAPTURE / W-GATE), so the
   // owner-away minutes these rows drove are ACTIVE minutes here: the other writers have spent the background minute and relief must still
   // drain every family on an active minute. (was: setIsIdle(() => true) for the shapes below; their titles keep the old wording)
-  if (!active) ioBudget.setIsIdle(() => false);
+  // 1.0.24 catchup (MAIN 2026-11-30T18:47:51Z, RC13 05c on real data): "idle-spent" is the field minute itself, the owner AWAY (no bot
+  // busy: index.ts serverIdle) after other writers have spent the minute; the published verdict is idle (checked below)
+  if (!active) ioBudget.setIsIdle(() => loadShape === "idle-spent" || loadShape === "quiet");
+  if (loadShape === "idle-spent") expect(ioBudget.admissionIdle(), "the minute is idle").toBe(true);
   const after = ioBudget.admissionState(), room = BG_MINUTE_BYTES - after.bg - after.debt - after.reserved;
-  if (loadShape === "spent") expect(room, "the background minute is spent by the gate's own rules").toBeLessThanOrEqual(0);
+  if (loadShape === "spent" || loadShape === "idle-spent") expect(room, "the background minute is spent by the gate's own rules").toBeLessThanOrEqual(0);
   if (loadShape === "active-index") expect(room >= 1536 * 1024 && room <= 3 * 1024 * 1024 && !ioBudget.admissionIdle(), `an active minute with room for slices and none for an index step (${room})`).toBe(true);
   if (loadShape === "active-slice") expect(room >= 1536 * 1024 && room < 1664 * 1024 && !ioBudget.admissionIdle(), `an active minute with room for one slice and under 2 MiB (${room})`).toBe(true);
   if (loadShape === "partial" || loadShape === "active-partial") expect(room > 0 && room < 1536 * 1024, `background room left, less than one slice (${room})`).toBe(true);
@@ -193,6 +196,17 @@ async function replay(options: { captures: number; steps: number; stepBytes: num
   // the dispatcher's ticket array (read only: worker-controller.ts reliefQueue), before and after each minute, for the order oracle
   const queue = (): string[] => (controller as unknown as { reliefQueue?: () => string[] }).reliefQueue?.() ?? [];
   const queues: Array<{ minute: number; gate: number; before: string[]; after: string[] }> = [];
+  // (q1024-suitefix-c-fable) the dispatcher's ticket array AT each grant: read inside the gate's own grant call (worker-controller.ts
+  // reliefDispatch: the families that came due in this look are already enqueued, the granted family is taken out), kept per gate minute
+  // and granted family (a family that hands its grant back gives the same minute to another: the judge reads the snapshot of the
+  // grant that stays in the gate's log, the last one made to that family in the minute)
+  const heldAtGrant = new Map<string, string[]>();
+  const gateGrant = (ioBudget as unknown as { grantBgRelief(lane: string, waitedMs?: number): boolean }).grantBgRelief.bind(ioBudget);
+  const grantSeen = vi.spyOn(ioBudget as unknown as { grantBgRelief(lane: string, waitedMs?: number): boolean }, "grantBgRelief").mockImplementation((lane, waitedMs) => {
+    const granted = gateGrant(lane, waitedMs), at = Math.floor(Date.now() / 60_000);
+    if (granted) heldAtGrant.set(`${at}:${lane}`, queue());
+    return granted;
+  });
   const count = (subsystem: Subsystem) => new Set(done.filter(step => step.subsystem === subsystem && !step.key.startsWith("held-")).map(step => step.key)).size;
   const completeAt: Record<Subsystem, number> = { learning: 0, reflection: 0, maintenance: 0 };
   const perMinute: Array<{ minute: number; reliefWritten: number }> = [];
@@ -252,13 +266,22 @@ async function replay(options: { captures: number; steps: number; stepBytes: num
    *  read before and after each minute: the family granted a minute is the oldest ticket of that minute, so no family that held a
    *  ticket ahead of it still holds one after (it was passed over); a family granted that had no ticket before (it came due in this
    *  look) is granted only when nobody else that had one still has one; and the granted family, if it still has work, is at the BACK. */
+  grantSeen.mockRestore();
   const jumped = queues.flatMap(({ minute: at, gate, before, after }) => {
     const granted = log.find(row => row.minute === gate)?.lane;
     // (a family whose pass found nothing to write hands its grant back and loses its ticket: no grant then is no fault)
     if (!granted) return before.some(family => after.includes(family)) && run0.heldAt !== at ? [`minute ${at}: tickets ${before.join(",")} and no grant`] : [];
     const ahead = before.includes(granted) ? before.slice(0, before.indexOf(granted)) : before;
     const passed = ahead.filter(family => after.includes(family)).map(family => `minute ${at}: ${granted} granted ahead of ${family} (${before.join(",")})`);
-    return after.includes(granted) && after[after.length - 1] !== granted ? [...passed, `minute ${at}: ${granted} not re-enqueued at the back (${after.join(",")})`] : passed;
+    // CHANGED-EXPECTATION (q1024-suitefix-c-fable, 1.0.24; needs MAIN's word, QUESTION on the board): was "after[after.length - 1] !== granted"
+    // (the granted family is the LAST ticket when the minute ends). "At the BACK" is now judged against the tickets held AT THE GRANT
+    // (heldAtGrant: every family enqueued up to that look, the ones that came due in it included): none of them may stand behind the
+    // granted family. A family behind it that held no ticket at the grant came due later in the same minute (first in, first out puts
+    // it there). That happens since a due capture is no longer parked by the worker's pause in minute 0 (worker-controller.ts
+    // capturePauseOpen): learning and the index are owed seconds after reflection instead of a minute later.
+    const ticketsAtGrant = heldAtGrant.get(`${gate}:${granted}`) ?? before;
+    const behind = after.includes(granted) ? after.slice(after.indexOf(granted) + 1).filter(family => ticketsAtGrant.includes(family)) : [];
+    return behind.length ? [...passed, `minute ${at}: ${granted} not re-enqueued at the back (${after.join(",")})`] : passed;
   });
   const judged = (ticks?.mock.results ?? []).map(result => result.value as ReturnType<IoBudget["tick"]>).filter(verdict => verdict !== null && verdict !== undefined);
   return { judged, swallowed, log, jumped, queues, owedAt, db, done, owed, handed, completeAt, perMinute, held, firstAt, count, expected: expected(), deferredLines, sourcesBefore, recordsBefore, stats, index, captureFirstAt };
@@ -295,7 +318,11 @@ it("W-RELIEF-ALL (MAIN ruling 2026-11-24T22:25:23Z, one relief door) capture, in
   expect(oneDoor(run)).toEqual({ oneGrantAMinute: true, everyTicketCounted: true, underTheCap: true });
   // ONE queue over all the families: each lane held a grant (learning is handed its sources inside the capture's grant, worker-controller.ts
   // onCompletedSource, and has a lane of its own for the idle learning pass)
-  expect(["capture", "index", "maintenance", "reflection"].filter(lane => !log.some(row => row.lane === lane))).toEqual([]);
+  // CHANGED-EXPECTATION (MAIN 2026-11-27 memory swarm cause C, "capture must never starve: foreground priority", lane q1024-memcapture):
+  // was ["capture", "index", "maintenance", "reflection"] each held a grant; capture now runs on the gate's own room at foreground
+  // priority (io-budget.ts captureForeground), so it never needs the relief door, and the other families still each hold a grant
+  expect(["index", "maintenance", "reflection"].filter(lane => !log.some(row => row.lane === lane))).toEqual([]);
+  expect(log.some(row => row.lane === "capture"), "capture never waits for a relief grant").toBe(false);
   // first in, first out
   expect(run.jumped).toEqual([]);
   // the owner's turn: a pass was in flight on relief when it was held, steps stayed owed all through it, and for as long as it was
@@ -326,7 +353,11 @@ it("W-BACKLOG-ALL (MAIN rulings 2026-11-24T19:29:41Z and 22:25:23Z) a six-day ba
   // (b) the one door: the backlog owes several minutes' grants; one grant a minute, every ticket counted, never over the cap; in turn
   expect(oneDoor(run)).toEqual({ oneGrantAMinute: true, everyTicketCounted: true, underTheCap: true });
   expect(log.length, "grants over several minutes, not one burst").toBeGreaterThanOrEqual(8);
-  expect(["capture", "index", "maintenance", "reflection"].filter(lane => !log.some(row => row.lane === lane))).toEqual([]);
+  // CHANGED-EXPECTATION (MAIN 2026-11-27 memory swarm cause C, "capture must never starve: foreground priority", lane q1024-memcapture):
+  // was ["capture", "index", "maintenance", "reflection"] each held a grant; capture now runs on the gate's own room at foreground
+  // priority (io-budget.ts captureForeground), so it never needs the relief door, and the other families still each hold a grant
+  expect(["index", "maintenance", "reflection"].filter(lane => !log.some(row => row.lane === lane))).toEqual([]);
+  expect(log.some(row => row.lane === "capture"), "capture never waits for a relief grant").toBe(false);
   // CHANGED-EXPECTATION (MAIN-RULING 2026-11-25T05:54:59Z idle DO LESS, 06:57:58Z): the strict relief turn order (no family jumps the door)
   // was counted on idle minutes on which only relief writes; these minutes are ACTIVE now and the gate's own room serves families outside
   // the door, so only this one order assertion is dropped: completeness (a), the one door (b) and nothing deleted (c) still hold.
@@ -354,6 +385,53 @@ it("W-INDEX-RELIEF (one relief door; reviews of f9913b21a2 and 757fec950e) helpe
   expect(Math.max(...log.filter(row => row.lane === "index").map(row => row.written))).toBeGreaterThanOrEqual(3 * 1024 * 1024);
 }, 400_000);
 
+it("W-IDLE-CATCHUP-1024 (MAIN 2026-11-30T18:47:51Z, RC13 05c: the index catch-up stuck at 96%, deferred 2252 s, while the owner was away) the records 24 captures left for the index (several grant minutes), on IDLE minutes (no bot busy) whose allowance other writers spend every minute, are sent to the helper through the one relief door and all acknowledged; never more than the grant a minute (base: an idle minute closes the relief door and refuses every index step, so no batch is ever sent)", async () => {
+  // the helper asks to leave on every idle minute once the index is in the relief queue (worker.ts idle-exit-request, through the
+  // controller's message handler): it must stay, or the minute the index holds the grant has no helper to send the batch to
+  let exitsGranted = 0, exitAsks = 0; const exitLook: string[] = [];
+  const run = await replay({ captures: 24, steps: 0, stepBytes: 16 * 1024, minutes: 60, indexStepWrites: 3 * 1024 * 1024, load: "idle-spent", eachMinute: minute => {
+    exitLook.push(`${minute}:${(controller as unknown as { reliefQueue(): string[] }).reliefQueue().join("+")}:${internals!.ready}`);
+    if (minute < MAX_DEFERRAL_MINUTES || !(controller as unknown as { reliefQueue(): string[] }).reliefQueue().includes("index")) return;
+    exitAsks++;
+    internals!.onWorkerMessage(internals!.child, { type: "idle-exit-request" });
+    if (!internals!.ready) { exitsGranted++; internals!.ready = true; Reflect.set(controller!, "idleExit", null); }
+  } });
+  const { index, log } = run;
+  console.log(`[W-IDLE-CATCHUP-1024] grants ${JSON.stringify(log.map(row => [row.minute, row.lane, row.tickets, row.peak, row.written]))}, index ${JSON.stringify(index)}, exit asks ${exitAsks} ${exitLook.join(" ")}`);
+  expect(exitAsks, "fixture: the helper asked to leave while the index was queued").toBeGreaterThan(0);
+  // the catch-up finishes: every record was sent and acknowledged (base: { sent: false, pending: > 0 })
+  expect({ sent: index.batches > 0, pending: index.pending }).toEqual({ sent: true, pending: 0 });
+  // through the one door, cut to the grant, under the cap every minute (no 1.0.22 storm: at most 4 MiB a minute of relief)
+  expect({ largest: Math.max(...index.granted) <= RELIEF_CAP_BYTES, relief: index.relief.every(Boolean) }, JSON.stringify(index)).toEqual({ largest: true, relief: true });
+  expect(oneDoor(run)).toEqual({ oneGrantAMinute: true, everyTicketCounted: true, underTheCap: true });
+  expect(exitsGranted, "no idle exit is granted while the index catch-up is in the relief queue").toBe(0);
+}, 400_000);
+it("W-EXIT-BEFORE-QUEUE-1024 (Astra acct9 High on 2106cfbe8b; MAIN-RULING 2026-11-30T20:14:18Z) an idle exit the helper was granted BEFORE the index catch-up entered the relief queue, and that never completes (the helper keeps retrying its exit seal), is cut short within the start window once the index is queued, on IDLE minutes whose allowance other writers spend: the one helper slot is freed for the catch-up (base: the exiting helper keeps the slot for as long as the owner is away)", async () => {
+  // the helper asks to leave on minute 2 (the captures have landed and the index is not yet queued: the exit is granted by the real
+  // message handler) and never leaves; from then on it is unready and holds the one slot. Its stop is read off what the controller sends
+  // it (closeChild: io-stop); a fresh start after the slot is freed is counted when spawn's boot reservation is ADMITTED on the idle
+  // minute through the real spawn (worker-controller.ts spawn: the idle start the index grant allows; its capture-sourced boot is admitted at
+  // capture priority, io-budget.ts captureForeground), not forked (the stub-child harness cannot fork)
+  const queued = () => (controller as unknown as { reliefQueue(): string[] }).reliefQueue().includes("index");
+  const look = { grantedAt: -1, queuedAt: -1, stopAt: -1, starts: 0 }; const trace: string[] = [];
+  const ioStop = () => sent.some(message => message.type === "io-stop");
+  await replay({ captures: 24, steps: 0, stepBytes: 16 * 1024, minutes: 16, indexStepWrites: 3 * 1024 * 1024, load: "idle-spent", eachMinute: minute => {
+    // (the real spawn runs, with its real boot admission; the step right after an admitted boot is told to wait, so nothing is forked)
+    if (minute === 1) vi.spyOn(controller as unknown as { resetSpawnWaitMs(): number }, "resetSpawnWaitMs").mockImplementation(() => { look.starts++; return 60_000; });
+    trace.push(`${minute}:${queued() ? "index" : "-"}:${internals!.ready}:${ioStop()}`);
+    if (look.queuedAt < 0 && queued()) look.queuedAt = minute;
+    if (look.stopAt < 0 && ioStop()) look.stopAt = minute;
+    if (minute !== 2) return;
+    internals!.onWorkerMessage(internals!.child, { type: "idle-exit-request" });
+    if (!internals!.ready) look.grantedAt = minute;
+  } });
+  if (look.stopAt < 0 && ioStop()) look.stopAt = 17;
+  console.log(`[W-EXIT-BEFORE-QUEUE-1024] ${JSON.stringify(look)} ${trace.join(" ")}`);
+  expect({ grantedAt: look.grantedAt, queuedLater: look.queuedAt > look.grantedAt, stoppedBeforeQueued: look.stopAt >= 0 && look.stopAt <= look.queuedAt }, "fixture: the idle exit was granted before the index was queued and had not been ended by then").toEqual({ grantedAt: 2, queuedLater: true, stoppedBeforeQueued: false });
+  // the exit under way is ended once the index is queued: within the start window (MEMORY_WORKER_INIT_MS, 2 min) and a minute of looks,
+  // and the freed slot gets a fresh helper whose boot the idle gate admits from the index grant; the only child here is the stuck helper
+  expect({ stopped: look.stopAt > 0, withinWindow: look.stopAt > 0 && look.stopAt <= look.queuedAt + 3, freshBootAdmitted: look.starts > 0 }, JSON.stringify(look)).toEqual({ stopped: true, withinWindow: true, freshBootAdmitted: true });
+}, 400_000);
 for (const shape of ["foreground", "partial", "active-partial", "active-index"] as const) it(`W-FIELD-MINUTE ${shape} (the field minute: non-background writers every minute; reviews of f9913b21a2, 757fec950e, bd816535c0) ${{ foreground: "idle, the idle allowance spent by a foreground writer and the whole background minute left", partial: "idle, background room left under one slice", "active-partial": "ACTIVE, background room left under one slice", "active-index": "ACTIVE, room for slices and none for a helper index step" }[shape]}: capture, learning, reflection, maintenance and the index all complete within ten minutes and their share`, async () => {
   const run = await replay({ captures: 2, steps: 3, stepBytes: 16 * 1024, minutes: 60, load: shape });
   const { completeAt, count, expected, index, firstAt, owedAt, log } = run;
@@ -490,17 +568,24 @@ it("W-ONE-DOOR-GATE (unit level, in addition to the tick witnesses: an IoBudget 
   const facts = { before: ran(), nothingWritten: (ask("memory-capture", 1536 * 1024, 0), ran()), wrote: (ask("memory-capture", 1536 * 1024, 4096), ran() > 0), reliefNeverCounts: budget.bgLaneRanAt?.("memory-idle") ?? -1 };
   expect(facts).toEqual({ before: 0, nothingWritten: 0, wrote: true, reliefNeverCounts: 0 });
   expect((budget.bgReliefLog ?? []).map(row => [row.lane, row.written])).toEqual([["memory-idle", RELIEF_CAP_BYTES], ["memory-continuity", 128 * 1024]]);
-  // idle DO LESS: on an idle minute the door names nobody and the gate serves nobody, the spent shape or not
+  // idle DO LESS: on an idle minute the door names nobody and the gate serves no background work, the spent shape or not.
+  // CHANGED-EXPECTATION (MAIN 2026-11-27 cause C, "capture must never starve: foreground priority", newer than MAIN-RULING 2026-11-25T05:54:59Z
+  // idle DO LESS "an idle minute writes no capture"; lane q1024-memcapture): was capture: false; an owed capture now writes on an idle minute
   state.at = (Math.floor(state.at / 60_000) + 1) * 60_000 + 10_000; state.idle = true; spend();
-  expect({ granted: budget.grantBgRelief?.("memory-idle") ?? true, idleAsk: ask("memory-idle"), capture: ask("memory-capture", 1536 * 1024, 4096) }, "idle minute: no relief grant and no background write (DO LESS)").toEqual({ granted: false, idleAsk: false, capture: false });
+  // CHANGED-EXPECTATION (MAIN 2026-11-30T18:47:51Z + Sean 11-30 "catch-up MUST finish", newer than MAIN-RULING 2026-11-25T07:09:02Z idle
+  // DO LESS; lane q1024-catchup): was granted: false, idleAsk: false. The gate's own rules still serve no background work on an idle minute;
+  // the ONE relief grant is the door there too, so the family the dispatcher names writes from it (at most the grant).
+  expect({ granted: budget.grantBgRelief?.("memory-idle") ?? true, idleAsk: ask("memory-idle"), capture: ask("memory-capture", 1536 * 1024, 4096) }, "idle minute: the relief grant is the one door (catch-up must finish); the owed capture runs (cause C)").toEqual({ granted: true, idleAsk: true, capture: true });
+  expect(budget.withSource("memory-continuity", () => budget.admit("BG", 128 * 1024)), "idle minute: a family the dispatcher did not name gets nothing").toBeNull();
 });
 
 // CHANGED-EXPECTATION (MAIN-RULING 2026-11-25T05:54:59Z idle DO LESS, 06:57:58Z), skipped: the idle headroom judge (relief grant x1.2 added to an IDLE minute's 1 MiB allowance) has no idle grant left to judge (observed: granted 0). Idle pausing of relief is
 // witnessed in idle-quiet-1022.test.ts; active-minute relief stays witnessed by the GREEN rows of this file.
-it.skip("W-RELIEF-JUDGE (MAIN ruling 2026-11-24T23:23:46Z IDLE HEADROOM (b); review of 9622ad0770) the minute judge (IoBudget.tick, the watchdog's own entry) adds the relief grant x1.2 to THAT minute's allowance and says so on one relief-grant line instead of an over-budget line; bytes beyond grant x1.2 are over budget; the allowance is not carried to a later minute", () => {
+// UNSKIPPED (q1024-catchup, MAIN 2026-11-30T18:47:51Z: the relief grant is the door on an idle minute again, so there is an idle grant to judge)
+it("W-RELIEF-JUDGE (MAIN ruling 2026-11-24T23:23:46Z IDLE HEADROOM (b); review of 9622ad0770) the minute judge (IoBudget.tick, the watchdog's own entry) adds the relief grant x1.2 to THAT minute's allowance and says so on one relief-grant line instead of an over-budget line; bytes beyond grant x1.2 are over budget; the allowance is not carried to a later minute", () => {
   const MIB = 1024 * 1024, lines: string[] = [];
   const state = { at: 3_600_000 * 48 + 1_000, written: 0 };
-  // an idle computer (idle budget 1 MiB a minute); the process's write count is the test's, cumulative, as the OS reports it
+  // an idle computer (idle budget 4 MiB a minute, MAIN-RULING 2026-11-30T20:14:18Z; was 1 MiB); the process's write count is the test's, cumulative, as the OS reports it
   const budget = new IoBudget({ read: () => ({ at: state.at, fsWriteBlocks: 0, cpuMicros: 0, meterBytes: state.written }) as never, log: line => { lines.push(line); }, isIdle: () => true, systemOverloaded: () => null });
   /** A maintenance pass asks for `slices` slices of 1 MiB and writes them (the gate's own rules refuse it on an idle minute: only the relief door grants). */
   const name = () => (budget as unknown as { grantBgRelief?(lane: string): boolean }).grantBgRelief?.("memory-idle");
@@ -512,16 +597,18 @@ it.skip("W-RELIEF-JUDGE (MAIN ruling 2026-11-24T23:23:46Z IDLE HEADROOM (b); rev
   let early = 0;
   for (let minute = 0; minute < 10; minute++) { early += pass(1); const said = judge(); early += said.reliefGrant + said.overBudget; }
   expect(early, "refused for ten minutes: no grant, no line").toBe(0);
-  // minute A: the door grants 3 MiB; the disk saw them and 15% on top (the OS amplification): 3.45 MiB against the idle budget of 1
-  name(); const a = pass(3); state.written += Math.round(3 * MIB * 1.15);
+  // minute A: the door grants 3 MiB; the disk saw them and 15% on top (the OS amplification), and other writers 2 MiB: 5.45 MiB against
+  // the idle budget of 4 (CHANGED-EXPECTATION MAIN-RULING 2026-11-30T20:14:18Z idle bar 1 -> 4 MiB: was 3.45 MiB against 1, no other writer;
+  // the other writers' 2 MiB keep the minute over the bar so the grant x1.2 is still what keeps it from tripping)
+  name(); const a = pass(3); state.written += Math.round(3 * MIB * 1.15 + 2 * MIB);
   const minuteA = { granted: a, ...judge() };
-  // minute B: the same grant, and other writers put 1.5 MiB more on the disk: 5.1 MiB is over budget + grant x1.2 = 4.6 MiB
-  name(); const b = pass(3); state.written += Math.round(3 * MIB * 1.2 + 1.5 * MIB);
+  // minute B: the same grant, and other writers put 4.5 MiB more on the disk: 8.1 MiB is over budget + grant x1.2 = 7.6 MiB (was 1.5 MiB, 5.1 over 4.6)
+  name(); const b = pass(3); state.written += Math.round(3 * MIB * 1.2 + 4.5 * MIB);
   const minuteB = { granted: b, ...judge() };
-  // two quiet minutes (under the budget), then minute E: no grant, 3.45 MiB written: minute A's allowance is not carried
+  // two quiet minutes (under the budget), then minute E: no grant, 5.45 MiB written: minute A's allowance is not carried (was 3.45 MiB)
   state.written += MIB / 2; const minuteC = judge();
   state.written += MIB / 2; const minuteD = judge();
-  state.written += Math.round(3 * MIB * 1.15); const minuteE = judge();
+  state.written += Math.round(3 * MIB * 1.15 + 2 * MIB); const minuteE = judge();
   console.log(`[W-RELIEF-JUDGE] ${JSON.stringify({ minuteA, minuteB, minuteC, minuteD, minuteE })} ${JSON.stringify(lines)}`);
   expect(minuteA, "the grant x1.2 is added to the minute's allowance: one relief-grant line, no over-budget line, not tripped").toEqual({ granted: 3 * MIB, tripped: false, reliefGrant: 1, overBudget: 0 });
   expect(minuteB, "bytes beyond grant x1.2 are over budget").toEqual({ granted: 3 * MIB, tripped: true, reliefGrant: 0, overBudget: 1 });
@@ -552,19 +639,24 @@ for (const [shape, site] of [["spent", "the write gate finds no room to size a r
 
 // CHANGED-EXPECTATION (MAIN-RULING 2026-11-25T05:54:59Z idle DO LESS, 06:57:58Z), skipped: the production watchdog x relief on idle minutes whose quiet other writer stays under the idle allowance; idle now grants no relief, so its idle-minute meter rows have no subject. Idle pausing of relief is
 // witnessed in idle-quiet-1022.test.ts; active-minute relief stays witnessed by the GREEN rows of this file.
-it.skip("W-RELIEF-METER (MAIN rulings 2026-11-25T00:06:14Z witness list 'zero over-budget lines' and 2026-11-24T23:23:46Z (b); reviews of 6ebaf6f091) the dispatcher and the PRODUCTION watchdog together: the process's own io budget started as the server starts it (its minute timer, the OS write count and the real meter; no reading injected), the real tick dispatching relief to maintenance and reflection on quiet idle minutes. The relief minutes are over the idle budget on the meter, and the judge writes ZERO over-budget lines and ONE relief-grant line for each (base: no relief, nothing is ever written; a judge without the allowance: an over-budget line)", async () => {
-  const STEPS = 24, MIB = 1024 * 1024;
+// UNSKIPPED (q1024-catchup, as W-RELIEF-JUDGE; "quiet" is an idle minute again, as its shape says)
+it("W-RELIEF-METER (MAIN rulings 2026-11-25T00:06:14Z witness list 'zero over-budget lines' and 2026-11-24T23:23:46Z (b); reviews of 6ebaf6f091) the dispatcher and the PRODUCTION watchdog together: the process's own io budget started as the server starts it (its minute timer, the OS write count and the real meter; no reading injected), the real tick dispatching relief to maintenance and reflection on quiet idle minutes. The relief minutes are over the idle budget on the meter, and the judge writes ZERO over-budget lines and ONE relief-grant line for each (base: no relief, nothing is ever written; a judge without the allowance: an over-budget line)", async () => {
+  const STEPS = 24;
   const run = await replay({ captures: 0, steps: STEPS, stepBytes: 192 * 1024, minutes: 45, load: "quiet", judge: true });
   const { log, count, judged } = run;
   const said = vi.mocked(console.warn).mock.calls.map(call => String(call[0])).filter(line => line.startsWith("[io-budget] "));
   const overBudget = said.filter(line => line.startsWith("[io-budget] writing ")), reliefGrant = said.filter(line => line.startsWith("[io-budget] relief grant"));
-  // the judged minutes the meter saw over the idle budget (1 MiB): with a quiet other writer, only relief takes a minute there
-  const over = judged.filter(verdict => verdict!.writeBytesPerMinute > MIB);
+  // the judged minutes the meter saw over the idle budget: with a quiet other writer, only relief could take a minute there
+  // CHANGED-EXPECTATION (MAIN-RULING 2026-11-30T20:14:18Z, idle bar 1 -> 4 MiB): was "> MIB" and "several minutes over it, each with its
+  // relief-grant line". Relief is capped at 4 MiB a minute and the meter judged its minutes at 1.1-1.5 MiB, so under the 4 MiB bar relief
+  // alone takes no idle minute over budget: no over-budget line AND no relief-grant line. The grant x1.2 allowance itself stays witnessed
+  // by W-RELIEF-JUDGE (minutes over the bar with a grant).
+  const over = judged.filter(verdict => verdict!.writeBytesPerMinute > IO_BUDGET_IDLE_BYTES_PER_MINUTE);
   console.log(`[W-RELIEF-METER] meter ${ioMeterActive()}, grants ${JSON.stringify(log.map(row => [row.minute, row.lane, row.tickets, row.written]))}, judged ${JSON.stringify(judged.map(verdict => [Math.round(verdict!.writeBytesPerMinute), verdict!.tripped]))}, said ${JSON.stringify(said)}`);
   expect(ioMeterActive(), "the real meter is loaded (the production reader, not a stand-in)").toBe(true);
-  expect({ maintenance: count("maintenance"), reflection: count("reflection"), overBudgetLines: overBudget.length, reliefGrantLines: reliefGrant.length > 0 }).toEqual({ maintenance: STEPS, reflection: STEPS, overBudgetLines: 0, reliefGrantLines: true });
+  expect({ maintenance: count("maintenance"), reflection: count("reflection"), overBudgetLines: overBudget.length, reliefGrantLines: reliefGrant.length }).toEqual({ maintenance: STEPS, reflection: STEPS, overBudgetLines: 0, reliefGrantLines: 0 });
   // the allowance was needed and is the reason: several judged minutes are over the idle budget on the production meter, each of them
   // has its one relief-grant line and none of them an over-budget line; no line for a minute relief did not carry
-  expect({ minutesOverTheIdleBudget: over.length >= 3, oneReliefGrantLineEach: reliefGrant.length === over.length, noMoreThanTheGrants: reliefGrant.length <= log.filter(row => row.written > 0).length + 1 }, JSON.stringify(said)).toEqual({ minutesOverTheIdleBudget: true, oneReliefGrantLineEach: true, noMoreThanTheGrants: true });
+  expect({ minutesOverTheIdleBudget: over.length === 0 && judged.length >= 20, oneReliefGrantLineEach: reliefGrant.length === over.length, noMoreThanTheGrants: reliefGrant.length <= log.filter(row => row.written > 0).length + 1 }, JSON.stringify(said)).toEqual({ minutesOverTheIdleBudget: true, oneReliefGrantLineEach: true, noMoreThanTheGrants: true });
   expect(oneDoor(run)).toEqual({ oneGrantAMinute: true, everyTicketCounted: true, underTheCap: true });
 }, 400_000);

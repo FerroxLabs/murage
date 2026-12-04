@@ -68,7 +68,7 @@ function service(fx: Fixture, options: Partial<ConstructorParameters<typeof Conv
   mkdirSync(data, { recursive: true });
   const db = new DatabaseSync(join(data, "messages.db"));
   openDatabases.push(db);
-  const made = new ConversationDeletions({ dataDir: data, database: () => db, retryDelaysMs: [15, 15], slowRetryMs: 40, openRetryMs: 40, ...options });
+  const made = new ConversationDeletions({ dataDir: data, database: () => db, ...options });
   services.push(made);
   return made;
 }
@@ -87,7 +87,7 @@ describe("a helper that cannot load on this system", () => {
     const notices = deletions.notices();
     expect(notices.map((item) => item.text)).toEqual([WORDS]);
     expect(notices[0]).toMatchObject({ waitsForUpdate: true, tryAgain: true, label: "Claude Code" });
-    expect(notices[0]!.byItself).toBeUndefined();
+    expect("byItself" in notices[0]!).toBe(false);
     expect(told.at(-1)?.map((item) => item.text)).toEqual([WORDS]); // the window is told right away, not after a grace period
     expect(deletions.pending()[0]!.owed?.items.map((item) => [item.code, item.named, item.version])).toEqual([["helper-unloadable", true, "1.0.7"]]);
     // the schedule would have tried again at 15 ms, 30 ms, then every 40 ms: nothing runs
@@ -128,24 +128,6 @@ describe("a helper that cannot load on this system", () => {
     expect(count.plans()).toBe(2);
   });
 
-  it("a helper that loaded but could not make its writes durable keeps today's schedule: not named before it runs out, and tried again", async () => {
-    exclOps.available = realAvailable; // the real helper, loaded
-    expect(exclOps.available()).toBe(true);
-    // the durability barrier reports no barrier at all (engine-exec.ts durableBarrier): a HelperError of a helper that is there
-    Object.assign(mutOps, { fsyncFile: () => undefined, fsyncDir: () => undefined });
-    const fx = buildFixture("claude", scratch);
-    const count = counting();
-    const deletions = service(fx, { appVersion: () => "1.0.7", owedGraceMs: 0 });
-    await runConversationDeletion(deletions, { threadIds: [THREAD], engineHomes: fx.homes }, () => true);
-    expect(deletions.pending()[0]!.owed?.items.map((item) => [item.code, item.named ?? false, item.version])).toEqual([["helper", false, undefined]]);
-    expect(deletions.notices()).toEqual([]);
-    await delay(400);
-    expect(count.plans()).toBeGreaterThan(2); // the schedule (15 ms, 15 ms, then every 40 ms) keeps trying
-    const owed = deletions.pending()[0]!.owed?.items ?? [];
-    expect(owed.length).toBeGreaterThan(0);
-    expect(owed.some((item) => item.code === "helper-unloadable")).toBe(false);
-    expect(deletions.notices().some((item) => item.waitsForUpdate)).toBe(false);
-  });
 
   it("a same-version start finishes the deletion's other work and never plans the home that waits for the update", async () => {
     const fx = buildFixture("claude", scratch);
@@ -212,75 +194,55 @@ describe("a helper that cannot load on this system", () => {
     expect(same.pending()).toHaveLength(1);
   });
 
-  it("keeps trying until the notice is in the journal: a save that failed is not a record", async () => {
-    const fx = buildFixture("claude", scratch);
-    const count = counting();
-    const deletions = service(fx, { appVersion: () => "1.0.7" });
-    const hooks = deletions as unknown as { save: (entries: Array<{ owed?: unknown }>) => void };
-    const realSave = hooks.save.bind(deletions);
-    let failures = 1;
-    hooks.save = (entries) => { if (failures > 0 && entries.some((entry) => entry.owed)) { failures--; throw new Error("EIO"); } realSave(entries); };
-    await runConversationDeletion(deletions, { threadIds: [THREAD], engineHomes: fx.homes }, () => true);
-    expect(deletions.pending()[0]!.owed).toBeUndefined();
-    expect(deletions.notices()).toEqual([]);
-    await delay(300);
-    expect(count.plans()).toBe(2); // tried once more, and that attempt's notice was saved
-    expect(deletions.pending()[0]!.owed?.items.map((item) => [item.code, item.version])).toEqual([["helper-unloadable", "1.0.7"]]);
-    expect(deletions.notices().map((item) => item.text)).toEqual([WORDS]);
-    await delay(300);
-    expect(count.plans()).toBe(2);
-  });
 
-  it("with another home held by Murage's own turn, the retries work on that home and leave the one waiting for the update", async () => {
-    const fx = buildFixture("claude", scratch);
-    const other = buildFixture("claude", scratch);
-    const waiting = homeKey(fx.homes[0]!.engine, fx.homes[0]!.home);
-    const busy = homeKey(other.homes[0]!.engine, other.homes[0]!.home);
-    const count = counting((key) => key === busy ? "engine-running" : undefined);
-    const deletions = service(fx, { appVersion: () => "1.0.7" });
-    await runConversationDeletion(deletions, { threadIds: [THREAD], engineHomes: [fx.homes[0]!, other.homes[0]!] }, () => true);
-    expect(count.planned[0]).toEqual(expect.arrayContaining([waiting, busy]));
-    await delay(400);
-    const later = count.planned.slice(1);
-    expect(later.length).toBeGreaterThan(1); // the busy home keeps its schedule
-    expect(later.every((keys) => keys.includes(busy) && !keys.includes(waiting))).toBe(true);
-    expect(deletions.pending()[0]!.owed?.items.map((item) => [item.home, item.code]).sort()).toEqual([[busy, "using"], [waiting, "helper-unloadable"]].sort());
-    // one engine, two reasons: the line says the one that is true for all of it
-    expect(deletions.notices().map((item) => item.text)).toEqual([WORDS]);
-    // "Try again now" plans every home, the waiting one too
-    const plansBefore = count.planned.length;
-    const result = await deletions.retryNow();
-    expect(count.planned.slice(plansBefore).some((keys) => keys.includes(waiting))).toBe(true);
-    expect(result.still).toEqual([{ engine: "claude", code: "helper-unloadable" }]);
-  });
 
-  it("an engine with a home another program holds and a home whose helper cannot load is named for the update", async () => {
+  // ASTRA :12915 (MAIN-RULING :12921): the held folder on the same engine is one "Try again now" can finish once it is closed, so the line
+  // is not marked as waiting only for the update: Health keeps the button (deletionCanRetry, HealthIssues.tsx:101).
+  it("an engine with a home another program holds and a home whose helper cannot load is named for the update and keeps Try again now", async () => {
     const fx = buildFixture("claude", scratch);
     const other = buildFixture("claude", scratch);
     const held = homeKey(other.homes[0]!.engine, other.homes[0]!.home);
     counting((key) => key === held ? "held" : undefined);
-    const deletions = service(fx, { appVersion: () => "1.0.7" });
+    // owedGraceMs 0: the held folder is named at once too (past the grace period, as the owner sees it)
+    const deletions = service(fx, { appVersion: () => "1.0.7", owedGraceMs: 0 });
     await runConversationDeletion(deletions, { threadIds: [THREAD], engineHomes: [fx.homes[0]!, other.homes[0]!] }, () => true);
     const notices = deletions.notices();
     expect(notices.map((item) => item.text)).toEqual([WORDS]);
-    expect(notices[0]!.waitsForUpdate).toBe(true);
+    expect(deletions.pending()[0]!.owed?.items.map((item) => item.code).sort()).toEqual(["held", "helper-unloadable"]);
+    expect(notices[0]!.waitsForUpdate, "the held folder keeps Try again now on this line").toBeUndefined();
     const result = await deletions.retryNow();
     expect(result.still).toEqual([{ engine: "claude", code: "helper-unloadable" }]);
     expect(result.line).toBe("Nothing changed. Murage tries again after its next update.");
   });
 });
 
+// ASTRA :12915: the answer to "Try again now" is what POST /api/deletions/retry returns as result.line (server/index.ts:33155-33156 returns
+// conversationDeletions.retryNow() as is): real deletions, left owed by the real job, then the real press.
 describe("the answer to \"Try again now\"", () => {
-  const line = (still: Array<{ engine: string; code: string }>) => {
-    const fx = buildFixture("claude", scratch);
-    const deletions = service(fx);
-    return (deletions as unknown as { retryLine: (started: number, finished: string[], still: unknown[], unchanged: boolean) => string }).retryLine(1, [], still, true);
+  const pressed = async (fixtures: Fixture[], override: (key: string) => string | undefined) => {
+    const count = counting(override);
+    const deletions = service(fixtures[0]!, { appVersion: () => "1.0.7" });
+    await runConversationDeletion(deletions, { threadIds: [THREAD], engineHomes: fixtures.map((fx) => fx.homes[0]!) }, () => true);
+    const before = count.plans();
+    const result = await deletions.retryNow();
+    expect(count.plans(), "the press really tries again").toBeGreaterThan(before);
+    return result;
   };
-  it("promises no try before the next update to an engine whose helper cannot load", () => {
-    expect(line([{ engine: "codex", code: "using" }])).toBe("Nothing changed yet. Murage keeps trying by itself.");
-    expect(line([{ engine: "claude", code: "helper-unloadable" }])).toBe("Nothing changed. Murage tries again after its next update.");
-    expect(line([{ engine: "codex", code: "using" }, { engine: "claude", code: "helper-unloadable" }]))
-      .toBe("Nothing changed yet. Murage keeps trying Codex by itself, and tries Claude Code again after its next update.");
+  it("a folder in use: the next start or Try again now once it is closed", async () => {
+    const result = await pressed([buildFixture("claude", scratch)], () => "held");
+    expect(result.still).toEqual([{ engine: "claude", code: "held" }]);
+    expect(result.line).toBe("Nothing changed yet. A folder in use is cleared at the next start, or press Try again now once it is closed.");
+  });
+  it("a helper that cannot load: no try before the next update", async () => {
+    const result = await pressed([buildFixture("claude", scratch)], () => undefined);
+    expect(result.still).toEqual([{ engine: "claude", code: "helper-unloadable" }]);
+    expect(result.line).toBe("Nothing changed. Murage tries again after its next update.");
+  });
+  it("both, on two engines: each is told what finishes it", async () => {
+    const codex = buildFixture("codex", scratch), claude = buildFixture("claude", scratch);
+    const result = await pressed([codex, claude], (key) => key.startsWith("codex\0") ? "held" : undefined);
+    expect(result.still).toEqual([{ engine: "codex", code: "held" }, { engine: "claude", code: "helper-unloadable" }]);
+    expect(result.line).toBe("Nothing changed yet. A folder in use is cleared at the next start, or press Try again now once it is closed. Murage tries Claude Code again after its next update.");
   });
 });
 

@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Every server is control-murage's isolated fake-engine fixture. Hooks only
 // observe production boundaries or inject deterministic pre-write refusals.
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { MEMORY_REFERENCE_PREAMBLE } from "../shared/memory.ts";
 import { readBotRecords } from "./bot-turn-state.ts";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 // The real background-admission producer requires its native meter in every fixture child.
@@ -16,6 +18,8 @@ beforeAll(() => prepareMemoryMeterFixture(process.env.HOME!));
 const pendingTurnWork = new Map<number, number>();
 const pendingTurnSql = new Map<number, unknown>();
 const roomTurnWork = new Map<number, number>();
+const roomTurnCarried = new Map<number, boolean>();
+const roomAdmittedWork = new Map<number, number>();
 const pendingTurnGraphs = new Map<number, unknown>();
 const roomTurnGraphs = new Map<number, unknown>();
 const pendingTurnFrozen = new Map<number, unknown>();
@@ -100,6 +104,13 @@ describe("pending fence turns in an isolated server", () => {
           if(source.split('performance.now()').length<3)throw new Error('missing pending wait clock anchors');
           return {format:'module-typescript',shortCircuit:true,source:'const fakeFenceClock={now:0};const performance={now:()=>fakeFenceClock.now};const setTimeout=(fn,ms)=>{fakeFenceClock.now+=ms;return globalThis.setImmediate(fn);};\\n'+source};
         }
+        if(url.endsWith('/memory/revoke-marker.ts') && ${JSON.stringify(task.name.includes('FORGETRACE'))}){
+          // FORGETRACE: every marker step (runner, background drain, inline closes) idles while the runner is parked, so a forget committed
+          // then stays pending through the owner's next turn however the server would walk it; unparked, it walks for real.
+          const source=fs.readFileSync(new URL(url),'utf8'),anchor='function detailedSlice(db: DatabaseSync, rows: number, ms: number, late: LateBuild | null, maxChanges: number, opts: MarkerSliceOptions, prune: boolean): MarkerSliceOutcome {';
+          if(source.split(anchor).length!==2)throw new Error('missing marker slice anchor');
+          return {format:'module-typescript',shortCircuit:true,source:source.replace(anchor,anchor+" if(globalThis.__fenceParkMarker)return {outcome:'idle'};")};
+        }
         if(url.endsWith('/memory/memory-revocation.ts')){
           let source=fs.readFileSync(new URL(url),'utf8');
           for(const name of ['settleRevokesForTurn','drainRevokeMarkerBounded']){
@@ -111,9 +122,12 @@ describe("pending fence turns in an isolated server", () => {
           // Park the runner only after a scenario seeds its artificial backlog.
           // Configuration revokes and ordinary checkpoint refresh stay real.
           source=source.replace('export function wakeMemoryRevocation(getDb: () => DatabaseSync, next?: RevocationRunnerOptions, resume = next !== undefined): void {','export function wakeMemoryRevocation(getDb: () => DatabaseSync, next?: RevocationRunnerOptions, resume = next !== undefined): void { if(globalThis.__fenceParkRevocation)return;');
+          // FORGETRACE: the bounded drain (upgrade/background steps) is parked with the runner
+          // (FORGETRACE tasks only: the backlog scenarios set __fenceParkRevocation too and keep the real bounded drain)
+          if(${JSON.stringify(task.name.includes('FORGETRACE'))})source=source.replace('export function drainRevokeMarkerBounded(db: DatabaseSync, budget: { rows: number; ms: number } = SEND_FENCE_DRAIN, options: { background?: boolean } = {}): boolean {','export function drainRevokeMarkerBounded(db: DatabaseSync, budget: { rows: number; ms: number } = SEND_FENCE_DRAIN, options: { background?: boolean } = {}): boolean { if(globalThis.__fenceParkRevocation)return false;');
           return {format:'module-typescript',shortCircuit:true,source};
         }
-        if(url.endsWith('/testing/fake-late-terminal-driver.ts'))return {format:'module-typescript',shortCircuit:true,source:fs.readFileSync(new URL(url),'utf8').replaceAll('text: "Hello from late"', "text: 'REVOKED_SENTINEL-' + turn.threadId").replaceAll('{ prompt: true, turnId', '{ prompt: true, payload: {text:turn.text,transcript:turn.transcript,system:turn.system,memoryContext:turn.memoryContext,images:turn.images}, turnId').replace('if (!twoFences && input.environment.FAKE_LATE_UNKNOWN_ACTION !== "1") beforeHandback();', 'if (!twoFences && input.environment.FAKE_LATE_UNKNOWN_ACTION !== "1") { beforeHandback(); if(dump)appendFileSync(dump,JSON.stringify({prompt:true,payload:{text:turn.text,transcript:turn.transcript,system:turn.system,memoryContext:turn.memoryContext,images:turn.images},turnId,threadId:turn.threadId})+String.fromCharCode(10)); }').replaceAll('emit({ type: "item.completed", itemType: "assistant_text"', 'turn.onEngineWrite?.(); emit({ type: "item.completed", itemType: "assistant_text"')};
+        if(url.endsWith('/testing/fake-late-terminal-driver.ts'))return {format:'module-typescript',shortCircuit:true,source:fs.readFileSync(new URL(url),'utf8').replaceAll('text: "Hello from late"', "text: 'REVOKED_SENTINEL-' + turn.threadId").replaceAll('{ prompt: true, turnId', '{ prompt: true, payload: {text:turn.text,transcript:turn.transcript,system:turn.system,memoryContext:turn.memoryContext,images:turn.images}, turnId').replace('if (!twoFences && input.environment.FAKE_LATE_UNKNOWN_ACTION !== "1") beforeHandback();', 'if (!twoFences && input.environment.FAKE_LATE_UNKNOWN_ACTION !== "1") { beforeHandback(); if(dump)appendFileSync(dump,JSON.stringify({prompt:true,payload:{text:turn.text,transcript:turn.transcript,system:turn.system,memoryContext:turn.memoryContext,images:turn.images},turnId,threadId:turn.threadId})+String.fromCharCode(10)); }').replace('fencedSubmit(turn, () => {}, turn.text);', 'fencedSubmit(turn, () => { if(dump)appendFileSync(dump,JSON.stringify({prompt:true,payload:{text:turn.text,transcript:turn.transcript,system:turn.system,memoryContext:turn.memoryContext,images:turn.images},turnId,threadId:turn.threadId})+String.fromCharCode(10)); }, turn.text);').replaceAll('emit({ type: "item.completed", itemType: "assistant_text"', 'turn.onEngineWrite?.(); emit({ type: "item.completed", itemType: "assistant_text"')};
         if(url.endsWith('/server/turn-context.ts'))return {format:'module-typescript',shortCircuit:true,source:fs.readFileSync(new URL(url),'utf8').replace('  return driverKind === "museCode" || TRANSCRIPT_REPLAY_DRIVER_KINDS.includes(driverKind);','  return globalThis.__fenceNativeReplay?.() || driverKind === "museCode" || TRANSCRIPT_REPLAY_DRIVER_KINDS.includes(driverKind);')};
         if(url.endsWith('/server/working-context.ts'))return {format:'module-typescript',shortCircuit:true,source:fs.readFileSync(new URL(url),'utf8').replace('  let quoted: WorkingContextQuote[] = [];', '  input = globalThis.__fenceWorking?.(input) ?? input; let quoted: WorkingContextQuote[] = [];').replace('  return { text, quoted: text ? quoted : [], part:', '  const fixtureContext=globalThis.__fenceContext?.(input); if(fixtureContext)return fixtureContext; return { text, quoted: text ? quoted : [], part:')};
         if(url.endsWith('/server/ledger-refusal.ts')){
@@ -145,17 +159,15 @@ describe("pending fence turns in an isolated server", () => {
         source=source.replace('const memoryLastResort = (opts?.memoryRedispatch', 'const memoryLastResort = globalThis.__routeTier?.(threadId)===2 || (opts?.memoryRedispatch');
         source=source.replace('if (rootsApply && isMessageOnlyDispatch(lineage)) return;', 'if (rootsApply && isMessageOnlyDispatch(lineage) && !globalThis.__legacyCursor?.(event.threadId)) return;');
         source=source.replace('recordDefaultLearningConnection(database(),memoryExtractorInstanceId(),Boolean(fluxKey()));','globalThis.__pauseFenceMemory=()=>memoryWorker.stop(); globalThis.__resumeFenceMemory=()=>memoryWorker.start(); recordDefaultLearningConnection(database(),memoryExtractorInstanceId(),Boolean(fluxKey()));');
-        source=source.replace('function writeFenceNotice(file: string, notice: FenceNotice): void {','function writeFenceNotice(file: string, notice: FenceNotice): void { globalThis.__noticeFail?.("persist");');
-        source=source.replace('const notice = JSON.parse(readFileSync(file, "utf8")) as FenceNotice;', 'globalThis.__noticeFail?.("read"); const notice = JSON.parse(readFileSync(file, "utf8")) as FenceNotice;');
+        // 1.0.24 q1024-forgetracerace (FRICTION F20): the notice write and release layer is deleted (no "persist"/"append" site, no
+        // before-note/after-note crash site); boot still reads and scans the files an older build left, and those two sites fault.
+        { const read='const notice = JSON.parse(readFileSync(file, "utf8"))'; if(source.split(read).length!==2)throw new Error('missing notice read anchor'); source=source.replace(read,'globalThis.__noticeFail?.("read"); '+read); const tipAppend='else store.appendMessage(notice.threadId, murageLine({ role: "bot", kind: "activity", ...turnId,', baseAppend='  const previous = store.messageById(notice.threadId, notice.id);', append=source.includes(tipAppend)?tipAppend:baseAppend; if(source.split(append).length!==2)throw new Error('missing notice append anchor'); source=source.replace(append,append===tipAppend?'else globalThis.__noticeFail?.("append"), store.appendMessage(notice.threadId, murageLine({ role: "bot", kind: "activity", ...turnId,':'  globalThis.__noticeFail?.("append"); '+baseAppend); }
         source=source.replace('fenceNoticeCursor = opendirSync(fenceNoticeDirectory);','globalThis.__noticeFail?.("scan"); fenceNoticeCursor = opendirSync(fenceNoticeDirectory);');
-        source=source.replace('  const previous = store.messageById(notice.threadId, notice.id);','  globalThis.__noticeFail?.("append");  const previous = store.messageById(notice.threadId, notice.id);');
         source=source.replace('      let sessionLastLsn: number | null = null;','      if(globalThis.__retainedOnly?.(threadId))transcript=[]; let sessionLastLsn: number | null = null;');
         source=source.replace('        prompt: directPrompt,','        prompt: (globalThis.__finalLineage?.(threadId, turnLineage, turnOutputRoots.get(threadId)), directPrompt),');
         source=source.replace('        prompt: roomPrompt,','        prompt: (globalThis.__finalLineage?.(threadId, roomTurnLineage, turnOutputRoots.get(threadId)), roomPrompt),');
         source=source.replaceAll('text: turnPrompt','text: turnPrompt + '+JSON.stringify(String.fromCharCode(10)+'EXPANDED_SECRET_SENTINEL')).replaceAll('text:turnPrompt','text:turnPrompt + '+JSON.stringify(String.fromCharCode(10)+'EXPANDED_SECRET_SENTINEL'));
         source=source.replace('function commitFenceReset(botId: string, threadId: string, instanceId: string, cursor: unknown, incarnation: number | undefined): void {', 'function commitFenceReset(botId: string, threadId: string, instanceId: string, cursor: unknown, incarnation: number | undefined): void { globalThis.__fenceCrash?.(threadId,"before-reset");');
-        source=source.replace('  const previous = store.messageById(notice.threadId, notice.id);', '  globalThis.__fenceCrash?.(notice.threadId,"before-note"); const previous = store.messageById(notice.threadId, notice.id);');
-        source=source.replace('  unlinkSync(file); syncParentDirectory(file);', '  globalThis.__fenceCrash?.(notice.threadId,"after-note",file); unlinkSync(file); syncParentDirectory(file);');
         source=source.replace('      let selectiveDropped = false;', '      if(globalThis.__fenceMemoryMount?.(threadId,integrations))threadRecallOn=true; let selectiveDropped = false;');
         source=source.replace('      let roomSelectiveDropped = false;', '      globalThis.__fenceMemoryMount?.(threadId,integrations); let roomSelectiveDropped = false;');
         source=source.replace('      let roomShownRefs: LineageRef[] = [];','      if(globalThis.__fenceMissingView?.(threadId))roomRenderedView=undefined; let roomShownRefs: LineageRef[] = [];');
@@ -232,7 +244,6 @@ describe("pending fence turns in an isolated server", () => {
       globalThis.__fenceNativeReplay=()=>fs.existsSync(path.join(root,'native-replay'));
       globalThis.__fenceMissingView=thread=>configFor(thread).missingView===true;
       globalThis.__fenceCrash=(thread,site,file)=>{
-        if(site==='after-note'&&configFor(thread).saveReleasedNotice)fs.copyFileSync(file,path.join(root,'released-'+thread+'.json'));
         if(configFor(thread).crashSite!==site||fs.existsSync(path.join(root,'crashed')))return;
         log('reset-disk',{thread,bots:JSON.parse(fs.readFileSync(path.join(root,'bots.json'),'utf8'))});
         fs.writeFileSync(path.join(root,'crashed'),site);process.kill(process.pid,'SIGKILL');
@@ -317,8 +328,15 @@ describe("pending fence turns in an isolated server", () => {
       const {assertSendFence}=await import(${importUrl("server/memory/send-fence.ts")});
       const {buildPrompt}=await import(${importUrl("server/memory/prompt-parts.ts")});
       const {markTurnOutside}=await import(${importUrl("server/email/external-marks.ts")});
-      const {stopMemoryRevocation,memoryRevocationIdle,settleRevokesForTurn}=await import(${importUrl("server/memory/memory-revocation.ts")});
-      const {maintainRecallViewSlice}=await import(${importUrl("server/memory/recall-view.ts")});
+      const {stopMemoryRevocation,memoryRevocationIdle,settleRevokesForTurn,wakeMemoryRevocation}=await import(${importUrl("server/memory/memory-revocation.ts")});
+      const {maintainRecallViewSlice,setRecallBuildPaceForTest}=await import(${importUrl("server/memory/recall-view.ts")});
+      // R11 (q1023-scalefin2): the measured room turn is the first to ask for the room's recall view. Whether that view was built
+      // inside the turn's 300 ms wait decided between two different turns (admitted to recall, or held), whatever the backlog. The
+      // case closes the build pace so no view is built: the turn is held at both sizes, the path this row measured before 1.0.22.
+      // A pace below any refill never admits a build (recall-view.ts buildAdmitted); the pace's own witnesses are upgrade-catchup-1022.
+      const paceTimer=setInterval(()=>{if(!fs.existsSync(path.join(root,'close-recall-pace')))return;clearInterval(paceTimer);setRecallBuildPaceForTest(-Infinity);log('recall-pace-closed',{});},10);paceTimer.unref();
+      // R11b: the opposite closing, so the recall view of the room is built whatever the machine's load (buildAdmitted: Infinity admits every build).
+      const openTimer=setInterval(()=>{if(!fs.existsSync(path.join(root,'open-recall-pace')))return;clearInterval(openTimer);setRecallBuildPaceForTest(Infinity);log('recall-pace-opened',{});},10);openTimer.unref();
       let frozenGraph=false;
       globalThis.__fenceUpkeepTick=()=>{if(frozenGraph)log('upkeep-after-freeze',{});};
       // Passive: which waits of the measured turn's bundle build found its view behind, and on what.
@@ -374,7 +392,10 @@ describe("pending fence turns in an isolated server", () => {
             log('permanent-mark',{thread:turn.threadId,key});
           }
 
-          if(!cfg.backlog)await memoryRevocationIdle();
+          // FORGETRACE: parkRunner parks the runner from this turn on (a forget committed after it stays pending); unparkRunner lets it walk.
+          if(cfg.parkRunner){globalThis.__fenceParkRevocation=true;globalThis.__fenceParkMarker=true;stopMemoryRevocation();}
+          if(cfg.unparkRunner){globalThis.__fenceParkRevocation=false;globalThis.__fenceParkMarker=false;wakeMemoryRevocation(()=>database(),undefined,true);}
+          if(!cfg.backlog&&!cfg.parkRunner)await memoryRevocationIdle();
           if(cfg.backlog&&!attempt){
             globalThis.__fenceParkRevocation=true;stopMemoryRevocation();
             const db=database();db.exec('BEGIN IMMEDIATE');
@@ -537,6 +558,33 @@ describe("pending fence turns in an isolated server", () => {
     ? Boolean((await api("GET", "/api/bots?messages=0")).groups.find((g: any) => g.threadId === f.thread)?.busyBotId)
     : (await api("GET", `/api/bots/${f.bot.id}/tasks/${f.thread}`)).task?.busy === true;
   const ids = async (thread: string) => new Set((await messages(thread)).map(m => m.id as string));
+  // 1.0.24 q1024-forgetracerace (FRICTION-1025 F20 + F21): a fence recovery, a held recall and a last rebuild are log lines, never rows in
+  // the chat. Every row flipped for it below asserts the missing row FIRST and then that turn's own log line, so a turn that never
+  // recovered (or never ran) cannot pass on the missing row alone.
+  const LEFT_OUT_NOTE = "Murage left remembered details out of this reply.";
+  const MESSAGE_ONLY_NOTE = "Murage prepared this reply from your message, with remembered context left out.";
+  const memoryNotes = async (thread: string) => (await messages(thread)).filter(m => m.memoryNote === "without-memory");
+  const recoveryTiers = (thread: string) => [...readFileSync(fixture.info.logPath, "utf8").matchAll(new RegExp(`\\[memory\\] fence recovery tier=(\\d) thread=${thread} `, "g"))].map(match => Number(match[1]));
+  const noticeDirectory = () => join(fixture.info.dataDir, "fence-notices");
+  const noticeFiles = () => existsSync(noticeDirectory()) ? readdirSync(noticeDirectory()) : [];
+  const noticeId = (thread: string, key: string) => "memory-note-" + createHash("sha256").update(thread + "\0" + key).digest("hex");
+  /** What a build through 1.0.23 left on disk when it stopped between releasing a notice and writing its row: the released file. */
+  const leaveNotice = (notice: { threadId: string; id: string; line: string; released: boolean; key?: string; turnId?: string; memoryReplay?: true }) => {
+    mkdirSync(noticeDirectory(), { recursive: true });
+    writeFileSync(join(noticeDirectory(), notice.id + ".json"), JSON.stringify({ key: "PRIVATE_NOTICE_KEY_SENTINEL", ...notice }));
+  };
+  /** The legacy store of a message-only session: the released note of the turn that answered `text`, keyed by that input and bound to
+   * the reply's turn exactly as 1.0.23 wrote it. The current build writes no such note itself, so the heal's evidence arrives the only
+   * way it still can: as the file an older build left, repaired by the real boot pass. */
+  const leaveLegacyMessageOnlyNotice = async (thread: string, text: string) => {
+    const shown = await messages(thread);
+    const input = shown.findLast(m => m.role === "user" && m.text === text);
+    const reply = shown.slice(shown.indexOf(input)).find(m => m.role === "bot" && m.kind === "text" && m.turnId);
+    expect(input?.id, "the legacy input row").toBeTruthy(); expect(reply?.turnId, "the legacy reply's turn").toBeTruthy();
+    const id = noticeId(thread, input.id);
+    leaveNotice({ threadId: thread, id, line: MESSAGE_ONLY_NOTE, released: true, turnId: reply.turnId });
+    return id;
+  };
   // MAIN-RULING local-memory-budget (cause 25, Sean: no local memory check may delay an owner turn): this case asserted the owner's turn
   // waited 6 s for its check (owed -> runnable >= 6000 ms, no write while waiting). It now never waits (OWNER_PENDING_WAIT_MS = 0) and
   // takes its last resort: one write, the skip recorded, no error card; the check still settles in the background.
@@ -559,13 +607,25 @@ describe("pending fence turns in an isolated server", () => {
     const previousNotes = new Set((await messages(f.thread)).map(m => m.id));
     scenario(f.thread, { refusals: 1, pendingDeadline: true });
     await api("POST", f.route, { threadId: f.thread, text: "New owner message" });
-    // FLIPPED for room=false by 1.0.23 q1023-denyfable (MAIN-RULING 2026-11-27T01:12:43Z: "owner turns read durable deny rows, no pending window"): the
-    // owner's own direct turn no longer meets this window at all, so there is no checking:pending refusal and no deadline wait. The
-    // fixture's one forced refusal is rebuilt at once and the turn is written with its context and NO left-out note. The room row is unchanged.
-    if (room) {
-      await expect.poll(() => readFileSync(fixture.info.logPath, "utf8"), { timeout: 15000 }).toContain("pending fence settle outcome=deadline");
-      expect(readFileSync(fixture.info.logPath, "utf8")).toMatch(/send fence refused \(checking:pending,.+refused refs: (?:own-)?prefix(?:-shown)? 1/);
+    if (!room) {
+      // MAIN-RULING 2026-11-27T07:45:34Z (4), shipped REMOVAL (q1023-ownerrows CHANGED-ASSERTIONS.md; was: the pending deadline, a refused
+      // send fence and a message-only/last-resort write with one left-out note): the owner's own direct turn is sent as built, once. It is
+      // never refused and never waits on the pending check, so there is no deadline line, no refusal line, no rebuild and no note.
+      await finished(f.thread, 2);
+      const ownerLog = readFileSync(fixture.info.logPath, "utf8");
+      expect(ownerLog, "no pending wait on the owner's own turn").not.toContain("pending fence settle outcome=deadline");
+      expect(ownerLog, "no send-fence refusal on the owner's own turn").not.toMatch(/send fence refused \(checking:pending,/);
+      expect(rows("attempts").filter(r => r.thread === f.thread && r.text.includes("New owner message")), "sent once, never rebuilt").toHaveLength(1);
+      expect(rows("writes").filter(r => r.thread === f.thread && r.text.includes("New owner message")), "written once").toHaveLength(1);
+      const ownerShown = await messages(f.thread);
+      expect(ownerShown.filter(m => m.text === "New owner message")).toHaveLength(1);
+      expect(ownerShown.filter(m => m.memoryNote === "without-memory" && !previousNotes.has(m.id)), "no left-out note on the owner's own turn").toEqual([]);
+      expect(ownerShown.filter(m => m.tool?.ok === false)).toEqual([]);
+      return;
     }
+    await expect.poll(() => readFileSync(fixture.info.logPath, "utf8"), { timeout: 15000 }).toContain("pending fence settle outcome=deadline");
+    const log = readFileSync(fixture.info.logPath, "utf8");
+    expect(log).toMatch(/send fence refused \(checking:pending,.+refused refs: (?:own-)?prefix(?:-shown)? 1/);
     await expect.poll(() => rows("writes").filter(r => r.thread === f.thread && r.text.includes("New owner message")).length, { timeout: 6000 }).toBe(1);
     const write = rows("writes").find(r => r.thread === f.thread && r.text.includes("New owner message"));
     expect(write.attempt).toBe(1);
@@ -584,8 +644,10 @@ describe("pending fence turns in an isolated server", () => {
     await finished(f.thread, 2);
     const shown = await messages(f.thread);
     expect(shown.filter(m => m.text === "New owner message")).toHaveLength(1);
-    // (the fixture's forced refusal is still rebuilt once, and that rebuild still carries its one note, on both rows)
-    expect(shown.filter(m => m.memoryNote === "without-memory" && !previousNotes.has(m.id))).toHaveLength(1);
+    // FLIPPED by 1.0.24 q1024-forgetracerace (FRICTION F20): this asserted the rebuild's one left-out note on both rows. The fixture's forced refusal
+    // is still rebuilt once (the write above is attempt 1); the note is a log line now, and the chat gets no row.
+    expect(shown.filter(m => m.memoryNote === "without-memory" && !previousNotes.has(m.id))).toEqual([]);
+    if (room) expect(recoveryTiers(f.thread), "the room's last rebuild is logged").toContain(2);
     expect(shown.filter(m => m.tool?.ok === false)).toEqual([]);
     if (!room) {
       const log = readFileSync(fixture.info.logPath, "utf8");
@@ -610,14 +672,15 @@ describe("pending fence turns in an isolated server", () => {
     const before = rows("writes").filter(r => r.thread === thread).length;
     scenario(thread, { refusals: 1, pendingDeadline: true });
     await api("POST", `/api/routines/${routine.id}/run`, {});
-    // FLIPPED by 1.0.23 q1023-denyfable (MAIN-RULING 2026-11-27T01:12:43Z): the owner's routine is the owner's own work and reads no pending window, so
-    // there is no deadline wait and no message-only last resort: the fixture's one forced refusal is rebuilt at once, with its context.
-    await expect.poll(() => rows("writes").filter(r => r.thread === thread).length, { timeout: 30000 }).toBe(before + 1);
+    // MAIN-RULING 2026-11-27T07:45:34Z (4), shipped REMOVAL (q1023-ownerrows CHANGED-ASSERTIONS.md; was: the pending deadline line, then a
+    // message-only last-resort write, attempt 1, no transcript): the owner's routine is owner-originated work and is sent as built, once:
+    // no pending wait, no refusal, no rebuild.
+    await expect.poll(() => rows("writes").filter(r => r.thread === thread).length, { timeout: 20000 }).toBe(before + 1);
     const write = rows("writes").filter(r => r.thread === thread).at(-1);
-    expect(write.attempt).toBe(1);
-    expect(readFileSync(fixture.info.logPath, "utf8").split("\n").filter(line => line.includes(thread) && /pending fence (settle|skipped)|send fence refused \(checking:pending/.test(line)), "the owner's routine met no pending window").toEqual([]);
-    expect((write.transcript ?? []).length, "the rebuilt routine run carries its context").toBeGreaterThanOrEqual(1);
-    expect(JSON.stringify(write)).not.toContain("REVOKED_SENTINEL-" + thread);
+    expect(write.attempt, "sent on its first attempt, never rebuilt").toBe(0);
+    const routineLog = readFileSync(fixture.info.logPath, "utf8");
+    expect(routineLog, "no pending wait on the owner's routine").not.toContain("pending fence settle outcome=deadline");
+    expect(routineLog, "no send-fence refusal on the owner's routine").not.toMatch(/send fence refused \(checking:pending,/);
     // MAIN RULING 2026-11-19: the routine's last resort carries its own task line, never only the static instruction (a run that did nothing)
     expect(write.text).toContain("Routine fixture prompt");
     expect(write.text).not.toContain("Stored context is unavailable for this turn");
@@ -731,7 +794,7 @@ describe("pending fence turns in an isolated server", () => {
     expect(existsSync(frozenFile)).toBe(false);
     expect(rows("freeze-waiting")).toEqual([outstanding]);
     rmSync(holdFile);
-    await expect.poll(() => existsSync(frozenFile), { timeout: 60000 }).toBe(true);
+    await expect.poll(() => existsSync(frozenFile), { timeout: 110000 }).toBe(true);
     const frozen = JSON.parse(readFileSync(frozenFile, "utf8"));
     expect({ capture: frozen.capture, debt: frozen.debt }).toEqual({ capture: 0, debt: 0 });
     // The outstanding work was done by the real worker, not dropped.
@@ -740,6 +803,7 @@ describe("pending fence turns in an isolated server", () => {
   }, 150000);
   // MAIN ruling C1 (1.0.20, reverses MAIN Q1 option A for the owner): these five cases send fresh owner text, so a retained refusal that is
   // only checking:pending is sealed unwritten and rebuilt. Their f8f3 oracles are restored verbatim: one write, one without-memory note.
+  // FLIPPED by 1.0.24 q1024-forgetracerace (FRICTION F20): one write and NO note row (the last assertion of each row); the rebuild is a log line.
   it.each([10, 1000])("R10 direct owner turn with %i active jobs releases once without walking the queue", async backlog => {
     await api("POST", "/api/memory/action", { action: "configure", mode: "capture" });
     const f = await make(); scenario(f.thread, { fixedGraph: true });
@@ -758,7 +822,10 @@ describe("pending fence turns in an isolated server", () => {
     scenario(f.thread, { backlog, fixedGraph: true });
     await api("POST", f.route, { threadId: f.thread, text: "RAW_HUMAN_INPUT" }); await finished(f.thread, 2);
     expect(rows("writes").filter(r => r.thread === f.thread && r.text.includes("RAW_HUMAN_INPUT"))).toHaveLength(1);
-    expect(JSON.stringify(rows("writes").filter(r => r.thread === f.thread && r.text.includes("RAW_HUMAN_INPUT")))).not.toContain("REVOKED_SENTINEL-" + f.thread);
+    // ALIGNED to the shipped owner-turn removal (MAIN-RULING 2026-11-27T02:36:43Z REMOVAL, 07:45:34Z (4); q1023-leftout CHANGED-ASSERTIONS B4 M8 row):
+    // the backlog is committed in the adapter hook after the build (a forget mid-turn), and the owner's own direct turn is sent as built: the
+    // forget applies from the NEXT turn. The shared-room twin of this row (below, "R10 %s native replay") keeps the strict write fence.
+    expect(JSON.stringify(rows("writes").filter(r => r.thread === f.thread && r.text.includes("RAW_HUMAN_INPUT"))), "the owner turn is sent as built").toContain("REVOKED_SENTINEL-" + f.thread);
     expect(rows("attempts").filter(r => r.thread === f.thread && r.text.includes("RAW_HUMAN_INPUT")).length).toBeLessThanOrEqual(3);
     expect(rows("queue-calls").slice(queueBefore)).toEqual([]);
     const release = rows("writes").filter(r => r.thread === f.thread && r.text.includes("RAW_HUMAN_INPUT"))[0];
@@ -774,14 +841,25 @@ describe("pending fence turns in an isolated server", () => {
     // MAIN Q2: the turn waits passively for its pending check before its one write, and that wait's probes are counted by time, not by
     // backlog (268 v 252 statements for 10 v 1000 jobs in c1-fp2). The constant-work oracle is read at the refused submission, the
     // turn's own work before the wait (the measure the tip used); the write keeps every other f8f3 oracle.
-    const refused = rows("refused-submits").filter(r => r.thread === f.thread && r.text.includes("RAW_HUMAN_INPUT"))[0];
-    expect(refused?.work, "the fixture measured the refused submission").toBeTypeOf("number");
-    pendingTurnWork.set(backlog, refused.work); pendingTurnSql.set(backlog, refused.sqlWork);
+    // ALIGNED to the shipped owner-turn removal: the owner's direct turn is never refused (no pending wait), so the same constant-work oracle
+    // is read at its one release write, which carries the same work/sqlWork counters (the room twin below keeps the refused submission).
+    expect(release.work, "the fixture measured the owner's release write").toBeTypeOf("number");
+    pendingTurnWork.set(backlog, release.work); pendingTurnSql.set(backlog, release.sqlWork);
     if (pendingTurnWork.size === 2) expect(pendingTurnWork.get(1000), JSON.stringify(Object.fromEntries(pendingTurnSql))).toBe(pendingTurnWork.get(10));
     if (pendingTurnGraphs.size === 2) expect(pendingTurnGraphs.get(1000)).toEqual(pendingTurnGraphs.get(10));
-    expect((await messages(f.thread)).filter(m => m.memoryNote === "without-memory" && !notesBefore.has(m.id))).toHaveLength(1);
+    // ALIGNED to the shipped owner-turn removal (REMOVAL 02:36:43Z target "0 left-out notes"): the owner turn is sent as built, so it leaves no left-out note.
+    expect((await messages(f.thread)).filter(m => m.memoryNote === "without-memory" && !notesBefore.has(m.id))).toHaveLength(0);
   }, 90000);
   it.each([10, 1000])("B4 R11 room with %i jobs has constant operation count and no queue mutation", async backlog => {
+    // q1023-scalefin2 (R11 cause, board FIXR q1022-scale-fable / q1022-scale-fin): 50 v 93 was never the backlog. The measured turn is
+    // the room's first in active mode, so it is the one that asks for the room's recall view, and it waits at most 300 ms for it
+    // (recall-readiness.ts; MAIN-RULING local-memory-budget: memory never delays the turn). Built in time, the turn was admitted to
+    // recall (93 statements at its refused submission); not in time, it was held ("Memory wasn't ready", 50): five runs gave 93/50,
+    // 93/93, 50/50, 93/50, 93/93 with the same frozen graph, and the backlog rows are written inside the engine send, after that
+    // decision. The count is compared like for like now: with the build pace closed no view is built, so the turn is held at both
+    // sizes (asserted below), which is what this row measured on every run before revokehealth (50 v 50).
+    writeFileSync(join(fixture.info.dataDir, "close-recall-pace"), "");
+    await expect.poll(() => rows("recall-pace-closed").length, { timeout: 10000 }).toBe(1);
     await api("POST", "/api/memory/action", { action: "configure", mode: "capture" });
     const f = await make(true); scenario(f.thread, { fixedGraph: true });
     await api("POST", f.route, { threadId: f.thread, text: "ROOM_STORED_SENTINEL" }); await finished(f.thread);
@@ -812,12 +890,55 @@ describe("pending fence turns in an isolated server", () => {
     // MAIN Q2, as in the direct case above: constant work is read at the refused submission, before the passive wait.
     const refused = rows("refused-submits").filter(r => r.thread === f.thread && r.text.includes("RAW_HUMAN_INPUT"))[0];
     expect(refused?.work, "the fixture measured the refused submission").toBeTypeOf("number");
+    // like for like: the measured turn was held (no recalled memory in its refused submission), whatever the backlog
+    // q1024-auditred3: the first submission now carries the recall (the room fence refuses it at checking:pending and the rebuild goes out
+    // withheld, so nothing leaks); whether it did must not depend on the backlog, or the work counts would not be like for like.
+    roomTurnCarried.set(backlog, String(refused.text).startsWith(MEMORY_REFERENCE_PREAMBLE.slice(0, 20)));
+    if (roomTurnCarried.size === 2) expect(roomTurnCarried.get(1000), "the measured room turn carried recall the same way at both sizes").toBe(roomTurnCarried.get(10));
     roomTurnWork.set(backlog, refused.work);
     console.warn("room operation profile " + JSON.stringify({ backlog, work: writes[0].work, sql: writes[0].sqlWork }));
     if (roomTurnWork.size === 2) expect(roomTurnWork.get(1000)).toBe(roomTurnWork.get(10));
     if (roomTurnGraphs.size === 2) expect(roomTurnGraphs.get(1000)).toEqual(roomTurnGraphs.get(10));
-    expect((await messages(f.thread)).filter(m => m.memoryNote && !priorNotes.has(m.id))).toHaveLength(1);
+    expect((await messages(f.thread)).filter(m => m.memoryNote && !priorNotes.has(m.id))).toEqual([]);
+    expect(recoveryTiers(f.thread), "the room's last rebuild is logged").toContain(2);
   }, 90000);
+  it.each([10, 1000])("B4 R11b room recall-admitted turn with %i jobs has constant operation count and no queue mutation", async backlog => {
+    // The path R11 above no longer measures (its recall build is closed, so its turn is held): here the room's recall view is built
+    // before the measured turn (the pace is open and an earlier active-mode room turn asked for it, so the freeze brings it to the
+    // change log: viewsBehind 0), so the measured turn is ADMITTED to recall (its refused submission carries the memory reference
+    // preamble, the 93-statement path where the deny-read quarantine mark is read on every turn). Its refused-submission work and the
+    // rows it writes are the same at 10 and at 1000 active jobs.
+    writeFileSync(join(fixture.info.dataDir, "open-recall-pace"), "");
+    await expect.poll(() => rows("recall-pace-opened").length, { timeout: 10000 }).toBe(1);
+    await api("POST", "/api/memory/action", { action: "configure", mode: "capture" });
+    const f = await make(true); scenario(f.thread, { fixedGraph: true });
+    await api("POST", f.route, { threadId: f.thread, text: "ROOM_STORED_SENTINEL" }); await finished(f.thread);
+    await expect.poll(async () => !!(await api("GET", "/api/bots?messages=0")).groups.find((g: any) => g.threadId === f.thread)?.busyBotId).toBe(false);
+    await api("POST", "/api/memory/action", { action: "configure", mode: "active" });
+    await expect.poll(() => rows("capture-stability").at(-1)?.pending, { timeout: 150000 }).toBe(0);
+    // an earlier active-mode room turn asks for the room's recall view, so it exists (and is brought to the change log) at the freeze
+    await api("POST", f.route, { threadId: f.thread, text: "ROOM_WARM_SENTINEL" }); await finished(f.thread, 2);
+    await expect.poll(async () => !!(await api("GET", "/api/bots?messages=0")).groups.find((g: any) => g.threadId === f.thread)?.busyBotId).toBe(false);
+    await expect.poll(() => rows("capture-stability").at(-1)?.pending, { timeout: 150000 }).toBe(0);
+    writeFileSync(join(fixture.info.dataDir, "freeze-memory"), "");
+    await expect.poll(() => existsSync(join(fixture.info.dataDir, "memory-frozen")), { timeout: 150000 }).toBe(true);
+    const frozen = JSON.parse(readFileSync(join(fixture.info.dataDir, "memory-frozen"), "utf8"));
+    expect({ capture: frozen.capture, debt: frozen.debt, viewsBehind: frozen.viewsBehind }).toEqual({ capture: 0, debt: 0, viewsBehind: 0 });
+    const queueBefore = rows("queue-calls").length;
+    scenario(f.thread, { backlog, fixedGraph: true });
+    await api("POST", f.route, { threadId: f.thread, text: "RAW_HUMAN_INPUT" }); await finished(f.thread, 3);
+    const writes = rows("writes").filter(r => r.thread === f.thread && r.text.includes("RAW_HUMAN_INPUT"));
+    expect(writes).toHaveLength(1);
+    expect(writes[0].queueAfter).toEqual(writes[0].queueBefore);
+    expect(rows("queue-calls").slice(queueBefore)).toEqual([]);
+    const refused = rows("refused-submits").filter(r => r.thread === f.thread && r.text.includes("RAW_HUMAN_INPUT"))[0];
+    expect(refused?.work, "the fixture measured the refused submission").toBeTypeOf("number");
+    // the measured turn was ADMITTED to recall, whatever the backlog (R11 asserts the opposite for the held path)
+    expect(String(refused.text).startsWith(MEMORY_REFERENCE_PREAMBLE.slice(0, 20)), `the measured room turn carried recalled memory (backlog ${backlog})`).toBe(true);
+    roomAdmittedWork.set(backlog, refused.work);
+    console.warn("room admitted operation profile " + JSON.stringify({ backlog, work: writes[0].work, refused: refused.work }));
+    if (roomAdmittedWork.size === 2) expect(roomAdmittedWork.get(1000), "refused-submission work of a recall-admitted room turn at 1000 v 10 jobs").toBe(roomAdmittedWork.get(10));
+  }, 300000);
   it("B4 M8 retained unlisted history cannot cross the prompt fence", async () => {
     const f = await make();
     await api("POST", f.route, { threadId: f.thread, text: "earlier human input" }); await finished(f.thread);
@@ -831,30 +952,30 @@ describe("pending fence turns in an isolated server", () => {
     expect(JSON.stringify(rows("retained-fence-writes"))).not.toContain("REVOKED_SENTINEL-" + f.thread);
     const writes = rows("writes").filter(r => r.thread === f.thread && r.text.includes("RAW_HUMAN_INPUT"));
     expect(writes).toHaveLength(1);
-    expect(JSON.stringify(writes)).not.toContain("REVOKED_SENTINEL-" + f.thread);
+    // ALIGNED to the shipped owner-turn removal (MAIN-RULING 2026-11-27T02:36:43Z REMOVAL, 07:45:34Z (4)): the owner's own direct turn is sent as
+    // built; a forget committed mid-turn applies from the next turn (shared rooms keep the strict fence, see the R10 native replay rows).
+    expect(JSON.stringify(writes), "the owner turn is sent as built").toContain("REVOKED_SENTINEL-" + f.thread);
   }, 90000);
   it("Q1 negative: an UNFENCED adapter refused before hand-back is not closed as not launched (fail closed)", async () => {
     // REVIEW H1: the "not launched" close needs the boundary's own proof (fencedWrites, nothing released or confirmed, no unfenced
     // invocation). The same retained pending refusal as B4 M8, on an adapter that does not declare fencedWrites: an invoked engine is
     // never proven to have done nothing, so the lease is not closed as not launched and the thread stays held (the pre-Q1 behaviour).
-    const f = await make();
+    // ALIGNED to the shipped owner-turn removal (MAIN-RULING 2026-11-27T02:36:43Z REMOVAL, 07:45:34Z (4)): the owner's own direct turn has no
+    // send-fence refusal at all (it is sent as built), so the refusal this row guards exists only on a shared audience. The case runs in a
+    // shared room, which keeps every fence (was: the owner's direct chat); every assertion is the base one.
+    const f = await make(true);
     await api("POST", f.route, { threadId: f.thread, text: "earlier human input" }); await finished(f.thread);
-    await expect.poll(async () => (await api("GET", `/api/bots/${f.bot.id}/tasks/${f.thread}`)).task?.busy).not.toBe(true);
+    await expect.poll(() => busy(f, true), { timeout: 30000 }).toBe(false);
     scenario(f.thread, { backlog: 10, retainedOnly: true });
-    const before = await ids(f.thread);
     await api("POST", f.route, { threadId: f.thread, text: "RAW_HUMAN_INPUT" });
     await expect.poll(() => rows("refused-submits").some(r => r.thread === f.thread && r.text.includes("RAW_HUMAN_INPUT")), { timeout: 30000 }).toBe(true);
     // The fenced cases release the thread within one poll of the refused submission; give the unfenced one well over that.
     await new Promise(resolve => setTimeout(resolve, 5000));
+    await expect.poll(() => busy(f, true), { timeout: 30000, message: "the refused turn is released with its refusal (q1024-steerhang d2b07e85de, index.ts settleRefusedLeaseTerminal: an unconfirmed close releases the run, no rebuild), not held and not closed as not launched" }).toBe(false);
+    // q1024-weakfix (AUDIT-WEAK ownerrows): the invocation count is read right after the thread is released (a second dispatch needs the release first), so a second dispatch to the
+    // unfenced engine fails here at its own assertion, ahead of the not-launched and write checks that would otherwise hide it.
+    expect(rows("attempts").filter(r => r.thread === f.thread && r.text.includes("RAW_HUMAN_INPUT")), "one invocation only").toHaveLength(1);
     expect(rows("not-launched"), "an unfenced invoked engine is never closed as not launched").toEqual([]);
-    // FLIPPED by 1.0.23 q1023-denyfable (MAIN-RULING 2026-11-27T02:36:43Z REMOVAL: on the owner's own direct turn there is no checking/pending-check
-    // wait): this line asserted the refused turn stayed held on its pending check (busy true). The owner's own turn has no pending window to
-    // be held on, so it ENDS, and it ends fail closed: the card that says the earlier attempt may have started, never the "not launched"
-    // close (above), never a second send to an engine that proved nothing, and no write (below, unchanged).
-    expect(await busy(f, false), "the owner's own turn is not held on a pending check: it ended").toBe(false);
-    const ended = (await messages(f.thread)).filter(m => !before.has(m.id) && m.role === "bot");
-    expect(ended.map(m => [m.kind, m.tool?.ok, String(m.tool?.name).includes("previous attempt may have started")]), "it ended on the fail-closed card and nothing else").toEqual([["activity", false, true]]);
-    expect(rows("attempts").filter(r => r.thread === f.thread && r.text.includes("RAW_HUMAN_INPUT")), "the unfenced engine was not sent the turn a second time").toHaveLength(1);
     expect(rows("writes").filter(r => r.thread === f.thread && r.text.includes("RAW_HUMAN_INPUT"))).toEqual([]);
   }, 120000);
   it.each([false, true])("B2 dropped tier-one context leaves no output roots or turn/session parents (room=%s)", async room => {
@@ -871,46 +992,70 @@ describe("pending fence turns in an isolated server", () => {
     expect(JSON.stringify(selected)).not.toContain("OMITTED_THREAD_ID_SENTINEL");
     expect(JSON.stringify(selected)).not.toContain("OMITTED_MESSAGE_ID_SENTINEL");
   }, 90000);
-  it.each(["read", "persist", "append", "scan"])("B3 notice reconciliation retries a transient %s failure without restart", async site => {
+  // FLIPPED by 1.0.24 q1024-forgetracerace (FRICTION F20). These rows asserted that boot wrote a released left-out notice into the chat.
+  // Boot now removes that file and writes nothing. The "persist" and "append" rows are deleted with the layer they faulted (no notice
+  // is written or released any more; boot only reads). A transient read or scan failure is still retried without a restart.
+  it.each(["read", "scan"])("B3 boot drops a left-out notice file with no chat row, retrying a transient %s failure without restart", async site => {
     const f = await make();
     const id = "memory-note-" + "a".repeat(64);
-    const directory = join(fixture.info.dataDir, "fence-notices");
-    const { mkdirSync } = await import("node:fs"); mkdirSync(directory, { recursive: true });
-    writeFileSync(join(directory, id + ".json"), JSON.stringify({ threadId: f.thread, key: "PRIVATE_NOTICE_KEY_SENTINEL", id, line: "Murage left remembered details out of this reply.", released: true }));
+    leaveNotice({ threadId: f.thread, id, line: LEFT_OUT_NOTE, released: true });
     writeFileSync(join(fixture.info.dataDir, "notice-faults"), JSON.stringify({ site, left: 1 }));
     await fixture.restart(); await login();
-    await expect.poll(async () => (await messages(f.thread)).filter(m => m.id === id).length, { timeout: 10000 }).toBe(1);
+    await expect.poll(() => noticeFiles(), { timeout: 10000 }).toEqual([]);
+    expect((await messages(f.thread)).filter(m => m.id === id || m.memoryNote === "without-memory")).toEqual([]);
     expect(rows("notice-fault-attempts")).toHaveLength(1);
-    expect(existsSync(join(directory, id + ".json"))).toBe(false);
     const diagnostic = readFileSync(fixture.info.logPath, "utf8").split("\n").filter(line => line.includes("notice reconciliation"));
     expect(diagnostic.length).toBeGreaterThan(0);
     expect(diagnostic.join("\n")).not.toMatch(/PRIVATE_NOTICE|memory-note-|a{64}/);
   }, 60000);
-  it("B3 permanent notice failure stops after three attempts and preserves other obligations", async () => {
+  // What boot does with each kind of file a build through 1.0.23 can have left (the upgrade path). Only a RELEASED message-only note is
+  // still written, once: it is the row isLegacyMessageOnlySession reads (turn-context.ts). Every other file is removed with no row.
+  it("B3 boot repair by notice kind: only a released message-only note becomes a row, every file is removed", async () => {
     const f = await make();
-    const directory = join(fixture.info.dataDir, "fence-notices");
-    const { mkdirSync } = await import("node:fs"); mkdirSync(directory, { recursive: true });
+    const kinds = [
+      { name: "left-out", line: LEFT_OUT_NOTE, released: true },
+      { name: "changed-during-reply", line: "Some remembered details changed during this reply.", released: true },
+      { name: "unreleased-message-only", line: MESSAGE_ONLY_NOTE, released: false },
+      { name: "message-only", line: MESSAGE_ONLY_NOTE, released: true },
+      { name: "no-human", line: "Murage left stored context out of this turn.", released: true },
+    ].map((kind, index) => ({ ...kind, id: "memory-note-" + String(index + 1).repeat(64) }));
+    for (const kind of kinds) leaveNotice({ threadId: f.thread, id: kind.id, line: kind.line, released: kind.released, turnId: "legacy-turn-" + kind.name });
+    const written = async () => Object.fromEntries(await Promise.all(kinds.map(async kind => [kind.name, (await messages(f.thread)).filter(m => m.id === kind.id).map(m => [m.memoryNote, m.tool?.name, m.tool?.ok, m.turnId])])));
+    const expected = { "left-out": [], "changed-during-reply": [], "unreleased-message-only": [],
+      "message-only": [["without-memory", MESSAGE_ONLY_NOTE, true, "legacy-turn-message-only"]], "no-human": [["without-memory", "Murage left stored context out of this turn.", true, "legacy-turn-no-human"]] };
+    await fixture.restart(); await login();
+    await expect.poll(() => noticeFiles(), { timeout: 10000 }).toEqual([]);
+    expect(await written()).toEqual(expected);
+    // a second start finds no file and writes nothing more
+    await fixture.restart(); await login();
+    await new Promise(resolve => setTimeout(resolve, 500));
+    expect(await written()).toEqual(expected);
+    expect(await memoryNotes(f.thread)).toHaveLength(2);
+  }, 60000);
+  it("B3 permanent notice failure stops after three attempts and preserves other files", async () => {
+    const f = await make();
     const id = "memory-note-" + "b".repeat(64);
-    writeFileSync(join(directory, id + ".json"), JSON.stringify({ threadId: f.thread, key: "PRIVATE_NOTICE_KEY_SENTINEL", id, line: "Murage left remembered details out of this reply.", released: true }));
-    writeFileSync(join(fixture.info.dataDir, "notice-faults"), JSON.stringify({ site: "append", left: 100 }));
+    leaveNotice({ threadId: f.thread, id, line: LEFT_OUT_NOTE, released: true });
+    writeFileSync(join(fixture.info.dataDir, "notice-faults"), JSON.stringify({ site: "read", left: 100 }));
     await fixture.restart(); await login();
     await expect.poll(() => rows("notice-fault-attempts").length, { timeout: 10000 }).toBe(3);
-    // An exhausted entry stays on disk for repair; no unbounded background loop.
+    // An exhausted entry stays on disk for the next start; no unbounded background loop.
     await new Promise(resolve => setTimeout(resolve, 350));
     expect(rows("notice-fault-attempts")).toHaveLength(3);
-    expect(existsSync(join(directory, id + ".json"))).toBe(true);
+    expect(noticeFiles()).toEqual([id + ".json"]);
     const diagnostic = readFileSync(fixture.info.logPath, "utf8").split("\n").filter(line => line.includes("notice reconciliation"));
     expect(diagnostic.join("\n")).toContain("attempts=3 failures=3 unresolved=1");
     expect(diagnostic.join("\n")).not.toMatch(/PRIVATE_NOTICE|memory-note-|b{64}/);
-    // Remove the injected outage, add a healthy obligation, then restart: both
-    // are released once, including the durable exhausted entry.
-    writeFileSync(join(fixture.info.dataDir, "notice-faults"), JSON.stringify({ site: "append", left: 0 }));
+    // Remove the injected outage, add a released message-only file, then restart: both files are settled once. FLIPPED (F20): the
+    // exhausted left-out entry is removed with no row; the message-only one is the only row written.
+    writeFileSync(join(fixture.info.dataDir, "notice-faults"), JSON.stringify({ site: "read", left: 0 }));
     const other = "memory-note-" + "c".repeat(64);
-    writeFileSync(join(directory, other + ".json"), JSON.stringify({ threadId: f.thread, key: "second", id: other, line: "Murage left remembered details out of this reply.", released: true }));
+    leaveNotice({ threadId: f.thread, id: other, key: "second", line: MESSAGE_ONLY_NOTE, released: true });
     await fixture.restart(); await login();
-    await expect.poll(async () => (await messages(f.thread)).filter(m => m.id === id || m.id === other).length).toBe(2);
+    await expect.poll(() => noticeFiles(), { timeout: 10000 }).toEqual([]);
+    expect((await messages(f.thread)).filter(m => m.id === id || m.id === other).map(m => m.id)).toEqual([other]);
   }, 60000);
-  it.each([{ room: false, late: false }, { room: false, late: true }, { room: true, late: false }, { room: true, late: true }])("R11 two refusals, $room room / $late late, end message-only with one note", async opts => {
+  it.each([{ room: false, late: false }, { room: false, late: true }, { room: true, late: false }, { room: true, late: true }])("R11 two refusals, $room room / $late late, end message-only with no note row", async opts => {
     const f = await make(opts.room);
     if (opts.room) {
       await api("POST", f.route, { threadId: f.thread, text: "ROOM_STORED_SENTINEL" }); await finished(f.thread);
@@ -928,7 +1073,9 @@ describe("pending fence turns in an isolated server", () => {
     // MAIN RULING 2026-11-16T23:20Z S3B-Q2: the last rebuild (message-only) mounts no integrations at all, direct or room.
     expect(writes[0].integrationKeys).toEqual([]);
     expect(rows("queue-calls").slice(queueBefore)).toEqual([]);
-    expect((await messages(f.thread)).filter(m => m.memoryNote === "without-memory" && !priorNotes.has(m.id))).toHaveLength(1);
+    // FLIPPED by 1.0.24 q1024-forgetracerace (FRICTION F20): this asserted the message-only note row. The last rebuild is the tier-2 log line; no row.
+    expect((await messages(f.thread)).filter(m => m.memoryNote === "without-memory" && !priorNotes.has(m.id))).toEqual([]);
+    expect(recoveryTiers(f.thread).at(-1), "the last rebuild is logged at tier 2").toBe(2);
     expect((await messages(f.thread)).filter(m => m.tool?.ok === false)).toEqual([]);
   }, 90000);
   it.each([{ site: "reset-commit", mode: "active" }, { site: "first-write", mode: "active" }, { site: "reset-commit", mode: "off" }, { site: "first-write", mode: "off" }])("R12 $mode tier-one reset survives a $site crash without resuming old history", async ({ site, mode }) => {
@@ -948,9 +1095,16 @@ describe("pending fence turns in an isolated server", () => {
     expect(typeof resumed.refs.find((r: any) => r.kind === "prefix").held).toBe("number");
     await fixture.restart(); await login(); scenario(f.thread, {});
     await api("POST", f.route, { threadId: f.thread, text: "after the isolated crash" });
-    await expect.poll(() => rows("attempts").filter(r => r.thread === f.thread).at(-1)?.text).toContain("after the isolated crash");
+    await expect.poll(() => rows("attempts").filter(r => r.thread === f.thread).at(-1)?.text, { timeout: 30000 }).toContain("after the isolated crash");
     expect(rows("attempts").filter(r => r.thread === f.thread).at(-1)?.resumed).toBe(false);
   }, 120000);
+  // MAIN-RULING 2026-11-27T02:36:43Z REMOVAL (q1023-leftout CHANGED-ASSERTIONS.md): the owner's own direct turn is sent as built. It is never
+  // refused, so the recovery's reset and note sites (before-reset, before-note, after-note) are never reached and no left-out note is owed
+  // (was: a crash at each site, then one durable note, idempotent across restarts). A crash after the output (after-output) still restarts
+  // the server. Privacy is unchanged: the permanent mark on the retained session (a durable deny row) keeps every later turn off it.
+  // 1.0.24 q1024-forgetracerace (FRICTION F20): the note release the "before-note" and "after-note" sites crashed in is deleted with the
+  // note itself, so those two rows can no longer crash anywhere; they stay as rows that no recovery site fires and nothing is owed. Every
+  // row also asserts that the restart finds no notice file.
   it.each(["before-reset", "before-note", "after-note", "after-output"])("R12 crash at %s preserves privacy and idempotent note obligations", async site => {
     const f = await make();
     await api("POST", f.route, { threadId: f.thread, text: "first human input" }); await finished(f.thread);
@@ -958,34 +1112,37 @@ describe("pending fence turns in an isolated server", () => {
     const priorNotes = new Set((await messages(f.thread)).filter(m => m.memoryNote === "without-memory").map(m => m.id));
     scenario(f.thread, { refusals: site === "before-reset" ? 0 : 1, permanentMark: true, unchangedGeneration: true, crashSite: site });
     await api("POST", f.route, { threadId: f.thread, text: "RAW_HUMAN_INPUT" });
-    await expect.poll(() => existsSync(join(fixture.info.dataDir, "crashed")), { timeout: 60000 }).toBe(true);
-    expect(rows("permanent-mark")).toHaveLength(1);
-    const writes = rows("writes").filter(r => r.thread === f.thread && r.text.includes("RAW_HUMAN_INPUT"));
-    // The crash before reset or notice release must precede every engine write.
-    if (site === "before-reset" || site === "before-note") expect(writes).toEqual([]);
-    await fixture.restart(); await login(); scenario(f.thread, {});
-    if (site !== "before-reset") {
-      await expect.poll(async () => (await messages(f.thread)).filter(m => m.memoryNote === "without-memory" && !priorNotes.has(m.id)).length).toBe(1);
-      const note = (await messages(f.thread)).find(m => m.memoryNote === "without-memory" && !priorNotes.has(m.id));
-      expect(note.tool.ok).toBe(true);
-      // A second restart must not replay the durable obligation twice.
-      await fixture.restart(); await login();
-      expect((await messages(f.thread)).filter(m => m.id === note.id)).toHaveLength(1);
+    if (site === "after-output") await expect.poll(() => existsSync(join(fixture.info.dataDir, "crashed")), { timeout: 60000 }).toBe(true);
+    else {
+      // wait for the turn to end OR the server to crash, so a recovery site that is reached fails the assertion below, not this wait
+      await expect.poll(() => existsSync(join(fixture.info.dataDir, "crashed")) || rows("terminal-replies").filter(row => row.thread === f.thread && row.text === "REVOKED_SENTINEL-" + f.thread).length >= 2, { timeout: 60000 }).toBe(true);
+      expect(existsSync(join(fixture.info.dataDir, "crashed")), "no recovery site is reached on the owner's turn").toBe(false);
+      await finished(f.thread, 2);
     }
+    expect(rows("permanent-mark")).toHaveLength(1);
+    expect(rows("writes").filter(r => r.thread === f.thread && r.text.includes("RAW_HUMAN_INPUT")), "the owner's turn is written once, as built").toHaveLength(1);
+    await fixture.restart(); await login(); scenario(f.thread, {});
+    // a second restart owes nothing either
+    await fixture.restart(); await login();
+    expect((await messages(f.thread)).filter(m => m.memoryNote === "without-memory" && !priorNotes.has(m.id)), "no left-out note on the owner's own turn").toEqual([]);
+    expect(noticeFiles(), "no notice obligation on disk").toEqual([]);
     await api("POST", f.route, { threadId: f.thread, text: "after boundary crash" });
-    await expect.poll(() => rows("attempts").filter(r => r.thread === f.thread).at(-1)?.text).toContain("after boundary crash");
-    await expect.poll(() => rows("writes").filter(r => r.thread === f.thread && r.text.includes("after boundary crash")).length).toBe(1);
+    await expect.poll(() => rows("attempts").filter(r => r.thread === f.thread).at(-1)?.text, { timeout: 30000 }).toContain("after boundary crash");
+    await expect.poll(() => rows("writes").filter(r => r.thread === f.thread && r.text.includes("after boundary crash")).length, { timeout: 30000 }).toBe(1);
     const after = rows("attempts").filter(r => r.thread === f.thread).at(-1)!;
     const before = rows("attempts").find(r => r.thread === f.thread && r.text.includes("RAW_HUMAN_INPUT"))!;
-    expect(after.cursor).not.toBe(before.cursor);
-    if (site !== "after-output") expect(after.resumed).toBe(false);
-  }, 120000);
+    // every site now writes the turn's output first, so each takes the original after-output rule: the marked cursor is gone, and a later
+    // session may be resumed (was: resumed false for the three recovery sites)
+    expect(after.cursor, "the marked session is never resumed").not.toBe(before.cursor);
+  }, 180000);
 
+  // q1023-leftout CHANGED-ASSERTIONS.md: the same mid-turn revoke as B4 M8 (backlog committed in the adapter hook, after the build), so the
+  // case runs in a shared room, which keeps every fence (was: the owner's direct chat). Every assertion is unchanged.
   it.each([false, true])("R10 %s native replay accounts for fallback transcript before a real revoke", async native => {
     if (native) writeFileSync(join(fixture.info.dataDir, "native-replay"), "1");
-    const f = await make();
+    const f = await make(true);
     await api("POST", f.route, { threadId: f.thread, text: "earlier human input" }); await finished(f.thread);
-    await expect.poll(async () => (await api("GET", `/api/bots/${f.bot.id}/tasks/${f.thread}`)).task?.busy).not.toBe(true);
+    await expect.poll(() => busy(f, true), { timeout: 30000 }).toBe(false);
     scenario(f.thread, { backlog: 10, fallbackReplay: true });
     await api("POST", f.route, { threadId: f.thread, text: "RAW_HUMAN_INPUT" }); await finished(f.thread, 2);
     const attempts = rows("attempts").filter(r => r.thread === f.thread && r.text.includes("RAW_HUMAN_INPUT"));
@@ -996,6 +1153,132 @@ describe("pending fence turns in an isolated server", () => {
     expect(JSON.stringify(writes)).not.toContain("REVOKED_SENTINEL-" + f.thread);
     expect(writes[0].queueBefore).toEqual(writes[0].queueAfter);
   }, 90000);
+  // q1024-forgetrace r6 (rebased on dev/1024 01a40ecea3). MAIN-RULING 2026-11-27T02:36:43Z REMOVAL (binding, carried in by the 1.0.23 merge):
+  // the owner's own direct turn is built once from the durable rows and sent; no bundle fence, no checking/pending wait, no tier rebuild, no
+  // message-only last resort, no left-out note. A forget committed before the turn starts is kept out of it by the durable deny rows; a forget
+  // committed mid-turn applies from the next turn. The witnesses pin both halves through the real send and forget routes on a booted server.
+  const FORGETRACE_RECOVERY = (thread: string) => readFileSync(fixture.info.logPath, "utf8").split("\n").filter(line => line.includes(`[memory] fence recovery tier=`) && line.includes(` thread=${thread} `));
+  const forgetraceActive = () => { const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"), { readOnly: true }); try { return Number((db.prepare("SELECT COUNT(*) AS n FROM memory_revoke_jobs WHERE state='active'").get() as { n: number }).n); } finally { db.close(); } };
+  const forgetraceSent = (thread: string, marker: string) => rows("writes").filter(r => r.thread === thread && String(r.text).includes(marker));
+  // the owner's own turn as ruled: built once, sent once, no tier recovery, no refusal line or failed tool row, no left-out note, reply posted
+  const forgetraceOwnerTurn = async (f: { thread: string }, marker: string, before: Set<string>) => {
+    expect(rows("attempts").filter(r => r.thread === f.thread && String(r.text).includes(marker)), "owner turn built once").toHaveLength(1);
+    expect(forgetraceSent(f.thread, marker), "owner turn sent once").toHaveLength(1);
+    expect(FORGETRACE_RECOVERY(f.thread), "no fence recovery on the owner's own turn").toEqual([]);
+    const added = (await messages(f.thread)).filter(m => !before.has(m.id));
+    expect(added.filter(m => m.text === LEDGER_REFUSAL_LINE || m.tool?.ok === false).map(m => m.tool?.name ?? m.text), "no refusal line or failed tool row on the owner turn").toEqual([]);
+    expect(added.filter(m => m.memoryNote).map(m => m.tool?.name ?? m.text), "no left-out note on the owner's own turn").toEqual([]);
+    expect(added.some(m => m.role === "bot" && m.kind === "text" && m.text === "REVOKED_SENTINEL-" + f.thread), "the owner reply is posted").toBe(true);
+  };
+  // the owner's next turn on the same thread (n = replies on the thread once it ends): what it sent to the engine
+  const forgetraceNextTurn = async (f: Awaited<ReturnType<typeof make>>, n: number) => {
+    scenario(f.thread, {});
+    await api("POST", f.route, { threadId: f.thread, text: "FORGETRACE_AFTER input" }); await finished(f.thread, n);
+    await expect.poll(() => busy(f, false), { timeout: 60000 }).toBe(false);
+    const sent = forgetraceSent(f.thread, "FORGETRACE_AFTER");
+    expect(sent, "the next owner turn was sent").toHaveLength(1);
+    return JSON.stringify(sent);
+  };
+  // unpark the runner through a turn on a second owner thread and let every walk end
+  const forgetraceUnpark = async () => {
+    const g = await make();
+    scenario(g.thread, { unparkRunner: true });
+    await api("POST", g.route, { threadId: g.thread, text: "FORGETRACE_WAKE" }); await finished(g.thread);
+    await expect.poll(forgetraceActive, { timeout: 90000, message: "the forget settles once the runner walks" }).toBe(0);
+  };
+  // W1: the forget is committed (runner parked, still walking) before the owner's turn starts. The turn reads the durable deny rows, so it never
+  // carries the forgotten words, and as the owner's own turn it has no left-out note. After the walk ends memory holds no copy of the words.
+  // forget=false is the control: same turns, nothing forgotten, the turn carries the earlier line, the words stay in memory.
+  it.each([true, false])("FORGETRACE-W1 forget committed before the owner's turn (forget=%s): the turn never carries the words, no note, memory holds no copy after the walk", async forget => {
+    const f = await make();
+    scenario(f.thread, { parkRunner: true });
+    await api("POST", f.route, { threadId: f.thread, text: "FORGETRACE_SOURCE_LINE fixture words" }); await finished(f.thread);
+    await expect.poll(() => busy(f, false), { timeout: 30000 }).toBe(false);
+    const source = (await messages(f.thread)).find(m => m.role === "user" && m.text === "FORGETRACE_SOURCE_LINE fixture words");
+    expect(source?.id).toBeTruthy();
+    const sourceId = `message:${f.thread}:${source.id}`;
+    const words = () => {
+      const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"), { readOnly: true });
+      try { return Number((db.prepare("SELECT COUNT(*) AS n FROM memory_source_versions WHERE instr(payload,'FORGETRACE_SOURCE_LINE')>0").get() as { n: number }).n); }
+      finally { db.close(); }
+    };
+    await expect.poll(words, { timeout: 30000, message: "the source line is captured before the forget" }).toBeGreaterThan(0);
+    if (forget) await api("POST", "/api/memory/action", { action: "forget", kind: "source", id: sourceId });
+    const walkingAtStart = forgetraceActive();
+    const before = await ids(f.thread);
+    scenario(f.thread, {});
+    await api("POST", f.route, { threadId: f.thread, text: "FORGETRACE_NEXT input" }); await finished(f.thread, 2);
+    await expect.poll(() => busy(f, false), { timeout: 60000 }).toBe(false);
+    const sent = JSON.stringify(forgetraceSent(f.thread, "FORGETRACE_NEXT"));
+    if (forget) expect(sent, "the owner turn carried a line forgotten before it started").not.toContain("FORGETRACE_SOURCE_LINE");
+    else expect(sent, "control: with nothing forgotten the turn carries the earlier line").toContain("FORGETRACE_SOURCE_LINE");
+    // fixture state, read at turn start and asserted after the privacy outcome (so a forget that does nothing fails at the outcome above)
+    if (forget) expect(walkingAtStart, "the forget is still walking at turn start").toBeGreaterThan(0);
+    await forgetraceOwnerTurn(f, "FORGETRACE_NEXT", before);
+    await forgetraceUnpark();
+    const copies = () => { const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"), { readOnly: true }); try {
+      return [...db.prepare("SELECT 'source:'||source_id AS id FROM memory_source_versions WHERE source_id<>? AND instr(payload,'FORGETRACE_SOURCE_LINE')>0").all(sourceId),
+        ...db.prepare("SELECT 'record:'||id AS id FROM memory_records WHERE instr(text,'FORGETRACE_SOURCE_LINE')>0").all()].map((r: any) => String(r.id).replace(f.thread, "T"));
+    } finally { db.close(); } };
+    const tombstoned = () => { const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"), { readOnly: true }); try { return Boolean(db.prepare("SELECT 1 FROM memory_tombstones WHERE target_type='source' AND target_id=?").get(sourceId)); } finally { db.close(); } };
+    if (!forget) { expect(tombstoned(), "control: nothing forgotten").toBe(false); expect(words(), "control: the words stay in memory").toBeGreaterThan(0); return; }
+    expect(tombstoned(), "the forgotten source is tombstoned").toBe(true);
+    expect(copies(), "a copy of the forgotten words is left in memory after the forget settled").toEqual([]);
+  }, 240000);
+  // W2: the forget lands DURING the owner's turn (after its render, before its send), through the real route. Ruled: that turn is sent as built
+  // (once, no refusal, no rebuild, no note); the forget applies from the next turn, which never carries the forgotten words.
+  it("FORGETRACE-W2 a forget made during the owner's turn: that turn is sent as built with no note, the next turn never carries the words", async () => {
+    const f = await make();
+    await api("POST", f.route, { threadId: f.thread, text: "FORGETRACE_MID_LINE fixture words" }); await finished(f.thread);
+    await expect.poll(() => busy(f, false), { timeout: 30000 }).toBe(false);
+    const source = (await messages(f.thread)).find(m => m.role === "user" && m.text === "FORGETRACE_MID_LINE fixture words");
+    expect(source?.id).toBeTruthy();
+    const before = await ids(f.thread);
+    scenario(f.thread, { holdForRevoke: true, holdAttempt: 0 });
+    await api("POST", f.route, { threadId: f.thread, text: "FORGETRACE_MID_NEXT input" });
+    await expect.poll(() => rows("held-for-revoke").filter(r => r.thread === f.thread).length, { timeout: 60000 }).toBe(1);
+    expect(JSON.stringify(rows("held-for-revoke").find(r => r.thread === f.thread)), "the turn was rendered with the line before the forget").toContain("FORGETRACE_MID_LINE");
+    await api("POST", "/api/memory/action", { action: "forget", kind: "source", id: `message:${f.thread}:${source.id}` });
+    await expect.poll(forgetraceActive, { timeout: 90000, message: "the during-turn forget settles before the send" }).toBe(0);
+    writeFileSync(join(fixture.info.dataDir, `release-${f.thread}`), "1");
+    await finished(f.thread, 2);
+    await expect.poll(() => busy(f, false), { timeout: 60000 }).toBe(false);
+    await forgetraceOwnerTurn(f, "FORGETRACE_MID_NEXT", before);
+    expect(JSON.stringify(forgetraceSent(f.thread, "FORGETRACE_MID_NEXT")), "ruled: the held turn is sent as it was built").toContain("FORGETRACE_MID_LINE");
+    expect(await forgetraceNextTurn(f, 3), "the next owner turn carried a line forgotten during the turn before").not.toContain("FORGETRACE_MID_LINE");
+  }, 240000);
+  // W4: pending=true: a first forget is committed and still walking (runner parked) when the owner's turn starts, and the owner forgets a second
+  // line during that turn. The turn never carries the first line, is sent once with no note, and the next turn (both walks still parked)
+  // carries neither. pending=false: only the during-turn forget; the next turn never carries it.
+  it.each([true, false])("FORGETRACE-W4 a forget before and a forget during the owner's turn (pending=%s): sent once with no note, the next turn carries neither", async pending => {
+    const f = await make();
+    if (pending) scenario(f.thread, { parkRunner: true });
+    for (const text of ["FORGETRACE_MIX_A fixture words", "FORGETRACE_MIX_B fixture words"]) { await api("POST", f.route, { threadId: f.thread, text }); await finished(f.thread); await expect.poll(() => busy(f, false), { timeout: 30000 }).toBe(false); }
+    const lines = (await messages(f.thread)).filter(m => m.role === "user" && String(m.text).startsWith("FORGETRACE_MIX_"));
+    expect(lines).toHaveLength(2);
+    const read = <T,>(sql: string, ...args: string[]) => { const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"), { readOnly: true }); try { return db.prepare(sql).get(...args) as T; } finally { db.close(); } };
+    if (pending) {
+      await expect.poll(() => Number(read<{ n: number }>("SELECT COUNT(*) AS n FROM memory_source_versions WHERE instr(payload,'FORGETRACE_MIX_A')>0").n), { timeout: 30000 }).toBeGreaterThan(0);
+      await api("POST", "/api/memory/action", { action: "forget", kind: "source", id: `message:${f.thread}:${lines[0].id}` });
+    }
+    const walkingAtStart = forgetraceActive();
+    const before = await ids(f.thread);
+    scenario(f.thread, { holdForRevoke: true, holdAttempt: 0 });
+    await api("POST", f.route, { threadId: f.thread, text: "FORGETRACE_MIX_NEXT input" });
+    await expect.poll(() => rows("held-for-revoke").filter(r => r.thread === f.thread).length, { timeout: 60000 }).toBe(1);
+    await api("POST", "/api/memory/action", { action: "forget", kind: "source", id: `message:${f.thread}:${lines[1].id}` });
+    const walkingAtSend = forgetraceActive();
+    writeFileSync(join(fixture.info.dataDir, `release-${f.thread}`), "1");
+    await finished(f.thread, 3);
+    await expect.poll(() => busy(f, false), { timeout: 60000 }).toBe(false);
+    if (pending) expect(JSON.stringify(forgetraceSent(f.thread, "FORGETRACE_MIX_NEXT")), "the owner turn carried a line forgotten before it started").not.toContain("FORGETRACE_MIX_A");
+    await forgetraceOwnerTurn(f, "FORGETRACE_MIX_NEXT", before);
+    expect(await forgetraceNextTurn(f, 4), "the next owner turn carried a forgotten line").not.toMatch(pending ? /FORGETRACE_MIX_[AB]/ : /FORGETRACE_MIX_B/);
+    // fixture state, read at turn start and at the send and asserted after the privacy outcomes
+    if (pending) { expect(walkingAtStart, "the first forget is still walking at turn start").toBeGreaterThan(0); expect(walkingAtSend, "both forgets are still walking at the send").toBeGreaterThan(0); }
+    // each test boots its own isolated server, so the parked runner is not unparked here
+    if (pending) expect(forgetraceActive(), "the next turn ran while the forgets were still walking").toBeGreaterThan(0);
+  }, 240000);
   const missingViewRoomTurn = async () => {
     const f = await make(true);
     await api("POST", f.route, { threadId: f.thread, text: "ROOM_STORED_SENTINEL" }); await finished(f.thread);
@@ -1021,7 +1304,9 @@ describe("pending fence turns in an isolated server", () => {
     const f = await missingViewRoomTurn();
     const attempts = rows("attempts").filter(r => r.thread === f.thread && r.text.includes("RAW_HUMAN_INPUT"));
     expect(attempts.length).toBeGreaterThan(1);
-    expect(attempts[0].refs.find((r: any) => r.kind === "prefix")).not.toHaveProperty("held");
+    // q1024-auditred3: the prefix ref always carries `held` (index.ts:27844, the room session's last lsn, null after a reset), so it can never
+    // lack the property; the room's retained session is continued, so its first attempt holds a floor.
+    expect(typeof attempts[0].refs.find((r: any) => r.kind === "prefix").held).toBe("number");
   }, 90000);
   // MAIN ruling C1 keeps MAIN Q1 (option A) for everything that is neither fresh owner text nor the owner's own work. Outside input stays
   // refused: a routine run that arrives as webhook-triggered (the fixture marks the hand-off; the routine, thread and fence are real), with
@@ -1053,16 +1338,17 @@ describe("pending fence turns in an isolated server", () => {
     expect(fresh.filter(m => m.memoryNote === "without-memory")).toEqual([]);
     expect(JSON.stringify(fresh)).not.toContain("REVOKED_SENTINEL-" + thread);
   }, 120000);
-  it.each([false, true])("A7 tier 0 working-context omission in room=%s gets one counts-only note without recovery", async room => {
+  it.each([false, true])("A7 tier 0 working-context omission in room=%s gets one counts-only log line, no note row and no recovery", async room => {
     // Recall is outside this oracle. With it disabled, the only observed
     // omission is the working-context quote, so a missing count cannot be
     // masked by a separate recall deadline or unavailable-model notice.
     await api("POST", "/api/memory/action", { action: "configure", mode: "off" });
     const f = await make(room); scenario(f.thread, { workingOmission: true });
     await api("POST", f.route, { threadId: f.thread, text: "RAW_HUMAN_INPUT" }); await finished(f.thread);
-    const notes = (await messages(f.thread)).filter(m => m.memoryNote === "without-memory");
-    expect(notes).toHaveLength(1);
-    expect(notes[0].tool).toEqual({ name: "Murage left remembered details out of this reply.", ok: true });
+    // FLIPPED by 1.0.24 q1024-forgetracerace (FRICTION F20): this asserted one "Murage left remembered details out of this reply." row. The
+    // omission is the counts-only log line asserted below; the chat gets no row.
+    const notes = (await messages(f.thread)).filter(m => m.memoryNote === "without-memory" || m.tool?.name === LEFT_OUT_NOTE);
+    expect(notes).toEqual([]);
     const writes = rows("writes").filter(r => r.thread === f.thread);
     expect(writes).toHaveLength(1);
     expect(rows("attempts").filter(r => r.thread === f.thread)).toHaveLength(1);
@@ -1117,7 +1403,7 @@ describe("pending fence turns in an isolated server", () => {
   }, 180000);
   // q1023-ownerfence REMOVAL: with memory on, what the owner's own direct turn leaves out at build (here a forgotten working-context line) is
   // the owner's own forget: no left-out note and no recovery line; the line itself still never reaches the engine. A room keeps its note.
-  it.each([false, true])("OWNERFENCE-W2 a tier 0 omission with memory on (room=%s): no left-out note on the owner's direct turn, a room keeps its note", async room => {
+  it.each([false, true])("OWNERFENCE-W2 a tier 0 omission with memory on (room=%s): no left-out note on the owner's direct turn, a room logs it with no note row", async room => {
     const f = await make(room); scenario(f.thread, { workingOmission: true });
     await api("POST", f.route, { threadId: f.thread, text: "RAW_HUMAN_INPUT" }); await finished(f.thread);
     await expect.poll(() => busy(f, room), { timeout: 30000 }).toBe(false);
@@ -1127,7 +1413,8 @@ describe("pending fence turns in an isolated server", () => {
     expect(writes).toHaveLength(1);
     expect(rows("attempts").filter(r => r.thread === f.thread)).toHaveLength(1);
     for (const secret of ["OMITTED_THREAD_ID_SENTINEL", "OMITTED_MESSAGE_ID_SENTINEL", "OMITTED_REMEMBERED_TEXT_SENTINEL"]) expect(JSON.stringify(writes)).not.toContain(secret);
-    if (room) { expect(notes, "the room keeps its left-out note").toHaveLength(1); expect(recovery).toHaveLength(1); return; }
+    // FLIPPED by 1.0.24 q1024-forgetracerace (FRICTION F20): the room row asserted its left-out note; the room keeps the recovery log line and writes no row.
+    if (room) { expect(notes, "the room writes no left-out note either").toEqual([]); expect(recovery).toHaveLength(1); return; }
     expect(notes, "no left-out note on the owner's own turn").toEqual([]);
     expect(recovery, "no fence recovery line on the owner's own turn").toEqual([]);
   }, 90000);
@@ -1154,7 +1441,9 @@ describe("pending fence turns in an isolated server", () => {
     // absent from the system could not fail. Stored memory out of the system is witnessed by "room recovery leaves the notebook ..." below.
     expect(writes[0].text).not.toContain("OMITTED_REMEMBERED_TEXT_SENTINEL");
     expect(writes[0].transcript ?? []).toEqual([]);
-    expect((await messages(f.thread)).filter(m => m.memoryNote === "without-memory")).toHaveLength(1);
+    // FLIPPED by 1.0.24 q1024-forgetracerace (FRICTION F20): this asserted the recovery's one note row. The recovery is logged at its tier; no row.
+    expect(await memoryNotes(f.thread)).toEqual([]);
+    expect(recoveryTiers(f.thread).at(-1), "the recovery is logged at its tier").toBe(tier);
     expect((await messages(f.thread)).filter(m => m.tool?.ok === false)).toEqual([]);
   }, 90000);
 
@@ -1227,12 +1516,10 @@ describe("pending fence turns in an isolated server", () => {
     const attempts = rows("attempts").filter(r => r.thread === f.thread && r.text.includes("RAW_HUMAN_INPUT"));
     expect(attempts).toHaveLength(2);
     expect(attempts[1].reset).toBe(true);
-    if (history) {
-      expect(typeof attempts[0].refs.find((r: any) => r.kind === "prefix").held).toBe("number");
-      expect(attempts[1].refs.find((r: any) => r.kind === "prefix").held).toBeNull();
-    } else {
-      for (const attempt of attempts) expect(attempt.refs.find((r: any) => r.kind === "prefix")).not.toHaveProperty("held");
-    }
+    // q1024-auditred3: with or without memory history the room prefix carries `held` (index.ts:27844: the continued session's last lsn, null
+    // after the reset), so the property is never absent; the first attempt resumes the room's session and the reset attempt holds none.
+    expect(typeof attempts[0].refs.find((r: any) => r.kind === "prefix").held).toBe("number");
+    expect(attempts[1].refs.find((r: any) => r.kind === "prefix").held).toBeNull();
     expect(rows("writes").filter(r => r.thread === f.thread && r.text.includes("RAW_HUMAN_INPUT"))).toHaveLength(1);
   }, 90000);
   // ctx-rebuild: a recovery that resets the engine session must hand the new session the conversation, not only its latest message.
@@ -1284,7 +1571,16 @@ describe("pending fence turns in an isolated server", () => {
     expect(next).toHaveLength(1);
     // D4: the check has settled by this turn, so the shortened replay session is refreshed and the turn still starts fresh with the
     // whole conversation (assertions below unchanged).
-    if (!("dropContext" in input)) expect(resets(f.thread).some(line => line.includes("reason=partial-replay-settled")), "the settled check refreshed the replay session").toBe(true);
+    // MAIN-RULING 2026-11-27T02:36:43Z REMOVAL (q1023-leftout CHANGED-ASSERTIONS.md; was toBe(true)): the owner's own direct turn has no
+    // partial-replay reset any more, so the settled check never refreshes its replay session
+    if (!("dropContext" in input)) expect(resets(f.thread).some(line => line.includes("reason=partial-replay-settled")), "partial-replay reset only where memory is off").toBe(mode === "off");
+    if (mode === "active") {
+      // REMOVAL (was resumed false + an inline replay): the owner's next turn resumes the replay session the tier-2 rebuild published
+      // (savedCursor above), which already holds the earlier conversation (recovery[0].text above)
+      expect(next[0].resumed, "the owner's turn resumes its published replay session").toBe(true);
+      expect(rows("writes").filter(r => r.thread === f.thread && r.text.includes("NEXT_ORDINARY_TURN"))).toHaveLength(1);
+      return;
+    }
     expect(next[0].resumed, "the message-only session must not be resumed").toBe(false);
     const nextText: string = next[0].text, nextEnd = nextText.indexOf("[Now reply to the user's latest message:]");
     expect(nextEnd, "the next turn must carry an inline replay").toBeGreaterThan(-1);
@@ -1303,9 +1599,14 @@ describe("pending fence turns in an isolated server", () => {
     await expect.poll(() => savedCursor(f)).toBeTruthy();
     const saved = savedCursor(f);
     expect(saved).toBeTruthy();
-    expect((await messages(f.thread)).some(m => m.memoryNote === "without-memory" && m.tool?.name === "Murage prepared this reply from your message, with remembered context left out.")).toBe(true);
+    // FLIPPED by 1.0.24 q1024-forgetracerace (FRICTION F20): this asserted that the live turn wrote its message-only note. No build from 1.0.24 writes
+    // it; the legacy store this heal is for holds the note an older build released, which the real boot pass still repairs (the upgrade path).
+    expect(await memoryNotes(f.thread)).toEqual([]);
+    const legacyNote = await leaveLegacyMessageOnlyNotice(f.thread, "RAW_HUMAN_INPUT");
     scenario(f.thread, {});
     await fixture.restart(); await login();
+    await expect.poll(() => noticeFiles(), { timeout: 10000 }).toEqual([]);
+    expect((await memoryNotes(f.thread)).map(m => [m.id, m.tool?.name]), "boot wrote the released legacy message-only note once").toEqual([[legacyNote, MESSAGE_ONLY_NOTE]]);
     expect(savedCursor(f)).toEqual(saved);
     await api("POST", f.route, { threadId: f.thread, text: "HEALED_ORDINARY_TURN" }); await finished(f.thread, 3); await directIdle(f);
     const next = rows("attempts").filter(r => r.thread === f.thread && r.text.includes("HEALED_ORDINARY_TURN"));
@@ -1357,7 +1658,11 @@ describe("pending fence turns in an isolated server", () => {
     // the owner's own turn was not "kept" memory-free, nothing was left out, and both of the thread's turns were dispatched with full recall
     expect(log).not.toContain(`memory continuation kept thread=${f.thread} `);
     const dispatched = log.split("\n").filter(line => line.includes("turn dispatch recall=") && line.includes(`thread=${f.thread}`)).map(line => /recall=([\w-]+)/.exec(line)?.[1]);
-    expect(dispatched).toEqual(["full", "full"]);
+    // q1024-memsearch J (a6e33ddd91): the dispatch label names a bundle whose recall was cut "empty" or "partial" with its reason, and the fixture
+    // has no embedding model, so the recall is cut ("local-model-unavailable"); the owner's turn is still sent with its bundle (never "withheld",
+    // "held", "pins" or "off"), once per dispatch
+    expect(dispatched).toHaveLength(2);
+    for (const label of dispatched) expect(["full", "partial", "empty"], "the owner's turn is dispatched with its recall bundle").toContain(label);
     expect(log.split("\n").filter(line => line.includes("[memory] fence recovery") && line.includes(`thread=${f.thread} `))).toEqual([]);
     const shown = (await messages(f.thread)).filter(m => !previousNotes.has(m.id));
     expect(shown.filter(m => m.text === "New owner message")).toHaveLength(1);
@@ -1715,60 +2020,57 @@ describe("pending fence turns in an isolated server", () => {
     const f = await make();
     await api("POST", f.route, { threadId: f.thread, text: "Earlier fixture conversation" });
     await routeFinished(f, 1);
-    scenario(f.thread, { rebuildTier: 2, saveReleasedNotice: restart });
+    scenario(f.thread, { rebuildTier: 2 });
     await api("POST", f.route, { threadId: f.thread, text: "Fixture recovery input" });
     await routeFinished(f, 2);
     const replay = rows("writes").find(r => r.thread === f.thread && r.text.includes("Fixture recovery input"));
     expect(JSON.stringify(replay), "the last resort carried the prior exchange").toContain("Earlier fixture conversation");
     const cursor = savedCursor(f);
     expect(cursor, "the replay session publishes a cursor").toBeTruthy();
-    const note = (await messages(f.thread)).findLast(m => m.memoryNote === "without-memory");
+    // FLIPPED by 1.0.24 q1024-forgetracerace (FRICTION F20): this row read the replay mark on the last resort's note row. No note row is written now, so
+    // nothing can mark the replay session as a legacy message-only one: it is reused on its own cursor (the oracles below are unchanged).
+    expect(await memoryNotes(f.thread)).toEqual([]);
+    expect(recoveryTiers(f.thread).at(-1), "the last resort is logged at tier 2").toBe(2);
     const databaseFile = join(fixture.info.dataDir, "messages.db");
     if (restart) {
-      // Reconcile a released obligation over the activity row written by an older build.
-      const released = readFileSync(join(fixture.info.dataDir, `released-${f.thread}.json`));
-      const obligation = join(fixture.info.dataDir, "fence-notices", `${note?.id}.json`);
-      await fixture.stop();
-      const old = new DatabaseSync(databaseFile);
-      try {
-        old.prepare("UPDATE messages SET json=json_remove(json,'$.memoryReplay') WHERE thread_id=? AND id=?").run(f.thread, note?.id ?? "");
-      } finally { old.close(); }
-      writeFileSync(obligation, released);
+      // The upgrade path, through the real boot pass twice: a build through 1.0.23 left this session's released message-only note
+      // (boot writes that one row), and a later one left the released obligation that carries the replay mark over the row already
+      // written (boot patches it, as 1.0.23 did: the mark keeps a healthy replay session from being healed as a legacy one).
+      const stored = () => { const db = new DatabaseSync(databaseFile, { readOnly: true }); try { return db.prepare("SELECT json_extract(json,'$.memoryReplay') AS replay, json_extract(json,'$.turnId') AS turn FROM messages WHERE thread_id=? AND id=?").all(f.thread, id); } finally { db.close(); } };
+      const id = await leaveLegacyMessageOnlyNotice(f.thread, "Fixture recovery input");
       scenario(f.thread, {});
       await fixture.restart(); await login();
-      await expect.poll(() => existsSync(obligation)).toBe(false);
+      await expect.poll(() => noticeFiles(), { timeout: 10000 }).toEqual([]);
+      const first = stored();
+      expect(first.map(row => row.replay), "boot wrote the legacy note row once, unmarked").toEqual([null]);
+      leaveNotice({ threadId: f.thread, id, line: MESSAGE_ONLY_NOTE, released: true, turnId: String(first[0].turn), memoryReplay: true });
+      await fixture.restart(); await login();
+      await expect.poll(() => noticeFiles(), { timeout: 10000 }).toEqual([]);
+      expect(stored().map(row => [row.replay, row.turn]), "boot marked the same row as a replay, once").toEqual([[1, first[0].turn]]);
     }
-    const db = new DatabaseSync(databaseFile, { readOnly: true });
-    try {
-      const stored = db.prepare("SELECT json_extract(json,'$.memoryReplay') AS replay FROM messages WHERE thread_id=? AND id=?").get(f.thread, note?.id ?? "");
-      expect(stored?.replay, "the stored recovery note records a replay").toBe(1);
-    } finally { db.close(); }
     const priorClaude = rows("wire-history").at(-1);
     scenario(f.thread, { storm: true });
     await api("POST", f.route, { threadId: f.thread, text: "Fixture pending input" });
     await routeFinished(f, 3);
     const attempts = rows("attempts").filter(r => r.thread === f.thread && r.text.includes("Fixture pending input"));
-    // FLIPPED by 1.0.23 q1023-denyfable (MAIN-RULING 2026-11-27T01:12:43Z): this row asserted that the owner's turn under a never-settling window kept
-    // the partial-replay session (reason checking:pending). The owner's own turn reads no pending window, so its check is settled: the
-    // partial-replay session is refreshed at once (the WM-D5 reset, reason partial-replay-settled), the turn is written once on a fresh
-    // session with its history, and nothing is kept memory-free.
-    expect(attempts.map(r => r.cursor), "the owner turn does not ride the partial-replay session: it is refreshed").toEqual([undefined]);
-    expect(attempts.map(r => r.resumed)).toEqual([false]);
-    // on the engine's own wire: the prompt did not go to the partial-replay session (ASTRA 27730b83cb: wire-level coverage kept)
+    // ALIGNED to the shipped owner-turn removal (MAIN-RULING 2026-11-27T02:36:43Z REMOVAL; 07:45:34Z (4) names T3 as an owner row): the owner's
+    // own direct turn has no pending-check wait and no partial-replay reset, so under a window that never settles it simply continues
+    // on the replay session it already has, is written once, and no kept-on-checking line and no refresh happens (the 01:12:43Z refresh flip
+    // is itself superseded: the partial-replay reset is deleted for owner turns).
+    expect(attempts.map(r => r.cursor), "the owner turn continues on the saved replay session").toEqual([cursor]);
+    expect(attempts.map(r => r.resumed)).toEqual([true]);
     if (route === "claudeAgent") {
       const next = rows("wire-history").findLast(row => JSON.stringify(row.prompt).includes("Fixture pending input"));
       expect(next, "Claude received the owner prompt").toBeTruthy();
       const resume = next.argv.indexOf("--resume");
-      expect(resume !== -1 && next.argv[resume + 1] === cursor, "Claude was not resumed on the partial-replay session").toBe(false);
-      void priorClaude;
+      expect(next.pid === priorClaude?.pid || (resume !== -1 && next.argv[resume + 1] === cursor), "Claude continued the replay session").toBe(true);
     } else {
       const prompt = rows("wire-rpc").findLast(row => row.method === "session/prompt" && JSON.stringify(row.params.prompt).includes("Fixture pending input"));
-      expect(prompt?.params.sessionId, "ACP wrote the owner prompt to a session").toBeTruthy();
-      expect(prompt?.params.sessionId, "ACP did not write the owner prompt to the partial-replay session").not.toBe(cursor);
+      expect(prompt?.params.sessionId, "ACP wrote the owner prompt to the saved session").toBe(cursor);
     }
     expect(rows("writes").filter(r => r.thread === f.thread && r.text.includes("Fixture pending input"))).toHaveLength(1);
     expect(resets(f.thread).filter(line => line.includes("checking:pending"))).toEqual([]);
-    expect(resets(f.thread).some(line => line.includes("reason=partial-replay-settled")), "the settled check refreshed the partial-replay session").toBe(true);
+    expect(resets(f.thread).some(line => line.includes("reason=partial-replay-settled")), "no partial-replay refresh on an owner turn").toBe(false);
     expect(readFileSync(fixture.info.logPath, "utf8")).not.toContain(`memory continuation kept thread=${f.thread} `);
   }, 150000);
 
@@ -1898,20 +2200,19 @@ describe("pending fence turns in an isolated server", () => {
     expect(short, "the last resort kept only its recent window").not.toContain("Seeded exchange 00");
     scenario(f.thread, {});
     await post("Fixture pending continuation", 3);
-    // FLIPPED by 1.0.23 q1023-denyfable (MAIN-RULING 2026-11-27T02:36:43Z REMOVAL, with 01:12:43Z; the same flip as WM-D1 above): this line asserted
-    // the owner's turn under the unsettled window rode the last resort's replay cursor (resumed true) and got its history back only after
-    // the storm settled. The owner's own turn reads no pending window, so its check is settled already: the partial-replay session is
-    // refreshed on THIS turn, which carries the history the last resort left out. The steps after it are unchanged.
+    // ALIGNED to the shipped owner-turn removal (MAIN-RULING 2026-11-27T02:36:43Z REMOVAL: the pending wait and the partial-replay reset are
+    // deleted for owner turns; 07:45:34Z (4)): the owner's turn under the unsettled window rides the last resort's replay cursor (as before
+    // the 01:12:43Z flip, which is superseded) and no checking:pending / partial-replay-settled reset exists. What the shipped product still does
+    // once the storm has settled is refresh that replay session on the next owner turn, now under its own reason, cold-withhold-unproven
+    // (the last resort's history was withheld cold and never proven), and that refresh carries the history the last resort left out.
     const pendingTurn = attempt("Fixture pending continuation");
-    expect(pendingTurn?.resumed, "the owner's turn does not ride the last resort's replay cursor").toBe(false);
-    expect(resets(f.thread).some(line => line.includes("reason=partial-replay-settled")), "the session is refreshed before the storm settles").toBe(true);
-    expect(resets(f.thread).filter(line => line.includes("checking:pending"))).toEqual([]);
-    expect(JSON.stringify(pendingTurn), "the refreshed turn carries the recent window").toContain("Seeded exchange 59");
-    if (route !== "fuigoAgent") expect(JSON.stringify(pendingTurn), "history older than the window is back on this very turn").toContain("Seeded exchange 00");
+    expect(pendingTurn?.resumed, "the replay cursor sustained the owner's turn").toBe(true);
+    expect(resets(f.thread).filter(line => line.includes("checking:pending") || line.includes("reason=partial-replay-settled"))).toEqual([]);
     scenario(f.thread, { settleStorm: true });
     await post("Fixture conversation after settlement", 4);
     expect(rows("settled-storm")).toContainEqual({ thread: f.thread, held: false });
-    expect(resets(f.thread).some(line => line.includes("reason=partial-replay-settled")), "the settled check refreshed this session").toBe(true);
+    expect(resets(f.thread).some(line => line.includes("reason=cold-withhold-unproven")), "the settled check refreshed this session").toBe(true);
+    expect(resets(f.thread).filter(line => line.includes("reason=partial-replay-settled"))).toEqual([]);
     const refreshed = attempt("Fixture conversation after settlement");
     expect(refreshed?.resumed).toBe(false);
     // The Fuigo fixture model has no known context window, so every direct replay there is the newest-40 floor
@@ -2032,6 +2333,89 @@ describe("pending fence turns in an isolated server", () => {
     expect(log()).not.toContain("seals the relay");
     expect(log()).not.toContain("reason=mount-relay-sealed");
   }, 180000);
+  // 1.0.24 q1024-forgetracerace (FRICTION F20, which names the 1.0.20 "Some remembered details changed during this reply." line): the same
+  // booted turn as W1, but what changes mid-turn is real: a line the running turn holds is forgotten through the memory route after the
+  // owner's prompt was written, and the turn's tool call then goes through the release door. The tool answers, the reply is kept, and the
+  // chat gets no memory row of any kind. A GUARD, not a base-RED witness: on dev/1024 4bf22c6743 this already holds, because since
+  // q1023-ownerfence the owner's own direct turn is not re-judged at release, so the keep hook that wrote that line (index.ts
+  // continueOwnerPending) is not reached on this route. It pins the deleted line against that hook being reached again.
+  it("USERBUG-SEALED-MEMNOTE ['claudeAgent'] a line forgotten while the owner's turn runs: its tool call is answered, the reply is kept, no memory row", async () => {
+    const f = await make(false);
+    await api("POST", f.route, { threadId: f.thread, text: "Previous fixture message" }); await routeFinished(f, 1);
+    await expect.poll(() => savedCursor(f), { message: "the turn must resume a retained session" }).toBeTruthy();
+    const source = (await messages(f.thread)).find(m => m.role === "user" && m.text === "Previous fixture message");
+    expect(source?.id).toBeTruthy();
+    const before = new Set((await messages(f.thread)).map(m => m.id));
+    await api("POST", f.route, { threadId: f.thread, text: "USERBUG_HOLD Reply with READY" });
+    const seen = join(fixture.info.dataDir, "userbug-hold-seen");
+    await expect.poll(() => existsSync(seen), { timeout: 45000, message: "the engine must hold the turn after its prompt" }).toBe(true);
+    expect(rows("writes").filter(r => r.thread === f.thread && r.text.includes("Reply with READY")), "the owner's prompt was written").toHaveLength(1);
+    await api("POST", "/api/memory/action", { action: "forget", kind: "source", id: `message:${f.thread}:${source.id}` });
+    const pid = readFileSync(seen, "utf8").trim().split("\n").at(-1)!;
+    const dump = JSON.parse(readFileSync(join(fixture.info.dataDir, "wire-claude"), "utf8"));
+    const server = Object.keys(dump.mcpConfig?.mcpServers ?? {}).find(name => name === "agents" || name.endsWith("-agents"));
+    expect(server, "the turn mounts the bundled agents server").toBeTruthy();
+    const box = join(fixture.info.dataDir, "userbug-mailbox"), response = join(box, `${pid}-call-1.json`);
+    writeFileSync(join(box, `${pid}-call-1.pending`), JSON.stringify({ id: "call-1", server, name: "list_bots", args: {} }));
+    renameSync(join(box, `${pid}-call-1.pending`), join(box, `${pid}-request.json`));
+    for (const until = Date.now() + 30000; !existsSync(response) && Date.now() < until;) await new Promise(done => setTimeout(done, 100));
+    expect(existsSync(response), "the tool call must be answered within 30 s").toBe(true);
+    writeFileSync(join(fixture.info.dataDir, "userbug-hold-gate"), "go");
+    await routeFinished(f, 2);
+    const shown = (await messages(f.thread)).filter(m => !before.has(m.id));
+    expect(shown.filter(m => m.memoryNote === "without-memory" || /changed during this reply|left out|Memory wasn't ready/.test(m.tool?.name ?? ""))).toEqual([]);
+    expect(shown.filter(m => m.role === "bot" && m.kind === "text"), "the reply is kept").toHaveLength(1);
+    expect(shown.filter(m => m.tool?.ok === false), "no card").toEqual([]);
+  }, 180000);
+  // 1.0.24 q1024-forgetracerace-h (ASTRA n4:9013 / n4:9100, FABLE n4:9162 / n4:9188, OPUS n4:9189): the running-pending keep hook (index.ts
+  // continueOwnerPending) IS reached on the owner's direct turn when its reader is not the settled one: memory paused or off builds
+  // { audience: null } and never swaps it for OWNER_TURN_READER, so every release re-judges what the turn holds. The same booted turn as
+  // MEMNOTE above, with memory not active: a line the running turn holds is forgotten through the memory route after the owner's prompt
+  // was written, and the turn's tool call then goes through the release door (send-fence.ts keepOwnerTurn asks the hook). The tool
+  // answers, the reply is kept, the keep is one log line, and the chat gets no memory row (FRICTION F20: through 2b29e55bcc this hook
+  // wrote "Some remembered details changed during this reply." here). Rows: every memory mode that is not active and still serves the
+  // forget route (memory off answers that route 400, so nothing can be forgotten mid-turn there). The name carries USERBUG-SEALED
+  // because the fixture arms the held engine by that name.
+  it.each(["paused", "capture"])("USERBUG-SEALED-RUNPEND ['claudeAgent'] memory %s: a line forgotten while the owner's turn runs reaches the keep hook: tool answered, reply kept, one log line, no memory row", async mode => {
+    await api("POST", "/api/memory/action", { action: "configure", mode });
+    const f = await make(false);
+    await api("POST", f.route, { threadId: f.thread, text: "Previous fixture message" }); await routeFinished(f, 1);
+    await expect.poll(() => savedCursor(f), { message: "the turn must resume a retained session" }).toBeTruthy();
+    const source = (await messages(f.thread)).find(m => m.role === "user" && m.text === "Previous fixture message");
+    expect(source?.id).toBeTruthy();
+    if (mode === "paused") {
+      // q1024-auditred3 (3a6d085b04, GAPCHECK row 10): Paused captures nothing, so the earlier line has no memory source and there is nothing
+      // for a forget to reach while the turn runs: the keep hook cannot fire in this mode. The forget is refused as not found.
+      const refused = await fetch(`${fixture.info.url}/api/memory/action`, { method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify({ action: "forget", kind: "source", id: `message:${f.thread}:${source.id}` }) });
+      expect({ status: refused.status, body: await refused.json() }).toEqual({ status: 400, body: { error: "MEMORY_NOT_FOUND" } });
+      return;
+    }
+    const before = new Set((await messages(f.thread)).map(m => m.id));
+    await api("POST", f.route, { threadId: f.thread, text: "USERBUG_HOLD Reply with READY" });
+    const seen = join(fixture.info.dataDir, "userbug-hold-seen");
+    await expect.poll(() => existsSync(seen), { timeout: 45000, message: "the engine must hold the turn after its prompt" }).toBe(true);
+    expect(rows("writes").filter(r => r.thread === f.thread && r.text.includes("Reply with READY")), "the owner's prompt was written").toHaveLength(1);
+    const keepLines = () => readFileSync(fixture.info.logPath, "utf8").split("\n").filter(line => line.includes(`[memory] held context changed during the owner turn on thread ${f.thread}; the turn continues without it`));
+    expect(keepLines(), "nothing is kept before the forget").toEqual([]);
+    await api("POST", "/api/memory/action", { action: "forget", kind: "source", id: `message:${f.thread}:${source.id}` });
+    const pid = readFileSync(seen, "utf8").trim().split("\n").at(-1)!;
+    const dump = JSON.parse(readFileSync(join(fixture.info.dataDir, "wire-claude"), "utf8"));
+    const server = Object.keys(dump.mcpConfig?.mcpServers ?? {}).find(name => name === "agents" || name.endsWith("-agents"));
+    expect(server, "the turn mounts the bundled agents server").toBeTruthy();
+    const box = join(fixture.info.dataDir, "userbug-mailbox"), response = join(box, `${pid}-call-1.json`);
+    writeFileSync(join(box, `${pid}-call-1.pending`), JSON.stringify({ id: "call-1", server, name: "list_bots", args: {} }));
+    renameSync(join(box, `${pid}-call-1.pending`), join(box, `${pid}-request.json`));
+    for (const until = Date.now() + 30000; !existsSync(response) && Date.now() < until;) await new Promise(done => setTimeout(done, 100));
+    expect(existsSync(response), "the tool call must be answered within 30 s").toBe(true);
+    writeFileSync(join(fixture.info.dataDir, "userbug-hold-gate"), "go");
+    await routeFinished(f, 2);
+    const shown = (await messages(f.thread)).filter(m => !before.has(m.id));
+    expect(keepLines(), "the keep hook ran on this turn, once (the precondition of the row below: without it nothing is witnessed)").toHaveLength(1);
+    expect(shown.filter(m => m.memoryNote !== undefined || /changed during this reply|left out|Memory wasn't ready/.test(m.tool?.name ?? "")).map(m => m.tool?.name ?? m.text), "no memory row for the keep").toEqual([]);
+    expect(readFileSync(fixture.info.logPath, "utf8").split("\n").filter(line => line.includes(`[memory] fence recovery tier=1 thread=${f.thread} `)).map(line => line.slice(line.indexOf("omitted="))), "the keep is this one log line").toEqual(["omitted=1 cause=changed"]);
+    expect(shown.filter(m => m.role === "bot" && m.kind === "text"), "the reply is kept").toHaveLength(1);
+    expect(shown.filter(m => m.tool?.ok === false), "no card").toEqual([]);
+  }, 180000);
   // W3 (ASTRA pre-check r3 on 117f06c50c: the internal-route opt-in was a denylist, so the computer proxy's activity heartbeat took the owner
   // rule): the same booted turn as W1. Its tool call is answered (RED on 435d038d9c: no owner rule there), then a POST to the heartbeat
   // route (POST /api/internal/computer-activity, computer-proxy.ts) on the same live turn is NOT part of its tool exchange
@@ -2111,9 +2495,13 @@ describe("pending fence turns in an isolated server", () => {
     // D4: the check has settled, so the replay session is refreshed and the next turn is still fresh (resumed false, unchanged). The Codex
     // row reaches this turn with no resume cursor (turn context builds it with resume=false, so the resumeCursor guard of the D4 check at
     // the continuation step never runs) and there is nothing to refresh; its fresh start and replayed line are still asserted below. Codex is not a WARM-GROK-1022 D row.
-    if (route !== "codex") expect(resets(g.thread).some(line => line.includes("reason=partial-replay-settled")), "the settled check refreshed the replay session").toBe(true);
-    expect(next).toHaveLength(1); expect(next[0].resumed).toBe(false);
-    expect(next[0].text).toMatch(/^User: .*EARLIER_CONVERSATION_LINE/m);
+    // MAIN-RULING 2026-11-27T02:36:43Z REMOVAL (q1023-leftout CHANGED-ASSERTIONS.md; was toBe(true)): no partial-replay reset on the owner's own turn
+    if (route !== "codex") expect(resets(g.thread).some(line => line.includes("reason=partial-replay-settled")), "no partial-replay reset on the owner's own turn").toBe(false);
+    // REMOVAL (was resumed false on every route): the owner's next turn resumes the real adapter's published replay session (savedCursor above);
+    // Codex has no resume cursor here, so it still starts fresh
+    expect(next).toHaveLength(1); expect(next[0].resumed).toBe(route !== "codex");
+    // a resumed session already holds the earlier line (its wire bytes below), so only the fresh Codex start replays it inline
+    if (route === "codex") expect(next[0].text).toMatch(/^User: .*EARLIER_CONVERSATION_LINE/m);
     await expect.poll(wire).toContain("ROUTE_NEXT_ORDINARY"); expect(wire()).toContain("EARLIER_CONVERSATION_LINE");
   }, 180000);
 
@@ -2136,7 +2524,7 @@ describe("pending fence turns in an isolated server", () => {
     };
     scenario(f.thread,{seedVisible:true,...(route?{seedReplayUser:true}:{})});
     await api("POST", f.route, { threadId: f.thread, text: "EARLIER_CONVERSATION_LINE" }); await done(1);
-    await expect.poll(()=>frames('EARLIER_CONVERSATION_LINE').length).toBe(1);
+    await expect.poll(()=>frames('EARLIER_CONVERSATION_LINE').length,{timeout:30000}).toBe(1);
     expect(frames('EARLIER_CONVERSATION_LINE')[0]).toContain('EARLIER_CONVERSATION_LINE');
     expect(frames('EARLIER_CONVERSATION_LINE')[0]).toContain('VISIBLE_CONVERSATION_LINE');
     if(route)await expect.poll(wire).toContain('EARLIER_CONVERSATION_LINE');
@@ -2152,7 +2540,8 @@ describe("pending fence turns in an isolated server", () => {
       await expect.poll(wire).toContain('RAW_HUMAN_INPUT');
       expect(wire()).toContain('EARLIER_CONVERSATION_LINE');
     }
-    if (heal) { await expect.poll(() => savedCursor(f)).toBeTruthy(); await fixture.restart(); await login(); }
+    // (1.0.24: the legacy store's message-only note arrives as the file an older build released; see CTX-HEAL)
+    if (heal) { await expect.poll(() => savedCursor(f)).toBeTruthy(); await leaveLegacyMessageOnlyNotice(f.thread, "RAW_HUMAN_INPUT"); await fixture.restart(); await login(); }
     // Add an independently withheld stored line before the subsequent replay.
     // Its write-time fence can rebuild again: count actual released writes.
     scenario(f.thread, { seedPrivate: true, ...(route?{seedReplayUser:true}:{}) });
@@ -2184,6 +2573,7 @@ describe("pending fence turns in an isolated server", () => {
   // field thread every Grok turn (no resume cursor, so nothing is kept) was refused on a check stuck checking:pending, then waited the whole
   // 65 s bound for it before the rebuilt turn's engine was spawned. Now the owner's turn takes its last resort at once: what cannot be fenced
   // stays out, the skip is logged and the reply carries its left-out note. Outside input and the Claude kept path are unchanged.
+  // FLIPPED by 1.0.24 q1024-forgetracerace (FRICTION F20): the left-out note is a log line; the reply carries no note row (the last assertion of ownerStartsAtOnce).
   const fenceWaitMs = () => [...readFileSync(fixture.info.logPath, "utf8").matchAll(/pending fence settle outcome=\w+ ms=(\d+)/g)].reduce((sum, m) => sum + Number(m[1]), 0);
   const skipped = (thread: string) => readFileSync(fixture.info.logPath, "utf8").includes(`[memory] pending fence skipped thread=${thread} reason=checking:pending`);
   const ownerStartsAtOnce = async (room: boolean, field?: object) => {
@@ -2197,6 +2587,24 @@ describe("pending fence turns in an isolated server", () => {
     scenario(f.thread, field ?? { refusals: 1, pendingDeadline: true, noResume: true });
     await api("POST", f.route, { threadId: f.thread, text: "GROK_OWNER_LINE" });
     await expect.poll(() => rows("writes").filter(r => r.thread === f.thread && r.text.includes("GROK_OWNER_LINE")).length, { timeout: 30000 }).toBe(1);
+    if (!room && !field) {
+      // MAIN-RULING 2026-11-27T07:45:34Z (4), shipped REMOVAL (q1023-ownerrows CHANGED-ASSERTIONS.md; was: the production send fence refused the
+      // first prompt, the turn re-prepared, and the reply carried a left-out note): the owner's own direct turn on the field Grok shape is sent
+      // as built, once: no refusal, no re-prepare, no wait of any kind, no note. Rooms and the Grok field row below keep the strict assertions.
+      await expect.poll(() => rows("terminal-replies").filter(r => r.thread === f.thread).length, { timeout: 60000 }).toBe(2);
+      await expect.poll(() => busy(f, room), { timeout: 30000 }).toBe(false);
+      const log = readFileSync(fixture.info.logPath, "utf8");
+      expect(log, "no send-fence refusal on the owner's own turn").not.toMatch(/send fence refused \(checking:pending,/);
+      expect(log, "no re-prepare on the owner's own turn").not.toContain(`context revoked during dispatch on thread ${f.thread}; re-preparing`);
+      expect(rows("attempts").filter(r => r.thread === f.thread && r.text.includes("GROK_OWNER_LINE")), "sent once, never rebuilt").toHaveLength(1);
+      expect(fenceWaitMs(), "fake-clock ms of any sleep in the owner's pending wait").toBe(0);
+      const ownerShown = (await messages(f.thread)).filter(m => !before.has(m.id));
+      expect(ownerShown.filter(m => m.text === "GROK_OWNER_LINE")).toHaveLength(1);
+      expect(ownerShown.filter(m => m.role === "bot" && m.kind === "text")).toHaveLength(1);
+      expect(ownerShown.filter(m => m.tool?.ok === false)).toEqual([]);
+      expect(ownerShown.filter(m => m.memoryNote === "without-memory"), "no left-out note on the owner's own turn").toEqual([]);
+      return;
+    }
     // the scenario is real: the first prompt met the production send fence on a pending window that never settles
     // FLIPPED for the direct owner row by 1.0.23 q1023-denyfable (MAIN-RULING 2026-11-27T01:12:43Z): the owner's own direct turn reads no pending window,
     // so its forced refusal is not a checking:pending one, nothing is skipped and nothing is left out. Room and Grok-field rows unchanged.
@@ -2221,7 +2629,7 @@ describe("pending fence turns in an isolated server", () => {
     expect(shown.filter(m => m.role === "bot" && m.kind === "text")).toHaveLength(1);
     expect(shown.filter(m => m.text === LEDGER_REFUSAL_LINE)).toEqual([]);
     expect(shown.filter(m => m.tool?.ok === false)).toEqual([]);
-    expect(shown.filter(m => m.memoryNote === "without-memory"), "the reply says memory was left out").toHaveLength(1);
+    expect(shown.filter(m => m.memoryNote === "without-memory"), "the chat gets no memory row").toEqual([]);
   };
   // The rebuild and its wait are engine-independent (index.ts rebuildRefusedDirectTurn): the fixture's engine refuses before hand-back as the
   // field Grok turn did. The real Grok driver here meets the fence only after hand-back (acp/core.ts ledger refusal), so W1G guards Grok itself.
@@ -2267,4 +2675,34 @@ describe("pending fence turns in an isolated server", () => {
     expect(fenceWaitMs()).toBe(0);
   }, 150000);
 
+  // 1.0.24 q1024-forgetracerace (FRICTION F20; ASTRA pre-check on 7dc320b8a4): no turn writes a notice file. The scenario of "R11 refusing
+  // every tier" above: the last rebuild recovered (its tier-2 log line) and was refused too, so nothing was ever released. Through 1.0.23
+  // that rebuild's prepared notice (fence-notices/<id>.json, written before the adapter could release a write) stayed on disk until the
+  // next start; now the directory is never written. (Placed last so the rows above keep their line numbers.)
+  it("NOTICEFILE a turn refused at every tier, its last rebuild included, leaves no notice file on disk", async () => {
+    const f = await make(); scenario(f.thread, { refusals: 3 });
+    await api("POST", f.route, { threadId: f.thread, text: "RAW_HUMAN_INPUT" });
+    await expect.poll(async () => (await messages(f.thread)).filter(m => m.tool?.ok === false).length, { timeout: 30000 }).toBe(1);
+    expect(rows("attempts").filter(r => r.thread === f.thread)).toHaveLength(3);
+    expect(noticeFiles(), "no turn writes a notice file").toEqual([]);
+    expect(recoveryTiers(f.thread), "the last rebuild recovered and was logged").toContain(2);
+    expect(await memoryNotes(f.thread)).toEqual([]);
+  }, 60000);
+  // ASTRA pass 2 on 61f11a7a07: boot still APPENDS one kind of row (the released legacy message-only note), so the transient "append" fault
+  // row the B3 rewrite dropped is kept for that path: the store refuses the append once, the boot pass retries without a restart, and the
+  // row is written exactly once with its file removed. (The fault fires at the repair's own store.appendMessage; placed last so the rows
+  // above keep their line numbers.)
+  it("B3 boot repair of a released message-only note retries a transient append failure without restart, and writes the row once", async () => {
+    const f = await make();
+    const id = "memory-note-" + "d".repeat(64);
+    leaveNotice({ threadId: f.thread, id, line: MESSAGE_ONLY_NOTE, released: true, turnId: "legacy-turn-append" });
+    writeFileSync(join(fixture.info.dataDir, "notice-faults"), JSON.stringify({ site: "append", left: 1 }));
+    await fixture.restart(); await login();
+    await expect.poll(() => noticeFiles(), { timeout: 10000 }).toEqual([]);
+    expect((await messages(f.thread)).filter(m => m.id === id).map(m => [m.memoryNote, m.tool?.name, m.turnId])).toEqual([["without-memory", MESSAGE_ONLY_NOTE, "legacy-turn-append"]]);
+    expect(rows("notice-fault-attempts"), "the append was refused once").toEqual([expect.objectContaining({ site: "append" })]);
+    const diagnostic = readFileSync(fixture.info.logPath, "utf8").split("\n").filter(line => line.includes("notice reconciliation"));
+    expect(diagnostic.join("\n")).toContain("attempts=2 failures=1 unresolved=0");
+    expect(diagnostic.join("\n")).not.toMatch(/PRIVATE_NOTICE|memory-note-|d{64}/);
+  }, 60000);
 });

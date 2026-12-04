@@ -15,6 +15,7 @@ import { OpenBotListButton } from "@/components/OpenBotListButton";
 import { StatusDot, healthLevelWords } from "@/components/shell/StatusDot";
 import { OtherWorkspacesStrip } from "@/components/shell/lane-slots";
 import { MonthNeedsRow } from "@/components/today/MonthCardView";
+import { RemoteControlNotice } from "@/components/RemoteControlNotice";
 import type { NeedsYouPageProps } from "@/components/shell/shell-contract";
 
 export function NeedsYouPageBody({ tab, onTabChange, health }: NeedsYouPageProps) {
@@ -34,6 +35,8 @@ export function NeedsYouPageBody({ tab, onTabChange, health }: NeedsYouPageProps
         <OtherWorkspacesStrip onOpenWorkspace={() => onTabChange("decisions")} />
         {/* The monthly limit heads-up (UX-L2C): a notice only, with Raise limit and Leave it, as on Today. */}
         <div className="pt-2 empty:hidden"><MonthNeedsRow onOpenUsage={() => dispatch({ type: "toggleAppSettings", open: true, section: "usage" })} /></div>
+        {/* 1.0.25 remotedm (A): what the owner's messaging DMs ran, and Pause remote control; nothing when no app is paired. */}
+        <div className="pt-2 empty:hidden"><RemoteControlNotice /></div>
       </div>
       {error && <p role="alert" className="px-4 pt-3 text-[13px] text-danger">{error}</p>}
       <Inbox

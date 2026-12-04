@@ -23,6 +23,11 @@ export type MemorySearchInput=z.infer<typeof searchInputSchema>;
 /** Candidates the helper hands back per list. The main thread checks each against what the reader may read, in order, and
  * pages on when candidates are refused, so a refused record can never crowd a readable one out (msearch review round 3). */
 export const SEARCH_LIST_DEPTH=1000;
+/** q1024-memsearch-fable2 (MAIN-RULING memint-6 (1)): how many scored records the helper's MEANING list may name: the most one scan can score
+ * (worker-query.ts scanLimits.chunks x the 4,096-record chunk of eligibility.ts read). A list shorter than this is the whole ranked eligible set,
+ * so a reader most of whose records are withheld at read (the owner's store: about 1 in 100 of the gate reader's 9,556 active records is readable)
+ * is still ranked to its last readable record; at 1,000 the list ended on refused records and every answer was called cut. */
+export const VECTOR_LIST_DEPTH=32_768;
 /** Eligible records without a vector the helper names per search. The main process reads them until it finds one the reader
  * may read (search.ts), so this is a bound on work spent on records it may not, not a figure anyone sees. */
 export const UNVECTORED_LIMIT=1024;

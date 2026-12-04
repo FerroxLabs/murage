@@ -20,6 +20,7 @@ import type { ApprovalRecordView, DecisionEngineTarget, DecisionTransport, Decis
   ServiceExecution, Evidence, Registration, RequestOpenedEvent, ContinuationKey, ContinuationPage, ContinuationProvenance, DecisionObservation, DecisionObserver, AppAccessDenial, OwnerRoutineLevelFn,
 } from './index.ts';
 import type { Store } from '../store.ts';
+import type { ProviderApprovalEdge } from '../turn-policy.ts';
 import type { SendTurnInput, RuntimeEvent, ProviderInstance, DecisionProviderAdapter, GateTapEvent } from '../contracts.ts';
 import type * as api from './api.ts';
 import type * as implementation from './implementation.ts';
@@ -58,6 +59,7 @@ const publicFunctions = [
   "readApproval",
   "openApprovals",
   "lookupApproval",
+  "lookupApprovalContinuation",
   "installDecisionTransport",
   "installDecisionHost",
   "installQueueSources",
@@ -154,6 +156,7 @@ describe('A13a: frozen r3.1 contract', () => {
       readApproval: (approvalId: string) => ApprovalRecordView | undefined;
       openApprovals: (threadId?: string) => readonly ApprovalRecordView[];
       lookupApproval: (threadId: string, chatMessageId: string) => ApprovalRecordView | undefined;
+      lookupApprovalContinuation: (threadId: string, botId: string, messageId: string) => Initiator | undefined;
       installDecisionTransport: (transport: DecisionTransport) => void;
       installDecisionHost: (host: DecisionHost) => () => void;
       installQueueSources: (sources: readonly QueueRecoverySource[]) => () => void;
@@ -295,6 +298,8 @@ describe('final S0 cross-slice amendment', () => {
       executionContext?: (threadId:string,botId:string) => {cwd?:string;project?:string;home?:string;projects?:readonly string[];dataDir?:string};
       // 1021 Retry: a failed engine card that ended settles its attention
       deliveryEnded?(ref: ApprovalRef): void;
+      engineEdge?(registration: Readonly<Registration>): ProviderApprovalEdge | undefined;
+      stopConfirmed?(generation: string): boolean;
     }>();
     expectTypeOf<ProviderInstance['decisionAdapter']>().toEqualTypeOf<DecisionProviderAdapter | undefined>();
     expectTypeOf<DecisionProviderAdapter>().toEqualTypeOf<Pick<ProviderAdapter<RequestDelivery>,
@@ -361,13 +366,14 @@ describe('final S0 cross-slice amendment', () => {
     expectTypeOf<TurnIdentity>().toEqualTypeOf<{ readonly threadId: string; readonly generation: string }>();
     expectTypeOf<TurnPolicy>().toEqualTypeOf<{
       readonly actor: Registration['actor']; readonly level: Registration['level'];
+      readonly steer: 'owner' | 'edge';
       readonly permission: Readonly<Pick<SendTurnInput, 'routeAsks' | 'stopLine' | 'askLevel' | 'noLimits'>>;
     }>();
     expectTypeOf<ContinuationKey>().toEqualTypeOf<{
       readonly kind: 'asker-wake' | 'background-job'; readonly id: string;
       readonly botId: string; readonly threadId: string;
     }>();
-    expectTypeOf<ContinuationProvenance>().toEqualTypeOf<{ readonly level?:Registration['level'];
+    expectTypeOf<ContinuationProvenance>().toEqualTypeOf<{ readonly level?:Registration['level']; readonly channelMessagesRevision?: number;
       readonly actor: Registration['actor']; readonly initiator: Initiator;
       readonly principal: string; readonly roomOwnerOnly: boolean;
     }>();

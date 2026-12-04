@@ -70,6 +70,7 @@ export const BOOT_STEPS = [
   "projects.linkLegacyRuns", "projects.migrateChannel", "projects.prune", "projects.reconcileRecords", "sends.importLegacyQueue", "sends.recoverOwner",
   "sends.purge", "sends.recover", "venue.recoverPosts", "task.heldContinuations", "teams.finishSharingBoot", "teams.tidyImported",
   "teams.reconcileIdentities", "channels.slack.resume", "channels.discord.resume", "channels.whatsapp.resume", "channels.signal.start", "approvals.staleCardPage", "decisions.recover", "flux.memoryForget", "rooms.boot", "writer.ownWriteHolds", "routines.start",
+  "memory.notebookForgets",
 ] as const;
 export type BootStepName = typeof BOOT_STEPS[number];
 
@@ -167,6 +168,9 @@ export function lowDiskStep(name: string, error: unknown): boolean {
   skippedAtStart.push(name);
   return true;
 }
+/** How long a start waits out another writer's lock on its database (the previous process still closing, a backup step) at a step that opens its
+ * own connection (email/restore-marker.ts, 1.0.25 MAIN-RULING :14836 + :14839; the same value as MurageCloud's port). */
+export const BOOT_LOCK_WAIT_MS = 120_000;
 /** A boot recovery. Read-only: not run, named in skippedAtStart, `fallback` returned. Normal: run; a low-disk failure turns the start read-only and
  * returns `fallback`; any other failure is rethrown. */
 export function bootStep<T>(name: string, run: () => T, fallback: T): T {

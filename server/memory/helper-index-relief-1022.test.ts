@@ -112,31 +112,12 @@ for (const row of ROWS) {
       const page = ioGrantSnapshot().pageSize, frames = indexStepFrames(4096, page), maximum = commitCeiling(frames, 4096, page) + checkpointCeiling(frames, 4096, page) + 4 * page;
       const records = row.records();
       let pending = records, committed = 0, done = false, minutes = 0;
-      const storedRows = () => { const r = new DatabaseSync(file, { readOnly: true }); try { return Number(r.prepare("SELECT count(*) n FROM entries").get()?.n ?? 0); } finally { r.close(); } };
-      // (a) the owner is away: IDLE minutes. DO LESS keeps the relief door closed, so the same batch, the same dispatcher call and the same
-      // parent cut get nothing: no relief grant, no ticket, nothing committed, no row in the index file.
+      // CHANGED-EXPECTATION (MAIN 2026-11-30T18:47:51Z + Sean 11-30 "catch-up MUST finish", newer than MAIN-RULING 2026-11-25T07:09:02Z
+      // idle DO LESS; lane q1024-catchup): the row runs on IDLE minutes again, the field case (RC13 05c: the owner away, the index catch-up
+      // stuck at 96%). Was: three idle minutes asserting relief carries nothing, then ACTIVE minutes. The other writers spend the whole
+      // background minute first, so the gate's own rules refuse every index step and only relief can carry the batch, as in the original
+      // row. Active-minute relief for the index stays witnessed in relief-all-subsystems-1022.test.ts (W-INDEX-RELIEF, W-FIELD-MINUTE active-index).
       state.idle = true; budget.setIsIdle(() => true);
-      const idleSeen = { reliefGrants: 0, tickets: 0, committed: 0, done: false };
-      for (let m = 0; m < 3; m++) {
-        state.at += 60_000; budget.admissionState(); othersSpendTheMinute();
-        cut = row.cuts[0]!;
-        if (budget.grantBgRelief?.("index", 600_000)) idleSeen.reliefGrants++;
-        const grant = cutTicket(maximum);
-        if (grant) acceptHelperTicket(grant);
-        for (let attempt = 0; attempt < 8; attempt++) {
-          const result = await index.applyBatch(pending);
-          if (result.status === "done") { idleSeen.done = true; break; }
-          idleSeen.committed += result.committed;
-          try { await index.maintenanceStep(); } catch (error) { if (!isBgDeferred(error)) throw error; }
-          await new Promise<void>(resolve => setImmediate(resolve));
-        }
-      }
-      idleSeen.tickets = seen.tickets - setupTickets;
-      expect({ ...idleSeen, stored: storedRows() }, `${row.name}: on an idle minute relief carries nothing (DO LESS)`).toEqual({ reliefGrants: 0, tickets: 0, committed: 0, done: false, stored: 0 });
-      stopHelperAdmission();
-      // (b) the owner is back: ACTIVE minutes. The other writers still spend the whole background minute first, so the gate's own rules
-      // refuse every index step and only relief can carry the batch, as in the original row.
-      state.idle = false; budget.setIsIdle(() => false);
       const refusedBefore = ioGrantSnapshot().refusedWrites;
       for (; minutes < 12 && !done; minutes++) {
         state.at += 60_000; budget.admissionState(); othersSpendTheMinute();

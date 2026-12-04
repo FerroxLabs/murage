@@ -28,9 +28,8 @@ import { authorityParts } from "./authority-epoch.ts";
 import { prepareRecallContextSync, maintainRecallViewSlice } from "./recall-view.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 import { resetDataRootsForTest } from "../data-roots.ts";
-import * as searchCompatibility from "../testing/search-index-compat.ts";
 
-beforeEach(async () => { closeDatabase(); await searchCompatibility.stopSearchIndex?.(); await stopWalMaintenance(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); resetDataRootsForTest(); thawRootSetWritesForTest(true); resetSessionHolds(); });
+beforeEach(async () => { closeDatabase(); await stopWalMaintenance(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); resetDataRootsForTest(); thawRootSetWritesForTest(true); resetSessionHolds(); });
 afterEach(() => { thawRootSetWritesForTest(false); vi.restoreAllMocks(); });
 
 function revokeLines() {

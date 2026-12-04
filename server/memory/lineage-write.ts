@@ -26,7 +26,7 @@ import { beginWrite, endWrite, undoWrite } from "../write-tx.ts";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { createHash, randomUUID } from "node:crypto";
 import {
-  CARRY_CHILD_CODE, CONSUMED_REF_KINDS, FIRST_LSN, FOOTPRINT_SCOPE_CAP, FOOTPRINT_STAR, lineChildRef, memoryRefKey, OBJECT_EDGE_LSN, objectCarryThread, objectFlowNode, recordChildRef, scopeFlowNode, sessionChildRef, turnChildRef, UNKNOWN_LSN,
+  CARRY_CHILD_CODE, CONSUMED_REF_KINDS, FIRST_LSN, FOOTPRINT_SCOPE_CAP, FOOTPRINT_STAR, lineChildRef, memoryRefKey, OBJECT_EDGE_LSN, objectCarryThread, objectFlowNode, proofCarryThread, recordChildRef, scopeFlowNode, sessionChildRef, turnChildRef, UNKNOWN_LSN,
   type CarryChildKind, type LineageParents, type LineageRef, type LineageToken, type LineInput, type MemoryRef, type SessionKey, type TurnLineage,
 } from "./lineage-types.ts";
 import { denyGeneration } from "./deny-read.ts";
@@ -292,12 +292,23 @@ function resolveRefs(tx: DatabaseSync, ownThread: string | null, refs: readonly 
  * marks or holds the child in the same transaction). */
 function carryOnto(tx: DatabaseSync, child: { kind: CarryChildKind; ref: string; thread: string | null; flowTo: string | null; flowObject?: string; flowLsn: number; inherit: InheritChild }, resolved: Resolved) {
   const childNo = child.thread === null ? 0 : ensureThreadNo(tx, child.thread); // (0: the child names no thread)
-  for (const range of resolved.ranges) run(tx, SQL.carry, ensureThreadNo(tx, range.threadId), range.to, range.from, CARRY_CHILD_CODE[child.kind], child.ref, childNo);
+  // WARM C-R3 SLOT IDEMPOTENCE [R2.2-A5]: the exposure is NEWLY RECORDED when any durable edge row is inserted now (SQL.carry is INSERT OR
+  // IGNORE: changes 1 = new), when a ref has no edge row of its own, or when a range end is unknown (fail closed: advance). Only a write whose
+  // every edge was already present (a duplicate write of an unchanged child) is a reapplication.
+  let recorded = resolved.ranges.some(range => range.from === UNKNOWN_LSN || range.to === UNKNOWN_LSN);
+  for (const range of resolved.ranges) if (run(tx, SQL.carry, ensureThreadNo(tx, range.threadId), range.to, range.from, CARRY_CHILD_CODE[child.kind], child.ref, childNo) > 0) recorded = true;
   // the objects the child read: a durable object -> consumer edge (the marker walks it when the object is denied, revoke-marker.ts objectNode),
   // and a flow edge object -> consumer thread so the pending window reaches the consumer while that walk runs
   for (const other of resolved.others) {
-    if (other.kind !== "memory" || !CONSUMED_REF_KINDS.has(other.ref.kind)) continue;
-    run(tx, SQL.carry, ensureThreadNo(tx, objectCarryThread(other.ref)), OBJECT_EDGE_LSN, OBJECT_EDGE_LSN, CARRY_CHILD_CODE[child.kind], child.ref, childNo);
+    if (other.kind !== "memory" || !CONSUMED_REF_KINDS.has(other.ref.kind)) {
+      // a receipt, a source or a record has no walkable edge: its own proof row (inert to the walk) says the child already recorded it, so a
+      // replay of the same child with the same ref is a reapplication and a new ref is new exposure
+      if (other.kind === "receipt" || other.kind === "memory") {
+        if (run(tx, SQL.carry, ensureThreadNo(tx, proofCarryThread(other.kind === "receipt" ? other : other.ref)), OBJECT_EDGE_LSN, OBJECT_EDGE_LSN, CARRY_CHILD_CODE[child.kind], child.ref, childNo) > 0) recorded = true;
+      } else recorded = true; // any other ref kind: fail closed
+      continue;
+    }
+    if (run(tx, SQL.carry, ensureThreadNo(tx, objectCarryThread(other.ref)), OBJECT_EDGE_LSN, OBJECT_EDGE_LSN, CARRY_CHILD_CODE[child.kind], child.ref, childNo) > 0) recorded = true;
     if (child.flowTo) run(tx, SQL.flow, objectFlowNode(other.ref), child.flowTo, child.flowLsn);
     // an object written from another object: the pending window reaches the new object (and so its readers) from the flow phase on
     if (child.flowObject && child.flowObject !== child.flowTo) run(tx, SQL.flow, objectFlowNode(other.ref), child.flowObject, child.flowLsn);
@@ -306,7 +317,7 @@ function carryOnto(tx: DatabaseSync, child: { kind: CarryChildKind; ref: string;
     for (const thread of resolved.flowThreads) if (thread !== child.flowTo) run(tx, SQL.flow, thread, child.flowTo, child.flowLsn);
     for (const scope of resolved.flowScopes) if (scopeFlowNode(scope) !== child.flowTo) run(tx, SQL.flow, scopeFlowNode(scope), child.flowTo, child.flowLsn);
   }
-  if (resolved.ranges.length || resolved.others.length) inheritMarks(tx, child.inherit, resolved.others, resolved.ranges);
+  if (resolved.ranges.length || resolved.others.length) inheritMarks(tx, child.inherit, resolved.others, resolved.ranges, false, !recorded);
 }
 
 // ---- lines ----
@@ -375,7 +386,7 @@ function lineageRow(tx: DatabaseSync, line: LineInput, parents: LineageParents, 
       const resolved = resolveRefs(tx, line.threadId, own);
       // what a written row quotes from now on (quotedNow) is new content at this write: a revoke it rests on holds and walks the thread from
       // now, never from the row's old position (a prompt built before now could not hold it), while the row itself is marked at its own lsn
-      ownCarry(tx, generated ? turn : undefined, () => carryOnto(tx, { kind: "line", ref: lineChildRef(lsn), thread: line.threadId, flowTo: line.threadId, flowLsn: lsn, inherit: { kind: "line", threadId: line.threadId, lsn, ...(existing && parents.quotedNow ? { fromNow: true } : {}) } }, resolved));
+      ownCarry(tx, generated ? turn : undefined, () => carryOnto(tx, { kind: "line", ref: lineChildRef(lsn), thread: line.threadId, flowTo: line.threadId, flowLsn: lsn, inherit: { kind: "line", threadId: line.threadId, lsn, ...(existing && parents.quotedNow ? { fromNow: true } : existing && !turn ? { existing: true } : {}) } }, resolved));
       mergeInto(fold, resolved.fold);
     }
     if (existing) {

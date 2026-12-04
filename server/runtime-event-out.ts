@@ -384,7 +384,7 @@ const PERSIST_ID_KEYS: ReadonlySet<string> = new Set([
   // runtime events
   "eventId", "provider", "providerInstanceId", "createdAt", "itemType", "origin", "toolKind", "requestType", "behavior", "source",
   "streamKind", "approvalScope", "toolEngine", "stopReason", "errorKind", "engineCode", "localFailure",
-  "localFailureEngine", "interjectionId", "beforeItemId", "denials",
+  "localFailureEngine", "interjectionId", "interjectionIds", "beforeItemId", "denials",
   // decision rows
   "at", "decision", "botId", "batchId",
   // the native trace: a permission answer's outcome (`trust`, `reject`, `selected`, `cancelled`) and the fixed labels Murage's own
@@ -534,6 +534,7 @@ const LOGGED_EVENT_FIELDS: Readonly<Record<string, readonly string[]>> = {
   "plan.updated": ["entries"],
   "engine.commands": ["commands"],
   "steer.confirmed": ["interjectionId"],
+  "steer.unread": ["interjectionIds"],
   "question.async": ["questions"],
   "request.opened": OUT_FIELDS.filter((name) => !(EVENT_ENVELOPE as readonly string[]).includes(name)),
   // decidedBy is never logged (contracts.ts: the Inspector serves it from the decision log)

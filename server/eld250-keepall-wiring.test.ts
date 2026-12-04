@@ -45,6 +45,7 @@ describe("the keep-all repair gate in index.ts (ALL.eld250)", () => {
     expect(step.slice(0, wakeAt).split("\n").filter(line => line.trim() && !line.trim().startsWith("//")).length).toBe(1);
     expect(after.split("\n").filter(line => line.trim()).map(line => line.trim()).slice(0, 5)).toEqual([
       "wakeAfterKeepAllRepair(keepAllRepair, () => {",
+      // q1025-idlecause (MAIN-RULING 2026-12-02T04:45:32Z): no start catch-up; the start at listen wakes the paced runner as 1.0.23 did
       "try { wakeMemoryRevocation(database, { admit: awaitWriterGate, busy: () => workAdmission.liveTurns({}).length > 0 }); }",
       "catch (error) { console.warn(`[memory] revocation jobs: ${error instanceof Error ? error.message : String(error)}; the next start carries on`); }",
       "});",
