@@ -1821,3 +1821,5 @@ rl.on("line", (line) => {
   });
 });
 rl.on("close", () => void exitWithChildIoReceipt(0));
+// q1025-b34race experiment: a proxy told to stop (the CLI tears its MCP children down with SIGTERM) sends its final write receipt and exits 0, as on stdin close.
+process.once("SIGTERM", () => { console.error("[b34diag] proxy-sigterm final receipt"); void exitWithChildIoReceipt(0); });
