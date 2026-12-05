@@ -274,7 +274,7 @@ async function stalled<T>(ctx: B34AdapterContext, label: string, read: () => T |
     if (!(error instanceof Error) || !error.message.startsWith("Timed out: ")) throw error;
     let extra: string;
     try { extra = await detail(); } catch { extra = "detail=?"; }
-    try { const lines = readFileSync(ctx.serverLog?.() ?? "", "utf8").split("\n").filter(line => /\[b34diag\]|\[memory-worker\]|\[io-budget\]|MEMORY_/.test(line)); console.error(`B34DIAG ${label} server log (${lines.length} lines, last 400):\n${lines.slice(-400).join("\n")}`); } catch (e) { console.error("B34DIAG no log", String(e)); }
+    try { const lines = readFileSync(ctx.serverLog?.() ?? "", "utf8").split("\n").filter(line => /\[b34diag\]|\[memory-worker\]|\[io-budget\]|MEMORY_/.test(line)); console.error(`B34DIAG ${label} server log (${lines.length} lines, last 1500):\n${lines.slice(-1500).join("\n")}`); } catch (e) { console.error("B34DIAG no log", String(e)); }
     throw new Error(`${error.message} {${extra}}`);
   }
 }
@@ -424,7 +424,7 @@ async function runQ13(ctx: B34AdapterContext, rollHold?: string): Promise<Adapte
     const job = one(ctx, "SELECT id FROM memory_jobs WHERE source_id=? AND source_revision=? AND stage='capture' ORDER BY rowid DESC LIMIT 1", source.id, source.revision);
     const published = job !== undefined && one(ctx, "SELECT 1 AS n FROM memory_checkpoint_publications WHERE job_id=?", String(job.id)) !== undefined;
     rmSync(rollHold, { force: true });
-    if (!published) { try { const lines = readFileSync(ctx.serverLog?.() ?? "", "utf8").split("\n").filter(line => /\[b34diag\]|\[memory-worker\]|\[io-budget\]|MEMORY_/.test(line)); console.error(`B34DIAG roll-hold server log (${lines.length} lines, last 400):\n${lines.slice(-400).join("\n")}`); } catch (e) { console.error("B34DIAG no log", String(e)); } }
+    if (!published) { try { const lines = readFileSync(ctx.serverLog?.() ?? "", "utf8").split("\n").filter(line => /\[b34diag\]|\[memory-worker\]|\[io-budget\]|MEMORY_/.test(line)); console.error(`B34DIAG roll-hold server log (${lines.length} lines, last 1500):\n${lines.slice(-1500).join("\n")}`); } catch (e) { console.error("B34DIAG no log", String(e)); } }
     ctx.check("q13-turn-end-roll-covered-statement", published, published ? undefined : `statement job ${String(job?.id)} not published by the turn-end roll`);
   }
   const stall = () => stallDetail(ctx, bot.id, bot.threadId, source);

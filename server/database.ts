@@ -562,6 +562,16 @@ export function database(): DatabaseSync {
     try { db.close(); } finally { release(); } throw error;
   }
   connectionId(db);
+  // q1025-b34fix DIAGNOSTIC (H1): every checkpoint-debt marker change and every checkpoint publication, logged to the server log
+  try {
+    if (!readOnlyEmpty && !isReadOnly()) {
+      db.function("b34log", { varargs: true }, ((...a: unknown[]) => { console.error("[b34diag] dbt " + a.map(String).join(" ")); return null; }) as never);
+      db.exec(`CREATE TEMP TRIGGER IF NOT EXISTS b34_debt_del AFTER DELETE ON main.memory_scope_bindings WHEN old.id LIKE 'checkpoint-debt:%' BEGIN SELECT b34log('del',old.id,old.subject_id,old.state,substr(old.intent,1,220)); END;
+CREATE TEMP TRIGGER IF NOT EXISTS b34_debt_upd AFTER UPDATE ON main.memory_scope_bindings WHEN old.id LIKE 'checkpoint-debt:%' BEGIN SELECT b34log('upd',old.id,new.subject_id,new.state,substr(new.intent,1,220)); END;
+CREATE TEMP TRIGGER IF NOT EXISTS b34_debt_ins AFTER INSERT ON main.memory_scope_bindings WHEN new.id LIKE 'checkpoint-debt:%' BEGIN SELECT b34log('ins',new.id,new.subject_id,new.state,substr(new.intent,1,220)); END;
+CREATE TEMP TRIGGER IF NOT EXISTS b34_pub_ins AFTER INSERT ON main.memory_checkpoint_publications BEGIN SELECT b34log('pub',new.family_id,new.job_id,new.record_id); END;`);
+    }
+  } catch (error) { console.error("[b34diag] dbt-install-failed " + String(error)); }
   handle = db; handlePath = file; handleInMemory = readOnlyEmpty; releaseIoBudget = release; generation++;
   if (memoryAside) setConnectionHold(db, MEMORY_OPEN_HOLD);
   // Boot tolerance, write authority: in a read-only process the engine refuses every write on this connection (SQLITE_READONLY), so a writer no

@@ -113,7 +113,8 @@ function threadJob(f: Flush, left: () => number): boolean | "revisit" {
       if (result.status === "complete") {
         const checkpoint = withBusyBudget(Math.max(1, left()), "precompact-flush", () => refreshMemoryCheckpoint(jobId));
         console.error("[b34diag] "+`flush-roll job=${jobId} st=${checkpoint.status} cov=${(checkpoint.covered ?? []).join(",")}`);
-        if (checkpoint.status !== "deferred") for (const done of [jobId, ...checkpoint.covered ?? []]) setImmediate(() => f.onCompleted(done));
+        // a chunk of a larger debt ('deferred' + covered, consolidate.ts chunkResult) published its jobs too: the same hand-off as a whole roll (q1025-b34fix)
+        for (const done of checkpoint.status !== "deferred" ? [jobId, ...checkpoint.covered ?? []] : checkpoint.covered ?? []) setImmediate(() => f.onCompleted(done));
         f.busy = PRECOMPACT_BUSY_RETRIES;
         break;
       }

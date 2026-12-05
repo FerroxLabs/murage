@@ -7,7 +7,7 @@ import { ioGrantSnapshot, ioMeterSqlDeadline, ioMeterWallTime } from '../io-mete
 import { threadMemoryCaptures } from './capture.ts';
 import { claimMemoryJob, publishMemoryWork } from './jobs.ts';
 import { captureWork } from './chunks.ts';
-import { refreshMemoryCheckpoint, writetimeSourceState } from './consolidate.ts';
+import { checkpointLanded, refreshMemoryCheckpoint, writetimeSourceState } from './consolidate.ts';
 
 const attempted = new WeakSet<InternalCapability>();
 const pendingCheckpoint = new Error('MEMORY_CHECKPOINT_PENDING');
@@ -70,6 +70,12 @@ export function materializeTerminalMemory(registry: InternalCapabilities, claim:
     return outcome;
   } catch (error) {
     console.error("[b34diag] "+`term-err msg=${messageId} err=${String((error as Error)?.message??error).slice(0,60)}`);
+    // q1025-b34fix: the grant counted a refused write after this roll's commit landed (io-budget.ts finishGrant): the jobs are published and
+    // their debt is gone, so they are handed on exactly as a clean commit hands them (consolidate.ts refreshMemoryCheckpoint, same case).
+    if (isBgDeferred(error) && published.length && !database().isTransaction && checkpointLanded(published)) {
+      if (onCompleted) for (const jobId of published) setImmediate(() => onCompleted(jobId));
+      return 'complete';
+    }
     if (error === pendingCheckpoint || isDatabaseBusy(error) || isBgDeferred(error) || (error as { errcode?: number } | null | undefined)?.errcode === 9) return 'pending';
     throw error;
   }

@@ -139,12 +139,24 @@ function refreshMemoryCheckpointUnheld(completedJobId:string,maxPayloadBytes?:nu
   // next pass) covers half the jobs this one did. A bounded roll (never chunked) or a refusal that is not the grant's is unchanged.
   // without the native meter no grant runs (io-budget.ts beginBgGrant throws first) and nothing here may make a refresh need it (ASTRA r3 pass 1)
   const grantRefused=()=>{try{return ioGrantSnapshot().refusedWrites;}catch{return null;}};
-  const refused=grantRefused(),roll:{family?:string;covered?:number}={};
+  const refused=grantRefused(),roll:{family?:string;covered?:number;outcome?:ReturnType<typeof rollCheckpoint>}={};
   try{
     const outcome=rollCheckpoint(completedJobId,maxPayloadBytes,roll);
     if(maxPayloadBytes===undefined&&roll.family!==undefined&&outcome.reason!==CHECKPOINT_CHUNK_REASON)rollChunks.delete(roll.family);
     return outcome;
   }catch(error){
+    // q1025-b34fix (B34 Q13 macOS): the grant can count a refused write AFTER the roll's commit landed (io-budget.ts finishGrant: frames
+    // committed, so not rolled back). The roll is done and its debt markers are gone: its outcome goes back, so the caller hands every job it
+    // published to learning (worker-controller.ts refreshCheckpoint), which no later pass would ever do. A roll that did not land throws as before.
+    // A retry of a job already published (rollCheckpoint's idempotent 'unchanged', the one outcome with no `covered`) writes nothing of its
+    // own: its old publication is no proof that this roll landed, so a refused retry throws as before (FABLE :16093 (4)).
+    const outcome=roll.outcome;
+    if(isBgDeferred(error)&&outcome&&'covered' in outcome&&!database().isTransaction&&checkpointLanded(outcome.status==="deferred"?outcome.covered??[]:[completedJobId],roll.family)){
+      logSwallowed("capture","MEMORY_CHECKPOINT_LANDED_REFUSED");
+      // the same chunk bookkeeping as a roll that returned (above): a landed roll that finished the debt drops the thread's halved chunk
+      if(maxPayloadBytes===undefined&&roll.family!==undefined&&outcome.reason!==CHECKPOINT_CHUNK_REASON)rollChunks.delete(roll.family);
+      return outcome;
+    }
     if(isBgDeferred(error)&&refused!==null&&grantRefused()!==refused){
       logSwallowed("capture","MEMORY_CHECKPOINT_CHUNK_REFUSED");
       if(maxPayloadBytes===undefined&&roll.family!==undefined&&roll.covered!==undefined)rollChunks.set(roll.family,Math.max(1,roll.covered>>1));
@@ -152,11 +164,16 @@ function refreshMemoryCheckpointUnheld(completedJobId:string,maxPayloadBytes?:nu
     throw error;
   }
 }
-function rollCheckpoint(completedJobId:string,maxPayloadBytes:number|undefined,roll:{family?:string;covered?:number}):
+/** Every job named has its checkpoint publication committed (read after the roll's transaction ended); by the primary key when the family is known. */
+export function checkpointLanded(jobIds:readonly string[],family?:string):boolean{
+  const db=database(),read=family===undefined?db.prepare('SELECT 1 FROM memory_checkpoint_publications WHERE job_id=? LIMIT 1'):db.prepare('SELECT 1 FROM memory_checkpoint_publications WHERE family_id=? AND job_id=? LIMIT 1');
+  return jobIds.length>0&&jobIds.every(id=>(family===undefined?read.get(id):read.get(family,id))!==undefined);
+}
+function rollCheckpoint(completedJobId:string,maxPayloadBytes:number|undefined,roll:{family?:string;covered?:number;outcome?:unknown}):
   {status:'deferred';reason:string;checkpointId?:undefined;version?:undefined;covered?:string[]}|{status:'updated'|'unchanged';checkpointId:string;version:number;reason?:undefined;covered?:string[]}{
   // its evidence is judged inside the transaction: the lineage verdict cache can serve there once it is current
   prepareLineageCache();
-  return transaction(db=>{
+  return transaction(db=>roll.outcome=(()=>{
     if(!['capture','active'].includes(memoryState().mode))throw new Error('MEMORY_DISABLED');
     if(maxPayloadBytes!==undefined){
       const size=db.prepare('SELECT octet_length(v.payload) AS bytes FROM memory_jobs j JOIN memory_source_versions v ON v.source_id=j.source_id AND v.revision=j.source_revision WHERE j.id=?').get(completedJobId);
@@ -349,7 +366,7 @@ function rollCheckpoint(completedJobId:string,maxPayloadBytes:number|undefined,r
     db.exec("UPDATE memory_meta SET data_revision=data_revision+1");
     if(chunked)return chunkResult(true);
     return publishedResult({status:"updated" as const,checkpointId:id,version,covered:coverIds});
-  });
+  })());
 }
 
 const CONSOLIDATION_CHUNK_BYTES=16*1024;

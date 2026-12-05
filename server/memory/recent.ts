@@ -30,7 +30,8 @@ export function materializeRecentMemory(access: MemoryAccess, signal?: AbortSign
       const id=work.id;
       const checkpoint=refreshMemoryCheckpoint(id);
       console.error("[b34diag] "+`recent-roll job=${id} st=${checkpoint.status} cov=${(checkpoint.covered??[]).join(",")} cb=${Boolean(onCompleted)}`);
-      if(checkpoint.status!=="deferred"&&onCompleted)for(const done of [id,...checkpoint.covered??[]])setImmediate(()=>onCompleted(done));
+      // a chunk of a larger debt ('deferred' + covered, consolidate.ts chunkResult) published its jobs too: the same hand-off as a whole roll (q1025-b34fix)
+      if(onCompleted)for(const done of checkpoint.status!=="deferred"?[id,...checkpoint.covered??[]]:checkpoint.covered??[])setImmediate(()=>onCompleted(done));
     }
   }
   return completed;
