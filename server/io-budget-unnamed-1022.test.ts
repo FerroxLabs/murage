@@ -29,7 +29,7 @@ describe("q1022-ordfiles: an idle minute is blamed on what wrote it", () => {
     moved = [["database:/fixture/messages.db", 8 * MB]];
     const verdict = minute(8 * MB, { "ordinary-files": 800 });
     expect(verdict?.tripped).toBe(true);
-    expect(lines[0]).toMatch(/^\[io-budget\] writing 8\.0 MB\/min \(budget 1\); source: unnamed \(meter: database:messages\.db\); bytes: os 8\.0 MB, meter 0\.0 MB, named 0\.0 MB \(ordinary-files 0\.0\), unnamed 8\.0 MB \(meter by file: database:messages\.db 8\.0\);/);
+    expect(lines[0]).toMatch(/^\[io-budget\] writing 8\.0 MB\/min \(budget 4\); source: unnamed \(meter: database:messages\.db\); bytes: os 8\.0 MB, meter 0\.0 MB, named 0\.0 MB \(ordinary-files 0\.0\), unnamed 8\.0 MB \(meter by file: database:messages\.db 8\.0\);/);
     // the deferral key is unchanged (the top named source): the line names the bytes, the control does not move
     expect(verdict?.source).toBe("ordinary-files");
   });

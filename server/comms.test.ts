@@ -771,11 +771,12 @@ describe.each(process.env.MURAGE_TEST_COMMS_RECALL_SKIP === "1" ? ["recall skipp
         const state = (await api("GET", "/api/bots")).body;
         askerBot = state.bots.find((b: any) => b.id === asker.id);
         helperBot = state.bots.find((b: any) => b.id === helper.id);
-        // A's "Delegated to @Helper: followup" chip proves the queue ran.
+        // A's hand-off chip to @Helper, read Done, proves the queue ran (fix/1024-deleg-pack F2: the chip's words follow its status,
+        // handoff-status.ts writeStatus, so it is found by its handoff record, not the "Delegated to @Helper: followup" label it starts with).
         // We also want B to have actually run (its busy flag is false and
         // it has a bot text reply).
         const askerDelegated = askerBot.messages.some(
-          (m: any) => m.kind === "activity" && m.tool?.name === "Delegated to @Helper: followup",
+          (m: any) => m.kind === "activity" && m.tool?.handoff?.to === "Helper" && m.tool.handoff.state === "done",
         );
         note = askerBot.messages.find(
           (m: any) => m.kind === "activity" && m.tool?.name === "Messaged @Helper",
@@ -1002,7 +1003,7 @@ describe.each(process.env.MURAGE_TEST_COMMS_RECALL_SKIP === "1" ? ["recall skipp
       expect(askerReply.text).not.toContain("wait_delegation");
       // the queue is visible on A's thread as the standard delegation chip
       expect(askerBot.messages.some(
-        (m: any) => m.kind === "activity" && m.tool?.name === "Delegated to @GateHelper: asked while busy",
+        (m: any) => m.kind === "activity" && m.tool?.handoff?.to === "GateHelper", // F2: found by its handoff record, its words follow its status
       )).toBe(true);
 
       // free the peer: its blocked turn completes, which triggers the
@@ -1882,6 +1883,8 @@ describe.each(process.env.MURAGE_TEST_COMMS_RECALL_SKIP === "1" ? ["recall skipp
     await api("PATCH", `/api/bots/${helper.id}`, { name: "Helper", modelSelection: selection });
     const asker = (await api("POST", "/api/bots")).body.bot;
     await api("PATCH", `/api/bots/${asker.id}`, { name: "Asker", modelSelection: askerSelection });
+    // the observer asks the real route for the depth the helper's token record holds (L2W #5768); only this bot is probed
+    writeFileSync(join(home, "comms-mounts.jsonl.probe-bots"), JSON.stringify([helper.id]));
 
     const send = await api("POST", `/api/bots/${asker.id}/messages`, { text: "delegate this to @Helper please" });
     expect(send.status).toBe(202);
@@ -1911,9 +1914,9 @@ describe.each(process.env.MURAGE_TEST_COMMS_RECALL_SKIP === "1" ? ["recall skipp
       (m: any) => m.role === "bot" && m.kind === "text" && m.text?.includes("hello from fake acp"),
     );
     expect(reply.text).toContain("hello from fake acp");
-    expect(reply.text).toContain("agents tools available at depth 1");
+    expect(reply.text).toContain("agents tools available");
     const mounts = readFileSync(join(home, "comms-mounts.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line));
-    expect(mounts.filter(row => row.botId === helper.id).map(row => row.depth)).toContain("1");
+    expect(mounts.filter(row => row.botId === helper.id).map(row => row.claimDepths)).toContainEqual([1]); // depth is read from the token record (L2W #5768): only body depth 1 passes the route's cross-check
     expect(mounts.every(row => row.privateWireFields === false)).toBe(true);
     expect(reply.text).toContain(asker.id);
     expect(reply.text).not.toContain("peer error");

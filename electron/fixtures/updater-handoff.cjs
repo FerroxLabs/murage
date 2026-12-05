@@ -41,12 +41,13 @@ async function main() {
     writeFileSync(terminal, `#!/bin/sh\necho "$@" > ${JSON.stringify(receipt)}\n`);
     chmodSync(terminal, 0o755);
 
-    clipboard.writeText("something else entirely");
+    await clipboard.writeText("something else entirely");
     process.env.PATH = workspace;
     const result = await handOff([staged]);
 
-    if (clipboard.readText() === expected) say("clipboard-holds-the-install-command");
-    else say(`clipboard-mismatch:${JSON.stringify(clipboard.readText())}`);
+    const copied = await clipboard.readText();
+    if (copied === expected) say("clipboard-holds-the-install-command");
+    else say(`clipboard-mismatch:${JSON.stringify(copied)}`);
 
     if (existsSync(receipt)) say("terminal-really-launched");
     if (result.terminalOpened === true) say("hand-off-reported-the-terminal");
@@ -55,11 +56,11 @@ async function main() {
     // Nothing on PATH: the terminal cannot open, but the command must still be
     // on the clipboard — the docs tell the user to paste it themselves.
     const empty = mkdtempSync(join(tmpdir(), "murage-handoff-empty-"));
-    clipboard.writeText("something else entirely");
+    await clipboard.writeText("something else entirely");
     process.env.PATH = empty;
     const withoutTerminal = await handOff([staged]);
     if (withoutTerminal.terminalOpened === false) say("no-terminal-is-reported-honestly");
-    if (clipboard.readText() === expected) say("clipboard-written-even-without-a-terminal");
+    if ((await clipboard.readText()) === expected) say("clipboard-written-even-without-a-terminal");
     safeWipeSync(empty);
 
     // A download that vanished must be reported, not turned into a command

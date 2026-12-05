@@ -8,6 +8,7 @@ import type { OptionCardData, Store } from '../store.ts';
 import type { QUEUE_REF_PATHS } from '../../shared/permission-card.ts';
 import type { MessageEngine } from '../../shared/engine-switch.ts';
 import type { LineageRef } from '../memory/lineage-types.ts';
+import type { ProviderApprovalEdge } from '../turn-policy.ts';
 
 declare const RequestHandleBrand: unique symbol;
 declare const ApprovalRefBrand: unique symbol;
@@ -62,11 +63,13 @@ export type Initiator =
   | { readonly k: 'routine-run' | 'routine-wake' | 'project-room-routine' | 'routine-peer';
       readonly form: 'run' | 'wake' | 'project-room' | 'peer'; readonly sourceRunId: string;
       readonly sourceBotId: string; readonly recipientGeneration: string; readonly trigger: 'manual' | 'schedule' }
-  | { readonly k: 'webhook' | 'other-human' | 'guest' | 'delegation' }
+  /** 'murage': a turn Murage started itself (a team-incident report), unattended, with no person's words. */
+  | { readonly k: 'webhook' | 'other-human' | 'guest' | 'delegation' | 'murage' }
   | { readonly k: 'peer'; readonly fromBotId: string };
 export interface TurnProvenance {
   /** Captured permission of a durable continuation, independent of later bot edits. */
   readonly recoveredLevel?: Registration['level'];
+  readonly channelMessagesRevision?: number;
   readonly generation: string; readonly botId: string; readonly threadId: string;
   readonly principal: string; readonly initiator: Initiator; readonly roomOwnerOnly: boolean; readonly at: number;
 }
@@ -188,6 +191,8 @@ export interface DecisionHost {
   };
   skillSettlementPolicy?(item:PendingQueueApproval,cause:string):{kind:'eligible'|'needs-review'|'stale';retire:boolean;message?:string};
   featureOff?(threadId: string, botId: string, tool: string): string | undefined;
+  engineEdge?(registration: Readonly<Registration>): ProviderApprovalEdge | undefined;
+  stopConfirmed?(generation: string): boolean;
   executionContext?(threadId:string,botId:string): {cwd?:string;project?:string;home?:string;projects?:readonly string[];dataDir?:string};
   view(registration: Readonly<Registration>): ApprovalView;
   /** 1021 Retry: a failed engine card was ended (endFailed); the host settles its attention. */
@@ -250,6 +255,7 @@ export interface TurnIdentity { readonly threadId: string; readonly generation: 
  */
 export interface TurnPolicy {
   readonly actor: Registration['actor']; readonly level: Registration['level'];
+  readonly steer: 'owner' | 'edge';
   readonly permission: Readonly<Pick<SendTurnInput, 'routeAsks' | 'stopLine' | 'askLevel' | 'noLimits'>>;
 }
 /** Explicit lifecycle input for thread deletion and driver posture retirement;
@@ -294,6 +300,7 @@ export interface ContinuationKey {
 }
 export interface ContinuationProvenance {
   readonly level?: Registration['level'];
+  readonly channelMessagesRevision?: number;
   readonly actor: Registration['actor']; readonly initiator: Initiator;
   readonly principal: string; readonly roomOwnerOnly: boolean;
 }

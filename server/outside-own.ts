@@ -119,6 +119,7 @@ const GETS: Readonly<Record<string, string>> = {
   "/api/internal/agents": "list_bots", "/api/internal/routines": "list_routines", "/api/internal/image-models": "list_image_models",
   "/api/internal/image-prompt-blocks": "list_prompt_blocks", "/api/internal/image-prompt-block": "get_prompt_block",
   "/api/internal/image-reference-packs": "list_reference_packs", "/api/internal/skills": "skills_list", "/api/internal/tool-result": "tool_result_read",
+  "/api/internal/tool-switches": "tool_switches",
 };
 const IMAGE_LIBRARY: ReadonlySet<string> = new Set(["/api/internal/image-prompt-blocks", "/api/internal/image-prompt-block", "/api/internal/image-reference-packs", "/api/internal/image-reference-pack"]);
 

@@ -1,8 +1,3 @@
-import { LEDGER_REFUSAL_LINE } from "../ledger-refusal.ts";
-const sealedProxyRefusal = { jsonrpc: "2.0", id: null, error: {
-  code: -32099, message: LEDGER_REFUSAL_LINE,
-  data: { code: "MEMORY_CONTEXT_REVOKED", terminal: true },
-} };
 // control migration: real bound proxy ingress; existing assertions retained.
 import type { ChildProcess } from "node:child_process";
 import { boundProxyState, spawnBoundProxy } from "../testing/bound-proxy-fixture.ts";
@@ -118,17 +113,18 @@ describe("memory proxy reads its token from the credential file on every call", 
     await call("memory_search", { query: "b" });
     expect(auths).toEqual(["Bearer turn-1", "Bearer turn-2"]);
     store.clear();
-    // red-at-4df086541; design line 399: missing authority seals the lease
-    // instead of returning the old recoverable "not available" tool answer.
-    const accepted: string[] = [];
-    child.stdout!.on("data", chunk => accepted.push(chunk.toString()));
-    const closed = new Promise<void>(resolve => child.once("close", () => resolve()));
-    const replied = new Promise<void>(resolve => child.stdout!.once("data", () => resolve()));
-    await Promise.race([closed, call("memory_search", { query: "c" }), replied]);
-    expect(auths).toHaveLength(2);
-    expect(accepted).toEqual([]);
-    // MAIN RULING INT-CONFLICT-DEFAULT 0058cec1be9 / 6a9dfe7db86: also require the authenticated fixed terminal receipt.
-    expect(boundProxyState(child)).toEqual({ sealed: true, refusals: 1, terminal: sealedProxyRefusal });
+    // MAIN-RULING memory (simplify), memremove-b R6 (memory-proxy.ts: "a call whose turn credential cannot be read sends nothing and is a
+    // plain tool error; it never seals the mount"): this tail asserted the seal design line 399 asked for. The emptied file still means
+    // nothing is sent (never turn 2's token again); the bot reads a plain tool error and the mount stays open, so the owner's turn runs on.
+    // Same ruling, own witness: q1024-linuxmem-transport.test.ts "a read with no turn credential is a plain tool error, sends nothing, and the mount stays open".
+    const reply = await call("memory_search", { query: "c" });
+    expect(auths).toEqual(["Bearer turn-1", "Bearer turn-2"]);
+    expect(reply.result).toEqual({ content: [{ type: "text", text: "MEMORY_UNAVAILABLE" }], isError: true });
+    expect(boundProxyState(child)).toEqual({ sealed: false, refusals: 0 });
+    // the file is read again on the next call: a new turn's token is the one sent
+    store.write({ "murage-memory": { MURAGE_MEMORY_TOKEN: "turn-3" } });
+    await call("memory_search", { query: "d" });
+    expect(auths).toEqual(["Bearer turn-1", "Bearer turn-2", "Bearer turn-3"]);
     writeFileSync(store.path, "{}");
   });
 });

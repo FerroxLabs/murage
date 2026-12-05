@@ -144,6 +144,9 @@ class MachineRequestHeader(unittest.TestCase):
         req = self.call(door=True, owner_factor=False)
         self.assertFalse(req.has_header("X-murage-owner-factor"))
 
+    def test_capabilities_header_reports_backup_now(self):
+        self.assertEqual(self.call().get_header("X-murage-capabilities"), "backup_now")
+
     def test_door_header_unchanged(self):
         self.assertTrue(self.call(door=True, owner_factor=True).has_header("X-murage-door"))
         self.assertFalse(self.call(door=False, owner_factor=True).has_header("X-murage-door"))

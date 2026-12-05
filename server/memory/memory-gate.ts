@@ -15,6 +15,7 @@
 // publish or rollback as the LAST statement of the transaction, so a refusal or a throw leaves the files and the rows exactly as they were.
 import type { DatabaseSync } from "node:sqlite";
 import { connectionHoldCode, integrityFlags, integrityHoldCode } from "./integrity-flags.ts";
+import { MEMORY_OPEN_HOLD } from "./open-set-aside.ts";
 
 export type MemoryUse =
   | "publish-procedure" | "rollback-procedure" | "lesson-write" | "feedback-write" | "ledger-write"
@@ -37,7 +38,8 @@ export function memoryGate(db: DatabaseSync | object, use: MemoryUse, options: {
   if (hold !== null) return `held:${hold}`;
   // the connection's own hold (the memory wake install failed): everything that reads or acts on memory is refused; capture still records
   const connection = connectionHoldCode(db);
-  if (connection !== null && use !== "capture") return `held:${connection}`;
+  // (memory that could not be opened refuses capture too: the tables capture writes are the ones that failed, memory/open-set-aside.ts)
+  if (connection !== null && (use !== "capture" || connection === MEMORY_OPEN_HOLD)) return `held:${connection}`;
   const flags = integrityFlags(db);
   if (!flags.pending || !WAITS_FOR_PASS.has(use)) return "ok";
   // Undo of a change recorded after the pass began rests only on this session's own rows.

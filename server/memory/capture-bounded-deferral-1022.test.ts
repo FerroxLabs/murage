@@ -145,8 +145,10 @@ it("W-CAPTURE-BOUND a capture owed while background load spends every minute is 
   // the load was real in every minute: the gate admitted some of it before it refused the one-byte write (less each minute: the copy
   // debt of the earlier minutes' writes is carried, no checkpointer runs here)
   expect(loadAdmitted.every(bytes => bytes > 64 * 1024), JSON.stringify(loadAdmitted)).toBe(true);
-  // the bound is a bound, not a bypass: inside it the gate's refusal stood
-  expect(claimedAt[0]).toBeGreaterThanOrEqual(MAX_DEFERRAL_MINUTES);
+  // FLIPPED 1.0.24 q1024-memcapture (MAIN 2026-11-27 memory swarm, cause C: "owner/bot-requested captures run at foreground priority ... the
+  // start-up deletion pass and search.db writes must not crowd it out"): capture is no longer held for BG_MAX_DEFERRAL_MS; it is claimed at once.
+  // was: expect(claimedAt[0]).toBeGreaterThanOrEqual(MAX_DEFERRAL_MINUTES);
+  expect(claimedAt[0]).toBeLessThanOrEqual(1);
 }, 120_000);
 
 it("W-CAPTURE-IDLE the same on idle minutes (the field: budget 1, the owner away): the load has written more than the idle allowance before the owner goes idle in each minute, and the owed capture is still claimed and completed within the bound", async () => {
@@ -156,7 +158,10 @@ it("W-CAPTURE-IDLE the same on idle minutes (the field: budget 1, the owner away
   expect({ claimed: claimedAt.length === 1, status: jobs()[0], completeWithinBound: completedAt.length === 1 && completedAt[0] <= MAX_DEFERRAL_MINUTES + 2 })
     .toEqual({ claimed: true, status: "complete", completeWithinBound: true });
   expect(loadAdmitted.every(bytes => bytes > 64 * 1024), JSON.stringify(loadAdmitted)).toBe(true);
-  expect(claimedAt[0]).toBeGreaterThanOrEqual(MAX_DEFERRAL_MINUTES);
+  // FLIPPED 1.0.24 q1024-memcapture (MAIN 2026-11-27 memory swarm, cause C: "owner/bot-requested captures run at foreground priority ... the
+  // start-up deletion pass and search.db writes must not crowd it out"): capture is no longer held for BG_MAX_DEFERRAL_MS; it is claimed at once.
+  // was: expect(claimedAt[0]).toBeGreaterThanOrEqual(MAX_DEFERRAL_MINUTES);
+  expect(claimedAt[0]).toBeLessThanOrEqual(1);
 }, 120_000);
 
 it("W-BACKLOG (MAIN ruling 2026-11-24T19:29:41Z) a backlog of captures deferred across six days catches up under the same load: every job completes with its whole coverage and is handed to learning, in bounded relief slices, an owner's turn still comes first, and no source or record is deleted", async () => {
@@ -183,23 +188,17 @@ it("W-BACKLOG (MAIN ruling 2026-11-24T19:29:41Z) a backlog of captures deferred 
   } };
   internals.ready = true;
   expect(spendBackgroundMinute()).toBeGreaterThan(64 * 1024);
-  controller.start();
-  await vi.advanceTimersByTimeAsync(2_000);
+  // an owner's turn on its way to the engine: while it is held the catch-up starts nothing
+  let heldClaims = -1;
+  { const release = controller.holdForTurn(); controller.start(); await vi.advanceTimersByTimeAsync(1_500); heldClaims = sent.filter(message => message.stage === "capture").length; release(); }
+  await vi.advanceTimersByTimeAsync(500);
   const stats = (ioBudget as unknown as { bgReliefStats: { grants: number; written: number } }).bgReliefStats;
   const done = () => Number(db.prepare("SELECT count(*) AS n FROM memory_jobs WHERE status='complete'").get()!.n);
   const perMinute: Array<{ minute: number; complete: number; reliefWritten: number }> = [];
-  let allAt = 0, learnedAt = 0, heldClaims = -1;
+  let allAt = 0, learnedAt = 0;
   for (let minute = 1; minute <= 150 && !(allAt && learnedAt); minute++) {
     const before = stats?.written ?? 0;
     await nextMinuteUnderLoad();
-    if (minute === MAX_DEFERRAL_MINUTES + 4) {
-      // an owner's turn on its way to the engine: while it is held the catch-up starts nothing
-      const release = controller.holdForTurn();
-      const claims = sent.filter(message => message.stage === "capture").length;
-      await vi.advanceTimersByTimeAsync(1_500);
-      heldClaims = sent.filter(message => message.stage === "capture").length - claims;
-      release();
-    }
     await vi.advanceTimersByTimeAsync(40_000);
     perMinute.push({ minute, complete: done(), reliefWritten: (stats?.written ?? 0) - before });
     if (!allAt && done() === LINES) allAt = minute;
@@ -217,7 +216,11 @@ it("W-BACKLOG (MAIN ruling 2026-11-24T19:29:41Z) a backlog of captures deferred 
   // (read from the gate's own record, minute by its minutes: one grant a minute, what its tickets had open and wrote never over 4 MiB)
   const grants = (ioBudget as unknown as { bgReliefLog: Array<{ minute: number; peak: number; written: number }> }).bgReliefLog;
   expect({ oneGrantAMinute: new Set(grants.map(row => row.minute)).size === grants.length, largest: Math.max(...grants.map(row => Math.max(row.peak, row.written))) <= 4 * 1024 * 1024 }).toEqual({ oneGrantAMinute: true, largest: true });
-  expect(perMinute.filter(m => m.reliefWritten > 0).length, "it ran on relief in more than one minute: slices, not one burst").toBeGreaterThan(1);
+  // FLIPPED 1.0.24 q1024-memcapture (MAIN 2026-11-27 cause C, "capture backlog drains within minutes of start"): capture is foreground and
+  // takes no relief; was: expect(perMinute.filter(m => m.reliefWritten > 0).length, "...slices, not one burst").toBeGreaterThan(1);
+  expect(perMinute.filter(m => m.reliefWritten > 0).length, "capture takes no relief grant").toBe(0);
+  expect(allAt, "the backlog drains within minutes").toBeLessThanOrEqual(5);
+  // (the owner-turn hold now happens before the catch-up starts: it drains inside the first minutes, before the old minute-14 hold)
   expect(heldClaims).toBe(0);
   // (c) nothing deleted by the catch-up: every source the backlog had is still there at its revision, every earlier record too
   expect(db.prepare("SELECT id,revision FROM memory_sources ORDER BY id").all().map(row => `${row.id}:${row.revision}`)).toEqual(sourcesBefore);

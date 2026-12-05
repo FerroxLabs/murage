@@ -13,6 +13,9 @@ import type { RuntimeEvent } from "./contracts.ts";
 import { EventBus } from "./harness/bus.ts";
 import { closeThreadLog } from "./harness/event-log.ts";
 import { wireThread, type SeqStore } from "./transcript-page.ts";
+import { ownerMaskedReplyText } from "./owner-display.ts";
+import { addHeldSecretScrubber, HELD_SECRET_MASK, redactSecretsForSinkWalk, scanTurnText } from "./redact.ts";
+import { r1Providers } from "./testing/r1-provider-fixtures.ts";
 import { ToolResults } from "./tool-results.ts";
 import { OwnWriteHolds, OwnWriteRefusal, ownWriteCard } from './own-write-holds.ts';
 import { OWNER } from './human-principals.ts';
@@ -63,7 +66,7 @@ const permission = { type: "request.opened", requestType: "permission", requestI
   toolKind: LABEL, toolIdentity: { namespace: LABEL, name: LABEL, kind: LABEL },
   filePaths: [LABEL], toolResultDirs: [LABEL], folderTrust: { key: RAW, folder: LABEL, sources: [LABEL] },
   toolCall: { name: RAW, input: { original: RAW } }, execEnv: { ORIGINAL: RAW }, mcpMounts: [{ private: RAW }] };
-// Every concrete (type,itemType/streamKind/requestType) row in M01–M29.
+// Every concrete (type,itemType/streamKind/requestType) row in M01–M30.
 // These fixtures test unadmitted intake: absence of host authority must mask
 // text even when a provider supplies familiar structural names or well-shaped IDs.
 const MANIFEST = [
@@ -95,7 +98,8 @@ const MANIFEST = [
   ["M26", { type: "thread.token-usage.updated", input: 1, output: 2 }],
   ["M27", { type: "turn.served-model", routed: LABEL, requested: LABEL }],
   ["M28", { type: "runtime.error", message: LABEL, details: LABEL, errorKind: LABEL, engineCode: LABEL, gatewayCode: LABEL, localFailureEngine: LABEL, providerError: { providerSaid: LABEL, providerTeam: LABEL }, diagnostic: { method: RAW } }],
-  ["M29", { type: "unknown.provider.variant", [UNKNOWN]: SECRET }],
+  ["M29", { type: "steer.unread", interjectionIds: [RAW] }],
+  ["M30", { type: "unknown.provider.variant", [UNKNOWN]: SECRET }],
 ] as const;
 
 // Compile-time coverage: adding a RuntimeEvent discriminator requires a row.
@@ -103,12 +107,13 @@ const VARIANTS = {
   "turn.diagnostic": true, "session.started": true, "turn.subtask": true, "session.exited": true,
   "turn.started": true, "turn.retrying": true, "turn.completed": true, "item.started": true,
   "item.updated": true, "item.completed": true, "content.delta": true, "content.reset": true,
-  "plan.updated": true, "engine.commands": true, "steer.confirmed": true, "question.async": true,
+  "plan.updated": true, "engine.commands": true, "steer.confirmed": true, "steer.unread": true, "question.async": true,
   "request.opened": true, "request.resolved": true, "thread.token-usage.updated": true,
   "turn.served-model": true, "runtime.error": true,
 } satisfies Record<RuntimeEvent["type"], true>;
 
 const localSinkWitnesses:Record<string,()=>unknown>={
+"server/message-redaction.ts": () => historicalSinkWitnesses["server/store.ts"]!(),
 "server/tool-results.ts":() => {
   const results = new ToolResults(() => 1);
   const owner = { botId: "bot", threadId: "thread" };
@@ -173,7 +178,7 @@ const localSinkWitnesses:Record<string,()=>unknown>={
 };
 
 it("manifest.exhaustive", () => {
-  expect(MANIFEST.map(([id]) => id)).toEqual(Array.from({ length: 29 }, (_, n) => `M${String(n + 1).padStart(2, "0")}`));
+  expect(MANIFEST.map(([id]) => id)).toEqual(Array.from({ length: 30 }, (_, n) => `M${String(n + 1).padStart(2, "0")}`));
   expect([...new Set(MANIFEST.slice(0, -1).map(([, row]) => row.type))].sort()).toEqual(Object.keys(VARIANTS).sort());
 });
 
@@ -241,6 +246,35 @@ it("serialized.bus-warning", () => {
 });
 
 const seqStore: SeqStore = { threadNumbered: () => true, newestSeq: () => 7, messageSeq: () => 7 };
+// R1 historical shared reads: server/r1redact-shared-read-http.test.ts, through the booted thread route
+it.each(r1Providers)("R1 %s strict sink walk", (_name, credential) => {
+  const shown = { entries: [{ summary: `Before «redacted ${credential.length} chars», after.` }] };
+  expect(redactSecretsForSinkWalk({ entries: [{ summary: `Before ${credential}, after.` }] })).toEqual(shown);
+  expect(redactSecretsForSinkWalk(shown)).toEqual(shown);
+});
+
+it("masks owner values in place and shows ordinary codes and IDs", () => {
+  const text = 'The PIN: 4721 is saved. The password: cat is set. The secret: plum stays private. The passphrase: "blue moon" is saved. Keep token: D-4821, code: 481 and id: task-seven.';
+  expect(ownerMaskedReplyText(text, text, () => true)).toBe(
+    // MAIN-RULING ownermask 2026-11-27 (H2, fail closed): an undelimited value under a must-mask label is its whole phrase up to the
+    // punctuation after it, so `4721 is saved` is one value; only a delimited value (the quoted passphrase) loses just itself
+    'The PIN: «redacted 13 chars». The password: «redacted 10 chars». The secret: «redacted 18 chars». The passphrase: "«redacted 9 chars»" is saved. Keep token: D-4821, code: 481 and id: task-seven.',
+  );
+});
+
+it("applies the held-value scrubber on the owner and shared read paths", () => {
+  const value = "lilac";
+  const shown = `Before ${HELD_SECRET_MASK}, after.`;
+  const remove = addHeldSecretScrubber(text => text.replaceAll(value, HELD_SECRET_MASK));
+  try {
+    const text = `Before ${value}, after.`;
+    expect(ownerMaskedReplyText(text, text, () => true)).toBe(shown);
+    const message = { id: "message", at: 100, role: "bot", kind: "text", text };
+    expect(wireThread(seqStore, "thread", { message }).message.text).toBe(shown);
+    expect(scanTurnText(text).text).toBe("«redacted»");
+  } finally { remove(); }
+});
+
 for (const field of ["message", "messages", "openCards"] as const) {
   for (const slim of [true, false]) for (const legacy of [true, false]) {
     it(`historical.${field}.slim-${slim}.legacy-${legacy}`, () => {
@@ -347,6 +381,13 @@ it('serialized.host-power fallback diagnostic masks poisoned refusal',localSinkW
 // explicitly here; serialized tests above exercise the added display and diagnostic exits.
 const SINK_FILES: Record<string, string> = {
   // MAIN RULING INT-CONFLICT-DEFAULT a62419d6d5: classify integrated sinks with real output coverage; no inventory exemption.
+  "server/attachments.ts": "S12 binary attachment name",
+  "server/bot-mcp-servers.ts": "S04 server roster name",
+  "server/mcp-relay.ts": "S17 remote server errors",
+  "server/memory/readable.ts": "S13 legacy checkpoint binding",
+  "server/owner-display.ts": "S02 owner reply policy",
+  "server/skill-switch.ts": "S01 skill review preview and findings",
+  "server/xmind.ts": "S12 converted outline",
   "server/flux-memory-capture.ts": "S13 external capture; flux-memory-capture.test.ts serialized request body",
   "server/move-in-found.ts": "S04 imported roster names; move-in-found.test.ts credential-name exclusion",
   "server/memory/settings.ts": "S13 legacy inspect quotes; redact-output-boundaries.test.ts memory-inspect",
@@ -357,7 +398,8 @@ const SINK_FILES: Record<string, string> = {
   "server/host-power.ts": "S17 bounded host capability notices",
   "server/procs.ts": "S17 subprocess diagnostic presentation",
   "server/redact.ts": "F7 shared implementation (not an output fixture)",
-  "server/store.ts": "S01 stored bot display", "server/transcript-page.ts": "S02 historical copies",
+  "server/store.ts": "S01 stored bot display", "server/message-redaction.ts": "S01 production store adapter",
+  "server/transcript-page.ts": "S02 historical copies",
   "server/inbox.ts": "S03 inbox", "server/routines.ts": "S03 routines",
   "server/tool-results.ts": "S05 model tool result", "server/tts/speech-source.ts": "S06 speech",
   "server/drivers/pi.ts": "S07 driver notices", "server/drivers/acp/core.ts": "S07 driver notices",
@@ -398,7 +440,10 @@ it("redact-callsite.inventory", async () => {
   expect(unclassified, "new redactor output needs a sink classification and actual output fixture").toEqual([]);
   const witnesses={...historicalSinkWitnesses,...extraSinkWitnesses,...localSinkWitnesses};
   expect(Object.keys(witnesses).sort()).toEqual(Object.keys(SINK_FILES).sort());
-  for(const [file,witness] of Object.entries(witnesses)){
-    try{await witness();}catch(error){if(error instanceof Error)error.message='Sink '+file+': '+error.message;throw error;}
+  const failed: string[] = [];
+  for (const [file, witness] of Object.entries(witnesses)) {
+    try { await witness(); }
+    catch (error) { failed.push(`Sink ${file}: ${error instanceof Error ? error.message : String(error)}`); }
   }
+  expect(failed).toEqual([]);
 });

@@ -15,7 +15,7 @@ import { database } from "../database.ts";
 import { resetObserveWindows, setObserveSink } from "../observe.ts";
 import { pendingProjectionRecords } from "./projection.ts";
 import { closeMemoryIndexReader, lexicalPage, RECALL_FIRST_PAGE } from "./index-reader.ts";
-import { SEARCH_BUDGET_MS, TOOL_SEARCH_BUDGET_MS, TOOL_SEMANTIC_CUTOFF_MS, searchMemory, type MemorySearchBridge } from "./search.ts";
+import { TOOL_SEARCH_BUDGET_MS, TOOL_SEMANTIC_CUTOFF_MS, searchMemory, type MemorySearchBridge } from "./search.ts";
 import { resetWorkerLog } from "./worker-log.ts";
 import { accessFor, captureAndPublish, failingBridge, freshDataDir, hangingBridge, indexPendingRecords } from "./testing/recall-fixture.ts";
 import { LineageAllowance } from "./lineage-allowance.ts";
@@ -30,7 +30,8 @@ const recordFor = (word: string) => database().prepare("SELECT id,version FROM m
 const block = (ms: number) => { const end = performance.now() + ms; while (performance.now() < end) { /* memory work holding the event loop */ } };
 const recallLines = () => lines.filter(line => line.startsWith("[memory] recall "));
 
-it("under worker load a tool search waits for the helper and returns full results inside the tool budget, where a turn's budget gave up", async () => {
+// memremove-b R4 (MAIN-RULING simplify): one deadline; the turn's recall now waits for the helper like the tool (it gave up, partial, at 150 ms).
+it("under worker load a turn's recall and a tool search both wait for the helper and return full results inside the one budget", async () => {
   await seed();
   const record = recordFor("launch");
   // The helper is behind a backlog: it answers after 1.2 s, and the event loop stalls 0.8 s on the way (perf102 measured 0.4-0.9 s p90).
@@ -40,8 +41,8 @@ it("under worker load a tool search waits for the helper and returns full result
   }) });
   const { access } = accessFor();
   const turn = await searchMemory("launch review", access, busy(), { allowance: LineageAllowance.tool(1_000_000_000), lexical: null });
-  expect(turn.hits.some(hit => hit.id === record.id)).toBe(true); // the keyword fallback still finds it
-  expect(turn.partial).toBe(true);
+  expect(turn.hits.some(hit => hit.id === record.id)).toBe(true);
+  expect([turn.partial, turn.degradedReason]).toEqual([undefined, undefined]);
   let slowest = 0, full = 0;
   for (let n = 0; n < 5; n++) {
     const started = performance.now();
@@ -51,7 +52,6 @@ it("under worker load a tool search waits for the helper and returns full result
   }
   expect(full).toBe(5);
   expect(slowest).toBeLessThan(TOOL_SEARCH_BUDGET_MS);
-  expect(SEARCH_BUDGET_MS).toBeLessThan(TOOL_SEARCH_BUDGET_MS);
 }, 30_000);
 
 it("a semantic timeout with no word index returns keyword hits marked partial, with a note the bot can read", async () => {
@@ -65,13 +65,15 @@ it("a semantic timeout with no word index returns keyword hits marked partial, w
   expect(result.note).not.toMatch(/\u2014|\bsafe/i);
 }, 15_000);
 
-it("a semantic timeout with the word index ready answers from the words, marked partial, within the tool's semantic cutoff", async () => {
+// q1024-memrecall-fable (changed expectation, MAIN DESIGN RULING 2026-11-28T11:20Z ("BM25 over FTS5 is the PRIMARY path ... vector/meaning search is an ADD-ON ... when it is not ready it can only fail to add hits, never remove BM25 hits or mark the answer failed ... delete the checks that cut a finished BM25 answer")): the answer from
+// the words is no longer marked partial or keyword-mode when the meaning search timed out; the timing bound and the cause stay.
+it("a semantic timeout with the word index ready answers from the words, not marked partial, within the tool's semantic cutoff", async () => {
   await seed(true);
   const started = performance.now();
   const result = await searchMemory("launch review Friday", accessFor().access, hangingBridge, { allowance: LineageAllowance.tool(1_000_000_000), caller: "tool" });
   expect(performance.now() - started).toBeLessThan(TOOL_SEMANTIC_CUTOFF_MS + 400);
   expect(result.hits[0].text).toContain("launch review");
-  expect(result).toMatchObject({ partial: true, recallMode: "keyword", degradedReason: "semantic-skipped" });
+  expect({ partial: result.partial ?? false, recallMode: result.recallMode ?? null, degradedReason: result.degradedReason }).toEqual({ partial: false, recallMode: null, degradedReason: "semantic-skipped" });
 });
 
 it("nothing found by any path is still reported unavailable, and the note says memory could not be searched", async () => {
@@ -89,7 +91,7 @@ it("each failure cause is logged with its code, the caller and the outcome, and 
   await searchMemory("harbour", access, hangingBridge, { allowance: LineageAllowance.tool(1_000_000_000), lexical: null });
   const record = recordFor("harbour");
   await searchMemory("harbour", access, { search: async () => ({ hits: [{ id: String(record.id), version: Number(record.version), score: 1 }], vectorRows: 0, degradedReason: "local-model-unavailable" }) }, { allowance: LineageAllowance.tool(1_000_000_000), lexical: null, caller: "tool" });
-  // Hydration that starts past its limit: the helper holds the loop past the tool's 3.5 s hydration limit, then hands back
+  // Hydration that starts past its limit: the helper holds the loop past the 2.6 s hydration limit, then hands back
   // three hits. No hit is exempt from the limit (msearch review P1), so the search answers at once, empty and partial.
   const many = database().prepare("SELECT id,version FROM memory_records WHERE state='active' ORDER BY text LIKE '%reports%' DESC").all().map(row => ({ id: String(row.id), version: Number(row.version), score: 1 }));
   const late = await searchMemory("reports", access, { search: () => { block(3600); return Promise.resolve({ hits: many, vectorRows: 3, coverageComplete: true }); } }, { allowance: LineageAllowance.tool(1_000_000_000), lexical: null, limit: 1, caller: "tool" });
@@ -99,7 +101,11 @@ it("each failure cause is logged with its code, the caller and the outcome, and 
   await searchMemory("launch", access, hangingBridge, { allowance: LineageAllowance.tool(1_000_000_000), caller: "tool" });
   const logged = recallLines();
   for (const [caller, cause, outcome] of [["tool", "MEMORY_WORKER_NOT_READY", "partial"], ["turn", "MEMORY_WORKER_START_BACKOFF", "partial"], ["turn", "MEMORY_QUERY_DEADLINE", "partial"],
-    ["tool", "local-model-unavailable", "full"], ["tool", "MEMORY_RECALL_HYDRATION_LIMIT", "empty"], ["tool", "SEMANTIC_CUTOFF", "partial"]])
+    ["tool", "local-model-unavailable", "full"], ["tool", "MEMORY_RECALL_HYDRATION_LIMIT", "empty"],
+    // MAIN DESIGN RULING 2026-11-28 (BM25 primary, search.ts): the word index answered, so the meaning search that was cut off is an add-on
+    // that never marks the answer partial. The cause is still logged with its code; the outcome is full (was partial).
+    // Same ruling, own witness: memrecall-bm25-primary-1024.test.ts W3.
+    ["tool", "SEMANTIC_CUTOFF", "full"]])
     expect(logged.some(line => line.includes(`caller=${caller} cause=${cause} outcome=${outcome}`)), `${caller} ${cause}\n${logged.join("\n")}`).toBe(true);
   for (const word of ["harbour", "launch", "Sean", "reports", "restaurant"]) expect(logged.join("\n")).not.toContain(word);
 }, 30_000);

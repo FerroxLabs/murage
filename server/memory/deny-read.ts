@@ -18,6 +18,7 @@ import { assertRecallView, recallViewHasScope } from './recall-view.ts';
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { livePassLookup } from "./eligibility-pass.ts";
 import { DENIED_SOURCE } from "./deny.ts";
+import { siblingKeeps } from "./forget-siblings.ts";
 import { threadNo } from "./thread-no.ts";
 import { murageAnchor, murageAnchorOf } from "../murage-anchor.ts";
 import { FOOTPRINT_STAR, memoryRefKey, PENDING_ALL_SCOPES, PENDING_ALL_THREADS, worstVerdict, type BuiltPrompt, type CheckingReason, type DenyReason, type LineageReader, type LineageRef,
@@ -28,6 +29,7 @@ import { accountedPrepare, chargeReleaseWork } from "./release-budget.ts";
 import { createHash } from "node:crypto";
 import { memoVersion } from "./revoke-wake.ts";
 import { prepareWindowSummary, summaryWindow, type PendingTable } from "./window-summary.ts";
+import { QUARANTINE_LOW, quarantineLowTrust } from "./revoke-marker.ts";
 
 const SHOWN: LineageVerdict = Object.freeze({ state: "shown" });
 const withheld = (reason: DenyReason): LineageVerdict => ({ state: "withheld", reason });
@@ -105,15 +107,26 @@ const NOT_AUDIENCE_ONLY = "revoke_id NOT IN (SELECT revoke_id FROM memory_revoke
  * A content reader skips audience-only revokes, and receipt flips not yet committed (those are audience-only too). */
 /** Read raw indexed candidates before audience filtering. Overflow stays held;
  * a LIMIT after the audience predicate could examine the entire backlog. */
-function rawPending(db: DatabaseSync, table: PendingTable, key: string | null): Row[] {
+function rawPending(db: DatabaseSync, table: PendingTable, key: string | null, lateAny = false): Row[] {
   const column = table === "memory_deny_pending" ? "thread_id" : "scope_id";
-  return all(db, `WITH raw AS MATERIALIZED (SELECT since_lsn,revoke_id FROM ${table}${key === null ? "" : ` WHERE ${column}=?`} LIMIT ?) SELECT raw.*,j.started_lsn AS c,j.state AS st,EXISTS(SELECT 1 FROM memory_revoke_audience a WHERE a.revoke_id=raw.revoke_id) AS audience_only FROM raw LEFT JOIN memory_revoke_jobs j ON j.revoke_id=raw.revoke_id`, ...(key === null ? [] : [key]), PENDING_READ_LIMIT + 1);
+  const where = key === null ? "" : ` WHERE ${column}=?`;
+  // held_low: the stored low-water mark of the quarantined jobs' windows on this table (revoke-marker.ts QUARANTINE_LOW: one bindings row
+  // the marker writes in the transaction that quarantines a job and recomputes at a start), read by primary key in this same statement
+  // and memoised with it (the jobs table moves the windows version). So past the limit keyWindows adds the held window with no statement
+  // of its own and no walk of the jobs or the pending rows: per-turn statements AND the work inside them stay the same whatever the
+  // backlog (fence-pending-turn-api R10/R11; Astra/Opus/Fable eaa1ced165 High: no aggregate over the queue on a reader path). The mark
+  // is one low for the whole table, not per key: past the limit a key reads withheld from that low even when the quarantined job has
+  // no row on it (never later than the exact per-key low, so fail closed).
+  const held = `(SELECT json_extract(b.intent,'$.${table === "memory_deny_pending" ? "t" : "s"}') FROM memory_scope_bindings b WHERE b.id='${QUARANTINE_LOW}')`;
+  return all(db, `WITH raw AS MATERIALIZED (SELECT since_lsn,revoke_id${table === "memory_deny_pending" ? ",written_lsn,late_attach,late_hold" : ""} FROM ${table}${where} LIMIT ?) SELECT raw.*,j.started_lsn AS c,j.state AS st,EXISTS(SELECT 1 FROM memory_revoke_audience a WHERE a.revoke_id=raw.revoke_id) AS audience_only,${held} AS held_low${lateAny ? `,EXISTS(${LATE_PROBE_SQL}) AS late_any` : ""} FROM raw LEFT JOIN memory_revoke_jobs j ON j.revoke_id=raw.revoke_id`, ...(key === null ? [] : [key]), PENDING_READ_LIMIT + 1, ...(lateAny ? [key] : []));
 }
 function audienceOnly(db: DatabaseSync, revoke: unknown): boolean {
   return Boolean(one(db, "SELECT 1 AS x FROM memory_revoke_audience WHERE revoke_id=?", Number(revoke)));
 }
 /** One pending window over a thread's generated lines: a line at or after `since` whose turn began before `cap` reads "checking". */
-interface PendingWindow { since: number; cap: number }
+// 1.0.22 revokehealth: `held` marks the window of a quarantined job (revoke-marker.ts JOB_QUARANTINE_AFTER): what it covers reads withheld
+// (deny-range for lines and sessions, scope-deny for memory: the existing reasons), never shown and never "checking", so no turn waits on it.
+interface PendingWindow { since: number; cap: number; held?: true }
 /** Most pending rows read for one key (a thread's own rows, the `*` rows, a scope's); past it the key's summary answers, or everything is held. */
 const PENDING_READ_LIMIT = 256;
 /** "Hold everything": every line from lsn 0, whatever its turn. Today's answer past PENDING_READ_LIMIT rows, and the fallback of every unknown. */
@@ -156,7 +169,11 @@ function keyWindows(db: DatabaseSync, memo: WindowsMemo, table: PendingTable, ke
   if (rows.length > PENDING_READ_LIMIT) {
     // not memoised: a finished build changes the summary without a write to any watched table
     const summary = key === null ? null : summaryWindow(db, table, key);
-    return summary ? [summary] : HOLD_EVERYTHING;
+    const live = summary ? [summary] : HOLD_EVERYTHING;
+    // the summary keeps no quarantine flag: the quarantined jobs' stored low is read with the rows (rawPending's held_low), so a prepared ref still reads it withheld past the limit (Astra 2ba412a2a9)
+    // a start's recompute of the mark still owed after a failure: the mark is not proven, so everything on the key is withheld (fail closed)
+    const held = quarantineLowTrust.unproven ? 0 : num(rows[0].held_low);
+    return held === null ? live : [...live, { since: held, cap: Infinity, held: true }];
   }
   const id = `${content ? "c" : "a"}${table === "memory_deny_pending" ? "t" : "s"}${key === null ? "*" : `=${key}`}`;
   let windows = memo.windows.get(id);
@@ -165,16 +182,16 @@ function keyWindows(db: DatabaseSync, memo: WindowsMemo, table: PendingTable, ke
     for (const row of rows) {
       if (content && Number(row.audience_only)) continue;
       const since = Number(row.since_lsn), cap = num(row.c);
-      made.push({ since, cap: cap === null || row.st === "seeding" || since > cap ? Infinity : cap });
+      made.push({ since, cap: cap === null || row.st === "seeding" || since > cap ? Infinity : cap, ...(row.st === "quarantined" ? { held: true as const } : {}) });
     }
     memo.windows.set(id, windows = made);
   }
   return windows;
 }
 /** The lowest since of the pending rows on one key (null: none this reader counts); past PENDING_READ_LIMIT rows, the summary's, or 0. */
-function pendingLowOf(db: DatabaseSync, table: PendingTable, key: string | null, content: boolean, memo: WindowsMemo = windowsMemo(db)): number | null {
+function pendingLowOf(db: DatabaseSync, table: PendingTable, key: string | null, content: boolean, memo: WindowsMemo = windowsMemo(db), held = false): number | null {
   let low: number | null = null;
-  for (const window of keyWindows(db, memo, table, key, content)) low = low === null ? window.since : Math.min(low, window.since);
+  for (const window of keyWindows(db, memo, table, key, content)) if (Boolean(window.held) === held) low = low === null ? window.since : Math.min(low, window.since);
   return low;
 }
 /** The first queued receipt flip of a thread (audience readers only), once per version. */
@@ -185,11 +202,11 @@ function flippedSince(db: DatabaseSync, memo: WindowsMemo, threadId: string, con
   if (flipped === undefined) { flipped = num(one(db, "SELECT first_lsn FROM memory_receipt_flips WHERE thread_no=? ORDER BY first_lsn LIMIT 1", no)?.first_lsn); memo.flips.set(no, flipped); }
   return flipped;
 }
-function pendingSince(db: DatabaseSync, threadId: string, content: boolean): number | null {
+function pendingSince(db: DatabaseSync, threadId: string, content: boolean, held = false): number | null {
   const memo = windowsMemo(db);
-  const own = pendingLowOf(db, "memory_deny_pending", threadId, content, memo);
-  const every = pendingLowOf(db, "memory_deny_pending", PENDING_ALL_THREADS, content, memo);
-  const flipped = flippedSince(db, memo, threadId, content);
+  const own = pendingLowOf(db, "memory_deny_pending", threadId, content, memo, held);
+  const every = pendingLowOf(db, "memory_deny_pending", PENDING_ALL_THREADS, content, memo, held);
+  const flipped = held ? null : flippedSince(db, memo, threadId, content);
   return [own, every, flipped].reduce<number | null>((low, value) => value === null ? low : low === null ? value : Math.min(low, value), null);
 }
 /** The pending windows over a thread's generated lines (lookupPage): its own rows and the `*` rows, each capped at its revoke's commit
@@ -206,10 +223,60 @@ function pendingWindows(db: DatabaseSync, threadId: string, content: boolean): P
   if (flipped !== null) windows.push({ since: flipped, cap: Infinity });
   return windows;
 }
+/** WARM C-R2 [R2.1-2, R2.2-A2]: the windows the two RETAINED readers use (session verdict, sessionLookup; retained-prefix span,
+ * prefixVerdict), and nothing else. Each row's bound is E(row): Infinity for a seeding job, a row with no job, or a row past its cap with no
+ * written slot (an older build's row: today's rule); the written slot for a row past its cap (a prompt built after the row existed was fenced
+ * by position, whoever wrote the row); max(cap, written slot) for a late-attach row at or before its cap (its protection reaches its write
+ * time); the cap otherwise. The holder is held iff since <= holder.last AND holder.first < E (strict). Line verdicts, replay, display and the
+ * send fence keep pendingWindows (a slot never raises a line window). */
+function sessionWindows(db: DatabaseSync, threadId: string, content: boolean): SessionWindow[] {
+  const windows: SessionWindow[] = [];
+  for (const key of new Set([threadId, PENDING_ALL_THREADS])) {
+    // C-R7 (b')(2) over-limit key: held from 0 with no bound (fail closed), and late when one seek on the partial late index finds a late row;
+    // that seek rides in the same statement as the candidates (late_any), so the statement count never depends on the backlog
+    let rows: Row[];
+    try { rows = rawPending(db, "memory_deny_pending", key, true); } catch { rows = rawPending(db, "memory_deny_pending", key).map(row => ({ ...row, late_any: 1 })); } // a failed probe reads late (retire, never keep)
+    if (rows.length > PENDING_READ_LIMIT) { windows.push({ since: 0, cap: Infinity, late: Number(rows[0]!.late_any) === 1, held: false }); continue; }
+    for (const row of rows) {
+      if (content && Number(row.audience_only)) continue;
+      windows.push({ since: Number(row.since_lsn), cap: sessionBound(row), late: lateRow(row), held: row.st === "quarantined" });
+    }
+  }
+  const no = content ? null : threadNo(db, threadId);
+  const flipped = no === null ? null : num(one(db, "SELECT first_lsn FROM memory_receipt_flips WHERE thread_no=? ORDER BY first_lsn LIMIT 1", no)?.first_lsn);
+  if (flipped !== null) windows.push({ since: flipped, cap: Infinity, late: false, held: false });
+  return windows;
+}
+interface SessionWindow { since: number; cap: number; late: boolean; held: boolean }
+/** WARM r3.5 F2: a row is late iff late_attach = 1 OR late_hold = 1. */
+const lateRow = (row: Row): boolean => Number(row.late_attach ?? 0) === 1 || Number(row.late_hold ?? 0) === 1;
+/** The (b')(2) probe, pinned to the partial late index (its WHERE implies the index predicate), so an over-limit key costs one seek. */
+export const LATE_PROBE_SQL = "SELECT 1 AS x FROM memory_deny_pending INDEXED BY memory_deny_pending_late WHERE thread_id=? AND (late_attach = 1 OR late_hold = 1) LIMIT 1";
+/** The retained readers' verdict over the windows that hold [first, last] (strict on the bound): `late-attach` when ANY live holding window is
+ * late (C-R7 (b')(1)), whatever ordinary windows also hold it; `pending` otherwise; a window of a quarantined job (1.0.22 revokehealth) alone
+ * reads withheld, as pendingWindows does; SHOWN when none holds. */
+function heldVerdict(windows: readonly SessionWindow[], last: number, first: number): LineageVerdict {
+  let live = false, quarantined = false;
+  for (const window of windows) {
+    if (!(window.since <= last && first < window.cap)) continue;
+    if (window.held) { quarantined = true; continue; }
+    if (window.late) return checking("late-attach");
+    live = true;
+  }
+  return live ? checking("pending") : quarantined ? withheld("deny-range") : SHOWN;
+}
+/** E(row) of WARM C-R2, one formula for both retained readers. */
+function sessionBound(row: Row): number {
+  const since = Number(row.since_lsn), cap = num(row.c), written = num(row.written_lsn), late = lateRow(row);
+  if (cap === null || row.st === "seeding") return Infinity;
+  if (since > cap) return written === null ? Infinity : written;
+  if (late) return written === null ? Infinity : Math.max(cap, written);
+  return cap;
+}
 /** A generated line is in a pending window: at or after its since, of a turn begun before its cap (a line with no turn lsn counts from 0). */
-function inPendingWindow(windows: readonly PendingWindow[], line: LineageRow): boolean {
+function inPendingWindow(windows: readonly PendingWindow[], line: LineageRow, held = false): boolean {
   const turnLsn = line.turnLsn ?? 0;
-  return windows.some(window => window.since <= line.lsn && turnLsn < window.cap);
+  return windows.some(window => Boolean(window.held) === held && window.since <= line.lsn && turnLsn < window.cap);
 }
 /** A thread is ready (its lineage is complete) only when the upgrade certificate is ready AND the thread has no ready row of 0 (an import,
  * a restore or a merge marks one: lineage-write.ts markThreadNotReady). A ready row of 1 never makes a thread ready sooner: U1 and U2 are
@@ -355,6 +422,7 @@ function lookupPage(db: DatabaseSync, threadId: string, lines: readonly PageLine
     if (verdict.state === "shown" && unknownRangesFrom !== null && unknownRangesFrom < lin.lsn) verdict = checking("lookup-error");
     if (verdict.state === "shown" && mark !== null && lin.memLsn !== null && lin.memLsn < mark) verdict = withheld("watermark");
     if (verdict.state === "shown") verdict = footprintVerdict(db, lin.footprint, reader, footprints);
+    if (verdict.state !== "withheld" && inPendingWindow(windows, lin, true)) verdict = withheld("deny-range");
     if (verdict.state !== "withheld") {
       if (!ready) verdict = worstVerdict(verdict, checking("thread-not-ready"));
       else if (inPendingWindow(windows, lin)) verdict = worstVerdict(verdict, checking("pending"));
@@ -402,6 +470,16 @@ function scopeDenied(db: DatabaseSync, scopeId: string, memo: MemoryMemo): boole
 }
 /** The lowest since_lsn of a pending revoke covering a memory object of this scope (the scope's rows and the `*` window), or null. When the
  * scope is unknown, any pending scope row counts. */
+/** The same low over quarantined jobs' windows only (held), read only when no live window covers the object; not memoised here (the rows are). */
+function memoryHeldSince(db: DatabaseSync, scopeId: string | null): number | null {
+  const low = (...values: Array<number | null>) => values.reduce<number | null>((a, v) => v === null ? a : a === null ? v : Math.min(a, v), null);
+  const memo = windowsMemo(db);
+  const every = low(pendingLowOf(db, "memory_deny_pending", PENDING_ALL_THREADS, true, memo, true), pendingLowOf(db, "memory_deny_pending_scope", PENDING_ALL_SCOPES, true, memo, true));
+  const scoped = scopeId === null
+    ? (pendingLowOf(db, "memory_deny_pending_scope", null, true, memo, true) !== null || pendingLowOf(db, "memory_deny_pending", null, true, memo, true) !== null ? 0 : null)
+    : pendingLowOf(db, "memory_deny_pending_scope", scopeId, true, memo, true);
+  return low(every, scoped);
+}
 function memoryPendingSince(db: DatabaseSync, scopeId: string | null, memo: MemoryMemo): number | null {
   // the window of a revoke whose flow is not proven narrower: memory_deny_pending('*') and memory_deny_pending_scope('*') (all scopes)
   if (memo.every === undefined) {
@@ -464,7 +542,7 @@ function sourceCreated(db: DatabaseSync, id: string, version: number): number | 
   return stamp && stamp.c !== null && stamp.c !== undefined ? num(stamp.c) : sourceUnstampedBound(db);
 }
 
-function memoryVerdict(db: DatabaseSync, ref: MemoryRef, memo: MemoryMemo, preparedWindow = false): LineageVerdict {
+function memoryVerdict(db: DatabaseSync, ref: MemoryRef, memo: MemoryMemo, preparedWindow = false, settled = false): LineageVerdict {
   const version = ref.version ?? 0;
   const batched = ref.kind === "record" && version ? memo.records.get(memoryRefKey(ref)) : undefined;
   if (batched !== undefined) {
@@ -475,7 +553,7 @@ function memoryVerdict(db: DatabaseSync, ref: MemoryRef, memo: MemoryMemo, prepa
     if (Number(batched.tomb)) return withheld("tombstone");
     const anchored = recordAnchorVerdict(db, ref.id, version, memo);
     if (anchored) return anchored;
-    return memoryScopeVerdict(db, String(batched.scope_id), () => Number(batched.stamped) ? num(batched.stamp) : recordUnstampedBound(db, memo), memo, preparedWindow);
+    return memoryScopeVerdict(db, String(batched.scope_id), () => Number(batched.stamped) ? num(batched.stamp) : recordUnstampedBound(db, memo), memo, preparedWindow, settled);
   }
   // a versioned source read by batchSources: the same facts as the seeks below, decided by the same steps
   const fact = ref.kind === "source" && version ? memo.sources.get(memoryRefKey(ref)) : undefined;
@@ -530,7 +608,11 @@ function memoryVerdict(db: DatabaseSync, ref: MemoryRef, memo: MemoryMemo, prepa
     chargeReleaseWork();
         // only a forget takes the record's supporting sources with it (forget.ts, memory-revocation.ts 'forgotten-supporting-source'):
         // an archive, a correction or a derived mark does not
-        if (one(db, "SELECT 1 AS x FROM memory_tombstones WHERE target_type='record' AND target_id=? AND (revision IS NULL OR revision=?) AND reason='owner-forget' LIMIT 1", String(cite.record_id), Number(cite.record_version))) return withheld("tombstone");
+        // memfinal (MAIN-RULING 2026-11-29T00:45Z (2)): unless a sibling memory keeps the source (forget-siblings.ts): the Forget never ends such
+        // a source, so it is not forgotten with the record while the revoke is in flight either (on a store with a backlog of revokes one is
+        // always in flight, and the sibling was never readable again)
+        if (one(db, "SELECT 1 AS x FROM memory_tombstones WHERE target_type='record' AND target_id=? AND (revision IS NULL OR revision=?) AND reason='owner-forget' LIMIT 1", String(cite.record_id), Number(cite.record_version))
+          && !siblingKeeps(db, String(cite.record_id), null, ref.id)) return withheld("tombstone");
       }
       if (citing.length > SUPPORT_FAN_IN) return checking("pending");
     }
@@ -541,7 +623,7 @@ function memoryVerdict(db: DatabaseSync, ref: MemoryRef, memo: MemoryMemo, prepa
     const lesson = num(row.created_lsn);
     created = () => lesson;
   }
-  return memoryScopeVerdict(db, scopeId, created, memo, preparedWindow);
+  return memoryScopeVerdict(db, scopeId, created, memo, preparedWindow, settled);
 }
 /** One step of the rule 23 walk, one statement per record: the records it was derived from (memory_derivations_child, columns a and b are
  * parent_id and parent_version), then the distinct anchors its evidence cites (columns a and b are thread_id and message_id; many
@@ -622,14 +704,22 @@ function receiptAnchorVerdict(db: DatabaseSync, bundleId: string): LineageVerdic
 }
 /** The scope's deny row, then the pending window: "checking" when since <= the created lsn (unknown = checking). The created lsn is read
  * only when a window covers the scope. */
-function memoryScopeVerdict(db: DatabaseSync, scopeId: string | null, createdLsn: () => number | null, memo: MemoryMemo, preparedWindow = false): LineageVerdict {
+function memoryScopeVerdict(db: DatabaseSync, scopeId: string | null, createdLsn: () => number | null, memo: MemoryMemo, preparedWindow = false, settled = false): LineageVerdict {
   if (scopeId !== null && scopeDenied(db, scopeId, memo)) return withheld("scope-deny");
-  if (preparedWindow) return SHOWN;
-  const since = memoryPendingSince(db, scopeId, memo);
-  if (since === null) return SHOWN;
+  // the prepared exception covers the live pending window only: a quarantined job's window (held) reads withheld for a prepared ref too
+  // (Astra bba372e201: it returned shown before the held check, so the send fence released what the quarantine hides)
+  const since = preparedWindow ? null : memoryPendingSince(db, scopeId, memo);
+  if (since !== null) {
+    const created = createdLsn();
+    if (created === null || since <= created) return checking("pending");
+  }
+  // the owner's own turn (LineageReader.settled, MAIN-RULING D2) reads the durable deny rows only: scopeDenied above is that row, so no
+  // quarantine window of a job still being ended (or the table-wide low past the read limit) withholds it; a prepared send-fence ref keeps the hold
+  if (settled) return SHOWN;
+  const held = memoryHeldSince(db, scopeId);
+  if (held === null) return SHOWN;
   const created = createdLsn();
-  if (created === null || since <= created) return checking("pending");
-  return SHOWN;
+  return created === null || held <= created ? withheld("scope-deny") : SHOWN;
 }
 /** Reads every versioned record ref in one statement: a primary-key seek, one deny_memory seek, one tombstone seek and one stamp seek
  * (memory_record_lsn, the version's created lsn) per ref. */
@@ -697,7 +787,7 @@ function lookupMemory(db: DatabaseSync, refs: readonly MemoryRef[], reader: Line
     chargeReleaseWork();
     const key = memoryRefKey(ref);
     if (out.has(key)) continue;
-    try { out.set(key, memoryVerdict(db, ref, memo, settled || preparedKeys?.has(key) === true)); }
+    try { out.set(key, memoryVerdict(db, ref, memo, settled || preparedKeys?.has(key) === true, settled)); }
     catch { out.set(key, checking("lookup-error")); }
   }
   return out;
@@ -777,8 +867,7 @@ export function sessionLookup(db: DatabaseSync, session: SessionKey, reader: Lin
       if (heldSpanRevoked(db, threadId, first, last, content)) return withheld("deny-session");
       return SHOWN;
     }
-    if (pendingWindows(db, threadId, content).some(window => window.since <= last && first < window.cap)) return checking("pending");
-    return SHOWN;
+    return heldVerdict(sessionWindows(db, threadId, content), last, first);
   } catch { return checking("lookup-error"); }
 }
 
@@ -900,10 +989,12 @@ function prefixVerdict(db: DatabaseSync, ref: Extract<LineageRef, { kind: "prefi
   // Without both bounds the legacy wholesale rule below remains fail closed.
   if (ref.heldFrom !== undefined && bound !== undefined) {
     if (!Number.isSafeInteger(ref.heldFrom) || !Number.isSafeInteger(bound) || ref.heldFrom > bound) return checking("no-lineage");
-    return pendingWindows(db, threadId, content).some(window => window.since <= bound && ref.heldFrom! < window.cap) ? checking("pending") : SHOWN;
+    return heldVerdict(sessionWindows(db, threadId, content), bound, ref.heldFrom);
   }
   const since = pendingSince(db, threadId, content);
   if (since !== null && (bound === undefined || since <= bound)) return checking("pending");
+  const held = pendingSince(db, threadId, content, true);
+  if (held !== null && (bound === undefined || held <= bound)) return withheld("deny-range");
   return SHOWN;
 }
 /** 1.0.21 cause1 (MAIN ruling (a)): a receipt row whose cited versions are not two arrays of well-formed entries ({id, version} records,

@@ -441,6 +441,36 @@ it("claimed_fallback_shares_data_hold_and_inventory_keeps_its_scope", async () =
   expect(f.hits).toHaveLength(2);
 });
 
+// q1025-connlost (MAIN-RULING 12-03 :14243): a /health that gets no answer on a slow link holds only the next probe.
+const noAnswer = () => { throw new DOMException("The operation was aborted due to timeout", "TimeoutError"); };
+it("health_no_answer_holds_only_the_next_probe_never_data_or_inventory", async () => {
+  const f = fixture({ transport: url => new URL(url).pathname === "/health" ? noAnswer() : Response.json({}) });
+  await expect(f.request({ operation: "broker", url: `${origin}/health` })).rejects.toThrow();
+  expect(await f.request({ operation: "broker", url: `${origin}/health` })).toMatchObject({ outcome: "held", attempted: false });
+  expect((await f.request({ operation: "broker", url: `${origin}/v1/mcp`, init: { method: "POST" } })).attempted).toBe(true);
+  expect((await f.request({ operation: "broker", url: `${origin}/v1/connectors/connected` })).attempted).toBe(true);
+  expect(f.authority.inspect().retryAt).toBeUndefined();
+});
+it("health_no_answer_never_lifts_an_answered_health_503_hold", async () => {
+  const pending = [];
+  const f = fixture({ transport: url => new URL(url).pathname === "/health" ? new Promise((resolve, reject) => pending.push({ resolve, reject })) : Response.json({}) });
+  const answered = f.request({ operation: "broker", url: `${origin}/health` });
+  const silent = f.request({ operation: "broker", url: `${origin}/health` });
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+  pending[0].resolve(Response.json({}, { status: 503 })); await answered;
+  pending[1].reject(new DOMException("The operation was aborted due to timeout", "TimeoutError")); await silent.catch(() => {});
+  expect(await f.request({ operation: "broker", url: `${origin}/v1/mcp`, init: { method: "POST" } })).toMatchObject({ outcome: "held", attempted: false });
+});
+
+it("health_no_answer_hold_is_never_persisted_so_a_restart_probes_again", async () => {
+  let rows = [];
+  const store = { load: () => rows, save: value => { rows = structuredClone(value); } };
+  const f = fixture({ store, transport: url => new URL(url).pathname === "/health" ? noAnswer() : Response.json({}) });
+  await expect(f.request({ operation: "broker", url: `${origin}/health` })).rejects.toThrow();
+  const restarted = fixture({ store });
+  expect(await restarted.request({ operation: "broker", url: `${origin}/health` })).toMatchObject({ attempted: true });
+});
+
 it("failed_preparation_write_never_marks_identity_prepared", async () => {
   let credentials = { ...initial }, fail = true;
   const f = fixture({ prepareLegacy: true, dependencies: {

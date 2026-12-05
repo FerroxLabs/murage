@@ -407,13 +407,15 @@ describe("agents-proxy MCP surface", () => {
       "move_bot",
       "set_team_lead",
       "create_bot",
-      "request_browser_connection",
+      // W3 (DESIGN-JOURNEY-1024 section 6): request_browser_connection is no longer a bot tool (base: listed here; RED at this toEqual).
       "ask_user",
       "show_widget",
       "update_widget",
       "request_credential",
       "add_mcp_server",
       "list_routines",
+      "search_library",
+      "propose_library_add",
       "propose_routine",
       "propose_routine_action",
       "propose_outcome",
@@ -809,7 +811,7 @@ describe("agents-proxy MCP surface", () => {
     expect(lastAuth).toBe(`Bearer ${TOKEN}`);
   });
 
-  it("ask_bot forwards sender + depth and returns the reply", async () => {
+  it("ask_bot forwards the sender (no depth: the harness reads it from the token record) and returns the reply", async () => {
     askResponse = { botName: "Helper", text: "hi from helper" };
     const res = await callTool("ask_bot", { bot_id: "bot-helper", message: "ping" });
     expect(res.result.content[0].text).toContain("Helper replied:");
@@ -819,8 +821,9 @@ describe("agents-proxy MCP surface", () => {
       fromThreadId: "thread-asker-routine",
       toBotId: "bot-helper",
       message: "ping",
-      depth: 0,
     });
+    // depth is read from the token record (L2W #5768): the proxy sends none
+    expect(lastAskBody).not.toHaveProperty("depth");
   });
 
   it("renders a busy peer as a clean answer, not an error", async () => {
@@ -891,8 +894,8 @@ describe("agents-proxy MCP surface", () => {
       toBotId: "bot-helper",
       message: "take this",
       reason: "follow-up",
-      depth: 0,
     });
+    expect(lastDelegateBody).not.toHaveProperty("depth");
   });
 
   it("returns queue refusal guidance to the agent as a tool error", async () => {
@@ -1523,5 +1526,38 @@ describe("agents-proxy MCP surface", () => {
     expect(missingTarget.result.isError).toBe(true);
     expect(missingTarget.result.content[0].text).toContain("needs skill_name");
     expect(lastSkillStageBody).toBeNull();
+  });
+});
+
+// Q1024-CONCIERGE (GAPCHECK-1024-RELEASE row 21): murage_help, called through the spawned proxy exactly as an engine calls it, knows 1.0.24 Automatic mode.
+describe("murage_help answers Automatic mode (1.0.24)", () => {
+  it.each([
+    "What does Automatic mean in Murage and is it the default for my new bots?",
+    "How do I make my bot ask me before every action?",
+    "What permission levels can I pick, and what are they called?",
+    "I upgraded from an older version. Will my bots suddenly stop asking permission?",
+  ])("ranks the Automatic record first: %s", async (question) => {
+    const res = await callTool("murage_help", { question });
+    const data = JSON.parse(res.result.content[0].text);
+    expect(data.results[0].title).toBe("Automatic mode and Ask first");
+    expect(data.results[0].text).toContain("Ask first");
+    expect(data.results[0].text).toContain("keeps every bot's level");
+  });
+});
+
+// Q1024-CONCIERGE round 3: murage_help through the spawned proxy for the five other stale answers.
+describe("murage_help answers the 1.0.24 stale questions", () => {
+  it.each([
+    ["Which Fuigo version does Murage bundle?", "Which Fuigo version Murage bundles", "Fuigo 1.0.50"],
+    ["What happens if a bot cannot reach its memory?", "A bot cannot reach its memory", "remembered context left out"],
+    ["Where do I find what's new in this version?", "Find What's new", "About & help"],
+    ["How do I connect a model provider?", "Connect a model provider", "Sign in with Flux Router"],
+    ["How do I set up Murage on my phone?", "Set up Murage on your phone", "QR code"],
+    ["What is the Needs you list in the sidebar?", "The Needs you list", "Approve all"],
+  ])("ranks the record first: %s", async (question, title, fact) => {
+    const res = await callTool("murage_help", { question });
+    const data = JSON.parse(res.result.content[0].text);
+    expect(data.results[0].title).toBe(title);
+    expect(data.results[0].text).toContain(fact);
   });
 });

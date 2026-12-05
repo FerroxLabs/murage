@@ -38,7 +38,7 @@ const answer = (threadId: string, id: string) => {
   return store.patchMessage(threadId, id, { card: { ...row.card!, answered: "allow" } } as never);
 };
 const ids = (list: Array<{ requestId: string }>) => list.map((c) => c.requestId);
-const preview = (threadId: string, requestIds: string[], deps: ThreadDeps = storeDeps(store), batches = new ApproveAllBatches({ now: () => 1000 })) =>
+const preview = (threadId: string, requestIds: string[], deps: ThreadDeps = storeDeps(store), batches = new ApproveAllBatches()) =>
   ({ out: buildThreadPreview(deps, batches, SURFACE, threadId, requestIds), batches });
 let T: string;
 let U: string;
@@ -285,7 +285,7 @@ describe("completeness (V1, W1, W2, X2) on the real store", () => {
 
 describe("batch scope and apply (U3)", () => {
   it("S7: create(surface, deviceId, [A@T, D@U], 'thread:T') then open([D]) -> bad_selection and open([A]) -> ok", () => {
-    const batches = new ApproveAllBatches({ now: () => 1000 });
+    const batches = new ApproveAllBatches();
     const made = batches.create("desktop", null, [{ threadId: "T", requestId: "A", digest: "d1" }, { threadId: "U", requestId: "D", digest: "d2" }], "thread:T");
     expect(made.scope).toBe("thread:T");
     expect(batches.open(made.batchId, "desktop", ["D"])).toEqual({ ok: false, code: "bad_selection" });
@@ -294,26 +294,23 @@ describe("batch scope and apply (U3)", () => {
   });
 
   it("an unscoped (Inbox) batch still ticks cards across threads (S9)", () => {
-    const batches = new ApproveAllBatches({ now: () => 1000 });
+    const batches = new ApproveAllBatches();
     const made = batches.create("desktop", null, [{ threadId: "T", requestId: "A", digest: "d1" }, { threadId: "U", requestId: "D", digest: "d2" }]);
     expect(made.scope).toBeUndefined();
     expect(batches.open(made.batchId, "desktop", ["A", "D"])).toMatchObject({ ok: true });
   });
 
-  it("S14: an expired thread batch and a reused one are refused", () => {
-    let now = 1000;
-    const batches = new ApproveAllBatches({ now: () => now });
+  // L1 kill-batchttl: the 2-minute expiry is deleted (each card is re-checked by digest at apply); a reused batch is still refused
+  it("S14: a reused thread batch is refused", () => {
+    const batches = new ApproveAllBatches();
     const made = batches.create("desktop", null, [{ threadId: "T", requestId: "A", digest: "d" }], "thread:T");
     expect(batches.open(made.batchId, "app:other", ["A"])).toEqual({ ok: false, code: "batch_unknown" });
     batches.burn(made.batchId);
     expect(batches.open(made.batchId, "desktop", ["A"])).toEqual({ ok: false, code: "batch_used" });
-    const second = batches.create("desktop", null, [{ threadId: "T", requestId: "A", digest: "d" }], "thread:T");
-    now += 200_000;
-    expect(batches.open(second.batchId, "desktop", ["A"])).toEqual({ ok: false, code: "batch_unknown" });
   });
 
   it("S13: access revoked between preview and apply: the thread is no longer in the caller's door's threads", () => {
-    const batches = new ApproveAllBatches({ now: () => 1000 });
+    const batches = new ApproveAllBatches();
     const thread = batches.create("desktop", null, [{ threadId: "T", requestId: "A", digest: "d" }], "thread:T");
     const screen = batches.create("desktop", null, [{ threadId: "T", requestId: "A", digest: "d" }]);
     const visible = [{ threadId: "T" }, { threadId: "V" }] as never;
@@ -372,7 +369,7 @@ it("M4: a real unloaded thread rebuilds its missing card index before previewing
   const deps = storeDeps(unloaded);
   expect(deps.openRows(T).complete).toBe(false);
   expect(deps.lookup(T, ["upgrade-old"]).unknown).toBe(true);
-  const batches = new ApproveAllBatches({ now: Date.now });
+  const batches = new ApproveAllBatches();
   let out = buildThreadPreview(deps, batches, SURFACE, T, ["upgrade-old"]);
   for (let attempt = 0; out.status === 503 && attempt < 10; attempt++) {
     expect(out.body).toMatchObject({ code: "preview_unavailable" });

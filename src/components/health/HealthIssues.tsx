@@ -40,6 +40,37 @@ export async function readHealthIssues(state: "open" | "resolved", signal?: Abor
   }
 }
 
+/** The most pages the snapshot reads: at most 256 issue rows of a few hundred bytes each, so 12 pages of up to 64 KiB hold them; more is read as unavailable, never as a shorter list. */
+export const HEALTH_ISSUE_PAGES = 12;
+
+/** The same read for the Health snapshot: also the store revision, which every page must agree on (a page that moved
+ * on is read again from the top, then fails as a 409, so the snapshot never mixes two moments). */
+export async function readHealthIssuesAt(state: "open" | "resolved", signal?: AbortSignal, read: typeof api = api): Promise<{ items: HealthIssue[]; storeRevision: number }> {
+  for (let attempt = 0; ; attempt++) {
+    const items: HealthIssue[] = [];
+    let after: string | null = null;
+    let storeRevision: number | null = null;
+    try {
+      for (let page = 0; page < HEALTH_ISSUE_PAGES; page++) {
+        const params: URLSearchParams = new URLSearchParams({ state, limit: "50" });
+        if (after) params.set("after", after);
+        const answer = await read(`/api/sentinel/issues?${params}`, { signal }) as HealthIssuesResponse;
+        if (!answer.ok) throw new Error(answer.reason);
+        if (storeRevision !== null && answer.storeRevision !== storeRevision) throw Object.assign(new Error("refresh"), { status: 409 });
+        storeRevision = answer.storeRevision;
+        items.push(...answer.items);
+        after = answer.next;
+        if (!after) break;
+      }
+      // A list that still has a continuation is a prefix, never the whole: the snapshot must not certify an all-clear on it.
+      if (after) throw new Error("incomplete");
+      return { items, storeRevision: storeRevision ?? 0 };
+    } catch (cause) {
+      if ((cause as { status?: number })?.status !== 409 || attempt >= 2) throw cause;
+    }
+  }
+}
+
 /** The issues as the owner sees them: an issue shown under another issue's line (presentedBy) adds no line. */
 export const healthFolds = (issues: readonly HealthIssue[]): HealthFold<HealthIssue>[] => foldHealthRows(issues.filter((issue) => !issue.presentedBy));
 
@@ -79,12 +110,6 @@ export function deletionMattersKey(note: { lines?: OwedLine[] } | null | undefin
   return waiting === owed.length ? "ux.l2b.health.issue.deletion.mattersUpdate" : "ux.l2b.health.issue.deletion.mattersSomeUpdate";
 }
 
-/** The engines holding things up, by name: the record clears once they have been closed for one attempt. */
-export function deletionHolders(note: { lines?: OwedLine[] } | null | undefined): string {
-  const names = [...new Set((note?.lines ?? []).filter((line) => line.tryAgain && line.byItself && line.label).map((line) => line.label!))];
-  return names.length <= 1 ? names[0] ?? "" : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
-}
-
 /** What is left of deleted conversations, in Murage's own words, and Try again now while a retry can change something. */
 function DeletionState({ fold, onChanged }: { fold: HealthFold<HealthIssue>; onChanged?: () => void }) {
   const { state, dispatch } = useStore();
@@ -94,7 +119,6 @@ function DeletionState({ fold, onChanged }: { fold: HealthFold<HealthIssue>; onC
   const lines = owedSettingsLines(state.owedNote);
   const canRetry = deletionCanRetry(state.owedNote, desktop === true);
   const { pending, oldestHours } = deletionFigures(fold.rows);
-  const holders = deletionHolders(state.owedNote);
   const retry = async () => {
     setBusy(true); setSaid(null);
     try {
@@ -108,7 +132,6 @@ function DeletionState({ fold, onChanged }: { fold: HealthFold<HealthIssue>; onC
     {lines.length > 0
       ? <ul className="mt-2 space-y-1 text-ink-secondary">{lines.map((line) => <li key={line}>{line}</li>)}</ul>
       : pending > 0 && state.owedRev === 0 && <p className="mt-2 text-ink-secondary">{oldestHours === null ? t("ux.l2b.health.deletion.pendingNoAge", { n: pending }) : t("ux.l2b.health.deletion.pending", { n: pending, age: durationLabel(oldestHours * 3_600_000) })}</p>}
-    {holders && <p className="mt-2 text-ink">{t("ux.l2b.health.deletion.holding", { engines: holders })}</p>}
     {canRetry && <div className="mt-3"><button type="button" className={button} disabled={busy} onClick={() => void retry()}>{busy ? t("ux.l2b.health.deletion.trying") : t("ux.l2b.health.deletion.retry")}</button></div>}
     {said && <p role="status" className="mt-2 text-ink-secondary">{said}</p>}
   </>;
