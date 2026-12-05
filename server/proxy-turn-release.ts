@@ -130,6 +130,9 @@ export async function learnProxyOwnerTurn(role: string): Promise<boolean> {
 /** A spawned entry that holds a resource of its own (a broker socket) lets the release close it:
  * an open handle there would keep the sealed process alive after the release has closed. */
 export function onProxyReleaseClose(hook: () => void): void { closeHooks.push(hook); }
+const inputEnders = new Map<string, () => void>();
+/** The entry's own input-closed step for a stop by signal: the release seals exactly as on stdin end, so the final receipt follows the seal. */
+export function proxyInputClosed(role: string): void { inputEnders.get(role)?.(); }
 export function processProxyRelease(role: string) {
   const existing = processReleases.get(role);
   if (existing) return existing;
@@ -195,7 +198,10 @@ export function processProxyRelease(role: string) {
     if (!pending) { lost("ipc-unknown-ack"); return; }
     acknowledgements.delete(ack.sequence!); pending.resolve();
   });
-  process.once("disconnect", () => lost("disconnect")); process.stdin.once("end", () => { stdinEnded = true; lost("stdin-end"); }); process.stdout.once("error", () => lost("stdout-error"));
+  // One input-closed step: stdin end, or an entry that was told to stop (proxyInputClosed). The first one seals.
+  const inputEnded = () => { if (stdinEnded) return; stdinEnded = true; lost("stdin-end"); };
+  inputEnders.set(role, inputEnded);
+  process.once("disconnect", () => lost("disconnect")); process.stdin.once("end", inputEnded); process.stdout.once("error", () => lost("stdout-error"));
   processReleases.set(role, release);
   return release;
 }

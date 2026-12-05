@@ -1,6 +1,6 @@
 import "../shared/win-hide-child-process.mjs";
 import {exitWithChildIoReceipt} from "./io-child-receipts.ts";
-import { learnProxyOwnerTurn, onProxyReleaseClose, sendProxyFrame, proxyOwnerTurn, proxyTransportLost, reserveProxyUpstream, processProxyRelease } from "./proxy-turn-release.ts";
+import { learnProxyOwnerTurn, onProxyReleaseClose, proxyInputClosed, sendProxyFrame, proxyOwnerTurn, proxyTransportLost, reserveProxyUpstream, processProxyRelease } from "./proxy-turn-release.ts";
 import { OVERSIZE_PERMISSION_ANSWER_LINE, OVERSIZE_PERMISSION_ASK_LINE, OWNER_ENVELOPE_MAX, OWNER_ITEM_MAX, SNIFF_BYTES, itemCap } from "./owner-turn-caps.ts";
 // permission-proxy — the MCP stdio server the claude CLI spawns for
 // --permission-prompt-tool (ported from agentcal's runPermissionProxy;
@@ -291,4 +291,8 @@ process.stdin.on("data", (chunk) => {
     }
   }
 });
-process.stdin.on("end", () => void exitWithChildIoReceipt(0));
+// Input closed and SIGTERM (the engine's turn-end process-group stop) leave by the same path, as computer-proxy.ts does: the
+// turn-release seal (the release's own input-closed step), then the final write receipt, then exit 0. process.on, never once: the io-proxy launcher forwards a second SIGTERM.
+const inputClosed = () => { proxyInputClosed("permission"); void exitWithChildIoReceipt(0); };
+process.stdin.on("end", inputClosed);
+process.on("SIGTERM", inputClosed);

@@ -914,7 +914,11 @@ function main(): void {
       proxyTransportLost("remoteMcp", "handle");
     });
   });
-  input.on("close", () => void exitWithChildIoReceipt(0));
+  // Input closed and SIGTERM (the engine's turn-end process-group stop) leave by the same path, as computer-proxy.ts does: the
+  // final write receipt, then exit 0. process.on, never once: the io-proxy launcher forwards a second SIGTERM.
+  const inputClosed = () => void exitWithChildIoReceipt(0);
+  input.on("close", inputClosed);
+  process.on("SIGTERM", inputClosed);
 }
 
 // The interleaving test imports the machine alone, by setting this mark first. Everything else runs the process.

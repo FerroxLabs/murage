@@ -282,7 +282,9 @@ it("T13 includes the exact shm region formula in a single-frame grant",()=>{
   const offset=statSync(file+"-wal").size,p=api.ioGrantSnapshot().pageSize;
   const span=(off:number,n:number)=>(Math.ceil((off+n)/p)-Math.floor(off/p))*p;
   grant(()=>db.exec("INSERT INTO t VALUES(1)"),db);
-  expect(api.ioGrantSnapshot().usedBytes,"T13 WAL header, payload and shm have one currency").toBe(span(offset,24)+span(offset+24,4096)+shmCharge(1));
+  // b34race B1 (_small/b34race-DESIGN.md rev1): "within one grant, a file's OS page is charged the first time a write touches it", so
+  // the header and the payload are charged as their union, no longer as two spans that both pay the page they share.
+  expect(api.ioGrantSnapshot().usedBytes,"T13 WAL header, payload and shm have one currency").toBe(span(offset,24+4096)+shmCharge(1));
  }finally{db.close();}
 });
 it("A4 native grant page size comes from runtime sysconf",()=>{

@@ -1853,13 +1853,13 @@ export function instrumentDatabase(db: DatabaseSync, budget: IoBudget = ioBudget
     // 1.0.24 catchup: except the family holding the minute's one relief grant (admit serves it from the grant only)
     // Q13: and owed owner learning, which admit holds to the idle byte allowance
     if(!budget.captureForeground()&&!budget.owedLearning()&&budget.idleQuiet()&&budget.bgReliefGrantRoom()<=0)throw budget.idleRefusal();
-    // An owed capture reserves its copy at the exact per-frame bound: the meter charges every WAL frame at least one OS page
-    // of header plus its page span, and the frame owes one page span of copy. Other writers keep the half split.
-    const room=budget.backgroundRoom(),osPage=ioGrantSnapshot().pageSize,copy=Math.ceil(sqlitePage/osPage)*osPage,frame=osPage+copy;
-    const capture=current==="memory-capture";
-    const cap=Math.min(capture?Math.floor(room*frame/(frame+copy)):Math.floor(room/2),1024*1024);
-    const ticket=cap>=commitCeiling(1,sqlitePage,osPage)?budget.admit(current==="memory-boot-recovery"?"BOOT_RECOVERY":"BG",cap,wal?(capture?Math.floor(cap/frame)*copy:cap):0):null;
-    if(b34GrantDiag-->0)console.error(`[b34diag] grant src=${String(current)} room=${room} cap=${cap} ceiling=${commitCeiling(1,sqlitePage,osPage)} osPage=${osPage} sqlitePage=${sqlitePage} frame=${frame} ticket=${Boolean(ticket)} idle=${String(budget.admissionIdle())} owed=${String(budget.owedLearning())} fg=${String(budget.captureForeground())}`);
+    // One split for every source (b34race B2): the meter charges every page of a grant once and never less than the bytes
+    // written, so a transaction within cap holds at most cap/w frames of w = page + 24-byte header, each owing one page span
+    // of copy. The same frames are admitted on 4 KiB and 16 KiB OS pages.
+    const room=budget.backgroundRoom(),osPage=ioGrantSnapshot().pageSize,copy=Math.ceil(sqlitePage/osPage)*osPage,w=sqlitePage+24;
+    const cap=Math.min(Math.floor(room*w/(w+copy)),1024*1024);
+    const ticket=cap>=commitCeiling(1,sqlitePage,osPage)?budget.admit(current==="memory-boot-recovery"?"BOOT_RECOVERY":"BG",cap,wal?Math.floor(cap/w)*copy:0):null;
+    if(b34GrantDiag-->0)console.error(`[b34diag] grant src=${String(current)} room=${room} cap=${cap} ceiling=${commitCeiling(1,sqlitePage,osPage)} osPage=${osPage} sqlitePage=${sqlitePage} w=${w} ticket=${Boolean(ticket)} idle=${String(budget.admissionIdle())} owed=${String(budget.owedLearning())} fg=${String(budget.captureForeground())} ledger=${JSON.stringify(budget.admissionState())}`);
     if(!ticket){if(cap<commitCeiling(1,sqlitePage,osPage))budget.noteBgRefusal();throw budget.refusalRetry();}
     beforeMark=wal?.()??null;
     try{

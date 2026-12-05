@@ -242,4 +242,8 @@ lines.on("line", line => {
   const req = catalog.observeRequest(message);
   void req.published.then(() => handleMessage(message, req)).catch(() => rpcError(req, message.id ?? null, -32603, "Memory proxy error"));
 });
-lines.on("close", () => void exitWithChildIoReceipt(0));
+// Input closed and SIGTERM (the engine's turn-end process-group stop) leave by the same path, as computer-proxy.ts does: the
+// final write receipt, then exit 0. process.on, never once: the io-proxy launcher forwards a second SIGTERM.
+const inputClosed = () => void exitWithChildIoReceipt(0);
+lines.on("close", inputClosed);
+process.on("SIGTERM", inputClosed);
