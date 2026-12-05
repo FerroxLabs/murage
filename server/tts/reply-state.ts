@@ -262,8 +262,20 @@ export class ReplyState {
       });
     } catch { this.quarantine(threadId); throw new SpeechRefusal(503, "durable_stop_failed"); }
   }
+  private recoveryTimer?: NodeJS.Timeout;
+  /** The recovery clock runs only while a thread is quarantined: a quarantine arms it, an empty set lets it lapse. */
+  private armRecovery(): void {
+    if (this.recoveryTimer) return;
+    this.recoveryTimer = setTimeout(() => {
+      this.recoveryTimer = undefined;
+      this.recoverPending();
+      if (this.quarantined.size) this.armRecovery();
+    }, 1000);
+    this.recoveryTimer.unref();
+  }
   private quarantine(threadId: string): void {
     this.quarantined.add(threadId);
+    this.armRecovery();
     for (const [sessionId, listener] of this.listening) if (listener.threadId === threadId) {
       this.revoked.add(sessionId);
       this.abortWhere(job => job.sessionId === sessionId);
@@ -273,7 +285,10 @@ export class ReplyState {
     }
     this.abortWhere(job => job.threadId === threadId);
   }
-  /** Only the coordinator recovery clock calls this; reconnect never clears quarantine. */
+  /** True while the thread's speech is closed because a durable stop met a held lock and its recovery has not committed yet. */
+  recovering(threadId: string): boolean { return this.ready && this.quarantined.has(threadId); }
+  /** The recovery clock (armRecovery) calls this; reconnect never clears quarantine. An owner send that met the quarantine on the idle
+   * room's start path runs recover() in the owner write line (1.0.25 q1025-settlecrash, MAIN-RULING :14298, :14355). */
   recoverPending(): void {
     let attempted = 0;
     for (const threadId of this.quarantined) {

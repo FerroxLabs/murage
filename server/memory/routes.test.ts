@@ -24,7 +24,7 @@ import { stageResultProvenance } from "../consuming-turn-response.ts";
 
 afterEach(()=>setMemoryCaptureRoster(null));
 beforeEach(()=>{closeDatabase();removeTempDirSync(DATA_DIR);mkdirSync(DATA_DIR,{recursive:true});});
-function fixture(){
+function fixture(notOwnerAudience=false){
   const roster={bots:[{id:"bot",threadId:"thread"},{id:"other",threadId:"private"}],groups:[]};
   setMemoryCaptureRoster(()=>roster);reconcileMemoryRoster(roster);setMemoryMode("capture");
   appendMessage("thread",{id:"m",at:1,role:"user",origin:"desktop",kind:"text",text:"Verified source note"});
@@ -32,7 +32,7 @@ function fixture(){
   setMemoryMode("active");
   const record=database().prepare("SELECT id FROM memory_records").get()!;
   const registry=new InternalCapabilities();registry.begin("bot","thread","generation");
-  const token=registry.mint({botId:"bot",threadId:"thread",generation:"generation",depth:99,kind:"memory",skillAuthoring:false});
+  const token=registry.mint({botId:"bot",threadId:"thread",generation:"generation",depth:99,kind:"memory",skillAuthoring:false,...notOwnerAudience?{notOwnerAudience:true as const}:{}});
   const context=memoryAccess(registry,registry.resolve(`Bearer ${token}`)!,()=>roster);
   const bridge={search:async()=>({hits:[],vectorRows:0})};
   const evidence=[{sourceId:work.sourceId,revision:1,startByte:0,endByte:Buffer.byteLength(work.text)}];
@@ -135,13 +135,13 @@ it('C7 close lesson saves a bot-scoped candidate backed by the project, without 
   const access=memoryAccess(registry,registry.resolve(`Bearer ${token}`)!,()=>roster);
   const evidence=[{sourceId:'project-evidence',revision:1,startByte:0,endByte:Buffer.byteLength('Project closed: what I learned')}];
   const body={text:'Project closed: what I learned',evidence,idempotencyKey:'close-lesson',claimType:'owner-statement'};
-  // R7-9: the lesson path refuses evidence whose capture is still pending, as every other save does
-  await expect(memoryAgentRoute('/api/internal/memory/save',body,access,{search:async()=>({hits:[],vectorRows:0})},undefined,null,{executingRequestId:requestId})).rejects.toThrow('Source capture is still pending. Try saving this memory again after capture finishes.');
-  expect(Number(database().prepare("SELECT COUNT(*) AS n FROM memory_records").get()!.n)).toBe(0);
-  for(let job=claimMemoryJob('fixture');job;job=claimMemoryJob('fixture'))publishMemoryWork(job,'fixture',captureWork(job));
+  // MEMSAVE-1024 (was R7-9, which pinned the refusal "Source capture is still pending..." here): the lesson path runs the same
+  // capture step every other save runs, and a capture that is only waiting never refuses the save: the cited source is captured now.
+  expect(database().prepare("SELECT status FROM memory_jobs WHERE source_id='project-evidence' AND stage='capture'").get()).toEqual({status:'pending'});
   const result=await memoryAgentRoute('/api/internal/memory/save',body,access,{search:async()=>({hits:[],vectorRows:0})},undefined,null,{executingRequestId:requestId}) as {candidateId:string};
   expect(database().prepare('SELECT s.kind,s.owner_key,r.state FROM memory_records r JOIN memory_scopes s ON s.id=r.scope_id WHERE r.id=?').get(result.candidateId)).toEqual({kind:'bot',owner_key:'bot',state:'candidate'});
   expect(database().prepare('SELECT source_id FROM memory_evidence WHERE record_id=?').all(result.candidateId)).toEqual([{source_id:'project-evidence'}]);
+  expect(database().prepare("SELECT status FROM memory_jobs WHERE source_id='project-evidence' AND stage='capture'").get()).toEqual({status:'complete'});
   expect(await memoryAgentRoute('/api/internal/memory/save',body,access,{search:async()=>({hits:[],vectorRows:0})},undefined,null,{executingRequestId:requestId})).toMatchObject({candidateId:result.candidateId,state:'candidate'});
   // R5: a Reopen while the lesson body is read revokes the lesson path; the save never
   // falls through to an ordinary grounded (project-scoped, possibly active) save.
@@ -249,14 +249,16 @@ it.each(["owner-statement","procedure"])("refuses owner invitations on %s saves 
  await expect(memoryAgentRoute("/api/internal/memory/save",{text:"Verified source note",evidence:f.evidence,ownerInvitation:{sourceId:"wrong-invitation",revision:1,startByte:0,endByte:Buffer.byteLength("Please invent a character.")},idempotencyKey:"wrong-invitation",claimType},f.context,f.bridge)).rejects.toThrow("Owner invitations can only support character canon.");
  expect(database().prepare("SELECT count(*) n FROM memory_records WHERE state='candidate'").get()?.n).toBe(0);
 });
-it("refuses a save before capture completes, then activates the same request after capture",async()=>{
+// MEMSAVE-1024: this case pinned the field refusal ("Source capture is still pending. Try saving this memory again after capture
+// finishes.", then a second request). A save never waits on the capture queue now; the full table is memsave-pending-capture-1024.test.ts.
+it("saves on the first request while the cited capture is still pending, and the repeat is the same memory",async()=>{
  const f=fixture(),db=database(),text="I prefer tea.";
  captureSource(db,{id:"pending-capture",threadId:"thread",origin:{kind:"attended"},kind:"text",speaker:"owner",outcome:"recorded",text});
  const input={text,evidence:[{sourceId:"pending-capture",revision:1,startByte:0,endByte:Buffer.byteLength(text)}],claimType:"owner-statement",idempotencyKey:"pending-capture"};
- await expect(memoryAgentRoute("/api/internal/memory/save",input,f.context,f.bridge)).rejects.toThrow("Source capture is still pending. Try saving this memory again after capture finishes.");
- expect(db.prepare("SELECT count(*) n FROM memory_records WHERE state='candidate'").get()?.n).toBe(0);
- for(let job=claimMemoryJob("fixture");job;job=claimMemoryJob("fixture"))publishMemoryWork(job,"fixture",captureWork(job));
- expect(await memoryAgentRoute("/api/internal/memory/save",input,f.context,f.bridge)).toMatchObject({state:"active"});
+ const first=await memoryAgentRoute("/api/internal/memory/save",input,f.context,f.bridge) as {candidateId:string};
+ expect(first).toMatchObject({state:"active"});
+ expect(db.prepare("SELECT status FROM memory_jobs WHERE source_id='pending-capture' AND stage='capture'").get()).toEqual({status:"complete"});
+ expect(await memoryAgentRoute("/api/internal/memory/save",input,f.context,f.bridge)).toMatchObject({candidateId:first.candidateId,state:"active"});
 });
 
 
@@ -310,9 +312,13 @@ it.each(["failed","missing","pending"])("classifies %s capture on save and corre
  for(const path of ["save","propose-correction"]){
  const common={evidence:f.evidence,idempotencyKey:`r6-${path}`};
  const body=path==="save"?{...common,text:"Verified source note",claimType:"owner-statement"}:{...common,id:f.recordId,version:1,replacement:"Verified source note"};
- await expect(memoryAgentRoute(`/api/internal/memory/${path}`,body,f.context,f.bridge)).rejects.toMatchObject({status:status==="pending"?409:400,message:status==="pending"?expect.stringContaining("Try saving"):expect.stringContaining("cannot be used")});
+ // MEMSAVE-1024: the pending row pinned the field refusal (409 "Try saving this memory again"); a capture that is only waiting is
+ // run by the save now and never refuses it. A capture that cannot complete (failed, missing) is refused as before.
+ if(status==="pending"){await expect(memoryAgentRoute(`/api/internal/memory/${path}`,body,f.context,f.bridge)).resolves.toMatchObject({candidateId:expect.any(String)});continue;}
+ await expect(memoryAgentRoute(`/api/internal/memory/${path}`,body,f.context,f.bridge)).rejects.toMatchObject({status:400,message:expect.stringContaining("cannot be used")});
  }
- expect(db.prepare("SELECT count(*) n FROM memory_records WHERE state='candidate'").get()?.n).toBe(0);
+ if(status==="pending")expect(db.prepare("SELECT status FROM memory_jobs WHERE source_id=?").get(f.evidence[0].sourceId)).toEqual({status:"complete"});
+ else expect(db.prepare("SELECT count(*) n FROM memory_records WHERE state='candidate'").get()?.n).toBe(0);
 });
 
 it("rechecks the invitation at activation after grounding",async()=>{
@@ -445,3 +451,61 @@ it.each(["accepted", "record-revoked", "source-revoked", "retired"] as const)("a
 });
 
 useOutsideStoreFixture();
+
+// TIME WINDOW (1024-memtime): memory_search takes since/until, ISO or plain words, resolved on the server; owner only.
+const search=(f:ReturnType<typeof fixture>,args:Record<string,unknown>)=>memoryAgentRoute("/api/internal/memory/search",{query:"Verified source note",...args},f.context,f.bridge) as Promise<{hits:Array<{id:string}>}>;
+const savedAt=(f:ReturnType<typeof fixture>,at:number)=>database().prepare("UPDATE memory_records SET created_at=? WHERE id=?").run(at,f.recordId);
+it("memory_search keeps only the memories saved inside since/until",async()=>{
+  const f=fixture();
+  const lastMonth=(()=>{const n=new Date();return Date.UTC(n.getUTCFullYear(),n.getUTCMonth()-1,15,12);})();
+  savedAt(f,lastMonth);
+  expect((await search(f,{})).hits.map(hit=>hit.id)).toContain(f.recordId);
+  expect((await search(f,{since:"last month",until:"last month"})).hits.map(hit=>hit.id)).toEqual([f.recordId]);
+  expect((await search(f,{since:new Date(lastMonth-86_400_000).toISOString().slice(0,10),until:new Date(lastMonth).toISOString().slice(0,10)})).hits.map(hit=>hit.id)).toEqual([f.recordId]);
+  expect((await search(f,{since:"this month"})).hits).toEqual([]);
+  expect((await search(f,{until:"2001-01-01"})).hits).toEqual([]);
+  expect((await search(f,{since:"yesterday"})).hits).toEqual([]);
+  // the bound is exclusive at the instant after until
+  expect((await search(f,{until:new Date(lastMonth).toISOString()})).hits.map(hit=>hit.id)).toEqual([f.recordId]);
+  expect((await search(f,{until:new Date(lastMonth-1).toISOString()})).hits).toEqual([]);
+});
+// a build without the window argument refuses it at the schema (INVALID_MEMORY_ARGUMENTS, the only error read this way): the crowded witnesses read that as "no hits" so the hit assertion (the behaviour) is what fails there
+const searchWindow=(f:ReturnType<typeof fixture>,args:Record<string,unknown>)=>search(f,args).catch((error:unknown)=>{if(error instanceof Error&&error.message==='INVALID_MEMORY_ARGUMENTS')return {hits:[] as Array<{id:string}>};throw error;});
+// CROWDED STORE: 60 more relevant memories saved today outrank the one from last month; the window cuts before the 50-position cap counts them.
+const crowd=(f:ReturnType<typeof fixture>,n:number,listed=true)=>{
+  const db=database(),ids:string[]=[];
+  for(let i=0;i<n;i++){
+    const id=`0crowd-${i}`;ids.push(id);
+    db.prepare("INSERT INTO memory_records(id,version,scope_id,kind,text,assertion,state,owner_pinned,valid_from,valid_to,supersedes_id,created_at) SELECT ?,version,scope_id,kind,text,assertion,state,owner_pinned,valid_from,valid_to,supersedes_id,? FROM memory_records WHERE id=?").run(id,Date.now(),f.recordId);
+    db.prepare("INSERT INTO memory_evidence SELECT ?,record_version,source_id,source_revision,start_byte,end_byte FROM memory_evidence WHERE record_id=?").run(id,f.recordId);
+  }
+  const bridge={search:async()=>({hits:[],vectorRows:0,lexicalRanked:listed?[...ids.map(id=>[id,1] as [string,number]),[f.recordId,1] as [string,number]]:[],vectorRanked:[],unvectored:[],unvectoredMore:false,timings:{}})};
+  return {...f,bridge};
+};
+it("memory_search finds the memory from last year under 60 newer ones that outrank it",async()=>{
+  const f=fixture();
+  const old=Date.UTC(2024,2,15,12);
+  savedAt(f,old);
+  const c=crowd(f,60);
+  expect((await search(c,{limit:5})).hits.map(hit=>hit.id)).not.toContain(f.recordId);
+  const windowed=await searchWindow(c,{since:"2024-03-01",until:"2024-04-01",limit:5});
+  expect(windowed.hits.map(hit=>hit.id)).toEqual([f.recordId]);
+  expect((await search(c,{since:"2025-01-01",limit:5})).hits.map(hit=>hit.id)).not.toContain(f.recordId);
+});
+it("memory_search finds the old memory through the recent fallback under 40 newer matches read first",async()=>{
+  const f=fixture();
+  savedAt(f,Date.UTC(2024,2,15,12));
+  const c=crowd(f,40,false);
+  expect((await search(c,{limit:5})).hits.map(hit=>hit.id)).not.toContain(f.recordId);
+  expect((await searchWindow(c,{since:"2024-03-01",until:"2024-04-01",limit:5})).hits.map(hit=>hit.id)).toEqual([f.recordId]);
+});
+it("memory_search refuses a bad window and a window for anyone but the owner",async()=>{
+  const f=fixture();
+  await expect(search(f,{since:"whenever"})).rejects.toThrow("is not a time");
+  await expect(search(f,{since:"2026-05-01",until:"2026-04-01"})).rejects.toThrow("since is not before until");
+});
+it("memory_search refuses a time window for a non-owner audience",async()=>{
+  const guest=fixture(true);
+  await expect(search(guest,{since:"last month"})).rejects.toThrow("MEMORY_WINDOW_OWNER_ONLY");
+  expect((await search(guest,{})).hits.length).toBeGreaterThanOrEqual(0);
+});

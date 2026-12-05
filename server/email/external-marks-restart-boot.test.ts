@@ -75,3 +75,42 @@ describe("boot wiring of the outside store", () => {
     expect(marks.outsideReady()).toBe(false);
   });
 });
+
+describe("MEMREMOVE-1024 R1 outside content across a restart", () => {
+  // read through an optional call so a tree without the accessor (the MEMTRAIN-TIP base) answers false and fails at the assertions, not at a TypeError
+  const readOutside = (thread: string): boolean => (marks as { turnReadOutsideContent?: (thread: string) => boolean }).turnReadOutsideContent?.(thread) ?? false;
+  // OPUS 7183da7991 Medium: the "saw outside content" bit is in memory only, so a turn whose first mark is a recalled memory and that
+  // then read a web page lost the web page at a restart. Mutant: drop the bit at reload (external-marks.ts wireOutsideStore); W-RELOAD goes red.
+  it("W-RELOAD a reloaded turn whose first mark is a recalled memory still counts as having read outside content", () => {
+    const file = join(root, "outside-state.jsonl");
+    expect(marks.wireOutsideStore(fileOutsideStore(file))).toBe(true);
+    expect(marks.beginGuardedOutsideTurn("t-reload", "i", "turn-1", false)).toBe(true);
+    marks.markTurnOutside("t-reload", "memory");
+    marks.markTurnOutside("t-reload", "web page");
+    marks.restartOutsideForTests();
+    expect(marks.wireOutsideStore(fileOutsideStore(file))).toBe(true);
+    expect(marks.turnOutsideRead("t-reload")).toBe("memory");
+    // the first assertion on the reloaded state: a tree that lacks the reload bit (or the accessor) fails here, never earlier
+    expect(readOutside("t-reload")).toBe(true);
+  });
+  it("control: before any restart the same turn already reads as having read outside content", () => {
+    const file = join(root, "outside-state.jsonl");
+    expect(marks.wireOutsideStore(fileOutsideStore(file))).toBe(true);
+    expect(marks.beginGuardedOutsideTurn("t-reload", "i", "turn-1", false)).toBe(true);
+    marks.markTurnOutside("t-reload", "memory");
+    marks.markTurnOutside("t-reload", "web page");
+    expect(readOutside("t-reload")).toBe(true);
+  });
+  it("control: the thread's next turn start clears it, and a memory-only turn reads clean", () => {
+    const file = join(root, "outside-state.jsonl");
+    expect(marks.wireOutsideStore(fileOutsideStore(file))).toBe(true);
+    expect(marks.beginGuardedOutsideTurn("t-reload", "i", "turn-1", false)).toBe(true);
+    marks.markTurnOutside("t-reload", "web page");
+    marks.restartOutsideForTests();
+    expect(marks.wireOutsideStore(fileOutsideStore(file))).toBe(true);
+    expect(marks.beginGuardedOutsideTurn("t-reload", "i", "turn-2", false)).toBe(true);
+    expect(readOutside("t-reload")).toBe(false);
+    marks.markTurnOutside("t-reload", "memory");
+    expect(readOutside("t-reload")).toBe(false);
+  });
+});

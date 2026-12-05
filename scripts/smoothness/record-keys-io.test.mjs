@@ -8,7 +8,6 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DATA_DIR } from "../../server/config.ts";
 import { closeDatabase, database, transaction } from "../../server/database.ts";
 import { IoBudget, osWriteBlocks, walFrameReader } from "../../server/io-budget.ts";
-import { searchIndexTestHooks } from "../../server/message-search-index.ts";
 import { checkpointPassive, walMaintenanceReady } from "../../server/wal-maintenance.ts";
 import { closeMemoryIndexReader } from "../../server/memory/index-reader.ts";
 import { ensureScope, reconcileMemoryRoster } from "../../server/memory/policy.ts";
@@ -26,9 +25,6 @@ beforeEach(async () => {
   closeMemoryIndexReader(); await removeTempDir(DATA_DIR, { strict: true });
   mkdirSync(DATA_DIR, { recursive: true });
   resetRecordKeysWriteBudget();
-  // Reviewed 5d5a791f19 adds independent search-reset marker transactions.
-  // This meter attributes record-key writes only; hold search activation.
-  searchIndexTestHooks.failStart = true;
 });
 afterEach(async () => {
   build?.stop(); if (build) await build.done;
@@ -36,7 +32,6 @@ afterEach(async () => {
   vi.useRealTimers(); closeMemoryIndexReader(); closeDatabase();
   wal?.close(); wal = undefined;
   await removeTempDir(DATA_DIR); resetRecordKeysWriteBudget();
-  searchIndexTestHooks.failStart = false;
   RECORD_KEYS_WRITE_BUDGET.bytesPerMinute = originalBudget;
   keys.setRecordKeysBudgetClock();
 });

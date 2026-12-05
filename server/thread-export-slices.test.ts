@@ -11,6 +11,7 @@ import { transaction } from "./database.ts";
 import { Store } from "./store.ts";
 import { EXPORT_SLICE_MS, streamThreadExport } from "./thread-export.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
+import { enforceBudget } from "./testing/timing.ts";
 const selection = (): ModelSelection => ({ instanceId: "claude", model: "claude-sonnet-5" });
 const ROWS = 40_000, EVERY = 10_000;
 
@@ -48,9 +49,11 @@ describe("the export walk on a sparse thread", () => {
     // under 50 ms, and no read anywhere near a walk of the thread (the whole walk, logged above, is far above 250 ms). The exact per-read bound is
     // the fake-clock test below.
     const sorted = [...rest].sort((x, y) => x - y), p95 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))]!;
-    expect(first).toBeLessThan(200);
-    expect(p95).toBeLessThan(50);
-    expect(Math.max(...rest)).toBeLessThan(250);
+    enforceBudget(`export first read ${first!.toFixed(1)} ms (budget 200), p95 ${p95.toFixed(1)} ms (budget 50), slowest ${Math.max(...rest).toFixed(1)} ms (budget 250)`, () => {
+      expect(first).toBeLessThan(200);
+      expect(p95).toBeLessThan(50);
+      expect(Math.max(...rest)).toBeLessThan(250);
+    });
   });
 
   it("with a clock that moves a step per read, a read ends at the budget and the next one carries on", { timeout: 300_000 }, () => {

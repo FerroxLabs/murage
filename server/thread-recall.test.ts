@@ -11,7 +11,7 @@ import { useOutsideStoreFixture } from "./testing/outside-store-fixture.ts";
 import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { beginOutsideTurn, forgetOutsideState, markTurnOutside, turnOutsideRead, wireOutsideStore } from "./email/external-marks.ts";
 import { fileOutsideStore } from "./outside-store.ts";
 import { DATA_DIR } from "./config.ts";
@@ -33,7 +33,7 @@ import { saveMemoryCandidate } from "./memory/authority.ts";
 import { readableMemoryRecord } from "./memory/readable.ts";
 import { LineageAllowance } from "./memory/lineage-allowance.ts";
 import {
-  CALLS_LINE, CHECKING_LINE, NOT_ACTIVE_LINE, NO_THREADS_LINE, NO_THREADS_STATUS, OUT_OF_ROOM_LINE, PARTIAL_LINE, THREAD_CALLS_PER_TURN, THREAD_ENVELOPE_BUDGET,
+  CALLS_LINE, CHECKING_LINE, MEMORY_NOT_ACTIVE_LINE, NOT_ACTIVE_LINE, NO_THREADS_LINE, NO_THREADS_STATUS, OUT_OF_ROOM_LINE, PARTIAL_LINE, THREAD_CALLS_PER_TURN, THREAD_ENVELOPE_BUDGET,
   envelopeBytes, judgeRows, threadRecallRoute, type ThreadRecallHost, type ThreadRecallState, type ThreadRecallTool,
 } from "./thread-recall.ts";
 import type { Message, Store } from "./store.ts";
@@ -219,6 +219,144 @@ describe("thread_search (rules 4 to 8, 16)", () => {
     expect(second.hits.map((hit: Json) => hit.messageId)).toEqual(["m04", "m03", "m02", "m01", "m00"]);
     expect(second.more).toBe(false);
   });
+  it("H1 (MAIN-RULING n4:12699): a word said only before the newest window is reached by continuing from oldest_at, even when a window holds no hit", async () => {
+    put("t-main", "zold", "the zebrafinch canary line", 1000);
+    // 6,000 newer lines that never say it: more than one bounded window (SHORT_QUERY_WINDOW) per call
+    db().prepare(`WITH RECURSIVE n(v) AS (VALUES(1) UNION ALL SELECT v+1 FROM n WHERE v<6000)
+      INSERT INTO messages(thread_id,id,at,role,kind,text,json) SELECT 't-main','zf-'||v,2000+v,'bot','text','filler line '||v,
+      json_object('id','zf-'||v,'at',2000+v,'role','bot','kind','text','text','filler line '||v) FROM n`).run();
+    const r = rig();
+    let next: Json = {}, found = false;
+    for (let call = 0; call < 6 && !found; call++) {
+      const body = (await r.call("thread_search", { query: "zebrafinch", ...next })).body;
+      found = body.hits.some((hit: Json) => hit.messageId === "zold");
+      if (found || !body.partial) break;
+      next = body.continue ? { continue: body.continue } : body.oldest_at ? { before: body.oldest_at } : {};
+      if (!next.continue && !next.before) break;
+    }
+    expect(found).toBe(true);
+  }, 60_000);
+  it("H1: a continuation always moves, even past more lines sharing one instant than a window holds", async () => {
+    put("t-main", "zold", "the zebrafinch canary line", 1000);
+    db().prepare(`WITH RECURSIVE n(v) AS (VALUES(1) UNION ALL SELECT v+1 FROM n WHERE v<4500)
+      INSERT INTO messages(thread_id,id,at,role,kind,text,json) SELECT 't-main','zs-'||v,5000,'bot','text','same instant '||v,
+      json_object('id','zs-'||v,'at',5000,'role','bot','kind','text','text','same instant '||v) FROM n`).run();
+    const r = rig();
+    let next: Json = {}, found = false;
+    for (let call = 0; call < 6 && !found; call++) {
+      const body = (await r.call("thread_search", { query: "zebrafinch", ...next })).body;
+      found = body.hits.some((hit: Json) => hit.messageId === "zold");
+      if (found || !body.partial) break;
+      next = body.continue ? { continue: body.continue } : body.oldest_at ? { before: body.oldest_at } : {};
+      if (!next.continue && !next.before) break;
+    }
+    expect(found).toBe(true);
+  }, 60_000);
+  it("H1 (ASTRA r4): a match that shares its instant with more lines than a window holds is still reached by continue, not skipped", async () => {
+    // the match is written first (lowest rowid) at the same instant as 4,500 later lines: newest-first, it is past the first window
+    put("t-main", "zsame", "the zebrafinch canary line", 5000);
+    db().prepare(`WITH RECURSIVE n(v) AS (VALUES(1) UNION ALL SELECT v+1 FROM n WHERE v<4500)
+      INSERT INTO messages(thread_id,id,at,role,kind,text,json) SELECT 't-main','zt-'||v,5000,'bot','text','same instant '||v,
+      json_object('id','zt-'||v,'at',5000,'role','bot','kind','text','text','same instant '||v) FROM n`).run();
+    const r = rig();
+    let next: Json = {}, found = false;
+    for (let call = 0; call < 6 && !found; call++) {
+      const body = (await r.call("thread_search", { query: "zebrafinch", ...next })).body;
+      found = body.hits.some((hit: Json) => hit.messageId === "zsame");
+      if (found || !body.partial) break;
+      next = body.continue ? { continue: body.continue } : body.oldest_at ? { before: body.oldest_at } : {};
+      if (!next.continue && !next.before) break;
+    }
+    expect(found).toBe(true);
+  }, 60_000);
+  it("H1 (ASTRA r4 pass 2): a refill after a batch of forgotten matches at one instant still reaches a visible match at that instant", async () => {
+    // the visible match is written first (lowest rowid); 30 later matches at the same instant are all forgotten, so the first batch shows nothing
+    put("t-main", "zvis", "the zebrafinch canary line", 6000);
+    db().prepare(`WITH RECURSIVE n(v) AS (VALUES(1) UNION ALL SELECT v+1 FROM n WHERE v<30)
+      INSERT INTO messages(thread_id,id,at,role,kind,text,json) SELECT 't-main','zf-'||v,6000,'user','text','zebrafinch gone '||v,
+      json_object('id','zf-'||v,'at',6000,'role','user','kind','text','text','zebrafinch gone '||v) FROM n`).run();
+    for (let v = 1; v <= 30; v++) forget("t-main", `zf-${v}`);
+    const body = (await rig().call("thread_search", { query: "zebrafinch" })).body;
+    expect(body.hits.map((hit: Json) => hit.messageId)).toEqual(["zvis"]);
+  });
+  it("H1 (ASTRA r4 pass 3): more hidden matches than the refills hold still leave a continue that reaches an older visible match", async () => {
+    put("t-main", "zolder", "the zebrafinch canary line", 500);
+    // 100 newer matches, every one forgotten: more than PAGE + 1 times (REFILLS + 1) batches, so one call ends with nothing shown
+    db().prepare(`WITH RECURSIVE n(v) AS (VALUES(1) UNION ALL SELECT v+1 FROM n WHERE v<100)
+      INSERT INTO messages(thread_id,id,at,role,kind,text,json) SELECT 't-main','zh-'||v,7000+v,'user','text','zebrafinch hidden '||v,
+      json_object('id','zh-'||v,'at',7000+v,'role','user','kind','text','text','zebrafinch hidden '||v) FROM n`).run();
+    for (let v = 1; v <= 100; v++) forget("t-main", `zh-${v}`);
+    const r = rig();
+    let next: Json = {}, found = false;
+    for (let call = 0; call < 6 && !found; call++) {
+      const body = (await r.call("thread_search", { query: "zebrafinch", ...next })).body;
+      found = body.hits.some((hit: Json) => hit.messageId === "zolder");
+      if (found || !body.partial) break;
+      next = body.continue ? { continue: body.continue } : body.oldest_at ? { before: body.oldest_at } : {};
+      if (!next.continue && !next.before) break;
+    }
+    expect(found).toBe(true);
+  });
+  it("ASTRA n4:12886: an answer that shows a hit still continues to an unscanned match at that hit's instant in another thread", async () => {
+    // written first (lowest rowid) in the task thread; then 4,500 lines at the same instant; the newest line at that instant is a match too
+    put("t-task", "zlow", "the zebrafinch canary line", 9000);
+    db().prepare(`WITH RECURSIVE n(v) AS (VALUES(1) UNION ALL SELECT v+1 FROM n WHERE v<4500)
+      INSERT INTO messages(thread_id,id,at,role,kind,text,json) SELECT 't-main','zi-'||v,9000,'bot','text','instant line '||v,
+      json_object('id','zi-'||v,'at',9000,'role','bot','kind','text','text','instant line '||v) FROM n`).run();
+    put("t-main", "ztop", "the zebrafinch top line", 9000);
+    const r = rig();
+    let next: Json = {}, found = false, first: string[] | undefined;
+    for (let call = 0; call < 6 && !found; call++) {
+      const body = (await r.call("thread_search", { query: "zebrafinch", ...next })).body;
+      first ??= body.hits.map((hit: Json) => hit.messageId);
+      found = body.hits.some((hit: Json) => hit.messageId === "zlow");
+      if (found || !body.partial) break;
+      next = body.continue ? { continue: body.continue } : body.oldest_at ? { before: body.oldest_at } : {};
+      if (!next.continue && !next.before) break;
+    }
+    // the first answer did show a hit (so it carried oldest_at), and the older-rowid match at its instant is still reached
+    expect(first).toEqual(["ztop"]);
+    expect(found).toBe(true);
+  }, 60_000);
+  it("self-review r5: an answer trimmed to fit continues from the last hit it kept, so trimmed hits are reached, not skipped", async () => {
+    // 25 matches; the query (and so each snippet) is long and every quote is escaped twice in the envelope: the first answer is trimmed to
+    // fewer than 20 hits by the envelope budget
+    const query = `zebrawren${'"'.repeat(400)}`;
+    for (let v = 1; v <= 25; v++) put("t-main", `zq-${v}`, `${'"'.repeat(60)}${query}${'"'.repeat(90)} ${v}`, 20_000 + v);
+    const r = rig();
+    const seen = new Set<string>();
+    let next: Json = {}, first: number | undefined;
+    for (let call = 0; call < 8; call++) {
+      const body = (await r.call("thread_search", { query, ...next })).body;
+      first ??= body.hits.length;
+      for (const hit of body.hits) seen.add(hit.messageId);
+      if (!body.more || !body.continue) break;
+      next = { continue: body.continue };
+    }
+    expect(first).toBeGreaterThan(0);
+    expect(first).toBeLessThan(20);
+    expect([...seen].sort()).toEqual(Array.from({ length: 25 }, (_, i) => `zq-${i + 1}`).sort());
+  }, 60_000);
+  it("MAIN-RULING n4:12775: a window that shows nothing gives no time at all, not even the forgotten line it stopped on; continue still reaches older lines", async () => {
+    put("t-main", "zold", "the zebrafinch canary line", 1000);
+    // 4,500 newer lines that never say it, every one forgotten by the owner: the first window stops on one of them
+    db().prepare(`WITH RECURSIVE n(v) AS (VALUES(1) UNION ALL SELECT v+1 FROM n WHERE v<4500)
+      INSERT INTO messages(thread_id,id,at,role,kind,text,json) SELECT 't-main','zg-'||v,2000+2*v,'user','text','gone line '||v,
+      json_object('id','zg-'||v,'at',2000+2*v,'role','user','kind','text','text','gone line '||v) FROM n`).run();
+    db().prepare(`WITH RECURSIVE n(v) AS (VALUES(1) UNION ALL SELECT v+1 FROM n WHERE v<4500)
+      INSERT INTO memory_tombstones SELECT 'tomb-zg-'||v,'source','message:t-main:zg-'||v,1,NULL,1,'owner-forget',1 FROM n`).run();
+    const r = rig();
+    const first = (await r.call("thread_search", { query: "zebrafinch" })).body;
+    expect(first.hits).toEqual([]);
+    expect(first.partial).toBe(true);
+    expect({ oldest_at: first.oldest_at, times: JSON.stringify(first).match(/\d{4}-\d{2}-\d{2}T[\d:.]+Z/g) }).toEqual({ oldest_at: null, times: null });
+    expect(first).toMatchObject({ continue: expect.stringMatching(/^k\d+$/) });
+    const second = (await r.call("thread_search", { query: "zebrafinch", continue: first.continue })).body;
+    expect(second.hits.map((hit: Json) => hit.messageId)).toEqual(["zold"]);
+    expect((await r.call("thread_search", { query: "zebrafinch", continue: "k99" })).status).toBe(400);
+    // the index continues its own query only: another query never searches from the stopping row
+    expect((await r.call("thread_search", { query: "gone line", continue: first.continue })).status).toBe(400);
+  }, 60_000);
   it("takes a bare date as its start, and refuses a row id as before", async () => {
     put("t-main", "d1", "dated needle", Date.parse("2026-03-04T10:00:00.000Z"));
     const r = rig();
@@ -226,6 +364,63 @@ describe("thread_search (rules 4 to 8, 16)", () => {
     expect((await r.call("thread_search", { query: "needle", before: "2026-03-05" })).body.hits).toHaveLength(1);
     const bad = await r.call("thread_search", { query: "needle", before: "d1" });
     expect(bad.status).toBe(400);
+  });
+  it("TIME WINDOW: since and until keep only the lines sent inside the span, ISO or plain words", async () => {
+    // a pinned mid-month clock: on the 1st of a month "yesterday" falls inside "last month"
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.UTC(2026, 5, 20, 15));
+    try {
+    const day = 86_400_000, now = new Date(), today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+    const lastMonth = Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 15, 12);
+    put("t-main", "w-old", "window needle old", Date.parse("2026-01-10T10:00:00.000Z"));
+    put("t-main", "w-lm", "window needle last month", lastMonth);
+    put("t-main", "w-yd", "window needle yesterday", today - day / 2);
+    const r = rig();
+    const ids = async (args: Json) => { const answer = await r.call("thread_search", { query: "needle", ...args }); return answer.body.hits?.map((hit: Json) => hit.messageId) ?? answer.body; };
+    expect(await ids({})).toEqual(["w-yd", "w-lm", "w-old"]);
+    expect(await ids({ since: "2026-01-10" })).toEqual(["w-yd", "w-lm", "w-old"]);
+    expect(await ids({ since: "2026-01-11" })).toEqual(["w-yd", "w-lm"]);
+    expect(await ids({ since: "2026-01-10", until: "2026-01-10" })).toEqual(["w-old"]);
+    expect(await ids({ until: "2026-01-09" })).toEqual([]);
+    expect(await ids({ since: "last month", until: "last month" })).toEqual(["w-lm"]);
+    expect(await ids({ since: "yesterday" })).toEqual(["w-yd"]);
+    expect(await ids({ since: "yesterday", until: "yesterday" })).toEqual(["w-yd"]);
+    expect(await ids({ since: "today" })).toEqual([]);
+    expect(await ids({ since: "2026-01-11", before: new Date(lastMonth).toISOString() })).toEqual([]);
+    expect(await ids({ since: "2026-01-01", until: "today", before: new Date(lastMonth + 1).toISOString() })).toEqual(["w-lm", "w-old"]);
+    } finally { vi.useRealTimers(); }
+  });
+  it("TIME WINDOW: paging inside a window ends at the floor and reaches every line above it", async () => {
+    for (let i = 0; i < 25; i++) put("t-main", `p${String(i).padStart(2, "0")}`, `paged needle ${i}`, 10_000 + i * 10);
+    const r = rig();
+    await rebuildSearchFixture();
+    const first = (await r.call("thread_search", { query: "needle", since: new Date(10_000 + 10).toISOString() })).body;
+    expect(first.hits).toHaveLength(20);
+    const second = (await r.call("thread_search", { query: "needle", since: new Date(10_000 + 10).toISOString(), before: first.oldest_at })).body;
+    expect(second.hits.map((hit: Json) => hit.messageId)).toEqual(["p04", "p03", "p02", "p01"]);
+    expect(second).toMatchObject({ more: false, partial: false });
+  });
+  it("TIME WINDOW: a floor above a long older history ends the search complete, not partial", async () => {
+    for (let i = 0; i < 100; i++) put("t-main", `h${String(i).padStart(3, "0")}`, `deep needle ${i}`, 1_000 + i);
+    for (let i = 0; i < 3; i++) put("t-main", `n${i}`, `deep needle recent ${i}`, 900_000 + i);
+    const r = rig();
+    await rebuildSearchFixture();
+    const answer = await r.call("thread_search", { query: "needle", since: new Date(500_000).toISOString() });
+    expect(answer.body.hits?.map((hit: Json) => hit.messageId)).toEqual(["n2", "n1", "n0"]);
+    expect(answer.body).toMatchObject({ more: false, partial: false });
+    // control: with no floor the same history is searched to its REFILLS bound and says so
+    expect((await rig().call("thread_search", { query: "needle" })).body.more).toBe(true);
+  });
+  it("TIME WINDOW: a bad window is a 400 and a non-owner audience reaches no thread at all", async () => {
+    put("t-main", "w1", "window needle", 5_000);
+    const r = rig();
+    for (const args of [{ since: "whenever" }, { until: "" }, { since: "2026-05-01", until: "2026-04-01" }, { since: "2026-02-30" }]) {
+      const bad = await r.call("thread_search", { query: "needle", ...args });
+      expect(bad.status, JSON.stringify(args)).toBe(400);
+    }
+    const guest = await rig({ notOwnerAudience: true }).call("thread_search", { query: "needle", since: "last month" });
+    expect(guest.body).toMatchObject({ status: NO_THREADS_STATUS });
+    expect(guest.body.hits).toBeUndefined();
   });
   it("counts rows at the same instant as oldest_at instead of claiming nothing is missing", async () => {
     for (let i = 0; i < 22; i++) put("t-main", `s${String(i).padStart(2, "0")}`, `tie needle ${i}`, 50_000);
@@ -255,7 +450,7 @@ describe("thread_search (rules 4 to 8, 16)", () => {
   });
   it("counts a line whose check is still pending as being checked, and says so", async () => {
     put("t-main", "p1", "plain needle line", 300);
-    db().prepare("INSERT INTO memory_deny_pending VALUES('t-main', 0, 99)").run();
+    db().prepare("INSERT INTO memory_deny_pending(thread_id,since_lsn,revoke_id) VALUES('t-main', 0, 99)").run();
     const body = (await rig().call("thread_search", { query: "needle" })).body;
     expect(body.hits).toEqual([]);
     expect(body.checking).toBe(1);
@@ -619,28 +814,38 @@ describe("the seal, persistence and release (rules 11 to 14, S1)", () => {
     for (let i = 0; i < THREAD_CALLS_PER_TURN; i++) expect((await r.call("thread_list")).status).toBe(200);
     expect(await r.call("thread_search", { query: "anything" })).toMatchObject({ status: 409, body: { error: CALLS_LINE } });
   });
-  it.each(["off", "paused", "capture"] as const)("answers in memory mode %s, from rules 1 and 2 and the turn binding only (rule 18)", async mode => {
+  // DESIGN-MEMRAW-1025 section 6 reverses rule 18 (MAIN-RULING 2026-11-28T17:44:06Z "pause stops capture and recall at once"): the thread
+  // tools are behind the recall door; off, paused and capture only answer with no content, on every audience, before any read or release.
+  it.each(["off", "paused", "capture"] as const)("refuses in memory mode %s with no content, before any read or release (section 6)", async mode => {
     seed(); exclude("t-excl");
     setMemoryMode(mode);
     const r = rig();
-    const listed = await r.call("thread_list");
-    expect(listed.status).toBe(200);
-    expect(listed.body.threads.map((thread: Json) => thread.threadId).sort()).toEqual(["t-main", "t-task"]);
-    const found = await r.call("thread_search", { query: "vault" });
-    expect(found.status).toBe(200);
-    expect(found.body.hits.map((hit: Json) => hit.messageId)).toEqual(["b2", "b1", "u1"]);
-    const read = await r.call("thread_read", { message_id: "b1", direction: "around", limit: 3 });
-    expect(read.status).toBe(200);
-    expect(read.body.rows.map((row: Json) => row.messageId)).toEqual(["u1", "b1"]);
-    expect(r.events).toContain("seal");
-    // still refused by the binding: a turn that is no longer the owner's generation
-    r.hooks.ownerGeneration = "g2";
-    expect(await r.call("thread_list")).toMatchObject({ status: 409, body: { error: NOT_ACTIVE_LINE } });
+    for (const [tool, args] of [["thread_list", {}], ["thread_search", { query: "vault" }], ["thread_read", { message_id: "b1", direction: "around", limit: 3 }]] as const) {
+      const answer = await r.call(tool, args);
+      expect(answer).toMatchObject({ status: 409, body: { error: MEMORY_NOT_ACTIVE_LINE } });
+      expect(JSON.stringify(answer.body)).not.toContain("vault");
+    }
+    expect(r.state.released.size).toBe(0);
+    expect(r.events).not.toContain("seal");
   });
-  it("memory mode does not change the empty-audience answer", async () => {
+  // ASTRA pre-check 645dca5653 High: a pause committed in the handler's last yield (between plan and release) closes the door at release.
+  it.each(["thread_list", "thread_search", "thread_read"] as const)("section 6: a pause committed during the %s yield releases and seals nothing", async tool => {
+    seed(); exclude("t-excl");
+    const r = rig();
+    // a read reaches only lines this generation was handed: search first (memory on), then pause in the read's yield
+    if (tool === "thread_read") expect((await r.call("thread_search", { query: "vault" })).status).toBe(200);
+    const before = r.state.released.size, seals = r.events.filter(event => event === "seal").length;
+    r.hooks.onYield = () => { setMemoryMode("paused"); };
+    const answer = await r.call(tool, tool === "thread_search" ? { query: "vault" } : tool === "thread_read" ? { message_id: "b1", direction: "around", limit: 3 } : {});
+    expect(answer).toMatchObject({ status: 409, body: { error: MEMORY_NOT_ACTIVE_LINE } });
+    expect(r.state.released.size).toBe(before);
+    expect(r.events.filter(event => event === "seal").length).toBe(seals);
+  });
+  it("memory off answers the same no-content line on an empty audience (section 6: on every audience)", async () => {
+    seed();
     setMemoryMode("off");
     exclude("t-main", "t-task", "t-excl");
-    expect(await rig().call("thread_list")).toMatchObject({ status: 200, body: { status: NO_THREADS_STATUS } });
+    expect(await rig().call("thread_list")).toMatchObject({ status: 409, body: { error: MEMORY_NOT_ACTIVE_LINE } });
   });
 });
 

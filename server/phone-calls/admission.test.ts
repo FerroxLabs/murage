@@ -47,7 +47,7 @@ beforeAll(async () => {
     db.exec("BEGIN");
     for (let i = 1; i <= 10000; i++) put.run("past-" + i, JSON.stringify({ id: "past-" + i, vendorId: "", status: "ended" }));
     const revisions = Array.from({length: 10000}, (_, i) => ({
-      number: i + 1, settings, assistantId: "assistant-1", state: i === 9999 ? "active" : "superseded",
+      number: i + 1, settings, assistantId: "assistant-1", template: 1, state: i === 9999 ? "active" : "superseded",
     }));
     db.prepare("INSERT INTO phone_call_settings VALUES (1, ?)").run(JSON.stringify({ next: 10001, active: 10000, revisions }));
     db.exec("COMMIT");

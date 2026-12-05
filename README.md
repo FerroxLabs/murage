@@ -14,7 +14,7 @@ Brief your AI Chief of Staff. It assembles specialists, coordinates their work, 
 
 Start with the outcome: launch a product, research a market, review a codebase or build a content workflow.
 
-Murage™ brings together a **Chief of Staff, specialist teams, 2,237 skills, connected tools and durable memory** in one workspace. Use a prebuilt team or ask a capable Chief to assemble one for the job. Give agents a browser or computer where supported, follow their work, and make the decisions that need you.
+Murage™ brings together a **Chief of Staff, specialist teams, 2,247 skills, connected tools and durable memory** in one workspace. Use a prebuilt team or ask a capable Chief to assemble one for the job. Give agents a browser or computer where supported, follow their work, and make the decisions that need you.
 
 Work in the desktop app, continue through the responsive Web UI or PWA, or message your Chief from Telegram. **Fuigo is included, and multi-vendor choice is built in.**
 
@@ -74,11 +74,11 @@ Custom avatars, named teams and group portraits make that structure easy to reco
 
 You do not have to invent every role and workflow yourself. Browse **prebuilt teams** for an outcome, inspect their members and playbooks, and choose what to import. Bots can also work on their own, with their own instructions, model and task history.
 
-With a delegation-compatible engine, your Chief can use the live roster, create useful specialists when you ask for a team, and assign them work. The Chief stays your central point of contact. Nested Chief-to-lead-to-specialist delegation has a known tool-availability limitation; improvements are in development and are not part of this release.
+With a delegation-compatible engine, your Chief can use the live roster, create useful specialists when you ask for a team, and assign them work. The Chief stays your central point of contact. Delegation can go two steps deep: the Chief can hand work to a team lead, and that lead can hand it on to a specialist. The specialist cannot hand it on again and is asked to finish the work itself.
 
 > “Build a launch team for this product. Have a strategist propose the plan, a reviewer challenge the assumptions, and a writer prepare the copy. Bring me the decisions.”
 
-### 2,237 skills to build on
+### 2,247 skills to build on
 
 The shipped skill library spans research, writing, engineering, design, operations and business workflows. Search for the task, find an existing playbook and give the right capabilities to the right agent. Team import previews show what will be added before you accept; credentials and permission grants do not travel inside a team package.
 
@@ -182,16 +182,16 @@ Murage also includes a local MCP server for other clients to list the team, send
 
 ## Before you choose a setup
 
-- Reported engine errors `-32603` and unexpected exit `1073807364` remain under investigation. The reproduced Claude background-task notification bug was fixed, but that does not establish a fix for every reported engine error.
-- An intermittent Mac shutdown delay during credential-write drain remains a known limitation. Later signed native checks exited cleanly; the original delay and native credential persistence were not conclusively resolved. See the [release notes](https://github.com/FerroxLabs/murage-releases/releases/latest).
+- Engine error `-32603` and an unexpected engine exit with code `1073807364` have been reported. Their cause is still under investigation.
+- On a Mac, quitting is sometimes delayed while Murage finishes saving credentials. This is not resolved. See the [release notes](https://github.com/FerroxLabs/murage-releases/releases/latest).
 
 | Area | Current boundary |
 |---|---|
 | Windows browser | See [release notes](https://github.com/FerroxLabs/murage-releases/releases/latest) for Windows verification and known limitations. |
 | Ubuntu desktop control | The app runs on GNOME Xorg and Wayland; local computer control is restricted to Xorg. Linux dictation and ARM64 installers are unavailable. |
-| Intel Mac memory | Smart search works with the bundled model, run on ONNX Runtime WebAssembly. Results match the native runtime used on other platforms. Indexing is about 4 times slower and runs in the background, so searches during a turn do not wait for it. Intel builds do not include the GEPA learning worker. |
+| Intel Mac memory | Smart search uses the same bundled model, run on ONNX Runtime WebAssembly because the native runtime has no Intel Mac build. Building the index is slower and runs in the background, so a turn does not wait for it. Intel builds do not include the GEPA learning worker. |
 | Background work | Murage's host must remain available for routines and Telegram. This release is not an always-on hosted service. |
-| Memory scale | Verified for ordinary interactive use. Sustained high-throughput ingestion and continuous-search saturation tuning remain deferred. |
+| Memory scale | Tested for ordinary interactive use. It has not been tuned for sustained high-volume ingestion or constant searching. |
 | Cross-device memory | No automatic memory synchronization between separate installations or profiles. |
 
 ## Source code
@@ -216,7 +216,7 @@ Further guides: [custom engines](docs/custom-engines.md), [custom MCP servers](d
 
 ## About Ferrox Labs
 
-Murage is made by **Ferrox Labs, LLC** in Austin, Texas, founded by Sean Donahoe. We build tools that put AI to work for real people and real businesses: Murage, the Fuigo coding engine and Flux Router, our service for AI models, connected apps, voice and web search.
+Murage is made by **Ferrox Labs, LLC**, a Florida limited liability company at 1000 Brickell Ave, Suite 715, Miami, Florida 33131, USA, founded by Sean Donahoe. We build tools that put AI to work for real people and real businesses: Murage, the Fuigo coding engine and Flux Router, our service for AI models, connected apps, voice and web search.
 
 | | |
 |---|---|

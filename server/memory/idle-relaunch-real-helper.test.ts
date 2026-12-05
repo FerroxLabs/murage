@@ -17,7 +17,6 @@ import { ioBudget } from "../io-budget.ts";
 import { forgetExclusionAddon } from "../engine-exclusion.ts";
 import { ioMeterTotal, resetIoMeterForTest } from "../io-meter.ts";
 import { appendMessage } from "../message-db.ts";
-import { stopSearchIndex } from "../message-search-index.ts";
 import { stopWalMaintenance } from "../wal-maintenance.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 import { setMemoryMode } from "./repository.ts";
@@ -36,7 +35,7 @@ beforeAll(() => {
 });
 beforeEach(async () => {
   closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); setMemoryMode("capture");
-  await stopWalMaintenance(); await stopSearchIndex();
+  await stopWalMaintenance();
   // the ledger's clock follows real time from 10 s into minute 0
   origin = 10_000; t0 = performance.now(); const read = () => ({ at: origin + Math.round(performance.now() - t0), fsWriteBlocks: 0, cpuMicros: 0 });
   Reflect.set(ioBudget, "read", read); Reflect.set(ioBudget, "admissionRead", read); ioBudget.resetAdmissionForFixture(); ioBudget.setIsIdle(() => false);

@@ -436,7 +436,7 @@ const preloadChannels = [...preloadSource.matchAll(/ipcRenderer\.(invoke|sendSyn
 // Registered after app readiness by these modules, through the gate (checked below).
 const REGISTRAR_CHANNELS = {
   cua: ["cua:connection", "cua:permissions", "cua:linux-status", "cua:linux-enable", "cua:linux-disable", "cua:linux-retry"],
-  updater: ["update:get-state", "update:check", "update:download", "update:install", "update:retry"],
+  updater: ["update:get-state", "update:get-early", "update:set-early", "update:check", "update:download", "update:install", "update:retry"],
   android: ["android-device:status", "android-device:frame", "android-device:input"],
 };
 

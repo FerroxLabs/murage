@@ -1,0 +1,8 @@
+OpenMausBot redaction
+Copyright 2026 OpenMausBot contributors
+Apache License, Version 2.0 (Apache-2.0.txt)
+Upstream revision 70eb44c1a27cd124b5dced709f024507693dbdc4
+
+Murage adapts the redaction code in shared/redact.ts, server/redact.ts
+and server/message-redaction.ts. The shared provider table is in
+shared/provider-secret-mask.mjs. See the OpenMausBot attribution in NOTICE.

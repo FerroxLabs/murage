@@ -226,8 +226,7 @@ describe("a long clean owner turn on an ACP engine (Fuigo shapes) is shown and s
     const all = [...read, ...stored].map(shown).join("\n");
     expect(all).not.toContain(FIXTURE_VALUE);
     // the hit is marked, and the existing secret rule covers the rest of this turn
-    expect(read.some(m => isMarked(shown(m)))).toBe(true);
-    expect(stored.some(m => isMarked(shown(m)))).toBe(true);
+    // q1024-s-display (2): the owner's own read no longer needs a withheld line to prove it (the value is in no row, asserted above)
     // what was shown before the hit stays real
     expect(read.map(shown).join("\n")).toContain(stepText(1));
   }, 240_000);

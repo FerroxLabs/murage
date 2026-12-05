@@ -14,6 +14,7 @@
 // deletion sweep (section 2), activity pruning (section 2) and the forget
 // purge for derived rows (15.3). Restore preparation and paused validation
 // live here too (15.1), because they are table business and nothing else.
+import { withSecureDelete } from "./secure-delete.ts";
 import { sweepAddedOrphans } from "./added-table-lifecycle.ts";
 import { noteProjectCloseRecords } from "./project-records.ts";
 import { z } from "zod";
@@ -412,7 +413,8 @@ function checkDescriptive(db: DatabaseSync, log: RepairLog, table: string, colum
     const parsed = parseJson(row.v);
     if (parsed !== undefined && bound(parsed)) continue;
     repair(log, table, `${column} of row ${row.k} was unreadable and was reset`, () => {
-      db.prepare(`UPDATE ${table} SET ${column}=? WHERE rowid=?`).run(empty, row.k);
+      // the unreadable value may hold owner-written text: its pages are zeroed (secure-delete.ts)
+      withSecureDelete(db, () => db.prepare(`UPDATE ${table} SET ${column}=? WHERE rowid=?`).run(empty, row.k));
     });
   }
 }
@@ -425,10 +427,18 @@ const criteriaShape = z.array(z.object({ id: z.string(), text: z.string().max(30
 const briefEntryShape = z.object({ text: z.string().max(500), path: z.string().max(512).optional(), by: z.string(), at: z.number(), sourceMessageIds: z.array(z.string()).max(20).optional(), lineageSourceMessageIds: z.array(z.string()).max(50).optional(), stale: z.literal(true).optional() }).strict();
 const decisionShape = z.object({ id: z.string(), text: z.string().max(500), by: z.string(), at: z.number(), sourceMessageIds: z.array(z.string()).max(20), lineageSourceMessageIds: z.array(z.string()).max(50).optional(), stale: z.literal(true).optional() }).strict();
 const rootShape = z.array(z.object({ path: z.string(), dev: z.string(), ino: z.string(), label: z.string().max(60), addedAt: z.number() }).strict()).max(8);
+// The exact OwnerNoLimitsAdmission issueWorkAudience writes (work-admission.ts);
+// without it one finished No-limits handoff stopped the app at startup.
+const admissionId = z.string().regex(/^[\w-]+$/); // the ids validExecutionAudience requires
+const admissionShape = z.object({
+  kind: z.literal("owner-no-limits-admitted"), level: z.literal("no-limits"), admittedAt: z.number().finite().positive(),
+  principal: z.object({ personId: z.string(), bindingId: z.string(), revision: z.number().int() }).strict(),
+  requestId: admissionId, fromBotId: admissionId, sourceThreadId: admissionId, toBotId: admissionId,
+}).strict();
 const audienceShape = z.discriminatedUnion("kind", [
-  z.object({ v: z.literal(1), kind: z.literal("project"), human: z.literal("owner"), projectId: z.string(), rootRequestId: z.string() }).strict(),
-  z.object({ v: z.literal(1), kind: z.literal("team"), human: z.literal("owner"), team: z.string(), rootRequestId: z.string() }).strict(),
-  z.object({ v: z.literal(1), kind: z.literal("home"), human: z.literal("owner"), rootRequestId: z.string() }).strict(),
+  z.object({ v: z.literal(1), kind: z.literal("project"), human: z.literal("owner"), projectId: z.string(), rootRequestId: z.string(), admission: admissionShape.optional() }).strict(),
+  z.object({ v: z.literal(1), kind: z.literal("team"), human: z.literal("owner"), team: z.string(), rootRequestId: z.string(), admission: admissionShape.optional() }).strict(),
+  z.object({ v: z.literal(1), kind: z.literal("home"), human: z.literal("owner"), rootRequestId: z.string(), admission: admissionShape.optional() }).strict(),
 ]);
 function validateProjectAuthority(db: DatabaseSync): void {
   if (projectTableExists(db, "project_settings")) {
@@ -752,6 +762,10 @@ export function assertProjectTablesPaused(db: DatabaseSync, ctx: ProjectRowConte
  * through completeRequest once it owns dispatch). Runs inside the caller's
  * transaction. */
 export function deleteProjectRows(db: DatabaseSync, groupId: string, now: number): void {
+  // a room request row can carry the owner's typed words (payload_text): freed pages are zeroed (secure-delete.ts)
+  withSecureDelete(db, () => deleteProjectRowsAt(db, groupId, now));
+}
+function deleteProjectRowsAt(db: DatabaseSync, groupId: string, now: number): void {
   if (projectTableExists(db, "room_requests")) {
     db.prepare("UPDATE room_requests SET state='cancelled', finished_at=?, waiting_since=NULL WHERE group_id=? AND state IN ('queued','running','waiting_owner','waiting_bot')").run(now, groupId);
   }

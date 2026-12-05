@@ -82,3 +82,18 @@ it('H4: macOS power-refusal recovery preserves the exact per-turn spawn env', as
   expect(f.envs[0].PATH?.split(':')[0]).toBe('/fixture/shim');
   expect(f.envs[1]).toEqual(f.envs[0]);
 });
+// q1024-gh52 (issue 52: Run pressed on a command card said "denied"). Owner: lane q1024-gh52. Real Muse driver wiring: the owner's Run lands
+// while the turn is stopping (isLive false, abort not yet delivered); the card closes as the system's, never as the owner's refusal.
+it('GH52-DRIVER Run pressed while the turn is stopping closes the card as the system\'s, never the owner\'s Denied', async () => {
+  const f = await fixture();
+  const abort = new AbortController();
+  const answer = f.options().askWipe!({ command: 'rm -rf fixture', cardCommand: 'rm -rf /fixture/project', cwd: fixtureBotFolder(), targets: ['/fixture/project'] }, abort.signal);
+  const event = f.events.find(e => e.type === 'request.opened')!;
+  installNativeReleaseReader(identity => identity.threadId === event.threadId && identity.turnId === event.turnId && identity.requestId === event.requestId);
+  void instance!.adapter.interruptTurn!(event.threadId);
+  await instance!.adapter.respondToRequest(event.threadId, event.requestId!, { behavior: 'allow' });
+  expect(await answer).toBe('deny');
+  const resolved = f.events.filter(e => e.type === 'request.resolved');
+  expect(resolved).toHaveLength(1);
+  expect(resolved[0]).toMatchObject({ behavior: 'deny', source: 'system' });
+});

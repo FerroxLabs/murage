@@ -2065,6 +2065,9 @@ const approvedHomeCards = new Set([
   'Remove-Item --% -Recurse ~', 'read HOME; rm -rf "$HOME"',
   'Remove-Item -Recurse "$dir\\"', 'echo $(rm -rf ~', 'echo `rm -rf ~',
   'sudo --unknown-opt rm -rf ~', 'sudo -Z rm -rf ~',
+  // MAIN-RULING NOLIMITS-1022 H1 correction (2026-11-25T18:57:03Z): No limits asks for an obfuscated wipe; printf %b and
+  // echo -e turn \x7e into ~ before the shell reads `rm -rf ~`
+  "printf '%b' 'rm -rf \\x7e' | sh", "echo -e 'rm -rf \\x7e' | sh",
 ]);
 
 describe("always ask, at every access level", () => {

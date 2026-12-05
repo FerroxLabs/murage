@@ -15,7 +15,7 @@ import { DATA_DIR } from "./config.ts";
 import { closeDatabase, database } from "./database.ts";
 import { classifyDataDirEntry, DATA_DIR_ENTRIES } from "./data-dir-inventory.ts";
 import { DataRoots } from "./data-roots.ts";
-import { SEARCH_FILES } from "./message-search-index.ts";
+import { SEARCH_FILES } from "./search-removal.ts";
 import { DATA_DIR_DATABASES_AFTER_102, DATA_DIR_NAMES_AFTER_102, DATA_DIR_OWNER_NOTES_AFTER_102, DATA_DIR_RECORDS_AFTER_102, downgradeInstallationMemorySchema, removeDataDirNamesAfter102 } from "./installation-memory-downgrade.ts";
 import { readOwnerPrefs } from "./owner-prefs.ts";
 import { UPGRADE_COPY_NOTE } from "./memory/upgrade-copies.ts";

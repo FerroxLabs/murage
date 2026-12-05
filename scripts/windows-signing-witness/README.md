@@ -6,8 +6,8 @@ Current implementation status: the native validation/build/enrollment core is in
 measurement adapters and the independent supervisor/full reaper remain incomplete.
 Both collection entries refuse execution.
 win-sac-sign retains implementation ownership; MAIN supplies approved protected
-contracts, deploys and executes. Follow RUN-ON-WINDOWS.md and
-QUESTIONS-FOR-MAIN.md before any real run. No native deployment is qualified here.
+contracts, deploys and executes. Follow the maintainers' execution runbook and
+its reserved decisions before any real run. No native deployment is qualified here.
 Enrollment and the actual signing/promotion gates require exactly `1.0.19`.
 
 This pack drives the remaining real Windows signing/SAC witnesses. Release is HOLD,
@@ -46,8 +46,8 @@ Before running, MAIN must supply its existing deployment and enrollment:
 
 The canonical execution sequence for both Windows host roles, NativeAOT preparation,
 public-reference freeze, all expected outputs, full run and recovery is
-[RUN-ON-WINDOWS.md](../../RUN-ON-WINDOWS.md). The transferred private handoff includes
-that runbook. Its current PARTIAL/HOLD stop conditions apply to this pack.
+the maintainers' execution runbook (not in this repository). The transferred private
+handoff includes that runbook. Its current PARTIAL/HOLD stop conditions apply to this pack.
 `Launcher.selfcheck.ps1` verifies CI refusal before the launcher clears the child's
 environment; it is a portable guard check, not a real Windows qualification.
 

@@ -907,7 +907,8 @@ describe('EXT-RESTART 7-9: Stop is final and never throws for the extension (FAI
     f.on('status', async () => ({ error: 'storage_failed' }));
     f.reconnect(); await f.settle();
     const from = f.log.length;
-    await expect(f.service.stop(f.id)).resolves.toBeUndefined();
+    // F32 (6d48f61fda): stop() says whether it is what stopped a task Chrome still held live; this one came back paused from the restart and its first stop was refused as stale, so it is not.
+    await expect(f.service.stop(f.id), 'stop counted a restored, stale-refused task as stopped live').resolves.toBe(false);
     expect(ops(f, from)).toEqual(['stop', 'status', 'stop']);
     expect(f.fake().state).toBe('stopped'); expect(view(f).state).toBe('stopped');
   });
@@ -919,7 +920,8 @@ describe('EXT-RESTART 7-9: Stop is final and never throws for the extension (FAI
     await f.service.settingsChanged('bot', { origin: A, rule: 'ask' });
     expect(ops(f, from)).toEqual([]);
     up.release(); await f.settle();
-    await expect(f.service.stop(f.id)).resolves.toBeUndefined();
+    // F32 (6d48f61fda): stop() says whether it is what stopped a task Chrome still held live; this one came back paused from the restart, so it is not.
+    await expect(f.service.stop(f.id), 'stop counted a restored paused task as stopped live').resolves.toBe(false);
     expect(f.fake().state).toBe('stopped');
   });
 });
