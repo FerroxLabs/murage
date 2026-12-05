@@ -23,7 +23,7 @@ export class ChildIoReceipts {
     }
     this.sequence=message.sequence;this.blocks=message.fsWriteBlocks;this.bytes=message.ioBytes;
     this.final=message.final;
-    if(!message.known)this.unknown();
+    if(!message.known){console.error(`[b34diag] child-receipt known=false gen=${String(message.generation).slice(0,60)} seq=${String(message.sequence)} final=${String(message.final)} blocks=${String(message.blocks)} bytes=${String(message.bytes)}`);this.unknown();}
     return {blocks:this.blocks,bytes:this.bytes,final:this.final};
   }
   exit():void{if(!this.final)this.unknown();}
@@ -75,8 +75,8 @@ export function observeChildIo(child:ChildProcess,generation:string,options:{onI
   options.onIo?.(receipt);
   if(receipt.final)try{child.send({type:"io-final-ack",generation,sequence:message.sequence});}catch{unknown();}
  });
- child.once("exit",(code,signal)=>{negotiated();if(code!==0||signal!==null)unknown();receipts.exit();});
- child.once("error",()=>{negotiated();unknown();});
+ child.once("exit",(code,signal)=>{negotiated();if(code!==0||signal!==null){console.error(`[b34diag] child-exit code=${String(code)} signal=${String(signal)} file=${String(child.spawnfile).split("/").pop()} args=${child.spawnargs.slice(1,4).map(arg=>String(arg).split("/").pop()).join(" ").slice(0,160)}`);unknown();}receipts.exit();});
+ child.once("error",error=>{console.error(`[b34diag] child-error ${String((error as Error)?.message??error).slice(0,120)} file=${String(child.spawnfile).split("/").pop()}`);negotiated();unknown();});
  return receipts;
 }
 

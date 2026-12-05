@@ -18,7 +18,8 @@ let nativeMeterPath:string|undefined, nativeMeterId:IoMeterFileId|undefined;
 /** Coverage is closed by writer class. Runtime failures (including a missing
  * final child receipt) still fail closed independently of this static census. */
 export const IO_METER_COVERAGE_GAPS=Object.freeze([] as string[]);
-export function ioMeterCoverageKnown(sentinelKnown?:boolean):boolean{return IO_METER_COVERAGE_GAPS.length===0&&copyMeterGlobal[copyMeterKey]===true&&childIoMeterInstalled()&&ownedChildIoKnown()&&(sentinelKnown??sentinelIoCovered());}
+let b34CovDiag=6;
+export function ioMeterCoverageKnown(sentinelKnown?:boolean):boolean{if(b34CovDiag-->0)console.error(`[b34diag] cov gaps=${IO_METER_COVERAGE_GAPS.length} copy=${String(copyMeterGlobal[copyMeterKey])} childInstalled=${childIoMeterInstalled()} childKnown=${ownedChildIoKnown()} sentinel=${String(sentinelKnown)}/${sentinelIoCovered()}`);return IO_METER_COVERAGE_GAPS.length===0&&copyMeterGlobal[copyMeterKey]===true&&childIoMeterInstalled()&&ownedChildIoKnown()&&(sentinelKnown??sentinelIoCovered());}
 export function ensureIoMeter():boolean {
  if(attempted)return addon!==undefined;
  attempted=true;
@@ -66,7 +67,8 @@ export function noteIoMeterBytes(source:string,bytes:number):void {
 }
 /** An uncertain partial write cannot turn a successful save into an exception.
  * It invalidates measurement instead, until a fresh process starts. */
-export function markIoMeterUnknown():void{uncertain=true;try{if(ensureIoMeter())addon!.ioMeterUnknown?.();}catch{/* fail closed locally too */}}
+let b34MarkDiag=12;
+export function markIoMeterUnknown():void{if(b34MarkDiag-->0)console.error(`[b34diag] mark-unknown pid=${process.pid} ${String(new Error("at").stack).split("\n").slice(2,7).map(line=>line.trim().replace(/^at /,"").replace(/file:\/\/\S*\/(server|scripts)\//,"$1/")).join(" < ").slice(0,600)}`);uncertain=true;try{if(ensureIoMeter())addon!.ioMeterUnknown?.();}catch{/* fail closed locally too */}}
 /** Only tests that swap the native stand-in may reset the JS loader. The VFS
  * and native counters remain registered and cumulative. */
 export function resetIoMeterForTest():void {

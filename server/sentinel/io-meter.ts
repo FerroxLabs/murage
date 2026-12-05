@@ -59,7 +59,7 @@ export function ensureScannerMeter():void {
  }catch{/* keep OS floor; Windows remains unknown without its native meter */}
 }
 export function scannerNative():ScannerNative|undefined {ensureScannerMeter();return native;}
-function unknown(){uncertain=true;try{native?.ioMeterUnknown();}catch{/* local flag remains */}}
+function unknown(){console.error(`[b34diag] sentinel-unknown ${String(new Error("at").stack).split("\n").slice(2,5).map(line=>line.trim()).join(" < ").slice(0,300)}`);uncertain=true;try{native?.ioMeterUnknown();}catch{/* local flag remains */}}
 export const writeFileSync:typeof fs.writeFileSync=(file,data,options)=>{
  ensureScannerMeter();
  try{
