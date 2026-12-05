@@ -912,7 +912,7 @@ export class MemoryWorkerController {
   private heldCompletions=new Set<string>();
   private flushHeldCompletions(){
     let count=0;
-    for(const id of this.heldCompletions){this.completedSource(id);this.heldCompletions.delete(id);if(++count===2)break;}
+    for(const id of this.heldCompletions){console.error("[b34diag] "+`flush job=${id}`);this.completedSource(id);this.heldCompletions.delete(id);if(++count===2)break;}
   }
   private turnHeld(){return this.turnHolds>0&&performance.now()-this.turnHoldSince<TURN_HOLD_MAX_MS;}
   /** Stale requeues so far per job (id:source revision), since its last
@@ -1009,6 +1009,7 @@ export class MemoryWorkerController {
    * limit, index.ts memory configure), so it runs as that request under no background source, like an owner batch's receipts, and
    * the records it learned are indexed as the owner's saves (indexOwnerSave), not left to the paced background batches. */
   completedSource(jobId:string,owner=false){
+    console.error("[b34diag] "+`hand job=${jobId} stopping=${this.stopping} hook=${Boolean(this.options.onCompletedSource)} held=${this.turnHeld()}`);
     if(this.stopping||!this.options.onCompletedSource)return;
     const signal=this.consolidationAbort.signal;
     // Extraction is an engine call: it waits for the owner's turn, typing and an overloaded computer (owner-first.ts), never past the bound.
@@ -1017,16 +1018,18 @@ export class MemoryWorkerController {
     const finish=(set:Set<Promise<void>>,task:Promise<void>)=>{set.delete(task);this.wake();};
     // A run the pacing gate refused may have written nothing (not even its intent), so no poll would ever find the source again: it
     // is held for the next tick like a completion published under a turn hold.
-    const failed=(error:unknown)=>{if(isBgDeferred(error)&&!this.stopping)this.heldCompletions.add(jobId);this.swallowed("learning","consolidation","MEMORY_CONSOLIDATION_FAILED",error);};
+    const failed=(error:unknown)=>{console.error("[b34diag] "+`hand-failed job=${jobId} bg=${isBgDeferred(error)} err=${String((error as Error)?.message??error).slice(0,80)}`);if(isBgDeferred(error)&&!this.stopping)this.heldCompletions.add(jobId);this.swallowed("learning","consolidation","MEMORY_CONSOLIDATION_FAILED",error);};
     if(ownerFirst.admit("memory-extract").admitted){
-      const task:Promise<void>=new Promise<void>(resolve=>resolve(run().then(result=>{this.inferenceDeferred(jobId,signal,result);})))
+      const task:Promise<void>=new Promise<void>(resolve=>resolve(run().then(result=>{console.error("[b34diag] "+`hand-ran job=${jobId} result=${JSON.stringify(result)?.slice(0,80)}`);this.inferenceDeferred(jobId,signal,result);})))
         .then(()=>{this.clearError("consolidation");}).catch(failed)
         .finally(()=>finish(this.consolidationTasks,task));
       this.consolidationTasks.add(task);
       return;
     }
     // Waiting for the owner: tracked apart from running work. It moves into the running set only once admitted.
+    console.error("[b34diag] "+`hand-wait job=${jobId}`);
     const waiter:Promise<void>=ownerFirst.wait("memory-extract",signal).then(()=>{
+      console.error("[b34diag] "+`hand-admitted job=${jobId}`);
       if(this.stopping)return;
       const task:Promise<void>=Promise.resolve().then(run)
         .then(result=>{this.inferenceDeferred(jobId,signal,result);this.clearError("consolidation");}).catch(failed)
@@ -1256,6 +1259,7 @@ export class MemoryWorkerController {
       if(startingOnly&&!ownerFirst.startingThreads().includes(String(source!.thread_id)))return null;
       // The shared refresh rechecks policy, deletion, branch and lineage; its writes acquire fresh checked BG admission.
       const outcome=refreshMemoryCheckpoint(jobId);
+      console.error("[b34diag] "+`ctl-roll job=${jobId} st=${outcome.status} r=${outcome.reason??"-"} cov=${(outcome.covered??[]).join(",")} held=${startingOnly||this.turnHeld()}`);
       // (a chunk of a larger debt moved the thread marker's start even when it published nothing: a roll, not unmoved debt)
       if(outcome.status!=="deferred"||outcome.covered?.length||outcome.reason===CHECKPOINT_CHUNK_REASON)this.checkpointMoved=true;
       // evidence still being checked (a forget's pending window) drains by itself: the retry is capped at one idle sweep

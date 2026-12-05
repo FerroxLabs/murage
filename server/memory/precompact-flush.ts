@@ -112,6 +112,7 @@ function threadJob(f: Flush, left: () => number): boolean | "revisit" {
       catch (error) { if (isStaleMemoryPublication(error)) break; throw error; }
       if (result.status === "complete") {
         const checkpoint = withBusyBudget(Math.max(1, left()), "precompact-flush", () => refreshMemoryCheckpoint(jobId));
+        console.error("[b34diag] "+`flush-roll job=${jobId} st=${checkpoint.status} cov=${(checkpoint.covered ?? []).join(",")}`);
         if (checkpoint.status !== "deferred") for (const done of [jobId, ...checkpoint.covered ?? []]) setImmediate(() => f.onCompleted(done));
         f.busy = PRECOMPACT_BUSY_RETRIES;
         break;
