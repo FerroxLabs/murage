@@ -1800,6 +1800,7 @@ const classifyExec = (sql: string) => cached(execClass, sql, classifyExecUncache
 
 /** Time every statement run through this handle, so a trip can name the culprits. `bytes: false` for a handle that never writes
  * (the memory index reader): its file's log is another process's writing, charged by that process's own report, not read here twice. */
+let b34GrantDiag=60;
 export function instrumentDatabase(db: DatabaseSync, budget: IoBudget = ioBudget, options: { bytes?: boolean } = {}): () => void {
   const prepare = db.prepare.bind(db);
   const file = prepare("PRAGMA database_list").all().find(row => row.name === "main")?.file;
@@ -1837,6 +1838,7 @@ export function instrumentDatabase(db: DatabaseSync, budget: IoBudget = ioBudget
     // proven by the log: refused, and no frame committed under this grant. The bytes it did put on disk stay in the observed total
     // (measured, slot 11); only the ticket's charge and copy debt are dropped. Unprovable (no log reader, or frames landed): charged as before.
     const rolledBack=state.refusedWrites>autoRefused&&frames===0;
+    if(b34GrantDiag-->0||state.refusedWrites>autoRefused)console.error(`[b34diag] grant-end src=${String(budget.currentSource())} used=${state.usedBytes} raw=${state.rawBytes} refused=${state.refusedWrites-autoRefused} frames=${String(frames)} page=${state.pageSize} rolledBack=${rolledBack} state=${JSON.stringify(state).slice(0,300)}`);
     budget.settle(ticket,rolledBack?0:state.usedBytes,{salt:mark?.salt??"unreadable",frame:mark?.mxFrame??Number.MAX_SAFE_INTEGER},rolledBack?0:debt,rolledBack?0:state.rawBytes);
     if(sqlDeadline){sqlDeadline=false;prepare('SELECT murage_grant_deadline(0)').get();}
     if(state.refusedWrites>autoRefused){budget.noteBgRefusal();throw new BgDeferred(budget.nextAdmissionMs());}
@@ -1857,6 +1859,7 @@ export function instrumentDatabase(db: DatabaseSync, budget: IoBudget = ioBudget
     const capture=current==="memory-capture";
     const cap=Math.min(capture?Math.floor(room*frame/(frame+copy)):Math.floor(room/2),1024*1024);
     const ticket=cap>=commitCeiling(1,sqlitePage,osPage)?budget.admit(current==="memory-boot-recovery"?"BOOT_RECOVERY":"BG",cap,wal?(capture?Math.floor(cap/frame)*copy:cap):0):null;
+    if(b34GrantDiag-->0)console.error(`[b34diag] grant src=${String(current)} room=${room} cap=${cap} ceiling=${commitCeiling(1,sqlitePage,osPage)} osPage=${osPage} sqlitePage=${sqlitePage} frame=${frame} ticket=${Boolean(ticket)} idle=${String(budget.admissionIdle())} owed=${String(budget.owedLearning())} fg=${String(budget.captureForeground())}`);
     if(!ticket){if(cap<commitCeiling(1,sqlitePage,osPage))budget.noteBgRefusal();throw budget.refusalRetry();}
     beforeMark=wal?.()??null;
     try{
