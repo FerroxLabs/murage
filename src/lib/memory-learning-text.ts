@@ -58,6 +58,9 @@ export function ceilingStatusLine(ceiling: LearningCeilingStatus): { text: strin
 
 /** The smart-search phrase of the status line (the same words as the shared contract's, in the language in use). */
 export function semanticPhrase(semantic: SemanticIndexStatus): string {
+  // q1024-memhonest (GAPCHECK 13): what the last recall really did wins over the index marker
+  if (semantic.lastRecall?.cut === "unavailable") return t("memoryLearning.semantic.recallEmpty");
+  if (semantic.state === "ready" && semantic.lastRecall && !semantic.lastRecall.smart) return t("memoryLearning.semantic.recallKeyword");
   if (semantic.state === "keyword-only") return t("memoryLearning.semantic.keywordOnly");
   if (semantic.state === "ready") return t("memoryLearning.semantic.ready");
   if (semantic.total <= 0) return t("memoryLearning.semantic.starting");

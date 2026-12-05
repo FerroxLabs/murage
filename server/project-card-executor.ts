@@ -3,6 +3,7 @@ import { sqlRowRestoreHeld } from "./restore-fence.ts";
 import { createGuardedCompletion } from "./guarded-completion.ts";
 import { scopedTx, txScopeBegin, txScopeEnd } from "./tx-scope.ts";
 import { beginBackground, isDatabaseBusy } from "./database.ts";
+import { deferOnLock } from "./lock-wait.ts";
 /** How soon a card dispatch that met a held write lock tries again. */
 const CARD_DISPATCH_BUSY_RETRY_MS = 250;
 import { initializeProjectCardDelivery } from "./project-card-delivery-schema.ts";
@@ -168,6 +169,23 @@ export function createProjectCardExecutor(deps: CardExecutorDeps) {
     deps.changed(request.groupId);
     return true;
   }
+  /** A start that failed, from a path nobody awaits (the pump, a dispatch error, a rejected start): retried when rate limited, else finished.
+   * Both writes go through the one lock rule (lock-wait.ts deferOnLock, MAIN-RULING :14594): a held lock at retryStart's move back to queued
+   * (:164) or at the finish is retried, the same decision made again once the lock goes, never thrown (a finish that threw rolled back and keeps
+   * its claim, see below); after stop() the finish only releases the claim. */
+  function startFailed(id: string, error: Error, worked: boolean): void {
+    // decided once: a finish that met the lock is retried with the same outcome, never decided again (finish clears a Stop before its
+    // transaction, so the Stop is kept in the outcome)
+    let ending: { ok: false; stopped?: true; note: string } | undefined;
+    deferOnLock(`card-start:${id}`, () => {
+      if (!ending) {
+        if (retryStart(id, error, worked)) return;
+        const stop = stopping.get(id);
+        ending = stop === undefined ? { ok: false, note: "Could not start this card. Try again shortly." } : { ok: false, stopped: true, note: stop };
+      }
+      finish(id, ending);
+    });
+  }
   function finish(id: string, outcome: { ok: boolean; stopped?: boolean; resultMessageId?: string; note?: string; deliver?: () => void; owedPayload?: string }) {
     // Shutdown closes engines after stop(). Leave durable runs for boot's
     // unknown/restart decision, even if disposal emits a terminal callback.
@@ -318,7 +336,7 @@ export function createProjectCardExecutor(deps: CardExecutorDeps) {
         retries.delete(request.id);
         live.set(request.id, decision.claim);
         try { deps.start(roomRequest(db, request.id)!, decision.claim, Boolean(retry)); }
-        catch (error) { if (!retryStart(request.id, error instanceof Error ? error : new Error(String(error)), false)) finish(request.id, { ok: false, note: "Could not start this card. Try again shortly." }); }
+        catch (error) { startFailed(request.id, error instanceof Error ? error : new Error(String(error)), false); }
         deps.changed(request.groupId);
       }
     } finally { pumping = false; }
@@ -378,12 +396,15 @@ export function createProjectCardExecutor(deps: CardExecutorDeps) {
   function stopRequested(id: string): boolean { return stopping.has(id); }
   /** Shutdown stopped the executor: finish only releases a claim. */
   function isStopped(): boolean { return stopped; }
-  return { pump, finish, sweepOwedDeliveries, retryStart, prepareBackoffCancellation, cancelBackoff, cancelBackoffs, requestStop, stopRequested, isStopped, stop };
+  return { pump, finish, sweepOwedDeliveries, retryStart, startFailed, prepareBackoffCancellation, cancelBackoff, cancelBackoffs, requestStop, stopRequested, isStopped, stop };
 }
 
 /** How long a steer may wait for the engine to be ready (Claude holds a steer until its
  * `init`, which a cold start can delay) before the line is queued for the next turn instead. */
 export const STEER_READY_WAIT_MS = 4000;
+/** Fuigo and Grok take a steer once their prompt is written, which an engine start can delay past STEER_READY_WAIT_MS: their adapters wait
+ * for it (core.ts interject, 7.5 s) and the desk waits a little longer, so the line is steered instead of queued behind the whole turn. */
+export const ACP_STEER_READY_WAIT_MS = 8000;
 
 /** The direct-send route rechecks ownership after this awaited engine call. */
 /** A driver's steer answer in the three-state contract (a boolean is the older shape). */

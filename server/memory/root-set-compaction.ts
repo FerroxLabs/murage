@@ -1,4 +1,5 @@
 import { windowsHidePrelude } from "../../shared/win-hide-child-process.mjs";
+import { sealedForShutdown, trackFileWorker } from "../shutdown-seal.ts";
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
@@ -664,10 +665,12 @@ export function reclaimLineageSpaceInWorker(db: DatabaseSync, options: StartupSt
       } else { result.skippedForDisk = true; diskShort.add(db); console.warn(`[memory] the space hand-back was skipped (${message ?? "unknown"}); it can be tried again`); }
       resolve(result);
     };
+    if (sealedForShutdown()) { resolve(result); return; } // the worker opens the file by name: not after the shutdown close
     try {
       options.hold?.(true);
       const worker = new Worker(windowsHidePrelude + RECLAIM_WORKER_SOURCE, { eval: true, workerData: { file, index: LEGACY_MEMBER_INDEX, minBytes: options.reclaimMinBytes ?? RECLAIM_MIN_BYTES, fraction: options.reclaimFraction ?? 0.2 } });
       adoptWorker(worker, "root-set-compaction");
+      trackFileWorker(worker);
       worker.on("message", (message: { ok: boolean; vacuumed?: boolean; message?: string }) => finish(message.ok, Boolean(message.vacuumed), message.message));
       worker.on("error", (error: Error) => finish(false, false, error.message));
       worker.on("exit", () => finish(false, false, "the worker ended early"));
@@ -703,12 +706,27 @@ export interface StorageMaintenanceOptions {
 }
 /** Slices of root-set collection one background pass may take. */
 export const MAINTAIN_SLICES = 40;
+/** 1.0.22 q1022-sqlite (HIDDEN-COST: each 30 s idle sweep ran up to 64 incremental_vacuum(512) commits for any free page, and moving pages to the
+ * end writes 2-3x what is freed): the idle sweep hands free pages back only once they are this share of the file or this many bytes. Below it
+ * SQLite reuses them for the next rows. Freed pages are already zeroed by secure_delete=ON (database.ts), so a kept free page keeps no text. */
+export const VACUUM_MIN_FREE_FRACTION = 0.05;
+export const VACUUM_MIN_FREE_BYTES = 64 * 1024 * 1024;
+function freeWorthHandingBack(db: DatabaseSync): boolean {
+  const free = pragmaNumber(db, "freelist_count"), pages = pragmaNumber(db, "page_count");
+  return free > 0 && (free >= pages * VACUUM_MIN_FREE_FRACTION || free * pragmaNumber(db, "page_size") >= VACUUM_MIN_FREE_BYTES);
+}
+/** 1.0.25 q1025-vacpace (MAIN-RULING q1025-writestorm (B)): the hand-back wrote ~10 MB bursts each idle minute after the upgrade (owner copy:
+ * 191 MiB free). An idle pass now hands back one step of this many pages: measured on the owner copy, one step plus its checkpoint writes
+ * ~200 KiB (N=16 ~350 KiB, N=512 ~4 MiB), so even a 5 s window of the 05io meter stays under its 4 MiB/min bar. Same total, same end state:
+ * once started, the hand-back goes on each idle pass until no free page is left (below the start bound too). */
+export const VACUUM_STEP_PAGES = 8;
+let handingBack = false;
 const pause = (ms: number) => new Promise<void>(resolve => { const timer = setTimeout(resolve, ms); timer.unref?.(); });
 
 /** One background pass (the memory worker's idle sweep): only short writes,
  * with pauses between them, so turns and the UI keep the event loop and the
  * lock. Collects unused sets, cuts the log back, and where the file has
- * incremental vacuum, hands free pages back a few megabytes at a time. */
+ * incremental vacuum, hands free pages back one small step per pass. */
 export async function maintainLineageStorage(options: StorageMaintenanceOptions): Promise<LineageStorageStatus> {
   const { pauseMs = 60, signal } = options;
   // an owner turn (or any turn) going on stops the pass between slices: the next idle pass carries on from the cursor
@@ -720,14 +738,10 @@ export async function maintainLineageStorage(options: StorageMaintenanceOptions)
     if (slice.wrapped && slice.removed === 0 && !slice.draining) break;
     await pause(pauseMs);
   }
-  let db = options.database();
-  if (!stop() && pragmaNumber(db, "auto_vacuum") === 2) {
-    let rounds = 0;
-    while (!stop() && pragmaNumber(db, "freelist_count") > 0 && rounds++ < 64) {
-      db.exec("PRAGMA incremental_vacuum(512)");
-      await pause(pauseMs);
-      db = options.database();
-    }
+  const db = options.database();
+  if (!stop() && pragmaNumber(db, "auto_vacuum") === 2 && pragmaNumber(db, "freelist_count") > 0 && (handingBack || freeWorthHandingBack(db))) {
+    db.exec(`PRAGMA incremental_vacuum(${VACUUM_STEP_PAGES})`);
+    handingBack = pragmaNumber(db, "freelist_count") > 0;
   }
   const status = lineageStorageStatus(db);
   if (!stop() && (status.walBytes > WAL_TRUNCATE_BYTES || (options.idle() && status.walBytes > WAL_QUIET_BYTES))) await settleWal({ nudge: true });

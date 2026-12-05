@@ -122,8 +122,9 @@ it('W-DROP: the recall views an earlier release left are dropped at the open, wi
   expect(Number(database().prepare('SELECT bytes FROM memory_recall_storage WHERE id=1').get()!.bytes)).toBe(0);
   console.info('W-DROP', JSON.stringify({ walBytes: written, openBytes }));
   expect(openBytes, 'bytes the process wrote in the open itself (purge and drop): under the 5.9 MiB of pages the drop freed').toBeLessThan(3 * 1024 * 1024);
-  // secure_delete is back on for everything after the drop
-  expect(Number(database().prepare('PRAGMA secure_delete').get()!.secure_delete)).toBe(1);
+  // secure_delete is back at the connection default for everything after the drop: FAST since MAIN-RULING SQLITE-1022 item 1a
+  // (server/database.ts: deleted cells zeroed inside pages a write touches; owner-text removals raise it to ON per transaction)
+  expect(Number(database().prepare('PRAGMA secure_delete').get()!.secure_delete)).toBe(2);
   // MAIN-RULING UPCATCH-1022 D1: no scrub is owed (done=1 at once), the file is marked as one a drop ran on, and no filler row or
   // object a backup's inspection or an older build does not know was added
   expect(mark()).toMatchObject({ done: 1, skipped: 1 });
@@ -161,7 +162,7 @@ it('W-PURGE: the words of an already-forgotten record are overwritten in the fil
   // and the purge took only those rows: the live records' words went to the free list unwritten
   expect(file.includes('leftover-term-00000001-padding')).toBe(true);
   expect(left).toEqual({ views: 0, terms: 0 });
-  expect(secure).toBe(1);
+  expect(secure).toBe(2); // the connection default after the drop is FAST (MAIN-RULING SQLITE-1022 item 1a), not the pre-ruling ON
 }, 120_000);
 
 it('W-MARK: the drop is once per file; a view built after it survives the next open', () => {

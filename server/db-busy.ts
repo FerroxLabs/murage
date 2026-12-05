@@ -6,10 +6,12 @@ import type { DatabaseSync } from "node:sqlite";
 import { currentBusy, ioBudget, noteBusyTimeout, setBusyWitness } from "./io-budget.ts";
 import { oldestLongOp, rateLimited } from "./observe.ts";
 
-/** Owner actions wait this long, then answer 409 "Busy for a moment, try again" (never a 500). */
-export const OWNER_BUSY_MS = 1000;
-/** What every handle opens with and what a call with no budget waits: the owner budget (it was 5 s). */
-export const DEFAULT_BUSY_MS = OWNER_BUSY_MS;
+/** How long an owner-clicked action keeps trying in the owner write line (retryWhileBusy) before it answers 503 "Busy for a moment". */
+export const OWNER_BUSY_MS = 5000;
+/** How long an owner's message keeps its place in the owner write line before the send is answered busy (the client then sends it again). */
+export const OWNER_SEND_QUEUE_MS = 30_000;
+/** What every handle opens with and what a call with no budget waits, on the serving thread (one synchronous wait, kept short). */
+export const DEFAULT_BUSY_MS = 1000;
 /** Background memory work gives up after this and tries later: no error state, no attempt spent. */
 export const BACKGROUND_BUSY_MS = 50;
 /** Work that runs on behalf of the memory worker, the idle notebook steps, an after-listen step and the boot recoveries it starts, and the recovery
@@ -62,6 +64,31 @@ export function isDatabaseBusy(error: unknown): boolean {
   // SQLITE_BUSY is 5; its extended codes (517 snapshot, 261 recovery) keep 5 in the low byte.
   if (typeof e.errcode === "number" && (e.errcode & 0xff) === 5) return true;
   return typeof e.message === "string" && /database is locked|SQLITE_BUSY/i.test(e.message);
+}
+/** A lock another writer holds (not low disk, not a read-only start): what waiting and trying again can cure. */
+export function isLockBusy(error: unknown): boolean { return isDatabaseBusy(error) && !isLowDisk(error) && !isBgDeferred(error); }
+/** The owner write line (1.0.25 S5, FRICTION P5): an owner write that meets a held lock waits here and tries again, oldest first, with the
+ * event loop free between tries, until it commits or budgetMs passes (then the lock error goes out as before). While the line holds a write,
+ * a new one joins behind it, so two messages never swap places. Only for writes that commit in one step or are idempotent (a send id). */
+let ownerLine: Promise<unknown> | null = null;
+export async function retryWhileBusy<T>(run: () => Promise<T> | T, budgetMs: number): Promise<T> {
+  if (!ownerLine) {
+    try { return await run(); }
+    catch (error) { if (!isLockBusy(error)) throw error; }
+  }
+  const deadline = performance.now() + budgetMs;
+  const tryUntilDone = async (): Promise<T> => {
+    for (let delay = 50; ; delay = Math.min(delay * 2, 400)) {
+      try { return await run(); }
+      catch (error) { if (!isLockBusy(error) || performance.now() + delay > deadline) throw error; }
+      await new Promise(resolve => setTimeout(resolve, delay));
+    }
+  };
+  const mine = (ownerLine ?? Promise.resolve()).then(tryUntilDone);
+  const tail = mine.catch(() => undefined);
+  ownerLine = tail;
+  void tail.then(() => { if (ownerLine === tail) ownerLine = null; });
+  return mine;
 }
 /** A hold on the writer lock that write-bearing requests wait out ASYNCHRONOUSLY (awaitWriterGate, before their first
  * mutation), so the event loop stays free and /api/health and reads keep answering. The revocation index build no longer
@@ -116,8 +143,20 @@ export function gateWriteRequest(method: string | undefined, path?: string): Pro
   if (method === "POST" && path !== undefined && READ_ONLY_POSTS.has(`POST ${path}`)) return Promise.resolve();
   return awaitWriterGateForeground();
 }
+/** MAIN-RULING :15234 H1: from the start's first boot wait until it listens, the main store's own lock wait (DEFAULT_BUSY_MS: the first open at
+ * new Store and every boot statement after it) is what is left of the start's ONE boot budget (read-only-start.ts bootLockWaitLeft), not 1 s. */
+let bootBudgetLeft: (() => number) | undefined;
+export function bootBusyWindow(left: (() => number) | undefined): void { bootBudgetLeft = left; }
+/** DESIGN-BOOTWAIT-1025 rev2a P1: never under DEFAULT_BUSY_MS, so a start past its deadline waits each statement the 1 s 1.0.24 did. */
+export function defaultBusyMs(): number { return bootBudgetLeft ? Math.max(DEFAULT_BUSY_MS, bootBudgetLeft()) : DEFAULT_BUSY_MS; }
+/** The time left while the start's window is open, else undefined (an opener with its own longer wait keeps it after listen). */
+export function bootBusyLeft(): number | undefined { return bootBudgetLeft?.(); }
+/** While the window is open, a handle at its default wait gets the time left NOW (called on every database() use), so no boot statement waits an
+ * allowance taken earlier past the one deadline. */
+export function refreshBootBusy(db: DatabaseSync): void { if (bootBudgetLeft && !db.isTransaction) setBusy(db, DEFAULT_BUSY_MS); }
 /** Sets the lock wait of a handle (cached, so a repeat costs nothing). Callers that lower it restore DEFAULT_BUSY_MS in a finally. */
 export function setBusy(db: DatabaseSync, requested: number) {
+  if (requested === DEFAULT_BUSY_MS) requested = defaultBusyMs();
   if (currentBusy(db) === requested) return;
   db.exec(`PRAGMA busy_timeout=${requested}`);
   noteBusyTimeout(db, requested);

@@ -187,7 +187,7 @@ describe("(3) a warm Murage engine process on the home is released and the delet
     const db = new DatabaseSync(join(data, "messages.db"));
     databases.push(db);
     const deletions = new ConversationDeletions({
-      dataDir: data, database: () => db, retryDelaysMs: [],
+      dataDir: data, database: () => db,
       // what registry.holdInstances does through the adapter's holdIdle: the idle warm process is closed and has exited
       holdHomes: async (homes) => { events.push(`hold ${homes.length}`); if (warmAlive) { warm(); warmAlive = false; } return { release: () => events.push("release"), skipped: [] }; },
     });

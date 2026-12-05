@@ -170,7 +170,7 @@ async function base() {
   for (let i = 0; i < S.bots; i++) {
     clock = START + Math.floor((i / S.bots) * 900 * DAY);
     const claude = named[i] === "Claudia" || (i >= named.length && i % 4 === 3);
-    const bot = store.createBot({ name: named[i] ?? `Bot ${String(i).padStart(2, "0")}`, title: "Scale", section: teams[i % teams.length], modelSelection: claude ? { instanceId: "claude", model: "claude-sonnet-4-5" } : { instanceId: "grok", model: "grok-4.6" } }, { seedMessages: false });
+    const bot = store.createBot({ name: named[i] ?? `Bot ${String(i).padStart(2, "0")}`, title: "Scale", section: teams[i % teams.length], modelSelection: claude ? { instanceId: "claude", model: "claude-sonnet-5-5" } : { instanceId: "grok", model: "grok-4.6" } }, { seedMessages: false });
     bots.push(bot);
   }
   const sable = bots[0];

@@ -51,8 +51,17 @@ async function makeChief(name: string, instanceId: string): Promise<{ id: string
   expect(created.status, JSON.stringify(created.body)).toBe(201);
   const bot = created.body.bot as { id: string; threadId: string };
   expect((await request("PATCH", `/api/bots/${bot.id}`, { computer: "off", browser: false, composio: false })).status).toBe(200);
-  const promoted = await request("PATCH", `/api/bots/${bot.id}`, { chiefOfStaff: true, chiefScope: "workspace" });
-  expect(promoted.status, JSON.stringify(promoted.body)).toBe(200);
+  // CHIEF-TRANSFER-1023: with a workspace Chief seated the role moves only through the transfer; the first Chief is seated directly
+  const sitting = ((await request("GET", "/api/bots")).body.bots as any[]).find((row) => row.chiefOfStaff && row.chiefScope === "workspace" && !row.hidden);
+  if (sitting) {
+    const preview = await request("GET", `/api/chief-transfer/preview?from=${sitting.id}&to=${bot.id}`);
+    expect(preview.status, JSON.stringify(preview.body)).toBe(200);
+    const moved = await request("POST", "/api/chief-transfer", { fence: preview.body.fence, move: [] });
+    expect(moved.status, JSON.stringify(moved.body)).toBe(200);
+  } else {
+    const promoted = await request("PATCH", `/api/bots/${bot.id}`, { chiefOfStaff: true, chiefScope: "workspace" });
+    expect(promoted.status, JSON.stringify(promoted.body)).toBe(200);
+  }
   const chief = await liveBot(bot.id);
   expect(chief.chiefOfStaff).toBe(true);
   expect(chief.chiefScope).toBe("workspace");

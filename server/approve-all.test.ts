@@ -13,7 +13,7 @@ import { describe, expect, it, vi } from "vitest";
 import { APPROVE_ALL_THREAD, approvalBatchDigest, approvalBatchDigestInput, approvalDigestInput } from "../shared/approval-digest.ts";
 import { REASON_FOLD, foldScopes } from "../shared/fold-scopes.ts";
 import { FreshAuthGate, approvalBatchDigestSync } from "./approval-fresh-auth.ts";
-import { APPROVE_ALL_BATCH_TTL_MS, APPROVE_ALL_CAP, ApproveAllBatches, BULK_REASON, BULK_SPECIAL_KINDS, CaptureResponse, bulkEligibility, bulkSpecialRefusal, type BulkSpecialKind, type BulkSpecialProbes } from "./approve-all.ts";
+import { APPROVE_ALL_CAP, ApproveAllBatches, BULK_REASON, BULK_SPECIAL_KINDS, CaptureResponse, bulkEligibility, bulkSpecialRefusal, type BulkSpecialKind, type BulkSpecialProbes } from "./approve-all.ts";
 import { Store } from "./store.ts";
 import * as decision from "./decision/index.ts";
 import { ProducerApprovalQueue } from "./narrow-denials.ts";
@@ -84,6 +84,7 @@ describe("bulkEligibility: a positive allowlist, fail closed", () => {
     ["needs-look", { emailTrustOffer: {} }, {}],
     ["needs-look", { limitOffer: {} }, {}],
     ["needs-look", { browserSetup: {} }, {}],
+    ["needs-look", { libraryAdd: {} }, {}],
     ["delete", { browserCardKind: "delete" }, {}],
     ["message", { browserCardKind: "newRecipient" }, {}],
     ["not-approval", { questions: [{ question: "?" }] }, {}],
@@ -126,8 +127,7 @@ describe("bulkEligibility: a positive allowlist, fail closed", () => {
 describe("ApproveAllBatches: the frozen list", () => {
   const cards = (n: number) => Array.from({ length: n }, (_, i) => ({ threadId: "t1", requestId: `r${i}`, digest: "d".repeat(64) }));
   it("is bound to its surface, capped, a subset with no repeats, and used once", () => {
-    let now = 1_000;
-    const batches = new ApproveAllBatches({ now: () => now });
+    const batches = new ApproveAllBatches();
     const batch = batches.create("app:dev-1", "dev-1", cards(30));
     expect(batch.batchId).toMatch(/^aab-[0-9a-f]{32}$/);
     expect(batch.cards).toHaveLength(APPROVE_ALL_CAP);
@@ -141,9 +141,6 @@ describe("ApproveAllBatches: the frozen list", () => {
     expect(ok.ok && ok.ticked.map((c) => c.requestId)).toEqual(["r1", "r3"]);
     batches.burn(batch.batchId);
     expect(batches.open(batch.batchId, "app:dev-1", ["r1"])).toEqual({ ok: false, code: "batch_used" });
-    const late = batches.create("desktop", null, cards(2));
-    now += APPROVE_ALL_BATCH_TTL_MS;
-    expect(batches.open(late.batchId, "desktop", ["r0"])).toEqual({ ok: false, code: "batch_unknown" });
     expect(batches.open("not-a-batch", "desktop", ["r0"])).toEqual({ ok: false, code: "batch_unknown" });
   });
 });

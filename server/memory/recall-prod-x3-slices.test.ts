@@ -6,7 +6,6 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { DATA_DIR } from '../config.ts';
 import { closeDatabase, database, transaction as realTransaction } from '../database.ts';
 import { appendMessage } from '../message-db.ts';
-import { stopSearchIndex } from '../message-search-index.ts';
 import { ioBudget } from '../io-budget.ts';
 import { checkpointTruncate } from '../sqlite-checkpoint.ts';
 import * as walMaintenance from '../wal-maintenance.ts';
@@ -103,14 +102,14 @@ it('a slice refused after a committed slice retries at half its size, then resto
   let signal!:()=>void,release!:()=>void;
   const entered=new Promise<void>(resolve=>{signal=resolve;});
   const gate=new Promise<void>(resolve=>{release=resolve;});
-  const realWalStop=stopWalMaintenance,realSearchStop=stopSearchIndex;
+  const realWalStop=stopWalMaintenance;
   vi.spyOn(walMaintenance,'stopWalMaintenance').mockImplementationOnce(async()=>{
-    const exited=await realWalStop();expect(await realSearchStop()).toBe(true);
+    const exited=await realWalStop();
     signal();await gate;return exited;
   });
   const workflow=(async()=>{
     // Real-clock workers must exit before this manual scheduler freezes the fixture minute.
-    expect(await stopWalMaintenance()).toBe(true); expect(await stopSearchIndex()).toBe(true);
+    expect(await stopWalMaintenance()).toBe(true);
     await settleSeedWrites();
     expect(statSync(join(DATA_DIR,'messages.db-wal')).size).toBe(0);
     expect(ioBudget.admissionState()).toEqual({bg:0,debt:0,total:0,reserved:0,idleUsed:0});

@@ -20,6 +20,9 @@ import * as processTree from "./process-tree.ts";
 import { CliMountRelay } from "./cli-mount-relay.ts";
 import { ClaudeDriver, resetClaudeMcpReadinessForTests } from "./claude.ts";
 import { execEnvFilePath } from "./murage-exec.ts";
+import { setWarmS2rSource } from "./warm-s2r-flag.ts";
+// S04: mounted reuse is the warm.s2r flag (MAIN flips it); these suites exercise the reuse path, so it is ON here.
+setWarmS2rSource(() => ({ warmS2r: true }));
 // Use the same isolated qualification receipt as the S2 protocol fixtures.
 vi.mock("./claude-s2-qualification.ts", async original => {
   const api = await original<typeof import("./claude-s2-qualification.ts")>();
@@ -157,8 +160,8 @@ it.skipIf(process.platform === "win32")("a Stop during the exec version lookup p
   const entered = new Promise<void>(resolve => { enter = resolve; });
   const held = new Promise<void>(resolve => { release = resolve; });
   const version = claudeGuards.knownClaudeCliVersion;
+  // S04 removed the S2 allowlist's own version lookup, so the exec lookup is the turn's first call.
   const probe = vi.spyOn(claudeGuards, "knownClaudeCliVersion")
-    .mockImplementationOnce(version)
     .mockImplementationOnce(async () => { enter(); await held; return version(cli); });
   vi.stubEnv("TMPDIR", root);
   const sending = instance.adapter.sendTurn(fixtureMountTurn({ threadId, cwd: root, text: "fixture" }));

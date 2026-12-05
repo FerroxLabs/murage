@@ -109,7 +109,7 @@ describe("W-C1 schema 14: 1.0.23 -> memory-downgrade --to 13 -> 1.0.23 keeps eve
   for (const n of [10, 1000]) it(`${n} dependent objects`, { timeout: 240_000 }, () => {
     const { f, forget, deletion } = revoked(n);
     // D-1: a 1.0.23 store is schema 14 and holds neither 1.0.22 mark table
-    expect(version()).toBe(14);
+    expect(version()).toBe(15);
     expect([...OLD.map(has), ...NEW.map(has)]).toEqual([false, false, true, true]);
     const before = verdicts(f);
     expect(before[`record:${f.records[3]}`]).toBe("withheld");
@@ -135,7 +135,7 @@ describe("W-C1 schema 14: 1.0.23 -> memory-downgrade --to 13 -> 1.0.23 keeps eve
     // M6: the next 1.0.23 open migrates before anything else reads the store; the old tables are gone at its commit
     closeDatabase();
     expect(() => database()).not.toThrow();
-    expect(version()).toBe(14);
+    expect(version()).toBe(15);
     expect([...OLD.map(has), ...NEW.map(has)]).toEqual([false, false, true, true]);
     expect(verdicts(f)).toEqual(before);
     // the materialized LINE marks collapse again: the rule implies them under the same revoke id. The object marks do not (D1,
@@ -158,7 +158,7 @@ describe("W-C1 schema 14: 1.0.23 -> memory-downgrade --to 13 -> 1.0.23 keeps eve
     const { f } = revoked(10);
     const before = verdicts(f);
     // (the base store is schema 13 and never migrates: RED here on 0e6228fcf8, before anything below is tried)
-    expect(version()).toBe(14);
+    expect(version()).toBe(15);
     expect(downgradeMemorySchema(database(), 13).status).toBe("downgraded");
     const marks = count("SELECT count(*) AS n FROM memory_deny_memory") + count("SELECT count(*) AS n FROM memory_deny_line");
     closeDatabase();
@@ -176,13 +176,13 @@ describe("W-C1 schema 14: 1.0.23 -> memory-downgrade --to 13 -> 1.0.23 keeps eve
       expect(Number(raw.prepare("SELECT (SELECT count(*) FROM memory_deny_memory)+(SELECT count(*) FROM memory_deny_line) AS n").get()!.n)).toBe(marks);
       expect(raw.prepare("SELECT name FROM sqlite_schema WHERE name IN ('memory_deny_point','memory_deny_object')").all()).toEqual([]);
     } finally { raw.close(); }
-    expect(version()).toBe(14);
+    expect(version()).toBe(15);
     expect(verdicts(f)).toEqual(before);
   });
 
   it("a bulk job's line rows are carried whole: its range row may still be rewritten with a lower bound, so no row of it is left to the rule", { timeout: 240_000 }, () => {
     const { f, forget, deletion } = revoked(10);
-    expect(version()).toBe(14);
+    expect(version()).toBe(15);
     const before = verdicts(f);
     expect(downgradeMemorySchema(database(), 13).status).toBe("downgraded");
     // the 1.0.22 file: one line mark per generated line of the forgotten turn; make the forget a bulk job's (its job row, kind 'bulk')
@@ -194,7 +194,7 @@ describe("W-C1 schema 14: 1.0.23 -> memory-downgrade --to 13 -> 1.0.23 keeps eve
     expect(count("SELECT count(*) AS n FROM memory_revoke_jobs WHERE revoke_id=? AND kind='bulk'", forget)).toBe(1);
     const lines = count("SELECT count(*) AS n FROM memory_deny_line WHERE revoke_id=?", forget);
     closeDatabase();
-    expect(version()).toBe(14);
+    expect(version()).toBe(15);
     expect(count("SELECT count(*) AS n FROM memory_deny_point WHERE revoke_id=?", forget)).toBe(lines);
     expect(verdicts(f)).toEqual(before);
   });
@@ -222,7 +222,7 @@ describe("W-C3 an unfinished bulk job keeps every mark its range implies at the 
     db.exec("COMMIT");
     closeDatabase();
     database();
-    expect(version()).toBe(14);
+    expect(version()).toBe(15);
     expect(verdicts(f)[`source:${f.sources[0]}`]).toBe("withheld");
     // the bulk's next root proves a lower bound for the same row: its range no longer covers g0's turn
     const { writeRange, BOUNDED_RANGE } = await import("./revoke-marker.ts");

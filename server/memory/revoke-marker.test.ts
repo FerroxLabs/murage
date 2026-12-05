@@ -19,6 +19,7 @@ import { forgetMemory } from "./forget.ts";
 import * as revocation from "./memory-revocation.ts";
 import { INLINE_REVOCATION, runRevocationJobsNow, stopMemoryRevocation } from "./memory-revocation.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
+import { enforceBudget } from "../testing/timing.ts";
 import { stopWalMaintenance } from "../wal-maintenance.ts";
 /** (read through the namespace so the failing-first run on the base, which has no such export, fails on its assertion, not its import) */
 const SOURCE_WORK_ROWS = (revocation as { SOURCE_WORK_ROWS?: number }).SOURCE_WORK_ROWS ?? 256;
@@ -191,7 +192,12 @@ it("forgetting an early line in a 200k-line thread: the commit is flat, every de
   // later slices are about 210 statements and 250 rows. 512 is twice the row budget: it holds the first slice and still fails on any slice
   // whose work grows with the thread's 200k lines.
   expect(run.maxRows).toBeLessThanOrEqual(512);
-  expect(run.maxStatements).toBeLessThanOrEqual(400);
+  // statements per slice go through the shared hosted-runner rule (MAIN-RULING q1025-nightlyfix4 :14499): the count is of statements first
+  // prepared inside the slice, so it moves from run to run (205-233 on most Linux runs, once 438; 430 on hosted macOS, nightly 47150252741); recorded on a
+  // hosted runner, enforced everywhere else. The row bound above and every assertion below run on every runner. console.log is silenced in
+  // this file (beforeEach), so the record line is let through first.
+  vi.mocked(console.log).mockRestore();
+  enforceBudget(`revoke-marker 200k-line slice statements ${run.maxStatements} (bound 400)`, () => expect(run.maxStatements).toBeLessThanOrEqual(400));
   expect(run.slices).toBeGreaterThan(1);
   // each capture after the forgotten line was reached as a source (one deny_memory row each); the ones before were not
   expect(count(db, "SELECT count(*) AS n FROM memory_deny_object WHERE kind='source'")).toBe(count(db, "SELECT count(*) AS n FROM memory_line_capture WHERE lsn>?", a));

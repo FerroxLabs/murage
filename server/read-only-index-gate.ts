@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { TURN_INDEX, TurnIndexNotReadyError } from "./message-tables.ts";
 import { isReadOnly } from "./read-only-start.ts";
+import { defaultBusyMs } from "./db-busy.ts";
 
 export function assertRequiredIndexesForReadOnlyStart(dataDir: string): void {
   if (!isReadOnly()) return;
@@ -17,7 +18,7 @@ export function assertRequiredIndexesForReadOnlyStart(dataDir: string): void {
   // A file this look cannot read ends the start here, with the look's own error: going on would let the lease, the roots and the stores write first.
   let present = false;
   const db = new DatabaseSync(file, { readOnly: true });
-  try { present = Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='index' AND name=?").get(TURN_INDEX)); } finally { db.close(); }
+  try { db.exec(`PRAGMA busy_timeout=${defaultBusyMs()}`); present = Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='index' AND name=?").get(TURN_INDEX)); } finally { db.close(); }
   if (present) return;
   console.error("[startup] read-only start: required index missing");
   throw new TurnIndexNotReadyError();
