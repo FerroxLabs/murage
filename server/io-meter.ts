@@ -227,6 +227,7 @@ export function ioMeterPageSize():number {
 }
 
 export function ioMeterNativePath():string|undefined {ensureIoMeter();return nativeMeterPath;}
+export function ioMeterDiskWritten():unknown {return ensureIoMeter()?addon!.diskWritten?.():undefined;}
 export function ioMeterNativeId():IoMeterFileId|undefined {ensureIoMeter();return nativeMeterId;}
 
 /** FGCOPY is metered but uncapped; a caller's synchronous BG bracket is restored afterwards. */
