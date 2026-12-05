@@ -20,6 +20,7 @@ export function materializeTerminalMemory(registry: InternalCapabilities, claim:
   if (claim.kind !== 'memory' || !registry.isActive(claim)) throw new Error('MEMORY_UNAUTHORIZED');
   if (attempted.has(claim)) return 'pending';
   attempted.add(claim);
+  console.error("[b34diag] "+`term msg=${messageId} meter=${Boolean(ioMeterSqlDeadline())} tx=${database().isTransaction} live=${ioGrantSnapshot().live} held=${writersHeldForIndexBuild()} def=${ioBudget.deferredForMs('memory-worker', { requested: true })}`);
   if (!ioMeterSqlDeadline() || database().isTransaction || ioGrantSnapshot().live) return 'pending';
   const deadline = Math.min(ioMeterWallTime() + 25, claim.expiresAt, ioBudget.currentSliceDeadline());
   const current = () => {
@@ -64,9 +65,11 @@ export function materializeTerminalMemory(registry: InternalCapabilities, claim:
       }
       return 'pending';
     }, { op: 'terminal-capture', busyMs: 0 })), deadline);
+    console.error("[b34diag] "+`term-out msg=${messageId} out=${outcome} pub=${published.join(',')} left=${deadline-ioMeterWallTime()}`);
     if (outcome === 'complete' && onCompleted) for (const jobId of published) setImmediate(() => onCompleted(jobId));
     return outcome;
   } catch (error) {
+    console.error("[b34diag] "+`term-err msg=${messageId} err=${String((error as Error)?.message??error).slice(0,60)}`);
     if (error === pendingCheckpoint || isDatabaseBusy(error) || isBgDeferred(error) || (error as { errcode?: number } | null | undefined)?.errcode === 9) return 'pending';
     throw error;
   }

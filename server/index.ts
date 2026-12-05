@@ -7758,6 +7758,7 @@ const memoryWorker = new MemoryWorkerController({
     try { return await endsWithHandle(handle, replaced, () => runPipReflect(pipReflectDeps, botId, signal)); }
     finally { fluxMediaRequests--; }
   },onLineageWarm:yieldNow=>lineageWarmStep(undefined,yieldNow),onCompletedSource:async(jobId,signal)=>{
+  console.error("[b34diag] "+`hook job=${jobId} busy=${providerConfigBusy} fenced=${providerBankDispatchFenced()} ex=${Boolean(resolvedLearning().extractor)}`);
   if(providerConfigBusy||providerBankDispatchFenced())return;
   const extractor=resolvedLearning().extractor;
   const startedAt=Date.now();

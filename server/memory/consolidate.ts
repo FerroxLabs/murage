@@ -597,6 +597,7 @@ export async function consolidateCompletedMemorySource(jobId:string,extractor:Te
  const db=database(),source=db.prepare("SELECT source_id,source_revision FROM memory_jobs WHERE id=?").get(jobId);
  if(!source)return;
  const gate=isLearnableSource(db,String(source.source_id),Number(source.source_revision));
+ console.error("[b34diag] "+`gate job=${jobId} src=${String(source.source_id).slice(0,48)} learnable=${gate.learnable} why=${gate.learnable?"-":gate.reason} ex=${Boolean(extractor)}`);
  if(!gate.learnable||!extractor)return;
  return consolidateMemorySource(jobId,extractor,signal,options);
 }

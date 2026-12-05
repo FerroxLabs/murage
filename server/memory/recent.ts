@@ -29,6 +29,7 @@ export function materializeRecentMemory(access: MemoryAccess, signal?: AbortSign
     if(result.status==="complete"){
       const id=work.id;
       const checkpoint=refreshMemoryCheckpoint(id);
+      console.error("[b34diag] "+`recent-roll job=${id} st=${checkpoint.status} cov=${(checkpoint.covered??[]).join(",")} cb=${Boolean(onCompleted)}`);
       if(checkpoint.status!=="deferred"&&onCompleted)for(const done of [id,...checkpoint.covered??[]])setImmediate(()=>onCompleted(done));
     }
   }
