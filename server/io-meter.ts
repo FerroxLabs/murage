@@ -41,12 +41,14 @@ export function ioMeterTotal():number|null {
   highest=n;return n;
  }catch{return null;}
 }
+let b34MeterDiag=10;
 export function ioMeterSnapshot():{total:number;known:boolean;buckets:Array<[string,number]>}|null {
  if(!ensureIoMeter())return null;
  try{
   const snapshot=addon!.ioMeterSnapshot?.();
   if(!snapshot)return null;
-  if(!Number.isSafeInteger(snapshot.total)||snapshot.total<highest){markIoMeterUnknown();return null;}
+  if(!Number.isSafeInteger(snapshot.total)||snapshot.total<highest){console.error(`[b34diag] meter down total=${String(snapshot.total)} highest=${highest}`);markIoMeterUnknown();return null;}
+  if(snapshot.known!==true&&b34MeterDiag-->0)console.error(`[b34diag] meter unknown total=${snapshot.total} known=${String(snapshot.known)}`);
   highest=snapshot.total;
   return {...snapshot,known:snapshot.known&&!uncertain};
  }catch{markIoMeterUnknown();return null;}

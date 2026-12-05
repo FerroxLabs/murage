@@ -382,6 +382,7 @@ export class IoBudget {
   }
   private static valid(s:{total:number;known:boolean}|null):boolean {return s!==null&&s.known===true&&Number.isFinite(s.total);}
   /** Continuity per source: the most recent reading in which it was not valid, whose total went down, or the first reading. */
+  private b34DiagLeft=30;
   private noteSources(r:IoReading):void {
     for(const which of ["meter","os"] as const){
       const s=this.sourceOf(r,which),ok=IoBudget.valid(s),st=this.brk[which];
@@ -390,6 +391,7 @@ export class IoBudget {
       const first=!st.seen,wasValid=st.prev!==null&&st.valid;st.seen=true;st.valid=ok;
       if(ok)st.prev=s!.total;
       if(broke){
+        if(!first&&this.b34DiagLeft-->0)console.error(`[b34diag] src-break which=${which} ok=${ok} known=${String(s?.known)} total=${String(s?.total)} prev=${String(st.prev)} wasValid=${wasValid}`);
         st.last=Math.max(st.last,r.at);
         if(!first&&wasValid&&Date.now()-this.breakLoggedAt>60_000){this.breakLoggedAt=Date.now();try{this.notice(`[io-budget] admission measurement break: the ${which} source was not continuously valid; reservations older than this are charged, not released`);}catch{/* a line never changes the ledger */}}
       }
@@ -1359,6 +1361,7 @@ export class IoBudget {
     // fail closed (IO-IDLE r3.6): a minute either end of which could not read the OS count is UNKNOWN, not 0: it is never calm (the poll
     // rate stays at least halved and never steps back), its sample is never valid evidence, and it says so once an hour
     const osUnavailable = reading.osKnown === false || previous.osKnown === false;
+    console.error(`[b34diag] tick osKnown=${String(reading.osKnown)}/${String(previous.osKnown)} cov=${String(reading.coverageKnown)}/${String(previous.coverageKnown)} gen=${String(reading.sentinelGeneration)}/${String(previous.sentinelGeneration)} blocks=${reading.fsWriteBlocks}/${previous.fsWriteBlocks} scale=${this.scale}`);
     const osUnknown = osUnavailable || reading.coverageKnown===false || previous.coverageKnown===false || reading.sentinelGeneration!==previous.sentinelGeneration;
     // B7 (sweep-1021): name the cause that made the minute unknown; only the first of these is the diskWritten reader.
     const unknownWhy = osUnavailable ? "the engine-exclusion helper's diskWritten could not be read"

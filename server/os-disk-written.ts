@@ -10,12 +10,15 @@
 // caller treats as UNKNOWN, never as 0 (io-budget.ts tick; revoke-budget.ts paces at the strict bound).
 import { loadExclusionAddon } from "./engine-exclusion.ts";
 
-let highest = 0;
+let highest = 0, diagLeft = 30;
 /** macOS: this process's cumulative bytes written to storage, or null when they cannot be read (see the header). `read` is for tests. */
 export function darwinWrittenBytes(read: () => unknown = () => loadExclusionAddon()?.diskWritten?.()): number | null {
   let value: unknown;
-  try { value = read(); } catch { return null; }
-  if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value < highest) return null;
+  try { value = read(); } catch (error) { if (diagLeft-- > 0) console.error(`[b34diag] disk throw ${String((error as Error)?.message ?? error).slice(0, 80)}`); return null; }
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value < highest) {
+    if (diagLeft-- > 0) { let addon = "?"; try { const a = loadExclusionAddon(); addon = `${Boolean(a)}/${typeof a?.diskWritten}`; } catch { addon = "throw"; } console.error(`[b34diag] disk null type=${typeof value} value=${String(value)} highest=${highest} down=${typeof value === "number" ? highest - value : "-"} addon=${addon}`); }
+    return null;
+  }
   highest = value;
   return value;
 }
