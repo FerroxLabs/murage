@@ -69,6 +69,29 @@ const B34_Q13_TERMINAL_ROLL_INSTRUMENTATION = [
   "  if(!anchor.test(source))throw new Error('roll-hold anchor moved');",
   "  return {...loaded,source:source.replace(anchor,match=>match+'if(globalThis.__b34RollHold?.())return null;')};}});",
 ].join("\n");
+/** Q13 landed-refused rolls (q1025-b34fix, macOS nightly 47539876662 / diag 47556984614): on macOS the helper's disk-write figure is unreadable,
+ * background writes run at half rate and the native grant counts a refused write AFTER a checkpoint roll's commit landed (io-budget.ts
+ * finishGrant throws BgDeferred with the frames committed). While the arm file exists, every grant that ends inside the named roll reports
+ * one more refused write than the native meter did (io-meter.ts endBgGrant's own answer, as that run's was); the commit itself is untouched.
+ * The arm stays until the statement's own job is published, so the statement's roll is one of them.
+ * "controller": the turn-end roll does not run (its claim answers "pending", as the macOS run's terminal roll did), so the controller rolls. */
+type Q13Refuse = { site: "controller" | "terminal"; arm: string; fired: string };
+const q13Refuse = (site: Q13Refuse["site"]): Q13Refuse => ({ site, arm: join(tmpdir(), `b34-q13-refuse-arm-${randomUUID()}`), fired: join(tmpdir(), `b34-q13-refuse-fired-${randomUUID()}`) });
+const Q13_REFUSE_CONTROLLER = q13Refuse("controller"), Q13_REFUSE_TERMINAL = q13Refuse("terminal");
+const q13RefuseInstrumentation = (refuse: Q13Refuse) => [
+  B34_Q13_INSTRUMENTATION,
+  `const {existsSync:b34ArmExists,appendFileSync:b34Fired}=await import("node:fs");`,
+  `globalThis.__b34Refuse=state=>{if(!b34ArmExists(${JSON.stringify(refuse.arm)}))return state;const stack=String(new Error().stack);`,
+  `  if(!stack.includes(${JSON.stringify(refuse.site === "controller" ? "rollCheckpoint" : "materializeTerminalMemory")}))return state;`,
+  `  b34Fired(${JSON.stringify(refuse.fired)},"1");return {...state,refusedWrites:state.refusedWrites+1};};`,
+  refuse.site === "controller" ? `globalThis.__b34NoTerminal=()=>b34ArmExists(${JSON.stringify(refuse.arm)});` : "",
+  "registerHooks({load(url,context,next){const loaded=next(url,context);",
+  "  if(url.endsWith('/server/io-meter.ts')){const source=String(loaded.source),anchor='return addon.ioGrantEnd();';if(!source.includes(anchor))throw new Error('refuse anchor moved');",
+  "    return {...loaded,source:source.replace(anchor,'{const b34State=addon.ioGrantEnd();return globalThis.__b34Refuse?.(b34State)??b34State;}')};}",
+  "  if(url.endsWith('/server/memory/terminal.ts')){const source=String(loaded.source),anchor=\"if (attempted.has(claim)) return 'pending';\";if(!source.includes(anchor))throw new Error('terminal anchor moved');",
+  "    return {...loaded,source:source.replace(anchor,anchor+\"if(globalThis.__b34NoTerminal?.())return 'pending';\")};}",
+  "  return loaded;}});",
+].join("\n");
 const sourceRuns = () => existsSync(Q13_SOURCE_RUNS) ? readFileSync(Q13_SOURCE_RUNS, "utf8").split("\n").filter(Boolean).map(line => { const [jobId, owner] = line.split(" "); return { jobId, owner: owner === "1" }; }) : [];
 
 /** Room for every turn's extraction and grounding. The defaults are 6 calls per minute and a
@@ -403,7 +426,7 @@ async function runQ03(ctx: B34AdapterContext): Promise<AdapterArtifactsFor<"Q03"
   };
 }
 
-async function runQ13(ctx: B34AdapterContext, rollHold?: string): Promise<AdapterArtifactsFor<"Q13">> {
+async function runQ13(ctx: B34AdapterContext, rollHold?: string, refuse?: Q13Refuse): Promise<AdapterArtifactsFor<"Q13">> {
   const day = utcDay();
   const model = await verificationModel(ctx);
   // Processing budget exhausted through owner learning settings: zero calls per minute (learning-policy.ts:8; extract.ts:86).
@@ -416,6 +439,7 @@ async function runQ13(ctx: B34AdapterContext, rollHold?: string): Promise<Adapte
 
   // bot.threadId and questionTask are not the active thread (each later createTask activates, store.ts:2092,2102-2105).
   if (rollHold) writeFileSync(rollHold, "");
+  if (refuse) writeFileSync(refuse.arm, "");
   await sendToTask(ctx, bot, B34_Q13.statement, bot.threadId, "Q13 owner statement turn settled on its thread");
   const source = await waitSource(ctx, "Q13 owner statement captured", bot.threadId, B34_Q13.statement);
   if (rollHold) {
@@ -426,6 +450,15 @@ async function runQ13(ctx: B34AdapterContext, rollHold?: string): Promise<Adapte
     ctx.check("q13-turn-end-roll-covered-statement", published, published ? undefined : `statement job ${String(job?.id)} not published by the turn-end roll`);
   }
   const stall = () => stallDetail(ctx, bot.id, bot.threadId, source);
+  if (refuse) {
+    // the statement's job is published by a roll whose landed commit the grant reported refused (every roll is, while armed)
+    const job = () => one(ctx, "SELECT id FROM memory_jobs WHERE source_id=? AND source_revision=? AND stage='capture' ORDER BY rowid DESC LIMIT 1", source.id, source.revision);
+    const publishedNow = () => { const row = job(); return row !== undefined && one(ctx, "SELECT 1 AS n FROM memory_checkpoint_publications WHERE job_id=?", String(row.id)) !== undefined; };
+    const published = await ctx.until("Q13 statement roll published", () => publishedNow() ? true : undefined, OWNER_FIRST_WAIT_MS).catch(() => false);
+    rmSync(refuse.arm, { force: true });
+    const fired = existsSync(refuse.fired);
+    ctx.check(`q13-landed-refused-${refuse.site}-roll`, fired && published, `fired ${fired}; published ${published}`);
+  }
   const deferred = await stalled(ctx, "Q13 consolidation deferred", () => {
     if (!captureComplete(ctx, source)) return undefined;
     const intent = intentFor(ctx, source.id);
@@ -796,6 +829,8 @@ export const b34Q03Adapter: B34Adapter = { row: "Q03", launch: { instrumentation
 export const b34Q13Adapter: B34Adapter = { row: "Q13", launch: { instrumentationSource: B34_Q13_INSTRUMENTATION }, run: ctx => runQ13(ctx) };
 export const b34Q13TerminalRollAdapter: B34Adapter = { row: "Q13", launch: { instrumentationSource: B34_Q13_TERMINAL_ROLL_INSTRUMENTATION }, run: ctx => runQ13(ctx, Q13_ROLL_HOLD) };
 /** Not a runner row: the q1025-int upgrade witness (open-send-upgrade-1025.test.ts) runs on the same isolated server; it returns no row artifacts, so the harness check adapter-artifacts-valid is FAIL by design and the witness asserts its own checks. */
+export const b34Q13RefusedControllerRollAdapter: B34Adapter = { row: "Q13", launch: { instrumentationSource: q13RefuseInstrumentation(Q13_REFUSE_CONTROLLER) }, run: ctx => runQ13(ctx, undefined, Q13_REFUSE_CONTROLLER) };
+export const b34Q13RefusedTerminalRollAdapter: B34Adapter = { row: "Q13", launch: { instrumentationSource: q13RefuseInstrumentation(Q13_REFUSE_TERMINAL) }, run: ctx => runQ13(ctx, undefined, Q13_REFUSE_TERMINAL) };
 export const b34Q13UpgradeAdapter: B34Adapter = { row: "Q13", launch: { instrumentationSource: B34_EXTRACTOR_INSTRUMENTATION }, run: runQ13Upgrade };
 /** Not a runner row: the q1025-int restart witness (open-send-restart-1025.test.ts); adapter-artifacts-valid is FAIL by design, as for the upgrade adapter. */
 export const b34Q13RestartAdapter: B34Adapter = { row: "Q13", launch: { instrumentationSource: B34_Q13_RESTART_INSTRUMENTATION }, run: runQ13Restart };

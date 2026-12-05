@@ -6,7 +6,7 @@
 import { describe, expect, it } from "vitest";
 import { memoryExtractionMessages, memoryGroundingMessages, parseMemoryExtractionCandidates } from "../extract.ts";
 import { expectAllPass, runAdapterLikeRunner, validateAdapterArtifacts } from "./b34-adapter-harness.ts";
-import { b34Q03Adapter, b34Q13Adapter, b34Q13TerminalRollAdapter } from "./b34-extractor-adapter.ts";
+import { b34Q03Adapter, b34Q13Adapter, b34Q13RefusedControllerRollAdapter, b34Q13RefusedTerminalRollAdapter, b34Q13TerminalRollAdapter } from "./b34-extractor-adapter.ts";
 import { B34_EXTRACTION_PREFIX, B34_GROUNDING_PREFIX, B34_Q03, B34_Q13, B34_SCRIPT, b34ScriptedExtraction, b34ScriptedGrounding, type B34RuleId } from "./b34-scripted-extractor.ts";
 
 // relevance.ts:10 treats these query shapes as opaque references that candidates must contain verbatim.
@@ -104,5 +104,19 @@ describe.skipIf(process.platform === "win32")("B34 Q03/Q13 adapters through the 
     expect(failed("Q13 consolidation deferred"), "the covered statement reaches the controller and is deferred").toEqual([]);
     expectAllPass(result);
     expect(result.checks.map(check => check.name)).toEqual(expect.arrayContaining(["q13-turn-end-roll-covered-statement", "exhausted-budget-withheld-learning", "recovered-source-extracted-once"]));
+  });
+  // q1025-b34fix (macOS nightly 47539876662, diag 47556984614): the native grant counted a refused write after the statement's checkpoint roll
+  // committed; the roll threw BgDeferred, so the published statement was never handed to learning (job complete, debt gone, no intent).
+  // One row per hand-off site whose roll commit can end that way.
+  it.each([
+    ["controller", b34Q13RefusedControllerRollAdapter],
+    ["terminal", b34Q13RefusedTerminalRollAdapter],
+  ] as const)("Q13: a %s roll whose landed commit the grant reports refused still hands the statement to learning", { tags: ["nightly"], timeout: 900_000 }, async (site, adapter) => {
+    const result = await runAdapterLikeRunner(adapter);
+    const failed = (stage: string) => result.checks.filter(check => check.status !== "PASS" && (check.name === stage || check.detail?.includes(stage))).map(check => check.detail ?? check.name);
+    expect(failed(`q13-landed-refused-${site}-roll`), "the roll landed and the grant reported it refused").toEqual([]);
+    expect(failed("Q13 consolidation deferred"), "the published statement reaches learning and is deferred").toEqual([]);
+    expect(failed("Q13 deferred source learned after restore"), "the statement is learned once the budget is back").toEqual([]);
+    expectAllPass(result);
   });
 });
