@@ -3,6 +3,7 @@ import {exitWithChildIoReceipt} from "../io-child-receipts.ts";
 import { routeBrowserRead } from "../browser-read-route.ts";
 import { NotModelRequest } from "../../shared/engine-transport.ts";
 import { sendProxyFrame, proxyTransportLost, proxyFetch, proxyUpstreamResponse } from "../proxy-turn-release.ts";
+import { browserResult, dispatchFloorCheckedTool, handleBrowserRpc } from "./unified-browser-core.ts";
 // Built-in browser MCP server — spawned inside a bot's agent process (via
 // the "browser" integration). The browser itself is a WebContentsView in the
 // Electron main process; this proxy forwards each tool call to the loopback
@@ -30,7 +31,7 @@ import { z } from "zod";
 import { safeBrowserUrl } from "../computer-observation.ts";
 import { createControlClient } from "../control-client.ts";
 import { murageToolOnThisServer } from "../murage-tool-surface.ts";
-import { BuiltinFloorGate } from "../browser-floor-builtin.ts";
+import { BuiltinFloorGate, builtinNoLimits, builtinOwnerTurn } from "../browser-floor-builtin.ts";
 import { turnSecret } from "../turn-credential.ts";
 
 const HOST = (process.env.MURAGE_BROWSER_URL ?? "").replace(/\/$/, "");
@@ -97,7 +98,7 @@ const waitArgs = z.object({
 }).refine((value) => Boolean(value.text || value.url), { message: "text or url is required" });
 const readSchema = z.object({ url: z.string().default(""), title: z.string().default(""), text: z.string().default(""), truncated: z.boolean().optional() });
 const rpcMessageSchema = z.object({
-  id: z.unknown().optional(),
+  id: z.union([z.string(), z.number(), z.null()]).optional(),
   method: z.string().optional(),
   params: z.object({ name: z.string().optional(), arguments: z.unknown().optional(), protocolVersion: z.string().optional() }).optional(),
 });
@@ -419,7 +420,7 @@ const BROWSER_CONTROL_REFUSAL =
   `Call ${murageToolOnThisServer("browser_request_takeover")} to wait for them to hand control back.`;
 
 // The hard floor (T39): the same steps the extension path stops, stopped here before anything reaches the host.
-const floorGate = new BuiltinFloorGate();
+const floorGate = new BuiltinFloorGate(builtinNoLimits(process.env), undefined, builtinOwnerTurn(process.env));
 
 async function observed(request: HostRequest, operation: string, body?: object, gate: BuiltinFloorGate = floorGate): Promise<ToolResult> {
   const page = pageSchema.parse(await NotModelRequest("MCP tool/control traffic to the harness or tool server; this adapter does not submit model inference", request(operation, body)));
@@ -429,7 +430,8 @@ async function observed(request: HostRequest, operation: string, body?: object, 
 
 const readDocuments = new WeakMap<HostRequest, WebDocuments>();
 export async function callTool(name: string, args: unknown, request: HostRequest = hostRequest, gate: BuiltinFloorGate = floorGate): Promise<ToolResult> {
-  const stepped = (operation: string, target: { ref?: string; key?: string }) => gate.check(operation, target);
+  const stepped = (operation: string, target: { ref?: string; key?: string }, invoke: () => Promise<ToolResult>) =>
+    dispatchFloorCheckedTool(() => gate.check(operation, target), invoke);
   const watched = (operation: string, body?: object) => observed(request, operation, body, gate);
   // The person driving in the panel wins. Reads are private too: a snapshot
   // or screenshot taken while they enter a password would leak it straight
@@ -448,40 +450,28 @@ export async function callTool(name: string, args: unknown, request: HostRequest
   if (name === "browser_click") {
     const parsed = clickArgs.safeParse(args);
     if (!parsed.success) return argumentError(name, parsed.error);
-    {
-      const stop = await stepped("click", { ref: parsed.data.ref });
-      if (stop !== null) return textResult(stop);
-    }
-    gate.noteFocus(parsed.data.ref);
-    return watched("click", { ref: parsed.data.ref, double: parsed.data.double === true });
+    return stepped("click", { ref: parsed.data.ref }, () => {
+      gate.noteFocus(parsed.data.ref);
+      return watched("click", { ref: parsed.data.ref, double: parsed.data.double === true });
+    });
   }
   if (name === "browser_fill") {
     const parsed = fillArgs.safeParse(args);
     if (!parsed.success) return argumentError(name, parsed.error);
-    {
-      const stop = await stepped("fill", { ref: parsed.data.ref });
-      if (stop !== null) return textResult(stop);
-    }
-    gate.noteFocus(parsed.data.ref);
-    return watched("fill", { ref: parsed.data.ref, text: parsed.data.text });
+    return stepped("fill", { ref: parsed.data.ref }, () => {
+      gate.noteFocus(parsed.data.ref);
+      return watched("fill", { ref: parsed.data.ref, text: parsed.data.text });
+    });
   }
   if (name === "browser_type") {
     const parsed = typeArgs.safeParse(args);
     if (!parsed.success) return argumentError(name, parsed.error);
-    {
-      const stop = await stepped("type", {});
-      if (stop !== null) return textResult(stop);
-    }
-    return watched("type", { text: parsed.data.text });
+    return stepped("type", {}, () => watched("type", { text: parsed.data.text }));
   }
   if (name === "browser_press") {
     const parsed = pressArgs.safeParse(args);
     if (!parsed.success) return argumentError(name, parsed.error);
-    {
-      const stop = await stepped("press", { key: parsed.data.key });
-      if (stop !== null) return textResult(stop);
-    }
-    return watched("press", { key: parsed.data.key });
+    return stepped("press", { key: parsed.data.key }, () => watched("press", { key: parsed.data.key }));
   }
   if (name === "browser_scroll") {
     const parsed = scrollArgs.safeParse(args ?? {});
@@ -496,21 +486,13 @@ export async function callTool(name: string, args: unknown, request: HostRequest
   if (name === "browser_drag") {
     const parsed = dragArgs.safeParse(args);
     if (!parsed.success) return argumentError(name, parsed.error);
-    {
-      const stop = await stepped("click", { ref: parsed.data.from });
-      if (stop !== null) return textResult(stop);
-    }
-    return watched("drag", { from: parsed.data.from, to: parsed.data.to });
+    return stepped("click", { ref: parsed.data.from }, () => watched("drag", { from: parsed.data.from, to: parsed.data.to }));
   }
   if (name === "browser_select_option") {
     const parsed = selectArgs.safeParse(args);
     if (!parsed.success) return argumentError(name, parsed.error);
-    {
-      const stop = await stepped("select", { ref: parsed.data.ref });
-      if (stop !== null) return textResult(stop);
-    }
     const values = Array.isArray(parsed.data.values) ? parsed.data.values : [parsed.data.values];
-    return watched("select", { ref: parsed.data.ref, values });
+    return stepped("select", { ref: parsed.data.ref }, () => watched("select", { ref: parsed.data.ref, values }));
   }
   if (name === "browser_wait_for") {
     const parsed = waitArgs.safeParse(args);
@@ -560,35 +542,26 @@ export async function callTool(name: string, args: unknown, request: HostRequest
   return textResult(`Unknown tool: ${name}`, true);
 }
 
-const send = (message: object) => sendProxyFrame("browser", message);
-const ok = (id: unknown, result: unknown) => NotModelRequest("Browser MCP replies on the local tool protocol.", send({ jsonrpc: "2.0", id, result }));
-const rpcError = (id: unknown, code: number, message: string) => NotModelRequest("Browser MCP replies on the local tool protocol.", send({ jsonrpc: "2.0", id, error: { code, message } }));
+const send = (message: object) => NotModelRequest("Browser MCP replies on the local tool protocol.", sendProxyFrame("browser", message));
+const rpcError = (id: unknown, code: number, message: string) => send({ jsonrpc: "2.0", id, error: { code, message } });
 
 async function handle(line: string) {
   const parsed = rpcMessageSchema.safeParse(JSON.parse(line));
   if (!parsed.success) return;
   const { id, method, params } = parsed.data;
-  if (method === "initialize") {
-    return ok(id, {
-      protocolVersion: params?.protocolVersion ?? "2024-11-05",
-      capabilities: { tools: {} },
-      serverInfo: { name: "murage-browser", version: "1" },
-    });
+  if (id === undefined || method === "notifications/initialized" || method === "notifications/cancelled") return;
+  const name = params?.name ?? "";
+  if (method === "tools/call" && !TOOLS.some(tool => tool.name === name)) return rpcError(id, -32602, `Unknown tool: ${name}`);
+  try {
+    const reply = await handleBrowserRpc(parsed.data, "murage-browser", {
+      list: async () => ({ tools: TOOLS }),
+      call: () => callTool(name, params?.arguments ?? {}),
+    }, params?.protocolVersion);
+    if (reply) send(reply);
+  } catch (error) {
+    if (error instanceof BrowserHostRefusal) return send(browserResult(id, textResult(error.message, true)));
+    proxyTransportLost("browser");
   }
-  if (method === "notifications/initialized" || method === "notifications/cancelled") return;
-  if (method === "ping") return ok(id, {});
-  if (method === "tools/list") return ok(id, { tools: TOOLS });
-  if (method === "tools/call") {
-    const name = params?.name ?? "";
-    if (!TOOLS.some((tool) => tool.name === name)) return rpcError(id, -32602, `Unknown tool: ${name}`);
-    try {
-      return ok(id, await callTool(name, params?.arguments ?? {}));
-    } catch (error) {
-      if (error instanceof BrowserHostRefusal) return ok(id, textResult(error.message, true));
-      return proxyTransportLost("browser");
-    }
-  }
-  if (id !== undefined) rpcError(id, -32601, `Method not found: ${String(method)}`);
 }
 
 if (process.argv[1] && existsSync(process.argv[1]) && /browser-proxy\.(?:ts|js)$/.test(process.argv[1])) {

@@ -1,0 +1,895 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "starask-1025-copyrev",
+    "account": "claude opus 5.5 subagent, independent read-only copy review of the q1025-starask star ask strings in 8 languages (not their author)"
+  },
+  "author": "q1025-starask",
+  "date": "2026-12-01",
+  "base": "a20d217e8e",
+  "scope": "starAsk-strings",
+  "strings": {
+    "en:starAsk.a.eyebrow": {
+      "text": "We need your help",
+      "en": "We need your help",
+      "verdict": "pass"
+    },
+    "en:starAsk.a.title": {
+      "text": "Murage is free. This is the one thing we ask.",
+      "en": "Murage is free. This is the one thing we ask.",
+      "verdict": "pass"
+    },
+    "en:starAsk.a.body": {
+      "text": "A star on GitHub is how new people find Murage. More people finding it is what keeps the Desktop app free. It takes 5 seconds.",
+      "en": "A star on GitHub is how new people find Murage. More people finding it is what keeps the Desktop app free. It takes 5 seconds.",
+      "verdict": "pass"
+    },
+    "en:starAsk.a.proof": {
+      "text": "{count} people have starred Murage. Join them.",
+      "en": "{count} people have starred Murage. Join them.",
+      "verdict": "pass"
+    },
+    "en:starAsk.a.thanks": {
+      "text": "Thank you. You're one of the people keeping Murage free.",
+      "en": "Thank you. You're one of the people keeping Murage free.",
+      "verdict": "pass"
+    },
+    "en:starAsk.star": {
+      "text": "Star Murage on GitHub",
+      "en": "Star Murage on GitHub",
+      "verdict": "pass"
+    },
+    "en:starAsk.later": {
+      "text": "Maybe later",
+      "en": "Maybe later",
+      "verdict": "pass"
+    },
+    "en:starAsk.never": {
+      "text": "Don't ask again",
+      "en": "Don't ask again",
+      "verdict": "pass"
+    },
+    "en:starAsk.close": {
+      "text": "Close",
+      "en": "Close",
+      "verdict": "pass"
+    },
+    "en:starAsk.failed": {
+      "text": "The page did not open. Try again.",
+      "en": "The page did not open. Try again.",
+      "verdict": "pass"
+    },
+    "en:starAsk.c.eyebrow": {
+      "text": "A note from the team behind Murage",
+      "en": "A note from the team behind Murage",
+      "verdict": "pass"
+    },
+    "en:starAsk.c.title": {
+      "text": "Be one of the early backers.",
+      "en": "Be one of the early backers.",
+      "verdict": "pass"
+    },
+    "en:starAsk.c.body": {
+      "text": "We give the Desktop app away and build it in the open. Murage grows one way: people telling other people. A star on GitHub is the easiest way to do that, and it's how new people find us. If your team saved you some time this week, would you give us one? It takes 5 seconds.",
+      "en": "We give the Desktop app away and build it in the open. Murage grows one way: people telling other people. A star on GitHub is the easiest way to do that, and it's how new people find us. If your team saved you some time this week, would you give us one? It takes 5 seconds.",
+      "verdict": "pass"
+    },
+    "en:starAsk.c.signature": {
+      "text": "Sean, Founder, Ferrox Labs",
+      "en": "Sean, Founder, Ferrox Labs",
+      "verdict": "pass"
+    },
+    "en:starAsk.c.proof": {
+      "text": "{count} backers so far",
+      "en": "{count} backers so far",
+      "verdict": "pass"
+    },
+    "en:starAsk.d.eyebrow": {
+      "text": "A small favor",
+      "en": "A small favor",
+      "verdict": "pass"
+    },
+    "en:starAsk.d.title": {
+      "text": "Help other teams find their best hire.",
+      "en": "Help other teams find their best hire.",
+      "verdict": "pass"
+    },
+    "en:starAsk.d.backer": {
+      "text": "You already back Murage. Your Cloud plan pays for the work. Thank you.",
+      "en": "You already back Murage. Your Cloud plan pays for the work. Thank you.",
+      "verdict": "pass"
+    },
+    "en:starAsk.d.body": {
+      "text": "Murage is built in the open on GitHub. A star helps other teams find us and tells us to keep going. It takes 5 seconds.",
+      "en": "Murage is built in the open on GitHub. A star helps other teams find us and tells us to keep going. It takes 5 seconds.",
+      "verdict": "pass"
+    },
+    "en:starAsk.d.proof": {
+      "text": "Join {count} people who starred it.",
+      "en": "Join {count} people who starred it.",
+      "verdict": "pass"
+    },
+    "en:starAsk.d.thanks": {
+      "text": "Thank you. That helps more than you'd think.",
+      "en": "Thank you. That helps more than you'd think.",
+      "verdict": "pass"
+    },
+    "en:starPrompt.setting.note": {
+      "text": "Shows a note on the Today page, plus a pop-up no more than 4 times, never while your team is working. The star count is checked once a day using GitHub's public API.",
+      "en": "Shows a note on the Today page, plus a pop-up no more than 4 times, never while your team is working. The star count is checked once a day using GitHub's public API.",
+      "verdict": "pass"
+    },
+    "de:starAsk.a.eyebrow": {
+      "text": "Wir brauchen deine Hilfe",
+      "en": "We need your help",
+      "verdict": "pass"
+    },
+    "de:starAsk.a.title": {
+      "text": "Murage ist kostenlos. Das ist das Einzige, worum wir bitten.",
+      "en": "Murage is free. This is the one thing we ask.",
+      "verdict": "pass"
+    },
+    "de:starAsk.a.body": {
+      "text": "Über einen Stern auf GitHub finden neue Leute zu Murage. Dass mehr Leute Murage finden, hält die Desktop-App kostenlos. Es dauert 5 Sekunden.",
+      "en": "A star on GitHub is how new people find Murage. More people finding it is what keeps the Desktop app free. It takes 5 seconds.",
+      "verdict": "pass"
+    },
+    "de:starAsk.a.proof": {
+      "text": "{count} Leute haben Murage einen Stern gegeben. Mach mit.",
+      "en": "{count} people have starred Murage. Join them.",
+      "verdict": "pass"
+    },
+    "de:starAsk.a.thanks": {
+      "text": "Danke. Du gehörst zu denen, die Murage kostenlos halten.",
+      "en": "Thank you. You're one of the people keeping Murage free.",
+      "verdict": "pass"
+    },
+    "de:starAsk.star": {
+      "text": "Murage auf GitHub einen Stern geben",
+      "en": "Star Murage on GitHub",
+      "verdict": "pass"
+    },
+    "de:starAsk.later": {
+      "text": "Vielleicht später",
+      "en": "Maybe later",
+      "verdict": "pass"
+    },
+    "de:starAsk.never": {
+      "text": "Nicht mehr fragen",
+      "en": "Don't ask again",
+      "verdict": "pass"
+    },
+    "de:starAsk.close": {
+      "text": "Schließen",
+      "en": "Close",
+      "verdict": "pass"
+    },
+    "de:starAsk.failed": {
+      "text": "Die Seite hat sich nicht geöffnet. Versuche es erneut.",
+      "en": "The page did not open. Try again.",
+      "verdict": "pass"
+    },
+    "de:starAsk.c.eyebrow": {
+      "text": "Eine Notiz vom Team hinter Murage",
+      "en": "A note from the team behind Murage",
+      "verdict": "pass"
+    },
+    "de:starAsk.c.title": {
+      "text": "Sei einer der ersten Unterstützer.",
+      "en": "Be one of the early backers.",
+      "verdict": "pass"
+    },
+    "de:starAsk.c.body": {
+      "text": "Wir verschenken die Desktop-App und entwickeln sie offen. Murage wächst nur auf eine Weise: Leute erzählen anderen davon. Ein Stern auf GitHub ist der einfachste Weg dafür, und so finden neue Leute zu uns. Wenn dein Team dir diese Woche Zeit gespart hat, gibst du uns einen? Es dauert 5 Sekunden.",
+      "en": "We give the Desktop app away and build it in the open. Murage grows one way: people telling other people. A star on GitHub is the easiest way to do that, and it's how new people find us. If your team saved you some time this week, would you give us one? It takes 5 seconds.",
+      "verdict": "pass"
+    },
+    "de:starAsk.c.signature": {
+      "text": "Sean, Gründer, Ferrox Labs",
+      "en": "Sean, Founder, Ferrox Labs",
+      "verdict": "pass"
+    },
+    "de:starAsk.c.proof": {
+      "text": "{count} Unterstützer bisher",
+      "en": "{count} backers so far",
+      "verdict": "pass"
+    },
+    "de:starAsk.d.eyebrow": {
+      "text": "Ein kleiner Gefallen",
+      "en": "A small favor",
+      "verdict": "pass"
+    },
+    "de:starAsk.d.title": {
+      "text": "Hilf anderen Teams, ihre beste Besetzung zu finden.",
+      "en": "Help other teams find their best hire.",
+      "verdict": "pass"
+    },
+    "de:starAsk.d.backer": {
+      "text": "Du unterstützt Murage schon. Dein Cloud-Abo bezahlt die Arbeit. Danke.",
+      "en": "You already back Murage. Your Cloud plan pays for the work. Thank you.",
+      "verdict": "pass"
+    },
+    "de:starAsk.d.body": {
+      "text": "Murage wird offen auf GitHub entwickelt. Ein Stern hilft anderen Teams, uns zu finden, und sagt uns, dass wir weitermachen sollen. Es dauert 5 Sekunden.",
+      "en": "Murage is built in the open on GitHub. A star helps other teams find us and tells us to keep going. It takes 5 seconds.",
+      "verdict": "pass"
+    },
+    "de:starAsk.d.proof": {
+      "text": "Schließ dich {count} Leuten an, die einen Stern gegeben haben.",
+      "en": "Join {count} people who starred it.",
+      "verdict": "pass"
+    },
+    "de:starAsk.d.thanks": {
+      "text": "Danke. Das hilft mehr, als du denkst.",
+      "en": "Thank you. That helps more than you'd think.",
+      "verdict": "pass"
+    },
+    "de:starPrompt.setting.note": {
+      "text": "Zeigt eine Notiz auf der Seite Heute und höchstens 4 Mal ein Pop-up, nie während dein Team arbeitet. Die Zahl der Sterne wird einmal am Tag über die öffentliche GitHub-API abgerufen.",
+      "en": "Shows a note on the Today page, plus a pop-up no more than 4 times, never while your team is working. The star count is checked once a day using GitHub's public API.",
+      "verdict": "pass"
+    },
+    "es:starAsk.a.eyebrow": {
+      "text": "Necesitamos tu ayuda",
+      "en": "We need your help",
+      "verdict": "pass"
+    },
+    "es:starAsk.a.title": {
+      "text": "Murage es gratis. Esto es lo único que te pedimos.",
+      "en": "Murage is free. This is the one thing we ask.",
+      "verdict": "pass"
+    },
+    "es:starAsk.a.body": {
+      "text": "Una estrella en GitHub es la forma en que la gente nueva encuentra Murage. Que más gente lo encuentre es lo que mantiene gratis la app de escritorio. Son 5 segundos.",
+      "en": "A star on GitHub is how new people find Murage. More people finding it is what keeps the Desktop app free. It takes 5 seconds.",
+      "verdict": "pass"
+    },
+    "es:starAsk.a.proof": {
+      "text": "{count} personas le han dado una estrella a Murage. Súmate.",
+      "en": "{count} people have starred Murage. Join them.",
+      "verdict": "pass"
+    },
+    "es:starAsk.a.thanks": {
+      "text": "Gracias. Eres una de las personas que mantienen Murage gratis.",
+      "en": "Thank you. You're one of the people keeping Murage free.",
+      "verdict": "pass"
+    },
+    "es:starAsk.star": {
+      "text": "Dar una estrella a Murage en GitHub",
+      "en": "Star Murage on GitHub",
+      "verdict": "pass"
+    },
+    "es:starAsk.later": {
+      "text": "Quizás más tarde",
+      "en": "Maybe later",
+      "verdict": "pass"
+    },
+    "es:starAsk.never": {
+      "text": "No volver a preguntar",
+      "en": "Don't ask again",
+      "verdict": "pass"
+    },
+    "es:starAsk.close": {
+      "text": "Cerrar",
+      "en": "Close",
+      "verdict": "pass"
+    },
+    "es:starAsk.failed": {
+      "text": "La página no se abrió. Inténtalo de nuevo.",
+      "en": "The page did not open. Try again.",
+      "verdict": "pass"
+    },
+    "es:starAsk.c.eyebrow": {
+      "text": "Una nota del equipo detrás de Murage",
+      "en": "A note from the team behind Murage",
+      "verdict": "pass"
+    },
+    "es:starAsk.c.title": {
+      "text": "Sé de los primeros en apoyarnos.",
+      "en": "Be one of the early backers.",
+      "verdict": "pass"
+    },
+    "es:starAsk.c.body": {
+      "text": "Regalamos la app de escritorio y la construimos en abierto. Murage crece de una sola forma: gente que se lo cuenta a otra gente. Una estrella en GitHub es la forma más fácil de hacerlo, y así es como la gente nueva nos encuentra. Si tu equipo te ahorró tiempo esta semana, ¿nos das una? Son 5 segundos.",
+      "en": "We give the Desktop app away and build it in the open. Murage grows one way: people telling other people. A star on GitHub is the easiest way to do that, and it's how new people find us. If your team saved you some time this week, would you give us one? It takes 5 seconds.",
+      "verdict": "pass"
+    },
+    "es:starAsk.c.signature": {
+      "text": "Sean, fundador, Ferrox Labs",
+      "en": "Sean, Founder, Ferrox Labs",
+      "verdict": "pass"
+    },
+    "es:starAsk.c.proof": {
+      "text": "{count} personas nos apoyan ya",
+      "en": "{count} backers so far",
+      "verdict": "pass"
+    },
+    "es:starAsk.d.eyebrow": {
+      "text": "Un pequeño favor",
+      "en": "A small favor",
+      "verdict": "pass"
+    },
+    "es:starAsk.d.title": {
+      "text": "Ayuda a otros equipos a encontrar a su mejor contratación.",
+      "en": "Help other teams find their best hire.",
+      "verdict": "pass"
+    },
+    "es:starAsk.d.backer": {
+      "text": "Ya apoyas a Murage. Tu plan de Cloud paga el trabajo. Gracias.",
+      "en": "You already back Murage. Your Cloud plan pays for the work. Thank you.",
+      "verdict": "pass"
+    },
+    "es:starAsk.d.body": {
+      "text": "Murage se construye en abierto en GitHub. Una estrella ayuda a otros equipos a encontrarnos y nos dice que sigamos. Son 5 segundos.",
+      "en": "Murage is built in the open on GitHub. A star helps other teams find us and tells us to keep going. It takes 5 seconds.",
+      "verdict": "pass"
+    },
+    "es:starAsk.d.proof": {
+      "text": "Únete a las {count} personas que le dieron una estrella.",
+      "en": "Join {count} people who starred it.",
+      "verdict": "pass"
+    },
+    "es:starAsk.d.thanks": {
+      "text": "Gracias. Ayuda más de lo que crees.",
+      "en": "Thank you. That helps more than you'd think.",
+      "verdict": "pass"
+    },
+    "es:starPrompt.setting.note": {
+      "text": "Muestra una nota en la página Hoy y una ventana como máximo 4 veces, nunca mientras tu equipo trabaja. El número de estrellas se consulta una vez al día en la API pública de GitHub.",
+      "en": "Shows a note on the Today page, plus a pop-up no more than 4 times, never while your team is working. The star count is checked once a day using GitHub's public API.",
+      "verdict": "pass"
+    },
+    "fr:starAsk.a.eyebrow": {
+      "text": "Nous avons besoin de toi",
+      "en": "We need your help",
+      "verdict": "pass"
+    },
+    "fr:starAsk.a.title": {
+      "text": "Murage est gratuit. C'est la seule chose que nous demandons.",
+      "en": "Murage is free. This is the one thing we ask.",
+      "verdict": "pass"
+    },
+    "fr:starAsk.a.body": {
+      "text": "Une étoile sur GitHub, c'est comme ça que de nouvelles personnes trouvent Murage. C'est grâce à elles que l'app de bureau reste gratuite. Ça prend 5 secondes.",
+      "en": "A star on GitHub is how new people find Murage. More people finding it is what keeps the Desktop app free. It takes 5 seconds.",
+      "verdict": "pass"
+    },
+    "fr:starAsk.a.proof": {
+      "text": "{count} personnes ont mis une étoile à Murage. Rejoins-les.",
+      "en": "{count} people have starred Murage. Join them.",
+      "verdict": "pass"
+    },
+    "fr:starAsk.a.thanks": {
+      "text": "Merci. Tu fais partie de ceux qui gardent Murage gratuit.",
+      "en": "Thank you. You're one of the people keeping Murage free.",
+      "verdict": "pass"
+    },
+    "fr:starAsk.star": {
+      "text": "Mettre une étoile à Murage sur GitHub",
+      "en": "Star Murage on GitHub",
+      "verdict": "pass"
+    },
+    "fr:starAsk.later": {
+      "text": "Plus tard",
+      "en": "Maybe later",
+      "verdict": "pass"
+    },
+    "fr:starAsk.never": {
+      "text": "Ne plus demander",
+      "en": "Don't ask again",
+      "verdict": "pass"
+    },
+    "fr:starAsk.close": {
+      "text": "Fermer",
+      "en": "Close",
+      "verdict": "pass"
+    },
+    "fr:starAsk.failed": {
+      "text": "La page ne s'est pas ouverte. Réessaie.",
+      "en": "The page did not open. Try again.",
+      "verdict": "pass"
+    },
+    "fr:starAsk.c.eyebrow": {
+      "text": "Un mot de l'équipe derrière Murage",
+      "en": "A note from the team behind Murage",
+      "verdict": "pass"
+    },
+    "fr:starAsk.c.title": {
+      "text": "Fais partie des premiers soutiens.",
+      "en": "Be one of the early backers.",
+      "verdict": "pass"
+    },
+    "fr:starAsk.c.body": {
+      "text": "Nous offrons l'app de bureau et la construisons en public. Murage grandit d'une seule façon : des gens qui en parlent à d'autres. Une étoile sur GitHub est la façon la plus simple de le faire, et c'est comme ça que de nouvelles personnes nous trouvent. Si ton équipe t'a fait gagner du temps cette semaine, tu nous en donnes une ? Ça prend 5 secondes.",
+      "en": "We give the Desktop app away and build it in the open. Murage grows one way: people telling other people. A star on GitHub is the easiest way to do that, and it's how new people find us. If your team saved you some time this week, would you give us one? It takes 5 seconds.",
+      "verdict": "pass"
+    },
+    "fr:starAsk.c.signature": {
+      "text": "Sean, fondateur, Ferrox Labs",
+      "en": "Sean, Founder, Ferrox Labs",
+      "verdict": "pass"
+    },
+    "fr:starAsk.c.proof": {
+      "text": "{count} soutiens pour l'instant",
+      "en": "{count} backers so far",
+      "verdict": "pass"
+    },
+    "fr:starAsk.d.eyebrow": {
+      "text": "Un petit service",
+      "en": "A small favor",
+      "verdict": "pass"
+    },
+    "fr:starAsk.d.title": {
+      "text": "Aide d'autres équipes à trouver leur meilleure recrue.",
+      "en": "Help other teams find their best hire.",
+      "verdict": "pass"
+    },
+    "fr:starAsk.d.backer": {
+      "text": "Tu soutiens déjà Murage. Ton abonnement Cloud paie le travail. Merci.",
+      "en": "You already back Murage. Your Cloud plan pays for the work. Thank you.",
+      "verdict": "pass"
+    },
+    "fr:starAsk.d.body": {
+      "text": "Murage est construit en public sur GitHub. Une étoile aide d'autres équipes à nous trouver et nous dit de continuer. Ça prend 5 secondes.",
+      "en": "Murage is built in the open on GitHub. A star helps other teams find us and tells us to keep going. It takes 5 seconds.",
+      "verdict": "pass"
+    },
+    "fr:starAsk.d.proof": {
+      "text": "Rejoins les {count} personnes qui lui ont mis une étoile.",
+      "en": "Join {count} people who starred it.",
+      "verdict": "pass"
+    },
+    "fr:starAsk.d.thanks": {
+      "text": "Merci. Ça aide plus que tu ne le penses.",
+      "en": "Thank you. That helps more than you'd think.",
+      "verdict": "pass"
+    },
+    "fr:starPrompt.setting.note": {
+      "text": "Affiche un mot sur la page Aujourd'hui et une fenêtre 4 fois au plus, jamais pendant que ton équipe travaille. Le nombre d'étoiles est récupéré une fois par jour via l'API publique de GitHub.",
+      "en": "Shows a note on the Today page, plus a pop-up no more than 4 times, never while your team is working. The star count is checked once a day using GitHub's public API.",
+      "verdict": "pass"
+    },
+    "hi:starAsk.a.eyebrow": {
+      "text": "हमें आपकी मदद चाहिए",
+      "en": "We need your help",
+      "verdict": "pass"
+    },
+    "hi:starAsk.a.title": {
+      "text": "Murage मुफ़्त है। हम बस यही एक चीज़ माँगते हैं।",
+      "en": "Murage is free. This is the one thing we ask.",
+      "verdict": "pass"
+    },
+    "hi:starAsk.a.body": {
+      "text": "GitHub पर एक स्टार से ही नए लोग Murage ढूँढते हैं। ज़्यादा लोगों का इसे ढूँढना ही Desktop ऐप को मुफ़्त रखता है। इसमें 5 सेकंड लगते हैं।",
+      "en": "A star on GitHub is how new people find Murage. More people finding it is what keeps the Desktop app free. It takes 5 seconds.",
+      "verdict": "pass"
+    },
+    "hi:starAsk.a.proof": {
+      "text": "{count} लोगों ने Murage को स्टार दिया है। आप भी जुड़िए।",
+      "en": "{count} people have starred Murage. Join them.",
+      "verdict": "pass"
+    },
+    "hi:starAsk.a.thanks": {
+      "text": "धन्यवाद। आप उन लोगों में से हैं जो Murage को मुफ़्त रखते हैं।",
+      "en": "Thank you. You're one of the people keeping Murage free.",
+      "verdict": "pass"
+    },
+    "hi:starAsk.star": {
+      "text": "GitHub पर Murage को स्टार दें",
+      "en": "Star Murage on GitHub",
+      "verdict": "pass"
+    },
+    "hi:starAsk.later": {
+      "text": "शायद बाद में",
+      "en": "Maybe later",
+      "verdict": "pass"
+    },
+    "hi:starAsk.never": {
+      "text": "फिर से न पूछें",
+      "en": "Don't ask again",
+      "verdict": "pass"
+    },
+    "hi:starAsk.close": {
+      "text": "बंद करें",
+      "en": "Close",
+      "verdict": "pass"
+    },
+    "hi:starAsk.failed": {
+      "text": "पेज नहीं खुला। फिर कोशिश करें।",
+      "en": "The page did not open. Try again.",
+      "verdict": "pass"
+    },
+    "hi:starAsk.c.eyebrow": {
+      "text": "Murage बनाने वाली टीम की ओर से एक नोट",
+      "en": "A note from the team behind Murage",
+      "verdict": "pass"
+    },
+    "hi:starAsk.c.title": {
+      "text": "शुरुआती समर्थकों में से एक बनिए।",
+      "en": "Be one of the early backers.",
+      "verdict": "pass"
+    },
+    "hi:starAsk.c.body": {
+      "text": "हम Desktop ऐप मुफ़्त देते हैं और इसे खुले में बनाते हैं। Murage एक ही तरीके से बढ़ता है: लोग दूसरे लोगों को बताते हैं। GitHub पर एक स्टार ऐसा करने का सबसे आसान तरीका है, और इसी से नए लोग हमें ढूँढते हैं। अगर इस हफ़्ते आपकी टीम ने आपका कुछ समय बचाया, तो क्या आप हमें एक स्टार देंगे? इसमें 5 सेकंड लगते हैं।",
+      "en": "We give the Desktop app away and build it in the open. Murage grows one way: people telling other people. A star on GitHub is the easiest way to do that, and it's how new people find us. If your team saved you some time this week, would you give us one? It takes 5 seconds.",
+      "verdict": "pass"
+    },
+    "hi:starAsk.c.signature": {
+      "text": "Sean, संस्थापक, Ferrox Labs",
+      "en": "Sean, Founder, Ferrox Labs",
+      "verdict": "pass"
+    },
+    "hi:starAsk.c.proof": {
+      "text": "अब तक {count} समर्थक",
+      "en": "{count} backers so far",
+      "verdict": "pass"
+    },
+    "hi:starAsk.d.eyebrow": {
+      "text": "एक छोटी-सी मदद",
+      "en": "A small favor",
+      "verdict": "pass"
+    },
+    "hi:starAsk.d.title": {
+      "text": "दूसरी टीमों को उनकी सबसे अच्छी भर्ती ढूँढने में मदद करें।",
+      "en": "Help other teams find their best hire.",
+      "verdict": "pass"
+    },
+    "hi:starAsk.d.backer": {
+      "text": "आप पहले से Murage का साथ दे रहे हैं। आपका Cloud प्लान इस काम का खर्च उठाता है। धन्यवाद।",
+      "en": "You already back Murage. Your Cloud plan pays for the work. Thank you.",
+      "verdict": "pass"
+    },
+    "hi:starAsk.d.body": {
+      "text": "Murage GitHub पर खुले में बनता है। एक स्टार दूसरी टीमों को हमें ढूँढने में मदद करता है और हमें आगे बढ़ते रहने का हौसला देता है। इसमें 5 सेकंड लगते हैं।",
+      "en": "Murage is built in the open on GitHub. A star helps other teams find us and tells us to keep going. It takes 5 seconds.",
+      "verdict": "pass"
+    },
+    "hi:starAsk.d.proof": {
+      "text": "स्टार देने वाले {count} लोगों से जुड़िए।",
+      "en": "Join {count} people who starred it.",
+      "verdict": "pass"
+    },
+    "hi:starAsk.d.thanks": {
+      "text": "धन्यवाद। इससे आपकी सोच से ज़्यादा मदद मिलती है।",
+      "en": "Thank you. That helps more than you'd think.",
+      "verdict": "pass"
+    },
+    "hi:starPrompt.setting.note": {
+      "text": "आज पेज पर एक नोट और ज़्यादा से ज़्यादा 4 बार एक पॉप-अप दिखता है, पर तब कभी नहीं जब आपकी टीम काम कर रही हो। स्टार की गिनती दिन में एक बार GitHub के सार्वजनिक API से ली जाती है।",
+      "en": "Shows a note on the Today page, plus a pop-up no more than 4 times, never while your team is working. The star count is checked once a day using GitHub's public API.",
+      "verdict": "pass"
+    },
+    "ja:starAsk.a.eyebrow": {
+      "text": "お願いがあります",
+      "en": "We need your help",
+      "verdict": "pass"
+    },
+    "ja:starAsk.a.title": {
+      "text": "Murage は無料です。お願いはこれひとつだけです。",
+      "en": "Murage is free. This is the one thing we ask.",
+      "verdict": "pass"
+    },
+    "ja:starAsk.a.body": {
+      "text": "新しい人が Murage を見つけるきっかけは GitHub のスターです。見つけてくれる人が増えることが、デスクトップアプリを無料のまま続ける力になります。5秒で終わります。",
+      "en": "A star on GitHub is how new people find Murage. More people finding it is what keeps the Desktop app free. It takes 5 seconds.",
+      "verdict": "pass"
+    },
+    "ja:starAsk.a.proof": {
+      "text": "{count} 人が Murage にスターを付けています。あなたもぜひ。",
+      "en": "{count} people have starred Murage. Join them.",
+      "verdict": "pass"
+    },
+    "ja:starAsk.a.thanks": {
+      "text": "ありがとうございます。あなたも Murage を無料で続ける一人です。",
+      "en": "Thank you. You're one of the people keeping Murage free.",
+      "verdict": "pass"
+    },
+    "ja:starAsk.star": {
+      "text": "GitHub で Murage にスターを付ける",
+      "en": "Star Murage on GitHub",
+      "verdict": "pass"
+    },
+    "ja:starAsk.later": {
+      "text": "あとで",
+      "en": "Maybe later",
+      "verdict": "pass"
+    },
+    "ja:starAsk.never": {
+      "text": "今後は表示しない",
+      "en": "Don't ask again",
+      "verdict": "pass"
+    },
+    "ja:starAsk.close": {
+      "text": "閉じる",
+      "en": "Close",
+      "verdict": "pass"
+    },
+    "ja:starAsk.failed": {
+      "text": "ページを開けませんでした。もう一度お試しください。",
+      "en": "The page did not open. Try again.",
+      "verdict": "pass"
+    },
+    "ja:starAsk.c.eyebrow": {
+      "text": "Murage をつくるチームより",
+      "en": "A note from the team behind Murage",
+      "verdict": "pass"
+    },
+    "ja:starAsk.c.title": {
+      "text": "初期の支援者になってください。",
+      "en": "Be one of the early backers.",
+      "verdict": "pass"
+    },
+    "ja:starAsk.c.body": {
+      "text": "私たちはデスクトップアプリを無料で配り、オープンに開発しています。Murage が広がる方法はひとつ、人から人への口コミです。GitHub のスターはそのいちばん簡単な方法で、新しい人が私たちを見つけるきっかけにもなります。今週チームのおかげで時間が浮いたなら、スターをひとつもらえませんか？5秒で終わります。",
+      "en": "We give the Desktop app away and build it in the open. Murage grows one way: people telling other people. A star on GitHub is the easiest way to do that, and it's how new people find us. If your team saved you some time this week, would you give us one? It takes 5 seconds.",
+      "verdict": "pass"
+    },
+    "ja:starAsk.c.signature": {
+      "text": "Sean、創業者、Ferrox Labs",
+      "en": "Sean, Founder, Ferrox Labs",
+      "verdict": "pass"
+    },
+    "ja:starAsk.c.proof": {
+      "text": "これまでの支援者 {count} 人",
+      "en": "{count} backers so far",
+      "verdict": "pass"
+    },
+    "ja:starAsk.d.eyebrow": {
+      "text": "ちょっとしたお願い",
+      "en": "A small favor",
+      "verdict": "pass"
+    },
+    "ja:starAsk.d.title": {
+      "text": "ほかのチームが最高の人材に出会えるよう手を貸してください。",
+      "en": "Help other teams find their best hire.",
+      "verdict": "pass"
+    },
+    "ja:starAsk.d.backer": {
+      "text": "あなたはすでに Murage を支えてくれています。ご利用の Cloud プランが開発の費用になっています。ありがとうございます。",
+      "en": "You already back Murage. Your Cloud plan pays for the work. Thank you.",
+      "verdict": "pass"
+    },
+    "ja:starAsk.d.body": {
+      "text": "Murage は GitHub でオープンに開発されています。スターはほかのチームが私たちを見つける助けになり、開発を続ける励みにもなります。5秒で終わります。",
+      "en": "Murage is built in the open on GitHub. A star helps other teams find us and tells us to keep going. It takes 5 seconds.",
+      "verdict": "pass"
+    },
+    "ja:starAsk.d.proof": {
+      "text": "スターを付けた {count} 人に加わりましょう。",
+      "en": "Join {count} people who starred it.",
+      "verdict": "pass"
+    },
+    "ja:starAsk.d.thanks": {
+      "text": "ありがとうございます。思っている以上に助かります。",
+      "en": "Thank you. That helps more than you'd think.",
+      "verdict": "pass"
+    },
+    "ja:starPrompt.setting.note": {
+      "text": "「今日」ページのメモと、多くても4回のポップアップです。チームが作業中のときは出ません。スターの数は GitHub の公開 API から1日1回取得します。",
+      "en": "Shows a note on the Today page, plus a pop-up no more than 4 times, never while your team is working. The star count is checked once a day using GitHub's public API.",
+      "verdict": "pass"
+    },
+    "pt-br:starAsk.a.eyebrow": {
+      "text": "Precisamos da sua ajuda",
+      "en": "We need your help",
+      "verdict": "pass"
+    },
+    "pt-br:starAsk.a.title": {
+      "text": "O Murage é gratuito. Esta é a única coisa que pedimos.",
+      "en": "Murage is free. This is the one thing we ask.",
+      "verdict": "pass"
+    },
+    "pt-br:starAsk.a.body": {
+      "text": "Uma estrela no GitHub é como gente nova encontra o Murage. Mais gente encontrando é o que mantém o app para desktop gratuito. Leva 5 segundos.",
+      "en": "A star on GitHub is how new people find Murage. More people finding it is what keeps the Desktop app free. It takes 5 seconds.",
+      "verdict": "pass"
+    },
+    "pt-br:starAsk.a.proof": {
+      "text": "{count} pessoas deram uma estrela ao Murage. Junte-se a elas.",
+      "en": "{count} people have starred Murage. Join them.",
+      "verdict": "pass"
+    },
+    "pt-br:starAsk.a.thanks": {
+      "text": "Obrigado. Você é uma das pessoas que mantêm o Murage gratuito.",
+      "en": "Thank you. You're one of the people keeping Murage free.",
+      "verdict": "pass"
+    },
+    "pt-br:starAsk.star": {
+      "text": "Dar uma estrela ao Murage no GitHub",
+      "en": "Star Murage on GitHub",
+      "verdict": "pass"
+    },
+    "pt-br:starAsk.later": {
+      "text": "Talvez depois",
+      "en": "Maybe later",
+      "verdict": "pass"
+    },
+    "pt-br:starAsk.never": {
+      "text": "Não perguntar de novo",
+      "en": "Don't ask again",
+      "verdict": "pass"
+    },
+    "pt-br:starAsk.close": {
+      "text": "Fechar",
+      "en": "Close",
+      "verdict": "pass"
+    },
+    "pt-br:starAsk.failed": {
+      "text": "A página não abriu. Tente de novo.",
+      "en": "The page did not open. Try again.",
+      "verdict": "pass"
+    },
+    "pt-br:starAsk.c.eyebrow": {
+      "text": "Um recado da equipe por trás do Murage",
+      "en": "A note from the team behind Murage",
+      "verdict": "pass"
+    },
+    "pt-br:starAsk.c.title": {
+      "text": "Seja um dos primeiros apoiadores.",
+      "en": "Be one of the early backers.",
+      "verdict": "pass"
+    },
+    "pt-br:starAsk.c.body": {
+      "text": "Damos o app para desktop de graça e o construímos de forma aberta. O Murage cresce de um jeito só: pessoas contando para outras pessoas. Uma estrela no GitHub é o jeito mais fácil de fazer isso, e é como gente nova nos encontra. Se a sua equipe economizou seu tempo esta semana, que tal nos dar uma? Leva 5 segundos.",
+      "en": "We give the Desktop app away and build it in the open. Murage grows one way: people telling other people. A star on GitHub is the easiest way to do that, and it's how new people find us. If your team saved you some time this week, would you give us one? It takes 5 seconds.",
+      "verdict": "pass"
+    },
+    "pt-br:starAsk.c.signature": {
+      "text": "Sean, fundador, Ferrox Labs",
+      "en": "Sean, Founder, Ferrox Labs",
+      "verdict": "pass"
+    },
+    "pt-br:starAsk.c.proof": {
+      "text": "{count} apoiadores até agora",
+      "en": "{count} backers so far",
+      "verdict": "pass"
+    },
+    "pt-br:starAsk.d.eyebrow": {
+      "text": "Um pequeno favor",
+      "en": "A small favor",
+      "verdict": "pass"
+    },
+    "pt-br:starAsk.d.title": {
+      "text": "Ajude outras equipes a encontrar a melhor contratação delas.",
+      "en": "Help other teams find their best hire.",
+      "verdict": "pass"
+    },
+    "pt-br:starAsk.d.backer": {
+      "text": "Você já apoia o Murage. Seu plano Cloud paga o trabalho. Obrigado.",
+      "en": "You already back Murage. Your Cloud plan pays for the work. Thank you.",
+      "verdict": "pass"
+    },
+    "pt-br:starAsk.d.body": {
+      "text": "O Murage é construído de forma aberta no GitHub. Uma estrela ajuda outras equipes a nos encontrar e nos diz para continuar. Leva 5 segundos.",
+      "en": "Murage is built in the open on GitHub. A star helps other teams find us and tells us to keep going. It takes 5 seconds.",
+      "verdict": "pass"
+    },
+    "pt-br:starAsk.d.proof": {
+      "text": "Junte-se às {count} pessoas que deram uma estrela.",
+      "en": "Join {count} people who starred it.",
+      "verdict": "pass"
+    },
+    "pt-br:starAsk.d.thanks": {
+      "text": "Obrigado. Isso ajuda mais do que você imagina.",
+      "en": "Thank you. That helps more than you'd think.",
+      "verdict": "pass"
+    },
+    "pt-br:starPrompt.setting.note": {
+      "text": "Mostra um recado na página Hoje e uma janela no máximo 4 vezes, nunca enquanto sua equipe trabalha. O número de estrelas é consultado uma vez por dia na API pública do GitHub.",
+      "en": "Shows a note on the Today page, plus a pop-up no more than 4 times, never while your team is working. The star count is checked once a day using GitHub's public API.",
+      "verdict": "pass"
+    },
+    "zh:starAsk.a.eyebrow": {
+      "text": "我们需要你的帮助",
+      "en": "We need your help",
+      "verdict": "pass"
+    },
+    "zh:starAsk.a.title": {
+      "text": "Murage 是免费的。这是我们唯一的请求。",
+      "en": "Murage is free. This is the one thing we ask.",
+      "verdict": "pass"
+    },
+    "zh:starAsk.a.body": {
+      "text": "新用户正是通过 GitHub 上的星标找到 Murage 的。找到它的人越多，桌面应用就越能保持免费。只需 5 秒。",
+      "en": "A star on GitHub is how new people find Murage. More people finding it is what keeps the Desktop app free. It takes 5 seconds.",
+      "verdict": "pass"
+    },
+    "zh:starAsk.a.proof": {
+      "text": "已有 {count} 人为 Murage 加星。加入他们吧。",
+      "en": "{count} people have starred Murage. Join them.",
+      "verdict": "pass"
+    },
+    "zh:starAsk.a.thanks": {
+      "text": "谢谢你。你也是让 Murage 保持免费的一员。",
+      "en": "Thank you. You're one of the people keeping Murage free.",
+      "verdict": "pass"
+    },
+    "zh:starAsk.star": {
+      "text": "在 GitHub 上为 Murage 加星",
+      "en": "Star Murage on GitHub",
+      "verdict": "pass"
+    },
+    "zh:starAsk.later": {
+      "text": "以后再说",
+      "en": "Maybe later",
+      "verdict": "pass"
+    },
+    "zh:starAsk.never": {
+      "text": "不再询问",
+      "en": "Don't ask again",
+      "verdict": "pass"
+    },
+    "zh:starAsk.close": {
+      "text": "关闭",
+      "en": "Close",
+      "verdict": "pass"
+    },
+    "zh:starAsk.failed": {
+      "text": "页面未能打开。请重试。",
+      "en": "The page did not open. Try again.",
+      "verdict": "pass"
+    },
+    "zh:starAsk.c.eyebrow": {
+      "text": "来自 Murage 幕后团队的几句话",
+      "en": "A note from the team behind Murage",
+      "verdict": "pass"
+    },
+    "zh:starAsk.c.title": {
+      "text": "成为早期支持者之一。",
+      "en": "Be one of the early backers.",
+      "verdict": "pass"
+    },
+    "zh:starAsk.c.body": {
+      "text": "我们免费提供桌面应用，并公开开发。Murage 只有一种成长方式：大家口口相传。在 GitHub 上加星是最简单的方式，也是新用户找到我们的途径。如果你的团队这周为你节省了一些时间，能给我们加一颗星吗？只需 5 秒。",
+      "en": "We give the Desktop app away and build it in the open. Murage grows one way: people telling other people. A star on GitHub is the easiest way to do that, and it's how new people find us. If your team saved you some time this week, would you give us one? It takes 5 seconds.",
+      "verdict": "pass"
+    },
+    "zh:starAsk.c.signature": {
+      "text": "Sean，创始人，Ferrox Labs",
+      "en": "Sean, Founder, Ferrox Labs",
+      "verdict": "pass"
+    },
+    "zh:starAsk.c.proof": {
+      "text": "目前已有 {count} 位支持者",
+      "en": "{count} backers so far",
+      "verdict": "pass"
+    },
+    "zh:starAsk.d.eyebrow": {
+      "text": "一个小请求",
+      "en": "A small favor",
+      "verdict": "pass"
+    },
+    "zh:starAsk.d.title": {
+      "text": "帮助其他团队找到他们的最佳人选。",
+      "en": "Help other teams find their best hire.",
+      "verdict": "pass"
+    },
+    "zh:starAsk.d.backer": {
+      "text": "你已经在支持 Murage。你的 Cloud 套餐支撑着我们的开发工作。谢谢你。",
+      "en": "You already back Murage. Your Cloud plan pays for the work. Thank you.",
+      "verdict": "pass"
+    },
+    "zh:starAsk.d.body": {
+      "text": "Murage 在 GitHub 上公开开发。一颗星能帮助其他团队找到我们，也告诉我们要继续走下去。只需 5 秒。",
+      "en": "Murage is built in the open on GitHub. A star helps other teams find us and tells us to keep going. It takes 5 seconds.",
+      "verdict": "pass"
+    },
+    "zh:starAsk.d.proof": {
+      "text": "加入为它加星的 {count} 人。",
+      "en": "Join {count} people who starred it.",
+      "verdict": "pass"
+    },
+    "zh:starAsk.d.thanks": {
+      "text": "谢谢你。这比你想象的更有帮助。",
+      "en": "Thank you. That helps more than you'd think.",
+      "verdict": "pass"
+    },
+    "zh:starPrompt.setting.note": {
+      "text": "在“今天”页面显示一条提示，弹窗最多 4 次，团队工作时从不出现。星标数量每天通过 GitHub 公开 API 获取一次。",
+      "en": "Shows a note on the Today page, plus a pop-up no more than 4 times, never while your team is working. The star count is checked once a day using GitHub's public API.",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

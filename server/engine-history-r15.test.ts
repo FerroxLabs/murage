@@ -59,7 +59,7 @@ function open(data: string): DatabaseSync {
 const serviceFor = (fx: Fixture, options: Partial<ConstructorParameters<typeof ConversationDeletions>[0]> = {}) => {
   const data = join(fx.root, "data");
   const db = open(data);
-  return { data, db, deletions: new ConversationDeletions({ dataDir: data, database: () => db, retryDelaysMs: [], ...options }) };
+  return { data, db, deletions: new ConversationDeletions({ dataDir: data, database: () => db, ...options }) };
 };
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -307,7 +307,7 @@ describe("nothing carries over from an earlier attempt as proof", () => {
     writeFileSync(join(kimiHome, "session_index.jsonl"), dump({ sessionId: "s1", workDir: folder, title: C("kimi") }) + dump({ sessionId: "s2", workDir: "/other", title: B("kimi") }));
     const homes = [...claude.homes, { engine: "kimi" as const, home: kimiHome }];
     const { data, db } = serviceFor(claude);
-    const deletions = new ConversationDeletions({ dataDir: data, database: () => db, retryDelaysMs: [] });
+    const deletions = new ConversationDeletions({ dataDir: data, database: () => db });
     useScript((message, worker) => answer(worker, message));
     const letIn = keepOut(bucket, 0o000); // Kimi's sessions cannot be read (EACCES) or, on Windows, are held open by another program
     try {
@@ -319,7 +319,7 @@ describe("nothing carries over from an earlier attempt as proof", () => {
     const history = join(claude.homes[0]!.home, "history.jsonl");
     appendFileSync(history, dump({ sessionId: "sess-claude-1", project: folder, display: `${C("claude")}-after` }));
     expect(deletions.pending()).toHaveLength(1);
-    const resumed = new ConversationDeletions({ dataDir: data, database: () => db, retryDelaysMs: [] });
+    const resumed = new ConversationDeletions({ dataDir: data, database: () => db });
     expect(await resumed.reconcile(() => false, () => undefined)).toBe(1);
     expect(readFileSync(history, "utf8")).not.toContain(`${C("claude")}-after`); // not skipped as "already verified"
     expect(readFileSync(history, "utf8")).toContain(B("claude"));
@@ -385,7 +385,7 @@ describe("when an engine keeps its files busy", () => {
     const history = join(fx.homes[0]!.home, "history.jsonl");
     const tid = "019a0000-aaaa-7bbb-8ccc-000000000001";
     const owed: string[][] = [];
-    const { deletions, data, db } = serviceFor(fx, { retryDelaysMs: [15], slowRetryMs: 40, staleQuietMs: 1, owedGraceMs: 0, onOwed: (notices) => owed.push(notices.map((item) => item.text)) });
+    const { deletions, data, db } = serviceFor(fx, { staleQuietMs: 1, owedGraceMs: 0, onOwed: (notices) => owed.push(notices.map((item) => item.text)) });
     let appended = 0, plans = 0;
     useScript((message, worker) => {
       if (message.kind === "plan") plans++;
@@ -402,11 +402,11 @@ describe("when an engine keeps its files busy", () => {
       expect(report.failed).toContain(fx.homes[0]!.home);
       await delay(600);
     } finally { Object.assign(mutOps, real); }
-    const sentence = "Codex was using its history. Murage tries again by itself and finishes removing this conversation.";
+    const sentence = "Codex was using its history. A folder in use is cleared at the next start, or press Try again now once it is closed.";
     expect(deletions.notices().map((item) => item.text)).toEqual([sentence]);
     expect(owed.filter((texts) => texts.length)).toEqual([[sentence]]); // broadcast once, when it appeared
     expect(deletions.pending()[0]!.owed?.items.map((item) => [item.engine, item.code, item.named])).toEqual([["codex", "using", true]]);
-    expect(new ConversationDeletions({ dataDir: data, database: () => db, retryDelaysMs: [], owedGraceMs: 0 }).notices().map((item) => item.text)).toEqual([sentence]); // it is in the record, so it survives a restart
+    expect(new ConversationDeletions({ dataDir: data, database: () => db, owedGraceMs: 0 }).notices().map((item) => item.text)).toEqual([sentence]); // it is in the record, so it survives a restart
     expect(plans).toBeGreaterThanOrEqual(4); // the first attempt, the one retry, then the slow repeats
     const text = readFileSync(history, "utf8");
     expect(text).toContain(B("codex"));
@@ -420,12 +420,13 @@ describe("when an engine keeps its files busy", () => {
       for (const code of codes) {
         const text = ownerNoticeText(label, code);
         expect(text, `${label} ${code}`).not.toMatch(/—|–|[\\/]|\bsafe(ly|ty)?\b|\bunsafe\b|\bEIO\b|\bEACCES\b|\berror\b/i);
-        // F16: short, and says Murage finishes this by itself
-        expect(text).toMatch(/by itself|once it can/);
+        // F16: short; delsimple (MAIN-RULING 2026-12-01T19:13:17Z Q2): says it is finished when Murage next starts, never an in-app retry
+        expect(text).toMatch(/at the next start|when it starts/);
+        expect(text).not.toMatch(/by itself|minutes/);
         expect(text).toContain(label);
       }
     }
-    expect(ownerNoticeText("Claude Code", "using")).toBe("Claude Code was using its history. Murage tries again by itself and finishes removing this conversation.");
+    expect(ownerNoticeText("Claude Code", "using")).toBe("Claude Code was using its history. A folder in use is cleared at the next start, or press Try again now once it is closed.");
     expect(owedCodeOf("busy")).toBe("using");
     expect(owedCodeOf("changed")).toBe("using");
     expect(owedCodeOf("engine-running")).toBe("using");
@@ -438,7 +439,7 @@ describe("when an engine keeps its files busy", () => {
     // the line for an engine that has its files open: exact words, with the engine named, same rules as the others
     for (const label of [...new Set(Object.values(ENGINE_LABEL))]) {
       const line = ownerNoticeText(label, "engine-open");
-      expect(line).toBe(`${label} is open. Murage finishes removing this conversation from it by itself once ${label} is closed. Nothing is needed from you.`);
+      expect(line).toBe(`${label} is open, so Murage could not finish removing this conversation yet. A folder in use is cleared at the next start, or press Try again now once it is closed.`);
       expect(line).not.toMatch(/—|–|[\\/]|\bsafe(ly|ty)?\b|\bunsafe\b|\bEIO\b|\bEACCES\b|\berror\b|engine-open/i);
     }
     expect(owedCodeOf("something else: /home/someone/.codex/x")).toBe("other");

@@ -21,6 +21,7 @@ const FENCED = "srvrestartfenced"; // an engine that declares fenced writes: a s
 const LATEFENCE = "srvrestartlate"; // the engine hands its turn id back, waits at its write gate, and the memory fence refuses that late write (proven unwritten): the turn is held for its rebuild
 const LATEFENCE2 = "srvrestartlateb"; // the same engine for the second late cell, with its own gate (a message a wrong keep leaves waiting must not wait at the next cell's gate)
 const HELD = "srvrestartheld"; // the same engine, each submit held while the hold file exists (so a second message waits in the queue)
+const STEERHELD = "srvrestartsteer"; // the held engine that also takes a line typed into its running turn (a steer)
 let fixture: VerificationServer, headers: Record<string, string>;
 const raw = async (method: string, path: string, body?: unknown) => {
   const response = await fetch(`${fixture.info.url}${path}`, { method, headers: { "content-type": "application/json", ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -51,7 +52,7 @@ describe.skipIf(process.platform === "win32")("an owner turn started while the s
       const {BUILT_IN_DRIVERS}=await import(${JSON.stringify(pathToFileURL(join(process.cwd(), "server/drivers/builtIn.ts")).href)});
       const {makeLateTerminalDriver}=await import(${JSON.stringify(pathToFileURL(join(process.cwd(), "server/testing/fake-late-terminal-driver.ts")).href)});
       const dir=process.env.MURAGE_DATA_DIR;
-      let rebuildCloseThread=null,rebuildCloseWait=0,rebuildDelayOnly=false;
+      let rebuildCloseThread=null,rebuildCloseWait=0,rebuildDelayOnly=false,cancelKept=false,twoSend='';
       const arm=name=>{const f=path.join(dir,'${INSTANCE}-arm-'+name);if(!fs.existsSync(f))return false;fs.rmSync(f,{force:true});return true;};
       const runs=await import(${JSON.stringify(pathToFileURL(join(process.cwd(), "server/independent-thread-runs.ts")).href)});
       const driver=makeLateTerminalDriver({fencedDefaults:true});
@@ -79,6 +80,20 @@ describe.skipIf(process.platform === "win32")("an owner turn started while the s
           }
           return send(turn);
         };
+        // "steer-sealed": the owner's line typed into the held running turn reaches the engine's steer after its row was marked
+        // dispatched; the close begins there and the engine answers only once messages.db is sealed (its engines are gone: refused)
+        if(instance.adapter.steer){
+          const steer=instance.adapter.steer.bind(instance.adapter);
+          instance.adapter.steer=async(threadId,...rest)=>{
+            if(!arm('steer-sealed'))return steer(threadId,...rest);
+            const before=sendStore.pending(threadId).map(r=>r.status).join(',');
+            watchAnswer();
+            await close(threadId);
+            while(!db.databaseSealedForShutdown()&&!exitedNow)await new Promise(resolve=>setTimeout(resolve,5));
+            console.warn('[fixture] the steer meets the sealed database (rows before the close: '+before+'; sealed: '+db.databaseSealedForShutdown()+')');
+            throw new Error('fixture: the engine is gone');
+          };
+        }
         return instance;
       };
       BUILT_IN_DRIVERS.push(driver);
@@ -90,6 +105,7 @@ describe.skipIf(process.platform === "win32")("an owner turn started while the s
       cfg.instances.${LATEFENCE}={driver:'fakeLateTerminal',environment:{FAKE_LATE_HANDBACK:'1',FAKE_LATE_GATE_EACH:'1',FAKE_LATE_SESSION_GATE:path.join(dir,'${INSTANCE}-gate'),FAKE_LATE_DUMP:dump}};
       cfg.instances.${LATEFENCE2}={driver:'fakeLateTerminal',environment:{FAKE_LATE_HANDBACK:'1',FAKE_LATE_GATE_EACH:'1',FAKE_LATE_SESSION_GATE:path.join(dir,'${INSTANCE}-gateb'),FAKE_LATE_DUMP:dump}};
       cfg.instances.${HELD}={driver:'fakeLateTerminal',environment:{HOLD_PREFIX:'${INSTANCE}-hold-',FAKE_LATE_PLAIN_SESSION:'1',FAKE_LATE_DUMP:dump}};
+      cfg.instances.${STEERHELD}={driver:'fakeLateTerminal',environment:{HOLD_PREFIX:'${INSTANCE}-hold-',FAKE_LATE_PLAIN_SESSION:'1',FAKE_LATE_MEMORY_MCP:'1',FAKE_LATE_FENCED_WRITES:'1',FAKE_LATE_STEER:'1',FAKE_LATE_DUMP:dump}};
       fs.writeFileSync(cfgFile,JSON.stringify(cfg));
       // The restart is a real SIGTERM the server sends itself (the graceful close), at one of three moments of the owner's send.
       // Nothing of the send, the turn or the close is replaced: each hook calls the real method.
@@ -106,6 +122,69 @@ describe.skipIf(process.platform === "win32")("an owner turn started while the s
         if(held&&arm('latehold')){void close(run.threadId);rebuildCloseThread=run.threadId;rebuildCloseWait=300;rebuildDelayOnly=true;}
         else if(held&&arm('latestart')){rebuildCloseThread=run.threadId;rebuildCloseWait=40;}
         return held;
+      };
+      let exitedNow=false;process.on('exit',()=>{exitedNow=true;});
+      // the owner's send is answered (its status line is written): the status and whether messages.db was sealed by then, once per armed send
+      const db=await import(${JSON.stringify(pathToFileURL(join(process.cwd(), "server/database.ts")).href)});
+      const http=await import('node:http');
+      let answerWatched=false,answered=Promise.resolve(),onAnswered=()=>{};
+      const watchAnswer=()=>{answerWatched=true;answered=new Promise(resolve=>{onAnswered=resolve;});};
+      const writeHead=http.ServerResponse.prototype.writeHead;
+      http.ServerResponse.prototype.writeHead=function(status,...rest){
+        if(answerWatched&&this.req?.method==='POST'&&(path=>path.endsWith('/messages')&&(path.startsWith('/api/bots/')||path.startsWith('/api/groups/')))(String(this.req.url).split('?')[0])){answerWatched=false;console.warn('[fixture] the send was answered '+status+' (sealed: '+db.databaseSealedForShutdown()+')');onAnswered();}
+        return writeHead.call(this,status,...rest);
+      };
+      // "room-closing" / "room-sealed": the owner's room send (POST /api/groups/:id/messages, the route call hand-downs take) reaches its route only
+      // once the close began ("room-closing": the next macrotask after the close began, before the seal) or once messages.db is sealed ("room-sealed")
+      const emitServer=http.Server.prototype.emit;
+      http.Server.prototype.emit=function(event,req,...rest){
+        const at=event==='request'&&req?.method==='POST'?String(req.url).split('?')[0]:'';
+        const moment=at.startsWith('/api/groups/')&&at.endsWith('/messages')?(arm('room-sealed')?'sealed':arm('room-closing')?'closing':''):'';
+        if(!moment)return emitServer.call(this,event,req,...rest);
+        watchAnswer();
+        void (async()=>{
+          await close('room');
+          if(moment==='sealed')while(!db.databaseSealedForShutdown()&&!exitedNow)await new Promise(resolve=>setTimeout(resolve,5));
+          else await new Promise(resolve=>setImmediate(resolve));
+          console.warn('[fixture] the room send reaches its route (sealed: '+db.databaseSealedForShutdown()+')');
+          emitServer.call(this,event,req,...rest);
+        })();
+        return true;
+      };
+      // "relist-close": the shutdown close (the real closeDatabaseForShutdown) lands at the relist of the open question, after the send's answer was made
+      let relistClose=false;
+      const messageById=Store.prototype.messageById;
+      Store.prototype.messageById=function(...args){
+        if(relistClose&&String(new Error('at').stack).includes('relistQuestions')){relistClose=false;db.closeDatabaseForShutdown();console.warn('[fixture] the shutdown close lands at the relist of the open question');}
+        return messageById.apply(this,args);
+      };
+      // "keep-throws": the close's write that puts the starting send back to waiting throws (the real queue write is never reached)
+      let keepThrows=false;
+      const {sendStore}=await import(${JSON.stringify(pathToFileURL(join(process.cwd(), "server/send-store.ts")).href)});
+      const queueRow=sendStore.queue.bind(sendStore);
+      sendStore.queue=function(...args){
+        if(keepThrows&&String(new Error('at').stack).includes('keepStartingOwnerSends')){keepThrows=false;console.warn('[fixture] the keep write throws');throw new Error('fixture: the keep write failed');}
+        return queueRow(...args);
+      };
+      // "admission-throws": the next send's admission read (the real blockedByEarlier) throws once while messages.db is open (no close at all;
+      // no log line either: this server's log is the next cell's closing log, so the hook leaves a file instead)
+      const blockedByEarlier=sendStore.blockedByEarlier.bind(sendStore);
+      sendStore.blockedByEarlier=function(...args){
+        if(arm('admission-throws')){fs.writeFileSync(path.join(dir,'${INSTANCE}-admission-thrown'),String(db.databaseSealedForShutdown()));throw new Error('fixture: the admission read failed');}
+        return blockedByEarlier(...args);
+      };
+      // "arriving-repeat": the memory helper reports false at the close's first writer gate (after really halting), so the gate runs again
+      let repeatClose=false,releaseRepeat=()=>{};
+      const {MemoryWorkerController}=await import(${JSON.stringify(pathToFileURL(join(process.cwd(), "server/memory/worker-controller.ts")).href)});
+      const haltHelper=MemoryWorkerController.prototype.haltHelper;
+      let halts=0;
+      MemoryWorkerController.prototype.haltHelper=async function(...args){
+        if(!repeatClose)return haltHelper.apply(this,args);
+        if(++halts===1){await haltHelper.apply(this,args);console.warn('[fixture] the first writer gate keeps the lease');return false;}
+        repeatClose=false;releaseRepeat();
+        // the start goes on now; the gate ends once the send is answered (bounded: a send never answered is the cell's finding, not a hang)
+        await Promise.race([answered,new Promise(resolve=>setTimeout(resolve,10_000))]);
+        return haltHelper.apply(this,args);
       };
       const close=threadId=>{fs.writeFileSync(path.join(dir,'${INSTANCE}-closed-at'),threadId);const seen=new Promise(resolve=>{signalled=resolve;});process.kill(process.pid,'SIGTERM');return seen;};
       // "prepared": at the moment the turn's thread turns to working: inside the turn's preparation, after its admission
@@ -126,7 +205,43 @@ describe.skipIf(process.platform === "win32")("an owner turn started while the s
         // ("rebuilding-now": nothing but the server's own rule keeps the rebuild from being admitted there)
         if(rebuildCloseThread===threadId){rebuildCloseThread=null;if(rebuildDelayOnly)rebuildDelayOnly=false;else await close(threadId);if(rebuildCloseWait>0)await new Promise(resolve=>setTimeout(resolve,rebuildCloseWait));}
         else if(arm('arriving')){await close(threadId);await new Promise(resolve=>setTimeout(resolve,40));}
-        // "admitting": the same moment with no wait: the start goes on in the very tick the close began, before the closing
+        // "arriving-sealed": the same start goes on only once the closing server has sealed messages.db (the server's own flag, so the refused
+        // start meets the sealed database on every run); "arriving-cancelled": the same, and between the close keeping the row and the seal
+        // the owner's cancel of that waiting row commits (the real store method)
+        // "two-send" / "two-send-keep-throws": the first send's start waits here until the owner's second send on the same thread is
+        // recorded ("sending", waiting behind the first in the thread's admission); then the close begins ("two-send-keep-throws": its
+        // keep of the first send throws; "two-send": the first send is one the close does not keep) and the first start goes on only
+        // once messages.db is sealed, so the second send is decided after the seal
+        else if((twoSend=arm('two-send-keep-throws')?'keep':arm('two-send')?'plain':'')){
+          fs.writeFileSync(path.join(dir,'${INSTANCE}-two-first-waiting'),threadId);
+          while(!sendStore.pending(threadId).some(r=>r.status==='sending'))await new Promise(resolve=>setTimeout(resolve,5));
+          // "two-send-stop": the owner presses Stop (the real route, from the test) while the second send waits; the close begins once its row is marked
+          if(arm('two-send-stop')){
+            fs.writeFileSync(path.join(dir,'${INSTANCE}-two-second-waiting'),threadId);
+            while(!sendStore.pending(threadId).some(r=>r.status==='sending'&&r.stopped))await new Promise(resolve=>setTimeout(resolve,5));
+            console.warn('[fixture] the owner pressed Stop while the second send waited');
+          }
+          keepThrows=twoSend==='keep';
+          await close(threadId);
+          while(!db.databaseSealedForShutdown()&&!exitedNow)await new Promise(resolve=>setTimeout(resolve,5));
+          console.warn('[fixture] the first start goes on after the seal, the second send waiting behind it: '+db.databaseSealedForShutdown());
+        }
+        else if(arm('arriving-sealed')||(cancelKept=arm('arriving-cancelled'))){
+          relistClose=arm('relist-close');keepThrows=arm('keep-throws');watchAnswer();
+          await close(threadId);
+          if(cancelKept){const row=sendStore.pending(threadId).find(r=>r.status==='queued');console.warn('[fixture] the kept row was cancelled before the seal: '+Boolean(row&&sendStore.cancel(row.ownerId,row.queueId)));}
+          while(!db.databaseSealedForShutdown()&&!exitedNow)await new Promise(resolve=>setTimeout(resolve,5));
+          console.warn('[fixture] the arriving start goes on after the seal: '+db.databaseSealedForShutdown());
+        }
+        // "arriving-repeat": the same start goes on only once the close's writer gate runs a second time (the memory helper reports it is still
+      // running the first time, so the gate keeps the lease and the exit path runs it again, after the seal)
+      else if(arm('arriving-repeat')){
+        repeatClose=true;watchAnswer();
+        await close(threadId);
+        await new Promise(resolve=>{releaseRepeat=resolve;});
+        console.warn('[fixture] the arriving start goes on at the second writer gate: '+db.databaseSealedForShutdown());
+      }
+      // "admitting": the same moment with no wait: the start goes on in the very tick the close began, before the closing
         // server's engines are gone, so nothing but the server's own rule keeps it from admitting the turn there
         else if(arm('admitting'))await close(threadId);
         return prepareThread.call(this,threadId,...rest);
@@ -166,39 +281,228 @@ describe.skipIf(process.platform === "win32")("an owner turn started while the s
       sendAnswer: sent.status === 202 || sent.status === 0 /* the close cut the connection first */ ? "accepted" : `status ${sent.status}: ${JSON.stringify(sent.body)}`,
     };
   };
-  /** One answered turn, then the owner's send with the close armed at `moment`. */
-  const sendAsServerCloses = async (name: string, moment: "prepared" | "rebuilding" | "rebuilding-now" | "arriving" | "admitting") => {
+  /** One answered turn, then the owner's send with the close armed at `moment` (`before` runs on the idle thread right before the send). */
+  const sendAsServerCloses = async (name: string, moment: "prepared" | "rebuilding" | "rebuilding-now" | "arriving" | "admitting" | "arriving-sealed" | "arriving-cancelled" | "arriving-repeat", before?: (bot: { id: string; threadId: string }) => void) => {
     const bot = await newBot(name, moment.startsWith("rebuilding") ? FENCED : INSTANCE);
+    await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "an earlier question" });
+    await expect.poll(() => replies(bot.threadId), { timeout: 60_000 }).toBe(1);
+    await idle(bot);
+    before?.(bot);
+    const closing = fixture.child, closingLog = fixture.info.logPath;
+    rmSync(file("closed-at"), { force: true });
+    writeFileSync(file(`arm-${moment}`), "");
+    const sent = await raw("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: QUESTION }).catch(() => ({ status: 0, body: {} as any }));
+    const result = await afterRestart(bot.threadId, closing, closingLog, sent);
+    const forced = existsSync(closingLog) ? readFileSync(closingLog, "utf8").split("\n").filter(line => line.includes("[fixture] ")).map(line => line.slice(line.indexOf("[fixture] "))) : [];
+    return { ...result, sent: { status: sent.status, queued: sent.body?.queued === true }, forced, closeLog: existsSync(closingLog) ? readFileSync(closingLog, "utf8") : "" };
+  };
+  // the owner's line is there once, the next server handed it to the engine once and answered it, and nothing not-ok was written
+  const KEPT = { heldAt: "none", quietAfterHold: false, exited: true, closedAtThisThread: true, handedBeforeRestart: 1, handedAfterRestart: 2, ownerLines: 1, failureRows: [], replies: 2, sendAnswer: "accepted" };
+
+  const sentAndForced = { sent: { status: 202, queued: true }, forced: [] };
+  it("SERVER-RESTART: a turn being prepared when the close begins is kept for the next server and answered there; no stopped or failure row", async () => {
+    // SERVER-RESTART:prepared (base 027bb2e2a3: "stopped: Murage closed while this was running", and the turn never runs)
+    expect(await sendAsServerCloses("Server restart", "prepared")).toMatchObject({ ...KEPT, keptAt: "close" });
+  }, 240_000);
+
+  it("SERVER-RESTART-REBUILDING: a turn held for its rebuild (phase rebuilding, nothing handed to the engine) when the close begins is kept for the next server and answered there; no stopped or failure row", async () => {
+    // SERVER-RESTART:rebuilding (base bf7afba786: "stopped: Murage closed while this was running", and the turn never runs)
+    expect(await sendAsServerCloses("Server restart rebuilding", "rebuilding")).toMatchObject({ ...KEPT, heldAt: "setup", quietAfterHold: true, keptAt: "close" });
+  }, 240_000);
+
+  it("SERVER-RESTART-REBUILDING-ADMITTING: the rebuild of a held turn reaches its start in the tick the close began: the closing server does not admit it; the next server answers it once", async () => {
+    // SERVER-RESTART:rebuilding-now (without startsKeptAtClose the closing server admits the rebuild: the kept line runs twice, or a refusal card is written)
+    expect(await sendAsServerCloses("Server restart rebuilding now", "rebuilding-now")).toMatchObject({ ...KEPT, heldAt: "setup", quietAfterHold: true, keptAt: "close" });
+  }, 240_000);
+
+  it("SERVER-RESTART-LATE: a send that reaches its start after the closing server's engines are gone waits in the queue and is answered by the next server", async () => {
+    // SERVER-RESTART:arriving (base 027bb2e2a3: the send is answered 409 "This bot's AI connection is unavailable", the logged line)
+    expect(await sendAsServerCloses("Server restart late", "arriving")).toMatchObject({ ...KEPT, keptAt: "send", sent: { status: 202, queued: true } });
+  }, 240_000);
+
+  /** A cell's outcome without the closing server's whole log (kept for the order checks). */
+  const outcome = ({ closeLog, ...rest }: Awaited<ReturnType<typeof sendAsServerCloses>>) => rest;
+  it("SERVER-RESTART-LATE-SEALED: the same send, its start going on only after the closing server sealed messages.db: the owner gets 202 queued and the next server answers it once", async () => {
+    // SERVER-RESTART:arriving-sealed (v6a 667b31e785 and public 1.0.24 0b2ac81e51, INHERITED: the kept row was read again after the seal,
+    // DATABASE_SHUTDOWN, 503 notRecorded for a message the next server answers). Arbiter fd-stopexact8: the 202 is made at the keep.
+    expect(outcome(await sendAsServerCloses("Server restart late sealed", "arriving-sealed"))).toEqual({ ...KEPT, keptAt: "send", ...sentAndForced, forced: ["[fixture] the send was answered 202 (sealed: false)", "[fixture] the arriving start goes on after the seal: true"] });
+  }, 240_000);
+
+  it("SERVER-RESTART-LATE-SEALED-ORDER: the kept send's 202 queued is written before the close seals messages.db (the 'sealed' close step)", async () => {
+    // arbiter fd-stopexact8 item 9: the kept answer is logged before "sealed" (v6a: the answer is computed after the seal, 503)
+    const result = await sendAsServerCloses("Server restart late sealed order", "arriving-sealed");
+    const at = (needle: string) => result.closeLog.indexOf(needle);
+    const order = { answered: at("[fixture] the send was answered 202") >= 0, keptLine: at("waits for the next start (kept at send)") >= 0, sealedStep: at("event=server-shutdown step=sealed") >= 0,
+      keptBeforeAnswer: at("waits for the next start (kept at send)") < at("[fixture] the send was answered 202"), answerBeforeSealed: at("[fixture] the send was answered 202") < at("event=server-shutdown step=sealed") };
+    expect(order, JSON.stringify(outcome(result))).toEqual({ answered: true, keptLine: true, sealedStep: true, keptBeforeAnswer: true, answerBeforeSealed: true });
+  }, 240_000);
+
+  it("SERVER-RESTART-LATE-REPEAT-CLOSE: the close's writer gate runs twice (the first keeps the lease) while the send waits at its start: 202 queued, one handoff, one reply", async () => {
+    // arbiter fd-stopexact8 item 9 REPEAT-CLOSE (438d066ff9: the second gate's re-read dropped the kept row; v6a: the answer read after the seal, 503)
+    expect(outcome(await sendAsServerCloses("Server restart late repeat close", "arriving-repeat"))).toEqual({ ...KEPT, keptAt: "send", ...sentAndForced, forced: ["[fixture] the send was answered 202 (sealed: false)", "[fixture] the first writer gate keeps the lease", "[fixture] the arriving start goes on at the second writer gate: true"] });
+  }, 240_000);
+
+  it("SERVER-RESTART-LATE-KEEP-THROWS: the close's write putting the starting send back to waiting throws: the send is answered as failed (never 202 queued) and nothing runs it", async () => {
+    // arbiter fd-stopexact8 item 7: a keep whose queue write throws is reported failed and not run (guards kept() made before the queue write)
+    const result = await sendAsServerCloses("Server restart late keep throws", "arriving-sealed", () => writeFileSync(file("arm-keep-throws"), ""));
+    expect({ failed: result.sent.status >= 400, queued: result.sent.queued, keptAt: result.keptAt, forced: result.forced.slice(0, 1), exited: result.exited, handedAfterRestart: result.handedAfterRestart, replies: result.replies }, JSON.stringify(outcome(result)))
+      .toEqual({ failed: true, queued: false, keptAt: "none", forced: ["[fixture] the keep write throws"], exited: true, handedAfterRestart: 1, replies: 1 });
+  }, 240_000);
+
+  it("SERVER-RESTART-LATE-SEALED-QUESTION: the same send to a bot with an open multiple-choice question it does not answer: the committed 202 queued stands (no relist of the question after the seal turns it into a 500)", async () => {
+    // v6a / 1.0.24 (INHERITED): 503 notRecorded for a kept send the next server still runs. The shutdown close lands at the relist itself, so
+    // the relist meets the sealed database after the 202 was made: its failure is logged, never answered (500), and the receipt passes the seal as it is.
+    // SERVER-RESTART:arriving-sealed-question (963b6f72f1: routeDecisionQuestion's relistQuestions read messages.db after the seal and threw DATABASE_SHUTDOWN: 500, and a retry without a sendId ran the message twice)
+    const openQuestion = (bot: { id: string; threadId: string }) => {
+      const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"));
+      try {
+        db.exec("PRAGMA busy_timeout=10000");
+        db.prepare("INSERT INTO approval_records(id,source_kind,thread_id,request_key,request_id,bot_id,actor_kind,actor_via,level,why,evidence,registration_hash,deny_rev,input_hash,action_hash,chat_message_id,state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+          .run("question-open-1", "engine", bot.threadId, "question-key-1", "question-request-1", bot.id, "owner", "owner-typed", "unlimited", "question", JSON.stringify({ action: { question: "Which colour?", options: ["Red", "Blue"] } }), "h", "[]", "i", "a", "question-message-1", "open", Date.now());
+      } finally { db.close(); }
+      writeFileSync(file("arm-relist-close"), "");
+    };
+    expect(outcome(await sendAsServerCloses("Server restart late sealed question", "arriving-sealed", openQuestion))).toEqual({ ...KEPT, keptAt: "send", ...sentAndForced, forced: ["[fixture] the shutdown close lands at the relist of the open question", "[fixture] the send was answered 202 (sealed: true)", "[fixture] the arriving start goes on after the seal: true"] });
+  }, 240_000);
+
+  it("SERVER-RESTART-LATE-SEALED-CANCELLED: the owner's cancel of the kept row commits after the keep, before the seal: the send keeps its 202 queued, the cancel commits, and the next server does not run it", async () => {
+    // arbiter fd-stopexact8 item 7: a cancel committing after the keep is the ordinary "202 queued, then cancelled" (the next server runs nothing)
+    const result = await sendAsServerCloses("Server restart late sealed cancelled", "arriving-cancelled");
+    expect({ queuedAnswer: result.sent.queued, forced: result.forced, keptAt: result.keptAt, exited: result.exited, handedAfterRestart: result.handedAfterRestart, replies: result.replies }, JSON.stringify(result))
+      .toEqual({ queuedAnswer: true, forced: ["[fixture] the kept row was cancelled before the seal: true", "[fixture] the send was answered 202 (sealed: false)", "[fixture] the arriving start goes on after the seal: true"], keptAt: "send", exited: true, handedAfterRestart: 1, replies: 1 });
+  }, 240_000);
+
+  /** 1.0.25 S-e (arbiter fd-stopexact10): the owner sends twice on one thread; the first send's start runs past the seal, so the second
+   * (recorded "sending", never marked dispatched) is decided after messages.db is sealed. `first` is the first send's body extra. */
+  const twoSendsAsServerCloses = async (name: string, moment: "two-send" | "two-send-keep-throws", first: Record<string, unknown>, stop = false) => {
+    const bot = await newBot(name, INSTANCE);
     await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "an earlier question" });
     await expect.poll(() => replies(bot.threadId), { timeout: 60_000 }).toBe(1);
     await idle(bot);
     const closing = fixture.child, closingLog = fixture.info.logPath;
     rmSync(file("closed-at"), { force: true });
+    rmSync(file("two-first-waiting"), { force: true });
+    rmSync(file("two-second-waiting"), { force: true });
     writeFileSync(file(`arm-${moment}`), "");
-    const sent = await raw("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: QUESTION }).catch(() => ({ status: 0, body: {} as any }));
-    return afterRestart(bot.threadId, closing, closingLog, sent);
+    if (stop) writeFileSync(file("arm-two-send-stop"), "");
+    const firstSent = raw("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "the first of two sends", ...first }).catch(() => ({ status: 0, body: {} as any }));
+    for (let waited = 0; waited < 20_000 && !existsSync(file("two-first-waiting")); waited += 20) await sleep(20);
+    const secondSent = raw("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: QUESTION }).catch(() => ({ status: 0, body: {} as any }));
+    let stopped: Promise<unknown> = Promise.resolve();
+    if (stop) {
+      for (let waited = 0; waited < 20_000 && !existsSync(file("two-second-waiting")); waited += 20) await sleep(20);
+      stopped = raw("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId }).catch(() => undefined);
+    }
+    const [a, b] = await Promise.all([firstSent, secondSent, stopped]);
+    const result = await afterRestart(bot.threadId, closing, closingLog, b);
+    const forced = existsSync(closingLog) ? readFileSync(closingLog, "utf8").split("\n").filter(line => line.includes("[fixture] ")).map(line => line.slice(line.indexOf("[fixture] "))) : [];
+    // the first send's own line (written by the closing server's start before the seal), counted once: never a second copy
+    const firstRuns = (await lines(bot.threadId)).filter(message => message.role === "user" && message.text === "the first of two sends").length;
+    return { ...result, first: { status: a.status, queued: a.body?.queued === true, noticeCode: a.body?.noticeCode }, second: { status: b.status, queued: b.body?.queued === true, noticeCode: b.body?.noticeCode }, firstLines: firstRuns, forced };
   };
-  // the owner's line is there once, the next server handed it to the engine once and answered it, and nothing not-ok was written
-  const KEPT = { heldAt: "none", quietAfterHold: false, exited: true, closedAtThisThread: true, handedBeforeRestart: 1, handedAfterRestart: 2, ownerLines: 1, failureRows: [], replies: 2, sendAnswer: "accepted" };
-
-  it("SERVER-RESTART: a turn being prepared when the close begins is kept for the next server and answered there; no stopped or failure row", async () => {
-    // SERVER-RESTART:prepared (base 027bb2e2a3: "stopped: Murage closed while this was running", and the turn never runs)
-    expect(await sendAsServerCloses("Server restart", "prepared")).toEqual({ ...KEPT, keptAt: "close" });
+  const SECOND_SAVED = { status: 202, queued: true, noticeCode: "savedForRestart" };
+  it("SERVER-RESTART-TWO-SEND-SEALED: the owner's second send waits behind a first whose keep write throws and whose start runs past the seal: the second is answered 202 queued (saved, runs when Murage is back) and the next server runs it once", async () => {
+    // arbiter fd-stopexact10 S-e (ef452ec9cf: the second send's handler meets the sealed messages.db and answers 503 notRecorded, "nothing was
+    // sent", though its row is still "sending" and the next start runs it: a new press runs it twice)
+    const result = await twoSendsAsServerCloses("Server restart two sends sealed", "two-send-keep-throws", {});
+    expect({ second: result.second, forced: result.forced.filter(line => !line.startsWith("[fixture] the send was answered")), ownerLines: result.ownerLines, handedAfterRestart: result.handedAfterRestart, replies: result.replies, firstLines: result.firstLines, failureRows: result.failureRows }, JSON.stringify(result))
+      .toEqual({ second: SECOND_SAVED, forced: ["[fixture] the keep write throws", "[fixture] the first start goes on after the seal, the second send waiting behind it: true"], ownerLines: 1, handedAfterRestart: 2, replies: 2, firstLines: 1, failureRows: [] });
   }, 240_000);
 
-  it("SERVER-RESTART-REBUILDING: a turn held for its rebuild (phase rebuilding, nothing handed to the engine) when the close begins is kept for the next server and answered there; no stopped or failure row", async () => {
-    // SERVER-RESTART:rebuilding (base bf7afba786: "stopped: Murage closed while this was running", and the turn never runs)
-    expect(await sendAsServerCloses("Server restart rebuilding", "rebuilding")).toEqual({ ...KEPT, heldAt: "setup", quietAfterHold: true, keptAt: "close" });
+  it("SERVER-RESTART-TWO-SEND-UNTRACKED: the same two sends, the first a Post in… send the close does not keep (untracked), its start running past the seal: the second is answered 202 queued and the next server runs it once", async () => {
+    // arbiter fd-stopexact10 item 3 (the untracked first send: no keep, no write failure needed). ef452ec9cf: 503 notRecorded for the second.
+    const result = await twoSendsAsServerCloses("Server restart two sends untracked", "two-send", { postTo: { venueId: "venue-two-send" } });
+    expect({ second: result.second, ownerLines: result.ownerLines, handedAfterRestart: result.handedAfterRestart, replies: result.replies, failureRows: result.failureRows }, JSON.stringify(result))
+      .toEqual({ second: SECOND_SAVED, ownerLines: 1, handedAfterRestart: 2, replies: 2, failureRows: [] });
   }, 240_000);
 
-  it("SERVER-RESTART-REBUILDING-ADMITTING: the rebuild of a held turn reaches its start in the tick the close began: the closing server does not admit it; the next server answers it once", async () => {
-    // SERVER-RESTART:rebuilding-now (without startsKeptAtClose the closing server admits the rebuild: the kept line runs twice, or a refusal card is written)
-    expect(await sendAsServerCloses("Server restart rebuilding now", "rebuilding-now")).toEqual({ ...KEPT, heldAt: "setup", quietAfterHold: true, keptAt: "close" });
+  it("SERVER-RESTART-TWO-SEND-STOPPED: the same two sends, the owner pressing Stop while the second waits: the second is decided after the seal but keeps today's 503 notRecorded, never the saved 202 (the next start holds a stopped row as a refused chip and never runs it)", async () => {
+    // MAIN-RULING q1025-lateseal (B): the S-e condition is !dispatched AND not stopped AND sealed (send-store markStopped; recover refuses it notConfirmed).
+    // 6b08086c00: the second send is answered 202 savedForRestart, though the next server never runs it.
+    const result = await twoSendsAsServerCloses("Server restart two sends stopped", "two-send-keep-throws", {}, true);
+    expect({ second: result.second, forced: result.forced.filter(line => line.startsWith("[fixture] the owner pressed Stop")), ownerLines: result.ownerLines, handedAfterRestart: result.handedAfterRestart }, JSON.stringify(result))
+      .toEqual({ second: { status: 503, queued: false, noticeCode: "notRecorded" }, forced: ["[fixture] the owner pressed Stop while the second send waited"], ownerLines: 0, handedAfterRestart: 1 });
   }, 240_000);
 
-  it("SERVER-RESTART-LATE: a send that reaches its start after the closing server's engines are gone waits in the queue and is answered by the next server", async () => {
-    // SERVER-RESTART:arriving (base 027bb2e2a3: the send is answered 409 "This bot's AI connection is unavailable", the logged line)
-    expect(await sendAsServerCloses("Server restart late", "arriving")).toEqual({ ...KEPT, keptAt: "send" });
+  it("SERVER-RESTART-DISPATCHED-SEALED: a send already marked dispatched whose start meets the sealed messages.db keeps today's refusal (503 notRecorded), never the saved 202, and the next server does not run it", async () => {
+    // arbiter fd-stopexact10 item 7 DISPATCHED-SEALED: the first (untracked) send of the pair passed markDispatched before the seal; the
+    // next start never runs a dispatched row, so "saved, runs when Murage is back" would be false for it
+    const result = await twoSendsAsServerCloses("Server restart dispatched sealed", "two-send", { postTo: { venueId: "venue-dispatched" } });
+    // its line was written once by the closing server; the next server hands over only the earlier question and the second send
+    expect({ first: result.first, firstLines: result.firstLines, handedAfterRestart: result.handedAfterRestart, replies: result.replies }, JSON.stringify(result))
+      .toEqual({ first: { status: 503, queued: false, noticeCode: "notRecorded" }, firstLines: 1, handedAfterRestart: 2, replies: 2 });
+  }, 240_000);
+
+  it("SERVER-RESTART-UNSEALED-REFUSED: a send whose admission fails before it is marked dispatched while messages.db is still open (no close) keeps today's 503 notRecorded and its refused chip, never the saved 202", async () => {
+    // arbiter fd-stopexact10 S-e: the saved 202 holds only once messages.db is sealed (its row then stays "sending" for the next start); with
+    // the database open the settle refuses the row, so "runs when Murage is back" would be false
+    const bot = await newBot("Admission throws unsealed", INSTANCE);
+    await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "an earlier question" });
+    await expect.poll(() => replies(bot.threadId), { timeout: 60_000 }).toBe(1);
+    await idle(bot);
+    rmSync(file("admission-thrown"), { force: true });
+    writeFileSync(file("arm-admission-throws"), "");
+    const sent = await raw("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "the send whose admission fails" });
+    const pending = (await api("GET", `/api/bots/${bot.id}/tasks/${bot.threadId}`)).task;
+    const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"));
+    let row: unknown;
+    try { db.exec("PRAGMA busy_timeout=10000"); row = db.prepare("SELECT status FROM owner_sends WHERE thread_id=? AND text=?").get(bot.threadId, "the send whose admission fails"); } finally { db.close(); }
+    const thrownWhileSealed = existsSync(file("admission-thrown")) ? readFileSync(file("admission-thrown"), "utf8") : "hook not reached";
+    expect({ thrownWhileSealed, status: sent.status, queued: sent.body?.queued === true, noticeCode: sent.body?.noticeCode, row, busy: pending?.busy === true, replies: await replies(bot.threadId) }, JSON.stringify(sent.body))
+      .toEqual({ thrownWhileSealed: "false", status: 503, queued: false, noticeCode: "notRecorded", row: { status: "refused" }, busy: false, replies: 1 });
+  }, 120_000);
+
+  it("SERVER-RESTART-STEER-SEALED: the owner's line typed into a running turn, its row marked dispatched before the steer, meets the sealed messages.db at the steer: today's refusal (503 notRecorded) stands, never the saved 202 (the engine may have the words; the next start never runs a dispatched row)", async () => {
+    // arbiter fd-stopexact10 item 7, the steer site of the dispatched flag (server/index.ts steer path: markDispatched, then dispatched = true)
+    const bot = await newBot("Server restart steer sealed", STEERHELD);
+    await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "an earlier question" });
+    await expect.poll(() => replies(bot.threadId), { timeout: 60_000 }).toBe(1);
+    await idle(bot);
+    await holdFirstTurn(bot);
+    const closing = fixture.child, closingLog = fixture.info.logPath;
+    rmSync(file("closed-at"), { force: true });
+    writeFileSync(file("arm-steer-sealed"), "");
+    const sent = await raw("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: QUESTION }).catch(() => ({ status: 0, body: {} as any }));
+    rmSync(file("hold-on"), { force: true });
+    for (let waited = 0; waited < 20_000 && !exited(closing); waited += 50) await sleep(50);
+    const forced = existsSync(closingLog) ? readFileSync(closingLog, "utf8").split("\n").filter(line => line.includes("[fixture] ")).map(line => line.slice(line.indexOf("[fixture] "))) : [];
+    await fixture.restart();
+    await login();
+    expect({ status: sent.status, queued: sent.body?.queued === true, noticeCode: sent.body?.noticeCode, forced: forced.filter(line => line.startsWith("[fixture] the steer meets")) }, JSON.stringify({ body: sent.body, forced }))
+      .toEqual({ status: 503, queued: false, noticeCode: "notRecorded", forced: ["[fixture] the steer meets the sealed database (rows before the close: dispatched; sealed: true)"] });
+  }, 240_000);
+
+  /** The owner's room send with the close armed at `moment`: what the closing server answered, and what the next server did with the line. */
+  const roomSendAsServerCloses = async (name: string, moment: "room-closing" | "room-sealed") => {
+    const bot = await newBot(name, INSTANCE);
+    const room = (await api("POST", "/api/groups", { name, memberIds: [bot.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: bot.id } } })).group as { id: string; threadId: string };
+    const roomReplies = async () => (await lines(room.threadId)).filter(message => message.role === "bot" && message.kind === "text" && message.text === "Hello from late").length;
+    await api("POST", `/api/groups/${room.id}/messages`, { text: "an earlier question", sendId: `${moment}-early` });
+    await expect.poll(roomReplies, { timeout: 60_000 }).toBe(1);
+    const closing = fixture.child, closingLog = fixture.info.logPath;
+    writeFileSync(file(`arm-${moment}`), "");
+    const sent = await raw("POST", `/api/groups/${room.id}/messages`, { text: QUESTION, sendId: `${moment}-late` }).catch(() => ({ status: 0, body: {} as any }));
+    for (let waited = 0; waited < 20_000 && !exited(closing); waited += 50) await sleep(50);
+    const forced = existsSync(closingLog) ? readFileSync(closingLog, "utf8").split("\n").filter(line => line.includes("[fixture] ")).map(line => line.slice(line.indexOf("[fixture] "))) : [];
+    await fixture.restart();
+    await login();
+    // a line the next server runs is answered well inside this bound (the earlier question's reply above took one turn)
+    for (let waited = 0; waited < 20_000 && await roomReplies() < 2; waited += 200) await sleep(200);
+    const after = await lines(room.threadId);
+    return { exited: exited(closing), status: sent.status, queued: sent.body?.queued === true, ownerLines: after.filter(message => message.role === "user" && message.text === QUESTION).length, replies: await roomReplies(), forced };
+  };
+  it("SERVER-RESTART-ROOM-LATE: the owner's room send reaching its route after the close began, before the seal: the line is committed and answered 202 in the same tick (never 'nothing was sent' for a recorded line)", async () => {
+    // The room route has no keep and no answer made after it: startGroupTurn commits the line and the receipt carries it, synchronously.
+    // NOT asserted here: whether the next server runs the line. It does not (replies stay 1, observed 90 s): arbiter fd-stopexact8 item 12,
+    // "a send arriving after close began, on a thread nothing kept, still starts against the closing engines", parked for MC63 (board OPEN line).
+    const result = await roomSendAsServerCloses("Server restart room late", "room-closing");
+    expect({ status: result.status, ownerLines: result.ownerLines, forced: result.forced }, JSON.stringify(result))
+      .toEqual({ status: 202, ownerLines: 1, forced: ["[fixture] the room send reaches its route (sealed: false)", "[fixture] the send was answered 202 (sealed: false)"] });
+  }, 240_000);
+  it("SERVER-RESTART-ROOM-LATE-SEALED: the owner's room send reaching its route only after the closing server sealed messages.db: the answer matches the line's fate", async () => {
+    // nothing can be recorded after the seal: the send is refused (500 DATABASE_SHUTDOWN, the same sendId retried later is a new attempt) and never run
+    const result = await roomSendAsServerCloses("Server restart room late sealed", "room-sealed");
+    expect(result).toEqual({ exited: true, status: 500, queued: false, ownerLines: 0, replies: 1, forced: ["[fixture] the room send reaches its route (sealed: true)", "[fixture] the send was answered 500 (sealed: true)"] });
   }, 240_000);
 
   /** The first turn of this bot is at the engine and held there, so the owner's next message waits in the queue. */
@@ -250,7 +554,7 @@ describe.skipIf(process.platform === "win32")("an owner turn started while the s
 
   it("SERVER-RESTART-ADMITTING: a send that reaches admission in the tick the close began is not admitted by the closing server; it waits and the next server answers it once", async () => {
     // SERVER-RESTART:admitting
-    expect(await sendAsServerCloses("Server restart admitting", "admitting")).toEqual({ ...KEPT, keptAt: "send" });
+    expect(await sendAsServerCloses("Server restart admitting", "admitting")).toMatchObject({ ...KEPT, keptAt: "send", sent: { status: 202, queued: true } });
   }, 240_000);
 
   it("SERVER-RESTART-QUEUED-MIXED: the owner's waiting message is kept when a line sent without the app's proof waits with it in the same start", async () => {
@@ -295,20 +599,22 @@ describe.skipIf(process.platform === "win32")("an owner turn started while the s
     finally { db.close(); }
   };
   const SITE_LOG = (site: string, threadId: string) => `[turn] held for rebuild (${site}) on thread ${threadId}`;
-  /** One answered turn, then the owner's send is refused by the fence at its late write (a revoke lands in the engine's write gate), the held turn is
+  /** One answered turn, then the owner's send is refused by the fence at its late write (the memory mode moves while the engine holds its write), the held turn is
    * kept at `moment` by a real SIGTERM, and the next server starts on the same folder. What the owner reads and what ran where. */
   const lateRefusedAsServerCloses = async (name: string, moment: "latehold" | "latestart") => {
+    await api("POST", "/api/memory/action", { action: "configure", mode: "active" }); // each cell starts with memory on (an earlier cell may have failed before its restore)
     const bot = await newBot(name, moment === "latehold" ? LATEFENCE : LATEFENCE2);
     const gate = file(moment === "latehold" ? "gate" : "gateb"), seen = new Set<string>();
     rmSync(gate, { force: true }); rmSync(`${gate}.waiting`, { force: true });
     const waiting = () => { try { return readFileSync(`${gate}.waiting`, "utf8"); } catch { return ""; } };
-    const pass = async (revoke?: Record<string, unknown>) => {
+    const pass = async (refuse?: () => Promise<unknown>) => {
       await expect.poll(() => { const id = waiting(); return id !== "" && !seen.has(id); }, { timeout: 60_000 }).toBe(true);
       seen.add(waiting());
-      if (revoke) await api("PATCH", `/api/bots/${bot.id}`, revoke);
+      if (refuse) await refuse();
       writeFileSync(gate, "");
     };
-    // the bot has a past (one answered turn), so a role change is an audience change: the memory fence refuses the next write at its gate
+    // the owner's own direct turn is sent with the pins it was built with (1.0.23 ownerfence a4f2476422), so a role change no longer refuses
+    // its late write; a memory mode change does (directMemoryModeMoved: MEMORY_CONTEXT_REVOKED at the write, a rebuild while unwritten)
     await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "an earlier question" });
     await pass();
     await expect.poll(() => replies(bot.threadId), { timeout: 60_000 }).toBe(1);
@@ -317,12 +623,13 @@ describe.skipIf(process.platform === "win32")("an owner turn started while the s
     rmSync(file("closed-at"), { force: true });
     writeFileSync(file(`arm-${moment}`), "");
     const sent = await raw("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: QUESTION });
-    await pass({ individual: true });
+    await pass(() => api("POST", "/api/memory/action", { action: "configure", mode: "off" }));
     for (let waited = 0; waited < 20_000 && !exited(closing); waited += 50) await sleep(50);
     const closeLog = existsSync(closingLog) ? readFileSync(closingLog, "utf8") : "";
     const handedBeforeRestart = dispatches(bot.threadId);
     await fixture.restart();
     await login();
+    await api("POST", "/api/memory/action", { action: "configure", mode: "active" });
     // the next server gets time to run the message if the close wrongly left it waiting (a rerun would be a second dispatch and a second reply)
     await sleep(8_000);
     const after = await lines(bot.threadId);

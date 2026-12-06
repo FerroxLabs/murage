@@ -30,7 +30,8 @@ export type RevocationScope = "global" | "thread" | "records";
 
 export function noteRevocation(scope: RevocationScope, cause: string, count: number): number {
   // stderr: a helper process that prints JSON on stdout (installation-selection) must stay parseable.
-  console.warn(`memory receipts revoked scope=${scope} cause=${cause} count=${count}`);
+  // a pass that ended nothing leaves no line: the import tick runs every 10 s
+  if (count > 0) console.warn(`memory receipts revoked scope=${scope} cause=${cause} count=${count}`);
   // The v10 flip trigger queued each receipt this just revoked; until the runner commits them as receipt roots their lines read "checking"
   // (a turn built meanwhile is refused at the send fence). Plain SQL here has no other wake, so the runner is woken (a no-op until started;
   // once the caller's transaction is over).

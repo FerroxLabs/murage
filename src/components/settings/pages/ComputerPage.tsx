@@ -3,7 +3,7 @@
 //
 // Computer & browser (SETTINGS-LOCKED-1019.md 3.13): where bots run and sign in. Simple shows Browser access;
 // Advanced shows every control the old page had, in the lock's order, with no fold:
-// the computer (local VM, browser profiles, browser access for other agents), the built-in browser switch, the remote
+// the computer (local VM, browser profiles, browser access for other agents, the folders you trusted), the built-in browser switch, the remote
 // computer and script access.
 import { t } from "@/lib/i18n";
 import type { SettingsPageCard, SettingsPageProps } from "@/lib/settings-page-contract";
@@ -11,7 +11,9 @@ import { useStore } from "@/state/store";
 import { ApiKeyRow, VpsConnection } from "../../ApiKeys";
 import { BrowserExternalClients } from "../../BrowserExternalClients";
 import { DefaultComputerRow } from "../../DefaultComputerRow";
+import { HostedComputersRow } from "../../HostedComputersRow";
 import { LocalComputerSection } from "../../LocalComputerSection";
+import { SavedFolderTrust } from "../../SavedFolderTrust";
 import { ScriptAccessSettings } from "../../ScriptAccessSettings";
 import { Card } from "../../SettingsPrimitives";
 import { BrowserProfilesRow, WorkspaceFeatureRow } from "../../SettingsModal";
@@ -22,7 +24,7 @@ type Bots = ReadonlyArray<{ id: string; name: string; hidden?: boolean }>;
 /** The cards of Computer & browser, in page order. */
 export function computerCards(bots: Bots): SettingsPageCard[] {
   return [
-    { id: "companion.computer", anchor: "computer-settings-heading", simple: false, render: () => <><LocalComputerSection /><DefaultComputerRow /><BrowserProfilesRow /><BrowserExternalClients /></> },
+    { id: "companion.computer", anchor: "computer-settings-heading", simple: false, render: () => <><LocalComputerSection /><DefaultComputerRow /><HostedComputersRow /><BrowserProfilesRow /><BrowserExternalClients /><SavedFolderTrust /></> },
     { id: "companion.browser", anchor: "browser-settings-heading", simple: true, render: () => <WorkspaceFeatureRow feature="browser" /> },
     {
       id: "companion.vps", anchor: "vps-heading", simple: false, render: () => (

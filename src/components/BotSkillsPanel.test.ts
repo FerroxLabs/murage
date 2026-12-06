@@ -10,6 +10,8 @@ import {
   skillRemoveWords,
   createSkillsStore,
   filterSkills,
+  indexTag,
+  orderByIndex,
   skillDescriptionLine,
   SkillsBody,
   SKILL_PAGE_SIZE,
@@ -339,6 +341,15 @@ describe("switching a skill on and off", () => {
     });
     expect(list.current[0]!.enabled).toBe(true);
     expect(list.current[0]!.warnings).toEqual(["network access"]);
+  });
+
+  it("shows the 40-skill ceiling refusal in place, in the server's own words, and puts the row back", async () => {
+    const list = track([skill({ enabled: false })]);
+    const said = "This bot already has 40 skills on. Turn one off to add another.";
+    const request = vi.fn<SkillsRequest>(async () => { throw Object.assign(new Error(said), { status: 409, body: { code: "SKILL_CEILING", error: said } }); });
+    const result = await toggleSkillEnabled({ botId: "bot-1", name: "chart-analysis", enabled: true, apply: list.apply, request });
+    expect(result).toEqual({ ok: false, error: said });
+    expect(list.current[0]!.enabled).toBe(false);
   });
 
   it("flips the row before the request answers", async () => {
@@ -787,5 +798,34 @@ describe("safe per-bot removal", () => {
     const store = createSkillsStore({ botId: "fixture-bot", request });
     await store.load(); await store.remove(skill());
     expect(request.mock.calls.filter(call => call[1]?.method === "DELETE")).toEqual([["/api/bots/fixture-bot/skills/chart-analysis", { method: "DELETE" }]]);
+  });
+});
+
+describe("Settings v10 B6: In every message rows lead", () => {
+  const index = { inEveryMessage: [{ name: "beta", bytes: 120 }, { name: "delta", bytes: 118 }], lookedUp: ["gamma"], omitted: 1, reason: "the cap" };
+  const skills = [skill({ name: "alpha", enabled: false }), skill({ name: "gamma" }), skill({ name: "beta" }), skill({ name: "delta" })];
+
+  it("orders the skills in every message first, then those looked up, then those off, keeping each group's own order", () => {
+    expect(orderByIndex(skills, index).map((entry) => entry.name)).toEqual(["beta", "delta", "gamma", "alpha"]);
+  });
+
+  it("tags only skills that are on: In every message or Looked up when needed", () => {
+    expect(indexTag(skills[2]!, index)).toBe("In every message");
+    expect(indexTag(skills[1]!, index)).toBe("Looked up when needed");
+    expect(indexTag(skills[0]!, index)).toBeNull();
+  });
+
+  it("with no preview (it did not load) keeps the order and claims nothing about any row", () => {
+    expect(orderByIndex(skills, null).map((entry) => entry.name)).toEqual(["alpha", "gamma", "beta", "delta"]);
+    expect(indexTag(skills[2]!, null)).toBeNull();
+    expect(render({ skills, index: null })).not.toContain("In every message");
+  });
+
+  it("draws the tag on the row, and the rows lead in the markup", () => {
+    const html = render({ skills, index });
+    expect(html.indexOf("Read beta")).toBeLessThan(html.indexOf("Read gamma"));
+    expect(html.indexOf("Read gamma")).toBeLessThan(html.indexOf("Read alpha"));
+    expect(html.match(/In every message/g)).toHaveLength(2);
+    expect(html.match(/Looked up when needed/g)).toHaveLength(1);
   });
 });

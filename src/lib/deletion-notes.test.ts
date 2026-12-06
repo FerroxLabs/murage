@@ -46,11 +46,11 @@ describe("deletion notes", () => {
     expect(ENGINE_FILES_LINE).not.toMatch(/—|\bsafe(ly|ty)?\b|\bunsafe\b/i);
   });
 
-  it("keeps the server's owed sentences, and never offers Try again now for them (Murage retries by itself)", () => {
+  it("keeps the server's owed sentences, and never offers Try again now for them in the chat note (the next start or Try again now in Health finishes them)", () => {
     expect(owedNote([])).toBeNull();
     expect(owedNote(undefined)).toBeNull();
-    const held = "Another program is using Codex's files. Murage tries again in 10 minutes and finishes removing this conversation by itself.";
-    expect(owedNote([{ id: "a:codex", text: held, tryAgain: true }, { nothing: true }])).toMatchObject({ title: "Deleted. Murage finishes the rest by itself:", items: [held], retry: false, owed: true });
+    const held = "Another program is using Codex's files. A folder in use is cleared at the next start, or press Try again now once it is closed.";
+    expect(owedNote([{ id: "a:codex", text: held, tryAgain: true }, { nothing: true }])).toMatchObject({ title: "Deleted. Murage finishes the rest at the next start:", items: [held], retry: false, owed: true });
     expect(owedNote([{ id: "a:codex:done", text: "Removed from Codex.", tryAgain: false }])).toMatchObject({ title: "Deleted.", items: ["Removed from Codex."], retry: false, owed: true });
   });
 

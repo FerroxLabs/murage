@@ -79,8 +79,9 @@ describe("compact memory state", () => {
     const held = "Earlier memory is set aside for now. Your chats work as usual. New things are not added to memory while it is set aside.";
     expect(memoryModeDescription(none, { mode: "active", held: true, capture: "off", recall: "off" })).toBe(held);
     expect(memoryModeDescription(none, { mode: "paused", storedMode: "active", held: true })).toBe(held);
-    expect(memoryModeDescription(none, { mode: "paused" })).toBe("Memory is paused. Your chats work as usual.");
-    expect(memoryModeDescription(none, { mode: "paused", held: false, capture: "on", recall: "off" })).toBe("Memory is paused. Your chats work as usual, and new things are still noted.");
+    // MAIN-RULING 2026-11-28T22:44:58Z (q1025-memforget2): the Settings line says "Memory is paused for new messages."
+    expect(memoryModeDescription(none, { mode: "paused" })).toBe("Memory is paused for new messages. Your chats work as usual.");
+    expect(memoryModeDescription(none, { mode: "paused", held: false, capture: "on", recall: "off" })).toBe("Memory is paused for new messages. Your chats work as usual, and new things are still noted.");
     expect(memoryModeDescription(none, { mode: "active" })).toBe("Memory is on.");
   });
   it("distinguishes capture-only from active recall", () => {

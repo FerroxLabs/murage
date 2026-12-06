@@ -153,12 +153,17 @@ export function cloudPermissionCheckAllowed({ contents, ownedContents, homeId, p
  * E6 (PARITYFIX): a file the Cloud window downloads must come from this home's own file routes (murage-home://<home>/api/...,
  * or a blob: the page made on this home's origin), and from this home's own Cloud window. Every URL in the redirect chain
  * is checked. Anything else is cancelled before a byte is written.
+ * Electron 45 never follows a redirect a download gets from this session's protocol handler: will-download sees only the
+ * first URL and no answer (an empty MIME type; every answered response has one, sniffed if need be), and the item fails only
+ * after the save dialog. So an item with no answer is refused too (a blob the page made always has one): its chain is not
+ * known to end at this home's file.
  */
-export function cloudDownloadAllowed({ contents, ownedContents, homeId, urls }) {
+export function cloudDownloadAllowed({ contents, ownedContents, homeId, urls, mimeType }) {
   try {
     if (!contents || !ownedContents || contents !== ownedContents) return false;
     if (typeof contents.isDestroyed === "function" && contents.isDestroyed()) return false;
     if (!Array.isArray(urls) || urls.length === 0) return false;
+    if (typeof mimeType !== "string" || mimeType === "") return false;
     return urls.every((value) => {
       if (typeof value !== "string") return false;
       if (value.startsWith("blob:")) return isThisHomeUrl(value.slice("blob:".length), homeId);
@@ -278,7 +283,8 @@ export function installCloudHome({ liveGate = null, packaged = true, protocol, s
         downloadSessions.add(ses);
         ses.on?.("will-download", (event, item, contents) => {
           const urls = typeof item?.getURLChain === "function" ? item.getURLChain() : [item?.getURL?.()];
-          if (!cloudDownloadAllowed({ contents, ownedContents: windows.get(homeId)?.webContents ?? null, homeId, urls })) {
+          const mimeType = typeof item?.getMimeType === "function" ? item.getMimeType() : undefined;
+          if (!cloudDownloadAllowed({ contents, ownedContents: windows.get(homeId)?.webContents ?? null, homeId, urls, mimeType })) {
             try { event?.preventDefault?.(); } catch {}
             try { item?.cancel?.(); } catch {}
             warn("cloud window download refused: not from this home's own files");
@@ -292,7 +298,7 @@ export function installCloudHome({ liveGate = null, packaged = true, protocol, s
       }
       const win = new BrowserWindow({
         width: 1200, height: 800, minWidth: 900, minHeight: 600, show: true,
-        webPreferences: { partition, contextIsolation: true, sandbox: true, nodeIntegration: false, webSecurity: true, ...(cloudPreload ? { preload: cloudPreload, additionalArguments: [`--murage-cloud-home=${homeId}`] } : {}) },
+        webPreferences: { partition, contextIsolation: true, sandbox: true, nodeIntegration: false, webSecurity: true, ...(cloudPreload ? { preload: cloudPreload, additionalArguments: [`--murage-cloud-home=${homeId}`, ...(process.mas || process.windowsStore ? ["--murage-store=1"] : [])] } : {}) },
       });
       ownedContents = win.webContents;
       windows.set(homeId, win);

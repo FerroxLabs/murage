@@ -30,18 +30,31 @@
  *    bytes up to the BG minute ceiling; absent in a 32-slot buffer = 0),
  * 11 observed, 12/13 last reading, 14 recoveries, 15 poison, 16 table-full count, 17 reconcile count (16 and 17 are diagnostic,
  * never in a sum), 18..29 owner table, 30 recall-reclaim bucket bytes this minute, 31 reclaim copy request (minute + 1, 0 = none).
+ * 33 the start's revoke catch-up copy grant (minute + 1, 0 = none; absent in a shorter buffer = none; rule 6).
  * A torn minute rotation is redone (the minute is written last).
  *  5. (Fable BLOCK bb30fb1d03, owner: the recallcap racer) The strict idle rule (about 1 MB a minute while idle) refuses every log copy
  *     while other writes run, so a log the recall reclaimer filled to its gate only reset around owner turns. A copy the reclaimer asked
  *     for in THIS minute (slot 31, set by IoBudget.requestReclaimCopy when it is held at the log gate) that the idle rule refuses is
  *     admitted under the reclaimer's own 700 MB/min bucket (slot 30: its slices' charges plus such copies), never past it; one copy per
- *     request. Poison, the table and every other copy keep their rules. */
+ *     request. Poison, the table and every other copy keep their rules.
+ *  6. (1.0.24 q1024-walreads, READGATE-1024; owner: q1024-walreads) 1.0.25 q1025-idlecause D1 deleted the start's revoke catch-up and
+ *     the grant's only caller (revoke-budget.ts endRevokeMeasure): slot 33 is never set now, so this rule admits nothing. It was: the catch-up writes
+ *     outside every write ledger, on idle minutes too, at tens to hundreds of MB a minute. Rule 5's cause again: the strict idle rule
+ *     refused every copy of those frames, so the log was never copied while it ran (5 GB on the owner's data: every page read went
+ *     through that log, and the next start read all of it). A copy in a minute the catch-up committed in (slot 33, set at each of its
+ *     commits by IoBudget.grantCatchupCopy) that the idle rule refuses is admitted: the copy of frames already written, no new work.
+ *     The grant is the minute's, so the tail left by the last commit is copied when a pass still falls in that minute (else it
+ *     waits, a few MiB at most, for the next copy the idle rule admits); it is never set once the walk has ended, and a start with
+ *     nothing owed never sets it. Poison, the table and every other copy keep their rules. */
 export function isAdmissionLockTimeout(error:unknown):boolean {return error instanceof Error&&error.name==="AdmissionLockTimeout";}
 export function checkpointLedger(buffer:SharedArrayBuffer,owner=0,deadlineMs=2000,opts?:{gen?:number}) {
  const slots=new BigInt64Array(buffer);
  const LOCK_SPINS=2048,MAIN_RETRY_MS=0.25,mainThread=owner===0,TABLE_N=4,TABLE_AT=18;
  // Self-contained (the worker evaluates this function's source): equal to io-budget RECALL_RECLAIM_BYTES_PER_MINUTE, pinned by a test.
  const RECLAIM_BUCKET=700_000_000n;
+ // Self-contained: equal to IO_BUDGET_IDLE_BYTES_PER_MINUTE (shared/health-protocol.mjs, the one definition), pinned by a test. A free
+ // reference here throws ReferenceError in the WM worker, which evaluates this source without the module scope.
+ const IDLE_BAR=4*1024*1024;
  const me=(BigInt(owner)<<32n)|BigInt((opts?.gen??0)>>>0);
  let seq=0n,held=0n;
  const lock=()=>{
@@ -158,10 +171,14 @@ export function checkpointLedger(buffer:SharedArrayBuffer,owner=0,deadlineMs=200
    const minute=Atomics.load(slots,1);
    const c=BigInt(ceiling);
    let reclaim=false;
-   if(idle&&(now%60_000>55_000||Math.max(0,total-planned)+reserved+ceiling>1024*1024-65536)){
+   if(idle&&(now%60_000>55_000||Math.max(0,total-planned)+reserved+ceiling>IDLE_BAR-65536)){
     // Rule 5: only a copy the reclaimer asked for this minute, and only inside what is left of its bucket.
+    // Rule 6: a minute the start's revoke catch-up committed in copies its frames whatever the idle rule says.
+    if(slots.length>33&&Atomics.load(slots,33)===minute+1n){/* admitted: no bucket, the walk is unpaced (MAIN n4:10349) */}
+    else{
     if(Atomics.load(slots,31)!==minute+1n||Atomics.load(slots,30)+c>RECLAIM_BUCKET)return null;
     reclaim=true;
+    }
    }
    let own=-1,empty=-1;
    for(let i=0;i<TABLE_N;i++){const o=Atomics.load(slots,TABLE_AT+i*3);if(me!==0n&&o===me){own=i;break;}if(o===0n&&empty<0)empty=i;}
@@ -183,6 +200,8 @@ export function checkpointLedger(buffer:SharedArrayBuffer,owner=0,deadlineMs=200
  };
  /** Main thread (the recall reclaimer, held at the log gate): asks for one log copy under its bucket in this minute (rule 5). One word, no lock. */
  const requestReclaimCopy=(now:number)=>{Atomics.store(slots,31,BigInt(Math.floor(now/60_000))+1n);};
+ /** Main thread (the start's revoke catch-up, right after one of its commits): this minute's copies pass the idle rule (rule 6). One word, no lock. */
+ const grantCatchupCopy=(now:number)=>{if(slots.length>33)Atomics.store(slots,33,BigInt(Math.floor(now/60_000))+1n);};
  /** Main thread: a reclaim slice's charge to the shared bucket. Charged only into the ledger's current minute (a rotation zeroes slot 30). */
  const chargeReclaim=(bytes:number,now:number)=>{
   if(!(bytes>0)||Atomics.load(slots,1)!==BigInt(Math.floor(now/60_000)))return;
@@ -213,5 +232,5 @@ export function checkpointLedger(buffer:SharedArrayBuffer,owner=0,deadlineMs=200
    }
   }finally{unlock();}
  };
- return {slots,lock,unlock,rotate,beginCopy,endCopy,requestReclaimCopy,chargeReclaim,recoverAfterExit,poison,poisoned,rebuild,rebuildLocked,recoveries,reconcileEntry,reconcileDead,entries,tableFullCount,ownerWord:me};
+ return {slots,lock,unlock,rotate,beginCopy,endCopy,requestReclaimCopy,grantCatchupCopy,chargeReclaim,recoverAfterExit,poison,poisoned,rebuild,rebuildLocked,recoveries,reconcileEntry,reconcileDead,entries,tableFullCount,ownerWord:me};
 }

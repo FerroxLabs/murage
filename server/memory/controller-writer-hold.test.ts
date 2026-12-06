@@ -10,6 +10,7 @@ import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database, holdWritersForIndexBuild } from "../database.ts";
 import { setMemoryMode } from "./repository.ts";
 import { MemoryWorkerController } from "./worker-controller.ts";
+import { noteStatusAsked } from "./status-scan.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 
 const scans = vi.hoisted(() => ({ health: 0, retention: 0 }));
@@ -39,6 +40,8 @@ it("a writer hold keeps every background pass and write-bearing helper message o
   controller.start();
   controller.wakeLineageWarm(0);
   controller.wake();
+  // Memory Details asks for its figures during the hold (q1024-bootload: a start alone no longer measures them; the ask is what waits)
+  noteStatusAsked();
   // the helper answers a search (read-only: dispatched at once) and says it is initialised (that writes the index owing: it waits)
   internals.receiveWorkerMessage(child, { type: "checkpoint-result", requestId: "none", ok: true });
   internals.receiveWorkerMessage(child, { type: "initialised" });

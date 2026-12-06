@@ -1,6 +1,7 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { DatabaseSync } from "./sqlite-open.ts";
+import { DEFAULT_BUSY_MS, defaultBusyMs } from "./db-busy.ts";
 import { mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -18,8 +19,10 @@ export class WebDocumentBudget {
   constructor(path: string, global = WEB_GLOBAL_BYTES, perBot = WEB_BOT_BYTES) {
     this.global = global; this.perBot = perBot;
     this.db = new DatabaseSync(path);
-    this.db.exec('PRAGMA busy_timeout=1000; CREATE TABLE IF NOT EXISTS reservations (id TEXT PRIMARY KEY, pid INTEGER NOT NULL, owner TEXT NOT NULL, bytes INTEGER NOT NULL)');
+    // MAIN-RULING :15234 H1: opened during the start, it waits what is left of the one boot budget, then its own 1 s for the life of the handle
+    this.db.exec(`PRAGMA busy_timeout=${defaultBusyMs()}; CREATE TABLE IF NOT EXISTS reservations (id TEXT PRIMARY KEY, pid INTEGER NOT NULL, owner TEXT NOT NULL, bytes INTEGER NOT NULL)`);
     this.sweep();
+    this.db.exec(`PRAGMA busy_timeout=${DEFAULT_BUSY_MS}`);
   }
   sweep() {
     const rows = this.db.prepare('SELECT DISTINCT pid FROM reservations').all() as { pid: number }[];

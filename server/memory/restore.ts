@@ -14,10 +14,11 @@ import { writeFileAtomic } from "../atomic.ts";
 import { detachRestoredLedgerAccounts, mergeDestinationConnectedLedger } from "../connected-app-journal.ts";
 import { bumpWriteEpoch } from "../app-write-revision.ts";
 import { PARK_SQL, parkRetiredLeasedJobs } from "./park.ts";
-import { addTarget, bringInCopiesOf, deferRecordsScan, endSourceWork, forgetJob, INLINE_REVOCATION, noteSource, startRevocationJob, type RevocationJob, type RevocationTarget } from "./memory-revocation.ts";
+import { addTarget, blankSourcePayloads, bringInCopiesOf, deferRecordsScan, endSourceWork, forgetJob, INLINE_REVOCATION, noteSource, startRevocationJob, type RevocationJob, type RevocationTarget } from "./memory-revocation.ts";
 import { noteRevocation, RECORD_TOMBSTONE_AFFECTED, RECORD_TOMBSTONE_REVOCATION_SCAN_TAIL, revocationIndexReady, revokeAllDisclosures } from "./revocation.ts";
 import { REF_MATCH } from "./revocation-ref-match.ts";
 import { completeLegacyForgetsBeforeRestore } from "./legacy-forget-keys.ts";
+import { secureDeleteOn } from "../secure-delete.ts";
 export { RECORD_TOMBSTONE_AFFECTED, RECORD_TOMBSTONE_REVOCATION_SCAN_TAIL };
 
 /** Main holds both stopped installations' leases until selection publication. */
@@ -97,7 +98,7 @@ export type ForgetTargets = { sources: Array<{ id: string; revision: number | nu
  * them, evaluation bindings, what was learned) is a durable job (memory-revocation.ts): a small one finishes here within
  * INLINE_REVOCATION, a large one is left to the runner and resumes after a restart. Readers already refuse the material from
  * the caller's commit: the deletion-epoch bump, the tombstones and deny rows, read by ancestry (deny.ts). */
-export function applyForgetTombstones(db: DatabaseSync, targets: ForgetTargets, options: { inline?: { rows: number; ms: number }; job?: Partial<RevocationJob>; before?: RevocationJob["phases"]; tail?: "all"; messages?: string } = {}): { sourceIds: string[]; pending: boolean; job: RevocationJob } {
+export function applyForgetTombstones(db: DatabaseSync, targets: ForgetTargets, options: { inline?: { rows: number; ms: number }; job?: Partial<RevocationJob>; before?: RevocationJob["phases"]; tail?: "all"; messages?: string; blank?: true } = {}): { sourceIds: string[]; pending: boolean; job: RevocationJob } {
   const markSource = db.prepare("UPDATE memory_sources SET state='deleted' WHERE id=? AND state!='deleted' AND (? IS NULL OR revision=?)");
   for (const t of targets.sources) markSource.run(t.id, t.revision, t.revision);
   const ended: RevocationTarget[] = targets.sources.map(t => ({ id: t.id, rev: t.revision }));
@@ -107,6 +108,11 @@ export function applyForgetTombstones(db: DatabaseSync, targets: ForgetTargets, 
   if (options.before) job.phases.unshift(...options.before);
   if (options.tail === "all") job.phases.splice(job.phases.indexOf("done"), 0, "all");
   for (const t of ended) noteSource(db, job, t.id, t.rev);
+  // an owner source Forget (1.0.25 MAIN :16579): the forgotten source's own versions lose their words in this job, as a deleted
+  // conversation's do, before the job row is written, so a restart resumes the rest with it. First: the words never wait on a later
+  // phase (the learning purge waits on the background budget at a start)
+  if (options.blank) for (const t of targets.sources) blankSourcePayloads(db, job, t.id, t.revision, JSON.stringify({ deleted: "forgotten" }));
+  if (options.blank && job.phases.includes("sourcework")) job.phases = ["sourcework", ...job.phases.filter(phase => phase !== "sourcework")];
   // a deleted conversation's message ids, for the learning purge (one statement: the messages go in the same transaction)
   if (options.messages && db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='messages'").get())
     db.prepare("INSERT OR IGNORE INTO memory_revocation_targets(job_id,kind,id,rev) SELECT ?,'m',id,-1 FROM messages WHERE thread_id=?").run(job.id, options.messages);
@@ -124,6 +130,8 @@ export { addTarget };
  * applyMemoryTombstones keeps its installation-wide behaviour for every other
  * caller. Caller owns the surrounding transaction. */
 export function applyRecordTombstone(db: DatabaseSync, recordId: string) {
+  const restoreDelete = secureDeleteOn(db); // 1.0.22 item 1a: removes owner-visible text: freed pages zeroed (server/secure-delete.ts)
+  try {
   const affected=RECORD_TOMBSTONE_AFFECTED;
   db.prepare(`${affected} UPDATE memory_records SET state='deleted',owner_pinned=0 WHERE (id,version) IN (SELECT id,version FROM affected)`).run(recordId);
   // an owner identity delete forgets the words too, the same end state as every other forget (memory-revocation.ts affect)
@@ -136,6 +144,7 @@ export function applyRecordTombstone(db: DatabaseSync, recordId: string) {
   const deferred=revocationIndexReady(db)?null:deferRecordsScan(db,{recordIds:[recordId],sourceIds:[],via:1,cause:"record-tombstone",tombstoneOf:recordId});
   if(deferred){noteRevocation("records",deferred.deferred?"record-tombstone-deferred":"record-tombstone",deferred.revoked);return;}
   noteRevocation("records","record-tombstone",Number(db.prepare(`${affected} ${revocationIndexReady(db)?RECORD_TOMBSTONE_REVOCATION_TAIL:RECORD_TOMBSTONE_REVOCATION_SCAN_TAIL}`).run(recordId).changes));
+  } finally { restoreDelete(); }
 }
 
 /** The receipts that cite forgotten material, read through the revocation

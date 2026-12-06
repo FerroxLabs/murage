@@ -116,6 +116,37 @@ it("a lock that still reaches a routine run (no gate, a raw writer) requeues the
   expect(rejections).toEqual([]);
 }, 20_000);
 
+it("a busy retry whose timer fires while the manager's clock is still short of the delay arms itself again, so the run starts without an outside tick", async () => {
+  // Fake timers and a manager clock of its own: the 1 s retry timer fires with the clock exactly 2 ms short of busyUntil, by
+  // construction (no real timer lateness can cancel the shift). No start(), so no 10 s tick: only the retry can start the run.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+  let clock = 1_000_000, held = 0;
+  const startTurn = vi.fn(async () => {});
+  const createTask = vi.fn()
+    .mockImplementationOnce(() => { throw new DatabaseBusyError("create-task", 1000); })
+    .mockImplementation(() => ({ threadId: "task-1" }));
+  // dispatchHeld is asked right before the busyUntil check, in the same synchronous step: once it has been asked, the check ran
+  const m = manager({ startTurn, createTask, onRunDispatch: () => {}, now: () => clock, dispatchHeld: () => { held++; return false; } });
+  const settle = async (done: () => boolean) => { for (let i = 0; i < 100 && !done(); i++) await new Promise(res => setImmediate(res)); };
+  try {
+    enqueue(m, "r1");
+    await settle(() => createTask.mock.calls.length > 0); // the enqueue's tick meets the busy refusal: busyUntil = clock + 1000, retry timer 1000 ms
+    await settle(() => false);
+    expect(createTask).toHaveBeenCalledTimes(1); expect(startTurn).not.toHaveBeenCalled();
+    clock += 998;
+    const asked = held;
+    await vi.advanceTimersByTimeAsync(1000); // the retry fires; the manager's clock says 2 ms are left
+    await settle(() => held > asked);
+    expect(held).toBe(asked + 1);
+    expect(createTask).toHaveBeenCalledTimes(1); expect(startTurn).not.toHaveBeenCalled();
+    clock += 2; // the delay is over by the manager's clock; nothing outside the manager ticks
+    await vi.advanceTimersByTimeAsync(5000);
+    await settle(() => startTurn.mock.calls.length > 0);
+    expect(startTurn).toHaveBeenCalledTimes(1);
+  } finally { m.stop(); vi.useRealTimers(); }
+  expect(rejections).toEqual([]);
+});
+
 it("a failing scheduler tick never rejects (the timer calls it as void), busy or not", async () => {
   const create = vi.fn()
     .mockImplementationOnce(() => { throw new DatabaseBusyError("create-task", 1000); })

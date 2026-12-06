@@ -119,6 +119,17 @@ export const UNDO_JOIN_TRIES = 3;
 /** A folder that holds session ids is not deleted where it stands: it is renamed to this sibling first, listed again, and
  * removed only if it holds nothing the plan did not list. The name is fixed so a plan made after a crash still finds it. */
 export const ASIDE_SUFFIX = ".murage-deleting";
+/** A copy of a Claude Code transcript that a custom-endpoint resume keeps or leaves beside it (drivers/claude-session-images.ts): the full copy
+ * kept before the images were shrunk, and the temporary file a killed shrink leaves. Each holds the whole transcript, so each is read and judged
+ * like the transcript itself. Here, not in the driver, because a planner imports no file-system module. */
+export const SESSION_BACKUP_SUFFIX = ".pre-shrink";
+export const SESSION_TEMP_SUFFIX = ".shrinking";
+/** `name` without its recovery marker (ASIDE_SUFFIX) and without a transcript copy marker: `<id>.jsonl` for any of the four forms. */
+export function transcriptName(name: string): string {
+  const plain = name.endsWith(ASIDE_SUFFIX) ? name.slice(0, -ASIDE_SUFFIX.length) : name;
+  for (const suffix of [SESSION_BACKUP_SUFFIX, SESSION_TEMP_SUFFIX]) if (plain.endsWith(suffix)) return plain.slice(0, -suffix.length);
+  return plain;
+}
 
 /** What a deletion keeps and clears in each JSONL file an engine owns. A row that belongs to the conversation is NEVER removed, cut,
  * moved or replaced: its content is overwritten in place, byte for byte, so the row stays valid for the engine that reads it, the
@@ -440,6 +451,9 @@ export interface HomePlanData {
   steps: Step[];
   /** the programs this engine is configured to run as (real paths of its CLI), so the process check knows a renamed copy */
   identities?: string[];
+  /** delholder-1024: the conversation the plan removes (its folders, its session ids as planned): a default-home CLI in it still holds
+   * the home at every write (engine-closed.ts homeScope) */
+  conversation?: { folders: string[]; needles: string[] };
   /** the home is in a folder a sync client mirrors (decided when it was planned) */
   synced?: true;
 }
@@ -496,7 +510,7 @@ export function slugsReferenced(fs: EngineFs, projects: string, slugs: readonly 
   for (const folder of fs.readdir(projects)) {
     const dir = api.join(projects, folder);
     for (const file of fs.readdir(dir)) {
-      const plain = file.endsWith(ASIDE_SUFFIX) ? file.slice(0, -ASIDE_SUFFIX.length) : file;
+      const plain = transcriptName(file);
       const path = api.join(dir, file);
       if (!plain.endsWith(".jsonl") || skip.has(path) || !fs.lstat(path)?.isFile()) continue;
       fs.eachRow(path, [], (row, line) => {

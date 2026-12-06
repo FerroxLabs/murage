@@ -418,7 +418,7 @@ docker build --pull=false -t murage-release-test:node24-bookworm - < scripts/rel
 
 The pinned Node image alone lacks zsh and Electron. The prepared image supplies
 zsh for the real smoothness launcher, Xvfb/Xauth and Linux desktop libraries for
-the real clipboard/terminal test, and Electron 43.8.1 (the lockfile pin) outside
+the real clipboard/terminal test, and Electron 45.5.0 (the lockfile pin) outside
 the read-only package cache. `ELECTRON_OVERRIDE_DIST_PATH` points to that runtime;
 no test downloads it. Rebuild this image when the Electron lockfile pin changes.
 `MURAGE_TEST_IMAGE` may select an already prepared equivalent image.

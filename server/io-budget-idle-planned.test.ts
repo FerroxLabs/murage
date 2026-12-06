@@ -7,7 +7,7 @@
 import { expect, it } from "vitest";
 import { checkpointLedger } from "./admission-shared.ts";
 import * as io from "./io-budget.ts";
-import { BLOCK_BYTES, IoBudget, IO_BUDGET_IDLE_BYTES_PER_MINUTE, RECALL_RECLAIM_SOURCE, RECALL_SEED_SOURCE, SEARCH_SEED_SOURCE } from "./io-budget.ts";
+import { BLOCK_BYTES, IoBudget, IO_BUDGET_IDLE_BYTES_PER_MINUTE, RECALL_RECLAIM_SOURCE, RECALL_SEED_SOURCE } from "./io-budget.ts";
 import type { IoSample } from "../shared/health-protocol.mjs";
 
 const MINUTE = 60_000, START = 600 * MINUTE, MB = 1024 * 1024;
@@ -103,7 +103,6 @@ it("the idle ceiling stays: the same upkeep bytes written unplanned refuse the o
 const KINDS: { name: string; planned: boolean; arrange: (w: ReturnType<typeof world>, bytes: number) => void }[] = [
   { name: "recall-reclaim bucket (recall build and reclaim slices)", planned: true, arrange: (w, bytes) => w.write(RECALL_RECLAIM_SOURCE, bytes) },
   { name: "recall-seed (first build of recall views)", planned: true, arrange: (w, bytes) => w.write(RECALL_SEED_SOURCE, bytes) },
-  { name: "search-seed (first search index)", planned: true, arrange: (w, bytes) => w.write(SEARCH_SEED_SOURCE, bytes) },
   { name: "a writer that reports its own budgeted bytes (setPlannedBytes)", planned: true, arrange: (w, bytes) => { w.write(null, bytes); w.budget.setPlannedBytes(() => bytes, 20 * MB); } },
   { name: "recall-build attribution alone (not charged to the bucket)", planned: false, arrange: (w, bytes) => w.write("recall-build", bytes) },
   { name: "another memory writer", planned: false, arrange: (w, bytes) => w.write("memory-worker", bytes) },
@@ -165,15 +164,16 @@ const SITES: { site: string; ticket?: true; open: (w: ReturnType<typeof world>) 
 // CHANGED-EXPECTATION (idle DO LESS, 11:49:12Z; was: open on the idle minute at every site): the two capture-ticket sites (admit BG, the
 // reservation retry) are (a) closed on the idle minute whatever is planned, and (b) open on the next ACTIVE minute beside the same planned
 // upkeep; every other site is still open on the idle minute, as before.
+// CHANGED-EXPECTATION (MAIN-RULING 2026-11-30T20:14:18Z, idle bar 1 -> 4 MiB): the SITE rows write 5 MB, was 2 MB (2 MB no longer spends the idle allowance)
 it.each(SITES)("SITE $site: planned upkeep leaves the idle allowance open", ({ ticket, open }) => {
   const w = world();
   w.clock(START + 10_000);
-  w.write(RECALL_RECLAIM_SOURCE, 2 * MB);
+  w.write(RECALL_RECLAIM_SOURCE, 5 * MB);
   if (!ticket) { expect(open(w)).toBe(true); return; }
   expect(open(w), "idle DO LESS: no capture ticket on the idle minute").toBe(false);
   w.idle(false);
   w.clock(START + MINUTE + 10_000);
-  w.write(RECALL_RECLAIM_SOURCE, 2 * MB);
+  w.write(RECALL_RECLAIM_SOURCE, 5 * MB);
   expect(open(w), "the next active minute opens it beside the same planned upkeep").toBe(true);
 });
 it.each(SITES)("SITE $site: unplanned writes of the same size close it", ({ site, open }) => {
@@ -182,12 +182,12 @@ it.each(SITES)("SITE $site: unplanned writes of the same size close it", ({ site
   // (the retry row needs its live reservation admitted first: the burst lands after it, as in the minute it describes)
   if (site.startsWith("refusalRetry")) {
     const live = w.budget.withSource("memory-capture", () => w.budget.admit("BG", FRAME, 0))!;
-    w.write("perf-background", 2 * MB);
+    w.write("perf-background", 5 * MB);
     expect(w.budget.withSource("memory-capture", () => w.budget.refusalRetry()).reservationWait).toBe(false);
     w.budget.settle(live, 0);
     return;
   }
-  w.write("perf-background", 2 * MB);
+  w.write("perf-background", 5 * MB);
   expect(open(w)).toBe(false);
 });
 
@@ -254,10 +254,11 @@ it("one definition: the tick and admission read planned through plannedWrites, a
   const api = io as unknown as { isPlannedSource?: (source: string) => boolean; plannedWrites?: (minutes: number, wrote: (source: string) => number, owedCapture: number, reader: (() => number) | null, cap: number, spent: (source: string) => number) => { planned: number } };
   expect(typeof api.isPlannedSource).toBe("function");
   expect(typeof api.plannedWrites).toBe("function");
-  expect([RECALL_RECLAIM_SOURCE, RECALL_SEED_SOURCE, SEARCH_SEED_SOURCE].map(api.isPlannedSource!)).toEqual([true, true, true]);
+  expect([RECALL_RECLAIM_SOURCE, RECALL_SEED_SOURCE].map(api.isPlannedSource!)).toEqual([true, true]);
   expect(["recall-build", "memory-capture", "memory-worker", "perf-background", "", "toString", "__proto__"].map(api.isPlannedSource!)).toEqual([false, false, false, false, false, false, false]);
   // a source that is not planned contributes nothing, whatever it wrote
-  expect(api.plannedWrites!(1, () => 5 * MB, 0, null, Infinity, () => 0).planned).toBe(3 * 5 * MB);
+  // the two named sources (1.0.25: the search index's seed source is gone with the index)
+  expect(api.plannedWrites!(1, () => 5 * MB, 0, null, Infinity, () => 0).planned).toBe(2 * 5 * MB);
   expect(api.plannedWrites!(1, source => source === "perf-background" ? 5 * MB : 0, 0, null, Infinity, () => 0).planned).toBe(0);
 });
 

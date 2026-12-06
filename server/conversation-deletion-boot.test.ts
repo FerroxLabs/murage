@@ -20,8 +20,8 @@ import { InstanceHolds } from "./harness/instance-holds.ts";
 import { recordFact } from "./health/counters.ts";
 import { resetDeletionObserverForTests } from "./health/deletion-observer.ts";
 import { assertWalWriteAdmission, setWalRecoveryKnobsForTest } from "./wal-maintenance.ts";
-import { notifyAttachmentIndexComplete, onAttachmentIndexComplete } from "./transcript-backfill.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
+import { probeSecureDelete } from "./testing/secure-delete-probe.ts";
 
 vi.mock("./health/counters.ts", async (original) => ({ ...(await original<typeof import("./health/counters.ts")>()), recordFact: vi.fn() }));
 
@@ -100,7 +100,7 @@ function service(entries: PendingConversationDeletion[], options: Partial<Deleti
   databases.push(db);
   db.exec("CREATE TABLE messages(thread_id TEXT NOT NULL,id TEXT NOT NULL,json TEXT NOT NULL,PRIMARY KEY(thread_id,id))");
   writeFileSync(join(dataDir, "pending-deletions.json"), JSON.stringify(entries));
-  return { dataDir, deletions: new ConversationDeletions({ dataDir, database: () => db, retryDelaysMs: [], ...options }) };
+  return { dataDir, deletions: new ConversationDeletions({ dataDir, database: () => db, ...options }) };
 }
 function artifactService() {
   const dataDir = fresh("data");
@@ -108,7 +108,7 @@ function artifactService() {
   databases.push(db);
   db.exec("CREATE TABLE messages(thread_id TEXT NOT NULL,id TEXT NOT NULL,json TEXT NOT NULL,PRIMARY KEY(thread_id,id)); CREATE TABLE artifacts(id TEXT PRIMARY KEY,thread_id TEXT NOT NULL)");
   writeFileSync(join(dataDir, "pending-deletions.json"), JSON.stringify([record({ engineHomes: [] })]));
-  return { db, deletions: new ConversationDeletions({ dataDir, database: () => db, retryDelaysMs: [] }) };
+  return { db, deletions: new ConversationDeletions({ dataDir, database: () => db }) };
 }
 const redoJournal = (dataDir: string, engine: string, home: string) => {
   const file = join(dataDir, "engine-redo", `${"a".repeat(32)}.json`);
@@ -190,20 +190,6 @@ it("a home that is no longer one of the record's homes is not reported as verifi
   expect(deletions.pending()[0]!.homesVerified).toEqual([KEY_B]);
 });
 
-it("a failed prepare arms a retry, and nothing reaches the engine work before the rows are gone", async () => {
-  let fails = 1;
-  const order: string[] = [];
-  const { deletions } = service([record()], { retryDelaysMs: [5, 5], forgetThreads: () => { order.push("forget"); if (fails-- > 0) throw new Error("busy"); } });
-  script.gate = (job) => { order.push(job.kind ?? ""); };
-  const ids = deletions.triage(never, () => { order.push("rows"); });
-  await deletions.prepareBoot(ids);
-  expect(deletions.isDeleting(THREAD), "still hidden after a failed prepare").toBe(true);
-  await vi.waitFor(() => expect(deletions.pending()).toEqual([]), { timeout: 5_000 });
-  expect(deletions.isDeleting(THREAD)).toBe(false);
-  const firstEngineJob = order.findIndex((step) => step === "removeTrees" || step === "probe");
-  expect(order.lastIndexOf("forget")).toBeLessThan(firstEngineJob);
-  deletions.dispose();
-});
 
 it("a first foreground write can commit while legacy pending deletion rows are fenced during boot settling", async () => {
   let finishBoot!: () => void;
@@ -223,13 +209,9 @@ it("a first foreground write can commit while legacy pending deletion rows are f
   });
   setWalRecoveryKnobsForTest({ admissionBytes: 64 * 1024 });
   const pass = deletions.resumeAfterBoot(ids);
-  let deferred: Promise<number> | undefined;
-  const unsubscribe = onAttachmentIndexComplete(() => { setImmediate(() => { deferred = deletions.settleDeferred(never); }); });
   try {
-    notifyAttachmentIndexComplete();
     await new Promise<void>(resolve => { setImmediate(resolve); });
     await new Promise<void>(resolve => { setImmediate(resolve); });
-    expect(deferred).toBeDefined();
     expect(bootSettled).toHaveBeenCalledTimes(1);
     expect(() => {
       assertWalWriteAdmission(file);
@@ -238,10 +220,9 @@ it("a first foreground write can commit while legacy pending deletion rows are f
     expect(deletions.isDeleting(THREAD)).toBe(true);
     expect(deletions.pending()).toHaveLength(1);
   } finally {
-    unsubscribe();
     setWalRecoveryKnobsForTest();
     finishBoot();
-    await Promise.all([pass, deferred]);
+    await pass;
   }
   expect(bootSettled).toHaveBeenCalledTimes(1);
   expect(db.prepare("SELECT id FROM messages").all()).toEqual([{ id: "first-send" }]);
@@ -249,9 +230,9 @@ it("a first foreground write can commit while legacy pending deletion rows are f
   expect(deletions.pending()).toEqual([]);
 });
 
-it("settleDeferred and Try again now cannot finish a record that was never prepared", async () => {
+it("Try again now cannot finish a record that was never prepared", async () => {
   const deferred = "1a1b2c3d-1111-4222-8333-444455556666.png";
-  for (const act of [(service_: ConversationDeletions) => service_.settleDeferred(never), (service_: ConversationDeletions) => service_.retryNow()]) {
+  for (const act of [(service_: ConversationDeletions) => service_.retryNow()]) {
     const removedRows: string[] = [];
     const { deletions } = service([record({ deferredAttachments: [deferred], engineHomes: [] })]);
     deletions.triage(never, (id) => { removedRows.push(id); });
@@ -259,6 +240,7 @@ it("settleDeferred and Try again now cannot finish a record that was never prepa
     expect(removedRows).toEqual([THREAD]);
   }
 });
+
 
 it("the pass goes to a record with a crash journal first, then the least recently tried, and saves when it tried", async () => {
   const stale = record({ lastTriedAt: 300 }), recent = record({ lastTriedAt: 100 }), never_ = record(), journaled = record({ lastTriedAt: 900, engineHomes: [{ engine: "grok", home: "/journaled" }] });
@@ -393,6 +375,18 @@ it("a boot record's saved files leave at triage, before the port opens, and no e
   db.prepare("INSERT INTO artifacts(id,thread_id) VALUES('mine',?),('other','another-thread')").run(THREAD);
   deletions.triage(never, rows);
   expect((db.prepare("SELECT id FROM artifacts").all() as Array<{ id: string }>).map((row) => row.id)).toEqual(["other"]);
+});
+
+// 1.0.22 q1022-sqlite (MAIN-RULING SQLITE-1022 item 1a, witness per site; owner: q1022-sqlite-opus): the deleted chat's artifact rows
+// (names and paths) leave at secure_delete=ON on a connection whose default is FAST (conversation-deletion.ts deleteArtifactRows)
+it("SITE deleted chat's artifact rows (conversation-deletion.ts deleteArtifactRows) leave at secure_delete ON", () => {
+  const { deletions, db } = artifactService();
+  db.exec("PRAGMA secure_delete=FAST");
+  db.prepare("INSERT INTO artifacts(id,thread_id) VALUES('mine',?)").run(THREAD);
+  const probe = probeSecureDelete(db, "artifacts");
+  try { deletions.triage(never, rows); } finally { probe.stop(); }
+  expect(probe.modes.length, "deleteArtifactRows reached its delete").toBeGreaterThan(0);
+  expect(probe.modes, "deleteArtifactRows ran at secure_delete ON (1), not FAST (2)").toEqual(probe.modes.map(() => 1));
 });
 
 it("saved-file rows triage could not remove go in the first attempt", async () => {

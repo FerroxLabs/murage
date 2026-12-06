@@ -14,6 +14,9 @@ import { ClaudeDriver, resetClaudeMcpReadinessForTests } from "./claude.ts";
 import { resetClaudeVersionGate } from "./claude-guards.ts";
 import { CliMountRelay } from "./cli-mount-relay.ts";
 import * as qualification from "./claude-s2-qualification.ts";
+import { setWarmS2rSource } from "./warm-s2r-flag.ts";
+// S04: mounted reuse is the warm.s2r flag (MAIN flips it); these suites exercise the reuse path, so it is ON here.
+setWarmS2rSource(() => ({ warmS2r: true }));
 import * as procs from "../procs.ts";
 import { ensureDirs } from "../config.ts";
 import { fixtureMountTurn } from "../testing/mcp-admission-fixture.ts";

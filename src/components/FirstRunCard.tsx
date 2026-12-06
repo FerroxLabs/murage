@@ -36,6 +36,7 @@ import {
   FIRST_RUN_CHIP,
   FIRST_RUN_FOCUS,
   FIRST_RUN_PRIMARY,
+  FIRST_RUN_STACK,
   FIRST_RUN_QUIET,
   FirstRunBubble,
   FirstRunFailure,
@@ -212,7 +213,7 @@ function firstRunCardBody(bot: Bot, message: Message, variant: SetupCardVariant,
       // §1.5: the example brief is the Flux card's hook, shown first,
       // because the picture earns the ask. One card key, two parts.
       return (
-        <div className="w-full min-w-0">
+        <div className={FIRST_RUN_STACK}>
           <FirstRunSampleBriefCard hook />
           <FirstRunFluxCard settled={settled} />
         </div>
@@ -477,7 +478,7 @@ function FirstRunSampleBriefCard({ hook = false }: { hook?: boolean }) {
     // and the result on a real machine was the brief rendering wider than the
     // column with its right-hand side clipped off. Every level from here down
     // to the frame has to be allowed to shrink, or the widest one wins.
-    <div className="w-full min-w-0">
+    <div className={FIRST_RUN_STACK}>
       <FirstRunBubble>
         {/* §1.4 Variant C: on a machine with nothing to think with, the
             detection report never ran, so the Chief says what it found here,
@@ -492,7 +493,7 @@ function FirstRunSampleBriefCard({ hook = false }: { hook?: boolean }) {
         {!hook && <FirstRunLine>{copy.second}</FirstRunLine>}
       </FirstRunBubble>
 
-      <figure className="mt-3 w-full min-w-0 max-w-full overflow-hidden rounded-2xl border border-hairline/50 bg-card">
+      <figure className="w-full min-w-0 max-w-full overflow-hidden rounded-2xl border border-hairline/50 bg-card">
         <figcaption className="flex items-center justify-between gap-3 border-b border-hairline/40 px-4 py-2.5">
           <span className="text-[12.5px] font-semibold uppercase tracking-[0.12em] text-ink-secondary">
             {hook ? copy.frameTitle : copy.sheetLabel}
