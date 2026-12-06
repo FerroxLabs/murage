@@ -38,7 +38,7 @@ beforeAll(async () => {
         const result=next(url,context);
         if(!url.endsWith('/server/index.ts'))return result;
         let source=String(result.source);
-        const binding='async function unifiedBrowserBinding(botId: string, profile: string | undefined) {';
+        const binding='async function unifiedBrowserBinding(botId: string, profile: string | undefined, ladderOwn = false) {';
         if(source.split(binding).length!==2)throw Error('Browser binding fixture anchor changed');
         source=source.replace(binding,binding+' { const key=unifiedBrowserKey(store.bot(botId)); const spec={command:"fixture",args:[],env:{}}; await unifiedBrowser.register(key,spec); return {key,spec}; }');
         if(${JSON.stringify(mutant)}) {

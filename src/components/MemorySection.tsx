@@ -159,8 +159,7 @@ export function MemorySectionContent({ status, bots, events, cursor, filter, bus
       <section aria-label={t("memoryPage.mode.title")} className="rounded-lg border border-hairline/40 p-3 text-[13px]">
         <h3 id="memory-mode-title" className="text-[14px] font-medium">{t("memoryPage.mode.title")}</h3>
         <div role="group" aria-label={t("memoryPage.mode.title")} className="mt-2 flex flex-wrap items-start gap-2">
-          {([["active", t("memoryPage.mode.on")], ["capture", t("memoryPage.mode.capture")], ["paused", t("memoryPage.mode.paused")]] as const).map(([mode, label], index) => <ActionBtn key={mode} data-setting-control={index === 0 ? "memory-mode-heading" : undefined} label={label} aria-pressed={status.mode === mode} blocked={busy || status.mode === mode} className={`${buttonClass} ${status.mode === mode ? "border-focus bg-inset" : ""}`} success={t("memoryPage.mode.set", { label })} run={setMode(mode)} />)}
-          {status.mode === "off" && <span className="inline-flex min-h-11 items-center px-2 text-ink-secondary">{t("memoryPage.mode.offNow")}</span>}
+          {([["active", t("memoryPage.mode.on")], ["capture", t("memoryPage.mode.capture")], ["paused", t("memoryPage.mode.paused")], ["off", t("memorySettings.mode.off")]] as const).map(([mode, label], index) => <ActionBtn key={mode} data-setting-control={index === 0 ? "memory-mode-heading" : undefined} label={label} aria-pressed={status.mode === mode} blocked={busy || status.mode === mode} className={`${buttonClass} ${status.mode === mode ? "border-focus bg-inset" : ""}`} success={t("memoryPage.mode.set", { label })} run={setMode(mode)} />)}
         </div>
         <p className="mt-2 text-[12px] text-ink-secondary">{modeSentence(status.mode)}</p>
         <div className="mt-2 space-y-1">

@@ -24,6 +24,7 @@ import { indexFilesRegular } from "./index-quarantine.ts";
 import { POSTINGS_BELOW, wordTerms } from "./postings.ts";
 import { before, pageByRank } from "./rank-ties.ts";
 import { CURRENT_MEMORY, HISTORICAL_MEMORY, REACHABLE_RECORD } from "./eligibility.ts";
+import { pathIsWithin, registerTestHandle } from "../test-handle-registry.ts";
 
 /** Most words of a query that take part in the MATCH. */
 export const RECALL_TERM_LIMIT = 8;
@@ -210,6 +211,9 @@ export function closeMemoryIndexReader(): void {
   try { current?.db.close(); } catch { /* idempotent */ }
   for (const scan of scanPool.splice(0)) try { scan.db.close(); } catch { /* idempotent */ }
 }
+// Under vitest only: test cleanup closes this copy's read-only handle (and its scan pool) before it removes the data dir, as database.ts does,
+// so Windows can remove memory-index.db after a file whose last test left the reader open.
+registerTestHandle("close", dir => { if (dir === undefined || pathIsWithin(indexPath(), dir)) closeMemoryIndexReader(); });
 export function memoryIndexReaderState(): IndexReaderState { return lastState; }
 /** Whether the index owes a deletion scrub (index.ts scrubDeleted), read when the controller starts so a helper drains that durable debt
  * even with no other memory work (MEMDEL-SIMPLIFY-109). False only when there is no index file (ENOENT/ENOTDIR), or the index was read

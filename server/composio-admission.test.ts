@@ -180,6 +180,136 @@ describe("private-port authority", () => {
     expect(hits.map(hit => hit.path)).toEqual([`${new URL(origin).pathname.replace(/\/$/, "")}/v1/connectors/connected`]);
     expect(seen).toEqual([feature]);
   });
+  // q1025-connlost (MAIN-RULING 12-03 :14243): on a slow home link /health times out while real calls answer. The probe is
+  // advisory: through the real parent authority and private port, a timed-out /health holds only the next probe, never a
+  // real call, the panel's status or the engine's sentence, and never reads as unreachable, warm or cold.
+  const desktopProbe = async (health: () => Response) => {
+    vi.stubEnv("MURAGE_DESKTOP_PARENT", "1");
+    vi.mocked(globalThis.fetch).mockImplementation(async input => {
+      const path = new URL(String(input)).pathname;
+      hits.push({ path, method: "GET", at: Date.now() });
+      return path === "/health" ? health() : Response.json({ services: {} });
+    });
+    composio.resetManagedBrokerState();
+    parentFixture();
+    composio.applyManagedBrokerMessage({ type: "murage:managed-composio", access: null, fluxBrokerUrl: base, fluxAccess: { url: base, token: "a".repeat(64) }, legacyUntil: "" });
+  };
+  const timedOut = () => { throw new DOMException("The operation was aborted due to timeout", "TimeoutError"); };
+  // 200 headers in time, then the body read hits the attempt's 4 s timeout (MAIN-RULING 12-03 :14299, composio.ts:684): readiness
+  // is "2xx headers received", so it reads ready even after a definitive not-ready answer ("not-ready" start).
+  const bodyTimedOut = () => new Response(new ReadableStream({ pull() { throw new DOMException("The operation was aborted due to timeout", "TimeoutError"); } }), { status: 200 });
+  // `during` runs 1 s into the probe: its first /health has timed out and that hold (about 15 s) is still active.
+  const probe = async (during?: () => Promise<void>) => {
+    const done = composio.primeBrokerReadiness();
+    await vi.advanceTimersByTimeAsync(1_000); await during?.();
+    await vi.advanceTimersByTimeAsync(composio.FLUX_PROBE_DEADLINE_MS); await done;
+  };
+  it.each([["warm", "headers"], ["cold", "headers"], ["warm", "body"], ["cold", "body"], ["not-ready", "body"]])("q1025 desktop %s, /health %s late: a /health that times out never holds a real call, the panel or the engine, nor reads unreachable", async (start, late) => {
+    let slow = start === "cold";
+    await desktopProbe(() => slow ? (late === "body" ? bodyTimedOut() : timedOut()) : Response.json({ ready: start === "warm" }));
+    if (!slow) {
+      await probe();
+      expect(composio.connectionBroker(config) === "flux").toBe(start === "warm"); // the start's own answer
+      slow = true; await vi.advanceTimersByTimeAsync(6 * 60_000);
+    }
+    let probeHeld: unknown, inventory = 0, panel: unknown = "unread";
+    await probe(async () => {
+      probeHeld = composioAdmissionStatus(`${base}/health`).outcome;
+      panel = composioAdmissionStatus().retryAt; // read first: any later route's own result replaces the panel status
+      inventory = (await composioFetch(`${base}/v1/connectors/connected`)).status;
+    });
+    expect(composio.connectionBroker(config)).toBe("flux"); // base: not ready, "Connected apps are unreachable"
+    if (late === "headers") {
+      expect(probeHeld).toBe("held"); // the probe's own hold is active while the others are read
+      expect(hits.filter(hit => hit.path === "/health").length).toBeGreaterThanOrEqual(3); // every attempt timed out
+    } else expect(probeHeld).not.toBe("held"); // a 200 holds nothing
+    expect(inventory).toBe(200); // base: held 503 "waiting to retry"
+    expect(panel).toBeUndefined(); // base: the probe's hold is the panel's "Retry at"
+  });
+  it("q1025 desktop restart: a /health timeout hold that outlives its server never reads unreachable", async () => {
+    await desktopProbe(timedOut);
+    await probe();
+    await composioFetch(`${base}/health`).catch(() => {}); // one more /health times out just before the restart
+    expect(composioAdmissionStatus(`${base}/health`).outcome).toBe("held"); // its hold is live
+    composio.resetManagedBrokerState(); // the server restarts: no readiness answer yet
+    composio.applyManagedBrokerMessage({ type: "murage:managed-composio", access: null, fluxBrokerUrl: base, fluxAccess: { url: base, token: "a".repeat(64) }, legacyUntil: "" });
+    await composio.primeBrokerReadiness();
+    expect(composio.connectionBroker(config)).toBe("flux"); // r4 ae7af64051: null readiness, "Connected apps are unreachable"
+  });
+  it("q1025 GUARD: a refused /health on a cold start still reads not ready", async () => {
+    await desktopProbe(() => { throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED", syscall: "connect" } }); });
+    await probe();
+    expect(composio.connectionBroker(config)).not.toBe("flux");
+  });
+  it("q1025 desktop: a real call that succeeds after /health said not ready keeps the apps reachable", async () => {
+    let healthReady = true;
+    await desktopProbe(() => Response.json({ ready: healthReady }));
+    const answer = vi.mocked(globalThis.fetch).getMockImplementation()!;
+    vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+      if (new URL(String(input)).pathname !== "/health") await new Promise(resolve => setTimeout(resolve, 3_000)); // a 3 s link
+      return answer(input, init);
+    });
+    await probe();
+    healthReady = false; await vi.advanceTimersByTimeAsync(6 * 60_000); // the ready answer is stale; the next reader probes
+    const call = composio.brokerRequest(config, "/v1/connectors/connected");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(composio.connectionBroker(config)).not.toBe("flux"); // the probe that call started has said not ready
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect((await call).status).toBe(200);
+    expect(composio.connectionBroker(config)).toBe("flux"); // base: not ready though a real call just succeeded (MAIN-RULING 12-03 :14299)
+  });
+  it("q1025 desktop: a /health not-ready answer that lands after a real call succeeded never overrides it", async () => {
+    let healthReady = true;
+    await desktopProbe(() => Response.json({ ready: healthReady }));
+    const answer = vi.mocked(globalThis.fetch).getMockImplementation()!;
+    vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+      const health = new URL(String(input)).pathname === "/health";
+      await new Promise(resolve => setTimeout(resolve, health && !healthReady ? 3_000 : 1_000)); // the slow /health lands last
+      return answer(input, init);
+    });
+    const ready = composio.primeBrokerReadiness(); await vi.advanceTimersByTimeAsync(1_000); await ready;
+    healthReady = false; await vi.advanceTimersByTimeAsync(6 * 60_000); // stale: the next reader probes
+    const call = composio.brokerRequest(config, "/v1/connectors/connected"); // starts the probe (3 s) and the call (1 s)
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect((await call).status).toBe(200);
+    await vi.advanceTimersByTimeAsync(3_000); // the probe's not-ready answer arrives
+    expect(hits.filter(hit => hit.path === "/health").length).toBe(2); // the start's and the in-flight probe's
+    expect(composio.connectionBroker(config)).toBe("flux"); // base: not ready (no real-call readiness; the late probe wins)
+  });
+  it("q1025 desktop: a real call that succeeds in the same millisecond a /health probe starts is never overridden by it", async () => {
+    let healthReady = true;
+    await desktopProbe(() => Response.json({ ready: healthReady }));
+    const answer = vi.mocked(globalThis.fetch).getMockImplementation()!;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+      if (new URL(String(input)).pathname === "/health") { if (!healthReady) await new Promise(resolve => setTimeout(resolve, 3_000)); }
+      else await gate; // the real call answers when released, with no clock change
+      return answer(input, init);
+    });
+    await probe();
+    healthReady = false;
+    const call = composio.brokerRequest(config, "/v1/connectors/connected"); // the ready answer is fresh: no probe yet
+    await vi.advanceTimersByTimeAsync(0);
+    vi.setSystemTime(Date.now() + 6 * 60_000); // stale, and no timer runs: the clock stays on this millisecond
+    const probing = composio.primeBrokerReadiness(); // the probe starts now
+    await vi.advanceTimersByTimeAsync(0);
+    release(); // the real call succeeds in the same millisecond
+    expect((await call).status).toBe(200);
+    await vi.advanceTimersByTimeAsync(3_000); await probing; // its not-ready answer arrives
+    expect(hits.filter(hit => hit.path === "/health").length).toBe(2); // the start's and this probe's
+    expect(composio.connectionBroker(config)).toBe("flux"); // 7868e6daed: not ready (`at > started` misses the tie); base: no real-call readiness
+  });
+  it("q1025 desktop: a /health 204 (2xx headers, no body) reads ready", async () => {
+    await desktopProbe(() => new Response(null, { status: 204 }));
+    await probe();
+    expect(composio.connectionBroker(config)).toBe("flux"); // base: not ready (MAIN-RULING 12-03 :14299: 2xx headers received)
+  });
+  it("q1025 GUARD: a 200 /health whose body fails other than by a timeout still reads not ready", async () => {
+    await desktopProbe(() => new Response(new ReadableStream({ pull() { throw new TypeError("terminated"); } }), { status: 200 }));
+    await probe();
+    expect(composio.connectionBroker(config)).not.toBe("flux"); // only a stalled body counts as ready (MAIN-RULING 12-03 :14299)
+  });
   it("child_and_parent_share_hold", async () => {
     refuse = "/v1/tokens";
     const parent = parentFixture();

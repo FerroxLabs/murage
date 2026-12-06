@@ -41,6 +41,7 @@ import {
   upsertOpenCodeProvider,
 } from "../../opencode-config.ts";
 import { engineReach } from "../../flux-engine-reach.ts";
+import { openCodeExitNote } from "./opencode-quiet.ts";
 
 const STATIC_MODELS: ModelCatalog = {
   default: "opencode/beam-free",
@@ -884,6 +885,8 @@ const support = (loadCatalog: OpenCodeCatalogLoader): AcpSupport => {
   // Keep the historical driver kind so existing bots and instance config do
   // not break; only the product name/catalog expand from Go to OpenCode.
   displayName: "OpenCode",
+  // OPENCODE-QUIET-1023 M3: the exit card names the captured category in plain words, never the internal JSON line.
+  exitNote: openCodeExitNote,
   models: STATIC_MODELS,
   defaultCli: "opencode",
   nativeSource: "opencode.acp",
@@ -907,6 +910,8 @@ const support = (loadCatalog: OpenCodeCatalogLoader): AcpSupport => {
   oneShotFolder: openCodeOneShotFolder,
   credentialEnv: ["OPENCODE_API_KEY"],
   selectModel: { configId: "model" },
+  // ACP-EFFORT W9: the thinking level is chosen per model on the live session (confirmed before the prompt, never reset)
+  modelVariants: true,
   /**
    * Flux on OpenCode is a pure ID REWRITE at spawn — it writes nothing.
    *

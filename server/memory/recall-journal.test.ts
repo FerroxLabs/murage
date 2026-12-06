@@ -11,8 +11,6 @@ import { DatabaseSync } from 'node:sqlite';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { DATA_DIR } from '../config.ts';
 import { closeDatabase, database } from '../database.ts';
-import * as searchIndex from '../message-search-index.ts';
-import { stopSearchIndex } from '../message-search-index.ts';
 import * as walMaintenance from '../wal-maintenance.ts';
 import { stopWalMaintenance } from '../wal-maintenance.ts';
 import { ensureScope, reconcileMemoryRoster, type MemoryRoster } from './policy.ts';
@@ -189,12 +187,12 @@ it('a database whose pending table a 1.0.20 candidate retired gets it back empty
 
 // Entry path. A normal start validates the file before ensureRecallViewSchema runs. The exact 1.0.19 pending table is accepted and kept
 // (upgrade-from-1019.test.ts); a pending table with any other text is not that table, and the start refuses the file untouched (fail closed).
-it.each(['initial WAL', 'final search'] as const)('a normal start refuses a file whose pending table is not the exact 1.0.19 one, and leaves that file exactly as it was (no migration, no stale page served), joining %s shutdown', async phase => {
+it.each(['initial WAL'] as const)('a normal start refuses a file whose pending table is not the exact 1.0.19 one, and leaves that file exactly as it was (no migration, no stale page served), joining %s shutdown', async phase => {
   let opens = 0;
   let signal!: () => void, release!: () => void;
   const entered = new Promise<void>(resolve => { signal = resolve; });
   const gate = new Promise<void>(resolve => { release = resolve; });
-  const realWalStop = stopWalMaintenance, realSearchStop = stopSearchIndex;
+  const realWalStop = stopWalMaintenance;
   const inspect = (file: string) => { opens++; return new DatabaseSync(file); };
   const workflow = (async () => {
     const db = database(), scope = ensureScope('bot', 'reader'); record('a', scope); receipt('a'); setView('ready', 0, 'v');
@@ -205,10 +203,10 @@ it.each(['initial WAL', 'final search'] as const)('a normal start refuses a file
     closeDatabase();
     // Hold the acknowledgement after real exits, so bypassing the join exposes an actual raw open.
     if (phase === 'initial WAL') vi.spyOn(walMaintenance, 'stopWalMaintenance').mockImplementationOnce(async () => {
-      const exited = await realWalStop(); expect(await realSearchStop()).toBe(true);
+      const exited = await realWalStop();
       signal(); await gate; return exited;
     });
-    expect(await stopWalMaintenance()).toBe(true); expect(await stopSearchIndex()).toBe(true);
+    expect(await stopWalMaintenance()).toBe(true);
     const file = join(DATA_DIR, 'messages.db');
     const state = (raw: DatabaseSync) => JSON.stringify([
       raw.prepare("SELECT type,name,sql FROM sqlite_schema WHERE name LIKE 'memory_recall_%' OR tbl_name LIKE 'memory_recall_%' ORDER BY name").all(),
@@ -218,10 +216,6 @@ it.each(['initial WAL', 'final search'] as const)('a normal start refuses a file
     try { expect(() => database()).toThrow(/MEMORY_SCHEMA_UNSUPPORTED/); }
     finally {
       closeDatabase(); expect(await stopWalMaintenance()).toBe(true);
-      if (phase === 'final search') vi.spyOn(searchIndex, 'stopSearchIndex').mockImplementationOnce(async () => {
-        const exited = await realSearchStop(); signal(); await gate; return exited;
-      });
-      expect(await stopSearchIndex()).toBe(true);
     }
     raw = inspect(file);
     try {

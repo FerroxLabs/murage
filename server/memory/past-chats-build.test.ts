@@ -9,7 +9,7 @@ import { DATA_DIR } from "../config.ts";
 import type { ModelSelection } from "../contracts.ts";
 import { closeDatabase, database } from "../database.ts";
 import { Store } from "../store.ts";
-import { flipMemoryOnForUpgrade, lastRunVersion, listPastChatThreads, memoryUpgradeFlipDue, pastChatsCounters, runPastChatsBuildNow, stepPastChatsBuild } from "./past-chats-build.ts";
+import { flipMemoryOnForUpgrade, lastRunVersion, listPastChatThreads, memoryUpgradeFlipDue, pastChatsCounters, pastChatsOwed, runPastChatsBuildNow, startPastChatsBuild, stepPastChatsBuild } from "./past-chats-build.ts";
 import { ownerMemoryTicket } from "./authority.ts";
 import { reconcileMemoryRoster } from "./policy.ts";
 import { memoryOwnerRoute } from "./settings.ts";
@@ -43,6 +43,29 @@ describe("memory on for an upgraded install", () => {
     await memoryOwnerRoute("/api/memory/action", { action: "configure", mode: "off" }, ownerMemoryTicket(), roster);
     expect(memoryUpgradeFlipDue(fresh)).toBe(false);
     expect(flipMemoryOnForUpgrade("1.0.3")).toBe(false);
+  });
+});
+
+// q1024-memtruth (ASTRA-MEMCLAIMS row 8): the enable commits before the conversations are listed. A start that ends between the two
+// must leave the build owed (the flip is never due again), show it rebuilding, and the next start's build must list and read them.
+describe("W8-CRASH a start that ended after the upgrade flip and before the listing", () => {
+  it("the next start still owes and shows the build, and its build reads every conversation once", async () => {
+    const db = database();
+    db.exec("UPDATE memory_meta SET mode='off',policy_revision=0");
+    const seed = new Store(selection), bot = seed.createBot();
+    for (let i = 0; i < 6; i++) seed.appendMessage(bot.threadId, { role: i % 2 ? "bot" : "user", kind: "text", text: `kept line ${i}` });
+    const roster = { bots: [{ id: bot.id, threadId: bot.threadId }], groups: [] };
+    reconcileMemoryRoster(roster);
+    expect(flipMemoryOnForUpgrade("1.0.23")).toBe(true);
+    // the process ends here: listPastChatThreads never ran
+    closeDatabase();
+    const next = database();
+    expect(flipMemoryOnForUpgrade("1.0.24")).toBe(false);
+    expect({ owed: pastChatsOwed(next), shown: pastChatsCounters(next) }).toEqual({ owed: true, shown: { threads: 0, threadsDone: 0, messagesQueued: 0, running: true } });
+    const build = startPastChatsBuild(next, new Store(selection), () => roster, { pauseMs: 1, busyPollMs: 1 });
+    expect(await build.done).toBe(true);
+    expect({ owed: pastChatsOwed(next), shown: pastChatsCounters(next)?.running, threads: Number(next.prepare(`SELECT count(*) AS n FROM ${BACKFILL_THREADS_TABLE} WHERE done=1`).get()!.n) }).toEqual({ owed: false, shown: false, threads: 1 });
+    expect(Number(next.prepare("SELECT count(*) AS n FROM memory_sources WHERE thread_id=? AND message_id IS NOT NULL").get(bot.threadId)!.n)).toBeGreaterThan(0);
   });
 });
 

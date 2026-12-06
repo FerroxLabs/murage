@@ -16,7 +16,7 @@ import { darwinWrittenBytes } from "./os-disk-written.ts";
 import { turnTraceEnabled } from "./turn-trace.ts";
 import { activeTaskName, oldestLongOp, rateLimited, reportSlowSql, SLOW_SQL_MS } from "./observe.ts";
 import { systemLoad } from "./system-load.ts";
-import { HEALTH_LIMITS, type IoSample, type IoSourceClass } from "../shared/health-protocol.mjs";
+import { HEALTH_LIMITS, IO_BUDGET_IDLE_BYTES_PER_MINUTE, type IoSample, type IoSourceClass } from "../shared/health-protocol.mjs";
 import { recordFact } from "./health/counters.ts";
 import { NET_LINE_BYTES_PER_MINUTE, netMeter, netText, type NetMinute } from "./net-meter.ts";
 import { countsAsOwnerAction } from "./owner-activity.ts";
@@ -30,12 +30,16 @@ export { BgDeferred, isBgDeferred } from "./bg-admission.ts";
 
 export const IO_BUDGET_INTERVAL_MS = 60_000;
 export const IO_BUDGET_BYTES_PER_MINUTE = 50 * 1024 * 1024;
-export const IO_BUDGET_IDLE_BYTES_PER_MINUTE = 1024 * 1024;
-/** Shared admission for periodic writers. Leave room for checkpoint copies and overlapping sample windows; the watchdog limits stay unchanged. */
-export const IO_BUDGET_BACKGROUND_BYTES_PER_MINUTE = IO_BUDGET_IDLE_BYTES_PER_MINUTE / 4;
+/** The idle bar (4 MiB, MAIN-RULING 2026-11-30T20:14:18Z; was 1 MiB): defined once in shared/health-protocol.mjs (the Sentinel reads it there
+ *  too); admission-shared.ts checkpointLedger keeps a self-contained copy, pinned by a test.
+ *  The busy-minute and storm limits (BG_MINUTE_BYTES, IO_BUDGET_BYTES_PER_MINUTE) are unchanged, and the periodic writers' pace below keeps its byte value. */
+export { IO_BUDGET_IDLE_BYTES_PER_MINUTE };
+/** Shared admission for periodic writers. Leave room for checkpoint copies and overlapping sample windows; the watchdog limits stay unchanged.
+ *  A pace, not the idle bar: it stays 256 KiB a minute (a quarter of the old 1 MiB bar) when the idle bar was raised. */
+export const IO_BUDGET_BACKGROUND_BYTES_PER_MINUTE = 256 * 1024;
 const PERIODIC_SOURCES: ReadonlySet<string> = new Set([
   "memory-worker", "memory-capture", "memory-idle", "memory-notebook", "memory-upgrade", "memory-boot-recovery", "memory-continuity",
-  "search-index", "transcript-backfill", "record-keys-backfill", "push-delivery",
+  "transcript-backfill", "record-keys-backfill", "push-delivery",
 ]);
 /** recalldesign-1020-n1 section 4: the recall reclaimer's own admission class. Its token bucket is shared by the reclaim slices and the demanded
  *  build that follows; it is excluded from foreground admission and refusal, and is not behind the BG ticket or the idle deferral. */
@@ -52,13 +56,10 @@ export const RECALL_RECLAIM_OPEN_HOLD_MS = 5_000;
  *  io-minute sample carries them as planned bytes. No admission, deferral or pacing reads these: they change what the watchdog says about
  *  a minute, never what a turn or a writer may do. */
 export const RECALL_SEED_SOURCE = "recall-seed";
-export const SEARCH_SEED_SOURCE = "search-seed";
 export interface IoSeedBudget { perMinute: number; total: number; what: string }
 export const IO_SEED_BUDGETS: Readonly<Record<string, IoSeedBudget>> = {
   // 128 views (the cap) at the ~100-200 KB a small view's rows cost; a store of large views runs past it and is reported as usual
   [RECALL_SEED_SOURCE]: { perMinute: 32 * 1024 * 1024, total: 32 * 1024 * 1024, what: "first build of recall views" },
-  // the search index's own designed pace (message-search-index.ts SEARCH_WRITE_BYTES_PER_MIN), while the worker reports it is still building
-  [SEARCH_SEED_SOURCE]: { perMinute: 256 * 1024 * 1024, total: 4 * 1024 * 1024 * 1024, what: "first search index of existing messages" },
 };
 /** MAIN-RULING 2026-11-22 idle-capture: THE definition of planned writes, shared by the minute tick (what the watchdog judges) and by idle
  *  admission (what a capture or a copy may still write while idle), so the two cannot drift. A source is planned when it writes under a
@@ -180,6 +181,13 @@ export const BG_RELIEF_MINUTE_BYTES = 4 * 1024 * 1024;
 /** The judge's allowance for a minute's relief grant: the granted bytes times this (MAIN 2026-11-24T23:23:46Z: the OS amplification). */
 export const BG_RELIEF_JUDGE_FACTOR = 1.2;
 const CAPTURE_RESERVATION_RETRY_MS = 1000;
+/** 1.0.24 memcapture (MAIN 2026-11-27 memory swarm, cause C; field: "subsystem=capture cause=BG_DEFERRED count=7027 since=<14 h earlier>"
+ *  while the start-up deletion pass and search.db writes spent every minute's allowance): capture runs at FOREGROUND priority. A write
+ *  under the "memory-capture" source is never refused by the background byte, idle or minute-end clauses, so other writers cannot crowd
+ *  it out and a backlog drains at once. What still stops it is short: the WAL half gate (WAL_HALF_RETRY_MS) and a missed ledger lock
+ *  (LOCK_MISS_RETRY_MS). Its writes are still reserved, metered and settled on the ledger (they count against the other background
+ *  work). Owner: lane q1024-memcapture. */
+export const CAPTURE_FOREGROUND_SLICE_BYTES = BG_WRITE_GATE_FULL_ROOM;
 /** 1.0.21 B3 (MEMORY-V2-DESIGN 4.8, F16): a refusal caused by a missed ledger lock (lock() has already spun to its bounded deadline) is retried
  * after this short step, never deferred to the next minute: the lock is held for microseconds by a checkpointer, not by spent bytes. */
 export const LOCK_MISS_RETRY_MS = 250;
@@ -257,7 +265,7 @@ export class IoBudget {
   private bytes = new Map<string, number>();
   private byteSources = new Map<string, {read: () => number; last: number; child:boolean}>();
   private childBytes=0;
-  private sourceContext = new AsyncLocalStorage<{source:string;deferred?:BgDeferred}>();
+  private sourceContext = new AsyncLocalStorage<{source:string;deferred?:BgDeferred;owedLearning?:true}>();
   private isIdle: () => boolean;
   private onMemoryWork?: () => void;
   private systemOverloaded: () => { overloaded: boolean; why: string } | null;
@@ -713,6 +721,9 @@ export class IoBudget {
    *  pipeline's two sources ("memory-capture" and the worker's own slices "memory-worker") are one family. */
   private bgLane=new AsyncLocalStorage<string>();
   withBgReliefLane<T>(lane:string,run:()=>T):T {return this.bgLane.run(lane,run);}
+  /** memcapture: the capture itself (not the helper index step, which borrows the "memory-capture" source on idle minutes inside its own
+   *  "index" relief lane) runs at foreground priority (CAPTURE_FOREGROUND_SLICE_BYTES). */
+  captureForeground():boolean {return this.currentSource()==="memory-capture"&&this.bgLaneName()==="capture";}
   private bgLaneName():string {const source=this.currentSource();return this.bgLane.getStore()??(source==="memory-capture"||source==="memory-worker"?"capture":source??"");}
   /** Diagnostics and tests: every relief ticket (grants), their reserved bytes, what the settled ones wrote, the minutes that had a grant. */
   readonly bgReliefStats={grants:0,bytes:0,written:0,minutes:0};
@@ -739,8 +750,8 @@ export class IoBudget {
     relief.lane=null;this.bgReliefLog.pop();this.bgReliefStats.minutes--;
     return true;
   }
-  /** On an idle minute the gate's own rules admit only an owed capture (the idle rule): every other source is refused there. */
-  private bgIdleRefused(idle:boolean):boolean {return idle&&this.currentSource()!=="memory-capture";}
+  /** On an idle minute the gate's own rules admit only an owed capture and owed owner learning (the idle rule): every other source is refused there. */
+  private bgIdleRefused(idle:boolean):boolean {return idle&&this.currentSource()!=="memory-capture"&&!this.owedLearning();}
   /** An owner's turn on its way to the engine (worker-controller.ts holdForTurn): no relief grant or ticket starts while one is held. */
   private bgReliefHolds=new Set<()=>boolean>();
   holdBgReliefWhile(held:()=>boolean):()=>void {this.bgReliefHolds.add(held);return ()=>{this.bgReliefHolds.delete(held);};}
@@ -748,9 +759,7 @@ export class IoBudget {
   /** The doors admit keeps closed whatever the dispatcher says, read outside its section. */
   private bgDoorsClosed():boolean {
     return this.lastSectionMissed||this.admissionShared.poisoned()||this.settlementStuck||this.counters.debtFull>this.debtFullHandled||this.reserved.size>=RESERVED_MAX
-      ||this.lastReadingAt>(this.admissionMinute+1)*IO_BUDGET_INTERVAL_MS-5000||this.walHalfGate()
-      // idle DO LESS (idleQuiet): no relief grant or ticket on an idle minute (the callers read the section first: admissionState)
-      ||this.admissionShared.poisoned()||Atomics.load(this.admissionShared.slots,7)!==0n;
+      ||this.lastReadingAt>(this.admissionMinute+1)*IO_BUDGET_INTERVAL_MS-5000||this.walHalfGate();
   }
   /** The dispatcher's question: may this minute's grant still be given (nobody holds it, no turn is held, no door is closed)? */
   bgReliefFree():boolean {
@@ -765,7 +774,7 @@ export class IoBudget {
     if(!lane||!this.bgReliefFree())return false;
     this.bgRelief.lane=lane;this.bgReliefStats.minutes++;
     this.bgReliefLog.push({minute:this.bgRelief.minute,lane,tickets:0,reserved:0,peak:0,written:0});if(this.bgReliefLog.length>240)this.bgReliefLog.shift();
-    this.loud("bgRelief",10*60_000,`background memory work (${lane}) was deferred for ${Math.round(waitedMs/1000)} s (other writers spent each minute's allowance); deferred memory work now runs one job a minute, at most ${BG_RELIEF_MINUTE_BYTES/1024} KiB written a minute, until the gate admits it again`);
+    this.loud("bgRelief",10*60_000,`background memory work (${lane}) was deferred for ${Math.round(waitedMs/1000)} s (idle minute: background work waits; or each minute's allowance was used); deferred memory work now runs one job a minute, at most ${BG_RELIEF_MINUTE_BYTES/1024} KiB written a minute, until the gate admits it again`);
     return true;
   }
   /** Bytes the current family may reserve on relief now: 0 unless it holds this minute's grant and no turn is held. The holder may
@@ -844,24 +853,25 @@ export class IoBudget {
       if(this.reserved.size>=RESERVED_MAX){this.counters.reservedFull++;this.loud("reservedFull",10_000,`admission refused: ${RESERVED_MAX} tickets are open (${this.counters.reservedFull} refusals so far)`);return null;}
       if(cls==="BOOT_RECOVERY"){
         if(stuck||this.counters.debtFull>this.debtFullHandled||reading.at>end-5000||bg+debt+reserved+ceiling+debtBytes>BG_MINUTE_BYTES||total+writes+ceiling>49*1024*1024)return null;
+      }else if(cls==="BG"&&this.captureForeground()){
+        // memcapture: foreground priority (CAPTURE_FOREGROUND_SLICE_BYTES); the ticket is still reserved and settled below. Only the
+        // ledger's own safety doors stay closed for it (a stuck settlement, a debt list that cannot fold): they clear by themselves.
+        if(stuck||this.counters.debtFull>this.debtFullHandled)return null;
+        // a whole slice is still the dispatcher's fact that capture ran (bgLaneRanAt), so the relief rotation moves on to the next family
+        if(ceiling+debtBytes>=BG_RELIEF_SLICE_BYTES)own=this.bgLaneName();
       }else if(cls==="BG"){
         // X2: the stuck predicate was evaluated at the section's entry, before the drain; it refuses background admission only.
         if(stuck||this.counters.debtFull>this.debtFullHandled)return null;
-        // idle DO LESS (idleQuiet, the same verdict): no background ticket on an idle minute, the owed capture and relief included (the
-        // helper's start and index steps ask here directly); an owner's deletion copy is FGCOPY and keeps its own idle exemption
-        if(idle)return null;
-        // Only the capture already owed by a message can drain while idle, and never while the ledger is poisoned
-        // (the strict idle rule applies then). Active turns keep the same BG ceiling. Idle writes reserve their
-        // copy as well, under the existing idle ceiling and closing guard.
-        const capture=!poisoned&&this.currentSource()==="memory-capture";
-        // MAIN 2026-11-22 idle-capture + idle-owed-capture: an idle owed capture is judged on the minute's unplanned writes (idleUsed: the
-        // captures' own settled bytes are planned, by the tick's definition), and copy debt carried from earlier commits does not shrink its ceiling: that copy is judged against the
-        // idle allowance when it is made (admission-shared.ts beginCopy). The capture still reserves its own copy (debtBytes) and stays
-        // under the BG minute ceiling; every other background source is refused while idle, as before.
-        const carried=idle&&capture?0:debt;
         if(reading.at>end-5000)return null;
+        // 1.0.24 catchup (MAIN 2026-11-30T18:47:51Z, RC13 05c: the index catch-up stuck at 96% for the whole idle window): on an idle minute
+        // the gate's own rules admit no background ticket (idle DO LESS); the ONE relief grant of the minute is the only door, so a job
+        // deferred past BG_MAX_DEFERRAL_MS still gets its at most BG_RELIEF_MINUTE_BYTES a minute while the owner is away. An owner's
+        // deletion copy is FGCOPY and keeps its own idle exemption.
         // (relief: the caller found the gate's own room too small for its job and asks for what is left of the minute's relief grant)
-        if(options?.relief===true||(idle&&(!capture||this.idleUsed()+writes+reserved+ceiling+debtBytes>IO_BUDGET_IDLE_BYTES_PER_MINUTE-65536))||bg+carried+reserved+ceiling+debtBytes>BG_MINUTE_BYTES||total+writes+ceiling>49*1024*1024){
+        // (Q13: owed owner learning is admitted on an idle minute under the idle byte allowance, the storm bound; over it, the relief path)
+        const owedIdle=idle&&!poisoned&&this.owedLearning();
+        if(options?.relief===true||(idle&&!owedIdle)||(owedIdle&&this.idleUsed()+writes+ceiling>IO_BUDGET_IDLE_BYTES_PER_MINUTE-65536)
+          ||bg+debt+reserved+ceiling+debtBytes>BG_MINUTE_BYTES||total+writes+ceiling>49*1024*1024){
           // bgstarve: the gate's own clauses refuse. Only the family the dispatcher named for this minute is served, from the one grant.
           if(poisoned||ceiling+debtBytes<=0)return null;
           if(ceiling+debtBytes>this.bgReliefRoom()){this.noteBgRefusal();return null;}
@@ -982,7 +992,9 @@ export class IoBudget {
   foregroundCopy<T>(ceiling:number,fn:()=>T):T|undefined {
     const ticket=this.admit("FGCOPY",ceiling);if(!ticket)return undefined;
     let used=ceiling,raw=0;
-    try{const result=withForegroundCopy(fn);used=result.usedBytes??ceiling;raw=result.rawBytes;return result.result;}
+    // b34race C1 (design rev3): a finished foreground copy enters the total as the bytes it wrote plus the fixed boundary, never more than
+    // the native grant's per-write spans; not measured (usedBytes null) stays the ceiling.
+    try{const result=withForegroundCopy(fn);raw=result.rawBytes;used=result.usedBytes===null?ceiling:Math.min(result.usedBytes,raw+ioGrantSnapshot().pageSize+4096);return result.result;}
     finally{this.settle(ticket,used,undefined,0,raw);}
   }
   /** Copy debt moves to this minute before release, including a WAL restart; one critical section. */
@@ -1028,9 +1040,10 @@ export class IoBudget {
   idleQuiet():boolean {return this.admissionIdle()&&!this.foregroundActivity&&(!this.admissionShared.poisoned()||Atomics.load(this.admissionShared.slots,7)!==0n);}
   backgroundRoom():number {
     const s=this.admissionState();
+    if(this.captureForeground())return CAPTURE_FOREGROUND_SLICE_BYTES;
     // (the same terms as admit's BG clause: an idle owed capture is not charged the carried copy debt or the captures' own settled bytes)
     const idleCapture=this.currentSource()==="memory-capture"&&Atomics.load(this.admissionShared.slots,7)!==0n&&!this.admissionShared.poisoned();
-    const idleRoom=this.currentSource()==="memory-capture"&&Atomics.load(this.admissionShared.slots,7)!==0n
+    const idleRoom=(this.currentSource()==="memory-capture"||this.owedLearning())&&Atomics.load(this.admissionShared.slots,7)!==0n
       ? IO_BUDGET_IDLE_BYTES_PER_MINUTE-65536-s.idleUsed-s.reserved-Number(Atomics.load(this.admissionShared.slots,6)) : Infinity;
     const room=Math.max(0,Math.min(idleRoom,BG_MINUTE_BYTES-s.bg-(idleCapture?0:s.debt)-s.reserved,49*1024*1024-s.total-s.reserved));
     // bgstarve: the family that holds this minute's relief grant is told what is left of it for it (callers park on room <= 0 without
@@ -1082,7 +1095,7 @@ export class IoBudget {
   constructor(options: IoBudgetOptions = {}) {
     this.read = options.read ?? readProcess;
     this.admissionRead = options.read ?? (()=>readAdmissionProcess());
-    this.admissionShared=checkpointLedger(new SharedArrayBuffer(33*BigInt64Array.BYTES_PER_ELEMENT),0);
+    this.admissionShared=checkpointLedger(new SharedArrayBuffer(34*BigInt64Array.BYTES_PER_ELEMENT),0);
     this.log = options.log ?? ((line) => console.warn(line));
     this.notice = options.log ?? ((line) => console.info(line));
     this.onScale = options.onScale ?? (() => {});
@@ -1155,6 +1168,9 @@ export class IoBudget {
    *  (admission-shared rule 5); its slices charge that same bucket. */
   requestReclaimCopy(now = Date.now()): void { this.admissionShared.requestReclaimCopy(now); }
   chargeReclaimBucket(bytes: number, now = Date.now()): void { this.admissionShared.chargeReclaim(bytes, now); }
+  /** 1.0.24 q1024-walreads (admission-shared rule 6): the start's revoke catch-up committed just now; the off-thread pass may copy its
+   *  frames in this minute although the minute is idle (revoke-budget.ts endRevokeMeasure is the one caller). */
+  grantCatchupCopy(now = Date.now()): void { this.admissionShared.grantCatchupCopy(now); }
   noteBytes(source: string, bytes: number): void {
     if (!Number.isFinite(bytes) || bytes <= 0) return;
     this.bytes.set(source, (this.bytes.get(source) ?? 0) + bytes);
@@ -1229,11 +1245,11 @@ export class IoBudget {
   /** A source for the synchronous part of a call only (withSyncSource); an inner withSource takes over while it runs. */
   private syncSource: string | undefined;
   private syncDeadline: number | undefined;
-  withSource<T>(source: string, operation: () => T): T {
+  withSource<T>(source: string, operation: () => T, owedLearning=false): T {
     const outer = this.syncSource;
     this.syncSource = undefined;
     try {
-      const context:{source:string;deferred?:BgDeferred}={source};
+      const context:{source:string;deferred?:BgDeferred;owedLearning?:true}=owedLearning?{source,owedLearning:true}:{source};
       const result=this.sourceContext.run(context,operation);
       if(result&&typeof (result as {then?:unknown}).then==="function"){
         return Promise.resolve(result).then(value=>{if(context.deferred)throw context.deferred;return value;},error=>{throw context.deferred??error;}) as T;
@@ -1261,6 +1277,10 @@ export class IoBudget {
   }
   currentSliceDeadline(): number { return this.syncDeadline ?? Infinity; }
   currentSource(): string | undefined { return this.syncSource ?? this.sourceContext.getStore()?.source; }
+  /** MAIN-RULING 2026-12-03T20:57:28Z (Q13, late learning): the learning of a source the owner's own turns owed (worker-controller.ts
+   *  completedSource, under "memory-worker") is admitted on an idle minute under the idle byte allowance, the same terms as an owed capture.
+   *  An inner withSource of any other source is not owed learning. */
+  owedLearning():boolean {return this.syncSource===undefined&&this.sourceContext.getStore()?.owedLearning===true&&this.currentSource()==="memory-worker";}
   deferCurrentSlice():void {const context=this.sourceContext.getStore();if(context)context.deferred=new BgDeferred(this.nextAdmissionMs());}
   assertCurrentSlice():void {const deferred=this.sourceContext.getStore()?.deferred;if(deferred)throw deferred;}
 
@@ -1733,6 +1753,56 @@ export function rawConnection(db: object): { exec(sql: string): void; prepare(sq
 const LONE_PRAGMA = /^\s*PRAGMA\b[^;]*;?\s*$/i;
 const ENDS_TRANSACTION_STATEMENT = /^\s*(?:COMMIT|END|RELEASE)\b/i;
 
+/** 1.0.22 q1022-sqlite (HIDDEN-COST: about 8 regexes over the full SQL on every prepare and every exec): a statement's class depends on its
+ * text only, so it is worked out once per text. Bounded: the map starts over at CLASSIFY_LIMIT texts (dynamic SQL cannot grow it). */
+const CLASSIFY_LIMIT = 2048;
+const preparedClass = new Map<string, ReturnType<typeof classifyPreparedUncached>>();
+const execClass = new Map<string, ReturnType<typeof classifyExecUncached>>();
+export const classifyCounts = { prepared: 0, exec: 0 };
+function classifyPreparedUncached(sql: string) {
+  classifyCounts.prepared++;
+  const tokens = sql.replace(/'(?:''|[^'])*'|--[^\n]*|\/\*[\s\S]*?\*\//g, " ");
+  const writes = /\b(?:INSERT|UPDATE|REPLACE|DELETE|CREATE|DROP|ALTER|VACUUM|REINDEX)\b|^\s*BEGIN\b/i.test(tokens);
+  return {
+    key: statementKey(sql), writes,
+    deferredBegin: DEFERRED_BEGIN.test(tokens),
+    schemaWrite: /\b(?:CREATE|DROP|ALTER|VACUUM|REINDEX)\b/i.test(tokens),
+    sharedTable: writes && SHARED_ROW_TABLES.test(tokens),
+    // (matched on the statement as written, quotes and comments included: `UPDATE 'memory_scope_bindings'` names the table too)
+    bindingTable: writes && BINDING_TABLE.test(sql),
+    // a prepared ROLLBACK or ROLLBACK TO undoes rows a memo may have read, as the exec form does
+    undoes: UNDO_EXEC.test(tokens),
+    memoryWork: /\b(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|UPDATE\s+(?:OR\s+\w+\s+)?|REPLACE\s+INTO)\s*["`\[]?(?:main["`\]]?\s*\.\s*["`\[]?)?memory_(?:jobs|projection_receipts|scope_bindings)["`\]]?(?=\s|\(|$)/i.test(tokens),
+    endsTransaction: ENDS_TRANSACTION_STATEMENT.test(tokens),
+  };
+}
+function classifyExecUncached(sql: string) {
+  classifyCounts.exec++;
+  const writing = WRITE_EXEC.test(sql) || /^\s*BEGIN\b/i.test(sql) || /\b(?:CREATE|DROP|ALTER|VACUUM|REINDEX)\b|^\s*PRAGMA\s+[\w.]+\s*=/i.test(sql);
+  return {
+    key: statementKey(sql), writing,
+    // frames without a write by the rule above (`incremental_vacuum` holds no word VACUUM, and has no `=`): sampled like a write, nothing else
+    addsFrames: writing || /\b(?:incremental_vacuum|optimize)\b|^\s*ANALYZE\b/i.test(sql),
+    moves: (writing && !DEFERRED_BEGIN.test(sql)) || /\b(?:CREATE|DROP|ALTER)\b/i.test(sql),
+    sharedRows: SHARED_ROW_TABLES.test(sql), bindingRows: BINDING_TABLE.test(sql),
+    busyPragma: /^\s*PRAGMA\s+(?:main\.)?busy_timeout\s*=/i.test(sql),
+    undo: UNDO_EXEC.test(sql), ends: END_TRANSACTION.test(sql), lonePragma: LONE_PRAGMA.test(sql),
+  };
+}
+function cached<T>(map: Map<string, T>, sql: string, make: (sql: string) => T): T {
+  let known = map.get(sql);
+  if (known === undefined) { if (map.size >= CLASSIFY_LIMIT) map.clear(); known = make(sql); map.set(sql, known); }
+  return known;
+}
+const classifyPrepared = (sql: string) => cached(preparedClass, sql, classifyPreparedUncached);
+const classifyExec = (sql: string) => cached(execClass, sql, classifyExecUncached);
+
+/** The byte cap of a checked background write's grant for `room` (b34race B2): its frames, each owing one page span of copy, fit. */
+export function bgGrantCap(room: number, sqlitePage: number, osPage: number): number {
+  const copy = Math.ceil(sqlitePage / osPage) * osPage, w = sqlitePage + 24;
+  return Math.min(Math.floor(room * w / (w + copy)), 1024 * 1024);
+}
+
 /** Time every statement run through this handle, so a trip can name the culprits. `bytes: false` for a handle that never writes
  * (the memory index reader): its file's log is another process's writing, charged by that process's own report, not read here twice. */
 export function instrumentDatabase(db: DatabaseSync, budget: IoBudget = ioBudget, options: { bytes?: boolean } = {}): () => void {
@@ -1782,14 +1852,16 @@ export function instrumentDatabase(db: DatabaseSync, budget: IoBudget = ioBudget
     if(!writing||!(current?.startsWith("memory-")||current==="owner-notebook"))return;
     budget.assertCurrentSlice();
     if(auto||ioGrantSnapshot().live)return;
-    // idle DO LESS (idleQuiet): on an idle minute no background memory write starts; the slice waits for the next minute's look
-    if(budget.idleQuiet())throw budget.idleRefusal();
-    // An owed capture reserves its copy at the exact per-frame bound: the meter charges every WAL frame at least one OS page
-    // of header plus its page span, and the frame owes one page span of copy. Other writers keep the half split.
-    const room=budget.backgroundRoom(),osPage=ioGrantSnapshot().pageSize,copy=Math.ceil(sqlitePage/osPage)*osPage,frame=osPage+copy;
-    const capture=current==="memory-capture";
-    const cap=Math.min(capture?Math.floor(room*frame/(frame+copy)):Math.floor(room/2),1024*1024);
-    const ticket=cap>=commitCeiling(1,sqlitePage,osPage)?budget.admit(current==="memory-boot-recovery"?"BOOT_RECOVERY":"BG",cap,wal?(capture?Math.floor(cap/frame)*copy:cap):0):null;
+    // idle DO LESS (idleQuiet): on an idle minute no background memory write starts; the slice waits for the next minute's look.
+    // 1.0.24 catchup: except the family holding the minute's one relief grant (admit serves it from the grant only)
+    // Q13: and owed owner learning, which admit holds to the idle byte allowance
+    if(!budget.captureForeground()&&!budget.owedLearning()&&budget.idleQuiet()&&budget.bgReliefGrantRoom()<=0)throw budget.idleRefusal();
+    // One split for every source (b34race B2): the meter charges every page of a grant once and never less than the bytes
+    // written, so a transaction within cap holds at most cap/w frames of w = page + 24-byte header, each owing one page span
+    // of copy. The same frames are admitted on 4 KiB and 16 KiB OS pages.
+    const room=budget.backgroundRoom(),osPage=ioGrantSnapshot().pageSize,copy=Math.ceil(sqlitePage/osPage)*osPage,w=sqlitePage+24;
+    const cap=bgGrantCap(room,sqlitePage,osPage);
+    const ticket=cap>=commitCeiling(1,sqlitePage,osPage)?budget.admit(current==="memory-boot-recovery"?"BOOT_RECOVERY":"BG",cap,wal?Math.floor(cap/w)*copy:0):null;
     if(!ticket){if(cap<commitCeiling(1,sqlitePage,osPage))budget.noteBgRefusal();throw budget.refusalRetry();}
     beforeMark=wal?.()??null;
     try{
@@ -1820,34 +1892,37 @@ export function instrumentDatabase(db: DatabaseSync, budget: IoBudget = ioBudget
   bindingRowCounts.set(db, 0);
   const instrumentedExec = (sql: string) => {
     const inTransaction = db.isTransaction;
-    if (!inTransaction) sample(source);
-    const writing = WRITE_EXEC.test(sql) || /^\s*BEGIN\b/i.test(sql) || /\b(?:CREATE|DROP|ALTER|VACUUM|REINDEX)\b|^\s*PRAGMA\s+[\w.]+\s*=/i.test(sql);
+    const { key, writing, addsFrames, moves, sharedRows, bindingRows, busyPragma, undo, ends, lonePragma } = classifyExec(sql);
+    // 1.0.22 q1022-sqlite (HIDDEN-COST: a stat of -wal and -shm and a read of -shm around every statement): the log is sampled at the
+    // boundaries of a write only (a read or a setting outside a transaction adds no frame of this connection's)
+    if (!inTransaction && addsFrames) sample(source);
     beforeWrite(writing);
     // (an exec cannot report its changes: a statement that can write moves the stamps, a pragma or a read does not)
-    if ((writing && !DEFERRED_BEGIN.test(sql)) || /\b(?:CREATE|DROP|ALTER)\b/i.test(sql)) {
+    if (moves) {
       wrote(db);
-      if (SHARED_ROW_TABLES.test(sql)) wroteSharedRows(db);
-      if (BINDING_TABLE.test(sql)) wroteBindingRows(db);
+      if (sharedRows) wroteSharedRows(db);
+      if (bindingRows) wroteBindingRows(db);
     }
     if (writing) countWrite(db);
-    const lowered = writing && !/^\s*PRAGMA\s+(?:main\.)?busy_timeout\s*=/i.test(sql) && lowerForHold(db, exec);
+    const lowered = writing && !busyPragma && lowerForHold(db, exec);
     const started = performance.now();
     let failed: unknown;
     try { exec(sql); } catch (error) { failed = error; throw error; }
     finally {
       // A rollback reports no changes yet undoes rows a memo may have read inside the transaction: it always moves every stamp (a
       // ROLLBACK, a ROLLBACK TO, or SQLite aborting the transaction itself when a statement fails and the handle is no longer in one).
-      if (inTransaction && (UNDO_EXEC.test(sql) || (failed !== undefined && !db.isTransaction))) undid(db);
+      if (inTransaction && (undo || (failed !== undefined && !db.isTransaction))) undid(db);
       const ms = performance.now() - started;
       if (lowered) restoreAfterHold(db, exec, sql, ms, failed);
-      budget.note(EXEC_PREFIX + statementKey(sql), ms, true);
+      budget.note(EXEC_PREFIX + key, ms, true);
       if (!lowered && ms > SLOW_SQL_MS) witnessWait(db, sql, ms, failed, budget);
       // the end of a transaction: database.ts puts back what a background slice relaxed for its commit (synchronous)
-      if (inTransaction && END_TRANSACTION.test(sql)) { try { if (!db.isTransaction) busyWitness?.transactionEnded(db); } catch { /* closed */ } }
+      if (inTransaction && ends) { try { if (!db.isTransaction) busyWitness?.transactionEnded(db); } catch { /* closed */ } }
       // (a lone PRAGMA assignment is a setting, not a row: it is no autocommit write to the observer)
-      try { afterWrite(failed); } finally { observed(inTransaction, writing && !LONE_PRAGMA.test(sql), failed, UNDO_EXEC.test(sql)); }
+      try { afterWrite(failed); } finally { observed(inTransaction, writing && !lonePragma, failed, undo); }
     }
-    if (!db.isTransaction) sample(budget.currentSource() ?? (inTransaction ? transactionSource : statementKey(sql)));
+    // a commit (the end of a transaction this connection held) or an autocommit write: the frames it added are this source's
+    if (!db.isTransaction && (inTransaction || addsFrames)) sample(budget.currentSource() ?? (inTransaction ? transactionSource : key));
   };
   db.exec = instrumentedExec;
   const reuse = new Map<string, StatementSync>();
@@ -1859,17 +1934,7 @@ export function instrumentDatabase(db: DatabaseSync, budget: IoBudget = ioBudget
       if (known) return known;
     }
     const statement = prepare(sql);
-    const key = statementKey(sql);
-    const tokens = sql.replace(/'(?:''|[^'])*'|--[^\n]*|\/\*[\s\S]*?\*\//g, " ");
-    const writes = /\b(?:INSERT|UPDATE|REPLACE|DELETE|CREATE|DROP|ALTER|VACUUM|REINDEX)\b|^\s*BEGIN\b/i.test(tokens);
-    const deferredBegin = DEFERRED_BEGIN.test(tokens);
-    const schemaWrite = /\b(?:CREATE|DROP|ALTER|VACUUM|REINDEX)\b/i.test(tokens);
-    const sharedTable = writes && SHARED_ROW_TABLES.test(tokens);
-    // (matched on the statement as written, quotes and comments included: `UPDATE 'memory_scope_bindings'` names the table too)
-    const bindingTable = writes && BINDING_TABLE.test(sql);
-    // a prepared ROLLBACK or ROLLBACK TO undoes rows a memo may have read, as the exec form does
-    const undoes = UNDO_EXEC.test(tokens);
-    const memoryWork = /\b(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|UPDATE\s+(?:OR\s+\w+\s+)?|REPLACE\s+INTO)\s*["`\[]?(?:main["`\]]?\s*\.\s*["`\[]?)?memory_(?:jobs|projection_receipts|scope_bindings)["`\]]?(?=\s|\(|$)/i.test(tokens);
+    const { key, writes, deferredBegin, schemaWrite, sharedTable, bindingTable, undoes, memoryWork, endsTransaction } = classifyPrepared(sql);
     for (const method of ["get", "all", "run"] as const) {
       const original = statement[method].bind(statement) as (...args: unknown[]) => unknown;
       const instrumentedStatement = (...args: unknown[]) => {
@@ -1910,7 +1975,7 @@ export function instrumentDatabase(db: DatabaseSync, budget: IoBudget = ioBudget
     }
     // iterate() runs the statement as its rows are pulled (an UPDATE ... RETURNING writes there): every pull and the end of the iteration
     // move the stamps the statement could move, whether it changed rows or failed
-    if (writes || undoes || ENDS_TRANSACTION_STATEMENT.test(tokens)) {
+    if (writes || undoes || endsTransaction) {
       const iterate = statement.iterate.bind(statement) as (...args: unknown[]) => IterableIterator<unknown>;
       const touched = () => { if (writes && !deferredBegin) { wrote(db); if (sharedTable) wroteSharedRows(db); if (bindingTable) wroteBindingRows(db); } if (undoes) undid(db); };
       // a pull that made SQLite abort the whole transaction (a schema-level ON CONFLICT ROLLBACK on a row it inserted into another table)

@@ -294,6 +294,12 @@ describe("search denies exactly what memory_get denies", () => {
       const fault = (id: string, mode: "current" | "historical"): string | null => {
         const rec = records.get(id)!;
         if (rec.forgotten) return "forgotten";
+        // memfinal (MAIN-RULING 2026-11-29T00:45Z (2), forget-siblings.ts HOLDS_FORGOTTEN_WORDS): a version resting on bytes an owner-forgotten
+        // record also rested on (same source revision) may hold the forgotten words and is never read, current or history; an empty forgotten
+        // span holds no words and makes nothing a copy. The copy and the sibling through the shipped doors: memfinal-1024-api.test.ts W-SIB.
+        for (const handle of rec.evidence) for (const [otherId, other] of records) {
+          if (otherId !== id && other.forgotten && other.evidence.some(f => f.source === handle.source && f.revision === handle.revision && f.end > f.start && f.start < handle.end && handle.start < f.end)) return "forgotten-words";
+        }
         if (!(mode === "current" ? ["active"] : ["active", "archived", "superseded"]).includes(rec.state)) return "state";
         // 1.0.4 gap A: a version that was only ever a candidate (waiting, then archived without being kept) is not history
         if (mode === "historical" && rec.fromCandidate) return "candidate-only";
@@ -701,7 +707,8 @@ describe("memory_save held for the owner", () => {
     const evidence = [{ sourceId: work.sourceId, revision: 1, startByte: 0, endByte: Buffer.byteLength(work.text) }];
     const held = await memoryAgentRoute("/api/internal/memory/save", { text: "Candidate", evidence, idempotencyKey: "held" }, context, bridge) as { state: string; pendingReview: boolean; note?: string };
     expect(held).toMatchObject({ state: "candidate", pendingReview: true });
-    expect(held.note).toMatch(/^Saved for the owner's review in Needs you\. It is not active yet, so memory_search will not return it until the owner approves it\. Reason: [^.].*[^.]\.$/);
+    // q1024-memhonest (GAPCHECK 14): a held save never opens with "Saved"; same shape otherwise (where, search, one reason)
+    expect(held.note).toMatch(/^NOT saved yet: waiting for your OK\. Tell the owner it waits for them in Needs you; memory_search will not return it until they approve it\. Reason: [^.].*[^.]\.$/);
     expect(held.note).not.toMatch(/[—–]|\.\./);
     const active = await memoryAgentRoute("/api/internal/memory/save", { text: "Verified source note", evidence, idempotencyKey: "grounded", claimType: "owner-statement" }, context, bridge) as { state: string; note?: string };
     expect(active.state).toBe("active");

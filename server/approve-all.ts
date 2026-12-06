@@ -6,8 +6,8 @@
 // - bulkEligibility: a positive allowlist, fail closed. A card qualifies only when every fact the server wrote on it
 //   when it opened says it is an ordinary one-time step in a turn the owner started. The preview uses it, and the
 //   respond path re-runs it on the live card before anything is answered (design 6.2 step 1b).
-// - ApproveAllBatches: the frozen list. A preview makes a batch bound to the device and surface that asked; it lives
-//   2 minutes and is burned on the first apply that passes the proof.
+// - ApproveAllBatches: the frozen list. A preview makes a batch bound to the device and surface that asked; it is
+//   burned on the first apply that passes the proof. It has no clock: each card is re-checked by digest at apply.
 // - CaptureResponse: the sink a bulk answer writes its reply to, so Approve all answers each card through the very
 //   same respond function the card's own button uses (design 6.1).
 //
@@ -19,8 +19,7 @@ import { APPROVE_ALL_THREAD, type BatchLine } from "../shared/approval-digest.ts
 import { bulkKindKey as sharedBulkKindKey, type BulkKind } from "../shared/bulk-kind.ts";
 
 export const APPROVE_ALL_CAP = 25;
-export const APPROVE_ALL_BATCH_TTL_MS = 120_000;
-/** Batches held at once, across every device (each lives 2 minutes; a flood evicts the oldest). */
+/** Batches held at once, across every device (a flood evicts the oldest). */
 export const APPROVE_ALL_MAX_BATCHES = 64;
 export const BATCH_ID = /^aab-[0-9a-f]{32}$/;
 
@@ -134,7 +133,7 @@ export function bulkEligibility(card: unknown, requestId: string): BulkVerdict {
   if (has(c, "questions") || has(c, "folderTrust") || has(c, "intake") || has(c, "setup") || has(c, "answerAsSend")) return no("not-approval");
   if (has(c, "routineRequest")) return no("routine");
   if (has(c, "botReviewId")) return no("needs-look");
-  if (has(c, "skillRequest")) return no("needs-look");
+  if (has(c, "skillRequest") || has(c, "libraryAdd")) return no("needs-look");
   if (typeof c.tool !== "string" || !c.tool) return no("not-approval");
   if (/^(?:image|publish|limit|email)-/.test(requestId)) return no("needs-look");
   if (c.kind !== undefined) return c.kind === "email-send" ? no("message") : no("needs-look");
@@ -203,7 +202,8 @@ export interface ApproveAllBatch {
   surface: string;
   deviceId: string | null;
   cards: BatchCard[];
-  expiresAt: number;
+  /** burned by the first apply that passed the proof */
+  used?: true;
   /** `thread:<threadId>` for a chat's Approve all (Rev 3.3 U3); absent for the Inbox screen. */
   scope?: string;
 }
@@ -211,36 +211,25 @@ export interface ApproveAllBatch {
 /** Design 1 and 7.4: the frozen list, held in memory only. */
 export class ApproveAllBatches {
   private readonly batches = new Map<string, ApproveAllBatch>();
-  private readonly burned = new Map<string, number>();
-  private readonly now: () => number;
   private readonly newId: () => string;
-  constructor(deps: { now: () => number; id?: () => string }) {
-    this.now = deps.now;
+  constructor(deps: { id?: () => string } = {}) {
     this.newId = deps.id ?? (() => `aab-${randomBytes(16).toString("hex")}`);
   }
 
-  private sweep(): void {
-    const now = this.now();
-    for (const [id, batch] of this.batches) if (batch.expiresAt <= now) this.batches.delete(id);
-    for (const [id, until] of this.burned) if (until <= now) this.burned.delete(id);
-  }
-
   create(surface: string, deviceId: string | null, cards: BatchCard[], scope?: string): ApproveAllBatch {
-    this.sweep();
     while (this.batches.size >= APPROVE_ALL_MAX_BATCHES) this.batches.delete(this.batches.keys().next().value!);
-    const batch: ApproveAllBatch = { batchId: this.newId(), surface, deviceId, cards: cards.slice(0, APPROVE_ALL_CAP), expiresAt: this.now() + APPROVE_ALL_BATCH_TTL_MS, ...(scope ? { scope } : {}) };
+    const batch: ApproveAllBatch = { batchId: this.newId(), surface, deviceId, cards: cards.slice(0, APPROVE_ALL_CAP), ...(scope ? { scope } : {}) };
     this.batches.set(batch.batchId, batch);
     return batch;
   }
 
-  /** Design 7.4 step 2: the batch exists, is unexpired, not burned and bound to this surface; the ticked ids are
+  /** Design 7.4 step 2: the batch exists, is not burned and is bound to this surface; the ticked ids are
    *  unique, at most 25 and all in it. Returns the ticked cards in preview order. */
   open(batchId: unknown, surface: string, requestIds: unknown): { ok: true; batch: ApproveAllBatch; ticked: BatchCard[] } | { ok: false; code: string } {
-    this.sweep();
     if (typeof batchId !== "string" || !BATCH_ID.test(batchId)) return { ok: false, code: "batch_unknown" };
-    if (this.burned.has(batchId)) return { ok: false, code: "batch_used" };
     const batch = this.batches.get(batchId);
     if (!batch) return { ok: false, code: "batch_unknown" };
+    if (batch.used) return { ok: false, code: "batch_used" };
     if (batch.surface !== surface) return { ok: false, code: "batch_unknown" };
     if (!Array.isArray(requestIds) || requestIds.length < 1 || requestIds.length > APPROVE_ALL_CAP) return { ok: false, code: "bad_selection" };
     if (!requestIds.every((id) => typeof id === "string") || new Set(requestIds).size !== requestIds.length) return { ok: false, code: "bad_selection" };
@@ -254,8 +243,8 @@ export class ApproveAllBatches {
 
   /** Design 7.4 step 4: once burned, no apply with this id is taken again. */
   burn(batchId: string): void {
-    this.batches.delete(batchId);
-    this.burned.set(batchId, this.now() + APPROVE_ALL_BATCH_TTL_MS);
+    const batch = this.batches.get(batchId);
+    if (batch) batch.used = true;
   }
 }
 

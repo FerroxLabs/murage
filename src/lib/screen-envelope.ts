@@ -1,3 +1,4 @@
+import { KEY_PREFIXES } from "../../shared/provider-secret-mask.mjs";
 import { basicStage, runStages, maskVendorLast, replaceTracked, type TrackedRule } from "../../shared/basic-auth-mask.ts";
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
@@ -162,24 +163,7 @@ export function checkScreenEnvelope(value: unknown): string | null {
 // (U1-SECURITY-FOLLOWUPS, Astra r3 Low; server/redact.ts runs PEM_BLOCK first too).
 const PEM_BLOCK = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g;
 const FEEDBACK_JWT = /(?<![A-Za-z0-9_-])(?=[A-Za-z0-9_-]*\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})([A-Za-z0-9_-]*?)\b(eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})/g;
-const SECRET_SHAPES: readonly RegExp[] = [
-  // Whole-token shapes that can hold another prefix run first (SendGrid, PyPI).
-  /\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/g,
-  /\bpypi-AgE[A-Za-z0-9_-]{82,}/g,
-  /\bsk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{16,}/g,
-  /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}/g,
-  /\bgithub_pat_[A-Za-z0-9_]{20,}/g,
-  /\bgl(?:pat|dt|rtr?)-[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*/g,
-  /\bxox[abposr]-[A-Za-z0-9-]{20,}/g,
-  /\bxapp-\d-[A-Za-z0-9-]{20,}/g,
-  /\bAKIA[0-9A-Z]{16}\b/g,
-  /\bAIza[0-9A-Za-z_-]{30,}/g,
-  /\bnpm_[A-Za-z0-9]{20,}/g,
-  /\bxai-[A-Za-z0-9_-]{20,}/g,
-  /\bgsk_[A-Za-z0-9]{40,}/g,
-  /\bhf_[A-Za-z0-9]{30,}/g,
-  FEEDBACK_JWT,
-];
+const SECRET_SHAPES = [...KEY_PREFIXES, FEEDBACK_JWT];
 const BEARER = /(\bBearer\s+)[A-Za-z0-9._~+/=-]{12,}/gi;
 const KEY_VALUE = /(\b(?:api[_-]?key|apikey|secret|token|password|passwd|authorization|access[_-]?key|private[_-]?key)s?["']?\s*[=:]\s*["']?)[A-Za-z0-9._~+/=-]{8,}/gi;
 export const REMOVED = "[removed]";
@@ -255,7 +239,9 @@ export function resolveHelpScreen(input: HelpScreenInput): HelpScreen {
   });
   if (input.settingsPage) {
     const page = input.settingsPage;
-    const key = screenEntry(`settings:${page}`) ? `settings:${page}` : "settings:general";
+    // Rules and Messaging (Settings v10) keep the help screens of the pages they replaced, Bot defaults and Messaging apps.
+    const helpPage = page === "rules" ? "botDefaults" : page === "messaging" ? "channels" : page;
+    const key = screenEntry(`settings:${helpPage}`) ? `settings:${helpPage}` : "settings:general";
     return make(key, key, { page: key.slice("settings:".length) });
   }
   if (input.botSettingsOpen && bot) return make("bot", `bot:${bot.id}`, { botId: bot.id });

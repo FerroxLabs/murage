@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "q1025-remotedm-copyrev",
+    "account": "claude opus 5.5, independent copy review subagent for q1025-remotedm r4 (did not write the strings)"
+  },
+  "author": "claude-opus-5-5",
+  "date": "2026-12-01",
+  "base": "a20d217e8e",
+  "scope": "q1025-remotedm channelReply.remotePaused",
+  "strings": {
+    "en:channelReply.remotePaused": {
+      "text": "Remote control is paused in Murage, so this message did not start anything. Resume it in the Murage app to use this chat again.",
+      "en": "Remote control is paused in Murage, so this message did not start anything. Resume it in the Murage app to use this chat again.",
+      "verdict": "pass",
+      "note": "Plain, calm, accurate; says nothing started and how to resume; no dashes or jargon."
+    },
+    "de:channelReply.remotePaused": {
+      "text": "Die Fernsteuerung ist in Murage pausiert, deshalb hat diese Nachricht nichts gestartet. Setze sie in der Murage-App fort, um diesen Chat wieder zu nutzen.",
+      "en": "Remote control is paused in Murage, so this message did not start anything. Resume it in the Murage app to use this chat again.",
+      "verdict": "pass",
+      "note": "Matches en; du-form (Setze) as in neighbouring channelReply strings; Murage-App compound as in pack."
+    },
+    "es:channelReply.remotePaused": {
+      "text": "El control remoto está en pausa en Murage, así que este mensaje no inició nada. Reanúdalo en la app de Murage para volver a usar este chat.",
+      "en": "Remote control is paused in Murage, so this message did not start anything. Resume it in the Murage app to use this chat again.",
+      "verdict": "pass",
+      "note": "Matches en; tú-form (Reanúdalo) consistent with pack; natural."
+    },
+    "fr:channelReply.remotePaused": {
+      "text": "Le contrôle à distance est en pause dans Murage, ce message n’a donc rien lancé. Reprends-le dans l’app Murage pour utiliser à nouveau ce chat.",
+      "en": "Remote control is paused in Murage, so this message did not start anything. Resume it in the Murage app to use this chat again.",
+      "verdict": "pass",
+      "note": "Matches en; tu-form (Reprends-le); typographic apostrophe, used widely in fr pack."
+    },
+    "hi:channelReply.remotePaused": {
+      "text": "Murage में रिमोट कंट्रोल रुका हुआ है, इसलिए इस संदेश से कुछ शुरू नहीं हुआ। इस चैट को फिर से इस्तेमाल करने के लिए Murage ऐप में इसे फिर से चालू करें।",
+      "en": "Remote control is paused in Murage, so this message did not start anything. Resume it in the Murage app to use this chat again.",
+      "verdict": "pass",
+      "note": "Matches en; आप-form consistent with neighbouring hi strings; रिमोट कंट्रोल matches pack loanword style."
+    },
+    "ja:channelReply.remotePaused": {
+      "text": "Murage でリモート操作が一時停止中のため、このメッセージでは何も開始されませんでした。このチャットを再び使うには、Murage アプリで再開してください。",
+      "en": "Remote control is paused in Murage, so this message did not start anything. Resume it in the Murage app to use this chat again.",
+      "verdict": "pass",
+      "note": "Matches en; polite form consistent with pack; リモート操作 is clear."
+    },
+    "pt-br:channelReply.remotePaused": {
+      "text": "O controle remoto está pausado no Murage, então esta mensagem não iniciou nada. Retome no app Murage para usar este chat de novo.",
+      "en": "Remote control is paused in Murage, so this message did not start anything. Resume it in the Murage app to use this chat again.",
+      "verdict": "pass",
+      "note": "Matches en; você-implicit (Retome) as in pack; natural."
+    },
+    "zh:channelReply.remotePaused": {
+      "text": "Murage 中的远程控制已暂停，因此这条消息没有启动任何操作。在 Murage 应用中恢复后即可再次使用此聊天。",
+      "en": "Remote control is paused in Murage, so this message did not start anything. Resume it in the Murage app to use this chat again.",
+      "verdict": "pass",
+      "note": "Matches en; neutral, no pronoun needed; 远程 consistent with pack."
+    }
+  },
+  "files": {}
+}

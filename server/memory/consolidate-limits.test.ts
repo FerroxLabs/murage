@@ -12,7 +12,7 @@ import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database } from "../database.ts";
 import { captureSource } from "./capture.ts";
 import { captureWork } from "./chunks.ts";
-import { consolidateMemorySource, releaseCeilingDeferrals, retryAfter, SLICE_SKIPPED_MESSAGE } from "./consolidate.ts";
+import { consolidateMemorySource, releaseDeferrals, retryAfter, SLICE_SKIPPED_MESSAGE } from "./consolidate.ts";
 import { claimMemoryJob, publishMemoryWork, resetMemoryClaimCursor } from "./jobs.ts";
 import { readMemoryLearning, updateMemoryLearning } from "./learning-policy.ts";
 import { reconcileMemoryRoster, type MemoryRoster } from "./policy.ts";
@@ -96,7 +96,7 @@ it("refusal-charges-nothing: a ceiling refusal leaves attempts and calls as they
   expect(intent()).toMatchObject({ extractionAttempts: 0, status: "deferred" });
   expect(extractor).not.toHaveBeenCalled();
   // a raise makes the waiting source due now
-  expect(releaseCeilingDeferrals(database(), 123)).toBe(1);
+  expect(releaseDeferrals(database(), "spend-ceiling", 123)).toHaveLength(1);
   expect(intent().retryAfter).toBe(123);
 });
 

@@ -125,7 +125,7 @@ it("recall has its own budget: a turn whose transcript spent its allowance still
   expect(partial.recallPartial).toBe(true);
 });
 
-it("recall leaves out a hit the marker denied, and holds a hit in a pending scope as partial", async () => {
+it("recall leaves out a hit the marker denied, and leaves out a hit in a pending scope without calling the recall partial", async () => {
   const a = access();
   appendMessage("old", { id: "preference", at: 123, role: "user", kind: "text", text: "My report colour is charcoal." });
   catchUpRecentMemory(a);
@@ -134,7 +134,9 @@ it("recall leaves out a hit the marker denied, and holds a hit in a pending scop
   f.pendingScope(String(row.scope_id), 1);
   const held = await buildMemoryBundle("report colour", a, empty, { allowance: LineageAllowance.turn() });
   expect(held.text).not.toContain("charcoal");
-  expect(held.recallPartial).toBe(true);
+  // MAIN-RULING 2026-11-28T17:46:44Z (2): a record whose check cannot finish now is left out, fail closed for that record only, and never
+  // marks the turn's recall partial (was toBe(true)). Same ruling, own witness: memrecall-bm25-primary-1024.test.ts W9b (a revoke walk still pending).
+  expect(held.recallPartial).toBeUndefined();
   database().exec("DELETE FROM memory_deny_pending_scope");
   f.denyMemory("record", String(row.id), 0);
   const denied = await buildMemoryBundle("report colour", a, empty, { allowance: LineageAllowance.turn() });

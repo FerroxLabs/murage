@@ -76,6 +76,9 @@ beforeAll(async () => {
   ` });
   headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": (await api("GET", "/api/desktop-secret")).body.secret };
   model = (await api("GET", "/api/instances")).body.instances.find((i: any) => i.instanceId === "verification").models.options[0].id;
+  // F33 (server/automatic-default.ts): a fresh install starts new bots at Full access, which runs the permission rows' in-project
+  // command with no card. These rows test the owner wait a card opens, so the fixture's bots start at Ask first.
+  expect((await api("PATCH", "/api/config", { newBots: { permissionLevel: "ask" } })).status).toBe(200);
 }, 120_000);
 afterAll(async () => {
   for (const socket of sockets) socket.destroy();

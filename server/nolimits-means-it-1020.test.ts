@@ -850,7 +850,8 @@ describe("gate wiring slice 1: 2.1 waiver and 2.3 gate files on a clean lane tur
     runsOnOwnerTurn(run('eval "$x"', { ...CLEAN, ownerStarted: false }), 'eval "$x"', "ownerStarted false");
     expect(run('eval "$x"', { ...CLEAN, fullAccessOrigin: "other" }).approve).toBeNull();
     const full = gate.autoVerdict({ id: "full", autoApprove: true, fullAccess: true }, "Bash", 'eval "$x"', { ...LANE, ...CLEAN, commandText: 'eval "$x"' });
-    expect(full.approve).toBeNull();
+    // OVERREACH #6: the owner's own Full access turn runs the unreadable eval, as No limits does
+    expect(full.approve).toBeTruthy();
     expect(gate.laneApplies(NL, { ...LANE })).toBe(true);
     expect(gate.laneApplies(NL, { ...LANE, noPreRunSeamAtNoLimits: true })).toBe(false);
   });
