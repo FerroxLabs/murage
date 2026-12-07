@@ -15,6 +15,7 @@ import { ownerMemoryTicket } from "./authority.ts";
 import { ensureScope, reconcileMemoryRoster } from "./policy.ts";
 import { fixtureMemoryAccess as memoryAccess } from "../testing/recall-access-fixture.ts";
 import { captureMessage, captureSource } from "./capture.ts";
+import { captureStoredMessage } from "./testing/captured-message.ts";
 import { setMemoryCaptureRoster } from "./capture-scope.ts";
 import { setMemoryMode } from "./repository.ts";
 import { readMemoryLearning } from "./learning-policy.ts";
@@ -65,7 +66,7 @@ function reply(id: string, at: number, text = "Sure.", thread = "private") {
   captureMessage(database(), thread, { id, at, role: "bot", kind: "text", text, turnTerminal: true, from: { botId: "moss" } } as never); done();
 }
 function action(id: string, at: number, label = "write_file", ok = true, thread = "private") {
-  captureMessage(database(), thread, { id, at, role: "bot", kind: "activity", text: "done", tool: { name: label, ok } } as never); done();
+  captureStoredMessage(database(), thread, { id, at, role: "bot", kind: "activity", text: "done", tool: { name: label, ok } } as never); done();
 }
 const iso = (over: Partial<IsolationReport> = {}): IsolationReport => ({ mcpServers: [], tools: [], homeNewFiles: [], cwdNewFiles: [], exited: true, initLine: true, stopReason: "end_turn", ...over });
 const result = (body: unknown, over: Partial<TextOnlyTurnResult> = {}): TextOnlyTurnResult => ({

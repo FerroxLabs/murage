@@ -62,9 +62,6 @@ Credential prerequisite names are the existing provider variable/file names in `
 - `Script and native protocol Node tests` (.github/workflows/ci.yml).
 - `macOS backup and offline deliverable Node tests` (.github/workflows/ci.yml).
 - `push-relay tests (isolated SQLite fixtures)` (.github/workflows/ci.yml).
-- `cloud portal journeys (fake control plane)` (.github/workflows/nightly.yml).
-- `Retain portal failure evidence` (.github/workflows/nightly.yml).
-- `cloud-portal-results` (.github/workflows/nightly.yml).
 - `package for real engines (RC SHA)` (.github/workflows/nightly.yml).
 - `Build the exact RC package` (.github/workflows/nightly.yml).
 - `real-engine-package-${{ github.sha }}` (.github/workflows/nightly.yml).

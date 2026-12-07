@@ -284,6 +284,7 @@ export function approvalAction(pending: Pending): string {
  * the chat row's Answer button names it. Routine, skill, computer-use and
  * limit cards keep their own titles. */
 export function approvalTitle(pending: Pending, who?: string): string {
+  if (pending.message.card?.libraryAdd && pending.message.card.title) return pending.message.card.title;
   if (pending.message.card?.routineRequest?.outsideRead && pending.message.card.title) return pending.message.card.title;
   if (isSpecialApproval(pending)) return approvalLabel(pending);
   const card = pending.message.card;

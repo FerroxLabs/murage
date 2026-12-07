@@ -1,6 +1,6 @@
 import "../shared/win-hide-child-process.mjs";
-import {exitWithChildIoReceipt} from "./io-child-receipts.ts";
-import { learnProxyOwnerTurn, onProxyReleaseClose, sendProxyFrame, proxyOwnerTurn, proxyTransportLost, reserveProxyUpstream, processProxyRelease } from "./proxy-turn-release.ts";
+import {exitEntryWithChildIoReceipt} from "./io-child-receipts.ts";
+import { learnProxyOwnerTurn, onProxyReleaseClose, proxyInputClosed, sendProxyFrame, proxyOwnerTurn, proxyTransportLost, reserveProxyUpstream, processProxyRelease } from "./proxy-turn-release.ts";
 import { OVERSIZE_PERMISSION_ANSWER_LINE, OVERSIZE_PERMISSION_ASK_LINE, OWNER_ENVELOPE_MAX, OWNER_ITEM_MAX, SNIFF_BYTES, itemCap } from "./owner-turn-caps.ts";
 // permission-proxy — the MCP stdio server the claude CLI spawns for
 // --permission-prompt-tool (ported from agentcal's runPermissionProxy;
@@ -19,7 +19,7 @@ import { permissionAllowReply } from "./permission-reply.ts";
 import { connect, Socket } from "node:net";
 import { randomUUID } from "node:crypto";
 import { writeSync } from "node:fs";
-import { BROKER_UNAVAILABLE_NOTE, brokerPathAccepted, brokerPathFromArgv } from "./permission-pipe.ts";
+import { BROKER_UNAVAILABLE_NOTE, PROXY_REPORT_PID_ARG, brokerPathAccepted, brokerPathFromArgv } from "./permission-pipe.ts";
 
 const socketPath = brokerPathFromArgv(process.argv[2] ?? "");
 
@@ -64,6 +64,10 @@ const connectTimer = !accepted ? undefined : setTimeout(() => {
 }, CONNECT_DEADLINE_MS);
 connectTimer?.unref();
 conn.once("connect", () => clearTimeout(connectTimer));
+// r3.5 B8 (e) (S04; owner: q1024-warmmcp-fable): when the driver asks (third argv word, only while warm.s2r is on) this process
+// names itself to the broker once, first on its connection. The broker reads it only for the kept-engine check; it is never an ask
+// and gets no answer. Without the word nothing is written here, so every other caller sees the proxy exactly as before.
+if (process.argv[3] === PROXY_REPORT_PID_ARG) conn.once("connect", () => { try { conn.write(JSON.stringify({ t: "hello", pid: process.pid }) + "\n"); } catch { /* a dead broker is handled by close */ } });
 conn.on("error", () => {
   proxyTransportLost("permission");
   clearTimeout(connectTimer);
@@ -208,7 +212,8 @@ export async function handle(msg: any) {
       ? { t: "ask", id: askId, kind: "question", tool: "ask_user", input: { question: args.question, choices: args.choices } }
       : isClaudeQuestion
         ? { t: "ask", id: askId, kind: "question", tool: "AskUserQuestion", input: args.input }
-        : { t: "ask", id: askId, tool: args.tool_name, input: args.input };
+        // askcardpay3: the CLI's tool_use_id goes with the ask (a string only), so the call's own outside mark is matched by id
+        : { t: "ask", id: askId, tool: args.tool_name, input: args.input, ...(typeof args.tool_use_id === "string" && args.tool_use_id ? { callId: args.tool_use_id } : {}) };
     const askLine = JSON.stringify(ask) + "\n";
     // cause22 caps: on the owner's own turn an ask over the 64 MiB ceiling is never sent (the broker would skip it or close the socket
     // on it, and a closed socket ends the turn): this one call is denied here with a fixed note and the turn continues. The door is
@@ -287,4 +292,8 @@ process.stdin.on("data", (chunk) => {
     }
   }
 });
-process.stdin.on("end", () => void exitWithChildIoReceipt(0));
+// Input closed and SIGTERM (the engine's turn-end process-group stop) leave by the same path, as computer-proxy.ts does: the
+// turn-release seal (the release's own input-closed step), then the final write receipt and exit 0, or the exit code a sealed refusal already set. process.on, never once: the io-proxy launcher forwards a second SIGTERM.
+const inputClosed = () => { proxyInputClosed("permission"); void exitEntryWithChildIoReceipt(); };
+process.stdin.on("end", inputClosed);
+process.on("SIGTERM", inputClosed);

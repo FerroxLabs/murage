@@ -56,7 +56,9 @@ const rows: Row[] = [
   ["redirects are not targets", ...shell("rm -rf build 2>/dev/null > clean.log 2>&1"), "pass"],
   ["echo of a delete is not a delete", ...shell("echo 'rm -rf ~' && git commit -m 'rm old files'"), "pass"],
   ["plain command, no delete", ...shell("ls -la ~/Documents"), "pass"],
-  ["git push (not forced)", ...shell("git push origin main"), "pass"],
+  // U3 (1.0.25): a push to the default branch waits for the owner, so the plain-push row names a feature branch
+  ["git push (not forced)", ...shell("git push origin feature:feature"), "pass"],
+  ["git push to the default branch", ...shell("git push origin main"), "delete"],
   ["git branch -d (safe delete)", ...shell("git branch -d feature"), "pass"],
   ["SELECT is not a drop", ...shell("psql -c 'SELECT * FROM users'"), "pass"],
   ["edit tool is not a delete", "Edit", { file_path: "/Users/ada/Documents/x.md", old_string: "a", new_string: "" }, "pass"],
@@ -171,7 +173,8 @@ const rows: Row[] = [
   ["gh api POST a comment", ...shell("gh api repos/ada/site/issues/1/comments -f body=hi"), "message"],
   ["gh pr list is reading", ...shell("gh pr list -R ada/site"), "pass"],
   ["gh post to a repo it already posted to", ...shell("gh issue comment 1 -R Ada/Known --body x"), "pass"],
-  ["plain git push is not a post", ...shell("git push origin feature"), "pass"],
+  // U3 (1.0.25): `origin feature` with no repository facts could be mapped elsewhere by the config, so the row spells the destination
+  ["plain git push is not a post", ...shell("git push origin feature:feature"), "pass"],
   ["Murage's own peer tool is not an outside message", "mcp__agents__ask_bot", { to: "Planner", message: "hi" }, "pass"],
 ];
 

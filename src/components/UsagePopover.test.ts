@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
+import { settingsPanelSource } from "./bot-pages/panel-source";
 
 const read = (file: string) => readFileSync(fileURLToPath(new URL(file, import.meta.url)), "utf8");
 
@@ -149,7 +150,7 @@ describe("removing a skill actually issues the DELETE", () => {
 // once per message. Totals headline the fresh figure instead.
 describe("usage totals count the tokens actually bought", () => {
   const usageSection = read("./UsageSection.tsx");
-  const settingsPanel = read("./SettingsPanel.tsx");
+  const settingsPanel = settingsPanelSource();
 
   it("never headlines input + output in the Usage settings", () => {
     for (const source of [usageSection, settingsPanel]) {

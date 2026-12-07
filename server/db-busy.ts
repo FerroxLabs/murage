@@ -2,14 +2,17 @@
 // The serving thread's lock budgets (database.ts invariants 1, 2 and 4), in a leaf module: the slice runners (message tables, branch fill,
 // the memory backfills) take the write lock through beginBackground without importing the whole server, and database.ts re-exports all of it.
 import { isBgDeferred } from "./bg-admission.ts";
+import { isCloudHome } from "./cloud-home/role.ts";
 import type { DatabaseSync } from "node:sqlite";
 import { currentBusy, ioBudget, noteBusyTimeout, setBusyWitness } from "./io-budget.ts";
 import { oldestLongOp, rateLimited } from "./observe.ts";
 
-/** Owner actions wait this long, then answer 409 "Busy for a moment, try again" (never a 500). */
-export const OWNER_BUSY_MS = 1000;
-/** What every handle opens with and what a call with no budget waits: the owner budget (it was 5 s). */
-export const DEFAULT_BUSY_MS = OWNER_BUSY_MS;
+/** How long an owner-clicked action keeps trying in the owner write line (retryWhileBusy) before it answers 503 "Busy for a moment". */
+export const OWNER_BUSY_MS = 5000;
+/** How long an owner's message keeps its place in the owner write line before the send is answered busy (the client then sends it again). */
+export const OWNER_SEND_QUEUE_MS = 30_000;
+/** What every handle opens with and what a call with no budget waits, on the serving thread (one synchronous wait, kept short). */
+export const DEFAULT_BUSY_MS = 1000;
 /** Background memory work gives up after this and tries later: no error state, no attempt spent. */
 export const BACKGROUND_BUSY_MS = 50;
 /** Work that runs on behalf of the memory worker, the idle notebook steps, an after-listen step and the boot recoveries it starts, and the recovery
@@ -29,8 +32,10 @@ export class DatabaseBusyError extends Error {
   // (no parameter properties: the server runs as TypeScript with types stripped, which cannot express them)
   constructor(op: string, waitedMs: number, message = "Busy for a moment, try again") { super(message); this.op = op; this.waitedMs = waitedMs; }
 }
+/** What the owner does once space is free (MAIN-RULING 2026-12-06T17:52:12Z (1)): a Cloud home cannot be restarted by hand, so its line names the Fix it button on the Murage Cloud page. */
+export const CLOUD_HOME_FREE_SPACE_STEP = "Free some space, then press Fix it on your Murage Cloud page.";
 /** The owner's words for a read-only start (MAIN ruling 1, exact): the Inbox line, the one notice and every read-only refusal's `error`. */
-export const READ_ONLY_OWNER_COPY = "Your disk is almost full. Chats are read-only. Free some space, then restart Murage.";
+export const READ_ONLY_OWNER_COPY = `Your disk is almost full. Chats are read-only. ${isCloudHome() ? CLOUD_HOME_FREE_SPACE_STEP : "Free some space, then restart Murage."}`;
 /** The words for a refusal by the runtime disk floor in a normal start (nothing turned away is kept). */
 export const DISK_FLOOR_OWNER_COPY = "Your disk is almost full. Free some space to make changes again.";
 /** A write refused because the disk is low: the worker's floor verdict (op "disk-floor") or a read-only start (op "read-only-start"). It stays a
@@ -43,15 +48,20 @@ export class DiskFloorRefusal extends DatabaseBusyError {
 }
 /** SQLITE_IOERR_WRITE, _TRUNCATE, _SHMSIZE, _SHMMAP: what a full disk looks like when SQLite cannot grow its shared-memory or log file. */
 const LOW_DISK_IOERR = new Set([778, 1546, 4874, 5386]);
-/** Low disk, from any layer: the floor or read-only refusal, SQLite's SQLITE_FULL (13 in the low byte) or the OS's ENOSPC. */
-export function isLowDisk(error: unknown): boolean {
+/** Low disk, from any layer: the floor or read-only refusal, SQLite's SQLITE_FULL (13 in the low byte) or the OS's ENOSPC. A wrapper is followed
+ * (LOWDISK-DESIGN rev3a DESIGN 1): RosterPostCommitError keeps the SQLite error only in `.original`, DataDirLeaseError keeps the ENOSPC only in
+ * `.ioCause.errno`, and `new Error(..., { cause })` in `.cause`; at most 8 levels. */
+export function isLowDisk(error: unknown, depth = 0): boolean {
   if (error instanceof DiskFloorRefusal) return true;
-  const e = error as { errcode?: unknown; code?: unknown; message?: unknown } | null;
+  const e = error as { errcode?: unknown; code?: unknown; errno?: unknown; syscall?: unknown; original?: unknown; cause?: unknown; ioCause?: unknown } | null;
   if (!e || typeof e !== "object") return false;
   if (typeof e.errcode === "number" && (e.errcode & 0xff) === 13) return true;
   // IOERR extended codes SQLite raises when the disk has no room for the -shm or -wal file it must create or extend (a start at 0 bytes free).
   if (typeof e.errcode === "number" && LOW_DISK_IOERR.has(e.errcode)) return true;
-  return e.code === "ENOSPC";
+  // fs.watch reports the inotify watch limit as ENOSPC too (syscall "watch"): that is not the disk.
+  if ((e.code === "ENOSPC" || e.errno === "ENOSPC") && e.syscall !== "watch") return true;
+  if (depth >= 8) return false;
+  return [e.original, e.cause, e.ioCause].some(inner => inner !== undefined && inner !== error && isLowDisk(inner, depth + 1));
 }
 /** Seconds a client should wait before it repeats a request that met DatabaseBusyError (the Retry-After header). */
 export const DATABASE_BUSY_RETRY_AFTER_S = 1;
@@ -62,6 +72,31 @@ export function isDatabaseBusy(error: unknown): boolean {
   // SQLITE_BUSY is 5; its extended codes (517 snapshot, 261 recovery) keep 5 in the low byte.
   if (typeof e.errcode === "number" && (e.errcode & 0xff) === 5) return true;
   return typeof e.message === "string" && /database is locked|SQLITE_BUSY/i.test(e.message);
+}
+/** A lock another writer holds (not low disk, not a read-only start): what waiting and trying again can cure. */
+export function isLockBusy(error: unknown): boolean { return isDatabaseBusy(error) && !isLowDisk(error) && !isBgDeferred(error); }
+/** The owner write line (1.0.25 S5, FRICTION P5): an owner write that meets a held lock waits here and tries again, oldest first, with the
+ * event loop free between tries, until it commits or budgetMs passes (then the lock error goes out as before). While the line holds a write,
+ * a new one joins behind it, so two messages never swap places. Only for writes that commit in one step or are idempotent (a send id). */
+let ownerLine: Promise<unknown> | null = null;
+export async function retryWhileBusy<T>(run: () => Promise<T> | T, budgetMs: number): Promise<T> {
+  if (!ownerLine) {
+    try { return await run(); }
+    catch (error) { if (!isLockBusy(error)) throw error; }
+  }
+  const deadline = performance.now() + budgetMs;
+  const tryUntilDone = async (): Promise<T> => {
+    for (let delay = 50; ; delay = Math.min(delay * 2, 400)) {
+      try { return await run(); }
+      catch (error) { if (!isLockBusy(error) || performance.now() + delay > deadline) throw error; }
+      await new Promise(resolve => setTimeout(resolve, delay));
+    }
+  };
+  const mine = (ownerLine ?? Promise.resolve()).then(tryUntilDone);
+  const tail = mine.catch(() => undefined);
+  ownerLine = tail;
+  void tail.then(() => { if (ownerLine === tail) ownerLine = null; });
+  return mine;
 }
 /** A hold on the writer lock that write-bearing requests wait out ASYNCHRONOUSLY (awaitWriterGate, before their first
  * mutation), so the event loop stays free and /api/health and reads keep answering. The revocation index build no longer

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database } from "../database.ts";
 import { ioBudget } from "../io-budget.ts";
+import { BgDeferred } from "../bg-admission.ts";
 import { captureSource } from "./capture.ts";
 import * as jobs from "./jobs.ts";
 import { setMemoryMode } from "./repository.ts";
@@ -169,6 +170,21 @@ it("a derived completion during indexing keeps the consolidation deadline owed",
   expect(idle).toHaveBeenCalledTimes(2); // the one-second deadline, not the 30-second idle sweep
   await vi.advanceTimersByTimeAsync(5000);
   expect(idle).toHaveBeenCalledTimes(2);
+});
+
+// q1025-int Q13 (REPRO :13497): a capture's completed-source run that the pacing gate refused before its claim wrote anything
+// (BG_DEFERRED, no intent row) left nothing any poll could find, so that source was never learned. It is run again on a later tick.
+it("a completed source refused by the pacing gate before it wrote anything runs again, not lost",async()=>{
+  const runs:string[]=[];let refusals=1;
+  controller=new MemoryWorkerController({onCompletedSource:async jobId=>{runs.push(jobId);if(refusals-->0)throw new BgDeferred(1000);}});
+  controller.start();
+  controller.completedSource("captured");
+  await vi.advanceTimersByTimeAsync(1);
+  expect(runs).toEqual(["captured"]);
+  await vi.advanceTimersByTimeAsync(65_000);
+  expect(runs).toEqual(["captured","captured"]);
+  await vi.advanceTimersByTimeAsync(65_000);
+  expect(runs).toEqual(["captured","captured"]); // a run that completed is not repeated
 });
 
 it("defers periodic memory work while explicit arrivals keep their priority",async()=>{

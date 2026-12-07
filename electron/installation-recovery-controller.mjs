@@ -6,10 +6,13 @@ const controllerErrors = new Set(["UNTRUSTED_RECOVERY_SENDER", "INVALID_RECOVERY
 
 /** The recovery page a refused start opens with. A data-folder lock still
  * held by another copy reads "Another copy of Murage may still be open", not
- * the generic "couldn't finish starting". */
-export function startupRecoveryReason(code) {
+ * the generic "couldn't finish starting". A lease that could not be written for
+ * lack of space (LOWDISK-DESIGN rev3a DESIGN 7, after the reserve was given back)
+ * reads as the disk-full page. */
+export function startupRecoveryReason(code, ioErrno) {
   return code === "RESTORE_REVIEW_REQUIRED" || code === "LEASE_FOREIGN_HOST" ? code
-    : code === "LEASE_BUSY" || code === "LEASE_CHILD_BUSY" ? "LEASE_BUSY" : "STARTUP_FAILED";
+    : code === "LEASE_BUSY" || code === "LEASE_CHILD_BUSY" ? "LEASE_BUSY"
+    : code === "LEASE_IO" && ioErrno === "ENOSPC" ? "DISK_FULL" : "STARTUP_FAILED";
 }
 
 /** Failure-window-only controller. Renderer input never supplies a path,

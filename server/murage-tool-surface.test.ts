@@ -214,7 +214,8 @@ it("tells a search-then-call engine to look up a tool's inputs before its first 
 const SEVEN = ["memory_search", "memory_get", "memory_save", "memory_propose_correction", "thread_search", "thread_list", "thread_read"];
 it.each([
   ["Claude", CLAUDE_TOOL_SURFACE, "murage-memory", (tool: string) => `mcp__murage-memory__${tool}`],
-  ["Codex", CODEX_TOOL_SURFACE, "murage-memory", (tool: string) => `mcp__murage-memory__${tool}`],
+  // q1024-toolaudit: Codex's namespace for the murage-memory mount is mcp__murage_memory (real codex 0.167)
+  ["Codex", CODEX_TOOL_SURFACE, "murage-memory", (tool: string) => `mcp__murage_memory__${tool}`],
   ["pi", PI_TOOL_SURFACE, "murage-memory", (tool: string) => `murage_memory_${tool}`],
   ["Fuigo under a rotated alias", FUIGO_TOOL_SURFACE, "murage-memory-0123456789abcdef0123", (tool: string) => `use_tool with tool_name "murage-memory-0123456789abcdef0123__${tool}"`],
   ["ACP neutral", NEUTRAL_TOOL_SURFACE, "murage-memory", (tool: string) => `the tool "${tool}" on MCP server "murage-memory"`],
@@ -244,7 +245,8 @@ it("rule 22: Fuigo's rotating alias binding line comes first, then the sentence"
   const alias = "murage-memory-0123456789abcdef0123";
   const out = renderMurageTurn({ threadId: "t", text: "Hi.", threadRecall: true }, FUIGO_TOOL_SURFACE, { memory: alias, servers: [alias] }, "murage-memory");
   expect(out.text.startsWith(`For this turn only, the memory server is mounted as "${alias}"`)).toBe(true);
-  expect(out.text).toContain(`${THREAD_RECALL_LINE}\n\nHi.`);
+  // q1024-toolaudit: Fuigo calls MCP tools only through use_tool with a qualified tool_name, so the line names it that way
+  expect(out.text).toContain(`${THREAD_RECALL_LINE.replace("call thread_search", `call use_tool with tool_name "${alias}__thread_search"`).replace("thread_read opens", `use_tool with tool_name "${alias}__thread_read" opens`)}\n\nHi.`);
   expect(out.system ?? "").not.toContain(alias);
 });
 it("rule 19: openai-chat and boxagent surfaces carry no tools and no sentence", () => {

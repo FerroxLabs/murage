@@ -1,6 +1,14 @@
 {
  "sinks": [
   {
+   "file": "server/boot-writer-wait.ts",
+   "fn": "lowDiskStartExit",
+   "anchor": "writeSync(2,`${inspect(error)}\\n${line}\\n`)",
+   "kind": "fs-write",
+   "reason": "not-learning",
+   "review": "Fixed low-disk start diagnostic to stderr (fd 2) right before process.exit(74); the error's inspect text and a fixed line; no engine input."
+  },
+  {
    "file": "server/sentinel/io-meter.ts",
    "fn": "writeFileSync",
    "anchor": "fs.writeFileSync(file,data,options)",
@@ -3432,6 +3440,14 @@
    "reason": "not-learning"
   },
   {
+   "file": "server/tts/elevenlabs.ts",
+   "fn": "transcribe",
+   "anchor": "fetch",
+   "kind": "fetch",
+   "reason": "not-learning",
+   "review": "Producer owner: L5 voice; classification owner: learning-send-boundary. Owner-requested bounded audio only, using the server-side owner ElevenLabs key in xi-api-key. Exact https://api.elevenlabs.io/v1/speech-to-text recipient (HTTP loopback harness fixture allowed), redirects refused, 60s timeout. Multipart fields are file with a neutral container filename and allowlisted MIME, fixed scribe_v2 model_id, fixed false tag_audio_events and optional 2-3 letter language_code. No prompt, memory-derived content, chat text, local paths, caller endpoint or arbitrary metadata. Contract: server/tts/elevenlabs-upstream.test.ts; isolated upload: server/tts/elevenlabs-route.test.ts."
+  },
+  {
    "file": "server/tts/xai-speech.ts",
    "fn": "synthesize",
    "anchor": "fetch",
@@ -5812,6 +5828,14 @@
    "anchor": "request(support.mcpListMethod,{sessionId},timeoutMs)",
    "callee": "request",
    "reason": "not-learning"
+  },
+  {
+   "file": "server/drivers/acp/core.ts",
+   "fn": "finish",
+   "anchor": "request(toggle,{session_id:sessionId,server_name:name,enabled:true,...(digest?{digest}:{})},5_000)",
+   "callee": "request",
+   "reason": "not-learning",
+   "review": "Fuigo 1.0.47 held-server approval: the owner's Approve answer clears one held MCP server (server name and the digest the card showed); no turn text, memory or learning payload."
   },
   {
    "file": "server/drivers/acp/core.ts",

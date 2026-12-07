@@ -33,7 +33,7 @@ export type CommandRunner = (
 ) => Promise<{ stdout: string }>;
 
 // The Local VM installs Cua's PyPI wheel, not the npm/GitHub build the Linux and
-// Mac hosts bundle (0.55.0). PyPI publishes no cua-driver 0.55.0 wheel, so this pin
+// Mac hosts bundle (0.69.2). PyPI publishes no cua-driver 0.69.2 wheel (newest 0.68.0 on 2026-11-30), so this pin
 // cannot follow the host bundle; move it only to a published wheel, with both wheel
 // hashes, IMAGE_LAYER_VERSION and the serve/status/call readiness CLI checked together.
 export const CUA_DRIVER_VERSION = "0.20.0";
@@ -47,7 +47,7 @@ export const BASE_IMAGE = `${BASE_IMAGE_REPOSITORY}@${BASE_IMAGE_DIGEST}`;
 // Image and container labels below remain the authoritative compatibility
 // check, not the mutable tag.
 export const IMAGE_REPOSITORY = "localhost/murage/cua-local-vm";
-export const IMAGE_LAYER_VERSION = "5";
+export const IMAGE_LAYER_VERSION = "6";
 export const IMAGE_LAYER_LABEL = "com.murage.image-layer";
 export const IMAGE = `${IMAGE_REPOSITORY}:driver-${CUA_DRIVER_VERSION}-v${IMAGE_LAYER_VERSION}`;
 export const CONTAINER = "murage-computer";
@@ -173,10 +173,14 @@ RUN printf '%s\\n' \\
       '  name="$1"' \\
       '  source="$HOME/.config/$name"' \\
       '  target="$profiles/$name"' \\
-      '  if [ -d "$source" ] && [ ! -L "$source" ] && [ -z "$(find "$target" -mindepth 1 -print -quit)" ]; then' \\
-      '    cp -a "$source"/. "$target"/' \\
+      '  if [ -d "$source" ] && [ ! -L "$source" ] && [ "$(cd "$source" && pwd -P)" = "$(cd "$target" && pwd -P)" ]; then return 0; fi' \\
+      '  if [ -d "$source" ] && [ ! -L "$source" ]; then' \\
+      '    if [ ! -L "$target" ] && [ -z "$(find "$target" -mindepth 1 -print -quit)" ]; then cp -a "$source"/. "$target"/; fi' \\
+      '    if [ ! -L "$target" ] && diff -rq --no-dereference "$source" "$target" >/dev/null 2>&1; then rm -rf "$source"; else' \\
+      '      mkdir -p "$profiles/unmigrated"; mv "$source" "$profiles/unmigrated/$name-$(date +%s)"' \\
+      '    fi' \\
       '  fi' \\
-      '  rm -rf "$source"' \\
+      '  rm -f "$source"' \\
       '  ln -s "$target" "$source"' \\
       '}' \\
       'migrate_profile google-chrome' \\

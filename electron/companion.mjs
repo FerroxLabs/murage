@@ -11,6 +11,7 @@ import { withHideInherit } from "../shared/win-hide-child-process.mjs";
 // through here, which keeps the UI on one origin, avoids CORS, and means the
 // narrow list of things the renderer may ask for is written down in one
 // place rather than implied by whatever the control server happens to serve.
+import { controlOutcomeUncertain, removalStatusOf } from "./companion-removal.mjs";
 import { app, utilityProcess } from "electron";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
@@ -75,6 +76,15 @@ export const BROWSER_LOOPBACK_TARGET = `http://127.0.0.1:${BROWSER_PORT}`;
  * answer, and a shape that carried a port while nothing listened on it is the
  * kind of half-truth the renderer would have to learn to disbelieve. */
 const BROWSER_DOOR_OFF = null;
+
+/** How long a start waits for the sidecar to answer before it is stopped.
+ * A wall-clock budget, not a count of probes: a refused connection fails in
+ * milliseconds, so 40 probes were about 6 s of waiting, and the first boot
+ * after an update (new files scanned, catch-up running) took longer than that
+ * on a loaded machine. The child printed its banner, was stopped, and the
+ * launch retries each restarted the same slow boot. */
+export const COMPANION_READY_TIMEOUT_MS = 120_000;
+const COMPANION_READY_POLL_MS = 150;
 
 let proc = null;
 /** This launch's control-port token. Minted fresh for every sidecar start and
@@ -315,7 +325,7 @@ export function stopCompanion() {
 }
 
 /** startCompanion's body, run inside the transition queue. */
-async function start({ resourcesPath, harnessPort, companionToken, hostedUrl = null, remoteAccess = null, sidecarSeal = null, log }) {
+async function start({ resourcesPath, harnessPort, companionToken, hostedUrl = null, remoteAccess = null, sidecarSeal = null, log, readyTimeoutMs }) {
   if (proc) return companionState();
   lastError = null;
   const resolved = entryPoint(resourcesPath);
@@ -423,15 +433,21 @@ async function start({ resourcesPath, harnessPort, companionToken, hostedUrl = n
   procLifecycle = lifecycle;
   lastError = "the companion is starting";
   child.stdout?.on("data", (d) => log?.(`[companion] ${String(d).trimEnd()}`));
-  child.stderr?.on("data", (d) => log?.(`[companion err] ${String(d).trimEnd()}`));
+  let lastOutputLine = "";
+  child.stderr?.on("data", (d) => {
+    log?.(`[companion err] ${String(d).trimEnd()}`);
+    lastOutputLine = String(d).trim().split("\n").pop()?.slice(0, 200) ?? lastOutputLine;
+  });
 
   void recordSidecar(sidecarDir, { pid: child.pid, recoveryToken }, sidecarSeal).catch(() => {});
   if (companionToken) sendLaunchSecretParent(child, "MURAGE_COMPANION_TOKEN", companionToken);
   sendLaunchSecretParent(child, "MURAGE_COMPANION_CONTROL_TOKEN", controlToken);
   sendLaunchSecretParent(child, "MURAGE_COMPANION_RECOVERY_TOKEN", recoveryToken);
   let exited = false;
+  let exitCode = null;
   child.once("exit", (code) => {
     exited = true;
+    exitCode = code;
     // A non-zero exit before we saw it answer is the interesting case: the
     // usual cause is the port already being taken, and the sidecar's own
     // message says which one and why.
@@ -455,12 +471,17 @@ async function start({ resourcesPath, harnessPort, companionToken, hostedUrl = n
   // Wait for the control port rather than assuming the fork worked. Without
   // this the toggle would flip to "on" and the panel would then fail every
   // request, which reads as a broken app rather than a failed start.
-  for (let i = 0; i < 40; i++) {
+  const budgetMs = readyTimeoutMs ?? COMPANION_READY_TIMEOUT_MS;
+  const deadline = Date.now() + budgetMs;
+  // What the last probe was missing, so a timeout names its real reason.
+  let waitingFor;
+  while (Date.now() < deadline) {
     if (exited || lifecycle.failed) {
       await stop().catch(() => {});
-      lastError = "the companion could not start. Check the log";
+      lastError = `the companion could not start (${exited ? `it exited with code ${exitCode ?? "unknown"}` : "its process failed"}${lastOutputLine ? `: ${lastOutputLine}` : ""}). Check the log`;
       return companionState();
     }
+    waitingFor = "its control port was not answering";
     try {
       const state = await control("GET", "/state");
       // An answer on the control port proves something is listening there,
@@ -477,6 +498,7 @@ async function start({ resourcesPath, harnessPort, companionToken, hostedUrl = n
         throw new Error("child pid unavailable");
       }
       const target = { pid: child.pid, socketPath: allocatedOrigin.socketPath };
+      waitingFor = "its private origin was not answering health checks";
       if (!(await companionOriginHealth(target))) throw new Error("private origin not ready");
       if (lifecycle.exited || lifecycle.failed) throw new Error("owned companion exited");
       proc = child;
@@ -495,11 +517,11 @@ async function start({ resourcesPath, harnessPort, companionToken, hostedUrl = n
         lastError = `port ${CONTROL_PORT} is already serving another companion. Stop it and try again`;
         return companionState();
       }
-      await new Promise((r) => setTimeout(r, 150));
+      await new Promise((r) => setTimeout(r, COMPANION_READY_POLL_MS));
     }
   }
   await stop().catch(() => {});
-  lastError = "the companion did not come up in time";
+  lastError = `the companion did not come up in time (${waitingFor} after ${Math.round(budgetMs / 1000)}s)`;
   return companionState();
 }
 
@@ -668,13 +690,24 @@ export async function companionPairing(open, expectedToken) {
   }
 }
 
-/** Unpair one device. Ignores an id the renderer should not have sent. */
+/** Unpair one device. Ignores an id the renderer should not have sent. The answer is the state plus `removal`: the recorded steps, `uncertain` when
+ * the request may have landed without a reply (P3). */
 export async function companionRevoke(deviceId) {
   if (!proc) return companionState();
   // the id came from the renderer, so it does not get to shape a path
   if (!/^[\w-]{1,64}$/.test(String(deviceId ?? ""))) return companionState();
-  await control("DELETE", `/devices/${deviceId}`).catch(() => {});
-  return companionState();
+  let recorded = null, uncertain = false;
+  try { recorded = (await control("DELETE", `/devices/${deviceId}`))?.removal ?? null; }
+  catch (error) { uncertain = controlOutcomeUncertain(error); }
+  return { ...(await companionState()), removal: removalStatusOf(recorded, { uncertain }) };
+}
+
+/** Check again: the recorded removal of one device, read only. Still answers once the device row is gone. */
+export async function companionRemovalStatus(deviceId) {
+  if (!proc) return removalStatusOf(null, { uncertain: true });
+  if (!/^[\w-]{1,64}$/.test(String(deviceId ?? ""))) return removalStatusOf(null);
+  try { return removalStatusOf(await control("GET", `/devices/${deviceId}/removal`)); }
+  catch (error) { return removalStatusOf(null, { uncertain: controlOutcomeUncertain(error) }); }
 }
 
 /** Switch share and ask on or off for one paired phone. Off waits for Murage to acknowledge before the state says so. */

@@ -35,7 +35,7 @@ const session = (db: DatabaseSync, id: string) =>
 it("v12-fresh: a new file is v12 with the door epoch key at the lsn counter, the door_epoch column and the allocator", () => {
   const db = open();
   try {
-    expect(MEMORY_SCHEMA_VERSION).toBe(14);
+    expect(MEMORY_SCHEMA_VERSION).toBe(15); // the single-owner bump tripwire: 1.0.24 warm is v15 on the shared 1.0.23 v14
     expect(version(db)).toBe(MEMORY_SCHEMA_VERSION);
     expect(meta(db).reader_door_epoch).toBe(next(db));
     expect(sqlOf(db, "memory_session_lineage")).toContain("door_epoch INTEGER");

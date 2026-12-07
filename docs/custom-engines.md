@@ -3,9 +3,11 @@
 ## Local models (Ollama, LM Studio, llama.cpp, vLLM, SGLang)
 
 Local servers already do tool calling. Murage uses them through engines that
-already run tools (Fuigo, Pi, OpenCode, Qwen, Hermes, Droid, Kimi and, when the
+already run tools (Fuigo, OpenCode, Qwen, Hermes, Droid, Kimi and, when the
 server supports it, Codex and Claude Code), so a bot on a local model can use
 files, agents, memory, computers and connected apps just like a cloud bot.
+Pi runs a local model with its own file and shell tools only: Murage does not
+mount its agents, memory, computer, phone or app tools on Pi.
 
 **Settings → Models → Local models** is the one place to manage them.
 
@@ -71,7 +73,7 @@ calling. Use `q8_0`.
 
 The built-in `openai-compat` driver (and the Grok API driver) talks to any
 OpenAI-compatible endpoint, hosted or local, and since 1.0.9 it runs tools on
-every model, local ones included. A bot on it gets the same Murage tools a pi
+every model, local ones included. A bot on it gets the same Murage tools a Fuigo
 bot gets: memory and recall, asking other bots, your phone, connected apps and
 your own MCP servers, each call through your normal approvals. It has no shell
 or file tools of its own; for those on a local model, pick an agent engine such

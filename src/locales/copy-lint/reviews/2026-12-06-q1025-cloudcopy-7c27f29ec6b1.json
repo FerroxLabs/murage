@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "q1025cloudcopy-copyrev",
+    "account": "claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 q1025-cloudcopy Cloud home disk line in 8 languages (not its author)"
+  },
+  "author": "claude-opus-5-5",
+  "date": "2026-12-06",
+  "base": "667b31e785",
+  "scope": "1.0.25 q1025-cloudcopy: the Cloud home read-only disk line (MAIN-RULING 2026-12-06T17:52:12Z (1))",
+  "strings": {
+    "en:ux.l2b.disk.readOnlyCloud": {
+      "text": "Your disk is almost full. Chats are read-only. Free some space, then press Fix it on your Murage Cloud page.",
+      "en": "Your disk is almost full. Chats are read-only. Free some space, then press Fix it on your Murage Cloud page.",
+      "verdict": "pass",
+      "note": "Matches the approved ruling text exactly; same first two sentences as ux.l2b.disk.readOnly; plain, no promise of automatic work."
+    },
+    "de:ux.l2b.disk.readOnlyCloud": {
+      "text": "Dein Speicherplatz ist fast voll. Chats sind schreibgeschützt. Gib etwas Platz frei und drücke dann auf deiner Murage Cloud-Seite auf Fix it.",
+      "en": "Your disk is almost full. Chats are read-only. Free some space, then press Fix it on your Murage Cloud page.",
+      "verdict": "pass",
+      "note": "Faithful; du register and first two sentences identical to the de readOnly line; 'Fix it' and 'Murage Cloud' verbatim; 'drücke ... auf Fix it' parallels the pack's 'tippe dann auf Erneut versuchen' button style. 'Murage Cloud-Seite' is the usual product-name compound; double 'auf' is slightly heavy but grammatical and clear."
+    },
+    "es:ux.l2b.disk.readOnlyCloud": {
+      "text": "Tu disco está casi lleno. Los chats son de solo lectura. Libera espacio y pulsa Fix it en tu página de Murage Cloud.",
+      "en": "Your disk is almost full. Chats are read-only. Free some space, then press Fix it on your Murage Cloud page.",
+      "verdict": "pass",
+      "note": "Faithful; tú register and 'Libera espacio y ...' structure match the es readOnly line; 'pulsa Fix it' reads clearly as a button; names verbatim."
+    },
+    "fr:ux.l2b.disk.readOnlyCloud": {
+      "text": "Ton disque est presque plein. Les chats sont en lecture seule. Libère de l’espace, puis appuie sur Fix it sur ta page Murage Cloud.",
+      "en": "Your disk is almost full. Chats are read-only. Free some space, then press Fix it on your Murage Cloud page.",
+      "verdict": "pass",
+      "note": "Faithful; tu register, 'Libère de l’espace, puis ...' and typographic apostrophe match the fr readOnly line; 'appuie sur Fix it sur ta page Murage Cloud' is clear; names verbatim."
+    },
+    "hi:ux.l2b.disk.readOnlyCloud": {
+      "text": "आपकी डिस्क लगभग भर गई है। चैट केवल पढ़ने के लिए हैं। कुछ जगह खाली करें, फिर अपने Murage Cloud पेज पर Fix it दबाएँ।",
+      "en": "Your disk is almost full. Chats are read-only. Free some space, then press Fix it on your Murage Cloud page.",
+      "verdict": "pass",
+      "note": "Faithful; आप register and sentence frame identical to the hi readOnly line; 'Fix it दबाएँ' follows the pack's 'X दबाएँ' button pattern; names verbatim."
+    },
+    "ja:ux.l2b.disk.readOnlyCloud": {
+      "text": "ディスクの空き容量がほとんどありません。チャットは読み取り専用です。空き容量を増やしてから、Murage Cloudのページで「Fix it」を押してください。",
+      "en": "Your disk is almost full. Chats are read-only. Free some space, then press Fix it on your Murage Cloud page.",
+      "verdict": "pass",
+      "note": "Faithful and polite ください form as in the ja readOnly line; 「Fix it」 brackets make the button explicit (pack uses 「」 for UI labels); 'Murage Cloudのページ' spacing matches the disk line's 'Murageを'; omitting 'your' is natural Japanese."
+    },
+    "pt-br:ux.l2b.disk.readOnlyCloud": {
+      "text": "Seu disco está quase cheio. Os chats estão somente para leitura. Libere espaço e pressione Fix it na sua página do Murage Cloud.",
+      "en": "Your disk is almost full. Chats are read-only. Free some space, then press Fix it on your Murage Cloud page.",
+      "verdict": "pass",
+      "note": "Faithful; você register and 'Libere espaço e ...' structure match the pt-br readOnly line; 'pressione Fix it' matches pack button verbs; 'do Murage Cloud' article matches 'o Murage Cloud' in cloudConnect.notLive."
+    },
+    "zh:ux.l2b.disk.readOnlyCloud": {
+      "text": "你的磁盘快满了。聊天为只读。请释放一些空间，然后在你的 Murage Cloud 页面上按 Fix it。",
+      "en": "Your disk is almost full. Chats are read-only. Free some space, then press Fix it on your Murage Cloud page.",
+      "verdict": "pass",
+      "note": "Faithful; 你 register and first two sentences identical to the zh readOnly line; spacing around Latin names matches pack; '按 Fix it' mirrors 'press' and the pack's '按 Escape' style; clear as a button."
+    }
+  },
+  "files": {}
+}

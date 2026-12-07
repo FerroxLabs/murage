@@ -18,7 +18,12 @@ import { isReservedBotId, CANARY_BROWSER_ID } from "../shared/bot-identity.ts";
 import { writeInstallationArchive } from "./installation-archive.ts";
 import { prepareInstallationRestore as prepareOfflineRestore } from "./installation-restore-preparation.ts";
 import { initializeMessageTables } from "./message-tables.ts";
-import { stopSearchIndex, trigramQuery } from "./message-search-index.ts";
+/** The 1.0.1 archive's trigram MATCH text (as message-search-index.ts built it before 1.0.25 removed the index). */
+const trigramQuery = (needle: string): string => {
+  const points = [...needle.toLowerCase()], grams = new Set<string>();
+  for (let i = 0; i + 3 <= points.length && grams.size < 16; i++) grams.add(points.slice(i, i + 3).join(""));
+  return [...grams].map(gram => `"${gram.replace(/"/g, '""')}"`).join(" AND ");
+};
 import { initializeImageOperations } from "./image-operations-schema.ts";
 import { migrateMemorySchema } from "./memory/schema.ts";
 import { initializeTeamIdentityTables } from "./team-identities.ts";
@@ -29,6 +34,7 @@ import { completeRequest, insertRoomRequest, markRequestDispatched } from "./roo
 import { assertRestoreReviewed, RESTORE_REVIEW_FILE } from "../electron/restore-review.mjs";
 import { restoredConnectionProfile } from "../electron/restored-connections.mjs";
 import { removeTempDirSync } from "./testing/cleanup.ts";
+import { configSourcesPersistence, listSourceCells, SourceCellStore } from "./engine-setup-readers/source-cells.ts";
 
 beforeEach(() => servingDatabase.closeDatabase());
 async function prepareInstallationRestore(...args: Parameters<typeof prepareOfflineRestore>) {
@@ -44,13 +50,13 @@ async function prepareInstallationRestore(...args: Parameters<typeof prepareOffl
 }
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) removeTempDirSync(root); });
-async function fixture(customize?: { bot?: Record<string, unknown>; group?: Record<string, unknown>; db?: (db: DatabaseSync) => void; withoutLegacyQueueFile?: boolean }) {
+async function fixture(customize?: { bot?: Record<string, unknown>; group?: Record<string, unknown>; db?: (db: DatabaseSync) => void; withoutLegacyQueueFile?: boolean; config?: Record<string, unknown> }) {
   const root = mkdtempSync(join(tmpdir(), "murage-restore-preparation-"));
   roots.push(root);
   const data = join(root, "source");
   mkdirSync(data);
   const put = (path: string, value: unknown) => { mkdirSync(dirname(join(data, path)), { recursive: true }); writeFileSync(join(data, path), JSON.stringify(value)); };
-  put("config.json", { instances: { fake: { driver: "claudeAgent", enabled: true, config: { cli: "must-not-run" } } }, features: { browser: true, skillRecorder: true } });
+  put("config.json", { instances: { fake: { driver: "claudeAgent", enabled: true, config: { cli: "must-not-run" } } }, features: { browser: true, skillRecorder: true }, ...customize?.config });
   put("bots.json", [{ id: "bot", threadId: "thread", name: "Preserved bot", autoApprove: true, autoReview: "enforce", alwaysAllow: ["Bash:sh"], computer: "cloud", autoStartVps: true, browser: true, useMyChrome: true, browserTransport: "extension", browserExtensionProfileId: "profile_1", composio: true, busy: true, resumePolicies: { engine: { root: "/old", sha256: "hash" } }, replayPending: { engine: { cursor: "kept" } }, tasks: [{ threadId: "thread", title: "Keep me", autoApprove: true, alwaysAllow: ["Bash:sh"], resumePolicies: { engine: { root: "/old", sha256: "hash" } }, replayPending: { engine: { cursor: "kept" } }, resumeSeals: { engine: { cursor: "kept", generation: 1 } }, resumeCursors: { old: "cursor" } }], ...customize?.bot }]);
   put("groups.json", [{ id: "room", threadId: "room-thread", name: "Room", memberIds: ["bot"], working: true, busyBotId: "bot", ...customize?.group }]);
   const run = { routineId: "routine", routineName: "Routine", botId: "bot", target: "bot", runOn: "ember", scheduledFor: 1, manual: true, createdAt: 1 };
@@ -424,7 +430,7 @@ it.each([0, 1])("T-GONE: restore removes packs with %i pending handoffs; kills m
   const f = await fixture({ withoutLegacyQueueFile: true, db: db => {
     queueRows(db, pending);
     initializeDelegationPacks(db);
-    db.prepare("INSERT INTO delegation_packs VALUES('pack','q-0','thread','bot','peer','target','[\"terminal\"]','[]',1,1)").run();
+    db.prepare("INSERT INTO delegation_packs(id,delegation_id,source_thread_id,source_bot_id,target_bot_id,destination_thread_id,refs,prepared,cut_at,created_at) VALUES('pack','q-0','thread','bot','peer','target','[\"terminal\"]','[]',1,1)").run();
   } });
   const source = new DatabaseSync(join(f.data, "messages.db"), { readOnly: true });
   try { expect(source.prepare("SELECT count(*) AS n FROM delegation_packs").get()?.n).toBe(1); } finally { source.close(); }
@@ -571,7 +577,6 @@ it.each(["absent tables", "absent singleton", "existing singleton"].flatMap(shap
   mkdirSync(DATA_DIR, { recursive: true });
   const serving = servingDatabase.database(), servingGen = readChatsGen(serving), send = vi.fn();
   // 5d5a791f19 starts an independent search reset transaction on this handle. Join it before spying on restore.
-  expect(await stopSearchIndex()).toBe(true);
   const dispose = registerChatsGenPublisher(serving, send);
   const servingExec = vi.spyOn(serving, "exec");
   const accessor = vi.spyOn(servingDatabase, "database");
@@ -809,3 +814,18 @@ it("R1 golden: the desktop prepared state (tree, database rows and review notes)
   if (R1_DESKTOP_GOLDEN === "PENDING") throw new Error(`R1 golden not captured yet: ${hash}`);
   expect(hash).toBe(R1_DESKTOP_GOLDEN);
 }, 60_000);
+
+// F5n (Q-K5) W15, C-K5 pin: the real restore rewrite never carries the other-app source cells (engineSetup.sources), so a restored ON
+// cell is never read without a fresh opt-in. GREEN on base by design (a pin); any later edit of the allowlist must keep it GREEN.
+it("W15 a restore never carries engineSetup.sources: ON cells at epoch 7 in the archive come back absent (OFF)", async () => {
+  const f = await fixture({ config: { engineSetup: { sources: { src_aaaaaaaaaaaaaaaaaaaaaaaa: { optIn: true, epoch: 7 } } } } });
+  const result = await prepareInstallationRestore(f.archive, f.root);
+  const written = JSON.parse(readFileSync(join(result.stateDirectory, "config.json"), "utf8"));
+  expect(written.engineSetup?.sources).toBeUndefined(); // W15-pin
+  // The restored config, as the real rewrite wrote it, is what the server boots on: every cell OFF, and the next opt-in starts at epoch 1.
+  const store = new SourceCellStore(configSourcesPersistence(() => written, () => undefined));
+  const cells = listSourceCells({ home: f.root, platform: "darwin", dataDir: join(f.root, "data") });
+  expect(cells.every((cell) => !store.isOn(cell.cellId) && store.epoch(cell.cellId) === 0)).toBe(true);
+  const cursor = cells.find((cell) => cell.sourceKind === "cursor")!;
+  expect(store.setOptIn(cells, "cursor", cursor.cellId, true)).toEqual({ status: 200, optIn: true, epoch: 1 }); // W15-epoch
+});

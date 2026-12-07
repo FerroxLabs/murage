@@ -40,7 +40,9 @@ electron/window-state.test.mjs	extended
 scripts/action-guard-sample.test.mjs	extended
 scripts/b25-measure.test.mjs	extended
 scripts/backup-offsite-platforms.test.mjs	extended
+scripts/browser-engine-staged-version.test.mjs	extended
 scripts/browser-extension-chromereal-worker.test.mjs	extended
+scripts/browser-extension-indicator-1024.test.mjs	extended
 scripts/browser-extension-lifecycle.test.mjs	extended
 scripts/browser-extension-locales.test.mjs	extended
 scripts/browser-extension-presence.test.mjs	extended
@@ -76,6 +78,8 @@ scripts/library-packages-branding.test.mjs	delete (pending review; runs here unt
 scripts/mac-minos-report.test.mjs	extended
 scripts/mainstream-profiles.test.mjs	extended
 scripts/model-vision-table.test.mjs	delete (pending review; runs here until then)
+scripts/cloudflared-staged-floor.test.mjs	extended
+server/cloud-home/cloudflared-image-install.test.ts	extended
 scripts/prepare-cloudflared.test.mjs	extended
 scripts/release-gepa-receipts.test.mjs	extended
 scripts/run-isolated-human-specs.test.mjs	extended
@@ -149,6 +153,7 @@ server/browser-extension-round5.test.ts	delete (pending review; runs here until 
 server/browser-extension-snapshot.test.ts	extended
 server/browser-floor-recipients.test.ts	extended
 server/browser-is-the-place.test.ts	extended
+server/browser-legacy-close-native.test.ts	nightly (real pinned engine: needs the MURAGE_BROWSER_ENGINE_FIXTURE_CACHE fixture cache; skips without it; native macOS/Windows rows run by MAIN)
 server/browser-macos-pinned-assets.test.ts	nightly (real pinned browser assets: needs network or the MURAGE_PIN_FIXTURE_DIR fixture cache; network-free gate lanes leave it out)
 server/browser-native-relay.test.ts	extended
 server/browser-native-relay.respawn.test.ts	extended
@@ -253,6 +258,7 @@ server/drivers/acp/mcp-listed-wait.test.ts	extended
 server/drivers/acp/murage-surface.test.ts	extended
 server/drivers/acp/opencode-go.test.ts	extended
 server/drivers/acp/opencode-scope-config.test.ts	extended
+server/drivers/acp/opencode-quiet-real.test.ts	extended
 server/drivers/acp/reasoning-replay.test.ts	extended
 server/drivers/acp/subagents.test.ts	extended
 server/drivers/acp/version-probe.test.ts	extended
@@ -334,6 +340,7 @@ server/full-access-steps.test.ts	extended
 server/generated-image.test.ts	extended
 server/gepa-bundle-admission.test.ts	extended
 server/gepa-worker.test.ts	extended
+server/gh22-slow-connector-start.test.ts	extended
 server/git-remote-hosts.test.ts	extended
 server/goal-envelope-v2.test.ts	extended
 server/goal-wait-polish.test.ts	extended
@@ -395,6 +402,7 @@ server/library-template-skills.test.ts	extended
 server/link-removal.electron.test.ts	extended
 server/link-removal.native.test.ts	extended
 server/local-models.test.ts	extended
+server/local-server-probe-cloud.test.ts	extended
 server/local-setup-failure.test.ts	extended
 server/local-tool-probe.test.ts	extended
 server/local-vm-idle.test.ts	extended
@@ -491,6 +499,7 @@ server/memory/long-writer-brackets.test.ts	extended
 server/memory/memory-perf.test.ts	extended
 server/memory/memory-turn-e2e.perf.test.ts	extended
 server/memory/migration-timing.test.ts	extended
+server/memory/ml-pair-1024.test.ts	extended
 server/memory/model-adoption.test.ts	extended
 server/memory/msearch-live.perf.test.ts	extended
 server/memory/msearch-r3.perf.test.ts	extended
@@ -614,8 +623,6 @@ server/memory/worker-wasm-respawn.test.ts	extended
 server/memory/writetime-live-differential.test.ts	extended
 server/memory/xthread-judge-bounds.test.ts	extended
 server/message-search-bounded.test.ts	extended
-server/message-search-fill-scale.test.ts	extended
-server/message-search-index.test.ts	extended
 server/mobile-presence.test.ts	extended
 server/mobile-push-computer-stepup.test.ts	extended
 server/mobile-push-hooks.test.ts	extended
@@ -1024,6 +1031,7 @@ src/components/LocalComputerAutoWarning.test.ts	extended
 src/components/LocalModelsSettings.test.ts	extended
 src/components/MarkdownEditor.test.ts	extended
 src/components/McpServersPanel.test.ts	extended
+src/components/McpServersPanel.translated.test.ts	Finishing the MCP list load after browser translation renders the saved servers.
 src/components/McpSignInCard.test.ts	extended
 src/components/MemoryEvolutionControls.test.ts	extended
 src/components/MemoryLearningControls.test.ts	extended
@@ -1548,7 +1556,10 @@ server/boot-settle-109.crash.test.ts	extended
 server/boot-step-callers.test.ts	extended
 server/boot-steps-declared.test.ts	extended
 server/low-disk-classify.test.ts	extended
+server/low-disk-load-order.test.ts	extended
 server/low-disk-repro.test.ts	extended
+server/low-disk-restarters.test.ts	extended
+server/low-disk-sites.test.ts	extended
 server/low-disk-start.test.ts	extended
 server/low-disk-strict.test.ts	extended
 server/wal-disk-recovery-1021.test.ts	extended
@@ -1563,6 +1574,9 @@ server/team-identities-switch.test.ts	extended
 server/testing/strict-fs.test.ts	extended
 server/venue-recover-composed.test.ts	extended
 src/components/Inbox.disk.test.tsx	extended
+src/components/needs-badge-resolve.test.tsx	extended
+server/bot-suggestion-inbox-changed.test.ts	extended
+server/memory/review-inbox-changed.test.ts	extended
 src/locales/disk-copy.test.ts	extended
 src/state/send-delivery.disk.test.ts	extended
 server/routine-link-restore-compat.test.ts	Real encrypted backup with the predecessor routine trigger restores and installs the guard (WIP RED witness b0d51cb5ec; extended until its owner proves GREEN)
@@ -1574,6 +1588,8 @@ server/browser-fresh-tab-1020.real-chrome.test.ts	extended
 server/browser-tab-gone-1021.test.ts	extended
 src/components/backup-switch.test.ts	extended
 server/drivers/browserroot-1020-packaged.test.ts
+server/skills-v10-timing.test.ts	skills query p95 150 ms at 2,262 and 400 ms at 10,000 generated skills
+server/team-delete-admission.test.ts	extended
 server/phone-calls/d5-migration.test.ts	D5 phone storage bounds legacy backfill and indexed call, retention and analysis work
 server/phone-calls/d5-migration-boot.test.ts	D5 booted server resumes a crashed phone migration at its committed cursor
 src/components/handoff-chip-polish.test.ts	extended
@@ -1587,14 +1603,21 @@ server/memory/mem-strict-1022-pip.test.ts	extended
 server/memory/pip-split-1022.test.ts	extended
 server/memory/mem-strict-1022-sites.test.ts	extended
 server/memory/mem-strict-1022-recall-dispatch.test.ts	extended
+server/drivers/acp/c22-owner-connector-pool.test.ts	extended
 server/drivers/acp/warm-acp-retire-1022.test.ts	extended
 server/cloud-home/engine-signin-isolation.test.ts	extended
 server/provider-selection-plan-refused-api.test.ts	extended
+server/drivers/alias-ask-dispatch-real-1023.test.ts	F11-V3 W11 on the real vendor Claude and Codex CLIs (set MURAGE_REAL_CLI_DIR): the model's plain-name app call is filed as the execute call, allowed, and the CLI's own MCP client runs it
+server/tts/elevenlabs-route.test.ts	extended
+server/tts/elevenlabs-upstream.test.ts	extended
+src/components/push-to-talk-eleven.test.ts	extended
 server/limit-refusal-3102-server.test.ts	extended
 src/lib/mcp-cloud-connect.test.ts	extended
 src/lib/mcp-cloud-connect-browser.test.ts	extended
 src/components/McpConnectBrowser.dom.test.ts	extended
 src/components/McpConnectSettingsFreshCode.dom.test.ts	extended
+server/steer-unread-7a-e2e.test.ts	extended
+src/components/PhoneSetupFlow.pairing-code.test.ts	extended
 server/ctxrev-fresh-chat-1020.test.ts
 server/winfu-cold-mount-start-1022.test.ts
 server/drivers/acp/mcpgate-op-1021.test.ts
@@ -1621,6 +1644,88 @@ server/memory/controller-checkpoint-idle-1022.test.ts	extended
 server/memory/controller-checkpoint-wait-1022.test.ts	extended
 server/upgrade-catchup-accept-1022.test.ts	extended
 server/winfu-fresh-fuigo-memory-1022.test.ts	extended
+server/heldrest-revoke-room-1022.test.ts	extended
+server/heldrest-revoke-room-mode-1022.test.ts	extended
+server/heldrest-revoke-floor-mode-1022.test.ts	extended
+server/memory/startmem-open-1022.test.ts	extended
+server/paynl-nolimits-realbrowser-1024.test.ts	extended
+src/components/ComputerPanelCuFind.test.ts	extended
 server/owner-mask-1023.test.ts	extended
+server/owner-mask-boot-1024.test.ts	extended
 server/memory/worker-import-cycle.test.ts	extended
 server/owner-show-1023.test.ts	extended
+server/r1redact-shared-read-http.test.ts	extended
+tests/settings-v10/fixture-checks.test.ts	Settings mockup consistency and accessibility checks
+tests/settings-v10/fixture-mutants.test.ts	Settings mockup fixture and HTML validator mutants
+tests/settings-v10/q2-script.test.ts	Settings mockup task routes and search outcomes
+server/pay-press-guard-realbrowser-1024.test.ts	extended
+scripts/browser-extension-pay-hold-realbrowser-1024.test.mjs	extended
+src/components/MemoryIntegrityStrip.once.test.ts	extended
+server/memory/revocation-quiet-turnpolish.test.ts	extended
+server/drivers/process-parents-win.test.ts	extended
+server/owner-maskfix-1024.test.ts	extended
+server/email/event-reader-gate.test.ts	extended
+server/routine-owner-elsewhere-1024-api.test.ts	extended
+server/routine-held-reason-1024.test.ts	extended
+server/memory/recent-brief.test.ts	extended
+server/recent-brief-turn-api.test.ts	extended
+server/memory/memsearch-rank-withheld-1024.test.ts	extended
+server/memory/memsearch-step-loop-1024.test.ts	extended
+server/chatrecall-earlier-1024.test.ts	extended
+server/longchat-heap-1024-api.test.ts	extended
+server/memsearch-coverage-booted-1024-api.test.ts	extended	coverageComplete half of MAIN-RULING memroot (3) through a started server and the real local model (skipped without a model copy; q1024-memsearch)
+server/memory/memsearch-reply-size-1024.test.ts	extended
+server/memory/memrows-1024.test.ts	extended
+server/memory/mempause-write-sites-1024.test.ts	extended
+server/mempause-helper-keep-1024-api.test.ts	extended
+server/memory/mempause-controller-1024.test.ts	extended
+server/memrows-fresh-save-1024-api.test.ts	extended
+server/memfinal-1024-api.test.ts	extended
+electron/companion-slowstart.test.mjs	extended
+scripts/restic-staged-version.test.mjs	extended
+scripts/cua-driver-bump-1024.test.mjs	nightly (real cua-driver 0.69.2 release archives: needs network or the MURAGE_PIN_FIXTURE_DIR fixture cache, and libX11/libXi/libxkbcommon for the staged --version check; network-free gate lanes leave it out)
+server/toolgaps2-1024-api.test.ts	extended
+scripts/readme-facts.test.mjs	extended
+server/owner-display-1024.test.ts	extended
+src/state/stream-region-1024.test.ts	extended
+server/memforget2-phrase-1025-api.test.ts	extended	M2 WF1 real server: a phrase forget leaves no copy in any table, column or raw byte of the data dir; sibling stays (RED until the M2 forget lands; moves to gate when GREEN)
+server/memforget2-pack-door-1025-api.test.ts	extended	M2 pause door, real server: a delegated job dispatched in off/paused/capture gets its message and none of the lent source-chat lines (memory-on control)
+server/memforget2-prompt-door-1025-api.test.ts	extended	M2 prompt door, real server: in off/paused/capture the direct and room turns carry no MEMORY.md notebook, lessons or working context (memory-on control)
+src/components/memforget2-paused-line-1025.test.ts	extended	M2 Settings line (MAIN-RULING 2026-11-28T22:44:58Z): the rendered Memory page says paused memory is paused for new messages, in the overview line and the mode card (memory-on control)
+src/components/MemorySettings.flux-thread-forgotten-1025.test.ts	extended
+scripts/msvc-cold-environment.test.mjs	nightly (whole file: each row waits out a 65 s cold developer environment; Windows build timeouts, run 46928814695)
+server/room-setup-settle-lock-1025-api.test.ts	extended	q1025-settlecrash SC1 real server: a write lock held during a room turn setup never ends the server; the room-setup catch waits out the lock in the owner write line, then writes the setup-failed settlement and the failure card
+server/owner-send-speech-recovery-bot-1025-api.test.ts	extended	q1025-relprep BR1/BR2 real server: a 1:1 owner send that meets the thread speech recovering after a Stop under a held write lock is accepted and stored once (bot route, MAIN-RULING :14460)
+server/release-busy-final-reply-1025-api.test.ts	extended	q1025-releasebusy RB1-RB3 real server: A final HTTP reply whose release meets another writer lock waits it out, answers busy or the revoked denial, and the server keeps serving
+server/engine-write-lock-1025-api.test.ts	extended	q1025-releasebusy EW1 real server: a write lock that lands before the engine stdin write callback never ends the server; the callback records wait in the owner write line and the send is submitted before it is settled
+server/engine-write-lock-acp-1025-api.test.ts	extended	q1025-cut1 EW2 real server, fuigoAgent over the fake ACP engine: a write lock between the ACP submission fence and the prompt write attempt link (directAttemptWrite) never ends the server; the turn finishes or ends with a failed line the owner sees
+server/review-publication-lock-1025-api.test.ts	extended	q1025-releasebusy RP1 real server: a write lock when a review wait for its card saved file ends never ends the server; a start that meets it ends as the pump ends one and its finish waits in the owner write line
+server/card-pump-lock-1025-api.test.ts	extended	q1025-releasebusy CP1-CP4 real server: a write lock met by the room pump (card refusal, card dispatch, a failed start), or the budget check after a run, never ends the server; the pump looks again after the lock, a failed start ends failed, the budget is paused on the next pass
+server/boot-writer-wait-1025.test.ts	extended	q1025-bootlock W-BOOTSTART real server: a start under another writer's lock on messages.db waits once before its first write and comes up; a hold past 120 s ends the start with a plain message and exit 1
+server/email/boot-wait-budget-1025.test.ts	extended	q1025-bootlock BOOTWAIT one boot lock budget, clean exit, bots.json kept on COMMIT timeout (real writer processes, ~4 min)
+server/boot-double-fault-restart-1025.test.ts	extended	q1025-bootlockF BOOTWAIT-5 COMMIT timeout + failed undo on a spawned index.ts, real restart, grant through PATCH /api/bots (~3 min)
+server/email/restore-recovery-boot-lock-1025.test.ts	extended	q1025-bootlock RJ restore-job boot recovery on the one boot budget + clean exit, never stuck (real restore + writer processes, ~2.5 min)
+server/boot-wait-steps-1025.test.ts	extended	q1025-bootlock H3/H5/H7 + q1025-cut3 CUT3-W rows A/C another program's lock on one named boot step: counter, post-checkpoint writes, marker step, send recovery (real spawned server, ~1 min)
+server/roomsend6c-wake-steer-api.test.ts	extended	roomsend6 A1 real server witness: a card continuation (asker wake) whose setup fails never sends the earlier turn's delivered steer again
+server/roomsend6c-wake-steer-retry-api.test.ts	extended	q1025-steerdup A1-R real server witness: a card continuation whose re-prepared setup fails never sends the earlier turn's delivered steer again
+server/roomsend8-edit-steer-api.test.ts	extended	roomsend8 item 1 real server witness: a steer recorded after its turn ended is never put back or sent again by a later edit turn whose setup fails
+server/bootcounter-1025.test.ts	extended	q1025-bootcounter W-A4/W-A4b a spent boot budget skips the open-turns counter wait, a free file still counts (real spawned server, ~25 s)
+src/components/ComputerPanelAllow.dom.test.ts	extended
+src/components/UnifiedBrowserPanel.routeline.dom.test.ts	extended
+server/drivers/claude-routinemount-1025.test.ts	extended
+server/memory/forgetkill-1025.test.ts	extended	q1025-forgetkill owner Forget killed at each commit, real index.ts start: no forgotten words in memory tables, payloads or memory-index.db (real spawned server)
+server/memory/forgetkill-restore-1025.test.ts	extended	q1025-forgetkill learned record + restore of a pre-Forget backup keep no forgotten source words outside the chat line
+server/memory/forgetblank-1025.test.ts	extended	q1025-forgetblank an owner source Forget through POST /api/memory/action on the booted server, killed after each commit, real server start with the owner back: no memory_source_versions payload keeps the words
+server/memory/forgetblank-record-1025.test.ts	extended	q1025-forgetblank an owner record Forget through POST /api/memory/action on the booted server blanks every supporting source revision payload and its bring-in copies (server's own runner)
+server/memory/forgetblank-restore-1025.test.ts	extended	q1025-forgetblank a pre-Forget backup (Forgets via POST /api/memory/action on the booted server) restored through mergeDestinationMemoryDeletions brings no forgotten source payload back
+server/memory/forgetsimple-1025.test.ts	extended	q1025-forgetblank Forget leaves bot notebooks, the start deletes left owed rows without reading notebooks, an ended project copy shows no evidence, Forget copy (MAIN :17234)
+server/memory/forgetwit-1025.test.ts	extended	q1025-forgetwit TEST-ONLY rows (MAIN :17422), EXPECTED RED until q1025-forgetblank ports fd-forgetsimple4: after an owner Forget through POST /api/memory/action on the booted server no reader (waiting sources, inspect of archived/edited duplicates and project copies, list, search) shows the words
+server/forgetwit-project-1025.test.ts	extended	q1025-forgetwit TEST-ONLY rows (MAIN :17422), EXPECTED RED until q1025-forgetblank ports fd-forgetsimple4: after an owner Forget of a project-room message through POST /api/memory/action the project overview, brief versions and a restored pre-Forget backup show none of its words
+server/memory/forgetbrief-1025.test.ts	extended	q1025-forgetblank r14 (MAIN :17424, fd-forgetsimple4-ARB Astra 5 / F2, MAIN :17419 A3): after an owner Forget on the booted server no project brief reader, Export Brief or restored pre-Forget backup shows the cited note's words
+server/forgetwit-recall-1025.test.ts	extended	q1025-forgetwit S1b GUARD (MAIN :17436 + :17446 (3)): after an owner Forget of one fact through POST /api/memory/action the bot's next turn still recalls the sibling fact of the same message before the drain, after it and after a restore of the pre-Forget backup
+server/memory/forgetmut-1025.test.ts	extended	q1025-forgetblank r15 (MAIN :17424/:17458, fd-forgetsimple4-ARB M9/M10/M12 + version scope): after an owner Forget on the booted server no duplicate version or project copy keeps the words in the store, a waiting sibling shows only its span, and a one-version Forget leaves the other version live and after restore
+server/forgetclaims-1025.test.ts	extended	q1025-forgetblank Forget CLAIMS rows (MAIN-NOTE :17491; runner on the signed build q1025-rcpre): C1 bot-turn recall FALSE + chat transcript unchanged (GUARD), C2 no memory table holds the forgotten words after the drain, C3 the Memory screen never shows them before/after the drain and after a restore; C2/C3 RED on 2bde99ba2d and this tip (checkpoint records quoting the message), MAIN question open
+server/memory/testing/turn-end-learning-1025.test.ts	extended
+server/owner-drain-lock-b2ab-1025-api.test.ts	extended	q1025-cut1 W-B2-idle real server: a queued owner line whose drain dispatch mark meets a write lock past the busy wait runs after the release via the 30 s room sweep, with no further request
+server/owner-room-start-lock-1025-api.test.ts	extended	q1025-cut1 W-R3-strand real server: a room owner request whose start and failed close both meet a write lock past the busy wait closes failed (refused chip) via the 30 s room sweep, never left running, never re-run
+server/owner-turn-settle-lock-1025-api.test.ts	extended	q1025-cut1 W-TURN-SETTLE real server: a failed direct turn whose receipt settle meets a write lock past the busy wait shows its failure card and frees the thread via the 30 s room sweep, never re-run
