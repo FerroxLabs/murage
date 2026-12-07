@@ -144,7 +144,7 @@ beforeAll(async () => {
 afterAll(async () => { await fixture?.close(); });
 
 for (const [label, computer] of [["Auto", null], ["cloud", "cloud"], ["off", "off"]] as const) {
-  it.runIf(LOCAL_MOUNTS)(`W-C5 (b) row B, computer -> ${label}: the second thread's next click answers 409 host-off bot-off and reaches no driver`, async () => {
+  it.runIf(LOCAL_MOUNTS)(`W-C5 (b) row B, computer -> ${label}: the second thread's next click ${computer === null ? "waits at the one-time card" : "answers 409 host-off bot-off"} and reaches no driver`, async () => {
     const { bot, second, token } = await secondThreadOnScreen(`wc5-b-${label}`);
     try {
       const settled = await hostRpc(token, "fixture_ping");
@@ -154,7 +154,10 @@ for (const [label, computer] of [["Auto", null], ["cloud", "cloud"], ["off", "of
       expect((await api("PATCH", `/api/bots/${bot.id}`, { computer })).status).toBe(200);
       expect((await state(bot.id)).tasks?.find((item: any) => item.threadId === second)?.busy, "the second thread's turn still runs").toBe(true);
       const refused = await hostRpc(token, "fixture_ping");
-      expect({ status: refused.status, code: refused.body.code, cause: refused.body.cause }, expect.getState().currentTestName).toEqual({ status: 409, code: "host-off", cause: "bot-off" });
+      // Flipped by MAIN-RULING n4:13486 B for the Auto row: on Linux and Windows Auto reaches this computer as on macOS, so moving the bot
+      // to Auto is no longer "off this computer"; its next click is held at the one-time card (never answered here) and still reaches no driver.
+      if (computer === null) expect({ isError: refused.body.isError, text: refused.body.content?.[0]?.text }, `${expect.getState().currentTestName} ${JSON.stringify(refused.body)}`).toMatchObject({ isError: true, text: expect.stringContaining("Waiting for the person to allow") });
+      else expect({ status: refused.status, code: refused.body.code, cause: refused.body.cause }, expect.getState().currentTestName).toEqual({ status: 409, code: "host-off", cause: "bot-off" });
       expect(hostCalls().length, "0 new frames reached the driver").toBe(before);
     } finally {
       await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: second }).catch(() => undefined);
@@ -166,9 +169,10 @@ it.runIf(LOCAL_MOUNTS)("W-C5 (d) the mount is not sealed: back on This computer,
   const { bot, second, token } = await secondThreadOnScreen("wc5-d");
   try {
     expect((await hostRpc(token, "fixture_ping")).status).toBe(200);
-    expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: null })).status).toBe(200);
+    expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: "off" })).status).toBe(200); // was Auto (null): MAIN-RULING n4:13486 B
     expect((await hostRpc(token, "fixture_ping")).status).toBe(409);
-    expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: "local" })).status).toBe(200);
+    // From "off", moving an Auto-mode bot onto This computer owes the Auto-on-this-computer warning (as on macOS).
+    expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: "local", acknowledgeLocalAuto: true })).status).toBe(200);
     const before = hostCalls().length;
     const again = await hostRpc(token, "fixture_ping");
     expect(again.status).toBe(200);
@@ -187,7 +191,7 @@ it.runIf(LOCAL_MOUNTS)("W-C5 (a) row A: a click held inside the driver is withdr
     const held = hostRpc(token, "fixture_hold");
     await expect.poll(() => existsSync(`${gate}.started`), { timeout: 15_000 }).toBe(true);
     const moved = Date.now();
-    expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: null })).status).toBe(200);
+    expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: "off" })).status).toBe(200); // was Auto (null): MAIN-RULING n4:13486 B
     // bounded: a click that is never withdrawn is a failed assertion here, not a hung test
     const answer = await Promise.race([held, new Promise<null>((resolve) => setTimeout(() => resolve(null), 3_000))]);
     expect(answer, "the held click was withdrawn while the turn ran").not.toBeNull();
@@ -218,17 +222,21 @@ async function autoTurn(name: string) {
 it.runIf(LOCAL_MOUNTS)("W-C4 (a) a bot on Auto: the engine is started with no host-computer MCP server", async () => {
   const { bot, servers } = await autoTurn("wc4-a");
   try {
-    expect(Object.keys(servers), expect.getState().currentTestName).not.toContain("computer");
+    // Flipped by MAIN-RULING n4:13486 B: Auto mounts this computer on Linux and Windows as on macOS; the one-time card holds its first action
+    // (server/auto-computer-consent-api.test.ts R3-W1).
+    expect(Object.keys(servers), expect.getState().currentTestName).toContain("computer");
   } finally {
     await api("POST", `/api/bots/${bot.id}/interrupt`, {}).catch(() => undefined);
   }
 }, 90_000);
 
-it.runIf(LOCAL_MOUNTS)("W-C4 (b) a bot on Auto: 0 broker sessions and 0 driver frames after the turn's reply arrived", async () => {
+it.runIf(LOCAL_MOUNTS)("W-C4 (b) a bot on Auto: at most 1 broker session and 0 driver frames after the turn's reply arrived", async () => {
   const { bot, sessions, calls } = await autoTurn("wc4-b");
   try {
     expect((await state(bot.id)).busy, "the Auto turn is running").toBe(true);
-    expect({ sessions: hostSessions() - sessions, frames: hostCalls().length - calls }, expect.getState().currentTestName).toEqual({ sessions: 0, frames: 0 });
+    // Mounting may open the broker session (MAIN-RULING n4:13486 B: Auto mounts here now); no frame reaches the driver without an action.
+    expect(hostCalls().length - calls, expect.getState().currentTestName).toBe(0);
+    expect(hostSessions() - sessions, "Auto opens at most its own one broker session").toBeLessThanOrEqual(1);
   } finally {
     await api("POST", `/api/bots/${bot.id}/interrupt`, {}).catch(() => undefined);
   }
@@ -282,10 +290,10 @@ it.runIf(LOCAL_MOUNTS)("OPUS-H1 revoke during the resource wait: the queued thre
     // (index.ts patchBot route.14 guard); the owner's chooser sends the built-in browser here
     const preview = await api("GET", `/api/bots/${bot.id}/browser-choice/preview?mode=builtin`);
     expect(preview.status).toBe(200);
-    const moved = await api("PATCH", `/api/bots/${bot.id}`, { computer: null, browserChoice: { mode: "builtin", baseRevision: preview.body.baseRevision, disclosureKey: preview.body.disclosure.disclosureKey } });
+    const moved = await api("PATCH", `/api/bots/${bot.id}`, { computer: "off", browserChoice: { mode: "builtin", baseRevision: preview.body.baseRevision, disclosureKey: preview.body.disclosure.disclosureKey } });
     // 202: the browser choice waits for the running turns; the computer setting itself is applied now
     expect([200, 202], JSON.stringify(moved.body)).toContain(moved.status);
-    expect((await state(bot.id)).computer ?? null, "the bot is off This computer").toBeNull();
+    expect((await state(bot.id)).computer, "the bot is off This computer").toBe("off");
     await expect.poll(() => JSON.stringify(dump()?.prompt ?? ""), { timeout: 15_000 }).toContain("opus-h1-queued");
     const mounted = dump()?.mcpConfig?.mcpServers?.computer;
     expect(mounted, "the queued thread mounted from its This computer snapshot").toBeTruthy();

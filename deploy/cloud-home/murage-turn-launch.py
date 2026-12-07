@@ -2979,7 +2979,10 @@ ENGINE_ENV_PIN = {
                    # Compaction's wall clock held at Fuigo's own 300 s default (FUIGO-NO-SILENT-HANG r4): Fuigo reads this
                    # env first, then a remote setting, then 300 (fuigo-shell util/config/resolve/compaction.rs), so the pin
                    # only stops a remote setting or a shell from moving it.
-                   "FUIGO_COMPACTION_WALL_CLOCK_SECS": "300"},
+                   "FUIGO_COMPACTION_WALL_CLOCK_SECS": "300",
+                   # No telemetry (desktop FUIGO_TELEMETRY_OFF): Fuigo 1.0.50 turns telemetry and error reporting off only
+                   # for a non-empty DISABLE_TELEMETRY / DISABLE_ERROR_REPORTING, and also reads FUIGO_TELEMETRY_ENABLED.
+                   "FUIGO_TELEMETRY_ENABLED": "false", "DISABLE_TELEMETRY": "1", "DISABLE_ERROR_REPORTING": "1"},
 }
 # Pinned on a fuigoAgent turn only when its env carries a non-empty FUIGO_API_KEY (FUIGO-NO-SILENT-HANG r3): a keyed
 # turn whose 401 arrives uncharged fails at once instead of parking (sampler_turn.rs; "0" forces the park off). A turn

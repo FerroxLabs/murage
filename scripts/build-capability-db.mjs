@@ -27,6 +27,7 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildInventory } from "./build-capabilities.mjs";
+import { settingsPageWords } from "./settings-page-label.mjs";
 import { readPartitions } from "./locale-partitions.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -77,10 +78,10 @@ const PATH_CONTROLS = [
     proof: [["src/components/ModelsSettings.tsx", "<SubscriptionSignIn"], ["src/components/SubscriptionSignIn.tsx", "modelSignIn.heading"]] },
   // The Approvals block (the level new conversations start at) in a bot's Permissions section.
   { id: "permissions/approvals", root: "bot", section: "permissions", label: "Approvals",
-    proof: [["src/components/BotPermissionDefault.tsx", 'text-ink">Approvals</div>'], ["src/components/SettingsPanel.tsx", "<BotPermissionDefault"]] },
+    proof: [["src/components/BotPermissionDefault.tsx", 'text-ink">Approvals</div>'], ["src/components/bot-pages/BotPermissionsPage.tsx", "<BotPermissionDefault"]] },
   // The Name field in a bot's Identity & instructions section.
   { id: "identity/name", root: "bot", section: "identity", labelKey: "settings.bot.identity.name",
-    proof: [["src/components/SettingsPanel.tsx", 't("settings.bot.identity.name")']] },
+    proof: [["src/components/bot-pages/BotIdentityPage.tsx", 't("settings.bot.identity.name")']] },
 ];
 
 function sha256(text) { return createHash("sha256").update(text).digest("hex"); }
@@ -149,9 +150,10 @@ export function buildNavigation() {
   const pagesEnd = pagesSource.indexOf("];", pagesStart);
   if (pagesStart < 0 || pagesEnd < 0) throw new Error("settings-pages.ts: cannot find SECTION_PAGES");
   // Other page metadata (including Simple mode) does not change its address.
+  const words = settingsPageWords(read("src/lib/settings-sections.ts"), en);
   for (const match of pagesSource.slice(pagesStart, pagesEnd).matchAll(/\{ id: "([A-Za-z]+)", group: "[A-Za-z]+"([^{}\n]*)\}/g)) {
-    const label = en[`settings.page.${match[1]}`];
-    if (!label) throw new Error(`settings page ${match[1]} has no settings.page.${match[1]} label`);
+    const label = words.label(match[1]);
+    if (!label) throw new Error(`settings page ${match[1]} has no label: ${words.describe(match[1])}`);
     pages.set(match[1], { id: match[1], label, desktopOnly: /\bdesktopOnly: true\b/.test(match[2]) });
   }
   if (!pages.size) throw new Error("settings-pages.ts: SECTION_PAGES has no readable pages");

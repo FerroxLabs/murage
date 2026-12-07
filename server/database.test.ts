@@ -8,15 +8,18 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { DATA_DIR } from "./config.ts";
 import { BACKGROUND_BUSY_MS, beginBackground, closeDatabase, database, DatabaseBusyError, DEFAULT_BUSY_MS, holdWritersForIndexBuild, isDatabaseBusy, transaction, withBusyBudget } from "./database.ts";
+import { isLockBusy } from "./db-busy.ts";
 import { ioBudget } from "./io-budget.ts";
 import { resetObserveWindows, setObserveSink } from "./observe.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 
-const admissionRead=Reflect.get(ioBudget,"read") as ()=>{at:number;fsWriteBlocks:number;cpuMicros:number};
-// Lock waits are exercised in an active minute; the final-five-second refusal has its own admission fixture.
+const admissionRead=Reflect.get(ioBudget,"admissionRead") as ()=>{at:number;fsWriteBlocks:number;cpuMicros:number};
+// Lock waits are exercised in an active minute; the final-five-second refusal has its own admission fixture. q1025-iobudget: the stub is on
+// admissionRead, the clock admission reads (io-budget.ts critical, nextAdmissionMs); on `read` it pinned nothing and a run in a minute's
+// last 5 s was refused BG_DEFERRED before the lock.
 let lines: string[], other: DatabaseSync | null = null;
-beforeEach(() => { Reflect.set(ioBudget,"read",()=>({...admissionRead(),at:0}));ioBudget.resetAdmissionForFixture();closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); lines = []; resetObserveWindows(); setObserveSink(line => lines.push(line)); });
-afterEach(() => { holdWritersForIndexBuild(false); try { other?.exec("ROLLBACK"); } catch { /* none open */ } try { other?.close(); } catch { /* closed */ } other = null; closeDatabase(); setObserveSink();Reflect.set(ioBudget,"read",admissionRead);ioBudget.resetAdmissionForFixture(); });
+beforeEach(() => { Reflect.set(ioBudget,"admissionRead",()=>({...admissionRead(),at:0}));ioBudget.resetAdmissionForFixture();closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); lines = []; resetObserveWindows(); setObserveSink(line => lines.push(line)); });
+afterEach(() => { holdWritersForIndexBuild(false); try { other?.exec("ROLLBACK"); } catch { /* none open */ } try { other?.close(); } catch { /* closed */ } other = null; closeDatabase(); setObserveSink();Reflect.set(ioBudget,"admissionRead",admissionRead);ioBudget.resetAdmissionForFixture(); });
 const holdWriteLock = () => { other = new DatabaseSync(join(DATA_DIR, "messages.db")); other.exec("PRAGMA busy_timeout=0; BEGIN IMMEDIATE"); };
 const timed = (run: () => unknown): { ms: number; error: unknown } => {
   const started = performance.now();
@@ -86,7 +89,7 @@ it("during the process's own writer hold no write on the serving thread waits mo
   expect(lines.find(text => text.startsWith("[sqlite] busy op=INSERT OR REPLACE INTO transcript_index_state"))).toMatch(/holder=writer-hold budget=50 at=database\.test\.ts:\d+/);
   lines.length = 0;
   timed(() => ioBudget.withSource("memory-idle", () => transaction(() => 1, { op: "idle-receipt" })));
-  expect(lines.find(text => text.startsWith("[sqlite] busy op=idle-receipt"))).toMatch(/holder=writer-hold/);
+  expect(lines.find(text => text.startsWith("[sqlite] busy op=idle-receipt")) ?? "", lines.join("\n")).toMatch(/holder=writer-hold/);
   expect(lines.some(text => text.includes("budget=none"))).toBe(false);
   // released: an owner write takes the lock again with its own wait
   holdWritersForIndexBuild(false);
@@ -99,12 +102,13 @@ it("under a background source an autocommit write and a bare BEGIN wait the back
   holdWriteLock();
   const write = () => db.prepare("INSERT OR REPLACE INTO transcript_index_state(name, done, cursor, skipped) VALUES ('bg', 1, 0, 0)").run();
   for (const source of ["startup", "recovery", "memory-idle"]) {
+    // the held lock refuses it (isLockBusy: a BG_DEFERRED admission refusal never reached the lock and does not count)
     // the asynchronous part of a boot recovery: a slice after an await, still under the source
     const later = await ioBudget.withSource(source, async () => { await new Promise(resolve => setImmediate(resolve)); return timed(write); });
-    expect(isDatabaseBusy(later.error), source).toBe(true);
+    expect(isLockBusy(later.error), source).toBe(true);
     expect(later.ms, source).toBeLessThan(150);
     const bare = ioBudget.withSource(source, () => timed(() => db.exec("BEGIN IMMEDIATE")));
-    expect(isDatabaseBusy(bare.error), source).toBe(true);
+    expect(isLockBusy(bare.error), source).toBe(true);
     expect(bare.ms, source).toBeLessThan(150);
   }
   expect(db.prepare("PRAGMA busy_timeout").get()).toEqual({ timeout: DEFAULT_BUSY_MS });

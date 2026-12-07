@@ -59,12 +59,12 @@ const CALLS: SettingsCard[] = [
 
 // ---- Bots (L4) ----
 const BOT_DEFAULTS: SettingsCard[] = [
-  card("tool-calls", "botDefaults", "tool-calls-heading", { keywords: ["tool calls", "tools", "show tool calls"], advanced: true }),
-  card("project-autonomy", "botDefaults", "project-autonomy-heading", { keywords: ["autonomy", "project autonomy", "projects"], advanced: true }),
-  card("channel-turns", "botDefaults", "room-turn-timeout", { keywords: ["channel turns", "turn", "timeout", "quiet"], advanced: true }),
-  card("room-routing", "botDefaults", "room-routing-label", { keywords: ["routing", "who answers", "channels", "rooms"], advanced: true }),
-  card("starter-profiles", "botDefaults", "starter-profiles-heading", { keywords: ["starter profiles", "starter", "crew"] }),
-  card("house-rules", "botDefaults", "house-rules-heading", { keywords: ["house rules", "constitution", "soul", "rules", "principles", "guidance", "values", "tone", "every bot"] }),
+  card("tool-calls", "rules", "tool-calls-heading", { idSection: "botDefaults", keywords: ["tool calls", "tools", "show tool calls"], advanced: true }),
+  card("project-autonomy", "rules", "project-autonomy-heading", { idSection: "botDefaults", keywords: ["autonomy", "project autonomy", "projects"], advanced: true }),
+  card("channel-turns", "rules", "room-turn-timeout", { idSection: "botDefaults", keywords: ["channel turns", "turn", "timeout", "quiet"], advanced: true }),
+  card("room-routing", "rules", "room-routing-label", { idSection: "botDefaults", keywords: ["routing", "who answers", "channels", "rooms"], advanced: true }),
+  card("starter-profiles", "rules", "starter-profiles-heading", { idSection: "botDefaults", keywords: ["starter profiles", "starter", "crew"] }),
+  card("house-rules", "rules", "house-rules-heading", { idSection: "botDefaults", keywords: ["house rules", "constitution", "soul", "rules", "principles", "guidance", "values", "tone", "every bot"] }),
 ];
 
 // ---- Skills (L1) ----
@@ -123,15 +123,15 @@ const REACH: SettingsCard[] = [
   card("bot-email", "connections", "bot-email-heading", { keywords: ["bot email", "email", "mail", "inbox", "address", "agentmail", "send email", "flux"] }),
   card("mcp", "connections", "mcp-servers-heading", { keywords: ["mcp", "mcp servers", "servers"], advanced: true }),
   card("claude-code", "connections", "claude-code-import-heading", { keywords: ["claude code", "claude code setup", "import", "copy", "bring", "sync"], advanced: true }),
-  card("telegram", "connections", "telegram-settings-title", { idSection: "channels", keywords: ["telegram", "bot token", "botfather", "pair", "messaging", "channels"] }),
-  card("slack", "connections", "slack-settings-title", { idSection: "channels", keywords: ["slack", "bot token", "app token", "app keys", "messaging", "channels"] }),
-  card("discord", "connections", "discord-settings-title", { idSection: "channels", keywords: ["discord", "messaging", "channels"] }),
-  card("whatsapp", "connections", "whatsapp-settings-title", { idSection: "channels", keywords: ["whatsapp", "messaging", "channels"] }),
-  ...(signalSettingsEnabled ? [card("signal", "connections", "signal-settings-title", { idSection: "channels", keywords: ["signal", "Note to Self", "connect phone messages", "messaging", "channels"] })] : []),
-  card("slack-setup", "connections", "slack-app-setup-heading", { idSection: "channels", keywords: ["slack", "private app", "socket mode", "tokens"], advanced: true }),
-  card("discord-setup", "connections", "discord-app-setup-heading", { idSection: "channels", keywords: ["discord", "private app", "application"], advanced: true }),
-  card("allow-lists", "connections", "whatsapp-allow-heading", { idSection: "channels", keywords: ["allow list", "allowed", "who can message", "contacts", "whatsapp"], advanced: true }),
-  card("whatsapp-groups", "connections", "whatsapp-groups-heading", { idSection: "channels", keywords: ["groups", "whatsapp groups", "group chats"], advanced: true }),
+  card("telegram", "messaging", "telegram-settings-title", { idSection: "channels", keywords: ["telegram", "bot token", "botfather", "pair", "messaging", "channels"] }),
+  card("slack", "messaging", "slack-settings-title", { idSection: "channels", keywords: ["slack", "bot token", "app token", "app keys", "messaging", "channels"] }),
+  card("discord", "messaging", "discord-settings-title", { idSection: "channels", keywords: ["discord", "messaging", "channels"] }),
+  card("whatsapp", "messaging", "whatsapp-settings-title", { idSection: "channels", keywords: ["whatsapp", "messaging", "channels"] }),
+  ...(signalSettingsEnabled ? [card("signal", "messaging", "signal-settings-title", { idSection: "channels", keywords: ["signal", "Note to Self", "connect phone messages", "messaging", "channels"] })] : []),
+  card("slack-setup", "messaging", "slack-app-setup-heading", { idSection: "channels", keywords: ["slack", "private app", "socket mode", "tokens"], advanced: true }),
+  card("discord-setup", "messaging", "discord-app-setup-heading", { idSection: "channels", keywords: ["discord", "private app", "application"], advanced: true }),
+  card("allow-lists", "messaging", "whatsapp-allow-heading", { idSection: "channels", keywords: ["allow list", "allowed", "who can message", "contacts", "whatsapp"], advanced: true }),
+  card("whatsapp-groups", "messaging", "whatsapp-groups-heading", { idSection: "channels", keywords: ["groups", "whatsapp groups", "group chats"], advanced: true }),
 ];
 
 // ---- Phone and other devices, and Computer & browser (L4; the shell gave the computer cards a page of their own, ids kept) ----

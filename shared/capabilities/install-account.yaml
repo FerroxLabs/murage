@@ -13,9 +13,9 @@ entries:
       control (Beta) and let the checks finish.
     limits: >
       Xorg only. On Wayland, sign out and choose Ubuntu on Xorg at the login screen. A session with
-      no display is not supported. OpenClaw and Antigravity bots do not get local control.
+      no display is not supported. OpenClaw, Antigravity and Pi bots do not get local control.
     platforms: [linux]
-    engines: [fuigo, claude, codex, grok, cursor, kimi, droid, opencode, qwen, hermes, gemini, cline, pi, openai-compatible]
+    engines: [fuigo, claude, codex, grok, cursor, kimi, droid, opencode, qwen, hermes, gemini, cline, openai-compatible]
     anchors:
       - file:src/components/LinuxLocalControl.tsx#Enable local control (Beta)
       - file:electron/capabilities.cjs#linux-wayland-seat-safety-blocked
@@ -23,7 +23,7 @@ entries:
       - "file:server/drivers/acp/core.ts#localComputerMcp: !config.fullAuto && !support.ownTools"
     verified: 1.0.10
     doc: computers/local-computer#ubuntu
-    internal: CANNOT-ANSWERS-109 item e. Engines from localComputerMcp (claude, codex, openai-chat true; ACP and pi unless the instance is full-auto; antigravity and OpenClaw never). The help-index "host control temporarily disabled" line is stale for Xorg (fix/1010-copy rewrites it).
+    internal: CANNOT-ANSWERS-109 item e. Engines from localComputerMcp (claude, codex, openai-chat true; ACP unless the instance is full-auto; antigravity, OpenClaw and pi never; pi is consumingMcp false by MAIN RULING 2026-11-17T07:33Z R4). The help-index "host control temporarily disabled" line is stale for Xorg (fix/1010-copy rewrites it).
 
   - id: install-account.policy-lock
     name: Lock settings for staff across installs
@@ -34,8 +34,8 @@ entries:
       - Is there an admin console for my team?
       - Enforce a policy on all my staff's bots
     answer: >
-      Not today. Each install has one owner, and each bot has its own permission level: Ask, Auto,
-      Full access or No limits. Full access and No limits are set only in the desktop app.
+      Not today. Each install has one owner, and each bot has its own permission level: Automatic,
+      Ask first, Auto or No limits. Automatic and No limits are set only in the desktop app.
     limits: >
       There is no shared admin console or policy lock. Set each bot's level in its Bot settings under
       Permissions.
@@ -47,6 +47,6 @@ entries:
       - bot-settings:permissions
       - 'file:src/components/BotPermissionDefault.tsx#mode: "unlimited", label: "No limits"'
     verified: 1.0.10
-    doc: features/approvals-and-inspector#approval-levels-ask-auto-full-access-and-no-limits
+    doc: features/approvals-and-inspector#approval-levels-automatic-ask-first-auto-and-no-limits
     internal: KB install-account-86; CANNOT-ANSWERS-109 item 5.
 retired: []

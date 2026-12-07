@@ -111,6 +111,7 @@ describe("routine approval levels", () => {
     expect(() => assertSafeToWipe(home)).not.toThrow();
     mkdirSync(join(home, ".murage"), { recursive: true });
     writeFileSync(join(home, ".murage", "config.json"), JSON.stringify({
+      newBots: { permissionLevel: "ask" },
       instances: {
         deleter: {
           driver: "grokAgent",

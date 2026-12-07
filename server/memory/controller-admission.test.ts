@@ -12,7 +12,6 @@ import { ioBudget, writeStatementCount } from "../io-budget.ts";
 import { forgetExclusionAddon } from "../engine-exclusion.ts";
 import { checkpointCeiling, commitCeiling, ioGrantSnapshot, ioMeterPageSize, resetIoMeterForTest } from "../io-meter.ts";
 import { appendMessage } from "../message-db.ts";
-import { stopSearchIndex } from "../message-search-index.ts";
 import { stopWalMaintenance } from "../wal-maintenance.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 import { setMemoryMode } from "./repository.ts";
@@ -45,7 +44,7 @@ beforeEach(async()=>{
  closeDatabase();removeTempDirSync(DATA_DIR);mkdirSync(DATA_DIR,{recursive:true});setMemoryMode("capture");
  // The ledger clock below is controlled. Real-clock worker threads must
  // finish before it replaces the process reader; native VFS grants stay real.
- await stopWalMaintenance();await stopSearchIndex();
+ await stopWalMaintenance();
  // The train separates pacing samples from admission's native clock. Both
  // readers must use the fixture minute; advancing only pacing cannot rotate grants.
  at=0;const read=()=>({at,fsWriteBlocks:0,cpuMicros:0});
@@ -318,7 +317,7 @@ it('a capture write refused by spent bytes alone still waits for the next minute
 // CHANGED-EXPECTATION (q1022-idlefix, MAIN-RULING 2026-11-25T05:54:59Z idle DO LESS + 11:49:12Z (a)/(b)): the capture's grant was taken
 // on an idle minute. (a) idle minute: the capture write is deferred before it starts, nothing reserved; (b) the next ACTIVE minute: the
 // SAME per-frame asserts hold for the capture, and the other writer keeps the half split one minute later, as before.
-it('an owed capture write reserves its copy at the per-frame bound; other writers keep the half split',()=>{
+it('an owed capture write reserves its copy at the per-frame bound; every writer gets the same frame-size split',()=>{
  enqueue();at=60000;ioBudget.setIsIdle(()=>true);
  let idleError:unknown=null;
  try{ioBudget.withSource('memory-capture',()=>transaction(()=>{database().prepare('UPDATE memory_meta SET data_revision=data_revision').run();}));}catch(error){idleError=error;}
@@ -326,8 +325,11 @@ it('an owed capture write reserves its copy at the per-frame bound; other writer
  expect(ioBudget.admissionState().reserved,'(a) idle minute: nothing reserved').toBe(0);
  at=120000;ioBudget.setIsIdle(()=>false);
  const os=ioGrantSnapshot().pageSize,page=Number(database().prepare('PRAGMA page_size').get()!.page_size);
- // Every WAL frame is charged at least one OS page of header plus its page span, and owes exactly one page span of copy.
- const copy=Math.ceil(page/os)*os,frame=os+copy;
+ // b34race-DESIGN rev3 (FABLE :16259 H2, rule B2): "one split for every source: cap = floor(room x w / (w + copy)), reserved =
+ // cap + floor(cap / w) x copy", w = one WAL frame (page + 24 header bytes), copy = its page span. Within a grant an OS page is
+ // charged once (B1), so a frame costs its own bytes, not a header page plus a payload page; the old split (frame = os + copy for
+ // a capture, room / 2 for every other writer) over-reserved on a 16 KiB page.
+ const copy=Math.ceil(page/os)*os,w=page+24;
  const grant=(source:string)=>ioBudget.withSource(source,()=>{
    const room=ioBudget.backgroundRoom();
    return transaction(()=>{
@@ -338,8 +340,8 @@ it('an owed capture write reserves its copy at the per-frame bound; other writer
  const capture=grant('memory-capture');
  expect(capture.room).toBeGreaterThan(0);
  // (b) the same per-frame split; on an active minute the room is the active BG room, so the product's 1 MiB slice cap applies to it
- expect(capture.cap).toBe(Math.min(Math.floor(capture.room*frame/(frame+copy)),1024*1024));
- expect(capture.reserved).toBe(capture.cap+Math.floor(capture.cap/frame)*copy);
+ expect(capture.cap).toBe(Math.min(Math.floor(capture.room*w/(w+copy)),1024*1024));
+ expect(capture.reserved).toBe(capture.cap+Math.floor(capture.cap/w)*copy);
  expect(capture.reserved).toBeLessThanOrEqual(capture.room);
  expect(ioBudget.admissionState().reserved).toBe(0);
  const settled=ioBudget.admissionState();
@@ -347,8 +349,8 @@ it('an owed capture write reserves its copy at the per-frame bound; other writer
  expect(settled.total+settled.debt).toBeLessThanOrEqual(capture.reserved);
  at=180000;
  const worker=grant('memory-worker');
- expect(worker.cap).toBe(Math.min(Math.floor(worker.room/2),1024*1024));
- expect(worker.reserved).toBe(2*worker.cap);
+ expect(worker.cap).toBe(Math.min(Math.floor(worker.room*w/(w+copy)),1024*1024));
+ expect(worker.reserved).toBe(worker.cap+Math.floor(worker.cap/w)*copy);
  expect(ioBudget.admissionState().reserved).toBe(0);
 });
 it('idle capture publishes the real bounded chunk result without opening an index grant',async()=>{

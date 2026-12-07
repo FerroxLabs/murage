@@ -8,7 +8,7 @@ import { parse, parseFragment, serialize } from "parse5";
 import {
   looksLikeOpaqueToken, looksLikeOrdinaryNumber, looksLikeSecretContext, looksLikeSecretName, looksLikeSecretValue, looksLikeSsn, luhnValid, secretDigits,
 } from "../shared/browser-secret-classifier.ts";
-import { redactSecretsInText } from "./redact.ts";
+import { redactSecretsInText, redactCredentialShapesInText } from "./redact.ts";
 
 export const HIDDEN = "[hidden]";
 // cause22-E (b) (MAIN-RULING 2026-11-22T17:58:19Z Q4 + 18:02:24Z): page output is not cut at 4 MiB before it is cleaned. The cut
@@ -23,7 +23,7 @@ export const HIDDEN = "[hidden]";
 function secretShaped(value: string): boolean {
   const v = value.trim();
   if (!v) return false;
-  return (looksLikeSecretValue(v) && !looksLikeOrdinaryNumber(v)) || looksLikeSsn(v) || looksLikeOpaqueToken(v);
+  return redactCredentialShapesInText(v) !== v || (looksLikeSecretValue(v) && !looksLikeOrdinaryNumber(v)) || looksLikeSsn(v) || looksLikeOpaqueToken(v);
 }
 function decode(value: string, plusIsSpace = false): string {
   const v = plusIsSpace ? value.replace(/\+/g, " ") : value;

@@ -10,6 +10,8 @@
 // And when a tool fails, the reason arrives with the result. It used to go
 // only to the model; these helpers pull it out so the person can read it too.
 
+import { isSecretName } from "./redact.ts";
+
 /** What a chip shows: the tool's own name, plus a short read of its input. */
 export type ToolLabel = { name: string; summary?: string };
 
@@ -109,7 +111,7 @@ const MAX_FAILURE = 4000;
  * the engine: text content parts, a structured `rawOutput`, or a plain
  * `error`. Returns the text a person should be shown, or undefined when the
  * engine genuinely said nothing. */
-export function toolFailureText(update: unknown): string | undefined {
+export function toolFailureText(update: unknown, scrub: (text: string) => string = text => text): string | undefined {
   if (!update || typeof update !== "object") return undefined;
   const u = update as Record<string, unknown>;
   const parts: string[] = [];
@@ -120,13 +122,13 @@ export function toolFailureText(update: unknown): string | undefined {
       const block = entry && typeof entry === "object" ? (entry as Record<string, unknown>) : undefined;
       const inner = block?.content && typeof block.content === "object" ? (block.content as Record<string, unknown>) : block;
       const text = inner?.text;
-      if (typeof text === "string" && text.trim()) parts.push(text.trim());
+      if (typeof text === "string" && text.trim()) parts.push(scrub(text.trim()));
     }
   }
 
   if (!parts.length) {
     const fromRaw = errorFromOutput(u.rawOutput) ?? errorFromOutput(u.output) ?? errorFromOutput(u.error);
-    if (fromRaw) parts.push(fromRaw);
+    if (fromRaw) parts.push(scrub(fromRaw));
   }
 
   const joined = parts.join("\n\n").trim();
@@ -139,7 +141,7 @@ function errorFromOutput(value: unknown): string | undefined {
   if (!value || typeof value !== "object") return undefined;
   const record = value as Record<string, unknown>;
   for (const [key, nested] of Object.entries(record)) {
-    if (!/err/i.test(key)) continue;
+    if (!/err/i.test(key) || isSecretName(key)) continue;
     if (typeof nested === "string" && nested.trim()) return nested.trim();
     if (nested && typeof nested === "object") {
       const message = (nested as Record<string, unknown>).message;

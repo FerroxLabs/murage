@@ -44,7 +44,7 @@ for (const engine of ['claude', 'acp'] as const) {
           // Unreadable frontier deliberately keeps background cleanup from hiding the defect.
           db.prepare("INSERT INTO memory_revoke_jobs(revoke_id,kind,root,root_lsn,started_lsn,phase,cursor,state) VALUES(700001,'line',?,1,1,'mark','','active')")
             .run(JSON.stringify({ kind: 'line', threadId: 'unrelated-fixture-thread', lines: 1, cause: 'edit' }));
-          db.exec("INSERT INTO memory_deny_pending VALUES('*',1,700001); INSERT INTO memory_revoke_frontier VALUES(700001,1,'{unreadable')");
+          db.exec("INSERT INTO memory_deny_pending(thread_id,since_lsn,revoke_id) VALUES('*',1,700001); INSERT INTO memory_revoke_frontier VALUES(700001,1,'{unreadable')");
         });
         const start = w.log().length;
         const sessionIds: string[] = [];
@@ -207,6 +207,7 @@ for (const engine of ['claude', 'acp'] as const) {
           db.prepare("INSERT INTO memory_records VALUES('fixture-warm-record',1,?,'constraint','The fixture garden gate is green.','owner-statement','active',0,1,NULL,NULL,1)").run(String(scope));
           db.prepare("INSERT INTO memory_evidence VALUES('fixture-warm-record',1,?,?,0,?)").run(String(source!.id), Number(source!.revision), Buffer.byteLength(String(source!.text)));
         });
+        w.fixture.child.send({ fixtureWake: 'journal' });
         // Wait only for projection of this explicit fixture record; capture jobs
         // and their original matrix deadline are untouched. No verdict is seeded.
         await expect.poll(() => w.read(db => Number(db.prepare("SELECT count(*) AS n FROM memory_recall_view_records WHERE record_id='fixture-warm-record' AND state='active'").get()!.n)), { timeout: 15_000 }).toBeGreaterThan(0);
@@ -284,6 +285,9 @@ async function world(engine: 'claude' | 'acp', forceRecovery: 'none' | 'readines
       }
       return {...result,source};
     }});
+    // Fixture records are INSERTed over a foreign connection, which raises no wake by design (memory/wake.ts); the test asks
+    // over the harness IPC channel for the same journal wake a server-connection commit makes, then waits for the projection.
+    process.on('message',async message=>{if(message?.fixtureWake!=='journal')return;const {raise}=await import(${url('server/memory/wake.ts')});raise('journal');});
     await import(${url('server/testing/fake-engine-env-preload.mjs')});
     // Deterministic idle host: normal capture must not wait on unrelated CI-machine load.
     await import(${url('server/testing/idle-load-preload.mjs')});

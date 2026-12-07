@@ -7,7 +7,7 @@ import { useEngineReading } from "@/components/today/use-engine-health";
 import type { HealthIssueLevel } from "../../shared/health-levels";
 import { useSetupView } from "./FirstRunChrome";
 import { refreshThreadSnoozes, setQuestionThreads } from "@/lib/thread-attention";
-import { FALLBACK_POLL_MS, inboxPollScale, onInboxChanged, serialRefresh } from "@/lib/inbox-changed";
+import { FALLBACK_POLL_MS, onInboxChanged, serialRefresh } from "@/lib/inbox-changed";
 
 /** A snapshot of canonical cards, never notification history. Failed reads retain
  * the last count; reconnect and foregrounding request a fresh snapshot. */
@@ -40,10 +40,10 @@ export function usePendingApprovals(enabled: boolean, connected: boolean) {
     setStale(true);
     void refresh();
     // The server announces changes (`inbox.changed`) and this re-reads then.
-    // The timer is only the safety net for a missed frame, so it is slow, and
-    // it slows further when the server reports it is over its disk budget.
+    // The timer is only the safety net for a missed frame, so it is slow. It
+    // stays that slow however busy the server is: the push frame is the update.
     let timer = 0;
-    const arm = () => { timer = window.setTimeout(() => { void refresh().finally(() => { if (!disposed) arm(); }); }, FALLBACK_POLL_MS * inboxPollScale()); };
+    const arm = () => { timer = window.setTimeout(() => { void refresh().finally(() => { if (!disposed) arm(); }); }, FALLBACK_POLL_MS); };
     arm();
     const stopListening = onInboxChanged(() => { void refresh(); });
     window.addEventListener("focus", refresh);

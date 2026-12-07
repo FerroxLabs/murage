@@ -314,6 +314,12 @@ export class ProducerApprovalQueue {
   continuations(tool:string):readonly PendingQueueApproval[] {
     return frozen(copy([...this.entries.values()].filter(entry=>entry.item.call.tool===tool&&entry.state!=='cancelled'&&entry.progress?.resumed!==true).map(entry=>entry.item)));
   }
+  /** Read-only entry state for a producer that must tell an owner answer
+   * (respond writes pending + answerId first) from a core cancel. */
+  entryState(ref: string): { state: QueueEntry['state']; answered: boolean; answerId?: string; answer?: ApprovalAnswer; item: PendingQueueApproval } | undefined {
+    const entry = this.entries.get(ref);
+    return entry ? frozen(copy({ state: entry.state, answered: Boolean(entry.answerId), ...(entry.answerId ? { answerId: entry.answerId, answer: entry.answer } : {}), item: entry.item })) : undefined;
+  }
   pendingApproval(ref: string): PendingQueueApproval | undefined {
     const entry = this.entries.get(ref);
     return entry && !['accepted','cancelled','cancelled-before-effect','not-run','unconfirmed'].includes(entry.state) ? frozen(copy(entry.item)) : undefined;
@@ -552,6 +558,17 @@ export function serviceQueue(kind: ServiceId): ProducerApprovalQueue {
 export function serviceOwnerNoLimits(authority: ServiceAuthority | undefined): boolean {
   if(!authority?.identity)return false;
   return readTurnPolicy(authority.identity)?.permission.noLimits===true;
+}
+
+/** OVERREACH #4 (Sean 2026-11-26): the owner's own turn reads their own pages as they are. Only the owner's direct turn counts; a routine, a guest
+ * or another person's thread keeps page-output redaction. Missing identity never widens. */
+export function serviceOwnerTurn(authority: ServiceAuthority | undefined): boolean {
+  if(!authority?.identity)return false;
+  return readTurnPolicy(authority.identity)?.actor==='owner';
+}
+/** A page read comes back unredacted on a No limits turn or on the owner's own turn. */
+export function serviceUnredactedRead(authority: ServiceAuthority | undefined): boolean {
+  return serviceOwnerNoLimits(authority)||serviceOwnerTurn(authority);
 }
 
 export function answerProducerRequestSync(queue:ProducerApprovalQueue,threadId:string,requestId:string,behavior:string|undefined):boolean {

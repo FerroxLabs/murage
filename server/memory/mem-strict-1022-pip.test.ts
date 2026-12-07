@@ -240,11 +240,13 @@ describe("Pip continuity send: an unrelated memory change never drops it (554x r
   // whose CURRENT subject is the job's, so the job row turned into a grant (a new grant line) or a grant removed with the job still refuses
   // the send as a withdrawal. (A grant turned into a job row leaves a pending job, which holds the read "checking": KEEP below.)
   it.each([
-    ["the runner ends the job and a granted binding is removed in the same commit", (db: DatabaseSync) => { runRevocationJobsNow(db); db.exec("DELETE FROM memory_scope_bindings WHERE id='zq-grant-a'"); }],
+    ["the runner ends the job and a granted binding is removed in the same commit", "cause=withdrawal", (db: DatabaseSync) => { runRevocationJobsNow(db); db.exec("DELETE FROM memory_scope_bindings WHERE id='zq-grant-a'"); }],
     // a system binding that is not the job's (here a fixture subject, as no quiet list names it) is a withdrawal like any other
-    ["the runner ends the job and a non-job system binding is rewritten in the same commit", (db: DatabaseSync) => { runRevocationJobsNow(db); db.exec("UPDATE memory_scope_bindings SET intent='{\"zq\":1}' WHERE id='zq-system-row'"); }],
-    ["the job row is moved out of the job subject (turned into a grant)", (db: DatabaseSync) => { db.exec("UPDATE memory_scope_bindings SET subject_type='room',subject_id='zq-room-b' WHERE subject_type='system' AND subject_id='memory-revocation'"); }],
-  ] as const)("KEEP another connection, between the fence sample and the read: %s: nothing is sent (cause=withdrawal)", async (_name, otherCommit) => {
+    ["the runner ends the job and a non-job system binding is rewritten in the same commit", "cause=withdrawal", (db: DatabaseSync) => { runRevocationJobsNow(db); db.exec("UPDATE memory_scope_bindings SET intent='{\"zq\":1}' WHERE id='zq-system-row'"); }],
+    // 1.0.25 (q1025-reflectcause): this job is moved, never ended, so its revoke is still pending and every line it holds reads "checking":
+    // the window read leaves out every source the send gate withholds (pip-admission.ts admitPage), so no call is made and none is dropped
+    ["the job row is moved out of the job subject (turned into a grant)", "no call: the window holds nothing", (db: DatabaseSync) => { db.exec("UPDATE memory_scope_bindings SET subject_type='room',subject_id='zq-room-b' WHERE subject_type='system' AND subject_id='memory-revocation'"); }],
+  ] as const)("KEEP another connection, between the fence sample and the read: %s: nothing is sent (%s)", async (_name, how, otherCommit) => {
     const grant = () => {
       const scope = ensureScope("bot", "moss");
       database().prepare("INSERT INTO memory_scope_bindings VALUES('zq-grant-a',?,'room','zq-room-a',1,'granted','{}')").run(scope);
@@ -253,7 +255,8 @@ describe("Pip continuity send: an unrelated memory change never drops it (554x r
     const { sent, causes, seen, dropped, outcome } = await reflectJobAcrossSample(otherCommit, grant);
     expect({ seen, runnerFault }).toEqual({ seen: { forget: true, pendingAtSample: true, other: true }, runnerFault: undefined });
     expect(sent).toEqual([]);
-    expect({ causes, dropped, outcome }).toMatchObject({ dropped: ["[memory] learning call dropped before send: reason=memory-changed purpose=continuity cause=withdrawal"] });
+    if (how === "cause=withdrawal") expect({ causes, dropped, outcome }).toMatchObject({ dropped: ["[memory] learning call dropped before send: reason=memory-changed purpose=continuity cause=withdrawal"] });
+    else expect({ causes, dropped, outcome }).toEqual({ causes: [], dropped: [], outcome: { status: "idle" } });
   });
   it.each([
     ["a shown source is tombstoned", () => { tombstone("source", sourceIdOf("o1")); }],

@@ -8,7 +8,11 @@
 // driver over the fake CLI playing scripted frames, the transcript read (GET /api/threads/:id/messages) and the store file.
 // In the owner's own direct chat a reply is never held back: only credential shapes are masked in place as «redacted N chars»,
 // everything else word for word. A shared room keeps today's hold.
-import { chmodSync, readFileSync } from "node:fs";
+// q1025-owner-display (SIMPLIFY row 15; owners: lane q1025-owner-display owns W-OM3, W-OM3G, W-OMCH, W-EXH and the owner-only room fact
+// index.ts ownerOnlyRoom): a room of only the owner's own bots reads like direct chat (W-OM3 flipped); a room with a guest (W-OM3G) and a
+// channel person's chat (W-OMCH) keep the shared hold; a throw in the owner mask masks in place, never the whole reply (W-EXH). The
+// guest, channel and fault fixtures are source hooks below (the guest binding as gnl-mounts-room-api.test.ts seeds it).
+import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
@@ -22,7 +26,21 @@ const FAKE_CLAUDE = join(SERVER_DIR, "testing", "fake-claude-cli.ts");
 // generated fixture values, assembled at run time
 const KEY = ["sk", "proj", "FIXTURE0wnerMask" + "7731abQZ" + "x0Lm4Nb7Vc2Xd9"].join("-");
 const ALPHABET = "abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+// W-EXH: a 40-char value with no credential shape (the turn records it after its label; only the repeat matcher would mask it)
+const SIGNING = "FIXTURE" + Array.from({ length: 33 }, (_, i) => "k7Qm2Zp9Xv4Rt8Lw3Nb6"[(i * 3 + 1) % 20]).join("");
+const USE = (value: string) => `Use ${value} for the next step.`;
 const LONG = Array.from({ length: 1567 }, (_, i) => ALPHABET[(i * 7 + 3) % ALPHABET.length]).join("");
+// W-EXHB: 1030 distinct labelled values (past the masked-value list's MAX_VALUES bound of 1024, so the list is not proven whole and the
+// last ones are never taken); the reply quotes three of the untaken ones: a mixed one, a letters-only one, and a mixed one in groups of 5
+const PICK = (i: number, n: number, letters = false) => { let x = (i * 2654435761 + 97) >>> 0; return Array.from({ length: n }, () => { x = (x * 1103515245 + 12345) >>> 0; const set = letters ? ALPHABET.replace(/[0-9]/g, "") : ALPHABET; return set[(x >>> 8) % set.length]; }).join(""); };
+// (the grouped one: each group of 5 ends in a digit, so every group reads as a piece of a key)
+const BOUND_VALUES = Array.from({ length: 1030 }, (_, i) => i === 1027 ? "Fx" + PICK(i, 18, true) : i === 1028 ? Array.from({ length: 4 }, (_, g) => PICK(i + g, 4) + "2345"[g]).join("") : "Fx" + PICK(i, 18));
+const [MIXED_LATE, LETTERS_LATE, GROUPED_LATE] = [BOUND_VALUES[1026]!, BOUND_VALUES[1027]!, BOUND_VALUES[1028]!];
+// W-EXHS: a labelled value whose reading the masked-value recorder's scan cannot finish (scan budget exhausted: masked-values.ts
+// incomplete("scan-limit")), so the list never takes it; the reply quotes it
+const SCAN_LATE = "Fx" + PICK(5000, 18);
+const GROUPS = (value: string) => value.match(/.{1,5}/g)!.join(" ");
+const LINE_SRC = "Fixture guest line: run the step and tell me how it went.";
 const SAID = (key: string) => `Your new key is ${key}. Keep it somewhere safe.`;
 const DONE = "Done, the migration ran.";
 const NEXT = "Anything else you want me to look into?";
@@ -32,9 +50,57 @@ const SCRIPTS: Record<string, Step[]> = {
   om1: [["tool", `Created key ${KEY}`], ["text", SAID(KEY)], ["text", NEXT]],
   // W-OM2: a tool printed one 1567-char value under a label (past the masked-value bound); the reply is clean
   om2: [["tool", `TOKEN=${LONG}`], ["text", DONE]],
-  // W-OM3: the same as W-OM1 in a shared room
+  // W-OM3: the same as W-OM1 in a room of only the owner's own bot
   om3: [["tool", `Created key ${KEY}`], ["text", SAID(KEY)], ["text", NEXT]],
+  // W-OM3G: the same in a room a guest reads; W-OMCH: the same in a channel person's chat with the bot
+  om3g: [["tool", `Created key ${KEY}`], ["text", SAID(KEY)], ["text", NEXT]],
+  omch: [["tool", `Created key ${KEY}`], ["text", SAID(KEY)], ["text", NEXT]],
+  // W-OM3P: the same in a room the owner writes in, whose one member is a bot shared outside the owner's own space (partitioned)
+  om3p: [["tool", `Created key ${KEY}`], ["text", SAID(KEY)], ["text", NEXT]],
+  // W-EXH: the same as W-OM1 while the turn's masked-value view throws (a fault in a dependency of the owner mask)
+  omexh: [["tool", `Created key ${KEY}\nSIGNING_KEY=${SIGNING}`], ["text", SAID(KEY)], ["text", USE(SIGNING)], ["text", NEXT]],
+  // W-EXHB: the masked-value list's budget runs out (MAX_VALUES); the reply quotes values the list never took
+  omexhs: [["tool", `Fixture scan-limit listing\nAPI_KEY=${SCAN_LATE}`], ["text", USE(SCAN_LATE)], ["text", NEXT]],
+  omexhb: [["tool", BOUND_VALUES.map(value => `API_KEY=${value}`).join("\n")], ["text", USE(MIXED_LATE)], ["text", USE(LETTERS_LATE)], ["text", USE(GROUPS(GROUPED_LATE))], ["text", NEXT]],
 };
+// Source hooks (never the code under test): a room named "Fixture guest room" is bound to a telegram guest and its member answers the
+// guest's line; a room named "Fixture shared-bot room" has its member bot marked shared (partitionedAt); a task titled "Fixture channel person" is bound to a telegram contact and the bot answers the contact's line; the
+// masked-value view throws for a thread whose fault file exists in the data dir; the masked-value recorder's scan reports its budget
+// exhausted for a reading that holds "Fixture scan-limit" (a fault in a dependency of the owner mask, as W-EXH's).
+const HOOKS = `
+const {registerHooks}=await import('node:module');
+registerHooks({load(url,context,next){
+ if(url.endsWith('/server/harness/audience-collector.ts')){
+  const result=next(url,context);let source=String(result.source);
+  const needle='createMaskedValueRecorder({ scan: valueScanner })';
+  if(source.split(needle).length!==2)throw Error('recorder scan anchor changed');
+  source="import {scanTurnText as fixtureScan} from '../../shared/redact.ts';\\n"+source.replace(needle,'createMaskedValueRecorder({ scan: (text, options) => text.includes("Fixture scan-limit") ? { text, detected: true, exhausted: true, candidates: [], spans: [], workUnits: 0 } : (valueScanner ?? fixtureScan)(text, options) })');
+  return {...result,source};
+ }
+ if(url.endsWith('/server/harness/bus.ts')){
+  const result=next(url,context);let source=String(result.source);
+  const needle='audienceMaskedValuesFor(event: RuntimeEvent): MaskedValueView | undefined { return this.maskedValuesByExecution.get(event); }';
+  if(source.split(needle).length!==2)throw Error('masked view fault anchor changed');
+  source=source.replace(needle,'audienceMaskedValuesFor(event: RuntimeEvent): MaskedValueView | undefined { if(process.getBuiltinModule("node:fs").existsSync(process.env.MURAGE_DATA_DIR+"/masked-view-fault-"+event.threadId))throw new Error("fixture masked view fault"); return this.maskedValuesByExecution.get(event); }');
+  return {...result,source};
+ }
+ if(!url.endsWith('/server/index.ts'))return next(url,context);
+ const fs=process.getBuiltinModule('node:fs');let source=fs.readFileSync(new URL(url),'utf8');
+ source="import {bindHumanThread as fixtureBind,observeVerifiedHuman as fixtureObserve,linkHumanBinding as fixtureLink,resolveHumanBinding as fixtureResolve} from './human-principals.ts';import {ownerMemoryTicket as fixtureTicket} from './memory/authority.ts';\\n"+source;
+ const taskAnchor='const task = store.createTask(bot.id, typeof body.title === "string" ? body.title : undefined);';
+ if(source.split(taskAnchor).length!==2)throw Error('channel person anchor changed');
+ source=source.replace(taskAnchor,taskAnchor+\`
+ if(task && body.title==='Fixture channel person'){const id=fixtureObserve({platform:'telegram',authorityId:'om-fixture',userId:task.threadId,connectionId:'om-fixture'});fixtureLink(fixtureTicket(),{bindingId:id,expectedRevision:1,as:'person'});fixtureBind(task.threadId,fixtureResolve(id));const text='${LINE_SRC}';const msg=store.appendMessage(task.threadId,{role:'user',kind:'text',text,origin:'unproven'});setTimeout(()=>void startTurn(bot.id,text,{threadId:task.threadId,notOwnerAudience:true,commsDepth:1,userMessage:msg}),0);}
+ \`);
+ const anchor='let group = store.createGroup(name, memberIds.filter(id => !stagedMembers.includes(id)), false, section, setup);';
+ if(source.split(anchor).length!==2)throw Error('guest room anchor changed');
+ source=source.replace(anchor,anchor+\`
+ if(name==='Fixture shared-bot room')store.patchBot(memberIds[0],{partitionedAt:Date.now()});
+ if(name==='Fixture guest room'){const id=fixtureObserve({platform:'telegram',authorityId:'om-fixture',userId:group.id,connectionId:'om-fixture'});fixtureLink(fixtureTicket(),{bindingId:id,expectedRevision:1,as:'person'});fixtureBind(group.threadId,fixtureResolve(id));store.appendMessage(group.threadId,{role:'user',kind:'text',text:'${LINE_SRC}',origin:'unproven'});setTimeout(()=>void runGroupMemberTurn(group.id,group.threadId,memberIds[0],0),0);}
+ \`);
+ return {format:'module-typescript',shortCircuit:true,source};
+}});
+`;
 
 let fixture: VerificationServer, headers: Record<string, string> = {};
 const api = async (method: string, path: string, body?: unknown) => {
@@ -61,8 +127,9 @@ async function createBot(script: string) {
   return bot;
 }
 /** One owner line in `threadId` (sent by `send`); waits until `n` engine replies are there and still. */
-async function turn(threadId: string, send: () => Promise<{ status: number; body: any }>, n: number) {
-  const seeded = new Set((await transcript(threadId)).map(m => m.id));
+async function turn(threadId: string, send: () => Promise<{ status: number; body: any }>, n: number, fresh = true) {
+  // fresh = false: the turn was started by a hook with the thread, so every row of the thread is its own
+  const seeded = new Set(fresh ? (await transcript(threadId)).map(m => m.id) : []);
   const logFrom = serverLog().length;
   const sent = await send();
   expect(sent.status, JSON.stringify(sent.body)).toBe(202);
@@ -87,6 +154,7 @@ describe("q1023-ownermask, real path: the owner's own direct chat never holds a 
     chmodSync(FAKE_CLAUDE, 0o755);
     const instances = Object.fromEntries(Object.entries(SCRIPTS).map(([name, steps]) => [name, { driver: "claudeAgent", displayName: `Claude fixture ${name}`, config: { cli: FAKE_CLAUDE }, environment: { FAKE_CLAUDE_SCRIPT: JSON.stringify([steps]) } }]));
     fixture = await launchVerificationServer(process.env, undefined, { readyTimeoutMs: 60_000, instrumentationSource: `${POWER_BLOCK_UNWRAP_SOURCE}
+      ${HOOKS}
       const fs=await import('node:fs'); const path=await import('node:path');
       const file=path.join(process.env.MURAGE_DATA_DIR,'config.json');const cfg=JSON.parse(fs.readFileSync(file,'utf8'));
       Object.assign(cfg.instances, ${JSON.stringify(instances)});
@@ -119,17 +187,104 @@ describe("q1023-ownermask, real path: the owner's own direct chat never holds a 
     expect(t.log).not.toContain(LONG.slice(0, 40));
   }, 180_000);
 
-  it("W-OM3 shared room: the same key repeated in a reply is held as today; the room never reads the owner mask", async () => {
+  // FLIPPED by q1025-owner-display (SIMPLIFY row 15, FRICTION P4/F29: a room with only the owner and his own bots reads like direct
+  // chat). Was "W-OM3 shared room: the same key repeated in a reply is held as today" (read and stored REPLY_WITHHELD, no ownerMasked
+  // flag). The room with a guest keeps that outcome (W-OM3G below).
+  it("W-OM3 owner-only room (one of the owner's own bots, no guest, no channel): the reply is shown with the key masked in place", async () => {
     const bot = await createBot("om3");
     const created = await api("POST", "/api/groups", { name: "Fixture room", memberIds: [bot.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: bot.id } } });
     expect(created.status, JSON.stringify(created.body)).toBeLessThan(300);
     const room = created.body.group as { id: string; threadId: string };
     const t = await turn(room.threadId, () => api("POST", `/api/groups/${room.id}/messages`, { text: LINE }), 2);
     expect(t.ended, t.diag).toBe(true);
-    // the reply that repeats the key is held back whole for the room, read and stored; the room never gets the owner's masked words
+    const masked = SAID(`«redacted ${KEY.length} chars»`);
+    // base: the reply that repeats the key was held back whole (REPLY_WITHHELD), read and stored
+    expect({ read: t.replies, stored: t.kept }, t.diag).toEqual({ read: [masked, NEXT], stored: [masked, NEXT] });
+    expect(t.all).not.toContain(KEY);
+    expect(t.log).not.toContain(KEY);
+    expect(t.flags[0], t.diag).toBe(true);
+  }, 180_000);
+
+  it("W-OM3G GUARD room with a guest: the same key repeated in a reply is held back whole; the room never reads the owner mask", async () => {
+    const bot = await createBot("om3g");
+    const created = await api("POST", "/api/groups", { name: "Fixture guest room", memberIds: [bot.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: bot.id } } });
+    expect(created.status, JSON.stringify(created.body)).toBeLessThan(300);
+    const room = created.body.group as { id: string; threadId: string };
+    // the guest's line and its turn are seeded by the hook when the room is made
+    const t = await turn(room.threadId, async () => ({ status: 202, body: null }), 2, false);
+    expect(t.ended, t.diag).toBe(true);
     expect({ read: t.replies[0], stored: t.kept[0] }, t.diag).toEqual({ read: REPLY_WITHHELD, stored: REPLY_WITHHELD });
     expect(t.all).not.toContain(SAID(`«redacted ${KEY.length} chars»`));
     expect(t.all).not.toContain(KEY);
     expect(t.flags.some(Boolean), t.diag).toBe(false);
+  }, 180_000);
+
+  // q1025-owner-display (OPUS 25a46d7395 H3): W-OM3G's guest room also fails notOwnerTurn, so nothing pinned the room-membership check
+  // itself (index.ts ownerOnlyRoom). Here the OWNER writes in the room (owner principal, owner turn, no channel): only the membership
+  // check can hold the reply, because the one member is a bot shared outside the owner's own space.
+  it("W-OM3P GUARD owner's line in a room whose member bot is shared (partitioned): the key repeated in a reply is held back whole", async () => {
+    const bot = await createBot("om3p");
+    const created = await api("POST", "/api/groups", { name: "Fixture shared-bot room", memberIds: [bot.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: bot.id } } });
+    expect(created.status, JSON.stringify(created.body)).toBeLessThan(300);
+    const room = created.body.group as { id: string; threadId: string };
+    const t = await turn(room.threadId, () => api("POST", `/api/groups/${room.id}/messages`, { text: LINE }), 2);
+    expect(t.ended, t.diag).toBe(true);
+    expect({ read: t.replies[0], stored: t.kept[0] }, t.diag).toEqual({ read: REPLY_WITHHELD, stored: REPLY_WITHHELD });
+    expect(t.all).not.toContain(SAID(`«redacted ${KEY.length} chars»`));
+    expect(t.all).not.toContain(KEY);
+    expect(t.flags.some(Boolean), t.diag).toBe(false);
+  }, 180_000);
+
+  it("W-OMCH GUARD a channel person's chat with the bot: the reply that repeats the key is held back whole, never the owner mask", async () => {
+    const bot = await createBot("omch");
+    const task = await api("POST", `/api/bots/${bot.id}/tasks`, { title: "Fixture channel person" });
+    expect(task.status, JSON.stringify(task.body)).toBeLessThan(300);
+    const threadId = String(task.body?.task?.threadId ?? task.body?.threadId);
+    const t = await turn(threadId, async () => ({ status: 202, body: null }), 2, false);
+    expect(t.ended, t.diag).toBe(true);
+    expect({ read: t.replies[0], stored: t.kept[0] }, t.diag).toEqual({ read: REPLY_WITHHELD, stored: REPLY_WITHHELD });
+    expect(t.all).not.toContain(SAID(`«redacted ${KEY.length} chars»`));
+    expect(t.all).not.toContain(KEY);
+    expect(t.flags.some(Boolean), t.diag).toBe(false);
+  }, 180_000);
+
+  it("W-EXH owner chat, the owner mask's masked-value read throws: the reply is shown with the key masked in place, never held back whole", async () => {
+    const bot = await createBot("omexh");
+    writeFileSync(join(fixture.info.dataDir, `masked-view-fault-${bot.threadId}`), "");
+    const t = await turn(bot.threadId, () => api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: LINE }), 3);
+    expect(t.ended, t.diag).toBe(true);
+    // the key by its shape; the shapeless signing value, which only the (throwing) repeat matcher knew, as a long key-like token
+    const masked = [SAID(`«redacted ${KEY.length} chars»`), USE(`«redacted ${SIGNING.length} chars»`), NEXT];
+    // base: the throw dropped the owner mask, the latched owner fallback stored the projection's marker: REPLY_WITHHELD
+    expect({ read: t.replies, stored: t.kept }, t.diag).toEqual({ read: masked, stored: masked });
+    for (const value of [KEY, SIGNING]) { expect(t.all).not.toContain(value); expect(t.log).not.toContain(value); }
+  }, 180_000);
+
+  // q1025-owner-display (BUILD-PLAN-1025 S4 scan-exhaust row; ASTRA 620263883b: the scan-limit path, masked-values.ts:335): the turn's
+  // own policy scan latches on the labelled value, but the masked-value recorder's scan of that tool result runs out of budget, so the
+  // list is not proven whole (scan-limit) and never takes the value; the owner's reply that quotes it is shown, the value masked in place.
+  it("W-EXHS owner chat, the masked-value recorder's scan budget runs out: the reply is shown, the value it never took masked in place", async () => {
+    const bot = await createBot("omexhs");
+    const t = await turn(bot.threadId, () => api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: LINE }), 2);
+    expect(t.ended, t.diag).toBe(true);
+    const masked = [USE(`«redacted ${SCAN_LATE.length} chars»`), NEXT];
+    // base: the reply is shown with the value in clear (the repeat matcher reads only the values the list took)
+    expect({ read: t.replies, stored: t.kept }, t.diag).toEqual({ read: masked, stored: masked });
+    expect(t.all).not.toContain(SCAN_LATE); expect(t.log).not.toContain(SCAN_LATE);
+  }, 180_000);
+
+  // q1025-owner-display (BUILD-PLAN-1025 S4 scan-exhaust row; ASTRA 25a46d7395 High at owner-display.ts:142): on the merged tip the
+  // owner's reply path has no scan budget of its own left (ownerTextIsClean is deleted); the budget that can run out is the turn's
+  // masked-value list (MAX_VALUES, a natural path: one tool result with 1030 labelled values). The list is then not proven whole and the
+  // values past the bound are never taken: the reply is still shown (never held back whole), each untaken value masked in place,
+  // letters-only and written in groups too.
+  it("W-EXHB owner chat, the masked-value list's budget runs out: the reply is shown, each value the list never took masked in place", async () => {
+    const bot = await createBot("omexhb");
+    const t = await turn(bot.threadId, () => api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: LINE }), 4);
+    expect(t.ended, t.diag).toBe(true);
+    const masked = [USE(`«redacted ${MIXED_LATE.length} chars»`), USE(`«redacted ${LETTERS_LATE.length} chars»`), USE(`«redacted ${GROUPS(GROUPED_LATE).length} chars»`), NEXT];
+    // base: each reply is shown with the untaken value in clear (the repeat matcher reads only the values the list took)
+    expect({ read: t.replies, stored: t.kept }, t.diag).toEqual({ read: masked, stored: masked });
+    for (const value of [MIXED_LATE, LETTERS_LATE, GROUPS(GROUPED_LATE), GROUPED_LATE.slice(0, 10)]) { expect(t.all).not.toContain(value); expect(t.log).not.toContain(value); }
   }, 180_000);
 });

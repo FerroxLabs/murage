@@ -129,4 +129,43 @@ describe.skipIf(!onStrictMount)("R0 low-disk start on a real small filesystem", 
   it("R0c the disk fills to 0 during the start", { timeout: 300_000 }, () => leg("fill-zero", 19_851, { duringTo: 0 }));
   it("R0d the disk crosses the 64 MiB floor during the start", { timeout: 300_000 }, () => leg("fill-floor", 19_871, { duringTo: 40 * MiB }));
   it("R0e about 1 MiB free before the start", { timeout: 300_000 }, () => leg("one-mib", 19_891, { before: MiB }));
+
+  // R0f (q1025-bootlock, MAIN-RULING :14946): R0c with the fill landing at a known point. A plain node holder keeps messages.db's write lock in
+  // exclusive mode (no -shm file), so the start parks in its boot wait (index.ts "boot-writer-wait", after the start mode was decided normal) and
+  // says so; the disk fills to 0 there; the holder lets go; the wait's first lock must create -shm on a full disk (SQLITE_IOERR_SHMSIZE). The
+  // start must still answer health (read-only), not end.
+  it("R0f the disk fills while the start waits out another writer", { timeout: 300_000 }, async () => {
+    const name = "fill-in-wait";
+    const port = await freePortBlock([0, 1], 19_911, 200);
+    const { home, data } = await fixture(name, port);
+    const db = join(data, "messages.db");
+    rmSync(`${db}-shm`, { force: true }); // nothing has the file open after the clean stop
+    const holder = spawn(process.execPath, ["-e", `const { DatabaseSync } = require("node:sqlite"); const db = new DatabaseSync(${JSON.stringify(db)});
+      db.exec("PRAGMA locking_mode=EXCLUSIVE"); db.exec("BEGIN IMMEDIATE"); db.exec("ROLLBACK"); console.log("held");
+      process.stdin.on("data", () => { db.close(); process.exit(0); });`], { stdio: ["pipe", "pipe", "inherit"] });
+    await new Promise<void>((resolve, reject) => { holder.stdout!.on("data", c => { if (String(c).includes("held")) resolve(); }); holder.on("exit", c => reject(new Error(`holder exited ${c}`))); });
+    const ballast = join(STRICT, "r0", `${name}.ballast`);
+    const run = start(home, port); runs.push(run);
+    const waitDeadline = Date.now() + 60_000;
+    while (!run.out().includes("waiting for another Murage to close") && run.exited() === undefined && Date.now() < waitDeadline) await sleep(50);
+    const parked = run.out().includes("waiting for another Murage to close");
+    fillTo(ballast, 0);
+    const freeAtFill = free();
+    holder.stdin!.write("go\n");
+    await waitForExit(holder);
+    const ok = await healthOk(port, 60_000, run);
+    const exitAtCheck = run.exited();
+    if (!ok && run.exited() === undefined) await waitForExit(run.child, { signal: "SIGTERM" });
+    const out = run.out();
+    console.log(`[R0 ${name}] parked=${parked} free after fill=${freeAtFill} health=${ok} exit=${exitAtCheck}\n${errorLines(out)}\n${out.slice(-3000)}`);
+    if (ok) await waitForExit(run.child, { signal: "SIGTERM" });
+    rmSync(ballast, { force: true });
+    const again = start(home, port); runs.push(again);
+    const recovered = await healthOk(port, 60_000, again);
+    if (again.exited() === undefined) await waitForExit(again.child, { signal: "SIGTERM" });
+    expect(parked, out.slice(-3000)).toBe(true);
+    expect({ startAnsweredHealth: ok, exit: exitAtCheck, readOnlyAt: /low disk during start at boot-writer-wait/.test(out) }, out.slice(-6000))
+      .toEqual({ startAnsweredHealth: true, exit: undefined, readOnlyAt: true });
+    expect({ integrity: integrity(data), recovered }).toEqual({ integrity: "ok", recovered: true });
+  });
 });

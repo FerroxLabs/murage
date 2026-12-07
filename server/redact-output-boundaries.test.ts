@@ -22,7 +22,14 @@ beforeAll(async () => { const { DATA_DIR } = await import("./config.ts"); mkdirS
 
 const markdown = "**password**: hunter2\nTAILSECRET";
 const existing = ("api_key=OLDSECR" + "ET123456");
-const noSecrets = (output: unknown) => expect(JSON.stringify(output)).not.toMatch(/hunter2|TAILSECRET|OLDSECRET123456|SIBLINGSECRET/);
+// The owner reads his own transcript with each field masked in place (FIXR q1024-s-display rows 1-3): a credential-shaped value is
+// masked, a clean sibling field is shown. A labelled value is masked from LABEL_FLOOR (16) characters, so the owner-route fixture
+// uses a value past the floor; `ownerRead` lets the clean sibling field through on those routes only.
+const historicalSecret = existing + "7890ABCD";
+const noSecrets = (output: unknown, ownerRead = false) => {
+  const leaked = JSON.stringify(output).match(ownerRead ? /.{0,60}(?:hunter2|TAILSECRET|OLDSECRET123456).{0,40}/g : /.{0,60}(?:hunter2|TAILSECRET|OLDSECRET123456|SIBLINGSECRET).{0,40}/g) ?? [];
+  expect(leaked.join(" | "), "secret on the wire").toBe("");
+};
 
 // Engine failures are injected at the instance interface; the real route,
 // owner proof, checkEngineReply and HTTP serialization all run unchanged.
@@ -52,8 +59,8 @@ describe.skipIf(process.platform === "win32")("standalone HTTP boundaries", () =
       Server.prototype.listen = function(...args) {
         if (args[0] === Number(process.env.MURAGE_PORT)) this.once('listening', () => {
           // MAIN RULING INT-CONFLICT-DEFAULT d80958bbeb 3ad2b8f428: seed authorized legacy bytes after recovery; no engine approval survives a restart.
-          const message = {id:'historical-message',at:Date.now(),role:'bot',kind:'text',text:${JSON.stringify(existing)}};
-          const card = {id:'historical-card',at:Date.now(),parentId:message.id,role:'bot',kind:'options',text:${JSON.stringify(existing)},card:{title:${JSON.stringify(existing)},subtitle:'SIBLINGSECRET',options:[],answerAsSend:true,requestId:'old-ask',questions:[{id:'provider-question',question:'Question',options:[{label:'one'}],allowOther:true}]}};
+          const message = {id:'historical-message',at:Date.now(),role:'bot',kind:'text',text:${JSON.stringify(historicalSecret)}};
+          const card = {id:'historical-card',at:Date.now(),parentId:message.id,role:'bot',kind:'options',text:${JSON.stringify(historicalSecret)},card:{title:${JSON.stringify(historicalSecret)},subtitle:'SIBLINGSECRET',options:[],answerAsSend:true,requestId:'old-ask',questions:[{id:'provider-question',question:'Question',options:[{label:'one'}],allowOther:true}]}};
           appendFixtureDbMessage(bot.threadId, message);
           appendFixtureDbMessage(bot.threadId, card);
           writeFileSync(join(process.env.MURAGE_DATA_DIR,'historical.json'),JSON.stringify({botId:bot.id,threadId:bot.threadId,messageId:message.id,cardId:card.id}));
@@ -86,7 +93,9 @@ describe.skipIf(process.platform === "win32")("standalone HTTP boundaries", () =
     const path = mode === "unpaginated" ? "/api/bots" : mode === "openCards" ? `/api/threads/${threadId}/open-cards`
       : `/api/threads/${threadId}/messages?${mode === "branch" ? `branchFrom=${cardId}` : mode === "window" ? `around=${messageId}` : "limit=100"}`;
     const body = await get(path);
-    noSecrets(body);
+    noSecrets(body, mode !== "openCards");
+    // the owner's own read masks the labelled value in place and shows the clean sibling field (FIXR q1024-s-display row 1), it does not blank it
+    if (mode !== "openCards") expect(JSON.stringify(body)).toContain("SIBLINGSECRET");
     expect(JSON.stringify(body)).toContain(mode === "openCards" ? cardId : messageId);
   });
   it("historical.message.http.post-and-delta", async () => {
@@ -244,12 +253,12 @@ describe("standalone sink inventory fixtures", () => {
     expect(output.kind).toBe("feedback"); noSecrets(output);
   });
   it("serialized.memory-outcomes", async () => {
-    const { MEMORY_SCHEMA } = await import("./memory/schema.ts");
+    const { MEMORY_SCHEMA, MEMORY_SCHEMA_VERSION } = await import("./memory/schema.ts");
     const { markOutcome, captureApprovalDecision } = await import("./memory/outcomes.ts");
     const db = new DatabaseSync(":memory:");
     try {
       db.exec(MEMORY_SCHEMA);
-      db.exec("INSERT INTO memory_meta(id,schema_version,installation_id,mode) VALUES(1,13,'test','active')");
+      db.prepare("INSERT INTO memory_meta(id,schema_version,installation_id,mode) VALUES(1,?,'test','active')").run(MEMORY_SCHEMA_VERSION);
       db.exec("CREATE TABLE messages(thread_id TEXT,id TEXT,at INTEGER,role TEXT,kind TEXT,text TEXT,json TEXT,PRIMARY KEY(thread_id,id))");
       db.prepare("INSERT INTO messages VALUES('thread','message',1,'bot','text','answer',?)").run(JSON.stringify({ id: "message", role: "bot", kind: "text", text: "answer", at: 1 }));
       noSecrets(markOutcome(db, { botId: "bot", threadId: "thread", messageId: "message", kind: "won", reason: existing, now: 2 }));
@@ -413,23 +422,25 @@ describe("index standalone sink sites", () => {
   const bindings = async () => ({ ...await import("./redact.ts"), ...await import("./transcript-page.ts") });
   it.each([15436, 15491, 15552, 15634, 17967])("serialized.channel-%i", async site => {
     const { channelReplyText } = await import("./draft-only.ts");
+    const { redactConfiguredValues } = await import("../shared/configured-value-redaction.cjs");
     const nodes = collect(node => ts.isReturnStatement(node) && Boolean(node.expression?.getText(source).startsWith("run ? { status: run.status, output: channelReplyText")));
     expect(nodes).toHaveLength(5);
     const node = nodes[[15436, 15491, 15552, 15634, 17967].indexOf(site)] as import("typescript").ReturnStatement;
     const run = { status: "completed", botId: "bot", output: markdown, error: markdown };
     const original = JSON.stringify(run);
-    const result = execute(`return ${node.expression!.getText(source)};`, { ...await bindings(), run, store: { bot: () => ({ id: "bot", name: "Fixture" }) }, channelReplyText, channelLimitNotice: () => undefined, appToken: "fixture-app-token", botToken: "fixture-bot-token" });
+    const result = execute(`return ${node.expression!.getText(source)};`, { ...await bindings(), run, store: { bot: () => ({ id: "bot", name: "Fixture" }) }, channelReplyText, redactConfiguredValues, channelLimitNotice: () => undefined, appToken: "fixture-app-token", botToken: "fixture-bot-token" });
     noSecrets(JSON.stringify(result)); expect(JSON.stringify(run)).toBe(original);
   });
   it.each([
     [10135, "turn.retrying thread="], [10153, "runtime.error thread="], [10321, "[output-publication]"], [14966, "[routines] a run's result"],
     [20246, "could not get ready in"], [20248, "back after a failed setup"], [28097, "[setup-brief]"],
   ] as const)("serialized.console-%i", async (_site, marker) => {
-    const nodes = collect(node => ts.isCallExpression(node) && /^console\.(info|warn|error)$/.test(node.expression.getText(source)) && node.getText(source).includes(marker));
+    const nodes = collect(node => ts.isCallExpression(node) && /^(?:console\.(?:info|warn|error)|rateLimited)$/.test(node.expression.getText(source)) && node.getText(source).includes(marker));
     expect(nodes).toHaveLength(1);
     const output: unknown[][] = [];
     const event = { threadId: "host-thread", attempt: 0, delayMs: 10, reason: markdown };
-    execute(marker === "runtime.error thread=" && ts.isBlock(nodes[0].parent.parent) ? nodes[0].parent.parent.getText(source) : nodes[0].getText(source), { ...await bindings(), console: { info: (...args: unknown[]) => output.push(args), warn: (...args: unknown[]) => output.push(args), error: (...args: unknown[]) => output.push(args) }, event, audienceMasked: false, bot: { id: "host-bot" }, threadId: "host-thread", raw: markdown, error: new Error(markdown), releaseError: new Error(markdown), providerError: { engine: "fixture", kind: "limit", httpStatus: 429, providerSaid: markdown, providerTeam: "SIBLINGSECRET" } });
+    const rateLimited = (_id: string, _interval: number, format: (suppressed: number) => string) => output.push([format(0)]);
+    execute(marker === "runtime.error thread=" && ts.isBlock(nodes[0].parent.parent) ? nodes[0].parent.parent.getText(source) : nodes[0].getText(source), { ...await bindings(), rateLimited, console: { info: (...args: unknown[]) => output.push(args), warn: (...args: unknown[]) => output.push(args), error: (...args: unknown[]) => output.push(args) }, event, audienceMasked: false, turnMasked: () => false, bot: { id: "host-bot" }, threadId: "host-thread", raw: markdown, error: new Error(markdown), releaseError: new Error(markdown), providerError: { engine: "fixture", kind: "limit", httpStatus: 429, providerSaid: markdown, providerTeam: "SIBLINGSECRET" } });
     expect(output).toHaveLength(1); noSecrets(output);
   });
   it.each([5744, 5810])("serialized.notification-%i.goal-card", async site => {
@@ -464,24 +475,40 @@ it("serialized.pi-error", async () => {
   const input = { result: markdown };
   noSecrets(piToolErrorDetail(input)); expect(input.result).toBe(markdown);
 });
+it("R1 scrubs named credentials in a JSON tool error before shortening the detail", async () => {
+  const { piToolErrorDetail } = await import("./drivers/pi.ts");
+  const detail = piToolErrorDetail({ result: JSON.stringify({ message: "Connection refused", token: "plum", nested: { pin: 4821, secret: { value: "lilac" } } }, null, 2) });
+  expect(detail).toContain("Connection refused");
+  expect(detail).toContain("«redacted");
+  for (const value of ["plum", "4821", "lilac"]) expect(detail).not.toContain(value);
+  expect(piToolErrorDetail({ result: { rawOutput: { errorToken: "plum", error: "Connection refused" } } })).toBe("Connection refused");
+});
 it.each([2388, 4616, 4773])("serialized.acp-notice-%i", async site => {
-  const ts = await import("typescript"), { redactSecretsInText } = await import("./redact.ts"), { stripVTControlCharacters } = await import("node:util");
+  const ts = await import("typescript"), { redactSecretsInText, redactToolErrorText } = await import("./redact.ts"), { stripVTControlCharacters } = await import("node:util");
   const { toolFailureText } = await import("../shared/tool-activity.ts");
   const file = ts.createSourceFile("core.ts", readFileSync(join(process.cwd(), "server/drivers/acp/core.ts"), "utf8"), ts.ScriptTarget.Latest, true);
   let expression: import("typescript").Node | undefined;
   const walk = (node: import("typescript").Node) => {
     const text = node.getText(file);
     if (site === 2388 && ts.isCallExpression(node) && node.expression.getText(file) === "proc.owner.hooks.notice" && text.includes("redactSecretsInText")) expression = node;
-    if (site === 4616 && ts.isVariableDeclaration(node) && node.name.getText(file) === "detail" && node.initializer?.getText(file).includes('u.status === "failed" ? redactSecretsInText(toolFailureText(u)')) expression = node.initializer;
+    if (site === 4616 && ts.isVariableDeclaration(node) && node.name.getText(file) === "detail" && node.initializer?.getText(file).includes('u.status === "failed" ? redactSecretsInText(toolFailureText(u, redactToolErrorText)')) expression = node.initializer;
     if (site === 4773 && ts.isVariableDeclaration(node) && node.name.getText(file) === "diagnostic" && node.initializer?.getText(file) === "redactSecretsInText(stripVTControlCharacters(captured))") expression = node.initializer;
     ts.forEachChild(node, walk);
   };
   walk(file); expect(expression).toBeTruthy();
   const output: unknown[] = [], proc = { owner: { hooks: { notice: (text: string) => output.push(text) } } };
   const code = ts.transpileModule(`return ${expression!.getText(file)};`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  const result = new Function("redactSecretsInText", "stripVTControlCharacters", "toolFailureText", "proc", "line", "captured", "u", code)(redactSecretsInText, stripVTControlCharacters, toolFailureText, proc, `Fuigo: ${markdown}`, markdown, { status: "failed", content: [{ type: "text", text: markdown }] });
+  const evaluate = new Function("redactSecretsInText", "redactToolErrorText", "stripVTControlCharacters", "toolFailureText", "proc", "line", "captured", "u", code);
+  const render = (text: string) => evaluate(redactSecretsInText, redactToolErrorText, stripVTControlCharacters, toolFailureText, proc, `Fuigo: ${text}`, text, { status: "failed", content: [{ type: "text", text }] });
+  const result = render(markdown);
   if (site !== 2388) output.push(result);
   expect(output).toHaveLength(1); expect(output[0]).toBeTruthy(); noSecrets(output);
+  if (site === 4616) {
+    const detail = render(JSON.stringify({ message: "Connection refused", token: "plum", pin: 4821 }));
+    expect(detail).toContain("Connection refused");
+    expect(detail).toContain("«redacted");
+    expect(detail).not.toMatch(/plum|4821/);
+  }
 });
 
 it("serialized.memory-reveal and execution.memory-policy.unchanged", async () => {

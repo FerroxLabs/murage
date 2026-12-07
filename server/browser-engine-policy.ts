@@ -1,4 +1,5 @@
-// Restricted tool surface derived from agent-browser v0.36.0 cli/src/mcp.rs.
+// Restricted tool surface derived from agent-browser v0.36.0 cli/src/mcp.rs; re-checked against the v0.45.0 catalog
+// (packages/@agent-browser/sandbox/mcp-tools.json): every allowed tool and engine argument exists, no new required argument.
 // The harness owns session/namespace, restore policy and launch configuration.
 // No model-provided argument may override those or choose filesystem paths.
 import { WEB_READ_DESCRIPTION } from "./web-documents.ts";
@@ -62,7 +63,11 @@ function object(value: unknown): value is Json {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 function denied(message: string): never {
-  throw Object.assign(new Error(message), { code: -32602, status: 400 });
+  throw Object.assign(new Error(message), { code: -32602, status: 400, argumentsRefusal: true });
+}
+/** A refusal of a call's arguments by this policy (its own bounded words, never page text); nothing ran. */
+export function isBrowserArgumentsRefusal(error: unknown): error is Error {
+  return error instanceof Error && (error as { argumentsRefusal?: unknown }).argumentsRefusal === true && error.message.length < 300;
 }
 function safeString(value: unknown): value is string {
   // MCP appends positional strings directly to CLI argv. Option-shaped values

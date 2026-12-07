@@ -99,7 +99,8 @@ describe("stall watchdog wiring (admission, exemptions, setup latch)", () => {
     expect(SOURCE).toContain('approvalAttention.settleRequest(eventAttentionScope(event, false), event.requestId);');
     expect(SOURCE).not.toContain('approvalAttention.holderOf(event.threadId, event.requestId)');
     // an image approval card is keyed by its own request id too, through the shared generation-owned wait
-    expect(fn("attentionWait")).toContain("setWaitingOnHuman(threadId, waiting, requestId, generation);");
+    // q1026-browserbatch: the same watchdog wait; only the browser leg waits for the owner to be asked (attentionAsked).
+    expect(fn("attentionWait")).toContain("setWaitingOnHuman(threadId, waiting, requestId, generation, !waiting);");
   });
 
   it("latches setup to its own ceiling, never shorter than the running one", () => {

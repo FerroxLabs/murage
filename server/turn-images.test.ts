@@ -179,6 +179,19 @@ it("keeps images in order while they fit the turn's byte budget and leaves the r
   expect(TURN_IMAGE_LIMITS.maxTotalBytes).toBe(15 * 1024 * 1024);
 });
 
+it("F2 S3: counts bytes the turn already spends (own images, earlier lent ones) against the same one per-turn budget", async () => {
+  const f = fixture();
+  const big = () => { const saved = f.file(Buffer.concat([png, Buffer.alloc(6 * 1024 * 1024)])); f.append("t", { attachments: [{ kind: "image", ...saved }] }); return saved.path; };
+  const paths = [big(), big()];
+  // Alone, 6 + 6 MB fit; with 6 MB of own images already sent, only one more fits and the second is left out.
+  expect((await f.images.collect("t", "a", paths.map(f.text).join("\n"))).images).toHaveLength(2);
+  const shared = await f.images.collect("t", "a", paths.map(f.text).join("\n"), undefined, 6 * 1024 * 1024 + png.length);
+  expect(shared.images).toHaveLength(1);
+  expect(shared.tooLarge).toEqual(paths.slice(1));
+  // A budget already spent sends none.
+  expect(await f.images.collect("t", "a", paths.map(f.text).join("\n"), undefined, TURN_IMAGE_LIMITS.maxTotalBytes)).toMatchObject({ images: [], tooLarge: paths });
+});
+
 it("shrinks an image that does not fit instead of leaving it out, and keeps one that already fits as it is", async () => {
   const shrunk = Buffer.concat([png, Buffer.from("shrunk")]);
   const calls: Array<{ size: number; maxBytes: number; maxEdge: number }> = [];
