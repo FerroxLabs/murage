@@ -27,6 +27,8 @@ docker run --rm --platform linux/amd64 \
     export PATH=/toolchain/node/bin:/toolchain/rust/toolchain/bin:$PATH RUSTUP_TOOLCHAIN=/toolchain/rust/toolchain
     export HOME=/tmp/home TMPDIR=/tmp; mkdir -p "$HOME"
     cd /repo
+    # Next 16 (agent-browser 0.45 dashboard) has no native swc for glibc 2.28: build the static dashboard with webpack.
+    export MURAGE_VENDOR_DASHBOARD_BUNDLER=webpack
     node scripts/build-browser-vendor.mjs --set "$SET" --target "$TARGET" --output /out/asset
     mv /out/asset/* /out/ && rmdir /out/asset
   '

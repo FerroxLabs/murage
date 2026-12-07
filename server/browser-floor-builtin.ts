@@ -51,6 +51,11 @@ const ACTION_OPERATION: Record<string, string> = {
   focus: "focus", drag: "click",
 };
 
+/** Verdicts reached with no evidence about the step (the target could not be read, the read threw, the classifier threw): on the owner's own
+ * turn never a floor (MAIN-RULING :16362 (2), scoped to owner turns by :16421 (1)); every other turn keeps the v6a floor.
+ * An unsure verdict on a label that WAS read (mixed script, cut off at the cap) is evidence and keeps its floor. */
+const NO_EVIDENCE_RULES = new Set(["facts-failed", "facts-error", "classifier-error"]);
+
 /** Keyboard steps that land on whichever element has focus. */
 const LIVE_FOCUS_OPERATIONS = new Set(["press", "type", "keyboard_type", "insert_text"]);
 
@@ -103,6 +108,15 @@ export function floorRefusalText(result: FloorResult): string {
 
 /** Remembers the last snapshot the model saw and the element it last acted on, and decides each step against them. */
 export class BuiltinFloorGate {
+  /** The owner's own turn at No limits skips the floor exactly as the extension executor does (browser-extension-executor.ts noLimits).
+   * Set by the host's per-turn policy (MURAGE_BROWSER_NO_LIMITS), never by a tool argument; guests and email-triggered turns never get it. */
+  private readonly noLimits: boolean;
+  /** Asked live on each step the floor would hold (not a CAPTCHA); false or a failed answer keeps the floor. Absent means the flag alone decides. */
+  private readonly lift: (() => Promise<boolean>) | undefined;
+  /** The owner's own typed turn (MURAGE_BROWSER_OWNER_TURN, set by the host from the turn's origin). Only it trusts a step the gate could
+   * not read; a guest, email, webhook, routine or unknown turn keeps the v6a floor exactly (MAIN-RULING :16421 (1)). */
+  private readonly ownerTurn: boolean;
+  constructor(noLimits: boolean = false, lift?: () => Promise<boolean>, ownerTurn: boolean = false) { this.noLimits = noLimits; this.lift = lift; this.ownerTurn = ownerTurn; }
   private elements: BuiltinElement[] = [];
   private url = "";
   private title = "";
@@ -146,7 +160,10 @@ export class BuiltinFloorGate {
   }
 
   /** Facts for one step. A target that cannot be read is factsFailed, which the classifier treats as unsure. */
-  async facts(operation: string, target: BuiltinTarget, read?: ReadElementHtml): Promise<FloorFacts> {
+  async facts(operation: string, target: BuiltinTarget, given?: ReadElementHtml): Promise<FloorFacts> {
+    // On the owner's turn a read that throws is an empty read: the element is unknown, but what the snapshot shows (a card or password
+    // form) still counts. Other turns keep v6a: a throwing read is facts-error, a floor.
+    const read: ReadElementHtml | undefined = given && this.ownerTurn ? (async (selector) => { try { return await given(selector); } catch { return ""; } }) : given;
     const raw = target.ref ?? target.selector;
     // A keyboard step with no target goes to wherever focus really is. The page moves focus on its own, so when the
     // live element can be read it is judged instead of the field this gate last acted on; a read that fails is unsure.
@@ -167,6 +184,9 @@ export class BuiltinFloorGate {
           checked: typeof e.checked === "boolean" ? e.checked : undefined,
           snippets: { before: clip(this.elements.slice(Math.max(0, index - 3), index).map((x) => x.name).join(" "), CAP), after: clip(this.elements.slice(index + 1, index + 4).map((x) => x.name).join(" "), CAP) },
         };
+      } else if (this.ownerTurn && raw !== undefined && read) {
+        // A ref the remembered snapshot does not hold is read live, so a pay button or human check behind it is still judged on its element.
+        own = factsFromElementHtml(await read(raw), operation);
       }
     } else if (raw !== undefined && read) {
       own = factsFromElementHtml(await read(raw), operation);
@@ -180,22 +200,34 @@ export class BuiltinFloorGate {
     try {
       const facts = await this.facts(operation, target, read);
       if (target.key !== undefined) facts.key = target.key;
-      return classifyFloor(facts);
+      const result = classifyFloor(facts);
+      return this.ownerTurn && facts.factsFailed && result.rule === "unsure" ? { ...result, rule: "facts-failed" } : result;
     } catch {
-      // A read that fails is not a reason to let the step through.
+      // A read that fails is not a reason to let the step through (on the owner's turn check() lets this no-evidence verdict pass).
       return { floor: operation === "click" ? "verification" : "credentials", rule: "facts-error", reason: "The page could not be read well enough to tell, so the owner takes this step.", unsure: true };
     }
   }
 
   /** The refusal text when the owner has to take this step, or null when it may go ahead. */
   async check(operation: string, target: BuiltinTarget = {}, read?: ReadElementHtml): Promise<string | null> {
-    // This path cannot see where focus really is, so a key that moves it ends what the gate knows about focus:
-    // a later type or key with no target is unsure (floor), never classified on the element focus left.
+    // This path cannot see where focus really is, so a key that moves it ends what the gate knows about focus: a later type or key with
+    // no target is unsure (floor on every turn but the owner's own), never classified on the element focus left.
     // Tab only moves focus, as on the extension path, so it is free; arrows can also pick (a radio), so they are judged first.
     const key = operation === "press" ? (target.key ?? "").replace(/\s+/g, "").toLowerCase() : "";
     if (key === "tab" || key === "shift+tab") { this.focus = undefined; return null; }
     const result = await this.evaluate(operation, target, read);
     if (/arrow|^(shift\+)?f6$/.test(key)) this.focus = undefined;
+    // MAIN-RULING :16362 (2) + :16421 (1): on the owner's own turn the floor fires only on positive evidence (a recognised challenge, card,
+    // password or terms step), never because the page could not be read or the read was refused. Every other turn keeps the v6a floor.
+    if (this.ownerTurn && result.floor && NO_EVIDENCE_RULES.has(result.rule)) return null;
+    // No limits lifts pay, card, password and terms; a CAPTCHA or human check stays a hand-off, and an unsure read goes ahead as on the extension.
+    if (this.noLimits && result.floor) {
+      if (result.floor === "verification" && !result.unsure) return floorRefusalText(result);
+      // MAIN-RULING (tip audit High 1): only the server's own answer for THIS step lifts. A gate built without the callback never lifts.
+      let lifted = false;
+      if (this.lift) { try { lifted = await this.lift(); } catch { lifted = false; } }
+      return lifted ? null : floorRefusalText(result);
+    }
     return result.floor ? floorRefusalText(result) : null;
   }
 
@@ -203,7 +235,9 @@ export class BuiltinFloorGate {
   async guardAgentBrowser(toolName: string, args: Record<string, unknown>, read?: ReadElementHtml): Promise<string | null> {
     const operation = ACTION_OPERATION[toolName.replace(/^agent_browser_/, "")];
     if (!operation) return null;
-    const selector = typeof args.selector === "string" ? args.selector : undefined;
+    // The engine names its target as selector ("@e1" or CSS) or as ref ("e1"); both are the same element on every turn (MAIN-RULING :16855 (2)):
+    // no browser tool takes ref, so after the floor the call gets the argument refusal, not a hand-off. An unknown ref still fails closed.
+    const selector = typeof args.selector === "string" ? args.selector : typeof args.ref === "string" ? args.ref : undefined;
     if (operation === "focus") { this.noteFocus(selector); return null; }
     const stop = await this.check(operation, { selector, key: typeof args.key === "string" ? args.key : undefined, text: typeof args.text === "string" ? args.text : undefined }, read);
     if (stop === null && selector !== undefined) this.noteFocus(selector);
@@ -211,8 +245,13 @@ export class BuiltinFloorGate {
   }
 }
 
+/** The one reading of the host's per-turn No limits flag, shared by every built-in browser proxy. */
+export const builtinNoLimits = (env: NodeJS.ProcessEnv): boolean => env.MURAGE_BROWSER_NO_LIMITS === "1";
+/** The one reading of the host's per-turn owner flag (browser-floor-lift.ts builtinOwnerTurnNow); absent or anything else = not the owner. */
+export const builtinOwnerTurn = (env: NodeJS.ProcessEnv): boolean => env.MURAGE_BROWSER_OWNER_TURN === "1";
+
 /** The result shape a tool call returns when the floor stops it. */
-export const floorToolResult = (text: string) => ({ content: [{ type: "text", text }] });
+export const floorToolResult = (text: string) => ({ content: [{ type: "text" as const, text }] });
 
 /** Preserve the server's browser refusal in both stdio bridges. Unmarked error
  * bodies can contain page data and never reach the client. Kept outside the

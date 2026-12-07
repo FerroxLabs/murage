@@ -1,10 +1,8 @@
-import {noLimitsAppliesTo,type NoLimitsOrigin} from './no-limits-origin.ts';
-import type {PermissionSetting} from './permission-inheritance.ts';
 import { serviceQueue, waitForProducerApproval, producerBase } from "./narrow-denials.ts";
 // One-time, per-bot confirmation before a bot on the Auto computer
 // destination first acts on THIS computer.
 //
-// On macOS a bot that never chose a computer (`computer` unset, "Auto") is
+// On macOS, Linux and Windows a bot that never chose a computer (`computer` unset, "Auto") is
 // handed the owner's own screen, mouse and keyboard (server/local-routing.ts).
 // That is the established behaviour and it stays, but the first time such a
 // bot actually acts on the screen, the owner is asked once for that bot and
@@ -49,10 +47,9 @@ export function hostConsentState(
   return isHostComputerConsent(bot.hostComputerConsent) ? bot.hostComputerConsent : "ask";
 }
 
-/** Auto must not mount this computer for a bot whose owner said no. */
-export function autoHostDeclined(bot: Pick<BotRecord, "computer" | "hostComputerConsent"> & PermissionSetting, context: boolean | NoLimitsOrigin = false): boolean {
-  const noLimits=typeof context==='boolean'?context:noLimitsAppliesTo(context,bot);
-  return !noLimits && bot.computer === undefined && bot.hostComputerConsent === "declined";
+/** Auto must not mount this computer for a bot whose owner said no, No limits included (noLimitsSkipsHostConsent). */
+export function autoHostDeclined(bot: Pick<BotRecord, "computer" | "hostComputerConsent">): boolean {
+  return bot.computer === undefined && bot.hostComputerConsent === "declined";
 }
 
 /** Grandfathering, evaluated once per bot record (when the field is absent).
@@ -73,6 +70,27 @@ export function grandfatheredHostComputerConsent(
   if (bot.computer === undefined && (bot.autoApprove === true || bot.tasks?.some((task) => task.autoApprove === true))) return "allowed";
   const threads = [bot.threadId, ...(bot.tasks ?? []).map((task) => task.threadId)];
   return threads.some((threadId) => threadsWithAllowedHostActions.has(threadId)) ? "allowed" : "ask";
+}
+
+/** Windows and Linux before 1.0.26 (MAIN-RULING n4:13486 B): Auto never reached this computer there, so no owner saw the Auto-mode
+ *  warning or this card, yet the grandfathering above wrote "allowed" for every Auto bot with Auto mode on. Once per record
+ *  (`hostConsentMigrated`), on those platforms an "allowed" from before the card goes back to "ask", so the first touch shows the
+ *  card. macOS answers were real and are kept. A record created by this build is born migrated (store.ts createBot). */
+export function migrateHostConsent(
+  bot: Pick<BotRecord, "hostComputerConsent" | "hostConsentMigrated">,
+  hostPlatform: NodeJS.Platform = process.platform,
+): boolean {
+  if (bot.hostConsentMigrated === true || hostPlatform === "darwin") return false;
+  if (bot.hostComputerConsent === "allowed") bot.hostComputerConsent = "ask";
+  bot.hostConsentMigrated = true;
+  return true;
+}
+
+/** Whether No limits may take this computer for an Auto bot without the one-time card. No limits IS the consent to use this computer,
+ *  on Windows and Linux as on macOS (MAIN-RULING n4:17581, wipe-only cards). A stored "declined" is a no on every OS: No limits never
+ *  mounts this computer for that bot nor runs an action on it (MAIN-RULING n4:13841 M2, "a stored no is a no"). */
+export function noLimitsSkipsHostConsent(bot: Pick<BotRecord, "hostComputerConsent">): boolean {
+  return bot.hostComputerConsent !== "declined";
 }
 
 export type HostConsentOutcome = "allowed" | "declined" | "waiting";
@@ -117,7 +135,7 @@ function openCard(bus:ApprovalBus,bot:BotRecord,threadId:string):Pending {
   void waitForProducerApproval(serviceQueue('host-computer'),{
     authority:bus.authorityFor?.(threadId,bot.id),ref:requestId,tool:HOST_CONSENT_TOOL,input:{scope:'local-computer'},
     action:{requestId,tool:HOST_CONSENT_TOOL,approvalScope:'local-computer',options:['Allow','Deny'],held:'Asked once for each bot on Auto.'},
-    view:{title:`Let @${bot.name} use this computer?`,subtitle:`@${bot.name} is set to Auto, which on this Mac means your own screen, mouse and keyboard. Allow and Murage remembers it for this bot. Don't allow and @${bot.name} stays off this computer. You can change this later in the bot's Computer panel.`},
+    view:{title:`Let @${bot.name} use this computer?`,subtitle:`@${bot.name} is set to Auto, which on ${process.platform==='darwin'?'this Mac':'this computer'} means your own screen, mouse and keyboard. Allow and Murage remembers it for this bot. Don't allow and @${bot.name} stays off this computer. You can change this later in the bot's Computer panel.`},
     base:producerBase(true),
   },{presented:(_item,messageId)=>{pending.messageId=messageId;pending.held=bus.routineCard?.opened(threadId,requestId,`Let @${bot.name} use this computer?`)===true;bus.onApproval?.(bot.id,threadId,requestId,messageId);}})
     .then(result=>finish(pending,result==='allow'?'allowed':result==='deny'?'declined':'waiting'),()=>finish(pending,'waiting'));

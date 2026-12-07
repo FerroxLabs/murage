@@ -20,6 +20,8 @@ import { ENGINE_TICKET_QUERY, ENGINE_TICKET_TTL_MS, checkEngineLoginTarget, crea
 import type { TicketStore } from "./single-use-ticket.ts";
 import { MEDIA_ASSET_ID_PATTERN, verifyMediaCapability } from "./media-assets.ts";
 import { MEDIA_CAPABILITY_QUERY_PARAM, MEDIA_ROUTES } from "../shared/media-assets.ts";
+import { READ_ONLY_OWNER_COPY } from "./db-busy.ts";
+import { isReadOnly } from "./read-only-state.ts";
 
 /** The device a pair hold was spent on, as the control plane computes it (cloudflare/control-plane/src/pairing.ts pairDeviceDigest). */
 export function pairDeviceDigest(device:{scope:string;publicKey:string;assertionKey:string}): string {
@@ -407,6 +409,11 @@ export function createCloudRequestAuth(options: CloudAuthOptions) {
       responses.track(res,bindings);
       return false;
     } catch (error) {
+      // A read-only (full-disk) start: a sign-in step that has to write (SQLITE_READONLY) is refused in the owner's disk words, as every other
+      // read-only write is (index.ts busyJson), never as a sign-in refusal (MAIN-RULING 2026-12-06T19:59:10Z). Other refusals keep their answer.
+      if (isReadOnly() && (Number((error as {errcode?:unknown}).errcode) & 0xff) === 8) {
+        early("internal_error"); reply(res,503,{error:READ_ONLY_OWNER_COPY,code:"DATABASE_BUSY",reason:"read-only-start",retryable:false}); return true;
+      }
       const status=(error as {status?:number}).status;
       early(status === 413 ? "body_too_large" : error instanceof SyntaxError ? "body_malformed" : "internal_error");
       if (status === 503) res.setHeader("retry-after","2");

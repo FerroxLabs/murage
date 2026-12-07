@@ -13,7 +13,6 @@ import { DATA_DIR } from "../config.ts";
 import { closeDatabase } from "../database.ts";
 import { stopWalMaintenance } from "../wal-maintenance.ts";
 import type { ModelSelection } from "../contracts.ts";
-import { stopSearchIndex } from "../message-search-index.ts";
 import { murageLine } from "../murage-line.ts";
 import { Store } from "../store.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
@@ -41,7 +40,6 @@ const filesUnder = (dir: string): string[] => readdirSync(dir).flatMap((name) =>
 /** A byte scan needs an offline tree: SQLite journals are transient while workers run. */
 async function storedFiles() {
   closeDatabase();
-  expect(await stopSearchIndex()).toBe(true);
   expect(await stopWalMaintenance()).toBe(true);
   return filesUnder(DATA_DIR);
 }

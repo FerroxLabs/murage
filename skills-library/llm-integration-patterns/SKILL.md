@@ -58,7 +58,7 @@ Ask the user explicitly which of these applies if it is not obvious from context
 
 The context window is the fundamental resource constraint in every LLM integration. Before designing anything else, establish a budget:
 
-- Identify the target model and its context limit in tokens: GPT-4o is 128k, Claude 3.5 Sonnet is 200k, Gemini 1.5 Pro is 1M, Llama 3.1 70B is 128k
+- Identify the target model and its context limit in tokens: GPT-4o is 128k, Claude Sonnet 5.5 is 1M, Gemini 1.5 Pro is 1M, Llama 3.1 70B is 128k
 - Allocate the budget across four zones:
   - **System prompt zone** -- typically 500--2,000 tokens. Keep static instructions here. Every token here is paid on every request.
   - **Retrieved context zone** -- for RAG, typically 20,000--60,000 tokens depending on document density. This is where most cost scaling occurs.

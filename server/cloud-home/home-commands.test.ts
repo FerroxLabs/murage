@@ -32,6 +32,33 @@ describe("self-service command runner (home side)", () => {
   it("restart: runs once per command id, acknowledges done, never re-runs a replayed id", () => {
     expect(scenario("restart")).toMatchObject({ ok: true, restart: [["restart", "murage-home.service"], ["is-active", "--quiet", "murage-home.service"]] });
   });
+  it("backup now (E4): one verified run through the nightly's own unit, run id = command id, ack done, one path-free owner-log entry", () => {
+    expect(scenario("backup-now").ok).toBe(true);
+  });
+  it("backup now: a failed unit, no new complete snapshot, a stale stamp and a failing repository check are each reported failed with the verify result", () => {
+    expect(scenario("backup-now-failures").ok).toBe(true);
+  });
+  it("backup now: one run at a time; a request during or before the end of a run joins it (same run id, no second start), a later one starts a new run", () => {
+    expect(scenario("backup-now-join").ok).toBe(true);
+  });
+  it("backup now: a malformed or expired trigger starts nothing and is still on the owner log", () => {
+    expect(scenario("backup-now-refusals").ok).toBe(true);
+  });
+  it("backup now: a refused request never stands in for a run, an interrupted trigger is still logged, an old snapshot never verifies a partial run", () => {
+    expect(scenario("backup-now-review").ok).toBe(true);
+  });
+  it("backup now: a join entry never extends the window of a finished run, and a nightly that ended before the start is not reported as joined", () => {
+    expect(scenario("backup-now-race").ok).toBe(true);
+  });
+  it("backup now: the Cloud's real payload {runId == command id, verify: true} is the only accepted shape; acks carry the verify word", () => {
+    expect(scenario("backup-now-wire").ok).toBe(true);
+  });
+  it("backup now: no backup starts after its run deadline, and start-up recovery reports an interrupted run failed with verify not_run", () => {
+    expect(scenario("backup-now-deadline-restart").ok).toBe(true);
+  });
+  it("backup now: a nightly that began and ended between the request stamp and the unit probe never verifies the request's own partial run", () => {
+    expect(scenario("backup-now-probe-race").ok).toBe(true);
+  });
   it("safe mode: one flagged start, failed when the home does not come back, cleared by a normal restart", () => {
     expect(scenario("safe-mode").ok).toBe(true);
   });

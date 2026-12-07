@@ -9,6 +9,7 @@ import { PERMISSION_CARD_KINDS, PERMISSION_CARD_KEYS, CARD_TERMINAL_FIELDS, CARD
 import { hash, canonical } from './bounds.ts';
 import { afterCommit, onRollback } from '../tx-scope.ts';
 import { BACKGROUND_BUSY_MS, setBusy } from '../db-busy.ts';
+import { withSecureDelete } from '../secure-delete.ts';
 export const APPROVAL_OBJECTS={triggers:['approval_card_insert','approval_card_presented','approval_card_update'],indexes:['approval_request_once','approval_chat_row','approval_records_settled','approval_open_created','approval_open_thread','approval_queue_ref','decision_continuations_shared_peer','approval_open_bot_base','approval_recovery_state','approval_recovery_open'],tables:['approval_records','decision_continuations']} as const;
 export const SHARED_PEER_PREDICATE = `key GLOB '{"botId":*","id":"shared-peer:*","kind":"background-job","threadId":*'`;
 const sql=(s:string)=>"'"+s.replaceAll("'","''")+"'";
@@ -24,6 +25,8 @@ const invalidSendReceiptSql=(x:string)=>`json_extract(${x}.json,'$.card.answerAs
 // and only on an expired question card. Approval cards and every other change stay guarded.
 const lateSendSql=`json_extract(OLD.json,'$.card.cardClass.reason') IS 'question' AND json_extract(NEW.json,'$.card.cardClass.reason') IS 'question' AND json_type(OLD.json,'$.card.expired') IS 'true' AND json_type(NEW.json,'$.card.expired') IS 'true' AND json_extract(OLD.json,'$.card.answerAsSend') IS NULL AND json_extract(NEW.json,'$.card.answerAsSend') IS NULL AND (json_type(OLD.json,'$.card.sentAsMessage') IS NULL OR json_type(OLD.json,'$.card.sentAsMessage') IS 'false') AND json_type(NEW.json,'$.card.sentAsMessage') IS 'true'`;
 const credentialSql=(x:string)=>`CASE WHEN ${x}.kind IN ('secret','mcpSignIn','connector') AND json_valid(${x}.json) THEN json_type(${x}.json,'$.card') IS NOT NULL ELSE 0 END`;
+/** A trigger's text as sqlite_schema keeps it (no IF NOT EXISTS, no trailing semicolon), for comparing an installed trigger with this build's. */
+const storedTriggerSql=(text:string)=>text.trim().replace(/^CREATE\s+TRIGGER\s+IF\s+NOT\s+EXISTS\s+/i,'CREATE TRIGGER ').replace(/;\s*$/,'').trim();
 export function initializeApprovals(db:DatabaseSync):void {
  // This connection marker is absent in older binaries. Querying the built-in
  // function inventory keeps inherited triggers executable on a plain reinstall;
@@ -50,36 +53,41 @@ export function initializeApprovals(db:DatabaseSync):void {
  CREATE TABLE IF NOT EXISTS decision_continuations(key TEXT PRIMARY KEY, value TEXT NOT NULL);
  CREATE INDEX IF NOT EXISTS decision_continuations_shared_peer ON decision_continuations(key) WHERE ${SHARED_PEER_PREDICATE};`);
  if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='approval_card_insert'").get()){
- db.exec(`UPDATE messages SET json=json_set(json,'$.card.emailSend.draft.text','') WHERE kind='options' AND json_valid(json) AND json_extract(json,'$.card.approvalId') IS NULL AND json_type(json,'$.card.emailSend.draft.text') IS NOT NULL AND NOT (${termSql('messages')});`);
- db.exec(`UPDATE messages SET json=json_set(json,'$.card.orphaned',json('true'),'$.card.answered','Expired (upgrade)') WHERE (${cardClassSql('messages')}) AND json_extract(json,'$.card.approvalId') IS NULL AND NOT (${termSql('messages')});`);
+ // 1.0.22 item 1a: the upgrade blanks an unsent email draft's words and replaces old cards' answers: freed pages zeroed (secure_delete=ON)
+ withSecureDelete(db,()=>{db.exec(`UPDATE messages SET json=json_set(json,'$.card.emailSend.draft.text','') WHERE kind='options' AND json_valid(json) AND json_extract(json,'$.card.approvalId') IS NULL AND json_type(json,'$.card.emailSend.draft.text') IS NOT NULL AND NOT (${termSql('messages')});`);
+ db.exec(`UPDATE messages SET json=json_set(json,'$.card.orphaned',json('true'),'$.card.answered','Expired (upgrade)') WHERE (${cardClassSql('messages')}) AND json_extract(json,'$.card.approvalId') IS NULL AND NOT (${termSql('messages')});`);});
  }
  // Refresh older trigger definitions without repeating the legacy migration.
- for(const name of APPROVAL_OBJECTS.triggers){
-  const installed=db.prepare("SELECT sql FROM sqlite_schema WHERE type='trigger' AND name=?").get(name);
-  if(installed&&((['approval_card_insert','approval_card_update'].includes(name)&&!String(installed.sql).includes('card-result-v4'))||(name==='approval_card_update'&&!String(installed.sql).includes('undo-progress'))||(name==='approval_card_update'&&!String(installed.sql).includes('answer-send-receipt'))||(name==='approval_card_update'&&!String(installed.sql).includes('late-send-receipt'))||!String(installed.sql).includes("'$.sentAsMessage'")||!String(installed.sql).includes("'$.undone'")||!String(installed.sql).includes('own-write')||!String(installed.sql).includes('murage_approval_guard')||String(installed.sql).includes('WHEN (EXISTS(SELECT 1 FROM pragma_function_list')))db.exec(`DROP TRIGGER ${name}`);
- }
  const guarded="EXISTS(SELECT 1 FROM pragma_function_list WHERE name='murage_approval_guard')";
  const clsN=cardClassSql('NEW'),clsO=cardClassSql('OLD'),termN=termSql('NEW'),termO=termSql('OLD'),poN=projectionSql('NEW'),poO=projectionSql('OLD');
  const rid="json_extract(NEW.json,'$.card.approvalId')";
  // Generic queue IDs remain stable when a refreshed card receives a new public answer key.
  const queueCase=`CASE R.queue_kind ${Object.entries(QUEUE_REF_PATHS).map(([k,p])=>`WHEN ${sql(k)} THEN json_extract(NEW.json,${sql(p==='$.card.requestId'?'$.card.requestRef':p)})`).join(' ')} END`;
- db.exec(`CREATE TRIGGER IF NOT EXISTS approval_card_insert /* card-result-v4 */ BEFORE INSERT ON messages
+ const triggerSql={
+ approval_card_insert:`CREATE TRIGGER IF NOT EXISTS approval_card_insert /* card-result-v4 */ BEFORE INSERT ON messages
  WHEN NEW.kind IN ('options','secret','mcpSignIn','connector') AND ((${clsN}) OR (${credentialSql('NEW')})) AND (${guarded}) BEGIN
  SELECT RAISE(ABORT,'card-without-approval') WHERE (${credentialSql('NEW')}) OR (${invalidSendReceiptSql('NEW')}) OR NOT (
  (${rid} IS NULL AND (${termN})) OR (${rid} IS NOT NULL AND EXISTS(SELECT 1 FROM approval_records R WHERE
  R.id IS ${rid} AND R.thread_id IS NEW.thread_id AND R.chat_message_id IS NEW.id AND R.action_hash IS json_extract(NEW.json,'$.card.actionHash')
  AND R.request_id IS json_extract(NEW.json,'$.card.requestRef') AND (R.queue_kind IS NULL OR R.queue_ref IS ${queueCase})
- AND (R.state='open' OR (${termN})) AND (R.presented_action IS NULL OR ${resultSql("R.presented_action")} IS ${poN})))); END;
- CREATE TRIGGER IF NOT EXISTS approval_card_presented AFTER INSERT ON messages WHEN (${clsN}) AND ${rid} IS NOT NULL AND (${guarded}) BEGIN
- UPDATE approval_records SET presented_action=${poN} WHERE id IS ${rid} AND presented_action IS NULL; END;
- CREATE TRIGGER IF NOT EXISTS approval_card_update /* card-result-v4 undo-progress answer-send-receipt late-send-receipt */ BEFORE UPDATE ON messages WHEN (OLD.kind IN ('options') OR NEW.kind IN ('options','secret','mcpSignIn','connector')) AND ((${clsO}) OR (${clsN}) OR (${credentialSql('NEW')})) AND (${guarded}) BEGIN
+ AND (R.state='open' OR (${termN})) AND (R.presented_action IS NULL OR ${resultSql("R.presented_action")} IS ${poN})))); END;`,
+ approval_card_presented:` CREATE TRIGGER IF NOT EXISTS approval_card_presented AFTER INSERT ON messages WHEN (${clsN}) AND ${rid} IS NOT NULL AND (${guarded}) BEGIN
+ UPDATE approval_records SET presented_action=${poN} WHERE id IS ${rid} AND presented_action IS NULL; END;`,
+ approval_card_update:` CREATE TRIGGER IF NOT EXISTS approval_card_update /* card-result-v4 undo-progress answer-send-receipt late-send-receipt */ BEFORE UPDATE ON messages WHEN (OLD.kind IN ('options') OR NEW.kind IN ('options','secret','mcpSignIn','connector')) AND ((${clsO}) OR (${clsN}) OR (${credentialSql('NEW')})) AND (${guarded}) BEGIN
  SELECT RAISE(ABORT,'card-action-changed') WHERE
  (${invalidSendReceiptSql('NEW')}) OR
  (NOT (${termN}) AND (${['answers','expired','folderTrust.late'].map(k=>`json_extract(NEW.json,'$.card.${k}') IS NOT json_extract(OLD.json,'$.card.${k}')`).join(' OR ')}))
  OR (${credentialSql('NEW')}) OR NOT (
  NEW.id IS OLD.id AND NEW.thread_id IS OLD.thread_id AND NEW.kind IS OLD.kind AND (${clsO}) AND (${clsN})
  AND (CASE WHEN NOT (${termO}) THEN ${poN} IS ${poO} AND json_extract(NEW.json,'$.card.undone') IS json_extract(OLD.json,'$.card.undone') ELSE (CASE WHEN (${termN}) AND (${lateSendSql}) THEN json_remove(${projectionSql('NEW',true)},'$.sentAsMessage') IS json_remove(${projectionSql('OLD',true)},'$.sentAsMessage') ELSE ${projectionSql('NEW',true)} IS ${projectionSql('OLD',true)} END) AND (${termN}) END)
- AND (NOT ((${termN}) AND NOT (${termO})) OR ${rid} IS NULL OR EXISTS(SELECT 1 FROM approval_records R WHERE R.id IS ${rid} AND R.state IS NOT 'open'))); END;`);
+ AND (NOT ((${termN}) AND NOT (${termO})) OR ${rid} IS NULL OR EXISTS(SELECT 1 FROM approval_records R WHERE R.id IS ${rid} AND R.state IS NOT 'open'))); END;`};
+ for(const name of APPROVAL_OBJECTS.triggers){
+  const installed=db.prepare("SELECT sql FROM sqlite_schema WHERE type='trigger' AND name=?").get(name);
+  // GitHub #50: the markers above stayed the same while the body changed (1.0.20 -> 1.0.21), so an older body was kept and every
+  // backup refused it. A trigger whose stored text is not exactly this build's is made again; a trigger holds no rows.
+  if(installed&&(storedTriggerSql(String(installed.sql))!==storedTriggerSql(triggerSql[name as keyof typeof triggerSql])||(['approval_card_insert','approval_card_update'].includes(name)&&!String(installed.sql).includes('card-result-v4'))||(name==='approval_card_update'&&!String(installed.sql).includes('undo-progress'))||(name==='approval_card_update'&&!String(installed.sql).includes('answer-send-receipt'))||(name==='approval_card_update'&&!String(installed.sql).includes('late-send-receipt'))||!String(installed.sql).includes("'$.sentAsMessage'")||!String(installed.sql).includes("'$.undone'")||!String(installed.sql).includes('own-write')||!String(installed.sql).includes('murage_approval_guard')||String(installed.sql).includes('WHEN (EXISTS(SELECT 1 FROM pragma_function_list')))db.exec(`DROP TRIGGER ${name}`);
+ }
+ db.exec(APPROVAL_OBJECTS.triggers.map(name=>triggerSql[name as keyof typeof triggerSql]).join('\n'));
  endWrite(db, 'approval_migration');
  }catch(e){undoWrite(db, 'approval_migration');throw e;}
 }
@@ -106,7 +114,8 @@ export function openRecords(db:DatabaseSync,thread?:string):RecordRow[]{return d
 export function lookupRecord(db:DatabaseSync,thread:string,message:string){return db.prepare('SELECT * FROM approval_records WHERE thread_id=? AND chat_message_id=?').get(thread,message) as unknown as RecordRow|undefined;}
 export function insertRecord(db:DatabaseSync,r:RecordRow){const cols=Object.keys(r);db.prepare(`INSERT INTO approval_records(${cols.join(',')}) VALUES(${cols.map(()=>'?').join(',')})`).run(...Object.values(r));remember(db,r);}
 export function updateRecord(db:DatabaseSync,id:string,patch:Partial<RecordRow>){const cols=Object.keys(patch);db.prepare(`UPDATE approval_records SET ${cols.map(k=>k+'=?').join(',')} WHERE id=?`).run(...Object.values(patch),id);const r=readRecord(db,id);if(r)remember(db,r);}
-export function pruneRecords(db:DatabaseSync,now=Date.now()):number{return Number(db.prepare("DELETE FROM approval_records WHERE id IN(SELECT id FROM approval_records INDEXED BY approval_records_settled WHERE state <> 'open' AND settled_at < ? ORDER BY settled_at LIMIT 500)").run(now-30*86400000).changes);}
+// 1.0.22 item 1a: settled approval records hold typed answers and draft text: retention deletes them at secure_delete=ON
+export function pruneRecords(db:DatabaseSync,now=Date.now()):number{return withSecureDelete(db,()=>Number(db.prepare("DELETE FROM approval_records WHERE id IN(SELECT id FROM approval_records INDEXED BY approval_records_settled WHERE state <> 'open' AND settled_at < ? ORDER BY settled_at LIMIT 500)").run(now-30*86400000).changes));}
 export const isPermission=(m:any):boolean=>PERMISSION_CARD_KINDS.includes(m?.kind)&&!!m?.card&&PERMISSION_CARD_KEYS.some(k=>m.card[k]!=null);
 export const isTerminal=(m:any):boolean=>CARD_TERMINAL_FIELDS.some(k=>!!m?.card?.[k]);
 export class CardAuthorizationViolation extends Error {}

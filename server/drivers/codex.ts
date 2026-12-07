@@ -1,3 +1,4 @@
+import { clearCompaction, markCompacted, pendingCompaction } from "./compaction-marks.ts";
 import { askExecWipe, deliverWipeGuardTerminal, wipeGuardTurnEnvironment } from './murage-exec-wipe.ts';
 import { windowsHidePrelude } from "../../shared/win-hide-child-process.mjs";
 import { guardEngineRelease, nativeReleaseHeld } from '../decision/provider-release.ts';
@@ -14,7 +15,7 @@ import { NotModelRequest } from "../../shared/engine-transport.ts";
 import { registerBusyloopPayloadSite, fluxRouteFor, registerBusyloopRequestSite } from "../../shared/flux-route.ts";
 import { gatewayBusyLine } from "../limit-continuation.ts";
 import { isTerminal as isFluxTerminal } from "../../shared/flux-busyloop.ts";
-import { CliMountRelay, mountedTurn, assertRelayAvailable } from "./cli-mount-relay.ts";
+import { CliMountRelay, mountedTurn } from "./cli-mount-relay.ts";
 import { engineJsonLine } from "./engine-wire.ts";
 import { assertConsumingMountAdmission } from "./mcp-mounts.ts";
 import { releaseNativeAnswer, refusalFor, composeClose, settleRecord, type CloseResult, type ConfirmedClose, type FencedRefusal, type FencedRefusalRecord, type RefusalOwner } from "./engine-input.ts";
@@ -59,7 +60,7 @@ import { CODEX_APPROVAL_PIN_ARGS, CODEX_WINDOWS_SANDBOX_ARGS, codexIsolationArgs
 import { ScopeUnavailableError, engineUpdateRequired, scopeLocalFailureOf, withScopeRetry } from "./scoped-cli-home.ts";
 import {
   CODEX_EXEC_YIELD_MIN, CODEX_GATE_MIN, CodexHookGate, HOOK_ASK_BOUND_MS, HookDecisionTable, hookLivenessSetting, codexGatePlan, codexNativeEditCall, codexShellFormArgs,
-  CODEX_HOOK_EXE_ENV, CODEX_HOOK_LAUNCH_ENV, hookConfigOf, hooksListBounds, hookWindowsLaunchValue, newHookToken, routeDelivery, tripwireLine, trustHooks, versionAtLeast, writeHookFiles,
+  CODEX_HOOK_EXE_ENV, CODEX_HOOK_LAUNCH_ENV, codexToolsHidden, hookConfigOf, hooksListBounds, hookWindowsLaunchValue, newHookToken, routeDelivery, tripwireLine, trustHooks, versionAtLeast, writeHookFiles,
   HOOK_ENV_VAR, hookEnvPathOf, sweepHookEnv, hookRuntime, warmHookRunner,
   type CodexGatePlan, type HookAnswer, type HookDelivery, type HookRoute, type HookStopAnswer,
 } from "./codex-hook.ts";
@@ -69,7 +70,7 @@ import { CodexAccountChannel, codexPlanUsageLeanRead, codexPlanUsageSupported } 
 import { HookProof, TurnRefusal, hookDidNotStartLine } from "./turn-refusal.ts";
 import { appendDecision } from "../decision-log.ts";
 import { awaitScopeStart } from "./scoped-cli-home.ts";
-import { renderDriverReplay } from "../turn-context.ts";
+import { ENGINE_COMPACTED_RECOVERY, renderDriverReplay } from "../turn-context.ts";
 import { cliSig, engineLaunchFile, knownCliVersion, noteVersionProbe, rememberCliVersion, versionProbeAllowed } from "./isolation-cache.ts";
 import { customMountEntries } from "../custom-mcp-mounts.ts";
 import { codexConfigMcpServerNames, externalMcpRecords, mountedMcpServerNames } from "./codex-mcp-names.ts";
@@ -598,6 +599,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
     // Rule 72: the one counter of narrowing denials; Rule 67: the incident line the bot's next Codex turn carries.
     const narrowDenials = new NarrowDenials();
     const incidentNotes = new Map<string, string>();
+    // q1024-memtruth row 4: threads whose engine compacted its context are marked on disk (compaction-marks.ts); the next turn is told to
+    // recover details through lookup, and the mark goes only when the turn that carried it ends ok with no newer compaction
     // D20: each Codex conversation's rollout file, as thread/start or thread/resume named it (a retained process skips both),
     // with the Codex homes that app-server ran with: only a file inside one is ever read.
     const rolloutPaths = new Map<string, { path: string; roots: (string | undefined)[] }>();
@@ -767,7 +770,6 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       const prewarmToken = turn.prewarm ? prewarming.token(turn.threadId) : undefined;
       const commandCursor = turn.engineCommand && !turn.sessionReset && typeof turn.resumeCursor === "string" ? turn.resumeCursor : null;
       const mounted = mountedTurn(turn);
-      if (mounted) assertRelayAvailable(turn);
       if (turn.prewarm && mounted) throw new Error("MOUNTED_PREWARM_REFUSED");
       assertConsumingMountAdmission(turn, "server");
       const nativeBinding = turn.releaseBinding ?? null;
@@ -1036,6 +1038,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         assertNoFluxInSignInArgs(DRIVER_KIND, appServerArgs);
         // Servers are collected first: per-turn secrets leave their env for the
         // process's credential file before anything reaches argv or env.
+        // q1024-toolgaps M1: what the agents list hides on this turn, so the hook's web redirect never names a hidden tool
+        const agentsToolsHidden = codexToolsHidden(turn.integrations?.agents?.env);
         const mounts: Array<{ name: string; server: StdioMcpServer; preApproved: boolean; mountId: string }> = [];
         const mount = (name: string, server: StdioMcpServer, preApproved: boolean, mountId: string) => { mounts.push({ name, server, preApproved, mountId }); };
         if (turn.integrations?.composio) {
@@ -1282,7 +1286,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           scopeHome: scopedHome,
           args: digest(appServerArgs),
           // S4 power (design section 7): the constant on a key whose spawn is under the block (Windows only for Codex).
-          ...hostPowerKeyField({ posixHostPower: false }),
+          ...hostPowerKeyField({ posixHostPower: false, ownerTurn: turn.hostPowerOwnerTurn === true }),
         });
         for (const name of Object.keys(env)) delete env[name];
         Object.assign(env, handed.env);
@@ -1482,7 +1486,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
               stdio: ["pipe", "pipe", "pipe"],
               // S4 power (design section 2, revision 4.1): Windows only; on Mac and Linux Codex keeps its own sandbox
               // (codexTurnPolicy, unchanged) and its spawn carries no hostPower.
-            }, engineJob({ posixHostPower: false }), undefined, threadId));
+            }, engineJob({ posixHostPower: false, ownerTurn: turn.hostPowerOwnerTurn === true }), undefined, threadId));
           }
         } catch (error) {
           if (!reuse) { hookGate?.close(); hookGate?.release(); }
@@ -1592,6 +1596,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       // have accepted the turn, so a crash is never replayed (U-17).
       let turnStartSent = false;
       let promptWriteEntered = false;
+      /** row 4: the compaction serial the written prompt carried (a replay carries the conversation, not the line); cleared at a clean settle only */
+      let recoveryCarried: string | undefined;
       let promptSubmissionRefused = false;
       // D20: where the rollout file ended when this turn was written, the only trace of a call Codex refused as unsupported
       let rolloutAt: RolloutMark | null = null;
@@ -1727,6 +1733,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         const readsComplete = terminalSite !== undefined && complete_flag('codex', { site: terminalSite, stop_requested: stopRequested, helpers_ever_held: helpers.holding }, new Set(['codex-helpers']));
         const helperRow = terminalSite === 'held_done' ? helperReads.terminal('codex-helpers', terminalSite, stopRequested) : undefined;
         state.settled = true;
+        // a Stop settles ok as "cancelled": the carrying turn never completed, so the mark stays
+        if (ok && stopReason !== "cancelled" && !stopRequested && recoveryCarried !== undefined) clearCompaction(threadId, recoveryCarried);
         // the one engine-closed line of a turn only dispose stopped is the gate's: finish emits it with the turn's end
         if (accepted) reuseStats.settled({ threadId, background: turn.background === true });
         if (helpers.cap) clearTimeout(helpers.cap);
@@ -1784,7 +1792,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           console.info(`codex close thread=${threadId} reason=mounted-single-use`);
           const confirmed = await relay.finish(child);
           if (confirmed) { cred?.dispose(); hookGate?.release(); }
-          if (!confirmed) emit({ ...base(threadId, turnId), type: "runtime.error", message: "MOUNT_RELAY_STOP_UNCONFIRMED" });
+          // q1024-relayquar: the reply already succeeded; a mount stop still confirming keeps only its bot hold (cli-mount-relay.ts sweep).
+          if (!confirmed) console.warn(`codex mount relay stop unconfirmed thread=${threadId}`);
           complete();
           return;
         }
@@ -2038,7 +2047,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           hookTable.record({ toolUseId, turnId: hookTurnId, decision: "deny", final: true, ...(name ? { name } : {}) });
           return { decision: "deny", reason: "a delivery from an earlier turn" };
         }
-        const route = routeDelivery(delivery, { mounts: mcpMountRecords, phoneTurn: turn.releaseBinding?.identity, project: botFolderOrThrow(turn), noLimits: (turn.permissionNow?.() ?? turn).noLimits });
+        const route = routeDelivery(delivery, { mounts: mcpMountRecords, phoneTurn: turn.releaseBinding?.identity, project: botFolderOrThrow(turn), noLimits: (turn.permissionNow?.() ?? turn).noLimits, toolsHidden: agentsToolsHidden });
         const issue = (decision: "allow" | "deny", final: boolean, more: { command?: string; cwd?: string; destinations?: string[] } = {}) =>
           hookTable.record({ toolUseId, ...(hookTurnId ? { turnId: hookTurnId } : {}), decision, final, ...(name ? { name } : {}), ...more });
         if (route.route === "deny") { issue("deny", true); return { decision: "deny", reason: route.reason }; }
@@ -2288,7 +2297,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           ...(execEnv ? { execEnv } : {}),
           requestType: questions ? "question" : "permission",
           // 1.0.19 A3: the approval names its item; that item's mark is the call's own
-          ...(!questions && typeof params?.itemId === "string" && params.itemId ? { callKey: params.itemId } : {}),
+          ...(!questions && typeof params?.itemId === "string" && params.itemId ? { callKey: params.itemId, callId: params.itemId } : {}),
           tool,
           summary,
           ...(target?.reason ? { reason: target.reason } : {}),
@@ -2499,7 +2508,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
                 : item.type === "fileChange" ? { changes: item.changes }
                   : item.type === "webSearch" ? item.action ?? (typeof item.query === "string" ? { query: item.query } : item.arguments)
                     : item.arguments,
-              ...(typeof item.id === "string" && item.id ? { callKey: item.id } : {}),
+              ...(typeof item.id === "string" && item.id ? { callKey: item.id, callId: item.id } : {}),
             });
             break;
           }
@@ -2523,6 +2532,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
               }
             } else if (item.type === "contextCompaction") {
               // /compact: the only visible trace is a finished step.
+              markCompacted(threadId);
               emit({ ...base(threadId, turnId), type: "item.started", itemType: "tool", origin: "murage", itemId: item.id, title: "compact" });
               emit({ ...base(threadId, turnId), type: "item.completed", itemType: "tool", itemId: item.id, ok: true });
             } else if (item.type === "agentMessage") {
@@ -2974,11 +2984,15 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
                 : new ScopeUnavailableError(`${ENGINE}'s pre-execution hook could not be trusted (${shake.why}), so this turn did not start.`, false, { engine: ENGINE });
           }
         }
-        const cursor = !reuse && !turn.sessionReset && typeof turn.resumeCursor === "string" ? turn.resumeCursor : null;
+        // A group chat member turn never resumes: a cursor saved before room turns went ephemeral names a persistent thread in the
+        // owner's own history, and resuming it would append this turn there. The room opens one ephemeral thread and replays its transcript.
+        const roomCursorDropped = turn.roomMember === true && !reuse && !turn.sessionReset && typeof turn.resumeCursor === "string";
+        const cursor = !reuse && !turn.sessionReset && !turn.roomMember && typeof turn.resumeCursor === "string" ? turn.resumeCursor : null;
         // The cursor named a thread this app-server's state root does not hold (real Codex 0.162: -32600
         // "no rollout found for thread id …"; a 1.0.1 or earlier cursor lives in another root): ONE new
         // thread starts and the conversation the harness sent is replayed into it.
-        let replayHistory = false;
+        let replayHistory = roomCursorDropped;
+        if (roomCursorDropped) { settledTotals.delete(threadId); baseline = undefined; } // the new thread has no settled total baseline
         // The selected model and provider: what a new thread starts with, what a resumed thread is asked to run on (03-2), and what
         // every turn/start names. A Flux selection names the table whose headers match its audience: the headers belong to the table,
         // and the audience may have changed since the thread started.
@@ -3047,8 +3061,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             ...(selection.modelProvider ? { modelProvider: selection.modelProvider } : {}),
             ...(process.env.MURAGE_CLOUD_ROLE === "home" ? { sandbox: codexPolicy.sandbox, approvalPolicy: codexPolicy.approval } : policy()),
             ...threadConfig,
-            // the Chief's proposal turn leaves no session in the owner's Codex home
-            ephemeral: turn.proposalOnly === true,
+            // the Chief's proposal turn and a group chat member's turn leave no session in the owner's Codex home
+            ephemeral: turn.proposalOnly === true || turn.roomMember === true,
           })));
           codexThreadId = started?.thread?.id ?? null;
           if (codexThreadId && typeof started?.thread?.path === "string") rolloutPaths.set(codexThreadId, { path: started.thread.path, roots: rolloutRoots(env) });
@@ -3138,10 +3152,14 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           if (cancelledBeforeStart()) return;
           if (skill && typeof skill.path === "string") skillInput = { type: "skill", name: skill.name, path: skill.path };
         }
-        const latestText = replayHistory && !command && turn.transcript?.length
+        const replayed = Boolean(replayHistory && !command && turn.transcript?.length);
+        // cleared only when the turn whose written prompt carried it settles ok (settle): a refused, unwritten or failed turn keeps it
+        const compactionPending = !replayed && !command ? pendingCompaction(threadId) : undefined;
+        const compactedNoticeSent = compactionPending !== undefined;
+        const latestText = replayed
           ? ["[Your previous session could not be restored. Continue from this conversation history:]", "",
-            renderDriverReplay(turn.transcript, turn.replayMetadata), "", "[Latest message:]", turn.text].join("\n")
-          : turn.text;
+            renderDriverReplay(turn.transcript!, turn.replayMetadata), "", "[Latest message:]", turn.text].join("\n")
+          : compactedNoticeSent ? `${ENGINE_COMPACTED_RECOVERY}\n\n${turn.text}` : turn.text;
         // Rule 67: what the last stopped turn found out about a call that ran unchecked rides on this turn's prompt.
         const incidentLine = incidentNotes.get(threadId);
         const baseSystem = incidentLine ? (turn.system ? `${incidentLine}\n\n${turn.system}` : incidentLine) : turn.system;
@@ -3263,6 +3281,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           return;
         }
         if (promptWriteEntered) turn.attemptWritten?.(submissionAttempt);
+        if (compactedNoticeSent && promptWriteEntered) recoveryCarried = compactionPending;
         await gate.step(entry, started, {
           onStopped: () => { if (!turn.prewarm) noteAccepted(); },
         });

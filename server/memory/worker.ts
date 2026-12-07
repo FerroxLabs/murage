@@ -1,7 +1,7 @@
 // Capture producer owner: recall-fix-c. Controller consumer owner: recall-fix-c; native grant owner: scperf-p1.
 import "../../shared/win-hide-child-process.mjs";
 import { RecallPreparationPending } from './recall-recovery.ts';
-import { configureHelperAdmission, acceptHelperTicket, admissionPurpose, setAdmissionPurpose, helperAwaitingGrant, helperAdmissionRetryMs, helperHasReservedGrant, clearHelperRetry, waitForHelperReply, finishModuleBoot, stopHelperAdmission, settleHelperAdmission, type HelperTicket } from "./helper-admission.ts";
+import { configureHelperAdmission, acceptHelperTicket, admissionPurpose, setAdmissionPurpose, helperAwaitingGrant, helperAdmissionRetryMs, helperHasGrant, helperHasReservedGrant, clearHelperRetry, waitForHelperReply, finishModuleBoot, stopHelperAdmission, settleHelperAdmission, type HelperTicket } from "./helper-admission.ts";
 import { isBgDeferred } from "../bg-admission.ts";
 import { MemoryEligibility } from "./eligibility.ts";
 import { captureWork } from "./chunks.ts";
@@ -116,8 +116,11 @@ async function serveQueries(){
   const embeddingMs=performance.now()-batchStarted;
   for(let i=0;i<batch.length;i++){
     const q=batch[i];if(cancelled.delete(q.requestId)||expired(q))continue;
-    if(!q.input.view)throw new RecallPreparationPending();
-    const answered=answerQuery(index!,eligibility!,q.input,vectors?.[i]??null,embeddings!.identity,degradedReason);
+    // One query that cannot be answered is answered as such (no hits, recall unavailable: search.ts reads its own words then). It never
+    // throws out of the batch: that dropped its up to 15 neighbours and the index batch in flight, which may carry the owner's save.
+    let answered:ReturnType<typeof answerQuery>;
+    try{if(!q.input.view)throw new RecallPreparationPending();answered=answerQuery(index!,eligibility!,q.input,vectors?.[i]??null,embeddings!.identity,degradedReason);}
+    catch{process.send?.({type:"query-result",requestId:q.requestId,result:{hits:[],vectorRows:0,degradedReason:"MEMORY_RECALL_UNAVAILABLE",coverageComplete:false}});continue;}
     process.send?.({type:"query-result",requestId:q.requestId,result:{...answered.result,workerPeakRssBytes:process.resourceUsage().maxRSS*1024,timings:answered.timings,...q.input.profile?{profile:{queueMs:batchStarted-q.enqueuedAt,embeddingMs,batchSize:batch.length,eligibilityMs:answered.eligibilityMs,...answered.timings,workerTotalMs:performance.now()-q.enqueuedAt}}:{}}});
   }
   }finally{activeQueries=[];if(captures.length)wakeCaptures();}
@@ -153,6 +156,23 @@ function sendDrain(on:boolean):Promise<void>{
     const timer=setTimeout(()=>{drainWaiters.delete(requestId);resolve();},DRAIN_ACK_MS);
     drainWaiters.set(requestId,()=>{clearTimeout(timer);drainWaiters.delete(requestId);resolve();});
     try{process.send?.({type:"wal-drain",requestId,on});}catch{clearTimeout(timer);drainWaiters.delete(requestId);resolve();}
+  });
+}
+/** q1024-recallreader: a start with no reset left the main process's index reader open. Before this helper renames the index set (a
+ * damaged file going aside, index-wal.ts openRule) it asks the parent to close every handle it holds on it and to keep its reader shut
+ * until this helper is ready. True only on the parent's own grant for THIS ask; refused, unanswered or a closed channel is false, and
+ * the caller exits with nothing renamed (index.ts create). Longer than the parent's drain bound (index-reader.ts RESET_DRAIN_MAX_MS). */
+const SETASIDE_ACK_MS=15_000;
+let setAsideSeq=0;
+let setAsideWaiting:{requestId:number;settle:(granted:boolean)=>void}|null=null;
+function askSetAside():Promise<boolean>{
+  const requestId=++setAsideSeq;
+  return new Promise<boolean>(resolve=>{
+    const settle=(granted:boolean)=>{if(setAsideWaiting?.requestId!==requestId)return;clearTimeout(timer);setAsideWaiting=null;resolve(granted);};
+    const timer=setTimeout(()=>settle(false),SETASIDE_ACK_MS);
+    setAsideWaiting={requestId,settle};
+    try{if(!process.send)throw new Error("no parent");process.send({type:"index-setaside-request",requestId},(error:Error|null)=>{if(error)settle(false);});}
+    catch{settle(false);}
   });
 }
 /** The deletion scrub's own drain asks a few times only: a reader that pins the log is a block the scrub timer backs off on (1 s to
@@ -539,17 +559,55 @@ const startIdleCheck=()=>{if(idleTimer)clearTimeout(idleTimer);idleTimer=setTime
 /** The helper tick's current wait (50 ms while there is work, up to HELPER_TICK_IDLE_MAX_MS while quiet) and its wake for a message. */
 const HELPER_TICK_IDLE_MAX_MS=60_000;
 let helperTickMs=MAINTENANCE_POLL_MS, kickHelperTick:(()=>void)|null=null;
+/** q1024-ckptquiet (field: "checkpoint failed: Error: BG_DEFERRED" every ~10 s, 10,370 lines): a checkpoint is not tried while the background write budget is
+ * deferred (the parent's refusal still holds, helperAdmissionRetryMs), and a BG_DEFERRED thrown by the seal is the same "not now", never an error. Either way the
+ * checkpoint is owed and runs when a grant arrives (the "bg-grant" message below: the budget opening), not on a timer. */
+let checkpointOwed=false, owedTimer:ReturnType<typeof setTimeout>|null=null, owedTimerAt=0;
+/** The wake: ONE timer at the parent's own retry time asks for a grant (a message, not a checkpoint attempt). A ticket runs the owed checkpoint (the "bg-grant" handler);
+ * a refusal re-arms it at the new retry time. Nothing runs or logs in between. */
+const writerGone=():boolean=>index?.opened?.()===false||index?.writerStopped?.()===true;
+const armOwedCheckpoint=(ms:number):void=>{
+  if(checkpointOwed&&writerGone())checkpointOwed=false;// a stopped writer never truncates: nothing is owed, so no wake is armed or kept
+  if(!checkpointOwed||exiting||closingOnStop)return;
+  if(owedTimer){if(Date.now()+ms>=owedTimerAt)return;clearTimeout(owedTimer);}
+  owedTimerAt=Date.now()+ms;
+  owedTimer=setTimeout(()=>{
+    owedTimer=null;
+    if(checkpointOwed&&writerGone())checkpointOwed=false;
+    if(!checkpointOwed||exiting||closingOnStop||resetHeld())return;
+    if(helperAdmissionRetryMs()>0){armOwedCheckpoint(helperAdmissionRetryMs());return;}
+    if(helperHasGrant(index?.checkpointGrantNeed?.()??1))void runCheckpoint().catch(error=>{console.error(`checkpoint failed: ${describe(error)}`);});
+  },Math.max(1,ms));
+  owedTimer.unref();
+};
+const runCheckpoint=async():Promise<{ok:boolean;deferred?:boolean}>=>{
+  // Busy or held: an owed checkpoint is asked again shortly (the work in hand ends and nothing else would wake it).
+  if(exiting||closingOnStop)return {ok:false};// shutdown: a late grant starts nothing
+  if(resetHeld()||busy||maintenanceBusy){if(checkpointOwed)armOwedCheckpoint(1_000);return {ok:false};}
+  if(helperAdmissionRetryMs()>0){checkpointOwed=true;armOwedCheckpoint(helperAdmissionRetryMs());return {ok:false,deferred:true};}
+  maintenanceBusy=true;
+  try{const ok=(await index?.sealAndTruncate())?.truncated??false;if(ok)checkpointOwed=false;
+    else if(checkpointOwed)armOwedCheckpoint(60_000);// a stopped writer never truncates: armOwedCheckpoint drops it
+    return {ok};}
+  catch(error){if(!isBgDeferred(error))throw error;checkpointOwed=true;armOwedCheckpoint(helperAdmissionRetryMs()||60_000);return {ok:false,deferred:true};}
+  finally{maintenanceBusy=false;}
+};
 process.on("message",async input=>{
   lastActivity=Date.now();
   kickHelperTick?.();
   if((input as {type?:string}|null)?.type!=="idle-exit")exitRequested=false;
   try {
     const message=input as {type?:string;requestId?:string;input?:unknown;records?:unknown;indexPath?:string;modelDirectory?:string;fallbackModelDirectory?:string;strictModelRoot?:boolean;manifest?:ModelManifest;authorityPath?:string;wasmIdleExitMs?:number};
+    // q1024-memsearch-fable: the owner started waiting on this helper's open: an ask the parent refused is made again now.
+    if(message.type==="grant-retry"){clearHelperRetry();return;}
     if(message.type==="bg-grant"){
       const reply=input as {ticket:HelperTicket|null;retryInMs?:number};
       acceptHelperTicket(reply.ticket,reply.retryInMs);
       if(scrubAwaitingGrant&&index?.deletionScrubPending?.())armDeletionScrub(reply.ticket?SCRUB_STEP_GAP_MS:Math.max(SCRUB_STEP_GAP_MS,reply.retryInMs??SCRUB_STEP_GAP_MS));
-      void drain();return;
+      void drain();
+      if(!reply.ticket&&checkpointOwed)armOwedCheckpoint(reply.retryInMs??60_000);
+      if(reply.ticket&&checkpointOwed){if(owedTimer){clearTimeout(owedTimer);owedTimer=null;}void runCheckpoint().catch(error=>{console.error(`checkpoint failed: ${describe(error)}`);});}
+      return;
     }
     if(message.type==="io-final-ack"){
       const ack=input as {generation?:unknown;sequence?:unknown};
@@ -557,12 +615,13 @@ process.on("message",async input=>{
       return;
     }
     if(message.type==="io-stop"){closingOnStop=true;const named=(input as {batch?:unknown}).batch;if(!exiting&&typeof named==="string")stopBatchId=named;await exitPrepared();return;}
-    if(exiting&&message.type!=="charge-ack"&&message.type!=="wal-drain-ack")return;
+    if(exiting&&message.type!=="charge-ack"&&message.type!=="wal-drain-ack"&&message.type!=="index-setaside-ack")return;
     if(message.type==="idle-exit"){
       if(busy||queries.length||batches.length||captures.length){exitRequested=false;return;}
       await exitPrepared();return;
     }
     if(message.type==="wal-drain-ack"){drainWaiters.get(Number((message as {requestId?:unknown}).requestId))?.();return;}
+    if(message.type==="index-setaside-ack"){const ack=message as {requestId?:unknown;granted?:unknown};if(ack.requestId===setAsideWaiting?.requestId)setAsideWaiting!.settle(ack.granted===true);return;}
     // B5 hook (E-owned; added by memv2-D per MAIN-RULING 18:59Z): the main log is past its half gate. Statements here are autocommit, so no
     // snapshot outlives a step; closing the authority connection also ends any statement left unfinished. While the age fill runs it keeps
     // the connection it holds across its steps (each of its statements ends within its step); otherwise the next use reopens it.
@@ -589,7 +648,7 @@ process.on("message",async input=>{
           try{process.send({type:"index-opening"},(error:Error|null)=>{if(error){process.exit(0);return;}resolve();});}
           catch{process.exit(0);}
         });
-        index=await MemoryIndex.create(message.indexPath,{charge:sendCharge,keepGoing:()=>!exiting||stopBatchAsk!==null,...reset?{reset}:{}});// the index owns its log reader (opened after its handle, closed after it)
+        index=await MemoryIndex.create(message.indexPath,{charge:sendCharge,keepGoing:()=>!exiting||stopBatchAsk!==null,...reset?{reset}:{setAside:askSetAside}});// the index owns its log reader (opened after its handle, closed after it)
         // A fresh file can be waiting for its first admitted schema transaction. Never expose absent tables as initialized.
         while(!exiting&&typeof index.opened==="function"&&!index.opened()&&!index.writerStopped()){
           try{await index.init();}catch(error){if(!isBgDeferred(error))throw error;}
@@ -621,18 +680,25 @@ process.on("message",async input=>{
         kickHelperTick=()=>{if(helperTickMs===MAINTENANCE_POLL_MS)return;helperTickMs=MAINTENANCE_POLL_MS;if(tickTimer)armTick(MAINTENANCE_POLL_MS);};
         armTick(MAINTENANCE_POLL_MS);
         authorityPath=message.authorityPath!;indexPath=message.indexPath;
+        // q1024-memcapture ruling L: an index whose open never passed (a durable stop found at the open, such as the one a stop left while
+        // the open was pending) has none of the open's tables. No purge, postings, age fill or scrub runs on it: `initialised` below reports
+        // its stop and the controller's overrun reset replaces the file (worker-controller.ts settleOverrun). Before, postingsOwed threw
+        // "no such table: posting_todo" here, every start failed and was killed, and no capture landed again.
+        const openPassed=typeof index.opened!=="function"||index.opened();
         // Owner-authored continuity is never part of the shared index: drop any an earlier build wrote.
-        try{await index.purgeRecords(eligibility.pipRecordIds());}catch{/* retried at the next open */}
+        if(openPassed)try{await index.purgeRecords(eligibility.pipRecordIds());}catch{/* retried at the next open */}
         if(exiting)return;
-        void purgeRolledCheckpoints();
-        // (optional call: tests stand a stub index in for the real one)
-        if(index.postingsOwed?.())void fillPostings();
-        // (optional call, as above) the age order of the word table, and the sweep that follows it
-        void fillAgeIndex();
+        if(openPassed){
+          void purgeRolledCheckpoints();
+          // (optional call: tests stand a stub index in for the real one)
+          if(index.postingsOwed?.())void fillPostings();
+          // (optional call, as above) the age order of the word table, and the sweep that follows it
+          void fillAgeIndex();
+        }
         embeddings=new MemoryEmbeddings(message.modelDirectory,message.manifest,{fallbackDirectory:typeof message.fallbackModelDirectory==="string"?message.fallbackModelDirectory:undefined,strictRoot:message.strictModelRoot===true});
         // The model's vectors go resident here (bounded; never refused for size, q1022 recallperf item 4). A failed read leaves them read per search.
         try{index.prepareModel(embeddings.identity);}catch{/* the table is read per search instead */}
-        const scrubOwed=Boolean(index.deletionScrubPending?.());
+        const scrubOwed=openPassed&&Boolean(index.deletionScrubPending?.());
         if(scrubOwed)armDeletionScrub(0);
         reportStop(index);
         if(reset){
@@ -644,10 +710,10 @@ process.on("message",async input=>{
       }finally{initializing=false;}
       return;
     }
-    // WebAssembly only: load the model and run one small inference, then say so. Until "model-ready" a search still gets its
-    // words (the parent's cutoffs); nothing waits on this. Native helpers ignore it.
+    // Load the model and run one small inference, then say so. Until "model-ready" a search still gets its words (the parent's
+    // cutoffs); nothing waits on this. Native too (q1024-memspeed): its lazy load verifies and loads the model inside the owner's first query.
     if(message.type==="warm"){
-      if(embeddings&&embeddings.backend==="wasm"&&!warming){
+      if(embeddings&&!warming){
         warming=true;
         void embeddings.warm().then(()=>{lastActivity=Date.now();process.send?.({type:"model-ready"});},error=>{console.error(`model warm-up failed: ${describe(error)}`);}).finally(()=>{warming=false;});
       }
@@ -660,8 +726,8 @@ process.on("message",async input=>{
       process.send?.(withIo({type:"checkpoint-result",requestId:message.requestId,ok}));return;
     }
     if(message.type==="checkpoint"&&message.requestId){
-      let ok=false;try{if(!resetHeld()&&!busy&&!maintenanceBusy){maintenanceBusy=true;try{ok=(await index?.sealAndTruncate())?.truncated??false;}finally{maintenanceBusy=false;}}}catch(error){console.error(`checkpoint failed: ${describe(error)}`);}
-      process.send?.(withIo({type:"checkpoint-result",requestId:message.requestId,ok}));return;
+      let ok=false,deferred=false;try{({ok,deferred=false}=await runCheckpoint());}catch(error){console.error(`checkpoint failed: ${describe(error)}`);}
+      process.send?.(withIo({type:"checkpoint-result",requestId:message.requestId,ok,...deferred?{deferred:true}:{}}));return;
     }
     // The controller lost an index acknowledgement (worker-controller.ts askRolledPass): walk for versions a race left behind, once. A
     // failed pass keeps its back-off (a batch does not restart it either).

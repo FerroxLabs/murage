@@ -39,6 +39,10 @@ export const CONSUMED_REF_KINDS: ReadonlySet<MemoryRefKind> = new Set(["lesson",
 /** The interned "thread" an object's consumer edges hang from (memory_lineage_carry.parent_thread_no): one per kind and id, every version
  * (a mark on an object is the whole of it). Never a real thread id. */
 export const objectCarryThread = (ref: { readonly kind: MemoryRefKind; readonly id: string }): string => `\u0001object\u0000${ref.kind}:${ref.id}`;
+/** The carry thread of a ref that has no walkable edge of its own (a receipt, a source or record memory ref): its consumer edge row exists only
+ * so a rewrite of the same child can tell the ref is already recorded (WARM C-R3 SLOT IDEMPOTENCE). No node is ever enqueued for it: inert to the walk. */
+export const proofCarryThread = (ref: { readonly kind: "receipt"; readonly bundleId: string } | { readonly kind: MemoryRefKind; readonly id: string }): string =>
+  ref.kind === "receipt" ? `\u0001proof\u0000receipt:${ref.bundleId}` : `\u0001proof\u0000${ref.kind}:${ref.id}`;
 /** The to_lsn and from_lsn of an object -> consumer edge (a position in no thread). */
 export const OBJECT_EDGE_LSN = 0;
 /** The object's node in memory_thread_flow (writer threads flow into it, it flows into its consumers' threads). */
@@ -234,7 +238,9 @@ export const strictReader = (reader: LineageReader): LineageReader => reader.set
 export type DenyReason = "own-flag" | "tombstone" | "thread-deny" | "deny-line" | "deny-range" | "watermark" | "footprint"
   | "deny-session" | "session-forgotten" | "deny-memory" | "scope-deny" | "murage-anchor" | "door-epoch" | "pack-ineligible";
 /** Why a line reads "checking" (withheld, with the lincold2 copy). Every unknown maps here (DESIGN-WRITETIME 3). */
-export type CheckingReason = "no-lineage" | "thread-not-ready" | "pending" | "footprint-wide" | "lookup-error" | "not-built" | "retained-over" | "retained-budget";
+/** `late-attach` (WARM C-R7 (b')): the holder is held by a late row (late_attach or late_hold), or its key is over the read limit with a late
+ * row on it: never the T3 owner exception or the A-5 release exception, which take exactly checking:pending. */
+export type CheckingReason = "no-lineage" | "thread-not-ready" | "pending" | "footprint-wide" | "lookup-error" | "not-built" | "retained-over" | "retained-budget" | "late-attach";
 export type LineageVerdict =
   | { readonly state: "shown" }
   | { readonly state: "withheld"; readonly reason: DenyReason }
@@ -243,9 +249,10 @@ export type LineageVerdict =
   | { readonly state: "checking"; readonly reason: CheckingReason; readonly driverRaised?: true };
 /** True only for "shown": withheld and checking both keep the text from the engine. */
 export const verdictShows = (verdict: LineageVerdict): boolean => verdict.state === "shown";
-/** The stricter of two verdicts (withheld > checking > shown). */
+/** The stricter of two verdicts (withheld > checking:late-attach > checking > shown). WARM C-R7 (b')(3): late exposure outranks every other
+ * checking reason, so an aggregate over refs never keeps an earlier ordinary pending ref and hides a late one. */
 export function worstVerdict(a: LineageVerdict, b: LineageVerdict): LineageVerdict {
-  const rank = (v: LineageVerdict) => (v.state === "withheld" ? 2 : v.state === "checking" ? 1 : 0);
+  const rank = (v: LineageVerdict) => (v.state === "withheld" ? 3 : v.state === "checking" ? (v.reason === "late-attach" ? 2 : 1) : 0);
   return rank(b) > rank(a) ? b : a;
 }
 
