@@ -5,13 +5,13 @@ import { fixtureBotFolder } from "../testing/bot-folder-fixture.ts";
 //
 // When a Pi turn is really over (designs/PI-SETTLE-AGENT-END-1013.md). The frame orders below are recorded from
 // real pi 1.4.0 (scenario names match reports-1012/pi-settle/r2-evidence).
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { ensureDirs } from "../config.ts";
+import { DATA_DIR, ensureDirs } from "../config.ts";
 import type { ProviderInstance, RuntimeEvent } from "../contracts.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 import { recordEvents, type EventRecorder } from "../testing/events.ts";
@@ -128,6 +128,67 @@ describe("a turn ends at agent_settled, with its result read from the last assis
     const { completed } = await playTurn([...start, text("reply"), ended("stop"), turnEnd("stop"), agentEnd(), { type: "compaction_start", reason: "threshold" }, { type: "wait", wait: 50 }, { type: "compaction_end", reason: "threshold", aborted: false, willRetry: false, errorMessage: "nope" }, settledFrame()]);
     expect(completed).toMatchObject({ ok: true, stopReason: "end_turn" });
     expect(errors()).toEqual([]);
+  });
+
+  // q1024-memtruth (ASTRA-MEMCLAIMS row 4): pi keeps resuming its own session after it compacts, so no replay notice is sent; the next
+  // prompt is told the engine compacted its context and to recover details through the scoped lookup. A failed compaction tells nothing.
+  it("W4-PI-COMPACT the prompt after a finished compaction carries the recovery line, and a failed one adds none", async () => {
+    const dir = tempDir(), script = join(dir, "script.json"), log = join(dir, "commands.log"), threadId = "t-compact-pi";
+    const compaction = (errorMessage?: string): Frame[] => [{ type: "compaction_start", reason: "threshold" }, { type: "compaction_end", reason: "threshold", aborted: false, willRetry: false, ...errorMessage ? { errorMessage } : {} }];
+    await create({ FAKE_PI_SCRIPT: script, FAKE_PI_COMMAND_LOG: log });
+    const turn = async (text: string, frames: Frame[]) => {
+      writeFileSync(script, JSON.stringify(frames));
+      const { turnId } = await instance!.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId, text });
+      expect(await recorder!.until((e) => e.type === "turn.completed" && e.turnId === turnId)).toMatchObject({ ok: true });
+    };
+    await turn("first question", [...start, text("one"), ended("stop"), turnEnd("stop"), agentEnd(), ...compaction(), settledFrame()]);
+    await turn("second question", [...start, text("two"), ended("stop"), turnEnd("stop"), agentEnd(), ...compaction("nope"), settledFrame()]);
+    await turn("third question", done("three"));
+    const prompts = readFileSync(log, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as { type: string; message?: string }).filter((cmd) => cmd.type === "prompt").map((cmd) => String(cmd.message));
+    const recovery = /\[This engine compacted its context since your last reply, so earlier details may be summarized or missing\. Murage keeps the full record: before relying on an earlier detail, look it up with memory_search or thread_search when those tools are available, and if you cannot, tell the user you only have part of the history\.\]\n\n/;
+    expect(prompts.map((message) => recovery.test(message))).toEqual([false, true, false]);
+    expect(prompts[1]).toMatch(/second question$/);
+  });
+
+  // q1024-memtruth (Astra/Fable/Opus row 4 High): a written prompt that carried the recovery line and then failed never spent it; the
+  // next prompt carries it again, and only a turn that ends done clears it.
+  it("W4-PI-COMPACT-FAIL a turn that failed after its prompt was written leaves the recovery line for the next prompt", async () => {
+    const dir = tempDir(), script = join(dir, "script.json"), log = join(dir, "commands.log"), threadId = "t-compact-pi-fail";
+    await create({ FAKE_PI_SCRIPT: script, FAKE_PI_COMMAND_LOG: log });
+    const turn = async (text: string, frames: Frame[], ok: boolean) => {
+      writeFileSync(script, JSON.stringify(frames));
+      const { turnId } = await instance!.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId, text });
+      expect(await recorder!.until((e) => e.type === "turn.completed" && e.turnId === turnId)).toMatchObject({ ok });
+    };
+    await turn("first question", [...start, text("one"), ended("stop"), turnEnd("stop"), agentEnd(), { type: "compaction_start", reason: "threshold" }, { type: "compaction_end", reason: "threshold", aborted: false, willRetry: false }, settledFrame()], true);
+    await turn("failed question", [...start, text("cut re"), ended("length"), turnEnd("length"), agentEnd(), settledFrame()], false);
+    await turn("second question", done("two"), true);
+    await turn("third question", done("three"), true);
+    const prompts = readFileSync(log, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as { type: string; message?: string }).filter((cmd) => cmd.type === "prompt").map((cmd) => String(cmd.message));
+    const recovery = /\[This engine compacted its context since your last reply, so earlier details may be summarized or missing\. Murage keeps the full record: before relying on an earlier detail, look it up with memory_search or thread_search when those tools are available, and if you cannot, tell the user you only have part of the history\.\]\n\n/;
+    expect(prompts.map((message) => recovery.test(message))).toEqual([false, true, true, false]);
+  });
+
+  // q1024-memtruth (Astra/Fable High): the mark outlives a Murage restart, so the pi session resumed afterwards is told.
+  it("W4-PI-COMPACT-RESTART a restart between the compaction and the next prompt keeps the recovery line", async () => {
+    const dir = tempDir(), script = join(dir, "script.json"), log = join(dir, "commands.log"), threadId = "t-compact-pi-restart";
+    const env = { FAKE_PI_SCRIPT: script, FAKE_PI_COMMAND_LOG: log };
+    await create(env);
+    writeFileSync(script, JSON.stringify([...start, text("one"), ended("stop"), turnEnd("stop"), agentEnd(), { type: "compaction_start", reason: "threshold" }, { type: "compaction_end", reason: "threshold", aborted: false, willRetry: false }, settledFrame()]));
+    const first = await instance!.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId, text: "first question" });
+    expect(await recorder!.until((e) => e.type === "turn.completed" && e.turnId === first.turnId)).toMatchObject({ ok: true });
+    recorder!.stop();
+    await instance!.dispose();
+    // what a new process reads: the mark is on disk once this one is gone
+    const marksFile = join(DATA_DIR, "engine-compaction-marks.json");
+    const onDisk = existsSync(marksFile) ? Object.keys(JSON.parse(readFileSync(marksFile, "utf8")) as object) : [];
+    await create(env);
+    writeFileSync(script, JSON.stringify(done("two")));
+    const next = await instance!.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId, text: "after restart" });
+    expect(await recorder!.until((e) => e.type === "turn.completed" && e.turnId === next.turnId)).toMatchObject({ ok: true });
+    const prompts = readFileSync(log, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as { type: string; message?: string }).filter((cmd) => cmd.type === "prompt").map((cmd) => String(cmd.message));
+    expect(prompts.map((message) => /\[This engine compacted its context since your last reply, so earlier details may be summarized or missing\. Murage keeps the full record: before relying on an earlier detail, look it up with memory_search or thread_search when those tools are available, and if you cannot, tell the user you only have part of the history\.\]\n\n/.test(message))).toEqual([false, true]);
+    expect(onDisk).toContain(threadId);
   });
 
   it("slow hooks between the events do not end the turn (ext_slow_agent_end)", async () => {

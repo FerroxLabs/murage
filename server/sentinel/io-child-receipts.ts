@@ -139,6 +139,13 @@ export async function exitWithChildIoReceipt(code=0,exit:(code:number)=>unknown=
  if(code===0&&finish)try{await finish();}catch{return exit(1);}
  return exit(code);
 }
+/** A proxy entry's input-closed and SIGTERM exit. An exit code the entry already set is kept, with no final receipt: a sealed
+ * turn-release refusal sets 1 (proxy-turn-release.ts close()) and a supervisor stop must not turn it into 0. Otherwise the
+ * final write receipt, then 0. */
+export function exitEntryWithChildIoReceipt():Promise<never>{
+ const set=Number(process.exitCode??0);
+ return exitWithChildIoReceipt(set===0?0:Number.isInteger(set)&&set>0?set:1);
+}
 
 /** Reserved acknowledgement family only in an instrumented owned process.
  * Application IPC listeners keep rejecting every unrelated frame. */

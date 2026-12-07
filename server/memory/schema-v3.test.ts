@@ -64,7 +64,7 @@ const BACKFILLED = [
 
 it("a fresh v4 install retains the v3 output index and the triggers keep the index equal to the receipts", () => {
   const db = open(); migrateMemorySchema(db, "active");
-  expect(MEMORY_SCHEMA_VERSION).toBe(14);
+  expect(MEMORY_SCHEMA_VERSION).toBe(15); // the single-owner bump tripwire: 1.0.24 warm is v15 on the shared 1.0.23 v14
   expect(db.prepare("SELECT schema_version FROM memory_meta").get()?.schema_version).toBe(MEMORY_SCHEMA_VERSION);
   seed(db);
   expect(index(db)).toEqual(BACKFILLED);

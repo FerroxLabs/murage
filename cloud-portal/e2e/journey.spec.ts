@@ -104,7 +104,8 @@ test("sign up, add 2FA, pick a plan, checkout, My Cloud", async ({ browser }) =>
   const top = page.getByTestId("renewal-top");
   await expect(top).toContainText("Pro renews monthly at US$99 plus applicable tax, charged on the same day each month until you cancel.");
   await expect(top).toContainText("Cancel any time from your account page, with one click and no call or email. Your server runs to the end of the month you paid for.");
-  await expect(top).toContainText("Ask within 7 days of your first payment and we refund your first month.");
+  // the refund promise as the control plane words it since the B3 refund clock (legal-flows.ts RENEWAL_TAIL, SCREEN_VERSION .6, c5c628a64f)
+  await expect(top).toContainText("Ask within 7 days of the day your server is ready and we refund your first month in full.");
   await expect(top).toContainText("Your service starts today");
   const boxes = {
     country: await page.getByLabel("Billing country").boundingBox(), top: await top.boundingBox(), again: await page.getByTestId("renewal-box").boundingBox(),

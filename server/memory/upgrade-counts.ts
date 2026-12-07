@@ -10,6 +10,8 @@ import { windowsHidePrelude } from "../../shared/win-hide-child-process.mjs";
 // (never in messages.db: writing it there would be a write that invalidates it), keyed on the write revision of messages.db (app-write-revision.ts: an epoch and a counter
 // that every counted write moves), so a launch with no counted write since shows them at once; any write since means a recount.
 import { Worker } from "node:worker_threads";
+import { bootBusyLeft } from "../db-busy.ts";
+import { sealedForShutdown, trackFileWorker } from "../shutdown-seal.ts";
 
 export interface ExactCounts { messages: number; conversations: number; memoryRecords: number; receipts: number; firstMessageAt: number | null }
 export const UPGRADE_COUNTS_FILE = "memory-upgrade-counts.json";
@@ -80,7 +82,7 @@ let db;
 try {
   const { DatabaseSync } = require("node:sqlite");
   db = new DatabaseSync(workerData.file, { readOnly: true });
-  db.exec("PRAGMA busy_timeout=5000");
+  db.exec("PRAGMA busy_timeout=" + (workerData.busyMs ?? 5000));
   let cached = null;
   try { const text = JSON.parse(fs.readFileSync(workerData.cacheFile, "utf8")); if (text && text.v === 2) cached = text; } catch {}
   const result = countAtRevision(db, null, cached);
@@ -98,8 +100,11 @@ try { db && db.close(); } catch {}
 /** Starts the counting thread. Never throws; without it the screen simply shows no numbers. `cacheFile` is where the figures are kept between launches. */
 export function startExactCounts(file: string, cacheFile: string, shared: SharedArrayBuffer): { stop(): void } {
   let worker: Worker | null = null;
+  if (sealedForShutdown()) return { stop() { /* nothing started */ } }; // the handover owns the file from the close on
   try {
-    worker = new Worker(windowsHidePrelude + WORKER_SOURCE, { eval: true, workerData: { file, cacheFile, shared } });
+    // MAIN-RULING :15234 H1: started during the start, the counting thread waits only what is left of the one boot budget; later, its own 5 s
+    worker = new Worker(windowsHidePrelude + WORKER_SOURCE, { eval: true, workerData: { file, cacheFile, shared, busyMs: bootBusyLeft() ?? 5000 } });
+    trackFileWorker(worker); // its read transaction on messages.db must be gone before the handover (shutdown ends and joins it)
     worker.on("error", () => { /* counting failed: no numbers are shown */ });
     worker.unref();
   } catch { worker = null; }

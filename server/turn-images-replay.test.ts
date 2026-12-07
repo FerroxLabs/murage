@@ -59,7 +59,12 @@ describe("earlier images in a replay", () => {
   });
 
   it("includes the note in the replay byte budget", () => {
-    const transcript = history();
+    // q1024-memtruth row 4 put the partial-history line after every omitted-lines notice (turn-context.ts replayMetadata), so the notice of
+    // a dropped row is now longer than the one short row this used: with nothing left to drop, fitRenderedReplay threw its "cannot hold the
+    // replay notice" error before the note's byte was ever weighed. The row is padded past that notice; the budget arithmetic is unchanged.
+    const padding = "earlier words ".repeat(Math.ceil(Buffer.byteLength(replayMetadata(1)) / 14));
+    const transcript = sourced([{ id: "earlier", role: "user" as const, text: `Earlier screen ${padding}\n${oldImage}` }]);
+    expect(Buffer.byteLength(replayMetadata(1)) - Buffer.byteLength(replayMetadata())).toBeLessThan(Buffer.byteLength(padding));
     // The row fits without the note, but is one byte too large with it.
     const budget = 256 + Buffer.byteLength(renderDriverReplay(transcript, replayMetadata()))
       + Buffer.byteLength("\n\n[Now reply to the user's latest message:]\n\n") + Buffer.byteLength(`${note}\n`) - 1;

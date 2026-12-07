@@ -1,3 +1,5 @@
+import { appendArrayItem, arrayChange, onArrayChange, prependArrayItems, replaceArrayItem } from "../lib/persistent-array";
+import { transcriptIndex } from "./transcript-index";
 import { privateSkillReviewDigest, privateSkillReviewVerdict } from "@/lib/skill-switch-review";
 import type { TurnStateCapabilities, TurnStateEnvelope, ResendAction, ResendActionResult, SendActionTarget } from "../../shared/help-turn-state";
 import { chatsGenHello, chatsGenFrame, chatsGenUnproven, registerChatsGenReplacement } from "@/lib/chats-gen";
@@ -25,6 +27,7 @@ import type { SharedRow, SharedWorkMarker } from "@/lib/shared-teams";
 import { RECONNECTING_SENTENCE, requestFailedSentence } from "@/lib/request-failed";
 import type { TaskResourceWait } from "@/lib/resource-wait";
 import type { BotSettingsSection } from "@/components/bot-settings-sections";
+import { readOnlyKey } from "@/components/DiskLowCard";
 import {
   createContext,
   useCallback,
@@ -43,7 +46,7 @@ import type { LocalSetupFailure, ProviderErrorInfo } from "../../shared/provider
 import type { RuntimeErrorDiagnostic } from "../../shared/error-diagnostic";
 import type { RoutineUsageMonth, UsageMonth } from "../../shared/usage-month";
 import { hostStoppedReason } from "../../shared/host-stop";
-import { sendNoticeCode, type SendNoticeCode } from "../../shared/send-notice";
+import { isSendNoticeCode, sendNoticeCode, type SendNoticeCode } from "../../shared/send-notice";
 import { sendNoticeFromBody } from "@/lib/send-notice";
 import { parseSidebarOrder } from "../../shared/sidebar-order";
 import type { TurnHelper } from "../../shared/turn-helpers";
@@ -51,6 +54,7 @@ import { EMPTY_HELPERS, helpersAfterEvent, type HelperState } from "@/lib/subtas
 import { normalizeAgentPlan, type AgentPlanEntry } from "../../shared/agent-plan";
 import type { EmberColor, EmberMotion } from "@/lib/mascot";
 import { botRole } from "@/lib/bot-role";
+import { chiefTransferBlocksPatch } from "@/lib/chief-transfer";
 import { SETUP_VIEW_EVENT } from "@/lib/app-events";
 import { idToSaveOnSetupView, landingId, readLastConversation, shouldRemember, workspaceKey, writeLastConversation } from "@/lib/last-conversation";
 import { homeMeta } from "@/lib/cloud-home-meta";
@@ -64,6 +68,7 @@ import { resolveSettingsSection } from "@/lib/settings-pages";
 import type { BotAvatarCrop } from "../../shared/bot-avatar";
 import type { MascotBodyId } from "../../shared/mascot-bodies";
 import type { AutomationRequestCardData } from "../../shared/routine-request";
+import type { LibraryAddCard } from "../../shared/library-add";
 import type { RoutineRunCardData } from "../../shared/routine-run";
 import type { GroupGoalRunCardData } from "../../shared/group-goal-run";
 import type { ChannelProject, ChannelProjectInput } from "../../shared/project";
@@ -239,6 +244,7 @@ export function normalizeAudienceWire(value: any, depth = 0): any {
 }
 
 export interface OptionCardData {
+  detail?: string;
   writer?: import("../../shared/own-write-card").OwnWriteCardData;
   botReviewId?: string;
   botAuthority?: import("../../server/bot-call-authority").BotCardAuthority;
@@ -330,6 +336,7 @@ export interface OptionCardData {
   folderTrust?: { key: string; folder: string; sources: string[]; v2?: true; declines?: string[]; late?: "finished" | "stopped" | "failed" | "timeout" };
   /** Persisted proposal used by the server when the user confirms it. */
   routineRequest?: AutomationRequestCardData;
+  libraryAdd?: Pick<LibraryAddCard, "facts">;
   /** SL-J J2: Undo put back what this applied routine or webhook change replaced. */
   undone?: boolean;
   routineProposalDigest?: string;
@@ -451,11 +458,12 @@ export interface Message {
   /** activity messages: tool name + outcome. `spoken` is the server's
    * narration of the same chip ("reading a file"), used by call mode. */
   /** `setup` marks an error fixed by installing something, not by retrying. */
-  tool?: { name: string; ok?: boolean; spoken?: string; summary?: string; setup?: boolean; authRequired?: boolean; claudeUpdate?: boolean; errorDetails?: string; errorKind?: string; providerError?: ProviderErrorInfo; busy?: { engine: string; reason: Exclude<import("../../shared/flux-busyloop").Reason, "other"> | "repeated"; resetsAt?: number; waitSeconds?: number; shortReason?: string }; localFailure?: LocalSetupFailure; localFailureEngine?: string; diagnostic?: RuntimeErrorDiagnostic; /** Full access approvals collapsed into one line: each step, newest last (bounded), and how many in all. */ steps?: string[]; stepCount?: number; /** 1.0.18 U6 E15: the turn ended with this step still open ("No result"). */ unrecorded?: boolean; /** An image made without an approval card: what was asked for and the whole prompt. */ imageRecord?: { summary: string; prompt: string }; /** U4 S3: a hand-off's "done when" line. */ doneWhen?: string };
+  tool?: { name: string; ok?: boolean; spoken?: string; summary?: string; setup?: boolean; handoff?: { id: string; state: string; to: string; detail?: string }; /** F2 S1: a "Continued from/in" or not-shared line; shown with Tool calls off. */ continuation?: boolean; authRequired?: boolean; claudeUpdate?: boolean; errorDetails?: string; errorKind?: string; providerError?: ProviderErrorInfo; busy?: { engine: string; reason: Exclude<import("../../shared/flux-busyloop").Reason, "other"> | "repeated"; resetsAt?: number; waitSeconds?: number; shortReason?: string }; localFailure?: LocalSetupFailure; localFailureEngine?: string; diagnostic?: RuntimeErrorDiagnostic; /** Full access approvals collapsed into one line: each step, newest last (bounded), and how many in all. */ steps?: string[]; stepCount?: number; /** 1.0.18 U6 E15: the turn ended with this step still open ("No result"). */ unrecorded?: boolean; /** An image made without an approval card: what was asked for and the whole prompt. */ imageRecord?: { summary: string; prompt: string }; /** U4 S3: a hand-off's "done when" line. */ doneWhen?: string };
   /** user messages sent into a running turn — the model saw it mid-turn */
   steered?: boolean;
   /** a steered message the bot has not confirmed yet; cleared when it does */
   steerUnconfirmed?: boolean;
+  steerUnread?: boolean;
   steerId?: string;
   /** Provider turn that produced this message. */
   turnId?: string;
@@ -680,6 +688,8 @@ export interface Task {
   turnStartedAt?: number;
   /** runtime only: this thread's running turn has the browser mounted */
   browserMounted?: boolean;
+  /** F32 ladder: the one server-written line about the browser route of this task's latest owner request (server/browser-ladder.ts RouteLine). */
+  routeLine?: { state: string; rung: number; text: string; button?: string; code?: string };
   pinnedMessageId?: string;
   /** Listed first in the task switcher; absent means not pinned. */
   pinned?: boolean;
@@ -708,6 +718,10 @@ export interface TaskUsage {
    * from builds before cost existed lack the field entirely */
   costUsd: number | null;
   turns: number;
+  /** What the server could and could not count. A cache count it marks incomplete is a partial sum, so the split is unknown. */
+  usageAccounting?: { version: 1; inputComplete: boolean; cacheComplete: boolean };
+  /** Every record whose cache count is not marked complete is a saved one from before the marks: the split it carries stands. */
+  cacheUnmarkedOnly?: true;
 }
 
 export interface Bot {
@@ -828,6 +842,8 @@ export interface Bot {
   pinned?: boolean;
   hidden?: boolean;
   sidebarHidden?: boolean;
+  /** Tools switched off for this bot alone (Settings, Tools, Which bots). Absent means none. */
+  toolsOff?: string[];
   /** Sidebar section this bot renders under; absent = unsectioned. */
   section?: string;
   /** the one message pinned to the top of this bot's active thread */
@@ -950,7 +966,6 @@ export interface Bot {
  * so a view is recomputed only when the transcript changed, not on each of the
  * dispatches (busy, unread, stream frames) that leave it alone. */
 const visibleCache = new WeakMap<Message[], { leafId: string | null | undefined; path: Message[] | null }>();
-const versionCache = new WeakMap<Message[], Map<string | null, Message[]>>();
 
 /** The visible conversation: walk parentId links from the active leaf back
  * to the root. Falls back to the flat list for pre-branching payloads. A leaf
@@ -962,18 +977,48 @@ export function visibleMessages(bot: Bot): Message[] {
   const cached = visibleCache.get(bot.messages);
   let path = cached && cached.leafId === leafId ? cached.path : undefined;
   if (path === undefined) {
-    const byId = new Map(bot.messages.map((m) => [m.id, m]));
-    path = byId.has(leafId) ? [] : null;
-    for (let cur = byId.get(leafId); cur && path; cur = cur.parentId ? byId.get(cur.parentId) : undefined) path.push(cur);
+    const byId = transcriptIndex(bot.messages).byId;
+    path = byId.get(leafId) ? [] : null;
+    const seen = new Set<string>();
+    for (let row = byId.get(leafId)?.message; row && path && !seen.has(row.id); row = row.parentId ? byId.get(row.parentId)?.message : undefined) {
+      seen.add(row.id);
+      path.push(row);
+    }
     path?.reverse();
+    if (path) transcriptIndex(path);
     visibleCache.set(bot.messages, { leafId, path });
   }
   return path ?? (bot.hasMore ? EMPTY_MESSAGES : bot.messages);
 }
 const EMPTY_MESSAGES: Message[] = [];
 
+onArrayChange<Message>((before, after) => {
+  const visible = visibleCache.get(before);
+  const change = arrayChange(after);
+  if (!visible?.path || !change) return;
+  let { leafId, path } = visible;
+  const { index, value } = change;
+  if (index === before.length) {
+    if (value.parentId === leafId) {
+      path = appendArrayItem(path, value);
+      leafId = value.id;
+    } else if (path[0]?.parentId === value.id) {
+      return;
+    }
+  } else {
+    if (before[index]?.parentId !== value.parentId || before[index]?.id !== value.id) return;
+    const position = transcriptIndex(path).byId.get(value.id)?.position;
+    if (position !== undefined) path = replaceArrayItem(path, position, value);
+  }
+  visibleCache.set(after, { leafId, path });
+});
+
 /** True while the selected branch head is older than every held row. */
 export const branchHeadMissing = (bot: Bot): boolean => Boolean(bot.activeLeafId && bot.hasMore) && visibleMessages(bot) === EMPTY_MESSAGES;
+
+export function openIntakeQuestion(bot: Bot): Message | null {
+  return transcriptIndex(visibleMessages(bot)).intake.last ?? null;
+}
 
 /** What the composer and a call answer: the open cards on the visible branch,
  * and in front of them the ones older than the held rows (`openCards`) while
@@ -1001,29 +1046,24 @@ export function withRefreshedCards<T extends { openCards?: Message[]; openCardsL
   const merged = [...held.filter((card) => !fresh.has(card.id)), ...action.cards].sort((x, y) => x.at - y.at);
   return { ...b, openCards: merged.length ? merged : undefined, openCardsLeaf: action.cards.length || !held.length ? action.leafId : b.openCardsLeaf, openCardsPending: true };
 }
+const olderCardsCache = new WeakMap<Message[], { cards: Message[]; leaf?: string; combined: Message[] }>();
+
 export function olderOpenCards(owner: { openCards?: Message[]; openCardsLeaf?: string }, visible: Message[]): Message[] {
   const older = owner.openCards;
   if (!older?.length || visible[0]?.parentId === null) return visible;
-  // The cards were worked out for one branch head. A branch that no longer
-  // passes through it (an edit, a switch to a sibling) is not theirs.
-  if (owner.openCardsLeaf && !visible.some((m) => m.id === owner.openCardsLeaf)) return visible;
-  const held = new Set(visible.map((m) => m.id));
-  return [...older.filter((card) => !held.has(card.id)), ...visible];
+  const cached = olderCardsCache.get(visible);
+  if (cached?.cards === older && cached.leaf === owner.openCardsLeaf) return cached.combined;
+  const held = transcriptIndex(visible).byId;
+  if (owner.openCardsLeaf && !held.get(owner.openCardsLeaf)) return visible;
+  const combined = prependArrayItems(older.filter(card => !held.get(card.id)), visible);
+  olderCardsCache.set(visible, { cards: older, leaf: owner.openCardsLeaf, combined });
+  return combined;
 }
 
-/** All versions of a user message (itself + the forks that replaced it),
- * oldest first. Length 1 = never edited. Indexed by parent once per held
- * transcript, so a row asks in O(versions), not O(held messages). */
+/** All versions of a user message, oldest first. */
 export function messageVersions(bot: Bot, message: Message): Message[] {
   if (message.role !== "user" || message.kind !== "text") return [message];
-  let index = versionCache.get(bot.messages);
-  if (!index) {
-    index = new Map();
-    for (const m of bot.messages) if (m.role === "user" && m.kind === "text") index.set(m.parentId ?? null, [...(index.get(m.parentId ?? null) ?? []), m]);
-    for (const list of index.values()) list.sort((x, y) => x.at - y.at);
-    versionCache.set(bot.messages, index);
-  }
-  return index.get(message.parentId ?? null) ?? [];
+  return transcriptIndex(bot.messages).versions.get(message.parentId ?? "") ?? [];
 }
 
 /** GET /api/config — configured flags only; secrets are never echoed. */
@@ -1067,7 +1107,9 @@ export interface ConfigStatus extends TurnStateCapabilities {
   flux?: { configured: boolean; keyState?: FluxKeyState };
   /** Decision model switches (never a key). Absent from an older harness. */
   decider?: { enabled: boolean; /** false while this key's plan cannot use it */ available?: boolean; byoKeyConfigured?: boolean; jobs?: { roomRouting?: boolean } };
-  webSearch?: { provider: "engine" | "auto" | "flux" | "tavily" | "exa" | "firecrawl" | "off"; readEnabled?: boolean; tavilyConfigured: boolean; exaConfigured: boolean; firecrawlConfigured: boolean; fluxConfigured?: boolean };
+  webSearch?: { provider: "engine" | "auto" | "flux" | "tavily" | "exa" | "firecrawl" | "off"; readEnabled?: boolean; tavilyConfigured: boolean; exaConfigured: boolean; firecrawlConfigured: boolean; fluxConfigured?: boolean; lastProvider?: "engine" | "auto" | "flux" | "tavily" | "exa" | "firecrawl" | "off" };
+  /** Read web pages (Settings v10 T1): absent means on. */
+  webRead?: { enabled: boolean };
   notifications?: import("../../shared/notification-preferences").NotificationPreferences;
   /** who's using the app — collected in onboarding, shown in the sidebar */
   profile?: { name: string; email: string };
@@ -1076,7 +1118,7 @@ export interface ConfigStatus extends TurnStateCapabilities {
   /** The monthly limit (a heads-up only) and the server's Flux key fingerprint, never a figure (src/lib/spend-meter.ts). The desktop's only; absent elsewhere. */
   spend?: { monthlyLimitUsd: number | null; headsUpLeft: string | null; keyFingerprint: string | null; pauseFingerprint?: string | null };
   /** Opt-in flags. Absent means off. */
-  features?: { skillRecorder: boolean; fluxDesktopSignin?: boolean; showToolCalls?: boolean; browser?: boolean; projectsLead?: boolean; projectsGoals?: boolean; projectsBoard?: boolean; projectsDigest?: boolean; projectsAutonomy?: boolean; projectsParallelCards?: boolean; roomsQueue?: boolean };
+  features?: { skillRecorder: boolean; fluxDesktopSignin?: boolean; showToolCalls?: boolean; browser?: boolean; cloudBoxComputers?: boolean; projectsLead?: boolean; projectsGoals?: boolean; projectsBoard?: boolean; projectsDigest?: boolean; projectsAutonomy?: boolean; projectsParallelCards?: boolean; roomsQueue?: boolean };
   /** Named browser sessions any bot can be pointed at. */
   browserProfiles?: BrowserProfile[];
   /** The harness announcing itself: `platform` is its `process.platform`,
@@ -1088,6 +1130,8 @@ export interface ConfigStatus extends TurnStateCapabilities {
   harness?: { platform: string };
   /** Whether the owner has accepted No limits as it now stands. Desktop only: the phone's copy has no such field. */
   noLimitsTerms?: { accepted: boolean };
+  /** F33: a fresh install's one Automatic-mode notice is still unanswered. Absent (an upgrade, or an older harness) never shows it. */
+  automaticNotice?: { pending: boolean };
   /** A Cloud home's owner browser: false once the owner factor ran out (chat only until they open Murage from murage.ai). Absent off a home. */
   owner?: boolean;
   /** When the owner factor ends (ms epoch), on a Cloud home. */
@@ -1111,7 +1155,7 @@ export type FluxKeyState = "ok" | "missing" | "not-flux" | "refused";
 
 export type ConfigStatusFrame = Pick<
   ConfigStatus,
-  "turnStateContract" | "scopedTurnStop" | "sendActionContract" | "queueRemovable" | "settingsDefaultMode" | "xai" | "composio" | "box" | "vps" | "rooms" | "newBots" | "newBotComputer" | "claudeCodeImport" | "localVm" | "opencodeGo" | "tts" | "imageGen" | "flux" | "decider" | "webSearch" | "notifications" | "profile" | "language" | "spend" | "features" | "browserProfiles" | "harness"
+  "turnStateContract" | "scopedTurnStop" | "sendActionContract" | "queueRemovable" | "settingsDefaultMode" | "xai" | "composio" | "box" | "vps" | "rooms" | "newBots" | "newBotComputer" | "claudeCodeImport" | "localVm" | "opencodeGo" | "tts" | "imageGen" | "flux" | "decider" | "webSearch" | "webRead" | "notifications" | "profile" | "language" | "spend" | "features" | "browserProfiles" | "harness" | "automaticNotice"
 >;
 
 export function configStatusFromFrame(frame: ConfigStatusFrame): ConfigStatus {
@@ -1139,6 +1183,7 @@ export function configStatusFromFrame(frame: ConfigStatusFrame): ConfigStatus {
     flux: frame.flux,
     decider: frame.decider,
     webSearch: frame.webSearch,
+    webRead: frame.webRead,
     notifications: frame.notifications,
     profile: frame.profile,
     language: frame.language,
@@ -1146,6 +1191,7 @@ export function configStatusFromFrame(frame: ConfigStatusFrame): ConfigStatus {
     features: frame.features,
     browserProfiles: frame.browserProfiles,
     harness: frame.harness,
+    ...(frame.automaticNotice ? { automaticNotice: frame.automaticNotice } : {}),
   };
 }
 
@@ -1261,6 +1307,12 @@ export interface AppState {
   conversationPicks?: number;
   /** UX 1.0.13 shell (HANDOFF-1013-UX-L2A.md): Today, Needs you and Health are views too. */
   activeView: "chat" | "team-map" | "routines" | "skill-recorder" | "all-chats" | "today" | "needs-you" | "health";
+  /** TEACH-ENTRY D5: the bot an entry click opened the recorder for ("Only {bot}"); absent = All my bots. Only an entry sets or clears it. */
+  skillRecorderFor?: string;
+  /** TEACH-ENTRY D9: the chat card's task, the review step's Skill name suggestion. */
+  skillRecorderTask?: string;
+  /** TEACH-ENTRY D5/D9.4: the one-shot start token, set only by the chat card's Start click. Exists only while the recorder is the view. */
+  skillRecorderStart?: number;
   /** The Needs you page's tab; "decisions" (the Needs you umbrella) unless a door or a link asked for another. */
   needsYouTab?: import("../../shared/inbox").InboxView;
   /** Today was chosen by the launch, not by the person. It holds only until the setup view answers: while first run
@@ -1345,7 +1397,7 @@ export interface AppState {
   } | null;
   /** Queued follow-up lines waiting for drain; keyed by threadId.
    * Each entry is identified by the server queueId, not by text. */
-  pendingQueued: Record<string, Array<{ queueId: string; text: string; sending?: true; sendId?: string; local?: true; refused?: PendingRefusal }>>;
+  pendingQueued: Record<string, Array<{ queueId: string; text: string; sending?: true; sendId?: string; local?: true; refused?: PendingRefusal; saved?: { notice: SendNoticeCode } }>>;
   /** queueIds whose drain frame beat the POST continuation. One-shot and
    * bounded to a short event window so other clients cannot grow it forever. */
   consumedQueueIds: Record<string, true>;
@@ -1517,11 +1569,14 @@ function mergeServerPending(
     const sendId = entry.sendId ?? entry.queueId.replace(/^sending:/, "");
     return !serverSendIds.has(sendId);
   });
+  // a line the closing server answered "saved for the restart" keeps its words while that server still lists it as sending (the next
+  // server lists it queued, then runs it)
+  const saved = new Map((prev ?? []).flatMap((entry) => (entry.saved ? [[entry.queueId, entry.saved] as const] : [])));
   const fromServer = server.map((entry) => ({
     queueId: entry.queueId,
     text: entry.text,
     ...(entry.sendId ? { sendId: entry.sendId } : {}),
-    ...(entry.state === "sending" ? { sending: true as const } : {}),
+    ...(entry.state === "sending" ? (saved.has(entry.queueId) ? { saved: saved.get(entry.queueId)! } : { sending: true as const }) : {}),
     ...(entry.state === "refused" ? { refused: {
       notice: entry.notice ?? "refused",
       attemptId: entry.attemptId,
@@ -1536,6 +1591,11 @@ function mergeServerPending(
   }));
   return [...fromServer, ...local];
 }
+
+/** A 202 queued answer that carries a notice (1.0.25 S-e: savedForRestart, the server closed before the send ran): shown under the
+ * queued chip until the server's own list replaces the line. */
+const queuedNotice = (body: { noticeCode?: unknown } | null | undefined): { notice?: SendNoticeCode } =>
+  isSendNoticeCode(body?.noticeCode) ? { notice: body.noticeCode } : {};
 
 /** The send id behind a waiting or refused line, wherever it is listed. */
 function queuedSendId(pending: AppState["pendingQueued"], queueId: string): string | undefined {
@@ -1653,7 +1713,10 @@ export type Action =
   | { type: "showTeamMap"; memory?: boolean }
   | { type: "showTeamLibrary"; botId?: string; view?: TeamLibraryView; tab?: "import" }
   | { type: "hideTeamLibrary" }
-  | { type: "showSkillRecorder" }
+  /** TEACH-ENTRY 1.0.23 D5: an entry click states who the recorder is for (and, from the chat card only, `start`); a Back return keeps it. */
+  | { type: "showSkillRecorder"; via: "entry" | "return"; forBotId?: string; task?: string; start?: true }
+  /** The recorder page took the one-shot start token (D9.4); clears only a matching token. */
+  | { type: "skillRecorderStartConsumed"; token: number }
   /** All chats (CHATS-FINDABILITY-DESIGN 3): every chat across bots and channels; a scope pre-sets its filter. */
   | { type: "showAllChats"; botId?: string; groupId?: string }
   /** Back from All chats to the chat that was open. */
@@ -1747,6 +1810,7 @@ export type Action =
   | { type: "instances"; instances: InstanceInfo[]; shellEnvironment?: ShellEnvironment | null; engineNote?: string; localOnlyEngines?: string[] }
   | { type: "configStatus"; config: ConfigStatus }
   | { type: "noLimitsTermsAccepted" }
+  | { type: "automaticNoticeAnswered" }
   | { type: "select"; id: string; threadId?: string }
   | {
       type: "send";
@@ -1777,6 +1841,8 @@ export type Action =
        * step on a send it had never heard back from.
        */
       noSteer?: boolean;
+      /** TEACH-ENTRY D9.2: the composer drew a Teach card for this send. */
+      teachCard?: true;
       onReceipt?: (receipt: HelpSendReceipt) => void;
       onIndexing?: () => void;
       onSent?: () => void;
@@ -1784,7 +1850,7 @@ export type Action =
        * the failure where it happened, so the store adds no toast of its own. */
       onError?: (error: unknown) => boolean | void;
     }
-  | { type: "pendingQueued"; threadId: string; queueId: string; text: string }
+  | { type: "pendingQueued"; threadId: string; queueId: string; text: string; notice?: SendNoticeCode }
   /** A send is in flight while the bot is busy: its words show at once, as a
    * "Sending" line above the composer, until the server answers (steered,
    * queued or refused). Never silently gone. */
@@ -2332,11 +2398,20 @@ function withMascotMotion(
   };
 }
 
+function messageInTranscript(bot: Bot | undefined, id: string): Message | undefined {
+  return bot ? transcriptIndex(bot.messages).byId.get(id)?.message : undefined;
+}
+
+function patchTranscriptMessage(messages: Message[], id: string, patch: (message: Message) => Message): Message[] {
+  const position = transcriptIndex(messages).byId.get(id)?.position;
+  return position === undefined ? messages : replaceArrayItem(messages, position, patch(messages[position]!));
+}
+
 function patchCard(state: AppState, botId: string, messageId: string, patch: Partial<OptionCardData>): AppState {
   const apply = (m: Message) => (m.id === messageId && m.card ? { ...m, card: { ...m.card, ...patch } } : m);
   return updateBot(state, botId, (b) => ({
     ...b,
-    messages: b.messages.map(apply),
+    messages: patchTranscriptMessage(b.messages, messageId, apply),
     openCards: patchOpenCards(b.openCards, messageId, apply),
     cardsRev: (b.cardsRev ?? 0) + 1,
   }));
@@ -3182,8 +3257,12 @@ function settingsShownBotId(state: AppState): string | null {
   return (state.bots.find((bot) => bot.id === state.selectedId) ?? state.bots[0])?.id ?? null;
 }
 
+let skillRecorderStartSeq = 0;
+
 export function reducer(state: AppState, action: Action): AppState {
-  const next = reduceState(state, action);
+  let next = reduceState(state, action);
+  // TEACH-ENTRY D5 rule (b): the start token can only exist while the recorder is the view.
+  if (next.skillRecorderStart !== undefined && next.activeView !== "skill-recorder") next = { ...next, skillRecorderStart: undefined };
   return next === state ? next : withSidebarLines(state, next);
 }
 
@@ -3627,10 +3706,21 @@ function reduceState(state: AppState, action: Action): AppState {
       };
     case "closeAllChats":
       return state.activeView === "all-chats" ? { ...state, activeView: "chat", allChatsScope: undefined } : state;
-    case "showSkillRecorder":
+    case "showSkillRecorder": {
       if (isCloudOrigin() || !skillRecorderEnabled(state.config)) return state;
+      // D5: an entry with a bot sets it; an entry with none keeps it while the recorder is already open (F2), else clears it.
+      // A return (closeCalendar, healthReturn) keeps who and what exactly as they are.
+      const entry = action.via === "entry";
+      const skillRecorderFor = !entry ? state.skillRecorderFor
+        : action.forBotId ?? (state.activeView === "skill-recorder" ? state.skillRecorderFor : undefined);
+      const skillRecorderTask = entry ? action.task : state.skillRecorderTask;
+      // Rule (a): only an entry with start sets a fresh token; every other showSkillRecorder clears it.
+      const skillRecorderStart = entry && action.start === true ? ++skillRecorderStartSeq : undefined;
       return {
         ...state,
+        skillRecorderFor,
+        skillRecorderTask,
+        skillRecorderStart,
         activeView: "skill-recorder",
         settingsOpen: false,
         computerOpen: false,
@@ -3638,6 +3728,10 @@ function reduceState(state: AppState, action: Action): AppState {
         appSettingsOpen: false,
         pluginsOpen: false,
       };
+    }
+    case "skillRecorderStartConsumed":
+      // Rule (c): only the token the page read; a newer click's token survives a stale consume.
+      return state.skillRecorderStart === action.token ? { ...state, skillRecorderStart: undefined } : state;
     case "routinesHydrated":
       // A reply that slipped past its shape check keeps what is on screen (PHONE-HYDRATE-BAD-BODY).
       if (!Array.isArray(action.routines) || !Array.isArray(action.runs)) return state;
@@ -3750,6 +3844,8 @@ function reduceState(state: AppState, action: Action): AppState {
       };
     case "noLimitsTermsAccepted":
       return state.config?.noLimitsTerms ? { ...state, config: { ...state.config, noLimitsTerms: { accepted: true } } } : state;
+    case "automaticNoticeAnswered":
+      return state.config?.automaticNotice ? { ...state, config: { ...state.config, automaticNotice: { pending: false } } } : state;
     case "select": {
       // An id this client has neither a bot nor a group for (E1, 2026-09-28:
       // a companion selecting a bot⇄bot group the server never sent it) used
@@ -3778,7 +3874,7 @@ function reduceState(state: AppState, action: Action): AppState {
     // optimistic card settle; the server's message.patch confirms it later
     case "answerCard": {
       const bot = state.bots.find((candidate) => candidate.id === action.botId);
-      const card = (bot?.messages.find((message) => message.id === action.messageId) ?? bot?.openCards?.find((message) => message.id === action.messageId))?.card;
+      const card = (messageInTranscript(bot, action.messageId) ?? bot?.openCards?.find((message) => message.id === action.messageId))?.card;
       return withMascotMotion(
         patchCard(state, action.botId, action.messageId, {
           answered: action.answer,
@@ -3793,7 +3889,7 @@ function reduceState(state: AppState, action: Action): AppState {
       // A live question never vanishes on dismiss: it is skipped (the
       // engine is told at once) and the server's patch shows it as skipped.
       const owner = state.bots.find((bot) => bot.id === action.botId);
-      const card = (owner?.messages.find((message) => message.id === action.messageId) ?? owner?.openCards?.find((message) => message.id === action.messageId))?.card;
+      const card = (messageInTranscript(owner, action.messageId) ?? owner?.openCards?.find((message) => message.id === action.messageId))?.card;
       if (isQuestionCard(card)) return state;
       return patchCard(state, action.botId, action.messageId, { dismissed: true });
     }
@@ -4009,7 +4105,7 @@ function reduceState(state: AppState, action: Action): AppState {
       // back: a newer reply that won the race is past it. It does move the head
       // forward when it chains onto it (a create response folded the row in
       // while the head was still its parent): a child of the head is never older.
-      if (bot.messages.some((message) => message.id === action.message.id)) {
+      if (messageInTranscript(bot, action.message.id)) {
         const forward = (action.message.parentId ?? null) === (bot.activeLeafId ?? null) && action.message.id !== bot.activeLeafId;
         return forward ? updateBot(state, bot.id, (b) => ({ ...b, activeLeafId: action.message.id })) : state;
       }
@@ -4029,16 +4125,17 @@ function reduceState(state: AppState, action: Action): AppState {
         // turn artifact (settle-time screenshot) — the leaf must stay put,
         // or the follow-up send it raced would fall off the active branch.
         const adoptsLeaf = (action.message.parentId ?? null) === (b.activeLeafId ?? null);
-        let messages = [...b.messages, action.message];
+        let messages = appendArrayItem(b.messages, action.message);
         // base64 screen frames are big; a long computer-use session would
         // grow memory without bound. Keep the newest few frames' pixels and
         // strip the rest (the message row survives as a placeholder).
         if (action.message.kind === "screen") {
-          const withPng = messages.filter((m) => m.kind === "screen" && m.png);
+          const withPng = transcriptIndex(messages).screens;
           const excess = withPng.length - MAX_KEPT_SCREEN_FRAMES;
           if (excess > 0) {
-            const dropIds = new Set(withPng.slice(0, excess).map((m) => m.id));
-            messages = messages.map((m) => (dropIds.has(m.id) ? { ...m, png: undefined } : m));
+            for (const { message: old } of withPng.slice(0, excess)) {
+              messages = patchTranscriptMessage(messages, old.id, row => ({ ...row, png: undefined }));
+            }
           }
         }
         return { ...b, messages, activeLeafId: adoptsLeaf ? action.message.id : b.activeLeafId };
@@ -4082,7 +4179,7 @@ function reduceState(state: AppState, action: Action): AppState {
       }
       return updateBot(next, bot.id, (b) => ({
         ...b,
-        messages: b.messages.map((m) => (m.id === action.message.id ? action.message : m)),
+        messages: patchTranscriptMessage(b.messages, action.message.id, () => action.message),
         openCards: patchOpenCards(b.openCards, action.message.id, () => action.message),
         ...(b.patchedSinceOpen ? { patchedSinceOpen: [...b.patchedSinceOpen, action.message.id] } : {}),
         ...(action.message.kind === "options" ? { cardsRev: (b.cardsRev ?? 0) + 1 } : {}),
@@ -4228,6 +4325,12 @@ function reduceState(state: AppState, action: Action): AppState {
     case "appSettingsAnchorDone":
       return state.appSettingsAnchor === null ? state : { ...state, appSettingsAnchor: null };
     case "updateBot": {
+      // CHIEF-TRANSFER D2: while a workspace Chief exists the role only moves through a committed transfer, so the optimistic update never
+      // paints a Chief change the server will refuse (409 chief-transfer-required). The rest of the patch applies as before.
+      if (chiefTransferBlocksPatch(state.bots, action.botId, action.patch)) {
+        const { chiefOfStaff: _chief, chiefTier: _tier, hidden: _hidden, ...rest } = action.patch;
+        return Object.keys(rest).length === 0 ? state : reducer(state, { ...action, patch: rest });
+      }
       const mascotChanged =
         Object.prototype.hasOwnProperty.call(action.patch, "color") ||
         Object.prototype.hasOwnProperty.call(action.patch, "mascotExpression") ||
@@ -4359,12 +4462,23 @@ function reduceState(state: AppState, action: Action): AppState {
         return { ...state, consumedQueueIds };
       }
       const prev = state.pendingQueued[action.threadId] ?? [];
-      if (prev.some((entry) => entry.queueId === action.queueId)) return state;
+      if (prev.some((entry) => entry.queueId === action.queueId)) {
+        if (!action.notice) return state;
+        // the server's own list showed the line first (still "sending" to it); its answer says it waits, saved, with this notice
+        const notice = action.notice;
+        return {
+          ...state,
+          pendingQueued: {
+            ...state.pendingQueued,
+            [action.threadId]: prev.map(({ sending: _sending, ...entry }, index) => (prev[index]!.queueId === action.queueId ? { ...entry, saved: { notice } } : prev[index]!)),
+          },
+        };
+      }
       return {
         ...state,
         pendingQueued: {
           ...state.pendingQueued,
-          [action.threadId]: [...prev, { queueId: action.queueId, text: action.text }],
+          [action.threadId]: [...prev, { queueId: action.queueId, text: action.text, ...(action.notice ? { saved: { notice: action.notice } } : {}) }],
         },
       };
     }
@@ -4854,7 +4968,8 @@ export function createStreamDeltaBuffer(
   onFlush: (entries: Array<[string, PendingStreamDelta]>) => void,
 ) {
   const buffer = new Map<string, PendingStreamDelta>();
-  const regions = new Map<string, Map<string, { revision: number; text: string; suppressed: boolean }>>();
+  const regions = new Map<string, Map<string, { revision: number; raw: string }>>();
+  const shownRegion = (kind: string, raw: string) => kind === "assistant_text" && raw.includes("«redacted»") && !raw.replaceAll("«redacted»", "").trim() ? LIVE_REPLY_WITHHELD : raw;
   const regionKey = (threadId: string, kind: string) => JSON.stringify([threadId, kind]);
   const clearRegions = (threadId: string, kind?: string) => {
     if (!kind || kind === "assistant_text") regions.delete(regionKey(threadId, "assistant_text"));
@@ -4881,27 +4996,18 @@ export function createStreamDeltaBuffer(
       if (audience?.regionId && Number.isSafeInteger(audience.itemRevision)) {
         const key = regionKey(threadId, kind);
         let own = regions.get(key);
-        if (!own) {
-          // Active display state is bounded; callers clear it at settlement.
-          if (regions.size >= 512) return;
-          own = new Map(); regions.set(key, own);
-        }
+        // One entry per region of a running turn; callers clear it at settlement.
+        if (!own) { own = new Map(); regions.set(key, own); }
         const previous = own.get(audience.regionId);
         if (previous && audience.itemRevision! <= previous.revision) return;
-        // This is the server's fixed display marker, not a client secret
-        // detector. Once suppressed, a later snapshot cannot restore it.
-        const suppressed = audience.speechDisposition === "none" && delta.includes("«redacted»");
-        if (previous?.suppressed) { previous.revision = audience.itemRevision!; return; }
-        if (!previous && own.size >= 64) return;
         const raw = audience.op === "omit" ? "«redacted»"
-          : audience.op === "replace" ? delta : (previous?.text ?? "") + delta;
+          : audience.op === "replace" ? delta : (previous?.raw ?? "") + delta;
         // 1.0.20 redact2-1020: an assistant region that is only the marker paints the plain line, never a bare «redacted» bubble while the
         // bot works (the stored row replaces it when the item completes); an inline mask inside other words is kept as the server sent it.
-        const withheld = kind === "assistant_text" && raw.includes("«redacted»") && !raw.replaceAll("«redacted»", "").trim();
-        const text = withheld ? LIVE_REPLY_WITHHELD : raw;
-        own.set(audience.regionId, { revision: audience.itemRevision!, text, suppressed: suppressed || audience.op === "omit" });
+        const withheld = shownRegion(kind, raw) !== raw;
+        own.set(audience.regionId, { revision: audience.itemRevision!, raw });
         if (audience.op === "replace" || audience.op === "omit" || withheld) {
-          delta = [...own.values()].map((entry) => entry.text).join("");
+          delta = [...own.values()].map((entry) => shownRegion(kind, entry.raw)).join("");
           replacement = true;
         }
       }
@@ -5139,7 +5245,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 api(`/api/bots/${entry.botId}/messages`, {
                   method: "POST",
                   signal,
-                  body: JSON.stringify(commandOutboxBody(entry) ?? { text: entry.text, replyToId: entry.replyToId, threadId: entry.threadId, sendId: entry.sendId, ...venuePostBody(entry), ...(entry.noSteer ? { noSteer: true, typedStop: false } : {}), ...(entry.resend ? { resend: true, ...(entry.restoreGen ? { restoreGen: entry.restoreGen } : {}), ...(entry.stopGen ? { stopGen: entry.stopGen } : {}), ...(entry.actionId ? { actionId: entry.actionId } : {}) } : {}) }),
+                  body: JSON.stringify(commandOutboxBody(entry) ?? { text: entry.text, replyToId: entry.replyToId, threadId: entry.threadId, sendId: entry.sendId, ...venuePostBody(entry), ...(entry.noSteer ? { noSteer: true, typedStop: false } : {}), ...(entry.teachCard ? { teachCard: true } : {}), ...(entry.resend ? { resend: true, ...(entry.restoreGen ? { restoreGen: entry.restoreGen } : {}), ...(entry.stopGen ? { stopGen: entry.stopGen } : {}), ...(entry.actionId ? { actionId: entry.actionId } : {}) } : {}) }),
                 }),
               );
         },
@@ -5158,7 +5264,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             rawDispatch({ type: "messageAdded", threadId: body.threadId, message: body.message, ...seqEnvelope(body), origin: answerOrigin(body) });
           }
           if (body?.queued && typeof body.threadId === "string" && typeof body.queueId === "string") {
-            rawDispatch({ type: "pendingQueued", threadId: body.threadId, queueId: body.queueId, text: entry.text });
+            rawDispatch({ type: "pendingQueued", threadId: body.threadId, queueId: body.queueId, text: entry.text, ...queuedNotice(body) });
           }
         },
         // A refusal the server meant for an undrafted send, with nobody waiting on it. A drafted send's words
@@ -5589,6 +5695,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 ...venuePostBody(action),
                 ...(action.noSteer ? { noSteer: true, account: stateRef.current.config?.profile?.email } : {}),
                 ...(action.outboxDraft ? { draft: action.outboxDraft } : {}),
+                ...(action.teachCard ? { teachCard: true as const } : {}),
                 ...(action.resend ? { resend: true as const, ...(action.restoreGen ? { restoreGen: action.restoreGen } : {}), ...(action.stopGen ? { stopGen: action.stopGen } : {}), ...(action.actionId ? { actionId: action.actionId } : {}) } : {}),
                 at: Date.now(),
                 attempts: 0,
@@ -5646,7 +5753,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               rawDispatch({ type: "messageAdded", threadId: body.threadId, message: body.message, ...seqEnvelope(body), origin: answerOrigin(body) });
             }
             if (body?.queued && typeof body.threadId === "string" && typeof body.queueId === "string" && typeof body.text === "string") {
-              rawDispatch({ type: "pendingQueued", threadId: body.threadId, queueId: body.queueId, text: body.text });
+              rawDispatch({ type: "pendingQueued", threadId: body.threadId, queueId: body.queueId, text: body.text, ...queuedNotice(body) });
             }
             action.onSuccess?.();
           }).catch((error) => {
@@ -5752,7 +5859,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               rawDispatch({ type: "messageAdded", threadId: body.threadId, message: body.message, ...seqEnvelope(body), origin: answerOrigin(body) });
             }
             if (body?.queued && typeof body.threadId === "string" && typeof body.queueId === "string" && typeof body.text === "string") {
-              rawDispatch({ type: "pendingQueued", threadId: body.threadId, queueId: body.queueId, text: body.text });
+              rawDispatch({ type: "pendingQueued", threadId: body.threadId, queueId: body.queueId, text: body.text, ...queuedNotice(body) });
             }
           }).catch((error) => {
             showError(error);
@@ -5783,7 +5890,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                   rawDispatch({ type: "messageAdded", threadId: body.threadId, message: body.message, ...seqEnvelope(body), origin: answerOrigin(body) });
                 }
                 if (body?.queued && typeof body.threadId === "string" && typeof body.queueId === "string") {
-                  rawDispatch({ type: "pendingQueued", threadId: body.threadId, queueId: body.queueId, text: typeof body.text === "string" ? body.text : action.text });
+                  rawDispatch({ type: "pendingQueued", threadId: body.threadId, queueId: body.queueId, text: typeof body.text === "string" ? body.text : action.text, ...queuedNotice(body) });
                 }
               })
               .catch(fail);
@@ -5810,7 +5917,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 rawDispatch({ type: "messageAdded", threadId: body.threadId, message: body.message, ...seqEnvelope(body), origin: answerOrigin(body) });
               }
               if (body?.queued && typeof body.threadId === "string" && typeof body.queueId === "string") {
-                rawDispatch({ type: "pendingQueued", threadId: body.threadId, queueId: body.queueId, text: action.text });
+                rawDispatch({ type: "pendingQueued", threadId: body.threadId, queueId: body.queueId, text: action.text, ...queuedNotice(body) });
               }
               return api(`/api/threads/${action.threadId}/respond`, {
                 method: "POST",
@@ -5822,7 +5929,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
         case "answerCard": {
           const bot = stateRef.current.bots.find((b) => b.id === action.botId);
-          const card = bot?.messages.find((m) => m.id === action.messageId)?.card;
+          const card = messageInTranscript(bot, action.messageId)?.card;
           if (card?.requestId) {
             const behavior = card.skillRequest
               ? skillRequestBehavior(action.answer, card.skillRequest, card.options)
@@ -5870,7 +5977,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
         case "dismissCard": {
           const bot = stateRef.current.bots.find((b) => b.id === action.botId);
-          const card = bot?.messages.find((m) => m.id === action.messageId)?.card;
+          const card = messageInTranscript(bot, action.messageId)?.card;
           if (card?.requestId) {
             // A question's X is an explicit skip the engine hears at once.
             // Sending "deny" to a question used to be refused, and the bot
@@ -6310,7 +6417,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   // out for (an edit, a switch to a sibling): they belong to the branch it
   // left, so the ones on this branch are fetched, once per head.
   const cardsBot = onScreen && "activeLeafId" in onScreen ? (onScreen as Bot) : null;
-  const cardsLeaf = cardsBot?.activeLeafId && cardsBot.openCardsLeaf && cardsBot.openCardsLeaf !== cardsBot.activeLeafId && !visibleMessages(cardsBot).some((m) => m.id === cardsBot.openCardsLeaf) ? cardsBot.activeLeafId : "";
+  const cardsLeaf = cardsBot?.activeLeafId && cardsBot.openCardsLeaf && cardsBot.openCardsLeaf !== cardsBot.activeLeafId
+    && !transcriptIndex(visibleMessages(cardsBot)).byId.get(cardsBot.openCardsLeaf) ? cardsBot.activeLeafId : "";
   const cardsThread = cardsBot?.threadId ?? "";
   const cardsRev = cardsBot?.cardsRev ?? 0;
   const fetchedCards = useRef("");
@@ -6685,7 +6793,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     handleFrame = (frame, replayed = false) => {
       forwardAttentionControl(frame);
       frame = normalizeAudienceWire(frame);
-      if (frame.kind === "inbox.changed") { emitInboxChanged(frame.pollScale); return; }
+      if (frame.kind === "inbox.changed") { emitInboxChanged(); return; }
       if (frame.kind === "attention.settled") return;
       // A memory the bot just kept (B5m): the open chat attaches its chip under the reply it came from.
       if (frame.kind === "learning.remembered" || frame.kind === "learning.improved") { window.dispatchEvent(new CustomEvent(REMEMBERED_EVENT, { detail: frame })); return; }
@@ -6798,7 +6906,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           if (dropReplayedNotify(frame.notification?.kind, replayed)) break;
           // A read-only start (boot tolerance D3): one fixed line in the owner's language, opens the Inbox where the same line and the restart button are.
           if (isDiskNotice(frame.notification)) {
-            if (!replayed) showDiskNotice({ title: "Murage", body: t("ux.l2b.disk.readOnly") }, () => dispatch({ type: "showNeedsYou" }));
+            if (!replayed) showDiskNotice({ title: "Murage", body: t(readOnlyKey()) }, () => dispatch({ type: "showNeedsYou" }));
             break;
           }
           // A Health page (1.0.9 Sentinel): generic text only, opens Health; never shown again from a replay.

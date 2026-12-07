@@ -13,6 +13,7 @@ import { ioBudget } from "../io-budget.ts";
 import { setMemoryMode } from "./repository.ts";
 import { MemoryWorkerController, UPGRADE_RECHECK_MS, UPGRADE_YIELD_MAX_MS } from "./worker-controller.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
+import { noteStatusAsked } from "./status-scan.ts";
 
 const scans = vi.hoisted(() => ({ health: 0, retention: 0 }));
 vi.mock("node:child_process", async importOriginal => ({ ...await importOriginal<typeof import("node:child_process")>(), fork: vi.fn() }));
@@ -45,6 +46,8 @@ it("while the upgrade runs no idle lane starts; maintenance still does; all of t
   controller.start();
   controller.wakeLineageWarm(0);
   controller.wake();
+  // Memory Details asks for its figures while the upgrade runs (q1024-bootload: a start alone no longer measures them; the ask waits)
+  noteStatusAsked();
   await vi.advanceTimersByTimeAsync(60_000);
   expect(idle).not.toHaveBeenCalled();
   expect(warm).not.toHaveBeenCalled();

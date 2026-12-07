@@ -105,44 +105,12 @@ jobs:
         env:
           MURAGE_SKIP_REAL_ELECTRON_BROWSER_FIXTURE: ${{ matrix.os == 'windows-latest' && '1' || '0' }}
 
-  cloud-portal:
-    name: cloud portal journeys (fake control plane)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    env:
-      JOURNEY_CP: fake
-      NEXT_TELEMETRY_DISABLED: "1"
-    defaults:
-      run:
-        working-directory: cloud-portal
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: cloud-portal/package-lock.json
-      - run: npm ci
-      - run: npx playwright install --with-deps chromium
-      - run: npm run build
-      # playwright.config.ts owns all three local servers, including fake-cp.ts;
-      # reuseExistingServer is false, so no live control plane can be reused.
-      - run: npm run test:e2e
-      - name: Retain portal failure evidence
-        if: failure()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: cloud-portal-results
-          path: cloud-portal/test-results
-          if-no-files-found: warn
-          retention-days: 7
+  # cloud portal journeys removed (MAIN-RULING q1025-nightlyfix :13903): cloud-portal/ is dead code; parked under fix/portal-buy-r1 until portal-buy passes reviews.
 
   nightly:
     # One result for the release gate and for branch rules: success only if every job passed.
     if: ${{ always() }}
-    needs: [slow, nightly-scale, cloud-portal, real-engine-package, real-engine]
+    needs: [slow, nightly-scale, real-engine-package, real-engine]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -150,15 +118,22 @@ jobs:
         env:
           SLOW: ${{ needs.slow.result }}
           SCALE: ${{ needs.nightly-scale.result }}
-          CLOUD_PORTAL: ${{ needs.cloud-portal.result }}
           REAL_ENGINE_PACKAGE: ${{ needs.real-engine-package.result }}
           REAL_ENGINE: ${{ needs.real-engine.result }}
+          REAL_ENGINE_RUNNER: ${{ vars.MURAGE_REAL_ENGINE_RUNNER }}
         run: |
           echo "nightly tests: $SLOW"
           echo "real-engine package: $REAL_ENGINE_PACKAGE; real-engine matrix: $REAL_ENGINE"
           test "$SLOW" = success
           test "$SCALE" = success
-          test "$CLOUD_PORTAL" = success
+          # With the real-engine runner off by config both legs are skipped: NOT-RUN, not a failure. The release still
+          # needs its own real-engine verdict (release-ci-gate.mjs realEngineVerdict) and the kit's real canaries.
+          if [ "$REAL_ENGINE_RUNNER" != on ]; then
+            echo "real-engine: NOT-RUN by config (vars.MURAGE_REAL_ENGINE_RUNNER=${REAL_ENGINE_RUNNER:-unset})"
+            test "$REAL_ENGINE_PACKAGE" = skipped
+            test "$REAL_ENGINE" = skipped
+            exit 0
+          fi
           test "$REAL_ENGINE_PACKAGE" = success
           test "$REAL_ENGINE" = success
 

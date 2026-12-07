@@ -2,7 +2,6 @@
 // Durable publication owner: recall-fix-j; retry/scheduling consumer owner: recall-prod-x3.
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { closeDatabase, database, holdSearchIndexUntil, transaction } from '../database.ts';
-import { stopSearchIndex } from '../message-search-index.ts';
 import { ioBudget } from '../io-budget.ts';
 import { ownerFirst } from '../owner-first.ts';
 import { checkpointCeiling } from '../io-meter.ts';
@@ -80,7 +79,7 @@ it.each([1,16,256])('restart with %i owed captures drains only through bounded d
   const ids=publish(n);expect(pending).toHaveLength(0);expect(fault.calls).toHaveLength(0);
   state.child=null;closeDatabase();
   vi.useRealTimers();
-  expect(await Promise.all([walMaintenance.stopWalMaintenance(),stopSearchIndex()])).toEqual([true,true]);
+  expect(await walMaintenance.stopWalMaintenance()).toBe(true);
   setupController();
   const completed=vi.spyOn(controller,'completedSource').mockImplementation(()=>{});
   // This fixture supplies the admitted copy itself. An unrelated SQLite reader can make PASSIVE copy only a prefix.

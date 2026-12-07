@@ -8,6 +8,7 @@ import { toolBudgetLabel } from "@/lib/tool-budget-copy";
 import { ThreadLinkProvider } from "@/components/ThreadLinkMenu";
 import { DoneWhenLine } from "./DoneWhenLine";
 import { hasDoneWhenLine } from "@/lib/done-when-line";
+import { APPEND_COMPOSER_EVENT } from "@/lib/composer-focus";
 import { EmailSendCard, EmailTrustOfferCard } from "./EmailSendCard";
 import { BrowserSetupCard, FirstRunCard, McpEnableCard, McpSignInCard, PublishCard } from "./LazyChatCards";
 import { bubbleWidth } from "@/lib/reply-width";
@@ -90,7 +91,6 @@ import { toolFailureSummary } from "../../shared/tool-activity";
 import { resourceWaitLabel } from "@/lib/resource-wait";
 import { liveActivityLabel, modelStillThinking, turnStatusLabel } from "@/lib/live-activity";
 import { ChatMarkdown } from "./ChatMarkdown";
-import { RawMarkdownToggle } from "./RawMarkdownToggle";
 import { LiveReplyBubble, useStreamPaint } from "./LiveReplyBubble";
 import { streamPaintText } from "@/lib/stream-paint";
 import { OptionCard, shouldHideOnboardingCard, permissionCardRenderable } from "./OptionCard";
@@ -159,7 +159,7 @@ import { ActivityRun, InterimStepsRow } from "./ActivityRun";
 import { TurnNarrationRun } from "./TurnNarrationRun";
 import { WEBHOOK_LOADING_TEXT, useWebhookDisplayText, useWebhookMessageView } from "@/lib/webhook-message-lazy";
 import { splitTranscriptAttachments } from "@/lib/composer-attachments";
-import { BOTTOM_FOLLOW_THRESHOLD, shouldResumeBottomFollow, useBottomFollowResize } from "@/lib/bottom-follow";
+import { BOTTOM_FOLLOW_THRESHOLD, followTarget, shouldResumeBottomFollow, useBottomFollowResize } from "@/lib/bottom-follow";
 import { useComposerDockPad } from "@/lib/composer-dock";
 import {
   BUBBLE_INTERACTIVE,
@@ -206,6 +206,12 @@ import { copyOrReport, useCopyFeedback } from "@/lib/copy-text";
 import { BotSignInOffer, ChatComposerGate, useChatSignIn } from "@/components/cloud/BotSignInOffer";
 import { fluxReadyOf, fuigoPendingHere, ownSignedInOf } from "@/lib/cloud-signin-status";
 import { isCloudHome } from "@/lib/cloud-workspace";
+import { TeachOfferCard, type TeachCardPhase } from "./TeachOfferCard";
+import { skillRecorderAvailable, skillRecorderEnabled } from "@/lib/feature-flags";
+import { isCloudOrigin } from "@/lib/cloud-workspace";
+import { useDesktopSurface } from "@/lib/use-surface";
+import { useDesktopCapabilities } from "./DesktopCapabilities";
+import { setComposerDraftText } from "@/lib/drafts";
 
 /** Long user messages collapse behind a fade so pasted walls of text don't
  * bury the conversation; bots get full markdown. */
@@ -581,6 +587,7 @@ function Bubble({
   onRegenerate,
   replyTarget,
   onReply,
+  onRestoreReply,
   narrow = false,
   questionCards,
 }: {
@@ -602,6 +609,8 @@ function Bubble({
   onRegenerate?: () => void;
   replyTarget?: Message;
   onReply: () => void;
+  /** 7A-DF D2 "Send again": selects the reply target this message quoted, so the re-send keeps its quote. */
+  onRestoreReply?: () => void;
   /** Below `md`, where the hover rail is `display: none`. Measured once by the
    *  list rather than per bubble: one `matchMedia` listener, not one per row. */
   narrow?: boolean;
@@ -840,7 +849,15 @@ function Bubble({
                   {visibleText}
                 </div>
               )}
-              {message.steered && (message.steerUnconfirmed ? (
+              {message.steered && (message.steerUnread ? (
+                <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-ink-secondary/70" role="status" data-steer-unread>
+                  <span>It may not have read this before it finished.</span>
+                  <button type="button" data-steer-send-again className="rounded-md border border-hairline/70 bg-control px-2 py-1 text-[11px] font-medium text-ink"
+                    onClick={() => { onRestoreReply?.(); window.dispatchEvent(new CustomEvent(APPEND_COMPOSER_EVENT, { detail: { botId: bot.id, text: message.text } })); }}>
+                    Send again
+                  </button>
+                </div>
+              ) : message.steerUnconfirmed ? (
                 <div className="mt-1 text-[11px] text-ink-secondary/70" role="status">
                   Sent to the bot; it hasn't confirmed yet.
                 </div>
@@ -868,7 +885,7 @@ function Bubble({
                   className={text ? "justify-start" : "mb-0 justify-start"}
                 />
               ) : null}
-              {text ? <RawMarkdownToggle text={text} questionCards={questionCards} scope={{ botId: bot.id, threadId: bot.threadId }} /> : null}
+              {text ? <ChatMarkdown text={text} questionCards={questionCards} scope={{ botId: bot.id, threadId: bot.threadId }} /> : null}
               {message.artifactIds?.length ? <ArtifactCards ids={message.artifactIds} voiceNote={message.role === "bot" ? { threadId: bot.threadId, messageId: message.id } : undefined} /> : null}
               {message.kind === "text" && <ServedModelNote served={message.servedModel} />}
               {message.withheldFromBots && (
@@ -1436,7 +1453,7 @@ export const MessagesList = memo(function MessagesList({
                   />
                 );
               }
-              if (!showToolCalls && !m.comm && !hasDoneWhenLine(m.tool?.doneWhen)) return null;
+              if (!showToolCalls && !m.comm && !hasDoneWhenLine(m.tool?.doneWhen) && !m.tool?.handoff && !m.tool?.continuation) return null;
               return <ActivityChip message={m} botName={bot.name} />;
             }
             case "screen":
@@ -1458,6 +1475,7 @@ export const MessagesList = memo(function MessagesList({
                   onRegenerate={onRegenerate}
                   replyTarget={m.replyToId ? bot.messages.find((candidate) => candidate.id === m.replyToId) : undefined}
                   onReply={() => onReply(m)}
+                  onRestoreReply={m.replyToId ? () => { const target = bot.messages.find((candidate) => candidate.id === m.replyToId); if (target) onReply(target); } : undefined}
                   narrow={narrow}
                   questionCards={fenceCards.get(m.id)}
                 />
@@ -1537,9 +1555,31 @@ const editsInFlight = new Map<string, AbortController>();
 const editKey = (botId: string, messageId: string) => `${botId}\u0000${messageId}`;
 const editErrorLine = (error: unknown): string => (error instanceof Error && error.message ? error.message : "That edit did not go through. Try again.");
 
+/** TEACH-ENTRY D9.4: after Not now, phrase cards stop for that chat until the app restarts (/teach still shows one). */
+const teachPhraseMuted = new Set<string>();
+interface TeachCard { key: number; threadId: string; task: string; phase: TeachCardPhase }
+let teachCardSeq = 0;
+
 export function ChatView({ bot:profile }: { bot: Bot }) {
   const bot=viewedTaskBot(profile);
   const { state, dispatch } = useStore();
+  // TEACH-ENTRY D9: the Teach card, gated on every render by the same check as the header button.
+  const teachDesktop = useDesktopSurface();
+  const { capabilities: teachCaps } = useDesktopCapabilities();
+  const teachAvailable = skillRecorderAvailable(state.config, teachDesktop, isCloudOrigin(), teachCaps.host?.platform);
+  const [teachCards, setTeachCards] = useState<TeachCard[]>([]);
+  const teachOffer = {
+    botName: bot.name,
+    available: teachAvailable,
+    onOffer: (task: string, via: "slash" | "phrase") => {
+      if (!teachAvailable) return false;
+      if (via === "phrase" && teachPhraseMuted.has(bot.threadId)) return false;
+      const card: TeachCard = { key: ++teachCardSeq, threadId: bot.threadId, task, phase: "open" };
+      setTeachCards((cards) => [...cards, card]);
+      return true;
+    },
+  };
+  const setTeachPhase = (key: number, phase: TeachCardPhase) => setTeachCards((cards) => cards.map((card) => (card.key === key ? { ...card, phase } : card)));
   const scrollRef = useRef<HTMLDivElement>(null);
   const transcriptRef = useRef<HTMLDivElement>(null);
   const composerDock = useComposerDockPad();
@@ -1796,6 +1836,11 @@ export function ChatView({ bot:profile }: { bot: Bot }) {
   const distanceFromBottom = useRef(0);
   const keyboardInsetPx = useKeyboardInset();
   const touchY = useRef(0);
+  // The newest first-run card, held until the reader scrolls: following the
+  // end lands on its top, never past it (followTarget). Without it the Flux
+  // card scrolled the example brief above it out of view on arrival.
+  const heldRow = useRef<string | null>(null);
+  const newestRow = useRef<string | null>(null);
 
   const setBottomFollow = useCallback((next: boolean) => {
     followRef.current = next;
@@ -1805,7 +1850,7 @@ export function ChatView({ bot:profile }: { bot: Bot }) {
   // Another thread of the same bot is another transcript: re-arm on the key,
   // not the bot (OpenMausBot #2462, Apache-2.0).
   useEffect(() => setBottomFollow(true), [transcriptKey, setBottomFollow]);
-  useBottomFollowResize(scrollRef, transcriptRef, followRef, transcriptKey);
+  useBottomFollowResize(scrollRef, transcriptRef, followRef, transcriptKey, heldRow);
   const scrollable = useCanScroll(scrollRef, transcriptRef, transcriptKey);
 
   // A search result may be hundreds of rows before the mounted tail. Open a
@@ -1836,6 +1881,8 @@ export function ChatView({ bot:profile }: { bot: Bot }) {
     return observeSeenRows(transcriptRef.current, scrollRef.current);
   }, [windowedMessages]);
 
+  const newestId = messages.at(-1)?.id ?? null;
+  const newestIsSetupCard = Boolean(readSetupCard(messages.at(-1)?.card));
   // deps track the FULL messages.length, so expanding the window (which only
   // changes windowedMessages) can never re-trigger this bottom scrollTo.
   // `follow` is intentionally omitted: flipping it true used to yank the
@@ -1843,13 +1890,17 @@ export function ChatView({ bot:profile }: { bot: Bot }) {
   // and this effect on new rows do the scrolling.
   useEffect(() => {
     const el = scrollRef.current;
+    if (newestId !== newestRow.current) {
+      newestRow.current = newestId;
+      heldRow.current = newestIsSetupCard ? newestId : null;
+    }
     if (!el || !followRef.current) return;
-    el.scrollTo({ top: el.scrollHeight });
+    el.scrollTo({ top: followTarget(el, heldRow.current) });
     previousScrollTop.current = el.scrollTop;
     // keyboardInsetPx: the pane loses clientHeight when the keyboard opens
     // while scrollHeight is unchanged, so a pinned transcript has to re-pin or
     // the last message slides up behind the composer.
-  }, [transcriptKey, messages.length, streaming, liveReply, reasoning, plan, bot.busy, composerDock.pad, keyboardInsetPx]);
+  }, [transcriptKey, messages.length, newestId, newestIsSetupCard, streaming, liveReply, reasoning, plan, bot.busy, composerDock.pad, keyboardInsetPx]);
 
   // Reading scrollback (follow === false): preserve the anchor rather than let
   // the shrinking pane scroll the reader's row up out of view by exactly the
@@ -1979,6 +2030,7 @@ export function ChatView({ bot:profile }: { bot: Bot }) {
     return !el || el.scrollHeight - el.scrollTop - el.clientHeight < BOTTOM_FOLLOW_THRESHOLD;
   };
   const jumpToLatest = () => {
+    heldRow.current = null;
     setBottomFollow(true);
     setTranscriptWindow({ key: transcriptKey, start: tailWindowStart(messages.length), end: null });
     requestAnimationFrame(() => {
@@ -2085,6 +2137,12 @@ export function ChatView({ bot:profile }: { bot: Bot }) {
           const el = scrollRef.current;
           if (!el) return;
           const scrollTop = el.scrollTop;
+          // The pane is not where the held card puts it: the reader moved it (wheel, keys, any scrollbar, focus), so the
+          // card is let go, and short of the end that is reading, not following: growth below must not move the pane.
+          if (heldRow.current !== null && Math.abs(scrollTop - Math.min(followTarget(el, heldRow.current), el.scrollHeight - el.clientHeight)) > 1) {
+            heldRow.current = null;
+            if (!atEnd()) setBottomFollow(false);
+          }
           // the soft fade under the header only once there is text above the edge to fade (data-scrolled in the class list)
           el.toggleAttribute("data-scrolled", scrollTop > 1);
           const fromBottom = el.scrollHeight - scrollTop - el.clientHeight;
@@ -2171,6 +2229,23 @@ export function ChatView({ bot:profile }: { bot: Bot }) {
               </div>
             </div>
           )}
+          {teachAvailable && teachCards.filter((card) => card.threadId === bot.threadId).map((card) => (
+            <div key={`teach-${card.key}`} className="flex justify-start">
+              <TeachOfferCard
+                botName={bot.name}
+                task={card.task}
+                phase={card.phase}
+                describeOn={skillRecorderEnabled(state.config)}
+                onStart={(task) => {
+                  if (card.phase !== "open") return;
+                  setTeachPhase(card.key, "opened");
+                  dispatch({ type: "showSkillRecorder", via: "entry", forBotId: bot.id, task, start: true });
+                }}
+                onNotNow={() => { teachPhraseMuted.add(card.threadId); setTeachPhase(card.key, "dismissed"); }}
+                onDescribe={(task) => { setComposerDraftText(`bot:${bot.id}:${bot.threadId}`, `/learn ${task}`.trimEnd() + " "); setTeachPhase(card.key, "dismissed"); }}
+              />
+            </div>
+          ))}
           {bot.busy && plan?.length ? <LivePlanCard entries={plan} /> : null}
           {/* Everyone sees it, collapsed: a long think must not look like a
               hang. It is not tool detail, so Settings → Tool calls does not
@@ -2243,6 +2318,7 @@ export function ChatView({ bot:profile }: { bot: Bot }) {
         onConsumeReply={consumeReply}
         onRestoreReply={restoreReply}
         onEditLast={lastUserMessage && canEditLine(lastUserMessage) && !bot.busy ? () => setEditingId(lastUserMessage.id) : undefined}
+        teachOffer={teachOffer}
       />
       </ChatComposerGate>
       </div>

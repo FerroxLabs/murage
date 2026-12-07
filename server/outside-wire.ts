@@ -9,7 +9,7 @@ import { commandCwdFromToolInput, commandFromToolInput } from "../shared/exact-c
 import type { AutoContext } from "./auto-approve.ts";
 import {
   downloadRegistry, markTurnOutside, noteSessionEdits, noteSessionWrote, outsideTurnKey, ownWrite, ownWritten, readOnlySoFar, runningOutsideInstance, sessionEdits,
-  SESSION_EDITS_OVERFLOW, turnBegunAt, turnOutsideExempt, turnOutsideRead, type OutsideSource,
+  SESSION_EDITS_OVERFLOW, turnBegunAt, turnOutsideExempt, turnOutsideRead, turnReadOutsideContent, type OutsideSource,
 } from "./email/external-marks.ts";
 import { engineEnvDenied, enginePathOf, installPrograms, scanFailClosed, noteEnginePath, outsideScanMarks, readOnlyShape, type DiskProbe, type OutsideScanHooks, type ReadOnlyHooks } from "./outside-scan.ts";
 import { closeSync, existsSync, openSync, readSync, readdirSync, realpathSync, statSync } from "node:fs";
@@ -25,6 +25,10 @@ const LOCAL_NAMES: ReadonlySet<string> = new Set([
   "killshell", "exitplanmode", "commandexecution", "filechange", "reasoning", "plan",
   // 1.0.19 A6: Codex's shell identity and the stamped engine shell; 4.6: Claude's own local tools
   "shell", "run_terminal_command", "run_terminal_cmd", "askuserquestion", "skill", "slashcommand", "enterplanmode",
+  // 1.0.24 q1024-linuxmem: Claude's deferred-tool lookup and its to-do list (the successors of TodoWrite). They read and write
+  // only the CLI's own tool catalogue and task list, nothing from outside. Left out, the lookup the CLI makes before every
+  // deferred MCP call marked the turn, so the memory_save that followed was held behind a card and the bot saw it fail.
+  "toolsearch", "taskcreate", "taskget", "tasklist", "taskupdate",
 ]);
 /** M2: ACP `toolKind` values that are local (contracts.ts). */
 const LOCAL_KINDS: ReadonlySet<string> = new Set(["read", "edit", "delete", "move", "search", "execute", "think", "switch_mode"]);
@@ -96,6 +100,8 @@ export interface ToolStart {
   /** 1.0.19 A3: the call's key (ACP toolCallId, Claude tool + sorted input, Codex item id); the mark it sets carries it */
   callKey?: string;
   lateFrame?: boolean;
+  /** askcardpay3: the engine's own id of the call (Claude tool_use id, Codex item id, ACP toolCallId); the exemption's key */
+  callId?: string;
 }
 
 /** The call's identity: an outside or own `server`, or `engine` (O1: the engine's own stamped builtin, with its kind as an
@@ -801,8 +807,9 @@ function commandCwdOf(item: ToolStart): string | null | undefined {
 }
 
 /** Keep call provenance even when this call cannot earn the one-call exemption. */
-export function markCallOutside(threadId: string, source: OutsideSource, item: Pick<ToolStart, "callKey" | "lateFrame">): void {
-  const by = item.lateFrame || source === "interpreter" ? undefined : item.callKey; // M-PR-5b
+export function markCallOutside(threadId: string, source: OutsideSource, item: Pick<ToolStart, "callKey" | "lateFrame" | "callId">): void {
+  // askcardpay3: keyed by the engine's call id, never the content key (a byte-identical second call has its own id); no id, no exemption
+  const by = item.lateFrame || source === "interpreter" ? undefined : item.callId; // M-PR-5b
   markTurnOutside(threadId, source, by, { callKey: item.callKey, late: item.lateFrame }, source === "interpreter" ? `item:interpreter branch=${scanFailClosed.interpreterBranches}` : `item:${source}`);
 }
 
@@ -867,6 +874,7 @@ export function noteAcpCallOutside(threadId: string, call: ToolStart, cwd?: stri
 export function acpOutsideHooks(cwdOf: (threadId: string) => string | undefined, authorityOf?: (threadId: string) => OutsideFilesystemAuthority): {
   judge(threadId: string, call: ToolStart, register: boolean): void;
   mark(threadId: string, source: OutsideSource, site?: string, lifecycle?: boolean): void;
+  marked(threadId: string): boolean;
 } {
   return {
     judge: (threadId, call, register) => { noteAcpCallOutside(threadId, call, cwdOf(threadId), register, { authority: authorityOf?.(threadId) }); },
@@ -874,6 +882,10 @@ export function acpOutsideHooks(cwdOf: (threadId: string) => string | undefined,
       markTurnOutside(threadId, source, undefined, undefined, site, lifecycle);
       if (!authorityOf || authorityOf(threadId).kind === "local") spanTurn(threadId, cwdOf(threadId));
     },
+    // q1024-fuigooutside: the driver's clean-turn read (core.ts AcpOutsideHooks.marked; the session_summary exemption needs it). Without it the
+    // server's hooks read every turn as marked, so Fuigo's own summary of a clean owner turn marked it. Any source but the owner's own memory
+    // counts, the forget gate's rule (turnReadOutsideContent); a store not ready reads as marked.
+    marked: (threadId) => turnReadOutsideContent(threadId),
   };
 }
 
@@ -964,14 +976,22 @@ function cwdAndAncestorsMark(cwd: string | undefined, registry: DownloadRegistry
   return budget.spent() ? "cloned folder" : null;
 }
 
+/** The outside source an ask is judged by; every read of the same ask gives the same answer. */
+export function askOutsideSource(
+  threadId: string, ask?: { id?: string; ambiguous?: boolean; itemUnseen?: boolean },
+): OutsideSource | null {
+  // NLMI-MARKS 6: an ask whose item never came has no proven call to exempt: it reads marked, whatever the exemption says
+  // 1.0.19 A3 (askcardpay3): the call that brought the content in is judged clean (its own first mark, read without it),
+  // matched by the engine's call id; an ask with no id reads its turn's mark
+  return ask?.itemUnseen === true ? turnOutsideRead(threadId) ?? "outside tool"
+    : ask?.id !== undefined && ask.id !== "" && turnOutsideExempt(threadId, ask.id, ask.ambiguous === true) ? null : turnOutsideRead(threadId);
+}
+
 /** C2 / 6.2 / 6.3 / 6.1.3: the fields an ask's AutoContext carries. Not wired reads as `outside tool` (marked). */
 export function outsideContextFields(
-  threadId: string, cwd: string | undefined, ask?: { key?: string; ambiguous?: boolean; itemUnseen?: boolean },
+  threadId: string, cwd: string | undefined, ask?: { id?: string; ambiguous?: boolean; itemUnseen?: boolean },
 ): Pick<AutoContext, "outsideRead" | "readOnlySoFar" | "readOnlyHooks" | "workFolder"> {
-  // NLMI-MARKS 6: an ask whose item never came has no proven call to exempt: it reads marked, whatever the exemption says
-  // 1.0.19 A3: the call that brought the content in is judged clean, once (its own first mark, read without it)
-  const source = ask?.itemUnseen === true ? turnOutsideRead(threadId) ?? "outside tool"
-    : ask?.key !== undefined && turnOutsideExempt(threadId, ask.key, ask.ambiguous === true) ? null : turnOutsideRead(threadId);
+  const source = askOutsideSource(threadId, ask);
   const instanceId = runningOutsideInstance(threadId);
   return {
     outsideRead: source === null ? null : [source],

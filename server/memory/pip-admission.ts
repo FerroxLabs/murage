@@ -12,6 +12,8 @@ import { heldStep } from "../observe.ts";
 import { isDatabaseBusy } from "../db-busy.ts";
 import { ioBudget } from "../io-budget.ts";
 import { DENIED_PLACE, DENIED_RECORD_SCOPE, threadDenied } from "./deny.ts";
+import { memoryLookup } from "./deny-read.ts";
+import { memoryRefKey } from "./lineage-types.ts";
 import { isLearnableSource } from "./learnable.ts";
 import { learningSourceBot } from "./learning-guard.ts";
 import { threadMemoryRoom } from "./capture-scope.ts";
@@ -85,6 +87,26 @@ function actionRow(db: DatabaseSync, q: SpanQuery, r: SourceRow): AdmittedSource
   if (!after(at, r.message_id === null ? null : String(r.message_id), q)) return null;
   return { kind: "action", sourceId: String(r.id), revision: Number(r.revision), messageId: r.message_id === null ? null : String(r.message_id), threadId: q.threadId, text: label, occurredAt: at, ...posOf(r) };
 }
+/** 1.0.25 (q1025-reflectcause): the verdict the send gate re-checks for every source a request shows (learning-send.ts heldRefsCurrent, the
+ *  same memoryLookup reader). A source it withholds (a deny mark a Forget or a deleted conversation's walk left on it, a revoke still pending)
+ *  refused every call that showed it, so the window of a thread holding one never reached the engine. Such a source is never admitted. The
+ *  verdict is asked once per page, for the rows the row checks admitted (memoryLookup reads a list in one batch). */
+function shownOnly(db: DatabaseSync, admitted: readonly (AdmittedSource | null)[]): AdmittedSource[] {
+  const rows = admitted.filter((s): s is AdmittedSource => s !== null);
+  if (rows.length === 0) return rows;
+  const refs = rows.map(s => ({ kind: "source" as const, id: s.sourceId, version: s.revision }));
+  const verdicts = memoryLookup(db, refs, { audience: null, ownFlag: true });
+  return rows.filter((_, i) => verdicts.get(memoryRefKey(refs[i]!))?.state === "shown");
+}
+const admitPage = (db: DatabaseSync, q: SpanQuery, rows: readonly SourceRow[], admit: typeof ownerRow): AdmittedSource[] =>
+  shownOnly(db, rows.map(r => admit(db, q, r)));
+/** Every admitted source of one kind of the span, every page read in this turn of the loop (see eachPageNow). */
+function admittedNow(db: DatabaseSync, q: SpanQuery, kind: "text" | "tool-outcome", admit: typeof ownerRow): AdmittedSource[] {
+  const out: AdmittedSource[] = [];
+  const next = threadSourcePager(db, q.threadId, kind, "asc", THREAD_SOURCE_PAGE_ROWS);
+  for (let page = next(); page; page = page.more ? next() : null) out.push(...admitPage(db, q, page.rows, admit));
+  return out;
+}
 const finish = (out: AdmittedSource[], q: SpanQuery): AdmittedSource[] => {
   out.sort(compareAdmitted);
   return q.limit ? out.slice(0, q.limit) : out;
@@ -101,18 +123,14 @@ export function eachPageNow(db: DatabaseSync, threadId: string, kind: "text" | "
 /** I-1. speaker owner, kind text, learnable (attended or verified-owner channel origin), this bot's own thread. */
 export function admissibleOwnerSources(db: DatabaseSync, botId: string, q: SpanQuery): AdmittedSource[] {
   if (!threadIsBotsOwn(botId, q.threadId, q.excludedThreads)) return [];
-  const out: AdmittedSource[] = [];
-  eachPageNow(db, q.threadId, "text", r => { const admitted = ownerRow(db, q, r); if (admitted) out.push(admitted); });
-  return finish(out, q);
+  return finish(admittedNow(db, q, "text", ownerRow), q);
 }
 
 /** I-2. A completed tool outcome from this bot's own thread; the grounding bytes are the action label. */
 export function admissibleActionSources(db: DatabaseSync, botId: string, q: SpanQuery): AdmittedSource[] {
   if (!threadIsBotsOwn(botId, q.threadId, q.excludedThreads)) return [];
   if (!turnAudienceIsOwner(q.threadId, {}, db)) return [];
-  const out: AdmittedSource[] = [];
-  eachPageNow(db, q.threadId, "tool-outcome", r => { const admitted = actionRow(db, q, r); if (admitted) out.push(admitted); });
-  return finish(out, q);
+  return finish(admittedNow(db, q, "tool-outcome", actionRow), q);
 }
 
 /** Thread sources one page of a sliced walk reads. */
@@ -210,7 +228,7 @@ async function visitAdmittedSliced(db: DatabaseSync, botId: string, q: SpanQuery
   if (kind === "action" && !turnAudienceIsOwner(q.threadId, {}, db)) return "none";
   if (threadDenied(db, q.threadId)) return "none";
   const admit = kind === "owner" ? ownerRow : actionRow;
-  return forEachThreadSourcePage(db, q.threadId, kind === "owner" ? "text" : "tool-outcome", between, page => { for (const r of page) { const admitted = admit(db, q, r); if (admitted) visit(admitted); } }, "asc", THREAD_SOURCE_PAGE_ROWS, signal, check);
+  return forEachThreadSourcePage(db, q.threadId, kind === "owner" ? "text" : "tool-outcome", between, page => { for (const admitted of admitPage(db, q, page, admit)) visit(admitted); }, "asc", THREAD_SOURCE_PAGE_ROWS, signal, check);
 }
 /** visitAdmittedSliced for owner turns (I-1): the trace day read and the snapshot keep only what they need of each, never the whole list. */
 export const visitAdmittedOwnerSourcesSliced = (db: DatabaseSync, botId: string, q: SpanQuery, between: () => Promise<void>, signal: AbortSignal | undefined, check: StampCheck | undefined, visit: (source: AdmittedSource) => void) =>
@@ -788,9 +806,9 @@ function shownPager(db: DatabaseSync, botId: string, threadId: string, excluded:
   const q: SpanQuery = { threadId };
   const statement = db.prepare(SHOWN_PAGE_SQL);
   return (ids: ReadonlyArray<readonly [string, number]>, byId: Map<string, AdmittedSource>) => {
-    for (const r of statement.all(JSON.stringify(ids), threadId) as SourceRow[]) {
-      const admitted = r.kind === "text" ? ownerRow(db, q, r) : r.kind === "tool-outcome" && actionsAllowed ? actionRow(db, q, r) : null;
-      if (admitted) byId.set(admitted.sourceId, admitted);
+    const rows = statement.all(JSON.stringify(ids), threadId) as SourceRow[];
+    for (const admitted of shownOnly(db, rows.map(r => r.kind === "text" ? ownerRow(db, q, r) : r.kind === "tool-outcome" && actionsAllowed ? actionRow(db, q, r) : null))) {
+      byId.set(admitted.sourceId, admitted);
     }
   };
 }

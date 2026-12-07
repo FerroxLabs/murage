@@ -118,7 +118,7 @@ export function freshIndexPorts(context?: InternalPortContext): StatePort[] {
     "imagesNotSentNoted", "routineOriginThreads", "localVmLifecycleBusy", "checkpointRestoreLeases",
     "heldDispatches", "heldScans", "askerWakeRetry", "delegationRetryBots",
     "finalizingDelegations", "deferredDelegationRetries", "leadAtDispatch", "sharedApprovedRequests", "heldScanAgain",
-    "pageLockNoted", "archivingBots", "ownerRaisedSecretCards",
+    "pageLockNoted", "archivingBots", "skillSetupFlights", "ownerRaisedSecretCards",
   ];
   const weakmaps = [
     // The real ledger-admission writer owns every completion source entry.
@@ -199,6 +199,12 @@ export function freshIndexPorts(context?: InternalPortContext): StatePort[] {
     { name: "coordinationDrainCursor", fresh: () => "", reason: "Fresh per-case primitive state with the production default." },
     { name: "localVmImageBusy", fresh: () => false, reason: "Fresh per-case primitive state with the production default." },
     { name: "localVmModeChangeBusy", fresh: () => false, reason: "Fresh per-case primitive state with the production default." },
+    // L5H results chat (event-results.ts): the minute pass flags, the unwired ResultAudiencePort and the lazy per-database caches start as production does.
+    { name: "eventResultPassBusy", fresh: () => false, reason: "Fresh per-case primitive state with the production default." },
+    { name: "eventResultReplayRequested", fresh: () => false, reason: "Fresh per-case primitive state with the production default." },
+    { name: "resultAudiencePort", fresh: () => undefined, reason: "Production starts with no ResultAudiencePort wired (a desktop home routes without one)." },
+    { name: "eventResultsCache", fresh: () => null, reason: "Production's initially empty lazy EventResults cache; the real extracted eventResults() builds it over the case database." },
+    { name: "appTriggerStoreCache", fresh: () => null, reason: "Production's initially empty lazy AppTriggerStore cache; the real extracted appTriggerStore() builds it over the case database." },
     ...["TURN_STALL_MS", "TURN_HEARTBEAT_ONLY_MS"].map(name => ({name,fresh:()=>indexSourceData(name as "TURN_STALL_MS" | "TURN_HEARTBEAT_ONLY_MS"),reason:"Actual production watchdog bounds."})),
     { name: "TURN_REFUSAL_NOTES_MAX", fresh: () => indexSourceData("TURN_REFUSAL_NOTES_MAX"), reason: "Fresh per-case primitive state with the production default." },
     { name: "ROUTINE_REBUILD_STOPPED", fresh: () => indexSourceData("ROUTINE_REBUILD_STOPPED"), reason: "Fresh per-case primitive state with the production default." },

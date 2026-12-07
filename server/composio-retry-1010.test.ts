@@ -98,7 +98,7 @@ describe("the readiness probe on a jittery link", () => {
     expect(attemptDurations).toHaveLength(3); // MAIN RULING 1115-COMPOSIO-A7
     expect(attemptDurations.every(ms => ms >= FLUX_PROBE_TIMEOUT_MS - 100)).toBe(true); // MAIN RULING 1115-COMPOSIO-A7: real signal time excludes central fake-clock waits.
     expect(Date.now() - started).toBeGreaterThanOrEqual(3 * FLUX_PROBE_TIMEOUT_MS - 100);
-    expect(ready()).toBe(false);
+    expect(ready()).toBe(true); // REPLACES not ready (MAIN-RULING q1025-connlost 12-03 :14243): a probe that only timed out is advisory; with no earlier answer real calls decide.
   }, 30_000);
 
   it("a probe failure with no network code (a redirect refused, a bad answer) is not retried", async () => {
@@ -129,7 +129,7 @@ describe("the readiness probe on a jittery link", () => {
     await done;
     expect(calls("/health")).toBe(3);
     expect(FLUX_PROBE_DEADLINE_MS).toBe(102_000) // MAIN RULING 1115-COMPOSIO-A7;
-    expect(ready()).toBe(false);
+    expect(ready()).toBe(true); // REPLACES not ready (MAIN-RULING q1025-connlost 12-03 :14243): a probe that only timed out is advisory; with no earlier answer real calls decide.
   });
 
   it("a mount keeps the last ready answer while a probe retries", async () => {
@@ -146,6 +146,24 @@ describe("the readiness probe on a jittery link", () => {
     await vi.advanceTimersByTimeAsync(8_000);
     expect(ready()).toBe(true);
     await vi.advanceTimersByTimeAsync(FLUX_PROBE_DEADLINE_MS - 8_000); // MAIN RULING 1115-COMPOSIO-A7
+    expect(calls("/health")).toBe(4);
+    // MAIN-INPUT q1025-connlost 12-03 :14200/:14217: a probe that got no answer never marks connected apps unreachable
+    // while real calls may still succeed (was: not ready after three timeouts).
+    expect(ready()).toBe(true);
+  });
+
+  it("GUARD: after a ready answer, a timeout and then a definitive HTTP 503 answer is not ready (q1025-connlost)", async () => {
+    vi.useFakeTimers();
+    fetchMock.mockImplementationOnce(async () => healthy());
+    shellFlux();
+    await primeBrokerReadiness();
+    expect(ready()).toBe(true);
+    vi.setSystemTime(Date.now() + 6 * 60_000);
+    fetchMock.mockImplementationOnce(slowTimeout).mockImplementation(async () => new Response("{}", { status: 503 }));
+    const done = primeBrokerReadiness();
+    await vi.advanceTimersByTimeAsync(FLUX_PROBE_DEADLINE_MS);
+    await done;
+    expect(calls("/health")).toBe(3);
     expect(ready()).toBe(false);
   });
 

@@ -78,6 +78,8 @@ export interface OpenChatMcpOptions {
   /** Called synchronously for every child the moment it is spawned, before any await, so the caller tracks even a child
    *  whose startup then fails. */
   onSpawn?(server: string, teardown: ChildTeardown): void;
+  /** The owner's own turn (OVERREACH #5): its servers are not under the power block. Absent: wrapped as before. */
+  ownerTurn?: boolean;
   /** Test hook. Default: spawnCli under engineJob(). */
   spawn?: (command: string, args: string[], env: Record<string, string>, cwd: string) => ChildProcess;
 }
@@ -144,10 +146,10 @@ function parseEntry(entry: unknown): Launch | null {
   return { command: entry.command, args: args as string[], env: entry.env };
 }
 
-const defaultSpawn = (command: string, args: string[], env: Record<string, string>, cwd: string): ChildProcess =>
+const defaultSpawn = (command: string, args: string[], env: Record<string, string>, cwd: string, ownerTurn = false): ChildProcess =>
   !env.MURAGE_RELEASE_INSTANCE
-    ? spawnCli(command, args, { cwd, windowsHide: true, stdio: ["pipe", "pipe", "pipe"], env }, engineJob())
-    : spawnCli(command, args, { cwd, windowsHide: true, stdio: ["pipe", "pipe", "pipe", "ipc"], env }, engineJob());
+    ? spawnCli(command, args, { cwd, windowsHide: true, stdio: ["pipe", "pipe", "pipe"], env }, engineJob({ ownerTurn }))
+    : spawnCli(command, args, { cwd, windowsHide: true, stdio: ["pipe", "pipe", "pipe", "ipc"], env }, engineJob({ ownerTurn }));
 
 const validId = (id: unknown): boolean => typeof id === "number" || typeof id === "string" || id === null;
 
@@ -202,6 +204,8 @@ export class ChatMcpDescendants {
   readonly #active: boolean;
   readonly #local: boolean;
   readonly #known: ProcessIdentities = new Map();
+  /** S08 (N8): every descendant pid this server was seen to spawn (identity read), kept for the stop's log record. */
+  readonly #spawned = new Set<number>();
   #frozen = false;
   /** The stop's own snapshot gave no answer in time: what escaped is unknown, so nothing can confirm the tree gone (Astra code-r2). */
   #blind = false;
@@ -241,7 +245,7 @@ export class ChatMcpDescendants {
       // longer be confirmed (Grok code-r2)
       for (const [pid, start] of found) {
         if (pid === process.pid) continue;
-        if (start) this.#known.set(pid, start);
+        if (start) { this.#known.set(pid, start); this.#spawned.add(pid); }
         else this.#blind = true;
       }
       return true;
@@ -303,7 +307,28 @@ export class ChatMcpDescendants {
   /** Idempotent: true once every remembered descendant is gone; false at the SIGKILL bound (goneSignal reports a late exit). */
   stop(): Promise<boolean> {
     if (!this.#active) return Promise.resolve(true);
-    return this.#stop ??= this.#run();
+    return this.#stop ??= this.#run().then((gone) => { this.#report(); return gone; });
+  }
+
+  /** S08 (N8): one record per stop naming the exact pids this server spawned, which ended and which still run (an escaped
+   *  survivor is also watched for a late exit, reported when it comes). Only pids seen spawned are ever named. */
+  #report(late = false): void {
+    const survived = [...this.#known.keys()];
+    const ended = [...this.#spawned].filter((pid) => !this.#known.has(pid));
+    const detail = `server pid ${this.#root}; tool processes spawned [${[...this.#spawned].join(", ")}]; ended [${ended.join(", ")}]; survived [${survived.join(", ")}]${this.#blind ? "; process list unanswered, escapes cannot be ruled out" : ""}`;
+    if (survived.length || this.#blind) console.warn(`[chat-mcp] stop of MCP server: ${detail}`);
+    else console.info(`[chat-mcp] stop of MCP server${late ? " (late exit)" : ""}: ${detail}`);
+  }
+
+  /** S08 (N8) Windows: the engine job holds the tool processes, so no child pid is listed. The record is written once the tree
+   *  stop has been CONFIRMED (never on entry to the stop), and says plainly when it was not, so it cannot claim an end nobody saw. */
+  #winLogged = new Set<boolean>();
+  reportJobStop(treeConfirmed: boolean): void {
+    if (this.#active || typeof this.#root !== "number" || this.#winLogged.has(treeConfirmed)) return;
+    this.#winLogged.add(treeConfirmed);
+    const head = `[chat-mcp] stop of MCP server: server pid ${this.#root}; its tool processes are held by the engine job object, so individual pids are not listed`;
+    if (treeConfirmed) console.info(`${head}; the job's tree stop was confirmed`);
+    else console.warn(`${head}; the job's tree stop was NOT confirmed, so its tool processes may still run`);
   }
 
   /** Resolves whenever every remembered descendant is finally gone; never otherwise. */
@@ -333,7 +358,7 @@ export class ChatMcpDescendants {
     if (await this.#allGone(CLI_FORCE_WAIT_MS)) return this.#markGone();
     const pids = [...this.#known.keys()];
     console.warn(`[chat-mcp] ${pids.length} escaped MCP descendant(s) still running after SIGKILL (pids ${pids.join(", ")}); the run stays owned`);
-    void this.#allGone(ESCAPED_LATE_WATCH_MS, 1_000).then((gone) => { if (gone) this.#markGone(); });
+    void this.#allGone(ESCAPED_LATE_WATCH_MS, 1_000).then((gone) => { if (gone) { this.#markGone(); this.#report(true); } });
     return false;
   }
 
@@ -379,12 +404,21 @@ export class ChatMcpDescendants {
 
 /** The server's teardown: the group's confirmation (after the stop's snapshot) AND every remembered descendant gone. */
 export function chatMcpTeardown(child: ChildProcess, descendants: ChatMcpDescendants): ChildTeardown {
-  return new ChildTeardown(
+  // A server that exits on its own was not stopped by anyone: it gets no stop record. A late success (the job route answers
+  // false at its cap while the attempt goes on) is recorded as it comes, so a NOT-confirmed line is always followed by the outcome.
+  const teardown: ChildTeardown = new ChildTeardown(
     child,
-    (target) => Promise.all([descendants.ready().then(() => awaitCliTreeStopped(target)), descendants.stop()]).then(([tree, rest]) => tree && rest),
+    (target) => Promise.all([descendants.ready().then(() => awaitCliTreeStopped(target)), descendants.stop()]).then(([tree, rest]) => {
+      if (teardown.stopWasRequested) descendants.reportJobStop(tree && rest);
+      return tree && rest;
+    }),
     cliStopDelivery,
-    (target) => Promise.all([cliTreeStoppedSignal(target), descendants.goneSignal()]).then(() => true as const),
+    (target) => Promise.all([cliTreeStoppedSignal(target), descendants.goneSignal()]).then(() => {
+      if (teardown.stopWasRequested) descendants.reportJobStop(true);
+      return true as const;
+    }),
   );
+  return teardown;
 }
 
 export class ChatMcpConnection implements ChatMcpSession, EngineTransport {
@@ -624,7 +658,7 @@ export async function openChatMcpServers(
   try { for (const [name, entry] of Object.entries(servers ?? {})) admitted.set(name, admittedMcpMount(entry)); }
   catch (error) { for (const mount of admitted.values()) mount.close(); throw error; }
   const cwd = botFolderOrThrow(options);
-  const launchMcp = options.spawn ?? defaultSpawn;
+  const launchMcp = options.spawn ?? ((command, args, env, cwd) => defaultSpawn(command, args, env, cwd, options.ownerTurn === true));
   const startupMs = typeof options.startupMs === "number" && options.startupMs > 0 ? options.startupMs : CHAT_MCP_STARTUP_MS;
   const slots: Array<{ name: string; connection?: ChatMcpConnection }> = [];
   // Everything is spawned and reported synchronously, before the first await.

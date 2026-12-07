@@ -16,7 +16,6 @@ import { lineageRepairPending, repairOutputRootBackfillSteps } from "./schema.ts
 import { compactRootSetsStep, lineageStorageStatus, settleReclaim } from "./root-set-compaction.ts";
 import { notifyThreadCardsReady, priorityThreadsPending, stepPriorityThreads } from "../transcript-backfill.ts";
 import { walkerPending, walkMessagesChunk } from "../message-walker.ts";
-import { messageSearchFillPending, stepMessageSearchBackfill } from "../message-search-index.ts";
 import { lineageBackfillSlice, lineageCertProgress, upgradeMarkerJobs, upgradeMarkerWork } from "./lineage-backfill.ts";
 import type { ExactCounts } from "./upgrade-counts.ts";
 import { UpgradeProgressTracker, UNKNOWN_OUTSIDE, idleUpgradeState, upgradeCounts, type LaunchWindow, type UpgradeOutside, type UpgradeProgress } from "./upgrade-progress.ts";
@@ -112,7 +111,8 @@ export function backgroundJobsPending(db: DatabaseSync): BackgroundJob[] {
   // (a certificate that is ready while the marker still walks the revokes its seed opened keeps the job, so the strip says so)
   try { const cert = lineageCertProgress(db); if (cert.phase !== "absent" && (!cert.ready || upgradeMarkerJobs(db) > 0)) jobs.push("writetime"); } catch { /* absent */ }
   // (the v6 -> v7 root-set conversion, "storage", is off from v10: no root set is written again, STORAGE-AUDIT 2)
-  try { if (messageSearchFillPending(db) || threadSummaryPending(db)) jobs.push("search-index"); } catch { /* absent */ }
+  // (the phase id stays "search-index" for the strip: it is the chat list's summary fill, and no message search index is built any more)
+  try { if (threadSummaryPending(db)) jobs.push("search-index"); } catch { /* absent */ }
   return jobs;
 }
 
@@ -268,8 +268,8 @@ function runners(db: DatabaseSync, hooks: BackgroundHooks): Map<BackgroundJob, J
     return { more: step.more, done: step.done, total: step.total, counted: step.rowsWalked };
   } });
   out.set("search-index", { id: "search-index", slice() {
-    const step = threadSummaryPending(db) ? stepThreadSummaryBackfill(db) : stepMessageSearchBackfill(db);
-    return { more: step.more || messageSearchFillPending(db) || threadSummaryPending(db), done: step.done, total: step.total };
+    const step = stepThreadSummaryBackfill(db);
+    return { more: step.more || threadSummaryPending(db), done: step.done, total: step.total };
   } });
   return out;
 }

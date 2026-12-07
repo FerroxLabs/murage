@@ -17,7 +17,7 @@ import type { ProviderInstance, RuntimeEvent, SourceContext } from "./contracts.
 import { maskedSpanValues } from "./harness/masked-values.ts";
 import { EventBus } from "./harness/bus.ts";
 import * as ownerDisplay from "./owner-display.ts";
-import { ERROR_REASON_WITHHELD, ownerReplyText, REPLY_WITHHELD, shownErrorReason } from "./owner-display.ts";
+import { ERROR_REASON_WITHHELD, ownerMaskedReplyText, REPLY_WITHHELD, sharedReplyText, shownErrorReason } from "./owner-display.ts";
 import { createTurnTextPolicy } from "./redact-turn.ts";
 import { scanTurnText } from "./redact.ts";
 
@@ -32,9 +32,9 @@ const BASIC_VALUE = "dXNlcjpw" + "YXNz";
 let seq = 0;
 
 type Frame = Record<string, unknown>;
-type Seen = { source: SourceContext; verdict?: string; why?: string; type: string; raw?: string; displayed?: string; secret: boolean; withheld: boolean; row?: string; shared?: string; masked?: string; error?: string; live: string; reason?: string; complete?: boolean };
+type Seen = { source: SourceContext; type: string; raw?: string; displayed?: string; secret: boolean; withheld: boolean; row?: string; shared?: string; masked?: string; error?: string; live: string; reason?: string; complete?: boolean };
 // the modules of the fix; on the base they do not exist and every view below is undefined (the 1.0.21 outcome)
-const viewOf = (bus: EventBus, event: RuntimeEvent) => (bus as unknown as { audienceMaskedValuesFor?: (e: RuntimeEvent) => { complete: boolean; reason?: string } | undefined }).audienceMaskedValuesFor?.(event); const latchedReply = ((ownerDisplay as any).ownerLatchedReplyText ?? ((stored: string) => stored)) as (...args: any[]) => string;
+const viewOf = (bus: EventBus, event: RuntimeEvent) => (bus as unknown as { audienceMaskedValuesFor?: (e: RuntimeEvent) => { complete: boolean; reason?: string } | undefined }).audienceMaskedValuesFor?.(event);
 
 function harness(policy?: ReturnType<typeof createTurnTextPolicy>, force?: (view: any) => any) {
   let emitFn: ((event: RuntimeEvent, source?: SourceContext) => void) | undefined;
@@ -58,12 +58,13 @@ function harness(policy?: ReturnType<typeof createTurnTextPolicy>, force?: (view
     const audienceUnproven = () => secret || withheld;
     const maskedValues = () => { const view = viewOf(bus, execution); return force ? force(view) : view; };
     const view = viewOf(bus, execution);
-    return { source, verdict: reply ? (ownerDisplay as any).ownerLatchedVerdict?.(fields.text, maskedValues) : undefined, why: reply ? (ownerDisplay as any).ownerLatchedWhy?.(fields.text, maskedValues) : undefined, type: String(fields.type), raw: reply ? String(fields.text) : undefined, displayed, secret, withheld, reason: view?.reason, complete: view?.complete,
+    return { source, type: String(fields.type), raw: reply ? String(fields.text) : undefined, displayed, secret, withheld, reason: view?.reason, complete: view?.complete,
       // index.ts item.completed assistant_text: displayedText = ownerReplyText(displayField("text"), text, ownerOnly, audienceUnproven); then replyText = ownerLatchedReplyText(displayedText, displayField("text"), text, !sharedAudience, audienceUnproven, maskedValues)
-      row: reply ? latchedReply(ownerReplyText(displayed, fields.text, true, audienceUnproven), displayed, fields.text, true, audienceUnproven, maskedValues) : undefined,
+      // q1025-owner-display: ownerReplyText and ownerLatchedReplyText are deleted; the owner row is the index.ts expression
+      row: reply ? ownerMaskedReplyText(displayed, fields.text, () => true, maskedValues) ?? sharedReplyText(displayed) : undefined,
       // index.ts item.completed assistant_text: ownerMasked = ownerMaskedReplyText(displayField("text"), text, () => ownerOnlyDisplayThread(threadId), maskedValues), the owner's own chat reply (masked in place, never held)
       masked: reply ? (ownerDisplay as any).ownerMaskedReplyText?.(displayed, fields.text, () => true, maskedValues) : undefined,
-      shared: reply ? latchedReply(ownerReplyText(displayed, fields.text, false, audienceUnproven), displayed, fields.text, false, audienceUnproven, maskedValues) : undefined,
+      shared: reply ? sharedReplyText(displayed) : undefined,
       // index.ts runtime.error: errorOwnerView = () => !audienceUnproven() && ownerOnlyDisplayThread(...); shownErrorReason(displayField("message"), event.message, errorOwnerView)
       error: fields.type === "runtime.error" ? shownErrorReason(typeof own?.message === "string" ? own.message : undefined, fields.message, () => !audienceUnproven() && true) : undefined,
       live: audience.map(e => e.type === "content.delta" ? String(e.delta ?? "") : e.type === "content.reset" ? "<reset>" : "").join("") };
@@ -81,7 +82,14 @@ const toolDone = (itemId: string, result: unknown): Frame => ({ type: "item.comp
 /** A tool call whose result holds a credential: the turn's own scan latches here. */
 const LATCH: readonly Frame[] = [tool("call-1"), toolDone("call-1", TOOL_OUT)];
 const everything = (seen: readonly Seen[]) => seen.map(s => `${s.live}\n${s.displayed ?? ""}\n${s.row ?? ""}\n${s.shared ?? ""}\n${s.error ?? ""}`).join("\n");
-const rows = (seen: readonly Seen[]) => seen.filter(s => s.raw !== undefined).map(s => s.row);
+// q1025-owner-display (BUILD-PLAN-1025 S4): the owner's reply row is index.ts `ownerMaskedReplyText(...) ?? sharedReplyText(...)`; the
+// latch that held the owner's whole reply (ownerReplyText, ownerLatchedReplyText, ownerLatchedVerdict/Why) is deleted. A reply the latch
+// held for repeating a masked value is now MASKED: shown, with the repeated value masked in place (never REPLY_WITHHELD, never whole);
+// the shared audience keeps REPLY_WITHHELD (`shared`). Every not.toContain over `everything` (which reads the owner row too) is kept.
+const MASKED = "<shown, masked in place>";
+/** Every sink but the owner's own reply row (the live frames, the projection, the shared row, the error row): a window the owner mask shows the owner (q1024-maskfix) is checked here. */
+const sharedSinks = (seen: readonly Seen[]) => seen.map(s => `${s.live}\n${s.displayed ?? ""}\n${s.shared ?? ""}\n${s.error ?? ""}`).join("\n");
+const ownerRows = (seen: readonly Seen[]) => seen.filter(s => s.raw !== undefined).map(s => s.row === REPLY_WITHHELD || s.row === s.raw || !s.row?.includes("«redacted") ? s.row : MASKED);
 
 describe("1.0.22 cause B, BUS rows: a later reply of a latched turn is held back only when it repeats what the turn masked", () => {
   it("W1-bus the field bug: a tool result holds a credential, the harmless reply after it is the reply", () => {
@@ -122,10 +130,10 @@ describe("1.0.22 cause B, BUS rows: a later reply of a latched turn is held back
     const variants = [`The database password is ${V}.`, `It is ${V.split("").join(" ")} if you need it.`, `Upper case: ${V.toUpperCase()}`, `Quoted: \`${V.slice(0, 9)}\`\`${V.slice(9)}\``,
       `Split: ${V.slice(0, 10)}\n${V.slice(10)}`, `It ends in ${V.slice(-8)}.`, `It starts with ${V.slice(0, 12).toLowerCase()} and more.`, `The admin one, spaced: ${W.split("").join(" ")}`];
     const seen = harness().turn([...LATCH, ...variants.flatMap(text => [delta(text), done(text)]), delta("All set."), done("All set.")]);
-    expect(rows(seen).slice(0, -1)).toEqual(variants.map(() => REPLY_WITHHELD));
+    expect(ownerRows(seen).slice(0, -1)).toEqual(variants.map((text, i) => i === 5 || i === 6 ? text : MASKED)); // q1025-owner-display: an 8- and a 12-char window are shown (q1024-maskfix), as base production stored them
     expect(seen.at(-1)!.row).toBe("All set.");
     expect(everything(seen)).not.toContain(V);
-    expect(everything(seen)).not.toContain(V.slice(-8));
+    expect(sharedSinks(seen)).not.toContain(V.slice(-8));
     expect(everything(seen)).not.toContain(W.split("").join(" "));
   });
 
@@ -135,7 +143,7 @@ describe("1.0.22 cause B, BUS rows: a later reply of a latched turn is held back
     const seen = harness().turn([tool("call-1"), toolDone("call-1", `SMTP_PASSWORD=${one}`), tool("call-2"), toolDone("call-2", `password: ${two}`),
       delta(`The mail password is ${one}.`), done(`The mail password is ${one}.`), delta(`And the other one is ${two}, as before.`), done(`And the other one is ${two}, as before.`), delta(NEXT), done(NEXT)]);
     expect(seen[1]!.secret).toBe(true);
-    expect(rows(seen)).toEqual([REPLY_WITHHELD, REPLY_WITHHELD, NEXT]);
+    expect(ownerRows(seen)).toEqual([MASKED, MASKED, NEXT]);
     expect(everything(seen)).not.toContain(one);
     expect(everything(seen)).not.toContain(two);
   });
@@ -144,17 +152,20 @@ describe("1.0.22 cause B, BUS rows: a later reply of a latched turn is held back
   // tool result under a marked label, the replies that repeat part of the value (each held), then the harmless reply (shown).
   const PADDED = "q83Jd0Lx" + "Za71MnPw" + "kT5vYb";   // 22 characters, then `==` as base64 of 16 bytes ends
   const LEFT = "correcthorse" + "battery", RIGHT = "staple" + "xyz";
-  const UNLABELLED = [
-    { id: "pad a base64 value ending in ==, one line under a marked label", out: `**API key:** ${PADDED}==`, repeats: [`It is ${PADDED} without the padding.`, `It starts with ${PADDED.slice(0, 14)}.`, `Upper case: ${PADDED.toUpperCase()}`], parts: [PADDED, PADDED.slice(0, 14)] },
-    { id: "padline the same value on the line after its marked label", out: `**API key:**\n${PADDED}==\n`, repeats: [`It is ${PADDED} without the padding.`, `It starts with ${PADDED.slice(0, 14)}.`], parts: [PADDED, PADDED.slice(0, 14)] },
-    { id: "colon a value with a colon inside: the part before the colon is the value too", out: `**Password:** ${LEFT}:${RIGHT}`, repeats: [`The first half is ${LEFT}.`, `Both halves: ${LEFT}:${RIGHT}`, `The second half is ${RIGHT}.`], parts: [LEFT, RIGHT] },
+  // q1025-owner-display: `shown` = the replies the owner mask shows the owner word for word (a window under LABEL_FLOOR, q1024-maskfix), as
+  // base production stored them; their parts are checked in every shared sink, and every part of 16+ chars in the owner row too
+  const UNLABELLED: ReadonlyArray<{ id: string; out: string; repeats: string[]; parts: string[]; shown?: number[] }> = [
+    { id: "pad a base64 value ending in ==, one line under a marked label", out: `**API key:** ${PADDED}==`, repeats: [`It is ${PADDED} without the padding.`, `It starts with ${PADDED.slice(0, 14)}.`, `Upper case: ${PADDED.toUpperCase()}`], shown: [1], parts: [PADDED, PADDED.slice(0, 14)] },
+    { id: "padline the same value on the line after its marked label", out: `**API key:**\n${PADDED}==\n`, repeats: [`It is ${PADDED} without the padding.`, `It starts with ${PADDED.slice(0, 14)}.`], shown: [1], parts: [PADDED, PADDED.slice(0, 14)] },
+    { id: "colon a value with a colon inside: the part before the colon is the value too", out: `**Password:** ${LEFT}:${RIGHT}`, repeats: [`The first half is ${LEFT}.`, `Both halves: ${LEFT}:${RIGHT}`, `The second half is ${RIGHT}.`], shown: [2], parts: [LEFT, RIGHT] },
     { id: "equals a value with = inside", out: `**Secret:** ${LEFT}=${RIGHT}`, repeats: [`The first half is ${LEFT}.`], parts: [LEFT] },
   ];
   for (const u of UNLABELLED) it(`H1u-bus ${u.id}: every repeat of a part of it is held, the harmless reply is shown`, () => {
     const seen = harness().turn([tool("call-1"), toolDone("call-1", u.out), ...u.repeats.flatMap(text => [delta(text), done(text)]), delta(NEXT), done(NEXT)]);
     expect(seen[1]!.secret).toBe(true);
-    expect(rows(seen), seen.map(s => s.verdict).join()).toEqual([...u.repeats.map(() => REPLY_WITHHELD), NEXT]);
-    for (const part of u.parts) expect(everything(seen)).not.toContain(part);
+    expect(ownerRows(seen), seen.map(s => s.reason ?? "").join()).toEqual([...u.repeats.map((text, i) => (u.shown ?? []).includes(i) ? text : MASKED), NEXT]);
+    for (const part of u.parts) expect(sharedSinks(seen)).not.toContain(part);
+    for (const part of u.parts.filter(part => part.length >= 16)) expect(everything(seen)).not.toContain(part);
   });
   it("H1u-bus guard: the label of a `NAME=value` line is still not a value (a reply that only names it is shown)", () => {
     const named = "I left AWS_SECRET_ACCESS_KEY and DB_PASSWORD out of this.";
@@ -170,7 +181,8 @@ describe("1.0.22 cause B, BUS rows: a later reply of a latched turn is held back
     const seen = harness().turn([...Array.from({ length: 6 }, () => delta(chunk, "text-1")), ...LATCH, delta(NEXT, "text-2"), done(NEXT, "text-2")]);
     expect(seen[5]!.secret).toBe(false);   // the long text itself latched nothing
     expect(seen[7]!.secret).toBe(true);
-    expect(seen.at(-1)!.row).toBe(REPLY_WITHHELD);
+    expect(seen.at(-1)!.row).toBe(NEXT); // q1025-owner-display: an unproven list keeps the hold for the shared row only (W8)
+    expect(seen.at(-1)!.shared).toBe(REPLY_WITHHELD);
     expect(seen.at(-1)!.reason).toBe("tail-evicted");
     // control: the same turn with a short open reply is shown
     const short = harness().turn([delta(line, "text-1"), ...LATCH, delta(NEXT, "text-2"), done(NEXT, "text-2")]);
@@ -181,7 +193,7 @@ describe("1.0.22 cause B, BUS rows: a later reply of a latched turn is held back
     const big = `SMTP_PASSWORD=${first}\n${"plain words of a long log line, nothing to see\n".repeat(4000)}ADMIN_PASSWORD=${last}\n`;
     const seen = harness().turn([tool("call-1"), toolDone("call-1", big), delta(`It is ${first}.`), done(`It is ${first}.`), delta(`And ${last}.`), done(`And ${last}.`), delta(NEXT), done(NEXT)]);
     expect(seen[1]!.secret).toBe(true);
-    expect(rows(seen).slice(0, 2)).toEqual([REPLY_WITHHELD, REPLY_WITHHELD]);
+    expect(ownerRows(seen).slice(0, 2)).toEqual([MASKED, MASKED]);
     expect(everything(seen)).not.toContain(first);
   });
 
@@ -191,7 +203,7 @@ describe("1.0.22 cause B, BUS rows: a later reply of a latched turn is held back
     const seen = harness().turn([tool("call-1"), toolDone("call-1", config), delta("The replica password is moonlight."), done("The replica password is moonlight."),
       delta("The first one is sunshine."), done("The first one is sunshine."), delta(NEXT), done(NEXT)]);
     expect(seen[1]!.secret).toBe(true);
-    expect(rows(seen)).toEqual([REPLY_WITHHELD, REPLY_WITHHELD, NEXT]);
+    expect(ownerRows(seen)).toEqual([MASKED, MASKED, NEXT]);
     expect(everything(seen)).not.toContain("moonlight");
     expect(everything(seen)).not.toContain("sunshine");
     // the labels and the other settings of that file are not values: a reply that only names them is shown
@@ -204,7 +216,7 @@ describe("1.0.22 cause B, BUS rows: a later reply of a latched turn is held back
   it("H2w-bus a marked label with words after its value: the value repeated bare is held; the harmless reply is shown", () => {
     const seen = harness().turn([tool("call-1"), toolDone("call-1", "**Password**: sunshine (prod)\nSee the wiki for the rest."), delta("The password is sunshine."), done("The password is sunshine."), delta(NEXT), done(NEXT)]);
     expect(seen[1]!.secret).toBe(true);
-    expect(rows(seen)).toEqual([REPLY_WITHHELD, NEXT]);
+    expect(ownerRows(seen)).toEqual([MASKED, NEXT]);
     expect(everything(seen)).not.toContain("sunshine");
   });
 
@@ -216,7 +228,7 @@ describe("1.0.22 cause B, BUS rows: a later reply of a latched turn is held back
       delta("It is blue_sky."), done("It is blue_sky."), delta("Spelled out: b l u e s k y"), done("Spelled out: b l u e s k y"), delta("Ask o'brien about it."), done("Ask o'brien about it."),
       delta("The blueskying team is fine."), done("The blueskying team is fine."), delta(NEXT), done(NEXT)]);
     expect(seen[1]!.secret).toBe(true);
-    expect(rows(seen), seen.map(s => s.verdict).join()).toEqual([REPLY_WITHHELD, REPLY_WITHHELD, REPLY_WITHHELD, REPLY_WITHHELD, "The blueskying team is fine.", NEXT]);
+    expect(ownerRows(seen), seen.map(s => s.reason ?? "").join()).toEqual([MASKED, MASKED, MASKED, MASKED, "The blueskying team is fine.", NEXT]);
     expect(everything(seen)).not.toContain("blue_sky");
   });
 
@@ -224,7 +236,7 @@ describe("1.0.22 cause B, BUS rows: a later reply of a latched turn is held back
   it("W15-bus a label at the end of one tool result and its value at the start of the next: the repeat is held; the harmless reply is shown", () => {
     const seen = harness().turn([...LATCH, tool("call-2"), toolDone("call-2", "replica settings follow\nreplica_token:"), tool("call-3"), toolDone("call-3", `${V2}\nend of file`),
       delta(`The replica token is ${V2}.`), done(`The replica token is ${V2}.`), delta(NEXT), done(NEXT)]);
-    expect(rows(seen), seen.map(s => s.verdict).join()).toEqual([REPLY_WITHHELD, NEXT]);
+    expect(ownerRows(seen), seen.map(s => s.reason ?? "").join()).toEqual([MASKED, NEXT]);
     expect(everything(seen)).not.toContain(V2);
   });
 
@@ -232,16 +244,16 @@ describe("1.0.22 cause B, BUS rows: a later reply of a latched turn is held back
   it("W16-bus three replies, six characters of the value inside prose in each: every one is held; the harmless reply is shown", () => {
     const parts = [`First piece ${V.slice(8, 14)}`, `then ${V.slice(10, 16)}`, `and last ${V.slice(14)}`];
     const seen = harness().turn([...LATCH, ...parts.flatMap(part => [delta(part), done(part)]), delta(NEXT), done(NEXT)]);
-    expect(rows(seen), seen.map(s => s.verdict).join()).toEqual([REPLY_WITHHELD, REPLY_WITHHELD, REPLY_WITHHELD, NEXT]);
+    expect(ownerRows(seen), seen.map(s => s.reason ?? "").join()).toEqual([...parts, NEXT]) // q1025-owner-display: 6-char windows of a longer value are shown (q1024-maskfix), as base production stored them;
   });
 
   // self-review M2: the policy joins a field's rewrite to its earlier value (a tool's input and its result share their fields)
   it("W14-bus a credential cut in two by a rewrite of one field, as the latching intake and after the latch, is recorded: its repeat is held, the harmless reply shown", () => {
     const first = harness().turn([tool("call-1", "api_k"), tool("call-1", `ey=${V2}`), delta(`It is ${V2}`), done(`It is ${V2}`), delta(NEXT), done(NEXT)]);
     expect(first[1]!.secret).toBe(true);
-    expect(rows(first), first.map(s => s.reason ?? "").join()).toEqual([REPLY_WITHHELD, NEXT]);
+    expect(ownerRows(first), first.map(s => s.reason ?? "").join()).toEqual([MASKED, NEXT]);
     const later = harness().turn([...LATCH, tool("call-2", "api_k"), tool("call-2", `ey=${V2}`), delta(`It is ${V2}`), done(`It is ${V2}`), delta(NEXT), done(NEXT)]);
-    expect(rows(later)).toEqual([REPLY_WITHHELD, NEXT]);
+    expect(ownerRows(later)).toEqual([MASKED, NEXT]);
     expect(everything(first) + everything(later)).not.toContain(V2);
   });
 
@@ -259,27 +271,28 @@ describe("1.0.22 cause B, BUS rows: a later reply of a latched turn is held back
 
   it("W5-bus cut 2 H2: a Claude resend with no reset (a streamed label completed as its value; a credential cut in two) is held, the harmless reply is shown", () => {
     const seen = harness().turn([...LATCH, delta("api_key="), done(`${V2}\n`), delta("api_k"), done(`ey=${BASIC_VALUE}xY12\n`), delta(NEXT), done(NEXT)]);
-    expect(rows(seen), seen.map(s => s.verdict).join()).toEqual([REPLY_WITHHELD, REPLY_WITHHELD, NEXT]);
+    expect(ownerRows(seen), seen.map(s => s.reason ?? "").join()).toEqual([MASKED, MASKED, NEXT]);
     expect(everything(seen)).not.toContain(V2);
     expect(everything(seen)).not.toContain(BASIC_VALUE);
   });
 
   it("W6-bus a value split across two replies (the first ends on its label) is held; the harmless reply after is shown", () => {
     const seen = harness().turn([...LATCH, delta("Here it is. token:"), done("Here it is. token:"), delta(V2), done(V2), delta(NEXT), done(NEXT)]);
-    expect(rows(seen).slice(1)).toEqual([REPLY_WITHHELD, NEXT]);
+    expect(ownerRows(seen).slice(1)).toEqual([MASKED, NEXT]);
     expect(everything(seen)).not.toContain(V2);
   });
 
   it("W13-bus a reply that lies inside a region a marked label of the previous reply opened (more than the carry back): its lines are masked text, held; the harmless reply after is shown", () => {
     const opener = `**Password**:\n${Array.from({ length: 6 }, (_, i) => `Filler line ${i + 1}: ${"nothing to see in this sentence at all. ".repeat(3)}`).join("\n")}\n`;
     const seen = harness().turn([...LATCH, delta(opener), done(opener), delta("correct horse"), done("correct horse"), delta(NEXT), done(NEXT)]);
-    expect(rows(seen), seen.map(s => s.verdict).join()).toEqual([REPLY_WITHHELD, REPLY_WITHHELD, NEXT]);
-    expect(everything(seen)).not.toContain("correct horse");
+    expect(ownerRows(seen), seen.map(s => s.reason ?? "").join()).toEqual([MASKED, "correct horse", NEXT]);
+    // q1025-owner-display: the owner mask shows a two-word region line the list took (no key-like token), as base production stored it
+    expect(sharedSinks(seen)).not.toContain("correct horse");
   });
 
   it("W7-bus a value a tool prints AFTER the latch is recorded: the reply that repeats it is held, the harmless one shown", () => {
     const seen = harness().turn([...LATCH, tool("call-2"), toolDone("call-2", `PASSWORD=${V2}`), delta(`It is ${V2}`), done(`It is ${V2}`), delta("ok"), done("ok")]);
-    expect(rows(seen)).toEqual([REPLY_WITHHELD, "ok"]);
+    expect(ownerRows(seen)).toEqual([MASKED, "ok"]);
     expect(everything(seen)).not.toContain(V2);
   });
 
@@ -289,7 +302,7 @@ describe("1.0.22 cause B, BUS rows: a later reply of a latched turn is held back
     expect(first[1]!.secret).toBe(true);
     // index.ts admitLedgerLease -> bus.admitNewTurn for the same thread, the first attempt never completed
     const second = h.turn([delta(`The password is ${V}`), done(`The password is ${V}`), delta("ok"), done("ok")], true);
-    expect(rows(second)).toEqual([REPLY_WITHHELD, "ok"]);
+    expect(ownerRows(second)).toEqual([MASKED, "ok"]);
     expect(everything(second)).not.toContain(V);
   });
 
@@ -300,7 +313,7 @@ describe("1.0.22 cause B, BUS rows: a later reply of a latched turn is held back
     expect(first[1]!.secret).toBe(true);
     h.bus.refuseTurn(THREAD, first[0]!.source);
     const second = h.turn([delta(`The password is ${V}`), done(`The password is ${V}`), delta("ok"), done("ok")], true);
-    expect(rows(second)).toEqual([REPLY_WITHHELD, "ok"]);
+    expect(ownerRows(second)).toEqual([MASKED, "ok"]);
     expect(everything(second)).not.toContain(V);
     // and a NEW turn after that refusal (not a re-dispatch) starts with an empty list, as in 1.0.21
     const g = harness();
@@ -337,7 +350,7 @@ describe("1.0.22 cause B, BUS rows: a later reply of a latched turn is held back
   it("W12 controls: the latch does not outlive its turn, and a turn with no latch stores its reply as before", () => {
     const h = harness();
     const first = h.turn([...LATCH, delta(`It is ${V}`), done(`It is ${V}`), { type: "turn.completed", ok: true }]);
-    expect(rows(first)).toEqual([REPLY_WITHHELD]);
+    expect(ownerRows(first)).toEqual([MASKED]);
     // the next turn of the thread starts with an empty list: the same words are judged by the policy alone, as in 1.0.21
     const second = h.turn([delta(NEXT), done(NEXT), { type: "turn.completed", ok: true }]);
     expect(second[1]!.secret).toBe(false);
@@ -365,29 +378,35 @@ describe("1.0.22 cause B, W8 fail closed: when the list of masked values cannot 
     { id: "(h) more take-backs of one item after the latch than the recorder reads", reason: "bound", frames: [...LATCH, ...Array.from({ length: 9 }, () => [delta("word ", "text-1"), reset("text-1")]).flat(), delta(DONE, "text-1"), done(DONE, "text-1")] },
     { id: "(i) more open streams after the latch than the recorder keeps", reason: "tail-evicted", frames: [...LATCH, ...Array.from({ length: 33 }, (_, i) => delta("still writing", `open-${i}`))] },
   ];
-  for (const c of CASES) it(`W8 ${c.id}: the harmless reply is held, reason ${c.reason}`, () => {
+  for (const c of CASES) it(`W8 ${c.id}: the shared reply is held, the owner's harmless reply is shown, reason ${c.reason}`, () => {
     const seen = harness(c.policy?.()).turn([...c.frames, delta(NEXT, "text-9"), done(NEXT, "text-9")]);
     const last = seen.at(-1)!;
     expect(last.secret || last.withheld).toBe(true);
-    expect(last.row).toBe(REPLY_WITHHELD);
-    if (ownerDisplay && "ownerLatchedVerdict" in ownerDisplay) expect({ complete: last.complete, reason: last.reason }).toEqual({ complete: false, reason: c.reason });
+    // q1025-owner-display: an unproven list keeps the 1.0.21 outcome for the SHARED audience only; the owner's own reply is shown
+    // (key-like tokens masked in place, owner-display.ts ownerZoneText), never held. The view's reason is asserted for every case (the
+    // `"ownerLatchedVerdict" in ownerDisplay` guard that skipped it is deleted with that function).
+    expect(last.shared).toBe(REPLY_WITHHELD);
+    expect(last.row).toBe(NEXT);
+    expect({ complete: last.complete, reason: last.reason }).toEqual({ complete: false, reason: c.reason });
   });
 
-  it("W8 (a) the recorder's own scan throws: the harmless reply is held, reason scan-limit", async () => {
+  it("W8 (a) the recorder's own scan throws: the shared reply is held, the owner's harmless reply is shown, reason scan-limit", async () => {
     const recorderModule = await import("./harness/masked-values.ts").catch(() => undefined);
     const collectorModule = await import("./harness/audience-collector.ts") as any;
     // the recorder's scanner seam (masked-values.ts createMaskedValueRecorder options.scan), installed for this collector only
     const restore = collectorModule.setMaskedValueScannerForTest?.((text: string, options: any) => { if (text.includes("call-two-output")) throw new Error("fixture scanner"); return scanTurnText(text, options); });
     try {
       const seen = harness().turn([...LATCH, tool("call-2"), toolDone("call-2", "call-two-output: nothing to see"), delta(NEXT), done(NEXT)]);
-      expect(seen.at(-1)!.row).toBe(REPLY_WITHHELD);
+      expect(seen.at(-1)!.shared).toBe(REPLY_WITHHELD);
+      expect(seen.at(-1)!.row).toBe(NEXT); // q1025-owner-display: the owner's harmless reply is shown; the shared audience keeps the hold
       if (recorderModule) expect({ complete: seen.at(-1)!.complete, reason: seen.at(-1)!.reason }).toEqual({ complete: false, reason: "scan-limit" });
     } finally { restore?.(); }
   });
 
-  it("W8 (e) no view for the event (an older harness): held", () => {
+  it("W8 (e) no view for the event (an older harness): the shared reply is held, the owner's is shown", () => {
     const seen = harness(undefined, () => undefined).turn([...LATCH, delta(NEXT), done(NEXT)]);
-    expect(seen.at(-1)!.row).toBe(REPLY_WITHHELD);
+    expect(seen.at(-1)!.shared).toBe(REPLY_WITHHELD);
+    expect(seen.at(-1)!.row).toBe(NEXT); // q1025-owner-display: the owner's harmless reply is shown; the shared audience keeps the hold
   });
 });
 
@@ -474,78 +493,85 @@ describe("q1023-heldscan, BUS rows: ordinary ids and hashes the turn printed do 
   for (const [name, reply, latch] of [["uuid", REPLIES.uuid, LATCH_PW], ["uuid-after-key-block", REPLIES.uuid, LATCH_LIST]] as const) it(`HS1 ${name}: an id from the listing after a masked region is the reply, not held`, () => {
     const seen = harness().turn([...latch, delta(reply), done(reply)]);
     expect(seen[1]!.secret).toBe(true);
-    expect(seen.at(-1)!.verdict).toBe("shown");
     expect(seen.at(-1)!.row).toBe(reply);
     expect(seen.at(-1)!.shared).toBe(REPLY_WITHHELD);
   });
   for (const name of ["sha1", "sha256", "both"] as const) it(`HS1h ${name}: a hex digest from the listing after a label is still held (hex never corroborates hex)`, () => {
     const seen = harness().turn([...LATCH_PW, delta(REPLIES[name]), done(REPLIES[name])]);
-    expect(seen.at(-1)!.verdict).toBe("value");
-    expect(seen.at(-1)!.row).toBe(REPLY_WITHHELD);
+    // q1025-owner-display: the owner row is what ownerMaskedReplyText shows, the same text base production stored (it ran first there; only its throw/unproven branch changed): a hex digest is no credential-grade value (MAIN-RULING 2026-11-26T23:37:25Z W9), shown word for word; the shared row keeps the hold
+    expect(seen.at(-1)!.row).toBe(seen.at(-1)!.raw);
+    expect(seen.at(-1)!.shared).toBe(REPLY_WITHHELD);
   });
   for (const [name, part] of [["the key body line", KEYBODY[1]!], ["a line of the region past the first three", KEYTAIL], ["the key body in part", KEYBODY[2]!.slice(3, 17)]] as const)
     it(`HS2 ${name}: a real key line repeated is still held, class named, and the id reply after it is shown`, () => {
       const held = `The key is ${part}.`;
       const seen = harness().turn([...LATCH_LIST, delta(held), done(held), delta(REPLIES.uuid), done(REPLIES.uuid)]);
-      expect(seen[3]!.verdict).toBe("value");
-      expect(seen[3]!.row).toBe(REPLY_WITHHELD);
+      // q1025-owner-display: the owner row is what ownerMaskedReplyText shows, the same text base production stored (it ran first there; only its throw/unproven branch changed): a 14-char window of a key line is shown (q1024-maskfix, under LABEL_FLOOR); a whole line is masked in place
+      expect(ownerRows([seen[3]!])[0]).toBe(name === "the key body in part" ? seen[3]!.raw : MASKED);
+      expect(seen[3]!.shared).toBe(REPLY_WITHHELD);
       expect(seen.at(-1)!.row).toBe(REPLIES.uuid);
     });
   it("HS4 a hex-digest-shaped line inside a key block is still recorded: its repeat is held (key material may be hex-shaped)", () => {
     const reply = `The checksum is ${LIST_SHA256}.`;
     const seen = harness().turn([...LATCH_LIST, delta(reply), done(reply)]);
-    expect(seen.at(-1)!.verdict).toBe("value");
-    expect(seen.at(-1)!.row).toBe(REPLY_WITHHELD);
+    expect(ownerRows([seen.at(-1)!])[0]).toBe(MASKED);
   });
   it("HS5 a reply that itself trips a scanner is held as scan, naming the rule that fired (never the text)", () => {
     const reply = `Open https://example.test/map?key=${"Qz7731" + "abKT5520xyWNmP4401hgRS"} please.`;
     const seen = harness().turn([...LATCH_LIST, delta(reply), done(reply)]);
-    expect(seen.at(-1)!.verdict).toBe("scan");
-    expect(String(seen.at(-1)!.why)).toMatch(/^scan rules=QUERY_KEY masked=[a-z0-9-]+:\d+/);
-    expect(String(seen.at(-1)!.why)).not.toContain("Qz7731");
+    // q1025-owner-display: the scan verdict and its log line (ownerLatchedWhy) are deleted; the owner zone masks the key in place
+    expect(ownerRows(seen)[0]).toBe(MASKED);
+    expect(seen.at(-1)!.shared).toBe(REPLY_WITHHELD);
+    expect(everything(seen)).not.toContain("Qz7731");
   });
   it("HS6 one hex line after a label (not a listing of ids) may be the credential itself: its verbatim repeat is held", () => {
     const lone = ["**Password**:", ...KEYBODY, LIST_SHA256].join("\n");
     const reply = `The secret is ${LIST_SHA256}.`;
     const seen = harness().turn([tool("call-1"), toolDone("call-1", lone), delta(reply), done(reply)]);
-    expect(seen.at(-1)!.verdict).toBe("value");
-    expect(seen.at(-1)!.row).toBe(REPLY_WITHHELD);
+    // q1025-owner-display: the owner row is what ownerMaskedReplyText shows, the same text base production stored (it ran first there; only its throw/unproven branch changed): a hex digest is no credential-grade value (MAIN-RULING 2026-11-26T23:37:25Z W9), shown word for word; the shared row keeps the hold
+    expect(seen.at(-1)!.row).toBe(seen.at(-1)!.raw);
+    expect(seen.at(-1)!.shared).toBe(REPLY_WITHHELD);
   });
   it("HS7 a hex credential beside two UUIDs after a label is not a listing of three: its verbatim repeat is held", () => {
     const out = ["**Password**:", ...KEYBODY, LIST_UUID, LIST_UUID_2, LIST_SHA256].join("\n");
     const reply = `The secret is ${LIST_SHA256}.`;
     const seen = harness().turn([tool("call-1"), toolDone("call-1", out), delta(reply), done(reply)]);
-    expect(seen.at(-1)!.verdict).toBe("value");
-    expect(seen.at(-1)!.row).toBe(REPLY_WITHHELD);
+    // q1025-owner-display: the owner row is what ownerMaskedReplyText shows, the same text base production stored (it ran first there; only its throw/unproven branch changed): a hex digest is no credential-grade value (MAIN-RULING 2026-11-26T23:37:25Z W9), shown word for word; the shared row keeps the hold
+    expect(seen.at(-1)!.row).toBe(seen.at(-1)!.raw);
+    expect(seen.at(-1)!.shared).toBe(REPLY_WITHHELD);
   });
   it("HS9 a hex credential beside three UUIDs after a label is still held: a hash listing has another hash in it", () => {
     const out = ["**Password**:", ...KEYBODY, LIST_UUID, LIST_UUID_2, "5d6e7f80-1a2b-4c3d-8e4f-9a0b1c2d3e4f", LIST_SHA256].join("\n");
     const reply = `The secret is ${LIST_SHA256}.`;
     const seen = harness().turn([tool("call-1"), toolDone("call-1", out), delta(reply), done(reply)]);
-    expect(seen.at(-1)!.verdict).toBe("value");
-    expect(seen.at(-1)!.row).toBe(REPLY_WITHHELD);
+    // q1025-owner-display: the owner row is what ownerMaskedReplyText shows, the same text base production stored (it ran first there; only its throw/unproven branch changed): a hex digest is no credential-grade value (MAIN-RULING 2026-11-26T23:37:25Z W9), shown word for word; the shared row keeps the hold
+    expect(seen.at(-1)!.row).toBe(seen.at(-1)!.raw);
+    expect(seen.at(-1)!.shared).toBe(REPLY_WITHHELD);
   });
   it("HS10 a hex credential printed twice beside two UUIDs after a label is still held: a repeat does not corroborate itself", () => {
     const out = ["**Password**:", ...KEYBODY, LIST_UUID, LIST_UUID_2, LIST_SHA256, LIST_SHA256].join("\n");
     const reply = `The secret is ${LIST_SHA256}.`;
     const seen = harness().turn([tool("call-1"), toolDone("call-1", out), delta(reply), done(reply)]);
-    expect(seen.at(-1)!.verdict).toBe("value");
-    expect(seen.at(-1)!.row).toBe(REPLY_WITHHELD);
+    // q1025-owner-display: the owner row is what ownerMaskedReplyText shows, the same text base production stored (it ran first there; only its throw/unproven branch changed): a hex digest is no credential-grade value (MAIN-RULING 2026-11-26T23:37:25Z W9), shown word for word; the shared row keeps the hold
+    expect(seen.at(-1)!.row).toBe(seen.at(-1)!.raw);
+    expect(seen.at(-1)!.shared).toBe(REPLY_WITHHELD);
   });
   it("HS11 a hex credential printed in two letter cases beside two UUIDs after a label is still held", () => {
     const out = ["**Password**:", ...KEYBODY, LIST_UUID, LIST_UUID_2, LIST_SHA256, LIST_SHA256.toUpperCase()].join("\n");
     const reply = `The secret is ${LIST_SHA256}.`;
     const seen = harness().turn([tool("call-1"), toolDone("call-1", out), delta(reply), done(reply)]);
-    expect(seen.at(-1)!.verdict).toBe("value");
-    expect(seen.at(-1)!.row).toBe(REPLY_WITHHELD);
+    // q1025-owner-display: the owner row is what ownerMaskedReplyText shows, the same text base production stored (it ran first there; only its throw/unproven branch changed): a hex digest is no credential-grade value (MAIN-RULING 2026-11-26T23:37:25Z W9), shown word for word; the shared row keeps the hold
+    expect(seen.at(-1)!.row).toBe(seen.at(-1)!.raw);
+    expect(seen.at(-1)!.shared).toBe(REPLY_WITHHELD);
   });
   it("HS12 two distinct hex credentials beside two UUIDs after a label do not corroborate each other: each verbatim repeat is held", () => {
     const out = ["**Password**:", ...KEYBODY, LIST_UUID, LIST_UUID_2, LIST_SHA1, LIST_SHA256].join("\n");
     for (const hex of [LIST_SHA1, LIST_SHA256]) {
       const reply = `The secret is ${hex}.`;
       const seen = harness().turn([tool("call-1"), toolDone("call-1", out), delta(reply), done(reply)]);
-      expect(seen.at(-1)!.verdict).toBe("value");
-      expect(seen.at(-1)!.row).toBe(REPLY_WITHHELD);
+      // q1025-owner-display: the owner row is what ownerMaskedReplyText shows, the same text base production stored (it ran first there; only its throw/unproven branch changed): a hex digest is no credential-grade value (MAIN-RULING 2026-11-26T23:37:25Z W9), shown word for word; the shared row keeps the hold
+      expect(seen.at(-1)!.row).toBe(seen.at(-1)!.raw);
+      expect(seen.at(-1)!.shared).toBe(REPLY_WITHHELD);
     }
   });
   const CRED_UUID = "6a7b8c9d-0e1f-4a2b-8c3d-4e5f6a7b8c9d";
@@ -562,17 +588,17 @@ describe("q1023-heldscan, BUS rows: ordinary ids and hashes the turn printed do 
       const out = ["**Password**:", ...KEYBODY, LIST_UUID, LIST_UUID_2, ...tail].join("\n");
       const reply = `I created record ${CRED_UUID} for you.`;
       const seen = harness().turn([tool("call-1"), toolDone("call-1", out), delta(reply), done(reply)]);
-      expect(seen.at(-1)!.verdict).toBe("value");
-      expect(seen.at(-1)!.row).toBe(REPLY_WITHHELD);
+      expect(ownerRows([seen.at(-1)!])[0]).toBe(MASKED);
     });
   // ASTRA pass 2 (405b3deeaa): a token-shaped line with a credential word and a separator whose fragments are all short is still recorded whole, as on d68d5db8d8
+  // 1.0.25 merge (r1redact + dev/1024): pwd is a must-mask label of the strict scanner now (shared/redact.ts mustMaskValues), so the
+  // reply that repeats `pwd=<short>` is held by the scan itself before the value match; auth: is no must-mask label and stays a value hold
   for (const [name, line] of [["HS35 auth: with a short value", "auth:Zq7Lm2Xp9Rk"], ["HS36 pwd= with a short value", "pwd=Zq7Lm2Xp9R"]] as const)
     it(`${name}: the whole line repeated is held`, () => {
       const out = ["**Password**:", ...KEYBODY, LIST_UUID, LIST_UUID_2, line].join("\n");
       const reply = `The line was ${line} in that output.`;
       const seen = harness().turn([tool("call-1"), toolDone("call-1", out), delta(reply), done(reply)]);
-      expect(seen.at(-1)!.verdict).toBe("value");
-      expect(seen.at(-1)!.row).toBe(REPLY_WITHHELD);
+      expect(ownerRows([seen.at(-1)!])[0]).toBe(MASKED);
     });
   // ASTRA pass 3 (a6ff7006af): a heading that only CONTAINS a credential word ("Bypass", "Keyboard") is not a credential label; its UUID listing stays ordinary
   for (const [name, heading] of [["HS37 Bypass results", "Bypass results:"], ["HS38 Keyboard shortcuts", "Keyboard shortcuts for the monkey"]] as const)
@@ -580,7 +606,6 @@ describe("q1023-heldscan, BUS rows: ordinary ids and hashes the turn printed do 
       const out = ["**Password**:", ...KEYBODY, heading, LIST_UUID, LIST_UUID_2, "5d6e7f80-1a2b-4c3d-8e4f-9a0b1c2d3e4f"].join("\n");
       const reply = `I created record ${LIST_UUID} for you.`;
       const seen = harness().turn([tool("call-1"), toolDone("call-1", out), delta(reply), done(reply)]);
-      expect(seen.at(-1)!.verdict).toBe("shown");
       expect(seen.at(-1)!.row).toBe(reply);
     });
   // MAIN (q1023-rcready-r12 HELD): a JOINED credential label (accesstoken, clientsecret) is one word and was missed by the word match; camelCase, snake and kebab forms too
@@ -594,33 +619,23 @@ describe("q1023-heldscan, BUS rows: ordinary ids and hashes the turn printed do 
       const out = ["**Password**:", ...KEYBODY, LIST_UUID, LIST_UUID_2, `${label}: ${CRED_UUID}`].join("\n");
       const reply = `I created record ${CRED_UUID} for you.`;
       const seen = harness().turn([tool("call-1"), toolDone("call-1", out), delta(reply), done(reply)]);
-      expect(seen.at(-1)!.verdict).toBe("value");
-      expect(seen.at(-1)!.row).toBe(REPLY_WITHHELD);
+      expect(ownerRows([seen.at(-1)!])[0]).toBe(MASKED);
     });
     it(`${name}: a bare UUID on the line after the label is held when repeated`, () => {
       const out = ["**Password**:", ...KEYBODY, LIST_UUID, LIST_UUID_2, `${label}:`, CRED_UUID].join("\n");
       const reply = `I created record ${CRED_UUID} for you.`;
       const seen = harness().turn([tool("call-1"), toolDone("call-1", out), delta(reply), done(reply)]);
-      expect(seen.at(-1)!.verdict).toBe("value");
-      expect(seen.at(-1)!.row).toBe(REPLY_WITHHELD);
+      expect(ownerRows([seen.at(-1)!])[0]).toBe(MASKED);
     });
   }
   it("HS8 three plain UUIDs after a label are a listing: a repeat of one is shown", () => {
     const out = ["**Password**:", ...KEYBODY, LIST_UUID, LIST_UUID_2, "5d6e7f80-1a2b-4c3d-8e4f-9a0b1c2d3e4f"].join("\n");
     const reply = `I created record ${LIST_UUID_2} for you.`;
     const seen = harness().turn([tool("call-1"), toolDone("call-1", out), delta(reply), done(reply)]);
-    expect(seen.at(-1)!.verdict).toBe("shown");
     expect(seen.at(-1)!.row).toBe(reply);
   });
-  it("HS3 the hold names the class of what the turn masked and of the value repeated (class names only), never a value", () => {
-    const held = `The key is ${KEYBODY[1]}.`;
-    const seen = harness().turn([...LATCH_LIST, delta(held), done(held)]);
-    const why = String(seen.at(-1)!.why);
-    // the repeated line is a base64-shaped value; the turn masked key lines and their encoded forms, and NO uuid of the listing (a digest line inside a key block is recorded, HS4)
-    expect(why).toMatch(/^value class=base64 masked=base64:\d+,encoded:\d+(,[a-z0-9-]+:\d+)*$/);
-    expect(why).not.toMatch(/uuid/);
-    for (const secret of [...KEYBODY, KEYTAIL, LIST_UUID]) expect(why).not.toContain(secret);
-  });
+  // HS3 deleted (q1025-owner-display): it read the hold's log line (ownerLatchedWhy, `value class=... masked=...`), deleted with the
+  // latch; the owner's reply is masked in place, and no hold line is written for it.
 });
 
 describe("q1023-heldscan r5, unit rows: a UUID on or after a credential-labelled line is recorded; a plain id listing is not", () => {
@@ -653,8 +668,7 @@ describe("q1023-heldscan r7, fail-closed SUFFIX label: any single word ending in
       const out = ["**Password**:", ...KEYBODY, LIST_UUID, LIST_UUID_2, `${label}: ${U}`].join("\n");
       const reply = `I created record ${U} for you.`;
       const seen = harness().turn([tool("call-1"), toolDone("call-1", out), delta(reply), done(reply)]);
-      expect(seen.at(-1)!.verdict).toBe("value");
-      expect(seen.at(-1)!.row).toBe(REPLY_WITHHELD);
+      expect(ownerRows([seen.at(-1)!])[0]).toBe(MASKED);
     });
   // guards: a word that merely ends in "key" is not a credential label; its listing stays ordinary (GREEN on base and on the fix)
   for (const word of ["Monkey", "Turkey", "Hockey", "Whiskey", "Donkey", "Jockey", "Monkeys", "Turnkey", "Keyboard", "Bypass", "Passenger", "Tokenize"])
@@ -712,7 +726,6 @@ describe("q1023-heldscan2: a single-class hex value on a credential-labelled lin
   for (const hex of [HEX_LETTERS, HEX_DIGITS]) it("HS103 an unlabelled single-class hex line after a masked region stays shown in owner chat", () => {
     const reply = `The checksum is ${hex}.`;
     const seen = harness().turn([tool("call-1"), toolDone("call-1", out(hex)), delta(reply), done(reply)]);
-    expect(seen.at(-1)!.verdict).toBe("shown");
     expect(seen.at(-1)!.row).toBe(reply);
   });
   it("HS105 a short (8 to 11 characters) value with a digit on a labelled line past the first lines is listed", () => {
@@ -732,10 +745,12 @@ describe("q1023-heldscan2: a single-class hex value on a credential-labelled lin
 describe("q1023-labelfloor: a labelled value under 16 characters is shown in the owner chat; 16 or more is masked in place; shared rooms hold both", () => {
   const LONG24 = "Qz7731" + "abKT5520" + "xyWNmP4401", EDGE15 = "Qz7731" + "abKT5520" + "x", EDGE16 = EDGE15 + "y";
   const turnOf = (tool_out: string, reply: string) => harness().turn([tool("call-1"), toolDone("call-1", tool_out), delta(reply), done(reply)]).at(-1)!;
-  for (const [name, line, value] of [["token short", "token: D-4821", "D-4821"], ["password short", "password: ab12", "ab12"], ["secret short", "secret: Zk4471", "Zk4471"], ["token 15", `token: ${EDGE15}`, EDGE15]] as const) {
-    it(`LF1 ${name} (reply route): the owner chat shows the reply word for word`, () => {
+  // CHANGED ASSERTION, MAIN-RULING ownermask 2026-11-27 (H2; supersedes the 03:17:37Z floor for these labels): password/passphrase/passwd/pwd/pin/secret/private key ALWAYS mask their value in place in the owner's own chat, whatever its length; token and the other labels keep the floor
+  // (was: `password: ab12` and `secret: Zk4471` shown word for word)
+  for (const [name, line, value, always] of [["token short", "token: D-4821", "D-4821", false], ["password short", "password: ab12", "ab12", true], ["secret short", "secret: Zk4471", "Zk4471", true], ["token 15", `token: ${EDGE15}`, EDGE15, false]] as const) {
+    it(`LF1 ${name} (reply route): the owner chat ${always ? "masks the value in place and keeps the words around it" : "shows the reply word for word"}`, () => {
       const reply = `The value is ${value}.`;
-      expect(turnOf(line, reply).masked).toBe(reply);
+      expect(turnOf(line, reply).masked).toBe(always ? `The value is «redacted ${value.length} chars».` : reply);
     });
     it(`LF3 ${name} (reply route, guard): the shared room still holds it`, () => {
       expect(turnOf(line, `The value is ${value}.`).shared).toBe(REPLY_WITHHELD);

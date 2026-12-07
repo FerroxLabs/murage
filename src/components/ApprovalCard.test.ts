@@ -21,6 +21,23 @@ beforeAll(() => loadPlainApproval());
 const waiting = (message: Message, who?: string) =>
   renderToStaticMarkup(createElement(PendingApprovalPanel, { pending: pendingOf(message), who, threadId: message.card?.routineRequest?.threadId ?? "t1" }));
 
+it("reviews the Library facts and keeps the Add outcome on the card", () => {
+  const message: Message = {
+    id: "library-message", at: 1, role: "bot", kind: "options",
+    card: {
+      requestId: "p.library-message", tool: "propose_library_add", options: ["Add", "Not now"],
+      title: 'Scout suggests adding "Planner" from the Library',
+      subtitle: "Adds 1 new bots: Weekly Planner",
+      detail: "Earlier, this chat read outside content.",
+      libraryAdd: { facts: { name: "Planner", bots: [{ name: "Weekly Planner" }], skills: [], playbooks: [], rooms: [], routines: [], apps: [] } },
+    },
+  };
+  expect(waiting(message)).toContain("Weekly Planner");
+  expect(waiting(message)).toContain("Earlier, this chat read outside content.");
+  const settled = { ...message, card: { ...message.card!, answered: "allow", held: "Added: 1 new bots in Planner" } };
+  expect(renderToStaticMarkup(createElement(ApprovalCard, { message: settled }))).toContain("Added: 1 new bots in Planner");
+});
+
 const routineRequest = {
   version: 1 as const,
   requestId: "routine-request",

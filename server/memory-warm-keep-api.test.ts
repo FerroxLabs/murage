@@ -44,7 +44,7 @@ for (const engine of ['claude', 'acp'] as const) {
           // Unreadable frontier deliberately keeps background cleanup from hiding the defect.
           db.prepare("INSERT INTO memory_revoke_jobs(revoke_id,kind,root,root_lsn,started_lsn,phase,cursor,state) VALUES(700001,'line',?,1,1,'mark','','active')")
             .run(JSON.stringify({ kind: 'line', threadId: 'unrelated-fixture-thread', lines: 1, cause: 'edit' }));
-          db.exec("INSERT INTO memory_deny_pending VALUES('*',1,700001); INSERT INTO memory_revoke_frontier VALUES(700001,1,'{unreadable')");
+          db.exec("INSERT INTO memory_deny_pending(thread_id,since_lsn,revoke_id) VALUES('*',1,700001); INSERT INTO memory_revoke_frontier VALUES(700001,1,'{unreadable')");
         });
         const start = w.log().length;
         const sessionIds: string[] = [];
@@ -207,6 +207,7 @@ for (const engine of ['claude', 'acp'] as const) {
           db.prepare("INSERT INTO memory_records VALUES('fixture-warm-record',1,?,'constraint','The fixture garden gate is green.','owner-statement','active',0,1,NULL,NULL,1)").run(String(scope));
           db.prepare("INSERT INTO memory_evidence VALUES('fixture-warm-record',1,?,?,0,?)").run(String(source!.id), Number(source!.revision), Buffer.byteLength(String(source!.text)));
         });
+        w.fixture.child.send({ fixtureWake: 'journal' });
         // Wait only for projection of this explicit fixture record; capture jobs
         // and their original matrix deadline are untouched. No verdict is seeded.
         await expect.poll(() => w.read(db => Number(db.prepare("SELECT count(*) AS n FROM memory_recall_view_records WHERE record_id='fixture-warm-record' AND state='active'").get()!.n)), { timeout: 15_000 }).toBeGreaterThan(0);
@@ -272,18 +273,25 @@ async function world(engine: 'claude' | 'acp', forceRecovery: 'none' | 'readines
       // recovery probes; the next owner message releases the fixture fault.
       if (${JSON.stringify(forceRecovery !== 'none')} && url.endsWith('/server/index.ts')) {
         const needle='let earlyBundle: EarlyBundle<';
+        if(!source.includes(needle))throw new Error('recovery message boundary moved');
         source=source.replace(needle,\`if (globalThis.fixtureRecoveryMessage!==userMessage.id) {
           globalThis.fixtureRecoveryMessage=userMessage.id;
           globalThis.fixtureRecallHeld=/Owner turn (3|6|9):/.test(text);
           if(globalThis.fixtureRecallHeld)console.warn('fixture forced recall ${forceRecovery}');
         }\`+needle);
       }
+      // ONEINDEX issues every access from the scope set at the current authority epoch (policy.ts memoryAccess), so the
+      // unavailable condition is that epoch read's own typed refusal, not a deleted view context row nothing reads any more.
       if (${JSON.stringify(forceRecovery !== 'none')} && url.endsWith('/server/memory/recall-view.ts')) {
-        source=source.replace('export function assertRecallView(db: DatabaseSync, view: RecallViewHandle, binding?: RecallViewBinding): number {',
-          'export function assertRecallView(db: DatabaseSync, view: RecallViewHandle, binding?: RecallViewBinding): number { if(globalThis.fixtureRecallHeld)db.prepare("DELETE FROM memory_recall_contexts WHERE view_id=? AND generation=?").run(view.viewId,view.generation);');
+        const needle='export function recallAuthorityEpoch(db: DatabaseSync): number {';
+        if(!source.includes(needle))throw new Error('recall authority epoch boundary moved');
+        source=source.replace(needle,needle+'if(globalThis.fixtureRecallHeld)throw new RecallPreparationPending();');
       }
       return {...result,source};
     }});
+    // Fixture records are INSERTed over a foreign connection, which raises no wake by design (memory/wake.ts); the test asks
+    // over the harness IPC channel for the same journal wake a server-connection commit makes, then waits for the projection.
+    process.on('message',async message=>{if(message?.fixtureWake!=='journal')return;const {raise}=await import(${url('server/memory/wake.ts')});raise('journal');});
     await import(${url('server/testing/fake-engine-env-preload.mjs')});
     // Deterministic idle host: normal capture must not wait on unrelated CI-machine load.
     await import(${url('server/testing/idle-load-preload.mjs')});

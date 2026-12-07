@@ -256,10 +256,12 @@ export function createRoomDispatcher(deps: RoomDispatcherDeps): RoomDispatcher {
         deps.changed(request.groupId, threadId);
         continue;
       }
-      if (!markRequestDispatched(db, request.id, { now: deps.now(), targetThreadId: threadId })) {
-        decision.claim.release();
-        continue;
-      }
+      // q1025-releasebusy (MAIN-RULING :14780): the claim goes back whenever the dispatch write does not commit, a throw (another writer's lock)
+      // included, so the pump run again after the lock can admit the still-queued request
+      let dispatched = false;
+      try { dispatched = markRequestDispatched(db, request.id, { now: deps.now(), targetThreadId: threadId }); }
+      finally { if (!dispatched) decision.claim.release(); }
+      if (!dispatched) continue;
       busyRooms.add(roomKey);
       statusSent.delete(request.id);
       try {

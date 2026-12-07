@@ -11,7 +11,7 @@ export type DoorState = { kind: "working"; text: string } | { kind: "app" } | { 
   /** Another tab of this home holds the key store; "Try again" runs the door once more. */
   | { kind: "blocked" };
 
-const ENTER_TEXT: Record<Exclude<EnterResult, "signed-in">, string> = {
+const ENTER_TEXT: Record<Exclude<EnterResult, "signed-in" | { readOnly: string }>, string> = {
   expired: doorCopy.expired, "too-many": doorCopy.tooManyBrowsers, "too-many-tries": doorCopy.tooManyTries, hold: doorCopy.computerConnected, failed: doorCopy.badLink,
 };
 // A site origin the bounce would accept, judged without a key (the key's hash is only known after ensureDevice).
@@ -28,7 +28,7 @@ export interface DoorEnv {
   enterWithTicket(ticket: string): Promise<EnterResult>;
   ensureDevice(): Promise<Pick<StoredDevice, "deviceId" | "publicKey">>;
   bindOf(device: Pick<StoredDevice, "publicKey">): Promise<string>;
-  refreshSession(): Promise<boolean>;
+  refreshSession(): Promise<boolean | { readOnly: string }>;
   report: typeof reportDoorProblem;
 }
 
@@ -65,7 +65,7 @@ async function runDoorSteps(env: DoorEnv): Promise<DoorState | null> {
         env.report("unexpected", error); result = "failed";
       }
       if (result === "signed-in") { env.replaceHistory("/"); return { kind: "app" }; }
-      return { kind: "message", text: ENTER_TEXT[result] };
+      return { kind: "message", text: typeof result === "object" ? result.readOnly : ENTER_TEXT[result] };
     }
     if (hadFragment) { env.report("no_ticket"); return { kind: "message", text: doorCopy.badLink }; }
     let device;
@@ -74,14 +74,21 @@ async function runDoorSteps(env: DoorEnv): Promise<DoorState | null> {
       if (storage) return storage;
       env.report("unexpected", error); return { kind: "message", text: doorCopy.badLink };
     }
-    if (device.deviceId && await refreshed()) return { kind: "app" };
+    if (device.deviceId) {
+      const signedIn = await refreshed();
+      if (signedIn === true) return { kind: "app" };
+      // A read-only home refuses every sign-in write in its own words; a link from the site would be refused the same way.
+      if (signedIn) return { kind: "message", text: signedIn.readOnly };
+    }
     const target = bounceUrl(env.meta.siteOrigin, env.meta.homeId, await env.bindOf(device));
     if (!target) { env.report("bounce"); return { kind: "openFromSite", button: false }; }
     env.bounce(target);
     return null;
   }
   // Any other path: never leave the origin on our own; a browser without a sign-in is offered the way back.
-  if (await refreshed()) return { kind: "app" };
+  const signedIn = await refreshed();
+  if (signedIn === true) return { kind: "app" };
+  if (signedIn) return { kind: "message", text: signedIn.readOnly };
   return { kind: "openFromSite", button: bounceUrl(env.meta.siteOrigin, env.meta.homeId, PLACEHOLDER_BIND) !== null };
 }
 

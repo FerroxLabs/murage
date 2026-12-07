@@ -25,7 +25,7 @@ function fixture({ login, android = Promise.resolve() }) {
     SERVER_CHILD_STOP_TIMEOUT_MS: 17000, desktopStartup: Promise.resolve(), backupToolCheck: Promise.resolve(),
     backupRemoteOperations: new Set(), credentialWrites: new Set(), companionStarts: new Set(),
     stopDesktopCompanion: done, browserLifecycleCleanups: new Map(), browserHost: null,
-    cuaReady: Promise.resolve(), CUA_STOP_TIMEOUT_MS: 2500, stopCua: done,
+    cuaReady: Promise.resolve(), CUA_STOP_TIMEOUT_MS: 2500, stopCua: done, beginCuaShutdown() {},
     desktopDataOwner: { release }, exitedServerChildren: new Set(),
   };
   const cleanup = new Function('deps', `with (deps) { ${source.slice(start, end)}; return cleanupDesktopForExit; }`)(deps);

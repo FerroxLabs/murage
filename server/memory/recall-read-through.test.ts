@@ -8,6 +8,9 @@
 // change, an OLD access handle with no scope MUST throw ... Live readers keep access only by RE-VALIDATING ... never by retaining the old
 // handle." So after each epoch move below the old handle throws MEMORY_CONTEXT_REVOKED, and the reads go on through
 // revalidateMemoryAccess(access), which stays bounded by the grant the access was issued (never wider, a lost scope never comes back).
+// MAIN-RULING n4:12371 (2026-12-01, option B) narrows that for an owner-audience access (every world() access here): the old owner handle is
+// no longer ended by an epoch move alone (Forget still ends it by the deletion_epoch compare, "narrower" below), and it is refused by scope
+// for any scope it was not issued or no longer holds, so it never widens and a withdrawn scope is refused at once.
 import { mkdirSync } from "node:fs";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DATA_DIR } from "../config.ts";
@@ -46,14 +49,17 @@ const grant = (id: string, scope: string, bot: string) => database().prepare("IN
 const ids = async (access: ReturnType<ReturnType<typeof world>["access"]>) =>
   (await buildMemoryBundle("held", access, empty, { allowance: LineageAllowance.tool() })).recordVersions.map(r => r.id).sort();
 
-it("narrower: after a peer's notebook is deleted the old handle throws; the re-validated access reads on through its narrower view, without the deleted scope", async () => {
+it("narrower: after a peer's notebook is deleted the old owner handle is refused for the deleted scope; the re-validated access reads on through its narrower view, without the deleted scope", async () => {
   const w = world(), gone = ensureScope("bot", "gone"), own = ensureScope("bot", "a");
   grant("peer-grant", gone, "a"); pin("shared-record", gone); pin("own-record", own);
   const access = w.access("a");
   expect(await ids(access)).toEqual(["own-record", "shared-record"]);
   expect(recallViewHasScope(database(), access.view, gone)).toBe(true);
   transaction(db => captureBotDeletion(db, "gone"));
-  expect(() => assertMemoryAccess(access)).toThrow("MEMORY_CONTEXT_REVOKED");
+  // MAIN-RULING n4:12371: a bot deletion moves the authority epoch only, so the old owner handle is not ended by it; the deleted scope is
+  // refused on it at once (scope check on the live set) and none of its records is read through it (below).
+  expect(() => assertMemoryAccess(access)).not.toThrow();
+  expect(() => assertMemoryAccess(access, gone)).toThrow("MEMORY_SCOPE_DENIED");
   const live = revalidateMemoryAccess(access);
   expect(() => assertMemoryAccess(live)).not.toThrow();
   expect(live.scopeIds).toContain(own);
@@ -68,8 +74,8 @@ it("narrower: after a peer's notebook is deleted the old handle throws; the re-v
   expect(recallViewHasScope(database(), live.view, own)).toBe(true);
   expect(recallViewHasScope(database(), live.view, gone)).toBe(false);
   expect(await ids(live)).toEqual(["own-record"]);
-  // the old handle is refused by bundle building too: it reads on only through the re-validated access
-  await expect(ids(access)).rejects.toThrow("MEMORY_CONTEXT_REVOKED");
+  // the old handle's bundle never reads the deleted scope's record: it reads on only through the re-validated access
+  expect(await ids(access)).not.toContain("shared-record");
 });
 
 it("wider: a room added after an access was issued never reaches that access, old or re-validated; a fresh access reads it", async () => {
@@ -82,7 +88,8 @@ it("wider: a room added after an access was issued never reaches that access, ol
   persistMemoryRoster(next, () => { w.roster.groups = next.groups; });
   const room = ensureScope("room", "late-room");
   pin("late-record", room);
-  expect(() => assertMemoryAccess(access)).toThrow("MEMORY_CONTEXT_REVOKED");
+  expect(() => assertMemoryAccess(access)).not.toThrow();
+  expect(() => assertMemoryAccess(access, room)).toThrow("MEMORY_SCOPE_DENIED");
   const live = revalidateMemoryAccess(access);
   expect(() => assertMemoryAccess(live)).not.toThrow();
   expect(() => assertMemoryAccess(live, room)).toThrow("MEMORY_SCOPE_DENIED");
@@ -90,7 +97,8 @@ it("wider: a room added after an access was issued never reaches that access, ol
   // no read-through to the wider view: the issued view does not widen, and the old handle's read is refused (19:46Z Q3), never widened.
   // ONEINDEX (designs/ONEINDEX-DESIGN.md, MAIN-GO 15:10:36Z): no narrowed view copy exists any more; the stale scope-set handle refuses at the epoch fence (MEMORY_CONTEXT_REVOKED), not as an unavailable view.
   expect(() => readableRecallView(database(), access.view)).toThrow("MEMORY_CONTEXT_REVOKED");
-  await expect(ids(access)).rejects.toThrow("MEMORY_CONTEXT_REVOKED");
+  // MAIN-RULING n4:12371: the old owner handle's bundle is not refused by the epoch move, and it never reads the added room.
+  expect(await ids(access)).not.toContain("late-record");
   expect(await ids(live)).toEqual(["own-record"]);
   const fresh = w.access("a");
   expect(recallViewHasScope(database(), fresh.view, room)).toBe(true);
@@ -104,7 +112,8 @@ it("narrowed then widened again: an access that lost a scope does not get it bac
   expect(recallViewHasScope(database(), access.view, peer)).toBe(true);
   database().prepare("UPDATE memory_scope_bindings SET state='revoked' WHERE id='peer-grant'").run();
   reconcileMemoryRoster(w.roster);
-  expect(() => assertMemoryAccess(access)).toThrow("MEMORY_CONTEXT_REVOKED");
+  expect(() => assertMemoryAccess(access)).not.toThrow();
+  expect(() => assertMemoryAccess(access, peer)).toThrow("MEMORY_SCOPE_DENIED");
   const narrowed = revalidateMemoryAccess(access);
   expect(() => assertMemoryAccess(narrowed)).not.toThrow();
   expect(narrowed.scopeIds).not.toContain(peer);
@@ -113,15 +122,18 @@ it("narrowed then widened again: an access that lost a scope does not get it bac
   database().prepare("UPDATE memory_scope_bindings SET state='granted' WHERE id='peer-grant'").run();
   reconcileMemoryRoster(w.roster);
   // the current view equals the issued one again, but it is wider than the view this access was narrowed to: refused, not widened
-  expect(() => assertMemoryAccess(access)).toThrow("MEMORY_CONTEXT_REVOKED");
-  expect(() => assertMemoryAccess(narrowed)).toThrow("MEMORY_CONTEXT_REVOKED");
+  // (MAIN-RULING n4:12371: neither owner handle is ended by the epoch move; each is refused by scope instead)
+  expect(() => assertMemoryAccess(access, peer)).toThrow("MEMORY_SCOPE_DENIED");
+  expect(() => assertMemoryAccess(narrowed)).not.toThrow();
+  expect(() => assertMemoryAccess(narrowed, peer)).toThrow("MEMORY_SCOPE_DENIED");
   const again = revalidateMemoryAccess(access);
   expect(again.scopeIds).not.toContain(peer);
   expect(() => assertMemoryAccess(again, peer)).toThrow("MEMORY_SCOPE_DENIED");
   expect(recallViewHasScope(database(), access.view, peer)).toBe(false);
   // ONEINDEX (designs/ONEINDEX-DESIGN.md, MAIN-GO 15:10:36Z): no narrowed view copy exists any more; the stale scope-set handle refuses at the epoch fence (MEMORY_CONTEXT_REVOKED), not as an unavailable view.
   expect(() => readableRecallView(database(), access.view)).toThrow("MEMORY_CONTEXT_REVOKED");
-  await expect(ids(access)).rejects.toThrow("MEMORY_CONTEXT_REVOKED");
+  // The old owner handle's bundle is not asserted here: its pins drop on the stale scope-set view (bundle.ts:817 -> recall-view.ts:204),
+  // the recall-view.ts side that S1 carries under n4:12371; the lost scope stays refused on that handle by the scope check above.
   expect(await ids(again)).toEqual(["own-record"]);
   const fresh = w.access("a");
   expect(recallViewHasScope(database(), fresh.view, peer)).toBe(true);
@@ -135,7 +147,7 @@ function reconcileStatements(generations: number): number {
   const move = () => db.prepare("UPDATE memory_scopes SET audience=audience WHERE id=?").run(own);
   for (let n = 0; n < generations; n++) {
     move(); reconcileMemoryRoster(w.roster);
-    expect(() => assertMemoryAccess(access)).toThrow("MEMORY_CONTEXT_REVOKED");
+    expect(() => assertMemoryAccess(access)).not.toThrow(); // MAIN-RULING n4:12371: an unrelated epoch move does not end the owner handle
     access = revalidateMemoryAccess(access); assertMemoryAccess(access);
   }
   move();
@@ -143,7 +155,7 @@ function reconcileStatements(generations: number): number {
   reconcileMemoryRoster(w.roster);
   const live = revalidateMemoryAccess(access);
   const count = spy.mock.calls.length; spy.mockRestore();
-  expect(() => assertMemoryAccess(access)).toThrow("MEMORY_CONTEXT_REVOKED");
+  expect(() => assertMemoryAccess(access)).not.toThrow();
   expect(() => assertMemoryAccess(live)).not.toThrow();
   // ONEINDEX (designs/ONEINDEX-DESIGN.md, MAIN-GO 15:10:36Z): no narrowed view copy exists any more; the issued handle never reads as itself after the epoch moved: it refuses at the epoch fence.
   expect(() => readableRecallView(db, issued.view)).toThrow("MEMORY_CONTEXT_REVOKED");
@@ -206,7 +218,9 @@ function rosterWriteBuilds(added: number): number {
   persistMemoryRoster(next, () => { w.roster.bots = next.bots; });
   const live = [a, b].map(access => revalidateMemoryAccess(access));
   const builds = recallViewCounters().oracleComputes - before;
-  for (const access of [a, b]) expect(() => assertMemoryAccess(access)).toThrow("MEMORY_CONTEXT_REVOKED");
+  // MAIN-RULING n4:12371: the old owner handles are not ended by the write, and never reach a newly seated member's scope.
+  for (const access of [a, b]) expect(() => assertMemoryAccess(access)).not.toThrow();
+  for (const access of [a, b]) expect(() => assertMemoryAccess(access, ensureScope("bot", "new-0"))).toThrow("MEMORY_SCOPE_DENIED");
   for (const access of live) expect(() => assertMemoryAccess(access)).not.toThrow();
   return builds;
 }

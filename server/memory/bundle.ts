@@ -1,6 +1,7 @@
 import { ownerPinIndexPresent, OWNER_PIN_INDEX } from './schema.ts';
 import { optionalIndexReady } from './optional-index.ts';
 import { frameViewPage, RecallWorkBudget } from './recall-view-index.ts';
+import { TURN_LINEAGE_NODES } from "./lineage-allowance.ts";
 import { recallViewHasScope } from './recall-view.ts';
 import { MemoryPinProjectionPending, MemoryPinSetTooLarge } from './recall-recovery.ts';
 import { authorityStamp, pinStamp } from "./authority-epoch.ts";
@@ -8,14 +9,16 @@ import { readMemoryEvolutionPolicy, type MemoryEvolutionPolicy } from "./evoluti
 import { createHash, randomUUID } from "node:crypto";
 import { database } from "../database.ts";
 import type { MemoryBundle, MemoryEvidenceHandle } from "../../shared/memory.ts";
-import { MEMORY_HANDLE_LIMIT, MEMORY_REFERENCE_CLOSE, MEMORY_REFERENCE_OPEN, MEMORY_REFERENCE_PREAMBLE, memoryHandle, memoryHandlePosition, memoryRequestPrefix } from "../../shared/memory.ts";
+import { MEMORY_HANDLE_LIMIT, MEMORY_PINNED_MORE, MEMORY_PINNED_READ, MEMORY_REFERENCE_CLOSE, MEMORY_REFERENCE_OPEN, MEMORY_REFERENCE_PREAMBLE, memoryHandle, memoryHandlePosition, memoryRequestPrefix } from "../../shared/memory.ts";
 import { ownerDirectChat } from "./disclosures.ts";
-import { accessIncludesRoom, assertMemoryAccess, inMemoryAccessPass, revalidateMemoryAccess, memoryAccessHasScope, ownerReaderScopeSets, type MemoryAccess, type MemoryRoster } from "./policy.ts";
+import { accessIncludesRoom, assertMemoryAccess, inMemoryAccessPass, memoryAccessIsOwnerAudience, revalidateMemoryAccess, memoryAccessHasScope, ownerReaderScopeSets, type MemoryAccess, type MemoryRoster } from "./policy.ts";
 import { readableMemoryRecord, withReaderRule, type CheckpointLines, type MemoryReadOptions } from "./readable.ts";
 import { OWNER_TURN_READER, type LineageReader } from "./lineage-types.ts";
 import { noteRecallDegraded, recallHydrationLimitMs, searchMemory, type MemorySearchBridge } from "./search.ts";
+import { noteTurnRecallHealth } from "./model-adoption.ts";
 import { causeOf } from "./worker-log.ts";
 import { episodeHits } from "./pip-episodes.ts";
+import { recentWorkRefs } from "./recent-brief.ts";
 import { generationOf, readCounter } from "./pip-lived.ts";
 import { checkpointFamily, supersededThreadCheckpoint, threadCheckpointId } from "./checkpoints.ts";
 import { checkpointLinesOnWithheldMessage, isLineageLimit, LineageAllowance, recordRestsOnWithheldMessage } from "./replay-lineage.ts";
@@ -26,6 +29,7 @@ import { turnTrace } from "../turn-trace.ts";
 import { rateLimited } from "../observe.ts";
 import { scopeRow } from "./scope-id.ts";
 import { maskFinancialIdentifiers } from "../../shared/financial-ids.ts";
+import { maskStoredAttachmentTags } from "./stored-attachment-mask.ts";
 import { fenceEmailDerivedLine, recordEmailDerived } from "./email-derived.ts";
 import { markTurnEmailDerived, markTurnOutside } from "../email/external-marks.ts";
 import { memoryRecordsNotProvenClean } from "./outside-derived.ts";
@@ -42,6 +46,8 @@ export interface BundleRecord {
   cutBytes?: number;
   /** Bot email (5.4): the record carries the external-mail origin; its frame line is fenced kind email-derived. */
   emailDerived?: true;
+  /** PEERS 6: when this fact stops being current (an active version's valid_to); the line says "until 3 Dec". */
+  until?: number;
 }
 export interface BoundedMemoryBundle extends MemoryBundle {
   evolutionPolicyRevision:string;
@@ -115,7 +121,7 @@ function hydrateInPass(id: string, version: number, access: MemoryAccess, allowS
 function bundleRecordOf(id: string, version: number, row: Record<string, unknown>, details: {partition?: unknown; confidence_basis?: unknown} | undefined, evidence: MemoryEvidenceHandle[], sourceOutcome: "failed" | undefined): BundleRecord {
   const pipTier=details?.partition==="identity"?pipTierOf(details.confidence_basis):undefined;
   // Masked at read too, so a row the scrub has not reached yet never hands an engine its digits (scrub-pass.ts).
-  return {id,version,scopeId:String(row.scope_id),text:maskFinancialIdentifiers(String(row.text)),assertion:String(row.assertion),pinned:row.owner_pinned===1,kind:String(row.kind),...(details?.partition==="identity"?{identityBasis:String(details.confidence_basis??"Unverified identity context")}:{ }),...(pipTier?{pipTier}:{}),...(pipTier&&String(details!.confidence_basis).includes("imported from ")?{pipImported:true as const}:{}),...(sourceOutcome?{sourceOutcome}:{}),...(recordEmailDerived(database(),id,version)?{emailDerived:true as const}:{}),evidence};
+  return {id,version,scopeId:String(row.scope_id),text:maskStoredAttachmentTags(maskFinancialIdentifiers(String(row.text))),assertion:String(row.assertion),pinned:row.owner_pinned===1,kind:String(row.kind),...(details?.partition==="identity"?{identityBasis:String(details.confidence_basis??"Unverified identity context")}:{ }),...(pipTier?{pipTier}:{}),...(pipTier&&String(details!.confidence_basis).includes("imported from ")?{pipImported:true as const}:{}),...(sourceOutcome?{sourceOutcome}:{}),...(recordEmailDerived(database(),id,version)?{emailDerived:true as const}:{}),...(row.state==="active"&&row.valid_to!==null&&row.valid_to!==undefined?{until:Number(row.valid_to)}:{}),evidence};
 }
 
 /** Engine-facing rendering: attributed remembered words only. Record ids, scopes
@@ -143,8 +149,21 @@ export function referenceLine(record: BundleRecord, position: number): string {
   // the closing tag or the current-request boundary. Angle brackets are
   // escaped so the frame's tags never appear inside remembered text.
   const quoted = JSON.stringify(record.text).replace(/</g, "\\u003c").replace(/>/g, "\\u003e");
-  const line = `- ${memoryHandle(position)} (${attribution}; ${kind}${record.pinned ? "; pinned by the owner" : ""}) ${quoted}`;
+  const line = `- ${memoryHandle(position)} (${attribution}; ${kind}${record.pinned ? "; pinned by the owner" : ""}${record.until !== undefined ? `; until ${untilLabel(record.until)}` : ""}) ${quoted}`;
   return record.emailDerived ? fenceEmailDerivedLine(line, record.id, record.version) : line;
+}
+/** The last day a fact is current, as "3 Dec" (with the year when it is not this year): valid_to is the start of the day after. */
+function untilLabel(at: number): string {
+  const last = new Date(at - 1);
+  return last.toLocaleDateString("en-GB", { day: "numeric", month: "short", ...(last.getFullYear() === new Date().getFullYear() ? {} : { year: "numeric" }) });
+}
+/** The lookup line for pins left out of the frame, or "" when none were. It names as many as fit `maxTokens` and says how many more
+ * there are (memory_search finds those); "" when not even that fits. */
+export function droppedPinAddresses(dropped: ReadonlyArray<{id: string; version: number}>, maxTokens: number): string {
+  if (!dropped.length) return "";
+  const line = (count: number) => `\nOwner-pinned memories left out of this frame for space (still in force; ${MEMORY_PINNED_READ}, each entry as {id, version}): ${dropped.slice(0, count).map(pin => JSON.stringify({id: pin.id, version: pin.version})).join(", ")}${count < dropped.length ? `${count ? ", and " : ""}${dropped.length - count} ${MEMORY_PINNED_MORE}` : ""}`;
+  for (let count = dropped.length; count >= 0; count--) if (tokens(line(count)) <= maxTokens) return line(count);
+  return "";
 }
 function render(records: BundleRecord[]) {
   if (!records.length) return "";
@@ -264,7 +283,10 @@ export async function buildMemoryBundle(query: string, access: MemoryAccess, bri
   /** What the bundle re-proves the recall hits from; a fresh recallProofBudget() when absent. */
   recallProofAllowance?: LineageAllowance;
   /** The owner's continuity brief's own budget (U29); a fresh briefBudget() when absent. */
-  briefAllowance?: LineageAllowance}): Promise<BoundedMemoryBundle> {
+  briefAllowance?: LineageAllowance;
+  /** 1.0.24 recent-work brief: this is the first turn of a new thread (index.ts, no earlier message in it). On the owner's own direct
+   * turn the bundle then also carries the owner's newest statements and the last two days' episodes (recent-brief.ts). */
+  firstThreadTurn?: boolean}): Promise<BoundedMemoryBundle> {
   // the reader's transcript rule, defaulted for a reader whose audience is not the owner (readable.ts withReaderRule): pins, recall and
   // dispatch revalidation all judge with it
   options = withReaderRule(access, options);
@@ -276,6 +298,11 @@ export async function buildMemoryBundle(query: string, access: MemoryAccess, bri
   const allowance=options.allowance, reading={allowance,withheldMessage:null,workBudget:frameWork,ownerTurn:options.ownerTurn};
   // the search spends `recall`; every hit the bundle hydrates and re-proves is paid from `recallProof` (D3: never the search's)
   const recall=options.recallAllowance??recallBudget(), recallProof=options.recallProofAllowance??recallProofBudget(), recallReading={allowance:recallProof,withheldMessage:null,workBudget:frameWork,ownerTurn:options.ownerTurn};
+  // memfinal (MAIN-RULING 2026-11-29T00:45:02Z (1), ASTRA pre-check pass 1): in the owner's own turn each record recall brings is read and
+  // re-proven on an allowance and a byte budget of its own, as the search read it (search.ts ownerRead), so none is left out of the frame
+  // for what the records before it spent. Every other reader keeps the one shared proof allowance and the frame's byte budget.
+  const ownerRecall=options.ownerTurn===true&&memoryAccessIsOwnerAudience(access);
+  const recallReadingOf=()=>ownerRecall?{...recallReading,allowance:LineageAllowance.tool(TURN_LINEAGE_NODES),workBudget:new RecallWorkBudget()}:recallReading;
   // the owner's continuity brief is read and re-proven on its own budget (U29): pins or recall that spent the turn's do not leave it out,
   // and a brief that is left out says so in the log
   const briefAllowance=options.briefAllowance??briefBudget(), briefReading={allowance:briefAllowance,withheldMessage:null,workBudget:frameWork,ownerTurn:options.ownerTurn};
@@ -304,7 +331,7 @@ export async function buildMemoryBundle(query: string, access: MemoryAccess, bri
   // fixed frame. The frame grew past 1.3 KB (MEMJSON2, 90891899); counted in
   // the share it left ~600 bytes at best and none below a ~14k context, where
   // any owner pin refused every turn with MEMORY_PIN_OVERFLOW.
-  const budget = pinBudget(available);
+  const fullBudget = pinBudget(available);
   const db = database();
   // Do not prefilter stale pins: losing their evidence is a mandatory dispatch failure.
   // A room member reaches its own bot scope, but never its owner-private
@@ -346,8 +373,13 @@ export async function buildMemoryBundle(query: string, access: MemoryAccess, bri
     }
   });
   const overBudget: Array<{id: string; version: number}> = [];
-  while (pinned.length && tokens(render(pinned)) > budget) { const record = pinned.pop()!; overBudget.unshift({id:record.id,version:record.version}); }
+  // q1024-memtruth row 3: the lookup line for the pins left out is charged to the same share, so the frame never grows past it
+  const addressCost = (dropped: ReadonlyArray<{id: string; version: number}>) => { const line = droppedPinAddresses(dropped, fullBudget); return line ? tokens(line) : 0; };
+  while (pinned.length && tokens(render(pinned)) + addressCost([...overBudget, ...droppedPins]) > fullBudget) { const record = pinned.pop()!; overBudget.unshift({id:record.id,version:record.version}); }
   droppedPins.unshift(...overBudget);
+  const pinAddresses = droppedPinAddresses(droppedPins, Math.max(0, fullBudget - (pinned.length ? tokens(render(pinned)) : 0)));
+  // everything after the pins fits what the share has left once the lookup line is counted
+  const budget = fullBudget - (pinAddresses ? tokens(pinAddresses) : 0);
   const selected = [...pinned], identity: BundleRecord[] = [], checkpoint: BundleRecord[] = [], evidence: BundleRecord[] = [];
   let degradedReason: string | undefined;
   // The reply's left-out note counts a degraded recall only when something readable may really have been left out.
@@ -583,6 +615,22 @@ export async function buildMemoryBundle(query: string, access: MemoryAccess, bri
       }
     }
   });
+  // 1.0.24 recent-work brief (MAIN-RULING membrief, Option A): records only, hydrated and re-proven like a recall hit, in `evidence`.
+  // ownerOwnChat already excludes a room (disclosures.ts ownerDirectChat). Episodes are a Continuity kind (pip-kinds.ts): they ride only when pipOn, as the recall route at the PIP episode block does.
+  // Owner's own direct thread, first turn only; it is placed after the pins, identity and the thread's checkpoint and before recall, whole rows only, and recall keeps what is left.
+  if (options.firstThreadTurn === true && ownerOwnChat && options.ownerTurn === true) {
+    const ownSources = new Set([...ownMessageSources(db,access.threadId,options.excludeMessageIds),...(options.excludeSourceIds ?? [])]);
+    inMemoryAccessPass(() => {
+      for (const ref of recentWorkRefs(db,access.scopeIds,pipOn ? ownScopes : [],Date.now())) {
+        try {
+          const proof = recallReadingOf();
+          const record = hydrateMemoryRecord(ref.id,ref.version,access,proof);
+          if (options.withheldMessage && recordRestsOnWithheldMessage(proof.allowance,record.id,record.version,options.withheldMessage)) { noteRecordOmitted(record.id,record.version); continue; }
+          if (!citesOnly(record,ownSources)) add(record,evidence);
+        } catch (error) { assertMemoryAccess(access); noteRecordOmitted(ref.id,ref.version); if (!ownerRecall && (isLineageLimit(error) || recallProof.hit)) recallPartial = true; }
+      }
+    });
+  }
   if (query.trim()) {
     // The dispatching message is captured before its own bundle is built, so
     // recall would otherwise hand the engine its current request back as a
@@ -596,26 +644,26 @@ export async function buildMemoryBundle(query: string, access: MemoryAccess, bri
     try {
       const result = await searchMemory(query,access,bridge,{limit:20,signal:options.signal,evolutionPolicy,withheldMessage:options.withheldMessage,allowance:recall,workBudget:frameWork,ownerTurn:options.ownerTurn});
       degradedReason = result.degradedReason ?? degradedReason;
-      // q1023-leftout (MAIN-RULING 2026-11-26T23:34:31Z, banner run 12d08fbe19 t0/t1): on the owner's own direct turn a recall that ended
-      // at its own time or scan budget, or read the reader's rows because the word index was not there yet, is memory's own pace
-      // (MAIN-RULING local-memory-budget: the turn never waits for it), not something left out of this reply, so it is not counted for
-      // the left-out note. A recall that FOUND a record and could not finish its check (search.ts `unproven`: not known now) is counted
-      // for the owner as for everyone. The reason still travels on the bundle (degradedReason, recallPartial) and in the recall log
-      // line. Every other reader keeps the count, and a recall that threw is counted for the owner too (below).
-      const recallCut = result as {missed?: boolean; unproven?: boolean};
-      if (result.degradedReason && recallCut.missed && (!ownerOwnChat || recallCut.unproven)) degradedLeftOut = true;
+      const recallCut = result as {missed?: boolean; nextCursor?: unknown};
+      // q1023-leftout (MAIN-RULING 2026-11-26T23:34:31Z, REMOVAL 2026-11-27T02:36:43Z): on the owner's own direct turn a recall that
+      // ended at its own time or scan budget, or read the reader's rows before the word index was there, is memory's own pace, not
+      // something left out of this reply. memremove-b R5 (MAIN-RULING simplify, SIMPLIFY R5): a PAGED answer is different: a readable
+      // record lies past the cursor, so it is counted for the owner too and the bot is told to search again. A record whose own check
+      // could not finish is left out and marks nothing (MAIN-RULING 2026-11-28T17:46:44Z (2)). Every other reader keeps the count.
+      if (result.degradedReason && recallCut.missed && (!ownerOwnChat || recallCut.nextCursor !== undefined)) degradedLeftOut = true;
       if ((result as {partial?: boolean}).partial) recallPartial = true;
       inMemoryAccessPass(() => {
         for (const hit of result.hits) {
           try {
-            const record = hydrateMemoryRecord(hit.id,hit.version,access,recallReading);
+            const proof = recallReadingOf();
+            const record = hydrateMemoryRecord(hit.id,hit.version,access,proof);
             // A sibling thread's checkpoint stays out of recall as well: it is
             // that thread's working state, and it rolls under this turn.
             if (record.kind==="checkpoint" && !ownCheckpoints.includes(record.id)) continue;
-            if (options.withheldMessage && recordRestsOnWithheldMessage(recallProof,record.id,record.version,options.withheldMessage)) throw new Error("MEMORY_EVIDENCE_UNAVAILABLE");
+            if (options.withheldMessage && recordRestsOnWithheldMessage(proof.allowance,record.id,record.version,options.withheldMessage)) throw new Error("MEMORY_EVIDENCE_UNAVAILABLE");
             if (!citesOnly(record,ownSources)) add(record,evidence);
           }
-          catch (error) { assertMemoryAccess(access); noteRecordOmitted(hit.id,hit.version); degradedReason = "MEMORY_OPTIONAL_EVIDENCE_UNAVAILABLE"; if (isLineageLimit(error) || recallProof.hit) recallPartial = true; }
+          catch (error) { assertMemoryAccess(access); noteRecordOmitted(hit.id,hit.version); degradedReason = "MEMORY_OPTIONAL_EVIDENCE_UNAVAILABLE"; if (!ownerRecall && (isLineageLimit(error) || recallProof.hit)) recallPartial = true; }
         }
       });
     } catch (error) {
@@ -623,15 +671,18 @@ export async function buildMemoryBundle(query: string, access: MemoryAccess, bri
       assertMemoryAccess(access);
       degradedReason = "MEMORY_RECALL_UNAVAILABLE"; degradedLeftOut = true;
       noteRecallDegraded("turn", causeOf(error), { hits: 0, ms: 0, index: "unknown", outcome: "empty" });
+      // q1024-memhonest (GAPCHECK 13): a recall that threw is the newest recall too, so the Memory page says it found nothing
+      noteTurnRecallHealth({ at: Date.now(), smart: false, hits: 0, cut: "unavailable" });
     }
     // PIP episodes (design 1.2): recall only, merged after the shared search, direct owner turns with Continuity on.
     if (pipOn && access.botId) {
       for (const hit of episodeHits(db,access.botId,query)) {
         try {
-          const record = hydrateMemoryRecord(hit.id,hit.version,access,recallReading);
-          if (options.withheldMessage && recordRestsOnWithheldMessage(recallProof,record.id,record.version,options.withheldMessage)) { noteRecordOmitted(record.id,record.version); continue; }
+          const proof = recallReadingOf();
+          const record = hydrateMemoryRecord(hit.id,hit.version,access,proof);
+          if (options.withheldMessage && recordRestsOnWithheldMessage(proof.allowance,record.id,record.version,options.withheldMessage)) { noteRecordOmitted(record.id,record.version); continue; }
           if (!citesOnly(record,ownSources)) add(record,evidence);
-        } catch (error) { assertMemoryAccess(access); noteRecordOmitted(hit.id,hit.version); if (isLineageLimit(error) || recallProof.hit) recallPartial = true; }
+        } catch (error) { assertMemoryAccess(access); noteRecordOmitted(hit.id,hit.version); if (!ownerRecall && (isLineageLimit(error) || recallProof.hit)) recallPartial = true; }
       }
     }
   }
@@ -674,7 +725,7 @@ export async function buildMemoryBundle(query: string, access: MemoryAccess, bri
       }
       try {
         // a recall hit is re-proven from recall's own proof budget, the rest from the turn's
-        const proof = evidence.includes(record) ? recallReading : briefRecords.has(record) || briefKind(record.kind) ? briefReading : reading;
+        const proof = evidence.includes(record) ? recallReadingOf() : briefRecords.has(record) || briefKind(record.kind) ? briefReading : reading;
         const current = reproveDisclosed(record,access,proof,options.withheldMessage);
         if (!sameRecord(current,record)) throw new Error("MEMORY_RECORD_CHANGED");
         // The reader's own rule too: what it may see can change while recall
@@ -682,7 +733,7 @@ export async function buildMemoryBundle(query: string, access: MemoryAccess, bri
         if (options.withheldMessage && restsOnWithheld(proof.allowance,record,options.withheldMessage)) throw new Error("MEMORY_EVIDENCE_UNAVAILABLE");
       } catch (error) {
         assertMemoryAccess(access);
-        if (evidence.includes(record) && (isLineageLimit(error) || recallProof.hit)) recallPartial = true;
+        if (evidence.includes(record) && !ownerRecall && (isLineageLimit(error) || recallProof.hit)) recallPartial = true;
         if (briefRecords.has(record)) briefLeftOut(error,"proof");
         if (record.pinned && (isLineageLimit(error) || allowance.hit)) throw new MemoryPinProjectionPending();
         const withheldPin = record.pinned && pinRestsOnWithheldReply(allowance,record.id,record.version,options.withheldMessage,ownerReader);
@@ -701,7 +752,9 @@ export async function buildMemoryBundle(query: string, access: MemoryAccess, bri
       }
     }
   });
-  const text = render(selected);
+  // q1024-memtruth (ASTRA-MEMCLAIMS row 3): owner pins the frame had no room for stay addressable: the bot is given each one's id and
+  // version for memory_get, which reads it through the same scoped checks (the prompt limits are kept; only the addresses are added).
+  const text = render(selected) + pinAddresses;
   // bot email (5.4): marks are transitive, so a turn whose frame carries an email-derived memory marks its own replies
   if (selected.some(record => record.emailDerived)) markTurnEmailDerived(access.threadId);
   // NOLIMITS v1 V1: any selected record not proven clean by test T marks the turn memory (one query; a failed lookup marks)
@@ -827,7 +880,8 @@ export function assertMemoryBundle(bundle: MemoryBundle, access: MemoryAccess) {
   const recallReading = { allowance: recallProofBudget(), withheldMessage: null, ownerTurn: trusted.ownerTurn }, briefReading = { allowance: briefBudget(), withheldMessage: null, ownerTurn: trusted.ownerTurn };
   inMemoryAccessPass(() => {
     for (const record of trusted.records) {
-      const proof = trusted.recall.has(record) ? recallReading : record.kind === "continuity-brief" || record.kind === "reveal-state" ? briefReading : reading;
+      // (memfinal: in the owner's own turn each recall record on an allowance of its own, as it was proven at build)
+      const proof = trusted.recall.has(record) ? (trusted.ownerTurn === true && memoryAccessIsOwnerAudience(access) ? { ...recallReading, allowance: LineageAllowance.tool(TURN_LINEAGE_NODES) } : recallReading) : record.kind === "continuity-brief" || record.kind === "reveal-state" ? briefReading : reading;
       const current = reproveDisclosed(record,access,proof,trusted.withheldMessage);
       if (!sameRecord(current,record)) throw new Error("MEMORY_CONTEXT_REVOKED");
       // What this reader may see is checked afresh at dispatch (Astra P1 #1).

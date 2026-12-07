@@ -25,9 +25,10 @@
 // Nothing here returns a token, a key, a code or a signature. The control-plane account token is read in main and
 // stays in main.
 import { CloudHomeError } from "./cloud-home-client.mjs";
-import { HOME_ID } from "./cloud-home-store.mjs";
+import { CloudHomeStoreError, HOME_ID } from "./cloud-home-store.mjs";
 
 const GENERIC = "Something went wrong. Try again.";
+export const KEYRING_NEEDED = "Murage needs your system keyring to connect. Set one up and try again.";
 export const NOT_LIVE = "Cloud isn't available yet.";
 /** The bot id shape the home's launcher accepts (server/cloud-home/engine-login.ts). */
 const BOT_ID = /^[\w-]{1,64}$/;
@@ -57,6 +58,9 @@ const SIGN_IN = "Sign in to your Murage account first, then try again.";
 
 /** What a person may read. CloudHomeError carries plain copy already; anything else is hidden behind a generic line. */
 export function friendlyCloudHomeError(error) {
+  // store-refused: no usable system keyring (Linux without gnome-keyring/KWallet, or safeStorage unavailable). Fixed copy only: the
+  // store's own reason text is never passed on, and nothing about keys is read from the error.
+  if (error instanceof CloudHomeStoreError && error.code === "store-refused") return KEYRING_NEEDED;
   return error instanceof CloudHomeError && error.message ? error.message : GENERIC;
 }
 
@@ -76,7 +80,7 @@ const homeIdArg = (args) => {
  * @param {(homeId: string) => void} [deps.showConnect] close the Cloud window and show the Connect panel in the local window
  * @param {(request: {homeId: string, bot: string, engine: string}) => boolean | Promise<boolean>} [deps.showSignIn] open the existing Connect engine sign-in in the local window
  * @param {"staging" | "prod"} [deps.cpEnvironment] main passes the shared resolver's environment; "prod" when absent
- * @param {{ readText: () => string }} [deps.clipboard] Electron's clipboard, read in main for "Use copied link"
+ * @param {{ readText: () => Promise<string> | string }} [deps.clipboard] Electron's clipboard, read in main for "Use copied link"
  */
 export function registerCloudHomeIpc(rawGate, { cloudHome, getCpToken, cpEnvironment = "prod", showConnect, showSignIn, clipboard, active = () => cloudHome.active?.() !== false }) {
   const { client } = cloudHome;
@@ -130,7 +134,8 @@ export function registerCloudHomeIpc(rawGate, { cloudHome, getCpToken, cpEnviron
   gate.handle("cloud-home:connect-paste", (_event, ...args) => guard(async () => {
     noArgs(args); // the window never hands main a link: main reads the clipboard itself
     let text = "";
-    try { text = typeof clipboard?.readText === "function" ? String(clipboard.readText() ?? "") : ""; } catch { text = ""; }
+    // Electron 45: readText resolves to the text; String() of the Promise would be "[object Promise]".
+    try { text = typeof clipboard?.readText === "function" ? String((await clipboard.readText()) ?? "") : ""; } catch { text = ""; }
     const result = await client.pasteDoorLink(text);
     text = "";
     if (result?.ignored) throw plain("Press Connect first, then use the copied link.");

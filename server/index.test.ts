@@ -1497,7 +1497,7 @@ describe("harness HTTP API", () => {
       for (const scope of ["section", "workspace"]) {
         const denied = await desktopApi("PATCH", `/api/bots/${bot.id}`, { name: "Must not save", chiefOfStaff: true, chiefScope: scope, individual: false });
         expect(denied.status).toBe(409);
-        expect(denied.body.error).toMatch(/coordinate bots|already Chief/);
+        expect(denied.body.error).toMatch(/coordinate bots|already Chief|Choose a new Chief first/);
         const current = (await api("GET", "/api/bots")).body.bots.find((row: any) => row.id === bot.id);
         expect(current.name).toBe("Capability fixture"); expect(current.chiefOfStaff).toBe(bot.chiefOfStaff);
         expect(current.modelSelection).toEqual(STATE_ONLY_SELECTION);
@@ -2031,6 +2031,48 @@ describe("harness HTTP API", () => {
       for (const proxy of proxies) if (proxy.exitCode === null) await waitForExit(proxy, { signal: "SIGTERM" });
       await desktopApi("PATCH", "/api/config", { imageGen: { key: "", enabled: false } });
       await desktopApi("DELETE", `/api/bots/${bot.id}`);
+    }
+  }, 40_000);
+
+  it("Settings v10 tools: one bot's switch and the app-wide reader switch reach the real routes (T1/T2 wiring)", async () => {
+    const bot = (await desktopApi("POST", "/api/bots")).body.bot;
+    const other = (await desktopApi("POST", "/api/bots")).body.bot;
+    try {
+      // switched off before the turn: the launch names them in what the tool list hides. (A config write revokes a live turn, so the
+      // app-wide reader switch is set here too.)
+      await desktopApi("PATCH", "/api/config", { webRead: { enabled: false } });
+      expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { toolOff: { tool: "web_search", off: true } })).status).toBe(200);
+      expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { toolOff: { tool: "images", off: true } })).status).toBe(200);
+      const turn = await startInternalFixtureTurn(bot.id);
+      expect(JSON.parse(turn.env.MURAGE_TOOLS_HIDDEN)).toEqual(expect.arrayContaining(["web_search", "generate_image"]));
+      expect(JSON.parse(turn.env.MURAGE_TOOLS_HIDDEN)).toContain("web_read");
+      const call = (route: string, input: object) => fetch(`${BASE}${route}`, { method: "POST", headers: turn.headers, body: JSON.stringify({ fromBotId: bot.id, fromThreadId: turn.env.MURAGE_THREAD_ID, ...input }) });
+      const body = async (label: string, response: Response) => { const text = await response.text(); try { return JSON.parse(text); } catch { throw new Error(`${label}: ${response.status} ${text}`); } };
+      const switches = async () => body("tool-switches", await fetch(`${BASE}/api/internal/tool-switches?self=${bot.id}`, { headers: turn.headers }));
+      expect(await switches()).toMatchObject({ webRead: { enabled: false } });
+      // the two quick toggles above both stuck, one tool per request
+      expect((await switches()).toolsOff).toEqual(["web_search", "images"]);
+      expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { toolOff: { tool: "bogus", off: true } })).status).toBe(400);
+      const refused = await call("/api/internal/web-search", { query: "fixture search", maxResults: 2 });
+      expect(refused.status).toBe(409);
+      expect(await body("web-search", refused)).toMatchObject({ code: "tool-off-for-bot", settingRef: { id: "tools.web-search.bots", bot: bot.id } });
+      // the second bot is unchanged
+      expect(((await desktopApi("GET", `/api/bots/${other.id}`)).body.bot.toolsOff ?? [])).toEqual([]);
+      // the app-wide reader switch refuses a new read for every bot
+      const read = await call("/api/internal/web-read", { input: { url: "https://example.com/page" } });
+      expect(read.status).toBe(409);
+      expect(await body("web-read", read)).toMatchObject({ settingRef: { id: "tools.web-read" } });
+      expect((await fetch(`${BASE}/api/internal/tool-switches?self=nobody`, { headers: turn.headers })).status).toBe(403);
+      expect((await fetch(`${BASE}/api/internal/tool-switches?self=${other.id}`, { headers: turn.headers })).status).toBe(403);
+      // the server is the last gate for the tools that are not search or read: images off for this bot refuses at the route itself
+      const image = await call("/api/internal/generate-image", { requestId: "r1", prompt: "a cat" });
+      expect(image.status).toBe(409);
+      expect(await body("generate-image", image)).toMatchObject({ code: "tool-off-for-bot", settingRef: { id: "tools.images.bots" } });
+    } finally {
+      await desktopApi("PATCH", "/api/config", { webRead: { enabled: true } });
+      await api("POST", `/api/bots/${bot.id}/interrupt`);
+      await desktopApi("DELETE", `/api/bots/${bot.id}`);
+      await desktopApi("DELETE", `/api/bots/${other.id}`);
     }
   }, 40_000);
 

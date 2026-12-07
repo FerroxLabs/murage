@@ -119,6 +119,7 @@ const GETS: Readonly<Record<string, string>> = {
   "/api/internal/agents": "list_bots", "/api/internal/routines": "list_routines", "/api/internal/image-models": "list_image_models",
   "/api/internal/image-prompt-blocks": "list_prompt_blocks", "/api/internal/image-prompt-block": "get_prompt_block",
   "/api/internal/image-reference-packs": "list_reference_packs", "/api/internal/skills": "skills_list", "/api/internal/tool-result": "tool_result_read",
+  "/api/internal/tool-switches": "tool_switches",
 };
 const IMAGE_LIBRARY: ReadonlySet<string> = new Set(["/api/internal/image-prompt-blocks", "/api/internal/image-prompt-block", "/api/internal/image-reference-packs", "/api/internal/image-reference-pack"]);
 
@@ -126,6 +127,19 @@ const IMAGE_LIBRARY: ReadonlySet<string> = new Set(["/api/internal/image-prompt-
  *  (the headless browser spec, the computer-control held flag). Nothing else on them is relieved. */
 export const LISTING_RPC_MOUNTS: ReadonlySet<string> = new Set(["/api/internal/unified-browser", "/api/internal/host-computer"]);
 export const STATUS_GET_MOUNTS: ReadonlySet<string> = new Set(["/api/internal/headless-browser", "/api/internal/computer-control"]);
+/** q1025-askcardport r9 (MAIN-RULING :16561): the connected-apps bridge's upstream. The engine's mount of it (Claude Code's
+ *  server/discover probe, initialize, the initialized notice, tools/list) only opens the session and names tools, so it is not a
+ *  tool and never marks; marking there made every owner connector payment read as "outside tool" before its own call, with no
+ *  call id. A tools/call, any other method and a batch still mark. */
+export const CONNECTOR_MOUNT = "/api/internal/connectors/mcp";
+const CONNECTOR_MOUNT_RPCS: ReadonlySet<string> = new Set(["server/discover", "initialize", "notifications/initialized", "tools/list"]);
+/** q1025-askcardport r10 (MAIN-RULING :16617 (1)): the engine's id of a tools/call on the connected-apps bridge, as Claude Code
+ *  stamps it (params._meta["claudecode/toolUseId"]), so the route's own mark of that call carries it. A string only, else none. */
+export function connectorCallId(path: string, body?: Record<string, unknown>): string | undefined {
+  if (path !== CONNECTOR_MOUNT || body?.method !== "tools/call") return undefined;
+  const id = ((body.params as { _meta?: Record<string, unknown> } | undefined)?._meta)?.["claudecode/toolUseId"];
+  return typeof id === "string" && id !== "" ? id : undefined;
+}
 
 /** The own tool an /api/internal call is (method, path, and the body where the route serves several tools). "" is not a tool
  *  (the proxy's own save of a long result); a route the table does not name is `route:<path>` (it marks, it is not held). */
@@ -135,6 +149,7 @@ export function ownToolOfRoute(method: string, path: string, body?: Record<strin
   // touches nothing and brings nothing in, so it is not a tool and never marks. Every cold Claude process lists the browser's
   // tools at startup (unified-browser tools/list): marking there made every first turn "outside tool" before its first command.
   if (method === "POST" && LISTING_RPC_MOUNTS.has(path) && body?.method === "tools/list") return "";
+  if (method === "POST" && path === CONNECTOR_MOUNT && typeof body?.method === "string" && CONNECTOR_MOUNT_RPCS.has(body.method)) return "";
   if (get && STATUS_GET_MOUNTS.has(path)) return "";
   // Catalog publication is authenticated discovery metadata, handled before
   // the own-tool gate. It neither invokes a tool nor releases its result.
@@ -187,6 +202,8 @@ export interface OwnCall {
   tool: string;
   /** NL-WIN-1018 D1: the JSON-RPC method of a POST on a listing mount (logged only, through ownSite) */
   rpc?: string;
+  /** r10: the engine's call id of a connected-apps tools/call (connectorCallId); the gate's mark carries it */
+  callId?: string;
   /** NOLIMITS section 1: No limits on a turn the owner started himself (index.ts ownLaneTurn) */
   lane: boolean;
   /** (c): the bot a roster tool names (bot-management targetBotId) */
@@ -247,13 +264,19 @@ export function ownPeerContentDelivered(threadId: string, shown: { origins: read
   if (shown.origins.length || shown.ranges.length) markTurnOutside(threadId, 'another bot', undefined, undefined, site);
 }
 
+/** Step (a) of the gate: the outside mark the call's tool carries. The own-write hold branch takes it too, for a phone_* call
+ *  held at Ask (MAIN-RULING :16855 (1)), so a phone read the owner allows marks the turn exactly as at Full. */
+export function ownToolMarkTurn(call: Pick<OwnCall, "threadId" | "tool" | "callId" | "rpc">): void {
+  const mark = ownToolMark(call.tool);
+  if (mark) markTurnOutside(call.threadId, mark, call.callId, undefined, ownSite(call.tool, call.rpc));
+}
+
 /** The one middleware step. Returns the refusal the route answers with, or null to let the route run. It records nothing:
  *  the keys of an off-lane write come from ownWritePlan (before the route) and ownWriteCommit (before the route can act). */
 export function ownToolGate(call: OwnCall): { refuse: string } | null {
   if (call.tool === "") return null;
   const before = turnOutsideRead(call.threadId);
-  const mark = ownToolMark(call.tool);
-  if (mark) markTurnOutside(call.threadId, mark, undefined, undefined, ownSite(call.tool, call.rpc));
+  ownToolMarkTurn(call);
   // Bot-management refusals remain synchronous and cannot be waived by level.
   const [decision, reason] = decide({ kind: 'tool', tool: call.tool }, {});
   if (decision === 'refuse') return { refuse: reason ?? 'This action is unavailable.' };
