@@ -53,18 +53,17 @@ const render = (platform: string, phase: string, bot: Record<string, unknown> = 
 describe("Windows Local control default ON: the copy stays true (MAIN-RULING 2026-11-27)", () => {
   beforeEach(() => { forced.phase = "checking"; forced.localOn = true; });
 
-  it("Windows: the Runs on card says Auto never uses this computer and shows no Auto consent row", () => {
+  // Flipped by MAIN-RULING n4:13486 B: Windows Auto reaches this computer (Local control on) behind the one-time card, as on macOS.
+  it("Windows: the Runs on card says Auto may use this computer, asks once, and shows the Auto consent row", () => {
     const html = render("win32", "unconfigured");
     expect(html).toContain("Runs on");
-    expect(html).toContain("Auto uses a cloud box when one is configured; otherwise computer use stays off.");
-    expect(html).not.toMatch(/otherwise this computer/);
-    expect(html).not.toContain("Using this computer on Auto");
+    expect(html).toContain("Auto uses a cloud box when one exists, otherwise this computer, and asks you once before it first uses this computer.");
+    expect(html).toContain("Using this computer on Auto");
   });
 
-  it("Windows with a VPS backend: Auto is the VPS or off, never this computer", () => {
+  it("Windows with a VPS backend: Auto is the VPS, otherwise this computer", () => {
     const html = render("win32", "unconfigured", {}, "vps");
-    expect(html).toContain("Auto reuses a ready VPS when one is configured; otherwise computer use stays off.");
-    expect(html).not.toMatch(/otherwise this computer/);
+    expect(html).toContain("Auto reuses a ready VPS when one exists, otherwise this computer, and asks you once before it first uses this computer.");
   });
 
   it("macOS keeps its one-time ask wording and consent row (unchanged)", () => {

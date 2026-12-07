@@ -1,5 +1,5 @@
 import "../../shared/win-hide-child-process.mjs";
-import {exitWithChildIoReceipt} from "../io-child-receipts.ts";
+import {exitEntryWithChildIoReceipt} from "../io-child-receipts.ts";
 import { createMcpCatalogWriter, guardHandle, type McpRequest } from "../mcp-listed.ts";
 import { NotModelRequest } from "../../shared/engine-transport.ts";
 import { proxyTransportLost, reserveProxyUpstream, terminalReasonWord } from "../proxy-turn-release.ts";
@@ -914,7 +914,11 @@ function main(): void {
       proxyTransportLost("remoteMcp", "handle");
     });
   });
-  input.on("close", () => void exitWithChildIoReceipt(0));
+  // Input closed and SIGTERM (the engine's turn-end process-group stop) leave by the same path, as computer-proxy.ts does: the
+  // final write receipt and exit 0, or the exit code a sealed refusal already set. process.on, never once: the io-proxy launcher forwards a second SIGTERM.
+  const inputClosed = () => void exitEntryWithChildIoReceipt();
+  input.on("close", inputClosed);
+  process.on("SIGTERM", inputClosed);
 }
 
 // The interleaving test imports the machine alone, by setting this mark first. Everything else runs the process.

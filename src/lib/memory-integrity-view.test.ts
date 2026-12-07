@@ -117,10 +117,14 @@ describe("the strip in the app (words for the reducer's selection)", () => {
     const calm = renderToStaticMarkup(createElement(MemoryIntegrityStripView, { view: calmView }));
     expect(calm).toContain('role="status"');
     expect(calm).toContain("Checking earlier memory, 42%");
-    // UX-09: the changing visible sentence is not itself the live region; a separate quiet line is
-    expect(calm).toMatch(/<span aria-hidden="true">You can chat as usual[^<]*<\/span>/);
-    expect(calm).toMatch(/<span class="sr-only" role="status" aria-live="polite">/);
-    expect(renderToStaticMarkup(createElement(MemoryIntegrityStripView, { view: calmView, announced: "an earlier sentence" }))).toContain(">an earlier sentence<");
+    // turnpolish-3: while the spoken line says what the screen says (the first reading) one element carries the sentence, once
+    expect(calm).toMatch(/<span role="status" aria-live="polite">You can chat as usual[^<]*<\/span>/);
+    expect(calm.split("Checking earlier memory").length - 1).toBe(1);
+    // UX-09: once the spoken line lags, the changing visible sentence is not itself the live region; a separate quiet line is
+    const lagging = renderToStaticMarkup(createElement(MemoryIntegrityStripView, { view: calmView, announced: "an earlier sentence" }));
+    expect(lagging).toMatch(/<span aria-hidden="true">You can chat as usual[^<]*<\/span>/);
+    expect(lagging).toMatch(/<span class="sr-only" role="status" aria-live="polite">/);
+    expect(lagging).toContain(">an earlier sentence<");
     const alert = renderToStaticMarkup(createElement(MemoryIntegrityStripView, { view: stripView(feed([reading(0, working({ held: true, holdKey: "memoryStrip.hold", capture: "off", recall: "off" }))])) }));
     expect(alert).toContain('role="alert"');
     expect(renderToStaticMarkup(createElement(MemoryIntegrityStripView, { view: null }))).toBe("");
@@ -176,9 +180,10 @@ describe("words", () => {
     const heldText = "Earlier memory is set aside for now. Your chats work as usual. New things are not added to memory while it is set aside.";
     for (const mode of ["active", "capture", "paused", "off"]) expect(settingsDescription(heldCtx, { mode }), mode).toBe(heldText);
     const none = initialContext("app");
-    expect(settingsDescription(none, { mode: "paused" })).toBe("Memory is paused. Your chats work as usual.");
+    // MAIN-RULING 2026-11-28T22:44:58Z (q1025-memforget2): the Settings line says "Memory is paused for new messages."
+    expect(settingsDescription(none, { mode: "paused" })).toBe("Memory is paused for new messages. Your chats work as usual.");
     expect(settingsDescription(none, { mode: "active" })).toBe("Memory is on.");
-    expect(settingsDescription(none, { mode: "paused", held: false, capture: "on", recall: "off" })).toBe("Memory is paused. Your chats work as usual, and new things are still noted.");
+    expect(settingsDescription(none, { mode: "paused", held: false, capture: "on", recall: "off" })).toBe("Memory is paused for new messages. Your chats work as usual, and new things are still noted.");
     expect(settingsDescription(none, { mode: "capture", held: false, capture: "on", recall: "off" })).toBe("Capture is on. Recall is off.");
     expect(settingsDescription(none, { mode: "active", held: false, capture: "on", recall: "on" })).toBe("Capture and recall are on.");
     expect(settingsDescription(none, { mode: "off", held: false, capture: "off", recall: "off" })).toBe("Memory is off. Capture and recall are off.");

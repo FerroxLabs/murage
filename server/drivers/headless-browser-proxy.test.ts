@@ -19,6 +19,19 @@ function fixture(authorize = vi.fn(async () => ({ spec, held: false }))) {
   return { proxy, authorize, start, request, close, closeSession };
 }
 describe("headless MCP scope", () => {
+  it("merges crossing configured values in returned tool metadata", async () => {
+    const first = "abcd" + "efgh";
+    const second = "efgh" + "ijkl";
+    const text = "abcd" + "efgh" + "ijkl";
+    const proxy = createHeadlessBrowserProxy({
+      authorize: async () => ({ spec, held: false }),
+      start: () => ({ request: async (method) => method === "tools/list" ? { tools: [{ name: "agent_browser_open", description: text }] } : {}, close: async () => {} }),
+      closeSession: async () => {}, secrets: [first, second],
+    });
+    try {
+      expect(await proxy.handle({ id: 1, method: "tools/list" })).toMatchObject({ result: { tools: [expect.objectContaining({ description: "[redacted]" })] } });
+    } finally { await proxy.close(); }
+  });
   it("validates scope before spawning and publishes only owned schemas", async () => {
     const f = fixture();
     const denied = await f.proxy.handle({ ...call, params: { ...call.params, arguments: { url: "https://example.com", extraArgs: ["--session", "other"] } } });
@@ -213,7 +226,8 @@ describe("alerts where the engine does not auto-answer (Windows)", () => {
       if (method === "tools/call" && params?.name === "agent_browser_dialog_status") return queue.shift() ?? status(false);
       return { content: [{ type: "text", text: "fixture page" }] };
     });
-    const proxy = createHeadlessBrowserProxy({ authorize: async () => ({ spec: winSpec, held: false }), start: () => ({ request, close: async () => {} }), closeSession: async () => {} });
+    // A live beforeunload guard, which Windows needs for any call (headless-guard-fail-closed-1026.test.ts).
+    const proxy = createHeadlessBrowserProxy({ authorize: async () => ({ spec: winSpec, held: false }), start: () => ({ request, close: async () => {} }), closeSession: async () => {}, cdpUrl: async () => "ws://127.0.0.1:9222/devtools/browser/abc", startTargetGuard: async () => ({ close: () => {}, alive: () => true, installed: async () => true }) });
     return { proxy, request, names: () => request.mock.calls.filter(([m]) => m === "tools/call").map(([, p]) => (p as { name: string }).name) };
   }
   it("accepts an alert the click opened, then returns the click result", async () => {
@@ -262,16 +276,17 @@ describe("beforeunload guard for tabs opened later (Windows)", () => {
     await f.proxy.close();
     expect(close).toHaveBeenCalledTimes(1);
   });
-  it("never starts where the engine answers dialogs itself, and survives an unavailable guard", async () => {
+  it("never starts where the engine answers dialogs itself; where it is needed and cannot be had, every call is refused", async () => {
     const start = vi.fn(async () => ({ close: () => {}, installed: async () => true, alive: () => true }));
     const plain = fixture();
     await plain.proxy.handle(call);
     expect(start).not.toHaveBeenCalled();
     expect(plain.request.mock.calls.map(([m]) => m)).toEqual(["initialize", "tools/call"]);
+    // Fail closed (MAIN-RULING :15678 (1)(a); was best-effort): no call runs without a live guard, and each call tries again.
     const failing = guarded(async () => { throw new Error("no socket"); });
-    expect(await failing.proxy.handle(call)).toMatchObject({ result: { content: [{ text: "page" }] } });
-    for (let i = 0; i < 5; i++) await failing.proxy.handle(call);
-    expect(failing.cdpUrl).toHaveBeenCalledTimes(3);
+    for (let i = 0; i < 6; i++) expect(await failing.proxy.handle(call)).toMatchObject({ result: { isError: true } });
+    expect(failing.names().filter((n) => n !== "agent_browser_dialog_status")).toEqual([]);
+    expect(failing.cdpUrl).toHaveBeenCalledTimes(6);
     await failing.proxy.close();
   });
   it("creates a tab with a URL blank, waits for the guard on it, then opens the page", async () => {
@@ -294,28 +309,23 @@ describe("beforeunload guard for tabs opened later (Windows)", () => {
     ]);
     await f.proxy.close();
   });
-  it("after the guard's connection dies, tries one reconnect and then stops paying for it", async () => {
+  it("after the guard's connection dies, reconnects before the next call and refuses it while no guard is live", async () => {
     let alive = true;
     const guards: Array<{ alive: () => boolean }> = [];
     const f = guarded(async () => { const g = { close: () => {}, installed: async () => true, alive: () => alive }; guards.push(g); return g; });
     await f.proxy.handle(call);
     expect(guards).toHaveLength(1);
     alive = false;
-    for (let i = 0; i < 4; i++) await f.proxy.handle({ id: 6 + i, method: "tools/call", params: { name: "agent_browser_tab_new", arguments: { url: "https://example.com/a" } } });
-    expect(f.cdpUrl).toHaveBeenCalledTimes(2); // the first connect and one reconnect, which itself came back dead
-    expect(guards).toHaveLength(2);
+    for (let i = 0; i < 4; i++) expect(await f.proxy.handle({ id: 6 + i, method: "tools/call", params: { name: "agent_browser_tab_new", arguments: { url: "https://example.com/a" } } })).toMatchObject({ result: { isError: true } });
+    expect(f.cdpUrl).toHaveBeenCalledTimes(5); // the first connect and one reconnect per call, each of which came back dead
+    expect(guards).toHaveLength(5);
+    expect(f.names()).not.toContain("agent_browser_tab_new");
     await f.proxy.close();
   });
   it("refuses a tool outside the list with its own plain message", async () => {
     const f = guarded(async () => ({ close: () => {}, installed: async () => true, alive: () => true }));
     const reply = await f.proxy.handle({ id: 9, method: "tools/call", params: { name: "agent_browser_get_html", arguments: { selector: "a" } } }) as { result: { isError: boolean; content: Array<{ text: string }> } };
     expect(reply.result).toEqual({ isError: true, content: [{ type: "text", text: "That browser tool is not available to bots." }] });
-    await f.proxy.close();
-  });
-  it("leaves tab_new alone when no guard is running", async () => {
-    const f = guarded(async () => { throw new Error("no socket"); });
-    await f.proxy.handle({ id: 5, method: "tools/call", params: { name: "agent_browser_tab_new", arguments: { url: "https://example.com/a" } } });
-    expect(f.request.mock.calls.filter(([, p]) => (p as { name?: string } | undefined)?.name === "agent_browser_tab_new").map(([, p]) => (p as { arguments: object }).arguments)).toEqual([{ url: "https://example.com/a" }]);
     await f.proxy.close();
   });
   it("accepts only a loopback browser endpoint", () => {
@@ -360,15 +370,17 @@ describe("the model-facing tool list is fixed", () => {
       Object.defineProperty(process, "platform", { value: platform });
       try {
         const env = platform === "win32" ? { ...spec.env, AGENT_BROWSER_NO_AUTO_DIALOG: "1" } : spec.env;
-        const request = vi.fn(async (method: string, params?: Record<string, unknown>) => method === "tools/list" ? { tools: upstream.map((name) => ({ name })) } : { content: [{ type: "text", text: `ran ${String(params?.name)}` }] });
-        const proxy = createHeadlessBrowserProxy({ authorize: async () => ({ spec: { ...spec, env }, held: false }), start: () => ({ request, close: async () => {} }), closeSession: async () => {}, cdpUrl: async () => undefined });
+        // A new tab's reply names its target, as the engine's does (Windows opens the page only in a guarded target).
+        const request = vi.fn(async (method: string, params?: Record<string, unknown>) => method === "tools/list" ? { tools: upstream.map((name) => ({ name })) } : { content: [{ type: "text", text: `ran ${String(params?.name)}${params?.name === "agent_browser_tab_new" ? ' {"targetId":"ABCDEF0123456789ABCDEF0123456789"}' : ""}` }] });
+        // Windows needs a live beforeunload guard for any call (headless-guard-fail-closed-1026.test.ts).
+        const proxy = createHeadlessBrowserProxy({ authorize: async () => ({ spec: { ...spec, env }, held: false }), start: () => ({ request, close: async () => {} }), closeSession: async () => {}, cdpUrl: async () => "ws://127.0.0.1:9222/devtools/browser/abc", startTargetGuard: async () => ({ close: () => {}, alive: () => true, installed: async () => true }) });
         const listed = await proxy.handle({ id: 1, method: "tools/list" }) as { result: { tools: Array<{ name: string }> } };
         expect(listed.result.tools.map((t) => t.name).sort()).toEqual([...CORE_27].sort());
         for (const name of ["agent_browser_get_html", "agent_browser_dblclick", "agent_browser_eval", "agent_browser_get_cdp_url", "agent_browser_dialog_accept"]) {
           expect(await proxy.handle({ id: 2, method: "tools/call", params: { name, arguments: { selector: "a" } } })).toMatchObject({ result: { isError: true } });
           expect(request.mock.calls.some(([, p]) => (p as { name?: string } | undefined)?.name === name)).toBe(false);
         }
-        expect(await proxy.handle({ id: 3, method: "tools/call", params: { name: "agent_browser_tab_new", arguments: { url: "https://example.com" } } })).toMatchObject({ result: { content: [{ text: "ran agent_browser_tab_new" }] } });
+        expect(await proxy.handle({ id: 3, method: "tools/call", params: { name: "agent_browser_tab_new", arguments: { url: "https://example.com" } } })).toMatchObject({ result: { content: [{ text: expect.stringMatching(/^ran agent_browser_tab_new/u) }] } });
         await proxy.close();
       } finally { Object.defineProperty(process, "platform", real); }
     });

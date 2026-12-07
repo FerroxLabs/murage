@@ -1,4 +1,3 @@
-import { syncMessageSearchRow } from "./message-search-index.ts";
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
@@ -112,8 +111,7 @@ describe("GET /api/search?view=chats", () => {
         const seed = (thread: string, id: string, at: number, forgotten = false) => {
           const text = `slice2-lease ${id}`;
           const message = { id, at, role: "user", kind: "text", text, ...(forgotten ? { withheldFromBots: "forgotten" } : {}) };
-          const result = db.prepare("INSERT INTO messages(thread_id,id,at,role,kind,text,json) VALUES(?,?,?,'user','text',?,?)").run(thread, id, at, text, JSON.stringify(message));
-          syncMessageSearchRow(db, Number(result.lastInsertRowid), text);
+          db.prepare("INSERT INTO messages(thread_id,id,at,role,kind,text,json) VALUES(?,?,?,'user','text',?,?)").run(thread, id, at, text, JSON.stringify(message));
           db.prepare("INSERT INTO thread_state(thread_id,active_leaf_id) VALUES(?,?) ON CONFLICT(thread_id) DO UPDATE SET active_leaf_id=excluded.active_leaf_id").run(thread, id);
           syncThreadSummary(db, thread);
         };
@@ -312,7 +310,7 @@ it("RULE paths 14 to 16 owner search keeps forgotten lines, excludes hidden tool
     const put=(id:string,kind:string,json:Record<string,unknown>)=>{
       const text=`rule-search ${id}`;
       const result=db.prepare('INSERT INTO messages(thread_id,id,at,role,kind,text,json) VALUES(?,?,?,?,?,?,?)').run(bot.threadId,id,Date.now(),'user',kind,text,JSON.stringify({id,at:Date.now(),role:'user',kind,text,...json}));
-      syncMessageSearchRow(db, Number(result.lastInsertRowid), text);
+      void result;
     };
     put('kept','text',{});put('forgotten','text',{withheldFromBots:'forgotten'});put('changed','text',{withheldFromBots:true});
     put('hidden','activity',{tool:{name:'rule-search hidden',ok:true}});

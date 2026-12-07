@@ -22,8 +22,6 @@ export const NOTICE_PRIORITY = {
   "call-budget": 25,
   update: 20,
   "update-stale": 10,
-  // One line, once: Murage's own HighLevel screen moved to Connected apps (HighLevelMovedNotice.tsx).
-  moved: 8,
   install: 5,
 } as const;
 export type NoticeId = keyof typeof NOTICE_PRIORITY;

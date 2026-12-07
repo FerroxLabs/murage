@@ -47,7 +47,7 @@ it.each([
   ["record tombstone", "INSERT INTO memory_tombstones(id,target_type,target_id,revision,epoch,reason,created_at) VALUES('tomb','record','record',1,0,'owner-forget',0)"],
   ["source deletion", "UPDATE memory_sources SET state='deleted' WHERE id='source'"],
   ["anchor change", "UPDATE messages SET json='{invalid' WHERE id='message'"],
-  ["pending window", "INSERT INTO memory_deny_pending_scope VALUES('s-room',0,1)"],
+  ["pending window", "INSERT INTO memory_deny_pending_scope(scope_id,since_lsn,revoke_id) VALUES('s-room',0,1)"],
 ])("%s invalidates the facts immediately, and rollback restores them", (_name, sql) => {
   const { db } = fixture();
   inEligibilityPass(db, () => {

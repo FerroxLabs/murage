@@ -10,7 +10,7 @@ import { markOwnerWordsKept, OWNER_WORDS_KEPT, RESTORE_FANOUT_HELD } from "./roo
 import { sendFingerprint } from "./send-idempotency.ts";
 import type { SendStore } from "./send-store.ts";
 
-export interface FencedFanoutLine { id: string; role: string; text?: string | null; replyToId?: string | null }
+export interface FencedFanoutLine { id: string; role: string; kind?: string; text?: string | null; replyToId?: string | null }
 
 /** Makes the restore-held chip of every fenced root that has none yet. Returns how many chips were made.
  * A root whose chip was made is recorded as kept, so a chip the owner dismissed is never made again. */
@@ -20,9 +20,13 @@ export function holdFencedFanouts(db: DatabaseSync, sends: SendStore, linesOf: (
     .all() as Array<{ id: string; group_id: string; thread: string; result_message_id: string | null; pin: string | null }>;
   let made = 0;
   for (const row of rows) {
-    // Only the thread's last line can be an unanswered message (the same test startup recovery always used).
-    const message = linesOf(row.thread).at(-1);
-    if (!message || message.id !== row.result_message_id || message.role !== "user" || !message.text) continue;
+    // fd-roomclose6-ARB S6: linesOf gives the rows from the thread's newest person line on (no row window). The owner line, found by its
+    // id, is unanswered when it is that line and nothing after it is a reply: a Murage notice its fan-out wrote may follow it.
+    const lines = linesOf(row.thread);
+    const at = lines.findIndex((line) => line.id === row.result_message_id);
+    const message = at < 0 ? undefined : lines[at];
+    if (!message || message.role !== "user" || !message.text) continue;
+    if (lines.slice(at + 1).some((line) => line.role === "user" || (line.kind ?? "text") === "text")) continue;
     try {
       sends.accept({
         kind: "group", ownerId: row.group_id, threadId: row.thread, text: message.text, status: "refused", notice: "refused", queueId: row.id,

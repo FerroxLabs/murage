@@ -317,18 +317,18 @@ export function changeProcedureEvent(db: DatabaseSync, event: Record<string, any
     if (settled === "undone") return { ok: true, eventId, undone: true };
     if (settled !== "kept") throw stillLanding();
   } else if (detail.undoState === "held") throw httpError("This changed since it was updated. Open its history to review the current version.", 409);
-  // The gate first: a hold (or a pass still going over earlier memory, for a change made before it began) refuses before anything is touched.
-  assertMemoryGate(db, "rollback-procedure", { eventId });
+  // The gate first: a hold refuses before anything is touched.
+  assertMemoryGate(db, "rollback-procedure");
   if (!landingHost) throw httpError("This learning item cannot be changed.", 409);
   const host = landingHost;
   // commit 1: the intent, durable before the text moves
   atomically(db, () => {
-    assertMemoryGate(db, "rollback-procedure", { eventId });
+    assertMemoryGate(db, "rollback-procedure");
     patchDetail(db, eventId, { undoState: "undoing" });
     db.prepare("INSERT OR REPLACE INTO memory_scope_bindings VALUES(?,?,'system',?,0,'granted',?)").run(`${OUTBOX_PREFIX}${eventId}`, String(event.scope_id), OUTBOX_SUBJECT, JSON.stringify({ eventId, at: now }));
   });
   let thrown: unknown, result: { ok: boolean } | undefined;
-  try { assertMemoryGate(db, "rollback-procedure", { eventId }); result = host.rollback(detail); } catch (error) { thrown = error; }
+  try { assertMemoryGate(db, "rollback-procedure"); result = host.rollback(detail); } catch (error) { thrown = error; }
   if (!thrown && result?.ok === true) {
     try { atomically(db, () => finishUndo(db, event, now)); return { ok: true, eventId, undone: true }; } catch (error) { thrown = error; }
   }
@@ -487,7 +487,7 @@ const pending = (db: DatabaseSync, botId: string, id: string, expectedVersion: n
 export function applyProcedureSuggestion(db: DatabaseSync, input: { botId: string; id: string; expectedVersion: number; proposedHash?: string; now?: number }): ProcedureSuggestionView {
   const now = input.now ?? Date.now();
   requireOwnTransaction(db);
-  // The gate first, before the card is even read: nothing below can publish while memory is held or still being gone over.
+  // The gate first, before the card is even read: nothing below can publish while memory is held.
   assertMemoryGate(db, "publish-procedure");
   // A change this card left half done by an earlier failure is settled before another is started.
   const left = readRow(db, input.id);
@@ -515,7 +515,7 @@ export function applyProcedureSuggestion(db: DatabaseSync, input: { botId: strin
     try {
       if (edited) host.publishEdited(row.snapshot!, text, receiptId);
       else host.publishEvaluated(row.snapshot!, row.receipt!);
-    } catch (error) { if ((error as { code?: string }).code === "MEMORY_HELD" || (error as { code?: string }).code === "MEMORY_PENDING") throw error; throw stale(); }
+    } catch (error) { if ((error as { code?: string }).code === "MEMORY_HELD") throw error; throw stale(); }
     // commit 2: it landed
     const landed = host.describe(row.snapshot!, text, receiptId, row.beforeSha256, row.label);
     atomically(db, () => settleAppliedChange(db, ledgerId, landed.afterRevision, now));

@@ -4,13 +4,16 @@ import { sanitizeDisplayTextUnit } from '../transcript-page.ts';
 import {skillSettlementWork,installSkillSettlementWork} from '../skill-settlement-work.ts';
 import { automaticSettlement, UNCONFIRMED_SKILL_SWITCH, type Settlement } from '../skill-switch-settlement.ts';
 import { approveTextExecWipeOnce } from '../drivers/murage-exec-wipe.ts';
-import { wipeBreaker, nativeEffectsWipe, nativeWipeBreaker, wipeCheckFault } from '../wipe-breaker.ts';
+import { nativeEffectsWipe, nativeWipeBreaker, wipeCheckFault } from '../wipe-breaker.ts';
+import { noLimitsWipe } from '../no-limits-wipe.ts';
 import { degradedWipeContext, wipeContextFor, wipeEnvironment } from '../wipe/context.ts';
+import { sessionScriptContext } from '../no-limits-wipe-scripts.ts';
 import { completeDecisionGeneration, installGenerationRetirement } from "./generation-retirement.ts";
 import { turnSucceeded } from "../turn-outcome.ts";
 import {explicitNoLimits} from '../permission-inheritance.ts';
 import { captureWipeInput } from './wipe-input.ts';
 import { CHANNEL_MESSAGES_OFF, noLimitsAppliesTo, type NoLimitsOrigin } from '../no-limits-origin.ts';
+import { continuationInitiator, providerPermissionForLevel, turnSteer } from '../turn-policy.ts';
 import { appendDecision } from '../decision-log.ts';
 import { cardAuditSummary } from '../approval-text.ts';
 import { DATA_DIR } from '../config.ts';
@@ -84,10 +87,16 @@ function shedCompletedRequests():void {
 }
 
 interface Authority {explicitNoLimits?:boolean;noLimitsOrigin?:NoLimitsOrigin;fullAccessChannelMessages?:boolean;actor:T.Registration['actor'];level:T.Registration['level'];botId:string;generation:string;provenance?:T.TurnProvenance}
-interface Entry {approvalIndexId?:string;undeliveredStop?:'pending'|'landed'|'rejected'|'terminal';endedFailed?:boolean;replyTooLargeShown?:boolean;wipeUnknownReleaseUsed?:string;execWipeCreditIssued?:boolean;permissionReplyHold?:string;featureOffNoted?:boolean;wipeReleaseHash?:string;originalOperationHash?:string;releaseRefused?:boolean;successfulRelease?:boolean;releaseUpdatedInput?:T.ApprovalAnswer['updatedInput'];exact?:ExtractedOperation;initialInspection?:ReleaseInspection;releaseApproval?:T.ApprovalRef;handle:T.RequestHandle;registration:T.Registration;authority:Authority;threadId:string;requestId:string;created:number;conflict:boolean;fault?:'reader'|'deny'|'identity'|'overflow';outcome?:T.Outcome;base?:T.BaseVerdictFn;baseValue?:Readonly<ReturnType<T.BaseVerdictFn>>;ref?:T.ApprovalRef;row?:records.RecordRow;attached?:T.QueueAttachment;delivery?:Promise<void>;deliveryStarted?:boolean;execution?:Promise<any>;executionResult?:T.ServiceExecution<any>;executionStarted?:boolean;cancelled?:boolean;cancellation?:'cancelled'|'expired'|'superseded';approvalDeliveryFailed?:boolean;executionCall?:T.ServiceCall;terminal?:boolean;receiptDelivery?:T.DeliveryState;receiptAnswer?:T.ApprovalAnswer}
+interface Entry {approvalIndexId?:string;undeliveredStop?:'pending'|'landed'|'rejected'|'terminal';endedFailed?:boolean;replyTooLargeShown?:boolean;wipeUnknownReleaseUsed?:string;execWipeCreditIssued?:boolean;permissionReplyHold?:string;featureOffNoted?:boolean;refusalFinalized?:boolean;wipeReleaseHash?:string;originalOperationHash?:string;releaseRefused?:boolean;successfulRelease?:boolean;releaseUpdatedInput?:T.ApprovalAnswer['updatedInput'];exact?:ExtractedOperation;initialInspection?:ReleaseInspection;releaseApproval?:T.ApprovalRef;handle:T.RequestHandle;registration:T.Registration;authority:Authority;threadId:string;requestId:string;created:number;conflict:boolean;fault?:'reader'|'deny'|'identity'|'overflow';outcome?:T.Outcome;base?:T.BaseVerdictFn;baseValue?:Readonly<ReturnType<T.BaseVerdictFn>>;ref?:T.ApprovalRef;row?:records.RecordRow;attached?:T.QueueAttachment;delivery?:Promise<void>;deliveryStarted?:boolean;execution?:Promise<any>;executionResult?:T.ServiceExecution<any>;executionStarted?:boolean;cancelled?:boolean;cancellation?:'cancelled'|'expired'|'superseded';approvalDeliveryFailed?:boolean;executionCall?:T.ServiceCall;terminal?:boolean;receiptDelivery?:T.DeliveryState;receiptAnswer?:T.ApprovalAnswer}
 function observe(e:T.DecisionObservation){for(const fn of observers)try{fn(freeze(e));}catch{}}
 function safely<V>(read:()=>V,fallback:V):V {try{return read();}catch{return fallback;}}
 function requiredHost(){if(!host)throw new Error('decision-host-missing');return host;}
+function channelTurnRestricted(botId:string,p:Pick<T.TurnProvenance,'initiator'|'channelMessagesRevision'>):boolean {
+ return p.initiator.k==='owner-channel-dm'&&safely(()=>{
+  const bot=host?.store.bot(botId);
+  return bot?.fullAccessChannelMessages===false||(bot?.channelMessagesRevision??0)!==(p.channelMessagesRevision??0);
+ },true);
+}
 function authority(threadId:string,botId?:string,generation?:string):Authority {
  const g=safely(()=>reader?.turnGenerationFor(threadId),undefined),live=safely(()=>reader?.live(threadId),undefined),p=g?safely(()=>reader?.provenance(g),undefined):undefined;
  const a:Authority={actor:'unproven',level:'ask',botId:live?.botId??botId??'',generation:g??generation??'',provenance:p?freeze(boundedProjection(p)):undefined};
@@ -99,7 +108,7 @@ function authority(threadId:string,botId?:string,generation?:string):Authority {
  const ownerTurn=kind==='owner-typed'||kind==='owner-channel-dm';
  const recovered=!live&&ownerTurn?safely(()=>reader?.ownerThread?.(threadId),undefined):undefined;
  if(recovered&&p.botId===recovered.botId&&p.principal===recovered.principal){
-  const candidate={...a,actor:'owner' as const,level:recovered.level,botId:recovered.botId,noLimitsOrigin:kind==='owner-channel-dm'?'owner-channel' as const:'owner' as const,fullAccessChannelMessages:recovered.fullAccessChannelMessages};
+  const candidate={...a,actor:'owner' as const,level:recovered.level,botId:recovered.botId,noLimitsOrigin:kind==='owner-channel-dm'?'owner-channel' as const:'owner' as const,fullAccessChannelMessages:channelTurnRestricted(recovered.botId,p)?false:recovered.fullAccessChannelMessages};
   if(ownerEligible(candidate))return candidate;
  }
  if(!live||!p||g!==p.generation||p.threadId!==threadId||p.botId!==live.botId||p.principal!==live.principal||(generation&&generation!==g)||(botId&&botId!==live.botId))return a;
@@ -109,8 +118,8 @@ function authority(threadId:string,botId?:string,generation?:string):Authority {
  if(live.owner!==true)return a;
  a.level=live.level;
  const k=p.initiator.k;
- if(!['owner-typed','owner-channel-dm','routine-run','routine-wake','project-room-routine','routine-peer','webhook','other-human','guest','delegation','peer'].includes(k)){a.level='ask';return a;}
- a.fullAccessChannelMessages=live.fullAccessChannelMessages;
+ if(!['owner-typed','owner-channel-dm','routine-run','routine-wake','project-room-routine','routine-peer','webhook','other-human','guest','delegation','peer','murage'].includes(k)){a.level='ask';return a;}
+ a.fullAccessChannelMessages=channelTurnRestricted(live.botId,p)?false:live.fullAccessChannelMessages;
  // MM-2: explicit guest/human provenance cannot inherit an unattended owner's No limits authority.
  a.noLimitsOrigin=k==='guest'?'guest':k==='other-human'?'other-human':k==='webhook'?'webhook':k==='peer'||k==='delegation'?'unattended':!live.owner||!p.roomOwnerOnly?'other-human':k==='owner-channel-dm'?'owner-channel':'unattended';
  a.explicitNoLimits=explicitNoLimits(host?.store.bot(live.botId)??{});
@@ -120,7 +129,7 @@ function authority(threadId:string,botId?:string,generation?:string):Authority {
   if(!r||r.sourceRunId!==i.sourceRunId||r.sourceBotId!==i.sourceBotId||r.recipientGeneration!==g||i.recipientGeneration!==g||!r.owner){a.noLimitsOrigin='unproven';a.level='ask';return a;}
   a.actor=p.roomOwnerOnly?'owner-routine':'other';
   if(a.actor==='owner-routine'){a.noLimitsOrigin='routine';a.level=ownerRoutineLevel(live.level,live.level,!!host?.store.bot(live.botId)?.draftOnly);}
- }else if(k==='owner-typed'||k==='owner-channel-dm')a.actor=live.owner&&p.roomOwnerOnly&&(k!=='owner-channel-dm'||live.fullAccessChannelMessages!==false)?'owner':'other';
+ }else if(k==='owner-typed'||k==='owner-channel-dm')a.actor=live.owner&&p.roomOwnerOnly&&(k!=='owner-channel-dm'||a.fullAccessChannelMessages!==false)?'owner':'other';
  else a.actor='other';
  if(a.actor==='owner'&&k==='owner-typed')a.noLimitsOrigin='owner';
  return a;
@@ -209,6 +218,7 @@ function describeNoLimits(input:T.RequestSnapshot|T.ServiceCall,threadId:string,
  let context=degradedWipeContext({},botId);
  try{context=wipeContextFor(threadId,botId);}catch{}
  try{context={...context,...host?.executionContext?.(threadId,botId)};}catch{context={...context,degraded:true};}
+ context={...context,...sessionScriptContext(threadId)};
  if(raw===null)return unread();
  // The entire received input is available even when provider metadata says
  // truncated. Presentation limits and native-effect extraction are irrelevant
@@ -233,7 +243,7 @@ function describeNoLimits(input:T.RequestSnapshot|T.ServiceCall,threadId:string,
    const ctx={...context,cwd:operation.cwd??context.cwd,cwdOpaque:operation.cwdInvalid,env:commandEnv};
    let hit;
    try{hit=operation.kind==='native'?(operation.effects.length?nativeEffectsWipe(operation.effects,ctx):nativeWipeBreaker(operation.rawTool??source.tool,operation.rawInput??source.input,ctx))
-    :wipeBreaker(operation.text,{...ctx,...(operation.kind==='code'?{lang:operation.lang}:{dialect:operation.dialect})});}
+    :noLimitsWipe(operation.text,{...ctx,...(operation.kind==='code'?{lang:operation.lang}:{dialect:operation.dialect})});}
    catch{hit=wipeCheckFault();}
    const additional:T.ActionEvidence={...inspected,deletes:hit?[{path:({'delete-root':'root','delete-home':'home','delete-system-folder':'system','disk-erase':'disk'} as Record<string,string>)[hit.rule]??hit.rule,op:'delete',note:hit.what}]:[]};
    const deletes=additional.deletes.filter(row=>!inspected.deletes.some(prior=>prior.path===row.path&&prior.op===row.op));
@@ -327,8 +337,26 @@ function hostDeclineBlocksRelease(botId:string,allTargets:readonly T.DenyTarget[
  catch { return true; }
 }
 function featureOffMessage(e:Entry):string|undefined {
- if(e.authority.fullAccessChannelMessages===false&&e.authority.noLimitsOrigin==='owner-channel')return CHANNEL_MESSAGES_OFF;
+ const a=e.authority;
+ if((a.noLimitsOrigin==='owner-channel'&&a.fullAccessChannelMessages===false)||(a.provenance&&channelTurnRestricted(a.botId,a.provenance)))return CHANNEL_MESSAGES_OFF;
  return host?.featureOff?.(e.threadId,e.authority.botId,e.registration.action.tool);
+}
+function engineEdgeOutcome(e:Entry):T.Outcome|undefined {
+ const r=e.registration;
+ if(r.source.kind!=='engine'||isQuestion(r))return;
+ try {
+  const edge=host?.engineEdge?.(r);
+  if(!edge)return;
+  const wipes=wipeEvidence(r.action);
+  if(wipes.length)return approval(e,'wipe',wipes);
+  if(edge.kind==='refuse'){
+   // STOP-VS-REFUSAL: only a receipt already confirmed at the freeze suppresses the row.
+   e.refusalFinalized=host?.stopConfirmed?.(e.authority.generation)===true;
+   return edge;
+  }
+  e.baseValue=freeze(boundedProjection(edge.verdict));
+  return approval(e,'base',[]);
+ }catch{return {kind:'refuse',message:REFUSAL};}
 }
 export function decide(handle:T.RequestHandle,base:T.BaseVerdictFn):T.Outcome {
  const e=entry(handle);e.base=base;
@@ -359,14 +387,16 @@ export function decide(handle:T.RequestHandle,base:T.BaseVerdictFn):T.Outcome {
   const wipes=wipeEvidence(r.action);
   if(wipes.length)outcome=approval(e,'wipe',wipes);
   else if(isQuestion(r))outcome=approval(e,'question',[]);
-  else outcome={kind:'run'};
+  else outcome=engineEdgeOutcome(e)??{kind:'run'};
  }else if(r.actor==='unproven'){
   // Excluded origins retain their existing deny and catastrophe evidence.
   if(r.deny.length)outcome=approval(e,'deny',r.deny);
   else if(wipeEvidence(r.action).length)outcome=approval(e,'wipe',wipeEvidence(r.action));
-  else outcome=(e.fault==='reader'||e.fault==='deny')?approval(e,'base',[]):baseVerdict(e).approve!==null?{kind:'run'}:approval(e,'base',[]);
+  else outcome=engineEdgeOutcome(e)??((e.fault==='reader'||e.fault==='deny')?approval(e,'base',[]):baseVerdict(e).approve!==null?{kind:'run'}:approval(e,'base',[]));
  }else { // BASE is actor-first, including all non-owner No-limits faults.
-  const b=baseVerdict(e);outcome=(e.fault==='reader'||e.fault==='deny')?approval(e,'base',[]):b.approve!==null?{kind:'run'}:approval(e,'base',[]);
+  const edge=engineEdgeOutcome(e);
+  if(edge)outcome=edge;
+  else {const b=baseVerdict(e);outcome=(e.fault==='reader'||e.fault==='deny')?approval(e,'base',[]):b.approve!==null?{kind:'run'}:approval(e,'base',[]);}
  }
  e.outcome=freeze(outcome);observe({type:'decided',requestKey:r.key,kind:outcome.kind,...(owner(e)&&outcome.kind==='run'?{ownerAuthority:r.ownerAuthority,ownerTargets:r.action.ownerTargets??r.action.targets}:{}),...('ref'in outcome?{approvalId:outcome.ref.approvalId}:{})});return outcome;
 }
@@ -423,7 +453,7 @@ function approval(e:Entry,why:T.ApprovalRecordView['why'],items:readonly T.Evide
  }
  if(why==='wipe'&&owner(e))action={...action,options:['Run',"Don't"],held:items[0]?.span??'This would wipe a protected root. Run it anyway?'};
  action={...action,approvalId:id,requestRef:e.requestId};const actionHash=hash(actionProjection(action));action.actionHash=actionHash;
- e.row={id,source_kind:r.source.kind,service:r.source.kind==='service'?r.source.service:null,thread_id:e.threadId,request_key:r.key,request_id:e.requestId,bot_id:e.authority.botId,generation:e.authority.generation,actor_kind:r.actor,actor_via:e.authority.provenance?.initiator.k??'unproven',level:r.level,why,evidence:JSON.stringify({items,action,...(r.ownerAuthority?{ownerAuthority:r.ownerAuthority}:{}),...(e.exact&&e.exact.kind!=='incomplete'&&e.initialInspection?{releaseEvidence:{operationHash:e.exact.operationHash,inspection:e.initialInspection}}:{}),initiator:e.authority.provenance?.initiator??{k:'other-human'},target:r.snapshot?targetOf(r.snapshot):undefined,epoch:r.source.kind==='service'?r.source.call.approval?.epoch:undefined}),registration_hash:r.registrationHash,deny_rev:JSON.stringify(r.denyRev),input_hash:r.inputHash,action_hash:actionHash,presented_action:null,chat_message_id:message,queue_kind:priorRow?.queue_kind??null,queue_ref:priorRow?.queue_ref??null,state:'open',answer:null,answer_id:null,delivery:'none',created_at:Date.now(),settled_at:null};
+ e.row={id,source_kind:r.source.kind,service:r.source.kind==='service'?r.source.service:null,thread_id:e.threadId,request_key:r.key,request_id:e.requestId,bot_id:e.authority.botId,generation:e.authority.generation,actor_kind:r.actor,actor_via:e.authority.provenance?.initiator.k??'unproven',level:r.level,why,evidence:JSON.stringify({items,action,...(r.ownerAuthority?{ownerAuthority:r.ownerAuthority}:{}),...(e.exact&&e.exact.kind!=='incomplete'&&e.initialInspection?{releaseEvidence:{operationHash:e.exact.operationHash,inspection:e.initialInspection}}:{}),initiator:e.authority.provenance?.initiator??{k:'other-human'},channelMessagesRevision:e.authority.provenance?.channelMessagesRevision,target:r.snapshot?targetOf(r.snapshot):undefined,epoch:r.source.kind==='service'?r.source.call.approval?.epoch:undefined}),registration_hash:r.registrationHash,deny_rev:JSON.stringify(r.denyRev),input_hash:r.inputHash,action_hash:actionHash,presented_action:null,chat_message_id:message,queue_kind:priorRow?.queue_kind??null,queue_ref:priorRow?.queue_ref??null,state:'open',answer:null,answer_id:null,delivery:'none',created_at:Date.now(),settled_at:null};
  indexApprovalEntry(id,e);e.ref??=refFor(id);
  }
  return {kind:why==='question'?'question':'card',ref:e.ref!};
@@ -457,7 +487,7 @@ export async function presentApproval(ref:T.ApprovalRef,view:T.ApprovalView):Pro
     if(!queueCallMatches(e,item,e.registration.inputHash))throw new Error('queue-action-mismatch');
     if(next.kind==='run')await recoverQueueRun(q,item,e,persisted);else if(persisted)await settle(ref,'cancelled');else await withDeadline(q.cancel(item,'unverifiable'),5000);
    }
-   e.terminal=true;if(next.kind==='refuse')requiredHost().store.appendMessage(e.threadId,{role:'bot',kind:'text',text:next.message.slice(0,160)});
+   e.terminal=true;if(next.kind==='refuse')publishRefusal(e,next);
    return;
   }if(next.ref.approvalId!==ref.approvalId)throw new Error('approval-superseded');row=records.readRecord(database(),ref.approvalId)??e.row!;}
  if(row.source_kind==='service'&&!row.queue_kind)throw new Error('queue-must-be-attached');
@@ -508,6 +538,15 @@ function projection(row:records.RecordRow):T.ApprovalRecordView{
 export function readApproval(id:string):T.ApprovalRecordView|undefined{const row=records.readRecord(database(),id);return row?projection(row):undefined;}
 export function openApprovals(threadId?:string):readonly T.ApprovalRecordView[]{return freeze(records.openRecords(database(),threadId).map(projection));}
 export function lookupApproval(threadId:string,messageId:string):T.ApprovalRecordView|undefined{const r=records.lookupRecord(database(),threadId,messageId);return r?projection(r):undefined;}
+export function lookupApprovalContinuation(threadId:string,botId:string,messageId:string):T.Initiator|undefined{
+ const row=records.lookupRecord(database(),threadId,messageId);
+ if(!row||row.bot_id!==botId)return;
+ return safely(()=>{
+  const facts:Pick<T.TurnProvenance,'initiator'|'channelMessagesRevision'>=JSON.parse(row.evidence);
+  const actor=!row.generation||channelTurnRestricted(botId,facts)?'other':row.actor_kind as T.Registration['actor'];
+  return continuationInitiator({actor,initiator:facts.initiator});
+ },{k:'other-human'});
+}
 function patchTerminal(row:records.RecordRow,label:string,answer?:T.ApprovalAnswer){
  if(row.queue_kind && row.state!=='open')afterCommit(()=>host?.recoveredAttention?.close(row.thread_id,row.id));
  // These producers expose canonical terminal values to continuation readers.
@@ -686,11 +725,36 @@ function patchRetry(row:records.RecordRow,value?:'offered'|'sending'):void{
 }
 function settleFailed(id:string,e:Entry|undefined):void{
  const row=records.readRecord(database(),id);if(!row)return;
- if(retryable(row,e)){patchRetry(row,'offered');return;}
+ if(retryable(row,e)){patchRetry(row,'offered');boundOffer(row.id,e);return;}
  endFailed(row,e);
+}
+/** 1024 hygiene: a Send again offer nobody takes does not stay open for ever. After RETRY_OFFER_MS the card ends as a failed card
+ * (endFailed, the one terminal path) unless the offer was already taken or ended; a sent retry or an ended record is left alone. */
+const RETRY_OFFER_MS=10*60_000;
+const offerTimers=new Map<string,ReturnType<typeof setTimeout>>();
+function boundOffer(id:string,e:Entry|undefined):void{
+ clearTimeout(offerTimers.get(id));
+ const answerId=records.readRecord(database(),id)?.answer_id;
+ const timer=setTimeout(()=>{
+  offerTimers.delete(id);
+  void (async()=>{
+   try{
+    const row=records.readRecord(database(),id);if(!row||row.delivery!=='failed'||row.state!=='answered'||row.answer_id!==answerId||endedRecords.has(id))return;
+    const m=requiredHost().store.messageById(row.thread_id,row.chat_message_id,{buildIndex:false});if(m?.card?.deliveryRetry!=='offered')return;
+    // Same close as a refused retry (retryWork): the ask may still be live, and a card nobody can answer must not leave it waiting.
+    const target=e?.registration.snapshot?targetOf(e.registration.snapshot):undefined;
+    const stop=!!e&&!!target&&!e.cancelled&&safely(()=>transport?.canRedeliver?.(target)===true,false);
+    // The stop never depends on the card writes: a refused write must not leave the ask waiting on a closed card.
+    try{endFailed(row,e);}finally{if(stop)await stopAttempt(e!,target!);}
+   }catch{/* the host or database is gone: nothing left to close */}
+  })();
+ },RETRY_OFFER_MS);
+ timer.unref?.();
+ offerTimers.set(id,timer);
 }
 /** The only terminal transition of a failed engine card, idempotent per record: read-only card, one text row, attention settled. */
 function endFailed(row:records.RecordRow,e:Entry|undefined):void{
+ clearTimeout(offerTimers.get(row.id));offerTimers.delete(row.id);
  if(e)e.endedFailed=true;
  if(endedRecords.has(row.id))return;endedRecords.add(row.id);
  if(endedRecords.size>4096)endedRecords.delete(endedRecords.values().next().value!);
@@ -781,8 +845,14 @@ export async function deliverRequest(handle:T.RequestHandle):Promise<void>{
  const e=entry(handle);if(e.registration.source.kind!=='engine')throw new Error('engine-request-required');if(e.delivery)return e.delivery;
  const outcome=refresh(e);if(outcome.kind==='card'||outcome.kind==='question'){try{await presentApproval(outcome.ref,requiredHost().view(e.registration));return;}catch{e.outcome={kind:'refuse',message:REFUSAL};if(!e.delivery)e.delivery=send(undefined,e,{behavior:'deny',message:REFUSAL});await e.delivery;return;}}
  const work=send(undefined,e,{behavior:outcome.kind==='run'?'allow':'deny',...(outcome.kind==='refuse'?{message:outcome.message}:{})});e.delivery=work;
- if(outcome.kind==='refuse'){if(featureOffMessage(e)===outcome.message)explainFeatureOff(e,outcome);else requiredHost().store.appendMessage(e.threadId,{role:'bot',kind:'text',text:outcome.message.slice(0,160)});}
+ if(outcome.kind==='refuse')publishRefusal(e,outcome);
  return work.finally(()=>{if(e.outcome?.kind==='card'||e.outcome?.kind==='question')e.delivery=undefined;});
+}
+function publishRefusal(e:Entry,outcome:Extract<T.Outcome,{kind:'refuse'}>):void {
+ if(e.refusalFinalized)return;
+ if(featureOffMessage(e)===outcome.message)explainFeatureOff(e,outcome);
+ else requiredHost().store.appendMessage(e.threadId,{role:'bot',kind:'text',text:outcome.message.slice(0,160)});
+ e.refusalFinalized=true;
 }
 function explainFeatureOff(e:Entry,o:T.Outcome):void {
  if(o.kind!=='refuse'||e.featureOffNoted||featureOffMessage(e)!==o.message)return;
@@ -864,9 +934,7 @@ async function retireRequests(scope:T.RequestCancellation,state:'cancelled'|'exp
 export function initiatorKindFor(generation:string):T.TurnProvenance|undefined{return reader?.provenance(generation);}
 export function readTurnPolicy(identity:T.TurnIdentity):T.TurnPolicy|undefined{
  const a=authority(identity.threadId,undefined,identity.generation);if(a.generation!==identity.generation)return;
- const noLimits=ownerEligible(a);
- const permission=a.level==='ask'?{routeAsks:true as const,askLevel:true as const}:a.level==='auto'?{routeAsks:true as const}:{stopLine:true as const,...(noLimits?{noLimits:true as const}:{})};
- return freeze({actor:a.actor,level:a.level,permission});
+ return freeze({actor:a.actor,level:a.level,steer:turnSteer(a.actor),permission:providerPermissionForLevel(a.level,ownerEligible(a))});
 }
 function questionProgress(row:records.RecordRow):T.ApprovalAnswer['answers'] {if(!row.answer||row.answer_id)return [];try{return JSON.parse(row.answer).answers??[];}catch{return [];}}
 function questionText(row:records.RecordRow,n:number,total=n):string{
@@ -890,8 +958,16 @@ export async function relistQuestions(threadId:string):Promise<void>{const rows=
   // earlier build stored as a text row is listed again.
   if(requiredHost().store.messageById(threadId,rows[i].chat_message_id,{buildIndex:false})?.card)continue;
   requiredHost().store.appendMessage(threadId,{role:'bot',kind:'text',text:questionText(rows[i],i+1,rows.length)});}}
-export async function saveContinuation(key:T.ContinuationKey,parent:T.TurnIdentity):Promise<void>{const a=authority(parent.threadId,key.botId,parent.generation);if(parent.threadId!==key.threadId||a.actor==='unproven'||!a.provenance)throw new Error('unproven-continuation');records.saveContinuationRecord(database(),canonical(key),canonical({level:a.level,actor:a.actor,initiator:a.provenance.initiator,principal:a.provenance.principal,roomOwnerOnly:a.provenance.roomOwnerOnly}));}
-export function readContinuation(key:T.ContinuationKey):T.ContinuationProvenance|undefined{const value=records.readContinuationRecord(database(),canonical(key));return value?freeze(JSON.parse(value)):undefined;}
+export async function saveContinuation(key:T.ContinuationKey,parent:T.TurnIdentity):Promise<void>{const a=authority(parent.threadId,key.botId,parent.generation);if(parent.threadId!==key.threadId||a.actor==='unproven'||!a.provenance)throw new Error('unproven-continuation');records.saveContinuationRecord(database(),canonical(key),canonical({level:a.level,actor:a.actor,initiator:a.provenance.initiator,principal:a.provenance.principal,roomOwnerOnly:a.provenance.roomOwnerOnly,parentGeneration:parent.generation,...(a.provenance.channelMessagesRevision!==undefined?{channelMessagesRevision:a.provenance.channelMessagesRevision}:{})}));}
+export function readContinuation(key:T.ContinuationKey):T.ContinuationProvenance|undefined{
+ return safely(()=>{
+  const value=records.readContinuationRecord(database(),canonical(key));if(!value)return;
+  const {parentGeneration,...saved}:T.ContinuationProvenance&{parentGeneration?:string}=JSON.parse(value);
+  const actor=turnSteer(saved.actor)==='owner'&&(typeof parentGeneration!=='string'||!parentGeneration||channelTurnRestricted(key.botId,saved))?'other':saved.actor;
+  // Keep a routine's source identity for callers that revalidate the run.
+  return freeze({...saved,actor,initiator:'sourceRunId' in saved.initiator?saved.initiator:continuationInitiator({actor,initiator:saved.initiator})});
+ },undefined);
+}
 export async function deleteContinuation(key:T.ContinuationKey):Promise<void>{records.deleteContinuationRecord(database(),canonical(key));}
 const settlementYield=()=>new Promise<void>(resolve=>setImmediate(resolve));
 async function* queueRecoveryItems(q:T.QueueRecoverySource):AsyncGenerator<T.PendingQueueApproval>{
@@ -1202,6 +1278,7 @@ function entryRelease(e:Entry,answer:T.ApprovalAnswer,approved?:T.ApprovalRef):R
 }
 function checkEntryRelease(e:Entry,answer:T.ApprovalAnswer,approved?:T.ApprovalRef):Exclude<T.Outcome,{kind:'run'}>|undefined {
  if(e.cancelled||hostDeclineBlocksRelease(e.authority.botId,e.registration.action.targets))return {kind:'refuse',message:REFUSAL};
+ if(e.authority.provenance&&channelTurnRestricted(e.authority.botId,e.authority.provenance))return {kind:'refuse',message:CHANNEL_MESSAGES_OFF};
  if(e.permissionReplyHold&&!ownerEligible(authority(e.threadId,e.authority.botId,e.authority.generation))&&answer.behavior==='allow'&&e.outcome?.kind==='card')return e.outcome;
  if(approved&&!issuedRef(approved)&&e.outcome?.kind==='card')return e.outcome;
  // The owner's current No limits posture has one final check: fresh visible

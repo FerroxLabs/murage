@@ -17,32 +17,32 @@ import {
 const PINNED_ASSETS = {
   "darwin-arm64": {
     name: "cloudflared-darwin-arm64.tgz",
-    sha256: "1165d14b6f6360a3b8c283d7d1100024d6ec7cd9bc9e32519e96150645f3ec55",
-    binarySha256: "f249139e0541fa589c987397d867cc16c83ab1236d31eb6782f2e4552ee9cf80",
+    sha256: "f6d58eeec91ad1ec5fd1f7e4a587303772929b2625be5d24068033851c36ff55",
+    binarySha256: "8654fbdc9057f3e13e95f7892f417f8643113bee1b91ee2388fd0acb05210d55",
     archive: true,
   },
   "darwin-x64": {
     name: "cloudflared-darwin-amd64.tgz",
-    sha256: "81b7b85f2376815c4f59b1aa323887b62e16ce8b67555c2e1577dc23f2a82000",
-    binarySha256: "947e2942d6a59922d80190d23b12f3ade8da16e23e3bd937182a48993b7c00db",
+    sha256: "6153d9ec629174882a3adbff2f7dc5a24b4f3bdd7ccc38eaa84fba26eb890311",
+    binarySha256: "870dc2094f98befdd993c455234562be4eee51f8fca6e2e356df4579fa7e6766",
     archive: true,
   },
   "linux-x64": {
     name: "cloudflared-linux-amd64",
-    sha256: "053b80b0a23031a038fdbf3c073f59f82b8f1f152aa67971d7383ffafc0dbab0",
-    binarySha256: "053b80b0a23031a038fdbf3c073f59f82b8f1f152aa67971d7383ffafc0dbab0",
+    sha256: "56f13335143ec0e22772963290683a84a04114a35ec64cbc794a4d39ff9bb8cf",
+    binarySha256: "56f13335143ec0e22772963290683a84a04114a35ec64cbc794a4d39ff9bb8cf",
     archive: false,
   },
   "linux-arm64": {
     name: "cloudflared-linux-arm64",
-    sha256: "89297ebfb9e8c99c0dc013a1140601453cf3798d8306c5591651f4a3f5210be8",
-    binarySha256: "89297ebfb9e8c99c0dc013a1140601453cf3798d8306c5591651f4a3f5210be8",
+    sha256: "04a7b7f08bce85d56b26ffe1fdbfbb21a074495a363d16f0783c40e25b5c5281",
+    binarySha256: "04a7b7f08bce85d56b26ffe1fdbfbb21a074495a363d16f0783c40e25b5c5281",
     archive: false,
   },
   "win32-x64": {
     name: "cloudflared-windows-amd64.exe",
-    sha256: "76b2805253d0d6ffacb092a7acfbee99e7af6917835c0c5410e23f3ef5052da2",
-    binarySha256: "76b2805253d0d6ffacb092a7acfbee99e7af6917835c0c5410e23f3ef5052da2",
+    sha256: "555b46c85582461d189cac30d14ad05480d612613801be9f110b8ce08c5b2113",
+    binarySha256: "555b46c85582461d189cac30d14ad05480d612613801be9f110b8ce08c5b2113",
     archive: false,
   },
 };
@@ -109,7 +109,7 @@ describe("pinned cloudflared packaging", () => {
   });
 
   it("pins a complete release asset and digest for every packaged target", () => {
-    expect(CLOUDFLARED_VERSION).toBe("2026.10.3");
+    expect(CLOUDFLARED_VERSION).toBe("2026.11.2");
     expect(CLOUDFLARED_ASSETS).toEqual(PINNED_ASSETS);
   });
 

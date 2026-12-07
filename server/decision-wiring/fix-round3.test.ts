@@ -95,7 +95,7 @@ it('R11 RED dispatch precedes retirement and retirement is single flight', async
   const hold = deferred(), retire = vi.fn(() => hold.done), tick = vi.fn(), pump = vi.fn();
   const callback = wiringCallArg('guardedWriter', 'room-sweep', {
     roomEngine: { ready: true }, retireDecisionSharedSources: retire, roomDispatcher: { tick }, pumpSharedWork: pump,
-    resumeAllProjectCloses: vi.fn(), deliverOwedSharedResults: vi.fn(), projectCardExecutor: { pump: vi.fn() },
+    resumeAllProjectCloses: vi.fn(), deliverOwedSharedResults: vi.fn(), requeueStrandedRoomRequests: vi.fn(), projectCardExecutor: { pump: vi.fn() },
     store: { hasPendingWork: () => false }, sharedRetireRunning: false,
   });
   const first = callback(); await flush(); expect(tick).toHaveBeenCalledTimes(1); expect(pump).toHaveBeenCalledTimes(1);
@@ -374,7 +374,7 @@ it.each(['page', 'boot', 'orphan', 'governing-source', 'cancellation', 'sweep-di
           const callback = wiringCallArg('guardedWriter', 'room-sweep', {
             roomEngine: { ready: true }, retireDecisionSharedSources: retire, sharedRetireRunning: false,
             roomDispatcher: { tick: () => events.push('dispatch') }, pumpSharedWork: () => events.push('pump'),
-            resumeAllProjectCloses: vi.fn(), deliverOwedSharedResults: vi.fn(), projectCardExecutor: { pump: vi.fn() },
+            resumeAllProjectCloses: vi.fn(), deliverOwedSharedResults: vi.fn(), requeueStrandedRoomRequests: vi.fn(), projectCardExecutor: { pump: vi.fn() },
             store: { hasPendingWork: () => false },
           });
           const first = callback(); await flush();

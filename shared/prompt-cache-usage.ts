@@ -19,6 +19,13 @@ export function coverage(u: UsageContribution): UsageAccounting {
   const inputComplete = a.inputComplete && tokenCount(u.input) && tokenCount(u.output) && tokenCount(u.input + u.output);
   return { version: 1, inputComplete, cacheComplete: inputComplete && a.cacheComplete && (u.input === 0 || reportedCacheRead(u) !== undefined) };
 }
+/** A record saved before accounting metadata existed stands by the old rule: it has no input, or a valid cache read for it.
+ * Coverage still calls it unknown (no historical inference); this only keeps its split from reading as a partial one. */
+export function unmarkedSplitStands(u: UsageContribution): boolean {
+  return u.usageAccounting === undefined && tokenCount(u.input) && tokenCount(u.output) && (u.input === 0 || reportedCacheRead(u) !== undefined);
+}
+/** The record's cache count is marked partial, or is an unmarked one the old rule would also drop. */
+export const cacheSplitUnsound = (u: UsageContribution): boolean => !coverage(u).cacheComplete && !unmarkedSplitStands(u);
 /** Exactly one actual provider request/round, after adapter-specific input normalization.
  * A missing report is an incomplete contribution, rather than an invented zero. */
 export function requestUsage(input: unknown, output: unknown, cached: unknown): CacheUsage {

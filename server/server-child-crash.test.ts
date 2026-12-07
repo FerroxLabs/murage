@@ -220,6 +220,6 @@ it("the server entry installs the observer before it does anything else", () => 
   // only covered if nothing executable precedes this call.
   const first = source.statements.find((statement) => !ts.isImportDeclaration(statement));
   expect(first && ts.isExpressionStatement(first) && first.expression.getText(source)).toBe(
-    "installServerChildCrashObserver()",
+    "installServerChildCrashObserver({ absorbed: isLockBusy })",
   );
 });

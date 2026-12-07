@@ -1,6 +1,6 @@
 import { NotModelRequest } from "../../shared/engine-transport.ts";
 import "../../shared/win-hide-child-process.mjs";
-import {exitWithChildIoReceipt} from "../io-child-receipts.ts";
+import {exitEntryWithChildIoReceipt} from "../io-child-receipts.ts";
 import { sendProxyFrame, proxyFetch, proxyTransportLost } from "../proxy-turn-release.ts";
 // dweb MCP proxy — spawned as an MCP server inside a bot's agent process.
 // Exposes dweb's HTTP API (the local Murage network daemon) as tools an
@@ -210,4 +210,8 @@ rl.on("line", (line) => {
     if (msg.id !== undefined) rpcErr(msg.id, -32603, (e as Error).message);
   });
 });
-rl.on("close", () => void exitWithChildIoReceipt(0));
+// Input closed and SIGTERM (the engine's turn-end process-group stop) leave by the same path, as computer-proxy.ts does: the
+// final write receipt and exit 0, or the exit code a sealed refusal already set. process.on, never once: the io-proxy launcher forwards a second SIGTERM.
+const inputClosed = () => void exitEntryWithChildIoReceipt();
+rl.on("close", inputClosed);
+process.on("SIGTERM", inputClosed);

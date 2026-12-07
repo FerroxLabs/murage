@@ -81,6 +81,10 @@ export function resolveCloudCpEnvironment({ isPackaged, environment = process.en
 export class CloudHomeError extends Error {
   constructor(code, message, status) { super(message); this.name = "CloudHomeError"; this.code = code; if (status !== undefined) this.status = status; }
 }
+/** A read-only (full-disk) home refuses a sign-in write with 503, reason "read-only-start" and its owner's disk words (server/cloud-request-auth.ts):
+ *  those words are shown as they are (MAIN-RULING 2026-12-06T21:44:54Z). Null for any other answer. */
+const readOnlyRefusal = (status, body) => (status === 503 && body?.reason === "read-only-start" && typeof body.error === "string" && body.error
+  ? new CloudHomeError("home-read-only", body.error, status) : null);
 
 const b64u = (buffer) => Buffer.from(buffer).toString("base64url");
 const major = (version) => { const m = /^(\d+)\./.exec(String(version ?? "")); return m ? Number(m[1]) : null; };
@@ -306,6 +310,8 @@ export function createCloudHomeClient({
 
   /** A refused challenge or refresh. `reason` is the home's own word: "revoked" (removed) or "suspended" (paused); else none. */
   const refusedSignIn = ({ status, body }) => {
+    const readOnly = readOnlyRefusal(status, body);
+    if (readOnly) return readOnly;
     const error = new CloudHomeError("needs-repair", COPY.needsRepair, status);
     if (body?.reason === "revoked" || body?.reason === "suspended") error.reason = body.reason;
     return error;
@@ -497,7 +503,7 @@ export function createCloudHomeClient({
     const paired = await homeJson(homeOrigin, "POST", "/api/cloud/pair", {
       code, account, signature: signWith(keys.sessionPrivateKey, message), assertionSignature: signWith(keys.assertionPrivateKey, message),
     });
-    if (paired.status !== 200 || typeof paired.body?.accessToken !== "string" || typeof paired.body?.deviceId !== "string") throw new CloudHomeError("pairing-refused", COPY.pairingRefused, paired.status);
+    if (paired.status !== 200 || typeof paired.body?.accessToken !== "string" || typeof paired.body?.deviceId !== "string") throw readOnlyRefusal(paired.status, paired.body) ?? new CloudHomeError("pairing-refused", COPY.pairingRefused, paired.status);
     const record = {
       homeId, cpEnvironment, publicOrigin: homeOrigin, environmentId: identity.environmentId, homeKey: identity.claims.homeKey, generation: identity.claims.generation,
       deviceId: paired.body.deviceId, account, sessionPrivateKey: keys.sessionPrivateKey, assertionPrivateKey: keys.assertionPrivateKey, pinnedAt: now(),
@@ -772,7 +778,7 @@ export function createCloudHomeClient({
   const doorRefusal = (status, body, retryAfter) => {
     if (status === 403 && Object.hasOwn(DOOR_REASONS, String(body?.reason))) { const [code, message] = DOOR_REASONS[body.reason]; return new CloudHomeError(code, message, status); }
     if (status === 429) return Object.assign(new CloudHomeError("too-many-tries", COPY.tooManyTries, status), { retryAfterMs: retryAfterMs(retryAfter) });
-    if (status === 503) return new CloudHomeError("home-busy", COPY.homeBusy, status);
+    if (status === 503) return readOnlyRefusal(status, body) ?? new CloudHomeError("home-busy", COPY.homeBusy, status);
     return new CloudHomeError("refused", COPY.connectRefused, status);
   };
   /** No answer, or one that says nothing about what the home did (a 5xx other than busy): the home may have enrolled the key. */

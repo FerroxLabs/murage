@@ -57,6 +57,7 @@ import { LazyBoundary, retryableLazy } from "@/components/LazyBoundary";
 import { useTodayView } from "./use-today-view";
 import { TodayViewSwitch } from "./TodayViewSwitch";
 import { PendingJobsLine } from "./PendingJobsLine";
+import { StarHeroCard } from "./StarHeroCard";
 
 // Detailed only: out of the first paint.
 const SpendCardChunk = retryableLazy(() => import("./SpendCard").then((module) => ({ default: module.SpendCard })));
@@ -326,6 +327,8 @@ export function TodayView({ needs, health, firstRun, chiefBotId, remote }: Today
           </div>
         ) : (
           <>
+            {/* The star ask's founder note (C): desktop only, after the 3rd good task on day 3+, until starred or closed. */}
+            {!remote && <div className="mt-5 empty:hidden"><StarHeroCard /></div>}
             {/* UX L7 part 2: the once-only alerts card, phone door only, first on the page. */}
             {remote && <div className="mt-5 empty:hidden md:hidden"><LazyBoundary inline onRetry={PhoneAlertsCard.retry}><Suspense fallback={null}><PhoneAlertsCard.Component /></Suspense></LazyBoundary></div>}
             {tellBot && (

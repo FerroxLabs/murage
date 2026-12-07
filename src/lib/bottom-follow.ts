@@ -23,22 +23,37 @@ export function shouldResumeBottomFollow({
   return !following && scrollTop > previousScrollTop && distanceFromBottom < BOTTOM_FOLLOW_THRESHOLD;
 }
 
-export function followBottomGrowth(scroller: { scrollHeight: number; scrollTo(options: ScrollToOptions): void }, following: boolean): boolean {
+export function followBottomGrowth(scroller: { scrollHeight: number; scrollTo(options: ScrollToOptions): void }, following: boolean, held: string | null = null): boolean {
   if (!following) return false;
-  scroller.scrollTo({ top: scroller.scrollHeight });
+  scroller.scrollTo({ top: held === null ? scroller.scrollHeight : followTarget(scroller as HTMLElement, held) });
   return true;
+}
+
+/** The transcript's row gap (VirtualTranscript's `pb-3`): a held row lands with that much air above it. */
+const ROW_GAP_PX = 12;
+
+/** Where following the end lands: the end, except never past the top of the
+ * `held` row. A first-run card can be taller than the pane (the example brief
+ * above the Flux card), and following its last line scrolled the brief out of
+ * view before anybody saw it. Held, it arrives top first and the rest waits
+ * below. A row that is not mounted, or that fits, follows to the end. */
+export function followTarget(scroller: HTMLElement, held: string | null): number {
+  const row = held === null ? undefined : Array.from(scroller.querySelectorAll("[data-row]")).find((el) => el.getAttribute("data-row") === held);
+  if (!row) return scroller.scrollHeight;
+  const top = row.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop - ROW_GAP_PX;
+  return top < scroller.scrollHeight - scroller.clientHeight ? Math.max(0, top) : scroller.scrollHeight;
 }
 
 /** Upstream 351506e0: delayed thinking rows and other resized descendants must
  * stay visible only while the reader is already following the transcript. */
-export function useBottomFollowResize(scrollRef: RefObject<HTMLElement | null>, transcriptRef: RefObject<HTMLElement | null>, followingRef: RefObject<boolean>, observeKey: string | null): void {
+export function useBottomFollowResize(scrollRef: RefObject<HTMLElement | null>, transcriptRef: RefObject<HTMLElement | null>, followingRef: RefObject<boolean>, observeKey: string | null, heldRef?: RefObject<string | null>): void {
   useLayoutEffect(() => {
     const scroller = scrollRef.current, transcript = transcriptRef.current;
     if (!scroller || !transcript || observeKey === null) return;
-    const observer = new ResizeObserver(() => { followBottomGrowth(scroller, followingRef.current); });
+    const observer = new ResizeObserver(() => { followBottomGrowth(scroller, followingRef.current, heldRef?.current ?? null); });
     // border-box: the transcript's bottom inset is padding, so a composer
     // that grows is a resize to follow too, not only new rows.
     observer.observe(transcript, { box: "border-box" });
     return () => observer.disconnect();
-  }, [followingRef, observeKey, scrollRef, transcriptRef]);
+  }, [followingRef, heldRef, observeKey, scrollRef, transcriptRef]);
 }

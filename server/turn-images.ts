@@ -180,7 +180,7 @@ export class TurnImages {
    * first `maxCount` paths are looked at, so a path past the count is never
    * checked or read: it cannot reach the bot either way. Every path inside
    * the count is checked before anything is read. */
-  async collect(threadId: string, botId: string, text: string, fit: TurnImageFit = DEFAULT_TURN_IMAGE_FIT): Promise<CollectedTurnImages> {
+  async collect(threadId: string, botId: string, text: string, fit: TurnImageFit = DEFAULT_TURN_IMAGE_FIT, usedBytes = 0): Promise<CollectedTurnImages> {
     const { kept: paths, overCount } = limitTurnImagePaths(text);
     let images: CollectedTurnImages["images"] = [];
     const unbound: string[] = [];
@@ -193,7 +193,8 @@ export class TurnImages {
     // wherever the byte budget would have run out.
     if (paths.some(path => !this.canonical(path))) throw fail();
     const shrink = await this.shrink().catch(() => null);
-    let total = 0;
+    // F2 S3: bytes the turn already spends (its own images, earlier lent ones) come out of the same one per-turn budget.
+    let total = Math.max(0, usedBytes);
     // Once the budget is spent, every later bound image stays out, so what
     // the bot sees is the first images in order, never a gap. An unbound tag
     // costs no bytes and keeps its engine's own rule.

@@ -154,6 +154,20 @@ export class BrowserTurnExecution {
   private proven(owner: TurnOwner): boolean {
     try { return this.gone?.(owner) === true; } catch { return false; }
   }
+  /** begin() once no step of this turn is executing, so the next step of a batch delivered at once starts after the one before it
+   * and is checked afresh (q1026-browserbatch, board :16068). The check and begin() run in one synchronous turn, so of several waiting
+   * steps only one starts and the rest wait again. A step parked on an owner card is not executing, and a question waiting for the
+   * owner answers at once (begin refuses browser_waiting_for_owner). */
+  async beginWhenIdle(owner: TurnOwner, method: string, name?: string, passive = false, extension = false, signal?: AbortSignal): Promise<BrowserCall> {
+    for (;;) {
+      const entry = this.entries.get(owner.threadId);
+      if (!entry || entry.owner.generation !== owner.generation || !entry.calls || entry.questions.size || signal?.aborted) return this.begin(owner, method, name, passive, extension, signal);
+      await new Promise<void>(resolve => {
+        const done = () => { entry.changed.delete(done); signal?.removeEventListener("abort", done); resolve(); };
+        entry.changed.add(done); signal?.addEventListener("abort", done, { once: true });
+      });
+    }
+  }
   begin(owner: TurnOwner, method: string, name?: string, passive = false, extension = false, signal?: AbortSignal): BrowserCall {
     const entry = this.entries.get(owner.threadId);
     if (signal?.aborted || !entry || entry.owner.generation !== owner.generation || !this.current(entry)) {
