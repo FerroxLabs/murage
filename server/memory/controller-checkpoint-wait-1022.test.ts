@@ -13,7 +13,6 @@ import type { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { closeDatabase, database, transaction } from "../database.ts";
 import { ownerFirst } from "../owner-first.ts";
-import { stopSearchIndex } from "../message-search-index.ts";
 import { stopWalMaintenance } from "../wal-maintenance.ts";
 import { captureMessage } from "./capture.ts";
 import { resetHealthScan } from "./health.ts";
@@ -63,7 +62,7 @@ async function owedToolRow(db: DatabaseSync, threads = [T]) {
     captureMessage(db, thread, { at: 1, id: "tool-1", role: "bot", kind: "activity", turnId: "turn-1", text: "notes.md: 3 lines kept", tool: { name: "read_file", ok: true } } as unknown as Message);
   } });
   expect(debts(db), "fixture: each tool row owes its thread's checkpoint marker").toBe(threads.length);
-  await stopWalMaintenance(); await stopSearchIndex();
+  await stopWalMaintenance();
   setMemoryMode("capture");
   controller = new MemoryWorkerController({});
   controller.start();

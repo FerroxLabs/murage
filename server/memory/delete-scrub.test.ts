@@ -56,7 +56,7 @@ beforeEach(async () => {
   INLINE_REVOCATION.rows = 1; INLINE_REVOCATION.ms = 0;
   stopMemoryRevocation();
   index = await openTestIndex(indexFile());
-  deletions = new ConversationDeletions({ dataDir: DATA_DIR, database, retryDelaysMs: [] });
+  deletions = new ConversationDeletions({ dataDir: DATA_DIR, database });
   controller = new MemoryWorkerController();
   internals = controller as unknown as Internals;
   internals.child = { connected: true }; internals.ready = true;
@@ -235,7 +235,7 @@ it("an unprojected deletion leaves a visible cleanup state and cannot hold the n
   expect(deletions.pending()).toEqual([]);
   expect(pendingDeletes()).toBeGreaterThanOrEqual(owed);
   // A restart owes cleanup but does not resurrect either removed chat.
-  deletions.dispose(); deletions = new ConversationDeletions({ dataDir: DATA_DIR, database, retryDelaysMs: [] });
+  deletions.dispose(); deletions = new ConversationDeletions({ dataDir: DATA_DIR, database });
   expect(await deletions.reconcile(() => false, () => { throw new Error("removed chat was replayed"); })).toBe(0);
   expect(pendingDeletes()).toBeGreaterThanOrEqual(owed);
   revoke();

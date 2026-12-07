@@ -145,14 +145,14 @@ describe("I10 and I11 the chat stays clean after node -e 1, and is marked after 
   afterEach(() => forgetOutsideState());
   const NL = { id: "owned", autoApprove: true, fullAccess: true, noLimits: true };
   const wire = () => { wireOutsideStore(fileOutsideStore(join(mkdtempSync(join(tmpdir(), "s4-inert-")), "s.jsonl"))); beginOutsideTurn("t1", "i1", "turn-1", false); };
-  const call = (command: string, callKey: string): ToolStart => ({ origin: "engine", title: "Bash", callKey, input: { command } });
+  const call = (command: string, callKey: string): ToolStart => ({ origin: "engine", title: "Bash", callKey, callId: callKey, input: { command } });
   const start = (item: ToolStart) => {
     const source = toolStartOutside(item, undefined, { scan: clean() });
     if (source) markCallOutside("t1", source, item);
   };
   const verdict = (command: string, key: string) => autoVerdict(NL as never, "Bash", command, {
     fullAccessOrigin: "owner", ownerStarted: true, stopLine: null, commandText: command, commandCwd: "/w", workFolder: "/w",
-    ...outsideContextFields("t1", "/w", { key }),
+    ...outsideContextFields("t1", "/w", { id: key }),
   } as unknown as AutoContext);
 
   it("I10 node -e 1 runs with no card, and the next turn `mkdir -p tmp/out` runs with no card", () => {

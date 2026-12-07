@@ -70,7 +70,7 @@ function fixture({ writes = [], stop = async () => {}, mode = true, owned = true
     canRestoreSeparateInstallation: () => separateAvailable,
     desktopStartup: Promise.resolve(), ownedServerChildren: new Set([{ stop }]), credentialWrites: new Set(writes), companionStarts: new Set(),
     browserLifecycleCleanups: new Map(), browserSurface: null, browserHost: null, cuaReady: Promise.resolve(),
-    awaitOwnedWork: promise => promise, stopDesktopCompanion: async () => {}, stopCua: async () => {},
+    awaitOwnedWork: promise => promise, stopDesktopCompanion: async () => {}, stopCua: async () => {}, beginCuaShutdown() {},
     process: { resourcesPath: "/package", env: { PATH: "/runtime", HOME: "/fixture", FLUX_API_KEY: "private-provider-canary", MURAGE_INTERNAL_DATA_DIR_LEASE: "forged-ambient" } }, path,
     utilityProcess: { fork() {} }, trackOwnedServerChild() {},
     runInstallationRecoveryWorker: async options => { forks++; captured = options; return { ok: true }; },
@@ -139,7 +139,7 @@ test("normal mode and incomplete writer cleanup cannot fork a recovery worker", 
 test("actual failed-server branch returns before background account work", async () => {
   const body = between('  if (app.isPackaged && !serverReady) {', '  if (serverReady && companionEnabledAtRest())');
   const events = [];
-  const run = new Function("app", "serverReady", "serverStartConflictOnly", "serverStartSlow", "memoryUpgradeBlocked", "showDesktopRecovery", "events", body + ';events.push("background");');
+  const run = new Function("app", "serverReady", "serverStartConflictOnly", "serverStartSlow", "memoryUpgradeBlocked", "showDesktopRecovery", "events", "serverStartLowDisk", body + ';events.push("background");');
   run({ isPackaged: true }, false, false, false, null, reason => events.push(reason), events);
   assert.deepEqual(events, ["STARTUP_FAILED"]);
   // a child that stayed alive and silent to the limit has its own reason, and still returns before background work
@@ -321,19 +321,19 @@ test("F7 ordinary restore retires armed handoff inside shared normal Return",asy
 
 test('F3 failed normal prelaunch cleanup leaves explicit Return available',async()=>{
  // Mutant: remove releasePendingInstall() from ensureDesktopUpdater's normal cleanup callback.
- const callbacks=[...source.matchAll(/cleanup:(\(\)=>\{(?:updateRequester=true;)?serverStopReason.note\("update"\);return cleanupDesktopForExit\("internal"\).catch\(error=>\{(?:returnAuthority.releasePendingInstall\(\);)?cleanupFailed\(error\);throw refusal\("BACKUP_UPGRADE_CLEANUP_FAILED"\);\}\);\})/g)];
+ const callbacks=[...source.matchAll(/cleanup:(\(\)=>\{(?:updateRequester=true;)?serverStopReason.note\("update"\);return cleanupDesktopForExit\("internal"\).catch\(error=>\{(?:returnAuthority.releasePendingInstall\(\);)?cleanupFailed\(error\);throw cleanupRefusal\(desktopCleanupStage,error\);\}\);\})/g)];
  assert.equal(callbacks.length,1,'expected exactly one normal-update cleanup callback');
  const callback=callbacks[0];
- const scope={updateRequester:true,returnAuthority:{releasePendingInstall(){scope.updateRequester=false;}},serverStopReason:{note(){}},cleanupDesktopForExit:()=>Promise.reject(Error('cleanup rejected')),cleanupFailed(){assert.equal(scope.updateRequester,false);},refusal:code=>Object.assign(Error(code),{code})};vm.createContext(scope);
+ const scope={updateRequester:true,returnAuthority:{releasePendingInstall(){scope.updateRequester=false;}},serverStopReason:{note(){}},cleanupDesktopForExit:()=>Promise.reject(Error('cleanup rejected')),cleanupFailed(){assert.equal(scope.updateRequester,false);},cleanupRefusal:(stage,cause)=>Object.assign(Error('BACKUP_UPGRADE_CLEANUP_FAILED',{cause}),{code:'BACKUP_UPGRADE_CLEANUP_FAILED',stage}),desktopCleanupStage:'owned harness'};vm.createContext(scope);
  const cleanup=vm.runInContext('('+callback[1]+')',scope);await assert.rejects(cleanup(),e=>e.code==='BACKUP_UPGRADE_CLEANUP_FAILED');assert.equal(scope.updateRequester,false);
 });
 
 test('F3 failed resumed prelaunch cleanup leaves explicit Return available',async()=>{
  // Mutant: remove releasePendingInstall() from resumeBackedUpInstall's cleanup callback.
- const callbacks=[...source.matchAll(/cleanup:(\(\)=>\{noteShutdownCause\("automatic"\);(?:updateRequester=true;)?serverStopReason.note\("update"\);return cleanupDesktopForExit\("internal"\).catch\(error=>\{(?:returnAuthority.releasePendingInstall\(\);)?cleanupFailed\(error\);throw refusal\("BACKUP_UPGRADE_CLEANUP_FAILED"\);\}\);\})/g)];
+ const callbacks=[...source.matchAll(/cleanup:(\(\)=>\{noteShutdownCause\("automatic"\);(?:updateRequester=true;)?serverStopReason.note\("update"\);return cleanupDesktopForExit\("internal"\).catch\(error=>\{(?:returnAuthority.releasePendingInstall\(\);)?cleanupFailed\(error\);throw cleanupRefusal\(desktopCleanupStage,error\);\}\);\})/g)];
  assert.equal(callbacks.length,1,'expected exactly one resumed-update cleanup callback');
  const callback=callbacks[0];
- const scope={noteShutdownCause:cause=>assert.equal(cause,"automatic"),updateRequester:true,returnAuthority:{releasePendingInstall(){scope.updateRequester=false;}},serverStopReason:{note(){}},cleanupDesktopForExit:()=>Promise.reject(Error('cleanup rejected')),cleanupFailed(){assert.equal(scope.updateRequester,false);},refusal:code=>Object.assign(Error(code),{code})};vm.createContext(scope);
+ const scope={noteShutdownCause:cause=>assert.equal(cause,"automatic"),updateRequester:true,returnAuthority:{releasePendingInstall(){scope.updateRequester=false;}},serverStopReason:{note(){}},cleanupDesktopForExit:()=>Promise.reject(Error('cleanup rejected')),cleanupFailed(){assert.equal(scope.updateRequester,false);},cleanupRefusal:(stage,cause)=>Object.assign(Error('BACKUP_UPGRADE_CLEANUP_FAILED',{cause}),{code:'BACKUP_UPGRADE_CLEANUP_FAILED',stage}),desktopCleanupStage:'owned harness'};vm.createContext(scope);
  const cleanup=vm.runInContext('('+callback[1]+')',scope);await assert.rejects(cleanup(),e=>e.code==='BACKUP_UPGRADE_CLEANUP_FAILED');assert.equal(scope.updateRequester,false);
 });
 

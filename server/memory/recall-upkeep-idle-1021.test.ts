@@ -20,7 +20,6 @@ import { mkdirSync } from 'node:fs';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { DATA_DIR } from '../config.ts';
 import { closeDatabase, database } from '../database.ts';
-import { stopSearchIndex } from '../message-search-index.ts';
 import { removeTempDirSync } from '../testing/cleanup.ts';
 import { stopWalMaintenance } from '../wal-maintenance.ts';
 import { ensureScope, reconcileMemoryRoster, type MemoryRoster } from './policy.ts';
@@ -53,7 +52,7 @@ function readyView() {
 /** The two real worker threads the database starts (the message search index acknowledging its reset: one BEGIN IMMEDIATE at a real-time
  *  moment that can fall inside a simulated minute; the WAL checkpointer) are not the recall maintenance: stopped before fake time starts,
  *  as controller-idle-1021 does (FABLE memv2-E 8d5a955d63 M1). */
-async function memoryOnly(): Promise<void> { await stopWalMaintenance(); await stopSearchIndex(); }
+async function memoryOnly(): Promise<void> { await stopWalMaintenance(); }
 /** Counts what the maintenance does: bus slices run (applier and upkeep), upkeep deadlines armed, and write transactions opened. */
 function meter(db: ReturnType<typeof database>) {
   const counts = { begins: 0, runs0: wakeStats().runs, arms: 0, last: deadlineOf(RECALL_UPKEEP_TOPIC) };

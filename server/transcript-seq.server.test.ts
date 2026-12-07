@@ -407,6 +407,7 @@ describe("static: one decoder, one exit", () => {
       if (/^\s*messages: store\.messagesFor\(/.test(line)) throw new Error(`a transcript outside wireThread: ${line.trim().slice(0, 160)}`);
       if (/\.map\(slim/.test(line)) throw new Error(`a row mapper outside wireThread: ${line.trim().slice(0, 160)}`);
     }
-    expect(index).toMatch(/return json\(res, 202, wireReceipt\(receipt\)\)/);
+    // (both owner send routes answer through the close drain, 1.0.25 q1025-cut5: the receipt still leaves through wireReceipt)
+    expect(index.match(/return json\(res, 202, await closeDrained\(async \(\) => wireReceipt\(await ownerSendPastSpeechRecovery\(/g)?.length).toBe(2);
   });
 });

@@ -50,9 +50,10 @@ describe("who is asked", () => {
     // The owner chose This computer: that choice is the consent.
     expect(hostConsentState({ computer: "local" }, "darwin")).toBe("not-needed");
     expect(hostConsentState({ computer: "cloud" }, "darwin")).toBe("not-needed");
-    // Auto never reaches the host on Linux or Windows.
-    expect(hostConsentState({ computer: undefined }, "linux")).toBe("not-needed");
-    expect(hostConsentState({ computer: undefined }, "win32")).toBe("not-needed");
+    // Auto reaches the host on Linux and Windows too (MAIN-RULING n4:13486 B, flipped from not-needed): asked once, as on macOS.
+    expect(hostConsentState({ computer: undefined }, "linux")).toBe("ask");
+    expect(hostConsentState({ computer: undefined }, "win32")).toBe("ask");
+    expect(hostConsentState({ computer: undefined }, "freebsd")).toBe("not-needed");
   });
 
   it("grandfathers only a bot that has already used this computer", () => {

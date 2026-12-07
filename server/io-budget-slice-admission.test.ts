@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { BG_MINUTE_BYTES, BgDeferred, IoBudget } from "./io-budget.ts";
+import { BG_MINUTE_BYTES, BgDeferred, IO_BUDGET_IDLE_BYTES_PER_MINUTE, IoBudget } from "./io-budget.ts";
 import { ownerFirst } from "./owner-first.ts";
 const budgets: IoBudget[] = [];
 let clock = 0;
@@ -44,18 +44,24 @@ it("a second source cannot borrow a fresh minute while the first slice is still 
   vi.advanceTimersByTime(25_000); expect(budget.shouldDefer("push-delivery")).toBe(false);
 });
 
-it("BOOT_RECOVERY: idle transcript recovery shares BG room while ordinary idle upgrades remain refused", () => {
+it("BOOT_RECOVERY: idle transcript recovery shares the idle room; ordinary idle work is admitted under the idle allowance (q1025-cut2; was: ordinary idle upgrades remain refused)", () => {
   const budget = watching();
   budget.resetAdmissionForFixture();
   const recovery = budget.claimBootRecovery(() => true)!;
   expect(recovery).not.toBeNull();
-  expect(budget.admit("BG", 64 * 1024), "ordinary idle BG stays refused").toBeNull();
+  // CHANGED-EXPECTATION (q1025-cut2, MAIN-RULING SWARM 2026-12-07T06:58:37Z: the idle clause is deleted; was toBeNull "ordinary idle BG stays
+  // refused"): an ordinary idle ticket is admitted under the idle byte allowance; it writes nothing and is released, so the pass meets the same minute
+  const ordinary = budget.admit("BG", 64 * 1024);
+  expect(ordinary, "ordinary idle BG is admitted under the idle allowance").not.toBeNull();
+  budget.settle(ordinary!, 0);
   const ticket = recovery.run(() => budget.admit("BOOT_RECOVERY", 64 * 1024, 64 * 1024));
   expect(ticket, "the first idle transcript pass is admitted").not.toBeNull();
-  expect(budget.backgroundRoom()).toBe(BG_MINUTE_BYTES - 128 * 1024);
+  // CHANGED-EXPECTATION (q1025-cut2: on an idle minute the room of every source, the pass included, is the idle byte allowance less what the minute
+  // holds: allowance - 64 KiB - reserved - write ceilings; was BG_MINUTE_BYTES - 128 KiB, then BG_MINUTE_BYTES - 64 KiB)
+  expect(budget.backgroundRoom()).toBe(Math.min(IO_BUDGET_IDLE_BYTES_PER_MINUTE - 65536 - 128 * 1024 - 64 * 1024, BG_MINUTE_BYTES - 128 * 1024));
   budget.settle(ticket!, 32 * 1024, { salt: "fixture", frame: 1 }, 32 * 1024);
   expect(budget.admissionState()).toMatchObject({ bg: 32 * 1024, debt: 32 * 1024, reserved: 0 });
-  expect(budget.backgroundRoom()).toBe(BG_MINUTE_BYTES - 64 * 1024);
+  expect(budget.backgroundRoom()).toBe(Math.min(IO_BUDGET_IDLE_BYTES_PER_MINUTE - 65536 - 32 * 1024, BG_MINUTE_BYTES - 64 * 1024));
   expect(budget.admit("BOOT_RECOVERY", BG_MINUTE_BYTES), "no extra recovery budget").toBeNull();
   recovery.close();
   expect(budget.admit("BOOT_RECOVERY", 1), "the finished pass cannot write").toBeNull();

@@ -7,7 +7,10 @@ interface Candidate {text:string;similarity?:number;lexical?:boolean}
 const stop=new Set("a an and are as at be been being by do does did for from had has have how i in into is it its many me must of on or our that the their them there these they this those to us was we were what when where which who why with you your".split(" "));
 function words(text:string){return new Set((text.normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}]+/gu)??[]).filter(word=>!stop.has(word)).map(word=>word.length>4&&word.endsWith("s")?word.slice(0,-1):word));}
 function exactReferences(text:string){
-  const matches=[...text.matchAll(/`([^`\n]+)`|\bhttps?:\/\/[^\s<>]+|\b[\p{L}\p{N}]+(?:_[\p{L}\p{N}]+)+\b|\b[A-Z][A-Z\d]*-\d+\b|(?:\/[\w.-]+){2,}/gu)];
+  // A calendar date (2026/11/20, 20/11/2026, 11/20/26) is never a path: its "/11/20" tail must not become a reference every hit must contain.
+  const dates=[...text.matchAll(/(?<![\p{L}\p{N}])\d{1,4}\/\d{1,2}\/\d{1,4}(?![\p{L}\p{N}])/gu)].map(date=>[date.index??0,(date.index??0)+date[0].length]);
+  const inDate=(match:RegExpMatchArray)=>match[1]===undefined&&match[0].startsWith("/")&&dates.some(([from,to])=>(match.index??-1)>=from&&(match.index??-1)<to);
+  const matches=[...text.matchAll(/`([^`\n]+)`|\bhttps?:\/\/[^\s<>]+|\b[\p{L}\p{N}]+(?:_[\p{L}\p{N}]+)+\b|\b[A-Z][A-Z\d]*-\d+\b|(?:\/[\w.-]+){2,}/gu)].filter(match=>!inDate(match));
   return [...new Set(matches.map(match=>(match[1]??match[0]).replace(/[.,;!?]+$/,"").normalize("NFKC").toLowerCase()))];
 }
 function containsReference(text:string,reference:string){
@@ -76,6 +79,9 @@ export function selectMemoryEvidence<T extends Candidate>(query:string,candidate
     if(references.length)return true; // literal matches still respect scope and event support
     const matches=[...queryWords].filter(word=>documents[index].has(word));
     if(!best)return matches.length>0; // honest lexical fallback, no invented semantic score
+    // MAIN DESIGN RULING 2026-11-28 (BM25 primary): a word hit is judged by its words alone, whether or not the meaning search scored it;
+    // another record's (or its own lower) meaning score never removes it.
+    if(candidate.lexical===true)return matches.length>0;
     if(typeof candidate.similarity==="number"&&Number.isFinite(candidate.similarity)&&candidate.similarity>=best*policy.retrieval.semanticBandRatio)return true;
     // Independent query facets can support several records even when their cosine
     // values differ. Common words shared by most candidates cannot rescue a weak

@@ -17,7 +17,7 @@ describe('R9/M33: FIFO question reply routes',()=>{
     expect(answerQuestionReply).not.toHaveBeenCalled();
   });
   it('both H4 entry points route through the FIFO API',()=>{
-    expect(source.includes('return routeDecisionQuestion(threadId, text,')).toBe(true);
+    expect(source.includes('return closeDrained(() => routeDecisionQuestion(threadId, text,')).toBe(true);
     expect(source.includes('const reply = await answerQuestionReply(threadId, text)')).toBe(true);
     expect(source.includes('pendingQuestions.set(')).toBe(false);
   });

@@ -9,7 +9,6 @@ import { readFileSync } from 'node:fs';
 import { beforeEach, expect, it } from 'vitest';
 import type { DatabaseSync } from 'node:sqlite';
 import { closeDatabase, database } from '../database.ts';
-import { stopSearchIndex } from '../message-search-index.ts';
 import { stopWalMaintenance } from '../wal-maintenance.ts';
 import { RECALL_PENDING_OBJECTS } from './recall-view-schema.ts';
 import { sessionChecksCandidateSql } from './session-proof-schema.ts';
@@ -32,7 +31,7 @@ function shapeAsCandidate(db: DatabaseSync): void {
 const refusedStart = async () => {
   closeDatabase();
   try { expect(() => database()).toThrow(/MEMORY_SCHEMA_UNSUPPORTED/); }
-  finally { closeDatabase(); await stopWalMaintenance(); await stopSearchIndex(); }
+  finally { closeDatabase(); await stopWalMaintenance(); }
 };
 
 beforeEach(() => freshDataDir('active'));

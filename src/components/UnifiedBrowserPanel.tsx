@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from "react";
 import { acceptBrowserGeneration, expectedStaleBrowserFrame } from "@/lib/browser-view-state";
 import { Hand, Maximize2, RotateCcw, ExternalLink } from "lucide-react";
 import { api, type Bot } from "@/state/store";
+import { findTask } from "@/lib/task-window";
 import { BrowserLiveView, type LiveBrowserFrame } from "./BrowserLiveView";
 import { describeDesktopOnlyRouteError, routeErrorFrom } from "@/lib/desktop-only-route-error";
 /** Select value for "Use my Chrome"; "@" can never appear in a profile id. */
@@ -94,8 +95,17 @@ export function BrowserSandboxEnable({ pending, note, onEnable }: { pending: boo
 /** The refusal code the server sends when Enable browser can fix it. */
 export const BROWSER_SANDBOX_ENABLE_CODE = "browser_sandbox_enable";
 type UnifiedBrowserPanelProps = { bot: Bot; popout?: boolean; size?: "compact" | "expanded"; onExpand?: () => void; control?: unknown; controlPending?: boolean; onControl?: unknown; onCollapse?: () => void };
+/** F32 Q3 (MAIN-RULING 2026-12-01T12:29:44Z): the route line of the conversation being viewed, from the server's record. */
+export function panelRouteLine(bot: Pick<Bot, "threadId" | "tasks" | "extraTasks">): string | undefined {
+  return findTask(bot, bot.threadId)?.routeLine?.text || undefined;
+}
+/** The Browser panel's header: the same line the reply shows, so the panel never contradicts it. On a stepped-down turn the extension
+ * panel keeps its place under it, with no live view of the bot's own browser. */
+export function BrowserRouteLineHeader({ text }: { text: string | undefined }) {
+  return text ? <p role="status" data-route-line className="text-sm text-ink">{text}</p> : null;
+}
 export function UnifiedBrowserPanel(props: UnifiedBrowserPanelProps) {
-  return <BrowserChoice bot={props.bot}>{choose => props.bot.useMyChrome && props.bot.browserTransport === "extension" ? <BrowserExtensionPanel key={props.bot.id} bot={props.bot} onChoose={choose} /> : <LegacyBrowserPanel {...props} />}</BrowserChoice>;
+  return <><BrowserRouteLineHeader text={panelRouteLine(props.bot)} /><BrowserChoice bot={props.bot}>{choose => props.bot.useMyChrome && props.bot.browserTransport === "extension" ? <BrowserExtensionPanel key={props.bot.id} bot={props.bot} onChoose={choose} /> : <LegacyBrowserPanel {...props} />}</BrowserChoice></>;
 }
 export function LegacyBrowserPanel({ bot, size = "compact", onExpand, popout = false }: UnifiedBrowserPanelProps) {
   const view = useBrowserPopout(bot.id, popout);

@@ -4,6 +4,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { notifySurfaceDefaults } from "../shared/notify-surfaces.mjs";
 import { createAttentionMain as createCore, frameFromOffer, routerPrefsFrom, LEDGER_MAX } from "./attention-main.mjs";
+import { createBannerApprovals } from "./native-banner-approvals.mjs";
+import { createMacBanners } from "./mac-banners.mjs";
 
 // S3R shape adapter: old routing assertions use bound sessions and complete the
 // show/present exchange; every displayed surface is now an injected main notice.
@@ -26,7 +28,7 @@ function createAttentionMain(deps) {
     },
     createNotice(options) { const notice = { options, show() {}, close() {}, on() {}, removeAllListeners() {} }; notices.push(notice); return notice; },
   });
-  return { ...core, notices, owner, async offer(home, payload) {
+  return { ...core, core, notices, owner, async offer(home, payload) {
     const s = owner(home), result = await core.offer(s, { ...payload, session: s.session });
     const record = [...core.records.values()].find(r => r.owner === s && r.ref === payload?.ref);
     if (record?.state === "SENT") await core.present(s, { session: s.session, ref: record.ref, gen: record.gen, title: "Title", body: "Body", privatePreview: false, silent: false });
@@ -412,3 +414,218 @@ test("a show push failure never requests renderer fallback", async () => {
   const thrower = createAttentionMain({ prefs: () => state, sendShow: () => { throw new Error("destroyed"); }, transportFor: () => null, pillAvailable: () => false, now: () => 1, setTimer: () => ({}), clearTimer() {} });
   assert.deepEqual(await thrower.offer("local", approval(2)), { ok: true, decision: "notify" });
 });
+
+// c20 (fd-deleteaudit-1025 row 14): GH24 keeps the first delivery in app while Murage is in front, but a counted Ask card
+// still gets the owner's one nudge after nudgeMinutes (#33 sat silent for 104 minutes with the window in front).
+const nudgeDue = async r => { for (const t of r.timers.filter(t => t.ms === 5 * 60_000 && !t.cleared)) { t.cleared = true; t.fn(); } await flush(); };
+for (const kind of ["question", "approval"]) {
+  test(`c20 ${kind}: a card counted while Murage is in front nudges with one plain banner after the owner's nudge minutes`, async () => {
+    const r = rig({ origin: "new" });
+    r.main.visible(r.main.owner("local"), { threadId: "another-thread", focused: true });
+    assert.equal((await r.main.offer("local", approval(1, { kind }))).decision, "counts", "GH24: no banner at once while Murage is in front");
+    assert.equal(r.main.notices.length, 0);
+    await nudgeDue(r);
+    assert.deepEqual(r.main.notices.map(n => [n.options.title, n.options.body]), [["Murage", "Your attention is needed."]]);
+    await nudgeDue(r);
+    assert.equal(r.main.notices.length, 1, "one nudge, never repeated");
+  });
+}
+test("c20 keeps rule 1, quiet, the owner's banner switch and settles: no nudge banner in those cases", async () => {
+  const onScreen = rig({ origin: "new" });
+  onScreen.main.visible(onScreen.main.owner("local"), { threadId: "another-thread", focused: true });
+  await onScreen.main.offer("local", approval(1, { kind: "question" }));
+  onScreen.main.visible(onScreen.main.owner("local"), { threadId: "t1", focused: true });
+  await nudgeDue(onScreen);
+  assert.equal(onScreen.main.notices.length, 0, "the card's own thread is on screen when the nudge is due");
+  const quiet = rig({ origin: "new" });
+  quiet.main.visible(quiet.main.owner("local"), { threadId: "another-thread", focused: true });
+  await quiet.main.offer("local", approval(1, { kind: "question" }));
+  quiet.quiet.locked = true;
+  await nudgeDue(quiet);
+  assert.equal(quiet.main.notices.length, 0, "a nudge never breaks a quiet hold");
+  const off = rig({ origin: "new", edit: s => { s.surfaces.notify = false; } });
+  off.main.visible(off.main.owner("local"), { threadId: "another-thread", focused: true });
+  await off.main.offer("local", approval(1, { kind: "question" }));
+  await nudgeDue(off);
+  assert.equal(off.main.notices.length, 0, "banners off stays off");
+  const settled = rig({ origin: "new" });
+  settled.main.visible(settled.main.owner("local"), { threadId: "another-thread", focused: true });
+  await settled.main.offer("local", approval(1, { kind: "question" }));
+  settled.main.watcherFrame({ kind: "attention.settled", threadId: "t1", requestId: "r1" });
+  await nudgeDue(settled);
+  assert.equal(settled.main.notices.length, 0, "a settled card never nudges");
+});
+// c20 SITES.md rows: every way a card is counted while Murage is in front reaches the same nudge (retire -> router.finish).
+const c20Sites = {
+  "attention-main.mjs:206 decided counts at offer": async () => {
+    const r = rig({ origin: "new" });
+    r.main.visible(r.main.owner("local"), { threadId: "another-thread", focused: true });
+    await r.main.offer("local", approval(1, { kind: "question" }));
+    return r;
+  },
+  "attention-main.mjs:276 Murage came to the front while the banner was being shown": async () => {
+    let r = null, reads = 0;
+    r = rig({ origin: "new", beforeDecision: () => { if (++reads === 2) r.main.visible(r.main.owner("local"), { threadId: "another-thread", focused: true }); } });
+    assert.equal((await r.main.offer("local", approval(1, { kind: "question" }))).decision, "notify");
+    return r;
+  },
+};
+for (const [site, counted] of Object.entries(c20Sites)) {
+  test(`c20 site ${site}: no banner at once, one plain banner after the nudge minutes`, async () => {
+    const r = await counted();
+    assert.equal(r.main.notices.length, 0, "GH24: nothing outside while Murage is in front");
+    await nudgeDue(r);
+    assert.equal(r.main.notices.length, 1, "the owner's one nudge");
+  });
+}
+test("c20 keeps a quiet release's rule (the release spends the nudge) and never re-nudges a card that was shown", async () => {
+  for (const front of [false, true]) {
+    const r = rig({ origin: "new", presence: { locked: true } });
+    for (const n of [1, 2, 3]) assert.equal((await r.main.offer("local", approval(n, { kind: "question", botId: `b${n}` }))).decision, "held");
+    if (front) r.main.visible(r.main.owner("local"), { threadId: "another-thread", focused: true });
+    r.quiet.locked = false; await r.main.quietChanged();
+    await nudgeDue(r);
+    assert.equal(r.main.notices.length, 0, `released ${front ? "in front" : "away"}: no burst of nudges for the cards the release counted`);
+  }
+  const shown = rig({ origin: "new" });
+  await shown.main.offer("local", approval(1, { kind: "question" }));
+  await shown.main.offer("local", approval(2, { kind: "question" }));
+  assert.equal(shown.main.notices.length, 2, "the newer notice of the same bot counts the older one");
+  await nudgeDue(shown);
+  assert.equal(shown.main.notices.length, 2, "a card already shown is not nudged again as counted");
+});
+test("c20 native approvals (mac, windows): the in-front approval's nudge goes through the native banner", async () => {
+  const state = notifySurfaceDefaults("new", "darwin"); state.surfaces.pill = false;
+  const shows = [], timers = [];
+  const native = Object.assign(() => {}, {
+    async prepare(input, { onSlot }) { onSlot({ cancel() {} }); return { ok: true, prepared: { words: { title: input.title, body: input.body } } }; },
+    present(prepared, { key }) { shows.push(prepared.words); return { accepted: true, handle: "n:" + key }; },
+    close() {}, setOnEvict() {},
+  });
+  const main = createCore({ prefs: () => state, presence: { rev: 0, refresh: async () => ({ rev: 0 }), markConservative() {} }, nativeApprovals: native,
+    sendToSession: () => true, transportFor: () => null, readPreviews: async () => true, now: () => 1,
+    setTimer: (fn, ms) => { const h = { fn, ms, cleared: false }; timers.push(h); return h; }, clearTimer: h => { if (h) h.cleared = true; } });
+  const s = { home: "local", session: "s".repeat(25), alive: true, webContentsId: 1, ledger: new Set() };
+  main.visible(s, { threadId: "another-thread", focused: true });
+  assert.equal((await main.offer(s, { ...approval(1), session: s.session })).decision, "counts");
+  await nudgeDue({ timers });
+  assert.deepEqual(shows, [{ title: "Murage", body: "Your attention is needed." }]);
+});
+test("c20 rule 1 holds to the last check: the card's thread coming on screen while the nudge is being shown stops the banner", async () => {
+  let r = null, flip = 0;
+  r = rig({ origin: "new", beforeDecision: () => { if (flip > 0 && --flip === 0) r.main.visible(r.main.owner("local"), { threadId: "t1", focused: true }); } });
+  r.main.visible(r.main.owner("local"), { threadId: "another-thread", focused: true });
+  await r.main.offer("local", approval(1, { kind: "question" }));
+  flip = 2; // the nudge's own presence read passes rule 1; the thread comes on screen at main's presentation read
+  await nudgeDue(r);
+  assert.equal(r.main.notices.length, 0, "no banner for a card that is on screen when it would be shown");
+});
+test("c20 rule 1 for the bubble rung: a counted card whose thread is on screen is not nudged to the pinned bubble", async () => {
+  const r = rig({ origin: "new", pinned: "b1", edit: s => { s.surfaces.notify = false; s.surfaces.bubble = true; } });
+  r.main.visible(r.main.owner("local"), { threadId: "another-thread", focused: true });
+  await r.main.offer("local", approval(1, { kind: "question" }));
+  r.main.visible(r.main.owner("local"), { threadId: "t1", focused: true });
+  await nudgeDue(r);
+  assert.deepEqual(r.surfaceShows, [], "the card is on screen: no bubble nudge");
+});
+test("c20 rule 1 through the real native adapter: a nudge banner still posting when its thread comes on screen is cancelled", async () => {
+  const state = notifySurfaceDefaults("new", "darwin"); state.surfaces.pill = false;
+  const timers = [], posts = [], withdrawn = []; let release = null;
+  const banner = { available: () => true, close: ids => withdrawn.push(...ids),
+    async show({ cancelled }) { await new Promise(resolve => { release = resolve; }); if (cancelled()) return null; posts.push("posted"); return ["banner-1"]; } };
+  const main = createCore({ prefs: () => state, presence: { rev: 0, refresh: async () => ({ rev: 0 }), markConservative() {} },
+    nativeApprovals: createBannerApprovals({ banner, transportFor: () => null, mint: () => null }),
+    sendToSession: () => true, transportFor: () => null, readPreviews: async () => true, now: () => 1,
+    setTimer: (fn, ms) => { const h = { fn, ms, cleared: false }; timers.push(h); return h; }, clearTimer: h => { if (h) h.cleared = true; } });
+  const s = { home: "local", session: "s".repeat(25), alive: true, webContentsId: 1, ledger: new Set() };
+  main.visible(s, { threadId: "another-thread", focused: true });
+  assert.equal((await main.offer(s, { ...approval(1), session: s.session })).decision, "counts");
+  await nudgeDue({ timers });
+  assert.equal(typeof release, "function", "the nudge reached the banner service");
+  main.visible(s, { threadId: "t1", focused: true });
+  release(); await flush();
+  assert.deepEqual([posts, withdrawn], [[], []], "the card is on screen: the in-flight post stops");
+});
+// ASTRA :17696 / FABLE :17697 High 1: a card held by quiet whose window then closed is HELD in the router but ORPHAN in main;
+// its nudge is spent by the quiet release exactly like a HELD card's. The owner's one nudge is the card counted at its own decision.
+test("c20 held orphans: a quiet release arms no nudge per held orphan; only a card counted at its own decision nudges, once", async () => {
+  for (const front of [false, true]) {
+    const r = rig({ origin: "new", presence: { locked: true } });
+    for (const n of [1, 2, 3]) assert.equal((await r.main.offer("local", approval(n, { kind: "question", botId: `b${n}` }))).decision, "held");
+    const gone = r.main.owner("local");
+    r.main.sessionEnded(gone.webContentsId, gone.session, gone);
+    assert.equal([...r.main.records.values()].filter(record => record.state === "ORPHAN").length, 3, "setup: three held orphans");
+    const reloaded = { home: "local", session: "reloaded".padEnd(25, "x"), webContentsId: 9, alive: true, ledger: new Set() };
+    r.main.hello(reloaded);
+    if (front) r.main.visible(reloaded, { threadId: "another-thread", focused: true });
+    r.quiet.locked = false; await r.main.quietChanged();
+    if (!front) r.main.visible(reloaded, { threadId: "another-thread", focused: true });
+    const released = r.main.notices.length;
+    assert.equal((await r.main.core.offer(reloaded, { ...approval(4, { kind: "question", botId: "b4", threadId: "t4" }), session: reloaded.session })).decision, "counts");
+    await nudgeDue(r);
+    assert.equal(r.main.notices.length - released, 1, `released ${front ? "in front" : "away"}: one nudge (the counted card), none for the held orphans`);
+  }
+});
+// The release's own banner that never reached the screen keeps the card's nudge: main unholds it to route it, so it is no longer
+// a held card when its hand-off expires and Murage, now in front, counts it.
+test("c20 a released card routed on and counted after its hand-off expired still gets its one nudge", async () => {
+  const r = rig({ origin: "upgrade", presence: { locked: true }, edit: s => { s.nudgeMinutes = 5; } }); // the release routes on one banner (upgrade)
+  assert.equal((await r.main.offer("local", approval(1, { kind: "question" }))).decision, "held");
+  r.quiet.locked = false; await r.main.quietChanged();
+  assert.equal([...r.main.records.values()][0]?.state, "SENT", "setup: the release routes the card to its window");
+  r.main.visible(r.main.owner("local"), { threadId: "another-thread", focused: true });
+  for (const t of r.timers.filter(t => t.ms === 10_000 && !t.cleared)) { t.cleared = true; t.fn(); }
+  await flush();
+  assert.equal(r.main.records.size, 0, "setup: the expired hand-off is counted while Murage is in front");
+  const before = r.main.notices.length;
+  await nudgeDue(r);
+  assert.equal(r.main.notices.length - before, 1, "the owner's one nudge");
+});
+// ASTRA :17696 High 2: a card that comes on screen or settles while its banner post is still in the bridge must have that post withdrawn
+// then (banners.mm Remove cancels it), never shown and withdrawn only after the post returns.
+const macBridgeRig = () => {
+  const state = notifySurfaceDefaults("new", "darwin"); state.surfaces.pill = false;
+  const timers = [], inFlight = [], shown = [], displayed = []; // shown = on screen now; displayed = every banner that ever appeared
+  // banners.mm model. Readiness answers only after the category merge (ReadReadiness :274 waits, the merge sets categoriesReady :228),
+  // so a button post never waits in categoryPosts (:368): Post submits addNotificationRequest (:366) at once and returns when the add
+  // lands. Remove runs after it on the same main queue and withdraws the request (:395-396), so a post removed in flight is never shown.
+  const addon = { registerCategories() {}, onResponse: () => () => {}, readiness: async () => ({ authorization: 2, alert: 2, previews: 0, category: true, failed: false }),
+    post: ({ id, category }) => new Promise(resolve => inFlight.push({ id, category, resolve, removed: false })),
+    remove: id => { for (const post of inFlight) if (post.id === id) post.removed = true; const at = shown.indexOf(id); if (at >= 0) shown.splice(at, 1); } };
+  // The card read that gives the banner its Allow/Deny buttons (a category post), as in native-banner-approvals.node-test.mjs.
+  const card = { open: true, requestId: "r1", approvalId: "ap-1", requestRef: "ref-1", actionHash: "h".repeat(64), digest: "d".repeat(64), outsideOk: { "banner-mac": true }, display: { botName: "Ada", title: "Run", willRun: "ls" } };
+  const transport = { current: () => "id1", readCard: async () => card };
+  const banner = createMacBanners({ platform: "darwin", loadAddon: () => addon, mint: () => "t".repeat(32), act: async () => null, open() {} });
+  const main = createCore({ prefs: () => state, presence: { rev: 0, refresh: async () => ({ rev: 0 }), markConservative() {} },
+    nativeApprovals: createBannerApprovals({ banner, transportFor: () => transport, mint: () => "m".repeat(32) }),
+    sendToSession: () => true, transportFor: () => null, readPreviews: async () => true, now: () => 1,
+    setTimer: (fn, ms) => { const h = { fn, ms, cleared: false }; timers.push(h); return h; }, clearTimer: h => { if (h) h.cleared = true; } });
+  const s = { home: "local", session: "s".repeat(25), alive: true, webContentsId: 1, ledger: new Set() };
+  // The adds land: a request not withdrawn meanwhile appears on screen; every add reports success (CompletePost(error == nil)).
+  return { main, s, timers, inFlight, displayed, addsLand: () => { for (const post of inFlight.splice(0)) { if (!post.removed) { shown.push(post.id); displayed.push(post.id); } post.resolve(true); } } };
+};
+const c20MacQueue = {
+  "the nudge's thread comes on screen": async b => {
+    b.main.visible(b.s, { threadId: "another-thread", focused: true });
+    assert.equal((await b.main.offer(b.s, { ...approval(1), session: b.s.session })).decision, "counts");
+    await nudgeDue({ timers: b.timers });
+    return () => b.main.visible(b.s, { threadId: "t1", focused: true });
+  },
+  "an orphaned approval's card settles": async b => {
+    assert.equal((await b.main.offer(b.s, { ...approval(1), session: b.s.session })).decision, "notify");
+    for (const t of b.timers.filter(t => t.ms === 10_000 && !t.cleared)) { t.cleared = true; t.fn(); }
+    await flush();
+    return () => b.main.settled("local", "t1", "r1");
+  },
+};
+for (const [row, queue] of Object.entries(c20MacQueue)) {
+  test(`c20 mac bridge queue: ${row} while its banner post is in flight in the bridge, so it never appears`, async () => {
+    const b = macBridgeRig();
+    await b.main.previewsCheck("local"); // previews on: the card read gives the banner its buttons, so its post carries the category
+    const close = await queue(b);
+    assert.deepEqual(b.inFlight.map(post => post.category), ["murage.approval"], "setup: the banner's button post is in flight in the bridge");
+    close(); await flush();
+    b.addsLand(); await flush();
+    assert.deepEqual(b.displayed, [], "the card is on screen or answered: the post in flight never appears");
+  });
+}

@@ -9,15 +9,14 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { beginBounded, currentBusy, DEFAULT_BUSY_MS, holdWritersForIndexBuild, setBusy, SETTLE_LOCK_MS } from "./db-busy.ts";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { DATA_DIR } from "./config.ts";
-import { BACKGROUND_BUSY_MS, closeDatabase, database, DatabaseBusyError, finishBackgroundUpgradeWorkNow, isDatabaseBusy, JOURNAL_SIZE_LIMIT_BYTES, OWNER_BUSY_MS, storageLine, transaction, withBusyBudget } from "./database.ts";
+import { BACKGROUND_BUSY_MS, closeDatabase, database, DatabaseBusyError, finishBackgroundUpgradeWorkNow, isDatabaseBusy, JOURNAL_SIZE_LIMIT_BYTES, storageLine, transaction, withBusyBudget } from "./database.ts";
 import { maintainLineageStorage, WAL_QUIET_BYTES } from "./memory/root-set-compaction.ts";
 import { instrumentDatabase, ioBudget } from "./io-budget.ts";
 import { resetObserveWindows, setObserveSink } from "./observe.ts";
 import { checkpointTruncate, CHECKPOINT_BUSY_MS } from "./sqlite-checkpoint.ts";
 import { walMaintenanceReady } from "./wal-maintenance.ts";
-import { searchCleanupPending, stopSearchIndex } from "./message-search-index.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 
 import { prepareMemoryMeterFixture } from "./memory/testing/native-meter-fixture.ts";
@@ -25,15 +24,21 @@ import { prepareMemoryMeterFixture } from "./memory/testing/native-meter-fixture
 beforeAll(() => prepareMemoryMeterFixture(process.env.HOME!));
 let lines: string[], other: DatabaseSync | null = null;
 beforeEach(() => { closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); lines = []; resetObserveWindows(); setObserveSink(line => lines.push(line)); });
-afterEach(() => { try { other?.close(); } catch { /* closed */ } other = null; closeDatabase(); setObserveSink(); });
+afterEach(() => { vi.useRealTimers(); try { other?.close(); } catch { /* closed */ } other = null; closeDatabase(); setObserveSink(); });
 const holdWriteLock = () => { other = new DatabaseSync(join(DATA_DIR, "messages.db")); other.exec("PRAGMA busy_timeout=0; BEGIN IMMEDIATE"); };
 const release = () => { other!.exec("ROLLBACK"); };
+// q1025-iobudget: the admission clock is Date.now (io-budget.ts readAdmissionProcess), and no background ticket is granted in a minute's
+// last 5 s (io-budget.ts admit, BG and BOOT_RECOVERY): that refusal (BG_DEFERRED, retried at the minute) comes before any lock wait. The
+// lock ceiling tests below pin the admission clock mid-minute (Date only; the waits are timed with performance.now), so they never
+// depend on where the wall clock falls (base: ~1 run in 5 failed BG_DEFERRED with retryInMs under 5 s).
+const atMidMinute = () => { vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime((Math.floor(Date.now() / 60_000) + 1) * 60_000 + 30_000); };
 
 it("opens with the owner budget and a journal cap, and reads them back", () => {
   const db = database();
-  expect(db.prepare("PRAGMA busy_timeout").get()).toEqual({ timeout: OWNER_BUSY_MS });
+  expect(db.prepare("PRAGMA busy_timeout").get()).toEqual({ timeout: DEFAULT_BUSY_MS });
   expect(db.prepare("PRAGMA journal_size_limit").get()).toEqual({ journal_size_limit: JOURNAL_SIZE_LIMIT_BYTES });
-  expect(JOURNAL_SIZE_LIMIT_BYTES).toBe(0); // the next commit after a copied log cuts the file back (wal-maintenance.ts)
+  // 1.0.22 MAIN-RULING SQLITE-1022 item 1b: 16 MiB (was 0); the cut of a scrubbed log is proven in sqlite-cost-items12-1022.test.ts W1b-SCRUB
+  expect(JOURNAL_SIZE_LIMIT_BYTES).toBe(16 * 1024 * 1024); // the next commit after a copied log cuts the file back to 16 MiB (wal-maintenance.ts)
   // the first open of the process says how big the store is (this file's first open is this test)
   expect(lines.some(line => /^\[sqlite\] storage file=\d+ wal=\d+ freelist=\d+$/.test(line))).toBe(true);
 });
@@ -44,13 +49,14 @@ it("a transaction with a background budget gives up at its budget with a typed e
   const started = performance.now();
   expect(() => transaction(() => 1, { op: "claim", busyMs: BACKGROUND_BUSY_MS })).toThrow(DatabaseBusyError);
   expect(performance.now() - started).toBeLessThan(500);
-  expect(db.prepare("PRAGMA busy_timeout").get()).toEqual({ timeout: OWNER_BUSY_MS });
+  expect(db.prepare("PRAGMA busy_timeout").get()).toEqual({ timeout: DEFAULT_BUSY_MS });
   release();
   expect(transaction(() => 2, { busyMs: BACKGROUND_BUSY_MS })).toBe(2);
   expect(lines.some(line => /^\[sqlite\] busy op=claim waited=\d+ holder=other-process$/.test(line))).toBe(true);
 });
 
 it("work done on behalf of the memory worker takes the background budget without asking", () => {
+  atMidMinute();
   database();
   holdWriteLock();
   const started = performance.now();
@@ -60,6 +66,7 @@ it("work done on behalf of the memory worker takes the background budget without
 });
 
 it("BOOT_RECOVERY keeps the background lock ceiling and restores the owner wait", () => {
+  atMidMinute();
   const db = database();
   ioBudget.resetAdmissionForFixture();
   const recovery = ioBudget.claimBootRecovery(() => true)!;
@@ -69,22 +76,38 @@ it("BOOT_RECOVERY keeps the background lock ceiling and restores the owner wait"
     const started = performance.now();
     expect(() => recovery.run(() => transaction(() => 1))).toThrow(DatabaseBusyError);
     expect(performance.now() - started).toBeLessThan(500);
-    expect(db.prepare("PRAGMA busy_timeout").get()).toEqual({ timeout: OWNER_BUSY_MS });
+    expect(db.prepare("PRAGMA busy_timeout").get()).toEqual({ timeout: DEFAULT_BUSY_MS });
   } finally { release(); recovery.close(); }
 });
 
 it("scheduled owner-notebook transactions retain the background lock ceiling", () => {
+  atMidMinute();
   const db = database();
   holdWriteLock();
   const started = performance.now();
   expect(() => ioBudget.withSource("owner-notebook", () => transaction(() => 1))).toThrow(DatabaseBusyError);
   expect(performance.now() - started).toBeLessThan(500);
-  expect(db.prepare("PRAGMA busy_timeout").get()).toEqual({ timeout: OWNER_BUSY_MS });
+  expect(db.prepare("PRAGMA busy_timeout").get()).toEqual({ timeout: DEFAULT_BUSY_MS });
   release();
   expect(ioBudget.withSource("owner-notebook", () => transaction(() => 2))).toBe(2);
 });
 
-it("an owner action waits its second and then fails with a lock error the HTTP layer maps to a retryable 503 DATABASE_BUSY", () => {
+it("in a minute's last 5 s a scheduled owner-notebook write is deferred to the minute before any lock wait, and the next minute admits it", () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const minuteEnd = (Math.floor(Date.now() / 60_000) + 1) * 60_000;
+  vi.setSystemTime(minuteEnd - 2_000);
+  database();
+  let caught: unknown;
+  try { ioBudget.withSource("owner-notebook", () => transaction(() => 1)); } catch (error) { caught = error; }
+  expect(caught).toMatchObject({ message: "BG_DEFERRED" });
+  expect((caught as { retryInMs: number }).retryInMs).toBeLessThanOrEqual(2_000);
+  vi.setSystemTime(minuteEnd + 30_000);
+  expect(ioBudget.withSource("owner-notebook", () => transaction(() => 2))).toBe(2);
+});
+
+// 1.0.25 S5 (SIMPLIFY row 19): this is the serving thread's one synchronous wait for any request, kept at 1 s; an owner send or Send again
+// that meets it waits in the owner write line instead of being refused (owner-send-busy-queue-1025-api.test.ts W-S5).
+it("a write with no budget waits the default second and then fails with a lock error the HTTP layer maps to a retryable 503 DATABASE_BUSY", () => {
   database();
   holdWriteLock();
   const started = performance.now();
@@ -108,7 +131,7 @@ it("a statement outside a transaction gets the same budget through withBusyBudge
   const started = performance.now();
   expect(() => withBusyBudget(BACKGROUND_BUSY_MS, "heartbeat", handle => handle.prepare("INSERT INTO t VALUES(1)").run())).toThrow(DatabaseBusyError);
   expect(performance.now() - started).toBeLessThan(500);
-  expect(db.prepare("PRAGMA busy_timeout").get()).toEqual({ timeout: OWNER_BUSY_MS });
+  expect(db.prepare("PRAGMA busy_timeout").get()).toEqual({ timeout: DEFAULT_BUSY_MS });
 });
 
 it("a checkpoint on a secondary connection waits at most CHECKPOINT_BUSY_MS and says it was blocked", () => {
@@ -146,13 +169,11 @@ it("a log left large by an earlier run is NOT checkpointed when the background w
   // the idle sweep (never waiting on a lock) cuts it back; it copies the log through the checkpointer thread, which comes up a moment after the open
   // Search reset makes a separate genesis commit. An idle-sweep fixture must
   // finish that writer before checkpoint + restart, as the WAL fixtures do.
-  for (let waited = 0; (!walMaintenanceReady() || searchCleanupPending(database())) && waited < 5_000; waited += 20) await new Promise(resolve => setTimeout(resolve, 20));
+  for (let waited = 0; !walMaintenanceReady() && waited < 5_000; waited += 20) await new Promise(resolve => setTimeout(resolve, 20));
   expect(walMaintenanceReady()).toBe(true);
   // The derived search worker can hold a read snapshot while building its index.
   // Release that independent reader before measuring an otherwise idle sweep,
   // as the dedicated WAL-maintenance fixture does; keep startup assertions above.
-  expect(searchCleanupPending(database())).toBe(false);
-  await stopSearchIndex();
   await maintainLineageStorage({ database: () => database(), idle: () => true, pauseMs: 0 });
   // (the checkpointer copies the log and one tiny write restarts it, wal-maintenance.ts: what is left is that write's one frame, under the quiet size)
   const walAfter = statSync(`${file}-wal`).size;

@@ -81,11 +81,30 @@ beforeAll(async () => {
       const instance=await create(input),send=instance.adapter.sendTurn.bind(instance.adapter);
       instance.adapter.onEvent(event=>{if(event.type==='turn.completed'&&event.stopReason==='submission_refused')fs.writeFileSync(input.environment.FAKE_C11_LOG+'.terminal','');});
       const interrupt=instance.adapter.interruptTurn.bind(instance.adapter);
-      instance.adapter.interruptTurn=async(...args)=>{fs.appendFileSync(input.environment.FAKE_C11_LOG+'.stop','x');
+      // C11-ROOM: every session retire the engine receives, by its route, and every interrupt that names no turn id
+      const reset=instance.adapter.resetSession?.bind(instance.adapter);
+      if(reset)instance.adapter.resetSession=async(...args)=>{fs.appendFileSync(input.environment.FAKE_C11_LOG+'.reset',String(args[1]?.route)+'\\n');return reset(...args);};
+      instance.adapter.interruptTurn=async(...args)=>{fs.appendFileSync(input.environment.FAKE_C11_LOG+'.stop','x');if(args[1]===undefined){fs.appendFileSync(input.environment.FAKE_C11_LOG+'.stopnoid','x');if(input.environment.FAKE_C11_NOID_STOP_UNCONFIRMED)return {closeConfirmed:false,reason:'stop-failed'};
+        const noidGate=input.environment.FAKE_C11_NOID_STOP_GATE;if(noidGate){await new Promise(resolve=>{const poll=setInterval(()=>{if(fs.existsSync(noidGate)){clearInterval(poll);resolve();}},5);});return interrupt(...args);}}
         // Q2 room: the engine's close (every interrupt of this instance, the lease's and the owner's) is held until the test opens the gate.
         const closeGate=input.environment.FAKE_C11_CLOSE_GATE;
         if(closeGate&&!fs.existsSync(closeGate)){fs.writeFileSync(closeGate+'.waiting','');await new Promise(resolve=>{const poll=setInterval(()=>{if(fs.existsSync(closeGate)){clearInterval(poll);resolve();}},5);});}
+        // q1024-steerhang: the first turn's close never confirms (its process went away mid-cancel): HANG never answers, FAIL answers unconfirmed.
+        // Only that turn's close: later turns of the instance close normally.
+        const closeFault=input.environment.FAKE_C11_CLOSE_FAULT,faulted=input.environment.FAKE_C11_LOG+'.closefault';
+        if(closeFault&&(!fs.existsSync(faulted)||fs.readFileSync(faulted,'utf8')===String(args[1]))){
+          fs.writeFileSync(faulted,String(args[1]));
+          if(closeFault==='hang'||closeFault==='hangall')return new Promise(()=>{});
+          await interrupt(...args);return {closeConfirmed:false};
+        }
         return interrupt(...args);};
+      const faultedTeardown=instance.adapter.awaitTurnTeardown?.bind(instance.adapter);
+      if(input.environment.FAKE_C11_CLOSE_FAULT)instance.adapter.awaitTurnTeardown=async(...args)=>{const faulted=input.environment.FAKE_C11_LOG+'.closefault';
+        if(fs.existsSync(faulted)&&fs.readFileSync(faulted,'utf8')===String(args[1])){
+          // hangall: the engine's own teardown never answers either (a stop proof with no bound of its own)
+          if(input.environment.FAKE_C11_CLOSE_FAULT==='hangall')return new Promise(()=>{});
+          return {closeConfirmed:false};}
+        return faultedTeardown?faultedTeardown(...args):{closeConfirmed:false};};
       const teardown=instance.adapter.awaitTurnTeardown?.bind(instance.adapter);
       if(input.environment.FAKE_C11_TEARDOWN&&teardown)instance.adapter.awaitTurnTeardown=async(...args)=>{
         const result=await teardown(...args),gate=input.environment.FAKE_C11_TEARDOWN;
@@ -97,9 +116,10 @@ beforeAll(async () => {
       instance.adapter.sendTurn=async turn=>{
         const value=await send({...turn,...(input.environment.FAKE_C11_UNCONFIRMED?{onEngineWrite:undefined,attemptWritten:undefined}:{})});
         const gate=input.environment.FAKE_C11_HANDBACK;
-        if(gate&&!fs.existsSync(gate)){fs.writeFileSync(gate+'.waiting','');await new Promise(resolve=>{const poll=setInterval(()=>{if(fs.existsSync(gate)){clearInterval(poll);resolve();}},5);});}
+        // roomnohandback: only the instance's first turn is held at its handback (the refused one); later turns hand back at once
+        if(gate&&!fs.existsSync(gate)&&!(input.environment.FAKE_C11_HANDBACK_ONCE&&fs.existsSync(gate+'.waiting'))){fs.writeFileSync(gate+'.waiting','');await new Promise(resolve=>{const poll=setInterval(()=>{if(fs.existsSync(gate)){clearInterval(poll);resolve();}},5);});}
         // earlystopnever: the engine's child exits before it hands the turn id back: the close resolves now (no handback, no timer)
-        if(gate&&fs.readFileSync(gate,'utf8')==='close'){turn.admissionNotLaunched?.();throw new Error('engine closed before handback');}
+        if(gate&&fs.existsSync(gate)&&fs.readFileSync(gate,'utf8')==='close'){turn.admissionNotLaunched?.();throw new Error('engine closed before handback');}
         return value;
       };return instance;
     };
@@ -110,7 +130,7 @@ beforeAll(async () => {
     const controls=${JSON.stringify(REQUIRED_CONTROLS.filter(n => n !== "project_propose"))};
     // ENGINES-C11-1018:15: the provider consumes every catalog page before its session can prompt.
     cfg.instances.c11={driver:'c11Fixture',displayName:'C11 fixture',config:{cli:${JSON.stringify(join(dir, "testing/fake-acp-cli.ts"))}},environment:{FAKE_ACP_MODE:'c11-budget',FAKE_C11_LOG:path.join(data,'c11.jsonl'),FAKE_C11_SPEC:JSON.stringify({native:11,limit:40,awaitCatalogExit:true,recoveryGate:path.join(data,'c11-gate'),catalogs:{agents:[...controls,...Array.from({length:40},(_,i)=>'extra'+i)],'murage-memory':[]}})}};
-    for(const variant of ['early','confirmed','uncertain','correction','unwritten','duplicate','stopped','teardowncard','concurrentA','concurrentB','restart','retained','refuse','roomunwritten','roompinned','roomqueue','roomconfirmed','roomuncertain','roomstop','roomclose','earlystop','earlyclose','earlystopfirst','earlystopnever','earlystopheld','roomnoview']){
+    for(const variant of ['early','confirmed','uncertain','correction','unwritten','duplicate','stopped','teardowncard','concurrentA','concurrentB','restart','retained','refuse','roomunwritten','roompinned','roomqueue','roomconfirmed','roomuncertain','roomstop','roomclose','earlystop','earlyclose','earlystopfirst','earlystopnever','earlystopheld','roomnoview','roomclosenever','roomcloseunconfirmed','directclosenever','directcloseunconfirmed','directcloseheld','roomnohandback','roomnohandbackstuck','roomnohandbackrace','roomnohandbackraceok','roomnohandbacklate']){
       const item=structuredClone(cfg.instances.c11);
       item.environment.FAKE_C11_LOG=path.join(data,variant+'.jsonl');
       const spec=JSON.parse(item.environment.FAKE_C11_SPEC);spec.recoveryGate=path.join(data,variant+'-gate');item.environment.FAKE_C11_SPEC=JSON.stringify(spec);
@@ -122,6 +142,21 @@ beforeAll(async () => {
       else if(variant==='stopped'||variant==='teardowncard')item.environment.FAKE_C11_TEARDOWN=path.join(data,variant+'-teardown');
       else if(variant==='roomstop'||variant==='roomclose')item.environment.FAKE_C11_CLOSE_GATE=path.join(data,variant+'-close');
       else if(variant==='earlystop'||variant==='earlyclose'||variant==='earlystopfirst'||variant==='earlystopnever'){item.environment.FAKE_C11_HANDBACK=path.join(data,variant+'-handback');item.environment.FAKE_C11_TEARDOWN=path.join(data,variant+'-teardown');}
+      if(variant==='roomclosenever')item.environment.FAKE_C11_CLOSE_FAULT='hang';
+      if(variant==='roomcloseunconfirmed')item.environment.FAKE_C11_CLOSE_FAULT='unconfirmed';
+      // the direct rows send words nobody proved (fewer tools): a lower engine limit still makes their first prompt over the limit, so the turn
+      // re-submits through the recovery gate, the late submission a memory refusal lands on
+      if(variant.startsWith('direct')){spec.limit=15;item.environment.FAKE_C11_SPEC=JSON.stringify(spec);}
+      if(variant==='directclosenever')item.environment.FAKE_C11_CLOSE_FAULT='hangall';
+      if(variant==='directcloseunconfirmed')item.environment.FAKE_C11_CLOSE_FAULT='unconfirmed';
+      if(variant==='directcloseheld'){item.environment.FAKE_C11_CLOSE_GATE=path.join(data,variant+'-close');spec.limitFile=path.join(data,variant+'-limit');item.environment.FAKE_C11_SPEC=JSON.stringify(spec);}
+      if(variant.startsWith('roomnohandback')){item.environment.FAKE_C11_HANDBACK=path.join(data,variant+'-handback');item.environment.FAKE_C11_HANDBACK_ONCE='1';}
+      // roomnohandbackstuck: the engine cannot confirm the id-less stop of that thread (a child of the refused turn may still run)
+      if(variant==='roomnohandbackstuck')item.environment.FAKE_C11_NOID_STOP_UNCONFIRMED='1';
+      // roomnohandbacklate: that id-less stop is not confirmed (the retire fails), then the late handback names the turn, its close unconfirmed
+      if(variant==='roomnohandbacklate'){item.environment.FAKE_C11_NOID_STOP_UNCONFIRMED='1';item.environment.FAKE_C11_CLOSE_FAULT='unconfirmed';}
+      // roomnohandbackrace(ok): the id-less stop is held (retire pending) while the late handback names the turn, its close unconfirmed (ok: confirmed)
+      if(variant.startsWith('roomnohandbackrace')){item.environment.FAKE_C11_NOID_STOP_GATE=path.join(data,variant+'-noid');if(variant==='roomnohandbackrace')item.environment.FAKE_C11_CLOSE_FAULT='unconfirmed';}
       if(variant==='earlystopheld'){item.environment.FAKE_C11_HANDBACK=path.join(data,variant+'-handback');item.environment.FAKE_C11_TEARDOWN=path.join(data,variant+'-teardown');item.environment.FAKE_C11_CLOSE_GATE=path.join(data,variant+'-close');}
       cfg.instances[variant]=item;
     }
@@ -156,21 +191,40 @@ it.each(["c11", "early", "confirmed", "uncertain", "duplicate", "retained", "ref
   if (variant === "retained" || variant === "refuse") writeFileSync(join(fixture.info.dataDir, "stale-refusal-arm"), variant);
   else expect((await api("PATCH", `/api/bots/${bystander.id}`, { section: "Moved during recovery" })).status).toBe(200);
   writeFileSync(gate, "release");
+  // MAIN-RULING 2026-11-27T02:36:43Z REMOVAL (board :8085): the owner's own direct turn is sent as built, so the roster move during
+  // recovery no longer refuses it; only the injected-refusal rows (retained, refuse) still end in a refusal.
+  const injected = variant === "retained" || variant === "refuse";
   if (variant === "early") {
-    await expect.poll(() => existsSync(log + ".terminal"), { timeout: 10000 }).toBe(true);
+    if (injected) await expect.poll(() => existsSync(log + ".terminal"), { timeout: 10000 }).toBe(true);
     writeFileSync(join(fixture.info.dataDir, "early-handback"), "release");
   }
   await expect.poll(async () => (await api("GET", "/api/bots?messages=0")).body.bots.find((b: any) => b.id === bot.id).busy, { timeout: 20000 }).toBe(false);
+  if (!injected) {
+    // REMOVAL: the turn is answered once, the engine is re-prompted once after its learned limit (2 spawns, 2 prompts), and the owner
+    // sees no refusal, resend or notice row; the original message is never written twice.
+    await expect.poll(async () => (await messages()).filter(m => m.role === "bot" && m.kind === "text" && m.text === "Fixture complete").length, { timeout: 10000 }).toBe(1);
+    const done = await messages();
+    expect(done.filter(blockedRow)).toHaveLength(0);
+    expect(done.filter(m => m.role === "user")).toHaveLength(1);
+    expect(done.find(m => m.role === "user").dispatchedIn).toBeTruthy();
+    expect(JSON.stringify(done)).not.toContain(RESEND_LINE);
+    expect(JSON.stringify(done)).not.toMatch(/could not start this reply|couldn't start this reply/);
+    expect(rows().filter(r => r.event === "spawn")).toHaveLength(2);
+    expect(rows().filter(r => r.event === "prompt")).toHaveLength(2);
+    expect(rows().filter(r => r.event === "completed")).toHaveLength(1);
+    return;
+  }
+  const anyVariant: string = variant; // the early return above narrows variant to the injected rows; these checks name every row
   await expect.poll(async () => (await messages()).filter(blockedRow).length, { timeout: 10000 }).toBe(1);
-  if (variant === "duplicate") await expect.poll(() => existsSync(log + ".duplicated"), { timeout: 10000 }).toBe(true);
+  if (anyVariant === "duplicate") await expect.poll(() => existsSync(log + ".duplicated"), { timeout: 10000 }).toBe(true);
   const after = await messages();
   expect(rows().filter(r => r.event === "spawn")).toHaveLength(2);
   expect(rows().filter(r => r.event === "prompt")).toHaveLength(1);
-  if (variant === "early") expect(after.find(m => m.id === before.id).dispatchedIn).toBeTruthy();
+  if (anyVariant === "early") expect(after.find(m => m.id === before.id).dispatchedIn).toBeTruthy();
   else expect(after.find(m => m.id === before.id).dispatchedIn).toBe(before.dispatchedIn);
   const errors = after.filter(blockedRow);
   expect(errors).toHaveLength(1);
-  if (variant === "uncertain") {
+  if (anyVariant === "uncertain") {
     expect(errors[0].memoryNote).toBe("resend"); expect(errors[0].tool.name).toBe(RESEND_LINE); expect(errors[0].tool.ok).toBe(true);
     const askedC = after.filter(m => m.role === "user"); expect(askedC).toHaveLength(1); expect(errors[0].resendOf).toEqual({ messageId: askedC[0].id, threadId: bot.threadId, botId: bot.id });
     expect(JSON.stringify(after)).not.toContain("The earlier submission may have started.");
@@ -268,7 +322,9 @@ it("T37 no-release control rebuilds after a notice without losing attribution", 
   expect(messages.filter(m => m.role === "user")).toHaveLength(1);
   expect(messages.find(m => m.role === "user").dispatchedIn).toBeTruthy();
   expect(messages.filter(m => m.tool?.name?.startsWith("error:"))).toHaveLength(0);
-  expect(readFileSync(fixture.info.logPath, "utf8")).toContain(`context revoked at a late submission on thread ${bot.threadId}; re-preparing (1 of 2)`);
+  // MAIN-RULING 2026-11-27T02:36:43Z REMOVAL (board :8085): the owner's own direct turn is sent as built; the roster move no longer revokes it, so it is not rebuilt.
+  expect(readFileSync(fixture.info.logPath, "utf8")).not.toContain(`context revoked at a late submission on thread ${bot.threadId}`);
+  expect(messages.some(m => m.role === "bot" && m.kind === "text" && m.text === "Fixture complete")).toBe(true);
 }, 45000);
 
 
@@ -282,7 +338,7 @@ it("c11-review-2 capped room rebuilds after notice and refused first fence", asy
     expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: "off", browser: false, composio: false })).status).toBe(200);
     return bot;
   };
-  const bot = await create("Unwritten control"), other = await create("Unwritten bystander");
+  const bot = await create("Unwritten control"); await create("Unwritten bystander");
   const createdRoom = await api("POST", "/api/groups", { name: "Capped room", memberIds: [bot.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: bot.id } } });
   expect(createdRoom.status).toBe(201);
   const room = createdRoom.body.group;
@@ -290,7 +346,11 @@ it("c11-review-2 capped room rebuilds after notice and refused first fence", asy
   expect((await api("POST", `/api/groups/${room.id}/messages`, { text: "Rebuild once if unwritten" })).status).toBe(202);
   const initial = join(fixture.info.dataDir, "roomunwritten-initial");
   await expect.poll(() => existsSync(initial + ".waiting"), { timeout: 10000 }).toBe(true);
-  expect((await api("PATCH", `/api/bots/${other.id}`, { section: "Moved before first write" })).status).toBe(200);
+  // A bystander bot's section move no longer moves the room member's authority epoch (authority-epoch.ts: only revocation-relevant writes do), so the late room revoke
+  // is driven by a change the room fence still judges: the memory mode moving while the first send is held. The revoke is carried by several redundant fences (removing roomMemoryModeMoved,
+  // the pins assert, acceptMemoryReceipt and send-fence.ts:175 together still leaves the row GREEN), so no single product line is claimed; the proof is the trigger NOOP (the mode switch removed turns the row RED here).
+  // Epoch narrowing: authority-epoch.ts last changed in 7c40648685 / 6b72418aec (mem-strict, 2026-11-22); the exact commit was not bisected.
+  expect((await api("POST", "/api/memory/action", { action: "configure", mode: "off" })).status).toBe(200);
   writeFileSync(initial, "release");
   await expect.poll(() => rows().filter(r => r.event === "prompt").length, { timeout: 20000 }).toBe(1);
   await expect.poll(async () => (await api("GET", "/api/bots?messages=0")).body.bots.find((b: any) => b.id === bot.id).busy, { timeout: 10000 }).toBe(false);
@@ -298,6 +358,7 @@ it("c11-review-2 capped room rebuilds after notice and refused first fence", asy
   expect(messages.filter(m => m.role === "user")).toHaveLength(1);
   expect(messages.some(m => m.role === "bot" && m.kind === "text")).toBe(true);
   expect(messages.filter(m => m.tool?.name?.startsWith("error:"))).toHaveLength(0);
+  expect((await api("POST", "/api/memory/action", { action: "configure", mode: "active" })).status).toBe(200);
   expect(readFileSync(fixture.info.logPath, "utf8")).toContain(`context revoked at a late submission on thread ${room.threadId}; re-preparing (1 of 2, room member`);
 }, 45000);
 
@@ -316,24 +377,17 @@ it("T37 Stop after refusal prevents a notice or rebuild after teardown", async (
   await expect.poll(() => existsSync(gate + ".waiting"), { timeout: 10000 }).toBe(true);
   expect((await api("PATCH", `/api/bots/${other.id}`, { section: "Moved before resend Stop" })).status).toBe(200);
   writeFileSync(gate, "release");
-  const teardown = join(fixture.info.dataDir, "stopped-teardown");
-  await expect.poll(() => existsSync(teardown + ".waiting"), { timeout: 10000 }).toBe(true);
-  // The refusal lease interrupts the engine itself; that is never the owner's Stop. The owner's Stop joins that one close (LLS S1): the
-  // server reports the join, and the engine sees no second interrupt.
-  const interrupts = () => existsSync(log + ".stop") ? readFileSync(log + ".stop", "utf8").length : 0, leaseInterrupts = interrupts();
-  const joined = () => readFileSync(fixture.info.logPath, "utf8").includes(`[stop] owner Stop joined the refusal close on thread ${bot.threadId}`);
-  // Model an HTTP Stop that reaches the server after the fixture poll.
-  const stopping = new Promise(resolve => setTimeout(resolve, 100)).then(() => api("POST", `/api/bots/${bot.id}/interrupt`, {}));
-  await expect.poll(joined, { timeout: 10000 }).toBe(true);
-  expect(interrupts()).toBe(leaseInterrupts);
-  writeFileSync(teardown, "release"); expect((await stopping).status).toBe(200);
+  // MAIN-RULING 2026-11-27T02:36:43Z REMOVAL (board :8085): the owner's own direct turn is sent as built, so there is no refusal close for the owner's Stop to join: the turn is
+  // answered once, with no refusal row and no engine interrupt. (Stop vs refusal ordering is witnessed by the rows "Q2 room refusal card waits ... roomstop/roomclose", "q1024-steerhang ... roomclosenever/roomcloseunconfirmed" and "directclosenever/directcloseunconfirmed".)
+  writeFileSync(join(fixture.info.dataDir, "stopped-teardown"), "release");
   await expect.poll(async () => (await api("GET", "/api/bots?messages=0")).body.bots.find((b: any) => b.id === bot.id).busy, { timeout: 10000 }).toBe(false);
   const messages = (await api("GET", `/api/threads/${bot.threadId}/messages?limit=100`)).body.messages as any[];
-  expect(rows().filter(r => r.event === "prompt")).toHaveLength(1);
+  expect(rows().filter(r => r.event === "prompt")).toHaveLength(2);
   expect(messages.filter(m => m.tool?.name?.startsWith("error:"))).toHaveLength(0);
-  // Q2: an owner Stop before the engine closed is a normal stopped state, with no refusal sentence of either kind
   expect(messages.filter(blockedRow)).toHaveLength(0);
-  expect(JSON.stringify(messages)).not.toContain("The original message was submitted.");
+  expect(existsSync(log + ".stop")).toBe(false);
+  expect(readFileSync(fixture.info.logPath, "utf8")).not.toContain(`owner Stop joined the refusal close on thread ${bot.threadId}`);
+  expect(messages.filter(m => m.role === "bot" && m.kind === "text" && m.text === "Fixture complete")).toHaveLength(1);
   expect(messages.find(m => m.role === "user").dispatchedIn).toBeTruthy();
 }, 45000);
 
@@ -352,24 +406,18 @@ it("Q2 without an owner Stop the refusal card is written once, when the engine h
   await expect.poll(() => existsSync(gate + ".waiting"), { timeout: 10000 }).toBe(true);
   expect((await api("PATCH", `/api/bots/${other.id}`, { section: "Moved before the resend" })).status).toBe(200);
   writeFileSync(gate, "release");
-  const teardown = join(fixture.info.dataDir, "teardowncard-teardown");
-  await expect.poll(() => existsSync(teardown + ".waiting"), { timeout: 10000 }).toBe(true);
+  // MAIN-RULING 2026-11-27T02:36:43Z REMOVAL (board :8085): no refusal for the owner's direct turn, so no card at an engine close and no refused ticket to settle: the turn is
+  // answered once.
+  writeFileSync(join(fixture.info.dataDir, "teardowncard-teardown"), "release");
   const messages = async () => (await api("GET", `/api/threads/${bot.threadId}/messages?limit=100`)).body.messages as any[];
-  // The engine has not closed yet. The lease interrupted it (never an owner Stop), and the owner is told nothing until it has closed.
-  expect(existsSync(log + ".stop")).toBe(true);
-  expect((await messages()).filter(blockedRow)).toHaveLength(0);
-  writeFileSync(teardown, "release");
-  await expect.poll(async () => (await messages()).filter(blockedRow).length, { timeout: 10000 }).toBe(1);
   await expect.poll(async () => (await api("GET", "/api/bots?messages=0")).body.bots.find((b: any) => b.id === bot.id).busy, { timeout: 10000 }).toBe(false);
-  const after = await messages(), cards = after.filter(blockedRow);
-  expect(cards).toHaveLength(1);
-  expect(cards[0].tool.name).toContain("The original message was submitted."); expect(cards[0].tool.ok).toBe(false);
-  expect(rows().filter(r => r.event === "prompt")).toHaveLength(1);
+  const after = await messages();
+  expect(after.filter(blockedRow)).toHaveLength(0);
+  expect(after.filter(m => m.role === "bot" && m.kind === "text" && m.text === "Fixture complete")).toHaveLength(1);
+  expect(existsSync(log + ".stop")).toBe(false);
+  expect(rows().filter(r => r.event === "prompt")).toHaveLength(2);
   expect(after.find(m => m.role === "user").dispatchedIn).toBeTruthy();
-  // SETTLE-1 (one path): the card came from settleRefusedLeaseTerminal, armed once and decided once for this one ticket
-  const mine = settles().slice(settledBefore).filter(s => s.step === "arm" || s.step === "decide");
-  expect(mine.map(s => s.step)).toEqual(["arm", "decide"]);
-  expect(new Set(mine.map(s => s.turnId)).size).toBe(1);
+  expect(settles().slice(settledBefore)).toEqual([]);
 }, 45000);
 
 
@@ -398,10 +446,11 @@ it("T13/T37 concurrent threads sharing K keep their own refusal and attribution"
   const catalogs: string[][] = [];
   for (const [i, variant] of ["concurrentA", "concurrentB"].entries()) {
     log = join(fixture.info.dataDir, variant + ".jsonl");
-    expect(rows().filter(r => r.event === "prompt")).toHaveLength(i === 0 ? 1 : 2);
+    // MAIN-RULING 2026-11-27T02:36:43Z REMOVAL (board :8085): neither owner turn is refused by the roster move; each is re-prompted once after the learned limit and answered
+    expect(rows().filter(r => r.event === "prompt")).toHaveLength(2);
     const after = await messages(bots[i]);
     expect(after.find(m => m.id === owners[i].id).dispatchedIn).toBe(owners[i].dispatchedIn);
-    expect(after.filter(m => m.tool?.name?.startsWith("error:"))).toHaveLength(i === 0 ? 1 : 0);
+    expect(after.filter(m => m.tool?.name?.startsWith("error:"))).toHaveLength(0);
     catalogs.push(rows().filter(r => r.event === "catalog").map(r => r.marker));
   }
   for (const markers of catalogs) { expect(markers.length).toBeGreaterThan(0); expect(markers.every(marker => typeof marker === "string" && marker.length > 0)).toBe(true); }
@@ -444,27 +493,28 @@ it("T9/T37 crash and registry recreation retain the original stamp without redis
   await expect.poll(async () => (await api("GET", "/api/bots?messages=0")).body.bots.find((b: any) => b.id === bot.id).busy, { timeout: 20000 }).toBe(false);
   const messages = async () => (await api("GET", `/api/threads/${bot.threadId}/messages?limit=100`)).body.messages as any[];
   const owner = (await messages()).find(m => m.role === "user");
-  expect(owner.dispatchedIn).toBeTruthy(); expect(rows().filter(r => r.event === "prompt")).toHaveLength(1);
-  expect((await messages()).filter(m => m.tool?.name?.startsWith("error:"))).toHaveLength(1);
+  // MAIN-RULING 2026-11-27T02:36:43Z REMOVAL (board :8085): the roster move does not refuse the owner's turn: it is re-prompted once and answered, with no error row
+  expect(owner.dispatchedIn).toBeTruthy(); expect(rows().filter(r => r.event === "prompt")).toHaveLength(2);
+  expect((await messages()).filter(m => m.tool?.name?.startsWith("error:"))).toHaveLength(0);
   process.kill(fixture.info.pid, "SIGKILL");
   await fixture.restart();
   const proof = await (await fetch(`${fixture.info.url}/api/desktop-secret`)).json() as { secret: string };
   headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.secret };
   expect((await messages()).find(m => m.id === owner.id).dispatchedIn).toBe(owner.dispatchedIn);
-  expect(rows().filter(r => r.event === "prompt")).toHaveLength(1);
+  expect(rows().filter(r => r.event === "prompt")).toHaveLength(2);
   expect((await new ToolLimitStore(file).get("a".repeat(64)))?.limit).toBe(40);
   // q1022-idlefix (MAIN-RULING 2026-11-25T12:40:11Z): the bounded fixture wait is the guarded behaviour here: after the crash and the
   // restart, with nobody active, the bot's recall view is ready for the new send. Named assertion, not a fixture Error.
   const recall = await recallReady(bot, bot.threadId).then(() => "ready", (error: unknown) => String((error as Error)?.message ?? error));
   expect(recall, "after a crash and restart on an idle minute the bot's recall view is ready for the next send (a turn never loses memory because the app was idle)").toBe("ready");
   expect((await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "Explicit authorized new send" })).status).toBe(202);
-  await expect.poll(() => rows().filter(r => r.event === "prompt").length, { timeout: 20000 }).toBe(2);
+  await expect.poll(() => rows().filter(r => r.event === "prompt").length, { timeout: 20000 }).toBe(3);
   await expect.poll(async () => (await api("GET", "/api/bots?messages=0")).body.bots.find((b: any) => b.id === bot.id).busy, { timeout: 20000 }).toBe(false);
   const after = await messages();
   expect(after.find(m => m.id === owner.id).dispatchedIn).toBe(owner.dispatchedIn);
   expect(after.filter(m => m.role === "user")).toHaveLength(2);
-  expect(after.filter(m => m.tool?.name?.startsWith("error:"))).toHaveLength(1);
-  expect(rows().filter(r => r.event === "prompt")[1].count).toBeLessThanOrEqual(40);
+  expect(after.filter(m => m.tool?.name?.startsWith("error:"))).toHaveLength(0);
+  expect(rows().filter(r => r.event === "prompt")[2].count).toBeLessThanOrEqual(40);
 }, 60000);
 
 
@@ -563,9 +613,200 @@ it.each(["roomstop", "roomclose"])("Q2 room refusal card waits for the engine's 
   expect(readFileSync(fixture.info.logPath, "utf8")).not.toContain(`thread ${room.threadId}; re-preparing`);
 }, 45000);
 
+// q1024-steerhang (MAIN-RULING 2026-11-27T10:14:50Z (1), option B): an owner turn refused after its prompt was written, whose engine never
+// confirms the close (the close hangs, or the engine reports it unconfirmed), is still released. Before, the member's end waited on a
+// teardown confirmation that never came: the run stayed counted, the bot stayed busy and the owner's next message never left the queue. Now
+// the refusal row is told once, the room is free and the owner's follow-up is taken and answered by the engine in a fresh session. The fence
+// stays: the refused turn is not rebuilt, and other audiences stay fenced (the direct rows below).
+it.each(["roomclosenever", "roomcloseunconfirmed"])("q1024-steerhang an owner turn whose engine close cannot confirm is released and the queued next owner message is not stranded %s", async variant => {
+  log = join(fixture.info.dataDir, variant + ".jsonl"); gate = join(fixture.info.dataDir, variant + "-gate");
+  rmSync(join(fixture.info.dataDir, "native/opencode-tool-limits.json"), { force: true });
+  const created = await api("POST", "/api/bots", { name: variant, modelSelection: { instanceId: variant, model: "opencode/mock" } });
+  expect(created.status).toBe(201); const bot = created.body.bot;
+  expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: "off", browser: false, composio: false })).status).toBe(200);
+  const createdRoom = await api("POST", "/api/groups", { name: variant, memberIds: [bot.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: bot.id } } });
+  expect(createdRoom.status).toBe(201); const room = createdRoom.body.group;
+  await recallReady(bot, room.threadId);
+  expect((await api("POST", `/api/groups/${room.id}/messages`, { text: "Refused room request" })).status).toBe(202);
+  await expect.poll(() => existsSync(gate + ".waiting"), { timeout: 20000 }).toBe(true);
+  // the roster moves while the turn holds memory: its context is revoked after the prompt was written, and the lease interrupts the engine
+  expect((await api("PATCH", `/api/bots/${bot.id}`, { section: "Moved before an unconfirmed close" })).status).toBe(200);
+  writeFileSync(gate, "release");
+  await expect.poll(() => existsSync(log + ".closefault"), { timeout: 20000 }).toBe(true);
+  // the owner's next message arrives while the refused turn still holds the bot
+  expect((await api("POST", `/api/groups/${room.id}/messages`, { text: "Second owner message" })).status).toBe(202);
+  const messages = async () => (await api("GET", `/api/threads/${room.threadId}/messages?limit=100`)).body.messages as any[];
+  const cards = (list: any[]) => list.filter(m => m.memoryNote === "resend" || m.tool?.name?.includes("The original message was submitted."));
+  const busy = async () => Boolean((await api("GET", "/api/bots?messages=0")).body.groups.find((g: any) => g.threadId === room.threadId)?.busyBotId);
+  // the refused turn is released although its close never confirmed: the room is free again (before: busy until quit)
+  await expect.poll(busy, { timeout: 30000 }).toBe(false);
+  // JOINT RULING STOP-VS-REFUSAL: no Stop was confirmed, so the refused turn ends with its refusal row, once
+  expect(cards(await messages())).toHaveLength(1);
+  // the follow-up queued behind it is not stranded: it was taken off the queue and is in the transcript
+  const followAt = async () => (await messages()).findIndex(m => m.role === "user" && m.text === "Second owner message");
+  expect(await followAt()).toBeGreaterThan(-1);
+  // option B (owner turns are never held): the owner's follow-up is ANSWERED by the engine, in a fresh session, not refused by the fence
+  // that keeps the unconfirmed session (before: "could not get ready" for it and every later owner message)
+  await expect.poll(async () => { const list = await messages(); return list.slice(await followAt() + 1).some(m => m.role === "bot" && m.provenance === "provider" && m.text === "Fixture complete"); }, { timeout: 30000 }).toBe(true);
+  expect((await messages()).slice(await followAt() + 1).filter(m => blockedRow(m) || /could not get ready|MEMORY_CONTEXT_REVOKED/.test(JSON.stringify(m)))).toEqual([]);
+  // fenced: the refused turn was not rebuilt into the session whose close is unconfirmed
+  expect(readFileSync(fixture.info.logPath, "utf8")).not.toContain(`thread ${room.threadId}; re-preparing`);
+}, 60000);
+
+// q1024-steerhang direct (MAIN-RULING 2026-11-27T10:14:50Z (1), the lead at settleRefusedLeaseTerminal): a turn on the bot's own thread,
+// POST /api/bots/:id/messages, refused at its late submission after the prompt was written. The close never answers and neither does the engine's own teardown (directclosenever), or
+// the close is reported unconfirmed (directcloseunconfirmed). Before, the ticket's decision waited on a confirmation that never came: the run
+// stayed counted, the bot stayed busy and the owner's next message never left the queue.
+it.each(["directclosenever", "directcloseunconfirmed"])("q1024-steerhang direct a refused turn whose engine close cannot confirm is released and the next message queued behind it is not stranded %s", async variant => {
+  log = join(fixture.info.dataDir, variant + ".jsonl"); gate = join(fixture.info.dataDir, variant + "-gate");
+  rmSync(join(fixture.info.dataDir, "native/opencode-tool-limits.json"), { force: true });
+  const created = await api("POST", "/api/bots", { name: variant, modelSelection: { instanceId: variant, model: "opencode/mock" } });
+  expect(created.status).toBe(201); const bot = created.body.bot;
+  expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: "off", browser: false, composio: false })).status).toBe(200);
+  await recallReady(bot, bot.threadId);
+  // words nobody proved are the owner's (a loopback caller without the desktop secret): the turn reads memory as a non-owner audience, so a
+  // revoke of what it holds ends it as a ledger refusal (the owner's own proven words keep their turn: 1.0.20 revokekeep)
+  const send = async (text: string) => (await fetch(`${fixture.info.url}/api/bots/${bot.id}/messages`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ threadId: bot.threadId, text }) })).status;
+  expect(await send("Refused request")).toBe(202);
+  await expect.poll(() => existsSync(gate + ".waiting"), { timeout: 20000 }).toBe(true);
+  // the bot's roster section moves while its re-submission is held (the first prompt is already written): the thread's authority moves, the
+  // turn's context is revoked at the late submission, and the lease interrupts the engine
+  expect((await api("PATCH", `/api/bots/${bot.id}`, { section: "Moved before an unconfirmed close" })).status).toBe(200);
+  writeFileSync(gate, "release");
+  await expect.poll(() => existsSync(log + ".closefault"), { timeout: 20000 }).toBe(true);
+  // the next message arrives while the refused turn still holds the bot
+  expect(await send("Next message")).toBe(202);
+  const messages = async () => (await api("GET", `/api/threads/${bot.threadId}/messages?limit=100`)).body.messages as any[];
+  const busy = async () => Boolean((await api("GET", "/api/bots?messages=0")).body.bots.find((b: any) => b.id === bot.id)?.busy);
+  const cards = (list: any[]) => list.filter(m => m.memoryNote === "resend" || m.tool?.name?.includes("The original message was submitted."));
+  // the refused turn is released although its close never confirmed: the bot is free again (before: busy until quit)
+  await expect.poll(busy, { timeout: 30000 }).toBe(false);
+  // JOINT RULING STOP-VS-REFUSAL: no Stop was confirmed, so the refused turn ends with its refusal row, once
+  expect(cards(await messages())).toHaveLength(1);
+  // the next message queued behind it is not stranded: it left the queue and its turn ran to a visible outcome after the refusal row
+  await expect.poll(async () => { const list = await messages(), at = list.indexOf(cards(list)[0]); return list.slice(at + 1).some(m => m.role === "bot"); }, { timeout: 30000 }).toBe(true);
+  // the fence stays for every audience but the owner's: words nobody proved are refused on the fenced thread, never answered in it
+  const outcome = (await messages()).slice((await messages()).indexOf(cards(await messages())[0]) + 1);
+  expect(outcome.some(m => m.tool?.name === "error: MEMORY_CONTEXT_REVOKED")).toBe(true);
+  expect(outcome.some(m => m.provenance === "provider")).toBe(false);
+  // fenced: the refused turn was not rebuilt into the session whose close is unconfirmed
+  expect(readFileSync(fixture.info.logPath, "utf8")).not.toContain(`thread ${bot.threadId}; re-preparing`);
+}, 60000);
+
+// W-CLOSE (q1025 owner-no-memrefusal, SIMPLIFY row 17, index.ts beginInternalTurn): a turn refused at its late submission whose engine close is
+// still running, then the owner's own message (desktop secret). The owner's message is answered once that close ends, whether it ends inside the
+// 5 s close timer (confirmed: the lease is gone) or after it (unconfirmed: option B lets only the owner through), never refused while it waits.
+// The refused turn keeps its one card. directcloseheld holds the lease's close at FAKE_C11_CLOSE_GATE; after the refusal the test raises the
+// engine's limit (limitFile) and drops the learned 15, so the owner's larger tool set is not stopped by the cap of the refused words.
+it.each([["inside the 5 s close timer", 1_000], ["after the 5 s close timer", 8_000]] as const)("W-CLOSE the owner's message sent while a refused turn is closing is answered after the close, %s", async (_when, holdMs) => {
+  const variant = "directcloseheld";
+  log = join(fixture.info.dataDir, variant + ".jsonl"); gate = join(fixture.info.dataDir, variant + "-gate");
+  const close = join(fixture.info.dataDir, variant + "-close"), limit = join(fixture.info.dataDir, variant + "-limit");
+  for (const file of [log, log + ".stop", log + ".terminal", gate, gate + ".waiting", close, close + ".waiting", limit, join(fixture.info.dataDir, "native/opencode-tool-limits.json")]) rmSync(file, { force: true });
+  const created = await api("POST", "/api/bots", { name: `${variant} ${holdMs}`, modelSelection: { instanceId: variant, model: "opencode/mock" } });
+  expect(created.status).toBe(201); const bot = created.body.bot;
+  expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: "off", browser: false, composio: false })).status).toBe(200);
+  await recallReady(bot, bot.threadId);
+  // the refused turn: words nobody proved (no desktop secret), revoked at the late submission (as in the steerhang direct rows above)
+  expect((await fetch(`${fixture.info.url}/api/bots/${bot.id}/messages`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ threadId: bot.threadId, text: "Refused request" }) })).status).toBe(202);
+  await expect.poll(() => existsSync(gate + ".waiting"), { timeout: 20000 }).toBe(true);
+  expect((await api("PATCH", `/api/bots/${bot.id}`, { section: "Moved before a held close" })).status).toBe(200);
+  writeFileSync(gate, "release");
+  await expect.poll(() => existsSync(close + ".waiting"), { timeout: 20000 }).toBe(true);
+  writeFileSync(limit, "200"); rmSync(join(fixture.info.dataDir, "native/opencode-tool-limits.json"), { force: true });
+  // the owner's own message while the refused turn's engine is still closing
+  const second = "Owner message during the close";
+  const messages = async () => (await api("GET", `/api/threads/${bot.threadId}/messages?limit=100`)).body.messages as any[];
+  const before = new Set((await messages()).map(m => m.id));
+  expect((await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: second })).status).toBe(202);
+  await new Promise(resolve => setTimeout(resolve, holdMs));
+  const afterSecond = async () => { const all = await messages(), at = all.findIndex(m => m.role === "user" && m.text === second); return at < 0 ? [] : all.slice(at + 1); };
+  // inside the timer nothing answered the owner's message while the refused turn's close is still held: it waits for the close (past the
+  // timer option B lets the owner's turn begin before the close ends, so that row checks only that it is answered and never refused).
+  // Counted against the rows before the send, not after the owner's row: the waiting message is held, not yet in the thread.
+  if (holdMs < 5_000) expect((await messages()).filter(m => m.role === "bot" && !before.has(m.id) && !m.tool?.name?.includes("The original message was submitted.") && m.memoryNote !== "resend").map(m => `${m.kind}:${m.text ?? m.tool?.name ?? ""}`.slice(0, 80)), "an answer or refusal before the close ended").toEqual([]);
+  // c11 (SIMPLIFY row 17): past the timer the refused turn's engine close stays held until the owner is answered (option B, no wait on that close)
+  if (holdMs < 5_000) writeFileSync(close, "release");
+  await expect.poll(async () => (await afterSecond()).some(m => m.role === "bot" && (m.kind === "text" || blockedRow(m))), { timeout: 30000 }).toBe(true);
+  writeFileSync(close, "release");
+  const said = (await afterSecond()).map(m => `${m.role}:${m.kind}:${m.text ?? m.tool?.name ?? ""}`.slice(0, 140));
+  console.log(`WCLOSE ${holdMs} ${JSON.stringify(said)}`);
+  expect((await afterSecond()).filter(blockedRow).map(m => m.tool?.name ?? m.memoryNote), "a refusal of the owner's message sent during the close").toEqual([]);
+  expect((await afterSecond()).some(m => m.role === "bot" && m.kind === "text" && m.text === "Fixture complete"), `the engine's answer to the owner's message; rows ${JSON.stringify(said)}`).toBe(true);
+  expect((await messages()).filter(m => m.tool?.name?.includes("The original message was submitted.") || m.memoryNote === "resend"), "the refused turn keeps its one card").toHaveLength(1);
+}, 90000);
+
+// C11-ROOM (SIMPLIFY row 17, fd-deleteaudit 7.3 c11, index.ts beginInternalTurn): a room member's turn on the owner's message is refused
+// (its roster moved while it held memory) BEFORE the engine handed its turn id back, and the id never comes: the 5 s close timer ends the
+// refusal's close unconfirmed with no id and the member is finished. The owner's next message to the same room thread is the owner's own
+// turn: it is answered, never refused with MEMORY_CONTEXT_REVOKED by the lease of the earlier refused turn (before c11 the fence let the
+// owner through only when that lease had an id). Stuck row: when the engine cannot confirm the id-less stop the session is not retired
+// and the fence stays (fail closed: the refused turn's child may still run), so the owner is refused as before c11. Race row: a late
+// handback that names the turn while the retire is still pending does not open the fence before the retire ends. Late row: a handback
+// that names the turn AFTER the retire failed does not open the fence either (the failed stop proved nothing closed; base let it pass).
+it.each([["roomnohandback", true], ["roomnohandbackstuck", false], ["roomnohandbackrace", false], ["roomnohandbackraceok", false], ["roomnohandbacklate", false]] as const)("C11-ROOM the owner's next room message after a member refused before handback, whose close ended with no id, is answered once its session is retired %s", async (variant, retired) => {
+  log = join(fixture.info.dataDir, variant + ".jsonl"); gate = join(fixture.info.dataDir, variant + "-gate");
+  const handback = join(fixture.info.dataDir, variant + "-handback");
+  rmSync(join(fixture.info.dataDir, "native/opencode-tool-limits.json"), { force: true });
+  const created = await api("POST", "/api/bots", { name: variant, modelSelection: { instanceId: variant, model: "opencode/mock" } });
+  expect(created.status).toBe(201); const bot = created.body.bot;
+  expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: "off", browser: false, composio: false })).status).toBe(200);
+  const createdRoom = await api("POST", "/api/groups", { name: variant, memberIds: [bot.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: bot.id } } });
+  expect(createdRoom.status).toBe(201); const room = createdRoom.body.group;
+  await recallReady(bot, room.threadId);
+  expect((await api("POST", `/api/groups/${room.id}/messages`, { text: "Refused room request" })).status).toBe(202);
+  await expect.poll(() => existsSync(gate + ".waiting"), { timeout: 20000 }).toBe(true);
+  expect(existsSync(handback + ".waiting"), "setup: the first turn is held before its handback").toBe(true);
+  // the roster moves while the turn holds memory: its context is revoked at the late submission, before the engine named its turn
+  expect((await api("PATCH", `/api/bots/${bot.id}`, { section: "Moved before a handback that never comes" })).status).toBe(200);
+  writeFileSync(gate, "release");
+  const messages = async () => (await api("GET", `/api/threads/${room.threadId}/messages?limit=100`)).body.messages as any[];
+  const busy = async () => Boolean((await api("GET", "/api/bots?messages=0")).body.groups.find((g: any) => g.threadId === room.threadId)?.busyBotId);
+  // the 5 s close timer ends the refused member (no id, close unconfirmed): the room is free
+  await expect.poll(busy, { timeout: 30000 }).toBe(false);
+  expect(existsSync(handback), "setup: the refused turn never handed its id back").toBe(false);
+  if (variant.startsWith("roomnohandbackrace")) {
+    await expect.poll(() => existsSync(log + ".stopnoid"), { timeout: 15000 }).toBe(true);
+    // the late handback names the refused turn; its own close is then answered unconfirmed (the lease keeps that id, closeUnconfirmed)
+    writeFileSync(handback, "release");
+    await expect.poll(() => existsSync(log + ".stop") && readFileSync(log + ".stop", "utf8").length >= 2, { timeout: 15000 }).toBe(true); await new Promise(resolve => setTimeout(resolve, 1000));
+  }
+  if (variant === "roomnohandbacklate") {
+    // the id-less stop (where there is one) is answered unconfirmed at once, so its retire has failed before the late handback; the
+    // handback's own close is then answered unconfirmed (the lease keeps that id). Not polled hard: the owner's refusal is the assertion.
+    for (let i = 0; i < 150 && !existsSync(log + ".stopnoid"); i++) await new Promise(resolve => setTimeout(resolve, 100));
+    await new Promise(resolve => setTimeout(resolve, 500));
+    writeFileSync(handback, "release");
+    await expect.poll(() => existsSync(log + ".closefault"), { timeout: 15000 }).toBe(true); await new Promise(resolve => setTimeout(resolve, 1000));
+  }
+  const second = "Owner message after a close with no id";
+  expect((await api("POST", `/api/groups/${room.id}/messages`, { text: second })).status).toBe(202);
+  const afterSecond = async () => { const all = await messages(), at = all.findIndex(m => m.role === "user" && m.text === second); return at < 0 ? [] : all.slice(at + 1); };
+  await expect.poll(async () => (await afterSecond()).some(m => m.role === "bot"), { timeout: 30000 }).toBe(true);
+  await expect.poll(busy, { timeout: 30000 }).toBe(false);
+  const said = (await afterSecond()).map(m => `${m.role}:${m.kind}:${m.text ?? m.tool?.name ?? ""}`.slice(0, 140));
+  console.log(`C11ROOM ${variant} ${JSON.stringify(said)}`);
+  if (!retired) {
+    expect((await afterSecond()).some(m => /could not get ready/.test(JSON.stringify(m))), `the fence stays: the owner is refused; rows ${JSON.stringify(said)}`).toBe(true);
+    expect(existsSync(log + ".stopnoid"), "setup: the id-less stop reached the engine").toBe(true);
+    expect(existsSync(log + ".reset") && readFileSync(log + ".reset", "utf8").split("\n").includes("refused-no-id"), "no retire after an unconfirmed or still pending id-less stop").toBe(false);
+    expect((await afterSecond()).some(m => m.role === "bot" && m.provenance === "provider"), "no engine output on the still-fenced thread").toBe(false);
+    writeFileSync(handback, "release"); writeFileSync(join(fixture.info.dataDir, variant + "-noid"), "release");
+    return;
+  }
+  expect((await afterSecond()).filter(m => blockedRow(m) || /MEMORY_CONTEXT_REVOKED|could not get ready/.test(JSON.stringify(m))).map(m => m.tool?.name ?? m.memoryNote ?? m.text), "a refusal of the owner's own room message by the earlier refused turn's lease").toEqual([]);
+  expect((await afterSecond()).some(m => m.role === "bot" && m.provenance === "provider" && m.text === "Fixture complete"), `the engine's answer to the owner's message; rows ${JSON.stringify(said)}`).toBe(true);
+  // fenced: the refused turn was not rebuilt into the session whose close ended unconfirmed
+  expect(readFileSync(fixture.info.logPath, "utf8")).not.toContain(`thread ${room.threadId}; re-preparing`);
+  // c11 (a): the refused turn had no id to interrupt, so its thread's engine session is retired (an interrupt naming no turn, then the reset)
+  expect(existsSync(log + ".reset") && readFileSync(log + ".reset", "utf8").split("\n").includes("refused-no-id"), "the thread's engine session was retired for the no-id refusal").toBe(true);
+  expect(existsSync(log + ".stopnoid"), "the retire stops the thread's engine turn with no id").toBe(true);
+  writeFileSync(handback, "release");
+}, 90000);
+
 // Q2 direct, refusal before the engine handed its turn id back (no late-memory ticket: the lease's confirmation is the decision). The row
 // waits for the engine's teardown; an owner Stop pressed first leaves no refusal row; without one the row is written exactly once.
-it.each(["earlystop", "earlyclose", "earlystopfirst", "earlystopnever", "earlystopheld"])("Q2 direct refusal before handback is told at teardown, and not after an owner Stop %s", async variant => {
+it.each(["earlystop", "earlyclose", "earlystopfirst", "earlystopnever", "earlystopheld"])("Q2 direct owner turn whose roster moved before handback is answered once, with no refusal row %s", async variant => {
   log = join(fixture.info.dataDir, variant + ".jsonl"); gate = join(fixture.info.dataDir, variant + "-gate");
   const handback = join(fixture.info.dataDir, variant + "-handback"), teardown = join(fixture.info.dataDir, variant + "-teardown");
   rmSync(join(fixture.info.dataDir, "native/opencode-tool-limits.json"), { force: true });
@@ -579,83 +820,22 @@ it.each(["earlystop", "earlyclose", "earlystopfirst", "earlystopnever", "earlyst
   expect((await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "Refused before handback" })).status).toBe(202);
   await expect.poll(() => existsSync(gate + ".waiting"), { timeout: 20000 }).toBe(true);
   const messages = async () => (await api("GET", `/api/threads/${bot.threadId}/messages?limit=100`)).body.messages as any[];
-  if (variant === "earlystopheld") {
-    // JOINT MAIN + MC63 2026-11-17T20:55Z: "If the confirmed Stop receipt exists before the refusal freezes, the turn ends silent and the card shows the Stop."
-    // "If the refusal freezes while the Stop is still HELD (unconfirmed), the refusal row is shown."
-    const close = join(fixture.info.dataDir, variant + "-close");
-    writeFileSync(teardown, "release");
-    const stopping = api("POST", `/api/bots/${bot.id}/interrupt`, {});
-    await expect.poll(() => existsSync(close + ".waiting"), { timeout: 10000 }).toBe(true);
-    expect((await api("PATCH", `/api/bots/${other.id}`, { section: "Moved before handback" })).status).toBe(200);
-    writeFileSync(gate, "release");
-    await expect.poll(() => existsSync(handback + ".waiting"), { timeout: 10000 }).toBe(true);
-    writeFileSync(handback, "close");
-    await new Promise(resolve => setTimeout(resolve, 1500));
-    const held = await messages();
-    expect(held.filter(blockedRow)).toHaveLength(1);
-    expect(held.filter(m => m.murage?.kind === "status")).toHaveLength(0);
-    writeFileSync(close, "release");
-    await stopping;
-    await expect.poll(async () => (await api("GET", "/api/bots?messages=0")).body.bots.find((b: any) => b.id === bot.id).busy, { timeout: 20000 }).toBe(false);
-    const after = await messages();
-    expect(after.filter(blockedRow)).toHaveLength(1);
-    expect(after.filter(m => m.murage?.kind === "status")).toHaveLength(0);
-    return;
-  }
+  // MAIN-RULING 2026-11-27T02:36:43Z REMOVAL (board :8085): the owner's own direct turn is sent as built, so a roster move during recovery
+  // no longer refuses it. There is no refusal close for an owner Stop to join or to race (the Stop-vs-refusal ordering of the JOINT RULING
+  // STOP-VS-REFUSAL is kept by the rows roomstop, roomclose, roomclosenever, roomcloseunconfirmed, directclosenever, directcloseunconfirmed above): the turn is answered once, with no refusal or status row,
+  // whatever the handback and teardown hooks of this variant do.
   expect((await api("PATCH", `/api/bots/${other.id}`, { section: "Moved before handback" })).status).toBe(200);
   writeFileSync(gate, "release");
-  await expect.poll(() => existsSync(log + ".terminal"), { timeout: 10000 }).toBe(true);
-  if (variant === "earlystopnever") {
-    // L2: the owner's Stop lands before the handback and the engine closes without ever handing the turn id back: no refusal row either
-    const stopping = api("POST", `/api/bots/${bot.id}/interrupt`, {});
-    await expect.poll(() => readFileSync(fixture.info.logPath, "utf8").includes(`owner Stop joined the refusal close on thread ${bot.threadId}`), { timeout: 10000 }).toBe(true);
-    writeFileSync(handback, "close"); writeFileSync(teardown, "release");
-    await stopping;
-    await expect.poll(async () => (await api("GET", "/api/bots?messages=0")).body.bots.find((b: any) => b.id === bot.id).busy, { timeout: 20000 }).toBe(false);
-    await new Promise(resolve => setTimeout(resolve, 1500));
-    const after = await messages();
-    expect(after.filter(blockedRow)).toHaveLength(0);
-    // the teardown fallback's generic refusal row (a murage status line) is not told after the owner's Stop either
-    expect(after.filter(m => m.murage?.kind === "status")).toHaveLength(0);
-    expect(rows().filter(r => r.event === "prompt")).toHaveLength(1);
-    return;
-  }
-  if (variant === "earlystopfirst") {
-    // the owner's Stop lands BEFORE the engine handed its turn id back: it is kept by generation and still suppresses the row at teardown
-    const stopping = api("POST", `/api/bots/${bot.id}/interrupt`, {});
-    await expect.poll(() => readFileSync(fixture.info.logPath, "utf8").includes(`owner Stop joined the refusal close on thread ${bot.threadId}`), { timeout: 10000 }).toBe(true);
-    writeFileSync(handback, "release");
-    await expect.poll(() => existsSync(teardown + ".waiting"), { timeout: 10000 }).toBe(true);
-    expect((await messages()).filter(blockedRow)).toHaveLength(0);
-    writeFileSync(teardown, "release"); expect((await stopping).status).toBe(200);
-    await expect.poll(async () => (await api("GET", "/api/bots?messages=0")).body.bots.find((b: any) => b.id === bot.id).busy, { timeout: 20000 }).toBe(false);
-    // the row would be written after close: give the deferred teller its turn before asserting silence
-    await new Promise(resolve => setTimeout(resolve, 1500));
-    const after = await messages();
-    expect(after.filter(blockedRow)).toHaveLength(0);
-    expect(JSON.stringify(after)).not.toContain("The original message was submitted.");
-    expect(rows().filter(r => r.event === "prompt")).toHaveLength(1);
-    return;
-  }
-  writeFileSync(handback, "release");
-  await expect.poll(() => existsSync(teardown + ".waiting"), { timeout: 10000 }).toBe(true);
-  // the id is handed back and the engine has not closed: nothing is told yet
-  expect((await messages()).filter(blockedRow)).toHaveLength(0);
-  if (variant === "earlystop") {
-    const interrupts = () => existsSync(log + ".stop") ? readFileSync(log + ".stop", "utf8").length : 0, leaseInterrupts = interrupts();
-    const stopping = api("POST", `/api/bots/${bot.id}/interrupt`, {});
-    // nc-shared LLS S1: the owner's Stop joins the refusal's one close (no second engine interrupt) and is still the owner's Stop
-    await expect.poll(() => readFileSync(fixture.info.logPath, "utf8").includes(`owner Stop joined the refusal close on thread ${bot.threadId}`), { timeout: 10000 }).toBe(true);
-    expect(interrupts()).toBe(leaseInterrupts);
-    writeFileSync(teardown, "release"); expect((await stopping).status).toBe(200);
-  } else writeFileSync(teardown, "release");
+  writeFileSync(handback, "release"); writeFileSync(teardown, "release");
   await expect.poll(async () => (await api("GET", "/api/bots?messages=0")).body.bots.find((b: any) => b.id === bot.id).busy, { timeout: 20000 }).toBe(false);
-  if (variant === "earlyclose") await expect.poll(async () => (await messages()).filter(blockedRow).length, { timeout: 10000 }).toBe(1);
+  await expect.poll(async () => (await messages()).filter(m => m.role === "bot" && m.kind === "text" && m.text === "Fixture complete").length, { timeout: 25000 }).toBe(1);
   const after = await messages();
-  expect(after.filter(blockedRow)).toHaveLength(variant === "earlystop" ? 0 : 1);
-  if (variant === "earlyclose") expect(after.filter(blockedRow)[0].tool.name).toContain("The original message was submitted.");
-  else expect(JSON.stringify(after)).not.toContain("The original message was submitted.");
-  expect(rows().filter(r => r.event === "prompt")).toHaveLength(1);
+  expect(after.filter(blockedRow)).toHaveLength(0);
+  expect(after.filter(m => m.murage?.kind === "status")).toHaveLength(0);
+  expect(JSON.stringify(after)).not.toContain("The original message was submitted.");
+  expect(after.filter(m => m.role === "user")).toHaveLength(1);
+  expect(rows().filter(r => r.event === "prompt")).toHaveLength(2);
+  expect(rows().filter(r => r.event === "completed")).toHaveLength(1);
 }, 45000);
 
 // MC63 RULING 09:01Z: a room turn whose recall view stays absent never hangs. It waits the bounded view wait, takes the expiry fallback as
@@ -708,7 +888,7 @@ it("c11-review-3 pinned capped room rebuilds after queueing, notice and refused 
     expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: "off", browser: false, composio: false })).status).toBe(200);
     return bot;
   };
-  const bot = await create("Unwritten control"), other = await create("Unwritten bystander"), holder = await create("Queue control", "roomqueue");
+  const bot = await create("Unwritten control"); await create("Unwritten bystander"); const holder = await create("Queue control", "roomqueue");
   const createdRoom = await api("POST", "/api/groups", { name: "Capped room", memberIds: [holder.id, bot.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: holder.id } } });
   expect(createdRoom.status).toBe(201);
   const room = createdRoom.body.group;
@@ -728,7 +908,11 @@ it("c11-review-3 pinned capped room rebuilds after queueing, notice and refused 
   };
   const before = receipt();
   expect(before.phase).not.toBe("terminal"); expect(before.binding_epoch).toBeGreaterThanOrEqual(2);
-  expect((await api("PATCH", `/api/bots/${other.id}`, { section: "Moved before first write" })).status).toBe(200);
+  // A bystander bot's section move no longer moves the room member's authority epoch (authority-epoch.ts: only revocation-relevant writes do), so the late room revoke
+  // is driven by a change the room fence still judges: the memory mode moving while the first send is held. The revoke is carried by several redundant fences (removing roomMemoryModeMoved,
+  // the pins assert, acceptMemoryReceipt and send-fence.ts:175 together still leaves the row GREEN), so no single product line is claimed; the proof is the trigger NOOP (the mode switch removed turns the row RED here).
+  // Epoch narrowing: authority-epoch.ts last changed in 7c40648685 / 6b72418aec (mem-strict, 2026-11-22); the exact commit was not bisected.
+  expect((await api("POST", "/api/memory/action", { action: "configure", mode: "off" })).status).toBe(200);
   writeFileSync(initial, "release");
   await expect.poll(() => rows().filter(r => r.event === "prompt").length, { timeout: 20000 }).toBe(1);
   await expect.poll(async () => (await api("GET", "/api/bots?messages=0")).body.bots.find((b: any) => b.id === bot.id).busy, { timeout: 10000 }).toBe(false);
@@ -740,6 +924,7 @@ it("c11-review-3 pinned capped room rebuilds after queueing, notice and refused 
   expect(messages.find(m => m.sendId === "capped_pinned_123456")).toMatchObject({ sendId: "capped_pinned_123456", responderBotId: bot.id });
   expect(messages.filter(m => m.tool?.name?.startsWith("error:"))).toHaveLength(0);
   expect(receipt()).toMatchObject({ phase: "terminal", terminal_outcome: "completed" });
+  expect((await api("POST", "/api/memory/action", { action: "configure", mode: "active" })).status).toBe(200);
   expect(receipt().binding_epoch).toBeGreaterThan(before.binding_epoch);
   expect(readFileSync(fixture.info.logPath, "utf8")).toContain(`context revoked at a late submission on thread ${room.threadId}; re-preparing (1 of 2, room member`);
 }, 45000);

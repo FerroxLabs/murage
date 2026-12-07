@@ -182,7 +182,7 @@ test('BF-2 integration: owned handoff, real cleanup and retained Quit surface su
     desktopCleanupStage: '', awaitOwnedWork: promise => promise, ownedServerChildren: [],
     SERVER_CHILD_STOP_TIMEOUT_MS: 100, desktopStartup: Promise.resolve(), backupToolCheck: Promise.resolve(),
     backupRemoteOperations: [], credentialWrites: [], companionStarts: [], stopDesktopCompanion: settled,
-    browserLifecycleCleanups: new Map(), browserHost: null, cuaReady: Promise.resolve(), stopCua: settled,
+    browserLifecycleCleanups: new Map(), browserHost: null, cuaReady: Promise.resolve(), stopCua: settled, beginCuaShutdown: noop,
     CUA_STOP_TIMEOUT_MS: 100, desktopDataOwner: { release: () => calls.push('release') }, exitedServerChildren: [],
     recordStartupRefusal: error => { failures.push(error); calls.push('record'); }, shutdownCause: null, noteShutdownCause: noop,
     startupFailureExit: false, closedBackupRequested: false, closeStartupSplash: noop,

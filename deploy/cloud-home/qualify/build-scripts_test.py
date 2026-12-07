@@ -667,7 +667,7 @@ class PackageManagerWaitTest(unittest.TestCase):
         text = (CLOUD_HOME / "build-image.sh").read_text()
         wait = text.index("\nwait_for_package_manager\n")
         self.assertLess(wait, text.index("/etc/apt/apt.conf.d/99murage-build-retries"))
-        self.assertLess(wait, text.index("apt-get -S 20260930T000000Z update"))
+        self.assertLess(wait, text.index("apt-get -S 20261129T000000Z update"))
         self.assertLess(wait, text.index("mv \"$f\" /etc/apt/murage-provider-sources/"))
 
 
@@ -690,7 +690,7 @@ class AptUpdateRetryTest(unittest.TestCase):
         for f in self.bin.iterdir():
             f.chmod(0o755)
         text = (CLOUD_HOME / "build-image.sh").read_text()
-        self.segment = text[text.index("apt_update_ok=0"):text.index("apt-get -S 20260930T000000Z install -y ca-certificates")]
+        self.segment = text[text.index("apt_update_ok=0"):text.index("apt-get -S 20261129T000000Z install -y ca-certificates")]
 
     def tearDown(self):
         self.tmp.cleanup()

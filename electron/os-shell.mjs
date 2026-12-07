@@ -3,6 +3,8 @@
 import { win32 } from 'node:path';
 const refusedExtensions = new Set('.exe .com .bat .cmd .ps1 .psm1 .vbs .vbe .js .jse .wsf .wsh .msi .msc .scr .lnk .url .hta .cpl'.split(' '));
 const allowedProtocols = new Set(['http:', 'https:', 'mailto:']);
+// Fixed Privacy & Security panes; renderer text only picks a key, never builds the URL.
+const privacyPanes = Object.freeze({ accessibility: 'Privacy_Accessibility', screen: 'Privacy_ScreenCapture', mic: 'Privacy_Microphone', speech: 'Privacy_SpeechRecognition' });
 
 /** The sole OS-association boundary. User-selected handlers may show their UI. */
 export function createOsShell(shell, env = process.env) {
@@ -24,5 +26,12 @@ export function createOsShell(shell, env = process.env) {
       return shell.openPath(file);
     },
     showItemInFolder(file) { return shell.showItemInFolder(file); },
+    /** macOS System Settings at the named Privacy pane; anything else opens System Settings itself. */
+    async openPrivacySettings(pane) {
+      const anchor = Object.hasOwn(privacyPanes, pane) ? privacyPanes[pane] : null;
+      if (anchor) return shell.openExternal(`x-apple.systempreferences:com.apple.preference.security?${anchor}`);
+      const error = await shell.openPath('/System/Applications/System Settings.app');
+      if (error) throw new Error(error);
+    },
   });
 }

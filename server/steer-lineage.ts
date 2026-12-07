@@ -11,7 +11,7 @@ import { onRollback } from "./tx-scope.ts";
 import type { Message } from "./store.ts";
 import type { SteerDelivery } from "./contracts.ts";
 import { LineageAllowance, mergeOutputRoots, outputRootsBad, outputRootsFor, outputRootsShallow, recordSessionRoots, type OutputRoots } from "./memory/replay-lineage.ts";
-import { steerBusyDesk } from "./project-card-executor.ts";
+import { ACP_STEER_READY_WAIT_MS, STEER_READY_WAIT_MS, steerBusyDesk } from "./project-card-executor.ts";
 import { collectRendered, type EgressOrigin, type SourceRange } from "./released-text.ts";
 import { storedPosition, threadRangeNow, turnSourceCopiesBackfilled, type HeldRange } from "./turn-source-holds.ts";
 import { database } from "./database.ts";
@@ -42,7 +42,10 @@ export interface RunningTurnLineage { roots: OutputRoots; instanceId: string; se
   ranges?: HeldRange[];
   /** cause23: an owner turn that keeps its session under exactly checking:pending (index.ts ownerMayKeepPending); its steer door keeps the
    * owner's own words the same way (memory/steer-door.ts). */
-  ownerKeepsPending?: boolean }
+  ownerKeepsPending?: boolean;
+  /** MEMSWEEP-1024 (MAIN-RULING memory G/H): the turn is the owner's own typed line in the owner's direct chat (index.ts directHumanInput).
+   * Narrower than ownerKeepsPending: a routine, a delegation run and a card continuation are not it. Read only by the memory tool route. */
+  ownerDirectLine?: boolean }
 /** A line a turn's context showed. `quoted`: shown in full by a renderer that judged it on its own (the working context's
  * quotes), so a replay that withheld the same id does not take its roots away. */
 export type ShownLine = { threadId: string; id: string; role?: string; copyOf?: Message["copyOf"]; quoted?: boolean };
@@ -271,7 +274,8 @@ function rollbackRunningAttribution(lineage: RunningTurnLineage): void {
   });
 }
 
-type SteerAdapter = Parameters<typeof steerBusyDesk>[0];
+/** The busy desk's adapter, plus the provider id `steerReadyWaitMs` reads (every real adapter carries it). */
+type SteerAdapter = (NonNullable<Parameters<typeof steerBusyDesk>[0]> & { provider?: string }) | undefined;
 
 /** The write-time refs of a steer's quote (DESIGN-WRITETIME 2.2): the quoted line, and the originals of a quoted copy. A same-thread line is
  * positional (writeLineage carries nothing for it) but is listed, so the fence asks about it. */
@@ -304,6 +308,9 @@ export function steerQuoteRefused(verdict: LineageVerdict | undefined): boolean 
 export function freshClockSteer(adapter: { provider?: string } | undefined): boolean {
   return adapter?.provider === "fuigoAgent" || adapter?.provider === "grokAgent";
 }
+
+/** How long the desk waits for an engine to be ready for a steer: longer for the engines whose adapters wait for their own prompt. */
+export const steerReadyWaitMs = (adapter: { provider?: string } | undefined): number => freshClockSteer(adapter) ? ACP_STEER_READY_WAIT_MS : STEER_READY_WAIT_MS;
 
 export function steerWithQuoteLineage(adapter: SteerAdapter, threadId: string, text: string, allowed: boolean, opts: {
   holds: () => boolean;
@@ -361,5 +368,5 @@ export function steerWithQuoteLineage(adapter: SteerAdapter, threadId: string, t
     if (opts.quote) addSourcesToRunningTurn(opts.lineage, [opts.quote]);
     // a steer adds parents to the running turn (every later reply and its session carry them); it never moves the turn's turnLsn
     opts.onFence?.();
-  }, opts.steerId, undefined, opts.onLate, { reader, retained: opts.turn }).finally(() => allowance.close());
+  }, opts.steerId, steerReadyWaitMs(adapter), opts.onLate, { reader, retained: opts.turn }).finally(() => allowance.close());
 }
