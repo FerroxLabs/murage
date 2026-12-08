@@ -2039,7 +2039,8 @@ describe("RoutineManager", () => {
     expect(failed).toBe(1);
     // runNow's own queued tick may already have retried it; otherwise the next pass does
     const status = () => h.manager.listRuns().find((candidate) => candidate.id === run.id)?.status;
-    if (status() === "queued") await h.manager.tick();
+    // the refusal sets a short wait before the next dispatch (q1024-routinebusy backoff); past it the run starts
+    if (status() === "queued") { h.setNow(h.nowValue() + 2_000); await h.manager.tick(); }
     expect(status()).toBe("running");
     if (target === "room-goal") {
       expect(h.goalTasks).toHaveLength(1);

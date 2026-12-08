@@ -31,7 +31,7 @@ export const WAKE_GAP_MS = 30_000;
 /** Pure: how long to wait before asking again. */
 export const nextReachabilityCheckMs = (reachable: boolean, reattaching = false) => (reachable ? REACHABLE_POLL_MS : reattaching ? REATTACH_POLL_MS : UNREACHABLE_POLL_MS);
 
-export type BannerState = { kind: "ok" } | { kind: "waiting" } | { kind: "reconnecting" } | { kind: "unreachable"; message?: string } | { kind: "disconnected" } | { kind: "suspended"; message: string };
+export type BannerState = { kind: "ok" } | { kind: "waiting" } | { kind: "reconnecting" } | { kind: "unreachable"; message?: string } | { kind: "disconnected" } | { kind: "suspended"; message: string } | { kind: "readOnly"; message: string };
 
 // Only transport failures and the client's startup/proxy status codes receive grace. A reported refusal stays visible.
 const canReconnect = (answer: Reachability) => !answer.ok && (answer.code === "unreachable" || answer.code === undefined);
@@ -43,6 +43,8 @@ export function bannerState(answer: Reachability, reattachingUntil: number, now:
   if (answer.code === "disconnected") return { kind: "disconnected" };
   // The account is paused: this computer stays connected and comes back by itself.
   if (answer.code === "suspended") return { kind: "suspended", message: answer.message };
+  // A full-disk (read-only) home refused the sign-in: its own disk words, alone (MAIN-RULING 2026-12-06T21:44:54Z). It answers, so not "isn't reachable".
+  if (answer.code === "home-read-only") return { kind: "readOnly", message: answer.message };
   if (canReconnect(answer) && now < reattachingUntil) return { kind: "reconnecting" };
   return { kind: "unreachable", message: answer.message };
 }
@@ -155,5 +157,6 @@ export function CloudUnreachableBanner() {
   if (state.kind === "reconnecting") return <CloudReconnectingBannerView />;
   if (state.kind === "disconnected") return <CloudReconnectingBannerView text={cloudCopy.disconnected} />;
   if (state.kind === "suspended") return <CloudReconnectingBannerView text={state.message} />;
+  if (state.kind === "readOnly") return <CloudReconnectingBannerView text={state.message} spinner={false} />;
   return <CloudUnreachableBannerView message={state.message} />;
 }

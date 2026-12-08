@@ -1,20 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // The server says "the Inbox changed" on the live-events stream
 // (`inbox.changed`, server/index.ts). Whoever shows an Inbox number listens
-// here instead of asking every 5 s. The frame also carries the server's poll
-// scale (server/io-budget.ts): 1 normally, higher when the process is writing
-// or spinning too hard and the fallback polls should back off.
-type Listener = (scale: number) => void;
+// here instead of asking every 5 s. The frame's `pollScale` is not read: a
+// busy server is no reason to learn about an approval later.
+type Listener = () => void;
 const listeners = new Set<Listener>();
-let scale = 1;
 
 export const FALLBACK_POLL_MS = 60_000;
 
-export function inboxPollScale(): number { return scale; }
+export function emitInboxChanged(): void {
+  for (const listener of [...listeners]) { try { listener(); } catch { /* one listener never starves another */ } }
+}
 
-export function emitInboxChanged(next = 1): void {
-  scale = Number.isFinite(next) && next >= 1 ? next : 1;
-  for (const listener of [...listeners]) { try { listener(scale); } catch { /* one listener never starves another */ } }
+/** A resolve (approve, answer, snooze, keep, dismiss) just changed what is owed: every Inbox number re-reads now, through
+ *  the same listeners the server's `inbox.changed` frame reaches, without waiting for the frame, the slow poll or a focus.
+ */
+export function refreshInboxCounts(): void {
+  for (const listener of [...listeners]) { try { listener(); } catch { /* one listener never starves another */ } }
 }
 
 export function onInboxChanged(listener: Listener): () => void {

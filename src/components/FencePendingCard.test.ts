@@ -22,7 +22,7 @@ it("the refused-turn card retains the resolved engine name through rendering", (
   // The card is made from the same instance dispatch uses, even when a bot's
   // saved selection points elsewhere. Both direct/room call sites use it.
   expect(source).toContain("lateMemoryRefusalLine(engineNameOf(instance))");
-  expect(source).toContain("lateMemoryRefusalLine(engineNameOf(instance ?? { driverKind: bot.modelSelection.instanceId }))");
+  expect(source).toContain("lateMemoryRefusalLine(engineNameOf(instance ?? { driverKind: bot.modelSelection.instanceId }), roomOutsideInput)");
   const markup = renderToStaticMarkup(createElement(RuntimeErrorCard, {
     message: turnRefusedLine(nameOf(resolved), "not-started"), botName: "Fixture", onOpenProviderSettings() {},
   })).split("<details")[0];

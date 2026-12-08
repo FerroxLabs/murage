@@ -2,7 +2,7 @@
 // Stage the Windows computer-use driver (DESIGN 1022-cua-windows D1, D2, R1, R2, R6c).
 // Owner: the Windows builder lane (build-1022-cua-windows).
 //
-// The published 0.55.0 x86_64 zip is accepted only when its sha256 is the pinned one (the line in the release's
+// The published 0.69.2 x86_64 zip is accepted only when its sha256 is the pinned one (the line in the release's
 // checksums.txt). Exactly two members are staged, each hash-checked against its pin: cua-driver.exe and
 // cua-cursor-theme.exe. cua-driver-uia.exe, the dll, the .node and the header are never staged. The cursor helper
 // must not import a network library (import table and delay-load table). Usage:
@@ -15,7 +15,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { inflateRawSync } from "node:zlib";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-export const PROVENANCE_PATH = path.join(ROOT, "scripts", "cua-driver-0.55.0-windows-provenance.json");
+export const PROVENANCE_PATH = path.join(ROOT, "scripts", "cua-driver-0.69.2-windows-provenance.json");
 export const STAGED_NAMES = Object.freeze(["cua-driver.exe", "cua-cursor-theme.exe"]);
 export const NETWORK_DLLS = Object.freeze(["ws2_32.dll", "winhttp.dll", "wininet.dll", "urlmon.dll", "dnsapi.dll", "iphlpapi.dll"]);
 

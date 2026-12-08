@@ -94,6 +94,26 @@ import { createHash } from "node:crypto";
 /** Each spawned entry captures its channel once. Later environment/request changes
  * cannot retarget it. stdout carries envelopes only; IPC carries terminal/ack. */
 const processReleases = new Map<string, ReturnType<typeof createProxyTurnRelease>>();
+/** q1023-winfirst: a door call that found its pooled keep-alive socket already closed by the server (Node closes an idle one after
+ * 5 s; a cold box starting the browser engine idles a child that long) is rejected by fetch with a TypeError before any answer. The
+ * server never read it, so it goes once more on a new connection; a second such failure, a timeout or any answer stands as before.
+ * A call the server did read and then lost can only be charged twice (a reserve) or refused as a repeat (a verdict): fail-closed.
+ * `patient` (1.0.24 linuxmem, MAIN-RULING memory; ASTRA 197c943acf): the bot's own memory mount keeps asking while the door cannot be
+ * reached, until the frame's own wait ends (the caller's signal, TURN_RELEASE_WAIT_MS). The same request goes again, so the door
+ * still decides everything: a call it did read is charged twice or refused as a repeat, exactly as above. */
+async function doorFetch(url: URL, init: RequestInit, patient = false): Promise<Response> {
+  for (let attempt = 1; ; attempt++) {
+    try { return await fetch(url, init); }
+    catch (error) {
+      if (!(error instanceof TypeError) || init.signal?.aborted || attempt >= 2 && !patient) throw error;
+      if (attempt >= 2) await new Promise(resolve => setTimeout(resolve, Math.min(50 * 2 ** (attempt - 2), DOOR_RETRY_MAX_MS)));
+    }
+  }
+}
+const DOOR_RETRY_MAX_MS = 1000;
+/** Roles whose reply release waits out an unreachable door. Only the bot's own memory mount: a saved memory's answer must reach the
+ * bot (a sealed mount stops the owner's turn after the save landed). Every other role keeps one more try, then seals. */
+const PATIENT_REPLY_ROLES: ReadonlySet<string> = new Set(["memory"]);
 const spawnReleaseEnvironment = Object.freeze({ instanceId: process.env.MURAGE_RELEASE_INSTANCE ?? "",
   token: process.env.MURAGE_RELEASE_TOKEN ?? "", base: process.env.MURAGE_RELEASE_URL ?? "" });
 const closeHooks: Array<() => void> = [];
@@ -110,20 +130,24 @@ export async function learnProxyOwnerTurn(role: string): Promise<boolean> {
 /** A spawned entry that holds a resource of its own (a broker socket) lets the release close it:
  * an open handle there would keep the sealed process alive after the release has closed. */
 export function onProxyReleaseClose(hook: () => void): void { closeHooks.push(hook); }
+const inputEnders = new Map<string, () => void>();
+/** The entry's own input-closed step for a stop by signal: the release seals exactly as on stdin end, so the final receipt follows the seal. */
+export function proxyInputClosed(role: string): void { inputEnders.get(role)?.(); }
 export function processProxyRelease(role: string) {
   const existing = processReleases.get(role);
   if (existing) return existing;
   const { instanceId, token, base } = spawnReleaseEnvironment;
   let closed = false, stdinEnded = false;
+  const patientReply = PATIENT_REPLY_ROLES.has(role);
   const acknowledgements = new Map<number, { resolve(): void; reject(): void }>();
   const release = createProxyTurnRelease(instanceId, {
     async verdict(frame, signal) {
       if (!instanceId || !token || !process.connected || closed) throw new Error("MEMORY_CONTEXT_REVOKED");
       const rpc = JSON.parse(frame.frame);
-      const response = await fetch(new URL(TURN_RELEASE_VERDICT_PATH, base), { method: "POST", redirect: "error", signal,
+      const response = await doorFetch(new URL(TURN_RELEASE_VERDICT_PATH, base), { method: "POST", redirect: "error", signal,
         headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
         body: JSON.stringify({ instanceId, sequence: frame.sequence, descriptor: `proxy:${role}:frame`, requestId: rpc.id ?? null,
-          bytes: Buffer.byteLength(frame.frame), digest: createHash("sha256").update(frame.frame).digest("hex"), frame: frame.frame }) });
+          bytes: Buffer.byteLength(frame.frame), digest: createHash("sha256").update(frame.frame).digest("hex"), frame: frame.frame }) }, patientReply);
       if (!response.ok) { noteRefusalKind(role, response); throw new Error("MEMORY_CONTEXT_REVOKED"); }
       noteOwnerTurn(response);
       // Every chunk of the answer is reserved before it is kept; no response.json().
@@ -132,14 +156,14 @@ export function processProxyRelease(role: string) {
       const chunks: Uint8Array[] = [];
       try {
         for (;;) { const next = await reader.read(); if (next.done) break;
-          await reserveProxyUpstream(role, next.value.byteLength);
+          await reserveProxyUpstream(role, next.value.byteLength, false, patientReply);
           chunks.push(next.value); }
         return JSON.parse(Buffer.concat(chunks).toString("utf8"));
       } finally { await reader.cancel().catch(() => {}); }
     },
     async envelope(value) {
       const serialized = JSON.stringify(value) + "\n";
-      await reserveProxyUpstream(role, Buffer.byteLength(serialized));
+      await reserveProxyUpstream(role, Buffer.byteLength(serialized), false, patientReply);
       return new Promise<void>((resolve, reject) => {
         if (closed || !process.connected) { reject(new Error("MEMORY_CONTEXT_REVOKED")); return; }
         acknowledgements.set(value.sequence, { resolve, reject: () => reject(new Error("MEMORY_CONTEXT_REVOKED")) });
@@ -174,7 +198,10 @@ export function processProxyRelease(role: string) {
     if (!pending) { lost("ipc-unknown-ack"); return; }
     acknowledgements.delete(ack.sequence!); pending.resolve();
   });
-  process.once("disconnect", () => lost("disconnect")); process.stdin.once("end", () => { stdinEnded = true; lost("stdin-end"); }); process.stdout.once("error", () => lost("stdout-error"));
+  // One input-closed step: stdin end, or an entry that was told to stop (proxyInputClosed). The first one seals.
+  const inputEnded = () => { if (stdinEnded) return; stdinEnded = true; lost("stdin-end"); };
+  inputEnders.set(role, inputEnded);
+  process.once("disconnect", () => lost("disconnect")); process.stdin.once("end", inputEnded); process.stdout.once("error", () => lost("stdout-error"));
   processReleases.set(role, release);
   return release;
 }
@@ -206,11 +233,13 @@ function callerCancelled(signal: AbortSignal | null | undefined, error: unknown)
   return signal?.aborted === true && signal.reason?.name !== "TimeoutError"
     && (error === signal.reason || error instanceof Error && error.name === "AbortError");
 }
-export async function proxyFetch(role: string, input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]): Promise<Response> {
+/** `retryable` (1.0.24 memhold): the caller retries this request itself (an own memory write, idempotent by its key), so a lost
+ * connection or body only rejects and never seals the mount. A refusal from the release door still seals (reserveProxyUpstream). */
+export async function proxyFetch(role: string, input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1], options?: { retryable?: boolean }): Promise<Response> {
   const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
-  try { return proxyUpstreamResponse(role, await fetch(input, init), signal); }
+  try { return proxyUpstreamResponse(role, await fetch(input, init), signal, options?.retryable === true); }
   catch (error) {
-    if (!callerCancelled(signal, error)) { logSwallowedConsumingError("proxy.fetch", error); proxyTransportLost(role, `fetch:${fetchErrorWord(error)}`); }
+    if (!callerCancelled(signal, error)) { logSwallowedConsumingError("proxy.fetch", error); if (options?.retryable !== true) proxyTransportLost(role, `fetch:${fetchErrorWord(error)}`); }
     throw error;
   }
 }
@@ -225,23 +254,27 @@ function fetchErrorWord(error: unknown): string {
 }
 /** The child's local cap is only staging protection. Authorization to examine
  * each chunk comes from the original server-owned generation counters. */
-export async function reserveProxyUpstream(role: string, bytes: number): Promise<void> {
+/** `patient`: the reservations of a reply's own release on a patient role (doorFetch). */
+export async function reserveProxyUpstream(role: string, bytes: number, retryable = false, patient = false): Promise<void> {
   const { instanceId, token, base } = spawnReleaseEnvironment;
+  let refused = false;
   try {
     if (!instanceId || !token || processProxyRelease(role).sealed) throw new Error("MEMORY_CONTEXT_REVOKED");
     // One reservation never exceeds half the door's per-call bound; a larger chunk is reserved in parts.
     for (let left = bytes; ; left -= RESERVE_PART) {
-      const response = await fetch(new URL(TURN_RELEASE_VERDICT_PATH, base), { method: "POST", redirect: "error", signal: AbortSignal.timeout(TURN_RELEASE_WAIT_MS),
+      const response = await doorFetch(new URL(TURN_RELEASE_VERDICT_PATH, base), { method: "POST", redirect: "error", signal: AbortSignal.timeout(TURN_RELEASE_WAIT_MS),
         headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-        body: JSON.stringify({ operation: "upstream", instanceId, bytes: Math.max(0, Math.min(left, RESERVE_PART)) }) });
+        body: JSON.stringify({ operation: "upstream", instanceId, bytes: Math.max(0, Math.min(left, RESERVE_PART)) }) }, patient);
       void response.body?.cancel().catch(() => {});
       if (!response.ok) noteRefusalKind(role, response);
-      if (!response.ok || processProxyRelease(role).sealed) throw new Error("MEMORY_CONTEXT_REVOKED");
+      if (!response.ok || processProxyRelease(role).sealed) { refused = true; throw new Error("MEMORY_CONTEXT_REVOKED"); }
       // cause22 caps: every answer of the door says whose turn this is (owner-turn-caps.ts).
       noteOwnerTurn(response);
       if (left <= RESERVE_PART) break;
     }
   } catch (error) {
+    // 1.0.24 memhold: a retryable memory write whose door could not be reached (no refusal) only rejects; the caller retries it
+    if (retryable && !refused && instanceId && token && !processProxyRelease(role).sealed) throw error;
     if (!processProxyRelease(role).sealed) logSwallowedConsumingError("proxy.reserveUpstream", error);
     proxyTransportLost(role, "upstream-reserve"); throw error;
   }
@@ -249,7 +282,7 @@ export async function reserveProxyUpstream(role: string, bytes: number): Promise
 
 const RESERVE_PART = 4 * 1024 * 1024;
 
-export function proxyUpstreamResponse(role: string, response: Response, signal?: AbortSignal | null): Response {
+export function proxyUpstreamResponse(role: string, response: Response, signal?: AbortSignal | null, retryable = false): Response {
   if (!response.body) return response;
   const reader = response.body.getReader();
   const wrapped = new Response(new ReadableStream<Uint8Array>({
@@ -257,10 +290,10 @@ export function proxyUpstreamResponse(role: string, response: Response, signal?:
       try {
         const next = await reader.read();
         if (next.done) { controller.close(); reader.releaseLock(); return; }
-        await reserveProxyUpstream(role, next.value.byteLength);
+        await reserveProxyUpstream(role, next.value.byteLength, retryable);
         controller.enqueue(next.value);
       } catch (error) {
-        if (!callerCancelled(signal, error)) proxyTransportLost(role, "upstream-body");
+        if (!retryable && !callerCancelled(signal, error)) proxyTransportLost(role, "upstream-body");
         void reader.cancel().catch(() => {}); controller.error(error);
       }
     },

@@ -1,3 +1,5 @@
+import { Replacement } from "./replacement.ts";
+import { EFFORT_HALT } from "./session-effort.ts";
 import { registerBusyloopRequestSite, fluxRouteFor } from "../../../shared/flux-route.ts";
 import { isTerminal } from "../../../shared/flux-busyloop.ts";
 import { NotModelRequest } from "../../../shared/engine-transport.ts";
@@ -189,6 +191,8 @@ it.each(["end_turn", "cancelled", "max_tokens", "reject"])("T26o/p core waits fo
     registerBusyloopRequestSite, fluxRouteFor, requestUrl: undefined, fluxRoutedTurn: false, isTerminal,
     // design-1022-grokwarm B3: the prompt write now asks for its prompt id; flag OFF it is the bare `support.promptMeta` spread
     promptMetaOf: () => ({}), pscope: { on: false },
+    // q1024 row 4 (core.ts: `if (compactionCarried !== undefined) recoveryCarried = compactionCarried`): this turn carries no compaction line
+    compactionCarried: undefined, recoveryCarried: undefined,
   });
   expect(delivered).not.toHaveBeenCalled();
   if (reason === "reject") { reject(new Error("child exited or rejected")); await expect(pending).rejects.toThrow("child exited"); }
@@ -209,6 +213,9 @@ it("T26j core records pending before setup failure and next load replays", async
     sessionResult: {}, turnConfig: {}, cliTurn: {}, env: {}, turnHalted: () => false,
     // d121dae1e: the block now also asks whether this turn resumed a session (a fresh one, here) before resetting a thinking variant.
     resumeId: undefined,
+    // ACP-EFFORT: the block now also builds the replacement-session bookkeeping and applies the effort rule (none here: no variants, no prewarm)
+    Replacement, EFFORT_HALT, replacement: undefined, proc: undefined, promptAttempt: undefined,
+    processEffortTouch: { get: () => undefined, set: () => true },
     // the fence and state of an unstopped send: admits everything, nothing sent yet (the unfenced product path)
     fence: { live: () => true, retired: () => false, check() {}, handedOff: false }, state: { promptSent: false, settled: false, stopRequested: false, cancelRequested: false },
   })).rejects.toThrow("setup failed");

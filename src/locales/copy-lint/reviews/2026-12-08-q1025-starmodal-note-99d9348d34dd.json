@@ -1,0 +1,68 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "q1025starmodal-copyrev",
+    "account": "claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 q1025-starmodal Settings star note in 8 languages (not its author)"
+  },
+  "author": "q1025-starmodal-r3",
+  "date": "2026-12-08",
+  "base": "472ae2d72f",
+  "scope": "1.0.25 q1025-starmodal: the Settings star note no longer mentions the removed pop-up (MAIN-RULING 2026-12-08T01:44:27Z (1)), and the q1025starmodal-copyrev seat on the reviewers list",
+  "strings": {
+    "en:starPrompt.setting.note": {
+      "text": "Shows a note on the Today page, never while your team is working. The star count is checked once a day using GitHub's public API.",
+      "en": "Shows a note on the Today page, never while your team is working. The star count is checked once a day using GitHub's public API.",
+      "verdict": "pass",
+      "note": "Matches the approved English ruling exactly, the pop-up clause is gone, and 'Today' matches ux.l2a.door.today."
+    },
+    "de:starPrompt.setting.note": {
+      "text": "Zeigt eine Notiz auf der Seite Heute, nie während dein Team arbeitet. Die Zahl der Sterne wird einmal am Tag über die öffentliche GitHub-API abgerufen.",
+      "en": "Shows a note on the Today page, never while your team is working. The star count is checked once a day using GitHub's public API.",
+      "verdict": "pass",
+      "note": "Faithful and grammatical with the pop-up clause cleanly removed; 'Seite Heute' matches ux.l2a.door.today 'Heute', it keeps the du register of the starAsk.* keys, and 'GitHub-API' is verbatim."
+    },
+    "es:starPrompt.setting.note": {
+      "text": "Muestra una nota en la página Hoy, nunca mientras tu equipo trabaja. El número de estrellas se consulta una vez al día en la API pública de GitHub.",
+      "en": "Shows a note on the Today page, never while your team is working. The star count is checked once a day using GitHub's public API.",
+      "verdict": "pass",
+      "note": "Faithful and grammatical with the 'ventana ... 4 veces' clause removed; 'página Hoy' matches 'Hoy', it keeps the tú register, and GitHub is verbatim."
+    },
+    "fr:starPrompt.setting.note": {
+      "text": "Affiche un mot sur la page Aujourd'hui, jamais pendant que ton équipe travaille. Le nombre d'étoiles est récupéré une fois par jour via l'API publique de GitHub.",
+      "en": "Shows a note on the Today page, never while your team is working. The star count is checked once a day using GitHub's public API.",
+      "verdict": "pass",
+      "note": "Faithful and grammatical with the 'fenêtre 4 fois' clause removed; 'page Aujourd'hui' matches the pack, it keeps the tu register, and 'mot' matches starAsk.c.eyebrow 'Un mot'."
+    },
+    "hi:starPrompt.setting.note": {
+      "text": "आज पेज पर एक नोट दिखता है, पर तब कभी नहीं जब आपकी टीम काम कर रही हो। स्टार की गिनती दिन में एक बार GitHub के सार्वजनिक API से ली जाती है।",
+      "en": "Shows a note on the Today page, never while your team is working. The star count is checked once a day using GitHub's public API.",
+      "verdict": "pass",
+      "note": "Faithful and grammatical with the pop-up and 4-times clause removed; 'आज पेज' matches 'आज', it keeps the आप register, and GitHub and API are verbatim."
+    },
+    "ja:starPrompt.setting.note": {
+      "text": "「今日」ページにメモを表示します。チームが作業中のときは出ません。スターの数は GitHub の公開 API から1日1回取得します。",
+      "en": "Shows a note on the Today page, never while your team is working. The star count is checked once a day using GitHub's public API.",
+      "verdict": "pass",
+      "note": "Rebuilt as a natural 'shows a memo on the 「今日」 page' sentence with no pop-up or count left; 「今日」 matches ux.l2a.door.today, it keeps the polite です/ます register, and GitHub is verbatim."
+    },
+    "pt-br:starPrompt.setting.note": {
+      "text": "Mostra um recado na página Hoje, nunca enquanto sua equipe trabalha. O número de estrelas é consultado uma vez por dia na API pública do GitHub.",
+      "en": "Shows a note on the Today page, never while your team is working. The star count is checked once a day using GitHub's public API.",
+      "verdict": "pass",
+      "note": "Faithful and grammatical with the 'janela ... 4 vezes' clause removed; 'página Hoje' matches 'Hoje', 'recado' matches starAsk.c.eyebrow, and it keeps the você register."
+    },
+    "zh:starPrompt.setting.note": {
+      "text": "在“今天”页面显示一条提示，团队工作时从不出现。星标数量每天通过 GitHub 公开 API 获取一次。",
+      "en": "Shows a note on the Today page, never while your team is working. The star count is checked once a day using GitHub's public API.",
+      "verdict": "pass",
+      "note": "Faithful with the 弹窗最多 4 次 clause removed and the punctuation still correct; “今天” matches ux.l2a.door.today, and GitHub and API are verbatim."
+    }
+  },
+  "files": {
+    "reviewers.json": {
+      "text": "{\n  \"version\": 1,\n  \"reviewers\": [\n    {\n      \"kind\": \"agent\",\n      \"name\": \"sol\",\n      \"account\": \"gpt-6.1-sol read-only, codex acct2 and acct6\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"claude-copyrev\",\n      \"account\": \"claude sonnet 5.5, copy-review seat for MurageMain\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"muragemain-copyrev\",\n      \"account\": \"claude opus 5.5, MurageMain copy review\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"sol-sc-issues-r3\",\n      \"account\": \"sc-issues-r3 independent review of inherited sc-issues copy\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"sol-copyrev-m5-followup\",\n      \"account\": \"Independent Sol review session for the copyrev-m5 replacement titles\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"g9-ux-fable\",\n      \"account\": \"Fable copy seat g9-ux-fable, read-only G9 Settings copy review\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"ctxstop-lease-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.20 A-2 refusal line\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"polish-1021-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.21 Settings polish strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"held1022-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 held rows 21 (Fuigo Trust) and 29 (Sentinel Health)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"held1022b2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 N5 command send notices\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"int1022n2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 integrator merge of the reviewers list (wave233)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"settingstruth-1022-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 row 22 settings-truth strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"settingstruth1022r2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 row 22 settings-truth r2 merge of the reviewers list\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"mcpconnect-1022-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 MCP Connect strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"botpages-copyrev\",\n      \"account\": \"claude subagent, independent read-only copy review of the bot pages Archive or delete strings (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"recallperf-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 recallperf Memory page capacity line\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"rel1023-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 integrator merge of the reviewers list and the phone removal outcome strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cr1023-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 CHROME-RESUME-FROM-APP strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"int1023n2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 integrator merge of dev/1022 into dev/1023 (union of the reviewers list)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"grantux1023-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 T6 grant fold lines\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"int1023n5-copyrev\",\n      \"account\": \"claude sonnet 5.5, integrator seat int-1023-n5: mechanical union of the dev/1023 and dev/1022 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cifix1024-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.24 cifix strings (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"memforget2-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1025-memforget2 paused Settings line (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"starask-1025-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1025-starask star ask strings in 8 languages (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025-remotedm-copyrev\",\n      \"account\": \"claude opus 5.5, independent copy review subagent for q1025-remotedm r4 (did not write the strings)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"delsimple1025-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 delsimple Health deletion strings (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"delsimple1025-union\",\n      \"account\": \"claude opus 5.5, builder seat q1024-delsimple-r8: mechanical union of the q1025-int and delsimple reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025gh17-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 q1025-gh17 route strings (did not write them, except that the shipped fr noApiKey text is its own correction, which it then re-reviewed)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025-lateseal-copyrev\",\n      \"account\": \"claude opus 5.5 subagents, independent read-only copy review of the 1.0.25 q1025-lateseal sendNotice.savedForRestart strings in 8 languages (not their author; the shipped ja text is the first reviewer's correction, checked by a second independent reviewer)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025cloudcopy-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 q1025-cloudcopy Cloud home disk line in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025relprep-union\",\n      \"account\": \"builder seat q1025-relprep-r81: mechanical union of the v6b (q1025-lateseal) and q1025-cloudcopy reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025starmodal-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 q1025-starmodal Settings star note in 8 languages (not its author)\"\n    }\n  ]\n}\n",
+      "verdict": "pass"
+    }
+  }
+}

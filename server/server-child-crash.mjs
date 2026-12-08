@@ -184,8 +184,11 @@ export function writeCrashLineSync(line, fd = 2) {
 export function installServerChildCrashObserver({
   processTarget = process,
   write = writeCrashLineSync,
+  absorbed = () => false,
 } = {}) {
   const onFailure = (error, origin) => {
+    // a fault the process's own top-level catch absorbs (index.ts absorbLockBusy) is not a crash
+    if (absorbed(error)) return;
     try {
       write(formatServerChildFailure(error, origin));
     } catch {

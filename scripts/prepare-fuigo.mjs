@@ -44,7 +44,7 @@ import { executableTarget, verifySha256 } from "./prepare-cloudflared.mjs";
 import { FUIGO_EXECUTABLE_NAMES } from "../electron/harness-resources.mjs";
 import { safeWipeSync } from "../server/testing/safe-wipe.mjs";
 
-export const FUIGO_VERSION = "1.0.43";
+export const FUIGO_VERSION = "1.0.50";
 export const FUIGO_REGISTRY = "https://registry.npmjs.org";
 
 // Pinned to an exact version — never a floating range for a shipped binary.
@@ -53,39 +53,39 @@ export const FUIGO_REGISTRY = "https://registry.npmjs.org";
 //
 // Pin preparation uses a sentinel that is deliberately not a digest:
 // packaging fails closed until scripts/fill-fuigo-pin.sh verifies the release.
-// Source marker for fuigo-bump.mjs: report gitHead 48d6f8e3c862c1a63043b44eb83a3615f0c3b8b8.
-// See fuigo-1.0.43-provenance.json; older release receipts remain historical.
+// Source marker for fuigo-bump.mjs: report gitHead 696f667193ba2fc7600fd1bddbc4d84089e664d2.
+// See fuigo-1.0.50-provenance.json; older release receipts remain historical.
 export const FUIGO_ASSETS = Object.freeze({
   "darwin-arm64": Object.freeze({
     package: "@fuigo/darwin-arm64",
-    tarballSha256: "820b41761792ecd4e706318339fc756ba11c0b9827c29a6839a662d39211b480",
-    binarySha256: "b5ea4aecd27b0e913026086e5ab5cac103c8fbfbb9ca26c24ce6117e19620091",
+    tarballSha256: "09665a93164cb698e1bad3acaef96261d6d1c46e5d7a186749e9f80a26fa8f7f",
+    binarySha256: "249f79360dc3f5030813cf7196cbdc9d76ab9424b7fa169fbe706ff74281238f",
   }),
   "darwin-x64": Object.freeze({
     package: "@fuigo/darwin-x64",
-    tarballSha256: "f6542623d00d16fd0800abba7a5e70a2e924f69a8008bfa558257c0ef8ff6f85",
-    binarySha256: "3dbdcd2d99a65889524b6b77295b4f2a87d9cfd5db50b66fd421fa4f5cc80e4a",
+    tarballSha256: "a1daa314d15ce64b5ce727b89798ab8dd1094d8eb972ecd620d77eef8c4eea6e",
+    binarySha256: "2d8ebb7eaa31b3f76de7e7dcd7d7f1857994ff92981bc174da9736206d380354",
   }),
   "linux-arm64": Object.freeze({
     package: "@fuigo/linux-arm64",
-    tarballSha256: "fb28ae482cb11b0899d8200a7133857526473d583a24d79e96443099ef901139",
-    binarySha256: "1f83ffb549ab08e9668841e3d1aec0a70335187a6340687a2a3872353cffafae",
+    tarballSha256: "d146218d474ddade31c33e5f27dc3bf731ce1c6f4b21cc81bc73aeae5235d22c",
+    binarySha256: "94d59ba90ed053efc9516291c7c1da86b9da38baa11d29d4be89c48b25085e26",
   }),
   "linux-x64": Object.freeze({
     package: "@fuigo/linux-x64",
-    tarballSha256: "3d0d0932ed82e9ca497fb504f2aa87f2a9caa08f387277257d27772064497eb5",
-    binarySha256: "d62ea93bc75ed09693e1b085b320c5656bd96429511d5d2f494886ca909861a1",
+    tarballSha256: "bc8135b3e988b4d80e7388ba6b484d1c171829799c58b0561319cda4ae50f4fe",
+    binarySha256: "b1a4e43013ec800c62a50778193f6a8d54b092ff1192e39dcb82973981cd4624",
   }),
   // Retained for the upstream package inventory; see UNSTAGEABLE_TARGETS.
   "win32-arm64": Object.freeze({
     package: "@fuigo/win32-arm64",
-    tarballSha256: "01883dbb7a504ecf268746a6651f6b0c62294d61123627486b2dadc7611000ea",
-    binarySha256: "9e01826db39082ee3d9dccd024563beef49eaaff0663ff288be6053de28dfc0e",
+    tarballSha256: "5eab3b79a05fdbe4eacaa7eb98cc318f512f052345addf339caea822bd76e88c",
+    binarySha256: "d663cb36763fb68d3edb84b0fa303f2f6124db38426d5cce0a09bbc5638311f8",
   }),
   "win32-x64": Object.freeze({
     package: "@fuigo/win32-x64",
-    tarballSha256: "329627e2f0503a09dd661b66de189dc805c45409d5f2cc3b70aee1d1b21272f0",
-    binarySha256: "f837e817a71acce83d17542a84ad9e9fc5d8215e995ff45ae9c0ccd0b215bfdd",
+    tarballSha256: "b1f2816f88bb1471d6fc29766ec308293165151778a38151dfc86b269eb50862",
+    binarySha256: "509899b3c6ec41f4d0841c243c9b64a5e75573dea76f9798e6bf2d4865aba8d4",
   }),
 });
 

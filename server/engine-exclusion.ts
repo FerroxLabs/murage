@@ -53,6 +53,10 @@ export interface ExclusionAddon {
   lock(fd: number): boolean;
   /** Every process on this computer. A process that could not be inspected is listed with null where it could not be read. */
   processes(): NativeProcess[];
+  /** Windows only, additive (no ADDON_VERSION change, not in WINDOWS_NATIVE_FUNCTIONS): the system clock as the kernel reads it now, in
+   * seconds since 1601, the clock and unit of NativeProcess.start (exclusion.c systemClock). Absent in an older build and on other
+   * systems; the Windows parent proof then proves nothing (win-process-table.ts windowsSystemClockMs). */
+  systemClock?(): number;
   /** Renames `from` to `to` atomically and never over an existing name: 0 done, 1 `to` exists, 2 the file system cannot do that.
    * Any other failure throws with the errno name as `code`. */
   renameNoReplace(from: string, to: string): number;

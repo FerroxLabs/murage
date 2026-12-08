@@ -178,7 +178,8 @@ contextBridge.exposeInMainWorld("muragebox", {
     status: () => ipcRenderer.invoke("backup-schedule:status"),
     selectReferences: () => ipcRenderer.invoke("backup-schedule:select"),
     setUp: (options) => options === undefined ? ipcRenderer.invoke("backup-schedule:set-up") : ipcRenderer.invoke("backup-schedule:set-up", options),
-    configure: (revision, choices) => ipcRenderer.invoke("backup-schedule:configure", revision, choices),
+    configure: (revision, choices, changeId) => changeId === undefined ? ipcRenderer.invoke("backup-schedule:configure", revision, choices) : ipcRenderer.invoke("backup-schedule:configure", revision, choices, changeId),
+    changes: (afterRevision) => ipcRenderer.invoke("backup-schedule:changes", afterRevision),
     runNow: (revision) => ipcRenderer.invoke("backup-schedule:run-now", revision),
     clearReview: (revision) => ipcRenderer.invoke("backup-schedule:clear-review", revision),
     finishFirstRun: (choice) => ipcRenderer.invoke("backup-schedule:finish-first-run", choice),
@@ -346,6 +347,7 @@ contextBridge.exposeInMainWorld("muragebox", {
     pairing: (open, expectedToken) => ipcRenderer.invoke("companion:pairing", open, expectedToken),
     cloudDesktop: (deviceId, allowed) => ipcRenderer.invoke("companion:cloud-desktop", deviceId, allowed),
     revoke: (deviceId) => ipcRenderer.invoke("companion:revoke", deviceId),
+    removalStatus: (deviceId) => ipcRenderer.invoke("companion:removal-status", deviceId),
     shareAsk: (deviceId, allowed) => ipcRenderer.invoke("companion:share-ask", deviceId, allowed),
   },
   /** Optional account-backed HTTPS access for Companion. Secrets stay in the
@@ -361,7 +363,7 @@ contextBridge.exposeInMainWorld("muragebox", {
     status: () => ipcRenderer.invoke("cua:linux-status"),
     enable: () => ipcRenderer.invoke("cua:linux-enable"),
     disable: () => ipcRenderer.invoke("cua:linux-disable"),
-    retry: () => ipcRenderer.invoke("cua:linux-retry"),
+    retry: (options) => ipcRenderer.invoke("cua:linux-retry", options),
   },
   /** Arms exactly one display-media request from the current renderer frame. */
   beginScreenPreviewIntent: () => ipcRenderer.sendSync("screen:preview-intent"),
@@ -650,6 +652,8 @@ contextBridge.exposeInMainWorld("muragebox", {
     download: () => ipcRenderer.invoke("update:download"),
     install: () => ipcRenderer.invoke("update:install"),
     retry: () => ipcRenderer.invoke("update:retry"),
+    getUpdatesEarly: () => ipcRenderer.invoke("update:get-early"),
+    setUpdatesEarly: (early) => ipcRenderer.invoke("update:set-early", early === true),
     /** Step back to the previous version; takes nothing, the app asks before it quits. */
     preparePreviousVersion: () => ipcRenderer.invoke("update:prepare-previous-version"),
     onState: (cb) => {

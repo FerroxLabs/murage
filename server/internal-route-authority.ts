@@ -25,6 +25,7 @@ import type { InternalCapabilityKind } from "./internal-capabilities.ts";
 
 export const CHANNEL_PERSON_INTERNAL_ROUTES: readonly string[] = [
   "/api/internal/agents",
+  "/api/internal/library/search",
   "/api/internal/ask-bot",
   "/api/internal/delegate-bot",
   "/api/internal/check-delegation",

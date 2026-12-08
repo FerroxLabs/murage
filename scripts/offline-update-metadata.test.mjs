@@ -32,7 +32,7 @@ it('emits all platform feeds with exact final-byte hashes and updater payload fa
   const names=['Murage-1.0.19-arm64.dmg','Murage-1.0.19-arm64.zip','Murage-1.0.19-x64.dmg','Murage-1.0.19-x64.zip',
     'Murage-1.0.19-setup.exe','Murage-1.0.19-amd64.deb','Murage-1.0.19-x86_64.AppImage','Murage-1.0.19-setup.exe.blockmap'];
   const artifactPaths=names.map(name=>{const file=join(outDir,name);writeFileSync(file,name);return file;});
-  expect(writeUpdateFeeds({outDir,artifactPaths})).toBeUndefined();
+  expect(writeUpdateFeeds({outDir,artifactPaths,configuration:{mac:{minimumSystemVersion:'13.0'}}})).toBeUndefined();
   for(const [feed,count,extension] of [['latest-mac.yml',4,'.zip'],['latest.yml',1,'.exe'],['latest-linux.yml',2,'.AppImage']]) {
     const result=parse(readFileSync(join(outDir,feed),'utf8'));
     expect(result.version).toBe('1.0.19');expect(result.files).toHaveLength(count);expect(result.path.endsWith(extension)).toBe(true);

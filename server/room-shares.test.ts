@@ -122,7 +122,9 @@ it("T51 the ask freezes a row the bot never reads; the tool text, the room row a
   // the room row text is the query only (index.ts postShareAsk), and the internal route returns only { text }
   expect(index).toMatch(/text: shareAskRowText\(bot\?\.name \?\? "A bot"\), roomShareId: share\.id/);
   expect(shareAskRowText("Dax")).not.toContain("zebra");
-  expect(index).toMatch(/return \{ status: 200, body: \{ text: result\.toolText \} \};/);
+  // q1026-roomshare: shareId rides beside the body for the owner's route only; the internal route still sends result.body ({ text })
+  expect(index).toMatch(/return \{ status: 200, body: \{ text: result\.toolText \}, shareId: result\.share\?\.id \};/);
+  expect(index).toMatch(/const result = serveShareAsk\(internalClaim, \{ query: raw\.query, from: raw\.from \}, serviceAuthority\);\n\s+return localJson\(res, result\.status, result\.body\);/);
   expect(index).toContain('path === "/api/internal/room-share/ask"');
   // a bot or any non-Murage writer cannot forge the request mark or the share mark
   expect(dropUnprovenShare({ role: "bot", kind: "text", roomShareId: "x" } as never)).not.toHaveProperty("roomShareId");
@@ -231,7 +233,9 @@ it("T57 a person granted the room unmounts the tool on the next turn; the shared
 
 it("T60 the composer entry reaches the same picker and the same Share route", () => {
   expect(index).toMatch(/\/api\\\/groups\\\/\(\[\\w-\]\+\)\\\/room-shares\$/);
-  expect(index).toMatch(/askOwnerToShare\(database\(\), shareRoster\(\), \{ botId: body\.botId, threadId, query: body\.query, from: body\.from \}\)/);
+  // q1026-roomshare: the owner's ask now carries the owner's decision authority (behaviour: server/roomshare-1026.test.ts W-OWNER)
+  expect(index).toMatch(/withOwnerDecisionAuthority\(req, url, body\.botId, threadId, async authority => serveShareAsk\(\{ botId: body\.botId as string, threadId \}, body, authority\)\)/);
+  expect(index).toMatch(/const result = askOwnerToShare\(database\(\), shareRoster\(\), \{ authority, botId: claim\.botId, threadId: claim\.threadId, query: body\.query, from: body\.from \}\)/);
   expect(card).toContain("/room-shares`, { method: \"POST\"");
   expect(card).toContain("/api/room-shares/${encodeURIComponent(card.id)}/${action}");
   expect(groupView).toContain("<RoomShareAsk group={group} members={members} />");

@@ -19,7 +19,9 @@ const disk = vi.hoisted(() => ({ nodes: new Map<string, { node: Node; shown: str
 vi.mock("node:fs", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs")>();
   const { win32: w } = await import("node:path");
-  const isDrive = (path: unknown): path is string => typeof path === "string" && /^[A-Za-z]:[\\/]/.test(path);
+  // Only drives the fake disk has: at import, before any row seeds C:\, config.ts resolves the real DATA_DIR on the real disk
+  // (on a Windows runner that is a real C:\ path, and an empty fake disk refused it with INVALID_DATA_DIR).
+  const isDrive = (path: unknown): path is string => typeof path === "string" && /^[A-Za-z]:[\\/]/.test(path) && disk.nodes.has(`${path.slice(0, 2).toLowerCase()}\\`);
   const key = (path: string) => {
     const n = w.normalize(path);
     return (n.length > 3 ? n.replace(/\\+$/, "") : n).toLowerCase();

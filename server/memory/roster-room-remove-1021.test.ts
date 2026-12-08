@@ -30,7 +30,6 @@ import { authorityParts, softChangedSince } from "./authority-epoch.ts";
 import { prepareRecallContextSync, maintainRecallViewSlice, liveRecallReaderOn, retainRecallView } from "./recall-view.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 import { resetDataRootsForTest } from "../data-roots.ts";
-import * as searchCompatibility from "../testing/search-index-compat.ts";
 
 // 1.0.23 RR7 (ASTRA :5102): roomNarrowed's live-turn guard has three disjuncts (policy.ts: a live turn generation, a live recall reader,
 // an open-turn row). In one process a turn's recall reader always rides on its live generation (the lease is released with it), so RR5
@@ -39,7 +38,7 @@ import * as searchCompatibility from "../testing/search-index-compat.ts";
 // The generation disjunct on the server's own dispatch is roster-room-dispatch-rr7-1023.test.ts; the open-turn row alone is RR6.
 const openTurnRows = (threads: string[]) => Number(database().prepare("SELECT count(*) AS n FROM memory_open_turns WHERE thread_id IN (SELECT value FROM json_each(?))").get(JSON.stringify(threads))!.n);
 
-beforeEach(async () => { closeDatabase(); await searchCompatibility.stopSearchIndex?.(); await stopWalMaintenance(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); resetDataRootsForTest(); thawRootSetWritesForTest(true); resetSessionHolds(); });
+beforeEach(async () => { closeDatabase(); await stopWalMaintenance(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); resetDataRootsForTest(); thawRootSetWritesForTest(true); resetSessionHolds(); });
 afterEach(() => { thawRootSetWritesForTest(false); vi.restoreAllMocks(); });
 
 const receiptState = (bundleId: string) => database().prepare("SELECT state FROM memory_disclosures WHERE bundle_id=?").get(bundleId)?.state;

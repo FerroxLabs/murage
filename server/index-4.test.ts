@@ -32,9 +32,15 @@ vi.hoisted(() => { process.env.MURAGE_TEST_FAKE_FLUX_BROKER = "1"; });
 import { z } from "zod";
 import { openSse } from "./testing/sse.ts";
 import { intakeChips, intakeNarrowPickChips, type IntakeCandidate, type IntakeCardData } from "../shared/intake-turn.ts";
-import { BASE, DESKTOP_HEADERS, DESKTOP_QUERY, DESKTOP_SECRET, desktopTicketed, FAKE_CLAUDE_CLI, PAIRED_PHONE, PORT, SERVER_DIR, STATE_ONLY_SELECTION, indexDisplayApis, boxStubPort, browserMount, browserNativeEvents, browserSession, connectorAliasFixture, delayedJsonBody, fakeClaudeDump, home, readJsonFileWhenReady, setConnectorAliasFixture, startInternalFixtureTurn, stopFixtureTurn, storedMessageCount, turnMemoryOutcomes, waitEnginesGone } from "./testing/index-harness.ts";
+import { BASE, DESKTOP_HEADERS, DESKTOP_QUERY, DESKTOP_SECRET, desktopTicketed, FAKE_CLAUDE_CLI, PAIRED_PHONE, PORT, SERVER_DIR, STATE_ONLY_SELECTION, indexDisplayApis, boxStubPort, browserMount, browserNativeEvents, browserSession, connectorAliasFixture, delayedJsonBody, fakeClaudeDump, home, readJsonFileWhenReady, setConnectorAliasFixture, startInternalFixtureTurn, stopFixtureTurn, storedMessageCount, turnMemoryOutcomes } from "./testing/index-harness.ts";
 import { browserEngineRefusesHost } from "./testing/index-harness.ts";
 import { fixtureExecutionMessage } from "./testing/display-fixture.ts";
+
+/** bots.json carries a per-save checkpoint token on every record (store.ts persistedBotsJson, turnStateBase); a save rewrites it for
+ * bots it did not touch, so "existing bots are unchanged" compares them without that one token and with everything else exact. */
+/** What bots.json adds to a record that an answer carrying the bot does not show: the save token above and the Chief epoch every record carries. */
+const persistedOnlyOut = ({ turnStateBase: _token, chiefEpoch: _epoch, ...rest }: Record<string, unknown>) => rest;
+const withoutSaveToken = (bots: Array<Record<string, unknown>>) => bots.map(({ turnStateBase: _token, ...rest }) => rest);
 // MAIN RULING 2026-11-14 INT-CONFLICT-DEFAULT c9db6389b64 a62419d6d5 3ad2b8f428: native execution evidence belongs to durable rows actually displayed; normal actions use their opaque public handles.
 const { api, desktopApi } = indexDisplayApis();
 const messageEvidence = (displayed: any[] | undefined) => (displayed ?? []).map(fixtureExecutionMessage);
@@ -869,8 +875,11 @@ describe("computer control API (who is driving)", () => {
   });
 
   it("keeps the internal who-is-driving endpoint behind a turn capability", async () => {
+    // An internal call that carries no turn capability gets the one uniform refusal (index.ts, the no-claim branch of the internal
+    // block: 7C P3 keeps an unknown or absent token indistinguishable), never a body about who is driving.
     const res = await fetch(`${BASE}/api/internal/computer-control?botId=${botId}`);
-    expect(res.status).toBe(401);
+    expect(res.status).toBe(409);
+    expect(await res.text()).toBe(LEDGER_REFUSAL_LINE);
   });
 });
 
@@ -890,7 +899,7 @@ describe("internal capability authority", () => {
     }
   });
 
-  it("records a chat allowance only for a place the owner's own message names, and says so in the chat", async () => {
+  it("suggests a chat allowance only for a place the owner's own message names, and leaves the decision to the owner's card", async () => {
     const bot = (await desktopApi("POST", "/api/bots", { name: "Chat allowance fixture" })).body.bot;
     try {
       const { headers } = await startInternalFixtureTurn(bot.id, undefined, "you can delete anything in ~/Projects/site today\n__fixture_hold_authority__");
@@ -903,9 +912,14 @@ describe("internal capability authority", () => {
       expect((await allow({ kind: "delete", place: "~" })).status).toBe(400);
       const allowed = await allow({ kind: "delete", place: "~/Projects/site" });
       expect(allowed.status).toBe(200);
-      expect(allowed.body.note).toBe("You allowed deleting anything in ~/Projects/site for the rest of this task.");
+      // Since 4f6495f025 (stage bot changes for review) the owner's words only pre-choose "Allow for this task" on the card the action
+      // raises; nothing is allowed until the owner confirms there, so the chat says no "You allowed" line here.
+      expect(allowed.body).toEqual({ noted: true, note: "The owner confirms this on the card when the action runs, with Allow for this task already chosen." });
+      // nothing is granted before the owner decides on the card: the bot's wire count of task allowances (approval-grant-routes.ts taskAllowanceWire) stays 0
+      const wire = (await api("GET", "/api/bots?messages=0")).body.bots.find((item: { id: string }) => item.id === bot.id);
+      expect(wire.taskAllowanceCount).toBe(0);
       const messages = (await api("GET", `/api/threads/${bot.threadId}/messages?limit=50`)).body.messages as any[];
-      expect(messages.some((m) => m.kind === "activity" && m.tool?.name === allowed.body.note)).toBe(true);
+      expect(messages.some((m) => m.kind === "activity" && String(m.tool?.name ?? "").startsWith("You allowed"))).toBe(false);
     } finally {
       await api("POST", `/api/bots/${bot.id}/interrupt`, {});
     }
@@ -1170,7 +1184,7 @@ describe("internal capability authority", () => {
         for (const bot of result.body.bots) expect(bot.section).not.toMatch(/\([0-9a-f]{8}\)/);
         for (const routine of result.body.routines) expect(routine).toMatchObject({ enabled: false, nextRunAt: null });
         const after = JSON.parse(readFileSync(botsFile, "utf8"));
-        expect(after.filter((bot: { id: string }) => !newIds.includes(bot.id))).toEqual(JSON.parse(before.toString()));
+        expect(withoutSaveToken(after.filter((bot: { id: string }) => !newIds.includes(bot.id)))).toEqual(withoutSaveToken(JSON.parse(before.toString())));
         expect((await desktopApi("POST", "/api/starter-profiles", reviewed)).status).toBe(409);
         expect(JSON.parse(readFileSync(botsFile, "utf8"))).toHaveLength(after.length);
       }
@@ -1228,7 +1242,7 @@ describe("internal capability authority", () => {
       expect(readFileSync(join(home, ".murage", "workspaces", bot.id, "skills", "research", "SKILL.md"), "utf8")).toBe(payloads.get("skills/research/SKILL.md"));
       expect(JSON.parse(readFileSync(join(home, ".murage", "skill-state", bot.id, "skills.json"), "utf8")).research.enabled).toBe(false);
       const after = JSON.parse(readFileSync(botsFile, "utf8"));
-      expect(after.filter((candidate: { id: string }) => candidate.id !== bot.id)).toEqual(JSON.parse(before.toString()));
+      expect(withoutSaveToken(after.filter((candidate: { id: string }) => candidate.id !== bot.id))).toEqual(withoutSaveToken(JSON.parse(before.toString())));
       // The durable import receipt prevents replaying this exact review.
       const again = await desktopApi("POST", "/api/packages/import", reviewed);
       expect(again.status).toBe(409);
@@ -1236,7 +1250,7 @@ describe("internal capability authority", () => {
       // the answer is the stored record plus its number (BOTADDED-DESIGN-V3 r6 §4: every answer that carries a bot carries it)
       const { tasksSeq, tasksEpoch, ...stored } = bot;
       expect(typeof tasksSeq).toBe("number"); expect(typeof tasksEpoch).toBe("string");
-      expect(JSON.parse(readFileSync(botsFile, "utf8")).find((candidate: { id: string }) => candidate.id === bot.id)).toEqual(stored);
+      expect(persistedOnlyOut(JSON.parse(readFileSync(botsFile, "utf8")).find((candidate: { id: string }) => candidate.id === bot.id))).toEqual(stored);
       expect(bot.packageImportReceipt.baseline.release).toBe("1.0.0");
       expect(JSON.stringify(bot.packageImportReceipt.baseline)).not.toContain("Use the notes provided");
       const samePreview = await desktopApi("POST", "/api/packages/import", { ...request, action: "preview" });
@@ -1260,7 +1274,7 @@ describe("internal capability authority", () => {
       routineIds.push(...nextResult.body.routines.map((item: { id: string }) => item.id));
       expect(nextResult.body.bots[0].id).not.toBe(bot.id);
       expect(nextResult.body.bots[0]).toMatchObject({ chiefOfStaff: false, computer: "off", autoApprove: false });
-      expect(JSON.parse(readFileSync(botsFile, "utf8")).find((candidate: { id: string }) => candidate.id === bot.id)).toEqual(stored);
+      expect(persistedOnlyOut(JSON.parse(readFileSync(botsFile, "utf8")).find((candidate: { id: string }) => candidate.id === bot.id))).toEqual(stored);
       // Construct hostile intake directly: the normal archive writer correctly refuses it.
       const secretPath = join(root, "hostile.zip");
       const secretPayloads = new Map(payloads); secretPayloads.set("bots/scout/SOUL.md", "Bearer fake_secret_canary_1234567890");
@@ -1732,148 +1746,7 @@ describe("internal capability authority", () => {
     }
   });
 
-  it("keeps an event create budget across credential resumption while ordinary human turns retain their allowance", async () => {
-    const bot = (await desktopApi("POST", "/api/bots")).body.bot;
-    const createdIds: string[] = [];
-    let routineId = "", runId = "";
-    const enginePids: number[] = [];
-    try {
-      expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { section: "Event budget test", chiefOfStaff: true,
-        modelSelection: { instanceId: "claude", model: "claude-sonnet-5" } })).status).toBe(200);
-      routineId = (await desktopApi("POST", "/api/routines", { name: "Budget event", prompt: "__fixture_hold_authority__",
-        botId: bot.id, enabled: false, schedule: { type: "daily", time: "10:00", weekdays: [1] } })).body.routine.id;
-      rmSync(fakeClaudeDump, { force: true });
-      const queued = await desktopApi("POST", `/api/routines/${routineId}/run`);
-      expect(queued.status).toBe(201); runId = queued.body.run.id;
-      const first = await readJsonFileWhenReady<{ pid: number; mcpConfig: { mcpServers: { agents: { env: Record<string, string> } } } }>(fakeClaudeDump);
-      enginePids.push(first.pid);
-      const env = first.mcpConfig.mcpServers.agents.env;
-      const threadId = env.MURAGE_THREAD_ID;
-      expect(threadId).toBeTruthy();
-      const headers = { authorization: `Bearer ${env.MURAGE_COMMS_TOKEN}`, "content-type": "application/json" };
-      const create = async (requestHeaders: Record<string, string>, sourceThread: string, index: number) => {
-        const response = await fetch(`${BASE}/api/internal/create-bot`, { method: "POST", headers: requestHeaders,
-          body: JSON.stringify({ fromBotId: bot.id, fromThreadId: sourceThread, name: `Event operator ${index}`, role: "Research", instructions: "Review notes.", eventId: "forged-new-event" }) });
-        const body = await response.json() as { id?: string; error?: string };
-        if (body.id) createdIds.push(body.id);
-        return { status: response.status, body };
-      };
-      for (let index = 0; index < 4; index++) expect((await create(headers, threadId, index)).status).toBe(201);
-      const card = await fetch(`${BASE}/api/internal/request-credential`, { method: "POST", headers,
-        body: JSON.stringify({ fromBotId: bot.id, fromThreadId: threadId, credentialId: "openaiImageApiKey", reason: "Test continuation ownership" }) });
-      expect(card.status).toBe(201);
-      const { messageId } = await card.json() as { messageId: string };
-      writeFileSync(join(home, "finish-fake", String(first.pid)), "finish");
-      await expect.poll(async () => (await api("GET", "/api/bots?messages=0")).body.bots.find((item: { id: string }) => item.id === bot.id)?.busy).toBe(false);
-      rmSync(fakeClaudeDump, { force: true });
-      const resumed = await desktopApi("POST", `/api/bots/${bot.id}/secret-cards/${messageId}/dismiss`, { threadId });
-      expect(resumed.status).toBe(200);
-      const second = await readJsonFileWhenReady<{ pid: number; mcpConfig: { mcpServers: { agents: { env: Record<string, string> } } } }>(fakeClaudeDump);
-      enginePids.push(second.pid);
-      const nextToken = second.mcpConfig.mcpServers.agents.env.MURAGE_COMMS_TOKEN;
-      expect(nextToken).not.toBe(env.MURAGE_COMMS_TOKEN);
-      // The fifth create no longer dead-ends: the owner is asked, and "Not now" gives the bot a plain answer.
-      const pendingCreate = create({ ...headers, authorization: `Bearer ${nextToken}` }, threadId, 4);
-      let limitCard: { card: { requestId: string; title: string; subtitle: string; options: string[] } } | undefined;
-      await expect.poll(async () => {
-        const messages = messageEvidence((await desktopApi("GET", `/api/threads/${threadId}/messages`)).body.messages) as Array<{ card?: { tool?: string; answered?: string } }>;
-        limitCard = messages?.find(item => item.card?.tool === "more_new_bots" && !item.card.answered) as typeof limitCard;
-        return Boolean(limitCard);
-      }).toBe(true);
-      expect(limitCard!.card.options).toEqual(["Allow", "Not now"]);
-      expect(limitCard!.card.subtitle).toMatch(/added 4 bots, the most it can without you/);
-      expect((await desktopApi("POST", `/api/threads/${threadId}/respond`, { requestId: limitCard!.card.requestId, behavior: "deny" })).status).toBe(200);
-      const denied = await pendingCreate;
-      expect(denied.status).toBe(409);
-      expect(denied.body.error).toMatch(/not now/);
-      const stored = readRoutinesWithRuns(join(home, ".murage", "routines.json")).runs.find((item: { id: string }) => item.id === runId);
-      expect(stored.eventBudget.admissions.filter((item: { kind: string }) => item.kind === "create")).toHaveLength(4);
-      writeFileSync(join(home, "finish-fake", String(second.pid)), "finish");
-      const human = await startInternalFixtureTurn(bot.id);
-      expect((await create(human.headers, human.env.MURAGE_THREAD_ID, 5)).status).toBe(201);
-    } finally {
-      // The routine's run gave the bot a second task, so a Stop that names no thread is refused (thread_required) and the
-      // human turn would run on, holding the engine for every later deletion. The bot-level Stop reaches every live turn.
-      await api("POST", `/api/bots/${bot.id}/interrupt`, { all: true });
-      if (runId) await desktopApi("POST", `/api/routine-runs/${runId}/cancel`);
-      if (routineId) await desktopApi("DELETE", `/api/routines/${routineId}`);
-      await expect.poll(async () => (await api("GET", "/api/bots?messages=0")).body.bots
-        .find((item: { id: string }) => item.id === bot.id)?.busy, { timeout: 10_000 }).toBe(false).catch(() => {});
-      await waitEnginesGone(enginePids);
-      for (const id of createdIds) await desktopApi("DELETE", `/api/bots/${id}`);
-      await desktopApi("DELETE", `/api/bots/${bot.id}`);
-    }
-  });
-
-  it("four identical creates made at once while the owner\u2019s card is open make one bot and one charge", async () => {
-    const bot = (await desktopApi("POST", "/api/bots")).body.bot;
-    const createdIds: string[] = [];
-    let routineId = "", runId = "";
-    try {
-      expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { section: "Event concurrent create test", chiefOfStaff: true,
-        modelSelection: { instanceId: "claude", model: "claude-sonnet-5" } })).status).toBe(200);
-      routineId = (await desktopApi("POST", "/api/routines", { name: "Concurrent create event", prompt: "__fixture_hold_authority__",
-        botId: bot.id, enabled: false, schedule: { type: "daily", time: "10:00", weekdays: [1] } })).body.routine.id;
-      rmSync(fakeClaudeDump, { force: true });
-      const queued = await desktopApi("POST", `/api/routines/${routineId}/run`);
-      expect(queued.status).toBe(201); runId = queued.body.run.id;
-      const first = await readJsonFileWhenReady<{ pid: number; mcpConfig: { mcpServers: { agents: { env: Record<string, string> } } } }>(fakeClaudeDump);
-      const env = first.mcpConfig.mcpServers.agents.env;
-      const threadId = env.MURAGE_THREAD_ID;
-      expect(threadId).toBeTruthy();
-      const headers = { authorization: `Bearer ${env.MURAGE_COMMS_TOKEN}`, "content-type": "application/json" };
-      const createNamed = async (requestHeaders: Record<string, string>, sourceThread: string, name: string) => {
-        const response = await fetch(`${BASE}/api/internal/create-bot`, { method: "POST", headers: requestHeaders,
-          body: JSON.stringify({ fromBotId: bot.id, fromThreadId: sourceThread, name, role: "Research", instructions: "Review notes." }) });
-        const body = await response.json() as { id?: string; error?: string };
-        if (body.id) createdIds.push(body.id);
-        return { status: response.status, body };
-      };
-      const create = async (requestHeaders: Record<string, string>, sourceThread: string, index: number) => {
-        const response = await fetch(`${BASE}/api/internal/create-bot`, { method: "POST", headers: requestHeaders,
-          body: JSON.stringify({ fromBotId: bot.id, fromThreadId: sourceThread, name: `Event operator ${index}`, role: "Research", instructions: "Review notes.", eventId: "forged-new-event" }) });
-        const body = await response.json() as { id?: string; error?: string };
-        if (body.id) createdIds.push(body.id);
-        return { status: response.status, body };
-      };
-      for (let index = 0; index < 4; index++) expect((await create(headers, threadId, index)).status).toBe(201);
-      const card = await fetch(`${BASE}/api/internal/request-credential`, { method: "POST", headers,
-        body: JSON.stringify({ fromBotId: bot.id, fromThreadId: threadId, credentialId: "openaiImageApiKey", reason: "Test continuation ownership" }) });
-      expect(card.status).toBe(201);
-      const { messageId } = await card.json() as { messageId: string };
-      writeFileSync(join(home, "finish-fake", String(first.pid)), "finish");
-      await expect.poll(async () => (await api("GET", "/api/bots?messages=0")).body.bots.find((item: { id: string }) => item.id === bot.id)?.busy).toBe(false);
-      rmSync(fakeClaudeDump, { force: true });
-      const resumed = await desktopApi("POST", `/api/bots/${bot.id}/secret-cards/${messageId}/dismiss`, { threadId });
-      expect(resumed.status).toBe(200);
-      const second = await readJsonFileWhenReady<{ pid: number; mcpConfig: { mcpServers: { agents: { env: Record<string, string> } } } }>(fakeClaudeDump);
-      const nextToken = second.mcpConfig.mcpServers.agents.env.MURAGE_COMMS_TOKEN;
-      expect(nextToken).not.toBe(env.MURAGE_COMMS_TOKEN);
-      const together = Promise.all(Array.from({ length: 4 }, () => createNamed({ ...headers, authorization: `Bearer ${nextToken}` }, threadId, "Ledger scout")));
-      let limitCard: { card: { requestId: string; subtitle: string } } | undefined;
-      await expect.poll(async () => {
-        const messages = messageEvidence((await desktopApi("GET", `/api/threads/${threadId}/messages`)).body.messages) as Array<{ card?: { tool?: string; answered?: string } }>;
-        limitCard = messages?.find(item => item.card?.tool === "more_new_bots" && !item.card.answered) as typeof limitCard;
-        return Boolean(limitCard);
-      }).toBe(true);
-      expect(limitCard!.card.subtitle).toContain("Next it wants to add @Ledger scout.");
-      expect((await desktopApi("POST", `/api/threads/${threadId}/respond`, { requestId: limitCard!.card.requestId, behavior: "allow" })).status).toBe(200);
-      const made = await together;
-      expect(made.map(item => item.status)).toEqual([201, 201, 201, 201]);
-      expect(new Set(made.map(item => item.body.id)).size).toBe(1);
-      const stored = readRoutinesWithRuns(join(home, ".murage", "routines.json")).runs.find((item: { id: string }) => item.id === runId);
-      expect(stored.eventBudget.admissions.filter((item: { kind: string }) => item.kind === "create")).toHaveLength(5);
-      expect(stored.eventBudget.limits.create).toBe(8);
-      writeFileSync(join(home, "finish-fake", String(second.pid)), "finish");
-    } finally {
-      await api("POST", `/api/bots/${bot.id}/interrupt`);
-      if (runId) await desktopApi("POST", `/api/routine-runs/${runId}/cancel`);
-      if (routineId) await desktopApi("DELETE", `/api/routines/${routineId}`);
-      for (const id of createdIds) await desktopApi("DELETE", `/api/bots/${id}`);
-      await desktopApi("DELETE", `/api/bots/${bot.id}`);
-    }
-  });
-
+  // Retired 2026-11-29 (MAIN-RULING q1024-suitefix-d): create-bot from a routine/event turn is refused since v1.0.20 (turn-origin.ts routine => content, outside-authority.ts C5); covered by index.test.ts:996-1261.
   // Review round 3: a synchronous ask in an event run is one action, however many times it is repeated.
   const eventAskRun = async (label: string) => {
     const bot = (await desktopApi("POST", "/api/bots")).body.bot;
@@ -2043,75 +1916,6 @@ describe("internal capability authority", () => {
     }
   }, 90_000);
 
-  // Review round 4 #5: two different names cleared while one card waits cannot both take the last place.
-  it("two different new bots waiting on the same card cannot both take the last place in the workspace", { tags: ["nightly"], timeout: 180_000 }, async () => {
-    const bot = (await desktopApi("POST", "/api/bots")).body.bot;
-    const made: string[] = [];
-    let routineId = "", runId = "";
-    const enginePids: number[] = [];
-    try {
-      expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { section: "Last place test", chiefOfStaff: true,
-        modelSelection: { instanceId: "claude", model: "claude-sonnet-5" } })).status).toBe(200);
-      const count = async () => ((await api("GET", "/api/bots?messages=0")).body.bots as unknown[]).length;
-      // 95 bots now; four creates by the run make 99
-      while ((await count()) < 95) made.push((await desktopApi("POST", "/api/bots")).body.bot.id);
-      routineId = (await desktopApi("POST", "/api/routines", { name: "Last place", prompt: "__fixture_hold_authority__",
-        botId: bot.id, enabled: false, schedule: { type: "daily", time: "10:00", weekdays: [1] } })).body.routine.id;
-      rmSync(fakeClaudeDump, { force: true });
-      const queued = await desktopApi("POST", `/api/routines/${routineId}/run`);
-      expect(queued.status).toBe(201); runId = queued.body.run.id;
-      const first = await readJsonFileWhenReady<{ pid: number; mcpConfig: { mcpServers: { agents: { env: Record<string, string> } } } }>(fakeClaudeDump);
-      enginePids.push(first.pid);
-      const env = first.mcpConfig.mcpServers.agents.env;
-      const threadId = env.MURAGE_THREAD_ID;
-      const headers = { authorization: `Bearer ${env.MURAGE_COMMS_TOKEN}`, "content-type": "application/json" };
-      const create = async (name: string) => {
-        const response = await fetch(`${BASE}/api/internal/create-bot`, { method: "POST", headers,
-          body: JSON.stringify({ fromBotId: bot.id, fromThreadId: threadId, name, role: "Research", instructions: "Review notes." }) });
-        const body = await response.json() as { id?: string; error?: string };
-        if (body.id) made.push(body.id);
-        return { status: response.status, body };
-      };
-      for (let index = 0; index < 4; index++) expect((await create(`Filler operator ${index}`)).status).toBe(201);
-      expect(await count()).toBe(99);
-      // a turn may create four bots: the run goes on in a second turn (after a credential card), still under the run's one ledger
-      const card = await fetch(`${BASE}/api/internal/request-credential`, { method: "POST", headers,
-        body: JSON.stringify({ fromBotId: bot.id, fromThreadId: threadId, credentialId: "openaiImageApiKey", reason: "Test continuation ownership" }) });
-      expect(card.status).toBe(201);
-      const { messageId } = await card.json() as { messageId: string };
-      writeFileSync(join(home, "finish-fake", String(first.pid)), "finish");
-      await expect.poll(async () => (await api("GET", "/api/bots?messages=0")).body.bots.find((item: { id: string }) => item.id === bot.id)?.busy).toBe(false);
-      rmSync(fakeClaudeDump, { force: true });
-      expect((await desktopApi("POST", `/api/bots/${bot.id}/secret-cards/${messageId}/dismiss`, { threadId })).status).toBe(200);
-      const second = await readJsonFileWhenReady<{ pid: number; mcpConfig: { mcpServers: { agents: { env: Record<string, string> } } } }>(fakeClaudeDump);
-      enginePids.push(second.pid);
-      headers.authorization = `Bearer ${second.mcpConfig.mcpServers.agents.env.MURAGE_COMMS_TOKEN}`;
-      const both = Promise.all([create("Scout"), create("Ranger")]);
-      let limitCard: { card: { requestId: string } } | undefined;
-      await expect.poll(async () => {
-        const messages = messageEvidence((await desktopApi("GET", `/api/threads/${threadId}/messages`)).body.messages) as Array<{ card?: { tool?: string; answered?: string } }>;
-        limitCard = messages?.find(item => item.card?.tool === "more_new_bots" && !item.card.answered) as typeof limitCard;
-        return Boolean(limitCard);
-      }, { timeout: 15_000 }).toBe(true);
-      expect((await desktopApi("POST", `/api/threads/${threadId}/respond`, { requestId: limitCard!.card.requestId, behavior: "allow" })).status).toBe(200);
-      const results = await both;
-      expect(results.map(item => item.status).sort()).toEqual([201, 409]);
-      expect(results.find(item => item.status === 409)!.body.error).toMatch(/limited to 100 bots/);
-      expect(await count()).toBe(100);
-      // the loser ran nothing, so it was given back: four fillers and the winner
-      const stored = readRoutinesWithRuns(join(home, ".murage", "routines.json")).runs.find((item: { id: string }) => item.id === runId);
-      expect(stored.eventBudget.admissions.filter((item: { kind: string }) => item.kind === "create")).toHaveLength(5);
-      writeFileSync(join(home, "finish-fake", String(second.pid)), "finish");
-    } finally {
-      await api("POST", `/api/bots/${bot.id}/interrupt`, { all: true });
-      if (runId) await desktopApi("POST", `/api/routine-runs/${runId}/cancel`);
-      if (routineId) await desktopApi("DELETE", `/api/routines/${routineId}`);
-      await waitEnginesGone(enginePids);
-      for (const id of made) await desktopApi("DELETE", `/api/bots/${id}`);
-      await desktopApi("DELETE", `/api/bots/${bot.id}`);
-    }
-  });
-
   it("a Not now on hand-offs covers every later hand-off in the run, whoever it is for, and asks nothing more", async () => {
     const bot = (await desktopApi("POST", "/api/bots")).body.bot;
     const targets = [(await desktopApi("POST", "/api/bots", { name: "Ledger target one" })).body.bot, (await desktopApi("POST", "/api/bots", { name: "Ledger target two" })).body.bot];
@@ -2175,7 +1979,7 @@ describe("internal capability authority", () => {
     const created: string[] = [];
     try {
       expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, {
-        section: "Capability creation budget", chiefOfStaff: true,
+        section: "Capability creation budget", chiefOfStaff: true, autoApprove: true,
       })).status).toBe(200);
       const turn = await startInternalFixtureTurn(bot.id);
       const results = await Promise.all(Array.from({ length: 6 }, async (_, index) => {
@@ -2765,30 +2569,32 @@ describe("the Chief of Staff is not replaced by accident", () => {
   const makeBot = async (name: string) =>
     (await desktopApi("POST", "/api/bots", { name, title: "Test", description: "t", color: "purple" })).body.bot;
 
-  /** Stand down whoever currently holds the role.
-   *
-   * These tests share one workspace with every other test in this file, and
-   * the rule under test is precisely "there can only be one" — so a test that
-   * assumed an empty chair was refused by the feature it was written to
-   * verify. Clearing first makes each one independent of what ran before it,
-   * and exercises the stand-down path on the way in. */
-  const standDownChief = async () => {
-    const bots: { id: string; chiefScope?: string }[] = (await api("GET", "/api/bots")).body.bots;
-    for (const bot of bots.filter((candidate) => candidate.chiefScope === "workspace")) {
-      await desktopApi("PATCH", `/api/bots/${bot.id}`, { chiefOfStaff: false, chiefScope: null, individual: false });
-    }
-  };
-
+  /** CHIEF-TRANSFER-1023: with a workspace Chief seated the role only moves through the transfer sheet's endpoint (a direct PATCH election,
+   * demotion or hide is a 409 chief-transfer-required), and a workspace can never be left with no Chief. So these tests no longer clear the
+   * chair first: each one seats the bot it needs, by a direct election when the chair is empty and by a transfer when it is not. */
   const botsNow = async (): Promise<Array<{ id: string; chiefOfStaff?: boolean; chiefScope?: string; section?: string }>> =>
     (await api("GET", "/api/bots")).body.bots;
 
+  const transferChief = async (fromId: string, toId: string) => {
+    const preview = await desktopApi("GET", `/api/chief-transfer/preview?from=${fromId}&to=${toId}`);
+    expect(preview.status, JSON.stringify(preview.body)).toBe(200);
+    return desktopApi("POST", "/api/chief-transfer", { fence: preview.body.fence, move: [] });
+  };
+  const seatChief = async (botId: string, extra: Record<string, unknown> = {}) => {
+    const sitting = (await botsNow()).find((bot) => bot.chiefScope === "workspace");
+    if (!sitting) expect((await desktopApi("PATCH", `/api/bots/${botId}`, { ...extra, chiefOfStaff: true, chiefScope: "workspace" })).status).toBe(200);
+    else if (sitting.id !== botId) {
+      expect((await transferChief(sitting.id, botId)).status).toBe(200);
+      if (Object.keys(extra).length) expect((await desktopApi("PATCH", `/api/bots/${botId}`, extra)).status).toBe(200);
+    } else if (Object.keys(extra).length) expect((await desktopApi("PATCH", `/api/bots/${botId}`, extra)).status).toBe(200);
+  };
+
   it("hands the Chief role over in one step and keeps the former Chief as its team's leader", async () => {
-    await standDownChief();
     const first = await makeBot("Single Holder Sable");
     const second = await makeBot("Single Holder Rex");
-    expect((await desktopApi("PATCH", `/api/bots/${first.id}`, { chiefOfStaff: true, chiefScope: "workspace" })).status).toBe(200);
+    await seatChief(first.id);
 
-    const handed = await desktopApi("PATCH", `/api/bots/${second.id}`, { chiefOfStaff: true, chiefScope: "workspace" });
+    const handed = await transferChief(first.id, second.id);
     expect(handed.status, JSON.stringify(handed.body)).toBe(200);
     const bots = await botsNow();
     const incoming = bots.find((bot) => bot.id === second.id)!;
@@ -2802,16 +2608,15 @@ describe("the Chief of Staff is not replaced by accident", () => {
   });
 
   it("makes the former Chief a team member when its team already has a leader", async () => {
-    await standDownChief();
     // one leader per team: the former Chief cannot take a second seat
     const section = "Handover Team";
     const first = await makeBot("Seated Chief");
     const leader = await makeBot("Seated Leader");
     const second = await makeBot("Seated Successor");
-    await desktopApi("PATCH", `/api/bots/${first.id}`, { section, chiefOfStaff: true, chiefScope: "workspace" });
+    await seatChief(first.id, { section });
     await desktopApi("PATCH", `/api/bots/${leader.id}`, { section, chiefOfStaff: true, chiefScope: "section" });
 
-    const handed = await desktopApi("PATCH", `/api/bots/${second.id}`, { chiefOfStaff: true, chiefScope: "workspace" });
+    const handed = await transferChief(first.id, second.id);
     expect(handed.status, JSON.stringify(handed.body)).toBe(200);
     const bots = await botsNow();
     expect(bots.find((bot) => bot.id === second.id)!.chiefScope).toBe("workspace");
@@ -2822,30 +2627,34 @@ describe("the Chief of Staff is not replaced by accident", () => {
   });
 
   it("still lets the SAME bot re-assert the role", async () => {
-    await standDownChief();
     // The guard compares ids. Without that, re-saving a role control on the
     // incumbent would refuse her her own job.
     const chief = await makeBot("Re-asserting Chief");
+    await seatChief(chief.id);
     expect((await desktopApi("PATCH", `/api/bots/${chief.id}`, { chiefOfStaff: true, chiefScope: "workspace" })).status).toBe(200);
     expect((await desktopApi("PATCH", `/api/bots/${chief.id}`, { chiefOfStaff: true, chiefScope: "workspace" })).status).toBe(200);
   });
 
-  it("lets the role move once the incumbent stands down", async () => {
-    await standDownChief();
+  it("moves the role only through the transfer: a direct election or a stand-down is refused", async () => {
     const outgoing = await makeBot("Outgoing Chief");
     const incoming = await makeBot("Incoming Chief");
-    await desktopApi("PATCH", `/api/bots/${outgoing.id}`, { chiefOfStaff: true, chiefScope: "workspace" });
+    await seatChief(outgoing.id);
 
-    await desktopApi("PATCH", `/api/bots/${outgoing.id}`, { chiefOfStaff: false, chiefScope: null, individual: false });
-    expect((await desktopApi("PATCH", `/api/bots/${incoming.id}`, { chiefOfStaff: true, chiefScope: "workspace" })).status).toBe(200);
+    const stand = await desktopApi("PATCH", `/api/bots/${outgoing.id}`, { chiefOfStaff: false, chiefScope: null, individual: false });
+    expect(stand.status).toBe(409);
+    expect(stand.body.code).toBe("chief-transfer-required");
+    const direct = await desktopApi("PATCH", `/api/bots/${incoming.id}`, { chiefOfStaff: true, chiefScope: "workspace" });
+    expect(direct.status).toBe(409);
+    expect((await botsNow()).filter((bot) => bot.chiefScope === "workspace").map((bot) => bot.id)).toEqual([outgoing.id]);
+    expect((await transferChief(outgoing.id, incoming.id)).status).toBe(200);
+    expect((await botsNow()).filter((bot) => bot.chiefScope === "workspace").map((bot) => bot.id)).toEqual([incoming.id]);
   });
 
   it("does not block a TEAM LEAD, which is an ordinary handover", async () => {
-    await standDownChief();
     // The asymmetry is deliberate. A team's lead changing is reversible and
     // local; blocking it would make the sidebar's own menu item fail.
     const chief = await makeBot("Guarding Chief");
-    await desktopApi("PATCH", `/api/bots/${chief.id}`, { chiefOfStaff: true, chiefScope: "workspace" });
+    await seatChief(chief.id);
     const lead = await makeBot("Ordinary Lead");
     expect((await desktopApi("PATCH", `/api/bots/${lead.id}`, { chiefOfStaff: true, chiefScope: "section" })).status).toBe(200);
   });

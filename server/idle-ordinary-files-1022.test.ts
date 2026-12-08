@@ -146,7 +146,7 @@ describe("1.0.22 idle gate: a booted, unused server writes under the idle budget
     // each a whole idle minute against the idle budget. A watchdog whose timer died, or that skips its ticks, publishes none.
     const judged = judgedMinutes(home).slice(judgedWarm);
     console.info(`[idle-witness] judged minutes in the idle window: ${judged.length} ${JSON.stringify(judged.map(fact => [fact.idle, fact.intervalMs, fact.chargedBytes, fact.budgetBytes, fact.discontinuity]))}`);
-    const whole = judged.filter(fact => fact.idle === true && fact.budgetBytes === 1024 * 1024 && fact.intervalMs >= 55_000 && fact.intervalMs <= 65_000);
+    const whole = judged.filter(fact => fact.idle === true && fact.budgetBytes === 4 * 1024 * 1024 && fact.intervalMs >= 55_000 && fact.intervalMs <= 65_000); // (idle bar 4 MiB, MAIN-RULING 2026-11-30T20:14:18Z: was 1 MiB)
     expect(whole.length, `whole idle minutes the watchdog judged, of ${IDLE_MINUTES}`).toBeGreaterThanOrEqual(IDLE_MINUTES - 2);
     // and the facts agree with the lines: no judged idle minute charged more than its budget
     expect(judged.filter(fact => fact.idle === true && fact.chargedBytes > fact.budgetBytes)).toEqual([]);
