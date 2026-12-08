@@ -12,7 +12,6 @@ import { removeTempDirSync } from '../testing/cleanup.ts';
 import { setMemoryMode } from './repository.ts';
 import { BgDeferred, isBgDeferred } from '../bg-admission.ts';
 import { stopWalMaintenance, walMaintenanceCounters } from '../wal-maintenance.ts';
-import { stopSearchIndex } from '../message-search-index.ts';
 import { MemoryWorkerController } from './worker-controller.ts';
 
 type Attempt={rows:number;bytes:number;committed:boolean;window:number};
@@ -42,15 +41,15 @@ vi.mock('../database.ts',async original=>{
 type State={child:unknown;ready:boolean;indexing:boolean;indexRequestId:string|null;indexSent:Map<string,string>;later(step:()=>void,delay?:number):void;onWorkerMessage(child:unknown,event:unknown):void};
 let controller:MemoryWorkerController,state:State;
 beforeEach(async()=>{
-  closeDatabase();await stopWalMaintenance();await stopSearchIndex();removeTempDirSync(DATA_DIR);mkdirSync(DATA_DIR,{recursive:true});setMemoryMode('capture');
+  closeDatabase();await stopWalMaintenance();removeTempDirSync(DATA_DIR);mkdirSync(DATA_DIR,{recursive:true});setMemoryMode('capture');
   appendMessage('thread',{id:'anchor',at:1,role:'user',kind:'text',text:'Fixture evidence.'});
   // The fixture rotates a closed admission ledger; a real-clock checkpointer must not race its minute resets.
-  await stopWalMaintenance();await stopSearchIndex();
+  await stopWalMaintenance();
   controller=new MemoryWorkerController();state=controller as unknown as State;
   state.child={kill(){},on(){},send(){}};state.ready=true;
   probe.on=false;probe.window=0;probe.refuseAt=-1;probe.attempts=[];
 });
-afterEach(async()=>{probe.on=false;state.child=null;await controller.stop();closeDatabase();await stopWalMaintenance();await stopSearchIndex();vi.restoreAllMocks();});
+afterEach(async()=>{probe.on=false;state.child=null;await controller.stop();closeDatabase();await stopWalMaintenance();vi.restoreAllMocks();});
 function seed(n:number){
   const db=database(),scope=String(db.prepare('SELECT id FROM memory_scopes LIMIT 1').get()!.id);
   const records=Array.from({length:n},(_,i)=>({id:`r${i}`,version:1,deleted:false}));

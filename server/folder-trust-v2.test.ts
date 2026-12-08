@@ -3,7 +3,8 @@ import { useOutsideStoreFixture } from "./testing/outside-store-fixture.ts";
 // Fuigo support runs against the fake ACP CLI's 1.0.35 protocol
 // (FAKE_ACP_TRUST_V=2), so these drive the real reply handler, the real spawn
 // and the real pool. Routes are in folder-trust-v2-api.test.ts.
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import nodeFs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,6 +17,8 @@ import { FUIGO_PROCESS_TRUST_REPLY, FuigoAgentDriver, fuigoFolderTrustGeneration
 import { FOLDER_LINE_ENGINE_DECIDES, FOLDER_LINE_TRUSTED, FOLDER_LINE_UNTRUSTED, fillFolderLineForEngine } from "./capabilities-primer.ts";
 import { FolderTrustStore, folderTrustAncestorDeclinesFor, folderTrustDeclinesFor, folderTrustRecordRows, folderTrustRejectFor } from "./folder-trust.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
+import { fixture as decisionFixture } from "./decision/fixture.ts";
+import { folderTrustOwner, trustOriginNow } from "./decision/trust-origin.ts";
 import { recordEvents, type EventRecorder } from "./testing/events.ts";
 import {
   describeFolderTrustDeclines,
@@ -33,6 +36,28 @@ import {
   folderTrustWithheldName,
 } from "../shared/folder-trust.ts";
 import { QUESTION_LIMITS } from "../shared/questions.ts";
+import { withTrustSnapshot } from "./testing/turn-gate-snapshot.ts";
+
+/** The synchronous file calls on paths under `prefix` made while `run` runs from the reply handler (drivers/acp/core.ts handleFolderTrustV2 /
+ * answerFolderTrustV2) or any folder-trust check it calls: such a call runs on the serving thread (1.0.25 S7, Astra H1 on 50c02ca868). */
+async function syncFsCallsUnder(prefix: string, run: () => Promise<unknown>): Promise<string[]> {
+  const calls: string[] = [];
+  const fullStack = () => { const limit = Error.stackTraceLimit; Error.stackTraceLimit = 200; try { return new Error().stack ?? ""; } finally { Error.stackTraceLimit = limit; } };
+  const watch = (name: string, path: unknown) => { if (typeof path === "string" && path.startsWith(prefix) && /\b(handleFolderTrustV2|answerFolderTrustV2|managedDeskQualifies|scanFolderTrustSources|folderHasGit|isUnrecordableTrustRoot|canonicalFolder|declines)\b/.test(fullStack())) calls.push(`${name} ${path}`); };
+  const originals = (["statSync", "lstatSync", "readdirSync", "readFileSync", "existsSync"] as const).map((name) => [name, nodeFs[name]] as const);
+  const native = nodeFs.realpathSync.native;
+  for (const [name, original] of originals) (nodeFs as any)[name] = function (this: unknown, path: unknown, ...rest: unknown[]) { watch(name, path); return (original as any).call(this, path, ...rest); };
+  nodeFs.realpathSync.native = function (this: unknown, path: any, ...rest: any[]) { watch("realpathSync.native", path); return (native as any).call(this, path, ...rest); } as typeof native;
+  syncBuiltinESMExports();
+  try {
+    await run();
+  } finally {
+    for (const [name, original] of originals) (nodeFs as any)[name] = original;
+    nodeFs.realpathSync.native = native;
+    syncBuiltinESMExports();
+  }
+  return calls;
+}
 
 const FAKE_CLI = join(dirname(fileURLToPath(import.meta.url)), "testing", "fake-acp-cli.ts");
 const TRUST_REPLY = '{"jsonrpc":"2.0","id":9006,"result":{"outcome":"trust","scope":"configAndCommands"}}';
@@ -448,7 +473,7 @@ posixOnly("the reply handler, on the real Fuigo driver", () => {
   const replies = () => log().filter((entry) => entry.event === "reply").map((entry) => entry.raw);
   const spawns = () => (existsSync(spawnLog) ? readFileSync(spawnLog, "utf8").split("\n").filter(Boolean) : []);
   const closed = (reason: string) => infoLines.some((line) => line.includes(`reason=${reason}`));
-  const gate = (over: Partial<FolderTrustTurnInput> = {}): FolderTrustTurnInput => ({ key: cwd, folder: cwd, sources: [], trustKeys: [], rejects: [], ...over });
+  const gate = (over: Partial<FolderTrustTurnInput> = {}): FolderTrustTurnInput => withTrustSnapshot({ key: cwd, folder: cwd, sources: [], trustKeys: [], rejects: [], ...over });
   const chips = () => recorder.events.filter((e) => e.type === "item.started").map((e) => (e as any).title as string).filter((title) => /^(untrusted folder|trusted folder|trust chosen):/.test(title));
   const done = (turnId: string) => recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId);
   const opened = (turnId: string) => recorder.until((e) => e.type === "request.opened" && e.turnId === turnId) as Promise<Extract<RuntimeEvent, { type: "request.opened" }> & { requestId: string }>;
@@ -460,6 +485,73 @@ posixOnly("the reply handler, on the real Fuigo driver", () => {
   /** A pooled turn on a thread, its session resumed the way the harness does. */
   const nativeOrder = (threadId: string) => readFileSync(join(NATIVE_DIR, `${threadId}.ndjson`), "utf8");
 
+  // CHANGED-EXPECTATION D5 (MAIN ruling, 1.0.25): was "OVERREACH #8: the owner's own turn below No limits is never asked about a folder with
+  // project configuration: a plain reject, then the prompt". Trust a folder once per install: a folder the owner did not pick and has not
+  // decided on is asked once (the card), and nothing is sent to the engine until the owner answers.
+  it("D5: the owner's own turn below No limits on a folder it did not pick, with project configuration, is asked once: the card, no reject sent before the answer", async () => {
+    await create();
+    // The authority is built the way the server builds it: a registered Ask-level owner turn through trustOriginNow and folderTrustOwner.
+    const fixtureTurn = decisionFixture("ask");
+    const authority = () => { const o = trustOriginNow({ threadId: "t", generation: "g", botId: "b" }); return { generation: o.authorityGeneration, level: o.level, owner: o.kind !== "ineligible" && o.noLimits, ownerDirect: folderTrustOwner(o), revision: "r1" }; };
+    const turnId = await send("owner-no-card", { folderTrust: gate({ sources: ["AGENTS.md"], upstreamReadable: true, seedComplete: true }), folderTrustAuthorityNow: authority });
+    const event = await recorder.until(e => e.turnId === turnId && (e.type === "request.opened" || e.type === "turn.completed"));
+    fixtureTurn.dispose();
+    expect(event.type, "an unpicked folder on the owner's own turn raises the card").toBe("request.opened");
+    expect(replies().some(raw => String(raw).includes("reject"))).toBe(false);
+    skip("owner-no-card", (event as { requestId: string }).requestId);
+  });
+  // D5 GUARD: asked once is for a folder nobody has answered about. An answer the engine's own trust file already holds (a no) is never asked over,
+  // whatever the reason order says: the turn ends on the plain reject and no card opens.
+  it.each([
+    ["the engine's own trust file declines the folder", { upstreamDeclined: true as const }],
+    ["a saved no sits on the gate", { storedNoPick: true as const }],
+  ])("D5 GUARD: an unpicked folder with a saved no is not asked over: %s", async (_name, saved) => {
+    await create();
+    const fixtureTurn = decisionFixture("ask");
+    try {
+      const authority = () => { const o = trustOriginNow({ threadId: "t", generation: "g", botId: "b" }); return { generation: o.authorityGeneration, level: o.level, owner: o.kind !== "ineligible" && o.noLimits, ownerDirect: folderTrustOwner(o), revision: "r1" }; };
+      const turnId = await send("d5-saved-no", { folderTrust: gate({ sources: ["AGENTS.md"], upstreamReadable: true, seedComplete: true, ...saved }), folderTrustAuthorityNow: authority });
+      const event = await recorder.until(e => e.turnId === turnId && (e.type === "request.opened" || e.type === "turn.completed"));
+      expect(event.type, "a saved no is never asked over").toBe("turn.completed");
+      expect(replies().some(raw => String(raw).includes("reject"))).toBe(true);
+    } finally { fixtureTurn.dispose(); }
+  });
+  /** F15 (1.0.24): an Ask-level owner turn, its authority built the way the server builds it (trustOriginNow + folderTrustOwner). */
+  const ownerTurn = async <T>(run: (authority: () => any) => Promise<T>) => {
+    const fixtureTurn = decisionFixture("ask");
+    try { return await run(() => { const o = trustOriginNow({ threadId: "t", generation: "g", botId: "b" }); return { generation: o.authorityGeneration, level: o.level, owner: o.kind !== "ineligible" && o.noLimits, ownerDirect: folderTrustOwner(o), revision: "r1" }; }); }
+    finally { fixtureTurn.dispose(); }
+  };
+  const firstOf = (turnId: string) => recorder.until(e => e.turnId === turnId && (e.type === "request.opened" || e.type === "turn.completed"));
+  it.each([
+    ["generation 1, before the spawn (Fuigo 1.0.34, AGENTS.md)", { FAKE_ACP_TRUST_V: "", FAKE_ACP_VERSION: "fuigo 1.0.34" }, ["AGENTS.md"]],
+    ["generation 1, the engine's own request (Fuigo 1.0.34, MCP it named)", { FAKE_ACP_TRUST_V: "", FAKE_ACP_VERSION: "fuigo 1.0.34", FAKE_ACP_TRUST_KINDS: "mcp" }, []],
+  ] as const)("F15: the owner's own turn is never asked: %s", async (_name, environment, sources) => {
+    await create({ ...environment }, { cli: ownCli() });
+    await ownerTurn(async (authority) => {
+      const turnId = await send(`f15-owner-${sources.length}`, { routeAsks: true, askLevel: true, folderTrust: gate({ sources: [...sources], upstreamReadable: true, seedComplete: true }), folderTrustAuthorityNow: authority });
+      const first = await firstOf(turnId);
+      if (first.type === "request.opened") await skip(`f15-owner-${sources.length}`, (first as any).requestId);
+      expect(first.type).toBe("turn.completed");
+      await done(turnId);
+      expect(readDump().argv).not.toContain("--trust");
+      // the engine's own request is answered (generation 1 replies are on the wire trace, not the fake's trust log)
+      expect(nativeOrder(`f15-owner-${sources.length}`)).toContain('"outcome":"reject"');
+      expect(nativeOrder(`f15-owner-${sources.length}`)).not.toContain('"outcome":"trust"');
+      // exactly one line names what was left out, however many times the engine asks
+      expect(chips().filter(title => title.startsWith("untrusted folder"))).toHaveLength(1);
+      await instance!.dispose(); instance = undefined;
+      expect(closed("folder-trust-card")).toBe(false);
+    });
+  });
+  it("OVERREACH #8: a turn that is not the owner own still gets the card", async () => {
+    await create();
+    const other = { generation: "g1", owner: false, level: "ask" as const, revision: "r1" };
+    const turnId = await send("other-card", { folderTrust: gate({ sources: ["AGENTS.md"], upstreamReadable: true, seedComplete: true }), folderTrustAuthorityNow: () => other });
+    const event = await recorder.until(e => e.turnId === turnId && (e.type === "request.opened" || e.type === "turn.completed"));
+    expect(event.type).toBe("request.opened");
+    if (event.type === "request.opened") await skip("other-card", event.requestId!);
+  });
   it("an unreadable upstream store below No limits still asks before answering", async () => {
     await create();
     const turnId = await send("unreadable-auto", { folderTrust: gate({ sources: ["AGENTS.md"], upstreamReadable: false, seedComplete: false }) });
@@ -814,6 +906,75 @@ posixOnly("the reply handler, on the real Fuigo driver", () => {
     await answer("t-decl", card.requestId, "Don't trust");
     await done(turnId);
   });
+  // 1.0.25 S7 D15 (drivers/acp/core.ts handleFolderTrustV2): a key outside the launch set is resolved off the serving thread before the reply.
+  // A Stop that lands while that resolve is still out halts the turn; the rules must not then open Rule 5's card for it. The resolve's
+  // fs.promises calls on K are held here until the Stop is in, the way a slow volume holds them.
+  // The Stop closes the engine before the resolve settles, so the fenced answer never reaches it; what must hold is no card and no grant.
+  it("(D15) Stop while the asked key resolves off the thread opens no card and grants nothing; the turn ends", async () => {
+    const K = join(scratch, "threads", "late");
+    mkdirSync(K, { recursive: true });
+    await create({ FAKE_ACP_TRUST_WORKSPACE: K });
+    const held: string[] = [];
+    let release!: () => void;
+    const hold = new Promise<void>((resolve) => { release = resolve; });
+    const promises = nodeFs.promises as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+    const originals = (["stat", "lstat", "readdir", "access", "readFile"] as const).map((name) => [name, promises[name]!] as const);
+    for (const [name, original] of originals) promises[name] = async function (this: unknown, path: unknown, ...rest: unknown[]) {
+      if (typeof path === "string" && (path === K || path.startsWith(`${K}/`))) { held.push(`${name} ${path}`); await hold; }
+      return original.call(this, path, ...rest);
+    };
+    try {
+      const turnId = await send("t-stop-hop", { routeAsks: true, askLevel: true });
+      await vi.waitFor(() => expect(held.length).toBeGreaterThan(0), { timeout: 10_000 });
+      await instance!.adapter.interruptTurn("t-stop-hop");
+      release();
+      // the handler answers once the resolve settles: give it the time a card takes to open (it opened in 0.7 s on the base)
+      for (let i = 0; i < 100 && !recorder.events.some((e) => e.type === "request.opened" && e.turnId === turnId); i++) await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(recorder.events.filter((e) => e.type === "request.opened" && e.turnId === turnId), "a card opened for a turn stopped while its key resolved").toEqual([]);
+      await done(turnId);
+      expect(replies().filter((raw) => String(raw).includes('"trust"')), "a grant reached the engine for a stopped turn").toEqual([]);
+    } finally {
+      release();
+      for (const [name, original] of originals) promises[name] = original;
+    }
+  });
+  // 1.0.25 S7 D18 (drivers/acp/core.ts answerFolderTrustV2, haltedWhileAsked): the same Stop, landing after the prompt is written, so the
+  // engine is cancelled, not closed, while the key resolves; it is still open (the cancel grace is 5 s) when the resolve settles.
+  // A Stop fences every native write (core.ts send, "Stop fences late replies"), a retired card's reject included, so the fenced reject the
+  // halted path sends never reaches the open engine: what must hold is no card and the process marked unfit, never kept for a next turn.
+  it("(D18) Stop after the prompt while the asked key resolves off the thread: no card, the open engine is never kept", async () => {
+    const K = join(scratch, "threads", "late-open");
+    mkdirSync(K, { recursive: true });
+    await create({ FAKE_ACP_TRUST_WORKSPACE: K, FAKE_ACP_TRUST_ON_PROMPT: "1" });
+    const held: string[] = [];
+    let release!: () => void;
+    const hold = new Promise<void>((resolve) => { release = resolve; });
+    const promises = nodeFs.promises as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+    const originals = (["stat", "lstat", "readdir", "access", "readFile"] as const).map((name) => [name, promises[name]!] as const);
+    for (const [name, original] of originals) promises[name] = async function (this: unknown, path: unknown, ...rest: unknown[]) {
+      if (typeof path === "string" && (path === K || path.startsWith(`${K}/`))) { held.push(`${name} ${path}`); await hold; }
+      return original.call(this, path, ...rest);
+    };
+    const unfit = () => existsSync(join(NATIVE_DIR, "t-stop-hop-open.ndjson"))
+      ? nativeOrder("t-stop-hop-open").split("\n").filter(Boolean).map((line) => JSON.parse(line)).filter((row) => row.msg?.acpPool === "unfit").map((row) => row.msg.reason) : [];
+    try {
+      const turnId = await send("t-stop-hop-open", { routeAsks: true, askLevel: true });
+      await vi.waitFor(() => expect(held.length).toBeGreaterThan(0), { timeout: 10_000 });
+      expect(promptWritten("t-stop-hop-open"), "the Stop must land after the prompt is written").toBe(true);
+      expect(requests(), "the engine raised its request on the prompt").toHaveLength(1);
+      await instance!.adapter.interruptTurn("t-stop-hop-open");
+      release();
+      // the handler answers once the resolve settles: give it the time a card takes to open, well inside the 5 s cancel grace
+      for (let i = 0; i < 100 && !recorder.events.some((e) => e.type === "request.opened" && e.turnId === turnId) && !unfit().length; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(recorder.events.filter((e) => e.type === "request.opened" && e.turnId === turnId), "a card opened for a turn stopped while its key resolved").toEqual([]);
+      expect(unfit(), "the stopped turn's process, its request unanswered, was not marked unfit").toContain("folder-trust-undecided");
+      await done(turnId);
+      expect(replies().filter((raw) => String(raw).includes('"trust"')), "a grant reached the engine for a stopped turn (outcome pin: Stop fences every write)").toEqual([]);
+    } finally {
+      release();
+      for (const [name, original] of originals) promises[name] = original;
+    }
+  });
 
   describe("the desk rule: a fresh thread desk Murage made raises no card", () => {
     let dataDir: string;
@@ -824,7 +985,7 @@ posixOnly("the reply handler, on the real Fuigo driver", () => {
       mkdirSync(join(desk, ".murage-procedures"), { recursive: true });
       mkdirSync(join(desk, "outputs"), { recursive: true });
     });
-    const deskGate = (over: Partial<FolderTrustTurnInput> = {}): FolderTrustTurnInput => ({
+    const deskGate = (over: Partial<FolderTrustTurnInput> = {}): FolderTrustTurnInput => withTrustSnapshot({
       key: desk, folder: desk, sources: [], trustKeys: [], rejects: [],
       managedDesk: { botId: "bot_1", threadId: "thread-1", desk, bundleIds: ["bundle_a"], dataDir, ownerPicked: false }, ...over,
     });
@@ -853,6 +1014,20 @@ posixOnly("the reply handler, on the real Fuigo driver", () => {
       const order = nativeOrder("d-ask");
       expect(order.indexOf('"outcome":"trust"')).toBeGreaterThan(-1);
       expect(order.indexOf('"outcome":"trust"')).toBeLessThan(order.indexOf('"method":"session/prompt"'));
+    });
+    // 1.0.25 S7 (Astra H1 on 50c02ca868, drivers/acp/core.ts desk rule): the desk rule checks the thread desk on the live tree when the engine
+    // asks; that check (the desk's scan and its links) ran as synchronous file calls inside the reply handler, on the serving thread. It is
+    // answered off the thread now, and the desk still qualifies: the same process-only reply, no card.
+    it("the desk rule checks the desk on the live tree with no synchronous file call from the reply handler", async () => {
+      await create({ FAKE_ACP_TRUST_KINDS: "", FAKE_ACP_TRUST_WORKSPACE: desk, FAKE_ACP_VERSION: "1.0.38" }, { cli: ownCli() });
+      const calls = await syncFsCallsUnder(desk, async () => {
+        const turnId = await sendDesk("d-offthread", { routeAsks: true, askLevel: true });
+        // the turn ends, or (a desk that does not qualify) its card opens: the answer is in either way
+        await recorder.until((e) => (e.type === "turn.completed" || e.type === "request.opened") && e.turnId === turnId);
+      });
+      expect(calls, "the desk rule made synchronous file calls on the desk from the reply handler").toEqual([]);
+      expect(replies(), "the desk checked off the thread still qualifies: the process-only reply").toEqual([PROCESS_REPLY]);
+      noCard();
     });
     for (const version of ["1.0.37", "1.0.38"]) {
       // FUIGO-DESK-BARE-REJECT-1014 (Y4): a fresh bot's first turn in its own bare desk
@@ -902,6 +1077,22 @@ posixOnly("the reply handler, on the real Fuigo driver", () => {
         await skip(`${thread}-mcp`, (await opened(wider)).requestId);
         await done(wider);
         expect(replies()).toEqual([version === "1.0.38" ? PROCESS_REPLY : REJECT_REPLY, REJECT_REPLY]);
+      });
+      it(`F15 Fuigo ${version}: the owner's own turn on a desk Fuigo names more for is not asked, and no close says folder-trust-card`, async () => {
+        await create({ FAKE_ACP_TRUST_KINDS: "mcp", FAKE_ACP_TRUST_WORKSPACE: desk, FAKE_ACP_VERSION: version }, { cli: ownCli() });
+        await ownerTurn(async (authority) => {
+          const turnId = await sendDesk(`d-f15-owner-${version}`, { routeAsks: true, askLevel: true, folderTrustAuthorityNow: authority });
+          const first = await firstOf(turnId);
+          if (first.type === "request.opened") await skip(`d-f15-owner-${version}`, (first as any).requestId);
+          expect(first.type).toBe("turn.completed");
+          expect(replies()).toEqual([REJECT_REPLY]);
+        });
+      });
+      it(`F15 Fuigo ${version}: the bare desk is answered with no card, so the engine's close never names folder-trust-card`, async () => {
+        await create({ FAKE_ACP_TRUST_KINDS: "", FAKE_ACP_TRUST_WORKSPACE: desk, FAKE_ACP_VERSION: version }, { cli: ownCli() });
+        await done(await sendDesk(`d-f15-bare-${version}`, { routeAsks: true, askLevel: true }));
+        await instance!.dispose(); instance = undefined;
+        expect(closed("folder-trust-card")).toBe(false);
       });
       it(`Fuigo ${version} on the owner's own home: a desk holding settings, a kind Fuigo names, or a picked folder still cards`, async () => {
         await create({ FAKE_ACP_TRUST_KINDS: "mcp", FAKE_ACP_TRUST_WORKSPACE: desk, FAKE_ACP_VERSION: version }, { cli: ownCli() });
@@ -1055,6 +1246,28 @@ posixOnly("the reply handler, on the real Fuigo driver", () => {
     expect(card.questions![0]!.question).toContain(`The bot is working in ${cwd}, which is part of ${K}.`);
     expect(card.questions![0]!.question).toContain("This includes its worktrees, wherever they are.");
     await skip("t-names", card.requestId);
+    await done(turnId);
+  });
+
+  // 1.0.25 S7 (the class of Astra H1 on 50c02ca868): the card's words say whether K is a repository, and that check (an existsSync of K/.git)
+  // ran inside the reply handler, on the serving thread. It is answered off the thread now, and the card still says so.
+  // The card's saved noes inside and above K are resolved too (each one's unrecordable check is a realpath; Opus self-review r4 High 1).
+  it("a card's repository and saved-no checks on K make no synchronous file call from the reply handler", async () => {
+    const root = join(scratch, "card-root"), K = join(root, "K-card"), inside = join(K, "in");
+    mkdirSync(join(K, ".git"), { recursive: true }); mkdirSync(inside);
+    await create({ FAKE_ACP_TRUST_WORKSPACE: K });
+    let turnId = "", card: Awaited<ReturnType<typeof opened>> | undefined;
+    // the turn's snapshot is built before the turn (in the server, off the serving thread by folderTrustForTurn), so outside the recorder
+    const folderTrust = gate({ rejects: [{ key: inside, folder: inside }, { key: root, folder: root }] });
+    const calls = await syncFsCallsUnder(root, async () => {
+      turnId = await send("t-card-fs", { folderTrust });
+      card = await opened(turnId);
+    });
+    expect(calls, "the card's checks made synchronous file calls on K from the reply handler").toEqual([]);
+    expect(card!.questions![0]!.question, "the off-thread answer still finds K a repository").toContain("This includes its worktrees, wherever they are.");
+    expect(card!.folderTrust, "the off-thread answer still names the saved no inside K").toMatchObject({ key: K, declines: [inside] });
+    expect(card!.questions![0]!.question, "and the one above K").toContain(`You earlier chose "Don't trust" for ${root}, which contains ${K}.`);
+    await skip("t-card-fs", card!.requestId);
     await done(turnId);
   });
 

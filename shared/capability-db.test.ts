@@ -15,6 +15,7 @@ import { parse, stringify } from "yaml";
 import { CAPABILITY_DB_REV, CAPABILITY_ENTRIES } from "./capability-db.ts";
 import { removeTempDirSync } from "../server/testing/cleanup.ts";
 import { SECTION_PAGES } from "../src/lib/settings-pages";
+import { settingsPageLabel, settingsSectionLabel } from "../src/lib/settings-sections";
 import { SETTINGS_CARDS, cardLabel } from "../src/lib/settings-card-registry";
 import en from "../src/locales/en.json";
 import { commandCodeSupport } from "../server/drivers/acp/command-code.ts";
@@ -58,11 +59,11 @@ const entry = (files: Map<string, { entries: Record<string, unknown>[] }>, id: s
 };
 
 const SLICE = [
-  "apps.bot-email", "apps.chat-approval-buttons", "apps.own-browser", "apps.web-read", "apps.webhook-routines", "bots.channel-turns", "bots.rename-chief",
-  "engines.command-code", "engines.continue-with-chatgpt-grok", "engines.default-models", "engines.devin", "engines.grok-images", "engines.kiro", "engines.muse-code", "engines.omp", "engines.openai-compatible-tools", "engines.set-up-claude-code", "engines.set-up-from-the-app", "engines.use-my-subscription",
+  "apps.bot-email", "apps.chat-approval-buttons", "apps.own-browser", "apps.web-read", "apps.webhook-routines", "bots.automatic-mode", "bots.channel-turns", "bots.rename-chief",
+  "engines.bundled-fuigo", "engines.command-code", "engines.connect-provider", "engines.continue-with-chatgpt-grok", "engines.default-models", "engines.devin", "engines.grok-images", "engines.kiro", "engines.muse-code", "engines.omp", "engines.openai-compatible-tools", "engines.set-up-claude-code", "engines.set-up-from-the-app", "engines.use-my-subscription",
   "install-account.policy-lock", "install-account.ubuntu-computer-control", "limits.plan-usage", "limits.spending-per-bot",
-  "memory.learn-about-me", "memory.pin",
-  "settings.notification-chooser", "settings.review-and-approve-all", "settings.search-chief-fallback",
+  "memory.learn-about-me", "memory.pin", "memory.unreachable",
+  "settings.needs-you", "settings.notification-chooser", "settings.phone-app", "settings.review-and-approve-all", "settings.search-chief-fallback", "settings.whats-new",
   "skills.claude-code-import", "skills.library",
 ];
 
@@ -93,7 +94,7 @@ describe("capability database", () => {
     const { buildNavigation } = await import("../scripts/build-capability-db.mjs");
     const navigation = buildNavigation();
     expect([...navigation.pages.values()]).toEqual(SECTION_PAGES.map((page) => ({
-      id: page.id, label: en[`settings.page.${page.id}`], desktopOnly: Boolean(page.desktopOnly),
+      id: page.id, label: settingsPageLabel(page.id), desktopOnly: Boolean(page.desktopOnly),
     })));
     expect([...navigation.cards.keys()].sort()).toEqual(SETTINGS_CARDS.map((card) => card.id.replace(".", "/")).sort());
     for (const card of SETTINGS_CARDS) {
@@ -106,6 +107,32 @@ describe("capability database", () => {
       owner: "card:companion/browser", page: "computer", desktopOnly: true,
     });
     expect(navigation.paths.has("Settings → Phone and other devices → Built-in browser")).toBe(false);
+  });
+
+  // RC0 (1.0.23) failed `--check` with "settings page overview has no settings.page.overview label": v10 keeps the words of
+  // Overview, Bots and Tools in code (V10_ENGLISH) and Rules and Messaging borrow an older page's key (WORDS_OF), so a reader that
+  // looks up settings.page.<id> alone has no label. Each row drives the shipped reader and the sidebar's own label function.
+  // A reader that cannot name a page throws; surface that as the value under test, so the failure is the assertion.
+  const read = <T,>(fn: () => T): T | string => { try { return fn(); } catch (error) { return `threw: ${(error as Error).message}`; } };
+  const PAGE_IDS = ["overview", "bots", "tools", "rules", "messaging"] as const;
+  it.each(PAGE_IDS)("the database's navigation names the %s page as the sidebar renders it", async (id) => {
+    const { buildNavigation } = await import("../scripts/build-capability-db.mjs");
+    expect(read(() => buildNavigation().pages.get(id)?.label)).toBe(settingsPageLabel(id));
+  });
+  it.each(PAGE_IDS)("the help inventory names the %s page as the sidebar renders it", async (id) => {
+    const { buildInventory } = await import("../scripts/build-capabilities.mjs");
+    expect(read(() => buildInventory().find((entry: { kind: string; name: string }) => entry.kind === "settings-page" && entry.name === id)?.term)).toBe(settingsPageLabel(id));
+  });
+  it("the help inventory names the providers alias as the sidebar renders its section", async () => {
+    const { buildInventory } = await import("../scripts/build-capabilities.mjs");
+    expect(read(() => buildInventory().find((entry: { kind: string; name: string }) => entry.kind === "settings-page" && entry.name === "providers")?.term)).toBe(settingsSectionLabel("providers"));
+  });
+
+  it("classifies every route family the harness serves and keeps every anchor live (the release gate's own command)", () => {
+    // The route-family and anchor checks run inside --check; each of these once failed it on a dev/1024 tip.
+    const result = run(["--check"]);
+    expect(result.out).not.toMatch(/New route families|no such bot tool|no longer contains/);
+    expect(result.out).toContain("capability db up to date");
   });
 
   it("is valid and the generated file is fresh (recomputed from the sources, never the committed inventory)", () => {
@@ -174,7 +201,7 @@ describe("capability database", () => {
     expect(models.answer).toContain("Claude Sonnet 5.5");
     expect(models.answer).toContain("Claude Fable 5.2 (whether your Claude Code version accepts it is separate)");
     expect(models.answer).toContain("GPT-6.1 Sol");
-    expect(models.limits).toContain("Fuigo 1.0.43");
+    expect(models.limits).toContain("Fuigo 1.0.50");
     expect(models.platforms).toEqual(["mac", "windows", "linux", "cloud"]);
     expect(models.engines).toEqual(["claude", "codex"]);
     const modelSource = parse(readFileSync(join(SOURCE, "engines.yaml"), "utf8")).entries
@@ -422,7 +449,8 @@ describe("export and diff", () => {
   it("names every engine id the check knows, apart from the one that never had an entry", () => {
     const named = new Set(CAPABILITY_ENTRIES.flatMap((entry) => entry.engines as string[]));
     const ids = readFileSync(script, "utf8").match(/export const ENGINES = \[([^\]]+)\]/)![1]!.match(/"([^"]+)"/g)!.map((id) => id.slice(1, -1));
-    expect(ids.filter((id) => !named.has(id))).toEqual(["openclaw"]);
+    // q1024-toolgaps M3: no entry names pi since its two (web_read, Ubuntu local control) need Murage mounts that R4 withholds from pi
+    expect(ids.filter((id) => !named.has(id))).toEqual(["pi", "openclaw"]);
   });
 
   it("says nothing of an Unofficial Grok badge, which 1.0.21 removed from the sign-in", () => {

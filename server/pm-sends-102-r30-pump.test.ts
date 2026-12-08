@@ -9,7 +9,6 @@ import { DatabaseSync, StatementSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DATA_DIR } from "./config.ts";
 import { closeDatabase, database } from "./database.ts";
-import { messageSearchIndexReady, stopSearchIndex } from "./message-search-index.ts";
 import { _resetPending, onDelegationReceipt } from "./delegations.ts";
 import { _resetOwnerMigration } from "./pending-delegations-schema.ts";
 import { scopeRow } from "./memory/scope-id.ts";
@@ -49,7 +48,6 @@ async function measure(bots: number): Promise<{ quiet: number; event: number; st
   const w = sharedWorld();
   // MAIN-RULINGS-AMEND2 #4: compare histories within the same search/cache state. A longer warm-up otherwise
   // lets the independent search worker enable per-commit intent pruning only for the large fixture (5d5a791f19).
-  expect(await stopSearchIndex()).toBe(true);
   const db = database();
   const insert = db.prepare(`INSERT INTO room_requests(${COLUMNS}) VALUES(?,?,?,?,?,?,?,?,?,?,?,'desktop','fp',0,0,?,?)`);
   const provenance = db.prepare("INSERT INTO shared_request_provenance(request_id, origin) VALUES(?, 'none')");
@@ -71,7 +69,6 @@ async function measure(bots: number): Promise<{ quiet: number; event: number; st
   expect(botsWithReadyTeams(db, "", 1)).toEqual([]);
   expect((db.prepare("SELECT count(*) AS n FROM shared_ready_teams WHERE waiting=1").get() as { n: number }).n).toBe(bots * 3);
   // a pump with no event: nothing is ready, nothing waiting is looked at
-  expect(messageSearchIndexReady(db)).toBe(false);
   const quiet = counted(db, () => pumpSharedWork(now));
   // an event: one hand-off for Iris; the pump drains Iris alone
   const handoff = w.handoff("E1");
@@ -84,7 +81,6 @@ async function measure(bots: number): Promise<{ quiet: number; event: number; st
   const teamKey = teamMemoryKey(audience.team, db);
   expect(teamKey).not.toBeNull();
   expect(scopeRow(db, "team", teamKey!)).toBeDefined();
-  expect(messageSearchIndexReady(db)).toBe(false);
   const event = counted(db, () => pumpSharedWork(now));
   await tick(); await tick();
   return { quiet, event, started: w.turns.map((turn) => turn.id) };

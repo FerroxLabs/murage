@@ -138,7 +138,7 @@ const variants: Record<ExecutionEvent['type'], ManifestVariant | ((event: Execut
   'item.completed': e => own(e, 'itemType') === 'tool' ? 'M12' : own(e, 'itemType') === 'assistant_text' ? 'M13' : own(e, 'itemType') === 'assistant_image' ? 'M14' : 'M29',
   'content.delta': e => own(e, 'streamKind') === 'assistant_text' ? 'M15' : own(e, 'streamKind') === 'reasoning_text' ? 'M16' : 'M29',
   'content.reset': e => own(e, 'streamKind') === 'assistant_text' ? 'M17' : own(e, 'streamKind') === 'reasoning_text' ? 'M18' : 'M29',
-  'plan.updated': 'M19', 'engine.commands': 'M20', 'steer.confirmed': 'M21', 'question.async': 'M22',
+  'plan.updated': 'M19', 'engine.commands': 'M20', 'steer.confirmed': 'M21', 'steer.unread': 'M21', 'question.async': 'M22',
   'request.opened': e => own(e, 'requestType') === 'permission' ? 'M23' : own(e, 'requestType') === 'question' ? 'M24' : 'M29',
   'request.resolved': 'M25', 'thread.token-usage.updated': 'M26', 'turn.served-model': 'M27', 'runtime.error': 'M28',
 };
@@ -300,7 +300,7 @@ function extract(event: ExecutionEvent, envelope: HostEnvelope, stream: string):
       array(event, 'commands', undefined, command => { for (const key of ['name', 'description', 'hint']) { const raw = value(command, key); if (raw !== undefined && typeof raw !== 'string') throw new Error('text_shape'); } });
       shape.commands = []; break;
     }
-    case 'steer.confirmed': break;
+    case 'steer.confirmed': case 'steer.unread': break;
     case 'question.async': questions(); break;
     case 'request.opened': {
       shape.requestType = value(event, 'requestType');

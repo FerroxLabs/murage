@@ -15,7 +15,6 @@ import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
-import { REPLY_WITHHELD } from "./owner-display.ts";
 import { JWT, JWT_QUOTE, PEM_LINES, PEM_QUOTE, SA_JSON, fixtureChars } from "./testing/heldbound-fixtures-1023.ts";
 import { POWER_BLOCK_UNWRAP_SOURCE } from "./testing/power-block-test.ts";
 
@@ -127,10 +126,12 @@ describe("q1023-heldbound, real path: after a tool printed a long key or token, 
       for (const part of [script === "pem" ? PEM_QUOTE : JWT_QUOTE, secret.slice(600, 640)]) { expect(t.all).not.toContain(part); expect(t.log).not.toContain(part); }
     }, 180_000);
 
-  it("HB-API-pemsp owner chat: the 40 characters quoted in groups of 4 (no single word repeats the key) are masked whole, never shown in clear", async () => {
+  it("HB-API-pemsp owner chat: the 40 characters quoted in groups of 4 (no single word repeats the key) are masked in place as one run, never shown in clear", async () => {
     const t = await turn("pemsp", replies(3));
     expect(t.ended, t.diag).toBe(true);
-    expect({ read: t.replies, stored: t.kept }, t.diag).toEqual({ read: [DONE, `«redacted ${SAID_PEM(PEM_SPACED).length} chars»`, NEXT], stored: [DONE, `«redacted ${SAID_PEM(PEM_SPACED).length} chars»`, NEXT] });
+    // CHANGED ASSERTION, MAIN-RULING ownermask 2026-11-27 (H1: "Owner's own chat: masking replaces ONLY the secret value in place; it NEVER drops words after it or cuts the reply"): the spaced groups are one run masked in place and the words around them stay (was: the whole reply one marker, `«redacted ${SAID_PEM(PEM_SPACED).length} chars»`); the two lines below still prove no group of the key is shown
+    const spaced = SAID_PEM(`«redacted ${PEM_SPACED.length} chars»`);
+    expect({ read: t.replies, stored: t.kept }, t.diag).toEqual({ read: [DONE, spaced, NEXT], stored: [DONE, spaced, NEXT] });
     for (const part of PEM_SPACED.split(" ").slice(0, 10).map((_, k, all) => all.slice(k, k + 2).join(" ")).filter(p => p.length > 5)) expect(t.all).not.toContain(part);
     expect(t.log).not.toContain(PEM_SPACED);
   }, 180_000);
@@ -155,13 +156,15 @@ describe("q1023-heldbound, real path: after a tool printed a long key or token, 
     expect(t.all).not.toContain(LONG_KEY); expect(t.log).not.toContain(LONG_KEY);
   }, 180_000);
 
-  // the quote-hold of q1023-heldbound moves to a shared audience (MAIN-RULING 21:44:41Z): in a room the quote stays HELD
-  for (const [script, quote] of [["pem", PEM_QUOTE], ["jwt", JWT_QUOTE]] as const)
-    it(`HB-ROOM-${script} shared room, same tool result: the reply quoting 40 characters of it stays held back, read and stored; the room never reads the owner mask`, async () => {
+  // FLIPPED by q1025-owner-display (BUILD-PLAN-1025 S4, SIMPLIFY row 15: "treat a room with no guest and no channel like direct chat";
+  // was MAIN-RULING 21:44:41Z "in a room the quote stays HELD", asserting REPLY_WITHHELD and no ownerMasked row; the conflict is posted to
+  // MAIN). This fixture room holds only the owner's own bot: the quote is masked in place exactly as in his direct chat (HB-API-pem/jwt
+  // above), never in clear. A room with a guest keeps the hold (owner-mask-1023.test.ts W-OM3G).
+  for (const [script, quote, said] of [["pem", PEM_QUOTE, SAID_PEM(`«redacted ${PEM_QUOTE.length} chars»`)], ["jwt", JWT_QUOTE, SAID_JWT(`«redacted ${JWT_QUOTE.length} chars»`)]] as const)
+    it(`HB-ROOM-${script} owner-only room, same tool result: the reply quoting 40 characters of it is masked in place, never in clear`, async () => {
       const t = await turn(script, replies(3), true);
       expect(t.ended, t.diag).toBe(true);
-      expect({ read: t.replies[1], stored: t.kept[1] }, t.diag).toEqual({ read: REPLY_WITHHELD, stored: REPLY_WITHHELD });
-      expect(t.read.concat(t.stored).some(m => m.ownerMasked === true), t.diag).toBe(false);
+      expect({ read: t.replies[1], stored: t.kept[1] }, t.diag).toEqual({ read: said, stored: said });
       expect(t.all).not.toContain(quote); expect(t.log).not.toContain(quote);
     }, 180_000);
 });

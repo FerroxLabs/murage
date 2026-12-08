@@ -52,6 +52,50 @@ describe("curated release notes for the update card", () => {
     expect(() => stageReleaseNotes("1.0.4", { root: tree("A safety fix"), required: true })).toThrow(/safety/);
   });
 
+  // MAIN-RULING 2026-12-08 :18665 (4): No limits is never a headline.
+  it.each([
+    ["a bold lead", "- **No limits for every bot.** Bots run without cards."],
+    ["a heading", "## No limits\n- Bots run without cards."],
+    ["the summary under the title", "# Murage 1.0.9\nMurage 1.0.9 is led by No limits.\n\n- **Calm.** Quiet."],
+    ["the summary after a blank line", "# Murage 1.0.9\n\nMurage 1.0.9 is led by No limits.\n\n- **Calm.** Quiet."],
+  ])("never makes No limits a headline: %s", (_, text) => {
+    expect(releaseNotesProblems(text)).toEqual(['"No limits" in a bold lead or heading: say what the bot does instead']);
+  });
+
+  it("lets No limits stand inside a sentence", () => {
+    expect(releaseNotesProblems("- **Payments stay yours.** At No limits, your own payments run straight away.")).toEqual([]);
+    expect(checkReleaseNotes("1.0.25")).toBe(curatedNotesPath("1.0.25"));
+  });
+
+  const notes125 = () => readFileSync(new URL("../release-notes/1.0.25.md", import.meta.url), "utf8");
+
+  const en = () => JSON.parse(readFileSync(new URL("../src/locales/en.json", import.meta.url), "utf8"));
+  // Every line of the 1.0.25 notes that talks about the star ask, joined: one claim per test, so each fails by itself.
+  const starText = () => notes125().split("\n").filter((line) => /\bstar\b/i.test(line)).join("\n");
+
+  // The same claims as the Settings row (starPrompt.setting.note): Today only, never while the team works, the count once a day.
+  it.each([
+    ["it shows only on the Today page", /It shows only on the Today page,/],
+    ["it never opens over the chats", /never opens over your chats/],
+    ["never while the team works", /never while your team is working/],
+    ["the count once a day", /once a day using GitHub's public API/],
+  ])("the 1.0.25 star note says %s", (_, claim) => {
+    expect(starText()).toMatch(claim);
+  });
+
+  it("the Settings row makes the same claims the star note repeats", () => {
+    expect(en()["starPrompt.setting.note"]).toMatch(/Today page, never while your team is working.*once a day using GitHub's public API/);
+  });
+
+  it("the 1.0.25 star note names the Settings switch by its title", () => {
+    expect(starText()).toContain(`switch off ${en()["starPrompt.setting.title"]}`);
+  });
+
+  it("the 1.0.25 notes frame the idle fix as Quiet in the background", () => {
+    // The backoff is the memory worker's owner-deletion batch (worker-controller.ts): memories only, and no "before" that never shipped.
+    expect(notes125()).toMatch(/^- \*\*Quiet in the background\.\*\* When a memory you forgot or deleted is still in use, Murage waits calmly in the background/m);
+  });
+
   it("runs before every package build", () => {
     const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
     expect(pkg.scripts["package:prepare"]).toMatch(/ && node scripts\/release-notes\.mjs stage$/);

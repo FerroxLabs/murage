@@ -114,13 +114,14 @@ describe("ComputerPanel destination change on an Auto-on bot", () => {
     })).toEqual({ kind: "warn", choice: "local" });
   });
   it("patches straight through where Auto mounts nothing, and never re-warns an already granted desktop", () => {
+    // Flipped by MAIN-RULING n4:13486 B: Linux Auto is this desktop, so cloud -> Auto with Auto mode on owes the warning, as on macOS.
     expect(planComputerDestinationChange({
       capabilities: capabilities("linux"),
       userAgent: "Mozilla/5.0 (X11; Linux x86_64)",
       current: "cloud",
       next: "auto",
       autoApprove: true,
-    })).toEqual({ kind: "patch", patch: { computer: null } });
+    })).toEqual({ kind: "warn", choice: "auto" });
     expect(planComputerDestinationChange({
       capabilities: capabilities("darwin"),
       userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X)",
@@ -178,7 +179,7 @@ describe("ComputerPanel destination change on an Auto-on bot", () => {
     expect(planComputerDestinationChange({
       capabilities: capabilities("other"),
       userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X)",
-      harness: { platform: "linux" },
+      harness: { platform: "freebsd" }, // was "linux"; Linux Auto now warns (MAIN-RULING n4:13486 B), a BSD harness mounts nothing
       current: "cloud",
       next: "auto",
       autoApprove: true,

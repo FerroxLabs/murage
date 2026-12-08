@@ -178,10 +178,22 @@ const BINDING_QUIET = `b.subject_type='system' AND b.subject_id IN (${LEARNING_F
  * withdrawal. Only rows whose CURRENT subject is the job's are left out: a job row turned into a grant adds a line, a grant removed with
  * the job loses one, and both still withdraw. */
 const BINDING_JOB = REVOCATION_JOB("b");
+/** q1025-idlefix r3 (MAIN-RULING 2026-12-08 06:2x (2)): the read never walks the rows it leaves out. An owner store holds thousands of job
+ * rows while a revoke backlog is held, and walking them on every sample was the idle slow read. It walks memory_bindings_subject in key
+ * ranges that step over each left-out system subject, then keeps the same filter and order, so the stamp is the same value as before. No
+ * schema change: a 1.0.20 rollback reads and writes the table as it did. */
+const SKIPPED_SUBJECTS = [...new Set([...LEARNING_FENCE_QUIET_SUBJECTS, "memory-revocation"])].sort().map(s => {
+  // ASCII words only, so this sort is SQLite's BINARY order and each bound is a plain literal
+  if (!/^[a-z0-9-]+$/.test(s)) throw new Error("LEARNING_FENCE_QUIET_LITERAL"); return `'${s}'`;
+});
+const BINDING_RANGES = ["b.subject_type<'system'", "b.subject_type>'system'", ...[undefined, ...SKIPPED_SUBJECTS].map((low, i) =>
+  `b.subject_type='system'${low ? ` AND b.subject_id>${low}` : ""}${SKIPPED_SUBJECTS[i] ? ` AND b.subject_id<${SKIPPED_SUBJECTS[i]}` : ""}`)];
+const BINDING_ROWS = BINDING_RANGES.map(range =>
+  `SELECT b.id,b.scope_id,b.subject_type,b.subject_id,b.revision,b.state,b.intent FROM main.memory_scope_bindings b INDEXED BY memory_bindings_subject WHERE ${range}`).join(" UNION ALL ");
 const STAMP_SQL = `SELECT (SELECT (policy_revision-deletion_epoch)||':'||mode FROM main.memory_meta WHERE id=1) AS meta,
  (SELECT revision||':'||settings FROM main.memory_learning_config WHERE id=1) AS config,
  (SELECT group_concat(row, char(10)) FROM (SELECT quote(b.id)||','||quote(b.scope_id)||','||quote(b.subject_type)||','||quote(b.subject_id)||','||quote(b.revision)||','||quote(b.state)||','||quote(b.intent) AS row
-   FROM main.memory_scope_bindings b WHERE NOT (${BINDING_QUIET}) AND NOT ${BINDING_JOB} ORDER BY b.id)) AS bindings`;
+   FROM (${BINDING_ROWS}) b WHERE NOT (${BINDING_QUIET}) AND NOT ${BINDING_JOB} ORDER BY b.id)) AS bindings`;
 function withdrawalStamp(db: DatabaseSync): string | undefined {
   try {
     const row = db.prepare(STAMP_SQL).get();

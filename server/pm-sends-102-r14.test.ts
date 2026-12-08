@@ -201,9 +201,12 @@ describe("(4) delivery debt survives transient unavailability", () => {
   });
   it("a fan-out whose room is not in the registry yet stays owed (source check)", () => {
     const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
-    const start = source.indexOf("settleOwedFanouts(db, (row, decided)");
-    const body = source.slice(start, start + 4_500);
-    expect(body).toMatch(/if \(!group\) return;/);
-    expect(body).toMatch(/if \(!responders\.length\) return;/);
+    // fd-roomscope1-ARB E1: a room the registry does not show yet keeps its owner line's debt stamped for the next start (stopRoomWorkAtBoot -> settleOwnerLine cause restart)
+    const start = source.indexOf("function settleOwnerLine(");
+    const body = source.slice(start, start + 4_500);                         // the restart branch of the one settle point (fd-roomclose6-ARB S1)
+    expect(start).toBeGreaterThan(0);
+    // MAIN-RULING :17393 (2): the E5 upgrade guard is removed, so the missing-room re-stamp no longer reads it (behaviour: ROOM-MISSING-ROOM-RESTART)
+    // fd-roomclose6-ARB S1 (settleOwnerLine): the stamp is the line's own fan-out debt row (debt?.attempts), read in the same transaction
+    expect(body).toMatch(/if \(!room\) \{ if \(debt\?\.attempts \|\| endedHere\) db\.prepare\("INSERT OR REPLACE INTO room_request_owed\(kind, request_id, attempts\) VALUES\('fanout', \?, 1\)"\)/);
   });
 });

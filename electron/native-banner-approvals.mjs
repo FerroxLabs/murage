@@ -118,7 +118,7 @@ export function createBannerApprovals({ banner = null, base = null, createNotice
         // `cancelled` lets the banner service stop before it mints a token or posts when the card settled while the bus was still coming up.
         ids = await banner.show({ entry: shownEntry, record: options.previews === true ? prepared.card : null, actionsOn: actionsOn() === true,
           silent: options.silent === true, plain: prepared.words, transport: prepared.transport, identity: prepared.identity, cancelled: () => entry.closed,
-          onFailed: () => fail(key, entry, options.onFailed) });
+          posting: ids => { entry.ids = ids; }, onFailed: () => fail(key, entry, options.onFailed) });
       } catch { say("banner: post failed"); ids = null; }
       if (entry.closed) { if (Array.isArray(ids) && ids.length > 0) { try { banner.close(ids); } catch { /* withdrawing a gone banner */ } } return; }
       if (Array.isArray(ids) && ids.length > 0) { entry.ids = ids; return; }

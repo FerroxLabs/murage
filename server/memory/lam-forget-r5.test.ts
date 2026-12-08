@@ -147,8 +147,8 @@ describe("Learn about me R5: Forget of a kept line", () => {
     Object.assign(INLINE_REVOCATION, { rows: 0, ms: 0 });
     await f.act({ action: "forget", kind: "record", id: kept.id });
     expect(f.jobRows()).toBeGreaterThan(0);
-    // the newest 64 versions are blank at the commit; version 1 keeps its words until the expand phase
-    expect(f.holding("LAMR5-FIVE first")).toBe(1);
+    // every version is blank at the commit (forget.ts, MAIN-RULING :18229 (2)), version 1 too: nothing waits for the expand phase
+    expect(f.holding("LAMR5-FIVE first")).toBe(0);
     expect(await shown()).toEqual([]);
     expect(await shown("LAMR5-FIVE")).toEqual([]);
     for (const version of [1, 65]) {

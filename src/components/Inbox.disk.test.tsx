@@ -51,6 +51,43 @@ describe("the Inbox disk line", () => {
     }
   });
 
+  // q1025-cloudcopy (MAIN-RULING 2026-12-06T17:52:12Z (1)): a page a Cloud home served (its murage-home-id meta tag, cloud-workspace.ts isCloudHome)
+  // says to press Fix it on the Murage Cloud page, never to restart Murage, in every locale; the desktop line stays as it was.
+  it("on a Cloud home the read-only line says Fix it on the Murage Cloud page, in every locale", async () => {
+    const meta = document.createElement("meta"); meta.name = "murage-home-id"; meta.content = "fixture-home";
+    try {
+      for (const cloud of [false, true]) {
+        if (cloud) document.head.append(meta); else meta.remove();
+        for (const code of LOCALES) {
+          await act(async () => { await setLocale(code); });
+          const words = code === "en" ? en : ((await import(`@/locales/${code}.json`)).default as Record<string, string>);
+          await render({ mode: "read-only" });
+          const text = card()?.textContent ?? "";
+          expect(card()?.getAttribute("data-disk-low"), `${code} cloud=${cloud}: card present`).toBe("read-only");
+          if (cloud) expect(text, `${code}: no restart line on a Cloud home`).not.toContain(words["ux.l2b.disk.readOnly"]);
+          expect(text, `${code} cloud=${cloud}: the read-only line`).toContain((cloud ? words["ux.l2b.disk.readOnlyCloud"] : words["ux.l2b.disk.readOnly"]) ?? "(no such key)");
+          if (cloud && code !== "en") expect(words["ux.l2b.disk.readOnlyCloud"], `${code} is translated`).not.toBe(en["ux.l2b.disk.readOnlyCloud"]);
+          // MAIN-RULING 2026-12-06T19:45:16Z (2): a Cloud home has no Restart Murage button, so its quit-and-open fallback can never show either
+          expect([...card()!.querySelectorAll("button")].map(button => button.textContent?.trim()), `${code} cloud=${cloud}: the restart button`).toEqual(cloud ? [] : [words["ux.l2b.disk.restart"]]);
+        }
+      }
+      expect(en["ux.l2b.disk.readOnlyCloud"]).toBe("Your disk is almost full. Chats are read-only. Free some space, then press Fix it on your Murage Cloud page.");
+    } finally { meta.remove(); }
+  });
+
+  it("on a Cloud home no quit-and-open fallback shows, even with no relaunch action", async () => {
+    const meta = document.createElement("meta"); meta.name = "murage-home-id"; meta.content = "fixture-home";
+    try {
+      for (const cloud of [false, true]) {
+        if (cloud) document.head.append(meta); else meta.remove();
+        await render({ mode: "read-only" });
+        for (const button of card()!.querySelectorAll("button")) await act(async () => { button.click(); });
+        await settle();
+        expect(card()!.querySelector("[role=alert]")?.textContent ?? null, `cloud=${cloud}: the fallback line`).toBe(cloud ? null : en["ux.l2b.disk.restartFallback"]);
+      }
+    } finally { meta.remove(); }
+  });
+
   it("shows nothing when the server says nothing", async () => {
     await render(undefined);
     expect(card()).toBeNull();

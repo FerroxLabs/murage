@@ -8,11 +8,8 @@ import { runControlMurage } from '../scripts/control-murage.ts';
 import { proofWorld } from './session-proof-world.ts';
 
 // MAIN 10:22Z (a): one quiet memory line per reply, never repeated while the cause is unchanged.
-const NOTICE = "Memory wasn't ready, so this reply didn't use what I remember.";
-const PIN_NOTICE = "Memory wasn't ready, so this reply didn't use what I remember or my pinned rules.";
 const HISTORY_NOTICE = 'Some earlier messages in this conversation were left out.';
 const LEFT_OUT = 'Murage left remembered details out of this reply.';
-const MESSAGE_ONLY = 'Murage prepared this reply from your message, with remembered context left out.';
 const QUOTA = 536870912, BRIM = 536870484;
 const RULE = 'Fixture standing rule';
 const tools = `
@@ -86,7 +83,8 @@ for (const engine of ['claude', 'acp', 'fuigo'] as const) {
       fillRecall(world, true);
       const bot = await world.bot();
       const { rows } = await heldReply(world, bot, 'Owner turn while recall is unavailable.');
-      expect(rows.some(row => row.memoryNote === 'without-memory' && row.tool?.name === PIN_NOTICE)).toBe(true);
+      // FRICTION F21 (1.0.24): the held reply shows and no memory line is written to the chat
+      expect(memoryLines(rows)).toEqual([]);
       if (engine === 'fuigo') {
         const session = world.rpc().filter(row => row.method === 'session/new').at(-1);
         expect(session?.params?._meta?.['fuigo/permissionPolicySha256']).toMatch(/^[0-9a-f]{64}$/);
@@ -107,7 +105,7 @@ it('OWNERFB-WLIVE: a viewless owner with checking recent files receives the tool
     const bot = { id: first.id, threadId: task.threadId };
     expect(world.read(db => db.prepare("SELECT count(*) AS n FROM memory_records WHERE owner_pinned=1 AND state='active'").get()!.n)).toBe(0);
     world.write(db => {
-      db.prepare("INSERT INTO memory_deny_pending_scope VALUES('fixture-other-scope',1,100)").run();
+      db.prepare("INSERT INTO memory_deny_pending_scope(scope_id,since_lsn,revoke_id) VALUES('fixture-other-scope',1,100)").run();
       const addFile = db.prepare("INSERT INTO artifacts(id,name,kind,mime,bytes,sha256,extension,created_at,bot_id,thread_id,run_id,source_root,relative_path,source_fingerprint) VALUES(?,?,'document','text/markdown',1,?,'md',1,?,?,'fixture','fixture',?,'fixture')");
       for (let index = 0; index < 50; index++) {
         const file = `checking-fixture-${index}.md`;
@@ -117,8 +115,8 @@ it('OWNERFB-WLIVE: a viewless owner with checking recent files receives the tool
     const { log, rows, prompt } = await heldReply(world, bot, 'Owner turn while recent files are checking.');
     expect(log).toContain(`fence recovery tier=0 thread=${bot.threadId} refused=none parts=0 omitted=50 cause=checking`);
     expect(prompt).not.toContain('checking-fixture-');
-    // OWNERFB-W5: held with 50 fence-omitted files is still exactly one line (the fence left-out note is not written).
-    expect(memoryLines(rows)).toEqual([NOTICE]);
+    // OWNERFB-W5 (FRICTION F20/F21, 1.0.24): held with 50 fence-omitted files writes no line; the recovery is the log line above.
+    expect(memoryLines(rows)).toEqual([]);
     expect(JSON.stringify(rows)).not.toContain(HISTORY_NOTICE);
     expect(JSON.stringify(rows)).not.toContain(LEFT_OUT);
   } finally { await world.fixture.close(); }
@@ -138,7 +136,7 @@ it('OWNERFB-WHISTORY: the held owner turn with a withheld prior message still wr
     });
     const { rows, prompt } = await heldReply(world, bot, 'Owner turn after a prior reply was forgotten.');
     expect(prompt).not.toContain(priorReply!.text);
-    expect(memoryLines(rows)).toEqual([PIN_NOTICE]);
+    expect(memoryLines(rows)).toEqual([]);
     expect(JSON.stringify(rows)).not.toContain(HISTORY_NOTICE);
   } finally { await world.fixture.close(); }
 }, 240000);
@@ -151,7 +149,7 @@ it('OWNERFB-W4: consecutive held owner turns write one line until a turn runs wi
     fillRecall(world, true, bot.threadId);
     for (const n of [1, 2, 3]) {
       const { rows } = await heldReply(world, bot, `Held owner turn ${n}.`);
-      expect(memoryLines(rows), `after held turn ${n}`).toEqual([PIN_NOTICE]);
+      expect(memoryLines(rows), `after held turn ${n}`).toEqual([]);
     }
     // The cause clears: storage is free again and the next turn runs with recall.
     world.write(db => db.prepare('UPDATE memory_recall_storage SET bytes=0 WHERE id=1').run());
@@ -159,7 +157,7 @@ it('OWNERFB-W4: consecutive held owner turns write one line until a turn runs wi
     await world.acceptedTurn(bot, 'Owner turn with recall again.');
     expect([...world.log().slice(at).matchAll(/turn dispatch recall=(\w+) thread=/g)].map(match => match[1])).not.toContain('held');
     expect(viewRows(world, bot.threadId)).toBeGreaterThan(0);
-    expect(memoryLines(await messages(world, bot.threadId))).toEqual([PIN_NOTICE]);
+    expect(memoryLines(await messages(world, bot.threadId))).toEqual([]);
     // The cause returns: one new line, then quiet again.
     world.write(db => {
       db.prepare("UPDATE memory_recall_contexts SET context_key=replace(context_key,?,'fixture-detached-again') WHERE context_key LIKE ?").run(bot.threadId, `%${bot.threadId}%`);
@@ -167,7 +165,7 @@ it('OWNERFB-W4: consecutive held owner turns write one line until a turn runs wi
     });
     await heldReply(world, bot, 'Held owner turn after recall.');
     const { rows } = await heldReply(world, bot, 'Held owner turn after recall, again.');
-    expect(memoryLines(rows)).toEqual([PIN_NOTICE, PIN_NOTICE]);
+    expect(memoryLines(rows)).toEqual([]);
   } finally { await world.fixture.close(); }
 }, 480000);
 
@@ -196,10 +194,11 @@ it('OWNERFB-W6: consecutive turns with recall that owe the same fence note write
       expect(new RegExp(`fence recovery tier=0 thread=${bot.threadId} `).test(log), `${text} owes the note`).toBe(owes);
       return memoryLines(await messages(world, bot.threadId));
     };
-    for (const n of [1, 2, 3]) expect(await turn(`Fence fixture turn ${n}.`, true), `after turn ${n}`).toEqual([LEFT_OUT]);
+    // FRICTION F20 (1.0.24): the omission is the log line the turn helper asserts; the chat gets no left-out row
+    for (const n of [1, 2, 3]) expect(await turn(`Fence fixture turn ${n}.`, true), `after turn ${n}`).toEqual([]);
     // A reply that runs with recall and owes nothing ends the run; the same cause then writes one new line.
-    expect(await turn('Plain owner turn.', false)).toEqual([LEFT_OUT]);
-    expect(await turn('Fence fixture turn 4.', true)).toEqual([LEFT_OUT, LEFT_OUT]);
+    expect(await turn('Plain owner turn.', false)).toEqual([]);
+    expect(await turn('Fence fixture turn 4.', true)).toEqual([]);
   } finally { await world.fixture.close(); }
 }, 480000);
 
@@ -229,7 +228,8 @@ it('OWNERFB-W7: a reply whose earlier attempts claimed but never wrote their not
     await expect.poll(async () => (await world.api('GET', '/api/bots?messages=0')).bots.find((row: { id: string }) => row.id === bot.id)?.busy, { timeout: 15000 }).not.toBe(true);
     const log = world.log().slice(at);
     expect([...log.matchAll(new RegExp(`fence recovery tier=(\\d) thread=${bot.threadId} `, 'g'))].map(match => match[1])).toEqual(['0', '1', '2']);
-    expect(memoryLines(await messages(world, bot.threadId))).toEqual([MESSAGE_ONLY]);
+    // FRICTION F20 (1.0.24): all three tiers logged above, and none of them wrote a row
+    expect(memoryLines(await messages(world, bot.threadId))).toEqual([]);
   } finally { await world.fixture.close(); }
 }, 240000);
 

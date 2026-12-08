@@ -24,6 +24,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, unlinkSync } from "node:fs";
 import { sendFingerprint } from "./send-idempotency.ts";
 import { sendStore, pendingItem, type SendRow } from "./send-store.ts";
+import { isLockBusy } from "./db-busy.ts";
 import type { BotRecord, Message, MessageOrigin } from "./store.ts";
 
 /** The slice of Store this module needs — narrow so tests can fake it. */
@@ -183,6 +184,16 @@ function watch(threadId: string, again: () => void): void {
  * The dispatched marker is committed for every row BEFORE anything runs, so
  * a settle racing another settle can never fire the same row twice, and a
  * crash after the marker never sends it again. */
+/** A drained row whose line write and then its refusal met a lock past the busy wait: left dispatched with no line, it would hold every later
+ * send of its thread. The room sweep makes that refusal (MAIN-RULING n4:17787 (1)); nothing runs the words. A restart leaves it to recovery. */
+const owedRefusals = new Set<number>();
+export function settleOwedRefusals(): void {
+  for (const seq of owedRefusals) {
+    try { const now = sendStore.bySeq(seq); if (now?.status === "dispatched" && !now.messageId) sendStore.refuse(seq); owedRefusals.delete(seq); }
+    catch (error) { if (!isLockBusy(error)) owedRefusals.delete(seq); }
+  }
+}
+
 export function drainSteeredMessages<Command>(
   store: SteerStore,
   run: (
@@ -297,11 +308,11 @@ export function drainSteeredMessages<Command>(
             ...(row.origin ? { origin: row.origin as MessageOrigin } : {}),
             ...(row.via ? { via: row.via } : {}),
           }, lineId));
-        } catch {
-          // The line could not be written (the thread went away, or the write failed): the accepted
+        } catch (error) {
+          // The line could not be written (the thread went away, the write failed or met a lock): the accepted
           // words are kept as a refused row, a chip the owner can send again or dismiss. Pending
           // sends and startup recovery both list refused rows.
-          try { sendStore.refuse(row.seq); } catch { /* the row stays dispatched; the next start shows it */ }
+          try { sendStore.refuse(row.seq); } catch (refuseError) { if (isLockBusy(refuseError)) owedRefusals.add(row.seq); }
           continue;
         }
       }
@@ -349,12 +360,14 @@ export function drainSteeredMessages<Command>(
         // admitted: the turn now holds the thread and its own end drains; anything else (failed, or a turn already over) drains now
         if (!occupied(ownerId, threadId)) again();
       };
-      Promise.resolve(started).then(settle, () => {
-        try {
-          sendStore.within(() => committed.forEach((row, i) => sendStore.settle(row.seq, "failed", appended[i]?.id)));
-        } catch { return; } // receipt failure retains the starting barrier
-        settle(undefined);
-      });
+      // A start that failed (it resolves "failed": the line says it could not start) or rejected settles its rows failed with their lines,
+      // so none stays started with its attempt open (MAIN-RULING q1025-int :14242). Only a row still started: one the close put back to
+      // waiting meanwhile (index.ts keepQueuedOwnerStarts) runs on the next start. A receipt failure retains the starting barrier.
+      const fail = () => {
+        try { sendStore.within(() => committed.forEach((row, i) => { if (sendStore.bySeq(row.seq)?.status === "started") sendStore.settle(row.seq, "failed", appended[i]?.id); })); } catch { return false; }
+        return true;
+      };
+      Promise.resolve(started).then((outcome) => { if (outcome !== "failed" || fail()) settle(outcome); }, () => { if (fail()) settle(undefined); });
     } else {
       clearRetry(threadId);
     }

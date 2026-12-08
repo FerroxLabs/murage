@@ -46,7 +46,7 @@ describe("pins", () => {
     for (const [platform, arch] of SHIPPED) {
       const pin = resticPinForTarget(platform, arch);
       expect(pin, `${platform}-${arch}`).toMatchObject({ platform, arch, archiveSha256: expect.stringMatching(hex), originalSha256: expect.stringMatching(hex) });
-      expect(pin.url).toMatch(/^https:\/\/github\.com\/restic\/restic\/releases\/download\/v0\.19\.1\/restic_0\.19\.1_/);
+      expect(pin.url).toMatch(/^https:\/\/github\.com\/restic\/restic\/releases\/download\/v0\.20\.0\/restic_0\.20\.0_/);
       if (platform === "darwin") expect(pin.payloadSha256).toMatch(hex); else expect(pin.payloadSha256).toBeUndefined();
     }
     expect(resticPinForTarget("linux", "arm64")).toBeNull(); expect(resticPinForTarget("win32", "arm64")).toBeNull();

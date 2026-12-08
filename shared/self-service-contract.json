@@ -13,6 +13,10 @@
     "export_archive": { "requestId": "export-0b1c2d3e-aaaa-4bbb-8ccc-123456789abc", "deliverBy": 1800000000000, "format": "tar.zst.age",
       "path": "exports/export-0b1c2d3e-aaaa-4bbb-8ccc-123456789abc/archive.tar.zst.age", "maxBytes": 107374182400 }
   },
+  "commandsPendingComment": "Kinds the home runner accepts that the control plane does not send yet. The CP wire test pins `commands` to what the CP sends, so a kind moves up to `commands` in the same change that makes the CP send it (MurageCloud staff-ops E4: backup_now; its ack outcome is done|failed|unsupported plus verify passed|failed|not_run; payload runId equals the command id).",
+  "commandsPending": {
+    "backup_now": { "runId": "0b1c2d3e-aaaa-4bbb-8ccc-123456789abc", "verify": true }
+  },
   "optionalPayloadFields": { "update_software": ["sequence"] },
   "homeBodies": {
     "update-state": ["generation", "installedSequence", "lastResult", "stuck"],

@@ -177,9 +177,9 @@ export const closeCapabilitySeam = { admission: (_spec: AgentBrowserSpec): Close
 // darwin-x64 is deliberately absent until R5 qualifies it. Other Linux
 // targets have no desktop close gate; sharing a vendor revision is insufficient.
 export const CLOSE_PROTOCOL: Record<string, { protocol: "legacy-v1"; targets: ReadonlySet<string> }> = {
-  "0.36.0-omb.2": { protocol: "legacy-v1", targets: new Set(["darwin-arm64"]) },
-  "0.36.0-omb.3": { protocol: "legacy-v1", targets: new Set(["win32-x64"]) },
-  "0.36.0-omb.4": { protocol: "legacy-v1", targets: new Set(["linux-x64"]) },
+  // 0.45.0-omb.1: each target is listed only with a native close proof on it
+  // (server/browser-legacy-close-native.test.ts on linux-x64, darwin-arm64 and win32-x64).
+  "0.45.0-omb.1": { protocol: "legacy-v1", targets: new Set(["linux-x64", "darwin-arm64", "win32-x64"]) },
 };
 function rememberCloseAdmission(binary: string, options: ResolveOptions): string {
   const path = resolve(binary), stamp = agentBrowserStamp(path);
