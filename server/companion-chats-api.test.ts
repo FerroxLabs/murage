@@ -15,29 +15,14 @@ async function desktopApi(method: string, path: string, body?: unknown) {
 async function phoneApi(method: string, path: string) {
   const r = await fetch(BASE + path, { method, headers: { ...DOOR_HEADERS, "x-murage-companion": "1", "x-murage-companion-token": COMPANION_TOKEN } }); return { status: r.status, body: await r.json() as any };
 }
-// Observe worker completion without spending the app's foreground I/O budget.
-// A pending-intent hit alone does not prove the derived index finished rebuilding.
+// 1.0.25 has no search index (search-removal.ts): search reads messages.db, so the seeded rows are found once the probe returns them.
 const ready = async (probe: () => Promise<string[]>, expected: string[]) => {
   const deadline = Date.now() + 10_000;
   let actual: string[] = [];
   for (;;) {
-    let indexed = false;
-    const source = new DatabaseSync(join(home, "messages.db"), {readOnly:true});
-    try {
-      const search = new DatabaseSync(join(home, "search.db"), {readOnly:true});
-      try {
-        const state = search.prepare("SELECT (SELECT v FROM search_state WHERE k='owner') AS owner,(SELECT v FROM search_state WHERE k='applied_seq') AS applied,EXISTS(SELECT 1 FROM search_state WHERE k='built') AS building").get()!;
-        const owner = source.prepare("SELECT done FROM transcript_index_state WHERE name='search_owner'").get()!.done;
-        const newest = source.prepare("SELECT COALESCE(MAX(seq),0) AS n FROM search_intents").get()!.n;
-        indexed = state.owner === String(owner) && state.building === 0 && Number(state.applied) >= Number(newest);
-      } finally { search.close(); }
-    } catch { /* The worker may be replacing its derived file. */ }
-    finally { source.close(); }
-    if (indexed) {
-      actual = await probe();
-      if (JSON.stringify(actual.slice().sort()) === JSON.stringify(expected.slice().sort())) return;
-    }
-    if (Date.now() >= deadline) throw new Error(`Fixture search index did not become ready: ${JSON.stringify({indexed, actual, expected})}`);
+    actual = await probe();
+    if (JSON.stringify(actual.slice().sort()) === JSON.stringify(expected.slice().sort())) return;
+    if (Date.now() >= deadline) throw new Error(`Fixture search did not find the seeded rows: ${JSON.stringify({actual, expected})}`);
     await new Promise(resolve => setTimeout(resolve, 50));
   }
 };
@@ -85,14 +70,11 @@ beforeAll(async () => {
     store.saveGroups(); store.saveBots();
     writeFileSync(join(process.env.MURAGE_DATA_DIR,'reader-fixture.json'), JSON.stringify({parity,paging,hidden,tasks,ids,scopeBot,archived,dm,project,live,closed,routine,scopeMessages,shared,work,sharedMessage,partial,partialMessage,visible:store.visibleThreadIds()}));
     }
-    // This fixture-only signal models an unavailable derived reader for P7.
-    // No route or app setting exposes it; normal cases use the live worker.
-    const {stopSearchIndex} = await import(${JSON.stringify(new URL("./message-search-index.ts", import.meta.url).href)});
+    // This fixture-only signal once stopped the search index's reader for P7; with no index (1.0.25) it only acknowledges.
     const stopReader = join(process.env.MURAGE_DATA_DIR,'stop-search-reader');
     const stopWatch = setInterval(async () => {
       if (!existsSync(stopReader)) return;
       clearInterval(stopWatch);
-      await stopSearchIndex();
       writeFileSync(stopReader+'.done','stopped');
     },20); stopWatch.unref();
   ` });
@@ -105,8 +87,7 @@ beforeAll(async () => {
   deviceOrigin = await listen(deviceDoor = createServer(createProxyHandler({ harnessPort: PORT, companionToken: COMPANION_TOKEN, authenticate: () => ({cloudDesktopAccess:false}), redeem: () => ({ error: "unused" }), serverName: () => "Fixture" })));
   const paired = registry.redeem(registry.openPairing().code, "Real browser"); if ("error" in paired) throw new Error(paired.error);
   cookie = `murage_session=${registry.openSession(paired.device.id, "Fixture")!.value}`;
-  // The current index is a separate worker-owned database. Wait for the
-  // fixture's seeded rows before measuring paging or live invalidation.
+  // Wait for the fixture's seeded rows before measuring paging or live invalidation.
   // Owner reads keep setup work out of the browser session budget.
   await ready(async () => (await desktopApi("GET", `/api/search?view=chats&q=abc&bot=${seeded.paging.id}`)).body.hits.map((hit: any) => hit.messageId), seeded.ids);
   await ready(async () => (await desktopApi("GET", "/api/search?view=chats&q=sharedabc")).body.hits.map((hit: any) => hit.messageId), [seeded.sharedMessage.id]);

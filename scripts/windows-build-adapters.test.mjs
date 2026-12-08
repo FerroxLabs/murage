@@ -162,17 +162,69 @@ it("compiles the backup helper against the exact frozen age digest and consumes 
   const pin=await adapters.backupReceipt();expect(pin.inputs).toContainEqual({component:"age",sha256:ageDigest});
   expect(pin.sourceSha256).toBe(peSha256(fs.readFileSync(outputFile)));consumer.assertComplete();
 });
+// electron-builder 26.18.0 (owner q1024-bumpbuilder): CopyElevateHelper has no copied map; NsisTarget.buildAppPackage
+// archives appOutDir, then elevateHelper.addToArchive stages elevate.exe, signs it with signIf, 7za-appends it to the app
+// package and queues a win-unpacked copy. Driven through the real AppPackageHelper.packArch -> NsisTarget.buildAppPackage
+// -> addToArchive; only the archive writer and 7za (no Windows tools here) are recorded instead of run.
 it("copies the enrolled elevation helper before app preflight and prevents the builder's later copy/sign mutation",async()=>{
-  const f=await fixture(),windows=library("./out/toolsets/windows.js"),{CopyElevateHelper}=library("./out/targets/nsis/nsisUtil.js");
+  const f=await fixture(),windows=library("./out/toolsets/windows.js"),{CopyElevateHelper,AppPackageHelper}=library("./out/targets/nsis/nsisUtil.js");
+  const {NsisTarget}=library("./out/targets/nsis/NsisTarget.js"),archiver=library("./out/targets/archive.js"),sevenZip=library("./out/toolsets/7zip.js"),util=library("builder-util");
   const sourceFile=path.join(f.root,"elevate.exe");fs.writeFileSync(sourceFile,unsignedPeFixture());fs.mkdirSync(path.join(f.appOutDir,"resources"));
   f.launch.files.push({path:sourceFile,sha256:peSha256(unsignedPeFixture())});
   vi.spyOn(windows,"getNsisElevatePath").mockResolvedValue(sourceFile);
-  const signIf=vi.fn(),packager={config:{},info:{framework:{isCopyElevateHelper:true}},platformSpecificBuildOptions:{},signIf};
-  const helper=new CopyElevateHelper(),target={name:"nsis",packager,options:{perMachine:false},packageHelper:{elevateHelper:helper}};
+  // The archive records every appOutDir member with its sha256, as 7za would pack it.
+  const list=dir=>fs.readdirSync(dir,{recursive:true}).filter(name=>fs.statSync(path.join(dir,name)).isFile()).sort()
+    .map(name=>[name.split(path.sep).join("/"),peSha256(fs.readFileSync(path.join(dir,name)))]);
+  vi.spyOn(archiver,"archive").mockImplementation(async(_format,file,dir)=>{fs.writeFileSync(file,JSON.stringify(list(dir)));});
+  const appended=[];vi.spyOn(sevenZip,"getPath7za").mockResolvedValue("7za");
+  vi.spyOn(util,"exec").mockImplementation(async(_file,args)=>{appended.push(args.slice(-2));return "";});
+  const staging=path.join(f.root,"elevate-staging"),signIf=vi.fn(async()=>{}),finalize=vi.fn();
+  const packager={config:{},compression:"normal",appInfo:{sanitizedName:"Murage",version:"1.0.24"},platformSpecificBuildOptions:{},signIf,addBuildFinalizeTask:finalize,
+    info:{framework:{isCopyElevateHelper:true},tempDirManager:{getTempDir:async()=>{fs.mkdirSync(staging,{recursive:true});return staging;}}}};
+  const nsis=(appOutDir,options={perMachine:false})=>{const helper=new CopyElevateHelper(),packageHelper=new AppPackageHelper(helper);
+    const target=Object.assign(Object.create(NsisTarget.prototype),{name:"nsis",packager,options,outDir:f.root,packageHelper,archs:new Map([[1,appOutDir]])});
+    return {helper,target,pack:()=>packageHelper.packArch(1,target).then(result=>new Map(JSON.parse(fs.readFileSync(result.fileInfo.path,"utf8"))))};};
+  const enrolled=peSha256(unsignedPeFixture()),{helper,target,pack}=nsis(f.appOutDir);
   const context={appOutDir:f.appOutDir,targets:[target]},state={sources:[fixturePeSource("resources/elevate.exe",unsignedPeFixture())]};
+  const settle=promise=>promise.then(()=>"resolved",error=>String(error?.message??error));
   const restore=f.adapters.install(library);
   try{
-    await f.adapters.prepareAppResources(context,state);expect(fs.readFileSync(path.join(f.appOutDir,"resources/elevate.exe"))).toEqual(unsignedPeFixture());
-    await helper.copy(f.appOutDir,target);expect(signIf).not.toHaveBeenCalled();
+    expect(await settle(f.adapters.prepareAppResources(context,state)),"E1 enrolled helper prepared on 26.18.0").toBe("resolved");
+    expect(fs.existsSync(path.join(f.appOutDir,"resources/elevate.exe"))&&peSha256(fs.readFileSync(path.join(f.appOutDir,"resources/elevate.exe"))),"E2 enrolled bytes in appOutDir").toBe(enrolled);
+    let packed;const packing=await settle(pack().then(members=>{packed=members;}));
+    expect(signIf,"E3 builder never signs its own elevate.exe copy").not.toHaveBeenCalled();
+    expect(appended,"E4 builder never appends its staged elevate.exe to the app package").toEqual([]);
+    expect(finalize,"E5 builder never queues its win-unpacked elevate.exe copy").not.toHaveBeenCalled();
+    expect(packing,"E6 prepared appOutDir packs").toBe("resolved");
+    expect(packed?.get("resources/elevate.exe"),"E7 app package carries the enrolled elevate.exe").toBe(enrolled);
+    expect(await settle(f.adapters.prepareAppResources(context,state)),"E8 second prepare refused").toBe("WINDOWS_BUILD_ADAPTER_REJECTED");
+  }finally{restore();}
+});
+// An appOutDir the adapter did not prepare keeps the builder's own elevate.exe path, as with 26.15.3's copied map.
+// U0/U4 are the fix rows (RED on the pre-fix adapter); U1-U3 are non-regression rows for the stock builder path (same on
+// the pre-fix adapter by design; mutant M2 turns them RED). U0 is soft so a pre-fix run still reaches U4.
+it("leaves the builder's elevation helper path in place for an appOutDir the adapter did not prepare",async()=>{
+  const f=await fixture(),windows=library("./out/toolsets/windows.js"),{CopyElevateHelper}=library("./out/targets/nsis/nsisUtil.js");
+  const sevenZip=library("./out/toolsets/7zip.js"),util=library("builder-util");
+  const sourceFile=path.join(f.root,"elevate.exe");fs.writeFileSync(sourceFile,unsignedPeFixture());fs.mkdirSync(path.join(f.appOutDir,"resources"));
+  f.launch.files.push({path:sourceFile,sha256:peSha256(unsignedPeFixture())});
+  vi.spyOn(windows,"getNsisElevatePath").mockResolvedValue(sourceFile);
+  const appended=[];vi.spyOn(sevenZip,"getPath7za").mockResolvedValue("7za");
+  vi.spyOn(util,"exec").mockImplementation(async(_file,args)=>{appended.push(args.slice(-2));return "";});
+  const staging=path.join(f.root,"elevate-staging"),signIf=vi.fn(async()=>{}),finalize=vi.fn();
+  const packager={config:{},platformSpecificBuildOptions:{},signIf,addBuildFinalizeTask:finalize,
+    info:{framework:{isCopyElevateHelper:true},tempDirManager:{getTempDir:async()=>{fs.mkdirSync(staging,{recursive:true});return staging;}}}};
+  const helper=new CopyElevateHelper(),target={name:"nsis",packager,options:{perMachine:false},packageHelper:{elevateHelper:helper}};
+  const state={sources:[fixturePeSource("resources/elevate.exe",unsignedPeFixture())]},other=path.join(f.root,"other-app"),archive=path.join(f.root,"other.7z");
+  fs.mkdirSync(path.join(other,"resources"),{recursive:true});
+  const restore=f.adapters.install(library);
+  try{
+    const settle=promise=>promise.then(()=>"resolved",error=>String(error?.message??error));
+    expect.soft(await settle(f.adapters.prepareAppResources({appOutDir:f.appOutDir,targets:[target]},state)),"U0 enrolled helper prepared on 26.18.0").toBe("resolved");
+    await helper.addToArchive(archive,target,"7z",{},other);
+    expect(appended,"U1 unprepared appOutDir gets the builder's staged elevate.exe").toEqual([[archive,"resources/elevate.exe"]]);
+    expect(signIf.mock.calls,"U2 builder signs its staged copy").toEqual([[path.join(staging,"resources","elevate.exe")]]);
+    expect(finalize,"U3 builder queues its win-unpacked copy").toHaveBeenCalledTimes(1);
+    expect(await settle(f.adapters.prepareAppResources({appOutDir:other,targets:[target]},state)),"U4 prepare after the builder staged that appOutDir refused").toBe("WINDOWS_BUILD_ADAPTER_REJECTED");
   }finally{restore();}
 });

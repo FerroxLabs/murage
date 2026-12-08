@@ -11,7 +11,7 @@
 // whole it says so (complete:false) and every later reply keeps the 1.0.21 outcome. Nothing here is ever logged.
 import { SECRET_SCAN_BUDGET } from "../../shared/md-secret-label.mjs";
 import { CONTEXT_LIMIT, checkTurnUnit, type Scanner } from "../redact-stream-release.ts";
-import { ownerZoneGrade, redactCredentialShapesInText } from "../redact.ts";
+import { ownerZoneGrade, ownerZoneLabelValues, redactCredentialShapesInText } from "../redact.ts";
 
 /** One value the turn's policy masked. Only derived forms are kept; the raw span is dropped once these are built. */
 /** `shape` (q1023-rcready, MAIN-RULING 2026-11-26T21:44:41Z): recorded from a span that is a PEM private-key body or holds a
@@ -137,7 +137,7 @@ const CREDENTIAL_LABEL = /(?<!\p{L})(?:pass(?:word|wd|phrase|code)?|pwd|secrets?
 const CREDENTIAL_SUFFIX = /(?:token|key|secret|passwd|password|pwd|credentials?)s?$/i;
 const KEY_WORDS = /^(?:monkeys?|donkeys?|turkeys?|hockey|whiskeys?|jockeys?|lackeys?|mickeys?|turnkeys?|hickeys?)$/i;
 /** A word of the line, not a part of one (the raw word AND the camelCase-split form are both tried, so `dbpassWord` and `myToKen` stay credentials) (`Bypass results` and `Keyboard shortcuts` name no credential); camelCase is split first (`AuthToken`). */
-const labelWord = (w: string) => { const base = w.replace(/\d+$/, ""); return CREDENTIAL_SUFFIX.test(base) && !KEY_WORDS.test(base); };
+const labelWord = (w: string) => { const base = w.replace(/(?<!\d)\d+$/, ""); return CREDENTIAL_SUFFIX.test(base) && !KEY_WORDS.test(base); };
 const namesCredentialWord = (line: string) => CREDENTIAL_LABEL.test(line.replace(/([a-z])([A-Z])/g, "$1 $2")) || [line, line.replace(/([a-z\d])([A-Z])/g, "$1 $2")].some(text => text.split(/[^\p{L}\p{N}]+/u).some(labelWord));
 /** A line that ONLY names a credential (`oauthtoken`, `hmackey`, `Authorization`, no colon): the value, a UUID included, is on the next line. */
 const headsCredential = (line: string) => !UUID_LINE.test(line.trim()) && !DIGEST_LINE.test(line.trim()) && namesCredentialWord(line) && /[\p{L}\p{N}]/u.test(line);
@@ -196,7 +196,7 @@ export function spanValues(slice: string): string[] {
   return out;
 }
 
-const EDGES = /^[\s()[\]{}<>,;:.!?"'`*_~|]+|[\s()[\]{}<>,;:.!?"'`*_~|]+$/g;
+const EDGES = /^[\s()[\]{}<>,;:.!?"'`*_~|]+|(?<![\s()[\]{}<>,;:.!?"'`*_~|])[\s()[\]{}<>,;:.!?"'`*_~|]+$/g;
 /** One of the first lines of a region. `name: value` (H1): its value, never the line with its label. Otherwise the line whole. A
  * value of several words (`sunshine (prod)`) is also each run of 8 or more credential characters, and on the label's own line
  * (`first`) each word of 4 or more characters: the words after the value must not hide it (self-review H2). */
@@ -258,7 +258,7 @@ export function labelledRegionValues(text: string, spans: readonly Readonly<{ fr
     for (const line of region.split("\n").map(raw => raw.trim()).filter(Boolean)) {
       // every depth, the first three lines too (ASTRA/FABLE q1023-heldscan 3f7013d354: `| secret | <v> |` on line 2 or 3, a bare heading then the value)
       if (namesCredential(line)) out.push(...credentialLineValues(line).filter(ownerZoneGrade));
-      else if (headsCredential(before) && (UUID_LINE.test(line) || line.length >= 3) && ownerZoneGrade(line)) out.push(line);
+      else if (headsCredential(before) && (UUID_LINE.test(line) || line.length >= 3) && !/\s/.test(line) && ownerZoneGrade(line)) out.push(line);
       before = line;
     }
   }
@@ -347,8 +347,14 @@ export function createMaskedValueRecorder(options: { scan?: Scanner } = {}): Mas
     // a value on a credential-labelled line deep in a wrapped region is credential grade too (label wins, MAIN-RULING 2026-11-27); a
     // labelled value under the 16-character floor with no credential shape is not (MAIN-RULING 2026-11-27T03:17:37Z)
     // q1023-labelfloor + q1023-ownershow: a labelled value is credential grade only by the one owner-zone rule (redact.ts ownerZoneGrade)
-    const shaped = new Set([...maskedSpanValues(text, sure).values, ...maskedSpanValues(text, labelled).values.filter(ownerZoneGrade), ...labelledRegionValues(text, spans)]);
+    // MAIN-RULING ownermask 2026-11-27 (H1): a value with words after it is never credential grade as a LINE (the kept words would then
+    // count as parts of it and the owner's reply would be masked whole); the secret itself is, exactly as the owner zone cuts it
+    const oneToken = (value: string) => !/\s/.test(value.trim()) && ownerZoneGrade(value);
+    // a reading of two texts joined at `unitAt` takes each side's own values, never one that runs across the join
+    const cut = ownerZoneLabelValues(text, unitAt);
+    const shaped = new Set([...maskedSpanValues(text, sure).values, ...maskedSpanValues(text, labelled).values.filter(oneToken), ...labelledRegionValues(text, spans), ...cut]);
     for (const value of found) add(value, undefined, shaped.has(value));
+    for (const value of cut) add(value, undefined, true);
     // The unit read here (from `unitAt`) lies inside a region a label BEFORE it opened (a marked label in the previous item or in a
     // taken-back piece masks to the end of the text): every line of the unit is then masked text, not only the region's first lines.
     if (unitAt >= 0 && spans.some(span => span.wrapped === true && span.from <= unitAt && span.to > unitAt)) for (const line of text.slice(unitAt).split("\n")) if (line.trim()) add(line.trim(), "region-line");

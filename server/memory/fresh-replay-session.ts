@@ -110,6 +110,11 @@ export class FreshReplaySessionConfirmation {
     });
   }
 
+  /** The replay check ownEligibilityChange makes first (requireCurrent), alone: every proof it asserts is still current. */
+  assertProofsCurrent(): void {
+    for (const proof of new Set([this.proof, ...this.additionalProofs, ...(this.retainedProof ? [this.retainedProof] : [])])) assertSendReplayProof(proof);
+  }
+
   /** Check-local waiver for this live generation's MemoryDispatchReceipt only. */
   submissionSessionCurrent(key:SessionKey,generation:string):boolean {
     try{this.assertAccepted();return ownPendingSessionCurrent(this.certificate,key,generation);}catch{return false;}

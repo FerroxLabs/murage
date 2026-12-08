@@ -30,29 +30,29 @@ const expectedVersion = String(sdkPackage.version);
 // NATIVE_ASSETS cover the two dylib/.node files the npm optional packages
 // deliver, which used to be copied into the app unverified.
 //
-// Provenance for 0.55.0: the darwin-universal archive digest matches the
+// Provenance for 0.69.2: the darwin-universal archive digest matches the
 // release's own checksums.txt, its `cua-driver` member is a Mach-O universal
 // x86_64+arm64 executable, and both @trycua/cua-driver-darwin-* archives were
 // downloaded without install scripts, verified against their published
 // SHA-512 integrity and SHA-1 shasum, then SHA-256 hashed. The Developer ID
 // signature was NOT checked on the Linux build host: run the codesign checks
-// listed in cua-driver-0.55.0-provenance.json on a Mac before shipping.
+// listed in cua-driver-0.69.2-provenance.json on a Mac before shipping.
 const release = {
-  version: "0.55.0",
-  file: "cua-driver-rs-0.55.0-darwin-universal-binary.tar.gz",
-  sha256: "e6246d3da20abe019e2660e8b5f77e0c12cf9b386597a76393116994a36db6ce",
+  version: "0.69.2",
+  file: "cua-driver-rs-0.69.2-darwin-universal-binary.tar.gz",
+  sha256: "51f29ce2f0e8364f5e3fcf1fe5c5c50e63b8d8c20e49597313b09c76d13b3e0b",
 };
-// Both darwin packages publish the same universal dylib/.node bytes at 0.55.0,
+// Both darwin packages publish the same universal dylib/.node bytes at 0.69.2,
 // but they are pinned per arch so a future single-arch upstream split fails
 // here instead of silently shipping the wrong slice.
 const NATIVE_ASSETS = Object.freeze({
   arm64: Object.freeze({
-    "libcua_driver_sdk.dylib": "60a87525e3a28aac96fc3dc875ccfeeda1952b2d7c1ad16fda177fae3af3cefa",
-    "cua_driver_node_runtime.node": "b5eec24cfbd0fa35d6ed2e6a815f83c46ad289caef84f7406c355943d0349218",
+    "libcua_driver_sdk.dylib": "ef904646ae7645d68b22642eaf7e0d068d6e5b2459b7d8d4886a756b7d7e2f79",
+    "cua_driver_node_runtime.node": "a2b64c46afad760ef2a25ea330ebc04833b226cc61a07c515cb4b886dfe8de8a",
   }),
   x64: Object.freeze({
-    "libcua_driver_sdk.dylib": "60a87525e3a28aac96fc3dc875ccfeeda1952b2d7c1ad16fda177fae3af3cefa",
-    "cua_driver_node_runtime.node": "b5eec24cfbd0fa35d6ed2e6a815f83c46ad289caef84f7406c355943d0349218",
+    "libcua_driver_sdk.dylib": "ef904646ae7645d68b22642eaf7e0d068d6e5b2459b7d8d4886a756b7d7e2f79",
+    "cua_driver_node_runtime.node": "a2b64c46afad760ef2a25ea330ebc04833b226cc61a07c515cb4b886dfe8de8a",
   }),
 });
 if (expectedVersion !== release.version) {

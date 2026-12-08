@@ -113,6 +113,9 @@ it('semantic continuation pages share one helper ceiling and a new request gets 
   const views=await import('./recall-view.ts'),{MemoryEligibility}=await import('./eligibility.ts'),{answerQuery}=await import('./worker-query.ts'),{join}=await import('node:path');
   const roster:MemoryRoster={memoryRosterRevision:1,bots:[{id:'reader',threadId:'direct'}],groups:[]};reconcileMemoryRoster(roster);
   const db=database(),scope=ensureScope('conversation','direct');
+  // the raw-row ceiling guards the walk without the eligible-walk index (a start that left its build to after listen); every open makes the index
+  // now (q1024-memsearch, MAIN-RULING memint-6 (2)), so this row drops it first. The indexed walk is the row below.
+  db.exec('DROP INDEX IF EXISTS memory_records_scope_key');
   db.exec('SAVEPOINT fixture_records');
   try {
     const put=db.prepare("INSERT INTO memory_records VALUES(?,1,?,'constraint','fixture','owner-statement','active',0,1,NULL,NULL,1)");
@@ -132,6 +135,33 @@ it('semantic continuation pages share one helper ceiling and a new request gets 
       expect(result.vectorRows).toBeGreaterThan(4096);
       expect(result.resumeAfter).toBeTruthy();
       expect(views.recallViewCounters().candidateVisits-before).toBeLessThanOrEqual(8192);
+    }
+  } finally {eligibility.close();}
+},120_000);
+// q1024-memsearch MAIN-RULING memint-6 (1) 'full': with the eligible-walk index (made by database() itself) the reader's own held rows are not charged
+// against the raw ceiling, so the same 9,000 records are every one considered in one helper answer, which then says full (no resumeAfter), twice.
+it('W-ELIG-FULL with the eligible-walk index one helper answer considers every one of the reader\'s 9,000 records and does not page',async()=>{
+  const views=await import('./recall-view.ts'),{MemoryEligibility}=await import('./eligibility.ts'),{answerQuery}=await import('./worker-query.ts'),{join}=await import('node:path');
+  const roster:MemoryRoster={memoryRosterRevision:1,bots:[{id:'reader',threadId:'direct'}],groups:[]};reconcileMemoryRoster(roster);
+  const db=database(),scope=ensureScope('conversation','direct');
+  db.exec('SAVEPOINT fixture_records');
+  try {
+    const put=db.prepare("INSERT INTO memory_records VALUES(?,1,?,'constraint','fixture','owner-statement','active',0,1,NULL,NULL,1)");
+    for(let n=0;n<9000;n++)put.run(`record-${String(n).padStart(6,'0')}`,scope);
+  } finally {db.exec('RELEASE fixture_records');}
+  await views.prepareRecallContext('reader','direct',roster);views.stopRecallViewMaintenance();
+  const registry=new InternalCapabilities();registry.begin('reader','direct','generation');
+  const token=registry.mint({botId:'reader',threadId:'direct',generation:'generation',depth:0,kind:'memory',skillAuthoring:false});
+  const access=memoryAccess(registry,registry.resolve(`Bearer ${token}`)!,()=>roster);
+  const input={view:access.view,reader:{botId:access.botId,threadId:access.threadId,humanPrincipal:access.humanPrincipal,notOwnerAudience:false},scopeIds:[],policyRevision:access.policyRevision,deletionEpoch:access.deletionEpoch,historical:false,cursor:'',query:'absent',limit:10,semantic:true};
+  const eligibility=new MemoryEligibility(join(DATA_DIR,'messages.db'));
+  const index={search(_query:string,allowed:unknown[]){return {hits:[],vectorRows:allowed.length,lexicalRanked:[],vectorRanked:[],unvectored:[],unvectoredMore:false,timings:{}};}} as unknown as import('./index.ts').MemoryIndex;
+  try {
+    for(let n=0;n<2;n++) {
+      const before=views.recallViewCounters().candidateVisits;
+      const result=answerQuery(index,eligibility,input,[1,0],'fixture').result;
+      expect({vectorRows:result.vectorRows,resumeAfter:result.resumeAfter ?? null,index:Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='memory_records_scope_key'").get()),visits:views.recallViewCounters().candidateVisits-before<=9000})
+        .toEqual({vectorRows:9000,resumeAfter:null,index:true,visits:true});
     }
   } finally {eligibility.close();}
 },120_000);

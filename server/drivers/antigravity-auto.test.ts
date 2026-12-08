@@ -25,6 +25,7 @@ import { ANTIGRAVITY_HOOK_NOT_LOADED, ANTIGRAVITY_HOOK_SKIPPED, AntigravityDrive
 import * as relayModule from "./antigravity-relay.ts";
 import { antigravityRelayAsk, relayHookLoadState } from "./antigravity-relay.ts";
 import { ASK_STOP_NOTE, ASK_STOP_PROMPT } from "./ask-stop.ts";
+import { murageTool } from "../murage-tool-surface.ts";
 
 const FAKE_AGY = join(dirname(fileURLToPath(import.meta.url)), "..", "testing", "fake-agy-cli.ts");
 const FAKE_ENV = ["FAKE_AGY_DUMP", "FAKE_AGY_TOOL_CALLS", "FAKE_AGY_RUN_HOOKS", "FAKE_AGY_SKIP_HOOKS", "FAKE_AGY_HOOKS_IGNORED", "FAKE_AGY_HOME_OVERRIDE", "FAKE_AGY_HOME_DUMP", "FAKE_AGY_MCP_DUMP", "FAKE_AGY_UNHOOKED_ERROR", "FAKE_AGY_CREATE_REPO_HOOK"];
@@ -212,6 +213,25 @@ describe("Antigravity at Auto and Full access: Murage's relay hook", () => {
       if(failure!=="setup")expect(r.opened[0]!.toolCall?.input).toMatchObject({command:"echo full > full.txt"});
       if (open) expect(open).toHaveBeenCalledTimes(2);
     } finally { open?.mockRestore(); warn.mockRestore(); }
+  });
+
+  // q1024-toolgaps2 W-AGY (TOOLAUDIT-A, Antigravity under-told): the mcp_config mounts murage-memory and murage-browser, but the
+  // prompt was rendered with the agents server only, so every sentence naming a memory or browser tool (memory_search, the thread
+  // recall line, agent_browser_open) was dropped. The bot is told each mounted server's tools, and every server the prompt names
+  // is one the written mcp_config mounts.
+  it("W-AGY Full access: the prompt names the memory and browser tools of the servers the config mounts, and only those", async () => {
+    process.env.FAKE_AGY_MCP_DUMP = join(scratch, "mcp.json");
+    await create();
+    const stdio = { command: process.execPath, args: [], env: {} };
+    const r = await turn({ stopLine: true }, { threadRecall: true,
+      system: `Look facts up with ${murageTool("memory_search")}. Open a page with ${murageTool("agent_browser_open", "browser")}.`,
+      integrations: { memory: stdio, browser: stdio } as never });
+    expect(r.done).toMatchObject({ ok: true });
+    const prompt = r.seen.prompt ?? "";
+    const mounted = Object.keys(JSON.parse(readFileSync(join(scratch, "mcp.json"), "utf8")).mcpServers);
+    const named = [...prompt.matchAll(/on MCP server "([^"]+)"/g)].map((m) => m[1]!);
+    expect({ memory: prompt.includes('the tool "memory_search" on MCP server "murage-memory"'), browser: prompt.includes('the tool "agent_browser_open" on MCP server "murage-browser"'),
+      recall: prompt.includes("call thread_search"), unmounted: named.filter((server) => !mounted.includes(server)) }).toEqual({ memory: true, browser: true, recall: true, unmounted: [] });
   });
 
   for (const [label, level] of [["Auto", { routeAsks: true as const }], ["Full access", { stopLine: true as const }]] as const) {

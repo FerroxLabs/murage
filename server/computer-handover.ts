@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { readBrowserFailure } from "../shared/browser-choice-eligibility.ts";
+import type { RouteLine } from "./browser-ladder.ts";
 
 /** Browser to computer handover (1.0.22, MAIN R1/R2): when the browser routes cannot serve a turn and the bot's computer
  * mount is granted, the bot is told, as plain text every engine hears the same, to continue on the computer with one labelled
@@ -69,4 +70,26 @@ export function computerHandoverLayer(input: { browserMounted: boolean; trigger?
 export function handoverLayerForTurn(input: { unavailable?: string; browserMounted: boolean; computerKind: string | null }): string {
   const trigger = input.unavailable === undefined ? undefined : handoverTriggerForUnavailable(readBrowserFailure(input.unavailable)?.code);
   return computerHandoverLayer({ browserMounted: input.browserMounted, trigger, computerGranted: handoverComputerGranted(input.computerKind) });
+}
+
+/** MAIN-RULING n4:15701/:15728, q1025-rung3: the request's one server-written route line when rung 3 takes the turn at admission (no
+ *  browser tools mounted, a handover trigger, this computer mounted). The text is the shipped sentence the bot is told to say. A mid-turn
+ *  handover (a mounted browser the site blocks) writes midturnRouteLine below from the host route instead; the bot still says its line. */
+export function handoverRouteLine(input: { unavailable?: string; browserMounted: boolean; computerKind: string | null }): RouteLine | undefined {
+  if (input.browserMounted || !handoverComputerGranted(input.computerKind)) return undefined;
+  const code = input.unavailable === undefined ? undefined : readBrowserFailure(input.unavailable)?.code;
+  const trigger = handoverTriggerForUnavailable(code);
+  return trigger ? { state: "screen", rung: 3, code, text: handoverStatusLine(trigger) } : undefined;
+}
+
+/** COPY-PENDING-SEAN (arb-rung3a B2, QUESTION n4:15760): the words of the mid-turn screen line. Empty until Sean gives them; the panel
+ *  shows no header for empty text, and empty text never replaces a line already shown. */
+export const MIDTURN_SCREEN_TEXT = "";
+
+/** arb-rung3a B1, q1025-rung3: the line the host route writes on the first allowed computer call of a turn whose browser is mounted (the
+ *  mid-turn move to the screen). Once per turn: none when the request already shows a screen line, or any line while the text is empty.
+ *  The code is neutral: the server knows the bot moved to the screen, not why. */
+export function midturnRouteLine(shown: RouteLine | undefined): RouteLine | undefined {
+  if (shown?.state === "screen" || (shown?.text && !MIDTURN_SCREEN_TEXT)) return undefined;
+  return { state: "screen", rung: 3, code: "midturn_screen", text: MIDTURN_SCREEN_TEXT };
 }

@@ -111,7 +111,9 @@ describe("finding 2: a restore-held retry from the owner's browser needs a code"
     expect(gate).toBeGreaterThan(-1);
     expect(handler).toContain("item.restoreHeld && onOwnerBrowser(req.headers)");
     expect(handler).toContain("routeActDigest(method, path + url.search, body)");
-    for (const change of ["releaseHeldContinuation(", "consumeTaskHeldContinuations(", "holdTaskContinuation(", "drainHeldContinuations("]) expect(handler.indexOf(change), change).toBeGreaterThan(gate);
+    for (const change of ["releaseHeldContinuation(", "consumeTaskHeldContinuations(", "holdTaskContinuation(", "walkHeldContinuations("]) expect(handler.indexOf(change), change).toBeGreaterThan(gate);
+    // the walk is started by name only after the gate: the awaited walk or its lock-rule wrapper, whichever the handler calls
+    for (const walk of ["walkHeldContinuations(", "drainHeldContinuations("]) expect(handler.slice(0, gate), walk).not.toContain(walk);
   });
 });
 

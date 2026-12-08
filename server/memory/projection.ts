@@ -10,8 +10,11 @@ import { RECORD_KEYS_TABLE, recordKeysPresent } from "./schema.ts";
  * them. They may still be REMOVED: a `delete-pending` receipt for one is real
  * work, so an entry indexed before that rule existed leaves the index when its
  * record is deleted. The same predicate answers "is anything pending" and "what
- * is next". */
-const PENDING = `p.lexical_status IN ('pending','pending-archive','delete-pending') AND (r.kind NOT IN ${PIP_ALL_KINDS_SQL} OR p.lexical_status='delete-pending')`;
+ * is next". A `delete-pending` receipt is a removal whatever its record's state reads yet (q1025-forgetkill: a Forget whose
+ * process ended before its job marked the record deleted still owes the owner's removal, not a background re-index). */
+// 1.0.22 revokehealth item 8: a receipt the controller skipped (error MEMORY_INDEX_RECORD_SKIPPED after repeated failed batches) is not
+// pending until the record is written again; a removal (delete-pending) is never passed over
+const PENDING = `p.lexical_status IN ('pending','pending-archive','delete-pending') AND (r.kind NOT IN ${PIP_ALL_KINDS_SQL} OR p.lexical_status='delete-pending') AND (p.error IS NULL OR p.lexical_status='delete-pending')`;
 
 /** An old version of a thread checkpoint: archived because a newer version of the same checkpoint replaced it. A
  * checkpoint rolls on every captured message and each version only re-quotes excerpts of sources whose own records stay
@@ -54,9 +57,17 @@ export function pendingProjectionRefsAfter(db:DatabaseSync,scopeIds:readonly str
 
 /** `ageKey`: the record's age key (schema.ts RECORD_KEYS_SCHEMA), the rowid of its FTS row in an index in age order; null until the key
  * backfill reaches it (or on a file an older build left without the key table). */
+/** q1024-memsearch-fable: the one pending record the owner just saved, in pendingProjectionRecords' own shape (none when it is not pending any more). */
+export function pendingProjectionRecord(db:DatabaseSync,id:string,version:number) {
+  const keyed=recordKeysPresent(db);
+  return db.prepare(`SELECT r.id,r.version,r.scope_id AS scopeId,CASE WHEN r.kind IN ${PIP_ALL_KINDS_SQL} OR ${rolledCheckpointSql("r")} THEN '' ELSE r.text END AS text,CASE WHEN r.kind IN ${PIP_ALL_KINDS_SQL} OR ${rolledCheckpointSql("r")} OR p.lexical_status='delete-pending' THEN 'deleted' ELSE r.state END AS state,CASE WHEN r.kind NOT IN ${PIP_ALL_KINDS_SQL} AND r.state!='deleted' AND p.lexical_status!='delete-pending' AND ${rolledCheckpointSql("r")} THEN 1 ELSE 0 END AS rolled,${keyed?"k.age_key":"NULL"} AS ageKey FROM memory_projection_receipts p
+    JOIN memory_records r ON r.id=p.record_id AND r.version=p.record_version
+    ${keyed?`LEFT JOIN ${RECORD_KEYS_TABLE} k ON k.record_id=r.id AND k.record_version=r.version`:""}
+    WHERE (${PENDING}) AND p.record_id=? AND p.record_version=? LIMIT 1`).all(id,version);
+}
 export function pendingProjectionRecords(db:DatabaseSync,limit=16,deletionsOnly=false) {
   const keyed=recordKeysPresent(db);
-  return db.prepare(`SELECT r.id,r.version,r.scope_id AS scopeId,CASE WHEN r.kind IN ${PIP_ALL_KINDS_SQL} OR ${rolledCheckpointSql("r")} THEN '' ELSE r.text END AS text,CASE WHEN r.kind IN ${PIP_ALL_KINDS_SQL} OR ${rolledCheckpointSql("r")} THEN 'deleted' ELSE r.state END AS state,CASE WHEN r.kind NOT IN ${PIP_ALL_KINDS_SQL} AND r.state!='deleted' AND p.lexical_status!='delete-pending' AND ${rolledCheckpointSql("r")} THEN 1 ELSE 0 END AS rolled,${keyed?"k.age_key":"NULL"} AS ageKey FROM memory_projection_receipts p
+  return db.prepare(`SELECT r.id,r.version,r.scope_id AS scopeId,CASE WHEN r.kind IN ${PIP_ALL_KINDS_SQL} OR ${rolledCheckpointSql("r")} THEN '' ELSE r.text END AS text,CASE WHEN r.kind IN ${PIP_ALL_KINDS_SQL} OR ${rolledCheckpointSql("r")} OR p.lexical_status='delete-pending' THEN 'deleted' ELSE r.state END AS state,CASE WHEN r.kind NOT IN ${PIP_ALL_KINDS_SQL} AND r.state!='deleted' AND p.lexical_status!='delete-pending' AND ${rolledCheckpointSql("r")} THEN 1 ELSE 0 END AS rolled,${keyed?"k.age_key":"NULL"} AS ageKey FROM memory_projection_receipts p
     JOIN memory_records r ON r.id=p.record_id AND r.version=p.record_version
     ${keyed?`LEFT JOIN ${RECORD_KEYS_TABLE} k ON k.record_id=r.id AND k.record_version=r.version`:""}
     WHERE ${deletionsOnly?DELETIONS:PENDING}

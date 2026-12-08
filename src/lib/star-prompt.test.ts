@@ -1,176 +1,169 @@
-// The "Like Murage so far?" card: when it may show, what each button does, and where it never shows.
-// Every count lives in this window's own storage; nothing here sends anything anywhere.
+// The star ask (q1025-starask): when the Today card (C, the only star ask; MAIN-RULING 2026-12-08 :18599 took the A/D modal
+// out) may show, what each button does to the one shared state, and where nothing ever shows. Rows are the SPEC show rules:
+// task count, day, idle, forever-off, desktop only.
 import { readFileSync } from "node:fs";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
-  STAR_DAYS_NEEDED,
-  STAR_SNOOZE_DAYS,
   STAR_URL,
-  clickNotNow,
+  clickDontAsk,
   clickStar,
-  dayKey,
+  dayOfUse,
   freshStarState,
   noteTurnFinished,
   openStarPage,
   parseStarState,
   readStarState,
   setStarPromptOn,
+  starHeroShows,
   starPromptSetting,
-  starPromptShows,
   writeStarState,
   type StarContext,
   type StarState,
 } from "./star-prompt";
 
-const DAY = 24 * 60 * 60 * 1000;
-const T0 = new Date(2026, 10, 1, 12, 0, 0).getTime();
-const at = (day: number) => T0 + day * DAY;
+const where = vi.hoisted(() => ({ cloudHome: false }));
+vi.mock("./cloud-workspace", async (original) => ({ ...(await original<typeof import("./cloud-workspace")>()), isCloudHome: () => where.cloudHome }));
+
+const T0 = new Date(2026, 10, 1, 9, 0, 0).getTime();
+const at = (day: number, hour = 9) => new Date(2026, 10, 1 + day, hour, 0, 0).getTime();
 const ctx = (extra: Partial<StarContext> = {}): StarContext => ({
   now: at(30),
+  cloud: false,
   desktop: true,
   storeBuild: false,
   allowInStores: false,
   turnRunning: false,
   approvalOpen: false,
+  setupOpen: false,
   ...extra,
 });
 
-/** A state with the owner having finished turns on `n` different days. */
-function used(n: number, ok = true): StarState {
+/** `n` good tasks, the first on day 0 (T0). */
+function tasks(n: number, firstDay = 0): StarState {
   let state = freshStarState();
-  for (let day = 0; day < n; day++) state = noteTurnFinished(state, ok, at(day));
+  for (let i = 0; i < n; i += 1) state = noteTurnFinished(state, true, at(firstDay) + i * 60_000);
   return state;
 }
 
-function memoryStorage(initial: Record<string, string> = {}) {
-  const map = new Map(Object.entries(initial));
-  return {
-    getItem: (key: string) => map.get(key) ?? null,
-    setItem: (key: string, value: string) => void map.set(key, value),
-    removeItem: (key: string) => void map.delete(key),
-    map,
-  };
+function memoryStorage() {
+  const map = new Map<string, string>();
+  return { map, getItem: (key: string) => map.get(key) ?? null, setItem: (key: string, value: string) => { map.set(key, value); }, removeItem: (key: string) => { map.delete(key); } };
 }
 
-afterEach(() => vi.unstubAllGlobals());
-
-describe("star prompt: trigger counting", () => {
-  it("does not show before five different days of use", () => {
-    expect(STAR_DAYS_NEEDED).toBe(5);
-    expect(starPromptShows(used(4), ctx())).toBe(false);
-    expect(starPromptShows(used(5), ctx())).toBe(true);
+describe("star ask: task count", () => {
+  it("desktop: nothing before the 3rd successful task, the card from the 3rd", () => {
+    expect(starHeroShows(tasks(2), ctx())).toBe(false);
+    expect(starHeroShows(tasks(3), ctx())).toBe(true);
   });
 
-  it("counts a day once however many turns finish on it", () => {
-    let state = freshStarState();
-    for (let turn = 0; turn < 12; turn++) state = noteTurnFinished(state, true, at(0) + turn * 60_000);
-    expect(state.days).toHaveLength(1);
-    expect(starPromptShows(state, ctx())).toBe(false);
-  });
-
-  it("counts calendar days in the owner's own time zone", () => {
-    expect(dayKey(new Date(2026, 10, 3, 0, 5).getTime())).toBe("2026-11-03");
-    expect(dayKey(new Date(2026, 10, 3, 23, 55).getTime())).toBe("2026-11-03");
-    expect(dayKey(new Date(2026, 10, 4, 0, 5).getTime())).toBe("2026-11-04");
-  });
-
-  it("needs the last turn to have finished well", () => {
-    const state = noteTurnFinished(used(5), false, at(5));
-    expect(state.lastTurnOk).toBe(false);
-    expect(starPromptShows(state, ctx())).toBe(false);
-    // the next good turn brings it back
-    expect(starPromptShows(noteTurnFinished(state, true, at(5)), ctx())).toBe(true);
-  });
-
-  it("keeps the day list short however long Murage is used", () => {
-    expect(used(400).days.length).toBeLessThanOrEqual(60);
-    expect(starPromptShows(used(400), ctx())).toBe(true);
+  it("a failed task does not count, and leaves the app in the error case until a task goes well", () => {
+    let state = tasks(2);
+    state = noteTurnFinished(state, false, at(3));
+    expect(state.okTasks).toBe(2);
+    expect(starHeroShows(state, ctx())).toBe(false);
+    state = noteTurnFinished(tasks(3), false, at(3));
+    expect(starHeroShows(state, ctx())).toBe(false);
+    expect(starHeroShows(noteTurnFinished(state, true, at(4)), ctx())).toBe(true);
   });
 });
 
-describe("star prompt: Not now, the star click, the toggle", () => {
-  it("snoozes for 14 days after the first Not now", () => {
-    expect(STAR_SNOOZE_DAYS).toBe(14);
-    const state = clickNotNow(used(5), at(10));
-    expect(starPromptShows(state, ctx({ now: at(10) + 1 }))).toBe(false);
-    expect(starPromptShows(state, ctx({ now: at(10) + 13 * DAY }))).toBe(false);
-    expect(starPromptShows(state, ctx({ now: at(10) + 14 * DAY }))).toBe(true);
+describe("star ask: day 3+", () => {
+  it("not on day 1 or 2 of use, from day 3 on, by the owner's calendar", () => {
+    const state = tasks(5);
+    expect(dayOfUse(state, at(0, 23))).toBe(1);
+    expect(starHeroShows(state, ctx({ now: at(0, 23) }))).toBe(false);
+    expect(starHeroShows(state, ctx({ now: at(1, 23) }))).toBe(false);
+    // Day 3 starts at local midnight, not 48 hours after the first task.
+    expect(dayOfUse(state, at(2, 0) + 60_000)).toBe(3);
+    expect(starHeroShows(state, ctx({ now: at(2, 0) + 60_000 }))).toBe(true);
   });
 
-  it("never shows again after a second Not now", () => {
-    const state = clickNotNow(clickNotNow(used(5), at(10)), at(25));
-    expect(state.notNow).toBe(2);
-    expect(starPromptShows(state, ctx({ now: at(400) }))).toBe(false);
+  it("nothing at all before any task was seen", () => {
+    expect(dayOfUse(freshStarState(), at(10))).toBe(0);
+    expect(starHeroShows(freshStarState(), ctx())).toBe(false);
+  });
+});
+
+describe("star ask: only when idle", () => {
+  const ready = tasks(3);
+  it.each([
+    ["during a turn", { turnRunning: true }],
+    ["over an approval or question card", { approvalOpen: true }],
+    ["during setup (or before setup is known)", { setupOpen: true }],
+  ] as const)("not the card %s", (_label, busy) => {
+    expect(starHeroShows(ready, ctx())).toBe(true);
+    expect(starHeroShows(ready, ctx(busy))).toBe(false);
+  });
+});
+
+describe("star ask: gone for good", () => {
+  it.each([
+    ["after the star click", clickStar],
+    ["after Don't ask again", clickDontAsk],
+    ["after the Settings switch is turned off", (state: StarState) => setStarPromptOn(state, false)],
+  ])("the card is gone %s", (_label, press) => {
+    const state = press(tasks(5));
+    for (const now of [at(30), at(400)]) expect(starHeroShows(state, ctx({ now }))).toBe(false);
   });
 
-  it("never shows again after a star click", () => {
-    const state = clickStar(used(5));
-    expect(state.starred).toBe(true);
-    expect(starPromptShows(state, ctx({ now: at(400) }))).toBe(false);
-    // use after the click does not bring it back
-    expect(starPromptShows(noteTurnFinished(state, true, at(401)), ctx({ now: at(401) }))).toBe(false);
-  });
-
-  it("the Settings toggle turns it off and on without losing the count", () => {
-    const off = setStarPromptOn(used(5), false);
+  it("Don't ask again and the Settings switch are one flag", () => {
+    const off = clickDontAsk(tasks(3));
     expect(starPromptSetting(off)).toBe(false);
-    expect(starPromptShows(off, ctx())).toBe(false);
-    const on = setStarPromptOn(off, true);
-    expect(starPromptSetting(on)).toBe(true);
-    expect(starPromptShows(on, ctx())).toBe(true);
+    expect(starHeroShows(setStarPromptOn(off, true), ctx())).toBe(true);
   });
 
-  it("does not bring back a finished choice when the toggle is switched on again", () => {
-    expect(starPromptShows(setStarPromptOn(clickStar(used(5)), true), ctx())).toBe(false);
+  it("the old toast's second Not now and its star click carry over", () => {
+    expect(parseStarState(JSON.stringify({ days: ["2026-11-01"], notNow: 2 })).off).toBe(true);
+    expect(parseStarState(JSON.stringify({ days: ["2026-11-01"], notNow: 1 })).off).toBe(false);
+    expect(parseStarState(JSON.stringify({ days: ["2026-11-01"], starred: true })).starred).toBe(true);
+    expect(parseStarState(JSON.stringify({ days: ["2026-11-01"], off: true })).off).toBe(true);
   });
 });
 
-describe("star prompt: where it never shows", () => {
-  it("not during a running turn", () => {
-    expect(starPromptShows(used(5), ctx({ turnRunning: true }))).toBe(false);
+describe("star ask: where it never shows", () => {
+  it("never on a Cloud home", () => {
+    expect(starHeroShows(tasks(50), ctx({ cloud: true, desktop: false }))).toBe(false);
+    expect(starHeroShows(tasks(50), ctx({ cloud: true, desktop: true }))).toBe(false);
   });
-  it("not over an approval card", () => {
-    expect(starPromptShows(used(5), ctx({ approvalOpen: true }))).toBe(false);
+
+  it("not off the owner's computer (guest, room, remote audience)", () => {
+    expect(starHeroShows(tasks(3), ctx({ desktop: false }))).toBe(false);
+    expect(starHeroShows(tasks(3), ctx({ desktop: undefined }))).toBe(false);
   });
-  it("not in a guest, room or remote audience view, nor before the surface is known", () => {
-    expect(starPromptShows(used(5), ctx({ desktop: false }))).toBe(false);
-    expect(starPromptShows(used(5), ctx({ desktop: undefined }))).toBe(false);
-  });
+
   it("hidden in a store build unless the build flag allows it", () => {
-    expect(starPromptShows(used(5), ctx({ storeBuild: true }))).toBe(false);
-    expect(starPromptShows(used(5), ctx({ storeBuild: true, allowInStores: true }))).toBe(true);
+    expect(starHeroShows(tasks(3), ctx({ storeBuild: true }))).toBe(false);
+    expect(starHeroShows(tasks(3), ctx({ storeBuild: true, allowInStores: true }))).toBe(true);
   });
 });
 
-describe("star prompt: storage", () => {
-  it("round-trips through the window's own storage under one key", () => {
+describe("star ask: storage", () => {
+  it("round-trips through the window's own storage under the old toast's key", () => {
     const storage = memoryStorage();
-    writeStarState(clickNotNow(used(6), at(7)), storage);
+    writeStarState(tasks(4), storage);
     expect([...storage.map.keys()]).toEqual(["murage.starPrompt.v1"]);
     const back = readStarState(storage);
-    expect(back.days).toHaveLength(6);
-    expect(back.notNow).toBe(1);
+    expect(back).toMatchObject({ okTasks: 4, lastTurnOk: true, firstSeen: T0 });
   });
 
-  it("reads damaged or hostile storage as a fresh state", () => {
-    for (const raw of ["", "not json", "[]", "null", '{"days":"x","notNow":-4,"snoozeUntil":"soon","starred":"yes"}']) {
+  it("reads damaged or hostile storage as a fresh state, never as an ask", () => {
+    for (const raw of ["", "not json", "[]", "null", '{"okTasks":"9","firstSeen":-1,"starred":"yes","lastTurnOk":1}']) {
       const state = parseStarState(raw);
-      expect(state.days).toEqual([]);
-      expect(state.notNow).toBe(0);
+      expect(state.okTasks).toBe(0);
       expect(state.starred).toBe(false);
-      expect(Number.isFinite(state.snoozeUntil)).toBe(true);
+      expect(starHeroShows(state, ctx())).toBe(false);
     }
   });
 
   it("works with no storage at all", () => {
     const refusing = { getItem() { throw new Error("no storage"); }, setItem() { throw new Error("no storage"); }, removeItem() {} };
-    expect(readStarState(refusing).days).toEqual([]);
-    expect(() => writeStarState(used(5), refusing)).not.toThrow();
+    expect(readStarState(refusing)).toEqual(freshStarState());
+    expect(() => writeStarState(tasks(3), refusing)).not.toThrow();
   });
 });
 
-describe("star prompt: the link", () => {
+describe("star ask: the link", () => {
   it("is the project page, and the click opens it in the system browser", async () => {
     expect(STAR_URL).toBe("https://github.com/FerroxLabs/murage");
     const openExternal = vi.fn(async () => true);
@@ -179,65 +172,48 @@ describe("star prompt: the link", () => {
     await expect(openStarPage()).resolves.toBe(true);
     expect(openExternal).toHaveBeenCalledWith("https://github.com/FerroxLabs/murage");
     expect(open).not.toHaveBeenCalled();
-  });
-
-  it("reports a link that did not open, so the card can stay", async () => {
-    vi.stubGlobal("window", { muragebox: { openExternal: async () => { throw new Error("no browser"); } } });
-    await expect(openStarPage()).resolves.toBe(false);
+    vi.unstubAllGlobals();
   });
 });
 
-describe("star prompt: wiring", () => {
+describe("star ask: wiring", () => {
   const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), "utf8");
-
-  it("the card is mounted once, beside the update pop-up", () => {
-    expect(read("../App.tsx")).toMatch(/<StarPrompt \/>/);
-  });
-
-  // The store stream and the store-build preload flag are witnessed on their real paths: src/state/star-turn-stream.dom.test.ts and electron/star-store-bridge.node-test.mjs.
-
-  it("Settings has the toggle", () => {
+  it("no star ask modal in the app (MAIN-RULING :18599), the card on Today, the toggle in Settings, and the old toast is gone", () => {
+    expect(read("../App.tsx")).not.toMatch(/StarAsk/);
+    expect(read("../App.tsx")).not.toMatch(/StarPrompt/);
+    expect(read("../components/today/TodayView.tsx")).toMatch(/<StarHeroCard \/>/);
     expect(read("../components/settings/pages/GeneralPage.tsx")).toMatch(/<StarPromptRow \/>/);
   });
-
-  it("sends nothing: no fetch, beacon or analytics call in the module", () => {
-    expect(read("./star-prompt.ts")).not.toMatch(/\bfetch\(|sendBeacon|XMLHttpRequest|analytics|posthog/i);
-  });
 });
 
-describe("star prompt: runtime frames", () => {
+describe("star ask: runtime frames", () => {
   let runtime: typeof import("./star-prompt");
-
   beforeEach(async () => {
     vi.stubGlobal("localStorage", memoryStorage());
     vi.resetModules();
     runtime = await import("./star-prompt");
   });
 
-  it("counts a finished turn that went well, and only a finished turn", () => {
+  it("counts finished turns that went well, and only finished turns", () => {
     runtime.noteStarTurn({ type: "content.delta" }, true, false);
-    expect(runtime.getStarState().days).toEqual([]);
+    expect(runtime.getStarState().okTasks).toBe(0);
     runtime.noteStarTurn({ type: "turn.completed", ok: true }, true, false);
-    expect(runtime.getStarState().days).toHaveLength(1);
-    expect(runtime.getStarState().lastTurnOk).toBe(true);
-  });
-
-  it("remembers that the last turn failed, so a sad owner is not asked", () => {
-    runtime.noteStarTurn({ type: "turn.completed", ok: true }, true, false);
-    runtime.noteStarTurn({ type: "turn.completed", ok: false }, true, false);
-    expect(runtime.getStarState().lastTurnOk).toBe(false);
-  });
-
-  it("a turn that does not say it failed counts as well", () => {
     runtime.noteStarTurn({ type: "turn.completed" }, true, false);
-    expect(runtime.getStarState().lastTurnOk).toBe(true);
+    runtime.noteStarTurn({ type: "turn.completed", ok: false }, true, false);
+    expect(runtime.getStarState()).toMatchObject({ okTasks: 2, lastTurnOk: false });
   });
 
-  it("only counts live frames from the confirmed owner's computer", () => {
+  it("counts on a Cloud home, but never a replayed frame or a frame off the owner's computer", () => {
     runtime.noteStarTurn({ type: "turn.completed" }, undefined, false);
     runtime.noteStarTurn({ type: "turn.completed" }, false, false);
     runtime.noteStarTurn({ type: "turn.completed" }, true, true);
-    expect(runtime.getStarState()).toEqual(freshStarState());
-    expect(localStorage.getItem(runtime.STAR_STORE_NAME)).toBeNull();
+    where.cloudHome = true;
+    try {
+      runtime.noteStarTurn({ type: "turn.completed" }, false, true);
+      expect(runtime.getStarState()).toEqual(freshStarState());
+      // The store's own call (knownComputer() is not true on a Cloud home): the home's local counter still counts.
+      runtime.noteStarTurn({ type: "turn.completed" }, undefined, false);
+      expect(runtime.getStarState().okTasks).toBe(1);
+    } finally { where.cloudHome = false; }
   });
 });

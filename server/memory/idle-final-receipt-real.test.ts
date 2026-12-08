@@ -12,7 +12,6 @@ import { forgetExclusionAddon } from "../engine-exclusion.ts";
 import { ioBudget } from "../io-budget.ts";
 import { ioMeterTotal, resetIoMeterForTest } from "../io-meter.ts";
 import { appendMessage } from "../message-db.ts";
-import { stopSearchIndex } from "../message-search-index.ts";
 import { DatabaseSync } from "../sqlite-open.ts";
 import { stopWalMaintenance } from "../wal-maintenance.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
@@ -86,7 +85,6 @@ beforeEach(async () => {
   mkdirSync(DATA_DIR, { recursive: true });
   setMemoryMode("capture");
   await stopWalMaintenance();
-  await stopSearchIndex();
   const started = performance.now();
   const read = () => ({ at: clockOffset + Math.round(performance.now() - started), fsWriteBlocks: foregroundBytes / 512, cpuMicros: 0,
     // Admission reads the write meter only (memv2-D B1/I8: no OS counter): the fixture's foreground write is reported there too.

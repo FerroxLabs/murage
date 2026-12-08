@@ -94,7 +94,10 @@ describe("Remove an attachment (SL-H) through the harness", () => {
     writeFileSync(join(home, ".murage", "config.json"), JSON.stringify({
       engineDiscovery: "explicit",
       instances: {
-        fuigo: { driver: "fuigoAgent", environment: acp(fuigoDump), config: { cli: FAKE_ACP, fullAuto: false } },
+        // The Fuigo fixture holds its handed servers open the way the real engine does (memory and agents connected and
+        // listed before it says they are ready). An engine that never connects them leaves the owner's turn a true
+        // "couldn't use the messaging other bots and memory" row (MAIN-RULING q1024 :12985: harness only, not a room bug).
+        fuigo: { driver: "fuigoAgent", environment: { ...acp(fuigoDump), FAKE_ACP_MCP_CONNECT: "1", FAKE_ACP_MCP_READY: "1", FAKE_ACP_MCP_READY_AFTER_LIST: "1" }, config: { cli: FAKE_ACP, fullAuto: false } },
         custom: { driver: "customAcp", displayName: "Custom fixture", environment: acp(customDump), config: { cli: FAKE_ACP } },
         pi: { driver: "piAgent", displayName: "pi fixture", environment: { FAKE_PI_DUMP: piDump }, config: { cli: FAKE_PI, fullAuto: true } },
       },

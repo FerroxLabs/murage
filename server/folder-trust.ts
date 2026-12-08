@@ -18,10 +18,9 @@
 // Fuigo's scan stays authoritative for the gate itself: if it gates something
 // this scan did not name, its request still reaches the driver and the card.
 import { buildFolderTrustSnapshot, type FolderTrustIndex } from "./folder-trust-index.ts";
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { trustFs } from "./trust-fs.ts";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
-import { DatabaseSync } from "./sqlite-open.ts";
 
 import { dataRoots, ownedPath } from "./data-roots.ts";
 import type { Partition } from "./execution-audience.ts";
@@ -50,14 +49,14 @@ const CONFIG_DIRS = [".fuigo/hooks", ".fuigo/plugins", ".claude/plugins", ".fuig
 
 function isDir(path: string): boolean {
   try {
-    return statSync(path).isDirectory();
+    return trustFs.statSync(path).isDirectory();
   } catch {
     return false;
   }
 }
 function isFile(path: string): boolean {
   try {
-    return statSync(path).isFile();
+    return trustFs.statSync(path).isFile();
   } catch {
     return false;
   }
@@ -66,7 +65,7 @@ function isFile(path: string): boolean {
 /** The canonical real path, or the resolved path when it does not exist. */
 export function canonicalFolder(path: string): string {
   try {
-    return realpathSync.native(path);
+    return trustFs.realpathNative(path);
   } catch {
     return resolve(path);
   }
@@ -77,7 +76,7 @@ export function canonicalFolder(path: string): string {
 export function gitRootOf(folder: string): string | null {
   let dir = canonicalFolder(folder);
   for (;;) {
-    if (existsSync(join(dir, ".git"))) return dir;
+    if (trustFs.existsSync(join(dir, ".git"))) return dir;
     const parent = dirname(dir);
     if (parent === dir) return null;
     dir = parent;
@@ -86,7 +85,7 @@ export function gitRootOf(folder: string): string | null {
 
 /** `{folder}/.git` exists, as a file or a directory (the generation 2 card's worktree sentence). */
 export function folderHasGit(folder: string): boolean {
-  return existsSync(join(folder, ".git"));
+  return trustFs.existsSync(join(folder, ".git"));
 }
 
 /** The user's home, canonicalized once; a repo that IS the home folder (a
@@ -108,7 +107,7 @@ export function isUnrecordableTrustRoot(key: string): boolean {
 function gitCoreConfig(gitDir: string): { bare: boolean; worktree: string | null } {
   let text: string;
   try {
-    text = readFileSync(join(gitDir, "config"), "utf8");
+    text = trustFs.readFileSync(join(gitDir, "config"));
   } catch {
     return { bare: false, worktree: null };
   }
@@ -150,8 +149,8 @@ export function linkedWorktreeMainRoot(root: string): string | null {
   const dotGit = join(root, ".git");
   let link: string;
   try {
-    if (!statSync(dotGit).isFile()) return null;
-    link = readFileSync(dotGit, "utf8");
+    if (!trustFs.statSync(dotGit).isFile()) return null;
+    link = trustFs.readFileSync(dotGit);
   } catch {
     return null;
   }
@@ -163,7 +162,7 @@ export function linkedWorktreeMainRoot(root: string): string | null {
   let commonRel: string;
   try {
     if (!isFile(join(gitDir, "gitdir"))) return null;
-    commonRel = readFileSync(join(gitDir, "commondir"), "utf8").trim();
+    commonRel = trustFs.readFileSync(join(gitDir, "commondir")).trim();
   } catch {
     return null;
   }
@@ -242,44 +241,30 @@ export function managedWorktreeSourceRepo(folder: string, fuigoHome: string): st
   if (!pathStartsWith(folder, worktreesDir) || relative(worktreesDir, folder) === "") return null;
   const file = join(fuigoHome, UPSTREAM_WORKTREES_DB);
   if (!isFile(file)) return null;
-  let db: DatabaseSync;
-  try {
-    db = new DatabaseSync(file, { readOnly: true });
-  } catch (error) {
-    warnWorktreesDb(file, error);
-    return null;
-  }
-  try {
-    const byPath = db.prepare("SELECT source_repo FROM worktrees WHERE path = ?");
-    let path = folder;
-    while (pathStartsWith(path, worktreesDir) && relative(worktreesDir, path) !== "") {
-      // `WorktreeDb::get` treats a string with a `/` as a path (canonicalized
-      // before the lookup) and anything else as an id or label — so a
-      // backslash-only spelling never matches by path, on the engine's side
-      // and on this one
-      if (path.includes("/")) {
-        const row = byPath.get(canonicalFolder(path)) as { source_repo?: unknown } | undefined;
-        if (row && typeof row.source_repo === "string" && row.source_repo) return row.source_repo;
+  let path = folder;
+  while (pathStartsWith(path, worktreesDir) && relative(worktreesDir, path) !== "") {
+    // `WorktreeDb::get` treats a string with a `/` as a path (canonicalized
+    // before the lookup) and anything else as an id or label — so a
+    // backslash-only spelling never matches by path, on the engine's side
+    // and on this one
+    if (path.includes("/")) {
+      // the open and the query are file calls: answered off the serving thread (trust-fs.ts)
+      const found = trustFs.worktreeSource(file, canonicalFolder(path));
+      if ("error" in found) {
+        warnWorktreesDb(file, found.error);
+        return null;
       }
-      const parent = dirname(path);
-      if (parent === path) break;
-      path = parent;
+      if (found.source) return found.source;
     }
-    return null;
-  } catch (error) {
-    warnWorktreesDb(file, error);
-    return null;
-  } finally {
-    try {
-      db.close();
-    } catch {
-      /* already closed */
-    }
+    const parent = dirname(path);
+    if (parent === path) break;
+    path = parent;
   }
+  return null;
 }
 
-function warnWorktreesDb(file: string, error: unknown): void {
-  const message = `[folder-trust] could not read the Fuigo worktree registry ${file}: ${error instanceof Error ? error.message : String(error)}`;
+function warnWorktreesDb(file: string, error: string): void {
+  const message = `[folder-trust] could not read the Fuigo worktree registry ${file}: ${error}`;
   if (warnedWorktreesDb.has(message)) return;
   warnedWorktreesDb.add(message);
   console.warn(message);
@@ -557,7 +542,7 @@ export function parseUpstreamTrustedFolders(text: string, generation: 1 | 2 = 1)
 export function readUpstreamTrustedFolders(fuigoHome: string, generation: 1 | 2 = 1): Map<string, boolean> {
   let text: string;
   try {
-    text = readFileSync(join(fuigoHome, UPSTREAM_TRUST_FILE), "utf8");
+    text = trustFs.readFileSync(join(fuigoHome, UPSTREAM_TRUST_FILE));
   } catch {
     return new Map();
   }
@@ -581,7 +566,7 @@ export function readUpstreamTrustFile(fuigoHome: string): UpstreamTrustFile {
   const file = join(fuigoHome, UPSTREAM_TRUST_FILE);
   let text: string;
   try {
-    text = readFileSync(file, "utf8");
+    text = trustFs.readFileSync(file);
   } catch (error) {
     return { file, declines: [], unreadable: (error as NodeJS.ErrnoException).code !== "ENOENT" };
   }
@@ -685,7 +670,7 @@ export function folderTrustKindNames(kinds: readonly unknown[]): string[] {
  * upgrade seed (FUIGOTRUST2: a folder a bot, task or room was already
  * working in before 0.1.52 — chosen by the person in Murage back then, so
  * treated as picker-chosen; Forget in the picker asks again). */
-export type FolderTrustSource = "picker" | "card" | "upgrade";
+export type FolderTrustSource = "picker" | "card" | "upgrade" | "auto";
 
 export interface FolderTrustRecord {
   decision: FolderTrustDecision;
@@ -722,7 +707,7 @@ export function folderTrustRejectFor(rejects: readonly FolderTrustReject[], key:
   // a stored `/K/` names the folder `/K`, so it is usable once stripped too
   const exact = rejects.find((reject) => (trustPath(reject.key) === k && usable(trustPath(reject.key))) || (trustPath(reject.folder) === k && usable(trustPath(reject.folder))));
   if (exact) return exact;
-  const onCwdPath = (path: string) => usable(path) && pathStartsWith(realCwd, path) && (path === key || !pathStartsWith(key, path));
+  const onCwdPath = (path: string) => pathStartsWith(realCwd, path) && (path === key || !pathStartsWith(key, path)) && usable(path); // the seed plan only (folder-trust-seed.ts), inside answerFromTrustFs: a turn answers from its snapshot (1.0.24 S03)
   return rejects.find((reject) => onCwdPath(reject.key) || onCwdPath(reject.folder)) ?? null;
 }
 
@@ -733,7 +718,7 @@ function declinesWhere(rejects: readonly FolderTrustReject[], key: string, relat
   const k = trustPath(key);
   const qualifies = (path: string) => {
     const candidate = trustPath(path);
-    return candidate !== k && !isUnrecordableTrustRoot(candidate) && relation(candidate, k);
+    return candidate !== k && relation(candidate, k) && !isUnrecordableTrustRoot(candidate); // prefix first: an unrelated No is never resolved (1.0.24 S03)
   };
   const seen = new Set<string>();
   const out: string[] = [];

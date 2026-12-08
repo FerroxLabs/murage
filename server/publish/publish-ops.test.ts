@@ -9,7 +9,6 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database } from "../database.ts";
 import { walMaintenanceReady } from "../wal-maintenance.ts";
-import { stopSearchIndex } from "../message-search-index.ts";
 import { stopRecallViewMaintenance } from "../memory/recall-view.ts";
 import { Store } from "../store.ts";
 import { PublishOperations, expectedFingerprint, publishAnswerAllowed, siteSlug } from "./publish-ops.ts";
@@ -110,7 +109,6 @@ it("a card nobody answers stays open past a day and sends nothing until the owne
   // the owner's clock after this setup and sees the full unanswered day.
   database();
   await vi.waitFor(() => expect(walMaintenanceReady()).toBe(true));
-  expect(await stopSearchIndex()).toBe(true);
   vi.useFakeTimers();
   try {
     const f = await fixture();

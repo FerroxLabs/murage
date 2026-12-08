@@ -86,8 +86,9 @@ export class CloudSessions {
       CREATE TABLE IF NOT EXISTS cloud_door_nonces (nonce TEXT PRIMARY KEY, expires INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS cloud_door (hash TEXT PRIMARY KEY, account TEXT NOT NULL, challenge TEXT NOT NULL, expires INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS cloud_source_limits (source TEXT PRIMARY KEY, failures INTEGER NOT NULL, untilAt INTEGER NOT NULL);`);
-    // The door no longer writes cloud_door (the table stays so an old home opens); drop whatever an earlier version left in it.
-    db.exec("DELETE FROM cloud_door");
+    // The door no longer writes cloud_door (the table stays so an old home opens); drop whatever an earlier version left in it. Only when a row is
+    // there: a read-only (full-disk) start opens the file closed to writes, and a write here would stop the home before it can tell its owner why.
+    if (db.prepare("SELECT 1 FROM cloud_door LIMIT 1").get()) db.exec("DELETE FROM cloud_door");
     const columns = (db.prepare("PRAGMA table_info(cloud_devices)").all() as unknown as {name:string}[]).map(c => c.name);
     if (!columns.includes("addedAt")) db.exec("ALTER TABLE cloud_devices ADD COLUMN addedAt INTEGER NOT NULL DEFAULT 0");
     if (!columns.includes("lastSeenAt")) db.exec("ALTER TABLE cloud_devices ADD COLUMN lastSeenAt INTEGER NOT NULL DEFAULT 0");
@@ -106,7 +107,7 @@ export class CloudSessions {
     db.exec(`CREATE INDEX IF NOT EXISTS cloud_devices_scope ON cloud_devices (scope);
       CREATE INDEX IF NOT EXISTS cloud_devices_live ON cloud_devices (revoked, account);
       CREATE INDEX IF NOT EXISTS cloud_recovery_state ON cloud_recovery (state, started);`);
-    db.prepare("INSERT OR IGNORE INTO cloud_meta VALUES ('environment',?)").run(randomUUID());
+    if (!db.prepare("SELECT 1 FROM cloud_meta WHERE key='environment'").get()) db.prepare("INSERT OR IGNORE INTO cloud_meta VALUES ('environment',?)").run(randomUUID());
     this.environmentId = (db.prepare("SELECT value FROM cloud_meta WHERE key='environment'").get() as {value:string}).value;
   }
   owner(): string | undefined { return (this.db.prepare("SELECT value FROM cloud_meta WHERE key='account'").get() as {value:string}|undefined)?.value; }

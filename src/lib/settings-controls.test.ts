@@ -110,7 +110,8 @@ describe("settings control survival (G1)", () => {
     // 39: G9 gap check H5 added the Browser choice row (bot.access.browser-choice), where "use my Chrome" lands.
     // 83: the 1.0.20 re-cut removed the usage analytics switch (general.analytics): Murage sends no usage analytics.
     // 82: the 1.0.20 re-cut removed Murage's own HighLevel card (connections.highlevel): HighLevel connects through Connected apps.
-    expect(built.counts).toMatchObject({ app: 82, bot: 39, botIndexed: 39, dataSetting: 39 });
+    // 40: bot pages B2 added the Archive or delete row (bot.identity.archive).
+    expect(built.counts).toMatchObject({ app: 82, bot: 40, botIndexed: 40, dataSetting: 40 });
     expect(built.dataSetting).toEqual(built.bot.map((row) => row.id).sort());
   });
 

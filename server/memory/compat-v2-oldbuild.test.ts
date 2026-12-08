@@ -11,7 +11,6 @@ import { pathToFileURL } from "node:url";
 import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database } from "../database.ts";
-import { stopSearchIndex } from "../message-search-index.ts";
 import { stopWalMaintenance } from "../wal-maintenance.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 import { ownerMemoryTicket } from "./authority.ts";
@@ -33,8 +32,7 @@ afterEach(() => { vi.useRealTimers(); resetMigrationV2ForTests(); });
 /** The installation offline: workers joined, the log folded. */
 async function offline() {
   database().exec("PRAGMA wal_checkpoint(TRUNCATE)");
-  closeDatabase(); resetMigrationV2ForTests();
-  await stopSearchIndex(); await stopWalMaintenance();
+  closeDatabase(); resetMigrationV2ForTests(); await stopWalMaintenance();
 }
 
 /** The base build lane I branched from (no 1.0.19 tag exists in the hub; f6ae52c670 is the newest build without Memory V2). */

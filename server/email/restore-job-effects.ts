@@ -9,7 +9,7 @@ import { copyFileSync } from "../counted-fs.ts";
 import { closeSync, fsyncSync, lstatSync, openSync, realpathSync, renameSync, rmSync, statSync, type BigIntStats } from "node:fs";
 import { dirname, join, sep } from "node:path";
 import { Worker } from "node:worker_threads";
-import { DatabaseSync } from "../sqlite-open.ts";
+import { DatabaseSync, openSqlite } from "../sqlite-open.ts";
 import { prepareRestoredEmail } from "./restore.ts";
 import { bumpWriteEpoch } from "../app-write-revision.ts";
 import type { RestoreJob, RestoreJobEffects, RestoreMarks } from "./restore-job.ts";
@@ -83,7 +83,8 @@ export function captureEmailCarry(liveDb: string): Record<string, unknown> {
 
 export function sqliteRestoreEffects(o: SqliteEffectsOptions): RestoreJobEffects {
   const staged = (j: RestoreJob): string => `${o.liveDb}.restore-${j.id}`;
-  const openLive = o.openLive ?? ((p: string, opts?: { readOnly?: boolean; timeout?: number }) => new DatabaseSync(p, opts ?? {}));
+  // the shared opener: prepare() writes the live file at boot (restore recovery) and waits out another writer like the main store; a caller's own timeout wins
+  const openLive = o.openLive ?? ((p: string, opts?: { readOnly?: boolean; timeout?: number }) => openSqlite(p, opts ?? {}) as DatabaseSync);
   const statLive = o.statLive ?? statSync;
   return {
     liveDb: o.liveDb,
@@ -135,7 +136,7 @@ export function sqliteRestoreEffects(o: SqliteEffectsOptions): RestoreJobEffects
     },
     /** W28, a row of W4: ONE transaction on the live database holds the email preparation and the prepared mark. Idempotent: a second preparation would re-key the parks. */
     prepare(j) {
-      const db = openLive(o.liveDb);
+      const db = openLive(o.liveDb); // MAIN-RULING :15278 H1: the shared opener waits the time left of the one boot budget during the start (sqlite-open.ts)
       try {
         db.exec(MARKS_DDL);
         const row = db.prepare("SELECT job_id FROM restore_job_marks WHERE kind='prepared'").get() as { job_id: string } | undefined;
@@ -153,7 +154,7 @@ export function sqliteRestoreEffects(o: SqliteEffectsOptions): RestoreJobEffects
 }
 
 export interface PublishRequest { dbPath: string; jobId: string; cause: string; elapsedMs: number; outcome: "freed" | "gave_up"; at: number; bootId: string; upMs: number }
-export interface PublishHandle { result: Promise<string>; terminate(): void; exited: Promise<void> }
+export interface PublishHandle { result: Promise<string>; terminate(): void; exited: Promise<void>; /** The thread, when there is one: shutdown tracks it (it opens and writes messages.db by name). */ worker?: Worker }
 /** Serialized into a worker. All runtime dependencies are parameters or local literals. */
 export function publishBootWaitRow(open: (path: string, opts?: { timeout?: number }) => DatabaseSync, stat: (path: string, opts: { bigint: true }) => Pick<BigIntStats, "dev" | "ino">, req: PublishRequest): string {
   const DDL = "CREATE TABLE IF NOT EXISTS restore_boot_wait (id INTEGER PRIMARY KEY CHECK (id = 1), job_id TEXT NOT NULL, cause TEXT NOT NULL, elapsed_ms INTEGER NOT NULL, outcome TEXT NOT NULL, at INTEGER NOT NULL, boot_id TEXT NOT NULL, up_ms INTEGER NOT NULL, db_dev TEXT NOT NULL, db_ino TEXT NOT NULL)";
@@ -186,6 +187,6 @@ export function workerPublish(req: PublishRequest): PublishHandle {
     w.unref();
     const result = new Promise<string>(resolve => {w.once("message",resolve);w.once("error",()=>resolve("failed:exit"));w.once("exit",()=>resolve("failed:exit"));});
     const exited = new Promise<void>(resolve => {w.once("exit",()=>resolve());});
-    return {result,terminate:()=>{void w.terminate();},exited};
+    return {result,terminate:()=>{void w.terminate();},exited,worker:w};
   } catch {return {result:Promise.resolve("failed:exit"),terminate:()=>{},exited:Promise.resolve()};}
 }
