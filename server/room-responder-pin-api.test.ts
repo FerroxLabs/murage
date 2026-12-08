@@ -148,7 +148,9 @@ posixOnly("room responder pin", () => {
     expect(users.indexOf("@Pintwo first ordinary")).toBeLessThan(users.indexOf("second pinned"));
   }, 120000);
 
-  it("a crash after acceptance, before the member turn starts, recovers to the pinned member only", async () => {
+  // MAIN-RULING :17057 (b) (Sean 12-06, "Rooms OK"): nothing in a room runs by itself after a restart. The crashed send is no longer run again
+  // (pinned member or anyone); the owner reads one plain close line under it instead.
+  it("a crash after acceptance, before the member turn starts, runs no member after the restart: one close line", async () => {
     const { lead, pinned, room } = await makeRoom();
     const sent = await api("POST", `/api/groups/${room.id}/messages`, { text: "@everyone crash recovery", responderId: pinned.id, sendId: "pin_crash_12345678" });
     expect(sent.status).toBe(202);
@@ -163,17 +165,17 @@ posixOnly("room responder pin", () => {
       db.prepare("DELETE FROM room_requests WHERE root_id=? AND id<>?").run(root.id, root.id);
       // A real crash at this point keeps the root's 'fanout' debt: it is recorded when the owner send is done and only a child request
       // clears it (room_request_owed_fanout_child). Deleting the children above does not bring it back, so put it back as the crash left it.
-      db.prepare("INSERT OR IGNORE INTO room_request_owed(kind, request_id) VALUES('fanout', ?)").run(root.id);
+      // fd-roomclose3-ARB B: a line a member will answer was stamped attempts=1 in its live send, so that is the debt the crash leaves
+      db.prepare("INSERT OR REPLACE INTO room_request_owed(kind, request_id, attempts) VALUES('fanout', ?, 1)").run(root.id);
       db.prepare("DELETE FROM messages WHERE thread_id=? AND role='bot'").run(room.threadId);
       db.prepare("UPDATE thread_state SET active_leaf_id=? WHERE thread_id=?").run(user.id, room.threadId);
     } finally { db.close(); }
     await fixture.restart();
     await refreshProof();
-    await expect.poll(async () => (await replies(room.threadId)).length, { timeout: 30000 }).toBeGreaterThan(0);
-    await expect.poll(async () => { const state = await groupState(room.id); return !state.working && !state.busyBotId; }, { timeout: 30000 }).toBe(true);
-    const said = await replies(room.threadId);
-    expect(said.every((message) => message.from.botId === pinned.id)).toBe(true);
-    expect(said.some((message) => message.from.botId === lead.id)).toBe(false);
+    await expect.poll(async () => (await messages(room.threadId)).filter(message => message.kind === "activity" && message.tool?.name === "stopped: Murage closed while this was running").length, { timeout: 30000 }).toBe(1);
+    // a member turn the restart started would reply well inside this
+    await new Promise(resolve => setTimeout(resolve, 5000));
+    expect({ replies: (await replies(room.threadId)).map(message => message.from.botId), pinned: pinned.id !== lead.id }).toEqual({ replies: [], pinned: true });
   }, 120000);
 
   it("a retry of a send id with a different responder is refused, whichever way it differs", async () => {

@@ -73,6 +73,18 @@ beforeAll(async () => {
   ` });
   const proof = await (await fetch(`${fixture.info.url}/api/desktop-secret`)).json() as { secret: string };
   headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.secret };
+  // The first turn of a freshly started server gives its cold memory helper the whole recall deadline before it goes out (1 s since
+  // memremove-b R4, 5764f5b241; that wait has its own rows in memremove-b-turn-recall-wait-1024-api.test.ts), so the first row's turn
+  // reached the engine after its unchanged 1 s setup poll. One turn on a bot of its own is taken to the engine here, before the rows;
+  // no row's wait is changed.
+  const warm = await api("POST", "/api/bots", { name: "Attention warm-up", modelSelection: { instanceId: "receipt", model: "ledger-1" } });
+  if (warm.status !== 201) throw new Error("setup: the warm-up bot was not made");
+  await api("PATCH", `/api/bots/${warm.body.bot.id}`, { computer: "off", browser: false, composio: false });
+  await api("POST", `/api/bots/${warm.body.bot.id}/messages`, { threadId: warm.body.bot.threadId, text: "Warm-up fixture" });
+  for (const end = Date.now() + 15_000; !(existsSync(file("ledger")) && readFileSync(file("ledger"), "utf8").includes(warm.body.bot.threadId));) {
+    if (Date.now() > end) throw new Error("setup: the warm-up turn never reached the engine");
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
 }, 30_000);
 afterAll(async () => { await fixture?.close(); });
 

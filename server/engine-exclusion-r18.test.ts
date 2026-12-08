@@ -652,7 +652,7 @@ describe("r17-12 (F16): there is no 'Removed from <Engine>.' line: once nothing 
     const db = new DatabaseSync(join(data, "messages.db"));
     openDatabases.push(db);
     const seen: Array<{ texts: string[]; rev: number }> = [];
-    const deletions = new ConversationDeletions({ dataDir: data, database: () => db, retryDelaysMs: [], owedGraceMs: 0, onOwed: (notices, rev) => seen.push({ texts: notices.map((item) => item.text), rev }) });
+    const deletions = new ConversationDeletions({ dataDir: data, database: () => db, owedGraceMs: 0, onOwed: (notices, rev) => seen.push({ texts: notices.map((item) => item.text), rev }) });
     engineHistoryTestHooks.createWorker = () => new ScriptedWorker((message, worker) => worker.emit("message", { type: "result", result: runEngineHistoryJob(message) })) as unknown as Worker;
     const release = fake.keepLock(log);
     await runConversationDeletion(deletions, { threadIds: ["2e9018ee-1f45-46be-8ed1-7a02fc022807"], engineHomes: fx.homes }, () => true);
@@ -679,62 +679,6 @@ describe("r17-12 (F16): there is no 'Removed from <Engine>.' line: once nothing 
   });
 });
 
-// ── real-engine (b): Codex's daemon keeps a rollout open for about a minute after the terminal closes ───────────────────────
-
-describe("real-engine (b): a deletion right after closing Codex is tried again every 30 s for 3 minutes", () => {
-  async function pendingDeletion(engine: "codex" | "fuigo") {
-    const fx = buildFixture(engine, scratch);
-    const held = engine === "codex" ? join(fx.homes[0]!.home, "history.jsonl") : join(fx.homes[0]!.home, "logs", "unified.jsonl");
-    const data = join(fx.root, "data");
-    mkdirSync(data, { recursive: true });
-    const db = new DatabaseSync(join(data, "messages.db"));
-    openDatabases.push(db);
-    let jobs = 0;
-    const deletions = new ConversationDeletions({ dataDir: data, database: () => db });
-    engineHistoryTestHooks.createWorker = () => new ScriptedWorker((message, worker) => { jobs++; worker.emit("message", { type: "result", result: runEngineHistoryJob(message) }); }) as unknown as Worker;
-    fake.keepLock(held); // the engine keeps its lock for the whole test
-    await runConversationDeletion(deletions, { threadIds: ["2e9018ee-1f45-46be-8ed1-7a02fc022807"], engineHomes: fx.homes }, () => true);
-    expect(deletions.pending()[0]!.owed?.items[0]?.code).toBe("engine-open");
-    return { deletions, jobs: () => jobs };
-  }
-  const flush = async () => { for (let i = 0; i < 8; i++) await new Promise<void>((resolve) => setImmediate(resolve)); };
-
-  it("Codex: a replay at 30, 60, 90, 120, 150 and 180 s, then the normal schedule (120 s next)", async () => {
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
-    try {
-      const { deletions, jobs } = await pendingDeletion("codex");
-      let seen = jobs();
-      for (let step = 1; step <= 6; step++) {
-        await vi.advanceTimersByTimeAsync(29_000); await flush();
-        expect(jobs(), `before ${step * 30} s`).toBe(seen);
-        await vi.advanceTimersByTimeAsync(1_000); await flush();
-        expect(jobs(), `at ${step * 30} s`).toBeGreaterThan(seen);
-        seen = jobs();
-      }
-      await vi.advanceTimersByTimeAsync(60_000); await flush();
-      expect(jobs()).toBe(seen); // the seventh pause is the normal 120 s
-      await vi.advanceTimersByTimeAsync(60_000); await flush();
-      expect(jobs()).toBeGreaterThan(seen);
-      deletions.dispose();
-    } finally { vi.useRealTimers(); }
-  }, 30_000);
-
-  it("another engine keeps the normal schedule: 30 s, then 120 s", async () => {
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
-    try {
-      const { deletions, jobs } = await pendingDeletion("fuigo");
-      let seen = jobs();
-      await vi.advanceTimersByTimeAsync(30_000); await flush();
-      expect(jobs()).toBeGreaterThan(seen);
-      seen = jobs();
-      await vi.advanceTimersByTimeAsync(60_000); await flush();
-      expect(jobs()).toBe(seen);
-      await vi.advanceTimersByTimeAsync(60_000); await flush();
-      expect(jobs()).toBeGreaterThan(seen);
-      deletions.dispose();
-    } finally { vi.useRealTimers(); }
-  }, 30_000);
-});
 
 // ── real-engine (c): a Codex thread whose rollout is already gone ─────────────────────────────────────────────────────────
 

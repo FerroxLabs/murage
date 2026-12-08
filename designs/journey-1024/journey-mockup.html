@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Murage 1.0.24: how bots use the web (mockup for Sean, R2)</title>
+<style>
+:root{--bg:#f4f5f7;--win:#fff;--side:#f7f7f9;--panel:#fff;--ink:#1b1d22;--mute:#667085;--line:#e3e5ea;--accent:#2358c4;--accentSoft:#eef3fd;--accentLine:#c8d7f5;--ok:#187a42;--warn:#8f5600;--r:12px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;font-size:15px;color:var(--ink)}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1115;--win:#16181d;--side:#1b1e24;--panel:#1f232a;--ink:#e9ebef;--mute:#9aa3b2;--line:#2c313a;--accentSoft:#1d2a44;--accentLine:#2f4774}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);line-height:1.45}
+.wrap{max-width:1180px;margin:0 auto;padding:20px 16px 60px}
+h1{font-size:24px;margin:8px 0 4px}h2{font-size:19px;margin:34px 0 6px}p.lead{color:var(--mute);margin:0 0 14px;max-width:760px}
+.note{font-size:13px;color:var(--mute);border:1px dashed var(--line);border-radius:8px;padding:6px 10px;display:inline-block;margin-bottom:10px}
+.decide{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:12px 16px;margin:10px 0}
+.decide ol{margin:6px 0 0 20px;padding:0}.decide li{margin:6px 0}.decide b{color:var(--ink)}
+.yn{display:inline-block;font-size:12px;border:1px solid var(--line);border-radius:999px;padding:1px 8px;margin-left:6px;color:var(--mute)}
+/* app window */
+.win{background:var(--win);border:1px solid var(--line);border-radius:12px;overflow:hidden;box-shadow:0 6px 24px rgba(0,0,0,.07);margin:10px 0}
+.bar{height:34px;display:flex;align-items:center;gap:7px;padding:0 12px;border-bottom:1px solid var(--line);background:var(--side);font-size:13px;color:var(--mute)}
+.bar i{width:11px;height:11px;border-radius:50%;background:#d9dbe0;display:inline-block}.bar span{margin-left:auto;margin-right:auto}
+.app{display:grid;grid-template-columns:230px minmax(0,1fr);min-height:420px}
+.bots{background:var(--side);border-right:1px solid var(--line);padding:10px}
+.bot{display:flex;gap:9px;align-items:center;padding:7px 8px;border-radius:9px;font-size:14px}.bot.cur{background:var(--panel);box-shadow:0 0 0 1px var(--line)}
+.bot small{display:block;color:var(--mute);font-size:12px}
+.av{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;color:#fff;font-weight:700;font-size:13px;flex:none}
+.thread{display:flex;flex-direction:column;min-width:0}
+.thead{height:50px;display:flex;align-items:center;gap:10px;padding:0 20px;border-bottom:1px solid var(--line)}
+.msgs{flex:1;padding:20px;display:flex;flex-direction:column;gap:12px;max-width:780px;width:100%;margin:0 auto}
+.me{align-self:flex-end;background:var(--accentSoft);border:1px solid var(--accentLine);padding:9px 13px;border-radius:14px 14px 4px 14px;max-width:80%}
+.bm{display:flex;gap:10px;align-items:flex-start}.bm .col{display:flex;flex-direction:column;gap:7px;min-width:0;flex:1}
+.reply{background:var(--panel);border:1px solid var(--line);padding:10px 14px;border-radius:4px 14px 14px 14px}
+/* THE one status line */
+.line{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13.5px;color:var(--mute);padding:5px 11px;border:1px solid var(--line);border-radius:999px;background:var(--panel);align-self:flex-start;max-width:100%}
+.line b{color:var(--ink);font-weight:600}.line .ic{font-size:14px}
+.line.need{border-color:var(--accentLine);background:var(--accentSoft);color:var(--ink)}
+.btn{font:inherit;font-size:13px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:4px 10px;cursor:default}
+.btn.pri{background:var(--accent);border-color:var(--accent);color:#fff}
+.chips{display:flex;gap:6px;flex-wrap:wrap}
+.composer{border-top:1px solid var(--line);padding:12px 20px}.composer div{max-width:740px;margin:0 auto;border:1px solid var(--line);border-radius:12px;padding:10px 13px;color:var(--mute)}
+.ann{font-size:13.5px;color:var(--mute);margin:4px 0 0 18px;padding:0}.ann li{margin:3px 0}
+/* settings */
+.set{padding:18px 22px;max-width:760px}
+.set h3{font-size:16px;margin:0 0 10px}
+.card{border:1px solid var(--line);border-radius:var(--r);background:var(--panel);margin-bottom:12px}
+.row{display:flex;align-items:center;gap:12px;padding:12px 14px;border-top:1px solid var(--line)}.row:first-child{border-top:0}
+.row .t{flex:1;min-width:0}.row .t small{display:block;color:var(--mute);font-size:13px}
+.sw{width:38px;height:22px;border-radius:999px;background:#c9ccd3;position:relative;flex:none}.sw::after{content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:#fff}
+.sw.on{background:var(--ok)}.sw.on::after{left:19px}
+.pill{font-size:12px;border-radius:999px;padding:2px 9px;border:1px solid var(--line)}.pill.ok{color:var(--ok);border-color:#a7d7b9}
+.new{outline:2px dashed var(--accent);outline-offset:2px;border-radius:6px}
+.gone{text-decoration:line-through;color:var(--mute)}
+table{border-collapse:collapse;width:100%;font-size:14px;background:var(--panel);border:1px solid var(--line);border-radius:var(--r);overflow:hidden}
+td,th{text-align:left;padding:8px 10px;border-top:1px solid var(--line);vertical-align:top}th{background:var(--side);font-weight:600}
+/* phone */
+@media (max-width:720px){.app{grid-template-columns:1fr}.bots{display:none}.msgs{padding:14px}.me{max-width:92%}.thead{padding:0 14px}table{font-size:13px}}
+</style></head><body><div class="wrap">
+
+<div class="note">Design mockup for Sean (round R2). Fixture data only (bots Chief and Dax; bistro.example, trustpilot.com and shop.example as example sites). Works on a phone too.</div>
+<h1>How bots use the web in 1.0.24</h1>
+<p class="lead">You never pick a browser. You see at most two words: <b>Dax's browser</b> (the bot's own) and <b>your browser</b> (your Chrome, Edge or Brave, where you're signed in). The bot starts in its own browser. If a site needs your login or blocks bots, it moves to your browser by itself, once you've said yes for that bot. If even that can't do a step, it works your browser on screen as a last resort. One short line under the reply says what it used and why.</p>
+
+<div class="decide"><b>The test we hold ourselves to:</b> someone who isn't technical gets a web task done with no setup screen and no question about browsers.</div>
+
+<h2>1. First day: "book me a table"</h2>
+<p class="lead">A brand-new customer. They installed Murage, met Chief, and typed one line.</p>
+<div class="win"><div class="bar"><i></i><i></i><i></i><span>Murage</span></div><div class="app">
+<aside class="bots"><div class="bot cur"><span class="av" style="background:#2358c4">C</span><span>Chief<small>Overview</small></span></div></aside>
+<section class="thread"><div class="thead"><span class="av" style="background:#2358c4">C</span><b>Chief</b></div>
+<div class="msgs"><div class="me">Book me a table at Bistro Example for Friday.</div>
+<div class="bm"><span class="av" style="background:#2358c4">C</span><div class="col"><div class="reply">Sure. For how many, and what time?</div></div></div>
+<div class="me">2 people, 8pm.</div>
+<div class="bm"><span class="av" style="background:#2358c4">C</span><div class="col"><div class="reply">Done. Table for 2 at Bistro Example, Friday 8pm, under your name. The confirmation is on its way to your email.</div>
+<div class="line"><span class="ic">🌐</span><span>Used Chief's browser.</span></div></div></div></div>
+<div class="composer"><div>Message Chief...</div></div></section></div></div>
+<ul class="ann"><li><b>0 clicks, 0 browser questions.</b> Chief used its own browser and booked it.</li><li>OpenMausBot: also 0. Today's Murage: also 0 on its own browser.</li></ul>
+
+<h2>2. Same day, the booking site wants a login</h2>
+<div class="win"><div class="bar"><i></i><i></i><i></i><span>Murage</span></div><div class="app">
+<aside class="bots"><div class="bot cur"><span class="av" style="background:#2358c4">C</span><span>Chief<small>Overview</small></span></div></aside>
+<section class="thread"><div class="thead"><span class="av" style="background:#2358c4">C</span><b>Chief</b></div>
+<div class="msgs"><div class="me">Book me a table at Bistro Example for Friday, 2 people, 8pm.</div>
+<div class="bm"><span class="av" style="background:#2358c4">C</span><div class="col"><div class="reply">Bistro Example only takes bookings from signed-in accounts, and I'm not signed in as you. If you let me use your browser, I'll finish it there.</div>
+<div class="line need"><span class="ic">🌐</span><span>bistro.example needs your login.</span><button class="btn pri">Let Chief use my browser</button><small style="color:var(--mute)">Includes your screen as a last resort.</small></div></div></div>
+<div class="line"><span class="ic">✓</span><span>Chief can now use your browser, and your screen as a last resort. Waiting for your browser: in the page that just opened in Chrome, click <b>Add to Chrome</b>, then <b>Add extension</b>. Chief carries on by itself.</span><button class="btn">Undo</button></div>
+<div class="bm"><span class="av" style="background:#2358c4">C</span><div class="col"><div class="reply">Done. Table for 2 at Bistro Example, Friday 8pm, booked with your account.</div>
+<div class="line"><span class="ic">🌐</span><span><b>Used your browser:</b> bistro.example needs your login.</span></div></div></div></div>
+<div class="composer"><div>Message Chief... (you can keep chatting while it waits)</div></div></section></div></div>
+<ul class="ann"><li>The button says what it allows before you click (your browser, and your screen as a last resort). After the click, one line with Undo.</li><li><b>3 clicks, once per computer</b> (Murage's button + Chrome's two; Edge asks 2 more). No typing: you're already signed in in your browser.</li><li>Your next bot: 1 click. Every later task: 0.</li><li>No question about which browser: Murage picks the one you use.</li><li>OpenMausBot: 2 clicks + typing your password into its own browser. Today's Murage: a dead end, or about 9 steps per bot.</li></ul>
+
+<h2>3. A site blocks bots, and Dax may already use your browser</h2>
+<div class="win"><div class="bar"><i></i><i></i><i></i><span>Murage</span></div><div class="app">
+<aside class="bots"><div class="bot"><span class="av" style="background:#2358c4">C</span><span>Chief<small>Overview</small></span></div><div class="bot cur"><span class="av" style="background:#e2531c">D</span><span>Dax<small>Research</small></span></div></aside>
+<section class="thread"><div class="thead"><span class="av" style="background:#e2531c">D</span><b>Dax</b></div>
+<div class="msgs"><div class="me">Check our TrustPilot reviews from this week and sum up the complaints.</div>
+<div class="bm"><span class="av" style="background:#e2531c">D</span><div class="col"><div class="reply">This week there are 14 new reviews. The complaints come down to three things: late deliveries (6), the refund form erroring (4), and slow chat replies (3)...</div>
+<div class="line"><span class="ic">🌐</span><span><b>Used your browser:</b> trustpilot.com blocks bot browsers.</span></div></div></div></div>
+<div class="composer"><div>Message Dax...</div></div></section></div></div>
+<ul class="ann"><li><b>0 clicks.</b> Dax switched by itself in the middle of the job.</li><li>OpenMausBot never switches by itself: you'd set up "My Chrome" (about 5 steps), approve Chrome's prompt every time, and ask again.</li></ul>
+
+<h2>4. When nothing else can do a step</h2>
+<p class="lead">Some pages can't be driven from inside the browser: a file picker, a drawing app, a page that keeps refusing. Then the bot works your browser on screen, by itself. It's not a setting and you never pick it. Same yes, same line.</p>
+<div class="line"><span class="ic">🌐</span><span><b>Used your browser, on screen:</b> shop.example's upload button opens a file picker.</span></div>
+<ul class="ann"><li>It never asks you to set anything up in the middle of a job, and Murage no longer asks for screen permissions when it starts. If your computer hasn't allowed screen control, it skips this and says so.</li><li>Each screen action follows Dax's level, like everything else.</li></ul>
+
+<h2>5. Every line you can see (one per reply, at most one button)</h2>
+<table><tr><th>What happened</th><th>The line</th><th>Button</th></tr>
+<tr><td>Nothing special</td><td>Used Dax's browser.</td><td>-</td></tr>
+<tr><td>Site blocks bots</td><td><b>Used your browser:</b> trustpilot.com blocks bot browsers.</td><td>-</td></tr>
+<tr><td>Site needs your login</td><td><b>Used your browser:</b> shop.example needs your login.</td><td>-</td></tr>
+<tr><td>Last resort</td><td><b>Used your browser, on screen:</b> &lt;reason&gt;.</td><td>-</td></tr>
+<tr><td>Not allowed yet</td><td>trustpilot.com blocks Dax's browser.</td><td>Let Dax use my browser<br><small>Includes your screen as a last resort.</small></td></tr>
+<tr><td>You said no</td><td>trustpilot.com blocks bot browsers. Dax kept to its own browser, as you asked.</td><td>-</td></tr>
+<tr><td>You said no, and a site needs a login</td><td>Your turn: shop.example needs your login. Sign in inside Dax's browser.</td><td>Show me</td></tr>
+<tr><td>Work that didn't come only from you (an email, a webhook, another bot)</td><td>Dax kept to its own browser because this work didn't come only from you.</td><td>-</td></tr>
+<tr><td>Your browser stopped answering</td><td>Used Dax's browser: your browser isn't answering, so Dax isn't signed in as you.</td><td>Reconnect your browser</td></tr>
+<tr><td>Your browser dropped right after Dax sent something</td><td>Dax lost your browser after sending a step on shop.example. Check it before trying again.</td><td>Continue</td></tr>
+<tr><td>Site said slow down</td><td>shop.example asked Dax to slow down, so it stopped for now.</td><td>-</td></tr>
+<tr><td>You closed Dax's tab or paused it</td><td>You closed Dax's tab, so it stopped.</td><td>Continue</td></tr>
+<tr><td>A human check ("I'm not a robot")</td><td>Your turn: trustpilot.com wants a human check.</td><td>Show me</td></tr>
+<tr><td>A card payment step</td><td>Your turn: bistro.example wants a card for the deposit.</td><td>Show me</td></tr>
+</table>
+<p class="lead" style="margin-top:10px">Bots never solve human checks, never type your passwords or card numbers, and never pay because a page or an email told them to.</p>
+
+<h2>6. Just say it</h2>
+<table><tr><th>You type</th><th>What happens</th></tr>
+<tr><td>"use my browser for this"</td><td>This job only. Nothing is saved.</td></tr>
+<tr><td>"you can always use my browser"</td><td>Saved for Dax. Line: "Remembered: Dax can use your browser." [Undo]</td></tr>
+<tr><td>"use your own browser"</td><td>This job stays in Dax's browser.</td></tr>
+<tr><td>"never use my browser"</td><td>Off for Dax, even at No limits. [Undo]</td></tr>
+</table>
+
+<h2>7. Settings: one place, one switch per bot</h2>
+<div class="win"><div class="bar"><i></i><i></i><i></i><span>Settings · Computer &amp; browser</span></div>
+<div class="set"><div class="card">
+<div class="row"><div class="t">Each bot's own browser<small>Every bot browses on its own, from day one.</small></div><span class="sw on"></span></div>
+<div class="row new"><div class="t">Your browser<small>Chrome, profile Personal</small></div><span class="pill ok">Connected</span></div>
+<div class="row new"><div class="t">Chief can use your browser<small>Includes your screen as a last resort.</small></div><span class="sw on"></span></div>
+<div class="row new"><div class="t">Dax can use your browser<small>Dax asks the first time a site needs it.</small></div><span class="sw"></span></div>
+<div class="row"><div class="t">Advanced<small>Computer for each bot (cloud, virtual, this computer), screen control, browser profiles, action check, access for other apps</small></div><span style="color:var(--mute)">›</span></div>
+</div>
+<p style="font-size:13px;color:var(--mute);margin:0">Gone: the "which browser" picker, "connection method", "My Chrome, direct", "How Dax asks in your browser", the per-bot setup steps, and the first-run Chrome card.</p></div></div>
+
+<h2>8. Clicks: Murage vs OpenMausBot and OpenBot</h2>
+<table><tr><th>Task</th><th>Murage today</th><th>Murage 1.0.24</th><th>OpenMausBot</th><th>OpenBot</th></tr>
+<tr><td>Look something up / book with a guest form</td><td>0</td><td>0</td><td>0</td><td>0</td></tr>
+<tr><td>First site that needs your login</td><td>dead end, or about 9 per bot</td><td>3, once (no typing)</td><td>2 + typing your password</td><td>0 if saved in its vault, else about 2 + typing</td></tr>
+<tr><td>A site that blocks bots</td><td>dead end (Mac: maybe the screen)</td><td>3 the first time, then 0</td><td>about 5 + Chrome's prompt every time, then ask again</td><td>about 2 every visit: you take over, it never uses your browser</td></tr>
+<tr><td>Human check</td><td>stuck</td><td>1 + the check</td><td>2 + the check</td><td>about 2 + the check</td></tr>
+<tr><td>Browser questions asked of you</td><td>a picker in Settings</td><td>0</td><td>0 (My Chrome is hidden in a menu)</td><td>0 (it only has its own browser)</td></tr>
+</table>
+
+<h2>9. Before 1.0.24 ships</h2>
+<p class="lead">Every route is tested on a Mac, a Windows PC and a Linux PC with five real tasks: a public read, a form, a login, a site that blocks bots, and a human check. A test passes only with no setup prompt mid-job and no browser question.</p>
+
+<div class="decide"><b>Calls for you</b> (we build the first option unless you say otherwise):
+<ol>
+<li><b>One button, not a card.</b> "Let Dax use my browser" means always, for that bot. "Just this once" = say "use my browser for this". <span class="yn">S-A</span></li>
+<li><b>Once in your browser, it stays there for that job</b>, on any site. Sites you set to Never, and payment, password and human-check stops, still apply. <span class="yn">S-C</span></li>
+<li><b>Bots that were set to your Chrome now start in their own browser</b> and switch when a site needs it. <span class="yn">S-D</span></li>
+<li><b>Even at No limits, each bot needs your one yes</b> for your browser (the line's button, never a card). <span class="yn">S-E</span></li>
+<li><b>Saying yes works on your computer only.</b> The phone can only turn it off. <span class="yn">S-F</span></li>
+<li><b>One yes covers the screen too</b>, as the last resort. No second question. <span class="yn">S-G</span></li>
+<li><b>"How Dax asks in your browser" goes away.</b> Your browser follows the bot's level, like everything else. <span class="yn">S-H</span></li>
+<li><b>No first-run Chrome card and no "which browser" question.</b> <span class="yn">S-I</span></li>
+<li><b>New bots start at Auto</b>, so booking clicks don't ask (OpenMausBot starts at Full access). <span class="yn">S-J</span></li>
+<li><b>If Chrome already filled in your password, the bot may press Sign in.</b> It never sees or types the password. <span class="yn">S-K</span></li>
+</ol>
+<p style="font-size:13px;color:var(--mute);margin:6px 0 0">Settled by fact: "My Chrome, direct" is removed. Since Chrome 136, Chrome refuses that connection to your real profile (we checked on a real Chrome).</p></div>
+<h2>10. What changed after Sean's yes (Chrome-family only, and you can see which bot is working)</h2>
+<p class="lead">"Your browser" means Chrome, Edge, Brave or another Chrome-family browser. If you have none, Dax just uses its own browser. When a site needs your login, Dax uses your screen instead, under the same one yes: "Used your screen: shop.example needs your login." No nagging, no "install Chrome" screen.</p>
+<table><tr><th>When this happens</th><th>What you see</th></tr>
+<tr><td>Dax is working in one of your tabs</td><td>The tab sits in a group called "Dax", in Dax's colour. Dax's face is on the extension icon. While Dax acts, a thin coloured border and a small "Dax [Stop]" tag show on the page.</td></tr>
+<tr><td>You type or click in Dax's tab</td><td>Dax pauses: "You took over this tab." [Hand back]</td></tr>
+<tr><td>Chrome is closed</td><td>Nothing. Murage opens it quietly in the background and carries on.</td></tr>
+<tr><td>You have several Chrome profiles</td><td>Dax uses the one already signed in to that site. Only if two are, it asks once which one, then remembers.</td></tr>
+<tr><td>A site sends a code to your phone</td><td>"Your turn: enter the code from your phone." [Show me]. Dax carries on by itself afterwards.</td></tr>
+<tr><td>Your computer is locked or asleep</td><td>"This computer is locked, so Dax couldn't use the screen." [Keep awake while bots work]</td></tr>
+<tr><td>Screen control isn't allowed yet</td><td>"Dax couldn't use the screen: allow screen control." [Allow screen control]. The button opens the right system page after the job, never in the middle.</td></tr>
+<tr><td>Chrome turned the Murage extension off after an update</td><td>"Your browser's Murage extension is turned off." [Reconnect]</td></tr>
+<tr><td>A file is downloaded in your browser</td><td>"Saved menu.pdf to Dax's folder."</td></tr>
+<tr><td>Two bots want the same site</td><td>Each has its own tab group. The second waits: "Waiting for Mia to finish on shop.example."</td></tr>
+<tr><td>Settings</td><td>"Sites Dax used in your browser" for the last 30 days, each with a Never switch. No new questions.</td></tr>
+</table>
+</div></body></html>

@@ -21,7 +21,7 @@ export function wiring(names: string[], globals: Record<string, unknown> = {}) {
   }).join('\n');
   const js = ts.transpileModule(`${bodies}\n;globalThis.result={${names.join(',')}};`, { compilerOptions: { target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.None } }).outputText;
   const context = vm.createContext({ console, Date, Map, Set, Object, JSON, Promise, URL, automaticSettlement, autoAnsweredAsks: new Set<string>(),
-    internalTurnOwners: new Map(), readApproval: () => undefined, setRuntimeCredentialRoot, randomUUID, realpathSync,
+    internalTurnOwners: new Map(), decisionProvenance: new Map(), readApproval: () => undefined, setRuntimeCredentialRoot, randomUUID, realpathSync,
     shellSessions: new ShellSessionRegistry(),
     // The card-attention writer (approval-attention.ts) is a dependency too; a test that reaches it injects its own.
     approvalAttention: { scopeFor: () => undefined, scopeOf: () => undefined, holderOf: () => undefined, register: () => "moved", present: () => "moved", ask: () => "moved", settle: () => "moved", settleRequest: () => {},
@@ -45,13 +45,14 @@ export function wiringCallArg(callee: string, firstArg: string, globals: Record<
   let body: string | undefined;
   function visit(node: ts.Node) {
     if (ts.isCallExpression(node) && node.expression.getText(ast) === callee) {
-      if (callee === 'installProducerBindings') {
+      if (callee === 'installProducerBindings' || callee === 'wireAppChildGuard') {
         const object = node.arguments[0];
         if (ts.isObjectLiteralExpression(object)) {
           const property = object.properties.find(p => p.name?.getText(ast) === firstArg);
           if (property && ts.isPropertyAssignment(property)) body = property.initializer.getText(ast);
         }
-      } else if (ts.isStringLiteral(node.arguments[0]) && node.arguments[0].text === firstArg) body = node.arguments[1].getText(ast);
+      } else if (/^\d+$/.test(firstArg)) body = node.arguments[Number(firstArg)]?.getText(ast);
+      else if (ts.isStringLiteral(node.arguments[0]) && node.arguments[0].text === firstArg) body = node.arguments[1].getText(ast);
     }
     ts.forEachChild(node, visit);
   }

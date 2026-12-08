@@ -105,7 +105,7 @@ describe("a conversation deletion with the gate wired as the server does", () =>
     const db = new DatabaseSync(join(data, "messages.db"));
     openDatabases.push(db);
     const deletions = new ConversationDeletions({
-      dataDir: data, database: () => db, retryDelaysMs: [],
+      dataDir: data, database: () => db,
       pauseBackgroundRuns: async (engines) => (await gate.pause(engines, 20, 2_000)).release,
     });
     const out = await runConversationDeletion(deletions, { threadIds: [THREAD], engineHomes: fx.homes }, () => true);
@@ -138,7 +138,7 @@ describe("a conversation deletion with the gate wired as the server does", () =>
     const data = join(fx.root, "data");
     const db = new DatabaseSync(join(data, "messages.db"));
     openDatabases.push(db);
-    const deletions = new ConversationDeletions({ dataDir: data, database: () => db, retryDelaysMs: [] });
+    const deletions = new ConversationDeletions({ dataDir: data, database: () => db });
     const out = await runConversationDeletion(deletions, { threadIds: [THREAD], engineHomes: fx.homes }, () => true);
     expect(out.report.failed.length).toBeGreaterThan(0);
     expect(deletions.pending()).toHaveLength(1);
@@ -167,7 +167,7 @@ describe("a conversation deletion with the session hold wired as the server does
     openDatabases.push(db);
     const order: string[] = [];
     const deletions = new ConversationDeletions({
-      dataDir: data, database: () => db, retryDelaysMs: [],
+      dataDir: data, database: () => db,
       holdHomes: (homes) => { order.push("hold"); return hold(homes, order); },
     });
     const out = await runConversationDeletion(deletions, { threadIds: [THREAD], engineHomes: fx.homes }, () => true);

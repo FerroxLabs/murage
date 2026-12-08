@@ -75,6 +75,13 @@ describe("PhoneAuthorities", () => {
     expect(a.live("g1")).toBeNull();
     expect(a.live("g2")).not.toBeNull();
   });
+  it("a beside grant (held own-write phone job) keeps the turn's grant, and revokeThread ends both (q1025-askcardport r15)", () => {
+    const a = new PhoneAuthorities();
+    a.mint(base); a.mint({ ...base, generation: "own-apply-h1" }, { beside: true });
+    expect([a.live("g1")?.generation, a.live("own-apply-h1")?.generation, a.heldByThread("t1")?.generation]).toEqual(["g1", "own-apply-h1", "g1"]);
+    a.revokeThread("t1");
+    expect([a.live("g1"), a.live("own-apply-h1")]).toEqual([null, null]);
+  });
   it("revokeBot ends all of that bot's", () => {
     const a = new PhoneAuthorities();
     a.mint(base); a.mint({ ...base, threadId: "t2", generation: "g2" }); a.mint({ ...base, threadId: "t3", generation: "g3", botId: "b2" });

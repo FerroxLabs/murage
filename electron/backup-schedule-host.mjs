@@ -830,7 +830,12 @@ export function createBackupScheduleHost(host) {
       // As in setUpBackups: a status read while still preparing reports pending:true.
       return publicStatus();
     },
-    async configure(expectedRevision,input){
+    /** HB: the committed schedule changes after this revision, newest last. Read from the coordinator's own state, so a change whose reply was lost is still listed. */
+    changeLog(afterRevision){if(!Number.isSafeInteger(afterRevision)||afterRevision<0)throw Error("INVALID_BACKUP_REQUEST");return coordinator.changeReceipts().filter(r=>r.revision>afterRevision);},
+    async configure(expectedRevision,input,changeId){
+      // A change the coordinator already committed is answered from its receipt before anything else runs: no consent record is rewritten and no first-run
+      // row recorded from a retried (possibly stale) input.
+      if(changeId!==undefined&&coordinator.changeReceipts().some(r=>r.changeId===changeId)){coordinator.configure(expectedRevision,input&&typeof input==="object"&&!Array.isArray(input)?(({allowIdleRestart,allowClosedApp,...rest})=>rest)(input):input,changeId);return publicStatus();}
       if(running)throw Error("BACKUP_BUSY");if(!input||typeof input!=="object"||Array.isArray(input))throw Error("INVALID_BACKUP_SCHEDULE");
       running=true;try{
       const {allowIdleRestart,allowClosedApp,...schedule}=input;
@@ -841,7 +846,7 @@ export function createBackupScheduleHost(host) {
       if(schedule.enabled&&schedule.closedApp===true){await assertClosedAllowed();if(allowClosedApp!==true)throw Error("BACKUP_CLOSED_CONSENT_REQUIRED");}
       if(schedule.enabled){const b=await read();if(!b||allowIdleRestart!==true||schedule.installationRef!==b.installationRef||schedule.destinationRef!==b.destinationRef||schedule.recoveryRef!==b.recoveryRef)throw Error("BACKUP_SCHEDULE_CONSENT_REQUIRED");await host.writeProtected(BACKUP_SCHEDULE_BINDINGS_KEY,JSON.stringify({...b,allowIdleRestart:true,allowClosedApp:schedule.closedApp===true}));}
       const wasEnabled=coordinator.status().enabled;
-      coordinator.configure(expectedRevision,schedule);
+      coordinator.configure(expectedRevision,schedule,changeId);
       // Turning daily backups off is the person's own choice: it also ends a
       // first run that has no recorded ending yet, as "backups off".
       if(wasEnabled&&!schedule.enabled&&!firstRunRecord()){try{coordinator.recordFirstRun?.({state:"off"});}catch{/* the harness re-derives from the schedule */}}

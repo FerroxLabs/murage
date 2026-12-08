@@ -45,3 +45,15 @@ export function bestOfMs(work: () => unknown, runs = 5): number {
   }
   return best;
 }
+
+/**
+ * The one hosted-runner rule for a wall-clock budget (MAIN-RULING q1025-nightlyfix4 :14418, from msearch-r6's (B) switch): GitHub-hosted
+ * runners share their cores and disk, so a per-OS slice, hold or stall limit measured for dedicated hardware is recorded there, not enforced
+ * (2e0308598f nightly 47120629316: r8 slice 106.2 ms against 50 on hosted Ubuntu, with the code under it unchanged since FINAL2). Dedicated
+ * and local runs enforce it. Only the budget goes through here: every other assertion of a test runs on every runner, and a linear-cost
+ * guard (fastestOfMs over a hostile input) keeps enforcing, since per-push CI on hosted runners is the only place it runs.
+ */
+export function enforceBudget(recorded: string, enforce: () => void): void {
+  if (process.env.RUNNER_ENVIRONMENT === "github-hosted") { console.log(`PERF RECORDED (hosted runner, not enforced): ${recorded}`); return; }
+  enforce();
+}

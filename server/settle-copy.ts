@@ -1,4 +1,4 @@
-import * as messageSearch from "./message-search-index.ts";
+import { SEARCH_FILES } from "./search-removal.ts";
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
@@ -28,9 +28,7 @@ export const RETIRED_SEARCH_OBJECTS: readonly string[] = Object.freeze(RETIRED_S
 /** Caller must hold the stopped installation's exclusive lease (or have joined every writer).
  * Sidecars go first so retry after interruption cannot replay a stale WAL onto a fresh file. */
 export function removeMessageSearchFiles(dataDir: string): void {
-  // B1 supplies SEARCH_FILES. The fallback keeps this disjoint lifecycle commit verifiable on b4dc27ea9.
-  const files = "SEARCH_FILES" in messageSearch ? messageSearch.SEARCH_FILES as readonly string[] : ["search.db", "search.db-wal", "search.db-shm"];
-  for (const name of [...files.slice(1), files[0]]) rmSync(join(dataDir, name), { force: true });
+  for (const name of SEARCH_FILES) rmSync(join(dataDir, name), { force: true });
 }
 
 /** Offline cleanup route for inert retired indexes. Never call on the serving connection. */

@@ -1,22 +1,19 @@
-import { eligibleViewPage, lexicalViewPage, pendingViewPage, RecallWorkBudget } from './recall-view-index.ts';
+import { eligibleViewPage, lexicalViewPage, RecallWorkBudget } from './recall-view-index.ts';
 import { scopeSetOf, scopeSetWire } from './oneindex.ts';
 import { readMemoryEvolutionPolicy, type MemoryEvolutionPolicy } from "./evolution-policy.ts";
 import { database } from "../database.ts";
-import { noteSemanticCapacityHit } from "./model-adoption.ts";
+import { noteSemanticCapacityHit, noteTurnRecallHealth } from "./model-adoption.ts";
 import { assertMemoryAccess, inMemoryAccessPass, memoryAccessIsOwnerAudience, memoryAccessNotOwnerAudience, type MemoryAccess } from "./policy.ts";
-import { authorityStamp } from "./authority-epoch.ts";
-import { denyGeneration } from "./deny-read.ts";
-import { learningDeletionEpoch } from "./deny.ts";
-import { plausiblyReadable, readableMemoryRecord, withReaderRule } from "./readable.ts";
+import { plausiblyReadable, readableMemoryRecord, withReaderRule, writetimeWithheldRecords } from "./readable.ts";
 import { isLineageLimit } from "./replay-lineage.ts";
-import type { LineageAllowance } from "./lineage-allowance.ts";
+import { LineageAllowance, TURN_LINEAGE_NODES } from "./lineage-allowance.ts";
 import type { IndexHit } from "./index.ts";
 import { byScore, compareRefs } from "./ref-order.ts";
 import { createHash } from "node:crypto";
 import { MemoryQueryCache } from "./cache.ts";
 import { selectMemoryEvidence } from "./relevance.ts";
-import { keywordMemoryHits, recentMemoryHitsSliced } from "./recent.ts";
-import { lexicalPage, lexicalPageSliced, ownerIndexHandle, memoryIndexReaderState, RECALL_FIRST_PAGE, vectorlessAmong } from "./index-reader.ts";
+import { keywordMemoryHits, OWNER_SAVE_EXTRA, pendingMemoryHitsSliced, pendingOwnerSaves, recentMemoryHitsSliced } from "./recent.ts";
+import { lexicalPage, lexicalPageSliced, ownerIndexHandle, memoryIndexReaderDiag, memoryIndexReaderState, RECALL_FIRST_PAGE, vectorlessAmong } from "./index-reader.ts";
 import { causeOf, logSwallowed } from "./worker-log.ts";
 import { rateLimited } from "../observe.ts";
 import { noteRecallMode } from "./recall-budget.ts";
@@ -24,27 +21,31 @@ import { recordMemoryRetrieval } from "./health.ts";
 import { noteMemorySearch } from "./turn-stats.ts";
 const queryCache=new MemoryQueryCache<MemorySearchResult>();
 
-import { SEARCH_LIST_DEPTH, type MemorySearchInput, type MemorySearchResult, type RankedRef } from "./worker-protocol.ts";
+import { SEARCH_LIST_DEPTH, VECTOR_LIST_DEPTH, type MemorySearchInput, type MemorySearchResult, type RankedRef } from "./worker-protocol.ts";
 import { openMemoryCursor, sealMemoryCursor } from "./cursor.ts";
 import { maskFinancialIdentifiers } from "../../shared/financial-ids.ts";
+import { maskStoredAttachmentTags } from "./stored-attachment-mask.ts";
+import { RECALL_WAIT_MS, recallWorkClock } from "./recall-budget.ts";
 export { CURRENT_MEMORY } from "./eligibility.ts";
 /** Who is waiting: the recall a turn makes before it starts ("turn"), or a bot's own memory_search call ("tool"). */
 export type RecallCaller="turn"|"tool";
-/** What a turn waits for recall. The worker is told when it ends. */
-export const SEARCH_BUDGET_MS=500;
-/** With the words already read in this process, the helper's embedding and vectors get this long; a miss means words only. */
-export const SEMANTIC_CUTOFF_MS=150;
-/** Past this much total time hydration stops and what is read so far is returned, flagged degraded. */
-const HYDRATION_LIMIT_MS=SEARCH_BUDGET_MS*2;
-/** A bot's explicit memory_search: the bot is already waiting for its tool result, so the helper gets 2.5 s, five times a
- * turn's budget, enough to ride out the 0.4-0.9 s (p90) event-loop stalls measured while memory work runs (perf102). The
- * memory proxy gives up at 5 s (memory-proxy.ts), so hydration stops at 3.5 s and leaves 1.5 s for the reply to travel. */
-export const TOOL_SEARCH_BUDGET_MS=2500;
+/** memremove-b R4 (MAIN-RULING simplify, memint-5 H4): one set of deadlines for every search, a turn's recall and a bot's memory_search
+ * alike (the separate 500 ms / 150 ms turn tier is deleted), so the meaning search answers inside the same reply. The helper gets 2 s,
+ * enough to ride out the 0.4-0.9 s (p90) event-loop stalls measured while memory work runs (perf102). The memory proxy gives up at 5 s
+ * (memory-proxy.ts); hydration stops before the turn's recall wait ends (HYDRATION_LIMIT_MS). The worker is told when it ends. */
+/** FABLE d9e9c11bde H3: 2 s, so a helper that is deaf to its deadline still leaves the keyword fallback 500 ms of the one hydration limit
+ * (HYDRATION_LIMIT_MS below), all inside the turn's recall wait. */
+export const TOOL_SEARCH_BUDGET_MS=2000;
 /** With the words in hand a tool search still gives the meaning search this long: a healthy helper answers in 0.1-0.3 s. */
 export const TOOL_SEMANTIC_CUTOFF_MS=1000;
-const TOOL_HYDRATION_LIMIT_MS=3500;
+/** memremove-b (FABLE d9e9c11bde H3): hydration ends this long before the turn stops waiting for its recall, so the bundle is built in time. */
+const RECALL_FRAME_RESERVE_MS=400;
+/** The one hydration limit, for a turn and a tool alike: it ends before the turn's recall wait (recall-budget.ts RECALL_WAIT_MS) runs out,
+ * so a long search answers what it has read, flagged partial, and the turn never drops the whole recall. A tool call keeps 2.4 s of the
+ * memory proxy's 5 s for its reply. */
+const HYDRATION_LIMIT_MS=RECALL_WAIT_MS-RECALL_FRAME_RESERVE_MS;
 /** The hydration limit of a search for this caller: the time budget of the search's own lineage allowance (LineageAllowance.search). */
-export function recallHydrationLimitMs(caller:RecallCaller):number{return caller==="tool"?TOOL_HYDRATION_LIMIT_MS:HYDRATION_LIMIT_MS;}
+export function recallHydrationLimitMs(_caller:RecallCaller):number{return HYDRATION_LIMIT_MS;}
 /** Of the hydration limit, what the keyword fallback leaves for checking the hits it found. */
 const KEYWORD_HYDRATION_RESERVE_MS=100;
 /** Every recall that comes back degraded says why, once a minute per caller and cause: codes and counts only, never memory text. */
@@ -56,39 +57,49 @@ export function noteRecallDegraded(caller:RecallCaller,cause:string,detail:{hits
 const PARTIAL_NOTE="Partial results: the full memory search did not finish in time, so these come from a keyword search. Try a shorter or different query if what you need is missing.";
 /** What a bot reads when the words of its query are so common that only the newest matches were read (tool results only). */
 const BOUNDED_NOTE="These are the newest matches for common words, not every match. Add a more specific word to reach older notes.";
+/** The most the owner's own pending saves may bring an answer to, in bytes of its hits: under the 32,768 a tool answer may be (routes.ts
+ * bounded), so an added save never turns an answer that fitted into MEMORY_RESPONSE_LIMIT. A save that does not fit is left out. */
+const OWNER_SAVE_ANSWER_BYTES=28_000;
+/** The nodes ONE record's read may spend in the owner's own turn (searchMemory ownerRead): the whole of a turn's allowance for each record,
+ * with no clock, so no read is refused for what an earlier one spent. */
+const OWNER_READ_NODES=TURN_LINEAGE_NODES;
 const UNAVAILABLE_NOTE="Memory search could not run just now, and nothing was found by keyword either. Say that memory could not be searched, not that nothing was recorded.";
 /** What the helper measured about a search. For the process (tests, benchmarks, logs) only: it is shaped by records the reader
  * may not read, so it is never part of an answer. */
 export interface SearchTelemetry { vectorRows:number; workerPeakRssBytes?:number; profile?:unknown; timings?:unknown; service?:{cacheHit:boolean;preparationMs:number;bridgeMs:number;hydrationMs:number} }
 export interface MemorySearchBridge {
   search(input:MemorySearchInput,signal:AbortSignal):Promise<MemorySearchResult>;
+  /** True when a search asked now would start the helper, which blocks this process's index reader until it is ready (worker-controller.ts spawn). */
+  coldStart?():boolean;
   completedSource?(jobId:string):void;
 }
 /** Forget every cached helper answer (tests that compare two indexes must not compare one cached answer with itself). */
 export function clearMemorySearchCache():void{queryCache.clear();}
 /** One synchronous slice of authorization lasts about this long; the event loop runs between slices. */
 let AUTHORIZE_SLICE_MS=8;
+/** A run of authorization steps that read nothing in slices (every candidate settled by the batched statements) releases the event loop once it
+ * has been held this long. Its own figure: the tests' slice of 0 sets how many records one slice reads, not how often steps release. */
+const AUTHORIZE_STEP_MS=8;
 /** Tests only: a slice of 0 reads one record per turn, so a test can move the data between two reads. */
 export function setAuthorizeSliceMsForTest(ms:number):void{AUTHORIZE_SLICE_MS=ms;}
-/** Records one step of a walk past a stopped scan, or over pending projections, reads in a batch. */
+/** Records one step of a walk past a stopped scan reads in a batch. */
 const ELIGIBLE_PAGE=256;
-const PENDING_PAGE=256;
 /** Readable recent matches the fallback needs before it stops reading further ones. */
 const RECENT_READABLE=20;
-/** How often a search whose data moved under it reads its accepted records again before it answers nothing. */
-const REVALIDATION_ROUNDS=3;
 const yieldTurn=()=>new Promise<void>(resolve=>setImmediate(resolve));
-export async function searchMemory(query:string,access:MemoryAccess,bridge:MemorySearchBridge,given:{workBudget?:RecallWorkBudget;allowance:LineageAllowance;limit?:number;historical?:boolean;cursor?:string;signal?:AbortSignal;profile?:boolean;lexical?:((...args:Parameters<typeof lexicalPage>)=>ReturnType<typeof lexicalPage>|Promise<ReturnType<typeof lexicalPage>>)|null;evolutionPolicy?:MemoryEvolutionPolicy;withheldMessage?:(threadId:string,messageId:string,allowance:LineageAllowance,verdict?:{checking?:boolean})=>boolean;caller?:RecallCaller;telemetry?:(facts:SearchTelemetry)=>void;
+export async function searchMemory(query:string,access:MemoryAccess,bridge:MemorySearchBridge,given:{workBudget?:RecallWorkBudget;allowance:LineageAllowance;limit?:number;historical?:boolean;cursor?:string;signal?:AbortSignal;profile?:boolean;lexical?:((...args:Parameters<typeof lexicalPage>)=>ReturnType<typeof lexicalPage>|Promise<ReturnType<typeof lexicalPage>>)|null;evolutionPolicy?:MemoryEvolutionPolicy;withheldMessage?:(threadId:string,messageId:string,allowance:LineageAllowance,verdict?:{checking?:boolean})=>boolean;caller?:RecallCaller;telemetry?:(facts:SearchTelemetry)=>void;/** The caller's own cut on what may be answered (a time window): applied before the limit counts a record, so a record the cut drops never takes the slot of one ranked below it. */keep?:(hit:{id:string;version:number;recordedAt:number})=>boolean;
   /** The search is made for the owner's OWN direct turn (bundle.ts passes its own flag): candidates are read by the durable deny rows alone
-   *  (readable.ts MemoryReadOptions.ownerTurn). A bot's own tool search (routes.ts) never sets it. */
+   *  (readable.ts MemoryReadOptions.ownerTurn). A bot's own tool search (routes.ts) sets it only in the owner's own typed turn (MAIN-RULING memory G/H, index.ts ownerDirectLine). */
   ownerTurn?:boolean}){
   // the reader's transcript rule, defaulted for a reader whose audience is not the owner (readable.ts withReaderRule)
   const options=withReaderRule(access,given);
   const serviceStarted=performance.now();
   const caller:RecallCaller=options.caller??"turn";
-  const budgetMs=caller==="tool"?TOOL_SEARCH_BUDGET_MS:SEARCH_BUDGET_MS;
-  const semanticCutoffMs=caller==="tool"?TOOL_SEMANTIC_CUTOFF_MS:SEMANTIC_CUTOFF_MS;
-  const hydrationLimitMs=caller==="tool"?TOOL_HYDRATION_LIMIT_MS:HYDRATION_LIMIT_MS;
+  const budgetMs=TOOL_SEARCH_BUDGET_MS;
+  const semanticCutoffMs=TOOL_SEMANTIC_CUTOFF_MS;
+  const hydrationLimitMs=recallHydrationLimitMs(caller);
+  // q1025-recall-owner: the owner turn's hydration limit is read on recall's own work from here (overTime below)
+  const ownerClock=caller==="turn"&&options.ownerTurn===true?recallWorkClock(hydrationLimitMs):null;
   // The budget starts here, before the synchronous preparation below, and the
   // worker is handed the same deadline.
   const deadlineAt=Date.now()+budgetMs;
@@ -108,25 +119,34 @@ export async function searchMemory(query:string,access:MemoryAccess,bridge:Memor
   const cached=queryCache.get(cacheKey);
   const bridgeStarted=performance.now();
   // The helper (embedding and vectors) is asked first so it works while this process reads the words; the words never wait for it.
-  // With the words in hand the helper gets only SEMANTIC_CUTOFF_MS from the start of the search; a miss means words only. If the
+  // With the words in hand the helper gets TOOL_SEMANTIC_CUTOFF_MS from the start of the search; a miss means words only. If the
   // index cannot be read the helper keeps the whole budget.
   const helperAbort=new AbortController();
   const helperSignal=AbortSignal.any([signal,helperAbort.signal]);
-  const helper=cached?null:(()=>{
+  const askHelper=()=>{const asked=cached?null:(()=>{
     try{return withinDeadline(bridge.search({query,scopeIds:[],view:access.view,...scopeSetOf(access.view)?{scopeSet:scopeSetWire(access.view)}:{},reader:{botId:access.botId,threadId:access.threadId,humanPrincipal:access.humanPrincipal,notOwnerAudience:memoryAccessNotOwnerAudience(access)},policyRevision:access.policyRevision,deletionEpoch:access.deletionEpoch,historical:options.historical??false,cursor:rawCursor,limit,semantic:true,deadlineAt,...options.profile?{profile:true}:{}},helperSignal),helperSignal);}
     catch(error){return Promise.reject(error);}
-  })();
-  helper?.catch(()=>{});
+  })();asked?.catch(()=>{});return asked;};
   // The word list leaves out, inside the index query and before any limit, the records no reader can read (state, forgotten,
   // evidence withdrawn, outside the reader's scopes), and stops at the search's own deadline with a page flagged partial
   // (msearch review round 6). Reader-specific refusals are still decided record by record below.
   const lexicalSource=options.lexical===null?null:((q:string,_scopes:readonly string[],limit:number,offset=0)=>
     options.lexical ? options.lexical(q,[],limit,offset) : scopeSetOf(access.view) ? sharedPage(q,access,limit,offset,options.historical??false,deadlineAt,signal)
       : lexicalViewPage(database(),q,access.view,limit,offset,scanBudget,!(options.historical??false),options.historical??false));
+  // q1024-recallhydra (SEANLOGS-1024 row 9; memgate rig: every empty-by-limit turn recall logged index=blocked): asking a helper that is not
+  // running starts it, and the start blocks the index reader at once, so the word read found no index and the turn fell back to the
+  // bounded scan of the newest records (empty on a large store). Then the words are read first and the helper is asked right after; a cold
+  // helper cannot answer inside the semantic cutoff anyway. A running helper is still asked first.
+  const wordsFirst=lexicalSource!==null&&bridge.coldStart?.()===true;
+  let helper=wordsFirst?null:askHelper();
   assertMemoryAccess(access);
   ownerIndexHandle();
   const direct=lexicalSource?await lexicalSource(query,[],RECALL_FIRST_PAGE):null;
+  if(wordsFirst)helper=askHelper();
   const lexicalReady=direct!==null;
+  // MAIN DESIGN RULING 2026-11-28 (BM25 primary): the word index's own ranked list IS the answer. When it answered (lexicalReady), only its
+  // own cut (the scan stopped at its deadline, or one of its hits could not be checked) marks the answer; the meaning search and the scan of
+  // what is not indexed yet are add-ons that can add hits and can never remove one or mark the answer partial, missed or incomplete.
   // The word scan reached its deadline: what it ranked is the best of what it read, and the answer says so.
   let scanCut=Boolean(direct?.partial)||Date.now()>=deadlineAt;
   // The words were common and only the newest matches were read: the answer is honest about it (coverage, and a note to tools).
@@ -138,9 +158,6 @@ export async function searchMemory(query:string,access:MemoryAccess,bridge:Memor
   // because the words were already in hand.
   let helperCause:string|undefined;
   let keyword:IndexHit[]=[];
-  // The helper's index was readable and it did not answer: whether anything the reader may read is still waiting for the
-  // word index is worked out below, from the reader's own scopes and after authorization.
-  let pendingScan=false;
   try{result=cached??await helper!;
     // The scan stopped at its budget with records left: the owner is told (memory status semantic.capacityHitAt).
     if(result.resumeAfter!==undefined)noteSemanticCapacityHit();}
@@ -158,15 +175,28 @@ export async function searchMemory(query:string,access:MemoryAccess,bridge:Memor
       }
     }
     result=lexicalReady
-      ?(pendingScan=true,{hits:[] as IndexHit[],vectorRows:0,degradedReason:"semantic-skipped",coverageComplete:true})
+      ?{hits:[] as IndexHit[],vectorRows:0,degradedReason:"semantic-skipped",coverageComplete:true}
       :{hits:keyword,vectorRows:0,degradedReason:"MEMORY_RECALL_UNAVAILABLE",coverageComplete:false};
   }
   finally{if(cutoff)clearTimeout(cutoff);}
   if(helperAnswered&&(!lexicalReady||result.vectorRows>0)&&["missing","unreadable"].includes(memoryIndexReaderState()))result={...result,coverageComplete:false};
   const bridgeDone=performance.now();
   assertMemoryAccess(access);
-  const recentScan=options.historical?{hits:[],complete:true}:await recentMemoryHitsSliced(query,access,{workBudget:scanBudget,deadlineAt:serviceStarted+hydrationLimitMs-KEYWORD_HYDRATION_RESERVE_MS,...options.signal?{signal:options.signal}:{}});
-  const recent=recentScan.hits;
+  // What the word index has not indexed yet: the newest-first window first, as before (it also reads a record no receipt names yet). On a large
+  // store it never finishes; then (MAIN-RULING memint-3 (4)) the reader's pending projections are read to their end with what is left (bounded by
+  // the backlog, not by the store), and a walk that finishes stands for the window. One that cannot finish leaves the answer cut, as before.
+  const unindexed={workBudget:scanBudget,deadlineAt:serviceStarted+hydrationLimitMs-KEYWORD_HYDRATION_RESERVE_MS,...options.signal?{signal:options.signal}:{}};
+  const scanUnindexed=async()=>{
+    const windowScan=options.historical?{hits:[],complete:true}:await recentMemoryHitsSliced(query,access,unindexed);
+    const pendingWalk=windowScan.complete?null:await pendingMemoryHitsSliced(query,access,unindexed);
+    const recentScan=pendingWalk?.complete?{hits:[...new Map([...windowScan.hits,...pendingWalk.hits].map(hit=>[`${hit.id}:${hit.version}`,hit])).values()].sort(byScore),complete:true}:windowScan;
+    return {recentScan,pendingWalk};
+  };
+  // q1024-recallhydra (SEANLOGS-1024 row 9): with the word index answering, this scan is an add-on, so it runs AFTER the word list's hits are
+  // read (rankLists). Run here, on a store larger than its newest-first window it walked to its deadline (the hydration limit less 100 ms) one
+  // page per turn of the event loop, and with the loop held by other work the word hits were reached past the limit: an empty recall. Without
+  // the word index it stands in for the word list and runs first, as before.
+  let unindexedScan=lexicalReady?null:await scanUnindexed();
   // Authorization comes first, and everything a reader can observe is computed from what it may read. Every candidate, on
   // every path (helper, word index, recent, keyword fallback, historical), is read through readableMemoryRecord
   // (readable.ts): the same function memory_get and bundle hydration call, so search returns a version only when memory_get
@@ -175,86 +205,99 @@ export async function searchMemory(query:string,access:MemoryAccess,bridge:Memor
   //
   // Authorization never holds the event loop (msearch review round 5): the candidates of one step are narrowed by ONE
   // batched statement that spares the certain refusals (plausiblyReadable), the rest are read in slices of AUTHORIZE_SLICE_MS
-  // with the loop released between slices, and when the data, the policy or the deletion epoch moved while the loop was
-  // released, every record already accepted is read again before anything is answered.
+  // with the loop released between slices. What is answered is read once more, synchronously, just before the answer is built
+  // (q1024-memsearch D), so whatever moved while the loop was released is judged on what stands now.
   let partial=false;
-  // q1023-leftout: a record the search FOUND was left out because its own check could not finish (not known now: a revoke walk still
-  // pending, or the read's allowance) or because the results would not hold still. Unlike a time or scan cut, something found is missing.
-  let foundUnchecked=false;
   // Hydration stops at the limit for every caller and returns what it has, flagged partial. No candidate is exempt: a
   // search that starts late (a stalled event loop) answers partial or empty, inside the proxy's wait (P1, msearch review).
   const mode=options.historical?"historical" as const:"current" as const;
   const readOptions={workBudget,allowance:options.allowance,mode,agent:true,discovery:true,...options.withheldMessage?{withheldMessage:options.withheldMessage}:{},...options.ownerTurn===true?{ownerTurn:true}:{}};
   const keyOf=(ref:{id:string;version:number})=>`${ref.id}:${ref.version}`;
   const checked=new Map<string,{ref:{id:string;version:number};value:Readable|null}>();
+  // While the add-ons of a ranked word list are read (rankLists), their reads draw on forks of the allowance and the byte budget that leave the
+  // final read of every hit its room (ASTRA :10110): an add-on that cannot afford its read is cut like any other read the allowance refuses.
+  let addOn:{allowance:LineageAllowance;workBudget:RecallWorkBudget}|null=null;
+  let limitRun=0;
+  // MAIN-RULING 2026-11-29T00:45:02Z (1), local-memory-budget: in the owner's own turn no request allowance and no byte budget stands between
+  // a found hit and the answer. Each of its reads is paid from an allowance and a byte budget of its own, so none is refused for what the
+  // reads before it spent; the hydration time limit still ends the search with what it has. Every other reader keeps the request's caps.
+  const ownerRead=options.ownerTurn===true&&memoryAccessIsOwnerAudience(access);
   const hydrate=(ref:{id:string;version:number}):Readable|null=>{
     let read:ReturnType<typeof readableMemoryRecord>;
-    // a read the allowance could not finish is left out for now, and the answer says it is partial
-    try{read=readableMemoryRecord(ref.id,ref.version,access,readOptions);}
-    catch(error){if(isLineageLimit(error)){partial=true;foundUnchecked=true;return null;}throw error;}
+    // MAIN-RULING 2026-11-28T17:46:44Z (2): a record whose own check cannot finish now (a revoke walk still pending, or its read's allowance:
+    // readable.ts MEMORY_REPLAY_LIMIT) is left out, fail closed for that record only. It never marks the answer partial, missed or unproven.
+    try{read=readableMemoryRecord(ref.id,ref.version,access,ownerRead?{...readOptions,allowance:LineageAllowance.tool(OWNER_READ_NODES),workBudget:new RecallWorkBudget()}:addOn?{...readOptions,allowance:addOn.allowance,workBudget:addOn.workBudget}:readOptions);}
+    catch(error){
+      if(!isLineageLimit(error))throw error;
+      // the owner's own turn: what is left is a record whose own check is not known now (a revoke walk in flight), never a spent request
+      if(ownerRead)return null;
+      // ASTRA :10391: one record's limit stays left out (the ruling). A request whose allowance or byte budget is spent (or a second allowance refusal in a row with no read finishing
+      // in between) is not one record: every later read refuses the same way, so the answer is cut (partial), never full-looking.
+      const spent=options.allowance.spentOut()||workBudget.byteRemaining<4096||workBudget.remaining<=0;
+      if(spent||++limitRun>=2&&options.allowance.hit)partial=true;
+      return null;
+    }
+    limitRun=0;
     if(typeof read==="string")return null;
     const record=read.row;
-    // masked at read like the bundle (bundle.ts hydrateInPass): an unscrubbed 1.0.3 row never hands a recall its digits
-    return {text:maskFinancialIdentifiers(String(record.text)),scopeId:String(record.scope_id),assertion:String(record.assertion),state:String(record.state),pinned:record.owner_pinned===1,...read.sourceOutcome?{sourceOutcome:read.sourceOutcome}:{},
+    // masked at read like the bundle (bundle.ts hydrateInPass): an unscrubbed 1.0.3 row never hands a recall its digits, nor a stored attachment path
+    return {text:maskStoredAttachmentTags(maskFinancialIdentifiers(String(record.text))),scopeId:String(record.scope_id),assertion:String(record.assertion),state:String(record.state),pinned:record.owner_pinned===1,...read.sourceOutcome?{sourceOutcome:read.sourceOutcome}:{},
       validFrom:Number(record.valid_from),validTo:record.valid_to===null?null:Number(record.valid_to),recordedAt:Number(record.created_at),
       evidence:read.evidence.map((handle,n)=>({...handle,occurredAt:read.occurredAt[n]}))};
   };
-  const overTime=()=>performance.now()-serviceStarted>hydrationLimitMs;
-  // A reader whose audience is not the owner is also judged on the lines its records rest on (disclosures.ts readerWithheldMessage), and
-  // a receipt revoke or a marker commit can withhold one without moving data, policy or epoch: its stamp carries the authority stamp
-  // (undefined counts as moved) and the deny generation too. The owner follows content withdrawals, including scoped thread
-  // deletion, but an audience-only receipt flip must not discard the owner's accepted words or exhaust its hydration budget.
+  // q1025-recall-owner (SIMPLIFY row 6, MAIN-RULING local-memory-budget; FABLE/OPUS 8f91efc996 H1): an owner turn's hydration limit counts
+  // recall's OWN work (recall-budget.ts recallWorkClock, the same steps the turn's recall wait charges), not the wall clock, which also runs
+  // while the thread is held by other work (Sean's log: 115 empty recalls at ~1 s, index=ready). A held thread no longer costs the owner a hit
+  // already found; a slow read on a free thread still stops at the limit, inside the wait, and answers partial. The owner's own work is every
+  // turn bundle.ts flags ownerTurn (index.ts ownerMayKeepPending: the typed line and the owner's routines, card continuations and delegation
+  // runs), all waited for by withRecallBudget; its clock starts with the search (ownerClock above). A tool call (the memory proxy gives up at
+  // 5 s on the wall clock), a room and a guest keep the wall-clock limit, and the store scans above keep their deadlines.
+  const overTime=()=>ownerClock?ownerClock.over():performance.now()-serviceStarted>hydrationLimitMs;
+  // A reader whose audience is not the owner is also judged on the lines its records rest on (disclosures.ts readerWithheldMessage):
+  // the final synchronous read of what is answered applies that judgement as it stands at answer time, receipt revokes and marker
+  // commits included.
   const audienceReader=!memoryAccessIsOwnerAudience(access);
-  let unstamped=0;
-  const revisionStamp=()=>{const meta=database().prepare("SELECT data_revision,policy_revision,deletion_epoch FROM memory_meta WHERE id=1").get()!;const base=`${meta.data_revision}:${meta.policy_revision}:${meta.deletion_epoch}`;if(!audienceReader)return `${base}|${learningDeletionEpoch(database())}`;const authority=authorityStamp();const generation=denyGeneration(database());return `${base}|${authority===undefined||generation<0?`moved-${++unstamped}`:`${authority}|${generation}`}`;};
-  let stampAtAccept:string|null=null;
-  let revalidationCut=false;
+  // q1024-memsearch-fable2 (OPUS 132d9ce777 High): one clock for every step of authorization. A step whose candidates are all settled by the
+  // batched statements reads nothing in slices, so the steps themselves are sliced: once the loop has been held for AUTHORIZE_STEP_MS it is
+  // released before the next step goes on, however many refused records the ranked list puts ahead of the readable ones.
+  // The search's start and its first word page held the loop with no release of this search's own in between (the helper and the page answer
+  // as promises), so the clock starts with the search, and a step finds the loop already held for AUTHORIZE_STEP_MS released before it reads.
+  let loopHeldSince=serviceStarted;
+  const releaseLoop=async():Promise<void>=>{await yieldTurn();options.signal?.throwIfAborted();loopHeldSince=performance.now();};
   /** Read `refs` (the ones not yet read), a slice at a time. Stops, flagged partial, at the hydration limit. */
   const authorizeAll=async(refs:ReadonlyArray<{id:string;version:number}>):Promise<void>=>{
     const todo:Array<{id:string;version:number}>=[];
     for(const ref of refs){const key=keyOf(ref);if(!checked.has(key)&&!todo.some(other=>keyOf(other)===key))todo.push(ref);}
     if(!todo.length)return;
-    if(todo.length>workBudget.remaining){todo.length=workBudget.remaining;partial=true;}
-    workBudget.candidates(todo.length);
+    // released before the deadline is judged: a step that starts past it after the release says partial before it settles anything
+    if(performance.now()-loopHeldSince>=AUTHORIZE_STEP_MS)await releaseLoop();
     if(overTime()){partial=true;return;}
-    stampAtAccept??=revisionStamp();
-    const plausible=inMemoryAccessPass(()=>plausiblyReadable(todo,access.view,mode,!audienceReader&&!memoryAccessNotOwnerAudience(access)));
+    // q1024-memsearch-fable2 (MAIN-RULING memint-6 (1), memint-4 (d)): the certain refusals of a step are settled by batched statements (state, then
+    // the record's own write-time verdict: readable.ts writetimeWithheldRecords, the refusal the full read would reach), and only the records
+    // left for a full read are charged to the work budget. The cap stays the net for full reads; it no longer ends a search whose ranked list
+    // is mostly records this reader is refused (on the owner's store about 99 in 100 of the gate reader's eligible records).
+    const plausible=inMemoryAccessPass(()=>{
+      const kept=plausiblyReadable(todo,access.view,mode,!audienceReader&&!memoryAccessNotOwnerAudience(access));
+      if(mode==="current")for(const key of writetimeWithheldRecords(todo.filter(ref=>kept.has(keyOf(ref))),access,options.ownerTurn===true))kept.delete(key);
+      return kept;
+    });
     const survivors:Array<{id:string;version:number}>=[];
     for(const ref of todo){if(plausible.has(keyOf(ref)))survivors.push(ref);else checked.set(keyOf(ref),{ref,value:null});}
+    // (the owner's own turn: the count of reads is no cut either, ruling above)
+    if(!ownerRead){
+      if(survivors.length>workBudget.remaining){survivors.length=workBudget.remaining;partial=true;}
+      workBudget.candidates(survivors.length);
+    }
     for(let at=0;at<survivors.length;){
       if(overTime()){partial=true;return;}
       const until=performance.now()+AUTHORIZE_SLICE_MS;
       inMemoryAccessPass(()=>{do{const ref=survivors[at++];checked.set(keyOf(ref),{ref,value:hydrate(ref)});}while(at<survivors.length&&performance.now()<until);});
-      if(at<survivors.length){await yieldTurn();options.signal?.throwIfAborted();}
+      if(at<survivors.length)await releaseLoop();
     }
+    // at the END of a step, after what it had to read was read: a step that read its survivors without a release, or had none, releases here
+    if(performance.now()-loopHeldSince>=AUTHORIZE_STEP_MS)await releaseLoop();
   };
   const readableOf=(ref:{id:string;version:number}):Readable|null=>checked.get(keyOf(ref))?.value??null;
-  /** When the data, the policy or the deletion epoch moved while the loop was released, read every accepted record again.
-   * True when it had to (what was ranked from the old reads is ranked again). */
-  const revalidate=async():Promise<boolean>=>{
-    if(stampAtAccept===null)return false;
-    const now=revisionStamp();
-    if(now===stampAtAccept)return false;
-    const accepted=[...checked.values()].filter(entry=>entry.value!==null).map(entry=>entry.ref);
-    // The new stamp is committed only when EVERY accepted record has been read again. Whatever the deadline leaves unread is
-    // discarded (it is not answered, and not read later against a stamp that says it was checked); the old stamp stays, so no
-    // later pass takes a half-checked set for a checked one (msearch review round 6).
-    let complete=true;
-    for(let at=0;at<accepted.length;){
-      if(overTime()){
-        partial=true;complete=false;
-        // Every accepted record is dropped, including the ones this pass already read again: they were read before the loop was
-        // released for the rest, and their source may have moved since (msearch review round 7). Nothing is kept on a half pass.
-        for(const ref of accepted)checked.set(keyOf(ref),{ref,value:null});
-        break;
-      }
-      const until=performance.now()+AUTHORIZE_SLICE_MS;
-      inMemoryAccessPass(()=>{do{const ref=accepted[at++];checked.set(keyOf(ref),{ref,value:hydrate(ref)});}while(at<accepted.length&&performance.now()<until);});
-      if(at<accepted.length){await yieldTurn();options.signal?.throwIfAborted();}
-    }
-    if(complete)stampAtAccept=now;else revalidationCut=true;
-    return true;
-  };
   // Known residual (1.0.2, docs/memory.md "Search and what a reader cannot read"): the order of the word list comes from FTS5's
   // BM25, whose corpus statistics (inverse document frequency, average length) are computed over every document in the shared
   // index, readable or not. It cannot add, remove or reveal a result, count, page or cursor; it can reorder readable results
@@ -308,6 +351,8 @@ export async function searchMemory(query:string,access:MemoryAccess,bridge:Memor
           if(!checked.has(keyOf({id:ref[0],version:ref[1]}))){partial=true;return {taken,filled};}
           const read=readableOf({id:ref[0],version:ref[1]});
           if(!read)continue;
+          // the caller's time window cuts here, before a ranked position is counted: an out-of-window record never takes one of the RANK_POSITIONS
+          if(options.keep&&!options.keep({id:ref[0],version:ref[1],recordedAt:read.recordedAt}))continue;
           taken.push({ref,read});
           if(taken.length>=RANK_POSITIONS){filled=true;break;}
         }
@@ -315,29 +360,43 @@ export async function searchMemory(query:string,access:MemoryAccess,bridge:Memor
       }
       return {taken,filled};
     };
-    const words=await take(wordStream()),meaning=await take(meaningStream());
+    const wordsFrom={nodes:options.allowance.spent,ms:options.allowance.spentMs(),bytes:workBudget.bytes};
+    const words=await take(wordStream());
+    if(lexicalReady)addOn={allowance:options.allowance.forkAfterReserve(options.allowance.spent-wordsFrom.nodes+1,options.allowance.spentMs()-wordsFrom.ms),workBudget:workBudget.forkAfterReserve(workBudget.bytes-wordsFrom.bytes)};
+    // BM25 primary: what the word list settled stands. Whatever the add-ons below run into (time, the work budget, a read that cannot
+    // finish) is put back before the answer is built: they only fail to add hits.
+    const wordsCut=partial;
+    const meaning=await take(meaningStream());
     // A list that ran out of examined candidates before it found enough readable ones may have readable ones past the
     // budget: coverage is incomplete, and says so. Only the helper's capped lists can end that way: the word index is paged
     // to its end, whatever number of refused records stand in the way.
     const incomplete=(!words.filled&&exhausted.lexical)||(!meaning.filled&&exhausted.vector);
-    const fused=new Map<string,{id:string;version:number;score:number;lexical:boolean;similarity?:number;read:Readable}>();
-    words.taken.forEach(({ref,read},position)=>{fused.set(`${ref[0]}:${ref[1]}`,{id:ref[0],version:ref[1],score:1/(60+position+1),lexical:true,read});});
+    const fused=new Map<string,{id:string;version:number;score:number;lexical:boolean;wordRank?:number;similarity?:number;read:Readable}>();
+    words.taken.forEach(({ref,read},position)=>{fused.set(`${ref[0]}:${ref[1]}`,{id:ref[0],version:ref[1],score:1/(60+position+1),lexical:true,wordRank:position,read});});
     meaning.taken.forEach(({ref,read},position)=>{
       const key=`${ref[0]}:${ref[1]}`,previous=fused.get(key),similarity=ref[2];
-      fused.set(key,{id:ref[0],version:ref[1],score:(previous?.score??0)+1/(60+position+1),lexical:previous?.lexical??false,...similarity!==undefined?{similarity}:{},read});
+      fused.set(key,{id:ref[0],version:ref[1],score:(previous?.score??0)+1/(60+position+1),lexical:previous?.lexical??false,...previous?.wordRank!==undefined?{wordRank:previous.wordRank}:{},...similarity!==undefined?{similarity}:{},read});
     });
-    const ranked=[...fused.values()].sort(byScore);
-    // The recent fallback: matches in best-first order, read in batches until enough are readable.
+    // BM25 primary: with the word index answering, every word hit stands ahead of every hit only the meaning search found, in the word list's own
+    // order (the fused score is still reported, but the meaning list never reorders a word hit or lifts a late one over an earlier one), so a
+    // meaning-only hit can never push a word hit past the limit (ASTRA :10199). Meaning-only hits order by the fused score.
+    const ranked=[...fused.values()].sort(lexicalReady?(a,b)=>Number(b.lexical)-Number(a.lexical)||(a.wordRank!==undefined&&b.wordRank!==undefined?a.wordRank-b.wordRank:0)||byScore(a,b):byScore);
+    // The recent scan: matches in best-first order, read in batches until enough are readable. They are an add-on (records the word index has
+    // not taken yet), so they go AFTER the ranked list and fill only the places it leaves under the limit: an add-on never takes the place of
+    // a hit the word index ranked (MAIN DESIGN RULING 2026-11-28 (2); ASTRA/FABLE 86122dd4b3).
     let recentReadable=0;
-    const recentOrder=[...recent].sort(byScore);
+    unindexedScan??=await scanUnindexed();
+    const recentOrder=[...unindexedScan.recentScan.hits].sort(byScore);
     for(let at=0;at<recentOrder.length&&recentReadable<RECENT_READABLE;at+=32){
       const batch=recentOrder.slice(at,at+32);
       await authorizeAll(batch);
       for(const hit of batch){
         const read=readableOf(hit);
-        if(read)recentReadable++;
+        // the caller's time window cuts the fallback too: an out-of-window record neither fills its RECENT_READABLE budget nor is answered
+        const inWindow=read!==null&&(!options.keep||options.keep({id:hit.id,version:hit.version,recordedAt:read.recordedAt}));
+        if(inWindow)recentReadable++;
         if(fused.has(`${hit.id}:${hit.version}`))continue;
-        if(read)ranked.push({id:hit.id,version:hit.version,score:hit.score,lexical:hit.lexical??false,...hit.similarity!==undefined?{similarity:hit.similarity}:{},read});
+        if(inWindow)ranked.push({id:hit.id,version:hit.version,score:hit.score,lexical:hit.lexical??false,...hit.similarity!==undefined?{similarity:hit.similarity}:{},read:read!});
       }
       if(partial)break;
     }
@@ -347,7 +406,7 @@ export async function searchMemory(query:string,access:MemoryAccess,bridge:Memor
     // records in key order, to the first readable one (or the end): what the reader cannot read is never counted, only the
     // hydration limit ends the walk, and then coverage is called incomplete because nothing was proven.
     let unscored:boolean|undefined;
-    if(result.unvectored!==undefined){
+    if(!lexicalReady&&result.unvectored!==undefined){
       unscored=false;
       const named=result.unvectored.map(ref=>({id:ref[0],version:ref[1]}));
       for(let at=0;at<named.length&&!unscored;at+=64){
@@ -365,23 +424,37 @@ export async function searchMemory(query:string,access:MemoryAccess,bridge:Memor
     // A scan that stopped short of the end of the eligible set matters only if a record this reader may READ lies past it.
     // Meaning search and the helper's own words are what that scan was for. A cursor is issued only when one is found.
     let paged=false,unproven=false;
-    if(result.resumeAfter!==undefined&&(result.unvectored!==undefined||!lexicalReady)){
+    if(!lexicalReady&&result.resumeAfter!==undefined){
       const walk=await readableAfter(result.resumeAfter);
       paged=walk===true;unproven=walk==="unproven";
     }
-    // Pending projections the reader's own scopes hold (the word index has not caught up): only a readable one counts.
-    let pendingReadable=false;
-    if(pendingScan){
-      for(let after='';;){
-        const refs=pendingViewPage(database(),access.view,after,PENDING_PAGE,scanBudget);
-        if(!refs.length){if(scanBudget.remaining===0)partial=true;break;}
-        await authorizeAll(refs);
-        if(refs.some(ref=>readableOf(ref)!==null)){pendingReadable=true;break;}
-        if(partial){pendingReadable=true;break;}
-        after=JSON.stringify([refs[refs.length-1].id,refs[refs.length-1].version]);
+    // MAIN-RULING 2026-11-28T17:46:44Z (row 1, option Z): the owner's own saves the index has not taken yet (recent.ts pendingOwnerSaves),
+    // newest first, the first OWNER_SAVE_EXTRA this reader may read. They are read like every candidate (authorizeAll: forget, pause, deny
+    // and the reader's place apply) and are an add-on like the two above: whatever their reads run into only fails to add them.
+    const saves:Array<{id:string;version:number;score:number;lexical:boolean;read:Readable}>=[];
+    if(ownerSaves.length){
+      const held={partial};partial=false;
+      try{
+        for(let at=0;at<ownerSaves.length&&saves.length<OWNER_SAVE_EXTRA&&!partial;at+=8){
+          const batch=ownerSaves.slice(at,at+8);
+          await authorizeAll(batch);
+          for(const ref of batch){
+            const read=readableOf(ref);
+            if(read===null||saves.length>=OWNER_SAVE_EXTRA||options.keep&&!options.keep({id:ref.id,version:ref.version,recordedAt:read.recordedAt}))continue;
+            saves.push({id:ref.id,version:ref.version,score:0,lexical:false,read});
+          }
+        }
+      }catch(error){
+        // a read that refuses by throwing (a record outside the scopes this access was issued for: policy.ts MEMORY_SCOPE_DENIED) ends the
+        // add-on with nothing added; a search that was aborted or whose access ended still ends as it would have
+        options.signal?.throwIfAborted();assertMemoryAccess(access);
+        logSwallowed("recall",error);saves.length=0;
       }
+      partial=held.partial;
     }
-    return {ranked:ranked.map(({read,...hit})=>({...hit,...read})),incomplete:incomplete||unproven,unscored,recentReadable,meaningRead:meaning.taken.length>0,paged,pendingReadable};
+    if(addOn){options.allowance.absorb(addOn.allowance);addOn=null;}
+    if(lexicalReady)partial=wordsCut;
+    return {ranked:ranked.map(({read,wordRank:_wordRank,...hit})=>({...hit,...read})),saves:saves.map(({read,...hit})=>({...hit,...read})),incomplete:incomplete||unproven,unscored,recentReadable,meaningRead:meaning.taken.length>0,paged};
   };
   /** Walk the reader's eligible records after `start`, in key order, to the first one it may read (with `model`: the first one it
    * may read that has no vector under that model). true: found one; false: the end was reached with none; "unproven": the
@@ -398,31 +471,58 @@ export async function searchMemory(query:string,access:MemoryAccess,bridge:Memor
       cursor=JSON.stringify([rows[rows.length-1].id,rows[rows.length-1].version]);
     }
   }
-  let lists:Awaited<ReturnType<typeof rankLists>>;
-  for(let attempt=0;;attempt++){
-    lists=await rankLists();
-    // The loop was released while this ran: if anything moved, what was accepted has been read again, and is ranked again.
-    if(!await revalidate())break;
-    // Out of time while reading again: what could not be read again is already discarded; rank once more from what stands.
-    if(revalidationCut){lists=await rankLists();break;}
-    if(attempt>=REVALIDATION_ROUNDS){
-      // It will not hold still: answer nothing rather than something that may have been withdrawn.
-      partial=true;foundUnchecked=true;
-      lists={ranked:[],incomplete:true,unscored:undefined,recentReadable:0,meaningRead:false,paged:false,pendingReadable:false};
-      break;
-    }
+  // Option Z (above), fail closed on who gets it: the bot's own memory_search (not the turn's recall frame, whose room the thread checkpoint
+  // needs) made in the owner's own typed turn (a room, guest, channel or routine reader keeps the ranked list and its evidence rules alone),
+  // over a word index that answered (so the reads below draw on the add-on forks), for what is current, on the first page. The read is
+  // bounded by its own clock (recent.ts OWNER_SAVE_WALK_MS) and is an add-on: an error in it adds nothing and is logged, never the search's.
+  let ownerSaves:Array<{id:string;version:number}>=[];
+  if(caller==="tool"&&options.ownerTurn===true&&!audienceReader&&lexicalReady&&!options.historical&&!options.cursor){
+    try{ownerSaves=await pendingOwnerSaves(access,{deadlineAt:serviceStarted+hydrationLimitMs-KEYWORD_HYDRATION_RESERVE_MS,...options.signal?{signal:options.signal}:{}});}
+    catch(error){options.signal?.throwIfAborted();assertMemoryAccess(access);logSwallowed("recall",error);}
   }
+  const lists=await rankLists();
   const hits=lists.ranked;
   assertMemoryAccess(access);
-  // Whether every readable record was counted: the helper's own flag (an older helper), or no readable record is waiting for its vector.
-  let coverage:boolean|undefined=result.unvectored!==undefined?(lists.unscored===false):result.coverageComplete;
-  if(pendingScan)coverage=!lists.pendingReadable;
-  if(lists.incomplete||lists.paged)coverage=false;
-  // Complete semantic coverage or an exhausted unreadable pending set covers the recent fallback's window too.
-  if(!recentScan.complete&&!(coverage===true&&(pendingScan||result.unvectored!==undefined&&result.vectorModel!==undefined&&memoryIndexReaderState()==="ready")))scanCut=true;
+  // Whether every readable record was counted. The word index answered: its list is complete unless its own scan was cut or bounded (below).
+  // It did not: the helper's own flag (an older helper), or no readable record is waiting for its vector.
+  let coverage:boolean|undefined=lexicalReady?true:result.unvectored!==undefined?(lists.unscored===false):result.coverageComplete;
+  if(!lexicalReady&&(lists.incomplete||lists.paged))coverage=false;
+  // Without the word index the recent scan stands in for it, and a window it could not finish leaves the answer cut (the walk of pending
+  // projections stands only for the unindexed part, FABLE :9290 High 1).
+  if(!lexicalReady&&!unindexedScan!.recentScan.complete&&!(coverage===true&&result.unvectored!==undefined&&result.vectorModel!==undefined&&memoryIndexReaderState()==="ready"))scanCut=true;
+  if(!lexicalReady&&unindexedScan!.pendingWalk?.complete)scanCut=true;
   if(helperAnswered&&!cached&&!result.degradedReason&&coverage&&result.vectorRows>0)queryCache.set(cacheKey,result);
-  const optional=new Set(selectMemoryEvidence(query,hits.filter(hit=>!hit.pinned),evolutionPolicy));
-  const selected=hits.filter(hit=>hit.pinned||optional.has(hit)).slice(0,limit);
+  // The owner's own typed turn reads the ranking as it is. The evidence rules (relevance.ts: an id, URL or change word of the question
+  // missing from a hit drops it, and can empty the answer) stay for every other reader: rooms, guests, channels, routines.
+  const optional=options.ownerTurn===true?null:new Set(selectMemoryEvidence(query,hits.filter(hit=>!hit.pinned),evolutionPolicy));
+  // q1024-memsearch D: what is answered is read again here, in one synchronous pass with no await between it and the answer,
+  // so a record withdrawn while the loop was released is never answered. It is O(limit): capture moves data_revision with every
+  // message, and reading every accepted record again whenever it moved (up to three rounds, then nothing) left turn recall
+  // empty under a live session. A record that moved may still have shifted the order of the others; it cannot be answered.
+  // The limit counts what this read finds readable (ASTRA :9229): a withdrawn record never takes the slot of a readable one ranked below it.
+  const selected=inMemoryAccessPass(()=>{
+    const answer:typeof hits=[];
+    for(const hit of hits){
+      if(answer.length>=limit)break;
+      if(optional&&!hit.pinned&&!optional.has(hit))continue;
+      const fresh=hydrate(hit);if(fresh)answer.push({...hit,...fresh});
+    }
+    // Option Z: the owner's pending saves go AFTER the ranked answer and past its limit (by at most OWNER_SAVE_EXTRA), never in the place of
+    // a hit; each is read again here like the hits above, and one that cannot be read now, or does not fit, is left out without a mark.
+    let bytes=-1;
+    for(const save of lists.saves){
+      if(answer.some(hit=>hit.id===save.id))continue;
+      const held={partial};
+      const fresh=hydrate(save);
+      partial=held.partial;
+      if(!fresh)continue;
+      if(bytes<0)bytes=Buffer.byteLength(JSON.stringify(answer));
+      const size=Buffer.byteLength(JSON.stringify({...save,...fresh}))+1;
+      if(bytes+size>OWNER_SAVE_ANSWER_BYTES)continue;
+      bytes+=size;answer.push({...save,...fresh});
+    }
+    return answer;
+  });
   recordMemoryRetrieval(selected.length);
   noteRecallMode(access.threadId,lists.meaningRead?"hybrid":"lexical");
   const totalMs=performance.now()-serviceStarted;
@@ -431,25 +531,30 @@ export async function searchMemory(query:string,access:MemoryAccess,bridge:Memor
   // What the reader is told. Hits that came from words alone, or a hydration cut short, are partial, never "unavailable";
   // MEMORY_RECALL_UNAVAILABLE is kept for a search that found nothing at all because its sources could not answer.
   const keywordOnly=!helperAnswered&&!cached;
-  const cut=partial||scanCut||keywordOnly&&(!lexicalReady||memoryIndexReaderState()!=="ready"||!selected.length);
-  const degradedReason=cut?(selected.length?"MEMORY_RECALL_PARTIAL":"MEMORY_RECALL_UNAVAILABLE"):lists.paged?"semantic-capacity-paged":result.degradedReason;
-  const isPartial=keywordOnly||partial||scanCut;
-  const cause=partial?"MEMORY_RECALL_HYDRATION_LIMIT":scanCut?"MEMORY_RECALL_SCAN_LIMIT":helperCause??result.degradedReason;
-  if(cause)noteRecallDegraded(caller,cause,{hits:selected.length,ms:totalMs,index:lexicalReady?"ready":memoryIndexReaderState(),outcome:!selected.length?"empty":isPartial?"partial":"full"});
-  const note=caller==="tool"&&isPartial?(selected.length?PARTIAL_NOTE:degradedReason==="MEMORY_RECALL_UNAVAILABLE"?UNAVAILABLE_NOTE:undefined):caller==="tool"&&boundedScan?BOUNDED_NOTE:undefined;
-  // The recent fallback is reported only when it found a record this reader may read.
-  if(cut||boundedScan||lists.recentReadable)coverage=false;
-  // q1022 recallperf item 4: the meaning search was dropped (cut off at SEMANTIC_CUTOFF_MS or failed): what meaning alone would find was
-  // never looked at, so the answer is never reported complete.
-  if(!helperAnswered&&!cached)coverage=false;
+  // memremove-b R5 (MAIN-RULING simplify, memint-5 H1): a paged answer (a readable record lies past the helper's cursor) is partial,
+  // to the bot, in the log and on the status, never labelled full; with no readable hit on this page it is still partial (reason and
+  // logged outcome), never unavailable or empty (ASTRA d9e9c11bde, 6c2d1a799b).
+  const cut=partial||scanCut||lists.paged||keywordOnly&&!lexicalReady;
+  const degradedReason=cut?(selected.length||lists.paged?"MEMORY_RECALL_PARTIAL":"MEMORY_RECALL_UNAVAILABLE"):result.degradedReason;
+  const isPartial=keywordOnly&&!lexicalReady||partial||scanCut||lists.paged;
+  if(caller==="turn")noteTurnRecallHealth({at:Date.now(),smart:!keywordOnly,hits:selected.length,cut:degradedReason==="MEMORY_RECALL_UNAVAILABLE"?"unavailable":degradedReason==="MEMORY_RECALL_PARTIAL"?"partial":null});
+  const cause=partial?"MEMORY_RECALL_HYDRATION_LIMIT":scanCut||lists.paged?"MEMORY_RECALL_SCAN_LIMIT":helperCause??result.degradedReason;
+  if(cause)noteRecallDegraded(caller,cause,{hits:selected.length,ms:totalMs,index:lexicalReady?"ready":memoryIndexReaderDiag(),outcome:!selected.length&&!lists.paged?"empty":isPartial?"partial":"full"});
+  const note=caller==="tool"&&isPartial?(selected.length||degradedReason==="MEMORY_RECALL_PARTIAL"?PARTIAL_NOTE:degradedReason==="MEMORY_RECALL_UNAVAILABLE"?UNAVAILABLE_NOTE:undefined):caller==="tool"&&boundedScan?BOUNDED_NOTE:undefined;
+  // The recent scan is a FALLBACK only when the word index did not answer; then it is reported when it found a record this reader may read.
+  const recentFallback=!lexicalReady&&lists.recentReadable>0;
+  if(cut||boundedScan||recentFallback)coverage=false;
+  // Without the word index, a meaning search that was dropped leaves what it alone would find unread: never reported complete.
+  if(!lexicalReady&&!helperAnswered&&!cached)coverage=false;
   // Only these fields are the answer. The helper's counts, memory use and timings stay in the process (telemetry above), and
   // the helper's cursor, an id that may name a record this reader cannot read, is replaced by a token only this reader can use.
   // Final admission check follows every callback and all result construction work.
   assertMemoryAccess(access);
+  ownerClock?.stop();
   return {hits:selected,...degradedReason!==undefined?{degradedReason}:{},...coverage!==undefined?{coverageComplete:coverage}:{},...lists.paged?{nextCursor:sealMemoryCursor(result.resumeAfter!,access,options.historical??false)}:{},
     ...isPartial?{partial:true,recallMode:"keyword" as const}:{},
     // A readable record may have been missed (hydration or scan cut short, or words only before the word index is ready); words-only recall over a ready index misses none.
-    ...partial||scanCut||keywordOnly&&!lexicalReady?{missed:true as const}:{},...foundUnchecked?{unproven:true as const}:{},...note?{note}:{},evolutionPolicyRevision:evolutionPolicy.revision,...lists.recentReadable?{recentFallback:true}:{},
+    ...partial||scanCut||lists.paged||keywordOnly&&!lexicalReady?{missed:true as const}:{},...note?{note}:{},evolutionPolicyRevision:evolutionPolicy.revision,...recentFallback?{recentFallback:true}:{},
     };
 }
 
@@ -463,7 +568,7 @@ const WORD_PAGE=100;
 function candidateLists(result:MemorySearchResult):{lexical:RankedRef[];vector:RankedRef[];lexicalCapped:boolean;vectorCapped:boolean}{
   if(result.lexicalRanked||result.vectorRanked){
     const lexical=result.lexicalRanked??[],vector=result.vectorRanked??[];
-    return {lexical,vector,lexicalCapped:lexical.length>=SEARCH_LIST_DEPTH,vectorCapped:vector.length>=SEARCH_LIST_DEPTH};
+    return {lexical,vector,lexicalCapped:lexical.length>=SEARCH_LIST_DEPTH,vectorCapped:vector.length>=VECTOR_LIST_DEPTH};
   }
   const vector:RankedRef[]=result.hits.filter(hit=>typeof hit.similarity==="number").sort((a,b)=>b.similarity!-a.similarity!||compareRefs(a,b)).map(hit=>[hit.id,hit.version,hit.similarity!]);
   const lexical:RankedRef[]=result.hits.filter(hit=>typeof hit.similarity!=="number"||hit.lexical===true).map(hit=>[hit.id,hit.version]);

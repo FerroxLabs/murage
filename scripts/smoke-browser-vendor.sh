@@ -1,7 +1,8 @@
 #!/bin/bash
 # smoke-browser-vendor.sh <engine-binary>: run on the runner that matches the target, never on a developer machine.
 # Fresh 64-hex token in env. Stream port /api/status: no header 401, wrong bearer 401, right bearer 200;
-# WebSocket upgrade: no header 401, wrong 401, right 101. Then close and confirm the daemon exited (exact pid).
+# WebSocket upgrade: no header 401, wrong 401, right 101. Launch contract (check-engine-launch-contract.mjs).
+# Then close and confirm the daemon exited (exact pid).
 set -u
 BIN=${1:?usage: smoke-browser-vendor.sh <engine-binary> <set> <target>}
 SET=${2:?usage: smoke-browser-vendor.sh <engine-binary> <set> <target>}
@@ -41,6 +42,8 @@ UP=(-H "Connection: Upgrade" -H "Upgrade: websocket" -H "Sec-WebSocket-Version: 
 check "ws no header" "$(code "${UP[@]}" http://127.0.0.1:$PORT/)" 401
 check "ws wrong bearer" "$(code "${UP[@]}" -H "Authorization: Bearer $WRONG" http://127.0.0.1:$PORT/)" 401
 check "ws right bearer" "$(code --max-time 3 "${UP[@]}" -H "Authorization: Bearer $TOKEN" http://127.0.0.1:$PORT/ || true)" 101
+# Launch contract (own session): fresh get cdp-url gives the address or "Browser not launched"; get url starts Chrome.
+node "$REPO/scripts/check-engine-launch-contract.mjs" "$NBIN" || { echo "FAIL launch contract"; fail=1; }
 "$BIN" close > "$D/close.out" 2>&1; crc=$?
 head -3 "$D/close.out"
 [ "$crc" -eq 0 ] || { echo "FAIL close exited $crc"; fail=1; }

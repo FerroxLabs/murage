@@ -6,11 +6,16 @@ const PRODUCT = new Set([
   "CONSUMED_MISMATCH", "TOKEN_MISSING", "UI_API_DISAGREE", "TOOL_MISSING", "TURN_MISSING",
   "MEMORY_STUCK", "TEARDOWN", "NEVER_LIST_BLOCKED", "ASSETS_CHANGED",
 ]);
-const HARNESS = new Set(["RESTORE", "SECRET_IN_EVIDENCE", "DESTROY_UNCONFIRMED"]);
+const HARNESS = new Set(["RESTORE", "SECRET_IN_EVIDENCE", "DESTROY_UNCONFIRMED", "ATTRIBUTION_CONFLICT"]);
+// Segments only move forward; the segment, not the thrower's flag, decides who owns a failure (O23 section 5).
+const SEGMENTS = ["BASELINE", "UPDATE", "CANDIDATE"];
+const UPDATE_ONLY = new Set(["FEED", "CONSUMED_MISMATCH", "RELAUNCH", "IDENTITY"]);
+// Reasons that are about the harness or the qualification, never about N-1 or N: segment never rewrites them.
+const SEGMENT_NEUTRAL = new Set(["ATTRIBUTION_CONFLICT", "QUAL_STALE", "QUAL_UNVERIFIED"]);
 const INCOMPLETE = new Set([
   "OBSERVATION_LOST", "BASELINE_UNHEALTHY", "DATA_CHANGED", "DATA_NOT_ALLOWED", "NOT_CANARY_ACCOUNT",
   "ISOLATION", "OFFLINE", "BUSY", "PROFILE_STALE", "UPSTREAM", "NO_CREDENTIAL", "NOT_FRESH",
-  "NO_GRACEFUL_QUIT", "TRANSFER", "DATA_STALE", "DATA_SMALL", "DATA_COPY_LIVE", "NO_BACKGROUND_SESSION", "NETWORK",
+  "NO_GRACEFUL_QUIT", "QUAL_STALE", "QUAL_UNVERIFIED", "TRANSFER", "DATA_STALE", "DATA_SMALL", "DATA_COPY_LIVE", "NO_BACKGROUND_SESSION", "NETWORK",
 ]);
 const DENY = [
   ["D1", /RELAY_SEALED/], ["D2", /seals the relay/], ["D3", /mount-relay-sealed/],
@@ -20,7 +25,7 @@ const DENY = [
 ];
 
 export class LegFailure extends Error {
-  constructor(reason, stage, { baseline = false, probe } = {}) {
+  constructor(reason, stage, { baseline, probe } = {}) {
     super(reason);
     this.stage = stage;
     this.baseline = baseline;
@@ -52,23 +57,42 @@ function turnReason({ outcome, channelOpen, appAlive }) {
   throw new Error("Unclassified turn outcome");
 }
 
-export async function runLeg({ phase, attempt, work, restore }) {
+export async function runLeg({ phase, attempt, work, restore, preflight }) {
   const launches = [];
   const turns = [];
   const recall = [];
   const reasons = [];
   const cleanup_reasons = [];
   const unexpected = [];
-  const baselineTurnErrors = new WeakSet();
+  const baselineTurnErrors = new WeakMap();
+  // PRE legs have no N-1; POST and LATEST legs start on N-1 (a pre-launch N-1 failure is held).
+  let segment = phase === "pre" ? "CANDIDATE" : "BASELINE";
+  let entered = false;
 
-  function record(reason, stage, launch, { baseline, probe, cleanup } = {}) {
-    const classification = reasonClass(reason);
+  function enter(next) {
+    const to = SEGMENTS.indexOf(next);
+    if (to < 0 || to < SEGMENTS.indexOf(segment)) {
+      throw new LegFailure("ATTRIBUTION_CONFLICT", "ENTER");
+    }
+    segment = next;
+    entered = true;
+  }
+
+  // seg: the segment that owns the row. Launch-bound rows pass launch.segment; thrown failures pass the segment at the throw.
+  function record(reason, stage, launch, { seg = launch?.segment ?? segment, baseline, probe, cleanup, thrown } = {}) {
     const original = reason;
-    // N-1 evidence never counts against N: only an in-app update failure may leave a baseline launch unheld.
-    if (baseline === true || (launch?.baseline && stage !== "IN-APP")) reason = "BASELINE_UNHEALTHY";
-    else if (NETWORK_SENSITIVE.has(reason) && probe === "unhealthy") reason = "NETWORK";
+    if (!SEGMENT_NEUTRAL.has(reason)) {
+      // An explicit flag only confirms the segment; a contradiction is held and alerted, never rolled back.
+      if ((baseline === true && seg !== "BASELINE") || (baseline === false && seg === "BASELINE") ||
+          (thrown && seg === "BASELINE" && UPDATE_ONLY.has(reason))) reason = "ATTRIBUTION_CONFLICT";
+      // N-1 evidence never counts against N.
+      else if (seg === "BASELINE") reason = "BASELINE_UNHEALTHY";
+    }
+    reasonClass(original);
+    const classification = reasonClass(reason);
+    if (reason === original && NETWORK_SENSITIVE.has(reason) && probe === "unhealthy") reason = "NETWORK";
     const row = {
-      reason, class: cleanup ? "harness" : reason === original ? classification : "incomplete", stage,
+      reason, class: cleanup ? "harness" : reason === original || reason === "ATTRIBUTION_CONFLICT" ? classification : "incomplete", stage,
       launch: launch?.number ?? null, attempt, observed_build: launch?.observed_build ?? null,
       ...(reason !== original && { original_reason: original }),
     };
@@ -90,7 +114,7 @@ export async function runLeg({ phase, attempt, work, restore }) {
   }
 
   function started(steps) {
-    const launch = { ...steps, number: launches.length + 1 };
+    const launch = { ...steps, number: launches.length + 1, segment };
     launches.push(launch);
     return {
       async turns(requiredTurns) {
@@ -99,7 +123,7 @@ export async function runLeg({ phase, attempt, work, restore }) {
           try {
             turn = await runTurn();
           } catch (error) {
-            if (launch.baseline && error instanceof Error) baselineTurnErrors.add(error);
+            if (error instanceof Error) baselineTurnErrors.set(error, launch);
             throw error;
           }
           const reason = turnReason(turn);
@@ -131,13 +155,21 @@ export async function runLeg({ phase, attempt, work, restore }) {
   }
 
   try {
-    await work(started);
+    if (preflight) await preflight();
+    await work(started, { enter });
+    if (phase !== "pre" && segment === "BASELINE" && !reasons.length) {
+      // The harness never called enter(): N-1's proof would pass as N's. Held, never PASS.
+      record("ATTRIBUTION_CONFLICT", "ATTRIBUTION", null);
+    }
   } catch (error) {
     try {
       if (!(error instanceof LegFailure)) throw error;
-      const { probe } = error;
-      const baseline = error.baseline === true || baselineTurnErrors.has(error);
-      record(error.message, error.stage, launches.at(-1), { baseline, probe });
+      const { probe, baseline } = error;
+      // A failure thrown from a turn callback belongs to the launch it ran on, not to the segment now current.
+      const owner = baselineTurnErrors.get(error);
+      record(error.message, error.stage, owner ?? launches.at(-1), {
+        seg: owner ? owner.segment : segment, baseline, probe, thrown: !owner,
+      });
     } catch (failure) {
       unexpected.push(failure);
     }
@@ -146,7 +178,7 @@ export async function runLeg({ phase, attempt, work, restore }) {
       try {
         await launch.quit();
       } catch {
-        record("TEARDOWN", "QUIT+TEARDOWN", launch, { cleanup: !launch.baseline && reasons.length > 0 });
+        record("TEARDOWN", "QUIT+TEARDOWN", launch, { cleanup: launch.segment !== "BASELINE" && reasons.length > 0 });
       }
       await scan(launch.readLog, launch);
       await scan(launch.readCrashes, launch);

@@ -24,6 +24,7 @@ export interface InstalledPackageRequiredApp {
 }
 
 export interface InstalledPackageMetadata {
+  importRequestId?: string;
   /** Imported intent only; neither field grants authority or active team membership. */
   sourceRole?: "individual" | "member" | "leader" | "chief";
   sourceTeam?: string;

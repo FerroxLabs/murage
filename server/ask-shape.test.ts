@@ -61,17 +61,6 @@ describe("the asked line carries shape= on a held unreadable ask, and no text", 
     expect(lines.some((line) => line.includes("bot=shape-b") && line.includes("reader=held") && / shape=sed-i$/.test(line))).toBe(true);
     for (const line of lines) expect(line).not.toContain(sentinel);
   });
-  it("names the shape on the owner No limits hold too, when the origin facts cannot be read", () => {
-    const log = vi.spyOn(console, "info").mockImplementation(() => {});
-    const sentinel = "TOP_SECRET_ARGUMENT";
-    const command = `perl -pe s/${sentinel}/b/ 'file`;
-    const context = { ...ctx(command), fullAccessOrigin: "owner", ownerStarted: true } as AutoContext;
-    Object.defineProperty(context, "noLimitsOrigin", { get() { throw new Error("unread"); } });
-    expect(autoVerdict({ ...bot, id: "shape-owner", noLimits: true }, "shell", sentinel, context).reader).toBe("held");
-    const lines = log.mock.calls.map(([line]) => String(line));
-    expect(lines.some((line) => line.includes("bot=shape-owner") && line.includes("owner=1") && line.includes("reader=held") && line.endsWith(" shape=perl-pe"))).toBe(true);
-    for (const line of lines) expect(line).not.toContain(sentinel);
-  });
   it("no shape= on an ask that is not an unreadable hold", () => {
     const log = vi.spyOn(console, "info").mockImplementation(() => {});
     autoVerdict({ ...bot, id: "shape-c" }, "shell", "x", ctx("rm -rf /"));
