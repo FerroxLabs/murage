@@ -17,7 +17,7 @@ import { removeTempDir } from "../../testing/cleanup.ts";
 import { BUILT_IN_DRIVERS } from "../builtIn.ts";
 import { OpenclawAgentDriver, openclawBridgeArgs, openclawSupport, createOpenclawPrePromptGuard } from "./openclaw.ts";
 import { createAcpDriver } from "./core.ts";
-import { TURN_ASK_RULES } from "../../../shared/ask-wording.ts";
+import { TURN_ASK_FENCE_RULES } from "../../../shared/ask-wording.ts";
 
 const FAKE_CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "testing", "fake-acp-cli.ts");
 
@@ -226,7 +226,8 @@ describe("OpenclawAgentDriver turns (fake CLI)", () => {
     const text = blocks.map((b) => b.text ?? "").join("");
     expect(text.split("\n")[0]).toBe("/exec security=deny");
     // 1.0.4 QW (21e9b0f53): every engine's turn carries the ask rule line after the persona.
-    expect(text.startsWith(`/exec security=deny\nYou are Fred.\n\n${TURN_ASK_RULES}\n\nrun it`)).toBe(true);
+    // q1024-toolgaps2: no agents server is mounted on this turn, so the rule line is the fenced-block one
+    expect(text.startsWith(`/exec security=deny\nYou are Fred.\n\n${TURN_ASK_FENCE_RULES}\n\nrun it`)).toBe(true);
     delete process.env.FAKE_ACP_PROMPT_DUMP;
   });
 

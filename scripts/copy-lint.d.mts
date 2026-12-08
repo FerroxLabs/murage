@@ -38,6 +38,7 @@ export declare function releasePendingProblems(dir?: string): string[];
 export declare const FILE_EXTENSIONS: Set<string>;
 export declare const PURCHASE_CUES: Record<string, RegExp>;
 export declare const PRICE_WORDS: Record<string, RegExp>;
+export declare const PRICE_APPROVED_KEYS: Set<string>;
 export declare const BREAKAGE: Record<string, [RegExp, RegExp]>;
 export declare const RULE_NAMES: Record<string, string>;
 export declare function loadCopy(dir?: string): Copy;

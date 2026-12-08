@@ -225,6 +225,9 @@ export function ioMeterPageSize():number {
 }
 
 export function ioMeterNativePath():string|undefined {ensureIoMeter();return nativeMeterPath;}
+/** macOS: the native meter addon's own kernel write count for this process (exclusion.c diskWritten), undefined when there is no
+ * meter addon or it has none. Unchecked: os-disk-written.ts judges the value. */
+export function ioMeterDiskWritten():unknown {return ensureIoMeter()?addon!.diskWritten?.():undefined;}
 export function ioMeterNativeId():IoMeterFileId|undefined {ensureIoMeter();return nativeMeterId;}
 
 /** FGCOPY is metered but uncapped; a caller's synchronous BG bracket is restored afterwards. */

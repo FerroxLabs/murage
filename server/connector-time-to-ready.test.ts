@@ -21,6 +21,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { applyManagedBrokerMessage, bumpAccessRevisionForTests, primeBrokerReadiness, relayMcp, resetManagedBrokerState, setColdToolsListWaitMsForTests } from "./composio.ts";
 import type { AppConfig } from "./config.ts";
 import { windowsPerfBudget } from "./testing/windows-hosted.ts";
+import { enforceBudget } from "./testing/timing.ts";
 
 /** The bridge lists its own outcome-check tool beside the service tools (1.0.2 tool latency); these assertions are about the service tools. */
 const notStatusTool = (tool: { name?: string }) => tool.name !== "CHECK_CONNECTED_APP_ACTION";
@@ -169,14 +170,16 @@ describe("connected apps time to ready under CPU load", () => {
         toolsListDelayMs = SLOW_LOOP_BROKER_MS;
         const slow = await timeToReady();
         console.info(`connected-apps time-to-ready loops=${busyLoops} initialize=${cold.initializeMs}ms; first mount (broker ${BROKER_TOOLS_LIST_MS}ms) ready=${cold.readyMs}ms; remembered ready=${warm.readyMs}ms,${again.readyMs}ms; first mount (broker ${SLOW_BROKER_TOOLS_LIST_MS}ms) ready=${slow.readyMs}ms`);
-        expect(cold.initializeMs).toBeLessThan(INITIALIZE_BUDGET_MS);
-        expect(cold.readyMs).toBeLessThan(COLD_BUDGET_MS);
-        expect(warm.readyMs).toBeLessThan(WARM_BUDGET_MS);
-        expect(again.readyMs).toBeLessThan(WARM_BUDGET_MS);
+        enforceBudget(`connected-apps initialize ${cold.initializeMs} ms (budget ${INITIALIZE_BUDGET_MS}), ready ${cold.readyMs}/${warm.readyMs}/${again.readyMs} ms (budgets ${COLD_BUDGET_MS}/${WARM_BUDGET_MS})`, () => {
+          expect(cold.initializeMs).toBeLessThan(INITIALIZE_BUDGET_MS);
+          expect(cold.readyMs).toBeLessThan(COLD_BUDGET_MS);
+          expect(warm.readyMs).toBeLessThan(WARM_BUDGET_MS);
+          expect(again.readyMs).toBeLessThan(WARM_BUDGET_MS);
+        });
         expect(warm.tools).toEqual(SHOWN);
         // Let the slow broker answer finish so it cannot land in the next test.
         await new Promise((resolve) => setTimeout(resolve, SLOW_LOOP_BROKER_MS));
-        expect(slow.readyMs).toBeLessThan(SLOW_COLD_BUDGET_MS);
+        enforceBudget(`connected-apps slow first mount ready ${slow.readyMs} ms (budget ${SLOW_COLD_BUDGET_MS})`, () => expect(slow.readyMs).toBeLessThan(SLOW_COLD_BUDGET_MS));
         expect(slow.tools).toContain("APPS_SEARCH_TOOLS");
       } finally {
         for (const loop of loops.splice(0)) loop.kill("SIGKILL");

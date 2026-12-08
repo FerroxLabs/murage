@@ -259,7 +259,8 @@ it("an old marker keeps its field without blanking its owner-only row siblings",
   const credential = "fixture" + "PrivateValue123";
   const unsafe = { ...legacy, removedText: `password: ${credential}`, tool: { name: "A readable label." } };
   const guarded = wireThread(reader, bot.threadId, { message: unsafe }, { ownerOnly: true });
-  expect(guarded.message.tool?.name).toBe(marker);
+  // q1024-s-display (1): the owner's read masks per field; the hit in removedText no longer blanks the tool's name
+  expect(guarded.message.tool?.name).toBe("A readable label.");
   expect(guarded.message.removedText).not.toContain(credential);
 });
 

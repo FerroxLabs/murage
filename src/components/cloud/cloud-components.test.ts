@@ -188,6 +188,12 @@ describe("Cloud UI", () => {
       expect(resultText({ code: "something-new", message: "main's own words", at })).toBe("main's own words");
     });
 
+    it("a read-only (full-disk) home's refusal shows main's message, the home's own words, as an alert (MAIN-RULING 2026-12-06T21:44:54Z)", () => {
+      const words = "Your disk is almost full. Chats are read-only. Free some space, then press Fix it on your Murage Cloud page.";
+      const html = connect({ lastResult: { code: "home-read-only", message: words, at } });
+      expect(html).toMatch(/<p role="alert"[^>]*>Your disk is almost full\. Chats are read-only\. Free some space, then press Fix it on your Murage Cloud page\.<\/p>/);
+    });
+
     it("a revoked computer says so; paired offers Open and Disconnect", () => {
       expect(connect({ notice: "This computer was disconnected from your Cloud home. Connect it again." })).toContain("disconnected from your Cloud home");
       const paired = connect({ phase: "paired", paired: [{ homeId: "h1", origin: "https://h.example" }], lastResult: { code: "lost", message: "m", at } });

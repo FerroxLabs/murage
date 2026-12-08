@@ -19,7 +19,6 @@ export interface LifecycleConfiguration {
   brokerUrl?: string;
   prepareLegacy?: boolean;
   registrationAllowed?: boolean;
-  legacyClaimed?: boolean;
   brokerCredentials?: Array<{ url: string; tokenFingerprint: string }>;
   label?: string;
   timeoutSignal?: (milliseconds: number) => AbortSignal;

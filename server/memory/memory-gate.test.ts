@@ -14,7 +14,7 @@ import { MEMORY_USES, assertMemoryGate, memoryGate } from "./memory-gate.ts";
 
 const SERVER = join(import.meta.dirname, "..");
 
-it("the gate: a hold refuses every use; a pending pass refuses only the uses that read earlier memory", () => {
+it("the gate: a hold refuses every use; a pending pass refuses only the uses that act on earlier memory without the owner", () => {
   const db = new DatabaseSync(":memory:");
   expect(MEMORY_USES.map(use => memoryGate(db, use))).toEqual(MEMORY_USES.map(() => "ok"));
   setIntegrityFlags(db, { hold: "INVALID_MEMORY_REFERENCE" });
@@ -22,20 +22,11 @@ it("the gate: a hold refuses every use; a pending pass refuses only the uses tha
   expect(() => assertMemoryGate(db, "publish-procedure")).toThrow(/set memory aside/);
   setIntegrityFlags(db, { hold: null, pending: true, eventsFloor: 10, lessonsFloor: 10, feedbackFloor: 10 });
   const waits = MEMORY_USES.filter(use => memoryGate(db, use) === "pending");
-  expect(waits.sort()).toEqual(["publish-procedure", "replay", "rollback-procedure"]);
-  expect(() => assertMemoryGate(db, "publish-procedure")).toThrow(/still going over earlier memory/);
+  // the owner's Apply and Undo go ahead (c14); an automatic change and a replay wait
+  expect(waits.sort()).toEqual(["automatic-publish", "replay"]);
+  expect(() => assertMemoryGate(db, "automatic-publish")).toThrow(/still going over earlier memory/);
   setIntegrityFlags(db, { pending: false });
   expect(MEMORY_USES.map(use => memoryGate(db, use))).toEqual(MEMORY_USES.map(() => "ok"));
-});
-
-it("an Undo of a change recorded after the pass began is not held back by it; one from before is", () => {
-  const db = new DatabaseSync(":memory:");
-  db.exec("CREATE TABLE memory_learning_events(id TEXT PRIMARY KEY, x INTEGER)");
-  db.exec("INSERT INTO memory_learning_events(id,x) VALUES('old',1),('new',2)"); // rowids 1 and 2
-  setIntegrityFlags(db, { pending: true, eventsFloor: 1, lessonsFloor: 0, feedbackFloor: 0 });
-  expect(memoryGate(db, "rollback-procedure", { eventId: "old" })).toBe("pending");
-  expect(memoryGate(db, "rollback-procedure", { eventId: "new" })).toBe("ok");
-  expect(memoryGate(db, "rollback-procedure")).toBe("pending");
 });
 
 // ── structural ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────

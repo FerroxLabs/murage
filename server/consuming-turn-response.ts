@@ -272,7 +272,7 @@ export const ownerToolExchangeRoute = (method: string, path: string): boolean =>
  * part of the turn's tool exchange and may take the owner rule for held context still checking:pending (ConsumingEmission.ownerProposal). */
 export function consumingHttpWriter(raw: ServerResponse, binding: ConsumingTurnBinding,
   descriptors: Readonly<{ headers: ConsumingDescriptor; body: ConsumingDescriptor; chunk: ConsumingDescriptor }>, ownerToolExchange = false): ServerResponse {
-  let status = 200, sealed = false, declared = false;
+  let status = 200, sealed = false, declared = false, bodyReleased = false;
   const headers = new Map<string, string | number | string[]>();
   const staged: { refs: LineageRef[]; prepares: Array<() => void>; commits: Array<() => void> } = { refs: [], prepares: [], commits: [] };
   const terminate = () => {
@@ -328,6 +328,7 @@ export function consumingHttpWriter(raw: ServerResponse, binding: ConsumingTurnB
           const done = (error?: Error | null) => { if (!error) confirm(); onDone?.call(facade); };
           const accepted = mode === "body" ? raw.end(data, encoding ?? "utf8", done) : raw.write(data!, encoding ?? "utf8", done);
           if (accepted && typeof (accepted as { then?: unknown }).then === "function") refuseConsumingTurn(binding);
+          if (mode === "body") bodyReleased = true;
           staged.refs = []; staged.prepares = []; staged.commits = [];
           return mode === "body" ? true : accepted !== false;
         },
@@ -396,6 +397,8 @@ export function consumingHttpWriter(raw: ServerResponse, binding: ConsumingTurnB
     off: (event: string, callback: (...args: any[]) => void) => { const wrapped = listeners.get(callback); if (wrapped) raw.off(event, wrapped); return facade; },
   });
   for (const key of ["headersSent", "writableEnded", "destroyed", "writableNeedDrain"] as const) Object.defineProperty(facade, key, { get: () => raw[key] });
+  // N1 (1.0.21): true only once a final body really went to the raw writer (not sealed, not captured for later); read-only
+  Object.defineProperty(facade, "bodyReleased", { get: () => bodyReleased });
   Object.defineProperty(facade, "statusCode", { get: () => status, set: (value: number) => { status = value; } });
   httpStages.set(facade, { binding, terminate, prepare: (prepare, accept) => {
     if (capture || sealed || raw.headersSent || raw.writableEnded || raw.destroyed) {

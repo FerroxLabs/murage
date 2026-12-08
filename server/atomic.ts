@@ -10,7 +10,7 @@ import { chmodSync, closeSync, fsyncSync, lstatSync, openSync, readFileSync, ren
 import { dirname } from "node:path";
 import { loadExclusionAddon } from "./engine-exclusion.ts";
 import { registerTestHandle } from "./test-handle-registry.ts";
-import { assertFileWriteAdmission } from "./read-only-start.ts";
+import { assertFileWriteAdmission, startWriteFailed } from "./read-only-start.ts";
 
 // Windows refuses a rename onto an existing path while anything else holds a
 // handle to either file, and a virus scanner or the search indexer opening a
@@ -128,7 +128,10 @@ export type WriteFileAtomicOptions = { mode?: number; syncDir?: boolean; /** Opt
 export function writeFileAtomic(path: string, data: string | Uint8Array, options: WriteFileAtomicOptions = {}): void {
   // Boot tolerance, write authority: a read-only start writes no file in the data dir, whoever asks. Before the temp file exists.
   assertFileWriteAdmission(path);
-  writeFileAtomicInner(path, data, options);
+  // The call keeps its own line: test fixtures (skill-switch crash/ingress, team-identities child) hook this exact text.
+  try {
+    writeFileAtomicInner(path, data, options);
+  } catch (error) { startWriteFailed(error); throw error; }
   atomicWriteCounts.set(path, (atomicWriteCounts.get(path) ?? 0) + 1);
 }
 

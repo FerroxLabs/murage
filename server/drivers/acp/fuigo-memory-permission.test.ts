@@ -144,7 +144,7 @@ it(`${wrapped?"wrapped ":""}a resumed turn gets a fresh alias and cannot reuse t
     const first = await f.instance.adapter.sendTurn(f.turn);
     await f.recorder.until(event => event.type === "turn.completed" && event.turnId === first.turnId);
     await stopping;
-    expect(() => relayApi.assertRelayAvailable(f.turn)).toThrow("MOUNT_RELAY_STOP_UNCONFIRMED");
+    expect(relayApi.relayHeld(f.turn)).toBe(true);
     const priorWaits = wait.mock.calls.length;
     next = f.instance.adapter.sendTurn({ cwd: fixtureBotFolder(), ...f.turn, resumeCursor: "memory-fixture-session" });
     void next.catch(() => {});

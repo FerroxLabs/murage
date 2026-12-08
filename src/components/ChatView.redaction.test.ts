@@ -8,7 +8,8 @@ import { engineCommandPick, matchEngineCommands, selectedCommandSend } from "../
 describe("audience stream regions", () => {
   it("ux.stable-region and ux.reconnect-no-speech fold repeated revisions once", () => {
     let text = "";
-    const buffer = createStreamDeltaBuffer((entries) => { for (const [, delta] of entries) text += delta.text; });
+    // q1024-s-display (5): the reader honours replaceText as the store's reducer does; a withheld region is re-sent whole, never appended to
+    const buffer = createStreamDeltaBuffer((entries) => { for (const [, delta] of entries) text = (delta.replaceText ? "" : text) + delta.text; });
     const push = buffer.push as (...args: unknown[]) => void;
     push("t1", "assistant_text", "«redacted»", { regionId: "r1", itemRevision: 1, speechDisposition: "none" });
     buffer.flush();
@@ -131,7 +132,7 @@ it("normalizes handle-only reconnect cards without mutating the safe wire copy",
 });
 
 
-it("a replacement cannot restore a suppressed region or duplicate a clean revision", () => {
+it("a withheld region reads the plain line until a newer snapshot replaces it, and a clean revision is never duplicated", () => {
   let text = "";
   const buffer = createStreamDeltaBuffer((entries) => { for (const [, delta] of entries) text = (delta.replaceText ? "" : text) + delta.text; });
   buffer.push("t1", "assistant_text", "Safe\n", { regionId: "r1", itemRevision: 1, speechDisposition: "append" });
@@ -141,6 +142,7 @@ it("a replacement cannot restore a suppressed region or duplicate a clean revisi
   buffer.push("t1", "assistant_text", "«redacted»", { regionId: "r1", itemRevision: 2, speechDisposition: "none", op: "replace" });
   // CHANGED (redact2-1020): the suppressed region reads the plain line (was the bare marker); it still cannot be restored
   buffer.flush(); expect(text).toBe(LIVE_REPLY_WITHHELD);
-  buffer.push("t1", "assistant_text", "must not restore", { regionId: "r1", itemRevision: 3, speechDisposition: "none", op: "replace" });
-  buffer.flush(); buffer.dispose(); expect(text).toBe(LIVE_REPLY_WITHHELD);
+  // q1024-s-display (5): the live bubble paints what the server sends; a newer snapshot of the region replaces the plain line
+  buffer.push("t1", "assistant_text", "newer words", { regionId: "r1", itemRevision: 3, speechDisposition: "none", op: "replace" });
+  buffer.flush(); buffer.dispose(); expect(text).toBe("newer words");
 });

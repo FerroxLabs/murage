@@ -95,6 +95,14 @@ export function rememberedMomentsForJob(db: DatabaseSync, jobId: string, since: 
   return stampRememberedMoments(db, rows, Date.now());
 }
 
+/** q1024-memhonest (PEERS 1): a bot's own memory_save that went active now gets the same Remembered chip (with Undo) under the reply to
+ * the owner's line it quotes; the reply usually lands after the save, so the chip waits for it as an extraction's does. */
+export function rememberedMomentsForRecord(db: DatabaseSync, recordId: string): RememberedMoment[] {
+  const rows = db.prepare(`SELECT * FROM memory_learning_events WHERE kind='activated' AND record_id=? AND record_version=1 AND bot_id IS NOT NULL AND undone_at IS NULL
+    AND json_extract(detail,'$.chip') IS NULL ORDER BY created_at,rowid`).all(recordId) as Record<string, any>[];
+  return stampRememberedMoments(db, rows, Date.now());
+}
+
 /** A bot reply just landed in this thread: attach the chips that were waiting for it. */
 export function rememberedMomentsAwaitingReply(db: DatabaseSync, threadId: string, now = Date.now()): RememberedMoment[] {
   const out: RememberedMoment[] = [];

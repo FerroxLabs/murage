@@ -16,7 +16,6 @@ import {
   relayMcp,
   resetManagedBrokerState,
   BROKER_UNREACHABLE,
-  setFluxProbeBackoffMsForTests,
 } from "./composio.ts";
 import { composioAdmissionStatus } from "./composio-lifecycle.ts";
 import { setBackoffRandomForTests } from "./upstream-backoff.ts";
@@ -78,44 +77,15 @@ beforeEach(() => {
   paths = [];
   mcp = (payload) => rpc(payload);
   resetManagedBrokerState();
-  // 1.0.10: the probe retries a failure with no answer; here it does so at once, so a drop settles within a flush
-  setFluxProbeBackoffMsForTests([0, 0]);
   stub();
   connect();
 });
 
 afterEach(() => {
-  setFluxProbeBackoffMsForTests();
   setBackoffRandomForTests();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   resetManagedBrokerState();
-});
-
-describe("readiness heals itself", () => {
-  it("re-checks a not-ready answer after the negative TTL even when nothing primes", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    online = false;
-    await primeBrokerReadiness();
-    expect(configured(cfg())).toBe(false);
-    online = true;
-    const deadline = composioAdmissionStatus(`${BASE}/health`).retryAt!;
-    vi.setSystemTime(deadline - 1);
-    expect(configured(cfg())).toBe(false); // MAIN RULING 1115-COMPOSIO-A7
-    vi.setSystemTime(deadline);
-    configured(cfg()); // a reader that never primes
-    await flush();
-    expect(configured(cfg())).toBe(true);
-  });
-
-  it("does not re-probe inside the negative TTL", async () => {
-    online = false;
-    await primeBrokerReadiness();
-    paths = [];
-    for (let i = 0; i < 20; i += 1) configured(cfg());
-    await flush();
-    expect(paths.filter((path) => path === "/health")).toHaveLength(0);
-  });
 });
 
 describe("one failed call does not poison the rest of a turn", () => {
@@ -176,6 +146,7 @@ describe("the prompt and the error tell an outage from 'not set up'", () => {
   it("says unreachable, never 'not set up', when a token exists and the broker is down", async () => {
     online = false;
     await primeBrokerReadiness();
+    await call(1); // a real call finds the broker down (q1025-cut9: no /health probe decides it)
     const access = connectorAccess({ cfg: cfg(), botComposio: undefined, installedFromPackage: false, engineMountsConnectors: true, mounted: false });
     expect(access).toBe("unreachable");
     const prompt = connectorSystemPrompt(access);
@@ -208,15 +179,14 @@ describe("the whole drop and recovery, with no restart and no user action", () =
     expect(configured(cfg())).toBe(false);
 
     // The connection returns. Nobody restarts the app or presses anything:
-    // a reader that never primes, one negative TTL later, is all it takes.
+    // a reader that never primes, one negative TTL (20 s after the failed call) later, is all it takes.
     online = true;
-    const deadline = composioAdmissionStatus(`${BASE}/health`).retryAt!;
-    vi.setSystemTime(deadline - 1);
-    expect(configured(cfg())).toBe(false); // MAIN RULING 1115-COMPOSIO-A7
-    vi.setSystemTime(deadline);
-    configured(cfg());
-    await flush();
+    vi.setSystemTime(Date.now() + 18_999);
+    expect(configured(cfg())).toBe(false);
+    vi.setSystemTime(Date.now() + 1);
     expect(configured(cfg())).toBe(true);
+    // The dropped calls' own admission hold (composio-lifecycle) still decides when the next call is sent.
+    vi.setSystemTime(Math.max(Date.now(), composioAdmissionStatus(`${BASE}/v1/mcp`).retryAt ?? 0));
     expect((await call(3)).json.result.content[0].text).toBe("ok");
     const panel = await connectedPanelInventory(cfg(), { force: true });
     expect(panel.kind === "ok" && panel.read.services?.gmail.connected).toBe(true);

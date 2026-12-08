@@ -1,4 +1,5 @@
 import { channelSigninCodeRefusal } from "./channels/signin-code.ts";
+import { channelEnqueueRefusal } from "./remote-control.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
@@ -113,6 +114,17 @@ export class TelegramChannel {
     this.mutate(state => { state.enabled = false; state.binding = null; state.pairing = null; for (const record of state.records) record.state = record.state === "sending" ? "uncertain" : ["accepted", "queued"].includes(record.state) ? "cancelled" : record.state; });
   }
   stop() { this.approvals?.clear(); this.stopped = true; this.generation++; this.controller?.abort(); }
+  /** CHIEF-TRANSFER D4: the channel state file is the third record that names the paired target. Only moveTarget, under the epoch fence,
+   * may rewrite it; binding, offset and records are kept as they are. A file that is missing or does not parse is left alone (returns false). */
+  static retargetFile(file: string, to: string): boolean {
+    let raw: unknown;
+    try { raw = JSON.parse(readFileSync(file, "utf8")); } catch { return false; }
+    const parsed = schema.safeParse(raw);
+    if (!parsed.success) return false;
+    const bytes = JSON.stringify(schema.parse({ ...parsed.data, targetBotId: to }));
+    writeFileAtomic(file, bytes, { mode: 0o600 });
+    return true;
+  }
   pollOnce(): Promise<void> {
     if (this.polling) return this.polling;
     if (this.stopped || !this.state.enabled || this.state.targetBotId !== this.options.targetBotId) return Promise.resolve();
@@ -210,8 +222,10 @@ export class TelegramChannel {
         let run:{id:string};
         try{run=this.options.enqueue({ deliveryId: record.deliveryId, prompt: record.prompt, senderId:this.state.binding.senderId });}
         catch(error){
-          if(!(error instanceof Error)||!/^HUMAN_(?:LINK_REQUIRED|BINDING_REVOKED)/.test(error.message))throw error;
-          this.mutate(state=>{state.records.find(item=>item.updateId===record.updateId)!.response=channelReply("channelReply.linkAccount");});
+          // remotedm (A): a paused channel and an unlinked sender are answered in the DM, never retried as a poll failure.
+          const refusal=channelEnqueueRefusal(error);
+          if(!refusal)throw error;
+          this.mutate(state=>{state.records.find(item=>item.updateId===record.updateId)!.response=refusal;});
           continue;
         }
         if (!active()) return;

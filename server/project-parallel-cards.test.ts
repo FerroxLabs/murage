@@ -142,6 +142,38 @@ it("retries only a rate-limited start, preserves identity, and keeps its writer 
   expect(f.executor.retryStart(a.requestId, new Error("429"), true)).toBe(false);
   f.executor.finish(a.requestId, { ok: false }); expect(projectCardById(f.db, a.id)?.failures).toBe(1);
 });
+// 1.0.25 q1025-releasebusy (unit, supporting; MAIN-RULING :14594 central rule): a rate-limited start whose move back to queued
+// (project-card-executor.ts:164) meets another writer's lock (SQLITE_BUSY, errcode 5, as node:sqlite throws it). startFailed (the review
+// continuation's and the pump's path) never throws it, leaves the run as it was, and makes the SAME decision again once the lock goes: the
+// run goes back to queued for its rate-limit retry, never ended as failed.
+it("a rate-limited start whose move back to queued meets a held lock is retried after the lock, never thrown or failed", () => {
+  const f = fixture(), a = f.card("a"); f.executor.pump();
+  const prepare = f.db.prepare.bind(f.db);
+  f.db.prepare = ((sql: string) => sql.includes("refusal='stagger'") ? { run: () => { throw Object.assign(new Error("database is locked"), { errcode: 5 }); } } : prepare(sql)) as typeof f.db.prepare;
+  let threw: unknown = null;
+  try { f.executor.startFailed(a.requestId, new Error("429 too many requests"), false); } catch (error) { threw = error; }
+  const held = roomRequest(f.db, a.requestId)?.state;
+  f.db.prepare = prepare;
+  vi.advanceTimersByTime(2_000);
+  expect({ threw, held, after: roomRequest(f.db, a.requestId)?.state, refusal: roomRequest(f.db, a.requestId)?.refusal, failures: projectCardById(f.db, a.id)?.failures ?? 0 })
+    .toEqual({ threw: null, held: "running", after: "queued", refusal: "stagger", failures: 0 });
+});
+// 1.0.25 q1025-releasebusy (unit, supporting; Opus precheck H1): a Stop asked while the card's start was running, then the start fails
+// rate limited and its finish meets another writer's lock (BEGIN IMMEDIATE busy). After the lock the run ends as the Stop: never requeued as
+// a rate-limit retry (finish clears the Stop before its transaction) and never shown as "Could not start".
+it("a Stop before a rate-limited start whose finish meets a held lock still ends the run stopped after the lock, never requeued", () => {
+  const f = fixture(), a = f.card("a"); f.executor.pump();
+  f.executor.requestStop(a.requestId);
+  const exec = f.db.exec.bind(f.db);
+  f.db.exec = ((sql: string) => { if (sql.startsWith("BEGIN IMMEDIATE")) throw Object.assign(new Error("database is locked"), { errcode: 5 }); return exec(sql); }) as typeof f.db.exec;
+  let threw: unknown = null;
+  try { f.executor.startFailed(a.requestId, new Error("429 too many requests"), false); } catch (error) { threw = error; }
+  f.db.exec = exec;
+  vi.advanceTimersByTime(10_000);
+  const request = roomRequest(f.db, a.requestId);
+  expect({ threw, state: request?.state, refusal: request?.refusal ?? null, note: request?.outcomeNote, starts: f.starts.length })
+    .toEqual({ threw: null, state: "failed", refusal: null, note: STOPPED_BY_YOU, starts: 1 });
+});
 it("bounds backoff to four retries and cancels its single timer on shutdown", () => {
   const f = fixture(), a = f.card("a"); f.executor.pump();
   for (const delay of [5000, 15000, 45000, 120000]) {

@@ -4,6 +4,7 @@ import { createServer, type Server } from "node:http";
 import { connect, type AddressInfo } from "node:net";
 import WebSocket from "ws";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { wpongFlood, wpongSock } from "../testing/wpong.ts";
 import { setCloudIdentity } from "../cloud-request-identity.ts";
 import { createEngineLoginRelay, launcherEngineName, type EngineLoginEngine, type EngineLoginExtra, type EngineLoginOptions } from "./engine-login.ts";
 
@@ -258,3 +259,9 @@ describe("engine login relay: idle limits by engine (Antigravity waits on the ow
     expect(Date.now() - started).toBeLessThan(600);
   });
 });
+
+it("W-PONG engine-login.ts:98 a sign-in peer that floods pings and never reads is dropped", async () => {
+  await start(); const ws = await open("codex");   // setup: the real relay route upgraded (open rejects otherwise)
+  const r = await wpongFlood(wpongSock(ws));
+  expect(r.closed, `peer kept after ${r.sent} unread pings`).toBe(true);   // W-PONG assertion
+}, 60_000);

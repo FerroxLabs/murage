@@ -10,7 +10,7 @@
 // preload's MURAGE_TEST_DELIVERY_LOST file makes the server resolve no adapter for the ask's turn (index.ts
 // decisionTargetAdapter): the receipt and the no-op interrupt of an engine side that is gone. Everything else is real.
 import { spawn, type ChildProcess } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -67,12 +67,16 @@ describe("an owner answer the engine can no longer take", () => {
     statsFile = join(home, "attention-stats.json");
     mkdirSync(join(home, ".murage"), { recursive: true });
     writeFileSync(join(home, ".murage", "config.json"), JSON.stringify({
+      noLimitsTermsVersion: 2,
       instances: {
         claude: {
           driver: "claudeAgent",
           environment: {
             FAKE_CLAUDE_MODE: "happy",
             FAKE_CLAUDE_PERM_INPUT: JSON.stringify({ command: `touch ./${MARKER}` }),
+            // One question, so the owner's one typed reply is the delivery (the default card has two).
+            FAKE_CLAUDE_AUQ_INPUT: JSON.stringify({ questions: [{ question: "Which format should the report use?", header: "Format", multiSelect: false,
+              options: [{ label: "Summary", description: "A short overview" }, { label: "Detailed", description: "Every finding" }] }] }),
           },
           config: { cli: FAKE_CLAUDE },
         },
@@ -175,5 +179,47 @@ describe("an owner answer the engine can no longer take", () => {
     expect(source, "the retry route reads the card before the owner gate").toMatch(
       /retry-delivery\$\/\);\s*if \(m && method === "POST"\) \{(?:\s*\/\/[^\n]*)*\s*if \(!mayApprove\(req, url\)\) return json\(res, 403, \{ error: APPROVAL_NEEDS_OWNER \}\);/);
 
+  }, 120_000);
+
+  // U-F12: a question card closes only when the engine took the answer. A TYPED reply to a question goes through the owner's
+  // send route (routeDecisionQuestion), not the respond route: when that answer is not delivered the card must settle exactly
+  // like the Allow above (no "Waiting for you", no hold), and the route must refuse it with the 503.
+  it("a typed answer to a question card the engine can no longer take settles the card's attention and is refused", async () => {
+    rmSync(lostFile, { force: true });
+    const modelSelection = { instanceId: "claude", model: "claude-sonnet-5" };
+    const created = await api("POST", "/api/bots", { name: "Undelivered question", modelSelection, requireAvailableModel: true });
+    expect(created.status).toBe(201);
+    const bot = created.body.bot as BotView;
+    // A typed reply is read as an answer only on an owner turn at No limits (the decision layer cards a question as "question" there).
+    expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { modelSelection, computer: "off", browser: false, composio: false })).status).toBe(200);
+    const refresh = `/api/bots/${bot.id}/permissions/refresh`;
+    const preview = await desktopApi("POST", refresh, { scope: "open", targetLevel: "no-limits" });
+    expect(preview.status, JSON.stringify(preview.body)).toBe(200);
+    const changed = await desktopApi("PATCH", `/api/bots/${bot.id}`, { settingsScope: "defaults", autoApprove: true, fullAccess: true, acknowledgeFullAccess: true,
+      noLimits: true, acknowledgeNoLimits: true, previewId: preview.body.previewId, ifRev: preview.body.botRev });
+    expect(changed.status, JSON.stringify(changed.body)).toBe(200);
+    expect((await desktopApi("POST", refresh, { scope: "open", rosterId: preview.body.rosterId, targetLevel: "no-limits", afterRev: changed.body.permissionRev })).status).toBe(200);
+    const holdsBefore = (await attentionCounts()).holds;
+
+    expect((await desktopApi("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "__fixture_ask_user_question__" })).status).toBe(202);
+    let card: MessageView | undefined;
+    await expect.poll(async () => {
+      card = (await messagesOf(bot.threadId)).find(message => (message.card as any)?.questions?.length && !message.card?.answered);
+      return Boolean(card);
+    }, { timeout: 30_000 }).toBe(true);
+    expect((card!.card as any).questions, "the fixture card has one question").toHaveLength(1);
+    await expect.poll(async () => (await botView(bot.id))?.activity, { timeout: 10_000 }).toBe("waiting-on-you");
+    await expect.poll(async () => (await attentionCounts()).holds, { timeout: 10_000 }).toBe(holdsBefore + 1);
+
+    // The engine side of the ask is lost; the server's turn is still running.
+    writeFileSync(lostFile, "lost");
+    expect((await botView(bot.id))?.busy, "the turn ended, which would retire its attention on its own").toBe(true);
+    const typed = await desktopApi("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "1" });
+    expect(typed.status, JSON.stringify(typed.body)).toBe(503);
+
+    // The card's attention settled with the refusal, while the turn is still working: no longer waiting on the owner, no hold.
+    await expect.poll(async () => (await attentionCounts()).holds, { timeout: 10_000 }).toBe(holdsBefore);
+    await expect.poll(async () => (await botView(bot.id))?.activity, { timeout: 10_000 }).not.toBe("waiting-on-you");
+    expect((await botView(bot.id))?.busy).toBe(true);
   }, 120_000);
 });

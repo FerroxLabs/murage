@@ -220,7 +220,9 @@ describe("Antigravity is offered on a Cloud home with its sign-in relay", () => 
   });
   it("keeps a structured sign-in card on both dispatch paths and plain copy", () => {
     const index=read("../index.ts");
-    expect(index.match(/instanceof SignInRequiredError/g)).toHaveLength(2);
+    // three sites: the direct dispatch catch (guardError), and the room dispatch catch, which tests it twice since q1025 U7 (a member
+    // whose reply could not start is prepared once more): once to skip the start-failure code and once for the sign-in card
+    expect(index.match(/instanceof SignInRequiredError/g)).toHaveLength(3);
     expect(cloudHomeCopy.antigravitySigninNeeded).not.toMatch(/[\u2013\u2014]|\b(safe|unsafe|safety|free|will fail)\b/i);
   });
 });

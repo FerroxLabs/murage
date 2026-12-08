@@ -45,6 +45,8 @@ export const ADDED_TABLE_LIFECYCLE: Readonly<Record<string, Lifecycle>> = {
   flux_mem_used: { kind: "marker", reason: "capture destinations retained so conversation deletion can forget every space it reached" },
   flux_mem_receipt: { kind: "marker", reason: "accepted capture source ids retained for the durable forget worker fallback" },
   flux_mem_owed: { kind: "marker", reason: "durable deletion retries removed by finishFluxForget after Flux confirms completion" },
+  flux_mem_forget_msg: { kind: "marker", reason: "one forget by id per forgotten message; kept sent so a capture landing later re-owes it" },
+  notebook_forget_owed: { kind: "marker", reason: "notebook clean-up rows an earlier Forget left; nothing writes one now and the start step deletes any left" },
   flux_mem_tombstone: { kind: "marker", reason: "permanent deletion tombstones prevent a restored or late capture from reviving forgotten content" },
   flux_mem_limit: { kind: "marker", reason: "one temporary account-limit marker per bot space and key, rechecked by a real turn after its deadline" },
   flux_mem_proven: { kind: "marker", reason: "one route proof per bot space and key; retained so a later missing space is never recreated" },
@@ -83,6 +85,7 @@ export const ADDED_TABLE_LIFECYCLE: Readonly<Record<string, Lifecycle>> = {
   turn_source_holds: { kind: "marker", reason: "one small row per line withheld, forgotten or replaced; kept so every turn's starting entry in the log stays exact" },
   pending_delegations: { kind: "marker", reason: "a row lives until its hand-off finishes and is removed with it" },
   pending_delegations_import: { kind: "marker", reason: "one row: the one-time import of the older queue file" },
+  handoff_status: { kind: "marker", reason: "one status row per hand-off chip (ids, state words only); the chip row owns the words; removed with the source conversation and by downgrade (F2)" },
   delegation_packs: { kind: "marker", reason: "one metadata row per delegation, retained after queue cleanup for replay; source or destination deletion and restore preparation own removal (L5b-1)" },
   // 1.0.9 phone tools and share and ask (server/phones/): small tables made only while the flag is on
   phone_registrations: { kind: "marker", reason: "one row per phone, replaced by its next report and removed when the phone is removed" },

@@ -431,14 +431,46 @@ it("restored_cleanup_and_explicit_revoke_share_one_owned_task", async () => {
   expect(f.hits).toHaveLength(1); expect(persisted).toEqual([]);
 });
 
-it("claimed_fallback_shares_data_hold_and_inventory_keeps_its_scope", async () => {
-  const f = fixture({ refuse: "/v1/mcp", status: 503, dependencies: {
-    getConfiguration: () => ({ fluxBrokerUrl: origin, legacyBrokerUrl: legacy, legacyClaimed: true, prepareLegacy: false }),
+// q1025-cut9 r3 (MAIN-RULING :17733 item 4): FluxRouter's data 503 holds FluxRouter, never the Worker a claimed install falls back to.
+it("claimed_fallback_keeps_its_own_data_hold_and_inventory_keeps_its_scope", async () => {
+  const f = fixture({ credentials: { composioLegacyClaim: { state: "claimed" } }, refuse: "/v1/mcp", status: 503, dependencies: {
+    getConfiguration: () => ({ fluxBrokerUrl: origin, legacyBrokerUrl: legacy, prepareLegacy: false }),
   } });
   await f.request({ operation: "broker", url: `${origin}/v1/mcp`, init: { method: "POST" } });
-  expect(await f.request({ operation: "broker", url: `${legacy}/v1/me` })).toMatchObject({ outcome: "held", attempted: false });
+  expect(await f.request({ operation: "broker", url: `${origin}/v1/me` })).toMatchObject({ outcome: "held", attempted: false });
+  expect((await f.request({ operation: "broker", url: `${legacy}/v1/me` })).attempted).toBe(true);
   expect((await f.request({ operation: "broker", url: `${legacy}/v1/connectors/connected` })).attempted).toBe(true);
-  expect(f.hits).toHaveLength(2);
+  expect(f.hits).toHaveLength(3);
+});
+
+// q1025-connlost (MAIN-RULING 12-03 :14243): a /health that gets no answer on a slow link holds only the next probe.
+const noAnswer = () => { throw new DOMException("The operation was aborted due to timeout", "TimeoutError"); };
+it("health_no_answer_holds_only_the_next_probe_never_data_or_inventory", async () => {
+  const f = fixture({ transport: url => new URL(url).pathname === "/health" ? noAnswer() : Response.json({}) });
+  await expect(f.request({ operation: "broker", url: `${origin}/health` })).rejects.toThrow();
+  expect(await f.request({ operation: "broker", url: `${origin}/health` })).toMatchObject({ outcome: "held", attempted: false });
+  expect((await f.request({ operation: "broker", url: `${origin}/v1/mcp`, init: { method: "POST" } })).attempted).toBe(true);
+  expect((await f.request({ operation: "broker", url: `${origin}/v1/connectors/connected` })).attempted).toBe(true);
+  expect(f.authority.inspect().retryAt).toBeUndefined();
+});
+it("health_no_answer_never_lifts_an_answered_health_503_hold", async () => {
+  const pending = [];
+  const f = fixture({ transport: url => new URL(url).pathname === "/health" ? new Promise((resolve, reject) => pending.push({ resolve, reject })) : Response.json({}) });
+  const answered = f.request({ operation: "broker", url: `${origin}/health` });
+  const silent = f.request({ operation: "broker", url: `${origin}/health` });
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+  pending[0].resolve(Response.json({}, { status: 503 })); await answered;
+  pending[1].reject(new DOMException("The operation was aborted due to timeout", "TimeoutError")); await silent.catch(() => {});
+  expect(await f.request({ operation: "broker", url: `${origin}/v1/mcp`, init: { method: "POST" } })).toMatchObject({ outcome: "held", attempted: false });
+});
+
+it("health_no_answer_hold_is_never_persisted_so_a_restart_probes_again", async () => {
+  let rows = [];
+  const store = { load: () => rows, save: value => { rows = structuredClone(value); } };
+  const f = fixture({ store, transport: url => new URL(url).pathname === "/health" ? noAnswer() : Response.json({}) });
+  await expect(f.request({ operation: "broker", url: `${origin}/health` })).rejects.toThrow();
+  const restarted = fixture({ store });
+  expect(await restarted.request({ operation: "broker", url: `${origin}/health` })).toMatchObject({ attempted: true });
 });
 
 it("failed_preparation_write_never_marks_identity_prepared", async () => {

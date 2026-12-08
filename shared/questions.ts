@@ -92,6 +92,7 @@ export interface QuestionCardShape {
   questions?: QuestionSpec[];
   routineRequest?: unknown;
   skillRequest?: unknown;
+  libraryAdd?: unknown;
   intake?: unknown;
 }
 
@@ -100,7 +101,7 @@ export interface QuestionCardShape {
 export function isQuestionCard(card: QuestionCardShape | undefined | null): boolean {
   if (!card?.requestId) return false;
   if (card.cardClass?.reason === "question" || card.questions?.length) return true;
-  return !card.tool && !card.routineRequest && !card.skillRequest && !card.intake;
+  return !card.tool && !card.routineRequest && !card.skillRequest && !card.libraryAdd && !card.intake;
 }
 
 /** One question built from the older single-question shape (summary plus
