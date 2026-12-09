@@ -60,7 +60,8 @@ async function extractDrain(store: unknown, scope: Record<string, unknown>, lega
     startTurn: async () => {}, startCardContinuation: async () => {},
     ...scope,
   };
-  return runInNewContext(stripTypeScriptTypes(code) + "\n({ drain: drainHeldContinuations, note: noteHeldQueue });", context) as {
+  // drainHeldContinuations hands the walk to the lock rule (lock-wait.ts deferOnLock) and returns nothing; the walk it runs, walkHeldContinuations, is awaited here.
+  return runInNewContext(stripTypeScriptTypes(code) + "\n({ drain: walkHeldContinuations, note: noteHeldQueue });", context) as {
     drain: (botId: string) => Promise<void>; note: (botId: string, threadId: string) => void;
   };
 }
@@ -130,7 +131,7 @@ describe("the idle held drain", () => {
 
   it("the room sweep skips every bot when nothing is pending, and checks the records once an hour", () => {
     const sweep = SOURCE.slice(SOURCE.indexOf('guardedWriter("room-sweep"'), SOURCE.indexOf('guardedWriter("room-prune"'));
-    expect(sweep).toContain("if (store.hasPendingWork()) for (const bot of store.bots) void drainHeldContinuations(bot.id);");
+    expect(sweep).toContain("if (store.hasPendingWork()) for (const bot of store.bots) drainHeldContinuations(bot.id);");
     // the hourly check walks the records in slices of the loop, one at a time
     expect(sweep).toMatch(/guardedWriter\("held-reconcile", \(\) => \{\s+if \(heldReconciling\) return;[\s\S]*?void store\.reconcilePendingWork\(heldScanYield\)[\s\S]*?\}\), 60 \* 60_000\)/);
   });

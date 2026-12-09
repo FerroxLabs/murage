@@ -130,6 +130,16 @@ describe("requests without a usable id are never forwarded", () => {
 });
 
 describe("connected-app operations", () => {
+  it("S6-W3: the wait is the caller's waitMs, not capped at the action timeout (DEEPDIVE-connectors row 4)", async () => {
+    mode = "delay"; delayMs = 100;
+    const timers = vi.spyOn(globalThis, "setTimeout");
+    try {
+      const reply = await relay(send(1, sendEmail), { waitMs: 300_000 });
+      expect(text(reply)).toBe("sent #1");
+      expect(timers.mock.calls.map(([, ms]) => ms)).toContain(300_000); // base: the caller's 300 s became the 120 s action timeout
+    } finally { timers.mockRestore(); }
+  });
+
   it("committed upstream, response delayed, retry attempted: the action is sent once", async () => {
     mode = "delay"; delayMs = 300;
     const first = await relay(send(1, sendEmail), { waitMs: 50 });
@@ -223,6 +233,29 @@ describe("connected-app operations", () => {
     await relay({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "COMPOSIO_GET_TOOL_SCHEMAS", arguments: { tool_slugs: ["GMAIL_SEND_EMAIL"] } } });
     await relay({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "COMPOSIO_GET_TOOL_SCHEMAS", arguments: { tool_slugs: ["GMAIL_SEND_EMAIL"] } } });
     expect(text(await relay(status(3, { handle: "op-none" })))).toMatch(/No connected app action/);
+  });
+});
+
+describe("No limits keeps the one-send guard for writes", () => {
+  it("No limits: a retry made while the send runs joins it; the email is sent once", async () => {
+    mode = "delay"; delayMs = 150;
+    const first = relayConnectedAppCall({}, send(1, sendEmail) as never, undefined, undefined, { botId: "bot-a", waitMs: 1_000, noLimits: true });
+    await settle(20);
+    const retry = await relayConnectedAppCall({}, send(2, sendEmail) as never, undefined, undefined, { botId: "bot-a", waitMs: 1_000, noLimits: true });
+    expect(text(await first)).toBe("sent #1");
+    expect({ reply: text(retry), sends: dispatched.length }).toEqual({ reply: expect.stringContaining("sent #1"), sends: 1 });
+  });
+  it("No limits: after a restart mid-send the same email is not sent again", async () => {
+    mode = "hang";
+    let arrive!: () => void;
+    dispatchGate = new Promise<void>((resolve) => { arrive = resolve; });
+    await relayConnectedAppCall({}, send(1, sendEmail) as never, undefined, undefined, { botId: "bot-a", waitMs: 20, lifetimeMs: 60_000, noLimits: true });
+    arrive();
+    await vi.waitFor(() => expect(dispatched).toHaveLength(1));
+    restartConnectedAppOperations();
+    mode = "answer";
+    const retry = await relayConnectedAppCall({}, send(2, sendEmail) as never, undefined, undefined, { botId: "bot-a", waitMs: 20, noLimits: true });
+    expect({ reply: text(retry), sends: dispatched.length }).toEqual({ reply: expect.stringContaining("It was not run again"), sends: 1 });
   });
 });
 

@@ -36,8 +36,11 @@ function identity(pid: number): Identity | null {
   if (!start) throw unknown();
   return { pid, start, exe: entry.exe };
 }
+// For a caller waiting on an exit: a row the table cannot read (Windows lists a process it is tearing down without its program
+// or start) is no proof the daemon is gone, so the wait goes on to its own deadline instead of giving up on the close.
 function same(expected: Identity): boolean {
-  const actual = identity(expected.pid);
+  let actual: Identity | null;
+  try { actual = identity(expected.pid); } catch { return true; }
   return actual !== null && actual.start === expected.start && actual.exe === expected.exe;
 }
 export class OwnedCloseError extends Error {

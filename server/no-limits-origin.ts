@@ -8,9 +8,10 @@ export type NoLimitsOrigin = 'owner' | 'owner-channel' | 'routine' | 'owner-rout
  * applying an explicit routine ceiling or checking the audience. */
 export function permissionsForNoLimitsOrigin<T extends PermissionSetting>(origin: NoLimitsOrigin | undefined, bot:T):T {
  const effective = inheritedPermissions(bot);
- // Preserve legacy lower-level trigger behavior after resolving the default.
+ // Preserve legacy lower-level trigger behavior after resolving the default; an
+ // owner's own routine keeps the level the owner picked (Sean 11-12, c28).
  // A No limits record, including revision zero, never takes this downgrade.
- const external = origin === 'webhook' || origin === 'unattended' || origin === 'routine';
+ const external = origin === 'webhook' || origin === 'unattended';
  if (external && effective.noLimits !== true && effective.fullAccess === true
    && effective.permissionExplicit === undefined && (effective.permissionRev ?? 0) === 0)
   return permissionsForOrigin(effective, false);
@@ -22,9 +23,6 @@ export function noLimitsAppliesTo(origin: NoLimitsOrigin | undefined, bot: (Perm
  const guest = origin === 'other' || origin === 'guest' || origin === 'other-human';
  if (guest) return false;
  const effective = permissionsForNoLimitsOrigin(origin,bot);
- // A legacy routine tag alone is not an owner-selected or resolved ceiling.
- // Dispatch projections and inherited owner defaults carry an explicit marker.
- if (origin === 'routine' && effective.permissionExplicit === undefined) return false;
  return effective?.autoApprove === true && effective.fullAccess === true && effective.noLimits === true;
 }
 

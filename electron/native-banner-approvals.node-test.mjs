@@ -171,9 +171,12 @@ test("Mac: an OS refusal falls back to the existing notice, and a close racing t
   slow.native.present(p2, options(slow));
   await tick();
   assert.equal(slow.native.close("local|s|ref1|1"), true);
+  // c20 (ASTRA :17696): the close removes the post still waiting in the bridge (banners.mm cancels a queued post); a bridge that
+  // posts anyway is withdrawn again when its id comes back.
+  assert.deepEqual(slow.removed, [slow.posts[0].id], "the close withdraws the post in flight");
   release(true);
   await tick();
-  assert.equal(slow.removed.length, 1, "the banner that arrived after the settle is withdrawn at once");
+  assert.deepEqual(slow.removed, [slow.posts[0].id, slow.posts[0].id], "the banner that arrived after the settle is withdrawn at once");
   assert.equal(slow.baseShown.length, 0);
 });
 

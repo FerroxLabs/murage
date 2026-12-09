@@ -12,7 +12,6 @@ import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { connectionId, database, transaction } from "../database.ts";
 import { BgDeferred, isBgDeferred } from "../bg-admission.ts";
-import { ioBudget } from "../io-budget.ts";
 import { reconcilePipStances } from "./pip-stance.ts";
 import { sanitizeDisplayTextUnit } from "../transcript-page.ts";
 import { ensureScope } from "./policy.ts";
@@ -29,6 +28,7 @@ import { HELD_PLUGIN_COPY, LOGIN_ROUTE_COPY, MAX_OUTPUT_BYTES, emptyMissHistory,
 import type { ProviderTurnRoute } from "../provider-routing.ts";
 import type { ContinuityOptions } from "./pip-types.ts";
 import { maskFinancialIdentifiers } from "../../shared/financial-ids.ts";
+import { maskStoredAttachmentTags } from "./stored-attachment-mask.ts";
 
 export { admissibleActionSources, admissibleOwnerSources } from "./pip-admission.ts";
 
@@ -240,6 +240,17 @@ export function mutateReflect<T>(botId: string, fn: (state: ReflectState, db: Da
   });
   for (const key of settled) owedRefunds.delete(key);
   return result;
+}
+/** 1.0.22 revokehealth item 6: turning reflection on (off -> on) starts it from now. Each of the bot's threads gets a cursor at `now`, so the
+ *  history from before the switch is never read into a reflection run (a backfill nobody was shown an estimate for); a turn after it is.
+ *  A cursor already past `now` is left alone. The bot PATCH route (index.ts) calls this before it commits the switch. */
+export function startReflectFromNow(botId: string, threadIds: readonly string[], now = Date.now()): void {
+  mutateReflect(botId, s => {
+    for (const threadId of threadIds) {
+      const t = s.threads[threadId] ?? { cursorMessageId: null, cursorAt: 0, lastRunAt: 0, surprise: 0, unreflected: [] };
+      if (t.cursorAt < now) s.threads[threadId] = { ...t, cursorMessageId: null, cursorAt: now };
+    }
+  });
 }
 const dayOf = continuityDay;
 const digest = (v: unknown) => createHash("sha256").update(JSON.stringify(v)).digest("hex");
@@ -457,8 +468,9 @@ interface CurrentRow { id: string; version: number; kind: string; text: string; 
 export function currentLivedRows(db: DatabaseSync, botId: string, excluded: readonly string[] = []): CurrentRow[] {
   const scopeId = ensureScope("bot", botId);
   return db.prepare("SELECT id,version,kind,text FROM memory_records WHERE scope_id=? AND kind IN ('commitment','self-trait') AND state='active' ORDER BY created_at DESC,id LIMIT 24").all(scopeId)
-    // masked like every other read a model sees (bundle.ts hydrateInPass)
-    .map(r => ({ id: String(r.id), version: Number(r.version), kind: String(r.kind), text: maskFinancialIdentifiers(String(r.text)), digest: digestOf(String(r.text)) }))
+    // masked like every other read a model sees (bundle.ts hydrateInPass), a stored attachment tag included (suitefix-a S3 W8 sweep: a
+    // `current` row stays in the request when older sources are dropped for budget, fitSnapshot); the digest stays on the stored bytes
+    .map(r => ({ id: String(r.id), version: Number(r.version), kind: String(r.kind), text: maskStoredAttachmentTags(maskFinancialIdentifiers(String(r.text))), digest: digestOf(String(r.text)) }))
     .filter(r => livedRowAdmissible(db, botId, r.id, r.version, excluded));
 }
 
@@ -1196,8 +1208,7 @@ function refusedPassKey(db: DatabaseSync, deps: ReflectDeps, bots: readonly Refl
 /** Runs `pass` unless the same pass was refused by the write gate and would be again (see the section note). A refusal is thrown on, as
  *  the pass itself throws it, so the caller's retry timer is the one it already has. */
 async function unlessRefused<T>(db: DatabaseSync, deps: ReflectDeps, name: string, bots: readonly ReflectBot[], pass: () => Promise<T>): Promise<T> {
-  // (bgstarve: a pass the relief dispatcher gave this minute's grant to is run, whatever an earlier refusal left here)
-  const held = ioBudget.bgReliefGrantRoom() > 0 ? undefined : refusedPasses.get(db)?.get(name);
+  const held = refusedPasses.get(db)?.get(name);
   if (held) {
     const now = nowOf(deps), key = refusedPassKey(db, deps, bots);
     if (key !== null && key === held.key && now < held.until) { pipRefusedPassStats.held++; throw new BgDeferred(Math.max(1, held.until - now)); }
@@ -2171,6 +2182,7 @@ export async function maintainPip(deps: ReflectDeps, options: { startup?: boolea
     heldStep("memory.pip.stances", () => transaction(db => reconcilePipStances(db, bot.id)));
     if (signal?.aborted) return;
     heldStep("memory.pip.proposals", () => expireProposals(bot.id, nowOf(deps)));
+    if (options.startup) continue; // q1024-bootload: the trace walks the whole history (no time index); never on the start's own pass
     for (let i = 0; i < 7; i++) {
       if (signal?.aborted) return;
       const before = readReflectState(database(), bot.id).lastTraceDay;

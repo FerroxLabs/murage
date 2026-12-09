@@ -10,7 +10,8 @@
 // budget deferral, indexing and dispatch.
 //
 // Memory arises only from turns sent through ctx.send; setup HTTP goes
-// through ctx.setup; the database is only read. Canaries appear only in
+// through ctx.setup; the database is only read, except one Q13 fixture write
+// (an unrelated source made due for another limit, see runQ13). Canaries appear only in
 // distilled fact text, never in a sent message (lane-5/CLAUDE4-ADAPTER-HANDOFF.md
 // note 2). Check details carry identifiers, counts and states only.
 //
@@ -19,8 +20,14 @@
 import { personalityImprint } from "../../../shared/bot-identity.ts";
 import { MEMORY_REFERENCE_CLOSE, MEMORY_REFERENCE_OPEN, MEMORY_REFERENCE_PREAMBLE } from "../../../shared/memory.ts";
 import type { AdapterArtifactsFor, AdapterRecordRef, B34Adapter, B34AdapterContext, Bot, Dump } from "./b34-adapter-types.ts";
-import { B34_EXTRACTOR_INSTANCE_ID, B34_Q03, B34_Q13, b34Sha256, readB34ExtractorLedger, type B34LedgerEntry, type B34RuleId } from "./b34-scripted-extractor.ts";
+import { B34_EXTRACT_HELD, B34_EXTRACT_HOLD, B34_EXTRACTOR_INSTANCE_ID, B34_Q03, B34_Q13, b34Sha256, readB34ExtractorLedger, type B34LedgerEntry, type B34RuleId } from "./b34-scripted-extractor.ts";
 import { OWNER_FIRST_MAX_DEFER_MS } from "../../owner-first.ts";
+import { randomUUID } from "node:crypto";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { DatabaseSync } from "node:sqlite";
 
 /** A captured source's extraction asks the owner-first gate first (worker-controller.ts completedSource): on an overloaded computer,
  * a loaded CI runner included, it waits up to OWNER_FIRST_MAX_DEFER_MS before its consolidation intent exists, and the idle
@@ -37,6 +44,33 @@ export const B34_EXTRACTOR_INSTRUMENTATION = [
   `const b34Extractor=await import(${JSON.stringify(EXTRACTOR_MODULE_URL)});`,
   "await b34Extractor.installB34ScriptedExtractor();",
 ].join("\n");
+
+/** Q13 only: the server records every job id the controller is asked to run from a completed source, with whether it runs as the
+ * owner's own request (worker-controller.ts completedSource(jobId, owner); a build before the owner path has completedSource(jobId)).
+ * Observation only: the run is unchanged. */
+const Q13_SOURCE_RUNS = join(tmpdir(), `b34-q13-source-runs-${randomUUID()}.log`);
+const B34_Q13_INSTRUMENTATION = [
+  B34_EXTRACTOR_INSTRUMENTATION,
+  `const {appendFileSync}=await import("node:fs");globalThis.__b34SourceRun=(jobId,owner)=>appendFileSync(${JSON.stringify(Q13_SOURCE_RUNS)},jobId+" "+(owner?1:0)+"\\n");`,
+  "const {registerHooks}=await import('node:module');",
+  "registerHooks({load(url,context,next){const loaded=next(url,context);if(!url.endsWith('/server/memory/worker-controller.ts'))return loaded;",
+  "  const source=String(loaded.source),anchor=/completedSource\\(jobId:string(,owner=false)?\\)\\{/;",
+  "  if(!anchor.test(source))throw new Error('source-run probe anchor moved');",
+  "  return {...loaded,source:source.replace(anchor,match=>match+'globalThis.__b34SourceRun?.(jobId,arguments[1]===true);')};}});",
+].join("\n");
+/** Q13 terminal roll only (q1025-nightlyfix4 (D), the macOS nightly's order made deterministic): while the hold file exists the controller's
+ * checkpoint roll answers "gate closed" (worker-controller.ts refreshCheckpoint's own null), as it does under a held turn on a slow runner,
+ * so the owner statement's owed checkpoint is still unrolled when its reply ends the turn and the turn-end roll (terminal.ts) covers it. */
+const Q13_ROLL_HOLD = join(tmpdir(), `b34-q13-roll-hold-${randomUUID()}`);
+const B34_Q13_TERMINAL_ROLL_INSTRUMENTATION = [
+  B34_Q13_INSTRUMENTATION,
+  `const {existsSync:b34HoldExists}=await import("node:fs");globalThis.__b34RollHold=()=>b34HoldExists(${JSON.stringify(Q13_ROLL_HOLD)});`,
+  "registerHooks({load(url,context,next){const loaded=next(url,context);if(!url.endsWith('/server/memory/worker-controller.ts'))return loaded;",
+  "  const source=String(loaded.source),anchor=/private refreshCheckpoint\\(jobId:string,startingOnly=false,[^)]*\\)[^{]*\\{/;",
+  "  if(!anchor.test(source))throw new Error('roll-hold anchor moved');",
+  "  return {...loaded,source:source.replace(anchor,match=>match+'if(globalThis.__b34RollHold?.())return null;')};}});",
+].join("\n");
+const sourceRuns = () => existsSync(Q13_SOURCE_RUNS) ? readFileSync(Q13_SOURCE_RUNS, "utf8").split("\n").filter(Boolean).map(line => { const [jobId, owner] = line.split(" "); return { jobId, owner: owner === "1" }; }) : [];
 
 /** Room for every turn's extraction and grounding. The defaults are 6 calls per minute and a
  * 60000 daily output allowance; extraction reserves 2000 and grounding 64. */
@@ -192,6 +226,17 @@ async function stallDetail(ctx: B34AdapterContext, botId: string, threadId: stri
       return row ? code(row.s) : "none";
     });
     await part("in", () => { const intent = intentFor(ctx, source.id); return intent ? `${code(intent.status)}/${code(intent.reason)}` : "none"; });
+    // in=none: the learning hook runs only on a checkpoint publication; say where the job's debt stands and what the message's send left
+    await part("cd", () => {
+      if (jobId === undefined) return "nojob";
+      const row = one(ctx, "SELECT subject_id,json_extract(intent,'$.disposition') AS d FROM memory_scope_bindings WHERE id=?", `checkpoint-debt:${jobId}`);
+      return row ? `${code(row.subject_id)}/${code(row.d)}` : "none";
+    });
+    await part("sa", () => {
+      const rows = all(ctx, `SELECT a.phase,a.delivery,a.terminal_outcome,e.reason FROM memory_sources s JOIN send_attempts a ON a.thread_id=s.thread_id AND a.message_id=s.message_id
+        LEFT JOIN send_replay_exclusions e ON e.thread_id=a.thread_id AND e.message_id=a.message_id WHERE s.id=? AND s.revision=?`, source.id, source.revision);
+      return rows.slice(0, 2).map(row => `${code(row.phase)}/${code(row.delivery)}/${code(row.terminal_outcome)}/${code(row.reason)}`).join(",") || "none";
+    });
     await part("rev", () => { const row = one(ctx, "SELECT revision,state FROM memory_sources WHERE id=?", source.id); return `${source.revision}/${row ? `${code(row.revision)}/${code(row.state)}` : "none"}`; });
   }
   await part("ci", () => all(ctx, "SELECT subject_id,json_extract(intent,'$.status') AS s,count(*) AS n FROM memory_scope_bindings WHERE subject_type='system' AND subject_id IN ('consolidation','consolidation-pending') GROUP BY 1,2")
@@ -359,24 +404,41 @@ async function runQ03(ctx: B34AdapterContext): Promise<AdapterArtifactsFor<"Q03"
   };
 }
 
-async function runQ13(ctx: B34AdapterContext): Promise<AdapterArtifactsFor<"Q13">> {
+async function runQ13(ctx: B34AdapterContext, rollHold?: string): Promise<AdapterArtifactsFor<"Q13">> {
   const day = utcDay();
   const model = await verificationModel(ctx);
   // Processing budget exhausted through owner learning settings: zero calls per minute (learning-policy.ts:8; extract.ts:86).
   await selectExtractor(ctx, { ...OPEN_BUDGET, callsPerMinute: 0 }, "exhausted-budget-configured", "budget-limited");
   const bot = await createBot(ctx, "B34 Q13 budget", model);
+  // Created first so the question and follow-up tasks keep their active-thread order below.
+  const unrelatedTask = await createTask(ctx, bot, "B34 Q13 unrelated note");
   const questionTask = await createTask(ctx, bot, "B34 Q13 schedule question");
   const followUpTask = await createTask(ctx, bot, "B34 Q13 schedule follow-up");
 
   // bot.threadId and questionTask are not the active thread (each later createTask activates, store.ts:2092,2102-2105).
+  if (rollHold) writeFileSync(rollHold, "");
   await sendToTask(ctx, bot, B34_Q13.statement, bot.threadId, "Q13 owner statement turn settled on its thread");
   const source = await waitSource(ctx, "Q13 owner statement captured", bot.threadId, B34_Q13.statement);
+  if (rollHold) {
+    // the turn has ended under the hold: the statement's job is published only if the turn-end roll covered it
+    const job = one(ctx, "SELECT id FROM memory_jobs WHERE source_id=? AND source_revision=? AND stage='capture' ORDER BY rowid DESC LIMIT 1", source.id, source.revision);
+    const published = job !== undefined && one(ctx, "SELECT 1 AS n FROM memory_checkpoint_publications WHERE job_id=?", String(job.id)) !== undefined;
+    rmSync(rollHold, { force: true });
+    ctx.check("q13-turn-end-roll-covered-statement", published, published ? undefined : `statement job ${String(job?.id)} not published by the turn-end roll`);
+  }
   const stall = () => stallDetail(ctx, bot.id, bot.threadId, source);
   const deferred = await stalled(ctx, "Q13 consolidation deferred", () => {
     if (!captureComplete(ctx, source)) return undefined;
     const intent = intentFor(ctx, source.id);
     return intent && intent.status !== "running" && intent.status !== "partial" ? intent : undefined;
   }, OWNER_FIRST_WAIT_MS, stall);
+  // A second owner source, deferred like the statement; just before the restore it is made due for ANOTHER limit (below).
+  await sendToTask(ctx, bot, B34_Q13.unrelated, unrelatedTask, "Q13 unrelated note turn settled on its task");
+  const unrelated = await waitSource(ctx, "Q13 unrelated note captured", unrelatedTask, B34_Q13.unrelated);
+  await stalled(ctx, "Q13 unrelated note captured complete", () => captureComplete(ctx, unrelated) ? true : undefined, OWNER_FIRST_WAIT_MS, stall);
+  // A build without the held-completion fix (worker-controller.ts failed()) can lose this run before it writes any intent; the
+  // fixture write below then supplies the same due row, so such a build is judged by what the save runs, not stopped here.
+  const unrelatedDeferred = await ctx.until("Q13 unrelated note deferred", () => intentFor(ctx, unrelated.id)?.status === "deferred" ? true : undefined, OWNER_FIRST_WAIT_MS).catch(() => false);
   const whileDeferred = await memoryStatus(ctx);
   const retryAfter = Number(deferred.retryAfter), updatedAt = Number(deferred.updatedAt);
   ctx.check("budget-deferral-recorded", deferred.status === "deferred" && deferred.reason === "budget-exhausted"
@@ -403,11 +465,40 @@ async function runQ13(ctx: B34AdapterContext): Promise<AdapterArtifactsFor<"Q13"
   await stalled(ctx, "Q13 no consolidation running before restore", () => pendingConsolidations(ctx, "running") === 0 ? true : undefined, 20_000, stall);
   const learningRevision = Number((await memoryStatus(ctx))?.learning?.revision);
   if (!Number.isSafeInteger(learningRevision)) throw new Error("memory status carried no learning revision");
+  // Fixture write (the adapter's only one): the unrelated note becomes a source held by the spend ceiling whose month has
+  // already turned, so it is due for any scan of due work (consolidate.ts pendingMemoryConsolidationJobs) but is not
+  // deferred for the processing budget, so this learning save releases nothing of it (consolidate.ts releaseDeferrals).
+  const statementJob = String((intentFor(ctx, source.id) as Row | undefined)?.jobId ?? "");
+  const unrelatedJob = String((one(ctx, "SELECT id FROM memory_jobs WHERE source_id=? AND source_revision=? ORDER BY rowid DESC LIMIT 1", unrelated.id, unrelated.revision) ?? {}).id ?? "");
+  if (!statementJob || !unrelatedJob) throw new Error("Q13 deferred intents carried no job id");
+  const file = String((one(ctx, "PRAGMA database_list") ?? {}).file ?? "");
+  const fixtureWrite = (sql: string, ...values: Array<string | number>) => {
+    const writer = new DatabaseSync(file);
+    try { writer.exec("PRAGMA busy_timeout=5000"); return Number(writer.prepare(sql).run(...values).changes); } finally { writer.close(); }
+  };
+  // Due for the spend ceiling now; a run that wrote its intent late (after the wait above) is moved the same way.
+  let moved = fixtureWrite(`UPDATE memory_scope_bindings SET intent=json_set(intent,'$.reason','spend-ceiling','$.retryAfter',?) WHERE subject_type='system'
+    AND subject_id='consolidation-pending' AND json_extract(intent,'$.sourceId')=? AND json_extract(intent,'$.status')='deferred'`, Date.now() - 1, unrelated.id);
+  if (!moved && !unrelatedDeferred && !intentFor(ctx, unrelated.id)) moved = fixtureWrite(`INSERT INTO memory_scope_bindings(id,scope_id,subject_type,subject_id,revision,state,intent)
+    SELECT ?,scope_id,subject_type,subject_id,revision,state,json_set(intent,'$.sourceId',?,'$.jobId',?,'$.status','deferred','$.reason','spend-ceiling','$.retryAfter',?)
+    FROM memory_scope_bindings WHERE subject_type='system' AND subject_id='consolidation-pending' AND json_extract(intent,'$.sourceId')=?`,
+    `consolidation:b34-q13-unrelated-${unrelatedJob}`, unrelated.id, unrelatedJob, Date.now() - 1, source.id);
+  if (moved !== 1) throw new Error(`Q13 unrelated note intent not moved (${moved})`);
+  rmSync(Q13_SOURCE_RUNS, { force: true });
   await ctx.setup("restored-budget-configured", "POST", "/api/memory/action", { action: "configure", learning: { callsPerMinute: OPEN_BUDGET.callsPerMinute }, learningRevision }, 200, response => ({
     ok: response.body?.learning?.settings?.callsPerMinute === OPEN_BUDGET.callsPerMinute && response.body?.health?.synthesis?.state === "configured"
       && response.body?.configuration?.extractorInstanceId === B34_EXTRACTOR_INSTANCE_ID,
     note: `synthesis ${String(response.body?.health?.synthesis?.state ?? "missing")}`,
   }));
+  // The save runs, as the owner's request, exactly the sources it released: the statement it deferred for the budget, and no other
+  // due work, as the owner or not (the route answers after it handed them to the controller, index.ts memory configure).
+  const ran = sourceRuns(), owned = ran.filter(run => run.owner).map(run => run.jobId);
+  const statementOwned = owned.includes(statementJob), unrelatedRan = ran.some(run => run.jobId === unrelatedJob);
+  ctx.check("owner-save-runs-exactly-released", statementOwned && !unrelatedRan && new Set(owned).size === owned.length,
+    `${ran.length} source runs (${owned.length} as owner); statement as owner ${flag(statementOwned)}; unrelated ${flag(unrelatedRan)}`);
+  // The unrelated note leaves the queue, so nothing below waits for it (a run already claimed is left to finish).
+  fixtureWrite(`DELETE FROM memory_scope_bindings WHERE subject_type='system' AND subject_id='consolidation-pending'
+    AND json_extract(intent,'$.sourceId')=? AND json_extract(intent,'$.status')='deferred'`, unrelated.id);
   // Deferred budget work retries at the next minute boundary (consolidate.ts:118) through the idle poll
   // (worker-controller.ts:57-63), which asks the owner-first gate; the bound also covers one revoked 65 s lease (consolidate.ts:146).
   const recovered = await stalled(ctx, "Q13 deferred source learned after restore", () => {
@@ -461,5 +552,175 @@ async function runQ13(ctx: B34AdapterContext): Promise<AdapterArtifactsFor<"Q13"
   };
 }
 
+
+/** q1025-b34race D1 row only: the server records every learning run the controller's own hand-off saw fail (worker-controller.ts
+ * completedSource failed()), with whether it was a pacing-gate refusal and when, and every gate refusal of a background write: the
+ * last-5-s rule itself (io-budget.ts admit, BG: reading.at > end - 5000, its clock reading) and the room-cap refusal line that throws the
+ * refusal to the write (io-budget.ts instrumentDatabase beforeWrite !ticket, the server's clock), each with the running source and its
+ * stack. Observation only: nothing is changed. */
+const Q13_LEASE_FAILED = join(tmpdir(), `b34-q13-lease-failed-${randomUUID()}.log`);
+const Q13_LAST_FIVE = join(tmpdir(), `b34-q13-last-five-${randomUUID()}.log`);
+const B34_Q13_LEASE_INSTRUMENTATION = [
+  B34_Q13_INSTRUMENTATION,
+  // every frame of a refusal's stack (the gate's error and the probe below), so the stack names the write the gate refused
+  "Error.stackTraceLimit=Math.max(Error.stackTraceLimit,200);",
+  `globalThis.__b34Failed=(jobId,bg,stack)=>appendFileSync(${JSON.stringify(Q13_LEASE_FAILED)},JSON.stringify({jobId,bg:!!bg,at:Date.now(),stack:String(stack)})+"\\n");`,
+  "registerHooks({load(url,context,next){const loaded=next(url,context);if(!url.endsWith('/server/memory/worker-controller.ts'))return loaded;",
+  "  const source=String(loaded.source),anchor='const failed=(error:unknown)=>{';",
+  "  if(!source.includes(anchor))throw new Error('failed-run probe anchor moved');",
+  "  return {...loaded,source:source.replace(anchor,anchor+'globalThis.__b34Failed?.(jobId,isBgDeferred(error),(error as {stack?:unknown}|null)?.stack);')};}});",
+  `globalThis.__b34LastFive=(at,source,stack,rule="last-5-s")=>appendFileSync(${JSON.stringify(Q13_LAST_FIVE)},JSON.stringify({at,source,stack,rule})+"\\n");`,
+  "registerHooks({load(url,context,next){const loaded=next(url,context);if(!url.endsWith('/server/io-budget.ts'))return loaded;",
+  "  const source=String(loaded.source),anchor='if(reading.at>end-5000)return null;',room='if(!ticket){if(cap<commitCeiling(1,sqlitePage,osPage))';",
+  "  if(source.split(anchor).length!==2||source.split(room).length!==2)throw new Error('gate refusal probe anchor moved');",
+  "  return {...loaded,source:source.replace(anchor,'if(reading.at>end-5000){globalThis.__b34LastFive?.(reading.at,this.currentSource(),String(new Error().stack));return null;}')",
+  "    .replace(room,'if(!ticket){globalThis.__b34LastFive?.(Date.now(),budget.currentSource(),String(new Error().stack),\"room\");if(cap<commitCeiling(1,sqlitePage,osPage))')};}});",
+].join("\n");
+const lastFiveRefusals = () => existsSync(Q13_LAST_FIVE) ? readFileSync(Q13_LAST_FIVE, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line) as { at: number; source: string; stack: string; rule: string }) : [];
+/** The write a last-5-s refusal hit, read from its stack (ASTRA 72fd666c06): the Q13 support check's reserve (reserveExtraction called from
+ * groundMemoryClaim, outside its try: always fatal to the run), or the run's commit (a consolidate.ts frame inside consolidateSource's last
+ * transaction, whose lines are read from the file the server loads). Anything else (a call's settle, which the product swallows, or a
+ * write after the run failed) is "other". */
+const CONSOLIDATE_TS = fileURLToPath(new URL("../consolidate.ts", import.meta.url));
+function refusedWrite(stack: string): "ground" | "commit" | "other" {
+  if (/\breserveExtraction\b[^\n]*\n(?:[^\n]*\n)*?[^\n]*\bgroundMemoryClaim\b/.test(stack)) return "ground";
+  const lines = readFileSync(CONSOLIDATE_TS, "utf8").split("\n");
+  const start = lines.findIndex((line, i) => line === "  return transaction(()=>{" && lines[i + 1]?.startsWith(`    const current=db.prepare("SELECT mode,policy_revision,deletion_epoch FROM memory_meta")`));
+  const end = start < 0 ? -1 : lines.findIndex((line, i) => i > start && line === "  });");
+  const frames = [...stack.matchAll(/\/server\/memory\/consolidate\.ts:(\d+):\d+/g)].map(match => Number(match[1]));
+  return end > start && start >= 0 && frames.some(line => line > start && line <= end + 1) ? "commit" : "other";
+}
+const leaseFailures = () => existsSync(Q13_LEASE_FAILED) ? readFileSync(Q13_LEASE_FAILED, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line) as { jobId: string; bg: boolean; at: number; stack: string }) : [];
+
+/** q1025-b34race design rev4 Q-D rule D1 on the booted isolated server (ASTRA :16851, NEXT 1): a real owner turn, its capture and the
+ * controller's own hand-off (completedSource) start the statement's learning run; it claims its slice (intent "running", 65 s lease), and the
+ * scripted extractor gives one Q13 answer only in the ledger minute's last 5 s (B34_EXTRACT_HOLD), so the pacing gate refuses the run's next
+ * write by its own rule (io-budget.ts admit: no background ticket in a minute's last 5 s): held extraction -> the support check's reserve
+ * is refused (WL-GROUND), held support check -> the commit is refused (WL-COMMIT); the refusal's stack must name that write. Within 2 s of that refusal the intent must no longer
+ * say "running", and the controller's tick re-run of the kept completion must learn the source before the refused run's lease would have
+ * ended (before D1 the re-run met that lease, "extraction-already-running", and was dropped: macOS Q13 :105, q1025-b34race-r15/MAC-R15.md). */
+async function runQ13LeaseRelease(ctx: B34AdapterContext, stage: "extract" | "ground"): Promise<null> {
+  const model = await verificationModel(ctx);
+  await selectExtractor(ctx, OPEN_BUDGET, "open-budget-configured", "configured");
+  const bot = await createBot(ctx, "B34 Q13 lease", model);
+  writeFileSync(join(ctx.dataDir, B34_EXTRACT_HOLD), stage);
+  const expected = stage === "extract" ? "ground" : "commit";
+  // the turn starts 15-35 s into a minute, so the claim's 65 s lease ends well into the minute after the refusal
+  const into = Date.now() % 60_000;
+  await new Promise(done => setTimeout(done, into < 15_000 ? 15_000 - into : into > 35_000 ? 75_000 - into : 0));
+  await sendToTask(ctx, bot, B34_Q13.statement, bot.threadId, "Q13 lease statement turn settled on its thread");
+  const source = await waitSource(ctx, "Q13 lease statement captured", bot.threadId, B34_Q13.statement);
+  const stall = () => stallDetail(ctx, bot.id, bot.threadId, source);
+  const heldFile = join(ctx.dataDir, B34_EXTRACT_HELD);
+  const held = await stalled(ctx, "Q13 lease extraction held to the minute's last 5 s", () => existsSync(heldFile) ? JSON.parse(readFileSync(heldFile, "utf8")) as { stage: string; from: number; until: number } : undefined, OWNER_FIRST_WAIT_MS, stall);
+  // the run claimed its slice before it asked the extractor: its lease, read while the answer is held
+  const lease = await stalled(ctx, "Q13 lease claimed", () => {
+    const intent = intentFor(ctx, source.id) as (Intent & { jobId?: string; expiresAt?: number }) | undefined;
+    return intent?.status === "running" && Number.isSafeInteger(intent.expiresAt) && typeof intent.jobId === "string" ? { jobId: intent.jobId, expiresAt: Number(intent.expiresAt) } : undefined;
+  }, 10_000, stall);
+  const refusal = await stalled(ctx, "Q13 lease run refused by the pacing gate", () => leaseFailures().find(run => run.jobId === lease.jobId), 90_000, stall);
+  // the refusal is the gate's own (its last-5-s rule, or the room-cap refusal that throws to the write: NEXT r18 item 1, 6/13 runs had no
+  // last-5-s row), for the learning run's own source, after the held answer and before the run's failure reached the controller. The write
+  // that failed the run is named by the stack of the run's own error (the gate's refusal the controller got), and the gate's refusal of that
+  // same write in the span is the rule's (a swallowed settle may come before it, a write after the failure after it); the 2 s below run from
+  // its clock reading
+  const fatal = refusedWrite(refusal.stack);
+  const span = lastFiveRefusals().filter(entry => entry.source === "memory-worker" && entry.at >= held.until && entry.at <= refusal.at);
+  const rule = fatal === expected ? span.filter(entry => refusedWrite(entry.stack) === expected).at(-1) : undefined;
+  const nextMinute = rule ? (Math.floor(rule.at / 60_000) + 1) * 60_000 : 0;
+  ctx.check("q13-gate-refused-after-claim", refusal.bg && rule !== undefined && held.stage === stage && lease.expiresAt - nextMinute >= 15_000,
+    `held ${code(held.stage)}; run failed at ${fatal} (want ${expected}); refused writes [${span.map(entry => refusedWrite(entry.stack)).join(",")}]; bg ${flag(refusal.bg)}; gate refusal ${rule ? `${rule.rule} ${rule.at - held.until} ms after the answer, ${nextMinute - rule.at} ms before the minute ends, ${refusal.at - rule.at} ms before the controller saw it` : `none (${lastFiveRefusals().filter(entry => Math.abs(entry.at - refusal.at) < 10_000).map(entry => `${entry.at - held.until}:${entry.rule}:${code(entry.source)}`).join(",") || "no probe rows"}; failed ${refusal.at - held.until}; run's refusal at ${/io-budget\.ts:\d+/.exec(refusal.stack.split("\n").slice(1).join("\n"))?.[0] ?? "?"})`}${rule ? `; lease ends ${lease.expiresAt - nextMinute} ms into the next minute` : ""}`);
+  if (!rule) throw new Error("Q13 lease run: no gate refusal of the learning run's write");
+  // (1) within 2 s of the gate's refusal the intent no longer claims a run that is gone: judged by the server's own clock (the row's
+  // updatedAt against the refusal's reading), so a read that comes late cannot pass a release that was written late
+  const released = await ctx.until("Q13 refused run gave its lease back", () => { const intent = intentFor(ctx, source.id); return intent && intent.status !== "running" ? intent : undefined; },
+    Math.max(0, rule.at + 2000 - Date.now())).catch(() => undefined);
+  const releasedAfter = released ? Number(released.updatedAt) - rule.at : NaN;
+  const after = intentFor(ctx, source.id) as (Intent & { expiresAt?: number }) | undefined;
+  // (1b) the released row keeps the run's paid attempt (the extraction the engine answered), so the re-run counts it toward the slice cap
+  const kept = released as (Intent & { extractionAttempts?: number; sliceCalls?: number }) | undefined;
+  ctx.check("q13-released-row-keeps-paid-attempt", kept?.extractionAttempts === 1, `released row extractionAttempts ${String(kept?.extractionAttempts)} (want 1, the refused run's paid extraction)`);
+  // (1c) and its paid calls (consolidate.ts charge: the extraction, plus the support check when it was sent), so the slice call guard counts them
+  const calls = stage === "extract" ? 1 : 2;
+  ctx.check("q13-released-row-keeps-slice-calls", kept?.sliceCalls === calls, `released row sliceCalls ${String(kept?.sliceCalls)} (want ${calls}, the refused run's paid calls)`);
+  ctx.check("q13-refused-run-releases-lease", released !== undefined && releasedAfter >= 0 && releasedAfter <= 2000,
+    released ? `${code(released.status)} written ${releasedAfter} ms after the refusal` : `still ${code(after?.status)} 2 s after the refusal; lease ends ${Number(after?.expiresAt) - Date.now()} ms from now`);
+  // (2) the controller's tick re-runs the kept completion and learns the source before the refused run's lease would have ended
+  // (the completion is judged by the server's clock too: the complete row's updatedAt is before the old lease's end)
+  const learned = await ctx.until("Q13 tick re-run learned the source", () => {
+    const intent = intentFor(ctx, source.id);
+    if (intent?.status !== "complete") return undefined;
+    const facts = recordsCiting(ctx, source.id).filter(record => record.kind === "fact" && record.state === "active");
+    return facts.length ? { facts, completedAt: Number(intent.updatedAt) } : undefined;
+  }, Math.max(0, lease.expiresAt - Date.now())).catch(() => undefined);
+  const reruns = sourceRuns().filter(run => run.jobId === lease.jobId).length;
+  ctx.check("q13-tick-rerun-learns-before-lease-end", learned !== undefined && learned.completedAt < lease.expiresAt && learned.facts.length === 1 && learned.facts[0].text.includes(B34_Q13.canary) && reruns >= 2,
+    `${learned?.facts.length ?? 0} facts, complete ${learned ? lease.expiresAt - learned.completedAt : "-"} ms before the old lease end; ${reruns} controller runs of the job; intent ${code(intentFor(ctx, source.id)?.status)}/${code(intentFor(ctx, source.id)?.reason)}`);
+  const extractions = requests(ledger(ctx), "extract").filter(entry => entry.sourceSha256 === b34Sha256(B34_Q13.statement));
+  ctx.check("q13-lease-paid-extractions", extractions.length === 2, `${extractions.length} extraction requests for the statement (the refused run's and the re-run's)`);
+  checkExtractorBounds(ctx);
+  return null;
+}
+
+/** q1025-cut6 (fd-deleteaudit-1025 row 6): the owner's statement is sent and its turn is held after the line is stored and before the engine
+ * is handed it (index.ts startTurnAdmitting: the pre-handshake wait, PendingTurnCancellations.waitForClear), so its send is not submitted
+ * (send_replay_exclusions keeps it) while its capture completes and the learning judges it withheld (owner-first lets background work run
+ * once the turn has waited OWNER_FIRST_MAX_DEFER_MS). The hold is then removed: the engine takes the turn, the line is acknowledged
+ * (submitted), the turn ends. The line is due for learning when its turn ends (index.ts prepareTerminalEvent judgeOwnerMessagesAtTurnEnd),
+ * not after a retry timer, and is learned. The fixture hook only delays the real wait while the hold file names the thread. */
+const TURN_END_HOLD = "q1025-cut6-handshake-hold";
+const B34_TURN_END_INSTRUMENTATION = [
+  B34_EXTRACTOR_INSTRUMENTATION,
+  "const c6fs=await import('node:fs'),c6path=await import('node:path'),c6dir=process.env.MURAGE_DATA_DIR;",
+  `const {PendingTurnCancellations:C6Pending}=await import(${JSON.stringify(new URL("../../turn-dispatch-guard.ts", import.meta.url).href)});`,
+  "const c6wait=C6Pending.prototype.waitForClear;",
+  `C6Pending.prototype.waitForClear=async function(threadId,...rest){const hold=c6path.join(c6dir,${JSON.stringify(TURN_END_HOLD)});`,
+  "  while(c6fs.existsSync(hold)&&c6fs.readFileSync(hold,'utf8')===threadId)await new Promise(resolve=>setTimeout(resolve,200));return c6wait.call(this,threadId,...rest);};",
+].join("\n");
+async function runTurnEndLearning(ctx: B34AdapterContext): Promise<null> {
+  const model = await verificationModel(ctx);
+  await selectExtractor(ctx, OPEN_BUDGET, "scripted-extractor-configured", "configured");
+  const bot = await createBot(ctx, "B34 cut6 turn end", model);
+  writeFileSync(join(ctx.dataDir, TURN_END_HOLD), bot.threadId);
+  const before = turnSettlement(ctx, bot.threadId).turns;
+  await ctx.api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: B34_Q13.statement }).catch(() => undefined);
+  const source = await waitSource(ctx, "cut6 owner statement captured", bot.threadId, B34_Q13.statement);
+  const excluded = () => Boolean(one(ctx, "SELECT 1 AS x FROM send_replay_exclusions WHERE thread_id=? AND message_id=(SELECT message_id FROM memory_sources WHERE id=?)", bot.threadId, source.id));
+  const debt = () => one(ctx, "SELECT b.subject_id FROM memory_scope_bindings b JOIN memory_jobs j ON b.id='checkpoint-debt:'||j.id WHERE j.source_id=? AND j.stage='capture'", source.id)?.subject_id;
+  const sendState = () => { try {
+    const attempts = all(ctx, "SELECT phase,delivery FROM send_attempts WHERE thread_id=?", bot.threadId).map(row => `${code(row.phase)}/${code(row.delivery)}`);
+    return `attempts ${JSON.stringify(attempts)} excluded ${excluded()} capture ${captureComplete(ctx, source)} debt ${code(debt())} intent ${code(intentFor(ctx, source.id)?.status)}/${code(intentFor(ctx, source.id)?.reason)}`;
+  } catch (error) { return `sendState ${code(String(error))}`; } };
+  // the checkpoint roll judges the line while its send is open (background work runs once the owner turn has waited OWNER_FIRST_MAX_DEFER_MS):
+  // it settles the debt as withheld (no-current-completed-evidence); a build that keeps it owed instead runs out the same bound
+  const heldFrom = Date.now();
+  const settled = await ctx.until("cut6 statement judged while its send is open", () => captureComplete(ctx, source) && excluded() && debt() === "checkpoint-disposition" ? true : undefined,
+    OWNER_FIRST_WAIT_MS + 30_000).catch(() => false);
+  const judgedState = `${sendState()}; judged ${settled ? "withheld" : "not settled"} ${Math.round((Date.now() - heldFrom) / 1000)} s into the hold`;
+  ctx.check("cut6-open-while-judged", captureComplete(ctx, source) && excluded(), judgedState);
+  // no open-send state (fd-deleteaudit-1025 row 6): the roll settles the line while its send is open, it does not keep it owed for a retry
+  ctx.check("cut6-no-open-state", settled === true, judgedState);
+  rmSync(join(ctx.dataDir, TURN_END_HOLD), { force: true });
+  await stalled(ctx, "cut6 statement turn settled", () => {
+    const now = turnSettlement(ctx, bot.threadId);
+    return now.turns > before && now.working === 0 ? true : undefined;
+  }, 120_000, () => stallDetail(ctx, bot.id, bot.threadId, source));
+  const settledAt = Date.now();
+  const learned = await stalled(ctx, "cut6 statement learned", () => {
+    const facts = recordsCiting(ctx, source.id).filter(record => record.kind === "fact" && record.state === "active");
+    return facts.length ? facts : undefined;
+  }, 120_000, () => stallDetail(ctx, bot.id, bot.threadId, source)).catch(() => []);
+  ctx.check("cut6-learned", learned.length === 1 && learned[0]!.text.includes(B34_Q13.canary) && sameSet(evidenceSources(ctx, learned[0]!), [source.id]),
+    `${learned.length} active fact records citing the line ${Math.round((Date.now() - settledAt) / 1000)} s after the turn end; ${sendState()}`);
+  return null;
+}
+
 export const b34Q03Adapter: B34Adapter = { row: "Q03", launch: { instrumentationSource: B34_EXTRACTOR_INSTRUMENTATION }, run: runQ03 };
-export const b34Q13Adapter: B34Adapter = { row: "Q13", launch: { instrumentationSource: B34_EXTRACTOR_INSTRUMENTATION }, run: runQ13 };
+export const b34Q13Adapter: B34Adapter = { row: "Q13", launch: { instrumentationSource: B34_Q13_INSTRUMENTATION }, run: ctx => runQ13(ctx) };
+export const b34Q13TerminalRollAdapter: B34Adapter = { row: "Q13", launch: { instrumentationSource: B34_Q13_TERMINAL_ROLL_INSTRUMENTATION }, run: ctx => runQ13(ctx, Q13_ROLL_HOLD) };
+/** Not a runner row: the q1025-b34race D1 witness; adapter-artifacts-valid is FAIL by design, as for the upgrade adapter. */
+export const b34Q13LeaseReleaseAdapter: B34Adapter = { row: "Q13", launch: { instrumentationSource: B34_Q13_LEASE_INSTRUMENTATION }, run: ctx => runQ13LeaseRelease(ctx, "extract") };
+/** Not a runner row: the q1025-b34race D1 commit witness (the held support check makes the commit the refused write); as above. */
+export const b34Q13LeaseReleaseCommitAdapter: B34Adapter = { row: "Q13", launch: { instrumentationSource: B34_Q13_LEASE_INSTRUMENTATION }, run: ctx => runQ13LeaseRelease(ctx, "ground") };
+/** Not a runner row: the q1025-cut6 witness (turn-end learning); adapter-artifacts-valid is FAIL by design, as for the lease adapters. */
+export const b34TurnEndLearningAdapter: B34Adapter = { row: "Q13", launch: { instrumentationSource: B34_TURN_END_INSTRUMENTATION }, run: runTurnEndLearning };

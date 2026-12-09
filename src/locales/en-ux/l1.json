@@ -41,6 +41,8 @@
   "ux.l1.dont.ask": "Don't ask",
   "ux.l1.dont.open": "Don't open",
   "ux.l1.card.stopAsking": "Stop asking for this",
+  "ux.l1.card.noFoldEachTime": "You’ll be asked about this every time. There is no “Stop asking for this” choice.",
+  "ux.l1.card.noFoldElsewhere": "To stop asking for this, answer on your computer or in the phone app.",
   "ux.l1.card.foldLink": "{verb} and stop asking…",
   "ux.l1.card.caret": "{verb}, and choose how {bot} stops asking",
   "ux.l1.card.waiting": "{bot} is waiting for you.",

@@ -148,7 +148,7 @@ def builder_arch(lane, typ):
 
 
 # The Ubuntu snapshot build-image.sh pins every apt call to (kept equal to its -S timestamps by hz-live_test.py).
-SNAPSHOT_TS = "20260930T000000Z"
+SNAPSHOT_TS = "20261129T000000Z"
 SNAPSHOT_URL = "https://snapshot.ubuntu.com/ubuntu/" + SNAPSHOT_TS
 DEB_ARCH = {"x86_64": "amd64", "aarch64": "arm64"}
 

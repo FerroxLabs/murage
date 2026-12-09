@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import path, { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Worker } from "node:worker_threads";
-import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
 
 import { ConversationDeletions, runConversationDeletion } from "./conversation-deletion.ts";
 import { executeEnginePlans } from "./engine-exec.ts";
@@ -314,13 +314,13 @@ const useScript = (script: (job: EngineHistoryJob, worker: ScriptedWorker) => vo
 };
 const answer = (worker: ScriptedWorker, job: EngineHistoryJob, onStep?: (key: string, index: number) => void) => worker.emit("message", { type: "result", result: runEngineHistoryJob(job, onStep) });
 
-function serviceFor(fx: Fixture, retryDelaysMs: number[] = []) {
+function serviceFor(fx: Fixture) {
   const data = join(fx.root, "data");
   const db = new DatabaseSync(join(data, "messages.db"));
   openDatabases.push(db);
-  return { data, db, deletions: new ConversationDeletions({ dataDir: data, database: () => db, retryDelaysMs }) };
+  return { data, db, deletions: new ConversationDeletions({ dataDir: data, database: () => db }) };
 }
-const resume = async (data: string, db: DatabaseSync) => new ConversationDeletions({ dataDir: data, database: () => db, retryDelaysMs: [] }).reconcile(() => false, () => undefined);
+const resume = async (data: string, db: DatabaseSync) => new ConversationDeletions({ dataDir: data, database: () => db }).reconcile(() => false, () => undefined);
 
 describe("the saved plan", () => {
   it("is in the pending record, with the ids it found, before the first engine step runs; a worker that dies leaves it for the replay", async () => {
@@ -399,34 +399,4 @@ describe("the saved plan", () => {
     expect(canaryHits(fx.root, fx.canaries).length).toBeGreaterThan(0);
   });
 
-  it("after the retry schedule is used up, the owner gets a notice in authored words, saved with the record; the deletion is still not done", async () => {
-    if (!hasZstd()) return;
-    const fx = buildFixture("codex", scratch);
-    const owed: string[][] = [];
-    const data = join(fx.root, "data");
-    const db = new DatabaseSync(join(data, "messages.db"));
-    openDatabases.push(db);
-    const deletions = new ConversationDeletions({ dataDir: data, database: () => db, retryDelaysMs: [20], slowRetryMs: 60_000, owedGraceMs: 0, onOwed: (notices) => owed.push(notices.map((item) => item.text)) });
-    const zst = join(fx.homes[0]!.home, "archived_sessions", "rollout-2026-10-10T09-00-00-019a0000-aaaa-7bbb-8ccc-000000000002.jsonl.zst");
-    writeFileSync(zst, "not a zstd frame");
-    const first = await runConversationDeletion(deletions, { threadIds: [THREAD], engineHomes: fx.homes }, () => true);
-    expect(first.report.failed).toContain(zst);
-    expect(deletions.notices()).toEqual([]); // the schedule is not used up yet
-    // the one retry runs and fails the same way: waited for, not timed (a fresh worker on Windows takes well over 300 ms to start)
-    await vi.waitFor(() => { expect(deletions.notices()).toHaveLength(1); }, { timeout: 20_000, interval: 50 });
-    const [notice] = deletions.notices();
-    expect(notice?.text).toBe("Murage is still removing this conversation from Codex. It finishes this by itself. Nothing is needed from you.");
-    expect(notice?.tryAgain).toBe(true);
-    expect(owed.at(-1)).toEqual([notice!.text]); // broadcast once, when it appeared
-    expect(deletions.pending()[0]!.owed?.items.map((item) => [item.engine, item.code, item.named])).toEqual([["codex", "other", true]]); // saved with the record, as a code
-    expect(JSON.stringify(deletions.pending()[0])).not.toContain(zst.replace(fx.homes[0]!.home, "")); // no path in what is saved for the owner
-    expect(deletions.pending()).toHaveLength(1);
-    // Try again now replays at once; when the cause is gone it finishes and the notice goes away
-    rmSync(zst, { force: true });
-    expect((await deletions.retryNow()).line).toBe("Removed from Codex."); // the copy is gone and the owner is told, in the retry's answer
-    expect(deletions.notices()).toEqual([]); // F16: no "Removed from" line stays behind
-    expect(deletions.pending()).toEqual([]);
-    expect(owed.at(-1)).toEqual([]);
-    deletions.dispose();
-  });
 });

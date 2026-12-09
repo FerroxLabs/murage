@@ -6,3 +6,10 @@
  *  "/" menu on an empty draft. Its own module so a sender need not import the
  *  tray's hook (and the store) to send it. */
 export const FOCUS_COMPOSER_EVENT = "murage:focus-composer";
+
+/** 7A-DF D2: "Send again" on a steer the bot may not have read. Composer.tsx adds `detail.text` to that bot's draft: into an
+ *  empty box it becomes the draft, after typed words it follows them on a new line (a draft is never replaced). Never sends. */
+export const APPEND_COMPOSER_EVENT = "murage:append-composer";
+export function appendToDraft(draft: string, text: string): string {
+  return draft.trim() === "" ? text : `${draft}\n${text}`;
+}

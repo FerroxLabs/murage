@@ -15,6 +15,7 @@ import { OpenBotListButton } from "@/components/OpenBotListButton";
 import { StatusDot, healthLevelWords } from "@/components/shell/StatusDot";
 import { OtherWorkspacesStrip } from "@/components/shell/lane-slots";
 import { MonthNeedsRow } from "@/components/today/MonthCardView";
+import { RemoteControlNotice } from "@/components/RemoteControlNotice";
 import type { NeedsYouPageProps } from "@/components/shell/shell-contract";
 
 export function NeedsYouPageBody({ tab, onTabChange, health }: NeedsYouPageProps) {
@@ -29,11 +30,15 @@ export function NeedsYouPageBody({ tab, onTabChange, health }: NeedsYouPageProps
           <StatusDot level={health?.level ?? "unknown"} spoken={false} />{t("ux.l2b.health.link")}
         </button>
       </div>
-      {/* An agency's other owned homes, above the tabs (L6C); nothing for a solo owner. */}
-      <div className="mx-auto w-full max-w-4xl px-4 sm:px-6">
+      {/* An agency's other owned homes, above the tabs (L6C); nothing for a solo owner. The strip scrolls inside a cap
+          (1.0.25 owner report): main clips, so a strip taller than the pane (a long remote-control list) took the Inbox's
+          height and left the rest out of reach. Capped, the Inbox keeps the rest of the pane and its own scroller. */}
+      <div className="mx-auto max-h-[40vh] w-full max-w-4xl shrink-0 overflow-y-auto overscroll-contain px-4 sm:px-6">
         <OtherWorkspacesStrip onOpenWorkspace={() => onTabChange("decisions")} />
         {/* The monthly limit heads-up (UX-L2C): a notice only, with Raise limit and Leave it, as on Today. */}
         <div className="pt-2 empty:hidden"><MonthNeedsRow onOpenUsage={() => dispatch({ type: "toggleAppSettings", open: true, section: "usage" })} /></div>
+        {/* 1.0.25 remotedm (A): what the owner's messaging DMs ran, and Pause remote control; nothing when no app is paired. */}
+        <div className="pt-2 empty:hidden"><RemoteControlNotice /></div>
       </div>
       {error && <p role="alert" className="px-4 pt-3 text-[13px] text-danger">{error}</p>}
       <Inbox

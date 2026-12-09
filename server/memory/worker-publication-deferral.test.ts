@@ -106,7 +106,10 @@ it("an acknowledged index batch keeps its helper while receipt admission waits b
 });
 
 
-it("startup capture is not stranded behind an index batch whose copy charges are held", () => {
+// Owners: q1025-nopace-fable owns this row; the controller tick (worker-controller.ts) is scperf-p1's; MAIN owns the ruling.
+// MAIN-RULING 2026-12-09T10:12:40Z (2): the index batch is no longer held back for its copy charges, so a tick that finds both a batch
+// and a capture sends the batch first. The capture is claimed by the next tick, beside the batch still out (it never waits for the catch-up).
+it("a capture queued behind an index batch is claimed by the next tick while that batch is still out", () => {
   captureAndPublish("The earlier fixture reference is ready.");
   storeAnchorMessage(database(),"thread","next-owner-line","The next fixture reference is ready.");
   captureSource(database(),{id:"next-fixture-source",threadId:"thread",messageId:"next-owner-line",kind:"text",speaker:"owner",outcome:"recorded",text:"The next fixture reference is ready."});
@@ -116,15 +119,16 @@ it("startup capture is not stranded behind an index batch whose copy charges are
   const pending:Array<()=>void>=[];state.later=step=>{pending.push(step);};
   vi.spyOn(ioBudget,"withSource").mockImplementation(<T,>(_source:string,operation:()=>T):T=>operation());
   state.tick();
+  expect({indexing:state.indexing,work:state.work,sent:sent.map(message=>(message as {type?:string}).type)}).toEqual({indexing:true,work:null,sent:["index"]});
+  state.nextEligibleWorkAt=0;state.tick();
   expect(state.work).toMatchObject({sourceId:"next-fixture-source"});
-  expect(state.indexing).toBe(false);
+  expect(state.indexing).toBe(true);
   expect(sent).toContainEqual(expect.objectContaining({sourceId:"next-fixture-source"}));
   state.onWorkerMessage(state.child,{type:"result",result:captureWork(state.work!)});
   pending.shift()!();
   expect(state.work).toBeNull();
-  vi.setSystemTime(Date.now()+60_001);state.nextEligibleWorkAt=0;state.tick();
+  expect(database().prepare("SELECT status FROM memory_jobs WHERE source_id='next-fixture-source' AND stage='capture'").get()).toEqual({status:"complete"});
   expect(state.indexing).toBe(true);
-  expect(sent).toContainEqual(expect.objectContaining({type:"index"}));
 });
 
 // Producer owner: recall-fix-c (capture scheduling); consumer owner: recall-privacy-close-b-n6 (idle/capture boundary).
@@ -137,7 +141,6 @@ it("a queued idle pass rechecks capture ownership after its microtask and resume
   const pending:Array<()=>void>=[];state.later=step=>{pending.push(step);};
   vi.spyOn(ownerFirst,"admit").mockReturnValue({admitted:true,forced:false});
   vi.spyOn(ioBudget,"withSource").mockImplementation(<T,>(_source:string,operation:()=>T):T=>operation());
-  vi.spyOn(ioBudget,"shouldDefer").mockReturnValue(false);
   vi.spyOn(ioBudget,"backgroundRoom").mockReturnValue(12*1024*1024);
   state.tick();
   expect(state.idleTask).not.toBeNull();

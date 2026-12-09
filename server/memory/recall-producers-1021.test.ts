@@ -35,7 +35,6 @@ interface Producers {
 }
 const producerModule = './recall-producers.ts';
 const producers: Producers | undefined = await import(/* @vite-ignore */ producerModule).catch(() => undefined);
-const wakeModule = './wake.ts';
 
 const RECEIPTS = 1500, PAGE = 256;
 beforeEach(() => { closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); producers?.resetRecallProducerStatsForTest(); });
@@ -165,7 +164,13 @@ it('A10-W reset (one transaction, MEMW rule 1): an index reset completed in the 
   expectFreshEqual(w);
 }, 240_000);
 
-it('A10-W reset (paged): under a memory source each call is one transaction of at most 256 receipts, the producer stops while the applier is more than the room behind and goes on after the applier\'s commit, with no timer of its own', async () => {
+// q1025-realreset (MAIN-RULING 2026-12-08T10:32Z + 10:37Z; owners: this row = q1025-realreset-fable, the producer and the rest of this file =
+// memv2 lane A). This row pinned the reset under a memory source as pages of at most 256 receipts that wait for the applier's room. On the
+// owner's real store a page of 256 key-order neighbours cost about 1 MiB of log (13-17 MiB a minute measured, the index reader shut for
+// the hour it took). The reset under a memory source is now the SAME one transaction as the row above: done at the first call whatever
+// the producer room, one journal range row per 256 receipts (840 rows for 215,083 receipts, against a production room of 65,536) and no
+// timer. The paged producer and its wait for the room stay pinned by the model adoption row below.
+it('A10-W reset (under a memory source, q1025-realreset): the first call completes the reset in ONE transaction whatever the producer room, every receipt is owed, one journal range row per 256 receipts, with no timer of its own', () => {
   const w = world(2, 2, 'indexed', 'indexed'), { db } = w, ROOM = 2;
   views.setRecallProducerRoomForTest?.(ROOM);
   views.startRecallViewMaintenance();
@@ -173,37 +178,20 @@ it('A10-W reset (paged): under a memory source each call is one transaction of a
   expect(requestIndexOpenReset()).toBe(true);
   const request = indexResetDue()!;
   const owedNow = () => statusCount(db, 'pending', 'pending') + statusCount(db, 'pending-archive', 'pending');
-  const timers: string[] = [], realTimeout = globalThis.setTimeout;
-  let calls = 0, waits = 0, widestLag = 0, result: string = 'pending', widest = 0, wokenAfterWait = 0;
-  const { onWake } = await import(/* @vite-ignore */ wakeModule).catch(() => ({ onWake: undefined })) as { onWake?: (topic: string, fn: () => void) => () => void };
-  const off = onWake?.('projection', () => { wokenAfterWait++; });
+  const timers: string[] = [], realTimeout = globalThis.setTimeout, head = journalHead(db);
+  let result = '', again = '', page = { widest: 0, transactions: 0 };
   (globalThis as { setTimeout: unknown }).setTimeout = ((fn: () => void, ms?: number, ...rest: unknown[]) => { timers.push(String(new Error().stack)); return (realTimeout as unknown as (...args: unknown[]) => ReturnType<typeof setTimeout>)(fn, ms, ...rest); }) as typeof setTimeout;
   try {
-    // One synchronous loop: nothing else runs between the producer's calls, so the applier moves only when this witness runs it.
-    while (result === 'pending' && calls < 4096) {
-      const before = owedNow();
-      const page = widestTransaction(db, owedNow, () => { result = ioBudget.withSource('memory-worker', () => completeIndexReset(request.resetId)); });
-      calls++; widest = Math.max(widest, page.widest); widestLag = Math.max(widestLag, lag(db));
-      if (result === 'pending' && owedNow() === before) {
-        // Still owed and nothing written: the producer is waiting for the applier. It never waits with room to spare.
-        waits++;
-        expect(views.recallJournalRoom!(db), 'a producer that wrote nothing had no room').toBe(false);
-        drain(db);
-        expect(views.recallJournalRoom!(db), 'the applier\'s commit makes room').toBe(true);
-      }
-    }
+    page = widestTransaction(db, owedNow, () => { result = ioBudget.withSource('memory-worker', () => completeIndexReset(request.resetId)); });
+    again = ioBudget.withSource('memory-worker', () => completeIndexReset(request.resetId));
   } finally { (globalThis as { setTimeout: unknown }).setTimeout = realTimeout; }
-  console.log(`GATE-MEASURE A10-W reset-paged receipts per transaction ${widest} (bound ${PAGE}); journal rows above the applied mark ${widestLag} (bound ${ROOM + 1}); producer waits ${waits}; calls ${calls}`);
-  expect(result).toBe('done');
-  expect(owedNow(), 'every receipt is owed again').toBe(RECEIPTS);
-  expect(widest, 'receipts changed by one transaction').toBeLessThanOrEqual(PAGE);
-  expect(widestLag, 'journal rows the views had not read, at the worst moment of the burst').toBeLessThanOrEqual(ROOM + 1);
-  expect(waits, 'the producer waited for the applier at least once').toBeGreaterThan(0);
+  const rows = journalRowsAfter(db, head), total = Object.values(rows).reduce((a, b) => a + b, 0);
+  console.log(`GATE-MEASURE A10-W reset-memory-source receipts in the one transaction ${page.widest}; journal rows ${total} ${JSON.stringify(rows)} (bound ${Math.ceil(RECEIPTS / PAGE) + 1})`);
+  expect({ result, again, owed: owedNow(), transactions: page.transactions, widest: page.widest }, 'the first call under a memory source completes the reset: one transaction, every receipt owed, the handshake answers once')
+    .toEqual({ result: 'done', again: 'none', owed: RECEIPTS, transactions: 1, widest: RECEIPTS });
+  expect(total, 'journal rows of the reset: range rows, not one per receipt').toBeLessThanOrEqual(Math.ceil(RECEIPTS / PAGE) + 1);
+  expect(lag(db), 'journal rows the views had not read after the reset').toBeLessThanOrEqual(Math.ceil(RECEIPTS / PAGE) + 1);
   expect(timers.filter(stack => /recall-producers|oweReceiptsToNewIndex|completeIndexReset/.test(stack)), 'the producer armed no timer').toEqual([]);
-  // the wait is settled by the applier's commit: the receipt wake was raised for the caller that serves receipts
-  for (let turns = 0; turns < 64 && !wokenAfterWait; turns++) await turn();
-  expect(wokenAfterWait, 'the receipt wake was raised for whoever serves receipts (one slice per subscriber per turn of the loop)').toBeGreaterThan(0);
-  off?.();
   drain(db);
   expect(Number(db.prepare('SELECT count(*) AS n FROM memory_recall_view_pending').get()!.n)).toBe(2 * RECEIPTS);
   expectFreshEqual(w);

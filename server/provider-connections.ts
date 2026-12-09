@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isRetiredAnthropicModel } from "../shared/retired-anthropic-models.ts";
 import { lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { PROVIDER_PRESETS, isFluxKeyShape, keyIssuer, parseProviderBank } from "../electron/provider-connections.mjs";
@@ -152,7 +153,8 @@ const presentedModels = new WeakMap<ProviderModel[], ProviderModel[]>();
 function presentModels(models: ProviderModel[]): ProviderModel[] {
  const previous = presentedModels.get(models);
  if (previous) return previous;
- const result = orderModels(models.map(currentCachedModel));
+ // q1024-retiredmodels: an AI service's list never offers a model Anthropic retired (a stale cache or a gateway may still list one).
+ const result = orderModels(models.filter(model => !isRetiredAnthropicModel(model.id)).map(currentCachedModel));
  presentedModels.set(models, result);
  return result;
 }

@@ -1,0 +1,159 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "q1025gh17-copyrev",
+    "account": "claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 q1025-gh17 route strings (did not write them, except that the shipped fr noApiKey text is its own correction, which it then re-reviewed)"
+  },
+  "author": "claude-opus-5-5",
+  "date": "2026-12-02",
+  "base": "a7c0335bf1",
+  "scope": "1.0.25 q1025-gh17 route copy: OpenAI-compatible needs an API key (MAIN-RULING 2026-12-02T09:45:03Z)",
+  "strings": {
+    "en:settings.route.noApiKey": {
+      "text": "{engine} needs an API key. Add one in Models.",
+      "en": "{engine} needs an API key. Add one in Models.",
+      "verdict": "pass",
+      "note": "Word-for-word equal to the ruled English line."
+    },
+    "en:settings.route.fix.addKey": {
+      "text": "Add a key",
+      "en": "Add a key",
+      "verdict": "pass",
+      "note": "Matches the existing approved button label."
+    },
+    "en:settings.route.fixName.addKey": {
+      "text": "Add an API key for {engine}",
+      "en": "Add an API key for {engine}",
+      "verdict": "pass",
+      "note": "Matches the specified screen-reader name with {engine} intact."
+    },
+    "de:settings.route.noApiKey": {
+      "text": "{engine} braucht einen API-Schlüssel. Füge einen unter Modelle hinzu.",
+      "en": "{engine} needs an API key. Add one in Models.",
+      "verdict": "pass",
+      "note": "Faithful, informal du consistent with the pack, uses page name Modelle, {engine} intact."
+    },
+    "de:settings.route.fix.addKey": {
+      "text": "Schlüssel hinzufügen",
+      "en": "Add a key",
+      "verdict": "pass",
+      "note": "Reuses the existing approved label Schlüssel hinzufügen."
+    },
+    "de:settings.route.fixName.addKey": {
+      "text": "API-Schlüssel für {engine} hinzufügen",
+      "en": "Add an API key for {engine}",
+      "verdict": "pass",
+      "note": "Faithful and natural, {engine} intact."
+    },
+    "es:settings.route.noApiKey": {
+      "text": "{engine} necesita una clave de API. Añade una en Modelos.",
+      "en": "{engine} needs an API key. Add one in Models.",
+      "verdict": "pass",
+      "note": "Faithful, tú imperative matches the pack, uses Modelos, {engine} intact."
+    },
+    "es:settings.route.fix.addKey": {
+      "text": "Añadir una clave",
+      "en": "Add a key",
+      "verdict": "pass",
+      "note": "Reuses the existing approved label Añadir una clave."
+    },
+    "es:settings.route.fixName.addKey": {
+      "text": "Añadir una clave de API para {engine}",
+      "en": "Add an API key for {engine}",
+      "verdict": "pass",
+      "note": "Faithful and natural, {engine} intact."
+    },
+    "fr:settings.route.noApiKey": {
+      "text": "{engine} a besoin d’une clé API. Ajoutes-en une dans Modèles.",
+      "en": "{engine} needs an API key. Add one in Models.",
+      "verdict": "pass",
+      "note": "Correct tu imperative 'Ajoutes-en' with euphonic -s, faithful to the English, uses Modèles, {engine} and typographic apostrophe intact."
+    },
+    "fr:settings.route.fix.addKey": {
+      "text": "Ajouter une clé",
+      "en": "Add a key",
+      "verdict": "pass",
+      "note": "Reuses the existing approved label Ajouter une clé."
+    },
+    "fr:settings.route.fixName.addKey": {
+      "text": "Ajouter une clé API pour {engine}",
+      "en": "Add an API key for {engine}",
+      "verdict": "pass",
+      "note": "Faithful and natural, {engine} intact."
+    },
+    "hi:settings.route.noApiKey": {
+      "text": "{engine} को API कुंजी चाहिए। मॉडल में एक जोड़ें।",
+      "en": "{engine} needs an API key. Add one in Models.",
+      "verdict": "pass",
+      "note": "Faithful, mirrors sibling structure, uses मॉडल, {engine} intact."
+    },
+    "hi:settings.route.fix.addKey": {
+      "text": "कुंजी जोड़ें",
+      "en": "Add a key",
+      "verdict": "pass",
+      "note": "Reuses the existing approved label कुंजी जोड़ें."
+    },
+    "hi:settings.route.fixName.addKey": {
+      "text": "{engine} के लिए API कुंजी जोड़ें",
+      "en": "Add an API key for {engine}",
+      "verdict": "pass",
+      "note": "Faithful and natural, {engine} intact."
+    },
+    "ja:settings.route.noApiKey": {
+      "text": "{engine} には API キーが必要です。モデルで追加してください。",
+      "en": "{engine} needs an API key. Add one in Models.",
+      "verdict": "pass",
+      "note": "Faithful, polite desu/masu matches the sibling, uses モデル, {engine} intact."
+    },
+    "ja:settings.route.fix.addKey": {
+      "text": "キーを追加",
+      "en": "Add a key",
+      "verdict": "pass",
+      "note": "Reuses the existing approved label キーを追加."
+    },
+    "ja:settings.route.fixName.addKey": {
+      "text": "{engine} の API キーを追加",
+      "en": "Add an API key for {engine}",
+      "verdict": "pass",
+      "note": "Faithful and natural, {engine} intact."
+    },
+    "pt-br:settings.route.noApiKey": {
+      "text": "{engine} precisa de uma chave de API. Adicione uma em Modelos.",
+      "en": "{engine} needs an API key. Add one in Models.",
+      "verdict": "pass",
+      "note": "Faithful, standard pt-BR você imperative, uses Modelos, {engine} intact."
+    },
+    "pt-br:settings.route.fix.addKey": {
+      "text": "Adicionar uma chave",
+      "en": "Add a key",
+      "verdict": "pass",
+      "note": "Reuses the existing approved label Adicionar uma chave."
+    },
+    "pt-br:settings.route.fixName.addKey": {
+      "text": "Adicionar uma chave de API para o {engine}",
+      "en": "Add an API key for {engine}",
+      "verdict": "pass",
+      "note": "Faithful, 'para o {engine}' matches the existing sibling pattern."
+    },
+    "zh:settings.route.noApiKey": {
+      "text": "{engine} 需要 API 密钥。请在“模型”中添加。",
+      "en": "{engine} needs an API key. Add one in Models.",
+      "verdict": "pass",
+      "note": "Faithful and natural, uses 模型 with proper quotes, {engine} intact."
+    },
+    "zh:settings.route.fix.addKey": {
+      "text": "添加密钥",
+      "en": "Add a key",
+      "verdict": "pass",
+      "note": "Reuses the existing approved label 添加密钥."
+    },
+    "zh:settings.route.fixName.addKey": {
+      "text": "为 {engine} 添加 API 密钥",
+      "en": "Add an API key for {engine}",
+      "verdict": "pass",
+      "note": "Faithful and natural, {engine} intact."
+    }
+  },
+  "files": {}
+}

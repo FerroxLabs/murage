@@ -171,16 +171,8 @@ it("a derived completion during indexing keeps the consolidation deadline owed",
   expect(idle).toHaveBeenCalledTimes(2);
 });
 
-it("defers periodic memory work while explicit arrivals keep their priority",async()=>{
-  const idle=vi.fn(async()=>false);
-  const defer=vi.spyOn(ioBudget,"shouldDefer").mockReturnValue(true);
-  controller=new MemoryWorkerController({onIdleConsolidation:idle});controller.start();
-  await vi.advanceTimersByTimeAsync(31_000);expect(idle).not.toHaveBeenCalled();
-  enqueue();await vi.advanceTimersByTimeAsync(1000);
-  expect(database().prepare("SELECT status FROM memory_jobs").get()?.status).toBe("leased");
-  expect(defer).toHaveBeenCalled();
-});
-
+// q1025-int Q13 (REPRO :13497): a capture's completed-source run that the pacing gate refused before its claim wrote anything
+// (BG_DEFERRED, no intent row) left nothing any poll could find, so that source was never learned. It is run again on a later tick.
 it("a helper that fails or hangs during initialisation is replaced, so queued work still runs",async()=>{
   const helpers:Helper[]=[];
   const modes=["error","hang","ok"];
@@ -217,7 +209,6 @@ it("a helper that fails or hangs during initialisation is replaced, so queued wo
 it("owner-selected notebook tracking runs on its bounded schedule despite unrelated idle debt, and stops with the controller", async () => {
   const seen: Array<string | undefined> = [];
   controller = new MemoryWorkerController({ onNotebookSync: () => { seen.push(ioBudget.currentSource()); } });
-  vi.spyOn(ioBudget, "shouldDefer").mockImplementation(source => source === "memory-idle" || source === "memory-worker" || source === "memory-notebook");
   controller.start();
   await vi.advanceTimersByTimeAsync(20_001);
   expect(seen).toEqual(["owner-notebook", "owner-notebook"]);

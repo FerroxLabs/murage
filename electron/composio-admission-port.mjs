@@ -35,11 +35,14 @@ export function createComposioAdmissionHost({ authority, send, isCurrent = () =>
         return true;
       }
       if (message.type !== "murage:connected-apps-admission-request" || pending.has(id) || pending.size >= 200) return true;
-      if (message.operation === "recovery-retry") {
+      if (message.operation === "recovery-retry" || message.operation === "mint-missing") {
         if (Object.keys(message).some(key => !["type", "generation", "requestId", "operation"].includes(key))) return true;
         const entry = { reject() {}, timer: null };
         pending.set(id, entry);
-        void authority().request({ operation: "reconnect", force: true, retryRecovery: true }).then(result => {
+        // "mint-missing" is a refresh with no token held: it mints now but is not
+        // an owner action, so it never resets the protected recovery episode.
+        void authority().request(message.operation === "recovery-retry"
+          ? { operation: "reconnect", force: true, retryRecovery: true } : { operation: "reconnect", force: true }).then(result => {
           reply({ type: "murage:connected-apps-admission-result", requestId: id, outcome: result.outcome, reason: result.reason,
             ...(result.retryAt === undefined ? {} : { retryAt: result.retryAt }), ...(result.status === undefined ? {} : { status: result.status }),
             attempted: result.attempted, reconnected: result.reconnected === true });
@@ -58,7 +61,7 @@ export function createComposioAdmissionHost({ authority, send, isCurrent = () =>
       // A held request never consumes the promise; prevent an unhandled rejection.
       void response.catch(() => {});
       pending.set(id, entry);
-      void authority().request({ operation: "broker", url: message.url, tokenFingerprint: message.tokenFingerprint, init: { method: message.method, composioAdmission: id } }).then(result => {
+      void authority().request({ operation: "broker", url: message.url, tokenFingerprint: message.tokenFingerprint, ownerClicked: message.ownerClicked === true, init: { method: message.method, composioAdmission: id } }).then(result => {
         reply({ type: "murage:connected-apps-admission-result", requestId: id,
           outcome: result.outcome, reason: result.reason, retryAt: result.retryAt, status: result.status, attempted: result.attempted });
       }, () => {

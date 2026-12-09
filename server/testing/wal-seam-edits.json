@@ -57,8 +57,8 @@
   },
   {
    "name": "wal-maintenance.ts@285",
-   "anchor": "        const endUsed=Math.ceil(copiedFrames)*copyPageSpan+osPageSize+4096,endReading=nativeMeter?{os,meter}:undefined;\n        try{admission.endCopy(copyTicket,endUsed,raw,endReading,admissionNow());}",
-   "insert": "        const endUsed=Math.ceil(copiedFrames)*copyPageSpan+osPageSize+4096,endReading=nativeMeter?{os,meter}:undefined;\n        parkAt(2);\n        try{admission.endCopy(copyTicket,endUsed,raw,endReading,admissionNow());}"
+   "anchor": "        const endUsed=Math.max(raw,Math.ceil(copiedFrames)*((before&&before.pageSize)||4096))+osPageSize+4096,endReading=nativeMeter?{os,meter}:undefined;\n        try{admission.endCopy(copyTicket,endUsed,raw,endReading,admissionNow());}",
+   "insert": "        const endUsed=Math.max(raw,Math.ceil(copiedFrames)*((before&&before.pageSize)||4096))+osPageSize+4096,endReading=nativeMeter?{os,meter}:undefined;\n        parkAt(2);\n        try{admission.endCopy(copyTicket,endUsed,raw,endReading,admissionNow());}"
   },
   {
    "name": "wal-maintenance.ts@329",
@@ -107,8 +107,8 @@
   },
   {
    "name": "wal-maintenance.ts@573",
-   "anchor": "  try { worker = new Worker(windowsHidePrelude + WORKER_SOURCE, { eval: true, workerData: {\n    file, shared: shared.buffer, copied: copied.buffer, admission:(ioBudget.rebuildAdmissionIfPoisoned(), ioBudget.checkpointAdmissionBuffer()), admissionSource:checkpointLedger.toString(), nativeMeterPath:ioMeterNativePath(), nativeMeterId:ioMeterNativeId(), osPageSize:ioMeterPageSize(), stepBytes: STEP_BYTES, pollMs: STEP_POLL_MS, dueMs: DUE_MS, notice, idleCheckMs: Math.min(WAL_IDLE_CHECK.ms, Math.floor(stallMs / 2)), debtBytes: DEBT_SYNC_BYTES, debtFd: { debt: debtFdFor(file), index: indexFdFor(file) },\n  } }); }",
-   "insert": "  try { worker = new Worker(windowsHidePrelude + WORKER_SOURCE, { eval: true, workerData: {\n    file, shared: shared.buffer, copied: copied.buffer, admission:(ioBudget.rebuildAdmissionIfPoisoned(), ioBudget.checkpointAdmissionBuffer()), admissionSource:checkpointLedger.toString(), admissionClockOffsetMs:admissionClockOffset(), nativeMeterPath:ioMeterNativePath(), nativeMeterId:ioMeterNativeId(), osPageSize:ioMeterPageSize(), stepBytes: STEP_BYTES, pollMs: STEP_POLL_MS, dueMs: DUE_MS, notice, idleCheckMs: Math.min(WAL_IDLE_CHECK.ms, Math.floor(stallMs / 2)), debtBytes: DEBT_SYNC_BYTES, debtFd: { debt: debtFdFor(file), index: indexFdFor(file) }, barrier: walWorkerSeam.barrier, trace: walMaintenanceTestHooks.paceTrace !== null, paceGen: walMaintenanceTestHooks.paceGen?.buffer ?? null,\n  } }); }"
+   "anchor": "  try { worker = new Worker(windowsHidePrelude + WORKER_SOURCE, { eval: true, workerData: {\n    file, shared: shared.buffer, copied: copied.buffer, admission:(ioBudget.rebuildAdmissionIfPoisoned(), ioBudget.checkpointAdmissionBuffer()), admissionSource:checkpointLedger.toString(), nativeMeterPath:ioMeterNativePath(), nativeMeterId:ioMeterNativeId(), osPageSize:ioMeterPageSize(), stepBytes: STEP_BYTES, pollMs: STEP_POLL_MS, dueMs: DUE_MS, quietMs: WAL_PACE.quietMs, quietMaxMs: WAL_PACE.maxMs, notice, fallbackPollMs: fallbackPoll, idleCheckMs: Math.min(WAL_IDLE_CHECK.ms, Math.floor(stallMs / 2)), debtBytes: DEBT_SYNC_BYTES, debtFd: { debt: debtFdFor(file), index: indexFdFor(file) },\n  } }); }",
+   "insert": "  try { worker = new Worker(windowsHidePrelude + WORKER_SOURCE, { eval: true, workerData: {\n    file, shared: shared.buffer, copied: copied.buffer, admission:(ioBudget.rebuildAdmissionIfPoisoned(), ioBudget.checkpointAdmissionBuffer()), admissionSource:checkpointLedger.toString(), admissionClockOffsetMs:admissionClockOffset(), nativeMeterPath:ioMeterNativePath(), nativeMeterId:ioMeterNativeId(), osPageSize:ioMeterPageSize(), stepBytes: STEP_BYTES, pollMs: STEP_POLL_MS, dueMs: DUE_MS, quietMs: WAL_PACE.quietMs, quietMaxMs: WAL_PACE.maxMs, notice, fallbackPollMs: fallbackPoll, idleCheckMs: Math.min(WAL_IDLE_CHECK.ms, Math.floor(stallMs / 2)), debtBytes: DEBT_SYNC_BYTES, debtFd: { debt: debtFdFor(file), index: indexFdFor(file) }, barrier: walWorkerSeam.barrier, trace: walMaintenanceTestHooks.paceTrace !== null, paceGen: walMaintenanceTestHooks.paceGen?.buffer ?? null,\n  } }); }"
   },
   {
    "name": "wal-maintenance.ts@616",
@@ -177,8 +177,8 @@
   },
   {
    "name": "wal-restart-header",
-   "anchor": "  if (readSync(fd, headCheck, 0, 32, 0) !== 32 || !original.equals(headCheck) || index.salt !== salt)\n    throw Object.assign(Error(\"WAL generation changed\"), { snapshot });\n  return { ...snapshot, logSize: body % frameSize ? size : 32 + liveFrames * frameSize, frameSize, pageSize };",
-   "insert": "  parkAt(4);\n  if (readSync(fd, headCheck, 0, 32, 0) !== 32 || !original.equals(headCheck) || index.salt !== salt)\n    throw Object.assign(Error(\"WAL generation changed\"), { snapshot });\n  parkAt(5);\n  return { ...snapshot, logSize: body % frameSize ? size : 32 + liveFrames * frameSize, frameSize, pageSize };"
+   "anchor": "  if (readSync(fd, headCheck, 0, 32, 0) !== 32 || !original.equals(headCheck) || index.salt !== salt)\n    throw Object.assign(Error(\"WAL generation changed\"), { snapshot });\n  return { ...snapshot, logSize: liveFrames < frames || body % frameSize === 0 ? 32 + liveFrames * frameSize : size, frameSize, pageSize };",
+   "insert": "  parkAt(4);\n  if (readSync(fd, headCheck, 0, 32, 0) !== 32 || !original.equals(headCheck) || index.salt !== salt)\n    throw Object.assign(Error(\"WAL generation changed\"), { snapshot });\n  parkAt(5);\n  return { ...snapshot, logSize: liveFrames < frames || body % frameSize === 0 ? 32 + liveFrames * frameSize : size, frameSize, pageSize };"
   },
   {
    "name": "recovery-admission",

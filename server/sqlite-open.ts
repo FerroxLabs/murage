@@ -6,4 +6,10 @@ export * from "node:sqlite";
 export class DatabaseSync extends NativeDatabaseSync {
  constructor(...args:ConstructorParameters<typeof NativeDatabaseSync>){ensureIoMeter();super(...args);}
 }
-export function openSqlite(...args:ConstructorParameters<typeof NativeDatabaseSync>):NativeDatabaseSync{return new DatabaseSync(...args);}
+/** The busy wait a connection opens with unless its caller names its own: the main store's DEFAULT_BUSY_MS (db-busy.ts; equal, checked by
+ * sqlite-open-contract.test.ts). Without one, another writer's lock (the previous process still closing after an update relaunch, a backup
+ * child) fails the first statement at once with "database is locked". */
+export const OPEN_BUSY_MS = 1000;
+/** The one shared opener. Every raw connection in server/ goes through it, sets its own busy wait, or carries an allowlist line with a reason
+ * (sqlite-open-contract.test.ts). */
+export function openSqlite(path:ConstructorParameters<typeof NativeDatabaseSync>[0],options:ConstructorParameters<typeof NativeDatabaseSync>[1]={}):NativeDatabaseSync{return new DatabaseSync(path,{timeout:OPEN_BUSY_MS,...options});}

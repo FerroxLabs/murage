@@ -32,6 +32,8 @@ export function writeCrashLineSync(line: string, fd?: number): void;
 export function installServerChildCrashObserver(options?: {
   processTarget?: NodeJS.Process;
   write?: (line: string) => void;
+  /** A fault the process's own top-level catch absorbs: not recorded as a crash. */
+  absorbed?: (error: unknown) => boolean;
 }): () => void;
 
 /** The close-request marker: `event=server-child-close`. */

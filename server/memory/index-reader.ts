@@ -24,6 +24,7 @@ import { indexFilesRegular } from "./index-quarantine.ts";
 import { POSTINGS_BELOW, wordTerms } from "./postings.ts";
 import { before, pageByRank } from "./rank-ties.ts";
 import { CURRENT_MEMORY, HISTORICAL_MEMORY, REACHABLE_RECORD } from "./eligibility.ts";
+import { pathIsWithin, registerTestHandle } from "../test-handle-registry.ts";
 
 /** Most words of a query that take part in the MATCH. */
 export const RECALL_TERM_LIMIT = 8;
@@ -44,6 +45,8 @@ let open: Open | null = null;
 /** Moves on every close: a scan that started under an older epoch stops (its file may be gone or replaced). */
 let epoch = 0;
 let blocked = false;
+/** q1025-memblocked (F3 diagnosis): which call shut the reader, for the recall log line only (memoryIndexReaderDiag); never read by any decision. */
+let blockedBy = "";
 /** r3.2.8d D3: every connection the main-process reader opens on the index is made here: handle()'s shared connection (the design's R:257)
  * and borrowScan's (the design's R:420). node:sqlite opens are native, so no fs spy sees them; tests wrap this to count them. Production passes straight through to `new DatabaseSync`. */
 export const readerTestHooks: { openIndexConnection: (path: string, options: { readOnly: true }) => DatabaseSync } = {
@@ -201,7 +204,7 @@ function* newestPostings(page: StatementSync, resolve: StatementSync, plan: Reca
 }
 
 /** While the helper is starting (it may rebuild or rename a damaged index) the main process holds no handle. */
-export function blockMemoryIndexReader(): void { blocked = true; closeMemoryIndexReader(); }
+export function blockMemoryIndexReader(site = "other"): void { blocked = true; blockedBy = site; closeMemoryIndexReader(); }
 export function unblockMemoryIndexReader(): void { blocked = false; }
 export function closeMemoryIndexReader(): void {
   window_ = null; slicedWindow = null; epoch++;
@@ -210,7 +213,18 @@ export function closeMemoryIndexReader(): void {
   try { current?.db.close(); } catch { /* idempotent */ }
   for (const scan of scanPool.splice(0)) try { scan.db.close(); } catch { /* idempotent */ }
 }
+// Under vitest only: test cleanup closes this copy's read-only handle (and its scan pool) before it removes the data dir, as database.ts does,
+// so Windows can remove memory-index.db after a file whose last test left the reader open.
+registerTestHandle("close", dir => { if (dir === undefined || pathIsWithin(indexPath(), dir)) closeMemoryIndexReader(); });
 export function memoryIndexReaderState(): IndexReaderState { return lastState; }
+/** q1025-memblocked: what held the reader at this moment, for the recall log line only (codes): the writer's drain and the log-size gate
+ * return no handle without updating lastState, so the state alone can name a block that already ended. */
+export function memoryIndexReaderDiag(): string {
+  if (blocked) return `blocked:${blockedBy}`;
+  if (writerDrain) return `drain:${lastState}`;
+  if (admissionClosed) return `gated:${lastState}`;
+  return lastState;
+}
 /** Whether the index owes a deletion scrub (index.ts scrubDeleted), read when the controller starts so a helper drains that durable debt
  * even with no other memory work (MEMDEL-SIMPLIFY-109). False only when there is no index file (ENOENT/ENOTDIR), or the index was read
  * and holds no marker; null when it could not be read now (any other stat error, locked, being replaced): unknown is not clean, so the caller starts the helper, which reads the
@@ -491,8 +505,8 @@ function wakeDrains(): void { for (const wake of drainWaiters.splice(0)) wake();
 /** MEMW r3.2.8 point 4: blocks every new open, closes the shared handle and the idle pool and moves the epoch. The epoch move IS the
  * cancellation: every sliced scan stops at its next check and gives back its connection and admission. "drained" once no scan is
  * active, "stuck" at capMs (a timed-out drain is never "drained"). The reader stays blocked either way; the caller unblocks it. */
-export function drainMemoryIndexReaders(capMs: number = RESET_DRAIN_MAX_MS): Promise<"drained" | "stuck"> {
-  blockMemoryIndexReader();
+export function drainMemoryIndexReaders(capMs: number = RESET_DRAIN_MAX_MS, site = "drain"): Promise<"drained" | "stuck"> {
+  blockMemoryIndexReader(site);
   if (activeScans === 0) return Promise.resolve("drained");
   return new Promise(resolve => {
     const wake = () => { clearTimeout(timer); resolve("drained"); };

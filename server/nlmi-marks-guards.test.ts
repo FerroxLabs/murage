@@ -258,7 +258,7 @@ describe("MARKS independent guard witnesses", () => {
     forgetOutsideState();
     expect(wireOutsideStore({ openTurn() {}, seal() {}, load: () => ({ opens: [], marks: [], sessions: [], markedTurns: [], outsideSince: 1 }), loadRegistry: () => [], writeRegistry() {}, setMark() {}, clearMark() {}, setSession() {}, addSessionEdits() {}, addMarkedTurn() {}, setOutsideSince() {} })).toBe(true);
     beginOutsideTurn("t", "i", "turn", false);
-    markCallOutside("t", "interpreter", { callKey: "k", lateFrame: true });
+    markCallOutside("t", "interpreter", { callKey: "k", callId: "k", lateFrame: true });
     expect(turnOutsideExempt("t", "k")).toBe(false);
     expect(turnOutsideMark("t")?.provenance).toEqual({ callKey: "k", late: true });
     forgetOutsideState();

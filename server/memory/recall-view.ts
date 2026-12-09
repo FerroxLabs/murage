@@ -1486,18 +1486,12 @@ function scheduleContextQueue(db:DatabaseSync,queue:ContextQueue):void {
   // Context steps run under their own source, never the route that queued them (a timer or immediate inherits its creator's context).
   const advance=()=>ioBudget.withSource('recall-build',()=>{
     if(queue.generation!==databaseGeneration()) {for(const items of [queue.waiting,queue.speculative,queue.parked]){for(const entry of items.values())entry.steps?.return(undefined);items.clear();}queue.scheduled=false;return;}
-    // idle DO LESS (io-budget.ts idleQuiet): no background build step (warming) on an idle minute; the queue looks again on the room
-    // wait (no timer of its own, W-A-TIMER), and a reader's demand (a turn: the minute is active) is taken at that look
+    // idle DO LESS (io-budget.ts idleQuiet): no background build step (warming) on an idle minute and no clock: the queue rests until
+    // a reader's demand or the active-minute edge (startRecallViewMaintenance) schedules it again
     // MAIN-RULING 2026-11-25T12:40:11Z: the boot/restart sweep (item.startup: the first enumeration of this database's roster) is what
     // makes every view ready for the first turn or owner action after a restart, so it is ACTIVE work and is not held; it keeps its
     // room pacing. Warming queued later (a roster change while idle) is background and stays held.
-    let boot:[string,QueuedContext]|undefined;
-    idleWait=false;
-    if(!queue.waiting.size && ioBudget.idleQuiet()) {
-      for(const entry of queue.speculative)if(entry[1].startup){boot=entry;break;}
-      idleWait=!boot;
-      if(idleWait){queue.paced=false;again(true);return;}
-    }
+    const boot=undefined as [string,QueuedContext]|undefined;
     const items=queue.waiting.size?queue.waiting:queue.speculative;
     const next:IteratorResult<[string,QueuedContext]>=boot?{done:false,value:boot}:items.entries().next();
     if(next.done){queue.paced=false;queue.scheduled=false;return;}
@@ -1554,10 +1548,10 @@ function scheduleContextQueue(db:DatabaseSync,queue:ContextQueue):void {
   });
   // A turn is waiting on a waiting demand, so its bounded steps run on the next loop turn even when nothing else
   // wakes the process. Warming and steps that only wait on other work never hold the loop.
-  let roomWait=false,idleWait=false;
+  let roomWait=false;
   const again=(idle:boolean)=>{
     if(contextPaceWait){contextPaceWait=false;setTimeout(advance,RECALL_PACE_WAIT_MS).unref();return;}
-    if((roomWait||idleWait) && !queue.waiting.size){setTimeout(advance,RECALL_ROOM_WAIT_MS).unref();return;}
+    if(roomWait && !queue.waiting.size){setTimeout(advance,RECALL_ROOM_WAIT_MS).unref();return;}
     const gate=contextStepGate;contextStepGate=false;
     if(gate) {
       let fired=false;
@@ -1682,8 +1676,6 @@ function runRecallApplier(_context?: unknown,force=false): void {
     // No bus on this connection (a read-only start, a process turned read-only, a failed install): nothing can be written or woken.
     if(!fleet.woken || !wakeInstalled(db))return;
     if(db.isTransaction){armDeadline('journal',Date.now()+RECALL_APPLIER_HELD_MS);return;}
-    // idle DO LESS (io-budget.ts idleQuiet): the applier writes no view rows on an idle minute; it runs at the next minute's look
-    if(!force && ioBudget.idleQuiet()){armDeadline('journal',Date.now()+ioBudget.nextAdmissionMs());return;}
     // F3: the retry after a failed run has already waited its delay (1 s, doubling); its deadline runs the page, not one more pace on
     // top, so the first retry lands within one idle wait (1 s). Wakes before the retry is due keep the pace.
     const retryDue=applierRetryMs>0 && Date.now()>=applierRetryAt;
@@ -1921,8 +1913,6 @@ function runRecallUpkeep(): void {
     // Raised from inside a writer's statement: a transaction still open on a later turn (one held across awaits) is not joined, or
     // a rollback of the owner's work would undo a reclaim step whose in-memory state has moved on.
     if(db.isTransaction){armDeadline(RECALL_UPKEEP_TOPIC,now+RECALL_APPLIER_HELD_MS);return;}
-    // idle DO LESS (io-budget.ts idleQuiet): no reclaim, collection or rider writes on an idle minute; the upkeep looks at the next minute
-    if(ioBudget.idleQuiet()){armDeadline(RECALL_UPKEEP_TOPIC,now+ioBudget.nextAdmissionMs());return;}
     // The paced reclaimer (recalldesign-1020-n1) frees crash leftovers, superseded, stale, duplicate and (for a waiting demand) cold views. Only
     // when it has nothing to free does the 128-view cap retire one idle context, which the reclaimer then frees, paced.
     const look=reclaimLook(db);
@@ -1964,8 +1954,8 @@ export function startRecallViewMaintenance(): void {
     onWake('journal',runRecallApplier,{priority:WAKE_PRIORITY.applier,name:'recall-applier'}),
     onWake(RECALL_UPKEEP_TOPIC,runRecallUpkeep,{priority:WAKE_PRIORITY.background,name:'recall-upkeep'}),
     // idle DO LESS: the first turn after an idle stretch (the verdict turns active) runs the applier, requested maintenance and the upkeep
-    // an idle minute paused to the next minute's look on that turn, not at the minute's end
-    ioBudget.onActiveMinute(()=>{raise('journal');raise(RECALL_UPKEEP_TOPIC);})];
+    // an idle minute paused (their only resume: an idle minute arms no clock), on that turn
+    ioBudget.onActiveMinute(()=>{raise('journal');raise(RECALL_UPKEEP_TOPIC);const db=database(),queue=queued.get(db);if(queue)scheduleContextQueue(db,queue);})];
   if(!closeHooked){closeHooked=true;onDatabaseClose(stopRecallViewMaintenance);}
   if(!applierOn){applierOn=true;raise('journal');raise(RECALL_UPKEEP_TOPIC);}
 }

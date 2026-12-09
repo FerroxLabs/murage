@@ -23,6 +23,13 @@ let lastScope = "";
 const workListeners=new Set<()=>void>();
 export function notifyMemoryWork(){for(const listener of workListeners)listener();}
 export function onMemoryWork(listener:()=>void){workListeners.add(listener);return ()=>{workListeners.delete(listener);};}
+/** q1024-memsearch-fable (MAIN-RULING memint-3 (3)): the owner's own saved memory is indexed at save time. The save names its record
+ * here (approve once its transaction has committed; remember, correct, copy to, Keep and an identity write from inside theirs); the worker
+ * controller only notes it and, on a later turn of the loop, sends the record whose receipt is still pending (indexOwnerSave), so a
+ * save that rolled back sends nothing. */
+const ownerSaveListeners=new Set<(id:string,version:number)=>void>();
+export function notifyOwnerSave(id:string,version:number){for(const listener of ownerSaveListeners){try{listener(id,version);}catch{/* the receipt stays pending: the tick's own batch indexes it */}}}
+export function onOwnerSave(listener:(id:string,version:number)=>void){ownerSaveListeners.add(listener);return ()=>{ownerSaveListeners.delete(listener);};}
 
 /** Use the queue index before starting a helper or opening a claim transaction. One index probe: blocked jobs are not in
  * the open statuses (claim-settle.ts), so an open and due job is a claimable one. Before the settle sweep has passed an
@@ -165,6 +172,12 @@ export function claimMemoryJob(worker: string, now = Date.now(), recentScopes?: 
     for (let step = 0; ; step++) {
       try { return claimOnce(worker, now, recentScopes, options.busyMs ?? BACKGROUND_BUSY_MS, options.exclude, options.recentWithinMs, options.jobId); }
       catch (error) {
+        // A claim by id has nothing to step on to: its one job is failed inside what is left of the caller's own lock wait, and
+        // the claim ends (MEMSAVE-1024: a save's capture step never outwaits its bound on a poisoned job).
+        if (error instanceof PoisonedClaim && options.jobId !== undefined) {
+          failPoisonedJob(error, Math.max(0, Math.min(BACKGROUND_BUSY_MS, Math.floor((options.busyMs ?? BACKGROUND_BUSY_MS) - (performance.now() - started)))));
+          return null;
+        }
         if (error instanceof PoisonedClaim && step < POISON_STEP_LIMIT) { failPoisonedJob(error); continue; }
         if (error instanceof PoisonedClaim) { failPoisonedJob(error); return null; }
         // Another connection holds the write lock (DatabaseBusyError): not an error and not an attempt. The caller tries again shortly.
@@ -177,10 +190,10 @@ export function claimMemoryJob(worker: string, now = Date.now(), recentScopes?: 
 function bigStatement(db: DatabaseSync, sql: string) { const statement = db.prepare(sql); statement.setReadBigInts(true); return statement; }
 /** The job could not be read (a resume cursor inside a character, a payload that will not decode): it is failed with
  * its cause so it stops blocking the scope. Permanent: attempts are set to the cap. */
-function failPoisonedJob(poison: PoisonedClaim) {
+function failPoisonedJob(poison: PoisonedClaim, busyMs = BACKGROUND_BUSY_MS) {
   try {
     transaction(db => { db.prepare("UPDATE memory_jobs SET status='failed',attempts=3,lease_owner=NULL,lease_until=0,error=? WHERE id=? AND status IN ('pending','partial','deferred','leased')").run(jobErrorText(poison.cause), poison.jobId); },
-      { op: "claim-poison", busyMs: BACKGROUND_BUSY_MS });
+      { op: "claim-poison", busyMs });
   } catch (error) { if (!isDatabaseBusy(error)) throw error; /* the next claim meets the same job and tries again */ }
   logSwallowed("capture", poison.cause);
 }
@@ -194,9 +207,10 @@ export function decodeCaptureSlice(payload: Uint8Array, atEnd: boolean): { text:
   if (skipped < payload.length && isContinuation(payload[skipped])) return null;
   const body = payload.subarray(skipped);
   // A slice cut at the 64 KiB boundary may end inside a character: trim up to 3 bytes. The true end of the source may not.
+  // ignoreBOM: a slice resumed at a U+FEFF keeps it (stripped as a BOM, every chunk after it covered the wrong source bytes).
   const trim = atEnd ? 0 : 3;
   for (let end = body.length; end >= Math.max(0, body.length - trim); end--) {
-    try { return { text: new TextDecoder("utf-8", { fatal: true }).decode(body.subarray(0, end)), skipped, used: end }; } catch { /* trim one more */ }
+    try { return { text: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(body.subarray(0, end)), skipped, used: end }; } catch { /* trim one more */ }
   }
   return null;
 }
@@ -462,6 +476,9 @@ export function publishMemoryWork(work: MemoryWork, worker: string, input: Memor
     // Fenced by owner and generation (see heartbeatMemoryJob): a lease that ran out while nobody took it over is still the holder's.
     if (!job || job.status!=="leased" || job.lease_owner!==worker || job.lease_generation!==work.leaseGeneration || result.id!==work.id || result.leaseGeneration!==work.leaseGeneration) throw new Error("STALE_MEMORY_LEASE");
     if (!source || sourceDenied(db,work.sourceId) || source.revision!==work.revision || source.state!=="active" || meta.policy_revision!==work.policyRevision || meta.deletion_epoch!==work.deletionEpoch) throw new Error("STALE_MEMORY_SOURCE");
+    // A pause no longer moves policy_revision (settings.ts configure), so the mode is read here too: work claimed while memory was on
+    // writes nothing once the owner has paused it or switched it off. The lease runs out and the job is claimed again after a resume.
+    if (!["capture","active"].includes(String(meta.mode))) throw new Error("STALE_MEMORY_SOURCE");
     if (result.status==="deferred" || result.status==="failed") {
       if(result.chunks.length || result.nextCursor!==work.cursor) throw new Error("INVALID_FAILURE_COVERAGE");
       const reason=result.reason??"worker-failed", prior=parseJobError(job.error), keep=prior.redriven?"redriven:":"";
@@ -516,14 +533,22 @@ const REDRIVE_STATE = "(SELECT s.state FROM memory_sources s WHERE s.id=memory_j
  * `redriven:<cause>`), so selecting the branch again reopens it already redriven. A job of a deleted conversation or scope, of a
  * tombstoned, deleted or superseded source, of a working turn or a failed tool stays `failed`: never revived (whatever the start
  * order of the worker and the revocation runner). */
-export const REDRIVE_SQL = `UPDATE memory_jobs SET
+const redriveSql = (pick: string) => `UPDATE memory_jobs SET
     status=CASE WHEN ${REDRIVE_STATE}='retired' THEN 'cancelled' ELSE 'pending' END,
     error=CASE WHEN ${REDRIVE_STATE}='retired' THEN 'parked:v1:'||json_object('s','pending','e','redriven:'||coalesce(error,'')) ELSE 'redriven:'||coalesce(error,'') END,
     lease_generation=lease_generation+1,attempts=0,retry_at=?1,lease_owner=NULL,lease_until=0
-  WHERE id IN (SELECT id FROM memory_jobs WHERE status='failed' AND error IS NOT NULL AND error NOT LIKE 'redriven:%' AND error IN (SELECT value FROM json_each(?2))
+  WHERE id IN (SELECT id FROM memory_jobs WHERE ${pick}status='failed' AND error IS NOT NULL AND error NOT LIKE 'redriven:%' AND error IN (SELECT value FROM json_each(?2))
     AND EXISTS (SELECT 1 FROM memory_sources s WHERE s.id=memory_jobs.source_id AND s.revision=memory_jobs.source_revision
       AND s.state IN ('active','retired') AND s.outcome!='working' AND NOT (s.kind IN ('tool-outcome','activity') AND s.outcome='failed')
       AND NOT ${DENIED_PLACE("s")} AND NOT ${TOMBSTONED("s")}) LIMIT ?3)`;
+export const REDRIVE_SQL = redriveSql("");
+/** c13 (SIMPLIFY-AUDIT row 9): the owner's own save cites a source whose capture failed for a cause the redrive revives (the attempt
+ * cap of three stale deferrals included): that one job (?4) goes back by the same rule, and the save waits on it instead of refusing. */
+export function redriveFailedMemoryJob(jobId: string, now = Date.now()): boolean {
+  const redriven = transaction(db => Number(db.prepare(redriveSql("id=?4 AND ")).run(now,JSON.stringify(REDRIVABLE),1,jobId).changes), { op: "redrive" }) > 0;
+  if (redriven) hintClaimIndex(jobId);
+  return redriven;
+}
 export function redriveTransientFailedJobs(limit = REDRIVE_LIMIT, now = Date.now()): number {
   const list = JSON.stringify(REDRIVABLE);
   invalidateMemoryClaimIndex();

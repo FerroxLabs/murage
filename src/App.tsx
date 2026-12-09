@@ -13,12 +13,11 @@ import { CallOverlaySlot } from "@/components/CallControls";
 import { BotCallRing } from "@/components/BotCallRing";
 import { startupPrivacy } from "@/lib/legacy-analytics-cleanup";
 import { Sidebar } from "@/components/Sidebar";
+import { ChiefTransferSheet } from "@/components/ChiefTransferSheet";
 import { ChatView } from "@/components/ChatView";
 import { preloadConnectedApps } from "@/lib/connected-apps-preload";
 import { UpdateBanner } from "@/components/UpdateBanner";
-import { StarPrompt } from "@/components/StarPrompt";
 import { UpdateStaleNotice } from "@/components/UpdateStaleNotice";
-import { HighLevelMovedNotice } from "@/components/HighLevelMovedNotice";
 import { ServerLifecycleBanner } from "@/components/ServerLifecycleBanner";
 import { LazyMemoryIntegrityStrip } from "@/components/MemoryIntegrityStripLazy";
 import { CloudUnreachableBanner } from "@/components/cloud/CloudUnreachableBanner";
@@ -29,6 +28,7 @@ import { FluxKeyProblemBanner } from "@/components/FluxKeyProblemBanner";
 import { SignedOutCard } from "@/components/SignedOutCard";
 import { DesktopCapabilitiesProvider, useDesktopCapabilities } from "@/components/DesktopCapabilities";
 import { NoEngines } from "@/components/NoEngines";
+import { routeConnectionFor, useModelsKeyConnections } from "@/components/use-models-key";
 import { enginesOnlySwitchedOff } from "@/lib/engines-off";
 import { drawerCloseKey } from "@/lib/drawer-close";
 import { CommandPaletteHost } from "@/components/CommandPaletteHost";
@@ -38,7 +38,7 @@ import { FirstRunWelcome } from "@/components/FirstRunWelcome";
 import { StartupPictureWriter } from "@/components/StartupPictureWriter";
 import { pictureHeld } from "@/lib/startup-picture-schedule";
 import { useRefreshSetupOnBotChange, useSetupView } from "@/components/FirstRunChrome";
-import { firstRunActive, firstRunOwnsMainView } from "@/lib/first-run";
+import { firstRunOwnsMainView } from "@/lib/first-run";
 import { settleSendKeyForUpgrade } from "@/lib/send-key";
 import { BotListDrawerProvider, PhoneBotListBar, useBotListDrawer } from "@/components/OpenBotListButton";
 import { heldComputerControlBotIds } from "@/lib/computer-control";
@@ -64,7 +64,7 @@ import { UndoToastHost } from "@/components/ui/UndoToast";
 import { feedbackSurface } from "@/lib/feedback-surface";
 import { OfflineBand } from "@/components/shell/OfflineBand";
 import { HealthPage, NeedsYouPage, PhoneTabs, useHealthStatus, useNeedsSummary } from "@/components/shell/lane-slots";
-import { doorForView, healthReturn, shellNav, trackShellOrigins, type CalendarOrigin, type HealthOrigin } from "@/components/shell/shell-nav";
+import { calendarReturn, doorForView, healthReturn, shellNav, trackShellOrigins, type CalendarOrigin, type HealthOrigin } from "@/components/shell/shell-nav";
 import type { ShellDoor } from "@/components/shell/shell-contract";
 import { TodayView } from "@/components/today/TodayView";
 import { useConnectivity } from "@/lib/connectivity";
@@ -259,7 +259,9 @@ function Shell() {
   // bot an engine with an empty `models.default`), so the two readings
   // disagreed: the selector said "no engine", this said "we have one". The
   // condition below is `runnable()` from server/setup.ts, kept deliberately
-  // identical so they cannot drift apart again.
+  // identical so they cannot drift apart again, with one ruled exception: an
+  // OpenAI-compatible engine whose key is a Models connection (murage-releases#17)
+  // has no models of its own, and its models come from that connection.
   //
   // AND IT YIELDS TO THE FIRST RUN, BECAUSE IT WAS SHADOWING IT.
   //
@@ -279,6 +281,9 @@ function Shell() {
   useEffect(() => {
     if (state.activeView === "today" && state.todayLanding && setupOwnsView) dispatch({ type: "cancelTodayLanding" });
   }, [dispatch, setupOwnsView, state.activeView, state.todayLanding]);
+  // murage-releases#17 (MAIN-RULING 2026-12-02T12:16:16Z): an OpenAI-compatible engine whose key is a Models connection
+  // is an engine here, by the same rule the picker uses to list that connection's models under it.
+  const modelsKeys = useModelsKeyConnections(state.instances);
   const noEngines =
     state.connected &&
     state.instances.length > 0 &&
@@ -286,8 +291,7 @@ function Shell() {
     !state.instances.some(
       (i) =>
         i.enabled !== false &&
-        i.snapshot.state === "available" &&
-        (i.models?.default ?? "").trim().length > 0,
+        ((i.snapshot.state === "available" && (i.models?.default ?? "").trim().length > 0) || routeConnectionFor(i, modelsKeys) !== null),
     );
 
   // Engines switched off (a restored copy) never hide the conversations: the
@@ -409,18 +413,7 @@ function Shell() {
   };
 
   const closeCalendar = useCallback(() => {
-    if (calendarOriginRef.current === "today") { dispatch({ type: "showToday" }); return; }
-    if (calendarOriginRef.current === "needs-you") { dispatch({ type: "showNeedsYou" }); return; }
-    if (calendarOriginRef.current === "health") { dispatch({ type: "showHealth" }); return; }
-    if (calendarOriginRef.current === "team-map") {
-      dispatch({ type: "showTeamMap" });
-      return;
-    }
-    if (calendarOriginRef.current === "skill-recorder" && skillRecorderAvailable(state.config, desktop, isCloudOrigin(), capabilities.host.platform)) {
-      dispatch({ type: "showSkillRecorder" });
-      return;
-    }
-    dispatch({ type: "select", id: state.selectedId });
+    dispatch(calendarReturn(calendarOriginRef.current, skillRecorderAvailable(state.config, desktop, isCloudOrigin(), capabilities.host.platform), state.selectedId));
   }, [desktop, dispatch, state.config, state.selectedId]);
   // Reads the latest state through a ref, so Health's Esc listener is bound once, not on every render.
   const leaveHealthState = useRef(state);
@@ -495,8 +488,6 @@ function Shell() {
       <OfflineBand connectivity={connectivity} desktop={desktop} />
       {/* The update pop-up is mounted in App, beside the terms gate. */}
       <UpdateStaleNotice />
-      {/* Once, for an owner who had Murage's own HighLevel screen: it now connects through Connected apps. Desktop app only, after the first run. */}
-      <HighLevelMovedNotice ready={desktop === true && !isCloudHome() && Boolean(setupView) && !firstRunActive(setupView) && !setupOwnsView} />
       {/* The first run's phases, as a band ABOVE whatever is in the main view
           rather than on top of it or beside it. It owns its own visibility
           (src/lib/first-run.ts): the server's `view.firstRun` offers it, and
@@ -526,6 +517,7 @@ function Shell() {
           className="absolute inset-0 z-30 bg-black/50 md:hidden"
         />
       )}
+      <ChiefTransferSheet />
       <Sidebar
         onLayoutChange={onSidebarLayout}
         needs={needs}
@@ -707,8 +699,6 @@ export default function App() {
         {/* The update pop-up (above the sidebar footer once it mounts; a top-layer popover inside an open modal window). Beside the gate, not behind it: an update that downloads
             while the terms screen is up still shows, and it sends nothing. It renders nothing without the updater bridge. */}
         <UpdateBanner />
-        {/* A quiet ask for a GitHub star: local counts only, owner's own computer only (lib/star-prompt.ts). */}
-        <StarPrompt />
         {/* A CONFIRMED remote surface only. The desktop app is already an app;
             `undefined` renders nothing, the same neutral answer the welcome
             gate above takes. */}
