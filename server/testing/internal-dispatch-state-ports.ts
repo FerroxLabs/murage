@@ -19,6 +19,7 @@ import { bootSettled } from "../after-listen.ts";
 import { ConversationDeletions } from "../conversation-deletion.ts";
 import { AttachmentList } from "../storage-attachments.ts";
 import { guardedWriter } from "../database.ts";
+import type { HostPorts as EventResultHost } from "../event-results.ts";
 import { createOwnerPresence } from "../owner-presence.ts";
 import type { InternalPortContext } from "./internal-port-context.ts";
 import type { StatePort } from "./source-extract.ts";
@@ -39,7 +40,8 @@ function callbacks<T extends object>(context: InternalPortContext,name:string,da
   let initializer:ts.Expression|undefined;
   for(const statement of source.statements)if(ts.isVariableStatement(statement))for(const declaration of statement.declarationList.declarations)
     if(ts.isIdentifier(declaration.name)&&declaration.name.text===name)initializer=declaration.initializer;
-  const object=initializer&&(ts.isNewExpression(initializer)||ts.isCallExpression(initializer))?initializer.arguments?.find(ts.isObjectLiteralExpression):undefined;
+  // a bare object literal (const eventResultHost: HostPorts = {...}) is its own callback set; a call or new passes it as an argument
+  const object=initializer&&ts.isObjectLiteralExpression(initializer)?initializer:initializer&&(ts.isNewExpression(initializer)||ts.isCallExpression(initializer))?initializer.arguments?.find(ts.isObjectLiteralExpression):undefined;
   if(!object)throw new Error(`FIXTURE_POLICY_CALLBACK_MISSING ${name}`);
   const result:Record<string,unknown>={...data};
   for(const property of object.properties){
@@ -59,6 +61,7 @@ export function dispatchStatePorts(context:InternalPortContext):StatePort[]{
     const value=create();context.state.set(name,value);if(close)cleanups.push(()=>close(value));return value;
   }});
   const required=<T>(name:string):T=>{if(!context.state.has(name))throw new Error(`FIXTURE_SCOPE_UNRESOLVED ${name}`);return context.state.get(name) as T;};
+  const skillOwnerSettlement = createOwnerSettlementRegistry();
   return[
     port("skillOwnerSettlement", createOwnerSettlementRegistry),
     port("skillSetupFlights", () => new Set<string>()),
@@ -86,7 +89,14 @@ export function dispatchStatePorts(context:InternalPortContext):StatePort[]{
     port("approvalAttention",()=>cardAttention(callbacks<Parameters<typeof cardAttention>[0]>(context,"approvalAttention",{}))),
     // 1.0.20 stop-chip: the module-level owner Stop terminal is the real createOwnerStopTerminals with the production callbacks from index.ts.
     port("stopWithoutEngineTurn",()=>createOwnerStopTerminals(callbacks<Parameters<typeof createOwnerStopTerminals>[0]>(context,"stopWithoutEngineTurn",{}))),
+    port("skillOwnerSettlement", () => skillOwnerSettlement),
+    port("executeSkillSwitch", () => createSkillSwitchExecutor(skillOwnerSettlement, {
+      automatic: context.production("skillAutomaticPolicy"),
+      owner: context.production("skillOwnerPolicy"),
+    })),
     port("limitApplications",()=>new LimitApplications(context.database)),
+    // L5H results chat: the module-level host is the real object literal, every member the production callback selected from index.ts.
+    port("eventResultHost",()=>callbacks<EventResultHost>(context,"eventResultHost",{})),
     // claimsmalls Stop settlement: finishDirectAttemptEffects retries a generation's owed writes by a real Set, wakes the
     // queued sends through the real guarded writer over the extracted drainQueuedSends, and asks the real deletion service
     // (production callbacks, this fixture's data directory and database) whether the thread is being deleted.

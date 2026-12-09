@@ -54,7 +54,6 @@ const WRITABLE_OPENERS: Record<string, { opens: string; worker?: WorkerOpener[] 
   "memory/age-index.ts": { opens: "the memory index file" },
   "memory/index-wal.ts": { opens: "the memory index file" },
   "memory/index-reader.ts": { opens: "the memory index file (options passed by the caller)" },
-  "search-index-worker.ts": { opens: "the search index file" },
   "web-document-budget.ts": { opens: "its own reservations file" },
   "engine-fs.ts": { opens: "an engine's own store" },
   "engine-structure-check.ts": { opens: "nothing: the text is in a comment" },

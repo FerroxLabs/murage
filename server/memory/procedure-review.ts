@@ -300,7 +300,7 @@ export async function processProcedureReview(id:string,host:ProcedureReviewHost,
     const publication=transaction(db=>{
       const saved=current();
       // The one memory gate, before anything can be published: a hold (or a pass still going over earlier memory) puts this off without spending an attempt.
-      if(receipt.decision==="accepted"&&memoryGate(db,"publish-procedure")!=="ok"){save(db,{...saved,status:"deferred",reason:"memory-held",retryAfter:Date.now()+60000});return undefined;}
+      if(receipt.decision==="accepted"&&memoryGate(db,"automatic-publish")!=="ok"){save(db,{...saved,status:"deferred",reason:"memory-held",retryAfter:Date.now()+60000});return undefined;}
       procedureLearningDecision(db,snapshot,saved.ownerAuthorized);
       if(receipt.decision==="accepted"){
         const landing=host.landing?.(structuredClone(snapshot),structuredClone(receipt))??{mode:"auto" as const,beforeSha256:"",label:""};
@@ -310,7 +310,7 @@ export async function processProcedureReview(id:string,host:ProcedureReviewHost,
         if(!change){
           // nothing to record (no ledger row): the publication is still the LAST statement, so a throw rolls the rows back
           save(db,{...saved,status:"complete",receipt,reason:receipt.decision});
-          if(memoryGate(db,"publish-procedure")!=="ok")throw Object.assign(Error("MEMORY_HELD"),{memoryHeld:true});
+          if(memoryGate(db,"automatic-publish")!=="ok")throw Object.assign(Error("MEMORY_HELD"),{memoryHeld:true});
           recordProcedureLineage(db,snapshot);
           host.publish!(structuredClone(snapshot),structuredClone(receipt));
           return undefined;
@@ -325,7 +325,7 @@ export async function processProcedureReview(id:string,host:ProcedureReviewHost,
       // is settled from what the text is now before the error leaves; a crash is settled by the boot and idle sweeps.
       let thrown:unknown;
       try{
-        if(memoryGate(database(),"publish-procedure")!=="ok")throw Object.assign(Error("MEMORY_HELD"),{memoryHeld:true});
+        if(memoryGate(database(),"automatic-publish")!=="ok")throw Object.assign(Error("MEMORY_HELD"),{memoryHeld:true});
         host.publish!(structuredClone(snapshot),structuredClone(receipt));
         const landed=host.appliedChange?.(snapshot,receipt,publication.landing);
         transaction(db=>{

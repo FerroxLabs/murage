@@ -4,7 +4,7 @@ import { isEmailReadToolName, isHighLevelChangeToolName } from "../email/externa
 import { threadHumanPrincipal, isWorkspaceOwner } from "../human-principals.ts";
 import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { memoryCaptures } from "./capture-gate.ts";
+import { memoryCaptures, memoryRecalls } from "./capture-gate.ts";
 import { memoryGate } from "./memory-gate.ts";
 import { turnFirstRowid } from "../transcript-backfill.ts";
 import { rowToMessage } from "../transcript-seq.ts";
@@ -38,7 +38,9 @@ import { looksLikeExport } from "../../shared/learn-about-me/detect.ts";
 import { isToolOutcomeWork } from "./jobs.ts";
 import { recordMemoryProcessing } from "./health.ts";
 
-function enabled(db: DatabaseSync) { const mode = db.prepare("SELECT mode FROM memory_meta WHERE id=1").get()?.mode as string | undefined; return memoryCaptures(mode, memoryGate(db, "capture") === "ok" ? null : "held"); }
+/** Whether local memory captures and recalls now. Flux memory follows it: capture only where this captures, inject only where it recalls. */
+export function localMemory(db: DatabaseSync): { capture: boolean; recall: boolean } { const mode = db.prepare("SELECT mode FROM memory_meta WHERE id=1").get()?.mode as string | undefined; const hold = memoryGate(db, "capture") === "ok" ? null : "held"; return { capture: memoryCaptures(mode, hold), recall: memoryRecalls(mode, hold) }; }
+function enabled(db: DatabaseSync) { return localMemory(db).capture; }
 /** Explicit Flux capture follows the local memory mode, hold, exclusions and deletion denies. */
 export function threadMemoryCaptures(db: DatabaseSync, threadId: string): boolean {
   if (!enabled(db) || threadExcluded(db, threadId)) return false;
@@ -373,7 +375,10 @@ export function captureMessage(db: DatabaseSync, threadId: string, message: Mess
  * sides are updated, not every source of the thread (memory/branch-change.ts:
  * the first rows in this transaction, a long change in slices after it). */
 export function captureBranchChange(db: DatabaseSync, threadId: string, leafId: string | null, fromLeafId?: string | null) {
-  if (!enabled(db)||threadExcluded(db,threadId)) return;
+  if (threadExcluded(db,threadId)) return;
+  // Paused and Off capture nothing new, but what was captured before still follows the branch: a line edited away or regenerated
+  // over while Paused is retired now, never learned from or recalled once memory is On again. A hold changes nothing (as before).
+  if (!enabled(db) && (memoryGate(db, "capture") !== "ok" || !db.prepare("SELECT 1 FROM memory_sources WHERE thread_id=? LIMIT 1").get(threadId))) return;
   db.exec("UPDATE memory_meta SET data_revision=data_revision+1 WHERE id=1");
   if (leafId) startBranchChange(db, threadId, fromLeafId ?? null, leafId);
   else {
@@ -415,8 +420,10 @@ export function captureThreadDeletion(db: DatabaseSync, threadId: string) {
   const revokeId = commitRevoke(db, { kind: "thread", threadId, cause: "delete-conversation" });
   const tracked = revokeId ? { revokeId } : {};
   if (!db.prepare("SELECT 1 FROM memory_sources WHERE thread_id=? LIMIT 1").get(threadId)) {
-    // nothing captured: what was learned from this conversation still goes with it (owner-typed feedback text included)
-    applyForgetTombstones(db, { sources: [], records: [] }, { job: { threads: [threadId], phases: ["learning", "done"], ...tracked }, messages: threadId });
+    // nothing captured: what was learned from this conversation still goes with it (owner-typed feedback text included). Its cause is the
+    // deletion's, not an owner Forget's (forgetJob's default `tombstones`): it owes no words, so an idle minute holds it (q1025-forgetblank
+    // r20, MAIN :17860 (4), memory-revocation.ts WORDS_OWED)
+    applyForgetTombstones(db, { sources: [], records: [] }, { job: { threads: [threadId], phases: ["learning", "done"], cause: "thread-deletion", ...tracked }, messages: threadId });
     if (enabled(db)) revokeThreadDisclosures(db,threadId,"thread-deletion",{includeRevoked:true});
     return;
   }

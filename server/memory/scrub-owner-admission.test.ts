@@ -10,7 +10,6 @@ import { closeDatabase } from "../database.ts";
 import { BG_MINUTE_BYTES, OWNER_DELETE_IDLE_BYTES_PER_MINUTE, ioBudget } from "../io-budget.ts";
 import { REVOKE_WRITE_BUDGET } from "./revoke-budget.ts";
 import { checkpointCeiling, commitCeiling, ioMeterPageSize } from "../io-meter.ts";
-import { stopSearchIndex } from "../message-search-index.ts";
 import { stopWalMaintenance } from "../wal-maintenance.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 import { META_ENVELOPE_FRAMES } from "./index-wal.ts";
@@ -53,10 +52,12 @@ let controller: MemoryWorkerController | undefined;
 const realRead = Reflect.get(ioBudget, "read");
 // The train reads admission through its own fast process floor (io-budget.ts admissionRead); the fixture pins both readings.
 const realAdmissionRead = Reflect.get(ioBudget, "admissionRead");
+/** F1: what an idle minute leaves a background ask (the 4 MiB idle bar less its 64 KiB margin, less the parent's 2 MiB write room). */
+const IDLE_BG_CUT = 4 * 1024 * 1024 - 65536 - 2 * 1024 * 1024;
 const minimum = () => { const p = ioMeterPageSize(); return commitCeiling(META_ENVELOPE_FRAMES + 32, 4096, p) + checkpointCeiling(META_ENVELOPE_FRAMES + 32, 4096, p) + 4 * p; };
 
 beforeEach(async () => {
-  closeDatabase(); await stopWalMaintenance(); await stopSearchIndex();
+  closeDatabase(); await stopWalMaintenance();
   removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); setMemoryMode("capture");
   Reflect.set(ioBudget, "read", () => ({ at: 0, fsWriteBlocks: 0, cpuMicros: 0 }));
   Reflect.set(ioBudget, "admissionRead", () => ({ at: 0, fsWriteBlocks: 0, cpuMicros: 0 }));
@@ -67,7 +68,7 @@ afterEach(async () => {
   vi.unstubAllGlobals(); vi.useRealTimers();
   await controller?.stop(); controller = undefined;
   (await import("./helper-admission.ts")).configureHelperAdmission(undefined);
-  vi.restoreAllMocks(); closeDatabase(); await stopWalMaintenance(); await stopSearchIndex();
+  vi.restoreAllMocks(); closeDatabase(); await stopWalMaintenance();
   Reflect.set(ioBudget, "read", realRead); Reflect.set(ioBudget, "admissionRead", realAdmissionRead); ioBudget.setIsIdle(() => false); ioBudget.resetAdmissionForFixture();
   vi.resetModules();
 });
@@ -99,11 +100,15 @@ it("production idle: the native minimum cannot fit and owner debt awaits the own
   const room = Reflect.get(ioBudget, "copyRoom");
   expect(room).toBeTypeOf("function");
   const before = (room as () => number).call(ioBudget);
-  expect(before).toBe(1024 * 1024 - 65536);
+  expect(before).toBe(4 * 1024 * 1024 - 65536); // (idle bar 4 MiB, MAIN-RULING 2026-11-30T20:14:18Z: was 1 MiB - 64 KiB)
   // MAIN RULING 1114-C3-MEMORY-REV1 (MAIN addendum 2): idle progress = 0 pending SEAN.
   expect(before).toBeLessThan(minimum());
   expect(offer("owner-delete")).toBeNull();
-  expect(offer("bg")).toBeNull();
+  // MAIN-RULING 2026-12-08T16:46:19Z F1 (idle refusal loosened for memory work, ce13b5dc9b) over the 1114-C3-MEMORY-REV1 line above, for
+  // the background ask only (was: toBeNull): it is cut to the idle minute's own room less the parent's 2 MiB, never the native minimum.
+  const cut = offer("bg");
+  expect(cut?.bytes ?? null).toBe(before - 2 * 1024 * 1024);
+  expect(cut!.bytes).toBeLessThan(minimum());
 });
 
 async function worker() {
@@ -397,7 +402,9 @@ it("idle window: a BG request in the same tick is still refused", () => {
   expect(offer("bg")).toBeNull();
   expect(ioBudget.admit("BG", 4096)).toBeNull();
   settle(owner!);
-  expect(offer("bg")).toBeNull();
+  // F1 (MAIN-RULING 2026-12-08T16:46:19Z, as at 'production idle' above; was: toBeNull): once the owner's ticket is back, the background
+  // ask is cut to the idle minute's own room (class BG), never the owner's window
+  const cut = offer("bg"); expect({ bytes: cut?.bytes ?? null, cls: cut?.cls }).toEqual({ bytes: IDLE_BG_CUT, cls: "BG" }); settle(cut!);
 });
 it("idle window: it closes 60 minutes after opening and at CLEAN, and only a new opening restores it", () => {
   const { offer, settle } = idleWindow();
@@ -434,10 +441,11 @@ it("idle window: settled owner-delete bytes are held to 20 MiB a minute while th
   expect(ioBudget.copyRoom(true)).toBe(4096);
 });
 it("idle window: only purpose owner-delete on a foreground copy gets the exemption", async () => {
-  const { offer } = idleWindow();
-  expect(offer("bg")).toBeNull();
-  expect(offer("revoke")).toBeNull();
-  expect(offer("owner-delete-later")).toBeNull();
+  const { offer, settle } = idleWindow();
+  // F1 (as above; was: toBeNull x3): every purpose but owner-delete is a background ask: the idle minute's own cut, class BG, not the exemption
+  for (const purpose of ["bg", "revoke", "owner-delete-later"]) {
+    const cut = offer(purpose); expect({ purpose, bytes: cut?.bytes ?? null, cls: cut?.cls }).toEqual({ purpose, bytes: IDLE_BG_CUT, cls: "BG" }); settle(cut!);
+  }
   expect(ioBudget.admit("BG", 4096, 0, { ownerDeletion: true })).toBeNull();
   expect(ioBudget.admit("FGCOPY", minimum())).toBeNull();
   // The helper carries the purpose only inside scrubDeleted and deletion-only batches: once restored it asks as BG again.

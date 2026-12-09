@@ -59,7 +59,7 @@ export class MemoryEligibility {
       const chunk=Math.min(eligibleLimits.chunk,4096,Math.max(0,budget.remaining-1));
       // MAIN-RULING 2026-11-26T21:32Z short page = cut: a page the raw budget ended is capacity, continued from the last key it examined;
       // it is never reported as the end of the eligible set.
-      const cut:{next?:string}={},rows=eligibleViewPage(this.db,input.view,input.cursor,chunk+1,budget,cut),over=rows.length>chunk;
+      const cut:{next?:string}={},rows=eligibleViewPage(this.db,input.view,input.cursor,chunk+1,budget,cut,!input.historical),over=rows.length>chunk;
       if(!over&&cut.next!==undefined)return {allowed:rows.map(({id,version})=>({id,version})),capacity:true,nextCursor:cut.next};
       return {allowed:rows.slice(0,chunk).map(({id,version})=>({id,version})),capacity:over,nextCursor:over?(chunk?encodeEligibleCursor(rows[chunk-1]):input.cursor):undefined};
     }

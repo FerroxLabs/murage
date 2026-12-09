@@ -27,9 +27,12 @@ import { syncThreadSummary, bumpChatsGen } from "../thread-summary.ts";
 import { holdForgottenSources } from "../turn-source-holds.ts";
 import { accountedPrepare, accountedDatabase, chargeReleaseStatement, chargeReleaseWork } from "./release-budget.ts";
 import { randomUUID } from "node:crypto";
+import { KEEPS_SIBLING } from "./forget-siblings.ts";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { lockedError } from "./revocation-index.ts";
 import { beginBackground } from "../database.ts";
+import { secureDeleteOn } from "../secure-delete.ts";
+import { runningAppVersion } from "./app-version.ts";
 import { ioBudget } from "../io-budget.ts";
 import { scrubWalAfterDelete } from "../wal-maintenance.ts";
 import { noteRevocation, revocationIndexReady, RECORD_REVOCATION_SCAN_SQL, RECORD_TOMBSTONE_AFFECTED, RECORD_TOMBSTONE_REVOCATION_SCAN_TAIL } from "./revocation.ts";
@@ -37,9 +40,9 @@ import { newLearningPurgeCursor, purgeLearningStep, purgeEvolutionBinding, EVOLU
 import { reconcilePipStances } from "./pip-stance.ts";
 import { armDeadline, bumpMemoVersion, memoVersion, onWake, wakeProbe } from "./revoke-wake.ts";
 import { onWake as onCommitWake, WAKE_PRIORITY } from "./wake.ts";
-import { revokeBackoffDueMs, revokeJobFailures, WINDOW_WAKE } from "./revoke-marker.ts";
+import { JOB_BACKOFF, quarantineFailingJobs, quarantineLowTrust, quarantinedRevokeCount, retryQuarantinedOnNewVersion, revokeBackoffDueMs, revokeJobFailures, revokeOrphansMade, WINDOW_WAKE } from "./revoke-marker.ts";
 import { beginRevokeMeasure, budgetedMarkerSlice, chargeRevokeRows, endRevokeMeasure, floorMarkerSlice, noteRevokeClosing, REVOKE_IDLE_CLOSING, revokeClosingWaitMs, revokeFloorRows, revokeIdleClosingWaitMs, revokeFloorWaitMs, revokePaceNeed, revokePaceRows, revokePaceWaitMs, revokeSliceNeed, revokeWriteWaitMs } from "./revoke-budget.ts";
-import { clearOrphanPending, enqueueReceipts, markerSlice, markerWorkPending, releaseHold, totalChanges } from "./revoke-marker.ts";
+import { clearOrphanPending, enqueueReceipts, MARKER_SLICE_JOBS, markerSlice, markerWorkPending, pruneDeletedBotMarks, releaseHold, totalChanges } from "./revoke-marker.ts";
 import { coverReceiptChanges } from "./recall-view-schema.ts";
 import { setFlipWake } from "./receipt-outputs.ts";
 import { setSendFenceDeps } from "./send-fence-deps.ts";
@@ -244,13 +247,14 @@ function sourceWorkStep(db: DatabaseSync, job: RevocationJob, budget: Budget): b
     return false;
   }
   const after = Number(c.sub.rev ?? -1);
-  const revs = st(db, "SELECT revision FROM memory_source_versions WHERE source_id=? AND revision>? ORDER BY revision LIMIT ?").all(t.id, after, n).map(row => Number(row.revision));
+  // a Forget of one revision (`P` target with its revision) blanks that revision only
+  const revs = st(db, "SELECT revision FROM memory_source_versions WHERE source_id=?1 AND revision>?2 AND (?3 IS NULL OR revision=?3) ORDER BY revision LIMIT ?4").all(t.id, after, revOf(t.rev), n).map(row => Number(row.revision));
   if (revs.length) st(db, "UPDATE memory_source_versions SET payload=?1 WHERE source_id=?2 AND revision IN (SELECT value FROM json_each(?3))").run(String(c.sub.payload ?? payloadOf(db, job, t.id)), t.id, JSON.stringify(revs));
   spend(budget, revs.length);
   if (revs.length === n) c.sub = { rev: revs[revs.length - 1], payload: c.sub.payload ?? payloadOf(db, job, t.id) }; else { c.at = [t.id, t.rev]; c.sub = {}; }
   return false;
 }
-const payloadOf = (db: DatabaseSync, job: RevocationJob, id: string) => { void db; void id; return JSON.stringify({ deleted: job.thread ? "thread-deleted" : "bot-deleted" }); };
+const payloadOf = (db: DatabaseSync, job: RevocationJob, id: string) => { void db; void id; return JSON.stringify({ deleted: job.thread ? "thread-deleted" : job.scopes ? "bot-deleted" : "forgotten" }); };
 
 type Budget = { rows: number; deadline: number; projections: Array<[string, number, number]> };
 /** No single step reads more than this many candidate rows: the deadline is checked between steps, so a slice is never longer than
@@ -322,7 +326,8 @@ function supportingStep(db: DatabaseSync, job: RevocationJob, budget: Budget): b
   if (record.after) { where.push(`${keys}<(?,?,?,?)`); args.push(...record.after); }
   const rows = st(db, `SELECT record_version AS v,source_id AS s,source_revision AS r,start_byte AS b FROM memory_evidence WHERE ${where.join(" AND ")}
     ORDER BY record_version,source_id,source_revision,start_byte LIMIT ?`).all(...args as never[], n) as Array<{ v: number; s: string; r: number; b: number }>;
-  spend(budget, rows.length);
+  // a row also ends its source and blanks that revision's payload (MAIN :17070 (2a)): two budget rows, so a slice stays inside its work bound
+  spend(budget, 2 * rows.length);
   supportingTombstones(db, job, rows.map(row => ({ id: String(row.s), revision: Number(row.r) })), record.notes);
   if (rows.length < n) {
     // cause10 r2: then the rest of the record's kept spans (forget.ts did the newest revisions)
@@ -387,7 +392,7 @@ const FORGOTTEN_PAIRS = `SELECT DISTINCT e.source_id AS s,v.revision AS r,v.cont
   JOIN memory_source_versions v ON v.source_id=e.source_id AND v.revision<=e.source_revision
     AND v.revision>=CASE WHEN e.record_version>=1 AND substr(e.record_id,1,length(e.source_id)+7)=e.source_id||':chunk:' THEN min(e.record_version,e.source_revision) ELSE e.source_revision END
   WHERE e.record_id=?1 AND (?2 IS NULL OR e.record_version=?2)`;
-const TOMBSTONE_ID = "lower(hex(randomblob(4))||'-'||hex(randomblob(2))||'-'||hex(randomblob(2))||'-'||hex(randomblob(2))||'-'||hex(randomblob(6)))";
+export const TOMBSTONE_ID = "lower(hex(randomblob(4))||'-'||hex(randomblob(2))||'-'||hex(randomblob(2))||'-'||hex(randomblob(2))||'-'||hex(randomblob(6)))";
 /** The whole deny key set of a record Forget, written in the Forget's own commit whatever the number of versions, evidence rows or kept
  * revisions (FORGET-ATOMIC.md): the import key (scope, content hash) of every revision the record rested on, read by import.ts and by
  * deny-read.ts for a copy imported before the Forget, and unless the record is a room's notes the supporting-source key (source,
@@ -398,8 +403,67 @@ const TOMBSTONE_ID = "lower(hex(randomblob(4))||'-'||hex(randomblob(2))||'-'||he
 export function forgetRecordKeys(db: DatabaseSync, record: { id: string; rev: number | null }, notes: boolean, epoch: number, now: number): string[] {
   st(db, `INSERT INTO memory_tombstones SELECT ${TOMBSTONE_ID},'import',k.scope_id,NULL,k.h,?3,'forgotten-original',?4 FROM
     (SELECT DISTINCT s.scope_id,p.h FROM (${FORGOTTEN_PAIRS}) p JOIN memory_sources s ON s.id=p.s) k`).run(record.id, record.rev, epoch, now);
-  if (!notes) st(db, `INSERT OR IGNORE INTO memory_tombstones SELECT ${TOMBSTONE_ID},'source',p.s,p.r,NULL,?3,'forgotten-supporting-source',?4 FROM (${FORGOTTEN_PAIRS}) p`).run(record.id, record.rev, epoch, now);
-  return st(db, `SELECT DISTINCT source_id AS s FROM memory_evidence WHERE record_id=?1 AND (?2 IS NULL OR record_version=?2)`).all(record.id, record.rev).map(row => String(row.s));
+  if (!notes) st(db, `INSERT OR IGNORE INTO memory_tombstones SELECT ${TOMBSTONE_ID},'source',p.s,p.r,NULL,?3,'forgotten-supporting-source',?4 FROM (${FORGOTTEN_PAIRS}) p
+    WHERE NOT ${KEEPS_SIBLING("p.s")}`).run(record.id, record.rev, epoch, now);
+  return st(db, `SELECT DISTINCT source_id AS s FROM memory_evidence e WHERE record_id=?1 AND (?2 IS NULL OR record_version=?2)`).all(record.id, record.rev).map(row => String(row.s));
+}
+/** The sources of a forgotten record that a sibling memory keeps (forget-siblings.ts KEEPS_SIBLING): not ended or tombstoned, so the
+ * sibling stays. Their message is still told forgotten (forgottenMessages: its line, event log, Flux capture hold the forgotten words). */
+export function siblingKeptSources(db: DatabaseSync, record: { id: string; rev: number | null }): string[] {
+  return st(db, `SELECT DISTINCT source_id AS s FROM memory_evidence e WHERE record_id=?1 AND (?2 IS NULL OR record_version=?2) AND ${KEEPS_SIBLING("e.source_id")}`).all(record.id, record.rev).map(row => String(row.s));
+}
+/** A source a sibling memory keeps still has its line's own record (kind 'source': the whole message, the forgotten words included):
+ * that record is forgotten with the memory, its words blanked, in the Forget's commit. The saved siblings are their own records.
+ * Returns those records' ids: their project copies are the Forget's too (restore.ts applyForgetTombstones copiesOf). */
+export function forgetLineRecords(db: DatabaseSync, sourceIds: readonly string[], epoch: number, now: number): string[] {
+  const lines: string[] = [];
+  for (const id of sourceIds) {
+    lines.push(...st(db, "SELECT DISTINCT r.id FROM memory_evidence e JOIN memory_records r ON r.id=e.record_id AND r.version=e.record_version WHERE e.source_id=? AND r.kind='source'").all(id).map(row => String(row.id)));
+    st(db, `INSERT INTO memory_tombstones SELECT ${TOMBSTONE_ID},'record',l.id,NULL,NULL,?2,'forgotten-line',?3 FROM (SELECT DISTINCT r.id FROM memory_evidence e
+      JOIN memory_records r ON r.id=e.record_id AND r.version=e.record_version WHERE e.source_id=?1 AND r.kind='source') l
+      WHERE NOT EXISTS (SELECT 1 FROM memory_tombstones t WHERE t.target_type='record' AND t.target_id=l.id AND t.revision IS NULL)`).run(id, epoch, now);
+    st(db, "UPDATE memory_records SET text='' WHERE kind='source' AND text<>'' AND id IN (SELECT record_id FROM memory_evidence WHERE source_id=?)").run(id);
+  }
+  return lines;
+}
+/** The closure of an owner-forgotten record F (1.0.25 fd-forgetsimple4-ARB W1), one recursive set statement with no hop cap, linear in what
+ * is forgotten: S, every other record with a version in any state whose evidence overlaps F's bytes on the same source revision (a
+ * duplicate, archived, edited or waiting; kinds checkpoint and source stay out, 0.1.61 N2), seeded from F only so a wide duplicate cannot
+ * pull in the sibling; and D, every derivation child of F (the named version only) or of a member, any depth (project copies, promoted copies).
+ * F itself is never a member, so a one-version Forget leaves its other versions and what derives from them. `?1` id, `?2` version. */
+/** Arm S, shared with the restore merge (restore.ts): `f` is a forgotten record's evidence row, `o` another record's on the same bytes. */
+export const SAME_BYTES = `JOIN memory_evidence o ON o.source_id=f.source_id AND o.source_revision=f.source_revision
+      AND (f.start_byte<o.end_byte AND o.start_byte<f.end_byte OR (f.start_byte=o.start_byte AND f.end_byte=o.end_byte))
+    JOIN memory_records r ON r.id=o.record_id AND r.version=o.record_version AND r.kind NOT IN ('checkpoint','source')`;
+/** The closure of the forgotten record versions `seed` selects (columns id, version): one Forget's here, every owner-forgotten version in a
+ * restore (restore.ts), so both end the same members. A seed record is never a member of its own closure, but it is of another seed's (a
+ * record one Forget named by version and another Forget's duplicate), so each member carries the seed it came from. */
+export const forgetClosureSql = (seed: string) => `WITH RECURSIVE seed(id,version) AS (${seed}), member(root,id) AS (
+    SELECT s.id,o.record_id FROM seed s JOIN memory_evidence f ON f.record_id=s.id AND f.record_version=s.version ${SAME_BYTES} WHERE o.record_id<>s.id
+    UNION SELECT s.id,d.child_id FROM seed s JOIN memory_derivations d ON d.parent_id=s.id AND d.parent_version=s.version
+    UNION SELECT m.root,d.child_id FROM member m JOIN memory_derivations d ON d.parent_id=m.id
+  ) SELECT DISTINCT id FROM member WHERE id<>root`;
+export const FORGET_CLOSURE_SQL = forgetClosureSql("SELECT id,version FROM memory_records WHERE id=?1 AND (?2 IS NULL OR version=?2)");
+/** The bring-in sources a closure member (a record tombstoned 'forgotten-copy', every version) rests on: forgetClosure's `sources`. */
+export const MEMBER_BRING_IN_SQL = `SELECT DISTINCT e.source_id AS id FROM memory_evidence e JOIN memory_sources s ON s.id=e.source_id AND s.kind='bring-in'
+  JOIN memory_tombstones t ON t.target_type='record' AND t.target_id=e.record_id AND t.revision IS NULL AND t.reason='forgotten-copy'`;
+/** Forget ends its closure in its own commit (ARB B): each member gets its own record tombstone (a restored backup made before this Forget
+ * ends it again, restore.ts, with no new table), its words, state and pin on every version, and the bring-in sources it rests on (its
+ * project copy's text) a source tombstone. Returns the members (the job's affect targets) and those sources (forget.ts ends and wipes
+ * them in the commit, restore.ts applyForgetTombstones blank). Reason 'forgotten-copy', not 'owner-forget': only the forgotten record's
+ * own span decides which sibling is withheld (forget-siblings.ts HOLDS_FORGOTTEN_WORDS), so a wide duplicate never withholds the sibling. */
+export function forgetClosure(db: DatabaseSync, record: { id: string; rev: number | null }, epoch: number, now: number): { members: string[]; sources: string[] } {
+  const members = st(db, FORGET_CLOSURE_SQL).all(record.id, record.rev).map(row => String(row.id));
+  if (!members.length) return { members, sources: [] };
+  const ids = JSON.stringify(members);
+  st(db, `INSERT INTO memory_tombstones SELECT ${TOMBSTONE_ID},'record',j.value,NULL,NULL,?2,'forgotten-copy',?3 FROM json_each(?1) j
+    WHERE NOT EXISTS (SELECT 1 FROM memory_tombstones t WHERE t.target_type='record' AND t.target_id=j.value AND t.revision IS NULL)`).run(ids, epoch, now);
+  st(db, "UPDATE memory_records SET text='',state='deleted',owner_pinned=0 WHERE id IN (SELECT value FROM json_each(?1)) AND (text<>'' OR state<>'deleted' OR owner_pinned<>0)").run(ids);
+  const sources = st(db, `SELECT DISTINCT e.source_id AS s FROM memory_evidence e JOIN memory_sources s ON s.id=e.source_id AND s.kind='bring-in'
+    WHERE e.record_id IN (SELECT value FROM json_each(?1))`).all(ids).map(row => String(row.s));
+  st(db, `INSERT OR IGNORE INTO memory_tombstones SELECT ${TOMBSTONE_ID},'source',j.value,NULL,NULL,?2,'forgotten-copy',?3 FROM json_each(?1) j
+    WHERE NOT EXISTS (SELECT 1 FROM memory_tombstones t WHERE t.target_type='source' AND t.target_id=j.value AND t.revision IS NULL)`).run(JSON.stringify(sources), epoch, now);
+  return { members, sources };
 }
 /** The import key of every revision of a forgotten source (or the one named), in the Forget's own commit (FORGET-ATOMIC.md). */
 export function forgetSourceKeys(db: DatabaseSync, source: { id: string; rev: number | null }, epoch: number, now: number): void {
@@ -408,8 +472,9 @@ export function forgetSourceKeys(db: DatabaseSync, source: { id: string; rev: nu
 }
 /** The import tombstone of each (source, revision) and, unless the record is a room's notes, its supporting-source tombstone and
  * end (shared by forget.ts for the inline rows and the supporting phase for the rest). */
-export function supportingTombstones(db: DatabaseSync, job: RevocationJob | null, pairs: ReadonlyArray<{ id: string; revision: number }>, notes: boolean, keyed: boolean = Boolean(job?.record?.keys)): Array<{ id: string; revision: number }> {
+export function supportingTombstones(db: DatabaseSync, job: RevocationJob | null, pairs: ReadonlyArray<{ id: string; revision: number }>, notes: boolean, keyed: boolean = Boolean(job?.record?.keys), record: { id: string; rev: number | null } | null = job?.record ?? null): Array<{ id: string; revision: number }> {
   const read = st(db, "SELECT s.scope_id,v.content_hash FROM memory_sources s JOIN memory_source_versions v ON v.source_id=s.id AND v.revision=? WHERE s.id=?");
+  const sibling = st(db, `SELECT ${KEEPS_SIBLING("?3")} AS kept`);
   const epoch = Number(st(db, "SELECT deletion_epoch FROM memory_meta WHERE id=1").get()!.deletion_epoch), now = Date.now();
   const seen = new Set<string>(), ended: Array<{ id: string; revision: number }> = [];
   for (const pair of pairs) {
@@ -422,10 +487,15 @@ export function supportingTombstones(db: DatabaseSync, job: RevocationJob | null
     // the scope's import keys per pair). An older build's job (no `keys`) writes it here, as 1.0.20 did.
     if (!keyed) st(db, "INSERT INTO memory_tombstones VALUES(?,'import',?,NULL,?,?,'forgotten-original',?)").run(randomUUID(), String(row.scope_id), String(row.content_hash), epoch, now);
     if (notes) continue;
+    // memroot (2): a source a sibling memory still rests on is not ended (KEEPS_SIBLING)
+    if (record && sibling.get(record.id, record.rev, pair.id)?.kept) continue;
     // Source expansion must not reveal a forgotten record through its original span.
     st(db, "INSERT OR IGNORE INTO memory_tombstones VALUES(?,'source',?,?,NULL,?,'forgotten-supporting-source',?)").run(randomUUID(), pair.id, pair.revision, epoch, now);
     ended.push(pair);
-    if (job) endSource(db, job, pair.id, pair.revision);
+    // q1025-forgetkill (FABLE :16609 H3): the ended revision's captured words go with it, as an owner source Forget's do (one row)
+    st(db, "UPDATE memory_source_versions SET payload=?1 WHERE source_id=?2 AND revision=?3 AND payload!=?1").run(JSON.stringify({ deleted: "forgotten" }), pair.id, pair.revision);
+    // its words (MAIN :17070 (2a)): the record's supporting revision loses its payload, one row (forget.ts's inline rows: restore.ts)
+    if (job) { endSource(db, job, pair.id, pair.revision); blankSourcePayloads(db, job, pair.id, pair.revision, payloadOf(db, job, pair.id)); }
   }
   if (job && ended.length) {
     forgottenMessages(db, ended.map(pair => pair.id));
@@ -483,10 +553,14 @@ function endPlacedSource(db: DatabaseSync, job: RevocationJob, id: string, reaso
     st(db, "INSERT INTO memory_tombstones VALUES(?,'source',?,NULL,NULL,?,?,?)").run(randomUUID(), id, Number(job.epoch ?? 0), reason, Date.now());
   // (its jobs cancelled and parked ones forgotten, a page here and the rest in the sourcework phase: endSource -> endSourceWork)
   endSource(db, job, id, null);
-  // its words: the newest page of versions here, the rest by key in the sourcework phase (revbound r3 A5)
-  const revs = st(db, "SELECT revision FROM memory_source_versions WHERE source_id=? ORDER BY revision DESC LIMIT ?").all(id, SOURCE_WORK_ROWS + 1).map(row => Number(row.revision));
+  blankSourcePayloads(db, job, id, null, payload);
+}
+/** A source's words leave its versions (a deleted conversation's or bot's source, an owner-forgotten source or revision): the newest
+ * page here, the rest by key in the job's sourcework phase (revbound r3 A5), so a restart resumes it with the job. */
+export function blankSourcePayloads(db: DatabaseSync, job: RevocationJob, id: string, rev: number | null, payload: string): void {
+  const revs = st(db, "SELECT revision FROM memory_source_versions WHERE source_id=?1 AND (?2 IS NULL OR revision=?2) ORDER BY revision DESC LIMIT ?3").all(id, rev, SOURCE_WORK_ROWS + 1).map(row => Number(row.revision));
   st(db, "UPDATE memory_source_versions SET payload=?1 WHERE source_id=?2 AND revision IN (SELECT value FROM json_each(?3)) AND payload!=?1").run(payload, id, JSON.stringify(revs.slice(0, SOURCE_WORK_ROWS)));
-  if (revs.length > SOURCE_WORK_ROWS) queueSourceWork(db, job, [["P", id, null]]);
+  if (revs.length > SOURCE_WORK_ROWS) queueSourceWork(db, job, [["P", id, rev]]);
 }
 // ---- thread: a deleted conversation's sources, through memory_sources_thread (message ids in order, then the few without one)
 function threadStep(db: DatabaseSync, job: RevocationJob, budget: Budget): boolean {
@@ -519,6 +593,12 @@ function scopeStep(db: DatabaseSync, job: RevocationJob, budget: Budget): boolea
     if (rows.length === n) c.after = String(rows[rows.length - 1]!.id); else c.table = "records";
     return false;
   }
+  // 1.0.22 revokehealth item 7: every record is tombstoned; the bot revoke's marks this deny now covers go, a page per step
+  if (c.table === "prune") {
+    const gone = job.revokeId ? pruneDeletedBotMarks(db, job.revokeId, n) : 0;
+    spend(budget, gone);
+    return gone < n;
+  }
   const rows = (c.rec
     ? st(db, "SELECT id,version,scope_id FROM memory_records WHERE (id,version)>(?,?) ORDER BY id,version LIMIT ?").all(c.rec[0], c.rec[1], n)
     : st(db, "SELECT id,version,scope_id FROM memory_records ORDER BY id,version LIMIT ?").all(n)) as Array<{ id: string; version: number; scope_id: string }>;
@@ -532,7 +612,8 @@ function scopeStep(db: DatabaseSync, job: RevocationJob, budget: Budget): boolea
   }
   spend(budget, rows.length);
   if (rows.length === n) { c.rec = [String(rows[rows.length - 1]!.id), Number(rows[rows.length - 1]!.version)]; return false; }
-  return true;
+  c.table = "prune";
+  return false;
 }
 
 // ---- bring-in: a copy brought into a project from an ended source goes with it (and a copy of that copy)
@@ -600,7 +681,7 @@ function bringInStep(db: DatabaseSync, job: RevocationJob, budget: Budget): bool
     if (!t) return true;
     const ids = st(db, "SELECT bring_in_id AS id FROM memory_source_origins WHERE origin_id=? AND bring_in_id>? ORDER BY bring_in_id LIMIT ?").all(t.id, c.copy, n).map(row => String(row.id));
     spend(budget, ids.length);
-    for (const copy of endBringIns(db, ids, revsOf)) noteSource(db, job, copy.id, null);
+    for (const copy of endBringIns(db, ids, revsOf)) { noteSource(db, job, copy.id, null); blankForgottenCopy(db, job, copy.id); }
     if (ids.length === n) c.copy = ids[ids.length - 1]!;
     else { c.after = [t.id, Number.MAX_SAFE_INTEGER]; c.copy = ""; } // (its other revisions: the same copies)
     return false;
@@ -611,11 +692,17 @@ function bringInStep(db: DatabaseSync, job: RevocationJob, budget: Budget): bool
   spend(budget, ids.length);
   if (ids.length) {
     c.after = ids[ids.length - 1];
-    for (const copy of endBringIns(db, ids, revsOf)) { noteSource(db, job, copy.id, null); c.ended++; }
+    for (const copy of endBringIns(db, ids, revsOf)) { noteSource(db, job, copy.id, null); blankForgottenCopy(db, job, copy.id); c.ended++; }
     return false;
   }
   if (c.ended) { job.c = { after: "bring-in:", ended: 0 }; return false; }
   return true;
+}
+
+/** An owner Forget's bring-in copy found by the job (MAIN :17070 (2b)) loses its words like the forgotten source (restore.ts blanks the
+ * copies the Forget's commit found). A deleted conversation's or bot's job leaves copies as before. */
+function blankForgottenCopy(db: DatabaseSync, job: RevocationJob, id: string): void {
+  if (!job.thread && !job.scopes) blankSourcePayloads(db, job, id, null, payloadOf(db, job, id));
 }
 
 // ---- pip: stances naming an ended source are reconciled, one bot per step (every bot for a deleted conversation or bot)
@@ -1071,16 +1158,19 @@ export const REVOCATION_MAX_YIELD_MS = 10_000;
 /** Under a live turn the marker's slice is this fraction of the normal one, once every busyPauseMs (250 ms): about 1.6% of a core. */
 export const REVOCATION_LIVE_SLICE_FRACTION = 0.5;
 const START_ROWS = 64, MIN_ROWS = 8, MAX_ROWS = 4096, LOCK_RETRY_MS = 1000, RETRY_CAP_MS = 60_000;
-export type RevocationRunnerOptions = { admit?: () => Promise<void>; busy?: () => boolean; sliceMs?: number; pauseMs?: number; busyPauseMs?: number; retryMs?: number };
+export type RevocationRunnerOptions = { admit?: () => Promise<void>; busy?: () => boolean; sliceMs?: number; pauseMs?: number; busyPauseMs?: number; retryMs?: number; catchup?: boolean };
 /** maxSliceMs is the whole slice, its COMMIT included (on a file database that can carry SQLite's WAL auto-checkpoint, a disk cost
  * every writer shares); maxWorkMs is this module's own work in a slice, before the COMMIT. */
-export const memoryRevocationStats = { slices: 0, maxSliceMs: 0, maxWorkMs: 0, busyPauses: 0, errorRetries: 0, lockedRetries: 0, workMs: 0, pauseMs: 0, maxJobBytes: 0, lateSlices: 0, markerSlices: 0, budgetWaits: 0, markerYields: 0, floorSlices: 0, jobBackoffs: 0, storageParks: 0, storageResets: 0, parkedNow: 0, idlePauses: 0, idleClosingSlices: 0, idleClosingWaits: 0, liveClosingWaits: 0, orphanPendingCleared: 0 };
+export const memoryRevocationStats = { slices: 0, maxSliceMs: 0, maxWorkMs: 0, busyPauses: 0, errorRetries: 0, lockedRetries: 0, workMs: 0, pauseMs: 0, maxJobBytes: 0, lateSlices: 0, markerSlices: 0, budgetWaits: 0, markerYields: 0, floorSlices: 0, jobBackoffs: 0, quarantined: 0, storageParks: 0, storageResets: 0, parkedNow: 0, idlePauses: 0, idleClosingSlices: 0, idleClosingWaits: 0, liveClosingWaits: 0, orphanPendingCleared: 0 };
 // 1.0.22 fix1022-revoke-ioerr: a storage failure (SQLITE_IOERR, _CORRUPT, _NOTADB: "disk I/O error") is not a lock: a retry on the same
 // connection meets it again. 1.0.21 retried it forever (70+ "trying again" lines in the field), and the job row it could not end held every
 // chat's memory at checking:pending. After REVOKE_STORAGE_PARK_AFTER failures in a row the runner parks: the job row stays (its holds stay,
 // fail closed; no owner data is touched) and it is reset at most REVOKE_STORAGE_SELF_RESETS times a process, REVOKE_STORAGE_RESET_MS apart,
 // or by the start at listen / the owner's Forget (wakeMemoryRevocation resume). Any other wake (a turn's fence wait, wakeIfStarted, the bus) never unparks it.
 export const REVOKE_STORAGE_PARK_AFTER = 5, REVOKE_STORAGE_SELF_RESETS = 3, REVOKE_STORAGE_RESET_MS = 5 * 60_000;
+// 1.0.22 revokehealth: past the self resets the park was +Infinity (until a restart or a Forget, told to the console only). Each later reset
+// now waits twice the one before, up to REVOKE_STORAGE_RESET_CAP_MS, and while parked the owner is told (revokeHealthNotices). The holds stay.
+export const REVOKE_STORAGE_RESET_CAP_MS = 6 * 60 * 60_000;
 const STORAGE_CODES = new Set([10, 11, 26]);
 export function revokeStorageError(error: unknown): boolean {
   const code = (error as { errcode?: unknown } | null)?.errcode;
@@ -1090,6 +1180,77 @@ export function revokeStorageError(error: unknown): boolean {
 let storageFailures = 0, parked = false, parkResetAt = Number.POSITIVE_INFINITY, selfResets = 0;
 function unpark(): void { if (!parked) return; parked = false; parkResetAt = Number.POSITIVE_INFINITY; storageFailures = 0; memoryRevocationStats.parkedNow = 0; memoryRevocationStats.storageResets++; }
 let getDbRef: (() => DatabaseSync) | null = null, options: RevocationRunnerOptions = {};
+/** What the owner is told about forgetting that cannot finish (GET /api/deletions/owed, beside the deletion lines). Fixed words, no error text. */
+export interface RevokeHealthNotice { id: string; text: string; tryAgain: false; covers: string[] }
+export function revokeHealthNotices(db: DatabaseSync | null): RevokeHealthNotice[] {
+  const out: RevokeHealthNotice[] = [];
+  if (parked) out.push({ id: "revoke:storage", text: "Murage can't finish forgetting right now because it can't write to its storage. What you asked it to forget stays hidden, and Murage keeps trying by itself.", tryAgain: false, covers: [] });
+  let n = 0;
+  try { n = db ? quarantinedRevokeCount(db) : 0; } catch { /* a file without revoke jobs */ }
+  if (n) out.push({ id: "revoke:quarantined", text: `Murage couldn't finish forgetting ${n === 1 ? "one item" : `${n} items`}. ${n === 1 ? "It stays" : "They stay"} hidden from your bots, and nothing comes back.`, tryAgain: false, covers: [] });
+  return out;
+}
+// 1.0.22 revokehealth: a bookkeeping row (memory_scope_bindings, run oldest first) whose step throws was the next tick's row again, so every
+// row behind it waited, and the holds waiting on those. It now sits out its own backoff (JOB_BACKOFF, as V10's marker jobs) while the rows
+// behind it run. Process state only: cleared by the row's first step that does not throw; a restart tries every row again.
+const rowBackoff = new WeakMap<DatabaseSync, Map<string, { until: number; delay: number }>>();
+let rowFailures = 0;
+function rowsHeldDue(db: DatabaseSync): number {
+  const map = rowBackoff.get(db), now = Date.now();
+  let due = Number.POSITIVE_INFINITY;
+  if (map) for (const held of map.values()) if (held.until > now) due = Math.min(due, held.until);
+  return due;
+}
+/** Quarantines, in a transaction of its own (the failed slice rolled back), every marker job that failed JOB_QUARANTINE_AFTER times in a row.
+ * One that cannot be written now is tried again at that job's next failure. */
+function quarantineNow(): void {
+  let db: DatabaseSync;
+  try { db = getDbRef!(); } catch { return; }
+  if (db.isTransaction) return;
+  try {
+    beginBackground(db, "revocation-job");
+    let ids: number[];
+    try { ids = quarantineFailingJobs(db); db.exec("COMMIT"); } catch (error) { if (db.isTransaction) db.exec("ROLLBACK"); throw error; }
+    if (ids.length) { memoryRevocationStats.quarantined += ids.length; console.warn(`[memory] revocation job: quarantined ${ids.join(",")} after repeated failures; what it covers reads withheld (the owner is told)`); }
+  } catch { /* tried again at the job's next failure */ }
+}
+// MAIN-RULING REVOKEHEALTH-1022: the start at listen (the wake that passes options) puts back, once per connection, every job an older
+// version quarantined (revoke-marker.ts retryQuarantinedOnNewVersion: the stamp is the once-per-version guard, across restarts). A write that
+// fails here leaves them quarantined (fail closed).
+function retryQuarantinedAtStart(getDb: () => DatabaseSync): void {
+  startRecomputeOwed = false;
+  try {
+    const db = getDb();
+    const version = runningAppVersion();
+    // an unreadable version retries nothing, but the start still recomputes the quarantine low-water mark (revoke-marker.ts
+    // refreshQuarantineLow, inside retryQuarantinedOnNewVersion): a file whose quarantined jobs have no stored mark gets one here
+    if (db.isTransaction) throw new Error("a transaction is open");
+    beginBackground(db, "revocation-job");
+    let ids: number[];
+    try { ids = retryQuarantinedOnNewVersion(db, version); db.exec("COMMIT"); } catch (error) { if (db.isTransaction) db.exec("ROLLBACK"); throw error; }
+    quarantineLowTrust.unproven = false;
+    if (ids.length) console.warn(`[memory] revocation job: retrying ${ids.join(",")} once on this version (quarantined by an older one)`);
+  } catch {
+    // 1.0.23 scalefin2 (Astra a482cd6d07 High): a start pass that could not run (busy file, open transaction, no handle yet) is owed, not
+    // dropped: the jobs stay quarantined and, until the pass lands, the readers do not trust the stored mark (quarantineLowTrust: a key
+    // past the limit is withheld from lsn 0, fail closed). It is tried again on an unref'd timer of its own, never from a wake: a turn's
+    // wake (settleRevokesForTurn) must not run the pass, whose work is one seek per quarantined job (Astra c94532778f High).
+    startRecomputeOwed = true; quarantineLowTrust.unproven = true;
+    if (!startRecomputeTimer) {
+      startRecomputeTimer = setTimeout(() => { startRecomputeTimer = undefined; if (startRecomputeOwed && !stopped && getDbRef) retryQuarantinedAtStart(getDbRef); }, options.retryMs ?? START_RECOMPUTE_RETRY_MS);
+      startRecomputeTimer.unref?.();
+    }
+  }
+}
+let startRecomputeOwed = false, startRecomputeTimer: ReturnType<typeof setTimeout> | undefined;
+const START_RECOMPUTE_RETRY_MS = 1_000;
+function chargeRow(db: DatabaseSync, id: string): void {
+  let map = rowBackoff.get(db);
+  if (!map) rowBackoff.set(db, map = new Map());
+  const delay = Math.min(JOB_BACKOFF.capMs, map.has(id) ? map.get(id)!.delay * 2 : JOB_BACKOFF.firstMs);
+  map.set(id, { until: Date.now() + delay, delay });
+  rowFailures++;
+}
 let running = false, stopped = false, rowsPerSlice = START_ROWS, backoff = LOCK_RETRY_MS, idleWaiters: Array<() => void> = [];
 
 /** Next slice size: grow while well inside the budget, halve at once when a slice came near it. */
@@ -1127,14 +1288,29 @@ const CLOSING_REPROBE_SLICES = 64;
 /** H1 (q1022-closing-batch): orphan pending rows (no job row) are cleared at the start at listen (the first resume wake on a handle) and
  * whenever the closing probe finds one (a job's tidy or prune left it). Found by one read first: no write lock is taken for nothing. */
 let orphanSweep = true, sweptDb: DatabaseSync | null = null, orphanLookOwed = false;
+/** q1024-orphanprobe: the orphan read walks every pending row (each one's job row is looked up), so it is owed only when it can find
+ * something: at the start of a run and at a resuming wake (rows another process or an earlier build left), when this process has deleted
+ * a revoke job row whose pending row still stood (revoke-marker.ts revokeOrphansMade: the only way a pending row loses its job here),
+ * after a sweep that cleared rows, after a slice that moved nothing, once more before the runner stops, and every CLOSING_REPROBE_SLICES slices or ORPHAN_RELOOK_MS (a
+ * writer this process cannot see). The runner's own commit
+ * wakes the runner each slice (its job cursor update raises `revoke`) and re-reads `closing` (O(1)); it no longer re-reads the orphans:
+ * on a store with a long owed walk that one read was over half of the start's catch-up (ADVISOR q1024-catchup n4:10902). */
+/** `sinceOrphanLook`: slices since the last look; its own count, because every wake restarts the closing probe's (sinceClosingProbe). */
+let orphanProbeOwed = true, orphanGoneSeen = -1, sinceOrphanLook = 0, orphanLookAt = 0;
+/** A runner that is closing but writes few slices (a paced walk waiting on its ledger) still looks again this often. */
+const ORPHAN_RELOOK_MS = 60_000;
+/** null: the read failed, which proves nothing (the look stays owed). */
+function orphanLook(db: DatabaseSync): boolean | null {
+  try { return Boolean(st(db, ORPHAN_SQL).get()); } catch { return null; }
+}
 const ORPHAN_SWEEP_ROWS = 256, ORPHAN_SWEEP_PAGES = 64;
 const ORPHAN_SQL = "SELECT 1 FROM memory_deny_pending p WHERE NOT EXISTS (SELECT 1 FROM memory_revoke_jobs j WHERE j.revoke_id=p.revoke_id) UNION ALL SELECT 1 FROM memory_deny_pending_scope p WHERE NOT EXISTS (SELECT 1 FROM memory_revoke_jobs j WHERE j.revoke_id=p.revoke_id) LIMIT 1";
-function orphanPendingStands(db: DatabaseSync): boolean {
-  try { return Boolean(st(db, ORPHAN_SQL).get()); } catch { return false; }
-}
 /** One bounded sweep in its own background transaction, outside the runner's slice; more left: it runs again next tick. */
 function sweepOrphanPending(db: DatabaseSync): void {
-  if (!orphanPendingStands(db)) { orphanSweep = false; sweptDb = db; return; }
+  // a read that fails proves nothing: the sweep is not kept owed on it (never a loop), the look is (the tick's look and the stop's read again)
+  const stands = orphanLook(db);
+  if (stands === null) { orphanSweep = false; orphanProbeOwed = true; return; }
+  if (!stands) { orphanSweep = false; sweptDb = db; return; }
   try {
     // a busy start throws here: the catch keeps the sweep owed, and the runner's lock retry runs it again (Astra 925dd58881 High)
     beginBackground(db, "revocation-job");
@@ -1143,13 +1319,18 @@ function sweepOrphanPending(db: DatabaseSync): void {
     for (let i = 0; i < ORPHAN_SWEEP_PAGES && page >= ORPHAN_SWEEP_ROWS; i++) { page = clearOrphanPending(db, ORPHAN_SWEEP_ROWS); gone += page; }
     db.exec("COMMIT");
     orphanSweep = false; sweptDb = db;
-    if (gone > 0) { memoryRevocationStats.orphanPendingCleared += gone; closingStale = true; console.warn(`[memory] revocation: cleared ${gone} pending row(s) whose revoke job no longer exists`); }
+    if (gone > 0) { memoryRevocationStats.orphanPendingCleared += gone; closingStale = true; orphanProbeOwed = true; console.warn(`[memory] revocation: cleared ${gone} pending row(s) whose revoke job no longer exists`); }
     if (page >= ORPHAN_SWEEP_ROWS) orphanSweep = true;
   } catch (error) { orphanSweep = true; if (db.isTransaction) { try { db.exec("ROLLBACK"); } catch { /* already rolled back */ } } throw error; }
 }
+const pendingRowStrict = (db: DatabaseSync): boolean => Boolean(st(db, "SELECT 1 FROM memory_deny_pending LIMIT 1").get()) || Boolean(st(db, "SELECT 1 FROM memory_deny_pending_scope LIMIT 1").get());
 function pendingRowStands(db: DatabaseSync): boolean {
-  try { return Boolean(st(db, "SELECT 1 FROM memory_deny_pending LIMIT 1").get()) || Boolean(st(db, "SELECT 1 FROM memory_deny_pending_scope LIMIT 1").get()); }
-  catch { return false; }
+  try { return pendingRowStrict(db); } catch { return false; }
+}
+/** The look before the runner stops. null: a read failed (no verdict). */
+let stopLookRetried = false;
+function stopLook(db: DatabaseSync): boolean | null {
+  try { return pendingRowStrict(db) ? orphanLook(db) : false; } catch { return null; }
 }
 function onRunnerWake(): void {
   if (stopped || !getDbRef) return;
@@ -1161,7 +1342,7 @@ function onRunnerWake(): void {
   startRun();
 }
 function startRun(): void {
-  running = true; firstTick = true; closingStale = true; rowsPerSlice = START_ROWS; backoff = options.retryMs ?? LOCK_RETRY_MS; storageFailures = 0; schedule(0);
+  running = true; firstTick = true; closingStale = true; orphanProbeOwed = true; stopLookRetried = false; rowsPerSlice = START_ROWS; backoff = options.retryMs ?? LOCK_RETRY_MS; storageFailures = 0; schedule(0);
 }
 const schedule = (delay: number, gate = false) => {
   memoryRevocationStats.pauseMs += delay; gateWait = gate;
@@ -1170,6 +1351,31 @@ const schedule = (delay: number, gate = false) => {
 };
 /** Granted rows, and rows an earlier build parked as 'revoked' (they finish here like any other: MEMDEL-SIMPLIFY-109). */
 const NEXT_JOB = `SELECT id,intent FROM memory_scope_bindings WHERE subject_type='system' AND subject_id='${REVOCATION_JOB_SUBJECT}' AND state IN ('granted','revoked') ORDER BY rowid LIMIT 1`;
+const NEXT_JOBS = `SELECT id,intent FROM memory_scope_bindings WHERE subject_type='system' AND subject_id='${REVOCATION_JOB_SUBJECT}' AND state IN ('granted','revoked') ORDER BY rowid LIMIT ?`;
+/** q1025-forgetblank (A, fail-closed, MAIN :17367 (1)): an owner Forget's job (forgetJob's cause `tombstones`, restore.ts applyForgetTombstones;
+ * a deletion's job names its own cause: capture.ts, r20 MAIN :17860 (4)) or a job owing a forgotten source's words (a `P` target: a deleted
+ * conversation's or bot's source past one page, blankSourcePayloads) is not tidy: an idle minute does not hold it, to its end (r19, MAIN :17733 (7):
+ * a kill + restart leaves no job row the uninterrupted Forget does not, forgetkill-1025.test.ts:310). One read over the queued jobs (few), each
+ * by the targets' key. A read that fails holds nothing. r13 (ASTRA :17392): the oldest such job is the one the idle minute runs, not the
+ * oldest job of the queue (an older tidy job waits). */
+const WORDS_OWED = `SELECT id,intent FROM memory_scope_bindings b WHERE subject_type='system' AND subject_id='${REVOCATION_JOB_SUBJECT}' AND state IN ('granted','revoked')
+  AND (json_extract(b.intent,'$.cause')='tombstones'
+    OR EXISTS (SELECT 1 FROM memory_revocation_targets t WHERE t.job_id=json_extract(b.intent,'$.id') AND t.kind='P')) ORDER BY rowid LIMIT 1`;
+/** The job owing a forgotten source's words that may run now (undefined: none, or it sits out a backoff); null: the read failed (owed, the
+ * oldest job runs as before). */
+function wordsOwedJob(db: DatabaseSync): Record<string, unknown> | null | undefined {
+  let row: Record<string, unknown> | undefined;
+  try { row = st(db, WORDS_OWED).get(); } catch { return null; }
+  const held = row && rowBackoff.get(db)?.get(String(row.id));
+  return held && held.until > Date.now() ? undefined : row;
+}
+/** The oldest row not sitting out a backoff (undefined: none may run now). Reads at most one row past the ones held. */
+function nextJobRow(db: DatabaseSync): Record<string, unknown> | undefined {
+  const map = rowBackoff.get(db);
+  if (!map?.size) return st(db, NEXT_JOB).get();
+  const now = Date.now();
+  return st(db, NEXT_JOBS).all(map.size + 1).find(row => { const held = map.get(String(row.id)); return held === undefined || held.until <= now; });
+}
 /** One step of one job row (caller's transaction); `done` when the row is finished and gone. A row in a format this build cannot read
  * is replaced by this build's walk of the deletions it names, then deleted. Never parked: every row runs until it ends. */
 function stepJobRow(db: DatabaseSync, row: Record<string, unknown>, rows: number, ms = Number.POSITIVE_INFINITY): { done: boolean; job: RevocationJob | null } {
@@ -1197,6 +1403,43 @@ function stepJobRow(db: DatabaseSync, row: Record<string, unknown>, rows: number
   return { done: true, job };
 }
 
+// 1.0.24 q1024-revokecatchup (DESIGN-REVOKEFOLD-1024 option (d), MAIN-RULING n4:10349 + n4:10533 "no once-mark"): at a start, the revoke
+// walk owed when it began is finished outside the pace: the same runner, the same markerSlice walker with its own row, ms and job caps (no
+// widening), in its own slices and transactions, with the server listening and the live-turn yield kept. Only the ledgers (pace, write
+// budget, closing budgets, floor, idle wait) are passed by; the duty-cycle pause (3x the slice) stays, so the CPU share is as today. It runs
+// at EVERY start that finds revoke jobs owed (index.ts passes `catchup` at listen) and is a no-op at a start with none owed: its first tick
+// fixes `upto`, the newest revoke id then active, undoing or seeding, and it ends when none <= upto is left. A revoke made later in that
+// process is paced as today. No mark of any kind is kept, in the file or in this process: a 1.0.23 open, a backup and a downgrade see the
+// file as today, and a crash in the middle leaves the walker's durable queue, which the next start's catch-up finishes.
+export const revokeCatchupStats = { slices: 0, workMs: 0, startedMs: 0, endedMs: 0, upto: 0 };
+/** This start only (a stop clears it): "armed" until the first tick reads `upto`; then the bound while owed; "done" once nothing <= upto is left (or nothing was). */
+let catchup: "off" | "armed" | number | "done" = "off";
+/** Tests: the counters of a new process (the state itself is cleared by stopMemoryRevocation). */
+export function resetRevokeCatchupForTest(): void { for (const key of Object.keys(revokeCatchupStats) as Array<keyof typeof revokeCatchupStats>) revokeCatchupStats[key] = 0; }
+const CATCHUP_LEFT = "SELECT 1 FROM memory_revoke_jobs WHERE state IN ('active','undoing','seeding') AND revoke_id<=? LIMIT 1";
+/** A newer job still holding owed work: a fold bulk the walker opened (revoke-fold.ts) whose members, followed down the fold map, include a
+ * revoke <= upto (Astra pass 1 High: the members retire as 'folded' while the bulk walks on). Starts from the few jobs above upto only. */
+const CATCHUP_FOLDED_LEFT = `WITH RECURSIVE r(id) AS (SELECT revoke_id FROM memory_revoke_jobs WHERE state IN ('active','undoing','seeding') AND revoke_id>?1
+  UNION SELECT m.old_id FROM memory_revoke_fold m JOIN r ON m.bulk_id=r.id) SELECT 1 FROM r WHERE id<=?1 LIMIT 1`;
+const ANY_LEFT = "SELECT 1 FROM memory_revoke_jobs WHERE state IN ('active','undoing','seeding') LIMIT 1";
+/** Whether the catch-up holds this tick (one point read while it is owed; none once done). */
+function catchupOwed(db: DatabaseSync): boolean {
+  if (catchup === "armed") {
+    let upto = 0;
+    try { upto = Number(st(db, "SELECT coalesce(max(revoke_id),0) AS n FROM memory_revoke_jobs WHERE state IN ('active','undoing','seeding')").get()?.n ?? 0); } catch { upto = 0; }
+    catchup = upto > 0 ? upto : "done";
+    if (typeof catchup === "number") { revokeCatchupStats.upto = upto; revokeCatchupStats.startedMs = Date.now(); console.log("[memory] revocation: finishing the revoke walk left owed at this start, at full speed"); }
+  }
+  return typeof catchup === "number";
+}
+/** In the caller's transaction, after its slice: true when nothing <= upto is left (read inside the transaction that commits the last step). */
+function catchupLeft(db: DatabaseSync): boolean {
+  if (typeof catchup !== "number") return false;
+  if (st(db, CATCHUP_LEFT).get(catchup)) return true;
+  // no fold map to follow (a file without the late objects): any active job keeps the catch-up on
+  try { return Boolean(st(db, CATCHUP_FOLDED_LEFT).get(catchup)); } catch { return Boolean(st(db, ANY_LEFT).get()); }
+}
+
 // 1.0.22 deep1022: the runner is nobody's background slice. Its wake is a microtask of the committing writer (wakeIfStarted) and its
 // deadline a timer armed from there (revoke-wake.ts), so Node ran every later tick inside that writer's io-budget store: woken by a memory
 // worker's commit the runner WAS "memory-worker" from then on, its writes met the background byte gate, and after one refused write of that
@@ -1210,24 +1453,35 @@ async function tick(): Promise<void> {
 }
 async function tickOnce(): Promise<void> {
   if (stopped || !getDbRef) { running = false; wakeAll(); return; }
-  const failuresBefore = revokeJobFailures();
+  const failuresBefore = revokeJobFailures() + rowFailures;
   try {
     if (options.admit) await options.admit();
     if (stopped) { running = false; wakeAll(); return; }
     const db = getDbRef();
     // a resuming wake (wakeMemoryRevocation): a handle this runner has not swept yet owes the orphan sweep (H1)
+    const resumed = orphanLookOwed;
     if (orphanLookOwed) { orphanLookOwed = false; if (sweptDb !== db) orphanSweep = true; }
     // the first tick after a wake: a queue with nothing in it is found by a few point reads, with no write lock taken, and remembered
     if (firstTick) {
       firstTick = false;
-      let none = false;
+      let none = false, looked = false;
       // strict reads: one that throws proves nothing, and the tick below goes on as it always did
       try {
-        none = !db.isTransaction && !markerWorkPending(db) && !st(db, NEXT_JOB).get() && !(orphanSweep && orphanPendingStands(db));
+        none = !db.isTransaction && !markerWorkPending(db) && !st(db, NEXT_JOB).get();
+        // q1024-orphanprobe (Astra pass 3): a resuming wake (the start at listen, the owner's Forget) looks on a handle this runner
+        // swept earlier too: it can hold an orphan and no job. With no job left the read ends at the first pending row. A read that
+        // fails proves nothing: the queue is not called empty on it. Any other wake of an idle runner (a turn's fence wait, a commit)
+        // does not look, as before: an orphan with no runnable checker stays closed for that turn's whole bound (fence-pending.test.ts)
+        if (none && (orphanSweep || resumed)) {
+          none = orphanLook(db) === false; // found: the tick below looks, sweeps and stops as it does mid-walk
+          looked = none;
+        }
         if (none) { try { none = !st(db, "SELECT 1 FROM memory_late_build WHERE ready=0 LIMIT 1").get(); } catch { /* a file with no late builds */ } }
       } catch { none = false; }
       if (none) {
         orphanSweep = false; sweptDb = db; // the read above found no orphan on this handle
+        if (looked) { orphanProbeOwed = false; orphanGoneSeen = revokeOrphansMade(); sinceOrphanLook = 0; orphanLookAt = Date.now(); }
+        if (catchup === "armed") catchup = "done"; // q1024-revokecatchup: nothing owed at this start
         emptyAt = { db, version: memoVersion(QUEUE_VERSION) };
         running = false; noteRevokeClosing(false); noteRevocationQueueEmpty(); wakeAll(); ranOut(); return;
       }
@@ -1242,24 +1496,43 @@ async function tickOnce(): Promise<void> {
     // MEMORY V2 V8: closing work (a pending row stands: a reader is held under it) is not paced per minute; its minute is the write budget,
     // turn or no turn. V14: while a turn waits on a window the runner has the full ledger too. Only tidy and prune keep the idle pace.
     if (orphanSweep && !db.isTransaction) sweepOrphanPending(db);
-    if (closingStale || sinceClosingProbe >= CLOSING_REPROBE_SLICES) {
+    const orphansMade = revokeOrphansMade();
+    if (sinceOrphanLook >= CLOSING_REPROBE_SLICES || Date.now() - orphanLookAt >= ORPHAN_RELOOK_MS) orphanProbeOwed = true;
+    if (closingStale || sinceClosingProbe >= CLOSING_REPROBE_SLICES || orphanProbeOwed || orphansMade !== orphanGoneSeen) {
       closing = pendingRowStands(db); closingStale = false; sinceClosingProbe = 0;
-      // a pending row with no job row (H1): the next tick sweeps it before it reads closing again
-      if (closing && orphanPendingStands(db)) { orphanSweep = true; closingStale = true; }
+      // a pending row with no job row (H1): the next tick sweeps it before it reads closing again. q1024-orphanprobe: looked for only
+      // when one can have appeared (orphanProbeOwed, or a job row deleted under a standing pending row since the last clean look), never
+      // on every slice's own wake;
+      // a look that finds one stays owed, so the tick after the sweep looks again
+      if (!closing) { orphanProbeOwed = false; orphanGoneSeen = orphansMade; sinceOrphanLook = 0; orphanLookAt = Date.now(); } // no pending row at all: none is an orphan
+      else if (orphanProbeOwed || orphansMade !== orphanGoneSeen) {
+        const found = orphanLook(db);
+        if (found) { orphanSweep = true; closingStale = true; orphanProbeOwed = true; }
+        else if (found === false) { orphanProbeOwed = false; orphanGoneSeen = orphansMade; }
+        if (found !== null) { sinceOrphanLook = 0; orphanLookAt = Date.now(); }
+      }
     }
     const closingNow = closing || fenceWaiters > 0;
+    // q1024-revokecatchup: the start's catch-up passes every ledger below (catchupOwed: no read once it is done)
+    const catching = catchupOwed(db);
     // one look at the idle verdict a tick (io-budget.ts idleQuiet), as before for non-closing work; closing work under a live turn never asks
-    const quiet = (!closingNow || !turnLive) && ioBudget.idleQuiet();
-    // idle DO LESS (io-budget.ts idleQuiet): on an idle minute only closing work writes; tidy, prune and late builds wait for the next minute
-    if (!closingNow && quiet) { noteRevokeClosing(false); memoryRevocationStats.idlePauses++; closingStale = true; schedule(Math.max(1, ioBudget.nextAdmissionMs()), true); return; }
+    const quiet = !catching && (!closingNow || !turnLive) && ioBudget.idleQuiet();
+    // idle DO LESS (io-budget.ts idleQuiet): on an idle minute only closing work writes; tidy, prune and late builds wait for the next minute.
+    // A forgotten source's words a job still owes (a restart after the Forget's own commit) are not tidy: they never wait for the owner,
+    // and that job is the one this minute runs (r13, ASTRA :17392), never an older tidy job ahead of it in the queue
+    const owedJob = !closingNow && quiet ? wordsOwedJob(db) : undefined;
+    if (!closingNow && quiet && owedJob === undefined) { noteRevokeClosing(false); memoryRevocationStats.idlePauses++; closingStale = true; schedule(Math.max(1, ioBudget.nextAdmissionMs()), true); return; }
     // q1022-closing-batch (revoke-budget.ts REVOKE_IDLE_CLOSING): closing work on an idle minute with no live turn runs `batch` slices in
     // one transaction and pauses 3x that: the same duty and rows a minute, 1/batch of the COMMITs and of their hot-page log frames
-    const batch = closingNow && !turnLive && fenceWaiters === 0 && quiet ? Math.max(1, Math.floor(REVOKE_IDLE_CLOSING.batch)) : 1;
+    // q1025-vacpace: idle closing is the minute's verdict, not the batch size (batch 1 still waits for the idle budget)
+    const idleClosingNow = closingNow && !turnLive && fenceWaiters === 0 && quiet;
+    const batch = idleClosingNow ? Math.max(1, Math.floor(REVOKE_IDLE_CLOSING.batch)) : 1;
     // `waited`: a reader is held under this walk (a turn on a window, fence-pending.ts)
-    noteRevokeClosing(closingNow, batch > 1, fenceWaiters > 0);
+    noteRevokeClosing(closingNow, idleClosingNow, fenceWaiters > 0);
     // CLOSING-1022 (revoke-budget.ts revokeIdleClosingWaitMs): idle closing work waits for its wall-clock byte budget. A ledger wait (gate):
     // every wake (any commit on the handle, a turn's or a waiter's) ticks again at once, and a live turn or a waiter is never paced here
-    if (batch > 1) {
+    if (catching) { /* q1024-revokecatchup: no closing budget */ }
+    else if (idleClosingNow) {
       const paceIdle = revokeIdleClosingWaitMs();
       if (paceIdle > 0) { memoryRevocationStats.idleClosingWaits++; schedule(Math.max(1, Math.ceil(paceIdle)), true); return; }
       memoryRevocationStats.idleClosingSlices++;
@@ -1272,14 +1545,14 @@ async function tickOnce(): Promise<void> {
     }
     // the pace (revoke-budget.ts r3.5) holds every transaction of the runner, job steps and late builds too: none starts while its minute is
     // full. V8, the floor: closing work still moves REVOKE_CLOSING_FLOOR rows a minute through a shut ledger (floorMarkerSlice).
-    const paceWait = revokePaceWaitMs(revokePaceNeed(db));
+    const paceWait = catching ? 0 : revokePaceWaitMs(revokePaceNeed(db));
     const markerPending = markerWorkPending(db);
     let floor = false;
     const floorOwed = () => closingNow && markerPending && revokeFloorRows() > 0;
     const gate = (wait: number) => { memoryRevocationStats.budgetWaits++; schedule(Math.max(1, closingNow && markerPending ? Math.min(wait, revokeFloorWaitMs()) : wait), true); };
     if (paceWait > 0) { if (floorOwed()) floor = true; else { gate(paceWait); return; } }
     if (markerPending) {
-      if (!floor) {
+      if (!floor && !catching) {
         const wait = revokeWriteWaitMs(revokeSliceNeed(db));
         if (wait > 0) { if (floorOwed()) floor = true; else { gate(wait); return; } }
       }
@@ -1289,20 +1562,24 @@ async function tickOnce(): Promise<void> {
     const budget = (options.sliceMs ?? REVOCATION_SLICE_MS) * (live && marker ? REVOCATION_LIVE_SLICE_FRACTION : batch), t0 = performance.now();
     let more = false, budgetWait = false, workMs = 0, floorStuck = false;
     // a background runner: the write lock is taken within the background budget, never the handle's 1 s wait (a busy start retries)
-    beginBackground(db, "revocation-job");
+    // 1.0.22 item 1a: a job step purges source payloads and learning text: its freed pages are zeroed (secure_delete=ON, server/secure-delete.ts)
+    const restoreDelete = secureDeleteOn(db);
+    try { beginBackground(db, "revocation-job"); } catch (error) { restoreDelete(); throw error; }
     // the runner's own transaction: what its commit writes to the WAL is measured into the budget's cost estimate (revoke-budget.ts S2)
     const measure = beginRevokeMeasure(db);
     let moved: boolean | "budget" = false;
     // Sentinel's pending figures (health/pending-revocations.ts), applied only once this transaction commits
-    let jobEnded = false, queueEmpty = false;
+    let jobEnded = false, queueEmpty = false, catchupEnded = false;
     try {
       // the write-time marker first: its pending rows hold lines and memory "checking" until it is done (revoke-marker.ts)
-      moved = floor ? floorMarkerSlice(db, rowsPerSlice, budget, lateBuildStep) : budgetedMarkerSlice(db, rowsPerSlice, budget, lateBuildStep);
+      // q1024-revokecatchup: the unchanged walker with no change cap (its own row, ms and job caps hold); a waiting flip it cannot take waits as today
+      if (catching) { const step = markerSlice(db, rowsPerSlice, budget, lateBuildStep, Number.POSITIVE_INFINITY, { jobs: MARKER_SLICE_JOBS.max }); moved = step === "blocked" ? "budget" : step; }
+      else moved = floor ? floorMarkerSlice(db, rowsPerSlice, budget, lateBuildStep) : budgetedMarkerSlice(db, rowsPerSlice, budget, lateBuildStep);
       // a ledger that shut inside the admission (the pace's own look) leaves the floor its rows, in this same transaction
-      if (moved === "budget" && !floor && floorOwed()) { floor = true; moved = floorMarkerSlice(db, rowsPerSlice, budget, lateBuildStep); }
+      if (moved === "budget" && !floor && !catching && floorOwed()) { floor = true; moved = floorMarkerSlice(db, rowsPerSlice, budget, lateBuildStep); }
       if (floor) { memoryRevocationStats.floorSlices++; if (moved !== true) floorStuck = true; }
-      const row = moved === true ? null : st(db, NEXT_JOB).get();
-      queueEmpty = row === undefined;
+      const row = moved === true ? null : owedJob ?? nextJobRow(db);
+      queueEmpty = row === undefined && !Number.isFinite(rowsHeldDue(db));
       // the minute had no room for the marker (a waiting receipt flip's whole commit, revoke-budget.ts): with no job row to run either,
       // the runner wakes when the minute has room, never stops here
       if (moved === "budget" && !row) { budgetWait = true; more = true; }
@@ -1310,30 +1587,40 @@ async function tickOnce(): Promise<void> {
       else {
         // a runner job step or a late build (r3.6, H4): its input rows are what the transaction has left of the commit cap; it is charged
         // rows x C at once and measured into the pace at the COMMIT (an input row that fans out is bounded per input row; the next step waits)
-        const cap = revokePaceRows(db);
+        const cap = revokePaceRows(db); // q1024-revokecatchup: not the owed walk (scope-binding job rows): paced as today
         if (cap === 0) { budgetWait = true; more = true; }
         else {
           const before = totalChanges(db);
           try {
             if (row) {
-              if (stepJobRow(db, row, Math.min(rowsPerSlice, cap), budget).done) jobEnded = true;
+              let done: boolean;
+              try { done = stepJobRow(db, row, Math.min(rowsPerSlice, cap), budget).done; } catch (error) { chargeRow(db, String(row.id)); throw error; }
+              rowBackoff.get(db)?.delete(String(row.id));
+              if (done) jobEnded = true;
               more = true;
             } else if (lateBuildStep(db, Math.min(rowsPerSlice, cap))) { more = true; memoryRevocationStats.lateSlices++; }
           } finally { chargeRevokeRows(db, totalChanges(db) - before); }
         }
       }
       workMs = performance.now() - t0;
+      if (catching) { revokeCatchupStats.slices++; revokeCatchupStats.workMs += workMs; catchupEnded = !catchupLeft(db); }
       memoryRevocationStats.maxWorkMs = Math.max(memoryRevocationStats.maxWorkMs, workMs);
       db.exec("COMMIT");
-      storageFailures = 0;
+      storageFailures = 0; selfResets = 0;
       // measured right after its COMMIT, before anything else runs on this thread: for the pace always (whatever it held), and into C and
       // admission only when it held the marker's slice and nothing else (a job step or a late build ran otherwise)
       endRevokeMeasure(db, measure, moved === true);
       if (queueEmpty) noteRevocationQueueEmpty(); else if (jobEnded) noteRevocationJobEnded();
+      if (catchupEnded) {
+        catchup = "done"; revokeCatchupStats.endedMs = Date.now();
+        console.log(`[memory] revocation: the revoke walk left owed at this start is finished (${revokeCatchupStats.slices} slices, ${Math.round((revokeCatchupStats.endedMs - revokeCatchupStats.startedMs) / 1000)} s); the pace holds again`);
+      }
     } catch (error) { if (db.isTransaction) { try { db.exec("ROLLBACK"); } catch { /* already rolled back */ } } endRevokeMeasure(db, measure, false, false); throw error; }
+    finally { restoreDelete(); }
     const ms = performance.now() - t0;
-    sinceClosingProbe++;
-    if (moved !== true) closingStale = true;
+    sinceClosingProbe++; sinceOrphanLook++;
+    // a slice that moved nothing (the end of a walk, a job that ended): the look is owed too, as it always ran here
+    if (moved !== true) { closingStale = true; orphanProbeOwed = true; }
     // V14: the turns waiting now have their own threads' and scopes' rows closed as soon as the revoke has written every mark (the existing
     // closeWaitedPending site and its allowance; the waiter itself no longer polls for it)
     if (waiterTargets.size && !db.isTransaction) {
@@ -1343,9 +1630,19 @@ async function tickOnce(): Promise<void> {
     }
     if (!more) {
       // V10: every job left is sitting out a failure: the deadline is the earliest backoff, never a stop with work left
-      const due = revokeBackoffDueMs(db);
-      const left = markerWorkPending(db);
+      const held = rowsHeldDue(db), due = Math.min(revokeBackoffDueMs(db), held);
+      const left = markerWorkPending(db) || Number.isFinite(held);
       if (left && Number.isFinite(due)) { schedule(Math.max(1, due - Date.now()), true); return; }
+      // q1024-orphanprobe: the runner never stops on a look it has not made. One read a run, here, where the base read at the top of
+      // every tick: an orphan a writer this process cannot see left since the last look is swept before the stop
+      // (Astra pass 3) a look whose read failed proves nothing: the runner comes back once (the retry pause) and looks again before it
+      // may stop. One retry a run, never a loop: a read that keeps failing leaves the look owed to the next start
+      if (!orphanSweep && !db.isTransaction) {
+        const found = stopLook(db);
+        if (found === true) orphanSweep = true;
+        else if (found === false) stopLookRetried = false;
+        else if (!stopLookRetried) { stopLookRetried = true; orphanProbeOwed = true; closingStale = true; schedule(options.retryMs ?? LOCK_RETRY_MS); return; }
+      }
       // H1 (Astra 1019b50def): more orphan rows than one sweep's page: the next sweep is owed before the runner stops
       if (orphanSweep) { schedule(options.pauseMs ?? REVOCATION_MIN_PAUSE_MS); return; }
       emptyAt = left ? null : { db, version: memoVersion(QUEUE_VERSION) };
@@ -1371,16 +1668,20 @@ async function tickOnce(): Promise<void> {
     const message = error instanceof Error ? error.message : String(error);
     if (revokeStorageError(error) && ++storageFailures >= REVOKE_STORAGE_PARK_AFTER) {
       parked = true; running = false; memoryRevocationStats.storageParks++; memoryRevocationStats.parkedNow = 1;
-      const reset = selfResets < REVOKE_STORAGE_SELF_RESETS;
-      if (reset) { selfResets++; parkResetAt = Date.now() + REVOKE_STORAGE_RESET_MS; armDeadline(RUNNER_WAKE, parkResetAt); }
-      else { parkResetAt = Number.POSITIVE_INFINITY; armDeadline(RUNNER_WAKE, Number.POSITIVE_INFINITY); }
-      console.warn(`[memory] revocation job: storage failure ${storageFailures} times in a row (${message}); parked: the job stays queued and its holds stay (fail closed), ${reset ? `tried again in ${Math.round(REVOKE_STORAGE_RESET_MS / 60_000)} min or at` : "tried again at"} the next start`);
+      selfResets++;
+      const resetMs = Math.min(REVOKE_STORAGE_RESET_CAP_MS, REVOKE_STORAGE_RESET_MS * 2 ** Math.max(0, selfResets - REVOKE_STORAGE_SELF_RESETS));
+      parkResetAt = Date.now() + resetMs; armDeadline(RUNNER_WAKE, parkResetAt);
+      console.warn(`[memory] revocation job: storage failure ${storageFailures} times in a row (${message}); parked: the job stays queued and its holds stay (fail closed), tried again in ${Math.round(resetMs / 60_000)} min or at the next start`);
       noteRevokeClosing(false); wakeAll(); return;
     }
     console.warn(`[memory] revocation job: ${message}; trying again`);
     // V10: a step that threw was charged to its own job (revoke-marker.ts backoff: 1 s doubling to 60 s on the deadline registry) and the
     // selectors now pass over it, so the queue behind it goes on after an ordinary pause; only a failure no job owns backs the runner off
-    if (revokeJobFailures() !== failuresBefore) { memoryRevocationStats.jobBackoffs++; schedule(Math.max(options.pauseMs ?? REVOCATION_MIN_PAUSE_MS, REVOCATION_SLICE_MS * REVOCATION_PAUSE_FACTOR)); return; }
+    if (revokeJobFailures() + rowFailures !== failuresBefore) {
+      memoryRevocationStats.jobBackoffs++;
+      // a marker job that failed JOB_QUARANTINE_AFTER times in a row is quarantined in a transaction of its own (revoke-marker.ts)
+      quarantineNow();
+      schedule(Math.max(options.pauseMs ?? REVOCATION_MIN_PAUSE_MS, REVOCATION_SLICE_MS * REVOCATION_PAUSE_FACTOR)); return; }
     schedule(backoff); backoff = Math.min(RETRY_CAP_MS, backoff * 2);
   }
 }
@@ -1393,12 +1694,14 @@ export function wakeMemoryRevocation(getDb: () => DatabaseSync, next?: Revocatio
   // unparked it, so the bounded resets never bounded anything)
   if (parked && !resume && !stopped && Date.now() < parkResetAt) return;
   getDbRef = getDb; stopped = false;
-  if (next) options = { ...options, ...next };
+  if (next) { options = { ...options, ...next }; retryQuarantinedAtStart(getDb); }
+  // q1024-revokecatchup: the start at listen arms this start's catch-up (no once-mark: every start); its first tick fixes what is owed
+  if (next?.catchup && typeof catchup !== "number") catchup = "armed";
   unpark();
   // a direct wake says work may have been queued: what the runner remembered of an empty queue is dropped and its first tick looks again
   emptyAt = null; closingStale = true;
   // the handle is compared on the tick that opens it (orphanLookOwed), never read here: a wake never spends one of the getter's calls
-  if (resume) orphanLookOwed = true;
+  if (resume) { orphanLookOwed = true; orphanProbeOwed = true; }
   if (!running) startRun();
   // waiting on a ledger: the gate may have moved (closing work or a waiter arrived), so the wait is looked at again now
   else if (gateWait && !ticking) { gateWait = false; armDeadline(RUNNER_WAKE, Date.now()); }
@@ -1692,11 +1995,16 @@ export function stopMemoryRevocation(): void {
   stopped = true;
   armDeadline(RUNNER_WAKE, Number.POSITIVE_INFINITY);
   offRunnerWake?.(); offRunnerWake = null;
-  running = false; gateWait = false; emptyAt = null; closing = false; closingStale = true; options = {}; noteRevokeClosing(false); wakeAll();
+  running = false; gateWait = false; emptyAt = null; closing = false; closingStale = true; orphanProbeOwed = true; options = {}; noteRevokeClosing(false); wakeAll();
   parked = false; parkResetAt = Number.POSITIVE_INFINITY; storageFailures = 0; selfResets = 0; memoryRevocationStats.parkedNow = 0;
+  if (startRecomputeTimer) { clearTimeout(startRecomputeTimer); startRecomputeTimer = undefined; }
+  startRecomputeOwed = false; quarantineLowTrust.unproven = false;
+  catchup = "off"; // q1024-revokecatchup: the catch-up belongs to the start that armed it
 }
 /** Test hook: back to the starting counters. */
-export function resetMemoryRevocationStats(): void { for (const key of Object.keys(memoryRevocationStats) as Array<keyof typeof memoryRevocationStats>) memoryRevocationStats[key] = 0; }
+export function resetMemoryRevocationStats(): void {
+  for (const key of Object.keys(memoryRevocationStats) as Array<keyof typeof memoryRevocationStats>) memoryRevocationStats[key] = 0;
+}
 
 // a receipt any path turns 'revoked' wakes the runner, which commits it as a receipt root (receipt-outputs.ts)
 setFlipWake(wakeIfStarted);

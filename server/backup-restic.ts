@@ -73,7 +73,7 @@ export interface BackupResticOptions { executable:string; attestationSignal?:Abo
 /** A pinned-identity or key refusal seen by the last SFTP run, kept for status. */
 const serverCheckSchema=z.object({version:z.literal(1),remoteRef:z.string().max(120),revision:z.number().int().nonnegative(),state:z.enum(["host-key-changed","key-refused"])}).strict();
 
-// Pinned restic 0.19.1 unlock-failure text. Raw stderr never leaves the runner;
+// Pinned restic 0.20.0 unlock-failure text. Raw stderr never leaves the runner;
 // only this boolean does, so exit 0 is never reported as confirmed lock cleanup.
 const UNLOCK_FAILURE=/error while unlocking/;
 // Pinned text for an object deletion restic reported yet still exited 0 (observed for prune).

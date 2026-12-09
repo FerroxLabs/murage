@@ -6,7 +6,7 @@
 // into exactly one of eligible / later / excluded / closed, and refuses to guess when the index cannot answer (503, no
 // batch). Everything the route and the apply need that is not plain HTTP lives here, over small dependency interfaces, so
 // the same code runs against the real Store in tests.
-import { APPROVE_ALL_CAP, bulkEligibility, bulkKindKey, type ApproveAllBatch, type ApproveAllBatches, type BatchCard, type BulkReasonKey, type BulkVerdict } from "./approve-all.ts";
+import { bulkEligibility, bulkKindKey, type ApproveAllBatch, type ApproveAllBatches, type BatchCard, type BulkReasonKey, type BulkVerdict } from "./approve-all.ts";
 import { approvalDigestSync } from "./approval-fresh-auth.ts";
 import type { Message, Store } from "./store.ts";
 
@@ -159,7 +159,6 @@ export function partitionThread(deps: PartitionDeps, threadId: string, requestId
     if (card.orphaned) { excludeWith("orphaned"); continue; }
     const verdict = deps.eligibility(card, requestId);
     if (!verdict.ok) { excludeWith(verdict.reasonKey); continue; }
-    if (out.eligible.length >= APPROVE_ALL_CAP) { out.later.push(entry); continue; }
     out.eligible.push({
       ...entry, ...(botId ? { botId } : {}), kindLine: bulkKindKey(card.tool ?? ""),
       ...(typeof card.wants === "string" && card.wants ? { wants: card.wants } : {}),

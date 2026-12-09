@@ -33,7 +33,7 @@ export type ConnectPhase = "idle" | "pending" | "attempted" | "paired" | "closed
 
 export interface ConnectResult { code: string; message: string; at: number; retryAfterMs?: number }
 
-/** Every outcome main reports has its own words in en.json; an unknown code falls back to main's own message. */
+/** Every outcome main reports has its own words in en.json; an unknown code (and "home-read-only", the home's own disk words) falls back to main's own message. */
 const RESULT_KEYS: Record<string, LocaleKey> = {
   "expired": "cloudConnect.result.expired",
   "hold-required": "cloudConnect.result.holdRequired",
@@ -53,7 +53,7 @@ export const resultText = (result: ConnectResult) => (RESULT_KEYS[result.code] ?
 /** Seconds until a 429 lets the person try again, or 0. */
 export const retrySecondsLeft = (result: ConnectResult | null, now: number) => (result?.retryAfterMs ? Math.max(0, Math.ceil((result.at + result.retryAfterMs - now) / 1000)) : 0);
 /** A refusal is an alert; "what happened" lines (lost answer, too long, remove on My Cloud) are a polite status. */
-const ALERT_CODES = new Set(["expired", "hold-required", "too-many-devices", "refused", "too-many-tries", "home-busy", "other-connect", "bad-link", "pin-mismatch"]);
+const ALERT_CODES = new Set(["expired", "hold-required", "too-many-devices", "refused", "too-many-tries", "home-busy", "home-read-only", "other-connect", "bad-link", "pin-mismatch"]);
 
 export interface ConnectHomeViewProps {
   phase: ConnectPhase;

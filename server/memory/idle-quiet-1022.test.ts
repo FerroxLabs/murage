@@ -10,7 +10,8 @@
 // Each row drives the real writer on the real database; the idle verdict is the only input set by the test (the owner's idle state
 // through setIsIdle, or the ledger's answer for the runner, as the existing revocation witnesses do). The oracle is the database itself:
 // the WAL index (mxFrame and salt) and the WAL file size for messages.db, or the connection's total_changes() for the runner's own file.
-//   CAPTURE  jobs.ts publishMemoryWork + heartbeatMemoryJob under the capture source (worker-controller.ts deliver/beat), write gate
+// (q1025-cut2, MAIN-RULING SWARM 2026-12-07T06:58:37Z: the write gate's idle clause is deleted; memory writes on an idle minute are held to
+// the idle byte allowance by admit, so the CAPTURE and W-GATE rows that pinned the pause are deleted with it)
 //   RECALL   recall-view.ts prepareRosterRecallViews (the background warming queue: scheduleContextQueue)
 //   TIDY     memory-revocation.ts wakeMemoryRevocation, a revoke in phase tidy with no pending row (non-closing)
 //   PRIVACY  memory-revocation.ts wakeMemoryRevocation, an owner's revoke with a pending row (closing): completes while idle
@@ -20,11 +21,10 @@ import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database } from "../database.ts";
 import { ioBudget, isBgDeferred } from "../io-budget.ts";
 import { walIndexReader } from "../io-written.ts";
-import { appendMessage } from "../message-db.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 import { stopWalMaintenance } from "../wal-maintenance.ts";
 import { refsLookup } from "./deny-read.ts";
-import { claimMemoryJob, heartbeatMemoryJob, publishMemoryWork, resetMemoryClaimCursor } from "./jobs.ts";
+import { resetMemoryClaimCursor } from "./jobs.ts";
 import * as runner from "./memory-revocation.ts";
 import { reconcileMemoryRoster, type MemoryRoster } from "./policy.ts";
 import { setMemoryMode } from "./repository.ts";
@@ -32,7 +32,6 @@ import { noteRevokeClosing, resetRevokeWriteBudget, setRevokeBudgetClock } from 
 import * as marker from "./revoke-marker.ts";
 import * as views from "./recall-view.ts";
 import { CONTENT, WritetimeFixture } from "./testing/writetime-fixture.ts";
-import type { MemoryWork } from "./worker-protocol.ts";
 
 const loopTurn = (): Promise<void> => new Promise(resolve => setImmediate(resolve));
 const mainFile = () => String(database().prepare("PRAGMA database_list").all().find(row => row.name === "main")!.file);
@@ -53,35 +52,6 @@ afterEach(async () => {
   views.stopRecallViewMaintenance();
   f?.close(); f = null; closeDatabase();
 });
-
-it("CAPTURE: on an idle minute a leased capture's publish and its lease heartbeat write 0 bytes to messages.db, and the publish lands on the next active minute", async () => {
-  setMemoryMode("capture");
-  appendMessage("thread", { id: "line-0", at: 1, role: "user", kind: "text", text: "Durable evidence, line 0: the owner said something worth keeping." });
-  await stopWalMaintenance();
-  // an active minute: the capture is claimed (leased) as the controller's tick claims it
-  ioBudget.setIsIdle(() => false);
-  const work = ioBudget.withSource("memory-capture", () => claimMemoryJob("idle-quiet-worker")) as MemoryWork | null;
-  expect(work, "setup: the owner line owes a capture and it was leased on an active minute").not.toBeNull();
-  const result = { id: work!.id, leaseGeneration: work!.leaseGeneration, status: "complete" as const, nextCursor: work!.totalBytes, chunks: [{ text: work!.text, startByte: 0, endByte: Buffer.byteLength(work!.text) }] };
-  const status = () => String(database().prepare("SELECT status FROM memory_jobs WHERE id=?").get(work!.id)!.status);
-  // the owner goes away: the next minute is judged idle, with its idle allowance unspent (the setup's writes were the minute before)
-  await new Promise(resolve => setTimeout(resolve, Math.max(0, 60_000 - (Date.now() % 60_000)) + 1_000));
-  ioBudget.setIsIdle(() => true);
-  expect(ioBudget.admissionIdle(), "setup: the minute is judged idle").toBe(true);
-  const before = walMark();
-  const outcome = (run: () => unknown) => { try { run(); return "wrote"; } catch (error) { return isBgDeferred(error) ? "deferred" : `threw ${String(error)}`; } };
-  const publish = outcome(() => ioBudget.withSource("memory-capture", () => publishMemoryWork(work!, "idle-quiet-worker", result)));
-  const beat = outcome(() => ioBudget.withSource("memory-capture", () => heartbeatMemoryJob(work!, "idle-quiet-worker")));
-  // the helper's start asks the ledger for its boot ticket under the capture source (worker-controller.ts spawn): none on an idle minute
-  const boot = ioBudget.withSource("memory-capture", () => ioBudget.admit("BG", 64 * 1024));
-  if (boot) ioBudget.settle(boot, 0);
-  expect({ publish, beat, helperBoot: boot === null ? "refused" : "admitted", wal: walMark(), status: status() }, "an idle minute: the capture's publish, its heartbeat and the helper's start pause (0 frames, 0 bytes in the log)")
-    .toEqual({ publish: "deferred", beat: "deferred", helperBoot: "refused", wal: before, status: "leased" });
-  // the next active minute: the same publication lands under the existing caps
-  ioBudget.setIsIdle(() => false);
-  expect(outcome(() => ioBudget.withSource("memory-capture", () => publishMemoryWork(work!, "idle-quiet-worker", result))), "the publish resumes on the next active minute").toBe("wrote");
-  expect(status(), "the capture is published").toBe("complete");
-}, 120_000);
 
 /** A reader with its own thread: the roster the background warming queue builds views for. */
 const roster = (): MemoryRoster => ({ memoryRosterRevision: 1, bots: [{ id: "reader", threadId: "reader-thread" }], groups: [] });
@@ -176,31 +146,12 @@ async function freshMinute(need: number): Promise<void> {
   const left = 60_000 - (Date.now() % 60_000);
   if (left < need) await new Promise(resolve => setTimeout(resolve, left + 1_000));
 }
-it("W-GATE: on an idle minute the write gate (io-budget.ts instrumentDatabase, idleQuiet) refuses a background memory write the BG ticket does not cover (boot recovery asks BOOT_RECOVERY), 0 bytes to messages.db; it lands on the next active minute", async () => {
-  database().exec("CREATE TABLE IF NOT EXISTS idle_gate_probe(x INTEGER)");
-  await stopWalMaintenance();
-  // a fresh minute: the probe's own setup writes were the minute before, so an idle BOOT_RECOVERY ticket would have its whole room
-  await new Promise(resolve => setTimeout(resolve, 60_000 - (Date.now() % 60_000) + 1_000));
-  ioBudget.setIsIdle(() => true);
-  expect(ioBudget.admissionIdle(), "setup: the minute is judged idle").toBe(true);
-  const rows = () => Number(database().prepare("SELECT count(*) AS n FROM idle_gate_probe").get()!.n);
-  const outcome = (run: () => unknown) => { try { run(); return "wrote"; } catch (error) { return isBgDeferred(error) ? "deferred" : `threw ${String(error)}`; } };
-  const write = () => ioBudget.withSource("memory-boot-recovery", () => database().prepare("INSERT INTO idle_gate_probe VALUES (1)").run());
-  // the boot's claim is live, as on a booted server whose transcript pass is owed (database.ts:224 claimBootRecovery(() => !diskFloorRefusing())):
-  // BOOT_RECOVERY admission has no idle clause of its own, so the write gate's idleQuiet line is the only thing that defers it below
-  const claim = ioBudget as unknown as { bootRecoveryAllowed?: () => boolean };
-  const prior = claim.bootRecoveryAllowed; claim.bootRecoveryAllowed = () => true;
-  try {
-    const before = walMark();
-    const idle = outcome(write);
-    expect({ idle, wal: walMark(), rows: rows() }, "an idle minute: the boot recovery's write is deferred by the write gate (0 frames, 0 bytes in the log)")
-      .toEqual({ idle: "deferred", wal: before, rows: 0 });
-    ioBudget.setIsIdle(() => false);
-    expect([outcome(write), rows()], "the write lands on the next active minute").toEqual(["wrote", 1]);
-  } finally { claim.bootRecoveryAllowed = prior; }
-}, 120_000);
-
-it("W-TURN: the first turn after an idle stretch (index.ts turn.started -> noteForegroundActivity) runs the recall applier an idle minute paused, on that turn, not at the minute's end", async () => {
+// CHANGED-EXPECTATION (q1025-idlestarve-fable, MAIN-RULING 2026-12-08T16:46:19Z F1 "delete/loosen the idle-minute refusal for memory work so
+// deferred work runs on idle minutes inside the existing allowance", over MAIN-RULING 2026-11-25T05:54:59Z idle DO LESS for the recall
+// applier only): was "an idle minute: the applier does not apply (paused to the next minute's look)" then "the first turn runs the paused
+// applier". The applier now applies the journal row on the idle minute itself (its writes are admitted under the idle byte allowance,
+// io-budget.ts admit); the turn finds it applied. The warming build, the upkeep and the tidy rows of this file are unchanged.
+it("W-TURN: a journal row written on an idle minute is applied by the recall applier on that idle minute (no wait for the owner's next turn), and the first turn after it (index.ts turn.started -> noteForegroundActivity) finds it applied", async () => {
   setMemoryMode("active");
   const r = roster();
   reconcileMemoryRoster(r);
@@ -225,16 +176,16 @@ it("W-TURN: the first turn after an idle stretch (index.ts turn.started -> noteF
   const { raise } = await import("./wake.ts");
   raise("journal");
   await new Promise(resolve => setTimeout(resolve, 600));
-  expect(mark(), "an idle minute: the applier does not apply (paused to the next minute's look)").toBe(applied0);
+  expect({ applied: mark() >= head, idle: ioBudget.admissionIdle() }, "an idle minute: the applier applies the row (base: paused until the owner's next turn)").toEqual({ applied: true, idle: true });
   // the owner's turn starts: index.ts turn.started calls exactly this; the bot tables (isIdle) have not moved yet
   const startedAt = Date.now(), minuteEnd = (Math.floor(startedAt / 60_000) + 1) * 60_000;
   ioBudget.noteForegroundActivity();
   for (let i = 0; i < 300 && mark() < head; i++) await new Promise(resolve => setTimeout(resolve, 10));
-  expect({ applied: mark() >= head, beforeMinuteEnd: Date.now() < minuteEnd - 10_000 }, `the first turn after idle runs the paused applier on that turn (${Date.now() - startedAt} ms after turn start)`)
+  expect({ applied: mark() >= head, beforeMinuteEnd: Date.now() < minuteEnd - 10_000 }, `the first turn after idle finds the row applied (${Date.now() - startedAt} ms after turn start)`)
     .toEqual({ applied: true, beforeMinuteEnd: true });
 }, 120_000);
 
-it("W-BOOT: boot recovery (database.ts startBackgroundUpgrade, the message-index transcript pass under claimBootRecovery) (its idle pause is W-GATE) with owner-turn-only activity (a turn each moment, none held between), finishes within one ACTIVE minute under the BG cap (MAIN-RULING 2026-11-25T07:09:02Z)", async () => {
+it("W-BOOT: boot recovery (database.ts startBackgroundUpgrade, the message-index transcript pass under claimBootRecovery) (on an idle minute admit holds it to the idle byte allowance) with owner-turn-only activity (a turn each moment, none held between), finishes within one ACTIVE minute under the BG cap (MAIN-RULING 2026-11-25T07:09:02Z)", async () => {
   const { startBackgroundUpgrade } = await import("../database.ts");
   const { backgroundJobsPending } = await import("./upgrade-background.ts");
   const { ownerFirst } = await import("../owner-first.ts");

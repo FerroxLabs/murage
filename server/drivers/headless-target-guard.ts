@@ -32,20 +32,33 @@ export function cdpUrlFromReply(reply: unknown): string | undefined {
   } catch { return undefined; }
 }
 
-/** Asks the engine's own CLI (same session and environment as its MCP server, like the session close does)
- * for the browser endpoint. It runs between calls, when the daemon is idle. */
-export function cdpUrlFromCli(spec: AgentBrowserSpec, timeoutMs = 5_000): Promise<string | undefined> {
+/** One command of the engine's own CLI (same session and environment as its MCP server, like the session close does).
+ * It runs between calls, when the daemon is idle. */
+function cliCommand(spec: AgentBrowserSpec, args: string[], timeoutMs: number): Promise<{ code: number | null; out: string }> {
   return new Promise((resolve) => {
     let out = "";
     // Through the shared launcher (Rule 74c): no controlling terminal, stdin a pipe closed at once.
     let child: ReturnType<typeof spawnCli>;
-    try { child = spawnCli(spec.command, ["--session", spec.env.AGENT_BROWSER_SESSION ?? "", "get", "cdp-url"], { cwd: probeFolder(), env: spec.env, shell: false, stdio: ["ignore", "pipe", "ignore"] }); }
-    catch { resolve(undefined); return; }
+    try { child = spawnCli(spec.command, ["--session", spec.env.AGENT_BROWSER_SESSION ?? "", ...args], { cwd: probeFolder(), env: spec.env, shell: false, stdio: ["ignore", "pipe", "ignore"] }); }
+    catch { resolve({ code: null, out }); return; }
     const timer = setTimeout(() => { void forceCliTreeStopped(child); }, timeoutMs);
     child.stdout.on("data", (chunk) => { out = (out + chunk).slice(-4096); });
-    child.on("error", () => { clearTimeout(timer); resolve(undefined); });
-    child.on("close", (code) => { clearTimeout(timer); resolve(code === 0 ? cdpUrlFromReply(out) : undefined); });
+    child.on("error", () => { clearTimeout(timer); resolve({ code: null, out }); });
+    child.on("close", (code) => { clearTimeout(timer); resolve({ code, out }); });
   });
+}
+
+/** Chrome's first start on a slow machine (the relay's start bound). */
+const LAUNCH_TIMEOUT_MS = 60_000;
+
+/** Asks the engine's CLI for the browser endpoint. agent-browser 0.45 answers `get cdp-url` without starting Chrome
+ * (0.36 started it), so when it fails a `get url` starts Chrome and the endpoint is asked once more. */
+export async function cdpUrlFromCli(spec: AgentBrowserSpec, timeoutMs = 5_000): Promise<string | undefined> {
+  const first = await cliCommand(spec, ["get", "cdp-url"], timeoutMs);
+  if (first.code === 0) return cdpUrlFromReply(first.out);
+  if ((await cliCommand(spec, ["get", "url"], LAUNCH_TIMEOUT_MS)).code !== 0) return undefined;
+  const again = await cliCommand(spec, ["get", "cdp-url"], timeoutMs);
+  return again.code === 0 ? cdpUrlFromReply(again.out) : undefined;
 }
 
 export async function startTargetGuard(url: string, source: string, trace?: (line: string) => void): Promise<TargetGuard> {

@@ -66,8 +66,8 @@ export const ALL_WAL_KINDS: ReadonlySet<string> = new Set<WalKind>(["group", "fi
 // purpose). That bound holds only while the table stays small, so the key set is CLOSED: at most META_KEY_LIMIT keys, every value at most
 // META_VALUE_MAX_BYTES, enforced by the one put helper below and, for a file written by any other build, at open by checkGeometry.
 // Depth: SQLite's BTCURSOR_MAX_DEPTH is 20 (btreeInt.h, unchanged since 3.7.x); moveToChild returns SQLITE_CORRUPT past it, so a write on
-// a deeper tree rolls back with 0 frames and is never committed. node:sqlite in the packaged app (Electron 43.8.1 runs the server as Node 24.22.0 via ELECTRON_RUN_AS_NODE) bundles SQLite 3.53.4, the
-// same as the Hetzner test image (node:24); the memory index suite prints sqlite_version() so a reviewer can confirm it. The design text
+// a deeper tree rolls back with 0 frames and is never committed. node:sqlite in the packaged app (Electron 45.5.0 runs the server as Node 24.22.3 via ELECTRON_RUN_AS_NODE) bundles SQLite 3.54.1
+// (Electron 43.8.1 bundled 3.53.4, as did the Hetzner test image node:24); the memory index suite prints sqlite_version() so a reviewer can confirm it. The design text
 // said 3.50.4; BTCURSOR_MAX_DEPTH is 20 in both.
 const LITERAL_META_KEYS: readonly string[] = [
   // the checked write path (this file)
@@ -761,7 +761,12 @@ export interface OpenedIndexWal { writable: DatabaseSync; guard: DatabaseSync; v
 /** Options of the open rule. `reset`: this start carries a reset R (r3.2.8 3.2): a file stopped by index_meta wal_over_stop with no
  * marker is set aside and rebuilt (trigger B). `ignoreMarker`: the reset's fresh open after trigger A moved the main file aside: the
  * marker at its live name does not stop the fresh file (r3.2.8 3.2.3); it stays until removeStopMarker. */
-export interface OpenRuleOptions { charge?: ChargeTransport; reset?: boolean; ignoreMarker?: boolean }
+/** `setAside: "ask"` (q1024-recallreader): this start left the main process's index reader open, so the open rule may not rename the file
+ * set on its own. Where it would set a damaged set aside it closes its own handles (as before any rename) and throws IndexSetAsideOwed
+ * instead; the caller asks the main process to drain its readers and, once granted, runs the rule again without `setAside`. */
+export interface OpenRuleOptions { charge?: ChargeTransport; reset?: boolean; ignoreMarker?: boolean; setAside?: "ask" }
+/** The open rule found a set that must go aside, closed every handle of its own on it, and renamed nothing (OpenRuleOptions.setAside). */
+export class IndexSetAsideOwed extends Error { why: QuarantineCause; constructor(why: QuarantineCause) { super(`MEMORY_INDEX_SETASIDE_OWED:${why}`); this.why = why; } }
 
 /** Open rule steps 0-2, synchronous: the whole set checked, connections in I3 order, pragmas, file_id, the stop. The verdict is `stopped`,
  * or `unresolved` (open_check_owed) until `await wal.openCheck()` runs steps 3-10. Any failure before the rule passes exits without
@@ -838,9 +843,9 @@ function openRule(indexPath: string, opts: OpenRuleOptions, rebuilt: boolean, q?
     if (rebuilt || !indexDamaged(error)) return exitNow(1);
     // r3.2.6 A1'c: writable first, the read-only guard last (no close checkpoint), then the whole set aside (the stop marker stays at
     // its live name), then a fresh file.
-    try { writable.close(); guard.close(); quarantineIndex(indexPath); } catch (error) { if(error instanceof BgDeferred||error instanceof BgRefused)throw error; return exitNow(1); }
     // W5 (D-R4 1.3, R6): the cause is a code from the closed set, written in the fresh file's first wal_check row
     const cause: QuarantineCause = /^MEMORY_INDEX_DAMAGED:geometry:/.test(String((error as Error)?.message)) ? "geometry" : "quick_check";
+    try { writable.close(); guard.close(); if (opts.setAside === "ask") throw new IndexSetAsideOwed(cause); quarantineIndex(indexPath); } catch (error) { if(error instanceof BgDeferred||error instanceof BgRefused||error instanceof IndexSetAsideOwed)throw error; return exitNow(1); }
     noteQuarantine(cause);
     return openRule(indexPath, opts, true, cause);
   }
@@ -872,7 +877,7 @@ function openRule(indexPath: string, opts: OpenRuleOptions, rebuilt: boolean, q?
     const H=readWalHeader(indexPath),shm=wal.walMark();
     const c=classifyIndexLog({shm:shm&&shm.mxFrame>=shm.nBackfill?shm:null,header:H?{valid:H.valid,id:H.valid?H.id:null}:null,walBytes:walSize(indexPath),row:newest,cBytes:MEMW_C_BYTES,page:indexDebtPage(),sameGeneration});
     if(c.state==="DM"&&c.why==="open_rise_over"){
-      try{wal.closeForQuarantine();quarantineIndex(indexPath);}catch(error){if(error instanceof BgDeferred||error instanceof BgRefused)throw error;return exitNow(1);}
+      try{wal.closeForQuarantine();if(opts.setAside==="ask")throw new IndexSetAsideOwed("open_rise");quarantineIndex(indexPath);}catch(error){if(error instanceof BgDeferred||error instanceof BgRefused||error instanceof IndexSetAsideOwed)throw error;return exitNow(1);}
       noteQuarantine("open_rise");
       return openRule(indexPath,opts,true,"open_rise");
     }

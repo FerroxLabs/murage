@@ -157,7 +157,8 @@ describe("C1 (r2 #1, #2; r3 amendment): one choke point writes every durable gra
     expect(write).toBeGreaterThan(choke.indexOf("if (outcome !== \"allowed-once\")"));
     // no rollback write exists anywhere: nothing can fail to take a grant back
     expect(choke).not.toMatch(/\bundo\b|forget(Bot|AlwaysAllow)/);
-    expect(index).not.toMatch(/forgetBotGrants|forgetAlwaysAllowSet|\bundo:/);
+    // an undo: key on a code line, not in prose (a lock-wait comment reads "goes through the one lock rule with an undo:")
+    expect(index).not.toMatch(/forgetBotGrants|forgetAlwaysAllowSet|^(?!\s*\/\/).*\bundo:/m);
     expect(read("./store.ts")).not.toContain("forgetBotGrants(");
     expect(read("./routines.ts")).not.toContain("forgetAlwaysAllowSet(");
   });

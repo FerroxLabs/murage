@@ -117,17 +117,12 @@ describe.each(["claude", "codex"])("S1 %s launch contract", engine => {
     expect(observed.spawns).toHaveLength(2);
     for (const path of observed.paths) expect(existsSync(path)).toBe(false);
   });
+  // q1024-relayquar (MAIN: a held mount never blocks a turn): the relay has no refusing guard left to spy on; a draft and a mounted
+  // send both run.
   it("T-S1-UNMOUNTED: relay quarantine does not change a mount-free draft", async () => {
-    expect(relayApi?.assertRelayAvailable, "relay quarantine contract must exist").toBeTypeOf("function");
-    const guard = vi.spyOn(relayApi!, "assertRelayAvailable").mockImplementation(() => {
-      throw new Error("MOUNT_RELAY_STOP_UNCONFIRMED");
-    });
-    try {
-      await run({ draftOnly: true, integrations: {} });
-      expect(guard).not.toHaveBeenCalled();
-      await expect(instance.adapter.sendTurn(input())).rejects.toThrow("MOUNT_RELAY_STOP_UNCONFIRMED");
-      expect(guard).toHaveBeenCalledOnce();
-    } finally { guard.mockRestore(); }
+    expect(relayApi?.relayHeld, "relay quarantine contract must exist").toBeTypeOf("function");
+    await run({ draftOnly: true, integrations: {} });
+    await expect(instance.adapter.sendTurn(input())).resolves.toMatchObject({ turnId: expect.any(String) });
   });
   it("R1 Stop retires mounted ingress without a memory refusal", async () => {
     const refused = vi.fn();

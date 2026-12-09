@@ -3,7 +3,7 @@ import { runtimeStepWalBytes, runtimeMergeWalBytes } from "./index-wal.ts";
 import { BgDeferred, isBgDeferred } from "../bg-admission.ts";
 import { secureDeleteFts } from './fts-delete.ts';
 import { isMemoryOverviewQuery } from "./relevance.ts";
-import { SEARCH_LIST_DEPTH, UNVECTORED_LIMIT, type RankedRef } from "./worker-protocol.ts";
+import { SEARCH_LIST_DEPTH, UNVECTORED_LIMIT, VECTOR_LIST_DEPTH, type RankedRef } from "./worker-protocol.ts";
 import { byScore, compareRefs } from "./ref-order.ts";
 import { DatabaseSync } from "../sqlite-open.ts";
 import { pageByRank } from "./rank-ties.ts";
@@ -16,7 +16,7 @@ import { scratchFrames, stepPrice } from "./postings-steps.ts";
 import { runtimeMergePages, OVERRUN_K_UNKNOWN, frameBytes, MergePredictor, mergeRoute, gateHoldMayMerge, MEMW_CALL_MS, MEMW_STEP_MAX_ROWS, WAL_HEADER_BYTES, formGroup, GroupClock, MEMW_R_W, MEMW_F_INS_FRAMES, MEMW_SEGMENT_GATE, memwLines, MEMW_KEYS_MAX_ROWS, MEMW_MERGE_PAGES, MEMW_OPEN_RESERVE, MEMW_R_D, MEMW_F_DEL_FRAMES, MEMW_ROW_BYTES, overrunK, rowX, segmentGateOpen, StepSizer, structureMergePages, structureSegments, unitCost, writesOf, type AdmitKind, type GroupUnit, type IndexWriter } from "./memw-steps.ts";
 export * from "./memw-steps.ts";
 import { checkpointCeiling, commitCeiling, ioMeterPageSize } from "../io-meter.ts";
-import { META_ENVELOPE_FRAMES, metaPutter, openIndexWal, walTestHooks, WalStop, type ChargeTransport, type ExitSealOutcome, type IndexWalWriter, type OpenedIndexWal, type StopKind, type WalKind } from "./index-wal.ts";
+import { IndexSetAsideOwed, META_ENVELOPE_FRAMES, metaPutter, openIndexWal, walTestHooks, WalStop, type ChargeTransport, type ExitSealOutcome, type IndexWalWriter, type OpenedIndexWal, type StopKind, type WalKind } from "./index-wal.ts";
 export type { ChargeTransport } from "./index-wal.ts";
 /** The stop a helper reports in `initialised` and live (spec 4). */
 export interface IndexStopInfo{fileId:string;seq:number;kind:StopKind;reason:string}
@@ -95,7 +95,7 @@ export class MemoryIndex {
   /** The helper's open (spec 4): open rule steps 0-2 (openIndexWal), then init(): the rule's charged check, the `open` txn(s), the seal.
    * Nothing is written to the file before the rule returns writable; a refused or unanswered charge leaves the open pending and
    * maintenanceStep() tries again (T14e(i)). */
-  static async create(path:string,opts:{charge:ChargeTransport;reset?:{resetId:number;resets:number;kind:WalKind|"unknown"};keepGoing?:()=>boolean}):Promise<MemoryIndex>{
+  static async create(path:string,opts:{charge:ChargeTransport;reset?:{resetId:number;resets:number;kind:WalKind|"unknown"};keepGoing?:()=>boolean;setAside?:()=>Promise<boolean>}):Promise<MemoryIndex>{
     // r3.2.8 3.2 step 2, trigger A, before any SQLite open: a start that carries R finds the stop marker beside a main file: the whole set
     // goes aside under the default `.corrupt-<now>` name (the marker stays at its live name). A move that fails exits(1) with no open.
     // r3.2.8-H.1 7 (A') and H.2 1: both triggers first run the read-only probe (synchronous, no await, nothing is opened for writing).
@@ -120,7 +120,21 @@ export class MemoryIndex {
         }
       }
     }
-    const index=withHelperBoot(()=>new MemoryIndex(path,{...opts,...holdsR?{holdsR:true}:{}}));
+    // q1024-recallreader: a start with no R left the main process's index reader open (worker-controller.ts spawn). The open rule then
+    // renames nothing by itself: where a damaged set must go aside it closes its own handles and says so (IndexSetAsideOwed). The main
+    // process is asked to close every handle it holds on the set (Windows cannot rename a file another process holds open; elsewhere a
+    // reader would go on reading the set-aside copy) and to keep its reader shut until this helper is ready. Granted: the rule runs again
+    // and renames. Refused or unanswered: exit(1) with nothing renamed and nothing written (a failed start, tried again under the back-off).
+    let index:MemoryIndex,granted=false;
+    for(;;){
+      const ask=opts.setAside!==undefined&&!opts.reset&&!granted;
+      try{index=withHelperBoot(()=>new MemoryIndex(path,{...opts,...holdsR?{holdsR:true}:{},...ask?{askSetAside:true}:{}}),error=>error instanceof IndexSetAsideOwed);break;}
+      catch(error){
+        if(!ask||!(error instanceof IndexSetAsideOwed))throw error;
+        if(!(await opts.setAside!())){console.error(`MEMORY_INDEX_SETASIDE_REFUSED cause=${error.why}`);if(walTestHooks.exit)return walTestHooks.exit(1);process.exit(1);}
+        granted=true;
+      }
+    }
     try {
       await index.init();
       // r3.2.8d D4: an R start does not report `initialised` while a refused or unanswered open charge leaves the open pending; init() is
@@ -131,7 +145,7 @@ export class MemoryIndex {
     catch (error) { if(isBgDeferred(error))return index;index.close(); throw error; }
     return index;
   }
-  constructor(path: string, opts:{charge:ChargeTransport;reset?:{resetId:number;resets:number;kind:WalKind|"unknown"};holdsR?:boolean;keepGoing?:()=>boolean}) {
+  constructor(path: string, opts:{charge:ChargeTransport;reset?:{resetId:number;resets:number;kind:WalKind|"unknown"};holdsR?:boolean;keepGoing?:()=>boolean;askSetAside?:boolean}) {
     this.path=path;
     this.keepGoing=opts.keepGoing??(()=>true);
     // holdsR (H.2 1): the main file is this reset's own fresh file, kept as is; every record stays owed, as for a new file.
@@ -146,7 +160,7 @@ export class MemoryIndex {
     // 3.2 step 3: with R and the marker still present (the main file is now absent) the fresh file opens with ignoreMarker; with R and a
     // stopped verdict and no marker the core takes trigger B (its damaged-file branch).
     const withReset=opts.reset!==undefined;
-    this.attach(openIndexWal(path,{charge:this.charge,...withReset?{reset:true,ignoreMarker:stopMarkerPresent(path)&&(!existsSync(path)||opts.holdsR===true)}:{}}),rebuilt);
+    this.attach(openIndexWal(path,{charge:this.charge,...withReset?{reset:true,ignoreMarker:stopMarkerPresent(path)&&(!existsSync(path)||opts.holdsR===true)}:opts.askSetAside?{setAside:"ask" as const}:{}}),rebuilt);
   }
   /** The commit path (memw-steps.ts IndexWriter): the WAL core's checked write. */
   private writer!:IndexWriter;
@@ -251,6 +265,8 @@ export class MemoryIndex {
   /** The checked writer's state, for the helper's gate on its own background writes (worker.ts fillAgeIndex). */
   writerStopped():boolean{return this.writer.stopped;}
   writerCheckOwed():boolean{return this.writer.checkOwed();}
+  /** The grant a sealing checkpoint asks for (worker.ts: the wake for an owed checkpoint asks for it, it does not attempt the checkpoint). */
+  checkpointGrantNeed():number{return this.core?this.core.sealCeiling():1;}
   /** This file's id (index_meta file_id; the charge and io reports carry it). */
   get fileId():string{return this.core?this.core.fileId.toString():"";}
   /** State read once the `open` txn has committed. */
@@ -1364,7 +1380,7 @@ export class MemoryIndex {
       }
       // Ties by (record id, version): the resident cache holds rows in the order they were loaded or written, and which
       // order that is depends on how much the cache has been asked to hold.
-      const ranked=[...scores.values()].filter(row=>row.similarity!>0||overview).sort(bySimilarity).slice(0,SEARCH_LIST_DEPTH);
+      const ranked=[...scores.values()].filter(row=>row.similarity!>0||overview).sort(bySimilarity).slice(0,VECTOR_LIST_DEPTH);
       ranked.forEach((row,index)=>{
         vectorRanked.push([row.id,row.version,row.similarity!]);
         if(index>=60)return;

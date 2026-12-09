@@ -52,7 +52,7 @@ export function exportProjectBrief(db:DatabaseSync, groupId:string, workRootInde
     throw new ProjectLifecycleError('not_allowed','The work folder changed. Choose it again.');
   }
   try {
-    writeFileSync(fd,[`# ${brief.summary}`,'','## Done means',brief.doneMeans,'','## Rules',brief.rules,'','## Where the work is',...brief.whereWorkIs.map(note=>note.text),''].join('\n'));}
+    writeFileSync(fd,[`# ${brief.summary}`,'','## Done means',brief.doneMeans,'','## Rules',brief.rules,'','## Where the work is',...brief.whereWorkIs.filter(note=>!(note as {stale?:unknown}).stale).map(note=>note.text),''].join('\n'));}
   finally {closeSync(fd);}
   return path;
 }

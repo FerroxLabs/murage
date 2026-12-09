@@ -374,7 +374,8 @@ describe("route wiring: every birth read happens after the route's last wait", (
   });
 
   it("P6 team import reads the birth rule and passes no selection to createBot", () => {
-    const route = between("1.0.15 BIRTH-FUIGO P6", "{ seedMessages: false },");
+    // fix/1024-library-propose: the createBot options also carry the proposal's beforeCreate
+    const route = between("1.0.15 BIRTH-FUIGO P6", "{ seedMessages: false, ...(proposal ? { beforeCreate: proposal.beforeCreate } : {}) },");
     expect(route).toContain("const selection = store.birthSelection();");
     expect(route).not.toMatch(/\bawait\b/);
     expect(route.slice(route.indexOf("store.createBot("))).not.toContain("modelSelection");

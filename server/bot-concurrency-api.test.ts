@@ -17,15 +17,15 @@ import { dataDirLeasePaths } from "../electron/data-dir-lease.mjs";
 // Platform admission is explicit and never faked (audit D5). What each host
 // actually supports, per server/local-routing.ts:
 //   darwin: Auto and explicit Local both mount host control.
-//   linux:  explicit Local mounts the supervised Linux driver; Auto never falls
-//           back to the user's desktop, even with a ready driver present.
-//   win32:  host control is never mounted; explicit Local and Auto both run
-//           the turn without a computer (no error card).
+//   linux:  explicit Local mounts the supervised Linux driver; Auto mounts it too
+//           (flipped by MAIN-RULING n4:13486 B, behind the warning and the one-time card).
+//   win32:  Auto mounts host control (flipped by MAIN-RULING n4:13486 B); the explicit
+//           Local row is as it was (not run off Windows).
 type HostOutcome = "host" | "none";
 const HOST_ADMISSION: Partial<Record<NodeJS.Platform, Record<"auto" | "local", HostOutcome>>> = {
   darwin: { auto: "host", local: "host" },
-  linux: { auto: "none", local: "host" },
-  win32: { auto: "none", local: "none" },
+  linux: { auto: "host", local: "host" },
+  win32: { auto: "host", local: "none" },
 };
 const admission = HOST_ADMISSION[process.platform];
 
@@ -109,7 +109,7 @@ beforeAll(async () => {
       const stat=fs.statSync(driver,{bigint:true});
       const fileIdentity=Object.fromEntries(['dev','ino','uid','gid','mode','size','mtimeNs','ctimeNs'].map(key=>[key,String(stat[key])]));
       fs.writeFileSync(path.join(dataDir,'cua-connection.json'),JSON.stringify({schemaVersion:1,mode:'linux-x11-supervised',platform:'linux',session:'x11',enabled:true,status:'ready',ownerPid:process.pid,generation:randomUUID(),
-        driver:{path:driver,version:'0.55.0',source:'path',manifestSchema:'1',fileIdentity},
+        driver:{path:driver,version:'0.69.2',source:'path',manifestSchema:'1',fileIdentity},
         daemon:{socketPath,pid:process.pid,contractVersion:'0.9.0',toolsListSchemaVersion:'1',capabilityVersion:'1',mcpProtocolVersion:'2025-06-18'},
         mcp:{command:driver,args:['mcp','--embedded','--socket',socketPath],env:{CUA_DRIVER_EMBEDDED:'1',CUA_DRIVER_HOST_BUNDLE_ID:'com.murage.app',CUA_DRIVER_RS_UPDATE_CHECK:'false',CUA_DRIVER_RS_TELEMETRY_ENABLED:'false'}},
         toolNames:['click','get_window_state','list_apps','type_text','fixture_ping','fixture_whoami'],doctorWarnings:[]}),{mode:0o600});
@@ -205,7 +205,7 @@ it.each(["auto", "local"] as const)(`runs distinct %s bots on ${process.platform
         expect(await client.request("tools/call", { name: "fixture_ping", arguments: {} })).toMatchObject({ content: [{ type: "text", text: "isolated-host-pong" }] });
       }
       // The driver keeps "this window was read" per MCP connection (cua-driver
-      // 0.55.0), so each tools/call of one turn must reach the same driver
+      // 0.69.2), so each tools/call of one turn must reach the same driver
       // child, and two bots must never share one.
       // One computer action at a time across bots, so the calls run in turn.
       const children: Array<Array<string | undefined>> = [];

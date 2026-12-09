@@ -218,7 +218,8 @@ for (const width of [390, 820, 1440]) for (const skin of ["light", "dark"]) test
   await page.getByRole("tab", { name: "Memory", exact: true }).click();
   await expect(page.getByTestId("memory-settings")).toHaveAttribute("data-compact", "true");
   await expect(page.getByText(`Private note for research`, { exact: true })).toBeVisible();
-  await expect(page.getByTestId("memory-settings")).toContainText(mode === "active" ? "Memory is on." : mode === "off" ? "Memory is off." : "Memory is paused. Your chats work as usual.");
+  // MAIN-RULING 2026-11-28T22:44:58Z (q1025-memforget2): the Settings line says "Memory is paused for new messages."
+  await expect(page.getByTestId("memory-settings")).toContainText(mode === "active" ? "Memory is on." : mode === "off" ? "Memory is off." : "Memory is paused for new messages. Your chats work as usual.");
   for (const view of ["Important", "Recent", "Waiting"]) { await page.getByRole("button", { name: view, exact: true }).click(); await expect(page.getByRole("button", { name: view, exact: true })).toBeEnabled(); }
   await page.getByRole("button", { name: "Inspect memory", exact: true }).click();
   await page.getByRole("checkbox", { name: "Confirm forgetting this memory" }).check();

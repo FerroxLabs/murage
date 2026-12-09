@@ -19,7 +19,6 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { DATA_DIR } from '../config.ts';
 import { closeDatabase, database } from '../database.ts';
-import { stopSearchIndex } from '../message-search-index.ts';
 import { removeTempDirSync } from '../testing/cleanup.ts';
 import { stopWalMaintenance } from '../wal-maintenance.ts';
 import { RECALL_UPKEEP_TOPIC } from './recall-view-schema.ts';
@@ -146,7 +145,7 @@ async function run(ms: number): Promise<void> { for (let t = 0; t < ms; t += 10)
 /** A store whose collector has finished its orphan cycle (the cache `done`) under the running upkeep, with nothing written since. */
 async function restingUpkeep(): Promise<DatabaseSync> {
   const db = database();
-  await stopWalMaintenance(); await stopSearchIndex();
+  await stopWalMaintenance();
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
   liveSessions(db, Date.now());
   startRecallViewMaintenance();
