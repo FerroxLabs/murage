@@ -61,6 +61,7 @@ const INVENTORY: ReadonlyArray<readonly [string, string, number, string]> = [
   ["/api/presence", "requestSurface(req.headers,url.searchParams)!==\"desktop\"", 1, "admits"],
   ["/api/phones/minted", "requestSurface(req.headers,url.searchParams)===\"desktop\"", 1, "scoping"],
   ["&&sentinelOwner({cloudHome,surface:", "requestSurface(req.headers,url.searchParams)", 1, "scoping"],
+  ["es,json,readBody,store,cfg,surface:", "requestSurface(req.headers,url.searchParams)", 1, "phone-surface"],
   ["/api/thread-snoozes", "requestSurface(req.headers,url.searchParams)===\"desktop\"", 1, "admits"],
   ["/api/desktop/tray", "requestSurface(req.headers,url.searchParams)!==\"desktop\"", 1, "table"],
   ["/^\\/api\\/threads\\/([\\w-]+)\\/browser-setup\\/([\\w-]+)$/", "isDesktopApp(req.headers,url.searchParams)", 1, "refused"],
@@ -94,8 +95,6 @@ const INVENTORY: ReadonlyArray<readonly [string, string, number, string]> = [
   ["/api/house-rules", "requestSurface(req.headers,url.searchParams)!==\"desktop\"", 1, "admits"],
   ["/api/about-me", "requestSurface(req.headers,url.searchParams)!==\"desktop\"", 1, "admits"],
   ["/api/terms", "requestSurface(req.headers,url.searchParams)===\"desktop\"", 1, "admits"],
-  // 1.0.20 hlstrip: the one-time HighLevel moved line is for the person at the computer, like What's new.
-  ["/api/notices/highlevel-moved", "requestSurface(req.headers,url.searchParams)!==\"desktop\"", 1, "admits"],
   ["/api/whats-new", "requestSurface(req.headers,url.searchParams)!==\"desktop\"", 1, "admits"],
   ["/api/announcements", "requestSurface(req.headers,url.searchParams)!==\"desktop\"", 1, "admits"],
   ["/^\\/api\\/bots\\/([\\w-]+)\\/shapes$/", "requestSurface(req.headers,url.searchParams)!==\"desktop\"", 1, "admits"],

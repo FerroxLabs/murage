@@ -137,7 +137,6 @@ it("a queued idle pass rechecks capture ownership after its microtask and resume
   const pending:Array<()=>void>=[];state.later=step=>{pending.push(step);};
   vi.spyOn(ownerFirst,"admit").mockReturnValue({admitted:true,forced:false});
   vi.spyOn(ioBudget,"withSource").mockImplementation(<T,>(_source:string,operation:()=>T):T=>operation());
-  vi.spyOn(ioBudget,"shouldDefer").mockReturnValue(false);
   vi.spyOn(ioBudget,"backgroundRoom").mockReturnValue(12*1024*1024);
   state.tick();
   expect(state.idleTask).not.toBeNull();

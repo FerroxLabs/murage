@@ -26,6 +26,7 @@ import { RemoteSseSessions, type SseSessionFailure } from "./remote-mcp-sse-sess
 import { rewriteInitializeCapabilities } from "./drivers/remote-mcp-proxy-core.ts";
 import { resolveDialUrl, resolveRequestAuth, waitForNewAccessToken } from "./mcp-secrets.ts";
 import { botAccessPolicy, type AccessRole } from "./bot-access-role.ts";
+import { redactSecretsInText } from "./redact.ts";
 
 export const MCP_REMOTE_OWNER_ONLY = "Your own MCP servers belong to the owner, so this conversation cannot use them.";
 export const MCP_REMOTE_RESTRICTED_BOT = "This bot's access is restricted, so it cannot use your own MCP servers.";
@@ -140,9 +141,18 @@ export function statusForReason(reason: McpProbeFailureReason): number {
 
 export interface RelayFailure { status: number; body: { code: McpProbeFailureReason; error: string } }
 
-/** The only shape an error leaves the relay in: a code and its fixed sentence. */
+/** The only shape an error leaves the relay in: a code and its fixed sentence.
+ * Protocol and connection failures identify the server; credential responses
+ * keep their existing wording. Mask the completed text before it leaves the
+ * relay, including server details and a suggested address. */
 export function relayFailure(reason: McpProbeFailureReason, host: string, extra: { suggestUrl?: string } = {}): RelayFailure {
-  return { status: statusForReason(reason), body: { code: reason, error: remoteFailureSentence(reason, { host, suggestUrl: extra.suggestUrl }) } };
+  const status = statusForReason(reason);
+  const sentence = reason === "cancelled" ? `The request to ${host} was canceled.` : remoteFailureSentence(reason, { host, suggestUrl: extra.suggestUrl });
+  // These sentences interpolate the host themselves. Checking the resulting
+  // text would mistake a host named "server" for the generic word "server".
+  const namesHost = ["needs-sign-in", "key-rejected", "sign-in-ended", "needs-more-access", "not-found", "unreachable", "server-error", "cancelled"].includes(reason);
+  const named = namesHost || status === 401 ? sentence : `${host}: ${sentence}`;
+  return { status, body: { code: reason, error: redactSecretsInText(named) } };
 }
 
 export interface RelayContext {
@@ -182,6 +192,14 @@ const cutAnswer = (error: unknown): RelayResult | undefined =>
 
 /** Send one engine message to the link server and return its answer. */
 export async function relayMcpCall(ctx: RelayContext): Promise<RelayResult> {
+  const result = await relayRequest(ctx);
+  if (result.ok || result.status === 401) return result;
+  // Different links can share a host. Include the owner's configured name,
+  // while leaving credential responses to their existing sign-in flow.
+  return { ...result, body: { ...result.body, error: redactSecretsInText(`${ctx.name}: ${result.body.error}`) } };
+}
+
+async function relayRequest(ctx: RelayContext): Promise<RelayResult> {
   const dial = resolveDialUrl(ctx.name, ctx.server);
   const host = dial ? safeHost(dial) : "this server";
   if (dial === null) return failed("needs-key", host);

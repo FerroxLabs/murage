@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import { createHash } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import { mindMapZip } from './xmind-fixture.ts';
 import { stripVTControlCharacters } from 'node:util';
 import * as transcript from '../transcript-page.ts';
 import { expect, vi } from 'vitest';
@@ -47,6 +50,82 @@ function execute(code: string, bindings: Record<string, unknown>) {
     return new Function(...Object.keys(bindings), ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.None } }).outputText)(...Object.values(bindings));
 }
 export const extraSinkWitnesses: Record<string, () => unknown> = {
+    'server/attachments.ts': async () => {
+        const { saveFile, deleteAttachment } = await import('../attachments.ts');
+        const zip = await mindMapZip({ 'content.json': JSON.stringify([{ title: 'A plan', rootTopic: { title: 'Overview' } }]) });
+        async function* chunks() { yield zip; }
+        const saved = await saveFile(chunks(), `plan-${key}.xmind`, 'application/vnd.xmind.workbook');
+        try {
+            expect(saved.name).toMatch(/^plan-.*\.md$/);
+            output(saved);
+        } finally { deleteAttachment(saved.path); }
+    },
+    'server/bot-mcp-servers.ts': async () => {
+        const { botMcpServers } = await import('../bot-mcp-servers.ts');
+        const name = key.slice(0, 30);
+        const cfg = { mcpServers: { [name]: { command: 'fixture', args: [], enabled: true } } };
+        const result = botMcpServers(cfg as Parameters<typeof botMcpServers>[0], { engineMountsCustom: false, ownServersAllowed: false });
+        expect(result.servers).toEqual([{ name: expect.stringContaining('redacted'), enabled: true, on: false }]);
+        expect(JSON.stringify(result).includes(name)).toBe(false);
+        output(result);
+    },
+    'server/mcp-relay.ts': async () => {
+        const { relayFailure, relayMcpCall } = await import('../mcp-relay.ts');
+        const { RemoteSseSessions } = await import('../remote-mcp-sse-sessions.ts');
+        const direct = relayFailure('unreachable', key);
+        expect(direct.status).toBe(502);
+        output(direct);
+        const result = await relayMcpCall({
+            name: key, server: { url: 'http://127.0.0.1/', auth: 'none', headers: {}, enabled: true },
+            message: { jsonrpc: '2.0', id: 1, method: 'tools/list' }, generation: 'fixture',
+            postTokenRejected: () => false, sseSessions: new RemoteSseSessions(),
+        });
+        expect(result).toMatchObject({ ok: false, status: 403, body: { error: expect.stringContaining('redacted') } });
+        output(result);
+    },
+    'server/memory/readable.ts': () => {
+        const file = source('server/memory/readable.ts');
+        const fn = nodes(file, n => ts.isFunctionDeclaration(n) && n.name?.text === 'legacyLineHandles')[0]!;
+        const db = new DatabaseSync(':memory:');
+        try {
+            const handle = { sourceId: 'fixture', revision: 1, startByte: 0, endByte: key.length };
+            db.exec('CREATE TABLE memory_source_versions (source_id TEXT, revision INTEGER, payload TEXT)');
+            db.prepare('INSERT INTO memory_source_versions VALUES (?,?,?)').run(handle.sourceId, handle.revision, JSON.stringify({ text: key }));
+            const lines = [`Sample (note): "«redacted ${key.length} chars»"`];
+            const result = execute(`${fn.getText(file)}\nreturn legacyLineHandles(db, lines, handles);`, {
+                db, lines, handles: [handle], redactSecretsInText: redact.redactSecretsInText,
+            });
+            expect(result).toEqual([handle]);
+            output(result);
+        } finally { db.close(); }
+    },
+    'server/owner-display.ts': async () => {
+        const { ownerMaskedReplyText } = await import('../owner-display.ts');
+        const text = `Before ${key}, after.`;
+        const result = ownerMaskedReplyText(undefined, text, () => true);
+        expect(result).toBe(`Before «redacted ${key.length} chars», after.`);
+        output(result);
+    },
+    'server/skill-switch.ts': async () => {
+        const { planSkillSwitch } = await import('../skill-switch.ts');
+        const hash = createHash('sha256').update(key).digest('hex');
+        const listing = {
+            name: 'fixture', description: 'Fixture', enabled: true, editable: true, source: 'learn:conversation',
+            importedAt: '2026-01-01', sha256: hash, warnings: [], skippedFiles: [],
+            scan: { verdict: 'review', scannerVersion: 1, scannedAt: '2026-01-01', contentHash: hash,
+                findings: [{ rule: 'fixture', category: 'fixture', severity: 'review', confidence: 'high', message: key }] },
+        } as unknown as Parameters<typeof planSkillSwitch>[0];
+        const result = planSkillSwitch(listing, key, 'turn_off', 'fixture');
+        expect(result).toMatchObject({ ok: true, skillSha256: hash, preview: expect.stringContaining('redacted'), subtitle: expect.stringContaining('redacted') });
+        output(result);
+    },
+    'server/xmind.ts': async () => {
+        const { xmindToMarkdown } = await import('../xmind.ts');
+        const zip = await mindMapZip({ 'content.json': JSON.stringify([{ title: 'A plan', rootTopic: { title: key } }]) });
+        const result = await xmindToMarkdown(zip);
+        expect(result).toBe(`# A plan\n\n- «redacted ${key.length} chars»\n`);
+        output(result);
+    },
     'server/transcript-page.ts': async () => {
         const { wireThread } = await import('../transcript-page.ts');
         const result = wireThread({ threadNumbered: () => true, newestSeq: () => 7, messageSeq: () => 7 }, 'fixture', { message: { id: 'fixture', kind: 'text', role: 'bot', text: poison, seq: 7 } });
@@ -176,10 +255,10 @@ export const extraSinkWitnesses: Record<string, () => unknown> = {
     },
     'server/procs.ts': () => {
         const file = source('server/procs.ts');
-        const block = nodes(file, node => ts.isBlock(node) && node.statements.length === 3 && node.statements[0].getText(file).startsWith('seatbeltRefusalLogged.add(cli)'))[0];
+        const block = nodes(file, node => ts.isBlock(node) && node.statements[0]?.getText(file).startsWith('seatbeltRefusalLogged.add(refusalKey)'))[0];
         expect(block).toBeDefined();
         const logs: unknown[] = [];
-        execute(block.getText(file), { ...redact, prefix: poison, cli: 'fixture', seatbeltRefusalLogged: new Set(), console: { warn: (value: unknown) => logs.push(value) } });
+        execute(block.getText(file), { ...redact, prefix: poison, cli: 'fixture', refusalKey: 'fixture', seatbeltRefusalLogged: new Set(), console: { warn: (value: unknown) => logs.push(value) } });
         expect(logs).toHaveLength(1);
         output(logs);
     },
@@ -189,8 +268,10 @@ export const extraSinkWitnesses: Record<string, () => unknown> = {
         expect(call).toBeDefined();
         const logs: unknown[] = [];
         const { murageLine } = await import('../murage-line.ts');
-        execute('const service={store:{appendMessage:(_thread,value)=>logs.push(value)}};' + call.getText(file).replace('this.store', 'service.store'), { ...redact, murageLine, logs, actor: { threadId: 'fixture' }, from: undefined, base: { basis: 'fixture' }, details: {}, imageApprovalSubtitle: () => 'Fixture', prompt: poison });
+        const actor = { threadId: 'fixture', turnId: 'fixture-turn' };
+        execute('const service={store:{appendMessage:(_thread,value)=>logs.push(value)}};' + call.getText(file).replace('this.store', 'service.store'), { ...redact, murageLine, logs, actor, turnOf: (value: typeof actor) => value.turnId, from: undefined, base: { basis: 'fixture' }, details: {}, imageApprovalSubtitle: () => 'Fixture', prompt: poison });
         expect(logs).toHaveLength(1);
+        expect(logs[0]).toMatchObject({ turnId: 'fixture-turn' });
         output(logs);
     },
     'server/drivers/acp/core.ts': () => {
@@ -353,19 +434,21 @@ export const extraSinkWitnesses: Record<string, () => unknown> = {
         expect(result).toMatchObject({threadId:'fixture',messageId:'message'});
         output(result);
         const {channelReplyText} = await import('../draft-only.ts');
+        const { redactConfiguredValues } = await import('../../shared/configured-value-redaction.cjs');
         const channels = nodes(file, node => ts.isReturnStatement(node) && Boolean(node.expression?.getText(file).startsWith('run ? { status: run.status, output: channelReplyText')));
         expect(channels).toHaveLength(5);
         for(const node of channels){
             const run = {status:'completed',botId:'fixture',output:poison,error:poison};
-            const bytes = execute('return '+(node as ts.ReturnStatement).expression!.getText(file)+';', {...redact,...transcript,run,store:{bot:()=>({id:'fixture',name:'Fixture'})},channelReplyText,channelLimitNotice:()=>undefined,appToken:'fixture',botToken:'fixture'});
+            const bytes = execute('return '+(node as ts.ReturnStatement).expression!.getText(file)+';', {...redact,...transcript,run,store:{bot:()=>({id:'fixture',name:'Fixture'})},channelReplyText,redactConfiguredValues,channelLimitNotice:()=>undefined,appToken:'fixture',botToken:'fixture'});
             expect(bytes.status).toBe('completed');output(bytes);expect(run.output).toBe(poison);
         }
         for(const marker of ['turn.retrying thread=','runtime.error thread=','[output-publication]',"[routines] a run's result",'could not get ready in','back after a failed setup','[setup-brief]']){
-            const call = nodes(file, node => ts.isCallExpression(node) && /^console\.(info|warn|error)$/.test(node.expression.getText(file)) && node.getText(file).includes(marker));
+            const call = nodes(file, node => ts.isCallExpression(node) && /^(?:console\.(?:info|warn|error)|rateLimited)$/.test(node.expression.getText(file)) && node.getText(file).includes(marker));
             expect(call).toHaveLength(1);
             const logs:unknown[][]=[];
             const node=call[0], block=marker==='runtime.error thread='&&ts.isBlock(node.parent.parent)?node.parent.parent:node;
-            execute(block.getText(file),{...redact,...transcript,console:{info:(...args:unknown[])=>logs.push(args),warn:(...args:unknown[])=>logs.push(args),error:(...args:unknown[])=>logs.push(args)},event:{threadId:'fixture',attempt:0,delayMs:10,reason:poison},audienceMasked:false,bot:{id:'fixture'},threadId:'fixture',raw:poison,error:new Error(poison),releaseError:new Error(poison),providerError:{engine:'fixture',kind:'limit',httpStatus:429,providerSaid:poison,providerTeam:'fixture'}});
+            const rateLimited = (_id: string, _interval: number, format: (suppressed: number) => string) => logs.push([format(0)]);
+            execute(block.getText(file),{...redact,...transcript,rateLimited,console:{info:(...args:unknown[])=>logs.push(args),warn:(...args:unknown[])=>logs.push(args),error:(...args:unknown[])=>logs.push(args)},event:{threadId:'fixture',attempt:0,delayMs:10,reason:poison},audienceMasked:false,bot:{id:'fixture'},threadId:'fixture',raw:poison,error:new Error(poison),releaseError:new Error(poison),providerError:{engine:'fixture',kind:'limit',httpStatus:429,providerSaid:poison,providerTeam:'fixture'}});
             expect(logs).toHaveLength(1);output(logs);
         }
     }

@@ -136,9 +136,13 @@ export const realImportFs: ImportFs = {
 };
 
 export class ReadRefused extends Error {
-  readonly kind: "missing" | "refused" | "linked" | "not-directory" | "budget";
+  readonly kind: "missing" | "refused" | "linked" | "not-directory" | "budget" | "stale";
   constructor(kind: ReadRefused["kind"]) { super(kind); this.kind = kind; }
 }
+
+/** F5n (Q-K5): another app's read set and the per-open fence. `allowed` replaces the Claude Code path rule for that reader only;
+ *  `isCurrent` is checked before every open and every directory listing, and a false answer stops the read at once. */
+export interface ReaderScope { allowed(parts: readonly string[]): boolean; isCurrent(): boolean }
 
 export interface Budget { deadline: number; bytes: number; reader?: AnchoredImport; settled?: Promise<boolean> }
 export const newBudget = (now: () => number): Budget => ({ deadline: now() + READ_TIMEOUT_MS, bytes: 0 });
@@ -194,13 +198,18 @@ export class AnchoredImport {
   private readonly held = new Map<string, WinEntry>();
   private settled: Promise<boolean> | undefined;
   private readonly allows: (parts: readonly string[], kind: "file" | "dir") => boolean;
+  private readonly scope: ReaderScope | undefined;
 
+  /** `allows` is the read set (default: the Claude Code import rule). `scope` (F5n) adds the per-open currency fence; its caller also
+   *  passes `allows` built from `scope.allowed`, so a fenced reader is confined to the scope's own names. */
   constructor(
     fs: ImportFs, home: string, budgetMs: number,
     allows: (parts: readonly string[], kind: "file" | "dir") => boolean = allowsClaudeImport,
+    scope?: ReaderScope,
   ) {
     this.fs = fs;
     this.allows = allows;
+    this.scope = scope;
     this.platform = importPlatform(fs, home);
     if (this.platform === "win32") {
       // R12/R17/R18: no realpath on Windows; the home goes to the helper exactly as given and every part is computed against that string.
@@ -246,6 +255,10 @@ export class AnchoredImport {
     return handle.win ? handle.win.kind === "dir" : handle.stat.isDirectory();
   }
 
+  private fence(): void {
+    if (this.scope && !this.scope.isCurrent()) throw new ReadRefused("stale");
+  }
+
   /** Windows: the walk from the session. Each directory part is looked up in the held map, opened once, and kept until anchorEnd. */
   private openWin(absPath: string, kind: "file" | "dir", parts: string[]): ImportHandle {
     const anchor = this.anchor!;
@@ -264,6 +277,7 @@ export class AnchoredImport {
         if (known) entry = known;
         else {
           if (this.held.size >= MAX_HELD_ENTRIES) throw new ReadRefused("budget");
+          this.fence();
           opening = true;
           entry = anchor.anchorOpen(parent, part, entryKind);
           opening = false;
@@ -318,6 +332,7 @@ export class AnchoredImport {
     let current = this.realHome;
     let opening = false;
     const open = (path: string, entryKind: "file" | "dir") => {
+      this.fence();
       opening = true;
       const fd = this.fs.openSync(path, flags(entryKind));
       opening = false;
@@ -366,6 +381,7 @@ export class AnchoredImport {
 
   /** The entries of a proven directory handle, sorted. `truncated`: the listing is incomplete (Windows: more than 1,024 names). */
   list(absPath: string, handle: ImportHandle, maxNames?: number): { names: string[]; truncated: boolean } {
+    this.fence();
     if (handle.win) {
       let listing: { names: string[]; truncated: boolean };
       try { listing = this.anchor!.anchorList(handle.win.handle); } catch (error) {
@@ -454,6 +470,22 @@ export function readConfinedFile(
   } finally {
     reader.close(handle);
   }
+}
+
+/** F5n (Q-K5): read one file of another app through the anchored reader, confined to `scope`. `missing` only for an absent file;
+ *  every other failure throws ReadRefused (kind "stale" when the fence failed). The reader is ended before this returns. */
+export function readScopedFile(home: string, relParts: readonly string[], scope: ReaderScope, maxBytes: number, fs: ImportFs = realImportFs, now: () => number = Date.now): Buffer | "missing" {
+  const budget = newBudget(now);
+  try {
+    checkBudget(budget, now);
+    const reader = new AnchoredImport(fs, home, budget.deadline - now(), (parts) => scope.allowed(parts), scope);
+    budget.reader = reader;
+    const file = reader.openAnchored(join(reader.realHome, ...relParts), "file");
+    return readConfinedFile(reader, file, maxBytes, budget, now);
+  } catch (error) {
+    if (error instanceof ReadRefused && error.kind === "missing") return "missing";
+    throw error instanceof ReadRefused ? error : new ReadRefused("refused");
+  } finally { void endBudget(budget); }
 }
 
 // ---------------------------------------------------------------- skills
@@ -679,7 +711,9 @@ export function looksSecret(value: string): boolean {
   });
 }
 
-const DISABLED_REASON = "Copied from Claude Code; turn on to use it";
+/** The stored English fallback; the row renders `.copiedFrom` with the app on the import record (F5n section 6). */
+export const disabledReasonFor = (sourceLabel: string) => `Copied from ${sourceLabel}; turn on to use it`;
+const DISABLED_REASON = disabledReasonFor("Claude Code");
 
 function slugFor(name: string): string {
   let slug = name.toLowerCase().replace(/[ .]+/g, "-");

@@ -218,7 +218,8 @@ it.each(["The file is saved, if you click Save.", "The file is saved if you clic
 it("N6 dispatch retry revalidates authority and retains identity after a transient failure", async () => {
   const { store, bot } = fixture(); let now = Date.now(), principal = "owner", calls = 0;
   store.holdTaskContinuation(bot.id, bot.threadId, "continue", { id: "held", dispatcher: "direct", principal: JSON.stringify(principal) });
-  const drain = execute("const heldDispatches = new Set();\nasync " + definition("drainHeldContinuations", "store.onChange(") + "\ndrainHeldContinuations;", {
+  // drainHeldContinuations hands the walk to the lock rule (lock-wait.ts deferOnLock) and returns nothing; the walk it runs, walkHeldContinuations, is awaited here.
+  const drain = execute("const heldDispatches = new Set();\nasync " + definition("drainHeldContinuations", "store.onChange(") + "\nwalkHeldContinuations;", {
     store, roomEngine: { ready: true }, registry: { get: () => ({ adapter: { capabilities: {} } }) }, routeHasTools: () => true,
     threadHumanPrincipal: () => principal, Date: { now: () => now }, noteHeldQueue: noop, heldScanYield, heldScans: new Set(), heldScanAgain: new Set(), runnableContinuation, isRestoreHeld, releaseHeldContinuation, currentRestoreGeneration: () => null, routines: undefined,
     startTurn: async (_bot: string, _text: string, opts: any) => { calls++; if (calls === 1) { opts.onDispatchError("Engine is reconnecting."); return; } store.consumeTaskHeldContinuations(bot.id, bot.threadId, [opts.heldContinuationId]); },
@@ -248,7 +249,7 @@ it("N7 persisted legacy entries require explicit owner recovery and can be reaut
     path: `/api/bots/${bot.id}/held-continuations/legacy/retry`, method: "POST", req: {}, res: {}, url: {}, readBody: async () => ({ threadId: bot.threadId }),
     store: restarted, connectorThread: () => ({ bot }), mayApprove: () => approved, turnAudienceIsOwner: () => true,
     threadHumanPrincipal: () => "owner", turnSessionAudience: () => "owner", latestRoomUserMessage: noop,
-    noteHeldQueue: noop, database: noop, runnableContinuation, isRestoreHeld, releaseHeldContinuation, onOwnerBrowser: () => false, currentRestoreGeneration: () => null, drainHeldContinuations: drain, APPROVAL_NEEDS_OWNER: "Owner required", json: (_res: any, status: number) => status,
+    noteHeldQueue: noop, database: noop, runnableContinuation, isRestoreHeld, releaseHeldContinuation, onOwnerBrowser: () => false, currentRestoreGeneration: () => null, walkHeldContinuations: drain, APPROVAL_NEEDS_OWNER: "Owner required", json: (_res: any, status: number) => status,
   });
   expect(await retry(false)).toBe(403); expect(drain).not.toHaveBeenCalled();
   expect(await retry(true)).toBe(200); expect(drain).toHaveBeenCalledWith(bot.id);
@@ -266,7 +267,7 @@ it("N8 a replayed pre-restore retry of a restore-held continuation carries the w
     path: `/api/bots/${bot.id}/held-continuations/heldr/retry`, method: "POST", req: {}, res: {}, url: {}, readBody: async () => ({ threadId: bot.threadId, ...body }),
     store, connectorThread: () => ({ bot }), mayApprove: () => true, turnAudienceIsOwner: () => true,
     threadHumanPrincipal: () => "owner", turnSessionAudience: () => "owner", latestRoomUserMessage: noop,
-    noteHeldQueue: noop, database: noop, runnableContinuation, isRestoreHeld, releaseHeldContinuation, onOwnerBrowser: () => false, currentRestoreGeneration: () => "gen-new", drainHeldContinuations: drain, APPROVAL_NEEDS_OWNER: "Owner required", json: (_res: any, status: number) => status,
+    noteHeldQueue: noop, database: noop, runnableContinuation, isRestoreHeld, releaseHeldContinuation, onOwnerBrowser: () => false, currentRestoreGeneration: () => "gen-new", walkHeldContinuations: drain, APPROVAL_NEEDS_OWNER: "Owner required", json: (_res: any, status: number) => status,
   });
   expect(await retry({})).toBe(409);                              // no generation presented
   expect(await retry({ restoreGen: "gen-old" })).toBe(409);       // a press or automatic retry from before the restore

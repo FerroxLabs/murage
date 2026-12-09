@@ -5,7 +5,6 @@
 // or writes a row: the index writer (index.ts, age-index.ts) asks these functions how much one step, unit, group or merge may take,
 // and the WAL core (index-wal.ts) checks afterwards that it took no more. Every figure is in bytes of write-ahead log unless named.
 
-import { helperEnforced, helperReliefPlan } from "./helper-admission.ts";
 import { FTS_SEGMENT_LIMIT } from "./segment-limit.ts";
 
 const MiB = 1024 * 1024;
@@ -40,10 +39,6 @@ export const MEMW_FLOOR_TEXTLESS = 8;
 /** Unit byte multipliers R_w (written bytes) and R_d (removed stored bytes), each <= 8 (T2 pins; 8 until then). */
 export const MEMW_R_W = 8;
 export const MEMW_R_D = 8;
-/** Groups [r22 3.3]. */
-export const MEMW_GROUP_MAX_UNITS = 16;
-export const MEMW_GROUP_MAX_WRITES = 32;
-export const MEMW_GROUP_AIM_MS = 100;
 /** D3 steps: aim per call, and the call time past which the next step of the kind is halved [r20 D3]. */
 export const MEMW_STEP_AIM_MS = 100;
 export const MEMW_STEP_SLOW_MS = 150;
@@ -175,29 +170,13 @@ export function unitCost(u: UnitInput, pageSize: number, inserts = !u.deleted, r
   return written * MEMW_R_W + u.stored * MEMW_R_D + (inserts ? MEMW_F_INS_FRAMES * fz : 0) + (removes ? MEMW_F_DEL_FRAMES * fz : 0);
 }
 export interface GroupUnit { cost: number; writes: Record<string, number> }
-/** Forms the next group from units[from..]: longest run, <= 16 units, sum writes <= 32 per table, L + sum(cost) + S <= C, predicted time
- * <= 100 ms; never < 1 unit. `fitsAlone` false: the first unit does not fit even alone (DRAIN, 1.11). */
-export function formGroup(units: readonly GroupUnit[], from: number, state: { L: number; pageSize: number; msPerCostByte: number; c?: number }): { count: number; cost: number; fitsAlone: boolean } {
-  const c = state.c ?? MEMW_C_BYTES, s = admitSlack(state.pageSize);
-  let count = 0, cost = 0;
-  const writes = new Map<string, number>();
-  for (let i = from; i < units.length && count < MEMW_GROUP_MAX_UNITS; i++) {
-    const u = units[i];
-    const nextCost = cost + u.cost;
-    let over = state.L + nextCost + s > c || (helperEnforced()&&nextCost>runtimeStepWalBytes(state.pageSize)&&!(count===0&&helperReliefPlan()));
-    for (const [t, n] of Object.entries(u.writes)) if ((writes.get(t) ?? 0) + n > MEMW_GROUP_MAX_WRITES) over = true;
-    if (count && state.msPerCostByte * nextCost > MEMW_GROUP_AIM_MS) over = true;
-    if (over) { if (!count) return { count: 0, cost: 0, fitsAlone: false }; break; }
-    count++; cost = nextCost;
-    for (const [t, n] of Object.entries(u.writes)) writes.set(t, (writes.get(t) ?? 0) + n);
-  }
-  return { count, cost, fitsAlone: count > 0 };
-}
-/** Row-work ms per cost byte: the max over the last 8 groups. Fixed transaction I/O is not row work. */
-export class GroupClock {
-  private h: number[] = [];
-  record(ms: number, cost: number) { if (cost > 0) { this.h.push(ms / cost); if (this.h.length > MEMW_HISTORY) this.h.shift(); } }
-  msPerCostByte(): number { return this.h.length ? Math.max(...this.h) : 0; }
+/** The group of units[from..] is ALL of them, ONE transaction (q1025-nopace, MAIN-RULING 2026-12-09T08:48:04Z: groups of at most 16
+ * records, each its own commit, marker fsync and checked copy, wrote 1.3 to 5.5 MiB of disk per indexed receipt: every record dirties one
+ * leaf per distinct term, and only records of the same transaction share those leaves). Its reserve is the sum of its units' costs. */
+export function formGroup(units: readonly GroupUnit[], from: number): { count: number; cost: number } {
+  let cost = 0;
+  for (let i = from; i < units.length; i++) cost += units[i]!.cost;
+  return { count: Math.max(0, units.length - from), cost };
 }
 
 // 1.5 admission ------------------------------------------------------------------------------------------------------------------

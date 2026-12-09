@@ -13,8 +13,8 @@
 // Write revision (R2-06): every DatabaseSync here opens memory-index.db only, never messages.db, so no app_write_revision trigger or epoch
 // applies (like memory/age-index.ts).
 import { BgDeferred } from "../bg-admission.ts";
-import { BgRefused, commitCeiling, checkpointCeiling, ioGrantSnapshot, registerBg } from "../io-meter.ts";
-import { helperEnforced, helperHasGrant, helperReliefRoom, helperStepBudget, withHelperGrant } from "./helper-admission.ts";
+import { BgRefused, commitCeiling, checkpointCeiling, ioGrantSnapshot } from "../io-meter.ts";
+import { helperEnforced, helperStepBudget } from "./helper-admission.ts";
 import { withIndexDebtPurpose } from "./index-debt.ts";
 import { bgFrames, classifyIndexLog, copyCeiling, indexDebtPage, type QuarantineCause } from "./index-debt-ceiling.ts";
 import { writeSync } from "../counted-fs.ts";
@@ -31,6 +31,9 @@ const MiB = 1024 * 1024;
 export const MEMW_W_STEP_BYTES = 4 * MiB;
 export const MEMW_W_MERGE_BYTES = 12 * MiB;
 export const MEMW_C_BYTES = 28 * MiB;
+/** The line a log is stopped past: C, or past C the base and reserve of the checked write that took it there. Only a group (one whole
+ * batch in one transaction, admitted at any length) and the seal after it are written past C; every other kind is admitted under C. */
+export const capLine = (row: { Lb: number; reserve: number } | null): number => Math.max(MEMW_C_BYTES, row ? row.Lb + row.reserve : 0);
 export const MEMW_STEP_ADMIT_BYTES = 16 * MiB;
 export const MEMW_TICK_TRUNCATE_BYTES = 8 * MiB;
 export const MEMW_SEAL_FRAMES = 4;
@@ -66,8 +69,8 @@ export const ALL_WAL_KINDS: ReadonlySet<string> = new Set<WalKind>(["group", "fi
 // purpose). That bound holds only while the table stays small, so the key set is CLOSED: at most META_KEY_LIMIT keys, every value at most
 // META_VALUE_MAX_BYTES, enforced by the one put helper below and, for a file written by any other build, at open by checkGeometry.
 // Depth: SQLite's BTCURSOR_MAX_DEPTH is 20 (btreeInt.h, unchanged since 3.7.x); moveToChild returns SQLITE_CORRUPT past it, so a write on
-// a deeper tree rolls back with 0 frames and is never committed. node:sqlite in the packaged app (Electron 43.8.1 runs the server as Node 24.22.0 via ELECTRON_RUN_AS_NODE) bundles SQLite 3.53.4, the
-// same as the Hetzner test image (node:24); the memory index suite prints sqlite_version() so a reviewer can confirm it. The design text
+// a deeper tree rolls back with 0 frames and is never committed. node:sqlite in the packaged app (Electron 45.5.0 runs the server as Node 24.22.3 via ELECTRON_RUN_AS_NODE) bundles SQLite 3.54.1
+// (Electron 43.8.1 bundled 3.53.4, as did the Hetzner test image node:24); the memory index suite prints sqlite_version() so a reviewer can confirm it. The design text
 // said 3.50.4; BTCURSOR_MAX_DEPTH is 20 in both.
 const LITERAL_META_KEYS: readonly string[] = [
   // the checked write path (this file)
@@ -251,7 +254,6 @@ export function exitSealCeiling(debtBytes:number,pageSize:number,nativePage:numb
 }
 
 export function writeSidecar(indexPath: string, suffix: string, value: object, dirSync: boolean): void {
-  if(helperEnforced()&&!ioGrantSnapshot().live)return withHelperGrant(ioGrantSnapshot().pageSize,()=>writeSidecar(indexPath,suffix,value,dirSync));
   const path = `${indexPath}${suffix}`, created = !existsSync(path), data = encodeSidecar(value);
   const fd = openSync(path, constants.O_RDWR | constants.O_CREAT, 0o600);
   try {
@@ -348,13 +350,12 @@ export class IndexWalWriter implements IndexWal {
 
   admit(kind: WalKind, reserve: number): boolean {
     if (this.stoppedFlag || this.owedCheck) return false;
-    if (kind === "seal" || kind === "stop") return true;
+    if (kind === "seal" || kind === "stop" || kind === "group") return true; // a group is one whole batch: its reserve is its own line (capLine)
     const L = this.last.L;
     if(helperEnforced()){
       const h=this.shm(),debt=h?(h.mxFrame-h.nBackfill)*this.pageSize:this.chargeBytes();
       const pages=Math.ceil(reserve/this.frameBytes);
       if(debt+pages*this.pageSize>this.liveBound())return false;
-      if(!helperHasGrant(commitCeiling(pages,this.pageSize)+checkpointCeiling(pages,this.pageSize)+4*ioGrantSnapshot().pageSize,true,true))throw new BgDeferred();
     }
     if (L + reserve + this.sealRoom > MEMW_C_BYTES) return false;
     if (STEP_KINDS.has(kind) && L > MEMW_STEP_ADMIT_BYTES) return false;
@@ -399,12 +400,9 @@ export class IndexWalWriter implements IndexWal {
     const ceiling=helperEnforced()?copyCeiling(frames,indexDebtPage()):checkpointCeiling(frames,this.pageSize,ioGrantSnapshotIfEnforced());
     // W5 (memv2-D index-debt.ts): the open check's copy of a log larger than any background ticket asks for the one index-debt grant
     return withIndexDebtPurpose(this.owedCheck?.type==="open",ceiling,async():Promise<WalCheckpointResult | CheckpointRefusal>=>{
-    if(helperEnforced()&&!helperHasGrant(ceiling))return "grant";
     if (!(await this.chargeBeforeAttempt(bytes))) return "charge";
     if (this.stoppedFlag) return "stopped";
-    try{return withHelperGrant(ceiling,()=>{
-      return walCheckpoint(this.db, mode, 0);
-    },this.db,ceiling,false,true);}catch(error){if(error instanceof BgRefused||error instanceof BgDeferred)return "grant";throw error;}
+    return walCheckpoint(this.db, mode, 0);
     });
   }
   private serial<T>(work: () => Promise<T>): Promise<T> {
@@ -422,21 +420,8 @@ export class IndexWalWriter implements IndexWal {
 
   write<T>(kind: WalKind, reserve: number, body: (meta: (key: string, value: string) => void) => T): T {
     const frames=Math.ceil(reserve/this.frameBytes);
-    if(helperEnforced()&&this.chargeBytes()+frames*this.pageSize>this.liveBound())throw new BgDeferred();
-    const page=ioGrantSnapshotIfEnforced();
-    const ceiling=commitCeiling(frames,this.pageSize,page)+2*page;
-    const planned=ceiling+checkpointCeiling(frames,this.pageSize,page)+2*page;
-    // bgstarve (io-budget.ts one relief door): a step cut to the minute's relief grant is smaller than the worst-case ceilings. The
-    // write runs under the ticket with the native byte cap as its bound: half of what is left (the other half is the copy it owes);
-    // a write that would pass the cap is refused by the meter and rolled back (BgRefused below), and waits for a larger grant.
-    if(helperEnforced()&&!ioGrantSnapshot().live&&!helperHasGrant(planned,true,true))throw new BgDeferred();
-    const relief=helperEnforced()?helperReliefRoom():0;
-    const native=relief?Math.min(ceiling,(Math.floor(relief/(2*page))-2)*page):ceiling;
-    try{return withHelperGrant(native,()=>this.writeGranted(kind,reserve,body),this.db,relief||planned,true);}
-    catch(error){
-      if(error instanceof BgRefused){this.owedCheck=null;throw new BgDeferred();}
-      throw error;
-    }
+    if(kind!=="group"&&helperEnforced()&&this.chargeBytes()+frames*this.pageSize>this.liveBound())throw new BgDeferred();
+    return this.writeGranted(kind,reserve,body);
   }
   private writeGranted<T>(kind: WalKind, reserve: number, body: (meta: (key: string, value: string) => void) => T): T {
     if (this.stoppedFlag) throw new WalStop(this.stopRecord?.kind ?? kind, this.stopRecord?.seq ?? this.seq, "stopped");
@@ -492,7 +477,8 @@ export class IndexWalWriter implements IndexWal {
     const owed = this.owedCheck;
     if (!owed || this.stoppedFlag) return;
     const Lw = walSize(this.indexPath);
-    if (Lw !== null && Lw <= MEMW_C_BYTES) return;
+    const row = owed.type === "open" ? this.openState?.newest ?? null : owed.type === "commit" ? owed : { Lb: this.last.L, reserve: owed.reserve };
+    if (Lw !== null && Lw <= capLine(row)) return;
     this.stopInPlace(Lw === null ? "wal_unreadable" : "log_over_c", owed);
   }
 
@@ -533,7 +519,7 @@ export class IndexWalWriter implements IndexWal {
     else if (walLength(this.indexPath) <= L) this.truncateFailed = false;
     if (rise > owed.reserve) { this.counters.live_breach++; this.stop("rise_over_reserve", owed.kind, owed.seq); }
     // Step 0 stops in place before any check once Lw > C, so this is a backstop: it too writes nothing (presence-only marker), never an index_meta frame past C.
-    if (L > MEMW_C_BYTES) this.stopInPlace("log_over_c", owed);
+    if (L > capLine(owed)) this.stopInPlace("log_over_c", owed);
   }
 
   /** The live check after a failed attempt (spec 1.6): charged PASSIVE, Lw, E. Unusable or over -> OVERRUN; else the marker is resolved. */
@@ -543,7 +529,7 @@ export class IndexWalWriter implements IndexWal {
     if (!result.ok || result.busy !== 0) { this.counters.live_breach++; this.stop("live_check_unusable", owed.kind, owed.seq); }
     const Lw = walSize(this.indexPath), E = WAL_HEADER_BYTES + result.log * this.frameBytes;
     if (Lw === null) { this.counters.live_breach++; this.stop("live_wal_unreadable", owed.kind, owed.seq); }
-    if (Lw - E > owed.reserve || Lw > MEMW_C_BYTES) {
+    if (Lw - E > owed.reserve || Lw > capLine({ Lb: E, reserve: owed.reserve })) {
       // A tail past E that no frame of this log explains is a stale tail (restart window or a failed truncate): accepted fail-closed, counted.
       if (Lw - E > owed.reserve && E - WAL_HEADER_BYTES <= owed.reserve) { this.counters.false_bound_stops++; this.stopFor(this.truncateFailed ? "truncate_failed" : "restart_window", "live_bound_stale_tail", owed.kind, owed.seq); }
       this.counters.live_breach++;
@@ -561,9 +547,8 @@ export class IndexWalWriter implements IndexWal {
   async sealAndTruncate(): Promise<{ truncated: boolean }> {
     return { truncated: (await this.serial(() => this.seal())) === "sealed" };
   }
-  private async seal(exit = false): Promise<"sealed" | `unsealed:${SealFailure}`> {
+  private async seal(): Promise<"sealed" | `unsealed:${SealFailure}`> {
     if (this.stoppedFlag) return "unsealed:stopped";
-    if (exit && helperEnforced() && !helperHasGrant(this.sealCeiling())) return "unsealed:grant";
     const checked=await this.checkUnserial();
     if (this.stoppedFlag) return "unsealed:stopped";
     if (checked) return `unsealed:${checked}`;
@@ -634,7 +619,7 @@ export class IndexWalWriter implements IndexWal {
     return this.serial(async () => {
       if (this.stoppedFlag) return "unsealed:stopped";
       if (!this.wroteFrames && !this.owedCheck) return "clean";
-      try { return await this.seal(true); }
+      try { return await this.seal(); }
       catch (error) {
         if (error instanceof BgDeferred || error instanceof BgRefused) return "unsealed:grant";
         if (error instanceof WalStop) return "unsealed:stopped";
@@ -706,7 +691,7 @@ export class IndexWalWriter implements IndexWal {
     // 6. (c) log > 0: base rule against the newest row.
     if (log > 0) {
       const base = sameGeneration(newest.idb, H!.id) ? newest.Lb : WAL_HEADER_BYTES;
-      if (E - base > newest.reserve || E > MEMW_C_BYTES) return this.openStop("open_tail", "open_rise");
+      if (E - base > newest.reserve || E > capLine(newest)) return this.openStop("open_tail", "open_rise");
       return pass({ L: E, id, log });
     }
     // 7. (d) log 0, H valid: pass. H readable but invalid: stop.
@@ -761,7 +746,12 @@ export interface OpenedIndexWal { writable: DatabaseSync; guard: DatabaseSync; v
 /** Options of the open rule. `reset`: this start carries a reset R (r3.2.8 3.2): a file stopped by index_meta wal_over_stop with no
  * marker is set aside and rebuilt (trigger B). `ignoreMarker`: the reset's fresh open after trigger A moved the main file aside: the
  * marker at its live name does not stop the fresh file (r3.2.8 3.2.3); it stays until removeStopMarker. */
-export interface OpenRuleOptions { charge?: ChargeTransport; reset?: boolean; ignoreMarker?: boolean }
+/** `setAside: "ask"` (q1024-recallreader): this start left the main process's index reader open, so the open rule may not rename the file
+ * set on its own. Where it would set a damaged set aside it closes its own handles (as before any rename) and throws IndexSetAsideOwed
+ * instead; the caller asks the main process to drain its readers and, once granted, runs the rule again without `setAside`. */
+export interface OpenRuleOptions { charge?: ChargeTransport; reset?: boolean; ignoreMarker?: boolean; setAside?: "ask" }
+/** The open rule found a set that must go aside, closed every handle of its own on it, and renamed nothing (OpenRuleOptions.setAside). */
+export class IndexSetAsideOwed extends Error { why: QuarantineCause; constructor(why: QuarantineCause) { super(`MEMORY_INDEX_SETASIDE_OWED:${why}`); this.why = why; } }
 
 /** Open rule steps 0-2, synchronous: the whole set checked, connections in I3 order, pragmas, file_id, the stop. The verdict is `stopped`,
  * or `unresolved` (open_check_owed) until `await wal.openCheck()` runs steps 3-10. Any failure before the rule passes exits without
@@ -827,7 +817,6 @@ function openRule(indexPath: string, opts: OpenRuleOptions, rebuilt: boolean, q?
       if (String(guard.prepare("PRAGMA journal_mode").get()?.journal_mode) !== "wal") throw new Error("MEMW_GUARD_NOT_WAL");
     }
   } catch (error) { if(error instanceof BgDeferred||error instanceof BgRefused)throw error; return exitNow(1); }
-  if(helperEnforced()&&!registerBg(writable))throw new Error("BG_ENFORCEMENT_UNAVAILABLE");
   try {
     checkIndex(writable); walTestHooks.geometry?.(writable, rebuilt); checkGeometry(writable);
 
@@ -838,9 +827,9 @@ function openRule(indexPath: string, opts: OpenRuleOptions, rebuilt: boolean, q?
     if (rebuilt || !indexDamaged(error)) return exitNow(1);
     // r3.2.6 A1'c: writable first, the read-only guard last (no close checkpoint), then the whole set aside (the stop marker stays at
     // its live name), then a fresh file.
-    try { writable.close(); guard.close(); quarantineIndex(indexPath); } catch (error) { if(error instanceof BgDeferred||error instanceof BgRefused)throw error; return exitNow(1); }
     // W5 (D-R4 1.3, R6): the cause is a code from the closed set, written in the fresh file's first wal_check row
     const cause: QuarantineCause = /^MEMORY_INDEX_DAMAGED:geometry:/.test(String((error as Error)?.message)) ? "geometry" : "quick_check";
+    try { writable.close(); guard.close(); if (opts.setAside === "ask") throw new IndexSetAsideOwed(cause); quarantineIndex(indexPath); } catch (error) { if(error instanceof BgDeferred||error instanceof BgRefused||error instanceof IndexSetAsideOwed)throw error; return exitNow(1); }
     noteQuarantine(cause);
     return openRule(indexPath, opts, true, cause);
   }
@@ -872,7 +861,7 @@ function openRule(indexPath: string, opts: OpenRuleOptions, rebuilt: boolean, q?
     const H=readWalHeader(indexPath),shm=wal.walMark();
     const c=classifyIndexLog({shm:shm&&shm.mxFrame>=shm.nBackfill?shm:null,header:H?{valid:H.valid,id:H.valid?H.id:null}:null,walBytes:walSize(indexPath),row:newest,cBytes:MEMW_C_BYTES,page:indexDebtPage(),sameGeneration});
     if(c.state==="DM"&&c.why==="open_rise_over"){
-      try{wal.closeForQuarantine();quarantineIndex(indexPath);}catch(error){if(error instanceof BgDeferred||error instanceof BgRefused)throw error;return exitNow(1);}
+      try{wal.closeForQuarantine();if(opts.setAside==="ask")throw new IndexSetAsideOwed("open_rise");quarantineIndex(indexPath);}catch(error){if(error instanceof BgDeferred||error instanceof BgRefused||error instanceof IndexSetAsideOwed)throw error;return exitNow(1);}
       noteQuarantine("open_rise");
       return openRule(indexPath,opts,true,"open_rise");
     }

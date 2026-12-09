@@ -16,7 +16,9 @@ const STEP_MS = 5;
 const FOREIGN = (7n << 32n) | 1n; // a worker thread's token
 
 function storm(idle: () => boolean = () => true) {
-  vi.useFakeTimers({ now: 1_800_000_000_000 });
+  // performance stays real: vitest 4 fakes it by default, and a frozen performance.now() never ends the main thread's 0.25 ms retry on
+  // the held word (admission-shared.ts lock, MAIN_RETRY_MS), so the first section that met the planted holder spun forever (100% CPU).
+  vi.useFakeTimers({ now: 1_800_000_000_000, toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "setImmediate", "clearImmediate", "Date"] });
   const lines: string[] = [];
   const budget = new IoBudget({ read: () => ({ at: Date.now(), cpuMicros: 0, fsWriteBlocks: 0, meterBytes: 0 }) as never, log: line => lines.push(line), isIdle: idle });
   budget.start();
@@ -31,7 +33,7 @@ function storm(idle: () => boolean = () => true) {
     for (let t = 0; t < ms; t += STEP_MS) {
       opts.at?.(t);
       if (opts.holdAlways || t % COMMIT_EVERY_MS < COPY_HOLD_MS) hold(); else release();
-      if (opts.background !== false && t % 100 === 0) budget.idleQuiet();
+      if (opts.background !== false && t % 100 === 0) budget.admissionIdle();
       opts.after?.(t, held);
       const before = budget.admissionRefresh().fires, wasHeld = held;
       vi.advanceTimersByTime(STEP_MS);
@@ -41,13 +43,34 @@ function storm(idle: () => boolean = () => true) {
     release();
     return { fires, heldFires };
   };
-  const errors = () => lines.filter(l => /\bERROR\b/.test(l));
+  // the loud line: 16b0c174a2 took the word ERROR out of it ("the admission ledger was busy ... retry", pinned by
+  // admission-lock-timeout-surface.test.ts); it is the AdmissionLockTimeout line that is not the rate-limited WARN
+  const errors = () => lines.filter(l => /\bERROR\b/.test(l) || /^\[io-budget\] AdmissionLockTimeout at /.test(l));
   const warns = () => lines.filter(l => /\bWARN AdmissionLockTimeout\b/.test(l));
   return { budget, slots, lines, run, errors, warns, release, stop: () => { release(); budget.stop(); } };
 }
 
 describe("IDLECPU-1022 cause 3: a ledger-lock miss backs off", () => {
   afterEach(() => { vi.useRealTimers(); });
+
+  it("W-LOCKFAKE a main-thread section that meets the planted holder gives up on the storm's clock (MAIN_RETRY_MS), never spins on a frozen performance.now()", () => {
+    const s = storm();
+    const PROBE = 100_000; // reads: the real 0.25 ms retry takes a few hundred; a frozen clock never ends it, so the probe frees the word here
+    const read = performance.now.bind(performance); // the clock the storm runs on (vitest's fake when performance is faked)
+    let reads = 0;
+    const now = vi.spyOn(performance, "now").mockImplementation(() => { if (++reads === PROBE) Atomics.compareExchange(s.slots, 0, FOREIGN, 0n); return read(); });
+    try {
+      const before = s.budget.admissionHealth().lockTimeouts;
+      expect(Atomics.compareExchange(s.slots, 0, 0n, FOREIGN), "setup: the holder is planted in the free word").toBe(0n);
+      s.budget.admissionIdle(); // one background caller: its section meets the held word
+      now.mockRestore();
+      const missed = s.budget.admissionHealth().lockTimeouts - before;
+      console.log(`[LOCKLOOP-MEASURE] lockfake: ${reads} performance.now() reads in one held section, misses ${missed}`);
+      expect(reads, "the main thread's retry ended on the clock, not on the probe freeing the word").toBeLessThan(PROBE);
+      expect(reads, "setup: the lock reads the spied clock (admission-shared.ts resolves performance at call time)").toBeGreaterThan(1);
+      expect(missed, "the section met the holder and was refused (AdmissionLockTimeout counted)").toBe(1);
+    } finally { now.mockRestore(); Atomics.compareExchange(s.slots, 0, FOREIGN, 0n); s.stop(); }
+  });
 
   it("W-STORM 150 commits/min for 5 min: the refresh fires bounded, 0 ERROR lines, misses are counted and a rate-limited WARN", () => {
     const s = storm();
@@ -73,7 +96,7 @@ describe("IDLECPU-1022 cause 3: a ledger-lock miss backs off", () => {
       let last = -1;
       let firstMin = { errors: -1, warns: -1 };
       s.run(70_000, { holdAlways: true, background: false, at: t => {
-        if (t === STEP_MS) s.budget.idleQuiet(); // one background caller misses: the only thing that arms the refresh
+        if (t === STEP_MS) s.budget.admissionIdle(); // one background caller misses: the only thing that arms the refresh
         if (t === 59_000) firstMin = { errors: s.errors().length, warns: s.warns().length };
         const f = s.budget.admissionRefresh().fires;
         if (f !== last) { if (last >= 0) gaps.push(t); last = f; }

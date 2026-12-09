@@ -1838,7 +1838,9 @@ describe("a parked handoff whose wake-up already passed", () => {
     expect(waiting.map((m) => m.delegationWait?.id)).toEqual([undefined, id]);
     expect(stopWaitingDelegation(bus, id)).toBe(true);
     expect(_pendingCount(from.threadId)).toBe(0);
-    expect(chips("Delegation to @Maple stopped by you").length).toBe(1);
+    // F2 seam 6 FOLDED: a new hand-off has a status chip, so the "stopped by you" line is not written; the chip says Stopped
+    expect(chips("Delegation to @Maple stopped by you").length).toBe(0);
+    // the chip reads Stopped: server/handoff-status.test.ts W16
     expect(findDelegationReceipt(id)).toMatchObject({ status: "cancelled" });
     expect(chips("waiting: they're busy").every((m) => !m.delegationWait)).toBe(true);
     // A later wake-up finds nothing to run.

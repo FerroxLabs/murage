@@ -4,6 +4,8 @@
 // turn would fail every time. Only engines whose CLI is verified to reject
 // unlisted ids belong here (opencodeGo: its models are live from `opencode
 // models`; cursorAgent: guard, cursor-agent rejects unlisted ids); engines that accept custom ids are never touched.
+import { retiredAnthropicReplacement } from "../shared/retired-anthropic-models.ts";
+
 const STRICT_LIST_ENGINES = new Set(["antigravityAgent", "antigravity", "opencodeGo", "cursorAgent"]);
 
 const ENGINE_NAME: Record<string, string> = { antigravityAgent: "Antigravity", antigravity: "Antigravity", opencodeGo: "OpenCode", cursorAgent: "Cursor" };
@@ -13,6 +15,9 @@ export function staleModelReplacement(
   saved: string | undefined,
   catalog: { default: string; options: ReadonlyArray<{ id: string }>; source?: "live" | "static" },
 ): string | null {
+  // q1024-retiredmodels: a model Anthropic retired fails on every engine, whatever its list says; move to the replacement.
+  const retired = retiredAnthropicReplacement(saved);
+  if (retired) return retired;
   if (!STRICT_LIST_ENGINES.has(driverKind) || !saved) return null;
   // Only a successful live list in this process may judge a saved id gone: a
   // timed-out or failed probe falls back to a built-in list that knows nothing
@@ -29,7 +34,7 @@ export function staleModelReplacement(
 }
 
 export function staleModelNotice(driverKind: string, old: string, next: string): string {
+  if (retiredAnthropicReplacement(old)) return `Anthropic retired ${old}; this bot now uses ${next}. Change it in Settings if you prefer another model.`;
   return `${ENGINE_NAME[driverKind] ?? "This engine"} no longer offers ${old}; this bot now uses ${next}. Change it in Settings if you prefer another model.`;
 }
 
-export const LOCAL_CONTROL_OFF_NOTICE = "Local control is off, so this bot can't use the computer yet. Turn it on in Settings > Computer.";

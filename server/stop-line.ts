@@ -28,6 +28,7 @@
 // catch. It is pure: every fact about the machine (the folders, the home
 // folder, the recipients the bot has written to, how links resolve) is passed
 // in, so it is table-tested without touching a disk.
+import { ownPrefixedAlias } from "../shared/connected-app-aliases.ts";
 import { actionGrantSet, resolveCall, stampedToolCall, type GrantCall } from "../shared/app-action-grant.ts";
 import { requiredFields } from "./drivers/contracts.ts";
 import { parseApplyPatch } from "./drivers/codex-hook.ts";
@@ -78,6 +79,28 @@ export interface StopLinePlace {
   /** Optional: the GitHub `owner/repo` a folder's origin remote points at,
    * for a `gh` post that names no `--repo`. */
   repoOf?: (dir: string) => string | undefined;
+  /** Optional: a repository's push facts (server/stop-line-state.ts
+   * `gitPushFactsOf`). Missing or undefined, only a push that names its
+   * destination can be placed. */
+  gitPushFactsOf?: (dir: string) => GitPushFacts | undefined;
+}
+
+export interface GitPushFacts {
+  /** the branch checked out, absent when HEAD is detached or unreadable */
+  current?: string;
+  /** the branches the remotes' HEADs name (main and master are always default) */
+  defaults: readonly string[];
+  /** the config can send a push to another name (a remote's push mapping,
+   * push.default matching/upstream, or an upstream of another name) */
+  mapped: boolean;
+  /** aliases (global and repository config) whose command is a push */
+  pushAliases?: readonly string[];
+  /** each push alias's command, by lower-case name (config keys are lower case); a word list Murage can read into the push */
+  aliasValues?: Readonly<Record<string, string>>;
+  /** the remotes whose HEAD names a default branch, and the configured remotes whose HEAD is missing (deleted, or never set):
+   * a push to a remote not in `headed` goes to a default branch Murage cannot name. Absent: not tracked. */
+  headed?: readonly string[];
+  headless?: readonly string[];
 }
 
 // ── shared vocabulary ─────────────────────────────────────────────────
@@ -497,6 +520,10 @@ function splitShell(line: string): { commands: Word[][]; complex: boolean; scan:
 /** The wrapper words, one list with the prompt-capable reader (shared/arg-vocabulary.ts). */
 const PREFIXES = WRAPPER_PREFIXES;
 
+const PREFIX_VALUE_OPTS: Record<string, ReadonlySet<string>> = {
+  env: new Set(["-C", "--chdir", "-u", "--unset", "-S", "--split-string"]),
+};
+
 /** Strip wrappers (`sudo`, `env X=1`, `timeout 5`) down to the real program. */
 function program(cmd: Word[]): { name: string; args: Word[] } | undefined {
   let i = 0;
@@ -509,7 +536,10 @@ function program(cmd: Word[]): { name: string; args: Word[] } | undefined {
       // `rtk proxy <cmd>` is `<cmd>` run through the token proxy
       if (base === "rtk" && cmd[i]?.text === "proxy") i += 1;
       // their own options and a timeout's duration
-      while (i < cmd.length && (cmd[i]!.text.startsWith("-") || (base === "timeout" && /^\d/.test(cmd[i]!.text)))) i += 1;
+      while (i < cmd.length && (cmd[i]!.text.startsWith("-") || (base === "timeout" && /^\d/.test(cmd[i]!.text)))) {
+        // an option that takes its value as the next word (`env -C dir git push`)
+        i += PREFIX_VALUE_OPTS[base]?.has(cmd[i]!.text) ? 2 : 1;
+      }
       continue;
     }
     break;
@@ -713,6 +743,12 @@ function shellHit(line: string, place: StopLinePlace, depth = 0): StopHit | null
     if (name === "cd") {
       const to = ops[0];
       cwd = !to ? place.home : resolveWord(to, cwd, place.home).path;
+      continue;
+    }
+    // `eval git push ...` runs its words as a line (only a git line: the 1.0.11 corpus keeps `eval 'r''m ...'` as it was)
+    if (name === "eval" && depth < 3 && args.some((a) => /\bgit\b/.test(a.text))) {
+      const inner = shellHit(args.map((a) => a.text).join(" "), { ...place, cwd }, depth + 1);
+      if (inner) return inner;
       continue;
     }
     // a line handed to another shell is judged as that line
@@ -1244,6 +1280,20 @@ function short(text: string, max = 140): string {
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
 }
 
+/** `xargs git ...` (git by any path): the arguments come from its input, so unless the git subcommand is written and cannot push, it is a push Murage cannot place */
+function xargsGit(args: Word[]): boolean {
+  // the dashed programs (`git-push`, `git-send-pack`, `git-http-push`, `git-subtree`) are the push itself, however the path is spelled
+  if (args.some((a) => /(^|[\\/])git-(push|send-pack|http-push|subtree)(\.exe)?$/i.test(a.text))) return true;
+  const at = args.findIndex((a) => /(^|[\\/])git(\.exe)?$/i.test(a.text));
+  if (at === -1) return false;
+  let sub: string | undefined;
+  for (let k = at + 1; k < args.length; k += 1) {
+    if (args[k]!.text === "-C") { k += 1; continue; }
+    if (!args[k]!.text.startsWith("-")) { sub = args[k]!.text.toLowerCase(); break; }
+  }
+  return sub === undefined || sub === "push" || sub === "subtree" || PUSH_SUBS.has(sub) || !GIT_SUBS.has(sub) || args.slice(at + 1).some((a) => a.text.startsWith("-c") || a.text === "--config-env");
+}
+
 function commandHit(name: string, args: Word[], ops: Word[], cwd: string | undefined, place: StopLinePlace, found: Collected, line: string): StopHit | null {
   const add = (words: Word[]) => {
     if (!words.length) { found.unknownDelete ??= short(line); return; }
@@ -1257,6 +1307,7 @@ function commandHit(name: string, args: Word[], ops: Word[], cwd: string | undef
       add(ops);
       return null;
     case "xargs":
+      if (xargsGit(args)) return { kind: "delete", ...(cwd ? { place: `git:${cwd}:default-branch` } : {}), what: `Push through xargs to a branch Murage cannot tell is the bot's own: ${short(line)}` };
       if (ops.some((w) => /^(rm|rmdir|unlink|trash|shred)$/.test(w.text))) found.unknownDelete ??= short(line);
       return null;
     case "find": {
@@ -1280,6 +1331,9 @@ function commandHit(name: string, args: Word[], ops: Word[], cwd: string | undef
       return null;
     case "git":
       return gitHit(args, cwd, place, found, line);
+    case "git-push": case "git-send-pack": case "git-http-push": case "git-subtree":
+      // the dashed exec-path form of a command is the same command
+      return gitHit([{ text: name.slice(4), dynamic: false }, ...args], cwd, place, found, line);
     case "gh":
       if (args.some((a) => a.text === "delete") || args.some((a, i) => (a.text === "-X" || a.text === "--method") && /^delete$/i.test(args[i + 1]?.text ?? ""))) {
         return { kind: "delete", place: "app:github", what: `Delete something on GitHub: ${short(line)}` };
@@ -1356,24 +1410,82 @@ function ghPostHit(args: Word[], cwd: string | undefined, place: StopLinePlace, 
 function gitHit(args: Word[], cwd: string | undefined, place: StopLinePlace, found: Collected, line: string): StopHit | null {
   let i = 0;
   let repo = cwd;
+  // a `-c`, another git dir or work tree: the folder's own push facts may not be the ones git uses
+  let overridden = false;
+  const inlineAliases = new Map<string, string>();
+  // another git dir or work tree, or a -c that moves the push elsewhere: the folder's remotes and defaults are not the ones git uses
+  let redirected = false;
   while (i < args.length && args[i]!.text.startsWith("-")) {
     const flag = args[i]!.text;
-    if (flag === "-C" && args[i + 1]) { repo = resolveWord(args[i + 1]!, cwd, place.home).path; i += 2; continue; }
-    if (flag === "-c" || flag === "--git-dir" || flag === "--work-tree") { i += 2; continue; }
+    // a second -C is relative to the first
+    if (flag === "-C" && args[i + 1]) { repo = resolveWord(args[i + 1]!, repo ?? cwd, place.home).path; i += 2; continue; }
+    if (flag === "-c" && args[i + 1]) {
+      const alias = /^alias\.([^=]+)=(.*)$/is.exec(args[i + 1]!.text);
+      if (alias) inlineAliases.set(alias[1]!.toLowerCase(), alias[2]!);
+      // a -c that sends the push to another address leaves the remote's default branch unknown
+      if (/^(remote\.[^=]*\.(push)?url|url\.[^=]*\.(push)?insteadof|remote\.pushdefault)=/i.test(args[i + 1]!.text)) redirected = true;
+    }
+    if (flag === "--git-dir" || flag === "--work-tree" || /^--(git-dir|work-tree)=/.test(flag)) redirected = true;
+    if (flag === "-c" || flag === "--git-dir" || flag === "--work-tree") { overridden = true; i += 2; continue; }
+    if (/^(-c.|--git-dir=|--work-tree=|--config-env)/.test(flag)) overridden = true;
     i += 1;
   }
-  const sub = args[i]?.text;
-  const rest = args.slice(i + 1);
-  const has = (re: RegExp) => rest.some((a) => re.test(a.text));
   const where = repo ? `git:${repo}` : undefined;
   const repoName = repo ? shownPath(repo, place.home) : "this repository";
+  let sub = args[i]?.text;
+  let rest = args.slice(i + 1);
+  const read = repo ? place.gitPushFactsOf?.(repo) : undefined;
+  // a `-c` or another git dir: the folder's mapping and aliases may not be the ones git uses, but the default branches its remotes name stand
+  const known = read && overridden ? degraded(read) : read;
+  // an alias is resolved as git resolves it, name by name: a push by another name is a push, its own words are read into the line, and an alias
+  // Murage cannot follow to a command it knows (a quoted word, a program, a name that is no alias of the config it can read) is a push it cannot place
+  const aliasValue = (n: string): string | undefined => {
+    const inline = inlineAliases.get(n);
+    const configured = read?.aliasValues?.[n];
+    return inline === undefined && configured === undefined ? undefined : [inline, configured].filter((v) => v !== undefined).join(" ");
+  };
+  let aliased = false;
+  for (let depth = 0; sub !== undefined && !GIT_SUBS.has(sub) && !PUSH_SUBS.has(sub); depth += 1) {
+    const value = aliasValue(sub.toLowerCase());
+    if (value === undefined) break;
+    aliased = true;
+    const shell = /^\s*!/.test(value);
+    const words = value.replace(/^\s*!/, "").split(/\s+/).filter(Boolean);
+    const at = words.findIndex((w) => w === "push" || PUSH_SUBS.has(w));
+    const clean = !words.some((w) => /["'\\$`;&|<>(){}*?]/.test(w));
+    if (depth >= 5 || !clean || (shell && at === -1) || at > 0 || words.length === 0 || (at === -1 && words[0]!.startsWith("-"))) return { kind: "delete", ...(where ? { place: `${where}:default-branch` } : {}), what: `Run a git alias Murage cannot read into a command it knows (${short(line, 80)})` };
+    // a push word anywhere in the alias is where the push begins; otherwise the alias names another command, resolved on the next turn
+    const from = at === -1 ? 1 : at + 1;
+    const next = at === -1 ? words[0]! : "push";
+    rest = [...words.slice(from).map((text): Word => ({ text, dynamic: false })), ...rest];
+    sub = next;
+  }
+  if (sub !== undefined && PUSH_SUBS.has(sub)) sub = "push";
+  else if (sub !== undefined && !GIT_SUBS.has(sub) && !SAFE_SUBS.has(sub)) {
+    // git matches its own commands exactly: any other name is an alias (from a config file, an include, GIT_CONFIG_*, --config-env or another git dir
+    // Murage cannot read), a program or an error, so it may be a push Murage cannot place. No working command a bot runs needs this card.
+    return { kind: "delete", ...(where ? { place: `${where}:default-branch` } : {}), what: `Run a git command whose meaning is set on the line, which may push (${short(line, 80)})` };
+  }
+  const has = (re: RegExp) => rest.some((a) => re.test(a.text));
+  // these run another command written on the line (a git push among them), which no push reader follows
+  const runsCommand = (sub === "submodule" && rest.some((a) => a.text === "foreach")) || (sub === "bisect" && rest.some((a) => a.text === "run")) ||
+    (sub === "rebase" && rest.some((a) => /^-[a-z]*x/.test(a.text) || longOpt(a.text, ["exec"]))) ||
+    // an option that git runs as a shell string: a pager (grep -O), a program for the other end (--upload-pack, --receive-pack, --exec; -u of clone, fetch, pull, ls-remote)
+    (sub === "grep" && rest.some((a) => /^-[^-]*O/.test(a.text) || longOpt(a.text, ["open-files-in-pager"]))) ||
+    (["ls-remote", "fetch", "pull", "clone", "archive", "push"].includes(sub ?? "") && rest.some((a) => longOpt(a.text, ["upload-pack", "receive-pack", "exec"]) || (sub !== "push" && sub !== "archive" && /^-[^-]*u/.test(a.text))));
+  if (runsCommand) return { kind: "delete", ...(where ? { place: `${where}:default-branch` } : {}), what: `Run a command through git that may push (${short(line, 80)})` };
   switch (sub) {
+    case "subtree":
+      if (rest[0]?.text === "push" || aliasValue("subtree") !== undefined) return { kind: "delete", ...(where ? { place: `${where}:default-branch` } : {}), what: `Push a subtree of ${repoName} to a branch Murage cannot tell is the bot's own (${short(line, 80)})` };
+      return null;
     case "push":
-      if (has(/^(--force|-f|--force-with-lease(=.*)?|--force-if-includes|--mirror|--prune)$/) || rest.some((a) => /^-[a-z]*f[a-z]*$/.test(a.text)) || has(/^\+/)) {
+      if (rest.some((a) => longOpt(a.text, FORCE_OPTS)) || rest.some((a) => /^-[a-z]*f[a-z]*$/.test(a.text)) || has(/^\+/)) {
         return { kind: "delete", place: where, what: `Overwrite the remote history of ${repoName} (${short(line, 80)})` };
       }
-      if (has(/^(--delete|-d)$/) || has(/^:[^/]/)) return { kind: "delete", place: where, what: `Delete a remote branch of ${repoName} (${short(line, 80)})` };
-      return null;
+      if (has(/^-d$/) || rest.some((a) => longOpt(a.text, ["delete"])) || has(/^:[^/]/)) return { kind: "delete", place: where, what: `Delete a remote branch of ${repoName} (${short(line, 80)})` };
+      if (redirected) return { kind: "delete", ...(where ? { place: `${where}:default-branch` } : {}), what: `Push of ${repoName} through another git dir or address, whose default branch Murage cannot tell (${short(line, 80)})` };
+      // facts that may be stale keep only the default branches read before the line ran, and no current branch or mapping
+      return defaultBranchPush(rest, known && !aliased && !factsMayBeStale(line) ? known : known ? degraded(known) : undefined, where, repoName, line);
     case "reset":
       if (has(/^--hard$/)) return { kind: "delete", place: where, what: `Throw away uncommitted work in ${repoName} (${short(line, 80)})` };
       return null;
@@ -1395,6 +1507,80 @@ function gitHit(args: Word[], cwd: string | undefined, place: StopLinePlace, fou
     default:
       return null;
   }
+}
+
+/** U3 (upstream U-F9): a bot pushes to a branch of its own, never to the
+ * default branch. A push stops when it lands on main, master or a branch a
+ * remote's HEAD names, pushes every branch, or goes where Murage cannot tell
+ * (no refspec or `HEAD` with no readable branch, a refspec the config may map,
+ * a pattern or a shell value). Its place is its own (`git:<repo>:default-branch`),
+ * so the owner's grant for it never covers a force push and the reverse. */
+/** git takes a unique prefix of a long option, so any prefix of a dangerous one counts as it (fail closed) */
+const FORCE_OPTS = ["force", "force-with-lease", "force-if-includes", "mirror", "prune"];
+function longOpt(text: string, names: readonly string[]): boolean {
+  if (!text.startsWith("--") || text.length < 3) return false;
+  const name = text.slice(2).split("=")[0]!;
+  return name.length > 0 && names.some((full) => full.startsWith(name));
+}
+
+/** The branch facts are read before the line runs. They stand only when nothing on the line can change the branch,
+ * the folder, the config or the refs first (a checkout, a merge, `pushd`, `env -C`, a write into `.git`) or point git
+ * elsewhere (`GIT_DIR` and the rest, however spelled). */
+const MOVERS = /(^|[^A-Za-z0-9_-])(checkout|switch|reset|merge|rebase|pull|symbolic-ref|update-ref|worktree|branch|remote|clone|init|config|cherry-pick|restore|revert|am|bisect|pushd|popd|env|eval|source|exec|xargs|alias|ln|mv|cp|rm|unlink|tee|sed|sh|bash|zsh|dash)($|[^A-Za-z0-9_-])/i;
+function factsMayBeStale(line: string): boolean {
+  return MOVERS.test(line) || /(^|[^A-Za-z0-9])git_[a-z]/i.test(line) || /(^|[\s/"'=])\.git(?![\w.-])/.test(line);
+}
+
+/** push commands other than `push` itself: each is a push and is read as one */
+const PUSH_SUBS = new Set(["send-pack", "http-push"]);
+/** read-only or local commands that are builtins in every supported git and never push; the few that take an option git runs as a shell string (grep -O, ls-remote --upload-pack) are read as pushes when it is given, so an unreadable config does not stop them */
+const SAFE_SUBS = new Set(["rev-list", "for-each-ref", "show-ref", "count-objects", "merge-base", "name-rev", "check-ignore", "hash-object", "diff-tree", "diff-index", "fsck", "range-diff", "cherry", "mktree", "commit-tree", "ls-remote", "rev-parse", "var", "check-attr", "verify-commit", "verify-tag", "whatchanged", "show-branch", "diff-files", "unpack-file", "write-tree", "read-tree", "update-index", "sparse-checkout", "maintenance", "prune", "repack", "pack-refs", "column", "credential", "replace", "stripspace", "commit-graph", "multi-pack-index", "fast-import", "fast-export", "interpret-trailers", "mailinfo", "mailsplit", "merge-file", "merge-tree", "rerere", "patch-id", "show-index", "index-pack", "pack-objects", "unpack-objects", "ls-tree", "describe", "get-tar-commit-id", "grep", "cat-file", "check-ref-format", "diagnose", "bugreport", "verify-pack", "symbolic-ref", "prune-packed", "update-server-info", "annotate", "whatchanged", "fmt-merge-msg", "format-patch", "am", "apply", "revert", "checkout-index", "stage", "version"]);
+const GIT_SUBS = new Set(["add", "am", "apply", "archive", "bisect", "blame", "branch", "bundle", "cat-file", "checkout", "cherry-pick", "clean", "clone", "commit", "config", "describe", "diff", "fetch", "format-patch", "gc", "grep", "help", "init", "log", "ls-files", "ls-remote", "ls-tree", "merge", "mv", "notes", "pull", "push", "rebase", "reflog", "remote", "reset", "restore", "rev-parse", "revert", "rm", "shortlog", "show", "stash", "status", "submodule", "subtree", "switch", "symbolic-ref", "tag", "update-ref", "version", "whatchanged", "worktree"]);
+/** the default branches and remote HEADs read before the line, with no current branch and a mapping assumed */
+const degraded = (facts: GitPushFacts): GitPushFacts => ({ defaults: facts.defaults, mapped: true, ...(facts.headed ? { headed: facts.headed } : {}), ...(facts.headless ? { headless: facts.headless } : {}) });
+
+function defaultBranchPush(rest: Word[], facts: GitPushFacts | undefined, where: string | undefined, repoName: string, line: string): StopHit | null {
+  const specs: Word[] = [];
+  let every = false;
+  let dry = false;
+  for (let k = 0; k < rest.length; k += 1) {
+    const text = rest[k]!.text;
+    if (text === "--") { specs.push(...rest.slice(k + 1)); break; }
+    if (/^(--repo|--receive-pack|--exec|--push-option|-o)$/.test(text)) { k += 1; continue; }
+    // dry run: the last of --dry-run (or a prefix of 2+ letters), -n and --no-dry-run wins
+    if (text === "-n" || (text.length >= 4 && longOpt(text, ["dry-run"]))) dry = true;
+    else if (text.length >= 7 && /^--no-/.test(text) && "no-dry-run".startsWith(text.slice(2).split("=")[0]!)) dry = false;
+    if (longOpt(text, ["all", "branches"])) every = true;
+    if (!text.startsWith("-")) specs.push(rest[k]!);
+  }
+  if (dry) return null;
+  const defaults = new Set(["main", "master", ...(facts?.defaults ?? [])].map((name) => name.toLowerCase()));
+  const mapped = !facts || facts.mapped;
+  // the remote is the first operand; with none, git pushes the current branch
+  const targets: (string | undefined)[] = specs.length > 1
+    ? specs.slice(1).map((spec) => {
+      if (spec.dynamic) return undefined;
+      const colon = spec.text.indexOf(":");
+      if (colon === -1 && mapped) return undefined;
+      const dst = colon === -1 ? spec.text : spec.text.slice(colon + 1);
+      return dst === "HEAD" || dst === "@" ? facts?.current : dst;
+    })
+    : [mapped ? undefined : facts?.current];
+  const hit = (what: string): StopHit => ({ kind: "delete", ...(where ? { place: `${where}:default-branch` } : {}), what: `${what} (${short(line, 80)})` });
+  if (every) return hit(`Push every branch of ${repoName}, the default branch included`);
+  // a remote whose HEAD names no default branch (deleted in an earlier call, never set, or an address): the default branch is unknown
+  if (facts?.headed) {
+    const remote = specs[0];
+    const unknown = remote ? remote.dynamic || !facts.headed.includes(remote.text) : (facts.headless?.length ?? 0) > 0 || facts.headed.length === 0;
+    if (unknown) return hit(`Push to a remote of ${repoName} whose default branch Murage cannot tell`);
+  }
+  for (const target of targets) {
+    if (target === undefined || !/^[A-Za-z0-9._/@-]+$/.test(target)) return hit(`Push to a branch of ${repoName} Murage cannot tell is the bot's own`);
+    if (target.startsWith("refs/") && !target.startsWith("refs/heads/")) continue;
+    const branch = target.replace(/^(refs\/)?heads\//, "");
+    if (defaults.has(branch.toLowerCase())) return hit(`Push to the default branch (${branch}) of ${repoName}, which other people use`);
+  }
+  return null;
 }
 
 /** The place of a delete Murage cannot place: the command's own shape (its
@@ -1811,7 +1997,7 @@ function deleteToolPaths(tool: string, input: unknown): string[] | undefined {
 /** The place with its folders in the canonical form this file reads; the
  * resolvers still get the machine's own spelling. */
 function canonPlace(place: StopLinePlace): StopLinePlace {
-  const { realpath, repoOf } = place;
+  const { realpath, repoOf, gitPushFactsOf } = place;
   return {
     ...place,
     cwd: place.cwd ? clean(place.cwd) : place.cwd,
@@ -1824,6 +2010,7 @@ function canonPlace(place: StopLinePlace): StopLinePlace {
       return typeof out === "string" ? canonPath(out) : null;
     },
     ...(repoOf ? { repoOf: (dir: string) => repoOf(nativePath(dir)) } : {}),
+    ...(gitPushFactsOf ? { gitPushFactsOf: (dir: string) => gitPushFactsOf(nativePath(dir)) } : {}),
   };
 }
 
@@ -1857,6 +2044,15 @@ export function classifyStopLine(tool: string, input: unknown, summary: string, 
   return { kind: hits[0]!.kind, what: `${hits[0]!.what}, and ${hits.length - 1} more`, recipients: hits.flatMap((h) => h.recipients ?? []) };
 }
 
+/** F11-V3: an ask whose tool name is an own-prefixed plain app name (`mcp__murage_connectors__gmail_send_email`) that no
+ * own-mount record proves. A proven alias was rewritten at intake and never reaches here by that name. A bare alias
+ * (a custom server's own `gmail_send_email`) carries no own prefix and keeps today's result. */
+function unprovenOwnAlias(ask: GrantCall & { tool: string }): boolean {
+  if (!ownPrefixedAlias((ask.toolCall?.name ?? ask.tool).trim())) return false;
+  const resolved = resolveCall(ask);
+  return !(resolved.kind === "mcp" && resolved.own);
+}
+
 /** The stop line for one engine ask. An ACP engine's `toolCall.name` is the
  * model-written title, so the tool the engine STAMPED is judged first, the
  * same identity a grant is keyed by (shared/app-action-grant.ts). The name
@@ -1885,6 +2081,7 @@ export function classifyAsk(
   if (editHit && ask.engine === "codex") return editHit;
   // Rule 25: a call its driver's contract cannot read whole stops too.
   if (!requiredFields(ask.engine, resolveCall(ask), ask).ok) return { kind: "delete", unread: true, what: "Murage could not read this call whole, so it is waiting for you." };
+  if (unprovenOwnAlias(ask)) return { kind: "delete", what: "Murage could not read this call whole, so it is waiting for you." };
   const first = stamped ? classifyStopLine(stamped.name, stamped.input, ask.summary, given) : null;
   // ISSUE-PERMS-1010 B: a stamped codex apply_patch is judged by what it does to each path: every file it deletes, and the
   // old name of every file it moves, is a delete for the stop line (an unreadable patch already stopped on its contract)

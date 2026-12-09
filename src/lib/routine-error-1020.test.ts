@@ -17,7 +17,7 @@ const run = (error: string): RoutineRun => ({ id: "run-1", routineId: "r1", rout
   scheduledFor: at(7), status: "failed", manual: false, startedAt: at(7), finishedAt: at(7, 1), createdAt: at(7), error });
 const input = (runs: RoutineRun[]): NeedsLinesInput => ({ now: at(12), count: 0, rows: [], restore: [], reconnectApps: [], handoffs: [],
   routines: [{ id: "r1" }], runs, bots: [], botNames: { nova: "Nova" } });
-const PLAIN = "Murage couldn't start this reply. Send it again.";
+const PLAIN = "Murage couldn't start this reply because its delete protection could not be set up.";
 
 describe("1.0.20: a routine run that failed on 1.0.19 with a delete-check code", () => {
   it("reads as the plain Murage line in Today's Needs you block and in Done today, never the raw code", () => {

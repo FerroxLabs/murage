@@ -81,7 +81,9 @@ it.each(cases)("$driver.driverKind renders the mounted MCP names in lead/member/
       for (const tool of [...text.matchAll(/\{\{murage-tool:[^:}]+:([a-z_]+)\}\}/g)].map(match => match[1]).concat(integrations.memory ? ["memory_search"] : [])) {
         expect(await murageToolList(tool.startsWith("memory_") ? "memory" : "agents", index === 0 ? "lead" : index === 1 || index === 4 ? "member" : "")).toContain(tool);
         const server = tool.startsWith("memory_") ? mounts.memory : mounts.agents;
-        const expected = driver === ClaudeDriver || driver === CodexDriver ? `mcp__${server}__${tool}`
+        // q1024-toolaudit: Codex writes the server as its namespace with `-` as `_` (real codex 0.167: mcp__murage-memory answers
+        // "unsupported call"), so the Codex prompt names mcp__murage_memory__memory_search; this row pinned the hyphen spelling.
+        const expected = driver === ClaudeDriver ? `mcp__${server}__${tool}` : driver === CodexDriver ? `mcp__${server!.replace(/-/g, "_")}__${tool}`
           : driver === PiDriver ? `${server}_${tool}`.replace(/-/g,"_") : `the tool "${tool}" on MCP server "${server}"`;
         expect(shown).toContain(JSON.stringify(expected).slice(1, -1));
       }
@@ -194,7 +196,9 @@ it.each(cases.slice(0, 3))("$driver.driverKind says thread recall once, only for
     return JSON.stringify(rows.map(row => ({ prompt: row.prompt, systemPrompt: row.systemPrompt, calls: row.calls, message: row.message })));
   };
   try {
-    const say = JSON.stringify(THREAD_RECALL_LINE).slice(1, -1);
+    // q1024-toolaudit: Pi calls only the joined name (murage_memory_thread_search), so its line names that one
+    const line = driver === PiDriver ? THREAD_RECALL_LINE.replace("thread_search", "murage_memory_thread_search").replace("thread_read", "murage_memory_thread_read") : THREAD_RECALL_LINE;
+    const say = JSON.stringify(line).slice(1, -1);
     expect(await shownFor("tr-yes", { integrations: { memory }, threadRecall: true })).toContain(say);
     expect(await shownFor("tr-not-eligible", { integrations: { memory } })).not.toContain(say);
     expect(await shownFor("tr-no-mount", { integrations: {}, threadRecall: true })).not.toContain(say);

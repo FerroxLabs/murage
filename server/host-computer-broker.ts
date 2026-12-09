@@ -45,7 +45,7 @@ function currentAccept(): ((chunk: Uint8Array) => void) | undefined {
   return accounting && (chunk => accounting.accept(chunk));
 }
 
-/** One bot turn's driver connection. cua-driver 0.55.0 remembers which
+/** One bot turn's driver connection. cua-driver (0.55.0 and later) remembers which
  * windows were read (get_window_state) per MCP connection and refuses a pixel
  * click/type_text/press_key on a window this connection has not read, so a
  * turn's read and its next action must share one child. `key` names the bot,

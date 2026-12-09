@@ -13,6 +13,7 @@ import { assertFileWriteAdmission, isReadOnly } from "./read-only-start.ts";
 //
 // It lives in its own small file beside messages.db so the transcript
 // database and its backup shape are untouched.
+import { DEFAULT_BUSY_MS } from "./db-busy.ts";
 import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "./sqlite-open.ts";
@@ -181,7 +182,7 @@ export class SqliteReceiptStore {
     }
     const db = new DatabaseSync(this.file, { readOnly });
     try {
-      db.exec("PRAGMA busy_timeout=1000;");
+      db.exec(`PRAGMA busy_timeout=${DEFAULT_BUSY_MS};`);
       if (!readOnly) {
         db.exec(`CREATE TABLE IF NOT EXISTS connected_app_receipts (
           id INTEGER PRIMARY KEY AUTOINCREMENT, thread_id TEXT NOT NULL, bot_id TEXT NOT NULL, generation TEXT NOT NULL, classes TEXT NOT NULL, at INTEGER NOT NULL)`);

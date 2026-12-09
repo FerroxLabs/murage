@@ -41,6 +41,10 @@ export function releaseNotesProblems(text) {
   if (/composio/i.test(body)) problems.push('the word "Composio": say "connected apps"');
   if (/<\/?[a-z][^>]*>/i.test(body)) problems.push("HTML tags: the card shows plain text only");
   if (/[$€£]\s?\d|\bprice\b|\bpricing\b/i.test(body)) problems.push("price talk: the notes never mention prices");
+  // A headline is a heading, the summary line under the title, or a list item's bold lead; "At No limits" in a sentence is fine.
+  const lines = body.split("\n");
+  const headlines = [...lines.filter((line) => /^#+ |^\s*[-*] \*\*/.test(line)).map((line) => line.replace(/^(\s*[-*] \*\*[^*]*\*\*).*/, "$1")), /^# /.test(lines[0]) ? lines.slice(1).find((line) => line.trim()) ?? "" : ""];
+  if (headlines.some((line) => /no limits/i.test(line))) problems.push('"No limits" in a bold lead or heading: say what the bot does instead');
   return problems;
 }
 

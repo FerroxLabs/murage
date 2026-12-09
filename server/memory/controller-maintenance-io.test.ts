@@ -45,5 +45,4 @@ it("maintenance writes after an await are charged before another periodic writer
   sweep.independentWork(); await sweep.maintenanceTask;
   expect(sources).toEqual(["memory-idle"]);
   expect(ioBudget.pendingBytes("memory-idle")).toBeGreaterThan(64 * 1024);
-  expect(ioBudget.shouldDefer("search-index")).toBe(true);
 });

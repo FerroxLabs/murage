@@ -79,10 +79,13 @@ describe("E5/E6 Cloud window on real Electron", { skip }, () => {
       { chain: ["murage-home://home-b/api/files/att-1/download", "murage-home://home-a/api/files/att-1/download"], state: "cancelled", title: "", bytes: null });
   });
 
+  // Electron 45 never follows this redirect for a download: will-download gets only the first URL and no answer (empty MIME
+  // type), so the chain below ends at the file route. Unguarded, it got the save dialog options and failed after the dialog
+  // (n4:11597); it must be cancelled before any dialog, like the 43 chain [.../moved, .../app.bin] was.
   it("a redirect chain that starts at this home's file route and ends at an app file is cancelled", () => {
     const { chain, state, dialog, bytes } = run.redirectOut;
     assert.deepEqual({ chain, state, title: dialog.title, bytes },
-      { chain: ["murage-home://home-a/api/files/att-1/moved", "murage-home://home-a/app.bin"], state: "cancelled", title: "", bytes: null });
+      { chain: ["murage-home://home-a/api/files/att-1/moved"], state: "cancelled", title: "", bytes: null });
   });
 
   it("Electron delivers the page's notification check to the handler open() installed, from the owned window's top frame", () => {

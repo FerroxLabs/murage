@@ -44,6 +44,27 @@ export async function withRecallBudget<T>(work: Promise<T>, ms = RECALL_WAIT_MS)
   finally { if (timer) clearTimeout(timer); work.catch(() => {}); }
 }
 
+/** q1025-recall-owner (SIMPLIFY row 6, FABLE/OPUS 8f91efc996): a clock of recall's OWN elapsed work, charged by the same steps as
+ * withRecallBudget's wait (a step charges its length, however late it fires), started with the search. A hydration limit read on it ends
+ * before the turn's wait does, while a thread held by other work spends neither. It stops itself at `ms` charged or at the wall-clock
+ * ceiling (RECALL_WAIT_CEILING_FACTOR x `ms`), and the search stops it when it answers. */
+export function recallWorkClock(ms: number): { over(): boolean; stop(): void } {
+  const started = performance.now(), ceiling = ms * RECALL_WAIT_CEILING_FACTOR;
+  let charged = 0, done = false, timer: ReturnType<typeof setTimeout> | undefined;
+  const arm = () => {
+    timer = setTimeout(() => {
+      charged += RECALL_WAIT_STEP_MS;
+      if (charged > ms || performance.now() - started >= ceiling) done = true; else arm();
+    }, RECALL_WAIT_STEP_MS);
+    timer.unref?.();
+  };
+  arm();
+  return {
+    over: () => done || performance.now() - started >= ceiling,
+    stop: () => { if (timer) clearTimeout(timer); },
+  };
+}
+
 /** The last search's mode for a thread, for the `[memory] turn` line. */
 const modes = new Map<string, "lexical" | "hybrid">();
 export function noteRecallMode(threadId: string, mode: "lexical" | "hybrid"): void {

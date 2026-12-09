@@ -9,7 +9,9 @@ import { roomRequest } from "../room-requests.ts";
 import { executionStore, partitionOfScope } from "../execution-audience.ts";
 import { randomUUID, createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { database, transaction } from "../database.ts";
+import { database, isDatabaseBusy, transaction } from "../database.ts";
+import { claimMemoryJob, isStaleMemoryPublication, notifyOwnerSave, publishMemoryWork, redriveFailedMemoryJob } from "./jobs.ts";
+import { captureWork } from "./chunks.ts";
 import { redactSecretsInText } from "../redact.ts";
 import type { MemoryEvidenceHandle } from "../../shared/memory.ts";
 import { groundMemoryClaim, type TextOnlyExtractor } from "./extract.ts";
@@ -17,7 +19,7 @@ import { learningGate, recordDigest, sampleLearningFence, sourceDigest } from ".
 import { readMemoryLearning } from "./learning-policy.ts";
 import { activateGroundedMemory, holdMemoryCandidate, ownerLearningRefusal, invitedCanonRefusal, type MemoryClaimType } from "./automatic-learning.ts";
 import { evidenceEmailDerived, markRecordEmailDerived, recordEmailDerived } from "./email-derived.ts";
-import { turnEmailDerived, turnOutsideRead } from "../email/external-marks.ts";
+import { turnEmailDerived, turnOutsideRead, turnReadOutsideContent } from "../email/external-marks.ts";
 import { markRecordOutsideDerived } from "./outside-derived.ts";
 import { assertMemoryAccess, type MemoryAccess, type MemoryRoster } from "./policy.ts";
 import { enqueueProcedureCorrectionReview } from "./procedure-review.ts";
@@ -31,8 +33,11 @@ import { memoryState } from "./repository.ts";
 import { ownerNoteId, type LamDatePrecision } from "../../shared/learn-about-me/origin.ts";
 import type { LamProvider } from "../../shared/learn-about-me/parse.ts";
 import { memoryLookup } from "./deny-read.ts";
+import type { LineageReader } from "./lineage-types.ts";
+import { ownerDirectChat } from "./disclosures.ts";
 import { learningDeletionEpoch } from "./deny.ts";
 import { insertMemoryRecord } from "./record-write.ts";
+import { rememberedMomentsForRecord } from "./memory-moments.ts";
 
 const ownerTickets = new WeakSet<object>();
 /** Mint only after the HTTP desktop-authority check; not exposed as an agent tool. */
@@ -60,12 +65,13 @@ export function assertNotForgotten(db:DatabaseSync,id:string){
 }
 
 
-export function saveMemoryCandidate(text: string, evidence: MemoryEvidenceHandle[], key: string, access: MemoryAccess, claimType?: MemoryClaimType) {
-  return saveCandidate(text,evidence,key,access,claimType);
+/** `validTo` (PEERS 6, routes.ts untilAt) is the until of a bot save, written with the record so a crash never leaves it without its end. */
+export function saveMemoryCandidate(text: string, evidence: MemoryEvidenceHandle[], key: string, access: MemoryAccess, claimType?: MemoryClaimType, validTo: number | null = null) {
+  return saveCandidate(text,evidence,key,access,claimType,undefined,validTo);
 }
 
 /** This authority is available only to a live, server-issued close lesson. */
-export function saveProjectCloseLesson(text: string, evidence: MemoryEvidenceHandle[], key: string, access: MemoryAccess, requestId: string) {
+export function saveProjectCloseLesson(text: string, evidence: MemoryEvidenceHandle[], key: string, access: MemoryAccess, requestId: string, validTo: number | null = null) {
   // The same capture fence every other save runs first (lane D).
   assertMemoryCaptureComplete(evidence,access);
   const db = database();
@@ -81,13 +87,13 @@ export function saveProjectCloseLesson(text: string, evidence: MemoryEvidenceHan
     if (source?.kind !== 'room' || source.owner_key !== request.groupId) throw new Error('MEMORY_PROJECT_EVIDENCE_REQUIRED');
   }
   const lessonKey = createHash('sha256').update(JSON.stringify([request.id,access.botId,key])).digest('hex');
-  return saveCandidate(text,evidence,lessonKey,access,undefined,String(scope.id));
+  return saveCandidate(text,evidence,lessonKey,access,undefined,String(scope.id),validTo);
 }
-function saveCandidate(text: string, evidence: MemoryEvidenceHandle[], key: string, access: MemoryAccess, claimType?: MemoryClaimType, candidateScope?: string) {
+function saveCandidate(text: string, evidence: MemoryEvidenceHandle[], key: string, access: MemoryAccess, claimType?: MemoryClaimType, candidateScope?: string, validTo: number | null = null) {
   assertMemoryAccess(access);
   if (!text.trim() || text.length > 4096 || !evidence.length || evidence.length > 20 || !/^[\w-]{1,160}$/.test(key)) throw new Error("INVALID_MEMORY_CANDIDATE");
   return transaction(db => {
-    assertEvidenceAllowed(db,evidence);
+    assertEvidenceAllowed(db,evidence,access);
     const scopes = new Set<string>();
     for (const handle of evidence) {
       const source = db.prepare("SELECT s.scope_id,s.state,s.revision,s.kind,s.outcome,v.payload FROM memory_sources s JOIN memory_source_versions v ON v.source_id=s.id AND v.revision=? WHERE s.id=?").get(handle.revision,handle.sourceId);
@@ -113,7 +119,7 @@ function saveCandidate(text: string, evidence: MemoryEvidenceHandle[], key: stri
     // NOLIMITS v1 F2 (r4 O4): saved on a marked turn at any level: the outside origin is bound to the record id (data only; kept
     // in the outside store, so it never moves the learning fence)
     if (frozenMemoryWriteOrigin()?.outside ?? (turnOutsideRead(access.threadId) !== null)) markRecordOutsideDerived(db,id,String(scope));
-    insertMemoryRecord(db,{id,version:1,scopeId:String(scope),kind:"fact",text:safeText,assertion:"assistant-inference",state:"candidate",validFrom:Date.now(),createdAt:Date.now()});
+    insertMemoryRecord(db,{id,version:1,scopeId:String(scope),kind:"fact",text:safeText,assertion:"assistant-inference",state:"candidate",validFrom:Date.now(),validTo,createdAt:Date.now()});
     for (const h of evidence) { db.prepare("INSERT INTO memory_evidence VALUES(?,1,?,?,?,?)").run(id,h.sourceId,h.revision,h.startByte,h.endByte); inheritEdge(db,{kind:"record",id,version:1},{kind:"source",id:h.sourceId}); }
     // bot email (5.4): a memory saved during a marked turn (it read outside mail or carried a marked row), or quoting a marked row,
     // carries the external-mail origin: held for the owner (automatic-learning.ts) and fenced wherever it is shown later
@@ -123,49 +129,96 @@ function saveCandidate(text: string, evidence: MemoryEvidenceHandle[], key: stri
   });
 }
 
-/** Only jobs which can still complete warrant a retry. */
+/** MEMSAVE-1024: the most 64 KiB capture slices one save drives for all the sources it cites together, and the wall time it may
+ * spend on them in all, lock waits included. */
+export const SAVE_CAPTURE_SLICES=32, SAVE_CAPTURE_MS=250;
+/** MEMSAVE-1024 (field 1.0.23: "Source capture is still pending. Try saving this memory again after capture finishes." for as long
+ * as the background budget kept the capture worker out, BG_DEFERRED): a save never waits on the background queue. The capture of a
+ * cited source is the worker's own cheap, synchronous step (chunks.ts captureWork, no model), so the save runs it here, for exactly
+ * the sources it cites, claimed by job id through the same durable lease and publish fence the worker uses. A job that backed off
+ * or that the worker leased and has not published is taken over (the generation moves, so a late publication is fenced as stale).
+ * Bounded: every slice started is counted (the one that completes a job too), and every lock wait is given only the time that is
+ * left, never the handle's own second. Whatever is still open after it does not refuse the save (see assertMemoryCaptureComplete). */
+function captureCitedSourcesNow(jobIds:readonly string[]){
+ const owner=`save-${randomUUID()}`,start=performance.now();
+ const left=()=>Math.max(0,Math.floor(SAVE_CAPTURE_MS-(performance.now()-start)));
+ let slices=0;
+ for(const jobId of jobIds){
+  while(slices<SAVE_CAPTURE_SLICES&&left()>0){
+   slices++;
+   try{
+    transaction(db=>db.prepare("UPDATE memory_jobs SET retry_at=0,lease_until=0 WHERE id=? AND stage='capture' AND status IN ('pending','partial','deferred','leased')").run(jobId),{op:"save-capture",busyMs:left()});
+    const work=claimMemoryJob(owner,Date.now(),undefined,{jobId,busyMs:left()});
+    if(!work)break;
+    const result=captureWork(work);
+    publishMemoryWork(work,owner,result,Date.now(),{busyMs:left()});
+    if(result.status==="complete")break;
+   }catch(error){
+    // "not now" (a held write lock, a source that moved under the claim): the save goes on, the worker finishes this capture later
+    if(isDatabaseBusy(error)||isStaleMemoryPublication(error))break;
+    throw error;
+   }
+  }
+ }
+}
+/** A cited source whose capture can no longer complete is refused (400); on the owner's own save, only once the redrive would not revive it. A capture that is only waiting never refuses the save
+ * (MEMSAVE-1024, owner turns are never held): it is run now, and if it still could not finish inside the bound the save goes on
+ * with the evidence already linked to the source; the worker completes that capture when it next runs. */
 export function assertMemoryCaptureComplete(evidence:ReadonlyArray<{sourceId:string;revision:number}>,access:MemoryAccess){
- const db=database();
+ const db=database(),open:string[]=[];
  for(const h of evidence){
   const source=db.prepare("SELECT scope_id FROM memory_sources WHERE id=? AND revision=? AND state='active'").get(h.sourceId,h.revision);
   if(!source)continue;
   assertMemoryAccess(access,String(source.scope_id));
-  const jobs=db.prepare("SELECT status FROM memory_jobs WHERE source_id=? AND source_revision=? AND stage='capture'").all(h.sourceId,h.revision);
+  const jobs=db.prepare("SELECT id,status FROM memory_jobs WHERE source_id=? AND source_revision=? AND stage='capture'").all(h.sourceId,h.revision);
   if(jobs.some(j=>j.status==="complete"))continue;
-  if(jobs.some(j=>["pending","leased","partial","deferred"].includes(String(j.status))))throw Object.assign(new Error("Source capture is still pending. Try saving this memory again after capture finishes."),{status:409});
-  throw Object.assign(new Error("This source cannot be used because its capture did not complete."),{status:400});
+  // c13: on the owner's own save a capture that failed for a cause the redrive revives is put back and waited on as one still waiting
+  const waiting=jobs.filter(j=>["pending","leased","partial","deferred"].includes(String(j.status))||j.status==="failed"&&ownerTurnEvidence(access)&&redriveFailedMemoryJob(String(j.id)));
+  if(!waiting.length)throw Object.assign(new Error("This source cannot be used because its capture did not complete."),{status:400});
+  for(const j of waiting)open.push(String(j.id));
  }
+ if(open.length)captureCitedSourcesNow(open);
 }
 
 /** S4 supplies a verifier-issued service claim. Callers without a live service
  * request retain the automatic-learning BASE path and cannot activate a held
  * candidate by inventing an owner turn. */
-export async function saveGroundedMemory(text:string,evidence:MemoryEvidenceHandle[],key:string,access:MemoryAccess,claimType:MemoryClaimType|undefined,extractor:TextOnlyExtractor|null,ownerInvitation?:MemoryEvidenceHandle,options:{budgetGate?:(scopeId:string)=>boolean;authority?:ServiceAuthority}={}) {
-  if (!options.authority) return saveGroundedMemoryBase(text,evidence,key,access,claimType,extractor,ownerInvitation,options);
+export async function saveGroundedMemory(text:string,evidence:MemoryEvidenceHandle[],key:string,access:MemoryAccess,claimType:MemoryClaimType|undefined,extractor:TextOnlyExtractor|null,ownerInvitation?:MemoryEvidenceHandle,options:{budgetGate?:(scopeId:string)=>boolean;authority?:ServiceAuthority;validTo?:number|null}={}) {
+  if (!options.authority) return rememberedChip(await saveGroundedMemoryBase(text,evidence,key,access,claimType,extractor,ownerInvitation,options));
   if(ownerInvitation&&claimType!=="character-canon")throw Object.assign(new Error("Owner invitations can only support character canon."),{status:400});
   const cited=ownerInvitation?[...evidence,ownerInvitation]:evidence;
   assertMemoryCaptureComplete(cited,access);
-  const id=saveMemoryCandidate(text,cited,key,access);
+  const id=saveMemoryCandidate(text,cited,key,access,undefined,options.validTo??null);
+  if(ownerTurnActivates(id,access))return rememberedChip(id);
   const request=openMemoryRequest(options.authority,access,id,1);
   if(request.baseBranch && request.outcome.kind==='card') {
-    await saveGroundedMemoryBase(text,evidence,key,access,claimType,extractor,ownerInvitation,options);
+    // the capture fence above was this save's one capture step (no await lies between it and the base path's own start): not run twice
+    await saveGroundedMemoryBase(text,evidence,key,access,claimType,extractor,ownerInvitation,{budgetGate:options.budgetGate,captureFenced:true,validTo:options.validTo??null});
     if(database().prepare("SELECT state FROM memory_records WHERE id=? AND version=1").get(id)?.state==='candidate') presentMemoryRequest(request,request.outcome.ref,access,id,1);
   } else finishMemoryRequest(request,access,id,1);
+  return rememberedChip(id);
+}
+/** q1024-memhonest (PEERS 1): a save that went active now shows the Remembered chip with Undo (memory-moments.ts). */
+function rememberedChip(id:string):string{
+  try{rememberedMomentsForRecord(database(),id);}catch{/* the chip is optional; the memory is already stored */}
   return id;
 }
 
 /** Ground through the configured isolated text-only evaluator. The durable
  * candidate exists before optional synthesis; a changed audience/source/config
  * fences activation, while unavailable synthesis remains honestly provisional. */
-async function saveGroundedMemoryBase(text:string,evidence:MemoryEvidenceHandle[],key:string,access:MemoryAccess,claimType:MemoryClaimType|undefined,extractor:TextOnlyExtractor|null,ownerInvitation?:MemoryEvidenceHandle,options:{budgetGate?:(scopeId:string)=>boolean}={}){
+async function saveGroundedMemoryBase(text:string,evidence:MemoryEvidenceHandle[],key:string,access:MemoryAccess,claimType:MemoryClaimType|undefined,extractor:TextOnlyExtractor|null,ownerInvitation?:MemoryEvidenceHandle,options:{budgetGate?:(scopeId:string)=>boolean;/** The caller (saveGroundedMemory) already ran the capture fence for this same save. */captureFenced?:boolean;validTo?:number|null}={}){
   if(ownerInvitation&&claimType!=="character-canon")throw Object.assign(new Error("Owner invitations can only support character canon."),{status:400});
   assertMemoryAccess(access);
   const cited=ownerInvitation?[...evidence,ownerInvitation]:evidence;
-  assertMemoryCaptureComplete(cited,access);
-  const id=saveMemoryCandidate(text,cited,key,access);
+  if(!options.captureFenced)assertMemoryCaptureComplete(cited,access);
+  const id=saveMemoryCandidate(text,cited,key,access,undefined,options.validTo??null);
   // an external-mail memory is already held for the owner (saveCandidate): no grounding, no other reason in its place
   if(recordEmailDerived(database(),id,1))return id;
-  if(!claimType||database().prepare("SELECT state FROM memory_records WHERE id=? AND version=1").get(id)?.state==="active")return id;
+  // q1024-memhonest (GAPCHECK 8b, PEERS 1): a save with no classification is read as the owner's statement. That is a hint, never authority:
+  // it becomes active only on the owner's exact quoted words under the owner's learning policy (activateGroundedMemory), else it waits.
+  claimType??="owner-statement";
+  if(database().prepare("SELECT state FROM memory_records WHERE id=? AND version=1").get(id)?.state==="active")return id;
   const db=database(),learningRevision=readMemoryLearning(db).revision;
   // sampled before the evidence words are read: the support check below is dropped unsent if a Forget, delete or edit commits before
   // its send (memory/learning-send.ts)
@@ -192,7 +245,7 @@ async function saveGroundedMemoryBase(text:string,evidence:MemoryEvidenceHandle[
   const support=needsGrounding?await groundMemoryClaim({text,quote,claimType,speaker:String(source.speaker),outcome:String(source.outcome),ownerInvitation:invitation},extractor,new AbortController().signal,undefined,learningGate("grounding",fenceAt,{records:[{id,version:1,digest:recordDigest(db,id,1)}],sources:[{id:String(source.id),revision:Number(source.revision),digest:sourceDigest(db,String(source.id),Number(source.revision))},...(ownerInvitation?[{id:ownerInvitation.sourceId,revision:ownerInvitation.revision,digest:sourceDigest(db,ownerInvitation.sourceId,ownerInvitation.revision)}]:[])]})):undefined;
   return transaction(()=>{
     if(learningDeletionEpoch(db)!==deletionAt)throw new Error("MEMORY_CONSOLIDATION_REVOKED");
-    assertMemoryAccess(access,String(source.scope_id));assertEvidenceCurrent(db,id,1);
+    assertMemoryAccess(access,String(source.scope_id));assertEvidenceCurrent(db,id,1,access);
     if(readMemoryLearning(db).revision!==learningRevision)throw new Error("MEMORY_CONSOLIDATION_REVOKED");
     if(ownerInvitation){
       const current=db.prepare("SELECT 1 FROM memory_sources WHERE id=? AND revision=? AND state='active' AND speaker='owner'").get(ownerInvitation.sourceId,ownerInvitation.revision);
@@ -200,7 +253,9 @@ async function saveGroundedMemoryBase(text:string,evidence:MemoryEvidenceHandle[
     }
     const activated=activateGroundedMemory(db,id,claimType,support?{...support,ownerInvitation:invitation,ownerInvitationSourceId:ownerInvitation?.sourceId}:undefined,{botId:access.botId,connection:extractor?.learningConnection,reviewOnly:needsGrounding&&extractor?.reviewOnly});
     if(activated&&ownerInvitation){db.prepare("INSERT OR IGNORE INTO memory_evidence VALUES(?,1,?,?,?,?)").run(id,ownerInvitation.sourceId,ownerInvitation.revision,ownerInvitation.startByte,ownerInvitation.endByte);inheritEdge(db,{kind:"record",id,version:1},{kind:"source",id:ownerInvitation.sourceId});}
-    if(!activated&&support&&!db.prepare("SELECT 1 FROM memory_record_details WHERE record_id=? AND confidence_basis IS NOT NULL").get(id))db.prepare("UPDATE memory_record_details SET confidence_basis=? WHERE record_id=? AND record_version=1 AND claim_status='provisional'").run(support.reason,id);
+    // q1024-memhonest (GAPCHECK 8b): a paraphrase no check confirmed waits as "not the owner's exact words", so the bot is told how to save it now
+    const reason=!support?"":!support.supported&&support.reason!=="unsupported-claim"&&claimType!=="character-canon"?"paraphrase":support.reason;
+    if(!activated&&support&&!db.prepare("SELECT 1 FROM memory_record_details WHERE record_id=? AND confidence_basis IS NOT NULL").get(id))db.prepare("UPDATE memory_record_details SET confidence_basis=? WHERE record_id=? AND record_version=1 AND claim_status='provisional'").run(reason,id);
     return id;
   });
 }
@@ -236,19 +291,72 @@ export function readCorrectionTarget(db: DatabaseSync, id: string, version: numb
   return {status:"current",target};
 }
 
-/** Durable source denies and pending lineage apply even while source cleanup has not changed its active state. */
-function assertEvidenceAllowed(db: DatabaseSync, handles: ReadonlyArray<{sourceId:string;revision:number}>) {
-  const refs=handles.map(h=>({kind:"source" as const,id:h.sourceId,version:h.revision}));
-  for(const verdict of memoryLookup(db,refs,{audience:null,ownFlag:true}).values()) {
-    if(verdict.state!=="shown")throw new Error("MEMORY_EVIDENCE_UNAVAILABLE");
+/** MEMSWEEP-1024: the accesses of a save or correction made in the owner's own typed turn (routes.ts marks them from index.ts ownerDirectLine). */
+const ownerTurnSaves=new WeakSet<MemoryAccess>();
+/** MEMREMOVE-1024 R2: the owner's own approval or edit in the Memory UI (requireMemoryOwner ticket) judges the owner's own words as the owner's turn does. */
+const OWNER_UI=Symbol("owner-ui");
+export function markOwnerTurnSave(access:MemoryAccess){ownerTurnSaves.add(access);}
+/** Whether a save's evidence may be judged by the last settled view: only in the owner's own direct turn (MAIN-RULING
+ * 2026-11-26T20:15:28Z, lineage-types.ts LineageReader.settled), as its recall and replay already are (readable.ts, bundle.ts). Field
+ * 1.0.23 on a real store: thousands of revoke jobs stay open for hours after start-up, their pending window covers the bot's scope, and
+ * every line the owner wrote after it began read checking:pending here, so every memory_save of the owner's new words was refused
+ * MEMORY_EVIDENCE_UNAVAILABLE. */
+function ownerTurnEvidence(access?:MemoryAccess|typeof OWNER_UI):boolean{
+  return access===OWNER_UI||access!==undefined&&ownerTurnSaves.has(access)&&ownerDirectChat(access.threadId,access);
+}
+/** MEMREMOVE-1024 R1 (MAIN-RULING simplify R-A): a save or correction proposal of the owner's own direct turn is active at once at every level,
+ * as at No limits: no Keep/Discard card and no claim-type, single-evidence, exact-quote or model check. The Learned chip with Undo is its review.
+ * Still held: review mode ON (the owner's own switch), a turn marked by outside content, an external-mail record, a correction of a pinned fact (the pin choice). */
+function ownerTurnActivates(id:string,access:MemoryAccess):boolean{
+  if(!ownerTurnEvidence(access))return false;
+  const db=database(),record=db.prepare("SELECT 1 FROM memory_records WHERE id=? AND version=1 AND state='candidate'").get(id);
+  // a turn that read outside content at any point keeps the card (P6); the mark a recalled memory leaves ("memory", a corrected fact
+  // included) does not, but a "memory" first mark never hides a later web, tool, file or bot source
+  const outside=frozenMemoryWriteOrigin()?.outside??turnReadOutsideContent(access.threadId);
+  if(!record||readMemoryLearning(db).reviewMode||outside||recordEmailDerived(db,id,1)||readCorrectionTarget(db,id,1)?.target?.ownerPinned)return false;
+  transaction(db=>{assertMemoryAccess(access);assertEvidenceCurrent(db,id,1,access);});
+  applyMemoryApproval(id,1,{},access);
+  return true;
+}
+export function activateOwnerTurnProposal(id:string,access:MemoryAccess):boolean{return ownerTurnActivates(id,access);}
+/** A text line the owner wrote and sent in person (origin attended or channel, the rule of learnable.ts isLearnableSource). capture.ts gives
+ * speaker 'owner' to every user-role line of the owner's thread, an automation's or an unproven one included: those are not the owner's words. */
+function ownerAttendedLine(db:DatabaseSync,sourceId:string):boolean{
+  const source=db.prepare("SELECT v.payload FROM memory_sources s JOIN memory_source_versions v ON v.source_id=s.id AND v.revision=s.revision WHERE s.id=? AND s.speaker='owner' AND s.kind='text'").get(sourceId);
+  if(!source)return false;
+  let origin:unknown;
+  try{origin=JSON.parse(String(source.payload)).origin;}catch{return false;}
+  if(origin===undefined||origin===null){
+    const binding=db.prepare("SELECT intent FROM memory_scope_bindings WHERE subject_type='source-origin' AND subject_id=? AND state='granted'").get(sourceId);
+    try{origin=binding?JSON.parse(String(binding.intent)):null;}catch{return false;}
+  }
+  const kind=(origin as {kind?:unknown}|null)?.kind;
+  return kind==="attended"||kind==="channel";
+}
+const STRICT_EVIDENCE:LineageReader={audience:null,ownFlag:true}, SETTLED_EVIDENCE:LineageReader={audience:null,ownFlag:true,settled:true};
+/** Durable source denies and pending lineage apply even while source cleanup has not changed its active state. In the owner's own
+ * direct turn, a line the OWNER wrote is judged by the settled view: a revoke walk still in flight is no verdict for the owner's own
+ * words, while durable denies, tombstones and the owner's own flag still refuse them. Every other line (a bot's reply, a tool outcome,
+ * anything that may restate what is being forgotten) and every other save (rooms, outside input, automations, background learning)
+ * keeps every pending window. */
+function assertEvidenceAllowed(db: DatabaseSync, handles: ReadonlyArray<{sourceId:string;revision:number}>, access?: MemoryAccess|typeof OWNER_UI) {
+  const ownerTurn=ownerTurnEvidence(access);
+  const ownerWords=(sourceId:string)=>ownerTurn&&ownerAttendedLine(db,sourceId);
+  const strict:Array<{kind:"source";id:string;version:number}>=[],settled:typeof strict=[];
+  for(const h of handles)(ownerWords(h.sourceId)?settled:strict).push({kind:"source",id:h.sourceId,version:h.revision});
+  for(const [refs,reader] of [[strict,STRICT_EVIDENCE],[settled,SETTLED_EVIDENCE]] as const) {
+    if(!refs.length)continue;
+    for(const verdict of memoryLookup(db,refs,reader).values()) {
+      if(verdict.state!=="shown")throw new Error("MEMORY_EVIDENCE_UNAVAILABLE");
+    }
   }
 }
 /** Evidence must still be exactly what the owner reviewed: active sources at
  * the recorded revision, not tombstoned, spans inside the stored text. */
-function assertEvidenceCurrent(db: DatabaseSync, id: string, version: number) {
+function assertEvidenceCurrent(db: DatabaseSync, id: string, version: number, access?: MemoryAccess|typeof OWNER_UI) {
   const handles = db.prepare("SELECT source_id,source_revision,end_byte FROM memory_evidence WHERE record_id=? AND record_version=?").all(id,version);
   if (!handles.length) throw new Error("MEMORY_EVIDENCE_UNAVAILABLE");
-  assertEvidenceAllowed(db,handles.map(h=>({sourceId:String(h.source_id),revision:Number(h.source_revision)})));
+  assertEvidenceAllowed(db,handles.map(h=>({sourceId:String(h.source_id),revision:Number(h.source_revision)})),access);
   for (const handle of handles) {
     const source = db.prepare("SELECT s.state,s.revision,v.payload FROM memory_sources s JOIN memory_source_versions v ON v.source_id=s.id AND v.revision=? WHERE s.id=?").get(handle.source_revision,handle.source_id);
     if (!source || source.state !== "active" || source.revision !== handle.source_revision) throw new Error("MEMORY_EVIDENCE_UNAVAILABLE");
@@ -262,7 +370,9 @@ function assertEvidenceCurrent(db: DatabaseSync, id: string, version: number) {
  * validate the exact recorded target version, revalidate the candidate's
  * evidence, then supersede only that target and activate the replacement in
  * one transaction. A pinned target needs an explicit transfer/unpin choice. */
-export function approveCorrection(db: DatabaseSync, record: Record<string, unknown>, review: CorrectionTargetReview, options: {pin?: boolean; scopeId?: string; correctionPin?: CorrectionPinChoice}) {
+export function approveCorrection(db: DatabaseSync, record: Record<string, unknown>, review: CorrectionTargetReview, options: {pin?: boolean; scopeId?: string; correctionPin?: CorrectionPinChoice},
+  /** MEMSWEEP-1024: the access of the registered memory request that runs this approval (applyRegisteredMemory); OWNER_UI for the owner's own UI approval (R2); absent everywhere else (strict). */
+  access?: MemoryAccess|typeof OWNER_UI) {
   // A correction replaces one reviewed fact in its own audience. Promotion and
   // an implicit pin flag are separate owner decisions, never folded in here.
   if (options.pin !== undefined || (options.scopeId !== undefined && options.scopeId !== record.scope_id)) throw new Error("MEMORY_CORRECTION_OPTIONS_INVALID");
@@ -274,13 +384,15 @@ export function approveCorrection(db: DatabaseSync, record: Record<string, unkno
   // B2 (spec r3 2.5): neither the correction nor the fact it replaces may be a forgotten record
   assertNotForgotten(db,String(record.id)); assertNotForgotten(db,target.id);
   if (target.scopeId !== record.scope_id) throw new Error("MEMORY_CORRECTION_SCOPE_MISMATCH");
-  assertEvidenceCurrent(db,String(record.id),Number(record.version));
+  assertEvidenceCurrent(db,String(record.id),Number(record.version),access);
   if (target.ownerPinned && options.correctionPin === undefined) throw new Error("MEMORY_CORRECTION_PIN_CHOICE_REQUIRED");
   // The owner chose for a pin that is no longer there: the review is stale.
   if (!target.ownerPinned && options.correctionPin !== undefined) throw new Error("MEMORY_CORRECTION_PIN_CHANGED");
   const pinUse = target.ownerPinned && options.correctionPin === "transfer" ? ownerPinUse(db,String(record.scope_id)) : undefined;
   const retired = db.prepare("UPDATE memory_records SET state='superseded',valid_to=? WHERE id=? AND version=? AND state='active'").run(Date.now(),target.id,target.version);
   if (retired.changes !== 1) throw new Error("MEMORY_CORRECTION_TARGET_CHANGED");
+  // MEMSWEEP-1024 (ASTRA-MEMAUDIT 30): the replaced fact leaves the index as replaced, in the same transaction (as routes.ts and review.ts do)
+  db.prepare("UPDATE memory_projection_receipts SET lexical_status='pending-archive' WHERE record_id=? AND record_version=? AND lexical_status IN ('pending','indexed')").run(target.id,target.version);
   const activated = db.prepare("UPDATE memory_records SET state='active',owner_pinned=? WHERE id=? AND version=? AND state='candidate'")
     .run(target.ownerPinned && options.correctionPin === "transfer" ? 1 : 0,String(record.id),Number(record.version));
   if (activated.changes !== 1) throw new Error("MEMORY_VERSION_CONFLICT");
@@ -294,7 +406,7 @@ export function approveCorrection(db: DatabaseSync, record: Record<string, unkno
 
 export function approveMemory(ticket: object, id: string, version: number, options: {pin?: boolean; scopeId?: string; correctionPin?: CorrectionPinChoice} = {}) {
   requireMemoryOwner(ticket);
-  return applyMemoryApproval(id,version,options);
+  return applyMemoryApproval(id,version,options,OWNER_UI);
 }
 /** Build the action from the durable candidate, never from the display prose.
  * The source evidence, exact target revision and pin state are part of the
@@ -321,10 +433,10 @@ function applyRegisteredMemory(call:ServiceCall,access:MemoryAccess,id:string,ve
     if(call.tool!==tool || !isDeepStrictEqual(structuredClone(call.input),expected))throw new Error("MEMORY_REQUEST_MISMATCH");
     const record=db.prepare("SELECT * FROM memory_records WHERE id=? AND version=?").get(id,version)!;
     if(db.prepare("SELECT max(version) AS version FROM memory_records WHERE id=?").get(id)?.version!==version)throw new Error("MEMORY_VERSION_CONFLICT");
-    assertMemoryAccess(access,String(record.scope_id)); assertEvidenceCurrent(db,id,version);
+    assertMemoryAccess(access,String(record.scope_id)); assertEvidenceCurrent(db,id,version,access);
     if(record.state==='active')return;
     const target=readCorrectionTarget(db,id,version);
-    applyMemoryApproval(id,version,target?.target?.ownerPinned?{correctionPin:'transfer'}:{});
+    applyMemoryApproval(id,version,target?.target?.ownerPinned?{correctionPin:'transfer'}:{},access);
   });
 }
 
@@ -379,13 +491,31 @@ export function finishMemoryRequest(request:OpenProducerRequest,access:MemoryAcc
   else if(!request.baseBranch) appendDecision(DATA_DIR,{threadId:access.threadId,botId:access.botId,requestId:request.item.ref,tool:request.item.call.tool,summary:request.item.call.tool,decision:'auto-approved',source:'no-limits'});
 }
 
-function applyMemoryApproval(id: string, version: number, options: {pin?: boolean; scopeId?: string; correctionPin?: CorrectionPinChoice}) {
-  return transaction(db => {
+/** q1024-memrecall (ASTRA-MEMAUDIT NEW 8): an approved record reaches the index worker's queue (projection.ts PENDING) in the
+ * same transaction that activates it, on every approval path: the desktop route, service RUN and Keep on the queued card.
+ * Without it words still find it, but the helper never embeds it, so a later turn's paraphrase misses it. */
+function queueApprovedProjection(db: DatabaseSync, id: string, version: number) {
+  // Continuity rows never enter the shared recall index (settings.ts reindex).
+  if (isPipKind(db.prepare("SELECT kind FROM memory_records WHERE id=? AND version=?").get(id,version)?.kind)) return;
+  db.prepare("INSERT INTO memory_projection_receipts VALUES(?,?,0,'pending','pending',NULL) ON CONFLICT(record_id,record_version,index_generation) DO UPDATE SET lexical_status='pending',embedding_status='pending',error=NULL").run(id,version);
+}
+
+function applyMemoryApproval(id: string, version: number, options: {pin?: boolean; scopeId?: string; correctionPin?: CorrectionPinChoice}, access?: MemoryAccess|typeof OWNER_UI) {
+  const saved = transaction(db => {
+    const approved = approveCandidate(db,id,version,options,access);
+    queueApprovedProjection(db,approved,approved===id?version:1);
+    return approved;
+  });
+  // q1024-memsearch-fable (MAIN-RULING memint-3 (3)): the owner's own save is indexed now, not by a later background batch.
+  notifyOwnerSave(saved,saved===id?version:1);
+  return saved;
+}
+function approveCandidate(db: DatabaseSync, id: string, version: number, options: {pin?: boolean; scopeId?: string; correctionPin?: CorrectionPinChoice}, access?: MemoryAccess|typeof OWNER_UI): string {
     assertNotForgotten(db,id);
     const record = db.prepare("SELECT * FROM memory_records WHERE id=? AND version=? AND state='candidate'").get(id,version);
     if (!record) throw new Error("MEMORY_VERSION_CONFLICT");
     const correction = readCorrectionTarget(db,id,version);
-    if (correction) return approveCorrection(db,record,correction,options);
+    if (correction) return approveCorrection(db,record,correction,options,access);
     if (options.correctionPin !== undefined) throw new Error("MEMORY_CORRECTION_PIN_CHOICE_INVALID");
     // A candidate was never in a bundle; approving it ends only receipts that
     // somehow cite it (none, in practice). No policy change: who may read
@@ -405,9 +535,13 @@ function applyMemoryApproval(id: string, version: number, options: {pin?: boolea
     db.prepare("UPDATE memory_records SET state='active',owner_pinned=? WHERE id=? AND version=?").run(options.pin?1:0,id,version);
     if (options.pin) assertOwnerPinsFit(db,String(record.scope_id));
     return id;
-  });
 }
 
+/** PEERS 6: an owner edit or a Copy to (settings.ts promote) keeps the version's until while it is still ahead (the edit restates the fact, not its end);
+ * one already past is dropped, so the owner's restated words are current. */
+export function untilKept(row: Record<string, unknown>): number | null {
+  return row.valid_to !== null && row.valid_to !== undefined && Number(row.valid_to) > Date.now() ? Number(row.valid_to) : null;
+}
 export function correctMemory(ticket: object, id: string, version: number, text: string, options: {correctionPin?: CorrectionPinChoice} = {}) {
   requireMemoryOwner(ticket);
   if (!text.trim() || text.length > 4096) throw new Error("INVALID_MEMORY_TEXT");
@@ -422,12 +556,12 @@ export function correctMemory(ticket: object, id: string, version: number, text:
     if(correction){
       if(correction.status!=="current")throw new Error("The memory this corrects has changed. Forget this proposal or approve a fresh one.");
       const next=version+1;
-      insertMemoryRecord(db,{id,version:next,scopeId:String(row.scope_id),kind:String(row.kind),text,assertion:"owner-statement",state:"candidate",validFrom:Date.now(),supersedesId:row.supersedes_id==null?null:String(row.supersedes_id),createdAt:Date.now()});
+      insertMemoryRecord(db,{id,version:next,scopeId:String(row.scope_id),kind:String(row.kind),text,assertion:"owner-statement",state:"candidate",validFrom:Date.now(),validTo:untilKept(row),supersedesId:row.supersedes_id==null?null:String(row.supersedes_id),createdAt:Date.now()});
       db.prepare("INSERT INTO memory_evidence SELECT record_id,?,source_id,source_revision,start_byte,end_byte FROM memory_evidence WHERE record_id=? AND record_version=?").run(next,id,version);
       db.prepare("INSERT INTO memory_derivations SELECT parent_id,parent_version,child_id,? FROM memory_derivations WHERE child_id=? AND child_version=?").run(next,id,version);
       inheritEdges(db,{id,version:next});
       const edited=db.prepare("SELECT * FROM memory_records WHERE id=? AND version=?").get(id,next)!;
-      approveCorrection(db,edited,correction,options);
+      approveCorrection(db,edited,correction,options,OWNER_UI);
       db.prepare("UPDATE memory_records SET state='superseded',valid_to=? WHERE id=? AND version=?").run(Date.now(),id,version);
       db.prepare("INSERT INTO memory_derivations VALUES(?,?,?,?)").run(id,version,id,next);
       inheritEdge(db,{kind:"record",id,version:next},{kind:"record",id,version});
@@ -435,7 +569,7 @@ export function correctMemory(ticket: object, id: string, version: number, text:
     }else if(options.correctionPin!==undefined)throw new Error("MEMORY_CORRECTION_PIN_CHOICE_INVALID");
     const pinUse=row.owner_pinned===1?ownerPinUse(db,String(row.scope_id)):undefined;
     db.prepare("UPDATE memory_records SET state='superseded',valid_to=? WHERE id=? AND version=?").run(Date.now(),id,version);
-    insertMemoryRecord(db,{id,version:version+1,scopeId:String(row.scope_id),kind:String(row.kind),text,assertion:"owner-statement",state:"active",ownerPinned:Number(row.owner_pinned),validFrom:Date.now(),supersedesId:id,createdAt:Date.now()});
+    insertMemoryRecord(db,{id,version:version+1,scopeId:String(row.scope_id),kind:String(row.kind),text,assertion:"owner-statement",state:"active",ownerPinned:Number(row.owner_pinned),validFrom:Date.now(),validTo:untilKept(row),supersedesId:id,createdAt:Date.now()});
     // Owner edits keep the family selection on the edited version; existing
     // citations still name the exact old record and are revoked below.
     db.prepare('UPDATE memory_checkpoint_heads SET record_version=? WHERE record_id=?').run(version+1,id);
@@ -473,7 +607,6 @@ export function pinMemory(ticket: object, id: string, version: number, pinned: b
  * first call did and never writes the line again (Learn about me, Astra r3 H1 and N2). */
 const REMEMBER_LEDGER = "remember-action";
 const REDACTION = /\u00abredacted \d+ chars\u00bb/g;
-export const REMEMBER_TEXT_MAX = 1000;
 export interface RememberInput { actionId: string; text: string; origin?: { provider: LamProvider; date?: string } }
 export interface RememberOutcome { id: string; version: number; duplicate: boolean; fresh: boolean }
 const rememberConflict = () => Object.assign(new Error("MEMORY_IDEMPOTENCY_CONFLICT"), { status: 409 });
@@ -499,7 +632,7 @@ export function rememberedStart(date: string | undefined, now = Date.now()): { a
 export function rememberMemory(ticket: object, input: RememberInput): RememberOutcome {
   requireMemoryOwner(ticket);
   const text = input.text.trim();
-  if (!text || text.length > REMEMBER_TEXT_MAX) throw Object.assign(new Error("INVALID_MEMORY_TEXT"), { status: 400 });
+  if (!text || text.length > 4096) throw Object.assign(new Error("INVALID_MEMORY_TEXT"), { status: 400 });
   const safeText = redactSecretsInText(input.text).trim();
   if (!safeText.replace(REDACTION, "").replace(/[\s\p{P}\p{S}]/gu, "")) throw Object.assign(new Error("That line looked like a key or password, so it was not kept."), { status: 400, code: "MEMORY_TEXT_REDACTED" });
   const provider = input.origin?.provider ?? "typed";
@@ -514,7 +647,7 @@ export function rememberMemory(ticket: object, input: RememberInput): RememberOu
       if (outcome.asked !== asked) throw rememberConflict();
       return { id: outcome.recordId, version: outcome.version, duplicate: outcome.outcome === "duplicate", fresh: false };
     }
-    if (memoryState().mode !== "active") throw Object.assign(new Error("Turn memory on to keep lines."), { status: 409, code: "MEMORY_NOT_ACTIVE" });
+    if (memoryState().mode !== "active" && memoryState().mode !== "capture") throw Object.assign(new Error("Turn memory on to keep lines."), { status: 409, code: "MEMORY_NOT_ACTIVE" });
     const scope = ensureScope("preferences", "person:" + WORKSPACE_OWNER);
     const id = ownerNoteId(provider, start.precision, key.slice(0, 32));
     if (db.prepare("SELECT 1 FROM memory_records WHERE id=? LIMIT 1").get(id)) throw rememberConflict();

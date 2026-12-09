@@ -1,8 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { database, transaction } from "../database.ts";
+import { withSecureDelete } from "../secure-delete.ts";
 import { redactSecretsInText } from "../redact.ts";
 import { requireMemoryOwner } from "./authority.ts";
+import { notifyOwnerSave } from "./jobs.ts";
 import { ensureScope, type MemoryRoster } from "./policy.ts";
 import { PIP_OWNER_KINDS, isPipKind, isPipOwnerKind, pipCounterId, pipRenderId, pipTierOf } from "./pip-kinds.ts";
 import { claimEntity, parseAuthoredStatement } from "./pip-claims.ts";
@@ -137,7 +139,9 @@ export function writeBotIdentity(ticket:object,input:IdentityWrite,roster:Memory
     // no lexical or embedding receipt, so the FTS corpus the other rows rank
     // against is the same with or without them. Owner browsing reads the
     // authoritative records. Every other identity kind keeps its receipt.
-    if(!pip)db.prepare("INSERT INTO memory_projection_receipts VALUES(?,?,0,'pending','pending',NULL)").run(id,version);
+    if(!pip){db.prepare("INSERT INTO memory_projection_receipts VALUES(?,?,0,'pending','pending',NULL)").run(id,version);
+      // q1024-memsearch-fable (MAIN-RULING memint-3 (3)): the owner's own identity write is indexed at save time, like every owner save.
+      notifyOwnerSave(id,version);}
     // An identity write changes one record of one bot, never who may read
     // what: no policy bump, and only receipts that carried this record (or a
     // record derived from it, such as a reveal resting on this canon) end.
@@ -189,7 +193,8 @@ export function deleteBotIdentity(ticket:object,input:z.infer<typeof identityDel
 }
 /** The one delete for every PIP kind (I-11): a version-fenced record tombstone, applied now. */
 export function deletePipRecord(id:string,scopeId:string,expectedVersion:number) {
-  return transaction(db=>{
+  // 1.0.22 item 1a: the delete removes owner-visible text: its freed pages are zeroed (secure_delete=ON, server/secure-delete.ts)
+  return withSecureDelete(database(),()=>transaction(db=>{
     const current=db.prepare("SELECT version,kind FROM memory_records WHERE id=? AND scope_id=? AND state='active'").get(id,scopeId);
     if(!current||!isPipKind(current.kind))throw new Error("MEMORY_NOT_FOUND");
     if(Number(current.version)!==expectedVersion)throw new Error("MEMORY_VERSION_CONFLICT");
@@ -199,7 +204,7 @@ export function deletePipRecord(id:string,scopeId:string,expectedVersion:number)
     const owner=db.prepare("SELECT owner_key FROM memory_scopes WHERE id=? AND kind='bot'").get(scopeId);
     if(owner)invalidatePipRender(db,String(owner.owner_key));
     return {id,deleted:true as const};
-  });
+  }));
 }
 /** The generic "forget" control refuses a continuity row (PIP A8): deletion goes
  * through the dedicated, version-fenced Delete in Continuity, so a caller that

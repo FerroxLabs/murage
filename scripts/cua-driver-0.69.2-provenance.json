@@ -1,0 +1,80 @@
+{
+  "version": "0.69.2",
+  "source": "https://github.com/trycua/cua/releases/tag/cua-driver-rs-v0.69.2",
+  "sourceCommit": "49458aa04a3c0a8ecf89ed2ffdfb3eca9d9efa88",
+  "registry": "https://registry.npmjs.org",
+  "verifiedAt": "2026-11-30",
+  "previousVersion": "0.55.0",
+  "installScriptsExecuted": false,
+  "nativeExecutablesRun": "linux-x86_64 binary only (--version, --help, permissions status --json, manifest, doctor --json, mcp initialize + tools/list, serve --embedded metadata under Xvfb, offline container); the macOS binaries were hashed and header-checked, never run",
+  "license": "MIT",
+  "telemetry": "default ON upstream; disabled by CUA_DRIVER_RS_TELEMETRY_ENABLED=false (verified on linux-x86_64: doctor reports 'disabled via environment')",
+  "macCodesignVerified": false,
+  "macCodesignToVerifyOnAMac": [
+    "codesign -dvv cua-driver  (expect Authority Developer ID Application: Cua AI, Inc. (YCK386LBJ7), flags runtime)",
+    "codesign --verify --strict cua-driver",
+    "cua-driver --version prints 'cua-driver 0.69.2'",
+    "cua-driver permissions status --json raises no prompt (status-only; source: cli.rs run_permissions_status sends check_permissions prompt:false or launches the app with --status-only)"
+  ],
+  "packages": [
+    {
+      "target": "release-asset-darwin-universal",
+      "name": "cua-driver-rs-0.69.2-darwin-universal-binary.tar.gz",
+      "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.69.2/cua-driver-rs-0.69.2-darwin-universal-binary.tar.gz",
+      "tarballSha256": "51f29ce2f0e8364f5e3fcf1fe5c5c50e63b8d8c20e49597313b09c76d13b3e0b",
+      "archiveBytes": 44440641,
+      "checksumsTxtSha256": "f2fa260252674da22d08db1fb6e7c91a622e87bd3aa53583e8b4e2965f77194c",
+      "members": ["cua-driver", "cua-cursor-theme", "libcua_driver_sdk.dylib", "cua_driver_node_runtime.node", "cua_driver_abi.h"],
+      "executable": {
+        "name": "cua-driver",
+        "sha256": "beba1a2bb1f9cf6e1356b6231bc9b03070bbfbe9aa15a4836a7e9261f002e907",
+        "bytes": 53987600,
+        "format": "Mach-O universal",
+        "architectures": ["x86_64", "arm64"],
+        "minos": "13.0.0"
+      }
+    },
+    {
+      "target": "wrapper",
+      "name": "@trycua/cua-driver",
+      "tarball": "https://registry.npmjs.org/@trycua/cua-driver/-/cua-driver-0.69.2.tgz",
+      "integrity": "sha512-0ZZuiT6wJXXbTpKY8NJ/v+cUlw8xuyA6YT3tsBE/F5Vify0gcQh9R5Gp7NqC1uOY4tnFdKSNuVoKm11DhUDBcg==",
+      "shasum": "9d9bb5ffcfd25a8382cf977e2f4b01c0dde9f06f",
+      "dependencies": { "@ubjs/core": "0.31.0-3", "@ubjs/node": "0.31.0-3" },
+      "notes": "exports unchanged vs 0.55.0 (., ./embedded, ./electron); electron.js/electron.d.ts byte-identical to 0.55.0; embedded.d.ts adds the EmbeddedDriverDiagnostics type export only"
+    },
+    {
+      "target": "darwin-arm64",
+      "name": "@trycua/cua-driver-darwin-arm64",
+      "tarball": "https://registry.npmjs.org/@trycua/cua-driver-darwin-arm64/-/cua-driver-darwin-arm64-0.69.2.tgz",
+      "tarballSha256": "0eccab80ffc55c0f25e5f7faba5872a0174da27fc6c36a64f3c9bd3297645f67",
+      "integrity": "sha512-/GJig80Vr337g2mfb0C4ANcvhfZJLHyvw/hx4AYLauyR9g75+Z2rdgUAyS0fKja6GABQpuJamD9AT7MqNpuuZQ==",
+      "shasum": "ed9038628979303b658e444853b32c33ff85b510",
+      "files": [
+        { "name": "libcua_driver_sdk.dylib", "sha256": "ef904646ae7645d68b22642eaf7e0d068d6e5b2459b7d8d4886a756b7d7e2f79", "bytes": 43179664 },
+        { "name": "cua_driver_node_runtime.node", "sha256": "a2b64c46afad760ef2a25ea330ebc04833b226cc61a07c515cb4b886dfe8de8a", "bytes": 1774880 }
+      ]
+    },
+    {
+      "target": "darwin-x64",
+      "name": "@trycua/cua-driver-darwin-x64",
+      "tarball": "https://registry.npmjs.org/@trycua/cua-driver-darwin-x64/-/cua-driver-darwin-x64-0.69.2.tgz",
+      "tarballSha256": "466022a130626b8c7ccc04e88445b0214890b2e91fa5a44c0229d5133f3d0b20",
+      "integrity": "sha512-wxX0VXxvkhQxSP9iC3oOeZViveN9NrjAqlpY7qSGHzyGSq1/Ax3X3Los8+LOMY85aa6XWXC/phetTmLqvLxm1w==",
+      "shasum": "13ad3d5bd028d7ef5c6484165d824054b8550c09",
+      "files": [
+        { "name": "libcua_driver_sdk.dylib", "sha256": "ef904646ae7645d68b22642eaf7e0d068d6e5b2459b7d8d4886a756b7d7e2f79", "bytes": 43179664 },
+        { "name": "cua_driver_node_runtime.node", "sha256": "a2b64c46afad760ef2a25ea330ebc04833b226cc61a07c515cb4b886dfe8de8a", "bytes": 1774880 }
+      ]
+    }
+  ],
+  "toolSurface": {
+    "toolCount": 66,
+    "present": ["click", "get_window_state", "type_text", "press_key", "list_apps", "list_windows", "scroll", "hotkey", "start_session", "get_session", "end_session", "list_sessions"],
+    "addedSince": { "0.55.0": ["set_agent_cursor_badge"] },
+    "removedSince": { "0.55.0": [] },
+    "behaviourChange": "0.69.2 adds optional ui_tree_revision to click/double_click/right_click/drag/type_text/press_key/hotkey/set_value/scroll (an action carrying a stale revision is refused; omitted = 0.55.0 behaviour), optional cursor_badge on start_session, and persisted get_window_state max_elements/max_depth via set_config; no argument became required; additionalProperties unchanged",
+    "contract": { "contract_version": "0.9.0", "tools_list_schema_version": "1", "capability_version": "1", "mcp_protocol_version": "2025-06-18" }
+  },
+  "status": "PASS_ASSET_AND_NPM_HASHES_LINUX_RUN__MAC_SIGNATURE_AND_RUN_PENDING"
+}
