@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { join, relative } from "node:path";
 import { describe, expect, it } from "vitest";
-import { APPROVAL_IDENTITY_SITES as registry } from "../codemap/approval-identity-sites.ts";
+import { APPROVAL_IDENTITY_SITES as registry } from "./testing/pinned/codemap/approval-identity-sites.ts";
 import { C1_DEFAULT, PINNED_KIND, HERMES_C2 } from "../shared/tool-identity.ts";
 import { hermesAskMatcher } from "./drivers/acp/hermes.ts";
 
@@ -11,14 +11,14 @@ const hash = (s: string) => createHash("sha256").update(s).digest("hex");
 function files(dir: string): string[] {
   return readdirSync(dir, {withFileTypes:true}).flatMap(e => e.isDirectory() ? (e.name === "testing" ? [] : files(join(dir,e.name))) : e.name.endsWith(".ts") && !e.name.endsWith(".test.ts") ? [join(dir,e.name)] : []);
 }
-const script = readFileSync(join(root,"codemap/tool-identity-sites-r12.sh"),"utf8");
+const script = readFileSync(join(root,"server/testing/pinned/codemap/tool-identity-sites-r12.sh"),"utf8");
 const patterns = script.split("<<'PATTERNS'\n")[1]!.split("\nPATTERNS")[0]!.split("\n").map(line => {
   const at=line.indexOf("|"); return {tag:line.slice(0,at).split(" ")[0]!, regex:new RegExp(line.slice(at+1))};
 });
 describe("r1.2 structural inventory", () => {
   it("4: all 16 baseline patterns have one disposition per hit (including zero-hit P13)", () => {
     expect(patterns).toHaveLength(16);
-    const base=readFileSync(join(root,"codemap/tool-identity-sites-r12.out"),"utf8");
+    const base=readFileSync(join(root,"server/testing/pinned/codemap/tool-identity-sites-r12.out"),"utf8");
     const hits=base.split("\n").filter(line => /^P\d+ /.test(line));
     expect(registry.baseline).toHaveLength(hits.length);
     expect(registry.baseline.filter(r=>r.tag==="P10")).toHaveLength(83);

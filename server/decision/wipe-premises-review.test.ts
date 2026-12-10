@@ -5,7 +5,7 @@ import { DATA_DIR } from '../config.ts';
 import { baseCard, d, fixture } from './fixture.ts';
 
 it('review inventories the provenance failure notice with its product trigger', () => {
-  const rows = JSON.parse(readFileSync(new URL('../../docs/verification/wipe-premises-english.json', import.meta.url), 'utf8'));
+  const rows = JSON.parse(readFileSync(new URL('../../server/testing/pinned/verification/wipe-premises-english.json', import.meta.url), 'utf8'));
   expect(rows).toEqual([{ source: 'server/index.ts', surface: 'Own-tool HTTP 503 response',
     trigger: 'Recording own-write provenance failed before the route can change data.',
     text: 'Murage could not record this change. Nothing was changed.', owner: 'r1-wipe-premises' }]);

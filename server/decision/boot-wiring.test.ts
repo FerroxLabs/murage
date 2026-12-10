@@ -6,7 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import { launchVerificationServer, type VerificationServer } from '../../scripts/control-murage.ts';
 import { foldScopes } from '../../shared/fold-scopes.ts';
 
-const target = existsSync('/work/docs/verification/README.md') ? '/work/docs/verification/README.md' : resolve('docs/verification/README.md');
+const target = existsSync('/work/server/testing/pinned/verification/README.md') ? '/work/server/testing/pinned/verification/README.md' : resolve('server/testing/pinned/verification/README.md');
 let fixture: VerificationServer;
 let headers: Record<string, string>;
 const evidence: unknown[] = [];

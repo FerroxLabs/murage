@@ -35,7 +35,7 @@ interface ModelRow { id: string; type: string; default?: unknown }
 interface Model { pages: { id: string; cards: ModelCard[] }[]; botSections: { id: string; rows: ModelRow[] }[] }
 
 const MANIFEST = readJson<Manifest>("./settings-controls.manifest.json");
-const MODEL = readJson<Model>("../../designs/settings-model-1019.json");
+const MODEL = readJson<Model>("../../server/testing/pinned/designs/settings-model-1019.json");
 interface AppControl { control: string; kind: string; key: string; default: unknown; source: string; modelControl: string | null }
 interface AppCards { cards: Record<string, { home: string; controls: AppControl[] }>; knownGaps: Record<string, KnownGap["dims"] | "no-model-control">; kindMatches: Record<string, string[]> }
 const APP_CARDS = readJson<AppCards>("./settings-controls.appcards.json");

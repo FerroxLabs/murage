@@ -62,6 +62,6 @@ it('R10h inventories the discovered ACP/chat senders and generic delivery wrappe
 });
 
 it('C2 handoff explicitly inventories the refreshed-card English string',()=>{
-  const handoff=readFileSync(join(root,'../../docs/verification/no-limits-release/INVENTORY.md'),'utf8');
+  const handoff=readFileSync(join(root,'../../server/testing/pinned/verification/no-limits-release/INVENTORY.md'),'utf8');
   expect(handoff).toContain('| Permission changed before release |');
 });

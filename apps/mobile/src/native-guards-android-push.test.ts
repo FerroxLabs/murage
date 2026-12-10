@@ -176,7 +176,7 @@ describe("Plan 3b A5: Android taps and actions", () => {
     }
   });
   it("the docs say a risky approval gets Deny and Open", () => {
-    const doc = readFileSync(join(ROOT, "../../docs/mobile/phase3/ANDROID-PUSH.md"), "utf8");
+    const doc = readFileSync(join(ROOT, "src/testing/ANDROID-PUSH.md"), "utf8");
     expect(doc).toContain("A risky approval gets Deny and Open");
     expect(doc).not.toContain("Deny only");
   });

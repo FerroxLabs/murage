@@ -1,7 +1,7 @@
 import {readFileSync} from 'node:fs';
 import {expect,test} from 'vitest';
 test('AFIX L1 consolidated English inventory includes shared copy, CLI, renderer and startup diagnostics',()=>{
- const inventory=readFileSync(new URL('../../../docs/verification/signal-park-english.md',import.meta.url),'utf8');
+ const inventory=readFileSync(new URL('../../../server/testing/pinned/verification/signal-park-english.md',import.meta.url),'utf8');
  for(const name of ['shared/signal-kept-copy.ts','server/channels/signal/park-downgrade.ts']){
   const source=readFileSync(new URL('../../../'+name,import.meta.url),'utf8');
   const strings=[...source.matchAll(/(['"])([^'"\n]+)\1/g)].map(m=>m[2]).filter(s=>s.includes(' ')&&/^(?:Murage|Signal|Your|The|No) /.test(s));
@@ -11,7 +11,7 @@ test('AFIX L1 consolidated English inventory includes shared copy, CLI, renderer
 });
 
 test('resident Windows security and private-directory diagnostics stay in the English inventory',()=>{
- const inventory=readFileSync(new URL('../../../docs/verification/signal-park-english.md',import.meta.url),'utf8');
+ const inventory=readFileSync(new URL('../../../server/testing/pinned/verification/signal-park-english.md',import.meta.url),'utf8');
  for(const name of ['server/channels/signal/windows-security-session.ts','server/windows-private-directory.ts']){
   const source=readFileSync(new URL('../../../'+name,import.meta.url),'utf8');
   for(const match of source.matchAll(/new Error\('([^']+)'\)/g))expect(inventory,`${name}: ${match[1]}`).toContain(match[1]);
@@ -19,7 +19,7 @@ test('resident Windows security and private-directory diagnostics stay in the En
 });
 
 test('current preservation copy distinguishes superseded wording from shipped literals', () => {
- const inventory=readFileSync(new URL('../../../docs/verification/signal-park-english.md',import.meta.url),'utf8');
+ const inventory=readFileSync(new URL('../../../server/testing/pinned/verification/signal-park-english.md',import.meta.url),'utf8');
  expect(inventory).toContain('Historical copy correction in the op-ci-r2 continuation');
  const current=inventory.split('Current preservation copy:')[1]?.split('Current private-directory diagnostics:')[0];
  expect(current).toBeDefined();

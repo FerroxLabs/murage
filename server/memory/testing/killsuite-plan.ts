@@ -24,7 +24,7 @@ import { fileURLToPath } from "node:url";
 export type Disposition = { s: "inproc"; site: string } | { s: "forced"; cut: string } | { s: "pin"; pin: string } | { s: "open" };
 export type DesignRow = { id: string; section: string; source: string; line: number };
 
-export const DESIGN_PATH = fileURLToPath(new URL("../../../designs/memv2-I/KILLSUITE.md", import.meta.url));
+export const DESIGN_PATH = fileURLToPath(new URL("../../testing/pinned/designs/memv2-I/KILLSUITE.md", import.meta.url));
 
 /** Every row of every table in the design: `| ID | Source | ...` (the header row "ID" excluded). Throws on a duplicate ID. */
 export function designRows(text = readFileSync(DESIGN_PATH, "utf8")): DesignRow[] {

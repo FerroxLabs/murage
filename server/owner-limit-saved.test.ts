@@ -71,7 +71,7 @@ it.each(['restart', 'Stop', 'principal-revision'] as const)('saved backup after 
 it('the English inventory names every continuation refusal diagnostic', async () => {
   const { readFileSync } = await import('node:fs');
   const source = readFileSync(new URL('./index.ts', import.meta.url), 'utf8');
-  const inventory = readFileSync(new URL('../docs/verification/owner-limit-english.md', import.meta.url), 'utf8');
+  const inventory = readFileSync(new URL('../server/testing/pinned/verification/owner-limit-english.md', import.meta.url), 'utf8');
   const diagnostics = [...source.matchAll(/new DirectTurnSetupCancelled\('(backup continuation[^']+)'\)/g)].map(match => match[1]);
   expect(diagnostics).toHaveLength(3);
   for (const literal of diagnostics) expect(inventory).toContain('`' + literal + '`');

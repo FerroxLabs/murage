@@ -19,7 +19,7 @@ const body = (source: string, head: RegExp) => {
   throw new Error(`unclosed ${head}`);
 };
 // The closure record is committed (Astra r3 High 1): a clean checkout reads it.
-const ledger = read('docs/verification/pullback-layers-1018.md');
+const ledger = read('server/testing/pinned/verification/pullback-layers-1018.md');
 const browser = read('src/e2e/pullback-layers.human.spec.ts');
 
 describe('PULLBACK closure record', () => {

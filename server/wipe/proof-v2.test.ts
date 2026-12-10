@@ -12,4 +12,4 @@ it('DELTA12 removes the equivalent mutant and names the v2 killers',()=>{
  // MAIN RULING WIPE-V3 S9/mutation plan: harmless F7 faults now run; MU31 retains a catastrophic double-fault killer.
  expect(source).toMatch(/MU31[^\n]*V3-G6/);expect(source).toMatch(/MU38 retired:[^\n]*S9/);
 });
-it('DELTA14 English card inventory accompanies the isolated verification recipe',()=>expect(existsSync(new URL('../../docs/verification/narrow-wipe.md',import.meta.url))).toBe(true));
+it('DELTA14 English card inventory accompanies the isolated verification recipe',()=>expect(existsSync(new URL('../../server/testing/pinned/verification/narrow-wipe.md',import.meta.url))).toBe(true));

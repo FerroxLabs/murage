@@ -142,7 +142,7 @@ const atLeast = (version: string, floor: string) => {
 };
 
 it("captures model support from the exact floor artifacts, gates both engines at those builds, and keeps the pins at or above them", async () => {
-  const evidence = JSON.parse(readFileSync(new URL("../../docs/verification/model-defaults-artifacts.json", import.meta.url), "utf8"));
+  const evidence = JSON.parse(readFileSync(new URL("../../server/testing/pinned/verification/model-defaults-artifacts.json", import.meta.url), "utf8"));
   const { CLAUDE_MIN_VERSION } = await import("../drivers/claude-guards.ts");
   const catalog = readFileSync(new URL("../drivers/codex-catalog.ts", import.meta.url), "utf8");
   const codexFloor = /versionAtLeast\(version, \[(\d+), (\d+), (\d+)\]\)\) throw new CodexCatalogUpdateRequired/.exec(catalog)?.slice(1).join(".");

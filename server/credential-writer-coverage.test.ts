@@ -11,7 +11,7 @@ import { removeTempDirSync } from "./testing/cleanup.ts";
 const { createCuaConnectionStore } = createRequire(import.meta.url)("../electron/cua-connection.cjs");
 
 it.each(["cua-connection.json", "browser-connection.json"])("covers every real descriptor-writer destination for %s", fileName => {
-  const source = fs.readFileSync("docs/verification/gate-credential-writers-1018.md", "utf8");
+  const source = fs.readFileSync("server/testing/pinned/verification/gate-credential-writers-1018.md", "utf8");
   const line = source.split("\n").find(line => line.startsWith("electron/cua-connection.cjs:35 | A |"))!;
   const [coverage] = credentialCoverage(line);
   expect(coverage).toBeDefined();
@@ -450,7 +450,7 @@ const partialBranches: Record<number, string> = {
   64: "PIP copied Grok login branch requires reflection model/route binding; append writer runs here with planted config.",
   65: "Package transaction crash rollback and preexisting replacement branch require fault checkpoints and valid installation lease fixture.",
 };
-const tableSource = fs.readFileSync("docs/verification/gate-credential-writers-1018.md", "utf8");
+const tableSource = fs.readFileSync("server/testing/pinned/verification/gate-credential-writers-1018.md", "utf8");
 const rawRows = tableSource.split("\n").filter(line => /^[^ |]+:\d+ \| [ABC] \| /.test(line)).map(line => {
   const [source] = line.split(" | ");
   const marker = line.indexOf(" | coverage=");

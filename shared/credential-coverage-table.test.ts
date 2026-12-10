@@ -5,7 +5,7 @@ import { credentialCoverage, checkCoverageCase, type CoverageCase } from "../ser
 import { SENSITIVE_PATHS } from "./sensitive-paths.ts";
 import { dataCredentialHit } from "./data-credential-paths.ts";
 import { credentialGlobHit, globKeyRead } from "./sensitive-globs.ts";
-const table = readFileSync("docs/verification/gate-credential-writers-1018.md", "utf8");
+const table = readFileSync("server/testing/pinned/verification/gate-credential-writers-1018.md", "utf8");
 const annotated = table.split("\n").filter(line => line.includes(" | coverage=")).join("\n");
 it("checks every annotated representative destination through the production matchers", () => {
   const rows = credentialCoverage(annotated);

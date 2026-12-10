@@ -81,14 +81,14 @@ describe("X3 named data list", () => {
 describe("X3 scan corrections", () => {
   it("records the three corrected writer classifications", async () => {
     const { readFileSync } = await import("node:fs");
-    const scan = readFileSync("docs/verification/gate-credential-writers-1018.md", "utf8");
+    const scan = readFileSync("server/testing/pinned/verification/gate-credential-writers-1018.md", "utf8");
     expect(scan).toContain("server/drivers/acp/cursor.ts:455 | A | data | native/cursor-host-config/<bot>/cli-config.json");
     expect(scan).toContain("server/drivers/claude.ts:2738 | N | os.tmpdir()");
     expect(scan).toContain("server/drivers/acp/hermes.ts:345 | A | data | flux-hermes-home/config.yaml");
   });
   it("lists every rendered put and confirms the two Claude callers omit overlay env", async () => {
     const { readFileSync } = await import("node:fs");
-    const scan = readFileSync("docs/verification/gate-credential-writers-1018.md", "utf8").split("## Files visible inside a Cloud turn")[1] ?? "";
+    const scan = readFileSync("server/testing/pinned/verification/gate-credential-writers-1018.md", "utf8").split("## Files visible inside a Cloud turn")[1] ?? "";
     const launcher = readFileSync("deploy/cloud-home/murage-turn-launch.py", "utf8").split("\n");
     let inRender = false;
     for (const [index, line] of launcher.entries()) {

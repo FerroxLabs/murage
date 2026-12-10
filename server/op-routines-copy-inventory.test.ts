@@ -2,7 +2,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 it("inventories the new ACP conversation errors and every routine release-note addition", () => {
-  const inventory = new URL("../docs/verification/op-routines-english.md", import.meta.url);
+  const inventory = new URL("../server/testing/pinned/verification/op-routines-english.md", import.meta.url);
   expect(existsSync(inventory), "release copy needs a checked-in English inventory").toBe(true);
   const text = readFileSync(inventory, "utf8"), rows = text.split("## Production string inventory")[1] ?? "";
   const core = readFileSync(new URL("./drivers/acp/core.ts", import.meta.url), "utf8");

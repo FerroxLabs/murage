@@ -137,5 +137,5 @@ it.runIf(active)('BLOCK-7 English diagnostic inventory is generated and document
   expect(spawnSync(process.execPath,[generator,output]).status,oracle(7)).toBe(0);
   const entries=JSON.parse(readFileSync(output,'utf8')) as Array<{file:string;literal:string;class:string}>;
   expect(entries.some(x=>x.file.endsWith('copy-tools.ts')&&x.literal==='copy gate refuses symbolic links'&&x.class==='internal-error'),oracle(7)).toBe(true);
-  expect(readFileSync('docs/verification/search-qualification-amend.md','utf8'),oracle(7)).toContain('search-qualification-english.json');
+  expect(readFileSync('server/testing/pinned/verification/search-qualification-amend.md','utf8'),oracle(7)).toContain('search-qualification-english.json');
 });

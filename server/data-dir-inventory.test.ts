@@ -303,7 +303,7 @@ it("D17 includes the root provenance record in restorable inventory", () => {
 
 
 it("inventories every memory worker marker explanation in English", () => {
-  const inventory = readFileSync(join(ROOT, "docs/verification/memory-worker-markers-english.md"), "utf8");
+  const inventory = readFileSync(join(ROOT, "server/testing/pinned/verification/memory-worker-markers-english.md"), "utf8");
   for (const name of ["memory-index.db-walstop", "memory-index.db-walok", "memory-index.db-walattempt"]) {
     expect(inventory).toContain(name);
     expect(inventory).toContain(classifyDataDirEntry(name)!.why);

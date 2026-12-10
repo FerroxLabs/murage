@@ -86,7 +86,7 @@ it("T-S2-PLATFORM-RUNNER-NO-LOGIN: cross-platform qualification requires explici
   const root = mkdtempSync(join(tmpdir(), "s2-platform-preflight-")); roots.push(root);
   const marker = join(root, "invoked"), cli = join(root, "cli.mjs");
   writeFileSync(cli, `import {writeFileSync} from 'node:fs'; writeFileSync(${JSON.stringify(marker)}, 'called');`);
-  const result = spawnSync(process.execPath, [fileURLToPath(new URL("../../docs/verification/sc-safety-r4/qualify-claude-s2.mjs", import.meta.url)),
+  const result = spawnSync(process.execPath, [fileURLToPath(new URL("../../scripts/verification/sc-safety/qualify-claude-s2.mjs", import.meta.url)),
     "--output", join(root, "evidence"), "--cli", cli, "--build-sha256", "a".repeat(64)],
   { env: { PATH: process.env.PATH, HOME: root, USERPROFILE: root, TMPDIR: root, TEMP: root, TMP: root }, encoding: "utf8", timeout: 10_000 });
   expect(result.status).not.toBe(0);

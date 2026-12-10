@@ -643,7 +643,7 @@ describe("I-24 and the copy rules", () => {
   const files = [
     "pip-kinds.ts", "pip-types.ts", "pip-claims.ts", "pip-vocabulary.ts", "pip-render.ts", "pip-claims.test.ts", "pip-p2-b1.test.ts",
   ].map(name => [name, readFileSync(new URL(name, import.meta.url), "utf8")] as const);
-  const docs = [["CLAIM-VOCABULARY.md", readFileSync(new URL("../../lanes/pip/CLAIM-VOCABULARY.md", import.meta.url), "utf8")] as const];
+  const docs = [["CLAIM-VOCABULARY.md", readFileSync(new URL("./testing/CLAIM-VOCABULARY.md", import.meta.url), "utf8")] as const];
   it("has no em dash in any PIP string, template, label or published list", () => {
     for (const [name, text] of [...files, ...docs]) expect(text.includes(EM_DASH), name).toBe(false);
     for (const value of [...Object.values(PIP_ATTRIBUTION), PIP_IMPORTED_SUFFIX]) expect(value).not.toContain(EM_DASH);

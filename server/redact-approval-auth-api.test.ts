@@ -9,7 +9,7 @@ import { launchVerificationServer, type VerificationServer } from '../scripts/co
 import { approvalDigest } from '../shared/approval-digest.ts';
 import { proofMessage } from './approval-fresh-auth.ts';
 
-const target = existsSync('/work/docs/verification/README.md') ? '/work/docs/verification/README.md' : resolve('docs/verification/README.md');
+const target = existsSync('/work/server/testing/pinned/verification/README.md') ? '/work/server/testing/pinned/verification/README.md' : resolve('server/testing/pinned/verification/README.md');
 let fixture: VerificationServer, desktop: Record<string, string>;
 const evidence: unknown[] = [];
 const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });

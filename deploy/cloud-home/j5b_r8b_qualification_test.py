@@ -81,7 +81,7 @@ cp_sql() {
 class BoundsWording(unittest.TestCase):
     def test_h_threshold_uses_strict_retention(self):
         import re
-        default = Path(__file__).resolve().parents[2] / 'docs/design/DESIGN-J5b-r8b-delta.md'
+        default = Path(__file__).resolve().parents[2] / 'server/testing/pinned/design/DESIGN-J5b-r8b-delta.md'
         text = Path(os.environ.get('J5B_DESIGN_UNDER_TEST', str(default))).read_text()
         self.assertFalse('window is exceeded only after more than 32 control restarts' in text,
                          '96 + 32 already equals 128; retention needs strictly fewer later keys')

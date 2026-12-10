@@ -42,5 +42,5 @@ it("R16-d recognizes injected launchers, any receiver, imports and wrapper impor
 it("R16-d committed D5 file list matches fresh generation", () => {
   const generated = execFileSync("bash", [resolve("scripts/marks-gen-d5-files.sh"), resolve(".")], { windowsHide: true, encoding: "utf8" });
   // MAIN RULING INT-CONFLICT-DEFAULT 41c3557cf2 2ab73f35bd: retain the exact closed reader inventory after integrated fixtures add direct verdict readers; scanner semantics are unchanged.
-  expect(readFileSync(resolve("d5-files.txt"), "utf8")).toBe(generated);
+  expect(readFileSync(resolve("server/testing/pinned/d5-files.txt"), "utf8")).toBe(generated);
 });

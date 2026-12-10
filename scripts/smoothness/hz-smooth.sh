@@ -20,7 +20,7 @@ if [[ "${1:-}" == --nightly-real-engine ]]; then
   exec node scripts/smoothness/real-engine.mjs "$@"
 fi
 (( $# >= 2 )) || exit 4
-RIG_HOST=${RIG_HOST:-root@178.104.176.107}
+[[ -n "${RIG_HOST:-}" ]] || { echo "RIG_HOST is not set (user@host of the smoothness rig)" >&2; exit 4; }
 label=${1:?label}; commit=${2:?commit}; mode=${3:-idle}; (( $# >= 3 )) && shift 3 || shift 2
 [[ "$label" =~ '^[a-z0-9-]+$' ]] || { echo "bad label"; exit 4; }
 [[ "$mode" == idle || "$mode" == load ]] || { echo "mode is idle or load"; exit 4; }

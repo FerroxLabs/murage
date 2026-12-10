@@ -568,7 +568,7 @@ it("a reply that really used a line the owner forgot is withheld at finalize wit
 
 it("the copy of this lane carries no em dash in the files it wrote, and none of the three words the house rules ban", () => {
   const written = ["server/held-replies.ts", "server/frozen-replies.ts", "server/handoff-reply.ts", "server/result-egress-checking.test.ts", "server/delegation-nohold.test.ts",
-    "server/frozen-replies.test.ts", "lanes/release103/NOHOLD-DELEGATION.md", "lanes/release103/REPLY-WITHHELD-CONTRACT.md", "lanes/release103/REPLY-WITHHELD-SPLIT.md"];
+    "server/frozen-replies.test.ts"];
   const emDash = String.fromCharCode(0x2014);
   // built from pieces that are not themselves one of the words, so this line passes its own check
   const banned = new RegExp(`\\b(${["un" + "sa" + "fe", "sa" + "fe" + "ty", "sa" + "fe"].join("|")})\\b`, "i");

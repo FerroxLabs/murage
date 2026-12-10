@@ -89,7 +89,7 @@ it("guard preserves forwarding failure reasons", async () => {
   expect(stderr).toContain("frame bound");
 });
 it("inventories both Kimi schema-budget English strings", () => {
-  const inventory = readFileSync(new URL("../../../docs/verification/acp-rest-english.md", import.meta.url), "utf8");
+  const inventory = readFileSync(new URL("../../../server/testing/pinned/verification/acp-rest-english.md", import.meta.url), "utf8");
   expect(inventory).toContain("This server was left out because its tool schemas exceed Kimi’s size limit.");
   expect(inventory).toContain("Murage left out one MCP server: its tool schemas exceed Kimi’s size limit.");
 });

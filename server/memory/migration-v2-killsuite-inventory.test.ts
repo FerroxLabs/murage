@@ -87,7 +87,7 @@ const SECTION_OWNER: Record<string, string> = {
   "Forget fixture, helper index and older-build bridges": "K", "Window and retained-release fences on the picked C/F pins": "F",
   "Trigger coverage for fence and recovery rules": "W", "Additional concrete trigger, replay and helper fences": "W",
 };
-const RATCHET = "designs/memv2-I/KILLSUITE-OPEN.tsv";
+const RATCHET = "server/testing/pinned/designs/memv2-I/KILLSUITE-OPEN.tsv";
 const ratchet = () => new Map(lines(RATCHET).filter(line => line && !line.startsWith("#") && !line.startsWith("id\t")).map(line => line.split("\t") as [string, string]));
 
 it("every design row has an owning lane by its KILLSUITE.md section", () => {

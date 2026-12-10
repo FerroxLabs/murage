@@ -76,7 +76,7 @@ it("X3 cap: exactly 256 alternatives retain the final glob suffix", () => {
   expect(words.every(word => word.token.endsWith("*"))).toBe(true);
 });
 it("X3 English inventory includes the current card strings and wrapper refusals", () => {
-  const path = new URL("../docs/verification/x3-english-strings.md", import.meta.url);
+  const path = new URL("../server/testing/pinned/verification/x3-english-strings.md", import.meta.url);
   expect(existsSync(path)).toBe(true);
   const inventory = readFileSync(path, "utf8");
   for (const text of [K_CARD_RULE, P5_CARD_PREFIX, GLOB_BUDGET_WORDS, SHELL_DEADLINE_CARD_RULE,

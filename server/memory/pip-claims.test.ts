@@ -292,7 +292,7 @@ describe("audit finding 9: one negation contract for state claims", () => {
 });
 
 describe("PIP vocabulary file", () => {
-  const doc = readFileSync(new URL("../../lanes/pip/CLAIM-VOCABULARY.md", import.meta.url), "utf8");
+  const doc = readFileSync(new URL("./testing/CLAIM-VOCABULARY.md", import.meta.url), "utf8");
   it("publishes every contraction, lexical form and base verb", () => {
     for (const [short] of CONTRACTIONS) expect(doc).toContain(`\`${short}\``);
     for (const token of Object.keys(LEXICON)) expect(doc).toContain(`\`${token}\``);

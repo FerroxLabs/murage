@@ -238,7 +238,9 @@ async function smoothness() {
   const unpack = spawnSync('tar', ['-xf', archive, '-C', rigDir], { env });
   if (unpack.status !== 0) throw Error('Cannot unpack pinned rig');
   const launcher = join(rigDir, 'scripts/smoothness/g8-smooth.sh');
-  const sshArgs = ['-i', '/root/.ssh/mb105_runner', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', 'root@178.104.176.107'];
+  const rigHost = process.env.SMOOTH_RIG_HOST;
+  if (!smoothFrom && !rigHost) throw Error('SMOOTH_RIG_HOST is not set (user@host of the smoothness rig); set it or replay with a receipt directory');
+  const sshArgs = ['-i', '/root/.ssh/mb105_runner', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', rigHost];
   // Idle and load share CPUs 0-5: sequential even when idle fails.
   for (const mode of ['idle', 'load']) await leg(`SMOOTH-${mode}`, async () => {
     const state = join(out, `smooth-${mode}`);
@@ -269,7 +271,9 @@ async function smoothness() {
       const remoteFile = join(state, runs[0], 'remote');
       if (existsSync(remoteFile)) {
         const remote = readFileSync(remoteFile, 'utf8').trim();
-        if (!/^root@178\.104\.176\.107:\/root\/mb-0161-hz\/smooth-v7-[a-f0-9]{12}-(idle|load)-[0-9-]+$/.test(remote)) throw Error('Unsafe worker evidence path');
+        // The worker must be the rig this run was pointed at (SMOOTH_RIG_HOST); no address lives in the source.
+        const remotePath = remote.slice(rigHost.length + 1);
+        if (!remote.startsWith(`${rigHost}:`) || !/^\/root\/mb-0161-hz\/smooth-v7-[a-f0-9]{12}-(idle|load)-[0-9-]+$/.test(remotePath)) throw Error('Unsafe worker evidence path');
         evidence = join(out, `smooth-${mode}-evidence`); mkdirSync(evidence);
         await run('rsync', ['-a', '-e', 'ssh -i /root/.ssh/mb105_runner -o BatchMode=yes -o ConnectTimeout=15',
           '--exclude=src', '--exclude=data', remote + '/', evidence + '/'], join(out, `smooth-${mode}-collect.log`), { timeout: 120_000 });

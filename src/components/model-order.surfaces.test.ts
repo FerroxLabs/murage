@@ -47,7 +47,7 @@ function pickerProps(contained: boolean): ModelPickerDialogProps {
 
 describe("real model surfaces use the shared order", () => {
   it("keeps every ordering label in one English inventory", () => {
-    const inventory = readFileSync("docs/verification/model-order.md", "utf8");
+    const inventory = readFileSync("server/testing/pinned/verification/model-order.md", "utf8");
     expect(inventory).toContain("| Older versions | ModelPickerDialog, ModelsSettings, OrderedModelOptions |");
     expect(inventory).toContain("| Current model: {model} | ThreadFollowControls |");
     expect(inventory).toContain("| base · {model} |");

@@ -16,7 +16,7 @@ done
 if [ "$MODE" = mutants ]; then
   tar -C "$W/scripts/qualify-search" -cf - . | tar -x -C "$R/scripts/qualify-search"
   cp "$W/scripts/evidence-path.mjs" "$R/scripts/evidence-path.mjs"
-  cp "$W/docs/verification/search-qualification-amend.md" "$R/docs/verification/search-qualification-amend.md"
+  mkdir -p "$R/server/testing/pinned/verification"; cp "$W/server/testing/pinned/verification/search-qualification-amend.md" "$R/server/testing/pinned/verification/search-qualification-amend.md"
 fi
 LH=$(sha256sum "$R/pnpm-lock.yaml" | cut -c1-16)
 NM=$(readlink -f "/root/fuigo-builds/tools/nm/$LH")/node_modules

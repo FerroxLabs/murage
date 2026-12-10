@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { expect, test } from "vitest";
 
 test("S8R verification evidence uses portable artifact references", () => {
-  const evidence = readFileSync(new URL("../docs/verification/notify-s8r-integration-1019.md", import.meta.url), "utf8");
+  const evidence = readFileSync(new URL("../server/testing/pinned/verification/notify-s8r-integration-1019.md", import.meta.url), "utf8");
   expect(evidence.match(/[/]root[/][^\s`]+/g) ?? []).toEqual([]);
   const rawLogs = [...evidence.matchAll(/Raw log: ([^\n]+)/g)];
   expect(rawLogs.length).toBeGreaterThan(0);

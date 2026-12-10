@@ -15,7 +15,7 @@ const privateText = /[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,63}
 function inspectEvidence(checkout: string) {
   const paths: string[] = candidatePaths(checkout);
   const retired = paths.filter(path => retiredEvidencePath(path));
-  const retained = paths.filter(path => path.startsWith('docs/verification/') && /(?:evidence|proof)(?:[-.]|$)/i.test(path)
+  const retained = paths.filter(path => path.startsWith('server/testing/pinned/verification/') && /(?:evidence|proof)(?:[-.]|$)/i.test(path)
     && lstatSync(join(checkout, path), { throwIfNoEntry: false })?.isFile());
   const offenders = retained.filter(path => {
     const bytes = readFileSync(join(checkout, path));
@@ -27,14 +27,14 @@ function inspectEvidence(checkout: string) {
 test('M5 repository evidence contains no email addresses or private home paths', () => {
   const { retired, retained, offenders } = inspectEvidence(root);
   expect(retired).toEqual([]);
-  expect(retained).toContain('docs/verification/signal-sync-proof.json');
+  expect(retained).toContain('server/testing/pinned/verification/signal-sync-proof.json');
   expect(offenders).toEqual([]);
 });
 
 test('M5 ignores the historical checkout but scans retained proof and rejects staged receipts', () => {
   const fixture = gitFixture([]);
   try {
-    const retained = 'docs/verification/signal-sync-proof.json';
+    const retained = 'server/testing/pinned/verification/signal-sync-proof.json';
     const historical = '.vrel-ref/docs/verification/evidence/old.json';
     for (const [path, content] of [[retained, 'owner@example.test'], [historical, '{}']]) {
       mkdirSync(dirname(join(fixture.root, path)), { recursive: true });

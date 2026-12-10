@@ -30,4 +30,4 @@ for(const file of paths){
   }
 }
 entries.sort((a,b)=>a.file.localeCompare(b.file)||a.line-b.line||a.literal.localeCompare(b.literal));
-writeFileSync(process.argv[2]??'docs/verification/search-qualification-english.json',JSON.stringify(entries,null,2)+'\n');
+writeFileSync(process.argv[2]??'server/testing/pinned/verification/search-qualification-english.json',JSON.stringify(entries,null,2)+'\n');
