@@ -6,7 +6,7 @@
 // after the source (or after the record was created); when it has a derivation row or rests on a brought-in source (O5);
 // when it carries the bound outside origin (F2, memory_save on a marked turn); or when the lookup fails. One query per bundle.
 import type { DatabaseSync } from "node:sqlite";
-import { MEMORY_ORIGIN_KEY, markTurnOutside, notProvenClean, ownWrite, ownWritten } from "../email/external-marks.ts";
+import { MEMORY_ORIGIN_KEY, MEMORY_OWN_THREAD_SITE, markTurnOutside, notProvenClean, ownWrite, ownWritten } from "../email/external-marks.ts";
 
 /** F2 (r4 O4): a memory saved while its thread's turn was marked (at any level). Data only: no fence, no hold. Read by record
  *  id, so every later version (approve, correct, keep) keeps it. The origin lives in the outside store (an own-write key, never
@@ -24,14 +24,25 @@ export function recordOutsideDerived(_db: DatabaseSync, recordId: string): boole
  *  not proven clean (the bundle rule below, which includes the outside origin of recordOutsideDerived; a failed lookup
  *  marks). Clean records never mark, and the call itself never does (outside-own.ts). True when it marked. */
 export function markRecallRecords(db: DatabaseSync, threadId: string, records: ReadonlyArray<{ id: string; version: number }>): boolean {
-  if (records.length === 0 || !memoryRecordsNotProvenClean(db, records)) return false;
-  markTurnOutside(threadId, "memory");
+  const verdict = records.length === 0 ? "clean" : memoryRecordsVerdict(db, records, threadId);
+  if (verdict === "clean") return false;
+  markTurnOutside(threadId, "memory", undefined, undefined, verdict === "own-thread" ? MEMORY_OWN_THREAD_SITE : undefined);
   return true;
 }
 
+export { MEMORY_OWN_THREAD_SITE };
+
 /** V1 bundle rule: whether any of these record versions is not proven clean by test T (fail closed on any lookup failure). */
 export function memoryRecordsNotProvenClean(db: DatabaseSync, records: ReadonlyArray<{ id: string; version: number }>): boolean {
-  if (records.length === 0) return false;
+  return memoryRecordsVerdict(db, records) !== "clean";
+}
+
+/** The same rows as memoryRecordsNotProvenClean, with one more answer: `own-thread` when every record that is not proven clean is so
+ *  only because its conversation is `readerThreadId`; `outside` for anything else (derived, brought in, an outside origin, another or no
+ *  conversation, a missing record, a failed lookup). No reader means no `own-thread`. */
+export function memoryRecordsVerdict(db: DatabaseSync, records: ReadonlyArray<{ id: string; version: number }>, readerThreadId?: string): "clean" | "own-thread" | "outside" {
+  if (records.length === 0) return "clean";
+  let own = false;
   try {
     const rows = db.prepare(`SELECT r.id AS id, r.version AS version, r.created_at AS recordAt, e.source_id AS sourceId, s.thread_id AS threadId,
         v.created_at AS sourceAt,
@@ -46,14 +57,18 @@ export function memoryRecordsNotProvenClean(db: DatabaseSync, records: ReadonlyA
     const seen = new Set<string>();
     for (const row of rows) {
       seen.add(`${String(row.id)}\u0000${Number(row.version)}`);
-      if (Number(row.derived) || Number(row.broughtIn) || recordOutsideDerived(db, String(row.id))) return true;
+      if (Number(row.derived) || Number(row.broughtIn) || recordOutsideDerived(db, String(row.id))) return "outside";
       if (row.sourceId === null || row.sourceId === undefined) continue; // no evidence: the save's own turn is F2's binding
       const threadId = typeof row.threadId === "string" ? row.threadId : undefined;
-      if (notProvenClean(threadId, typeof row.sourceAt === "number" ? row.sourceAt : undefined)) return true;
-      if (notProvenClean(threadId, typeof row.recordAt === "number" ? row.recordAt : undefined)) return true;
+      if (notProvenClean(threadId, typeof row.sourceAt === "number" ? row.sourceAt : undefined)
+        || notProvenClean(threadId, typeof row.recordAt === "number" ? row.recordAt : undefined)) {
+        if (readerThreadId === undefined || threadId !== readerThreadId) return "outside";
+        own = true;
+      }
     }
-    return records.some((record) => !seen.has(`${record.id}\u0000${record.version}`));
+    if (records.some((record) => !seen.has(`${record.id}\u0000${record.version}`))) return "outside";
+    return own ? "own-thread" : "clean";
   } catch {
-    return true;
+    return "outside";
   }
 }

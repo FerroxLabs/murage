@@ -1920,6 +1920,21 @@ describe("PiDriver approvals gate (fake CLI)", () => {
     expect(replies).toEqual([{ uiResponse: { type: "extension_ui_response", id: "ask-host", value: JSON.stringify({ code }) } }]);
   });
 
+  // 1.0.25 core (q1025-memcore r17): the driver hands the gate the MURAGE_MEMCORE switch as MURAGE_PI_MEMCORE, and nothing when it is off.
+  it.each([["1", "1"], [undefined, null], ["0", null]] as const)("W-FORGET-NOCARD-PI-ENV with MURAGE_MEMCORE %s the engine is launched with MURAGE_PI_MEMCORE %s", async (set, handed) => {
+    const before = process.env.MURAGE_MEMCORE;
+    if (set === undefined) delete process.env.MURAGE_MEMCORE; else process.env.MURAGE_MEMCORE = set;
+    try {
+      const dump = await create(false, { MURAGE_PI_GATE_MODE: "open" });
+      const threadId = `t-memcore-${newId()}`;
+      const { turnId } = await instance!.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId, text: "check" });
+      await recorder!.until(e => e.type === "request.opened" && e.turnId === turnId);
+      expect([argvOf(dump).gate?.mode, (argvOf(dump).gate as any)?.memcore]).toEqual(["bound", handed]);
+      await instance!.adapter.respondToRequest(threadId, "ask-host", { behavior: "allow" });
+      await recorder!.until(e => e.type === "turn.completed" && e.turnId === turnId);
+    } finally { if (before === undefined) delete process.env.MURAGE_MEMCORE; else process.env.MURAGE_MEMCORE = before; }
+  });
+
   // Section (d) of APP-GRANT-FIXPLAN-r6 (Rules 74a, 74d): F12 is computed per ask when its card opens, in the generation
   // it opens in; the turn keeps no record of its own
   it("checks each ask's environment in the generation its card opens in", async () => {

@@ -94,6 +94,10 @@ export interface EngineFence {
   /** Told right before the adapter is called (index.ts sendProjectUsageTurn): from here the engine may act before its first write, so the
    * turn's submission boundary marks the attempt started. A throw before this point, in Murage's own prompt build, sent nothing (1.0.10 C1). */
   readonly invoked?: () => void;
+  /** Asked inside every fenced write of the turn (engineWriter's validator), with no await before the bytes leave. A driver that fences its
+   * launch, awaits its setup and then writes through fencedSubmit with no second beforeSubmit (antigravity.ts no-relay) is asked here. A
+   * throw refuses the write like any send-fence refusal (EngineInputRevoked, nothing written). */
+  readonly atWrite?: () => void;
 }
 
 /** The error a refused fence throws (the adapter writes nothing). */
@@ -416,6 +420,7 @@ function engineWriter(fence: EngineFence, prompt: BuiltPrompt, prior?: SendTurnI
       catch (error) { ownerFailure = true; throw error; }
       if (result && typeof (result as { then?: unknown }).then === "function") throw new Error("ASYNC_RELEASE_TRANSACTION");
       if (binding) assertConsumingBinding(binding);
+      fence.atWrite?.();
       checkEngineInput(fence, prompt, bytes);
     };
     const emit = () => {

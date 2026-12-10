@@ -25,6 +25,10 @@ import { ANTIGRAVITY_HOOK_NOT_LOADED, ANTIGRAVITY_HOOK_SKIPPED, AntigravityDrive
 import * as relayModule from "./antigravity-relay.ts";
 import { antigravityRelayAsk, relayHookLoadState } from "./antigravity-relay.ts";
 import { ASK_STOP_NOTE, ASK_STOP_PROMPT } from "./ask-stop.ts";
+import { murageTool } from "../murage-tool-surface.ts";
+import { fencedTurnInput } from "./engine-input.ts";
+import { buildPrompt, promptPart, noneRef } from "../memory/prompt-parts.ts";
+import { checkedOpenTurns } from "../memory/lineage-write.ts";
 
 const FAKE_AGY = join(dirname(fileURLToPath(import.meta.url)), "..", "testing", "fake-agy-cli.ts");
 const FAKE_ENV = ["FAKE_AGY_DUMP", "FAKE_AGY_TOOL_CALLS", "FAKE_AGY_RUN_HOOKS", "FAKE_AGY_SKIP_HOOKS", "FAKE_AGY_HOOKS_IGNORED", "FAKE_AGY_HOME_OVERRIDE", "FAKE_AGY_HOME_DUMP", "FAKE_AGY_MCP_DUMP", "FAKE_AGY_UNHOOKED_ERROR", "FAKE_AGY_CREATE_REPO_HOOK"];
@@ -175,6 +179,32 @@ describe("Antigravity at Auto and Full access: Murage's relay hook", () => {
     } finally { open.mockRestore(); launch.mockRestore(); }
   });
 
+  // q1025-memcore (ASTRA pre-check r12 High 2): the NO-RELAY order on the real driver. The launch fence passes, the driver awaits its setup, and the
+  // prompt write through turn.fencedWrite is refused by the fence's own atWrite (server/index.ts directFence: a note forgotten in another chat).
+  // The driver catches the refusal, hands its turn id back and settles; the server's cleanup then asks interruptTurn(threadId, turnId) for the close.
+  it("W-AGY-NORELAY-REFUSED a prompt write refused after the launch fence writes nothing, and the turn's interrupt confirms the driver's own close", async () => {
+    await create();
+    const base = fixtureMountTurn({ threadId: "t-agy-norelay-refused", cwd: work, text: "private fixture prompt" });
+    const binding = base.releaseBinding!;
+    let launched = false;
+    const refused: unknown[] = [];
+    const input = fencedTurnInput({ ...base, fencedWrite: undefined, beforePrepare: undefined,
+      beforeSubmit: () => { launched = true; },
+      prompt: buildPrompt(binding.turn, [promptPart("private fixture prompt", [noneRef("owner-turn")])]) },
+      { db: binding.db, retained: binding.turn, reader: checkedOpenTurns(binding.turn)[0]!.reader!, onRefused: error => { refused.push(error); },
+        atWrite: () => { if (launched) throw Object.assign(new Error("MEMORY_CONTEXT_REVOKED"), { code: "MEMORY_CONTEXT_REVOKED" }); } });
+    // every run of the driver's own prompt write through the real fence is counted: a refused write must never run it
+    let wrote = 0;
+    const fenced = input.fencedWrite!;
+    const counted = { ...input, fencedWrite: ((write, validate, bytes) => fenced(() => { wrote++; return write(); }, validate, bytes)) as typeof fenced };
+    const { turnId } = await instance!.adapter.sendTurn(counted);
+    const done = await recorder!.until(e => e.type === "turn.completed" && e.turnId === turnId);
+    const closed = await instance!.adapter.interruptTurn("t-agy-norelay-refused", turnId);
+    const seen = existsSync(dump) ? JSON.parse(readFileSync(dump, "utf8")) as { prompt?: string } : undefined;
+    expect({ launched, refusals: refused.length, ok: (done as { ok?: boolean }).ok, wrote, prompt: seen?.prompt, closed })
+      .toEqual({ launched: true, refusals: 1, ok: false, wrote: 0, prompt: undefined, closed: { closeConfirmed: true } });
+  });
+
   it("N1 No limits retries relay setup before a checked native command", async () => {
     const open = vi.spyOn(relayModule, "openAntigravityRelay").mockRejectedValueOnce(new Error("fixture unavailable"));
     try {
@@ -212,6 +242,25 @@ describe("Antigravity at Auto and Full access: Murage's relay hook", () => {
       if(failure!=="setup")expect(r.opened[0]!.toolCall?.input).toMatchObject({command:"echo full > full.txt"});
       if (open) expect(open).toHaveBeenCalledTimes(2);
     } finally { open?.mockRestore(); warn.mockRestore(); }
+  });
+
+  // q1024-toolgaps2 W-AGY (TOOLAUDIT-A, Antigravity under-told): the mcp_config mounts murage-memory and murage-browser, but the
+  // prompt was rendered with the agents server only, so every sentence naming a memory or browser tool (memory_search, the thread
+  // recall line, agent_browser_open) was dropped. The bot is told each mounted server's tools, and every server the prompt names
+  // is one the written mcp_config mounts.
+  it("W-AGY Full access: the prompt names the memory and browser tools of the servers the config mounts, and only those", async () => {
+    process.env.FAKE_AGY_MCP_DUMP = join(scratch, "mcp.json");
+    await create();
+    const stdio = { command: process.execPath, args: [], env: {} };
+    const r = await turn({ stopLine: true }, { threadRecall: true,
+      system: `Look facts up with ${murageTool("memory_search")}. Open a page with ${murageTool("agent_browser_open", "browser")}.`,
+      integrations: { memory: stdio, browser: stdio } as never });
+    expect(r.done).toMatchObject({ ok: true });
+    const prompt = r.seen.prompt ?? "";
+    const mounted = Object.keys(JSON.parse(readFileSync(join(scratch, "mcp.json"), "utf8")).mcpServers);
+    const named = [...prompt.matchAll(/on MCP server "([^"]+)"/g)].map((m) => m[1]!);
+    expect({ memory: prompt.includes('the tool "memory_search" on MCP server "murage-memory"'), browser: prompt.includes('the tool "agent_browser_open" on MCP server "murage-browser"'),
+      recall: prompt.includes("call thread_search"), unmounted: named.filter((server) => !mounted.includes(server)) }).toEqual({ memory: true, browser: true, recall: true, unmounted: [] });
   });
 
   for (const [label, level] of [["Auto", { routeAsks: true as const }], ["Full access", { stopLine: true as const }]] as const) {

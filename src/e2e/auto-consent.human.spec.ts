@@ -22,8 +22,8 @@ type Launcher = (environment: NodeJS.ProcessEnv, signal?: AbortSignal, options?:
 let fixture: Fixture, vite: ViteDevServer, origin: string, owner: Record<string, string>;
 const botId = "auto-consent-bot";
 // The harness and the renderer agree on the host: a default destination
-// mounts this computer on macOS only. Elsewhere Auto needs no warning.
-const mountsThisComputer = process.platform === "darwin";
+// mounts this computer on macOS, Linux and Windows (MAIN-RULING n4:13486 B). Elsewhere Auto needs no warning.
+const mountsThisComputer = ["darwin", "linux", "win32"].includes(process.platform);
 test.beforeAll(async () => {
   const { launchVerificationServer } = await import(new URL("../../scripts/control-murage.ts", import.meta.url).href) as { launchVerificationServer: Launcher };
   // No `computer` key: the bot never chose a destination.

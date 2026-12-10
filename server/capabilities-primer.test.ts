@@ -432,7 +432,7 @@ describe("coordination stays with the fragment that owns it", () => {
     expect(reach(SOLO).map((b) => b.id).sort()).toEqual(["chief", "mate"]);
     // So the "you can" clause must not say "the other bots in this workspace".
     expect(INTEGRATION_FACTS.agents.present).not.toContain("in this workspace");
-    expect(INTEGRATION_FACTS.agents.present).toContain("the peers your coordination instructions name");
+    expect(INTEGRATION_FACTS.agents.present).toContain("peers named in your instructions");
   });
 });
 
@@ -500,7 +500,7 @@ describe("no capability is both claimed and denied", () => {
 
   it("a bot alone on the roster keeps the capabilities that do not need a peer", () => {
     const text = primer({ peers: 0, mounted: { agents: true } });
-    expect(text).toContain("you can propose routines and fall back on Murage's web-search backup");
+    expect(text).toContain("you can propose routines, search or suggest Library templates, or use backup web search");
     expect(text).not.toMatch(/you can work with the peers/);
     expect(text).toContain("no other bot you are allowed to reach");
     // And the split lives in the table, so neither half can be edited alone.

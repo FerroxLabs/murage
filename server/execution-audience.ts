@@ -22,7 +22,7 @@ import { scopeRow } from "./memory/scope-id.ts";
 
 export type PartitionRef = { kind: "home" } | { kind: "team"; teamId: string } | { kind: "project"; groupId: string } | { kind: "room"; groupId: string } | { kind: "general" };
 export type Partition = PartitionRef | { kind: "isolated"; threadId: string } | { kind: "project"; groupId: string; homeMember: boolean };
-export const EXECUTION_STORE_KEYS = ["bots", "groups", "bot", "group", "taskByThread", "threadIdsForBot", "createTask", "patchTask", "createSharedWorkTask", "ensureProjectDesk", "projectBotForTask", "activeTextLines", "releaseTaskProcedures", "releaseGroupProcedures"] as const;
+export const EXECUTION_STORE_KEYS = ["bots", "groups", "bot", "group", "taskByThread", "threadIdsForBot", "createTask", "patchTask", "createSharedWorkTask", "ensureProjectDesk", "projectBotForTask", "activeTextLines", "releaseTaskProcedures", "releaseGroupProcedures", "forgetPhraseInChats", "forgetWordsInChats"] as const;
 export type ExecutionStorePort = Pick<Store, typeof EXECUTION_STORE_KEYS[number]>;
 let currentStore: ExecutionStorePort | undefined;
 let turnLookup: (generation: string) => { botId: string; threadId: string } | undefined = () => undefined;

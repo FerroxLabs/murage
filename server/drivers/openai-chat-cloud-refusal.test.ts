@@ -32,7 +32,7 @@ describe("R1.4 ProviderHttpError sites share the Cloud-first constructor", () =>
   it("a Cloud-owned answer never latches the desktop budget memo, and its error card and gateway fields are skipped", () => {
     const site = chat.slice(chat.indexOf("const cloudClaims = "));
     expect(site.indexOf("if (!cloudClaims && flux && secret && classifyFluxRefusal(response.status, rawBody) === \"budget\") markBudgetReached(")).toBeGreaterThan(-1);
-    expect(chat).toContain("const classified = error instanceof FluxBudgetReached || cloudRefusal ? undefined : classifyProviderError(");
+    expect(chat).toContain("const classified = error instanceof FluxBudgetReached || cloudRefusal || (error instanceof ProviderHttpError && (error.memoryRateLimit || error.memoryRefusal)) ? undefined : classifyProviderError(");
     expect(chat).toContain("...(isFluxUrl(endpointUrl) && !cloudRefusal ? fluxRefusalFields(");
   });
 });

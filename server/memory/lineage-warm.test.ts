@@ -1,4 +1,3 @@
-import { prepareRecallContextSync } from "./recall-view.ts";
 import { mkdirSync } from "node:fs";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { DATA_DIR } from "../config.ts";
@@ -17,7 +16,6 @@ const roster = { memoryRosterRevision: 1, bots: [{ id: "bot", threadId: "chat" }
 function access() {
   const registry = new InternalCapabilities(), generation = registry.begin("bot", "chat");
   const token = registry.mint({ botId: "bot", threadId: "chat", generation, kind: "memory", depth: 0, skillAuthoring: false });
-  prepareRecallContextSync("bot", "chat", roster);
   return memoryAccess(registry, registry.resolve(`Bearer ${token}`)!, () => roster);
 }
 beforeEach(() => {

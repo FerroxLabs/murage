@@ -1,0 +1,63 @@
+// Copyright 2026 Ferrox Labs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// @vitest-environment jsdom
+//
+// q1026-capture section C (SEAN YES :15131): after a stored forget by id, Settings > Memory "Saved notes" lists each line the answer names as
+// "Also remembered: <line>" with ONE action, "Forget these too", that sends exactly those ids (lines-forget); an answer with no `also` lists
+// nothing. The shipped MemoryNotesCard is drawn; only `api` answers here (the door's own answer and the lines-forget effect are proven on a
+// booted server by W-SC1, server/memcore-capture-1026-api.test.ts). Owners: this witness and section C = q1026-capture (MAIN-RULING :15131);
+// MemoryNotesCard = q1026-memsettings (edited under :15131).
+import { act, createElement as h } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, expect, it, vi } from "vitest";
+
+const sent: Array<Record<string, unknown>> = [];
+let forgetAnswer: Record<string, unknown> = {};
+const NOTES = [{ noteId: "nr_alsodog", botId: "fixture-ada", place: "direct:fixture-ada", text: "Owner's dog: Rex", at: 1_700_000_000_000, state: "active", pinned: false },
+  { noteId: "nr_alsogate", botId: "fixture-ada", place: "direct:fixture-ada", text: "Gate code sorrelfen31", at: 1_700_000_000_001, state: "active", pinned: false }];
+vi.mock("@/state/store", () => ({
+  useStore: () => ({ state: { bots: [{ id: "fixture-ada", name: "Ada" }], groups: [] } }),
+  api: async (_path: string, init: RequestInit) => {
+    const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+    sent.push(body);
+    if (body.action === "notes-list") return { notes: NOTES, waiting: [] };
+    if (body.action === "notes-forget") return forgetAnswer;
+    if (body.action === "lines-forget") return { lines: (body.lines as unknown[]).length, stored: true, done: false };
+    throw Object.assign(new Error("unexpected"), { status: 400 });
+  },
+}));
+
+let root: Root | undefined, host: HTMLElement | undefined;
+afterEach(async () => { await act(async () => root?.unmount()); host?.remove(); sent.length = 0; });
+const card = () => document.querySelector<HTMLElement>('[data-testid="memory-notes"]');
+const button = (label: string) => [...(card()?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find(item => item.getAttribute("aria-label") === label || item.textContent === label);
+async function press(label: string) { const target = button(label); if (target) await act(async () => { target.click(); }); }
+async function settle() { for (let i = 0; i < 20; i++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); }); }
+async function forgetNote(text: string) {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const { MemoryNotesCard } = await import("./MemoryNotesCard");
+  host = document.createElement("div"); document.body.append(host); root = createRoot(host);
+  await act(async () => root!.render(h(MemoryNotesCard)));
+  await settle();
+  await press(`Forget: ${text}`);
+  await press("Forget it");
+  await settle();
+}
+const also = () => [...(card()?.querySelectorAll<HTMLElement>('[data-testid="memory-notes-also"] li') ?? [])].map(item => item.textContent);
+
+it("W-SC2 a stored forget by id that names other lines lists each as 'Also remembered', and 'Forget these too' sends exactly those ids (section C)", async () => {
+  forgetAnswer = { notes: 1, entries: 1, stored: true, done: false, pending: ["engine-sessions"], also: [{ id: "m-rex", threadId: "t-said", text: "His name is Rex." }] };
+  await forgetNote("Owner's dog: Rex");
+  const listed = also(), offered = Boolean(button("Forget these too"));
+  await press("Forget these too");
+  await settle();
+  const lines = sent.filter(body => body.action === "lines-forget");
+  expect({ listed, offered, lines, after: also(), said: card()?.querySelector('[role="status"]')?.textContent })
+    .toEqual({ listed: ["Also remembered: His name is Rex."], offered: true, lines: [{ action: "lines-forget", lines: [{ id: "m-rex", threadId: "t-said" }] }], after: [], said: "Forgotten. A chat that is open right now lets go of it at its next message." });
+});
+
+it("W-SC3 a forget whose answer names no other line lists nothing and offers no 'Forget these too' (section C: no match = reply unchanged)", async () => {
+  forgetAnswer = { notes: 1, entries: 1, stored: true, done: false, pending: ["engine-sessions"] };
+  await forgetNote("Gate code sorrelfen31");
+  expect({ forgot: sent.some(body => body.action === "notes-forget"), listed: also(), offered: Boolean(button("Forget these too")) }).toEqual({ forgot: true, listed: [], offered: false });
+});

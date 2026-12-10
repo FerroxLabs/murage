@@ -104,7 +104,8 @@ function parseJournal(text: string, committed: number | undefined, strict = fals
   for (const line of text.split("\n")) {
     if (!line) continue;
     let value: Record<string, unknown> | null;
-    try { value = JSON.parse(line) as Record<string, unknown> | null; } catch (error) { if (strict) throw error; continue; /* a torn final line: ignored */ }
+    // A non-JSON (torn) line carries no authority in either mode: it is skipped and parsing goes on (SIGPARK D-1). Shape errors below stay strict.
+    try { value = JSON.parse(line) as Record<string, unknown> | null; } catch { continue; }
     if (!value || typeof value !== "object" || Array.isArray(value)) { if (strict) throw new Error("Invalid routine journal line"); continue; }
     lines += 1;
     const tag = value.$c;
@@ -143,8 +144,14 @@ function parseJournal(text: string, committed: number | undefined, strict = fals
   return { receipts, runs, routines, lines, clean: text === "" || text.endsWith("\n"), discarded, maxTag };
 }
 
+// OP-ROUTINES H1: an absent folder or a journal that vanished after listing is empty; any other list or read error fails closed,
+// never "skipped", so a routine or deletion that lives only in an unreadable journal cannot silently disappear or come back.
+const vanished = (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT";
 function journalNames(dir: string): string[] {
-  try { return readdirSync(dir).filter(name => name.endsWith(".jsonl")).sort(); } catch { return []; }
+  try { return readdirSync(dir).filter(name => name.endsWith(".jsonl")).sort(); } catch (error) { if (vanished(error)) return []; throw error; }
+}
+function readJournal(path: string): string | null {
+  try { return readFileSync(path, "utf8"); } catch (error) { if (vanished(error)) return null; throw error; }
 }
 
 /** Every committed run in every journal under `dataDir`. A missing folder is empty. */
@@ -152,7 +159,8 @@ export function readRoutineRuns(dataDir: string, committed?: number): unknown[] 
   const dir = routineRunsDir(dataDir);
   const all: unknown[] = [];
   for (const name of journalNames(dir)) {
-    try { all.push(...[...parseJournal(readFileSync(join(dir, name), "utf8"), committed).runs.values()].map(run => rebaseAttachmentRecord(run))); } catch { /* unreadable file: skipped */ }
+    const text = readJournal(join(dir, name));
+    if (text !== null) for (const run of parseJournal(text, committed).runs.values()) all.push(rebaseAttachmentRecord(run));
   }
   return all;
 }
@@ -179,7 +187,8 @@ export function readRoutineStates(dataDir: string, committed: number | undefined
   if (typeof generation !== "string") return states;
   const dir = routineRunsDir(dataDir);
   for (const name of journalNames(dir)) {
-    try { for (const [id, entry] of parseJournal(readFileSync(join(dir, name), "utf8"), committed).routines) if (entry.gen === generation) states.set(id, rebaseAttachmentRecord(entry.routine)); } catch { /* unreadable file: skipped */ }
+    const text = readJournal(join(dir, name));
+    if (text !== null) for (const [id, entry] of parseJournal(text, committed).routines) if (entry.gen === generation) states.set(id, rebaseAttachmentRecord(entry.routine));
   }
   return new Map([...states].sort(([, a], [, b]) => (Number.isSafeInteger(a.proposalOrder) ? Number(a.proposalOrder) : -1) - (Number.isSafeInteger(b.proposalOrder) ? Number(b.proposalOrder) : -1)));
 }
@@ -298,6 +307,14 @@ export class RoutineRunsJournal {
   }
   private abortCursors(): void { for (const name of this.cursors.keys()) this.abortCursor(name); }
 
+  // OP-ROUTINES C2: every journal is read and parsed (and its tag range checked) before anything on disk changes, so a failed read leaves every file as it was.
+  private readAll(committed: number | undefined) {
+    const journals = journalNames(this.dir).map(name => { const text = readJournal(join(this.dir, name)); return [name, text === null ? null : parseJournal(text, committed)] as const; });
+    for (const [name, parsed] of journals) if (parsed && parsed.maxTag >= Number.MAX_SAFE_INTEGER) throw new JournalWriteError(name, "tag-exhausted", 0, new Error("Commit tag range exhausted"));
+    if ((committed ?? 0) >= Number.MAX_SAFE_INTEGER) throw new JournalWriteError("routines.json", "tag-exhausted", 0, new Error("Commit tag range exhausted"));
+    return journals;
+  }
+
   /** Lifecycle only. Pin the original legacy projection before returning to any writer. */
   load(committed: number | undefined, generation?: string): unknown[] {
     this.abortCursors();
@@ -312,14 +329,12 @@ export class RoutineRunsJournal {
       for (const receipt of Array.isArray(document.routineRequestReceipts) ? document.routineRequestReceipts : []) if (typeof receipt?.requestId === "string") this.baselineReceipts.add(receipt.requestId);
     } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
     const all: unknown[] = [];
+    const journals = this.readAll(committed);
     // Only our ignored incremental temps are removed; never other atomic writers' temps.
     try { for (const name of readdirSync(this.dir)) if (name.endsWith(".jsonl.compact")) unlinkSync(join(this.dir, name)); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
-    for (const name of journalNames(this.dir)) {
+    for (const [name, parsed] of journals) {
       const path = join(this.dir, name);
-      let text: string;
-      try { text = readFileSync(path, "utf8"); } catch { continue; }
-      const parsed = parseJournal(text, committed);
-      if (parsed.maxTag >= Number.MAX_SAFE_INTEGER) throw new JournalWriteError(name, "tag-exhausted", 0, new Error("Commit tag range exhausted"));
+      if (parsed === null) continue;
       this.highestTag = Math.max(this.highestTag, parsed.maxTag);
       this.files.set(name, { lines: parsed.lines, live: 0, clean: parsed.clean, linesKnown: true });
       for (const [id, receipt] of parsed.receipts) if (generation !== undefined && receipt.gen === generation) {
@@ -343,7 +358,6 @@ export class RoutineRunsJournal {
         const file = this.file(name); file.lines = live.length; file.clean = true;
       }
     }
-    if (Math.max(committed ?? 0, this.highestTag) >= Number.MAX_SAFE_INTEGER) throw new JournalWriteError("routines.json", "tag-exhausted", 0, new Error("Commit tag range exhausted"));
     this.establishBaseline(committed);
     return all;
   }

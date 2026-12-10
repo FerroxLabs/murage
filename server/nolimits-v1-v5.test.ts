@@ -60,12 +60,12 @@ describe("V5 (a) the server side of an unseen ask item", () => {
     noteToolStartOutside("t1", { origin: "engine", title: "Bash", input: { command: "curl h" }, callKey: "k-curl" } as never, "/w");
     expect(turnOutsideRead("t1")).toBe("network command");
   });
-  it("an unseen ask reads marked even with a first-call exemption for its key, and does not use the exemption up", () => {
+  it("an unseen ask reads marked even with a first-call exemption for its id, and does not void the exemption", () => {
     wire();
     beginOutsideTurn("t1", "keys", undefined, false);
     markTurnOutside("t1", "network command", "k1");
-    expect(outsideContextFields("t1", "/w", { key: "k1", itemUnseen: true }).outsideRead).toEqual(["network command"]);
-    expect(outsideContextFields("t1", "/w", { key: "k1" }).outsideRead).toBeNull();
+    expect(outsideContextFields("t1", "/w", { id: "k1", itemUnseen: true }).outsideRead).toEqual(["network command"]);
+    expect(outsideContextFields("t1", "/w", { id: "k1" }).outsideRead).toBeNull();
   });
 });
 

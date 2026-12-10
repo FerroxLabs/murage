@@ -4,6 +4,7 @@ import { BOT_DESCRIPTION_PORTABLE_MAX } from "../shared/bot-profile.ts";
 import { schemaIssue, type JsonValue } from "./schema.ts";
 import type { EmberColor } from "./store.ts";
 import { botMascotBody, type MascotBodyId } from "../shared/mascot-bodies.ts";
+import { redactExportStrings } from "./export-secrets.ts";
 
 export const TEAM_MANIFEST_FORMAT = "murage.team" as const;
 export const TEAM_MANIFEST_VERSION = 2 as const;
@@ -313,5 +314,6 @@ export function createTeamManifest(team: ExportableTeam, bots: ExportableBot[]):
   };
   // Keep export and import in lockstep: a file produced here must satisfy
   // the exact same limits and normalization as an untrusted shared file.
-  return parseTeamManifest(manifest);
+  // 1.0.26 q1026-exportsecrets: what leaves has its secret-shaped values removed.
+  return parseTeamManifest(redactExportStrings(manifest));
 }

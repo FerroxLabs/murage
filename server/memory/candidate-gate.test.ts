@@ -18,6 +18,8 @@ import { claimMemoryJob, publishMemoryWork, resetMemoryClaimCursor } from "./job
 import { reconcileMemoryRoster, type MemoryRoster } from "./policy.ts";
 import { setMemoryMode } from "./repository.ts";
 import { storeAnchorMessage } from "./testing/anchor-message.ts";
+import { setMemoryCaptureRoster } from "./capture-scope.ts";
+import { createHash } from "node:crypto";
 
 const NOW = Date.UTC(2026, 9, 30, 12);
 
@@ -268,6 +270,25 @@ describe("the gate in the extraction path", () => {
     expect(ground).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(ground.mock.calls)).not.toContain("airport");
     expect(rows(source)).toEqual(["You prefer green tea in the morning"]);
+  });
+
+  // MAIN-RULING 2026-12-01T08:08:01Z (5), q1024-forgettool FW39: the consolidation run (consolidateMemorySource -> the extracted-candidate
+  // loop, consolidate.ts) never saves a candidate holding a phrase the owner had this bot forget; the row is the one memory_forget({words})
+  // leaves (forget-words.ts noteForgottenPhrases: the folded word's sha256 and its length). The other candidate is still saved.
+  it("FW39 consolidation never saves an extracted fact holding a forgotten phrase; the other fact still is", async () => {
+    setMemoryCaptureRoster(() => roster);
+    try {
+      database().exec("CREATE TABLE IF NOT EXISTS forgotten_phrases(bot_id TEXT NOT NULL,digest TEXT NOT NULL,units INTEGER NOT NULL,created_at INTEGER NOT NULL,PRIMARY KEY(bot_id,digest))");
+      database().prepare("INSERT INTO forgotten_phrases VALUES(?,?,?,?)").run("bot", createHash("sha256").update("tavares", "utf8").digest("hex"), 7, NOW);
+      const source = "I prefer green tea in the morning. My accountant is Ms Tavares.";
+      const extractor = (async () => JSON.stringify([
+        { text: "You prefer green tea in the morning", quote: "I prefer green tea in the morning", claimType: "owner-statement" },
+        { text: "Your accountant is Ms Tavares", quote: "My accountant is Ms Tavares", claimType: "owner-statement" },
+      ])) as TextOnlyExtractor;
+      extractor.ground = vi.fn(async () => '{"supported":true}');
+      expect((await consolidateMemorySource(captured(source), extractor, signal())).status, "setup: the consolidation completed").toBe("complete");
+      expect(rows(source), "FW39 the facts saved").toEqual(["You prefer green tea in the morning"]);
+    } finally { setMemoryCaptureRoster(null); }
   });
 
   it("1.0.21: consolidation drops a calculation and saves adjacent owner facts, even with source phrasing", async () => {

@@ -27,7 +27,6 @@ import {
 } from "./peer-approval.ts";
 import { closeMessageDb } from "./message-db.ts";
 import { stopWalMaintenance } from "./wal-maintenance.ts";
-import { stopRecallViewMaintenance } from "./memory/recall-view.ts";
 import { Store, type BotRecord } from "./store.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 
@@ -172,7 +171,6 @@ describe("peer approval card lifecycle", () => {
   it("an unanswered card stays open past a day and the owner's late answer still lands", async () => {
     await stopWalMaintenance();
     // Advancing a day must drive approval timers, not the 50 ms recall upkeep.
-    stopRecallViewMaintenance();
     // Keep presentation's immediates and background intervals real. The peer
     // expiry clock (Date and timeout) still advances through the full day.
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
@@ -181,7 +179,6 @@ describe("peer approval card lifecycle", () => {
       const verdict = requestPeerApproval(bus, from, target, "ping", "ask_bot").then((v) => (settled = v));
       await vi.waitFor(()=>{if(!pendingCard(store,from))throw new Error("peer approval not presented");});
       const card = pendingCard(store, from)!;
-      stopRecallViewMaintenance();
       await vi.advanceTimersByTimeAsync(15 * 60_000 + 1);
       await vi.advanceTimersByTimeAsync(24 * 60 * 60_000);
       expect(settled).toBeUndefined();
@@ -353,7 +350,6 @@ describe("peer approval card lifecycle", () => {
   // setTimeout and advanceTimersByTime(1 h) runs it 72,000 times synchronously (about 33 s idle, past 45 s under load).
   async function fakeApprovalClock(){
     await stopWalMaintenance();
-    stopRecallViewMaintenance();
     // Every timer an expiry could ride on (Date, timeouts, intervals) is fake; immediates stay real, as above.
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
   }
@@ -363,7 +359,6 @@ describe("peer approval card lifecycle", () => {
       bus={...bus,store,broadcast:()=>{},holdProjectApproval:()=>true};
       const verdict=requestPeerApproval(bus,from,target,"ping","ask_bot");await vi.waitFor(()=>{if(!pendingCard(store,from))throw new Error("peer approval not presented");});const card=pendingCard(store,from)!;
       // Presentation may have restarted the upkeep on the fake clock.
-      stopRecallViewMaintenance();
       vi.advanceTimersByTime(60*60000);expect(pendingCard(store,from)?.id).toBe(card.id);
       resolvePeerComms(bus,card.card!.requestId!,"deny");expect(await verdict).toBe("deny");
     }finally{vi.useRealTimers();}
@@ -388,7 +383,6 @@ describe("peer approval card lifecycle", () => {
         await vi.waitFor(()=>{if(!pendingCard(store,from))throw new Error("peer approval not presented");});
     const card = pendingCard(store, from)!;
         expect(opened).toEqual([card.card!.requestId]);
-        stopRecallViewMaintenance();
         vi.advanceTimersByTime(60 * 60_000);
         expect(pendingCard(store, from)?.id).toBe(card.id);
         resolvePeerComms(bus, card.card!.requestId!, "allow");

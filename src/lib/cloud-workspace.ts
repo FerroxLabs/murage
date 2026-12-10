@@ -28,7 +28,7 @@ type MuragecloudWindow = Window & typeof globalThis;
 type Muragebox = NonNullable<MuragecloudWindow["muragebox"]>;
 export type CloudHomeBridge = NonNullable<Muragebox["cloudHome"]>;
 export type CloudHomeSummary = Awaited<ReturnType<CloudHomeBridge["listHomes"]>>[number];
-export interface PairedHome { homeId: string; origin: string }
+export interface PairedHome { homeId: string; origin: string; deviceId?: string }
 
 export type CloudWorkspace =
   | { enabled: false }

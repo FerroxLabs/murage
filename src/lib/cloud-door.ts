@@ -15,6 +15,7 @@ export const doorCopy = {
   tooManyBrowsers: "This home already has ten browsers connected. Remove one on your Murage Cloud page under Devices, then press Open Murage again.",
   computerConnected: "This home already has a computer connected. Use Murage on that computer, or open Murage in your browser.",
   badLink: "Murage could not open from this link. Press Open Murage again from murage.ai.",
+  idle: "This browser has not opened Murage for 30 days. Go back to murage.ai, press Open Murage and enter the code we email you.",
   openFromSite: "Open Murage from murage.ai to connect this browser.",
   storage: "This browser cannot keep a sign-in. Allow site data for this address, or open Murage in another browser.",
   goButton: "Go to murage.ai",
@@ -204,14 +205,15 @@ export async function bindOf(device: Pick<StoredDevice, "publicKey">): Promise<s
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", await crypto.subtle.exportKey("spki", device.publicKey)));
   return [...digest].map(byte => byte.toString(16).padStart(2, "0")).join("");
 }
-/** `<site>/home/cloud/open?home=<id>&auto=1&k=<bind>`, or null unless the site origin is a bare https origin, the id is plain and bind is 64 hex. */
-export function bounceUrl(siteOrigin: string | null | undefined, homeId: string | null | undefined, bind: string | null | undefined): string | null {
+/** `<site>/home/cloud/open?home=<id>&auto=1&k=<bind>`, or null unless the site origin is a bare https origin, the id is plain and bind is 64 hex.
+ *  `idle`: the home answered "idle" for this key, so `&why=idle` asks the site for the normal emailed code step. */
+export function bounceUrl(siteOrigin: string | null | undefined, homeId: string | null | undefined, bind: string | null | undefined, idle = false): string | null {
   if (!siteOrigin || !homeId || !bind || !/^[A-Za-z0-9_-]{1,128}$/.test(homeId) || !/^[0-9a-f]{64}$/.test(bind)) return null;
   try {
     const site = new URL(siteOrigin);
     if (site.protocol !== "https:" || site.origin !== siteOrigin || site.username || site.password) return null;
     // auto=1 (design 2.1): the site mints the link for this key without a second press.
-    return `${site.origin}${SITE_OPEN_PATH}?home=${encodeURIComponent(homeId)}&auto=1&k=${bind}`;
+    return `${site.origin}${SITE_OPEN_PATH}?home=${encodeURIComponent(homeId)}&auto=1&k=${bind}${idle ? "&why=idle" : ""}`;
   } catch { return null; }
 }
 
@@ -228,25 +230,36 @@ async function post(path: string, body: unknown): Promise<{ status: number; body
 const sign = async (key: CryptoKey, message: string) => b64url(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key, new TextEncoder().encode(message)));
 const pemOf = async (key: CryptoKey) => spkiToPem(await crypto.subtle.exportKey("spki", key));
 
-/** Signs in with this browser's own session key (the existing challenge and refresh routes). False when there is no stored deviceId or the home refuses.
- *  A 403 from the challenge or the refresh clears only the stored deviceId: the keys stay so the bounce can re-enroll them. Any other failure keeps everything. */
-export async function refreshSession(): Promise<boolean> {
+/** True when the last refresh was refused with reason "idle" (this browser was unused for 30 days; the home keeps it). */
+let lastRefusedIdle = false;
+export const refreshRefusedIdle = (): boolean => lastRefusedIdle;
+/** The home's own disk words when a read-only (full-disk) home refused a sign-in write (server/cloud-request-auth.ts), else null. */
+const readOnlyAnswer = (answer: { status: number; body: any }): { readOnly: string } | null =>
+  answer.status === 503 && answer.body?.reason === "read-only-start" && typeof answer.body.error === "string" && answer.body.error ? { readOnly: answer.body.error } : null;
+
+/** Signs in with this browser's own session key (the existing challenge and refresh routes). False when there is no stored deviceId or the home refuses;
+ *  `{ readOnly }` when a read-only home refused the sign-in write, so the door shows the home's own words (MAIN-RULING 2026-12-07T02:45:14Z (2)).
+ *  A 403 from the challenge or the refresh clears only the stored deviceId: the keys stay so the bounce can re-enroll them. A 403 that says
+ *  "idle" keeps the deviceId too (the home still has this browser). Any other failure keeps everything. */
+export async function refreshSession(): Promise<boolean | { readOnly: string }> {
+  lastRefusedIdle = false;
   const device = await loadDevice();
   if (!isComplete(device) || !device.deviceId) return false;
   const deviceId = device.deviceId;
-  const clearId = async () => { try { await saveDevice({ ...device, deviceId: null }); } catch (error) { reportDoorProblem("device_save", error); } };
+  const clearId = async (body?: any) => { if (body?.reason === "idle") { lastRefusedIdle = true; return; } try { await saveDevice({ ...device, deviceId: null }); } catch (error) { reportDoorProblem("device_save", error); } };
   const challenge = await post("/api/cloud/challenge", { deviceId });
-  if (challenge.status === 403) { await clearId(); return false; }
-  if (challenge.status !== 200) return false;
+  if (challenge.status === 403) { await clearId(challenge.body); return false; }
+  if (challenge.status !== 200) return readOnlyAnswer(challenge) ?? false;
   const at = Date.now() - 2000;
   const signature = await sign(device.privateKey, refreshMessage(challenge.body.environmentId, deviceId, challenge.body.challenge, at));
   const refreshed = await post("/api/cloud/refresh", { deviceId, challenge: challenge.body.challenge, at, signature });
   if (refreshed.status === 200) return true;
-  if (refreshed.status === 403) await clearId();
-  return false;
+  if (refreshed.status === 403) await clearId(refreshed.body);
+  return readOnlyAnswer(refreshed) ?? false;
 }
 
-export type EnterResult = "signed-in" | "expired" | "too-many" | "too-many-tries" | "hold" | "failed";
+/** `{ readOnly }`: a read-only (full-disk) home refused the sign-in write; its text is the home's own disk words (MAIN-RULING 2026-12-06T21:44:54Z). */
+export type EnterResult = "signed-in" | "expired" | "too-many" | "too-many-tries" | "hold" | "idle" | "failed" | { readOnly: string };
 /** The remembered-owner state the last successful enter answered: whether this browser is now an owner browser and, for a
  *  remembered-owner factor, when it expires. The device list UI reads it; a stolen cookie never sets it (no enter). */
 let lastOwner: { owner: boolean; ownerUntil?: number } = { owner: false };
@@ -259,9 +272,11 @@ export async function enterWithTicket(ticket: string): Promise<EnterResult> {
   const assertionProof = await sign(device.assertionPrivateKey, `murage-door-v2-assertion:${ticket}`);
   const entered = await post("/api/cloud/enter", { ticket, device: { deviceId: device.deviceId, publicKey: await pemOf(device.publicKey), assertionKey: await pemOf(device.assertionPublicKey), proof, assertionProof } });
   if (entered.status === 429) return "too-many-tries";
+  const readOnly = readOnlyAnswer(entered);
+  if (readOnly) return readOnly;
   if (entered.status === 403) {
     const reason = entered.body?.reason;
-    return reason === "too_many_devices" ? "too-many" : reason === "hold_required" ? "hold" : reason === "expired" ? "expired" : "failed";
+    return reason === "too_many_devices" ? "too-many" : reason === "hold_required" ? "hold" : reason === "expired" ? "expired" : reason === "idle" ? "idle" : "failed";
   }
   if (entered.status !== 200 || entered.body?.state !== "signed-in" || typeof entered.body.deviceId !== "string") return "failed";
   lastOwner = { owner: entered.body?.owner === true, ...(typeof entered.body?.ownerUntil === "number" ? { ownerUntil: entered.body.ownerUntil } : {}) };

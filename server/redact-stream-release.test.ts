@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { scanSecretText } from "../shared/md-secret-label.mjs";
 import { redactSecretsForSink } from "./redact.ts";
 import { createTurnTextPolicy, type ManifestBatch, type TurnAdmission } from "./redact-turn.ts";
+import { r1Providers } from "./testing/r1-provider-fixtures.ts";
 
 const check = (s: string) => redactSecretsForSink(scanSecretText(s, { mode: "turn" }).text);
 const prefix = "4111 1111", suffix = " 1111 1111\n";
@@ -39,6 +40,21 @@ describe("r3.1 target-model baseline REDs", () => {
     expect(results.some(d => d.masked)).toBe(true);
     expect(results.flatMap(d => d.operations).map(op => op.text).join("")).not.toContain("4111");
   });
+});
+
+it.each(r1Providers)("R1 %s turn scan preserves original offsets", (_name, value) => {
+  const prefix = "Before ", input = `${prefix}${value}, after.\n`;
+  expect(checkTurnUnit(input).spans).toEqual([{ from: prefix.length, to: prefix.length + value.length + 1 }]);
+});
+
+it.each(r1Providers)("R1 %s split stream withholds the credential", (_name, value) => {
+  const policy = createTurnTextPolicy(), cap = {} as TurnAdmission;
+  policy.admit(cap);
+  const cut = Math.floor(value.length / 2), key = "1:assistant";
+  const results = [policy.consume(cap, batch(`Before ${value.slice(0, cut)}`, key)),
+    policy.consume(cap, batch(`${value.slice(cut)}, after.\n`, key)), policy.finish(cap, "complete")];
+  expect(results.some(result => result.masked)).toBe(true);
+  expect(results.flatMap(result => result.operations).map(op => op.text).join("")).not.toContain(value);
 });
 
 // Pure A2b contract; the stream corpus above intentionally runs through F2.

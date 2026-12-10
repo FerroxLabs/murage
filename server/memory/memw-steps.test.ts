@@ -119,26 +119,12 @@ describe("units and groups (1.5)", () => {
   it("T2(14) unit writes count squatter delete AND re-insert: 4 per relocating replacement (mutant: 2 per unit)", () => {
     expect(m.writesOf({ previous: true, squatter: true, insert: true, squatterReinsert: true })).toBe(4);
     expect(m.writesOf({ previous: false, squatter: false, insert: true, squatterReinsert: false })).toBe(1);
-    const units = Array.from({ length: 16 }, () => ({ cost: 1, writes: { lexical: 4 } }));
-    expect(m.formGroup(units, 0, { L: 32, pageSize: PAGE, msPerCostByte: 0 }).count).toBe(8); // 8 x 4 = 32 writes
   });
-  it("<= 16 units; split at 32 writes per table; L + cost + S <= C; one unit too large alone does not fit", () => {
-    const small = Array.from({ length: 40 }, () => ({ cost: 10, writes: { lexical: 1, lexical_age: 1 } }));
-    expect(m.formGroup(small, 0, { L: 32, pageSize: PAGE, msPerCostByte: 0 }).count).toBe(16);
-    const mixed = [{ cost: 1, writes: { lexical: 30 } }, { cost: 1, writes: { lexical: 3 } }];
-    expect(m.formGroup(mixed, 0, { L: 32, pageSize: PAGE, msPerCostByte: 0 }).count).toBe(1);
-    const fat = [{ cost: 10 * MiB, writes: {} }, { cost: 10 * MiB, writes: {} }];
-    expect(m.formGroup(fat, 0, { L: 5 * MiB, pageSize: PAGE, msPerCostByte: 0 }).count).toBe(2); // 25 MiB + S <= C
-    expect(m.formGroup(fat, 0, { L: 8 * MiB, pageSize: PAGE, msPerCostByte: 0 }).count).toBe(1); // 28 MiB + S > C
-    expect(m.formGroup(fat, 0, { L: 20 * MiB, pageSize: PAGE, msPerCostByte: 0 })).toEqual({ count: 0, cost: 0, fitsAlone: false });
-  });
-  it("T2(15) predicted group time <= 100 ms (mutant: no time aim), never < 1 unit", () => {
-    const clock = new m.GroupClock();
-    clock.record(50, 1000); clock.record(10, 1000);
-    expect(clock.msPerCostByte()).toBeCloseTo(0.05, 9);
-    const units = Array.from({ length: 16 }, () => ({ cost: 1000, writes: { lexical: 1 } }));
-    expect(m.formGroup(units, 0, { L: 32, pageSize: PAGE, msPerCostByte: clock.msPerCostByte() }).count).toBe(2);
-    expect(m.formGroup(units, 0, { L: 32, pageSize: PAGE, msPerCostByte: 10 }).count).toBe(1);
+  it("q1025-nopace: a group is every unit left of the batch, one transaction; its reserve is the sum of their costs", () => {
+    const units = Array.from({ length: 5000 }, (_, i) => ({ cost: 10 + (i % 3), writes: { lexical: 4, lexical_age: 4 } }));
+    expect(m.formGroup(units, 0)).toEqual({ count: 5000, cost: units.reduce((n, u) => n + u.cost, 0) });
+    expect(m.formGroup(units, 4990)).toEqual({ count: 10, cost: units.slice(4990).reduce((n, u) => n + u.cost, 0) });
+    expect(m.formGroup([{ cost: 40 * MiB, writes: {} }], 0)).toEqual({ count: 1, cost: 40 * MiB }); // past C too: its reserve is its own line
   });
 });
 

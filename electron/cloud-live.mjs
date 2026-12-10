@@ -12,6 +12,7 @@
 // Interface: cloudLiveStatus() -> Promise<{ live: boolean, origin: string }>, rejecting when no verified answer exists.
 import fs from "node:fs";
 import path from "node:path";
+import { CLOUD_BUILD_CHANNEL, isStagingQualification } from "./cloud-build-channel.mjs";
 
 /** A file older builds wrote. It is never read; a verified answer removes it. */
 export const CLOUD_LIVE_CACHE_FILE = "cloud-live.json";
@@ -60,9 +61,12 @@ export function createStubCloudLiveStatus() {
 /**
  * Pure policy: true only for live:true from the pinned PROD https origin that has a JWK pinned.
  * Anything else (staging, wrong origin, missing JWK, malformed answer) is false.
+ * G1: a build made with the staging qualification channel baked in (cloud-build-channel.mjs) takes the pinned STAGING
+ * origin instead, and never production. The channel is a build constant; nothing at run time can change it.
  */
-export function evaluateCloudLive(cp, answer, now = Date.now()) {
-  if (!cp || cp.environment !== "prod" || !cp.jwk || !cp.baseUrl || !cp.baseUrl.startsWith("https://")) return false;
+export function evaluateCloudLive(cp, answer, now = Date.now(), channel = CLOUD_BUILD_CHANNEL) {
+  const environment = isStagingQualification(channel) ? "staging" : "prod";
+  if (!cp || cp.environment !== environment || !cp.jwk || !cp.baseUrl || !cp.baseUrl.startsWith("https://")) return false;
   return Boolean(answer) && typeof answer === "object" && answer.live === true && answer.origin === cp.baseUrl;
 }
 
@@ -72,12 +76,13 @@ export function evaluateCloudLive(cp, answer, now = Date.now()) {
  * @param {() => Promise<object>} deps.cloudLiveStatus
  * @param {() => string} [deps.cacheDir]  user-data directory (only to remove the file older builds wrote)
  * @param {() => boolean} [deps.hardOff]  MURAGE_DESKTOP_CLOUD=0: nothing probes and nothing turns Cloud on
+ * @param {string} [deps.channel]  the baked build channel (tests only pass it)
  */
 export function createCloudLiveGate({
   resolve, cloudLiveStatus = createCloudLiveStatus({ resolve }), cacheDir, now = Date.now,
   startDelayMs = 15_000, intervalMs = CLOUD_LIVE_INTERVAL_MS, focusMinGapMs = 10 * 60_000,
   setTimer = (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t; }, clearTimer = clearTimeout, warn = () => {},
-  hardOff = () => false, probeNowTimeoutMs = 5000,
+  hardOff = () => false, probeNowTimeoutMs = 5000, channel = CLOUD_BUILD_CHANNEL,
 }) {
   const file = () => path.join(typeof cacheDir === "function" ? cacheDir() : cacheDir, CLOUD_LIVE_CACHE_FILE);
   let timer = null; let started = false; let inFlight = false; let lastProbeAt = -Infinity;
@@ -112,7 +117,7 @@ export function createCloudLiveGate({
       if (!cp) { clearLegacyCache(); setState(false); return false; }
       let answer;
       try { answer = await cloudLiveStatus(); } catch (error) { warn(`cloud live probe failed: ${error?.message ?? error}`); return state; }
-      const live = evaluateCloudLive(cp, answer, now());
+      const live = evaluateCloudLive(cp, answer, now(), channel);
       clearLegacyCache();
       setState(live);
       return live;

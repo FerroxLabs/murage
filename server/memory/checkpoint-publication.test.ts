@@ -3,7 +3,7 @@
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { backup } from 'node:sqlite';
-import { DatabaseSync } from '../sqlite-open.ts';
+import { DatabaseSync } from '../testing/sqlite-metered.ts';
 import { beforeEach, afterEach, expect, it } from 'vitest';
 import { DATA_DIR } from '../config.ts';
 import { closeDatabase, database } from '../database.ts';
@@ -75,13 +75,10 @@ it('K-CP-publication: failed head publication rolls back record, evidence and me
 
 it('K-CP-discovery-work: candidate indexes retain only the selected publication after bounded maintenance',async()=>{
  const {setupProofFixture}=await import('./session-proof-fixture.ts');
- const {maintainRecallViewSlice}=await import('./recall-view.ts');
  const {eligibleViewPage,lexicalViewPage}=await import('./recall-view-index.ts');
  const f=setupProofFixture('direct'),db=database();
  const a=published(captured('message-a','First observation.','direct'));f.access=f.issue();
- while(!maintainRecallViewSlice(f.access.view)){}
  const b=published(captured('message-b','Second observation.','direct'));f.access=f.issue();
- while(!maintainRecallViewSlice(f.access.view)){}
  const candidates=eligibleViewPage(db,f.access.view,'',100).filter(ref=>db.prepare("SELECT 1 FROM memory_records WHERE id=? AND version=? AND kind='checkpoint'").get(ref.id,ref.version));
  expect(candidates.map(ref=>({id:ref.id,version:ref.version}))).toEqual([b]);
  expect(lexicalViewPage(db,'observation',f.access.view,100).hits.map(ref=>ref.id)).not.toContain(a.id);

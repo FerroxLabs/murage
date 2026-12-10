@@ -1,8 +1,8 @@
 import { isSkillSwitchAction } from "../../shared/skill-request.ts";
 import "../../shared/win-hide-child-process.mjs";
-import {exitWithChildIoReceipt} from "../io-child-receipts.ts";
+import {exitEntryWithChildIoReceipt} from "../io-child-receipts.ts";
 import { NotModelRequest } from "../../shared/engine-transport.ts";
-import { proxyTransportLost, proxyFetch, collectProxyUpstream } from "../proxy-turn-release.ts";
+import { proxyTransportLost, proxyFetch, collectProxyUpstream, noteRefusalKind } from "../proxy-turn-release.ts";
 import { murageToolOnThisServer } from "../murage-tool-surface.ts";
 import { ASK_OWNER_TO_SHARE_TOOL, PROJECT_TOOLS, VENUE_READ_TOOL, venuePostBody, venuePostToolFor, venueReadBody } from "./project-tool-schemas.ts";
 import { EMAIL_TOOLS_ENV, emailToolBody, emailToolsFor, isEmailToolName } from "./email-tool-schemas.ts";
@@ -33,8 +33,8 @@ import { PHONE_TOOLS_ENV, isPhoneToolName, phoneToolsFor } from "./phone-tool-sc
 //   MURAGE_HARNESS_URL  base URL of the harness (http://127.0.0.1:8799)
 //   MURAGE_BOT_ID       the calling bot's id (excluded from list_bots; sender)
 //   MURAGE_COMMS_TOKEN  shared secret for the localhost-only internal endpoints
-//   MURAGE_TURN_DEPTH   this turn's comms depth (the harness refuses recursion)
 import { WEB_READ_DESCRIPTION, WEB_RANGE_PROPERTIES } from "../web-documents.ts";
+import { admitTool, toolForName, TOOL_NAMES } from "../settings/tools-off.ts";
 import readline from "node:readline";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
@@ -62,7 +62,6 @@ const HARNESS = process.env.MURAGE_HARNESS_URL ?? "http://127.0.0.1:8799";
 const BOT_ID = process.env.MURAGE_BOT_ID ?? "";
 const THREAD_ID = process.env.MURAGE_THREAD_ID ?? "";
 const token = () => turnSecret("MURAGE_COMMS_TOKEN");
-const DEPTH = Number(process.env.MURAGE_TURN_DEPTH ?? "0") || 0;
 const SKILL_AUTHORING_ENABLED = process.env.MURAGE_SKILL_AUTHORING_ENABLED === "1";
 /** Off on a turn whose audience is not the owner (shared/image-library-audience.ts). */
 const IMAGE_LIBRARY_ON = process.env[IMAGE_LIBRARY_ENV] !== "0";
@@ -368,7 +367,8 @@ const TOOLS = [
     name: "web_read", description: WEB_READ_DESCRIPTION,
     annotations: { readOnlyHint: true, openWorldHint: true },
     inputSchema: { type: "object", additionalProperties: false, properties: {
-      url: { type: "string", description: "HTTP or HTTPS page URL for a new saved copy." }, ...WEB_RANGE_PROPERTIES,
+      url: { type: "string", description: "HTTP or HTTPS page URL for a new saved copy." },
+      result: { type: "string", pattern: "^[0-9a-f]{4}-\\d{1,3}-\\d{1,2}$", description: "A result_id from a web search result on this turn. Use it instead of url to open a search result." }, ...WEB_RANGE_PROPERTIES,
     } },
   },
   {
@@ -438,6 +438,7 @@ const TOOLS = [
         title: { type: "string", maxLength: 120, description: "Optional short title shown on the hand-off." },
         reason: { type: "string", description: "Optional one-line reason for the delegation (shown to the user as a chip)." },
         done_when: { type: "string", maxLength: 280, description: "Optional: what finished looks like for this task, in one line (at most 280 characters). The user sees it under the hand-off and the peer gets it in its brief. Never put keys, passwords or other secrets here." },
+        destination: { type: "string", enum: ["new"], description: "Optional: \"new\" runs the task in a new chat of the peer instead of its main chat. Only works when the owner asked for this hand-off in this turn." },
       },
       required: ["bot_id", "message"],
     },
@@ -471,6 +472,19 @@ const TOOLS = [
     name: "get_permission_status",
     description: "Inspect a permitted bot's pending approval categories, age and blocking reason, plus its access revision. No private commands or credentials are returned, and this never grants approval authority.",
     inputSchema: { type: "object", properties: { bot_id: { type: "string" } }, required: ["bot_id"], additionalProperties: false },
+  },
+  {
+    name: "list_teammate_cards",
+    description: "List the approval cards your teammates have waiting, as opaque refs with the bot, a plain kind, the age and whether Approve all can batch it (batchable). Works only when the owner asks you in a new message. You see no commands, summaries or reasons. Cards with batchable false will not be in the owner's review: tell the owner they need answering one by one.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "propose_card_triage",
+    description: `Post one suggestion in this chat that groups waiting cards you listed with ${murageToolOnThisServer("list_teammate_cards")}, so the owner can review them. Up to 6 groups and 25 cards in total. You never approve anything: the owner reviews and answers every card themselves.`,
+    inputSchema: { type: "object", properties: {
+      groups: { type: "array", maxItems: 6, items: { type: "object", properties: { label: { type: "string", maxLength: 60 }, refs: { type: "array", items: { type: "string" } } }, required: ["label", "refs"], additionalProperties: false } },
+      note: { type: "string", maxLength: 280, description: "One short note for the owner." },
+    }, required: ["groups"], additionalProperties: false },
   },
   {
     name: "request_bot_access",
@@ -511,7 +525,7 @@ const TOOLS = [
   {
     name: "create_bot",
     description:
-      "Create a specialist bot. Only a Chief of Staff may use this. The new bot uses model_selection when supplied, otherwise the engine every new bot starts on (Fuigo when it can answer, else the Chief's engine); connected apps, peer-comms approval and computer control start disabled. It starts in Auto mode only if you are in Auto mode in this conversation (and never from an unattended turn); otherwise it asks the user before every action. Questions and credential requests always reach the user either way. A team lead creates into its own team, or starts a NEW team (for example a client team) by naming a section no bot uses yet, and can keep adding to a team it started; it cannot add bots to any other team. The workspace Chief must name the destination team; pass lead: true to create its lead first if the team is missing. If a create into a named team is refused, do not retry without section or in another team: stop and tell the owner. Create only the smallest useful team (maximum four per turn).",
+      "Create a specialist bot. Only a Chief of Staff may use this. The new bot uses model_selection when supplied, otherwise the engine every new bot starts on (Fuigo when it can answer, else the Chief's engine); connected apps start off (the owner can give the new bot your connected apps from its access settings); peer-comms approval and computer control start disabled. It starts in Auto mode only if you are in Auto mode in this conversation (and never from an unattended turn); otherwise it asks the user before every action. Questions and credential requests always reach the user either way. A team lead creates into its own team, or starts a NEW team (for example a client team) by naming a section no bot uses yet, and can keep adding to a team it started; it cannot add bots to any other team. The workspace Chief must name the destination team; pass lead: true to create its lead first if the team is missing. If a create into a named team is refused, do not retry without section or in another team: stop and tell the owner. Create only the smallest useful team (maximum four per turn).",
     inputSchema: {
       type: "object",
       properties: {
@@ -530,11 +544,6 @@ const TOOLS = [
       },
       required: ["name", "role", "instructions"],
     },
-  },
-  {
-    name: "request_browser_connection",
-    description: "Offer the owner optional access to their signed-in browser for this task. Use when the task needs their existing browser session. This creates a consent card; it does not enable access. End the turn after requesting. Murage continues the original conversation only after the owner declines or explicitly checks a connected profile and continues. Never ask for passwords or attempt installation yourself.",
-    inputSchema: { type: "object", properties: { reason: { type: "string", maxLength: 240, description: "Brief explanation of why this task needs the owner's browser. Do not include page content or secrets." } }, additionalProperties: false },
   },
   {
     name: "ask_user",
@@ -643,6 +652,24 @@ const TOOLS = [
     description:
       "List routines and webhooks owned by this bot, including their ids, schedules or event filters, status, and next run. The result includes the computer's authoritative current time and timezone; use those when interpreting relative dates. Webhook links and secrets are never listed. Only call this when the user asks about routines or webhooks or wants to change one.",
     inputSchema: { type: "object", additionalProperties: false, properties: {} },
+  },
+  {
+    name: "search_library",
+    description: "Search reusable bot and team templates in the Murage Library. Use the returned slug and revision when proposing a template. Downloaded entries have a null revision until resolved.",
+    annotations: { readOnlyHint: true },
+    inputSchema: { type: "object", additionalProperties: false, required: ["query"], properties: {
+      query: { type: "string", minLength: 1, maxLength: 200 },
+      limit: { type: "integer", minimum: 1, maximum: 8 },
+    } },
+  },
+  {
+    name: "propose_library_add",
+    description: "Suggest adding one Library template in an owner conversation. Send the slug and revision from search, including null for a downloaded entry. If Murage shows an Add card, end the turn and wait for the owner. Only report that a template was added when Murage says Added.",
+    inputSchema: { type: "object", additionalProperties: false, required: ["slug", "revision"], properties: {
+      slug: { type: "string", pattern: "^[a-z0-9][a-z0-9-]{0,79}$" },
+      revision: { type: ["string", "null"], pattern: "^[a-f0-9]{64}$" },
+      reason: { type: "string", maxLength: 140 },
+    } },
   },
   {
     name: "propose_routine",
@@ -832,6 +859,13 @@ function withoutImageLibrary(tools: typeof TOOLS): typeof TOOLS {
       inputSchema: { ...tool.inputSchema, required: ["request_id", "prompt"], properties: { ...properties, prompt: { ...properties.prompt, description: "The scene prompt, sent whole. It must fit the model's maxPromptChars." } } } };
   }) as typeof TOOLS;
 }
+/** q1024-toolgaps M1: a listed tool's words never point the bot at a tool the Tools switches hide (save_prompt_block is not an
+ *  Images-switch tool, so it stays listed with Images off, but its "use it in generate_image" sentence goes). */
+function withoutHiddenToolWords<T extends { name: string; description?: string }>(tools: readonly T[], hidden: ReadonlySet<string>): readonly T[] {
+  if (!hidden.has("generate_image")) return tools;
+  const sentence = ` Use it in ${murageToolOnThisServer("generate_image")} prompt_blocks.`;
+  return tools.map((tool) => tool.name === "save_prompt_block" && tool.description ? { ...tool, description: tool.description.replace(sentence, "") } : tool);
+}
 /** CI budget for the catalog we actually list, including UTF-8 schema bytes.
  * Name the tool that tips the total so catalog growth is easy to review. */
 export function assertAgentCatalogBudget(tools: readonly { name: string }[]): void {
@@ -882,22 +916,33 @@ const GENERATE_IMAGE_NO_ANSWER = `No answer came back for this image request wit
   + "so this call stopped waiting. The approval card may still be open for the owner, or the render did not finish. "
   + "No automatic retry was made. Tell the owner, and ask for the image again only if they still want it.";
 
-export async function api(path: string, init?: RequestInit): Promise<Json> {
+/** `bestEffort` (cause22 R3): a call whose failure the caller already answers for itself (the overflow save of capResult). A lost
+ * connection, a timeout, a 5xx or a 2xx body that never came whole only rejects it and leaves the mount up; any 4xx (a refusal:
+ * 401, 403, a 409 from the release door) seals it whatever its body (d2fix3), as a refusal at reserveProxyUpstream does. A
+ * synchronous redaction of a 20 MiB result held the event loop past the harness's 5 s keep-alive, so the save went out on a pooled socket the harness had already closed: fetch threw a TypeError and the whole turn was sealed. */
+export async function api(path: string, init?: RequestInit, options?: { bestEffort?: boolean }): Promise<Json> {
   let res: Response;
   try {
     res = await NotModelRequest("MCP tool/control traffic to the harness or tool server; this adapter does not submit model inference", proxyFetch("agents", HARNESS + path, {
       ...init,
       signal: init?.signal ?? AbortSignal.timeout(250_000),
       headers: { "content-type": "application/json", authorization: `Bearer ${token()}`, ...init?.headers },
-    }));
+    }, options?.bestEffort ? { retryable: true } : undefined));
   } catch {
     throw new Error("MURAGE_AGENTS_UNAVAILABLE: the Murage control connection failed or timed out. Report the failure; do not switch to native ListAgents/SendMessage or retry the assignment blindly.");
   }
-  const body = (await res.json().catch(() => { proxyTransportLost("agents"); throw new Error("MEMORY_CONTEXT_REVOKED"); })) as Json;
-  if (res.status >= 500 || !body || typeof body !== "object" || Array.isArray(body)) {
-    proxyTransportLost("agents"); throw new Error("MEMORY_CONTEXT_REVOKED");
+  // The status is classified before the body is read (d2fix3): a refusal of a best effort call seals whatever its body says. A
+  // plain-text 409 from the release door (consuming-turn-response.ts) or a JSON 401/403 once read as a bad body or a refusal line,
+  // and the overflow save fell back to the preview with the turn still up.
+  if (options?.bestEffort && res.status >= 400 && res.status < 500) {
+    void res.body?.cancel().catch(() => {});
+    noteRefusalKind("agents", res); proxyTransportLost("agents", `refused:${res.status}`); throw new Error("MEMORY_CONTEXT_REVOKED");
   }
-  if (!res.ok) throw new Error(refusalText(body, res.status));
+  const body = (await res.json().catch(() => { if (!options?.bestEffort) proxyTransportLost("agents"); throw new Error("MEMORY_CONTEXT_REVOKED"); })) as Json;
+  if (res.status >= 500 || !body || typeof body !== "object" || Array.isArray(body)) {
+    if (!options?.bestEffort) proxyTransportLost("agents"); throw new Error("MEMORY_CONTEXT_REVOKED");
+  }
+  if (!res.ok) throw Object.assign(new Error(refusalText(body, res.status)), { status: res.status });
   return body;
 }
 
@@ -974,7 +1019,7 @@ export function apiLong(path: string, body: string, signal: AbortSignal, noAnswe
  * succeeded; if it fails, the caller still gets the preview and a notice. */
 const capResult = (text: string) => boundedAgentResult(text, (retained, truncated) =>
   api("/api/internal/tool-result", { method: "POST", signal: AbortSignal.timeout(3_000),
-    body: JSON.stringify({ text: retained, truncated }) }));
+    body: JSON.stringify({ text: retained, truncated }) }, { bestEffort: true }));
 
 function jsonRecord(value: unknown): value is Json {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -1063,7 +1108,50 @@ function teammateSelector(args: Json): string {
 const needsTeammate = (tool: string) =>
   `${murageToolOnThisServer(tool)} takes bot_id (a bot id from ${murageToolOnThisServer("list_bots")}, or a teammate's exact name) and message.`;
 
+/** The tools hidden from the list, fixed when the server launched this proxy (MURAGE_TOOLS_HIDDEN). The list is built before the
+ * turn is bound, and a server call that early seals the turn, so the list never asks the server. The call below does, every time,
+ * and is the authority: a switch flipped after launch is refused there at once and hidden from the list at the next launch.
+ * Garbage in the variable hides every governed tool (fail closed). */
+function launchHiddenTools(): Set<string> {
+  const raw = process.env.MURAGE_TOOLS_HIDDEN;
+  if (raw === undefined) return new Set();
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (Array.isArray(parsed) && parsed.every(name => typeof name === "string")) return new Set(parsed as string[]);
+  } catch { /* fall through */ }
+  return new Set(Object.values(TOOL_NAMES).flat());
+}
+
+/** The app-wide and per-bot tool switches, read from the server on every governed call (never cached).
+ * An older server without the route answers 404: today's behaviour, nothing hidden. */
+async function toolSwitches(): Promise<{ cfg: Parameters<typeof admitTool>[0]; bot: { id: string; toolsOff?: string[] } } | "unavailable" | null> {
+  if (!BOT_ID) return null;
+  try {
+    const r = await api(`/api/internal/tool-switches?self=${encodeURIComponent(BOT_ID)}`);
+    return { cfg: { webRead: jsonRecord(r.webRead) ? r.webRead as { enabled?: boolean } : undefined, webSearch: jsonRecord(r.webSearch) ? r.webSearch as { provider?: string } : undefined },
+      bot: { id: BOT_ID, toolsOff: Array.isArray(r.toolsOff) ? r.toolsOff.filter((t): t is string => typeof t === "string") : undefined } };
+  } catch (error) {
+    // Only an absent route (an older server: exactly 404) means nothing is governed. Any other answer (a 401, 403, 409 or 5xx),
+    // a lost connection or a server error means the switches could not be read: the governed tools fail closed rather than run on a guess.
+    const status = (error as { status?: unknown }).status;
+    // A 401 is the harness's own fixed refusal of a retired credential: it reaches the bot as it does on every other route.
+    if (status === 401) throw error;
+    return status === 404 ? null : "unavailable";
+  }
+}
+
 async function callTool(name: string, args: Json): Promise<{ text: string; isError?: boolean }> {
+  const switches = toolForName(name) ? await toolSwitches() : null;
+  if (switches === "unavailable") return { text: JSON.stringify({ error: "Murage could not read the tool switches just now, so this tool was not run. Try again.", code: "tool-switches-unavailable" }), isError: true };
+  if (switches) {
+    const verdict = admitTool(switches.cfg, switches.bot, name, args);
+    if (!verdict.ok) return { text: JSON.stringify({ error: verdict.error, code: verdict.code, settingRef: verdict.settingRef }), isError: true };
+  }
+  if (name === "search_library" || name === "propose_library_add") {
+    const path = name === "search_library" ? "/api/internal/library/search" : "/api/internal/library-proposals";
+    const result = await api(path, { method: "POST", body: JSON.stringify(args) });
+    return jsonToolResult(result);
+  }
   if (name === "project_propose") {
     const body = { members: args.members, leadBotId: args.leadBotId ?? null, mode: args.mode, brief: args.brief, budget: args.budget, planOutline: args.planOutline };
     return jsonToolResult(await api("/api/internal/project/propose", { method: "POST", body: JSON.stringify(body) }));
@@ -1174,6 +1262,10 @@ async function callTool(name: string, args: Json): Promise<{ text: string; isErr
     }) });
     return jsonToolResult(result);
   }
+  if (name === "list_teammate_cards" || name === "propose_card_triage") {
+    const result = await api(name === "list_teammate_cards" ? "/api/internal/list-teammate-cards" : "/api/internal/propose-card-triage", { method: "POST", body: JSON.stringify(name === "list_teammate_cards" ? {} : { groups: args.groups, note: args.note }) });
+    return jsonToolResult(result);
+  }
   if (name === "get_permission_status" || name === "request_bot_access") {
     const { bot_id, allow_writes, ...fields } = args;
     const result = await api(name === "get_permission_status" ? "/api/internal/permission-status" : "/api/internal/access-request", {
@@ -1259,7 +1351,7 @@ async function callTool(name: string, args: Json): Promise<{ text: string; isErr
     if (!toBotId || !message) return { text: needsTeammate("ask_bot"), isError: true };
     const r = await api(`/api/internal/ask-bot`, {
       method: "POST",
-      body: JSON.stringify({ fromBotId: BOT_ID, fromThreadId: THREAD_ID, toBotId, message, depth: DEPTH }),
+      body: JSON.stringify({ fromBotId: BOT_ID, fromThreadId: THREAD_ID, toBotId, message }),
     });
     if (r.held) return { text: `Work held [id: ${toBotId}]. It starts ${r.startsWhen === 'reply-ends' ? 'after this reply ends cleanly' : 'after the owner reviews the bot'}.` };
     if (r.timeout) {
@@ -1308,10 +1400,10 @@ async function callTool(name: string, args: Json): Promise<{ text: string; isErr
       fromThreadId: THREAD_ID,
       toBotId,
       message,
-      depth: DEPTH,
     };
     if (reason) body.reason = reason;
     if (doneWhen) body.doneWhen = doneWhen;
+    if (args.destination === "new") body.destination = "new";
     const r = await api(`/api/internal/delegate-bot`, { method: "POST", body: JSON.stringify(body) });
     if (r.error) return { text: `Couldn't queue the delegation: ${r.error}`, isError: true };
     if (r.held) return { text: `Work held [id: ${toBotId}]. It starts ${r.startsWhen === 'reply-ends' ? 'after this reply ends cleanly' : 'after the owner reviews the bot'}.` };
@@ -1398,11 +1490,6 @@ async function callTool(name: string, args: Json): Promise<{ text: string; isErr
     return {
       text: `Created @${r.name ?? botName} in ${r.section ?? "General"} [id: ${r.id}], ${mode}. Assign work with ${murageToolOnThisServer("delegate_bot")}.${changes.length ? `\nIts engine differs from yours: ${changes.join(" ")}` : ""}`,
     };
-  }
-  if (name === "request_browser_connection") {
-    const reason = typeof args.reason === "string" ? args.reason.trim().slice(0, 240) : "";
-    await api("/api/internal/request-browser-connection", { method: "POST", body: JSON.stringify({ fromBotId: BOT_ID, fromThreadId: THREAD_ID, reason }) });
-    return { text: "An optional browser setup card is shown in this conversation. End this turn. The owner can set up their browser or decline, and Murage will continue the original task after their decision and connection check. No browser access has been granted by this request." };
   }
   if (name === "add_mcp_server") {
     let saved: Json;
@@ -1722,7 +1809,10 @@ async function handle(msg: Json, req: McpRequest) {
       ok(req, id, {});
       return;
     case "tools/list":
-      ok(req, id, { tools: AVAILABLE_TOOLS });
+      {
+        const hidden = launchHiddenTools();
+        ok(req, id, { tools: withoutHiddenToolWords(AVAILABLE_TOOLS.filter(t => !hidden.has(t.name)), hidden) });
+      }
 
       return;
     case "tools/call": {
@@ -1758,4 +1848,8 @@ rl.on("line", (line) => {
     if (msg.id !== undefined) rpcErr(req, msg.id, -32603, (e as Error).message);
   });
 });
-rl.on("close", () => void exitWithChildIoReceipt(0));
+// Input closed and SIGTERM (the engine's turn-end process-group stop) leave by the same path, as computer-proxy.ts does: the
+// final write receipt and exit 0, or the exit code a sealed refusal already set. process.on, never once: the io-proxy launcher forwards a second SIGTERM.
+const inputClosed = () => void exitEntryWithChildIoReceipt();
+rl.on("close", inputClosed);
+process.on("SIGTERM", inputClosed);

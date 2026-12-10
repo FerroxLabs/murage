@@ -25,7 +25,9 @@ import { isMurageVoice } from "./murage-voice.ts";
 import { transcriptRowCheck } from "./partition-sources.ts";
 import { denyLookup, lineageLive } from "./memory/deny-read.ts";
 import { forgottenMessageSources } from "./memory/replay-lineage.ts";
+import { memoryState } from "./memory/repository.ts";
 import { executionStore } from "./execution-audience.ts";
+import { memcoreOn } from "./memcore/door.ts";
 import { lineAuthor, newestMessageAt, readActiveLeafOrNewest, readMessage, searchMessagesWithMeta, textLinesAlongBranch } from "./message-db.ts";
 import { isTurnOpen, recordTurnReads } from "./memory/lineage-write.ts";
 import { addRootsToRunningTurn, addSourcesToRunningTurn, shownLinesRoots, sourcesRoom, TURN_SOURCES_MAX, type RunningTurnLineage, type ShownLine } from "./steer-lineage.ts";
@@ -37,6 +39,7 @@ import { branchRows } from "./branch-store.ts";
 import { fencePageText } from "./browser-untrusted.ts";
 import { PACK_LENT_MAX, PACK_PAGE, type DelegationPack, type DelegationPackRow, type PackBinding } from "./delegation-pack/types.ts";
 import type { Message } from "./store.ts";
+import { resolveTimeWindow } from "./time-window.ts";
 
 /** Rule 14: calls per generation (the 13th is refused). */
 export const THREAD_CALLS_PER_TURN = 12;
@@ -54,11 +57,13 @@ const READ_DEFAULT = 25;
 
 export const NO_THREADS_STATUS = "no-threads-for-this-audience";
 export const NO_THREADS_LINE = "This conversation does not reach past threads.";
-export const PARTIAL_LINE = "older or same-instant lines may not have been searched; pass oldest_at as before, or read the thread";
+export const PARTIAL_LINE = "older or same-instant lines may not have been searched; pass oldest_at as before (or continue, when the answer has one), or read the thread";
 export const CHECKING_LINE = "Some lines are still being checked; ask again in a moment for those.";
 export const OUT_OF_ROOM_LINE = "this turn has read as much as it can; answer with what you have";
 export const UNRECORDED_LINE = "this turn could not record what it read; answer with what you have";
 export const NOT_ACTIVE_LINE = "this turn is no longer active; answer with what you have";
+/** DESIGN-MEMRAW-1025 section 6: in paused, off and capture only the transcript look-up answers with no content, like memory_search. */
+export const MEMORY_NOT_ACTIVE_LINE = "Memory is paused or off, so earlier conversations can't be looked up; answer without them";
 export const CALLS_LINE = "this turn has used the thread tools as many times as it can; answer with what you have";
 const unavailableLine = (n: number) => `${n} ${n === 1 ? "line" : "lines"} could not be judged and ${n === 1 ? "is" : "are"} left out.`;
 const sameInstantLine = (n: number) => `At least ${n} more ${n === 1 ? "line shares" : "lines share"} the instant of oldest_at and ${n === 1 ? "is" : "are"} not reached by before.`;
@@ -72,6 +77,10 @@ export interface ThreadRecallState {
   sealed: boolean;
   /** Rule 22: set at the memory mount when the turn's audience reaches at least one thread (`recallThreads(access)` is not empty). */
   eligible?: boolean;
+  /** Where a search that showed nothing stopped (the last row it looked at: time and rowid) and its query; the answer carries only the index
+   * (`continue`), never the time, and the index continues that query only, so another query cannot pin the stopping row's time (MAIN-RULING
+   * n4:12775). The rowid makes the continuation exact: rows sharing the stopping instant are neither skipped nor looked at twice. */
+  continues?: Array<{ at: number; rowid: number; query: string }>;
   /** The live append-only list shared with this generation’s provider-write guard. */
   pack?: { bindings: PackBinding[]; turn(packId: string): PackLoanTurn };
 }
@@ -100,7 +109,8 @@ export interface ThreadRecallHost {
 
 const dateOrTime = z.string().regex(/^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}:\d{2}\.\d{3}Z)?$/, "before must be YYYY-MM-DD or YYYY-MM-DDTHH:MM:SS.sssZ");
 const queryText = z.string().refine(value => { const bytes = Buffer.byteLength(value, "utf8"); return bytes >= 3 && bytes <= 512; }, "query must be 3 to 512 UTF-8 bytes");
-const searchArgs = z.object({ query: queryText, before: dateOrTime.optional() }).strict();
+const windowEnd = z.string().min(1).max(40);
+const searchArgs = z.object({ query: queryText, before: dateOrTime.optional(), continue: z.string().regex(/^k\d{1,3}$/, "continue must be a previous answer's continue").optional(), since: windowEnd.optional(), until: windowEnd.optional() }).strict();
 const listArgs = z.object({ before: dateOrTime.optional() }).strict();
 const readArgs = z.object({ message_id: z.string().min(1).max(256), direction: z.enum(["before", "after", "around"]), limit: z.number().int().min(1).max(40).optional() }).strict();
 
@@ -247,8 +257,12 @@ function threadInfo(botId: string, threadId: string): ThreadInfo {
   };
 }
 const speakerName = (row: BotRow): string => row.role === "user" ? "owner" : row.speaker?.name || "bot";
+/** F2 S3 (W8c): a page stays text; a picture on a read row reads as a plain marker, never its stored path (lent pictures go to the engine apart). */
+const PICTURE_NOT_SHOWN = "[picture not shown]";
+const pictureMarked = (text: string): string => text.replace(/<attached-image\b[^>]*>/g, PICTURE_NOT_SHOWN);
 function readRow(row: BotRow, carried?: () => void, whole = false, metadata: Pick<Message, "id" | "externalContent"> = row) {
-  const shown = whole ? { text: row.text, cut: false } : cut(row.text, TEXT_CHARS);
+  const text = pictureMarked(row.text);
+  const shown = whole ? { text, cut: false } : cut(text, TEXT_CHARS);
   return { messageId: row.id, at: iso(row.at), speaker: speakerName(row), text: emailDerivedText(metadata, shown.text, carried), ...(shown.cut ? { truncated: true as const } : {}) };
 }
 const snippetOf = (text: string, needle: string): string => {
@@ -276,41 +290,54 @@ interface Plan {
 
 // ── thread_search ───────────────────────────────────────────────────────────────────────────────────────────────────
 
-function planSearch(access: MemoryAccess, set: readonly string[], args: z.infer<typeof searchArgs>, cutoff: number | undefined, carried?: () => void): Plan {
+function planSearch(access: MemoryAccess, set: readonly string[], args: z.infer<typeof searchArgs>, cutoff: number | undefined, cutoffRowid: number | undefined, since: number | undefined, continues: NonNullable<ThreadRecallState["continues"]>, carried?: () => void): Plan {
   const needle = args.query.trim().toLowerCase();
   const collected: Seen[] = [];
   const seenIds = new Set<string>();
-  let checking = 0, unavailable = 0, partial = false, cursor = cutoff, refills = 0;
-  // the oldest examined row that is not forgotten (oldest_at when nothing is shown): a forgotten line's time never leaves
-  let oldestExamined: { threadId: string; id: string; at: number } | undefined;
+  let checking = 0, unavailable = 0, partial = false, cursor = cutoff, cursorRowid = cutoffRowid, refills = 0;
   let undecided = 0;
+  // the last row a window looked at when it stopped with rows left: the continuation when no hit is shown (MAIN-RULING n4:12699 H1)
+  let scanned: { at: number; rowid: number } | undefined, handle: string | undefined, shownHandle: string | undefined;
+  // each hit's rowid, so an answer that shows hits continues from its last one exactly, same instant included (ASTRA n4:12886)
+  const rowids = new Map<string, number>();
   for (;;) {
-    const found = searchMessagesWithMeta(args.query, PAGE + 1, set, { judge: "door" }, cursor);
+    const found = searchMessagesWithMeta(args.query, PAGE + 1, set, { judge: "door" }, cursor, cursorRowid);
+    scanned = found.position;
     const items: Array<{ threadId: string; message: Message }> = [];
     for (const hit of found.hits) {
       const message = readMessage(hit.threadId, hit.messageId);
-      if (message) items.push({ threadId: hit.threadId, message });
+      if (message && (since === undefined || message.at >= since)) items.push({ threadId: hit.threadId, message });
+      if (hit.cursor !== undefined) rowids.set(`${hit.threadId}\u0000${hit.messageId}`, Number(hit.cursor.split(":")[1]));
     }
     const judged = judgeRows(access, items);
-    for (const { threadId, message } of items) if (!judged.gone.has(`${threadId}\u0000${message.id}`)) oldestExamined = { threadId, id: message.id, at: message.at };
     checking += judged.checking; unavailable += judged.unavailable; undecided += judged.checking + judged.unavailable;
     for (const seen of judged.shown) {
-      // the trigram match only names candidates: the needle must be in the text the bot is shown
+      // the LIKE matched the stored text: the needle must also be in the text the bot is shown
       if (!seen.row.text.toLowerCase().includes(needle)) continue;
       const key = `${seen.threadId}\u0000${seen.row.id}`;
       if (seenIds.has(key)) continue;
       seenIds.add(key); collected.push(seen);
     }
+    // newest first: a hit older than the window's floor means everything after it is older still, so the search is complete. A batch that
+    // filled only says older rows exist (and those are below the floor), so that partial is not carried; a short batch's partial is kept.
+    const reachedFloor = since !== undefined && found.hits.length > 0 && found.hits[found.hits.length - 1]!.at < since;
     // rule 6: the search's own partial is never discarded, whether or not the page filled
-    if (found.partial) partial = true;
+    if (found.partial && !(reachedFloor && found.hits.length >= PAGE + 1)) partial = true;
+    if (reachedFloor) {
+      if (undecided > 0 && collected.length <= PAGE) partial = true;
+      break;
+    }
     if (found.hits.length < PAGE + 1) {
       // rule 6: a short batch ends the search, but a candidate the door could not decide has no replacement unless the page is already full
       if (undecided > 0 && collected.length <= PAGE) partial = true;
       break;
     }
     if (collected.length > PAGE) break;
-    if (refills >= REFILLS) { partial = true; break; }
-    cursor = found.hits[found.hits.length - 1]!.at;
+    // the refill resumes right after the last hit, rowid included: a visible match sharing that hit's instant is never skipped (ASTRA r4 pass 2)
+    const lastHit = found.hits[found.hits.length - 1]!;
+    cursor = lastHit.at; cursorRowid = lastHit.cursor === undefined ? undefined : Number(lastHit.cursor.split(":")[1]);
+    // out of refills: the continuation is that same position, so older matches stay reachable when nothing was shown (ASTRA r4 pass 3)
+    if (refills >= REFILLS) { partial = true; if (cursorRowid !== undefined) scanned = { at: cursor, rowid: cursorRowid }; break; }
     refills += 1;
   }
   const titles = new Map<string, string>();
@@ -325,17 +352,29 @@ function planSearch(access: MemoryAccess, set: readonly string[], args: z.infer<
       const hits: Hit[] = shown.map(({ threadId, row }) => ({ threadId, threadTitle: titleOf(threadId), messageId: row.id, at: iso(row.at), speaker: speakerName(row), snippet: emailDerivedText(row, snippetOf(row.text, needle), carried) }));
       if (notes.truncated && hits.length) hits[hits.length - 1]!.truncated = true;
       const last = shown[shown.length - 1]?.row.at;
-      // built inside the release block: the examined row is asked again, so a line forgotten since (or not decidable now) gives no time
-      const examined = last === undefined && oldestExamined ? readMessage(oldestExamined.threadId, oldestExamined.id) : undefined;
-      const examinedAt = examined && unforgotten(oldestExamined!.threadId, [examined])?.length ? oldestExamined!.at : undefined;
-      const oldest = last ?? examinedAt;
+      // oldest_at is only ever a shown line's time. Nothing shown: no time at all; the continuation is the server-side position, handed out
+      // as an index (the window's last row may be forgotten or withheld, so its time never leaves; MAIN-RULING n4:12775)
+      const oldest = last;
+      if (last === undefined && scanned !== undefined && handle === undefined) { continues.push({ at: scanned.at, rowid: scanned.rowid, query: args.query }); handle = `k${continues.length - 1}`; }
       const held = baseHeld || rest.length > 0 || notes.trimmed;
       const isPartial = partial || notes.trimmed;
+      // hits shown and more to come: continue resumes right after the last shown hit (its time is already oldest_at), so a line at that
+      // instant that was not looked at, in any thread, is still reached; `before: oldest_at` skips that instant (ASTRA n4:12886)
+      const lastShown = shown[shown.length - 1];
+      const shownRowid = lastShown === undefined ? undefined : rowids.get(`${lastShown.threadId}\u0000${lastShown.row.id}`);
+      // fit() builds again after each size trim: the one entry this call owns is re-pointed at the hit actually kept last, so hits trimmed
+      // out of the answer are searched again on continue, never skipped (self-review r5)
+      if (last !== undefined && shownRowid !== undefined && (held || isPartial)) {
+        if (shownHandle === undefined) { continues.push({ at: last, rowid: shownRowid, query: args.query }); shownHandle = `k${continues.length - 1}`; }
+        else continues[Number(shownHandle.slice(1))] = { at: last, rowid: shownRowid, query: args.query };
+      }
       const sameInstant = last === undefined ? 0 : rest.filter(({ row }) => row.at === last).length;
       const out: Record<string, unknown> = {
         hits, oldest_at: oldest === undefined ? null : iso(oldest), more: held || isPartial, partial: isPartial,
         checking: notes.checking, unavailable: notes.unavailable,
       };
+      if (last === undefined && handle !== undefined) out.continue = handle;
+      if (last !== undefined && shownHandle !== undefined && (held || isPartial)) out.continue = shownHandle;
       if (sameInstant > 0) out.same_instant = sameInstant;
       const lines = [...(isPartial ? [PARTIAL_LINE] : []), ...(sameInstant > 0 ? [sameInstantLine(sameInstant)] : []), ...(notes.checking > 0 ? [CHECKING_LINE] : []), ...(notes.unavailable > 0 ? [unavailableLine(notes.unavailable)] : [])];
       if (lines.length) out.notes = lines;
@@ -455,6 +494,8 @@ export function fit(plan: Plan, rows: Seen[], notes: { checking: number; unavail
 // ── The handler ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
 const refuse = (host: ThreadRecallHost, status: number, error: string): void => host.respond(status, { error }, { refs: [] });
+/** 1.0.25 core, switch on: memory is paused, capture only or off, so the thread tools answer nothing. Asked at the route and again after each last await. */
+const memoryNotActive = () => memcoreOn() && memoryState().mode !== "active";
 
 /** Rule 12: the turn is the very object the dispatch of this generation opened, and every other fact about the generation still agrees. */
 function bindTurn(host: ReleaseHost): RunningTurnLineage | null {
@@ -617,6 +658,9 @@ export function releaseDelegationPacks(packIds: readonly string[], host: PackRel
   parts: PromptPart[]; bindings: PackBinding[]; lines: number; released: Map<string, string[]>;
 } | null {
   if (host.packSuppressed || host.memoryLastResort) return null;
+  // section 6: lent lines are recall of another chat, behind the same door as the thread tools; off, paused and capture only lend nothing.
+  // With the 1.0.25 core on, the lent lines are the job's hand-off, not recall, and are released in every mode (Q-PACK, MAIN-RULING :12395).
+  if (!memcoreOn() && memoryState().mode !== "active") return null;
   const parts: PromptPart[] = [], bindings: PackBinding[] = [], released = new Map<string, string[]>();
   let budget = THREAD_ENVELOPE_BUDGET, lines = 0;
   for (const id of [...new Set(packIds)].slice(0, 3)) {
@@ -659,7 +703,10 @@ function fitOlder(rows: Seen[], origin: string, unavailable: number, notice: str
 async function releaseOlder(args: z.infer<typeof readArgs>, binding: PackBinding, state: ThreadRecallState, host: ThreadRecallHost): Promise<void> {
   const packState = state.pack!;
   await host.yield(); // The last await; no release, binding or prepared write precedes it.
+  // the route asked the 1.0.25 mode before this await; ask it again (Astra :12081)
+  if (memoryNotActive()) return refuse(host, 409, "MEMORY_NOT_ACTIVE");
   if (host.state() !== state || state.pack !== packState || !bindTurn(host)) return refuse(host, 409, NOT_ACTIVE_LINE);
+  if (memoryState().mode !== "active") return refuse(host, 409, MEMORY_NOT_ACTIVE_LINE); // section 6: a pause that landed in the yield
   const pack = readDelegationPack(binding.packId);
   const source = pack ? executionStore()?.bot(pack.source_bot_id)?.name ?? "your companion" : "your companion";
   const notice = `No older lines were lent for this job. Ask ${source} if you need more.`;
@@ -687,15 +734,34 @@ async function releaseOlder(args: z.infer<typeof readArgs>, binding: PackBinding
 export async function threadRecallRoute(tool: ThreadRecallTool, body: unknown, access: MemoryAccess, host: ThreadRecallHost): Promise<void> {
   const state = host.state();
   if (!state || host.ownerGeneration() !== host.claim.generation) return refuse(host, 409, NOT_ACTIVE_LINE);
-  // rule 18: no memory-mode check here. The thread tools answer in off, paused and capture; eligibility is rules 1 and 2 plus the rule 12 binding.
+  // 1.0.25 core, switch on (DESIGN-MEMRAW-1025 section 6 mode table and D1, MAIN-RULING 2026-11-30T10:29Z): there is ONE door, and the
+  // transcript look-up is behind it. In paused, capture only and off the thread tools answer that memory is paused or off, with no content
+  // and before any read; the memory mount puts it in plain words (drivers/memory-proxy.ts). Owner: q1025-memraw-forget.
+  if (memoryNotActive()) return refuse(host, 409, "MEMORY_NOT_ACTIVE");
+  // DESIGN-MEMRAW-1025 section 6 (reverses rule 18; MAIN-RULING 2026-11-28T17:44:06Z "pause stops capture and recall at once"): the thread
+  // tools are the recall door too. Off, paused (an integrity hold reads paused) and capture only answer with no content, before any read.
+  if (memoryState().mode !== "active") return refuse(host, 409, MEMORY_NOT_ACTIVE_LINE);
   // rule 14: counted before any read, empty answers included
   state.calls += 1;
   if (state.calls > THREAD_CALLS_PER_TURN) return refuse(host, 409, CALLS_LINE);
 
-  let args: z.infer<typeof searchArgs> | z.infer<typeof listArgs> | z.infer<typeof readArgs>, cutoff: number | undefined;
+  let args: z.infer<typeof searchArgs> | z.infer<typeof listArgs> | z.infer<typeof readArgs>, cutoff: number | undefined, cutoffRowid: number | undefined, since: number | undefined;
   try {
     args = (tool === "thread_search" ? searchArgs : tool === "thread_list" ? listArgs : readArgs).parse(body ?? {});
     cutoff = tool === "thread_read" ? undefined : beforeMs((args as { before?: string }).before);
+    if (tool === "thread_search") {
+      // the time window: `until` ends the search like `before` does (the older of the two wins), `since` is its floor
+      const { since: from, until } = resolveTimeWindow(args as { since?: string; until?: string });
+      since = from;
+      if (until !== undefined) cutoff = cutoff === undefined ? until : Math.min(cutoff, until);
+      const handle = (args as { continue?: string }).continue;
+      if (handle !== undefined) {
+        const stop = state.continues?.[Number(handle.slice(1))];
+        if (stop === undefined || stop.query !== (args as { query: string }).query) throw new Error("continue is not from this turn's search for this query");
+        // the older bound wins: a before/until at or below the stopping instant already excludes every row of it
+        if (cutoff === undefined || cutoff > stop.at) { cutoff = stop.at; cutoffRowid = stop.rowid; }
+      }
+    }
   } catch (error) {
     const problem = error instanceof z.ZodError ? error.issues.slice(0, 4).map(issue => `${issue.path.join(".") || "request"}: ${issue.message}`).join("; ") : error instanceof Error ? error.message : "bad request";
     return refuse(host, 400, `Thread request rejected: ${problem}`);
@@ -713,7 +779,7 @@ export async function threadRecallRoute(tool: ThreadRecallTool, body: unknown, a
   if (!bindTurn(host)) return refuse(host, 409, NOT_ACTIVE_LINE);
 
   let plan: Plan | "not-reachable", listed: ListedThread[] | undefined, listHeld = false;
-  if (tool === "thread_search") plan = planSearch(access, set, args as z.infer<typeof searchArgs>, cutoff, () => markTurnEmailDerived(host.claim.threadId));
+  if (tool === "thread_search") plan = planSearch(access, set, args as z.infer<typeof searchArgs>, cutoff, cutoffRowid, since, state.continues ??= [], () => markTurnEmailDerived(host.claim.threadId));
   else if (tool === "thread_read") plan = planRead(access, set, args as z.infer<typeof readArgs>, state.released, () => markTurnEmailDerived(host.claim.threadId));
   else {
     const listing = listThreads(access, set, cutoff);
@@ -724,6 +790,10 @@ export async function threadRecallRoute(tool: ThreadRecallTool, body: unknown, a
 
   // the last await: the loop runs here, and anything may change before the release block below
   await host.yield();
+  // memory may have been paused or turned off during that await (Astra :12081): ask the mode again, with nothing released yet
+  if (memoryNotActive()) return refuse(host, 409, "MEMORY_NOT_ACTIVE");
+  // section 6: a pause (or off, capture only, a hold) committed during the yield closes the door before anything is released
+  if (memoryState().mode !== "active") return refuse(host, 409, MEMORY_NOT_ACTIVE_LINE);
 
   // ── one synchronous block: re-check, revalidate, seal, persist, add to the running turn, release ──
   const released = releaseRows(host, plan, fresh => ({ threads: recallThreads(fresh) }), (candidates, notes, fresh, freshSet) => {

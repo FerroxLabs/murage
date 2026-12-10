@@ -24,6 +24,9 @@ runs each command at most once, and reports it: POST commands/ack, or POST logs 
   collect_logs       recent journal lines of the allow-listed Murage units; only allowed diagnostic events (the shared
                      contract's logEvents) are sent, any other line becomes a count; scrubbed here and again by the
                      control plane; engine sign-in directories are never read
+  backup_now         one backup run now (a staff "back up now"): the same murage-backup.service the nightly timer starts, so a
+                     run already going (the nightly, or an earlier request) is joined, never doubled; verified (a new complete
+                     snapshot and a repository check); one entry per trigger in state/backup-now/runs.json (no paths, no contents)
   export_archive     tar of /data without credentials, zstd, age-encrypted to a one-time key (given to age-keygen on
                      stdin, never written), at most maxBytes and never below the data disk's headroom, both enforced while
                      it is produced; uploaded to the backup space at the contract path; the key is sent once with
@@ -165,8 +168,14 @@ def _export(payload):
             or not _int(payload["maxBytes"], 1)):
         raise Unsupported()
 
+def _backup_now(payload):
+    # The Cloud's fixed shape (HOME-CONTRACT s2): {runId, verify: true}; the run id equals the command id (checked in handle).
+    _exact(payload, ("runId", "verify"))
+    if not isinstance(payload["runId"], str) or not UUID.fullmatch(payload["runId"]) or payload["verify"] is not True:
+        raise Unsupported()
+
 SHAPES = {"restart_service": _reason, "safe_mode": _reason, "update_software": _update, "reset_from_backup": _reset,
-          "undo_reset": _undo, "collect_logs": _logs, "export_archive": _export}
+          "undo_reset": _undo, "collect_logs": _logs, "export_archive": _export, "backup_now": _backup_now}
 
 def command_envelope(value):
     """The outer command. A malformed id cannot be acknowledged, so it is skipped (None)."""
@@ -373,6 +382,8 @@ def handle(ctx, command):
             if kind not in SHAPES:
                 raise Unsupported()
             SHAPES[kind](command["payload"])
+            if kind == "backup_now" and command["payload"]["runId"] != cid:
+                raise Unsupported()  # the run id is the command id
             before_deadline(ctx, command)  # never started after its run deadline
             if kind in BLOCKED_BY_RECOVERY and recovery_pending(ctx):
                 raise Blocked()  # an unfinished reset/undo recovery or an update in flight owns the home: no conflicting work until it completes
@@ -393,6 +404,8 @@ def handle(ctx, command):
         if outcome == "failed" and swap_state(ctx, record) == "carried":
             outcome = "done"  # fully installed (sign-ins carried): whatever failed after that, the reset (or undo) happened
         record.update(state="finished", outcome=outcome)
+        if kind == "backup_now" and outcome in ("done", "failed"):
+            record["verify"] = ctx.get("backupVerifyWord", {}).pop(cid, "not_run")
         if outcome == "reported":  # logs / export-ready acknowledged it
             record.update(outcome="done", acked=True)
         write_private(journal_file(ctx, cid), record)
@@ -404,7 +417,14 @@ def handle(ctx, command):
         except Exception:
             print("Self-service recovery pending", file=sys.stderr)
             return "pending"  # still "running": retried on the next poll and at start, never reported as a guess
+        if record.get("kind") == "backup_now" and cid not in ctx.get("backupNowLogged", ()):
+            try:
+                log_backup_trigger(ctx, command, outcome, record.get("startedAt", ctx["now"]()))  # interrupted before its entry was written
+            except Exception:
+                pass
         record.update(state="finished", outcome=outcome)
+        if record.get("kind") == "backup_now" and outcome in ("done", "failed"):
+            record["verify"] = "not_run"  # interrupted: nothing was checked
         write_private(journal_file(ctx, cid), record)
         forget_results(ctx, cid, record)
     if not record.get("acked"):
@@ -491,8 +511,10 @@ def retry_unacknowledged(ctx):
 
 def acknowledge(ctx, cid, record):
     try:
-        answer = ctx["request"](ctx["binding"], "commands/ack",
-                                {"generation": ctx["binding"]["generation"], "commandId": cid, "outcome": record["outcome"]})
+        body = {"generation": ctx["binding"]["generation"], "commandId": cid, "outcome": record["outcome"]}
+        if record.get("kind") == "backup_now" and record.get("verify") in ("passed", "failed", "not_run"):
+            body["verify"] = record["verify"]  # the one word staff read (HOME-CONTRACT s3); never contents, paths or keys
+        answer = ctx["request"](ctx["binding"], "commands/ack", body)
         if answer != {"acknowledged": True}:
             return
     except urllib.error.HTTPError as error:
@@ -543,6 +565,13 @@ def recover_interrupted(ctx):
             print("Self-service recovery pending", file=sys.stderr)
             continue
         record.update(state="finished", outcome=outcome)
+        if record.get("kind") == "backup_now" and outcome in ("done", "failed"):
+            record["verify"] = "not_run"  # interrupted: nothing was checked
+            if name[:-5] not in ctx.get("backupNowLogged", ()):
+                try:
+                    log_backup_trigger(ctx, {"id": name[:-5]}, outcome, record.get("startedAt", ctx["now"]()))
+                except Exception:
+                    pass
         write_private(journal_file(ctx, name[:-5]), record)
         forget_results(ctx, name[:-5], record)
         acknowledge(ctx, name[:-5], record)
@@ -2498,7 +2527,7 @@ LOG_EVENTS = (
     r"Self-service (?:command poll|housekeeping|start-up recovery) unavailable",
     r"Self-service (?:command runner refused|recovery pending|update rollback unhealthy)",
     # The Cloud door (server/cloud-home/door-log.ts): one fixed line per outcome, no ticket, key, cookie, id or address.
-    r"Cloud door (?:state|enter): (?:source_locked|budget_closed|internal_error|origin_refused|query_token_refused|bearer_refused|body_too_large|body_malformed|state_answered|state_rate_limited|door_unconfigured|home_unbound|ticket_malformed|ticket_wrong_type|ticket_bad_signature|ticket_wrong_home|ticket_expired|ticket_bad_times|ticket_stale_step_up|ticket_reused|account_suspended|account_mismatch|device_key_invalid|device_bind_refused|device_proof_refused|assertion_proof_refused|device_limit|desktop_hold_required|pair_hold_refused|signed_in_first|signed_in_known|signed_in_added)",
+    r"Cloud door (?:state|enter): (?:source_locked|budget_closed|internal_error|origin_refused|query_token_refused|bearer_refused|body_too_large|body_malformed|state_answered|state_rate_limited|door_unconfigured|home_unbound|ticket_malformed|ticket_wrong_type|ticket_bad_signature|ticket_wrong_home|ticket_expired|ticket_bad_times|ticket_stale_step_up|ticket_reused|account_suspended|account_mismatch|device_key_invalid|device_bind_refused|device_proof_refused|assertion_proof_refused|device_limit|desktop_hold_required|pair_hold_refused|device_idle|device_id_mismatch|signed_in_first|signed_in_known|signed_in_added)",
     r"Cloud door page: (?:no_ticket|device_load|device_save|device_forget|refresh|bounce|v1_record|unexpected|unknown) (?:none|NotAllowedError|AbortError|InvalidStateError|SecurityError|NotSupportedError|ConstraintError|UnknownError|DataError|QuotaExceededError|TimeoutError|TypeError|NetworkError|OperationError|VersionError|ReadOnlyError|SyntaxError|unknown)",
     r"Cloud door page: device_open (?:timeout|blocked|error|unknown) (?:chrome|safari|firefox|edge|other|unknown)",
     r"Cloud owner factor: (?:owner_factor_issued|owner_factor_renewed|owner_factor_withheld)(?: (?:stale_proof|proof_kind_after_revoke))?",
@@ -2877,7 +2906,7 @@ def run_export(ctx, command):
 def run(ctx, monotonic=time.monotonic):
     # Before any command is accepted: an update in flight is driven forward or back, abandoned export staging removed, and
     # interrupted resets and undos recovered.
-    for step in (drive_pending_update, clean_export_staging, recover_interrupted, release_stale_inhibit):
+    for step in (drive_pending_update, clean_export_staging, recover_interrupted, release_stale_inhibit, publish_backup_runs):
         try:
             step(ctx)
         except Exception:
@@ -2907,8 +2936,143 @@ def run(ctx, monotonic=time.monotonic):
         ctx["sleep"](POLL_SECONDS)
 
 
+# ---- backup now -----------------------------------------------------------------------------------------------------------
+# A staff "back up now" (MurageCloud staff-ops E4). The run is the nightly's own unit, so there is one backup path, one ops lock and
+# one retention policy; `systemctl start` of a oneshot unit that is already activating waits for that run, which is how a second
+# request joins the running one. The run id is the command id of the request that started it; a request issued before a recorded run
+# finished joins that run (same id, no second start). Staff only trigger: the log holds the run id, times, the outcome and the verify
+# booleans, never a path, a snapshot id or a byte of backup content.
+
+BACKUP_UNIT = "murage-backup.service"
+BACKUP_RUN_LINES = 500
+CLOCK_SKEW_MS = 0  # restic stamps a snapshot with this host's clock when it starts, the same clock as `started`: no allowance, so a nightly's snapshot never passes for this run's
+
+def backup_now_log(ctx):
+    return path(ctx, "state", "backup-now", "runs.json")
+
+def backup_now_runs(ctx):
+    try:
+        with open(backup_now_log(ctx), "rb") as handle:
+            value = json.loads(handle.read(4 << 20))
+    except (FileNotFoundError, ValueError):
+        return []
+    runs = value.get("runs") if isinstance(value, dict) else None
+    return [r for r in runs if isinstance(r, dict)] if isinstance(runs, list) else []
+
+def publish_backup_runs(ctx, runs=None):
+    """The owner's copy: the home server runs as an unprivileged user and cannot open the root-only state directory, so the same entries
+    are published read-only next to its own data (MURAGE_DATA_DIR, /data/home). Written by rename, never through a link."""
+    target = path(ctx, "data", "home", "backup-runs.json")
+    directory = os.path.dirname(target)
+    if not os.path.isdir(directory):
+        return
+    if runs is None and not backup_now_runs(ctx):
+        return  # the start-up republish has nothing to publish before the first trigger: a home that never backed up on request gains no file
+    fd, temporary = tempfile.mkstemp(prefix=".tmp-backup-runs-", dir=directory)
+    try:
+        with os.fdopen(fd, "w") as handle:
+            json.dump({"runs": runs if runs is not None else backup_now_runs(ctx)}, handle)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temporary, 0o644)
+        os.replace(temporary, target)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+def log_backup_trigger(ctx, command, outcome, started, run_id=None, joined=False, verify=None, ran=False):
+    """One entry per trigger, whatever became of it (ran: a backup was started for it). Written before the command is acknowledged."""
+    ctx.setdefault("backupNowLogged", set()).add(command["id"])
+    entry = {"at": started, "finishedAt": ctx["now"](), "runId": run_id or command["id"], "requestId": command["id"], "trigger": "staff",
+             "outcome": outcome, "joined": joined, "ran": ran, "verify": verify}
+    kept = backup_now_runs(ctx)[-(BACKUP_RUN_LINES - 1):] + [entry]
+    write_private(backup_now_log(ctx), {"runs": kept})
+    try:
+        publish_backup_runs(ctx, kept)
+    except OSError:
+        pass  # the owner's copy is republished by the next trigger and at start; the root log above is the record
+
+def newest_complete(ctx, cfg):
+    """(snapshot id, its time in ms) of the newest complete nightly, or None when there is none. Raises when the repository cannot be listed."""
+    found = list_snapshots(ctx, cfg, ["nightly", COMPLETE_TAG])
+    if not found:
+        return None
+    newest = max(found, key=lambda s: restic_time(s["time"]))
+    return newest["id"], int(restic_time(newest["time"]).timestamp() * 1000)
+
+def verify_backup_now(ctx, cfg, before, before_known, started, joined):
+    """The run's own evidence: the backup stamp moved past the request, a complete snapshot that is not the one seen before the run (and,
+    for a run this request started, one made after it began) exists, and the repository passes restic's structural check. A listing
+    that failed before the run proves nothing about what is new, so a run joined without it is never reported verified."""
+    try:
+        with open(path(ctx, "state", "backup-last"), "rb") as handle:
+            stamped = int(handle.read(32).decode().strip()) >= started
+    except (OSError, ValueError):
+        stamped = False
+    try:
+        after = newest_complete(ctx, cfg)
+    except Exception:
+        after = None
+    fresh = after is not None and (not before_known or before is None or after[0] != before[0])
+    if after is not None and not joined:
+        fresh = fresh and after[1] >= started - CLOCK_SKEW_MS
+    elif joined:
+        fresh = fresh and before_known
+    snapshot = bool(stamped and fresh)
+    try:
+        checked = snapshot and restic(ctx, cfg, ["check"])[0] == 0
+    except Exception:
+        checked = False
+    return {"ok": bool(snapshot and checked), "snapshot": snapshot, "checked": bool(checked)}
+
+def verify_word(verify, code=0):
+    if verify is None or code != 0:
+        return "not_run"
+    return "passed" if verify.get("ok") is True else "failed"
+
+def run_backup_now(ctx, command):
+    started = ctx["now"]()
+    for prior in reversed(backup_now_runs(ctx)):
+        if prior.get("ran") is not True:
+            continue  # a refused or interrupted trigger is not a run
+        if isinstance(prior.get("finishedAt"), int) and prior["finishedAt"] >= command["issuedAt"]:
+            # Asked for while that run was still going: it is the answer, nothing is started again.
+            outcome = prior["outcome"] if prior.get("outcome") in ("done", "failed") else "failed"
+            ctx.setdefault("backupVerifyWord", {})[command["id"]] = verify_word(prior.get("verify"))
+            log_backup_trigger(ctx, command, outcome, started, run_id=prior["runId"], joined=True, verify=prior.get("verify"))  # not itself a run
+            return outcome
+        break
+    verify, ran, joined = None, False, False
+    try:
+        cfg = backup_config(ctx)
+        before, before_known = None, True
+        try:
+            before = newest_complete(ctx, cfg)
+        except Exception:
+            before_known = False
+        # Sampled last, right before the start: a nightly that finished while the repository was being listed is no longer there to join,
+        # and the start below then makes this request's own run.
+        joined = ctx["unit_state"](BACKUP_UNIT) == "activating"
+        # A run this request starts is judged against the moment of the probe, not the earlier request stamp: a nightly that began and ended
+        # between the two is not the snapshot or the backup-last stamp this run owes.
+        if not joined:
+            started = ctx["now"]()
+        before_deadline(ctx, command)  # the listing above may have crossed the run deadline: now < expiresAt at the start itself
+        ran = True
+        code = ctx["run"](["/usr/bin/systemctl", "start", BACKUP_UNIT], timeout=4 * 3600)[0]
+        verify = verify_backup_now(ctx, cfg, before, before_known, started, joined) if code == 0 else {"ok": False, "snapshot": False, "checked": False}
+        outcome = "done" if code == 0 and verify["ok"] else "failed"
+        ctx.setdefault("backupVerifyWord", {})[command["id"]] = verify_word(verify, code)
+    except Expired:
+        raise  # a refusal at the start is the Cloud audit's row, not the owner log's (MAIN 22:54Z): handle() acks failed, verify not_run
+    except Exception:
+        outcome = "failed"
+    log_backup_trigger(ctx, command, outcome, started, joined=joined, verify=verify, ran=ran)
+    return outcome
+
+
 RUNNERS = {"restart_service": run_restart, "safe_mode": run_safe_mode, "update_software": run_update, "reset_from_backup": run_reset,
-           "undo_reset": run_undo, "collect_logs": run_logs, "export_archive": run_export}
+           "undo_reset": run_undo, "collect_logs": run_logs, "export_archive": run_export, "backup_now": run_backup_now}
 
 
 # ---- main -----------------------------------------------------------------------------------------------------------------

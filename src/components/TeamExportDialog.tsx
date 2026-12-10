@@ -12,7 +12,7 @@ interface Options {
   routines: { id: string; key: string | null; name: string; botId: string; supported: boolean; prompt?: string; schedule?: { type: string; time?: string; everyMinutes?: number; at?: number } }[];
   skills?: { id: string; botId: string; name: string; license?: string; dependencies: null }[];
 }
-interface Preview { name: string; members: number; previewHash: string; markdown?: string; files?: { path: string; bytes: number; sha256: string; content?: string }[]; reviewWarnings?: string[]; scan: { blocked: boolean; reviewRequired: boolean; findings: { path: string; rule: string; line?: number }[] } }
+interface Preview { name: string; members: number; previewHash: string; markdown?: string; files?: { path: string; bytes: number; sha256: string; content?: string }[]; reviewWarnings?: string[]; summary?: { leftOut?: string[] }; scan: { blocked: boolean; reviewRequired: boolean; findings: { path: string; rule: string; line?: number }[] } }
 export function TeamExportDialog({ layerLifecycle, onClose: requestedClose, onExported, initialBotIds = [] }: { onClose: () => void; onExported: (result: { name: string; members: number }) => void; initialBotIds?: string[] } & { layerLifecycle?: LoadedLayerProps }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const native = useNativeDialogLayer(dialog, { name: "team-export-native", returnFocusTo: layerLifecycle?.opener, lease: layerLifecycle?.lease });
@@ -149,6 +149,7 @@ export function TeamExportDialog({ layerLifecycle, onClose: requestedClose, onEx
       <p className="mt-1 text-[12px] text-ink-secondary">Included: bot instructions, {selection.playbookKeys.length} skill instructions, {selection.routineIds.length} paused routines{format === "zip" ? `, ${selection.skillIds.length} selected skills` : "; no skill files"}. Channels include selected members only.</p>
       {options?.groups?.filter(group => group.memberIds.some(id => selection.botIds.includes(id))).map(group => <p key={group.id} className="mt-1 text-[12px] text-ink-secondary">Channel {group.name}: {group.memberIds.filter(id => selection.botIds.includes(id)).length} selected members{group.memberIds.some(id => !selection.botIds.includes(id)) ? "; other members omitted" : ""}.</p>)}
       <p className="mt-1 text-[12px] text-ink-secondary">Excluded: unselected assets, credentials, conversations, private memory, permission grants and engine sessions. Apps and unexported skill dependencies need separate setup.</p>
+      {Boolean(preview.summary?.leftOut?.length) && <p aria-label="Left out files" className="mt-1 break-words text-[12px] text-ink-secondary">Left out, key or sign-in files: {preview.summary!.leftOut!.join(", ")}.</p>}
       <p className="mt-1 text-[12px] text-ink-secondary">The scan checks known patterns. Review the contents; it cannot promise they are harmless or free of secrets.</p>
       {preview.scan.blocked && <p role="alert" className="mt-2 text-[13px] text-danger">Export blocked. Remove the flagged contents before previewing again.</p>}
       {preview.scan.findings.length > 0 && <ul className="mt-2 space-y-1 text-[12px] text-ink-secondary">{preview.scan.findings.map((finding, i) => <li key={i} className="break-words">{finding.path}: {finding.rule}{finding.line ? ` (line ${finding.line})` : ""}</li>)}</ul>}

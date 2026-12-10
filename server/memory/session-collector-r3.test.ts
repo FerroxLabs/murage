@@ -14,12 +14,11 @@ import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { removeTempDirSync } from '../testing/cleanup.ts';
 import { DATA_DIR } from '../config.ts';
 import { closeDatabase, database } from '../database.ts';
-import { stopRecallViewMaintenance } from './recall-view.ts';
 import { LineageAllowance } from './lineage-allowance.ts';
 import * as schema from './session-proof-schema.ts';
 import { collectSessionChecksSlice, deleteSessionChecks, sessionCollector, sessionProofSchemaObjects } from './session-proof-schema.ts';
 import { proofModule, setupProofFixture, receipts } from './session-proof-fixture.ts';
-import { DatabaseSync } from '../sqlite-open.ts';
+import { DatabaseSync } from '../testing/sqlite-metered.ts';
 import { addSession, instrument, orphanRows } from './session-collector-harness.ts';
 import { gateRows } from './session-collector-matrix.ts';
 
@@ -37,7 +36,7 @@ const names = (n: number) => Array.from({ length: n }, (_, i) => `s${String(i).p
 
 describe('H-R3 witnesses', () => {
   beforeEach(() => { closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); });
-  afterEach(() => { stopRecallViewMaintenance(); closeDatabase(); schema.setSessionCollectorInstallFaultForTest?.(0); vi.restoreAllMocks(); });
+  afterEach(() => { closeDatabase(); schema.setSessionCollectorInstallFaultForTest?.(0); vi.restoreAllMocks(); });
 
   /** A session proven by the real proof (fixture `direct`), holding one cite of its own, whose check a receipt line (D5) or a root (D6) can end. */
   async function provenSession() {

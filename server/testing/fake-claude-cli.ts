@@ -6,6 +6,7 @@ import { replayBrowserRead } from "../../scripts/web-read-replay/run.mjs";
 // scripted session. Failure modes are toggled by env var, mirroring how
 // the real thing misbehaves:
 //
+//   FAKE_CLAUDE_NO_CACHE=1 happy-path turns report no cache read count in their usage
 //   FAKE_CLAUDE_MODE   happy (default) | exit-early | hang | malformed | final-steer
 //   FAKE_CLAUDE_ELICIT JSON array of control `request` objects the CLI sends the HOST
 //                      before its first turn plays (an MCP elicitation, or any other
@@ -105,16 +106,21 @@ import { replayBrowserRead } from "../../scripts/web-read-replay/run.mjs";
 //   FAKE_CLAUDE_MANAGED_PERMISSION_LIMIT fixture-only effective policy cap, applied
 //                      after the startup environment as managed settings are.
 // Keep this file dependency-free — it runs as a bare `node` subprocess.
+import { createRequire } from "node:module";
 import { consumePermissionResult } from "./claude-permission-consumer.ts";
 import { fixtureDumpEnvironment } from "./fixture-dump.ts";
+// M9 fixture-only: the Bedrock-relevant env names the CLI was handed (values are fixture values), the model argv and the exec env file path.
+const bedrockEnvDump = () => Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(AWS_|CLAUDE_CODE_USE_|HTTPS_PROXY$|HTTP_PROXY$|NO_PROXY$|NODE_EXTRA_CA_CERTS$|ANTHROPIC_(DEFAULT|MODEL|BASE|API|BEDROCK|SMALL)|MURAGE_EXEC_ENV_FILE$)/.test(k)));
+const execFileText = () => { try { return process.env.MURAGE_EXEC_ENV_FILE ? readFileSync(process.env.MURAGE_EXEC_ENV_FILE, "utf8") : null; } catch { return null; } };
 import { serveToolMailbox } from "../memory/testing/field-tool-mailbox.ts";
 import { fixtureRequested } from "./fixture-request.ts";
 import { fakeReviewReply } from "./fake-review.ts";
 import { callFirstCustomTool, claudeMcpLaunch, customToolReply, customToolServer, lostServerEnv, type CustomToolOutcome } from "./fake-custom-tool.ts";
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { replayWebRead } from "./fake-web-read.ts";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, sep } from "node:path";
+import { turnSecret } from "../turn-credential.ts";
 
 const mode = process.env.FAKE_CLAUDE_MODE ?? "happy";
 const scriptedReplies = (() => {
@@ -182,7 +188,8 @@ const out = (obj: unknown) => {
   const decorated = FAKE_COMMANDS.length && frame?.type === "system" && frame.subtype === "init"
     ? { ...frame, slash_commands: FAKE_COMMANDS.map((command) => command.name), terminal_slash_commands: FAKE_TERMINAL_COMMANDS }
     : obj;
-  process.stdout.write(JSON.stringify(decorated) + "\n");
+  // FAKE_CLAUDE_CRLF=1: every frame ends in CRLF, as a Windows shell in front of the CLI can deliver it.
+  process.stdout.write(JSON.stringify(decorated) + (process.env.FAKE_CLAUDE_CRLF === "1" ? "\r\n" : "\n"));
 };
 // Mirrors ENGINE_FRAME_MAX_BYTES in server/drivers/bounded-lines.ts. "é" is
 // two UTF-8 bytes: the oversize text alone is one KiB over the limit, and the
@@ -203,6 +210,11 @@ const FIXTURE_SCREEN_IMAGE = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADU
 function refuseLaunchFlags(): void {
   if (process.env.FAKE_CLAUDE_REFUSE === "unknown-option") {
     process.stderr.write("error: unknown option '--strict-mcp-config'\n");
+    process.exit(1);
+  }
+  // a release older than --no-chrome refuses it only when it is passed (q1024-screentool)
+  if (process.env.FAKE_CLAUDE_REFUSE === "unknown-option-no-chrome" && argv.includes("--no-chrome")) {
+    process.stderr.write("error: unknown option '--no-chrome'\n");
     process.exit(1);
   }
   if (process.env.FAKE_CLAUDE_REFUSE === "managed-mcp") {
@@ -272,7 +284,7 @@ if (argAfter("--output-format") === "text" || (argv.includes("-p") && argAfter("
   if (process.env.FAKE_CLAUDE_DUMP) {
     writeFileSync(
       process.env.FAKE_CLAUDE_DUMP,
-      JSON.stringify({ pid: process.pid, argv, env: fixtureDumpEnvironment(), prompt, mcpConfig: null, cwd: process.cwd(), cwdEntries: readdirSync(process.cwd()) }, null, 2),
+      JSON.stringify({ pid: process.pid, argv, env: fixtureDumpEnvironment(), bedrockEnv: bedrockEnvDump(), execFile: execFileText(), prompt, mcpConfig: null, cwd: process.cwd(), cwdEntries: readdirSync(process.cwd()) }, null, 2),
     );
   }
   if (process.env.FAKE_CLAUDE_REVIEW_LOG) appendFileSync(process.env.FAKE_CLAUDE_REVIEW_LOG, "one-shot\n");
@@ -472,8 +484,11 @@ const auqResultText = (questions: AuqQuestion[], answers: Record<string, unknown
 
 const permissionChildren = new Set<ChildProcess>();
 process.stdin.on("end", () => { for (const child of permissionChildren) child.stdin?.end(); });
-type PermissionSession = { readonly failed: boolean; ready: Promise<void>; request: (method: string, params: unknown) => Promise<any>; callResult: (name: string, args: Record<string, unknown>) => Promise<any>; call: (name: string, args: Record<string, unknown>) => Promise<string>; close: () => void };
+type PermissionSession = { readonly failed: boolean; ready: Promise<void>; request: (method: string, params: unknown) => Promise<any>; callResult: (name: string, args: Record<string, unknown>, meta?: Record<string, unknown>) => Promise<any>; call: (name: string, args: Record<string, unknown>) => Promise<string>; close: () => void };
 const permissionSessions = new Map<string, PermissionSession>();
+/** askcardport r9: FAKE_CLAUDE_MCP_DISCOVER=<name,...>: the servers whose session opens with Claude Code's `server/discover`
+ *  probe before initialize; every other session opens as before. */
+const discoverFirst = new Set<string>((process.env.FAKE_CLAUDE_MCP_DISCOVER ?? "").split(",").filter(Boolean));
 let mcpChildStartedAt = 0;
 /** The CLI owns one initialized MCP session per server, with independent
  * request ids for concurrent calls. A second tool call is not a reconnect. */
@@ -530,11 +545,14 @@ const mcpSession = (name: string): PermissionSession | null => {
         else reply.resolve(message.result);
       }
     });
-    const timeoutMs = Number(process.env.FAKE_CLAUDE_MCP_START_MS) || 30_000;
+    // "MCP_TIMEOUT": the real CLI's own connect bound, the MCP_TIMEOUT its driver handed it (it abandons a server still starting then).
+    const timeoutMs = process.env.FAKE_CLAUDE_MCP_START_MS === "MCP_TIMEOUT" ? (Number(process.env.MCP_TIMEOUT) > 0 ? Number(process.env.MCP_TIMEOUT) : 30_000)
+      : Number(process.env.FAKE_CLAUDE_MCP_START_MS) || 30_000;
     const deadline = setTimeout(() => { fail(new Error(`the ${name} server did not initialize/list within ${timeoutMs} ms`)); child.kill(); }, timeoutMs);
     deadline.unref();
     const ready = (async () => {
       try {
+        if (discoverFirst.has(name)) await request("server/discover", {}).catch(() => undefined);
         await request("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "fake-claude", version: "1" } });
         const lost = lostServerEnv(child.pid, server.env ?? {});
         if (lost.length) {
@@ -550,7 +568,7 @@ const mcpSession = (name: string): PermissionSession | null => {
           JSON.stringify({ pid: process.pid, name, tools: (listed?.tools ?? []).map((tool: { name: string }) => tool.name) }) + "\n");
       } finally { clearTimeout(deadline); }
     })();
-    session = { get failed() { return failure !== undefined; }, ready, request, callResult: async (tool, input) => { await ready; return request("tools/call", { name: tool, arguments: input }); }, call: async (tool, input) => {
+    session = { get failed() { return failure !== undefined; }, ready, request, callResult: async (tool, input, meta) => { await ready; return request("tools/call", { name: tool, arguments: input, ...(meta ? { _meta: meta } : {}) }); }, call: async (tool, input) => {
       const result = await request("tools/call", { name: tool, arguments: input });
       return result?.content?.[0]?.text ?? "";
     }, close: () => { fail(new Error(`the ${name} session was reconnected`)); child.stdin.end(); } };
@@ -647,9 +665,130 @@ const playWebRead = async (prompt: string, url: string, browser = false): Promis
  * way the CLI does for anything its permission mode does not cover, and say
  * what came back. Without a prompt tool the CLI would just run it (bypass). */
 let sdkBashHook: string | undefined;
+// FAKE_CLAUDE_PRECOMPACT: the PreCompact callback id the host registered at initialize (none: the CLI compacts without asking).
+let sdkPreCompactHook: string | undefined;
 const sdkHookWaiting = new Map<string, (response: any) => void>();
+/** askcardpay3: FAKE_CLAUDE_PERM_STEPS_FILE=<json { messages: [[{ tool, input, ask? }]] }>: each inner list is ONE assistant message
+ * of tool_use blocks, each with its own id (byte-identical blocks still differ by id, as the API mints them). Then, block by
+ * block, an `ask` block asks the permission prompt tool with its own tool_use_id, as the CLI does, and any other block runs
+ * without asking (a read the permission mode covers). A `late` block's tool_use frame is sent only after its ask is answered
+ * (the CLI's late item order: the ask reaches the host before the call's own item). Each asked verdict is appended to
+ * FAKE_CLAUDE_PERM_STEPS_OUT as one JSON line, so a test counts how often the call ran even when the turn is cut short. No
+ * tool is executed unless the plan mounts its server (`mount`, below). */
+const publishCatalog = async (mount: string, file: string): Promise<void> => {
+  let answer: { status: number; body: unknown } | { error: string };
+  try {
+    const { url, doc } = JSON.parse(readFileSync(file, "utf8")) as { url: string; doc: unknown };
+    const configPath = argAfter("--mcp-config");
+    const env = ((startupMcpConfig ?? JSON.parse(readFileSync(configPath!, "utf8"))) as { mcpServers?: Record<string, { env?: Record<string, string> }> }).mcpServers?.[mount]?.env ?? {};
+    const token = turnSecret("MURAGE_CONNECTORS_TOKEN", env);
+    const response = await fetch(url, { method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: JSON.stringify(doc) });
+    answer = { status: response.status, body: await response.json() };
+  } catch (error) { answer = { error: String(error) }; }
+  if (process.env.FAKE_CLAUDE_CATALOG_OUT) appendFileSync(process.env.FAKE_CLAUDE_CATALOG_OUT, JSON.stringify(answer) + "\n");
+};
+const playPermissionSteps = async (file: string): Promise<void> => {
+  const plan = JSON.parse(readFileSync(file, "utf8")) as { mount?: string; messages: Array<Array<{ tool: string; input: Record<string, unknown>; ask?: boolean; late?: boolean; unframed?: boolean; id?: string; toolUseId?: unknown; mountOnly?: string; catalog?: string; via?: string; background?: boolean; waitFor?: string }>> };
+  const verdicts: string[] = [];
+  let n = 0;
+  // askcardport r9: `mount` names a --mcp-config server the CLI mounts before the turn's first message, as Claude Code does
+  // (server/discover, initialize, the initialized notice, tools/list), and through which an allowed block of that server runs
+  // (tools/call with the block's input). An `unframed` block of that server is sent through it with no tool_use frame and no
+  // ask (a call the host sees only at its own route). A failed mount or call is the block's verdict, never a crash.
+  // askcardport r10: every call through the mount carries params._meta["claudecode/toolUseId"] = the block's id, as Claude Code
+  // stamps it; a block may name its own `id`, and `toolUseId` replaces the stamped value (null: no _meta at all).
+  // askcardport r11: a `mountOnly` block mounts that --mcp-config server at this point of the turn (its handshake and tools/list,
+  // as a CLI does when a server connects late) with no tool_use frame, no ask and no call.
+  // askcardport r12: a `catalog` block names a file holding { url, doc }: the CLI POSTs doc to that harness
+  // /api/internal/mcp-catalog/<key> URL on the connected-apps mount's own turn token (read from the turn's credential file), as a Cloud proxy publishes its tool list, with no
+  // tool_use frame, no ask and no call; the route's answer is one line of FAKE_CLAUDE_CATALOG_OUT.
+  // askcardport r13: a `via` block names another --mcp-config server (phoneJobs): its tool_use is framed and the call runs through
+  // that server with no ask (an allowed MCP tool, as Claude Code runs it); the call's outcome is one FAKE_CLAUDE_PERM_STEPS_OUT line.
+  // askcardport r14: a `background` via call is left in flight (as a held call is) while the message's next blocks run; the turn ends
+  // only after it lands. A `waitFor` block starts once FAKE_CLAUDE_PERM_STEPS_OUT holds that text (the test appends it there after the
+  // owner answers a card; the CLI's sandbox shows that file, not a new one).
+  const inFlight: Promise<void>[] = [];
+  let mounted: PermissionSession | null = null;
+  if (plan.mount) {
+    mounted = mcpSession(plan.mount);
+    await mounted?.ready.catch(() => undefined);
+  }
+  const prefix = plan.mount ? `mcp__${plan.mount}__` : "";
+  for (const message of plan.messages) {
+    const blocks = message.map(step => ({ ...step, id: step.id ?? `toolu_fake_step_${process.pid}_${Date.now()}_${n++}` }));
+    const meta = (b: (typeof blocks)[number]) => ("toolUseId" in b ? b.toolUseId === null ? undefined : { "claudecode/toolUseId": b.toolUseId } : { "claudecode/toolUseId": b.id });
+    const frame = (list: typeof blocks) => out({ type: "assistant", message: { content: list.map(b => ({ type: "tool_use", id: b.id, name: b.tool, input: b.input })) } });
+    if (blocks.some(b => !b.late && !b.unframed && !b.mountOnly && !b.catalog)) frame(blocks.filter(b => !b.late && !b.unframed && !b.mountOnly && !b.catalog));
+    for (const b of blocks) {
+      if (b.mountOnly) { await mcpSession(b.mountOnly)?.ready.catch(() => undefined); continue; }
+      if (b.catalog) { await publishCatalog(plan.mount ?? "", b.catalog); continue; }
+      const waitOut = process.env.FAKE_CLAUDE_PERM_STEPS_OUT;
+      if (b.waitFor && waitOut) for (const until = Date.now() + 60_000; !(existsSync(waitOut) && readFileSync(waitOut, "utf8").includes(b.waitFor)) && Date.now() < until;) await new Promise(r => setTimeout(r, 100));
+      if (b.via) {
+        const via = b.via;
+        const call = (async () => {
+          let ran: string, answer: string | undefined;
+          try {
+            const result = await mcpSession(via)?.callResult(b.tool.slice(`mcp__${via}__`.length), b.input, meta(b));
+            ran = result === undefined ? "via missing" : result?.isError ? `via failed: ${JSON.stringify(result.content ?? null).slice(0, 300)}` : "via ran";
+            // what the tool handed the bot (a row can tell a delivered answer from an empty one)
+            if (result && !result.isError) answer = JSON.stringify(result.content ?? null).slice(0, 2000);
+          } catch (error) { ran = `via failed: ${error instanceof Error ? error.message : String(error)}`; }
+          if (process.env.FAKE_CLAUDE_PERM_STEPS_OUT) appendFileSync(process.env.FAKE_CLAUDE_PERM_STEPS_OUT, JSON.stringify({ id: b.id, tool: b.tool, verdict: ran, ...(answer === undefined ? {} : { answer }) }) + "\n");
+          out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: b.id, is_error: ran !== "via ran", content: ran }] } });
+        })();
+        if (b.background) inFlight.push(call); else await call;
+        continue;
+      }
+      if (b.unframed) {
+        if (mounted && b.tool.startsWith(prefix)) await mounted.callResult(b.tool.slice(prefix.length), b.input, meta(b)).catch(() => undefined);
+        continue;
+      }
+      let verdict = "ran without asking";
+      if (b.ask) {
+        try {
+          const reply = await callPermissionPromptTool({ tool_name: b.tool, input: b.input, tool_use_id: b.id });
+          verdict = reply === null ? "ran without asking" : (JSON.parse(reply) as { behavior?: string }).behavior === "allow" ? "allowed" : "denied";
+        } catch (error) { verdict = `failed: ${error instanceof Error ? error.message : String(error)}`; }
+        if (verdict === "allowed" && mounted && b.tool.startsWith(prefix)) {
+          try { const result = await mounted.callResult(b.tool.slice(prefix.length), b.input, meta(b)); verdict = result?.isError ? "allowed, call failed" : "allowed, ran"; }
+          catch (error) { verdict = `allowed, call failed: ${error instanceof Error ? error.message : String(error)}`; }
+        }
+        verdicts.push(verdict);
+        if (process.env.FAKE_CLAUDE_PERM_STEPS_OUT) appendFileSync(process.env.FAKE_CLAUDE_PERM_STEPS_OUT, JSON.stringify({ id: b.id, tool: b.tool, verdict }) + "\n");
+      }
+      if (b.late) frame([b]);
+      out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: b.id, is_error: verdict !== "allowed" && verdict !== "allowed, ran" && verdict !== "ran without asking", content: verdict }] } });
+    }
+  }
+  await Promise.all(inFlight);
+  out({ type: "assistant", message: { content: [{ type: "text", text: `permission: ${verdicts.join(", ")}` }] } });
+  out({ type: "result", is_error: false, stop_reason: "end_turn", total_cost_usd: 0, usage: { input_tokens: 1, output_tokens: 1 } });
+  turnRunning = false;
+  finishIfDone();
+};
 const playPermissionTool = async (): Promise<void> => {
-  const tool = process.env.FAKE_CLAUDE_PERM_TOOL ?? "Bash";
+  if (process.env.FAKE_CLAUDE_PERM_STEPS_FILE && existsSync(process.env.FAKE_CLAUDE_PERM_STEPS_FILE)) return playPermissionSteps(process.env.FAKE_CLAUDE_PERM_STEPS_FILE);
+  // FAKE_CLAUDE_PERM_ALLOWANCE_FILE=<file holding the json body>: the bot first tells the server the owner allowed a place for this task (the real
+  // /api/internal/stop-line-allowance route, on this turn's own token), then asks about the call. The route's answer is written to
+  // FAKE_CLAUDE_PERM_ALLOWANCE_OUT so a test can read what the bot was told.
+  if (process.env.FAKE_CLAUDE_PERM_ALLOWANCE_FILE) {
+    const cred = readCredFile();
+    let mount: Record<string, string> = {};
+    try { mount = (JSON.parse(readFileSync(cred.path + ".fixture-mounts.json", "utf8")) as { agents?: { env?: Record<string, string> } }).agents?.env ?? {}; } catch { /* no preload */ }
+    const token = (cred.content as { agents?: { MURAGE_COMMS_TOKEN?: string } } | null)?.agents?.MURAGE_COMMS_TOKEN ?? mount.MURAGE_COMMS_TOKEN;
+    let answer: { status: number; body: unknown } | { error: string };
+    try {
+      const response = await fetch(`${mount.MURAGE_HARNESS_URL}/api/internal/stop-line-allowance`, { method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: readFileSync(process.env.FAKE_CLAUDE_PERM_ALLOWANCE_FILE, "utf8") });
+      answer = { status: response.status, body: await response.json() };
+    } catch (error) { answer = { error: String(error) }; }
+    if (process.env.FAKE_CLAUDE_PERM_ALLOWANCE_OUT) writeFileSync(process.env.FAKE_CLAUDE_PERM_ALLOWANCE_OUT, JSON.stringify(answer));
+  }
+  // FAKE_CLAUDE_PERM_TOOL_FILE=<file holding a tool name>: names this turn's tool, so one server can ask about a Write, then a Bash
+  const toolFile = process.env.FAKE_CLAUDE_PERM_TOOL_FILE && existsSync(process.env.FAKE_CLAUDE_PERM_TOOL_FILE) ? readFileSync(process.env.FAKE_CLAUDE_PERM_TOOL_FILE, "utf8").trim() : "";
+  const tool = toolFile || (process.env.FAKE_CLAUDE_PERM_TOOL ?? "Bash");
   const rawInput = process.env.FAKE_CLAUDE_PERM_INPUT_FILE ? readFileSync(process.env.FAKE_CLAUDE_PERM_INPUT_FILE, "utf8") : process.env.FAKE_CLAUDE_PERM_INPUT;
   const input = rawInput ? (JSON.parse(rawInput) as Record<string, unknown>) : { command: ["rm", "-rf", "~/Documents"].join(" ") };
   const toolUseId = `toolu_fake_perm_${process.pid}_${Date.now()}`;
@@ -687,6 +826,15 @@ const playPermissionTool = async (): Promise<void> => {
       }
       verdict = decision.behavior === "allow" ? "allowed" : "denied";
       resultText = verdict === "denied" && decision.message ? decision.message : verdict;
+      // FAKE_CLAUDE_PERM_DISPATCH=1: an allowed mcp__<server>__<tool> call RUNS: the CLI calls the tool on that mounted server with the
+      // call's own input (the permission prompt's updatedInput, when it returns one, replaces it, as in the real CLI).
+      const mcpTool = /^mcp__(.+?)__(.+)$/.exec(tool);
+      if (decision.behavior === "allow" && process.env.FAKE_CLAUDE_PERM_DISPATCH === "1" && mcpTool) {
+        const target = mcpSession(mcpTool[1]!);
+        if (!target) throw new Error(`Missing MCP server ${mcpTool[1]}`);
+        await target.ready;
+        await target.call(mcpTool[2]!, decision.updatedInput ?? input);
+      }
     }
   } catch (error) {
     verdict = `failed: ${error instanceof Error ? error.message : String(error)}`;
@@ -902,6 +1050,22 @@ const readCredFile = (): { path: string | null; content: unknown } => {
   } catch { /* no config to read */ }
   try { return { path: credPath, content: credPath ? JSON.parse(readFileSync(credPath, "utf8")) : null }; } catch { return { path: credPath, content: "unreadable" }; }
 };
+/** The depth the server's token record holds for this turn (L2W #5768: the engine env no longer carries it): the body depth the
+ *  real ask-bot route's cross-check accepts (a different one answers 403 "different turn depth"). null when the turn has no agents mount. */
+const claimDepth = (url: string | undefined, token: string | undefined, botId: string | undefined, threadId: string | undefined): number | null => {
+  if (!url || !token) return null;
+  const probe = spawnSync(process.execPath, ["-e", `(async () => { const out = []; for (let d = 0; d <= 3; d++) { const r = await fetch(process.argv[1] + "/api/internal/ask-bot", { method: "POST", headers: { "content-type": "application/json", authorization: "Bearer " + process.argv[2] }, body: JSON.stringify({ fromBotId: process.argv[3], fromThreadId: process.argv[4], depth: d }) }); if (!/different turn depth/.test(await r.text())) out.push(d); } console.log(JSON.stringify(out)); })()`, url, token, botId ?? "", threadId ?? ""], { encoding: "utf8", timeout: 10_000 });
+  try { const accepted = JSON.parse(probe.stdout) as number[]; return accepted.length === 1 ? accepted[0] : null; } catch { return null; }
+};
+/** claimDepth for this turn's agents mount: the url and identity come from the admitted mount the fixture preload records beside the
+ *  credential file, the token from the credential file itself (neither is on the wire config). */
+const claimDepthNow = (wire: Record<string, string>): number | null => {
+  const cred = readCredFile();
+  let mount: Record<string, string> = {};
+  try { mount = (JSON.parse(readFileSync(cred.path + ".fixture-mounts.json", "utf8")) as { agents?: { env?: Record<string, string> } }).agents?.env ?? {}; } catch { /* a fixture without the preload */ }
+  const token = (cred.content as { agents?: { MURAGE_COMMS_TOKEN?: string } } | null)?.agents?.MURAGE_COMMS_TOKEN;
+  return claimDepth(mount.MURAGE_HARNESS_URL ?? wire.MURAGE_HARNESS_URL, token ?? mount.MURAGE_COMMS_TOKEN ?? wire.MURAGE_COMMS_TOKEN, mount.MURAGE_BOT_ID ?? wire.MURAGE_BOT_ID, mount.MURAGE_THREAD_ID ?? wire.MURAGE_THREAD_ID);
+};
 /** The provider turn the server wrote into this turn's credential file (MURAGE_TURN_ID beside the agents token). */
 const credTurnId = (): string | null => {
   const content = readCredFile().content as { agents?: { MURAGE_TURN_ID?: unknown } } | null;
@@ -910,6 +1074,7 @@ const credTurnId = (): string | null => {
 
 let initSecondChild: ChildProcess | null = null;
 let elicitSent = false;
+let precompactSent = false;
 const elicitWaiting = new Set<string>();
 let elicitResume: (() => void) | null = null;
 const playTurn = (prompt: JsonValue) => {
@@ -975,7 +1140,7 @@ const playTurn = (prompt: JsonValue) => {
     let fixtureMounts: unknown;
     const server = Object.values((mcpConfig as {mcpServers?:Record<string,{env?:Record<string,string>}>}|null)?.mcpServers ?? {}).find(server=>server.env?.MURAGE_CRED_FILE);
     try { if (server?.env?.MURAGE_CRED_FILE) fixtureMounts = JSON.parse(readFileSync(server.env.MURAGE_CRED_FILE + '.fixture-mounts.json', 'utf8')); } catch { /* only an instrumented fixture owns this sidecar */ }
-    const dump = { pid: process.pid, argv, env: fixtureDumpEnvironment(), prompt, systemPrompt, mcpConfig, fixtureMounts, settingsFiles, credFile: readCredFile(), promptWallMs: Date.now(), cwd: process.cwd(), cwdEntries: readdirSync(process.cwd()), ...(procedureProbe?{procedureProbe}:{}), ...(process.env.FAKE_CLAUDE_MCP_READY_MS ? { mcpAtPrompt: mcpStates(), promptAtMs: Date.now() - mcpStartedAt } : {}) };
+    const dump = { pid: process.pid, argv, env: fixtureDumpEnvironment(), bedrockEnv: bedrockEnvDump(), execFile: execFileText(), prompt, systemPrompt, mcpConfig, fixtureMounts, claimDepth: claimDepthNow((mcpConfig as {mcpServers?:Record<string,{env?:Record<string,string>}>}|null)?.mcpServers?.agents?.env ?? {}), settingsFiles, credFile: readCredFile(), promptWallMs: Date.now(), cwd: process.cwd(), cwdEntries: readdirSync(process.cwd()), ...(procedureProbe?{procedureProbe}:{}), ...(process.env.FAKE_CLAUDE_MCP_READY_MS ? { mcpAtPrompt: mcpStates(), promptAtMs: Date.now() - mcpStartedAt } : {}) };
     writeFileSync(process.env.FAKE_CLAUDE_DUMP, JSON.stringify(dump, null, 2));
     // FAKE_CLAUDE_DUMP_HISTORY: the same dump as one line per dumped turn, so a spec waits for its own turn even when a later
     // turn (another bot's, or a redispatch) has already replaced the single latest-turn file
@@ -996,9 +1161,40 @@ const playTurn = (prompt: JsonValue) => {
     const agents = servers.agents?.env ?? {};
     appendFileSync(process.env.FAKE_CLAUDE_DUMP_LOG, `${JSON.stringify({
       servers: Object.keys(servers).sort(), botId: agents.MURAGE_BOT_ID ?? null, threadId: agents.MURAGE_THREAD_ID ?? null,
-      depth: agents.MURAGE_TURN_DEPTH ?? null, skillAuthoring: agents.MURAGE_SKILL_AUTHORING_ENABLED ?? null, prompt: promptText(prompt), credFile: readCredFile(),
+      depth: claimDepthNow(agents), skillAuthoring: agents.MURAGE_SKILL_AUTHORING_ENABLED ?? null, prompt: promptText(prompt), credFile: readCredFile(),
       turnId: credTurnId(),
     })}\n`);
+  }
+
+  // FAKE_CLAUDE_PRECOMPACT=1: the first turn starts with an auto compaction, as the real CLI does near its context limit. It calls
+  // the host's PreCompact hook callback only when initialize registered one, waits for the answer (logged to FAKE_CLAUDE_ELICIT_LOG),
+  // then reports the compact_boundary and plays the turn. FAKE_CLAUDE_PRECOMPACT_MARKER: only a turn whose prompt holds it compacts.
+  const precompactMarker = process.env.FAKE_CLAUDE_PRECOMPACT_MARKER;
+  if (process.env.FAKE_CLAUDE_PRECOMPACT === "1" && !precompactSent && (!precompactMarker || promptText(prompt).includes(precompactMarker))) {
+    precompactSent = true;
+    const compacted = () => { out({ type: "system", subtype: "compact_boundary", session_id: reportedSessionId, compact_metadata: { trigger: "auto", pre_tokens: 190_000 } }); playTurn(prompt); };
+    if (!sdkPreCompactHook) { compacted(); return; }
+    const id = "hook-precompact-1";
+    // FAKE_CLAUDE_PRECOMPACT_DB + _PROBE: at the moment the answer arrives (the compaction starts), record whether a message holding
+    // the probe text is already captured in the host's store, in FAKE_CLAUDE_PRECOMPACT_SEEN.
+    sdkHookWaiting.set(id, () => {
+      const dbPath = process.env.FAKE_CLAUDE_PRECOMPACT_DB, probe = process.env.FAKE_CLAUDE_PRECOMPACT_PROBE, seen = process.env.FAKE_CLAUDE_PRECOMPACT_SEEN;
+      if (dbPath && probe && seen) {
+        let state = "uncaptured";
+        try {
+          const db = new (createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite")).DatabaseSync(dbPath, { readOnly: true });
+          try {
+            const row = db.prepare("SELECT count(*) AS n FROM memory_sources s JOIN memory_jobs j ON j.source_id=s.id JOIN messages m ON m.thread_id=s.thread_id AND m.id=s.message_id WHERE j.status='complete' AND m.json LIKE ?").get(`%${probe}%`) as { n: number };
+            if (Number(row.n) > 0) state = "captured";
+          } finally { db.close(); }
+        } catch (error) { state = `error ${String(error).slice(0, 120)}`; }
+        appendFileSync(seen, `${state}\n`);
+      }
+      compacted();
+    });
+    out({ type: "control_request", request_id: id, request: { subtype: "hook_callback", callback_id: sdkPreCompactHook,
+      input: { hook_event_name: "PreCompact", trigger: "auto", custom_instructions: null, session_id: reportedSessionId } } });
+    return;
   }
 
   // FAKE_CLAUDE_ELICIT: the host is asked first, and the turn waits for every answer.
@@ -1175,6 +1371,8 @@ const playTurn = (prompt: JsonValue) => {
   // the real CLI re-announces init on every turn of a live process (2.1.310: also only then, after it read the prompt)
   if (!earlyInitOwed && !(process.env.FAKE_CLAUDE_NO_REINIT === "1" && initAnnounced)) out({ type: "system", subtype: "init", session_id: reportedSessionId, model });
   earlyInitOwed = false; initAnnounced = true;
+  // L2W-7a (i): a compaction that reports a NEW native session id: the real CLI sends a second system/init inside the turn
+  if (fixtureRequested(promptText(prompt), "__fixture_compact_new_id__")) out({ type: "system", subtype: "init", session_id: "fake-compacted-session", model });
 
   // FAKE_CUSTOM_TOOL_SERVER (fake-custom-tool.ts): every turn calls the first
   // tool of that owner server, started from --mcp-config as the CLI would.
@@ -1273,10 +1471,14 @@ const playTurn = (prompt: JsonValue) => {
       const poll = setInterval(() => {
         if (!existsSync(itemWhen)) return;
         clearInterval(poll);
-        const input = JSON.parse(process.env.FAKE_CLAUDE_PERM_INPUT ?? "{}") as Record<string, unknown>;
+        // q1024-linuxmem: a trigger file holding {"tool","input"} names this call's tool itself (one server, one row per tool)
+        let named: { tool?: unknown; input?: unknown } = {};
+        try { const parsed = JSON.parse(readFileSync(itemWhen, "utf8")) as unknown; if (parsed && typeof parsed === "object") named = parsed as typeof named; } catch { /* plain trigger text: the environment names the tool */ }
+        const input = (named.input && typeof named.input === "object" ? named.input : JSON.parse(process.env.FAKE_CLAUDE_PERM_INPUT ?? "{}")) as Record<string, unknown>;
+        const itemTool = typeof named.tool === "string" ? named.tool : process.env.FAKE_CLAUDE_PERM_TOOL ?? "Bash";
         // FAKE_CLAUDE_ITEM_DELAY_MS: write the item this long after the test touched the file (a CLI that reports late)
         setTimeout(() => {
-          out({ type: "assistant", message: { content: [{ type: "tool_use", id: `toolu_fake_stall_${process.pid}`, name: process.env.FAKE_CLAUDE_PERM_TOOL ?? "Bash", input }] } });
+          out({ type: "assistant", message: { content: [{ type: "tool_use", id: `toolu_fake_stall_${process.pid}`, name: itemTool, input }] } });
           writeFileSync(`${itemWhen}.written`, String(Date.now()));
         }, Number(process.env.FAKE_CLAUDE_ITEM_DELAY_MS ?? 0));
       }, 10);
@@ -1318,7 +1520,10 @@ const playTurn = (prompt: JsonValue) => {
     return;
   }
 
-  if (fixtureRequested(promptText(prompt), "__fixture_permission_tool__")) {
+  // FAKE_CLAUDE_PERM_ANY_LINE=1: also when the marker sits in an instruction block the product wraps (a webhook's instructions come
+  // before the delivered event, so the marker is never the prompt's last line there).
+  if (fixtureRequested(promptText(prompt), "__fixture_permission_tool__")
+    || (process.env.FAKE_CLAUDE_PERM_ANY_LINE === "1" && promptText(prompt).includes("__fixture_permission_tool__"))) {
     void playPermissionTool();
     return;
   }
@@ -1370,6 +1575,11 @@ const playTurn = (prompt: JsonValue) => {
   }
   const resumedError = process.env.FAKE_CLAUDE_RESUMED_API_ERROR === "1" && process.argv.includes("--resume") && !resumedErrorPlayed;
   if (resumedError) resumedErrorPlayed = true;
+  // M9 fixture: an is_error result that carries the provider text (or a runner subtype) and no api-error frame before it
+  if (mode === "result-error") {
+    out({ type: "result", is_error: true, subtype: process.env.FAKE_CLAUDE_RESULT_SUBTYPE ?? "success", result: process.env.FAKE_CLAUDE_API_ERROR ?? "", stop_reason: "stop_sequence", terminal_reason: "api_error" });
+    turnRunning = false; finishIfDone(); return;
+  }
   if (mode === "api-error" || resumedError) {
     out({ type: "assistant", is_api_error_message: true,
       message: { model: "<synthetic>", content: [{ type: "text", text: process.env.FAKE_CLAUDE_API_ERROR ?? "API Error: 400 fixture" }] } });
@@ -1392,16 +1602,36 @@ const playTurn = (prompt: JsonValue) => {
 
   // FAKE_CLAUDE_SCRIPT (1.0.22 cause B witnesses): a JSON array of turns, each an array of steps played as the real CLI's frames:
   //   ["text", s]  a completed assistant message        ["delta", s]  a streamed partial-message text delta
-  //   ["tool", s]  a tool call and its tool_result text  ["die", stderr, code]  the process writes stderr and exits before a result
+  //   ["think", s, n]  a streamed thinking delta (s repeated n times, default once, then an optional fourth-element suffix)   ["tool", s]  a tool call and its tool_result text  ["die", stderr, code]  the process writes stderr and exits before a result
   //   ["read", path]  a Read of that file, its bytes as the tool_result   ["quote", prefix]  a reply quoting the read line starting with prefix
+  //   ["wait", "", ms]  nothing is written for ms (a model that pauses between chunks)   ["fail", subtype]  an is_error result ends the turn   ["limit429", resetsAtSec]  the rejected-429 usage-limit text and result
+  //   ["compact"]  the CLI compacted the conversation (its system compact_boundary frame, trigger auto)
+  //   ["apifail", s]  the turn ends with an api-error result carrying s (no clean end)
+  // FAKE_CLAUDE_SCRIPT_STATE: a counter file shared by fresh CLI processes, so the script keeps its turn order across a relaunch
   if (process.env.FAKE_CLAUDE_SCRIPT) {
-    const turns = JSON.parse(process.env.FAKE_CLAUDE_SCRIPT) as Array<Array<[string, string?, number?]>>;
-    const index = scriptedReplyIndex++;
+    const turns = JSON.parse(process.env.FAKE_CLAUDE_SCRIPT) as Array<Array<[string, string?, number?, string?]>>;
+    const stateFile = process.env.FAKE_CLAUDE_SCRIPT_STATE;
+    const index = stateFile ? (existsSync(stateFile) ? Number(readFileSync(stateFile, "utf8")) || 0 : 0) : scriptedReplyIndex++;
+    if (stateFile) writeFileSync(stateFile, String(index + 1));
     let tools = 0;
     let lastRead = "";
-    for (const [kind, text = "", code = 1] of turns[index] ?? [["text", "hello from fake claude"]]) {
-      if (kind === "text") out({ type: "assistant", message: { content: [{ type: "text", text }] } });
+    void (async () => {
+    for (const [kind, text = "", code = 1, suffix = ""] of turns[index] ?? [["text", "hello from fake claude"]]) {
+      if (kind === "wait") await new Promise((resolve) => setTimeout(resolve, code));
+      else if (kind === "limit429") {
+        // the CLI's own limit text, then the result a rejected rate limit carries (text = resetsAt in epoch seconds)
+        out({ type: "assistant", message: { content: [{ type: "text", text: "You've hit your limit" }] }, is_api_error_message: true, error: "rate_limit" });
+        out({ type: "result", subtype: "success", is_error: true, api_error_status: 429, result: "You've hit your limit", stop_reason: "stop_sequence", rate_limit_info: { status: "rejected", resetsAt: Number(text) }, total_cost_usd: 0, usage: { input_tokens: 0, output_tokens: 0 } });
+        turnRunning = false; finishIfDone(); return;
+      }
+      else if (kind === "fail") {
+        // the CLI ends the turn with an error result of that subtype (its own text, if any, came in the steps before)
+        out({ type: "result", subtype: text, is_error: true, stop_reason: null, total_cost_usd: 0.01, usage: { input_tokens: 10, output_tokens: 1 } });
+        turnRunning = false; finishIfDone(); return;
+      }
+      else if (kind === "text") out({ type: "assistant", message: { content: [{ type: "text", text }] } });
       else if (kind === "delta") out({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text } } });
+      else if (kind === "think") out({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "thinking_delta", thinking: text.repeat(code) + suffix } } });
       else if (kind === "tool") {
         const id = `tu-script-${index}-${tools++}`;
         out({ type: "assistant", message: { content: [{ type: "tool_use", id, name: "Bash", input: { command: "fixture step" } }] } });
@@ -1417,15 +1647,25 @@ const playTurn = (prompt: JsonValue) => {
         const lines = lastRead.split("\n"), at = lines.findIndex(line => line.startsWith(text));
         out({ type: "assistant", message: { content: [{ type: "text", text: `Line ${at + 1} of the file reads:\n\n\`${lines[at] ?? ""}\`` }] } });
       } else if (kind === "die") { process.stderr.write(text, () => process.exit(code)); return; }
+      else if (kind === "compact") out({ type: "system", subtype: "compact_boundary", session_id: sessionId, compact_metadata: { trigger: "auto", pre_tokens: 150000 } });
+      else if (kind === "apifail") {
+        out({ type: "assistant", is_api_error_message: true, message: { model: "<synthetic>", content: [{ type: "text", text }] } });
+        out({ type: "result", is_error: true, stop_reason: "stop_sequence", terminal_reason: "api_error" });
+        turnRunning = false; finishIfDone(); return;
+      }
     }
     out({ type: "result", is_error: false, stop_reason: "end_turn", total_cost_usd: 0.01, usage: { input_tokens: 10, cache_read_input_tokens: 2, output_tokens: 5 } });
-    turnRunning = false; finishIfDone(); return;
+    turnRunning = false; finishIfDone();
+    })();
+    return;
   }
 
   // lane review: a review run answers with its verdict (fake-review.ts)
   const reviewText = fakeReviewReply(promptText(prompt));
   const mentionMarker = process.env.FAKE_CLAUDE_MENTION_MARKER;
   const mentionReply = mentionMarker && process.env.FAKE_CLAUDE_MENTION_REPLY && promptText(prompt).includes(mentionMarker) ? process.env.FAKE_CLAUDE_MENTION_REPLY : null;
+  // FAKE_CLAUDE_NO_CACHE=1: the CLI reports input and output tokens but no cache read count (an engine that does not report one).
+  const noCacheReport = process.env.FAKE_CLAUDE_NO_CACHE === "1";
   const replyParts = reviewText !== null ? [reviewText] : mentionReply !== null ? [mentionReply] : nextScriptedReply();
   replyParts.forEach((text, index) => {
     const content: Array<
@@ -1436,7 +1676,7 @@ const playTurn = (prompt: JsonValue) => {
       type: "assistant",
       message: {
         content,
-        usage: { input_tokens: 10, cache_read_input_tokens: 2, output_tokens: 5 },
+        usage: noCacheReport ? { input_tokens: 10, output_tokens: 5 } : { input_tokens: 10, cache_read_input_tokens: 2, output_tokens: 5 },
       },
     });
   });
@@ -1460,7 +1700,7 @@ const playTurn = (prompt: JsonValue) => {
       is_error: false,
       stop_reason: "end_turn",
       total_cost_usd: runningCost.total,
-      usage: { input_tokens: 10, cache_read_input_tokens: 2, output_tokens: 5 },
+      usage: noCacheReport ? { input_tokens: 10, output_tokens: 5 } : { input_tokens: 10, cache_read_input_tokens: 2, output_tokens: 5 },
       modelUsage: runningCost.modelUsage,
     });
     // A background task's heartbeat after the turn settled: nothing is open
@@ -1668,6 +1908,7 @@ const drainStdin = () => {
     }
     if (control?.type === "control_request") {
       if (control.request?.subtype === "initialize") sdkBashHook = (control.request as any).hooks?.PreToolUse?.find((row: any) => row.matcher === "Bash")?.hookCallbackIds?.[0];
+      if (control.request?.subtype === "initialize") sdkPreCompactHook = (control.request as any).hooks?.PreCompact?.[0]?.hookCallbackIds?.[0];
       if (process.env.FAKE_CLAUDE_CONTROL_LOG) appendFileSync(process.env.FAKE_CLAUDE_CONTROL_LOG, `${JSON.stringify({ ...control, at: Date.now() - mcpStartedAt })}\n`);
       // FAKE_CLAUDE_MCP_STATUS: "error" refuses mcp_status as an unknown
       // request (an older build); "silent" never answers it.

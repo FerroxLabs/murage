@@ -20,8 +20,8 @@ import { KEY_REJECTED_REASON, keyRejected, rejectsKey } from "../key-rejections.
 import { beginFluxKeyEvidence, reportFluxKeyEvidence, type FluxKeyTicket } from "../flux-key-health.ts";
 import { httpErrorDetail, providerSentence } from "./provider-error-body.ts";
 import { awaitIntake, isIntakeOpen } from "../harness/intake.ts";
-import { readFluxMemoryResponse } from "../flux-memory-envelope.ts";
-import { fluxMemoryAtSend, fluxMemoryContextForTurn, fluxMemorySend, isFluxUrl, type FluxMemorySend } from "../flux-memory-headers.ts";
+import { fluxEnvelopeForMessages, fluxMemoryReportFromReceipt, readFluxMemoryReceipt } from "../flux-memory-envelope.ts";
+import { FLUX_MEMORY_READ_HEADER, fluxMemoryAtSend, fluxMemoryContextForTurn, fluxReadHeaderOf, fluxMemorySend, isFluxUrl, type FluxMemorySend } from "../flux-memory-headers.ts";
 import { fluxUsageForTurn, fluxUsageHeaders, readServedModel } from "../flux-usage-tags.ts";
 import type {
   DriverCreateInput,
@@ -54,7 +54,7 @@ import { approvalSummary } from "../../shared/approval-summary.ts";
 import { phoneAskLine } from "./phone-tool-schemas.ts";
 import { boundedToolInput } from "../approval-text.ts";
 import {
-  announcesAction, capUtf8, chatToolCatalog, FENCE_AFTER_TOOLS, isLocalModelUrl, MAX_ANNOUNCEMENT_NUDGES,
+  announcesAction, callSignature, capUtf8, chatToolCatalog, FENCE_AFTER_TOOLS, isLocalModelUrl, MAX_ANNOUNCEMENT_NUDGES, MAX_SAME_CALL_RUN, parseTextToolCalls, STOPPED_REPEATING,
   McpTurnTeardowns, NATIVE_TOOL_RESULT_MAX_BYTES, NUDGE_ANNOUNCED_ACTION, PERMISSION_DENIED,
   providerArguments, refusedToolCall, rejectsReasoningReplay, rejectsToolsParameter, SCREENSHOT_NOT_SHOWN, scrubKnown, scrubKnownLeaves,
   SecretStreamFilter, secretList,
@@ -136,7 +136,9 @@ type NativeLog = {
 /** ALL.eld250: at least how many characters the outgoing record's message list holds, read from string lengths only (no stringify,
  * no copy, no scrub) and stopping as soon as it passes `limit`. Every message adds at least its JSON shell, so the walk is bounded by
  * `limit` however long the thread is. A tool result counts at most its cap, which is all the record keeps of it. A call's arguments
- * count nothing: the record parses and rewrites them, so their length here proves nothing. A thread's stored history carries none; only this turn's own rounds do, so what the floor leaves out grows with the turn, never the thread. */
+ * are parsed and rewritten by the record, so their raw length proves nothing; one whose raw text could pass what is left of `limit`
+ * counts the characters its parsed strings and keys hold (argumentsFloor), which the rewritten text still holds. A thread's stored
+ * history carries none; only this turn's own rounds do, so what the floor leaves out grows with the turn, never the thread. */
 export function outgoingRecordFloor(messages: readonly OpenAIChatMessage[], limit: number): number {
   const MESSAGE_SHELL = '{"role":"tool","content":""}'.length, CALL_SHELL = '{"id":"","type":"function","function":{"name":"","arguments":""}}'.length;
   let chars = 0;
@@ -144,9 +146,29 @@ export function outgoingRecordFloor(messages: readonly OpenAIChatMessage[], limi
     chars += MESSAGE_SHELL + (message.role === "tool" ? Math.min(message.content?.length ?? 0, NATIVE_TOOL_RESULT_MAX_BYTES) : message.content?.length ?? 0) + (message.reasoning_content?.length ?? 0);
     for (const call of message.tool_calls ?? []) {
       chars += CALL_SHELL + call.function.name.length;
+      // cause22: a 20 MiB call (3c) was scrubbed and serialized whole, twice, only to be dropped as over the record limit: 17 s of
+      // one Grok round. Arguments whose raw text fits what is left cannot pass the limit and still count nothing.
+      const rawArguments = call.function.arguments ?? "";
+      if (rawArguments.length > limit - chars) chars += argumentsFloor(rawArguments, limit - chars);
       if (chars > limit) return chars;
     }
     if (chars > limit) return chars;
+  }
+  return chars;
+}
+
+/** The characters a call's arguments still hold once parsed and serialized again: every string value and key, stopping past `limit`.
+ * Text that does not parse is written as a short notice, so it counts nothing. Scrubbing happens after this floor, as for content. */
+function argumentsFloor(text: string, limit: number): number {
+  let value: unknown;
+  try { value = JSON.parse(text); } catch { return 0; }
+  let chars = 0;
+  const pending: unknown[] = [value];
+  while (pending.length && chars <= limit) {
+    const next = pending.pop();
+    if (typeof next === "string") chars += next.length;
+    else if (Array.isArray(next)) for (const inner of next) pending.push(inner);
+    else if (next && typeof next === "object") for (const [key, inner] of Object.entries(next)) { chars += key.length; pending.push(inner); }
   }
   return chars;
 }
@@ -291,6 +313,58 @@ class StreamOutcomeError extends Error {
 /** Clean EOF before any completion marker, without an unreadable or cut frame. */
 class StreamTruncatedError extends StreamOutcomeError {}
 
+/** The owner-facing line when Flux's memory read window stayed full after the bounded wait. Never "no memories": the turn is not answered. */
+export const FLUX_MEMORY_RATE_LIMIT_LINE = "Flux memory is busy right now, so Murage did not answer without it. Wait a minute, then send your message again.";
+/** A resend after a memory_rate_limit 429 found Flux memory turned off meanwhile: nothing is sent, the owner is told, never "no memories". */
+class MemoryRateLimitedError extends Error {
+  constructor() { super(FLUX_MEMORY_RATE_LIMIT_LINE); this.name = "MemoryRateLimitedError"; }
+}
+/** A Flux memory refusal on a chat request (live contract, board :12391): 409 = the owner's Flux account has memory switched off
+ * (or consent off, or the key belongs to someone else) and is never retried; a 422 on the envelope is resent without it in `send`. */
+const FLUX_MEMORY_409_WORDS: Record<string, string> = {
+  memory_account_not_enabled: "Flux memory is not switched on for this Flux account",
+  memory_consent_disabled: "Flux memory is switched off in this Flux account's settings",
+  memory_disabled: "Flux memory is switched off for this Flux account",
+  memory_provider_not_allowed: "Flux memory is not allowed with this model's provider",
+  key_bound_to_other_principal: "this Flux key belongs to another Flux account",
+  key_unenrolled_no_auto_reenroll: "Flux memory was switched off for this Flux key and stays off",
+  memory_no_retain_conflict: "this Flux account is set to keep nothing, so Flux memory cannot be used",
+};
+const fluxMemoryCodeOf = (rawBody: string): string | undefined => {
+  try {
+    const error = (JSON.parse(rawBody) as { error?: { code?: unknown } | string })?.error;
+    const code = typeof error === "object" && error ? error.code : undefined;
+    return typeof code === "string" && /^(memory_[a-z_]{1,60}|key_bound_to_other_principal)$/.test(code) ? code : undefined;
+  } catch { return undefined; }
+};
+/** The plain owner line for a Flux memory 409: the code first (an activity line is cut short), then what it means. Never retried. */
+export const fluxMemoryRefusalLine = (code: string): string =>
+  `Flux code ${code}: ${FLUX_MEMORY_409_WORDS[code] ?? "Flux memory refused this message"}, so Flux did not answer and Murage did not send it again. Switch Flux memory on for this account at Flux, or turn off Use Flux memory in Murage's Memory settings, then send your message again.`;
+
+/** The plain owner line for a capture-side Flux 409 (Settings): the same code-first words, never a retry. A stored code that is not a
+ * Flux memory code is not shown. */
+export const fluxCaptureRefusalLine = (code: string | null): string => {
+  const shown = code && /^(memory_[a-z_]{1,60}|key_[a-z_]{1,60})$/.test(code) ? code : null;
+  return `${shown ? `Flux code ${shown}: ` : ""}${(shown && FLUX_MEMORY_409_WORDS[shown]) || "Flux memory refused to save from this Flux key"}, so new turns are not saved there. Murage's own memory keeps working.`;
+};
+
+/** The Settings line for bots whose capture drew 409 key_bound_to_other_principal (one line, count in plain words). */
+export const fluxBoundSpacesLine = (bots: number): string =>
+  `Flux code key_bound_to_other_principal: ${FLUX_MEMORY_409_WORDS.key_bound_to_other_principal}, so ${bots === 1 ? "1 bot is" : `${bots} bots are`} not saved there. Murage's own memory keeps working.`;
+
+/** The Settings line for conversations Flux says it forgot (capture 409 memory_thread_forgotten): never saved there again, no retry. */
+export const fluxThreadForgottenLine = (threads: number): string =>
+  `Flux code memory_thread_forgotten: Flux has forgotten ${threads === 1 ? "1 conversation" : `${threads} conversations`}, so new turns of ${threads === 1 ? "it are" : "them are"} not saved there. Murage's own memory keeps working.`;
+
+/** The longest Retry-After waited out for a memory_rate_limit 429 (the window reopens at the minute boundary). */
+export const FLUX_MEMORY_RETRY_AFTER_MAX_MS = 65_000;
+const memoryRateLimitOf = (rawBody: string, headers: unknown): { waitMs: number | null } | undefined => {
+  if (!/\bmemory_rate_limit\b/.test(rawBody)) return undefined;
+  const raw = typeof (headers as Headers | undefined)?.get === "function" ? (headers as Headers).get("retry-after")?.trim() : undefined;
+  const ms = raw && /^\d{1,6}$/.test(raw) ? Number(raw) * 1000 : null;
+  return { waitMs: ms !== null && ms <= FLUX_MEMORY_RETRY_AFTER_MAX_MS ? ms : null };
+};
+
 /** A non-2xx answer from the model server. `data.http_status` is exactly the
  * shape `classifyProviderError` reads, so the reviewed provider copy in
  * shared/provider-error.ts is reachable from this driver too; before, every
@@ -302,6 +376,10 @@ class ProviderHttpError extends Error {
   readonly flux: boolean;
   readonly fluxDecision?: Decision;
   readonly gatewayResetsAt?: number;
+  /** A Flux 429 memory_rate_limit (the read-back window is full): the wait Flux named (bounded), or null for none/too long. Set only then. */
+  readonly memoryRateLimit?: { waitMs: number | null };
+  /** A Flux 409 memory refusal (its code): shown in plain words, never retried. Set only then. */
+  readonly memoryRefusal?: string;
   readonly details: string;
   /** Set when the answer was a Cloud model-credits refusal worded by us (see below): the turn's error event must NOT also attach the
    *  generic provider card, which would replace this wording (and its reset date) with payment advice. */
@@ -333,8 +411,12 @@ class ProviderHttpError extends Error {
     // A payment or access refusal says why in the provider's words; show that
     // one sentence under our line so the person knows what to do next.
     const why = status === 402 || status === 403 ? providerSentence(rawBody) : undefined;
-    super(why ? `${providerHttpMessage(status)} The provider says: ${why}` : providerHttpMessage(status));
+    const memoryRate = flux && status === 429 ? memoryRateLimitOf(rawBody, options.headers) : undefined;
+    const memoryRefusal = options.fromRouter && status === 409 ? fluxMemoryCodeOf(rawBody) : undefined;
+    super(memoryRate ? FLUX_MEMORY_RATE_LIMIT_LINE : memoryRefusal ? fluxMemoryRefusalLine(memoryRefusal) : why ? `${providerHttpMessage(status)} The provider says: ${why}` : providerHttpMessage(status));
     this.name = "ProviderHttpError";
+    if (memoryRate) this.memoryRateLimit = memoryRate;
+    if (memoryRefusal) this.memoryRefusal = memoryRefusal;
     this.data = { http_status: status, message: body, body: rawBody, ...(fluxCode ? { flux_code: fluxCode } : {}) };
     this.flux = flux;
     if (flux && status === 402) reportFlux402(rawBody, options.key); // UX-L2C-PAUSE r6: a chat 402 arms its scoped refusal, recorded against the key it was sent with
@@ -784,6 +866,9 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
       const reach = await checkLocalServerUrl(endpoint);
       if (!reach.ok) throw new Error(addressRefusal(label, endpoint, reach.code));
       const sameOrigin = target.origin === new URL(firstEndpoint).origin;
+      // Spend gate: the LAST await before the fetch. It is asked before the write fence, so a boundary change that commits while the gate
+      // answers (a note forgotten or corrected in another chat, a removed picture) is seen by the fence below and this request is not sent.
+      if (isFluxUrl(endpoint)) await authorizeFluxDispatch(secret);
       if (beforeWrite) {
         try { beforeWrite(); } catch (refusal) { throw new SubmissionRefused(refusal); }
       }
@@ -794,11 +879,23 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
       }
       // Flux Memory, only on a Flux host (a Flux connection, or a compat URL that is Flux): decided for THIS write from the switch as it
       // stands now, with no await before the fetch, so "Use Flux memory" turned off while an earlier hop or attempt was out reaches it.
-      if (isFluxUrl(endpoint)) await authorizeFluxDispatch(secret); // spend gate: before the memory decision, which must have no await before the fetch
-      const flux = isFluxUrl(endpoint) ? fluxMemoryAtSend(fluxMemory) : undefined;
+      const atSend = isFluxUrl(endpoint) ? fluxMemoryAtSend(fluxMemory) : undefined;
+      // after Flux refused the envelope (422) this turn goes on without it and without the read header (it is an ordinary turn then)
+      const flux = atSend && fluxMemory.envelopeRefused
+        ? { ...atSend, envelope: undefined, headers: Object.fromEntries(Object.entries(atSend.headers).filter(([name]) => name.toLowerCase() !== FLUX_MEMORY_READ_HEADER)) }
+        : atSend;
+      // a resend after a memory_rate_limit 429 is never made without the memory envelope or the read header the refused request carried
+      // (a switch, Spaces or the breaker went off during the wait)
+      if (flux) {
+        const read = fluxReadHeaderOf(flux.headers);
+        if (fluxMemory.requireEnvelope && (!flux.envelope || (fluxMemory.sentRead !== undefined && read !== fluxMemory.sentRead))) throw new MemoryRateLimitedError();
+        fluxMemory.sentRead = read;
+        fluxMemory.sentEnvelope = Boolean(flux.envelope);
+      }
       // What this request learns about the key is ordered from here, not from when it ends (flux-key-health.ts).
       keyTicket = secret ? beginFluxKeyEvidence(secret) : undefined;
-      const serialized = flux?.envelope ? JSON.stringify({ ...requestObject, metadata: { ...((requestObject as { metadata?: object }).metadata ?? {}), flux_memory: flux.envelope } }) : requestBody;
+      // the live envelope: enabled, the turn's request_id, the newest user message of THIS request, required:false (board :12391)
+      const serialized = flux?.envelope ? JSON.stringify({ ...requestObject, metadata: { ...((requestObject as { metadata?: object }).metadata ?? {}), flux_memory: fluxEnvelopeForMessages(flux.envelope, (requestObject as { messages?: unknown }).messages) } }) : requestBody;
       reserveUpstreamRequest(Buffer.byteLength(serialized));
       const transport = round.releaseBinding ? providerDispatcher(endpoint,
         (wire, write) => releaseNativeWire(round.releaseBinding, "openai:fetch", wire, write)) : providerDispatcher(endpoint);
@@ -833,6 +930,18 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
       // A response object, whatever its status: a server received this request.
       delivered.value = true;
       try { round.onResponse?.(); } catch { /* a listener never decides the request */ }
+      // Flux refused the memory envelope itself (a 422 with a memory code): this same request goes again at once without the envelope
+      // and the read header (required:false, board :12391), here rather than through the turn's retries, so neither a spent retry
+      // budget (earlier memory_rate_limit 429s) nor a tool round already run can turn a memory failure into a failed turn.
+      if (response.status === 422 && flux?.envelope && !fluxMemory.envelopeRefused && isFluxUrl(endpoint)) {
+        const refusedBody = fluxResponse.rawBody ?? await readBoundedBody(response, requestSignal, RAW_BODY_MAX, true).catch(() => "");
+        if (fluxMemoryCodeOf(refusedBody)) {
+          fluxMemory.envelopeRefused = true;
+          fluxMemory.requireEnvelope = false; // Murage's own recall is in the prompt: the 429 envelope pin gives way
+          continue;
+        }
+        fluxResponse = { ...fluxResponse, rawBody: refusedBody };
+      }
       const location = response.headers.get("location");
       if ((fluxResponse.decision && fluxResponse.decision.action !== "PASS") || ![301, 302, 307, 308].includes(response.status) || !location) break;
       void response.body?.cancel().catch(() => {});
@@ -862,7 +971,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
     // after this point is a server that answered, however badly.
     reached.value = true;
     if (fluxMemory.onResponse && isFluxUrl(endpoint)) {
-      const answer = readFluxMemoryResponse(response.headers);
+      const answer = readFluxMemoryReceipt(response.headers);
       if (answer) { try { fluxMemory.onResponse(answer); } catch { /* recording must not fail the turn */ } }
     }
     // The model Flux served this request with, from the response headers: the start of a stream is all that is seen of it.
@@ -974,6 +1083,12 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
       if (!chunk || typeof chunk !== "object" || Array.isArray(chunk)) {
         unreadableFrames++;
         return false;
+      }
+      // Flux's memory receipt on a stream: a final chunk with no choices and a flux_memory field (board :12391)
+      const streamedReceipt = (chunk as { flux_memory?: unknown }).flux_memory;
+      if (streamedReceipt !== undefined && fluxMemory.onResponse && isFluxUrl(endpoint)) {
+        const answer = fluxMemoryReportFromReceipt(streamedReceipt);
+        if (answer) { try { fluxMemory.onResponse(answer); } catch { /* recording must not fail the turn */ } }
       }
       const decision = fluxResponse.decision ? fluxResponseDecision(registerBusyloopPayloadSite("classify", {status: response.status, headers: response.headers, body: chunk})) : undefined;
       if (decision && decision.action !== "PASS") {
@@ -1343,6 +1458,8 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
       const denials: string[] = [];
       let total: Usage | null = null;
       let nudges = 0;
+      let lastCall = "";
+      let sameCall = 0;
       let deniedAny = false;
       let toolProgress = false;
       const fail = (message: string, details?: string) => {
@@ -1361,7 +1478,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
         // s3: one mount per turn; every child is tracked from its spawn, before any await can lose it.
         let catalog: ChatToolCatalog = { definitions: [], routes: new Map(), dropped: [] };
         if (servers) {
-          const opened = await openChatMcpServers(servers, { cwd: turn.cwd, signal: abort.signal, onSpawn: (_server, teardown) => mcpTeardowns.track(threadId, turnId, teardown) });
+          const opened = await openChatMcpServers(servers, { cwd: turn.cwd, signal: abort.signal, ownerTurn: turn.hostPowerOwnerTurn === true, onSpawn: (_server, teardown) => mcpTeardowns.track(threadId, turnId, teardown) });
           sessions = opened.sessions;
           for (const server of opened.failed) notice(`The ${server.slice(0, 64)} tools could not start, so this turn runs without them.`);
           if (abort.signal.aborted) { cancelled(); return; }
@@ -1475,12 +1592,17 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
               const cloudRefusal = error instanceof ProviderHttpError && error.fluxRefusal === true;
               const verdict = classifyError(error);
               const truncated = error instanceof StreamTruncatedError;
-              const retryable = truncated ? !resentTruncation : decision ? !isTerminal(decision) && decision.action !== "PASS" : verdict.transient;
+              // a Flux memory_rate_limit 429 waits out its own Retry-After (bounded); one longer than the bound is not waited for
+              const memoryRate = error instanceof ProviderHttpError ? error.memoryRateLimit : undefined;
+              // a Flux memory 409 is never retried (board :12391)
+              const memoryRefused = error instanceof ProviderHttpError && error.memoryRefusal !== undefined;
+              const retryable = memoryRefused ? false : memoryRate ? memoryRate.waitMs !== null : truncated ? !resentTruncation : decision ? !isTerminal(decision) && decision.action !== "PASS" : verdict.transient;
               // HTTP responses and clean early EOF use the bounded policy by default. Keep the existing connect/silence policy.
               const retryEnabled = decision || options.retryScale !== undefined || truncated || error instanceof ProviderHttpError;
               if (retryEnabled && !cloudRefusal && !aborted && !sawOutput && !seenCalls.size && retryable && attempt < (decision?.action === "RETRY_ONCE" ? 1 : RETRY_MAX_ATTEMPTS - 1)) {
-                const delayMs = decision ? (typeof decision.wait === "number" ? decision.wait * 1000 : Math.min(20_000, 5_000 * 2 ** attempt)) : computeBackoff(attempt);
+                const delayMs = memoryRate?.waitMs != null ? memoryRate.waitMs : decision ? (typeof decision.wait === "number" ? decision.wait * 1000 : Math.min(20_000, 5_000 * 2 ** attempt)) : computeBackoff(attempt);
                 attempt++;
+                if (memoryRate && fluxSend.sentEnvelope) fluxSend.requireEnvelope = true; // only a request that carried the envelope is pinned to it
                 if (truncated) resentTruncation = true;
                 emit({ ...base(threadId, turnId), type: "turn.retrying", attempt, delayMs, reason: truncated ? "incomplete" : verdict.reason });
                 const waited = await interruptibleDelay(delayMs * (options.retryScale ?? 1), abort.signal).promise;
@@ -1499,7 +1621,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
               }
               const details = (error as { details?: unknown }).details;
               // A Cloud credits refusal is already worded in full: the generic card for the bare 402 would replace it, and no desktop Flux path applies.
-              const classified = error instanceof FluxBudgetReached || cloudRefusal ? undefined : classifyProviderError(error, error instanceof ProviderHttpError && error.flux);
+              const classified = error instanceof FluxBudgetReached || cloudRefusal || (error instanceof ProviderHttpError && (error.memoryRateLimit || error.memoryRefusal)) ? undefined : classifyProviderError(error, error instanceof ProviderHttpError && error.flux);
               // A budget stop keeps its own record: it is Murage's refusal, so no provider sentence is attached to it.
               const providerError = error instanceof FluxBudgetReached ? error.providerError : outcome?.providerError ?? (classified ? withProviderSaid(classified, error) : undefined);
               if (!aborted) {
@@ -1531,7 +1653,24 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
             total = addUsage(total, completion.usage ?? requestUsage(undefined, undefined, undefined));
             if (completion.usage) emit({ ...base(threadId, turnId), type: "thread.token-usage.updated", ...total });
           }
+          // U11 G12: a tool call written as text runs like a structured one (local endpoints, a mounted tool only).
+          if (nudgeOn && toolsOn && !completion.toolCalls?.length) {
+            const written = parseTextToolCalls(completion.text, catalog.routes);
+            if (written) {
+              completion = { ...completion, text: written.text, toolCalls: written.calls.map((call) => ({ id: `text-${newId()}`, type: "function" as const, function: call })) };
+              // the markup already streamed as answer text: void that draft, the stripped text follows in the completed item
+              if (streamedText) emit({ ...base(threadId, turnId), type: "content.reset", streamKind: "assistant_text" });
+            }
+          }
           const calls = completion.toolCalls ?? [];
+          // U11 G12 loop stop: the same round of calls this many times in a row (local endpoints) ends the turn before it runs again.
+          // One round is one unit however many calls it holds, so a batch of identical polls is not a loop.
+          if (nudgeOn && calls.length) {
+            const signature = calls.map((call) => callSignature(call.function.name, call.function.arguments)).join("\u0001");
+            sameCall = signature === lastCall ? sameCall + 1 : 1;
+            lastCall = signature;
+            if (sameCall >= MAX_SAME_CALL_RUN) { fail(STOPPED_REPEATING, `${label} repeated one tool call ${sameCall} times`); return; }
+          }
           const answerText = completion.text.trim() ? scrub(completion.text) : "";
           const answer = answerText ? extractTodoBlocks(answerText) : { text: "", plans: [] };
           if (!streamedPlans) emitPlans(answer.plans);
@@ -1751,6 +1890,8 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
       mcpToolSurface: options.tools === false ? NO_TOOL_SURFACE : CHAT_TOOL_SURFACE,
       capabilities: {
         sessionModelSwitch: "in-session", textOnlyTurn: true,
+        // One memory block: on a Flux turn the local recall rides as the envelope's fallback and Flux reads the bot space.
+        fluxEnvelope: true,
         // The same MCP set Pi declares, including the built-in browser.
         ...(options.tools === false ? {} : {
           browserMcp: true, agentsMcp: true, memoryMcp: true, composioMcp: true, customMcp: true, phoneMcp: true, computerMcp: true, localComputerMcp: true,

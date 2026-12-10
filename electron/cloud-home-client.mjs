@@ -18,6 +18,7 @@
 //
 // The access token lives in this closure only. It is never returned over IPC;
 // WP1's proxy gets it through getAccessToken() inside main.
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, createPrivateKey, createPublicKey, sign, verify } from "node:crypto";
 
 import { describeStepUp } from "./cloud-step-up-label.mjs";
@@ -32,8 +33,14 @@ import { parseDoorLink, ticketClaims, MAX_LINK_LENGTH } from "./cloud-door-link.
 import { HOME_ID, generateDeviceKeys } from "./cloud-home-store.mjs";
 import { CLOUD_HOME_CP } from "./cloud-control-plane.mjs";
 
+// clouddiskdesk P1: where a silent home's owner can see what is going on. Placeholder text (design rev2 REC), RED-WAITING-SEAN:
+// Sean's words replace it here, in cloud-copy.ts and in cloudConnect.myCloudPointer (one drift test pins all three).
+const MY_CLOUD_POINTER = "If it stays this way, My Cloud on the Murage site shows what is going on.";
 export const COPY = Object.freeze({
   unreachable: "Your Cloud home isn't reachable",
+  myCloudPointer: MY_CLOUD_POINTER,
+  /** A home that does not answer, told to the owner: the one pointer, never a cause. */
+  unreachableAsk: `Your Cloud home isn't reachable. ${MY_CLOUD_POINTER}`,
   versionMismatch: "the versions need to match",
   pinMismatch: "This isn't the Cloud home you paired with. Pair it again.",
   needsRepair: "Your Cloud home no longer knows this computer. Pair it again.",
@@ -48,6 +55,7 @@ export const COPY = Object.freeze({
   homeBusy: "Your Cloud home is busy right now. Wait a moment, then press Connect again.",
   lostAnswer: "Your home may have connected this computer, but the answer didn't arrive. Press Connect again; it uses the same key, so no new 72-hour check.",
   tookTooLong: "That took longer than ten minutes. Press Connect to start again.",
+  setupTookTooLong: "Your Cloud took longer than two hours to get ready. Press Connect my Cloud to connect this computer.",
   removeOnMyCloud: "If this computer appears on My Cloud, remove it there.",
   otherConnect: "This link was created for a different connection attempt. Press Connect again.",
   notLive: "Murage Cloud isn't available for this app yet. Update Murage and try again.",
@@ -58,11 +66,37 @@ export const COPY = Object.freeze({
   disconnectFailed: "Could not disconnect this computer. Try again.",
   suspended: "Your Cloud home is paused right now. This computer stays connected and comes back when the home is running again.",
   signInRefused: "Your Cloud home did not let this computer in just now. Murage will try again.",
+  idle: "This computer has not been used with your Cloud home for 30 days. Enter the code we email you on the page that opened to keep using it.",
+  // door2s: a sent Connect stays tied to the home it was sent to ({home} is that home)
+  maybeConnectedTo: "This computer may already be connected to {home}. Press Connect again and choose that Cloud home, or press Cancel.",
+  attemptOver: "That attempt is already over.",
+  connectionChanged: "This computer's connection changed. Check the card and try again.",
+  // door2s D1: day 31 seen by the poll, sleep-resume or a link, where no page opens; only the Open button opens one
+  idleNoPage: "It has been 30 days since this computer used your Cloud home. Press Open to get a code.",
+  idleBound: "{home} already knows this computer, but it has not been used for 30 days. Press Connect again and enter the code we email you.",
   connectCancelled: "You cancelled connecting this computer, so nothing was changed.",
   cancelKept: "This computer is still connected to your Cloud home. To remove it, use Disconnect in Cloud Settings.",
   noSite: "Could not open the Murage site. Try again.",
   notOpen: "Murage Cloud is not open yet. Connect will be here as soon as it is.",
+  updateToReconnect: "Update Murage to reconnect Cloud.",
 });
+
+/**
+ * The one store lock (door2s, arbiter amendment 5): turns run one at a time. It is not re-entrant, so a turn that asks for
+ * it again is refused at once instead of waiting on itself forever. The guard is scoped to the async work of the turn that
+ * holds the lock: any other caller (an independent Cancel during a record write) waits its turn and runs.
+ */
+export function createStoreLock() {
+  const owner = new AsyncLocalStorage();
+  let persistence = Promise.resolve();
+  return (work) => {
+    if (owner.getStore()?.live) return Promise.reject(new Error("serialized() called from inside a store lock turn"));
+    const turn = { live: true };
+    const run = persistence.then(() => owner.run(turn, async () => { try { return await work(); } finally { turn.live = false; } }));
+    persistence = run.then(() => {}, () => {});
+    return run;
+  };
+}
 
 /** The one CP table (cloud-control-plane.mjs): base URL, the site Connect opens, and the pinned key (prod: null until it ships). */
 export { CLOUD_HOME_CP } from "./cloud-control-plane.mjs";
@@ -81,6 +115,10 @@ export function resolveCloudCpEnvironment({ isPackaged, environment = process.en
 export class CloudHomeError extends Error {
   constructor(code, message, status) { super(message); this.name = "CloudHomeError"; this.code = code; if (status !== undefined) this.status = status; }
 }
+/** A read-only (full-disk) home refuses a sign-in write with 503, reason "read-only-start" and its owner's disk words (server/cloud-request-auth.ts):
+ *  those words are shown as they are (MAIN-RULING 2026-12-06T21:44:54Z). Null for any other answer. */
+const readOnlyRefusal = (status, body) => (status === 503 && body?.reason === "read-only-start" && typeof body.error === "string" && body.error
+  ? new CloudHomeError("home-read-only", body.error, status) : null);
 
 const b64u = (buffer) => Buffer.from(buffer).toString("base64url");
 const major = (version) => { const m = /^(\d+)\./.exec(String(version ?? "")); return m ? Number(m[1]) : null; };
@@ -109,7 +147,6 @@ export function stepPurpose(method, pathWithQuery, body) {
   return `step:${method}:${pathWithQuery}:${createHash("sha256").update(JSON.stringify(body ?? {})).digest("hex")}`;
 }
 
-const DEVICE_REQUEST_PREFIX = "murage-device-request-1.";
 const DEVICE_CODE_PREFIX = "murage-device-code-1.";
 const encodeBlob = (prefix, value) => prefix + Buffer.from(JSON.stringify(value)).toString("base64url");
 function decodeBlob(prefix, text, max) {
@@ -119,22 +156,6 @@ function decodeBlob(prefix, text, max) {
   throw new CloudHomeError("pairing-refused", COPY.pairingRefused);
 }
 
-/** NEW device: what it shows (or copies) so an already-paired device can mint a code for ITS keys. Public keys only. */
-export function buildDeviceRequest(keys) {
-  return encodeBlob(DEVICE_REQUEST_PREFIX, { scope: "owner-desktop", publicKey: keys.sessionPublicKey, assertionKey: keys.assertionPublicKey });
-}
-/** PAIRED device: validate a pasted request. Only owner-desktop is accepted (the strictest scope). */
-export function parseDeviceRequest(text) {
-  const request = decodeBlob(DEVICE_REQUEST_PREFIX, text, 4096);
-  if (Object.keys(request).some((key) => !["scope", "publicKey", "assertionKey"].includes(key)) || request.scope !== "owner-desktop"
-    || typeof request.publicKey !== "string" || typeof request.assertionKey !== "string" || !request.publicKey || !request.assertionKey || request.publicKey === request.assertionKey
-    || !request.publicKey.includes("PUBLIC KEY") || !request.assertionKey.includes("PUBLIC KEY") || request.publicKey.includes("PRIVATE") || request.assertionKey.includes("PRIVATE")) throw new CloudHomeError("pairing-refused", COPY.pairingRefused);
-  return { scope: request.scope, publicKey: request.publicKey, assertionKey: request.assertionKey };
-}
-/** PAIRED device: what it shows after minting. */
-export function buildDeviceCodePackage({ homeId, homeOrigin, account, code }) {
-  return encodeBlob(DEVICE_CODE_PREFIX, { homeId, homeOrigin, account, code });
-}
 /** NEW device: validate what was typed or pasted. */
 export function parseDeviceCodePackage(text) {
   const parsed = decodeBlob(DEVICE_CODE_PREFIX, text, 2048);
@@ -304,10 +325,13 @@ export function createCloudHomeClient({
 
   const signWith = (pem, message) => b64u(sign(null, Buffer.from(message), createPrivateKey(pem)));
 
-  /** A refused challenge or refresh. `reason` is the home's own word: "revoked" (removed) or "suspended" (paused); else none. */
+  /** A refused challenge or refresh. `reason` is the home's own word: "revoked" (removed), "suspended" (paused) or "idle"
+   *  (unused for 30 days: the key stays, and one emailed code brings it back); else none. */
   const refusedSignIn = ({ status, body }) => {
+    const readOnly = readOnlyRefusal(status, body);
+    if (readOnly) return readOnly;
     const error = new CloudHomeError("needs-repair", COPY.needsRepair, status);
-    if (body?.reason === "revoked" || body?.reason === "suspended") error.reason = body.reason;
+    if (body?.reason === "revoked" || body?.reason === "suspended" || body?.reason === "idle") error.reason = body.reason;
     return error;
   };
 
@@ -483,7 +507,10 @@ export function createCloudHomeClient({
       method, body: body === undefined ? undefined : JSON.stringify(body),
       headers: { accept: "application/json", authorization: `Bearer ${token}`, ...(body === undefined ? {} : { "content-type": "application/json" }) },
     });
-    return { status: response.status, body: await jsonOf(response) };
+    const answer = { status: response.status, body: await jsonOf(response) };
+    // Door410: the CP retired its old pairing routes with 410 use_connect; from any CP route it means this app is too old to connect.
+    if (answer.status === 410 && answer.body?.error === "use_connect") throw new CloudHomeError("update-required", COPY.updateToReconnect, 410);
+    return answer;
   }
 
   /** The signed-in owner's homes from the control plane. */
@@ -497,7 +524,7 @@ export function createCloudHomeClient({
     const paired = await homeJson(homeOrigin, "POST", "/api/cloud/pair", {
       code, account, signature: signWith(keys.sessionPrivateKey, message), assertionSignature: signWith(keys.assertionPrivateKey, message),
     });
-    if (paired.status !== 200 || typeof paired.body?.accessToken !== "string" || typeof paired.body?.deviceId !== "string") throw new CloudHomeError("pairing-refused", COPY.pairingRefused, paired.status);
+    if (paired.status !== 200 || typeof paired.body?.accessToken !== "string" || typeof paired.body?.deviceId !== "string") throw readOnlyRefusal(paired.status, paired.body) ?? new CloudHomeError("pairing-refused", COPY.pairingRefused, paired.status);
     const record = {
       homeId, cpEnvironment, publicOrigin: homeOrigin, environmentId: identity.environmentId, homeKey: identity.claims.homeKey, generation: identity.claims.generation,
       deviceId: paired.body.deviceId, account, sessionPrivateKey: keys.sessionPrivateKey, assertionPrivateKey: keys.assertionPrivateKey, pinnedAt: now(),
@@ -529,38 +556,11 @@ export function createCloudHomeClient({
     return redeem({ homeId, cpEnvironment, homeOrigin, account, code, keys, identity });
   }
 
-  /**
-   * ADD DEVICE, step 1 (runs on the ALREADY-PAIRED desktop). Mint a short-lived code bound to the NEW device's public keys.
-   *   1. The control plane (owner session, rate limited) answers with the exact body for the home's /api/cloud/pairing and
-   *      its bootstrap HMAC over those bytes. The CP never talks to the home on this path.
-   *   2. We check that body is what we asked for (this home's operation, our account, the new device's keys, nothing else).
-   *   3. We POST it to the home with step-up on the FIRST request (native confirm / Touch ID): the home spends the
-   *      bootstrap nonce before it checks step-up, so a plain first try would burn the signature.
-   * Returns the package to show on this device and type or paste on the new one: pairWithDeviceCode({ package, keys }).
-   */
-  async function mintDeviceCode({ homeId, cpToken, cpEnvironment = "staging", request }) {
-    const device = parseDeviceRequest(request);
-    const state = await open(homeId);
-    const { record } = state;
-    const signed = await cpJson(record.cpEnvironment ?? cpEnvironment, cpToken, "POST", `/v1/homes/${homeId}/pairing/device`, { device });
-    if (signed.status !== 200 || typeof signed.body?.body !== "string" || typeof signed.body?.signature !== "string" || signed.body.homeOrigin !== record.publicOrigin) throw new CloudHomeError("cp-refused", COPY.pairingRefused, signed.status);
-    let wire;
-    try { wire = JSON.parse(signed.body.body); } catch { throw new CloudHomeError("cp-refused", COPY.pairingRefused); }
-    if (!wire || wire.operation !== "/api/cloud/pairing" || wire.account !== record.account || wire.scope !== device.scope
-      || wire.publicKey !== device.publicKey || wire.assertionKey !== device.assertionKey || wire.recovery !== undefined) throw new CloudHomeError("cp-refused", COPY.pairingRefused);
-    const response = await stepUpRetry(homeId, "/api/cloud/pairing", {
-      method: "POST", headers: { "content-type": "application/json", "x-murage-signature": signed.body.signature }, body: signed.body.body,
-    });
-    const answer = response.status === 200 ? await jsonOf(response) : null;
-    if (typeof answer?.code !== "string") throw new CloudHomeError("pairing-refused", COPY.pairingRefused, response.status);
-    return { code: answer.code, expiresIn: answer.expiresIn, package: buildDeviceCodePackage({ homeId, homeOrigin: record.publicOrigin, account: record.account, code: answer.code }) };
-  }
-
   /** The homes this computer is paired with: [{ homeId, origin }]. Reads the sealed records; returns no key material. */
   async function pairedHomes() {
     const out = [];
     for (const homeId of await store.list()) {
-      try { const record = await store.load(homeId); if (record) out.push({ homeId, origin: record.publicOrigin }); } catch { /* unreadable: pair it again */ }
+      try { const record = await store.load(homeId); if (record) out.push({ homeId, origin: record.publicOrigin, deviceId: record.deviceId }); } catch { /* unreadable: pair it again */ }
     }
     return out;
   }
@@ -584,22 +584,30 @@ export function createCloudHomeClient({
   let connectGeneration = 0; // bumped by every Connect and Cancel: a link exchange that started under an older one stops
   async function loadPending() {
     if (pending === undefined) {
-      pending = typeof store.loadPending === "function" ? await store.loadPending().catch(() => null) : null;
-      if (!lastResult && pending?.lastResult) lastResult = pending.lastResult; // a restart still shows what happened
+      const loaded = typeof store.loadPending === "function" ? await store.loadPending().catch(() => null) : null;
+      // A slower first read must not overwrite a key another Connect saved while this read was in flight.
+      if (pending === undefined) {
+        pending = loaded;
+        if (!lastResult && loaded?.lastResult) lastResult = loaded.lastResult; // a restart still shows what happened
+      }
     }
     return pending;
   }
   const CONNECT_WINDOW_MS = 10 * 60_000, RESULT_TTL_MS = 10 * 60_000;
+  // BUYCONNECT G4: a Connect started from the app's own Get Murage Cloud or Connect my Cloud waits while the Cloud is bought and
+  // set up (setup can take 45 minutes), up to two hours. Sealed with the keys, so it survives a restart.
+  const SETUP_WINDOW_MS = 2 * 60 * 60_000;
+  const windowOf = (current) => (current?.via ? SETUP_WINDOW_MS : CONNECT_WINDOW_MS);
   const result = (code, message, extra = {}) => ({ code, message, at: now(), ...extra });
-  /** A made pending older than ten minutes: its key is discarded and the panel says why. attempted and enrolled never expire. */
+  /** A made pending past its window: its key is discarded and the panel says why. attempted and enrolled never expire. */
   async function expireMade() {
     const current = await loadPending();
-    if (!current || current.enrolled || current.attempted || now() - current.startedAt < CONNECT_WINDOW_MS) return;
+    if (!current || current.enrolled || current.attempted || now() - current.startedAt < windowOf(current)) return;
     await serialized(async () => {
       if (pending !== current) return; // a Connect, Cancel or link got there first
       await store.clearPending?.();
       pending = null; connectGeneration++;
-      lastResult = result("took-too-long", COPY.tookTooLong);
+      lastResult = current.via ? result("setup-took-too-long", COPY.setupTookTooLong) : result("took-too-long", COPY.tookTooLong);
     });
   }
   const currentResult = () => {
@@ -615,8 +623,7 @@ export function createCloudHomeClient({
    * home records (a re-pin, a removal). So no write is ever based on an old read, and whichever came second sees what the
    * first left behind. Network calls never run inside it. Never call serialized() from inside serialized work.
    */
-  let persistence = Promise.resolve();
-  const serialized = (work) => { const run = persistence.then(() => work()); persistence = run.then(() => {}, () => {}); return run; };
+  const serialized = createStoreLock();
   // ---- Devices the home enrolled for a cancelled Connect: removed at the home, confirmed or kept until it is ---------------
   const REVOKE_RETRY_MS = 60_000;
   let revokeRetryAt = 0, revoking = null;
@@ -701,50 +708,122 @@ export function createCloudHomeClient({
     await serialized(() => store.clearPending?.()).catch(() => {});
   }
   const bindOf = (publicKeyPem) => createHash("sha256").update(createPublicKey(publicKeyPem).export({ type: "spki", format: "der" })).digest("hex");
-  const siteConnectUrl = (environment, bind) => {
+  /** The site origin of a CP entry, or null when it is not a plain https origin. */
+  const siteOriginOf = (environment) => {
     const origin = cp?.[environment]?.siteOrigin;
     let site;
-    try { site = new URL(String(origin)); } catch { throw new CloudHomeError("pairing-refused", COPY.noSite); }
-    if (site.protocol !== "https:" || site.origin !== origin || site.username || site.password) throw new CloudHomeError("pairing-refused", COPY.noSite);
-    return `${site.origin}/home/cloud/connect-app?k=${bind}`;
+    try { site = new URL(String(origin)); } catch { return null; }
+    return site.protocol !== "https:" || site.origin !== origin || site.username || site.password ? null : site.origin;
+  };
+  // BUYCONNECT step 1: where each start sends the browser. Get Murage Cloud: the plans; Connect my Cloud (bought on the site):
+  // My Cloud. Both carry k and from=app through sign-in and checkout. A plain Connect (murage://connect-cloud) is unchanged.
+  const CONNECT_PAGES = Object.freeze({ buy: "/home/cloud/plans", cloud: "/home/cloud" });
+  const siteConnectUrl = (environment, bind, via) => {
+    const origin = siteOriginOf(environment);
+    if (!origin) throw new CloudHomeError("pairing-refused", COPY.noSite);
+    // Every start the app makes carries from=app, the plain one too (My Cloud's Connect the Murage app): the site continues on its own.
+    return `${origin}${via ? CONNECT_PAGES[via] : "/home/cloud/connect-app"}?k=${bind}&from=app`;
   };
 
-  /** Make (or reuse) the pending key pair, seal it, then open the system browser on the site's connect page. */
-  async function startConnect({ cpEnvironment = defaultCpEnvironment } = {}) {
+  /**
+   * Make (or reuse) the pending key pair, seal it, then open the system browser on the site's connect page.
+   * `via`: "buy" (Get Murage Cloud) or "cloud" (Connect my Cloud) starts a Connect that waits for the purchase (G4).
+   */
+  async function startConnect({ cpEnvironment = defaultCpEnvironment, via } = {}) {
+    if (via !== undefined && !Object.hasOwn(CONNECT_PAGES, via)) throw new CloudHomeError("pairing-refused", COPY.noSite);
     if (typeof openExternal !== "function") throw new CloudHomeError("pairing-refused", COPY.noSite);
     if (!cloudOpen(cpEnvironment)) throw new CloudHomeError("not-open", COPY.notOpen); // no key sealed, no browser: nothing could be verified
     await settleUnfinished();
     await expireMade();
-    const existing = await loadPending();
-    // An unenrolled key is reused: made, or attempted (the home may know it already, so a new key could leave a device behind).
-    const keys = (existing && !existing.enrolled ? existing : null) ?? (() => {
-      const made = generateKeys();
-      return { sessionPublicKey: made.sessionPublicKey, sessionPrivateKey: made.sessionPrivateKey, assertionPublicKey: made.assertionPublicKey, assertionPrivateKey: made.assertionPrivateKey, cpEnvironment };
-    })();
-    const url = siteConnectUrl(keys.cpEnvironment, bindOf(keys.sessionPublicKey));
-    await store.assertWritable();
-    const { lastResult: _previous, ...kept } = keys;
-    const next = { ...kept, startedAt: now() };
-    await serialized(async () => {
+    // Lookup, key making and save run in ONE turn of the store lock: a Buy and a murage://connect-cloud started together
+    // never each make a key (only the last would survive a restart, and the other browser's k would be orphaned).
+    const { url, next } = await serialized(async () => {
+      const existing = await loadPending();
+      // An unenrolled key is reused: made, or attempted (the home may know it already, so a new key could leave a device behind).
+      // A pending reconnect's keys are never reused: they are this computer's saved keys for one home, and its record keeps them.
+      const keys = (existing && !existing.enrolled && !existing.reconnect ? existing : null) ?? (() => {
+        const made = generateKeys();
+        return { sessionPublicKey: made.sessionPublicKey, sessionPrivateKey: made.sessionPrivateKey, assertionPublicKey: made.assertionPublicKey, assertionPrivateKey: made.assertionPrivateKey, cpEnvironment };
+      })();
+      // A start that reuses a purchase Connect's key (a plain murage://connect-cloud, or another Buy or Connect my Cloud) keeps
+      // that purchase's first start, so its two hours still count from the purchase. A plain start keeps its way in too.
+      const reused = keys === existing && existing.via ? existing : null;
+      // A sent attempt is bound to its home (DESIGN3 4.3): Connect again goes to connect-app for that home, never back through
+      // the purchase, and asks for the emailed code when that home refused the key as idle.
+      const bound = keys === existing ? existing.attempted : null;
+      const url = bound
+        ? `${siteConnectUrl(keys.cpEnvironment, bindOf(keys.sessionPublicKey))}${bound.idle ? "&why=idle" : ""}&home=${encodeURIComponent(bound.homeId)}`
+        : siteConnectUrl(keys.cpEnvironment, bindOf(keys.sessionPublicKey), via);
+      await store.assertWritable();
+      const { lastResult: _previous, via: _via, ...kept } = keys;
+      const way = (bound ? null : via) ?? reused?.via;
+      const next = { ...kept, startedAt: reused ? reused.startedAt : now(), ...(way ? { via: way } : {}) };
       await store.savePending(next); // sealed and on disk first
       pending = next; lastResult = null; revokedNotice = false; connectGeneration++;
+      return { url, next };
     });
     await openExternal(url);
     return { pending: true, startedAt: next.startedAt };
   }
 
   /**
+   * The normal code step for an idle computer: a Connect that reuses THIS computer's saved keys, so the site's emailed code
+   * mints a link for the key the home already knows and the same device comes back (its id and record are kept). A reconnect
+   * already waiting for this home opens the same page again (same k, no new keys): the person may have closed that tab.
+   */
+  async function reconnect(homeId) {
+    if (!HOME_ID.test(String(homeId))) throw new CloudHomeError("not-paired", COPY.notPaired);
+    if (typeof openExternal !== "function") throw new CloudHomeError("pairing-refused", COPY.noSite);
+    await settleUnfinished();
+    await expireMade();
+    const { url, next } = await serialized(async () => {
+      const record = await store.load(homeId);
+      if (!record) throw new CloudHomeError("not-paired", COPY.notPaired);
+      const existing = await loadPending();
+      if (existing?.reconnect?.homeId === homeId && existing.reconnect.deviceId === record.deviceId) return { url: siteConnectUrl(existing.cpEnvironment, bindOf(existing.sessionPublicKey)), next: existing };
+      if (existing && (existing.attempted || existing.enrolled)) throw new CloudHomeError("pairing-refused", COPY.connectRefused);
+      const publicOf = (pem) => createPublicKey(createPrivateKey(pem)).export({ type: "spki", format: "pem" }).toString();
+      const keys = { sessionPublicKey: publicOf(record.sessionPrivateKey), sessionPrivateKey: record.sessionPrivateKey,
+        assertionPublicKey: publicOf(record.assertionPrivateKey), assertionPrivateKey: record.assertionPrivateKey, cpEnvironment: record.cpEnvironment ?? defaultCpEnvironment };
+      const url = siteConnectUrl(keys.cpEnvironment, bindOf(keys.sessionPublicKey));
+      await store.assertWritable();
+      const next = { ...keys, startedAt: now(), reconnect: { homeId, deviceId: record.deviceId } };
+      await store.savePending(next);
+      pending = next; lastResult = null; revokedNotice = false; connectGeneration++;
+      return { url, next };
+    });
+    try { await openExternal(url); }
+    catch {
+      // No page opened: this reconnect goes, so the next Open or Connect opens the browser again.
+      await serialized(async () => { if (pending === next) { pending = null; await store.clearPending?.(); } });
+      throw new CloudHomeError("pairing-refused", COPY.noSite);
+    }
+    return { pending: true, startedAt: next.startedAt, reconnect: true };
+  }
+
+  /**
    * Forget the pending key pair. The generation moves at once, so an exchange in flight sees the Cancel at its next check
    * and undoes whatever the home enrolled; the file itself is cleared in turn with the other pending writes, never racing one.
    */
-  async function cancelConnect() {
+  async function cancelConnect(op) {
+    // door2s I9: the card's Cancel names its attempt (op = the attempt key's hash). Another attempt in the slot is left alone.
+    // No op (in-process callers) means the slot as stored now.
+    const opOf = (slot) => (slot ? bindOf(slot.sessionPublicKey) : null);
+    if (op !== undefined && opOf(pending !== undefined ? pending : await loadPending()) !== op) {
+      lastResult = result("attempt-over", COPY.attemptOver);
+      return { pending: Boolean(await loadPending()), over: true };
+    }
     connectGeneration++; // at once: an exchange in flight sees the Cancel at its next check
     const was = pending !== undefined ? pending : await loadPending();
     pending = null;
     // After an answer that never arrived the home may hold this key, under a device id this computer never learned, so it
     // cannot be removed from here: say where it can be.
-    lastResult = was?.attempted && !was.enrolled ? result("remove-on-my-cloud", COPY.removeOnMyCloud) : null;
-    await serialized(() => store.clearPending?.());
+    lastResult = was?.attempted && !was.enrolled && !was.reconnect ? result("remove-on-my-cloud", COPY.removeOnMyCloud) : null;
+    await serialized(async () => {
+      // The stored slot is re-read in the turn: a Connect that replaced it meanwhile is not this Cancel's attempt.
+      if (op !== undefined && typeof store.loadPending === "function" && opOf(await store.loadPending().catch(() => null)) !== op) return;
+      await store.clearPending?.();
+    });
     return { pending: false };
   }
 
@@ -753,8 +832,11 @@ export function createCloudHomeClient({
     await expireMade();
     const current = await loadPending();
     const shown = currentResult();
+    const site = siteOriginOf(cpEnvironment);
     return {
       pending: Boolean(current), startedAt: current?.startedAt ?? null, attempted: Boolean(current?.attempted && !current.enrolled),
+      ...(current ? { op: bindOf(current.sessionPublicKey) } : {}),
+      ...(current ? { windowMs: windowOf(current), ...(current.via ? { via: current.via } : {}) } : {}), ...(site ? { site } : {}),
       paired: (await pairedHomes()).length > 0,
       lastResult: shown ? { code: shown.code, message: shown.message, at: shown.at, ...(shown.retryAfterMs ? { retryAfterMs: shown.retryAfterMs } : {}) } : null,
       disconnected: revokedNotice, open: cloudOpen(cpEnvironment),
@@ -767,16 +849,24 @@ export function createCloudHomeClient({
     hold_required: ["hold-required", COPY.holdRequired],
     too_many_devices: ["too-many-devices", COPY.tooManyDevices],
     refused: ["refused", COPY.connectRefused],
+    idle: ["idle", COPY.idle],
   });
   const retryAfterMs = (value) => { const seconds = Number(value); return Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds, 3600) * 1000 : 600_000; };
   const doorRefusal = (status, body, retryAfter) => {
     if (status === 403 && Object.hasOwn(DOOR_REASONS, String(body?.reason))) { const [code, message] = DOOR_REASONS[body.reason]; return new CloudHomeError(code, message, status); }
     if (status === 429) return Object.assign(new CloudHomeError("too-many-tries", COPY.tooManyTries, status), { retryAfterMs: retryAfterMs(retryAfter) });
-    if (status === 503) return new CloudHomeError("home-busy", COPY.homeBusy, status);
+    if (status === 503) return readOnlyRefusal(status, body) ?? new CloudHomeError("home-busy", COPY.homeBusy, status);
     return new CloudHomeError("refused", COPY.connectRefused, status);
   };
-  /** No answer, or one that says nothing about what the home did (a 5xx other than busy): the home may have enrolled the key. */
-  const answerLost = (status) => status >= 500 && status !== 503;
+  const isObject = (body) => body !== null && typeof body === "object" && !Array.isArray(body);
+  /** accepted | refused (nothing added) | idle (the home knows this key) | lost (everything else). */
+  const answerKind = ({ status, body }) => {
+    if (status === 200) return isObject(body) && typeof body.accessToken === "string" && typeof body.deviceId === "string" ? "accepted" : "lost";
+    if (status === 403 && isObject(body) && body.reason === "idle") return "idle";
+    if (status === 403 && isObject(body) && ["expired", "hold_required", "too_many_devices", "refused"].includes(body.reason)) return "refused";
+    if (status === 429 && isObject(body) && typeof body.error === "string") return "refused";
+    return "lost";
+  };
 
   /**
    * The app's side of murage://door. Only while a Connect is pending. The CP-signed home identity must name the link's home
@@ -804,22 +894,42 @@ export function createCloudHomeClient({
     // The ticket must be bound to THIS pending key, checked before anything is sent: a link made for another Connect (an
     // older key, another computer) is refused here, not by the home.
     if (typeof claims.bind !== "string" || claims.bind !== bindOf(current.sessionPublicKey)) throw new CloudHomeError("other-connect", COPY.otherConnect);
+    // Taken before the first await below: a Cancel or a fresh Connect that lands while the saved record is read is seen.
+    // A sent attempt may be enrolled at its home: this key goes only to that home and origin (I7), checked before anything is sent.
+    if (current.attempted && !current.reconnect && (link.homeId !== current.attempted.homeId || link.origin !== current.attempted.origin)) {
+      throw new CloudHomeError("other-home", COPY.maybeConnectedTo.replace("{home}", current.attempted.homeId));
+    }
     accepting = true;
     const generation = connectGeneration;
     const cancelled = () => generation !== connectGeneration; // Connect and Cancel both move it, synchronously
     try {
+      // A reconnect holds this computer's saved keys for ONE home, account and device: a link for another home or account, or a
+      // saved record that no longer names that device, is refused here, before anything is signed or sent.
+      let saved = null;
+      if (current.reconnect) {
+        saved = await store.load(current.reconnect.homeId).catch(() => null);
+        if (link.homeId !== current.reconnect.homeId || saved?.publicOrigin !== link.origin || saved?.deviceId !== current.reconnect.deviceId
+          || claims.account !== saved?.account) throw new CloudHomeError("other-connect", COPY.otherConnect);
+      }
+      if (cancelled()) throw new CloudHomeError("cancelled", COPY.connectCancelled);
       await store.assertWritable();
       const identity = await preparePairing({ homeId: link.homeId, cpEnvironment: current.cpEnvironment, homeOrigin: link.origin });
       if (cancelled()) throw new CloudHomeError("cancelled", COPY.connectCancelled); // Cancel pressed while the identity was checked: nothing is sent
+      // A reconnect comes back to the home it is pinned to, as checkPin would allow: another environment, a lower generation,
+      // or the same generation with another home key is refused before the proof is signed. Only a higher generation re-pins.
+      if (saved && (identity.environmentId !== saved.environmentId || identity.claims.generation < saved.generation
+        || (identity.claims.generation === saved.generation && identity.claims.homeKey !== saved.homeKey))) throw new CloudHomeError("pin-mismatch", COPY.pinMismatch);
       // attempted is sealed BEFORE the POST: if the answer is lost, this key may be enrolled at the home, so it must never expire.
       const firstAttempt = !current.attempted;
       const attempting = { ...current, attempted: current.attempted ?? { at: now(), homeId: link.homeId, origin: link.origin } };
+      let saw = false;
       await serialized(async () => {
-        if (cancelled()) return;
+        // Only over the pending Connect this link was checked against: never writes an older record back over a newer one.
+        if (cancelled() || pending !== current) return;
         await store.savePending(attempting);
-        pending = attempting;
+        pending = attempting; saw = true;
       });
-      if (cancelled()) throw new CloudHomeError("cancelled", COPY.connectCancelled);
+      if (!saw || cancelled()) throw new CloudHomeError("cancelled", COPY.connectCancelled);
       /** The home answered and enrolled nothing: a first attempt goes back to made (it can expire again); an earlier lost
        *  attempt stays attempted, because the home may still hold the key from it. */
       const refusedNoEnrol = async (error) => {
@@ -833,13 +943,12 @@ export function createCloudHomeClient({
         });
         throw error;
       };
-      const lost = async () => {
+      const lost = async (error = new CloudHomeError("lost", COPY.lostAnswer), idle = false) => {
         // Cancelled meanwhile: Cancel already told the person where to look (remove it on My Cloud); that stays.
         if (cancelled()) throw new CloudHomeError("cancelled", COPY.connectCancelled);
-        const error = new CloudHomeError("lost", COPY.lostAnswer);
         await serialized(async () => {
           if (cancelled() || pending !== attempting) return;
-          const next = { ...attempting, lastResult: result(error.code, error.message) };
+          const next = { ...attempting, ...(idle ? { attempted: { ...attempting.attempted, idle: true } } : {}), lastResult: result(error.code, error.message) };
           await store.savePending(next).catch(() => {});
           pending = next;
         });
@@ -849,11 +958,34 @@ export function createCloudHomeClient({
       let entered;
       try {
         entered = await homeJson(link.origin, "POST", "/api/cloud/enter", {
-          ticket: link.ticket, device: { deviceId: null, publicKey: current.sessionPublicKey, assertionKey: current.assertionPublicKey, proof },
+          ticket: link.ticket, device: { deviceId: current.reconnect?.deviceId ?? null, publicKey: current.sessionPublicKey, assertionKey: current.assertionPublicKey, proof },
         });
       } catch (error) { if (error?.code === "unreachable") return await lost(); throw error; }
-      if (answerLost(entered.status)) return await lost();
-      if (entered.status !== 200 || typeof entered.body?.accessToken !== "string" || typeof entered.body?.deviceId !== "string") return await refusedNoEnrol(doorRefusal(entered.status, entered.body, entered.retryAfter));
+      // Exactly one of four kinds (DESIGN3 4.3). Only a complete, recognised refusal releases the binding; an answer that is
+      // cut short, has no readable body, or says nothing about what the home did keeps it (the home may have enrolled the key).
+      const kind = answerKind(entered);
+      if (kind === "idle") return await lost(new CloudHomeError("idle", COPY.idleBound.replace("{home}", link.homeId), 403), true);
+      if (kind === "refused") return await refusedNoEnrol(doorRefusal(entered.status, entered.body, entered.retryAfter));
+      // A read-only (full-disk) home's 503 carries its owner's disk words (readOnlyRefusal); the binding is kept as for any 503.
+      if (kind === "lost") return await lost(entered.status === 503 ? doorRefusal(503, entered.body) : undefined);
+      // A reconnect brings back the device this computer already is. Any other device id is never saved over the record:
+      // that device is removed at the home again, and the pending reconnect goes.
+      if (current.reconnect && entered.body.deviceId !== current.reconnect.deviceId) {
+        if (!await forgetAtHome(link.origin, entered.body.accessToken)) {
+          const kept = recordOf({ ...attempting, enrolled: { homeId: link.homeId, publicOrigin: link.origin, environmentId: identity.environmentId,
+            homeKey: identity.claims.homeKey, generation: identity.claims.generation, deviceId: entered.body.deviceId, account: claims.account } });
+          try { await queueRevocation(kept); }
+          catch {
+            // As undoEnrollment: the queue could not take it, and the home still has that device. Its credentials stay on
+            // disk as this computer's connection, which Disconnect in Cloud Settings removes.
+            await serialized(() => store.save(kept));
+            await serialized(async () => { if (pending === attempting) { pending = null; await store.clearPending?.(); } }).catch(() => {});
+            throw new CloudHomeError("cancel-kept", COPY.cancelKept);
+          }
+        }
+        await serialized(async () => { if (pending === attempting) { pending = null; await store.clearPending?.(); } });
+        throw new CloudHomeError("refused", COPY.connectRefused);
+      }
       const enrolled = {
         homeId: link.homeId, publicOrigin: link.origin, environmentId: identity.environmentId, homeKey: identity.claims.homeKey, generation: identity.claims.generation,
         deviceId: entered.body.deviceId, account: claims.account,
@@ -873,6 +1005,12 @@ export function createCloudHomeClient({
           record = await saveEnrolled(withDevice);
         });
       } catch (error) { if (!cancelled()) throw error; }
+      // A reconnect re-entered the key this computer already had (same device): a Cancel never removes it. Keep the record.
+      if (cancelled() && current.reconnect && entered.body.deviceId === current.reconnect.deviceId) {
+        // The saved record was never removed; only the pending keys go.
+        if (!record) await serialized(async () => { if (pending === withDevice || pending === attempting) { pending = null; await store.clearPending?.(); } });
+        throw new CloudHomeError("cancelled", COPY.connectCancelled);
+      }
       if (cancelled()) {
         await undoEnrollment({ origin: link.origin, token: entered.body.accessToken, withDevice, record });
         // The answer did arrive, so this device is being removed from here after all: no need to send the person to My Cloud.
@@ -939,7 +1077,7 @@ export function createCloudHomeClient({
    * says "revoked" (this computer was removed on My Cloud) makes it forget the record and show the Connect panel. A paused
    * account or any other refusal keeps the record, so the computer comes back by itself when the home lets it in again.
    */
-  async function resume(homeId) {
+  async function resume(homeId, { openPage = false } = {}) {
     try {
       const state = await open(homeId);
       await ensureFresh(state, true);
@@ -951,13 +1089,40 @@ export function createCloudHomeClient({
         return { ok: false, disconnected: true, code: "disconnected", message: COPY.disconnected };
       }
       if (error?.code === "needs-repair" && error?.reason === "suspended") return { ok: false, code: "suspended", message: COPY.suspended };
+      // Idle 30 days: the record stays, and the normal code step opens for this same key.
+      if (error?.code === "needs-repair" && error?.reason === "idle") {
+        // D1 (MC63): a page opens only from a button. The poll, sleep-resume and links say how to get a code; nothing is stored.
+        if (!openPage) return { ok: false, code: "idle", message: COPY.idleNoPage };
+        // COPY.idle says a page opened: only then. Otherwise the refusal's own words (plain copy), or that no page opened.
+        try { await reconnect(homeId); }
+        catch (error) { return { ok: false, code: "idle", message: error instanceof CloudHomeError ? error.message : COPY.noSite }; }
+        return { ok: false, code: "idle", message: COPY.idle };
+      }
       if (error?.code === "needs-repair") return { ok: false, code: "sign-in-refused", message: COPY.signInRefused };
       return { ok: false, code: error?.code ?? "unreachable", message: error instanceof CloudHomeError ? error.message : COPY.unreachable };
     }
   }
 
+  /** I4: delete a home's record only while it still names this device; drop the cached session only if it holds that device. */
+  async function removeRecordIf(homeId, deviceId) {
+    await serialized(async () => {
+      const stored = await store.load(homeId).catch(() => null);
+      if (stored?.deviceId === deviceId) await store.remove(homeId);
+    });
+    const cached = sessions.get(homeId);
+    if (cached?.record.deviceId === deviceId) { if (cached.timer) clearTimeout(cached.timer); sessions.delete(homeId); }
+  }
+
   /** "Disconnect this computer": revoke this device at the home (DELETE /api/cloud/devices/:id, native step-up as ever), then forget the record. */
-  async function disconnect(homeId) {
+  async function disconnect(homeId, shownDevice) {
+    // door2s I9: the card names the device it showed. If the stored record is another device now (a newer pairing), nothing is sent.
+    if (shownDevice !== undefined) {
+      const stored = await store.load(homeId).catch(() => null);
+      if (!stored) return { disconnected: true };
+      if (stored.deviceId !== shownDevice) throw new CloudHomeError("connection-changed", COPY.connectionChanged);
+      const cached = sessions.get(homeId);
+      if (cached && cached.record.deviceId !== shownDevice) { if (cached.timer) clearTimeout(cached.timer); sessions.delete(homeId); }
+    }
     let state;
     try { state = await open(homeId); } catch (error) { if (error?.code === "not-paired") return { disconnected: true }; throw error; }
     const deviceId = state.record.deviceId;
@@ -970,8 +1135,7 @@ export function createCloudHomeClient({
       else throw error;
     }
     if (!revoked) throw new CloudHomeError("disconnect-failed", COPY.disconnectFailed);
-    if (state.timer) clearTimeout(state.timer);
-    sessions.delete(homeId); await serialized(() => store.remove(homeId));
+    await removeRecordIf(homeId, deviceId);
     return { disconnected: true };
   }
 
@@ -983,8 +1147,8 @@ export function createCloudHomeClient({
 
   return {
     queuesWrites: false,
-    listHomes, pairWithDeviceCode, mintDeviceCode, status, pairedHomes,
-    startConnect, cancelConnect, connectStatus, acceptDoorLink, pasteDoorLink, resume, disconnect, settleUnfinished,
+    listHomes, pairWithDeviceCode, status, pairedHomes,
+    startConnect, reconnect, cancelConnect, connectStatus, acceptDoorLink, pasteDoorLink, resume, disconnect, settleUnfinished,
     fetch: fetchHome, stepUpRetry, fetchHomeInfo,
     /** Per-home session generation (see above); an action captures it at mint time and compares it in beforeSend. */
     sessionGeneration: (homeId) => generations.get(homeId) ?? 0,

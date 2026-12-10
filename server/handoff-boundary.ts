@@ -45,7 +45,8 @@ import { type HumanPrincipal } from "./human-principals.ts";
 import { type ProjectCard } from "./project-records.ts";
 import { APP_CHILD_NOT_ALLOWED, assertNotAppChild, refuseAppChild } from "./app-trigger-zero.ts";
 import { readDoneWhen } from "./done-when.ts";
-import { recordRequestAncestry, threadAutomationAncestry } from "./automation-ancestry.ts";
+import { refusalStatus } from "./host-words.ts";
+import { hopAutomationAncestry, recordRequestAncestry } from "./automation-ancestry.ts";
 import type { PackAuthority } from "./delegation-pack/types.ts";
 
 export type EventReply = { status: number; body: unknown };
@@ -203,7 +204,8 @@ export function runFinalizeDelegationWatch(
   recorded: RecordedReply = NO_REPLY,
   /** Murage's own account of why the turn did not finish; never a provider's text. */
   failure: MurageStatus = status("delegated_turn_failed_plain"),
-  stopped = false,
+  /** "owner": the owner's Stop of this turn is CONFIRMED (its close receipt exists); the receipt reads stoppedByOwner (JOINT RULING STOP-VS-REFUSAL). */
+  stopped: boolean | "owner" = false,
   recordedCopyOf?: Message["copyOf"],
 ): boolean {
   const watched = bx.delegationWatch.get(threadId);
@@ -222,7 +224,7 @@ function finalizeWatched(
   succeeded: boolean,
   recorded: RecordedReply,
   failure: MurageStatus,
-  stopped: boolean,
+  stopped: boolean | "owner",
   recordedCopyOf: Message["copyOf"] | undefined,
   check?: ReplyCheckState,
 ): boolean {
@@ -319,7 +321,7 @@ function finalizeWatched(
   let completion: ReturnType<typeof completeRoomAsk> | undefined;
   let afterCommitted: (() => void) | undefined;
   // the line the source conversation is owed: kept on the receipt until the final commit lands, so a crash in between still delivers it (handoff-reply.ts)
-  const owed = source && watched.sourceThreadId ? owedReply({ ok, reply, targetName, failureName, stopped }) : undefined;
+  const owed = source && watched.sourceThreadId ? owedReply({ ok, reply, targetName, failureName, stopped: stopped !== false }) : undefined;
   // a direct hand-off's owed reply stays on its receipt until its asker's wake is on disk (NOHOLD-DELEGATION.md, the asker's one wake)
   const wakeOwed = Boolean(askerWake && owed && source?.kind === "bot" && !askRequestId && watched.taskId && !stopped);
   try {
@@ -335,6 +337,7 @@ function finalizeWatched(
       ...(askRequestId ? { requestId: askRequestId } : {}),
       ...(watched.notOwnerAudience ? { notOwnerAudience: true as const } : {}),
       ...(owed ? { reply: owed } : {}),
+      ...(stopped === "owner" ? { stoppedByOwner: true as const } : {}),
     } : undefined, () => {
   if (source && watched.sourceThreadId) {
     let appended: Message;
@@ -617,7 +620,8 @@ export async function askBotRoute(bx: AskBotRouteContext): Promise<void> {
   const refusals = new Map<string, string>();
   const toBotId = resolveCoordinationTarget(senderForResolution, store.bots, String(body.toBotId ?? ""), (peer) => { const allowed = authorizeStatus({ edge: "peer", requesterBotId: senderForResolution.id, requesterThreadId: String(body.fromThreadId ?? defaultThreadId(senderForResolution)), targetBotId: peer.id, verb: "ask", tag: sourceExecutionAudience(senderForResolution.id, String(body.fromThreadId ?? defaultThreadId(senderForResolution))), ownerAudience: internalClaim.notOwnerAudience !== true, parentRequestId: roomAskParent(senderForResolution.id, String(body.fromThreadId ?? defaultThreadId(senderForResolution)))?.id }); if (!allowed.ok) refusals.set(peer.id, allowed.lineText); return allowed.ok || allowed.code === "shared_paused"; }, (peer) => refusals.get(peer.id)).id;
   const message = String(body.message ?? "").trim();
-  const depth = Number(body.depth ?? 0) || 0;
+  // L2W #5768: the depth is the turn's token record, never the body (a body depth is only cross-checked against it, index.ts internal guard)
+  const depth = internalClaim.depth;
   if (!toBotId || !message) return sendBot(res, 400, botBody({ error: status("fields_required") }));
   if (toBotId === fromBotId) return sendBot(res, 400, botBody({ error: status("cannot_message_self") }));
   if (!serviceThreadNoLimits(internalClaim.threadId, internalClaim.botId) && depth >= MAX_COMMS_DEPTH) return sendBot(res, 200, botBody({ error: status("depth_exhausted") }));
@@ -705,13 +709,16 @@ export async function askBotRoute(bx: AskBotRouteContext): Promise<void> {
       ? { botName: botName(target), text: status("already_asked_done", { name: botName(target) }) }
       : { busy: true, taskId: twin.id, toBotName: botName(target) });
     await charge();
-    assertNotAppChild(fromThreadId, "ask");
-    const queued = comms.queueDelegation(
-      from,
-      { toBotId, message, reason: "asked while busy", depth, approvalAlreadyGranted, ...(peerCardWaived ? { fullAccessWaived: true } : {}), ...(ownerSurfacesByThread.get(internalClaim.threadId) === false ? { notOwnerAudience: true } : {}), ...(isUnattended(fromThreadId) ? { unattended: true } : {}), routineAuthority: routinePeerSource(fromThreadId, fromBotId), executionAudience: sourceExecutionAudience(fromBotId, fromThreadId, true) ?? undefined, eventId: internalEventId, coordination: nextCoordination() },
-      MAX_COMMS_DEPTH,
-      fromThreadId,
-    );
+    assertNotAppChild(fromThreadId, "ask", sourceGenerationOf(internalClaim, fromThreadId));
+    let queued: ReturnType<typeof comms.queueDelegation>;
+    try {
+      queued = comms.queueDelegation(
+        from,
+        { toBotId, message, reason: "asked while busy", depth, approvalAlreadyGranted, ...sourceGenerationField(internalClaim, fromThreadId), ...(peerCardWaived ? { fullAccessWaived: true } : {}), ...(ownerSurfacesByThread.get(internalClaim.threadId) === false ? { notOwnerAudience: true } : {}), ...(isUnattended(fromThreadId) ? { unattended: true } : {}), routineAuthority: routinePeerSource(fromThreadId, fromBotId), executionAudience: sourceExecutionAudience(fromBotId, fromThreadId, true) ?? undefined, eventId: internalEventId, coordination: nextCoordination() },
+        MAX_COMMS_DEPTH,
+        fromThreadId,
+      );
+    } catch (error) { const refused = queueRefusal(error); if (!refused) throw error; unrun(); return refused; }
     if (queued.result !== "ok" || !queued.id) { unrun(); return botReply(200, { busy: true }); }
     const sharedRequestId = beginRoomAsk(fromBotId, toBotId, fromThreadId, message, `ask:delegation:${queued.id}`, "queued", undefined, internalEventId);
     if (sharedRequestId && (approvalAlreadyGranted || peerCardWaived)) sharedApprovedRequests.add(sharedRequestId);
@@ -759,7 +766,7 @@ export async function askBotRoute(bx: AskBotRouteContext): Promise<void> {
   if (sharedTag?.kind === "team" && sharedWithTeam(currentTarget, sharedTag.team)) {
     // F3 (02-3): the allowance is consumed before the worker's row exists, so the worker's derived trace is on disk ("consumed before dispatch")
     nextCoordination();
-    assertNotAppChild(fromThreadId, "ask");
+    assertNotAppChild(fromThreadId, "ask", sourceGenerationOf(internalClaim, fromThreadId));
     const queued = comms.enqueueShared({ fromBotId, sourceThreadId: fromThreadId, toBotId, message,
       admissionKey: roomAskKey(fromThreadId, internalClaim.generation, toBotId, message), ownerAudience: internalClaim.notOwnerAudience !== true,
       now: Date.now(), parentRequestId: roomAskParent(fromBotId, fromThreadId)?.id, tag: sourceExecutionAudience(fromBotId, fromThreadId), routineAuthority: routinePeerSource(fromThreadId, fromBotId), unattended: isUnattended(fromThreadId), ...(internalEventId ? { eventId: internalEventId } : {}) });
@@ -767,7 +774,7 @@ export async function askBotRoute(bx: AskBotRouteContext): Promise<void> {
     if (!queued.ok) { unrun(); return botReply(409, { error: queued.refusal, code: queued.code }); }
     // PHONEAUD: the request keeps its asker's automation ancestry from now on (sharedTurnOptions carries it to the worker's turn), whatever
     // the asking thread runs later; an asker with no record counts as automation
-    recordRequestAncestry(queued.request.id, threadAutomationAncestry(fromThreadId) !== false);
+    recordRequestAncestry(queued.request.id, hopAutomationAncestry(fromThreadId));
     // a shared hand-off from a direct chat (no parent request) has no request tree to wake its asker through: when the asker does not get the answer
     // in its own turn (in line, or past its wait), the delivery wakes it directly (NOHOLD-DELEGATION.md, the asker's one wake). Only then is a wake
     // registered, so an answer read in the asker's own turn never owes one. One in line whose wake could not be written is cancelled before it runs.
@@ -902,6 +909,15 @@ export async function askBotRoute(bx: AskBotRouteContext): Promise<void> {
   } finally { handoffSlot.release(); }
   });
   return sendBot(res, asked.status, asked.body);
+}
+
+/** A shared enqueue refused while a hand-off was being queued: queueDelegation's prepareDelegation -> beginRoomAsk throws the refusal (the
+ * target's queue cap) as a coded 409 inside the queueing transaction, which rolls back, so nothing was queued. The caller gives the charge back
+ * and answers with the code, as the idle ask's refused enqueue does. Undefined for anything else. */
+function queueRefusal(error: unknown): BotReply | undefined {
+  const { status: httpStatus, code } = (error ?? {}) as { status?: unknown; code?: unknown };
+  if (httpStatus !== 409 || typeof code !== "string" || !(error instanceof Error)) return undefined;
+  return botReply(409, { error: refusalStatus({ code, line: error.message }), code });
 }
 
 /** Keeps the asker's one wake on disk before a queued hand-off is acknowledged (NOHOLD-DELEGATION.md, the asker's one wake). A hand-off with no
@@ -1046,6 +1062,16 @@ export async function checkDelegationRoute(bx: CheckDelegationRouteContext): Pro
 }
 
 export type DelegateBotRouteContext = Pick<BoundaryPorts, "activateBot" | "holdBotWork" | "MAX_COMMS_DEPTH" | "askerWake" | "beginRoomAsk" | "comms" | "connectorThread" | "coordinationBudget" | "fullAccessSkipsPeerCard" | "internalCapabilities" | "isUnattended" | "ownerSurfacesByThread" | "resultEgressDeps" | "roomAskDuplicate" | "roomAskParent" | "roomAskRefused" | "routinePeerSource" | "settleRoomAsk" | "sourceExecutionAudience" | "store" | "taskResolutionDeps"> & Pick<RouteLocals, "eventAction" | "internalClaim" | "internalEventId" | "internalOwner" | "readInternalBody" | "res">;
+/** L5H C2 (Fable r2 H1): the authenticated generation of the calling turn, only when the hand-off leaves that turn's own thread;
+ * any other source thread is read thread-only (fail closed). Never from request JSON. */
+function sourceGenerationOf(claim: { threadId: string; generation: string }, fromThreadId: string): string | undefined {
+  return claim.threadId === fromThreadId && claim.generation ? claim.generation : undefined;
+}
+function sourceGenerationField(claim: { threadId: string; generation: string }, fromThreadId: string): { sourceGeneration?: string } {
+  const generation = sourceGenerationOf(claim, fromThreadId);
+  return generation ? { sourceGeneration: generation } : {};
+}
+
 /** Only the authenticated generation and its stored input can mint this proof, never request JSON. */
 function packAuthorityOf(bx: DelegateBotRouteContext, fromBotId: string, fromThreadId: string): PackAuthority | undefined {
   const { internalClaim: claim, internalCapabilities: capabilities, store } = bx;
@@ -1072,7 +1098,8 @@ export async function delegateBotRoute(bx: DelegateBotRouteContext): Promise<voi
   const doneWhenRead = readDoneWhen(body.doneWhen);
   if (!doneWhenRead.ok) return sendBot(res, 400, botBody({ error: status("done_when_invalid") }));
   const doneWhen = doneWhenRead.value;
-  const depth = Number(body.depth ?? 0) || 0;
+  // L2W #5768: the depth is the turn's token record, never the body (a body depth is only cross-checked against it, index.ts internal guard)
+  const depth = internalClaim.depth;
   if (!toBotId || !message) return sendBot(res, 400, botBody({ error: status("fields_required") }));
   const from = store.bot(fromBotId);
   if (!from) return sendBot(res, 404, botBody({ error: status("no_such_bot") }));
@@ -1118,14 +1145,17 @@ export async function delegateBotRoute(bx: DelegateBotRouteContext): Promise<voi
   try {
   await charge();
   const peerCardWaived = from.approvePeerComms === true && fullAccessSkipsPeerCard(from.id, fromThreadId);
-  assertNotAppChild(fromThreadId, "delegate");
-  const queued = comms.queueDelegation(
-    from,
-    { toBotId, message, reason, ...(doneWhen ? { doneWhen } : {}), depth, ...(peerCardWaived ? { fullAccessWaived: true } : {}), ...(ownerSurfacesByThread.get(internalClaim.threadId) === false ? { notOwnerAudience: true } : {}), ...(isUnattended(fromThreadId) ? { unattended: true } : {}), routineAuthority: routinePeerSource(fromThreadId, fromBotId), executionAudience: sourceExecutionAudience(fromBotId, fromThreadId, true) ?? undefined, eventId: internalEventId, coordination: (() => { try { return coordinationBudget.advance(internalOwner.coordination, fromBotId, toBotId, serviceNoLimits(internalClaim.generation, fromThreadId, fromBotId)); } catch (error) { if (coordinationRefusalText(error) !== undefined) unrun(); throw error; } })() },
-    MAX_COMMS_DEPTH,
-    fromThreadId,
-    packAuthorityOf(bx, fromBotId, fromThreadId),
-  );
+  assertNotAppChild(fromThreadId, "delegate", sourceGenerationOf(internalClaim, fromThreadId));
+  let queued: ReturnType<typeof comms.queueDelegation>;
+  try {
+    queued = comms.queueDelegation(
+      from,
+      { toBotId, message, reason, ...(doneWhen ? { doneWhen } : {}), ...(body.destination === "new" ? { destination: "new" as const } : {}), depth, ...sourceGenerationField(internalClaim, fromThreadId), ...(peerCardWaived ? { fullAccessWaived: true } : {}), ...(ownerSurfacesByThread.get(internalClaim.threadId) === false ? { notOwnerAudience: true } : {}), ...(isUnattended(fromThreadId) ? { unattended: true } : {}), routineAuthority: routinePeerSource(fromThreadId, fromBotId), executionAudience: sourceExecutionAudience(fromBotId, fromThreadId, true) ?? undefined, eventId: internalEventId, coordination: (() => { try { return coordinationBudget.advance(internalOwner.coordination, fromBotId, toBotId, serviceNoLimits(internalClaim.generation, fromThreadId, fromBotId)); } catch (error) { if (coordinationRefusalText(error) !== undefined) unrun(); throw error; } })() },
+      MAX_COMMS_DEPTH,
+      fromThreadId,
+      packAuthorityOf(bx, fromBotId, fromThreadId),
+    );
+  } catch (error) { const refused = queueRefusal(error); if (!refused) throw error; unrun(); return refused; }
   if (queued.result !== "ok" || !queued.id) {
     unrun(); // nothing was queued, so nothing is charged
     // the agent reads this string - a bare enum ("too_deep") tells it
@@ -1136,6 +1166,7 @@ export async function delegateBotRoute(bx: DelegateBotRouteContext): Promise<voi
       no_target: status("no_such_bot"),
       too_many: status("too_many_delegations"),
       source_deleted: status("source_deleted"),
+      fresh_needs_owner: status("fresh_needs_owner"),
     };
     return botReply(200, { error: said[queued.result === "ok" ? "no_target" : queued.result] });
   }
@@ -1169,7 +1200,7 @@ function captureHeldPeerAuthority(bx: DelegateBotRouteContext | AskBotRouteConte
     version: 1, handoffId: randomUUID(), depth: claim.depth,
     notOwnerAudience: claim.notOwnerAudience === true || bx.ownerSurfacesByThread.get(claim.threadId) === false,
     unattended: bx.isUnattended(claim.threadId), eventId: bx.internalEventId ?? null,
-    automationAncestry: threadAutomationAncestry(claim.threadId) !== false,
+    automationAncestry: hopAutomationAncestry(claim.threadId),
     // The live source also carries admission/provenance metadata. Persist the
     // resolved ceiling in the held record's strict, versioned wire shape.
     routineAuthority: routine ? { permissionMode: routine.permissionMode, triggerSource: routine.triggerSource } : null,

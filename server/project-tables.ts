@@ -14,6 +14,7 @@
 // deletion sweep (section 2), activity pruning (section 2) and the forget
 // purge for derived rows (15.3). Restore preparation and paused validation
 // live here too (15.1), because they are table business and nothing else.
+import { withSecureDelete } from "./secure-delete.ts";
 import { sweepAddedOrphans } from "./added-table-lifecycle.ts";
 import { noteProjectCloseRecords } from "./project-records.ts";
 import { z } from "zod";
@@ -98,7 +99,7 @@ export function projectTableExists(db: DatabaseSync, name: ProjectTableName): bo
   return db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name) !== undefined;
 }
 
-/** node:sqlite reports change counts as number|bigint depending on build. */
+/** Node's SQLite reports change counts as number|bigint depending on build. */
 const changedRows = (result: { changes: number | bigint }): number => Number(result.changes);
 
 /** SPEC-P section 3, copied verbatim. The archive inspector compares
@@ -412,7 +413,8 @@ function checkDescriptive(db: DatabaseSync, log: RepairLog, table: string, colum
     const parsed = parseJson(row.v);
     if (parsed !== undefined && bound(parsed)) continue;
     repair(log, table, `${column} of row ${row.k} was unreadable and was reset`, () => {
-      db.prepare(`UPDATE ${table} SET ${column}=? WHERE rowid=?`).run(empty, row.k);
+      // the unreadable value may hold owner-written text: its pages are zeroed (secure-delete.ts)
+      withSecureDelete(db, () => db.prepare(`UPDATE ${table} SET ${column}=? WHERE rowid=?`).run(empty, row.k));
     });
   }
 }
@@ -425,10 +427,18 @@ const criteriaShape = z.array(z.object({ id: z.string(), text: z.string().max(30
 const briefEntryShape = z.object({ text: z.string().max(500), path: z.string().max(512).optional(), by: z.string(), at: z.number(), sourceMessageIds: z.array(z.string()).max(20).optional(), lineageSourceMessageIds: z.array(z.string()).max(50).optional(), stale: z.literal(true).optional() }).strict();
 const decisionShape = z.object({ id: z.string(), text: z.string().max(500), by: z.string(), at: z.number(), sourceMessageIds: z.array(z.string()).max(20), lineageSourceMessageIds: z.array(z.string()).max(50).optional(), stale: z.literal(true).optional() }).strict();
 const rootShape = z.array(z.object({ path: z.string(), dev: z.string(), ino: z.string(), label: z.string().max(60), addedAt: z.number() }).strict()).max(8);
+// The exact OwnerNoLimitsAdmission issueWorkAudience writes (work-admission.ts);
+// without it one finished No-limits handoff stopped the app at startup.
+const admissionId = z.string().regex(/^[\w-]+$/); // the ids validExecutionAudience requires
+const admissionShape = z.object({
+  kind: z.literal("owner-no-limits-admitted"), level: z.literal("no-limits"), admittedAt: z.number().finite().positive(),
+  principal: z.object({ personId: z.string(), bindingId: z.string(), revision: z.number().int() }).strict(),
+  requestId: admissionId, fromBotId: admissionId, sourceThreadId: admissionId, toBotId: admissionId,
+}).strict();
 const audienceShape = z.discriminatedUnion("kind", [
-  z.object({ v: z.literal(1), kind: z.literal("project"), human: z.literal("owner"), projectId: z.string(), rootRequestId: z.string() }).strict(),
-  z.object({ v: z.literal(1), kind: z.literal("team"), human: z.literal("owner"), team: z.string(), rootRequestId: z.string() }).strict(),
-  z.object({ v: z.literal(1), kind: z.literal("home"), human: z.literal("owner"), rootRequestId: z.string() }).strict(),
+  z.object({ v: z.literal(1), kind: z.literal("project"), human: z.literal("owner"), projectId: z.string(), rootRequestId: z.string(), admission: admissionShape.optional() }).strict(),
+  z.object({ v: z.literal(1), kind: z.literal("team"), human: z.literal("owner"), team: z.string(), rootRequestId: z.string(), admission: admissionShape.optional() }).strict(),
+  z.object({ v: z.literal(1), kind: z.literal("home"), human: z.literal("owner"), rootRequestId: z.string(), admission: admissionShape.optional() }).strict(),
 ]);
 function validateProjectAuthority(db: DatabaseSync): void {
   if (projectTableExists(db, "project_settings")) {
@@ -681,7 +691,9 @@ export function prepareProjectTablesForRestore(db: DatabaseSync, ctx: ProjectRow
   const has = (name: ProjectTableName) => projectTableExists(db, name);
   // An archive from the first build of this release carries the two-column owed table: rebuilt here, with its backfill record cleared,
   // so the restored database is seeded in full at its first open.
-  if (has("room_requests") && projectTableExists(db, "room_request_owed" as ProjectTableName) && rebuildOwedTableIfStale(db)) {
+  const owedTable = has("room_requests") && projectTableExists(db, "room_request_owed" as ProjectTableName);
+  const owedRebuilt = owedTable && rebuildOwedTableIfStale(db);
+  if (owedRebuilt) {
     modifications.push({ component: "messages.db", action: "The record of finished room results still owed was rebuilt for this release" });
   }
   if (has("room_requests")) {
@@ -693,8 +705,11 @@ export function prepareProjectTablesForRestore(db: DatabaseSync, ctx: ProjectRow
       AND COALESCE(outcome_note,'')<>? AND COALESCE(refusal,'')<>? AND payload_text IS NOT NULL AND payload_text<>''`).run(RESTORE_EXPIRED_NOTE, OWNER_CANCEL_NOTE, OWNER_WORDS_KEPT);
     // A done owner send whose line is committed but whose room turns were never created would be fanned out by
     // startup recovery: fenced, so its words come back as a restore-held chip and nothing runs without a Send again.
+    // fd-roomclose6-ARB S6: only a line still owed its fan-out (its stamp, born with the line) is fenced; a line whose outcome landed (a
+    // confirmed Stop, a notice) retired its debt and never offers Send again. An archive whose owed table had no stamp keeps the old test.
+    const stamped = owedTable && !owedRebuilt ? " AND EXISTS (SELECT 1 FROM room_request_owed o WHERE o.kind='fanout' AND o.request_id=room_requests.id AND o.attempts>0)" : "";
     db.prepare(`UPDATE room_requests SET outcome_note=? WHERE verb='owner_send' AND state='done' AND result_message_id IS NOT NULL
-      AND NOT EXISTS (SELECT 1 FROM room_requests c WHERE c.root_id=room_requests.id AND c.id<>room_requests.id)`).run(RESTORE_FANOUT_HELD);
+      AND NOT EXISTS (SELECT 1 FROM room_requests c WHERE c.root_id=room_requests.id AND c.id<>room_requests.id)${stamped}`).run(RESTORE_FANOUT_HELD);
     if (changed > 0) modifications.push({ component: "messages.db", action: `${changed} waiting room request(s) expired: this was waiting when the backup was made; ask again` });
   }
   if (has("project_work_items")) {
@@ -752,6 +767,10 @@ export function assertProjectTablesPaused(db: DatabaseSync, ctx: ProjectRowConte
  * through completeRequest once it owns dispatch). Runs inside the caller's
  * transaction. */
 export function deleteProjectRows(db: DatabaseSync, groupId: string, now: number): void {
+  // a room request row can carry the owner's typed words (payload_text): freed pages are zeroed (secure-delete.ts)
+  withSecureDelete(db, () => deleteProjectRowsAt(db, groupId, now));
+}
+function deleteProjectRowsAt(db: DatabaseSync, groupId: string, now: number): void {
   if (projectTableExists(db, "room_requests")) {
     db.prepare("UPDATE room_requests SET state='cancelled', finished_at=?, waiting_since=NULL WHERE group_id=? AND state IN ('queued','running','waiting_owner','waiting_bot')").run(now, groupId);
   }
@@ -849,12 +868,15 @@ export function markProjectDerivedStale(db: DatabaseSync, messageIds: string[] |
         if (!Array.isArray(entries)) return json;
         for (const entry of entries) {
           if (entry && typeof entry === "object" && !Array.isArray(entry)) {
-            const cited = entry as { sourceMessageIds?: unknown; lineageSourceMessageIds?: unknown };
+            const cited = entry as { sourceMessageIds?: unknown; lineageSourceMessageIds?: unknown; stale?: unknown; text?: unknown };
             const sources = [cited.sourceMessageIds, cited.lineageSourceMessageIds].flatMap(ids => Array.isArray(ids) ? ids : []);
-            if (sources.some(id => typeof id === "string" && forgotten.has(id)) && (entry as { stale?: unknown }).stale !== true) {
-              (entry as { stale: boolean }).stale = true;
+            // the note keeps the flag and loses its words, in every brief version (fd-forgetsimple4-ARB W4): no reader of the project, a
+            // brief version or a restored one, shows what it said; no screen renders a stale note
+            if (sources.some(id => typeof id === "string" && forgotten.has(id)) && (cited.stale !== true || cited.text !== "")) {
+              if (cited.stale !== true) marked += 1;
+              cited.stale = true;
+              cited.text = "";
               dirty = true;
-              marked += 1;
             }
           }
         }

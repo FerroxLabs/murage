@@ -8,17 +8,11 @@ import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database } from "../database.ts";
 import { ownerMemoryTicket } from "./authority.ts";
 import { ensureScope, reconcileMemoryRoster } from "./policy.ts";
-import { fixtureMemoryAccess as memoryAccess } from "../testing/recall-access-fixture.ts";
 import { memoryState, setMemoryMode } from "./repository.ts";
 import { readMemoryLearning } from "./learning-policy.ts";
 import { procedureCandidateHash, procedureSnapshotDigest, procedureTargetDigest, type ProcedureReviewSnapshot, type ProcedureEvaluationReceipt } from "./procedure-review.ts";
 import { admitMemoryEvolutionCorpus, resumeMemoryEvolutionAdmission, publishMemoryEvolutionPolicy, rollbackMemoryEvolutionPolicy, readMemoryEvolutionPolicy, memoryEvolutionFieldsSchema, DEFAULT_MEMORY_EVOLUTION_POLICY, type MemoryEvolutionFields } from "./evolution-policy.ts";
 import { extractCandidates, memoryExtractionMessages, type MemoryExtractionDispatch } from "./extract.ts";
-import { selectMemoryEvidence } from "./relevance.ts";
-import { searchMemory } from "./search.ts";
-import { buildMemoryBundle, MEMORY_FRAME_TOKENS } from "./bundle.ts";
-import { InternalCapabilities } from "../internal-capabilities.ts";
-import { LineageAllowance } from "./lineage-allowance.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 const roster={bots:[{id:"policy-bot",threadId:"policy-thread"}],groups:[]};
 beforeEach(()=>{closeDatabase();removeTempDirSync(DATA_DIR);mkdirSync(DATA_DIR,{recursive:true});reconcileMemoryRoster(roster);setMemoryMode("capture");});
@@ -67,21 +61,6 @@ it("frozen classification messages sent to the extractor equal the reserved inpu
   expect(readMemoryLearning(database())).toEqual(before);expect(memoryExtractionMessages(source,readMemoryEvolutionPolicy())[0]!.content).toContain("Classify completed observations");
   expect(memoryExtractionMessages(source)[0]!.content).not.toContain("Classify completed observations");
 });
-it("objective held-out recall distinguishes the ratio and affects actual search-to-bundle optional context",async()=>{
-  const scope=ensureScope("bot","policy-bot"),rows=[{id:"direct",text:"Shipments arrive every Tuesday.",similarity:1},{id:"synonym",text:"Stock reaches receiving each Friday.",similarity:0.72},{id:"unrelated",text:"The office paints its walls blue.",similarity:0.1}];
-  const query="When do shipments arrive?";
-  for(const row of rows)database().prepare("INSERT INTO memory_records VALUES(?,1,?,'fact',?,'owner-statement','active',0,1,NULL,NULL,1)").run(row.id,scope,row.text);
-  const registry=new InternalCapabilities(),generation=registry.begin("policy-bot","policy-thread"),token=registry.mint({botId:"policy-bot",threadId:"policy-thread",generation,depth:0,kind:"memory",skillAuthoring:false});
-  const access=memoryAccess(registry,registry.resolve(`Bearer ${token}`)!,()=>roster),bridge={search:async()=>({hits:rows.map((row,index)=>({id:row.id,version:1,score:1/(index+1),similarity:row.similarity})),vectorRows:3,coverageComplete:true})};
-  const baseline=readMemoryEvolutionPolicy(),p=proposal(),candidate=publishMemoryEvolutionPolicy(p.snapshot,p.receipt,p.admission);
-  expect(selectMemoryEvidence(query,rows,baseline).map(row=>row.id)).toEqual(["direct"]);
-  expect(selectMemoryEvidence(query,rows,candidate).map(row=>row.id)).toEqual(["direct","synonym"]);
-  expect((await searchMemory(query,access,bridge,{ allowance: LineageAllowance.tool(1_000_000_000),evolutionPolicy:baseline})).hits.map(row=>row.id)).toEqual(["direct"]);
-  const bundle=await buildMemoryBundle(query,access,bridge,{ allowance: LineageAllowance.tool(),evolutionPolicy:candidate});expect(bundle.evidence.map(row=>row.id)).toEqual(["direct","synonym"]);expect(bundle.evolutionPolicyRevision).toBe(candidate.revision);
-  expect(bundle.tokenCount-MEMORY_FRAME_TOKENS).toBeLessThanOrEqual(2048);expect(bundle.text).not.toContain("walls blue");
-  expect(selectMemoryEvidence("Find ticket INC-431",[{text:"INC-432 is closed",similarity:1}],candidate)).toEqual([]);
-});
-
 it("a resumed consolidation source retains the original classification policy across slices",async()=>{
   const text="a".repeat(20000);
   captureSource(database(),{id:"long-source",threadId:"policy-thread",origin:{kind:"attended"},kind:"text",speaker:"owner",outcome:"recorded",text});

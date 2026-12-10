@@ -43,21 +43,23 @@ export class PhoneAuthorities {
   readonly #byGeneration = new Map<string, Readonly<PhoneAuthority>>();
   readonly #generationByThread = new Map<string, string>();
 
-  /** Records a new authority. Throws on a malformed grant or a reused generation; a newer grant on a thread ends the older one. */
-  mint(a: Omit<PhoneAuthority, "issuedAt">): PhoneAuthority {
+  /** Records a new authority. Throws on a malformed grant or a reused generation; a newer grant on a thread ends the older one.
+   *  `beside` (a held own-write phone job, MAIN-RULING :16927): recorded next to the thread's turn grant, which it neither ends nor
+   *  replaces; revokeThread, revokeBot and revokeAll still end it. */
+  mint(a: Omit<PhoneAuthority, "issuedAt">, opts: { beside?: boolean } = {}): PhoneAuthority {
     if (typeof a !== "object" || a === null) throw new Error("phone authority: malformed grant");
     if (!nonEmpty(a.threadId) || !nonEmpty(a.turnId) || !nonEmpty(a.generation) || !nonEmpty(a.botId)) throw new Error("phone authority: malformed grant");
     if (a.origin !== "desktop" && a.origin !== "companion" && a.origin !== "no-limits") throw new Error("phone authority: origin is not owner-proven");
     if (a.sendId !== undefined && !nonEmpty(a.sendId)) throw new Error("phone authority: malformed grant");
     if (this.#byGeneration.has(a.generation)) throw new Error("phone authority: generation already used");
-    const earlier = this.#generationByThread.get(a.threadId);
+    const earlier = opts.beside ? undefined : this.#generationByThread.get(a.threadId);
     if (earlier !== undefined) this.#byGeneration.delete(earlier);
     const minted: Readonly<PhoneAuthority> = Object.freeze({
       threadId: a.threadId, turnId: a.turnId, generation: a.generation, origin: a.origin, botId: a.botId, issuedAt: Date.now(),
       ...(a.sendId !== undefined ? { sendId: a.sendId } : {}),
     });
     this.#byGeneration.set(minted.generation, minted);
-    this.#generationByThread.set(minted.threadId, minted.generation);
+    if (!opts.beside) this.#generationByThread.set(minted.threadId, minted.generation);
     return minted;
   }
 
@@ -80,8 +82,7 @@ export class PhoneAuthorities {
   }
 
   revokeThread(threadId: string): void {
-    const generation = this.#generationByThread.get(threadId);
-    if (generation !== undefined) this.revokeGeneration(generation);
+    for (const a of [...this.#byGeneration.values()]) if (a.threadId === threadId) this.revokeGeneration(a.generation);
   }
 
   revokeBot(botId: string): void {

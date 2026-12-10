@@ -3,7 +3,8 @@ import {
   normalizeAccountEmail,
   normalizeControlPlaneURL,
 } from "./control-plane-client.mjs";
-import { DEFAULT_CONTROL_PLANE_URL, configuredControlPlaneOrigin } from "./cloud-control-plane.mjs";
+import { CLOUD_HOME_CP, DEFAULT_CONTROL_PLANE_URL, configuredControlPlaneOrigin } from "./cloud-control-plane.mjs";
+import { CLOUD_BUILD_CHANNEL, isStagingQualification } from "./cloud-build-channel.mjs";
 import {
   managedCompanionTunnelAccess,
   withManagedCompanionTunnelAccess,
@@ -14,6 +15,8 @@ export const DEFAULT_COMPANION_CONTROL_PLANE_URL = DEFAULT_CONTROL_PLANE_URL;
 
 export const COMPANION_CLIENT_INSTANCE_FIELD = "companionClientInstanceId";
 export const COMPANION_ACCOUNT_TOKEN_FIELD = "companionAccountToken";
+/** BCAPP2: the control plane origin that issued the account token. A token is only ever sent back to its issuer. */
+export const COMPANION_ACCOUNT_TOKEN_ISSUER_FIELD = "companionAccountTokenIssuer";
 export const COMPANION_ACCOUNT_USER_ID_FIELD = "companionAccountUserId";
 export const COMPANION_ACCOUNT_EMAIL_FIELD = "companionAccountEmail";
 export const COMPANION_INSTALLATION_ID_FIELD = "companionInstallationId";
@@ -36,7 +39,10 @@ const ownString = (document, field) =>
 export function resolveCompanionControlPlaneURL({
   isPackaged,
   environment = process.env,
+  channel = CLOUD_BUILD_CHANNEL,
 } = {}) {
+  // G1/BCAPP2: a staging qualification build signs in where its Cloud lives, so its account token is staging's.
+  if (isStagingQualification(channel)) return CLOUD_HOME_CP.staging.baseUrl;
   if (Object.hasOwn(environment, "MURAGE_CONTROL_PLANE_URL")) {
     return configuredControlPlaneOrigin(environment) ?? "";
   }
@@ -47,18 +53,32 @@ export function companionAccountCleanupPending(credentials) {
   return credentials?.[COMPANION_ACCOUNT_CLEANUP_PENDING_FIELD] === true;
 }
 
-function storedAccount(credentials) {
+/**
+ * BCAPP2: the saved account token, only for the control plane that issued it; "" for any other (or none). A token saved
+ * before the issuer was sealed came from production, the only control plane a packaged build signed in to then.
+ */
+export function accountTokenFor(credentials, controlPlane) {
+  const token = ownString(credentials, COMPANION_ACCOUNT_TOKEN_FIELD);
+  const target = normalizeControlPlaneURL(controlPlane);
+  if (!token || !target) return "";
+  const issuer = normalizeControlPlaneURL(ownString(credentials, COMPANION_ACCOUNT_TOKEN_ISSUER_FIELD) || DEFAULT_COMPANION_CONTROL_PLANE_URL);
+  return issuer === target ? token : "";
+}
+
+function storedAccount(credentials, issuer) {
   const email = normalizeAccountEmail(ownString(credentials, COMPANION_ACCOUNT_EMAIL_FIELD));
   const userId = ownString(credentials, COMPANION_ACCOUNT_USER_ID_FIELD);
   if (!email || !userId || userId.length > 256) return null;
+  // Issued by another control plane: neither its token nor the installation credential that came with it is sent here.
+  const foreign = Boolean(ownString(credentials, COMPANION_ACCOUNT_TOKEN_FIELD)) && !accountTokenFor(credentials, issuer);
   return {
     email,
     userId,
-    accountToken: ownString(credentials, COMPANION_ACCOUNT_TOKEN_FIELD),
+    accountToken: accountTokenFor(credentials, issuer),
     installationId: INSTALLATION_ID.test(ownString(credentials, COMPANION_INSTALLATION_ID_FIELD))
       ? credentials[COMPANION_INSTALLATION_ID_FIELD]
       : "",
-    installationCredential: INSTALLATION_CREDENTIAL.test(
+    installationCredential: !foreign && INSTALLATION_CREDENTIAL.test(
       ownString(credentials, COMPANION_INSTALLATION_CREDENTIAL_FIELD),
     )
       ? credentials[COMPANION_INSTALLATION_CREDENTIAL_FIELD]
@@ -70,6 +90,7 @@ function withoutCompanionAccount(credentials) {
   const next = withoutManagedCompanionTunnelAccess(credentials);
   for (const field of [
     COMPANION_ACCOUNT_TOKEN_FIELD,
+    COMPANION_ACCOUNT_TOKEN_ISSUER_FIELD,
     COMPANION_ACCOUNT_USER_ID_FIELD,
     COMPANION_ACCOUNT_EMAIL_FIELD,
     COMPANION_INSTALLATION_ID_FIELD,
@@ -99,10 +120,11 @@ function withInstallationCredentials(credentials, installation) {
   return next;
 }
 
-function withProvisionedAccount(credentials, { accountToken, user, installation, provision }) {
+function withProvisionedAccount(credentials, { accountToken, issuer, user, installation, provision }) {
   const next = {
     ...withInstallationCredentials(withManagedCompanionTunnelAccess(credentials, provision), installation),
     [COMPANION_ACCOUNT_TOKEN_FIELD]: accountToken,
+    [COMPANION_ACCOUNT_TOKEN_ISSUER_FIELD]: issuer,
     [COMPANION_ACCOUNT_USER_ID_FIELD]: user.id,
     [COMPANION_ACCOUNT_EMAIL_FIELD]: user.email,
   };
@@ -112,11 +134,12 @@ function withProvisionedAccount(credentials, { accountToken, user, installation,
 
 function withAuthenticatedAccount(
   credentials,
-  { accountToken, user, clientInstanceId, preserveCleanupPending = false },
+  { accountToken, issuer, user, clientInstanceId, preserveCleanupPending = false },
 ) {
   const next = {
     ...credentials,
     [COMPANION_ACCOUNT_TOKEN_FIELD]: accountToken,
+    [COMPANION_ACCOUNT_TOKEN_ISSUER_FIELD]: issuer,
     [COMPANION_ACCOUNT_USER_ID_FIELD]: user.id,
     [COMPANION_ACCOUNT_EMAIL_FIELD]: user.email,
   };
@@ -203,6 +226,8 @@ export function createCompanionAccountService({
   healthCacheMs = DEFAULT_HEALTH_CACHE_MS,
 } = {}) {
   const configured = Boolean(client);
+  // BCAPP2: the control plane this service talks to; a saved token is used only when this one issued it.
+  const issuer = normalizeControlPlaneURL(client?.origin ?? DEFAULT_COMPANION_CONTROL_PLANE_URL);
   let healthy = false;
   let lastHealthCheck = null;
   let healthProbe = null;
@@ -261,7 +286,7 @@ export function createCompanionAccountService({
       });
     }
     const document = credentials();
-    const account = storedAccount(document);
+    const account = storedAccount(document, issuer);
     const persistedAccess = managedCompanionTunnelAccess(document);
     const available = healthy || Boolean(account);
     if (!healthy) {
@@ -352,7 +377,7 @@ export function createCompanionAccountService({
    * endpoint cleanup) and it is safe to forget its local retry credentials. */
   const cleanupCurrentAccount = async ({ markPending = true } = {}) => {
     const document = credentials();
-    const account = storedAccount(document);
+    const account = storedAccount(document, issuer);
     if (!account) {
       await clearAfterCleanup();
       return true;
@@ -418,7 +443,7 @@ export function createCompanionAccountService({
   const provision = async ({ accountToken, user }) => {
     const clientInstanceId = await ensureClientIdentity();
     const before = credentials();
-    const previous = storedAccount(before);
+    const previous = storedAccount(before, issuer);
     const installation = await client.ensureInstallation({
       accountToken,
       currentCredential:
@@ -448,6 +473,7 @@ export function createCompanionAccountService({
       await updateCredentials((document) =>
         withProvisionedAccount(document, {
           accountToken,
+          issuer,
           user,
           installation,
           provision: endpoint,
@@ -525,7 +551,7 @@ export function createCompanionAccountService({
       throw new Error(message);
     }
 
-    const previous = storedAccount(credentials());
+    const previous = storedAccount(credentials(), issuer);
     const refreshingPendingCleanup = Boolean(
       previous &&
       previous.userId === verified.user.id &&
@@ -546,6 +572,7 @@ export function createCompanionAccountService({
       await updateCredentials((document) =>
         withAuthenticatedAccount(document, {
           ...verified,
+          issuer,
           clientInstanceId,
           preserveCleanupPending: refreshingPendingCleanup,
         }),
@@ -571,7 +598,7 @@ export function createCompanionAccountService({
 
   const retryWork = async () => {
     if (!configured) return settledState();
-    const account = storedAccount(credentials());
+    const account = storedAccount(credentials(), issuer);
     if (!account) {
       phase = null;
       return settledState();
@@ -589,6 +616,8 @@ export function createCompanionAccountService({
     phase = { status: "connecting", email: account.email };
     try {
       await requireHealthyControlPlane();
+      // Another control plane's token is never sent here: sign in again (the saved one stays for its issuer).
+      if (!account.accountToken) throw new ControlPlaneError("signed_out", 401);
       return await provision({
         accountToken: account.accountToken,
         user: { id: account.userId, email: account.email },
@@ -602,11 +631,11 @@ export function createCompanionAccountService({
   const retry = () => serialize(retryWork);
 
   const signOut = () => serialize(async () => {
-    if (!storedAccount(credentials())) {
+    if (!storedAccount(credentials(), issuer)) {
       await clearAfterCleanup();
       return settledState();
     }
-    const email = storedAccount(credentials())?.email;
+    const email = storedAccount(credentials(), issuer)?.email;
     phase = { status: "connecting", email };
     try {
       // Local access must stop even when the hosted control plane is down.
@@ -631,7 +660,7 @@ export function createCompanionAccountService({
     if (!(await probeControlPlane({ force: true }))) return settledState();
     if (companionAccountCleanupPending(credentials())) return retryWork();
     await ensureClientIdentity();
-    const account = storedAccount(credentials());
+    const account = storedAccount(credentials(), issuer);
     if (account && !managedCompanionTunnelAccess(credentials())) return retryWork();
     phase = null;
     return settledState();

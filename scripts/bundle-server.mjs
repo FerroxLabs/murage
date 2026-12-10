@@ -53,6 +53,7 @@ const ENTRY_POINTS = [
   "approval-notification-state.ts",
   "incident-diagnostics.ts",
   "backup-coordinator.ts",
+  "backup-run-child.ts",
   "backup-remote-host.ts",
   "backup-restic.ts",
   "windows-backup-resources.ts",

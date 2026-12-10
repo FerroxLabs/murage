@@ -119,7 +119,7 @@ describe("the tier answers (DESIGN 3)", () => {
     expect(Object.keys(CONFIG_PATCH_FIELDS).filter(name => !fields.includes(name)), "decisions for fields that no longer exist").toEqual([]);
     const index = readFileSync(join(import.meta.dirname, "index.ts"), "utf8");
     // the bot PATCH handler's body keys (a key the handler gains fails here until it is decided)
-    const botStart = index.indexOf("const patchBotId = m[1]!;"), botEnd = index.indexOf("if (body.hidden !== undefined) return await botDeleteSerial.run", botStart);
+    const botStart = index.indexOf("const patchBotId = (browserOff || m)![1]!;"), botEnd = index.indexOf("if (body.hidden !== undefined) return await botDeleteSerial.run", botStart);
     expect(botStart).toBeGreaterThan(0); expect(botEnd).toBeGreaterThan(botStart);
     const region = index.slice(botStart, botEnd);
     const botKeys = new Set([...region.matchAll(/\bbody\.([A-Za-z]+)/g)].map(match => match[1]!));
@@ -165,6 +165,10 @@ describe("the tier answers (DESIGN 3)", () => {
 // 1.0.19 owner-app routes (the desktop app or the keyed phone app only: ownerAppSurface refuses a browser on a home), the HighLevel, phone-call, room-share and
 // reply-speech owner blocks and two desktop-only moves have no owner-browser rule, so the table refuses them: closed until someone decides.
 // MAIN RULING INT-CONFLICT-DEFAULT 33b60cfde2 b98dd9f336: enumerate newly merged refused routes; each row still must be refused.
+// dev/1026 (basereds1205): 45696a29da removed native HighLevel and the phone-call owner routes are now one delegated prefix, so their
+// rows went; the skills prefix and bulk/taught routes, spend, chief transfer, F32 browser-off, retry-delivery, webhook recreate and
+// the writes route-policy.ts now names (backup, automatic notice, sealed mailbox, connector retry, continue) have no browser rule
+// and stay refused; its two new reads (backup status, bedrock profiles) are refused by rule, as they were with no entry.
 const INVENTORY_NO_RULE = [
   "DELETE /api/bots/a/browser",
   "DELETE /api/bots/a/browser-extension",
@@ -174,9 +178,6 @@ const INVENTORY_NO_RULE = [
   "DELETE /api/bots/a/computer/control",
   "DELETE /api/delegation-packs/A",
   "DELETE /api/delegation-packs/probe",
-  "DELETE /api/highlevel",
-  "DELETE /api/highlevel/connections/hl_A",
-  "DELETE /api/highlevel/probe",
   "DELETE /api/memory/bots/a/fresh-start/confirm",
   "DELETE /api/memory/bots/a/fresh-start/operations/a",
   "DELETE /api/memory/bots/a/fresh-start/preview",
@@ -187,7 +188,12 @@ const INVENTORY_NO_RULE = [
   "DELETE /api/sentinel/summary",
   "DELETE /api/signal/probe",
   "DELETE /api/skills",
+  "DELETE /api/skills/a",
+  "DELETE /api/skills/bulk",
+  "DELETE /api/skills/bulk/probe",
   "DELETE /api/skills/probe",
+  "DELETE /api/skills/taught",
+  "DELETE /api/skills/taught/probe",
   "DELETE /api/terms",
   "DELETE /api/threads/a/browser-setup/a",
   "PATCH /api/bots/a/browser",
@@ -197,8 +203,6 @@ const INVENTORY_NO_RULE = [
   "PATCH /api/bots/a/computer/control",
   "PATCH /api/delegation-packs/A",
   "PATCH /api/delegation-packs/probe",
-  "PATCH /api/highlevel",
-  "PATCH /api/highlevel/probe",
   "PATCH /api/memory/bots/a/fresh-start/confirm",
   "PATCH /api/memory/bots/a/fresh-start/operations/a",
   "PATCH /api/memory/bots/a/fresh-start/preview",
@@ -209,30 +213,36 @@ const INVENTORY_NO_RULE = [
   "PATCH /api/sentinel/summary",
   "PATCH /api/signal/probe",
   "PATCH /api/skills",
+  "PATCH /api/skills/a",
+  "PATCH /api/skills/bulk",
+  "PATCH /api/skills/bulk/probe",
   "PATCH /api/skills/probe",
+  "PATCH /api/skills/taught",
   "PATCH /api/terms",
   "PATCH /api/threads/a/browser-setup/a",
+  "POST /api/automatic-notice",
+  "POST /api/backup/before-update",
+  "POST /api/backup/run",
+  "POST /api/backup/stop",
   "POST /api/bots/a/browser-extension/mode",
+  "POST /api/bots/a/browser-off",
   "POST /api/bots/a/review",
   "POST /api/bots/a/send-actions",
+  "POST /api/chief-transfer",
   "POST /api/claude-code-import",
   "POST /api/connector-incidents/000000000000000000000000000000000000",
+  "POST /api/connectors/recovery/retry",
   "POST /api/data-dir/confirm-root",
   "POST /api/delegation-packs/A",
   "POST /api/delegation-packs/probe",
   "POST /api/groups/a/room-shares",
   "POST /api/groups/a/send-actions",
-  "POST /api/highlevel",
-  // Main's durable credential protocol is never an owner-browser act.
-  "POST /api/highlevel/credential-commit/commit",
-  "POST /api/highlevel/credential-commit/prepare",
-  "POST /api/highlevel/probe",
-  "POST /api/highlevel/token/000000000000000000000000000000000000/confirm",
-  "POST /api/highlevel/token/check",
   "POST /api/inbox/approve-all/apply",
   "POST /api/inbox/approve-all/caution",
   "POST /api/inbox/approve-all/preview",
   "POST /api/inbox/approve-all/surface",
+  "POST /api/mailbox/sealed/media",
+  "POST /api/mailbox/sealed/read",
   "POST /api/memory/bots/a/fresh-start/confirm",
   "POST /api/memory/bots/a/fresh-start/operations/a",
   "POST /api/memory/bots/a/fresh-start/preview",
@@ -241,10 +251,7 @@ const INVENTORY_NO_RULE = [
   "POST /api/owner/first-run-jobs",
   "POST /api/permissions/no-limits",
   "POST /api/phone-calls",
-  "POST /api/phone-calls/A/cancel",
-  "POST /api/phone-calls/A/share",
   "POST /api/phone-calls/probe",
-  "POST /api/phone-calls/setup",
   "POST /api/plan-usage/refresh",
   "POST /api/restore-job/dismiss",
   "POST /api/restore-job/probe",
@@ -255,9 +262,18 @@ const INVENTORY_NO_RULE = [
   "POST /api/sentinel/summary",
   "POST /api/signal/probe",
   "POST /api/skills",
+  "POST /api/skills/a",
+  "POST /api/skills/bulk",
+  "POST /api/skills/bulk/probe",
   "POST /api/skills/probe",
+  "POST /api/skills/taught",
+  "POST /api/skills/taught/probe",
+  "POST /api/spend/check",
+  "POST /api/spend/notice/dismiss",
   "POST /api/terms",
+  "POST /api/threads/a/continue",
   "POST /api/threads/a/messages/a/resend-used",
+  "POST /api/threads/a/requests/a/retry-delivery",
   "POST /api/tts/call/heard",
   "POST /api/tts/call/reply",
   "POST /api/tts/reply",
@@ -265,6 +281,7 @@ const INVENTORY_NO_RULE = [
   "POST /api/tts/reply/session",
   "POST /api/tts/reply/target",
   "POST /api/tts/voices/add",
+  "POST /api/webhooks/a/results/recreate",
   "PUT /api/bots/a/browser",
   "PUT /api/bots/a/browser-extension",
   "PUT /api/bots/a/browser-extension/mode",
@@ -273,25 +290,29 @@ const INVENTORY_NO_RULE = [
   "PUT /api/bots/a/computer/control",
   "PUT /api/delegation-packs/A",
   "PUT /api/delegation-packs/probe",
-  "PUT /api/highlevel",
-  "PUT /api/highlevel/bots/a/access",
-  "PUT /api/highlevel/probe",
   "PUT /api/memory/bots/a/fresh-start/confirm",
   "PUT /api/memory/bots/a/fresh-start/operations/a",
   "PUT /api/memory/bots/a/fresh-start/preview",
   "PUT /api/phone-calls",
   "PUT /api/phone-calls/probe",
-  "PUT /api/phone-calls/settings",
   "PUT /api/restore-job/probe",
   "PUT /api/sentinel/issues",
   "PUT /api/sentinel/summary",
   "PUT /api/signal/probe",
   "PUT /api/skills",
+  "PUT /api/skills/a",
+  "PUT /api/skills/a/bots/a/update",
+  "PUT /api/skills/a/every-bot",
+  "PUT /api/skills/bulk",
+  "PUT /api/skills/bulk/probe",
   "PUT /api/skills/probe",
+  "PUT /api/skills/taught",
+  "PUT /api/skills/taught/probe",
+  "PUT /api/spend/limit",
   "PUT /api/terms",
   "PUT /api/threads/a/browser-setup/a",
 ];
-const REFUSED_GET = /^\/api\/(?:internal|model-gateway|phones\/self|desktop|desktop-secret|cli-candidates|teams\/scout|browser\/linux-sandbox|browser-extension\/(?:mcp|clients)|bots\/[\w-]+\/browser-choice|bots\/[\w-]+\/browser-extension\/(?:check|start-task))(?:\/|$)/;
+const REFUSED_GET = /^\/api\/(?:internal|backup\/status|bedrock\/profiles|model-gateway|phones\/self|desktop|desktop-secret|cli-candidates|teams\/scout|browser\/linux-sandbox|browser-extension\/(?:mcp|clients)|bots\/[\w-]+\/browser-choice|bots\/[\w-]+\/browser-extension\/(?:check|start-task))(?:\/|$)/;
 
 function requests() {
   const out: { method: string; sample: string; entry: NonNullable<ReturnType<typeof routePolicy>> }[] = [], seen = new Set<string>();

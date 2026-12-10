@@ -175,6 +175,7 @@ describe.skipIf(process.platform === "win32")("Cloud-home own-server omission", 
         const observation = ${JSON.stringify(`
           import { openBulkRevoke } from "./memory/revoke-commit.ts";
           import { currentTurnLineage } from "./memory/lineage-write.ts";
+          import { strictReader } from "./memory/lineage-types.ts";
           process.on("message", command => {
             if (!command?.ownServerWitness) return;
             const { ownServerWitness: id, op, threadId, sourceId, sources, revokeId } = command;
@@ -199,7 +200,7 @@ describe.skipIf(process.platform === "win32")("Cloud-home own-server omission", 
                   || parent.kind === "prefix" && parent.threadId === threadId && parent.shown?.includes(sourceId));
                 const held = member.parents.some(parent => parent.kind === "prefix" && parent.threadId === threadId
                   && parent.held != null && lsn >= (parent.heldFrom ?? 0) && lsn <= parent.held);
-                reply({ cited, held, verdict: refsLookup(db, [ref], member.reader) });
+                reply({ cited, held, settled: member.reader.settled === true, verdict: refsLookup(db, [ref], member.reader), strict: refsLookup(db, [ref], strictReader(member.reader)) });
               } else if (op === "pending" || op === "withhold") {
                 // Use the serving process's database. A seeding job owns the pending window until this fixture settles it.
                 const job = transaction(tx => {
@@ -207,7 +208,7 @@ describe.skipIf(process.platform === "win32")("Cloud-home own-server omission", 
                   for (const source of sources) {
                     const lsn = sourceLsn(source.threadId, source.id);
                     if (!lsn || !job) throw new Error("Fixture obligation requires a concrete source");
-                    if (op === "pending") tx.prepare("INSERT INTO memory_deny_pending VALUES (?, ?, ?)").run(source.threadId, lsn, job);
+                    if (op === "pending") tx.prepare("INSERT INTO memory_deny_pending(thread_id,since_lsn,revoke_id) VALUES (?, ?, ?)").run(source.threadId, lsn, job);
                     else tx.prepare("INSERT INTO memory_deny_point VALUES (?, ?, ?, ?, 'fixture-withheld')").run(source.threadId, lsn, job, lsn);
                   }
                   if (op === "withhold") {
@@ -471,11 +472,14 @@ describe.skipIf(process.platform === "win32")("Cloud-home own-server omission", 
       const startLog = serverLog().length;
       const sources = twins.map(({ bot }, i) => ({ threadId: bot.threadId, id: ids[i] }));
       const { revokeId } = await observe({ op: "pending", threadId: vps.threadId, sources });
-      for (const i of twins.keys()) expect(await inspect(i)).toMatchObject({ verdict: { state: "checking", reason: "pending" } });
+      // f17655d46e (1.0.23 denyfable): the owner's own direct turn reads the last settled view, so a pending window is no verdict for it
+      // (durable deny rows decide); the window is still open for every strict reader, the owner turn's own bounded settle included
+      const OWNER_PENDING = { settled: true, verdict: { state: "shown" }, strict: { state: "checking", reason: "pending" } };
+      for (const i of twins.keys()) expect(await inspect(i)).toMatchObject(OWNER_PENDING);
       allow("twin-chunk");
       await sawBothChunks(3);
       await new Promise(resolve => setTimeout(resolve, 50)); // Two fence poll intervals while the obligation remains open.
-      for (const i of twins.keys()) expect(await inspect(i)).toMatchObject({ verdict: { state: "checking", reason: "pending" } });
+      for (const i of twins.keys()) expect(await inspect(i)).toMatchObject(OWNER_PENDING);
       expect(serverLog().slice(startLog)).not.toMatch(/vps relay|vpsRelayMcp|\/vps-mcp|ledger refusal cause=checking:not-built/);
       expect(dockerLog()).toBe("");
 

@@ -9,6 +9,7 @@ export declare const SPAWNED_PROXY_FILES: Readonly<{
   engineHistoryWorker: string;
   transcriptReadWorker: string;
   inboxFillWorker: string;
+  backupRun: string;
   jobLauncher: string;
   computer: string;
   permission: string;

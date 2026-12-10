@@ -118,4 +118,15 @@ describe("outgoingRecordFloor", () => {
     expect(outgoingRecordFloor([{ role: "user", content: "z".repeat(100) }], LIMIT)).toBeLessThan(LIMIT);
     expect(outgoingRecordFloor([{ role: "user", content: "z".repeat(LIMIT + 1) }], LIMIT)).toBeGreaterThan(LIMIT);
   });
+
+  // openai-chat-tools 3c (cause22): a 20 MiB call was scrubbed and serialized whole, twice, before the record dropped it (17 s of a Grok round).
+  it("counts a call's parsed arguments when they could pass the limit, and nothing for small or unreadable ones", () => {
+    const call = (args: string) => [{ role: "assistant" as const, content: "", tool_calls: [{ id: "c", type: "function" as const, function: { name: "fake_echo", arguments: args } }] }];
+    expect(outgoingRecordFloor(call(JSON.stringify({ text: "x".repeat(LIMIT + 1) })), LIMIT)).toBeGreaterThan(LIMIT);
+    expect(outgoingRecordFloor(call(JSON.stringify({ parts: Array.from({ length: 4 }, () => ({ text: "x".repeat(LIMIT / 2) })) })), LIMIT)).toBeGreaterThan(LIMIT);
+    // whitespace the rewrite drops is not counted
+    expect(outgoingRecordFloor(call(`{"text":"a"${" ".repeat(LIMIT + 1)}}`), LIMIT)).toBeLessThan(LIMIT);
+    expect(outgoingRecordFloor(call("{" + "x".repeat(LIMIT + 1)), LIMIT)).toBeLessThan(LIMIT);
+    expect(outgoingRecordFloor(call(JSON.stringify({ text: "small" })), LIMIT)).toBeLessThan(LIMIT);
+  });
 });

@@ -30,3 +30,11 @@ test('current preservation copy distinguishes superseded wording from shipped li
  expect(current).not.toContain('connection files need checking');
  expect(current).not.toContain('could not finish checking');
 });
+test('A51 SIGPARK item 3: every strict routine journal diagnostic reachable from downgrade stays in the English inventory',()=>{
+ const inventory=readFileSync(new URL('../../../docs/verification/signal-park-english.md',import.meta.url),'utf8');
+ const source=readFileSync(new URL('../../../server/routine-runs-journal.ts',import.meta.url),'utf8');
+ const parse=source.slice(source.indexOf('function parseJournal('),source.indexOf('\n}\n',source.indexOf('function parseJournal(')));
+ const diagnostics=[...parse.matchAll(/throw new Error\("(Invalid routine [^"]+)"\)/g)].map(match=>match[1]!);
+ expect(diagnostics.length,'parseJournal strict throws found').toBeGreaterThanOrEqual(6);
+ for(const diagnostic of diagnostics)expect(inventory,diagnostic).toContain(`- \`${diagnostic}\``);
+});

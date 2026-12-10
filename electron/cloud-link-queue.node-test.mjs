@@ -21,18 +21,35 @@ function harness({ ready = false, live = false, loaded = false, probe } = {}) {
 }
 const door = (n) => ({ kind: "door", url: `murage://door?n=${n}` });
 
-test("queue: newer link replaces older", async () => {
+// door2s (DESIGN3 4.8, changed by intent): links wait in a list. Identical links are one entry; different links drain in order.
+test("queue: links wait in a list, identical ones once, different ones in arrival order", async () => {
   const h = harness();
   h.queue.enqueue(door(1));
   h.queue.enqueue({ kind: "connect-cloud", url: "murage://connect-cloud" });
+  h.queue.enqueue(door(1));
   h.queue.enqueue(door(3));
   assert.equal(h.queue.pendingKind(), "door");
   Object.assign(h.state, { ready: true, live: true, loaded: true });
   h.queue.drain();
-  await tick();
-  assert.deepEqual(h.handled.map((link) => link.url), ["murage://door?n=3"]);
+  await tick(); await tick();
+  assert.deepEqual(h.handled.map((link) => link.url), ["murage://door?n=1", "murage://connect-cloud", "murage://door?n=3"]);
   h.queue.drain(); await tick();
-  assert.equal(h.handled.length, 1, "a link is handled once");
+  assert.equal(h.handled.length, 3, "a link is handled once");
+});
+
+test("queue: the next link waits until the one before it is handled", async () => {
+  const state = { ready: true, live: true, loaded: true };
+  const order = [];
+  let release;
+  const queue = createCloudLinkQueue({
+    ready: () => state.ready, live: () => state.live, windowLoaded: () => state.loaded,
+    handle: async (link) => { order.push(`start ${link.url}`); if (link.url.endsWith("1")) await new Promise((resolve) => { release = resolve; }); order.push(`end ${link.url}`); },
+  });
+  queue.enqueue(door(1)); await tick();
+  queue.enqueue(door(2)); await tick();
+  assert.deepEqual(order, ["start murage://door?n=1"]);
+  release(); await tick(); await tick();
+  assert.deepEqual(order, ["start murage://door?n=1", "end murage://door?n=1", "start murage://door?n=2", "end murage://door?n=2"]);
 });
 
 test("queue: drains once after ready and window", async () => {
@@ -79,7 +96,8 @@ test("queue: drains on live flip", async () => {
   assert.equal(w.probes(), 0);
 });
 
-test("queue: one probe at a time; a link that arrives while probing replaces the waiting one", async () => {
+// door2s (DESIGN3 4.8, changed by intent): a link that arrives while probing waits behind the first one instead of replacing it.
+test("queue: one probe at a time; a link that arrives while probing waits behind the first", async () => {
   let release;
   const h = harness({ ready: true, loaded: true, probe: (state) => new Promise((resolve) => { release = () => { state.live = true; resolve(true); }; }) });
   h.queue.enqueue(door(1));
@@ -89,7 +107,7 @@ test("queue: one probe at a time; a link that arrives while probing replaces the
   assert.equal(h.probes(), 1);
   release();
   await tick(); await tick(); await tick();
-  assert.deepEqual(h.handled.map((link) => link.url), ["murage://door?n=2"]);
+  assert.deepEqual(h.handled.map((link) => link.url), ["murage://door?n=1", "murage://door?n=2"]);
 });
 
 test("queue: refuses what is not a link and never throws from a failing handler", async () => {

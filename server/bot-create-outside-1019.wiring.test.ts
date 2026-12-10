@@ -17,6 +17,6 @@ it('serves owner review through the digest-bound service', () => {
   expect(index).toContain('botOutsideWrites.review('); expect(index).toContain('botOutsideWrites.apply(');
 });
 it('D4 files a card suggestion and cannot grant directly from the internal route', () => {
-  const route = index.slice(index.indexOf('if (path === "/api/internal/stop-line-allowance"'), index.indexOf('if (path === "/api/internal/image-models"'));
+  const route = index.slice(index.indexOf('if (path === "/api/internal/stop-line-allowance"'), index.indexOf('if (path === "/api/internal/image-models" && method === "GET") {'));
   expect(route).not.toContain('taskAllowances.grant('); expect(route).toContain('taskAllowanceSuggestions');
 });

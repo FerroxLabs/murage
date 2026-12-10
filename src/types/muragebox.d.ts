@@ -32,6 +32,8 @@ type NativeSkillRecordingEvent = {
 type SkillRecordingPayload = {
   name: string;
   description: string;
+  /** TEACH-ENTRY D5: "Only {bot}" sends [botId]; absent = All my bots. */
+  bots?: string[];
   durationMs: number;
   transcript: string;
   transcription?: { provider: "assemblyai"; model: string };
@@ -182,6 +184,8 @@ type SkillRecordingPayload = {
       };
       homeId: string;
       platform: NodeJS.Platform;
+      /** A Mac App Store or Windows Store build (preload-cloud.cjs): the star ask stays hidden. */
+      storeBuild?: boolean;
       setUnreadCount(count: number): void;
       /** Seam S2 (provider MAIN): focus the main window's sign-in row for this engine. Absent until it lands. */
       openEngineSignIn?(engine: string): Promise<unknown> | void;
@@ -278,20 +282,24 @@ type SkillRecordingPayload = {
         /** Fires when Cloud goes live (true) or stops being live (false); the entry appears or disappears without a restart. */
         onLive(callback: (live: boolean) => void): () => void;
         /** Door v2: Connect from the browser. connectStart opens the system browser; the window then carries on by itself. */
-        connectStart(): Promise<{ pending: true; startedAt: number }>;
-        connectCancel(): Promise<{ pending: false }>;
+        /** BUYCONNECT: "buy" opens the plans (Get Murage Cloud), "cloud" opens My Cloud (Connect my Cloud); both wait up to two hours. */
+        connectStart(via?: "buy" | "cloud"): Promise<{ pending: true; startedAt: number }>;
+        /** door2s: `op` is the attempt the card shows (connectStatus().op); another attempt answers `over`. */
+        connectCancel(op: string): Promise<{ pending: boolean; over?: true }>;
         /** "Use copied link": no arguments; main reads the clipboard, so the link never reaches this window. */
         connectPaste(): Promise<{ homeId: string }>;
         /** `open` is false while Cloud is not open on this build yet (no pinned control-plane key): the panel says so instead of offering Connect. */
         /** `attempted`: the home was asked and its answer may be lost (the key is kept). `lastResult`: what happened last, kept
          * until the next Connect or ten minutes, whether or not a Connect is still pending. */
-        connectStatus(): Promise<{ pending: boolean; startedAt: number | null; attempted: boolean; paired: boolean; lastResult: { code: string; message: string; at: number; retryAfterMs?: number } | null; disconnected: boolean; open: boolean }>;
-        disconnect(homeId: string): Promise<{ disconnected: true }>;
+        /** `windowMs`: how long this pending Connect waits; `via` when it waits for a purchase; `site`: the Murage site origin (Manage plan). */
+        connectStatus(): Promise<{ pending: boolean; startedAt: number | null; attempted: boolean; paired: boolean; lastResult: { code: string; message: string; at: number; retryAfterMs?: number } | null; disconnected: boolean; open: boolean; windowMs?: number; via?: "buy" | "cloud"; site?: string; op?: string }>;
+        /** door2s: the device the card showed (PairedHome.deviceId); another device answers "connection changed" and nothing is sent. */
+        disconnect(homeId: string, deviceId: string): Promise<{ disconnected: true }>;
         open(homeId: string, reconnecting?: true): Promise<{ opened: boolean }>;
         /** main -> this window: this computer was disconnected from its Cloud home; show the Connect panel. */
         onShowConnect?(callback: () => void): () => void;
         /** main -> this window: main handled a Cloud link. Only its kind and, for open-cloud, the home id: never the link. */
-        onLinkEvent?(callback: (event: { kind: "door" | "connect-cloud" | "open-cloud"; homeId?: string }) => void): () => void;
+        onLinkEvent?(callback: (event: { kind: "door" | "connect-cloud" | "open-cloud" | "unreachable"; homeId?: string }) => void): () => void;
       };
       approvalNotifications?: {
         show(payload: { approvalId?: string; requestRef?: string; actionHash?: string; botId: string; threadId: string; requestId: string; messageId: string; requestTurnId?: string; title: string; body: string; silent?: boolean }): Promise<{ accepted: boolean }>;
@@ -354,7 +362,8 @@ type SkillRecordingPayload = {
         status(): Promise<LinuxLocalControlStatus>;
         enable(): Promise<LinuxLocalControlStatus>;
         disable(): Promise<LinuxLocalControlStatus>;
-        retry(): Promise<LinuxLocalControlStatus>;
+        /** grant:false re-reads the permissions without asking macOS (the return from System Settings). */
+        retry(options?: { grant?: boolean }): Promise<LinuxLocalControlStatus>;
       };
       /** Arms one user-initiated display capture request from this frame. */
       beginScreenPreviewIntent(): boolean;
@@ -563,6 +572,9 @@ type SkillRecordingPayload = {
         /** apply the download: quit-and-install, or copy the command and open a terminal */
         install(): Promise<void>;
         retry(): Promise<void>;
+        /** "Get updates early" (ring beta), stored only on this computer; absent on older builds */
+        getUpdatesEarly?(): Promise<boolean>;
+        setUpdatesEarly?(early: boolean): Promise<boolean>;
         /** start the step back to the previous version (a native confirm follows); absent on older builds */
         preparePreviousVersion?(): Promise<{ started: boolean }>;
         onState(cb: (s: UpdaterState) => void): () => void;

@@ -16,6 +16,9 @@
 // A site on a connection other than the main handle (a worker thread, an attached snapshot, an index file) is driven too, with `conn:
 // "own"`: its proof is that it ran through its real entry and reported nothing to the main observer; the wake it would owe is classified by
 // W-WRITERS (wake-writers.test.ts: no worker write set holds a wake table).
+// A site that runs inside the open itself (database(), before it installs the wake bus) is driven through a fresh open with `conn: "boot"`:
+// its proof is the state its commit leaves on the file, read on a second handle once the open returned (the observer is not installed yet
+// when such a site commits, so its "no end from the site" is true by construction and proves nothing; the evidence is the whole proof).
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -71,7 +74,15 @@ export interface NestedDriver {
   commit: (db: Db) => unknown;
   outer?: boolean;
 }
-export type SiteDriver = MainDriver | OwnDriver | NestedDriver;
+export interface BootDriver {
+  conn: "boot";
+  /** Where the open runs the site, before the wake bus is installed. */
+  why: string;
+  setup?: (db: Db) => unknown | Promise<unknown>;
+  /** Close the handle, open a fresh one (database()) on the leftover state; return the evidence read after the open, asserted truthy. */
+  run: (db: Db) => unknown | Promise<unknown>;
+}
+export type SiteDriver = MainDriver | OwnDriver | NestedDriver | BootDriver;
 
 /** The committing stack, deep enough to reach the site under any wrapper. */
 const stackNow = () => { const limit = Error.stackTraceLimit; Error.stackTraceLimit = 64; try { return new Error().stack ?? ""; } finally { Error.stackTraceLimit = limit; } };
@@ -125,7 +136,7 @@ export function siteSuite(title: string, drivers: Record<string, SiteDriver>): v
         await driver.setup?.(db);
         await turns();
         const stacks: string[] = [];
-        if (driver.conn === "own") {
+        if (driver.conn === "own" || driver.conn === "boot") {
           setWakeCommitTapForTest(() => { stacks.push(stackNow()); });
           const evidence = await driver.run(db);
           await turns();

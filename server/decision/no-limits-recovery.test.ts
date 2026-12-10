@@ -1,9 +1,76 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import {expect,it} from 'vitest';
-import {d,fixture,baseRun} from './fixture.ts';
+import {expect,it,vi} from 'vitest';
+import {d,fixture,baseRun,baseCard,card,closeDatabase} from './fixture.ts';
+import { Store } from '../store.ts';
 import {guardEngineRelease} from './provider-release.ts';
 import {registerRecoveryScriptRequest,isRecoveryScriptRequest} from '../no-limits-wipe-scripts.ts';
 const identity={threadId:'t',providerInstanceId:'p',turnId:'turn',requestId:'recovery'};
+
+it('a continuation saved at the edge stays there when channel messages are re-enabled', async () => {
+ const f = fixture('full', { k: 'owner-channel-dm', channel: 'fixture' });
+ const profile=f.store.createBot({name:'Channel fixture'},{seedMessages:false});
+ const read=f.store.bot.bind(f.store);
+ let stored:Store|undefined;
+ const alias=vi.spyOn(f.store,'bot').mockImplementation(id=>id==='b'?(stored?stored.bot(profile.id):read(profile.id)):read(id));
+ const provenance = { threadId: 't', botId: 'b', generation: 'g', principal: 'owner', roomOwnerOnly: true, at: 1,
+   channelMessagesRevision:0, initiator: { k: 'owner-channel-dm', channel: 'fixture' } as const };
+ d.installProvenanceReader({
+  turnGenerationFor: () => provenance.generation,
+  provenance: () => ({ ...provenance }),
+  live: () => ({ botId: 'b', turnId: 'turn', providerInstanceId: 'p', principal: 'owner', owner: true,
+    level: 'full', fullAccessChannelMessages: f.store.bot('b')?.fullAccessChannelMessages }),
+ });
+ const key = { kind: 'background-job', id: 'resume', botId: 'b', threadId: 't' } as const;
+ try {
+  const earlier = { ...key, id: 'saved-before-restriction' };
+  expect(d.readTurnPolicy(provenance)?.steer).toBe('owner');
+  await d.saveContinuation(earlier, provenance);
+  expect(d.readContinuation(earlier)?.actor).toBe('owner');
+  const approval = card(d.decide(f.open('before-disable'), baseCard));
+  await d.presentApproval(approval, { title: 'Fixture', subtitle: 'Fixture' });
+  const messageId = d.readApproval(approval.approvalId)!.chatMessageId;
+  expect(d.lookupApprovalContinuation('t', 'b', messageId)).toEqual({ k: 'owner-channel-dm', channel: 'fixture' });
+  f.store.patchBot(profile.id,{fullAccessChannelMessages:false});
+  f.store.patchBot(profile.id,{fullAccessChannelMessages:true});
+  closeDatabase();
+  stored=new Store();
+  expect(d.readTurnPolicy(provenance)?.steer).toBe('edge');
+  expect(stored.bot(profile.id)?.channelMessagesRevision).toBe(1);
+  await d.saveContinuation(key, provenance);
+  expect(d.readContinuation(earlier)).toMatchObject({ actor: 'other', initiator: { k: 'other-human' } });
+  expect(d.readContinuation(key)).toMatchObject({ actor: 'other', initiator: { k: 'other-human' } });
+  expect(d.lookupApprovalContinuation('t', 'b', messageId)).toEqual({ k: 'other-human' });
+  await d.answerApproval(approval,{behavior:'allow'});
+  expect(f.respond).not.toHaveBeenCalled();
+  const service = d.openRequest({ kind: 'service', service: 'email', claim: f.claim,
+    call: f.serviceCall({ body: 'Fixture' }) });
+  expect(d.decide(service, baseCard)).toMatchObject({ kind: 'refuse' });
+  const send = vi.fn();
+  await expect(d.executeService(service, send)).resolves.toMatchObject({ kind: 'refuse' });
+  expect(send).not.toHaveBeenCalled();
+ } finally { alias.mockRestore(); f.dispose(); }
+});
+
+// MAIN + MC63 STOP-VS-REFUSAL: confirmed before freeze is silent; held at freeze keeps the refusal.
+it.each([true,false])('a provider edge refusal respects the confirmed Stop at freeze (%s)',async confirmedAtFreeze=>{
+ const f=fixture();
+ let confirmed=confirmedAtFreeze;
+ const text='Fixture payment refused.';
+ const remove=d.installDecisionHost({
+  store:f.store,view:()=>({title:'Fixture',subtitle:'Fixture'}),
+  engineEdge:()=>({kind:'refuse',message:text}),stopConfirmed:g=>g==='g'&&confirmed,
+ });
+ try{
+  const request=f.open();
+  expect(d.decide(request,baseRun)).toEqual({kind:'refuse',message:text});
+  confirmed=true;
+  await d.deliverRequest(request);
+  expect(f.store.messagesFor('t').filter(message=>message.text===text)).toHaveLength(confirmedAtFreeze?0:1);
+  expect(f.respond).toHaveBeenCalledOnce();
+  expect(f.respond.mock.calls[0][1].behavior).toBe('deny');
+ }finally{remove();f.dispose();}
+});
+
 it('R4 host recovery marker is scoped and removed at retirement',async()=>{
  const f=fixture(),release=registerRecoveryScriptRequest(identity);
  try{

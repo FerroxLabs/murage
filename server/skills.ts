@@ -54,13 +54,14 @@ import { EXCLUDED_THREAD_SOURCE, writetimeRecordRefusal } from "./memory/readabl
 import type { MemoryEvidenceHandle } from "../shared/memory.ts";
 import { capturedSourceWithheld, derivationAncestryCurrent, LineageAllowance, recordRestsOnWithheldMessage } from "./memory/replay-lineage.ts";
 import { parseSkillManifest as parseLibrarySkillManifest } from "./skill-library.ts";
-import { collectPackageExportSkills } from "./package-export-files.ts";
+import { collectPackageExportSkills, PackageExportFilesError } from "./package-export-files.ts";
 import { murageTool } from "./murage-tool-surface.ts";
 import { workspaceDir } from "./workspace.ts";
 import { parseSkillCommand } from "../shared/skill-command.ts";
 import { identityForAllow, identityGeneration, provenanceStamp } from "./memory/provenance-stamp.ts";
 import type { LineageRef, MemoryRef, PromptPart, ToolText, TurnLineage } from "./memory/lineage-types.ts";
 import { memoryRefs, murageObjectRef, noneRef, promptPart, recordTurnObject, turnToolText } from "./memory/prompt-parts.ts";
+import { maskStoredAttachmentTags } from "./memory/stored-attachment-mask.ts";
 
 /** Spec rule: lowercase alphanumerics with single hyphens, 1-64 chars,
  * folder name must equal it. The regex IS the traversal gate — no dots, no
@@ -120,7 +121,8 @@ export function prepareMemorySkillReview(ticket: object, botId: string, id: stri
   const snapshot = memorySkillSnapshot(id,version), state = memoryState(), reviewId = randomUUID();
   database().prepare("INSERT INTO memory_scope_bindings VALUES(?,?,'system',?,?,'granted',?)").run(`memory-skill-review:${reviewId}`,snapshot.record.scopeId,botId,state.policyRevision,JSON.stringify({botId,id,version,hash:snapshot.hash,policyRevision:state.policyRevision,deletionEpoch:learningDeletionEpoch(database())}));
   const source = `${MEMORY_LEARN_SOURCE_PREFIX}${reviewId}`;
-  return { botId, record: { id, version }, source, request: buildMemoryLearnRequest(source,snapshot.record) };
+  // suitefix-a (S3 W8 sweep): the request reads a stored attachment tag as the marker, never its attachments/ path; the hash stays on the raw rows
+  return { botId, record: { id, version }, source, request: buildMemoryLearnRequest(source,{...snapshot.record,text:maskStoredAttachmentTags(snapshot.record.text)}) };
 }
 
 export function assertMemorySkillReview(botId: string, source: string): void {
@@ -676,7 +678,8 @@ function writeManifest(botId: string, manifest: SkillManifest): void {
     const path = switchRevisionIndexPath(botId,name);
     if(directoryEntryState(dirname(path))==='unsafe')throw new Error('The skill revision index needs maintenance. Nothing was changed.');
     let revisions: Array<{revision:string|null;sha256:string}> = [];
-    if (existsSync(path)) revisions = (parseSwitchMetadata(path) as {revisions:typeof revisions}).revisions;
+    // An index left by a deleted skill is stale: only a name the previous manifest still holds carries its revisions forward.
+    if (previous[name] && existsSync(path)) revisions = (parseSwitchMetadata(path) as {revisions:typeof revisions}).revisions;
     const ref = {revision:entry.storageRevision ?? null,sha256:entry.sha256};
     if (!revisions.some(r => r.revision === ref.revision && r.sha256 === ref.sha256)) revisions.push(ref);
     if (revisions.length > SWITCH_LIMITS.revisions) throw new SkillSwitchLimit();
@@ -995,12 +998,18 @@ export function getSkillExportSource(botId: string, name: string): Readonly<{ di
 /** Selected installed skill bytes only; reviewed revisions never fall back
  * to a stale workspace/skills/name copy. Dependencies require human review. */
 export function snapshotInstalledSkill(botId: string, name: string) {
-  return snapshotSkillSource(botId,name,getSkillExportSource(botId,name));
+  return snapshotSkillSource(botId,name,getSkillExportSource(botId,name),{leaveOutSecretFiles:true});
 }
-function snapshotSkillSource(botId:string,name:string,source:Readonly<{directory:string;expectedSkillSha256:string}>|null) {
+/** A skill file with a second hard link (a hard-linking backup restore leaves a data folder so): its bytes could change through the
+ * other name after they were checked, so it is never read. `file` is its path inside the skill. Same message as any other refusal. */
+export class LinkedSkillFileError extends Error {
+  readonly file:string;
+  constructor(file:string){super("Selected installed skill could not be exported");this.file=file;}
+}
+function snapshotSkillSource(botId:string,name:string,source:Readonly<{directory:string;expectedSkillSha256:string}>|null,options:{leaveOutSecretFiles?:boolean}={}) {
   try {
     if (!source) throw new Error("unavailable");
-    const snapshot = collectPackageExportSkills(workspaceDir(botId), [name], new Map([[name, source]]));
+    const snapshot = collectPackageExportSkills(workspaceDir(botId), [name], new Map([[name, source]]), options);
     const metadata = snapshot.skills[0];
     const executablePaths = new Set([...snapshot.payloads.keys()].filter(path => {
       const file = join(source.directory, path.slice(`skills/${name}/`.length));
@@ -1011,8 +1020,11 @@ function snapshotSkillSource(botId:string,name:string,source:Readonly<{directory
     // section 7: the bot's own bound address never leaves in skill bytes
     const address = boundEmailAddress(botId);
     const payloads = address ? new Map([...snapshot.payloads].map(([path, bytes]) => [path, scrubEmailBytes(bytes, address)] as const)) : snapshot.payloads;
-    return { key: name, name, license: metadata.license, dependencies: null, payloads, executablePaths, warnings: snapshot.warnings };
-  } catch { throw new Error("Selected installed skill could not be exported"); }
+    return { key: name, name, license: metadata.license, dependencies: null, payloads, executablePaths, warnings: snapshot.warnings, leftOut: snapshot.leftOut };
+  } catch (error) {
+    if (error instanceof PackageExportFilesError && error.linkedFile?.startsWith(`skills/${name}/`)) throw new LinkedSkillFileError(error.linkedFile.slice(`skills/${name}/`.length));
+    throw new Error("Selected installed skill could not be exported");
+  }
 }
 
 export function readSkillFile(botId: string, name: string): string | null {
@@ -1190,6 +1202,50 @@ export function installSkillFromLibrary(
   return installPreparedSkill(botId, source, checked.prepared, { enabled: false, assets });
 }
 
+/** The version a bot's library copy was installed from ("library:<id>@<version>"), or null for any other source. */
+export function installedLibraryVersion(listing: Pick<SkillListing, "source">): string | null {
+  if (!listing.source.startsWith(LIBRARY_SOURCE_PREFIX)) return null;
+  const at = listing.source.lastIndexOf("@");
+  return at > LIBRARY_SOURCE_PREFIX.length ? listing.source.slice(at + 1) : null;
+}
+
+const versionParts = (version: string): number[] => version.split(".").map((part) => Number(part) || 0);
+/** True when the shipped version is newer than the installed one. */
+export function libraryUpdateReady(installed: string | null, shipped: string): boolean {
+  if (!installed) return false;
+  const a = versionParts(installed);
+  const b = versionParts(shipped);
+  for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
+    if ((b[i] ?? 0) !== (a[i] ?? 0)) return (b[i] ?? 0) > (a[i] ?? 0);
+  }
+  return false;
+}
+
+/** Settings v10 K3: replace a bot's library copy with the shipped version. It goes
+ * through the same install path and the same check as a first install, which is
+ * disabled; a copy that was on and whose new check is clean is switched back on
+ * in the same call. A copy whose new check needs a look, or is blocked, stays off. */
+export function updateLibrarySkill(
+  botId: string,
+  skillId: string,
+  libraryRoot: string,
+): SkillListing | { error: string; code?: "blocked" | "needs-review" | typeof SKILL_CEILING_CODE; scan?: SkillScan } {
+  const checked = checkLibrarySkill(skillId, libraryRoot);
+  if ("error" in checked) return checked;
+  const listing = listSkills(botId).find((item) => item.name === skillId && item.source.startsWith(`${LIBRARY_SOURCE_PREFIX}${skillId}@`));
+  if (!listing) return { error: `this bot has no library copy of "${skillId}"` };
+  if (!libraryUpdateReady(installedLibraryVersion(listing), checked.manifest.version)) return { error: `"${skillId}" is already the shipped version` };
+  const wasOn = listing.enabled;
+  const removed = removeSkill(botId, skillId);
+  if ("error" in removed) return removed;
+  const installed = installSkillFromLibrary(botId, skillId, libraryRoot);
+  if ("error" in installed) return installed;
+  if (!wasOn || installed.scan?.verdict !== "clean") return installed;
+  // The update is applied either way; a ceiling that now refuses the switch leaves the new copy off.
+  const on = setSkillEnabled(botId, skillId, true);
+  return "error" in on ? installed : on;
+}
+
 const BLOCKED_MESSAGE = "This skill was blocked by the skill check and can't be switched on.";
 const NEEDS_LOOK_MESSAGE = "This skill needs a look before it can be switched on.";
 
@@ -1213,6 +1269,65 @@ export function currentSkillScan(botId: string, name: string): SkillScan | null 
   return fresh;
 }
 
+/** Settings v10 K5: at most this many skills on per bot, and a pin of them at most this many files and bytes. */
+export const SKILL_CEILING = 40;
+export const SKILL_PIN_MAX_FILES = 1_000;
+export const SKILL_PIN_MAX_BYTES = 32 * 1024 * 1024;
+export const SKILL_CEILING_CODE = "SKILL_CEILING" as const;
+
+function skillFootprint(directory: string): { files: number; bytes: number } {
+  let files = 0;
+  let bytes = 0;
+  const walk = (dir: string): void => {
+    let entries: import("node:fs").Dirent[];
+    try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const item of entries) {
+      const path = join(dir, item.name);
+      if (item.isDirectory()) walk(path);
+      else if (item.isFile()) {
+        files += 1;
+        try { bytes += lstatSync(path).size; } catch { /* a file that vanished adds nothing */ }
+      }
+    }
+  };
+  walk(directory);
+  return { files, bytes };
+}
+
+/** What a library skill not on a bot yet weighs when it is switched on: its library folder (nothing, if it has none). */
+export function librarySkillFootprint(name: string): { files: number; bytes: number } {
+  return skillFootprint(join(SKILL_LIBRARY_ROOT, name));
+}
+
+/** Whether a pin of exactly these skills (names in the bot's manifest) is past 1,000 files or 32 MB. One rule for the single
+ * switch and for bulk's per-bot preflight. A name not installed on the bot yet counts as `uninstalled` gives for it (a Yours skill's
+ * own files), else its library folder (nothing, if it has none). */
+export function skillPinTooLarge(botId: string, names: string[], manifest: Record<string, SkillManifestEntry> = readManifest(botId), uninstalled: ReadonlyMap<string, { files: number; bytes: number }> = new Map()): boolean {
+  const root = workspaceDir(botId);
+  let files = 0;
+  let bytes = 0;
+  for (const key of new Set(names)) {
+    const value = manifest[key];
+    // Not installed on this bot yet: a library skill is installed from its library folder when it is switched on, so that folder is its size.
+    const size = value ? skillFootprint(skillTarget(root, key, value)) : uninstalled.get(key) ?? skillFootprint(join(SKILL_LIBRARY_ROOT, key));
+    files += size.files;
+    bytes += size.bytes;
+  }
+  return files > SKILL_PIN_MAX_FILES || bytes > SKILL_PIN_MAX_BYTES;
+}
+
+/** A refusal when switching `name` on would put the bot past 40 skills, or past 1,000 files / 32 MB for a pin of them. */
+export function skillCeilingRefusal(botId: string, name: string, manifest: Record<string, SkillManifestEntry>): { error: string; code: typeof SKILL_CEILING_CODE } | null {
+  const on = Object.entries(manifest).filter(([key, value]) => value.enabled && key !== name);
+  if (on.length + 1 > SKILL_CEILING) {
+    return { error: `This bot already has ${SKILL_CEILING} skills on. Turn one off to add another.`, code: SKILL_CEILING_CODE };
+  }
+  if (skillPinTooLarge(botId, [...on.map(([key]) => key), name], manifest)) {
+    return { error: "These skills together are too large to pin to a task. Turn one off to add another.", code: SKILL_CEILING_CODE };
+  }
+  return null;
+}
+
 /** Switching on goes through Skill Guard: never for a Blocked skill, and
  *  for one that needs a look only with `acknowledged` set to the content
  *  hash of exactly what the owner was shown. Switching off always works. */
@@ -1221,11 +1336,16 @@ export function setSkillEnabled(
   name: string,
   enabled: boolean,
   options: { acknowledged?: string } = {},
-): SkillListing | { error: string; code?: "blocked" | "needs-review"; scan?: SkillScan } {
+): SkillListing | { error: string; code?: "blocked" | "needs-review" | typeof SKILL_CEILING_CODE; scan?: SkillScan } {
   if (!isSkillName(name)) return { error: "invalid skill name" };
   const manifest = readManifest(botId);
   const entry = manifest[name];
   if (!entry) return { error: `no imported skill named "${name}"` };
+  // Settings v10 K5: the ceiling sits here, so every way of switching a skill on meets it. Off is never refused.
+  if (enabled && !entry.enabled) {
+    const refusal = skillCeilingRefusal(botId, name, manifest);
+    if (refusal) return refusal;
+  }
   if (enabled && !skillContentMatches(botId, name, entry)) {
     return { error: "stored SKILL.md changed after review: remove and import or learn it again" };
   }
@@ -1723,6 +1843,10 @@ function installPreparedSkill(
     return { error: `a skill named "${name}" is already imported: choose a different name` };
   }
   if (options.enabled && prepared.scan.verdict === "blocked") return { error: BLOCKED_MESSAGE };
+  // K5: a skill that arrives already on (a learned skill the owner approved) meets the same ceiling as a switch.
+  if (options.enabled && Object.values(manifest).filter((value) => value.enabled).length + 1 > SKILL_CEILING) {
+    return { error: `This bot already has ${SKILL_CEILING} skills on. Turn one off to add another.` };
+  }
   const entry: SkillManifestEntry = {
     scan: prepared.scan,
     description: prepared.parsed.description,
@@ -2132,11 +2256,26 @@ function skillsIndex(botId: string): { text: string; listed: SkillListing[] } {
   // review, integrity filtering below removes it from native discovery too.
   sweepBotSkills(botId);
   syncSkillLinks(botId);
-  const enabled = listSkills(botId).filter((skill) => skill.enabled);
-  if (!enabled.length) {
+  const plan = skillIndexPlan(botId);
+  const omitted = plan.enabled.slice(plan.lines.length);
+  if (omitted.length) {
+    const signature = JSON.stringify([indexOmissionReason(plan.lines.length), omitted.map((skill) => skill.name)]);
+    if (loggedIndexOmissions.get(botId) !== signature) {
+      console.warn(`Skills index for bot ${botId}: ${omitted.length} enabled skills omitted by ${indexOmissionReason(plan.lines.length)}: ${omitted.map((skill) => skill.name).join(", ")}`);
+      loggedIndexOmissions.set(botId, signature);
+    }
+  } else {
     loggedIndexOmissions.delete(botId);
-    return { text: "", listed: [] };
   }
+  return { text: plan.text, listed: plan.enabled.slice(0, plan.lines.length) };
+}
+
+/** The one place the index lines and their fit are decided. skillsIndex renders
+ * them into the prompt; skillIndexPreview reads them for Settings. Both call
+ * this and so the same fitSkillIndex run. It writes nothing. */
+function skillIndexPlan(botId: string): { text: string; lines: string[]; enabled: SkillListing[]; omitted: number } {
+  const enabled = listSkills(botId).filter((skill) => skill.enabled);
+  if (!enabled.length) return { text: "", lines: [], enabled: [], omitted: 0 };
   const root = workspaceDir(botId);
   const manifest = readManifest(botId);
   const intro = "\n\nImported skills:\n";
@@ -2150,17 +2289,20 @@ function skillsIndex(botId: string): { text: string; listed: SkillListing[] } {
     return `- ${skill.name}: ${skill.description} Read ${JSON.stringify(file)}.`;
   });
   const lines = fitSkillIndex(candidates, block);
-  const omitted = enabled.slice(lines.length);
-  if (omitted.length) {
-    const signature = JSON.stringify([indexOmissionReason(lines.length), omitted.map((skill) => skill.name)]);
-    if (loggedIndexOmissions.get(botId) !== signature) {
-      console.warn(`Skills index for bot ${botId}: ${omitted.length} enabled skills omitted by ${indexOmissionReason(lines.length)}: ${omitted.map((skill) => skill.name).join(", ")}`);
-      loggedIndexOmissions.set(botId, signature);
-    }
-  } else {
-    loggedIndexOmissions.delete(botId);
-  }
-  return { text: block(lines, omitted.length), listed: enabled.slice(0, lines.length) };
+  return { text: block(lines, enabled.length - lines.length), lines, enabled, omitted: enabled.length - lines.length };
+}
+
+/** Settings v10 K4: for a new chat with the owner, which of this bot's skills
+ * are lines in "In every message" and which are Looked up, with the size of each
+ * line, read from the same fitSkillIndex run that builds the message. */
+export function skillIndexPreview(botId: string): { inEveryMessage: Array<{ name: string; bytes: number }>; lookedUp: string[]; omitted: number; reason: string | null } {
+  const plan = skillIndexPlan(botId);
+  return {
+    inEveryMessage: plan.lines.map((line, index) => ({ name: plan.enabled[index]!.name, bytes: Buffer.byteLength(line, "utf8") })),
+    lookedUp: plan.enabled.slice(plan.lines.length).map((skill) => skill.name),
+    omitted: plan.omitted,
+    reason: plan.omitted ? indexOmissionReason(plan.lines.length) : null,
+  };
 }
 
 /** Protected history stores exact prior manifest entries; no historical GC. */

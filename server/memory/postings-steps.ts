@@ -5,7 +5,7 @@
 // measured rate enters it. The reserve of each is the flat MEMW_W_STEP_BYTES (F_W frames), as the other fill / delete steps.
 import { MEMW_W_STEP_BYTES } from "./index-wal.ts";
 
-/** SQLite btreeInt.h BTCURSOR_MAX_DEPTH (node:sqlite 3.50.4 reads 20): a write on a deeper tree rolls back with 0 frames, so h <= 20 at the start of every committed op. */
+/** SQLite btreeInt.h BTCURSOR_MAX_DEPTH (Node's SQLite 3.50.4 reads 20): a write on a deeper tree rolls back with 0 frames, so h <= 20 at the start of every committed op. */
 export const MEMW_BTREE_MAX_DEPTH = 20;
 /** The write envelope of IndexWal.write: wal_check, verified_through and (once) file_id in index_meta, at most 3 x P_op(7, 1) (G2). */
 export const MEMW_ENVELOPE_FRAMES = 324;

@@ -85,6 +85,91 @@
       "kind": "agent",
       "name": "rel1023-copyrev",
       "account": "claude opus 5.5, independent read-only copy seat for the 1.0.23 integrator merge of the reviewers list and the phone removal outcome strings"
+    },
+    {
+      "kind": "agent",
+      "name": "cr1023-copyrev",
+      "account": "claude opus 5.5, independent read-only copy seat for the 1.0.23 CHROME-RESUME-FROM-APP strings"
+    },
+    {
+      "kind": "agent",
+      "name": "int1023n2-copyrev",
+      "account": "claude opus 5.5, independent read-only copy seat for the 1.0.23 integrator merge of dev/1022 into dev/1023 (union of the reviewers list)"
+    },
+    {
+      "kind": "agent",
+      "name": "grantux1023-copyrev",
+      "account": "claude opus 5.5, independent read-only copy seat for the 1.0.23 T6 grant fold lines"
+    },
+    {
+      "kind": "agent",
+      "name": "int1023n5-copyrev",
+      "account": "claude sonnet 5.5, integrator seat int-1023-n5: mechanical union of the dev/1023 and dev/1022 reviewers lists, checked by diff against both sides (not an independent copy review)"
+    },
+    {
+      "kind": "agent",
+      "name": "cifix1024-copyrev",
+      "account": "claude opus 5.5 subagent, independent read-only copy review of the 1.0.24 cifix strings (not their author)"
+    },
+    {
+      "kind": "agent",
+      "name": "memforget2-copyrev",
+      "account": "claude opus 5.5 subagent, independent read-only copy review of the q1025-memforget2 paused Settings line (not their author)"
+    },
+    {
+      "kind": "agent",
+      "name": "starask-1025-copyrev",
+      "account": "claude opus 5.5 subagent, independent read-only copy review of the q1025-starask star ask strings in 8 languages (not their author)"
+    },
+    {
+      "kind": "agent",
+      "name": "q1025-remotedm-copyrev",
+      "account": "claude opus 5.5, independent copy review subagent for q1025-remotedm r4 (did not write the strings)"
+    },
+    {
+      "kind": "agent",
+      "name": "delsimple1025-copyrev",
+      "account": "claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 delsimple Health deletion strings (not their author)"
+    },
+    {
+      "kind": "agent",
+      "name": "delsimple1025-union",
+      "account": "claude opus 5.5, builder seat q1024-delsimple-r8: mechanical union of the q1025-int and delsimple reviewers lists, checked by diff against both sides (not an independent copy review)"
+    },
+    {
+      "kind": "agent",
+      "name": "q1025gh17-copyrev",
+      "account": "claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 q1025-gh17 route strings (did not write them, except that the shipped fr noApiKey text is its own correction, which it then re-reviewed)"
+    },
+    {
+      "kind": "agent",
+      "name": "smallux1026-copyrev",
+      "account": "claude opus 5.5 subagent, independent read-only copy review of the q1026-smallux OwnWriteCard effect sentence (not their author)"
+    },
+    {
+      "kind": "agent",
+      "name": "q1025-lateseal-copyrev",
+      "account": "claude opus 5.5 subagents, independent read-only copy review of the 1.0.25 q1025-lateseal sendNotice.savedForRestart strings in 8 languages (not their author; the shipped ja text is the first reviewer's correction, checked by a second independent reviewer)"
+    },
+    {
+      "kind": "agent",
+      "name": "q1025cloudcopy-copyrev",
+      "account": "claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 q1025-cloudcopy Cloud home disk line in 8 languages (not its author)"
+    },
+    {
+      "kind": "agent",
+      "name": "q1025relprep-union",
+      "account": "builder seat q1025-relprep-r81: mechanical union of the v6b (q1025-lateseal) and q1025-cloudcopy reviewers lists, checked by diff against both sides (not an independent copy review)"
+    },
+    {
+      "kind": "agent",
+      "name": "q1025starmodal-copyrev",
+      "account": "claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 q1025-starmodal Settings star note in 8 languages (not its author)"
+    },
+    {
+      "kind": "agent",
+      "name": "q1026basemerge-union",
+      "account": "builder seat q1026-basemerge: mechanical union of the dev/1026 (q1026-smallux) and v1.0.25 F5 reviewers lists, checked by diff against both sides (not an independent copy review)"
     }
   ]
 }

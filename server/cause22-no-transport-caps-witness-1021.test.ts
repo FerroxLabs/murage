@@ -136,4 +136,70 @@ describe("cause22-no-transport-caps: a 20 MiB item passes every group A hop and 
       if (!harness) expect(Buffer.byteLength(frames[at]!), `${row}: every byte of the answer reached the engine`).toBeGreaterThanOrEqual(ITEM);
     } finally { control.close(); }
   }, 180_000);
+
+  // R3 was intermittent in shard 14: redacting the 20 MiB answer holds the proxy's event loop about 5 s, past the 5 s keep-alive of
+  // the harness, so the overflow save (agents-proxy.ts capResult) goes out on a pooled socket the harness already closed. A lost
+  // save is best effort (agents-result.ts): the call gets the preview and the turn goes on. Here the harness drops the save's
+  // connection every time.
+  it("R3 save lost: the agents overflow save loses its connection, the call gets the preview and the proxy answers the next call", async () => {
+    const server = createServer((req, res) => {
+      if (req.url?.startsWith("/api/internal/tool-result")) { req.socket.destroy(); return; }
+      req.resume(); req.on("end", () => { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ text: "q".repeat(30_000) })); });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    try {
+      const call1 = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "ask_user", arguments: { questions: [{ question: "q?" }] } } });
+      const frames = await runBoundBridge(RESPONSE_SITES[2]!.script, [init(0), call1, init(2)], 3, false,
+        { role: "agents", env: { ...env, MURAGE_COMMS_TOKEN: "fixture-token", MURAGE_CONTROL_URL: url, MURAGE_HARNESS_URL: url }, owner: true, delays: [0, 500, 500], timeoutMs: 60_000 })
+        .catch((error: unknown) => [`fixture: ${String(error)}`]);
+      const replies = parse(frames);
+      expect(replies.map((reply) => reply.id).sort(), "a lost save never seals the turn").toEqual([0, 1, 2]);
+      const answer = replies.find((reply) => reply.id === 1) as { result?: { content?: Array<{ text?: string }>; isError?: boolean } } | undefined;
+      expect(answer?.result?.isError).toBe(false);
+      expect(answer?.result?.content?.[0]?.text).toContain("The remaining output could not be saved and is not retrievable.");
+    } finally { server.closeAllConnections(); server.close(); }
+  }, 120_000);
+
+  // d2fix3 (Astra BLOCK): api() read the save's body before its status, so a plain-text 409 from the release door
+  // (consuming-turn-response.ts) was a bad body and a JSON 403 a refusal line, and both fell back to the preview with the turn up.
+  // Any 4xx on the save seals the turn whatever its body; only a 5xx or a 2xx bad body (and the lost connection above) get the preview.
+  const SAVE_ANSWERS: Array<{ row: string; status: number; type: string; body: string; seals: boolean }> = [
+    { row: "plain-text 409 refusal", status: 409, type: "text/plain; charset=utf-8", body: "This turn can no longer continue.", seals: true },
+    { row: "JSON 403 refusal", status: 403, type: "application/json", body: JSON.stringify({ error: "forbidden" }), seals: true },
+    { row: "JSON 503", status: 503, type: "application/json", body: JSON.stringify({ error: "busy" }), seals: false },
+    { row: "2xx bad body", status: 200, type: "application/json", body: "{not json", seals: false },
+  ];
+  for (const { row, status, type, body, seals } of SAVE_ANSWERS) it(`R3 save ${row}: the agents overflow save ${seals ? "seals the turn" : "gets the preview and the turn goes on"}`, async () => {
+    const server = createServer((req, res) => {
+      const save = req.url?.startsWith("/api/internal/tool-result");
+      req.resume(); req.on("end", () => {
+        res.writeHead(save ? status : 200, { "content-type": save ? type : "application/json" });
+        res.end(save ? body : JSON.stringify({ text: "q".repeat(30_000) }));
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    try {
+      const call1 = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "ask_user", arguments: { questions: [{ question: "q?" }] } } });
+      const frames = await runBoundBridge(RESPONSE_SITES[2]!.script, [init(0), call1, init(2)], 3, false,
+        { role: "agents", env: { ...env, MURAGE_COMMS_TOKEN: "fixture-token", MURAGE_CONTROL_URL: url, MURAGE_HARNESS_URL: url }, owner: true, delays: [0, 500, 500], timeoutMs: 60_000 })
+        .catch((error: unknown) => [`fixture: ${String(error)}`]);
+      const replies = parse(frames);
+      const answer = replies.find((reply) => reply.id === 1) as { result?: { content?: Array<{ text?: string }>; isError?: boolean } } | undefined;
+      if (seals) {
+        expect(frames.join("\n"), `${row}: a refused save seals the turn`).toContain("unexpected fixture refusal");
+        // d2fix4 (arbiter item 3): the catch above replaces the captured frames, so the counts in the refusal line are the only
+        // record of what reached the engine. The one accepted frame is the reply to init(0), sent before the save; a preview
+        // delivered before the refusal is a second frame (accepted=2) and fails here.
+        expect(frames.join("\n"), `${row}: only the init reply reached the engine before the refusal`).toMatch(/ accepted=1 /);
+        expect(frames.join("\n"), `${row}: exactly one refusal`).toMatch(/ refusals=1 /);
+        expect(answer, `${row}: no preview reaches the engine`).toBeUndefined();
+      } else {
+        expect(replies.map((reply) => reply.id).sort(), `${row}: the turn goes on`).toEqual([0, 1, 2]);
+        expect(answer?.result?.isError).toBe(false);
+        expect(answer?.result?.content?.[0]?.text).toContain("The remaining output could not be saved and is not retrievable.");
+      }
+    } finally { server.closeAllConnections(); server.close(); }
+  }, 120_000);
 });

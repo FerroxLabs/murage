@@ -59,6 +59,20 @@ export function noteCleanMemoryOpen(dataDir: string, now: number): string[] {
   return removed;
 }
 
+/** q1025-forgetcopies (fd-forgetkill5 ARB 9b): a Forget removes every upgrade copy and its side files BEFORE it commits, since each
+ * copy still holds the text the Forget removes. One that cannot be removed throws MEMORY_UPGRADE_COPY_UNREMOVABLE (409): the Forget is
+ * refused and forgets nothing. The start-up note forgets a copy that is gone on its next count. */
+export function removeUpgradeCopies(dataDir: string): void {
+  for (const name of upgradeCopyNames()) {
+    for (const suffix of ["-wal", "-shm", "-journal", ""]) {
+      // force: a missing file is not an error; anything else rmSync throws (a folder, EACCES, EPERM, EBUSY) refuses. Never an
+      // existence probe afterwards: one that fails (EACCES) reads as gone (Astra 0783bb606a High)
+      try { rmSync(join(dataDir, name + suffix), { force: true }); }
+      catch { throw Object.assign(new Error("MEMORY_UPGRADE_COPY_UNREMOVABLE"), { status: 409 }); }
+    }
+  }
+}
+
 /** What Storage shows: the bytes the upgrade copies still hold. */
 export function upgradeCopiesUsage(dataDir: string): { bytes: number; count: number } {
   let bytes = 0, count = 0;

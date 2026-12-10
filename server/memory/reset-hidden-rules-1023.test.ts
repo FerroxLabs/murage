@@ -165,8 +165,10 @@ it('W-CLEAN: the command ends every open revoke and pending window, finishes wha
   // the store as the app finds it: open jobs, a window over every conversation (a line of a conversation no revoke names reads "checking")
   expect(before.hidden).toEqual({ jobsOpen: 10, pending: 11, frontier: 10 });
   expect(before.untouched).toBe('checking');
-  closeDatabase(); database(); // an open with the walks owed: the leftover views are withheld (recall-view-schema.ts forgetWorkOwed)
-  expect({ views: count('memory_recall_views'), marked: mark() !== undefined }).toEqual({ views: 40, marked: false });
+  // an open with the walks owed: 1.0.25 builds no view, so the leftover views go at once in the secure form (every term row deleted with
+  // secure_delete ON, recall-view-schema.ts dropLeftoverRecallViews); the 1.0.22 wait for the walk (forgetWorkOwed) is deleted with it
+  closeDatabase(); database();
+  expect({ views: count('memory_recall_views'), marked: mark() !== undefined }).toEqual({ views: 0, marked: true });
 
   const ran = command();
   database();

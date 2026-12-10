@@ -17,7 +17,6 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { DATA_DIR } from '../config.ts';
 import { walFrameReader, walIndexReader } from '../io-written.ts';
 import { closeDatabase, database } from '../database.ts';
-import { stopSearchIndex } from '../message-search-index.ts';
 import { removeTempDirSync } from '../testing/cleanup.ts';
 import { stopWalMaintenance } from '../wal-maintenance.ts';
 import { ensureWorkspace } from '../workspace.ts';
@@ -130,7 +129,7 @@ it('W-REVOKE-IOERR-RESET a parked runner is reset by a direct wake (the start): 
   broken.close(); opened.splice(opened.indexOf(broken), 1);
   // the fixture's cut log also spoiled the file (the closing checkpoint read past its end), so the healed storage is a fresh data directory:
   // what is under test is the runner's reset, not a repair of the file
-  closeDatabase(); await stopSearchIndex(); await stopWalMaintenance();
+  closeDatabase(); await stopWalMaintenance();
   removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true });
   current = database();
   const retries = memoryRevocationStats.errorRetries;
@@ -200,13 +199,15 @@ async function parkToLimit(broken: DatabaseSync): Promise<number[]> {
   return trace;
 }
 
-it('W-REVOKE-IOERR-PARK-LIMIT a lasting disk I/O error: the runner\'s own reset deadline tries again at most three times, then it stays parked (no retry in 60 min of clock)', async () => {
+// 1.0.22 revokehealth (MAIN item 3, CHANGED-EXPECTATIONS.md): past the three 5-minute resets the park is no longer +Infinity; the next reset
+// waits twice as long (10 min, then 20, ... capped at 6 h). Before that deadline nothing retries.
+it('W-REVOKE-IOERR-PARK-LIMIT a lasting disk I/O error: the runner\'s own reset deadline tries again three times 5 min apart, then the next reset waits 10 min (no retry before it)', async () => {
   const broken = brokenConnection();
   await stopWalMaintenance();
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
   const trace = await parkToLimit(broken);
   const atLimit = memoryRevocationStats.errorRetries;
-  await clock(60 * 60_000);
+  await clock(9 * 60_000);
   const stats = memoryRevocationStats as Record<string, number>;
   // the behaviour first, on a stat base 435d038d9c has too: base retries on (doubling to 60 s), so it is RED here; with the limit at
   // memory-revocation.ts:1312 dropped, the fourth park's own deadline resets it again 5 min later (RED here too)
@@ -215,7 +216,10 @@ it('W-REVOKE-IOERR-PARK-LIMIT a lasting disk I/O error: the runner\'s own reset 
   expect({ trace, parks: stats.storageParks, resets: stats.storageResets, parked: stats.parkedNow }).toEqual({ trace: [5, 10, 15, 20], parks: 4, resets: 3, parked: 1 });
   const parks = warn.mock.calls.map(call => String(call[0])).filter(line => line.includes('parked'));
   expect(parks.length).toBe(4);
-  expect(parks.at(-1)).toMatch(/tried again at the next start$/);
+  expect(parks.at(-1)).toMatch(/tried again in 10 min or at the next start$/);
+  // the doubled deadline does run: one more park's worth of tries
+  await clock(2 * 60_000);
+  expect(memoryRevocationStats.errorRetries - atLimit).toBe(5);
 }, 120_000);
 
 it('W-REVOKE-IOERR-FORGET past the three-reset limit, the owner\'s Forget (forgetMemory) resumes the parked runner: the Forget\'s own job runs to its end on healed storage', async () => {
@@ -224,13 +228,13 @@ it('W-REVOKE-IOERR-FORGET past the three-reset limit, the owner\'s Forget (forge
   vi.spyOn(console, 'warn').mockImplementation(() => {}); vi.spyOn(console, 'log').mockImplementation(() => {});
   await parkToLimit(broken);
   const atLimit = memoryRevocationStats.errorRetries;
-  await clock(60 * 60_000);
-  // precondition is the state only the owner can now end: retries stopped for good (base 435d038d9c never stops, so it is RED here)
+  await clock(9 * 60_000);
+  // precondition: parked past the three resets, its next reset 10 min out (1.0.22 revokehealth: doubling, never +Infinity); the Forget comes first
   expect(memoryRevocationStats.errorRetries - atLimit).toBe(0);
-  vi.useRealTimers(); // the limit is reached; the rest runs on the real clock (no deadline of the runner is armed: parkResetAt is infinite)
+  vi.useRealTimers(); // the rest runs on the real clock, which is behind the faked one: the park's own 10-minute deadline does not fire
   // the storage heals (a fresh data directory, as RESET: the cut log spoiled the file); the server connection is what the Forget hands over
   broken.close(); opened.splice(opened.indexOf(broken), 1);
-  closeDatabase(); await stopSearchIndex(); await stopWalMaintenance();
+  closeDatabase(); await stopWalMaintenance();
   removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true });
   const roster = { bots: [{ id: 'a', threadId: 'thread-a' }], groups: [] };
   reconcileMemoryRoster(roster);
@@ -277,7 +281,7 @@ it('W-SHM-RELEASE once SQLite deletes messages.db-shm (its last connection close
   const old = statSync(shm, { bigint: true }).ino; // the sidecar inode this connection and the collector read
   if (LINUX) expect(descriptorsOn(shm, old)).toBeGreaterThan(0); // precondition: the sidecar is open (SQLite's own mapping, the collector's read)
   // the real close path: the server connection, the search index and the checkpointer
-  closeDatabase(); await stopSearchIndex(); await stopWalMaintenance();
+  closeDatabase(); await stopWalMaintenance();
   // with no connection left the sidecar may go (SQLite's last read-write close deletes it; a read-only one closing last does not): the
   // fixture does what that close does, so the old inode is gone at the path on every run
   if (LINUX) expect(descriptorsOn(shm.slice(0, -4), statSync(shm.slice(0, -4), { bigint: true }).ino)).toBe(0); // precondition: no connection of this process is left on the database

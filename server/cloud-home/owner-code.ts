@@ -12,6 +12,7 @@ import type { CloudDevice, CloudSessions } from "../cloud-sessions.ts";
 import type { CloudOwnerAct, OwnerActTokenInput } from "../cloud-request-auth.ts";
 import { verifiedOwnerActProof, type ControlPlanePublicJwk } from "./b1b-identity.ts";
 import { cloudHomeCopy } from "./copy.ts";
+import { isReadOnly } from "../read-only-state.ts";
 import type { CpResult } from "./cp-client.ts";
 import type { OwnerEvents } from "./owner-events.ts";
 
@@ -118,7 +119,12 @@ export function createOwnerCode(deps: OwnerCodeDeps): OwnerCodeService {
       }
       try { deps.events?.record("code_used"); } catch { /* an event never blocks the owner's own act */ }
       return true;
-    } catch { console.warn(cloudHomeCopy.ownerCodeProofRefused, cause); return false; }
+    } catch (error) {
+      // A read-only (full-disk) start cannot spend the proof: the write refusal goes to the request's own catch, which answers in the owner's disk words
+      // (cloud-request-auth.ts), never "enter the code" again (MAIN-RULING 2026-12-06T19:59:10Z class).
+      if (isReadOnly() && (Number((error as {errcode?:unknown}|null)?.errcode) & 0xff) === 8) throw error;
+      console.warn(cloudHomeCopy.ownerCodeProofRefused, cause); return false;
+    }
   };
   const send = async (device: CloudDevice, accessHash: string, input: unknown): Promise<OwnerCodeAnswer> => {
     const retry = limited(`send:${device.id}`);

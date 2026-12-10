@@ -11,7 +11,10 @@ export const PHONE_JOBS_ENGINES: Readonly<Record<string, PhoneJobsEngineStatus>>
   grokAgent: { mounts: true, where: ACP + " via acp/grok.ts" },
   claudeAgent: { mounts: true, where: "server/drivers/claude.ts mcpServers.phoneJobs" },
   codex: { mounts: true, where: "server/drivers/codex.ts mount(\"phoneJobs\")" },
-  piAgent: { mounts: true, where: "server/drivers/pi.ts buildMcpServers" },
+  piAgent: {
+    mounts: false,
+    why: "pi.ts declares consumingMcp: false (MAIN RULING 2026-11-17T07:33Z R4), so harness/consuming-mcp-policy.ts withholds agentsMcp and Pi refuses an explicit mount",
+  },
   opencodeGo: { mounts: true, where: ACP + " via acp/opencode-go.ts" },
   geminiAgent: { mounts: true, where: ACP + " via acp/gemini.ts" },
   qwenAgent: { mounts: true, where: ACP + " via acp/qwen.ts" },

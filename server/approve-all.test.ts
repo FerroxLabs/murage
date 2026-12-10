@@ -13,7 +13,7 @@ import { describe, expect, it, vi } from "vitest";
 import { APPROVE_ALL_THREAD, approvalBatchDigest, approvalBatchDigestInput, approvalDigestInput } from "../shared/approval-digest.ts";
 import { REASON_FOLD, foldScopes } from "../shared/fold-scopes.ts";
 import { FreshAuthGate, approvalBatchDigestSync } from "./approval-fresh-auth.ts";
-import { APPROVE_ALL_BATCH_TTL_MS, APPROVE_ALL_CAP, ApproveAllBatches, BULK_REASON, BULK_SPECIAL_KINDS, CaptureResponse, bulkEligibility, bulkSpecialRefusal, type BulkSpecialKind, type BulkSpecialProbes } from "./approve-all.ts";
+import { ApproveAllBatches, BULK_REASON, BULK_SPECIAL_KINDS, CaptureResponse, bulkEligibility, bulkSpecialRefusal, type BulkSpecialKind, type BulkSpecialProbes } from "./approve-all.ts";
 import { Store } from "./store.ts";
 import * as decision from "./decision/index.ts";
 import { ProducerApprovalQueue } from "./narrow-denials.ts";
@@ -43,6 +43,14 @@ describe("bulkEligibility: a positive allowlist, fail closed", () => {
 
   it("an ordinary card in the owner's own turn qualifies", () => {
     expect(bulkEligibility(ordinary(), RID)).toEqual({ ok: true });
+  });
+
+  it("c25: the owner's own channel message is the owner's own unattended work; every other unattended card stays out", () => {
+    expect(bulkEligibility(ordinary({}, { unattended: true, origin: "owner-channel" }), RID)).toEqual({ ok: true });
+    // a webhook run reads `routine`; an unproven or someone else's turn reads `other`; the card's own mark is not the trigger
+    for (const origin of ["routine", "owner", "other", undefined]) expect(bulkEligibility(ordinary({}, { unattended: true, origin }), RID), String(origin)).toEqual({ ok: false, reasonKey: "unattended" });
+    expect(bulkEligibility(ordinary({ unattended: true }, { unattended: true, origin: "owner-channel" }), RID)).toEqual({ ok: false, reasonKey: "unattended" });
+    expect(bulkEligibility(ordinary({}, { unattended: true, origin: "owner-channel", reason: "unattended-block" }), RID)).toEqual({ ok: false, reasonKey: "unattended" });
   });
 
   it("every verdict source has an explicit answer, and only no-grant and an attended routine step may qualify", () => {
@@ -84,6 +92,7 @@ describe("bulkEligibility: a positive allowlist, fail closed", () => {
     ["needs-look", { emailTrustOffer: {} }, {}],
     ["needs-look", { limitOffer: {} }, {}],
     ["needs-look", { browserSetup: {} }, {}],
+    ["needs-look", { libraryAdd: {} }, {}],
     ["delete", { browserCardKind: "delete" }, {}],
     ["message", { browserCardKind: "newRecipient" }, {}],
     ["not-approval", { questions: [{ question: "?" }] }, {}],
@@ -125,25 +134,21 @@ describe("bulkEligibility: a positive allowlist, fail closed", () => {
 
 describe("ApproveAllBatches: the frozen list", () => {
   const cards = (n: number) => Array.from({ length: n }, (_, i) => ({ threadId: "t1", requestId: `r${i}`, digest: "d".repeat(64) }));
-  it("is bound to its surface, capped, a subset with no repeats, and used once", () => {
-    let now = 1_000;
-    const batches = new ApproveAllBatches({ now: () => now });
+  it("is bound to its surface, holds every card it was given (c25: no cap), a subset with no repeats, and used once", () => {
+    const batches = new ApproveAllBatches();
     const batch = batches.create("app:dev-1", "dev-1", cards(30));
     expect(batch.batchId).toMatch(/^aab-[0-9a-f]{32}$/);
-    expect(batch.cards).toHaveLength(APPROVE_ALL_CAP);
+    expect(batch.cards).toHaveLength(30);
     expect(batches.open(batch.batchId, "desktop", ["r0"])).toEqual({ ok: false, code: "batch_unknown" });
     expect(batches.open(batch.batchId, "app:dev-2", ["r0"])).toEqual({ ok: false, code: "batch_unknown" });
     expect(batches.open(batch.batchId, "app:dev-1", ["r0", "r0"])).toEqual({ ok: false, code: "bad_selection" });
-    expect(batches.open(batch.batchId, "app:dev-1", ["r26"])).toEqual({ ok: false, code: "bad_selection" });
+    expect(batches.open(batch.batchId, "app:dev-1", ["r30"])).toEqual({ ok: false, code: "bad_selection" });
     expect(batches.open(batch.batchId, "app:dev-1", [])).toEqual({ ok: false, code: "bad_selection" });
     expect(batches.open(batch.batchId, "app:dev-1", "r0")).toEqual({ ok: false, code: "bad_selection" });
     const ok = batches.open(batch.batchId, "app:dev-1", ["r3", "r1"]);
     expect(ok.ok && ok.ticked.map((c) => c.requestId)).toEqual(["r1", "r3"]);
     batches.burn(batch.batchId);
     expect(batches.open(batch.batchId, "app:dev-1", ["r1"])).toEqual({ ok: false, code: "batch_used" });
-    const late = batches.create("desktop", null, cards(2));
-    now += APPROVE_ALL_BATCH_TTL_MS;
-    expect(batches.open(late.batchId, "desktop", ["r0"])).toEqual({ ok: false, code: "batch_unknown" });
     expect(batches.open("not-a-batch", "desktop", ["r0"])).toEqual({ ok: false, code: "batch_unknown" });
   });
 });
@@ -216,7 +221,8 @@ describe("source: one responder, refusals before every resolver", () => {
     // the live card is re-read and re-judged before any branch, and fresh auth in bulk does not await
     expect(respond.indexOf("bulkEligibility(cardByRequest(threadId, requestId)?.card, requestId)")).toBeLessThan(respond.indexOf("taskGrantRefusal("));
     expect(respond).toContain("bulk ? freshAuthRefusalBulk(");
-    expect(respond).toContain("{ batch: { batchId: bulk.batchId, batchSize: bulk.batchSize } }");
+    // CHIEF-TRIAGE-1023: the batch option now also carries the live door check of a triage apply (stillVisible)
+    expect(respond).toContain("{ batch: { batchId: bulk.batchId, batchSize: bulk.batchSize }, stillVisible: bulk.stillVisible }");
   });
 
   it("the second fence runs in bulk right after the live re-read, before any resolver, attempt record or await", () => {
@@ -362,20 +368,20 @@ describe("source: one responder, refusals before every resolver", () => {
     expect(index).toContain("...(permission ? { origin: approveAllTurnOrigin(event.threadId) } : {}),");
     expect(index).not.toContain("origin: fullAccessTurnOrigin(event.threadId)");
     const fn = between("function approveAllTurnOrigin(", "\n}\n");
-    expect(fn).toContain('if (origin !== "owner") return origin;');
-    expect(fn).toContain('return internalTurnOwners.get(threadId)?.ownerTyped === true ? "owner" : "other";');
+    expect(fn).toContain("if (origin !== 'owner') return origin;");
+    expect(fn).toContain("return internalTurnOwners.get(threadId)?.ownerTyped === true ? 'owner' : 'other';");
     const typed = between("const ownerTyped = ", ";\n");
     for (const part of ["directOwnerAudience", "isOwnerOrigin(opts?.origin)", "!routineOrigin", "opts?.automationSource === undefined", "opts?.automation === undefined",
       "!opts?.unattended", "!opts?.via", "!commsDepth", "!opts?.delegationRun", "!opts?.cardContinuation", "!opts?.askerWake", "!opts?.projectCardRun",
       "!opts?.sharedWorkRun", "!opts?.queuedDrain", "!opts?.memoryRedispatch", "opts?.memorySkillSource === undefined"]) expect(typed, part).toContain(part);
-    expect(index).toContain("beginInternalTurn(bot.id, threadId, dispatchClaimId, commsDepth, skillAuthoring, eventId, requestCoordination, memoryNotOwner, directOwnerAudience, ownerTyped);");
+    expect(index).toContain("beginInternalTurn(dispatchProvenance, bot.id, threadId, dispatchClaimId, commsDepth, skillAuthoring, eventId, requestCoordination, memoryNotOwner, directOwnerAudience, ownerTyped);");
     // the bot-to-bot ask starts its turn with a comms depth and an ask automation, so it can never be ownerTyped
     const ask = between('automation:{kind:"ask"},', "onDispatchError");
     expect(index).toContain("commsDepth: depth + 1,\n      automation:{kind:\"ask\"},");
     expect(ask).toContain("peerRoutineTurnOptions(");
     // every other internal turn begin leaves ownerTyped false
     expect([...index.matchAll(/beginInternalTurn\(/g)].length).toBe(3);
-    expect(index).toContain("beginInternalTurn(bot.id, threadId, internalGeneration, hop, skillAuthoring, undefined, undefined, !roomOwnerAudience, roomOwnerAudience);");
+    expect(index).toContain("beginInternalTurn(roomProvenance, bot.id, threadId, internalGeneration, hop, skillAuthoring, undefined, undefined, !roomOwnerAudience, roomOwnerAudience);");
   });
 
   // MAIN RULING 1115-SOURCE-PINS-GROK A2: exercise the source authority function independently of its spelling.

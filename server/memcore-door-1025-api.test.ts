@@ -1,0 +1,3352 @@
+// Copyright 2026 Ferrox Labs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// q1025-memcore: the bot's memory tools on the 1.0.25 core, through the shipped HTTP tool route of a started server (server/index.ts
+// requiredKind "memory" -> memory/http-authority.ts -> memory/routes.ts memoryAgentRoute -> memcore/door.ts), with the turn's own memory
+// credential. The switch MURAGE_MEMCORE=1 is on for this server. Each owner line runs one turn; the engine makes the calls the plan file
+// lists and writes down what the route answered. Owners: this witness, server/memcore/door.ts and the hook in routes.ts = q1025-memcore.
+// No command text is executed.
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { createHash } from 'node:crypto';
+import { join } from 'node:path';
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest';
+import { launchVerificationServer, type VerificationServer } from '../scripts/control-murage.ts';
+import { raiseLevel } from './testing/raise-level.ts';
+import { DatabaseSync } from './testing/sqlite-metered.ts';
+import { unmatchedClaims } from '../shared/chat-engine-notes.ts';
+import { installationRecoveryCommand } from './installation-recovery-command.ts';
+
+let fixture: VerificationServer;
+let headers: Record<string, string>;
+async function api(method: string, path: string, body?: unknown) {
+  const response = await fetch(fixture.info.url + path, {
+    method, headers: { ...headers, 'content-type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  return { status: response.status, body: await response.json() as any };
+}
+type Call = { status: number; result: any };
+const resultsPath = () => join(fixture.info.dataDir, 'memcore-door-results.jsonl');
+const results = (): Array<{ calls: Call[]; error?: string; prompt?: string; resumed?: boolean }> =>
+  existsSync(resultsPath()) ? readFileSync(resultsPath(), 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)) : [];
+/** Every byte of the core's file and its log, as the server left them. */
+const coreBytes = () => ['memcore.db', 'memcore.db-wal'].map(name => join(fixture.info.dataDir, name))
+  .filter(file => existsSync(file)).map(file => readFileSync(file).toString('latin1')).join('\n');
+
+beforeAll(async () => {
+  const anchor = 'emit({ type: "item.completed", itemType: "assistant_text", origin: "engine", text: "Hello from late", threadId: turn.threadId, turnId });';
+  const replacement = `void (async () => {
+    const env = turn.integrations?.memory?.env;
+    const plan = JSON.parse(saveFs.readFileSync(savePath.join(process.env.MURAGE_DATA_DIR, 'memcore-door-plan.json'), 'utf8'));
+    // r14: a turn with memory not active has no mount; only a plan that calls the mount needs one (W-FORGET-RACE-ROOM-OFF says nothing to memory)
+    if (!env && plan.some(step => step.route || step.mount || step.mail)) throw Error('fixture memory mount missing');
+    const calls = [];
+    for (const step of plan) { if (step.say || step.hold || step.then || step.holdAfter || step.image) continue; if (step.mount) { calls.push({ status: 0, result: { memcore: env.MURAGE_MEMCORE ?? null, forget: env.MURAGE_MEMORY_FORGET ?? null, proxy: (turn.integrations.memory.args ?? []).some(arg => String(arg).includes('memory-proxy')) } }); continue; } if (step.mail) { const mailed = await fetch(new URL('/api/internal/email/' + step.mail, env.MURAGE_HARNESS_URL), { method: 'POST', headers: {'content-type':'application/json', authorization:'Bearer ' + saveSecret('MURAGE_COMMS_TOKEN', turn.integrations?.agents?.env ?? {})}, body: JSON.stringify(step.body) }); calls.push({ status: mailed.status, result: await mailed.json().catch(() => null) }); continue; } if (step.agents) { const asked = await fetch(new URL(step.agents, env.MURAGE_HARNESS_URL), { method: 'POST', headers: {'content-type':'application/json', authorization:'Bearer ' + saveSecret('MURAGE_COMMS_TOKEN', turn.integrations?.agents?.env ?? {})}, body: JSON.stringify(step.body) }); calls.push({ status: asked.status, result: await asked.json().catch(() => null) }); continue; }
+      const response = await fetch(new URL(step.route, env.MURAGE_HARNESS_URL), { method: 'POST', headers: {'content-type':'application/json', authorization:'Bearer ' + saveSecret('MURAGE_MEMORY_TOKEN', env)}, body: JSON.stringify(step.body) });
+      calls.push({ status: response.status, result: await response.json().catch(() => null) });
+    }
+    saveFs.appendFileSync(savePath.join(process.env.MURAGE_DATA_DIR, 'memcore-door-results.jsonl'), JSON.stringify({calls, prompt: String(turn.text ?? ''), resumed: !turn.sessionReset && typeof turn.resumeCursor === 'string'}) + '\\n');
+    // a plan step { image: <base64> } is a picture the engine made in this turn (the server saves it and puts it on the turn's reply as an attachment)
+    { const image = plan.find(step => step.image); if (image) emit({type:'item.completed',itemType:'assistant_image',origin:'engine',data:image.image,threadId:turn.threadId,turnId}); }
+    emit({type:'item.completed',itemType:'assistant_text',origin:'engine',text:plan.find(step => step.say)?.say ?? 'done',threadId:turn.threadId,turnId});
+    // a plan step { hold: <file> } keeps the turn open after its reply is written, until the row creates that file (the reply's final patch comes after)
+    { const hold = plan.find(step => step.hold); if (hold) while (!saveFs.existsSync(savePath.join(process.env.MURAGE_DATA_DIR, hold.hold))) await new Promise(resolve => setTimeout(resolve, 50)); }
+    // a plan step { then: <text> } is a second reply piece of the same turn, said after the hold; r16: { holdAfter: <file> } then keeps the turn open until the row creates that file
+    // r38: a turn interrupted during the hold says nothing more (this engine proves its close with FAKE_LATE_STOP_PROOF; S4-SETTINGS)
+    { const then = plan.find(step => step.then); if (then && !entry.interrupted) emit({type:'item.completed',itemType:'assistant_text',origin:'engine',text:then.then,threadId:turn.threadId,turnId}); const after = plan.find(step => step.holdAfter); if (after) while (!saveFs.existsSync(savePath.join(process.env.MURAGE_DATA_DIR, after.holdAfter))) await new Promise(resolve => setTimeout(resolve, 50)); }
+    // r52 (MAIN-RULING :14626, S4-SETTINGS-NOPROOF/S6-STEER-OPEN): a held turn that was stopped wakes after the next turn of its chat took
+    // the slot, so it drops only its own entry (by thread it dropped the next turn's, which then never answered: W-NEXT-AFTER-HOLD)
+    if (active.get(turn.threadId) === entry) active.delete(turn.threadId);
+    emit({type:'turn.completed',ok:true,threadId:turn.threadId,turnId});
+  })().catch(error => { saveFs.appendFileSync(savePath.join(process.env.MURAGE_DATA_DIR, 'memcore-door-results.jsonl'),JSON.stringify({calls:[],error:String(error)}) + '\\n'); }); return;`;
+  fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
+    // the cutover switch, set in the server process before it serves (the launcher hands a fixed environment to its child)
+    // (r23: off at a start after a row writes memcore-switch-off in the data folder, W5-LATE-CRASH-OFF)
+    process.env.MURAGE_MEMCORE = (await import('node:fs')).existsSync((await import('node:path')).join(process.env.MURAGE_DATA_DIR, 'memcore-switch-off')) ? '' : '1'; ${FENCE_WATCH_FIXTURE} ${MAIL_FIXTURE} ${FLUX_FIXTURE} ${LOSS_FIXTURE} ${START_FIXTURE}
+    const fs = await import('node:fs'); const path = await import('node:path');
+    // r45 (QUESTION :15037): while the data folder holds clock-ahead, the server's clock runs that many ms ahead; removing it sets the clock
+    // back (W-FORGET-CLOCK-BACK). No file: the real clock.
+    { const realNow = Date.now.bind(Date), ahead = path.join(process.env.MURAGE_DATA_DIR, 'clock-ahead'); let skew = 0;
+      setInterval(() => { try { skew = fs.existsSync(ahead) ? Number(fs.readFileSync(ahead, 'utf8')) || 0 : 0; } catch { skew = 0; } }, 20).unref();
+      Date.now = () => realNow() + skew; }
+    // (IF NOT EXISTS / OR IGNORE: W7B-RESTART starts this server a second time on the same data folder, where the table and the note are already there)
+    // The core's file as a build before the call-time column made it (the notes table of f18bb70643, one note in it), put there before the
+    // server opens it. Every row of this file then runs on a file that got the column at the open (memcore/index.ts constructor); GUARD-OLD-FILE reads what that left.
+    // (q1026-memint r52, DESIGN-MEMINT-SWITCHOFF-1026 G1) planted only at a switch-on start: a switch-off start after a step back has no core file
+    if (process.env.MURAGE_MEMCORE === '1') { const planted = await import('node:sqlite'); const dir = process.env.MURAGE_DATA_DIR; fs.mkdirSync(dir, { recursive: true });
+      const old = new planted.DatabaseSync(path.join(dir, 'memcore.db'));
+      old.exec("CREATE TABLE IF NOT EXISTS notes(seq INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT NOT NULL UNIQUE,bot TEXT NOT NULL,place TEXT NOT NULL,text TEXT NOT NULL,at INTEGER NOT NULL,pinned INTEGER NOT NULL DEFAULT 1,archived INTEGER NOT NULL DEFAULT 0,replaces TEXT,kind TEXT NOT NULL DEFAULT 'note',record TEXT,idem TEXT)");
+      old.exec("INSERT OR IGNORE INTO notes(id,bot,place,text,at) VALUES('n_0ldf11e00001','door-old-bot','bot:door-old-bot','The fixture keeps gamboge thimbles.',1)"); old.close(); }
+    const {registerHooks} = await import('node:module');
+    registerHooks({load(url, context, next) {
+      if (!url.split('?')[0].endsWith('/fake-late-terminal-driver.ts')) return next(url,context);
+      let source = "import * as saveFs from 'node:fs'; import * as savePath from 'node:path'; import {turnSecret as saveSecret} from '../turn-credential.ts'; const saveRefused = new Set();\\n" + fs.readFileSync(new URL(url.split('?')[0]),'utf8'); if (source.split("watchAsk(turn.threadId, turnId);\\n            if (sessionGate && !existsSync(sessionGate)) {").length !== 2) throw Error('fake engine gate anchor changed'); if (source.split("turn.attemptSettled?.(attempt);").length !== 2) throw Error('fake engine launch anchor changed'); source = source.replace("turn.attemptSettled?.(attempt);", "if (input.environment.FAKE_LATE_OPEN_LAUNCH !== '1') turn.attemptSettled?.(attempt);"); { const second = "              beforeHandback(() => {\\n                fencedSubmit(turn, () => {\\n                  if (dump)"; if (source.split(second).length !== 2) throw Error('fake engine prompt fence anchor changed'); source = source.replace(second, "              (input.environment.FAKE_LATE_NO_RELAY === '1' ? (write) => { try { write(); } catch (error) { if (input.environment.FAKE_LATE_NO_RELAY_SETTLE !== '1') { sources.delete(turnId); throw error; } saveRefused.add(turnId); } } : beforeHandback)(() => {\\n                fencedSubmit(turn, () => {\\n                  if (dump)"); } { const reply = '            setTimeout(() => {\\n              if (entry.interrupted || active.get(turn.threadId) !== entry) return;\\n'; if (source.split(reply).length !== 2) throw Error('fake engine reply anchor changed'); source = source.replace(reply, reply + '              if (saveRefused.has(turnId)) { active.delete(turn.threadId); emit({ type: "turn.completed", ok: false, stopReason: "submission_refused", threadId: turn.threadId, turnId }); return; }\\n'); } source = source.replace("watchAsk(turn.threadId, turnId);\\n            if (sessionGate && !existsSync(sessionGate)) {", "watchAsk(turn.threadId, turnId);\\n            if (sessionGate && !existsSync(sessionGate) && String(turn.text ?? '').includes('Held door turn')) {"); // the session gate holds only a turn whose line says so: the turn waits inside sendTurn, before its write
+      // the copy loaded as ?seen runs under an engine kind Murage sees in full, so its turns start with no outside mark (FAKE_LATE_NO_RELAY, patched above: the Antigravity no-relay order, the prompt goes out through fencedSubmit with NO second beforeSubmit)
+      if (url.endsWith('?seen')) { if (!source.includes('export const LATE_TERMINAL_DRIVER_KIND = "fakeLateTerminal";')) throw Error('fake engine kind anchor changed'); source = source.replace('export const LATE_TERMINAL_DRIVER_KIND = "fakeLateTerminal";', 'export const LATE_TERMINAL_DRIVER_KIND = "droidAgent";'); }
+      if (!source.includes(${JSON.stringify(anchor)})) throw Error('fake engine fixture anchor changed');
+      return {format:'module-typescript',shortCircuit:true,source:source.replaceAll(${JSON.stringify(anchor)},${JSON.stringify(replacement)})};
+    }});
+    // r19 (Astra :12081): the thread tools' last await (index.ts host.yield, one setImmediate) waits while the row's file thread-yield-hold is
+    // there, so the row can change the memory mode inside it. The file holds how many yields still pass first; nothing else of the route changes.
+    globalThis.doorThreadYield = async () => { const hold = path.join(process.env.MURAGE_DATA_DIR, 'thread-yield-hold');
+      if (fs.existsSync(hold)) { const skip = Number(fs.readFileSync(hold, 'utf8')) || 0;
+        if (skip > 0) fs.writeFileSync(hold, String(skip - 1)); else { fs.writeFileSync(hold + '.waiting', '1'); while (fs.existsSync(hold)) await new Promise(resolve => setTimeout(resolve, 20)); } }
+      await new Promise(resolve => setImmediate(resolve)); };
+    registerHooks({load(url, context, next) { const result = next(url, context); if (!url.split('?')[0].endsWith('/server/index.ts')) return result;
+      const yieldNeedle = 'yield:()=>new Promise<void>(resolve=>setImmediate(resolve)),'; const source = String(result.source);
+      if (source.split(yieldNeedle).length !== 2) throw Error('thread recall yield anchor changed');
+      return {...result, source: source.replace(yieldNeedle, 'yield:()=>globalThis.doorThreadYield(),')}; }});
+    const {BUILT_IN_DRIVERS} = await import(${JSON.stringify(new URL('./drivers/builtIn.ts', import.meta.url).href)});
+    const {makeLateTerminalDriver} = await import(${JSON.stringify(new URL('./testing/fake-late-terminal-driver.ts', import.meta.url).href)});
+    BUILT_IN_DRIVERS.push(makeLateTerminalDriver());
+    const seen = await import(${JSON.stringify(new URL('./testing/fake-late-terminal-driver.ts', import.meta.url).href + '?seen')});
+    BUILT_IN_DRIVERS.splice(BUILT_IN_DRIVERS.findIndex(driver => driver.driverKind === 'droidAgent'), 1, seen.makeLateTerminalDriver());
+    const file = path.join(process.env.MURAGE_DATA_DIR,'config.json');
+    const cfg = JSON.parse(fs.readFileSync(file,'utf8'));
+    cfg.instances.memcoredoor = {driver:'fakeLateTerminal',environment:{FAKE_LATE_MEMORY_MCP:'1'}}; cfg.flux = {apiKey:['sk','flux','fixture','only'].join('-')};
+    // r36: memcoreseen's engine proves its close on Stop (a words forget stops the asking turn and needs that proof, rev 5d step 1);
+    // memcoreseennoproof is the same engine with no proof (a legacy driver, contracts.ts stopCloseConfirmed undefined): S4-NOPROOF
+    cfg.instances.memcoreseen = {driver:'droidAgent',environment:{FAKE_LATE_MEMORY_MCP:'1',FAKE_LATE_STOP_PROOF:'1'}};
+    cfg.instances.memcoreseennoproof = {driver:'droidAgent',environment:{FAKE_LATE_MEMORY_MCP:'1'}};
+    // r52 W-NEXT-AFTER-HOLD: the same no-proof engine, its reply 3 s after it takes a turn (the window the stopped held turn's wake fell in)
+    cfg.instances.memcoreslownoproof = {driver:'droidAgent',environment:{FAKE_LATE_MEMORY_MCP:'1',FAKE_LATE_REPLY_DELAY_MS:'3000'}};
+    // r37: the same proving engine whose Stop waits on a file (FAKE_LATE_TERMINAL_GATE): a forget is held at its Stop step (S6-REPLY)
+    cfg.instances.memcoreseenterm = {driver:'droidAgent',environment:{FAKE_LATE_MEMORY_MCP:'1',FAKE_LATE_STOP_PROOF:'1',FAKE_LATE_TERMINAL_GATE:path.join(process.env.MURAGE_DATA_DIR,'memcoreseenterm-term')}};
+    // r38: the same engine taking a line into its running turn (FAKE_LATE_STEER; each steer is a line of the dump) (S6-STEER)
+    cfg.instances.memcoreseensteer = {driver:'droidAgent',environment:{FAKE_LATE_MEMORY_MCP:'1',FAKE_LATE_STOP_PROOF:'1',FAKE_LATE_STEER:'1',FAKE_LATE_DUMP:path.join(process.env.MURAGE_DATA_DIR,'memcoreseensteer-dump.jsonl'),FAKE_LATE_TERMINAL_GATE:path.join(process.env.MURAGE_DATA_DIR,'memcoreseenterm-term')}};
+    // r39: the same steering engine that also keeps its session (a steer is only taken into a turn whose session holds): S6-STEER-OPEN
+    cfg.instances.memcoresteerkept = {driver:'droidAgent',environment:{FAKE_LATE_MEMORY_MCP:'1',FAKE_LATE_STOP_PROOF:'1',FAKE_LATE_STEER:'1',FAKE_LATE_PLAIN_SESSION:'1',FAKE_LATE_DUMP:path.join(process.env.MURAGE_DATA_DIR,'memcoresteerkept-dump.jsonl'),FAKE_LATE_TERMINAL_GATE:path.join(process.env.MURAGE_DATA_DIR,'memcoreseenterm-term')}};
+    // an engine that keeps its session: it reports one, and its next turn in the chat resumes it (the fixture writes down whether it was told to resume)
+    cfg.instances.memcorekept = {driver:'droidAgent',environment:{FAKE_LATE_MEMORY_MCP:'1',FAKE_LATE_PLAIN_SESSION:'1'}}; for (const [name, fenced] of [['memcoregate', {FAKE_LATE_FENCED_WRITES:'1'}], ['memcoregateplain', {}], ['memcoregatetwo', {FAKE_LATE_TWO_FENCES:'1',FAKE_LATE_OPEN_LAUNCH:'1'}], ['memcoregatenorelay', {FAKE_LATE_TWO_FENCES:'1',FAKE_LATE_OPEN_LAUNCH:'1',FAKE_LATE_NO_RELAY:'1'}], ['memcoregatesettle', {FAKE_LATE_TWO_FENCES:'1',FAKE_LATE_OPEN_LAUNCH:'1',FAKE_LATE_NO_RELAY:'1',FAKE_LATE_NO_RELAY_SETTLE:'1',FAKE_LATE_TEARDOWN:'1'}]]) cfg.instances[name] = {driver:'droidAgent',environment:{FAKE_LATE_MEMORY_MCP:'1',FAKE_LATE_PLAIN_SESSION:'1',FAKE_LATE_SESSION_GATE:path.join(process.env.MURAGE_DATA_DIR,name + '-gate'),...fenced}};
+    // r50 W-R2-ONE-STOP: the proving engine whose send is held before it hands the turn id back (the run stays dispatching after a confirmed
+    // close, index.ts interruptDirectThread), each Stop it is asked for written down (FAKE_LATE_INTERRUPTS)
+    cfg.instances.memcorelinger = {driver:'droidAgent',environment:{FAKE_LATE_MEMORY_MCP:'1',FAKE_LATE_STOP_PROOF:'1',FAKE_LATE_HANDBACK:'1',FAKE_LATE_PRE_HANDBACK_GATE:path.join(process.env.MURAGE_DATA_DIR,'memcorelinger-gate'),FAKE_LATE_INTERRUPTS:path.join(process.env.MURAGE_DATA_DIR,'memcorelinger-interrupts')}};
+    cfg.instances.memcoreflux = {driver:'openai-compat',config:{url:'https://api.fluxrouter.ai/v1',key:cfg.flux.apiKey,model:'door-flux-1'}};
+    // r48 W-R1-KINDS: the two other drivers whose tools Murage runs itself, on the same fake address (the key is a fixture word, never sent out)
+    cfg.instances.memcoregrok = {driver:'grok',config:{url:'https://api.fluxrouter.ai/v1'},environment:{XAI_API_KEY:'door-fixture'}};
+    cfg.instances.memcoreminimax = {driver:'minimax',config:{url:'https://api.fluxrouter.ai/v1'},environment:{MINIMAX_API_KEY:'door-fixture'}};
+    fs.writeFileSync(file,JSON.stringify(cfg));
+  ` });
+  const proof = await (await fetch(fixture.info.url + '/api/desktop-secret')).json() as { secret: string };
+  headers = { 'x-murage-surface': 'desktop', 'x-murage-surface-secret': proof.secret };
+}, 120000);
+
+afterAll(async () => { await fixture?.close(); });
+
+const SAVE = '/api/internal/memory/save', SEARCH = '/api/internal/memory/search', FORGET = '/api/internal/memory/forget';
+// Every forget answer here also names 'legacy-copy' (q1025-memraw-migrate D-M8): the old layer is still live in this folder and its 1.0.24 copy in
+// messages.db holds records, evidence and source versions, so the purge the first forget made owed has not run (it runs at the next start).
+
+type Bot = { id: string; threadId: string };
+// the workspace holds 100 bots (index.ts MAX_WORKSPACE_BOTS): every row's bots go after it, also when the row fails before its own delete,
+// so a later row can still make its bots in the full file (toolsBot is the one bot a later row reuses)
+const madeInRow: string[] = [], madeInFile = new Set<string>(), raceRoomDeletesAfter: string[] = [];
+// DESIGN-FORGETFLUX-1026 section 6: a row that fails before removing its fault file (LOSS_FIXTURE) does not drop the answers of the rows after it
+afterEach(() => { for (const name of ['memcore-forget-lose', 'memcore-save-lose', 'memcore-forget-lose.watch']) rmSync(join(fixture.info.dataDir, name), { force: true }); });
+afterEach(async () => { for (const id of madeInRow.splice(0)) if (id !== toolsBot?.id) await api('DELETE', `/api/bots/${id}`).catch(() => undefined); }, 120000);
+async function make(name: string, level: 'no-limits' | 'ask' = 'no-limits', instanceId = 'memcoredoor'): Promise<Bot> {
+  const created = await api('POST', '/api/bots', { name, modelSelection: { instanceId, model: 'late-1' } });
+  expect(created.status).toBe(201);
+  madeInRow.push(created.body.bot.id); madeInFile.add(created.body.bot.id);
+  if (level === 'ask') return created.body.bot; // a new bot is below No limits (the row checks it)
+  expect((await raiseLevel(api, created.body.bot.id, { noLimits: true, acknowledgeNoLimits: true, autoReview: 'off', computer: 'off', browser: false, composio: false })).status).toBe(200);
+  return created.body.bot;
+}
+let turn = 0;
+/** One owner line in the bot's direct chat (or in a room); the engine makes these calls, in order, with the turn's own credential. */
+async function run(bot: Bot, plan: Array<{ route: string; body: unknown }>, roomId?: string, line?: string): Promise<Call[]> {
+  writeFileSync(join(fixture.info.dataDir, 'memcore-door-plan.json'), JSON.stringify(plan));
+  const before = results().length;
+  // with a room id the owner's line is said in that room, and the bot answers there
+  expect((roomId ? await api('POST', `/api/groups/${roomId}/messages`, { text: `Door turn ${++turn}.` }) : await api('POST', `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: line ?? `Door turn ${++turn}.` })).status).toBe(202);
+  await expect.poll(() => results().length, { timeout: 60000 }).toBe(before + 1);
+  expect(results()[before].error, 'the engine reached the tool route').toBeUndefined();
+  // whether the turn settled is part of each row's own assertion (`settled`), so a route that ends the turn fails the row, not this helper
+  const busy = async () => (await api('GET', '/api/bots')).body.bots.find((entry: any) => entry.id === bot.id)?.busy === true;
+  const until = Date.now() + 30000;
+  while (await busy() && Date.now() < until) await new Promise(resolve => setTimeout(resolve, 100));
+  unsettled += await busy() ? 1 : 0;
+  return results()[before].calls;
+}
+/** Turns of the running row that did not settle. */
+let unsettled = 0;
+beforeEach(() => { unsettled = 0; });
+const texts = (call: Call | undefined) => (call?.result?.hits ?? []).map((hit: any) => hit.text);
+/** When a save call was made, as the memory mount stamps it (drivers/memory-proxy.ts): each call of this file later than the one before. */
+let lastCalled = 0;
+const called = () => (lastCalled = Math.max(lastCalled + 1, Date.now()));
+const save = (text: string, idempotencyKey: string, replaces?: string) => ({ route: SAVE, body: { text, calledAt: called(), idempotencyKey, ...(replaces ? { replaces } : {}) } });
+const find = (query: string) => ({ route: SEARCH, body: { query } });
+
+// Every row carries its own positive control inside the one assertion, so a route that answers nothing fails it too.
+// r51 (ASTRA :14406 / :14332 item 2, carried :14134): W-TOOL-FORGET-ROOM runs FIRST in the file. Every row's afterEach deletes its bots and
+// each deletion starts a revoke walk; while one is active, the notes a room turn recalls read checking:pending, its retained fence refuses them
+// and the owner's room turn is rebuilt as the last resort, with no memory and so no memory mount (index.ts:27674 prepareRoomMemory, roomLastResort).
+// After the earlier rows the control column then read offers[0]=false; the walks did not settle within 60 s, so a wait cannot replace the order.
+// walks: no revoke walk is active when the room line is posted, so a reorder fails at that column, not at the control.
+/** Revoke walks not finished yet (memory_revoke_jobs), read from the server's own database. */
+const activeWalks = () => { const db = new DatabaseSync(join(fixture.info.dataDir, 'messages.db'), { readOnly: true });
+  try { return Number((db.prepare("SELECT count(*) AS n FROM memory_revoke_jobs WHERE state IN ('active','seeding')").get() as { n: number }).n); } finally { db.close(); } };
+it('W-TOOL-FORGET-ROOM a room turn is not offered memory_forget, and a call for it removes nothing: the owner-only note is still found by the owner', async () => {
+  const bot = await make('Door fixture tool forget room', 'no-limits', 'memcoreflux');
+  // its delete waits for W-FORGET-RACE-ROOM, the next row, so no revoke walk is active at that row's setup (it deletes this bot after itself)
+  madeInRow.splice(madeInRow.indexOf(bot.id), 1); raceRoomDeletesAfter.push(bot.id);
+  const room = (await api('POST', '/api/groups', { name: 'Door tool room', memberIds: [bot.id], setup: { bulletin: '', defaultResponder: { kind: 'member', botId: bot.id } } })).body.group as { id: string };
+  const saved = await fluxSave(bot, 'russet bellows', 'door-tool-room');
+  let walks = -1;
+  const forgot = await toolTurn(bot, askTool('memory_forget', { noteIds: [saved?.result?.noteId ?? 'none'] }), async () => { walks = activeWalks(); return (await api('POST', `/api/groups/${room.id}/messages`, { text: `Door turn ${++turn}.` })).status; });
+  expect({ unsettled, walks, saved: saved?.status, sent: forgot.sent, offers: offers(forgot.requests), asked: forgot.requests[0]?.asked?.endsWith('memory_forget'), removed: (answered(forgot.requests) as any)?.notes, after: await fluxFind(bot, 'russet bellows'), inFile: coreBytes().includes('russet bellows') })
+    .toEqual({ unsettled: 0, walks: 0, saved: 200, sent: 202, offers: [true, false], asked: true, removed: undefined, after: ['The fixture keeps russet bellows.'], inFile: true });
+}, 300000);
+
+// r15 q1026-int (ASTRA r14 pass 1 High at the old :2209): W-FORGET-RACE-ROOM runs SECOND, before any row deletes a bot, for the reason above.
+// Its setup needs a resumed kept room session; with memory on, a room line recalls the bot's note, and while revoke walks are active the
+// line is rebuilt fresh, so after the earlier rows (195 walks still active, none settling) held read false in every full-file run. The
+// -OFF rows take the memory-off path (no recall) and stay in place. walks: 0 here, so a reorder fails at that column, not at held. W-TOOL-FORGET-ROOM's
+// bot is deleted after this row, not before it: its delete started one walk still active here in 1 of 4 final full-file runs (ev dxFinal2).
+it('W-FORGET-RACE-ROOM a note forgotten while a resumed room turn waits to be written: the held room line is never sent on the kept session', async () => {
+  madeInRow.push(...raceRoomDeletesAfter.splice(0)); // W-TOOL-FORGET-ROOM's bot goes in this row's afterEach
+  expect(await raceRoom('active', 'umber gimbals'))
+    .toEqual({ unsettled: 0, walks: 0, posts: [202], forgot: 200, set: [], held: true, raced: [false] });
+}, 300000);
+
+it('W-SAVE-FIND a note the bot saves lands in its own direct place and is found by its words in a later turn', async () => {
+  const bot = await make('Door fixture save');
+  const [saved] = await run(bot, [save('The fixture keeps teal lanterns.', 'door-save')]);
+  const [found] = await run(bot, [find('teal lanterns')]);
+  expect({ unsettled, save: saved?.status, place: saved?.result?.place, saved: saved?.result?.saved, find: found?.status, texts: texts(found) })
+    .toEqual({ unsettled: 0, save: 200, place: `direct:${bot.id}`, saved: true, find: 200, texts: ['The fixture keeps teal lanterns.'] });
+}, 240000);
+
+// q1026-sinkclass (MAIN-RULING :16227): door.ts masks a secret in the saved words before anything is stored (sink S13).
+it('W-SAVE-SECRET a secret in the words the bot saves is masked in the save reply, in a later find and in every byte of the core file', async () => {
+  const bot = await make('Door fixture secret');
+  const value = 'sk-' + 'w'.repeat(32);
+  const [saved] = await run(bot, [save(`The fixture copper gate key is ${value} today.`, 'door-secret')]);
+  const [found] = await run(bot, [find('copper gate')]);
+  expect({ unsettled, save: saved?.status, saved: saved?.result?.saved, find: found?.status, texts: texts(found), core: coreBytes().includes(value), reply: JSON.stringify([saved, found]).includes(value) })
+    .toEqual({ unsettled: 0, save: 200, saved: true, find: 200, texts: [`The fixture copper gate key is «redacted ${value.length} chars» today.`], core: false, reply: false });
+}, 240000);
+
+it("W-PLACE another bot of the same owner reads nothing of this bot's place", async () => {
+  const one = await make('Door fixture place one'), two = await make('Door fixture place two');
+  await run(one, [save('The fixture keeps coral anchors.', 'door-place')]);
+  const [own] = await run(one, [find('coral anchors')]);
+  const [other] = await run(two, [find('coral anchors')]);
+  expect({ unsettled, own: texts(own), other: other?.status, otherTexts: texts(other) })
+    .toEqual({ unsettled: 0, own: ['The fixture keeps coral anchors.'], other: 200, otherTexts: [] });
+}, 240000);
+
+// q1025-memraw-forget r34: placed early and deletes its bots, so it runs before the suite reaches MAX_WORKSPACE_BOTS (later rows
+// inherit that limit; q1026-memint FINDING :13273). C1-KILL-STEP4 is at the end of the file.
+// DESIGN-FORGETONE2-1026 rev 5d witness G1 (MAIN-RULING :13369 (5)) and the words half of S1. Entry: the shipped
+// tool route of a started server (memory/routes.ts memoryAgentRoute, the gate before the core dispatch -> memory/forget-one.ts forgetOne)
+// with the turn's own credential. The memcoredoor engine marks each of its turns as having read outside content; memcoreseen does not.
+// Base c2571a2843: the gate sat after the core dispatch, so a noteIds forget from an outside turn reached the core door, and the core door
+// refused every {words} call by its strict schema (door.ts:174): the snapshot differs in the refusal codes and in the chat row.
+it('G1-OUTSIDE a turn that read outside content is refused MEMORY_FORGET_OUTSIDE_TURN for words and for noteIds and removes nothing; the owner turn with no outside read forgets the same shapes and its chat row reads [forgotten]', async () => {
+  const outside = await make('Door fixture g1 outside'), clean = await make('Door fixture g1 clean', 'no-limits', 'memcoreseen');
+  try {
+  const [kept] = await run(outside, [save('The fixture keeps umber tassels.', 'door-g1-o')]);
+  const [mine, other] = await run(clean, [save('The fixture keeps umber tassels too.', 'door-g1-c'), save('The fixture keeps saffron cords.', 'door-g1-c2')]);
+  await run(clean, [], undefined, 'Remember the umber tassels in the hall.');
+  const [byWords] = await run(outside, [{ route: FORGET, body: { words: ['umber tassels'] } }]);
+  const [byIds] = await run(outside, [{ route: FORGET, body: { noteIds: [kept?.result?.noteId ?? 'none'] } }]);
+  const [ctlIds] = await run(clean, [{ route: FORGET, body: { noteIds: [other?.result?.noteId ?? 'none'] } }]);
+  // the asking turn is stopped before the answer can reach it (rev 5d section 3), so its own call's status is not part of the snapshot
+  await run(clean, [{ route: FORGET, body: { words: ['umber tassels'] } }]);
+  const [outsideAfter] = await run(outside, [find('umber tassels')]);
+  const chat = JSON.stringify((await api('GET', `/api/threads/${clean.threadId}/messages?limit=100`)).body);
+  const code = (call: Call | undefined) => [call?.status, String(call?.result?.error ?? '').split(':')[0]];
+  expect({ unsettled, saved: [kept?.status, mine?.status, other?.status], outside: [code(byWords), code(byIds)], control: ctlIds?.status, outsideKept: texts(outsideAfter),
+    cleanFile: [coreBytes().includes('saffron cords'), coreBytes().includes('umber tassels too')], chat: [chat.includes('umber tassels'), chat.includes('Remember the [forgotten] in the hall.')] })
+    .toEqual({ unsettled: 0, saved: [200, 200, 200], outside: [[403, 'MEMORY_FORGET_OUTSIDE_TURN'], [403, 'MEMORY_FORGET_OUTSIDE_TURN']], control: 200, outsideKept: ['The fixture keeps umber tassels.'],
+      cleanFile: [false, false], chat: [false, true] });
+  } finally { for (const made of [outside, clean]) await api('DELETE', `/api/bots/${made.id}`); }
+}, 300000);
+
+// q1025-memraw-forget r36, Astra/Fable 93c1f4649a H1 (rev 5d step 1 and witness S4, row "driver returns no proof"). Entry: the shipped tool
+// route of a started server (a real owner turn's memory_forget {words}); the bot-level Stop (index.ts stopBotEverywhere) stops the asking
+// turn, and this engine answers its Stop with no proof of a close (fake engine without FAKE_LATE_STOP_PROOF). A Stop with no proof is not
+// stopped: forgetOne refuses (409 MEMORY_FORGET_TURN_RUNNING) and nothing is deleted (the note is found, the chat line keeps the words, no
+// call row). The engine itself reads a bare 409: its turn was released by that Stop, so its credential is sealed; the owner-facing refusal
+// is the result row (rev 5d section 3), not built yet. The behaviour columns are the witness.
+// Base 93c1f4649a: the unproven Stop counts as stopped and the forget deletes while that engine may still write.
+it('S4-NOPROOF a words forget whose Stop the engine does not prove is refused MEMORY_FORGET_TURN_RUNNING and deletes nothing', async () => {
+  const bot = await make('Door fixture s4 noproof', 'no-limits', 'memcoreseennoproof');
+  const mdb = join(fixture.info.dataDir, 'messages.db');
+  const callRows = () => { const db = new DatabaseSync(mdb, { readOnly: true });
+    try { return db.prepare("SELECT 1 FROM sqlite_schema WHERE name='forget_owed'").get() ? Number((db.prepare('SELECT count(*) AS n FROM forget_owed WHERE bot_id=?').get(bot.id) as { n: number }).n) : 0; } finally { db.close(); } };
+  try {
+    const [saved] = await run(bot, [save('The fixture keeps russet bobbins.', 'door-s4')]);
+    await run(bot, [], undefined, 'The russet bobbins are mine.');
+    const [forgot] = await run(bot, [{ route: FORGET, body: { words: ['russet bobbins'] } }]);
+    console.log('S4-NOPROOF forget answer', JSON.stringify(forgot ?? null));
+    const [found] = await run(bot, [find('russet bobbins')]);
+    const chat = JSON.stringify((await api('GET', `/api/threads/${bot.threadId}/messages?limit=100`)).body);
+    expect({ saved: saved?.status, forgot: forgot?.status, found: texts(found), chat: chat.includes('The russet bobbins are mine.'), callRows: callRows() }, 'S4-NOPROOF')
+      .toEqual({ saved: 200, forgot: 409, found: ['The fixture keeps russet bobbins.'], chat: true, callRows: 0 });
+  } finally { await api('DELETE', `/api/bots/${bot.id}`); }
+}, 300000);
+
+// q1025-memraw-forget r37, Astra 12eb79e8d3 High (rev 5d step 1, witness S4 row "a routine run of the bot is live"). Entry: the shipped tool
+// route of a started server (a real owner turn's memory_forget {words}) while a routine run of the same bot, started by POST /api/routines/:id/run,
+// is open in the engine (plan step hold). The forget's Stop reaches that run through routines.cancelRun, whose own interrupt gets this
+// engine's close proof (memcoreseen, FAKE_LATE_STOP_PROOF) and releases the run; the proof has to come back through the cancel.
+// Base 12eb79e8d3: the cancel's interrupt dropped the proof (index.ts interruptTurn callback) and the second interrupt found the generation
+// gone, so the confirmed close counted as unconfirmed: 409, the note is still found and the chat keeps the words.
+// S4-ROUTINE-NOPROOF is the same row whose routine turn gets no proof of its close (the asking turn still proves its own): the cancel's
+// interrupt is not a proof, so the forget is refused (409) and deletes nothing (an always-closed cancel would delete while that turn may write).
+const s4Routine = async (instanceId: string, words: string, routineLine = 'Door turn') => {
+  const bot = await make(`Door fixture s4 routine ${instanceId}`, 'no-limits', instanceId);
+  const plan = join(fixture.info.dataDir, 'memcore-door-plan.json'), hold = `door-s4-routine-${Date.now()}`;
+  let routineId = '';
+  try {
+    const [saved] = await run(bot, [save(`The fixture keeps ${words}.`, `door-s4-routine-${instanceId}`)]);
+    await run(bot, [], undefined, `The ${words} are mine.`);
+    writeFileSync(plan, JSON.stringify([{ say: 'Routine fixture reply.' }, { hold }]));
+    const created = await api('POST', '/api/routines', { name: 'Door routine s4', prompt: `${routineLine} ${++turn}.`, botId: bot.id, enabled: false, schedule: { type: 'interval', everyMinutes: 30, anchorAt: Date.now() } });
+    routineId = created.body.routine?.id ?? '';
+    const before = results().length;
+    const ran = (await api('POST', `/api/routines/${routineId}/run`, {})).status;
+    // the routine's turn has run its plan and is held open in the engine (results are written before the hold)
+    if (ran === 201) await expect.poll(() => results().length, { timeout: 60000 }).toBe(before + 1);
+    const [forgot] = await run(bot, [{ route: FORGET, body: { words: [words] } }]);
+    console.log('S4-ROUTINE forget answer', instanceId, JSON.stringify(forgot ?? null));
+    const [found] = await run(bot, [find(words)]);
+    const chat = JSON.stringify((await api('GET', `/api/threads/${bot.threadId}/messages?limit=100`)).body);
+    return { saved: saved?.status, ran, found: texts(found), chat: [chat.includes(`The ${words} are mine.`), chat.includes('The [forgotten] are mine.')] };
+  } finally {
+    writeFileSync(join(fixture.info.dataDir, hold), '');
+    if (routineId) await api('DELETE', `/api/routines/${routineId}`);
+    await api('DELETE', `/api/bots/${bot.id}`);
+  }
+};
+it('S4-ROUTINE a words forget while a routine run of the bot is open on an engine that proves its close stops the run and deletes', async () => {
+  expect(await s4Routine('memcoreseen', 'cerise toggles'), 'S4-ROUTINE')
+    .toEqual({ saved: 200, ran: 201, found: [], chat: [false, true] });
+}, 300000);
+it('S4-ROUTINE-NOPROOF the same forget while the routine run is open on an engine that gives no proof is refused and deletes nothing', async () => {
+  expect(await s4Routine('memcoreseen', 'ochre toggles', 'Unproven stop door turn'), 'S4-ROUTINE-NOPROOF')
+    .toEqual({ saved: 200, ran: 201, found: ['The fixture keeps ochre toggles.'], chat: [true, false] });
+}, 300000);
+
+// q1025-memraw-forget r38, Astra :13402/:13438/:13484/:13551 + Fable :13546 carried High (door.ts phrase path, rev 5d step 1 for the owner's
+// reach). Entry: the shipped Settings route of a started server (POST /api/memory/action notes-forget with a phrase -> memory/settings.ts ->
+// memory/forget-one.ts forgetPhraseStopped -> memcore/door.ts memcoreOwnerDoor) while a direct turn of the bot is open in the engine (plan step
+// hold) and will say the words once it goes on (plan step then). The forget stops every turn of every bot first: on the proving engine the
+// turn is closed and says nothing more (S4-SETTINGS); on the engine that gives no proof the forget is refused and deletes nothing
+// (S4-SETTINGS-NOPROOF). Base 39355f2573: the door swept the chats with no Stop, so the open turn wrote the words back into the chat after the
+// sweep (and the no-proof row deleted at once).
+const s4Settings = async (instanceId: string, words: string) => {
+  const bot = await make(`Door fixture s4 settings ${instanceId}`, 'no-limits', instanceId);
+  const plan = join(fixture.info.dataDir, 'memcore-door-plan.json'), hold = `door-s4-settings-${Date.now()}`;
+  try {
+    const [saved] = await run(bot, [save(`The fixture keeps ${words}.`, `door-s4-settings-${instanceId}`)]);
+    await run(bot, [], undefined, `The ${words} are mine.`);
+    writeFileSync(plan, JSON.stringify([{ say: 'Held fixture reply.' }, { hold }, { then: `The ${words} are still mine.` }]));
+    const before = results().length;
+    const sent = (await api('POST', `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: `Door turn ${++turn}.` })).status;
+    // the turn has run its plan and is held open in the engine (results are written before the hold)
+    await expect.poll(() => results().length, { timeout: 60000 }).toBe(before + 1);
+    const forgot = await api('POST', '/api/memory/action', { action: 'notes-forget', phrase: words, idempotencyKey: `${Date.now()}-door-s4-settings` });
+    console.log('S4-SETTINGS forget answer', instanceId, forgot.status, JSON.stringify(forgot.body ?? null).slice(0, 300));
+    writeFileSync(join(fixture.info.dataDir, hold), '');
+    const busy = async () => (await api('GET', '/api/bots')).body.bots.find((entry: any) => entry.id === bot.id)?.busy === true;
+    const until = Date.now() + 30000;
+    while (await busy() && Date.now() < until) await new Promise(resolve => setTimeout(resolve, 100));
+    const [found] = await run(bot, [find(words)]);
+    const chat = JSON.stringify((await api('GET', `/api/threads/${bot.threadId}/messages?limit=100`)).body);
+    return { saved: saved?.status, sent, forgot: forgot.status, found: texts(found), chat: chat.includes(words) };
+  } finally {
+    writeFileSync(join(fixture.info.dataDir, hold), '');
+    await api('DELETE', `/api/bots/${bot.id}`);
+  }
+};
+it('S4-SETTINGS a Settings forget of a phrase while a turn of the bot is open stops that turn first: it writes nothing back, the note and the chat words are gone', async () => {
+  expect(await s4Settings('memcoreseen', 'jade spindles'), 'S4-SETTINGS')
+    .toEqual({ saved: 200, sent: 202, forgot: 200, found: [], chat: false });
+}, 300000);
+it('S4-SETTINGS-NOPROOF the same Settings forget while the open turn is on an engine that gives no proof of its close is refused and deletes nothing', async () => {
+  expect(await s4Settings('memcoreseennoproof', 'jade bobbins'), 'S4-SETTINGS-NOPROOF')
+    .toEqual({ saved: 200, sent: 202, forgot: 409, found: ['The fixture keeps jade bobbins.'], chat: true });
+}, 300000);
+
+// The tool's own phrase forget, same class (memory/routes.ts -> forgetPhraseStopped with the bot's reach -> memcore/door.ts phrase path). Entry: a
+// real owner turn's memory_forget {phrase} while another turn of the bot is open in its second chat and will say the words once it goes on.
+// Base 39355f2573: the door swept the bot's chats with no Stop, so the open turn wrote the words back into the second chat after the sweep.
+it('S4-TOOLPHRASE an owner turn memory_forget of a phrase while another turn of the bot is open stops that turn first: it writes nothing back', async () => {
+  const bot = await make('Door fixture s4 toolphrase', 'no-limits', 'memcoreseen');
+  const plan = join(fixture.info.dataDir, 'memcore-door-plan.json'), hold = `door-s4-toolphrase-${Date.now()}`, words = 'jade grommets';
+  try {
+    const [saved] = await run(bot, [save(`The fixture keeps ${words}.`, 'door-s4-toolphrase')]);
+    const second = (await api('POST', `/api/bots/${bot.id}/tasks`, { title: 'Door fixture s4 toolphrase chat' })).body.task?.threadId as string;
+    writeFileSync(plan, JSON.stringify([{ say: 'Held fixture reply.' }, { hold }, { then: `The ${words} are still mine.` }]));
+    const before = results().length;
+    const sent = (await api('POST', `/api/bots/${bot.id}/messages`, { threadId: second, text: `Door turn ${++turn}.` })).status;
+    await expect.poll(() => results().length, { timeout: 60000 }).toBe(before + 1);
+    const [forgot] = await run(bot, [{ route: FORGET, body: { phrase: words, idempotencyKey: `${Date.now()}-door-s4-toolphrase` } }]);
+    console.log('S4-TOOLPHRASE forget answer', JSON.stringify(forgot ?? null).slice(0, 300));
+    writeFileSync(join(fixture.info.dataDir, hold), '');
+    const busy = async () => (await api('GET', '/api/bots')).body.bots.find((entry: any) => entry.id === bot.id)?.busy === true;
+    for (const until = Date.now() + 30000; await busy() && Date.now() < until;) await new Promise(resolve => setTimeout(resolve, 100));
+    const [found] = await run(bot, [find(words)]);
+    const chat = JSON.stringify((await api('GET', `/api/threads/${second}/messages?limit=100`)).body);
+    expect({ saved: saved?.status, sent, found: texts(found), chat: [chat.includes('Held fixture reply.'), chat.includes(words)] }, 'S4-TOOLPHRASE')
+      .toEqual({ saved: 200, sent: 202, found: [], chat: [true, false] });
+  } finally {
+    writeFileSync(join(fixture.info.dataDir, hold), '');
+    await api('DELETE', `/api/bots/${bot.id}`);
+  }
+}, 300000);
+
+// q1025-memraw-forget r37, Astra/Fable 93c1f4649a H2 (MAIN :13369 (1), rev 5d section 1 "the gate", witness S6 second row). Entry: the shipped
+// send route of a started server (POST /api/bots/:id/messages with replyToId, index.ts resolveReplyTarget) while a words forget of the same bot
+// holds the gate: its Stop of the asking turn waits on the engine (memcoreseenterm, terminal gate file), after the gate shut and before
+// the delete. The reply line in the bot's second chat quotes a line that holds the words; it waits at the gate, and the forget then
+// rewrites the quoted line. The engine's prompt for the reply turn is the witness: it quotes the line as it is after the forget.
+// Base 12eb79e8d3: the route's copy of the quoted line, read before the wait, is put in the prompt with the forgotten words.
+it('S6-REPLY a reply line that waited at the gate while a forget ran quotes the line as the forget left it, without the forgotten words', async () => {
+  const bot = await make('Door fixture s6 reply', 'no-limits', 'memcoreseenterm');
+  const plan = join(fixture.info.dataDir, 'memcore-door-plan.json'), term = join(fixture.info.dataDir, 'memcoreseenterm-term');
+  const busy = async () => (await api('GET', '/api/bots')).body.bots.find((entry: any) => entry.id === bot.id)?.busy === true;
+  const idle = async () => { for (const until = Date.now() + 30000; await busy() && Date.now() < until;) await new Promise(resolve => setTimeout(resolve, 100)); unsettled += await busy() ? 1 : 0; };
+  const shown = async (threadId: string) => (await api('GET', `/api/threads/${threadId}/messages?limit=100`)).body;
+  try {
+    for (const file of [term, `${term}.asked`, `${term}.emitted`]) rmSync(file, { force: true });
+    const second = (await api('POST', `/api/bots/${bot.id}/tasks`, { title: 'Door fixture s6 second chat' })).body.task?.threadId as string;
+    writeFileSync(plan, '[]');
+    let before = results().length;
+    const said = (await api('POST', `/api/bots/${bot.id}/messages`, { threadId: second, text: 'The amber rivets are mine.' })).status;
+    await expect.poll(() => results().length, { timeout: 60000 }).toBe(before + 1);
+    await idle();
+    const quoted = ((await shown(second)).messages as Array<{ id: string; text?: string }>).find(message => message.text === 'The amber rivets are mine.')?.id;
+    writeFileSync(plan, JSON.stringify([{ route: FORGET, body: { words: ['amber rivets'] } }]));
+    const asked = (await api('POST', `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: `Door turn ${++turn}.` })).status;
+    // the forget shut the gate and its Stop of the asking turn waits on the engine: nothing is deleted yet
+    await expect.poll(() => existsSync(`${term}.asked`), { timeout: 60000 }).toBe(true);
+    console.log('S6-REPLY forget held at its Stop', said, asked, Boolean(quoted));
+    writeFileSync(plan, '[]');
+    // the send route reads the quoted line, writes the send row and then waits at the gate (its answer comes once the forget ends)
+    const replying = api('POST', `/api/bots/${bot.id}/messages`, { threadId: second, text: 'Door s6 reply line.', replyToId: quoted });
+    const sendRows = () => { const db = new DatabaseSync(join(fixture.info.dataDir, 'messages.db'), { readOnly: true });
+      try { return Number((db.prepare("SELECT count(*) AS n FROM owner_sends WHERE thread_id=? AND reply_to_id=?").get(second, quoted ?? '') as { n: number }).n); } finally { db.close(); } };
+    await expect.poll(sendRows, { timeout: 30000 }).toBe(1);
+    console.log('S6-REPLY send row written; forget held', existsSync(`${term}.asked`), existsSync(`${term}.emitted`));
+    writeFileSync(term, 'open');
+    const replied = (await replying).status;
+    await expect.poll(() => results().some(entry => (entry.prompt ?? '').includes('Door s6 reply line.')), { timeout: 60000 }).toBe(true);
+    await idle();
+    const prompt = results().find(entry => (entry.prompt ?? '').includes('Door s6 reply line.'))?.prompt ?? '';
+    const chat = JSON.stringify(await shown(second));
+    // the quoted excerpt itself (replies.ts promptWithReply), so a turn that drops the quote fails too
+    const excerpt = prompt.split('--- quoted excerpt ---')[1]?.split('--- end quoted excerpt ---')[0]?.trim() ?? null;
+    expect({ said, quoted: Boolean(quoted), asked, replied, prompt: [prompt.includes('amber rivets'), excerpt], chat: [chat.includes('amber rivets'), chat.includes('The [forgotten] are mine.')] }, 'S6-REPLY')
+      .toEqual({ said: 202, quoted: true, asked: 202, replied: 202, prompt: [false, 'The [forgotten] are mine.'], chat: [false, true] });
+  } finally {
+    writeFileSync(term, 'open');
+    await api('DELETE', `/api/bots/${bot.id}`);
+  }
+}, 300000);
+
+// q1025-memraw-forget r38, Fable :13546 / Astra :13551 H2 sibling sites (index.ts drainQueuedSends start, admitDirectSend steer). Entry: the shipped
+// send route of a started server (POST /api/bots/:id/messages with replyToId) into a chat where a turn of the bot is open, so the line is queued
+// behind it (this engine takes no steer). A words forget of the bot is then held at its Stop of that turn (memcoreseenterm, terminal gate); the
+// turn ends on its own meanwhile, so the queued line drains while the forget has deleted nothing yet. The drained turn's prompt is the witness.
+// Base 39355f2573: the drain rendered the quote when it drained, before the forget's delete, so the old words went to the engine after the forget.
+it('S6-QUEUED a queued reply line that drains while a forget is held quotes the line as the forget left it, without the forgotten words', async () => {
+  const bot = await make('Door fixture s6 queued', 'no-limits', 'memcoreseenterm');
+  const plan = join(fixture.info.dataDir, 'memcore-door-plan.json'), term = join(fixture.info.dataDir, 'memcoreseenterm-term'), hold = `door-s6-queued-${Date.now()}`;
+  const busy = async () => (await api('GET', '/api/bots')).body.bots.find((entry: any) => entry.id === bot.id)?.busy === true;
+  const idle = async () => { for (const until = Date.now() + 30000; await busy() && Date.now() < until;) await new Promise(resolve => setTimeout(resolve, 100)); unsettled += await busy() ? 1 : 0; };
+  const shown = async (threadId: string) => (await api('GET', `/api/threads/${threadId}/messages?limit=100`)).body;
+  try {
+    for (const file of [term, `${term}.asked`, `${term}.emitted`]) rmSync(file, { force: true });
+    const second = (await api('POST', `/api/bots/${bot.id}/tasks`, { title: 'Door fixture s6 queued chat' })).body.task?.threadId as string;
+    writeFileSync(plan, '[]');
+    let before = results().length;
+    const said = (await api('POST', `/api/bots/${bot.id}/messages`, { threadId: second, text: 'The amber pulleys are mine.' })).status;
+    await expect.poll(() => results().length, { timeout: 60000 }).toBe(before + 1);
+    await idle();
+    const quoted = ((await shown(second)).messages as Array<{ id: string; text?: string }>).find(message => message.text === 'The amber pulleys are mine.')?.id;
+    // a turn of the bot is open in the second chat; the reply line is queued behind it
+    writeFileSync(plan, JSON.stringify([{ say: 'Held s6 queued reply.' }, { hold }]));
+    before = results().length;
+    const held = (await api('POST', `/api/bots/${bot.id}/messages`, { threadId: second, text: `Door turn ${++turn}.` })).status;
+    await expect.poll(() => results().length, { timeout: 60000 }).toBe(before + 1);
+    const replied = (await api('POST', `/api/bots/${bot.id}/messages`, { threadId: second, text: 'Door s6 queued line.', replyToId: quoted })).status;
+    // the forget shuts the gate; its Stop of the open turn waits on the engine: nothing is deleted yet
+    writeFileSync(plan, JSON.stringify([{ route: FORGET, body: { words: ['amber pulleys'] } }]));
+    const asked = (await api('POST', `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: `Door turn ${++turn}.` })).status;
+    await expect.poll(() => existsSync(`${term}.asked`), { timeout: 60000 }).toBe(true);
+    writeFileSync(plan, '[]');
+    // the open turn ends on its own: the queued line drains (it is in the chat) while the forget is still held
+    writeFileSync(join(fixture.info.dataDir, hold), '');
+    await expect.poll(async () => JSON.stringify(await shown(second)).includes('Door s6 queued line.'), { timeout: 60000 }).toBe(true);
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    console.log('S6-QUEUED drained while the forget is held', said, held, replied, asked, existsSync(`${term}.emitted`));
+    writeFileSync(term, 'open');
+    await expect.poll(() => results().some(entry => (entry.prompt ?? '').includes('Door s6 queued line.')), { timeout: 60000 }).toBe(true);
+    await idle();
+    const prompt = results().find(entry => (entry.prompt ?? '').includes('Door s6 queued line.'))?.prompt ?? '';
+    const chat = JSON.stringify(await shown(second));
+    const excerpt = prompt.split('--- quoted excerpt ---')[1]?.split('--- end quoted excerpt ---')[0]?.trim() ?? null;
+    expect({ said, quoted: Boolean(quoted), held, replied, asked, prompt: [prompt.includes('amber pulleys'), excerpt], chat: [chat.includes('amber pulleys'), chat.includes('The [forgotten] are mine.')] }, 'S6-QUEUED')
+      .toEqual({ said: 202, quoted: true, held: 202, replied: 202, asked: 202, prompt: [false, 'The [forgotten] are mine.'], chat: [false, true] });
+  } finally {
+    writeFileSync(term, 'open');
+    writeFileSync(join(fixture.info.dataDir, hold), '');
+    await api('DELETE', `/api/bots/${bot.id}`);
+  }
+}, 300000);
+
+// The steer site of the same class: a line sent into the open turn while the forget is held at its Stop. Base 39355f2573: the engine takes it
+// into the turn (a steer) with the quote read before the forget's delete. Now the line is queued while the gate is shut and drains after it.
+it('S6-STEER a reply line sent into an open turn while a forget is held is not steered with the old quote: what reaches the engine quotes the line as the forget left it', async () => {
+  const bot = await make('Door fixture s6 steer', 'no-limits', 'memcoreseensteer');
+  const plan = join(fixture.info.dataDir, 'memcore-door-plan.json'), term = join(fixture.info.dataDir, 'memcoreseenterm-term'), hold = `door-s6-steer-${Date.now()}`;
+  const dump = join(fixture.info.dataDir, 'memcoreseensteer-dump.jsonl');
+  const steers = () => existsSync(dump) ? readFileSync(dump, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)).filter(entry => entry.steered && String(entry.text).includes('Door s6 steer line.')).map(entry => String(entry.text)) : [];
+  const busy = async () => (await api('GET', '/api/bots')).body.bots.find((entry: any) => entry.id === bot.id)?.busy === true;
+  const idle = async () => { for (const until = Date.now() + 30000; await busy() && Date.now() < until;) await new Promise(resolve => setTimeout(resolve, 100)); unsettled += await busy() ? 1 : 0; };
+  const shown = async (threadId: string) => (await api('GET', `/api/threads/${threadId}/messages?limit=100`)).body;
+  try {
+    for (const file of [term, `${term}.asked`, `${term}.emitted`]) rmSync(file, { force: true });
+    const second = (await api('POST', `/api/bots/${bot.id}/tasks`, { title: 'Door fixture s6 steer chat' })).body.task?.threadId as string;
+    writeFileSync(plan, '[]');
+    let before = results().length;
+    const said = (await api('POST', `/api/bots/${bot.id}/messages`, { threadId: second, text: 'The amber hinges are mine.' })).status;
+    await expect.poll(() => results().length, { timeout: 60000 }).toBe(before + 1);
+    await idle();
+    const quoted = ((await shown(second)).messages as Array<{ id: string; text?: string }>).find(message => message.text === 'The amber hinges are mine.')?.id;
+    writeFileSync(plan, JSON.stringify([{ say: 'Held s6 steer reply.' }, { hold }]));
+    before = results().length;
+    const held = (await api('POST', `/api/bots/${bot.id}/messages`, { threadId: second, text: `Door turn ${++turn}.` })).status;
+    await expect.poll(() => results().length, { timeout: 60000 }).toBe(before + 1);
+    writeFileSync(plan, JSON.stringify([{ route: FORGET, body: { words: ['amber hinges'] } }]));
+    const asked = (await api('POST', `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: `Door turn ${++turn}.` })).status;
+    // the forget shut the gate and its Stop of the open turn waits on the engine: nothing is deleted yet
+    await expect.poll(() => existsSync(`${term}.asked`), { timeout: 60000 }).toBe(true);
+    writeFileSync(plan, '[]');
+    const replying = api('POST', `/api/bots/${bot.id}/messages`, { threadId: second, text: 'Door s6 steer line.', replyToId: quoted });
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    console.log('S6-STEER line sent while the forget is held', said, held, asked, steers().length);
+    writeFileSync(join(fixture.info.dataDir, hold), '');
+    writeFileSync(term, 'open');
+    const replied = (await replying).status;
+    await expect.poll(() => steers().length + results().filter(entry => (entry.prompt ?? '').includes('Door s6 steer line.')).length, { timeout: 60000 }).toBeGreaterThan(0);
+    await idle();
+    const reached = [...steers(), ...results().filter(entry => (entry.prompt ?? '').includes('Door s6 steer line.')).map(entry => String(entry.prompt))];
+    const chat = JSON.stringify(await shown(second));
+    expect({ said, quoted: Boolean(quoted), held, asked, replied, reached: reached.map(text => [text.includes('amber hinges'), text.includes('The [forgotten] are mine.')]), chat: [chat.includes('amber hinges'), chat.includes('The [forgotten] are mine.')] }, 'S6-STEER')
+      .toEqual({ said: 202, quoted: true, held: 202, asked: 202, replied: 202, reached: [[false, true]], chat: [false, true] });
+  } finally {
+    writeFileSync(term, 'open');
+    writeFileSync(join(fixture.info.dataDir, hold), '');
+    await api('DELETE', `/api/bots/${bot.id}`);
+  }
+}, 300000);
+
+// r39, Fable :13593 / Opus :13595 High (the steer branch itself, index.ts admitDirectSend `forgetGateState() === "open"`): S6-STEER above is
+// queued on base too (the forget stops the open turn before the line comes). Here the forget is the owner's Settings forget of a phrase
+// (reach: every bot, in store order: newest first), so while it waits on the Stop of bot A (made last, Stop held on the engine's term file)
+// the turn of bot B (made before it, an engine that takes lines mid-turn and keeps its session) is still open and steerable. A reply line sent into B's turn then: on base it
+// was steered into the running turn with the quote read before the delete (the old words reached the engine); on the tip it is queued and
+// the drain renders its quote after the forget.
+it('S6-STEER-OPEN a reply line sent into a still-open turn of another bot while a Settings forget is held is queued, not steered with the old quote', async () => {
+  // the forget stops bots newest first (store.bots), so the bot whose Stop is held is made last
+  const bot = await make('Door fixture s6 open steer', 'no-limits', 'memcoresteerkept');
+  const first = await make('Door fixture s6 open first', 'no-limits', 'memcoreseenterm');
+  const plan = join(fixture.info.dataDir, 'memcore-door-plan.json'), term = join(fixture.info.dataDir, 'memcoreseenterm-term'), stamp = Date.now();
+  const holdA = `door-s6-open-a-${stamp}`, holdB = `door-s6-open-b-${stamp}`, dump = join(fixture.info.dataDir, 'memcoresteerkept-dump.jsonl');
+  const steers = () => existsSync(dump) ? readFileSync(dump, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)).filter(entry => entry.steered && String(entry.text).includes('Door s6 open line.')).map(entry => String(entry.text)) : [];
+  const busy = async (id: string) => (await api('GET', '/api/bots')).body.bots.find((entry: any) => entry.id === id)?.busy === true;
+  const idle = async (id: string) => { for (const until = Date.now() + 30000; await busy(id) && Date.now() < until;) await new Promise(resolve => setTimeout(resolve, 100)); unsettled += await busy(id) ? 1 : 0; };
+  const shown = async (threadId: string) => (await api('GET', `/api/threads/${threadId}/messages?limit=100`)).body;
+  const start = async (who: Bot, steps: unknown[], text: string) => {
+    writeFileSync(plan, JSON.stringify(steps));
+    const before = results().length;
+    const status = (await api('POST', `/api/bots/${who.id}/messages`, { threadId: who.threadId, text })).status;
+    await expect.poll(() => results().length, { timeout: 60000 }).toBe(before + 1);
+    return status;
+  };
+  try {
+    for (const file of [term, `${term}.asked`, `${term}.emitted`]) rmSync(file, { force: true });
+    const said = await start(bot, [], 'The amber latches are mine.');
+    await idle(bot.id);
+    const quoted = ((await shown(bot.threadId)).messages as Array<{ id: string; text?: string }>).find(message => message.text === 'The amber latches are mine.')?.id;
+    const heldA = await start(first, [{ say: 'Held s6 open first.' }, { hold: holdA }], `Door turn ${++turn}.`);
+    const heldB = await start(bot, [{ say: 'Held s6 open steer.' }, { hold: holdB }], `Door turn ${++turn}.`);
+    writeFileSync(plan, '[]');
+    const forgetting = api('POST', '/api/memory/action', { action: 'notes-forget', phrase: 'amber latches', idempotencyKey: `${stamp}-door-s6-open` });
+    // the forget shut the gate and its Stop of A waits on the engine; B is not stopped yet
+    await expect.poll(() => existsSync(`${term}.asked`), { timeout: 60000 }).toBe(true);
+    const open = await busy(bot.id);
+    const reply = await api('POST', `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: 'Door s6 open line.', replyToId: quoted }), replied = reply.status;
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    console.log('S6-STEER-OPEN line sent while the forget is held', said, heldA, heldB, open, replied, JSON.stringify(reply.body ?? null).slice(0, 200), steers().length);
+    for (const hold of [holdA, holdB]) writeFileSync(join(fixture.info.dataDir, hold), '');
+    writeFileSync(term, 'open');
+    const forgot = (await forgetting).status;
+    await expect.poll(() => steers().length + results().filter(entry => (entry.prompt ?? '').includes('Door s6 open line.')).length, { timeout: 60000 }).toBeGreaterThan(0);
+    await idle(bot.id);
+    const reached = [...steers(), ...results().filter(entry => (entry.prompt ?? '').includes('Door s6 open line.')).map(entry => String(entry.prompt))];
+    expect({ said, quoted: Boolean(quoted), heldA, heldB, open, replied, forgot, reached: reached.map(text => [text.includes('amber latches'), text.includes('The [forgotten] are mine.')]) }, 'S6-STEER-OPEN')
+      .toEqual({ said: 202, quoted: true, heldA: 202, heldB: 202, open: true, replied: 202, forgot: 200, reached: [[false, true]] });
+  } finally {
+    writeFileSync(term, 'open');
+    for (const hold of [holdA, holdB]) writeFileSync(join(fixture.info.dataDir, hold), '');
+    await api('DELETE', `/api/bots/${bot.id}`);
+    await api('DELETE', `/api/bots/${first.id}`);
+  }
+}, 300000);
+
+// r34: the bots that forget in W-BY, W-FORGET and GUARD-SAVE-CUT run on memcoreseen (no outside mark at the turn start): MAIN :13369 (5)
+// refuses a forget of any shape from a turn that read outside content, which every memcoredoor turn is marked as (G1-OUTSIDE).
+it("W-BY another bot cannot forget this bot's note, by the note's id or by its record's id", async () => {
+  const one = await make('Door fixture by one'), two = await make('Door fixture by two', 'no-limits', 'memcoreseen');
+  const [saved] = await run(one, [save('The fixture keeps ivory compasses.', 'door-by')]);
+  const [hit] = await run(one, [find('ivory compasses')]);
+  const [byNote, byRecord] = await run(two, [
+    { route: FORGET, body: { noteIds: [saved?.result?.noteId ?? 'none'] } },
+    { route: FORGET, body: { recordIds: [hit?.result?.hits?.[0]?.id ?? 'none'] } }]);
+  const [still] = await run(one, [find('ivory compasses')]);
+  const answer = (call: Call | undefined) => ({ status: call?.status, notes: call?.result?.notes, entries: call?.result?.entries, refused: call?.result?.refused });
+  expect({ unsettled, byNote: answer(byNote), byRecord: answer(byRecord), still: texts(still) })
+    .toEqual({ unsettled: 0, byNote: { status: 200, notes: 0, entries: 0, refused: 1 }, byRecord: { status: 200, notes: 0, entries: 0, refused: 1 }, still: ['The fixture keeps ivory compasses.'] });
+}, 240000);
+
+it('W-REPLACE after a correction only the new words are found', async () => {
+  const bot = await make('Door fixture replace');
+  const [saved, before] = await run(bot, [save('The fixture keeps olive ladders.', 'door-replace-1'), find('ladders')]);
+  const [fixed, after] = await run(bot, [save('The fixture keeps silver ladders.', 'door-replace-2', saved?.result?.noteId ?? 'none'), find('ladders')]);
+  expect({ unsettled, before: texts(before), fix: fixed?.status, after: texts(after) })
+    .toEqual({ unsettled: 0, before: ['The fixture keeps olive ladders.'], fix: 200, after: ['The fixture keeps silver ladders.'] });
+}, 240000);
+
+it("W-FORGET a forget in the owner's own turn removes the note, its index row and its words from the file", async () => {
+  const bot = await make('Door fixture forget', 'no-limits', 'memcoreseen');
+  const [saved, before] = await run(bot, [save('The fixture keeps maroon thimbles.', 'door-forget'), find('maroon thimbles')]);
+  const inFileBefore = coreBytes().includes('maroon thimbles');
+  const [gone, after] = await run(bot, [{ route: FORGET, body: { noteIds: [saved?.result?.noteId ?? 'none'] } }, find('maroon thimbles')]);
+  expect({ unsettled, before: texts(before), inFileBefore, status: gone?.status, notes: gone?.result?.notes, entries: gone?.result?.entries, refused: gone?.result?.refused, stored: gone?.result?.stored, done: gone?.result?.done, pending: gone?.result?.pending, after: texts(after), inFileAfter: coreBytes().includes('maroon thimbles') })
+    .toEqual({ unsettled: 0, before: ['The fixture keeps maroon thimbles.'], inFileBefore: true, status: 200, notes: 1, entries: 1, refused: 0, stored: true, done: false, pending: ['engine-sessions', 'legacy-copy'], after: [], inFileAfter: false });
+}, 240000);
+
+// W-ROOM, W-ASK and W-ASK-CHAT were rewritten by lane q1025-memraw-cutover for MAIN-RULING 2026-11-30T10:29Z D4 ("every save, in every place,
+// goes to the new core; a held save lands on approval; no old-store writes"): a save the old path held is now HELD in the new core (a `held` row,
+// never loaded or recalled) and the old store gets no row. Before D4 these rows asserted the opposite (the old path answered).
+/** Rows of the OLD store (messages.db memory_records) that hold these words: D4 says a save writes none. */
+function oldRows(words: string): number {
+  const db = new DatabaseSync(join(fixture.info.dataDir, 'messages.db'), { readOnly: true });
+  try { return Number(db.prepare('SELECT count(*) AS n FROM memory_records WHERE instr(text, ?) > 0').get(words)?.n ?? -1); } finally { db.close(); }
+}
+it("W-ROOM a room turn reads no owner-only note, holds its save in the new core for the owner (no old-store row) and cannot forget", async () => {
+  const bot = await make('Door fixture room');
+  const room = (await api('POST', '/api/groups', { name: 'Door room', memberIds: [bot.id], setup: { bulletin: '', defaultResponder: { kind: 'member', botId: bot.id } } })).body.group as { id: string };
+  const [direct] = await run(bot, [save('The fixture keeps indigo saddles.', 'door-room')]);
+  // in the room: look for the owner-only note, save with the SAME key, look again, try to forget the owner-only note
+  const [before, saved, after, forgot] = await run(bot, [find('saddles'), save('The room keeps bronze saddles.', 'door-room'), find('saddles'),
+    { route: FORGET, body: { noteIds: [direct?.result?.noteId ?? 'none'] } }], room.id);
+  const [alone] = await run(bot, [find('saddles')]);
+  const file = coreBytes();
+  expect({ unsettled, direct: direct?.result?.place, before: before?.status, beforeTexts: texts(before), roomSavePlace: saved?.result?.place, roomPending: saved?.result?.pendingReview, roomSaved: saved?.result?.saved, after: texts(after), inFile: [file.includes('indigo saddles'), file.includes('bronze saddles')],
+    oldStore: oldRows('bronze saddles'), forget: forgot?.status, forgetError: forgot?.result?.error, alone: texts(alone) })
+    .toEqual({ unsettled: 0, direct: `direct:${bot.id}`, before: 200, beforeTexts: [], roomSavePlace: `room:${room.id}`, roomPending: true, roomSaved: false, after: [], inFile: [true, true],
+      oldStore: 0, forget: 403, forgetError: 'MEMORY_FORGET_OWNER_ONLY', alone: ['The fixture keeps indigo saddles.'] });
+}, 240000);
+
+it('W-RETRY a save sent again with the same key is the note it already wrote; the same key with other words is refused and writes nothing', async () => {
+  const bot = await make('Door fixture retry');
+  const [first, second, other, found, foundOther] = await run(bot, [save('The fixture keeps pewter kites.', 'door-retry'), save('The fixture keeps pewter kites.', 'door-retry'),
+    save('The fixture keeps scarlet kites.', 'door-retry'), find('pewter kites'), find('scarlet')]);
+  expect({ unsettled, first: first?.status, same: Boolean(first?.result?.noteId) && first?.result?.noteId === second?.result?.noteId, other: other?.status, texts: texts(found), otherTexts: texts(foundOther), inFile: coreBytes().includes('scarlet kites') })
+    .toEqual({ unsettled: 0, first: 200, same: true, other: 409, texts: ['The fixture keeps pewter kites.'], otherTexts: [], inFile: false });
+}, 240000);
+
+it('W-ASK a save by a bot below No limits is held in the new core for the owner: no note, not recalled, no old-store row', async () => {
+  const ask = await make('Door fixture ask', 'ask'), free = await make('Door fixture ask control');
+  const level = (await api('GET', '/api/bots?messages=0')).body.bots.find((entry: any) => entry.id === ask.id);
+  const [held, heldFind] = await run(ask, [save('The fixture keeps umber ferries.', 'door-ask'), find('umber')]);
+  const [control] = await run(free, [save('The fixture keeps umber barges.', 'door-ask')]);
+  const file = coreBytes();
+  expect({ unsettled, lowerNoLimits: level?.noLimits === true, askPlace: held?.result?.place, askPending: held?.result?.pendingReview, askHeld: typeof held?.result?.heldId, askFind: heldFind?.status, askTexts: texts(heldFind), control: control?.result?.place, inFile: [file.includes('umber barges'), file.includes('umber ferries')], oldStore: oldRows('umber ferries') })
+    .toEqual({ unsettled: 0, lowerNoLimits: false, askPlace: `direct:${ask.id}`, askPending: true, askHeld: 'string', askFind: 200, askTexts: [], control: `direct:${free.id}`, inFile: [true, true], oldStore: 0 });
+}, 240000);
+
+// Rows added after the FABLE and OPUS reviews of 4c8aff8b11.
+/** One statement on the core's own file, from outside the server (a second connection, as any other process would open it). */
+function coreExec(sql: string) {
+  const db = new DatabaseSync(join(fixture.info.dataDir, 'memcore.db'));
+  try { db.exec('PRAGMA busy_timeout=5000'); db.exec(sql); } finally { db.close(); }
+}
+
+it('W-ASK-CHAT a chat set to Ask on a No limits bot holds its save in the new core for the owner: no note, not recalled, no old-store row', async () => {
+  // both bots run the engine kind Murage sees in full: their turns start clean, so no earlier gate answers for the memory route
+  const bot = await make('Door fixture ask chat', 'no-limits', 'memcoreseen'), free = await make('Door fixture ask chat control', 'no-limits', 'memcoreseen');
+  // the bot stays at No limits; only its second chat is set to Ask
+  const chat = (await api('POST', `/api/bots/${bot.id}/tasks`, { title: 'Door ask chat' })).body.task as { threadId: string };
+  const lowered = await api('PATCH', `/api/bots/${bot.id}/tasks/${chat?.threadId}`, { noLimits: false, fullAccess: false, autoApprove: false });
+  const botLevel = (await api('GET', '/api/bots?messages=0')).body.bots.find((entry: any) => entry.id === bot.id);
+  const line = 'Please remember that the fixture keeps jade trolleys.';
+  const body = (text: string, idempotencyKey: string) => ({ text, calledAt: called(), evidence: [{ quote: 'the fixture keeps jade trolleys' }], idempotencyKey });
+  const [held, heldFind] = await run({ id: bot.id, threadId: chat?.threadId }, [{ route: SAVE, body: body('The fixture keeps jade trolleys.', 'door-ask-chat') }, find('jade trolleys')], undefined, line);
+  // the same bot's own chat (still No limits) and a second No limits bot save through the new core, with the same cited words
+  const [own, ownFind] = await run(bot, [{ route: SAVE, body: body('The fixture keeps jade trolleys in the depot.', 'door-ask-own') }, find('jade trolleys')], undefined, line);
+  const [control] = await run(free, [{ route: SAVE, body: body('The fixture keeps jade trolleys.', 'door-ask-chat') }], undefined, line);
+  expect({ unsettled, lowered: lowered.status, botNoLimits: botLevel?.noLimits === true, chatStatus: held?.status, chatPlace: held?.result?.place, chatSaved: held?.result?.saved, chatHeld: typeof held?.result?.heldId, chatState: held?.result?.state, chatPending: held?.result?.pendingReview, chatTexts: texts(heldFind),
+    own: own?.result?.place, ownTexts: texts(ownFind), ownOutside: (ownFind?.result?.hits ?? []).map((hit: any) => hit.outsideDerived), control: control?.result?.place, oldStore: oldRows('The fixture keeps jade trolleys.') })
+    .toEqual({ unsettled: 0, lowered: 200, botNoLimits: true, chatStatus: 200, chatPlace: `direct:${bot.id}`, chatSaved: false, chatHeld: 'string', chatState: 'candidate', chatPending: true, chatTexts: [],
+      own: `direct:${bot.id}`, ownTexts: ['The fixture keeps jade trolleys in the depot.'], ownOutside: [undefined], control: `direct:${free.id}`, oldStore: 0 });
+}, 240000);
+
+it('W-D4-APPROVE a held save lands in the new core on the owner\'s approval; a declined one and one whose words were forgotten never do', async () => {
+  const ask = await make('Door fixture approve', 'ask');
+  const [kept, declined, forgotten, before] = await run(ask, [save('The fixture keeps saffron ladles.', 'door-d4-kept'), save('The fixture keeps teal ladles.', 'door-d4-declined'),
+    save('The fixture keeps violet ladles.', 'door-d4-forgotten'), find('ladles')]);
+  const act = (body: object) => api('POST', '/api/memory/action', body);
+  const waiting = async () => (((await act({ action: 'notes-list', botId: ask.id })).body.waiting ?? []) as any[]).map(row => String(row.text)).sort();
+  const listedBefore = await waiting();
+  const approved = await act({ action: 'held-approve', heldIds: [kept?.result?.heldId ?? 'none'] });
+  const refusedDecline = await act({ action: 'held-decline', heldIds: [declined?.result?.heldId ?? 'none'] });
+  const phrase = await act({ action: 'notes-forget', phrase: 'violet ladles', idempotencyKey: `${Date.now()}-door-d4-phrase` });
+  const late = await act({ action: 'held-approve', heldIds: [declined?.result?.heldId ?? 'none', forgotten?.result?.heldId ?? 'none'] });
+  const [after, retry] = await run(ask, [find('ladles'), save('The fixture keeps saffron ladles.', 'door-d4-kept')]);
+  expect({ unsettled, held: [kept, declined, forgotten].map(call => call?.result?.pendingReview), before: texts(before), listedBefore, approved: approved.body.results?.[0]?.noteId?.startsWith('n_'),
+    declined: refusedDecline.body.results?.[0]?.declined, phrase: phrase.status, late: (late.body.results ?? []).map((row: any) => row.error), after: texts(after), retry: [retry?.result?.saved, retry?.result?.noteId === approved.body.results?.[0]?.noteId],
+    listedAfter: await waiting(), oldStore: oldRows('ladles') })
+    .toEqual({ unsettled: 0, held: [true, true, true], before: [], listedBefore: ['The fixture keeps saffron ladles.', 'The fixture keeps teal ladles.', 'The fixture keeps violet ladles.'], approved: true,
+      declined: true, phrase: 200, late: ['MEMORY_HELD_UNKNOWN', 'MEMORY_HELD_UNKNOWN'], after: ['The fixture keeps saffron ladles.'], retry: [true, true], listedAfter: [], oldStore: 0 });
+}, 240000);
+
+// r22 (DESIGN-FORGETONE-1026 section 3, one matcher; q1025-memraw-forget): the chat rewrite (D2) matches as memory/forget-match.ts does, the
+// matcher memory_forget({words}) uses for the old store and the notebook: whole word, any case, any Unicode form. "José" takes an upper-case
+// NFD "JOSÉ"; "Sam" takes "sam's" and never "same". Entry: the owner's Settings forget on the booted server (C2). Base 4bc79586e9 matched
+// the exact phrase (instr), so the upper-case NFD line kept its words and "Sam" took nothing.
+it('W4-ONE-MATCHER-CHAT a Settings forget of "José" and of "Sam" turns "JOSÉ" (NFD) and "sam\'s" in the chat into "[forgotten]" and keeps "same"', async () => {
+  const bot = await make('Door fixture one matcher');
+  await run(bot, [], undefined, `Door turn ${++turn}. The fixture met JOSE\u0301 and sam's sister on the same day.`);
+  const act = (phrase: string) => api('POST', '/api/memory/action', { action: 'notes-forget', phrase, idempotencyKey: `${Date.now()}-door-one-matcher-${phrase.length}` });
+  const status = [(await act('José')).status, (await act('Sam')).status];
+  const line = (await rowsOf(bot)).map(row => String(row.text ?? '')).find(text => text.includes('sister')) ?? 'none';
+  expect({ unsettled, line, status })
+    .toEqual({ unsettled: 0, line: `Door turn ${turn}. The fixture met [forgotten] and [forgotten]'s sister on the same day.`, status: [200, 200] });
+}, 240000);
+
+it('W-ATOMIC a correction whose index write fails leaves the old note found and writes nothing; the same correction sent again is then the only one found', async () => {
+  const bot = await make('Door fixture atomic');
+  const [saved, before] = await run(bot, [save('The fixture keeps amber gondolas.', 'door-atomic'), find('gondolas')]);
+  // the index row of the corrected words cannot be written (the file refuses that one insert); the correction carries no key
+  coreExec("CREATE TRIGGER door_fixture_fault BEFORE INSERT ON entries WHEN NEW.text LIKE '%cobalt' || ' gondolas%' BEGIN SELECT RAISE(ABORT,'fixture index fault'); END");
+  const fix = { route: SAVE, body: { text: 'The fixture keeps cobalt gondolas.', calledAt: called(), replaces: saved?.result?.noteId ?? 'none' } };
+  const [failed, during] = await run(bot, [fix, find('gondolas')]);
+  const noteRowsAfterFault = coreBytes().includes('cobalt gondolas');
+  coreExec('DROP TRIGGER door_fixture_fault');
+  const [again, after] = await run(bot, [fix, find('gondolas')]);
+  expect({ unsettled, before: texts(before), failedOk: failed?.status === 200, during: texts(during), noteRowsAfterFault, again: again?.status, after: texts(after) })
+    .toEqual({ unsettled: 0, before: ['The fixture keeps amber gondolas.'], failedOk: false, during: ['The fixture keeps amber gondolas.'], noteRowsAfterFault: false, again: 200, after: ['The fixture keeps cobalt gondolas.'] });
+}, 240000);
+
+it('W-SECRET a secret value in a saved note is masked before it is stored: the search answer and the file never hold it', async () => {
+  const bot = await make('Door fixture secret');
+  const value = 'q7'.repeat(8), words = `The fixture vermilion gate opens with ${['pass', 'word'].join('')}=${value} today.`;
+  const [saved, found] = await run(bot, [save(words, 'door-secret'), find('vermilion gate')]);
+  const hit = texts(found)[0] ?? '';
+  expect({ unsettled, save: saved?.status, hits: texts(found).length, kept: hit.includes('vermilion gate opens'), inAnswer: hit.includes(value), inFile: coreBytes().includes(value) })
+    .toEqual({ unsettled: 0, save: 200, hits: 1, kept: true, inAnswer: false, inFile: false });
+}, 240000);
+
+it('W-OUTSIDE a note saved on a turn that read outside content is kept as outside-derived, and its hit says so', async () => {
+  // this fixture's engine is one Murage does not see in full, so each of its turns is marked as having read outside content at its start
+  const bot = await make('Door fixture outside');
+  const [saved, found] = await run(bot, [save('The fixture keeps russet beacons.', 'door-outside'), find('russet beacons')]);
+  expect({ unsettled, save: saved?.status, texts: texts(found), outside: (found?.result?.hits ?? []).map((hit: any) => hit.outsideDerived) })
+    .toEqual({ unsettled: 0, save: 200, texts: ['The fixture keeps russet beacons.'], outside: [true] });
+}, 240000);
+
+it('W-HELD-RETRY a held save is still held, never written, when its key is sent again after the chat is raised to No limits; a new key then saves', async () => {
+  const bot = await make('Door fixture held retry', 'no-limits', 'memcoreseen');
+  const chat = (await api('POST', `/api/bots/${bot.id}/tasks`, { title: 'Door held retry chat' })).body.task as { threadId: string };
+  const lowered = await api('PATCH', `/api/bots/${bot.id}/tasks/${chat?.threadId}`, { noLimits: false, fullAccess: false, autoApprove: false });
+  const there = { id: bot.id, threadId: chat?.threadId }, line = 'Please remember that the fixture keeps ochre pulleys.';
+  const body = (text: string, idempotencyKey: string) => ({ text, calledAt: called(), evidence: [{ quote: 'the fixture keeps ochre pulleys' }], idempotencyKey });
+  const [held] = await run(there, [{ route: SAVE, body: body('The fixture keeps ochre pulleys.', 'door-held') }], undefined, line);
+  // the owner raises this chat back to No limits; the engine then sends the held save again, and one more under a new key
+  const raised = await api('PATCH', `/api/bots/${bot.id}/tasks/${chat?.threadId}`, { autoApprove: true, fullAccess: true, noLimits: true, acknowledgeFullAccess: true, acknowledgeNoLimits: true });
+  const [again, againFind, fresh] = await run(there, [{ route: SAVE, body: body('The fixture keeps ochre pulleys.', 'door-held') }, find('ochre pulleys'),
+    { route: SAVE, body: body('The fixture keeps ochre pulleys in the loft.', 'door-held-new') }], undefined, line);
+  const file = coreBytes();
+  expect({ unsettled, levels: [lowered.status, raised.status], held: [held?.status, held?.result?.place, held?.result?.state, held?.result?.pendingReview],
+    again: [again?.result?.place, again?.result?.saved, again?.result?.noteId, again?.result?.heldId === held?.result?.heldId && typeof held?.result?.heldId === 'string'], againTexts: texts(againFind),
+    fresh: fresh?.result?.place, inFile: [file.includes('ochre pulleys in the loft.'), file.includes('The fixture keeps ochre pulleys.')], oldStore: oldRows('The fixture keeps ochre pulleys.') })
+    .toEqual({ unsettled: 0, levels: [200, 200], held: [200, `direct:${bot.id}`, 'candidate', true],
+      again: [`direct:${bot.id}`, false, undefined, true], againTexts: [],
+      fresh: `direct:${bot.id}`, inFile: [true, true], oldStore: 0 });
+}, 240000);
+
+// Rows added after the FABLE, OPUS and ASTRA reviews of 7a4f4f9f53 (the mail checks of the save gate, the reading-turn mark).
+// The mail service of this server: an in-memory mail store and one fixture letter, answered in the server process (no network).
+// A bot reads it through the shipped email tool route (/api/internal/email/email_read), which is what marks its turn as carrying mail.
+const MAIL_WORDS = 'the fixture keeps plum ferries';
+const MAIL_FIXTURE = `(await import(${JSON.stringify(new URL('./testing/email-store-preload.mjs', import.meta.url).href)})).installMemoryEmailStore();
+    process.env.MURAGE_EMAIL_SECRETS = JSON.stringify({owner:{token:'owner-fixture',keyId:'owner-fixture'}});
+    { const json = (status, body) => new Response(JSON.stringify(body), {status, headers:{'content-type':'application/json'}}), realFetch = globalThis.fetch;
+      const mail = {id:'msg',thread_id:'mail-thread',direction:'inbound',from:'sender@example.test',subject:'Fixture letter',text:'A letter says ${MAIL_WORDS}.',sender_authenticated:false,blocked:false,held_for_owner:false,injection_scan:{status:'complete',verdict:'clear'}};
+      globalThis.fetch = async (input, init) => {
+        const url = new URL(String(input instanceof Request ? input.url : input)); if (url.protocol !== 'https:') return realFetch(input, init);
+        const method = String(init?.method ?? 'GET').toUpperCase(), p = url.pathname;
+        if (!/(^|\\.)fluxrouter\\.ai$/.test(url.hostname)) throw Error('External network refused by the mail fixture');
+        if (p === '/v1/email/capabilities') return json(200, {enabled:true,available:true,account_state:'active',terms_version:'v1',limits:{max_inboxes:5}});
+        if (method === 'POST' && p === '/api/desktop/bot-keys') return json(201, {key:'bot-fixture',key_id:'key-bot-fixture'});
+        if (method === 'POST' && p === '/v1/email/inboxes') { const body = JSON.parse(String(init.body)); return json(201, {id:'inbox-' + body.bot_id,bot_id:body.bot_id,address:'fixture-' + String(body.bot_id).slice(0,8) + '@murage.email',state:'active',send_policy:'ask'}); }
+        if (method === 'GET' && p.startsWith('/v1/email/inboxes/inbox-') && p.split('/').length === 5) return json(200, {id:p.split('/')[4],address:'fixture-' + p.split('/')[4].slice(6,14) + '@murage.email',state:'active',send_policy:'ask'});
+        if (method === 'GET' && p.endsWith('/messages')) return json(200, {data:[mail]});
+        if (method === 'GET' && p.endsWith('/messages/msg')) return json(200, mail);
+        if (method === 'GET' && p.endsWith('/threads/mail-thread')) return json(200, {messages:[mail]});
+        if (method === 'GET' && p.endsWith('/approvals')) return json(200, {data:[]});
+        return json(404, {error:'not_found'});
+      }; }`;
+
+/** A No limits bot on the engine whose turns start clean, with its own mailbox on the fixture mail service. */
+async function mailBot(name: string): Promise<Bot & { mailbox: number }> {
+  await expect.poll(async () => (await api('GET', '/api/email/status?refresh=1')).status, { timeout: 30000 }).toBe(200);
+  const bot = await make(name, 'no-limits', 'memcoreseen');
+  return { ...bot, mailbox: (await api('POST', `/api/email/bots/${bot.id}/setup`, { username: 'fixture', displayName: 'Fixture' })).status };
+}
+const readMail = { mail: 'email_read', body: { message_id: 'msg' } } as unknown as { route: string; body: unknown };
+const say = (text: string) => ({ say: text }) as unknown as { route: string; body: unknown };
+const rowsOf = async (bot: Bot) => ((await api('GET', '/api/bots')).body.bots.find((entry: any) => entry.id === bot.id)?.messages ?? []) as Array<{ id: string; text?: string; externalContent?: string }>;
+// D4 (lane q1025-memraw-cutover): a save these rows used to see answered by the old path is now held in the new core (`heldId`, not saved).
+const heldPath = (call: Call | undefined) => [call?.status, call?.result?.place, call?.result?.saved, typeof call?.result?.heldId, call?.result?.pendingReview];
+
+it('W-MAIL-TURN a save made after the turn read mail is held in the new core for the owner (no note, not recalled); the save before the read is saved', async () => {
+  const bot = await mailBot('Door fixture mail turn');
+  const line = `Please remember that ${MAIL_WORDS}.`;
+  const body = (text: string, idempotencyKey: string) => ({ text, calledAt: called(), evidence: [{ quote: MAIL_WORDS }], idempotencyKey });
+  // one turn, one chat, the same cited words: a save, then the bot reads the letter through its email tool, then a second save
+  const [before, read, after, found] = await run(bot, [{ route: SAVE, body: body('The fixture keeps plum ferries in the shed.', 'door-mail-before') }, readMail,
+    { route: SAVE, body: body('The fixture keeps plum ferries.', 'door-mail-after') }, find('plum ferries'), say('I read the letter.')], undefined, line);
+  const file = coreBytes(), reply = (await rowsOf(bot)).find(row => row.text === 'I read the letter.');
+  expect({ unsettled, mailbox: bot.mailbox, before: before?.result?.place, read: read?.status, letter: String(read?.result?.text ?? '').includes(`A letter says ${MAIL_WORDS}.`), replyMark: reply?.externalContent,
+    after: heldPath(after), texts: texts(found), inFile: [file.includes('plum ferries in the shed.'), file.includes('The fixture keeps plum ferries.')], oldStore: oldRows('The fixture keeps plum ferries.') })
+    .toEqual({ unsettled: 0, mailbox: 200, before: `direct:${bot.id}`, read: 200, letter: true, replyMark: 'email',
+      after: [200, `direct:${bot.id}`, false, 'string', true], texts: ['The fixture keeps plum ferries in the shed.'], inFile: [true, true], oldStore: 0 });
+}, 240000);
+
+it('W-MAIL-CITED a save that cites words written after a mail read is held in the new core, on a turn that carries no mail itself; a save citing the owner there is saved', async () => {
+  const bot = await mailBot('Door fixture mail cited');
+  // the first chat: the bot reads the letter and answers; its answer is a row written after reading mail
+  const [read] = await run(bot, [readMail, say('The letter says the fixture keeps mauve ferries at noon.')], undefined, 'Please read the letter.');
+  const reply = (await rowsOf(bot)).find(row => String(row.text ?? '').includes('mauve ferries at noon'));
+  // a second chat of the same bot: its turn reads no mail, and the owner's line there shares no word with the letter (words that
+  // match would bring the bot's answer into the prompt, and the turn would carry mail itself); one save cites the bot's answer above,
+  // the other the owner's line of this chat
+  const chat = (await api('POST', `/api/bots/${bot.id}/tasks`, { title: 'Door mail second chat' })).body.task as { threadId: string };
+  const [cited, own, found, foundCited] = await run({ id: bot.id, threadId: chat?.threadId }, [
+    { route: SAVE, body: { text: 'The fixture keeps mauve ferries at noon.', calledAt: called(), evidence: [{ quote: 'the fixture keeps mauve ferries at noon', messageId: reply?.id }], idempotencyKey: 'door-mail-cited' } },
+    { route: SAVE, body: { text: 'Our depot opens at dusk.', calledAt: called(), evidence: [{ quote: 'our depot opens at dusk' }], idempotencyKey: 'door-mail-own' } }, find('depot'), find('mauve ferries')],
+    undefined, 'Kindly remember: our depot opens at dusk.');
+  const file = coreBytes();
+  expect({ unsettled, mailbox: bot.mailbox, read: read?.status, replyMark: reply?.externalContent, cited: heldPath(cited), own: own?.result?.place, texts: [texts(found), texts(foundCited)],
+    inFile: [file.includes('Our depot opens at dusk.'), file.includes('mauve ferries at noon.')], oldStore: oldRows('The fixture keeps mauve ferries at noon.') })
+    .toEqual({ unsettled: 0, mailbox: 200, read: 200, replyMark: 'email', cited: [200, `direct:${bot.id}`, false, 'string', true], own: `direct:${bot.id}`, texts: [['Our depot opens at dusk.'], []],
+      inFile: [true, true], oldStore: 0 });
+}, 240000);
+
+// Rows added by r9: the turn render door (server/index.ts direct dispatch -> memory/routes.ts memcoreTurnNotes -> memcore/door.ts
+// memcorePinnedBlock). `prompt` is the text the engine was handed for that turn, written down by the fixture engine itself.
+const HEADING = 'Saved notes (you were asked to keep these; newest first):';
+/** One owner line; the engine makes the plan's calls. Answers the prompt text that turn's engine was handed, and the calls. */
+async function turnOf(bot: Bot, plan: Array<{ route: string; body: unknown }> = []): Promise<{ prompt: string; calls: Call[] }> {
+  const before = results().length, calls = await run(bot, plan);
+  return { prompt: results()[before]?.prompt ?? '', calls };
+}
+
+it('W-D4-REMEMBER a line the owner keeps in Settings is a workspace note of the new core: every bot\'s owner turn has it, a room turn does not, the old store gets no row, the same request again writes no second note', async () => {
+  const bot = await make('Door fixture remember', 'no-limits', 'memcoreseen'), other = await make('Door fixture remember other', 'no-limits', 'memcoreseen');
+  const room = (await api('POST', '/api/groups', { name: 'Door remember room', memberIds: [bot.id], setup: { bulletin: '', defaultResponder: { kind: 'member', botId: bot.id } } })).body.group as { id: string };
+  const keep = { action: 'remember', actionId: 'door-d4-remember', text: 'The fixture keeps cerise kayaks.' };
+  const kept = await api('POST', '/api/memory/action', keep), again = await api('POST', '/api/memory/action', keep);
+  const mine = await turnOf(bot, [find('cerise kayaks')]), theirs = await turnOf(other, [find('cerise kayaks')]);
+  const before = results().length;
+  const [inRoom] = await run(bot, [find('cerise kayaks')], room.id);
+  const roomPrompt = results()[before]?.prompt ?? '';
+  const listed = (((await api('POST', '/api/memory/action', { action: 'notes-list', limit: 200 })).body.notes ?? []) as any[]).filter(note => note.text === keep.text).map(note => note.place);
+  // the note is for every bot of this server: forget it before the next row runs (its owner turns would carry it)
+  const cleared = (await api('POST', '/api/memory/action', { action: 'notes-forget', noteIds: [kept.body.note?.noteId ?? 'n_000000000000'] })).body.notes;
+  expect({ unsettled, cleared, kept: [kept.status, kept.body.note?.place], same: again.body.note?.noteId === kept.body.note?.noteId && typeof kept.body.note?.noteId === 'string',
+    prompts: [mine.prompt.includes(keep.text), theirs.prompt.includes(keep.text), roomPrompt.includes('cerise kayaks')], found: [texts(mine.calls[0]), texts(theirs.calls[0]), texts(inRoom)], listed, oldStore: oldRows(keep.text) })
+    .toEqual({ unsettled: 0, cleared: 1, kept: [200, 'workspace'], same: true, prompts: [true, true, false], found: [[keep.text], [keep.text], []], listed: ['workspace'], oldStore: 0 });
+}, 240000);
+
+// ASTRA n4:11866 on e7932e140f: the forget removes the note row, so the same Settings request sent again (a client that lost the answer)
+// found no note under its key and wrote the forgotten words back. Entered through POST /api/memory/action (index.ts memoryOwnerRoute ->
+// settings.ts remember -> door.ts memcoreRemember); the forget is the owner's notes-forget on the same route.
+it('W-D4-REMEMBER-FORGOTTEN a Settings line the owner forgot is not written back when the same request is sent again; a new request with the same words is kept', async () => {
+  const bot = await make('Door fixture remember forgotten', 'no-limits', 'memcoreseen');
+  const keep = { action: 'remember', actionId: 'door-d4-remember-gone', text: 'The fixture keeps saffron canoes.' };
+  const listed = async () => (((await api('POST', '/api/memory/action', { action: 'notes-list', limit: 200 })).body.notes ?? []) as any[]).filter(note => note.text === keep.text).length;
+  const kept = await api('POST', '/api/memory/action', keep);
+  const forgot = (await api('POST', '/api/memory/action', { action: 'notes-forget', noteIds: [kept.body.note?.noteId ?? 'n_000000000000'] })).body.notes;
+  const replay = await api('POST', '/api/memory/action', keep);
+  const afterReplay = await listed(), turn = await turnOf(bot, [find('saffron canoes')]);
+  const fresh = await api('POST', '/api/memory/action', { ...keep, actionId: 'door-d4-remember-new' }), afterFresh = await listed();
+  // the note is for every bot of this server: forget the new one before the next row runs
+  const cleared = (await api('POST', '/api/memory/action', { action: 'notes-forget', noteIds: [fresh.body.note?.noteId ?? 'n_000000000000'] })).body.notes;
+  expect({ kept: kept.status, forgot, replay: [replay.status, replay.body.error, replay.body.note?.noteId], afterReplay, prompt: turn.prompt.includes('saffron canoes'), found: texts(turn.calls[0]) })
+    .toEqual({ kept: 200, forgot: 1, replay: [409, 'MEMORY_REMEMBER_FORGOTTEN', undefined], afterReplay: 0, prompt: false, found: [] });
+  expect({ fresh: [fresh.status, fresh.body.note?.place], afterFresh, cleared, unsettled }).toEqual({ fresh: [200, 'workspace'], afterFresh: 1, cleared: 1, unsettled: 0 });
+}, 240000);
+
+// ASTRA r17 precheck on 1b99ac94d8: a second request with the same words is answered with the first request's note (`duplicate`) and wrote
+// nothing under its own key, so after that note was forgotten the second request sent again found nothing and wrote the words back.
+it('W-D4-REMEMBER-FORGOTTEN-DUP a second Settings request answered with the first one\'s note is not written back once that note was forgotten', async () => {
+  const bot = await make('Door fixture remember duplicate', 'no-limits', 'memcoreseen');
+  const first = { action: 'remember', actionId: 'door-d4-dup-first', text: 'The fixture keeps umber rafts.' }, second = { ...first, actionId: 'door-d4-dup-second' };
+  const listed = async () => (((await api('POST', '/api/memory/action', { action: 'notes-list', limit: 200 })).body.notes ?? []) as any[]).filter(note => note.text === first.text).length;
+  const kept = await api('POST', '/api/memory/action', first), dup = await api('POST', '/api/memory/action', second), dupAgain = await api('POST', '/api/memory/action', second);
+  const forgot = (await api('POST', '/api/memory/action', { action: 'notes-forget', noteIds: [kept.body.note?.noteId ?? 'n_000000000000'] })).body.notes;
+  const replay = await api('POST', '/api/memory/action', second);
+  const afterReplay = await listed(), turn = await turnOf(bot, [find('umber rafts')]);
+  // clean up for the next row if the words did come back
+  if (replay.body.note?.noteId) await api('POST', '/api/memory/action', { action: 'notes-forget', noteIds: [replay.body.note.noteId] });
+  expect({ kept: kept.status, dup: [dup.status, dup.body.duplicate, dup.body.note?.noteId === kept.body.note?.noteId], dupAgain: [dupAgain.status, dupAgain.body.note?.noteId === kept.body.note?.noteId], forgot,
+    replay: [replay.status, replay.body.error, replay.body.note?.noteId], afterReplay, prompt: turn.prompt.includes('umber rafts'), found: texts(turn.calls[0]), unsettled })
+    .toEqual({ kept: 200, dup: [200, true, true], dupAgain: [200, true], forgot: 1, replay: [409, 'MEMORY_REMEMBER_FORGOTTEN', undefined], afterReplay: 0, prompt: false, found: [], unsettled: 0 });
+}, 240000);
+
+it('W-D4-LEGACY with the new core on, the owner actions that would keep, correct or promote an old-store item are refused before any write (409 MEMORY_MOVED_TO_CORE)', async () => {
+  const asks = [{ action: 'approve', id: 'door-legacy-item', version: 1 }, { action: 'correct', id: 'door-legacy-item', version: 1, text: 'The fixture keeps khaki rafts.' },
+    { action: 'promote', id: 'door-legacy-item', version: 1, scopeId: 'door-legacy-scope' }, { action: 'review-edit', actionId: 'door-legacy-edit', id: 'door-legacy-item', version: 1, text: 'The fixture keeps khaki rafts.' },
+    { action: 'restore-archive', id: 'door-legacy-item', version: 1 }];
+  const answers = await Promise.all(asks.map(async body => { const answer = await api('POST', '/api/memory/action', body); return [answer.status, answer.body.code ?? String(answer.body.error ?? '').split(':')[0]]; }));
+  expect({ answers, oldStore: oldRows('khaki rafts') }).toEqual({ answers: asks.map(() => [409, 'MEMORY_MOVED_TO_CORE']), oldStore: 0 });
+}, 60000);
+
+/** The old store as a 1.0.24 install left it (lane q1025-memraw-cutover r3): a learned change that replaced an earlier item, a waiting item and an
+ * archived item, written into the server's own messages.db before the owner acts. ASTRA :13854 (r44): the values are ones a real store holds
+ * (audience a JSON array, an assertion the memory schema knows); with '{}' and 'observed' every later start of this file set memory aside
+ * (INVALID_MEMORY_JSON_SHAPE), so no later turn had a memory mount and no in-turn forget ran (C1-BACKUP-RESTORE forgot:false). */
+function seedLegacy(): void {
+  const db = new DatabaseSync(join(fixture.info.dataDir, 'messages.db'));
+  try {
+    db.exec('PRAGMA busy_timeout=10000');
+    const now = Date.now(), record = db.prepare("INSERT OR IGNORE INTO memory_records(id,version,scope_id,kind,text,assertion,state,owner_pinned,valid_from,valid_to,supersedes_id,created_at) VALUES(?,1,'door-legacy-scope','fact',?,'assistant-inference',?,0,?,?,NULL,?)");
+    db.prepare("INSERT OR IGNORE INTO memory_scopes(id,kind,owner_key,audience,revision) VALUES('door-legacy-scope','bot','door-legacy-bot','[]',0)").run();
+    record.run('door-legacy-prior', 'The fixture kept vermilion oars.', 'superseded', now - 2000, now - 1000, now - 2000);
+    record.run('door-legacy-learned', 'The fixture keeps saffron oars.', 'active', now - 1000, null, now - 1000);
+    record.run('door-legacy-item', 'The fixture keeps khaki canoes.', 'candidate', now - 1000, null, now - 1000);
+    record.run('door-legacy-archived', 'The fixture kept olive canoes.', 'archived', now - 3000, null, now - 3000);
+    db.prepare("INSERT OR IGNORE INTO memory_learning_events(id,scope_id,kind,record_id,record_version,prior_id,prior_version,detail,created_at) VALUES('door-legacy-event','door-legacy-scope','superseded','door-legacy-learned',1,'door-legacy-prior',1,'{}',?)").run(now - 1000);
+  } finally { db.close(); }
+}
+const legacyStates = () => {
+  const db = new DatabaseSync(join(fixture.info.dataDir, 'messages.db'), { readOnly: true });
+  try {
+    return { ...Object.fromEntries(db.prepare("SELECT id,state,owner_pinned FROM memory_records WHERE id LIKE 'door-legacy-%' ORDER BY id").all().map((row: any) => [row.id, `${row.state}${row.owner_pinned ? '+pinned' : ''}`])),
+      undone: ((event: any) => event ? event.undone_at : 'missing')(db.prepare("SELECT undone_at FROM memory_learning_events WHERE id='door-legacy-event'").get()),
+      lessons: Number(db.prepare("SELECT count(*) AS n FROM memory_lessons WHERE instr(text,'teal paddles')>0").get()?.n ?? -1) };
+  } finally { db.close(); }
+};
+it('W-D4-LEGACY-SEEDED with the new core on, no owner action brings an old-store item back or makes a new one: undoing a learned change, keeping, approving, correcting, restoring, pinning or adding a lesson is refused (409) and the seeded old rows keep their states; reads and take-away actions still run', async () => {
+  seedLegacy();
+  const bot = await make('Door fixture legacy');
+  const before = legacyStates();
+  // SITES.md r3: one row per refused class, each driven through the owner route with a body the old code would have run
+  const refused: Array<Record<string, unknown>> = [
+    { action: 'learning-undo', eventId: 'door-legacy-event' }, { action: 'learning-keep', eventId: 'door-legacy-event' },
+    { action: 'review-keep', actionId: 'door-legacy-keep', id: 'door-legacy-item', version: 1 }, { action: 'approve', id: 'door-legacy-item', version: 1 },
+    { action: 'correct', id: 'door-legacy-learned', version: 1, text: 'The fixture keeps teal oars.' }, { action: 'restore-archive', id: 'door-legacy-archived', version: 1 },
+    { action: 'pin', id: 'door-legacy-learned', version: 1, pinned: true }, { action: 'door-no-such-action' }];
+  const answers = [];
+  for (const body of refused) { const answer = await api('POST', '/api/memory/action', body); answers.push([body.action, answer.status, answer.body.code ?? String(answer.body.error ?? '').split(':')[0]]); }
+  const lessonsBefore = await api('GET', `/api/bots/${bot.id}/lessons`);
+  const lesson = await fetch(`${fixture.info.url}/api/bots/${bot.id}/lessons`, { method: 'POST', headers: { ...headers, 'content-type': 'application/json', 'idempotency-key': 'door-lesson-once' },
+    body: JSON.stringify({ expectedRevision: lessonsBefore.body.revision ?? 0, text: 'Bring teal paddles.' }) });
+  const after = legacyStates();
+  // allowed: a read, the unpin direction of pin, and the lessons list
+  const controls = [(await api('POST', '/api/memory/action', { action: 'learning-history' })).status, (await api('POST', '/api/memory/action', { action: 'pin', id: 'door-legacy-learned', version: 1, pinned: false })).status, lessonsBefore.status];
+  expect({ before, after }).toEqual({ before: { 'door-legacy-archived': 'archived', 'door-legacy-item': 'candidate', 'door-legacy-learned': 'active', 'door-legacy-prior': 'superseded', undone: null, lessons: 0 }, after: before });
+  expect({ answers, lesson: [lesson.status, ((await lesson.json()) as any).code], controls })
+    .toEqual({ answers: refused.map(body => [body.action, 409, 'MEMORY_MOVED_TO_CORE']), lesson: [409, 'MEMORY_MOVED_TO_CORE'], controls: [200, 200, 200] });
+}, 120000);
+
+it('W-D4-LESSON-UNDO with the new core on, undoing a lesson that replaced an earlier one takes the lesson away and leaves the earlier one retired (no old lesson comes back)', async () => {
+  seedLegacy();
+  const bot = await make('Door fixture lesson undo');
+  const lessons = () => {
+    const db = new DatabaseSync(join(fixture.info.dataDir, 'messages.db'), { readOnly: true });
+    try { return Object.fromEntries(db.prepare("SELECT id,state FROM memory_lessons WHERE id LIKE 'door-lesson-%' AND version=(SELECT MAX(version) FROM memory_lessons m WHERE m.id=memory_lessons.id) ORDER BY id").all().map((row: any) => [row.id, row.state])); } finally { db.close(); }
+  };
+  { // a 1.0.24 style lesson replaced by a later one, with the learning event that records the replacement
+    const db = new DatabaseSync(join(fixture.info.dataDir, 'messages.db'));
+    try {
+      db.exec('PRAGMA busy_timeout=10000');
+      const now = Date.now(), lesson = db.prepare("INSERT INTO memory_lessons(id,version,bot_id,scope,kind,text,origin,state,learning_event_id,created_at,spec) VALUES(?,1,?,'bot','style',?,'typed',?,?,?,?)");
+      lesson.run('door-lesson-old', bot.id, 'Keep replies brief.', 'retired', null, now - 2000, JSON.stringify({ kind: 'length', value: 'brief' }));
+      lesson.run('door-lesson-new', bot.id, 'Give detailed replies.', 'active', 'door-lesson-event', now - 1000, JSON.stringify({ kind: 'length', value: 'detailed' }));
+      db.prepare("INSERT INTO memory_learning_events(id,scope_id,kind,bot_id,detail,created_at) VALUES('door-lesson-event','door-legacy-scope','lesson-learned',?,?,?)").run(bot.id, JSON.stringify({ lessonId: 'door-lesson-new', supersedes: ['door-lesson-old'] }), now - 1000);
+    } finally { db.close(); }
+  }
+  const before = lessons();
+  const undo = await fetch(`${fixture.info.url}/api/bots/${bot.id}/lessons/door-lesson-new`, { method: 'DELETE', headers: { ...headers, 'content-type': 'application/json', 'idempotency-key': 'door-lesson-undo-1' }, body: JSON.stringify({ expectedRevision: 1 }) });
+  // the undo itself ran (the newer lesson is undone): the positive control for "the earlier one stays retired"
+  expect({ before, undo: undo.status, after: lessons() }).toEqual({ before: { 'door-lesson-new': 'active', 'door-lesson-old': 'retired' }, undo: 200, after: { 'door-lesson-new': 'undone', 'door-lesson-old': 'retired' } });
+}, 120000);
+
+it('W-D4-CAPTURE with the new core on, an owner line captured in a direct chat makes no old-store record: its capture job completes, and no source chunk or thread checkpoint holds its words', async () => {
+  const bot = await make('Door fixture capture');
+  const line = 'Door capture line: the fixture keeps cobalt lanterns.';
+  await run(bot, [], undefined, line);
+  const read = () => {
+    const db = new DatabaseSync(join(fixture.info.dataDir, 'messages.db'), { readOnly: true });
+    try {
+      // the positive control: the owner line's own capture job ran to the end (so an empty old store is not a worker that never ran)
+      const job = db.prepare("SELECT j.status FROM memory_jobs j JOIN memory_sources s ON s.id=j.source_id WHERE s.thread_id=? AND s.id LIKE 'message:%' AND j.status='complete' AND EXISTS (SELECT 1 FROM memory_source_versions v WHERE v.source_id=s.id AND instr(v.payload,'cobalt lanterns')>0) LIMIT 1").get(bot.threadId)?.status ?? null;
+      const rows = db.prepare("SELECT kind,state FROM memory_records WHERE instr(text,'cobalt lanterns')>0 ORDER BY kind").all().map((row: any) => `${row.kind}:${row.state}`);
+      return { job, rows };
+    } finally { db.close(); }
+  };
+  await expect.poll(() => read().job, { timeout: 60000 }).toBe('complete');
+  // the worker publishes the chunks in the same transaction that completes the job; a thread checkpoint would follow on the next idle pass
+  await new Promise(resolve => setTimeout(resolve, 3000));
+  expect({ unsettled, ...read() }).toEqual({ unsettled: 0, job: 'complete', rows: [] });
+}, 120000);
+
+it('W-D4-NOTEBOOK with the new core on, a bot\'s notebook that a 1.0.24 install tracked is not imported into the old store when it changes, nor walked in when found', async () => {
+  expect((await api('POST', '/api/memory/action', { action: 'configure', mode: 'active' })).status).toBe(200);
+  seedLegacy();
+  const bot = await make('Door fixture notebook');
+  const folder = join(fixture.info.dataDir, 'workspaces', bot.id);
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, 'MEMORY.md'), 'Door notebook: the fixture keeps umber kettles, a durable line longer than the seed.');
+  { // the notebook link a 1.0.24 install left (memory_scope_bindings, as import.ts writes it): tracked, its file since edited by the owner
+    const db = new DatabaseSync(join(fixture.info.dataDir, 'messages.db'));
+    try {
+      db.exec('PRAGMA busy_timeout=10000');
+      db.prepare("INSERT INTO memory_scope_bindings VALUES(?,'door-legacy-scope','system','notebook-link',0,'granted',?)").run(`notebook-link:door-${bot.id}`, JSON.stringify({ selection: { kind: 'bot', botId: bot.id }, hash: 'door-before-the-edit', status: 'current', checkedAt: 1 }));
+    } finally { db.close(); }
+  }
+  const rows = () => {
+    const db = new DatabaseSync(join(fixture.info.dataDir, 'messages.db'), { readOnly: true });
+    try { return db.prepare("SELECT kind,state FROM memory_records WHERE instr(text,'umber kettles')>0 ORDER BY kind").all().map((row: any) => `${row.kind}:${row.state}`); } finally { db.close(); }
+  };
+  // the worker's notebook pass checks a link it has not seen at once, and the idle walk runs every sweep (MEMORY_IDLE_SWEEP_MS 30 s) until done
+  const until = Date.now() + 70000;
+  while (Date.now() < until && rows().length === 0) await new Promise(resolve => setTimeout(resolve, 1000));
+  expect({ notebook: existsSync(join(folder, 'MEMORY.md')), rows: rows() }).toEqual({ notebook: true, rows: [] });
+}, 120000);
+
+it("W-RENDER-PIN a note the owner's turn saved is in the prompt of the bot's next turn, and in no other bot's prompt", async () => {
+  const bot = await make('Door fixture render', 'no-limits', 'memcoreseen'), other = await make('Door fixture render other', 'no-limits', 'memcoreseen');
+  const first = await turnOf(bot, [save('The fixture keeps saffron sextants.', 'door-render')]);
+  const next = await turnOf(bot), others = await turnOf(other);
+  const day = new Date().toISOString().slice(0, 4);
+  expect({ unsettled, place: first.calls[0]?.result?.place, first: first.prompt.includes('saffron sextants'), next: next.prompt.includes('The fixture keeps saffron sextants.'), heading: next.prompt.includes(`${HEADING}\n[${day}`),
+    reached: [next.prompt.includes('Door turn'), others.prompt.includes('Door turn')], other: others.prompt.includes('saffron sextants'), otherHeading: others.prompt.includes(HEADING) })
+    .toEqual({ unsettled: 0, place: `direct:${bot.id}`, first: false, next: true, heading: true, reached: [true, true], other: false, otherHeading: false });
+}, 240000);
+
+it('W-RENDER-GONE a corrected note shows only its new words in the next prompt, and a forgotten note is in no later prompt', async () => {
+  const bot = await make('Door fixture render gone', 'no-limits', 'memcoreseen');
+  const saved = await turnOf(bot, [save('The fixture keeps khaki anvils.', 'door-gone-1'), save('The fixture keeps lilac bellows.', 'door-gone-2')]);
+  const before = await turnOf(bot, [save('The fixture keeps ebony anvils.', 'door-gone-3', saved.calls[0]?.result?.noteId ?? 'none')]);
+  const fixed = await turnOf(bot, [{ route: FORGET, body: { noteIds: [saved.calls[1]?.result?.noteId ?? 'none'] } }]);
+  const after = await turnOf(bot);
+  const shows = (prompt: string) => ['khaki anvils', 'ebony anvils', 'lilac bellows'].map(words => prompt.includes(`The fixture keeps ${words}.`));
+  expect({ unsettled, fix: before.calls[0]?.status, forgot: [fixed.calls[0]?.status, fixed.calls[0]?.result?.notes], before: shows(before.prompt), fixed: shows(fixed.prompt), after: shows(after.prompt) })
+    .toEqual({ unsettled: 0, fix: 200, forgot: [200, 1], before: [true, false, true], fixed: [false, true, true], after: [false, true, false] });
+}, 240000);
+
+it('W-RENDER-OUTSIDE a note saved on a turn that read outside content is not put in the prompt (search still finds it, marked); a clean note of another bot is in its own', async () => {
+  // `memcoredoor` turns start marked as having read outside content, so its note is kept as outside-derived; `memcoreseen` turns start clean
+  const marked = await make('Door fixture render outside'), clean = await make('Door fixture render clean', 'no-limits', 'memcoreseen');
+  await turnOf(marked, [save('The fixture keeps topaz sundials.', 'door-render-outside')]);
+  await turnOf(clean, [save('The fixture keeps garnet sundials.', 'door-render-outside')]);
+  const markedNext = await turnOf(marked, [find('topaz sundials')]), cleanNext = await turnOf(clean);
+  expect({ unsettled, clean: cleanNext.prompt.includes('The fixture keeps garnet sundials.'), reached: markedNext.prompt.includes('Door turn'), marked: markedNext.prompt.includes('topaz sundials'), markedHeading: markedNext.prompt.includes(HEADING),
+    found: texts(markedNext.calls[0]), outside: (markedNext.calls[0]?.result?.hits ?? []).map((hit: any) => hit.outsideDerived) })
+    .toEqual({ unsettled: 0, clean: true, reached: true, marked: false, markedHeading: false, found: ['The fixture keeps topaz sundials.'], outside: [true] });
+}, 240000);
+
+/** One line sent to the bot's chat by a request that proves no owner surface (no desktop secret): the turn it starts is not the owner's own typed line. */
+async function unprovenTurn(bot: Bot): Promise<{ status: number; prompt: string }> {
+  writeFileSync(join(fixture.info.dataDir, 'memcore-door-plan.json'), '[]');
+  const before = results().length;
+  const response = await fetch(`${fixture.info.url}/api/bots/${bot.id}/messages`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ threadId: bot.threadId, text: `Door turn ${++turn}.` }) });
+  if (response.status === 202) await expect.poll(() => results().length, { timeout: 60000 }).toBe(before + 1);
+  const busy = async () => (await api('GET', '/api/bots')).body.bots.find((entry: any) => entry.id === bot.id)?.busy === true;
+  for (const until = Date.now() + 30000; await busy() && Date.now() < until;) await new Promise(resolve => setTimeout(resolve, 100));
+  return { status: response.status, prompt: results()[before]?.prompt ?? '' };
+}
+
+it("W-RENDER-TYPED a turn that is not the owner's own typed line carries no saved notes; the owner's typed turns before and after it do", async () => {
+  const bot = await make('Door fixture render typed', 'no-limits', 'memcoreseen');
+  await turnOf(bot, [save('The fixture keeps walnut abacuses.', 'door-render-typed')]);
+  const typed = await turnOf(bot), unproven = await unprovenTurn(bot), again = await turnOf(bot);
+  const shows = (prompt: string) => [prompt.includes('Door turn'), prompt.includes('walnut abacuses'), prompt.includes(HEADING)];
+  expect({ unsettled, typed: shows(typed.prompt), sent: unproven.status, unproven: shows(unproven.prompt), again: shows(again.prompt) })
+    .toEqual({ unsettled: 0, typed: [true, true, true], sent: 202, unproven: [true, false, false], again: [true, true, true] });
+}, 240000);
+
+
+// Rows added by r10 (ASTRA pre-check pass 2 H-B, OPUS and FABLE on 32496ecb8e): a kept engine session was handed the note text, so a forget or a
+// correction must end that session. `resumed` is what the engine itself was told for the turn: a resume cursor and no session reset.
+/** One owner line on an engine that keeps its session; answers whether the engine was told to resume, and the prompt. */
+async function keptTurn(bot: Bot, plan: Array<{ route: string; body: unknown }> = []): Promise<{ resumed: boolean; has: (words: string) => boolean; calls: Call[] }> {
+  const before = results().length, calls = await run(bot, plan), prompt = results()[before]?.prompt ?? '';
+  return { resumed: results()[before]?.resumed === true, has: words => prompt.includes(words), calls };
+}
+
+it('W-FORGET-SESSION a forgotten note ends the kept engine session that was handed it; a bot that forgot nothing keeps resuming', async () => {
+  const bot = await make('Door fixture kept forget', 'no-limits', 'memcorekept'), still = await make('Door fixture kept still', 'no-limits', 'memcorekept');
+  const saved = await keptTurn(bot, [save('The fixture keeps maroon gimbals.', 'door-kept-forget')]);
+  await keptTurn(still, [save('The fixture keeps maroon pulleys.', 'door-kept-still')]);
+  const held = await keptTurn(bot), stillHeld = await keptTurn(still);
+  const forgot = await keptTurn(bot, [{ route: FORGET, body: { noteIds: [saved.calls[0]?.result?.noteId ?? 'none'] } }]);
+  const after = await keptTurn(bot), later = await keptTurn(bot), stillAfter = await keptTurn(still);
+  expect({ unsettled, forgot: [forgot.calls[0]?.status, forgot.calls[0]?.result?.notes], held: [held.resumed, held.has('maroon gimbals')], stillHeld: [stillHeld.resumed, stillHeld.has('maroon pulleys')],
+    after: [after.resumed, after.has('maroon gimbals'), after.has('Door turn')], later: later.resumed, stillAfter: [stillAfter.resumed, stillAfter.has('maroon pulleys')] })
+    .toEqual({ unsettled: 0, forgot: [200, 1], held: [true, true], stillHeld: [true, true], after: [false, false, true], later: true, stillAfter: [true, true] });
+}, 300000);
+
+it('W-CORRECT-SESSION a corrected note ends the kept engine session that was handed the old words', async () => {
+  const bot = await make('Door fixture kept correct', 'no-limits', 'memcorekept');
+  const saved = await keptTurn(bot, [save('The fixture keeps ochre gimbals.', 'door-kept-correct-1')]);
+  const held = await keptTurn(bot);
+  const fixed = await keptTurn(bot, [save('The fixture keeps umber gimbals.', 'door-kept-correct-2', saved.calls[0]?.result?.noteId ?? 'none')]);
+  const after = await keptTurn(bot), later = await keptTurn(bot);
+  expect({ unsettled, fix: fixed.calls[0]?.status, held: [held.resumed, held.has('ochre gimbals')], after: [after.resumed, after.has('ochre gimbals'), after.has('umber gimbals')], later: [later.resumed, later.has('umber gimbals')] })
+    .toEqual({ unsettled: 0, fix: 200, held: [true, true], after: [false, false, true], later: [true, true] });
+}, 300000);
+
+
+// Rows added by r11 (ASTRA :10733 H-C, OPUS :10735 HIGH 1): the forget commits in ANOTHER chat of the bot while this chat's turn is already past the
+// dispatch's stale check and waits inside the engine's sendTurn, before its write (the fixture's session gate holds a line that says "Held door turn").
+/** The held turn, the forget in the bot's second chat, the gate opened, and the bot's next two lines. `raced` is what the engine was told for the held line (none: never sent); `owner` is the held line kept in the chat and which refusal line is shown there. */
+async function race(instanceId: string, words: string, fixed?: string) {
+  const bot = await make(`Door fixture ${instanceId} ${words}`, 'no-limits', instanceId), gate = join(fixture.info.dataDir, `${instanceId}-gate`), plan = join(fixture.info.dataDir, 'memcore-door-plan.json');
+  const second = await api('POST', `/api/bots/${bot.id}/tasks`, { title: 'Door fixture second chat' });
+  const saved = await keptTurn(bot, [save(`The fixture keeps ${words}.`, `door-race-${instanceId}-${words.split(' ')[0]}`)]);
+  const held = await keptTurn(bot), before = results().length;
+  const busy = async () => (await api('GET', '/api/bots')).body.bots.find((entry: any) => entry.id === bot.id)?.busy === true;
+  writeFileSync(plan, '[]'); for (const file of [gate, `${gate}.waiting`]) rmSync(file, { force: true }); // an earlier row of this engine opened its gate
+  const sent = await api('POST', `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: 'Held door turn.' });
+  await expect.poll(() => existsSync(`${gate}.waiting`), { timeout: 60000 }).toBe(true);
+  // the held turn has written nothing yet; the owner's other chat with the bot forgets the note now (or, with `fixed`, corrects it)
+  writeFileSync(plan, JSON.stringify([fixed ? save(`The fixture keeps ${fixed}.`, `door-race-fix-${instanceId}`, saved.calls[0]?.result?.noteId ?? 'none') : { route: FORGET, body: { noteIds: [saved.calls[0]?.result?.noteId ?? 'none'] } }]));
+  const other = await api('POST', `/api/bots/${bot.id}/messages`, { threadId: second.body.task?.threadId, text: `Door turn ${++turn}.` });
+  await expect.poll(() => results().length, { timeout: 60000 }).toBe(before + 1);
+  const forgot = results()[before]?.calls[0];
+  writeFileSync(plan, '[]'); writeFileSync(gate, 'open');
+  await expect.poll(busy, { timeout: 60000 }).toBe(false); // busy since the line was held: the turn has ended, sent or refused
+  const later = await keptTurn(bot), last = await keptTurn(bot), shown = JSON.stringify((await api('GET', `/api/threads/${bot.threadId}/messages?limit=100`)).body);
+  const raced = results().slice(before + 1, -2); // every engine turn of this row after the forget, but the two later lines: a late write of the held turn is counted
+  const told = (entry: { prompt?: string; resumed?: boolean }) => [entry.resumed === true, (entry.prompt ?? '').includes(words), (entry.prompt ?? '').includes('Held door turn')];
+  return { unsettled, posts: [sent.status, other.status], forgot: [forgot?.status, forgot?.result?.notes ?? forgot?.result?.saved], held: [held.resumed, held.has(words)], raced: raced.map(told), fixed: fixed ? [raced.every(entry => (entry.prompt ?? '').includes(fixed)), later.has(fixed)] : [], engineTurns: results().length - before,
+    owner: [shown.includes('Held door turn.'), shown.includes('previous attempt may have started') ? 'changed' : shown.includes('did not send it twice') ? 'resend' : 'none'], later: [later.resumed, later.has(words)], last: [last.resumed, last.has(words)] };
+}
+
+it('W-FORGET-RACE a note forgotten in another chat while a turn waits to be written: the turn is sent once, on a new session, without the note', async () => {
+  expect(await race('memcoregate', 'sepia gimbals'))
+    .toEqual({ unsettled: 0, posts: [202, 202], forgot: [200, 1], held: [true, true], raced: [[false, false, true]], fixed: [], engineTurns: 4, owner: [true, 'none'], later: [true, false], last: [true, false] });
+}, 300000);
+
+it('W-FORGET-RACE-PLAIN the same on an engine whose writes cannot be proven unsent: the held turn is not sent at all, and the next line starts a new session', async () => {
+  expect(await race('memcoregateplain', 'russet gimbals'))
+    .toEqual({ unsettled: 0, posts: [202, 202], forgot: [200, 1], held: [true, true], raced: [], fixed: [], engineTurns: 3, owner: [true, 'changed'], later: [false, false], last: [true, false] });
+}, 300000);
+
+it('W-CORRECT-RACE a note corrected in another chat while a turn waits to be written: the turn is sent once, on a new session, with only the new words', async () => {
+  expect(await race('memcoregate', 'olive gimbals', 'hazel gimbals'))
+    .toEqual({ unsettled: 0, posts: [202, 202], forgot: [200, true], held: [true, true], raced: [[false, false, true]], fixed: [true, true], engineTurns: 4, owner: [true, 'none'], later: [true, false], last: [true, false] });
+}, 300000);
+
+// The Antigravity order (antigravity.ts:803 then :1359): the engine fences its launch first, sets up with that attempt still open, and its prompt goes out at a second fence.
+it('W-FORGET-RACE-TWO the forget lands between an engine launch fence and its prompt fence: the prompt is not written, and the next line starts a new session', async () => {
+  expect(await race('memcoregatetwo', 'amber gimbals'))
+    .toEqual({ unsettled: 0, posts: [202, 202], forgot: [200, 1], held: [true, true], raced: [], fixed: [], engineTurns: 3, owner: [true, 'resend'], later: [false, false], last: [true, false] });
+}, 300000);
+
+// The Antigravity NO-RELAY order (ASTRA :10747 H-D; antigravity.ts:803 launch fence, awaited setup, :1373 fencedSubmit with no second fence).
+it('W-FORGET-RACE-NORELAY the forget lands after the engine one launch fence and before its fenced prompt write: the prompt is not written, and the next line starts a new session', async () => {
+  expect(await race('memcoregatenorelay', 'umber gimbals'))
+    .toEqual({ unsettled: 0, posts: [202, 202], forgot: [200, 1], held: [true, true], raced: [], fixed: [], engineTurns: 3, owner: [true, 'resend'], later: [false, false], last: [true, false] });
+}, 300000);
+
+// The same order, ended the way the real driver ends it (antigravity.ts:1362-1372): the refused write is caught, the engine hands its turn id back, settles the turn refused and confirms its process closed (FAKE_LATE_TEARDOWN; without that confirmation the chat is held with the existing restart line).
+it('W-FORGET-RACE-NORELAY-SETTLE the same, on an engine that catches the refused write and hands its turn back: the prompt is not written, the chat is not left busy, and the next line starts a new session', async () => {
+  expect(await race('memcoregatesettle', 'teal gimbals'))
+    .toEqual({ unsettled: 0, posts: [202, 202], forgot: [200, 1], held: [true, true], raced: [], fixed: [], engineTurns: 3, owner: [true, 'resend'], later: [false, false], last: [true, false] });
+}, 300000);
+
+// Rows added by r13 (ASTRA :10771, OPUS :10770 HIGH 1; SITES.md INVARIANT P, site P9b): the REAL openai-chat driver on a Flux address. Its request
+// waits for the spend gate's answer (server/flux-start-gate.ts) before it is sent; a forget or a correction that commits in the bot's other chat
+// during that wait must not let the waiting request carry the withdrawn words. Only the outside is stood in for: the Flux address answers from
+// inside the server process (no network), and the spend gate's real answer is followed by a wait the row opens. The driver, its fence and the
+// dispatch are the shipped ones. Owners: these rows = q1025-memcore; the driver's send order (openai-chat.ts) = OPEN NO-OWNER, changed here.
+const FLUX_FIXTURE = `
+    const fluxFs = await import('node:fs'), fluxPath = await import('node:path'), fluxModule = await import('node:module');
+    const fluxFile = name => fluxPath.join(process.env.MURAGE_DATA_DIR, name), fluxLine = String.fromCharCode(10), fluxFromDriver = () => /\\/drivers\\/openai-(chat|compat)\\.ts/.test(String(new Error().stack));
+    fluxModule.registerHooks({load(url, context, next) {
+      if (!url.split('?')[0].endsWith('/server/flux-start-gate.ts')) return next(url, context);
+      const source = fluxFs.readFileSync(new URL(url.split('?')[0]), 'utf8'), door = 'if (installed) await installed.authorizeFluxDispatch(key);';
+      if (source.split(door).length !== 2) throw Error('spend gate door anchor changed');
+      return {format:'module-typescript',shortCircuit:true,source:source.replace(door, door + ' await globalThis.doorSpendHold?.();')};
+    }});
+    // one armed wait: the next spend-gate answer asked for by the chat driver is held until the row opens it
+    globalThis.doorSpendHold = async () => {
+      if (!fluxFromDriver() || !fluxFs.existsSync(fluxFile('memcoreflux-hold'))) return;
+      fluxFs.rmSync(fluxFile('memcoreflux-hold')); fluxFs.writeFileSync(fluxFile('memcoreflux-hold.waiting'), '1');
+      while (!fluxFs.existsSync(fluxFile('memcoreflux-open'))) await new Promise(resolve => setTimeout(resolve, 25));
+    };
+    const fluxNetwork = globalThis.fetch;
+    globalThis.fetch = async (input, init) => {
+      const url = String(typeof input === 'object' && input && 'url' in input ? input.url : input), driver = fluxFromDriver();
+      // only the chat driver's own requests are answered here; every other caller (the mail rows' store, background calls) keeps what it had
+      if (!driver || !url.startsWith('https://api.fluxrouter.ai/')) return fluxNetwork(input, init);
+      const json = (status, body) => new Response(JSON.stringify(body), {status, headers: {'content-type':'application/json'}});
+      if (!url.split('?')[0].endsWith('/chat/completions')) return url.split('?')[0].endsWith('/models') ? json(200, {data:[{id:'door-flux-1'}]}) : json(404, {error:{message:'not in the fixture'}});
+      const sent = String(init?.body ?? ''), calls = [], usage = {prompt_tokens:1,completion_tokens:1,total_tokens:2};
+      if (driver) {
+        // the model's side of the turn: it makes the memory calls the plan lists, with the turn's own credential, as the other rows' engine does
+        const env = globalThis.doorFluxEnv, whole = JSON.parse(fluxFs.readFileSync(fluxFile('memcore-door-plan.json'), 'utf8')), plan = whole.filter(step => step.route), ask = whole.find(step => step.tool); /* r16: a step {tool, arguments} is the MODEL asking for that tool of the memory mount, under the name the driver listed it by (or, when it is not listed, the name it would have had next to memory_search) */ if (ask) { fluxFs.writeFileSync(fluxFile('memcore-door-plan.json'), JSON.stringify(whole.filter(step => step.tool).slice(1))); /* r17: the model may ask for one tool per request, in order; a step with wait is a model that answers only once the row opens it, and a step with arm holds the turn's NEXT request at the spend gate */ if (ask.wait) { fluxFs.writeFileSync(fluxFile('memcoreflux-model.waiting'), '1'); while (!fluxFs.existsSync(fluxFile('memcoreflux-model-open'))) { if (init?.signal?.aborted) throw new DOMException('This operation was aborted', 'AbortError'); await new Promise(resolve => setTimeout(resolve, 25)); } /* r49: a held model answer ends with the request when the driver aborts it, as a real fetch does */ fluxFs.rmSync(fluxFile('memcoreflux-model-open')); } if (ask.arm) fluxFs.writeFileSync(fluxFile('memcoreflux-hold'), '1'); let listed = []; try { listed = (JSON.parse(sent).tools ?? []).map(tool => String(tool?.function?.name ?? '')); } catch {} const search = listed.find(name => name.endsWith('memory_search')) ?? 'memory_search', name = listed.find(name => name.endsWith(ask.tool)) ?? search.replace('memory_search', ask.tool), call = {id:'call_door_' + whole.filter(step => step.tool).length,type:'function',function:{name,arguments:JSON.stringify(ask.arguments)}}; fluxFs.appendFileSync(fluxFile('memcore-flux-requests.jsonl'), JSON.stringify({calls, sent, asked: name}) + fluxLine); let asStream = false; try { asStream = JSON.parse(sent).stream === true; } catch {} if (!asStream) return json(200, {id:'door-flux',object:'chat.completion',choices:[{index:0,message:{role:'assistant',content:null,tool_calls:[call]},finish_reason:'tool_calls'}],usage}); const part = body => 'data: ' + JSON.stringify(body) + fluxLine + fluxLine; return new Response(part({id:'door-flux',object:'chat.completion.chunk',choices:[{index:0,delta:{role:'assistant',content:null,tool_calls:[{index:0,...call}]},finish_reason:null}]}) + part({id:'door-flux',object:'chat.completion.chunk',choices:[{index:0,delta:{},finish_reason:'tool_calls'}],usage}) + 'data: [DONE]' + fluxLine + fluxLine, {status:200, headers:{'content-type':'text/event-stream'}}); }
+        if (plan.length) {
+          fluxFs.writeFileSync(fluxFile('memcore-door-plan.json'), '[]');
+          const {turnSecret} = await import(${JSON.stringify(new URL('./turn-credential.ts', import.meta.url).href)});
+          for (const step of plan) { const response = await fluxNetwork(new URL(step.route, env.MURAGE_HARNESS_URL), {method:'POST', headers:{'content-type':'application/json', authorization:'Bearer ' + turnSecret('MURAGE_MEMORY_TOKEN', env)}, body: JSON.stringify(step.body)}); calls.push({status: response.status, result: await response.json().catch(() => null)}); }
+        }
+        fluxFs.appendFileSync(fluxFile('memcore-flux-requests.jsonl'), JSON.stringify({calls, sent}) + fluxLine);
+      }
+      let stream = false; try { stream = JSON.parse(sent).stream === true; } catch {}
+      if (!stream) return json(200, {id:'door-flux',object:'chat.completion',choices:[{index:0,message:{role:'assistant',content:'Flux door reply.'},finish_reason:'stop'}],usage});
+      const chunk = body => 'data: ' + JSON.stringify(body) + fluxLine + fluxLine;
+      return new Response(chunk({id:'door-flux',object:'chat.completion.chunk',choices:[{index:0,delta:{role:'assistant',content:'Flux door reply.'},finish_reason:null}]}) + chunk({id:'door-flux',object:'chat.completion.chunk',choices:[{index:0,delta:{},finish_reason:'stop'}],usage}) + 'data: [DONE]' + fluxLine + fluxLine, {status:200, headers:{'content-type':'text/event-stream'}});
+    };
+    { const {BUILT_IN_DRIVERS: fluxDrivers} = await import(${JSON.stringify(new URL('./drivers/builtIn.ts', import.meta.url).href)});
+      for (const kind of ['openai-compat', 'grok', 'minimax']) { const real = fluxDrivers.find(driver => driver.driverKind === kind); if (!real) throw Error(kind + ' driver missing');
+      const create = real.create;
+      // the shipped driver, unchanged; the row only reads the memory credential each turn was handed
+      real.create = async function (input) { const made = await create.call(this, input), adapter = made.adapter, send = adapter.sendTurn; adapter.sendTurn = turn => { globalThis.doorFluxEnv = turn.integrations?.memory?.env; return send.call(adapter, turn); }; return made; }; }
+    }
+`;
+const fluxPath = () => join(fixture.info.dataDir, 'memcore-flux-requests.jsonl');
+const fluxSent = (): Array<{ calls: Call[]; sent: string }> => existsSync(fluxPath()) ? readFileSync(fluxPath(), 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)) : [];
+/** One owner line of a Flux bot, to its end: every request the driver sent for it. */
+async function fluxTurn(bot: Bot, threadId: string, text: string, plan: unknown[] = [], settles = true) {
+  writeFileSync(join(fixture.info.dataDir, 'memcore-door-plan.json'), JSON.stringify(plan));
+  const before = fluxSent().length, busy = async () => (await api('GET', '/api/bots')).body.bots.find((entry: any) => entry.id === bot.id)?.busy === true;
+  expect((await api('POST', `/api/bots/${bot.id}/messages`, { threadId, text })).status).toBe(202);
+  await expect.poll(() => fluxSent().length, { timeout: 60000 }).toBeGreaterThan(before);
+  if (settles) await expect.poll(busy, { timeout: 60000 }).toBe(false); // the bot stays busy while its other chat's line is held
+  return fluxSent().slice(before);
+}
+/** A note saved and handed to the chat; a line whose request waits for the spend gate; the forget (or, with `fixed`, the correction) in the bot's second chat; the gate opened. */
+async function fluxRace(words: string, fixed?: string) {
+  const bot = await make(`Door fixture flux ${turn}`, 'no-limits', 'memcoreflux'), file = (name: string) => join(fixture.info.dataDir, name);
+  const second = await api('POST', `/api/bots/${bot.id}/tasks`, { title: 'Door fixture flux second chat' });
+  const saved = (await fluxTurn(bot, bot.threadId, `Door turn ${++turn}.`, [save(`The fixture keeps ${words}.`, `door-flux-${words.split(' ')[0]}`)]))[0]?.calls[0];
+  const given = await fluxTurn(bot, bot.threadId, `Door turn ${++turn}.`), before = fluxSent().length;
+  const busy = async () => (await api('GET', '/api/bots')).body.bots.find((entry: any) => entry.id === bot.id)?.busy === true;
+  for (const name of ['memcoreflux-open', 'memcoreflux-hold.waiting']) rmSync(file(name), { force: true });
+  writeFileSync(file('memcore-door-plan.json'), '[]'); writeFileSync(file('memcoreflux-hold'), '1');
+  const sent = await api('POST', `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: 'Held flux turn.' });
+  await expect.poll(() => existsSync(file('memcoreflux-hold.waiting')), { timeout: 60000 }).toBe(true);
+  const waiting = fluxSent().length - before; // the held line has sent nothing: its request waits for the spend gate
+  const other = await fluxTurn(bot, second.body.task?.threadId, `Door turn ${++turn}.`, [fixed ? save(`The fixture keeps ${fixed}.`, `door-flux-fix-${fixed.split(' ')[0]}`, saved?.result?.noteId ?? 'none') : { route: FORGET, body: { noteIds: [saved?.result?.noteId ?? 'none'] } }], false);
+  const mark = fluxSent().length;
+  writeFileSync(file('memcoreflux-open'), '1');
+  await expect.poll(busy, { timeout: 60000 }).toBe(false);
+  await new Promise(resolve => setTimeout(resolve, 500)); // a late request of the held line would land here and is counted below
+  const raced = fluxSent().slice(mark), later = await fluxTurn(bot, bot.threadId, `Door turn ${++turn}.`), shown = JSON.stringify((await api('GET', `/api/threads/${bot.threadId}/messages?limit=100`)).body);
+  return { posts: [sent.status, saved?.status, other[0]?.calls[0]?.status], given: given.some(entry => entry.sent.includes(words)), waiting,
+    // what left for the Flux address after the forget committed: no request may carry the withdrawn words
+    leaked: [...raced, ...later].filter(entry => entry.sent.includes(words)).length,
+    held: [raced.length, raced.filter(entry => entry.sent.includes('Held flux turn')).length], fixed: fixed ? [...raced, ...later].every(entry => entry.sent.includes(fixed)) : null,
+    // the held line stays in the chat with the existing line that asks for it again; `replies` counts every answer shown there (two before the held line, one after)
+    owner: [shown.includes('Held flux turn.'), shown.includes("couldn't start this reply. Send it again.")], replies: shown.split('Flux door reply.').length - 1, later: later.length };
+}
+
+it('W-FORGET-RACE-FLUX a note forgotten in another chat while a Flux request waits for the spend gate: no request carries the forgotten words', async () => {
+  expect(await fluxRace('ivory gimbals'))
+    .toEqual({ posts: [202, 200, 200], given: true, waiting: 0, leaked: 0, held: [0, 0], fixed: null, owner: [true, true], replies: 3, later: 1 });
+}, 300000);
+
+it('W-CORRECT-RACE-FLUX a note corrected in another chat while a Flux request waits for the spend gate: no request carries the old words', async () => {
+  expect(await fluxRace('coral gimbals', 'pearl gimbals'))
+    .toEqual({ posts: [202, 200, 200], given: true, waiting: 0, leaked: 0, held: [0, 0], fixed: true, owner: [true, true], replies: 3, later: 1 });
+}, 300000);
+
+// Rows added by r14: the mode table at the turn render door (DESIGN-MEMRAW-1025 section 6: in Paused, Off and Capture only there is no recall
+// and no pinned note; "what is saved stays saved"). The mode is set by the owner's Settings action (POST /api/memory/action configure); each
+// line is the shipped openai-compat driver's own request, in a NEW chat of the bot so no earlier prompt of that chat is replayed in it. In the mode the turn's search, save and forget are each refused, so the note is neither read, added to nor removed.
+/** A note saved while memory is on; one owner line with memory on, one in `mode`, one after memory is on again. What each request carried. */
+async function modeRender(mode: 'paused' | 'capture' | 'off', words: string) {
+  const bot = await make(`Door fixture mode ${mode}`, 'no-limits', 'memcoreflux');
+  const line = async (title: string, plan: unknown[] = []) => fluxTurn(bot, (await api('POST', `/api/bots/${bot.id}/tasks`, { title: `Door fixture mode chat ${title}` })).body.task?.threadId, `Door turn ${++turn}.`, plan);
+  const carried = (sent: Array<{ sent: string }>) => [sent.some(entry => entry.sent.includes('Door turn')), sent.some(entry => entry.sent.includes(`The fixture keeps ${words}.`)), sent.some(entry => entry.sent.includes(HEADING.slice(0, 11)))];
+  const set = async (to: string) => (await api('POST', '/api/memory/action', { action: 'configure', mode: to })).status;
+  const saved = (await fluxTurn(bot, bot.threadId, `Door turn ${++turn}.`, [save(`The fixture keeps ${words}.`, `door-mode-${mode}`)]))[0]?.calls[0];
+  const on = await line('on');
+  let during: Array<{ sent: string; calls?: Call[] }> = [], status: number[] = [];
+  try { status = [await set(mode)]; during = await line('during', [find(words), save(`The fixture keeps ${words} twice.`, `door-mode-in-${mode}`), { route: FORGET, body: { noteIds: [saved?.result?.noteId ?? 'none'] } }]); } finally { status.push(await set('active')); }
+  const after = await line('after', [find(words)]);
+  return { saved: saved?.status, set: status, on: carried(on), during: carried(during), tools: (during[0]?.calls ?? []).map(call => `${call.status} ${call.result?.error}`), after: carried(after), found: texts(after[0]?.calls[0]) };
+}
+const modeRow = (words: string) => ({ saved: 200, set: [200, 200], on: [true, true, true], during: [true, false, false], tools: Array(3).fill('409 MEMORY_NOT_ACTIVE'), after: [true, true, true], found: [`The fixture keeps ${words}.`] });
+
+it('W-MODE-PAUSED with memory paused the owner line carries no saved note; with memory on again the note is back and found', async () => {
+  expect(await modeRender('paused', 'amber trivets')).toEqual(modeRow('amber trivets'));
+}, 300000);
+
+it('W-MODE-CAPTURE with memory set to capture only the owner line carries no saved note; with memory on again the note is back and found', async () => {
+  expect(await modeRender('capture', 'cobalt trivets')).toEqual(modeRow('cobalt trivets'));
+}, 300000);
+
+it('W-MODE-OFF with memory off the owner line carries no saved note; with memory on again the note is back and found', async () => {
+  expect(await modeRender('off', 'russet trivets')).toEqual(modeRow('russet trivets'));
+}, 300000);
+
+// Row added by r14: the owner's Settings door of the new core (POST /api/memory/action notes-list / notes-forget -> memory/settings.ts
+// memoryOwnerRoute -> memcore/door.ts memcoreOwnerDoor). The owner lists the saved notes of every bot and forgets one by its id; the forget is
+// the tool's own (the row, its index rows, the bytes) and ends the kept engine session that was handed the note at its next line; until then the answer says the forget is stored, not done.
+it("W-SETTINGS-FORGET the owner lists saved notes in Settings and forgets one there: it is in no later prompt, search or byte of the file, and the kept session that held it ends", async () => {
+  const bot = await make('Door fixture settings', 'no-limits', 'memcorekept'), other = await make('Door fixture settings other', 'no-limits', 'memcorekept');
+  const saved = await keptTurn(bot, [save('The fixture keeps fuchsia capstans.', 'door-settings-1'), save('The fixture keeps sienna windlasses.', 'door-settings-2')]);
+  await keptTurn(other, [save('The fixture keeps indigo halyards.', 'door-settings-3')]);
+  const held = await keptTurn(bot), gone = saved.calls[0]?.result?.noteId ?? 'none';
+  const act = (body: unknown) => api('POST', '/api/memory/action', body);
+  /** The row's own notes as the list shows them (the server holds every earlier row's notes too): whose, in its direct place, the words, the state. */
+  const listed = async (botId?: string) => { const answer = await act({ action: 'notes-list', limit: 200, ...(botId ? { botId } : {}) });
+    return [answer.status, ...(answer.body.notes ?? []).filter((note: any) => /capstans|windlasses|halyards/.test(note.text)).map((note: any) => `${note.botId === bot.id ? 'bot' : note.botId === other.id ? 'other' : 'unknown'} ${note.place === `direct:${note.botId}`} ${note.state} ${note.text}`).sort()]; };
+  const before = [await listed(), await listed(other.id)];
+  // a request that proves no owner surface, and an id that names no note: neither removes anything
+  const unproven = await fetch(fixture.info.url + '/api/memory/action', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'notes-forget', noteIds: [gone] }) });
+  const missed = await act({ action: 'notes-forget', noteIds: ['n_000000000000'] }), kept = await listed(bot.id);
+  const forgot = await act({ action: 'notes-forget', noteIds: [gone] }), again = await act({ action: 'notes-forget', noteIds: [gone] }); // sent again before the bot's next line: still not done
+  const after = await keptTurn(bot, [find('fuchsia capstans'), find('sienna windlasses')]), later = await keptTurn(bot), otherAfter = await keptTurn(other);
+  const file = coreBytes();
+  expect({ unsettled, held: [held.resumed, held.has('fuchsia capstans')], before, unproven: unproven.status, missed: [missed.status, missed.body.notes, missed.body.done], kept, forgot: [forgot.status, forgot.body.notes, forgot.body.stored, forgot.body.done, forgot.body.pending], again: [again.status, again.body.notes, again.body.stored, again.body.done, again.body.pending],
+    after: [after.resumed, after.has('Door turn'), after.has('fuchsia capstans'), after.has('sienna windlasses')], found: [texts(after.calls[0]), texts(after.calls[1])], later: later.resumed,
+    other: [otherAfter.resumed, otherAfter.has('indigo halyards')], list: await listed(), inFile: [file.includes('fuchsia capstans'), file.includes('sienna windlasses')] })
+    .toEqual({ unsettled: 0, held: [true, true],
+      before: [[200, 'bot true active The fixture keeps fuchsia capstans.', 'bot true active The fixture keeps sienna windlasses.', 'other true active The fixture keeps indigo halyards.'], [200, 'other true active The fixture keeps indigo halyards.']],
+      unproven: 404, missed: [200, 0, false], kept: [200, 'bot true active The fixture keeps fuchsia capstans.', 'bot true active The fixture keeps sienna windlasses.'], forgot: [200, 1, true, false, ['engine-sessions', 'legacy-copy']], again: [200, 0, true, false, ['engine-sessions', 'legacy-copy']],
+      after: [false, true, false, true], found: [[], ['The fixture keeps sienna windlasses.']], later: true, other: [true, true],
+      list: [200, 'bot true active The fixture keeps sienna windlasses.', 'other true active The fixture keeps indigo halyards.'], inFile: [false, true] });
+}, 300000);
+
+it('W-SETTINGS-PAUSED the owner forgets a note in Settings while memory is paused: it is forgotten then, and is not back when memory is on again', async () => {
+  const bot = await make('Door fixture settings paused', 'no-limits', 'memcoreseen');
+  const saved = await turnOf(bot, [save('The fixture keeps bronze capstans.', 'door-settings-p1'), save('The fixture keeps pewter windlasses.', 'door-settings-p2')]);
+  const act = (body: unknown) => api('POST', '/api/memory/action', body);
+  let set: number[] = [], forgot: Awaited<ReturnType<typeof act>> | undefined, listed: Awaited<ReturnType<typeof act>> | undefined;
+  try { set = [(await act({ action: 'configure', mode: 'paused' })).status]; forgot = await act({ action: 'notes-forget', noteIds: [saved.calls[0]?.result?.noteId ?? 'none'] }); listed = await act({ action: 'notes-list', botId: bot.id }); }
+  finally { set.push((await act({ action: 'configure', mode: 'active' })).status); }
+  const after = await turnOf(bot, [find('bronze capstans')]);
+  expect({ unsettled, set, forgot: [forgot?.status, forgot?.body.notes], listed: [listed?.status, ...(listed?.body.notes ?? []).map((note: any) => note.text)], after: ['Door turn', 'bronze capstans', 'pewter windlasses'].map(words => after.prompt.includes(words)), found: texts(after.calls[0]) })
+    .toEqual({ unsettled: 0, set: [200, 200], forgot: [200, 1], listed: [200, 'The fixture keeps pewter windlasses.'], after: [true, false, true], found: [] });
+}, 300000);
+
+it('W-SETTINGS-HISTORY a corrected note stays in the Settings list as history, marked replaced; the list pages newest first; the owner forgets the old words there', async () => {
+  const bot = await make('Door fixture settings history', 'no-limits', 'memcoreseen');
+  const first = await turnOf(bot, [save('The fixture keeps jade capstans.', 'door-settings-h1')]), old = first.calls[0]?.result?.noteId ?? 'none';
+  await turnOf(bot, [save('The fixture keeps onyx bollards.', 'door-settings-h2', old)]);
+  const list = async (more: object = {}) => { const answer = await api('POST', '/api/memory/action', { action: 'notes-list', botId: bot.id, ...more });
+    return { rows: [answer.status, ...(answer.body.notes ?? []).map((note: any) => `${note.state} ${note.text}`)], before: answer.body.before as number | undefined }; };
+  const all = await list(), page1 = await list({ limit: 1 }), page2 = await list({ limit: 1, before: page1.before ?? 1 });
+  const forgot = await api('POST', '/api/memory/action', { action: 'notes-forget', noteIds: [old] });
+  const left = await list(), after = await turnOf(bot), file = coreBytes();
+  expect({ unsettled, all: all.rows, pages: [page1.rows, typeof page1.before, page2.rows, typeof page2.before], forgot: [forgot.status, forgot.body.notes], left: left.rows,
+    after: ['Door turn', 'onyx bollards', 'jade capstans'].map(words => after.prompt.includes(words)), inFile: [file.includes('jade capstans'), file.includes('onyx bollards')] })
+    .toEqual({ unsettled: 0, all: [200, 'active The fixture keeps onyx bollards.', 'replaced The fixture keeps jade capstans.'],
+      pages: [[200, 'active The fixture keeps onyx bollards.'], 'number', [200, 'replaced The fixture keeps jade capstans.'], 'undefined'], forgot: [200, 1],
+      left: [200, 'active The fixture keeps onyx bollards.'], after: [true, true, false], inFile: [false, true] });
+}, 300000);
+
+// Rows added by r16: the memory_forget TOOL (DESIGN-MEMRAW-1025 section 6 "In an owner chat the bot does it itself", section 7 "owner-only tools
+// do not exist on a shared audience"). The shipped openai-compat driver starts the turn's own memory mount through its relay
+// (server/index.ts memoryIntegration -> the driver's mount relay -> drivers/memory-proxy.ts, a real child process), lists its tools in the request
+// it sends the model, and runs the tool the model asks for. The model's side here asks for one tool; the row reads what the driver listed and
+// what it handed the model back as that tool's answer.
+type FluxRequest = { calls: Call[]; sent: string; asked?: string };
+const askTool = (tool: string, args: unknown) => [{ tool, arguments: args }];
+/** [memory_search is listed, memory_forget is listed] in the turn's first request: the first is each row's own control that the mount is up. */
+const offers = (requests: FluxRequest[]) => { let names: string[] = []; try { names = (JSON.parse(requests[0]?.sent ?? '{}').tools ?? []).map((tool: any) => String(tool?.function?.name ?? '')); } catch { /* not a request */ } return ['memory_search', 'memory_forget'].map(tool => names.some(name => name.endsWith(tool))); };
+/** What the driver handed the model as the answer of the tool it asked for (the tool message of the turn's next request), parsed when it is JSON. */
+const answered = (requests: FluxRequest[]) => { for (const request of requests.slice(1)) { try { const said = (JSON.parse(request.sent).messages ?? []).filter((message: any) => message?.role === 'tool').pop()?.content; if (said !== undefined) { try { const whole = JSON.parse(String(said)); try { return typeof whole?.result === 'string' ? { ...whole, result: JSON.parse(whole.result) } : whole; } catch { return whole; } } catch { return String(said); } } } catch { /* not a request */ } } return undefined; };
+/** One line to a Flux bot whose model asks for one tool: every request the driver sent for it. `post` sends the line (the owner's, a room's, or an unproven one). */
+async function toolTurn(bot: Bot, plan: unknown[], post: () => Promise<number>): Promise<{ sent: number; requests: FluxRequest[] }> {
+  writeFileSync(join(fixture.info.dataDir, 'memcore-door-plan.json'), JSON.stringify(plan));
+  const before = fluxSent().length, busy = async () => (await api('GET', '/api/bots')).body.bots.find((entry: any) => entry.id === bot.id)?.busy === true;
+  const sent = await post();
+  if (sent === 202) { await expect.poll(() => fluxSent().length, { timeout: 60000 }).toBeGreaterThan(before); for (const until = Date.now() + 60000; await busy() && Date.now() < until;) await new Promise(resolve => setTimeout(resolve, 100)); unsettled += await busy() ? 1 : 0; }
+  return { sent, requests: fluxSent().slice(before) as FluxRequest[] };
+}
+const ownerLine = (bot: Bot) => async () => (await api('POST', `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: `Door turn ${++turn}.` })).status;
+const fluxSave = async (bot: Bot, words: string, key: string) => (await fluxTurn(bot, bot.threadId, `Door turn ${++turn}.`, [save(`The fixture keeps ${words}.`, key)]))[0]?.calls[0];
+const fluxFind = async (bot: Bot, words: string) => texts((await fluxTurn(bot, bot.threadId, `Door turn ${++turn}.`, [find(words)]))[0]?.calls[0]);
+
+it("W-TOOL-FORGET the owner's own turn is offered memory_forget on its memory mount, and the model's call forgets the note: no later search or byte of the file holds it", async () => {
+  const bot = await make('Door fixture tool forget', 'no-limits', 'memcoreflux');
+  const saved = await fluxSave(bot, 'saffron bellows', 'door-tool-forget');
+  const inFileBefore = coreBytes().includes('saffron bellows');
+  const before = await shownOf(bot);
+  const forgot = await toolTurn(bot, askTool('memory_forget', { noteIds: [saved?.result?.noteId ?? 'none'] }), ownerLine(bot));
+  // MAIN-RULING :14148 (1): the turn that forgot ends (rev 5d S1); FORGETFLUX R1: on Flux the forget runs (base: MEMORY_FORGET_OUTSIDE_TURN, note kept)
+  const ended = await turnEnded(bot, forgot, before);
+  expect({ unsettled, saved: saved?.status, inFileBefore, sent: forgot.sent, offers: offers(forgot.requests), after: await fluxFind(bot, 'saffron bellows'), inFileAfter: coreBytes().includes('saffron bellows'), ended })
+    .toEqual({ unsettled: 0, saved: 200, inFileBefore: true, sent: 202, offers: [true, true], after: [], inFileAfter: false, ended: ENDED });
+}, 300000);
+
+// r48 W-R1-KINDS (FABLE :14234 HIGH 2, DESIGN-FORGETFLUX-1026 section 6): R1 names three drivers whose tools Murage runs itself; the openai-compat
+// row is W-TOOL-FORGET. The same owner forget by note id on grok and on minimax, each the shipped driver against the same fake address. RED on base
+// 175a21854e (the own mount call is marked outside: MEMORY_FORGET_OUTSIDE_TURN, the note kept); mutant: that kind removed from the list.
+it.each([['grok', 'memcoregrok', 'mauve bellows'], ['minimax', 'memcoreminimax', 'teal bellows']] as const)('W-R1-KINDS on %s the owner\'s own turn\'s memory_forget by note id forgets the note and ends the turn', async (_kind, instanceId, words) => {
+  const bot = await make(`Door fixture kinds ${instanceId}`, 'no-limits', instanceId);
+  const saved = await fluxSave(bot, words, `door-kinds-${instanceId}`);
+  const inFileBefore = coreBytes().includes(words);
+  const before = await shownOf(bot);
+  const forgot = await toolTurn(bot, askTool('memory_forget', { noteIds: [saved?.result?.noteId ?? 'none'] }), ownerLine(bot));
+  const ended = await turnEnded(bot, forgot, before);
+  expect({ unsettled, saved: saved?.status, inFileBefore, sent: forgot.sent, offers: offers(forgot.requests), after: await fluxFind(bot, words), inFileAfter: coreBytes().includes(words), ended })
+    .toEqual({ unsettled: 0, saved: 200, inFileBefore: true, sent: 202, offers: [true, true], after: [], inFileAfter: false, ended: ENDED });
+}, 300000);
+
+// r49 W-R1-CUSTOM (FABLE :14234/:14286 HIGH 2, DESIGN-FORGETFLUX-1026 section 6): R1 exempts only an OWN mount's call. A custom server the owner
+// added (a real stdio MCP server, POST /api/mcp/servers, mounted on the Flux turn by index.ts customIntegrations) is still outside: the owner's turn
+// that called its tool is then refused memory_forget (MEMORY_FORGET_OUTSIDE_TURN) and the note is kept. A guard (green on base); mutant: part 3
+// exempts every stamped server (the ownServer check dropped) -> the note is gone.
+const CUSTOM_MCP = `import { createInterface } from 'node:readline';
+createInterface({ input: process.stdin }).on('line', line => { let request; try { request = JSON.parse(line); } catch { return; } if (request.id === undefined) return;
+  const result = request.method === 'initialize' ? { protocolVersion: request.params?.protocolVersion ?? '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'door-custom', version: '1' } }
+    : request.method === 'tools/list' ? { tools: [{ name: 'fixture_echo', description: 'Says the words back.', inputSchema: { type: 'object', properties: { text: { type: 'string' } } } }] }
+    : request.method === 'tools/call' ? { content: [{ type: 'text', text: 'fixture echo' }] } : {};
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + String.fromCharCode(10)); });
+`;
+/** Every tool answer the driver handed the model in the turn (the tool messages of its last request), JSON parsed where it is JSON. */
+const toolAnswers = (requests: FluxRequest[]) => { try { return (JSON.parse(requests.at(-1)?.sent ?? '{}').messages ?? []).filter((message: any) => message?.role === 'tool').map((message: any) => { try { return JSON.parse(String(message.content)); } catch { return String(message.content); } }); } catch { return []; } };
+it("W-R1-CUSTOM a Flux owner turn that called a custom server's tool is refused memory_forget (MEMORY_FORGET_OUTSIDE_TURN): the note is kept", async () => {
+  const script = join(fixture.info.dataDir, 'door-custom-mcp.mjs'); writeFileSync(script, CUSTOM_MCP);
+  // a new server starts off; the owner switches it on (mcp-registry.ts: a new entry is enabled only by the owner's own toggle)
+  const added = [(await api('POST', '/api/mcp/servers', { name: 'doorcustom', command: process.execPath, args: [script] })).status, (await api('PATCH', '/api/mcp/servers/doorcustom', { enabled: true })).status];
+  try {
+    const bot = await make('Door fixture custom server', 'no-limits', 'memcoreflux');
+    const mounts = (await api('GET', `/api/bots/${bot.id}/mcp-servers`)).body; // control: the server starts on this bot's owner turns
+    const saved = await fluxSave(bot, 'umber bellows', 'door-custom');
+    const forgot = await toolTurn(bot, [...askTool('fixture_echo', { text: 'fixture' }), ...askTool('memory_forget', { noteIds: [saved?.result?.noteId ?? 'none'] })], ownerLine(bot));
+    const codeOf = (said: any): string => { if (typeof said?.result === 'string') { try { return codeOf(JSON.parse(said.result)); } catch { return said.result.slice(0, 40); } } return typeof said === 'string' ? said.slice(0, 40) : String(said?.error ?? '').split(':')[0]; };
+    const answers = toolAnswers(forgot.requests).map(codeOf);
+    expect({ unsettled, added, mounts, saved: saved?.status, sent: forgot.sent, asked: forgot.requests.map(request => request.asked ?? null), answers, after: await fluxFind(bot, 'umber bellows'), inFile: coreBytes().includes('umber bellows') })
+      .toEqual({ unsettled: 0, added: [201, 200], mounts: { servers: [{ name: 'doorcustom', enabled: true, on: true }] }, saved: 200, sent: 202, asked: ['doorcustom_fixture_echo', 'murage_memory_memory_forget', null], answers: ['fixture echo', 'MEMORY_FORGET_OUTSIDE_TURN'], after: ['The fixture keeps umber bellows.'], inFile: true });
+  } finally { await api('DELETE', '/api/mcp/servers/doorcustom'); }
+}, 300000);
+
+// r22 (Opus self-review High on 7bced5a5e4; q1025-memraw-forget): with the 1.0.25 core on, the owner's typed turn is offered memory_forget with
+// the arguments the core door takes (noteIds | phrase, server/memcore/door.ts), not the 1.0.24 words/handle/id entry the door refuses. Entry: the
+// Flux driver's first model request on a booted server. Base 7bced5a5e4 listed {words, handle, id, version}.
+it('W-TOOL-FORGET-LISTING the core-on owner turn lists memory_forget with noteIds and phrase, the arguments the core door takes', async () => {
+  const bot = await make('Door fixture tool forget listing', 'no-limits', 'memcoreflux');
+  const turn1 = await toolTurn(bot, [], ownerLine(bot));
+  let listed: string[] = [];
+  try { listed = Object.keys((JSON.parse(turn1.requests[0]?.sent ?? '{}').tools ?? []).find((tool: any) => String(tool?.function?.name ?? '').endsWith('memory_forget'))?.function?.parameters?.properties ?? {}).sort(); } catch { /* not a request */ }
+  expect({ unsettled, sent: turn1.sent, listed }).toEqual({ unsettled: 0, sent: 202, listed: ['noteIds', 'phrase'] });
+}, 300000);
+
+
+// NOT A WITNESS of r16 (it is green on the round base): the route's own refusal of a forget from a line that is not proven to be the owner's
+// typed one. It is the second gate behind the mount's offer. The offer itself on such a line is NOT driven here: its memory mount cannot start
+// in the network-none test container ("The murage-memory tools could not start"), so there is no listing to read (CHECKLIST.md OPEN).
+it("PIN-FORGET-UNTYPED a forget sent by a line in the bot's own chat that is not proven to be the owner's typed one is refused by the route and removes nothing", async () => {
+  const bot = await make('Door fixture forget untyped', 'no-limits', 'memcoreseen');
+  const [saved] = await run(bot, [save('The fixture keeps pewter bellows.', 'door-forget-untyped')]);
+  writeFileSync(join(fixture.info.dataDir, 'memcore-door-plan.json'), JSON.stringify([{ route: FORGET, body: { noteIds: [saved?.result?.noteId ?? 'none'] } }]));
+  const before = results().length;
+  const sent = (await fetch(`${fixture.info.url}/api/bots/${bot.id}/messages`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ threadId: bot.threadId, text: `Door turn ${++turn}.` }) })).status;
+  if (sent === 202) await expect.poll(() => results().length, { timeout: 60000 }).toBe(before + 1);
+  const forgot = results()[before]?.calls[0];
+  const busy = async () => (await api('GET', '/api/bots')).body.bots.find((entry: any) => entry.id === bot.id)?.busy === true;
+  for (const until = Date.now() + 30000; await busy() && Date.now() < until;) await new Promise(resolve => setTimeout(resolve, 100));
+  const [alone] = await run(bot, [find('pewter bellows')]);
+  expect({ unsettled, saved: saved?.status, sent, forgot: forgot?.status, error: forgot?.result?.error, alone: texts(alone) })
+    .toEqual({ unsettled: 0, saved: 200, sent: 202, forgot: 403, error: 'MEMORY_FORGET_OWNER_ONLY', alone: ['The fixture keeps pewter bellows.'] });
+}, 240000);
+
+it('W-TOOL-FORGET-PAUSED with memory paused the owner turn is not offered memory_forget, and memory_search answers in plain words that memory is paused or off; the note is back with the mode', async () => {
+  const bot = await make('Door fixture tool forget paused', 'no-limits', 'memcoreflux');
+  const set = async (to: string) => (await api('POST', '/api/memory/action', { action: 'configure', mode: to })).status;
+  const saved = await fluxSave(bot, 'umber bellows', 'door-tool-paused');
+  let forgot = { sent: 0, requests: [] as FluxRequest[] }, searched = forgot; const status: number[] = [];
+  try { status.push(await set('paused')); forgot = await toolTurn(bot, askTool('memory_forget', { noteIds: [saved?.result?.noteId ?? 'none'] }), ownerLine(bot)); searched = await toolTurn(bot, askTool('memory_search', { query: 'umber bellows' }), ownerLine(bot)); } finally { status.push(await set('active')); }
+  expect({ unsettled, saved: saved?.status, set: status, offers: offers(forgot.requests), removed: (answered(forgot.requests) as any)?.notes, searchOffers: offers(searched.requests), search: answered(searched.requests), after: await fluxFind(bot, 'umber bellows') })
+    .toEqual({ unsettled: 0, saved: 200, set: [200, 200], offers: [true, false], removed: undefined, searchOffers: [true, false],
+      search: { ok: false, result: 'Memory is paused or off: this tool did nothing and returned nothing. Tell the owner; they can turn memory on in Settings.' }, after: ['The fixture keeps umber bellows.'] });
+}, 300000);
+
+// OPEN A (r18). The dispatch marks the memory mount of the owner's own typed line, and of no other line, as offered memory_forget (server/index.ts
+// memoryIntegration(..., directOwnerAudience && directHumanInput !== undefined) -> MURAGE_MEMORY_FORGET in the mount's environment; the spawned proxy
+// lists and runs the tool only with it, which W-TOOL-FORGET and W-TOOL-FORGET-ROOM read off a real proxy's listing). A line that is not the owner's
+// typed one is never the owner's turn for host power either (harness/power-owner-adapter.ts, index.ts hostPowerOwner), so a real engine starts its
+// mounts inside the guest wrap, which cannot start in the network-none test container: there is no listing to read on such a line. This row reads
+// one step earlier, at the driver boundary: the environment the dispatch handed the engine for this turn's memory mount. Legs: a routine the owner
+// runs by hand (owner audience, not typed) and a line in the bot's own chat not proven to be the owner's (sent unattended: no typed input either). Controls: the
+// owner's typed line before and after, on the same bot.
+const MOUNT = [{ mount: true }] as unknown as Array<{ route: string; body: unknown }>;
+const handed = (call: Call | undefined) => [call?.result?.proxy, call?.result?.memcore, call?.result?.forget];
+it("W-TOOL-FORGET-NOT-TYPED the memory mount the dispatch hands a routine run and an unproven line is not marked for memory_forget; the owner's typed line's mount is", async () => {
+  const bot = await make('Door fixture forget offer', 'no-limits', 'memcoreseen');
+  const typed = handed((await run(bot, MOUNT))[0]);
+  const waitFor = async (before: number) => { await expect.poll(() => results().length, { timeout: 60000 }).toBe(before + 1); return handed(results()[before]?.calls[0]); };
+  const idle = async () => { const busy = async () => (await api('GET', '/api/bots')).body.bots.find((entry: any) => entry.id === bot.id)?.busy === true; for (const until = Date.now() + 30000; await busy() && Date.now() < until;) await new Promise(resolve => setTimeout(resolve, 100)); unsettled += await busy() ? 1 : 0; };
+  const created = await api('POST', '/api/routines', { name: 'Door routine', prompt: `Door turn ${++turn}.`, botId: bot.id, enabled: false, schedule: { type: 'interval', everyMinutes: 30, anchorAt: Date.now() } });
+  let before = results().length;
+  const ran = (await api('POST', `/api/routines/${created.body.routine?.id}/run`, {})).status;
+  const routine = ran === 201 ? await waitFor(before) : [];
+  await idle();
+  before = results().length;
+  const sent = (await fetch(`${fixture.info.url}/api/bots/${bot.id}/messages`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ threadId: bot.threadId, text: `Door turn ${++turn}.` }) })).status;
+  const unproven = sent === 202 ? await waitFor(before) : [];
+  await idle();
+  expect({ unsettled, typed, ran, routine, sent, unproven, again: handed((await run(bot, MOUNT))[0]) })
+    .toEqual({ unsettled: 0, typed: [true, '1', '1'], ran: 201, routine: [true, '1', null], sent: 202, unproven: [true, '1', null], again: [true, '1', '1'] });
+}, 300000);
+
+// OPEN D, part (r18): forget by EXACT PHRASE, the notes side (DESIGN-MEMRAW-1025 section 6 unit (d); DECISIONS D29). memory_forget and the Settings
+// forget take a phrase instead of note ids: every note whose text holds it, case and spacing as given, goes the way a named note goes. The tool's
+// forget is bound to the calling bot and the places its reader reads; the owner's Settings forget is not. Chat messages that hold the phrase are
+// changed to "[forgotten]" by the same forget since q1025-memraw-forget (D2) and counted (messages); "messages" stays pending because a turn already running may write the phrase again (step 7, not built). A replay sweeps the chats again. Paths: the tool rows as W-TOOL-FORGET (owner line -> the shipped openai-compat
+// driver -> the spawned memory proxy -> the forget route -> the door); the Settings row as W-SETTINGS-FORGET (owner POST /api/memory/action).
+const phraseForget = (bot: Bot, args: unknown) => toolTurn(bot, askTool('memory_forget', args), ownerLine(bot));
+/** MAIN-RULING :14148 (1), rev 5d S1: the owner's forget stops the asking turn. It ended once: the driver never handed the model a tool answer
+ *  (one request), no reply was added, the chat shows the stopped line, and the bot is idle (`unsettled`); the row's next line runs. */
+const shownOf = async (bot: Bot) => JSON.stringify((await api('GET', `/api/threads/${bot.threadId}/messages?limit=100`)).body);
+const turnEnded = async (bot: Bot, forgot: { requests: FluxRequest[] }, before: string) => { const now = await shownOf(bot);
+  return [forgot.requests.length, now.split('Flux door reply.').length - before.split('Flux door reply.').length, now.split('stopped this turn').length > before.split('stopped this turn').length]; };
+const ENDED = [1, 0, true];
+it('W-PHRASE-TOOL memory_forget with an exact phrase removes every note of the bot that holds it and no other; the same phrase in another case removes nothing', async () => {
+  const bot = await make('Door fixture phrase tool', 'no-limits', 'memcoreflux');
+  const saved = [await fluxSave(bot, 'cobalt thimbles in the loft', 'door-phrase-t1'), await fluxSave(bot, 'two spare cobalt thimbles', 'door-phrase-t2'), await fluxSave(bot, 'cobalt ferrules', 'door-phrase-t3')].map(call => call?.status);
+  const inFileBefore = coreBytes().includes('cobalt thimbles');
+  const casedBefore = await shownOf(bot), cased = await phraseForget(bot, { phrase: 'Cobalt Thimbles' }), casedEnded = await turnEnded(bot, cased, casedBefore);
+  const kept = (await fluxFind(bot, 'cobalt')).sort();
+  // FORGETFLUX R2: the phrase forget stops the asking turn once (confirmed) and then removes the notes (base: refused, notes kept)
+  const before = await shownOf(bot), forgot = await phraseForget(bot, { phrase: 'cobalt thimbles' }), ended = await turnEnded(bot, forgot, before);
+  expect({ unsettled, saved, inFileBefore, casedEnded, kept, sent: forgot.sent, offers: offers(forgot.requests), after: await fluxFind(bot, 'cobalt'), inFileAfter: coreBytes().includes('cobalt thimbles'), ended })
+    .toEqual({ unsettled: 0, saved: [200, 200, 200], inFileBefore: true, casedEnded: ENDED, kept: ['The fixture keeps cobalt ferrules.', 'The fixture keeps cobalt thimbles in the loft.', 'The fixture keeps two spare cobalt thimbles.'],
+      sent: 202, offers: [true, true], after: ['The fixture keeps cobalt ferrules.'], inFileAfter: false, ended: ENDED });
+}, 300000);
+
+// r49 W-R2-PHRASE N=10 (DESIGN-FORGETFLUX-1026 section 6, FABLE :14286 HIGH 2): the Flux owner turn's memory_forget by phrase with ten notes
+// holding it. (a) all ten are gone (search and file bytes), (b) the stored result of that call counts ten (memcore forget_replay, the newest row:
+// the proxy mints the call's key), (c) the asking turn ended once. RED on base 175a21854e at (a) (MEMORY_FORGET_OUTSIDE_TURN, notes kept).
+// Mutants: stopBot handed no `done` -> (a); the release wait skipped -> (a); NOOP (stored, nothing deleted) -> (a); DROP (deleted, not stored) -> (b).
+const newestForget = () => { const db = new DatabaseSync(join(fixture.info.dataDir, 'memcore.db'), { readOnly: true });
+  try { return db.prepare('SELECT notes, entries, refused FROM forget_replay ORDER BY at DESC LIMIT 1').all().map((row: any) => [Number(row.notes), Number(row.entries), Number(row.refused)]); } finally { db.close(); } };
+it('W-R2-PHRASE N=10 a Flux owner turn\'s memory_forget by phrase removes all ten notes that hold it, stores what it removed, and ends the turn once', async () => {
+  const bot = await make('Door fixture phrase ten', 'no-limits', 'memcoreflux');
+  const saved: Array<number | undefined> = [];
+  for (let n = 1; n <= 10; n++) saved.push((await fluxSave(bot, `garnet thimbles number ${n}`, `door-ten-${n}`))?.status);
+  const other = (await fluxSave(bot, 'garnet ferrules', 'door-ten-other'))?.status;
+  const inFileBefore = coreBytes().includes('garnet thimbles'), storedBefore = newestForget();
+  const before = await shownOf(bot), forgot = await phraseForget(bot, { phrase: 'garnet thimbles' }), ended = await turnEnded(bot, forgot, before);
+  expect({ unsettled, saved, other, inFileBefore, sent: forgot.sent, after: await fluxFind(bot, 'garnet'), inFileAfter: coreBytes().includes('garnet thimbles'), stored: newestForget(), changed: JSON.stringify(newestForget()) !== JSON.stringify(storedBefore), ended })
+    .toEqual({ unsettled: 0, saved: Array(10).fill(200), other: 200, inFileBefore: true, sent: 202, after: ['The fixture keeps garnet ferrules.'], inFileAfter: false, stored: [[10, 10, 0]], changed: true, ended: ENDED });
+}, 300000);
+
+// r49 W-R2-TWO-RUNS (DESIGN-FORGETFLUX-1026 section 6, FABLE :14286 HIGH 2): the bot has a turn open in its second chat (the model's answer held,
+// FLUX_FIXTURE `wait`) when the owner's memory_forget by phrase is asked in its first chat. Both turns are stopped and released, (a) the note is
+// gone (search and bytes), (b) the stored result counts it, (c) the asking turn ended once and the other chat shows "Stopped by you".
+// Mutant: stopBotEverywhere skips the whole bot once one of its runs is in `done` -> the other turn is still live: 409, (a).
+it('W-R2-TWO-RUNS a phrase forget asked in one chat while the bot has a turn open in another stops and releases both, then removes the note', async () => {
+  const bot = await make('Door fixture two runs', 'no-limits', 'memcoreflux'), file = (name: string) => join(fixture.info.dataDir, name);
+  const second = (await api('POST', `/api/bots/${bot.id}/tasks`, { title: 'Door fixture two runs second chat' })).body.task?.threadId as string;
+  const saved = (await fluxSave(bot, 'jade thimbles', 'door-two-runs'))?.status;
+  for (const name of ['memcoreflux-model-open', 'memcoreflux-model.waiting']) rmSync(file(name), { force: true });
+  writeFileSync(file('memcore-door-plan.json'), JSON.stringify([{ ...askTool('memory_search', { query: 'jade' })[0], wait: true }]));
+  const otherShown = async () => JSON.stringify((await api('GET', `/api/threads/${second}/messages?limit=100`)).body);
+  const held = (await api('POST', `/api/bots/${bot.id}/messages`, { threadId: second, text: 'Held two-runs turn.' })).status;
+  try {
+    await expect.poll(() => existsSync(file('memcoreflux-model.waiting')), { timeout: 60000 }).toBe(true);
+    const storedBefore = newestForget(), otherBefore = await otherShown();
+    const before = await shownOf(bot), forgot = await phraseForget(bot, { phrase: 'jade thimbles' }), ended = await turnEnded(bot, forgot, before);
+    const other = await otherShown(), busy = (await api('GET', '/api/bots')).body.bots.find((entry: any) => entry.id === bot.id)?.busy === true;
+    // the notes as the owner's Settings list shows them (read with no new turn: on base the other chat's turn is still held, the bot busy)
+    const after = ((await api('POST', '/api/memory/action', { action: 'notes-list', botId: bot.id })).body.notes ?? []).map((note: any) => String(note.text));
+    expect({ unsettled, saved, held, sent: forgot.sent, after, inFile: coreBytes().includes('jade thimbles'), stored: newestForget(), changed: JSON.stringify(newestForget()) !== JSON.stringify(storedBefore), ended,
+      otherStopped: other.split('Stopped by you').length > otherBefore.split('Stopped by you').length, busy })
+      .toEqual({ unsettled: 0, saved: 200, held: 202, sent: 202, after: [], inFile: false, stored: [[1, 1, 0]], changed: true, ended: ENDED, otherStopped: true, busy: false });
+  } finally { writeFileSync(file('memcoreflux-model-open'), '1'); }
+}, 300000);
+
+it("W-PHRASE-OTHER-BOT a bot's phrase forget does not name another bot's note that holds the same phrase: that note is still found by its own bot", async () => {
+  const bot = await make('Door fixture phrase own', 'no-limits', 'memcoreflux'), other = await make('Door fixture phrase other', 'no-limits', 'memcoreflux');
+  const saved = [(await fluxSave(bot, 'violet thimbles', 'door-phrase-o1'))?.status, (await fluxSave(other, 'violet thimbles as well', 'door-phrase-o2'))?.status];
+  const before = await shownOf(bot), forgot = await phraseForget(bot, { phrase: 'violet thimbles' }), ended = await turnEnded(bot, forgot, before);
+  expect({ unsettled, saved, sent: forgot.sent, ended, mine: await fluxFind(bot, 'violet thimbles'), theirs: await fluxFind(other, 'violet thimbles'), inFile: coreBytes().includes('violet thimbles') })
+    .toEqual({ unsettled: 0, saved: [200, 200], sent: 202, ended: ENDED, mine: [], theirs: ['The fixture keeps violet thimbles as well.'], inFile: true });
+}, 300000);
+
+it('W-PHRASE-SETTINGS the Settings forget takes an exact phrase and removes the notes of every bot that hold it; ids together with a phrase, a phrase under 3 characters and neither are refused and remove nothing', async () => {
+  const bot = await make('Door fixture phrase settings', 'no-limits', 'memcoreflux'), other = await make('Door fixture phrase settings other', 'no-limits', 'memcoreflux');
+  const first = await fluxSave(bot, 'amber thimbles', 'door-phrase-s1');
+  const saved = [first?.status, (await fluxSave(bot, 'amber grommets', 'door-phrase-s2'))?.status, (await fluxSave(other, 'a box of amber thimbles', 'door-phrase-s3'))?.status];
+  const act = (body: unknown) => api('POST', '/api/memory/action', body);
+  const listed = async () => (await Promise.all([bot, other].map(async one => ((await act({ action: 'notes-list', botId: one.id })).body.notes ?? []).map((note: any) => String(note.text)).sort()))).flat();
+  const refused = [(await act({ action: 'notes-forget', noteIds: [first?.result?.noteId ?? 'none'], phrase: 'amber thimbles', idempotencyKey: `${Date.now()}-door-ps-both` })).status, (await act({ action: 'notes-forget', phrase: 'am', idempotencyKey: `${Date.now()}-door-ps-short` })).status, (await act({ action: 'notes-forget', phrase: ' am ', idempotencyKey: `${Date.now()}-door-ps-blank` })).status, (await act({ action: 'notes-forget', phrase: 'amber '.repeat(43), idempotencyKey: `${Date.now()}-door-ps-long` })).status, (await act({ action: 'notes-forget' })).status];
+  const before = await listed(), inFileBefore = coreBytes().includes('amber thimbles');
+  const cased = await act({ action: 'notes-forget', phrase: 'Amber thimbles', idempotencyKey: `${Date.now()}-door-ps-cased` }), forgot = await act({ action: 'notes-forget', phrase: 'amber thimbles', idempotencyKey: `${Date.now()}-door-ps-forgot` }), again = await act({ action: 'notes-forget', phrase: 'amber thimbles', idempotencyKey: `${Date.now()}-door-ps-again` });
+  const told = (answer: Awaited<ReturnType<typeof act>>) => [answer.status, answer.body.notes, answer.body.stored, answer.body.done, answer.body.pending, JSON.stringify(answer.body).includes('thimbles')];
+  expect({ unsettled, saved, refused, before, inFileBefore, cased: told(cased), forgot: told(forgot), again: told(again), after: await listed(), inFileAfter: coreBytes().includes('amber thimbles') })
+    .toEqual({ unsettled: 0, saved: [200, 200, 200], refused: [400, 400, 400, 400, 400], before: ['The fixture keeps amber grommets.', 'The fixture keeps amber thimbles.', 'The fixture keeps a box of amber thimbles.'], inFileBefore: true,
+      cased: [200, 0, true, false, ['engine-sessions', 'messages', 'legacy-copy'], false], forgot: [200, 2, true, false, ['engine-sessions', 'messages', 'legacy-copy'], false], again: [200, 0, true, false, ['engine-sessions', 'messages', 'legacy-copy'], false],
+      after: ['The fixture keeps amber grommets.'], inFileAfter: false });
+}, 300000);
+
+it('W-PHRASE-BOTH memory_forget called with note ids and a phrase together, or with a phrase under 3 characters, removes nothing, at the mount and at the route; the phrase alone then removes the note', async () => {
+  const bot = await make('Door fixture phrase both', 'no-limits', 'memcoreflux');
+  const saved = await fluxSave(bot, 'ochre thimbles', 'door-phrase-b1'), both = { noteIds: [saved?.result?.noteId ?? 'none'], phrase: 'ochre thimbles' };
+  const tool = [answered((await phraseForget(bot, both)).requests), answered((await phraseForget(bot, { phrase: 'oc' })).requests)];
+  const route = (await fluxTurn(bot, bot.threadId, `Door turn ${++turn}.`, [{ route: FORGET, body: { ...both, idempotencyKey: `${Date.now()}-door-pb-both` } }, { route: FORGET, body: { phrase: 'oc', idempotencyKey: `${Date.now()}-door-pb-short` } }]))[0]?.calls.map(call => [call.status, call.result?.notes]);
+  const kept = await fluxFind(bot, 'ochre thimbles');
+  const before = await shownOf(bot), alone = await turnEnded(bot, await phraseForget(bot, { phrase: 'ochre thimbles' }), before);
+  expect({ unsettled, saved: saved?.status, tool, route, kept, alone, after: await fluxFind(bot, 'ochre thimbles') })
+    .toEqual({ unsettled: 0, saved: 200, tool: [{ ok: false, result: 'Memory request rejected: give either noteIds or phrase, exactly one of them' }, { ok: false, result: 'Memory request rejected: phrase: phrase must be at least 3 characters and at most 256 UTF-8 bytes' }], route: [[400, undefined], [400, undefined]], kept: ['The fixture keeps ochre thimbles.'], alone: ENDED, after: [] });
+}, 300000);
+
+// r19 (ASTRA :10856, OPUS :10855 HIGH 1, FABLE :10857 HIGH 1): A FORGET SENT TWICE. The memory mount sends a memory_forget call again when its
+// answer was lost (server/drivers/memory-proxy.ts, a write is retried), and a phrase names whatever holds it when the forget runs. The answer
+// is lost here for real: the started server runs the forget route to its end, and its reply is thrown away with the connection (LOSS_FIXTURE,
+// armed by a file), so the spawned proxy of the owner's turn retries on its own. Leg `alone`: nothing happens in between; leg `between`: the
+// owner saves a note holding the phrase in the bot's second chat before the retry gets through. The call is run once: the answer is the first
+// run's, and the note saved in between stays.
+const LOSS_FIXTURE = `
+    { const lossHttp = await import('node:http'), lossFs = await import('node:fs'), lossPath = await import('node:path'), lossEmit = lossHttp.Server.prototype.emit;
+      lossHttp.Server.prototype.emit = function (name, req, res) {
+        const lossRoute = String(req?.url ?? '').split('?')[0];
+        if (name === 'request' && (lossRoute === '/api/internal/memory/forget' || lossRoute === '/api/internal/memory/save')) {
+          const arm = lossPath.join(process.env.MURAGE_DATA_DIR, lossRoute.endsWith('/save') ? 'memcore-save-lose' : 'memcore-forget-lose');
+          lossFs.appendFileSync(arm + '.attempts', 'a');
+          // r49 watched (ASTRA :14287): the route runs and answers as shipped. Written down: the status and code the route itself answered (the turn's
+          // response fence, consuming-turn-response.ts, is handed it and may send the stop line instead), and what the caller was sent
+          if (lossFs.existsSync(arm + '.watch')) { const watched = arm + '.watched', codeOf = chunk => { try { return String(JSON.parse(String(chunk ?? '')).error ?? '').split(':')[0] || null; } catch { return String(chunk ?? '').split('.')[0] || null; } };
+            res.memcoreDoorWatch = (status, chunk) => lossFs.appendFileSync(watched, JSON.stringify(['door', status, codeOf(chunk)]) + String.fromCharCode(10));
+            const watchEnd = res.end; res.end = function (chunk, ...rest) { lossFs.appendFileSync(watched, JSON.stringify(['sent', res.statusCode, codeOf(chunk)]) + String.fromCharCode(10)); return watchEnd.apply(this, [chunk, ...rest]); }; }
+          // armed: the route runs as shipped, and what it would have answered never leaves (the caller sees a dropped connection); its status and error code are written down
+          if (lossFs.existsSync(arm)) { let lossStatus = null; res.writeHead = status => { lossStatus = status; return res; }; res.write = () => true; res.end = chunk => { let lossCode = null; try { lossCode = String(JSON.parse(String(chunk ?? '')).error ?? '').split(':')[0] || null; } catch { /* no JSON body */ } lossFs.appendFileSync(arm + '.answers', JSON.stringify([lossStatus ?? res.statusCode, lossCode]) + String.fromCharCode(10)); lossFs.appendFileSync(arm + '.lost', 'x'); req.socket.destroy(); return res; }; }
+        }
+        return lossEmit.apply(this, arguments);
+      }; }
+`;
+/** r49 (ASTRA :14287): the turn's response fence (consuming-turn-response.ts consumingHttpWriter) is handed the route's own answer and may send
+ *  the stop line instead. Loaded before any server module (the Flux fixture's driver import loads the fence), it hands a request that LOSS_FIXTURE
+ *  watches the status and body the route itself answered. Nothing else changes: the fence sends as shipped. */
+const FENCE_WATCH_FIXTURE = `
+    { const watchPath = await import('node:path');
+      const watchModule = await import('node:module'), watchUrl = await import('node:url'), watchTarget = watchUrl.pathToFileURL(watchPath.join(process.cwd(), 'server', 'consuming-turn-response.ts')).href;
+      const watchAnchor = '    end: (data?: string | Uint8Array | (() => void), encoding?: BufferEncoding | (() => void), callback?: () => void) => {' + String.fromCharCode(10);
+      watchModule.registerHooks({load(url, context, next) { const loaded = next(url, context); if (url.split('?')[0] !== watchTarget) return loaded;
+        const source = typeof loaded.source === 'string' ? loaded.source : Buffer.from(loaded.source).toString('utf8');
+        if (source.split(watchAnchor).length !== 2) throw Error('response fence end anchor changed');
+        return {...loaded, source: source.replace(watchAnchor, watchAnchor + '      (raw as any).memcoreDoorWatch?.(status, data);' + String.fromCharCode(10))}; }});
+    }
+`;
+/** r48: what the door stored for a keyed forget (memcore forget_replay, kept in the transaction that removed the notes; its `at` is the key's issue
+ *  time), read from the file, never from the answer of the stopped turn (the caller sees 409: the route stops it before the door, routes.ts:233). */
+const storedForget = (issued: number) => { const db = new DatabaseSync(join(fixture.info.dataDir, 'memcore.db'), { readOnly: true });
+  try { return db.prepare('SELECT notes, entries, refused FROM forget_replay WHERE at=?').all(issued).map((row: any) => [Number(row.notes), Number(row.entries), Number(row.refused)]); } finally { db.close(); } };
+/** r49 (ASTRA :14287): one owner line of the close-proving engine whose plan is the keyed step. `door`: the status and error code the forget route
+ *  itself answered first (handed to the turn's response fence; LOSS_FIXTURE watched, nothing dropped; the fence's own MEMORY_CONTEXT_REVOKED after it
+ *  denies the reply is not the route's answer). `sent`: what the calling turn was sent instead,
+ *  the fence's stop line, because the phrase forget stopped that turn first (rev 5d S1, routes.ts:233). */
+async function keyedLine(bot: Bot, step: { route: string; body: unknown }) {
+  const watch = join(fixture.info.dataDir, 'memcore-forget-lose');
+  rmSync(`${watch}.watched`, { force: true }); writeFileSync(`${watch}.watch`, '1');
+  try { const calls = (await turnOf(bot, [step])).calls;
+    const watched = existsSync(`${watch}.watched`) ? readFileSync(`${watch}.watched`, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)) : [];
+    return { calls: calls.length, door: watched.find(row => row[0] === 'door')?.slice(1) ?? null, sent: watched.filter(row => row[0] === 'sent').map(row => row.slice(1)) };
+  } finally { rmSync(`${watch}.watch`, { force: true }); }
+}
+// r48 (FABLE :14234 HIGH 3, ASTRA :14233 :1509; DESIGN-FORGETFLUX-1026 section 6): rev 5d S1 stops the asking turn, so its memory mount no longer
+// sends the lost call again (and it mints a new key for every call, drivers/memory-proxy.ts:224). The second arrival of the SAME keyed body (phrase
+// + idempotencyKey) now comes from the owner's next line in the same chat, sent by the engine with that turn's own credential (same bot and chat:
+// the same caller scope at the door, door.ts:150). A Flux route step cannot carry it: it runs inside the driver's own model request, which the
+// forget's stop-first waits on (r48 runs/retry-tip1.log: turn stopped, nothing removed), so the engine here is the file's close-proving engine.
+// What the door did is read from the notes, never from the answer of a stopped turn: the first run removed the note; the second arrival removes
+// nothing more, and the note saved in between stays. A guard of the replay (green on base too); the S1 part is W-D4-REMEMBER-FORGET's.
+it('W-PHRASE-RETRY a memory_forget by phrase sent again with its key is run once: the second arrival removes nothing, and a note holding the phrase saved before it stays', async () => {
+  const bot = await make('Door fixture phrase retry', 'no-limits', 'memcoreseen');
+  const listed = async () => ((await api('POST', '/api/memory/action', { action: 'notes-list', botId: bot.id })).body.notes ?? []).map((note: any) => [String(note.text), note.state]).sort();
+  const saved = [(await run(bot, [save('The fixture keeps russet thimbles.', 'door-retry-t1')]))[0]?.status, (await run(bot, [save('The fixture keeps sorrel thimbles.', 'door-retry-t2')]))[0]?.status];
+  const issued = Date.now(), step = { route: FORGET, body: { phrase: 'sorrel thimbles', idempotencyKey: `${issued}-door-retry-k1` } };
+  const first = await keyedLine(bot, step), once = await listed(), stored = storedForget(issued);
+  const between = (await run(bot, [save('The fixture keeps more sorrel thimbles.', 'door-retry-t3')]))[0]?.status;
+  const again = await keyedLine(bot, step); // the same keyed body again, from the owner's next line in the same chat
+  // r49 (ASTRA :14287): the file bytes too: the forgotten note's words are in no byte of the core file, the newer note's are
+  const inFile = ['keeps sorrel thimbles', 'keeps more sorrel thimbles'].map(words => coreBytes().includes(words));
+  expect({ unsettled, saved, first, once, stored, between, again, storedAfter: storedForget(issued), after: await listed(), inFile })
+    .toEqual({ unsettled: 0, saved: [200, 200], first: { calls: 1, door: [200, null], sent: [[409, 'I stopped this turn because some of its context is no longer available']] }, once: [['The fixture keeps russet thimbles.', 'active']], stored: [[1, 1, 0]], between: 200,
+      again: { calls: 1, door: [200, null], sent: [[409, 'I stopped this turn because some of its context is no longer available']] }, storedAfter: [[1, 1, 0]],
+      after: [['The fixture keeps more sorrel thimbles.', 'active'], ['The fixture keeps russet thimbles.', 'active']], inFile: [false, true] });
+}, 300000);
+it('W-PHRASE-SETTINGS-RETRY a Settings forget by phrase sent again with its key is answered from the first run and leaves a note saved in between; a phrase with no key, or a used key with another request, removes nothing; a new key is a new forget', async () => {
+  const bot = await make('Door fixture phrase settings retry', 'no-limits', 'memcoreflux'), other = await make('Door fixture phrase settings retry other', 'no-limits', 'memcoreflux');
+  const act = (body: unknown) => api('POST', '/api/memory/action', body), request = { action: 'notes-forget', phrase: 'umber thimbles', idempotencyKey: `${Date.now()}-door-retry-s1` };
+  const listed = async () => (await Promise.all([bot, other].map(async one => ((await act({ action: 'notes-list', botId: one.id })).body.notes ?? []).map((note: any) => String(note.text)).sort()))).flat();
+  const told = (answer: Awaited<ReturnType<typeof act>>) => [answer.status, answer.body.notes, answer.body.stored, answer.body.done, answer.body.pending];
+  const one = await fluxSave(bot, 'umber thimbles', 'door-retry-s1');
+  // no key: refused whole, at the Settings action and at the bot's tool route
+  const keyless = [(await act({ action: 'notes-forget', phrase: 'umber thimbles' })).status, ...(await fluxTurn(bot, bot.threadId, `Door turn ${++turn}.`, [{ route: FORGET, body: { phrase: 'umber thimbles' } }]))[0]?.calls.map(call => call.status) ?? []];
+  const kept = await listed();
+  const first = await act(request);
+  const two = await fluxSave(other, 'a tin of umber thimbles', 'door-retry-s2');
+  const again = await act(request);
+  // the used key with other words (of the same length, then of another), or with ids: not a repeat, refused and nothing removed
+  const reused = [(await act({ ...request, phrase: 'umber grommets' })).status, (await act({ ...request, phrase: 'tin of umber' })).status, (await act({ action: 'notes-forget', noteIds: [two?.result?.noteId ?? 'none'], idempotencyKey: request.idempotencyKey })).status];
+  const left = await listed();
+  const fresh = await act({ ...request, idempotencyKey: `${Date.now()}-door-retry-s3` });
+  expect({ unsettled, saved: [one?.status, two?.status], keyless, kept, first: told(first), again: told(again), reused, left, fresh: told(fresh), after: await listed() })
+    .toEqual({ unsettled: 0, saved: [200, 200], keyless: [400, 400], kept: ['The fixture keeps umber thimbles.'], first: [200, 1, true, false, ['engine-sessions', 'messages', 'legacy-copy']], again: [200, 1, true, false, ['engine-sessions', 'messages', 'legacy-copy']],
+      reused: [409, 409, 409], left: ['The fixture keeps a tin of umber thimbles.'], fresh: [200, 1, true, false, ['engine-sessions', 'messages', 'legacy-copy']], after: [] });
+}, 300000);
+
+// r19, what is left of OPEN A (OPUS :10855 HIGH 2, FABLE :10857 HIGH 2): the owner-AUDIENCE half of the offer rule (server/index.ts
+// memoryIntegration(..., directOwnerAudience && directHumanInput !== undefined)). A GUARD, NOT a real-path witness, and it says so: no HTTP
+// request reaches a direct turn that has typed input and is not owner audience (an unproven send is started unattended, index.ts admitDirectSend;
+// the owner's line in a channel person's chat is refused 403 before any mount is built; a chain a not-owner turn started carries commsDepth,
+// a delegation or an automation source; see SITES.md r19). So the conjunct only stands behind those earlier fences. This row holds it there:
+// the server's own startTurn is called (START_FIXTURE: the loaded server/index.ts gets a few lines that read a command file, nothing else is
+// changed) with a line not proven to be the owner's and NOT marked unattended, in the bot's own chat. The mount it is handed is not marked.
+const START_FIXTURE = `
+    { const startFs = await import('node:fs'), startPath = await import('node:path'), startModule = await import('node:module'), startUrl = await import('node:url');
+      const startTarget = startUrl.pathToFileURL(startPath.join(process.cwd(), 'server', 'index.ts')).href;
+      const startDrive = String.fromCharCode(10) + ';setInterval(() => { void (async () => { const fs = await import("node:fs"), path = await import("node:path"), file = path.join(process.env.MURAGE_DATA_DIR ?? "", "memcore-door-start.json"); if (!fs.existsSync(file)) return; const command = JSON.parse(fs.readFileSync(file, "utf8")); fs.rmSync(file); try { await startTurn(command.botId, command.text, command.opts); } catch (error) { fs.writeFileSync(file + ".error", String(error?.message ?? error)); } })(); }, 50).unref();';
+      startModule.registerHooks({load(url, context, next) { const loaded = next(url, context); if (url.split('?')[0] !== startTarget) return loaded;
+        return {...loaded, source: (typeof loaded.source === 'string' ? loaded.source : Buffer.from(loaded.source).toString('utf8')) + startDrive}; }}); }
+`;
+it("GUARD-TOOL-FORGET-AUDIENCE a line with typed input that is not proven to be the owner's (startTurn called directly, not unattended) is handed a memory mount not marked for memory_forget; the owner's typed line's mount is", async () => {
+  const bot = await make('Door fixture forget audience', 'no-limits', 'memcoreseen'), start = join(fixture.info.dataDir, 'memcore-door-start.json');
+  const typed = handed((await run(bot, MOUNT))[0]);
+  const before = results().length;
+  writeFileSync(join(fixture.info.dataDir, 'memcore-door-plan.json'), JSON.stringify(MOUNT)); rmSync(`${start}.error`, { force: true });
+  writeFileSync(start, JSON.stringify({ botId: bot.id, text: `Door turn ${++turn}.`, opts: { threadId: bot.threadId, origin: 'unproven' } }));
+  await expect.poll(() => results().length > before || existsSync(`${start}.error`), { timeout: 60000 }).toBe(true);
+  const unproven = handed(results()[before]?.calls[0]), failed = existsSync(`${start}.error`) ? readFileSync(`${start}.error`, 'utf8') : null;
+  const busy = async () => (await api('GET', '/api/bots')).body.bots.find((entry: any) => entry.id === bot.id)?.busy === true;
+  for (const until = Date.now() + 30000; await busy() && Date.now() < until;) await new Promise(resolve => setTimeout(resolve, 100));
+  unsettled += await busy() ? 1 : 0;
+  // the prompt of that turn carries the line as typed input would be carried, and no saved-notes heading (the render asks the same two facts)
+  expect({ unsettled, failed, typed, unproven, again: handed((await run(bot, MOUNT))[0]) })
+    .toEqual({ unsettled: 0, failed: null, typed: [true, '1', '1'], unproven: [true, '1', null], again: [true, '1', '1'] });
+}, 300000);
+
+// r20 (ASTRA on f4a87313af, HIGH at memcore/index.ts:232): A FORGET SENT AGAIN AFTER ITS KEPT ANSWER WAS DROPPED. Kept answers are bounded (the newest 4,096, one day), and a repeat whose answer had been dropped ran as a new forget: a note holding the phrase saved since the first run was removed. Now a forget's key carries the time it was made, the newest issue time ever dropped is kept, and a key made no later than it is refused whole. The two W- rows drop the first answer by count, the way production does: as many keyed forgets as are kept, each through the owner's Settings action on the started server (forgets of note ids that name nothing). One row per door (SITES.md r20).
+// The GUARD row drops it by AGE (Astra pre-check of this round): a key made over a day ago is dropped by the very next keyed forget, the table is then nearly empty, and only the first check stands between the repeat and a second run. It holds the mark at the dropped key's own issue time (`at or before`). It must run before the two W- rows (they leave a newer mark).
+it('GUARD-FORGET-LATE-AGED a Settings forget whose key was made over a day ago is dropped by the next keyed forget; sent again it is refused and the note saved since stays', async () => { const bot = await make('Door fixture late aged', 'no-limits', 'memcoreflux'), act = (body: unknown) => api('POST', '/api/memory/action', body), request = { action: 'notes-forget', phrase: 'ecru thimbles', idempotencyKey: `${Date.now() - 90000000}-door-aged-s1` }; const one = await fluxSave(bot, 'ecru thimbles', 'door-aged-s1'), first = await act(request), two = await fluxSave(bot, 'a box of ecru thimbles', 'door-aged-s2'), next = await act({ action: 'notes-forget', phrase: 'no such thimbles', idempotencyKey: `${Date.now()}-door-aged-s3` }), late = await act(request);
+  expect({ unsettled, saved: [one?.status, two?.status], first: [first.status, first.body.notes ?? null], next: [next.status, next.body.notes ?? null], late: [late.status, late.body.notes ?? null, String(late.body.error ?? '').split(':')[0]], left: ((await act({ action: 'notes-list', botId: bot.id })).body.notes ?? []).map((note: any) => String(note.text)) }).toEqual({ unsettled: 0, saved: [200, 200], first: [200, 1], next: [200, 0], late: [409, null, 'MEMORY_FORGET_TOO_LATE'], left: ['The fixture keeps a box of ecru thimbles.'] });
+}, 300000);
+const LATE_FILL = 4096; // exactly as many as are kept: the first request's answer is then the newest one dropped and the kept mark is its own issue time
+const lateFill = async (tag: string) => { let refused = 0; for (let at = 0; at < LATE_FILL; at += 50) refused += (await Promise.all(Array.from({ length: Math.min(50, LATE_FILL - at) }, (_, step) => api('POST', '/api/memory/action', { action: 'notes-forget', noteIds: [`late-${tag}-${at + step}`], idempotencyKey: `${Date.now()}-door-late-${tag}-${at + step}` })))).filter(answer => answer.status !== 200).length; return refused; };
+it('W-FORGET-LATE-SETTINGS a Settings forget by phrase sent again after its kept answer was dropped is refused and removes nothing: the note saved since the first run stays; a new key is a new forget', async () => {
+  const bot = await make('Door fixture late settings', 'no-limits', 'memcoreflux'), other = await make('Door fixture late settings other', 'no-limits', 'memcoreflux');
+  const act = (body: unknown) => api('POST', '/api/memory/action', body), request = { action: 'notes-forget', phrase: 'taupe thimbles', idempotencyKey: `${Date.now()}-door-late-s1` };
+  const listed = async () => (await Promise.all([bot, other].map(async one => ((await act({ action: 'notes-list', botId: one.id })).body.notes ?? []).map((note: any) => String(note.text)).sort()))).flat();
+  const told = (answer: Awaited<ReturnType<typeof act>>) => [answer.status, answer.body.notes ?? null, answer.body.stored ?? null];
+  const one = await fluxSave(bot, 'taupe thimbles', 'door-late-s1');
+  const first = await act(request), filled = await lateFill('s');
+  const two = await fluxSave(other, 'a crate of taupe thimbles', 'door-late-s2');
+  const late = await act(request), left = await listed();
+  const fresh = await act({ ...request, idempotencyKey: `${Date.now()}-door-late-s3` }), after = await listed();
+  // a key that does not say when it was made cannot be placed before or after a dropped answer: refused whole (asked last, with words no note holds)
+  const timeless = (await Promise.all(['door-late-s4', `${Date.now() + 3600000}-door-late-s5`].map(idempotencyKey => act({ action: 'notes-forget', phrase: 'no such thimbles', idempotencyKey })))).map(answer => [answer.status, String(answer.body.error ?? '').split(':')[0]]); // nor may a key say it was made an hour from now
+  expect({ unsettled, saved: [one?.status, two?.status], first: told(first), filled, late: [...told(late), String(late.body.error ?? '').split(':')[0]], left, fresh: told(fresh), after, timeless })
+    .toEqual({ unsettled: 0, saved: [200, 200], first: [200, 1, true], filled: 0, late: [409, null, null, 'MEMORY_FORGET_TOO_LATE'], left: ['The fixture keeps a crate of taupe thimbles.'], fresh: [200, 1, true], after: [], timeless: [[400, 'INVALID_MEMORY_ARGUMENTS'], [400, 'INVALID_MEMORY_ARGUMENTS']] });
+}, 300000);
+
+// r48 (FABLE :14234 HIGH 3, ASTRA :14233 :1605; DESIGN-FORGETFLUX-1026 section 6): the same keyed body sent again from the owner's next line after
+// its kept answer was dropped is refused (MEMORY_FORGET_TOO_LATE), not run again; sent as in W-PHRASE-RETRY. Read from the notes: the note saved
+// since the first run stays. A guard (green on base too).
+it('W-FORGET-LATE-TOOL a memory_forget by phrase sent again with its key after its kept answer was dropped is refused, not run again: the note saved since the first run stays', async () => {
+  const bot = await make('Door fixture late tool', 'no-limits', 'memcoreseen');
+  const listed = async () => ((await api('POST', '/api/memory/action', { action: 'notes-list', botId: bot.id })).body.notes ?? []).map((note: any) => [String(note.text), note.state]).sort();
+  const saved = (await run(bot, [save('The fixture keeps fawn thimbles.', 'door-late-t1')]))[0]?.status;
+  const issued = Date.now(), step = { route: FORGET, body: { phrase: 'fawn thimbles', idempotencyKey: `${issued}-door-late-k1` } };
+  const first = await keyedLine(bot, step), once = await listed(), stored = storedForget(issued);
+  // the owner saves a note holding the phrase, and then more keyed forgets arrive than answers are kept
+  const between = (await run(bot, [save('The fixture keeps more fawn thimbles.', 'door-late-t2')]))[0]?.status;
+  const filled = await lateFill('t'), dropped = storedForget(issued);
+  const again = await keyedLine(bot, step); // the same keyed body again, from the owner's next line in the same chat
+  const inFile = ['keeps fawn thimbles', 'keeps more fawn thimbles'].map(words => coreBytes().includes(words)); // r49 (ASTRA :14287)
+  expect({ unsettled, saved, first, once, stored, between, filled, dropped, again, storedAfter: storedForget(issued), after: await listed(), inFile })
+    .toEqual({ unsettled: 0, saved: 200, first: { calls: 1, door: [200, null], sent: [[409, 'I stopped this turn because some of its context is no longer available']] }, once: [], stored: [[1, 1, 0]], between: 200, filled: 0, dropped: [],
+      again: { calls: 1, door: [409, 'MEMORY_FORGET_TOO_LATE'], sent: [[409, 'I stopped this turn because some of its context is no longer available']] }, storedAfter: [], after: [['The fixture keeps more fawn thimbles.', 'active']], inFile: [false, true] });
+}, 300000);
+// r22 (OPUS :10918 H2, FABLE :10919 HIGH 2, SITES.md V4; DECISIONS D34): A SAVE SENT AGAIN AFTER ITS NOTE WAS FORGOTTEN. The only kept record of a save was its note row, and a forget removes that row, so the mount's retry of a memory_save whose answer was lost wrote the forgotten note back. The answer is lost for real (LOSS_FIXTURE on the save route: the route runs to its end and its reply is thrown away with the connection), the spawned proxy of the owner's turn retries on its own, and the owner forgets the note in Settings in between. Leg `alone` is the control: with no forget in between the retry is answered with the note the first run wrote, once.
+it('W-SAVE-RETRY-FORGOTTEN a memory_save whose answer was lost and whose note the owner then forgot is refused when the mount sends it again: the note stays gone, no byte of the file holds it, and a new save call saves', async () => {
+  const bot = await make('Door fixture save retry', 'no-limits', 'memcoreflux'), file = (name: string) => join(fixture.info.dataDir, name), arm = file('memcore-save-lose');
+  const size = (name: string) => existsSync(name) ? readFileSync(name, 'utf8').length : 0, busy = async () => (await api('GET', '/api/bots')).body.bots.find((entry: any) => entry.id === bot.id)?.busy === true;
+  const act = (body: unknown) => api('POST', '/api/memory/action', body), listed = async () => ((await act({ action: 'notes-list', botId: bot.id })).body.notes ?? []) as Array<{ noteId: string; text: string }>;
+  /** One owner line whose model asks for the save; every answer of the save route is lost until `between` has run and one more attempt has been lost after it. */
+  const lostThenRetried = async (words: string, key: string, between: () => Promise<unknown>) => {
+    for (const name of [arm, `${arm}.lost`, `${arm}.attempts`, `${arm}.answers`]) rmSync(name, { force: true });
+    writeFileSync(arm, '1'); writeFileSync(file('memcore-door-plan.json'), JSON.stringify(askTool('memory_save', { text: `The fixture keeps ${words}.`, evidence: [{ quote: `the fixture keeps ${words}` }], idempotencyKey: key })));
+    const before = fluxSent().length, sent = (await api('POST', `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: `Please remember that the fixture keeps ${words}.` })).status;
+    await expect.poll(() => size(`${arm}.lost`), { timeout: 60000 }).toBeGreaterThan(0); // the first run is over and its answer is gone
+    const written = (await listed()).map(note => note.text), done = await between(), lost = size(`${arm}.lost`);
+    await expect.poll(() => size(`${arm}.lost`), { timeout: 60000 }).toBeGreaterThan(lost); // one more attempt of the same call has run since
+    rmSync(arm);
+    await expect.poll(busy, { timeout: 90000 }).toBe(false);
+    const answer = JSON.stringify(answered(fluxSent().slice(before) as FluxRequest[]) ?? null);
+    const lostAnswers = readFileSync(`${arm}.answers`, 'utf8').split('\n').filter(Boolean);
+    // what the save route answered and nobody received: the first run, then every attempt made after `between` (each one once)
+    return { sent, written, between: done, first: lostAnswers[0], late: [...new Set(lostAnswers.slice(lost))], saved: /"saved":\s*true/.test(answer) };
+  };
+  const alone = await lostThenRetried('sienna thimbles', 'door-save-retry-1', async () => null), kept = (await listed()).map(note => note.text);
+  const forgotten = await lostThenRetried('sepia thimbles', 'door-save-retry-2', async () => { const answer = await act({ action: 'notes-forget', noteIds: (await listed()).filter(note => note.text.includes('sepia')).map(note => note.noteId) }); return [answer.status, answer.body.notes ?? null, answer.body.stored ?? null]; });
+  // `saved: false` in that leg: the owner's forget ends the turn that still held the note's words (the session fence of r8 to r11), so the model is handed no answer of the tool; what the door answered each attempt is read from the lost answers
+  const left = (await listed()).map(note => note.text), bytes = coreBytes().includes('sepia thimbles');
+  // the same words under the same key in a NEW call (a new owner line): a new save, taken
+  const fresh = await toolTurn(bot, askTool('memory_save', { text: 'The fixture keeps sepia thimbles.', evidence: [{ quote: 'the fixture keeps sepia thimbles' }], idempotencyKey: 'door-save-retry-2' }), async () => (await api('POST', `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: 'Please remember that the fixture keeps sepia thimbles.' })).status);
+  expect({ unsettled, alone, kept, forgotten, left, bytes, fresh: /"saved":\s*true/.test(JSON.stringify(answered(fresh.requests) ?? null)), after: (await listed()).map(note => note.text).sort() })
+    .toEqual({ unsettled: 0, alone: { sent: 202, written: ['The fixture keeps sienna thimbles.'], between: null, first: '[200,null]', late: ['[200,null]'], saved: true }, kept: ['The fixture keeps sienna thimbles.'],
+      forgotten: { sent: 202, written: ['The fixture keeps sepia thimbles.', 'The fixture keeps sienna thimbles.'], between: [200, 1, true], first: '[200,null]', late: ['[409,"MEMORY_SAVE_TOO_LATE"]'], saved: false }, left: ['The fixture keeps sienna thimbles.'], bytes: false, fresh: true,
+      after: ['The fixture keeps sepia thimbles.', 'The fixture keeps sienna thimbles.'] });
+}, 300000);
+
+// The save door takes no save that does not say when its call was made, nor one that says it was made over five minutes from now (were that note forgotten, the mark would stand ahead of every honest save). A GUARD: the engine posts to the save route with the turn's own credential, the way a mount would, without the shipped proxy.
+it('GUARD-SAVE-CALLED a save with no call time, or one made an hour from now, is refused whole and saves nothing; the same save with its call time is taken', async () => {
+  const bot = await make('Door fixture save called');
+  const [timeless, ahead, taken, found] = await run(bot, [{ route: SAVE, body: { text: 'The fixture keeps buff thimbles.', idempotencyKey: 'door-called-1' } }, { route: SAVE, body: { text: 'The fixture keeps buff thimbles.', calledAt: Date.now() + 3600000, idempotencyKey: 'door-called-2' } }, save('The fixture keeps buff thimbles.', 'door-called-3'), find('buff thimbles')]);
+  expect({ unsettled, timeless: timeless?.status, ahead: ahead?.status, taken: [taken?.status, taken?.result?.saved], texts: texts(found) }).toEqual({ unsettled: 0, timeless: 400, ahead: 400, taken: [200, true], texts: ['The fixture keeps buff thimbles.'] });
+}, 240000);
+
+// The bounds of that mark (Opus self-review of r22): it is written when the note goes by its RECORD too (the tool door's recordIds), it is the forgotten note's own call time (a save called one millisecond later is taken, however long before the forget that was), and it is kept per bot (another bot's older call is taken). A GUARD: the engine posts to the routes with the turn's own credential and chooses the call times itself.
+it("GUARD-SAVE-CUT a note forgotten by its record leaves the mark at its own call time: a save called at that time is refused, one called a millisecond later is taken, and another bot's earlier call is taken", async () => {
+  const bot = await make('Door fixture save cut', 'no-limits', 'memcoreseen'), other = await make('Door fixture save cut other'), at = called() + 5;
+  const stamped = (text: string, calledAt: number, idempotencyKey: string) => ({ route: SAVE, body: { text, calledAt, idempotencyKey } });
+  const [first, found] = await run(bot, [stamped('The fixture keeps dun thimbles.', at, 'door-cut-1'), find('dun thimbles')]);
+  const [forgot] = await run(bot, [{ route: FORGET, body: { recordIds: (found?.result?.hits ?? []).map((hit: any) => hit.id) } }]);
+  const [same, later, left] = await run(bot, [stamped('The fixture keeps dun thimbles.', at, 'door-cut-2'), stamped('The fixture keeps fallow thimbles.', at + 1, 'door-cut-3'), find('thimbles')]);
+  const [apart] = await run(other, [stamped('The fixture keeps bisque thimbles.', at - 1000, 'door-cut-4')]);
+  expect({ unsettled, first: [first?.status, first?.result?.saved], forgot: [forgot?.status, forgot?.result?.notes], same: [same?.status, String(same?.result?.error ?? '').split(':')[0]], later: [later?.status, later?.result?.saved], left: texts(left), apart: [apart?.status, apart?.result?.saved] })
+    .toEqual({ unsettled: 0, first: [200, true], forgot: [200, 1], same: [409, 'MEMORY_SAVE_TOO_LATE'], later: [200, true], left: ['The fixture keeps fallow thimbles.'], apart: [200, true] });
+}, 240000);
+
+// An index file made before the call-time column (Fable :11045 Medium 4, Opus :11044 Medium). The server of this file was started on such a file (beforeAll plants it). A GUARD, named so: the
+// base of the save mark (f18bb70643) refuses calledAt by schema, so there is no behavioural base run; the fix-removed run is mutant OLD-NO-ALTER. The old note has no call time, so its forget raises no mark.
+function coreRead(sql: string): unknown {
+  try { const db = new DatabaseSync(join(fixture.info.dataDir, 'memcore.db')); try { db.exec('PRAGMA busy_timeout=5000'); return db.prepare(sql).get()?.v ?? null; } finally { db.close(); } } catch (error) { return `ERROR ${String((error as Error)?.message ?? error)}`; }
+}
+it("GUARD-OLD-FILE on a core file made before the call-time column: a save is taken and its row keeps the call time, the old note is forgotten from Settings and leaves no mark, and an earlier-called save of a bot is still taken", async () => {
+  const bot = await make('Door fixture old file'), at = called() + 5, act = (body: unknown) => api('POST', '/api/memory/action', body);
+  const stamped = (text: string, calledAt: number, idempotencyKey: string) => ({ route: SAVE, body: { text, calledAt, idempotencyKey } });
+  const old = [coreRead("SELECT seq AS v FROM notes WHERE id='n_0ldf11e00001'"), coreRead("SELECT called AS v FROM notes WHERE id='n_0ldf11e00001'")];
+  const [first] = await run(bot, [stamped('The fixture keeps celadon thimbles.', at, 'door-old-1')]);
+  const kept = coreRead("SELECT called AS v FROM notes WHERE text='The fixture keeps celadon thimbles.'");
+  const forgot = await act({ action: 'notes-forget', noteIds: ['n_0ldf11e00001'], idempotencyKey: `${Date.now()}-door-old-s1` });
+  const marks = coreRead("SELECT count(*) AS v FROM save_cut WHERE bot='door-old-bot'"), gone = coreRead("SELECT count(*) AS v FROM notes WHERE id='n_0ldf11e00001'");
+  const [earlier, left] = await run(bot, [stamped('The fixture keeps puce thimbles.', at - 1000, 'door-old-2'), find('thimbles')]);
+  expect({ unsettled, old, first: [first?.status, first?.result?.saved], kept: kept === at, forgot: [forgot.status, forgot.body.notes ?? null], marks, gone, earlier: [earlier?.status, earlier?.result?.saved], left: texts(left).sort() })
+    .toEqual({ unsettled: 0, old: [1, null], first: [200, true], kept: true, forgot: [200, 1], marks: 0, gone: 0, earlier: [200, true], left: ['The fixture keeps celadon thimbles.', 'The fixture keeps puce thimbles.'] });
+}, 240000);
+
+// q1025-memraw-forget (DESIGN-MEMRAW-1025 section 6, decisions D1 and D2 as MAIN ruled them 2026-11-30T10:29Z; owners: these rows,
+// message-db.ts forgetPhraseInMessages, Store.forgetPhraseInChats, the door's chat port and the mode door of the thread tools =
+// q1025-memraw-forget). D2: forgetting a phrase writes "[forgotten]" into the chat the owner sees. D1: paused means nothing is captured, and
+// the thread tools answer paused or off with no content. Each row reads the chat through the owner's own GET /api/bots and the rows of
+// messages.db, and enters through the shipped routes (POST /api/memory/action, the memory mount's forget, the turn's thread-search route).
+/** Messages of the installation's chat file whose text or stored JSON hold `words` (the rows the owner's chats are read from). */
+function chatRowsHolding(words: string): number {
+  const db = new DatabaseSync(join(fixture.info.dataDir, 'messages.db'), { readOnly: true });
+  try { return Number((db.prepare('SELECT count(*) AS n FROM messages WHERE instr(text,?)>0 OR instr(json,?)>0').get(words, words) as { n: number }).n); } finally { db.close(); }
+}
+/** Captured memory sources whose stored words hold `words` (the old layer's capture, server/memory/capture.ts). */
+function capturedHolding(words: string): number {
+  const db = new DatabaseSync(join(fixture.info.dataDir, 'messages.db'), { readOnly: true });
+  try { return Number((db.prepare('SELECT count(*) AS n FROM memory_source_versions WHERE instr(payload,?)>0').get(words) as { n: number }).n); } finally { db.close(); }
+}
+const chatTexts = async (bot: Bot) => (await rowsOf(bot)).map(row => String(row.text ?? ''));
+const setMode = async (to: string) => (await api('POST', '/api/memory/action', { action: 'configure', mode: to })).status;
+
+it('W4-CHAT-SETTINGS the Settings forget of a phrase writes "[forgotten]" in place of it in every chat the owner sees, keeps the line, and ends the kept engine sessions that held it', async () => {
+  const bot = await make('Door fixture chat forget', 'no-limits', 'memcorekept'), other = await make('Door fixture chat forget other', 'no-limits', 'memcorekept');
+  await run(bot, [], undefined, `Door turn ${++turn}. My locker code is vermilion-4417.`);
+  await run(other, [], undefined, `Door turn ${++turn}. The spare key opens vermilion-4417 too.`);
+  const held = await keptTurn(bot), otherHeld = await keptTurn(other);
+  const rowsBefore = chatRowsHolding('vermilion-4417');
+  const forgot = await api('POST', '/api/memory/action', { action: 'notes-forget', phrase: 'vermilion-4417', idempotencyKey: `${Date.now()}-door-chat-forget` });
+  const seen = [...await chatTexts(bot), ...await chatTexts(other)];
+  const after = await keptTurn(bot), otherAfter = await keptTurn(other);
+  expect({ unsettled, rowsBefore, forgot: [forgot.status, forgot.body.messages, forgot.body.pending, JSON.stringify(forgot.body).includes('vermilion')],
+    marked: seen.filter(text => text.includes('[forgotten]')).sort(), holds: seen.some(text => text.includes('vermilion-4417')), rowsAfter: chatRowsHolding('vermilion-4417'),
+    held: [held.resumed, otherHeld.resumed], after: [after.resumed, otherAfter.resumed] })
+    .toEqual({ unsettled: 0, rowsBefore: 2, forgot: [200, 2, ['engine-sessions', 'messages', 'legacy-copy'], false],
+      marked: [expect.stringMatching(/^Door turn \d+\. My locker code is \[forgotten\]\.$/), expect.stringMatching(/^Door turn \d+\. The spare key opens \[forgotten\] too\.$/)].sort(),
+      holds: false, rowsAfter: 0, held: [true, true], after: [false, false] });
+}, 300000);
+
+it("W4-CHAT-TOOL memory_forget of a phrase in the owner's turn writes \"[forgotten]\" in that bot's own chat; another bot's chat that holds the phrase is not in its reach and keeps it", async () => {
+  const bot = await make('Door fixture chat tool', 'no-limits', 'memcoreflux'), other = await make('Door fixture chat tool other', 'no-limits', 'memcoreflux'); try { // r23: the row's bots go after it (the workspace holds 100)
+  // r23 (Astra :12492): the owner's line holds the phrase in capitals, so only the one matcher (forget-match.ts) turns it on the tool path
+  await fluxTurn(bot, bot.threadId, `Door turn ${++turn}. The gate code is CERISE-8812.`);
+  await fluxTurn(other, other.threadId, `Door turn ${++turn}. Another gate is cerise-8812 as well.`);
+  const before = await shownOf(bot), forgot = await phraseForget(bot, { phrase: 'cerise-8812' }), ended = await turnEnded(bot, forgot, before);
+  const mine = await chatTexts(bot), theirs = await chatTexts(other);
+  expect({ unsettled, sent: forgot.sent, ended,
+    mine: [mine.some(text => /^Door turn \d+\. The gate code is \[forgotten\]\.$/.test(text)), mine.some(text => /cerise-8812/i.test(text))],
+    theirs: theirs.some(text => text.includes('Another gate is cerise-8812 as well.')) })
+    .toEqual({ unsettled: 0, sent: 202, ended: ENDED, mine: [true, false], theirs: true });
+} finally { for (const made of [bot, other]) await api('DELETE', `/api/bots/${made.id}`); } }, 300000);
+
+it('W7-THREAD-PAUSED with memory paused, capture only or off, thread_search on the turn route answers MEMORY_NOT_ACTIVE with no content; with memory on it finds the line', async () => {
+  const bot = await make('Door fixture thread paused');
+  await run(bot, [], undefined, `Door turn ${++turn}. The fixture keeps saffron trellises.`);
+  const ask = { route: '/api/internal/memory/thread-search', body: { query: 'saffron trellises' } };
+  const answers: Array<[number, unknown, boolean]> = [], status: number[] = [];
+  try {
+    for (const mode of ['paused', 'capture', 'off']) { status.push(await setMode(mode)); const [call] = await run(bot, [ask]); answers.push([call?.status ?? 0, call?.result?.error, JSON.stringify(call?.result ?? null).includes('saffron')]); }
+  } finally { status.push(await setMode('active')); }
+  const [on] = await run(bot, [ask]);
+  expect({ unsettled, status, answers, on: [on?.status, JSON.stringify(on?.result ?? null).includes('saffron trellises')] })
+    .toEqual({ unsettled: 0, status: [200, 200, 200, 200], answers: Array(3).fill([409, 'MEMORY_NOT_ACTIVE', false]), on: [200, true] });
+}, 300000);
+
+it('W7-CAPTURE-PAUSED a line said while memory is paused is not captured, then or after memory is on again; a line said with memory on is', async () => {
+  const bot = await make('Door fixture capture paused');
+  const status: number[] = [];
+  try { status.push(await setMode('paused')); await run(bot, [], undefined, `Door turn ${++turn}. The fixture keeps ochre lanterns.`); } finally { status.push(await setMode('active')); }
+  await run(bot, [], undefined, `Door turn ${++turn}. The fixture keeps ochre kettles.`);
+  await expect.poll(() => capturedHolding('ochre kettles'), { timeout: 30000 }).toBeGreaterThan(0);
+  expect({ unsettled, status, paused: capturedHolding('ochre lanterns'), inChat: (await chatTexts(bot)).some(text => text.includes('ochre lanterns')) })
+    .toEqual({ unsettled: 0, status: [200, 200], paused: 0, inChat: true });
+}, 300000);
+
+/** Messages of the chat file holding `words` that are their turn's final answer (the reply's final patch, store.ts markTerminalAssistantMessage). */
+function terminalHolding(words: string): number {
+  const db = new DatabaseSync(join(fixture.info.dataDir, 'messages.db'), { readOnly: true });
+  try { return Number((db.prepare("SELECT count(*) AS n FROM messages WHERE instr(text,?)>0 AND json_valid(json) AND json_extract(json,'$.turnTerminal')").get(words) as { n: number }).n); } finally { db.close(); }
+}
+it('W7B-PATCH-RESUMED a reply written while memory is paused whose final patch lands after memory is on again is not captured; a reply said with memory on is', async () => {
+  const bot = await make('Door fixture patch resumed');
+  const gate = `door-hold-${Date.now()}`, words = 'umber weathervanes', status: number[] = [];
+  let open = -1;
+  writeFileSync(join(fixture.info.dataDir, 'memcore-door-plan.json'), JSON.stringify([{ say: `The fixture keeps ${words}.` }, { hold: gate }]));
+  try {
+    status.push(await setMode('paused'));
+    status.push((await api('POST', `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: `Door turn ${++turn}.` })).status);
+    // the reply is in the chat, written while paused, and its turn is still open (not its final answer yet)
+    await expect.poll(() => chatRowsHolding(words), { timeout: 60000 }).toBeGreaterThan(0);
+    open = terminalHolding(words);
+  } finally { status.push(await setMode('active')); writeFileSync(join(fixture.info.dataDir, gate), ''); }
+  await expect.poll(() => terminalHolding(words), { timeout: 60000 }).toBe(1);
+  const busy = async () => (await api('GET', '/api/bots')).body.bots.find((entry: any) => entry.id === bot.id)?.busy === true;
+  for (const until = Date.now() + 30000; await busy() && Date.now() < until;) await new Promise(resolve => setTimeout(resolve, 100));
+  unsettled += await busy() ? 1 : 0;
+  // control: the same reply path with memory on is captured, so 0 above is the flag, not a capture that never runs
+  await run(bot, [{ say: 'The fixture keeps umber kettles.' }] as never, undefined);
+  await expect.poll(() => capturedHolding('umber kettles'), { timeout: 30000 }).toBeGreaterThan(0);
+  expect({ unsettled, status, open, final: terminalHolding(words), paused: capturedHolding(words) })
+    .toEqual({ unsettled: 0, status: [200, 202, 200], open: 0, final: 1, paused: 0 });
+}, 300000);
+
+it('W7B-PIECES a turn whose first reply piece is written while memory is paused and whose last piece comes after memory is on again captures only the later piece', async () => {
+  const bot = await make('Door fixture pieces resumed');
+  const gate = `door-hold-${Date.now()}`, words = 'sepia barometers', later = 'sepia kettles', status: number[] = [];
+  let open = -1;
+  writeFileSync(join(fixture.info.dataDir, 'memcore-door-plan.json'), JSON.stringify([{ say: `The fixture keeps ${words}.` }, { hold: gate }, { then: `The fixture keeps ${later}.` }]));
+  try {
+    status.push(await setMode('paused'));
+    status.push((await api('POST', `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: `Door turn ${++turn}.` })).status);
+    await expect.poll(() => chatRowsHolding(words), { timeout: 60000 }).toBeGreaterThan(0);
+    open = terminalHolding(words);
+  } finally { status.push(await setMode('active')); writeFileSync(join(fixture.info.dataDir, gate), ''); }
+  // the later piece is its own row, the turn's final answer, and with memory on it is captured: the capture of this turn ran
+  await expect.poll(() => capturedHolding(later), { timeout: 60000 }).toBeGreaterThan(0);
+  expect({ status, open, rows: [chatRowsHolding(words), terminalHolding(later)], paused: capturedHolding(words) })
+    .toEqual({ status: [200, 202, 200], open: 0, rows: [1, 1], paused: 0 });
+}, 300000);
+
+it('GUARD-FORGET-STRUCTURE a Settings forget of a phrase that is only a field name (parentId), a piece of a line id, or digits of a stored time changes no line: every chat reads as before', async () => {
+  const bot = await make('Door fixture forget structure');
+  await run(bot, [], undefined, `Door turn ${++turn}. The fixture keeps teal grommets.`);
+  const before = await rowsOf(bot) as Array<{ id: string; at?: number }>;
+  // the longest unbroken piece of the first line's id (stored as that line's id and as the next line's parentId), and six digits of its time
+  const idPiece = String(before[0]?.id ?? '').split(/[^A-Za-z0-9]/).sort((one, two) => two.length - one.length)[0] ?? '';
+  const phrases = ['parentId', idPiece, String(before[0]?.at ?? '').slice(3, 9)];
+  const forgot: unknown[] = [];
+  for (const [step, phrase] of phrases.entries()) { const answer = await api('POST', '/api/memory/action', { action: 'notes-forget', phrase, idempotencyKey: `${Date.now()}-door-structure-${step}` }); forgot.push([answer.status, answer.body.messages]); }
+  expect({ before: [before.length > 1, phrases.every(phrase => phrase.length >= 6)], forgot, after: await rowsOf(bot) })
+    .toEqual({ before: [true, true], forgot: Array(3).fill([200, 0]), after: before });
+}, 240000);
+
+it('GUARD-FORGET-REFERENCES a Settings forget of a phrase that is also in a picture\'s file name, its type, or the attached-image tag of a line writes "[forgotten]" only in the said words: the picture, its type and the tag still name the same file', async () => {
+  const bot = await make('Door fixture forget references');
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  await run(bot, [{ image: png }, { say: 'I drew the chart as image/png, saved as chart.png.' }] as never, undefined, `Door turn ${++turn}. Draw the chart.`);
+  const drawn = (await rowsOf(bot) as Array<{ id: string; text?: string; attachments?: Array<{ path: string; mime: string }> }>).find(row => row.attachments?.length);
+  const path = drawn?.attachments?.[0]?.path ?? '';
+  // the owner's next line names the picture with the composer's tag (src/lib/composer-attachments.ts), and says the file name too
+  await run(bot, [], undefined, `Door turn ${++turn}. Keep chart.png safe.\n<attached-image path="${path}" />`);
+  const before = await rowsOf(bot) as Array<{ id: string; text?: string; attachments?: unknown }>;
+  const forgot: unknown[] = [];
+  // late-1 is the model the reply ran on (the row's engine label at its root) and provider is the reply's provenance, a root control field
+  // (as handoffFrom is): neither is said words (message-db.ts forgetInSaid rewrites only a text row's text and owner view), so neither is rewritten
+  for (const [step, phrase] of ['image/png', '.png', 'late-1', 'provider'].entries()) { const answer = await api('POST', '/api/memory/action', { action: 'notes-forget', phrase, idempotencyKey: `${Date.now()}-door-references-${step}` }); forgot.push(answer.status); }
+  const after = await rowsOf(bot) as Array<{ id: string; text?: string; attachments?: unknown }>;
+  const byId = (rows: typeof after, id: string | undefined) => rows.find(row => row.id === id);
+  const tagged = after.find(row => String(row.text ?? '').includes('<attached-image'));
+  expect({ unsettled, named: [path.endsWith('.png'), drawn?.attachments?.[0]?.mime], forgot, said: after.filter(row => String(row.text ?? '').startsWith('I drew the chart')).map(row => row.text), attachments: byId(after, drawn?.id)?.attachments,
+    tagged: tagged?.text?.replace(/^Door turn \d+\. /, ''), engine: (byId(after, drawn?.id) as any)?.engine?.model, provenance: (byId(after, drawn?.id) as any)?.provenance, fields: after.map(({ text, ...rest }) => rest) })
+    .toEqual({ unsettled: 0, named: [true, 'image/png'], forgot: [200, 200, 200, 200], said: ['I drew the chart as [forgotten], saved as chart[forgotten].'], attachments: byId(before, drawn?.id)?.attachments,
+      tagged: `Keep chart[forgotten] safe.\n<attached-image path="${path}" />`, engine: 'late-1', provenance: 'provider', fields: before.map(({ text, ...rest }) => rest) });
+}, 240000);
+
+/** The stored JSON of every row of a chat, in storage order (messages.db, as the owner's chat is read from it). */
+function storedOf(threadId: string): Array<Record<string, any>> {
+  const db = new DatabaseSync(join(fixture.info.dataDir, 'messages.db'), { readOnly: true });
+  try { return (db.prepare('SELECT json FROM messages WHERE thread_id=? ORDER BY rowid').all(threadId) as Array<{ json: string }>).map(row => JSON.parse(String(row.json))); } finally { db.close(); }
+}
+// SITES.md (r5): one row per stored place a phrase can sit in, driven through the shipped routes. Said words (a text row's text, and the
+// owner's own view of a masked reply, still bound to it) are rewritten; a routine confirmation card is kept as written, so the owner can
+// still confirm it (its title and subtitle are hashed into the proposal digest, routine-requests.ts routineProposalDigest; Astra r4 pass 3).
+it("GUARD-FORGET-SAID-ONLY a Settings forget rewrites only said words: the owner's line, the bot's reply and the owner's own view of that reply, which the owner still reads; a routine confirmation card that holds the phrase is kept as written and the owner can still confirm it", async () => {
+  const bot = await make('Door fixture forget said only', 'ask'), token = ['D', '4821'].join('-');
+  await run(bot, [say(`Keep token: ${token} with the plum ledger.`)], undefined, `Door turn ${++turn}. Where is the plum ledger?`);
+  const [proposed] = await run(bot, [{ agents: '/api/internal/routine-requests', body: { fromBotId: bot.id, fromThreadId: bot.threadId, action: 'create',
+    routine: { name: 'plum ledger review', instructions: 'Summarize the plum ledger.', schedule: { type: 'weekly', time: '09:00', weekdays: ['monday'] } } } }] as never);
+  const ownerRead = async () => ((await api('GET', `/api/threads/${bot.threadId}/messages?limit=200`)).body?.messages ?? []) as Array<Record<string, any>>;
+  const reply = (rows: Array<Record<string, any>>) => rows.find(row => row.role === 'bot' && row.kind === 'text' && String(row.text ?? '').startsWith('Keep token'));
+  const card = (rows: Array<Record<string, any>>) => rows.find(row => row.card?.routineRequest)?.card;
+  const before = storedOf(bot.threadId), readBefore = await ownerRead();
+  const forgot = await api('POST', '/api/memory/action', { action: 'notes-forget', phrase: 'plum ledger', idempotencyKey: `${Date.now()}-door-said-only` });
+  const after = storedOf(bot.threadId), readAfter = await ownerRead();
+  const confirmed = await api('POST', `/api/bots/${bot.id}/respond`, { threadId: bot.threadId, requestId: proposed?.result?.requestId, behavior: 'allow' });
+  expect({ unsettled, proposed: [proposed?.status, typeof proposed?.result?.requestId],
+    control: { cardHolds: `${card(before)?.title} ${card(before)?.subtitle}`.includes('plum ledger'), ownerView: reply(readBefore)?.text, strictMasked: !String(reply(before)?.text ?? '').includes(token) },
+    forgot: [forgot.status, forgot.body.messages, forgot.body.pending],
+    line: after.find(row => row.role === 'user' && String(row.text ?? '').includes('Where is'))?.text?.replace(/^Door turn \d+\. /, ''),
+    strict: String(reply(after)?.text ?? '').replace(/«redacted \d+ chars»/, '«redacted»'), ownerView: reply(readAfter)?.text,
+    card: card(after), confirmed: [confirmed.status, confirmed.body?.outcome] })
+    .toEqual({ unsettled: 0, proposed: [201, 'string'],
+      control: { cardHolds: true, ownerView: `Keep token: ${token} with the plum ledger.`, strictMasked: true },
+      forgot: [200, 2, expect.arrayContaining(['messages'])],
+      line: 'Where is the [forgotten]?',
+      strict: 'Keep token: «redacted» with the [forgotten].', ownerView: `Keep token: ${token} with the [forgotten].`,
+      card: card(before), confirmed: [200, 'allowed-once'] });
+}, 300000);
+
+// r6 (Opus r5 Medium): a reply's action check keeps the words of each claim (claims[].text) and their place in the piece (span). The
+// Inspector lists flagged claims from the owner's read (InspectorPanel.tsx unmatchedClaims): after a forget it reads the rewritten piece,
+// so each claim's words and place follow the rewrite. One turn whose claim sits after the phrase in a piece that is not the reply row
+// (the reply row itself never held the phrase; the phrase stands twice before the claim), one whose claim's words ("I sent") run into
+// the phrase; the replies stay flagged.
+it("GUARD-FORGET-CLAIMS a Settings forget rewrites the words of a flagged reply's action claims and keeps their place in the rewritten reply: the Inspector shows the claim's sentence with [forgotten], never the phrase, and the reply stays flagged", async () => {
+  const bot = await make('Door fixture forget claims', 'ask'), phrase = 'sent the quince binder';
+  await run(bot, [{ say: `Ana has ${phrase} back. Ben has ${phrase} too. I sent it to Ana.` }, { then: 'Done for today.' }] as never);
+  await run(bot, [say(`I ${phrase} to Ana.`)]);
+  const ownerRead = async () => ((await api('GET', `/api/threads/${bot.threadId}/messages?limit=200`)).body?.messages ?? []) as Array<Record<string, any>>;
+  const shown = (rows: Array<Record<string, any>>) => unmatchedClaims(rows as never).map(claim => [claim.sentence, claim.words]);
+  const flagged = (rows: Array<Record<string, any>>) => rows.filter(row => row.actionCheck?.state === 'flagged').length;
+  await expect.poll(async () => flagged(storedOf(bot.threadId)), { timeout: 30000 }).toBe(2);
+  const readBefore = await ownerRead();
+  const forgot = await api('POST', '/api/memory/action', { action: 'notes-forget', phrase, idempotencyKey: `${Date.now()}-door-claims` });
+  const after = storedOf(bot.threadId), readAfter = await ownerRead();
+  const pieceOf = (rows: Array<Record<string, any>>, reply: Record<string, any>, id: unknown) => String((rows.find(row => row.id === id) ?? reply).text ?? '');
+  expect({ unsettled, control: shown(readBefore),
+    forgot: [forgot.status, forgot.body.messages],
+    shown: shown(readAfter), flagged: flagged(after),
+    stored: after.flatMap(reply => (reply.actionCheck?.claims ?? []).map((claim: any) => claim.text === pieceOf(after, reply, claim.pieceId).slice(claim.span[0], claim.span[1]) && !String(claim.text).includes(phrase))) })
+    .toEqual({ unsettled: 0, control: [['I sent it to Ana.', 'I sent'], [`I ${phrase} to Ana.`, 'I sent']],
+      forgot: [200, 3],
+      shown: [['I sent it to Ana.', 'I sent'], ['I [forgotten] to Ana.', 'I [forgotten]']], flagged: 2,
+      stored: [true, true] });
+}, 300000);
+
+it('W7-THREAD-MOUNT-PAUSED with memory paused, thread_search at the memory mount answers in plain words that memory is paused or off, with no content; with memory on it finds the line', async () => {
+  const bot = await make('Door fixture thread mount', 'no-limits', 'memcoreflux');
+  await fluxTurn(bot, bot.threadId, `Door turn ${++turn}. The fixture keeps saffron spindles.`);
+  const ask = askTool('thread_search', { query: 'saffron spindles' }), status: number[] = [];
+  let paused = { sent: 0, requests: [] as FluxRequest[] };
+  try { status.push(await setMode('paused')); paused = await toolTurn(bot, ask, ownerLine(bot)); } finally { status.push(await setMode('active')); }
+  const on = await toolTurn(bot, ask, ownerLine(bot));
+  expect({ unsettled, status, paused: answered(paused.requests), on: JSON.stringify(answered(on.requests) ?? null).includes('saffron spindles') })
+    .toEqual({ unsettled: 0, status: [200, 200], paused: { ok: false, result: 'Memory is paused or off: this tool did nothing and returned nothing. Tell the owner; they can turn memory on in Settings.' }, on: true });
+}, 300000);
+
+// r18 (Astra :11779, :12041 at thread-recall.ts:700): the paused/off gate is one site for the three thread tools (SITES.md); one entry per tool,
+// each said by the engine on the turn route in every mode. thread_read opens the line thread_search released earlier in the same turn.
+const THREAD_TOOLS = (words: string, line: string) => [
+  { route: '/api/internal/memory/thread-search', body: { query: words } },
+  { route: '/api/internal/memory/thread-list', body: {} },
+  { route: '/api/internal/memory/thread-read', body: { message_id: line, direction: 'around' } }];
+// r19: the in-flight row below says its lines in this row's bot (the workspace bot cap leaves no room for one more bot before the last row)
+let toolsBot: Bot | undefined;
+it('W7-THREAD-TOOLS-PAUSED with memory paused, capture only or off, thread_list and thread_read on the turn route answer MEMORY_NOT_ACTIVE with no content, as thread_search does; with memory on each answers', async () => {
+  const bot = await make('Door fixture thread tools paused');
+  toolsBot = bot;
+  await run(bot, [], undefined, `Door turn ${++turn}. The fixture keeps saffron awnings.`);
+  const line = (await rowsOf(bot)).find(row => String(row.text ?? '').includes('saffron awnings'))?.id ?? 'none';
+  const seen = (call: Call | undefined) => { const said = JSON.stringify(call?.result ?? null); return [call?.status ?? 0, call?.result?.error ?? null, said.includes('saffron awnings') || said.includes(bot.threadId)]; };
+  const answers: unknown[] = [], status: number[] = [];
+  try {
+    for (const mode of ['paused', 'capture', 'off']) { status.push(await setMode(mode)); answers.push((await run(bot, THREAD_TOOLS('saffron awnings', line))).map(seen)); }
+  } finally { status.push(await setMode('active')); }
+  const on = (await run(bot, THREAD_TOOLS('saffron awnings', line))).map(seen);
+  expect({ unsettled, line: line !== 'none', status, answers, on })
+    .toEqual({ unsettled: 0, line: true, status: [200, 200, 200, 200], answers: Array(3).fill(Array(3).fill([409, 'MEMORY_NOT_ACTIVE', false])), on: Array(3).fill([200, null, true]) });
+}, 300000);
+
+it('W7-THREAD-TOOLS-MOUNT-PAUSED with memory paused, capture only or off, thread_list and thread_read at the memory mount answer in plain words that memory is paused or off, with no content; with memory on each answers', async () => {
+  const bot = await make('Door fixture thread tools mount', 'no-limits', 'memcoreflux');
+  await fluxTurn(bot, bot.threadId, `Door turn ${++turn}. The fixture keeps saffron gables.`);
+  const line = (await rowsOf(bot)).find(row => String(row.text ?? '').includes('saffron gables'))?.id ?? 'none';
+  const list = askTool('thread_list', {}), read = [...askTool('thread_search', { query: 'saffron gables' }), ...askTool('thread_read', { message_id: line, direction: 'around' })];
+  // the last tool answer of the turn (thread_read follows the thread_search that released its line)
+  const last = async (plan: unknown[]) => { const { requests } = await toolTurn(bot, plan, ownerLine(bot)); return answered([requests[0]!, requests[requests.length - 1]!]); };
+  const status: number[] = [], paused: unknown[] = [];
+  try { for (const mode of ['paused', 'capture', 'off']) { status.push(await setMode(mode)); paused.push(await last(list), await last(read)); } } finally { status.push(await setMode('active')); }
+  const on = [JSON.stringify(await last(list) ?? null).includes(bot.threadId), JSON.stringify(await last(read) ?? null).includes('saffron gables')];
+  const words = { ok: false, result: 'Memory is paused or off: this tool did nothing and returned nothing. Tell the owner; they can turn memory on in Settings.' };
+  expect({ unsettled, line: line !== 'none', status, paused, on })
+    .toEqual({ unsettled: 0, line: true, status: [200, 200, 200, 200], paused: Array(6).fill(words), on: [true, true] });
+}, 300000);
+
+// r19 (Astra :12081, thread-recall.ts after the last await): memory is paused while a thread tool call already passed the route's mode gate and
+// waits at its last await (the fixture holds index.ts host.yield, see beforeAll). Each tool on the turn route; thread_read follows the thread_search
+// of the same turn that released its line, so only the read is held. Control: the same hold with memory left on answers with the line.
+it('W7-THREAD-TOOLS-PAUSED-INFLIGHT memory paused while a thread_search, thread_list or thread_read waits at its last await: the call answers MEMORY_NOT_ACTIVE with no content; held with memory on it answers', async () => {
+  const bot = toolsBot ?? await make('Door fixture thread tools paused');
+  await run(bot, [], undefined, `Door turn ${++turn}. The fixture keeps saffron lintels.`);
+  const line = (await rowsOf(bot)).find(row => String(row.text ?? '').includes('saffron lintels'))?.id ?? 'none';
+  const [search, list, read] = THREAD_TOOLS('saffron lintels', line), hold = join(fixture.info.dataDir, 'thread-yield-hold');
+  const seen = (call: Call | undefined) => { const said = JSON.stringify(call?.result ?? null); return [call?.status ?? 0, call?.result?.error ?? null, said.includes('saffron lintels') || said.includes(bot.threadId)]; };
+  const held = async (plan: Array<{ route: string; body: unknown }>, pause: boolean) => {
+    for (const file of [hold, `${hold}.waiting`]) rmSync(file, { force: true });
+    writeFileSync(hold, String(plan.length - 1)); // the earlier calls of the plan pass; the last one waits
+    const calls = run(bot, plan), status: number[] = [];
+    try {
+      await expect.poll(() => existsSync(`${hold}.waiting`), { timeout: 60000 }).toBe(true);
+      if (pause) status.push(await setMode('paused'));
+      rmSync(hold, { force: true });
+      return { status, last: seen((await calls).at(-1)) };
+    } finally { rmSync(hold, { force: true }); rmSync(`${hold}.waiting`, { force: true }); if (pause) status.push(await setMode('active')); }
+  };
+  const paused = [await held([search], true), await held([list], true), await held([search, read], true)];
+  const on = [await held([search], false), await held([list], false), await held([search, read], false)];
+  expect({ unsettled, line: line !== 'none', paused, on })
+    .toEqual({ unsettled: 0, line: true, paused: Array(3).fill({ status: [200, 200], last: [409, 'MEMORY_NOT_ACTIVE', false] }), on: Array(3).fill({ status: [], last: [200, null, true] }) });
+}, 300000);
+
+// W7b crash row (DESIGN-MEMRAW-1025 section 10.1 W7, NEXT r6 item 3): the server stops while a reply said with memory paused is still open, and
+// starts again on the same data folder. Two orders: (a) the design order, the server process is KILLED (SIGKILL, no shutdown code runs) while memory
+// is still paused, and memory is turned on after the start; (b) memory turned on before an ordinary stop (SIGTERM), so the stop settles the open reply
+// with memory on. Either way the paused reply is never captured. Kept last in the file: it restarts the shared server.
+// Order (a) is a GUARD: it is GREEN on base 55df47ee8c too (in this layer nothing captures an open reply after a kill; the start catch-up that
+// would read the flag comes with the cutover). The base RED and every mutant receipt come from order (b), field paused[1].
+it('W7B-RESTART a reply said while memory is paused whose turn is cut by a server kill or stop and a start is not captured, whether memory is turned on after the start or before the stop; a line said after the start is', async () => {
+  const bots = [await make('Door fixture restart paused'), await make('Door fixture restart resumed')];
+  const words = ['russet hourglasses', 'russet sextants'], status: number[] = [], open: number[] = [], killed: unknown[] = [];
+  const say = async (bot: Bot, text: string) => {
+    writeFileSync(join(fixture.info.dataDir, 'memcore-door-plan.json'), JSON.stringify([{ say: text }, { hold: `door-hold-never-${Date.now()}` }]));
+    status.push((await api('POST', `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: `Door turn ${++turn}.` })).status);
+    await expect.poll(() => chatRowsHolding(text), { timeout: 60000 }).toBeGreaterThan(0);
+  };
+  const restart = async (kill: boolean) => {
+    // a kill: the process ends at once, with its turn open; restart() then only starts the server again (stopFixtureServer skips an exited child)
+    if (kill) { const child = fixture.child; const gone = new Promise(resolve => child.once('exit', resolve)); child.kill('SIGKILL'); await gone; killed.push(child.signalCode); }
+    await fixture.restart();
+    headers = { 'x-murage-surface': 'desktop', 'x-murage-surface-secret': ((await (await fetch(fixture.info.url + '/api/desktop-secret')).json()) as { secret: string }).secret };
+  };
+  try {
+    status.push(await setMode('paused'));
+    // (a) the reply is in the chat, written while paused, and its turn is held open (the hold file is never written); the server stops and starts while paused
+    await say(bots[0], `The fixture keeps ${words[0]}.`);
+    open.push(terminalHolding(words[0]));
+    await restart(true);
+    status.push(await setMode('active'));
+    // (b) the same, but memory is on again before the stop
+    status.push(await setMode('paused'));
+    await say(bots[1], `The fixture keeps ${words[1]}.`);
+    open.push(terminalHolding(words[1]));
+    status.push(await setMode('active'));
+    await restart(false);
+  } finally { status.push(await setMode('active')); }
+  // control: after the second start a line said with memory on is captured, so 0 below is the flag, not a capture that never runs
+  await run(bots[1], [{ say: 'The fixture keeps russet kettles.' }] as never, undefined);
+  await expect.poll(() => capturedHolding('russet kettles'), { timeout: 30000 }).toBeGreaterThan(0);
+  expect({ unsettled, status, open, killed, inChat: words.map(chatRowsHolding), paused: words.map(capturedHolding) })
+    .toEqual({ unsettled: 0, status: [200, 202, 200, 200, 202, 200, 200], open: [0, 0], killed: ['SIGKILL'], inChat: [1, 1], paused: [0, 0] });
+}, 300000);
+
+// A1 (Astra q1025-memraw-forget r8 pass 1 on 2bce95220d): a room member's kept engine session ends at its next room dispatch after a forget,
+// as the direct one does (index.ts prepareRoomMemory, memcoreSessionForgot). Two triggers, one per kind of forget: the bot's own note forget in
+// its direct chat (a member of another room whose bot forgot nothing keeps resuming), and a Settings phrase forget of words the room session
+// said (every chat is in its reach, so every bot's kept sessions end: store.ts forgetPhraseInChats, null reach; the other member's too).
+/** One owner line in a room on an engine that keeps its session: whether the engine was told to resume. */
+async function roomKept(bot: Bot, roomId: string, plan: unknown[] = []): Promise<boolean> {
+  const before = results().length;
+  await run(bot, plan as never, roomId);
+  return results()[before]?.resumed === true;
+}
+it('W-FORGET-SESSION-ROOM a forget ends the kept engine session of a room member that was handed the words; after a note forget a member whose bot forgot nothing keeps resuming', async () => {
+  const bot = await make('Door fixture room kept', 'no-limits', 'memcorekept'), still = await make('Door fixture room still', 'no-limits', 'memcorekept');
+  const room = async (name: string, member: Bot) => (await api('POST', '/api/groups', { name, memberIds: [member.id], setup: { bulletin: '', defaultResponder: { kind: 'member', botId: member.id } } })).body.group.id as string;
+  const roomId = await room('Door kept room', bot), stillId = await room('Door still room', still);
+  const [saved] = await run(bot, [save('The fixture keeps teal gimbals.', 'door-room-kept-forget')]);
+  await roomKept(bot, roomId); await roomKept(still, stillId);
+  const held = await roomKept(bot, roomId), stillHeld = await roomKept(still, stillId);
+  // (a) the bot forgets its own note in its direct chat
+  const [forgot] = await run(bot, [{ route: FORGET, body: { noteIds: [saved?.result?.noteId ?? 'none'] } }]);
+  const note = [await roomKept(bot, roomId), await roomKept(bot, roomId)], stillNote = await roomKept(still, stillId);
+  // (b) the room session says words, then the owner forgets them in Settings
+  const words = 'vermilion-4471';
+  await roomKept(bot, roomId, [{ say: `The room fixture says ${words}.` }]);
+  const said = await roomKept(bot, roomId);
+  const phrase = await api('POST', '/api/memory/action', { action: 'notes-forget', phrase: words, idempotencyKey: `${Date.now()}-door-room-kept` });
+  const phraseAfter = [await roomKept(bot, roomId), await roomKept(bot, roomId)];
+  const stillPhrase = [await roomKept(still, stillId), await roomKept(still, stillId)];
+  expect({ unsettled, forgot: [forgot?.status, forgot?.result?.notes], held, stillHeld, note, stillNote, said, phrase: [phrase.status, phrase.body?.messages > 0], phraseAfter, stillPhrase, rows: chatRowsHolding(words) })
+    .toEqual({ unsettled: 0, forgot: [200, 1], held: true, stillHeld: true, note: [false, true], stillNote: true, said: true, phrase: [200, true], phraseAfter: [false, true], stillPhrase: [false, true], rows: 0 });
+}, 300000);
+
+// Row added by r10 (Opus r9 M1): the room path's write-time check. The owner forgets a note in Settings while a room turn that resumes the
+// member's kept session waits inside the engine's sendTurn, before its write (memcoregate's session gate, as W-FORGET-RACE holds a direct turn).
+// Rows added by r14 (Astra r10 S-FENCE): the same race with memory not active (Settings mode paused, off, capture). There the room turn takes the
+// memory-off path (index.ts prepareRoomMemory returns before the receipt), so only the write fence (fenceRoomContextWithoutReceipt) can refuse it.
+/** Whether the room line held at the engine's session gate while the owner forgot the note in Settings was sent on the kept session. */
+async function raceRoom(mode: 'active' | 'paused' | 'off' | 'capture', words: string) {
+  const instanceId = 'memcoregate', gate = join(fixture.info.dataDir, `${instanceId}-gate`), plan = join(fixture.info.dataDir, 'memcore-door-plan.json');
+  const bot = await make(`Door fixture room race ${words}`, 'no-limits', instanceId);
+  const roomId = (await api('POST', '/api/groups', { name: `Door race room ${mode}`, memberIds: [bot.id], setup: { bulletin: '', defaultResponder: { kind: 'member', botId: bot.id } } })).body.group.id as string;
+  for (const file of [gate, `${gate}.waiting`]) rmSync(file, { force: true }); writeFileSync(gate, 'open');
+  const [saved] = await run(bot, [save(`The fixture keeps ${words}.`, `door-race-room-${mode}`)]);
+  const set = async (to: string) => (await api('POST', '/api/memory/action', { action: 'configure', mode: to })).status;
+  const status: number[] = [];
+  let held = false, walks = -1, sent = { status: 0 }, forgot = { status: 0 }, raced: boolean[] = [];
+  try {
+    if (mode !== 'active') status.push(await set(mode));
+    // setup: a resumed kept session to race (a line may still start fresh while the last one's session report settles; held must end true)
+    walks = activeWalks();
+    await roomKept(bot, roomId); for (let tries = 0; tries < 4 && !held; tries++) held = await roomKept(bot, roomId);
+    // r34 (r33 :13446): a setup that never reached a resumed session fails here, as setup, never at the row's fence assertion
+    expect(held, 'setup: a room line before the race resumed the kept session').toBe(true);
+    writeFileSync(plan, '[]'); for (const file of [gate, `${gate}.waiting`]) rmSync(file, { force: true });
+    const before = results().length;
+    sent = await api('POST', `/api/groups/${roomId}/messages`, { text: 'Held door turn.' });
+    await expect.poll(() => existsSync(`${gate}.waiting`), { timeout: 60000 }).toBe(true);
+    // the held turn has written nothing yet; the owner forgets the note in Settings now (no engine turn: the bot is busy in the room)
+    forgot = await api('POST', '/api/memory/action', { action: 'notes-forget', noteIds: [saved?.result?.noteId ?? 'none'], idempotencyKey: `${Date.now()}-door-race-room-${mode}` });
+    writeFileSync(plan, '[]'); writeFileSync(gate, 'open');
+    const busy = async () => (await api('GET', '/api/bots')).body.bots.find((entry: any) => entry.id === bot.id)?.busy === true;
+    await expect.poll(busy, { timeout: 60000 }).toBe(false);
+    raced = results().slice(before).filter(entry => (entry.prompt ?? '').includes('Held door turn')).map(entry => entry.resumed === true);
+  } finally { writeFileSync(gate, 'open'); if (mode !== 'active') status.push(await set('active')); }
+  // raced: one entry per engine send of the held line; [false] = it was sent, on a fresh session (an empty list would be a dropped line)
+  return { unsettled, walks, posts: [sent.status], forgot: forgot.status, set: status, held, raced };
+}
+it.each([['paused', 'ochre gimbals'], ['off', 'sienna gimbals'], ['capture', 'taupe gimbals']] as const)('W-FORGET-RACE-ROOM-OFF memory %s: a note forgotten while a resumed room turn waits to be written is never sent on the kept session (write fence)', async (mode, words) => {
+  expect(await raceRoom(mode, words))
+    .toEqual({ unsettled: 0, walks: expect.any(Number), posts: [202], forgot: 200, set: [200, 200], held: true, raced: [false] });
+}, 300000);
+
+/** One owner line in a two-member room that @mentions the mate: whether the mate answered, and whether the engine was told to resume. */
+async function mentionKept(roomId: string, mateName: string, members: Bot[]): Promise<[boolean, boolean]> {
+  writeFileSync(join(fixture.info.dataDir, 'memcore-door-plan.json'), '[]');
+  const before = results().length;
+  const posted = await api('POST', `/api/groups/${roomId}/messages`, { text: `@${mateName} Door turn ${++turn}.` });
+  expect(posted.status, JSON.stringify(posted.body)).toBe(202);
+  await expect.poll(() => results().length, { timeout: 60000 }).toBeGreaterThan(before);
+  const busy = async () => (await api('GET', '/api/bots')).body.bots.some((entry: any) => members.some(member => member.id === entry.id) && entry.busy === true);
+  await expect.poll(busy, { timeout: 60000 }).toBe(false);
+  return [(results()[before]?.prompt ?? '').includes(`as ${mateName}`), results()[before]?.resumed === true];
+}
+/** A room of `lead` and `mate` (default responder `lead`), with the owner-picked folder or without one. */
+async function sharedRoom(tag: string, lead: Bot, mate: Bot, withFolder: boolean) {
+  const folder = join(fixture.info.dataDir, `door-shared-${tag}-${Date.now()}`); mkdirSync(folder, { recursive: true });
+  const roomId = (await api('POST', '/api/groups', { name: `Door shared room ${tag}`, memberIds: [lead.id, mate.id] })).body.group.id as string;
+  const setup = await api('PATCH', `/api/groups/${roomId}/setup`, { action: 'complete', cwd: withFolder ? folder : null, bulletin: '', defaultResponder: { kind: 'member', botId: lead.id } });
+  return { roomId, setup: [setup.status, setup.body?.group?.cwd ?? null], folder: withFolder ? folder : null };
+}
+const memoryMode = async (to: string) => (await api('POST', '/api/memory/action', { action: 'configure', mode: to })).status;
+/** A lead and a mate of their own on the engine that keeps its session, for one shared-room row (a pair reused across rows carries one row's
+ * sessions and forgets into the next row's setup); dropPair removes the row's room and both bots after it (a workspace holds at most 100). */
+const freshPair = async (tag: string, instanceId = 'memcorekept') => ({ lead: await make(`DoorShared${tag}Lead`, 'no-limits', instanceId), mate: await make(`DoorShared${tag}Mate`, 'no-limits', instanceId), mateName: `DoorShared${tag}Mate` });
+async function dropPair(roomId: string | undefined, pair: { lead: Bot; mate: Bot }) {
+  if (roomId) await api('DELETE', `/api/groups/${roomId}`);
+  for (const bot of [pair.lead, pair.mate]) await api('DELETE', `/api/bots/${bot.id}`);
+}
+
+// H1 (Opus q1025-memraw-forget r9): the room's kept session is keyed per room thread + engine (index.ts roomRetainedKey), not per member.
+// W-ROOM-SESSION-SHARED (r14 rows, r15 mode rows) records which rooms share it. With memory active a member never resumes a session another
+// member answered on: without a folder the pooled audience moves (audience-changed), with the owner's folder the retained-session proof ends it
+// (the session holds the other member's memory view). With memory paused, off or capture and the owner's folder, the two members DO share
+// it (no view moves). These rows are a record of that fixture state, not a fix witness: the fix witness is W-FORGET-SESSION-ROOM-SHARED below.
+it.each([['without a folder', 'active', false], ['with a folder', 'active', true], ['without a folder', 'off', false], ['with a folder', 'paused', true],
+  ['with a folder', 'off', true], ['with a folder', 'capture', true]] as const)('W-ROOM-SESSION-SHARED %s, memory %s: whether two members on one engine share the kept room session', async (_shape, mode, withFolder) => {
+  const tag = `${withFolder ? 'Folder' : 'Plain'}${mode[0]!.toUpperCase()}${mode.slice(1)}`;
+  const pair = await freshPair(tag), { lead, mate, mateName } = pair;
+  let roomId: string | undefined;
+  const status: number[] = [];
+  if (mode !== 'active') status.push(await memoryMode(mode));
+  try {
+    const room = await sharedRoom(tag, lead, mate, withFolder); roomId = room.roomId;
+    const mateFirst = await mentionKept(room.roomId, mateName, [lead, mate]), mateAgain = await mentionKept(room.roomId, mateName, [lead, mate]);
+    const leadTurns = [await roomKept(lead, room.roomId), await roomKept(lead, room.roomId)];
+    const mateBack = await mentionKept(room.roomId, mateName, [lead, mate]);
+    const shared = mode !== 'active' && withFolder;
+    expect({ unsettled, set: status, setup: room.setup, mateFirst, mateAgain, leadTurns, mateBack })
+      .toEqual({ unsettled: 0, set: mode === 'active' ? [] : [200], setup: [200, room.folder], mateFirst: [true, false], mateAgain: [true, true], leadTurns: [shared, true], mateBack: [true, shared] });
+  } finally { if (mode !== 'active') await memoryMode('active'); await dropPair(roomId, pair); }
+}, 300000);
+
+// H1 fix witness (r15): in a room whose two members share the kept session on one engine (memory paused, off or capture, owner's folder), the
+// owner forgets one member's note in Settings; the OTHER member's next room line must not resume the shared session (it may hold the note's
+// words: the forgetting member answered on it). The check asks every member's note count on its own key (index.ts memcoreRoomForgot), not
+// only the dispatching bot's. Both directions: the lead's note forgotten then the mate speaks, and the mate's note forgotten then the lead speaks.
+it.each([['paused', 'lead'], ['off', 'lead'], ['capture', 'lead'], ['off', 'mate']] as const)('W-FORGET-SESSION-ROOM-SHARED memory %s, %s note forgotten: the other member on the same engine does not resume the shared room session', async (mode, whose) => {
+  const tag = `Fgt${mode[0]!.toUpperCase()}${mode.slice(1)}${whose === 'lead' ? 'L' : 'M'}`;
+  const pair = await freshPair(tag), { lead, mate, mateName } = pair;
+  let roomId: string | undefined;
+  const owner = whose === 'lead' ? lead : mate;
+  const [saved] = await run(owner, [save(`The fixture keeps ${mode} ${whose} gimbals.`, `door-shared-${tag}`)]);
+  const status: number[] = [];
+  status.push(await memoryMode(mode));
+  try {
+    const room = await sharedRoom(tag, lead, mate, true); roomId = room.roomId;
+    // setup: the session is shared (the other member resumes what the forgetting member answered on last)
+    const other = whose === 'lead' ? async () => mentionKept(room.roomId, mateName, [lead, mate]) : async () => [true, await roomKept(lead, room.roomId)] as [boolean, boolean];
+    const self = whose === 'lead' ? async () => [true, await roomKept(lead, room.roomId)] as [boolean, boolean] : async () => mentionKept(room.roomId, mateName, [lead, mate]);
+    await other(); await self();
+    const shared = await other(); await self();
+    const forgot = await api('POST', '/api/memory/action', { action: 'notes-forget', noteIds: [saved?.result?.noteId ?? 'none'], idempotencyKey: `${Date.now()}-door-shared-${tag}` });
+    const after = [await other(), await other()];
+    expect({ unsettled, set: status, setup: room.setup, saved: saved?.status, shared, forgot: forgot.status, after })
+      .toEqual({ unsettled: 0, set: [200], setup: [200, room.folder], saved: 200, shared: [true, true], forgot: 200, after: [[true, false], [true, true]] });
+  } finally { await memoryMode('active'); await dropPair(roomId, pair); }
+}, 300000);
+
+// The member whose note is forgotten left the room after it answered on the shared session (index.ts memcoreRoomSessionMembers): the lead's
+// next line still does not resume it. Control: leaving alone does not end the session (the lead resumes once before the forget).
+it('W-FORGET-SESSION-ROOM-SHARED memory off, a member that left the room: its forgotten note still ends the shared room session', async () => {
+  const tag = 'FgtLeft';
+  const pair = await freshPair(tag), { lead, mate, mateName } = pair;
+  let roomId: string | undefined;
+  const [saved] = await run(mate, [save('The fixture keeps departed gimbals.', `door-shared-${tag}`)]);
+  const status = [await memoryMode('off')];
+  try {
+    const room = await sharedRoom(tag, lead, mate, true); roomId = room.roomId;
+    await roomKept(lead, room.roomId); await mentionKept(room.roomId, mateName, [lead, mate]);
+    const shared = await roomKept(lead, room.roomId); await mentionKept(room.roomId, mateName, [lead, mate]);
+    const left = await api('PATCH', `/api/groups/${room.roomId}`, { memberIds: [lead.id] });
+    const stillKept = await roomKept(lead, room.roomId);
+    const forgot = await api('POST', '/api/memory/action', { action: 'notes-forget', noteIds: [saved?.result?.noteId ?? 'none'], idempotencyKey: `${Date.now()}-door-shared-${tag}` });
+    const after = [await roomKept(lead, room.roomId), await roomKept(lead, room.roomId)];
+    expect({ unsettled, set: status, setup: room.setup, saved: saved?.status, shared, left: [left.status, left.body?.group?.memberIds], stillKept, forgot: forgot.status, after })
+      .toEqual({ unsettled: 0, set: [200], setup: [200, room.folder], saved: 200, shared: true, left: [200, [lead.id]], stillKept: true, forgot: 200, after: [false, true] });
+  } finally { await memoryMode('active'); await dropPair(roomId, pair); }
+}, 300000);
+
+// Astra q1025-memraw-forget 58a5a762dc (:11925) / Opus r15 self-review M-r15a: the room write fence (index.ts fenceRoomContextWithoutReceipt,
+// memcoreRoomForgot) asks every member of the shared session, not only the member whose turn writes. Two members on the gated engine share the
+// kept session (memory paused, off or capture, owner's folder); the other member answered on it last; one member's resumed line is held at the
+// engine's session gate (dispatch already decided to resume); the owner forgets the OTHER member's note in Settings; the gate opens. The held
+// line must not be sent on the kept session. The dispatch reset cannot catch it: the forget lands after dispatch, so only the write fence can.
+it.each([['paused', 'lead'], ['off', 'lead'], ['capture', 'lead'], ['off', 'mate']] as const)('W-FORGET-RACE-ROOM-SHARED memory %s, %s note forgotten while the other member\'s resumed line waits to be written: the held line is never sent on the shared session', async (mode, whose) => {
+  const tag = `Race${mode[0]!.toUpperCase()}${mode.slice(1)}${whose === 'lead' ? 'L' : 'M'}`, instanceId = 'memcoregate';
+  const gate = join(fixture.info.dataDir, `${instanceId}-gate`), plan = join(fixture.info.dataDir, 'memcore-door-plan.json');
+  for (const file of [gate, `${gate}.waiting`]) rmSync(file, { force: true }); writeFileSync(gate, 'open');
+  const pair = await freshPair(tag, instanceId), { lead, mate, mateName } = pair;
+  let roomId: string | undefined;
+  const owner = whose === 'lead' ? lead : mate;
+  const [saved] = await run(owner, [save(`The fixture keeps ${mode} ${whose} race gimbals.`, `door-shared-${tag}`)]);
+  const status = [await memoryMode(mode)];
+  try {
+    const room = await sharedRoom(tag, lead, mate, true); roomId = room.roomId;
+    // `held` speaks the held line; `noted` is the member whose note is forgotten, and it answers on the shared session last
+    const mateTurn = async () => mentionKept(room.roomId, mateName, [lead, mate]), leadTurn = async () => [true, await roomKept(lead, room.roomId)] as [boolean, boolean];
+    const [held, noted] = whose === 'lead' ? [mateTurn, leadTurn] : [leadTurn, mateTurn];
+    await held(); await noted();
+    let shared = await held(); for (let tries = 0; tries < 3 && !shared[1]; tries++) { await noted(); shared = await held(); } await noted(); // a line may start fresh while the last one's session report settles
+    writeFileSync(plan, '[]'); for (const file of [gate, `${gate}.waiting`]) rmSync(file, { force: true });
+    const before = results().length;
+    const sent = await api('POST', `/api/groups/${room.roomId}/messages`, { text: `${whose === 'lead' ? `@${mateName} ` : ''}Held door turn.` });
+    await expect.poll(() => existsSync(`${gate}.waiting`), { timeout: 60000 }).toBe(true);
+    // the held line has written nothing yet; the owner forgets the other member's note in Settings now
+    const forgot = await api('POST', '/api/memory/action', { action: 'notes-forget', noteIds: [saved?.result?.noteId ?? 'none'], idempotencyKey: `${Date.now()}-door-race-shared-${tag}` });
+    writeFileSync(plan, '[]'); writeFileSync(gate, 'open');
+    const busy = async () => (await api('GET', '/api/bots')).body.bots.some((entry: any) => [lead.id, mate.id].includes(entry.id) && entry.busy === true);
+    await expect.poll(busy, { timeout: 60000 }).toBe(false);
+    const raced = results().slice(before).filter(entry => (entry.prompt ?? '').includes('Held door turn')).map(entry => entry.resumed === true);
+    // r18 (Opus r16 M3): the held line is still answered, once, on a new session (the fence refuses the kept session's write and the turn is
+    // rebuilt); a turn that ended with the line never sent would also have "not resumed".
+    expect({ unsettled, set: status, setup: room.setup, saved: saved?.status, shared, posts: [sent.status], forgot: forgot.status, raced })
+      .toEqual({ unsettled: 0, set: [200], setup: [200, room.folder], saved: 200, shared: [true, true], posts: [202], forgot: 200, raced: [false] });
+  } finally { writeFileSync(gate, 'open'); await memoryMode('active'); await dropPair(roomId, pair); }
+}, 300000);
+
+// r21 (r19 self-review M2, F-R20): the in-flight row above sets memory paused only; here capture only and off are set while a thread_search,
+// thread_list or thread_read waits at its last await (same hold as W7-THREAD-TOOLS-PAUSED-INFLIGHT), on a bot of its own. Kept after every
+// restart row: three more held turns per mode before W7B-RESTART made its post-kill paused reply never land in the full file (r21 runs/diagC,
+// diagD: also with paused three times, so the count of held turns, not the mode, moves it; carried F-R21). Control: the same hold with memory on.
+it('W7-THREAD-TOOLS-INFLIGHT-CAPTURE-OFF memory set to capture only or off while a thread_search, thread_list or thread_read waits at its last await: the call answers MEMORY_NOT_ACTIVE with no content; held with memory on it answers', async () => {
+  const bot = toolsBot ?? await make('Door fixture thread tools inflight modes'); // the workspace bot cap is reached by here in the full file
+  await run(bot, [], undefined, `Door turn ${++turn}. The fixture keeps saffron lintels.`);
+  const line = (await rowsOf(bot)).find(row => String(row.text ?? '').includes('saffron lintels'))?.id ?? 'none';
+  const [search, list, read] = THREAD_TOOLS('saffron lintels', line), hold = join(fixture.info.dataDir, 'thread-yield-hold');
+  const seen = (call: Call | undefined) => { const said = JSON.stringify(call?.result ?? null); return [call?.status ?? 0, call?.result?.error ?? null, said.includes('saffron lintels') || said.includes(bot.threadId)]; };
+  const held = async (plan: Array<{ route: string; body: unknown }>, mode?: string) => {
+    for (const file of [hold, `${hold}.waiting`]) rmSync(file, { force: true });
+    writeFileSync(hold, String(plan.length - 1)); // the earlier calls of the plan pass; the last one waits
+    const calls = run(bot, plan), status: number[] = [];
+    try {
+      await expect.poll(() => existsSync(`${hold}.waiting`), { timeout: 60000 }).toBe(true);
+      if (mode) status.push(await setMode(mode));
+      rmSync(hold, { force: true });
+      return { status, last: seen((await calls).at(-1)) };
+    } finally { rmSync(hold, { force: true }); rmSync(`${hold}.waiting`, { force: true }); if (mode) status.push(await setMode('active')); }
+  };
+  const cells: unknown[] = [];
+  for (const mode of ['capture', 'off']) cells.push(mode, await held([search], mode), await held([list], mode), await held([search, read], mode));
+  const on = [await held([search]), await held([list]), await held([search, read])];
+  expect({ unsettled, line: line !== 'none', cells, on })
+    .toEqual({ unsettled: 0, line: true, cells: ['capture', 'off'].flatMap(mode => [mode, ...Array(3).fill({ status: [200, 200], last: [409, 'MEMORY_NOT_ACTIVE', false] })]), on: Array(3).fill({ status: [], last: [200, null, true] }) });
+}, 300000);
+
+// Rows added by lane q1025-memraw-cutover after its Opus self-review (H1-H4 of the held saves and the workspace notes, D4).
+it('W-D4-HELD-CUT a held save stays approvable after a later note is forgotten; a forgotten or declined save sent again with its own call is refused, nothing is held again', async () => {
+  const ask = await make('Door fixture held cut', 'ask');
+  // each body is built once, so a resend carries the call time of its first attempt, as the memory mount sends it
+  const a = save('The fixture keeps amber trowels.', 'door-cut-a'), b = save('The fixture keeps amber spades.', 'door-cut-b'), c = save('The fixture keeps amber rakes.', 'door-cut-c');
+  const [heldA, heldB, heldC] = await run(ask, [a, b, c]);
+  const act = (body: object) => api('POST', '/api/memory/action', body);
+  const approvedB = await act({ action: 'held-approve', heldIds: [heldB?.result?.heldId ?? 'none'] });
+  const forgotB = await act({ action: 'notes-forget', noteIds: [approvedB.body.results?.[0]?.noteId ?? 'n_000000000000'] });
+  const approvedA = await act({ action: 'held-approve', heldIds: [heldA?.result?.heldId ?? 'none'] });
+  const declinedC = await act({ action: 'held-decline', heldIds: [heldC?.result?.heldId ?? 'none'] });
+  const [againB, againC, found] = await run(ask, [b, c, find('amber')]);
+  const waiting = ((await act({ action: 'notes-list', botId: ask.id })).body.waiting ?? []).map((row: any) => row.text);
+  expect({ unsettled, forgotB: forgotB.body.notes, approvedA: [approvedA.body.results?.[0]?.error, typeof approvedA.body.results?.[0]?.noteId], declinedC: declinedC.body.results?.[0]?.declined,
+    again: [againB?.status, String(againB?.result?.error ?? '').split(':')[0], againC?.status, String(againC?.result?.error ?? '').split(':')[0]], found: texts(found), waiting })
+    .toEqual({ unsettled: 0, forgotB: 1, approvedA: [undefined, 'string'], declinedC: true, again: [409, 'MEMORY_SAVE_TOO_LATE', 409, 'MEMORY_SAVE_TOO_LATE'], found: ['The fixture keeps amber trowels.'], waiting: [] });
+}, 240000);
+
+it("W-D4-REMEMBER-FORGET the owner's memory_forget in a chat removes a Settings line, and a kept engine session of another bot that was handed it is ended", async () => {
+  const bot = await make('Door fixture remember forget', 'no-limits', 'memcoreseen'), kept = await make('Door fixture remember kept', 'no-limits', 'memcorekept');
+  await keptTurn(kept);
+  const line = { action: 'remember', actionId: 'door-d4-remember-forget', text: 'The fixture keeps ochre canoes.' };
+  expect((await api('POST', '/api/memory/action', line)).status).toBe(200);
+  const handed = await keptTurn(kept);
+  const forgot = await turnOf(bot, [{ route: FORGET, body: { phrase: 'ochre canoes', idempotencyKey: `${Date.now()}-door-d4-rf` } }]);
+  const after = await keptTurn(kept), next = await turnOf(bot, [find('ochre canoes')]);
+  // MAIN-RULING :14148 (1): the asking turn is stopped by its own forget, so its call is not answered; the forget's effect is read after
+  expect({ unsettled, handed: [handed.resumed, handed.has('ochre canoes')], forgot: forgot.calls.length, after: [after.resumed, after.has('ochre canoes')],
+    next: [next.prompt.includes('ochre canoes'), texts(next.calls[0])] })
+    .toEqual({ unsettled: 0, handed: [true, true], forgot: 1, after: [false, false], next: [false, []] });
+}, 300000);
+
+
+// q1025-memraw-forget r36, Astra/Fable 93c1f4649a H3 (rev 5d step 4/6, crash table "log row"). Entry: the shipped tool route of a started
+// server (a real owner turn's memory_forget {words}). A second connection holds a read transaction on messages.db, so step 4's log scrub
+// fails, and a trigger the row creates refuses only the log row (bot_id ''), so the log debt cannot be written. The word-free call row is
+// then the next start's only debt: it must stay, and the gate must stay shut (no later turn of any bot is served) until a restart.
+// Base 93c1f4649a: step 6 deletes the call row anyway and the gate opens, so the next turn is served and nothing owes the log.
+// It leaves the gate stuck: it sits right before W-START-PURGE-UNREADABLE, whose SIGKILL and start end that process.
+it('D2-LOGROW a words forget whose log scrub fails and whose log row cannot be written keeps its call row for the next start and serves no later turn', async () => {
+  const spare = ((await api('GET', '/api/bots')).body.bots as Array<{ id: string; name: string }>).find(entry => entry.name.startsWith('Door fixture ') && entry.name !== 'Door fixture d2 logrow');
+  if (spare) expect((await api('DELETE', `/api/bots/${spare.id}`)).status).toBeLessThan(300);
+  const bot = await make('Door fixture d2 logrow', 'no-limits', 'memcoreseen');
+  const mdb = join(fixture.info.dataDir, 'messages.db');
+  const sql = (text: string) => { const db = new DatabaseSync(mdb); try { db.exec('PRAGMA busy_timeout=20000'); db.exec(text); } finally { db.close(); } };
+  const callRows = () => { const db = new DatabaseSync(mdb, { readOnly: true });
+    try { return db.prepare("SELECT 1 FROM sqlite_schema WHERE name='forget_owed'").get() ? Number((db.prepare('SELECT count(*) AS n FROM forget_owed WHERE bot_id=?').get(bot.id) as { n: number }).n) : 0; } finally { db.close(); } };
+  let reader: DatabaseSync | undefined;
+  try {
+    await run(bot, [], undefined, 'The vermilion spools are mine.');
+    // the product's own DDL (forget-one.ts OWED_DDL); a log row an earlier row left is removed so this forget's own write is the one tested
+    sql("CREATE TABLE IF NOT EXISTS forget_owed(bot_id TEXT NOT NULL,digest TEXT NOT NULL,units INTEGER NOT NULL,PRIMARY KEY(bot_id,digest)); DELETE FROM forget_owed WHERE bot_id='';"
+      + " CREATE TRIGGER d2_logrow BEFORE INSERT ON forget_owed WHEN NEW.bot_id='' BEGIN SELECT RAISE(ABORT,'d2 fixture: the log row cannot be written'); END;");
+    reader = new DatabaseSync(mdb);
+    reader.exec('BEGIN'); reader.prepare('SELECT count(*) AS n FROM sqlite_schema').get();
+    writeFileSync(join(fixture.info.dataDir, 'memcore-door-plan.json'), JSON.stringify([{ route: FORGET, body: { words: ['vermilion spools'] } }]));
+    const sent = (await api('POST', `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: `Door turn ${++turn}.` })).status;
+    const chatForgotten = async () => JSON.stringify((await api('GET', `/api/threads/${bot.threadId}/messages?limit=100`)).body).includes('The [forgotten] are mine.');
+    for (const until = Date.now() + 30000; !(await chatForgotten()) && Date.now() < until;) await new Promise(resolve => setTimeout(resolve, 100));
+    // step 4 waits up to 5 s on the held reader; the base deletes the call row right after it
+    for (const until = Date.now() + 20000; callRows() > 0 && Date.now() < until;) await new Promise(resolve => setTimeout(resolve, 100));
+    const rows = callRows();
+    reader.exec('ROLLBACK'); reader.close(); reader = undefined;
+    writeFileSync(join(fixture.info.dataDir, 'memcore-door-plan.json'), JSON.stringify([]));
+    const before = results().length;
+    await api('POST', `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: `Door turn ${++turn}.` });
+    for (const until = Date.now() + 15000; results().length === before && Date.now() < until;) await new Promise(resolve => setTimeout(resolve, 100));
+    expect({ sent, chat: await chatForgotten(), callRows: rows, served: results().length > before }, 'D2-LOGROW after the forget')
+      .toEqual({ sent: 202, chat: true, callRows: 1, served: false });
+  } finally {
+    if (reader) { reader.exec('ROLLBACK'); reader.close(); }
+    sql('DROP TRIGGER IF EXISTS d2_logrow;');
+  }
+}, 300000);
+
+// Astra q1025-memraw-forget 8ada18e947 High (rev 5d section 6 deletions): the switch-on start opened the core file through the late phrase log
+// (index.ts setLateForgetLog), uncaught, so a damaged core file whose 1.0.24 purge state cannot be read stopped the start before any turn
+// (memcore/index.ts LATE_FORGET_UNREADABLE: the damaged file is kept, nothing is rebuilt over the owed purge). With that log deleted the start
+// must still stop there (memory/routes.ts memcoreOpenAtStart). The fixture stops the server, keeps a purge owed in the core file (the
+// product's own DDL, memcore/legacy-v14.ts PURGE_OWED_SCHEMA) and breaks that table's root page, then starts with the switch on. Kept last
+// in the file: it restarts the shared server, and drops the damaged file afterwards so the server ends running.
+const corePath = () => join(fixture.info.dataDir, 'memcore.db');
+const setAside = () => readdirSync(fixture.info.dataDir).filter(name => /^memcore\.db\.corrupt-\d+$/.test(name)).length;
+const startWithSwitch = async (on: boolean) => {
+  if (on) rmSync(join(fixture.info.dataDir, 'memcore-switch-off'), { force: true }); else writeFileSync(join(fixture.info.dataDir, 'memcore-switch-off'), '1');
+  await fixture.restart();
+  headers = { 'x-murage-surface': 'desktop', 'x-murage-surface-secret': ((await (await fetch(fixture.info.url + '/api/desktop-secret')).json()) as { secret: string }).secret };
+};
+// FABLE q1025-memraw-forget 697db13d9b :13714 carried High, root cause FINDING r41 / MAIN-RULING :13731 (forget-one.ts OWED): the start after
+// a words forget must open the owner's memory, not set it aside. The forget's own call-row table sits in messages.db beside the memory
+// schema; a name in the memory_ namespace is one object the memory schema check (memory/schema.ts validateMemorySchema) does not know, so
+// every start after the first words forget logged "memory set aside" (MEMORY_SCHEMA_UNSUPPORTED, rescue copy) and no turn got its memory
+// mount. Entry: the shipped tool route of a started server (a real owner turn's memory_forget {words}), a clean restart on the same data
+// folder, then a real owner turn with a memory_search. Base 697db13d9b: the start logs "memory set aside" and the turn has no memory mount.
+it('C1-RESTART-MEMORY the start after a words forget opens the memory: no "memory set aside", and the next turn gets its memory mount', async () => {
+  await startWithSwitch(true); // a fresh start: D2-LOGROW before it leaves the forget gate shut on purpose (its owed row is finished by this start)
+  const spare = ((await api('GET', '/api/bots')).body.bots as Array<{ id: string; name: string }>).find(entry => entry.name.startsWith('Door fixture ') && entry.name !== 'Door fixture c1 restart');
+  if (spare) expect((await api('DELETE', `/api/bots/${spare.id}`)).status).toBeLessThan(300);
+  const bot = await make('Door fixture c1 restart', 'no-limits', 'memcoreseen');
+  try {
+  await run(bot, [], undefined, 'The saffron levers are mine.');
+  // the forget stops its own turn (forget-one.ts stopFirst), so that turn's engine gets a bare 409: the forget is seen in the chat instead
+  writeFileSync(join(fixture.info.dataDir, 'memcore-door-plan.json'), JSON.stringify([{ route: FORGET, body: { words: ['saffron levers'] } }]));
+  expect((await api('POST', `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: `Door turn ${++turn}.` })).status).toBe(202);
+  const chatForgotten = async () => JSON.stringify((await api('GET', `/api/threads/${bot.threadId}/messages?limit=100`)).body).includes('The [forgotten] are mine.');
+  for (const until = Date.now() + 30000; !(await chatForgotten()) && Date.now() < until;) await new Promise(resolve => setTimeout(resolve, 100));
+  const forgot = await chatForgotten();
+  await startWithSwitch(true);
+  writeFileSync(join(fixture.info.dataDir, 'memcore-door-plan.json'), JSON.stringify([{ route: SEARCH, body: { query: 'levers' } }]));
+  const before = results().length;
+  const sent = (await api('POST', `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: `Door turn ${++turn}.` })).status;
+  for (const until = Date.now() + 60000; results().length === before && Date.now() < until;) await new Promise(resolve => setTimeout(resolve, 100));
+  const after = results()[before];
+  expect({ forgot, sent, aside: readFileSync(fixture.info.logPath, 'utf8').includes('memory set aside'), turn: after ? after.error ?? after.calls[0]?.status : 'no turn' }, 'C1-RESTART-MEMORY the start after the forget')
+    .toEqual({ forgot: true, sent: 202, aside: false, turn: 200 });
+  } finally { await api('DELETE', `/api/bots/${bot.id}`); }
+}, 300000);
+// ASTRA :13782 / FABLE :13783 High, MAIN-RULING :13796: a words forget leaves its two tables in messages.db (forget_owed, forgotten_phrases),
+// and the installation snapshot refuses every table it does not know, so after one words forget the owner can make no backup and restore
+// none. Entry: the shipped tool route of a started server (a real owner turn's memory_forget {words}), then the recovery command's own
+// backup, restore, review and activate (installation-recovery-command.ts) on the stopped data folder: the snapshot check runs in the backup,
+// the restore preparation and the activation. The restore goes to a new folder so the shared server starts again on its own. Base 993d3cfd77: the backup is refused (an unknown object in messages.db).
+it('C1-BACKUP-RESTORE after a words forget the owner can still back up and restore: the backup is made and the restored messages.db keeps the forgotten list', async () => {
+  await startWithSwitch(true); for (const spare of ((await api('GET', '/api/bots')).body.bots as Array<{ id: string; name: string }>).filter(entry => entry.name.startsWith('Door fixture ')).slice(0, 2)) expect((await api('DELETE', `/api/bots/${spare.id}`)).status).toBeLessThan(300); const bot = await make('Door fixture c1 backup', 'no-limits', 'memcoreseen'); // a fresh start, then room under the workspace bot cap (index.ts MAX_WORKSPACE_BOTS) that earlier rows' leftover fixture bots fill in the full file
+  const scratch = mkdtempSync(join(tmpdir(), 'memcore-door-backup-'));
+  try {
+    await run(bot, [], undefined, 'The amber pulleys are mine.');
+    writeFileSync(join(fixture.info.dataDir, 'memcore-door-plan.json'), JSON.stringify([{ route: FORGET, body: { words: ['amber pulleys'] } }]));
+    expect((await api('POST', `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: `Door turn ${++turn}.` })).status).toBe(202);
+    const chatForgotten = async () => JSON.stringify((await api('GET', `/api/threads/${bot.threadId}/messages?limit=100`)).body).includes('The [forgotten] are mine.');
+    for (const until = Date.now() + 30000; !(await chatForgotten()) && Date.now() < until;) await new Promise(resolve => setTimeout(resolve, 100));
+    const forgot = await chatForgotten();
+    const forgetTables = (dir: string) => { const db = new DatabaseSync(join(dir, 'messages.db'), { readOnly: true }); try { return (db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('forget_owed','forgotten_phrases') ORDER BY name").all() as Array<{ name: string }>).map(row => row.name); } finally { db.close(); } };
+    await fixture.stop();
+    const made = forgetTables(fixture.info.dataDir);
+    const { installationRecoveryCommand } = await import('./installation-recovery-command.ts');
+    const outcome = async (args: string[]) => { try { return await installationRecoveryCommand(args); } catch (error) { return { ok: false, code: (error as { code?: string }).code ?? String((error as Error).message).slice(0, 200) }; } };
+    const backup = await outcome(['backup', '--data-dir', fixture.info.dataDir, '--output', join(scratch, 'backup.zip')]);
+    const restored = join(scratch, 'restored');
+    const restore = backup.ok ? await outcome(['restore', '--data-dir', restored, '--archive', join(scratch, 'backup.zip'), '--sha256', String(backup.sha256)]) : { ok: false, code: 'no backup' };
+    const review = restore.ok ? await outcome(['review', '--data-dir', restored]) : { ok: false, code: 'no restore' };
+    const activate = review.ok ? await outcome(['activate', '--data-dir', restored, '--review-hash', String(review.reviewHash), '--acknowledge-notice', 'yes']) : { ok: false, code: 'no review' };
+    const status = (step: Record<string, unknown>) => step.ok === true ? 'ok' : step.code;
+    expect({ forgot, made, backup: status(backup), restore: status(restore), review: status(review), activate: status(activate), kept: restore.ok === true ? forgetTables(restored) : [] }, 'C1-BACKUP-RESTORE backup, restore and activation after the forget')
+      .toEqual({ forgot: true, made: ['forget_owed', 'forgotten_phrases'], backup: 'ok', restore: 'ok', review: 'ok', activate: 'ok', kept: ['forget_owed', 'forgotten_phrases'] });
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+    await startWithSwitch(true);
+    await api('DELETE', `/api/bots/${bot.id}`);
+  }
+}, 300000);
+it('W-START-PURGE-UNREADABLE a switch-on start whose damaged core file keeps a 1.0.24 purge owed that cannot be read stops before it serves, and the damaged file is kept where it is', async () => {
+  { const child = fixture.child, gone = new Promise(resolve => child.once('exit', resolve)); child.kill('SIGKILL'); await gone; }
+  let page = 0, size = 0;
+  { const db = new DatabaseSync(corePath());
+    try { db.exec('PRAGMA busy_timeout=20000'); db.exec('CREATE TABLE IF NOT EXISTS legacy_purge_owed(one INTEGER PRIMARY KEY CHECK(one=1),at INTEGER NOT NULL)');
+      db.prepare('INSERT OR REPLACE INTO legacy_purge_owed(one,at) VALUES(1,?)').run(Date.now()); db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get();
+      size = Number((db.prepare('PRAGMA page_size').get() as { page_size: number }).page_size);
+      page = Number((db.prepare("SELECT rootpage FROM sqlite_schema WHERE name='legacy_purge_owed'").get() as { rootpage: number }).rootpage); } finally { db.close(); } }
+  const fd = openSync(corePath(), 'r+'); try { writeSync(fd, Buffer.from([0]), 0, 1, (page - 1) * size); } finally { closeSync(fd); }
+  const asideBefore = setAside();
+  const start = await startWithSwitch(true).then(() => 'started', (error: unknown) => {
+    const log = (() => { try { return readFileSync(String(error).match(/see (\S+)/)?.[1] ?? '', 'utf8'); } catch { return ''; } })();
+    return log.includes('LATE_FORGET_UNREADABLE') ? 'LATE_FORGET_UNREADABLE' : 'other';
+  });
+  const aside = setAside() - asideBefore;
+  // the server ends running for afterAll: a started one is stopped first, then the damaged file (a fixture) goes
+  if (start === 'started') { const child = fixture.child, gone = new Promise(resolve => child.once('exit', resolve)); child.kill('SIGKILL'); await gone; }
+  for (const name of ['', '-wal', '-shm']) rmSync(corePath() + name, { force: true });
+  await startWithSwitch(true);
+  expect({ broken: page > 1, start, aside }, 'W-START-PURGE-UNREADABLE the start').toEqual({ broken: true, start: 'LATE_FORGET_UNREADABLE', aside: 0 });
+}, 300000);
+
+// (The "no memory mount after a restart" seen since r34 was the product setting memory aside after a words forget: C1-RESTART-MEMORY.)
+// q1025-memraw-forget r34, rev 5d witness C1 (crash table row "after step 4, before 6"). Entry: the shipped tool route of a started server
+// (a real owner turn's memory_forget {words}), a real SIGKILL of the server and a real start on the same data folder (server/index.ts
+// finishOwedForgets before any turn). A second connection holds a read transaction on messages.db, so step 4's log scrub waits (up to 5 s);
+// the kill fires on the milestone a third connection can see (the word-free call row committed), or after 15 s. At that point the chat
+// rows are rewritten and the core notes are gone, the notebook (step 5) is not yet cleaned. Base c2571a2843: the {words} call is refused at
+// the core door (door.ts:174), so the notebook line, the chat row and the bytes still hold the words after the restart.
+it('C1-KILL-STEP4 a words forget killed while its log scrub waits is finished by the next start before it serves: the notebook line holding the words is gone, the call row is deleted, the chat and messages.db and its log hold no copy; a line without the words stays', async () => {
+  // the suite has reached MAX_WORKSPACE_BOTS by here: one bot of a row that has finished is deleted first (G1-OUTSIDE runs early instead)
+  const spare = ((await api('GET', '/api/bots')).body.bots as Array<{ id: string; name: string }>).find(entry => entry.name.startsWith('Door fixture ') && entry.name !== 'Door fixture c1 kill');
+  if (spare) expect((await api('DELETE', `/api/bots/${spare.id}`)).status).toBeLessThan(300);
+  const bot = await make('Door fixture c1 kill', 'no-limits', 'memcoreseen');
+  try {
+  const folder = join(fixture.info.dataDir, 'workspaces', bot.id);
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, 'MEMORY.md'), '- The fixture keeps cerise toggles in the shed.\n- The fixture keeps jade toggles in the attic.\n');
+  await run(bot, [], undefined, 'The cerise toggles are mine.');
+  const mdb = join(fixture.info.dataDir, 'messages.db');
+  const owed = () => { const db = new DatabaseSync(mdb, { readOnly: true });
+    try { return db.prepare("SELECT 1 FROM sqlite_schema WHERE name='forget_owed'").get() ? Number((db.prepare('SELECT count(*) AS n FROM forget_owed').get() as { n: number }).n) : 0; } finally { db.close(); } };
+  const reader = new DatabaseSync(mdb);
+  reader.exec('BEGIN'); reader.prepare('SELECT count(*) AS n FROM sqlite_schema').get();
+  writeFileSync(join(fixture.info.dataDir, 'memcore-door-plan.json'), JSON.stringify([{ route: FORGET, body: { words: ['cerise toggles'] } }]));
+  const sent = (await api('POST', `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: `Door turn ${++turn}.` })).status;
+  let milestone = false;
+  for (const until = Date.now() + 15000; !milestone && Date.now() < until;) { milestone = owed() > 0; if (!milestone) await new Promise(resolve => setTimeout(resolve, 10)); }
+  { const child = fixture.child, gone = new Promise(resolve => child.once('exit', resolve)); child.kill('SIGKILL'); await gone; }
+  reader.exec('ROLLBACK'); reader.close();
+  await startWithSwitch(true);
+  const bytes = ['messages.db', 'messages.db-wal'].map(name => join(fixture.info.dataDir, name)).filter(file => existsSync(file)).map(file => readFileSync(file).toString('latin1')).join('\n');
+  const chat = JSON.stringify((await api('GET', `/api/threads/${bot.threadId}/messages?limit=100`)).body);
+  expect({ sent, notebook: readFileSync(join(folder, 'MEMORY.md'), 'utf8'), owed: owed(), bytes: bytes.includes('cerise toggles'), chat: [chat.includes('cerise toggles'), chat.includes('The [forgotten] are mine.')] })
+    .toEqual({ sent: 202, notebook: '- The fixture keeps jade toggles in the attic.\n', owed: 0, bytes: false, chat: [false, true] });
+  } finally { await api('DELETE', `/api/bots/${bot.id}`); }
+}, 300000);
+
+// Astra q1025-memraw-forget 009db922c4 :13634 / Fable :13633 High (rev 5d section 2, forget-one.ts finishOwedForgets: the start's TRUNCATE
+// of messages.db before any turn). C1-KILL-STEP4 stays green with that step removed (m-c1-nockpt): its reader lets go before the restart,
+// so the start's other writes and the log checkpointer cut the log back anyway. Here the reader keeps its read transaction across the kill
+// and the next start, so nothing can cut the log back: the old pages (the chat line with the words) stay in messages.db and its log. That
+// start must stop before it serves (MEMORY_FORGET_UNFINISHED "messages log busy"), the call row kept; once the reader lets go, the next start
+// finishes the forget and the bytes hold no copy. Entry: as C1-KILL-STEP4 (shipped tool route, real SIGKILL, real start on the same folder).
+// Base c2571a2843 (the {words} call is refused at the core door, no forget is owed at start): the held start serves with the words in the file.
+// SITES: the start's TRUNCATE steps in finishOwedForgets, one row each: messages.db (forget-one.ts `if (!truncate(db))`) and the core file
+// (switch on: `truncate(openMemcore(DATA_DIR).database)`; switch off: `truncate(index.database)` of a MemoryIndex). q1026-memint r52
+// (DESIGN-MEMINT-SWITCHOFF-1026 rev 2a R1, MAIN-RULING :15242): the switch-off core row is now "refused, nothing changed": that start beside
+// the core file stops with MEMORY_CORE_NEEDS_SWITCH before finishOwedForgets (its switch-off truncate is deleted), the call row kept. The core row's reader holds memcore.db; its words are not asserted (the
+// core keeps notes, not this chat line), only that the start stops on that log and keeps the call row.
+it.each([['messages.db', 'messages log busy', true], ['memcore.db', 'core log busy', true], ['memcore.db', 'core log busy', false]] as const)('C1-KILL-HELD %s, %s, switch on %s: a words forget killed while a reader holds that log, started again with that reader still holding it, does not serve: the start stops on that log with the call row kept, and the next start after the reader lets go finishes it', async (heldFile, busy, on) => {
+  const spare = ((await api('GET', '/api/bots')).body.bots as Array<{ id: string; name: string }>).find(entry => entry.name.startsWith('Door fixture ') && entry.name !== 'Door fixture c1 held');
+  if (spare) expect((await api('DELETE', `/api/bots/${spare.id}`)).status).toBeLessThan(300);
+  const bot = await make('Door fixture c1 held', 'no-limits', 'memcoreseen');
+  const mdb = join(fixture.info.dataDir, 'messages.db');
+  let reader: DatabaseSync | undefined;
+  try {
+  const folder = join(fixture.info.dataDir, 'workspaces', bot.id);
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, 'MEMORY.md'), '- The fixture keeps umber toggles in the shed.\n- The fixture keeps jade toggles in the attic.\n');
+  await run(bot, [], undefined, 'The umber toggles are mine.');
+  const owed = () => { const db = new DatabaseSync(mdb, { readOnly: true });
+    try { return db.prepare("SELECT 1 FROM sqlite_schema WHERE name='forget_owed'").get() ? Number((db.prepare('SELECT count(*) AS n FROM forget_owed').get() as { n: number }).n) : 0; } finally { db.close(); } };
+  const words = () => ['messages.db', 'messages.db-wal'].map(name => join(fixture.info.dataDir, name)).filter(file => existsSync(file)).some(file => readFileSync(file).toString('latin1').includes('umber toggles'));
+  reader = new DatabaseSync(join(fixture.info.dataDir, heldFile));
+  reader.exec('BEGIN'); reader.prepare('SELECT count(*) AS n FROM sqlite_schema').get();
+  writeFileSync(join(fixture.info.dataDir, 'memcore-door-plan.json'), JSON.stringify([{ route: FORGET, body: { words: ['umber toggles'] } }]));
+  const before = results().length;
+  const sent = (await api('POST', `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: `Door turn ${++turn}.` })).status;
+  let milestone = false;
+  for (const until = Date.now() + 15000; !milestone && Date.now() < until;) { milestone = owed() > 0; if (!milestone) await new Promise(resolve => setTimeout(resolve, 10)); }
+  { const child = fixture.child, gone = new Promise(resolve => child.once('exit', resolve)); child.kill('SIGKILL'); await gone; }
+  // setup: the engine reached the tool route
+  expect(results().slice(before).map(entry => entry.error).filter(Boolean), 'C1-KILL-HELD setup: the engine reached the tool route').toEqual([]);
+  const start = await startWithSwitch(on).then(() => 'started', (error: unknown) => {
+    const log = (() => { try { return readFileSync(String(error).match(/see (\S+)/)?.[1] ?? '', 'utf8'); } catch { return ''; } })();
+    return log.includes('MEMORY_CORE_NEEDS_SWITCH') ? 'MEMORY_CORE_NEEDS_SWITCH' : log.includes('MEMORY_FORGET_UNFINISHED') && log.includes(busy) ? `MEMORY_FORGET_UNFINISHED ${busy}` : 'other';
+  });
+  const held = { owed: owed() > 0, words: heldFile === 'messages.db' ? words() : null };
+  if (start === 'started') { const child = fixture.child, gone = new Promise(resolve => child.once('exit', resolve)); child.kill('SIGKILL'); await gone; }
+  reader.exec('ROLLBACK'); reader.close(); reader = undefined;
+  await startWithSwitch(true);
+  expect({ sent, start, held }, 'C1-KILL-HELD the start while the reader holds the log').toEqual({ sent: 202, start: on ? `MEMORY_FORGET_UNFINISHED ${busy}` : 'MEMORY_CORE_NEEDS_SWITCH', held: { owed: true, words: heldFile === 'messages.db' ? true : null } });
+  const chat = JSON.stringify((await api('GET', `/api/threads/${bot.threadId}/messages?limit=100`)).body);
+  expect({ notebook: readFileSync(join(folder, 'MEMORY.md'), 'utf8'), owed: owed(), words: words(), chat: chat.includes('umber toggles') }, 'C1-KILL-HELD the start after the reader lets go')
+    .toEqual({ notebook: '- The fixture keeps jade toggles in the attic.\n', owed: 0, words: false, chat: false });
+  } finally {
+    if (reader) { reader.exec('ROLLBACK'); reader.close(); }
+    // a row that failed after the kill leaves no server: start it again for the delete; nothing here hides the row's own failure
+    await (async () => { if (fixture.child.exitCode !== null || fixture.child.signalCode !== null) await startWithSwitch(true); await api('DELETE', `/api/bots/${bot.id}`); })().catch(() => undefined);
+  }
+}, 300000);
+
+// r49 W-R2-SETTINGS (DESIGN-FORGETFLUX-1026 section 6): the owner's Settings forget by phrase (POST /api/memory/action notes-forget, settings.ts
+// -> forgetPhraseStopped) while a Flux turn of the bot is held open (the model's answer held, as W-R2-TWO-RUNS): the turn is stopped and released,
+// (a) the note is gone (Settings list and bytes), (b) the answer and the stored result count it. Mutants: no `done` -> (a); the release wait skipped -> (a).
+it('W-R2-SETTINGS a Settings phrase forget while a Flux turn of the bot is open stops and releases that turn, then removes the note and stores the result', async () => {
+  const bot = await make('Door fixture settings held', 'no-limits', 'memcoreflux'), file = (name: string) => join(fixture.info.dataDir, name);
+  const saved = (await fluxSave(bot, 'sable thimbles', 'door-settings-held'))?.status;
+  for (const name of ['memcoreflux-model-open', 'memcoreflux-model.waiting']) rmSync(file(name), { force: true });
+  writeFileSync(file('memcore-door-plan.json'), JSON.stringify([{ ...askTool('memory_search', { query: 'sable' })[0], wait: true }]));
+  const held = (await api('POST', `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: 'Held settings turn.' })).status;
+  try {
+    await expect.poll(() => existsSync(file('memcoreflux-model.waiting')), { timeout: 60000 }).toBe(true);
+    const storedBefore = newestForget(), before = await shownOf(bot);
+    const forgot = await api('POST', '/api/memory/action', { action: 'notes-forget', phrase: 'sable thimbles', idempotencyKey: `${Date.now()}-door-settings-held` });
+    const after = ((await api('POST', '/api/memory/action', { action: 'notes-list', botId: bot.id })).body.notes ?? []).map((note: any) => String(note.text));
+    const now = await shownOf(bot), busy = (await api('GET', '/api/bots')).body.bots.find((entry: any) => entry.id === bot.id)?.busy === true;
+    expect({ unsettled, saved, held, answer: [forgot.status, forgot.body.notes ?? null, String(forgot.body.error ?? '').split(':')[0] || null], after, inFile: coreBytes().includes('sable thimbles'), stored: newestForget(),
+      changed: JSON.stringify(newestForget()) !== JSON.stringify(storedBefore), stopped: now.split('Stopped by you').length > before.split('Stopped by you').length, busy })
+      .toEqual({ unsettled: 0, saved: 200, held: 202, answer: [200, 1, null], after: [], inFile: false, stored: [[1, 1, 0]], changed: true, stopped: true, busy: false });
+  } finally { writeFileSync(file('memcoreflux-model-open'), '1'); }
+}, 300000);
+
+// r50 W-R2-ONE-STOP (ASTRA :14233/:14332, FABLE :14286/:14333; DESIGN-FORGETFLUX-1026 R2, section 3): a turn whose close a forget's first round
+// confirmed but which is still listed (its send has not handed the turn id back, so the run stays dispatching) is never asked to stop a second
+// time by round two: the forget waits again and refuses with 409 MEMORY_FORGET_TURN_RUNNING, nothing deleted. Entry: the owner's Settings forget
+// by phrase (POST /api/memory/action notes-forget -> settings.ts -> forgetPhraseStopped -> stopBotEverywhere). The engine writes down every Stop
+// it is asked for. RED on base 175a21854e (round two stops it again: 2) and with index.ts `if (done?.has(run.generation)) continue;` deleted.
+it('W-R2-ONE-STOP a forget never asks the engine to stop a second time a turn whose close it already confirmed while that turn still hands back its send', async () => {
+  const bot = await make('Door fixture one stop', 'no-limits', 'memcorelinger'), file = (name: string) => join(fixture.info.dataDir, name);
+  const gate = file('memcorelinger-gate'), asked = file('memcorelinger-interrupts');
+  for (const name of [gate, `${gate}.waiting`, asked]) rmSync(name, { force: true });
+  const stopsAsked = () => existsSync(asked) ? readFileSync(asked, 'utf8').split('\n').filter(line => line === bot.threadId).length : 0;
+  const held = (await api('POST', `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: 'Held one-stop turn.' })).status;
+  try {
+    await expect.poll(() => existsSync(`${gate}.waiting`), { timeout: 60000 }).toBe(true);
+    const forgot = await api('POST', '/api/memory/action', { action: 'notes-forget', phrase: 'onyx thimbles', idempotencyKey: `${Date.now()}-door-one-stop` });
+    expect({ held, answer: [forgot.status, String(forgot.body.error ?? '').split(':')[0] || null], stops: stopsAsked() })
+      .toEqual({ held: 202, answer: [409, 'MEMORY_FORGET_TURN_RUNNING'], stops: 1 });
+  } finally { writeFileSync(gate, '1'); }
+  // the send hands back once the gate opens: the stopped turn ends and the bot is idle (its delete after the row then succeeds). The hand-back
+  // of a turn stopped while dispatching asks the engine once more by itself (the Stop path, not the forget), so the count is read above
+  const busy = async () => (await api('GET', '/api/bots')).body.bots.find((entry: any) => entry.id === bot.id)?.busy === true;
+  for (const until = Date.now() + 30000; await busy() && Date.now() < until;) await new Promise(resolve => setTimeout(resolve, 100));
+  expect(await busy()).toBe(false);
+}, 300000);
+
+// r52 (MAIN-RULING :14626): S4-SETTINGS-NOPROOF :349 (the find turn after the refused forget got no engine result in 60 s) and S6-STEER-OPEN
+// :573 (forgot 409) failed together in about 1 of 3 full runs. Cause, in this file's fixture engine: the stopped held turn wakes when the row
+// creates its hold file and its last step dropped the chat's engine entry by thread; when the row's next line had already started its turn
+// there (inside the engine's 25 ms before it answers), that turn's entry was the one dropped: it never answered, its run stayed open, and
+// S6's Settings forget then found that run on the no-proof engine (409). Here the window is made, not raced: the engine answers 3 s after it
+// takes a turn (memcoreslownoproof), the next line is sent, and the stopped turn is released 1 s later. Entry: the routes of S4-SETTINGS-NOPROOF.
+// It runs last (before W-CLEANUP-BOTS): placed after S4-SETTINGS-NOPROOF, the room rows after it got no memory mount in 2 of 2 full runs.
+it('W-NEXT-AFTER-HOLD after a refused Settings forget, the next line of the chat is answered even when the stopped held turn wakes while it runs', async () => {
+  const bot = await make('Door fixture next after hold', 'no-limits', 'memcoreslownoproof');
+  const plan = join(fixture.info.dataDir, 'memcore-door-plan.json'), hold = `door-next-after-hold-${Date.now()}`;
+  const busy = async () => (await api('GET', '/api/bots')).body.bots.find((entry: any) => entry.id === bot.id)?.busy === true;
+  try {
+    writeFileSync(plan, JSON.stringify([{ say: 'Held fixture reply.' }, { hold }]));
+    let before = results().length;
+    const sentA = (await api('POST', `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: `Door turn ${++turn}.` })).status;
+    await expect.poll(() => results().length, { timeout: 60000 }).toBe(before + 1);
+    const forgot = (await api('POST', '/api/memory/action', { action: 'notes-forget', phrase: 'jade thimbles', idempotencyKey: `${Date.now()}-door-next-after-hold` })).status;
+    for (const until = Date.now() + 30000; await busy() && Date.now() < until;) await new Promise(resolve => setTimeout(resolve, 100));
+    const idle = !await busy();
+    writeFileSync(plan, '[]');
+    before = results().length;
+    const sentB = (await api('POST', `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: `Door turn ${++turn}.` })).status;
+    // B has taken the engine and waits its 3 s; A's hold loop looks every 50 ms, so A wakes inside B's wait
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    writeFileSync(join(fixture.info.dataDir, hold), '');
+    expect({ sentA, forgot, idle, sentB }, 'W-NEXT-AFTER-HOLD setup').toEqual({ sentA: 202, forgot: 409, idle: true, sentB: 202 });
+    await expect.poll(() => results().length, { timeout: 60000 }).toBe(before + 1);
+  } finally {
+    writeFileSync(join(fixture.info.dataDir, hold), '');
+    await api('DELETE', `/api/bots/${bot.id}`);
+  }
+}, 300000);
+
+// ASTRA :14933 / FABLE :14934 High (q1026-memint 29183783c4): the step back to 1.0.24 (memory-downgrade --to 14) must not export a note whose
+// words forget is still owed (forget_owed, written at forget-one.ts step 2 before the core delete at step 3); the late sweep that covered this
+// window went with dev/1026's late_forget. Fail closed (q1026-memint-r41 DECISIONS D1): while a forget is owed the step back stops and keeps
+// the core file; the next 1.0.25 start finishes the forget (finishOwedForgets), and then the step back exports what is left.
+// Entry: the shipped tool route of a started server (a real owner turn's memory_forget {words}), a real SIGKILL, then the recovery command.
+// The crash point is held open, not guessed: a second connection holds the core file's write lock (step 3 answers left "notes") and a third
+// holds a read on messages.db (step 4's log scrub waits up to 5 s); the kill fires when the call row is seen. Base b9f905eb41: the step back
+// exports the note (its from-1.0.25.md holds the words) and removes the core file. Runs after every row that needs the core file.
+it('W-STEPBACK-OWED a words forget killed before it finished, then memory-downgrade --to 14: the step back stops with the core file kept and exports nothing; after one start it exports the rest without the words', async () => {
+  const spare = ((await api('GET', '/api/bots')).body.bots as Array<{ id: string; name: string }>).find(entry => entry.name.startsWith('Door fixture ') && entry.name !== 'Door fixture stepback owed');
+  if (spare) expect((await api('DELETE', `/api/bots/${spare.id}`)).status).toBeLessThan(300);
+  const bot = await make('Door fixture stepback owed', 'no-limits', 'memcoreseen');
+  const dir = fixture.info.dataDir, mdb = join(dir, 'messages.db');
+  const [saved] = await run(bot, [save('The fixture keeps vermilion gaskets in the loft.', `${Date.now()}-door-stepback-owed-a`), save('The fixture keeps slate gaskets in the cellar.', `${Date.now()}-door-stepback-owed-b`)]);
+  // the core file where this build keeps it (memcore.db since MAIN-RULING :12105; memcore/index.sqlite on the base)
+  const coreFile = () => ['memcore.db', join('memcore', 'index.sqlite')].map(name => join(dir, name)).find(file => existsSync(file));
+  const owed = () => { const db = new DatabaseSync(mdb, { readOnly: true });
+    try { return db.prepare("SELECT 1 FROM sqlite_schema WHERE name='forget_owed'").get() ? Number((db.prepare('SELECT count(*) AS n FROM forget_owed').get() as { n: number }).n) : 0; } finally { db.close(); } };
+  const live = () => { if (!coreFile()) return -1; const db = new DatabaseSync(coreFile()!, { readOnly: true }); try { return Number((db.prepare("SELECT count(*) AS n FROM notes WHERE instr(text,'vermilion')>0").get() as { n: number }).n); } finally { db.close(); } };
+  const exported = () => { const file = join(dir, 'workspaces', bot.id, 'memory', 'from-1.0.25.md'); return existsSync(file) ? readFileSync(file, 'utf8') : ''; };
+  const stepBack = () => installationRecoveryCommand(['memory-downgrade', '--data-dir', dir, '--to', '14']).then(done => (done as { operation?: string }).operation, (error: Error) => `refused: ${(error as Error & { code?: string }).code ?? error.message}`);
+  const core = new DatabaseSync(coreFile()!), reader = new DatabaseSync(mdb);
+  let sent = 0, milestone = false;
+  try {
+  try {
+    core.exec('BEGIN IMMEDIATE');
+    reader.exec('BEGIN'); reader.prepare('SELECT count(*) AS n FROM sqlite_schema').get();
+    writeFileSync(join(dir, 'memcore-door-plan.json'), JSON.stringify([{ route: FORGET, body: { words: ['vermilion gaskets'] } }]));
+    sent = (await api('POST', `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: `Door turn ${++turn}.` })).status;
+    for (const until = Date.now() + 15000; !milestone && Date.now() < until;) { milestone = owed() > 0; if (!milestone) await new Promise(resolve => setTimeout(resolve, 10)); }
+    { const child = fixture.child, gone = new Promise(resolve => child.once('exit', resolve)); child.kill('SIGKILL'); await gone; }
+  } finally { if (core.isTransaction) core.exec('ROLLBACK'); core.close(); if (reader.isTransaction) reader.exec('ROLLBACK'); reader.close(); }
+  expect({ saved: saved?.status, sent, milestone, owed: owed() > 0, live: live() }, 'W-STEPBACK-OWED the crash state').toEqual({ saved: 200, sent: 202, milestone: true, owed: true, live: 1 });
+  // a refused step back changes nothing: no step_back_begun mark in the core file, no notebook pointer, the call row kept for the start
+  const begun = () => { if (!coreFile()) return false; const db = new DatabaseSync(coreFile()!, { readOnly: true }); try { return Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='step_back_begun'").get()); } finally { db.close(); } };
+  const pointer = () => { const file = join(dir, 'workspaces', bot.id, 'MEMORY.md'); return existsSync(file) && readFileSync(file, 'utf8').includes('from-1.0.25.md'); };
+  const first = await stepBack(), firstOut = { operation: first, core: coreFile() !== undefined, exported: exported().includes('vermilion'), begun: begun(), pointer: pointer(), owed: owed() > 0 };
+  await startWithSwitch(true);
+  const after = { owed: owed(), live: live() };
+  { const child = fixture.child, gone = new Promise(resolve => child.once('exit', resolve)); child.kill('SIGKILL'); await gone; }
+  const second = await stepBack(), text = exported();
+  expect({ firstOut, after, second, core: coreFile() !== undefined, exported: [text.includes('vermilion'), text.includes('slate gaskets')] })
+    .toEqual({ firstOut: { operation: 'refused: MEMORY_FORGET_UNFINISHED', core: true, exported: false, begun: false, pointer: false, owed: true }, after: { owed: 0, live: 0 }, second: 'memory-step-back', core: false, exported: [false, true] });
+  } finally {
+    if (fixture.child.exitCode !== null || fixture.child.signalCode !== null) await startWithSwitch(true);
+    await api('DELETE', `/api/bots/${bot.id}`);
+  }
+}, 300000);
+
+// ASTRA :14973 High (q1026-memint f17b8671ba), MAIN-RULING :14984: a words forget whose core delete FAILS without a crash (step 3 answers
+// left "notes") deleted its call row anyway (forget-one.ts step 6), so the debt check at step-back.ts:89 saw nothing and the step back
+// exported the forgotten note to 1.0.24. Fixed: the call row is deleted only once the core delete is confirmed; while it is owed the step
+// back refuses with the core file kept, and the next start finishes the forget. A note the owner saves with the same words after that is
+// exported and survives the start's finish (design N1: finishOwedForgets and memcore/step-back.ts both cut at the phrase's last forget).
+// Entry: the shipped tool route of a started server (a real owner turn's memory_forget {words}) while a second connection holds the core
+// file's write lock (step 3 fails, nothing crashes), then the recovery command, a start, the recovery command again.
+// The forget is over when a second owner turn of the bot answers: its start waits at the forget gate (forget-one.ts forgetGateWait); the
+// lock is held until then. Base f17b8671ba and 85a81bc239: no call row is left after the failed forget (and on f17b8671ba the step back
+// exports the forgotten note).
+it('W-FORGET-LEFT-OWED a words forget whose core delete failed keeps its call row: memory-downgrade --to 14 refuses and exports nothing; after one start the forget is finished and a note saved after it is exported', async () => {
+  const spare = ((await api('GET', '/api/bots')).body.bots as Array<{ id: string; name: string }>).find(entry => entry.name.startsWith('Door fixture ') && entry.name !== 'Door fixture forget left owed');
+  if (spare) expect((await api('DELETE', `/api/bots/${spare.id}`)).status).toBeLessThan(300);
+  const bot = await make('Door fixture forget left owed', 'no-limits', 'memcoreseen');
+  const dir = fixture.info.dataDir, mdb = join(dir, 'messages.db');
+  const [saved] = await run(bot, [save('The fixture keeps cobalt gaskets in the loft.', `${Date.now()}-door-left-owed-a`), save('The fixture keeps umber gaskets in the cellar.', `${Date.now()}-door-left-owed-b`)]);
+  const coreFile = () => ['memcore.db', join('memcore', 'index.sqlite')].map(name => join(dir, name)).find(file => existsSync(file));
+  const read = <T>(file: string, query: (db: DatabaseSync) => T) => { const db = new DatabaseSync(file, { readOnly: true }); try { return query(db); } finally { db.close(); } };
+  /** this bot's call rows (not the log row) */
+  const calls = () => read(mdb, db => db.prepare("SELECT 1 FROM sqlite_schema WHERE name='forget_owed'").get() ? Number((db.prepare('SELECT count(*) AS n FROM forget_owed WHERE bot_id=?').get(bot.id) as { n: number }).n) : 0);
+  const phrases = () => read(mdb, db => db.prepare("SELECT 1 FROM sqlite_schema WHERE name='forgotten_phrases'").get() ? Number((db.prepare('SELECT count(*) AS n FROM forgotten_phrases WHERE bot_id=?').get(bot.id) as { n: number }).n) : 0);
+  const live = () => coreFile() ? read(coreFile()!, db => Number((db.prepare("SELECT count(*) AS n FROM notes WHERE instr(text,'cobalt gaskets')>0 AND archived=0").get() as { n: number }).n)) : -1;
+  const begun = () => coreFile() ? read(coreFile()!, db => Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='step_back_begun'").get())) : false;
+  const exported = () => { const file = join(dir, 'workspaces', bot.id, 'memory', 'from-1.0.25.md'); return existsSync(file) ? readFileSync(file, 'utf8') : ''; };
+  const stepBack = () => installationRecoveryCommand(['memory-downgrade', '--data-dir', dir, '--to', '14']).then(done => (done as { operation?: string }).operation, (error: Error) => `refused: ${(error as Error & { code?: string }).code ?? error.message}`);
+  const stop = async () => { const child = fixture.child, gone = new Promise(resolve => child.once('exit', resolve)); child.kill('SIGKILL'); await gone; };
+  try {
+    const core = new DatabaseSync(coreFile()!);
+    let sent = 0, started = false, answered = false, probe: Call | undefined;
+    try {
+      core.exec('BEGIN IMMEDIATE');
+      const before = results().length;
+      writeFileSync(join(dir, 'memcore-door-plan.json'), JSON.stringify([{ route: FORGET, body: { words: ['cobalt gaskets'] } }]));
+      sent = (await api('POST', `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: `Door turn ${++turn}.` })).status;
+      // step 2 committed (the phrase row), and the asking turn's own line is in (its answer is a bare 409: the forget's Stop sealed it)
+      for (const until = Date.now() + 60000; !(started && answered) && Date.now() < until;) { started = phrases() > 0; answered = results().length > before; if (!(started && answered)) await new Promise(resolve => setTimeout(resolve, 50)); }
+      [probe] = await run(bot, [find('umber gaskets')]);
+    } finally { if (core.isTransaction) core.exec('ROLLBACK'); core.close(); }
+    const afterForget = { sent, started, answered, probe: probe?.status, calls: calls(), live: live() };
+    expect(afterForget, 'W-FORGET-LEFT-OWED the failed forget keeps its call row').toEqual({ sent: 202, started: true, answered: true, probe: 200, calls: 1, live: 1 });
+    // the owner keeps the words again after the forget, in the same process while its call row is owed: a new note, saved later (design N1),
+    // which the start's finish of the forget must not delete (self-review H1)
+    await new Promise(resolve => setTimeout(resolve, 5));
+    const [again] = await run(bot, [save('Again: the fixture keeps cobalt gaskets in the attic.', `${Date.now()}-door-left-owed-c`)]);
+    await stop();
+    const first = await stepBack(), refused = { operation: first, core: coreFile() !== undefined, begun: begun(), exported: exported().includes('cobalt'), calls: calls() };
+    await startWithSwitch(true);
+    const finished = { calls: calls(), live: live() };
+    await stop();
+    const second = await stepBack(), text = exported();
+    expect({ saved: saved?.status, refused, finished, again: again?.status, second, core: coreFile() !== undefined, exported: { forgotten: text.includes('in the loft'), kept: text.includes('umber gaskets'), again: text.includes('in the attic') } }, 'W-FORGET-LEFT-OWED step back, start, step back')
+      .toEqual({ saved: 200, refused: { operation: 'refused: MEMORY_FORGET_UNFINISHED', core: true, begun: false, exported: false, calls: 1 }, finished: { calls: 0, live: 1 }, again: 200, second: 'memory-step-back', core: false, exported: { forgotten: false, kept: true, again: true } });
+  } finally {
+    if (fixture.child.exitCode !== null || fixture.child.signalCode !== null) await startWithSwitch(true);
+    await api('DELETE', `/api/bots/${bot.id}`);
+  }
+}, 300000);
+
+// MAIN-RULING :14984 "step-back checks the note itself" (ASTRA pre-check r44: NOTECHECK had no RED receipt). After the step 6 fix no path
+// of this build leaves a forgotten note live with no call row, so the trigger is a data folder an earlier 1.0.26 build (f17b8671ba and
+// before) left: its step 6 deleted the call rows although the core delete failed. Entry: the shipped tool route of a started server
+// (memory_forget {words}, core write lock held, step 3 left "notes"), then the ONE statement that earlier step 6 ran (DELETE FROM forget_owed
+// for the bot's call rows; the only planted step), a real start, then the recovery command. NOTECHECK (step-back.ts note check deleted):
+// from-1.0.25.md holds the forgotten note.
+it('W-STEPBACK-NOTECHECK a data folder whose failed forget lost its call row (earlier 1.0.26 build), then memory-downgrade --to 14: the forgotten note is not exported, the other note is', async () => {
+  const spare = ((await api('GET', '/api/bots')).body.bots as Array<{ id: string; name: string }>).find(entry => entry.name.startsWith('Door fixture ') && entry.name !== 'Door fixture stepback notecheck');
+  if (spare) expect((await api('DELETE', `/api/bots/${spare.id}`)).status).toBeLessThan(300);
+  const bot = await make('Door fixture stepback notecheck', 'no-limits', 'memcoreseen');
+  const dir = fixture.info.dataDir, mdb = join(dir, 'messages.db');
+  const [saved] = await run(bot, [save('The fixture keeps teal gaskets in the loft.', `${Date.now()}-door-notecheck-a`), save('The fixture keeps ochre gaskets in the cellar.', `${Date.now()}-door-notecheck-b`)]);
+  const coreFile = () => ['memcore.db', join('memcore', 'index.sqlite')].map(name => join(dir, name)).find(file => existsSync(file));
+  const read = <T>(file: string, query: (db: DatabaseSync) => T) => { const db = new DatabaseSync(file, { readOnly: true }); try { return query(db); } finally { db.close(); } };
+  const calls = () => read(mdb, db => db.prepare("SELECT 1 FROM sqlite_schema WHERE name='forget_owed'").get() ? Number((db.prepare('SELECT count(*) AS n FROM forget_owed WHERE bot_id=?').get(bot.id) as { n: number }).n) : 0);
+  const phrases = () => read(mdb, db => db.prepare("SELECT 1 FROM sqlite_schema WHERE name='forgotten_phrases'").get() ? Number((db.prepare('SELECT count(*) AS n FROM forgotten_phrases WHERE bot_id=?').get(bot.id) as { n: number }).n) : 0);
+  const live = () => coreFile() ? read(coreFile()!, db => Number((db.prepare("SELECT count(*) AS n FROM notes WHERE instr(text,'teal gaskets')>0 AND archived=0").get() as { n: number }).n)) : -1;
+  const exported = () => { const file = join(dir, 'workspaces', bot.id, 'memory', 'from-1.0.25.md'); return existsSync(file) ? readFileSync(file, 'utf8') : ''; };
+  const stop = async () => { const child = fixture.child, gone = new Promise(resolve => child.once('exit', resolve)); child.kill('SIGKILL'); await gone; };
+  try {
+    const core = new DatabaseSync(coreFile()!);
+    let started = false, answered = false, probe: Call | undefined;
+    try {
+      core.exec('BEGIN IMMEDIATE');
+      const before = results().length;
+      writeFileSync(join(dir, 'memcore-door-plan.json'), JSON.stringify([{ route: FORGET, body: { words: ['teal gaskets'] } }]));
+      expect((await api('POST', `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: `Door turn ${++turn}.` })).status).toBe(202);
+      for (const until = Date.now() + 60000; !(started && answered) && Date.now() < until;) { started = phrases() > 0; answered = results().length > before; if (!(started && answered)) await new Promise(resolve => setTimeout(resolve, 50)); }
+      [probe] = await run(bot, [find('ochre gaskets')]);
+    } finally { if (core.isTransaction) core.exec('ROLLBACK'); core.close(); }
+    await stop();
+    // the earlier build's step 6 (the planted step): its call rows deleted although step 3 left "notes"
+    { const db = new DatabaseSync(mdb); try { db.prepare('DELETE FROM forget_owed WHERE bot_id=?').run(bot.id); } finally { db.close(); } }
+    await startWithSwitch(true); await stop();
+    const state = { saved: saved?.status, started, answered, probe: probe?.status, calls: calls(), live: live() };
+    const done = await installationRecoveryCommand(['memory-downgrade', '--data-dir', dir, '--to', '14']).then(result => (result as { operation?: string }).operation, (error: Error) => `refused: ${(error as Error & { code?: string }).code ?? error.message}`);
+    const text = exported();
+    expect({ state, done, exported: { forgotten: text.includes('teal gaskets'), kept: text.includes('ochre gaskets') } }, 'W-STEPBACK-NOTECHECK')
+      .toEqual({ state: { saved: 200, started: true, answered: true, probe: 200, calls: 0, live: 1 }, done: 'memory-step-back', exported: { forgotten: false, kept: true } });
+  } finally {
+    if (fixture.child.exitCode !== null || fixture.child.signalCode !== null) await startWithSwitch(true);
+    await api('DELETE', `/api/bots/${bot.id}`);
+  }
+}, 300000);
+
+// Astra pre-check r44 / OPUS :15041, QUESTION :15037: the start's finish (forget-one.ts finishOwedForgets) and the step back
+// (memcore/step-back.ts) cut at the phrase's last forget time. With the server's clock set back between a save and a words forget whose core
+// delete failed, the note saved BEFORE the forget carries a later time than the forget: the start skipped it, cleared the call row, and
+// memory-downgrade --to 14 exported it (MAIN-RULING :14950/:14984). Fixed: the forget time is no earlier than the newest note of the reach.
+// Entry: the shipped tool routes of a started server (memory_save with the server clock 120 s ahead, then memory_forget {words} on the real
+// clock with the core write lock held), SIGKILL, a real start, the recovery command. Base bde9e68170: after the start the note is live and the
+// step back exports it.
+it('W-FORGET-CLOCK-BACK a note saved while the clock ran ahead, then a words forget whose core delete failed: the next start deletes it and memory-downgrade --to 14 does not export it', async () => {
+  const spare = ((await api('GET', '/api/bots')).body.bots as Array<{ id: string; name: string }>).find(entry => entry.name.startsWith('Door fixture ') && entry.name !== 'Door fixture forget clock back');
+  if (spare) expect((await api('DELETE', `/api/bots/${spare.id}`)).status).toBeLessThan(300);
+  const bot = await make('Door fixture forget clock back', 'no-limits', 'memcoreseen');
+  const dir = fixture.info.dataDir, mdb = join(dir, 'messages.db'), ahead = join(dir, 'clock-ahead');
+  const coreFile = () => ['memcore.db', join('memcore', 'index.sqlite')].map(name => join(dir, name)).find(file => existsSync(file));
+  const read = <T>(file: string, query: (db: DatabaseSync) => T) => { const db = new DatabaseSync(file, { readOnly: true }); try { return query(db); } finally { db.close(); } };
+  const calls = () => read(mdb, db => db.prepare("SELECT 1 FROM sqlite_schema WHERE name='forget_owed'").get() ? Number((db.prepare('SELECT count(*) AS n FROM forget_owed WHERE bot_id=?').get(bot.id) as { n: number }).n) : 0);
+  const phrases = () => read(mdb, db => db.prepare("SELECT 1 FROM sqlite_schema WHERE name='forgotten_phrases'").get() ? Number((db.prepare('SELECT count(*) AS n FROM forgotten_phrases WHERE bot_id=?').get(bot.id) as { n: number }).n) : 0);
+  const live = () => coreFile() ? read(coreFile()!, db => Number((db.prepare("SELECT count(*) AS n FROM notes WHERE instr(text,'russet gaskets')>0 AND archived=0").get() as { n: number }).n)) : -1;
+  const noteAt = () => coreFile() ? read(coreFile()!, db => Number((db.prepare("SELECT max(at) AS at FROM notes WHERE instr(text,'russet gaskets')>0").get() as { at: number | null }).at ?? 0)) : 0;
+  const exported = () => { const file = join(dir, 'workspaces', bot.id, 'memory', 'from-1.0.25.md'); return existsSync(file) ? readFileSync(file, 'utf8') : ''; };
+  const stepBack = () => installationRecoveryCommand(['memory-downgrade', '--data-dir', dir, '--to', '14']).then(done => (done as { operation?: string }).operation, (error: Error) => `refused: ${(error as Error & { code?: string }).code ?? error.message}`);
+  const stop = async () => { const child = fixture.child, gone = new Promise(resolve => child.once('exit', resolve)); child.kill('SIGKILL'); await gone; };
+  try {
+    // the server's clock 120 s ahead for the saves, then set back to the real clock (the fixture's interval reads the file every 20 ms)
+    writeFileSync(ahead, '120000'); await new Promise(resolve => setTimeout(resolve, 300));
+    const [saved, other] = await run(bot, [save('The fixture keeps russet gaskets in the loft.', `${Date.now()}-door-clock-a`), save('The fixture keeps sepia gaskets in the cellar.', `${Date.now()}-door-clock-b`)]);
+    rmSync(ahead, { force: true }); await new Promise(resolve => setTimeout(resolve, 300));
+    const forgotReal = Date.now(), core = new DatabaseSync(coreFile()!);
+    let sent = 0, started = false, answered = false, probe: Call | undefined;
+    try {
+      core.exec('BEGIN IMMEDIATE');
+      const before = results().length;
+      writeFileSync(join(dir, 'memcore-door-plan.json'), JSON.stringify([{ route: FORGET, body: { words: ['russet gaskets'] } }]));
+      sent = (await api('POST', `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: `Door turn ${++turn}.` })).status;
+      for (const until = Date.now() + 60000; !(started && answered) && Date.now() < until;) { started = phrases() > 0; answered = results().length > before; if (!(started && answered)) await new Promise(resolve => setTimeout(resolve, 50)); }
+      [probe] = await run(bot, [find('sepia gaskets')]);
+    } finally { if (core.isTransaction) core.exec('ROLLBACK'); core.close(); }
+    // setup: the pre-forget note carries a time after the forget's real time; the failed core delete left it live with its call row
+    expect({ saved: saved?.status, other: other?.status, ahead: noteAt() > forgotReal + 60000, sent, started, answered, probe: probe?.status, calls: calls(), live: live() }, 'W-FORGET-CLOCK-BACK setup')
+      .toEqual({ saved: 200, other: 200, ahead: true, sent: 202, started: true, answered: true, probe: 200, calls: 1, live: 1 });
+    await stop();
+    await startWithSwitch(true);
+    const finished = { calls: calls(), live: live() };
+    await stop();
+    const done = await stepBack(), text = exported();
+    expect({ finished, done, exported: { forgotten: text.includes('russet gaskets'), kept: text.includes('sepia gaskets') } }, 'W-FORGET-CLOCK-BACK start, step back')
+      .toEqual({ finished: { calls: 0, live: 0 }, done: 'memory-step-back', exported: { forgotten: false, kept: true } });
+  } finally {
+    rmSync(ahead, { force: true });
+    if (fixture.child.exitCode !== null || fixture.child.signalCode !== null) await startWithSwitch(true);
+    await api('DELETE', `/api/bots/${bot.id}`);
+  }
+}, 300000);
+
+// Astra pre-check r45 (BLOCK on 372d90b9a2): a cut taken from the newest note's time stays in the future after one note was saved with the
+// clock ahead, so a note the owner saves with the forgotten words AFTER a forget that succeeded was held back by memory-downgrade --to 14 and
+// lost with the core file. Fixed: the cut is the core's note seq (no clock). The step back resets every cut once its core file is gone, as a
+// re-upgraded core numbers its notes from 1: the kept note is exported again by a second step back. Entry: the tool routes of a started
+// server (saves with the server clock 120 s ahead, a words forget on the real clock, a save after it), SIGKILL, the recovery command, a real
+// start (re-upgrade), the recovery command. Base ef3e0fb426 (cut = newest note time): the first step back holds the kept note back.
+it('W-FORGET-CLOCK-AHEAD-KEPT a note saved after a finished words forget, with an earlier note stamped ahead: memory-downgrade --to 14 exports it, and again after a re-upgrade', async () => {
+  const spare = ((await api('GET', '/api/bots')).body.bots as Array<{ id: string; name: string }>).find(entry => entry.name.startsWith('Door fixture ') && entry.name !== 'Door fixture forget clock kept');
+  if (spare) expect((await api('DELETE', `/api/bots/${spare.id}`)).status).toBeLessThan(300);
+  const bot = await make('Door fixture forget clock kept', 'no-limits', 'memcoreseen');
+  const dir = fixture.info.dataDir, mdb = join(dir, 'messages.db'), ahead = join(dir, 'clock-ahead');
+  const coreFile = () => ['memcore.db', join('memcore', 'index.sqlite')].map(name => join(dir, name)).find(file => existsSync(file));
+  const read = <T>(file: string, query: (db: DatabaseSync) => T) => { const db = new DatabaseSync(file, { readOnly: true }); try { return query(db); } finally { db.close(); } };
+  const calls = () => read(mdb, db => db.prepare("SELECT 1 FROM sqlite_schema WHERE name='forget_owed'").get() ? Number((db.prepare('SELECT count(*) AS n FROM forget_owed WHERE bot_id=?').get(bot.id) as { n: number }).n) : 0);
+  const phrases = () => read(mdb, db => db.prepare("SELECT 1 FROM sqlite_schema WHERE name='forgotten_phrases'").get() ? Number((db.prepare('SELECT count(*) AS n FROM forgotten_phrases WHERE bot_id=?').get(bot.id) as { n: number }).n) : 0);
+  const live = (words: string) => coreFile() ? read(coreFile()!, db => Number((db.prepare("SELECT count(*) AS n FROM notes WHERE instr(text,?)>0 AND archived=0 AND bot=?").get(words, bot.id) as { n: number }).n)) : -1;
+  const stamped = () => coreFile() ? read(coreFile()!, db => Number((db.prepare("SELECT max(at) AS at FROM notes WHERE bot=?").get(bot.id) as { at: number | null }).at ?? 0)) : 0;
+  const exported = () => { const file = join(dir, 'workspaces', bot.id, 'memory', 'from-1.0.25.md'); return existsSync(file) ? readFileSync(file, 'utf8') : ''; };
+  const stepBack = () => installationRecoveryCommand(['memory-downgrade', '--data-dir', dir, '--to', '14']).then(done => (done as { operation?: string }).operation, (error: Error) => `refused: ${(error as Error & { code?: string }).code ?? error.message}`);
+  const stop = async () => { const child = fixture.child, gone = new Promise(resolve => child.once('exit', resolve)); child.kill('SIGKILL'); await gone; };
+  const seen = (text: string) => ({ forgotten: text.includes('in the loft'), kept: text.includes('in the attic'), other: text.includes('sepia gaskets') });
+  try {
+    writeFileSync(ahead, '120000'); await new Promise(resolve => setTimeout(resolve, 300));
+    const [saved, other] = await run(bot, [save('The fixture keeps khaki gaskets in the loft.', `${Date.now()}-door-kept-a`), save('The fixture keeps sepia gaskets in the cellar.', `${Date.now()}-door-kept-b`)]);
+    rmSync(ahead, { force: true }); await new Promise(resolve => setTimeout(resolve, 300));
+    const forgotReal = Date.now(), before = results().length;
+    writeFileSync(join(dir, 'memcore-door-plan.json'), JSON.stringify([{ route: FORGET, body: { words: ['khaki gaskets'] } }]));
+    const sent = (await api('POST', `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: `Door turn ${++turn}.` })).status;
+    let started = false, answered = false;
+    for (const until = Date.now() + 60000; !(started && answered) && Date.now() < until;) { started = phrases() > 0; answered = results().length > before; if (!(started && answered)) await new Promise(resolve => setTimeout(resolve, 50)); }
+    // the forget is over once a second owner turn of the bot answers (forget-one.ts forgetGateWait); then the owner keeps the words again
+    const [probe] = await run(bot, [find('sepia gaskets')]);
+    const [again] = await run(bot, [save('Again: the fixture keeps khaki gaskets in the attic.', `${Date.now()}-door-kept-c`)]);
+    expect({ saved: saved?.status, other: other?.status, ahead: stamped() > forgotReal + 60000, sent, started, answered, probe: probe?.status, again: again?.status, calls: calls(), forgotten: live('in the loft'), kept: live('in the attic') }, 'W-FORGET-CLOCK-AHEAD-KEPT setup')
+      .toEqual({ saved: 200, other: 200, ahead: true, sent: 202, started: true, answered: true, probe: 200, again: 200, calls: 0, forgotten: 0, kept: 1 });
+    await stop();
+    const first = await stepBack(), one = seen(exported());
+    await startWithSwitch(true);
+    const back = live('in the attic');
+    await stop();
+    const second = await stepBack(), two = seen(exported());
+    expect({ first, one, back, second, two }, 'W-FORGET-CLOCK-AHEAD-KEPT step back, re-upgrade, step back')
+      .toEqual({ first: 'memory-step-back', one: { forgotten: false, kept: true, other: true }, back: 1, second: 'memory-step-back', two: { forgotten: false, kept: true, other: true } });
+  } finally {
+    rmSync(ahead, { force: true });
+    if (fixture.child.exitCode !== null || fixture.child.signalCode !== null) await startWithSwitch(true);
+    await api('DELETE', `/api/bots/${bot.id}`);
+  }
+}, 300000);
+
+// Astra :15076 / Fable :15077 (r45 tip 7f3234b624): the step back reset the words-forget cuts in messages.db only AFTER it removed the core
+// file. A reset write that fails there (messages.db busy past its 5 s wait, a full disk; a crash at the same point leaves the same state) left the old cuts with
+// the core gone, a re-run returned early (no core file), and the re-upgraded core numbers its notes from 1: the note the owner kept after a
+// finished forget got a seq under the old cut and the next memory-downgrade --to 14 held it back and removed the only copy. Fixed: the cuts go
+// back to 0 in the bring-over that makes each new core file (re-upgrade.ts resetForgetCuts), before its state row commits; the step back no
+// longer writes them. Entry: the tool routes of a started server (saves, a words forget, a save after it), SIGKILL, the recovery command while
+// every write to forgotten_phrases fails (a trigger the fixture adds and drops: only that one write fails, as the finding names; a lock on
+// messages.db would also stop the step back's own earlier write of the excluded chats, which other rows of this file leave flagged), the recovery
+// command again, a real start (re-upgrade), the recovery command. Base 7f3234b624: the second export lacks the kept note.
+it('W-STEPBACK-RESET-CRASH a step back whose messages.db is locked once its core file is gone: the note kept after a finished forget survives the re-upgrade and the next memory-downgrade --to 14', async () => {
+  const spare = ((await api('GET', '/api/bots')).body.bots as Array<{ id: string; name: string }>).find(entry => entry.name.startsWith('Door fixture ') && entry.name !== 'Door fixture forget reset crash');
+  if (spare) expect((await api('DELETE', `/api/bots/${spare.id}`)).status).toBeLessThan(300);
+  const bot = await make('Door fixture forget reset crash', 'no-limits', 'memcoreseen');
+  const dir = fixture.info.dataDir, mdb = join(dir, 'messages.db');
+  const coreFile = () => ['memcore.db', join('memcore', 'index.sqlite')].map(name => join(dir, name)).find(file => existsSync(file));
+  const read = <T>(file: string, query: (db: DatabaseSync) => T) => { const db = new DatabaseSync(file, { readOnly: true }); try { return query(db); } finally { db.close(); } };
+  const calls = () => read(mdb, db => db.prepare("SELECT 1 FROM sqlite_schema WHERE name='forget_owed'").get() ? Number((db.prepare('SELECT count(*) AS n FROM forget_owed WHERE bot_id=?').get(bot.id) as { n: number }).n) : 0);
+  const phrases = () => read(mdb, db => db.prepare("SELECT 1 FROM sqlite_schema WHERE name='forgotten_phrases'").get() ? Number((db.prepare('SELECT count(*) AS n FROM forgotten_phrases WHERE bot_id=?').get(bot.id) as { n: number }).n) : 0);
+  const live = (words: string) => coreFile() ? read(coreFile()!, db => Number((db.prepare("SELECT count(*) AS n FROM notes WHERE instr(text,?)>0 AND archived=0 AND bot=?").get(words, bot.id) as { n: number }).n)) : -1;
+  const exported = () => { const file = join(dir, 'workspaces', bot.id, 'memory', 'from-1.0.25.md'); return existsSync(file) ? readFileSync(file, 'utf8') : ''; };
+  const stepBack = () => installationRecoveryCommand(['memory-downgrade', '--data-dir', dir, '--to', '14']).then(done => (done as { operation?: string }).operation, (error: Error) => `refused: ${(error as Error & { code?: string }).code ?? error.message}`);
+  const stop = async () => { const child = fixture.child, gone = new Promise(resolve => child.once('exit', resolve)); child.kill('SIGKILL'); await gone; };
+  const seen = (text: string) => ({ forgotten: text.includes('in the loft'), kept: text.includes('in the attic'), other: text.includes('sepia gaskets') });
+  try {
+    const [saved, other] = await run(bot, [save('The fixture keeps umber gaskets in the loft.', `${Date.now()}-door-reset-a`), save('The fixture keeps sepia gaskets in the cellar.', `${Date.now()}-door-reset-b`)]);
+    const before = results().length;
+    writeFileSync(join(dir, 'memcore-door-plan.json'), JSON.stringify([{ route: FORGET, body: { words: ['umber gaskets'] } }]));
+    const sent = (await api('POST', `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: `Door turn ${++turn}.` })).status;
+    let started = false, answered = false;
+    for (const until = Date.now() + 60000; !(started && answered) && Date.now() < until;) { started = phrases() > 0; answered = results().length > before; if (!(started && answered)) await new Promise(resolve => setTimeout(resolve, 50)); }
+    // the forget is over once a second owner turn of the bot answers (forget-one.ts forgetGateWait); then the owner keeps the words again
+    const [probe] = await run(bot, [find('sepia gaskets')]);
+    const [again] = await run(bot, [save('Again: the fixture keeps umber gaskets in the attic.', `${Date.now()}-door-reset-c`)]);
+    await stop();
+    // every write to forgotten_phrases fails for the whole first step back; then that fault is gone
+    const plant = (sql: string) => { const db = new DatabaseSync(mdb); try { db.exec('PRAGMA busy_timeout=20000'); db.exec(sql); } finally { db.close(); } };
+    let first = '';
+    plant("CREATE TRIGGER fixture_phrases_write_fails BEFORE UPDATE ON forgotten_phrases BEGIN SELECT RAISE(ABORT, 'fixture: this write fails'); END");
+    try { first = String(await stepBack()); } finally { plant('DROP TRIGGER IF EXISTS fixture_phrases_write_fails'); }
+    const gone = coreFile() === undefined, one = seen(exported());
+    console.log('W-STEPBACK-RESET-CRASH first step back', first, 'core removed', gone);
+    // setup: the finished forget, the kept note, and a first step back that removed the core file and wrote the kept note to the notebook
+    expect({ saved: saved?.status, other: other?.status, sent, started, answered, probe: probe?.status, again: again?.status, calls: calls(), gone, one }, `W-STEPBACK-RESET-CRASH setup (first: ${first})`)
+      .toEqual({ saved: 200, other: 200, sent: 202, started: true, answered: true, probe: 200, again: 200, calls: 0, gone: true, one: { forgotten: false, kept: true, other: true } });
+    const retry = await stepBack();
+    await startWithSwitch(true);
+    const back = live('in the attic');
+    await stop();
+    const second = await stepBack(), two = seen(exported());
+    expect({ retry, back, second, two }, 'W-STEPBACK-RESET-CRASH re-run, re-upgrade, step back')
+      .toEqual({ retry: 'memory-step-back', back: 1, second: 'memory-step-back', two: { forgotten: false, kept: true, other: true } });
+  } finally {
+    if (fixture.child.exitCode !== null || fixture.child.signalCode !== null) await startWithSwitch(true);
+    await api('DELETE', `/api/bots/${bot.id}`);
+  }
+}, 300000);
+
+// q1026-memint r46 class sweep (SITES.md: every way a core file numbers its notes from 1 while the words-forget cuts stay): a damaged core file
+// whose 1.0.24 purge is owed is rebuilt with its purge and bring-over state rows (memcore/index.ts), so the bring-over, which resets the cuts,
+// does not run again, and the rebuilt file numbered its notes from 1. A note the owner keeps after a finished forget then had a seq under the
+// old cut and memory-downgrade --to 14 held it back and removed the only copy. Fixed: the rebuild carries the notes' last seq too. Entry: the
+// tool routes of a started server (saves, a words forget), SIGKILL, the held table's root page broken on disk (the fixture's start plants a note in notes), a real start (the rebuild),
+// a save through the tool route, SIGKILL, the recovery command. Base 0b13542669: the export lacks the kept note.
+it('W-REBUILD-CUT a damaged core file rebuilt after a words forget: the note kept after it is exported by memory-downgrade --to 14', async () => {
+  const spare = ((await api('GET', '/api/bots')).body.bots as Array<{ id: string; name: string }>).find(entry => entry.name.startsWith('Door fixture ') && entry.name !== 'Door fixture forget rebuild cut');
+  if (spare) expect((await api('DELETE', `/api/bots/${spare.id}`)).status).toBeLessThan(300);
+  const bot = await make('Door fixture forget rebuild cut', 'no-limits', 'memcoreseen');
+  const dir = fixture.info.dataDir, mdb = join(dir, 'messages.db');
+  const read = <T>(file: string, query: (db: DatabaseSync) => T) => { const db = new DatabaseSync(file, { readOnly: true }); try { return query(db); } finally { db.close(); } };
+  const calls = () => read(mdb, db => db.prepare("SELECT 1 FROM sqlite_schema WHERE name='forget_owed'").get() ? Number((db.prepare('SELECT count(*) AS n FROM forget_owed WHERE bot_id=?').get(bot.id) as { n: number }).n) : 0);
+  const cut = () => read(mdb, db => db.prepare("SELECT 1 FROM sqlite_schema WHERE name='forgotten_phrases'").get() ? Number((db.prepare('SELECT max(created_at) AS cut FROM forgotten_phrases WHERE bot_id=?').get(bot.id) as { cut: number | null }).cut ?? 0) : 0);
+  const live = (words: string) => existsSync(corePath()) ? read(corePath(), db => Number((db.prepare("SELECT count(*) AS n FROM notes WHERE instr(text,?)>0 AND archived=0 AND bot=?").get(words, bot.id) as { n: number }).n)) : -1;
+  const exported = () => { const file = join(dir, 'workspaces', bot.id, 'memory', 'from-1.0.25.md'); return existsSync(file) ? readFileSync(file, 'utf8') : ''; };
+  const stepBack = () => installationRecoveryCommand(['memory-downgrade', '--data-dir', dir, '--to', '14']).then(done => (done as { operation?: string }).operation, (error: Error) => `refused: ${(error as Error & { code?: string }).code ?? error.message}`);
+  const stop = async () => { const child = fixture.child, gone = new Promise(resolve => child.once('exit', resolve)); child.kill('SIGKILL'); await gone; };
+  try {
+    const [saved, other] = await run(bot, [save('The fixture keeps ochre gaskets in the loft.', `${Date.now()}-door-rebuild-a`), save('The fixture keeps sepia gaskets in the cellar.', `${Date.now()}-door-rebuild-b`)]);
+    const before = results().length;
+    writeFileSync(join(dir, 'memcore-door-plan.json'), JSON.stringify([{ route: FORGET, body: { words: ['ochre gaskets'] } }]));
+    const sent = (await api('POST', `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: `Door turn ${++turn}.` })).status;
+    let started = false, answered = false;
+    for (const until = Date.now() + 60000; !(started && answered) && Date.now() < until;) { started = cut() > 0; answered = results().length > before; if (!(started && answered)) await new Promise(resolve => setTimeout(resolve, 50)); }
+    const [probe] = await run(bot, [find('sepia gaskets')]);
+    await stop();
+    // the purge of the 1.0.24 copy this forget made owed is still owed (the next start runs it); the held table's root page is broken on disk
+    let owed = false, page = 0, size = 0;
+    { const db = new DatabaseSync(corePath());
+      try { db.exec('PRAGMA busy_timeout=20000'); db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get();
+        owed = Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='legacy_purge_owed'").get() && db.prepare('SELECT 1 FROM legacy_purge_owed').get());
+        size = Number((db.prepare('PRAGMA page_size').get() as { page_size: number }).page_size);
+        page = Number((db.prepare("SELECT rootpage FROM sqlite_schema WHERE name='held'").get() as { rootpage: number }).rootpage); } finally { db.close(); } }
+    const fd = openSync(corePath(), 'r+'); try { writeSync(fd, Buffer.from([0]), 0, 1, (page - 1) * size); } finally { closeSync(fd); }
+    const asideBefore = setAside();
+    const start = await startWithSwitch(true).then(() => 'started', (error: unknown) => {
+      const log = (() => { try { return readFileSync(String(error).match(/see (\S+)/)?.[1] ?? '', 'utf8'); } catch { return ''; } })();
+      const at = log.indexOf('malformed'); return `failed: ${(at >= 0 ? log.slice(Math.max(0, at - 300), at + 1500) : log.slice(-1500)).replace(/\s+/g, ' ')}`;
+    });
+    const aside = setAside() - asideBefore;
+    console.log('W-REBUILD-CUT start after the damage', start, 'set aside', aside);
+    const [again] = start === 'started' ? await run(bot, [save('Again: the fixture keeps ochre gaskets in the attic.', `${Date.now()}-door-rebuild-c`)]) : [undefined];
+    // setup: a finished forget with its cut, the owed purge, a rebuild at the start, and the note the owner kept after it
+    expect({ saved: saved?.status, other: other?.status, sent, started, answered, probe: probe?.status, calls: calls(), owed, broken: page > 1, start, aside, again: again?.status, kept: live('in the attic') }, 'W-REBUILD-CUT setup')
+      .toEqual({ saved: 200, other: 200, sent: 202, started: true, answered: true, probe: 200, calls: 0, owed: true, broken: true, start: 'started', aside: 1, again: 200, kept: 1 });
+    await stop();
+    const done = await stepBack(), text = exported();
+    expect({ done, kept: text.includes('in the attic'), forgotten: text.includes('in the loft') }, 'W-REBUILD-CUT step back after the rebuild')
+      .toEqual({ done: 'memory-step-back', kept: true, forgotten: false });
+  } finally {
+    // a start the damaged file stopped: the damaged file (a fixture) goes, so the shared server ends running
+    if (fixture.child.exitCode !== null || fixture.child.signalCode !== null) await startWithSwitch(true).catch(async () => { for (const name of ['', '-wal', '-shm']) rmSync(corePath() + name, { force: true }); await startWithSwitch(true); });
+    await api('DELETE', `/api/bots/${bot.id}`);
+  }
+}, 300000);
+
+// DESIGN-MEMINT-SWITCHOFF-1026 rev 2a R1 (MAIN-RULING :15218 on ASTRA :15225 forget-one.ts:231, built per MAIN-RULING :15242; replaces
+// W-SWITCHOFF-FINISH): a start with the switch off beside a core file let the old layer save into the 1.0.24 copy, whose bring-over was done,
+// and the next owed purge destroyed those saves (and the copy still served the forgotten words while off). R1: that start is refused with
+// MEMORY_CORE_NEEDS_SWITCH before any turn (memory/routes.ts memcoreOpenAtStart, index.ts) and changes nothing in memory: the core file's
+// bytes, the 1.0.24 copy's rows, the forget's call rows and the bot's notebooks. The legal way off is the step back, then the switch-off start
+// (no core file: admitted, G1), whose saves the next switch-on start brings over into a NEW core. Fixture: a step back (no core file), the
+// 1.0.24 copy holding N=10 records of the bot and one with the words, a switch-on start that brings them over (asserted as setup).
+// Entry: real starts of the built server (fixture.restart), the shipped memory tools of an owner turn, the recovery command.
+const offRead = <T>(file: string, query: (db: DatabaseSync) => T) => { const db = new DatabaseSync(file, { readOnly: true }); try { return query(db); } finally { db.close(); } };
+const offDir = () => fixture.info.dataDir, offMdb = () => join(offDir(), 'messages.db');
+const offOwed = () => offRead(offMdb(), db => db.prepare("SELECT 1 FROM sqlite_schema WHERE name='forget_owed'").get() ? Number((db.prepare('SELECT count(*) AS n FROM forget_owed').get() as { n: number }).n) : 0);
+const offLive = (words: string) => existsSync(corePath()) ? offRead(corePath(), db => Number((db.prepare('SELECT count(*) AS n FROM notes WHERE instr(text,?)>0 AND archived=0').get(words) as { n: number }).n)) : -1;
+const offStepBack = () => installationRecoveryCommand(['memory-downgrade', '--data-dir', offDir(), '--to', '14']).then(done => (done as { operation?: string }).operation, (error: Error) => `refused: ${(error as Error & { code?: string }).code ?? error.message}`);
+const offStop = async () => { const child = fixture.child; if (child.exitCode !== null || child.signalCode !== null) return; const gone = new Promise(resolve => child.once('exit', resolve)); child.kill('SIGKILL'); await gone; };
+const offExported = (botId: string) => { const file = join(offDir(), 'workspaces', botId, 'memory', 'from-1.0.25.md'); return existsSync(file) ? readFileSync(file, 'utf8') : ''; };
+/** What R1 promises a refused start leaves alone, read with the server stopped. */
+const offState = (botId: string) => {
+  const hash = (text: string) => createHash('sha256').update(text).digest('hex').slice(0, 16), nb = join(offDir(), 'workspaces', botId, 'memory');
+  const core = ['memcore.db', 'memcore.db-wal'].map(name => join(offDir(), name)).filter(file => existsSync(file)).map(file => readFileSync(file).toString('latin1')).join('|');
+  const notebooks = existsSync(nb) ? readdirSync(nb, { withFileTypes: true }).filter(entry => entry.isFile()).map(entry => entry.name).sort().map(name => `${name}:${readFileSync(join(nb, name), 'latin1')}`).join('|') : '';
+  return { core: hash(core), copy: hash(JSON.stringify(offRead(offMdb(), db => db.prepare('SELECT id,version,state,text FROM memory_records ORDER BY id,version').all()))),
+    owed: JSON.stringify(offRead(offMdb(), db => db.prepare("SELECT 1 FROM sqlite_schema WHERE name='forget_owed'").get() ? db.prepare('SELECT * FROM forget_owed ORDER BY 1,2').all() : [])), notebooks: hash(notebooks) };
+};
+/** A start with the switch off: 'admitted' (serving) or the code it stopped with (its own log). */
+const offStart = async (): Promise<string> => {
+  writeFileSync(join(offDir(), 'memcore-switch-off'), '1');
+  try { await fixture.restart(); } catch { return /MEMORY_CORE_NEEDS_SWITCH/.test(readFileSync(fixture.info.logPath, 'utf8')) ? 'MEMORY_CORE_NEEDS_SWITCH' : 'stopped other'; }
+  headers = { 'x-murage-surface': 'desktop', 'x-murage-surface-secret': ((await (await fetch(fixture.info.url + '/api/desktop-secret')).json()) as { secret: string }).secret };
+  return 'admitted';
+};
+/** The bot, a step back (no core file), the copy with N records (10, or 1000 for the W-OFF1 N=1000 row) and one holding the words, a switch-on start bringing them over. */
+async function offFixture(word: string, words: string, n = 10): Promise<{ bot: Bot; setup: unknown }> {
+  const spare = ((await api('GET', '/api/bots')).body.bots as Array<{ id: string; name: string }>).find(entry => entry.name.startsWith('Door fixture ') && !entry.name.startsWith('Door fixture off'));
+  if (spare) expect((await api('DELETE', `/api/bots/${spare.id}`)).status).toBeLessThan(300);
+  const bot = await make(`Door fixture off ${word}`, 'no-limits', 'memcoreseen');
+  await offStop();
+  const back = await offStepBack();
+  const db = new DatabaseSync(offMdb());
+  try { const now = Date.now(), scope = `door-off-${word}`;
+    db.prepare("INSERT OR IGNORE INTO memory_scopes(id,kind,owner_key,audience,revision) VALUES(?,'bot',?,'[]',0)").run(scope, bot.id);
+    const add = db.prepare("INSERT INTO memory_records(id,version,scope_id,kind,text,assertion,state,owner_pinned,valid_from,valid_to,supersedes_id,created_at) VALUES(?,1,?,'fact',?,'owner-statement','active',0,?,NULL,NULL,?)");
+    db.exec('BEGIN'); for (let i = 0; i < n; i++) add.run(`${scope}-${i}`, scope, `The fixture keeps ${word} item ${i} in the shed.`, now, now);
+    add.run(`${scope}-w`, scope, `The fixture keeps ${words} in the loft.`, now, now); db.exec('COMMIT'); } finally { if (db.isTransaction) db.exec('ROLLBACK'); db.close(); }
+  await startWithSwitch(true);
+  return { bot, setup: { back, items: offLive(`${word} item`), words: offLive(words) } };
+}
+const OFF_SETUP = { back: 'memory-step-back', items: 10, words: 1 };
+/** The words forget of an owner turn (memory_forget {words}) killed after its call row, before its core delete (a second connection holds
+ *  the core file's write lock, as W-STEPBACK-OWED), the server stopped with the row kept. */
+async function offKilledForget(bot: Bot, words: string) {
+  const core = new DatabaseSync(corePath()), reader = new DatabaseSync(offMdb());
+  let sent = 0, milestone = false;
+  try {
+    core.exec('BEGIN IMMEDIATE');
+    reader.exec('BEGIN'); reader.prepare('SELECT count(*) AS n FROM sqlite_schema').get();
+    writeFileSync(join(offDir(), 'memcore-door-plan.json'), JSON.stringify([{ route: FORGET, body: { words: [words] } }]));
+    sent = (await api('POST', `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: `Door turn ${++turn}.` })).status;
+    for (const until = Date.now() + 15000; !milestone && Date.now() < until;) { milestone = offOwed() > 0; if (!milestone) await new Promise(resolve => setTimeout(resolve, 10)); }
+    await offStop();
+  } finally { if (core.isTransaction) core.exec('ROLLBACK'); core.close(); if (reader.isTransaction) reader.exec('ROLLBACK'); reader.close(); }
+  return { sent, milestone, owed: offOwed() > 0, live: offLive(words) };
+}
+/** The legal way off and back on: the step back (its export keeps the items, not the words), a switch-off start with no core file (G1: it
+ *  serves, and the owner's memory_save there is an active record of the old layer), then a switch-on start: that save is a live note of the new core. */
+async function offLegalPath(bot: Bot, word: string, words: string) {
+  const back = await offStepBack(), text = offExported(bot.id);
+  const start = await offStart();
+  // the old layer's memory_save (switch off: no call time; its evidence quotes the owner's own line of this turn)
+  const line = `The ${word} lanterns are on the porch.`;
+  const saved = start === 'admitted' ? (await run(bot, [{ route: SAVE, body: { text: `The fixture keeps ${word} lanterns on the porch.`, evidence: [{ quote: line }], idempotencyKey: `off-${word}-r` } }], undefined, line))[0]?.status : 0;
+  const state = offRead(offMdb(), db => (db.prepare('SELECT state FROM memory_records WHERE instr(text,?)>0 ORDER BY created_at DESC').get(`${word} lanterns`) as { state?: string } | undefined)?.state ?? null);
+  await startWithSwitch(true);
+  const next = await turnOf(bot, [find(`${word} lanterns`)]); // the owner's next turn on the new core: its memory_search answers
+  // (no search hit or prompt line is asserted: the bring-over writes no lexical row, memcore/legacy-v14.ts:74-82, and an unpinned note is not rendered)
+  const found = { search: next.calls[0]?.status, core: offLive(`The fixture keeps ${word} lanterns on the porch.`) };
+  return { exit: { back, items: text.includes(`${word} item 9`), forgotten: text.includes(words) }, g1: { start, saved, state }, on: { found, live: offLive(words), copy: oldRows(words) } };
+}
+const OFF_EXIT = { back: 'memory-step-back', items: true, forgotten: false }, OFF_G1 = { start: 'admitted', saved: 200, state: 'active' }, OFF_ON = { found: { search: 200, core: 1 }, live: 0, copy: 0 };
+const offRestore = async (bot: Bot | undefined) => {
+  // always a switch-on start: a row that failed while a switch-off server was serving (the base) leaves no switch-off server or owed forget
+  // to the next row's fixture
+  await startWithSwitch(true).catch(async () => { for (const name of ['', '-wal', '-shm']) rmSync(corePath() + name, { force: true }); await startWithSwitch(true); });
+  if (bot) await api('DELETE', `/api/bots/${bot.id}`);
+};
+
+for (const n of [10, 1000]) it(`W-OFF1 (N=${n}) a plain switch-off start beside an intact core file is refused (MEMORY_CORE_NEEDS_SWITCH) and changes nothing in memory; G2 the switch-on start serves`, async () => {
+  let bot: Bot | undefined;
+  try {
+    const word = n === 10 ? 'cobalt' : 'cerulean', made = await offFixture(word, `${word} spindles`, n); bot = made.bot;
+    expect(made.setup, `W-OFF1 setup N=${n}`).toEqual({ ...OFF_SETUP, items: n });
+    // W-OFF1: a plain restart with the switch off, intact core
+    await offStop();
+    const before1 = offState(bot.id), start1 = await offStart(), after1 = offState(bot.id);
+    expect({ start: start1, same: after1 }, `W-OFF1 switch-off start, intact core, N=${n}`).toEqual({ start: 'MEMORY_CORE_NEEDS_SWITCH', same: before1 });
+    // G2: switch on, core present: starts and serves
+    await startWithSwitch(true);
+    const g2 = (await run(bot, [find(`${word} spindles`)]))[0];
+    // a guard: it starts and its memory_search answers; the brought-over note is live in the core (no search hit: see offLegalPath)
+    expect({ search: g2?.status, live: offLive(`${word} spindles`) }, 'G2 switch-on start with the core').toEqual({ search: 200, live: 1 });
+  } finally { await offRestore(bot); }
+}, 600000);
+
+it('W-OFF2 a switch-off start after a door forget is refused (MEMORY_CORE_NEEDS_SWITCH) and changes nothing in memory; the step back then a switch-off start keeps the owner\'s save, which the next switch-on start holds as a live note of the new core, and the words are in no store', async () => {
+  let bot: Bot | undefined;
+  try {
+    const made = await offFixture('indigo', 'indigo spindles'); bot = made.bot;
+    expect(made.setup, 'W-OFF2 fixture').toEqual(OFF_SETUP);
+    // a door forget with the switch on (marks the copy's purge owed), then a switch-off start
+    writeFileSync(join(offDir(), 'memcore-door-plan.json'), JSON.stringify([{ route: FORGET, body: { words: ['indigo spindles'] } }]));
+    const sent = (await api('POST', `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: `Door turn ${++turn}.` })).status;
+    for (const until = Date.now() + 30000; offLive('indigo spindles') !== 0 && Date.now() < until;) await new Promise(resolve => setTimeout(resolve, 100));
+    await offStop();
+    expect({ sent, live: offLive('indigo spindles'), owed: offOwed() }, 'W-OFF2 setup: the door forget finished').toEqual({ sent: 202, live: 0, owed: 0 });
+    const before2 = offState(bot.id), start2 = await offStart(), after2 = offState(bot.id);
+    expect({ start: start2, same: after2 }, 'W-OFF2 switch-off start after a door forget').toEqual({ start: 'MEMORY_CORE_NEEDS_SWITCH', same: before2 });
+    const legal = await offLegalPath(bot, 'indigo', 'indigo spindles');
+    expect(legal.g1, 'G1 switch-off start with no core file serves and keeps the save').toEqual(OFF_G1);
+    expect({ exit: legal.exit, on: legal.on }, 'W-OFF2 legal path: step back, switch-off save, switch-on start').toEqual({ exit: OFF_EXIT, on: OFF_ON });
+  } finally { await offRestore(bot); }
+}, 600000);
+
+it('W-OFF3 a switch-off start after a words forget killed before its core delete is refused and changes nothing (call row kept, no purge mark, notebook untouched); the switch-on start finishes it and the legal path keeps the save', async () => {
+  let bot: Bot | undefined;
+  try {
+    const made = await offFixture('sienna', 'sienna rivets'); bot = made.bot;
+    expect(made.setup, 'W-OFF3 fixture').toEqual(OFF_SETUP);
+    const crashed = await offKilledForget(bot, 'sienna rivets');
+    // the bot's notebook holds the words too (a line the owner kept there): a finish that ran with the switch off would rewrite it
+    const nb = join(offDir(), 'workspaces', bot.id, 'memory'); mkdirSync(nb, { recursive: true }); writeFileSync(join(nb, 'owner-lines.md'), '- The sienna rivets stay in the van.\n');
+    expect(crashed, 'W-OFF3 setup: forget killed with its call row').toEqual({ sent: 202, milestone: true, owed: true, live: 1 });
+    const before = offState(bot.id), start = await offStart(), after = offState(bot.id);
+    expect({ start, same: after }, 'W-OFF3 switch-off start: debt kept, no mark').toEqual({ start: 'MEMORY_CORE_NEEDS_SWITCH', same: before });
+    await startWithSwitch(true);
+    const finished = { owed: offOwed(), live: offLive('sienna rivets') };
+    await offStop();
+    const legal = await offLegalPath(bot, 'sienna', 'sienna rivets');
+    expect({ finished, g1: legal.g1, exit: legal.exit, on: legal.on }, 'W-OFF3 switch-on finish, then the legal path').toEqual({ finished: { owed: 0, live: 0 }, g1: OFF_G1, exit: OFF_EXIT, on: OFF_ON });
+  } finally { await offRestore(bot); }
+}, 600000);
+
+for (const shape of ['no-bring-over', 'damaged'] as const) it(`W-OFF4 (${shape}) a switch-off start beside a core with no bring-over row, or beside a recoverably damaged core, with a forget owed, is refused, sets nothing aside and keeps the debt; the switch-on start then finishes and the words are in no store or export`, async () => {
+  const word = shape === 'damaged' ? 'viridian' : 'carmine', words = `${word} gaskets`;
+  let bot: Bot | undefined;
+  try {
+    const made = await offFixture(word, words); bot = made.bot;
+    const crashed = await offKilledForget(bot, words);
+    if (shape === 'no-bring-over') { const db = new DatabaseSync(corePath()); try { db.exec('PRAGMA busy_timeout=20000'); db.exec('DELETE FROM legacy_bring_over'); } finally { db.close(); } }
+    else {
+      let page = 0, size = 0;
+      { const db = new DatabaseSync(corePath());
+        try { db.exec('PRAGMA busy_timeout=20000'); db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get();
+          size = Number((db.prepare('PRAGMA page_size').get() as { page_size: number }).page_size);
+          page = Number((db.prepare("SELECT rootpage FROM sqlite_schema WHERE name='held'").get() as { rootpage: number }).rootpage); } finally { db.close(); } }
+      const fd = openSync(corePath(), 'r+'); try { writeSync(fd, Buffer.from([0]), 0, 1, (page - 1) * size); } finally { closeSync(fd); }
+    }
+    expect({ setup: made.setup, crashed }, `W-OFF4 setup ${shape}`).toEqual({ setup: OFF_SETUP, crashed: { sent: 202, milestone: true, owed: true, live: 1 } });
+    const aside = setAside(), before = offState(bot.id), start = await offStart(), after = offState(bot.id);
+    expect({ start, aside: setAside() - aside, same: after }, `W-OFF4 switch-off start ${shape}`).toEqual({ start: 'MEMORY_CORE_NEEDS_SWITCH', aside: 0, same: before });
+    await startWithSwitch(true); await offStop();
+    // the words gone after the switch-on start: in the core, and in the step back's export (the first finish can leave the copy's purge owed: 2a)
+    const live = offLive(words), first = await offStepBack();
+    let second: string | null = null;
+    if (first !== 'memory-step-back') { await startWithSwitch(true); await offStop(); second = (await offStepBack()) ?? null; }
+    const text = offExported(bot.id);
+    const row = { live, done: [first, second].includes('memory-step-back'), items: text.includes(`${word} item 9`), forgotten: text.includes(words), copy: oldRows(words) };
+    await startWithSwitch(true);
+    expect(row, `W-OFF4 words gone after the switch-on start ${shape}`).toEqual({ live: 0, done: true, items: true, forgotten: false, copy: 0 });
+  } finally { await offRestore(bot); }
+}, 900000);
+
+// W-OFF5 (design rev 2a): a step back that died before it removed the core file leaves its step_back_begun mark (memcore/step-back.ts) and a
+// half-written hand-over. Here it fails for real in the recovery command: a folder (holding a file) sits where the bot's export file goes, so
+// the export's rename throws after the mark and the recorded lines, with the core file kept (setup asserted). A switch-off start beside it is
+// refused and leaves the notebooks as they are; with that folder gone, the step back run again succeeds.
+it('W-OFF5 a switch-off start after a step back that died before removing the core file (step_back_begun) is refused and leaves the notebooks untouched; the step back run again succeeds', async () => {
+  let bot: Bot | undefined;
+  const nb = () => join(offDir(), 'workspaces', bot!.id, 'memory');
+  try {
+    const made = await offFixture('saffron', 'saffron hinges'); bot = made.bot;
+    // a note the owner saved on the core (the brought-over ones stay in the unpurged 1.0.24 copy, so the step back exports only this one)
+    const [kept] = await run(bot, [save('The fixture keeps saffron pulleys on the hook.', `${Date.now()}-door-off5`)]);
+    await offStop();
+    const blocker = join(nb(), 'from-1.0.25.md');
+    mkdirSync(blocker, { recursive: true }); writeFileSync(join(blocker, 'keep'), '1'); writeFileSync(join(nb(), 'owner-lines.md'), '- The saffron hinges stay in the van.\n');
+    const died = await offStepBack();
+    rmSync(blocker, { recursive: true, force: true });
+    const begun = existsSync(corePath()) ? offRead(corePath(), db => Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='step_back_begun'").get())) : false;
+    expect({ setup: made.setup, kept: kept?.status, died: /^refused: /.test(died ?? ''), core: existsSync(corePath()), begun }, 'W-OFF5 setup: the step back died with the core file kept')
+      .toEqual({ setup: OFF_SETUP, kept: 200, died: true, core: true, begun: true });
+    const before = offState(bot.id), start = await offStart(), after = offState(bot.id);
+    expect({ start, same: after }, 'W-OFF5 switch-off start after a died step back').toEqual({ start: 'MEMORY_CORE_NEEDS_SWITCH', same: before });
+    const again = await offStepBack(), text = offExported(bot.id);
+    expect({ again, core: existsSync(corePath()), kept: text.includes('saffron pulleys on the hook') }, 'W-OFF5 the step back run again').toEqual({ again: 'memory-step-back', core: false, kept: true });
+  } finally { await offRestore(bot); }
+}, 600000);
+
+// W-OFF6 (design rev 2a): a backup holding the core file, restored over the folder, reviewed and activated by the recovery command (the order of
+// memcore-backup-restore-1026-api.test.ts W14), then a start with the switch off: refused like any other folder holding the core file.
+it('W-OFF6 a switch-off start of a restored, reviewed and activated backup that holds the core file is refused (MEMORY_CORE_NEEDS_SWITCH) and changes nothing in memory', async () => {
+  let bot: Bot | undefined;
+  const archive = join(offDir(), '..', `door-off6-${process.pid}.zip`);
+  try {
+    const made = await offFixture('umber', 'umber hinges'); bot = made.bot;
+    await offStop();
+    // the test launcher's own start files sit in the data folder; a backup leaves out a name Murage does not know, so they are put back
+    const launcher = readdirSync(offDir()).filter(name => name.startsWith('.verification-instrumentation')).map(name => [name, readFileSync(join(offDir(), name))] as const);
+    const { sha256 } = await installationRecoveryCommand(['backup', '--data-dir', offDir(), '--output', archive]) as { sha256: string };
+    for (const name of ['', '-wal', '-shm']) rmSync(corePath() + name, { force: true }); // gone from the folder: only the restore brings it back
+    await installationRecoveryCommand(['restore', '--data-dir', offDir(), '--archive', archive, '--sha256', sha256]);
+    const review = await installationRecoveryCommand(['review', '--data-dir', offDir()]) as { reviewHash: string };
+    const activated = await installationRecoveryCommand(['activate', '--data-dir', offDir(), '--review-hash', review.reviewHash, '--acknowledge-notice', 'yes']).then(() => true);
+    for (const [name, bytes] of launcher) writeFileSync(join(offDir(), name), bytes);
+    expect({ setup: made.setup, activated, items: offLive('umber item'), words: offLive('umber hinges') }, 'W-OFF6 setup: the restored backup holds the core file')
+      .toEqual({ setup: OFF_SETUP, activated: true, items: 10, words: 1 });
+    const before = offState(bot.id), start = await offStart(), after = offState(bot.id);
+    expect({ start, same: after }, 'W-OFF6 switch-off start of the restored backup').toEqual({ start: 'MEMORY_CORE_NEEDS_SWITCH', same: before });
+  } finally { rmSync(archive, { force: true }); await offRestore(bot); }
+}, 600000);
+
+// r46, ASTRA :14059 (the cleanup at :126 had no behavioural witness): no bot an earlier row made is left in the workspace when the rows are done,
+// also when a row failed before its own delete; the workspace holds 100 bots (index.ts MAX_WORKSPACE_BOTS), so a bot left behind is one a later
+// row cannot make. toolsBot is the one bot a later row reuses. A row that killed the server last leaves none running: start it for the read.
+it('W-CLEANUP-BOTS no bot an earlier row made is left when the rows are done, also from a row that failed before its own delete', async () => {
+  if (fixture.child.exitCode !== null || fixture.child.signalCode !== null) await startWithSwitch(true);
+  // every bot make() made in this file, whatever its name (Door fixture ..., DoorShared<tag>Lead/Mate)
+  const left = ((await api('GET', '/api/bots')).body.bots as Array<{ id: string; name: string }>).filter(entry => madeInFile.has(entry.id) && entry.id !== toolsBot?.id).map(entry => entry.name);
+  expect(left).toEqual([]);
+}, 120000);

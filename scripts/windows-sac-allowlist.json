@@ -28,179 +28,104 @@
     },
     {
       "path": "resources/backup-tools/x64/restic.exe",
-      "sha256": "b0dd1fd21eea5d8fe1325f55f7118213c21f36de8a261e04c0624a5ab9fd7830",
-      "reason": "Upstream restic 0.19.1 raw pin; source provenance pin. Packaging preserves a valid trusted vendor signature or appends the production signature and emits the final SHA-256.",
+      "sha256": "2683eb2b061f11568b9132ac0242f183ba4b3a0ed7630f1186a57e889c82a0e2",
+      "reason": "Upstream restic 0.20.0 raw pin; source provenance pin. Packaging preserves a valid trusted vendor signature or appends the production signature and emits the final SHA-256.",
       "publishers": [],
       "target": "win32-x64",
       "kind": "upstream",
-      "sourceSha256": "b0dd1fd21eea5d8fe1325f55f7118213c21f36de8a261e04c0624a5ab9fd7830",
+      "sourceSha256": "2683eb2b061f11568b9132ac0242f183ba4b3a0ed7630f1186a57e889c82a0e2",
       "component": "restic",
-      "version": "0.19.1",
-      "sourceReceiptSha256": "da948ad707ed690426473aaba2046cd61f8f90f6f0e7dab6be0d5796531de67d"
+      "version": "0.20.0",
+      "sourceReceiptSha256": "bba9061c3dce081701ab353ec8cb73a78be73b71a538aad560f2d1067602b7fe"
     },
     {
       "path": "resources/cloudflared/cloudflared.exe",
-      "sha256": "76b2805253d0d6ffacb092a7acfbee99e7af6917835c0c5410e23f3ef5052da2",
-      "reason": "Upstream cloudflared 2026.10.3 raw pin; source provenance pin. Packaging preserves a valid trusted vendor signature or appends the production signature and emits the final SHA-256.",
+      "sha256": "555b46c85582461d189cac30d14ad05480d612613801be9f110b8ce08c5b2113",
+      "reason": "Upstream cloudflared 2026.11.2 raw pin; source provenance pin. Packaging preserves a valid trusted vendor signature or appends the production signature and emits the final SHA-256.",
       "publishers": [
         "Cloudflare, Inc."
       ],
       "target": "win32-x64",
       "kind": "upstream",
-      "sourceSha256": "76b2805253d0d6ffacb092a7acfbee99e7af6917835c0c5410e23f3ef5052da2",
+      "sourceSha256": "555b46c85582461d189cac30d14ad05480d612613801be9f110b8ce08c5b2113",
       "component": "cloudflared",
-      "version": "2026.10.3",
-      "sourceReceiptSha256": "76b2805253d0d6ffacb092a7acfbee99e7af6917835c0c5410e23f3ef5052da2"
-    },
-    {
-      "path": "resources/server/node_modules/onnxruntime-node/bin/napi-v6/win32/arm64/DirectML.dll",
-      "sha256": "0faa19e9cfa7cbbf2bb679ba5313d81ebbcd4c96d1c78200efd7752c7d01503e",
-      "reason": "Upstream onnxruntime-node 1.24.3, lockfile-integrity installed package; source provenance pin. Packaging preserves a valid trusted vendor signature or appends the production signature and emits the final SHA-256.",
-      "publishers": [
-        "Microsoft Corporation",
-        "Microsoft Windows"
-      ],
-      "target": "win32-x64",
-      "kind": "upstream",
-      "sourceSha256": "0faa19e9cfa7cbbf2bb679ba5313d81ebbcd4c96d1c78200efd7752c7d01503e",
-      "component": "onnxruntime-node",
-      "version": "1.24.3",
-      "sourceReceiptSha256": "db211695500b1bb69d0115850734bee2c4c8899dd0445f6bf5e34aab79f8079b"
-    },
-    {
-      "path": "resources/server/node_modules/onnxruntime-node/bin/napi-v6/win32/arm64/dxcompiler.dll",
-      "sha256": "8a45654cd1314c5f98c3657f567088ee77dc9cc89e402147843885028fde3748",
-      "reason": "Upstream onnxruntime-node 1.24.3, lockfile-integrity installed package; source provenance pin. Packaging preserves a valid trusted vendor signature or appends the production signature and emits the final SHA-256.",
-      "publishers": [
-        "Microsoft Corporation",
-        "Microsoft Windows"
-      ],
-      "target": "win32-x64",
-      "kind": "upstream",
-      "sourceSha256": "8a45654cd1314c5f98c3657f567088ee77dc9cc89e402147843885028fde3748",
-      "component": "onnxruntime-node",
-      "version": "1.24.3",
-      "sourceReceiptSha256": "db211695500b1bb69d0115850734bee2c4c8899dd0445f6bf5e34aab79f8079b"
-    },
-    {
-      "path": "resources/server/node_modules/onnxruntime-node/bin/napi-v6/win32/arm64/dxil.dll",
-      "sha256": "cc8a8b8b87e3bbdeaa3a04148e83447df5f4750749261c4566fab34a63333f40",
-      "reason": "Upstream onnxruntime-node 1.24.3, lockfile-integrity installed package; source provenance pin. Packaging preserves a valid trusted vendor signature or appends the production signature and emits the final SHA-256.",
-      "publishers": [
-        "Microsoft Corporation",
-        "Microsoft Windows"
-      ],
-      "target": "win32-x64",
-      "kind": "upstream",
-      "sourceSha256": "cc8a8b8b87e3bbdeaa3a04148e83447df5f4750749261c4566fab34a63333f40",
-      "component": "onnxruntime-node",
-      "version": "1.24.3",
-      "sourceReceiptSha256": "db211695500b1bb69d0115850734bee2c4c8899dd0445f6bf5e34aab79f8079b"
-    },
-    {
-      "path": "resources/server/node_modules/onnxruntime-node/bin/napi-v6/win32/arm64/onnxruntime.dll",
-      "sha256": "65dd5f706f8dd42ce96f6358ef3180c3c30f390022de00b75ada6f498ba4cce1",
-      "reason": "Upstream onnxruntime-node 1.24.3, lockfile-integrity installed package; source provenance pin. Packaging preserves a valid trusted vendor signature or appends the production signature and emits the final SHA-256.",
-      "publishers": [
-        "Microsoft Corporation",
-        "Microsoft Windows"
-      ],
-      "target": "win32-x64",
-      "kind": "upstream",
-      "sourceSha256": "65dd5f706f8dd42ce96f6358ef3180c3c30f390022de00b75ada6f498ba4cce1",
-      "component": "onnxruntime-node",
-      "version": "1.24.3",
-      "sourceReceiptSha256": "db211695500b1bb69d0115850734bee2c4c8899dd0445f6bf5e34aab79f8079b"
-    },
-    {
-      "path": "resources/server/node_modules/onnxruntime-node/bin/napi-v6/win32/arm64/onnxruntime_binding.node",
-      "sha256": "be69cf9fd7ffe90da4543bd2078ef2f2d4ba7f62273948095fbf5b98ba4b240b",
-      "reason": "Upstream onnxruntime-node 1.24.3, lockfile-integrity installed package; source provenance pin. Packaging preserves a valid trusted vendor signature or appends the production signature and emits the final SHA-256.",
-      "publishers": [
-        "Microsoft Corporation",
-        "Microsoft Windows"
-      ],
-      "target": "win32-x64",
-      "kind": "upstream",
-      "sourceSha256": "be69cf9fd7ffe90da4543bd2078ef2f2d4ba7f62273948095fbf5b98ba4b240b",
-      "component": "onnxruntime-node",
-      "version": "1.24.3",
-      "sourceReceiptSha256": "db211695500b1bb69d0115850734bee2c4c8899dd0445f6bf5e34aab79f8079b"
+      "version": "2026.11.2",
+      "sourceReceiptSha256": "555b46c85582461d189cac30d14ad05480d612613801be9f110b8ce08c5b2113"
     },
     {
       "path": "resources/server/node_modules/onnxruntime-node/bin/napi-v6/win32/x64/DirectML.dll",
-      "sha256": "aba1999d6f7af246fc032105a6498722eb4af8a70f04c7441b7608e17deec72f",
-      "reason": "Upstream onnxruntime-node 1.24.3, lockfile-integrity installed package; source provenance pin. Packaging preserves a valid trusted vendor signature or appends the production signature and emits the final SHA-256.",
+      "sha256": "234e8898778cdec88d3cb0539508273494082812c968699f3de665a018971625",
+      "reason": "Upstream onnxruntime-node 1.30.0, lockfile-integrity installed package; source provenance pin. Packaging preserves a valid trusted vendor signature or appends the production signature and emits the final SHA-256.",
       "publishers": [
         "Microsoft Corporation",
         "Microsoft Windows"
       ],
       "target": "win32-x64",
       "kind": "upstream",
-      "sourceSha256": "aba1999d6f7af246fc032105a6498722eb4af8a70f04c7441b7608e17deec72f",
+      "sourceSha256": "234e8898778cdec88d3cb0539508273494082812c968699f3de665a018971625",
       "component": "onnxruntime-node",
-      "version": "1.24.3",
-      "sourceReceiptSha256": "db211695500b1bb69d0115850734bee2c4c8899dd0445f6bf5e34aab79f8079b"
+      "version": "1.30.0",
+      "sourceReceiptSha256": "1bfadd926eebcbdef05b9c73edec07f9ea76c0f9415d6915e42cdf18b442fc93"
     },
     {
       "path": "resources/server/node_modules/onnxruntime-node/bin/napi-v6/win32/x64/dxcompiler.dll",
-      "sha256": "2ba00fb846bf7be9df3fbe38cfadbf2d9556a7f505ec68daad522056b97fcae0",
-      "reason": "Upstream onnxruntime-node 1.24.3, lockfile-integrity installed package; source provenance pin. Packaging preserves a valid trusted vendor signature or appends the production signature and emits the final SHA-256.",
+      "sha256": "593d42df78c7f9cbd97c1374af107cfe20985759f98b77afc1448fe41ee3cc76",
+      "reason": "Upstream onnxruntime-node 1.30.0, lockfile-integrity installed package; source provenance pin. Packaging preserves a valid trusted vendor signature or appends the production signature and emits the final SHA-256.",
       "publishers": [
         "Microsoft Corporation",
         "Microsoft Windows"
       ],
       "target": "win32-x64",
       "kind": "upstream",
-      "sourceSha256": "2ba00fb846bf7be9df3fbe38cfadbf2d9556a7f505ec68daad522056b97fcae0",
+      "sourceSha256": "593d42df78c7f9cbd97c1374af107cfe20985759f98b77afc1448fe41ee3cc76",
       "component": "onnxruntime-node",
-      "version": "1.24.3",
-      "sourceReceiptSha256": "db211695500b1bb69d0115850734bee2c4c8899dd0445f6bf5e34aab79f8079b"
+      "version": "1.30.0",
+      "sourceReceiptSha256": "1bfadd926eebcbdef05b9c73edec07f9ea76c0f9415d6915e42cdf18b442fc93"
     },
     {
       "path": "resources/server/node_modules/onnxruntime-node/bin/napi-v6/win32/x64/dxil.dll",
-      "sha256": "75fdc30995155ba5ea8383fee0d7d3d39577f27da61f53bf4eb9aa4e3e212640",
-      "reason": "Upstream onnxruntime-node 1.24.3, lockfile-integrity installed package; source provenance pin. Packaging preserves a valid trusted vendor signature or appends the production signature and emits the final SHA-256.",
+      "sha256": "cf9a3981263f8ec30c9905d136eeaf4b4573209c602198671b958ec86905dea8",
+      "reason": "Upstream onnxruntime-node 1.30.0, lockfile-integrity installed package; source provenance pin. Packaging preserves a valid trusted vendor signature or appends the production signature and emits the final SHA-256.",
       "publishers": [
         "Microsoft Corporation",
         "Microsoft Windows"
       ],
       "target": "win32-x64",
       "kind": "upstream",
-      "sourceSha256": "75fdc30995155ba5ea8383fee0d7d3d39577f27da61f53bf4eb9aa4e3e212640",
+      "sourceSha256": "cf9a3981263f8ec30c9905d136eeaf4b4573209c602198671b958ec86905dea8",
       "component": "onnxruntime-node",
-      "version": "1.24.3",
-      "sourceReceiptSha256": "db211695500b1bb69d0115850734bee2c4c8899dd0445f6bf5e34aab79f8079b"
+      "version": "1.30.0",
+      "sourceReceiptSha256": "1bfadd926eebcbdef05b9c73edec07f9ea76c0f9415d6915e42cdf18b442fc93"
     },
     {
       "path": "resources/server/node_modules/onnxruntime-node/bin/napi-v6/win32/x64/onnxruntime.dll",
-      "sha256": "4bc168111012971ae1ffef36c1f29c06b026d17e9063bd17f6390359fbe32a84",
-      "reason": "Upstream onnxruntime-node 1.24.3, lockfile-integrity installed package; source provenance pin. Packaging preserves a valid trusted vendor signature or appends the production signature and emits the final SHA-256.",
+      "sha256": "508c362f5673483dd3a086379c392795b2e42d10d5e6f3f90ebd7ac21c97af67",
+      "reason": "Upstream onnxruntime-node 1.30.0, lockfile-integrity installed package; source provenance pin. Packaging preserves a valid trusted vendor signature or appends the production signature and emits the final SHA-256.",
       "publishers": [
         "Microsoft Corporation",
         "Microsoft Windows"
       ],
       "target": "win32-x64",
       "kind": "upstream",
-      "sourceSha256": "4bc168111012971ae1ffef36c1f29c06b026d17e9063bd17f6390359fbe32a84",
+      "sourceSha256": "508c362f5673483dd3a086379c392795b2e42d10d5e6f3f90ebd7ac21c97af67",
       "component": "onnxruntime-node",
-      "version": "1.24.3",
-      "sourceReceiptSha256": "db211695500b1bb69d0115850734bee2c4c8899dd0445f6bf5e34aab79f8079b"
+      "version": "1.30.0",
+      "sourceReceiptSha256": "1bfadd926eebcbdef05b9c73edec07f9ea76c0f9415d6915e42cdf18b442fc93"
     },
     {
       "path": "resources/server/node_modules/onnxruntime-node/bin/napi-v6/win32/x64/onnxruntime_binding.node",
-      "sha256": "32a61411861578b3e0988e669e9d9a474cc1436369269df0a4e23765cbe9e75a",
-      "reason": "Upstream onnxruntime-node 1.24.3, lockfile-integrity installed package; source provenance pin. Packaging preserves a valid trusted vendor signature or appends the production signature and emits the final SHA-256.",
+      "sha256": "ddd428464069b84414d34ec1796c7c2a69c33a976e4b0390692629e394f92fa1",
+      "reason": "Upstream onnxruntime-node 1.30.0, lockfile-integrity installed package; source provenance pin. Packaging preserves a valid trusted vendor signature or appends the production signature and emits the final SHA-256.",
       "publishers": [
         "Microsoft Corporation",
         "Microsoft Windows"
       ],
       "target": "win32-x64",
       "kind": "upstream",
-      "sourceSha256": "32a61411861578b3e0988e669e9d9a474cc1436369269df0a4e23765cbe9e75a",
+      "sourceSha256": "ddd428464069b84414d34ec1796c7c2a69c33a976e4b0390692629e394f92fa1",
       "component": "onnxruntime-node",
-      "version": "1.24.3",
-      "sourceReceiptSha256": "db211695500b1bb69d0115850734bee2c4c8899dd0445f6bf5e34aab79f8079b"
+      "version": "1.30.0",
+      "sourceReceiptSha256": "1bfadd926eebcbdef05b9c73edec07f9ea76c0f9415d6915e42cdf18b442fc93"
     },
     {
       "path": "resources/server/node_modules/@img/sharp-win32-x64/lib/libvips-42.dll",
@@ -240,183 +165,153 @@
     },
     {
       "path": "d3dcompiler_47.dll",
-      "sha256": "a05f99734f7c4822fefc12b367af21fd0976ed6608752fb1e1e80b6ece7ecbbb",
-      "reason": "Electron 43.8.1 upstream archive SHA-256 ce7eedcef94de0d12b9ba54d5244f5a323c00e17b5cdea2ef0e4f440e1a74c4c; source provenance pin. Packaging preserves a valid trusted vendor signature or appends the production signature and emits the final SHA-256.",
+      "sha256": "f5c95e919b4ffa1ac71049cd45b9f986d2965e6888395ca2806337985334fa56",
+      "reason": "Electron 45.5.0 upstream archive SHA-256 20155c8b8aa5b1f575f3757bdf21490e0bac2f19a65a26ce9ba99bcf9f2c69bd; source provenance pin. Packaging preserves a valid trusted vendor signature or appends the production signature and emits the final SHA-256.",
       "publishers": [
         "Microsoft Corporation",
         "Microsoft Windows"
       ],
       "target": "win32-x64",
       "kind": "upstream",
-      "sourceSha256": "a05f99734f7c4822fefc12b367af21fd0976ed6608752fb1e1e80b6ece7ecbbb",
+      "sourceSha256": "f5c95e919b4ffa1ac71049cd45b9f986d2965e6888395ca2806337985334fa56",
       "component": "electron",
-      "version": "43.8.1",
-      "sourceReceiptSha256": "ce7eedcef94de0d12b9ba54d5244f5a323c00e17b5cdea2ef0e4f440e1a74c4c"
-    },
-    {
-      "path": "libGLESv2.dll",
-      "sha256": "7a79ba1d4efdd3886b785a7dcc85c6da44732a08e7ff1682d7b7bdea450528eb",
-      "reason": "Electron 43.8.1 upstream archive SHA-256 ce7eedcef94de0d12b9ba54d5244f5a323c00e17b5cdea2ef0e4f440e1a74c4c; source provenance pin. Packaging preserves a valid trusted vendor signature or appends the production signature and emits the final SHA-256.",
-      "publishers": [
-        "OpenJS Foundation",
-        "GitHub, Inc."
-      ],
-      "target": "win32-x64",
-      "kind": "upstream",
-      "sourceSha256": "7a79ba1d4efdd3886b785a7dcc85c6da44732a08e7ff1682d7b7bdea450528eb",
-      "component": "electron",
-      "version": "43.8.1",
-      "sourceReceiptSha256": "ce7eedcef94de0d12b9ba54d5244f5a323c00e17b5cdea2ef0e4f440e1a74c4c"
+      "version": "45.5.0",
+      "sourceReceiptSha256": "20155c8b8aa5b1f575f3757bdf21490e0bac2f19a65a26ce9ba99bcf9f2c69bd"
     },
     {
       "path": "dxcompiler.dll",
-      "sha256": "b245bcc7887f14f540f7114d90e8b11ee71daf4b3d4e77f228f4b2a18a751b48",
-      "reason": "Electron 43.8.1 upstream archive SHA-256 ce7eedcef94de0d12b9ba54d5244f5a323c00e17b5cdea2ef0e4f440e1a74c4c; source provenance pin. Packaging preserves a valid trusted vendor signature or appends the production signature and emits the final SHA-256.",
+      "sha256": "3e34a60c590d24cffbd1978da6790eb44d2f6887939c8c8b6b9a5128f4671518",
+      "reason": "Electron 45.5.0 upstream archive SHA-256 20155c8b8aa5b1f575f3757bdf21490e0bac2f19a65a26ce9ba99bcf9f2c69bd; source provenance pin. Packaging preserves a valid trusted vendor signature or appends the production signature and emits the final SHA-256.",
       "publishers": [
         "Microsoft Corporation",
         "Microsoft Windows"
       ],
       "target": "win32-x64",
       "kind": "upstream",
-      "sourceSha256": "b245bcc7887f14f540f7114d90e8b11ee71daf4b3d4e77f228f4b2a18a751b48",
+      "sourceSha256": "3e34a60c590d24cffbd1978da6790eb44d2f6887939c8c8b6b9a5128f4671518",
       "component": "electron",
-      "version": "43.8.1",
-      "sourceReceiptSha256": "ce7eedcef94de0d12b9ba54d5244f5a323c00e17b5cdea2ef0e4f440e1a74c4c"
+      "version": "45.5.0",
+      "sourceReceiptSha256": "20155c8b8aa5b1f575f3757bdf21490e0bac2f19a65a26ce9ba99bcf9f2c69bd"
     },
     {
       "path": "vulkan-1.dll",
-      "sha256": "407240da36c7df3e48f23a6f9096207408f0bb2f251f807e203a7b6f21cfff39",
-      "reason": "Electron 43.8.1 upstream archive SHA-256 ce7eedcef94de0d12b9ba54d5244f5a323c00e17b5cdea2ef0e4f440e1a74c4c; source provenance pin. Packaging preserves a valid trusted vendor signature or appends the production signature and emits the final SHA-256.",
+      "sha256": "07b7b402b664bebeb6a6f21afb23a026eaa2219573921dc477fdd45c313394bf",
+      "reason": "Electron 45.5.0 upstream archive SHA-256 20155c8b8aa5b1f575f3757bdf21490e0bac2f19a65a26ce9ba99bcf9f2c69bd; source provenance pin. Packaging preserves a valid trusted vendor signature or appends the production signature and emits the final SHA-256.",
       "publishers": [
         "OpenJS Foundation",
         "GitHub, Inc."
       ],
       "target": "win32-x64",
       "kind": "upstream",
-      "sourceSha256": "407240da36c7df3e48f23a6f9096207408f0bb2f251f807e203a7b6f21cfff39",
+      "sourceSha256": "07b7b402b664bebeb6a6f21afb23a026eaa2219573921dc477fdd45c313394bf",
       "component": "electron",
-      "version": "43.8.1",
-      "sourceReceiptSha256": "ce7eedcef94de0d12b9ba54d5244f5a323c00e17b5cdea2ef0e4f440e1a74c4c"
+      "version": "45.5.0",
+      "sourceReceiptSha256": "20155c8b8aa5b1f575f3757bdf21490e0bac2f19a65a26ce9ba99bcf9f2c69bd"
     },
     {
       "path": "vk_swiftshader.dll",
-      "sha256": "5a7aed599604a3a52e74ba9c641fb8a74afba19621fc4eee216b9d32c6c88fe1",
-      "reason": "Electron 43.8.1 upstream archive SHA-256 ce7eedcef94de0d12b9ba54d5244f5a323c00e17b5cdea2ef0e4f440e1a74c4c; source provenance pin. Packaging preserves a valid trusted vendor signature or appends the production signature and emits the final SHA-256.",
+      "sha256": "003d5757804538b56ea22c5492cbc73fa7daee643efd324bb651b326ad2d9483",
+      "reason": "Electron 45.5.0 upstream archive SHA-256 20155c8b8aa5b1f575f3757bdf21490e0bac2f19a65a26ce9ba99bcf9f2c69bd; source provenance pin. Packaging preserves a valid trusted vendor signature or appends the production signature and emits the final SHA-256.",
       "publishers": [
         "OpenJS Foundation",
         "GitHub, Inc."
       ],
       "target": "win32-x64",
       "kind": "upstream",
-      "sourceSha256": "5a7aed599604a3a52e74ba9c641fb8a74afba19621fc4eee216b9d32c6c88fe1",
+      "sourceSha256": "003d5757804538b56ea22c5492cbc73fa7daee643efd324bb651b326ad2d9483",
       "component": "electron",
-      "version": "43.8.1",
-      "sourceReceiptSha256": "ce7eedcef94de0d12b9ba54d5244f5a323c00e17b5cdea2ef0e4f440e1a74c4c"
-    },
-    {
-      "path": "libEGL.dll",
-      "sha256": "6f1231cdf2516923f159bcbec13643553d36096e60437bd15c5f5c123e693aba",
-      "reason": "Electron 43.8.1 upstream archive SHA-256 ce7eedcef94de0d12b9ba54d5244f5a323c00e17b5cdea2ef0e4f440e1a74c4c; source provenance pin. Packaging preserves a valid trusted vendor signature or appends the production signature and emits the final SHA-256.",
-      "publishers": [
-        "OpenJS Foundation",
-        "GitHub, Inc."
-      ],
-      "target": "win32-x64",
-      "kind": "upstream",
-      "sourceSha256": "6f1231cdf2516923f159bcbec13643553d36096e60437bd15c5f5c123e693aba",
-      "component": "electron",
-      "version": "43.8.1",
-      "sourceReceiptSha256": "ce7eedcef94de0d12b9ba54d5244f5a323c00e17b5cdea2ef0e4f440e1a74c4c"
-    },
-    {
-      "path": "dxil.dll",
-      "sha256": "77e039c905030a641e53658a008b74e90635a5ea9b6b79eabd0f2003bdfca59a",
-      "reason": "Electron 43.8.1 upstream archive SHA-256 ce7eedcef94de0d12b9ba54d5244f5a323c00e17b5cdea2ef0e4f440e1a74c4c; source provenance pin. Packaging preserves a valid trusted vendor signature or appends the production signature and emits the final SHA-256.",
-      "publishers": [
-        "Microsoft Corporation",
-        "Microsoft Windows"
-      ],
-      "target": "win32-x64",
-      "kind": "upstream",
-      "sourceSha256": "77e039c905030a641e53658a008b74e90635a5ea9b6b79eabd0f2003bdfca59a",
-      "component": "electron",
-      "version": "43.8.1",
-      "sourceReceiptSha256": "ce7eedcef94de0d12b9ba54d5244f5a323c00e17b5cdea2ef0e4f440e1a74c4c"
+      "version": "45.5.0",
+      "sourceReceiptSha256": "20155c8b8aa5b1f575f3757bdf21490e0bac2f19a65a26ce9ba99bcf9f2c69bd"
     },
     {
       "path": "ffmpeg.dll",
-      "sha256": "1c26ae8a3e72cc2df7e1601e9981b5eebc0157255b6876f9360642db9e6c5703",
-      "reason": "Electron 43.8.1 upstream archive SHA-256 ce7eedcef94de0d12b9ba54d5244f5a323c00e17b5cdea2ef0e4f440e1a74c4c; source provenance pin. Packaging preserves a valid trusted vendor signature or appends the production signature and emits the final SHA-256.",
+      "sha256": "db2b0471b18b5a6c1fd8bc4041f25b1056fa7d86c884d4f14d5a04d3f8d0dbd0",
+      "reason": "Electron 45.5.0 upstream archive SHA-256 20155c8b8aa5b1f575f3757bdf21490e0bac2f19a65a26ce9ba99bcf9f2c69bd; source provenance pin. Packaging preserves a valid trusted vendor signature or appends the production signature and emits the final SHA-256.",
       "publishers": [
         "OpenJS Foundation",
         "GitHub, Inc."
       ],
       "target": "win32-x64",
       "kind": "upstream",
-      "sourceSha256": "1c26ae8a3e72cc2df7e1601e9981b5eebc0157255b6876f9360642db9e6c5703",
+      "sourceSha256": "db2b0471b18b5a6c1fd8bc4041f25b1056fa7d86c884d4f14d5a04d3f8d0dbd0",
       "component": "electron",
-      "version": "43.8.1",
-      "sourceReceiptSha256": "ce7eedcef94de0d12b9ba54d5244f5a323c00e17b5cdea2ef0e4f440e1a74c4c"
+      "version": "45.5.0",
+      "sourceReceiptSha256": "20155c8b8aa5b1f575f3757bdf21490e0bac2f19a65a26ce9ba99bcf9f2c69bd"
+    },
+    {
+      "path": "electron_wer.dll",
+      "sha256": "03cdd2cc40848141cfc087f6cc466e3de559823c2e70edba28da9b60fb0d8c0d",
+      "reason": "Electron 45.5.0 upstream archive SHA-256 20155c8b8aa5b1f575f3757bdf21490e0bac2f19a65a26ce9ba99bcf9f2c69bd; source provenance pin. Packaging preserves a valid trusted vendor signature or appends the production signature and emits the final SHA-256.",
+      "publishers": [
+        "OpenJS Foundation",
+        "GitHub, Inc."
+      ],
+      "target": "win32-x64",
+      "kind": "upstream",
+      "sourceSha256": "03cdd2cc40848141cfc087f6cc466e3de559823c2e70edba28da9b60fb0d8c0d",
+      "component": "electron",
+      "version": "45.5.0",
+      "sourceReceiptSha256": "20155c8b8aa5b1f575f3757bdf21490e0bac2f19a65a26ce9ba99bcf9f2c69bd"
     },
     {
       "path": "resources/browser-engine/chrome/chrome-headless-shell-win64/libEGL.dll",
-      "sha256": "337b0d0251c65554894498708064dcf2c978308f706cfd93a599f7a7b5268459",
-      "reason": "Chromium headless shell 158.0.8127.36, pinned archive 9655950dfeddf565561cd64cfe8ee716ccd6482fa3798503b632219efc65a71e; source provenance pin. Packaging preserves a valid trusted vendor signature or appends the production signature and emits the final SHA-256.",
+      "sha256": "867f8274e001d7c99ad39c668dd30a2a33cf622ac0f8afebca2e3d5f1819f81a",
+      "reason": "Chromium headless shell 158.0.8127.88, pinned archive e935ea2d4633495b5e9ab7bc66bcd982806329c0ee9ecbafc1ac9596a3b34cdb; source provenance pin. Packaging preserves a valid trusted vendor signature or appends the production signature and emits the final SHA-256.",
       "publishers": [
         "Google LLC",
         "Google Inc"
       ],
       "target": "win32-x64",
       "kind": "upstream",
-      "sourceSha256": "337b0d0251c65554894498708064dcf2c978308f706cfd93a599f7a7b5268459",
+      "sourceSha256": "867f8274e001d7c99ad39c668dd30a2a33cf622ac0f8afebca2e3d5f1819f81a",
       "component": "chrome-headless-shell",
-      "version": "158.0.8127.36",
-      "sourceReceiptSha256": "9655950dfeddf565561cd64cfe8ee716ccd6482fa3798503b632219efc65a71e"
+      "version": "158.0.8127.88",
+      "sourceReceiptSha256": "e935ea2d4633495b5e9ab7bc66bcd982806329c0ee9ecbafc1ac9596a3b34cdb"
     },
     {
       "path": "resources/browser-engine/chrome/chrome-headless-shell-win64/libGLESv2.dll",
-      "sha256": "9c28623c7809d805a061ee479b300ab2f91580d04b92dc456f69814a4b2a1623",
-      "reason": "Chromium headless shell 158.0.8127.36, pinned archive 9655950dfeddf565561cd64cfe8ee716ccd6482fa3798503b632219efc65a71e; source provenance pin. Packaging preserves a valid trusted vendor signature or appends the production signature and emits the final SHA-256.",
+      "sha256": "19fa98a502d1778b4c5a215ee9efe51a00a9857dd50828687182d55667d010ca",
+      "reason": "Chromium headless shell 158.0.8127.88, pinned archive e935ea2d4633495b5e9ab7bc66bcd982806329c0ee9ecbafc1ac9596a3b34cdb; source provenance pin. Packaging preserves a valid trusted vendor signature or appends the production signature and emits the final SHA-256.",
       "publishers": [
         "Google LLC",
         "Google Inc"
       ],
       "target": "win32-x64",
       "kind": "upstream",
-      "sourceSha256": "9c28623c7809d805a061ee479b300ab2f91580d04b92dc456f69814a4b2a1623",
+      "sourceSha256": "19fa98a502d1778b4c5a215ee9efe51a00a9857dd50828687182d55667d010ca",
       "component": "chrome-headless-shell",
-      "version": "158.0.8127.36",
-      "sourceReceiptSha256": "9655950dfeddf565561cd64cfe8ee716ccd6482fa3798503b632219efc65a71e"
+      "version": "158.0.8127.88",
+      "sourceReceiptSha256": "e935ea2d4633495b5e9ab7bc66bcd982806329c0ee9ecbafc1ac9596a3b34cdb"
     },
     {
       "path": "resources/browser-engine/chrome/chrome-headless-shell-win64/vk_swiftshader.dll",
-      "sha256": "aa174aeb29526e3487488f35a46c15b8f0710052c936f19a66a80f41faed177f",
-      "reason": "Chromium headless shell 158.0.8127.36, pinned archive 9655950dfeddf565561cd64cfe8ee716ccd6482fa3798503b632219efc65a71e; source provenance pin. Packaging preserves a valid trusted vendor signature or appends the production signature and emits the final SHA-256.",
+      "sha256": "ba648aa2337f64d61a5c11a5fa180cba09b2118d74371457df774da7b7bffdb5",
+      "reason": "Chromium headless shell 158.0.8127.88, pinned archive e935ea2d4633495b5e9ab7bc66bcd982806329c0ee9ecbafc1ac9596a3b34cdb; source provenance pin. Packaging preserves a valid trusted vendor signature or appends the production signature and emits the final SHA-256.",
       "publishers": [
         "Google LLC",
         "Google Inc"
       ],
       "target": "win32-x64",
       "kind": "upstream",
-      "sourceSha256": "aa174aeb29526e3487488f35a46c15b8f0710052c936f19a66a80f41faed177f",
+      "sourceSha256": "ba648aa2337f64d61a5c11a5fa180cba09b2118d74371457df774da7b7bffdb5",
       "component": "chrome-headless-shell",
-      "version": "158.0.8127.36",
-      "sourceReceiptSha256": "9655950dfeddf565561cd64cfe8ee716ccd6482fa3798503b632219efc65a71e"
+      "version": "158.0.8127.88",
+      "sourceReceiptSha256": "e935ea2d4633495b5e9ab7bc66bcd982806329c0ee9ecbafc1ac9596a3b34cdb"
     },
     {
       "path": "resources/browser-engine/chrome/chrome-headless-shell-win64/vulkan-1.dll",
-      "sha256": "ab57c501f91372804ad65a36ad10ae62efef159ed86a283ffb8810e68c4bf774",
-      "reason": "Chromium headless shell 158.0.8127.36, pinned archive 9655950dfeddf565561cd64cfe8ee716ccd6482fa3798503b632219efc65a71e; source provenance pin. Packaging preserves a valid trusted vendor signature or appends the production signature and emits the final SHA-256.",
+      "sha256": "e6ae3d4b5071068b7cb2762cfeff8038a086fed24eb9d9a85c3e9d36de05c9fe",
+      "reason": "Chromium headless shell 158.0.8127.88, pinned archive e935ea2d4633495b5e9ab7bc66bcd982806329c0ee9ecbafc1ac9596a3b34cdb; source provenance pin. Packaging preserves a valid trusted vendor signature or appends the production signature and emits the final SHA-256.",
       "publishers": [
         "Google LLC",
         "Google Inc"
       ],
       "target": "win32-x64",
       "kind": "upstream",
-      "sourceSha256": "ab57c501f91372804ad65a36ad10ae62efef159ed86a283ffb8810e68c4bf774",
+      "sourceSha256": "e6ae3d4b5071068b7cb2762cfeff8038a086fed24eb9d9a85c3e9d36de05c9fe",
       "component": "chrome-headless-shell",
-      "version": "158.0.8127.36",
-      "sourceReceiptSha256": "9655950dfeddf565561cd64cfe8ee716ccd6482fa3798503b632219efc65a71e"
+      "version": "158.0.8127.88",
+      "sourceReceiptSha256": "e935ea2d4633495b5e9ab7bc66bcd982806329c0ee9ecbafc1ac9596a3b34cdb"
     }
   ]
 }

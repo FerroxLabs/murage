@@ -3,6 +3,7 @@ import { isWorkspaceOwner, threadHumanPrincipal } from "./human-principals.ts";
 import { type HeldPeerAuthority } from './held-peer-authority.ts';
 import { askerCancelled, handoffRequest, isTerminalRoomRequestState, type RoomRequest, completeRequest, requeueRequest } from "./room-requests.ts";
 import { awaitWriterGate, database, isDatabaseBusy, onDatabaseClose, transaction } from "./database.ts";
+import { withSecureDelete } from "./secure-delete.ts";
 import { isNoSpaceError } from "./disk-space.ts";
 import { afterCommit } from "./tx-scope.ts";
 import { registerLegacyDelegationParser, importLegacyDelegations, delegationTurnKey, delegationAdmissionHeld, holdForReconcile, ownerRecordMigrationPending } from "./pending-delegations-schema.ts";
@@ -14,14 +15,18 @@ import { storedMessage, readActiveLeafOrNewest, topRowsOnBranch } from "./messag
 import { LINE_TEXT } from "./branch-index.ts";
 import { PACK_LENT_MAX, type PackAuthority } from "./delegation-pack/types.ts";
 import { observeLine } from "./observe.ts";
+import { chipIdOf, finalStatusOf, insertLedger, ledgerRow, openLedgerPage, upgradeToStopped, writeStatus, type Chip, type HeldEnding, type StatusStore } from "./handoff-status.ts";
 import { endAllLivePairedRequests, endLiveRequestsOfThread } from "./handoff-pair.ts";
 import type { ExecutionAudience } from "./work-admission.ts";
 // Async peer handoff (delegate_bot).
 //
 // A bot that finishes one task can hand the NEXT task to a peer without
 // blocking its own turn - the source bot's turn.completed fires after it
-// settles, and the queued delegation runs then. The peer gets a fresh
-// depth-1 turn (depth cap still blocks A→B→C chains, see index.ts).
+// settles, and the queued delegation runs then. The peer's turn runs one
+// level deeper than the source's. The depth cap (MAX_COORDINATION_DEPTH = 2
+// hops in coordination-budget.ts) allows A→B→C, i.e. Chief → lead →
+// specialist, and refuses a fourth level (queueDelegation skips the depth
+// check for a No limits turn).
 //
 // Visiblity rides on the same comms-visibility helpers ask_bot uses
 // (channel mirror + 1:1 chips) so a delegated exchange looks like an
@@ -49,7 +54,7 @@ import { ROUTINE_PERMISSION_MODES, type RoutinePeerSource } from "./routine-perm
 import type { BotRecord, Store } from "./store.ts";
 import { owedReplyOf, type OwedReply } from "./handoff-reply.ts";
 import { murageLine } from "./murage-line.ts";
-import { threadAutomationAncestry } from "./automation-ancestry.ts";
+import { hopAutomationAncestry } from "./automation-ancestry.ts";
 
 /** Every row a handoff leaves in its source conversation names who handed
  * off when that conversation is a room. Several bots delegate in a room, and
@@ -61,11 +66,12 @@ export function appendDelegationRow(
   threadId: string,
   senderId: string | undefined,
   message: Parameters<CommsBus["store"]["appendMessage"]>[1],
+  stableId?: string,
 ): ReturnType<CommsBus["store"]["appendMessage"]> {
   const sender = senderId && bus.store.groupByThread(threadId) ? bus.store.bot(senderId) : undefined;
   // every row a delegation writes here is Murage's own chip about the hand-off, never a turn's engine output (murage-line.ts)
   const row = murageLine(message);
-  return bus.store.appendMessage(threadId, sender ? { ...row, from: { botId: sender.id, name: sender.name, color: sender.color } } : row);
+  return bus.store.appendMessage(threadId, sender ? { ...row, from: { botId: sender.id, name: sender.name, color: sender.color } } : row, stableId);
 }
 
 export interface DelegationItem {
@@ -76,6 +82,12 @@ export interface DelegationItem {
   /** U4 S3: what "finished" means for this hand-off, one bounded line the asking bot wrote (server/done-when.ts). Shown under the
    * hand-off row and carried in the teammate's brief. */
   doneWhen?: string;
+  /** F2 S2: "new" runs the hand-off in its own fresh chat (`ho-<...>`) of the target, never its main chat. Accepted only owner-rooted. */
+  destination?: "new";
+  /** F2 S2, server-only (stripped from every caller's input): the hand-off id the fresh chat is keyed on, and that the owner proof was checked
+   * at accept. Send again copies both from the held row's stored item, so the replacement keeps the same chat and the same proof. */
+  freshKey?: string;
+  freshRooted?: true;
   /** The user already approved this exact peer message while it was still
    * an ask_bot request. If that peer became busy before dispatch, the
    * fallback handoff must not ask them to approve the same action twice. */
@@ -103,6 +115,9 @@ export interface DelegationItem {
   /** Queued by a turn whose chain had a routine, wake or unattended hop (automation-ancestry.ts), read from the server's own record when
    *  queued: the peer's turn mounts none of the owner-only tools that exclude automation, after a restart too. */
   automationAncestry?: boolean;
+  /** L5H (Fable r2 H1): the host generation of the turn that queued this hand-off, so a recovered start reads the run that
+   * owned that exact turn. Host-set at the boundary from the authenticated claim, never from tool input. */
+  sourceGeneration?: string;
   /** Trusted originating event identity. Survives handoff/retry/restart so
    * the harness can retain the event's budget and provenance boundary. */
   eventId?: string;
@@ -197,10 +212,14 @@ export interface DelegationReceipt {
    * under `messageId` (the owner reads them, bots read the checking line) until the hold settles (server/held-replies.ts). `since`: when the hold
    * began; `judgedAt`: the last time it was judged again. A held receipt is never replaced by a later outcome and never pruned while held. */
   held?: { messageId: string; since: number; judgedAt?: number };
+  /** F2 (bounded flag, no text): the turn left stored partial work behind (G33), so the chip reads "Partly done". */
+  evidence?: true;
+  /** F2 (bounded flag, no text): the owner's confirmed Stop ended it, so the chip reads "Stopped". */
+  stoppedByOwner?: true;
   finishedAt: number;
 }
 
-export type QueueResult = "ok" | "no_target" | "self" | "too_deep" | "too_many" | "source_deleted";
+export type QueueResult = "ok" | "no_target" | "self" | "too_deep" | "too_many" | "source_deleted" | "fresh_needs_owner";
 
 /** What queueDelegation hands back: the verdict, and on success the task id
  * the delegating bot can later read back with check/wait_delegation. */
@@ -473,7 +492,8 @@ export function recordDelegationReceipt(receipt: Omit<DelegationReceipt, "finish
   // A held receipt is never replaced by a later outcome that is not itself a hold (a restart's "interrupted", a stop): the hand-off finished and its reply
   // is held for the owner; only the hold settle (settleHeldReceipt) changes it (REPLY-WITHHELD-CONTRACT S17). Looked at first: nothing of the later
   // outcome is read.
-  if (!validHold(receipt.held) && receipts.some((existing) => existing.id === receipt.id && holds(existing))) return true;
+  const heldKept = !validHold(receipt.held) ? receipts.find((existing) => existing.id === receipt.id && holds(existing)) : undefined;
+  if (heldKept) { finalizeHandoffStatus(heldKept); return true; }
   const bounded: DelegationReceipt = {
     id: receipt.id,
     sourceThreadId: receipt.sourceThreadId,
@@ -491,13 +511,15 @@ export function recordDelegationReceipt(receipt: Omit<DelegationReceipt, "finish
   if (typeof receipt.requestId === "string" && receipt.requestId) bounded.requestId = receipt.requestId;
   if (receipt.notOwnerAudience === true) bounded.notOwnerAudience = true;
   if (receipt.lineage === true) bounded.lineage = true;
+  if (receipt.evidence === true) bounded.evidence = true;
+  if (receipt.stoppedByOwner === true) bounded.stoppedByOwner = true;
   if (validOwedReply(receipt.reply)) bounded.reply = receipt.reply;
   const held = validHold(receipt.held);
   if (held) bounded.held = held;
   // A receipt that still owes its source conversation a line is never replaced by a later outcome for the same hand-off (a restart's "interrupted"): the
   // hand-off finished, and its line is delivered first. The kept receipt is settled instead.
   const owing = receipts.find((existing) => existing.id === bounded.id && owes(existing));
-  if (owing && !owes(bounded) && !holds(bounded)) { settleReceipted(owing); return true; }
+  if (owing && !owes(bounded) && !holds(bounded)) { settleReceipted(owing); finalizeHandoffStatus(owing); return true; }
   receipts = pruneReceipts([bounded, ...receipts.filter((existing) => existing.id !== bounded.id)], now);
   const persisted = saveReceipts();
   // a request with a hand-off receipt is a hand-off's: its row says so for its whole life (room_requests.handoff, the identity the hand-back prefilter reads)
@@ -505,6 +527,7 @@ export function recordDelegationReceipt(receipt: Omit<DelegationReceipt, "finish
   // The receipt is the end of a started handoff. Its request's terminal state, the removal of its row and nothing else are ONE transaction (settleReceipted): either the
   // hand-off is over in every record, or none of them changed and the receipt (which is kept) tells the next pass to settle it again.
   settleReceipted(bounded);
+  finalizeHandoffStatus(bounded);
   /** False when the receipt is only in memory (the file write failed): a caller that owes the receipt keeps its obligation and writes it again. */
   return persisted;
 }
@@ -582,6 +605,7 @@ export function settleHeldReceipt(id: string, patch: { judgedAt?: number; held?:
   if (patch.copyOf === null) delete kept.copyOf;
   else if (patch.copyOf) kept.copyOf = { threadId: patch.copyOf.threadId, messageIds: patch.copyOf.messageIds.slice(0, 65) };
   saveReceipts();
+  if (patch.held === null) finalizeHandoffStatus(kept);
 }
 /** Finished hand-offs whose final commit failed in this process: their row and receipt are still there, waiting to be settled together. */
 const stranded = new Set<string>();
@@ -665,7 +689,8 @@ export const DELEGATION_STOP_FAILED = "DELEGATION_STOP_FAILED: the handoff could
 export function forgetDelegationsForThreads(threadIds: readonly string[]): void {
   const gone = new Set(threadIds);
   if (gone.size) {
-    try { transaction(() => {
+    // 1.0.22 item 1a: the results peers sent back to a deleted conversation leave with secure_delete=ON
+    try { withSecureDelete(database(), () => transaction(() => {
       const forget = stmts().removeThread;
       const packs = database().prepare("DELETE FROM delegation_packs WHERE source_thread_id=? OR destination_thread_id=?");
       for (const threadId of gone) {
@@ -674,7 +699,7 @@ export function forgetDelegationsForThreads(threadIds: readonly string[]): void 
         forget.run(threadId);
         packs.run(threadId, threadId);
       }
-    }, { op: "delegation-forget" }); }
+    }, { op: "delegation-forget" })); }
     catch (error) { console.error("delegations: could not forget a deleted conversation's handoffs", error); }
   }
   const kept = receipts.filter((receipt) => !gone.has(receipt.sourceThreadId));
@@ -875,8 +900,10 @@ export function stopWaitingDelegation(bus: CommsBus, id: string): boolean {
       toBotName: name,
       status: "cancelled",
       result: status("receipt_owner_stopped"),
+      stoppedByOwner: true,
     });
-    appendDelegationRow(bus, threadId, item.fromBotId, {
+    // F2: a hand-off with a status chip says "Stopped" there; only an upgrade-era one keeps its line
+    if (!ledgerRow(database(), id)) appendDelegationRow(bus, threadId, item.fromBotId, {
       role: "bot",
       kind: "activity",
       tool: { name: `Delegation to @${name} stopped by you`, ok: false },
@@ -910,7 +937,7 @@ export function dropQueuedDelegation(bus: CommsBus, id: string, reason: Outbound
   // Not dropped, not reported: the row stays and the next drain settles it against its (cancelled) request.
   if (!acknowledgeDelegation(threadId, id, bus)) return false;
   recordDelegationReceipt({ id, sourceThreadId: threadId, toBotId: item.toBotId, toBotName: name, status: "cancelled", result: reason });
-  appendDelegationRow(bus, threadId, item.fromBotId, { role: "bot", kind: "activity", tool: { name: `Delegation to @${name} was cancelled`, ok: false } });
+  if (!ledgerRow(database(), id)) appendDelegationRow(bus, threadId, item.fromBotId, { role: "bot", kind: "activity", tool: { name: `Delegation to @${name} was cancelled`, ok: false } });
   return true;
 }
 
@@ -965,6 +992,7 @@ export function parkWaiting(bus: CommsBus, sourceThreadId: string, item: Pending
   });
   item.waitMessageId = line.id;
   saveItem(item);
+  projectHandoffStatus(item.id);
 }
 
 /** Park an item that cannot be decided yet because the registry does not list its TARGET or its SENDER and no recorded deletion says it is gone:
@@ -1044,8 +1072,11 @@ export function parsePendingItem(value: unknown): PendingDelegationItem | null {
     attempts: Number.isFinite(item.attempts) ? Math.max(0, Math.trunc(item.attempts!)) : 0,
     ...(typeof item.fromBotId === "string" && item.fromBotId ? { fromBotId: item.fromBotId } : {}),
     ...(item.eventId !== undefined ? { eventId: item.eventId } : {}),
+    ...(typeof item.sourceGeneration === "string" && item.sourceGeneration ? { sourceGeneration: item.sourceGeneration } : {}),
     ...(item.executionAudience ? { executionAudience: item.executionAudience } : {}),
     ...(item.coordination ? { coordination: coordinationTraceSchema.parse(item.coordination) } : {}),
+    ...(item.destination === "new" ? { destination: "new" as const } : {}),
+    ...(item.destination === "new" && typeof item.freshKey === "string" && item.freshKey && item.freshRooted === true ? { freshKey: item.freshKey, freshRooted: true as const } : {}),
   };
   if (typeof item.senderTurnId === "string" && item.senderTurnId) loaded.senderTurnId = item.senderTurnId;
   else if (item.senderTurnId === null) loaded.senderTurnId = null;
@@ -1125,6 +1156,8 @@ export function _loadPending(): void {
         if (typeof candidate.requestId === "string" && candidate.requestId) receipt.requestId = candidate.requestId;
         if (candidate.notOwnerAudience === true) receipt.notOwnerAudience = true;
         if (candidate.lineage === true) receipt.lineage = true;
+        if (candidate.evidence === true) receipt.evidence = true;
+        if (candidate.stoppedByOwner === true) receipt.stoppedByOwner = true;
         if (validOwedReply(candidate.reply)) receipt.reply = candidate.reply;
         const held = validHold(candidate.held);
         if (held) receipt.held = held;
@@ -1177,19 +1210,26 @@ export function pendingDelegationSnapshot(options: { activeOnly?: boolean; phase
  * thing standing between a confused bot and a fan-out of real turns. */
 const MAX_QUEUED_PER_THREAD = MAX_HANDOFFS_PER_TURN;
 
+/** The source-side predicates of a lent chat (r7.3 enqueue, reused by F2's Continue in a new chat): an owner's own 1:1 bot chat that is
+ * not a room, not another bot's, not an isolated partition and not memory-excluded. */
+export function packSourceEligible(store: Pick<CommsBus["store"], "bot" | "bots" | "groups">, botId: string, source: string): boolean {
+  const bot = store.bot(botId);
+  if (!bot || !(bot.threadId === source || bot.tasks?.some(task => task.threadId === source))) return false;
+  if (store.groups.some(room => room.threadId === source || room.tasks?.some(task => task.threadId === source))) return false;
+  if (store.bots.some(other => other.id !== bot.id && (other.threadId === source || other.tasks?.some(task => task.threadId === source)))) return false;
+  if (!isWorkspaceOwner(threadHumanPrincipal(source))) return false;
+  if (bot.partitionedAt !== undefined && threadPartition(bot, source).kind === "isolated") return false;
+  if (database().prepare("SELECT 1 FROM memory_scope_bindings b, json_each(b.intent, '$.excludedThreadIds') e WHERE b.id='memory-owner-settings' AND e.value=?").get(source)) return false;
+  return true;
+}
+
 let unrecordedPacks = 0;
 /** Runs inside the enqueue transaction. Destination eligibility waits for the actual, bound destination at render. */
 function enqueuePack(bus: CommsBus, from: BotRecord, item: DelegationItem, source: string, id: string, origin: DelegationOrigin, authority?: PackAuthority): void {
   if (!authority || authority.fromBotId !== from.id || authority.fromThreadId !== source
     || item.notOwnerAudience || item.unattended || item.routineAuthority || origin === "shared") return;
   try {
-    const bot = bus.store.bot(from.id);
-    if (!bot || !(bot.threadId === source || bot.tasks?.some(task => task.threadId === source))) return;
-    if (bus.store.groups.some(room => room.threadId === source || room.tasks?.some(task => task.threadId === source))) return;
-    if (bus.store.bots.some(other => other.id !== bot.id && (other.threadId === source || other.tasks?.some(task => task.threadId === source)))) return;
-    if (!isWorkspaceOwner(threadHumanPrincipal(source))) return;
-    if (bot.partitionedAt !== undefined && threadPartition(bot, source).kind === "isolated") return;
-    if (database().prepare("SELECT 1 FROM memory_scope_bindings b, json_each(b.intent, '$.excludedThreadIds') e WHERE b.id='memory-owner-settings' AND e.value=?").get(source)) return;
+    if (!packSourceEligible(bus.store, from.id, source)) return;
     const cutAt = Date.now();
     const refs = topRowsOnBranch(source, readActiveLeafOrNewest(source), LINE_TEXT, PACK_LENT_MAX, row => row.at <= cutAt)
       .rows.map(row => row.message.id);
@@ -1203,6 +1243,89 @@ function enqueuePack(bus: CommsBus, from: BotRecord, item: DelegationItem, sourc
   }
 }
 
+const chipLabel = (name: string, reason?: string): string => `Delegated to @${name}${reason ? `: ${reason}` : ""}`;
+const doneWhenOf = (doneWhen: unknown): { doneWhen?: never } => (doneWhen ? { doneWhen } as never : {});
+
+// ── F2 S4: hand-off status (server/handoff-status.ts is the ledger and the words; these are the seams) ──
+/** The store the chip is patched through. Set once at boot; without it a FINAL stays `final=0` for the boot walk. */
+let statusStore: StatusStore | undefined;
+export function setHandoffStatusStore(store: StatusStore | undefined): void { statusStore = store; }
+const NO_ANSWER_KEYS = ["no_answer_check_timed_out", "no_answer"] as const;
+let noAnswerKeys: readonly string[] = NO_ANSWER_KEYS;
+export function setNoAnswerKeys(keys: readonly string[]): void { noAnswerKeys = keys; }
+
+/** Recompute a non-final state from the CURRENT row, inside the write itself. A held row wins over any receipt. Never throws. */
+export function projectHandoffStatus(id: string, store: StatusStore | undefined = statusStore): void {
+  try {
+    const ledger = ledgerRow(database(), id);
+    if (!ledger || ledger.final === 1) return;
+    const row = handoffRow(id);
+    if (!row) return;
+    const held = row.phase === "started" && row.started_at === null;
+    let chip: Chip;
+    if (held) chip = { kind: "held" };
+    else if (row.phase === "started") chip = { kind: "working", ...(row.target_thread_id ? { link: row.target_thread_id } : {}) };
+    else {
+      const item = itemOf(row as unknown as StoredRow);
+      if ((row.start_attempts ?? 0) > 0) chip = { kind: "queued", detail: "didnt-start", attempt: Math.min(3, row.start_attempts ?? 1) };
+      else if (item?.waitingOnBusy) chip = { kind: "queued", detail: "busy", attempt: Math.min(3, Math.max(1, item.attempts ?? 1)) };
+      else chip = { kind: "queued", detail: "fresh" };
+    }
+    writeStatus(database(), store, id, chip, held ? readReason(row) : undefined);
+  } catch { /* the next fact or the boot walk retries */ }
+}
+function readReason(row: { item: string }): string | undefined {
+  try { const reason = (JSON.parse(row.item) as { reason?: unknown }).reason; return typeof reason === "string" ? reason : undefined; } catch { return undefined; }
+}
+
+/** The one terminal path: a receipt for a hand-off whose row is gone or not held ends the chip (FINAL, sticky). A HELD row wins over any receipt. */
+export function finalizeHandoffStatus(receipt: DelegationReceipt, store: StatusStore | undefined = statusStore): void {
+  try {
+    const ledger = ledgerRow(database(), receipt.id);
+    if (!ledger || ledger.final === 1) return;
+    if (heldRowNow(receipt.id)) { projectHandoffStatus(receipt.id, store); return; }
+    writeStatus(database(), store, receipt.id, finalStatusOf(receipt, noAnswerKeys));
+  } catch { /* repaired by settleReceipted or the boot walk */ }
+}
+
+/** The owner's Stop of a running hand-off was confirmed after its stopped turn.completed had already settled it: the one allowed upgrade to STOPPED. The receipt
+ * gets its durable `stoppedByOwner` flag first (saved at once, so a restart and the boot walk read Stopped too), then the chip moves. Only a receipt that
+ * reads the delegated turn's stop is upgraded: a refusal that froze while the Stop was still held keeps its own ending (JOINT RULING STOP-VS-REFUSAL). */
+export function confirmHandoffStopped(id: string, store: StatusStore | undefined = statusStore): boolean {
+  const kept = receipts.find((receipt) => receipt.id === id);
+  if (!kept || kept.resultStatus?.key !== "delegated_turn_stopped") return false;
+  if (kept.stoppedByOwner !== true) { kept.stoppedByOwner = true; saveReceipts(); }
+  const ledger = ledgerRow(database(), id);
+  if (ledger && ledger.final === 0) { finalizeHandoffStatus(kept, store); return ledgerRow(database(), id)?.final === 1; }
+  return upgradeToStopped(database(), store, id);
+}
+
+/** A held exit, inside releaseHeld's transaction: Dismiss, expiry, already ran, unreadable and a request that ended end the chip in the row's own commit. */
+function settleHeldStatus(id: string, ending: HeldEnding, store: StatusStore | undefined): void {
+  if (typeof ending === "object") return; // Send again: the chip moved to the new hand-off in the queue transaction
+  if (ending === "request_ended") { const receipt = findDelegationReceipt(id); if (receipt) finalizeHandoffStatus(receipt, store); return; }
+  writeStatus(database(), store, id, ending === "ran_partly" ? { kind: "partly_done" } : { kind: "ended", detail: ending });
+}
+
+/** Boot walk (bounded: pages of 200 by id, its own table): settle the open ledger rows from what is durable now. */
+export function walkHandoffStatus(store: StatusStore | undefined = statusStore): number {
+  let after = "", settled = 0;
+  for (;;) {
+    const page = openLedgerPage(database(), after);
+    if (!page.length) return settled;
+    for (const open of page) {
+      after = open.id;
+      const row = handoffRow(open.id), receipt = findDelegationReceipt(open.id);
+      if (row) { projectHandoffStatus(open.id, store); settled++; continue; }
+      writeStatus(database(), store, open.id, receipt ? finalStatusOf(receipt, noAnswerKeys) : { kind: "ended", detail: "receipt_failed" });
+      settled++;
+    }
+  }
+}
+
+/** F2 S2: thrown inside the queue transaction (rolls back the request it prepared) when a fresh-chat hand-off has no owner proof. */
+const FRESH_NEEDS_OWNER = new Error("FRESH_NEEDS_OWNER");
+
 /** Validate and enqueue a delegation. Pushes a "Delegated to @B: reason"
  * chip to the source thread so the user can see what was queued. */
 export function queueDelegation(
@@ -1213,6 +1336,7 @@ export function queueDelegation(
   sourceThreadId = defaultThreadId(from),
   authority?: PackAuthority,
   held?: HeldPeerAuthority,
+  resend?: { fromId: string; chipId: string; fresh?: { freshKey: string } },
 ): QueuedDelegation {
   if (item.eventId !== undefined && !validEventId(item.eventId)) throw new Error("Invalid delegation event identity");
   if (item.toBotId === from.id) return { result: "self" };
@@ -1239,15 +1363,17 @@ export function queueDelegation(
   const senderTurnId = held ? held.source.providerTurnId : bus.turnOf?.(sourceThreadId) ?? null;
   // U4 S3: checked again before the row is written, whoever called: only a value that passes is ever stored, shown or briefed
   const doneWhen = (() => { const read = readDoneWhen(item.doneWhen); return read.ok ? read.value : undefined; })();
-  const { doneWhen: _unchecked, ...rest } = item;
+  // F2 S2: freshKey/freshRooted are server-only: whatever the caller supplied is dropped here; only the accept below (or a Send again's stored copy) sets them
+  const { doneWhen: _unchecked, freshKey: _key, freshRooted: _rooted, ...rest } = item;
   const queued: PendingDelegationItem = { ...rest, ...(doneWhen ? { doneWhen } : {}), ...(executionAudience ? { executionAudience } : {}), id, attempts: 0, fromBotId: from.id };
   queued.senderTurnId = senderTurnId;
   // PHONEAUD: never lowered. A mark the item already carries (a held row sent again: resendHeldDelegation) stays; otherwise the source turn's
   // own record decides, and a source with no record counts as automation. A caller can only add the mark, never clear it. Always written
   // explicitly, so a loaded row can tell an owner chain from one written before this field (parsePendingItem).
-  queued.automationAncestry = item.automationAncestry === true || threadAutomationAncestry(sourceThreadId) !== false;
+  queued.automationAncestry = item.automationAncestry === true || hopAutomationAncestry(sourceThreadId);
   // The room request that tracks this handoff and the queue row are accepted together or not at all.
   let inserting = false;
+  let chipMoved: string | undefined;
   try {
     transaction(() => {
       const origin: DelegationOrigin = bus.prepareDelegation?.(from.id, target.id, sourceThreadId, item.message, id, held) ?? "owner";
@@ -1262,25 +1388,40 @@ export function queueDelegation(
       // Shared work already names the conversation it runs in when it is queued; the row stores that destination from the start (the other origins
       // resolve theirs once, at their first admission, and store it then: server/handoff-dispatch.ts).
       const destination = origin === "shared" ? handoffRequest(database(), id)?.targetThreadId ?? null : null;
+      // F2 S2 (F-FRESH-AUTH): a fresh chat only for the owner's own hand-off, or the owner's Send again of one that was (its stored proof); else nothing is queued
+      if (queued.destination === "new") {
+        const fresh = resend?.fresh ?? (ownerRooted && queued.unattended !== true && !queued.routineAuthority ? { freshKey: id } : undefined);
+        if (!fresh) throw FRESH_NEEDS_OWNER;
+        queued.freshKey = fresh.freshKey; queued.freshRooted = true;
+      }
       // the source row, in this transaction: its lineage keeps the sending turn before that turn ends or is evicted (rule 6)
       queued.sourceMessageId = bus.store.appendMessage(sourceThreadId, messagedRow(from, target, senderTurnId ?? undefined)).id;
       inserting = true;
       persistWrites++;
       stmts().insert.run(id, sourceThreadId, queued.toBotId, from.id, "fresh", null, itemJson(queued), origin, delegationTurnKey(id), destination, ownerRooted ? 1 : 0);
       enqueuePack(bus, from, queued, sourceThreadId, id, origin, authority);
+      // F2 S4: the chip IS the "Delegated to" line, appended in this transaction with its ledger row (one line per hand-off).
+      // A Send again moves the old chip to the new id instead of adding a second one.
+      const chip: Chip = { kind: "queued", detail: "fresh" };
+      if (resend?.chipId) {
+        database().prepare("DELETE FROM handoff_status WHERE id=?").run(resend.fromId);
+        insertLedger(database(), { id, sourceThreadId, chipId: resend.chipId, chip });
+        chipMoved = resend.chipId;
+      } else {
+        const chipId = chipIdOf(id);
+        appendDelegationRow(bus, sourceThreadId, from.id, {
+          role: "bot", kind: "activity",
+          tool: { name: chipLabel(target.name, item.reason), ...(doneWhenOf(doneWhen)), handoff: { id, state: "queued", to: target.name } },
+        }, chipId);
+        insertLedger(database(), { id, sourceThreadId, chipId, chip });
+      }
     }, { op: "delegation-queue" });
   } catch (error) {
+    if (error === FRESH_NEEDS_OWNER) return { result: "fresh_needs_owner" };
     if (inserting) throw new Error("DELEGATION_PERSISTENCE_FAILED: the handoff was not accepted");
     throw error;
   }
-  const label = `Delegated to @${target.name}${item.reason ? `: ${item.reason}` : ""}`;
-  appendDelegationRow(bus, sourceThreadId, from.id, {
-    role: "bot",
-    kind: "activity",
-    tool: { name: label, ...(doneWhen ? { doneWhen } : {}) },
-    // A room is several bots in one thread: name who delegated.
-    ...(bus.store.groupByThread(sourceThreadId) ? { from: { botId: from.id, name: from.name, color: from.color } } : {}),
-  });
+  if (chipMoved) projectHandoffStatus(id, bus.store);
   return { result: "ok", id };
 }
 
@@ -1558,7 +1699,9 @@ export function settleAfterFailure(id: string, settle: SettleOptions | ((botId: 
   // CLOUD-COMPUTER-BOOT-105 H1: a held hand-off whose request ended is not left held for the owner
   if (row.started_at === null) return settleEndedRequest(row, options) ?? "alreadyHeld";
   const name = botName?.(row.to_bot_id) ?? row.to_bot_id;
-  const receipt = (result: Outbound, outcome: DelegationReceipt["status"] = "failed", reply?: OwedReply): void => { recordDelegationReceipt({ id: row.id, sourceThreadId: row.source_thread_id, toBotId: row.to_bot_id, toBotName: name, status: outcome, result, ...(reply ? { reply } : {}) }); };
+  // G33: a restart that found stored partial work (evidence_at) reads "Partly done" on the chip, not Ended
+  const evidenceFlag = row.evidence_at !== null;
+  const receipt = (result: Outbound, outcome: DelegationReceipt["status"] = "failed", reply?: OwedReply): void => { recordDelegationReceipt({ id: row.id, sourceThreadId: row.source_thread_id, toBotId: row.to_bot_id, toBotName: name, status: outcome, result, ...(reply ? { reply } : {}), ...(evidenceFlag ? { evidence: true as const } : {}) }); };
   const turnKey = row.turn_key ?? delegationTurnKey(row.id);
   // a receipt whose settling did not commit leaves the row: "unsettled" (the receipt is kept and the next pass settles it), never counted as progress
   { const receipted = findDelegationReceipt(row.id); if (receipted) return settleReceipted(receipted) ? "receipted" : "unsettled"; }
@@ -1590,6 +1733,7 @@ export function settleAfterFailure(id: string, settle: SettleOptions | ((botId: 
   const reset = db.prepare("UPDATE pending_delegations SET phase='fresh', started_at=NULL, retry_at=NULL, start_attempts=? WHERE id=? AND phase='started'").run(prompt ? row.start_attempts ?? 1 : null, row.id);
   if (Number(reset.changes) !== 1) return "alreadyHeld";
   persistWrites++;
+  projectHandoffStatus(row.id);
   // both records agree again: the hand-off is waiting, so is its request (a room request the first start dispatched, shared work that was waiting on the owner)
   if (row.origin === "room" || row.origin === "shared") requeueRequest(db, row.id);
   return prompt ? "redispatched" : "fresh";
@@ -1623,7 +1767,7 @@ function settleEndedRequest(row: HandoffRow, options: SettleOptions): SettledSta
   if (!writer({ id: row.id, sourceThreadId: row.source_thread_id, ...(fromBotId ? { fromBotId } : {}), targetName: name, requestId: request.id })) return "unsettled";
   if (!recordDelegationReceipt({ id: row.id, sourceThreadId: row.source_thread_id, toBotId: row.to_bot_id, toBotName: name, status: "cancelled", result: cancelledEnding(request.outcomeNote) })) return "unsettled";
   if (held) {
-    const removed = releaseHeld(options.store, { id: row.id, sourceThreadId: row.source_thread_id }, () => removeHeldRow(row.id));
+    const removed = releaseHeld(options.store, { id: row.id, sourceThreadId: row.source_thread_id }, () => removeHeldRow(row.id), "request_ended");
     return removed ? "receipted" : "unsettled";
   }
   return handoffRow(row.id) ? "unsettled" : "receipted";
@@ -1650,7 +1794,7 @@ export interface SettleOptions {
   /** the owner is told about a held hand-off: the line in the conversation it was made in (repeatable) */
   notice?: (held: HeldDelegation) => void;
   /** the store, so a held line's control is cleared in the same commit as its row (expiry, orphans) */
-  store?: Pick<Store, "patchMessage">;
+  store?: StatusStore;
 }
 export interface SettleTotals { receipted: number; interrupted: number; redispatched: number; fresh: number; held: number }
 const noTotals = (): SettleTotals => ({ receipted: 0, interrupted: 0, redispatched: 0, fresh: 0, held: 0 });
@@ -1890,12 +2034,14 @@ export function registerHeldLine(held: { id: string; sourceThreadId: string }): 
 /** Releases a held hand-off: the row change, the control's removal from its line and the line's registration commit in ONE transaction (Store.patchMessage `within`),
  * so a crash leaves all or none; the in-memory patch and the broadcast follow the commit. A line that is already gone changes nothing else. Without a store the
  * control cannot be cleared here, so the registration stays: the orphan sweep clears the line later. */
-export function releaseHeld<T>(store: Pick<Store, "patchMessage"> | undefined, held: { id: string; sourceThreadId: string }, change: () => T): T {
+export function releaseHeld<T>(store: StatusStore | undefined, held: { id: string; sourceThreadId: string }, change: () => T, ending?: HeldEnding): T {
   if (!store) return transaction(() => change(), { op: "delegation-held-release" });
   let result!: T;
   store.patchMessage(held.sourceThreadId, heldLineId(held.id), { delegationHeld: undefined }, () => {
     result = change();
     database().prepare("DELETE FROM held_notice_lines WHERE message_id=?").run(heldLineId(held.id));
+    // F2 S4: the chip leaves HELD in the row's own commit. Only when the change removed something (a `false` change ends nothing).
+    if (ending && result) settleHeldStatus(held.id, ending, store);
   });
   return result;
 }
@@ -1938,7 +2084,7 @@ function heldUnit(after: string, options: SettleOptions): string | null {
       const row = heldRowNow(page[index]!.id);
       if (!row || !heldExpiryBatchable(row, now)) break;
       // a row's own failure is its own (its savepoint rolled back, the row stays for a later pass); an operational one is the unit's
-      try { releaseHeld(options.store, { id: row.id, sourceThreadId: row.source_thread_id }, () => removeHeldRow(row.id)); }
+      try { releaseHeld(options.store, { id: row.id, sourceThreadId: row.source_thread_id }, () => removeHeldRow(row.id), "expired"); }
       catch (error) {
         if (isBootSettleOperationalError(error)) throw error;
         console.error("delegations: could not let an expired held handoff go", error);
@@ -1965,7 +2111,7 @@ function heldOne(row: HeldPageRow, options: SettleOptions, now: number): void {
       if (after && !isTerminalRoomRequestState(after.state)) { noticeHeldOne(row, options); return; }
     }
   }
-  if (row.submitted_at !== null && now - row.submitted_at > HELD_KEPT_MS) { releaseHeld(options.store, { id: row.id, sourceThreadId: row.source_thread_id }, () => removeHeldRow(row.id)); return; }
+  if (row.submitted_at !== null && now - row.submitted_at > HELD_KEPT_MS) { releaseHeld(options.store, { id: row.id, sourceThreadId: row.source_thread_id }, () => removeHeldRow(row.id), "expired"); return; }
   noticeHeldOne(row, options);
 }
 type HeldNoticeOf = { name: string; reason: HeldReason | undefined; text: string; heldStatus: MurageStatus };
@@ -2060,12 +2206,12 @@ export function resendHeldDelegation(bus: CommsBus, id: string, options: HeldAct
   const held = { id, sourceThreadId: row.source_thread_id };
   const parsed = itemOf({ ...row, phase: "fresh", retry_at: null } as StoredRow);
   // an unreadable payload cannot be sent again: it goes like any other removal, its control and registration in the same commit
-  if (!parsed) { releaseHeld(bus.store, held, closeAndRemove); return { result: "not_held" }; }
+  if (!parsed) { releaseHeld(bus.store, held, closeAndRemove, "unreadable"); return { result: "not_held" }; }
   const name = bus.store.bot(row.to_bot_id)?.name ?? row.to_bot_id;
   // a hand-off held for being busy or for not starting was never handed to the provider: there is nothing it could have done. Any other held one asks first.
   if (parsed.heldReason === undefined && (row.accepted_turn_id || row.evidence_at !== null || (row.target_thread_id !== null && bus.handoffRunning?.(row.target_thread_id, id) === true))) {
-    releaseHeld(bus.store, held, closeAndRemove);
-    recordDelegationReceipt({ id, sourceThreadId: row.source_thread_id, toBotId: row.to_bot_id, toBotName: name, status: "failed", result: status("receipt_restart") });
+    releaseHeld(bus.store, held, closeAndRemove, row.evidence_at !== null ? "ran_partly" : "ran");
+    recordDelegationReceipt({ id, sourceThreadId: row.source_thread_id, toBotId: row.to_bot_id, toBotName: name, status: "failed", result: status("receipt_restart"), ...(row.evidence_at !== null ? { evidence: true as const } : {}) });
     return { result: "already_ran", toBotName: name };
   }
   const from = (row.from_bot_id ? bus.store.bot(row.from_bot_id) : null) ?? bus.store.botByThread(row.source_thread_id);
@@ -2077,9 +2223,12 @@ export function resendHeldDelegation(bus: CommsBus, id: string, options: HeldAct
       if (!heldRowNow(id)) return { result: "not_held" };
       // the original's request ends first, then the replacement is queued, then the original row goes: one commit, or none of it
       closeHeldPartner(id, options, true);
-      const queued = queueDelegation(bus, from, payload, payload.depth + 1, row.source_thread_id);
+      const chipId = ledgerRow(database(), id)?.chip_id;
+      const queued = queueDelegation(bus, from, payload, payload.depth + 1, row.source_thread_id, undefined, undefined,
+        // F2 S2: a fresh-chat hand-off keeps its chat and its owner proof through any number of Send agains (the stored item, never the row's owner_rooted)
+        chipId || parsed.freshRooted ? { fromId: id, chipId: chipId ?? "", ...(parsed.freshRooted && parsed.freshKey ? { fresh: { freshKey: parsed.freshKey } } : {}) } : undefined);
       if (queued.result !== "ok") throw Object.assign(coded(SEND_AGAIN_REFUSED, "the replacement was not queued; nothing was removed"), { queued });
-      releaseHeld(bus.store, held, () => removeHeldRow(id));
+      releaseHeld(bus.store, held, () => removeHeldRow(id), { resent: queued.id ?? "" });
       return queued;
     }, { op: "delegation-send-again" });
   } catch (error) {
@@ -2091,14 +2240,14 @@ export function resendHeldDelegation(bus: CommsBus, id: string, options: HeldAct
 
 /** The owner's Dismiss on a held hand-off: its request is cancelled (closeHeldPartner; a saved receipt does not decide it) and the row goes with its control,
  * in one commit; nothing runs. A request that could not be ended keeps everything as it was (this throws). */
-export function dismissHeldDelegation(id: string, store?: Pick<Store, "patchMessage">, options: HeldActionOptions = {}): boolean {
+export function dismissHeldDelegation(id: string, store?: StatusStore, options: HeldActionOptions = {}): boolean {
   const row = database().prepare("SELECT source_thread_id FROM pending_delegations WHERE id=? AND phase='started' AND started_at IS NULL").get(id) as { source_thread_id: string } | undefined;
   if (!row) return false;
   return releaseHeld(store, { id, sourceThreadId: row.source_thread_id }, () => {
     if (!heldRowNow(id)) return false;
     closeHeldPartner(id, options, false);
     return removeHeldRow(id);
-  });
+  }, "dismissed");
 }
 
 /** A started hand-off that is known NOT to have executed (its start was cut short before the provider took it) becomes held for the owner, with the reason kept.
@@ -2110,6 +2259,7 @@ function holdUnexecuted(id: string, rawItem: string, reason: HeldReason): boolea
   payload.heldReason = reason;
   const changed = database().prepare("UPDATE pending_delegations SET started_at=NULL, retry_at=NULL, submitted_at=COALESCE(submitted_at, ?), item=? WHERE id=? AND phase='started' AND started_at IS NOT NULL").run(Date.now(), JSON.stringify(payload), id);
   persistWrites++;
+  if (Number(changed.changes) === 1) projectHandoffStatus(id);
   return Number(changed.changes) === 1;
 }
 
@@ -2123,16 +2273,17 @@ export function holdBusyGaveUp(id: string, reason: HeldReason = "busy"): boolean
   const changed = database().prepare("UPDATE pending_delegations SET phase='started', started_at=NULL, retry_at=NULL, submitted_at=COALESCE(submitted_at, ?), item=? WHERE id=? AND phase<>'started'").run(Date.now(), itemJson(item), id);
   persistWrites++;
   recheckIds.delete(id);
+  if (Number(changed.changes) === 1) projectHandoffStatus(id);
   return Number(changed.changes) === 1;
 }
 
 /** The late acceptance of a hand-off that was already held (the provider took it after the failure that held it): it ran after all. The line is released with
  * the row, in one commit, and the receipt says it was interrupted. */
 export function settleLateAcceptance(bus: CommsBus | undefined, id: string): void {
-  const row = database().prepare("SELECT source_thread_id, to_bot_id FROM pending_delegations WHERE id=? AND phase='started' AND started_at IS NULL").get(id) as { source_thread_id: string; to_bot_id: string } | undefined;
+  const row = database().prepare("SELECT source_thread_id, to_bot_id, evidence_at FROM pending_delegations WHERE id=? AND phase='started' AND started_at IS NULL").get(id) as { source_thread_id: string; to_bot_id: string; evidence_at: number | null } | undefined;
   if (!row) return;
-  releaseHeld(bus?.store, { id, sourceThreadId: row.source_thread_id }, () => removeHeldRow(id));
-  recordDelegationReceipt({ id, sourceThreadId: row.source_thread_id, toBotId: row.to_bot_id, toBotName: bus?.store.bot(row.to_bot_id)?.name ?? row.to_bot_id, status: "failed", result: status("receipt_restart") });
+  releaseHeld(bus?.store, { id, sourceThreadId: row.source_thread_id }, () => removeHeldRow(id), row.evidence_at !== null ? "ran_partly" : "ran");
+  recordDelegationReceipt({ id, sourceThreadId: row.source_thread_id, toBotId: row.to_bot_id, toBotName: bus?.store.bot(row.to_bot_id)?.name ?? row.to_bot_id, status: "failed", result: status("receipt_restart"), ...(row.evidence_at !== null ? { evidence: true as const } : {}) });
 }
 
 /** Drop queued handoffs without running them, telling the user they were

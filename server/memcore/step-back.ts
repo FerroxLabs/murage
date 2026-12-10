@@ -1,0 +1,159 @@
+// 1.0.25 memory core: stepping back to 1.0.24 (DESIGN-MEMRAW-1025 section 9, "Step back to 1.0.24"), run by the recovery command
+// `memory-downgrade --to 14` before the 1.0.24 install starts.
+// Owners: this file and its call in installation-recovery-command.ts = lane q1025-memraw-migrate; the confirm text in the app = OPEN NO-OWNER.
+// 1.0.25 changes nothing in messages.db's schema, so there is no schema step: mode and the excluded chats are still the 1.0.24 rows. What
+// 1.0.24 cannot read is the core file, so its notes go to each bot's notebook (1.0.24 loads MEMORY.md and reads memory/*.md on demand)
+// and the file is removed (1.0.24's backup would meet an unknown component).
+import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { type DatabaseSync, openSqlite } from "../sqlite-open.ts";
+import { writeFileAtomic } from "../atomic.ts";
+import { botWorkspacePath, MEMORY_SEED } from "../workspace.ts";
+import { closeMemcore, memcoreFile } from "./door.ts";
+import { legacyPurgeOwed, purgeLegacyV14, UNPLACED_BOT } from "./legacy-v14.ts";
+import { FORGET_OWED, holdsForgottenPhrase } from "../memory/forgotten-phrases.ts";
+
+import { recordStepBackLines, STEP_BACK_BEGUN_SCHEMA, STEP_BACK_EXPORT_SQL, STEP_BACK_FILE, STEP_BACK_HEADER, STEP_BACK_POINTER, stepBackLine } from "./re-upgrade.ts";
+
+export { STEP_BACK_FILE, STEP_BACK_POINTER };
+/** The step-back confirm text's two declared losses (design section 9; W12 asserts both). */
+export const STEP_BACK_CONFIRM_LINES=[
+  "Notes saved for a room, team or project are kept in the bot's own notebook; in 1.0.24 the bot does not recall them in that room.",
+  "In 1.0.24, turning memory off does not stop a bot from searching your chats.",
+] as const;
+
+/** Each folder from the data folder down is a real folder, made 0700 one level at a time; a link at any level is refused, never followed. */
+function realFolder(root:string,...names:string[]):string {
+  let path=root;
+  for(const name of names){
+    path=join(path,name);
+    if(!existsSync(path))mkdirSync(path,{mode:0o700});
+    const stat=lstatSync(path);
+    if(!stat.isDirectory()||stat.isSymbolicLink())throw Object.assign(new Error("UNSAFE_NOTEBOOK_PATH"),{code:"UNSAFE_NOTEBOOK_PATH"});
+  }
+  return path;
+}
+
+export interface StepBack {exported:Record<string,number>;purged:boolean;removed:boolean;excluded:number}
+
+const OWNER_SETTINGS="memory-owner-settings";
+/** Step back 2: the chats with a no-memory line join 1.0.24's excluded list (memory_scope_bindings memory-owner-settings, the row 1.0.24's
+ * Settings reads), in one transaction on messages.db. Returns how many chats were added. */
+export function excludeFlaggedChats(legacy:DatabaseSync):number {
+  if(!legacy.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='messages'").get())return 0;
+  const flagged=legacy.prepare("SELECT DISTINCT thread_id AS thread FROM messages WHERE json_valid(json) AND json_extract(json,'$.memoryOff')").all().map(row=>String(row.thread));
+  if(!flagged.length)return 0;
+  legacy.exec("BEGIN IMMEDIATE");
+  try {
+    const row=legacy.prepare("SELECT intent FROM memory_scope_bindings WHERE id=?").get(OWNER_SETTINGS);
+    const current=row?JSON.parse(String(row.intent)) as {excludedThreadIds?:unknown}:{excludedThreadIds:[],extractorInstanceId:null};
+    const before=Array.isArray(current.excludedThreadIds)?current.excludedThreadIds.map(String):[];
+    const added=flagged.filter(thread=>!before.includes(thread));
+    const intent=JSON.stringify({...current,excludedThreadIds:[...before,...added]});
+    if(row)legacy.prepare("UPDATE memory_scope_bindings SET intent=? WHERE id=?").run(intent,OWNER_SETTINGS);
+    else {
+      const installation=String(legacy.prepare("SELECT installation_id AS id FROM memory_meta WHERE id=1").get()?.id);
+      let scope=legacy.prepare("SELECT id FROM memory_scopes WHERE kind='workspace' AND owner_key=?").get(installation)?.id as string|undefined;
+      if(!scope){scope=randomUUID();legacy.prepare("INSERT INTO memory_scopes VALUES(?,'workspace',?,'[]',0)").run(scope,installation);}
+      legacy.prepare("INSERT INTO memory_scope_bindings VALUES(?,?,'system','owner-settings',0,'granted',?)").run(OWNER_SETTINGS,scope,intent);
+    }
+    if(added.length)legacy.exec("UPDATE memory_meta SET policy_revision=policy_revision+1");
+    legacy.exec("COMMIT");
+    return added.length;
+  }catch(error){legacy.exec("ROLLBACK");throw error;}
+}
+
+/**
+ * 1. A purged rollback copy stays purged (nothing here writes messages.db).
+ * 2. Every chat holding a line with the no-memory flag (said while memory was paused or off; messages.json $.memoryOff, written by lane
+ *    q1025-memraw-forget) is ADDED to the excluded list in the 1.0.24 rows, because 1.0.24 does not know the flag (over-exclusion, fail closed).
+ * 3. Every live note (not archived, not replaced) of a bot goes to that bot's notebook as memory/from-1.0.25.md (one line each, pinned ones
+ *    marked, re-upgrade.ts reads it back at the next upgrade) with one pointer line in
+ *    MEMORY.md: the notes created in 1.0.25, plus the migrated ones when the copy was purged (otherwise 1.0.24 still has their records).
+ *    Room, team, project and workspace notes go there too: the notebook is read by owner-audience turns only, never wider (fail closed).
+ * 4. The core file and its -wal/-shm are removed.
+ * Before any of it: a words forget still owed (its call row in messages.db, memory/forget-one.ts) stops the step back, nothing changed.
+ * A live note holding a forgotten phrase of its bot, saved no later than that phrase's last forget, is not exported (step 3).
+ */
+export function stepBackMemcoreTo1024(dataDir:string):StepBack {
+  closeMemcore();
+  const file=memcoreFile(dataDir);
+  if(!existsSync(file))return {exported:{},purged:false,removed:false,excluded:0};
+  if(!lstatSync(file).isFile()||lstatSync(file).isSymbolicLink())throw Object.assign(new Error("UNSAFE_MEMORY_INDEX"),{code:"UNSAFE_MEMORY_INDEX"});
+  // Step back 0 (ASTRA :14933, DESIGN-FORGETONE2-1026 section 2): a words forget writes its call row before it deletes in this file, so a
+  // crash in between leaves notes here that hold the forgotten words; exported, 1.0.24 would have them again. Stop with this file kept
+  // (fail closed): the next 1.0.25 start finishes the forget before any turn (finishOwedForgets), then the step back exports what is left.
+  if(existsSync(join(dataDir,"messages.db"))){
+    const legacy=openSqlite(join(dataDir,"messages.db"),{readOnly:true});
+    try {
+      if(legacy.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(FORGET_OWED)&&legacy.prepare(`SELECT 1 FROM ${FORGET_OWED} LIMIT 1`).get())
+        throw Object.assign(new Error("MEMORY_FORGET_UNFINISHED: a forget is not finished yet. Start Murage once so it finishes, then step back again. Nothing was changed."),{code:"MEMORY_FORGET_UNFINISHED"});
+    } finally { legacy.close(); }
+  }
+  const db=openSqlite(file);
+  let purged=false,excluded=0;
+  const byBot=new Map<string,Array<{place:string;text:string;at:number;pinned:boolean}>>();
+  try {
+    db.exec("PRAGMA busy_timeout=5000");
+    // a step back that dies before it removes this file leaves this mark: the next 1.0.25 open takes the notebook hand-over back out
+    // (every exported note is still a note here; it takes out only the lines recorded in step_back_lines, re-upgrade.ts finishStepBackNotebooks)
+    db.exec(STEP_BACK_BEGUN_SCHEMA); db.prepare("INSERT OR REPLACE INTO step_back_begun(one,at) VALUES(1,?)").run(Date.now());
+    purged=Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='legacy_purged'").get())&&Boolean(db.prepare("SELECT 1 FROM legacy_purged WHERE one=1").get());
+    // Step back 1, "finish any forget": a note was taken back in 1.0.25 (note_epoch counts every forget and correction) but no purge was
+    // recorded (a crash or a refused purge in between): purge now, so the forgotten words do not come back in 1.0.24 (fail closed).
+    const tookBack=Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='note_epoch'").get())&&Boolean(db.prepare("SELECT 1 FROM note_epoch WHERE n>0 LIMIT 1").get());
+    // A folder with a core file and no messages.db has no 1.0.24 copy and no chats (opening it would create one): nothing holds the
+    // brought-over records, so every live note is exported, as after a purge.
+    const legacy=existsSync(join(dataDir,"messages.db"))?openSqlite(join(dataDir,"messages.db")):null;
+    if(legacy)try {
+      legacy.exec("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON");
+      if(!purged&&(tookBack||legacyPurgeOwed(db))){
+        if(!purgeLegacyV14(db,legacy,dataDir).flushed)throw Object.assign(new Error("MEMORY_STEP_BACK_PURGE_INCOMPLETE"),{code:"MEMORY_STEP_BACK_PURGE_INCOMPLETE"});
+        purged=true;
+      }
+      excluded=excludeFlaggedChats(legacy);
+    } finally { legacy.close(); }
+    else purged=true;
+    const hasNotes=Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='notes'").get());
+    const rows=hasNotes?db.prepare(`${STEP_BACK_EXPORT_SQL} ORDER BY n.bot,n.at,n.seq`).all(purged?1:0):[];
+    // ASTRA :14973 / MAIN-RULING :14984: the step back checks the note itself, not only the debt rows. A words forget whose core delete
+    // failed keeps its call row (forget-one.ts step 6), so the check above refuses; a live note holding a phrase on its bot's forgotten list,
+    // with a seq no later than that phrase's last cut (forget-one.ts), is still not exported (fail closed). A later one the owner kept (design N1).
+    const phrases=existsSync(join(dataDir,"messages.db"))?openSqlite(join(dataDir,"messages.db"),{readOnly:true}):null;
+    try {
+    for(const row of rows){
+      const bot=String(row.bot);
+      if(bot===UNPLACED_BOT)continue;
+      if(phrases&&holdsForgottenPhrase(phrases,bot,String(row.text),Number(row.seq)))continue;
+      byBot.set(bot,[...byBot.get(bot)??[],{place:String(row.place),text:String(row.text),at:Number(row.at),pinned:Number(row.pinned)===1}]);
+    }
+    } finally { phrases?.close(); }
+  } finally { db.close(); }
+  const exported:Record<string,number>={};
+  // each bot's lines are recorded in the core before its notebook is written, so a step back that dies anywhere in here leaves the next
+  // open the exact lines it may take back out (re-upgrade.ts finishStepBackNotebooks)
+  const record=byBot.size?openSqlite(file):null;
+  try {
+    record?.exec("PRAGMA busy_timeout=5000");
+    for(const [bot,notes] of byBot){
+      botWorkspacePath(dataDir,bot); // the id gate: an id that is not a plain name is refused, never joined into a path
+      const workspace=realFolder(dataDir,"workspaces",bot),memoryDir=realFolder(workspace,"memory");
+      // every line already in that file stays (prose or bullet, written by the owner or a bot after an earlier re-upgrade emptied it of
+      // notes, re-upgrade.ts), except a line this export writes again (a step back that died before removing the core file and is re-run)
+      const target=join(memoryDir,STEP_BACK_FILE),lines=notes.map(stepBackLine),exporting=new Set(lines);
+      const present=existsSync(target)&&lstatSync(target).isFile()&&!lstatSync(target).isSymbolicLink()
+        ?readFileSync(target,"utf8").split("\n").map(line=>line.trimEnd()).filter(line=>line.trim()&&line!==STEP_BACK_HEADER):[];
+      const own=present.filter(line=>!exporting.has(line));
+      recordStepBackLines(record!,bot,present,lines);
+      const body=[STEP_BACK_HEADER,"",...lines,"",...own,...own.length?[""]:[]].join("\n");
+      writeFileAtomic(target,body,{mode:0o600});
+      const index=join(workspace,"MEMORY.md");
+      const current=existsSync(index)?readFileSync(index,"utf8"):MEMORY_SEED;
+      if(!current.split("\n").includes(STEP_BACK_POINTER))writeFileAtomic(index,`${current.replace(/\n*$/,"\n")}${STEP_BACK_POINTER}\n`,{mode:0o600});
+      exported[bot]=notes.length;
+    }
+  } finally { record?.close(); }
+  for(const suffix of ["","-wal","-shm","-journal"])rmSync(file+suffix,{force:true});
+  return {exported,purged,removed:true,excluded};
+}

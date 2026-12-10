@@ -346,7 +346,7 @@ describe("NOLIMITS L1-L4: a logged tool start is an allowlist (design 4.4)", () 
 
   // row 4 (L1), Set T
   it("row 4 (L1, Set T): raw, detail, spoken, callKey and a future key never reach the log", () => {
-    const row = logged(start({ title: "Read", raw: { text: SECRET }, detail: SECRET, spoken: SECRET, callKey: "k-9", futureField: SECRET }));
+    const row = logged(start({ title: "Read", raw: { text: SECRET }, detail: SECRET, spoken: SECRET, callKey: "k-9", callId: SECRET, futureField: SECRET }));
     setT(row, "key allowlist");
     expect(Object.hasOwn(row, "futureField")).toBe(false);
     expect(row).toMatchObject({ type: "item.started", itemType: "tool", origin: "engine", eventId: "e-log", provider: "fakeAsk", providerInstanceId: "inst-1", threadId: "t-log", turnId: "turn-1", createdAt: "2026-11-06T00:00:00.000Z", itemId: "item-1" });
@@ -381,13 +381,13 @@ describe("NOLIMITS L1-L4: a logged tool start is an allowlist (design 4.4)", () 
     expect(text.title).toBe("reasoning");
   });
   it("row 5: the original event is not mutated, and windowRuntimeEvent still drops input", () => {
-    const event = start({ provider: "codex", title: "cat " + SECRET, summary: SECRET, toolIdentity: { name: "shell" }, input: { command: "cat " + SECRET, cwd: "/w" }, callKey: "k" });
+    const event = start({ provider: "codex", title: "cat " + SECRET, summary: SECRET, toolIdentity: { name: "shell" }, input: { command: "cat " + SECRET, cwd: "/w" }, callKey: "k", callId: "toolu_fixture" });
     const before = structuredClone(event);
     loggedRuntimeEvent(event);
     expect(event).toEqual(before);
     const window = windowRuntimeEvent(event) as unknown as Record<string, unknown>;
     expect(window.input).toBeUndefined();
-    expect(Object.hasOwn(window, "callKey")).toBe(false);
+    for (const field of ["callKey", "callId"]) expect(Object.hasOwn(window, field), `${field} on the live tool start`).toBe(false);
   });
 
   // row 6 (a): the real bus, Set T
@@ -582,6 +582,7 @@ describe("sink allowlist: no marker reaches disk from any frame (Astra r1 H8-H11
     { ...env, type: "plan.updated", entries: [{ content, status: "pending", priority: "high" }] },
     { ...env, type: "engine.commands", commands: [{ name: "review", description: content }] },
     { ...env, type: "steer.confirmed", interjectionId: "j-1" },
+    { ...env, type: "steer.unread", interjectionIds: ["j-1"] },
     { ...env, type: "question.async", questions: [{ id: "q-1", header: content, question: content, options: [{ label: content, description: content }] }] },
     { ...env, type: "request.opened", requestId: "r-1", requestType: "permission", tool: "Write", summary: content, reason: content, choices: [content], toolKind: "edit",
       toolInput: JSON.stringify({ file_path: "/w/a.md", content }), toolCall: { name: "Write", input: { file_path: "/w/a.md", content } }, filePaths: ["/w/a.md"], toolResultDirs: ["/w/r"],
@@ -816,11 +817,11 @@ it.each([101, -1, 1.5, Number.NaN, "80", null])("PC-F2 incremental cache validat
 it("PC-F2 usage envelope: live counts retain public frame identity and reject raw or arbitrary fields", () => {
   const expected = { type: "thread.token-usage.updated", eventId: "usage-envelope", provider: "fixture", providerInstanceId: "fixture-instance", threadId: "fixture-thread", turnId: "fixture-turn", itemId: "fixture-item", requestId: "fixture-request", createdAt: "2026-11-17T00:00:00.000Z", generation: "fixture-generation", speechDisposition: "none", input: 100, output: 2, cachedInput: 80, usageAccounting: { version: 1, inputComplete: true, cacheComplete: true } };
   const sentinel = "PRIVATE_USAGE_ENVELOPE_SENTINEL";
-  const event = { ...expected, raw: { source: "fixture", payload: { text: sentinel } }, execEnv: { token: sentinel }, callKey: sentinel, callKeyAmbiguous: true, privateText: sentinel, arbitraryNumber: 99 };
+  const event = { ...expected, raw: { source: "fixture", payload: { text: sentinel } }, execEnv: { token: sentinel }, callKey: sentinel, callKeyAmbiguous: true, callId: sentinel, privateText: sentinel, arbitraryNumber: 99 };
   const live = windowRuntimeEvent(event as never);
   expect(live).toEqual(expected);
   for (const out of [live, loggedRuntimeEvent(event)]) {
     expect(JSON.stringify(out)).not.toContain(sentinel);
-    for (const field of ["raw", "execEnv", "callKey", "callKeyAmbiguous", "privateText", "arbitraryNumber"]) expect(out).not.toHaveProperty(field);
+    for (const field of ["raw", "execEnv", "callKey", "callKeyAmbiguous", "callId", "privateText", "arbitraryNumber"]) expect(out).not.toHaveProperty(field);
   }
 });

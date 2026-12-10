@@ -84,6 +84,15 @@
 //                            first write the engine stops, waits for this file (writes `<path>.waiting`), then sends the same turn again
 //                            through the fence. Refused there (the harness never sends one message twice once its checks fail), the
 //                            turn ends "submission_refused"; passed, the usual reply follows.
+//   FAKE_LATE_SELF_STOP      path (with FAKE_LATE_HANDBACK): after the prompt is written the engine says nothing until this file exists
+//                            (writes `<path>.waiting`), then ends the turn by itself as stopped (ok, stopReason "cancelled"), no Stop pressed.
+//   FAKE_LATE_SIGNED_OUT     path (without FAKE_LATE_HANDBACK): while this file exists the engine is signed out: its snapshot says
+//                            authenticated false, and a turn says it needs signing in (runtime.error authRequired) and ends
+//                            stopReason "auth_required" with no reply. Delete the file to sign in.
+//   FAKE_LATE_SIGNED_OUT_EARLY "1" (with FAKE_LATE_SIGNED_OUT): the sign-in stop is emitted before sendTurn returns the turn id, as ACP does (terminal auth_required only).
+//   FAKE_LATE_ALWAYS_STOP    "1" (with FAKE_LATE_SIGNED_OUT): every turn stops needing sign-in even while the snapshot says signed in.
+//   FAKE_LATE_INTERRUPTS     path: append the thread id once per interruptTurn call (how many times the harness asked the engine to stop)
+//   FAKE_LATE_REPLY_DELAY_MS ms before an accepted (seen-kind) turn replies (default 25)
 // An uninterrupted turn replies "Hello from late" and completes on its own.
 import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type {
@@ -139,7 +148,7 @@ export function makeLateTerminalDriver(options: { fencedDefaults?: boolean } = {
         for (const listener of snapshot) listener(full, sources.get(full.turnId ?? ""));
         if (full.type === "turn.completed") sources.delete(full.turnId ?? "");
       };
-      const active = new Map<string, { turnId: string; interrupted: boolean }>();
+      const active = new Map<string, { turnId: string; interrupted: boolean; noProof?: boolean }>();
       // FAKE_LATE_ASK_GATE: a held turn raises one native ask (request.opened) each time the file's text changes (a round name).
       // (The test that sets it records the answers itself, by wrapping this adapter's respondToRequest: other tests rewrite that line
       // of this file by its exact text.) The ask's input is nested deeper than the decision core's bounded projection
@@ -172,7 +181,7 @@ export function makeLateTerminalDriver(options: { fencedDefaults?: boolean } = {
         displayName: input.displayName,
         enabled: input.enabled,
         models: { default: "late-1", options: [{ id: "late-1", label: "Late one" }] },
-        snapshot: async () => ({ state: "available", version: "0.0.0-late" }),
+        snapshot: async () => ({ state: "available", version: "0.0.0-late", ...(input.environment.FAKE_LATE_SIGNED_OUT ? { authenticated: !existsSync(input.environment.FAKE_LATE_SIGNED_OUT) } : {}) }),
         adapter: {
           provider: LATE_TERMINAL_DRIVER_KIND,
           capabilities: { sessionModelSwitch: "unsupported", agentsMcp: true, browserMcp: true, ...(input.environment.FAKE_LATE_STEER === "1" ? { queueing: true } : {}), ...(input.environment.FAKE_LATE_MEMORY_MCP === "1" ? { memoryMcp: true } : {}), ...((input.environment.FAKE_LATE_FENCED_WRITES === "1" || options.fencedDefaults && input.environment.FAKE_LATE_UNKNOWN_ACTION !== "1") ? { fencedWrites: true } : {}) },
@@ -256,6 +265,14 @@ export function makeLateTerminalDriver(options: { fencedDefaults?: boolean } = {
                   return;
                 }
                 turn.onEngineWrite?.();
+                const selfStop = input.environment.FAKE_LATE_SELF_STOP;
+                if (selfStop) {
+                  if (!existsSync(selfStop)) { writeFileSync(`${selfStop}.waiting`, turnId); await waitForFile(selfStop, 25); }
+                  if (entry.interrupted || active.get(turn.threadId) !== entry) return;
+                  active.delete(turn.threadId);
+                  emit({ type: "turn.completed", ok: true, stopReason: "cancelled", threadId: turn.threadId, turnId });
+                  return;
+                }
                 const resendGate = input.environment.FAKE_LATE_RESEND_GATE;
                 if (resendGate) {
                   signInError();
@@ -315,9 +332,17 @@ export function makeLateTerminalDriver(options: { fencedDefaults?: boolean } = {
             }
             // FAKE_LATE_DUMP_FRAME without FAKE_LATE_HANDBACK: the fence passed, so these are the bytes the engine is given (a refused attempt threw above)
             if (!twoFences && input.environment.FAKE_LATE_UNKNOWN_ACTION !== "1" && dump && input.environment.FAKE_LATE_DUMP_FRAME === "1") appendFileSync(dump, `${JSON.stringify({ prompt: true, turnId, threadId: turn.threadId, frame: `${turn.system ?? ""}\n${JSON.stringify(turn.memoryContext ?? null)}\n${turn.text ?? ""}` })}\n`);
-            const entry = { turnId, interrupted: false };
+            // with FAKE_LATE_STOP_PROOF, a turn whose text says "Unproven stop door turn" gets no proof of its close (one engine, two kinds of turn)
+            const entry = { turnId, interrupted: false, noProof: String(turn.text ?? "").includes("Unproven stop door turn") };
             active.set(turn.threadId, entry);
             emit({ type: "turn.started", threadId: turn.threadId, turnId });
+            if (input.environment.FAKE_LATE_SIGNED_OUT_EARLY === "1" && input.environment.FAKE_LATE_SIGNED_OUT && existsSync(input.environment.FAKE_LATE_SIGNED_OUT)) {
+              // ACP's shape (drivers/acp/core.ts pre-spawn refusal): the login note carries no authRequired flag, only the terminal event says so
+              emit({ type: "runtime.error", message: "The fixture engine needs you to sign in. Open engine setup to continue.", setup: true, threadId: turn.threadId, turnId });
+              active.delete(turn.threadId);
+              emit({ type: "turn.completed", ok: false, stopReason: "auth_required", threadId: turn.threadId, turnId });
+              return { turnId };
+            }
             if (input.environment.FAKE_LATE_UNKNOWN_ACTION === "1" && dump) {
               // A real local fixture side effect before sendTurn resolves.
               appendFileSync(dump, `${JSON.stringify({ prompt: true, action: true, turnId, threadId: turn.threadId })}\n`);
@@ -326,6 +351,12 @@ export function makeLateTerminalDriver(options: { fencedDefaults?: boolean } = {
             // inside the acceptance hook is seen before anything is said.
             setTimeout(() => {
               if (entry.interrupted || active.get(turn.threadId) !== entry) return;
+              if (input.environment.FAKE_LATE_SIGNED_OUT && (input.environment.FAKE_LATE_ALWAYS_STOP === "1" || existsSync(input.environment.FAKE_LATE_SIGNED_OUT))) {
+                emit({ type: "runtime.error", message: "The fixture engine needs you to sign in. Open engine setup to continue.", setup: true, authRequired: true, threadId: turn.threadId, turnId });
+                active.delete(turn.threadId);
+                emit({ type: "turn.completed", ok: false, stopReason: "auth_required", threadId: turn.threadId, turnId });
+                return;
+              }
               if (input.environment.FAKE_LATE_PLAIN_SESSION === "1") {
                 const resumed = !turn.sessionReset && typeof turn.resumeCursor === "string" ? turn.resumeCursor : undefined;
                 emit({ type: "session.started", sessionId: resumed ?? `plain-session-${turnCounter}-${turn.threadId.slice(0, 8)}`, model: "late-1", threadId: turn.threadId, turnId });
@@ -333,24 +364,29 @@ export function makeLateTerminalDriver(options: { fencedDefaults?: boolean } = {
               emit({ type: "item.completed", itemType: "assistant_text", origin: "engine", text: "Hello from late", threadId: turn.threadId, turnId });
               active.delete(turn.threadId);
               emit({ type: "turn.completed", ok: true, threadId: turn.threadId, turnId });
-            }, 25);
+            }, Number(input.environment.FAKE_LATE_REPLY_DELAY_MS ?? 25));
             return { turnId };
           },
           // FAKE_LATE_STEER: the engine takes a line typed into the running turn (recorded in the dump as `steered`)
           ...(input.environment.FAKE_LATE_STEER === "1" ? { resetSession: async () => {}, steer: async (threadId: string, text: string, beforeWrite?: () => void) => { beforeWrite?.(); if (dump) appendFileSync(dump, `${JSON.stringify({ steered: true, threadId, text })}\n`); return "delivered" as const; } } : {}),
           interruptTurn: async (threadId) => {
+            if (input.environment.FAKE_LATE_INTERRUPTS) appendFileSync(input.environment.FAKE_LATE_INTERRUPTS, `${threadId}\n`);
             asking.delete(threadId);
             const entry = active.get(threadId);
-            if (!entry || entry.interrupted) return;
+            // FAKE_LATE_STOP_PROOF "1": an engine that proves its close (closeConfirmed after its terminal event); unset: no proof, as before
+            const proof = input.environment.FAKE_LATE_STOP_PROOF === "1" && !entry?.noProof ? { closeConfirmed: true as const } : undefined;
+            if (!entry || entry.interrupted) return proof;
             entry.interrupted = true;
             active.delete(threadId);
             // Requested, not observed: the terminal event comes later, when
             // the test says so — the process-close of a real driver.
-            void (async () => {
-              if (terminalGate) await waitForFile(terminalGate);
+            const closed = (async () => {
+              // `<path>.asked`: the Stop has reached the engine and waits on the terminal gate
+              if (terminalGate) { writeFileSync(`${terminalGate}.asked`, entry.turnId); await waitForFile(terminalGate); }
               emit({ type: "turn.completed", ok: false, stopReason: "interrupted", threadId, turnId: entry.turnId });
               if (terminalGate) writeFileSync(`${terminalGate}.emitted`, entry.turnId);
             })();
+            if (proof) { await closed; return proof; }
           },
           // FAKE_LATE_TEARDOWN: the engine ends a turn by closing its child, confirmed a moment after the terminal event.
           ...(input.environment.FAKE_LATE_TEARDOWN === "1" ? { awaitTurnTeardown: async () => {

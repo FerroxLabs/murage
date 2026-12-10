@@ -18,6 +18,8 @@ export const SPAWNED_PROXY_FILES = Object.freeze({
   engineHistoryWorker: "engine-history-worker",
   transcriptReadWorker: "transcript-read-worker",
   inboxFillWorker: "inbox-fill-worker",
+  // The one child process of a backup run (DESIGN-BACKUP-SIMPLE-1026 S1, server/backup-run.ts).
+  backupRun: "backup-run-child",
   // Windows only: the per-engine launcher that is in the engine's job before it starts the CLI (procs.ts, U24).
   jobLauncher: "job-launcher",
   computer: "computer-proxy",

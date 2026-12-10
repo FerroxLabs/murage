@@ -7,12 +7,12 @@ export interface MemoryEvolutionStatus {
   policy:{revision:string};
   job:null|{id:string;status:"pending"|"running"|"waiting"|"deferred"|"complete"|"blocked";reason:string|null;started:boolean;decision:"accepted"|"rejected"|"no-change"|null;publishedRevision:string|null;heldout:null|{corpusDigest:string;untouched:true;cases:number;baseline:number;candidate:number;regressions:number}};
 }
-export type MemoryEvolutionKind="recall"|"classification";
-export type MemoryEvolutionAction={action:"evolution-authorize"}|{action:"evolution-authorize-classification"}|{action:"evolution-retry";jobId:string};
+export type MemoryEvolutionAction={action:"evolution-authorize-classification"}|{action:"evolution-retry";jobId:string};
 export const canRetryMemoryEvolution=(status:MemoryEvolutionStatus)=>status.authorized&&status.job?.status==="deferred"&&status.job.started;
-export const memoryEvolutionKindWord=(kind:MemoryEvolutionKind):string=>t(kind==="classification"?"memoryEvolution.kindClassification":"memoryEvolution.kindRecall");
-export function memoryEvolutionReason(status:MemoryEvolutionStatus,kind:MemoryEvolutionKind="recall"):string {
-  const word=memoryEvolutionKindWord(kind);
+/** q1026-l4delrecall: the only evolution kind is classification (the recall kind was removed with relevance.ts). */
+export const memoryEvolutionKindWord=():string=>t("memoryEvolution.kindClassification");
+export function memoryEvolutionReason(status:MemoryEvolutionStatus):string {
+  const word=memoryEvolutionKindWord();
   const job=status.job;if(!job)return t("memoryEvolution.reasonNone",{kind:word});
   if(job.status==="complete")return job.decision==="accepted"?(job.publishedRevision?t("memoryEvolution.reasonApplied",{kind:word}):t("memoryEvolution.reasonPassedUnrecorded")):job.decision==="no-change"?t("memoryEvolution.reasonNoChange"):job.decision==="rejected"?t("memoryEvolution.reasonRejected"):t("memoryEvolution.reasonFinishedNoResult");
   if(job.status==="running")return t("memoryEvolution.reasonRunning",{kind:word});

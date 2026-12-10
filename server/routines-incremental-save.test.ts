@@ -28,6 +28,10 @@ vi.mock("./counted-fs.ts", async (importOriginal) => {
   return { ...counted, writeSync: ((fd: number, data: unknown, ...rest: unknown[]) => { if (io.on) io.bytes += size(data); return (counted.writeSync as (...args: unknown[]) => number)(fd, data, ...rest); }) as typeof counted.writeSync };
 });
 
+// server/testing/setup.ts preloads message-db.ts, whose store.ts -> bot-create-rollback.ts imports routine-runs-journal.ts (since
+// aaf1e5e35c), and atomic.ts -> counted-fs.ts: those copies bound the real node:fs and counted-fs before this file's mocks, so no fault or
+// meter here reached the journal. A fresh module graph binds the mocks (setup settles every copy, testing/setup.ts).
+vi.resetModules();
 const { RoutineManager } = await import("./routines.ts");
 const { routineRunsDir, routineRunsFileName, readRoutinesWithRuns } = await import("./routine-runs-journal.ts");
 

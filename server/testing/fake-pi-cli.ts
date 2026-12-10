@@ -124,7 +124,7 @@ if (process.env.FAKE_PI_DUMP) {
           (k) => process.env[k] !== undefined,
         ),
         mcpConfig,
-        gate: process.env.MURAGE_PI_GATE ? { secretLength: process.env.MURAGE_PI_GATE.length, only: process.env.MURAGE_PI_GATE_ONLY ?? null, mode: process.env.MURAGE_PI_GATE_MODE ?? null } : null,
+        gate: process.env.MURAGE_PI_GATE ? { secretLength: process.env.MURAGE_PI_GATE.length, only: process.env.MURAGE_PI_GATE_ONLY ?? null, mode: process.env.MURAGE_PI_GATE_MODE ?? null, memcore: process.env.MURAGE_PI_MEMCORE ?? null } : null,
       }) + "\n",
     );
   } catch {

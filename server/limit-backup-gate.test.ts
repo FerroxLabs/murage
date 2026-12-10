@@ -3,6 +3,7 @@
 //
 // U22 G20: the one limit-backup gate, and the place each of the 13 call sites asks it (designs/U22-HIDDEN-BACKUP-CHOKEPOINT.md).
 // Each site test names the hole it closes: a hidden or removed engine offered, saved, restored or started.
+import { OWNER_TURN_READER, readsSettledView } from "./memory/lineage-types.ts";
 import {createSpendGate,decodeLimitsBody,SpendGateRefusal,type AccountRead} from './spend-gate.ts';
 import { DatabaseSync } from 'node:sqlite';
 import { OwnerLimitContinuations, LimitApplications, type OwnerLimitSnapshot } from './owner-limit-continuation.ts';
@@ -605,16 +606,19 @@ describe("every limit-backup site asks the one gate", () => {
   it("#11/#12 executes the shipped direct and room write callbacks against live gate state after setup", async () => {
     const ast = ts.createSourceFile("index.ts", source, ts.ScriptTarget.Latest, true);
     const declarations = new Map<string, ts.VariableDeclaration>();
+    const moved = new Map<string, ts.VariableDeclaration>();
     const wrappers: ts.ArrowFunction[] = [];
     let gateFunction: ts.FunctionDeclaration | undefined;
     const visit = (node: ts.Node) => {
       if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && ["validateDirectSubmission", "validateRoomSubmission"].includes(node.name.text)) declarations.set(node.name.text, node);
+      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && ["directMemoryModeMoved", "roomMemoryModeMoved"].includes(node.name.text)) moved.set(node.name.text, node);
       if (ts.isPropertyAssignment(node) && node.name.getText(ast) === "beforeSubmit" && ts.isArrowFunction(node.initializer)) wrappers.push(node.initializer);
       if (ts.isFunctionDeclaration(node) && node.name?.text === "assertBackupStillUsable") gateFunction = node;
       ts.forEachChild(node, visit);
     };
     visit(ast);
     expect([...declarations.keys()].sort()).toEqual(["validateDirectSubmission", "validateRoomSubmission"]);
+    expect([...moved.keys()].sort(), "the shipped memory-mode checks the callbacks call").toEqual(["directMemoryModeMoved", "roomMemoryModeMoved"]);
     expect(gateFunction).toBeDefined();
     for (const [name, declaration] of declarations) {
       const wrapper = wrappers.find(node => ts.isCallExpression(node.body) && node.body.arguments.some(arg => ts.isIdentifier(arg) && arg.text === name));
@@ -648,11 +652,19 @@ describe("every limit-backup site asks the one gate", () => {
         ownerSend:undefined,
         // The memory mode is unchanged between setup and submission, so the revoke check passes and the backup gate is what is measured.
         memoryState:() => ({mode:"active"}), directStoredMemoryMode:"active", roomStoredMemoryMode:"active",
+        // The shipped callbacks ask these two closures (index.ts directMemoryModeMoved / roomMemoryModeMoved, 1.0.22 heldrest C: mode moved && not
+        // a message-only attempt); the mode above never moves here, so they answer false and the backup gate is what is measured.
+        directMemoryModeMoved:() => false, roomMemoryModeMoved:() => false,
+        // The pin re-check helpers and the settled-reader test the shipped callbacks now call: nothing is held, so each is a no-op here.
+        directOwnerAudience:true, roomOwnerAudience:true,
         // A pinned memory receipt with nothing held: the pin re-check is the exported stub, not what is measured here.
-        assertMemoryPinsAtSubmission(){}, recallHeld:false, recallReadiness:{assertHeld(){}},
+        assertMemoryPinsAtSubmission(){}, assertMemoryPinsAtSubmissionOrRevoked(){}, recallHeld:false,
+        // MAIN-RULING 2026-11-27T02:36:43Z REMOVAL: the owner's own direct turn reads a settled view and is sent as built (index.ts validateDirectSubmission)
+        readsSettledView, directFence:{reader:OWNER_TURN_READER}, recallReadiness:{assertHeld(){}},
+        directMessageOnly:false, roomLastResort:false,
         directFencePreparing:false, directFencePreflight:false, roomFencePreparing:false, roomFencePreflight:false,
       });
-      const js = ts.transpileModule(`${gateFunction!.getText(ast)}\nconst ${name} = ${declaration.initializer!.getText(ast)}; globalThis.run = ${wrapper!.getText(ast)};`, {compilerOptions:{target:ts.ScriptTarget.ES2023,module:ts.ModuleKind.None}}).outputText;
+      const js = ts.transpileModule(`${gateFunction!.getText(ast)}\nconst ${name} = ${declaration.initializer!.getText(ast)}; globalThis.run = ${wrapper!.getText(ast)};`.replace(/^/, [...moved].map(([movedName, node]) => `const ${movedName} = ${node.initializer!.getText(ast)};\n`).join("")).replace(/^/, ""), {compilerOptions:{target:ts.ScriptTarget.ES2023,module:ts.ModuleKind.None}}).outputText;
       vm.runInContext(js, context);
       const run = context.run as () => void;
       boundary.started(); run();
@@ -706,7 +718,7 @@ describe("every limit-backup site asks the one gate", () => {
     expect(publishScan).toHaveBeenCalledTimes(1);
   });
   it("r4 Low: a late backup refusal keeps its own line on the direct and room settlements", () => {
-    expect(source).toContain("(kind === \"not-started\" ? backupRefusalMessage(submissionBoundary.refusedWith) : undefined) ?? turnRefusedLine(engineNameOf(instance), kind)");
+    expect(source).toContain("(kind === \"not-started\" ? backupRefusalMessage(submissionBoundary.refusedWith) : undefined) ?? turnRefusedLine(engineNameOf(instance), kind, isOutsideInputSource(opts?.automationSource))");
     expect(source).toContain("lateBackupLine = backupRefusalMessage(refusal) ?? lateBackupLine;");
     expect(source).toMatch(/e\.stopReason === "submission_refused" && lateBackupLine\) turnFailure = lateBackupLine;/);
   });

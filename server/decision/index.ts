@@ -3,8 +3,8 @@ export {
   installProducerBindings, producerAuthorityFor, producerNoLimitsPolicyFor, registerProducerQueue, installProducerQueueFactory, producerQueue,
   readRequestExecution, readApprovalExecution, openRequest, decide, presentApproval, attachQueue, answerApproval, retryDelivery, onLevelChange,
   installProvenanceReader, installDenySources, describeAction, installRequestIngress,
-  installClaimVerifier, recover, settle, readApproval, openApprovals, lookupApproval,
-  installDecisionTransport, installDecisionHost, installQueueSources, deliverRequest, readTurnPolicy, cancelRequests, answerQuestionReply, relistQuestions, executeService, saveContinuation, readContinuation, deleteContinuation, listContinuations, installDecisionObserver,
+  installClaimVerifier, recover, settle, readApproval, openApprovals, lookupApproval, lookupApprovalContinuation,
+  installDecisionTransport, installDecisionHost, installQueueSources, deliverRequest, readTurnPolicy, readTurnAuthority, cancelRequests, answerQuestionReply, relistQuestions, executeService, saveContinuation, readContinuation, deleteContinuation, listContinuations, installDecisionObserver,
 } from './api.ts';
 export type {
   ProducerAuthority, ProducerQueuePort, ProducerBindings, ProducerRequest, ProducerOpenRequest, ProducerQueue, ProducerQueueFactory,

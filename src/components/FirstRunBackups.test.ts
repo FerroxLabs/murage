@@ -36,20 +36,27 @@ function host(afterReads: number, extra: { firstBackup?: boolean } = {}) {
 const steps = { applyStatus: () => {}, createdKey: () => {}, notice: () => {} };
 const fast = { pollMs: 1, sleep: async () => {} };
 
-describe("first-run backups: setup ends verified", () => {
-  it("a fresh install turns a local backup on, runs one, and answers verified only after it is checked", async () => {
+// MAIN 2026-12-07 11:15Z (1), q1025-firstrunbackup: the first run turns
+// backups on but takes no backup itself (every in-app backup closes and
+// reopens the window); the first one runs at its scheduled time. These rows
+// used to expect runNow and "verified" from setup.
+describe("first-run backups: setup turns backups on and takes no backup", () => {
+  it("a fresh install turns a local backup on, takes no backup, and is not verified yet", async () => {
     const h = host(3);
-    expect(await ensureFirstRunBackup(h.bridge, steps, fast)).toBe("verified");
-    expect(h.calls.filter((c) => c !== "status")).toEqual(["setUp", "configure", "runNow"]);
-    expect(backupSetupVerified(h.state)).toBe(true);
+    expect(await ensureFirstRunBackup(h.bridge, steps, fast)).toBe("scheduled");
+    expect(h.calls.filter((c) => c !== "status")).toEqual(["setUp", "configure"]);
+    expect(h.state.enabled).toBe(true);
+    expect(backupSetupVerified(h.state)).toBe(false);
   });
   it("never answers verified while no receipt exists", async () => {
     const h = host(10_000);
-    expect(await ensureFirstRunBackup(h.bridge, steps, { ...fast, waitMs: 20 })).toBe("unverified");
+    expect(await ensureFirstRunBackup(h.bridge, steps, { ...fast, waitMs: 20 })).toBe("scheduled");
     expect(backupSetupVerified(h.state)).toBe(false);
   });
-  it("an app that cannot take the first backup is not called verified", async () => {
-    expect(await ensureFirstRunBackup(host(1, { firstBackup: false }).bridge, steps, fast)).toBe("unverified");
+  it("an app that cannot take a backup on request still turns backups on, and is not called verified", async () => {
+    const h = host(1, { firstBackup: false });
+    expect(await ensureFirstRunBackup(h.bridge, steps, fast)).toBe("scheduled");
+    expect(h.state.enabled).toBe(true);
   });
   it("a cancelled folder choice turns nothing on", async () => {
     const h = host(1);
@@ -62,12 +69,25 @@ describe("first-run backups: setup ends verified", () => {
     const bridge = { status: async () => done, setUp: async () => { throw Error("again"); } } as unknown as BackupScheduleBridge;
     expect(await ensureFirstRunBackup(bridge, steps, fast)).toBe("verified");
   });
-  it("on without any backup behind it takes one instead of calling it done", async () => {
+  it("a window reopened mid-backup waits for that backup's receipt and takes none itself", async () => {
+    const running = base({ enabled: true, pending: true, refs, schedule: onSchedule, firstRun: { eligible: false, completed: null } });
+    const calls: string[] = [];
+    let reads = 0;
+    const bridge = {
+      status: async () => (++reads >= 3 ? { ...running, pending: false, lastVerified: receipt } : running),
+      setUp: async () => { calls.push("setUp"); return running; },
+      runNow: async () => { calls.push("runNow"); return running; },
+    } as unknown as BackupScheduleBridge;
+    expect(await ensureFirstRunBackup(bridge, steps, fast)).toBe("verified");
+    expect(reads).toBeGreaterThanOrEqual(3);
+    expect(calls).toEqual([]);
+  });
+  it("on without any backup behind it takes none and does not call it done", async () => {
     const h = host(2);
     await h.bridge.setUp!(); await h.bridge.configure(2, onSchedule as never);
     h.calls.length = 0;
-    expect(await ensureFirstRunBackup(h.bridge, steps, fast)).toBe("verified");
-    expect(h.calls).toContain("runNow");
+    expect(await ensureFirstRunBackup(h.bridge, steps, fast)).toBe("scheduled");
+    expect(h.calls).not.toContain("runNow");
     expect(h.calls).not.toContain("setUp");
   });
 });
@@ -137,9 +157,10 @@ describe("first-run backups: the desktop owns the first run (Settings L5)", () =
     const status = base({ enabled: true, refs: { ...refs, destinationRef: "d2", recoveryRef: "r2" }, lastVerified: receipt, schedule: moved, firstRun: { eligible: false, completed: null } });
     expect(backupSetupVerified(status)).toBe(false);
     const w = watched(status);
-    expect(await ensureFirstRunBackup(w.bridge, steps, { ...fast, waitMs: 2 })).toBe("unverified");
-    // It takes a backup of the new folder instead of calling the old one done.
-    expect(w.calls).toEqual(["runNow"]);
+    expect(await ensureFirstRunBackup(w.bridge, steps, { ...fast, waitMs: 2 })).toBe("scheduled");
+    // The old one is not called done; the new folder waits for its scheduled
+    // backup (no backup is taken from the first-run card).
+    expect(w.calls).toEqual([]);
   });
 });
 

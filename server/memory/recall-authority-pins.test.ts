@@ -10,21 +10,20 @@ import { database, closeDatabase } from '../database.ts';
 import { removeTempDirSync } from '../testing/cleanup.ts';
 import { InternalCapabilities } from '../internal-capabilities.ts';
 import { ensureScope, reconcileMemoryRoster, memoryAccess, type MemoryRoster } from './policy.ts';
-import { prepareRecallContext, stopRecallViewMaintenance } from './recall-view.ts';
 import { buildMemoryBundle, assertMemoryBundle, assertMemoryPinsAtSubmission } from './bundle.ts';
 import { LineageAllowance } from './lineage-allowance.ts';
 import { OWNER_PIN } from './schema.ts';
 import { MemoryPinProjectionPending, MemoryPinSetTooLarge } from './recall-recovery.ts';
 import { sqlWork } from './testing/sql-work.ts';
 beforeEach(()=>{closeDatabase();removeTempDirSync(DATA_DIR);mkdirSync(DATA_DIR,{recursive:true});database().exec(OWNER_PIN.sql);});
-afterEach(()=>{stopRecallViewMaintenance();closeDatabase();});
+afterEach(()=>{closeDatabase();});
 const bridge={async search(){return {hits:[],vectorRows:0};}};
 async function fixture(room=false){
  const roster:MemoryRoster={memoryRosterRevision:1,bots:[{id:'reader',threadId:'direct'},{id:'other',threadId:'private'}],groups:room?[{id:'room',threadId:'room-thread',memberIds:['reader']}]:[]};
  reconcileMemoryRoster(roster);const thread=room?'room-thread':'direct',db=database(),scope=ensureScope('bot','reader'),privateScope=ensureScope('conversation','private');
  const put=(id:string,where=scope)=>db.prepare("INSERT INTO memory_records VALUES(?,1,?,'constraint','Fixture pinned rule','owner-statement','active',1,1,NULL,NULL,1)").run(id,where);
  put('fixture-rule');put('fixture-private',privateScope);
- await prepareRecallContext('reader',thread,roster);stopRecallViewMaintenance();
+ 
  const registry=new InternalCapabilities();registry.begin('reader',thread,'generation');const token=registry.mint({botId:'reader',threadId:thread,generation:'generation',depth:0,kind:'memory',skillAuthoring:false});
  const access=memoryAccess(registry,registry.resolve(`Bearer ${token}`)!,()=>roster);
  return {access,db,put,scope};
