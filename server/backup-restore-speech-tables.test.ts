@@ -20,16 +20,16 @@ import { ensureForgetTable } from "./harness/event-log.ts";
 import { initializeImageOperations } from "./image-operations-schema.ts";
 import { isInboxProjectionObject } from "./inbox.ts";
 import { assertNoSpeechHeld, downgradeSpeechTablesTo117, SPEECH_INDEXES_AFTER_117, SPEECH_TABLES_AFTER_117, markInFlightSpeechInterrupted, speechCooldownUntil } from "./installation-app-schema-downgrade.ts";
-import { inspectInstallationDatabase, registeredSnapshotObjects } from "./installation-database-snapshot.ts";
+import { inspectInstallationDatabase, registeredSnapshotObjects, snapshotInstallationDatabase } from "./installation-database-snapshot.ts";
 import { restoreEncryptedInstallationNew, writeEncryptedInstallationBackup } from "./installation-encrypted-backup.ts";
 import { downgradeInstallationMemorySchema } from "./installation-memory-downgrade.ts";
 import { validateMemorySchema } from "./memory/schema.ts";
 import { backupFixture, rawAgeHost, testAgeKeys } from "./testing/backup-fixture.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
+import { restoreTwinOutcome } from "./testing/restore-twin.ts";
 import { initializeReplySchema } from "./tts/reply-schema.ts";
 import { ReplyState, speechTransaction } from "./tts/reply-state.ts";
 import { stopWalMaintenance } from "./wal-maintenance.ts";
-import { stopSearchIndex } from "./message-search-index.ts";
 
 type Row = { type: string; name: string; tbl_name: string; sql: string | null };
 const selection = { scope: "application-data", credentialPolicy: "preserve-in-encrypted-fidelity" } as const;
@@ -117,7 +117,6 @@ describe("the real open path and the snapshot registry", () => {
     // Both workers can still touch the source after closeDatabase() starts their shutdown.
     // Production joins them before taking a snapshot; the fixture must join them too.
     await stopWalMaintenance();
-    expect(await stopSearchIndex()).toBe(true);
     asInstallation(DATA_DIR);
     const parent = mkdtempSync(join(tmpdir(), "murage-speech-backup-test-"));
     try {
@@ -302,17 +301,17 @@ describe("a voice reply still finishing holds the downgrade back (Astra r3/r4: a
 
 });
 
+const TAMPERED_SPEECH: Array<[string, string]> = [
+  ["a trigger on a speech table", "CREATE TRIGGER speech_tamper AFTER INSERT ON speech_attempts BEGIN DELETE FROM messages; END"],
+  ["a trigger on messages named like a speech object", "CREATE TRIGGER speech_clock_tick AFTER INSERT ON messages BEGIN UPDATE speech_clock SET value=value+1; END"],
+  ["the automatic claim index made total (its WHERE dropped)", "DROP INDEX speech_automatic_claim; CREATE UNIQUE INDEX speech_automatic_claim ON speech_attempts(message_id)"],
+  ["an index re-targeted to another column", "DROP INDEX speech_attempt_rate; CREATE INDEX speech_attempt_rate ON speech_attempts(account_scope_id)"],
+  ["a speech table with its CHECK dropped", "DROP TABLE speech_sessions; CREATE TABLE speech_sessions (session_id TEXT PRIMARY KEY, principal TEXT NOT NULL, connection_id TEXT NOT NULL, thread_id TEXT NOT NULL, boot_id TEXT NOT NULL, state TEXT NOT NULL, last_sequence INTEGER NOT NULL DEFAULT 0, active_attempt TEXT); CREATE INDEX speech_session_connection ON speech_sessions(connection_id,state)"],
+  ["a speech table with an extra column", "ALTER TABLE speech_accounts ADD COLUMN secret TEXT"],
+  ["an unknown speech_ table", "CREATE TABLE speech_extra (id TEXT)"],
+];
 describe("a tampered speech object is refused", () => {
-  const cases: Array<[string, string]> = [
-    ["a trigger on a speech table", "CREATE TRIGGER speech_tamper AFTER INSERT ON speech_attempts BEGIN DELETE FROM messages; END"],
-    ["a trigger on messages named like a speech object", "CREATE TRIGGER speech_clock_tick AFTER INSERT ON messages BEGIN UPDATE speech_clock SET value=value+1; END"],
-    ["the automatic claim index made total (its WHERE dropped)", "DROP INDEX speech_automatic_claim; CREATE UNIQUE INDEX speech_automatic_claim ON speech_attempts(message_id)"],
-    ["an index re-targeted to another column", "DROP INDEX speech_attempt_rate; CREATE INDEX speech_attempt_rate ON speech_attempts(account_scope_id)"],
-    ["a speech table with its CHECK dropped", "DROP TABLE speech_sessions; CREATE TABLE speech_sessions (session_id TEXT PRIMARY KEY, principal TEXT NOT NULL, connection_id TEXT NOT NULL, thread_id TEXT NOT NULL, boot_id TEXT NOT NULL, state TEXT NOT NULL, last_sequence INTEGER NOT NULL DEFAULT 0, active_attempt TEXT); CREATE INDEX speech_session_connection ON speech_sessions(connection_id,state)"],
-    ["a speech table with an extra column", "ALTER TABLE speech_accounts ADD COLUMN secret TEXT"],
-    ["an unknown speech_ table", "CREATE TABLE speech_extra (id TEXT)"],
-  ];
-  for (const [label, sql] of cases) {
+  for (const [label, sql] of TAMPERED_SPEECH) {
     it(label, async () => {
       const f = backupFixture();
       try {
@@ -323,4 +322,49 @@ describe("a tampered speech object is refused", () => {
       } finally { f.db.close(); removeTempDirSync(f.parent); }
     });
   }
+});
+
+// SH01 (MAIN-RULING :21189 term 5, reason = that line): the OWNER'S OWN backup of a speech index under its own name on its own table takes
+// this build's text (the copy holds it, the live file keeps its own); every other tampered speech object stays refused by name. Each row's
+// twin feeds the same shape to the real restore of a real archive, which refuses it (no replacement step on restore).
+const SPEECH_OWN_BACKUP = new Set(["the automatic claim index made total (its WHERE dropped)", "an index re-targeted to another column"]);
+// the object each tampered shape is refused by (the restore names it)
+const TAMPERED_NAME: Record<string, string> = {
+  "a trigger on a speech table": "speech_tamper",
+  "a trigger on messages named like a speech object": "speech_clock_tick",
+  "the automatic claim index made total (its WHERE dropped)": "speech_automatic_claim",
+  "an index re-targeted to another column": "speech_attempt_rate",
+  "a speech table with its CHECK dropped": "speech_sessions",
+  "a speech table with an extra column": "speech_accounts",
+  "an unknown speech_ table": "speech_extra",
+};
+describe("the owner's own backup of a tampered speech object", () => {
+  it("restore twin control: a re-written archive of an untouched speech folder is prepared", async () => {
+    const f = backupFixture();
+    try {
+      withSpeechRows(f.db);
+      expect(await restoreTwinOutcome(f.data, f.parent, "")).toEqual({ outcome: "prepared" });
+    } finally { f.db.close(); removeTempDirSync(f.parent); }
+  }, 60_000);
+  it.each(TAMPERED_SPEECH)("%s", async (label, sql) => {
+    const f = backupFixture();
+    try {
+      withSpeechRows(f.db);
+      const name = /^DROP INDEX (\w+);/.exec(sql)?.[1];
+      expect(await restoreTwinOutcome(f.data, f.parent, sql)).toStrictEqual({ outcome: "DATABASE_SCHEMA_UNSUPPORTED", object: TAMPERED_NAME[label] });
+      const indexSql = (db: DatabaseSync) => (db.prepare("SELECT sql FROM sqlite_schema WHERE type='index' AND name=?").get(name!) as { sql: string }).sql;
+      const ours = name ? indexSql(f.db) : "";
+      f.db.exec(sql);
+      const older = name ? indexSql(f.db) : "";
+      const target = join(f.parent, "snapshot.db");
+      const outcome = await snapshotInstallationDatabase(f.data, target).then(done => done.status, (error: { code?: string }) => error.code);
+      if (!SPEECH_OWN_BACKUP.has(label)) { expect(outcome).toBe("DATABASE_SCHEMA_UNSUPPORTED"); return; }
+      // THE behavioural assertion: on the base the own backup refuses this (DATABASE_SCHEMA_UNSUPPORTED)
+      expect(outcome).toBe("copied");
+      expect(older).not.toBe(ours);
+      const copy = new DatabaseSync(target);
+      try { expect(indexSql(copy)).toBe(ours); expect(counts(copy)).toEqual(ONE_EACH); } finally { copy.close(); }
+      expect(indexSql(f.db)).toBe(older);
+    } finally { f.db.close(); removeTempDirSync(f.parent); }
+  }, 60_000);
 });

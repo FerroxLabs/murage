@@ -1,7 +1,7 @@
 import { writeFileSync } from "../counted-fs.ts";
 import { existsSync, readFileSync } from "node:fs";
 import {join} from "node:path";
-import type {DatabaseSync} from "node:sqlite";
+import type { DatabaseSync } from "node:sqlite";
 // v1.0.18 capability-db asset records fc3782abe834bb0a62c96437bff78ac4dbd96eeb.
 // Extract that commit with git archive into .vrel-ref before running DG1.
 const root=join(process.cwd(),".vrel-ref");

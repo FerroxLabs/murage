@@ -9,7 +9,7 @@ import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { forgetExclusionAddon } from "./engine-exclusion.ts";
 import * as meter from "./io-meter.ts";
 import { IoBudget, instrumentDatabase, ioBudget } from "./io-budget.ts";
-import { DatabaseSync } from "./sqlite-open.ts";
+import { DatabaseSync } from "./testing/sqlite-metered.ts";
 import { once } from "node:events";
 import { Worker } from "node:worker_threads";
 import { BgDeferred } from "./bg-admission.ts";
@@ -227,12 +227,15 @@ it.each(["W", "split merge"])("T4c %s at maximum derived size has zero refusals 
   expect(api.ioGrantSnapshot().ceilingMiss, "T4c checkpoint no ceiling miss").toBe(before.ceilingMiss);
  } finally { db.close(); }
 });
-it("T4c old raw-frame ceiling is refused on a real file", () => {
+// b34race rule B1 (design rev3 :152-167, meter.c m_write; owner scperf-p1): within one grant a file's OS page is charged once, so F sequential
+// frames cost at most F x (4096 + 24) + 2 OS pages + shm. The raw-frame ceiling this row refused on v6a (each frame paid a header page plus a
+// payload page) is now that bound: the same write is admitted within it. Pre-B1 meter (b1ee28f90b~1) and v6a refuse it: RED here.
+it("T4c raw-frame ceiling admits a sequential write on a real file (B1: an OS page is charged once per grant)", () => {
  const { db } = fixture();
  try {
   const n = indexStepFrames();
-  expect(() => grant(() => db.exec(`INSERT INTO t VALUES(zeroblob(${(n - 12) * 4096}))`), db, n * (4096 + 24)), "T4c raw currency mutant refused").toThrow(/BG_REFUSED/);
-  expect(db.prepare("SELECT count(*) n FROM t").get()?.n, "T4c refused publication rolled back").toBe(0);
+  expect(() => grant(() => db.exec(`INSERT INTO t VALUES(zeroblob(${(n - 12) * 4096}))`), db, n * (4096 + 24)), "T4c B1 raw-frame ceiling admitted").not.toThrow();
+  expect(db.prepare("SELECT count(*) n FROM t").get()?.n, "T4c admitted publication committed").toBe(1);
  } finally { db.close(); }
 });
 it("T16 A1 a background transaction cannot span an await on the shared connection", async () => {
@@ -282,7 +285,9 @@ it("T13 includes the exact shm region formula in a single-frame grant",()=>{
   const offset=statSync(file+"-wal").size,p=api.ioGrantSnapshot().pageSize;
   const span=(off:number,n:number)=>(Math.ceil((off+n)/p)-Math.floor(off/p))*p;
   grant(()=>db.exec("INSERT INTO t VALUES(1)"),db);
-  expect(api.ioGrantSnapshot().usedBytes,"T13 WAL header, payload and shm have one currency").toBe(span(offset,24)+span(offset+24,4096)+shmCharge(1));
+  // b34race B1 (_small/b34race-DESIGN.md rev1): "within one grant, a file's OS page is charged the first time a write touches it", so
+  // the header and the payload are charged as their union, no longer as two spans that both pay the page they share.
+  expect(api.ioGrantSnapshot().usedBytes,"T13 WAL header, payload and shm have one currency").toBe(span(offset,24+4096)+shmCharge(1));
  }finally{db.close();}
 });
 it("A4 native grant page size comes from runtime sysconf",()=>{

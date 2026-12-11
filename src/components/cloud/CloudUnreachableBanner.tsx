@@ -31,7 +31,7 @@ export const WAKE_GAP_MS = 30_000;
 /** Pure: how long to wait before asking again. */
 export const nextReachabilityCheckMs = (reachable: boolean, reattaching = false) => (reachable ? REACHABLE_POLL_MS : reattaching ? REATTACH_POLL_MS : UNREACHABLE_POLL_MS);
 
-export type BannerState = { kind: "ok" } | { kind: "waiting" } | { kind: "reconnecting" } | { kind: "unreachable"; message?: string } | { kind: "disconnected" } | { kind: "suspended"; message: string };
+export type BannerState = { kind: "ok" } | { kind: "waiting" } | { kind: "reconnecting" } | { kind: "unreachable"; message?: string; pointer?: boolean } | { kind: "disconnected" } | { kind: "suspended"; message: string } | { kind: "readOnly"; message: string };
 
 // Only transport failures and the client's startup/proxy status codes receive grace. A reported refusal stays visible.
 const canReconnect = (answer: Reachability) => !answer.ok && (answer.code === "unreachable" || answer.code === undefined);
@@ -43,18 +43,21 @@ export function bannerState(answer: Reachability, reattachingUntil: number, now:
   if (answer.code === "disconnected") return { kind: "disconnected" };
   // The account is paused: this computer stays connected and comes back by itself.
   if (answer.code === "suspended") return { kind: "suspended", message: answer.message };
+  // A full-disk (read-only) home refused the sign-in: its own disk words, alone (MAIN-RULING 2026-12-06T21:44:54Z). It answers, so not "isn't reachable".
+  if (answer.code === "home-read-only") return { kind: "readOnly", message: answer.message };
   if (canReconnect(answer) && now < reattachingUntil) return { kind: "reconnecting" };
-  return { kind: "unreachable", message: answer.message };
+  // Only a home that did not answer gets the pointer to My Cloud; an answered refusal keeps its own words.
+  return { kind: "unreachable", message: answer.message, pointer: canReconnect(answer) };
 }
 
 /** Pure: a heartbeat this late means the computer slept in between. */
 export const wokeFromSleep = (lastBeat: number, now: number) => now - lastBeat > WAKE_GAP_MS;
 
-export function CloudUnreachableBannerView({ message }: { message?: string }) {
+export function CloudUnreachableBannerView({ message, pointer = false }: { message?: string; pointer?: boolean }) {
   return (
     <div role="alert" aria-live="assertive" className="flex items-center justify-center gap-2 bg-danger px-4 py-2 text-[13px] font-medium text-white">
       <PlugZap size={14} className="shrink-0" aria-hidden="true" />
-      <span>{cloudCopy.homeUnreachable}. {cloudCopy.homeUnreachableDetail}{message && message !== cloudCopy.homeUnreachable ? ` (${message})` : ""}</span>
+      <span>{cloudCopy.homeUnreachable}. {cloudCopy.homeUnreachableDetail}{message && message !== cloudCopy.homeUnreachable ? ` (${message})` : ""}{pointer ? ` ${cloudCopy.myCloudPointer}` : ""}</span>
     </div>
   );
 }
@@ -155,5 +158,6 @@ export function CloudUnreachableBanner() {
   if (state.kind === "reconnecting") return <CloudReconnectingBannerView />;
   if (state.kind === "disconnected") return <CloudReconnectingBannerView text={cloudCopy.disconnected} />;
   if (state.kind === "suspended") return <CloudReconnectingBannerView text={state.message} />;
-  return <CloudUnreachableBannerView message={state.message} />;
+  if (state.kind === "readOnly") return <CloudReconnectingBannerView text={state.message} spinner={false} />;
+  return <CloudUnreachableBannerView message={state.message} pointer={state.pointer} />;
 }

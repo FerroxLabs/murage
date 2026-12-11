@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, existsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { execFileSync, spawn } from "node:child_process";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { deepseekDestinationAnswer, resolveDeepseekDestination } from "./deepseek-destination.ts";
@@ -165,7 +166,7 @@ threads.Worker = class extends NativeWorker {
 syncBuiltinESMExports();
 `);
   const script = `
-import { deepseekDestinationAnswer } from ${JSON.stringify(resolve("server/drivers/acp/deepseek-destination.ts"))};
+import { deepseekDestinationAnswer } from ${JSON.stringify(pathToFileURL(resolve("server/drivers/acp/deepseek-destination.ts")).href)};
 const timer = setInterval(() => {}, 10);
 try {
   const answer = await deepseekDestinationAnswer(${JSON.stringify(JSON.stringify(config()))}, ${JSON.stringify({ cwd, env: { DSH_HOME: home }, model: MODEL })});
@@ -174,7 +175,7 @@ try {
 `;
   const scriptPath = join(root, "decode.mjs");
   writeFileSync(scriptPath, script);
-  const child = spawn(process.execPath, ["--experimental-strip-types", "--import", preload, scriptPath], { stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(process.execPath, ["--experimental-strip-types", "--import", pathToFileURL(preload).href, scriptPath], { stdio: ["ignore", "pipe", "pipe"] });
   let stdout = "", stderr = "", timedOut = false;
   child.stdout.on("data", data => stdout += data);
   child.stderr.on("data", data => stderr += data);

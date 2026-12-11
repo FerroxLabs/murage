@@ -5,7 +5,7 @@
 // suggestions only; everything else about learning lives in the bot's
 // Learning section). Nothing here interrupts: the rows sit in the list, each
 // answer is one tap, and an edit happens in the row.
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "@/state/store";
 import { t } from "@/lib/i18n";
 import { SUGGESTION_EDIT_MAX, answerSuggestion, editSuggestion, canEditSuggestion, suggestionNote, suggestionSentence, suggestionTitle, type LearningSuggestion } from "@/lib/inbox-learning-suggestions";
@@ -23,6 +23,10 @@ export function InboxLearningSuggestions({ rows, onSettled, onOpenLearning }: { 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const working = useRef(false);
+  // A failure says "Refresh the Inbox and try again": once a read brings rows that changed, that line has been followed (SE33).
+  // The 5 s poll that brings the same rows leaves it.
+  const rowsKey = rows.map(row => `${row.lessonId}:${row.version}`).join(",");
+  useEffect(() => { setError(null); }, [rowsKey]);
 
   const run = async (work: () => Promise<{ ok: true } | { ok: false; message: string }>, done: () => void) => {
     if (working.current) return;

@@ -10,7 +10,7 @@ import { NETWORK_DLLS, peImportedDlls, stageWindowsDriver } from "./prepare-cua-
 import * as pins from "../shared/cua-driver-windows-pins.mjs";
 import { LINUX_CUA_RELEASE } from "./cua-linux-release.mjs";
 
-const provenanceFile = JSON.parse(fs.readFileSync(new URL("./cua-driver-0.55.0-windows-provenance.json", import.meta.url), "utf8"));
+const provenanceFile = JSON.parse(fs.readFileSync(new URL("./cua-driver-0.73.7-windows-provenance.json", import.meta.url), "utf8"));
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const dirs = [];
 afterEach(() => { for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true }); });
@@ -81,7 +81,7 @@ function fixtureZip(files) {
 
 /** A real-shaped release zip (every member the real one has) and a provenance pinning exactly these bytes. */
 function release({ cursor = fixturePe(), driver = Buffer.concat([fixturePe(["kernel32.dll", "ws2_32.dll"]), Buffer.from("driver")]) } = {}) {
-  const dir = "cua-driver-rs-0.55.0-windows-x86_64";
+  const dir = "cua-driver-rs-0.73.7-windows-x86_64";
   const zip = fixtureZip({
     [`${dir}/cua-driver.exe`]: driver,
     [`${dir}/cua-cursor-theme.exe`]: cursor,
@@ -103,8 +103,8 @@ describe("W-P1 the staged zip is the published one (R1)", () => {
     expect(fs.existsSync(out)).toBe(false);
   });
   it("the pinned zip sha256 is the release checksums.txt line", () => {
-    expect(provenanceFile.zips.x64).toMatchObject({ name: "cua-driver-rs-0.55.0-windows-x86_64-binary.zip", sha256: "357b93254183c0e24a501eb9ad3a6e0f3738a67bfed55c0c292959b540d9b4a7" });
-    expect(provenanceFile.checksumsSha256).toBe("5286f927241d1b2179063baa461e9355105aebc65a7254b9b72ad882ccb08336");
+    expect(provenanceFile.zips.x64).toMatchObject({ name: "cua-driver-rs-0.73.7-windows-x86_64-binary.zip", sha256: "6c631eabe1504c613d16567a2df245c441a7f37f11ca7818416e5085f9b2d8c3" });
+    expect(provenanceFile.checksumsSha256).toBe("c5e8e2bebb04469dd77332163120edaa5b0e3616a7188d3c36e357f2fbc32299");
   });
 });
 

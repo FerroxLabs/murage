@@ -77,14 +77,14 @@ appendFileSync(marker, JSON.stringify({
 }) + "\\n");
 const after = (flag) => { const index = args.indexOf(flag); return index === -1 ? null : args[index + 1]; };
 if (args.includes("--version")) {
-  process.stdout.write("cua-driver 0.55.0\\n");
+  process.stdout.write("cua-driver 0.73.7\\n");
   process.exit(0);
 }
 if (args[0] === "manifest") {
   const binary = realpathSync(process.argv[1]);
   process.stdout.write(JSON.stringify({
     schema_version: "1",
-    binary_version: "0.55.0",
+    binary_version: "0.73.7",
     binary_path: binary,
     mcp_invocation: { command: binary, args: ["mcp"] },
   }) + "\\n");
@@ -92,7 +92,7 @@ if (args[0] === "manifest") {
 }
 if (args[0] === "doctor" && args.includes("--json")) {
   process.stdout.write(JSON.stringify({ ok: true, probes: [
-    { label: "binary", status: "ok", message: "cua-driver 0.55.0" },
+    { label: "binary", status: "ok", message: "cua-driver 0.73.7" },
     { label: "display server", status: "ok", message: wayland
       ? "Wayland+XWayland (WAYLAND_DISPLAY=wayland-smoke, DISPLAY=:99)"
       : "X11 (DISPLAY=:99)" },
@@ -112,7 +112,7 @@ const count = existsSync(state) ? Number(readFileSync(state, "utf8")) + 1 : 1;
 writeFileSync(state, String(count));
 writeFileSync(pidFile, String(process.pid), { mode: 0o600 });
 const metadata = {
-  driver_version: "0.55.0",
+  driver_version: "0.73.7",
   contract_version: "0.9.0",
   tools_list_schema_version: "1",
   capability_version: "1",
@@ -126,10 +126,10 @@ const toolManifest = { schema_version: "1", capability_version: "1", tools };
 const healthReport = {
   schema_version: "1",
   platform: "linux",
-  driver_version: "0.55.0",
+  driver_version: "0.73.7",
   overall: "ok",
   checks: [
-    { name: "binary_version", status: "pass", message: "cua-driver 0.55.0" },
+    { name: "binary_version", status: "pass", message: "cua-driver 0.73.7" },
     { name: "platform_supported", status: "pass", message: "Ubuntu 24.04" },
     { name: "session_active", status: "pass", message: "MCP session is active." },
     { name: "ax_capability", status: "pass", message: "AT-SPI fixture is reachable." },
@@ -337,9 +337,22 @@ try {
       }
     }
   }
-  if (result.hardwareAccelerationEnabled !== !linuxDisablesGpu({ env: desktopEnv })) {
+  // The rule is read back where main.mjs applies it, before ready. Later,
+  // off must still be off by the app's own switch; on stays on unless
+  // Chromium itself gave up on a GPU process that could not start (Electron
+  // 44+ on a host with no usable GL, which this runner is), never by the switch.
+  // Both reasons are Chromium's getGPUInfo wording on Electron 44.11.6 and 45.5.0.
+  const gpuOff = linuxDisablesGpu({ env: desktopEnv });
+  const gpuAccess = String(result.gpuAccess ?? "");
+  const disabledBySwitch = gpuAccess.includes("GPU access is disabled through commandline switch --disable-gpu");
+  const chromiumGaveUp = gpuAccess.includes("GPU access is disabled due to frequent crashes");
+  const gpuRuleHeld = gpuOff
+    ? result.hardwareAccelerationEnabled === false && disabledBySwitch
+    : !disabledBySwitch &&
+      (result.hardwareAccelerationEnabled === true ? gpuAccess === "available" || chromiumGaveUp : chromiumGaveUp);
+  if (result.hardwareAccelerationAtStartup !== !gpuOff || !gpuRuleHeld) {
     throw new Error(
-      "Linux package did not apply the GPU rule (off on NVIDIA, nouveau or MURAGE_LINUX_GPU=off) before startup",
+      `Linux package did not apply the GPU rule (off on NVIDIA, nouveau or MURAGE_LINUX_GPU=off) before startup: ${JSON.stringify({ expectedOff: gpuOff, atStartup: result.hardwareAccelerationAtStartup, now: result.hardwareAccelerationEnabled, gpuAccess })}`,
     );
   }
   if (displayMediaRequests !== 0) throw new Error("launch triggered display capture without user intent");
@@ -379,7 +392,7 @@ try {
     }
     if (
       cuaRuntime?.driverSource !== "bundled" ||
-      cuaRuntime.driverVersion !== "0.55.0" ||
+      cuaRuntime.driverVersion !== "0.73.7" ||
       (appImage
         ? cuaRuntime.appImagePrivateStage !== true || cuaRuntime.exactBundledPath !== false
         : cuaRuntime.exactBundledPath !== true ||

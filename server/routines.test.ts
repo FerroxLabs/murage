@@ -21,6 +21,7 @@ import {
   type RoutineSchedule,
 } from "./routines.ts";
 import { DatabaseBusyError } from "./db-busy.ts";
+import { SleepClock } from "./sleep-clock.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 
 const dirs: string[] = [];
@@ -339,6 +340,69 @@ describe("RoutineManager", () => {
 
     release?.();
     await stuck;
+  });
+
+  // SP11: the run limit counts working time. A 30-minute routine 5 minutes in
+  // when the lid closes for an hour is still running on wake, and still stops
+  // at its limit once 30 working minutes have passed. The sleep is the server's
+  // own SleepClock (sleep-clock.ts), wired as index.ts wires it.
+  it("SP11 a laptop sleep mid-run does not stop the run for its limit", async () => {
+    const h = harness();
+    const clock = new SleepClock({ now: () => h.nowValue() });
+    clock.start();
+    try {
+      h.options.slept = () => clock.sleptMs();
+      const awake = (ms: number) => { for (let t = 0; t < ms; t += 2_000) { h.setNow(h.nowValue() + 2_000); clock.observe(); } };
+      const status = () => h.manager.listRuns().find((run) => run.routineId === limited.id);
+      const limited = h.manager.create({
+        botId: "bot-b", name: "Lunch report", prompt: "work",
+        runOn: "ember", enabled: true, timeoutMinutes: 30,
+        schedule: { type: "once", at: h.nowValue() + 1_000 },
+      });
+      awake(2_000);
+      await h.manager.tick();
+      expect(status()?.status).toBe("running");
+      awake(5 * 60_000);
+      await h.manager.tick();
+      clock.suspend(); h.setNow(h.nowValue() + 60 * 60_000); clock.resume();
+      await h.manager.tick();
+      expect(status()?.status).toBe("running");
+      awake(60_000);
+      await h.manager.tick();
+      expect(status()?.status).toBe("running");
+      awake(25 * 60_000);
+      await h.manager.tick();
+      expect(status()).toMatchObject({ status: "failed" });
+      expect(JSON.stringify(status())).toContain("30-minute run limit");
+    } finally { clock.stop(); }
+  });
+
+  // SP11 (review Medium): sleep from before a run's limit window opened is not that run's. A run answered on wake
+  // (needs-you -> running restarts the limit at resumedAt) still stops 30 working minutes after the answer.
+  it("SP11 a sleep before the owner answers is not credited to the limit that restarts at the answer", async () => {
+    const h = harness();
+    const clock = new SleepClock({ now: () => h.nowValue() });
+    clock.start();
+    try {
+      h.options.slept = () => clock.sleptMs();
+      const awake = (ms: number) => { for (let t = 0; t < ms; t += 2_000) { h.setNow(h.nowValue() + 2_000); clock.observe(); } };
+      const routine = h.manager.create({ name: "Answer on wake", prompt: "Wait", botId: "ember-limit", timeoutMinutes: 30, schedule: { type: "daily", time: "23:59", weekdays: [1] } });
+      const run = h.manager.runNow(routine.id)!;
+      const status = () => h.manager.listRuns().find((item) => item.id === run.id)?.status;
+      await h.manager.tick();
+      const base = { provider: "fake", threadId: "thread-1", createdAt: new Date().toISOString() };
+      h.manager.handleRuntimeEvent({ ...base, eventId: "o1", type: "request.opened", requestId: "a", requestType: "permission", tool: "write", summary: "Approve" } as never);
+      awake(31 * 60_000);
+      await h.manager.tick();
+      expect(status()).toBe("needs-you");
+      clock.suspend(); h.setNow(h.nowValue() + 60 * 60_000); clock.resume();
+      h.manager.handleRuntimeEvent({ ...base, eventId: "d1", type: "request.resolved", requestId: "a", behavior: "allow", source: "user" } as never);
+      await h.manager.tick();
+      expect(status()).toBe("running");
+      awake(31 * 60_000);
+      await h.manager.tick();
+      expect(status()).toBe("failed");
+    } finally { clock.stop(); }
   });
 
   it("accepts five-minute windows and preserves the manager's clamping semantics", () => {
@@ -2039,7 +2103,8 @@ describe("RoutineManager", () => {
     expect(failed).toBe(1);
     // runNow's own queued tick may already have retried it; otherwise the next pass does
     const status = () => h.manager.listRuns().find((candidate) => candidate.id === run.id)?.status;
-    if (status() === "queued") await h.manager.tick();
+    // the refusal sets a short wait before the next dispatch (q1024-routinebusy backoff); past it the run starts
+    if (status() === "queued") { h.setNow(h.nowValue() + 2_000); await h.manager.tick(); }
     expect(status()).toBe("running");
     if (target === "room-goal") {
       expect(h.goalTasks).toHaveLength(1);

@@ -13,12 +13,14 @@ import { initializeHighLevelThreadMarks } from "./highlevel/thread-marks.ts";
 import { createHash } from "node:crypto";
 import { writeSync } from "./counted-fs.ts";
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readSync, rmSync, statSync, type Stats } from "node:fs";
-import { basename, dirname, join, resolve, sep } from "node:path";
-import { backup, DatabaseSync } from "./sqlite-open.ts";
+import { basename, dirname, join, resolve, sep, win32 } from "node:path";
+import { backup, type DatabaseSync, openSqlite, sqliteFilePath } from "./sqlite-open.ts";
 import { publishNoReplace } from "./publish-file.ts";
 import { claimCopyScratch, settleFtsCopy, sweepStaleCopyScratch, RETIRED_SEARCH_TABLES } from "./settle-copy.ts";
 import { noteWrittenBytes, noteWrittenFile } from "./io-written.ts";
 import { acquireDataDirLeaseForProcess, dataDirLeasePaths } from "../electron/data-dir-lease.mjs";
+import { initializeNotebookForgetOwed } from "./memory/notebook-forget-owed.ts";
+import { initializeForgetTables } from "./memory/forgotten-phrases.ts";
 import { INDEX_OVERRUN_LEGACY_SCHEMA, ensureIndexOverrun, isDiskFullError, validateMemorySchema, ensureGH18Operations } from "./memory/schema.ts";
 import { InstallationTranscriptGraph } from "./installation-transcript-graph.ts";
 import { initializeArtifacts } from "./artifacts.ts";
@@ -36,6 +38,7 @@ import { initializeOwnerSends } from "./send-store.ts";
 import { initializeSendAttempts } from "./send-attempt-state.ts";
 import { initializeBotCalls } from "./bot-calls-schema.ts";
 import { initializeAppTriggers } from "./app-trigger-store.ts";
+import { initializeEventResultRoutes } from "./event-results.ts";
 import { initializeTurnSourceHolds } from "./turn-source-holds.ts";
 import { initializeEmailTables } from "./email/email-store.ts";
 import { initializeMailboxCustody } from "./mailbox/custody.ts";
@@ -59,6 +62,17 @@ import { APP_SCHEMA_102_ADDITIONS, PENDING_DELEGATIONS_PRE_PACK_DDL, downgradeOw
 import { rowToMessage } from "./transcript-seq.ts";
 import { ROUTINE_LINK_BEFORE_INSERT_PREVIOUS_DDL } from "./routine-message-links.ts";
 export { InstallationSnapshotError } from "./installation-snapshot-error.ts";
+/** SH08: node's fs calls hand Windows a long path in its verbatim (\\?\) form themselves, but mkdtemp does not, and CreateDirectoryW
+ * refuses a plain path past 248 characters. An encrypted backup's folders sit deep below the folder that holds the data folder (the
+ * readback's inspection folder about 156 characters, the database copy's scratch about 139), so past a parent of about 92 characters every
+ * encrypted backup on Windows stopped AGE_PROCESS_FAILED at the readback. Those two folders are made here (the others the backup and its
+ * restore make stay under 248 up to the shipped helper's own limit, a parent of about 119): on Windows the template goes in verbatim and
+ * the folder comes back in the plain form every other caller uses; elsewhere it is mkdtempSync. */
+export function mkdtempLongSync(prefix:string,platform:string=process.platform):string{
+  if(platform!=="win32"||!/^[A-Za-z]:[\\/]/.test(prefix))return mkdtempSync(prefix);
+  const made=mkdtempSync(win32.toNamespacedPath(prefix));
+  return made.startsWith("\\\\?\\")?made.slice(4):made;
+}
 
 function regularFile(path: string, missing = false) {
   try {
@@ -94,6 +108,8 @@ const APP_TABLES = new Map<string, { required: boolean; optional: string[] }>(Ob
   messages: { required: true, optional: ["seq", "turn_id"] },
   mailbox_sealed_threads: { required: false, optional: [] },
   mailbox_sealed_rows: { required: false, optional: [] },
+  mailbox_sealed_media: { required: false, optional: [] },
+  mailbox_sealed_media_cursor: { required: false, optional: [] },
   // L8/I0: optional for pre-1.0.19 archives; definitions come from the serving initializers.
   send_attempts: { required: false, optional: [] },
   send_attempt_bindings: { required: false, optional: [] },
@@ -210,6 +226,8 @@ const APP_TABLES = new Map<string, { required: boolean; optional: string[] }>(Ob
   push_risk: { required: false, optional: ["revision"] },
   push_decisions: { required: false, optional: ["outcome"] },
   push_relay_removals: { required: false, optional: [] },
+  // P1 (settings v10): one receipt per (device, removal generation); an older archive lacks it
+  push_removal_receipts: { required: false, optional: [] },
   // routine provenance of shared requests (shared-provenance-schema.ts); an older archive lacks it
   shared_request_provenance: { required: false, optional: [] },
   // 1.0.19 appends the authenticated owner proof; earlier queues have no proof.
@@ -234,7 +252,12 @@ const APP_TABLES = new Map<string, { required: boolean; optional: string[] }>(Ob
   app_event_tombstones: { required: false, optional: [] },
   app_event_batches: { required: false, optional: [] },
   app_event_run_events: { required: false, optional: [] },
-  app_event_runs: { required: false, optional: [] },
+  app_event_runs: { required: false, optional: ["result_state", "result_reason"] },
+  // L5H (designs/HOOKS-LINEAGE-1023.md section 1): the origin and per-turn lineage rows, carried with the connected-app tables
+  app_origin_threads: { required: false, optional: [] },
+  // L5H results chat routes (event-results.ts), new in 1.0.23: one row per automation's Results chat
+  event_result_routes: { required: false, optional: [] },
+  app_event_turns: { required: false, optional: [] },
   // the restore job's marks (email/restore-job-effects.ts, Cloud 1.0.19 J2): created lazily by the first owner restore, so no initializer makes it.
   // Accepted with its exact definition (created below from RESTORE_JOB_MARKS_DDL) so a home that finished a restore still backs up; the staged
   // copy drops it (sanitizeStagedRestoreMarks), because a marker of THIS installation's restore means nothing in another installation.
@@ -251,7 +274,11 @@ const APP_TABLES = new Map<string, { required: boolean; optional: string[] }>(Ob
   flux_space_meta: { required: false, optional: [] },
   flux_key_off: { required: false, optional: [] },
   flux_mem_used: { required: false, optional: [] },
-  flux_mem_receipt: { required: false, optional: [] },
+  // 1.0.24 (GAPCHECK row 5): a receipt names the owner message and turn it captured (appended by ALTER), and a forget by id owed per
+  // forgotten message; the forgotten words still owed to the bots' notebooks (memory/notebook-forget-owed.ts)
+  flux_mem_receipt: { required: false, optional: ["message_id", "turn_id"] },
+  flux_mem_forget_msg: { required: false, optional: ["after_at", "before_at"] },
+  notebook_forget_owed: { required: false, optional: [] },
   flux_mem_owed: { required: false, optional: [] },
   flux_mem_tombstone: { required: false, optional: [] },
   flux_mem_limit: { required: false, optional: [] },
@@ -259,7 +286,7 @@ const APP_TABLES = new Map<string, { required: boolean; optional: string[] }>(Ob
 }));
 
 type SchemaRow = { type: string; name: string; tbl_name: string; sql: string | null };
-interface ReferenceObject { type: string; table: string; sql: Set<string | null>; columns: string[][] }
+interface ReferenceObject { type: string; table: string; sql: Set<string | null>; columns: string[][]; create?: string }
 
 /** SQLite keeps each CREATE statement's own text. Releases wrote the same
  * definitions with different spacing (server/store.ts before 0.1.47, the
@@ -287,7 +314,7 @@ function appTables() { referenceSchema(); return registeredTables; }
  * the app changes is compared against what the app now writes. */
 function referenceSchema(): Map<string, ReferenceObject> {
   if (reference) return reference;
-  const db = new DatabaseSync(":memory:");
+  const db = openSqlite(":memory:");
   try {
     initializeChatsPreviewStorage(db);
     initializeHighLevelThreadMarks(db);
@@ -307,7 +334,7 @@ function referenceSchema(): Map<string, ReferenceObject> {
       db.exec("CREATE TABLE search_intents(seq INTEGER PRIMARY KEY AUTOINCREMENT, nonce INTEGER NOT NULL, rowid INTEGER, thread_key TEXT, CHECK ((rowid IS NULL) <> (thread_key IS NULL)), CHECK (thread_key IS NULL OR length(CAST(thread_key AS BLOB)) <= 72))");
     }
 
-    initializeImageOperations(db); initializeImageLibrary(db); initializeThreadSnooze(db); initializeProjectTables(db); ensureForgetTable(db); initializeTeamIdentityTables(db); initializeMobilePush(db); initializeSharedRequestProvenance(db); initializeFluxSpaces(db); initializeProjectCardDelivery(db); initializePhones(db); initializeAskRevocations(db); initializePhoneReceipts(db); initializeOwnerSends(db); initializeSendAttempts(db); initializePendingDelegations(db); initializeDelegationPacks(db); initializeBotCalls(db); initializeReplySchema(db); initializeAppTriggers(db); initializeEmailTables(db); initializeOwnWriteHolds(db); initializeVenuePosts(db); initializeRoomShares(db);
+    initializeImageOperations(db); initializeImageLibrary(db); initializeThreadSnooze(db); initializeProjectTables(db); ensureForgetTable(db); initializeTeamIdentityTables(db); initializeMobilePush(db); initializeSharedRequestProvenance(db); initializeFluxSpaces(db); initializeNotebookForgetOwed(db); initializeForgetTables(db); initializeProjectCardDelivery(db); initializePhones(db); initializeAskRevocations(db); initializePhoneReceipts(db); initializeOwnerSends(db); initializeSendAttempts(db); initializePendingDelegations(db); initializeDelegationPacks(db); initializeBotCalls(db); initializeReplySchema(db); initializeAppTriggers(db); initializeEventResultRoutes(db); initializeEmailTables(db); initializeOwnWriteHolds(db); initializeVenuePosts(db); initializeRoomShares(db);
     ensureGH18Operations(db);
     db.exec(RESTORE_JOB_MARKS_DDL);
     db.exec(RESTORE_BOOT_WAIT_DDL);
@@ -321,13 +348,13 @@ function referenceSchema(): Map<string, ReferenceObject> {
     for (const name of APP_SCHEMA_102_ADDITIONS.tables) if (!tables.has(name) && rows.some(row => row.type === "table" && row.name === name)) tables.set(name, { required: false, optional: [] });
     for (const row of rows) {
       if (!tables.has(row.tbl_name)) throw new Error(`initializer created an object outside APP_TABLES: ${row.name}`);
-      objects.set(row.name, { type: row.type, table: row.tbl_name, sql: new Set([normalizedSql(row.sql)]), columns: row.type === "table" ? [columnShape(db, row.name)] : [] });
+      objects.set(row.name, { type: row.type, table: row.tbl_name, sql: new Set([normalizedSql(row.sql)]), columns: row.type === "table" ? [columnShape(db, row.name)] : [], ...(row.sql ? { create: String(row.sql) } : {}) });
     }
     // Archives from before lossless stop IDs still carry the INTEGER column.
     // Accept only that exact predecessor; first app open migrates it to TEXT.
     const overrunObject = objects.get("index_overrun");
     if (overrunObject) {
-      const legacy = new DatabaseSync(":memory:");
+      const legacy = openSqlite(":memory:");
       try {
         legacy.exec(INDEX_OVERRUN_LEGACY_SCHEMA);
         overrunObject.sql.add(normalizedSql((legacy.prepare("SELECT sql FROM sqlite_schema WHERE name='index_overrun'").get() as SchemaRow).sql));
@@ -345,7 +372,7 @@ function referenceSchema(): Map<string, ReferenceObject> {
     // A downgrade removes via_proof while the newer send metadata remains.
     // Reopening appends that proof column after the metadata. Accept precisely
     // the schema our initializer produces, retaining SQL and column checks.
-    const migratedSends = new DatabaseSync(":memory:");
+    const migratedSends = openSqlite(":memory:");
     try {
       migratedSends.exec(String(rows.find(row => row.name === "owner_sends")!.sql));
       migratedSends.exec("ALTER TABLE owner_sends DROP COLUMN via_proof");
@@ -380,7 +407,7 @@ function referenceSchema(): Map<string, ReferenceObject> {
     // Admit only the exact definitions produced by those serving migrations.
     const ownerSends = objects.get("owner_sends")!;
     for (const rewind of [downgradeOwnerSendAskProof, downgradePhoneObjectsTo108]) for (const settled of [false, true]) {
-      const legacy = new DatabaseSync(":memory:");
+      const legacy = openSqlite(":memory:");
       try {
         initializeOwnerSends(legacy);
         // Empty queues can drop newer metadata; settled rows retain it.
@@ -405,7 +432,7 @@ function referenceSchema(): Map<string, ReferenceObject> {
     // preparation rebuilds it); the table is derived data, so nothing is lost.
     const owedObject = objects.get("room_request_owed");
     if (owedObject) {
-      const legacy = new DatabaseSync(":memory:");
+      const legacy = openSqlite(":memory:");
       try {
         legacy.exec(LEGACY_OWED_TABLE_DDL);
         owedObject.sql.add(normalizedSql((legacy.prepare("SELECT sql FROM sqlite_schema WHERE name='room_request_owed'").get() as SchemaRow).sql));
@@ -416,7 +443,7 @@ function referenceSchema(): Map<string, ReferenceObject> {
     // it, and the app adds the column on first open (pending-delegations-schema.ts).
     const pendingObject = objects.get("pending_delegations");
     if (pendingObject) {
-      const legacy = new DatabaseSync(":memory:");
+      const legacy = openSqlite(":memory:");
       try {
         legacy.exec(PENDING_DELEGATIONS_PRE_PACK_DDL);
         pendingObject.sql.add(normalizedSql((legacy.prepare("SELECT sql FROM sqlite_schema WHERE name='pending_delegations'").get() as SchemaRow).sql));
@@ -433,49 +460,56 @@ function referenceSchema(): Map<string, ReferenceObject> {
  *  (backup-restore-speech-tables.test.ts): a fresh database opened by the real path holds no object outside this set and the memory schema. */
 export function registeredSnapshotObjects(): ReadonlySet<string> { return new Set(referenceSchema().keys()); }
 
+/** GitHub #50 / SH01 (MAIN-RULING :21189): a trigger or index this build makes, of the same type and on the same table this build makes
+ *  it on, holding any other text (an older release changed it without a version marker). It holds no rows; on the owner's own backup
+ *  the staged copy takes this build's text for it. An unknown name, a name on another table, a table and every memory object are not
+ *  this and stay refused by name. */
+function staleDerivedDefinition(row: { type: unknown; name: unknown; tbl_name: unknown; sql: unknown }): boolean {
+  // an Inbox projection object is derived data the inspection never compares and the copy discards before any write (beforeAny below)
+  if (isInboxProjectionObject({ type: String(row.type), name: String(row.name), tbl_name: String(row.tbl_name) })) return false;
+  const known = referenceSchema().get(String(row.name));
+  if ((row.type !== "trigger" && row.type !== "index") || !known?.create || known.type !== row.type || known.table !== row.tbl_name || typeof row.sql !== "string") return false;
+  return !known.sql.has(normalizedSql(row.sql));
+}
+function replaceableDerivedObject(db: DatabaseSync, object: { type: string; name: string } | undefined): boolean {
+  if (!object || (object.type !== "trigger" && object.type !== "index")) return false;
+  const row = db.prepare("SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE type=? AND name=?").get(object.type, object.name) as SchemaRow | undefined;
+  return !!row && staleDerivedDefinition(row);
+}
+
+function hasStaleDerivedObjects(db: DatabaseSync): boolean {
+  return (db.prepare("SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE type IN ('trigger','index') AND sql IS NOT NULL").all() as SchemaRow[]).some(staleDerivedDefinition);
+}
+/** On the PRIVATE staged copy only (never the live file): every trigger or index that holds another text for one this build makes
+ *  (staleDerivedDefinition) is dropped and made again with this build's text. No table is touched and no row changes. When this
+ *  build's CREATE fails there (a unique index over rows that repeat), the backup is refused with that object's name and nothing is
+ *  written. Any other text, an unknown object, a table, or a memory object is left for the inspection that follows, which still refuses
+ *  it by name. */
+function replaceStaleDerivedObjects(db: DatabaseSync): void {
+  const expected = referenceSchema();
+  for (const row of db.prepare("SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE type IN ('trigger','index') AND sql IS NOT NULL").all() as SchemaRow[]) {
+    if (!staleDerivedDefinition(row)) continue;
+    db.exec(`DROP ${row.type === "trigger" ? "TRIGGER" : "INDEX"} main."${String(row.name).replaceAll('"', '""')}"`);
+    try { db.exec(expected.get(String(row.name))!.create!); } catch { refuseObject(row.type, row.name, "definition"); }
+    console.warn(`[backup] backup copy takes this build's definition: ${row.type} ${String(row.name)} (an older release's definition was found)`);
+  }
+}
+
+// GitHub #50: a schema refusal names the object it is about (type and name only, never its definition or a row), in the error
+// and in the log, so the refusal can be traced to the version that made it.
+function refuseObject(type: unknown, name: unknown, reason: "unknown" | "definition" | "columns" | "missing" | "held"): never {
+  const error = new InstallationSnapshotError("DATABASE_SCHEMA_UNSUPPORTED", { object: { type: String(type), name: String(name) } });
+  console.warn(`[backup] database schema refused: ${error.object!.type} ${error.object!.name} (${reason})`);
+  throw error;
+}
+
 export function inspectInstallationDatabase(db: DatabaseSync) {
   const fail = (code: string): never => { throw new InstallationSnapshotError(code); };
-  // A private archive is still untrusted input. Reject executable schema and
-  // unknown tables instead of allowing triggers to run during preparation.
-  let memoryObjects = new Set<string>();
-  try { memoryObjects = validateMemorySchema(db); }
-  catch { fail("DATABASE_SCHEMA_UNSUPPORTED"); }
-  const schema = db.prepare("SELECT type,name,tbl_name,sql FROM sqlite_schema").all() as SchemaRow[];
-  const expected = referenceSchema();
-  for (const item of schema) {
-    if (memoryObjects.has(String(item.name))) continue;
-    // The projection is derived data that restore discards before anything
-    // runs and the app rebuilds from the messages; its text is the app's to
-    // change, so an archive's copy is never held to a byte-exact definition.
-    if (isInboxProjectionObject(item)) continue;
-    // RESTORE-PARK r3.1 section 5 step 5: a Cloud export can still carry its one-row restore_pending marker (consumed at the next
-    // Cloud boot). It is accepted only in the exact form murage-commands writes, then dropped by the restore preparation.
-    if (item.tbl_name === "restore_pending" && (item.type === "table" ? normalizedSql(item.sql) === RESTORE_PENDING_SQL : item.type === "index" && item.sql === null)) continue;
-    // A known NAME is not enough: an index kept under an allowed name but
-    // made partial, unique, expression-based or re-targeted, or a table with a
-    // CHECK, conflict clause or generated column, would survive activation
-    // (the app's CREATE ... IF NOT EXISTS keeps an existing definition).
-    // Every object must be one the harness creates, with its definition.
-    const known = expected.get(String(item.name));
-    if (!known || known.type !== item.type || known.table !== item.tbl_name || !known.sql.has(normalizedSql(item.sql))) fail("DATABASE_SCHEMA_UNSUPPORTED");
-  }
-  for (const [table, { required }] of appTables()) {
-    if (isInboxProjectionObject({ type: "table", name: table, tbl_name: table })) continue;
-    if (!schema.some(item => item.type === "table" && item.name === table)) {
-      if (required) fail("DATABASE_SCHEMA_UNSUPPORTED");
-      continue;
-    }
-    // The text matched; the columns SQLite built from it must match too.
-    const actual = JSON.stringify(columnShape(db, table));
-    if (!expected.get(table)!.columns.some(shape => JSON.stringify(shape) === actual)) fail("DATABASE_SCHEMA_UNSUPPORTED");
-    // M3 owns sealed-content omission and ledger restore. Keep populated custody on hold until then.
-    if ((table === "mailbox_sealed_threads" || table === "mailbox_sealed_rows") &&
-      db.prepare(`SELECT 1 FROM main."${table}" LIMIT 1`).get()) fail("DATABASE_SCHEMA_UNSUPPORTED");
-  }
+  inspectInstallationSchema(db);
   const integrity = db.prepare("PRAGMA integrity_check").all();
   if (integrity.length !== 1 || Object.values(integrity[0])[0] !== "ok") throw new InstallationSnapshotError("DATABASE_INTEGRITY_FAILED");
   const tables = db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('messages','thread_state')").all();
-  if (tables.length !== 2) throw new InstallationSnapshotError("DATABASE_SCHEMA_UNSUPPORTED");
+  if (tables.length !== 2) refuseObject("table", tables.some(row => row.name === "messages") ? "thread_state" : "messages", "missing");
   if (count(db, "SELECT COUNT(*) AS count FROM messages WHERE NOT json_valid(json)")) throw new InstallationSnapshotError("INVALID_MESSAGE_JSON");
   if (count(db, "SELECT COUNT(*) AS count FROM messages WHERE json_type(json) != 'object' OR json_extract(json,'$.id') IS NOT id")) throw new InstallationSnapshotError("INVALID_MESSAGE_IDENTITY");
   if (count(db, "SELECT COUNT(*) AS count FROM messages WHERE json_extract(json,'$.at') IS NOT at OR json_extract(json,'$.role') IS NOT role OR json_extract(json,'$.kind') IS NOT kind OR json_extract(json,'$.text') IS NOT text")) fail("INVALID_MESSAGE_IDENTITY");
@@ -498,6 +532,48 @@ export function inspectInstallationDatabase(db: DatabaseSync) {
     messages: count(db, "SELECT COUNT(*) AS count FROM messages"),
     threads: count(db, "SELECT COUNT(*) AS count FROM thread_state"),
   };
+}
+
+/** The schema part of inspectInstallationDatabase: every object, memory's by its structure only when memoryStructureOnly (GitHub #50: the
+ *  staged copy is held to this before its first write that can fire a trigger, also when its memory rows are still to be set aside). */
+export function inspectInstallationSchema(db: DatabaseSync, options: { memoryStructureOnly?: boolean } = {}): void {
+  // A private archive is still untrusted input. Reject executable schema and
+  // unknown tables instead of allowing triggers to run during preparation.
+  let memoryObjects = new Set<string>();
+  try { memoryObjects = validateMemorySchema(db, options.memoryStructureOnly ? { structuralOnly: true } : {}); }
+  catch { refuseObject("schema", "memory", "definition"); }
+  const schema = db.prepare("SELECT type,name,tbl_name,sql FROM sqlite_schema").all() as SchemaRow[];
+  const expected = referenceSchema();
+  for (const item of schema) {
+    if (memoryObjects.has(String(item.name))) continue;
+    // The projection is derived data that restore discards before anything
+    // runs and the app rebuilds from the messages; its text is the app's to
+    // change, so an archive's copy is never held to a byte-exact definition.
+    if (isInboxProjectionObject(item)) continue;
+    // RESTORE-PARK r3.1 section 5 step 5: a Cloud export can still carry its one-row restore_pending marker (consumed at the next
+    // Cloud boot). It is accepted only in the exact form murage-commands writes, then dropped by the restore preparation.
+    if (item.tbl_name === "restore_pending" && (item.type === "table" ? normalizedSql(item.sql) === RESTORE_PENDING_SQL : item.type === "index" && item.sql === null)) continue;
+    // A known NAME is not enough: an index kept under an allowed name but
+    // made partial, unique, expression-based or re-targeted, or a table with a
+    // CHECK, conflict clause or generated column, would survive activation
+    // (the app's CREATE ... IF NOT EXISTS keeps an existing definition).
+    // Every object must be one the harness creates, with its definition.
+    const known = expected.get(String(item.name));
+    if (!known || known.type !== item.type || known.table !== item.tbl_name || !known.sql.has(normalizedSql(item.sql))) refuseObject(item.type, item.name, known ? "definition" : "unknown");
+  }
+  for (const [table, { required }] of appTables()) {
+    if (isInboxProjectionObject({ type: "table", name: table, tbl_name: table })) continue;
+    if (!schema.some(item => item.type === "table" && item.name === table)) {
+      if (required) refuseObject("table", table, "missing");
+      continue;
+    }
+    // The text matched; the columns SQLite built from it must match too.
+    const actual = JSON.stringify(columnShape(db, table));
+    if (!expected.get(table)!.columns.some(shape => JSON.stringify(shape) === actual)) refuseObject("table", table, "columns");
+    // M3 owns sealed-content omission and ledger restore. Keep populated custody on hold until then.
+    if ((table === "mailbox_sealed_threads" || table === "mailbox_sealed_rows" || table === "mailbox_sealed_media" || table === "mailbox_sealed_media_cursor") &&
+      db.prepare(`SELECT 1 FROM main."${table}" LIMIT 1`).get()) refuseObject("table", table, "held");
+  }
 }
 
 /** The refusals of inspectInstallationDatabase that are about one conversation row, not about the file or its schema. */
@@ -789,7 +865,7 @@ function digestFile(path: string): string {
  * publishes without replacing any existing destination. No runtime Store,
  * migration, provider or scheduler is constructed. Other app-state components
  * must eventually share this offline epoch in the complete backup builder. */
-async function snapshotSqliteWhileOwned<T extends object>(dataDir: string, destination: string, component: "messages.db" | "memory-index.db" | "connected-app-ledger.db" | "phone-calls.db" | "delivery-ledger.db", inspect: (db: DatabaseSync) => T, onProgress?: BackupProgressReport, relative: string = component) {
+async function snapshotSqliteWhileOwned<T extends object>(dataDir: string, destination: string, component: "messages.db" | "memory-index.db" | "connected-app-ledger.db" | "phone-calls.db" | "memcore.db" | "delivery-ledger.db", inspect: (db: DatabaseSync) => T, onProgress?: BackupProgressReport, relative: string = component) {
   const report = safeBackupProgress(onProgress);
   const root = dataDirLeasePaths(dataDir).canonicalDataDir;
   if (!destination || /[\r\n\0]/.test(destination) || [".", "..", ""].includes(basename(destination))) throw new InstallationSnapshotError("INVALID_DESTINATION");
@@ -831,7 +907,7 @@ async function snapshotSqliteWhileOwned<T extends object>(dataDir: string, desti
     };
     // a killed earlier run can leave raw, unsettled copies in this parent (SMOOTH-FTS-MERGE R6 section 3, stale scratch)
     sweepStaleCopyScratch(dirname(target));
-    scratch = mkdtempSync(join(dirname(target), ".murage-database-snapshot-"));
+    scratch = mkdtempLongSync(join(dirname(target), ".murage-database-snapshot-"));
     claimCopyScratch(scratch);
     const inputDirectory=join(scratch,"source");mkdirSync(inputDirectory,{mode:0o700});
     const originalBytes=originals.reduce((total,held)=>total+held.identity.size,0);let readBytes=0;
@@ -855,26 +931,38 @@ async function snapshotSqliteWhileOwned<T extends object>(dataDir: string, desti
     assertOriginals();
     const staged = join(scratch, component);
     const fd = openSync(staged, "wx", 0o600);closeSync(fd);
-    source = new DatabaseSync(join(inputDirectory,component), { readOnly: true, timeout: 1000 });
+    source = openSqlite(join(inputDirectory,component), { readOnly: true, timeout: 1000 });
     report("database-check");
     // A refusal about one conversation row does not stop this installation's own backup: the row is set aside in the staged copy
     // below, and the unchanged inspection decides on that copy. Every other refusal (the file, its schema, its integrity) stops here.
-    let rowRefusal: string | undefined, memoryAside: string | undefined;
+    let rowRefusal: string | undefined, memoryAside: string | undefined, memoryLeftOut: string | undefined, staleDerived = false;
     try { inspect(source); }
     catch (error) {
       if (component !== "messages.db" || !(error instanceof InstallationSnapshotError)) throw error;
       // A memory row that fails its own proof inside a schema this build writes: the app runs on (memory set aside), and the backup
       // leaves that row out of the staged copy below.
-      const unproven = error.code === "DATABASE_SCHEMA_UNSUPPORTED" ? memoryProofFailure(source) : null;
+      let unproven: string | null = null;
+      try { unproven = error.code === "DATABASE_SCHEMA_UNSUPPORTED" ? memoryProofFailure(source) : null; } catch { /* unreadable memory: below */ }
       if (unproven) memoryAside = unproven;
       else if (ROW_REFUSALS.has(error.code)) rowRefusal = error.code;
+      // GitHub #50: an older release's text for a trigger or index this build makes. The staged copy takes this build's text below
+      // (replaceStaleDerivedObjects) and the unchanged inspection decides on that copy; the live file is never changed.
+      else if (component === "messages.db" && error.code === "DATABASE_SCHEMA_UNSUPPORTED" && replaceableDerivedObject(source, error.object)) staleDerived = true;
+      // 1.0.22 q1022-startmem: memory pages that are damaged, or memory objects this build refuses, never refuse the backup. The staged
+      // copy below leaves every memory object out (memoryLeftOut) and the unchanged inspection decides on that copy: damage anywhere
+      // else still refuses the backup with this code.
+      else if (MEMORY_LEFT_OUT_REFUSALS.has(error.code) && hasMemoryObjects(source)) memoryLeftOut = error.code;
       else throw error;
+      // SH01: a refusal inside memory stops the first inspection before it reads an older trigger or index text, so the staged copy
+      // takes this build's text for every one the source holds, whichever refusal came first.
+      if (memoryAside || memoryLeftOut) staleDerived = hasStaleDerivedObjects(source);
     }
     report("database-copy",0,identity.size);
-    await backup(source, staged, { rate: 128, progress: ({ totalPages, remainingPages }) => { if (totalPages > 0) report("database-copy", Math.round(identity.size * (1 - remainingPages / totalPages)), identity.size); } });
+    await backup(source, sqliteFilePath(staged), { rate: 128, progress: ({ totalPages, remainingPages }) => { if (totalPages > 0) report("database-copy", Math.round(identity.size * (1 - remainingPages / totalPages)), identity.size); } });
     noteWrittenFile("database-copy", staged); // its logical size: the only count of it on win32 (io-written.ts)
     source.close();
     source = undefined;
+    if (memoryLeftOut) { try { leaveMemoryOutOfCopy(staged); } catch (error) { throw new InstallationSnapshotError(memoryLeftOut, { cause: error }); } }
     report("database-clean");
     // Every staged messages.db settles itself (SMOOTH-FTS-MERGE R6 section 3): the search index's deleted postings, the email
     // rows of a backup and every freed page leave the staged file before inspect, digest and publish. One VACUUM, always.
@@ -883,7 +971,22 @@ async function snapshotSqliteWhileOwned<T extends object>(dataDir: string, desti
     // discards before anything runs): they leave every staged copy before its first delete (search intents, set-aside rows, index
     // orphans, email rows), exactly as a restore removes them, so a delete fires only triggers whose text the inspection holds to
     // this build's own, and no row the backup's list does not name can leave with it.
-    if (component === "messages.db") settleFtsCopy(staged, { check: false, beforeAny: discardInboxProjection, beforeIndex: db => {
+    if (component === "messages.db") settleFtsCopy(staged, { check: false, beforeAny: db => {
+      // the first inspection stopped at the older definition, before it read the rest of the schema: the whole unchanged inspection runs
+      // on the copy right after the replacement and before the first write that can fire a trigger (the projection drop below, whose
+      // cascades fire triggers, and every cleanup after it), so no object it would refuse can fire on the copy
+      if (staleDerived) replaceStaleDerivedObjects(db);
+      // the same holds when the first inspection stopped inside memory (memory left out of the copy, or memory rows still to be set
+      // aside below): the rest of the schema was never read, so it is inspected here, memory by its structure only, before any write
+      if (memoryLeftOut || memoryAside) inspectInstallationSchema(db, { memoryStructureOnly: true });
+      else if (staleDerived) inspect(db);
+      // The inspection never compares an object on a projection table (derived data); a trigger there could fire from the table drops'
+      // foreign-key cascades and edit a conversation row in the copy. Every such trigger leaves first: dropping a trigger fires nothing.
+      for (const row of db.prepare("SELECT type,name,tbl_name FROM sqlite_schema WHERE type='trigger'").all() as SchemaRow[]) {
+        if (isInboxProjectionObject({ type: "trigger", name: String(row.name), tbl_name: String(row.tbl_name) })) db.exec(`DROP TRIGGER main."${String(row.name).replaceAll('"', '""')}"`);
+      }
+      discardInboxProjection(db);
+    }, beforeIndex: db => {
       // the first inspection stopped at the memory proof, before it read a conversation row: the rows are read here in that case too
       if (rowRefusal || memoryAside) {
         try {
@@ -894,7 +997,7 @@ async function snapshotSqliteWhileOwned<T extends object>(dataDir: string, desti
     }, beforeVacuum: db => {
       sanitizeStagedEmailRows(db); sanitizeOwnWriteHoldsForRestore(db); sanitizeStagedRestoreMarks(db); sanitizeStagedFolderTrustActivity(db); } });
     report("database-verify");
-    const copied = new DatabaseSync(staged, { readOnly: true, timeout: 1000 });
+    const copied = openSqlite(staged, { readOnly: true, timeout: 1000 });
     let counts;
     try { counts = inspect(copied); }
     finally { copied.close(); }
@@ -906,7 +1009,7 @@ async function snapshotSqliteWhileOwned<T extends object>(dataDir: string, desti
     const flush = openSync(staged, "r+"); // Windows FlushFileBuffers requires a writable handle.
     try { fsyncSync(flush); } finally { closeSync(flush); }
     publishNoReplace(staged, target);
-    return { status: "copied" as const, ...counts, bytes, sha256, ...(setAside.length ? { setAside } : {}), ...(memoryRows.length ? { memoryAside: memoryRows } : {}) };
+    return { status: "copied" as const, ...counts, bytes, sha256, ...(setAside.length ? { setAside } : {}), ...(memoryRows.length || memoryLeftOut ? { memoryAside: memoryLeftOut ? [MEMORY_LEFT_OUT_ITEM] : memoryRows } : {}) };
   } catch (error) {
     if (error instanceof InstallationSnapshotError) throw error;
     // SQLite says a full disk its own way (errcode 13), and the copy of the file itself says ENOSPC.
@@ -919,6 +1022,32 @@ async function snapshotSqliteWhileOwned<T extends object>(dataDir: string, desti
       if (scratch) rmSync(scratch, { recursive: true, force: true });
     }
   }
+}
+
+/** The refusals of the messages.db inspection that, when memory is in the file, leave memory out of the backup instead (1.0.22).
+ * The schema refusal stays (MAIN-RULING 2026-11-25T15:37Z, Phantom): a torn memory page is refused at the schema check, before
+ * integrity_check, and the start sets that memory aside, so dropping the code here refuses every backup of an app that opens. */
+const MEMORY_LEFT_OUT_REFUSALS: ReadonlySet<string> = new Set(["DATABASE_INTEGRITY_FAILED", "DATABASE_SCHEMA_UNSUPPORTED"]);
+/** The name the backup's list of what it left out gives memory left out whole (messages.db/memory/<this>). */
+export const MEMORY_LEFT_OUT_ITEM = "all (could not be read; a restore starts memory fresh)";
+const MEMORY_OBJECT = "name LIKE 'memory\\_%' ESCAPE '\\' OR tbl_name LIKE 'memory\\_%' ESCAPE '\\'";
+function hasMemoryObjects(db: DatabaseSync): boolean { return Boolean(db.prepare(`SELECT 1 FROM sqlite_schema WHERE ${MEMORY_OBJECT} LIMIT 1`).get()); }
+/** Memory left out of a STAGED copy (never the live file), whole: its schema rows leave without reading a page of it (the pages may be
+ * the damaged ones), then one VACUUM rebuilds the copy from what is left, so no memory page, damaged or not, stays in the file. */
+function leaveMemoryOutOfCopy(staged: string): void {
+  const db = openSqlite(staged, { timeout: 1000, defensive: false }); // this one connection, on the private copy, may edit the schema
+  try {
+    db.exec("PRAGMA writable_schema=ON");
+    db.prepare(`DELETE FROM sqlite_schema WHERE ${MEMORY_OBJECT}`).run();
+    db.exec("PRAGMA writable_schema=OFF");
+  } finally { db.close(); }
+  const clean = openSqlite(staged, { timeout: 1000 });
+  try {
+    clean.exec("VACUUM");
+    // memory's proof also checks references in tables that are not memory's: with memory gone that check must still hold here, so a
+    // broken reference outside memory refuses the backup as before
+    if (brokenReferences(clean).length) throw new Error("a reference outside memory names nothing");
+  } finally { clean.close(); }
 }
 
 /** Bot email (BOT-EMAIL-MURAGE-109 section 7): mail bodies, frozen send payloads and inbound events never leave in a backup. After the
@@ -1004,6 +1133,16 @@ function snapshotPhoneCallsWhileOwned(dataDir: string, destination: string) {
   });
 }
 
+// The memory core (server/memcore/door.ts memcoreFile): its notes and its bring-over row travel together, so a restore never brings the
+// 1.0.24 records over a second time (MAIN-RULING :12105).
+function snapshotMemcoreWhileOwned(dataDir: string, destination: string) {
+  return snapshotSqliteWhileOwned(dataDir, destination, "memcore.db", db => {
+    const rows = db.prepare("PRAGMA integrity_check").all();
+    if (rows.length !== 1 || Object.values(rows[0])[0] !== "ok") throw new InstallationSnapshotError("DATABASE_INTEGRITY_FAILED");
+    return {};
+  });
+}
+
 /** A channel delivery store (`channels/<adapter>/.../delivery-ledger.db`) copied through the same staged procedure, then every row parsed with the element schemas.
  * The caller owns the data-directory lease (the downgrade holds it; the backup walk holds it through withOfflineInstallation). The source is never opened. */
 export function snapshotChannelLedgerWhileOwned(dataDir: string, relative: string, destination: string) {
@@ -1020,6 +1159,7 @@ export interface OfflineInstallation {
   readonly dataDir: string;
   snapshotPhoneCalls(destination: string): Promise<Awaited<ReturnType<typeof snapshotPhoneCallsWhileOwned>>>;
   snapshotConnectedLedger(destination: string): Promise<Awaited<ReturnType<typeof snapshotConnectedLedgerWhileOwned>>>;
+  snapshotMemcore(destination: string): Promise<Awaited<ReturnType<typeof snapshotMemcoreWhileOwned>>>;
   snapshotDatabase(destination: string, onProgress?: BackupProgressReport): Promise<Awaited<ReturnType<typeof snapshotDatabaseWhileOwned>>>;
   snapshotMemoryIndex(destination: string): Promise<Awaited<ReturnType<typeof snapshotMemoryIndexWhileOwned>>>;
   snapshotChannelLedger(relative: string, destination: string): Promise<Awaited<ReturnType<typeof snapshotChannelLedgerWhileOwned>>>;
@@ -1057,6 +1197,13 @@ export async function withOfflineInstallation<T>(dataDir: string, operation: (in
       snapshotPhoneCalls(destination: string) {
         if (!active) return Promise.reject(new InstallationSnapshotError("SNAPSHOT_EPOCH_CLOSED"));
         const result = snapshotPhoneCallsWhileOwned(root, destination);
+        pending.add(result);
+        void result.then(() => pending.delete(result), () => pending.delete(result));
+        return result;
+      },
+      snapshotMemcore(destination: string) {
+        if (!active) return Promise.reject(new InstallationSnapshotError("SNAPSHOT_EPOCH_CLOSED"));
+        const result = snapshotMemcoreWhileOwned(root, destination);
         pending.add(result);
         void result.then(() => pending.delete(result), () => pending.delete(result));
         return result;

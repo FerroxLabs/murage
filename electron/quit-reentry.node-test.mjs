@@ -1,5 +1,6 @@
 import {createReturnAuthority,revokeReturn,joinExplicitQuit} from "./backup-offline-return.mjs";
 import {quitAnnouncement} from "./quit-notice.mjs";
+import {showStillClosing} from "./quit-still-closing.mjs";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import test from "node:test";
@@ -10,7 +11,7 @@ const handler=source.slice(source.indexOf("let quitAnnounced = false;"));
 function fixture(cleanup,overrides={}){
   let trigger;const events=[],queue=[],causes=[],reasons=[];
   // announceQuit (meetgreet quit notice) is the real declaration in the slice above; the default profile only logs.
-  const scope={internalBackupQuit:false,backupScheduleHost:null,noteShutdownCause:()=>{},shutdownCause:"owner",startupFailureExit:false,recordStartupRefusal:()=>{},startupDecisionPending:false,updateRecoveryDescriptor:null,updateRequester:false,returnAuthority:createReturnAuthority(),revokeReturn,joinExplicitQuit:options=>joinExplicitQuit({...options,scheduleExit:callback=>queue.push(callback),setTimer:()=>{}}),finishUpdateWait:()=>{},takeBackupProgress:()=>null,cleanupFailed:()=>events.push("incomplete"),app:{on:(_event,callback)=>{trigger=callback;},quit:()=>events.push("quit")},backgroundLifecycle:null,cuaCleanedUp:false,desktopCleanup:null,cleanupDesktopForExit:cleanup,setImmediate:callback=>queue.push(callback),slog:()=>{},desktopCleanupStage:"owned harness",dialog:{showErrorBox:()=>events.push("incomplete")},
+  const scope={internalBackupQuit:false,backupScheduleHost:null,noteShutdownCause:()=>{},shutdownCause:"owner",startupFailureExit:false,recordStartupRefusal:()=>{},startupDecisionPending:false,updateRecoveryDescriptor:null,updateRequester:false,returnAuthority:createReturnAuthority(),revokeReturn,joinExplicitQuit:options=>joinExplicitQuit({...options,scheduleExit:callback=>queue.push(callback),setTimer:()=>{}}),finishUpdateWait:()=>{},takeBackupProgress:()=>null,cleanupFailed:()=>events.push("incomplete"),app:{on:(_event,callback)=>{trigger=callback;},quit:()=>events.push("quit")},backgroundLifecycle:null,cuaCleanedUp:false,desktopCleanup:null,cleanupDesktopForExit:cleanup,setImmediate:callback=>queue.push(callback),slog:()=>{},desktopCleanupStage:"owned harness",dialog:{showErrorBox:()=>events.push("incomplete"),showMessageBox:()=>{events.push("incomplete");return new Promise(()=>{});}},showStillClosing,requestOwnerQuit:()=>events.push("quit"),osShell:{openPath:async()=>""},LOG_DIR:"/fixture/logs",
     quitAnnouncement,hasCustomUpdaterProfile:()=>false,Notification:{isSupported:()=>false}};
   Object.assign(scope,{noteShutdownCause:cause=>causes.push(cause),quitAfterBackup:()=>events.push("internal quit"),
     cleanupDesktopForExit:(reason,token)=>{reasons.push(reason);return cleanup(reason,token);}},overrides);

@@ -18,7 +18,6 @@ import { MemoryDispatchReceipt } from "./dispatch.ts";
 import { LineageAllowance } from "./lineage-allowance.ts";
 import { proveRetainedSession, sessionProofMeter } from "./session-proof.ts";
 import { sessionKeyOf } from "./session-incarnation.ts";
-import { stopRecallViewMaintenance } from "./recall-view.ts";
 import { startLiveSession, storeLiveAnchor } from "./testing/live-session-fixture.ts";
 import { WritetimeFixture } from "./testing/writetime-fixture.ts";
 import { bumpDenyGeneration } from "./revoke-marker.ts";
@@ -30,7 +29,7 @@ import { sessionProofSchemaObjects } from "./session-proof-schema.ts";
 beforeEach(async () => {
   closeDatabase(); await stopWalMaintenance(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true });
 });
-afterEach(() => { vi.restoreAllMocks(); stopRecallViewMaintenance(); closeDatabase(); });
+afterEach(() => { vi.restoreAllMocks(); closeDatabase(); });
 const empty = { search: async () => ({ hits: [], vectorRows: 0 }) };
 
 /** Reader "a" holds a session whose one receipt cites a record in its own scope resting on evidence in the peer scope. */

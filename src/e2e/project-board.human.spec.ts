@@ -246,7 +246,7 @@ for (const width of [390, 820, 1440]) {
     await expect.poll(() => goalWrites().length).toBe(2); expect(goalWrites()[1].body).toEqual({ action: "send_back", expectedRevision: 8, note: "Check the output again" });
     await sheet.getByRole("button", { name: "Close Goal", exact: true }).click(); project.goal!.state = "awaiting_plan_ok";
     await page.evaluate(async groupId => { const path = "/src/lib/use-project.ts"; const { refreshProject } = await import(/* @vite-ignore */ path); await refreshProject(groupId); }, ids.group);
-    await show(); control.goalConflict = true; await sheet.getByRole("button", { name: "Approve plan", exact: true }).click(); await expect(sheet.getByRole("alert")).toContainText("This goal changed. Refresh and try again.");
+    await show(); control.goalConflict = true; await sheet.getByRole("button", { name: "Approve plan", exact: true }).click(); await expect(sheet.getByRole("alert")).toContainText("This goal changed, so it was reloaded. Try again.");
     await sheet.getByRole("button", { name: "Approve plan", exact: true }).click(); await expect.poll(() => goalWrites().length).toBe(4); expect(goalWrites()[3].body).toEqual({ action: "approve_plan", expectedRevision: 10 });
     await sheet.getByRole("button", { name: "Close Goal", exact: true }).click(); await view(page, width, "Overview"); await expect(page.getByRole("region", { name: "Goal", exact: true })).toContainText("Working");
     await page.getByRole("button", { name: /^Card 1:/ }).click(); await expect(page.getByRole("dialog", { name: /^Card 1:/ })).toBeVisible();

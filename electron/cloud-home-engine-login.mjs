@@ -24,7 +24,7 @@
 import { randomUUID } from "node:crypto";
 import { checkedGoogleLink } from "../shared/agy-oauth-link.mjs";
 
-import { CloudHomeError } from "./cloud-home-client.mjs";
+import { COPY as CLIENT_COPY, CloudHomeError } from "./cloud-home-client.mjs";
 import { HOME_ID } from "./cloud-home-store.mjs";
 
 export const ENGINE_LOGIN_CHANNELS = Object.freeze({
@@ -93,7 +93,7 @@ export const COPY = Object.freeze({
   stepUpRequired: "Your Cloud home needs you to confirm this on your computer first.",
   alreadyOpen: "A sign-in for this engine is already open.",
   busy: "Another sign-in is already open. Finish or close it first.",
-  unreachable: "Your Cloud home isn't reachable.",
+  unreachable: CLIENT_COPY.unreachableAsk,
   refused: "Your Cloud home refused the sign-in.",
   badRequest: "That sign-in request isn't valid.",
   notOpen: "That sign-in isn't open any more.",
@@ -184,7 +184,7 @@ export function createEngineLoginRelay({ client, createSocket, openExternal, tim
       return { ok: true, id };
     } catch (error) {
       if (error instanceof EngineLoginError) return { ok: false, code: error.code, message: error.message };
-      if (error instanceof CloudHomeError) return { ok: false, code: error.code, message: error.message };
+      if (error instanceof CloudHomeError) return { ok: false, code: error.code, message: error.code === "unreachable" ? COPY.unreachable : error.message };
       return { ok: false, code: "refused", message: COPY.refused };
     } finally {
       starting = false;

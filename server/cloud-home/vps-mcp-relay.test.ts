@@ -3,6 +3,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { PassThrough } from "node:stream";
 import { afterEach, expect, it } from "vitest";
+import { wpongFlood, wpongSock } from "../testing/wpong.ts";
 import { WebSocket } from "ws";
 import { InternalCapabilities } from "../internal-capabilities.ts";
 import { consumingFixture } from "../testing/consuming-fixture.ts";
@@ -117,3 +118,10 @@ it("T-VPS-WS-RELEASE flip-only revoke between real response frames", async () =>
   t.children[0]!.stdout.write(response(2) + "\n"); await done;
   expect(frames).toEqual([]); expect(t.f.refusals).toBe(1);
 });
+
+it("W-PONG vps-mcp-relay.ts:93 a relay peer that floods pings and never reads is dropped", async () => {
+  const t = await rig({ pingMs: 600_000 }); const { ws, status } = await t.connect(t.token);
+  expect(status).toBeUndefined();   // setup: the real relay route upgraded this bot's peer
+  const r = await wpongFlood(wpongSock(ws));
+  expect(r.closed, `peer kept after ${r.sent} unread pings`).toBe(true);   // W-PONG assertion
+}, 60_000);

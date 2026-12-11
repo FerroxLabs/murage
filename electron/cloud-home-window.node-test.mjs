@@ -202,3 +202,17 @@ test("F43: ERR_ABORTED is the page moving on, not offline; closing the window st
   await tick();
   assert.equal(w2.loads.length, 1, "a closed window never loads the offline screen");
 });
+
+// clouddiskdesk T19 / DW8: the offline screen a failed load shows carries the one pointer to My Cloud, and nothing else changes
+// (no script, no fetch, the one link stays the entry). The text is the design's placeholder, RED-WAITING-SEAN.
+test("DW8 T19 a failed load's offline screen points the owner to My Cloud", async () => {
+  const w = windowWorld();
+  w.cloud.open(HOME);
+  w.loads[0].reject(Object.assign(new Error("net::ERR_FAILED"), { code: "ERR_FAILED" }));
+  await tick();
+  const page = decodeURIComponent(w.loads[1].url);
+  assert.match(page, />Murage keeps trying by itself\. If it stays this way, My Cloud on the Murage site shows what is going on\.<\/p>/);
+  assert.doesNotMatch(page, /<script/i);
+  assert.equal((page.match(/<a /g) ?? []).length, 1, "the one link is the entry");
+  assert.doesNotMatch(page.replace(/<[^>]*>/g, " "), /\b(storage|disk|reset|full|space)\b/i);
+});

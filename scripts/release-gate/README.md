@@ -35,7 +35,7 @@ homes/data and fake engines, as required by `docs/verification/README.md`.
 | Gate | Execution and interpretation |
 |---|---|
 | FULL | `/root/fuigo-builds/tools/vt-shard.sh <worktree> <sha> --hosts hz`; explicit `VT_WIDEN=0`, `VT_REMOTE_OK=0`, `MAXC=5`. Reuses completed registry results and reports NEW, BASE and FIXED failing assertion lines. FULL is PASS only with no NEW reds; FULL-base-reds separately blocks inherited reds. Incomplete candidate/base registries never pass. |
-| SMOOTH-idle / load | Pinned rig `1715ad380105197f58345d1fc4912dae50c8f43c`, the corrected `g8-smooth.sh` from tri-smooth-a's triage. `PREBUILD=1`; idle and load run sequentially even after failures. Collects the worker reports, requires the 63-row verdict and matching worker exit. S10 real-engine proof remains separate. |
+| SMOOTH-idle / load | Pinned rig `1715ad380105197f58345d1fc4912dae50c8f43c`, the corrected `g8-smooth.sh` from tri-smooth-a's triage. The gate points the launcher's one host line at `G8_SSH_HOST` = `SMOOTH_RIG_HOST` and stops if that line is missing. `PREBUILD=1`; idle and load run sequentially even after failures. Collects the worker reports, requires the 63-row verdict and matching worker exit. S10 real-engine proof remains separate. |
 | G-NL | Sean ruling 2026-11-12 02:05Z: No limits permits every call except the wipe/catastrophe list, including tainted, unreadable, key-file and protected-path calls. The direct, registered, inheritance, R3 origin/level/wipe and editor tests plus nlsym and both Full access twins are required; missing required files fail the gate. Sean’s 02:50Z webhook ruling applies, guest threads never inherit, and channel-off wins. The fake native replay is `scripts/no-limits-live/truly-proof.mjs`. Candidate replay harness and its receipt verifier. The S3 status explicitly leaves real-engine transport, containment and integration evidence open. Synthetic replay API tests run when present; otherwise the inert Marc policy fixtures run, including wipe controls. Neither qualifies installed engines. |
 | G-WEB | Candidate `scripts/web-read-replay/run.mjs --fake --out <new-dir>`. Reads `routeVerdict` separately from release `verdict`; requires the harness exit to agree with its release verdict (0 for PASS, 1 for FAIL/UNVERIFIED); timeouts/crashes fail. Installed native reader/binary proof is always separate and UNVERIFIED until supplied by its lane. |
 | G-MARC-ssh-cd / compound | New literal field-command fixtures against the production decision function. Shell strings are never executed. These prove policy behavior; G-NL owns all-engine native transports. |
@@ -168,6 +168,7 @@ gate-1019.mjs
   "'Missing prewarmed dependencies/cage/image; refusing networked preparation by vt-shard'",
   "'PASS means no NEW reds; inherited reds are separately blocking below'",
   "'Pinned replay image is not installed; no pull or build attempted'",
+  "'Pinned rig launcher has no single host line to point at SMOOTH_RIG_HOST'",
   "'Pinned smoothness rig object unavailable'",
   "'Private corpus/receipt and all-engine installed matrix unavailable; synthetic checks below cannot qualify release'",
   "'Real engine login/transport evidence is unavailable; no billable engines invoked'",
@@ -253,7 +254,10 @@ gate-1019.mjs
   "`Exact ${sha} checkout with the integrated live harness on the dedicated signed-in Linux rig, every available engine selected; isolated fixture data only. Manual command can incur engine usage and is never automatically executed.`",
   "`Exact ${sha} checkout, dedicated signed-in Linux gate user, isolated fixture data; retain binary hashes and native-reader exclusion proof. Manual command can incur engine usage and is never automatically executed.`",
   "`MURAGE_DATA_DIR=\"\\${ISOLATED_SMOOTH_DATA:?fixture copy}\" SMOOTH_WORK=\"$PWD\" SMOOTH_OUT=\"\\${SMOOTH_EVIDENCE:?new output directory}\" SMOOTH_LABEL=gate1019-${sha.slice(0,12)} SMOOTH_ENGINES=real node scripts/smoothness/smooth.mjs`",
-  "`PREBUILD=1 G8_HUB=${shellQuote(git('rev-parse', '--git-common-dir'))} G8_RIG=${rig} G8_JOB=${shellQuote(state)} bash ${shellQuote(launcher)} ${sha} ${mode}`",
+  "'SMOOTH_RIG_HOST is not set (user@host of the smoothness rig); set it or replay with a receipt directory'",
+  "'host=${G8_SSH_HOST:?set G8_SSH_HOST to the test worker}'",
+  "`${rigHost}:`",
+  "`PREBUILD=1 G8_SSH_HOST=${shellQuote(rigHost ?? '<SMOOTH_RIG_HOST>')} G8_HUB=${shellQuote(git('rev-parse', '--git-common-dir'))} G8_RIG=${rig} G8_JOB=${shellQuote(state)} bash ${shellQuote(launcher)} ${sha} ${mode}`",
   "`SMOOTH-${mode}`",
   "`TRULY_ONLY='' node --experimental-strip-types ${trulyReplay} /evidence/replay`",
   "`Unknown option: ${argv[i]}`",
@@ -418,7 +422,7 @@ docker build --pull=false -t murage-release-test:node24-bookworm - < scripts/rel
 
 The pinned Node image alone lacks zsh and Electron. The prepared image supplies
 zsh for the real smoothness launcher, Xvfb/Xauth and Linux desktop libraries for
-the real clipboard/terminal test, and Electron 43.8.1 (the lockfile pin) outside
+the real clipboard/terminal test, and Electron 45.5.0 (the lockfile pin) outside
 the read-only package cache. `ELECTRON_OVERRIDE_DIST_PATH` points to that runtime;
 no test downloads it. Rebuild this image when the Electron lockfile pin changes.
 `MURAGE_TEST_IMAGE` may select an already prepared equivalent image.

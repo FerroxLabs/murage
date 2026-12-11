@@ -27,8 +27,8 @@ it("rejects home, data, volume and non-directory roots", () => {
 });
 it("derives engine limitations without widening engine permissions", () => {
   for (const engine of ["codex","antigravityAgent"]) expect(effectiveProjectProfile("auto-in-roots",true,engine,{})).toBe("engine");
-  expect(effectiveProjectProfile("auto-in-roots",true,"claude",{ permissionMode:"default" })).toBe("auto-in-roots");
-  expect(effectiveProjectProfile("auto-in-roots",true,"claude",{ permissionMode:"acceptEdits" })).toBe("engine");
+  expect(effectiveProjectProfile("auto-in-roots",true,"claudeAgent",{ permissionMode:"default" })).toBe("auto-in-roots");
+  expect(effectiveProjectProfile("auto-in-roots",true,"claudeAgent",{ permissionMode:"acceptEdits" })).toBe("engine");
   for (const engine of ["fuigoAgent","piAgent"]) expect(effectiveProjectProfile("auto-in-roots",true,engine,{})).toBe("auto-in-roots");
   expect(effectiveProjectProfile("auto-in-roots",false,"fuigoAgent",{})).toBe("ask");
   expect(effectiveProjectProfile("auto-in-roots",true,"fuigoAgent",{fullAuto:true})).toBe("engine");
@@ -38,9 +38,9 @@ it("describes the turn override while preserving ordinary engine modes", () => {
   const enforced = { routeAsks: true as const };
   // Claude's bypass becomes acceptEdits with the broker: the engine still allows edits itself.
   for (const mode of ["bypassPermissions", "acceptEdits", "auto"]) {
-    expect(effectiveProjectProfile("ask",true,"claude",{permissionMode:mode},enforced)).toBe("engine");
+    expect(effectiveProjectProfile("ask",true,"claudeAgent",{permissionMode:mode},enforced)).toBe("engine");
   }
-  expect(effectiveProjectProfile("auto-in-roots",true,"claude",{permissionMode:"bypassPermissions"},{stopLine:true})).toBe("engine");
+  expect(effectiveProjectProfile("auto-in-roots",true,"claudeAgent",{permissionMode:"bypassPermissions"},{stopLine:true})).toBe("engine");
   for (const engine of ["piAgent", "fuigoAgent", "geminiAgent", "kimiAgent", "qwenAgent", "hermesAgent", "grokAgent", "opencodeGo"]) {
     expect(effectiveProjectProfile("auto-in-roots",true,engine,{fullAuto:true},enforced)).toBe("auto-in-roots");
     expect(effectiveProjectProfile("ask",true,engine,{fullAuto:true},enforced)).toBe("ask");

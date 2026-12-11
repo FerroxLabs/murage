@@ -2,7 +2,7 @@
 // leases. No runtime Store or configuration imports belong here.
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
-import { DatabaseSync } from "../sqlite-open.ts";
+import { openSqlite } from "../sqlite-open.ts";
 import { initializeMessageTables } from "../message-tables.ts";
 import { initializeHighLevelThreadMarks } from "./thread-marks.ts";
 
@@ -22,7 +22,7 @@ function databaseExists(path: string): boolean {
 export function mergeDestinationHighLevelMarks(destination: string, candidate: string): number {
   const original = join(destination, "messages.db"), target = join(candidate, "messages.db");
   if (!databaseExists(original)) return 0;
-  const source = new DatabaseSync(original, { readOnly: true });
+  const source = openSqlite(original, { readOnly: true });
   let rows: Array<{ thread_id: string; marked_at: number }>;
   try {
     // A readable pre-HighLevel installation has no marks; an unreadable DB
@@ -39,7 +39,7 @@ export function mergeDestinationHighLevelMarks(destination: string, candidate: s
   } finally { source.close(); }
   if (!rows.length) return 0;
   const existed = databaseExists(target);
-  const db = new DatabaseSync(target);
+  const db = openSqlite(target);
   try {
     db.exec("PRAGMA synchronous=FULL; BEGIN IMMEDIATE");
     if (!existed) initializeMessageTables(db);

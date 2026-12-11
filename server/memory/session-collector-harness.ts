@@ -5,7 +5,7 @@
 // Design: H-R3 section 7.2. One scenario = one checkpoint deletion path (D) under one guard state (G), then collector slices on a fixed
 // clock. The harness counts every statement the scenario executes, on the main connection and on the second one of D7; a row kills the process after statement k or makes statement k
 // throw SQLITE_BUSY. The product is not instrumented.
-import { DatabaseSync } from '../sqlite-open.ts';
+import { type DatabaseSync, openSqlite } from "../sqlite-open.ts";
 import { collectSessionChecksSlice, deleteSessionChecks, noteSessionFrame, sessionCollector, setSessionCollectorInstallFaultForTest } from './session-proof-schema.ts';
 
 export const PATHS = ['D1', 'D2', 'D3', 'D4', 'D5', 'D6', 'D7', 'D8', 'D10'] as const;
@@ -127,7 +127,7 @@ function remove(db: DatabaseSync, file: string, path: Path, meter: Meter): void 
   else if (path === 'D6') db.prepare("INSERT INTO memory_session_roots(thread_id,driver_instance,native_session,set_id) VALUES('thread','engine',?,'set-1')").run(X);
   else if (path === 'D7') {
     // the second connection is on the same meter: a row kills right after its DELETE committed, or makes that DELETE throw SQLITE_BUSY
-    const other = new DatabaseSync(file), detach = meter.attach(other);
+    const other = openSqlite(file), detach = meter.attach(other);
     try { other.exec('PRAGMA busy_timeout=10000'); other.prepare('DELETE FROM memory_session_checks WHERE native_session=?').run(X); } finally { detach(); other.close(); }
   } else if (path === 'D8') {
     db.exec('BEGIN');

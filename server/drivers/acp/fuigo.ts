@@ -179,6 +179,10 @@ export const FUIGO_SUBAGENTS_OFF = { FUIGO_SUBAGENTS: "0" } as const;
  */
 export const FUIGO_AGENT_SPAWNS_OFF = { FUIGO_WORKFLOWS: "0", FUIGO_SCHEDULER_BACKGROUND_LOOPS: "0", FUIGO_GOAL: "0" } as const;
 
+/** H96 ADDITION 2: Fuigo's tool that messages a running sub-agent is removed. The env beats the owner's Fuigo config file;
+ *  Murage never uses the tool. The Cloud launcher pins the same value (ENGINE_ENV_PIN fuigoAgent). */
+export const FUIGO_ACTIVE_AGENT_MESSAGES_OFF = { FUIGO_ACTIVE_AGENT_MESSAGES: "0" } as const;
+
 /** Every name Murage pins on a Fuigo bot turn's env, last, over any inherited value. */
 /** Fuigo's own 30 minute limit on ask_user_question off: the owner's answer or Stop ends a question card, and Murage's
  *  note ends one on a turn nobody is at. Read in fuigo-shell toolset.rs at 1.0.32 and 1.0.37: env outranks user and
@@ -203,7 +207,30 @@ export const FUIGO_RETRY_PINS = { FUIGO_MAX_RETRIES: "3", FUIGO_CONNECT_TIMEOUT_
  *  (fuigo-silence.ts). The Cloud launcher pins the same value (ENGINE_ENV_PIN fuigoAgent). */
 export const FUIGO_COMPACTION_PINS = { FUIGO_COMPACTION_WALL_CLOCK_SECS: "300" } as const;
 
-export const FUIGO_TURN_PINS = { ...FUIGO_MODEL_REFRESH_OFF, ...FUIGO_SUBAGENTS_OFF, ...FUIGO_AGENT_SPAWNS_OFF, ...FUIGO_ASK_CLOCK_OFF, ...FUIGO_ENVRC_OFF, ...FUIGO_RETRY_PINS, ...FUIGO_COMPACTION_PINS } as const;
+/** No telemetry: Fuigo's own telemetry and error reporting stay off on every bot turn, whatever the owner's shell exports.
+ *  Fuigo 1.0.50 reads FUIGO_TELEMETRY_ENABLED and turns both off for any NON-EMPTY DISABLE_TELEMETRY or
+ *  DISABLE_ERROR_REPORTING (an empty one leaves them on), so each is pinned to a non-empty value. */
+export const FUIGO_TELEMETRY_OFF = { FUIGO_TELEMETRY_ENABLED: "false", DISABLE_TELEMETRY: "1", DISABLE_ERROR_REPORTING: "1" } as const;
+
+/** H96: Fuigo's own turn summary off. After every successful turn Fuigo makes a second full-context model call to write a
+ *  recap for its own dashboard (fuigo-shell turn_summary.rs, request id `fuigo-turn-summary-`), plus a title refresh
+ *  around turns 3 and 6 (`fuigo-title-refresh-`), all billed to the owner. Murage reads neither (core.ts
+ *  TRAILING_FRAME_UPDATES / METADATA_FRAME_UPDATES only let the frames through a parked process). The first-prompt title is
+ *  a separate call and stays. FUIGO_TURN_SUMMARY switches the recap off (read by 1.0.20 through 1.0.51), FUIGO_TITLE_REFRESH
+ *  the title refresh (MAIN-RULING H96 22:05Z). A default, not a pin: an owner who sets a name on the engine's environment
+ *  keeps it. The Cloud launcher pins the same value (ENGINE_ENV_PIN fuigoAgent), where it always wins. */
+export const FUIGO_TURN_SUMMARY_OFF = { FUIGO_TURN_SUMMARY: "0", FUIGO_TITLE_REFRESH: "0" } as const;
+
+/** Each name is defaulted on its own: an owner who sets one keeps it, the other still defaults to 0. FUIGO_TITLE_REFRESH is
+ *  Fuigo 1.0.50's own switch for the early-session title refresh (features.title_refresh), separate from the recap. */
+export function defaultFuigoTurnSummaryOff(env: Record<string, string | undefined>, platform: NodeJS.Platform = process.platform): void {
+  for (const [key, value] of Object.entries(FUIGO_TURN_SUMMARY_OFF)) {
+    const set = Object.keys(env).some((name) => env[name] !== undefined && (platform === "win32" ? name.toUpperCase() === key : name === key));
+    if (!set) env[key] = value;
+  }
+}
+
+export const FUIGO_TURN_PINS = { ...FUIGO_MODEL_REFRESH_OFF, ...FUIGO_SUBAGENTS_OFF, ...FUIGO_AGENT_SPAWNS_OFF, ...FUIGO_ACTIVE_AGENT_MESSAGES_OFF, ...FUIGO_ASK_CLOCK_OFF, ...FUIGO_ENVRC_OFF, ...FUIGO_RETRY_PINS, ...FUIGO_COMPACTION_PINS, ...FUIGO_TELEMETRY_OFF } as const;
 
 /** Fuigo parks a turn on an uncharged 401 and waits for a credential to heal itself (fuigo-shell flags.rs, env "0" forces
  *  it off; sampler_turn.rs park eligibility). With Murage's Flux key on the turn nothing heals while the turn waits, so
@@ -787,6 +814,10 @@ const support: AcpSupport = {
     }
   },
   nativeSource: "fuigo.acp",
+  // GH22: Fuigo waits 30 s for a handed MCP server to start, then runs the turn without it (1.0.48, real binary: its gate
+  // reason `timeout-30s`, and session/new waits for a starting server meanwhile). Murage's wrapper let the owner's slow
+  // server (TVControl, 100 tools) go at 10 s, the bound sized for the Claude CLI's 15 s, so the engine's discovery found none.
+  mcpStartTimeoutMs: 30_000,
   loginNote: "Fuigo has no credential: add a Flux Router key in App Settings, or run `fuigo login` in a terminal",
 
   // Murage SHIPS this engine (scripts/prepare-fuigo.mjs stages it into
@@ -988,6 +1019,8 @@ const support: AcpSupport = {
     if (key && process.env.MURAGE_CLOUD_ROLE === "home") pointFuigoAtFlux(env);
     // 1.0.32: no other provider's key, no startup model refresh, no agent Fuigo starts on its own.
     withholdFuigoProviderEnv(env);
+    // H96: no second, owner-billed model call after each turn unless the owner set the switch on this engine.
+    defaultFuigoTurnSummaryOff(env);
     applyFuigoParkPin(env, presentedFuigoKey(env));
   },
   // a provider route replaces the Flux key after transformEnv: the park follows the key the turn finally presents

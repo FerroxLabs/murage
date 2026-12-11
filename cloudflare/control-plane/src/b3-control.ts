@@ -1510,9 +1510,12 @@ export const providerAnswered = (error: unknown) => isAnswered(error)
   || (error instanceof HostError && refusalStatus(error.status) && !(error as { notAnAnswer?: boolean }).notAnAnswer);
 /** No call of the generation (alias `d`: home_id, resource_generation) is unsettled or settled at/after `?` (the listing's anchor on the
  *  DATABASE's clock, Astra MAILRETRY-16). A settlement with no database time (an operator's raw write) counts as before. Astra INTEGRATED-7
- *  P1: no listing settles a call any more (only its own answer or an operator's evidence does). */
+ *  P1: no listing settles a call any more (only its own answer or an operator's evidence does). The second `?` (a JSON array) names the
+ *  calls this pass itself settled before reading the anchor: those precede it in fact, though the database clock (1 ms) can give the
+ *  settlement and the anchor the same value. */
 const DISPATCHES_SETTLED_BEFORE = (d: string) => `NOT EXISTS (SELECT 1 FROM cloud_resource_dispatch_calls dc WHERE dc.home_id=${d}.home_id
-  AND dc.resource_generation=${d}.resource_generation AND (dc.settled_at IS NULL OR COALESCE(dc.settled_db_at,0)>=?))`;
+  AND dc.resource_generation=${d}.resource_generation AND (dc.settled_at IS NULL OR (COALESCE(dc.settled_db_at,0)>=?
+    AND dc.id NOT IN (SELECT value FROM json_each(?)))))`;
 class CleanupClaimLost extends Error {}
 /** Every server and volume of ONE resource generation of a home destroyed, then its snapshots purged; `mine` re-proves (and renews) the
  *  caller's cleanup claim before each destructive step and throws CleanupClaimLost once it is gone. `purge`: "found" purges only when this
@@ -1520,14 +1523,15 @@ class CleanupClaimLost extends Error {}
  *  Round 11 (Astra MAILRETRY-15 P3-a): `mine` returns the bound of the next call (aborted inside the claim's renewed lease); `found` runs
  *  before the first destroy (persisting that a purge is owed). */
 async function destroyGeneration(env: Env, provider: ProviderAdapter, homeId: string, generation: number, mine: () => Promise<AbortSignal>,
-  purge: "always" | "found", onFound?: () => Promise<void>): Promise<{ found: number; anchor: number; anchorAt: number; purged: boolean }> {
+  purge: "always" | "found", onFound?: () => Promise<void>): Promise<{ found: number; anchor: number; anchorAt: number; purged: boolean; settledHere: string }> {
   const g = { id: homeId, resource_generation: generation } as Home;
   let found = 0;
+  const settled: string[] = [];
   for (const role of ["home", "volume"] as const) {
     for (const r of checkedResources(await provider.list_by_tag(homeId, generation, role), g, role)) {
       if (!found && onFound) await onFound();
       // Astra MAILRETRY-16 P1 rule (a): a resource labelled with a call's own key is that call's answer (the request executed).
-      if (r.idempotency_key) await settleCall(env.DB, r.idempotency_key, "created", Date.now(), `resource:${r.id}`);
+      if (r.idempotency_key && await settleCall(env.DB, r.idempotency_key, "created", Date.now(), `resource:${r.id}`)) settled.push(r.idempotency_key);
       await provider.destroy(r.id, await mine()); found++;
     }
   }
@@ -1541,7 +1545,7 @@ async function destroyGeneration(env: Env, provider: ProviderAdapter, homeId: st
   const left = checkedResources(await provider.list_by_tag(homeId, generation, "home"), g, "home").length
     + checkedResources(await provider.list_by_tag(homeId, generation, "volume"), g, "volume").length;
   if (left) throw new Error("failed_home_cleanup_incomplete");
-  return { found, anchor, anchorAt, purged };
+  return { found, anchor, anchorAt, purged, settledHere: JSON.stringify(settled) };
 }
 /** Astra MAILRETRY-14 P1: the per-generation resource ledger (cloud_resource_dispatches) is reclaimable for a generation that is no longer
  *  any attempt's: older than the home's current one (superseded by a reopen), or the current one given up and already cleaned once (a
@@ -1627,7 +1631,7 @@ async function reclaimDispatchedGenerations(env: Env, provider: ProviderAdapter,
         AND dc.resource_generation=cloud_resource_dispatches.resource_generation AND dc.settled_at IS NULL)`;
       await env.DB.prepare(`UPDATE cloud_resource_dispatches SET reclaimed_at=CASE WHEN ${closable} THEN ? END,
           next_check_at=CASE WHEN ${unsettledPastDeadline} THEN (CASE WHEN ${oldestUnsettled}>? THEN ? ELSE ? END) END,claim=NULL,claimed_until=NULL
-        WHERE ${keyed} AND claim=?`).bind(now - DISPATCH_SETTLE_MS, listing.anchor, now, now, now - DISPATCH_RECHECK_FAST_WINDOW_MS,
+        WHERE ${keyed} AND claim=?`).bind(now - DISPATCH_SETTLE_MS, listing.anchor, listing.settledHere, now, now, now - DISPATCH_RECHECK_FAST_WINDOW_MS,
           now + DISPATCH_RECHECK_MS, now + DISPATCH_RECHECK_SLOW_MS, d.home_id, d.resource_generation, claim).run();
     } catch (error) {
       failures++;
@@ -1682,7 +1686,7 @@ async function releaseFailedResources(env: Env, h: Home, provider: ProviderAdapt
   // Astra MAILRETRY-15: and only when every dispatch of it settled before this listing (the purge ran above: purged_at).
   await env.DB.prepare(`UPDATE cloud_resource_dispatches SET reclaimed_at=?,purged_at=? WHERE home_id=? AND resource_generation=? AND reclaimed_at IS NULL
     AND claim IS NULL AND last_dispatch_at<=? AND ${DISPATCHES_SETTLED_BEFORE("cloud_resource_dispatches")}`)
-    .bind(now, now, h.id, h.resource_generation, now - DISPATCH_SETTLE_MS, listing.anchor).run();
+    .bind(now, now, h.id, h.resource_generation, now - DISPATCH_SETTLE_MS, listing.anchor, listing.settledHere).run();
   return true;
 }
 

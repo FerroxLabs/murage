@@ -147,3 +147,13 @@ it.each(["linux", "win32"] as const)("admits %s x64 through the complete managed
   expect(await f.manager.status("fuigo")).toMatchObject({ supported: true, source: "bundled" });
   expect(f.probe).toHaveBeenCalledTimes(4); expect(f.activate).toHaveBeenCalledTimes(4); expect(f.run).not.toHaveBeenCalled();
 });
+// SWEEP-1210 SE23: a Fuigo download that fails its checksum names that cause,
+// not "download or compatibility verification failed".
+it("a Fuigo download that fails its checksum says so, and the selected engine stays", async () => {
+  const f = await fixture(); f.setVersion("1.0.10");
+  const real = f.fetcher.getMockImplementation()!;
+  f.fetcher.mockImplementation(async (url) => String(url).endsWith(".tgz") ? new Response(new Uint8Array([1, 2, 3])) : real(url));
+  const failure = await f.manager.install("fuigo").catch((error: Error) => error) as Error;
+  expect(failure.message).toBe("Fuigo could not be installed because the download did not match its published checksum, so Murage did not run it. The selected engine is unchanged. Security software or a network proxy can change downloads: try again, and if this keeps happening, check that software.");
+  expect(f.activate).not.toHaveBeenCalled();
+});

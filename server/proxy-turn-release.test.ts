@@ -88,7 +88,7 @@ import { EventEmitter } from "node:events";
 import { InternalCapabilities, requiredInternalKind } from "./internal-capabilities.ts";
 import { readFileSync } from "node:fs";
 import { SPAWNED_PROXY_FILES } from "../shared/spawned-proxies.mjs";
-const proxyRoles = ["memory", "agents", "browser", "phone", "dweb", "hostComputer", "unifiedBrowser", "headlessBrowser", "phoneJobs", "remoteMcp", "connectors", "computer", "permission", "containerMcp", "vpsContainerMcp", "vpsRelayMcp"] as const;
+const proxyRoles = ["memory", "agents", "browser", "phone", "dweb", "hostComputer", "unifiedBrowser", "phoneJobs", "remoteMcp", "connectors", "computer", "permission", "containerMcp", "vpsContainerMcp", "vpsRelayMcp"] as const;
 const responses = ["initialize", "ping", "tools/list", "validation", "unknown-method", "local-help", "asynchronous", "notification", "server-request"] as const;
 // red-at-4df086541: every response class used raw stdout, including nominally static replies.
 it.each(proxyRoles.flatMap(role => responses.map(response => ({ role, response }))))("T-PROXY-RELEASE $role $response flip-only at final delivery", ({ role, response }) => {

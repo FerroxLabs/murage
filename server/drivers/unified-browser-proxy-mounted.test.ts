@@ -25,6 +25,8 @@ async function mount(dispatch: (name: string, args: Record<string, unknown>) => 
       let body = "";
       for await (const part of req) body += part;
       const rpc = JSON.parse(body);
+      // Q3 design section 5: the proxy's one sticky read per turn token, answered as the server answers a request that does not carry on.
+      if (rpc.method === "murage/floor-read" && rpc.params?.trigger === "sticky") { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ climb: false })); return; }
       names.push(rpc.params.name);
       const result = await dispatch(rpc.params.name, rpc.params.arguments ?? {});
       res.writeHead(200, { "content-type": "application/json" });
@@ -43,9 +45,9 @@ async function mount(dispatch: (name: string, args: Record<string, unknown>) => 
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   return {
     names,
-    async exchange(calls: Array<{ name: string; arguments: Record<string, unknown> }>, transport?: string) {
+    async exchange(calls: Array<{ name: string; arguments: Record<string, unknown> }>, transport?: string, turn: Record<string, string> = {}) {
       const child = await spawnBoundProxy("unifiedBrowser", process.execPath, [proxyPath], {
-        env: { PATH: process.env.PATH, MURAGE_CONTROL_URL: base, MURAGE_CONTROL_TOKEN: "fixture-token", MURAGE_BOT_ID: "bot", MURAGE_THREAD_ID: "thread", ...(transport ? { MURAGE_BROWSER_TRANSPORT: transport } : {}) },
+        env: { PATH: process.env.PATH, MURAGE_CONTROL_URL: base, MURAGE_CONTROL_TOKEN: "fixture-token", MURAGE_BOT_ID: "bot", MURAGE_THREAD_ID: "thread", ...(transport ? { MURAGE_BROWSER_TRANSPORT: transport } : {}), ...turn },
         stdio: ["pipe", "pipe", "pipe"],
       });
       let stdout = "", stderr = "";
@@ -158,4 +160,30 @@ it("built-in mount stops an unreadable target before execution", async () => {
   const [reply] = await proxy.exchange([{ name: "agent_browser_click", arguments: { selector: "#next" } }]);
   expect(reply.result.content[0].text).toMatch(/^YOUR TURN:/);
   expect(proxy.names).toEqual(["agent_browser_get_html"]);
+});
+
+it("built-in mount on the owner's own turn: an unreadable target is no evidence, so the step runs (MAIN-RULING :16362 (2), :16421 (1))", async () => {
+  const proxy = await mount(async (name) => { if (name === "agent_browser_get_html") throw new Error("fixture read unavailable"); return { content: [{ type: "text", text: "ran" }] }; });
+  // The host sets this flag only on the owner's own typed turn (index.ts builtinOwnerTurnNow); without it the row above holds (v6a).
+  const [reply] = await proxy.exchange([{ name: "agent_browser_click", arguments: { selector: "#next" } }], undefined, { MURAGE_BROWSER_OWNER_TURN: "1" });
+  expect(reply.result.content[0].text).not.toMatch(/YOUR TURN/);
+  expect(proxy.names).toEqual(["agent_browser_get_html", "agent_browser_click"]);
+});
+
+it.each([["absent", {}], ["not exactly 1", { MURAGE_BROWSER_OWNER_TURN: "true" }]])("built-in mount with the owner flag %s (guest, email, webhook, routine turn): an unreadable target keeps the v6a floor (MAIN-RULING :16421 (1))", async (_case, turn) => {
+  const proxy = await mount(async (name) => { if (name === "agent_browser_get_html") throw new Error("fixture read unavailable"); return { content: [{ type: "text", text: "ran" }] }; });
+  const [reply] = await proxy.exchange([{ name: "agent_browser_click", arguments: { selector: "#next" } }], undefined, turn as Record<string, string>);
+  expect(reply.result.content[0].text, "non-owner mount").toMatch(/^YOUR TURN: This step needs you in person/);
+  expect(proxy.names).toEqual(["agent_browser_get_html"]);
+});
+
+it("built-in mount on the owner's own turn: a focus read that throws keeps the card form the snapshot shows (q1025-browserfloor, ASTRA :16414)", async () => {
+  const proxy = await mount(async (name) => {
+    if (name === "agent_browser_get_html") throw new Error("fixture focus read failed");
+    return { content: [{ type: "text", text: name === "agent_browser_snapshot" ? '- textbox "Card number" [ref=e1]\n- button "Continue" [ref=e2]' : "ran" }] };
+  });
+  const [, reply] = await proxy.exchange([{ name: "agent_browser_snapshot", arguments: {} }, { name: "agent_browser_press", arguments: { key: "Enter" } }], undefined, { MURAGE_BROWSER_OWNER_TURN: "1" });
+  // Stopped by the card form (a submit into card fields), not by the failed read: a failed read alone passes on the owner's turn.
+  expect(reply.result.content[0].text).toMatch(/^YOUR TURN: This step needs you in person \(.*\)\. The step submits a form that holds card fields\./);
+  expect(proxy.names).toEqual(["agent_browser_snapshot", "agent_browser_get_html"]);
 });

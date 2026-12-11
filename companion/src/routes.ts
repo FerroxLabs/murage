@@ -143,9 +143,27 @@ export function needsLaunchProof(method: string, path: string): boolean {
  * vouches for these here. */
 export const OWNER_VOICE_ROUTES = [
   { method: "POST", path: /^\/api\/threads\/[\w-]+\/respond$/ },
+  // a press on a chat widget is the owner answering (server/index.ts mayApprove): the phone sends it with the launch proof
+  { method: "POST", path: /^\/api\/threads\/[\w-]+\/widgets\/[\w-]+\/(?:respond|reopen)$/ },
   { method: "POST", path: /^\/api\/bots\/[\w-]+\/messages$/ },
   { method: "POST", path: /^\/api\/bots\/[\w-]+\/messages\/[\w-]+\/edit$/ },
   { method: "POST", path: /^\/api\/groups\/[\w-]+\/messages$/ },
+] as const;
+
+/** SWEEP-1210 SC01/SC02: owner routes the harness classes "companion" (server/route-policy.ts) that the app reaches from a paired
+ * phone or browser: the share card and its Share / Don't share, the composer's share ask, a card choice, narrowing Can talk to,
+ * and browser Off. Each needs the launch proof, so they sit in OWNER_DECISION_ROUTES as well as on both doors' lists; the harness
+ * route still decides (owner origin, mayApprove, no widening from the phone, Off only). */
+const PHONE_OWNER_ROUTES = [
+  { method: "GET", path: /^\/api\/room-shares\/[\w-]+$/ },
+  { method: "POST", path: /^\/api\/room-shares\/[\w-]+\/(?:share|decline)$/ },
+  { method: "POST", path: /^\/api\/groups\/[\w-]+\/room-shares$/ },
+  { method: "PATCH", path: /^\/api\/bots\/[\w-]+\/cards\/[\w-]+$/ },
+  { method: "PATCH", path: /^\/api\/bots\/[\w-]+\/message-allow$/ },
+  { method: "POST", path: /^\/api\/bots\/[\w-]+\/browser-off$/ },
+  // The Chief's triage card's live state (CHIEF-TRIAGE-1023): the harness answers only an owner door (inbox-access.ts), so it needs the
+  // launch proof too; the door header alone claims no owner authority (FABLE :21219 HIGH-1).
+  { method: "GET", path: /^\/api\/triage\/tp-[0-9a-f]{32}$/ },
 ] as const;
 
 /** Routes the door forwards with its launch proof: owner decisions, project
@@ -194,6 +212,7 @@ export const OWNER_DECISION_ROUTES = [
   { method: "GET", path: /^\/api\/groups\/[\w-]+\/requests$/ },
   { method: "POST", path: /^\/api\/groups\/[\w-]+\/requests\/[\w-]+\/(?:cancel|retry)$/ },
   { method: "POST", path: /^\/api\/groups\/[\w-]+\/project\/control\/(?:stop|pause|resume|redirect)$/ },
+  ...PHONE_OWNER_ROUTES,
 ] as const;
 
 /** The private launch proof to add when forwarding this request, if any. It
@@ -441,6 +460,8 @@ const DEVICE_ALLOWED: ReadonlyArray<{ method: string; path: RegExp }> = [
   { method: "POST", path: /^\/api\/threads\/[\w-]+\/messages\/[\w-]+\/reactions$/ },
   { method: "GET", path: /^\/api\/threads\/[\w-]+\/export$/ },
   { method: "POST", path: /^\/api\/threads\/[\w-]+\/respond$/ },
+  // widget press and reopen: the phone app only (owner-paired device); the harness re-checks the launch proof (mayApprove)
+  { method: "POST", path: /^\/api\/threads\/[\w-]+\/widgets\/[\w-]+\/(?:respond|reopen)$/ },
   // Approve all: the phone app only; the harness re-checks the device class and key (server/owner-app.ts)
   ...DEVICE_APPROVE_ALL_ROUTES,
   // Chat search is admitted separately below, with its query bounds checked.
@@ -483,6 +504,7 @@ const DEVICE_ALLOWED: ReadonlyArray<{ method: string; path: RegExp }> = [
   { method: "GET", path: /^\/api\/connectors\/connected$/ },
   { method: "GET", path: /^\/api\/connectors$/ },
   ...DEVICE_PRIVATE_READS,
+  ...PHONE_OWNER_ROUTES,
   // Authorising an account is also absent, for the same reason the DELETE is:
   // binding a Google or Slack account to this machine is a decision that
   // belongs at the keyboard, not on a credential that lives in a pocket.
@@ -630,6 +652,7 @@ const BROWSER_ALLOWED: ReadonlyArray<{ method: string; path: RegExp }> = [
   // Authenticated owner relay; the harness checks bot visibility and profile ownership.
   { method: "GET", path: /^\/api\/bots\/[\w-]+\/browser(?:\/frame)?$/ },
   { method: "POST", path: /^\/api\/bots\/[\w-]+\/browser$/ },
+  ...PHONE_OWNER_ROUTES,
   // Script access for a headless install (S1b R2): browser door only, with owner proof.
   ...OWNER_BROWSER_ONLY_ROUTES,
   ...BROWSER_STATIC,

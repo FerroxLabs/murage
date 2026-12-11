@@ -9,6 +9,8 @@ import { type ChildProcessWithoutNullStreams } from "node:child_process";
 import readline from "node:readline";
 import { afterEach, describe, expect, it } from "vitest";
 import { bumpGeneration } from "./connector-cache.ts";
+import { STANDARD_SESSION_TOOLS } from "./composio-standard-tools.ts";
+import { exposedTool } from "../shared/connected-app-names.ts";
 import { Store } from "./store.ts";
 import { assertConnectedAppCall, reviewBotAccess } from "./bot-access.ts";
 import { connectedAppTimeoutText, LEGACY_DAILY_LIMIT } from "../shared/connected-app-calls.ts";
@@ -759,7 +761,7 @@ describe("connector MCP bridge", () => {
       });
     };
 
-    it("an upstream that stalls (90 s) still yields a mounted server with the bundled tools in under 10 s, with a one-line notice, and a call says plainly that apps are still loading", async () => {
+    it("an upstream that stalls (90 s) still yields a mounted server with the bundled tools in under 10 s, each as its own definition says, and a call says plainly that apps are still loading", async () => {
       const url = await upstream(realTools("A"), null);
       const lines = await start({ MURAGE_CONNECTOR_UPSTREAM_URL: url, MURAGE_CONNECTOR_TOOLS_CACHE_DIR: cacheDir(), MURAGE_BOT_ID: "bot-a" });
       const began = Date.now();
@@ -767,7 +769,8 @@ describe("connector MCP bridge", () => {
       const reply = await nextJson(lines);
       expect(Date.now() - began).toBeLessThan(10_000);
       expect(Date.now() - began).toBeGreaterThan(7_000); // held for the real list first
-      expect(reply.result.tools[0].description).toContain("Some connected-app tools are still loading and are checked again next turn.");
+      // KILLLIST-1025 K1: a working tool's description is its own, never rewritten with a loading notice.
+      expect(reply.result.tools[0].description).toBe((exposedTool(STANDARD_SESSION_TOOLS[0]) as { description: string }).description);
       expect(reply.result.tools[0].description).not.toMatch(/—|composio/i);
       expect(reply.id).toBe(1);
       expect(reply.result.tools.map((t: { name: string }) => t.name)).toEqual(expect.arrayContaining(["APPS_SEARCH_TOOLS", "APPS_MULTI_EXECUTE_TOOL"]));
@@ -1116,7 +1119,7 @@ describe("connector MCP bridge", () => {
       expect(asked).toBeGreaterThanOrEqual(2);
     }, 20_000);
 
-    it("after a degraded mount the model is told once in the turn's own result, and the engine gets list_changed when the real list lands", async () => {
+    it("[KM-W2] while the real list is still loading, the working tools offered keep their own descriptions and their results are not rewritten; the engine gets list_changed when the real list lands", async () => {
       const url = await listen((request, response) => {
         let body = "";
         request.on("data", (chunk) => { body += chunk; });
@@ -1134,14 +1137,18 @@ describe("connector MCP bridge", () => {
       lines.on("line", (line) => { try { seen.push(JSON.parse(line)); } catch { /* ignore */ } });
       child!.stdin.write(listReq(1));
       await new Promise((resolve) => setTimeout(resolve, 4_000));
-      expect(seen[0]!.result.tools[0].description).toContain("Some connected-app tools are still loading and are checked again next turn.");
+      // KILLLIST-1025 K1 (L2): every working tool offered while another is still loading is exactly as its definition says.
+      const own = new Map(STANDARD_SESSION_TOOLS.map((tool) => exposedTool(tool) as { name: string; description: string }).map((tool) => [tool.name, tool.description]));
+      const offered = (seen[0]!.result.tools as { name: string; description: string }[]).filter((tool) => own.has(tool.name));
+      expect(offered.length).toBe(STANDARD_SESSION_TOOLS.length);
+      expect(offered.map((tool) => tool.description)).toEqual(offered.map((tool) => own.get(tool.name)));
       expect(seen.some((m) => m.method === "notifications/tools/list_changed")).toBe(true);
       child!.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "REAL_LATE", arguments: {} } })}\n`);
       child!.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "REAL_LATE", arguments: {} } })}\n`);
       await new Promise((resolve) => setTimeout(resolve, 1_000));
       const first = seen.find((m) => m.id === 2)!;
       const second = seen.find((m) => m.id === 3)!;
-      expect(first.result.content.map((c: { text: string }) => c.text)).toEqual(["ok", "Some connected-app tools are still loading and are checked again next turn."]);
+      expect(first.result.content.map((c: { text: string }) => c.text)).toEqual(["ok"]);
       expect(second.result.content.map((c: { text: string }) => c.text)).toEqual(["ok"]);
     }, 30_000);
 
@@ -1760,5 +1767,151 @@ describe("the first tools/list is never an error or an empty list", () => {
     const reply = await nextJson(lines);
     expect(reply.error.message).toContain("HTTP 403");
     expect(markerOf(dir)).toMatchObject({ revision: "rev-1" });
+  }, 30_000);
+});
+
+// q1025-connlost (Sean 12-03 'apps are disconnected again'): a request the engine never waits on (the session the bridge opens
+// in the background after answering initialize itself, its initialized notice, the refresh behind a remembered list) is not the
+// engine's transport. Its stall or a held 503 ('Connected apps are waiting to retry.') only fails that request; the mount stays
+// and the engine's next call is answered. Engine-facing raw failures still seal (MAIN RULING INT-CONFLICT-DEFAULT, tests above).
+describe("a short stall behind the engine's back never drops the connected apps mount", () => {
+  const ID = "d".repeat(32);
+  // Answered a moment later, the way a stalled server answers: the engine's own reply has been released by then.
+  const held = (response: import("node:http").ServerResponse) => void setTimeout(() => {
+    if (response.destroyed) return;
+    response.writeHead(503, { "content-type": "application/json", "x-connected-apps-admission": "held", "retry-after": "30" });
+    response.end(JSON.stringify({ error: "Connected apps are waiting to retry.", outcome: "held" }));
+  }, 300);
+  type Site = "initialize-error" | "initialize-held" | "initialize-stall" | "initialized-held" | "refresh-held" | "probe-held" | "cancel-held" | "reopen-held";
+  /** One upstream per row: the row's background request fails (held 503, or no answer); every other request is answered. */
+  const upstream = (site: Site, seen: string[]) => {
+    let inits = 0, lists = 0;
+    return listen((request, response) => {
+      let body = "";
+      request.on("data", (chunk) => { body += chunk; });
+      request.on("end", () => {
+        const message = JSON.parse(body);
+        const session = String(request.headers["mcp-session-id"] ?? "");
+        seen.push(`${message.method}@${session}`);
+        if (message.method === "initialize") {
+          inits += 1;
+          if ((inits === 1 && site === "initialize-held") || site === "reopen-held") return held(response);
+          if (inits === 1 && site === "initialize-error") {
+            // The harness's shape for a held broker on the MCP route: HTTP 200, a JSON-RPC error, no session.
+            response.writeHead(200, { "content-type": "application/json" });
+            return void response.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, error: { code: -32000, message: "Connected apps are waiting to retry." } }));
+          }
+          if (inits === 1 && site === "initialize-stall") { request.resume(); return; }
+          response.writeHead(200, { "content-type": "application/json", "mcp-session-id": `s-${inits}` });
+          return void response.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: "2024-11-05", capabilities: {} } }));
+        }
+        if (message.method === "notifications/initialized") {
+          if (site === "initialized-held") return held(response);
+          response.writeHead(202); return void response.end();
+        }
+        if (message.method === "tools/list") {
+          lists += 1;
+          if (lists > 1 && (site === "refresh-held" || site === "probe-held")) return held(response);
+          response.writeHead(200, { "content-type": "application/json" });
+          // The probe row: the harness's first answer is a provisional list, which the bridge follows with background probes.
+          if (site === "probe-held") return void response.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { tools: [{ name: "COMPOSIO_SEARCH_TOOLS", description: "d", inputSchema: { type: "object" } }], _meta: { "murage/provisional": true } } }));
+          return void response.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { tools: [{ name: "COMPOSIO_SEARCH_TOOLS", description: "d", inputSchema: { type: "object" } }] } }));
+        }
+        if (message.method === "notifications/cancelled") return held(response);
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { content: [{ type: "text", text: `found on ${session || "no session"}` }] } }));
+      });
+    });
+  };
+  const env = { MURAGE_BOT_ID: "bot-a", MURAGE_CONNECTOR_IDENTITY: ID, MURAGE_CONNECTOR_REVISION: "rev-1", MURAGE_CONNECTORS_TOKEN: "fixture-turn" };
+  const call = (id: number) => `${JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "COMPOSIO_SEARCH_TOOLS", arguments: { queries: [{ use_case: "read mail" }] } } })}\n`;
+
+  it.each<Site>(["initialize-held", "initialize-stall", "initialized-held", "refresh-held", "probe-held", "cancel-held"])("%s: the mount stays and the next call is answered", async (site) => {
+    const seen: string[] = [];
+    const url = await upstream(site, seen);
+    const lines = await start({ ...env, MURAGE_CONNECTOR_UPSTREAM_URL: url });
+    child!.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 0, method: "initialize", params: { protocolVersion: "2024-11-05" } })}\n`);
+    expect((await nextJson(lines)).id).toBe(0);
+    child!.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`);
+    if (site === "refresh-held") {
+      // The first list is the real one; the second is answered from memory and refreshed behind it, and that refresh is held.
+      child!.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" })}\n`);
+      expect((await nextJson(lines)).id).toBe(1);
+      child!.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" })}\n`);
+      expect((await nextJson(lines)).result.tools.length).toBeGreaterThan(0);
+      await waitUntil(() => seen.filter((line) => line.startsWith("tools/list@")).length === 2, "the background refresh reached the upstream");
+    } else if (site === "probe-held") {
+      // The first list is provisional; the probe that follows it (about 2 s later) is held.
+      child!.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" })}\n`);
+      expect((await nextJson(lines)).id).toBe(1);
+      await waitUntil(() => seen.filter((line) => line.startsWith("tools/list@")).length === 2, "the background probe reached the upstream");
+    } else if (site === "cancel-held") {
+      // An engine notification (no id: nothing answers it) is held, e.g. the cancel an engine sends when the owner stops.
+      child!.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 5, reason: "stopped" } })}\n`);
+      await waitUntil(() => seen.some((line) => line.startsWith("notifications/cancelled@")), "the cancel notice reached the upstream");
+    } else if (site === "initialized-held") {
+      await waitUntil(() => seen.some((line) => line.startsWith("notifications/initialized@")), "the initialized notice reached the upstream");
+    } else {
+      await waitUntil(() => seen.some((line) => line.startsWith("initialize@")), "the background session open reached the upstream");
+    }
+    // The background request has failed by now (held at once; a stall at the bridge's own 10 s session-open deadline).
+    await new Promise((resolve) => setTimeout(resolve, site === "initialize-stall" ? 10_800 : 600));
+    expect(boundProxyState(child!)).toMatchObject({ sealed: false, refusals: 0 });
+    child!.stdin.write(call(7));
+    const reply = await nextJson(lines);
+    expect(reply.id).toBe(7);
+    // A session the background open could not make is opened for the call, inside the call's own deadline.
+    expect(reply.result.content[0].text).toMatch(/^found on s-\d$/);
+    expect(boundProxyState(child!)).toMatchObject({ sealed: false, refusals: 0 });
+  }, 30_000);
+
+  // Fail closed (MAIN RULING INT-CONFLICT-DEFAULT): the reopen runs for the engine's call, so when it is held too, that call's
+  // transport is lost and the mount is retired by its supervisor; no fallback frame answers the call.
+  it("reopen-held: a held reopen for the engine's own call still retires the mount", async () => {
+    const seen: string[] = [];
+    const url = await upstream("reopen-held", seen);
+    const lines = await start({ ...env, MURAGE_CONNECTOR_UPSTREAM_URL: url });
+    child!.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 0, method: "initialize", params: { protocolVersion: "2024-11-05" } })}\n`);
+    expect((await nextJson(lines)).id).toBe(0);
+    await waitUntil(() => seen.some((line) => line.startsWith("initialize@")), "the background session open reached the upstream");
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect(boundProxyState(child!)).toMatchObject({ sealed: false, refusals: 0 });
+    const retired = terminalRefusal(lines);
+    retired.catch(() => {});
+    child!.stdin.write(call(7));
+    await waitUntil(() => seen.filter((line) => line.startsWith("initialize@")).length === 2, "the reopen for the call reached the upstream");
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect(boundProxyState(child!)).toMatchObject({ sealed: true, refusals: 1 });
+    await retired;
+  }, 30_000);
+
+  // Astra f283f7590f H2: a call the engine sent while the background open was still in flight reopens the session too.
+  it("call-during-open: a call already waiting when the background open fails is answered on a reopened session", async () => {
+    const seen: string[] = [];
+    const url = await upstream("initialize-held", seen);
+    const lines = await start({ ...env, MURAGE_CONNECTOR_UPSTREAM_URL: url });
+    child!.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 0, method: "initialize", params: { protocolVersion: "2024-11-05" } })}\n`);
+    expect((await nextJson(lines)).id).toBe(0);
+    child!.stdin.write(call(8)); // before the held answer (300 ms) reaches the bridge
+    await waitUntil(() => seen.some((line) => line.startsWith("tools/call@")) || boundProxyState(child!).sealed === true, "the call left the bridge or the mount was retired");
+    expect(boundProxyState(child!)).toMatchObject({ sealed: false, refusals: 0 });
+    const reply = await nextJson(lines);
+    expect(reply.id).toBe(8);
+    expect(reply.result.content[0].text).toMatch(/^found on s-\d$/);
+  }, 30_000);
+
+  // Astra 015c43476e: a background initialize answered with a JSON-RPC error opened no session; the next call opens one.
+  it("initialize-error: a call after an initialize answered with an error is answered on a reopened session", async () => {
+    const seen: string[] = [];
+    const url = await upstream("initialize-error", seen);
+    const lines = await start({ ...env, MURAGE_CONNECTOR_UPSTREAM_URL: url });
+    child!.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 0, method: "initialize", params: { protocolVersion: "2024-11-05" } })}\n`);
+    expect((await nextJson(lines)).id).toBe(0);
+    await waitUntil(() => seen.some((line) => line.startsWith("initialize@")), "the background session open reached the upstream");
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    child!.stdin.write(call(9));
+    const reply = await nextJson(lines);
+    expect(reply.id).toBe(9);
+    expect(reply.result.content[0].text).toMatch(/^found on s-\d$/);
   }, 30_000);
 });

@@ -1,10 +1,10 @@
 // W-T10, W-T14, W-T15: durable publication, the seed barrier and isolated homes.
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as atomic from './atomic.ts';
-import { LoginLinkUnavailableError, nodeLinkIo } from './drivers/shared-login-link.ts';
+import { nodeLinkIo } from './drivers/shared-login-link.ts';
 import { loadExclusionAddon } from './engine-exclusion.ts';
 import { FolderTrustStore } from './folder-trust.ts';
 import { isolatedFuigoConfigurationHome, sweepIsolatedFuigoHomes, writeFuigoSeed, writeFuigoSeedDurable } from './folder-trust-seed.ts';
@@ -134,61 +134,56 @@ describe('seed barrier', () => {
 });
 
 describe('isolated-home-swept-after-crash', () => {
-  it('lives under the data directory, owner-only, carries only sign-in and is deleted on release', () => {
+  // C01 (MAIN-RULING :20903 (A)): the engine reads the owner's login where it is (FUIGO_AUTH_PATH), so the private home
+  // holds NO link to it; these rows replace the earlier 'carries only sign-in' and 'shares through a link' pins.
+  it('lives under the data directory, owner-only, holds no sign-in, names the owner login and is deleted on release', () => {
     const data = fixture(), source = fixture();
     writeFileSync(join(source, 'auth.json'), '{"fixture":"sign-in"}');
     writeFileSync(join(source, 'trusted_folders.toml'), '[folders."/fixture/workspace"]\ntrusted = true\n');
-    const { home, release } = isolatedFuigoConfigurationHome({ sourceHome: source }, data);
+    const { home, release, login } = isolatedFuigoConfigurationHome({ sourceHome: source }, data);
     expect(home.startsWith(join(data, 'run', 'fuigo-turn-homes'))).toBe(true);
     expect(home.startsWith(tmpdir()) && !home.startsWith(data)).toBe(false);
-    expect(readdirSync(home).sort()).toEqual(['auth.json', 'auth.json.lock']);
-    expect(readFileSync(join(home, 'auth.json'), 'utf8')).toBe('{"fixture":"sign-in"}');
+    expect(readdirSync(home)).toEqual([]);
+    expect(login).toBe(realpathSync(join(source, 'auth.json')));
     if (process.platform !== 'win32') expect((statSync(home).mode & 0o777)).toBe(0o700);
     release(); release();
     expect(existsSync(home)).toBe(false);
+    expect(readFileSync(join(source, 'auth.json'), 'utf8')).toBe('{"fixture":"sign-in"}');
   });
 
-  it('shares an atomic sign-in refresh and its lock across isolated turns and release', () => {
+  it('a refresh of the owner login reaches every isolated turn, which all name the one file', () => {
     const data = fixture(), source = fixture();
     const ownerAuth = join(source, 'auth.json');
-    const ownerLock = join(source, 'auth.json.lock');
     writeFileSync(ownerAuth, 'original sign-in');
-    writeFileSync(ownerLock, '');
     const first = isolatedFuigoConfigurationHome({ sourceHome: source }, data);
     const second = isolatedFuigoConfigurationHome({ sourceHome: source }, data);
-    // Fuigo resolves the link and renames the refreshed file onto its target.
-    const target = realpathSync(join(first.home, 'auth.json'));
-    writeFileSync(`${target}.tmp`, 'refreshed sign-in');
-    renameSync(`${target}.tmp`, target);
+    expect([first.login, second.login], 'both turns name the owner login').toEqual([realpathSync(ownerAuth), realpathSync(ownerAuth)]);
+    // Fuigo refreshes by renaming a new file onto the path it was given.
+    writeFileSync(`${first.login}.tmp`, 'refreshed sign-in');
+    renameSync(`${first.login}.tmp`, first.login!);
     first.release();
-    expect(existsSync(first.home)).toBe(false);
     expect(readFileSync(ownerAuth, 'utf8')).toBe('refreshed sign-in');
-    expect(readFileSync(join(second.home, 'auth.json'), 'utf8')).toBe('refreshed sign-in');
-    expect(realpathSync(join(second.home, 'auth.json.lock'))).toBe(realpathSync(ownerLock));
+    expect(readFileSync(second.login!, 'utf8')).toBe('refreshed sign-in');
+    expect(second.login).toBe(first.login);
     second.release();
-    expect(existsSync(ownerLock)).toBe(true);
   });
 
-  it('a home without sign-in is empty', () => {
+  it('a home without sign-in is empty and names none', () => {
     const data = fixture();
-    const { home, release } = isolatedFuigoConfigurationHome({ sourceHome: null }, data);
-    expect(readdirSync(home)).toEqual([]); release();
+    const { home, release, login } = isolatedFuigoConfigurationHome({ sourceHome: null }, data);
+    expect(readdirSync(home)).toEqual([]); expect(login).toBeNull(); release();
   });
 
-  it.each(['auth.json', 'auth.json.lock'])('removes an incomplete home when the existing sign-in cannot be linked (%s)', (unavailable) => {
+  it('an account that cannot make any symlink still gets a home (Windows, Developer Mode off)', () => {
     const data = fixture(), source = fixture();
-    const ownerAuth = join(source, 'auth.json');
-    writeFileSync(ownerAuth, 'original sign-in');
-    const symlink = nodeLinkIo.symlinkSync;
-    vi.spyOn(nodeLinkIo, 'symlinkSync').mockImplementation((target, path) => {
-      if (basename(path) === unavailable) {
-        throw Object.assign(new Error('fixture denies this link'), { code: 'EPERM' });
-      }
-      symlink(target, path);
-    });
-    expect(() => isolatedFuigoConfigurationHome({ sourceHome: source }, data)).toThrow(LoginLinkUnavailableError);
-    expect(readdirSync(join(data, 'run', 'fuigo-turn-homes'))).toEqual([]);
-    expect(readFileSync(ownerAuth, 'utf8')).toBe('original sign-in');
+    writeFileSync(join(source, 'auth.json'), 'original sign-in');
+    vi.spyOn(nodeLinkIo, 'symlinkSync').mockImplementation(() => { throw Object.assign(new Error('fixture denies every link'), { code: 'EPERM' }); });
+    let made: ReturnType<typeof isolatedFuigoConfigurationHome> | undefined;
+    expect(() => { made = isolatedFuigoConfigurationHome({ sourceHome: source }, data); }, 'no symlink privilege does not refuse the home').not.toThrow();
+    expect(readdirSync(made!.home)).toEqual([]);
+    expect(made!.login).toBe(realpathSync(join(source, 'auth.json')));
+    made!.release();
+    expect(readFileSync(join(source, 'auth.json'), 'utf8')).toBe('original sign-in');
   });
 
   it('boot sweep removes every home an earlier epoch left behind, and keeps this epoch', () => {

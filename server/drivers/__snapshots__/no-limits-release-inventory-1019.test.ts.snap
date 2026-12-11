@@ -332,16 +332,6 @@ exports[`R10h complete provider allow/frame/transport structure is inventoried 1
     "rpcErr :: send({ jsonrpc: "2.0", id, error: { code, message } })",
     "handle :: callTool(name, args)",
   ],
-  "headless-browser-proxy.ts": [
-    "<module> :: process.stderr.write("Headless browser proxy ended without verified cleanup.\\n")",
-  ],
-  "headless-target-guard.ts": [
-    "startTargetGuard>send :: socket.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }), <callback>)",
-    "startTargetGuard :: send("Page.enable", {}, sessionId)",
-    "startTargetGuard :: send("Page.addScriptToEvaluateOnNewDocument", { source }, sessionId)",
-    "startTargetGuard :: send("Runtime.runIfWaitingForDebugger", {}, sessionId)",
-    "startTargetGuard :: send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true })",
-  ],
   "headless-text-only.ts": [
     "runHeadlessCliNow :: o.gate.send(<callback>)",
     "runHeadlessCliNow :: o.gate.send(<callback>)",

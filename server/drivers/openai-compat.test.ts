@@ -845,6 +845,19 @@ describe("OpenAICompatDriver Cloud home Flux key policy", () => {
     expect(error?.providerError).toBeUndefined();
     expect(all).not.toMatch(/fk_id_fake|fluxrouter\.ai|Flux Router|manage/i);
   });
+  // H95 (MAIN-RULING :22563, owner q1026-stopconfirm): a bare Flux 401/403 gave no reason; the home never made a key, so the row
+  // names no key and no credit and says Try again. Only cloud_home_unfunded keeps the not-ready line.
+  it.each([401, 403])("a bare Flux %s on a home says the service refused, Try again; no key, no credit", async (status) => {
+    const { error, all } = await refused(status, "");
+    expect(error?.message).toBe("The AI service refused this request and didn't say why. Your message is kept. Try again.");
+    expect(error?.message).not.toMatch(/key|credit/i);
+    expect(error?.providerError).toBeUndefined();
+    expect(all).not.toMatch(/fluxrouter\.ai|Flux Router|sk-flux/);
+  });
+  it("a Flux 401 naming cloud_home_unfunded on a home keeps the not-ready line", async () => {
+    const { error } = await refused(401, JSON.stringify({ error: { code: "cloud_home_unfunded" } }));
+    expect(error?.message).toBe("Your Flux credit is still getting ready. Try again in a minute; if it keeps happening, we've been told and are on it.");
+  });
   it("a customer's own provider keeps its own 402 wording on a home", async () => {
     vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => String(input).endsWith("/models")
       ? new Response(JSON.stringify({ data: [] }), { status: 200 })

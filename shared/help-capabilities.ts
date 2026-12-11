@@ -146,6 +146,18 @@ export const HELP_CAPABILITIES: readonly Capability[] = [
   },
   {
     "kind": "tool",
+    "name": "list_teammate_cards",
+    "term": "list_teammate_cards",
+    "source": "server/drivers/agents-proxy.ts"
+  },
+  {
+    "kind": "tool",
+    "name": "propose_card_triage",
+    "term": "propose_card_triage",
+    "source": "server/drivers/agents-proxy.ts"
+  },
+  {
+    "kind": "tool",
     "name": "request_bot_access",
     "term": "request_bot_access",
     "source": "server/drivers/agents-proxy.ts"
@@ -166,12 +178,6 @@ export const HELP_CAPABILITIES: readonly Capability[] = [
     "kind": "tool",
     "name": "create_bot",
     "term": "create_bot",
-    "source": "server/drivers/agents-proxy.ts"
-  },
-  {
-    "kind": "tool",
-    "name": "request_browser_connection",
-    "term": "request_browser_connection",
     "source": "server/drivers/agents-proxy.ts"
   },
   {
@@ -212,6 +218,18 @@ export const HELP_CAPABILITIES: readonly Capability[] = [
   },
   {
     "kind": "tool",
+    "name": "search_library",
+    "term": "search_library",
+    "source": "server/drivers/agents-proxy.ts"
+  },
+  {
+    "kind": "tool",
+    "name": "propose_library_add",
+    "term": "propose_library_add",
+    "source": "server/drivers/agents-proxy.ts"
+  },
+  {
+    "kind": "tool",
     "name": "propose_routine",
     "term": "propose_routine",
     "source": "server/drivers/agents-proxy.ts"
@@ -232,6 +250,12 @@ export const HELP_CAPABILITIES: readonly Capability[] = [
     "kind": "tool",
     "name": "skills_list",
     "term": "skills_list",
+    "source": "server/drivers/agents-proxy.ts"
+  },
+  {
+    "kind": "tool",
+    "name": "skill_switch",
+    "term": "skill_switch",
     "source": "server/drivers/agents-proxy.ts"
   },
   {
@@ -356,6 +380,12 @@ export const HELP_CAPABILITIES: readonly Capability[] = [
   },
   {
     "kind": "settings-page",
+    "name": "overview",
+    "term": "Overview",
+    "source": "src/lib/settings-pages.ts"
+  },
+  {
+    "kind": "settings-page",
     "name": "general",
     "term": "General",
     "source": "src/lib/settings-pages.ts"
@@ -368,9 +398,21 @@ export const HELP_CAPABILITIES: readonly Capability[] = [
   },
   {
     "kind": "settings-page",
-    "name": "botDefaults",
+    "name": "bots",
+    "term": "Bots",
+    "source": "src/lib/settings-pages.ts"
+  },
+  {
+    "kind": "settings-page",
+    "name": "rules",
     "term": "How every bot behaves",
     "alt": "Bot defaults",
+    "source": "src/lib/settings-pages.ts"
+  },
+  {
+    "kind": "settings-page",
+    "name": "tools",
+    "term": "Tools",
     "source": "src/lib/settings-pages.ts"
   },
   {
@@ -403,6 +445,12 @@ export const HELP_CAPABILITIES: readonly Capability[] = [
     "kind": "settings-page",
     "name": "connections",
     "term": "Connected apps",
+    "source": "src/lib/settings-pages.ts"
+  },
+  {
+    "kind": "settings-page",
+    "name": "messaging",
+    "term": "Messaging apps",
     "source": "src/lib/settings-pages.ts"
   },
   {
@@ -450,8 +498,20 @@ export const HELP_CAPABILITIES: readonly Capability[] = [
   },
   {
     "kind": "settings-page",
+    "name": "botDefaults",
+    "term": "Bot defaults",
+    "source": "src/lib/settings-pages.ts"
+  },
+  {
+    "kind": "settings-page",
     "name": "houseRules",
     "term": "House rules",
+    "source": "src/lib/settings-pages.ts"
+  },
+  {
+    "kind": "settings-page",
+    "name": "providers",
+    "term": "Models",
     "source": "src/lib/settings-pages.ts"
   },
   {
@@ -593,6 +653,12 @@ export const HELP_CAPABILITIES: readonly Capability[] = [
     "source": "src/locales/en.json"
   },
   {
+    "kind": "place",
+    "name": "nav.teachSkill",
+    "term": "Teach a skill",
+    "source": "src/locales/en.json"
+  },
+  {
     "kind": "label",
     "name": "PEER_CONTACT_LABEL",
     "term": "Ask me before contacting other bots",
@@ -614,6 +680,12 @@ export const HELP_CAPABILITIES: readonly Capability[] = [
     "kind": "route",
     "name": "/api/attachments",
     "term": "attachments",
+    "source": "server/index.ts"
+  },
+  {
+    "kind": "route",
+    "name": "/api/backup",
+    "term": "backups",
     "source": "server/index.ts"
   },
   {

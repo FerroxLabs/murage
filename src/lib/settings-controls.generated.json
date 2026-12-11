@@ -1,11 +1,11 @@
 {
   "generatedBy": "src/lib/settings-controls.test.ts (SETTINGS_CONTROLS_WRITE=1)",
   "counts": {
-    "app": 82,
-    "bot": 39,
-    "botIndexed": 39,
-    "dataSetting": 39,
-    "controlAnchors": 69,
+    "app": 83,
+    "bot": 40,
+    "botIndexed": 40,
+    "dataSetting": 40,
+    "controlAnchors": 70,
     "dynamicControlAnchors": 15
   },
   "dataSetting": [
@@ -20,6 +20,7 @@
     "bot.access.sites",
     "bot.email.email",
     "bot.history.history",
+    "bot.identity.archive",
     "bot.identity.avatar",
     "bot.identity.instructions",
     "bot.identity.name",
@@ -79,6 +80,7 @@
     "memory-import-heading",
     "memory-learned-heading",
     "memory-limit-heading",
+    "memory-notes-heading",
     "memory-people-heading",
     "memory-procedures-heading",
     "memory-reindex-heading",
@@ -236,6 +238,10 @@
     {
       "anchor": "memory-limit-heading",
       "owner": "memory.limit"
+    },
+    {
+      "anchor": "memory-notes-heading",
+      "owner": "memory.notes"
     },
     {
       "anchor": "memory-people-heading",
@@ -1180,6 +1186,69 @@
       "modelControl": null
     },
     {
+      "card": "memory.notes",
+      "control": "Saved notes list",
+      "kind": "list",
+      "key": "read-only (POST /api/memory/action {action:notes-list}, newest first, paged by before)",
+      "default": null,
+      "source": "src/components/MemoryNotesCard.tsx:103-112",
+      "modelControl": "list"
+    },
+    {
+      "card": "memory.notes",
+      "control": "Forget (asks first: Forget it / Cancel)",
+      "kind": "button",
+      "key": "POST /api/memory/action {action:notes-forget, noteIds}",
+      "default": null,
+      "source": "src/components/MemoryNotesCard.tsx:106-111",
+      "modelControl": "forget"
+    },
+    {
+      "card": "memory.notes",
+      "control": "Keep (a save waiting for you)",
+      "kind": "button",
+      "key": "POST /api/memory/action {action:held-approve, heldIds}",
+      "default": null,
+      "source": "src/components/MemoryNotesCard.tsx:91",
+      "modelControl": "keep"
+    },
+    {
+      "card": "memory.notes",
+      "control": "Don't keep (asks first: Don't keep it / Cancel)",
+      "kind": "button",
+      "key": "POST /api/memory/action {action:held-decline, heldIds}",
+      "default": null,
+      "source": "src/components/MemoryNotesCard.tsx:92-96",
+      "modelControl": "decline"
+    },
+    {
+      "card": "memory.notes",
+      "control": "Bot (all bots / one bot)",
+      "kind": "select",
+      "key": "local state filter; notes-list botId (not stored)",
+      "default": "",
+      "source": "src/components/MemoryNotesCard.tsx:100",
+      "modelControl": "bot"
+    },
+    {
+      "card": "memory.notes",
+      "control": "Show older notes",
+      "kind": "button",
+      "key": "none (loads the next page)",
+      "default": null,
+      "source": "src/components/MemoryNotesCard.tsx:113",
+      "modelControl": "more"
+    },
+    {
+      "card": "memory.notes",
+      "control": "Try again (list did not load)",
+      "kind": "button",
+      "key": "none (reads the list again)",
+      "default": null,
+      "source": "src/components/MemoryNotesCard.tsx:82",
+      "modelControl": "retry"
+    },
+    {
       "card": "memory.browser",
       "control": "Open memory",
       "kind": "button",
@@ -1696,7 +1765,7 @@
       "card": "memory.health",
       "control": "Evolution / classification / policy history controls",
       "kind": "composite",
-      "key": "MemoryEvolutionControls (status.evolution, status.classificationEvolution)",
+      "key": "MemoryEvolutionControls (status.classificationEvolution)",
       "default": null,
       "source": "src/components/MemorySettings.tsx:~315-316",
       "modelControl": "policy"
@@ -4550,6 +4619,19 @@
       }
     },
     {
+      "id": "memory.notes",
+      "section": "memory",
+      "anchor": "memory-notes-heading",
+      "advanced": false,
+      "surface": "desktop",
+      "label": "Saved notes",
+      "home": {
+        "page": "memory",
+        "card": "memory.notes",
+        "mode": "Simple"
+      }
+    },
+    {
       "id": "memory.browser",
       "section": "memory",
       "anchor": "memory-browser-heading",
@@ -5427,6 +5509,22 @@
         "page": "bot",
         "section": "identity",
         "row": "bot.identity.personality",
+        "mode": "Simple"
+      }
+    },
+    {
+      "id": "bot.identity.archive",
+      "indexed": true,
+      "anchor": "bot-setting-archive",
+      "surface": "any",
+      "label": "Archive or delete",
+      "kind": "button",
+      "key": "none (owner action: archive, or delete behind its own confirmation)",
+      "default": null,
+      "home": {
+        "page": "bot",
+        "section": "identity",
+        "row": "bot.identity.archive",
         "mode": "Simple"
       }
     },

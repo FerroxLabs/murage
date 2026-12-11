@@ -1,0 +1,82 @@
+// @vitest-environment jsdom
+// Copyright 2026 Ferrox Labs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// SWEEP-1210 SE01 + SE02 (1.0.26), through the 1:1 transcript (ChatView MessagesList) with Tool calls OFF, rows shaped as the server
+// writes them. SE01: a reply Murage could not start (server/index.ts turnFailureDiagnostic, no "error:" prefix) shows its reason and
+// Retry, never nothing. SE02: Murage's own failures (queued start, resume after a teammate, unconfirmed stops, incident) read as one
+// plain Murage sentence with Retry only: no Models button, no "pick another model", the raw line only under Technical details.
+import { createElement as h } from "react";
+import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
+import { cleanup, installDOMHarness, mount, settle } from "../testing/dom-harness";
+import { MessagesList } from "./ChatView";
+import { murageStartFailureLine } from "../../shared/murage-start-failure";
+import { PROVIDER_STOP_UNCONFIRMED_LINE } from "../../server/direct-late-close";
+const fixture = vi.hoisted(() => ({ state: { config: { features: { showToolCalls: false } }, showToolCalls: false, instances: [{ instanceId: "fixture", driverKind: "claudeAgent", displayName: "Fixture engine" }], bots: [], focusMessage: null } as any, dispatch: vi.fn() }));
+vi.mock("@/state/store", async original => ({ ...(await original<typeof import("@/state/store")>()),
+  useStore: () => fixture, useStoreActions: () => ({ dispatch: fixture.dispatch }),
+  useStoreSelector: () => fixture.state, useStoreSnapshot: () => () => fixture.state,
+  api: vi.fn(async () => ({})),
+}));
+vi.mock("@/lib/use-surface", async original => ({ ...(await original<any>()), useDesktopSurface: () => true }));
+vi.mock("@/lib/bot-email", () => ({ useEmailStatus: () => ({ kind: "off" }) }));
+vi.mock("@/lib/learning-counts", async original => ({ ...(await original<any>()), useLearningBadge: () => 0 }));
+vi.mock("./SettingsPanel", () => ({ SettingsPanel: () => null }));
+const bot: any = { id: "bot", name: "Nova", threadId: "thread", modelSelection: { instanceId: "fixture", model: "fixture" } };
+
+let restore: () => void;
+beforeAll(() => { restore = installDOMHarness(); });
+afterAll(() => restore());
+afterEach(async () => { cleanup(); await settle(); document.body.replaceChildren(); });
+
+function renderRow(name: string) {
+  const messages: any[] = [
+    { id: "row", role: "bot", kind: "activity", actorKind: "murage", at: 2, tool: { name, ok: false, errorDetails: "fixture-code" } },
+  ];
+  const onRegenerate = vi.fn();
+  const app = mount(h(MessagesList, { bot, messages, transcript: messages, editingId: null, editDrafts: {}, lastBotTextId: undefined, canRetryLast: true, engine: undefined,
+    onStartEdit: vi.fn(), onCancelEdit: vi.fn(), onSubmitEdit: vi.fn(), onDraftEdit: vi.fn(), onRegenerate, onReply: vi.fn(),
+    scrollRef: { current: null }, followRef: { current: false }, follow: false } as any));
+  return { app, onRegenerate };
+}
+const visibleCard = () => {
+  const card = document.querySelector('section[role="alert"]');
+  const clone = card?.cloneNode(true) as HTMLElement | undefined;
+  clone?.querySelector("details")?.remove();
+  return { card, visible: clone?.textContent ?? "", buttons: [...(card?.querySelectorAll("button") ?? [])].map(b => b.textContent?.trim()) };
+};
+
+it.each([
+  ["provider_stop_unconfirmed", "the engine had not confirmed that its previous reply stopped"],
+  ["memory_not_ready", "this conversation's memory was not ready in time"],
+  ["instance_not_attached", "its AI engine was reloaded while your message was being prepared"],
+])("SE01 a reply Murage could not start (%s) shows its reason and Retry with Tool calls off", async (code, reason) => {
+  const { app, onRegenerate } = renderRow(murageStartFailureLine(code));
+  await settle();
+  const { card, visible, buttons } = visibleCard();
+  expect(card, document.body.innerHTML).not.toBeNull();
+  expect(visible).toContain(`Murage couldn't start this reply because ${reason}.`);
+  expect(buttons).toEqual(["Retry"]);
+  (card!.querySelector("button") as HTMLButtonElement).click();
+  expect(onRegenerate).toHaveBeenCalledTimes(1);
+  app.unmount();
+});
+
+it.each([
+  ["error: queued message could not start: This bot starts when the reply finishes or after your review.", "Murage couldn't start your queued message. Select Retry to send your message again.", "This bot starts when"],
+  ["error: could not resume after the teammate replied: thread_busy_internal", "Murage couldn't continue this reply after the teammate answered. Select Retry to send your message again.", "thread_busy_internal"],
+  ["error: provider termination is unconfirmed after access changed: restart Murage before continuing", "Murage couldn't confirm that the engine stopped after this bot's access changed. Quit Murage and open it again before you continue.", "provider termination"],
+  [PROVIDER_STOP_UNCONFIRMED_LINE, "The engine has not confirmed that its last reply stopped. This conversation carries on by itself once it does. If it stays stuck, quit Murage and open it again.", "provider stop is unconfirmed"],
+  ["error: this incident could not reach Chief Fixture: chief_unavailable", "Murage couldn't pass this incident to Chief Fixture. Select Retry to send your message again.", "chief_unavailable"],
+])("SE02 Murage's own failure %s: one plain sentence, Retry only, raw line only in Technical details", async (name, sentence, raw) => {
+  renderRow(name);
+  await settle();
+  const { card, visible, buttons } = visibleCard();
+  expect(card, document.body.innerHTML).not.toBeNull();
+  expect(visible).toContain(sentence);
+  expect(buttons).toEqual(["Retry"]);
+  expect(visible).not.toContain("Models");
+  expect(visible).not.toContain("pick another model");
+  expect(visible).not.toContain(raw);
+  expect(card!.querySelector("details")?.textContent).toContain(raw);
+});

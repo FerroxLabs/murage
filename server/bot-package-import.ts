@@ -138,7 +138,7 @@ export type BotPackageAtomicCommit = (input: BotPackageAtomicCommitInput) => voi
 
 function prepare(intake: Intake, inspected: ReturnType<typeof inspect>, options: {
   existingBots: readonly Pick<BotRecord, "id" | "threadId" | "name">[]; modelSelection: ModelSelection | "birth";
-  existingSections?: readonly string[]; starterLeads?: boolean;
+  existingSections?: readonly string[]; starterLeads?: boolean; joinSection?: string;
 }): PreparedBotPackageImport {
   const manifest = inspected.selected;
   if (!manifest) fail("MISSING_SELECTED_DEPENDENCY");
@@ -205,7 +205,7 @@ function prepare(intake: Intake, inspected: ReturnType<typeof inspect>, options:
       composio: false, computer: "off", browser: false, autoApprove: false, fullAccess: false, noLimits: false, chiefOfStaff: false,
       // A draft-only profile stays draft-only: the relay reads this, not the prompt.
       ...(agent.outbound === "draft-only" ? { draftOnly: true as const } : {}),
-      section: teamSection(agent.team),
+      section: options.joinSection === undefined ? teamSection(agent.team) : options.joinSection.trim() || undefined,
       ...(playbooks.length ? { playbooks: structuredClone(playbooks) } : {}),
       installedPackage: { id: pkg.id, name: pkg.name, release: pkg.release, requiredApps: pkg.requirements.apps.map((app) => ({ ...app })),
         sourceRole: agent.role ?? (agent.key === pkg.chiefOfStaff ? "chief" : "member"), sourceTeam: agent.team,
@@ -281,6 +281,9 @@ interface ImportOptions {
   /** A shipped starter crew: name its lead in `leadBotIds`; the caller admits it on its final engine in the commit and appoints it
    * once the import is committed. */
   starterLeads?: boolean;
+  /** Every bot joins this team ("" = no team) instead of its package's: the first-run Hire, whose bots report to the Chief, so the
+   * Chief reaches them by the same-team rule (SWEEP-1210 SC03). Rooms keep their package team. */
+  joinSection?: string;
   atomicCommit: BotPackageAtomicCommit; signal?: AbortSignal; scanId?: string;
   /** Cloud home: refuses an id the launcher has tombstoned (a deleted bot's id is never used again).
    * Runs for every fresh bot id after prepare and before anything is staged or committed. */
@@ -297,7 +300,7 @@ async function importIntake(options: ImportOptions, load: () => Promise<Intake>)
   if (intake.sha256 !== options.expectedArchiveSha256 || inspected.reviewHash !== options.expectedReviewHash) fail("PACKAGE_REVIEW_CHANGED");
   if (inspected.scan.blocked) fail("PACKAGE_CONTENT_BLOCKED");
   if (inspected.scan.reviewRequired && options.acknowledgeWarnings !== true) fail("PACKAGE_REVIEW_REQUIRED");
-  const prepared = prepare(intake, inspected, { existingBots, modelSelection, existingSections: options.existingSections, starterLeads: options.starterLeads });
+  const prepared = prepare(intake, inspected, { existingBots, modelSelection, existingSections: options.existingSections, starterLeads: options.starterLeads, joinSection: options.joinSection });
   if (options.assertFreshBotId) for (const bot of prepared.bots) await options.assertFreshBotId(bot.id);
   const root = lstatSync(options.dataDir);
   if (!root.isDirectory() || root.isSymbolicLink()) fail("UNSAFE_IMPORT_DIRECTORY");

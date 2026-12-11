@@ -23,10 +23,11 @@ describe("Fuigo retry notice on a Cloud home", () => {
   it("R1.2: the hold header written into the notice's own text counts the same", () => {
     expect(cloudRetryNoticeRefusal(notice("API error (status 402 Payment Required): x-flux-hold-reason: billing"), OWNED)?.message).toBe(FLUX_SERVICE_HOLD_COPY);
   });
-  it("R1.2: a 402 with no budget field is the not-ready line, and a 401 or 403 from the router is too", () => {
+  // H95 (MAIN-RULING :22563): a 401 or 403 from the router gave no reason: the refused line, Try again (was the not-ready line).
+  it("R1.2: a 402 with no budget field is the not-ready line, and a 401 or 403 from the router is the refused line", () => {
     expect(cloudRetryNoticeRefusal(notice("API error (status 402 Payment Required): None: credit_exhausted"), OWNED)?.message).toBe(FLUX_NOT_READY_COPY);
-    expect(cloudRetryNoticeRefusal(notice("API error (status 401 Unauthorized): None"), OWNED)?.message).toBe(FLUX_NOT_READY_COPY);
-    expect(cloudRetryNoticeRefusal(notice("403 Forbidden: nope"), OWNED)?.message).toBe(FLUX_NOT_READY_COPY);
+    expect(cloudRetryNoticeRefusal(notice("API error (status 401 Unauthorized): None"), OWNED)?.message).toBe("The AI service refused this request and didn't say why. Your message is kept. Try again.");
+    expect(cloudRetryNoticeRefusal(notice("403 Forbidden: nope"), OWNED)?.message).toBe("The AI service refused this request and didn't say why. Your message is kept. Try again.");
   });
   it("R1.2: a numeric status field and a budget field are read too; the budget line names its reset day", () => {
     const refusal = cloudRetryNoticeRefusal(notice("credit_exhausted", { http_status: 402, provider_specific_fields: { error: "key_budget_reached", resets_at: "2030-03-05T00:00:00Z" } }), OWNED);

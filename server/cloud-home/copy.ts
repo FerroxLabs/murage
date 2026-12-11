@@ -2,6 +2,8 @@
 /** Home-only refusals. Never include credentials or raw CLI diagnostics. */
 export const cloudHomeCopy = {
   memoryContextRevoked: "MEMORY_CONTEXT_REVOKED",
+  /** The supervisor's credential recovery write was not confirmed durable (supervisor-port.ts); a code, never shown. */
+  credentialRecoveryFailed: "credential_recovery_failed",
   emailRequestInProgress: "An email request is already in progress.",
   emailNotConnected: "Email is not connected.",
 
@@ -62,8 +64,18 @@ export const cloudHomeCopy = {
   // Client copy shared with src/lib/cloud-copy.ts (B3 WP4); copy.test.ts holds the two in parity.
   homeUnreachable: "Your Cloud home isn't reachable",
   homeUnreachableDetail: "Settings changes won't save until it's back. Anything you type in chat is kept.",
+  /** clouddiskdesk P1 (placeholder, RED-WAITING-SEAN): mirrors src/lib/cloud-copy.ts myCloudPointer (client parity). */
+  myCloudPointer: "If it stays this way, My Cloud on the Murage site shows what is going on.",
   switchComputer: "This computer",
-  switchCloudHome: "Cloud home",
+  switchCloudHome: "Murage Cloud",
+  /** Door410 (client parity with src/lib/cloud-copy.ts): the control plane answered 410 use_connect. */
+  updateToReconnect: "Update Murage to reconnect Cloud.",
+  connectMyCloud: "Connect my Cloud",
+  getMurageCloud: "Get Murage Cloud",
+  connectWaitingForCloud: "Finish on the Murage site. This computer connects by itself as soon as your Cloud is ready.",
+  havingTrouble: "Having trouble?",
+  managePlan: "Manage plan",
+  billingNotOpened: "Your browser did not open. Try again, or open murage.ai in your browser and go to Billing.",
   pairTitle: "Connect to your Cloud home",
   pairSignIn: "Sign in to your Murage account on this computer first, then come back here.",
   pairNoHomes: "You don't have a Cloud home yet.",

@@ -6,9 +6,11 @@
 // start read-only. Nothing turns it back: writes return only through a fresh start, which runs every recovery in its own window.
 import { closeSync, existsSync, fsyncSync, openSync, statfsSync, unlinkSync, writeSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "node:sqlite";
+import { openSqlite } from "./sqlite-open.ts";
 import { DiskFloorRefusal, isLowDisk } from "./db-busy.ts";
-import { readOnly, setReadOnly, type ReadOnlyState } from "./read-only-state.ts";
+import { readOnly, setReadOnly, setStartWriteSwitch, startWriteFailed, type ReadOnlyState } from "./read-only-state.ts";
+export { startWriteFailed };
 import { setBootStep } from "./boot-progress.ts";
 export { isReadOnly } from "./read-only-state.ts";
 
@@ -64,12 +66,13 @@ function releaseReserve(dataDir: string, freeBytes: number): void {
  * `skippedAtStart`. server/boot-steps-declared.test.ts reads the source: a `bootStep`/`bootStepAsync`/`bootCaught`/`lowDiskStep` call whose name is
  * not here fails it, and so does a name here that no call uses (a guard that was removed). "routines.start" is the scheduler, named at its own line. */
 export const BOOT_STEPS = [
-  "restore-marker", "store.seedIfEmpty", "tts.replyState", "memory.openTurnsBoot", "memory.freshStartRecover", "folderTrust.seed", "folderTrust.rebase",
+  "boot-writer-wait", "restore-marker", "store.seedIfEmpty", "tts.replyState", "memory.openTurnsBoot", "memory.freshStartRecover", "folderTrust.seed", "folderTrust.rebase",
   "attachments.rebasePaths", "artifacts.rebaseSourceRoots", "browser.recoverClosedEntries", "browser.abandonedChecks", "browser.activityPrune",
   "browser.clearCommittedProfile", "conversations.deletionTriage", "delegations.settleThenDrain", "groups.interruptedGoals", "routines.watchRunSync", "routines.commitBaseline", "routines.restartRecovery",
   "projects.linkLegacyRuns", "projects.migrateChannel", "projects.prune", "projects.reconcileRecords", "sends.importLegacyQueue", "sends.recoverOwner",
   "sends.purge", "sends.recover", "venue.recoverPosts", "task.heldContinuations", "teams.finishSharingBoot", "teams.tidyImported",
   "teams.reconcileIdentities", "channels.slack.resume", "channels.discord.resume", "channels.whatsapp.resume", "channels.signal.start", "approvals.staleCardPage", "decisions.recover", "flux.memoryForget", "rooms.boot", "writer.ownWriteHolds", "routines.start",
+  "memory.notebookForgets",
 ] as const;
 export type BootStepName = typeof BOOT_STEPS[number];
 
@@ -123,7 +126,7 @@ export function schemaStep(db: DatabaseSync, table: string, init: (db: DatabaseS
   if (readOnly === undefined || (db.prepare("PRAGMA database_list").get()?.file === "" && Number(db.prepare("PRAGMA query_only").get()?.query_only) === 0)) { init(db); seed?.(db); return; }
   const inFile = (name: string) => db.prepare("SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name=?").get(name) !== undefined;
   if (inFile(table)) return;
-  const shape = new DatabaseSync(":memory:");
+  const shape = openSqlite(":memory:");
   try {
     // An initializer that builds on a table the file already has (a trigger's subject, an added column) finds that table's own shape on the scratch.
     for (let needed = 0; ; needed++) {
@@ -154,6 +157,8 @@ export function enterReadOnly(reason: string, freeBytes = 0): void {
   if (readOnly) return;
   setReadOnly({ since: Date.now(), reason, freeBytes, needBytes: Math.max(0, START_FLOOR_BYTES - freeBytes) });
   console.warn(`[startup] low disk during start at ${reason}: read-only for this run`);
+  // q1025-bootlock R0f: a disk that filled during the start gives the reserve back too, as the start check does, so the read-only opens can build -shm
+  if (dataRoot !== undefined) releaseReserve(dataRoot, freeBytes);
   becameReadOnly();
 }
 
@@ -167,6 +172,25 @@ export function lowDiskStep(name: string, error: unknown): boolean {
   skippedAtStart.push(name);
   return true;
 }
+/** How long a start waits out another writer's lock on its database (the previous process still closing, a backup step) at a step that opens its
+ * own connection (email/restore-marker.ts, 1.0.25 MAIN-RULING :14836 + :14839; the same value as MurageCloud's port). */
+export const BOOT_LOCK_WAIT_MS = bootLockWaitMs(process.env.MURAGE_TEST_BOOT_LOCK_WAIT_MS, process.versions.electron);
+/** DESIGN-BOOTWAIT-1025 rev2a: a test seam for the budget (a spawned plain-node start). Under Electron (the app, packaged or not) it is refused. */
+export function bootLockWaitMs(override: string | undefined, electron: string | undefined): number {
+  const ms = Number(override);
+  return override && !electron && Number.isFinite(ms) && ms > 0 ? ms : 120_000;
+}
+/** The 1 s every boot lock wait keeps past the deadline (DESIGN-BOOTWAIT-1025 rev2a P1): a slow healthy start waits as 1.0.24 did, never 0. */
+export const BOOT_LOCK_FLOOR_MS = 1_000;
+let bootLockDeadline: number | undefined;
+/** What is left of the start's ONE lock-wait budget (MAIN-RULING :15189, MurageCloud's item 8 design): the first boot wait starts it, every later
+ * boot wait gets only the rest, so two waits never add up past BOOT_LOCK_WAIT_MS. */
+export function bootLockWaitLeft(): number {
+  bootLockDeadline ??= Date.now() + BOOT_LOCK_WAIT_MS;
+  return Math.max(0, bootLockDeadline - Date.now());
+}
+/** A boot lock wait: what is left of the one budget, never under BOOT_LOCK_FLOOR_MS (rev2a P1). */
+export function bootLockWait(): number { return Math.max(BOOT_LOCK_FLOOR_MS, bootLockWaitLeft()); }
 /** A boot recovery. Read-only: not run, named in skippedAtStart, `fallback` returned. Normal: run; a low-disk failure turns the start read-only and
  * returns `fallback`; any other failure is rethrown. */
 export function bootStep<T>(name: string, run: () => T, fallback: T): T {
@@ -192,6 +216,15 @@ export async function bootStepAsync<T>(name: string, run: () => Promise<T>, fall
     if (!lowDiskStep(name, error)) throw error;
     return fallback;
   }
+}
+
+/** LOWDISK-DESIGN rev3a DESIGN 6: the start window (the start check to listen; boot-writer-wait.ts bootBusyExit opens and closes it). While it is open
+ * a start write that met low disk (the two write funnels, atomic.ts and io-budget.ts, and a start writer's own catch for a direct `fs` write, all through
+ * read-only-state.ts startWriteFailed) turns the process read-only on the spot, so a caller that swallows the error still leaves a read-only start with
+ * its notice. The caller throws or swallows exactly as before. After listen the runtime floor owns low disk (unchanged). */
+export function setStartWindow(open: boolean): void { setStartWriteSwitch(open ? switchOnLowDisk : undefined); }
+function switchOnLowDisk(error: unknown): void {
+  if (!readOnly && isLowDisk(error)) enterReadOnly("start-write", freeNow());
 }
 
 /** For a boot step's own swallowing catch: a low-disk failure it caught turns the start read-only and names the step (through bootStep, so the skip list

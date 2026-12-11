@@ -2,7 +2,7 @@
 // Copyright 2026 Ferrox Labs
 import { beginWrite, endWrite, undoWrite } from "./write-tx.ts";
 import { scopedTx } from "./tx-scope.ts";
-import type { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from "node:sqlite";
 import { activeProjectGoal, closeRecordCache, currentProjectClose, insertProjectActivity, projectCardsForGroup, projectSettingsFor } from './project-records.ts';
 import { cancelProjectCard } from './project-cards.ts';
 import { stopProjectGoal } from './project-goals.ts';
@@ -10,6 +10,7 @@ import { setProjectClosed, setProjectReopened, setProjectRunState } from './proj
 import { releaseRestoreHold } from './restore-fence.ts';
 import { goalCloseHeld, projectCloseHeld, releaseHeldCloseForClose } from './project-restore-hold.ts';
 import { completeRequest, insertRoomRequest, isTerminalRoomRequestState, roomRequest, type RoomRequest, type RoomRequestLineage, type CompletionHooks } from './room-requests.ts';
+import { PROJECT_CLOSE_SAVE_LEAD } from "./murage-tool-surface.ts";
 
 export class ProjectLifecycleError extends Error {
   // Plain field, not a parameter property: the dev server runs Node's strip-only TypeScript.
@@ -137,7 +138,7 @@ export function resumeProjectCloses(db: DatabaseSync, deps: ProjectCloseDeps): v
       for (const botId of deps.memberIds) insertRoomRequest(db,{groupId:deps.groupId,verb:'wake',fromKind:'murage',toBotId:botId,targetThreadId:deps.threadId,
         ...(step!.summaryRequestId ? {parentId:step!.summaryRequestId} : {lineage:deps.lineage,projectGoalId:step!.goalId}),
         admissionKey:`close-lesson:${deps.groupId}:${step!.closeSeq}:${botId}`,priority:'coordinator',now:deps.now,
-        payloadText:`Use memory_save to save "Project closed: what I learned" as a candidate in your own bot:${botId} scope. Cite evidence from project ${deps.groupId}. Do not start other work.`});
+        payloadText:`${PROJECT_CLOSE_SAVE_LEAD} "Project closed: what I learned" as a candidate in your own bot:${botId} scope. Cite evidence from project ${deps.groupId}. Do not start other work.`});
       record(db,deps,{...step!,step:2});
     });
     step = {...step,step:2};
@@ -230,7 +231,7 @@ export function resumeGoalCloseSummaries(db:DatabaseSync,deps:ProjectCloseDeps):
       if(request&&!isTerminalRoomRequestState(request.state))continue;
       tx(db,()=>{
         // Lessons ride an owner conversation: the summary's own, or this pass's.
-        if(request||!deps.lineage.notOwnerAudience)for(const botId of deps.memberIds)insertRoomRequest(db,{groupId:deps.groupId,verb:'wake',fromKind:'murage',toBotId:botId,targetThreadId:deps.threadId,projectGoalId:step.goalSummary,...(request?{parentId:request.id}:{lineage:deps.lineage}),admissionKey:`goal-close-lesson:${deps.groupId}:${step.goalSummary}:${botId}`,priority:'coordinator',now:deps.now,payloadText:`Use memory_save to save what you learned from the signed-off goal ${step.goalSummary} as a candidate in your own bot:${botId} scope. Cite project ${deps.groupId}. Do not start other work.`});
+        if(request||!deps.lineage.notOwnerAudience)for(const botId of deps.memberIds)insertRoomRequest(db,{groupId:deps.groupId,verb:'wake',fromKind:'murage',toBotId:botId,targetThreadId:deps.threadId,projectGoalId:step.goalSummary,...(request?{parentId:request.id}:{lineage:deps.lineage}),admissionKey:`goal-close-lesson:${deps.groupId}:${step.goalSummary}:${botId}`,priority:'coordinator',now:deps.now,payloadText:`${PROJECT_CLOSE_SAVE_LEAD} what you learned from the signed-off goal ${step.goalSummary} as a candidate in your own bot:${botId} scope. Cite project ${deps.groupId}. Do not start other work.`});
         insertProjectActivity(db,{groupId:deps.groupId,kind:'close',actor:'server',goalId:step.goalSummary,at:deps.now,detail:{...step,step:2}});
       });
     }

@@ -334,6 +334,15 @@ export class AskerWakes {
     for (const [threadId, botId] of touched) this.flush(threadId, botId);
   }
 
+  /** Every task this thread is still owed: asked and not returned yet, or returned and not yet carried to its engine (DESIGN-RELAYCHAIN-1026). */
+  owedTasks(threadId: string): Set<string> {
+    const owed = new Set<string>();
+    for (const [taskId, intent] of this.intents) if (intent.threadId === threadId) owed.add(taskId);
+    for (const record of this.records(threadId)) for (const result of record.results) owed.add(result.taskId);
+    return owed;
+  }
+  /** The tasks whose replies this wake carries (live or done), only those `allowed` (the fence's own filter: a filtered reply is not carried). */
+  taskIdsOf(id: string, allowed: (result: AskerWakeResult) => boolean = () => true): string[] { return (this.record(id)?.record.results ?? this.doneRecord(id)?.results ?? []).filter(allowed).map((r) => r.taskId); }
   /** Whether the thread has a wake nobody has claimed. */
   has(threadId: string): boolean { return this.records(threadId).some((r) => r.state === "owed"); }
   threads(): string[] { return [...this.wakes].filter(([, records]) => records.some((r) => r.state === "owed")).map(([threadId]) => threadId); }

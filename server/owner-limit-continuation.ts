@@ -4,7 +4,7 @@
 // exactly one source -> backup application, and cannot grant service access.
 import { randomUUID } from 'node:crypto';
 import { beginWrite, endWrite, undoWrite } from './write-tx.ts';
-import type { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from "node:sqlite";
 import type { ModelSelection } from './contracts.ts';
 
 export const OWNER_LIMIT_OBJECTS = {

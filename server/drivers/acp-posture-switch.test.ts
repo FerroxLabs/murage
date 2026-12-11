@@ -1,5 +1,5 @@
 import {fixture,d,baseRun} from '../decision/fixture.ts';
-import { mkdtempSync, writeFileSync, readFileSync, chmodSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, chmodSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -116,4 +116,146 @@ it('T5d failure budget resets after each successful posture epoch',async()=>{
 },30000);
 it('T5e latest level during restart is rechecked after ready',async()=>{
  await epochFixture({},async c=>{c.set(false);const changing=c.change();void changing.catch(()=>{});await expect.poll(()=>readFileSync(c.log,'utf8').split('\n').filter(s=>s.includes('"launch":true')).length,{timeout:5000,interval:1}).toBeGreaterThanOrEqual(2);c.set(true);await expect(changing).resolves.toBeUndefined();const launches=readFileSync(c.log,'utf8').trim().split('\n').map(s=>JSON.parse(s)).filter(f=>f.launch);expect(launches.map(f=>f.readonly)).toEqual([true,false,true]);expect(readFileSync(join(c.scratch,'nolim-protocol.ndjson'),'utf8').trim().split('\n').map(s=>JSON.parse(s)).filter(x=>x.type==='posture.ack').map(x=>x.level)).toEqual(['unlimited','ask']);});
+},30000);
+
+// U-S4 (upstream eb0e20179): an engine that moves itself out of the read-only mode mid-turn is seen, and an Ask turn refuses.
+it.each([false, true])('U-S4 an engine that loosens its own mode ends the Ask turn (selfLoosen=%s)', async selfLoosen => {
+ ensureDirs();const decisionFixture=fixture('ask');let turnId='';
+ const scratch = mkdtempSync(join(tmpdir(), 'posture-'));
+ const cli = fileURLToPath(new URL('./testing/posture-acp.mjs', import.meta.url));
+ chmodSync(cli, 0o755);
+ const gate = join(scratch, 'go'), log = join(scratch, 'protocol.jsonl');
+ const instance = await createAcpDriver({
+  driverKind: 'postureTest', displayName: 'Posture', models: { default: '', options: [] },
+  defaultCli: cli, nativeSource: 'test.acp', loginNote: 'unused', spawnArgs: () => [gate, log, ...(selfLoosen ? ['--self-loosen'] : [])],
+  pickAuthMethod: () => null, authFailure: 'continue', isAuthenticated: () => true,
+  askStop: { sessionMode: { readOnly: 'readonly', normal: 'normal' }, apply: async () => undefined }, fluxReach: () => "elsewhere" as const
+ }).create({ instanceId: 'posture', displayName: 'Posture', enabled: true, environment: {}, config: { cli, fullAuto: false } });
+ const recorder = recordEvents(instance.adapter);
+ d.installProvenanceReader({turnGenerationFor:()=> 'g',provenance:()=>({generation:'g',threadId:'switch',botId:'b',principal:'owner',roomOwnerOnly:true,initiator:{k:'owner-typed'},at:1}),live:()=>({botId:'b',turnId,providerInstanceId:'posture',principal:'owner',owner:true,level:'ask'})});
+ d.installDecisionTransport({interrupt:async()=>{},respond:(target,answer,options)=>(instance.adapter.respondToRequest as unknown as (t:string,r:string,a:typeof answer,o:typeof options)=>Promise<import('../contracts.ts').RequestDelivery>)(target.threadId,target.requestId,answer,options)});
+ const offIngress=d.installRequestIngress({subscribe:fn=>instance.adapter.onEvent(event=>{if(event.type==='turn.started')turnId=event.turnId??'';fn({...event,providerInstanceId:'posture'});})});
+ const off = instance.adapter.onEvent(e => {if(e.type==='request.opened'){const handle=d.openRequest({kind:'engine',threadId:e.threadId,requestId:String(e.requestId)});expect(d.decide(handle,baseRun)).toEqual({kind:'run'});void d.deliverRequest(handle);}});
+ try {
+  await instance.adapter.sendTurn({ threadId: 'switch', cwd: fixtureBotFolder(), text: 'fixture', askLevel: true, routeAsks: true, permissionNow: () => ({ askLevel: true, routeAsks: true }) });
+  await recorder.until(e => e.type === 'content.delta');
+  writeFileSync(gate, 'go');
+  const done = await recorder.until(e => e.type === 'turn.completed') as { ok?: boolean };
+  expect(done.ok).toBe(!selfLoosen);
+  expect(recorder.events.filter(e => e.type === 'runtime.error' && e.message === 'The engine did not acknowledge the changed permission level.')).toHaveLength(selfLoosen ? 1 : 0);
+ } finally { off();offIngress();decisionFixture.dispose();recorder.stop(); await instance.dispose(); await removeTempDir(scratch); }
+});
+
+// Astra df807d92d0: on a resumed session the engine can loosen its own mode after the read-only answer but before the prompt.
+// That update is live, not replay; the prompt must not go out. The history replay sent before the load reply stays ignored.
+// lostload: the load fails as a missing session and a fresh session opens; the failed reply ends replay the same way.
+// samewrite: the switch shares one stdout write with the set_mode reply (a resumed-session classification row; the queue race itself is U-S4c).
+it.each([['none', false], ['preprompt', true], ['lostload', true], ['samewrite', true]] as const)('U-S4b a resumed session loosened before the prompt sends no prompt (%s)', async (load, preprompt) => {
+ ensureDirs();const decisionFixture=fixture('ask');let turnId='';
+ const scratch = mkdtempSync(join(tmpdir(), 'posture-'));
+ const cli = fileURLToPath(new URL('./testing/posture-acp.mjs', import.meta.url));
+ chmodSync(cli, 0o755);
+ const gate = join(scratch, 'go'), log = join(scratch, 'protocol.jsonl');
+ writeFileSync(gate, 'go');
+ const instance = await createAcpDriver({
+  driverKind: 'postureTest', displayName: 'Posture', models: { default: '', options: [] },
+  defaultCli: cli, nativeSource: 'test.acp', loginNote: 'unused', spawnArgs: () => [gate, log, ...(preprompt ? ['--preprompt-loosen'] : []), ...(load === 'lostload' ? ['--load-missing'] : []), ...(load === 'samewrite' ? ['--same-write'] : [])],
+  pickAuthMethod: () => null, authFailure: 'continue', isAuthenticated: () => true,
+  // timing only: hold the window between the read-only answer and the prompt open until the engine's switch is on the wire
+  askStop: { sessionMode: { readOnly: 'readonly', normal: 'normal' }, apply: async ({ askLevel }) => { if (!askLevel || !preprompt || load === 'samewrite') return; while (!existsSync(gate + '.loosened')) await new Promise(r => setTimeout(r, 10)); await new Promise(r => setTimeout(r, 100)); } }, fluxReach: () => "elsewhere" as const
+ }).create({ instanceId: 'posture', displayName: 'Posture', enabled: true, environment: {}, config: { cli, fullAuto: false } });
+ const recorder = recordEvents(instance.adapter);
+ d.installProvenanceReader({turnGenerationFor:()=> 'g',provenance:()=>({generation:'g',threadId:'switch',botId:'b',principal:'owner',roomOwnerOnly:true,initiator:{k:'owner-typed'},at:1}),live:()=>({botId:'b',turnId,providerInstanceId:'posture',principal:'owner',owner:true,level:'ask'})});
+ d.installDecisionTransport({interrupt:async()=>{},respond:(target,answer,options)=>(instance.adapter.respondToRequest as unknown as (t:string,r:string,a:typeof answer,o:typeof options)=>Promise<import('../contracts.ts').RequestDelivery>)(target.threadId,target.requestId,answer,options)});
+ const offIngress=d.installRequestIngress({subscribe:fn=>instance.adapter.onEvent(event=>{if(event.type==='turn.started')turnId=event.turnId??'';fn({...event,providerInstanceId:'posture'});})});
+ const off = instance.adapter.onEvent(e => {if(e.type==='request.opened'){const handle=d.openRequest({kind:'engine',threadId:e.threadId,requestId:String(e.requestId)});expect(d.decide(handle,baseRun)).toEqual({kind:'run'});void d.deliverRequest(handle);}});
+ try {
+  await instance.adapter.sendTurn({ threadId: 'switch', cwd: fixtureBotFolder(), text: 'fixture', askLevel: true, routeAsks: true, resumeCursor: 'posture', permissionNow: () => ({ askLevel: true, routeAsks: true }) });
+  const done = await recorder.until(e => e.type === 'turn.completed') as { ok?: boolean };
+  const frames = readFileSync(log, 'utf8').trim().split('\n').map(x => JSON.parse(x));
+  expect(frames.some(x => x.method === 'session/load')).toBe(true);
+  expect(frames.some(x => x.method === 'session/new')).toBe(load === 'lostload');
+  expect(frames.filter(x => x.method === 'session/set_mode').map(x => x.params.modeId)).toEqual(['readonly']);
+  expect(frames.some(x => x.method === 'session/prompt')).toBe(!preprompt);
+  expect(done.ok).toBe(!preprompt);
+  expect(recorder.events.filter(e => e.type === 'runtime.error' && e.message === 'The engine did not acknowledge the changed permission level.')).toHaveLength(preprompt ? 1 : 0);
+ } finally { off();offIngress();decisionFixture.dispose();recorder.stop(); await instance.dispose(); await removeTempDir(scratch); }
+},30000);
+
+// Astra f4dea54ca8: the engine's switch is queued behind a tool frame that waits for the read-only posture to finish applying.
+// Setup resumes from that same posture first; the queued switch must still be handled before the prompt (fresh session).
+it('U-S4c a switch queued behind a posture-waiting tool frame sends no prompt', async () => {
+ ensureDirs();const decisionFixture=fixture('ask');let turnId='';
+ const scratch = mkdtempSync(join(tmpdir(), 'posture-'));
+ const cli = fileURLToPath(new URL('./testing/posture-acp.mjs', import.meta.url));
+ chmodSync(cli, 0o755);
+ const gate = join(scratch, 'go'), log = join(scratch, 'protocol.jsonl');
+ writeFileSync(gate, 'go');
+ const instance = await createAcpDriver({
+  driverKind: 'postureTest', displayName: 'Posture', models: { default: '', options: [] },
+  defaultCli: cli, nativeSource: 'test.acp', loginNote: 'unused', spawnArgs: () => [gate, log, '--tool-queue'],
+  pickAuthMethod: () => null, authFailure: 'continue', isAuthenticated: () => true,
+  // timing only: hold the read-only apply until the tool frame and the switch are on the wire (both queue behind it)
+  askStop: { sessionMode: { readOnly: 'readonly', normal: 'normal' }, apply: async ({ askLevel }) => { if (!askLevel) return; writeFileSync(gate + '.applying', 'go'); while (!existsSync(gate + '.queued')) await new Promise(r => setTimeout(r, 10)); await new Promise(r => setTimeout(r, 100)); } }, fluxReach: () => "elsewhere" as const
+ }).create({ instanceId: 'posture', displayName: 'Posture', enabled: true, environment: {}, config: { cli, fullAuto: false } });
+ const recorder = recordEvents(instance.adapter);
+ d.installProvenanceReader({turnGenerationFor:()=> 'g',provenance:()=>({generation:'g',threadId:'switch',botId:'b',principal:'owner',roomOwnerOnly:true,initiator:{k:'owner-typed'},at:1}),live:()=>({botId:'b',turnId,providerInstanceId:'posture',principal:'owner',owner:true,level:'ask'})});
+ d.installDecisionTransport({interrupt:async()=>{},respond:(target,answer,options)=>(instance.adapter.respondToRequest as unknown as (t:string,r:string,a:typeof answer,o:typeof options)=>Promise<import('../contracts.ts').RequestDelivery>)(target.threadId,target.requestId,answer,options)});
+ const offIngress=d.installRequestIngress({subscribe:fn=>instance.adapter.onEvent(event=>{if(event.type==='turn.started')turnId=event.turnId??'';fn({...event,providerInstanceId:'posture'});})});
+ const off = instance.adapter.onEvent(e => {if(e.type==='request.opened'){const handle=d.openRequest({kind:'engine',threadId:e.threadId,requestId:String(e.requestId)});expect(d.decide(handle,baseRun)).toEqual({kind:'run'});void d.deliverRequest(handle);}});
+ try {
+  await instance.adapter.sendTurn({ threadId: 'switch', cwd: fixtureBotFolder(), text: 'fixture', askLevel: true, routeAsks: true, permissionNow: () => ({ askLevel: true, routeAsks: true }) });
+  const done = await recorder.until(e => e.type === 'turn.completed') as { ok?: boolean };
+  const frames = readFileSync(log, 'utf8').trim().split('\n').map(x => JSON.parse(x));
+  expect(frames.some(x => x.method === 'session/new')).toBe(true);
+  expect(frames.filter(x => x.method === 'session/set_mode').map(x => x.params.modeId)).toEqual(['readonly']);
+  expect(frames.some(x => x.method === 'session/prompt')).toBe(false);
+  expect(done.ok).toBe(false);
+  expect(recorder.events.filter(e => e.type === 'runtime.error' && e.message === 'The engine did not acknowledge the changed permission level.')).toHaveLength(1);
+ } finally { off();offIngress();decisionFixture.dispose();recorder.stop(); await instance.dispose(); await removeTempDir(scratch); }
+},30000);
+
+// Astra d484de9e77: a frame read WHILE the pre-prompt drain runs. The owner turns Ask on while the turn starts (the turn began at
+// default approval), so a tool frame waits on that read-only change and holds the queue when the drain begins. The engine then
+// writes a stream frame and its switch away from read-only; both queue behind the frame the drain is already waiting on.
+// GUARD row: the same ordering with only the stream frame (the engine stays read-only): the prompt is sent and the turn completes.
+it.each([['switch', true], ['GUARD harmless frame', false]] as const)('U-S4d a switch read while the pre-prompt drain runs sends no prompt (%s)', async (_row, loosen) => {
+ ensureDirs();const decisionFixture=fixture('ask');let turnId='';
+ const scratch = mkdtempSync(join(tmpdir(), 'posture-'));
+ const cli = fileURLToPath(new URL('./testing/posture-acp.mjs', import.meta.url));
+ chmodSync(cli, 0o755);
+ const gate = join(scratch, 'go'), log = join(scratch, 'protocol.jsonl');
+ writeFileSync(gate, 'go');
+ let ask = false, entered!: () => void;
+ const prePromptEntered = new Promise<void>(r => { entered = r; });
+ const wait = async (f: string) => { while (!existsSync(f)) await new Promise(r => setTimeout(r, 10)); await new Promise(r => setTimeout(r, 100)); };
+ const instance = await createAcpDriver({
+  driverKind: 'postureTest', displayName: 'Posture', models: { default: '', options: [] },
+  defaultCli: cli, nativeSource: 'test.acp', loginNote: 'unused', spawnArgs: () => [gate, log, '--drain-queue', ...(loosen ? [] : ['--drain-harmless'])],
+  pickAuthMethod: () => null, authFailure: 'continue', isAuthenticated: () => true,
+  // timing only: the read-only apply holds until the engine's second write is queued; the pre-prompt step holds until the tool
+  // frame waits on that apply, then lets setup reach the drain and tells the engine to write (.drain)
+  askStop: { sessionMode: { readOnly: 'readonly', normal: 'normal' }, apply: async ({ askLevel }) => { if (!askLevel) return; writeFileSync(gate + '.applying', 'go'); await wait(gate + '.queued2'); } },
+  prePrompt: { refusal: 'unused', notice: '', apply: async () => { entered(); await wait(gate + '.queued'); setTimeout(() => writeFileSync(gate + '.drain', 'go'), 50); } },
+  fluxReach: () => "elsewhere" as const
+ }).create({ instanceId: 'posture', displayName: 'Posture', enabled: true, environment: {}, config: { cli, fullAuto: false } });
+ const recorder = recordEvents(instance.adapter);
+ d.installProvenanceReader({turnGenerationFor:()=> 'g',provenance:()=>({generation:'g',threadId:'switch',botId:'b',principal:'owner',roomOwnerOnly:true,initiator:{k:'owner-typed'},at:1}),live:()=>({botId:'b',turnId,providerInstanceId:'posture',principal:'owner',owner:true,level:ask?'ask':'auto'})});
+ d.installDecisionTransport({interrupt:async()=>{},respond:(target,answer,options)=>(instance.adapter.respondToRequest as unknown as (t:string,r:string,a:typeof answer,o:typeof options)=>Promise<import('../contracts.ts').RequestDelivery>)(target.threadId,target.requestId,answer,options)});
+ const offIngress=d.installRequestIngress({subscribe:fn=>instance.adapter.onEvent(event=>{if(event.type==='turn.started')turnId=event.turnId??'';fn({...event,providerInstanceId:'posture'});})});
+ const off = instance.adapter.onEvent(e => {if(e.type==='request.opened'){const handle=d.openRequest({kind:'engine',threadId:e.threadId,requestId:String(e.requestId)});expect(d.decide(handle,baseRun)).toEqual({kind:'run'});void d.deliverRequest(handle);}});
+ try {
+  await instance.adapter.sendTurn({ threadId: 'switch', cwd: fixtureBotFolder(), text: 'fixture', routeAsks: true, permissionNow: () => ask ? { askLevel: true, routeAsks: true } : { routeAsks: true } });
+  await prePromptEntered;
+  ask = true;
+  const changed = instance.adapter.onPostureChange!('switch').catch(() => {});
+  const done = await recorder.until(e => e.type === 'turn.completed') as { ok?: boolean };
+  await changed;
+  const frames = readFileSync(log, 'utf8').trim().split('\n').map(x => JSON.parse(x));
+  expect(existsSync(gate + '.queued2')).toBe(true);
+  expect(frames.filter(x => x.method === 'session/set_mode').map(x => x.params.modeId)).toEqual(['readonly']);
+  expect(frames.some(x => x.method === 'session/prompt')).toBe(!loosen);
+  expect(done.ok).toBe(!loosen);
+  expect(recorder.events.filter(e => e.type === 'runtime.error' && e.message === 'The engine did not acknowledge the changed permission level.')).toHaveLength(loosen ? 1 : 0);
+ } finally { off();offIngress();decisionFixture.dispose();recorder.stop(); await instance.dispose(); await removeTempDir(scratch); }
 },30000);

@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { StorageBlocked, StorageRefused, b64url, bindOf, bounceUrl, doorBrowser, doorErrorName, doorStorageTiming, ensureDevice, enteredOwnerState, enterWithTicket, forgetThisBrowser, fromB64url, homeMeta, listDevices, loadDevice, makeChatOnly, refreshMessage, refreshSession, reportDoorProblem, saveDevice, spkiToPem, ticketFromHash } from "./cloud-door";
+import { runDoor } from "@/components/cloud/Door";
+import { StorageBlocked, StorageRefused, b64url, bindOf, bounceUrl, doorBrowser, doorCopy, doorErrorName, doorStorageTiming, ensureDevice, enteredOwnerState, enterWithTicket, forgetThisBrowser, fromB64url, homeMeta, listDevices, loadDevice, makeChatOnly, refreshMessage, refreshRefusedIdle, refreshSession, reportDoorProblem, saveDevice, spkiToPem, ticketFromHash } from "./cloud-door";
 import { SURFACE_SECRET_HEADER, setDesktopSurfaceSecretForTest } from "./live-events";
 import { DOOR_BROWSERS, DOOR_OPEN_CAUSES, DOOR_PAGE_ERRORS, DOOR_PAGE_STAGES } from "../../server/cloud-home/door-log";
 
@@ -196,13 +197,45 @@ describe("entering with a ticket", () => {
   it("maps the home's answers to coarse results", async () => {
     const cases: Array<[number, unknown, string]> = [
       [403, { reason: "expired" }, "expired"], [429, {}, "too-many-tries"], [403, { reason: "too_many_devices" }, "too-many"],
-      [403, { reason: "hold_required" }, "hold"], [403, { reason: "refused" }, "failed"], [500, {}, "failed"],
+      [403, { reason: "hold_required" }, "hold"], [403, { reason: "idle" }, "idle"], [403, { reason: "refused" }, "failed"], [500, {}, "failed"],
     ];
     for (const [status, body, expected] of cases) {
       stubFetch(() => ({ status, body }));
       expect(await enterWithTicket("a.b"), `${status} ${JSON.stringify(body)}`).toBe(expected);
     }
     expect((await loadDevice())?.deviceId).toBeNull();
+  });
+  it("shows a read-only (full-disk) home's own words on the door page, not the bad-link text (MAIN-RULING 2026-12-06T21:44:54Z)", async () => {
+    // The body a read-only Cloud home answers a sign-in write with (server/cloud-request-auth.ts, CLOUD-1 in server/low-disk-strict.test.ts).
+    const words = "Your disk is almost full. Chats are read-only. Free some space, then press Fix it on your Murage Cloud page.";
+    stubFetch(url => url === "/api/cloud/enter" ? { status: 503, body: { error: words, code: "DATABASE_BUSY", reason: "read-only-start", retryable: false } } : { status: 200 });
+    const door = (hash: string) => runDoor({ meta: { homeId: "this-home", siteOrigin: "https://murage.ai" }, pathname: "/enter", hash, replaceHistory: () => {}, bounce: () => {},
+      enterWithTicket, ensureDevice, bindOf, refreshSession, report: reportDoorProblem });
+    expect(await door("#t=a.b")).toEqual({ kind: "message", text: words });
+    // Any other 503 (a busy home) keeps the door's own words.
+    stubFetch(url => url === "/api/cloud/enter" ? { status: 503, body: { error: "Busy for a moment, try again", code: "DATABASE_BUSY" } } : { status: 200 });
+    expect(await door("#t=a.b")).toEqual({ kind: "message", text: doorCopy.badLink });
+  });
+  it("a returning browser on a read-only (full-disk) home sees the home's own words, never Open from site or a bounce (MAIN-RULING 2026-12-07T02:45:14Z (2))", async () => {
+    // A read-only Cloud home answers this browser's challenge with its disk words: minting a challenge is a write (server/cloud-sessions.ts challenge).
+    const words = "Your disk is almost full. Chats are read-only. Free some space, then press Fix it on your Murage Cloud page.";
+    const readOnly = { status: 503, body: { error: words, code: "DATABASE_BUSY", reason: "read-only-start", retryable: false } };
+    const bounced: string[] = [];
+    const door = (pathname: string) => runDoor({ meta: { homeId: "this-home", siteOrigin: "https://murage.ai" }, pathname, hash: "", replaceHistory: () => {}, bounce: url => { bounced.push(url); },
+      enterWithTicket, ensureDevice, bindOf, refreshSession, report: reportDoorProblem });
+    const device = await ensureDevice();
+    await saveDevice({ ...device, deviceId: "dev_1" });
+    stubFetch(url => url === "/api/cloud/challenge" ? readOnly : { status: 200 });
+    expect(await door("/")).toEqual({ kind: "message", text: words });
+    expect(await door("/enter")).toEqual({ kind: "message", text: words });
+    // A challenge minted before the home restarted read-only: the refresh is the refused write.
+    stubFetch(url => url === "/api/cloud/challenge" ? { status: 200, body: { environmentId: "env", challenge: "ch" } } : url === "/api/cloud/refresh" ? readOnly : { status: 200 });
+    expect(await door("/")).toEqual({ kind: "message", text: words });
+    expect(bounced).toEqual([]);
+    expect((await loadDevice())?.deviceId).toBe("dev_1");
+    // Any other 503 (a busy home) keeps the way back to the site.
+    stubFetch(url => url === "/api/cloud/challenge" ? { status: 503, body: { error: "Busy for a moment, try again", code: "DATABASE_BUSY" } } : { status: 200 });
+    expect(await door("/")).toEqual({ kind: "openFromSite", button: true });
   });
 });
 describe("refreshing the session", () => {
@@ -232,6 +265,25 @@ describe("refreshing the session", () => {
       expect(stored.deviceId, refusing).toBeNull();
       expect(stored.privateKey).toBe(device.privateKey); expect(stored.assertionPrivateKey).toBe(device.assertionPrivateKey);
     }
+  });
+  it("B3 idle: a 403 that says idle keeps the deviceId and the keys (the home still has this browser) and is reported as idle", async () => {
+    for (const refusing of ["/api/cloud/challenge", "/api/cloud/refresh"]) {
+      idb.map.clear();
+      const device = await ensureDevice();
+      await saveDevice({ ...device, deviceId: "dev_1" });
+      stubFetch(url => url === refusing ? { status: 403, body: { reason: "idle" } } : { status: 200, body: { environmentId: "env", challenge: "ch" } });
+      expect(await refreshSession()).toBe(false);
+      expect(refreshRefusedIdle(), refusing).toBe(true);
+      expect((idb.map.get("this-home") as any).deviceId, refusing).toBe("dev_1");
+    }
+    stubFetch(() => ({ status: 403 }));
+    expect(await refreshSession()).toBe(false);
+    expect(refreshRefusedIdle(), "a plain 403 is not idle").toBe(false);
+  });
+  it("B3 idle: the bounce asks the site for the emailed code step only when idle", () => {
+    const bind = "ab".repeat(32);
+    expect(bounceUrl("https://murage.ai", "home_1", bind, true)).toBe(`https://murage.ai/home/cloud/open?home=home_1&auto=1&k=${bind}&why=idle`);
+    expect(bounceUrl("https://murage.ai", "home_1", bind, false)).toBe(`https://murage.ai/home/cloud/open?home=home_1&auto=1&k=${bind}`);
   });
   it("any other failure keeps everything", async () => {
     const device = await ensureDevice();

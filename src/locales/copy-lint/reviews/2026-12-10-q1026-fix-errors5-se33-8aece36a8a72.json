@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "claude-copyrev",
+    "account": "claude sonnet 5.5, copy-review seat for MurageMain"
+  },
+  "author": "q1026-fix-errors5",
+  "date": "2026-12-10",
+  "base": "09fe4f5527",
+  "scope": "SE33",
+  "strings": {
+    "en:learningScreen.error.changed": {
+      "text": "This changed elsewhere, so it was reloaded. Try again.",
+      "en": "This changed elsewhere, so it was reloaded. Try again.",
+      "verdict": "pass",
+      "note": "Faithful, natural, register matches neighbouring learningScreen keys, truthful, clear next step."
+    },
+    "de:learningScreen.error.changed": {
+      "text": "Das hat sich anderswo geändert und wurde neu geladen. Versuche es noch einmal.",
+      "en": "This changed elsewhere, so it was reloaded. Try again.",
+      "verdict": "pass",
+      "note": "Faithful, natural, register matches neighbouring learningScreen keys, truthful, clear next step."
+    },
+    "es:learningScreen.error.changed": {
+      "text": "Esto cambió en otro lugar y se volvió a cargar. Inténtalo de nuevo.",
+      "en": "This changed elsewhere, so it was reloaded. Try again.",
+      "verdict": "pass",
+      "note": "Faithful, natural, register matches neighbouring learningScreen keys, truthful, clear next step."
+    },
+    "fr:learningScreen.error.changed": {
+      "text": "Cela a changé ailleurs et a été rechargé. Réessaie.",
+      "en": "This changed elsewhere, so it was reloaded. Try again.",
+      "verdict": "pass",
+      "note": "Reviewer's own replacement for the pass-1 fail (pass 1: ungrammatical 'il' after 'Cela'); tu register kept."
+    },
+    "hi:learningScreen.error.changed": {
+      "text": "यह कहीं और बदल गया था, इसलिए इसे फिर से लोड किया गया। फिर से कोशिश करें।",
+      "en": "This changed elsewhere, so it was reloaded. Try again.",
+      "verdict": "pass",
+      "note": "Faithful, natural, register matches neighbouring learningScreen keys, truthful, clear next step."
+    },
+    "ja:learningScreen.error.changed": {
+      "text": "別の場所で変更されたため、再読み込みしました。もう一度お試しください。",
+      "en": "This changed elsewhere, so it was reloaded. Try again.",
+      "verdict": "pass",
+      "note": "Faithful, natural, register matches neighbouring learningScreen keys, truthful, clear next step."
+    },
+    "pt-br:learningScreen.error.changed": {
+      "text": "Isso mudou em outro lugar, então foi recarregado. Tente de novo.",
+      "en": "This changed elsewhere, so it was reloaded. Try again.",
+      "verdict": "pass",
+      "note": "Faithful, natural, register matches neighbouring learningScreen keys, truthful, clear next step."
+    },
+    "zh:learningScreen.error.changed": {
+      "text": "此内容已在其他地方更改，已重新加载。请重试。",
+      "en": "This changed elsewhere, so it was reloaded. Try again.",
+      "verdict": "pass",
+      "note": "Faithful, natural, register matches neighbouring learningScreen keys, truthful, clear next step."
+    }
+  },
+  "files": {}
+}

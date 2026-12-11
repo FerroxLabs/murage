@@ -15,7 +15,7 @@ import { useCopyFeedback } from "@/lib/copy-text";
 import { t } from "@/lib/i18n";
 
 
-type Phase = { kind: "ask" } | { kind: "updating" } | { kind: "updated"; version: string } | { kind: "manual" } | { kind: "failed"; error: string };
+type Phase = { kind: "ask" } | { kind: "updating" } | { kind: "updated"; version: string } | { kind: "manual" } | { kind: "failed"; error: string; notStartable?: boolean };
 
 const pill = "flex min-h-9 items-center gap-1.5 rounded-full border border-hairline/40 px-3 py-1 text-[12.5px] text-ink-secondary hover:bg-raised hover:text-ink";
 
@@ -38,7 +38,10 @@ export default function ClaudeUpdatePrompt({ instance, onRetry }: { instance: In
           dispatch({ type: "instances", instances });
         } catch { /* the Engines list refreshes on its own later */ }
       } catch (error) {
-        setPhase({ kind: "failed", error: error instanceof Error ? error.message : String(error) });
+        // The route's CLAUDE_NOT_STARTABLE (server/claude-update.ts): Murage could not start Claude Code at all, so the
+        // same command typed by hand fails the same way. The card offers the install page instead (SWEEP-1210 SE19).
+        const notStartable = (error as { body?: { code?: unknown } } | null)?.body?.code === "CLAUDE_NOT_STARTABLE";
+        setPhase({ kind: "failed", error: error instanceof Error ? error.message : String(error), notStartable });
       }
     })();
   };
@@ -67,10 +70,19 @@ export default function ClaudeUpdatePrompt({ instance, onRetry }: { instance: In
           {retry && <div className="mt-2">{retry}</div>}
         </>
       )}
-      {(phase.kind === "manual" || phase.kind === "failed") && (
+      {phase.kind === "failed" && phase.notStartable && (
+        <>
+          <p className="mb-1.5 break-words text-danger">{phase.error}</p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <button type="button" onClick={() => dispatch({ type: "toggleAppSettings", open: true, section: "engines" })} className={pill}>Open Models & engines</button>
+            {retry}
+          </div>
+        </>
+      )}
+      {(phase.kind === "manual" || (phase.kind === "failed" && !phase.notStartable)) && (
         <>
           {phase.kind === "failed" && <p className="mb-1.5 break-words text-danger">{phase.error}</p>}
-          <p className="leading-relaxed text-ink-secondary">Run this in Terminal, then retry:</p>
+          <p className="leading-relaxed text-ink-secondary">Run this in a terminal window (Command Prompt on Windows), then retry:</p>
           <div className="mt-1.5 flex items-center gap-1 rounded-md bg-inset px-2 py-1 font-mono text-[12px]">
             <span className="flex-1 select-all">{updateCommand}</span>
             <button type="button" aria-label={copyMark === "failed" ? t("copy.failed") : "Copy command"} title={copyMark === "failed" ? t("copy.failed") : "Copy command"} className={`rounded-md p-1 hover:bg-raised hover:text-ink ${copyMark === "failed" ? "text-danger" : "text-ink-secondary"}`}

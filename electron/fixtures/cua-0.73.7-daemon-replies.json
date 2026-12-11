@@ -1,0 +1,912 @@
+{
+ "note": "Real cua-driver 0.73.7 (linux x86_64, sha256 e27a60e854946d242adb176f249929ba142d81dfbfeb434aee0248927b50cd25) serve --embedded replies to {method:metadata} and {method:list}, captured offline 2026-12-09; list tools trimmed to names (descriptions and schemas dropped), every other reply key kept as served.",
+ "metadata": {
+  "ok": true,
+  "result": {
+   "capability_version": "1",
+   "contract_version": "0.9.0",
+   "driver_version": "0.73.7",
+   "embedded": true,
+   "host_bundle_id": "com.murage.app",
+   "mcp_protocol_version": "2025-06-18",
+   "permissions_pending": false,
+   "pid": 148,
+   "tools_list_schema_version": "1"
+  }
+ },
+ "list": {
+  "ok": true,
+  "result": {
+   "schema_version": "1",
+   "capability_version": "1",
+   "tool_observation_owner": "daemon",
+   "enforcement_adapters": [
+    {
+     "absolute_ttl_seconds": null,
+     "authorization_requirement": "profile_behavior_and_optional_capability_manifest",
+     "authorization_source": "built_in_standard; unattended_bounded_profile; trusted_unrestricted_mode; optional_capability_manifest_ceiling",
+     "behavior_by_mode": {
+      "bounded": "manifest",
+      "standard": "allow",
+      "unrestricted": "allow"
+     },
+     "enforcement_by_mode": {
+      "bounded": "active",
+      "standard": "active",
+      "unrestricted": "active"
+     },
+     "grant_type": null,
+     "id": "browser_prepare.isolated",
+     "idle_ttl_seconds": null,
+     "operations": [
+      "browser_prepare[profile.mode=isolated]"
+     ],
+     "profile_behavior_class": "routine",
+     "refusal_code": "authorization_required",
+     "resource_kind": "driver_owned_browser_profile",
+     "revocation_triggers": [
+      "session_end",
+      "expiry",
+      "policy_change",
+      "resource_identity_change",
+      "daemon_restart"
+     ],
+     "risk_class": "r1",
+     "scope_keys": [
+      "daemon_generation",
+      "public_session",
+      "transport_session",
+      "pid",
+      "profile_mode",
+      "profile_name",
+      "permission_mode",
+      "managed_policy_sha256",
+      "user_policy_sha256"
+     ],
+     "state": "active"
+    },
+    {
+     "absolute_ttl_seconds": 28800,
+     "authorization_requirement": "profile_approval_behavior_and_optional_capability_manifest",
+     "authorization_source": "launch_grant_or_authorization_host_in_standard; unattended_in_bounded; trusted_launch_acknowledgement_in_unrestricted; optional_capability_manifest_ceiling",
+     "behavior_by_mode": {
+      "bounded": "manifest",
+      "standard": "require_grant",
+      "unrestricted": "allow"
+     },
+     "enforcement_by_mode": {
+      "bounded": "active",
+      "standard": "active",
+      "unrestricted": "active"
+     },
+     "grant_type": "existing_profile_session_grant",
+     "id": "browser_prepare.existing_profile",
+     "idle_ttl_seconds": 1800,
+     "operations": [
+      "browser_prepare[strategy.kind=existing_profile]"
+     ],
+     "profile_behavior_class": "grant_in_standard",
+     "refusal_code": "browser_consent_required",
+     "resource_kind": "existing_browser_profile",
+     "revocation_triggers": [
+      "session_end",
+      "idle_expiry",
+      "absolute_expiry",
+      "policy_change",
+      "process_identity_change",
+      "endpoint_identity_change",
+      "daemon_restart",
+      "reconnect_budget_exhaustion"
+     ],
+     "risk_class": "r2",
+     "scope_keys": [
+      "daemon_generation",
+      "public_session",
+      "transport_session",
+      "pid",
+      "window_id",
+      "process_fingerprint",
+      "browser_product",
+      "endpoint_owner",
+      "permission_mode",
+      "managed_policy_sha256",
+      "user_policy_sha256"
+     ],
+     "state": "active"
+    },
+    {
+     "absolute_ttl_seconds": 28800,
+     "authorization_requirement": "profile_behavior_and_optional_capability_manifest",
+     "authorization_source": "built_in_standard; unattended_bounded_profile; trusted_unrestricted_mode; optional_capability_manifest_ceiling",
+     "behavior_by_mode": {
+      "bounded": "manifest",
+      "standard": "allow",
+      "unrestricted": "allow"
+     },
+     "enforcement_by_mode": {
+      "bounded": "active",
+      "standard": "active",
+      "unrestricted": "active"
+     },
+     "grant_type": "protected_resource_grant",
+     "id": "private_observation",
+     "idle_ttl_seconds": 1800,
+     "operations": [
+      "get_desktop_state",
+      "get_accessibility_tree",
+      "get_window_state",
+      "parse_visual_regions",
+      "verify_state",
+      "list_apps",
+      "list_windows",
+      "debug_window_info",
+      "get_browser_state",
+      "browser_dialog[action=inspect]",
+      "page[action=get_text|query_dom]",
+      "zoom",
+      "start_recording"
+     ],
+     "profile_behavior_class": "routine",
+     "refusal_code": "authorization_required",
+     "resource_kind": "user_window_or_display_observation",
+     "revocation_triggers": [
+      "session_end",
+      "expiry",
+      "policy_change",
+      "resource_identity_change",
+      "daemon_restart"
+     ],
+     "risk_class": "r2",
+     "scope_keys": [
+      "daemon_generation",
+      "public_session",
+      "pid",
+      "process_fingerprint",
+      "window_id",
+      "display_generation",
+      "capture_scope",
+      "permission_mode",
+      "managed_policy_sha256",
+      "user_policy_sha256"
+     ],
+     "state": "active"
+    },
+    {
+     "absolute_ttl_seconds": 28800,
+     "authorization_requirement": "explicit_standard_grant_or_approved_capability_manifest",
+     "authorization_source": "authorization_host_in_standard; approved_capability_manifest_in_bounded; trusted_unrestricted_mode",
+     "behavior_by_mode": {
+      "bounded": "manifest",
+      "standard": "require_grant",
+      "unrestricted": "allow"
+     },
+     "enforcement_by_mode": {
+      "bounded": "active",
+      "standard": "active",
+      "unrestricted": "active"
+     },
+     "grant_type": "protected_resource_grant",
+     "id": "computer_history",
+     "idle_ttl_seconds": 1800,
+     "operations": [
+      "history_status",
+      "history_query"
+     ],
+     "profile_behavior_class": "grant_in_standard",
+     "refusal_code": "authorization_required",
+     "resource_kind": "computer_history_metadata",
+     "revocation_triggers": [
+      "session_end",
+      "expiry",
+      "policy_change",
+      "resource_identity_change",
+      "daemon_restart"
+     ],
+     "risk_class": "r2",
+     "scope_keys": [
+      "daemon_generation",
+      "public_session",
+      "operation",
+      "permission_mode",
+      "managed_policy_sha256",
+      "user_policy_sha256"
+     ],
+     "state": "active"
+    },
+    {
+     "absolute_ttl_seconds": 28800,
+     "authorization_requirement": "profile_behavior_and_optional_capability_manifest",
+     "authorization_source": "built_in_standard; unattended_bounded_profile; trusted_unrestricted_mode; optional_capability_manifest_ceiling",
+     "behavior_by_mode": {
+      "bounded": "manifest",
+      "standard": "allow",
+      "unrestricted": "allow"
+     },
+     "enforcement_by_mode": {
+      "bounded": "active",
+      "standard": "active",
+      "unrestricted": "active"
+     },
+     "grant_type": "protected_resource_grant",
+     "id": "desktop_input",
+     "idle_ttl_seconds": 1800,
+     "operations": [
+      "click",
+      "double_click",
+      "right_click",
+      "drag",
+      "scroll",
+      "move_cursor",
+      "mouse_button_down",
+      "mouse_button_up",
+      "mouse_drag",
+      "parallel_mouse_drag",
+      "replay_trajectory",
+      "type_text",
+      "type_text_chars",
+      "press_key",
+      "hotkey",
+      "set_value",
+      "bring_to_front",
+      "set_window_frame"
+     ],
+     "profile_behavior_class": "routine",
+     "refusal_code": "authorization_required",
+     "resource_kind": "user_window_or_display_input",
+     "revocation_triggers": [
+      "session_end",
+      "expiry",
+      "policy_change",
+      "resource_identity_change",
+      "daemon_restart"
+     ],
+     "risk_class": "r1",
+     "scope_keys": [
+      "daemon_generation",
+      "public_session",
+      "pid",
+      "process_fingerprint",
+      "window_id",
+      "display_generation",
+      "delivery_mode_ceiling",
+      "permission_mode",
+      "managed_policy_sha256",
+      "user_policy_sha256"
+     ],
+     "state": "active"
+    },
+    {
+     "absolute_ttl_seconds": 28800,
+     "authorization_requirement": "profile_behavior_and_optional_capability_manifest",
+     "authorization_source": "built_in_standard; unattended_bounded_profile; trusted_unrestricted_mode; optional_capability_manifest_ceiling",
+     "behavior_by_mode": {
+      "bounded": "manifest",
+      "standard": "allow",
+      "unrestricted": "allow"
+     },
+     "enforcement_by_mode": {
+      "bounded": "active",
+      "standard": "active",
+      "unrestricted": "active"
+     },
+     "grant_type": "protected_resource_grant",
+     "id": "file_transfer_and_output",
+     "idle_ttl_seconds": 1800,
+     "operations": [
+      "browser_set_input_files",
+      "browser_download",
+      "get_desktop_state[with_file_output]",
+      "get_window_state[with_file_output]",
+      "start_recording",
+      "stop_recording",
+      "replay_trajectory",
+      "install_ffmpeg",
+      "install_extension"
+     ],
+     "profile_behavior_class": "routine",
+     "refusal_code": "authorization_required",
+     "resource_kind": "canonical_file_path_and_destination",
+     "revocation_triggers": [
+      "session_end",
+      "expiry",
+      "policy_change",
+      "resource_identity_change",
+      "daemon_restart"
+     ],
+     "risk_class": "r3",
+     "scope_keys": [
+      "daemon_generation",
+      "public_session",
+      "browser_binding",
+      "tab",
+      "canonical_path",
+      "destination_class",
+      "direction",
+      "permission_mode",
+      "managed_policy_sha256",
+      "user_policy_sha256"
+     ],
+     "state": "active"
+    },
+    {
+     "absolute_ttl_seconds": 1800,
+     "authorization_requirement": "profile_behavior_and_optional_capability_manifest",
+     "authorization_source": "built_in_standard; unattended_bounded_profile; trusted_unrestricted_mode; optional_capability_manifest_ceiling",
+     "behavior_by_mode": {
+      "bounded": "manifest",
+      "standard": "allow",
+      "unrestricted": "allow"
+     },
+     "enforcement_by_mode": {
+      "bounded": "active",
+      "standard": "active",
+      "unrestricted": "active"
+     },
+     "grant_type": "protected_resource_grant",
+     "id": "browser_consequential_action",
+     "idle_ttl_seconds": 300,
+     "operations": [
+      "browser_dialog[action=accept|dismiss]"
+     ],
+     "profile_behavior_class": "routine",
+     "refusal_code": "authorization_required",
+     "resource_kind": "typed_browser_consequential_action",
+     "revocation_triggers": [
+      "session_end",
+      "expiry",
+      "policy_change",
+      "resource_identity_change",
+      "daemon_restart"
+     ],
+     "risk_class": "r3",
+     "scope_keys": [
+      "daemon_generation",
+      "public_session",
+      "browser_binding",
+      "tab",
+      "origin",
+      "action_kind",
+      "permission_mode",
+      "managed_policy_sha256",
+      "user_policy_sha256"
+     ],
+     "state": "active"
+    },
+    {
+     "absolute_ttl_seconds": null,
+     "authorization_requirement": "not_grantable_in_standard_or_bounded",
+     "authorization_source": "unrestricted_mode_with_trusted_launch_time_risk_acknowledgement",
+     "behavior_by_mode": {
+      "bounded": "deny",
+      "standard": "deny",
+      "unrestricted": "allow"
+     },
+     "enforcement_by_mode": {
+      "bounded": "active",
+      "standard": "active",
+      "unrestricted": "active"
+     },
+     "grant_type": "trusted_launch_mode_gate",
+     "id": "browser_unbounded_script",
+     "idle_ttl_seconds": null,
+     "operations": [
+      "page[action=execute_javascript|click_element|insert_text|type_keystrokes|enable_javascript_apple_events]"
+     ],
+     "profile_behavior_class": "unrestricted_only",
+     "refusal_code": "unbounded_operation_requires_unrestricted",
+     "resource_kind": "unbounded_authenticated_page_script",
+     "revocation_triggers": [],
+     "risk_class": "r3",
+     "scope_keys": [],
+     "state": "active"
+    },
+    {
+     "absolute_ttl_seconds": 28800,
+     "authorization_requirement": "profile_behavior_and_optional_capability_manifest",
+     "authorization_source": "built_in_standard; unattended_bounded_profile; trusted_unrestricted_mode; optional_capability_manifest_ceiling",
+     "behavior_by_mode": {
+      "bounded": "manifest",
+      "standard": "allow",
+      "unrestricted": "allow"
+     },
+     "enforcement_by_mode": {
+      "bounded": "active",
+      "standard": "active",
+      "unrestricted": "active"
+     },
+     "grant_type": "protected_resource_grant",
+     "id": "browser_bound_input",
+     "idle_ttl_seconds": 1800,
+     "operations": [
+      "browser_navigate",
+      "browser_motion_policy",
+      "browser_click",
+      "browser_type",
+      "browser_select",
+      "browser_pointer"
+     ],
+     "profile_behavior_class": "routine",
+     "refusal_code": "authorization_required",
+     "resource_kind": "authenticated_browser_binding_and_tab_input",
+     "revocation_triggers": [
+      "session_end",
+      "expiry",
+      "policy_change",
+      "resource_identity_change",
+      "daemon_restart"
+     ],
+     "risk_class": "r2",
+     "scope_keys": [
+      "daemon_generation",
+      "public_session",
+      "browser_binding",
+      "tab",
+      "origin",
+      "permission_mode",
+      "managed_policy_sha256",
+      "user_policy_sha256"
+     ],
+     "state": "active"
+    },
+    {
+     "absolute_ttl_seconds": 600,
+     "authorization_requirement": "driver_ownership_in_standard; unattended_in_bounded; optional_capability_manifest",
+     "authorization_source": "driver_ownership_in_standard; unattended_bounded_profile; trusted_unrestricted_mode; optional_capability_manifest_ceiling",
+     "behavior_by_mode": {
+      "bounded": "manifest",
+      "standard": "deny",
+      "unrestricted": "allow"
+     },
+     "enforcement_by_mode": {
+      "bounded": "active",
+      "standard": "active",
+      "unrestricted": "active"
+     },
+     "grant_type": "protected_resource_grant",
+     "id": "process_control",
+     "idle_ttl_seconds": 120,
+     "operations": [
+      "kill_app"
+     ],
+     "profile_behavior_class": "bounded_or_unrestricted",
+     "refusal_code": "authorization_required",
+     "resource_kind": "exact_process_termination",
+     "revocation_triggers": [
+      "session_end",
+      "expiry",
+      "policy_change",
+      "resource_identity_change",
+      "daemon_restart"
+     ],
+     "risk_class": "r3",
+     "scope_keys": [
+      "daemon_generation",
+      "public_session",
+      "pid",
+      "process_fingerprint",
+      "permission_mode",
+      "managed_policy_sha256",
+      "user_policy_sha256"
+     ],
+     "state": "active"
+    },
+    {
+     "absolute_ttl_seconds": null,
+     "authorization_requirement": "never_agent_controllable",
+     "authorization_source": "trusted_host_setup_outside_the_agent_tool_path",
+     "behavior_by_mode": {
+      "bounded": "deny",
+      "standard": "deny",
+      "unrestricted": "deny"
+     },
+     "enforcement_by_mode": {
+      "bounded": "active",
+      "standard": "active",
+      "unrestricted": "active"
+     },
+     "grant_type": null,
+     "id": "os_permission_prompt",
+     "idle_ttl_seconds": null,
+     "operations": [
+      "check_permissions[prompt=true]"
+     ],
+     "profile_behavior_class": "denied",
+     "refusal_code": "os_permission_prompt_requires_trusted_host",
+     "resource_kind": "operating_system_permission_prompt",
+     "revocation_triggers": [],
+     "risk_class": "r2",
+     "scope_keys": [
+      "daemon_generation",
+      "permission_mode"
+     ],
+     "state": "active"
+    },
+    {
+     "absolute_ttl_seconds": null,
+     "authorization_requirement": "not_grantable_in_standard_or_bounded",
+     "authorization_source": "unrestricted_mode_with_trusted_launch_time_risk_acknowledgement",
+     "behavior_by_mode": {
+      "bounded": "deny",
+      "standard": "deny",
+      "unrestricted": "allow"
+     },
+     "enforcement_by_mode": {
+      "bounded": "active",
+      "standard": "active",
+      "unrestricted": "active"
+     },
+     "grant_type": "trusted_launch_mode_gate",
+     "id": "os_security_prompt",
+     "idle_ttl_seconds": null,
+     "operations": [
+      "click",
+      "double_click",
+      "right_click",
+      "drag",
+      "scroll",
+      "mouse_button_down",
+      "mouse_button_up",
+      "mouse_drag",
+      "parallel_mouse_drag",
+      "type_text",
+      "type_text_chars",
+      "press_key",
+      "hotkey",
+      "set_value",
+      "invoke_menu"
+     ],
+     "profile_behavior_class": "unrestricted_only",
+     "refusal_code": "security_prompt_protected",
+     "resource_kind": "operating_system_security_or_consent_prompt",
+     "revocation_triggers": [],
+     "risk_class": "r4",
+     "scope_keys": [
+      "daemon_generation",
+      "permission_mode"
+     ],
+     "state": "active"
+    },
+    {
+     "absolute_ttl_seconds": 1800,
+     "authorization_requirement": "profile_behavior_and_optional_capability_manifest",
+     "authorization_source": "built_in_standard; unattended_bounded_profile; trusted_unrestricted_mode; optional_capability_manifest_ceiling",
+     "behavior_by_mode": {
+      "bounded": "manifest",
+      "standard": "allow",
+      "unrestricted": "allow"
+     },
+     "enforcement_by_mode": {
+      "bounded": "active",
+      "standard": "active",
+      "unrestricted": "active"
+     },
+     "grant_type": "protected_resource_grant",
+     "id": "driver_configuration",
+     "idle_ttl_seconds": 300,
+     "operations": [
+      "set_config"
+     ],
+     "profile_behavior_class": "routine",
+     "refusal_code": "authorization_required",
+     "resource_kind": "persistent_driver_configuration",
+     "revocation_triggers": [
+      "session_end",
+      "expiry",
+      "policy_change",
+      "resource_identity_change",
+      "daemon_restart"
+     ],
+     "risk_class": "r2",
+     "scope_keys": [
+      "daemon_generation",
+      "permission_mode",
+      "managed_policy_sha256",
+      "user_policy_sha256"
+     ],
+     "state": "active"
+    },
+    {
+     "absolute_ttl_seconds": 28800,
+     "authorization_requirement": "profile_behavior_and_optional_capability_manifest",
+     "authorization_source": "built_in_standard; unattended_bounded_profile; trusted_unrestricted_mode; optional_capability_manifest_ceiling",
+     "behavior_by_mode": {
+      "bounded": "manifest",
+      "standard": "allow",
+      "unrestricted": "allow"
+     },
+     "enforcement_by_mode": {
+      "bounded": "active",
+      "standard": "active",
+      "unrestricted": "active"
+     },
+     "grant_type": "protected_resource_grant",
+     "id": "clipboard",
+     "idle_ttl_seconds": 1800,
+     "operations": [
+      "clipboard_read",
+      "clipboard_write"
+     ],
+     "profile_behavior_class": "routine",
+     "refusal_code": "authorization_required",
+     "resource_kind": "system_clipboard",
+     "revocation_triggers": [
+      "session_end",
+      "expiry",
+      "policy_change",
+      "resource_identity_change",
+      "daemon_restart"
+     ],
+     "risk_class": "r2",
+     "scope_keys": [
+      "daemon_generation",
+      "public_session",
+      "operation",
+      "content_kind",
+      "permission_mode",
+      "managed_policy_sha256",
+      "user_policy_sha256"
+     ],
+     "state": "active"
+    },
+    {
+     "absolute_ttl_seconds": null,
+     "authorization_requirement": "required_before_exposure",
+     "authorization_source": "capability_not_exposed",
+     "behavior_by_mode": {
+      "bounded": "deny",
+      "standard": "deny",
+      "unrestricted": "deny"
+     },
+     "enforcement_by_mode": {
+      "bounded": "not_exposed",
+      "standard": "not_exposed",
+      "unrestricted": "not_exposed"
+     },
+     "grant_type": null,
+     "id": "devices",
+     "idle_ttl_seconds": null,
+     "operations": [
+      "microphone",
+      "camera"
+     ],
+     "profile_behavior_class": "denied",
+     "refusal_code": null,
+     "resource_kind": "device_capture",
+     "revocation_triggers": [],
+     "risk_class": "unclassified",
+     "scope_keys": [],
+     "state": "not_exposed"
+    },
+    {
+     "absolute_ttl_seconds": null,
+     "authorization_requirement": "required_before_exposure",
+     "authorization_source": "capability_not_exposed",
+     "behavior_by_mode": {
+      "bounded": "deny",
+      "standard": "deny",
+      "unrestricted": "deny"
+     },
+     "enforcement_by_mode": {
+      "bounded": "not_exposed",
+      "standard": "not_exposed",
+      "unrestricted": "not_exposed"
+     },
+     "grant_type": null,
+     "id": "shell_and_network",
+     "idle_ttl_seconds": null,
+     "operations": [
+      "generic_shell",
+      "generic_network"
+     ],
+     "profile_behavior_class": "denied",
+     "refusal_code": null,
+     "resource_kind": "open_ended_external_capability",
+     "revocation_triggers": [],
+     "risk_class": "unclassified",
+     "scope_keys": [],
+     "state": "not_exposed"
+    }
+   ],
+   "tools": [
+    {
+     "name": "list_apps"
+    },
+    {
+     "name": "list_windows"
+    },
+    {
+     "name": "get_window_state"
+    },
+    {
+     "name": "verify_state"
+    },
+    {
+     "name": "launch_app"
+    },
+    {
+     "name": "kill_app"
+    },
+    {
+     "name": "bring_to_front"
+    },
+    {
+     "name": "set_window_frame"
+    },
+    {
+     "name": "invoke_menu"
+    },
+    {
+     "name": "click"
+    },
+    {
+     "name": "double_click"
+    },
+    {
+     "name": "right_click"
+    },
+    {
+     "name": "drag"
+    },
+    {
+     "name": "mouse_button_down"
+    },
+    {
+     "name": "mouse_drag"
+    },
+    {
+     "name": "mouse_button_up"
+    },
+    {
+     "name": "parallel_mouse_drag"
+    },
+    {
+     "name": "type_text"
+    },
+    {
+     "name": "press_key"
+    },
+    {
+     "name": "hotkey"
+    },
+    {
+     "name": "set_value"
+    },
+    {
+     "name": "scroll"
+    },
+    {
+     "name": "clipboard_read"
+    },
+    {
+     "name": "clipboard_write"
+    },
+    {
+     "name": "get_screen_size"
+    },
+    {
+     "name": "get_desktop_state"
+    },
+    {
+     "name": "get_cursor_position"
+    },
+    {
+     "name": "move_cursor"
+    },
+    {
+     "name": "set_agent_cursor_enabled"
+    },
+    {
+     "name": "set_agent_cursor_motion"
+    },
+    {
+     "name": "get_agent_cursor_state"
+    },
+    {
+     "name": "set_agent_cursor_theme"
+    },
+    {
+     "name": "set_agent_cursor_badge"
+    },
+    {
+     "name": "check_permissions"
+    },
+    {
+     "name": "health_report"
+    },
+    {
+     "name": "get_config"
+    },
+    {
+     "name": "set_config"
+    },
+    {
+     "name": "get_accessibility_tree"
+    },
+    {
+     "name": "zoom"
+    },
+    {
+     "name": "page"
+    },
+    {
+     "name": "get_browser_state"
+    },
+    {
+     "name": "browser_prepare"
+    },
+    {
+     "name": "browser_navigate"
+    },
+    {
+     "name": "browser_motion_policy"
+    },
+    {
+     "name": "browser_click"
+    },
+    {
+     "name": "browser_type"
+    },
+    {
+     "name": "browser_select"
+    },
+    {
+     "name": "browser_dialog"
+    },
+    {
+     "name": "browser_set_input_files"
+    },
+    {
+     "name": "browser_download"
+    },
+    {
+     "name": "browser_pointer"
+    },
+    {
+     "name": "start_recording"
+    },
+    {
+     "name": "stop_recording"
+    },
+    {
+     "name": "get_recording_state"
+    },
+    {
+     "name": "replay_trajectory"
+    },
+    {
+     "name": "install_ffmpeg"
+    },
+    {
+     "name": "start_session"
+    },
+    {
+     "name": "get_session"
+    },
+    {
+     "name": "list_sessions"
+    },
+    {
+     "name": "end_session"
+    },
+    {
+     "name": "get_guide"
+    },
+    {
+     "name": "run_steps"
+    },
+    {
+     "name": "run_script"
+    },
+    {
+     "name": "check_for_update"
+    },
+    {
+     "name": "install_extension"
+    },
+    {
+     "name": "parse_visual_regions"
+    }
+   ]
+  }
+ }
+}

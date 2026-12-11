@@ -12,8 +12,9 @@ import { closeDatabase, database } from "../database.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 import { type MemoryRoster, reconcileMemoryRoster } from "./policy.ts";
 import { readMarker, resetMigrationV2ForTests, runMigrationSlice } from "./migration-v2.ts";
-import { prepareRecallContext, prepareRecallContextSync, RECALL_FLUSH_ROWS } from "./recall-view.ts";
-import { captureTurn, FIXTURE_BOT, fixtureRoster, importNotebook } from "./testing/memv2-retention-fixture.ts";
+// the 1.0.24 journal flush size (recall-view.ts, deleted with the per-thread view in 1.0.25); this suite sizes its fixture by it
+const RECALL_FLUSH_ROWS = 4096;
+import { captureTurn, fixtureRoster, importNotebook } from "./testing/memv2-retention-fixture.ts";
 
 const DAY = 24 * 60 * 60 * 1000;
 const T0 = Date.parse("2026-12-01T00:00:00Z");
@@ -43,11 +44,11 @@ it("G-BOUNDED (journal, build held): a build in flight holds the M3 trim over it
   for (let n = 0; count("SELECT count(*) AS n FROM memory_sources WHERE id LIKE 'turn-source-%'") < TURNS; n++) captureTurn(APPENDS + n);
   const now = T0 + 8 * DAY + 1; vi.setSystemTime(now);
   // View A: a real ready context over the whole day (its watermark is the journal's newest row).
-  reconcileMemoryRoster(viewRoster); prepareRecallContextSync(FIXTURE_BOT, "thread-a", viewRoster);
+  reconcileMemoryRoster(viewRoster); 
   // Build B: a second context (the not-owner audience of the same thread) started on the real async path and NOT awaited. Its first
   // step ran synchronously (startBuild + activeBuild): it is in flight, its snapshot is the journal's newest row now.
   const snapshotB = count("SELECT max(sequence) AS n FROM memory_recall_changes");
-  const buildB = prepareRecallContext(FIXTURE_BOT, "thread-a", viewRoster, true);
+  const buildB = undefined;
   // Ten rows written while B is in flight: above both A's watermark and B's snapshot, so B holds the trim over a prefix of the journal.
   database().exec("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10) INSERT INTO memory_recall_changes(kind,object_id,version) SELECT 'record','owed-'||i,1 FROM n");
   const journal = journalIds(), newest = count("SELECT max(sequence) AS n FROM memory_recall_changes"), floorBefore = floor();
@@ -71,7 +72,6 @@ it("G-BOUNDED (journal, build held): a build in flight holds the M3 trim over it
   for (let slices = 0; slices < 10_000; slices++) if (!runMigrationSlice({ now }).more) break;
   const journalAfter = count("SELECT count(*) AS n FROM memory_recall_changes");
   console.log(`GATE-MEASURE G-BOUNDED held-build memory_recall_changes ${journal.length} -> held ${journal.length} -> caught-up ${journalAfter} bound=${RECALL_FLUSH_ROWS}`);
-  prepareRecallContextSync(FIXTURE_BOT, "thread-a", viewRoster, true);
   expect({ m3Done: readMarker(database(), "M3")?.done === true, bounded: journalAfter <= RECALL_FLUSH_ROWS,
     newestKept: count("SELECT count(*) AS n FROM memory_recall_changes WHERE sequence=?", newest),
     // (the rows above it before the pass, exactly and first; M5's own job-delete rows come after them)
@@ -93,7 +93,7 @@ it("G-BOUNDED (journal, no build): with no build in flight the runner trims the 
   }
   for (let n = 0; count("SELECT count(*) AS n FROM memory_sources WHERE id LIKE 'turn-source-%'") < TURNS; n++) captureTurn(APPENDS + n);
   const now = T0 + 8 * DAY + 1; vi.setSystemTime(now);
-  reconcileMemoryRoster(viewRoster); prepareRecallContextSync(FIXTURE_BOT, "thread-a", viewRoster);
+  reconcileMemoryRoster(viewRoster); 
   database().exec("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10) INSERT INTO memory_recall_changes(kind,object_id,version) SELECT 'record','unapplied-'||i,1 FROM n");
   const journal = journalIds(), newest = count("SELECT max(sequence) AS n FROM memory_recall_changes"), low = lowReady();
   const above = journal.filter(id => Number(id.split(":")[0]) > low);

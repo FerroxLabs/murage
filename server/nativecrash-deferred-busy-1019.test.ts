@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import { wiring } from "./decision-wiring/fixture.ts";
 import { EventBus } from "./harness/bus.ts";
-import { createLedgerLease, LEDGER_REFUSAL_LINE } from "./ledger-refusal.ts";
+import { createLedgerLease, LEDGER_REFUSAL_LINE, refusalLineFor } from "./ledger-refusal.ts";
 import { persistLedgerRefusal } from "./ledger-persistence.ts";
 import { DatabaseBusyError } from "./db-busy.ts";
 import { stopCloseConfirmed } from "./contracts.ts";
@@ -21,7 +21,7 @@ const until = async (done: () => boolean, ms: number) => { const end = Date.now(
 
 let serial = 0;
 /** holdLease: the lease's id-bearing interrupt (its one close) parks until leaseGate opens. */
-async function setup(opts: { holdLease?: boolean } = {}) {
+async function setup(opts: { holdLease?: boolean; hardFail?: boolean } = {}) {
   const db = new DatabaseSync(":memory:");
   const n = ++serial, threadId = `thread-${n}`, generation = `gen-${n}`, providerTurnId = `pt-${n}`;
   let openLease!: () => void; const leaseGate = new Promise<void>(r => { openLease = r; });
@@ -37,15 +37,19 @@ async function setup(opts: { holdLease?: boolean } = {}) {
   const closeTurnLineage = vi.fn(), ledgerRefusalAwaitingHandback = new Set<string>();
   const recordStopForThread = vi.fn(), cancelDirectTurnDispatch = vi.fn(), unconfirmedDirectStop = vi.fn();
   // the busy gate: while held, the refusal note's transaction throws busy; every other write goes through
-  const busy = { on: true }; const noteAttempts: number[] = []; const rows: string[] = [];
+  const busy = { on: true, hard: opts.hardFail === true, noticeFails: false }; const noteAttempts: number[] = []; const rows: string[] = []; const notices: number[] = [];
   const transaction = (fn: (db: unknown) => void, opts?: { op?: string }) => {
-    if (opts?.op === "ledger-refusal-note") { noteAttempts.push(Date.now()); if (busy.on) throw new DatabaseBusyError("ledger-refusal-note", 50); }
-    return fn({});
+    if (opts?.op === "ledger-refusal-note") { noteAttempts.push(Date.now()); if (busy.on) throw busy.hard ? new Error("SR09_WRITE_FAILED") : new DatabaseBusyError("ledger-refusal-note", 50); }
+    if (opts?.op === "ledger-refusal-notice" && busy.noticeFails) throw new Error("SR09_NOTICE_WRITE_FAILED");
+    const result = fn({}); if (opts?.op === "ledger-refusal-notice") notices.push(Date.now()); return result;
   };
   const turnRefusalNotes = new Map([[providerTurnId, { note: (kind: string) => { rows.push(`refusal-row:${kind}`); }, classify: () => "unwritten", clearCause: noop }]]);
-  const deferred: string[] = [];
+  const deferred: string[] = [], owedRefusalWrites = new WeakMap<object, () => void>();
   const deferredRefusalNotes = new (class extends Map<string, unknown> { override set(k: string, v: unknown) { deferred.push(k); return super.set(k, v); } })();
-  const g = wiring(["admitLedgerLease"], {
+  // SR09 H2 (MAIN-RULING :22493 (3)): the owner's send is the production beginInternalTurn, extracted from index.ts beside admitLedgerLease
+  // with the same module state; its first step after the owner fence and the owed retry (approvalAttention.admit) ends the run here
+  const g = wiring(["admitLedgerLease", "beginInternalTurn"], {
+    approvalAttention: { admit: () => { throw new Error("H2_OWNER_SEND_PASSED_THE_FENCE"); } },
     recordStopForThread, dropAskerWakes: noop, markSendsStopped: noop, botCalls: { cancel: noop }, stopHeldVenuePosts: () => [],
     settleVenuePostCard: noop, routines: { activeBotRunForThread: () => undefined },
     bus, broadcast, windowRuntimeEvent: (e: unknown) => e, createLedgerLease, LEDGER_REFUSAL_LINE, stopCloseConfirmed,
@@ -67,11 +71,18 @@ async function setup(opts: { holdLease?: boolean } = {}) {
     stopInterrupts: new Map(), fencedRefusalRegistry, releasingEngineInput: () => true, noteRefusedLeaseTerminal: noop,
     ledgerRefusalAwaitingHandback, roomLedgerRefusalNotes: new Map(), turnRefusalNotes,
     deferredRefusalNotes, refusalStopJoins: new PendingTurnKeys(), refusalStopGenerations: new PendingTurnKeys(), refusedTerminalDecisions: new Set(), lateMemoryRedispatches: new Map(),
+    // module state admitLedgerLease reads since this harness was written (G0 1.0.19): the confirmed-Stop set, engine commands, the refusal
+    // line, and the SR09 owner retries (index.ts owedRefusalWrites / noIdRetries), here so every row reaches its own behaviour
+    refusalLineFor, confirmedStopGenerations: { has: () => false, consume: noop }, dispatchedEngineCommands: new WeakSet(),
+    owedRefusalWrites, noIdRetries: new WeakMap(), noIdRefusalsRetired: new WeakMap(), noIdRetiresPending: new Map(),
+    reloadEnded: { ended: noop }, chiefProposals: { ignores: () => false }, delegationWatch: new Map(), finalizeDelegationWatch: noop,
+    failureCodeFrom: () => "", isMemoryContextRevoked: () => false, status: (code: string) => code,
   });
   const admit = (released: { canRetry: boolean; hasReleasedSubmission: boolean }) => g.admitLedgerLease("bot", threadId, generation,
     { turnId: `lineage-${n}` }, instance, { seal: noop, sealFencedUnwritten: () => false, ...released });
-  return { db, admit, threadId, generation, providerTurnId, busy, rows, noteAttempts, deferred, refusedLeases, closeTurnLineage,
-    ledgerRefusalAwaitingHandback, openLease, transaction };
+  const ownerSend = () => g.beginInternalTurn("owner", "bot", threadId, `gen-owner-${n}`, 0, false, undefined, undefined, false, true);
+  return { ownerSend, db, admit, threadId, generation, providerTurnId, busy, rows, noteAttempts, deferred, refusedLeases, closeTurnLineage,
+    ledgerRefusalAwaitingHandback, openLease, transaction, owedRefusalWrites, deferredRefusalNotes, turnRefusalNotes, notices };
 }
 
 it("REC-DEFERRED-BUSY: a busy database at the lease teardown delays the deferred refusal row and never loses it (one row once free)", async () => {
@@ -126,3 +137,101 @@ it("G0-W M1: the lease teardown waits for the handback note's commit on a busy d
     expect([t.refusedLeases.has(t.generation), t.closeTurnLineage.mock.calls.length], "after the commit the teardown runs once").toEqual([false, 1]);
   } finally { t.db.close(); }
 });
+
+// SR09 ASTRA :22072 High 2 (index.ts settleConfirmed): the deferred refusal row a released attempt owes is told at the lease's confirmed
+// teardown, after the earlier writes settled. When that write fails hard (not busy, so persistLedgerRefusal does not retry it) the lease is
+// fenced again and the row must stay owed: the owner's next send runs the owed retry exactly as beginInternalTurn does (index.ts
+// `if (lease.closeConfirmed) owedRefusalWrites.get(lease)?.()`), which writes the row once and lifts the fence. Before, no retry was
+// registered for this write: the row was lost and other audiences stayed fenced until a restart. Entry: the production admitLedgerLease
+// and beginInternalTurn (wiring of index.ts) with the real createLedgerLease and persistLedgerRefusal (MAIN-RULING :22493 (3)).
+it("SR09 H2: a deferred refusal row whose write fails at the confirmed teardown stays owed; the owner's next send writes it once and lifts the fence", async () => {
+  const t = await setup({ hardFail: true });
+  const lease = t.admit({ canRetry: false, hasReleasedSubmission: true });
+  lease.attach(t.providerTurnId);
+  try {
+    lease.onLedgerRefused(verdict);
+    await flush();
+    await until(() => t.noteAttempts.length > 0 && t.refusedLeases.has(t.generation), 1500);
+    await flush();
+    expect(t.deferred, "reached: the released attempt deferred its row to the teardown").toEqual([t.providerTurnId]);
+    expect([t.noteAttempts.length, t.rows, lease.closeConfirmed], "reached: the teardown told the row after a confirmed close and its write failed").toEqual([1, [], true]);
+    expect(t.refusedLeases.has(t.generation), "the failed write fences the lease again").toBe(true);
+    // the owner's next send, through the production beginInternalTurn (owner audience): the database works again; it passes the
+    // confirmed-close fence, runs the owed retry and goes on to its next step (the sentinel)
+    t.busy.on = false;
+    expect(() => t.ownerSend(), "reached: the owner's send passed the fence after the owed retry").toThrow("H2_OWNER_SEND_PASSED_THE_FENCE");
+    await until(() => t.rows.length > 0 && !t.refusedLeases.has(t.generation), 1500);
+    expect(t.rows, "the owed refusal row is written on the owner's next send").toEqual(["refusal-row:unwritten"]);
+    expect(t.refusedLeases.has(t.generation), "the fence is lifted once the row is written").toBe(false);
+    await new Promise(r => setTimeout(r, 300));
+    expect(t.rows, "exactly one row").toEqual(["refusal-row:unwritten"]);
+  } finally { t.db.close(); }
+});
+
+// SR09 SIDE GUARD (MAIN-RULING on QUESTION :22603 (c), the released-attempt shape): the refusal lands before the handback, present() parks
+// the teardown on R's write reservation, the late handback (stopAcceptedSetup, index.ts `deferredRefusalNotes.set` for a released attempt)
+// defers the row to R's teardown, and that row's write fails hard at the confirmed close. GREEN on base too: R's teardown callback tells the
+// row (and pushes its failing persist) before the lease's confirmed() snapshots pendingWrites, so Promise.all rejects and the row is owed.
+// Entry: the production admitLedgerLease and beginInternalTurn (wiring of index.ts) with the real createLedgerLease and persistLedgerRefusal;
+// the two handback lines of stopAcceptedSetup are applied as written there.
+it("SR09 SIDE GUARD: a handback-deferred refusal row whose write fails at the confirmed close is owed; the owner's next send writes it and the teardown runs once", async () => {
+  const t = await setup({ holdLease: true, hardFail: true });
+  const lease = t.admit({ canRetry: false, hasReleasedSubmission: true });
+  try {
+    lease.onLedgerRefused(verdict);
+    await flush();
+    expect([lease.fencedRefusal !== undefined, t.ledgerRefusalAwaitingHandback.has(t.generation)], "reached: the refusal waits for the handback on R").toEqual([true, true]);
+    lease.attach(t.providerTurnId);
+    t.deferredRefusalNotes.set(t.providerTurnId, t.turnRefusalNotes.get(t.providerTurnId));
+    t.openLease();
+    await until(() => t.noteAttempts.length > 0, 1500);
+    await flush();
+    await new Promise(r => setTimeout(r, 250));
+    expect([t.noteAttempts.length, t.rows, lease.closeConfirmed], "reached: R's teardown told the deferred row after a confirmed close and its write failed").toEqual([1, [], true]);
+    t.busy.on = false;
+    expect(() => t.ownerSend(), "reached: the owner's send passed the fence").toThrow("H2_OWNER_SEND_PASSED_THE_FENCE");
+    await until(() => t.rows.length > 0 && t.closeTurnLineage.mock.calls.length > 0, 1500);
+    expect([t.rows, t.closeTurnLineage.mock.calls.length, t.refusedLeases.has(t.generation)], "the owed row is written and the lease's teardown runs once").toEqual([["refusal-row:unwritten"], 1, false]);
+  } finally { t.db.close(); }
+});
+
+// SR09 SIDE (MAIN-RULING on QUESTION :22603 (c), reproduced: a chat that never comes back). Schedule, gate-forced: the refusal lands before
+// the handback; the late handback (stopAcceptedSetup, no released attempt) starts its note through the real writeHandbackRefusalNote while
+// the note transaction is busy; the close confirms, and R's teardown starts the generic fallback row, which JOINS that in-flight R.write;
+// then the note fails for good (a hard error, as LEDGER_PERSISTENCE_DATABASE_CHANGED after a data folder switch). Before, the joiner
+// awaited R.writeDone forever, so the reservation present() parked never settled and neither did the teardown's Promise.all: the lease was
+// never torn down (refusedLeases, closeTurnLineage, the run release) and nothing was owed. Rows: (1) the fallback row then lands on its own
+// and the teardown runs once; (2) the fallback row fails too: it is owed, and the owner's next send writes it and the teardown runs once.
+for (const row of [{ name: "fallback lands", noticeFails: false }, { name: "fallback fails too", noticeFails: true }]) {
+  it(`SR09 SIDE (${row.name}): a joined refusal write that fails for good never leaves the lease's teardown waiting forever`, async () => {
+    const t = await setup({ holdLease: true });
+    const lease = t.admit({ canRetry: false, hasReleasedSubmission: false });
+    try {
+      lease.onLedgerRefused(verdict);
+      await flush();
+      const R = lease.fencedRefusal;
+      expect([R !== undefined, t.ledgerRefusalAwaitingHandback.has(t.generation)], "reached: the refusal waits for the handback on R").toEqual([true, true]);
+      lease.attach(t.providerTurnId);
+      await flush();
+      const handback = writeHandbackRefusalNote(R, work => persistLedgerRefusal(t.db, work),
+        () => t.transaction(() => { t.rows.push("handback-note"); }, { op: "ledger-refusal-note" }), () => {});
+      await until(() => t.noteAttempts.length > 0, 1000);
+      t.busy.noticeFails = row.noticeFails;
+      t.openLease();
+      await flush();
+      await new Promise(r => setTimeout(r, 150));
+      expect([lease.closeConfirmed, t.rows, t.notices.length, t.closeTurnLineage.mock.calls.length], "reached: the close confirmed while the note is still busy (the fallback joined it)").toEqual([true, [], 0, 0]);
+      t.busy.hard = true;
+      await handback;
+      await new Promise(r => setTimeout(r, 300));
+      if (row.noticeFails) {
+        t.busy.noticeFails = false;
+        expect(() => t.ownerSend(), "reached: the owner's send passed the fence").toThrow("H2_OWNER_SEND_PASSED_THE_FENCE");
+      }
+      await until(() => t.closeTurnLineage.mock.calls.length > 0, 1500);
+      expect([t.notices.length, t.closeTurnLineage.mock.calls.length, t.refusedLeases.has(t.generation)], "one fallback row lands and the lease's teardown runs once").toEqual([1, 1, false]);
+      await new Promise(r => setTimeout(r, 300));
+      expect([t.rows, t.notices.length, t.closeTurnLineage.mock.calls.length], "exactly one row and one teardown").toEqual([[], 1, 1]);
+    } finally { t.db.close(); }
+  });
+}

@@ -373,8 +373,10 @@ async function botAct(deps: OwnerRouteDeps, bot: { id: string; name: string; thr
       }
       // 2.3: Reconnect on a live binding whose key Flux refused gives the bot a new email key (mint, check #5, save, revoke the old one)
       if (action === "reconnect" && binding && LIVE_BINDING_STATES.has(binding.state) && deps.runtime.keyRejected?.(bot.id)) {
-        const rotated = await bindings.rotateKey(bot.id, botId => services.send.canRotate(botId));
+        // SR20: a send left `unknown` cannot settle while this key is refused, so it does not hold the rotation; the new key reads it at once
+        const rotated = await bindings.rotateKey(bot.id, botId => services.send.canRotate(botId, true));
         if (!rotated.ok) return refuse(rotated.code === "sends_in_flight" ? 409 : rotated.code === "email_dark" ? 404 : 503, ownerRouteLine(rotated.code), { code: rotated.code });
+        await services.send.recheckUnknown(bot.id);
         return view();
       }
       const result = action === "pause" ? await bindings.pause(bot.id) : action === "resume" ? await bindings.resume(bot.id) : await bindings.reconnect(bot.id);

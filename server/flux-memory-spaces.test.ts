@@ -411,9 +411,10 @@ describe("409 and 429: no memory, a calm Settings line, a recheck with one real 
   it("the settings route returns keyOff {reason}|null, limitedBots and forgetsWaiting; Settings shows one calm line for each, no toast", () => {
     const index = readFileSync(join(import.meta.dirname, "index.ts"), "utf8");
     expect(index).toContain("keyOff:fluxKeyOffNow,limitedBots:fluxLimited,forgetsWaiting:fluxForgetsWaiting");
-    expect(index).toContain("fluxKeyOffNow=reason?{reason}:null");
+    expect(index).toContain("fluxKeyOffNow=reason?{reason,text:fluxCaptureRefusalLine(fluxKeyOffCode(database(),fluxFp!))}:null");
     const settings = readFileSync(join(import.meta.dirname, "..", "src", "components", "MemorySettings.tsx"), "utf8");
-    expect(settings).toContain("Flux memory is not switched on for this Flux account yet, so new turns are not saved there. Murage's own memory keeps working.");
+    // the key-off line is built server-side with the Flux code (changed assertion, Astra :12459): Settings shows keyOff.text, the booted W20 witness checks the words
+    expect(settings).toContain("{fluxMemory.keyOff.text}");
     expect(settings).toContain("Flux memory is full for this Flux account (1,000 bots), so");
     expect(settings).toContain('data-testid="flux-memory-limited-bots"');
     expect(settings).toContain('data-testid="flux-memory-forgets-waiting"');
@@ -1233,4 +1234,138 @@ it("capture admission and due erasures use indexed lookups even when no thread m
   expect(due).toContain("flux_mem_owed_due"); expect(due).not.toContain("TEMP B-TREE");
   expect(plan("SELECT MIN(next_at) FROM flux_mem_owed")).toContain("flux_mem_owed_due");
   expect(plan("SELECT source_id FROM flux_mem_receipt WHERE space=? AND key_fp=? AND thread_id=? ORDER BY at, source_id LIMIT ?", "space", "key", "thread", 100)).toContain("flux_mem_receipt_thread");
+});
+
+// 1.0.25 (Opus 7ba4d072ee High): a 409 key_bound_to_other_principal answered to a FORGET (the owner changed the Flux key, the old
+// space belongs to the other principal) is done for that (space, key): this key never wrote there. It never latches the whole key off.
+describe("key_bound_to_other_principal on the forget worker (1.0.25)", () => {
+  const BOUND = { status: 409, body: { error: { code: "key_bound_to_other_principal" } } };
+  const keyIsOn = () => !fluxKeyOff(database(), fluxKeyFingerprint(KEY_A), clock);
+  /** A turn whose capture was itself answered 409 key_bound: this key never wrote in that space (no proof row, no receipt). */
+  const boundTurn = async (flux: FakeFlux, capture: FluxMemoryCapture, threadId: string) => { flux.forced.POST = [BOUND]; await turn(capture, threadId); };
+
+  it("a thread forget answered 409 key_bound finishes the row and leaves the key on", async () => {
+    const flux = new FakeFlux();
+    const capture = captureRig(flux);
+    await boundTurn(flux, capture, "t1");
+    deleteConversation("t1");
+    afterGrace();
+    flux.forced.POST = [BOUND];
+    await drain(forgetRig(flux, capture));
+    expect(flux.of("POST", "/forget")).toHaveLength(1);
+    expect(allFluxForgets(database())).toEqual([]);
+    expect(keyIsOn()).toBe(true);
+  });
+
+  it("a bot space DELETE answered 409 key_bound finishes the row and leaves the key on", async () => {
+    const flux = new FakeFlux();
+    const capture = captureRig(flux);
+    await boundTurn(flux, capture, "t1");
+    deleteBotRecords("moss", ["t1"]);
+    afterGrace();
+    flux.forced.DELETE = [BOUND];
+    await drain(forgetRig(flux, capture));
+    expect(flux.of("DELETE")).toHaveLength(1);
+    expect(allFluxForgets(database())).toEqual([]);
+    expect(keyIsOn()).toBe(true);
+  });
+
+  it("the ids fallback answered 409 key_bound finishes the row and leaves the key on", async () => {
+    const flux = new FakeFlux();
+    const capture = captureRig(flux);
+    await boundTurn(flux, capture, "t1");
+    deleteConversation("t1");
+    afterGrace();
+    flux.threadForgetLive = false;
+    flux.forced.POST = [{ status: 404, body: { error: { code: "not_found" } } }, BOUND];
+    await drain(forgetRig(flux, capture));
+    expect(flux.of("POST", "/forget")).toHaveLength(2);
+    expect(allFluxForgets(database())).toEqual([]);
+    expect(keyIsOn()).toBe(true);
+  });
+
+  it("a poll answered 409 key_bound keeps the row owed (Flux accepted this key's forget there) and leaves the key on", async () => {
+    const flux = new FakeFlux();
+    flux.pollsToComplete = 2;
+    const capture = captureRig(flux);
+    await boundTurn(flux, capture, "t1");
+    deleteConversation("t1");
+    afterGrace();
+    const forget = forgetRig(flux, capture);
+    await forget.tick();
+    expect(allFluxForgets(database())).toMatchObject([{ state: "polling" }]);
+    flux.forced.GET = [BOUND];
+    clock += 5_001; await forget.tick();
+    expect(allFluxForgets(database())).toMatchObject([{ state: "polling", lastStatus: 409 }]);
+    expect(keyIsOn()).toBe(true);
+  });
+
+  // Fable 98997bfa04 H2: a key that DID write in that space (a 2xx capture: proof row and receipt) keeps the owner's delete owed when
+  // Flux answers key_bound; the row is never finished on an unchecked hypothesis, and the key stays on.
+  it("a thread forget answered 409 key_bound keeps the row owed when this key wrote there (proven), key on", async () => {
+    const flux = new FakeFlux();
+    const capture = captureRig(flux);
+    await turn(capture, "t1");
+    deleteConversation("t1");
+    afterGrace();
+    flux.forced.POST = [BOUND];
+    await forgetRig(flux, capture).tick();
+    expect(flux.of("POST", "/forget")).toHaveLength(1);
+    expect(allFluxForgets(database())).toMatchObject([{ state: "owed", lastStatus: 409 }]);
+    expect(count("SELECT COUNT(*) AS n FROM flux_mem_receipt")).toBe(1);
+    expect(keyIsOn()).toBe(true);
+  });
+
+  it("a bot DELETE answered 409 key_bound keeps the row owed when this key wrote there (proven), key on", async () => {
+    const flux = new FakeFlux();
+    const capture = captureRig(flux);
+    await turn(capture, "t1");
+    deleteBotRecords("moss", ["t1"]);
+    afterGrace();
+    flux.forced.DELETE = [BOUND];
+    await forgetRig(flux, capture).tick();
+    expect(flux.of("DELETE")).toHaveLength(1);
+    expect(allFluxForgets(database()).filter((r) => r.kind === "bot")).toMatchObject([{ state: "owed", lastStatus: 409 }]);
+    expect(count("SELECT COUNT(*) AS n FROM flux_mem_proven")).toBe(1);
+    expect(keyIsOn()).toBe(true);
+  });
+
+  it("the ids fallback answered 409 key_bound keeps the row and its receipts when this key wrote there (proven), key on", async () => {
+    const flux = new FakeFlux();
+    const capture = captureRig(flux);
+    await turn(capture, "t1");
+    deleteConversation("t1");
+    afterGrace();
+    flux.threadForgetLive = false;
+    flux.forced.POST = [{ status: 404, body: { error: { code: "not_found" } } }, BOUND];
+    await forgetRig(flux, capture).tick();
+    expect(flux.of("POST", "/forget")).toHaveLength(2);
+    expect(allFluxForgets(database())).toMatchObject([{ state: "owed", lastStatus: 409 }]);
+    expect(count("SELECT COUNT(*) AS n FROM flux_mem_receipt")).toBe(1);
+    expect(keyIsOn()).toBe(true);
+  });
+
+  it("another 409 (consent off) on a forget still turns the key off", async () => {
+    const flux = new FakeFlux();
+    const capture = captureRig(flux);
+    await turn(capture, "t1");
+    deleteConversation("t1");
+    afterGrace();
+    flux.forced.POST = [{ status: 409, body: { error: { code: "memory_consent_disabled" } } }];
+    await forgetRig(flux, capture).tick();
+    expect(keyIsOn()).toBe(false);
+    expect(allFluxForgets(database())).toHaveLength(1);
+  });
+
+  it("a capture that lands 2xx after a key_bound tombstone does not re-owe a shred of the space (Fable M2)", async () => {
+    const flux = new FakeFlux();
+    const capture = captureRig(flux);
+    await turn(capture, "t1");
+    const space = fluxBotSpace(database(), "moss")!;
+    const fp = fluxKeyFingerprint(KEY_A);
+    tombstoneFluxSpace(database(), space, fp, "key_bound_to_other_principal", clock);
+    const reowed = noteFluxCaptureAccepted(database(), { threadId: "t1", botId: "moss", keyFp: fp, space, tag: fluxThreadTag(database(), "t1")!, sourceId: undefined }, clock);
+    expect(reowed).toBe(false);
+    expect(allFluxForgets(database())).toEqual([]);
+  });
 });

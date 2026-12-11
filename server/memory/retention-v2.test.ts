@@ -24,7 +24,8 @@ import { bringInToProject } from "./bring-in.ts";
 import { storeAnchorMessage } from "./testing/anchor-message.ts";
 import { captureTurn, FIXTURE_BOT, fixtureRoster, importNotebook, notebookLine, protectedDigest } from "./testing/memv2-retention-fixture.ts";
 import { viewRoster } from "./testing/memv2-psuite-kill.ts";
-import { prepareRecallContextSync, RECALL_FLUSH_ROWS } from "./recall-view.ts";
+// the 1.0.24 journal flush size (recall-view.ts, deleted with the per-thread view in 1.0.25); this suite sizes its fixture by it
+const RECALL_FLUSH_ROWS = 4096;
 
 const DAY = 24 * 60 * 60 * 1000;
 // Each test starts 30 days after the last one: import previews are process state and expire 10 minutes after they are made.
@@ -63,7 +64,7 @@ it("G-BOUNDED (memory_jobs): a simulated day of notebook appends and turns leave
   const now = T0 + 8 * DAY + 1; vi.setSystemTime(now);
   // (KILLSUITE R-bounded, FABLE d070b56610 H3) a real ready recall context over the day's journal, built by the real recall path after
   // the day (no build in flight at the run: the 4,096 bound with no build allowance). Its watermark is the journal's newest row.
-  reconcileMemoryRoster(viewRoster); prepareRecallContextSync(FIXTURE_BOT, "thread-a", viewRoster);
+  reconcileMemoryRoster(viewRoster); 
   // ten rows written after the view was prepared: above its watermark, not applied by it, so no trim may take them (Opus r10 H1: without
   // them the watermark is the newest row and the "unapplied kept" check holds whatever the trim does with the watermark)
   database().exec("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10) INSERT INTO memory_recall_changes(kind,object_id,version) SELECT 'record','unapplied-'||i,1 FROM n");

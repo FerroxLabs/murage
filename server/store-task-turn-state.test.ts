@@ -9,7 +9,6 @@ import { DATA_DIR } from './config.ts';
 import { closeDatabase } from './database.ts';
 import { Store } from './store.ts';
 import { removeTempDirSync } from './testing/cleanup.ts';
-import { prepareRecallContextSync } from './memory/recall-view.ts';
 import { memoryAccess } from './memory/policy.ts';
 import { InternalCapabilities } from './internal-capabilities.ts';
 import { requireDirectThreadTarget } from './independent-thread-runs.ts';
@@ -23,7 +22,6 @@ function world(count=3) {
 }
 it('cosmetic task publication preserves ready recall, task identity and sibling unread across restart',()=>{
   const {store,bot}=world(5000),task=store.taskByThread(bot.id,bot.threadId)!,sibling=store.taskByThread(bot.id,'task-1')!;
-  prepareRecallContextSync(bot.id,bot.threadId,store);
   const registry=new InternalCapabilities(),generation=registry.begin(bot.id,bot.threadId);
   const token=registry.mint({botId:bot.id,threadId:bot.threadId,generation,depth:0,kind:'memory',skillAuthoring:false});
   const issue=()=>memoryAccess(registry,registry.resolve(`Bearer ${token}`)!,()=>store);

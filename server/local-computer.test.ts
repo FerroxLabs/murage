@@ -57,7 +57,7 @@ function linuxDescriptor(userData: string, { session = "x11" }: { session?: "x11
     generation: "01234567-89ab-cdef-0123-456789abcdef",
     driver: {
       path: binary,
-      version: "0.55.0",
+      version: "0.73.7",
       source: "environment",
       manifestSchema: "1",
       fileIdentity,
@@ -113,7 +113,7 @@ afterEach(() => {
 
 describe("local computer descriptor", () => {
   it("exports the driver and contract pins the Linux decoder enforces (CONTRACT-REQ C1)", () => {
-    expect([CUA_DRIVER_VERSION, CUA_CONTRACT_VERSION]).toEqual(["0.55.0", "0.9.0"]);
+    expect([CUA_DRIVER_VERSION, CUA_CONTRACT_VERSION]).toEqual(["0.73.7", "0.9.0"]);
     const descriptor = linuxDescriptor(privateUserData("linux-pins"));
     expect(decodeLinuxDescriptor(descriptor)).not.toBeNull();
     expect(decodeLinuxDescriptor({ ...descriptor, driver: { ...descriptor.driver, version: "0.54.0" } })).toBeNull();
@@ -537,7 +537,7 @@ describe("win32 descriptor", () => {
     schemaVersion: 1,
     status: "ready",
     generation: "0123456789ab",
-    driver: { path: driverPath, version: "0.55.0", source: "bundled", sha256: "a".repeat(64), fileIdentity: { dev: "1", ino: "2", size: "3", mtimeNs: "4", ctimeNs: "5" } },
+    driver: { path: driverPath, version: "0.73.7", source: "bundled", sha256: "a".repeat(64), fileIdentity: { dev: "1", ino: "2", size: "3", mtimeNs: "4", ctimeNs: "5" } },
     daemon: { pipe, pid: 4242, contractVersion: "0.9.0", toolsListSchemaVersion: "1", capabilityVersion: "1", mcpProtocolVersion: "2025-06-18" },
     mcp: { command: driverPath, args: ["mcp", "--embedded", "--socket", pipe], env: { ...WINDOWS_DRIVER_ENV } as Record<string, string> },
   });

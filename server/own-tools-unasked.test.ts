@@ -14,7 +14,8 @@ import { claudeOwnUnaskedTools } from "./drivers/claude.ts";
 import { routeDelivery, type HookDelivery, type RouteContext } from "./drivers/codex-hook.ts";
 import { fuigoMemoryAllowOnce, newFuigoMemoryAlias } from "./drivers/acp/fuigo-memory-permission.ts";
 import { GATE_UNASKED } from "./drivers/pi-permission-gate.ts";
-import { isOwnRead, isOwnUnasked } from "../shared/own-servers.ts";
+import { isOwnQuiet, isOwnRead, isOwnUnasked } from "../shared/own-servers.ts";
+import { hermesOwnUnasked } from "./drivers/acp/hermes.ts";
 import type { GrantCall } from "../shared/app-action-grant.ts";
 import type { McpMountRecord } from "../shared/mount-identity.ts";
 
@@ -109,5 +110,52 @@ describe("Fuigo at Ask", () => {
 
   it("a write raises a card", () => {
     expect(autoVerdict(ASK, "publish_site", "publish the site shop", { call: stamped("agents__publish_site", { name: "shop" }) }).approve).toBeNull();
+  });
+});
+
+// 1.0.25 core (q1025-memcore r17; OPUS :10820 HIGH 3, ASTRA :10822, lane OPEN C): memory_forget on Murage's own memory mount raises no card
+// on any engine at Ask while the MURAGE_MEMCORE switch is on (design section 6), and with the switch off no engine list, rule or verdict
+// names it: every engine is handed exactly what the build without it handed. Owners: these rows = q1025-memcore; the tables = their own files.
+describe("memory_forget at Ask follows the MURAGE_MEMCORE switch", () => {
+  const withSwitch = <T>(on: boolean, read: () => T): T => {
+    const before = process.env.MURAGE_MEMCORE;
+    if (on) process.env.MURAGE_MEMCORE = "1"; else delete process.env.MURAGE_MEMCORE;
+    try { return read(); } finally { if (before === undefined) delete process.env.MURAGE_MEMCORE; else process.env.MURAGE_MEMCORE = before; }
+  };
+  const ctx: RouteContext = { project: "/work/project", home: "/work/home", mounts: MOUNTS };
+  const delivery: HookDelivery = { tool_name: "mcp__murage-memory__memory_forget", tool_input: { noteIds: ["n1"] }, tool_use_id: "u1", turn_id: "t1", cwd: "/work/project" };
+  const alias = newFuigoMemoryAlias();
+  const verdict = (engine: "claude" | "codex" | "acp") => {
+    const name = engine === "acp" ? `${alias}__memory_forget` : "mcp__murage-memory__memory_forget";
+    const mounts = engine === "acp" ? [{ engineName: alias, mountId: "own:memory", provenance: "own" } as McpMountRecord] : MOUNTS;
+    const call: GrantCall = { engine, ...(engine === "acp" ? { toolIdentity: { namespace: "mcp", name } } : {}), toolCall: { name, input: { noteIds: ["n1"] } }, mcpMounts: mounts };
+    const made = autoVerdict(ASK, engine === "claude" ? name : "memory_forget", "memory_forget", { call });
+    return made.approve === null ? "card" : `${made.source} ${made.rule}`;
+  };
+  const read = () => ({
+    table: [isOwnUnasked("own:memory", "memory_forget"), isOwnQuiet("own:memory", "memory_forget"), isOwnUnasked("custom:crm", "memory_forget")],
+    claudeList: claudeOwnUnaskedTools("memory").includes("mcp__murage-memory__memory_forget"),
+    hermesList: hermesOwnUnasked().includes("mcp__murage_memory__memory_forget"),
+    codexHook: (route => route.route === "allow" ? route.why : route.route)(routeDelivery(delivery, ctx)),
+    verdicts: [verdict("claude"), verdict("codex"), verdict("acp")],
+  });
+
+  it("W-FORGET-NOCARD-ON with the switch on, Claude, Hermes, Codex and Fuigo run memory_forget of the own memory mount with no card at Ask", () => {
+    expect(withSwitch(true, read)).toEqual({ table: [true, true, false], claudeList: true, hermesList: true, codexHook: "own-unasked",
+      verdicts: ["own-unasked own:memory/memory_forget", "own-unasked own:memory/memory_forget", "own-unasked own:memory/memory_forget"] });
+  });
+
+  it("W-FORGET-NOCARD-OFF with the switch off, no list names memory_forget and a call for it is not run unasked on any engine", () => {
+    const off = withSwitch(false, read);
+    expect({ ...off, codexHook: off.codexHook === "own-unasked" }).toEqual({ table: [false, false, false], claudeList: false, hermesList: false, codexHook: false, verdicts: ["card", "card", "card"] });
+    // the lists with the switch off are the lists with the name taken out of the switch-on lists, and nothing else moves
+    expect(withSwitch(false, () => [claudeOwnUnaskedTools("memory"), hermesOwnUnasked()])).toEqual(withSwitch(true, () => [claudeOwnUnaskedTools("memory"), hermesOwnUnasked()]).map(list => list.filter(name => !name.endsWith("__memory_forget"))));
+  });
+
+  it("W-FORGET-NOCARD-FUIGO Fuigo's one-time allow answers for memory_forget under this turn's memory alias only while the switch is on, and never for a foreign server", () => {
+    const once = [{ optionId: "once", kind: "allow_once" }], stamped = (name: string) => ({ _meta: { "fuigo/tool": { version: 1, namespace: "mcp", name } } });
+    const fuigo = () => [fuigoMemoryAllowOnce(stamped(`${alias}__memory_forget`), once, alias), fuigoMemoryAllowOnce(stamped("crm__memory_forget"), once, alias), fuigoMemoryAllowOnce(stamped(`${alias}__memory_save`), once, alias)];
+    expect({ on: withSwitch(true, fuigo), off: withSwitch(false, fuigo), piTable: GATE_UNASKED.filter(([, tools]) => tools.includes("memory_forget")).map(([mount]) => mount) })
+      .toEqual({ on: ["once", null, "once"], off: [null, null, "once"], piTable: ["own:memory"] });
   });
 });

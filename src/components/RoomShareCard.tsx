@@ -14,14 +14,17 @@ const button = "min-h-9 rounded-lg border border-hairline/50 bg-control px-3 tex
 type CardView = { id: string; botName: string; query: string; status: string; copy: string; nonce: string; digest: string;
   excerpts: { messageId: string; source: string; text: string }[] };
 
-/** The card's row. A 404 means the row is gone (a downgrade and a reinstall drop the table, the card message stays): `gone` lets the card
- *  show the neutral closed line. Any other failure keeps the old behaviour: no card, the bare ask text. */
+/** The card's row. The server's own 404 means the row is gone (a downgrade and a reinstall drop the table, the card message stays): `gone`
+ *  lets the card show the neutral closed line. Any other failure keeps the old behaviour: no card, the bare ask text. A 404 from a
+ *  door that does not forward the route ("no route: ...") says nothing about the request, so it never reads as closed (SWEEP-1210 SC01). */
+export const SHARE_GONE_ERROR = "no such share request";
 export async function loadRoomShare(shareId: string): Promise<{ share: CardView | null; gone: boolean }> {
   try {
     const body = await api(`/api/room-shares/${encodeURIComponent(shareId)}`) as { share: CardView };
     return { share: body.share, gone: false };
   } catch (cause) {
-    return { share: null, gone: (cause as { status?: unknown } | null)?.status === 404 };
+    const failure = cause as { status?: unknown; body?: { error?: unknown } } | null;
+    return { share: null, gone: failure?.status === 404 && failure.body?.error === SHARE_GONE_ERROR };
   }
 }
 /** The line under the ask text once the card is answered or closed; a card whose row is gone reads as closed. */

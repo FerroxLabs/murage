@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { expect, it } from "vitest";
 import { released } from "./testing/released.ts";
-import { ROOM_TOOLS_LINE } from "./project-prompt.ts";
+import { roomToolsLine } from "./project-prompt.ts";
 
 it("room instructions defer callable names until the driver knows its mounted servers", () => {
-  expect(ROOM_TOOLS_LINE).not.toMatch(/use (ask_bot|delegate_bot)\b/);
-  expect(ROOM_TOOLS_LINE).toContain(murageTool("ask_bot"));
+  expect(roomToolsLine(["Reed"])).not.toMatch(/use (ask_bot|delegate_bot)\b/);
+  expect(roomToolsLine(["Reed"])).toContain(murageTool("ask_bot"));
 });
 
 import { CLAUDE_TOOL_SURFACE, CODEX_TOOL_SURFACE, FUIGO_TOOL_SURFACE, PI_TOOL_SURFACE, NEUTRAL_TOOL_SURFACE, NO_TOOL_SURFACE, THREAD_RECALL_LINE, murageTool, renderMurageTurn } from "./murage-tool-surface.ts";
@@ -27,7 +27,7 @@ it.each([
   ["boxagent", NO_TOOL_SURFACE, ""],
 ] as const)("renders lead, member and peer references for %s", (_engine, surface, expected) => {
   const bot = { name: "Nova" };
-  const room = [...roomPersonaLines(bot, "Launch"), roomMembersLine("Nova, Reed", "Owner"), ROOM_TOOLS_LINE].filter(Boolean).join("\n");
+  const room = [...roomPersonaLines(bot, "Launch"), roomMembersLine("Nova, Reed", "Owner"), roomToolsLine(["Reed"])].filter(Boolean).join("\n");
   const direct = joinShapeLayers(directTurnLayers({ houseRules: "", persona: directPersona(bot), computerKind: null, vmPerBot: false,
     driverKind: _engine, connectors: "", requiredApps: "", browser: "", coordination: TURN_PROMPTS.sectionPeers,
     credential: "", image: "", webSearchBackup: false, routines: "", learn: "", importedSkills: "", teamBrief: "", memory: "", primer: "", skills: [], playbooks: "", outputFolder: "", tagged: [{ name: "Reed", id: "reed" }] }));
@@ -98,16 +98,16 @@ it("guards authored prompt lines against bare tool names", () => {
 
 it("does not rewrite an owner's literal tool placeholder", () => {
  const literal = "{{murage-tool:ask_bot}}";
- expect(renderMurageTurn({threadId:"x",text:literal,system:`Card: ${literal}\n${ROOM_TOOLS_LINE}`},FUIGO_TOOL_SURFACE,{agents:"agents"})).toMatchObject({text:literal});
- expect(renderMurageTurn({threadId:"x",text:"",system:`Card: ${literal}\n${ROOM_TOOLS_LINE}`},FUIGO_TOOL_SURFACE,{agents:"agents"}).system).toContain(`Card: ${literal}`);
+ expect(renderMurageTurn({threadId:"x",text:literal,system:`Card: ${literal}\n${roomToolsLine(["Reed"])}`},FUIGO_TOOL_SURFACE,{agents:"agents"})).toMatchObject({text:literal});
+ expect(renderMurageTurn({threadId:"x",text:"",system:`Card: ${literal}\n${roomToolsLine(["Reed"])}`},FUIGO_TOOL_SURFACE,{agents:"agents"}).system).toContain(`Card: ${literal}`);
 });
 it("renders instructions on command turns without modifying the command", () => {
- const turn=renderMurageTurn({threadId:"x",text:"/help {{murage-tool:ask_bot}}",engineCommand:{name:"help",args:"{{murage-tool:ask_bot}}"},system:ROOM_TOOLS_LINE},CODEX_TOOL_SURFACE,{agents:"agents"});
+ const turn=renderMurageTurn({threadId:"x",text:"/help {{murage-tool:ask_bot}}",engineCommand:{name:"help",args:"{{murage-tool:ask_bot}}"},system:roomToolsLine(["Reed"])},CODEX_TOOL_SURFACE,{agents:"agents"});
  expect(turn.text).toBe("/help {{murage-tool:ask_bot}}");
  expect(turn.system).toContain("mcp__agents__ask_bot");
 });
 it("omits unavailable tool instructions", () => {
- expect(renderMurageTurn({threadId:"x",text:ROOM_TOOLS_LINE},NO_TOOL_SURFACE,{}).text).not.toMatch(/use |unavailable/);
+ expect(renderMurageTurn({threadId:"x",text:roomToolsLine(["Reed"])},NO_TOOL_SURFACE,{}).text).not.toMatch(/use |unavailable/);
 });
 it("does not assume Claude supports deferred discovery", () => {
  // QW 208: the only system words with no discovery hint are the ask rule line every engine carries
@@ -214,7 +214,8 @@ it("tells a search-then-call engine to look up a tool's inputs before its first 
 const SEVEN = ["memory_search", "memory_get", "memory_save", "memory_propose_correction", "thread_search", "thread_list", "thread_read"];
 it.each([
   ["Claude", CLAUDE_TOOL_SURFACE, "murage-memory", (tool: string) => `mcp__murage-memory__${tool}`],
-  ["Codex", CODEX_TOOL_SURFACE, "murage-memory", (tool: string) => `mcp__murage-memory__${tool}`],
+  // q1024-toolaudit: Codex's namespace for the murage-memory mount is mcp__murage_memory (real codex 0.167)
+  ["Codex", CODEX_TOOL_SURFACE, "murage-memory", (tool: string) => `mcp__murage_memory__${tool}`],
   ["pi", PI_TOOL_SURFACE, "murage-memory", (tool: string) => `murage_memory_${tool}`],
   ["Fuigo under a rotated alias", FUIGO_TOOL_SURFACE, "murage-memory-0123456789abcdef0123", (tool: string) => `use_tool with tool_name "murage-memory-0123456789abcdef0123__${tool}"`],
   ["ACP neutral", NEUTRAL_TOOL_SURFACE, "murage-memory", (tool: string) => `the tool "${tool}" on MCP server "murage-memory"`],
@@ -244,7 +245,8 @@ it("rule 22: Fuigo's rotating alias binding line comes first, then the sentence"
   const alias = "murage-memory-0123456789abcdef0123";
   const out = renderMurageTurn({ threadId: "t", text: "Hi.", threadRecall: true }, FUIGO_TOOL_SURFACE, { memory: alias, servers: [alias] }, "murage-memory");
   expect(out.text.startsWith(`For this turn only, the memory server is mounted as "${alias}"`)).toBe(true);
-  expect(out.text).toContain(`${THREAD_RECALL_LINE}\n\nHi.`);
+  // q1024-toolaudit: Fuigo calls MCP tools only through use_tool with a qualified tool_name, so the line names it that way
+  expect(out.text).toContain(`${THREAD_RECALL_LINE.replace("call thread_search", `call use_tool with tool_name "${alias}__thread_search"`).replace("thread_read opens", `use_tool with tool_name "${alias}__thread_read" opens`)}\n\nHi.`);
   expect(out.system ?? "").not.toContain(alias);
 });
 it("rule 19: openai-chat and boxagent surfaces carry no tools and no sentence", () => {

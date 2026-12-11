@@ -9,6 +9,7 @@ import { inNativeShell } from "@/lib/native-shell";
 import { isProviderSafetyBlock } from "../../shared/provider-safety";
 import { plainEngineError, withoutProviderSentence } from "../../shared/plain-engine-error";
 import { describeTurnError } from "../../shared/turn-error-code";
+import { isMurageStartFailureLine, murageOwnFailureText } from "../../shared/murage-start-failure";
 import { DiagnosticDetails,type IncidentMessageSelection } from "./DiagnosticDetails";
 
 const focus = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus";
@@ -49,11 +50,13 @@ export function RuntimeErrorCard({ message: rawMessage, details, errorKind, loca
   // The sentence names Retry only when this card shows that button (below).
   const canRetry = !!onRetry && !setup && !safetyBlocked;
   const coded = setup ? undefined : describeTurnError(message, botName, { canRetry });
-  const plain = recallNoticeText(message) ?? toolBudgetLabel(message) ?? (!setup && botName ? plainEngineError(message, botName) : undefined) ?? coded?.text;
+  // SE02: Murage's own failure (a queued message, a resume, an unconfirmed stop, an incident) is a plain Murage sentence, never the engine's.
+  const own = setup ? undefined : murageOwnFailureText(message, { canRetry });
+  const plain = own ?? recallNoticeText(message) ?? toolBudgetLabel(message) ?? (!setup && botName ? plainEngineError(message, botName) : undefined) ?? coded?.text;
   const diagnostic = plain && details && !details.includes(message) ? `${message}\n${details}` : details || message;
   // 1.0.20 T1/B2: a reply Murage itself could not start (server/index.ts MURAGE_NOT_STARTED_LINE) is not the engine's or the model's
   // doing: the line says what to do, and the card offers Retry only, never Models or "pick another model".
-  const murageOwn = !setup && /^Murage couldn't start this reply\./.test(message.trim());
+  const murageOwn = !setup && (isMurageStartFailureLine(message) || own !== undefined);
   return <div className="flex justify-start">
     <section role="alert" aria-labelledby={titleId} className="w-full max-w-[42rem] rounded-xl border border-danger/30 bg-card p-4 text-ink shadow-sm sm:p-5">
       <div className="flex items-start gap-3">

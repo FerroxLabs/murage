@@ -1,4 +1,5 @@
 import type { Routine, RoutineRun, RoutineSchedule } from "./routines";
+import { wallClock, wallInstant } from "../../shared/zoned-clock";
 
 export const CALENDAR_SLOT_MINUTES = 5;
 const ROUTINE_MARKER_MINUTES = 30;
@@ -50,11 +51,32 @@ export function startOfWeek(at: number): number {
   return date.getTime();
 }
 
-export function atLocalTime(day: number, time: string): number {
+// A daily schedule's "09:00" and weekdays are the owner's clock: the server fires them in the owner's chosen zone
+// (server/owner-time-zone.ts). The grid runs in the computer's zone, so with `timeZone` (the owner's) these place and read
+// a daily time on that clock; without it, the computer's clock.
+
+/** The moment `time` falls on the date of grid day `day`, on the owner's clock when `timeZone` is given. */
+export function atLocalTime(day: number, time: string, timeZone?: string): number {
   const [hour, minute] = time.split(":").map(Number);
   const date = new Date(day);
+  if (timeZone) return wallInstant(timeZone, date.getFullYear(), date.getMonth(), date.getDate(), hour, minute);
   date.setHours(hour, minute, 0, 0);
   return date.getTime();
+}
+
+/** The moment `time` falls on the owner's date of `at` (an instant, not a grid day), on the owner's clock when `timeZone` is given. */
+export function atOwnerTime(at: number, time: string, timeZone?: string): number {
+  if (!timeZone) return atLocalTime(at, time);
+  const [hour, minute] = time.split(":").map(Number);
+  const [year, month, day] = wallClock(at, timeZone);
+  return wallInstant(timeZone, year, month, day, hour, minute);
+}
+
+/** The weekday (0 = Sunday) of `at` on the owner's clock when `timeZone` is given. */
+export function localWeekday(at: number, timeZone?: string): number {
+  if (!timeZone) return new Date(at).getDay();
+  const [year, month, day] = wallClock(at, timeZone);
+  return new Date(Date.UTC(year, month, day)).getUTCDay();
 }
 
 export function toLocalDateInput(at: number): string {
@@ -62,7 +84,8 @@ export function toLocalDateInput(at: number): string {
   return date.toISOString().slice(0, 10);
 }
 
-export function toLocalTimeInput(at: number): string {
+export function toLocalTimeInput(at: number, timeZone?: string): string {
+  if (timeZone) { const [, , , hour, minute] = wallClock(at, timeZone); return `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`; }
   const date = new Date(at - new Date(at).getTimezoneOffset() * 60_000);
   return date.toISOString().slice(11, 16);
 }
@@ -138,7 +161,7 @@ export function slotAt(day: number, clientY: number, top: number, hourHeight: nu
   return date.getTime();
 }
 
-export function scheduleAt(schedule: RoutineSchedule, occurrenceAt: number, nextAt: number): RoutineSchedule {
+export function scheduleAt(schedule: RoutineSchedule, occurrenceAt: number, nextAt: number, timeZone?: string): RoutineSchedule {
   if (schedule.type === "once") return { type: "once", at: nextAt };
   // a limit reset is not a time: moving its marker changes nothing
   if (schedule.type === "limit_reset") return { ...schedule };
@@ -151,10 +174,10 @@ export function scheduleAt(schedule: RoutineSchedule, occurrenceAt: number, next
       anchorAt: schedule.anchorAt + (nextAt - occurrenceAt),
     };
   }
-  const dayDelta = Math.round((startOfDay(nextAt) - startOfDay(occurrenceAt)) / 86_400_000);
+  const dayDelta = localWeekday(nextAt, timeZone) - localWeekday(occurrenceAt, timeZone);
   return {
     type: "daily",
-    time: toLocalTimeInput(nextAt),
+    time: toLocalTimeInput(nextAt, timeZone),
     weekdays: schedule.weekdays.map((weekday) => ((weekday + dayDelta) % 7 + 7) % 7).sort(),
   };
 }
@@ -164,6 +187,7 @@ export function projectedRoutineItems(
   runs: RoutineRun[],
   from: number,
   to: number,
+  timeZone?: string,
 ): RoutineCalendarItem[] {
   const routineById = new Map(routines.map((routine) => [routine.id, routine]));
   const receiptCounts = new Map<string, number>();
@@ -228,9 +252,10 @@ export function projectedRoutineItems(
     }
     // a connected-app routine runs when its app sends an event: it has no place on the grid
     if (routine.schedule.type === "app_event") continue;
-    for (let day = startOfDay(from); day < to; day = addDays(day, 1)) {
+    // a day either side: on the owner's clock a run can fall on the grid's previous or next date
+    for (let day = addDays(startOfDay(from), -1); day < addDays(to, 1); day = addDays(day, 1)) {
       if (!routine.schedule.weekdays.includes(new Date(day).getDay())) continue;
-      const at = atLocalTime(day, routine.schedule.time);
+      const at = atLocalTime(day, routine.schedule.time, timeZone);
       if (at >= from && at < to && at >= routine.createdAt && !hasReceipt(routine.id, at)) {
         items.push({
           id: `next-${routine.id}-${at}`,

@@ -48,8 +48,10 @@ export function artifactPreviewHtml(content: string) {
   return trustedPreviewDocument(content);
 }
 
-export function ArtifactCard({ artifact, busy, onPreview, onDownload, onSource, onNativeAction, onOpenHere, inline, inlineNote }: {
+export function ArtifactCard({ artifact, busy, onPreview, onDownload, onSource, onNativeAction, onOpenHere, onDelete, inline, inlineNote }: {
   artifact: Artifact; busy?: boolean;
+  /** SU08: removes this saved copy (never the original in the working folder). Offered in Files. */
+  onDelete?: () => void;
   /** What Preview does. Absent when the card already shows the thing
    * (INLINE1): a card with the image, player or document in it offers no
    * Preview button at all. */
@@ -85,6 +87,7 @@ export function ArtifactCard({ artifact, busy, onPreview, onDownload, onSource, 
       <button className={button} disabled={busy || !available} onClick={onDownload}>Download</button>
       {onSource && artifact.sourceConversationAvailable && <button className={button} onClick={onSource}>Source conversation</button>}
       {onNativeAction && <><button className={button} disabled={busy || !available} onClick={() => native("open")}>Open in app</button><button className={button} disabled={busy || !available} onClick={() => native("reveal")}>Show in folder</button></>}
+      {onDelete && <button className={`${button} text-danger`} data-artifact-action="delete" disabled={busy} onClick={() => { if (window.confirm(`Delete the saved copy of ${artifact.name}? The original in the working folder is not touched.`)) onDelete(); }}>Delete</button>}
     </div>
     {inlineNote && <p className="mt-2 text-[12px] text-ink-secondary">{inlineNote}</p>}
     {artifact.kind === "other" && !inline && <p className="mt-2 text-[12px] text-ink-secondary">Preview is unavailable for this format. Download to review it.</p>}
@@ -181,6 +184,10 @@ export function Files({ bots, initialBotId = "", initialThreadId = "", initialAr
     finally { gate.current = false; setBusy(false); }
   };
   const download = (artifact: Artifact) => act(() => downloadSavedArtifact(artifact));
+  const remove = (artifact: Artifact) => act(async () => {
+    await api(`/api/artifacts/${artifact.id}`, { method: "DELETE" });
+    setNotice(`Deleted the saved copy of ${artifact.name}.`); setRevision(value => value + 1);
+  });
   // Open in app / Show in folder: busy while it runs, a plain line when it works, and the reason when it does not.
   const nativeAction = (artifact: Artifact, action: "open" | "reveal") => act(async () => {
     if (!onNativeAction) return;
@@ -233,7 +240,7 @@ export function Files({ bots, initialBotId = "", initialThreadId = "", initialAr
         <p className="min-w-0 break-words">{filterLabels.length ? t("filesWorkspace.activeFilters", { filters: filterLabels.join(" · ") }) : t("filesWorkspace.noFilters")}</p>
         {filterLabels.length > 0 && <button type="button" className={button} onClick={() => { rescopeOpened.current = false; setSavedEveryBot(true); setKind(""); setSince(""); setUntil(""); setQuery(""); setDraft(""); setPage(0); setNotice(null); }}>{t("filesWorkspace.allSavedFiles")}</button>}
       </div>
-      <details className="my-4 rounded-lg border border-hairline/50 p-3 text-[13px]"><summary className="cursor-pointer font-medium">Save an existing workspace file</summary><p className="mt-2 text-[12px] text-ink-secondary">For engines without automatic registration, enter the exact relative path. Murage verifies the file before saving a copy. Maximum 25 MiB per file. Files are never automatically removed.</p>
+      <details className="my-4 rounded-lg border border-hairline/50 p-3 text-[13px]"><summary className="cursor-pointer font-medium">Save an existing workspace file</summary><p className="mt-2 text-[12px] text-ink-secondary">For engines without automatic registration, enter the exact relative path. Murage verifies the file before saving a copy. Maximum 25 MiB per file. Files are never automatically removed; Delete on a saved file removes its saved copy.</p>
         <form className="mt-3 flex flex-col gap-2" onSubmit={event => { event.preventDefault(); void act(async () => { await api("/api/artifacts/register", { method: "POST", body: JSON.stringify({ botId, threadId: targetThread, relativePath, ...(name.trim() ? { name: name.trim() } : {}) }) }); setRelativePath(""); setName(""); setPage(0); setRevision(value => value + 1); }); }}>
           <label>Relative file path<input className={`${field} mt-1 w-full`} value={relativePath} maxLength={2048} onChange={event => setRelativePath(event.target.value)} placeholder="reports/weekly.html" /></label>
           <label>Friendly name (optional)<input className={`${field} mt-1 w-full`} value={name} maxLength={200} onChange={event => setName(event.target.value)} /></label>
@@ -244,7 +251,7 @@ export function Files({ bots, initialBotId = "", initialThreadId = "", initialAr
       {error && <p role="alert" className="my-3 text-[13px] text-danger">{error}</p>}
       {busy && <p role="status" className="my-3 text-[12px] text-ink-secondary">Checking files…</p>}
       {result && !result.items.length && !busy && <p className="py-6 text-[13px] text-ink-secondary">No saved files match these filters.</p>}
-      <div className="space-y-3">{result?.items.map(artifact => <ArtifactCard key={artifact.id} artifact={artifact} busy={busy} onPreview={() => void act(async () => setPreview(await api(`/api/artifacts/${artifact.id}/preview`) as ArtifactPreview))} onDownload={() => void download(artifact)} onSource={onSource ? () => void act(async () => { await onSource(artifact); }) : undefined} onNativeAction={onNativeAction ? nativeAction : undefined} onOpenHere={onOpenInPane ? () => onOpenInPane({ botId: artifact.botId, threadId: artifact.threadId }, artifact.relativePath, "preview") : undefined} />)}</div>
+      <div className="space-y-3">{result?.items.map(artifact => <ArtifactCard key={artifact.id} artifact={artifact} busy={busy} onPreview={() => void act(async () => setPreview(await api(`/api/artifacts/${artifact.id}/preview`) as ArtifactPreview))} onDownload={() => void download(artifact)} onSource={onSource ? () => void act(async () => { await onSource(artifact); }) : undefined} onNativeAction={onNativeAction ? nativeAction : undefined} onOpenHere={onOpenInPane ? () => onOpenInPane({ botId: artifact.botId, threadId: artifact.threadId }, artifact.relativePath, "preview") : undefined} onDelete={() => void remove(artifact)} />)}</div>
       {result && <footer className="mt-4 flex items-center justify-between gap-3"><button className={button} disabled={busy || !page} onClick={() => setPage(value => value - 1)}>Previous</button><span className="text-[12px]">Page {page + 1} · {result.total} files</span><button className={button} disabled={busy || (page + 1) * result.pageSize >= result.total} onClick={() => setPage(value => value + 1)}>Next</button></footer>}
     </section>
     </div>

@@ -107,7 +107,7 @@ export async function openBlankTerminal(platform = process.platform, run = execF
     return openWindowsTerminal(env, (file, args, options) => start(file, [...args], withHideInherit(options)), exists);
   }
   if (platform === "linux") {
-    for (const terminal of ["x-terminal-emulator", "gnome-terminal", "konsole", "xterm"]) {
+    for (const terminal of ["x-terminal-emulator", "gnome-terminal", "xdg-terminal-exec", "ptyxis", "kgx", "konsole", "xterm"]) {
       if (await launch(terminal, [], undefined, (file, args, options, callback) => run(file, [...args], withHideInherit(options), callback))) return true;
     }
   }

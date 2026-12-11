@@ -18,7 +18,13 @@ export const FLUX_REFUSAL_LINES: Partial<Record<Reason, string>> = {
   "keyNotFound": "Flux couldn't find a record for this key. Contact support@fluxrouter.ai. Your message is kept.",
   "keyAccess": "Flux couldn't link this key to an active plan. Contact support@fluxrouter.ai. Your message is kept.",
   "accessUnknown": "Flux couldn't confirm this key's access just now. Contact support@fluxrouter.ai if it keeps happening. Your message is kept.",
-  "keyRefused": "Flux didn't accept this request with this key, and didn't say why. Check the key at fluxrouter.ai/home/keys. Your message is kept.",
+  "keyRefused": "Flux turned this request down and didn't say why. Your message is kept. Send it again in a minute, or check your Flux account if it keeps happening.",
   "fluxStop": "Flux stopped this request and didn't say why. Your message is kept. You can send it again, or check your Flux account.",
   "unknownLimit": "Flux is limiting requests on this key and didn't say for how long. Your message is kept. Send it again in a minute."
 };
+/** H95 (MAIN-RULING :22563): a Cloud home's customer never made a Flux key, so a refusal that gave no reason names no key
+ *  and no Flux page there. The caller passes the home role it already knows, never a guess from the error text. */
+export const CLOUD_REFUSED_LINE = "The AI service refused this request and didn't say why. Your message is kept. Try again.";
+export function fluxRefusalLine(reason: Reason, cloudHome: boolean): string | undefined {
+  return cloudHome && reason === "keyRefused" ? CLOUD_REFUSED_LINE : FLUX_REFUSAL_LINES[reason];
+}

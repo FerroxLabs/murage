@@ -143,9 +143,9 @@ describe("Bot settings > Voice & alerts > Calls (BOT-CALLS-UNREACHABLE)", () => 
     expect(BOT_CALL_WORDS.canCallMeHelp("Scout")).toBe("Scout rings you for the things you choose below. Everything else stays a message.");
     expect(BOT_CALL_WORDS.tierBHelp).toBe("Starts as a message. Rings once if you haven't seen it in 10 minutes, never during quiet hours, busy time or another call.");
     expect(BOT_CALL_WORDS.botCaps).toBe("Up to 2 calls an hour and 6 a day from this bot.");
-    expect(BOT_CALL_WORDS.needsVoice).toBe("Calls need a voice. Connect Flux or add a voice provider in Settings > Models.");
-    const panel = read("../components/SettingsPanel.tsx");
-    const voice = panel.slice(panel.indexOf('<SettingsSection id="voice"'), panel.indexOf('<SettingsSection id="routines"'));
+    // SWEEP-1210 SE30: Settings > Models has nothing about voice; the line names the real page and this bot's Voice section.
+    expect(BOT_CALL_WORDS.needsVoice).toBe("Calls need a voice. Connect Flux in Settings > Models & engines, or add a voice key in this bot's Voice settings.");
+    const voice = read("../components/bot-pages/BotVoicePage.tsx");
     expect(voice).toContain("{desktop === true && <BotCallsSettings");
     const settings = read("../components/BotCallsSettings.tsx");
     expect(settings).toContain("void put(switchBody(!on, view?.rules))");
@@ -173,5 +173,22 @@ describe("an answered call keeps its session (Astra p5 r1 item 5)", () => {
     expect(session).toContain("/api/calls/sessions/${callId}/ticket");
     expect(session).toContain("/api/calls/sessions/${callId}/live?ticket=");
     expect(session).toContain("/api/calls/sessions/${s.callId}/end");
+  });
+});
+
+// SWEEP-1210 SE30: "Calls need a voice" sent the owner to Settings > Models, which has nothing about voice. Every pack
+// names its own Models & engines page (where Flux connects) and this bot's own Voice section (where a voice key goes).
+describe("SE30 the no-voice line names places that exist", () => {
+  const pack = (code: string) => JSON.parse(read(`../locales/${code}.json`)) as Record<string, string>;
+  it.each(["en", "de", "es", "fr", "hi", "ja", "pt-br", "zh"])("%s", code => {
+    const words = pack(code);
+    const line = code === "en" ? BOT_CALL_WORDS.needsVoice : words["calls.botSettings.needsVoice"];
+    expect(line).toBe(words["calls.botSettings.needsVoice"]);
+    expect(line).toContain(words["settings.page.models"]);
+    expect(line).not.toMatch(/Settings > Models\.|Einstellungen > Modelle einen|Ajustes > Modelos\.|Réglages > Modèles\.|सेटिंग > मॉडल में|「設定 > モデル」|Configurações > Modelos\.|“设置 > 模型”/);
+  });
+  it("en names this bot's Voice section, the one that renders the Calls switch", () => {
+    expect(BOT_CALL_WORDS.needsVoice).toContain(`this bot's ${pack("en")["settings.section.voice"]} settings`);
+    expect(read("../components/bot-pages/BotVoicePage.tsx")).toMatch(/<SettingsSection id="voice"[\s\S]*<BotCallsSettings/);
   });
 });

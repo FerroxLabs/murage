@@ -8,7 +8,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as atomic from "../atomic.ts";
 import * as checkpoint from "../sqlite-file-checkpoint.ts";
 import * as threads from "node:worker_threads";
-import { DatabaseSync } from "../sqlite-open.ts";
+import { DatabaseSync } from "../testing/sqlite-metered.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 import * as boot from "./boot-id.ts";
 import * as winAcl from "../win-acl.ts";
@@ -263,7 +263,7 @@ it("rows keep insertion order, not key order, and a ledger beyond the page bound
   const reopened = new DurableDelivery(f.options);
   expect(reopened.snapshotRecords().map(r => r.deliveryId)).toEqual(["z-9", "m-5", "a-1"]);
   expect(reopened.pendingRunIds()).toEqual([]); reopened.stop();
-  const big = setup("big.json"), records = Array.from({ length: 210 }, (_, i) => ({ deliveryId: `held-${String(210 - i).padStart(3, "0")}`, prompt: "p", response: "r", occurredAt: 1, attempts: 1, state: "uncertain" }));
+  const big = setup("big.json"), records = Array.from({ length: 210 }, (_, i) => ({ deliveryId: `held-${String(210 - i).padStart(3, "0")}`, prompt: "p", response: "r", occurredAt: big.options.now(), attempts: 1, state: "uncertain" }));
   putState(big.options.file, { version: 1, bindingKey: "binding", recipient: "owner", tombstones: [], records });
   const whole = new DurableDelivery(big.options);
   expect(whole.snapshotRecords().map(r => r.deliveryId)).toEqual(records.map(r => r.deliveryId)); expect(whole.status().uncertain).toBe(210); whole.stop();

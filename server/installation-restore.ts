@@ -2,7 +2,7 @@ import { removeMessageSearchFiles } from "./settle-copy.ts";
 import { mergeDestinationMemoryDeletions } from "./memory/restore.ts";
 import { mergeDestinationHighLevelMarks } from "./highlevel/thread-marks-restore.ts";
 import { detachRestoredLedgerAccounts, mergeDestinationConnectedLedger } from "./connected-app-journal.ts";
-import { DatabaseSync } from "./sqlite-open.ts";
+import { type DatabaseSync, openSqlite } from "./sqlite-open.ts";
 import { randomUUID } from "node:crypto";
 import { writeFileSync } from "./counted-fs.ts";
 import { closeSync, fsyncSync, linkSync, lstatSync, openSync, readFileSync, renameSync, rmSync, unlinkSync } from "node:fs";
@@ -165,7 +165,7 @@ function dropUndoNotice(previous: string, journal: Journal): void {
     if (!journal.hadOriginal || !isOriginal(previous, journal)) return;
     const path = join(previous, "messages.db"), st = entry(path);
     if (!st?.isFile() || st.isSymbolicLink()) return;
-    db = new DatabaseSync(path, {timeout:1000});
+    db = openSqlite(path, {timeout:1000});
     db.exec("DROP TABLE IF EXISTS restore_boot_wait");
   } catch (cause) {throw new InstallationSnapshotError("RESTORE_ROLLBACK_FAILED", {path: "messages.db", cause});}
   finally {db?.close();}

@@ -2,7 +2,7 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { mkdirSync } from "node:fs";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database, transaction } from "../database.ts";
 import { stopWalMaintenance } from "../wal-maintenance.ts";
@@ -16,7 +16,8 @@ import { captureBotDeletion, captureThreadDeletion } from "./capture.ts";
 import { learningDeletionEpoch } from "./deny.ts";
 import { createRevocationJob, forgetJob, runRevocationJobsNow, stopMemoryRevocation } from "./memory-revocation.ts";
 import { LineageAllowance } from "./lineage-allowance.ts";
-import { continuationMemoryRevoked, resetSessionHolds } from "./disclosures.ts";
+import { bindMemoryDisclosureSession, continuationMemoryRevoked, deliverMemoryDisclosure, prepareMemoryDisclosure, resetSessionHolds } from "./disclosures.ts";
+import { seedSessionChecksSlice } from "./session-proof.ts";
 import { authorityParts, authorityStamp } from "./authority-epoch.ts";
 import { startLiveSession, storeLiveAnchor } from "./testing/live-session-fixture.ts";
 import { WritetimeFixture } from "./testing/writetime-fixture.ts";
@@ -26,7 +27,7 @@ import { sessionKeyOf } from "./session-incarnation.ts";
 beforeEach(async () => {
   closeDatabase(); await stopWalMaintenance(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true });
 });
-afterEach(() => stopMemoryRevocation());
+afterEach(() => { stopMemoryRevocation(); vi.useRealTimers(); vi.restoreAllMocks(); });
 const empty = { search: async () => ({ hits: [], vectorRows: 0 }) };
 function world() {
   const roster: MemoryRoster = { bots: ["a", "b", "c", "gone"].map(id => ({ id, threadId: `t-${id}`, section: "team" })), groups: [] };
@@ -98,9 +99,12 @@ it("a peer receipt citing a deleted notebook refuses before cleanup, without rev
   expect(bundle.recordVersions.map(r => r.id)).toContain("shared-record");
   const receipt = new MemoryDispatchReceipt(bundle, access, "claude");
   transaction(db => captureBotDeletion(db, "gone"));
-  // MAIN RULING 2026-11-17T19:46Z Q3 (recall-adm DECISIONS A2): deleting the notebook's scope moved the authority epoch. The old handle
-  // refuses; the unrelated reader keeps its access by revalidating, and the receipt citing the deleted notebook still refuses.
-  expect(() => assertMemoryAccess(access)).toThrow("MEMORY_CONTEXT_REVOKED");
+  // MAIN RULING 2026-11-17T19:46Z Q3 (recall-adm DECISIONS A2): deleting the notebook's scope moved the authority epoch; the unrelated
+  // reader keeps its access by revalidating, and the receipt citing the deleted notebook still refuses. MAIN-RULING n4:12371 (option B,
+  // 86fd66da14) narrows the old handle for an owner-audience access (every world() access here): the epoch move alone no longer ends it,
+  // and the deleted notebook is refused on it at once by scope.
+  expect(() => assertMemoryAccess(access)).not.toThrow();
+  expect(() => assertMemoryAccess(access, scope)).toThrow("MEMORY_SCOPE_DENIED");
   const renewed = revalidateMemoryAccess(access);
   expect(() => assertMemoryAccess(renewed)).not.toThrow();
   expect(renewed.scopeIds).not.toContain(scope);
@@ -108,7 +112,20 @@ it("a peer receipt citing a deleted notebook refuses before cleanup, without rev
   expect(() => receipt.accepted()).toThrow();
 });
 
-it.each([false, true])("S6.rePreparing: three unrelated resumed sessions over 1,024 receipts accept across bot deletion and cleanup (roster removal: %s)", async (removeRoster) => {
+// One reader's session per case is warmed past COLD_CHECK_ROWS (1,201 receipts) and the other two resume short sessions. Each reader takes
+// the long session once per roster mode, beside the two others held; three short held receipts alone are the S6 test above.
+// L06 (MAIN-RULING :19652): 1,200 history receipts through four live proofs each cost about 10 ms apiece, flat (17-27 s a case alone,
+// past 45 s in a full chunk). The long session's history is written as session-proof-fixture.ts receipts() writes it: a real bundle and
+// the real disclosure writers, with the reader checkpoint advanced by the production seeder after each page (400 rows, under the cold
+// bound). Its first receipt, the short sessions and every held receipt below still take the whole dispatch path.
+// The wall clock is held still too (Date only; timers stay real): a warm resume is checked cheaply only while its proof is under 60 s old
+// (session-proof.ts), so on a loaded runner the warm-up itself aged the long session's proof out and its held receipts read revoked.
+// performance.now() costs a fixed 10 us a read for the same reason: a receipt's lineage check has a 100 ms budget (TOOL_LINEAGE_MS) and
+// fails closed past it, which a CPU slowed fourfold reached once in 54 cases (orphan-probe-1024.test.ts holds its clock the same way).
+it.each([false, true].flatMap(removeRoster => ["a", "b", "c"].map(long => [removeRoster, long] as const)))("S6.rePreparing: three unrelated resumed sessions, one over 1,024 receipts, accept across bot deletion and cleanup (roster removal: %s, long: %s)", async (removeRoster, long) => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  let clockReads = 0;
+  { let virtual = performance.now(); vi.spyOn(performance, "now").mockImplementation(() => (clockReads++, virtual += 0.01)); }
   const w = world(), db = database(), fixture = new WritetimeFixture(db);
   const gone = ensureScope("bot", "gone");
   // Exercise real cleanup writes, not just deletion of an empty notebook.
@@ -121,13 +138,21 @@ it.each([false, true])("S6.rePreparing: three unrelated resumed sessions over 1,
     const session = `warm-${id}`;
     const confirmation = startLiveSession(access, "claude", session);
     // Warm incrementally as normal turns do: no single check exceeds the cold bound.
-    for (let page = 0; page < 3; page++) {
-      for (let n = 0; n < 400; n++) {
+    for (let page = 0; page < (id === long ? 3 : 1); page++) {
+      for (let n = 0; n < (id === long ? 400 : 4); n++) {
+        if (id === long && (page || n)) {
+          const bundle = await buildMemoryBundle("held", access, empty, { allowance: LineageAllowance.tool() });
+          prepareMemoryDisclosure(bundle, access, "claude");
+          bindMemoryDisclosureSession(bundle.bundleId, session);
+          deliverMemoryDisclosure(bundle.bundleId, access);
+          continue;
+        }
         const receipt = new MemoryDispatchReceipt(await buildMemoryBundle("held", access, empty, { allowance: LineageAllowance.tool() }), access, "claude");
         if (page || n) receipt.resumes(session);
         receipt.sessionStarted(session, page === 0 && n === 0, confirmation);
         receipt.accepted();
       }
+      if (id === long) for (let n = 0; n < 4; n++) seedSessionChecksSlice(access);
       expect(continuationMemoryRevoked(LineageAllowance.tool(), access.threadId, "claude", session, access)).toBe(false);
     }
     const receipt = new MemoryDispatchReceipt(await buildMemoryBundle("held", access, empty, { allowance: LineageAllowance.tool() }), access, "claude");
@@ -136,6 +161,10 @@ it.each([false, true])("S6.rePreparing: three unrelated resumed sessions over 1,
     expect(() => receipt.assertCurrent()).not.toThrow();
     held.push(receipt);
   }
+  // L06 witness (Astra rv-5c0896e1e6): the work of one case's warm-up, counted as lineage clock reads (every lineage section reads the
+  // clock above twice), not its wall time. Deterministic per build: 523,279 when all 1,200 history receipts take four live proofs each
+  // (base 86ed1c00b7, 17-26 s alone, past 45 s in a full chunk), 284,133 with the history written by the real writers and the seeder.
+  expect(clockReads).toBeLessThan(400_000);
   expect(authorityParts()!.hard).toBe(hard);
   if (removeRoster) {
     const next = { ...w.roster, bots: w.roster.bots.filter(bot => bot.id !== "gone") };
@@ -155,10 +184,11 @@ it.each([false, true])("S6.rePreparing: three unrelated resumed sessions over 1,
   }
   // Losing a proof still fails closed at the cold bound; the regression must use warm holds.
   // MAIN 07:44Z Q7 (a), R7-7 precedent: lose the durable proof for the key too, so the 1,201-receipt session is cold for real.
+  expect(Number(db.prepare("SELECT count(*) AS n FROM memory_disclosures WHERE thread_id=? AND native_session=?").get(`t-${long}`, `warm-${long}`)!.n)).toBeGreaterThan(1024);
   resetSessionHolds();
-  deleteSessionChecks(database(), sessionKeyOf("t-a", "claude", "warm-a"));
+  deleteSessionChecks(database(), sessionKeyOf(`t-${long}`, "claude", `warm-${long}`));
   const why: { reason?: string } = {};
-  expect(continuationMemoryRevoked(LineageAllowance.tool(), "t-a", "claude", "warm-a", held[0].access, why)).toBe(true);
+  expect(continuationMemoryRevoked(LineageAllowance.tool(), `t-${long}`, "claude", `warm-${long}`, held[readers.findIndex(r => r.id === long)].access, why)).toBe(true);
   expect(why.reason).toBe("lineage-warming");
 });
 

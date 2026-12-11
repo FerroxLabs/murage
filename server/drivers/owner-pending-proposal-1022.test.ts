@@ -265,8 +265,7 @@ it("USERBUG-SEALED-G8 scope guard: only a route that answers a bundled tool take
   const { ownerToolExchangeRoute = () => false } = await import("../consuming-turn-response.ts") as { ownerToolExchangeRoute?: (method: string, path: string) => boolean };
   // proxy control or publication, never a tool's answer (SITES.md): GROK-HOLD Q-G3 on whether any of them should take the rule
   const control = ["POST /api/internal/computer-activity", "GET /api/internal/computer-control", "POST /api/internal/computer-control",
-    "DELETE /api/internal/computer-control", "GET /api/internal/headless-browser", "POST /api/internal/headless-browser",
-    "DELETE /api/internal/headless-browser", "POST /api/internal/tool-result", "POST /api/internal/mcp-catalog/00000000-0000-4000-8000-000000000000",
+    "DELETE /api/internal/computer-control", "POST /api/internal/tool-result", "POST /api/internal/mcp-catalog/00000000-0000-4000-8000-000000000000",
     "POST /api/internal/mcp-remote/fixture/wipe-metadata", "POST /api/internal/box/v1/boxes/box/resume", "GET /api/internal/box/v1/boxes/box"];
   const routes = [...INTERNAL_HTTP_ROUTES.map(route => `${route.method} ${route.path}`),
     ...PROJECT_ROUTE_NAMES.map(name => `POST /api/internal/project/${name}`), ...EMAIL_ROUTE_NAMES.map(name => `POST /api/internal/email/${name}`),

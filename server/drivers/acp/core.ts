@@ -1,9 +1,11 @@
+import { clearCompaction, markCompacted, pendingCompaction } from "../compaction-marks.ts";
 import { coverage, requestUsage, tokenCount, type CacheUsage } from "../../../shared/prompt-cache-usage.ts";
 import { transaction } from "../../database.ts";
 import { recordActivity, folderTrustKeyDigest, type FolderTrustActivityDestination, type FolderTrustActivityKind, type FolderTrustActivityReason } from "../../folder-trust-activity.ts";
-import { automaticFolderChoice, automaticRejectReason, explicitFolderConsent, liveFolderTrustAuthority, rejectFolderConfiguration } from "./fuigo-trust-reply.ts";
+import { automaticFolderChoice, automaticRejectReason, commandsFollowLevel, ownerUnpickedAsk, explicitFolderConsent, folderTrustOwnerNow, liveFolderTrustAuthority, rejectFolderConfiguration } from "./fuigo-trust-reply.ts";
 import { askExecWipe, deliverWipeGuardTerminal, wipeGuardTurnEnvironment } from '../murage-exec-wipe.ts';
 import { guardEngineRelease } from '../../decision/provider-release.ts';
+import { trustCaptureExit, trustCaptureNotice, trustCaptureOn, trustCaptureProcess, trustCaptureSeed } from '../../decision/trust-capture.ts';
 import { noLimitsPowerRetry, SEATBELT_LAUNCH_ATTEMPTS, takeNoLimitsPowerFallbackNotice } from "../../host-power.ts";
 import { deliverNative, type NativeAskSlot } from '../native-ask.ts';
 import { recordPostureAck } from '../posture-tap.ts';
@@ -23,7 +25,8 @@ import { registerBusyloopPayloadSite, fluxRouteFor, registerBusyloopRequestSite 
 import { acpRefusal, refusalResetAt } from "../flux-busyloop-readers.ts";
 import { isTerminal, type Decision } from "../../../shared/flux-busyloop.ts";
 import { assertNativeIngressAdmission } from "../engine-input.ts";
-import { CliMountRelay, mountedTurn, assertRelayAvailable, prepareCliMounts, relayHoldReleased } from "../cli-mount-relay.ts";
+import { CliMountRelay, mountedTurn, prepareCliMounts, relayHeld, relayHoldReleased } from "../cli-mount-relay.ts";
+import { chatMcpChildEnv } from "../chat-mcp-client.ts";
 import { freshMcpMountAdmission, assertConsumingMountAdmission } from "../mcp-mounts.ts";
 import { refuseEngineOwnTurn } from "../../consuming-turn-response.ts";
 import { LEDGER_REFUSAL_LINE } from "../../ledger-refusal.ts";
@@ -34,6 +37,8 @@ import { openAcpSession } from "./open-session.ts";
 import { acpTurnSteering } from "./steer.ts";
 import type { AcpLaunchMcpServer } from "./copilot-mcp-config.ts";
 import { offeredModels } from "./config-options.ts";
+import { applySessionEffort, EFFORT_HALT, type EffortBound, type EffortMiss, type EffortTouch, type EffortTouchStore } from "./session-effort.ts";
+import { Replacement, promptWriteResult } from "./replacement.ts";
 import { startupCatalogPath, readStartupModelCatalog, writeStartupModelCatalog } from "../../startup-model-catalog.ts";
 import { SessionModelControls, type AcpModelSelection } from "./session-model-controls.ts";
 import { markBudgetReached } from "../../voice/voice-routes.ts";
@@ -45,17 +50,23 @@ import { FuigoResumeTurn, FuigoPolicyError, FUIGO_SESSION_POLICY_CONFLICT_LINE }
 import { fluxDestination, fluxDestinationUnknownRefusal, FLUX_DESTINATION_ALIAS_REFUSAL, FLUX_DESTINATION_UNKNOWN_REFUSAL } from "../../flux-destination.ts";
 import type { DestinationContext, DestinationAnswer } from "../../opencode-destination.ts";
 class DestinationRefusal extends Error {}
+/** C02 (MAIN-RULING :20808): the folder-trust authority moved between a turn's setup and its engine start. No engine
+ *  exists yet, so the send sets the turn up once more by itself (sendTurnCaptured) instead of asking the owner to resend. */
+export class FolderSettingsChangedBeforeStart extends Error {
+  readonly code = "folder_settings_changed";
+  constructor() { super("Folder settings changed. Send your message again."); }
+}
 import { cliSig, engineLaunchFile, knownCliVersion, noteVersionProbe, rememberCliVersion, versionProbeAllowed } from "../isolation-cache.ts";
 import { classifyFluxRefusal as classifyCloudFluxRefusal, classifyFluxRefusalFromRpcError, reportFluxRefusal } from "../../cloud-home/flux-credit-refusal.ts";
 import { cloudEngineHome, cloudTurnBot, cloudTurnEnvironment } from "../../cloud-home/turn-process.ts";
 import { cloudEngineSignedInSomewhere } from "../../cloud-home/signin-status.ts";
-import { renderDriverReplay } from "../../turn-context.ts";
+import { ENGINE_COMPACTED_RECOVERY, renderDriverReplay } from "../../turn-context.ts";
 import { refusalHttpStatus, fluxHourlyResetsAt, fluxRefusalCode, fluxRefusalFields, fluxRefusalFieldsKeeping, fluxRefusalFinal, type FluxRefusalCode } from "../../flux-refusal.ts";
 import { anyMountHoldsStandIn, anyMountIncomplete, clearMountsIncomplete, connectorMountRefOfEnv } from "../turn-credentials.ts";
 import { acpMcpGateLine, acpMcpGateWorthLogging, acpMcpServerDetail, type AcpMcpGateFacts, type AcpMcpServerDetail } from "../mcp-readiness.ts";
-import { McpBackoff, MCP_REQUIRED_WAIT_MS, mcpBoundStartingWaitMs, mcpReconnectWaitMs, mcpRecoveryMs, toolsMayBeLoadingNotice, toolsUnavailableNotice, unavailableLabels } from "../mcp-readiness.ts";
+import { MCP_REQUIRED_WAIT_MS, mcpBoundStartingWaitMs, mcpReconnectWaitMs, mcpRecoveryMs, toolsMayBeLoadingNotice, toolsUnavailableNotice, unavailableLabels } from "../mcp-readiness.ts";
 import { boundedEnvMs } from "../env-ms.ts";
-import { FUIGO_TOOL_SURFACE, NEUTRAL_TOOL_SURFACE, renderMurageTurn } from "../../murage-tool-surface.ts";
+import { FUIGO_TOOL_SURFACE, NEUTRAL_TOOL_SURFACE, recallLine, renderMurageTurn } from "../../murage-tool-surface.ts";
 // Generic ACP (Agent Client Protocol) driver core — one JSON-RPC-2.0-over-
 // stdio session runtime that every ACP CLI harness (Grok Build, Gemini CLI,
 // …) rides. Modeled on t3code's AcpSessionRuntime + per-agent AcpSupport
@@ -109,7 +120,8 @@ import { acpPhoneAskLine } from "../phone-tool-schemas.ts";
 import { boundedToolInput, commandText } from "../../approval-text.ts";
 import { extractMcpImages } from "../../mcp-tool-images.ts";
 import { managedDeskQualifies } from "../../managed-workspace-trust.ts";
-import { fuigoHomeFromEnv, canonicalFolder, folderHasGit, folderTrustAncestorDeclinesFor, folderTrustDeclinesFor, folderTrustKindNames, folderTrustRejectFor, isUnrecordableTrustRoot, pathStartsWith, scanFolderTrustSources } from "../../folder-trust.ts";
+import { fuigoHomeFromEnv, canonicalFolder, folderHasGit, folderTrustKindNames, isUnrecordableTrustRoot, scanFolderTrustSources } from "../../folder-trust.ts";
+import { answerFromTrustFs } from "../../trust-fs.ts";
 import { isolatedFuigoConfigurationHome, cloudRenderFuigoSeed, cloudUnroutedFuigoHome, seedFuigoHome } from "../../folder-trust-seed.ts";
 import { fillFolderLineForEngine } from "../../capabilities-primer.ts";
 import { createHash, randomUUID } from "node:crypto";
@@ -222,7 +234,7 @@ export function acpErrorDiagnostic(base:{eventId:string;turnId:string},processGe
     rpcId:facts.rpcId,method:facts.method,rpcCode:facts.rpcCode,httpStatus:facts.httpStatus,terminalKind:facts.terminalKind,observedKind:failureKind(candidate.fuigoObservedKind)});
 }
 import { classifyProviderError, isFluxRouterRejection, ENGINE_ERROR_KIND_PREFIX, ERROR_MESSAGE_MAX } from "../../../shared/provider-error.ts";
-import { redactSecretsInText, redactEngineDiagnosticCredentials } from "../../redact.ts";
+import { redactSecretsInText, redactEngineDiagnosticCredentials, redactToolErrorText } from "../../redact.ts";
 import { withProviderSaid } from "../../provider-said.ts";
 
 import { toolFilePaths } from "../../own-workspace-approval.ts";
@@ -234,6 +246,10 @@ import { shellDialectOf } from "../../shell/pwsh.ts";
  * into the computer MCP server, which reaches the engine as an MCP tool. */
 const ACP_BUILTIN_KINDS = new Set(["read", "edit", "delete", "move", "search", "execute", "think", "fetch", "switch_mode"]);
 const COMPUTER_TOOL = /^(?:mcp__)?computer(?:__|$)/;
+/** DESIGN-JOURNEY-1024 W1 (MAIN R1 names): optional route mounts. Their readiness never refuses an ACP reply (contract 2397 side B). */
+// ASTRA d961956a02 (late High): only names a user mount can never take (RESERVED_MOUNTS, shared/mount-identity.ts) are optional, so a
+// name here is always the turn's own built-in. ACP mounts no "murage-browser"; a mount of that name is a user's and gates like any other.
+const OPTIONAL_ROUTE_MOUNTS: ReadonlySet<string> = new Set(["browser", "computer"]);
 
 /** Whether an ACP permission ask is the host computer's own control tool.
  * With the host computer attached, only these keep the local-computer
@@ -302,6 +318,8 @@ export interface AcpOutsideCall {
   paths?: string[];
   /** 1.0.19 A3: the call's toolCallId, so its mark and its ask carry the same key */
   callKey?: string;
+  /** askcardpay3: the same toolCallId, the engine call id the exemption is keyed by */
+  callId?: string;
 }
 /** The server's ACP lane hooks (index.ts wires them, as setClaudeLaneHooks for Claude). `judge` reads one call and marks
  *  the running turn when it is outside (`register`: an update that changed the call, or one with no start, so the server
@@ -336,7 +354,7 @@ export function acpOutsideCall(fields: { title?: unknown; rawInput?: unknown; ki
   return {
     origin: "engine",
     ...(paths.length ? { paths } : {}),
-    ...(callKey ? { callKey } : {}),
+    ...(callKey ? { callKey, callId: callKey } : {}),
     ...(title ? { title } : {}),
     ...(typeof inner === "string" && inner.trim() ? { wrapped: true } : {}),
     ...(fields.rawInput !== undefined ? { input: fields.rawInput } : {}),
@@ -359,13 +377,31 @@ const ACP_NON_TOOL_NOTIFICATIONS: ReadonlySet<string> = new Set([
  *  on a real frame, 2026-11-09: method `_fuigo/mcp/servers_updated`, params keys `mcpServers` only). It is config, not a tool. It is
  *  exempt ONLY while its params are exactly `{ mcpServers: [] }`; any other key or value (a `sessionUpdate`, `toolCallId`, `content`,
  *  `rawInput`, `kind`, `_meta`, a non-empty list) marks as every unknown vendor notification does. */
-export const ACP_CONFIG_NOTIFICATIONS: ReadonlySet<string> = new Set(["_fuigo/mcp/servers_updated", "_fuigo/mcp/server_status", "_fuigo/sessions/changed"]);
+export const ACP_CONFIG_NOTIFICATIONS: ReadonlySet<string> = new Set(["_fuigo/mcp/servers_updated", "_fuigo/mcp/server_status", "_fuigo/sessions/changed", "_fuigo/session/prompt_complete"]);
 /** NL-WIN-1018 D3b: `_fuigo/mcp/server_status` (real frame, fuigo 1.0.40: keys name, reason, sessionId, source, status, tools) is Fuigo
  *  reporting the connection of an MCP server MURAGE MOUNTED. Exempt only when every one of these holds, else it marks as before:
  *  name is a server this turn mounted; status is a closed non-failure value; reason is absent, null or a lower-case code word (prose
  *  has spaces and marks); source is a lower-case code word; sessionId is a short plain string; tools is at most 256 entries, each a
  *  plain tool name or an object with a plain `name` (the mounted server's own listing, Murage's own); no other key. */
 const MCP_STATUS_VALUES: ReadonlySet<string> = new Set(["connecting", "connected", "starting", "ready"]);
+/** q1024-fuigooutside: Fuigo 1.0.49 stamps its own bookkeeping `_meta` on every frame (real frames: `{ promptId: null, originPromptId: null }`,
+ *  plus `eventId` and `agentTimestampMs` on the session rail, `totalTokens` on chunks). These are ids, counts and times the engine
+ *  generates, never text: a `_meta` holding only these keys with these value types is the engine's own envelope. Any other key
+ *  (`fuigo/tool`, a string where a number belongs, an id that is not a plain id) is not, and the frame is judged as before. */
+const ENGINE_META_ID_KEYS: ReadonlySet<string> = new Set(["promptId", "originPromptId"]);
+const ENGINE_META_NUMBER_KEYS: ReadonlySet<string> = new Set(["agentTimestampMs", "totalTokens"]);
+export function engineMetaIsPlain(meta: unknown): boolean {
+  if (meta === undefined) return true;
+  if (!meta || typeof meta !== "object" || Array.isArray(meta)) return false;
+  for (const [key, value] of Object.entries(meta as Record<string, unknown>)) {
+    if (key === "isReplay") { if (typeof value !== "boolean") return false; continue; }
+    if (ENGINE_META_ID_KEYS.has(key)) { if (!(value === null || (typeof value === "string" && PLAIN_ID.test(value)))) return false; continue; }
+    if (key === "eventId") { if (!(typeof value === "string" && PLAIN_ID.test(value))) return false; continue; }
+    if (ENGINE_META_NUMBER_KEYS.has(key)) { if (!(typeof value === "number" && Number.isFinite(value))) return false; continue; }
+    return false;
+  }
+  return true;
+}
 /** D3e: the pinned enums (fuigo 1.0.40 real frame: status ready, reason initialized, source local). Any other value marks. */
 const MCP_REASON_VALUES: ReadonlySet<string> = new Set(["initialized"]);
 const MCP_SOURCE_VALUES: ReadonlySet<string> = new Set(["local"]);
@@ -374,7 +410,8 @@ const MCP_PLAIN_NAME = /^[A-Za-z0-9_.:-]{1,64}$/;
 const MCP_STATUS_KEYS: ReadonlySet<string> = new Set(["name", "reason", "sessionId", "source", "status", "tools"]);
 /** The first condition a server_status frame fails, as a fixed enum word, or null when it is lifecycle metadata. */
 export function mcpServerStatusReject(params: Record<string, unknown>, mounted: ReadonlySet<string>, ownSessionId: string | null | undefined): string | null {
-  if (!Object.keys(params).every((key) => MCP_STATUS_KEYS.has(key))) return "keys";
+  if (!Object.keys(params).every((key) => MCP_STATUS_KEYS.has(key) || key === "_meta")) return "keys";
+  if (!engineMetaIsPlain(params._meta)) return "meta";
   const { name, reason, sessionId, source, status, tools } = params;
   // name: a string under 128 characters with no control character; nothing from the frame is copied into model context
   if (!(typeof name === "string" && name.length > 0 && name.length < 128 && !/[\u0000-\u001f\u007f-\u009f]/.test(name))) return "name";
@@ -409,7 +446,7 @@ export function mcpServerStatusWhy(params: unknown, mounted: readonly string[], 
   const tools = p.tools;
   const kinds = Array.isArray(tools) ? [...new Set(tools.map((tool) => (typeof tool === "string" ? "str" : tool && typeof tool === "object" ? "obj" : "x")))].join("+") : "";
   const toolNames = Array.isArray(tools) ? tools.filter((tool) => { const n = typeof tool === "string" ? tool : (tool as { name?: unknown } | null)?.name; return typeof n === "string" && MCP_PLAIN_NAME.test(n); }).length : 0;
-  const extra = Object.keys(p).filter((key) => !MCP_STATUS_KEYS.has(key) && /^[A-Za-z_]{1,32}$/.test(key)).sort().join(",") || "none";
+  const extra = Object.keys(p).filter((key) => !MCP_STATUS_KEYS.has(key) && key !== "_meta" && /^[A-Za-z_]{1,32}$/.test(key)).sort().join(",") || "none";
   return `nameMounted=${typeof p.name === "string" && mounted.includes(p.name) ? 1 : 0} namePlain=${typeof p.name === "string" && MCP_PLAIN_NAME.test(p.name) ? 1 : 0} status=${word(p.status)} reason=${word(p.reason)} source=${word(p.source)} sessionIdPlain=${typeof p.sessionId === "string" && /^[A-Za-z0-9_.:-]{1,128}$/.test(p.sessionId) ? 1 : 0} tools=${Array.isArray(tools) ? `${tools.length}/${toolNames}plain/${kinds || "empty"}` : word(tools)} reject=${mcpServerStatusReject(p, new Set(mounted), ownSessionId)} extraKeys=${extra} toolKeys=${[...new Set(Array.isArray(tools) ? tools.flatMap((tool) => (tool && typeof tool === "object" && !Array.isArray(tool) ? Object.keys(tool) : [])) : [])].filter((key) => /^[A-Za-z_]{1,32}$/.test(key)).sort().slice(0, 16).join(",") || "none"}`;
 }
 /** NL-WIN-1018 D3c (MurageMain ruling): `_fuigo/sessions/changed` (keys removed, upserted) is exempt only when no entry carries text another
@@ -474,9 +511,8 @@ function sessionEntryIsPlain(fields: Record<string, unknown>, ownSessionId: stri
 function sessionsChangedIsConfig(params: Record<string, unknown>, ownSessionId: string | null | undefined, ownCwd?: string | null): boolean {
   const keys = Object.keys(params);
   if (keys.length === 0 || !keys.every((key) => key === "upserted" || key === "removed" || key === "_meta")) return false;
-  // _meta: nothing but a boolean isReplay
-  const meta = params._meta;
-  if (meta !== undefined && !(meta && typeof meta === "object" && !Array.isArray(meta) && Object.keys(meta).every((k) => k === "isReplay" && typeof (meta as { isReplay?: unknown }).isReplay === "boolean"))) return false;
+  // _meta: the engine's own bookkeeping only (engineMetaIsPlain)
+  if (!engineMetaIsPlain(params._meta)) return false;
   for (const key of keys.filter((k) => k !== "_meta")) {
     const list = params[key];
     if (!Array.isArray(list)) return false;
@@ -495,14 +531,11 @@ function sessionsChangedIsConfig(params: Record<string, unknown>, ownSessionId: 
  *  error, status), a subagent id, another session, a sessionUpdate naming a result, output, response or error, or any key outside this set mark. */
 const REQUEST_SIDE_KEYS: ReadonlySet<string> = new Set(["sessionUpdate", "tool_call_id", "tool_index", "name", "kind", "arguments_delta", "arguments", "delta", "index"]);
 const REQUEST_SIDE_UPDATES: ReadonlySet<string> = new Set(["tool_call", "tool_call_delta", "tool_call_delta_chunk", "tool_call_arguments_delta", "arguments_delta"]);
-/** The envelope of a helper-rail frame: sessionId, update and a `_meta` holding nothing but a boolean isReplay. */
+/** The envelope of a helper-rail frame: sessionId, update and a `_meta` holding only the engine's own bookkeeping (engineMetaIsPlain). */
 function helperEnvelopeIsPlain(envelope: unknown): boolean {
   if (!envelope || typeof envelope !== "object" || Array.isArray(envelope)) return false;
-  const e = envelope as { _meta?: unknown };
   if (!Object.keys(envelope).every((key) => key === "sessionId" || key === "update" || key === "_meta")) return false;
-  if (e._meta === undefined) return true;
-  const meta = e._meta;
-  return !!meta && typeof meta === "object" && !Array.isArray(meta) && Object.keys(meta).every((key) => key === "isReplay" && typeof (meta as { isReplay?: unknown }).isReplay === "boolean");
+  return engineMetaIsPlain((envelope as { _meta?: unknown })._meta);
 }
 export function helperRailRequestFrame(sid: unknown, update: unknown, envelope: unknown, ownSessionId: string | null | undefined): boolean {
   if (typeof sid !== "string" || !ownSessionId || sid !== ownSessionId) return false;
@@ -518,7 +551,8 @@ export function helperRailRequestFrame(sid: unknown, update: unknown, envelope: 
   // carries arguments_delta and tool_index (tool_call_id optional). Any other combination marks.
   if (u.sessionUpdate === "tool_call_delta_chunk") {
     const have = Object.keys(u).sort().join(",");
-    const start = have === "name,sessionUpdate,tool_call_id,tool_index";
+    // q1024-fuigooutside: fuigo 1.0.49's start frame also carries an empty first argument fragment (only "" passes; D3h keeps a start with text marking)
+    const start = have === "name,sessionUpdate,tool_call_id,tool_index" || (have === "arguments_delta,name,sessionUpdate,tool_call_id,tool_index" && u.arguments_delta === "");
     const continuation = u.arguments_delta !== undefined && u.tool_index !== undefined && Object.keys(u).every((key) => key === "arguments_delta" || key === "sessionUpdate" || key === "tool_index" || key === "tool_call_id");
     if (!start && !continuation) return false;
   }
@@ -526,6 +560,32 @@ export function helperRailRequestFrame(sid: unknown, update: unknown, envelope: 
   for (const key of ["arguments_delta", "delta", "arguments"]) if (u[key] !== undefined && typeof u[key] !== "string") return false;
   for (const key of ["tool_index", "index"]) if (u[key] !== undefined && !(typeof u[key] === "number" && Number.isSafeInteger(u[key]) && (u[key] as number) >= 0)) return false;
   return true;
+}
+/** q1024-fuigooutside: the engine's own session-state frames on the helper rail (real fuigo 1.0.49 frames, rig captures of
+ *  q1024-forgetfuigo). Each is the engine telling the client about its own state, never a helper, a tool or text another party
+ *  wrote, so it does not mark when every key is listed for its kind and every value has the listed shape. A non-empty hook, plugin
+ *  or task list (project config or work), a config notice that is not one of the engine's fixed lines, another session, a
+ *  non-plain envelope or any extra key marks as every other helper-rail frame does. */
+const ENGINE_CONFIG_NOTICES: ReadonlySet<string> = new Set(["Folder trust is on. Reopen this session to use it."]);
+const PLAIN_WORD = /^[A-Za-z0-9_.:-]{1,64}$/;
+const ENGINE_STATE_FRAMES: Readonly<Record<string, Readonly<Record<string, (value: unknown) => boolean>>>> = {
+  config_notice: { message: (v) => typeof v === "string" && ENGINE_CONFIG_NOTICES.has(v) },
+  hooks_changed: { hooks: (v) => Array.isArray(v) && v.length === 0, project_trusted: (v) => typeof v === "boolean" },
+  plugins_changed: { plugins: (v) => Array.isArray(v) && v.length === 0 },
+  background_tasks: { tasks: (v) => Array.isArray(v) && v.length === 0 },
+  model_changed: { model_id: (v) => typeof v === "string" && PLAIN_WORD.test(v), route: (v) => typeof v === "string" && /^[A-Za-z0-9 _.:-]{1,64}$/.test(v) },
+  turn_started: { prompt_id: (v) => typeof v === "string" && PLAIN_ID.test(v), origin_prompt_id: (v) => v === null || (typeof v === "string" && PLAIN_ID.test(v)) },
+  pending_interaction: { tool_call_id: (v) => typeof v === "string" && PLAIN_ID.test(v), kind: (v) => v === "permission" },
+  interaction_resolved: { tool_call_id: (v) => typeof v === "string" && PLAIN_ID.test(v) },
+};
+export function helperRailEngineStateFrame(sid: unknown, update: unknown, envelope: unknown, ownSessionId: string | null | undefined): boolean {
+  if (typeof sid !== "string" || !ownSessionId || sid !== ownSessionId) return false;
+  if (!helperEnvelopeIsPlain(envelope)) return false;
+  if (!update || typeof update !== "object" || Array.isArray(update)) return false;
+  const u = update as Record<string, unknown>;
+  const shape = typeof u.sessionUpdate === "string" && Object.hasOwn(ENGINE_STATE_FRAMES, u.sessionUpdate) ? ENGINE_STATE_FRAMES[u.sessionUpdate] : undefined;
+  if (!shape) return false;
+  return Object.entries(u).every(([key, value]) => key === "sessionUpdate" || (Object.hasOwn(shape, key) && shape[key]!(value)));
 }
 /** NL-WIN-1018 D3e: the held server_status decisions (ids the frames named while the driver's session id was unbound). Any number are
  *  held (no count cap, MAIN-RULING cause22-no-transport-caps); once the id binds, only the same id is clean; a frame that is not itself lifecycle metadata arriving while a decision is held
@@ -570,9 +630,23 @@ export function acpConfigNotification(method: unknown, params: unknown, mountedS
   if (!params || typeof params !== "object" || Array.isArray(params)) return false;
   if (method === "_fuigo/sessions/changed") return sessionsChangedIsConfig(params as Record<string, unknown>, ownSessionId, ownCwd);
   if (method === "_fuigo/mcp/server_status") return mcpServerStatusIsConfig(params as Record<string, unknown>, new Set(mountedServers), ownSessionId);
+  if (method === "_fuigo/session/prompt_complete") return promptCompleteIsConfig(params as Record<string, unknown>, ownSessionId);
   const keys = Object.keys(params as Record<string, unknown>);
   const list = (params as { mcpServers?: unknown }).mcpServers;
-  return keys.length === 1 && keys[0] === "mcpServers" && Array.isArray(list) && list.length === 0;
+  // q1024-fuigooutside: Fuigo 1.0.49 adds its bookkeeping `_meta`; nothing else may ride with the empty list
+  return keys.includes("mcpServers") && keys.every((key) => key === "mcpServers" || key === "_meta") && engineMetaIsPlain((params as { _meta?: unknown })._meta)
+    && Array.isArray(list) && list.length === 0;
+}
+/** q1024-fuigooutside: `_fuigo/session/prompt_complete` (real fuigo 1.0.49 frame: keys _meta, agentResult, promptId, sessionId, stopReason) is the
+ *  engine's own end-of-prompt receipt. Exempt only for this turn's own session, plain ids, a code-word stop reason and `agentResult: null`;
+ *  an agent result (text another agent wrote) or any other key marks. */
+function promptCompleteIsConfig(params: Record<string, unknown>, ownSessionId: string | null | undefined): boolean {
+  const allowed = new Set(["_meta", "agentResult", "promptId", "sessionId", "stopReason"]);
+  if (!Object.keys(params).every((key) => allowed.has(key)) || !engineMetaIsPlain(params._meta)) return false;
+  if (typeof params.sessionId !== "string" || !ownSessionId || params.sessionId !== ownSessionId) return false;
+  if (params.promptId !== undefined && !(typeof params.promptId === "string" && PLAIN_ID.test(params.promptId))) return false;
+  if (params.stopReason !== undefined && !(typeof params.stopReason === "string" && /^[a-z_]{1,32}$/.test(params.stopReason))) return false;
+  return params.agentResult === undefined || params.agentResult === null;
 }
 /** Astra r1 (6): the helper-rail updates that are not a helper or a tool (Fuigo and Grok Build's retry, response and turn
  *  boundaries). A subagent_* frame, a tool frame or any other kind on the helper rail marks `helper`. */
@@ -1440,16 +1514,24 @@ import { SPAWNED_PROXIES } from "../../proxy-paths.ts";
 import { normalizeEngineCommands } from "../../engine-commands.ts";
 import { engineCommandText } from "../../../shared/engine-commands.ts";
 import { engineClosedLine, plainDuration } from "../stop-copy.ts";
-import { classifyFuigoFrame, FuigoSilenceWatch, fuigoWatchLimits, fuigoWatchTickMs, type FuigoWatchLimits, type FuigoWatchRule } from "./fuigo-silence.ts";
+import { classifyFuigoFrame, fuigoCompactionCompleted, FuigoSilenceWatch, fuigoWatchLimits, fuigoWatchTickMs, type FuigoWatchLimits, type FuigoWatchRule } from "./fuigo-silence.ts";
 import { createSendFences, fenceAfterWrite, fenceBeforeWrite, SendStoppedError, type SendFence } from "./send-fence.ts";
 import { createPrewarmGate, createTurnMemory, PrewarmRefused, spawnInputsOf, TAKEOVER_FAILED_MESSAGE, warmPool, pastWarmMaxAge, spawnedAtOf } from "../warm-pool.ts";
 import { warmAcpReuseOn } from "../warm-acp-reuse-flag.ts";
+import { warmS2rOn } from "../warm-s2r-flag.ts";
 import type { PrewarmFence } from "../../contracts.ts";
 import { backgroundCapNote, backgroundWaitCapMs, SubtaskTracker } from "../../subtasks.ts";
 import { awaitScopeStart, withScopeRetry } from "../scoped-cli-home.ts";
 import { connectedAppsServerName, isConnectedAppsServer } from "../../../shared/connected-app-names.ts";
 import { ACP_SETUP_HALTED, ACP_SETUP_RETRY, acpSetupRecord, type AcpSetupRecord } from "./setup-boundary.ts";
 import { ASK_STOP_NOTE, ASK_STOP_PROMPT, askStopChangeKind, askStopRefusesKind, askStopUnavailableLine, replyCarriesAskStopNote } from "../ask-stop.ts";
+import { signInNeededLine } from "../../engine-signin-recipe.ts";
+/** SWEEP-1210 SE27: the sign-in line an engine with a Murage sign-in shows marks the card authRequired, so the card renders
+ *  Murage's own Sign in control under it (ChatView ErrorRow forceSignIn); a row-less engine keeps its own note only. */
+const ownSignIn = (support: Pick<AcpSupport, "driverKind" | "displayName" | "loginNote">) => {
+  const message = signInNeededLine(support.driverKind, support.displayName, support.loginNote);
+  return { message, ...(message === support.loginNote ? {} : { authRequired: true as const }) };
+};
 
 /** Fuigo runs an interjection that missed its turn's final drain as its own
  *  prompt turn under this id prefix (fuigo-shell interjection.rs). */
@@ -1790,6 +1872,9 @@ export interface AcpSupport {
   mayRunUnauthenticated?(env: Record<string, string | undefined>, config: AcpConfig): boolean | Promise<boolean>;
   /** Classify provider-native failures without coupling the core to messages. */
   classifyError?(error: unknown): ProviderErrorCode | undefined;
+  /** The engine's failed model call, reported as the last chunk of a reply it still ends with end_turn (Cursor writes an
+   *  `Error: ...` chunk). The line it returns fails the turn, so a routine retries instead of "succeeding". */
+  trailingFailure?(lastChunk: string): string | undefined;
   /** Compose the session/prompt text. Default prepends the persona. */
   buildPromptText?(turn: SendTurnInput): string;
   /** One reading of a permission request's `rawInput`, run once before any reader (the command reader, the card,
@@ -1862,6 +1947,8 @@ export interface AcpSupport {
    *  whether Murage's required servers (connected apps, memory, bot messaging)
    *  are up, the same check the Claude driver makes with `mcp_status`. */
   mcpListMethod?: string;
+  /** GH22: the engine's own bound for a handed MCP server to start (capabilities.mcpStartTimeoutMs). */
+  mcpStartTimeoutMs?: number;
   /** Ext request that approves a held server (`{session_id, server_name, enabled: true, digest}`, snake_case; `digest` is the
    *  `heldDigest` the card showed); an error is the engine's own words and is shown, never retried. */
   mcpToggleMethod?: string;
@@ -1873,6 +1960,10 @@ export interface AcpSupport {
    *  because the harness mints fresh capability tokens for them every turn.
    *  See the pool notes inside `createAcpDriver`. */
   pooledSessions?: boolean;
+  /** c22 (designs/C22-OWNER-PASS-THROUGH-1025.md s3): the engine starts a stdio MCP server with ONLY the env in its entry, never
+   *  its own (which holds the owner's captured shell env, a provider route key, Flux settings). Set on an engine only after
+   *  witness C22-W5(i) proves it on that engine's real binary; absent = every connector stays on the relay. */
+  mcpEntryEnvOnly?: true;
   /** The engine connects to the `mcpServers` it is handed at `session/new`
    *  but sends no readiness signal of its own (no `mcpReadyNotification`, no
    *  `mcpListMethod`). Murage's own servers then mark the moment they have
@@ -1965,12 +2056,20 @@ export const MCP_LISTED_QUIET_AFTER = 2;
 export const MCP_LISTED_QUIET_WAIT_MS = 500;
 /** Consecutive cap timeouts per engine build (acpBuildKey). A marker seen from the build clears it. */
 const acpMcpQuiet = new Map<string, number>();
-/** Required servers that keep failing, per thread (mcp-readiness.ts McpBackoff). */
-const acpMcpBackoff = new McpBackoff();
-/** Test hook: forget what was learned about engine builds and failing servers. */
+/** c22 phase 1: the decided owner's host-power turn whose only mounts are the owner's own command connectors (no Murage
+ *  `harnessEnv`, no Murage proxy) hands them straight to an engine that gives them only their entry env, so the turn is not
+ *  mounted and pools. Anything else keeps the relay (fail closed); the provider-route and Flux gates are applied by the caller. */
+export function ownerConnectorPassThrough(turn: SendTurnInput, support: Pick<AcpSupport, "mcpEntryEnvOnly" | "ownTools">): boolean {
+  const custom = turn.integrations?.custom;
+  return turn.warmIdentity?.audience === "owner" && turn.warmIdentity.decidedOwner === true && turn.hostPowerOwnerTurn === true
+    && support.mcpEntryEnvOnly === true && !support.ownTools && !turn.prewarm && !turn.providerRoute
+    && !!custom && Object.keys(custom).length > 0
+    && Object.values(custom).every(entry => !!entry && !entry.harnessEnv && !entry.args?.some(arg => (Object.values(SPAWNED_PROXIES) as string[]).includes(arg)))
+    && Object.entries(turn.integrations ?? {}).every(([name, value]) => name === "custom" || !mountedTurn({ integrations: { [name]: value } }));
+}
+/** Test hook: forget what was learned about engine builds. */
 export function resetAcpMcpReadinessForTests(): void {
   acpMcpListUnsupported.clear();
-  acpMcpBackoff.clear();
   acpMcpQuiet.clear();
 }
 /** Missing or unreadable reach information is treated as a possible Flux host. */
@@ -2538,6 +2637,12 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         if (phoneJobs) {
           servers.push({ name: "phoneJobs", command: phoneJobs.command, args: phoneJobs.args, env: own("phoneJobs", phoneJobs.env) });
         }
+        // q1024-toolgaps M2: the Android phone over USB (phone-harness skill), under the name Claude, Codex and Pi use. The phone
+        // proxy writes no listed marker, so its env goes as is (never a marker the turn would wait for).
+        const phone = turn.integrations?.phone;
+        if (phone) {
+          servers.push({ name: "phone", command: phone.command, args: phone.args, env: acpEnv(phone.env) });
+        }
         // The bot's computer, mounted exactly like the Claude driver does.
         // Cloud boxes use the REST adapter; host and sandbox Cua connections
         // expose Cua Driver's official MCP server directly.
@@ -2580,6 +2685,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         if (turn.integrations?.composio) own.set(connectedAppsServerName(turn.integrations.composio.env), "own:connector");
         if (turn.integrations?.browser) own.set("browser", "own:browser");
         if (turn.integrations?.phoneJobs) own.set("phoneJobs", "own:phoneJobs");
+        if (turn.integrations?.phone) own.set("phone", "own:phone");
         if (turn.integrations?.computer || turn.integrations?.localComputer) own.set("computer", "own:computer");
         const records: McpMountRecord[] = [];
         for (const server of servers) {
@@ -2700,6 +2806,9 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         /** why a check that answered after a turn adopted it found it unfit to keep:
          *  that turn's settle closes it instead of parking it */
         unfit: string | null;
+        /** MAIN-RULING n4:21286 (2): the browser-claim release receipt of the mounted turn that parked it; no turn adopts it while
+         *  pending, and false or a rejection closes it */
+        browserRelease: Promise<boolean> | null;
         /** the parked process-tree sweep */
         treeTimer: ReturnType<typeof setInterval> | null;
         /** engine requests not yet answered: a process with one open never moves */
@@ -2717,6 +2826,12 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
       }
       /** Idle processes, by thread. A process owned by a running turn is
        *  never in here. */
+      /** ACP-EFFORT W7: the touch record for callers that pass no durable store (group-room member turns): one per driver instance, so it is
+       *  empty after a restart, and empty reads as touched. */
+      const processEffortTouch: EffortTouchStore = (() => {
+        const states = new Map<string, EffortTouch>();
+        return { get: id => states.get(id), set: (id, state) => { states.delete(id); states.set(id, state); while (states.size > 512) states.delete(states.keys().next().value!); return true; } };
+      })();
       const pool = new Map<string, AcpProcess>();
       /** Close observations of processes no turn owns any more. */
       const poolTeardowns = new TurnTeardowns();
@@ -2898,6 +3013,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           parkGen: 0,
           parkVerified: -1,
           unfit: null,
+          browserRelease: null,
           parkedAt: 0,
           treeTimer: null,
           openRequests: new Set(),
@@ -2988,6 +3104,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         });
         child.on("close", (code, signal) => {
           proc.dead = true;
+          trustCaptureExit(proc.sessionId ?? proc.owner.sessionId, code, signal);
           notices.close();
           if (proc.idleTimer) clearTimeout(proc.idleTimer);
           proc.idleTimer = null;
@@ -3195,7 +3312,10 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         const source = turn.prewarm ? undefined : turn.sourceContext;
         const emit = (event: RuntimeEvent) => emitCapturedSource(event, source);
         assertNativeIngressAdmission(turn, support.driverKind);
-        const mounted = mountedTurn(turn);
+        // c22: an owner connector-only turn starts out mounted (relay-hold wait kept, never prewarmed) and leaves the relay
+        // only once the provider and Flux gates below have passed
+        let mounted = mountedTurn(turn);
+        const ownerPassCandidate = mounted && ownerConnectorPassThrough(turn, support);
         assertConsumingMountAdmission(turn, "server");
         if (mounted && turn.prewarm) throw new Error("MOUNTED_PREWARM_REFUSED");
         if (mounted) {
@@ -3216,9 +3336,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             cancellation.abort();
             pendingRelayWaits.delete(turn.threadId);
           }
-          assertRelayAvailable(turn);
         }
-        const boundMounted = mounted;
+        let boundMounted = mounted;
         // Validate capacity before probes or an engine process can be started (an engine with its own tool rail cannot take a mount).
         // No count of MCP servers refuses the turn (MAIN-RULING cause22-no-transport-caps).
         if (mounted && support.ownTools) refuseDirect(turn, "3105");
@@ -3226,6 +3345,14 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         const { threadId } = turn;
         const scopedFuigoRequested = support.driverKind === "fuigoAgent" && warmAcpReuseOn();
         const wasActive = scopedFuigoRequested && warmPool.activityFor(threadId).active;
+        /** P15 (SEAN-RULED n4:20686): the decided owner's own mounted turn on a prompt-scoped Fuigo may hand its process to the same
+         *  owner's next turn. Each turn still gets its own relay (fresh ticket and socket; Fuigo's session/load restarts only the
+         *  changed shim specs, so an old ingress is never rebound) and the relay refuses every call whose origin is not one of this
+         *  dispatch's prompts (Fuigo A7). Any other mounted turn keeps the single-use retire below. Read live: c22 may unmount.
+         *  MAIN-RULING n4:20700 (1)(2): both flags (warm.acpReuse via scopedFuigoRequested, and warm.s2r); the Fuigo floor is 1.0.48,
+         *  read as the capability that shipped there (promptScope advertised + A7 stamps, pscopeEligible): an older Fuigo spawns. */
+        const mountedReuse = () => boundMounted && scopedFuigoRequested && warmS2rOn() && turn.warmIdentity?.audience === "owner"
+          && turn.warmIdentity.decidedOwner === true && turn.hostPowerOwnerTurn === true && !turn.prewarm && !turn.providerRoute;
         let preparedMounts: ReturnType<typeof prepareCliMounts> | undefined;
         if (!turn.prewarm) {
           if (turn.background) backgroundThreads.add(threadId); else backgroundThreads.delete(threadId);
@@ -3241,10 +3368,13 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               child: () => prewarmChildren.get(threadId)?.child(),
               slotBusy: () => active.has(threadId),
             });
-            if (!freed) {
+            // c16: a prewarm holding no slot never started its engine, and its fence is killed, so it spawns nothing (G8):
+            // release its gate entry (P-FENCE 2) and send on this turn's own engine. One that holds a slot still fails clearly.
+            if (!freed && active.has(threadId)) {
               console.warn(`acp prewarm takeover thread=${threadId} failed=true reason=prewarm did not stop within bound`);
               throw new Error(TAKEOVER_FAILED_MESSAGE);
             }
+            if (!freed) prewarming.abandon(threadId);
           }
         }
         // Murage's Full access still stops before deleting outside its
@@ -3306,7 +3436,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         if (authRefused) {
           fence.release(); // a completion listener may send again from the emits below
           emit({ ...base(threadId, turnId), type: "turn.started" });
-          emit({ ...base(threadId, turnId), type: "runtime.error", message: support.loginNote, setup: true });
+          emit({ ...base(threadId, turnId), type: "runtime.error", ...ownSignIn(support), setup: true });
           emit({ ...base(threadId, turnId), type: "turn.completed", ok: false, stopReason: "auth_required", cost: null });
           endPrewarm(); forgetPrewarm();
           return { turnId };
@@ -3434,9 +3564,16 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             interrupt();
           }
         };
+        // c22 s3: pass through only with no provider route (candidate) and no Flux env on the engine: none applied, and an engine
+        // whose host is known not to be Flux ("unknown" gets Flux env below); fail closed, any doubt keeps the relay
+        let ownerPass = ownerPassCandidate && !fluxHeadersApplied && !effectiveMemory && acpFluxReach(support, env, config) === "elsewhere";
+        if (ownerPass) mounted = boundMounted = false;
+        /** A pass-through connector gets the relay's allowlisted child env (chatMcpChildEnv), never the engine's. */
+        const passEnv = (servers: Array<{ name: string; command: string; args: string[]; env: Array<{ name: string; value: string }> }>) => !ownerPass ? servers
+          : servers.map(server => ({ ...server, env: Object.entries(chatMcpChildEnv(Object.fromEntries(server.env.map(entry => [entry.name, entry.value])))).map(([name, value]) => ({ name, value })) }));
         let processGeneration = randomUUID();
-        let mcpServers = support.ownTools ? [] : acpMcpServers(turn, ownedMemoryAlias ?? "murage-memory",
-          support.mcpReadyNotification || support.mcpListedWait || support.toolBudget ? (server) => mcpListedFile(threadId, server, processGeneration) : undefined, pendingCatalogs);
+        let mcpServers = support.ownTools ? [] : passEnv(acpMcpServers(turn, ownedMemoryAlias ?? "murage-memory",
+          support.mcpReadyNotification || support.mcpListedWait || support.toolBudget ? (server) => mcpListedFile(threadId, server, processGeneration) : undefined, pendingCatalogs));
         // The CLI receives only relay shims. Catalog and connector identity
         // still belong to the actual admitted upstream specifications.
         let catalogServers = mcpServers;
@@ -3445,12 +3582,27 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           command: server.command, args: server.args, env: Object.fromEntries(server.env.map(entry => [entry.name, entry.value])),
         }])));
         const requiredMountNames = new Set([turn.integrations?.agents?.serverName ?? "agents", ownedMemoryAlias ?? "murage-memory", connectedAppsServerName(turn.integrations?.composio?.env ?? {})]);
+        // DESIGN-JOURNEY-1024 W1 (contract 2397 side B): THE gate set. An optional browser/computer mount (unless a required alias) never
+        // gates a reply; every other mount does, until the relay lets it go. A gate mount is proven only BY NAME: its own listed marker
+        // (every Murage proxy writes one, mcp-listed.ts) or the engine's per-server list. The engine's anonymous connect count still
+        // covers EVERY mount (it names no server, so it cannot leave the browser out: W1g, fail closed).
+        const optionalRouteMount = (name: string) => OPTIONAL_ROUTE_MOUNTS.has(name) && !requiredMountNames.has(name);
+        // c22 s3 step 5: only relayed mounts gate readiness; a pass-through turn's mounts are all the owner's connectors (D2)
+        const gateNames = () => ownerPass ? [] : mcpServers.map(server => server.name).filter(name => !optionalRouteMount(name) && !mountRelay?.mountUnavailable(name));
         let mcpListedPaths = mcpServers.filter(server => requiredMountNames.has(server.name)).flatMap((server) => server.env.filter((entry) => entry.name === MCP_LISTED_FILE_ENV).map((entry) => entry.value));
         // The relay deliberately hides backend marker env from its shims.
         // Keep diagnostic identity with the original turn-owned marker path.
         const listedNames = (servers: typeof mcpServers) => new Map(servers.flatMap(server => server.env
           .filter(entry => entry.name === MCP_LISTED_FILE_ENV).map(entry => [entry.value, server.name] as const)));
         let mcpListedNames = listedNames(mcpServers);
+        /** Every gate mount proven by its own marker (W1m/W1u): the turn is ready, whatever an optional mount beside them is doing. */
+        const gateListed = () => {
+          const names = gateNames();
+          // Connected apps file their marker while they may hold only a stand-in list, so beside a non-required gate mount their marker
+          // is no proof (fail closed); only in the all-required set base already accepted it in (self-review Medium).
+          return names.length > 0 && names.every(name => [...mcpListedNames].some(([path, owner]) => owner === name && mcpMarkerReady(path)))
+            && (names.every(name => requiredMountNames.has(name)) || !names.some(name => isConnectedAppsServer(name)));
+        };
         clearMcpListed(mcpServers.flatMap(server => server.env.filter(entry => entry.name === MCP_LISTED_FILE_ENV).map(entry => entry.value)));
         const mcpLaunch: { release?: () => void } = {};
         let mountRelay: CliMountRelay | undefined;
@@ -3556,14 +3708,19 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         let installedRestrictions: Restriction[] = [];
         let budgetDecision: Extract<Reduction, { kind: "ok" }> | undefined;
         let promptWrites = 0, recoveryUsed = false, prepromptDone = false;
+        /** row 4: the compaction serial the written prompt carried (settle clears the mark on an ok end only) */
+        let recoveryCarried: string | undefined;
         let engineWriteOccurred = false, modelOutput = false;
+        /** ACP-EFFORT r9: a replacement session opened for this turn (never the cursor until its prompt is written), and whether this turn opened any session by session/new. */
+        let replacement: Replacement | undefined;
+        let sessionOpenedNew = false;
         /** The attempt id the last submission fence returned (1.0.19 D5): the write it released reports on this id. */
         let promptAttempt: number | void;
         const catalogSnapshot = (cached = false): ToolMount[] => catalogServers.map(server => {
           const envMap = Object.fromEntries(server.env.map(entry => [entry.name, entry.value]));
           const role: ToolMount["role"] = server.name === (turn.integrations?.agents?.serverName ?? "agents") && turn.integrations?.agents ? "agents"
             : server.name === (ownedMemoryAlias ?? "murage-memory") && turn.integrations?.memory ? "memory"
-            : isConnectedAppsServer(server.name) ? "connected" : server.name === "browser" ? "browser" : server.name === "computer" ? "computer" : server.name === "phoneJobs" ? "phoneJobs" : "custom";
+            : isConnectedAppsServer(server.name) ? "connected" : server.name === "browser" ? "browser" : server.name === "computer" ? "computer" : server.name === "phoneJobs" ? "phoneJobs" : server.name === "phone" && turn.integrations?.phone ? "phone" : "custom";
           const key = digest([threadId, server.name, server.command, server.args, server.env.filter(entry => !entry.name.startsWith("MURAGE_MCP_LISTED_") && !entry.name.endsWith("_TOKEN"))]);
           if (cached && threadCatalogs.has(key)) return structuredClone(threadCatalogs.get(key)!);
           const marker = envMap[MCP_LISTED_FILE_ENV] ? readMcpCatalog(envMap[MCP_LISTED_FILE_ENV]) : undefined;
@@ -3613,7 +3770,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           retirePendingCatalogs();
           trackPendingCatalogs();
           processGeneration = randomUUID();
-          mcpServers = support.ownTools ? [] : acpMcpServers(turn, ownedMemoryAlias ?? "murage-memory", server => mcpListedFile(threadId, server, processGeneration), pendingCatalogs);
+          mcpServers = support.ownTools ? [] : passEnv(acpMcpServers(turn, ownedMemoryAlias ?? "murage-memory", server => mcpListedFile(threadId, server, processGeneration), pendingCatalogs));
           catalogServers = mcpServers;
           mcpListedPaths = mcpServers.filter(server => requiredMountNames.has(server.name)).flatMap(server => server.env.filter(entry => entry.name === MCP_LISTED_FILE_ENV).map(entry => entry.value));
           mcpListedNames = listedNames(mcpServers);
@@ -3622,6 +3779,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             command: server.command, args: server.args, env: Object.fromEntries(server.env.map(entry => [entry.name, entry.value])),
           }])));
         };
+        /** c22 s3 fallback: a check after the connector left the relay failed (late Flux host, a pool term): the turn keeps the relay. */
+        const keepRelay = () => { if (!ownerPass) return; ownerPass = false; mounted = boundMounted = true; rotateCatalogGeneration(); };
         // `producedItem`: the turn emitted something a person can see (a reply,
         // an image, a tool result). An end_turn without one is a lost turn.
         const state = { settled: false, finished: false, failed: false, promptSent: false, cancelRequested: false, stopRequested: false, /** Stop All reached this turn: latched apart from `disposed`, so a dispose landing after it cannot turn the asked Stop into an engine closing */ stopAsked: false, /** a Flux refusal that sending again cannot fix, seen in the engine's own retry notice: the retry was cancelled (1.0.18 f) */ fluxRefusal: undefined as { decision?: Decision; code?: FluxRefusalCode; text: string; httpStatus?: number; /** the hourly gate's reset, from its notice's retry_after only */ resetsAt?: number; notice?: unknown } | undefined, /** engine retries already allowed for a Flux hold (one, after its Retry-After) */ fluxHoldRetries: 0, text: "", /** the messageId of the last streamed text chunk (C7) */ textMessageId: null as string | null, /** the text streamed so far under textMessageId only (C7): a replay re-sends one message, not the turn */ messageText: "", producedItem: false, toolsUnavailable: [] as string[], mcpReadiness: undefined as "unknown" | undefined,
@@ -3715,6 +3874,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         // Astra r1 (5): this turn asked for a session/load, so frames before its prompt are that session's history; its
         // origin is the server's to prove (the M7 (a) start record), not this driver's
         let loadIssued = false;
+        // the load/resume reply (answer or error) came back: replay is over, so later frames are live even before the prompt
+        let loadAnswered = false;
         const judgeAcpCall = (fields: CallFacts | undefined, register = false, callKey?: string) => {
           const hooks = acpOutsideHooks;
           if (!hooks) return;
@@ -3831,25 +3992,52 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         const automaticConfiguration = support.folderTrust === true && ((turn.permissionNow?.() ?? turn).noLimits === true
           || launchTrustAuthority?.level === "unlimited" || turn.folderTrustAuthorityNow !== undefined && !launchTrustAuthority
           || Boolean(turn.folderTrust?.noCardPickKeys?.length));
+        // The folder file calls this launch's trust checks make, answered once off the serving thread (1.0.24 S03): the turn's real folder,
+        // and whether each key the engine is expected to ask about is unrecordable. A key outside that set (another spelling, a main checkout
+        // the engine collapsed onto) is resolved off the serving thread when the engine asks about it (handleFolderTrustV2, 1.0.25 S7); a key
+        // nothing resolved answers as unrecordable (fail closed: withheld), never with a live file call.
+        const launchRealCwd = await answerFromTrustFs(new Map(), () => canonicalFolder(cwd));
+        const launchUnrecordable = await answerFromTrustFs(new Map(), () => new Map([...new Set([turn.folderTrust?.key, launchRealCwd, cwd])]
+          .filter((path): path is string => typeof path === "string").map(path => [path, isUnrecordableTrustRoot(path)] as const)));
+        const unrecordableNow = (path: string) => launchUnrecordable.get(path) ?? true;
+        // what a card for each such key says, the same way: whether it is a repository, and the saved noes inside and above it (each one's
+        // unrecordable check is a realpath). The turn's saved noes are a frozen snapshot, so the answer holds for the whole launch.
+        const cardFacts = (path: string) => ({ repository: folderHasGit(path), inside: turn.folderTrust?.snapshot?.declines(path) ?? [], above: turn.folderTrust?.snapshot?.declines(path, true) ?? [] });
+        const launchCardFacts = await answerFromTrustFs(new Map(), () => new Map([...launchUnrecordable.keys()].map(path => [path, cardFacts(path)] as const)));
         const launchSourceRevision = turn.folderTrust?.sourceNow?.().revision;
+        const launchStoreRevision = turn.folderTrust?.sourceNow?.().storeRevision;
         const launchTrustPermission = (turn.permissionNow?.() ?? turn).noLimits;
-        const queryAutomaticChoice = (key: unknown, scope: unknown) => automaticFolderChoice({
-          turn, gate: turn.folderTrust, key, scope, realCwd: canonicalFolder(cwd),
+        const queryAutomaticChoice = (key: unknown, scope: unknown, configKinds?: unknown) => automaticFolderChoice({
+          turn, gate: turn.folderTrust, key, scope, configKinds, realCwd: launchRealCwd, unrecordable: unrecordableNow,
+          processReply: support.folderTrustProcessReply?.(lastCliVersion) === true,
+          live: !state.settled && !state.cancelRequested && !state.stopRequested && fence.live(), launchAuthority: launchTrustAuthority,
+        });
+        const queryUnpickedChoice = (key: unknown, scope: unknown, configKinds?: unknown) => automaticFolderChoice({
+          turn, gate: turn.folderTrust, key, scope, configKinds, realCwd: launchRealCwd, unrecordable: unrecordableNow, unpicked: true,
+          processReply: support.folderTrustProcessReply?.(lastCliVersion) === true,
+          live: !state.settled && !state.cancelRequested && !state.stopRequested && fence.live(), launchAuthority: launchTrustAuthority,
+        });
+        const queryOwnerUnpickedAsk = (key: unknown, scope: unknown, configKinds?: unknown) => ownerUnpickedAsk({
+          turn, gate: turn.folderTrust, key, scope, configKinds, realCwd: launchRealCwd, unrecordable: unrecordableNow,
           processReply: support.folderTrustProcessReply?.(lastCliVersion) === true,
           live: !state.settled && !state.cancelRequested && !state.stopRequested && fence.live(), launchAuthority: launchTrustAuthority,
         });
         // Recovery of a previously unreadable index cannot upgrade a rejected
         // launch halfway through its first turn. The next process decides again.
         const launchConfigurationMayTrust = queryAutomaticChoice(turn.folderTrust?.key, "configAndCommands").outcome === "trust";
-        const automaticChoice = (key: unknown, scope: unknown) => launchConfigurationMayTrust ? queryAutomaticChoice(key, scope) : rejectFolderConfiguration();
-        const trustEpochLive = () => {
+        const automaticChoice = (key: unknown, scope: unknown, configKinds?: unknown) => launchConfigurationMayTrust ? queryAutomaticChoice(key, scope, configKinds) : rejectFolderConfiguration();
+        /** What the owner can move in Murage: the permission level and the folder authority (it carries the saved-folder store). */
+        const ownerSettingsLive = () => {
           const current = liveFolderTrustAuthority(turn);
+          return (turn.permissionNow?.() ?? turn).noLimits === launchTrustPermission
+            && current?.generation === launchTrustAuthority?.generation && current?.revision === launchTrustAuthority?.revision
+            && current?.owner === launchTrustAuthority?.owner;
+        };
+        const trustEpochLive = () => {
           // A launch that could not trust anything (the upstream index was still being prepared, or a stored no)
           // granted nothing, so the index becoming readable mid-turn cannot change what it sent: only a launch that
           // may trust is cut short by a source change.
-          return (turn.permissionNow?.() ?? turn).noLimits === launchTrustPermission && (!launchConfigurationMayTrust || turn.folderTrust?.sourceNow?.().revision === launchSourceRevision)
-            && current?.generation === launchTrustAuthority?.generation && current?.revision === launchTrustAuthority?.revision
-            && current?.owner === launchTrustAuthority?.owner;
+          return ownerSettingsLive() && (!launchConfigurationMayTrust || turn.folderTrust?.sourceNow?.().revision === launchSourceRevision);
         };
         const checkTrustEpoch = () => {
           if (automaticConfiguration && !trustEpochLive()) throw new Error("Folder settings changed. Send your message again.");
@@ -3857,11 +4045,13 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         let folderTrusted: FolderTrustDecision | "skipped" | null = automaticConfiguration ? "reject" : turn.folderTrust?.decision ?? null;
         // Every automatic process is isolated from prior grants, including the picked positive.
         if (automaticConfiguration && !providerBinding && process.env.MURAGE_CLOUD_ROLE !== "home") {
-          const sourceHome = fuigoHomeFromEnv(env);
+          const sourceHome = await answerFromTrustFs(new Map(), () => fuigoHomeFromEnv(env)); // the canonical HOME: off the serving thread (1.0.24 S03)
           const isolated = isolatedFuigoConfigurationHome({ sourceHome });
           releaseIsolatedHome = isolated.release;
           if (launchTrustPermission === true) populateFuigoNoLimitsTurnHome(sourceHome, isolated.home);
           env.FUIGO_HOME = isolated.home;
+          // The engine reads the owner's own login file; an owner who already names one keeps it (C01).
+          if (isolated.login && !env.FUIGO_AUTH_PATH) env.FUIGO_AUTH_PATH = isolated.login;
           // Rebuild Murage's selected local-model entry in this private home.
           // The private home holds filtered configuration and excludes the saved trust file.
           if (support.resolveTurnModel?.(turn.model, env, config) !== resolvedModel)
@@ -3897,6 +4087,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         let cloudPolicySeeded = false;
         // a home made for this turn alone: a grant written there dies with the process
         const freshHomeThisTurn = Boolean(freshFuigoHome && (freshFuigoHome.cloud || env.FUIGO_HOME === freshFuigoHome.path));
+        // The saved projection, also at No limits where automatic choices skip the seed (the checker's cases run at unlimited).
+        if (trustGeneration === 2 && savedSeedGate?.snapshot) trustCaptureSeed(threadId, turnId, savedSeedGate.seedComplete !== false && savedSeedGate.snapshot.seedComplete !== false, savedSeedGate.snapshot.rejectCount);
         if (trustGeneration === 1) {
           if (folderPolicyGrant) { fence.check("policy-applied"); turn.onFolderPolicyApplied?.(); } // G13a
         } else if (seedGate && seedGate.seedComplete !== false && seedGate.snapshot?.seedComplete !== false && freshFuigoHome && (freshFuigoHome.cloud || env.FUIGO_HOME === freshFuigoHome.path)) {
@@ -3904,7 +4096,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           const seed = await seedFuigoHome(freshFuigoHome, {
             trustKeys: seedGate.snapshot?.seed.trustKeys ?? seedGate.trustKeys ?? [],
             rejects: seedGate.snapshot?.seed.rejects ?? seedGate.rejects ?? [],
-            realCwd: canonicalFolder(cwd),
+            realCwd: launchRealCwd,
             policyGrant: folderPolicyGrant,
             cloudHome: freshFuigoHome.cloud ? cloudEngineHome(support.driverKind) : null,
           });
@@ -3944,6 +4136,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               // this dispatch generation is joined (kind turn, memory-refused); with none, this claim is the first R, kind submission.
               const R = submissionRefused && error ? acpFenced(error, "acp.prompt", proc, { method: "session/prompt", kind: "submission" }) : undefined;
               if (submissionRefused && !state.settled) { if (R) void turnRef.settleFenced(); else settle(false, "submission_refused"); }
+              replacement?.finish(promptWriteResult(error, accepted));
               requestDone?.(error, accepted);
             };
           }
@@ -4003,12 +4196,22 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           steerWrite = false,
         ) =>
           new Promise<any>((resolveRpc, rejectRpc) => {
-            if (method === "session/load" || method === "session/resume") loadIssued = true;
+            if (method === "session/load" || method === "session/resume") { loadIssued = true; loadAnswered = false; }
             // MURAGE_TURN_TRACE: time every engine round trip; a no-op when off.
             const rpcTrace = turnTrace(threadId);
             const rpcDone = rpcTrace.enabled ? rpcTrace.span(`rpc.${method}`) : null;
             const resolve = (value: any) => {
+              if (method === "session/load" || method === "session/resume") loadAnswered = true;
               receive?.(value);
+              // Trust capture (inert unless switched on): the `process` line is written only once the engine has ANSWERED.
+              if ((method === "session/new" || method === "session/load") && trustCaptureOn()) {
+                const sid = method === "session/new" ? value?.sessionId : (params as { sessionId?: unknown })?.sessionId;
+                if (typeof sid === "string" && proc) trustCaptureProcess({ sessionId: sid, enginePid: engineProcessPid(proc.child), instanceId, threadId, turnId, prewarm: turn.prewarm === true, reused, cwd, method,
+                  // Observed facts (design s3 E1): the folder-trust key only as its digest (as the :4767 observation), the destination as :4829.
+                  key: createHash("sha256").update(turn.folderTrust?.key ?? "").digest("hex"), home: freshFuigoHome?.path ?? null,
+                  destination: freshFuigoHome?.cloud ? "cloud-home" : freshFuigoHome ? "per-turn-local-home" : "own-local-home",
+                  providerRouted: Boolean(providerBinding), managedDesk: Boolean(turn.folderTrust?.managedDesk) });
+              }
               if (hermes) {
                 if (method === "session/set_mode") hermes.mode = (params as { modeId?: unknown })?.modeId;
                 else if ((method === "session/new" || method === "session/load") && value?.modes) hermes.mode = value.modes.currentModeId;
@@ -4016,6 +4219,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               rpcDone?.("ok"); resolveRpc(value);
             };
             const reject = (error?: unknown) => {
+              if (method === "session/load" || method === "session/resume") loadAnswered = true;
               // a log fault never holds the rejection back; a stop the owner asked for is not a failed turn
               try { if (method === "session/prompt" && !state.settled && !stopWasAsked()) console.warn(acpFailedPromptLine(threadId, turnId, error)); } catch { /* the rejection stands */ }
               rpcDone?.(error instanceof Error && /timed out|did not respond/i.test(error.message) ? "timeout" : "error");
@@ -4183,6 +4387,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         /** The next text chunk follows a deferred tool row and starts a new
          * item. Its completion must retain the same stream identity. */
         let liveBreak = false;
+        let lastReplyChunk = "";
         let textItemId = randomUUID();
         const dropTextSegs = () => { for (let i = streamSegs.length - 1; i >= 0; i--) if (streamSegs[i].kind === "text") streamSegs.splice(i, 1); };
 
@@ -4320,6 +4525,9 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             if (withheld.length) noteFolderTrust(folderTrustWithheldName(withheld));
           }
           state.settled = true;
+          // a Stop or cancel settles ok as "cancelled": the carrying turn never completed, so the mark stays
+          if (ok && !interrupted && stopReason !== "cancelled" && !turnRef.fenced && recoveryCarried !== undefined) clearCompaction(threadId, recoveryCarried);
+          replacement?.finish(promptWrites > 0 ? "uncertain" : "none");
           retirePendingCatalogs();
           if (!child) releaseHookCanon(hookCanon);
           quiet?.stop();
@@ -4371,7 +4579,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             // An uncertain one may still arrive, so that process is never reused either.
             // design-1022-grokwarm r2 B4b: a prompt-scoped dispatch parks only when its turn ended quiet (an adopted turn that wrote
             // no prompt, an intent warm, has no turn of its own to judge; any stale frame it saw already marked the process unfit)
-            const park = proc !== null && poolable && ok && stopReason === null && !state.cancelRequested && proc.unfit === null
+            let park = proc !== null && poolable && ok && stopReason === null && !state.cancelRequested && proc.unfit === null
               && (!scopedFuigoRequested || pscopeEligible(proc))
               && (!pscope.on || pscope.ids.size === 0 || pscope.quiet === true)
               && interjectionsPending.size === 0 && interjectionsUncertain.size === 0
@@ -4379,15 +4587,37 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               && sessionId !== null && !proc.dead && !proc.closing
               && proc.child.exitCode === null && proc.child.signalCode === null
               && !disposed && epochOf(threadId) === startEpoch;
+            // MAIN-RULING n4:21286 (2) / :20700 (4)(a): a mounted engine that served the browser releases the claim here, before the
+            // park; no hook (or one that throws) = no park, and the park waits on the release receipt below
+            let browserReleased: Promise<boolean> | undefined;
+            if (park && mounted && turn.integrations?.browser) {
+              try { browserReleased = turn.releaseBrowserClaim?.(); } catch { browserReleased = undefined; }
+              if (!browserReleased) {
+                park = false;
+                console.info(`acp close thread=${threadId} reason=browser-release-missing`);
+                appendNative(threadId, { dir: "out", source: SOURCE, msg: { acpPool: "close", reason: "browser-release-missing" } });
+              }
+            }
             if (proc && proc.unfit && !proc.closing) {
               console.info(`acp close thread=${threadId} reason=${proc.unfit}`);
               appendNative(threadId, { dir: "out", source: SOURCE, msg: { acpPool: "close", reason: proc.unfit } });
             }
+            // P15 / MAIN-RULING n4:20700 (2) 'no settle receipt = no park': a mounted engine is parked at once (so the pool owns it and
+            // every Stop All, reset, interrupt and holdIdle closes it as usual); its relay joins the bot hold in this same step
+            // (finish -> settle), no mounted turn takes it while that hold stands (relayHeld at adoption), and an unconfirmed stop
+            // closes it (below), also when the sweep has already ended the hold.
+            const closeOnUnsettled = park && mounted && !!mountRelay;
             if (park) {
               teardown?.detach();
               // MAIN-RULING warm-active-only: a non-owner turn's engine never names the bot, so it never takes that bot's one slot
               parkProcess(threadId, proc!, sessionId!, turn.prewarm === true,
                 turn.warmIdentity?.audience === "non-owner" ? undefined : turn.warmIdentity?.botId, pscopeEligible(proc));
+              if (browserReleased) {
+                const parked = proc!, receipt = browserReleased;
+                parked.browserRelease = receipt;
+                const unconfirmed = () => { if (parked.browserRelease === receipt) closeProcess(threadId, parked, "browser-release-unconfirmed"); };
+                void receipt.then(released => { if (released !== true) unconfirmed(); else if (parked.browserRelease === receipt) parked.browserRelease = null; }, unconfirmed);
+              }
             } else if (mounted && proc && ok && !proc.closing) {
               // WARM W1 F8 [R3.4-G3]: no in-band barrier orders an ACP agent's own late session/update and request_permission
               // writes, and its frames carry no prompt-scoped id, so a mounted process is retired before any handoff (R3 reason);
@@ -4407,8 +4637,13 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             const deniedBy = ok && stopReason === "cancelled" && !state.cancelRequested ? state.deniedBy : undefined;
             emit({ ...base(threadId, turnId), type: "turn.completed", ok, stopReason, cost: null, ...(readsComplete ? { readsComplete: true as const } : {}), ...(helperRow ? { helperRow } : {}), ...(deniedBy ? { deniedBy } : {}), ...(settledUsage ? { usage: settledUsage } : {}), ...(settledCharge !== undefined ? { charge: settledCharge } : {}), ...(state.toolsUnavailable.length ? { toolsUnavailable: state.toolsUnavailable } : {}), ...(state.mcpReadiness ? { mcpReadiness: state.mcpReadiness } : {}) });
             // The durable completion precedes physical mount teardown.
+            if (park) mountRelay?.handOff();
             mountRelay?.retire();
-            if (mountRelay) void mountRelay.finish();
+            const settled = mountRelay?.finish();
+            if (closeOnUnsettled && settled) {
+              const parked = proc!;
+              void settled.then(confirmed => { if (!confirmed) closeProcess(threadId, parked, "relay-unsettled"); }, () => closeProcess(threadId, parked, "relay-unsettled"));
+            }
             if (!park) stop(cause); // the agent process does not exit on its own
             if (turnRef.fenced && proc) detachFenced(threadId, proc);
             forgetPrewarm();
@@ -4512,6 +4747,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           const itemId = `folder-trust-${turnId}-${++noticeSeq}`;
           emit({ ...base(threadId, turnId), type: "item.started", itemId, itemType: "tool", origin: "murage", title: name, ...(noticeIdentity ? { folderTrustNoticeIdentity: noticeIdentity } : {}), });
           emit({ ...base(threadId, turnId), type: "item.completed", itemId, itemType: "tool", ok: true });
+          trustCaptureNotice(threadId, turnId, name);
         };
         const noteFolderTrust = (name: string, noticeIdentity?: string, observation?: { kind: FolderTrustActivityKind; keyDigest: string; revision: string; instanceId?: string; generation?: 1 | 2; destination?: FolderTrustActivityDestination; reason?: FolderTrustActivityReason; turnId?: string; processId?: string; requestId?: string }) => {
           if (turn.prewarm || turnHalted()) return;
@@ -4632,9 +4868,9 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           else {
             // the key the engine asked about is the one a stored no must answer for
             const key = typeof askedKey === "string" ? askedKey : turn.folderTrust?.key;
-            const savedNo = key && (turn.folderTrust?.snapshot ? turn.folderTrust.snapshot.rejectFor(key, canonicalFolder(cwd)) : folderTrustRejectFor(turn.folderTrust?.rejects ?? [], key, canonicalFolder(cwd)));
+            const savedNo = key && turn.folderTrust?.snapshot?.rejectFor(key, launchRealCwd);
             const reason: FolderTrustActivityReason = savedNo ? "saved-decline" : automaticRejectReason({
-              turn, gate: turn.folderTrust, key, scope: askedScope, realCwd: canonicalFolder(cwd), processReply: support.folderTrustProcessReply?.(lastCliVersion) === true,
+              turn, gate: turn.folderTrust, key, scope: askedScope, realCwd: launchRealCwd, unrecordable: unrecordableNow, processReply: support.folderTrustProcessReply?.(lastCliVersion) === true,
               live: !state.settled && !state.cancelRequested && !state.stopRequested && fence.live(), launchAuthority: launchTrustAuthority });
             const name = savedNo ? folderTrustDeclinedName(sources, savedNo.key) : (turn.folderTrust?.storedNoPick || turn.folderTrust?.upstreamDeclined) ? FOLDER_TRUST_STORED_NO_NAME : folderTrustWithheldName(sources);
             noteFolderTrust(name, savedNo || turn.folderTrust?.storedNoPick || turn.folderTrust?.upstreamDeclined ? digest(["saved-no", turn.folderTrust?.snapshot?.revision ?? digest([turn.folderTrust?.rejects, turn.folderTrust?.storedNoPick]), savedNo ? savedNo.key : `stored-no:${key}`]) : undefined, { ...observation, reason });
@@ -4646,18 +4882,45 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         // is the key a grant persists, so Murage answers that key from its stored
         // records and computes none of its own. Rules run in order; a trust reply
         // is the only grant, and it grants exactly K.
+        // An automatic grant answers from the engine's trust file as it is when the engine asks: one fresh off-thread stat first (Astra/Opus
+        // d66f84912c: the last stat was taken before a decline written mid-turn, and the reply granted on it). Nothing is sent to a process
+        // that changed while it waited.
+        // The asked key's own file calls are answered off the serving thread too (1.0.25 S7, Astra H1): for a key outside the launch set, whether
+        // it is unrecordable and what its card says; for the thread desk, the desk rule's check on the live tree. One that does not
+        // settle answers fail closed: the key is unrecordable (withheld), the desk does not qualify (its card, as when the live check fails).
+        // A turn halted while it waited (a Stop, a close) opens no card: it gets the reject a retired card sends (1.0.25 S7, D15).
         const handleFolderTrustV2 = (id: unknown, params: any, sources: string[]) => {
+          const refresh = automaticConfiguration ? turn.folderTrust?.sourceRefresh : undefined;
+          const key: unknown = params.workspace, desk = turn.folderTrust?.managedDesk;
+          const askKey = typeof key === "string" && !launchUnrecordable.has(key);
+          const askDesk = desk && !turn.prewarm && !automaticConfiguration && key === desk.desk ? desk : undefined;
+          if (!refresh && !askKey && !askDesk) return answerFolderTrustV2(id, params, sources, null);
+          const askedProcess = proc, askedChild = child;
+          return Promise.all([
+            refresh?.().catch(() => undefined),
+            askKey ? answerFromTrustFs(new Map(), () => [isUnrecordableTrustRoot(key), cardFacts(key)] as const).catch(() => [true, undefined] as const)
+              .then(([unrecordable, facts]) => {
+                if (!launchUnrecordable.has(key)) { launchUnrecordable.set(key, unrecordable); if (facts) launchCardFacts.set(key, facts); }
+              }) : undefined,
+            askDesk ? answerFromTrustFs(new Map(), () => managedDeskQualifies(cwd, scanFolderTrustSources(cwd), askDesk)).catch(() => null) : null,
+          ]).then(([, , deskLive]) => proc !== askedProcess || child !== askedChild ? false : answerFolderTrustV2(id, params, sources, deskLive, !automaticConfiguration && turnHalted()));
+        };
+        const answerFolderTrustV2 = (id: unknown, params: any, sources: string[], deskLive: "bare" | "linked" | null, haltedWhileAsked = false) => {
           const requestProcess = proc, requestChild = child;
           const site = automaticConfiguration && turn.folderTrust?.noCardPickKeys?.includes(params.workspace)
             ? "acp.reply.control.b" : "acp.trust.v2";
-          const reply = (decision: FolderTrustDecision, written?: () => void, notification?: { name: string; key?: string }, propagate = false) => new Promise<boolean>((resolve, reject) => {
-            const result = automaticConfiguration ? automaticChoice(params.workspace, params.scope)
+          // `ownerPick` (F15): the owner's own turn on a folder the owner picked, answered for this process only, never a lasting grant.
+          const reply = (decision: FolderTrustDecision, written?: () => void, notification?: { name: string; key?: string }, propagate = false, ownerPick: boolean | "unpicked" = false) => new Promise<boolean>((resolve, reject) => {
+            const result = automaticConfiguration ? automaticChoice(params.workspace, params.scope, params.configKinds)
+              : ownerPick === "unpicked" ? queryUnpickedChoice(params.workspace, params.scope, params.configKinds)
+              : ownerPick ? queryAutomaticChoice(params.workspace, params.scope, params.configKinds)
               : decision === "trust" ? explicitFolderConsent() : rejectFolderConfiguration();
             if (automaticConfiguration) markFolderTrustUnfit("folder-trust-undecided");
             NotModelRequest("ACP permissions reply carries a folder-trust verdict on an outstanding RPC.", send({ jsonrpc: '2.0', id, result }, error => {
               if (error) { acpFenced(error, site, requestProcess, { requestId: id as string | number | null, method: "fuigo/folder_trust/request" }); if (propagate && isMemoryRefusal(error)) return reject(error); }
               if (proc !== requestProcess || child !== requestChild) { resolve(false); return; }
-              if (error && automaticConfiguration && !turnHalted()) { releaseTrustHold?.(); settle(false, "folder-trust-write-failed"); }
+              // the engine asked before the first prompt (the trust hold) and the settings moved: handed over like the first prompt's check
+              if (error && automaticConfiguration && !turnHalted()) { releaseTrustHold?.(); if (!handOverUnwritten()) settle(false, "folder-trust-write-failed"); }
               if (!error && !turnHalted() && (!automaticConfiguration || trustEpochLive())) {
                 if (automaticConfiguration) noteAutomaticFolderChoice(id, result, sources, params.workspace, params.scope);
                 if (!automaticConfiguration && notification) noteFolderTrust(notification.name, notification.key ? digest(["saved-no", turn.folderTrust?.snapshot?.revision ?? digest([turn.folderTrust?.rejects, turn.folderTrust?.storedNoPick]), notification.key]) : undefined, {
@@ -4667,34 +4930,51 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                 });
                 written?.(); releaseTrustHold?.();
               } else if (!error && !automaticConfiguration && !turnHalted()) { written?.(); releaseTrustHold?.(); }
+              // D5: the process-only grant on an unpicked folder is remembered once, only after the engine has read it.
+              if (!error && ownerPick === "unpicked" && result.outcome === "trust" && !turnHalted() && typeof params.workspace === "string") {
+                try { turn.rememberFolderTrustOnce?.(params.workspace, turn.folderTrust?.folder ?? launchRealCwd); } catch { /* the grant already sent is process-only; nothing lasting was written */ }
+              }
               resolve(!error);
             }, () => {
               if (proc !== requestProcess || child !== requestChild) throw new Error("Folder settings changed. Send your message again.");
               checkTrustEpoch();
-              if (automaticConfiguration && result.outcome === "trust" && automaticChoice(params.workspace, params.scope).outcome !== "trust")
+              if (automaticConfiguration && result.outcome === "trust" && automaticChoice(params.workspace, params.scope, params.configKinds).outcome !== "trust")
+                throw new Error("Folder settings changed. Send your message again.");
+              if (ownerPick === "unpicked" && result.outcome === "trust" && queryUnpickedChoice(params.workspace, params.scope, params.configKinds).outcome !== "trust")
+                throw new Error("Folder settings changed. Send your message again.");
+              if (ownerPick === true && result.outcome === "trust" && queryAutomaticChoice(params.workspace, params.scope, params.configKinds).outcome !== "trust")
                 throw new Error("Folder settings changed. Send your message again.");
             }));
           });
           const trustAutoDone: ApprovalWriteCallback = error => { if (error) acpFenced(error, "acp.trust.auto", requestProcess, { requestId: id as string | number | null, method: "fuigo/folder_trust/request" }); };
           const key: unknown = params.workspace;
-          if (automaticConfiguration) return reply("reject");
+          if (haltedWhileAsked) markFolderTrustUnfit("folder-trust-undecided"); // a reply from no record: the process is never kept (T3)
+          if (automaticConfiguration || haltedWhileAsked) return reply("reject");
           // Rule 1: not the question this client understands, or a key nothing may hold.
-          if (params.scope !== "configAndCommands" || typeof key !== "string" || isUnrecordableTrustRoot(key)) {
+          if (params.scope !== "configAndCommands" || typeof key !== "string" || unrecordableNow(key)) {
             markFolderTrustUnfit("folder-trust-undecided");
             return reply("reject");
           }
-          const rejects = turn.folderTrust?.rejects ?? [];
-          const realCwd = canonicalFolder(cwd);
+          const realCwd = launchRealCwd;
           // Rule 2: a stored "no" that answers for this turn. The digest carries it.
-          const answering = turn.folderTrust?.snapshot ? turn.folderTrust.snapshot.rejectFor(key, realCwd) : folderTrustRejectFor(rejects, key, realCwd);
+          const answering = turn.folderTrust?.snapshot?.rejectFor(key, realCwd);
           if (answering) {
             return reply("reject", undefined, { name: folderTrustDeclinedName(sources, answering.key), key: answering.key });
           }
           // Rule 3: this exact key, trusted at consent 2, with every decline known
           // to be written. Any unwritten decline could sit inside K, so the card shows.
-          const storedTrust = turn.folderTrust?.snapshot ? turn.folderTrust.snapshot.trusts(key) : turn.folderTrust?.trustKeys?.includes(key) === true;
-          if (storedTrust && ((turn.folderTrust?.snapshot?.rejectCount ?? rejects.length) === 0 || declinesSeeded)) {
-            return reply("trust", undefined, { name: folderTrustChosenName(sources) });
+          const storedTrust = turn.folderTrust?.snapshot?.trusts(key) === true;
+          if (storedTrust && (turn.folderTrust?.snapshot?.rejectCount === 0 || declinesSeeded)) {
+            // F15: a stored trust does not lift the level rule; at Ask or Auto, configuration that runs commands stays out.
+            const storedAuthority = liveFolderTrustAuthority(turn);
+            // S7: this answer is a lasting grant, so the MCP allowance never rides on it; the owner's own turn falls through to the
+            // owner branch below (process-only, picked key and saved noes checked again), every other turn is withheld as before.
+            const levelHolds = Boolean(storedAuthority && turn.folderTrust && commandsFollowLevel(storedAuthority, turn.folderTrust, params.configKinds, false));
+            if (!levelHolds) return reply("trust", undefined, { name: folderTrustChosenName(sources) });
+            if (!folderTrustOwnerNow(storedAuthority)) {
+              markFolderTrustUnfit("folder-trust-undecided");
+              return reply("reject", undefined, { name: folderTrustWithheldName(sources) });
+            }
           }
           // Desk rule (FUIGO-DESK-AUTOTRUST-1014): the thread desk Murage made for
           // this bot and thread, which nobody picked, holding nothing for Fuigo to
@@ -4708,8 +4988,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           if (desk && !turn.prewarm) {
             const processReply = support.folderTrustProcessReply?.(lastCliVersion) === true;
             const kinds: unknown[] = Array.isArray(params.configKinds) ? params.configKinds : [];
-            const live = key === desk.desk ? managedDeskQualifies(cwd, scanFolderTrustSources(cwd), desk) : null;
-            const insideNo = turn.folderTrust?.snapshot ? turn.folderTrust.snapshot.hasDescendantDecline(desk.desk) : rejects.some((reject) => [reject.key, reject.folder].some((path) => path !== desk.desk && pathStartsWith(path, desk.desk)));
+            const live = key === desk.desk ? deskLive : null; // checked on the live tree off the serving thread (handleFolderTrustV2)
+            const insideNo = !turn.folderTrust?.snapshot || turn.folderTrust.snapshot.hasDescendantDecline(desk.desk);
             const kindsOk = live === "bare" ? kinds.length === 0 : live === "linked" ? kinds.every((kind) => kind === "skills") : false;
             // FUIGO-DESK-BARE-REJECT-1014 (+ FUIGO-DESK-LINKED-OWNER-HOME): on the owner's own
             // home with no process-only reply, the bot's own desk, bare (nothing for Fuigo to
@@ -4724,7 +5004,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             }
             if (processReply || freshHomeThisTurn) {
               if (live && kindsOk && !(insideNo && !declinesSeeded)) {
-                markFolderTrustUnfit("folder-trust-card");
+                // No card is shown here (F15): the close names what happened, an automatic answer.
+                markFolderTrustUnfit("folder-trust-undecided");
                 NotModelRequest("ACP initialization, session configuration, cancellation, filesystem or permission response; no session/prompt is submitted", send({ jsonrpc: "2.0", id, result: processReply ? { outcome: "trust", scope: "configAndCommands", duration: "process" } : { outcome: "trust", scope: "configAndCommands" } }, error => { trustAutoDone(error); if (!error && !turnHalted()) releaseTrustHold?.(); }));
                 return;
               }
@@ -4733,7 +5014,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           }
           // Rule 4: Full access or No limits with nothing of its own to bring in.
           const fullAccess = turnConfig.fullAuto || turn.stopLine === true;
-          // A desk whose live check failed goes to the card, never a silent reject.
+          // A desk whose live check failed goes to the card, never a silent reject (not on the owner's own turn, F15 below).
           if (!deskRefused && !storedTrust && fullAccess && !sources.length) {
             markFolderTrustUnfit("folder-trust-undecided");
             return reply("reject");
@@ -4743,15 +5024,43 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             markFolderTrustUnfit("folder-trust-undecided");
             return reply("reject");
           }
+          // OVERREACH #8 (MAIN 2026-11-26) + F15 (1.0.24): the owner's own turn is never asked about a folder the owner picked, a desk whose live
+          // check failed included (D5 below: a folder not picked is asked once):
+          // the owner picked the folder. A reject grants nothing and stays in this process, so the folder's own configuration stays
+          // unloaded, as Rule 4 does at Full access, and one line names what was left out.
+          if (folderTrustOwnerNow(liveFolderTrustAuthority(turn))) {
+            // D5 (MAIN ruling, 1.0.25): a folder the owner did not pick and has not decided on is asked once and remembered per install,
+            // as every peer does: the card below, whose Trust is the stored consent-2 record Settings lists with a Forget. A stored
+            // Trust (Rule 3 held it back at the level rule), a stored no (Rule 2), an old engine and a key nothing may hold stay as before.
+            const unpicked = !storedTrust && !desk && sources.length > 0 && queryAutomaticChoice(key, params.scope, params.configKinds).outcome !== "trust"
+              && queryOwnerUnpickedAsk(key, params.scope, params.configKinds);
+            // At Automatic (and above) the owner's turn is never held: the folder is trusted for this process on the text-only list
+            // and remembered once (Settings lists it with a Forget); what the list does not cover is withheld and the turn proceeds.
+            // Only Ask shows the card.
+            if (unpicked && liveFolderTrustAuthority(turn)?.level === "auto") {
+              markFolderTrustUnfit("folder-trust-undecided");
+              if (queryUnpickedChoice(key, params.scope, params.configKinds).outcome === "trust") return reply("trust", undefined, undefined, false, "unpicked");
+              return reply("reject", undefined, { name: folderTrustWithheldName(sources) });
+            }
+            if (!unpicked) {
+              markFolderTrustUnfit("folder-trust-undecided");
+              // Picking the folder is the consent (F15): at any level its configuration loads silently for this process only, with
+              // every saved no, the pick itself and the level rule for command-running sources checked again before the write.
+              if (queryAutomaticChoice(key, params.scope, params.configKinds).outcome === "trust") return reply("trust", undefined, undefined, false, true);
+              return reply("reject", undefined, sources.length ? { name: folderTrustWithheldName(sources) } : undefined);
+            }
+          }
           // Rule 5: the owner decides, for exactly this key.
           flushAssistantText();
           // Only rejects strictly inside K are ones a Trust of K can cover; a
           // parent's no gets its own sentence even when written, and a sibling
           // is never named. The guards above stay on the whole reject list.
-          const declines = declinesSeeded ? [] : turn.folderTrust?.snapshot?.declines(key) ?? folderTrustDeclinesFor(rejects, key);
-          const ancestorDeclines = turn.folderTrust?.snapshot?.declines(key, true) ?? folderTrustAncestorDeclinesFor(rejects, key);
+          // resolved with the key, off the serving thread (cardFacts); a key that never resolved is withheld at Rule 1 before this
+          const facts = launchCardFacts.get(key);
+          const declines = declinesSeeded ? [] : facts?.inside ?? [];
+          const ancestorDeclines = facts?.above ?? [];
           const asked = typeof params.cwd === "string" && params.cwd ? params.cwd : realCwd;
-          const card = { key, cwd: asked, sources, repository: folderHasGit(key), fullAccess, declines, ancestorDeclines };
+          const card = { key, cwd: asked, sources, repository: facts?.repository ?? false, fullAccess, declines, ancestorDeclines };
           const question = folderTrustQuestionV2(card);
           askFolderTrust(sources, (decision, released) => {
             const answered = decision === "trust" || decision === "reject";
@@ -4809,6 +5118,14 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             reply(folderTrusted);
             // The engine's request establishes that its own store did not grant trust.
             if (legacyWithheldAfterRequest && folderTrusted === "reject" && sources.length && !state.settled) noteFolderTrust(folderTrustWithheldName(sources));
+            return;
+          }
+          // F15 (1.0.24): the owner's own turn is never asked; the engine runs without the folder's configuration and one line says so.
+          if (folderTrustOwnerNow(liveFolderTrustAuthority(turn))) {
+            markFolderTrustUnfit("folder-trust-undecided");
+            folderTrusted = "reject";
+            reply("reject");
+            if (sources.length && !state.settled) noteFolderTrust(folderTrustWithheldName(sources));
             return;
           }
           flushAssistantText();
@@ -4901,8 +5218,23 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           postureRecoveryPending = Promise.resolve().then(() => restartNativePosture?.()).finally(() => { postureRecoveryPending = undefined; });
           return postureRecoveryPending;
         };
+        /** sendTurn has handed the turn id back: a refused submission from here
+         * on settles the turn itself (no caller is left to stop it by id). */
+        let handedBack = false;
+        /** C02 post-spawn (MAIN-RULING :20986): the folder settings moved after the engine started and no prompt byte has gone. Nothing of the
+         *  owner's message reached the engine, so the server sets the turn up once more on a rebuilt gate (refuseUnwritten); true = handed over. */
+        const handOverUnwritten = () => {
+          if (!handedBack || !automaticConfiguration || promptWrites !== 0 || !turn.refuseUnwritten || trustEpochLive()) return false;
+          // only a change the owner made in Murage (level, folder authority, saved-folder store) is set up again; the engine's own trust
+          // file moving (it wrote a "no", 1.0.24 S03) keeps the refusal: a retry would ask the same engine file again
+          if (ownerSettingsLive() && turn.folderTrust?.sourceNow?.().storeRevision === launchStoreRevision) return false;
+          turn.refuseUnwritten(new FolderSettingsChangedBeforeStart());
+          settle(false, "submission_refused");
+          return true;
+        };
         const onPostureChange = async () => {
-          if (automaticConfiguration && !trustEpochLive()) { interrupt(); return; }
+          // a level change before any prompt byte is handed over like any other owner change (C02); otherwise the turn ends
+          if (automaticConfiguration && !trustEpochLive()) { if (turnHalted() || !handOverUnwritten()) interrupt(); return; }
           if ((turn.permissionNow?.() ?? turn).noLimits === true) hermes = null;
           if (postureRecoveryPending) return postureRecoveryPending;
           const wasAsk = appliedPosture;
@@ -5367,7 +5699,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             executionCwd: cwd,
             ...(execEnv ? { execEnv } : {}),
             // 1.0.19 A3: the call's key, so its own first mark is read without it (index.ts outsideContextFields)
-            ...(typeof toolCall.toolCallId === "string" ? { callKey: toolCall.toolCallId } : {}),
+            ...(typeof toolCall.toolCallId === "string" ? { callKey: toolCall.toolCallId, callId: toolCall.toolCallId } : {}),
             requestId,
             requestType: "permission",
             tool: boundAsk && normalAsk?.ok && normalAsk.bound ? normalAsk.tool : tool,
@@ -5698,13 +6030,15 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           const cleanSummary = !!u && typeof u === "object" && (u.sessionUpdate === "session_summary" || u.sessionUpdate === "session_summary_generated") && typeof sid === "string" && sid === sessionId
             && Object.keys(u).every((key) => key === "sessionUpdate" || key === "session_summary") && typeof u.session_summary === "string" && acpOutsideHooks?.marked?.(threadId) === false
             && helperEnvelopeIsPlain(envelope);
-          if (!state.settled && u && typeof u === "object" && !ACP_HELPER_RAIL_NON_TOOL.has(u.sessionUpdate) && !cleanSummary && !helperRailRequestFrame(sid, u, envelope, sessionId)
+          // q1024-fuigooutside: the engine's own session-state frames (config notice, hooks, plugins, tasks, model, interaction ids) are not work
+          const engineState = helperRailEngineStateFrame(sid, u, envelope, sessionId);
+          if (!state.settled && u && typeof u === "object" && !ACP_HELPER_RAIL_NON_TOOL.has(u.sessionUpdate) && !cleanSummary && !engineState && !helperRailRequestFrame(sid, u, envelope, sessionId)
             && ((!replay && state.promptSent) || !loadIssued)) {
             const lifecycle = ['subagent_spawned', 'subagent_progress', 'subagent_finished'].includes(u.sessionUpdate);
             markAcpTurn("helper", "acp-helper-rail", u, lifecycle);
             if (!lifecycle) helperReads.read();
           }
-          if (u && typeof u === "object" && !ACP_HELPER_RAIL_NON_TOOL.has(u.sessionUpdate) && !cleanSummary && !helperRailRequestFrame(sid, u, envelope, sessionId) && !(loadIssued && (!state.promptSent || replay))) tripTool();
+          if (u && typeof u === "object" && !ACP_HELPER_RAIL_NON_TOOL.has(u.sessionUpdate) && !cleanSummary && !engineState && !helperRailRequestFrame(sid, u, envelope, sessionId) && !(loadIssued && (!state.promptSent || replay))) tripTool();
           if (replay || !state.promptSent || state.settled || !u || typeof u !== "object") return;
           if (typeof sid === "string" && sessionId && sid !== sessionId) return;
           const id = typeof u.subagent_id === "string" ? u.subagent_id : null;
@@ -5890,6 +6224,13 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           const p = msg.params ?? {};
           const history = loadIssued && (!state.promptSent || p._meta?.isReplay === true);
           const updateKind = p.update?.sessionUpdate;
+          // The engine changed its own mode (upstream eb0e20179): track it. A read-only turn whose engine left read-only refuses.
+          // A mode update after the load reply is live even before the prompt (Astra df807d92d0): set_mode has already answered by then.
+          if (updateKind === "current_mode_update" && p._meta?.isReplay !== true && !(loadIssued && !loadAnswered) && sessionId && p.sessionId === sessionId && typeof p.update?.currentModeId === "string") {
+            postureModes = { ...postureModes, currentModeId: p.update.currentModeId };
+            const readOnly = support.noSessionModes ? undefined : support.askStop?.sessionMode?.readOnly;
+            if (readOnly && askStop() && askStopModeSessions.has(sessionId) && p.update.currentModeId !== readOnly) failPosture("acp-mode-changed");
+          }
           const toolFrame = updateKind === "tool_call" || updateKind === "tool_call_update";
           if (toolFrame && !history && p.sessionId === sessionId) {
             const notificationProcess = proc;
@@ -5988,6 +6329,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                   try { acpOutsideHooks?.mark(threadId, "outside tool", "acp-reply-text-cut"); } catch { /* the server's mark failed: it fails closed on its side */ }
                 });
                 if (askStop() && askStopReply.length < 65_536) askStopReply += delta;
+                lastReplyChunk = delta;
                 recordSeg("text", delta, startMs);
                 emit({ ...base(threadId, turnId), type: "content.delta", itemId: textItemId, streamKind: "assistant_text", delta });
               }
@@ -6117,7 +6459,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                 // The reason a tool failed arrives with the result. It used to
                 // go only into the model's context; the person who has to act
                 // on it never saw it.
-                const detail = u.status === "failed" ? redactSecretsInText(toolFailureText(u) ?? "") || undefined : undefined;
+                const detail = u.status === "failed" ? redactSecretsInText(toolFailureText(u, redactToolErrorText) ?? "") || undefined : undefined;
                 state.producedItem = true; modelOutput = true;
                 emit({
                   ...base(threadId, turnId),
@@ -6196,6 +6538,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           appendNative(threadId, { dir: "in", source: SOURCE, msg: logged }, logged === msg ? { rawChars } : undefined);
           // after the native log, which keeps the frame as the engine sent it
           acpRestampFrame(msg, support.toolStamp);
+          // q1024-memtruth row 4: marked on disk (compaction-marks.ts); the next prompt carries the recovery line until a turn carrying it ends ok
+          if (fuigoCompactionCompleted(msg, sessionId)) markCompacted(threadId);
           // Any inbound line proves the child is alive and making progress, so
           // every idle deadline restarts. Only total silence trips one.
           for (const pending of rpcPending.values()) pending.armIdle();
@@ -6508,10 +6852,11 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             // has answered the engine's tools/list, by name, so it holds for a
             // connector turn too. When those are all the mounts, all have settled.
             const ownListed = () => mcpListedPaths.length > 0 && mcpListedPaths.every((path) => mcpMarkerReady(path));
-            const listedOutcome = () => (mcpListedPaths.length === mcpServers.length ? "ready" : "own_ready");
+            // Every gating mount proven by name = ready (W1m: an optional browser still starting beside them does not make it own_ready).
+            const listedOutcome = () => (gateListed() ? "ready" : "own_ready");
             if (ready.has(id) || mcpListShowsSettled) return resolve("ready");
             if (state.settled || state.cancelRequested) return resolve("aborted");
-            const outcomeNow = () => (ready.has(id) || mcpListShowsSettled ? "ready" : ownListed() ? listedOutcome() : ownUp() ? "own_ready" : null);
+            const outcomeNow = () => (ready.has(id) || mcpListShowsSettled || gateListed() ? "ready" : ownListed() ? listedOutcome() : ownUp() ? "own_ready" : null);
             let timer: ReturnType<typeof setTimeout> | undefined;
             let listedPoll: ReturnType<typeof setInterval> | undefined;
             const finish = (outcome: "ready" | "own_ready" | "timeout" | "aborted") => {
@@ -6547,8 +6892,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             };
             if (outcomeNow()) return finish(outcomeNow()!);
             arm();
-            if (mcpListedPaths.length) {
-              listedPoll = setInterval(() => { if (ownListed()) release(); }, MCP_LISTED_POLL_MS);
+            if (mcpListedPaths.length || gateNames().length) {
+              listedPoll = setInterval(() => { if (ownListed() || gateListed()) release(); }, MCP_LISTED_POLL_MS);
               listedPoll.unref?.();
             }
           });
@@ -6559,8 +6904,15 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         }) : undefined;
         const interjectAckMs = (): number => envOr("MURAGE_FUIGO_INTERJECT_ACK_MS", 15_000);
         const interject = async (text: string, beforeWrite?: () => void, givenId?: string): Promise<SteerDelivery> => {
-          if (interjectUnsupported || turnHalted() || !state.promptSent || !sessionId) return "rejected";
+          if (interjectUnsupported || turnHalted()) return "rejected";
           if (!beforeWrite) return "rejected";
+          // A line sent while the engine is still starting (turn.started is out, the prompt is not yet) waits for the prompt, bounded,
+          // as the Claude path waits for its init (steerBusyDesk, STEER_READY_WAIT_MS 8 s, which closes the fence first): rejecting here queued it behind the whole turn (18 s on 1.0.23).
+          if (!state.promptSent || !sessionId) {
+            const readyBy = Date.now() + envOr("MURAGE_FUIGO_INTERJECT_READY_MS", 7_500);
+            while ((!state.promptSent || !sessionId) && !turnHalted() && Date.now() < readyBy) await new Promise<void>((resolve) => { const t = setTimeout(resolve, 20); t.unref?.(); });
+            if (interjectUnsupported || turnHalted() || !state.promptSent || !sessionId) return "rejected";
+          }
           // The steer's submission fence (the same full-session check every
           // adapter write runs): no await separates it from the
           // `_fuigo/interject` write below. A refusal writes nothing and the
@@ -6632,9 +6984,6 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         };
 
         let started = false;
-        /** sendTurn has handed the turn id back: a refused submission from here
-         * on settles the turn itself (no caller is left to stop it by id). */
-        let handedBack = false;
         // Rule 74a..d: the engine is handed the finished F12 map as its explicit env: the owner's captured toolchain environment, the
         // same credential, routing and guard strips this driver applies to its own, the driver's names, the pins last. A command's
         // environment is checked when its card opens, once per (generation, shell, cwd, map), and every permission request reports it.
@@ -6699,6 +7048,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         // with a Murage Flux key, an unknown custom destination does too.
         const customWithoutFlux = support.driverKind === "customAcp" && finalFluxReach === "unknown" && !fluxKey();
         if (!support.effectiveDestination && !turn.providerRoute && finalFluxReach !== "elsewhere" && !customWithoutFlux) {
+          // c22: the env the engine will get makes the host Flux after the connector left the relay: back on the relay, never Flux env beside it
+          keepRelay();
           const fluxMemory = fluxTurnDecision(turn);
           const refusal = fluxHeaderRefusal(support.driverKind, fluxMemory) ?? (!support.applyFluxMemory ? FLUX_HEADER_REFUSAL : null);
           if (refusal) throw new Error(refusal);
@@ -6750,8 +7101,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           if (boundMounted && requested) params = { ...params, mcpServers: requested.filter(server => !mountRelay?.mountUnavailable(server.name)).map(server => {
             const native = nativeMcpServers.find(entry => entry.name === server.name);
             if (!native) return refuseDirect(turn, "6364");
-            const reconnect = server.env.filter(entry => entry.name === "MURAGE_MCP_RECONNECT");
-            return reconnect.length ? { ...native, env: [...native.env, ...reconnect] } : native;
+            return native;
           }) };
           if (support.mcpServersFromLaunch) params = { ...params, mcpServers: [] };
           const sessionServers = (params as { mcpServers?: typeof mcpServers }).mcpServers;
@@ -6762,6 +7112,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         /** A successful open binds its ID before the next stdout frame; policy failures roll it back. */
         const openSession = (method: "session/new" | "session/load", params: object, timeoutMs: number, strict = false): Promise<any> => {
           if (method === "session/new" && commandCursor !== null) throw new CommandNeedsSession();
+          sessionOpenedNew = method === "session/new" ? true : method === "session/load" ? false : sessionOpenedNew;
           return openAcpSession({
             method, params, sessionId: () => sessionId, bind: id => { sessionId = id; },
             owner: proc?.owner,
@@ -6844,10 +7195,20 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
          * handshake. A synchronous spawn failure throws to the caller, as it
          * always did for a turn that needs no card. */
         const launch = (trusted: boolean) => {
-        checkTrustEpoch();
+        if (automaticConfiguration && !trustEpochLive()) throw new FolderSettingsChangedBeforeStart();
         const startupTrust = trusted && !automaticConfiguration;
         fence.check("launch"); // L0
         if (turn.sessionReset === true) support.onSessionReset?.(turn);
+        // The pool terms (see the pool notes below), taken before the launch sees mcpServers.
+        const integrations = turn.integrations;
+        const poolTerms = !automaticConfiguration && idleHeld === 0 && poolingEnabled() && support.pooledSessions === true && !providerBinding
+          && support.driverKind !== "grokAgent" && (!fuigoResume || fuigoResume.preflight() === "load") && !turnConfig.fullAuto
+          && !integrations?.computer && !integrations?.localComputer
+          // MAIN-RULING n4:21286 (5) / :20700 (4): the browser rides the turn's relay, so only a mounted prompt-scoped Fuigo turn under
+          // both flags whose host passes the release receipt hook may keep its engine; computer and local computer never do
+          && (!integrations?.browser || (mountedReuse() && turn.releaseBrowserClaim !== undefined));
+        // c22 s3: a connector passes through only to a turn that pools; any pool term that fails keeps the relay
+        if (!poolTerms) keepRelay();
         mcpLaunch.release = support.prepareMcpLaunch?.(env, { threadId, mcpServers }) || undefined;
         const launchContext: NonNullable<Parameters<AcpSupport["spawnArgs"]>[2]> = { requestedModel: turn.model, folderTrusted: startupTrust, env, cliVersion: lastCliVersion, mcpServerNames: mcpServers.map(server => server.name) };
         const nativePermission = turn.permissionNow?.() ?? turn;
@@ -6868,11 +7229,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         // process is idle, every permission request it sends is refused and
         // the process closed, but a bypass-permissions engine sends none, and
         // the computer and browser claims are released when the turn ends.
-        const integrations = turn.integrations;
         // `!mounted`: WARM W1 F8 retire-before-handoff; the `warm.s2r` flag never lifts it (ACP reuse is design-1022-grokwarm's, C1-C6)
-        poolable = !automaticConfiguration && !mounted && idleHeld === 0 && poolingEnabled() && support.pooledSessions === true && !providerBinding
-          && support.driverKind !== "grokAgent" && (!fuigoResume || fuigoResume.preflight() === "load") && !turnConfig.fullAuto
-          && !integrations?.computer && !integrations?.localComputer && !integrations?.browser;
+        poolable = (!mounted || mountedReuse()) && poolTerms;
         // The folder-trust record is in it too, whole: the engine caches its
         // trust verdict per workspace for the life of the process (Fuigo
         // `agent/folder_trust.rs`), so a change Murage can see (the owner's
@@ -6881,13 +7239,18 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         // S4 power (design sections 2 and 7): Fuigo is not under the block on Mac and Linux (it does not nest with a command
         // sandbox there); every other ACP engine is, and Windows covers them all. A spawn under the block puts the constant in the digest.
         const hostPowerOptions = { posixHostPower: support.driverKind !== "fuigoAgent",
-          noLimits: (turn.permissionNow?.() ?? turn).noLimits === true, powerSession };
+          noLimits: (turn.permissionNow?.() ?? turn).noLimits === true, powerSession, ownerTurn: turn.hostPowerOwnerTurn === true };
         const computeProcessContract = () => poolable
           ? digest([config.cli, launchTarget, argv, cwd, env, support.folderTrust ? folderTrustPoolIdentity(turn.folderTrust) : null, { noLimits: hostPowerOptions.noLimits },
             ...(trustGeneration === 2 ? [{ folderTrustGeneration: 2 }] : []),
             ...(engineWrapsHostPower(hostPowerOptions) ? [{ hostPower: 1 }] : []),
             ...(support.spawnFingerprint ? [support.spawnFingerprint(env, config)] : []),
-            ...acpMcpSpawnFingerprint(support, mcpServers)])
+            ...acpMcpSpawnFingerprint(support, mcpServers),
+            // c22 s3 step 2: an owner pass-through process is taken only by the same owner with the same connector set
+            ...(ownerPass ? [{ ownerPass: turn.warmIdentity, servers: mcpServers }] : []),
+            // P15: a mounted process is taken only by the same owner with the same mount set (names and launches; never the
+            // per-turn tokens, nor the per-turn memory alias, which every turn mints afresh)
+            ...(mounted ? [{ mountedOwner: turn.warmIdentity, mounts: mcpServers.map(server => [server.name === ownedMemoryAlias ? "murage-memory" : server.name, server.command, server.args]) }] : [])])
           : null;
         contractKey = computeProcessContract();
         // `sessionReset` outranks the cursor (contracts.ts, #1562): the
@@ -6991,12 +7354,15 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           });
           const mountStale = !crossThread && anyMountIncomplete(mountRefs);
           if (mountStale && !turn.prewarm) clearMountsIncomplete(mountRefs);
-          const adopt = crossThread
+          const adopt = taken.browserRelease !== null ? false : crossThread
             ? true
             : !mountStale && poolable && !taken.dead && !taken.closing && taken.contractKey === contractKey
               && taken.parkVerified === taken.parkGen && taken.unfit === null
               && taken.child.exitCode === null && taken.child.signalCode === null && osProcessAlive(taken.child.pid)
               && (!scopedFuigoRequested || (pscopeEligible(taken) && wasActive && turn.warmIdentity?.audience !== "non-owner"))
+              // P15 / MAIN-RULING n4:20700 (2) 'no settle receipt = no park': a mounted turn never takes a process while any earlier
+              // relay of this bot has an unconfirmed stop (its mount children may still run); it starts its own engine
+              && !(boundMounted && relayHeld(turn))
               && turn.sessionReset !== true && resumeId !== null && resumeId === taken.sessionId && !aged;
           if (adopt) {
             const idle = taken;
@@ -7056,9 +7422,9 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           // Fuigo does not ask for a folder its own store answers, and a stored
           // no-pick is answered without a card.
           if (gate.upstreamTrusted || gate.storedNoPick) return;
-          const unseededRejects = Boolean(gate.snapshot?.rejectCount ?? gate.rejects?.length) && !declinesSeeded;
+          const unseededRejects = (!gate.snapshot || gate.snapshot.rejectCount > 0) && !declinesSeeded;
           // Rule 3 replies trust with no card only when every decline is known to be written.
-          if ((gate.snapshot ? gate.snapshot.trusts(holdKey) : gate.trustKeys?.includes(holdKey) === true) && !unseededRejects
+          if (gate.snapshot?.trusts(holdKey) === true && !unseededRejects
             && !(support.folderTrustProcessReply?.(lastCliVersion) === true && gate.noCardPickKeys?.includes(holdKey) === true)) return;
           const processReply = support.folderTrustProcessReply?.(lastCliVersion) === true;
           const deskGate = gate.managedDesk;
@@ -7066,7 +7432,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           // Armed only when the desk rule will answer with no card; every other
           // desk turn falls through to the attended card hold below.
           if (trustGeneration === 2 && deskGate && deskGate.desk === holdKey && (processReply || freshHomeThisTurn)
-            && !(!declinesSeeded && (gate.snapshot ? gate.snapshot.hasDescendantDecline(holdKey) : (gate.rejects ?? []).some((reject) => [reject.key, reject.folder].some((path) => path !== holdKey && pathStartsWith(path, holdKey)))))) {
+            && !(!declinesSeeded && (!gate.snapshot || gate.snapshot.hasDescendantDecline(holdKey)))) {
             arm();
             return;
           }
@@ -7090,7 +7456,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             // can still card on it, and a reply with no card ends the wait at once.
             if (trustGeneration !== 2 || turn.unattendedAskNote) return;
             // Rule 2 answers a stored "no" with no card.
-            if (gate.snapshot ? gate.snapshot.rejectFor(holdKey, canonicalFolder(cwd)) : folderTrustRejectFor(gate.rejects ?? [], holdKey, canonicalFolder(cwd))) return;
+            if (gate.snapshot?.rejectFor(holdKey, launchRealCwd)) return;
             arm();
           }
         };
@@ -7099,7 +7465,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         start();
         turnTrace(threadId).mark("engine.acquire", { cold: !reused, pooling: poolingEnabled(), poolable });
         // WARM W1 F8 / W-FLAG: a mounted ACP turn always runs on its own process, `warm.s2r` ON or OFF (ACP reuse is PARKED in W1)
-        if (mounted) console.info(`acp dispatch thread=${threadId} process=${reused ? "reused reason=unchanged" : "spawned reason=mounted-single-use"}`);
+        if (mounted) console.info(`acp dispatch thread=${threadId} process=${reused ? "reused reason=unchanged" : (poolable ? "spawned reason=mounted-cold" : "spawned reason=mounted-single-use")}`);
 
         let reloadCursor = resumeId;
         const replaceForBudget = async (decision: Extract<Reduction, { kind: "ok" }>) => {
@@ -7161,7 +7527,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               }
               if (expired || stopped()) throw new Error('posture restart stopped');
               teardown?.detach(); proc=null; child=null; sessionId=null; reused=false;
-              state.promptSent=false; runningTools.clear(); loadIssued=false;
+              state.promptSent=false; runningTools.clear(); loadIssued=false; loadAnswered=false;
               appliedPosture=undefined; posturePending=Promise.resolve(); postureIdle=true; postureContinuation=false;
               const wanted=askStop(), wantedPermission={...(turn.permissionNow?.() ?? turn)};
               await support.askStop?.apply?.({env,config:turnConfig,turn,askLevel:wanted});
@@ -7193,6 +7559,13 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
          *  session/load, the model pin, MCP readiness and the pre-prompt process baseline. It writes no prompt bytes and
          *  returns ids, enums and server names only; every early end is ACP_SETUP_HALTED (the turn is already settled or
          *  stopped, exactly as the inline returns it replaces). Prompt composition consumes the record. */
+        // ACP-EFFORT: the boundary sets the effort state and the prompt composition (afterSetup, outside the boundary) reads and resets it,
+        // so it lives here; each boundary run starts it afresh.
+        let preparePrompt: () => Promise<void> = async () => {};
+        let effortBound: EffortBound | undefined;
+        let effortFallback: { wanted: string; miss: EffortMiss } | undefined;
+        const effortStore = turn.effortTouch ?? processEffortTouch;
+        let openEffortFresh: () => Promise<void> = async () => {};
         const acpSetupBoundary = async (afterSetup: (setup: { record: AcpSetupRecord; requireCommandSession: () => void }) => Promise<typeof ACP_SETUP_RETRY | undefined>): Promise<typeof ACP_SETUP_HALTED | typeof ACP_SETUP_RETRY | undefined> => {
           const setupEntryTurn = promptTurn;
           const sessionKey = digest(support.toolBudget ? mcpServers : mcpServers.map(server => ({ ...server, env: server.env.filter(entry => !entry.name.startsWith("MURAGE_MCP_LISTED_")) })));
@@ -7301,7 +7674,9 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             const waitStartedAt = Date.now();
             const mcpDone = turnTrace(threadId).span("mcp.ready.wait", { servers: mcpServers.length });
             const id = sessionId!;
-            const activeNames = () => mcpServers.map(server => server.name).filter(name => !mountRelay?.mountUnavailable(name));
+            // DESIGN-JOURNEY-1024 W1 (contract 2397 side B): the ready wait never waits on an optional browser/computer mount, so one
+            // still starting never runs the wait out into a refusal; the turn runs without it. Memory, agents and apps are still waited on.
+            const activeNames = gateNames;
             const buildKey = acpBuildKey(DRIVER_KIND, init ?? proc?.initResult, () => claudeExecutableIdentity(config.cli, env));
             if (proc) proc.mcpBuildKey = buildKey;
             // Each server's status first: when the list already shows every
@@ -7324,6 +7699,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               })();
               // Never shortened on silence alone: only a notification, a settled list, the direct
               // signal from Murage's own servers (mcp-listed.ts) or the bound ends the wait.
+              // W1g (Astra pass 2 H1, fail closed): the engine's connect count has no server names, so it is compared with EVERY mount;
+              // a count that left the optional browser out would let the browser's own connect stand in for a required mount.
               outcome = await awaitMcpReady(id, mcpServers.length, mcpServers.some(server => isConnectedAppsServer(server.name)));
               polling = false;
               void poll;
@@ -7341,10 +7718,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
            *  load answer, init result and MCP wait, so the replacement starts
            *  exactly as a cold turn does (a load that answers nothing then
            *  opens a new session). */
-          const replaceReused = (live: AcpProcess, reason: string) => {
-            closeProcess(threadId, live, reason);
-            teardown?.detach();
-            proc = null;
+          const respawn = () => {
             rotateCatalogGeneration();
             // The replacement child owns a new reference: the old child's
             // exit must not retire this child's protection.
@@ -7354,12 +7728,39 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             }
             spawnFresh(true);
             armTrustHold();
+          };
+          /** ASTRA n4:21028: a mounted turn's relay was made for the rejected engine (its shims, sockets and cli). It is stopped as
+           *  replaceForBudget stops it; once its stop is confirmed the turn takes a fresh admission, the replacement is spawned and
+           *  setup starts again with its own relay (retryOnFreshRelay). */
+          let relayStopping: Promise<boolean> | undefined;
+          const replaceReused = (live: AcpProcess, reason: string) => {
+            closeProcess(threadId, live, reason);
+            teardown?.detach();
+            proc = null;
+            if (boundMounted && mountRelay) {
+              const retiring = mountRelay;
+              retiring.retire();
+              relayStopping = retiring.finish();
+              mountRelay = undefined;
+            } else respawn();
             sessionId = null;
             sessionResult = null;
             init = undefined;
             mcpEstablished = true;
             mcpReadyWaited = false;
             mcpOutcome = null;
+          };
+          const retryOnFreshRelay = async (): Promise<typeof ACP_SETUP_HALTED | typeof ACP_SETUP_RETRY | undefined> => {
+            const stopping = relayStopping;
+            relayStopping = undefined;
+            if (!stopping) return undefined;
+            const stopped = await stopping;
+            if (externalHalt()) { settleHalted(); return ACP_SETUP_HALTED; }
+            if (state.settled) return ACP_SETUP_HALTED;
+            if (!stopped) throw new ProviderStopUnconfirmedError(DRIVER_KIND, { closeConfirmed: false, reason: "stop-failed" });
+            turn = { ...turn, mountAdmission: freshMcpMountAdmission(turn.mountAdmission!, turn.releaseBinding!) };
+            respawn();
+            return ACP_SETUP_RETRY;
           };
           if (reused) {
             // The process and its native session are live. The harness put
@@ -7403,6 +7804,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                 // The pooled process belongs to no one now: its close is
                 // observed by the pool, and this turn owns the replacement.
                 replaceReused(live, "reestablish_failed");
+                const retry = await retryOnFreshRelay();
+                if (retry) return retry;
               }
             }
           }
@@ -7420,13 +7823,15 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             if (support.mcpReadyNotification && mcpServers.length && sessionId && mcpEstablished && !(await waitMcpReady())) return ACP_SETUP_HALTED;
             const tree = mcpOutcome === "timeout"
               ? { baseline: new Map() as ProcessIdentities, leftover: "mcp-ready-timeout" }
-              : await reconcileReusedTree(live, mcpServers)
+              : await reconcileReusedTree(live, boundMounted ? nativeMcpServers : mcpServers)
                 .catch(() => ({ baseline: new Map() as ProcessIdentities, leftover: "process probe failed" }));
             if (state.settled) return ACP_SETUP_HALTED;
             if (state.cancelRequested) { settle(true, "cancelled"); return ACP_SETUP_HALTED; }
             if (tree.leftover) {
               appendNative(threadId, { dir: "out", source: SOURCE, msg: { acpPool: tree.leftover === "mcp-ready-timeout" ? "mcp_ready_timeout" : "pre_prompt_leftover" } });
               replaceReused(live, tree.leftover);
+              const retry = await retryOnFreshRelay();
+              if (retry) return retry;
             } else {
               live.turnBaseline = Promise.resolve(tree.baseline);
             }
@@ -7469,13 +7874,13 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               try {
                 await NotModelRequest("ACP initialization, session configuration, cancellation, filesystem or permission response; no session/prompt is submitted", request("authenticate", { methodId }, INIT_TIMEOUT));
               } catch {
-                if (support.authFailure === "fail") throw new Error(support.loginNote);
+                if (support.authFailure === "fail") throw new Error(signInNeededLine(support.driverKind, support.displayName, support.loginNote));
                 // else: proceed on an ambient login
               }
             } else if (support.authFailure === "fail" && !(support.skipAuthWhenSignedIn && await support.isAuthenticated(env, config))) {
               // 175-4: no method to call is a skip while the engine is signed in
               // (a saved key), and the sign-in note when nothing is usable.
-              throw new Error(support.loginNote);
+              throw new Error(signInNeededLine(support.driverKind, support.displayName, support.loginNote));
             }
           }
 
@@ -7592,6 +7997,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             }
           };
           const emitSessionStarted = () => {
+            if (replacement?.active) return; // ACP-EFFORT P2: a replacement session is published only when its prompt is written
             if (commandCursor !== null && sessionId !== commandCursor) return;
             if (sessionStarted || state.settled || (!state.promptSent && !fence.live())) return; // M2
             if (sessionId && !turn.engineCommand) grokBinding?.record(sessionId);
@@ -7605,6 +8011,46 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             });
           };
 
+          // ACP-EFFORT P6: runs only on a prompt verified written to the replacement session. It does not read the sessionStarted latch,
+          // because a late fallback opens its session after the first one was already published.
+          const publishReplacement = () => {
+            if (sessionId) grokBinding?.record(sessionId);
+            sessionStarted = true;
+            emit({
+              ...base(threadId, turnId),
+              type: "session.started",
+              sessionId,
+              model: pinConfirmed ? (selectedModel ?? init?._meta?.modelState?.currentModelId ?? cliTurn.model ?? null) : null,
+            });
+          };
+          replacement = new Replacement({
+            restore: (previousId) => { sessionId = previousId; if (proc) { proc.owner.sessionId = previousId; proc.retiredSessions.delete(previousId); } },
+            retire: (id) => { proc?.retiredSessions.add(id); },
+            publish: publishReplacement,
+            notWritten: () => { if (turn.attemptNotWritten) turn.attemptNotWritten(promptAttempt); else turn.notWritten?.(); },
+            record: () => {},
+          });
+          const currentSessionId = (): string => sessionId!;
+          preparePrompt = async () => {};
+          effortBound = undefined;
+          effortFallback = undefined;
+          let effortFreshOpened = false;
+          const effortCall = (method: string, params: unknown, timeout: number, receive?: (result: any) => void) =>
+            NotModelRequest("ACP initialization, session configuration, cancellation, filesystem or permission response; no session/prompt is submitted", request(method, params, timeout, undefined, undefined, undefined, receive));
+          /** One fresh session per turn, never carrying an effort: the owner's reply runs on it at the engine default. */
+          openEffortFresh = async () => {
+            if (effortFreshOpened) throw new Error("one fresh per turn");
+            effortFreshOpened = true;
+            const previousId = sessionId!;
+            if (turn.transcript?.length) promptTurn = { ...promptTurn, text: replayTurn("[Your previous session could not be restored. Continue from this conversation history:]").text };
+            sessionResult = await openSession("session/new", { cwd, mcpServers }, NEW_SESSION_TIMEOUT);
+            sessionId = typeof sessionResult?.sessionId === "string" ? sessionResult.sessionId : null;
+            if (!sessionId) { sessionId = previousId; if (proc) proc.owner.sessionId = previousId; throw new Error(`${ENGINE} did not open a conversation.`); }
+            proc!.owner.sessionId = sessionId;
+            proc!.retiredSessions.delete(sessionId);
+            replacement!.open(previousId, sessionId);
+            if (support.selectModel) selectedModel = await modelControls.select(effortCall, sessionId, INIT_TIMEOUT);
+          };
           requireCommandSession();
           try {
             if (support.selectModel) {
@@ -7627,29 +8073,33 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                 sessionId, INIT_TIMEOUT);
             }
 
-            if (cliTurn.variant === undefined && resumeId && support.modelVariants) {
-              const call = (method: string, params: unknown, timeout: number, receive?: (result: any) => void) =>
-                NotModelRequest("ACP initialization, session configuration, cancellation, filesystem or permission response; no session/prompt is submitted", request(method, params, timeout, undefined, undefined, undefined, receive));
-              if (!await modelControls.resetVariant(call, sessionId, INIT_TIMEOUT)) {
-                // Without an advertised default, only a new session establishes the engine's default.
-                sessionResult = await openSession("session/new", { cwd, mcpServers }, NEW_SESSION_TIMEOUT);
-                sessionId = typeof sessionResult?.sessionId === "string" ? sessionResult.sessionId : null;
-                if (!sessionId) throw new Error(`${ENGINE} did not open a conversation.`);
-                proc!.owner.sessionId = sessionId;
-                proc!.retiredSessions.delete(sessionId);
-                promptTurn = replayTurn("[Your previous session could not be restored. Continue from this conversation history:]");
-                selectedModel = await modelControls.select(call, sessionId, INIT_TIMEOUT);
-              }
-            }
-
-            if (cliTurn.variant !== undefined) {
+            // L6: a prewarm sends no prompt, so it sends no effort request, opens no fresh session and writes no key; the real turn runs the A-steps.
+            if (turn.prewarm) {
+              /* nothing */
+            } else if (support.modelVariants) {
+              const result = await applySessionEffort({
+                choice: cliTurn.variant === undefined ? { kind: "decides" } : { kind: "explicit", value: cliTurn.variant },
+                sessionId: () => sessionId!,
+                openedNew: () => sessionOpenedNew,
+                option: () => modelControls.variantOption(),
+                set: async (configId, value) => {
+                  let answer: unknown;
+                  await effortCall("session/set_config_option", { sessionId, configId, value }, INIT_TIMEOUT, response => { answer = response; modelControls.receive(response); });
+                  return answer;
+                },
+                openFresh: openEffortFresh,
+                touch: effortStore,
+                halted: turnHalted,
+                record: () => {},
+              });
+              if (result.outcome === "set") effortBound = result.bound;
+              if (result.outcome === "fallback") effortFallback = { wanted: result.wanted, miss: result.miss };
+            } else if (cliTurn.variant !== undefined) {
               const option = modelControls.variant(cliTurn.variant);
-              if (option.currentValue !== cliTurn.variant) {
-                await NotModelRequest("ACP initialization, session configuration, cancellation, filesystem or permission response; no session/prompt is submitted", request("session/set_config_option", { sessionId, configId: option.configId, value: cliTurn.variant }, INIT_TIMEOUT,
-                  undefined, undefined, undefined, response => modelControls.receive(response)));
-              }
-              if (modelControls.variant(cliTurn.variant).currentValue !== cliTurn.variant) throw new Error(`${ENGINE} did not confirm thinking ${cliTurn.variant}`);
+              if (option.currentValue !== cliTurn.variant) throw new Error(`${ENGINE} did not confirm thinking ${cliTurn.variant}`);
             }
+            preparePrompt = async () => {
+              const sessionId = currentSessionId();
             if (!support.configureSession) pinConfirmed = true;
             if (support.configureSession) {
               await support.configureSession({
@@ -7677,9 +8127,14 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             }
             postureModes = sessionResult?.modes;
             await syncSessionPosture(sessionId);
+            };
+            await preparePrompt();
           } catch (error) {
             // session.started is the only place the resume cursor is recorded,
             // so a rejected setting must not orphan a session we just created.
+            // A replacement that was never prompted gives the cursor back first (ACP-EFFORT P4).
+            if (error === EFFORT_HALT) { replacement?.finish("none"); if (state.settled) return ACP_SETUP_HALTED; settleHalted(); return ACP_SETUP_HALTED; }
+            replacement?.finish("none");
             if (!(error instanceof CommandNeedsSession)) emitSessionStarted();
             throw error;
           }
@@ -7729,7 +8184,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                 setTimeout(() => clearInterval(heard), mcpListedWaitMs()).unref?.();
               }
             }
-            mcpOutcome = left.length ? "timeout" : mcpListedPaths.length === mcpServers.length ? "ready" : "own_ready";
+            mcpOutcome = left.length ? "timeout" : gateListed() ? "ready" : "own_ready";
             mcpDone(mcpOutcome);
             lifecycle.record(mcpOutcome === "ready" ? "mcp_ready" : mcpOutcome === "own_ready" ? "mcp_ready_own" : "mcp_ready_timeout");
             if (left.length) {
@@ -7743,10 +8198,26 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           // design-1022-grokwarm r2 C3: a wait that ran out refuses here only when the engine cannot name its servers;
           // one that answers the per-server list is judged below, by its REQUIRED servers alone. rel/1023 (winfu boundListDecides): a warm-up never
           // waits on that list, so a warm-up whose ready wait ran out is still refused here, as in H and in winfu.
-          if (boundMounted && mcpOutcome === "timeout" && mcpServers.some(activeMount) && !(!turn.prewarm && support.mcpListMethod && sessionId)) {
-            state.mcpReadiness = "unknown";
-            if (turn.releaseBinding) refuseDirect(turn, "7292");
-            throw new Error("MEMORY_CONTEXT_REVOKED");
+          // 1.0.24 winfirst (MAIN: owner turns pass; memory not ready = answer without memory, never write past the fence): a decided
+          // owner turn lets go of an unproven memory mount like any other required mount (retired: its ingress and connection close, the
+          // bot is told). Every other audience keeps Murage memory required even once the relay dropped it, and is refused without it.
+          const ownerTurn = turn.warmIdentity?.audience === "owner" && turn.warmIdentity.decidedOwner === true;
+          const markerProven = (name: string) => mcpListedPaths.some(path => mcpListedNames.get(path) === name && mcpMarkerReady(path));
+          if (boundMounted && mcpOutcome === "timeout" && mcpServers.some(server => activeMount(server) && !optionalRouteMount(server.name)) && !(!turn.prewarm && support.mcpListMethod && sessionId)) {
+            // 1.0.24 acpready (Astra tip audit 01a40ecea3 High 2; MAIN: owner turns are never refused for tool readiness, start with what is
+            // ready): an engine with no per-server list (Gemini, OpenCode, Droid, Kimi, Qwen) has only the markers as proof, and the owner
+            // fallback below sits in the list branch it never reaches. A decided owner turn retires here each required mount still live with
+            // no marker (ingress and connection closed, the bot told) and runs with what is ready; a slow optional server connects in the
+            // background, as in the list branch. A name dropMount refuses stays and the turn still refuses (fail closed). A warm-up, a
+            // Stop and every other audience keep the refusal.
+            const ownerTakesReady = !turn.prewarm && !!mountRelay && ownerTurn && !state.cancelRequested && !stopWasAsked();
+            const unprovenRequired = () => mcpServers.filter(server => activeMount(server) && requiredMountNames.has(server.name) && !markerProven(server.name)).map(server => server.name);
+            if (ownerTakesReady) for (const name of unprovenRequired()) mountRelay!.retireSettledMount(name, "unknown");
+            if (!ownerTakesReady || unprovenRequired().length) {
+              state.mcpReadiness = "unknown";
+              if (turn.releaseBinding) refuseDirect(turn, "7292");
+              throw new Error("MEMORY_CONTEXT_REVOKED");
+            }
           }
           if (turn.prewarm) {
             console.info(`acp prewarm thread=${threadId} engine=${DRIVER_KIND}`);
@@ -7754,14 +8225,15 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             return ACP_SETUP_HALTED;
           }
           // Murage's required servers, one by one (the readiness signal above
-          // covers all servers at once, with no names): a required server not
-          // ready is reconnected once (session/load re-applies the servers and
-          // restarts only one whose config changed, so it gets a fresh marker),
-          // then the turn runs and the bot is told plainly what is missing.
+          // covers all servers at once, with no names): what is still not ready
+          // when the wait ends refuses the turn, or, for the decided owner, is
+          // let go and the bot is told plainly what is missing.
           let requiredMissing: string[] | null = null;
           /** Required servers the engine's list did not name: their readiness is unknown. */
           let absentRequired: string[] = [];
-          const requiredNames = mcpServers.filter(activeMount).map(server => server.name).filter(name => requiredMountNames.has(name));
+          // (ownerTurn, above: only the decided owner lets go of an unproven memory mount.)
+          const heldMemory = (name: string) => name === "murage-memory" || name === ownedMemoryAlias;
+          const requiredNames = mcpServers.filter(server => activeMount(server) || heldMemory(server.name)).map(server => server.name).filter(name => requiredMountNames.has(name));
           // Fuigo 1.0.47: a held server is read from the list even when no mount of Murage's is being checked. Its card is
           // ambient (no turn waits on it), so the read runs beside the prompt: awaiting it would put one more round trip
           // between session start and prompt submission on every turn, with nothing to gate on its answer.
@@ -7777,20 +8249,25 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             const statusNotReady = (states: Map<string, string>) => requiredNames.filter(name => states.has(name) && states.get(name) !== "ready");
             // design-1022-grokwarm r2 C3: only Murage's REQUIRED servers (agents, memory, connected apps) can refuse or hold
             // a turn, bound or not; a slow non-required server connects in the background and never refuses it.
-            const checkedNames = () => requiredNames;
-            const notReady = (states: Map<string, string>) => checkedNames().filter(name => states.has(name) && (states.get(name) !== "ready" || holdsStandIn(name)));
+            // 1.0.23 winfirst: read live. A required mount the relay retires during the wait (its child exited on a cold first turn) is
+            // no longer one this turn can have: before, the list taken before the wait still named it and refused the owner's first turn.
+            // Murage memory is never let go for any audience but the decided owner, whatever its name (the relay itself may drop a plain
+            // "murage-memory" whose child exited): without it that turn refuses.
+            // (1.0.24, Astra de2de9f7cc High: only the decided owner's turn reads the relay live; every other audience keeps the list taken
+            // before the wait, so a required mount that died during it still refuses that turn, as on base.)
+            const checkedNames = () => ownerTurn ? requiredNames.filter(name => !mountRelay?.mountUnavailable(name)) : requiredNames;
+            const notReady = (states: Map<string, string>) => checkedNames().filter(name => states.has(name) && (states.get(name) !== "ready" || holdsStandIn(name) || !!mountRelay?.mountUnavailable(name)));
+            // (1.0.23 winfirst: a kept memory mount the relay already let go is not ready, whatever the engine's last list said.)
             // A required server the list does not name at all is unknown, not ready.
             const absentFrom = (states: Map<string, string>) => checkedNames().filter(name => !states.has(name));
             const gateStartedAt = Date.now();
-            let gateReconnected: string[] = [];
-            let gateBackedOff: string[] = [];
             // Everything the wait learned, one line per turn, as the Claude gate logs it: fixed words, counts and server names only.
             const logGate = (states: Map<string, string> | null, missing: string[]) => {
               const buildKey = proc?.mcpBuildKey;
               const gate: AcpMcpGateFacts = {
                 threadId, engine: DRIVER_KIND, waitedMs: mcpWaitedMs + Date.now() - gateStartedAt, waitOutcome: mcpOutcome,
                 required: requiredNames, mounted: mcpServers.map(server => server.name),
-                reconnected: gateReconnected, backedOff: gateBackedOff, missing,
+                missing,
                 standIn: requiredNames.filter(holdsStandIn), states, details: states ? listDetails.get(states) ?? null : null,
                 ...(states ? {} : { unchecked: buildKey && acpMcpListUnsupported.has(buildKey) ? "unsupported" as const : "no-answer" as const }),
               };
@@ -7849,7 +8326,24 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             // mcp/list. A positive all-mounted notification or every named
             // tools/list receipt is still proof. A partial/error list always
             // wins over that aggregate signal; silence never supplies proof.
-            const refusalDue = boundMounted && checkedNames().length > 0 && (states ? boundUnproven(states) : mcpOutcome !== "ready");
+            // 1.0.23/1.0.24 winfirst (MAIN: an owner turn during setup gets what is ready, never an early refusal): past the bounded wait, a
+            // decided owner turn retires each required mount that is still not proven (failed, still starting, or not named), memory included,
+            // and runs; the bot is told (reportUnavailable). A retired mount's ingress and connection are closed, so nothing reaches it past the
+            // fence. dropMount decides which names may go; a name it refuses stays and the turn still refuses (fail closed). Every other
+            // audience keeps the refusal. An engine that never answered the list leaves each mount's own ready marker as the only proof: an
+            // owner turn retires a required mount without one and is then judged by the markers of what is left (silence still proves nothing).
+            const ownerTakesReady = !!mountRelay && ownerTurn && !state.cancelRequested && !stopWasAsked();
+            // (A marker a mount wrote before the relay let it go proves nothing here: silentOwner is a decided owner turn, so checkedNames()
+            // never holds a mount the relay let go, memory included; ASTRA/FABLE ce3846560b High.)
+            if (ownerTakesReady && states && boundUnproven(states)) {
+              for (const name of new Set([...notReady(states), ...absentFrom(states)])) mountRelay!.retireSettledMount(name, states.get(name) ?? "unknown");
+            }
+            const silentOwner = ownerTakesReady && !states && mcpOutcome !== "ready";
+            if (silentOwner) for (const name of checkedNames().filter(name => !markerProven(name))) mountRelay!.retireSettledMount(name, "unknown");
+            // (1.0.24 winfirst, Astra 4c3a3f46f3 High: the ready waits skip a mount the relay let go, :7318 "no active mount" and the marker
+            // wait, so "ready" is reached with a held memory mount dead; that turn still refuses.)
+            const refusalDue = boundMounted && checkedNames().length > 0 && (states ? boundUnproven(states) : silentOwner ? !checkedNames().every(markerProven)
+              : mcpOutcome !== "ready" || checkedNames().some(name => !!mountRelay?.mountUnavailable(name)));
             mcpGateDeciding = false;
             if (state.cancelRequested && !refusalDue) { settle(true, "cancelled"); return ACP_SETUP_HALTED; }
             if (refusalDue) {
@@ -7864,45 +8358,9 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               throw new Error("MEMORY_CONTEXT_REVOKED");
             }
             if (states) {
-              let missing = notReady(states);
-              // A server that keeps failing is not reconnected on every turn.
-              const backoffKey = (name: string) => `${threadId}\0${name}`;
-              const retry = missing.filter(name => !acpMcpBackoff.blocked(backoffKey(name)));
-              gateBackedOff = missing.filter(name => !retry.includes(name));
-              // One deadline for the turn: what the ready wait left of it.
-              mcpDeadline ??= Date.now() + mcpRecoveryMs();
-              const windowMs = Math.min(mcpReconnectWaitMs(), mcpDeadline - Date.now());
-              if (retry.length && windowMs >= Math.min(1_000, mcpReconnectWaitMs())) {
-                lifecycle.record("mcp_reconnect");
-                gateReconnected = retry;
-                const marker = String(Date.now());
-                const reconnecting = mcpServers.map(server => retry.includes(server.name)
-                  ? { ...server, env: [...(server.env ?? []).filter((item: { name: string }) => item.name !== "MURAGE_MCP_RECONNECT"), { name: "MURAGE_MCP_RECONNECT", value: marker }] }
-                  : server);
-                const until = Date.now() + windowMs;
-                try {
-                  // the reconnect answer is checked like every other: a live session reloaded without the policy fails the turn
-                  await openSession("session/load", { sessionId, cwd, mcpServers: reconnecting, _meta: { noReplay: true } }, windowMs, true);
-                } catch (error) {
-                  rethrowPolicyFailure(error);
-                  /* any other failure: the window below still reads what the engine reports */
-                }
-                if (proc) proc.sessionKey = null;
-                while (missing.length && Date.now() < until && !state.settled && !state.cancelRequested) {
-                  await new Promise(resolve => setTimeout(resolve, 250));
-                  const next = await readStates();
-                  if (!next) break;
-                  states = next;
-                  missing = notReady(states);
-                }
-                if (state.settled) return ACP_SETUP_HALTED;
-                if (state.cancelRequested) { settle(true, "cancelled"); return ACP_SETUP_HALTED; }
-              }
-              for (const name of requiredNames) {
-                if (!states.has(name)) continue; // absent: nothing learned, backoff untouched
-                if (!notReady(states).includes(name)) acpMcpBackoff.succeeded(backoffKey(name));
-                else if (retry.includes(name) || !acpMcpBackoff.blocked(backoffKey(name))) acpMcpBackoff.failed(backoffKey(name));
-              }
+              // 1.0.26 L3 (KILLLIST-1025 A8, MAIN-RULING n4:13396): no per-thread backoff and no reconnect here. Past the refusal above
+              // a mounted turn has nothing required still not ready (the decided owner retired it, every other audience was refused), and
+              // only a mounted turn names a required server, so a reconnect at this point never had a server to reconnect.
               const absent = absentFrom(states);
               if (absent.length) absentRequired = absent;
               // A server that is ready but still on the stand-in list is not "unavailable": its tools work (a call
@@ -7935,11 +8393,16 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           while (!externalHalt()) {
           try {
             if (boundMounted) {
-              if (reused) {
+              if (reused && !(mountedReuse() && pscopeEligible(proc))) {
                 if (turn.releaseBinding) refuseDirect(turn, "6797");
                 throw new Error("MEMORY_CONTEXT_REVOKED");
               }
               mountRelay = await CliMountRelay.create(turn, preparedMounts!, {}, null);
+              // P15 / A7: on a prompt-scoped process every call names the prompt whose work made it; another prompt's (or none)
+              // is refused and the process is never handed on. A process that does not scope is never parked mounted.
+              if (mountedReuse()) mountRelay.scopeCalls((promptId, origin) => !pscopeEligible(proc)
+                || (typeof promptId === "string" && pscope.ids.has(promptId)) || (typeof origin === "string" && pscope.ids.has(origin)),
+                () => { if (proc && !proc.closing && proc.unfit === null) proc.unfit = "mount-stale-prompt"; });
               mountRelay.attach(child!, error => {
                 if (state.settled) return;
                 if (error === undefined) console.warn("[memory] ledger refusal cause=acp-mount-relay-denied");
@@ -8028,7 +8491,10 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             requireCommandSession();
             const askedTurn = askStop() && !turn.engineCommand ? { ...promptTurn, text: `${ASK_STOP_PROMPT}\n\n${promptTurn.text}` } : promptTurn;
             const noticedTurn = loadingNotice ? { ...askedTurn, text: `${loadingNotice}\n\n${askedTurn.text}` } : askedTurn;
-            const textTurn = stackAlreadySent ? { ...noticedTurn, system: undefined } : noticedTurn;
+            // row 4: the engine compacted this thread since the last turn that carried the line; settle clears it on an ok end only
+            const compactionCarried = turn.engineCommand ? undefined : pendingCompaction(threadId);
+            const recoveredTurn = compactionCarried !== undefined ? { ...noticedTurn, text: `${recallLine(ENGINE_COMPACTED_RECOVERY, toolSurface, mounts)}\n\n${noticedTurn.text}` } : noticedTurn;
+            const textTurn = stackAlreadySent ? { ...recoveredTurn, system: undefined } : recoveredTurn;
             let text = turn.engineCommand
               ? engineCommandText(turn.engineCommand)
               : support.buildPromptText
@@ -8074,13 +8540,49 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               }
             }
             if (support.modelVariants && !modelControls.confirms(cliTurn.model)) throw new Error(`${ENGINE} changed model before the prompt`);
-            if (cliTurn.variant !== undefined && modelControls.variant(cliTurn.variant).currentValue !== cliTurn.variant) throw new Error(`${ENGINE} changed thinking before the prompt`);
+            if (effortBound) {
+              const now = modelControls.variantOption();
+              if (sessionId !== effortBound.sessionId || now?.configId !== effortBound.configId || now.currentValue !== effortBound.value) {
+                // W5 lateChange: the confirmed level moved after the confirmation. Run on one fresh session at the engine default.
+                effortFallback = { wanted: effortBound.value, miss: "lateChange" };
+                effortBound = undefined;
+                if (turnHalted()) { settleHalted(); return; }
+                await openEffortFresh();
+                effortStore.set(sessionId!, "clean");
+                // the prompt text was built for the session that moved: the fresh one gets the conversation first (the same replay as the pin-time fresh)
+                if (turn.transcript?.length && !turn.engineCommand) {
+                  const replay = replayTurn("[Your previous session could not be restored. Continue from this conversation history:]").text;
+                  text = replay.slice(0, replay.length - turn.text.length) + text;
+                }
+                await preparePrompt();
+                if (state.settled) return;
+                if (turnHalted()) { settleHalted(); return; }
+              }
+            } else if (!support.modelVariants && cliTurn.variant !== undefined && modelControls.variant(cliTurn.variant).currentValue !== cliTurn.variant) throw new Error(`${ENGINE} changed thinking before the prompt`);
+            if (effortFallback) {
+              // One plain line per turn; the saved choice is kept and tried again on the next message (r9 4.3).
+              emitNotice(`${ENGINE} could not confirm effort ${effortFallback.wanted}, so this reply used the engine's default. Your choice is saved and will be tried again on your next message.`, `effort-fallback-${turnId}`);
+              effortFallback = undefined;
+            }
+            // Astra f4dea54ca8: a read-only turn handles every engine frame already received (a queued current_mode_update) before
+            // the prompt, so an engine that left read-only is seen first. The set_mode reply resolves outside this queue.
+            const modeReadOnly = support.noSessionModes ? undefined : support.askStop?.sessionMode?.readOnly;
+            if (modeReadOnly && askStop() && sessionId && askStopModeSessions.has(sessionId)) {
+              // a frame read while the queue drains extends it (Astra d484de9e77): wait until the tail stops moving; no await follows
+              for (let tail = streamNotifications; ; tail = streamNotifications) { await tail.catch(() => {}); if (tail === streamNotifications) break; }
+              if (state.settled) return;
+              if (turnHalted()) { settleHalted(); return; }
+            }
             // The submission fence (SendTurnInput.beforeSubmit), for every
             // ACP engine: no await separates it from the session/prompt write
             // below. A refusal prevents this write, but any prior release or
             // confirmed submission still counts. Before handback the harness
             // stops this turn by id; afterward it settles failed here. Only
             // verified unwritten dispatches may rebuild automatically.
+            // C02 post-spawn (MAIN-RULING :20986): the folder settings moved after the engine started and no prompt byte has gone. Nothing of
+            // the owner's message reached the engine, so the server sets the turn up once more on a rebuilt gate (refuseUnwritten). Nothing
+            // awaits between here and the write, and the write's own check (checkTrustEpoch) still refuses whatever this does not hand over.
+            if (handOverUnwritten()) return;
             try {
               promptAttempt = turn.beforeSubmit?.();
             } catch (refusal) {
@@ -8127,6 +8629,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             }
             // The writer flipped promptSent with the prompt bytes; what used to precede the write follows it in the same tick (no inbound line between).
             if (state.promptSent) {
+              if (compactionCarried !== undefined) recoveryCarried = compactionCarried;
               if (sessionId) quiet?.start(sessionId);
               turnTrace(threadId).once("prompt.sent");
               restartReady?.(); restartReady = undefined; restartFailed = undefined;
@@ -8179,7 +8682,11 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               if (DRIVER_KIND === "fuigoAgent" && !promptUsage.costIsPartial && !promptUsage.usageIsIncomplete
                 && Number.isFinite(promptUsage.costUsdTicks) && promptUsage.costUsdTicks >= 0) settledCharge = promptUsage.costUsdTicks / 1e10;
             }
-            const usage = promptUsage ?? result?._meta ?? {};
+            // Fuigo 1.0.47+: with no whole-prompt `usage`, the unprefixed `_meta` counts are the last call's LAST attempt;
+            // its billed* fields sum every resend of that call, so the turn's tally never drops a retried attempt.
+            const fuigoBilled = !promptUsage && DRIVER_KIND === "fuigoAgent" && (typeof result?._meta?.billedInputTokens === "number" || typeof result?._meta?.billedOutputTokens === "number")
+              ? { inputTokens: result._meta.billedInputTokens ?? result._meta.inputTokens, outputTokens: result._meta.billedOutputTokens ?? result._meta.outputTokens } : undefined;
+            const usage = promptUsage ?? fuigoBilled ?? result?._meta ?? {};
             if (typeof usage.inputTokens === "number" || typeof usage.outputTokens === "number") {
               const split: { input: number; cachedInput?: number } = usage === promptUsage && promptSplit ? promptSplit : { input: usage.inputTokens ?? 0 };
               emit({
@@ -8220,6 +8727,16 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                 diagnostic:acpErrorDiagnostic(eventBase,lifecycle.generation),
               });
               settle(false, "empty_turn");
+            }
+            else if (reason === "end_turn" && support.trailingFailure?.(lastReplyChunk)) {
+              const eventBase=base(threadId,turnId);
+              emit({
+                ...eventBase,
+                type: "runtime.error",
+                message: support.trailingFailure(lastReplyChunk)!,
+                diagnostic:acpErrorDiagnostic(eventBase,lifecycle.generation),
+              });
+              settle(false, "model_error");
             }
             else if (reason === "end_turn") settleClean();
             else if (reason === "cancelled") settle(true, "cancelled");
@@ -8362,7 +8879,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               // classifier is preferred; loginNote remains a compatibility
               // fallback for existing ACP supports.
               const needsAuth = code === "invalid_credentials" || code === "inactive_subscription"
-                || message === support.loginNote;
+                || message === support.loginNote || message === signInNeededLine(support.driverKind, support.displayName, support.loginNote);
               const eventBase=base(threadId,turnId);
               // An RPC rejection shows the engine's own explanation (its
               // `error.data`) when it sent one; fixed credit copy still wins.
@@ -8413,7 +8930,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                 // What the provider itself said travels on the structured info, cleaned (server/provider-said.ts), for every
                 // kind: the card shows it under "What <service> said" while its headline stays the reviewed copy.
                 ...(providerError ? { providerError: withProviderSaid(providerError, e) } : {}),
-                ...(needsAuth && !isTerminal(decision) ? { setup: true } : {}),
+                ...(needsAuth && !isTerminal(decision) ? { setup: true, ...(ownSignIn(support).authRequired && message === ownSignIn(support).message ? { authRequired: true } : {}) } : {}),
               });
               settle(false, needsAuth ? "auth_required" : "rpc_error");
             }
@@ -8434,7 +8951,11 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         const gate = turn.folderTrust;
         // Generation 2: never a card before the spawn and never `--trust`. The engine
         // asks during the turn and the request is answered there (R1).
-        const needsCard = Boolean((turn.permissionNow?.() ?? turn).noLimits !== true && trustGeneration === 1 && support.folderTrust && gate && !gate.decision && gate.sources.length && !upstreamTrusted);
+        // F15 (1.0.24): the owner's own turn is never asked before the spawn; it starts without the folder's configuration, and the
+        // engine's own request that follows is answered from this same reject (one withheld line, below).
+        const ownerUnasked = !turn.prewarm && folderTrustOwnerNow(liveFolderTrustAuthority(turn));
+        const needsCard = Boolean((turn.permissionNow?.() ?? turn).noLimits !== true && !ownerUnasked && trustGeneration === 1 && support.folderTrust && gate && !gate.decision && gate.sources.length && !upstreamTrusted);
+        if (ownerUnasked && trustGeneration === 1 && support.folderTrust && gate && !gate.decision && gate.sources.length && !upstreamTrusted && !automaticConfiguration && folderTrusted === null) folderTrusted = "reject";
         // A warm on intent never raises a card: with no decision recorded there is nothing to warm.
         // Nor does a warm start an engine while Murage removes a deleted conversation from the engine's files (holdIdle); no await separates this from the launch.
         if (turn.prewarm && (needsCard || idleHeld > 0)) { endPrewarm(); forgetPrewarm(); return { turnId }; }
@@ -8498,9 +9019,30 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
       const sendTurn = (turn: SendTurnInput): Promise<{ turnId: string }> => emissionSource.run(turn.prewarm ? undefined : turn.sourceContext, () => sendTurnCaptured(turn));
     const sendTurnCaptured = async (turn: SendTurnInput): Promise<{ turnId: string }> => {
         // FIRST statement: nothing before this can be missed by Stop All, and a second send on the thread is refused at entry.
-        const fence = fences.begin(turn.threadId, newId(), turn.prewarm ? "prewarm" : "send", turn.prewarm ? prewarming.token(turn.threadId) : undefined);
+        let fence = fences.begin(turn.threadId, newId(), turn.prewarm ? "prewarm" : "send", turn.prewarm ? prewarming.token(turn.threadId) : undefined);
         try {
-          return await sendTurnFenced(turn, fence);
+          try {
+            return await sendTurnFenced(turn, fence);
+          } catch (error) {
+            // C02: the folder changed before the engine started. Once, the turn sets up again: the trust authority, permission
+            // and source revision are read afresh, but the saved choices in turn.folderTrust (decision, snapshot) were taken by the
+            // server. While the saved-folder store is the one that snapshot holds the retry reuses them; a moved store (the owner
+            // saved a choice in the window) retries only on the gate the server's own builder rebuilds (folderTrustRebuild,
+            // MAIN-RULING :20903). No builder, no rebuilt gate, or a second change in the window is reported as before.
+            if (!(error instanceof FolderSettingsChangedBeforeStart) || turn.prewarm || turn.retried || fence.handedOff || !fence.live()) throw error;
+            const gate = turn.folderTrust;
+            const gateCurrent = !gate?.snapshot || gate.sourceNow?.().storeRevision === gate.snapshot.revision;
+            // This is the turn's one automatic retry: a later change before the first prompt is reported, never handed back for another.
+            let retry: SendTurnInput = { ...turn, refuseUnwritten: undefined };
+            if (!gateCurrent) {
+              const rebuilt = await turn.folderTrustRebuild?.();
+              if (!rebuilt?.folderTrust || !fence.live()) throw error;
+              retry = { ...retry, folderTrust: rebuilt.folderTrust, onFolderPolicyApplied: rebuilt.onFolderPolicyApplied };
+            }
+            fence.end();
+            fence = fences.begin(turn.threadId, newId(), "send");
+            return await sendTurnFenced(retry, fence);
+          }
         } catch (error) {
           // A stop someone asked for before the turn started ends it as a stopped turn. Dispose is not one: it rethrows (engine closing).
           if (!fence.handedOff && (fence.retired() || error instanceof PrewarmRefused)) return stoppedReceipt(turn, fence);
@@ -8635,15 +9177,19 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             agentsMcp: !support.ownTools,
             memoryMcp: !support.ownTools,
             customMcp: !support.ownTools,
+            ...(support.mcpStartTimeoutMs !== undefined && !support.ownTools ? { mcpStartTimeoutMs: support.mcpStartTimeoutMs } : {}),
             computerMcp: !support.ownTools,
             composioMcp: !support.ownTools,
             browserMcp: !support.ownTools,
+            // q1024-toolgaps M2: the phone-harness skill mounts integrations.phone only where this is true (index.ts selectBundledSkills)
+            phoneMcp: !support.ownTools,
             ...(support.ownTools ? { runsOnOwnTools: true } : {}),
             get images() { return engineTakesImages(imagesKey(), support.images !== false); },
             // The ACP session/prompt carries real image parts (see sendTurn),
             // so an engine that takes images at all is shown them.
             get imagesInline() { return engineTakesImages(imagesKey(), support.images !== false); },
             effortLevels: support.effortLevels,
+            ...(support.modelVariants ? { effortMode: "model" as const } : {}),
             localComputerMcp: !config.fullAuto && !support.ownTools,
             folderTrust: support.folderTrust === true,
             get folderTrustVersion() { return support.folderTrust ? lastCliVersion || undefined : undefined; },

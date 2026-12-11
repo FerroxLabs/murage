@@ -9,6 +9,7 @@ export declare const SPAWNED_PROXY_FILES: Readonly<{
   engineHistoryWorker: string;
   transcriptReadWorker: string;
   inboxFillWorker: string;
+  backupRun: string;
   jobLauncher: string;
   computer: string;
   permission: string;
@@ -23,7 +24,6 @@ export declare const SPAWNED_PROXY_FILES: Readonly<{
   phone: string;
   phoneJobs: string;
   browser: string;
-  headlessBrowser: string;
   unifiedBrowser: string;
   hostComputer: string;
   cliMountShim: string;

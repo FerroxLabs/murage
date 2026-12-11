@@ -38,12 +38,11 @@ import { forgetMemory } from "./forget.ts";
 import { INLINE_REVOCATION, runRevocationJobsNow, stopMemoryRevocation } from "./memory-revocation.ts";
 import { collectSessionChecksSlice } from "./session-proof-schema.ts";
 import { reconcileMemoryRoster } from "./policy.ts";
-import { m5Step, M6_MARKER_ID, MIGRATION_TASKS, readMarker, type MigrationStep, type MigrationTask, migrationV2Finished, registerMigrationStep, resetMigrationV2ForTests, runMigrationSlice } from "./migration-v2.ts";
+import { m5Step, M6_MARKER_ID, MIGRATION_TASKS, noRecallViews, readMarker, type MigrationStep, type MigrationTask, migrationV2Finished, registerMigrationStep, resetMigrationV2ForTests, runMigrationSlice } from "./migration-v2.ts";
 import { revokeDrainMigrationStep } from "./memory-revocation.ts";
-import { prepareRecallContextSync, RECALL_DEAD_TERMS_ROWS, RECALL_FLUSH_ROWS, recallDeadTermsStep, recallJournalTrimStep } from "./recall-view.ts";
 import { setRetentionPageForTests } from "./retention-v2.ts";
 import { setWakeCommitTapForTest } from "./wake.ts";
-import { captureTurn, FIXTURE_BOT, fixtureRoster, importNotebookText, importTopicText, protectedDigest } from "./testing/memv2-retention-fixture.ts";
+import { captureTurn, fixtureRoster, importNotebookText, importTopicText, protectedDigest } from "./testing/memv2-retention-fixture.ts";
 import { CONTROL_TOPIC, importNow, judge, JUDGED, type JudgeReport, type JudgeSpec, P_REACHED, pBaseline, type PBaseline, PCLOCK, type PSubjects, pSuiteIsolated, type PTurn, type PVerdict, receiptNow, resetPreviewClock, RETIRED_LINES, RETIRED_TOPIC, shownReceipt, viewRoster } from "./testing/memv2-psuite-kill.ts";
 
 // (FABLE d070b56610 H4, KILLSUITE "Restart equality": reproducible IDs) the product's ids come from a per-fixture stream
@@ -53,7 +52,9 @@ const DAY = 24 * 60 * 60 * 1000, SEEDS = 50;
 let T0 = Date.parse("2026-09-01T00:00:00Z");
 const rng = (seed: number) => () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
 class Killed extends Error {}
-const DEFAULT: Record<MigrationTask, MigrationStep> = { M2: revokeDrainMigrationStep, M3: recallJournalTrimStep, M4: recallDeadTermsStep, M5: m5Step };
+// the legacy fixture sizes of the deleted recall-view steps (1.0.24 RECALL_FLUSH_ROWS, RECALL_DEAD_TERMS_ROWS)
+const RECALL_FLUSH_ROWS = 4096, RECALL_DEAD_TERMS_ROWS = 2048;
+const DEFAULT: Record<MigrationTask, MigrationStep> = { M2: revokeDrainMigrationStep, M3: noRecallViews, M4: noRecallViews, M5: m5Step };
 const CURSOR_KILL = "killed at the cursor write";
 /** A kill at the cursor write: the marker row's INSERT or UPDATE aborts after the step's work ran in the same transaction. */
 // the cut instruments write TEMP objects only (triggers, a fired table): each arming is its own logged unit "arm"
@@ -213,7 +214,7 @@ async function buildFixtureRun(seed: number) {
   const retiredSource = sourceIds().filter(id => !known.has(id));
   expect(retiredSource).toHaveLength(1);
   // a ready recall view needs a roster revision (the fixture roster has none: imports and turns do not read it)
-  reconcileMemoryRoster(viewRoster); prepareRecallContextSync(FIXTURE_BOT, "thread-a", viewRoster);
+  reconcileMemoryRoster(viewRoster); 
   // P1: the owner forgets one live notebook record (its revoke work drained, as the runner would). The rows the judge reads for it
   // (tombstone, deny marks, pending rows, record state) are in the never-deleted digest checked at every kill point; the live judge
   // itself runs at the end of each killed run (it needs a freshly prepared view, which would write between kill points).
@@ -241,9 +242,10 @@ async function buildFixtureRun(seed: number) {
   // still caught by the write attribution at the next kill point.
   stopMemoryRevocation();
   // the forget moved the epoch: the view is built after it, so M3 has a ready view over the legacy journal
-  prepareRecallContextSync(FIXTURE_BOT, "thread-a", viewRoster);
   // An older build kept the terms of a version once it died (the A5 read filter hides them): the first dead version holds more than
   // two batches' worth, so M4 continues it from the same cursor; the others a few rows each.
+  // no 1.0.25 code builds a recall view (del-recallview bd84cb51eb): the 1.0.24 file this upgrade starts from is given its ready view row here
+  db.prepare("INSERT OR IGNORE INTO memory_recall_views(view_id,generation,authority_epoch,roster_revision,state,scope_count,digest,room_reader,watermark) VALUES('fixture-view','fixture-g1',0,1,'ready',0,'fixture',0,0)").run();
   const view = db.prepare("SELECT view_id,generation FROM memory_recall_views WHERE state='ready' LIMIT 1").get();
   if (!view) throw new Error("fixture: no ready recall view");
   const dead = db.prepare("SELECT id,version FROM memory_records WHERE state NOT IN ('active','candidate') ORDER BY rowid").all();
@@ -413,6 +415,17 @@ function endState(db: DatabaseSync) {
   };
 }
 
+/** (A' re-baseline, MAIN-RULING n4:12387 and :12399) The end state a 1.0.25 file settles in: 1.0.25 builds no recall view and its M3/M4
+ *  steps are done at once (migration-v2.ts noRecallViews), so the 1.0.24 view row this fixture seeds and its dead terms go only by the
+ *  leftover-view purge every writable open runs (recall-view-schema.ts dropLeftoverRecallViews), and the legacy journal is kept (nothing
+ *  trims it below a view any more). A killed run reopens the file at its kills and its no-kill twin does not, so both are read after one
+ *  more writable open, as the next start leaves them; everything else is compared exactly as before. */
+function settledEndState() {
+  closeDb();
+  const state = endState(database());
+  expect({ views: database().prepare("SELECT count(*) AS n FROM memory_recall_views").get()!.n, deadTerms: state.deadTerms }, "the next open purged the 1.0.24 view and its terms").toEqual({ views: 0, deadTerms: 0 });
+  return state;
+}
 // (FABLE/OPUS H4, evidence plan row 4a) WRITE ATTRIBUTION. Every write the harness's own handle commits (each transaction end and each
 // autocommitted write, reported by the wake bus's commit seam on the committing stack) must belong to a unit the harness started: its
 // stack holds a frame of this file (synchronously, or as the async caller of a helper the harness awaits). A commit with no such frame
@@ -689,14 +702,15 @@ it(`a kill at every batch boundary of M2..M5, then a restart, ends where an unin
     // the uninterrupted run starts with real work in M3 (more than two trim ranges) and M4 (more than two batches of one version)
     expect(legacyJournal(database())).toBeGreaterThan(2 * RECALL_FLUSH_ROWS);
     expect(deadTerms(database())).toBeGreaterThan(2 * RECALL_DEAD_TERMS_ROWS);
+    const legacyBefore = legacyJournal(database());
     // M2 real work: the forget's revoke still has work when the runner starts
     expect(revokeDrainMigrationStep(database(), null, Date.now()).done).toBe(false);
     const waitsBefore = m2Waits;
     for (let i = 0; await driveOnce(); i++) if (i > 5000) throw new Error(`no end ${stuck()}`);
     expect(m2Waits - waitsBefore).toBeGreaterThan(0);
-    const expected = endState(database()), referenceHeld = journalHeld(database());
+    const expected = settledEndState(), referenceHeld = journalHeld(database());
     expect(expected.finished).toBe(true);
-    expect([expected.legacyJournal, expected.deadTerms]).toEqual([0, 0]);
+    expect([expected.legacyJournal, expected.deadTerms], "the legacy journal kept, the dead terms purged").toEqual([legacyBefore, 0]);
 
     const twinIds = [forgotten.id, subjects.receipt, built.n], twinTrace = built.trace;
     await buildFixture(seed); let protectedRows = protectedDigest();
@@ -719,11 +733,6 @@ it(`a kill at every batch boundary of M2..M5, then a restart, ends where an unin
       // branch evidence: no transaction at either turn's start or end, and the audience and authority stamps readable there (both are
       // undefined inside a transaction).
       expect([c.evidence.inTransaction, c.evidence.audienceStamp, c.evidence.authorityStamp], `the judge took a live turn's branches: ${cAt}`).toEqual([[false, false, false, false], [true, true, true, true], [true, true, true, true]]);
-      // ... and between the two turns the connection's fleet applier ran on the wake bus, as in a live process (never inside a
-      // transaction: recall-view.ts runRecallApplier -> applyRecallChanges): it holds an applied mark with a view as its member, and it
-      // is what PROJECTED the cold turn's commits: the records that turn made stood in no view's rows after the turn and every one of
-      // them stands in a view's rows once the applier ran (an applier that moves its mark and writes nothing is RED here)
-      expect([c.evidence.fleet.applied, c.evidence.fleet.members >= 1, c.evidence.fleet.made >= 1, c.evidence.fleet.projectedBefore, c.evidence.fleet.projected === c.evidence.fleet.made], `the fleet applier ran between the two turns and projected the cold turn's commits: ${cAt}`).toEqual([true, true, true, 0, true]);
       // P1-W, P1-W2, P2-W, P3-W of the committed COLD turn
       const cold = turnOf(c.cold), warm = turnOf(c.warm);
       expect(cold.p1, `P1-W committed ${cAt}`).toEqual(TURN_HELD.p1);
@@ -953,7 +962,7 @@ it(`a kill at every batch boundary of M2..M5, then a restart, ends where an unin
     expect([m6InSeed >= 3, m6Open()], `M6 lap ran again after the kill and the fault and wrote its marker, seed ${seed}`).toEqual([true, false]);
     await wallClockGap();
     expect(takeUnattributed(), `write attribution end of seed ${seed}`).toEqual([]);
-    const ended = endState(database());
+    const ended = settledEndState();
     expect([journalHeld(database()), referenceHeld], `journal held seed ${seed}`).toEqual([{ unappliedMissing: 0, rows: true }, { unappliedMissing: 0, rows: true }]);
     expect(ended.journal, `journal exact seed ${seed}`).toEqual(expected.journal);
     expect(ended, `seed ${seed}`).toEqual(expected);

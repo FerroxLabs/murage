@@ -22,10 +22,13 @@ const electronDir = path.dirname(fileURLToPath(import.meta.url));
 const read = (name) => fs.readFileSync(path.join(electronDir, name), "utf8");
 const snapshot = JSON.parse(read("ipc-channels.flag-off.snapshot.json"));
 // MAIN RULING fd2e454356 (S1 browser pop-outs) deliberately extends the local desktop independently of Cloud.
-const localHandles = ["browser-popout:close", "browser-popout:open", "browser-popout:state-now"];
+// Settings v10 devices: the host schedule change log (HB) and the removal status read (P3) are main-window-only additions.
+const localHandles = ["backup-schedule:changes", "browser-popout:close", "browser-popout:open", "browser-popout:state-now", "companion:removal-status",
+  // SWEEP-1210 SE04 (the stopped banner's Open log) and SE06 (the computer-limit list): local-only desktop handlers
+  "desktop:open-server-log", "companion-account:computers", "companion-account:remove-computer"];
 // The window follows a restarted engine (server-follow.mjs, 1.0.19 port fallback): two main-window-only listeners and two bridge members.
 const localOns = ["desktop:open-chat", "desktop:server-launch"];
-const localBridgeMembers = ["reportOpenChat()", "serverLaunch", "browserPopout", "browserPopout.close()", "browserPopout.currentState()", "browserPopout.onState()", "browserPopout.open()", "storeBuild"];
+const localBridgeMembers = ["reportOpenChat()", "serverLaunch", "browserPopout", "browserPopout.close()", "browserPopout.currentState()", "browserPopout.onState()", "browserPopout.open()", "backupSchedule.changes()", "companion.removalStatus()", "storeBuild", "openServerLog()", "companionAccount.computers()", "companionAccount.removeComputer()"];
 // Row 50 (star prompt): storeBuild tells the page it is a Mac App Store or Windows Store build (main passes --murage-store=1), so the star card stays hidden there.
 const MAIN_ORIGIN = "http://127.0.0.1:8799";
 

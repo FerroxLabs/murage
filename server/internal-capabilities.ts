@@ -42,7 +42,7 @@ export function requiredInternalKind(path: string): InternalCapabilityKind {
   if (path.startsWith("/api/internal/mcp-remote/")) return "mcp";
   if (path.startsWith("/api/internal/box/v1/")) return "computer";
   if (path.startsWith("/api/internal/device/")) return "device";
-  if (["/api/internal/computer-control", "/api/internal/computer-activity", "/api/internal/headless-browser", "/api/internal/unified-browser", "/api/internal/host-computer"].includes(path)) return "computer";
+  if (["/api/internal/computer-control", "/api/internal/computer-activity", "/api/internal/unified-browser", "/api/internal/host-computer"].includes(path)) return "computer";
   return "agents";
 }
 

@@ -623,14 +623,17 @@ describe.each(process.env.MURAGE_TEST_COMMS_RECALL_SKIP === "1" ? ["recall skipp
           modelSelection: { instanceId: "grok", model: "fake-model" },
         });
         const asker = (await api("POST", "/api/bots")).body.bot;
-        expect((await api("PATCH", `/api/bots/${asker.id}`, {
+        const patched = await api("PATCH", `/api/bots/${asker.id}`, {
           name: `Gemini Asker ${level}`,
           section,
           modelSelection: { instanceId: "geminiAsker", model: "gemini-3.7-flash-high" },
           // A Mac bot's default computer is this one, so Auto on it needs the
           // one-time warning confirmed (the route answers 400 without it).
-          ...(level !== "ask" ? { autoApprove: true, acknowledgeLocalAuto: true } : {}),
-        })).status).toBe(200);
+          // POST /api/bots births an owner-made bot at Full access, so the Ask row sets its level explicitly.
+          ...(level !== "ask" ? { autoApprove: true, acknowledgeLocalAuto: true } : { autoApprove: false, fullAccess: false }),
+        });
+        expect(patched.status).toBe(200);
+        expect(patched.body.bot).toMatchObject({ autoApprove: level !== "ask", fullAccess: false });
         if (level === "full") {
           const on = await api("PATCH", `/api/bots/${asker.id}/tasks/${asker.threadId}`, { fullAccess: true, acknowledgeFullAccess: true });
           expect(on.status).toBe(200);
@@ -691,12 +694,16 @@ describe.each(process.env.MURAGE_TEST_COMMS_RECALL_SKIP === "1" ? ["recall skipp
     "lets a section Chief create a safe operator and delegate work to it",
     async () => {
       const chief = (await api("POST", "/api/bots")).body.bot;
-      await api("PATCH", `/api/bots/${chief.id}`, {
+      const chiefLevel = await api("PATCH", `/api/bots/${chief.id}`, {
         name: "Atlas",
         section: "Launch",
         chiefOfStaff: true,
         modelSelection: { instanceId: "chiefCreator", model: "fake-model" },
+        // An owner-made bot is born at Full access; this Chief works at Ask.
+        autoApprove: false,
+        fullAccess: false,
       });
+      expect(chiefLevel.body.bot).toMatchObject({ autoApprove: false, fullAccess: false });
 
       const send = await api("POST", `/api/bots/${chief.id}/messages`, {
         text: "Create the specialist team and start the design review.",
@@ -771,11 +778,12 @@ describe.each(process.env.MURAGE_TEST_COMMS_RECALL_SKIP === "1" ? ["recall skipp
         const state = (await api("GET", "/api/bots")).body;
         askerBot = state.bots.find((b: any) => b.id === asker.id);
         helperBot = state.bots.find((b: any) => b.id === helper.id);
-        // A's "Delegated to @Helper: followup" chip proves the queue ran.
+        // A's hand-off chip to @Helper, read Done, proves the queue ran (fix/1024-deleg-pack F2: the chip's words follow its status,
+        // handoff-status.ts writeStatus, so it is found by its handoff record, not the "Delegated to @Helper: followup" label it starts with).
         // We also want B to have actually run (its busy flag is false and
         // it has a bot text reply).
         const askerDelegated = askerBot.messages.some(
-          (m: any) => m.kind === "activity" && m.tool?.name === "Delegated to @Helper: followup",
+          (m: any) => m.kind === "activity" && m.tool?.handoff?.to === "Helper" && m.tool.handoff.state === "done",
         );
         note = askerBot.messages.find(
           (m: any) => m.kind === "activity" && m.tool?.name === "Messaged @Helper",
@@ -1002,7 +1010,7 @@ describe.each(process.env.MURAGE_TEST_COMMS_RECALL_SKIP === "1" ? ["recall skipp
       expect(askerReply.text).not.toContain("wait_delegation");
       // the queue is visible on A's thread as the standard delegation chip
       expect(askerBot.messages.some(
-        (m: any) => m.kind === "activity" && m.tool?.name === "Delegated to @GateHelper: asked while busy",
+        (m: any) => m.kind === "activity" && m.tool?.handoff?.to === "GateHelper", // F2: found by its handoff record, its words follow its status
       )).toBe(true);
 
       // free the peer: its blocked turn completes, which triggers the
@@ -1047,11 +1055,15 @@ describe.each(process.env.MURAGE_TEST_COMMS_RECALL_SKIP === "1" ? ["recall skipp
         modelSelection: { instanceId: "helperGate", model: "fake-model" },
       });
       const asker = (await api("POST", "/api/bots")).body.bot;
-      await api("PATCH", `/api/bots/${asker.id}`, {
+      const askerLevel = await api("PATCH", `/api/bots/${asker.id}`, {
         name: "ReloadAsker",
         modelSelection: { instanceId: "grok", model: "fake-model" },
         approvePeerComms: true,
+        // An owner-made bot is born at Full access, which skips the card; the asker is at Ask.
+        autoApprove: false,
+        fullAccess: false,
       });
+      expect(askerLevel.body.bot).toMatchObject({ autoApprove: false, fullAccess: false });
 
       const diagnosticStartedAt = Date.now();
       let reloadStartedAt: number | undefined, reloadFinishedAt: number | undefined;
@@ -1662,9 +1674,13 @@ describe.each(process.env.MURAGE_TEST_COMMS_RECALL_SKIP === "1" ? ["recall skipp
         name: "Asker",
         modelSelection: selection,
         approvePeerComms: true,
+        // An owner-made bot is born at Full access, which skips the card; the asker is at Ask.
+        autoApprove: false,
+        fullAccess: false,
       });
       expect(approval.status).toBe(200);
       expect(approval.body.bot.approvePeerComms).toBe(true);
+      expect(approval.body.bot).toMatchObject({ autoApprove: false, fullAccess: false });
 
       const send = await api("POST", `/api/bots/${asker.id}/messages`, { text: "hey @Helper needs approval" });
       expect(send.status).toBe(202);
@@ -1748,11 +1764,15 @@ describe.each(process.env.MURAGE_TEST_COMMS_RECALL_SKIP === "1" ? ["recall skipp
     const helper = (await api("POST", "/api/bots")).body.bot;
     await api("PATCH", `/api/bots/${helper.id}`, { name: "Helper", modelSelection: selection });
     const asker = (await api("POST", "/api/bots")).body.bot;
-    await api("PATCH", `/api/bots/${asker.id}`, {
+    const askerLevel = await api("PATCH", `/api/bots/${asker.id}`, {
       name: "Asker",
       modelSelection: selection,
       approvePeerComms: true,
+      // An owner-made bot is born at Full access, which skips the card; the asker is at Ask.
+      autoApprove: false,
+      fullAccess: false,
     });
+    expect(askerLevel.body.bot).toMatchObject({ autoApprove: false, fullAccess: false });
 
     const send = await api("POST", `/api/bots/${asker.id}/messages`, { text: "hey @Helper do not allow" });
     expect(send.status).toBe(202);
@@ -1830,24 +1850,37 @@ describe.each(process.env.MURAGE_TEST_COMMS_RECALL_SKIP === "1" ? ["recall skipp
     const helper = (await api("POST", "/api/bots")).body.bot;
     await api("PATCH", `/api/bots/${helper.id}`, { name: "Helper", modelSelection: { instanceId: "grok", model: "fake-model" } });
     const asker = (await api("POST", "/api/bots")).body.bot;
-    expect((await api("PATCH", `/api/bots/${asker.id}`, {
+    const askerLevel = await api("PATCH", `/api/bots/${asker.id}`, {
       name: "Asker",
       modelSelection: { instanceId, model: "fake-model" },
       approvePeerComms: true,
       computer: "off",
-    })).status).toBe(200);
+      // An owner-made bot is born at Full access; start at Ask so the task's Full access below is what skips the card.
+      autoApprove: false,
+      fullAccess: false,
+    });
+    expect(askerLevel.status).toBe(200);
+    expect(askerLevel.body.bot).toMatchObject({ autoApprove: false, fullAccess: false });
     const on = await api("PATCH", `/api/bots/${asker.id}/tasks/${asker.threadId}`, { fullAccess: true, acknowledgeFullAccess: true });
     expect(on.status).toBe(200);
     expect(on.body.task.fullAccess).toBe(true);
     return { asker, helper };
   };
-  const helperReplied = async (helperId: string) => {
-    const deadline = Date.now() + 30_000;
+  const helperRan = (state: any, helperId: string) => {
+    const helperBot = state.bots.find((b: any) => b.id === helperId);
+    return helperBot.messages.some((m: any) => m.role === "bot" && m.kind === "text" && m.text?.includes("hello from fake acp")) && !helperBot.busy;
+  };
+  // Hand-off ids the dispatcher logged as not dispatchable (delegations.ts:1471). shared-work.ts logs no id, so it never matches.
+  const undispatched = (text: string) => new Set([...text.matchAll(/delegations: handoff (\S+) could not be dispatched/g)].map((m) => m[1]));
+  // Also ends once the asker shows a contact card or the dispatcher logs a hand-off id it had not logged before this row started: the
+  // queued hand-off went to the owner's approval and stays queued. Either fails the checks below at once instead of at the helper deadline.
+  // An earlier row's hand-off that first fails during this row can still end the wait; that fails this row (fail-closed), never passes it.
+  const helperReplied = async (helperId: string, askerId: string) => {
+    const deadline = Date.now() + 30_000, from = stderr.length, before = undispatched(stderr);
     for (;;) {
       const state = (await api("GET", "/api/bots")).body;
-      const helperBot = state.bots.find((b: any) => b.id === helperId);
-      if (helperBot.messages.some((m: any) => m.role === "bot" && m.kind === "text" && m.text?.includes("hello from fake acp")) && !helperBot.busy) return state;
-      if (Date.now() > deadline) throw new Error(`B never ran. helper tail: ${JSON.stringify(helperBot.messages.slice(-6))}\nstderr: ${stderr.slice(-2000)}`);
+      if (peerCards(state, askerId).length || helperRan(state, helperId) || [...undispatched(stderr.slice(from))].some((id) => !before.has(id))) return state;
+      if (Date.now() > deadline) throw new Error(`B never ran. helper tail: ${JSON.stringify(state.bots.find((b: any) => b.id === helperId).messages.slice(-6))}\nstderr: ${stderr.slice(-2000)}`);
       await new Promise((r) => setTimeout(r, 250));
     }
   };
@@ -1857,15 +1890,17 @@ describe.each(process.env.MURAGE_TEST_COMMS_RECALL_SKIP === "1" ? ["recall skipp
   it("skips the contact card for ask_bot when the asker is on Full access", async () => {
     const { asker, helper } = await fullAccessAsker("grok");
     expect((await api("POST", `/api/bots/${asker.id}/messages`, { text: "hey @Helper no card please" })).status).toBe(202);
-    const state = await helperReplied(helper.id);
+    const state = await helperReplied(helper.id, asker.id);
     expect(peerCards(state, asker.id)).toHaveLength(0);
+    expect(helperRan(state, helper.id), "the helper ran").toBe(true);
   }, 50_000);
 
   it("skips the contact card for a queued delegate_bot when the asker is on Full access", async () => {
     const { asker, helper } = await fullAccessAsker("askerDelegate");
     expect((await api("POST", `/api/bots/${asker.id}/messages`, { text: "delegate this to @Helper please" })).status).toBe(202);
-    const state = await helperReplied(helper.id);
+    const state = await helperReplied(helper.id, asker.id);
     expect(peerCards(state, asker.id)).toHaveLength(0);
+    expect(helperRan(state, helper.id), "the helper ran").toBe(true);
   }, 50_000);
 
   // Delegated helpers keep their MCP directory; budgets constrain actions,
@@ -1882,6 +1917,8 @@ describe.each(process.env.MURAGE_TEST_COMMS_RECALL_SKIP === "1" ? ["recall skipp
     await api("PATCH", `/api/bots/${helper.id}`, { name: "Helper", modelSelection: selection });
     const asker = (await api("POST", "/api/bots")).body.bot;
     await api("PATCH", `/api/bots/${asker.id}`, { name: "Asker", modelSelection: askerSelection });
+    // the observer asks the real route for the depth the helper's token record holds (L2W #5768); only this bot is probed
+    writeFileSync(join(home, "comms-mounts.jsonl.probe-bots"), JSON.stringify([helper.id]));
 
     const send = await api("POST", `/api/bots/${asker.id}/messages`, { text: "delegate this to @Helper please" });
     expect(send.status).toBe(202);
@@ -1911,9 +1948,9 @@ describe.each(process.env.MURAGE_TEST_COMMS_RECALL_SKIP === "1" ? ["recall skipp
       (m: any) => m.role === "bot" && m.kind === "text" && m.text?.includes("hello from fake acp"),
     );
     expect(reply.text).toContain("hello from fake acp");
-    expect(reply.text).toContain("agents tools available at depth 1");
+    expect(reply.text).toContain("agents tools available");
     const mounts = readFileSync(join(home, "comms-mounts.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line));
-    expect(mounts.filter(row => row.botId === helper.id).map(row => row.depth)).toContain("1");
+    expect(mounts.filter(row => row.botId === helper.id).map(row => row.claimDepths)).toContainEqual([1]); // depth is read from the token record (L2W #5768): only body depth 1 passes the route's cross-check
     expect(mounts.every(row => row.privateWireFields === false)).toBe(true);
     expect(reply.text).toContain(asker.id);
     expect(reply.text).not.toContain("peer error");
@@ -2047,9 +2084,9 @@ describe.each(process.env.MURAGE_TEST_COMMS_RECALL_SKIP === "1" ? ["recall skipp
       for (const bot of (await api("GET", "/api/bots?messages=0")).body.bots) await api("PATCH", `/api/bots/${bot.id}`, { hidden: true });
       const section = "Ask stop receipt e2e";
       const helper = (await api("POST", "/api/bots")).body.bot;
-      await api("PATCH", `/api/bots/${helper.id}`, { name: "Agy Helper", section, modelSelection: { instanceId: "geminiAskStop", model: "gemini-3.7-flash-high" } });
+      expect((await api("PATCH", `/api/bots/${helper.id}`, { name: "Agy Helper", section, modelSelection: { instanceId: "geminiAskStop", model: "gemini-3.7-flash-high" }, autoApprove: false, fullAccess: false })).body.bot).toMatchObject({ autoApprove: false, fullAccess: false });
       const asker = (await api("POST", "/api/bots")).body.bot;
-      // the asker runs at Auto (the fake grok reports a version below the Ask floor); the helper stays at Ask
+      // the asker runs at Auto (the fake grok reports a version below the Ask floor); the helper stays at Ask (set explicitly: an owner-made bot is born at Full access)
       expect((await api("PATCH", `/api/bots/${asker.id}`, { name: "Agy Asker", section, modelSelection: { instanceId: "grok", model: "fake-model" }, autoApprove: true, acknowledgeLocalAuto: true })).status).toBe(200);
 
       expect((await api("POST", `/api/bots/${asker.id}/messages`, { text: "hey @Agy Helper write the notes" })).status).toBe(202);

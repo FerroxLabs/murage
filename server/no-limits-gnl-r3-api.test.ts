@@ -24,7 +24,7 @@ beforeAll(async () => {
     registerHooks({load(url,context,next){
       if(!url.endsWith('/server/index.ts'))return next(url,context);
       const source=fs.readFileSync(new URL(url),'utf8');
-      const anchor='const { gate: folderTrustGate, onFolderPolicyApplied } =';
+      const anchor='const { folderTrust, onFolderPolicyApplied } = pre.sync("folder-trust",';
       if(!source.includes(anchor))throw Error('D1 service observer anchor moved');
       return {format:'module-typescript',shortCircuit:true,source:source.replace(anchor,"store.appendMessage(threadId,{role:'bot',kind:'text',text:'service-no-limits:'+servicePermissions.serviceNoLimits(run.generation,threadId,bot.id)});store.appendMessage(threadId,{role:'bot',kind:'text',text:'decision-level:'+readTurnPolicy({threadId,generation:run.generation})?.level});"+anchor)};
     }});

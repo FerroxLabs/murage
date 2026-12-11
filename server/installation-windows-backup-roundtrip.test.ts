@@ -39,10 +39,10 @@
 //   rowid        renumber one restored transcript message, every column still equal (row identity);
 //   cursor       put a native resume cursor back into the restored bots.json (exact cursor check);
 //   instances    empty the restored config.json instances (deep equal).
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -96,7 +96,7 @@ function install() {
   return { root, age: join(tools, "age.exe"), identity, recipient };
 }
 
-async function backUp() {
+async function backUp(seed?: (db: DatabaseSync) => void) {
   expect(token, "precondition: a standard (not elevated) Windows token").toBe("not elevated");
   const rig = install();
   const fixture = backupFixture(); roots.push(fixture.parent);
@@ -104,6 +104,7 @@ async function backUp() {
   mkdirSync(join(fixture.data, "workspaces"), { recursive: true });
   writeFileSync(join(fixture.data, "workspaces", "live-deal.md"), live);
   seedPreservedSettings(fixture.data, fixture.db);
+  seed?.(fixture.db);
   fixture.db.close();
   const destination = join(fixture.parent, "backups"); mkdirSync(destination);
   const options = { ageExecutable: rig.age, identity: rig.identity, recipient: rig.recipient,
@@ -174,6 +175,20 @@ describe("Windows: a real encrypted backup restores, byte for byte where it must
     expect(readFileSync(live2).equals(live)).toBe(true);
   });
 
+  it.skipIf(!enabled)("a source that already holds a search owner row (restored once, not reopened) gets it replaced by a fresh one, and the restored tree is otherwise exactly what restore must produce", { timeout: 300_000 }, async () => {
+    const sourceOwner = randomUUID();
+    const { fixture, options, written } = await backUp(db => { db.prepare("INSERT INTO transcript_index_state(name,done,cursor,skipped) VALUES('search_owner',?,0,0)").run(sourceOwner); });
+    const meaning = meaningOf(fixture.data);
+    expect(meaning.tables.transcript_index_state.filter(row => row.name === "search_owner"), "precondition: the source carries its own search owner").toEqual([{ name: "search_owner", done: sourceOwner, cursor: 0, skipped: 0 }]);
+    const sourceHashes = new Map(meaning.files.map(file => [file, fileHash(join(fixture.data, file))]));
+    const target = join(fixture.parent, "restored-installation");
+    const result = await restoreEncryptedInstallationNew(target, written.path, written.sha256, options);
+    expect(result.status, "the restore reports success").toBe("restored-review-required");
+    expectRestoredByMeaning(meaning, fixture.data, target, result, file => {
+      expect(fileHash(join(target, file)), `${file} did not come back byte for byte`).toBe(sourceHashes.get(file));
+    });
+  });
+
   it.skipIf(!enabled)("refuses a backup with one corrupted ciphertext byte and restores nothing", { timeout: 300_000 }, async () => {
     const { fixture, options, written } = await backUp();
     const bytes = readFileSync(written.path); bytes[Math.floor(bytes.length / 2)] ^= 0xff; writeFileSync(written.path, bytes);
@@ -183,5 +198,96 @@ describe("Windows: a real encrypted backup restores, byte for byte where it must
     expect(refusal, "a corrupted archive must be refused").not.toBeNull();
     expect(refusal!.code, "refused by the decrypt (age.exe exited non-zero), as in installation-backup-encryption.test.ts:19").toBe("AGE_PROCESS_FAILED");
     expect(() => lstatSync(target)).toThrow();
+  });
+
+  // SH01 (MAIN-RULING :21189, :22188 term 3): the same real path over a folder an older release left behind. The folder holds an
+  // older text for a trigger and an index this build makes on its own table (the shape of gh50-backup-1024.test.ts W6, outside the
+  // 1.0.20 hashes). Before the SH01 fix (cfd7934ad2) the backup is refused DATABASE_SCHEMA_UNSUPPORTED; now the helper and age.exe
+  // write it, it restores, the restored file holds this build's text and every row, and the live folder keeps its own text.
+  it.skipIf(!enabled)("SH01 an upgraded folder holding an older trigger and index text backs up through the helper and restores with this build's text", { timeout: 300_000 }, async () => {
+    expect(token, "precondition: a standard (not elevated) Windows token").toBe("not elevated");
+    const rig = install();
+    const fixture = backupFixture(); roots.push(fixture.parent);
+    const sql = (db: DatabaseSync, type: string, name: string) => (db.prepare("SELECT sql FROM sqlite_schema WHERE type=? AND name=?").get(type, name) as { sql: string } | undefined)?.sql;
+    const rows = (db: DatabaseSync) => JSON.stringify(db.prepare("SELECT thread_id,id,json FROM messages ORDER BY thread_id,id").all());
+    const fresh = { trigger: sql(fixture.db, "trigger", "approval_card_insert")!, index: sql(fixture.db, "index", "messages_thread")! };
+    fixture.db.exec("DROP TRIGGER approval_card_insert");
+    fixture.db.exec(fresh.trigger.replace(/\bBEGIN\b/, "BEGIN /* an older release's text */"));
+    fixture.db.exec("DROP INDEX messages_thread; CREATE INDEX messages_thread ON messages(thread_id,at)");
+    const older = { trigger: sql(fixture.db, "trigger", "approval_card_insert")!, index: sql(fixture.db, "index", "messages_thread")! };
+    // precondition (not the witness): both texts really are older than this build's
+    expect(older.trigger).not.toBe(fresh.trigger); expect(older.index).not.toBe(fresh.index);
+    fixture.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    const before = rows(fixture.db);
+    fixture.db.close();
+    const destination = join(fixture.parent, "backups"); mkdirSync(destination);
+    const options = { ageExecutable: rig.age, identity: rig.identity, recipient: rig.recipient,
+      selection: { scope: "application-data", credentialPolicy: "preserve-in-encrypted-fidelity" } as const };
+    const outcome = await writeEncryptedInstallationBackup(fixture.data, join(destination, "backup.age"), options)
+      .then(written => ({ code: "made", written }), (error: { code?: unknown }) => ({ code: String(error?.code ?? error), written: null }));
+    // THE behavioural assertion: before the fix the backup is refused DATABASE_SCHEMA_UNSUPPORTED (the older trigger or index)
+    expect(outcome.code, "the backup of an upgraded folder is made through the helper").toBe("made");
+    const written = outcome.written!;
+    expect(readFileSync(written.path).subarray(0, 21).toString("latin1"), "age.exe wrote an age archive").toBe("age-encryption.org/v1");
+    const live = new DatabaseSync(join(fixture.data, "messages.db"));
+    try {
+      expect(sql(live, "trigger", "approval_card_insert"), "the live folder keeps its own trigger text").toBe(older.trigger);
+      expect(sql(live, "index", "messages_thread"), "the live folder keeps its own index text").toBe(older.index);
+      expect(rows(live)).toBe(before);
+    } finally { live.close(); }
+    const target = join(fixture.parent, "restored-installation");
+    const result = await restoreEncryptedInstallationNew(target, written.path, written.sha256, options);
+    expect(result.status, "the restore reports success").toBe("restored-review-required");
+    const restored = new DatabaseSync(join(target, "messages.db"));
+    try {
+      expect(sql(restored, "trigger", "approval_card_insert"), "the restored file holds this build's trigger text").toBe(fresh.trigger);
+      expect(sql(restored, "index", "messages_thread"), "the restored file holds this build's index text").toBe(fresh.index);
+      expect(rows(restored), "every row came back").toBe(before);
+    } finally { restored.close(); }
+  });
+
+  // SH08 (MAIN-RULING :22500): a data folder whose parent path is 112 characters. The backup's private stage sits 165 characters below that parent
+  // (.murage-backup-work\<32 hex>\run-<pid>-XXXXXX\.murage-state-snapshot-XXXXXX\state\.murage-database-snapshot-XXXXXX\
+  // messages.db-settle-journal), so its SQLite files pass Windows MAX_PATH (259) once the parent is over 94. Before the fix SQLite could not
+  // create them and the backup stopped DATABASE_SNAPSHOT_FAILED; now SQLite gets their verbatim form (sqlite-open.ts sqliteFilePath). Two folders
+  // node's mkdtemp makes plain also pass CreateDirectoryW's 248: the readback's <run>\.murage-backup-<uuid>\.murage-archive-inspection-XXXXXX
+  // (parent + 156, past 92) and, at 112, the database copy's scratch (parent + 139, past 108); now they are made verbatim (mkdtempLongSync).
+  // The helper and age.exe write the backup, and it restores into a folder under the same parent. 112, not more: the shipped native helper makes its
+  // readback folder <run>\.murage-backup-<uuid>\authenticated.zip with plain paths (native/backup-age/transport.cpp:100/:145), which
+  // passes MAX_PATH once the parent is over about 119 (a 5-digit pid); that limit is the helper's, open in SH08 until the helper is rebuilt.
+  it.skipIf(!enabled)("SH08 a data folder under a 112-character parent path backs up through the helper and restores", { timeout: 300_000 }, async () => {
+    expect(token, "precondition: a standard (not elevated) Windows token").toBe("not elevated");
+    const rig = install();
+    // rooted in the profile folder, not tmpdir() (the test runner's own temp folder can be 75 characters, more than the 112 leave room for)
+    const short = realpathSync.native(mkdtempSync(join(homedir(), "mrt-"))); roots.push(short);
+    // backupFixture() names its parent "murage-encrypted-backup-test-XXXXXX" (35 characters, 36 with its separator) inside tmpdir(): made long for it
+    const long = join(short, "p".repeat(112 - 36 - 1 - short.length)); mkdirSync(long);
+    const saved = { TEMP: process.env.TEMP, TMP: process.env.TMP };
+    let fixture: ReturnType<typeof backupFixture>;
+    try { process.env.TEMP = long; process.env.TMP = long; fixture = backupFixture(); }
+    finally { for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } }
+    // precondition (not the witness): the parent is 112 characters, so the stage's deepest SQLite file is past MAX_PATH and both folders past 248
+    expect(fixture.parent.length, "the data folder's parent path is 112 characters").toBe(112);
+    expect(dirname(fixture.data), "the data folder sits directly under it").toBe(fixture.parent);
+    expect(fixture.parent.length + 165, "the stage's deepest SQLite file is past MAX_PATH").toBeGreaterThan(259);
+    expect(fixture.parent.length + 139, "the database copy's scratch folder is past CreateDirectoryW's 248").toBeGreaterThan(248);
+    fixture.db.close();
+    const destination = join(short, "backups"); mkdirSync(destination);
+    const options = { ageExecutable: rig.age, identity: rig.identity, recipient: rig.recipient,
+      selection: { scope: "application-data", credentialPolicy: "preserve-in-encrypted-fidelity" } as const };
+    const outcome = await writeEncryptedInstallationBackup(fixture.data, join(destination, "backup.age"), options)
+      .then(written => ({ code: "made", written }), (error: { code?: unknown }) => ({ code: String(error?.code ?? error), written: null }));
+    // THE behavioural assertion: before the fix the backup is refused, DATABASE_SNAPSHOT_FAILED (SQLite cannot create the stage's files) and,
+    // past that, AGE_PROCESS_FAILED (the readback's inspection folder cannot be made)
+    expect(outcome.code, "the backup of a data folder under a long parent path is made through the helper").toBe("made");
+    const written = outcome.written!;
+    expect(readFileSync(written.path).subarray(0, 21).toString("latin1"), "age.exe wrote an age archive").toBe("age-encryption.org/v1");
+    const target = join(fixture.parent, "restored-installation");
+    const result = await restoreEncryptedInstallationNew(target, written.path, written.sha256, options);
+    expect(result.status, "the restore under the same long parent reports success").toBe("restored-review-required");
+    const restored = new DatabaseSync(join(target, "messages.db"));
+    try {
+      expect((restored.prepare("SELECT text FROM messages WHERE id='message'").get() as { text: string } | undefined)?.text, "the conversation came back").toBe("WAL-visible transcript");
+    } finally { restored.close(); }
   });
 });

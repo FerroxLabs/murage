@@ -1,5 +1,5 @@
 import { isReadOnly } from "./read-only-start.ts";
-import { serviceOwnerNoLimits, type ServiceAuthority } from "./narrow-denials.ts";
+import { serviceOwnerNoLimits, serviceUnredactedRead, type ServiceAuthority } from "./narrow-denials.ts";
 import { WebDocuments } from "./web-documents.ts";
 import { routeBrowserRead, nativeReadPort } from "./browser-read-route.ts";
 import { createHash } from 'node:crypto';
@@ -9,7 +9,7 @@ import { migrateBrowserOwner } from "./browser-owner-api.ts";
 // from model arguments. Callers supply a server-authenticated owner identity.
 import { existsSync, readFileSync } from "node:fs";
 import { SessionGate, assertGateToken, type GateToken } from './browser-session-gate.ts';
-import { judgeDaemonIdentity, validDaemonIdentity, validCloseTarget, type DaemonIdentity, type CloseTarget, type DaemonVerdict } from './browser-daemon-identity.ts';
+import { judgeDaemonIdentity, validDaemonIdentity, validCloseTarget, closeTargetGone, daemonExeMatches, type DaemonIdentity, type CloseTarget, type DaemonVerdict } from './browser-daemon-identity.ts';
 import { writeFileAtomic } from "./atomic.ts";
 import type { AgentBrowserSpec } from "./browser-engine.ts";
 import { createNativeBrowser, type NativeBrowser, type BrowserFrame } from "./browser-native-relay.ts";
@@ -40,14 +40,24 @@ type OwnerTab = { id: string; reason: BrowserProtection };
 const OWNER_TAB_TOOLS = new Set(["agent_browser_tab_list", "agent_browser_tab_switch", "agent_browser_tab_close", "agent_browser_close"]);
 const MAX_OWNER_TABS = 20;
 const validOwnerTabs = (value: unknown): value is OwnerTab[] => Array.isArray(value) && value.length <= MAX_OWNER_TABS && value.every(t => t && typeof t.id === "string" && t.id.length <= 200 && (t.reason === "owner-input" || t.reason === "sensitive-page"));
-type Entry = Omit<BrowserStatus, "closing"> & { ownerTabs?: OwnerTab[]; botTab?: string; readDocuments?: WebDocuments; closing?: number; closeTarget?: CloseTarget; daemonIdentity?: DaemonIdentity; botId?: string; opEpoch: number; forgetting?: number; deleted?: boolean; controlEpoch?: number; problem?: string; native?: NativeBrowser; spec?: AgentBrowserSpec; pending?: Promise<unknown>; frame?: BrowserFrame & { generation: number }; lastSeq: number; streamId?: string; connecting?: Promise<void>; retryAt?: number };
+type Entry = Omit<BrowserStatus, "closing"> & { ownerTabs?: OwnerTab[]; botTab?: string; readDocuments?: WebDocuments; closing?: number; closeRefused?: boolean; closeTarget?: CloseTarget; daemonIdentity?: DaemonIdentity; botId?: string; opEpoch: number; forgetting?: number; deleted?: boolean; controlEpoch?: number; problem?: string; native?: NativeBrowser; spec?: AgentBrowserSpec; pending?: Promise<unknown>; frame?: BrowserFrame & { generation: number }; lastSeq: number; streamId?: string; connecting?: Promise<void>; retryAt?: number };
 export type Trailing = { key: string; entry: Entry; op: number; run: () => Promise<BrowserStatus> };
 const transitionError = (code: string, status = 409) => Object.assign(new Error(code), { status, code });
 const boundedClose = async (native: NativeBrowser) => {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  try { await Promise.race([native.close(), new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Browser close acknowledgement timed out')), 5000); })]); }
+  try { await Promise.race([native.close(), new Promise<never>((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error('Browser close acknowledgement timed out'), { code: 'close_timeout' })), 5000); })]); }
   finally { clearTimeout(timer); }
 };
+/** A daemon proven to be this session's (pid, start time, boot) that did not acknowledge its close is stopped by that exact
+ * process number, then must be seen gone within this bound. Never a pattern or a group. */
+const STOP_DAEMON_MS = 3000;
+/** The owned close refused on purpose (helpers left, another launch or engine): never overridden, the refusal stands. */
+const DELIBERATE_REFUSALS = new Set(['orphans_remain', 'tree_lingering', 'launch_mismatch', 'engine_mismatch']);
+const failureCode = (error: unknown) => (error as { code?: unknown } | null)?.code;
+/** Only a daemon that did not answer (no acknowledgement in time, or seen still running after it was asked) is stopped. */
+const deliberate = (error: unknown) => { const code = failureCode(error); return typeof code === 'string' && DELIBERATE_REFUSALS.has(code); };
+const unanswered = (error: unknown) => failureCode(error) === 'close_timeout' || failureCode(error) === 'daemon_unresponsive';
+const JUDGE_MS = 3000;
 const refusal = () => browserRefusal("browser_control_changed");
 const attachedSpec = (e: Entry) => Boolean(e.spec?.env.AGENT_BROWSER_CDP);
 /** "Use my Chrome": Chrome is asking the owner to Allow. `chromeWaiting` is what
@@ -77,26 +87,31 @@ export class UnifiedBrowserController {
   private readonly teardownDone = new Map<string, Promise<void>>();
   private readonly judgeDaemon: (identity: DaemonIdentity | undefined, command: string) => Promise<DaemonVerdict>;
   private readonly closeSpec?: (target: CloseTarget) => AgentBrowserSpec;
+  private readonly stopDaemon: (pid: number, command: string) => void;
+  private readonly sessionGone: (target: CloseTarget) => boolean;
   private entries = new Map<string, Entry>();
   private readonly stateFile: string;
-  private readonly factory: (spec: AgentBrowserSpec) => NativeBrowser;
+  private readonly factory: (spec: AgentBrowserSpec, options?: { permit?: () => boolean }) => NativeBrowser;
+  private readonly permit: (botId: string) => boolean;
   private readonly closeFactory: (spec: AgentBrowserSpec) => NativeBrowser;
   /** "Use my Chrome": is Chrome showing its Allow prompt for this key right now? Unknown (undefined) counts as waiting. */
   private readonly chromeWaiting: (key: string) => boolean | undefined;
-  constructor(options: { ownerMigration?: { realm: string; cloudHome: boolean }; stateFile: string; createNative?: (spec: AgentBrowserSpec) => NativeBrowser; chromeWaiting?: (key: string) => boolean | undefined; sessionGate?: SessionGate; judgeDaemon?: (identity: DaemonIdentity | undefined, command: string) => Promise<DaemonVerdict>; closeSpec?: (target: CloseTarget) => AgentBrowserSpec }) {
+  private readonly onConnected: (key: string) => void;
+  constructor(options: { ownerMigration?: { realm: string; cloudHome: boolean }; stateFile: string; createNative?: (spec: AgentBrowserSpec, options?: { permit?: () => boolean }) => NativeBrowser; /** F32 ladder: false once the owner turned this bot's use of their Chrome Off. */ permit?: (botId: string) => boolean; chromeWaiting?: (key: string) => boolean | undefined; /** A session just connected (for the owner's Chrome: Allow was given). */ onConnected?: (key: string) => void; sessionGate?: SessionGate; judgeDaemon?: (identity: DaemonIdentity | undefined, command: string) => Promise<DaemonVerdict>; closeSpec?: (target: CloseTarget) => AgentBrowserSpec; stopDaemon?: (pid: number, command: string) => void; sessionGone?: (target: CloseTarget) => boolean }) {
     const migration = options.ownerMigration;
     const ownerHash = (kind: string) => createHash('sha256').update(`${migration!.realm}:${kind}`).digest('hex').slice(0, 32);
     this.personOwner = migration ? ownerHash('owner') : undefined;
     this.closeFactory = options.createNative ?? (spec => createNativeBrowser(spec, { closeOnly: true }));
     this.sessionGate = options.sessionGate ?? new SessionGate(); this.judgeDaemon = options.judgeDaemon ?? judgeDaemonIdentity; this.closeSpec = options.closeSpec;
-    this.stateFile = options.stateFile; this.factory = options.createNative ?? createNativeBrowser; this.chromeWaiting = options.chromeWaiting ?? (() => undefined);
+    this.stopDaemon = options.stopDaemon ?? ((pid, command) => { if (daemonExeMatches(pid, command)) process.kill(pid, 'SIGKILL'); }); this.sessionGone = options.sessionGone ?? closeTargetGone;
+    this.stateFile = options.stateFile; this.factory = options.createNative ?? createNativeBrowser; this.permit = options.permit ?? (() => true); this.chromeWaiting = options.chromeWaiting ?? (() => undefined); this.onConnected = options.onConnected ?? (() => {});
     if (existsSync(this.stateFile)) {
       const saved = JSON.parse(readFileSync(this.stateFile, "utf8"));
       if (!Array.isArray(saved) || saved.length > 1000) throw new Error("Invalid browser control state");
       let migrated = false;
       for (const [key, state] of saved) {
         if (typeof key !== "string" || !Number.isSafeInteger(state.generation) || typeof state.held !== "boolean") throw new Error("Invalid browser control state");
-        if ((state.closeFailed !== undefined && typeof state.closeFailed !== 'boolean') || (state.ownerTabs !== undefined && !validOwnerTabs(state.ownerTabs)) ||
+        if ((state.closeFailed !== undefined && typeof state.closeFailed !== 'boolean') || (state.closeRefused !== undefined && typeof state.closeRefused !== 'boolean') || (state.ownerTabs !== undefined && !validOwnerTabs(state.ownerTabs)) ||
             (state.daemonIdentity !== undefined && !validDaemonIdentity(state.daemonIdentity)) ||
             (state.closeTarget !== undefined && !validCloseTarget(state.closeTarget))) throw new Error('Invalid browser control state');
         if (options.ownerMigration) {
@@ -106,17 +121,17 @@ export class UnifiedBrowserController {
         // A lock saved before its cause was recorded is treated as the
         // owner's: only the owner's reopen clears it.
         const protectedReason: BrowserProtection | null = state.protectedDocument === true ? (state.protectedReason === "sensitive-page" ? "sensitive-page" : "owner-input") : null;
-        this.entries.set(key, { held: state.held, owner: typeof state.owner === "string" ? state.owner : null, closeFailed: state.closeFailed === true, daemonIdentity: state.daemonIdentity, closeTarget: state.closeTarget, opEpoch: ++this.opSeq, ...(state.closeFailed ? { closing: this.opSeq } : {}), protectedDocument: protectedReason !== null, protectedReason, ...(state.ownerTabs?.length ? { ownerTabs: state.ownerTabs, ...(typeof state.botTab === "string" && state.botTab.length <= 200 ? { botTab: state.botTab } : {}) } : {}), generation: state.generation + 1, connected: false, notRunning: false, url: "", lastSeq: -1 });
+        this.entries.set(key, { held: state.held, owner: typeof state.owner === "string" ? state.owner : null, closeFailed: state.closeFailed === true, ...(state.closeFailed === true && typeof state.closeRefused === 'boolean' ? { closeRefused: state.closeRefused } : {}), daemonIdentity: state.daemonIdentity, closeTarget: state.closeTarget, opEpoch: ++this.opSeq, ...(state.closeFailed ? { closing: this.opSeq } : {}), protectedDocument: protectedReason !== null, protectedReason, ...(state.ownerTabs?.length ? { ownerTabs: state.ownerTabs, ...(typeof state.botTab === "string" && state.botTab.length <= 200 ? { botTab: state.botTab } : {}) } : {}), generation: state.generation + 1, connected: false, notRunning: false, url: "", lastSeq: -1 });
       }
       if (migrated && !isReadOnly()) this.save();
     }
   }
   private save() {
-    writeFileAtomic(this.stateFile, JSON.stringify([...this.entries].map(([key, e]) => [key, { generation: e.generation, held: e.held, owner: e.owner, protectedDocument: e.protectedDocument, protectedReason: e.protectedReason, ...(e.ownerTabs?.length ? { ownerTabs: e.ownerTabs, ...(e.botTab ? { botTab: e.botTab } : {}) } : {}), ...(e.closeFailed ? { closeFailed: true, daemonIdentity: e.daemonIdentity, closeTarget: e.closeTarget } : {}) }])), { mode: 0o600 });
+    writeFileAtomic(this.stateFile, JSON.stringify([...this.entries].map(([key, e]) => [key, { generation: e.generation, held: e.held, owner: e.owner, protectedDocument: e.protectedDocument, protectedReason: e.protectedReason, ...(e.ownerTabs?.length ? { ownerTabs: e.ownerTabs, ...(e.botTab ? { botTab: e.botTab } : {}) } : {}), ...(e.closeFailed ? { closeFailed: true, ...(e.closeRefused !== undefined ? { closeRefused: e.closeRefused } : {}), daemonIdentity: e.daemonIdentity, closeTarget: e.closeTarget } : {}) }])), { mode: 0o600 });
   }
   holdState(key: string) {
     const e = this.entries.get(key);
-    return e ? { held: e.held, legacy: e.held && !!this.personOwner && e.owner !== this.personOwner, registered: !!e.spec, closeFailed: e.closeFailed === true, closing: e.closing !== undefined, forgetting: e.forgetting !== undefined } : null;
+    return e ? { held: e.held, legacy: e.held && !!this.personOwner && e.owner !== this.personOwner, registered: !!e.spec, closeFailed: e.closeFailed === true, refused: e.closeFailed === true && e.closeRefused === true, closing: e.closing !== undefined, forgetting: e.forgetting !== undefined } : null;
   }
   blocksCommit(key: string): 'held' | 'window' | null { return this.holdState(key)?.held ? 'held' : null; }
   failedKeyForBot(botId: string): string | null {
@@ -178,13 +193,43 @@ export class UnifiedBrowserController {
   async recoverClosed(key: string): Promise<boolean> {
     const e = this.entries.get(key); if (!e?.closeFailed) return false;
     const op = e.opEpoch;
-    if (await this.judgeDaemon(e.daemonIdentity, e.closeTarget?.command ?? e.spec?.command ?? '') !== 'gone') return false;
+    // Unattended, the session files clear every failed close but one saved as deliberate (closeRefused true). An entry saved before the reason
+    // was kept (1.0.22 and earlier, closeRefused unset, no daemon identity) is cleared by them too: no shipped build wrote a deliberate mark, so
+    // waiting for Restart left every upgraded user stuck in browser_closing.
+    if (!await this.provenGone(e.daemonIdentity, e.closeTarget, e.closeTarget?.command ?? e.spec?.command ?? '', e.closeRefused === true)) return false;
     return this.sessionGate.run([key], token => {
       assertGateToken(token, key);
       if (this.entries.get(key) !== e || !e.closeFailed || e.opEpoch !== op) return false;
-      e.native = undefined; e.closing = undefined; e.closeFailed = false; e.daemonIdentity = undefined; e.closeTarget = undefined;
+      e.native = undefined; e.closing = undefined; e.closeFailed = false; e.closeRefused = undefined; e.daemonIdentity = undefined; e.closeTarget = undefined;
       e.opEpoch = ++this.opSeq; this.save(); return true;
     });
+  }
+  /** The verdict, bounded: a check that does not answer is unknown, so no close waits on it forever. */
+  private async judge(identity: DaemonIdentity | undefined, command: string): Promise<DaemonVerdict> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try { return await Promise.race([this.judgeDaemon(identity, command).catch(() => 'unknown' as const), new Promise<DaemonVerdict>(resolve => { timer = setTimeout(() => resolve('unknown'), JUDGE_MS); })]); }
+    finally { clearTimeout(timer); }
+  }
+  /** Nothing of the refused session runs: its recorded daemon is gone, or (no identity was recorded) the session's own files name
+   * no live process. */
+  private async provenGone(identity: DaemonIdentity | undefined, target: CloseTarget | undefined, command: string, refused = false): Promise<boolean> {
+    if (validDaemonIdentity(identity)) return await this.judge(identity, command) === 'gone';
+    // Session files cannot see helpers left behind, so a deliberate refusal is never cleared by them.
+    if (refused) return false;
+    try { return !!target && this.sessionGone(target); } catch { return false; }
+  }
+  /** A close that failed or did not answer in time. A deliberate refusal stands. A daemon proven to be this session's (identity
+   * 'alive', the engine binary at that pid) that did not answer is stopped by its exact pid and must be seen gone within
+   * STOP_DAEMON_MS; with no identity, only the session's own files can prove it gone. */
+  private async settleFailedClose(identity: DaemonIdentity | undefined, target: CloseTarget | undefined, command: string, failure: unknown, refusedBefore: boolean): Promise<boolean> {
+    if (deliberate(failure)) return false;
+    if (!validDaemonIdentity(identity)) return this.provenGone(identity, target, command, refusedBefore);
+    const verdict = await this.judge(identity, command);
+    if (verdict !== 'alive' || !unanswered(failure)) return verdict === 'gone';
+    try { this.stopDaemon(identity.pid, command); } catch { /* seen below */ }
+    for (const deadline = Date.now() + STOP_DAEMON_MS; Date.now() < deadline; await new Promise(resolve => setTimeout(resolve, 100)))
+      if (await this.judge(identity, command) === 'gone') return true;
+    return false;
   }
   async recoverClosedEntries(): Promise<void> {
     for (const [key, e] of this.entries) if (e.closeFailed) await this.recoverClosed(key);
@@ -231,7 +276,9 @@ export class UnifiedBrowserController {
     }
     return this.status(key);
   }
-  private native(e: Entry) { this.available(e); return e.native ??= this.factory(e.spec!); }
+  private native(e: Entry) { this.available(e); return e.native ??= this.open(e); }
+  /** F32 ladder: a relay attached to the owner's Chrome carries that bot's live grant to its own send point (NativeBrowserOptions.permit). */
+  private open(e: Entry) { const botId = e.botId; return this.factory(e.spec!, e.spec!.env.AGENT_BROWSER_CDP && botId ? { permit: () => this.permit(botId) } : {}); }
   private available(e: Entry) { if (e.closing !== undefined || e.forgetting !== undefined || e.deleted) throw transitionError('browser_closing'); }
   async connect(key: string) {
     const e = this.entry(key);
@@ -248,7 +295,7 @@ export class UnifiedBrowserController {
     }, () => {
       if (e.generation !== generation) return;
       e.connected = false; e.frame = undefined; e.generation++; this.save();
-    }).then((streamId) => { if (e.generation === generation) { if (e.streamId !== streamId) e.lastSeq = -1; e.streamId = streamId; e.connected = true; e.retryAt = undefined; } });
+    }).then((streamId) => { if (e.generation === generation) { if (e.streamId !== streamId) e.lastSeq = -1; e.streamId = streamId; e.connected = true; e.retryAt = undefined; try { this.onConnected(key); } catch { /* a listener never breaks the connection */ } } });
     // A restart drops this attempt; its end must not clear the next one.
     const tracked: Promise<void> = attempt.finally(() => { if (e.connecting === tracked) e.connecting = undefined; });
     e.connecting = tracked;
@@ -371,6 +418,12 @@ export class UnifiedBrowserController {
   private startCloseLocked(token: GateToken, key: string, e: Entry, action: 'restart' | 'reopen' | 'forget' | 'shutdown', owner?: string): Trailing {
     assertGateToken(token, key);
     const retry = e.closeFailed === true;
+    // Only the owner's Restart or Reopen may clear a refusal of unknown reason from session files. Shutdown and forget can run
+    // unattended (a release retried later), like boot: a refusal they retry clears that way only when it was saved as not deliberate.
+    const refusedBefore = e.closeRefused === true || ((action === 'shutdown' || action === 'forget') && retry && e.closeRefused !== false);
+    // What a failed retry saves: an unattended retry treats a legacy refusal (saved before its reason was kept, closeRefused unset) as refused for
+    // its own decision, but it never writes that guess down as deliberate: the owner's next Restart must still be able to clear it.
+    const legacyKept = (action === 'shutdown' || action === 'forget') && retry && e.closeRefused === undefined;
     this.fence(e);
     const old = e.native; e.native = undefined; e.lastSeq = -1; e.connecting = undefined;
     const identity = old?.daemonIdentity ?? e.daemonIdentity;
@@ -381,7 +434,7 @@ export class UnifiedBrowserController {
       let failure: unknown; let n = old;
       try {
         if (action === 'forget') await e.pending?.catch(() => {});
-        const verdict = await this.judgeDaemon(identity, target?.command ?? e.spec?.command ?? '');
+        const verdict = await this.judge(identity, target?.command ?? e.spec?.command ?? '');
         if (verdict !== 'gone') {
           if (!n && retry) {
             if (!target) throw new Error('Browser close target unavailable');
@@ -398,6 +451,10 @@ export class UnifiedBrowserController {
           else if (retry) throw new Error('Browser close acknowledgement unavailable');
         }
       } catch (error) { failure = error; }
+      if (failure !== undefined && await this.settleFailedClose(identity, target, target?.command ?? e.spec?.command ?? '', failure, refusedBefore)) {
+        console.warn(`[browser] close did not finish; ${validDaemonIdentity(identity) ? 'stopped its own engine process' : 'nothing of it is running any more'}, cleared`);
+        failure = undefined;
+      }
       let opened: NativeBrowser | undefined;
       try {
         await this.sessionGate.run([key], token => {
@@ -405,11 +462,11 @@ export class UnifiedBrowserController {
           if (this.entries.get(key) !== e || (action === 'forget' ? e.forgetting !== plan.op : e.closing !== plan.op)) throw refusal();
           if (failure) {
             if (e.native === undefined) e.native = old;
-            e.forgetting = undefined; e.closing = plan.op; e.closeFailed = true;
+            e.forgetting = undefined; e.closing = plan.op; e.closeFailed = true; e.closeRefused = e.closeRefused === true || deliberate(failure) ? true : legacyKept ? undefined : refusedBefore;
             e.daemonIdentity = identity; e.closeTarget = target && validCloseTarget(target) ? target : undefined;
             e.opEpoch = ++this.opSeq; this.save(); return;
           }
-          e.forgetting = undefined; e.closing = undefined; e.closeFailed = false; e.daemonIdentity = undefined; e.closeTarget = undefined;
+          e.forgetting = undefined; e.closing = undefined; e.closeFailed = false; e.closeRefused = undefined; e.daemonIdentity = undefined; e.closeTarget = undefined;
           e.problem = undefined; e.retryAt = undefined; e.notRunning = false;
           e.opEpoch = ++this.opSeq; plan.op = e.opEpoch;
           if (action === 'forget') {
@@ -418,7 +475,7 @@ export class UnifiedBrowserController {
           }
           if (action === 'reopen') {
             if (e.native !== undefined || !e.spec) throw transitionError('browser_reopen_failed', 503);
-            opened = e.native = this.factory(e.spec);
+            opened = e.native = this.open(e);
           }
           this.save();
         });
@@ -567,7 +624,7 @@ export class UnifiedBrowserController {
         let outcome: { result: unknown } | { error: unknown };
         // The reader's page calls are Murage's own, inside the bot's one step (see NativeBrowser.request `internal`).
         try { outcome = { result: await routeBrowserRead("unified", call.arguments, nativeReadPort({ request: (readMethod, readParams) => native.request(readMethod, readParams, { internal: true, ...(step ? { stepGen: step.gen } : {}) }) }, allowed,
-          e.readDocuments ??= new WebDocuments(undefined, undefined, e.botId), options.readScope ?? (() => { throw Error("Browser read scope is required."); })(), noLimits)) }; }
+          e.readDocuments ??= new WebDocuments(undefined, undefined, e.botId), options.readScope ?? (() => { throw Error("Browser read scope is required."); })(), () => serviceUnredactedRead(options.authority))) }; }
         catch (error) { outcome = { error }; }
         const moved = step ? await native.endStep?.(step.gen) : undefined;
         if (moved !== undefined) return moved;

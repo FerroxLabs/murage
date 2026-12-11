@@ -22,6 +22,9 @@ export const FLUX_COMPOSIO_TOKEN_FIELDS = Object.freeze([
 /** Re-mint once fewer than this many milliseconds of the token remain. */
 export const FLUX_BROKER_TOKEN_REMINT_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
+/** An ordinary (unforced) pass asks again for a key Flux refused only after this long. */
+export const FLUX_REFUSAL_RETRY_MS = 30 * 60 * 1000;
+
 export function sha256Hex(value) {
   return createHash("sha256").update(value).digest("hex");
 }

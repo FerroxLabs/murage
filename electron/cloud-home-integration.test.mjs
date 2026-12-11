@@ -4,8 +4,8 @@
 // B3 integration (WP1 + WP2): installCloudHome wired to the REAL Cloud-home client, proxying to the REAL in-process
 // home (CloudSessions + createCloudRequestAuth). Proves: client.provider feeds the proxy, a 401 / 403 session-invalid
 // triggers client.onAuthFailure once and ONE retry; a step-up 403 is driven from main (WP4): native confirm, one signed retry of the
-// same bytes, deny means the original 403; a write while unreachable fails at once and is never replayed; add-device.
-import { createHash, createHmac, generateKeyPairSync, sign } from "node:crypto";
+// same bytes, deny means the original 403; a write while unreachable fails at once and is never replayed; door410: no old CP pairing route.
+import { generateKeyPairSync, sign } from "node:crypto";
 import { once } from "node:events";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { createServer, request } from "node:http";
@@ -16,7 +16,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { CloudSessions } from "../server/cloud-sessions.ts";
 import { cloudBodies, createCloudRequestAuth } from "../server/cloud-request-auth.ts";
-import { buildDeviceRequest, createCloudHomeClient, parseDeviceCodePackage } from "./cloud-home-client.mjs";
+import { createCloudHomeClient } from "./cloud-home-client.mjs";
+import { registerCloudHomeIpc } from "./cloud-home-ipc.mjs";
 import { installCloudHome } from "./cloud-home-window.mjs";
 import { createCloudHomeStore, generateDeviceKeys } from "./cloud-home-store.mjs";
 
@@ -38,12 +39,12 @@ const safeStorage = (backend = "gnome_libsecret", available = true) => ({
   decryptString: (b) => Buffer.from(b.toString().slice(5), "base64").toString(),
 });
 
-let root, sessions, server, identityClaims, identitySigner, healthVersion, reached, down, httpStatusOverride;
+let root, sessions, server, identityClaims, identitySigner, healthVersion, reached, down, httpStatusOverride, cpUseConnect;
+const OLD_PAIRING_ROUTE = /^\/v1\/homes\/[\w-]{1,128}\/pairing\/(start|code|device)$|^\/v1\/account\/homes\/[\w-]{1,128}\/desktop-code$|^\/v1\/pairing\/desktop$/;
 const appPaths = [];
-let nonceCounter = 0;
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "wp2-")); vi.stubEnv("MURAGE_CLOUD_ROLE", "home");
-  identityClaims = claimsFor(); identitySigner = cpKey.privateKey; healthVersion = "1.4.2"; reached = []; down = false; httpStatusOverride = null; appPaths.length = 0;
+  identityClaims = claimsFor(); identitySigner = cpKey.privateKey; healthVersion = "1.4.2"; reached = []; down = false; httpStatusOverride = null; cpUseConnect = false; appPaths.length = 0;
 });
 afterEach(async () => {
   if (server?.listening) { const closed = once(server, "close"); server.close(); server.closeAllConnections(); await closed; }
@@ -85,18 +86,12 @@ function makeFetch(port) {
     if (down) throw new TypeError("fetch failed");
     if (u.origin === ORIGIN) return raw(init.method ?? "GET", u.pathname + u.search, headers, init.body === undefined ? undefined : Buffer.from(init.body));
     if (u.origin !== CP) throw new TypeError("unexpected origin " + u.origin);
+    // The CP of fix/door1-cp (pairing.ts:524-528): every old pairing route answers 410 use_connect; cpUseConnect forces it on every route.
+    if (cpUseConnect || OLD_PAIRING_ROUTE.test(u.pathname)) return Response.json({ error: "use_connect" }, { status: 410 });
     if (headers.authorization !== "Bearer cp-session") return Response.json({ error: "unauthorized" }, { status: 401 });
     const json = init.body ? JSON.parse(init.body) : {};
     if (u.pathname === "/v1/me") return Response.json({ user: { id: ACCOUNT, email: "o@example.test" } });
     if (u.pathname === "/v1/homes") return Response.json({ homes: [{ id: HOME, name: "Cloud home", status: "ready", publicOrigin: ORIGIN }] });
-    if (u.pathname === `/v1/homes/${HOME}/pairing/device`) { // WP4 add-device: the CP signs, it does not talk to the home
-      // The CP signs only with a completed 72-hour pair hold, and carries its proof; the home spends it.
-      const nonce = String(++nonceCounter).padStart(24, "n"), pairHoldId = `hold-${nonce}`;
-      const body = JSON.stringify({ operation: "/api/cloud/pairing", timestamp: Date.now() / 1000, nonce, account: ACCOUNT, ...json.device, ttl: 120,
-        pairHoldId, pairHoldProof: { holdId: pairHoldId, deviceKeyDigest: createHash("sha256")
-          .update(`murage-pair-device-v1\n${json.device.scope}\n${json.device.publicKey}\n${json.device.assertionKey}`).digest("hex") } });
-      return Response.json({ body, signature: createHmac("sha256", BOOTSTRAP).update(body).digest("hex"), homeOrigin: ORIGIN, expiresIn: 120 });
-    }
     return new Response("{}", { status: 404 });
   };
   return { fetchImpl, calls, homeCalls: () => calls.filter((c) => c.origin === ORIGIN) };
@@ -282,47 +277,47 @@ describe("installCloudHome + the real client", () => {
     // A new request after the return works normally.
     expect((await w.call("/api/bots")).status).toBe(200);
   });
+});
 
-  it("ADD DEVICE: a paired desktop (step-up) mints a code bound to the new device's keys; the new device pairs with it", async () => {
-    const ctx = await setup(); await pairHome(ctx);
-    // The new device: its own store, its own keys.
-    const second = { client: createCloudHomeClient({ store: createCloudHomeStore({ safeStorage: safeStorage(), directory: join(root, "second"), platform: "darwin" }), fetch: ctx.net.fetchImpl, appVersion: "1.9.0", confirmStepUp: async () => true, cp: cpConfig }) };
+describe("DOOR410 (MAIN-RULING :15092): the CP answers the old pairing routes 410 use_connect", () => {
+  const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+  // A new device's public-key request in the add-device wire format, so any client entry that still mints a code reaches the CP.
+  const deviceRequest = () => {
     const keys = generateDeviceKeys();
-    const request = buildDeviceRequest(keys);
-    expect(request).not.toMatch(/PRIVATE/);
-    const challengesBefore = homeHits(ctx, "/api/cloud/challenge").length;
-    const minted = await ctx.client.mintDeviceCode({ homeId: HOME, cpToken: "cp-session", request });
-    expect(ctx.confirmSpy).toHaveBeenCalledTimes(1);
-    expect(ctx.confirmSpy.mock.calls[0][0]).toMatchObject({ method: "POST", path: "/api/cloud/pairing", body: { operation: "/api/cloud/pairing", scope: "owner-desktop", publicKey: keys.sessionPublicKey } });
-    expect(homeHits(ctx, "/api/cloud/pairing")).toHaveLength(1); // the first device was minted by the fake CP out of band; this is ours
-    const mintCall = homeHits(ctx, "/api/cloud/pairing")[0];
-    expect(mintCall.headers["x-murage-step-up"]).toBeTruthy(); // step-up on the FIRST request: the home spends the nonce before it checks
-    expect(homeHits(ctx, "/api/cloud/challenge").length - challengesBefore).toBe(1);
-    const parsedPackage = parseDeviceCodePackage(minted.package);
-    expect(parsedPackage).toMatchObject({ homeId: HOME, homeOrigin: ORIGIN, account: ACCOUNT, code: minted.code });
-    // The code is bound to the keys it was minted for: another device's keys cannot redeem it (and do not burn it).
-    const third = { client: createCloudHomeClient({ store: createCloudHomeStore({ safeStorage: safeStorage(), directory: join(root, "third"), platform: "darwin" }), fetch: ctx.net.fetchImpl, appVersion: "1.9.0", confirmStepUp: async () => true, cp: cpConfig }) };
-    await expect(third.client.pairWithDeviceCode({ package: minted.package, keys: generateDeviceKeys() })).rejects.toMatchObject({ code: "pairing-refused" });
-    // The new device pairs with it.
-    const paired = await second.client.pairWithDeviceCode({ package: minted.package, keys });
-    expect(paired).toMatchObject({ homeId: HOME });
-    expect((await second.client.fetch(HOME, "/api/bots")).status).toBe(200);
-    // Single use.
-    await expect(third.client.pairWithDeviceCode({ package: minted.package, keys })).rejects.toMatchObject({ code: "pairing-refused" });
+    return "murage-device-request-1." + Buffer.from(JSON.stringify({ scope: "owner-desktop", publicKey: keys.sessionPublicKey, assertionKey: keys.assertionPublicKey })).toString("base64url");
+  };
+
+  it("W1: no entry of the real client calls an old CP pairing route (every exported function, while paired)", async () => {
+    const ctx = await setup(); await pairHome(ctx);
+    const names = Object.keys(ctx.client).filter((name) => typeof ctx.client[name] === "function").sort();
+    expect(names.length).toBeGreaterThan(20);
+    for (const name of names) {
+      for (const args of [[{ homeId: HOME, cpToken: "cp-session", cpEnvironment: "staging", request: deviceRequest() }], [HOME, { cpToken: "cp-session", request: deviceRequest() }]]) {
+        if (!(await ctx.client.pairedHomes()).length) await pairHome(ctx);
+        try { await Promise.race([Promise.resolve().then(() => ctx.client[name](...args)), sleep(1500)]); } catch { /* refusals are fine; only the CP calls count */ }
+      }
+    }
+    expect(ctx.net.calls.some((c) => c.origin === CP && c.path === "/v1/homes")).toBe(true); // the sweep did reach the CP
+    // Stricter than OLD_PAIRING_ROUTE (a path built from a bad id would slip past its [\w-]): the door client's only CP call is the homes list.
+    expect(ctx.net.calls.filter((c) => c.origin === CP && c.path !== "/v1/homes").map((c) => `${c.method} ${c.path}`)).toEqual([]);
+  }, 60_000);
+
+  it("W2: a forced 410 use_connect from the CP reaches the window as the one plain update line, never a raw error", async () => {
+    const ctx = await setup(); await pairHome(ctx);
+    const handlers = new Map();
+    registerCloudHomeIpc({ handle: (channel, fn) => handlers.set(channel, fn) }, {
+      cloudHome: { client: ctx.client, open: vi.fn(), close: vi.fn(), senderHomeId: vi.fn(() => HOME) }, getCpToken: () => "cp-session", cpEnvironment: "staging", clipboard: { readText: () => "" },
+    });
+    cpUseConnect = true;
+    const failure = await handlers.get("cloud-home:list-homes")({ sender: "e" }).then(() => null, (error) => error);
+    expect(failure?.message).toBe("Update Murage to reconnect Cloud.");
+    expect(ctx.net.calls.filter((c) => c.origin === CP).map((c) => c.path)).toEqual(["/v1/homes"]); // the 410 came from the CP, once, no retry
+    await expect(ctx.client.listHomes({ cpToken: "cp-session" })).rejects.toMatchObject({ code: "update-required", message: "Update Murage to reconnect Cloud.", status: 410 });
   });
 
-  it("ADD DEVICE: a 'no' at the confirm sends nothing; garbage requests and packages are refused before any network call", async () => {
-    const ctx = await setup({ confirm: async () => false }); await pairHome(ctx);
-    const request = buildDeviceRequest(generateDeviceKeys());
-    const before = ctx.net.calls.length;
-    await expect(ctx.client.mintDeviceCode({ homeId: HOME, cpToken: "cp-session", request })).rejects.toMatchObject({ code: "step-up-cancelled" });
-    expect(homeHits(ctx, "/api/cloud/pairing")).toHaveLength(0); // nothing reached the home
-    expect(ctx.net.calls.length - before).toBe(1); // just the CP signing call
-    const after = ctx.net.calls.length;
-    for (const bad of ["", "nope", "murage-device-request-1.!!!", buildDeviceRequest({ sessionPublicKey: "-----BEGIN PUBLIC KEY-----\nA\n-----END PUBLIC KEY-----", assertionPublicKey: "-----BEGIN PUBLIC KEY-----\nA\n-----END PUBLIC KEY-----" })]) {
-      await expect(ctx.client.mintDeviceCode({ homeId: HOME, cpToken: "cp-session", request: bad })).rejects.toMatchObject({ code: "pairing-refused" });
-    }
+  it("kept from the removed add-device test: pairWithDeviceCode (home-only, no CP) refuses a garbage package before any network call", async () => {
+    const ctx = await setup();
     await expect(ctx.client.pairWithDeviceCode({ package: "garbage", keys: generateDeviceKeys() })).rejects.toMatchObject({ code: "pairing-refused" });
-    expect(ctx.net.calls.length).toBe(after);
+    expect(ctx.net.calls).toEqual([]);
   });
 });

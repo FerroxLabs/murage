@@ -14,7 +14,7 @@ import { DATA_DIR } from "../server/config.ts";
 import { closeDatabase, database } from "../server/database.ts";
 import { InternalCapabilities } from "../server/internal-capabilities.ts";
 import { ensureScope, memoryAccess, memoryAccessNotOwnerAudience, reconcileMemoryRoster } from "../server/memory/policy.ts";
-import { prepareRecallContextSync, recallViewHasScope, stopRecallViewMaintenance } from "../server/memory/recall-view.ts";
+import { recallViewHasScope } from "../server/memory/recall-view.ts";
 import { setMemoryMode } from "../server/memory/repository.ts";
 import { clearMemorySearchCache, searchMemory } from "../server/memory/search.ts";
 import { readableMemoryRecord } from "../server/memory/readable.ts";
@@ -73,8 +73,8 @@ it("the smoke's driver brings the real worker from ready to initialised, and a r
 it("the packaged smoke's lexical query uses real recall authority and excludes denied and deleted sources", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "smoke-recall-"));
   roots.push(root);
-  const fixture = { database, ensureScope, reconcileMemoryRoster, setMemoryMode, prepareRecallContextSync,
-    stopRecallViewMaintenance, recallViewHasScope, InternalCapabilities, memoryAccess, memoryAccessNotOwnerAudience,
+  const fixture = { database, ensureScope, reconcileMemoryRoster, setMemoryMode, recallViewHasScope, InternalCapabilities,
+    memoryAccess, memoryAccessNotOwnerAudience,
     clearMemorySearchCache, searchMemory, LineageAllowance };
   closeDatabase();
   removeTempDirSync(DATA_DIR);
@@ -91,7 +91,6 @@ it("the packaged smoke's lexical query uses real recall authority and excludes d
     expect(typeof readableMemoryRecord("deleted-source", 1, access, options), "The production reader disclosed deleted evidence").toBe("string");
     await stop(worker, output);
   } finally {
-    stopRecallViewMaintenance();
     closeDatabase();
   }
 }, 120000);

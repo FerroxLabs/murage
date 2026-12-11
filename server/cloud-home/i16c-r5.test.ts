@@ -17,7 +17,8 @@ describe("Flux attribution: a 401 or 403 is Flux's only for a Fuigo turn that we
   it("a customer's own engine 401 and 403 is not a Flux refusal; a Fuigo-on-Flux one is", () => {
     for (const status of [401, 403]) {
       expect(classifyFluxRefusalFromRpcError(refused(status), { fromRouter: false, owned: false })).toBeNull();
-      expect(classifyFluxRefusalFromRpcError(refused(status), { fromRouter: false, owned: true })?.message).toBe(FLUX_NOT_READY_COPY);
+      // H95 (MAIN-RULING :22563): a bare Fuigo-on-Flux 401/403 is the refused line, not the not-ready line.
+      expect(classifyFluxRefusalFromRpcError(refused(status), { fromRouter: false, owned: true })?.message).toBe("The AI service refused this request and didn't say why. Your message is kept. Try again.");
     }
   });
   it("the acp turn hands `owned` only when the Fuigo turn reached Flux", async () => {

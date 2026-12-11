@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Review blockers through authenticated tools, with only a fake engine and connection source.
+import { UNCONNECTED_REQUEST_REFUSAL } from './connected-highlevel.ts';
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnBoundProxy } from './testing/bound-proxy-fixture.ts';
@@ -95,8 +96,9 @@ it('REVIEW-H1 No limits connector requests answer a plain line without cards', a
   await withTurn('unlimited', async (bot, env, existing) => {
     for (const items of [[{ slug: 'gmail' }], [{ slug: 'gmail' }, { slug: 'slack' }]]) {
       const reply = await api('POST', '/api/internal/connectors/request', { botId: bot.id, threadId: bot.threadId, items }, env.MURAGE_CONNECTORS_TOKEN);
-      expect(reply.status, JSON.stringify(reply.body)).toBe(200);
-      expect(reply.body).toMatchObject({ pending: false, messageIds: [], message: `${items.map(item => item.slug).join(', ')} is disconnected; turn it on in App Settings → Connections → Connected apps.` });
+      // MAIN-RULING :13600 (q1026-connectors): apps the workspace has not connected are refused with the neutral line, no card.
+      expect(reply.status, JSON.stringify(reply.body)).toBe(403);
+      expect(reply.body).toEqual({ error: UNCONNECTED_REQUEST_REFUSAL });
     }
     expect((await messages(bot.threadId)).filter(m => !existing.has(m.id) && (m.card || m.secret || m.connector))).toHaveLength(0);
   });

@@ -18,7 +18,6 @@ import { POWER_BLOCK_UNWRAP_SOURCE } from "./testing/power-block-test.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FAKE_ACP = join(HERE, "testing", "fake-acp-cli.ts");
-const posixOnly = describe.skipIf(process.platform === "win32");
 let fixture: VerificationServer, headers: Record<string, string>;
 const api = async (method: string, path: string, body?: unknown) => {
   const response = await fetch(`${fixture.info.url}${path}`, { method, headers: { "content-type": "application/json", ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -35,7 +34,7 @@ const run = (sql: string, ...args: Array<string | number | null>) => {
   try { db.exec("PRAGMA busy_timeout=5000"); db.prepare(sql).run(...args); } finally { db.close(); }
 };
 
-posixOnly("the turn engine in a project", () => {
+describe("the turn engine in a project", () => {
   beforeAll(async () => {
     chmodSync(FAKE_ACP, 0o755);
     fixture = await launchVerificationServer(process.env, undefined, { readyTimeoutMs: 60_000, instrumentationSource: `${POWER_BLOCK_UNWRAP_SOURCE}

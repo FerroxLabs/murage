@@ -53,6 +53,17 @@ it("checks archived targets and dispatch binding", () => {
   expect(authorizeWork(edge)).toMatchObject({ ok: false, code: "archived" });
 });
 
+// SWEEP-1210 SE26: there is no Settings switch for sharing across teams, so the refusal names none.
+it("SE26 an owner No limits ask across teams with sharing off says so without pointing at a missing switch", () => {
+  const { store, iris, sam } = fixture();
+  store.patchBot(sam.id, { autoApprove: true, fullAccess: true, noLimits: true });
+  const ask = () => authorizeWork({ edge: "peer", requesterBotId: sam.id, requesterThreadId: sam.threadId, targetBotId: iris.id, verb: "ask", tag: null, ownerAudience: true });
+  expect(ask()).toMatchObject({ ok: true, clause: 4 });
+  const cfg = loadConfig(); saveConfig({ ...cfg, features: { ...cfg.features, botsSharedAcrossTeams: false } });
+  const refused = ask();
+  expect(refused).toMatchObject({ ok: false, code: "shared_paused", retry: "queue" });
+  expect(refused.ok ? "" : refused.line).toBe("Sharing across teams is turned off, so this bot can't take work from another team.");
+});
 it("flag off holds shared starts, while a running turn resumes", () => {
   const { store, iris, sam, sales } = fixture();
   const cfg = loadConfig(); saveConfig({ ...cfg, features: { ...cfg.features, botsSharedAcrossTeams: false } });

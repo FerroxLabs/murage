@@ -11,7 +11,7 @@ import { ZipFile as ZipWriter } from "yazl";
 import { z } from "zod";
 import { stageInstallationStateWhileOwned, type StateSnapshotManifest } from "./installation-state-snapshot.ts";
 import { dataDirLeasePaths } from "../electron/data-dir-lease.mjs";
-import { InstallationSnapshotError, withOfflineInstallation } from "./installation-database-snapshot.ts";
+import { InstallationSnapshotError, mkdtempLongSync, withOfflineInstallation } from "./installation-database-snapshot.ts";
 import { claimCopyScratch, sweepStaleCopyScratch } from "./settle-copy.ts";
 import { BACKUP_SKIP_REASONS, MAX_BACKUP_BYTES, MAX_BACKUP_FILES, MAX_BACKUP_MANIFEST_BYTES, MAX_LISTED_SKIPS } from "../shared/backup-limits.ts";
 import { publishNoReplace } from "./publish-file.ts";
@@ -157,7 +157,7 @@ export async function inspectArchiveEntries<T extends Pick<InstallationArchiveMa
   const before = lstatSync(archive);
   if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1) fail("UNSAFE_ARCHIVE_FILE");
   if (before.size > budget.maxBytes + MAX_MANIFEST_BYTES + maxEntries * 1024) fail("ARCHIVE_LIMIT_EXCEEDED");
-  const directory = mkdtempSync(join(dataDirLeasePaths(outputParent).canonicalDataDir, ".murage-archive-inspection-"));
+  const directory = mkdtempLongSync(join(dataDirLeasePaths(outputParent).canonicalDataDir, ".murage-archive-inspection-"));
   let zip: yauzl.ZipFile | undefined;
   let success = false;
   let manifest: T | undefined;

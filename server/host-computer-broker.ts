@@ -38,14 +38,14 @@ const cancelled = (sent: boolean) => Object.assign(new Error(sent
 // that call's owner rather than to whichever call opened the connection.
 function startHostEngine(spec: HostComputerSpec, accept?: (chunk: Uint8Array) => void): EngineClient {
   const accounting = accept ? undefined : currentUpstreamAccounting("collection");
-  return startHeadlessEngine(spec, null, accept ?? (chunk => accounting?.accept(chunk)));
+  return startHeadlessEngine(spec, accept ?? (chunk => accounting?.accept(chunk)));
 }
 function currentAccept(): ((chunk: Uint8Array) => void) | undefined {
   const accounting = currentUpstreamAccounting("collection");
   return accounting && (chunk => accounting.accept(chunk));
 }
 
-/** One bot turn's driver connection. cua-driver 0.55.0 remembers which
+/** One bot turn's driver connection. cua-driver (0.55.0 and later) remembers which
  * windows were read (get_window_state) per MCP connection and refuses a pixel
  * click/type_text/press_key on a window this connection has not read, so a
  * turn's read and its next action must share one child. `key` names the bot,

@@ -57,7 +57,7 @@ const WORLD = /^(?:node:)?(?:fs|fs\/promises|sqlite|zlib|child_process|vm|module
 /** The modules each file may import as a value, and nothing else. Relative names are the deletion modules and the audited
  * single-purpose leaves, which are walked like the rest. */
 const ALLOWED: Readonly<Record<string, readonly string[]>> = {
-  "engine-fs.ts": ["node:child_process", "node:fs", "node:os", "node:sqlite", "node:zlib", "./engine-exclusion.ts", "./engine-plan-core.ts", "./owned-directory-walk.ts", "../shared/stored-root-path.mjs"],
+  "engine-fs.ts": ["node:child_process", "node:fs", "node:os", "./sqlite-open.ts", "node:zlib", "./engine-exclusion.ts", "./engine-plan-core.ts", "./owned-directory-walk.ts", "../shared/stored-root-path.mjs"],
   "owned-directory-walk.ts": ["node:path"],
   "engine-exclusion.ts": ["node:module", "node:fs", "node:path", "node:url"],
   "engine-plan-core.ts": ["node:path", "node:crypto"],

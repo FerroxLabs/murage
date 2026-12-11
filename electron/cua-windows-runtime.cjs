@@ -20,7 +20,7 @@ const WIN_CUA_STOP_MS = 5_000;
 const HANDSHAKE_MS = 10_000;
 const PROBE_MS = 5_000;
 const GONE_POLL_MS = 100;
-const DRIVER_VERSION = "0.55.0";
+const DRIVER_VERSION = "0.73.7";
 const CONTRACT_VERSION = "0.9.0";
 const MEDIUM_LABELS = new Set(["S-1-16-8192", "S-1-16-8448"]);
 const ELEVATED_LABELS = new Set(["S-1-16-12288", "S-1-16-16384"]);
@@ -485,6 +485,8 @@ function createWindowsCuaRuntime({
   };
 
   const restart = async (cause) => {
+    // quit/update cleanup has begun (beginShutdown): its own stage stops G, so no restart stop and no fresh check here
+    if (quitting) return status();
     // stuck only when THIS stop left something unconfirmed (it rejects and keeps `retained`), never because an earlier
     // driver-stuck is still on the card: a leftover proven gone since then must get a fresh driver
     let failed = false;
@@ -538,6 +540,12 @@ function createWindowsCuaRuntime({
       if (!enabled || quitting) return status();
       if (await retainedStillAlive()) { unavailable("driver-stuck"); return status(); }
       return restart("restart");
+    },
+    /** quit / update cleanup has begun (main, before it stops the harness): from here nothing starts a driver check,
+     * so the harness exit that cleanup causes can never restart G and leave the stage waiting on a fresh pre-spawn. */
+    beginShutdown() {
+      quitting = true;
+      return status();
     },
     /** quit / update: the D14 stage calls this through cuaCleanupStage. */
     async shutdown(cause = "quit") {

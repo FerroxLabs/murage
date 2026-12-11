@@ -62,8 +62,6 @@ import { releaseProxyFrame, proxyTransportLost, reserveProxyUpstream } from "./p
 // liveness probe, and only a probe that FAILS ends the bridge. Any byte on
 // stdin/stdout/stderr resets the window.
 export const BRIDGE_INACTIVITY_MS = 45_000;
-// Under the native CLI’s 15 s timeout so it does not close the wipe shim first.
-const BRIDGE_START_MS = 10_000;
 const PROBE_TIMEOUT_MS = 10_000;
 
 export interface BridgeLiveness {
@@ -156,9 +154,6 @@ export function createInactivityWatchdog(options: {
 
 export interface BridgeOptions {
   releaseRole?: "containerMcp" | "vpsContainerMcp" | "vpsRelayMcp" | "wipeMcp";
-  /** q1022-connparity: how long the owner's server may take to answer `initialize` before it is dropped. Only a
-   * Settings Test with first-run patience sets it (mcp-wipe-proxy.ts); a chat keeps BRIDGE_START_MS. */
-  startMs?: number;
   command: string;
   args: string[];
   /** Names the far end in stderr messages, e.g. "Cua Driver". */
@@ -382,13 +377,13 @@ export function runMcpBridge(options: BridgeOptions): void {
   }));
   registerChildMcpInput(child.stdin);
   let downstreamUnavailable = false;
-  let starting: { id: unknown; timer: ReturnType<typeof setTimeout> } | undefined;
+  // KILLLIST-1025 L2: no start deadline of our own. How long the owner's server may take to answer `initialize` is the
+  // engine's MCP timeout (or a Settings Test's own); a server the engine gives up on is ended with the bridge (close, SIGTERM).
   const ownerWipeBridge = options.releaseRole === "wipeMcp" && !!process.env.MURAGE_RELEASE_INSTANCE;
   const dropDownstream = () => {
     if (!ownerWipeBridge || !process.connected || !process.send) return false;
     if (!downstreamUnavailable) {
       downstreamUnavailable = true;
-      if (starting) clearTimeout(starting.timer);
       detach();
       try {
         process.send({ type: "mcp-server-unavailable" }, error => { if (error) proxyTransportLost("wipeMcp"); });
@@ -459,12 +454,6 @@ export function runMcpBridge(options: BridgeOptions): void {
     answer,
     forward: async (line) => {
       if (downstreamUnavailable) return;
-      const frame = ownerWipeBridge && shapeOf(line).value;
-      if (frame?.method === "initialize" && !starting) {
-        const timer = setTimeout(dropDownstream, options.startMs ?? BRIDGE_START_MS);
-        timer.unref?.();
-        starting = { id: frame.id, timer };
-      }
       try {
         await writeMcpLine(child.stdin, line);
       } catch (error) {
@@ -526,10 +515,6 @@ export function runMcpBridge(options: BridgeOptions): void {
   // The write of a child answer is not awaited before the next child line is read (the writer's own order is unchanged).
   pipeMcpLines(child.stdout, (line) => {
     if (downstreamUnavailable) return;
-    if (starting && shapeOf(line).value?.id === starting.id) {
-      clearTimeout(starting.timer);
-      starting = undefined;
-    }
     if(!options.observeTools){answer(textOnlyErrorResultLine(toolLists.rewriteResponse(line))).catch(transportFailed);return;}
     return (async()=>{
       const frame=shapeOf(line).value,replace=effectLists.get(frame?.id);

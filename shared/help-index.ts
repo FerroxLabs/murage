@@ -1668,7 +1668,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Computers → This computer",
     "where": "Murage docs → Computers → This computer",
     "url": "https://murage.ai/docs/computers/local-computer#ubuntu",
-    "text": "Local control works on Ubuntu 24.04 GNOME with Xorg, as a Beta. Open the Computer panel, press Enable local control (Beta) and let the Cua Driver checks finish. At Ask, every local action asks you first; Auto, Full access and No limits act without asking, except destructive or sensitive actions, which still ask. On Wayland, local control stays off until its input protection is validated: sign out, choose Ubuntu on Xorg at the login screen, and This computer is ready to use. Chat, screen preview, Cloud and Local VM work on both."
+    "text": "Local control works on Ubuntu 24.04 GNOME with Xorg, as a Beta. Open the Computer panel, press Enable local control (Beta) and let the Cua Driver checks finish. At Ask first, every local action asks you first; Automatic, Auto and No limits act without asking, except destructive or sensitive actions, which still ask. On Wayland, local control stays off until its input protection is validated: sign out, choose Ubuntu on Xorg at the login screen, and This computer is ready to use. Chat, screen preview, Cloud and Local VM work on both."
   },
   {
     "id": "computers/local-computer#safety-model",
@@ -1979,7 +1979,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
   {
     "id": "features/approvals-and-inspector#overview",
     "title": "Approvals and inspector",
-    "description": "How approval levels work (Ask, Auto, Full access, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
+    "description": "How approval levels work (Automatic, Ask first, Auto, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
     "breadcrumb": "Murage docs → Features → Approvals and inspector",
     "where": "Murage docs → Features → Approvals and inspector",
     "url": "https://murage.ai/docs/features/approvals-and-inspector",
@@ -1988,7 +1988,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
   {
     "id": "features/approvals-and-inspector#approval-cards",
     "title": "Approvals and inspector",
-    "description": "How approval levels work (Ask, Auto, Full access, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
+    "description": "How approval levels work (Automatic, Ask first, Auto, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
     "heading": "Approval cards",
     "breadcrumb": "Murage docs → Features → Approvals and inspector",
     "where": "Murage docs → Features → Approvals and inspector",
@@ -1996,19 +1996,19 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "text": "When a bot wants to do something that needs your permission, Murage shows an approval card in the conversation instead of hiding the request in terminal output. Read the requested action and where it applies before you answer. Deny sends control back to the bot so it can choose another way. Cancel turn stops the whole turn.\n\nThe same choices appear on the desktop, in the Inbox and on Telegram (where the first button reads Approve once). The Always allow buttons are offered in the desktop app only.\n\nA card waits for you on every engine, until you answer or the turn stops. A card that closes without your answer reads Not answered."
   },
   {
-    "id": "features/approvals-and-inspector#approval-levels-ask-auto-full-access-and-no-limits",
+    "id": "features/approvals-and-inspector#approval-levels-automatic-ask-first-auto-and-no-limits",
     "title": "Approvals and inspector",
-    "description": "How approval levels work (Ask, Auto, Full access, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
-    "heading": "Approval levels: Ask, Auto, Full access and No limits",
+    "description": "How approval levels work (Automatic, Ask first, Auto, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
+    "heading": "Approval levels: Automatic, Ask first, Auto and No limits",
     "breadcrumb": "Murage docs → Features → Approvals and inspector",
     "where": "Bot settings → Permissions → Approvals",
-    "url": "https://murage.ai/docs/features/approvals-and-inspector#approval-levels-ask-auto-full-access-and-no-limits",
-    "text": "Choose how a conversation is approved from the permission chip beside the message box. It offers four levels:\n- Ask (Ask for approval): ask before actions that need your permission.\n- Auto (Auto mode): keep going automatically; destructive and sensitive actions still ask.\n- Full access: keeps going without asking, but stops before deleting outside its folder, paying, messaging someone new, or reading your keys.\n- No limits: in conversations you start, runs commands and tools without asking, including reading and sending your keys. It still asks before a wipe it can read and before a command it cannot read in full. A script file can still run unread.…"
+    "url": "https://murage.ai/docs/features/approvals-and-inspector#approval-levels-automatic-ask-first-auto-and-no-limits",
+    "text": "Choose how a conversation is approved from the permission chip beside the message box. New bots start on Automatic, and the chip switches a conversation between Automatic and Ask first. The arrow beside it also offers Auto and No limits:\n- Automatic (the default for new installs): the bot reads, writes and runs things in its own folders and on your computer without asking. It still asks before deleting a lot at once, spending money because a web page, email or file told it to, messaging someone new or someone other than you, and posting where other people will see it. Reading never asks. Automatic is the level this page calls Full access below.…"
   },
   {
     "id": "features/approvals-and-inspector#full-access-and-the-stop-line",
     "title": "Approvals and inspector",
-    "description": "How approval levels work (Ask, Auto, Full access, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
+    "description": "How approval levels work (Automatic, Ask first, Auto, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
     "heading": "Full access and the stop line",
     "breadcrumb": "Murage docs → Features → Approvals and inspector",
     "where": "Murage docs → Features → Approvals and inspector",
@@ -2018,7 +2018,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
   {
     "id": "features/approvals-and-inspector#no-limits",
     "title": "Approvals and inspector",
-    "description": "How approval levels work (Ask, Auto, Full access, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
+    "description": "How approval levels work (Automatic, Ask first, Auto, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
     "heading": "No limits",
     "breadcrumb": "Murage docs → Features → Approvals and inspector",
     "where": "Bot settings → Permissions → Approvals",
@@ -2028,7 +2028,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
   {
     "id": "features/approvals-and-inspector#images",
     "title": "Approvals and inspector",
-    "description": "How approval levels work (Ask, Auto, Full access, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
+    "description": "How approval levels work (Automatic, Ask first, Auto, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
     "heading": "Images",
     "breadcrumb": "Murage docs → Features → Approvals and inspector",
     "where": "Bot settings → Permissions → Images",
@@ -2038,7 +2038,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
   {
     "id": "features/approvals-and-inspector#allow-once-allow-for-this-task-always-allow",
     "title": "Approvals and inspector",
-    "description": "How approval levels work (Ask, Auto, Full access, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
+    "description": "How approval levels work (Automatic, Ask first, Auto, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
     "heading": "Allow once, Allow for this task, Always allow",
     "breadcrumb": "Murage docs → Features → Approvals and inspector",
     "where": "Murage docs → Features → Approvals and inspector",
@@ -2048,7 +2048,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
   {
     "id": "features/approvals-and-inspector#always-allow-this-exact-command",
     "title": "Approvals and inspector",
-    "description": "How approval levels work (Ask, Auto, Full access, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
+    "description": "How approval levels work (Automatic, Ask first, Auto, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
     "heading": "Always allow this exact command",
     "breadcrumb": "Murage docs → Features → Approvals and inspector",
     "where": "Murage docs → Features → Approvals and inspector",
@@ -2058,7 +2058,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
   {
     "id": "features/approvals-and-inspector#the-always-allowed-list",
     "title": "Approvals and inspector",
-    "description": "How approval levels work (Ask, Auto, Full access, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
+    "description": "How approval levels work (Automatic, Ask first, Auto, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
     "heading": "The Always allowed list",
     "breadcrumb": "Murage docs → Features → Approvals and inspector",
     "where": "Bot settings → Permissions → Always allowed",
@@ -2068,7 +2068,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
   {
     "id": "features/approvals-and-inspector#engines-that-cannot-ask",
     "title": "Approvals and inspector",
-    "description": "How approval levels work (Ask, Auto, Full access, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
+    "description": "How approval levels work (Automatic, Ask first, Auto, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
     "heading": "Engines that cannot ask",
     "breadcrumb": "Murage docs → Features → Approvals and inspector",
     "where": "Murage docs → Features → Approvals and inspector",
@@ -2078,7 +2078,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
   {
     "id": "features/approvals-and-inspector#pi-asks-first",
     "title": "Approvals and inspector",
-    "description": "How approval levels work (Ask, Auto, Full access, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
+    "description": "How approval levels work (Automatic, Ask first, Auto, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
     "heading": "Pi asks first",
     "breadcrumb": "Murage docs → Features → Approvals and inspector",
     "where": "Murage docs → Features → Approvals and inspector",
@@ -2088,7 +2088,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
   {
     "id": "features/approvals-and-inspector#only-you-can-say-yes",
     "title": "Approvals and inspector",
-    "description": "How approval levels work (Ask, Auto, Full access, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
+    "description": "How approval levels work (Automatic, Ask first, Auto, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
     "heading": "Only you can say yes",
     "breadcrumb": "Murage docs → Features → Approvals and inspector",
     "where": "Murage docs → Features → Approvals and inspector",
@@ -2098,7 +2098,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
   {
     "id": "features/approvals-and-inspector#fewer-false-stops",
     "title": "Approvals and inspector",
-    "description": "How approval levels work (Ask, Auto, Full access, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
+    "description": "How approval levels work (Automatic, Ask first, Auto, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
     "heading": "Fewer false stops",
     "breadcrumb": "Murage docs → Features → Approvals and inspector",
     "where": "Murage docs → Features → Approvals and inspector",
@@ -2108,7 +2108,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
   {
     "id": "features/approvals-and-inspector#inspector",
     "title": "Approvals and inspector",
-    "description": "How approval levels work (Ask, Auto, Full access, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
+    "description": "How approval levels work (Automatic, Ask first, Auto, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
     "heading": "Inspector",
     "breadcrumb": "Murage docs → Features → Approvals and inspector",
     "where": "Murage docs → Features → Approvals and inspector",
@@ -2118,7 +2118,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
   {
     "id": "features/approvals-and-inspector#when-a-run-disconnects",
     "title": "Approvals and inspector",
-    "description": "How approval levels work (Ask, Auto, Full access, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
+    "description": "How approval levels work (Automatic, Ask first, Auto, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
     "heading": "When a run disconnects",
     "breadcrumb": "Murage docs → Features → Approvals and inspector",
     "where": "Murage docs → Features → Approvals and inspector",
@@ -2203,7 +2203,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → Routines and webhooks",
     "where": "Advanced → Approvals for this routine",
     "url": "https://murage.ai/docs/features/automation#routine-approval-level",
-    "text": "Each routine runs at its own approval level: Ask, Auto, Full access or No limits. Set it in the routine editor under Advanced → Approvals for this routine, or from the permission chip in the routine's own conversation: choosing a level there sets it for the routine.\n\nA routine you have not set shows \"Same as (bot name)\" and follows its bot's level at the moment each run starts. So a bot on No limits no longer stops its own routines to ask. The routine's conversation, its editor and its approval cards all show the level that actually applies. Reading your keys always asks, at every level."
+    "text": "Each routine runs at its own approval level: Ask first, Automatic, Auto or No limits. Set it in the routine editor under Advanced → Approvals for this routine, or from the permission chip in the routine's own conversation: choosing a level there sets it for the routine.\n\nA routine you have not set shows \"Same as (bot name)\" and follows its bot's level at the moment each run starts. So a bot on No limits no longer stops its own routines to ask. The routine's conversation, its editor and its approval cards all show the level that actually applies. Reading your keys always asks, at every level."
   },
   {
     "id": "features/automation#waiting-on-you",
@@ -2323,7 +2323,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → What bots can do for themselves",
     "where": "Murage docs → Features → What bots can do for themselves",
     "url": "https://murage.ai/docs/features/bot-tools#allowing-and-asking",
-    "text": "allow_for_task records something you just told a bot it may do for the rest of the task, such as delete in a folder you named, message a person you named, or pay a payee you named. request_browser_connection asks if the bot may use your signed-in browser. request_credential asks you for a login or key it needs. add_mcp_server saves a connected tool server you asked for, switched off: you turn it on with one click and enter any key on a card of its own, which the bot never sees."
+    "text": "allow_for_task records something you just told a bot it may do for the rest of the task, such as delete in a folder you named, message a person you named, or pay a payee you named. request_credential asks you for a login or key it needs. add_mcp_server saves a connected tool server you asked for, switched off: you turn it on with one click and enter any key on a card of its own, which the bot never sees. When you ask in a new message, list_teammate_cards lists the approval cards your teammates have waiting, and propose_card_triage posts one suggestion that groups them for your review. The bot never approves anything: you answer every card yourself."
   },
   {
     "id": "features/bot-tools#asking-you",
@@ -2346,6 +2346,16 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "text": "list_routines lists a bot's routines. propose_routine suggests a new routine for you to confirm. propose_routine_action suggests changing, pausing, resuming, running now or deleting one. A routine never starts until you confirm it."
   },
   {
+    "id": "features/bot-tools#library",
+    "title": "What bots can do for themselves",
+    "description": "The tools every bot has inside Murage, in plain words, such as murage_help, list_bots, ask_bot, delegate_bot, routines, skills, images, voice notes and project tools.",
+    "heading": "Library",
+    "breadcrumb": "Murage docs → Features → What bots can do for themselves",
+    "where": "Murage docs → Features → What bots can do for themselves",
+    "url": "https://murage.ai/docs/features/bot-tools#library",
+    "text": "search_library searches the bot and team templates in the Murage Library. propose_library_add suggests adding one of them on a card in the conversation, with Add and Not now. Nothing is added until you press Add, except under No limits, where an official, signed Murage template with no Skill Guard warnings is added without a card."
+  },
+  {
     "id": "features/bot-tools#skills",
     "title": "What bots can do for themselves",
     "description": "The tools every bot has inside Murage, in plain words, such as murage_help, list_bots, ask_bot, delegate_bot, routines, skills, images, voice notes and project tools.",
@@ -2353,7 +2363,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → What bots can do for themselves",
     "where": "Murage docs → Features → What bots can do for themselves",
     "url": "https://murage.ai/docs/features/bot-tools#skills",
-    "text": "skills_list lists the skills a bot has. skill_manage creates or updates a skill that the bot learned, where skill authoring is on. Skills a bot makes are checked before use."
+    "text": "skills_list lists the skills a bot has. skill_switch turns one of a bot's skills on or off, or deletes it from that bot. skill_manage creates or updates a skill that the bot learned, where skill authoring is on. Skills a bot makes are checked before use."
   },
   {
     "id": "features/bot-tools#files-images-and-voice",
@@ -2752,7 +2762,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → Engine \"/\" commands",
     "where": "Murage docs → Features → Engine \"/\" commands",
     "url": "https://murage.ai/docs/features/engine-commands#engine-commands",
-    "text": "Type / in the message box. The menu shows Murage's own commands first, then a group named after the bot's engine (Claude Code, Codex, Grok Build, Fuigo, OpenCode, or any other ACP engine under its own name) with the commands that engine offers, read live from the engine.\n\nPicking an engine command sends it straight to the bot's engine. A command that needs more input is put in the message box for you to finish. Codex's /review and /compact work, and Codex skills appear there too. If the group says \"Start a chat to load (engine) commands\", send the bot a message first.\n\nCommands never interrupt a turn that is already running."
+    "text": "Type / in the message box. The menu shows Murage's own commands first, then a group named after the bot's engine (Claude Code, Codex, Grok Build, Fuigo, OpenCode, or any other ACP engine under its own name) with the commands that engine offers, read live from the engine.\n\nPicking an engine command sends it straight to the bot's engine. A command that needs more input is put in the message box for you to finish. Codex's /review and /compact work, and Codex skills appear there too. If the group says \"Start a chat to load (engine) commands\", send the bot a message first.…"
   },
   {
     "id": "features/engine-commands#murage-s-own-commands",
@@ -4190,7 +4200,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Feature overview",
     "where": "Murage docs → Feature overview",
     "url": "https://murage.ai/docs/features#automation",
-    "text": "- One-time and recurring routines, each with its own approval level\n- Approval levels Ask, Auto, Full access and No limits, with Always allow choices you can review and remove\n- An Inbox for everything that needs you, and approvals from the tray menu\n- Tasks another app can start with its own private trigger link\n- Fresh task context and durable run receipts for each automated run\n- Notifications for work that needs attention"
+    "text": "- One-time and recurring routines, each with its own approval level\n- Approval levels Ask first, Automatic, Auto and No limits, with Always allow choices you can review and remove\n- An Inbox for everything that needs you, and approvals from the tray menu\n- Tasks another app can start with its own private trigger link\n- Fresh task context and durable run receipts for each automated run\n- Notifications for work that needs attention"
   },
   {
     "id": "features#voice-and-access",
@@ -4230,6 +4240,16 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "where": "Murage docs → Features → Connected tools (MCP servers)",
     "url": "https://murage.ai/docs/features/mcp-servers#add-a-server",
     "text": "Press Add server and paste one of three things into the box, then press Continue.\n- A link. Most services give you one, for example https://cloud.comfy.org/mcp. Murage connects to it and works out what it needs.\n- Settings text. Paste the block of settings from the service's own instructions. Murage reads it and shows any secret it needs as a labelled field.\n- A command. Paste a command such as npx -y @scope/server. It runs on this computer.\n\nYou do not choose the type. Murage works it out from what you paste."
+  },
+  {
+    "id": "features/mcp-servers#it-checks-before-it-saves",
+    "title": "Connected tools (MCP servers)",
+    "description": "Give your bots more tools by pasting a link, a command or the settings text a service gives you. Sign in or add a key, and what each message from Test means.",
+    "heading": "It checks before it saves",
+    "breadcrumb": "Murage docs → Features → Connected tools (MCP servers)",
+    "where": "Murage docs → Features → Connected tools (MCP servers)",
+    "url": "https://murage.ai/docs/features/mcp-servers#it-checks-before-it-saves",
+    "text": "Pressing Continue only looks at what you pasted: Murage reads it and, for a link, tries it without any sign-in. Nothing is saved by this step, and it checks at most the first 5 links you paste (press Test on the others after you add them). If the paste cannot be used, you are told right away, for example \"Paste one command at a time.\"\n\nYou then see a card, \"Here is what we found\", with the name and the link or command. It asks for anything still needed: a sign-in, a key, a value, or a confirmation. Add and test saves the server turned off, then connects to it and lists its tools.…"
   },
   {
     "id": "features/mcp-servers#sign-in-or-use-a-key",
@@ -4729,7 +4749,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → Where to find things in Settings",
     "where": "Murage docs → Features → Where to find things in Settings",
     "url": "https://murage.ai/docs/features/settings-guide#app-settings-you-and-bots",
-    "text": "You: General (your profile, About me, and how the app looks and behaves) and Calls. All bots: How every bot behaves (including House rules), Skills (know-how your bots can use) and Memory (what your bots remember between conversations). Each bot opens settings for one bot."
+    "text": "You: General (your profile, About me, and how the app looks and behaves) and Calls. All bots: How every bot behaves (the Rules page, once called Bot defaults, including House rules), Skills (know-how your bots can use) and Memory (what your bots remember between conversations). Each bot opens settings for one bot."
   },
   {
     "id": "features/settings-guide#app-settings-models-and-tools",
@@ -4779,7 +4799,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → Where to find things in Settings",
     "where": "Settings → Skills → Teach a skill",
     "url": "https://murage.ai/docs/features/settings-guide#teach-a-skill",
-    "text": "Teach a skill is on by default in the desktop app. Record a workflow, review the result and choose which bots can use it. Find its switch in Settings → Skills → Teach a skill, and open the recorder from your menu in the sidebar. A switch you turned off stays off. Recording is available on your computer; Cloud homes keep the skills library without the recorder."
+    "text": "Teach a skill is on by default in the Mac desktop app; its switch is in Settings → Skills → Teach a skill. A switch you turned off stays off. Press Teach in a chat's header, or type /teach in a chat, then Start; nothing is recorded until you press Start. On the review screen choose Who can use it: only that bot or all your bots; change it later in Taught by you. Cloud homes keep the skills library without the recorder."
   },
   {
     "id": "features/settings-guide#bot-settings",
@@ -4989,6 +5009,16 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "where": "Murage docs → Features → Voice, calls, notifications and memory",
     "url": "https://murage.ai/docs/features/voice-and-memory#voice-notes",
     "text": "A bot can send an answer as a voice note in its own voice, in the chat and on Telegram, Slack and Discord. Ask it for a voice note or to hear something. If the turn ends while a voice note is being made, the voice note is dropped cleanly."
+  },
+  {
+    "id": "features/voice-and-memory#send-a-voice-note-to-a-bot",
+    "title": "Voice, calls, notifications and memory",
+    "description": "Pick a bot's voice with play buttons, call a bot, send voice notes, turn off notification sounds, and inspect what bots remember.",
+    "heading": "Send a voice note to a bot",
+    "breadcrumb": "Murage docs → Features → Voice, calls, notifications and memory",
+    "where": "Murage docs → Features → Voice, calls, notifications and memory",
+    "url": "https://murage.ai/docs/features/voice-and-memory#send-a-voice-note-to-a-bot",
+    "text": "On WhatsApp, send your bot a voice note. Murage turns it into text with its transcription (the same one as push-to-talk, with the same hourly limit) and the bot answers as if you had typed it. The recording is deleted afterwards. A clip can be up to 4 MB. If transcription is not turned on, the bot says so (once an hour per chat) and nothing starts; the Voice notes status in Settings shows what is set up. See messaging apps for the other details.\n\nIn the app's own chat, hold the talk button to dictate (a clip stops itself at two minutes) into the message box, or attach an audio file and choose Transcribe with Flux (it uses credits). In both cases you review the text before anything is sent."
   },
   {
     "id": "features/voice-and-memory#notification-sounds",
@@ -5345,7 +5375,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Agent engines",
     "where": "Murage docs → Agent engines",
     "url": "https://murage.ai/docs/providers#muse-code",
-    "text": "Muse Code is Meta's coding app. Install it from Meta, then sign in once in a terminal with muse login, or add your own Meta API key to the Muse Code engine. Meta bills your own Meta account or key, and Meta's terms apply. Muse Code talks only to Meta: it never goes through Flux Router.\n\nMurage always runs Muse Code on a regular model, Muse Spark 1.3 unless you pick another, and never on one of Meta's Contributor models. Contributor models are left out of the list, and if Muse won't take a regular model, Murage doesn't send your message. At Ask and Auto, Muse Code can read your files but can't write them; it writes files only at Full access.…"
+    "text": "Muse Code is Meta's coding app. Install it from Meta, then sign in once in a terminal with muse login, or add your own Meta API key to the Muse Code engine. Meta bills your own Meta account or key, and Meta's terms apply. Muse Code talks only to Meta: it never goes through Flux Router.\n\nMurage always runs Muse Code on a regular model, Muse Spark 1.3 unless you pick another, and never on one of Meta's Contributor models. Contributor models are left out of the list, and if Muse won't take a regular model, Murage doesn't send your message. At Ask first and Auto, Muse Code can read your files but can't write them; it writes files only at Automatic or No limits.…"
   },
   {
     "id": "providers#grok-and-the-model-you-picked",
@@ -5385,7 +5415,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Agent engines",
     "where": "Murage docs → Agent engines",
     "url": "https://murage.ai/docs/providers#model-selection",
-    "text": "The model picker groups models by the AI service they come from and marks the defaults. Engines that support it can refresh their list of models from the app. A new model choice applies to the next replies; earlier messages stay as they were.\n\nYour sign-in to the AI app, or your own key, decides what you can use and who bills you. Murage does not turn one subscription into access to another AI service."
+    "text": "The model picker groups models by the AI service they come from and marks the defaults. Engines that support it can refresh their list of models from the app. A new model choice applies to the next replies; earlier messages stay as they were.\n\nModels in a Flux account show by name, under the account's name, for example \"GPT-6.2 Sol\" rather than a long identifier. The name comes from the account when it sends a real one (not just the identifier). Otherwise Murage uses its own name for known models, and for any other it makes a readable name from the identifier. Flux Auto, Flux Reasoning, Flux Standard and Flux Fast keep their names.…"
   },
   {
     "id": "providers#default-models-and-saved-choices",
@@ -5780,6 +5810,16 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "where": "Murage docs → Troubleshooting → App startup",
     "url": "https://murage.ai/docs/troubleshooting/startup-and-ports#app-opens-but-never-becomes-ready",
     "text": "1. Quit every Murage window.\n2. Confirm no old Murage process remains.\n3. Start the app once and wait for the local harness.\n4. If it still fails, inspect the desktop log.\n\nOn macOS, packaged logs are under ~/Library/Logs/Murage. On Windows they are under the Murage log directory in %APPDATA%."
+  },
+  {
+    "id": "troubleshooting/startup-and-ports#the-start-screen-names-its-step",
+    "title": "App startup",
+    "description": "Diagnose launch failures and local server conflicts.",
+    "heading": "The start screen names its step",
+    "breadcrumb": "Murage docs → Troubleshooting → App startup",
+    "where": "Murage docs → Troubleshooting → App startup",
+    "url": "https://murage.ai/docs/troubleshooting/startup-and-ports#the-start-screen-names-its-step",
+    "text": "If opening takes more than a few seconds, the start screen adds a quiet line such as \"Step 37 · Opening your memory\". The words say what Murage is doing: finishing what was saved last time, opening your memory, updating your data for this version, opening your conversations, loading your teams, projects or routines, checking your messages or skills, or \"Getting things ready\" for anything else. A fast start shows no line. A long step is normal after an update or a large history; Murage keeps waiting while the step number keeps moving, up to a limit; if the step stops moving for 5 minutes the start is treated as failed. Note the step shown if you open an issue."
   },
   {
     "id": "troubleshooting/startup-and-ports#development-port-overrides",

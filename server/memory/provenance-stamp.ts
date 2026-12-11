@@ -19,7 +19,9 @@ import { ancestryUnrepaired, connectionId, DEFAULT_BUSY_MS, isDatabaseBusy, setB
 import { Worker } from "node:worker_threads";
 import { pauseReclaim } from "./root-set-reclaim.ts";
 import { buildOptionalIndexOffThread, databaseFile, optionalIndexReady } from "./optional-index.ts";
+import { sealedForShutdown, trackFileWorker } from "../shutdown-seal.ts";
 import { IDENTITY_ALLOW_TABLE, IDENTITY_CANON, IDENTITY_CANON_INDEX, IDENTITY_PARTITION, IDENTITY_PARTITION_INDEX, IDENTITY_STAMP_TABLE } from "./schema.ts";
+import { WORKER_OPEN_SQLITE } from "../sqlite-open.ts";
 
 // Trigger bodies name their write target unqualified: SQLite forbids a
 // qualified one there, and an unqualified name resolves to the temp table.
@@ -232,10 +234,9 @@ function smallStore(db: DatabaseSync): boolean {
 // (the guard is spliced in by name, not interpolated: the worker text stays one plain literal for write-tx.structure.test.ts to read)
 const RECOMPUTE_WORKER_TEXT = `
 const { workerData, parentPort } = require("node:worker_threads");
-const { DatabaseSync } = require("node:sqlite");
 let db;
 try {
-  db = new DatabaseSync(workerData.file);
+  db = openSqlite(workerData.file);
   db.exec("PRAGMA busy_timeout=30000");
   /*memory-write-set-guard*/
   db.exec("BEGIN");
@@ -248,6 +249,8 @@ try {
   try { db && db.close(); } catch {}
   parentPort.postMessage({ ok: false, message: String(error && error.message || error) });
 }
+// the shared opener (hoisted), last so the statements above stay in one plain literal for write-tx.structure.test.ts
+${WORKER_OPEN_SQLITE}
 `;
 const RECOMPUTE_WORKER = RECOMPUTE_WORKER_TEXT.replace("/*memory-write-set-guard*/", () => writeSetGuardCall("provenance-stamp"));
 const recomputing = new WeakMap<DatabaseSync, Promise<boolean>>();
@@ -275,9 +278,11 @@ export function recomputeIdentityOffThread(db: DatabaseSync, attempts = 6): Prom
       let sources: Set<string> | undefined;
       if (!file) { const set = new Set<string>(); for (const row of db.prepare(IDENTITY_SQL).all()) collectRow(row, set); sources = set; }
       else sources = await new Promise<Set<string> | undefined>(resolve => {
+        if (sealedForShutdown()) { resolve(undefined); return; } // the worker opens the file by name: after the shutdown close it must not
         try {
           const worker = new Worker(windowsHidePrelude + RECOMPUTE_WORKER, { eval: true, workerData: { file, sql: IDENTITY_SQL } });
           adoptWorker(worker, "provenance-stamp");
+          trackFileWorker(worker);
           let settled = false;
           const finish = (value: Set<string> | undefined) => { if (!settled) { settled = true; resolve(value); } };
           worker.on("message", (m: { ok: boolean; sources?: string[] }) => finish(m.ok ? new Set(m.sources) : undefined));

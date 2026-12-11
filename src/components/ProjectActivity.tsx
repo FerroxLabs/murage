@@ -49,8 +49,9 @@ export default function ProjectActivity({ group, members, project, digestEnabled
     if (!project || busy || readOnly || !desktop) return;
     setBusy(true); setError("");
     const result = await projectClient.settings(group.id, { expectedRevision: project.settings.revision, parts: { ...project.settings.parts, digest: !project.settings.parts.digest } });
-    if (!result.ok) setError(result.body?.error === "changed" ? t("projects.activity.changed") : result.reason);
-    if (result.ok || (!result.ok && result.body?.error === "changed")) await refreshProject(group.id);
+    if (result.ok) await refreshProject(group.id);
+    else if (result.body?.error !== "changed") setError(result.reason);
+    else setError(await refreshProject(group.id) ? t("projects.activity.changed") : result.reason);
     setBusy(false);
   }
   return <section aria-label={t("projects.activity.title")} className="min-h-0 min-w-0 flex-1 overflow-y-auto p-4 text-sm text-ink"><header className="space-y-2"><h2 className="text-lg font-semibold">{t("projects.activity.title")}</h2>{desktop && digestEnabled && state.config?.features?.projectsDigest !== false && <><button type="button" role="switch" aria-checked={!!project?.settings.parts.digest} disabled={busy || !!readOnly} className={BOARD_BUTTON} onClick={() => void toggle()}>{t("projects.activity.digest")}</button><p className="text-ink-secondary">{t("projects.activity.digestHint")}</p></>}{readOnly && <p>{readOnly}</p>}</header>

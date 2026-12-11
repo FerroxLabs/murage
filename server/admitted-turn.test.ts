@@ -118,16 +118,24 @@ describe("server wiring", () => {
     const start = source.indexOf("void startAdmittedTurn(async () => {", admit);
     expect(start).toBeGreaterThan(admit);
     expect(source.slice(admit, start)).not.toMatch(/\n(?:async )?function \w+/);
-    expect(source).toMatch(/\}, \(error, phase\) => \{ allowance\.close\(\); giveBackAdmittedTurn\(run, bot\.id, threadId, admitted, phase, error, opts\?\.onDispatchError\); \}\);/);
+    // 1.0.25 S5 B2c: the callback still closes the allowance and gives the turn back; it now also passes the owed one-time re-run
+    expect(source).toMatch(/\}, \(error, phase\) => \{\s*allowance\.close\(\);[\s\S]{0,4000}?giveBackAdmittedTurn\(run, bot\.id, threadId, admitted, phase, error, opts\?\.onDispatchError, relaunch\);\s*\}\);/);
     // the unconfirmed-stop branch marks the thread kept before anything in it can throw, and each report is remembered
     expect(source).toMatch(/if\(acceptedTurnCleanupFailed\) \{\s*admitted\.keepThread = true;/);
     // REDSP2-DESIGN section 3.4 adds a fourth report: superseded after a rebuild's answer. Every callback has its own once-only mark.
-    const guarded = source.slice(admit, source.indexOf("giveBackAdmittedTurn(run, bot.id, threadId, admitted, phase, error, opts?.onDispatchError)", admit));
+    const guarded = source.slice(admit, source.indexOf("giveBackAdmittedTurn(run, bot.id, threadId, admitted, phase, error, opts?.onDispatchError, relaunch)", admit));
     expect(guarded.match(/opts\?\.onDispatchError\?\.\(/g)?.length).toBe(4);
     expect(guarded.match(/admitted\.dispatchErrorCalled = true;\s*opts\?\.onDispatchError\?\.\(/g)?.length).toBe(4);
     expect(guarded.match(/opts\?\.onDispatchError\?\.\([^;]*\);\s*admitted\.reported = true;/g)?.length).toBe(4);
   });
 
+  // 4628abcf45: Signal-origin runs wait while Signal custody replays. SR17 (ledger :21107) narrowed that fence from every routine to
+  // Signal-origin runs only: dispatch opens with the module, and the held replay holds only runs it can cancel. Its own test, so an
+  // earlier pin of the scheduler test cannot hide it.
+  it("a held Signal replay holds Signal-origin routine runs only", () => {
+    expect(source).toContain("dispatchOpen: () => routineDispatchOpen,");
+    expect(source).toContain('runHeld: run => signalAuthorityReplayHeld && run.channelOrigin?.platform === "signal",');
+  });
   it("creates the routine-run map before the scheduler exists, and starts the scheduler after the last module state", () => {
     const decl = source.indexOf("const routineRunByTurn = new Map");
     expect(decl).toBeGreaterThan(0);
@@ -137,8 +145,6 @@ describe("server wiring", () => {
     // routine work dispatches only after the module's last step opens it, right before the scheduler starts
     expect(source.indexOf("let routineDispatchOpen = false;")).toBeLessThan(source.indexOf("routines = new RoutineManager("));
     expect(source).toMatch(/routineDispatchOpen = true;\nif \(!homeExecutionGate \|\| homeExecutionGate\.open\(\)\) routines\.start\(\);/);
-    // 4628abcf45: dispatch also waits while Signal custody replays.
-    expect(source).toContain("dispatchOpen: () => routineDispatchOpen && !signalAuthorityReplayHeld,");
     // no module-level const, let or var is declared after the scheduler starts
     expect(source.slice(start).split("\n").filter((line) => /^(export\s+)?(const|let|var)\s/.test(line))).toEqual([]);
     // and nothing awaits at module level after it: a due run could otherwise dispatch before the module finished

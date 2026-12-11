@@ -6,7 +6,6 @@ import { afterEach, expect, test, vi } from 'vitest';
 import { DATA_DIR } from '../../config.ts';
 import { closeDatabase, database } from '../../database.ts';
 import { stopWalMaintenance } from '../../wal-maintenance.ts';
-import { stopSearchIndex } from '../../message-search-index.ts';
 import { RoutineManager, type RoutineManagerOptions } from '../../routines.ts';
 import { signalHumanBindings, observeVerifiedHuman, linkHumanBinding, resolveHumanBinding } from '../../human-principals.ts';
 import { ownerMemoryTicket } from '../../memory/authority.ts';
@@ -44,7 +43,7 @@ async function closeFixtureStores(){
  closeDatabase();
  // stop() fences routine dispatch; closeDatabase() only requests the worker
  // closes. Join both SQLite workers before inspecting or protecting the tree.
- expect(await stopWalMaintenance()).toBe(true);expect(await stopSearchIndex()).toBe(true);
+ expect(await stopWalMaintenance()).toBe(true);
 }
 afterEach(async()=>{vi.restoreAllMocks();await closeFixtureStores();managers.length=0;});
 function put(file:string, value:unknown){mkdirSync(dirname(file),{recursive:true,mode:0o700});writeFileSync(file,typeof value==='string'?value:JSON.stringify(value),{mode:0o600});}

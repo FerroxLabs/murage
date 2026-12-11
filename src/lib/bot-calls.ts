@@ -43,6 +43,7 @@ export const BOT_CALL_WORDS = {
   history: "Calls to you",
   historyEmpty: "No bot has called you yet.",
   get failed() { return t("calls.failed"); },
+  get missed() { return t("calls.missed"); },
   couldNotConnect: "The call couldn't connect, so it ended. Try again in a moment.",
   // Bot settings > Voice & alerts > Calls (design 3 and 8; MurageMain 11-02, BOT-CALLS-UNREACHABLE). These live in the
   // language catalog (calls.botSettings.*), read when shown, so bot settings in another language carry no English.

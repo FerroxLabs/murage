@@ -33,7 +33,8 @@ import { allHeldTasks } from "@/lib/task-window";
 export interface MemoryStatus {
   /** From the same predicates as the capture path: a hold switches both off. Absent on an older server (no claim is then made). */
   held?: boolean; capture?: "on" | "off"; recall?: "on" | "off"; storedMode?: "off" | "capture" | "active" | "paused";
-  evolution?:MemoryEvolutionStatus|null;
+  /** DESIGN-FORGETSTART-1026 rev 1 (e): the bots an unfinished forget holds and the part that failed (server/memory/forget-one.ts forgetHeldState). */
+  forget?: { all: boolean; running?: boolean; bots: Array<{ id: string; name: string; part: string }> };
   classificationEvolution?:MemoryEvolutionStatus|null;
   procedureEvolution?:ProcedureEvolutionStatus|null;
   learning?: MemoryLearning;
@@ -99,6 +100,20 @@ export function memoryModeDescription(ctx: MachineContext, status: Pick<MemorySt
   return settingsDescription(ctx, { mode: status.storedMode ?? status.mode, held: status.held, capture: status.capture, recall: status.recall });
 }
 
+/** SR03/SR22 (DESIGN-FORGETSTART-1026 rev 1 section e, words as Sean approved them): an unfinished forget names the bots it holds, why, and
+ *  offers Try again (the server's pass, no restart). Never shows the forgotten words (the server holds digests only). */
+export function ForgetHeldCard({ held, busy, onRetry }: { held: NonNullable<MemoryStatus["forget"]>; busy: boolean; onRetry: () => void }) {
+  const names = held.bots.map(bot => bot.name).join(", ");
+  const notebooks = held.bots.filter(bot => bot.part === "notebook");
+  return <section role="alert" aria-label={t("memorySettings.forgetHeld.title")} className="space-y-2 rounded-lg border border-hairline/40 p-3">
+    <h3 className="text-[14px] font-medium">{t("memorySettings.forgetHeld.title")}</h3>
+    <p className="text-[13px]">{t(held.bots.length === 1 ? "memorySettings.forgetHeld.bodyOne" : "memorySettings.forgetHeld.bodyMany", { names })}</p>
+    {notebooks.map(bot => <p key={bot.id} className="text-[13px] text-ink-secondary">{t("memorySettings.forgetHeld.reasonNotebook", { bot: bot.name })}</p>)}
+    {notebooks.length < held.bots.length && <p className="text-[13px] text-ink-secondary">{t("memorySettings.forgetHeld.reasonOther")}</p>}
+    <button className={memoryButtonClass} disabled={busy} onClick={onRetry}>{t("memorySettings.forgetHeld.retry")}</button>
+  </section>;
+}
+
 /** The people card hosts the complete browser, after the learning cards.
  * Both browser searches and existing people links open it; keep it open after landing. */
 export function MemoryBrowser({ anchor, children, collapsible = true }: { anchor?: string | null; children: ReactNode; collapsible?: boolean }) {
@@ -156,7 +171,7 @@ export function MemorySettings({ botId, onNavigate, compact = false, onStatusCha
   const [topic, setTopic] = useState("");
   const [preview, setPreview] = useState<ImportPreview | null>(null);
   const [trackImports, setTrackImports] = useState(false);
-  const [fluxMemory, setFluxMemory] = useState<{ external: boolean; keyPresent: boolean; keyOff?: { reason: "final" | "consent" | "not_enabled" } | null; limitedBots?: number; forgetsWaiting?: number; spaceGone?: number; last?: { text: string } } | null>(null);
+  const [fluxMemory, setFluxMemory] = useState<{ external: boolean; keyPresent: boolean; keyOff?: { reason: "final" | "consent" | "not_enabled"; text: string } | null; limitedBots?: number; forgetsWaiting?: number; spaceGone?: number; spaceBoundText?: string; threadForgottenText?: string; last?: { text: string } } | null>(null);
   const mounted = useRef(true);
   const waiting = useMemoryWaiting();
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
@@ -300,13 +315,18 @@ export function MemorySettings({ botId, onNavigate, compact = false, onStatusCha
     </Part>
     {error && <p role="alert" className="break-words text-[13px] text-danger">{error}</p>}
     {status && <>
+      {status.forget && status.forget.bots.length > 0 && <ForgetHeldCard held={status.forget} busy={acting} onRetry={() => void run(async () => {
+        const next = await api("/api/memory/action", { method: "POST", body: JSON.stringify({ action: "forget-retry" }) }) as { forget?: { bots: unknown[] } };
+        await loadStatus();
+        return next.forget?.bots.length ? undefined : t("memorySettings.forgetHeld.finished");
+      })} />}
       {!workspacePage && <MemoryHealth status={status} />}
       {workspacePage && <InAdvanced part="memory.health"><div id="memory-storage-heading"><MemoryStorageReclaim /></div></InAdvanced>}
       <Part id="memory.overview">
       {ownOverview && <>
       {compact ? <p role="status" className="text-[13px] text-ink-secondary">{memoryModeDescription(upgradeContext, status)}{status.mode !== "active" && <>{" "}{t("memorySettings.savedRecordsRemain")}</>}{status.workerError ? <>{" "}{t("memorySettings.processingAttention")}</> : status.runtime?.indexing ? <>{" "}{t("memorySettings.indexUpdating")}</> : ""}</p> : <>
       <p className="text-[12px] text-ink-secondary">{botId ? `${t(records.length === 1 ? "memorySettings.pageOne" : "memorySettings.pageOther", { n: records.length })}${cursor ? ` ${t("memorySettings.moreAvailable")}` : ""}` : t(status.records.active === 1 && !status.recordsMore?.active ? "memorySettings.savedOne" : "memorySettings.savedOther", { count: countText(status.records.active, status.recordsMore?.active), waiting: waiting.total })}{" "}{t("memorySettings.workspaceMode", { mode: status.mode === "active" ? t("memorySettings.mode.active") : status.mode === "capture" ? t("memorySettings.mode.capture") : status.mode === "paused" ? t("memorySettings.mode.paused") : t("memorySettings.mode.off") })}</p>
-      <p className="text-[12px] text-ink-secondary">{memoryModeDescription(upgradeContext, status)} {status.semantic ? semanticPhrase(status.semantic) : status.mode === "active" && status.model.state !== "ready" ? t("memorySettings.keywordOnly") : status.model.state === "ready" ? status.model.bundled ? t("memorySettings.smartReady") : t("memorySettings.semanticReady") : t("memorySettings.modelNotReady")} {status.workerError ? t("memorySettings.processingAttention") : status.runtime?.indexing ? t("memorySettings.indexUpdating") : ""}</p>
+      <p className="text-[12px] text-ink-secondary">{memoryModeDescription(upgradeContext, status)} {status.semantic ? semanticPhrase(status.semantic) : status.mode === "active" && status.model.state !== "ready" ? t("memorySettings.keywordOnly") : status.model.state === "ready" ? status.model.bundled ? t("memorySettings.smartReady") : t("memorySettings.semanticReady") : t("memorySettings.modelNotReady")} {status.workerError ? t("memorySettings.processingAttention") : status.runtime?.indexing ? t("memorySettings.indexUpdating") : ""}{status.backlog.pending > 0 ? <>{" "}{t("memorySettings.backlogWaiting", { count: countText(status.backlog.pending, status.backlog.more?.pending) })}</> : null}</p>
       </>}
       {status.workerError && <p role="status" className="text-[13px] text-ink-secondary">{workerSentence(status.workerError)}</p>}
       {(() => { const note = indexNoteSentence(status.runtime?.indexNote); return note && <p role="status" className="text-[13px] text-ink-secondary">{note.title && <strong className="font-medium text-ink">{note.title} </strong>}{note.body}</p>; })()}
@@ -347,8 +367,7 @@ export function MemorySettings({ botId, onNavigate, compact = false, onStatusCha
       </Part>
       {workspacePage && <>
         <InAdvanced part="memory.procedures">
-        <MemoryEvolutionControls status={status.evolution??null} disabled={acting} onRefresh={loadStatus}/>
-        <MemoryEvolutionControls kind="classification" status={status.classificationEvolution??null} disabled={acting} onRefresh={loadStatus}/>
+        <MemoryEvolutionControls status={status.classificationEvolution??null} disabled={acting} onRefresh={loadStatus}/>
         <ProcedureEvaluationAdmissions status={status.procedureEvolution??null} disabled={acting} onRefresh={loadStatus}/>
         </InAdvanced>
         <InAdvanced part="memory.reindex">
@@ -398,7 +417,7 @@ export function MemorySettings({ botId, onNavigate, compact = false, onStatusCha
       {status?.pastChats?.running && <p role="status" className="flex items-center gap-2 text-[12px] text-ink-secondary" data-testid="memory-past-chats"><span aria-hidden="true" className="inline-block h-2 w-2 shrink-0 rounded-full bg-accent motion-safe:animate-pulse" />Reading past conversations: {status.pastChats.threadsDone.toLocaleString()} of {status.pastChats.threads.toLocaleString()} read, {status.pastChats.messagesQueued >= 1000 ? "1,000+" : status.pastChats.messagesQueued.toLocaleString()} messages queued. Chat works meanwhile.</p>}
       </Part>
       <Part id="memory.connection">
-      {fluxMemory?.keyPresent && <div className="rounded-lg border border-hairline/40 p-3 text-[13px]"><div className="flex items-start justify-between gap-3"><span id="memory-use-flux">Use Flux memory. Murage saves what you tell bots that have memory on to Flux memory in your Flux account, in a space for each bot, whichever engine they use. Bots with memory off, and bots set to ask you before they change anything, send nothing to Flux memory. Bots with learning paused also send nothing. Long turns are saved as excerpts. When you delete a conversation, Murage asks Flux Router to forget that conversation; when you delete a bot, to delete its space; and it keeps asking until it is done. Murage's own memory keeps working either way. Switch this off any time: from your next message, nothing new is saved to Flux memory.</span><Switch aria-labelledby="memory-use-flux" checked={fluxMemory.external} onClick={toggleFluxMemory} /></div>{fluxMemory.keyOff && <p role="status" className="mt-2 text-[12px] text-ink-secondary" data-testid="flux-memory-key-off">{fluxMemory.keyOff.reason === "not_enabled" ? "Flux memory is not switched on for this Flux account yet, so new turns are not saved there. Murage's own memory keeps working." : fluxMemory.keyOff.reason === "consent" ? "Flux memory is switched off in this Flux account's settings, so new turns are not saved there. Murage's own memory keeps working." : "Flux memory is off for this Flux key, so new turns are not saved there. Murage's own memory keeps working."}</p>}{(fluxMemory.limitedBots ?? 0) > 0 && <p role="status" className="mt-2 text-[12px] text-ink-secondary" data-testid="flux-memory-limited-bots">Flux memory is full for this Flux account (1,000 bots), so {fluxMemory.limitedBots === 1 ? "1 bot is" : `${fluxMemory.limitedBots} bots are`} not saved there. Murage's own memory keeps working.</p>}{(fluxMemory.spaceGone ?? 0) > 0 && <p role="status" className="mt-2 text-[12px] text-ink-secondary" data-testid="flux-memory-space-gone">Flux memory is off for {fluxMemory.spaceGone === 1 ? "1 bot" : `${fluxMemory.spaceGone} bots`} whose Flux space was deleted. Murage's own memory keeps working.</p>}{(fluxMemory.forgetsWaiting ?? 0) > 0 && <p role="status" className="mt-2 text-[12px] text-ink-secondary" data-testid="flux-memory-forgets-waiting">Murage is still waiting to ask Flux Router to delete what it kept from {fluxMemory.forgetsWaiting === 1 ? "1 deleted conversation" : `${fluxMemory.forgetsWaiting} deleted conversations`}. That needs the Flux key they were saved with.</p>}{fluxMemory.last && <p className="mt-2 text-[12px] text-ink-secondary">Last Flux turn: {fluxMemory.last.text}</p>}</div>}
+      {fluxMemory?.keyPresent && <div className="rounded-lg border border-hairline/40 p-3 text-[13px]"><div className="flex items-start justify-between gap-3"><span id="memory-use-flux">Use Flux memory. Murage saves what you tell bots that have memory on to Flux memory in your Flux account, in a space for each bot, whichever engine they use. Bots with memory off, and bots set to ask you before they change anything, send nothing to Flux memory. Bots with learning paused also send nothing. Long turns are saved as excerpts. When a bot chats through Flux Router, that bot's Flux memory is then used in its chats. When you delete a conversation, Murage asks Flux Router to forget that conversation; when you delete a bot, to delete its space; and it keeps asking until it is done. Murage's own memory keeps working either way. Switch this off any time: from your next message, nothing new is saved to Flux memory.</span><Switch aria-labelledby="memory-use-flux" checked={fluxMemory.external} onClick={toggleFluxMemory} /></div>{fluxMemory.keyOff && <p role="status" className="mt-2 text-[12px] text-ink-secondary" data-testid="flux-memory-key-off">{fluxMemory.keyOff.text}</p>}{(fluxMemory.limitedBots ?? 0) > 0 && <p role="status" className="mt-2 text-[12px] text-ink-secondary" data-testid="flux-memory-limited-bots">Flux memory is full for this Flux account (1,000 bots), so {fluxMemory.limitedBots === 1 ? "1 bot is" : `${fluxMemory.limitedBots} bots are`} not saved there. Murage's own memory keeps working.</p>}{fluxMemory.spaceBoundText && <p role="status" className="mt-2 text-[12px] text-ink-secondary" data-testid="flux-memory-space-bound">{fluxMemory.spaceBoundText}</p>}{fluxMemory.threadForgottenText && <p role="status" className="mt-2 text-[12px] text-ink-secondary" data-testid="flux-memory-thread-forgotten">{fluxMemory.threadForgottenText}</p>}{(fluxMemory.spaceGone ?? 0) > 0 && <p role="status" className="mt-2 text-[12px] text-ink-secondary" data-testid="flux-memory-space-gone">Flux memory is off for {fluxMemory.spaceGone === 1 ? "1 bot" : `${fluxMemory.spaceGone} bots`} whose Flux space was deleted. Murage's own memory keeps working.</p>}{(fluxMemory.forgetsWaiting ?? 0) > 0 && <p role="status" className="mt-2 text-[12px] text-ink-secondary" data-testid="flux-memory-forgets-waiting">Murage is still waiting to ask Flux Router to delete what it kept from {fluxMemory.forgetsWaiting === 1 ? "1 deleted conversation" : `${fluxMemory.forgetsWaiting} deleted conversations`}. That needs the Flux key they were saved with.</p>}{fluxMemory.last && <p className="mt-2 text-[12px] text-ink-secondary">Last Flux turn: {fluxMemory.last.text}</p>}</div>}
       </Part>
       <Part id="memory.how-it-learns">
       {workspacePage && <LearnAboutMe desktop={desktop} memoryActive={status.mode === "active"} request={request} />}

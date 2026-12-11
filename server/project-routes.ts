@@ -13,6 +13,7 @@ import * as goals from "./project-goals.ts";
 import * as records from "./project-records.ts";
 import { patchProjectBrief } from "./project-briefs.ts";
 import { endProjectRows, markProjectViewed, patchProjectSettings } from "./project-settings.ts";
+import { projectCloseHeld } from "./project-restore-hold.ts";
 import { projectBudgetsForGroup, projectsGoalsEnabled, projectsLeadEnabled, type ProjectFeatureFlags } from "./project-defaults.ts";
 
 import { DATA_DIR } from "./config.ts";
@@ -121,7 +122,8 @@ export function handleProjectRoute(db: DatabaseSync, input: ProjectRouteInput): 
         .map(row => ({ cardId: String(row.cardId), reason: row.refusal === "plan_not_approved" ? reason : queuedCardReason(String(row.refusal ?? "")) }));
       const waitingSlots = (db.prepare("SELECT id FROM room_requests WHERE group_id=? AND state='waiting_owner' AND work_item_id IS NOT NULL AND verb IN ('assign','wake')").all(groupId) as Array<{ id: string }>).filter(({ id }) => !cardRequestIsReview(db, roomRequest(db, id)!)).length;
       const parallelCards = input.flags?.projectsParallelCards === false ? 1 : settings.parallelCards;
-      return ok({ lifecycle, closing: records.projectIsClosing(db,groupId), closeStep: records.currentProjectClose(db,groupId)?.step ?? null, settings: { ...settings, effectiveProfiles: input.effectiveProfiles ?? {} }, brief: records.currentProjectBrief(db, groupId), goal, budgets, strip: { reason, queuedCards, line: !projectsLeadEnabled(input.flags) || !settings.leadBotId ? "Paused: the lead is off" : !projectsGoalsEnabled(input.flags) ? "Paused: goals are off" : settings.runState === "paused" ? "Paused" : waitingSlots ? `${waitingSlots} of ${Math.max(parallelCards, waitingSlots)} slots waiting on you` : goal?.title ?? "", needsYou: decisions.count, usage }, sinceYouLeft: { messages, cards: changedCards, decisions: changedDecisions }, revision: settings.revision });
+      const closeStep = records.currentProjectClose(db,groupId);
+      return ok({ lifecycle, closing: records.projectIsClosing(db,groupId), closeStep: closeStep?.step ?? null, ...(closeStep && closeStep.step < 3 && projectCloseHeld(db,groupId,closeStep.closeSeq) ? { closeHeld: true } : {}), settings: { ...settings, effectiveProfiles: input.effectiveProfiles ?? {} }, brief: records.currentProjectBrief(db, groupId), goal, budgets, strip: { reason, queuedCards, line: !projectsLeadEnabled(input.flags) || !settings.leadBotId ? "Paused: the lead is off" : !projectsGoalsEnabled(input.flags) ? "Paused: goals are off" : settings.runState === "paused" ? "Paused" : waitingSlots ? `${waitingSlots} of ${Math.max(parallelCards, waitingSlots)} slots waiting on you` : goal?.title ?? "", needsYou: decisions.count, usage }, sinceYouLeft: { messages, cards: changedCards, decisions: changedDecisions }, revision: settings.revision });
     }
     if (action === "board") {
       const all = records.projectCardsForGroup(db, groupId, query.get("archived") === "1");

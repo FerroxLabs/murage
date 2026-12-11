@@ -22,7 +22,7 @@ import { scopeRow } from "./memory/scope-id.ts";
 
 export type PartitionRef = { kind: "home" } | { kind: "team"; teamId: string } | { kind: "project"; groupId: string } | { kind: "room"; groupId: string } | { kind: "general" };
 export type Partition = PartitionRef | { kind: "isolated"; threadId: string } | { kind: "project"; groupId: string; homeMember: boolean };
-export const EXECUTION_STORE_KEYS = ["bots", "groups", "bot", "group", "taskByThread", "threadIdsForBot", "createTask", "patchTask", "createSharedWorkTask", "ensureProjectDesk", "projectBotForTask", "activeTextLines", "releaseTaskProcedures", "releaseGroupProcedures"] as const;
+export const EXECUTION_STORE_KEYS = ["bots", "groups", "bot", "group", "taskByThread", "threadIdsForBot", "createTask", "patchTask", "createSharedWorkTask", "ensureProjectDesk", "projectBotForTask", "activeTextLines", "releaseTaskProcedures", "releaseGroupProcedures", "forgetPhraseInChats", "forgetWordsInChats"] as const;
 export type ExecutionStorePort = Pick<Store, typeof EXECUTION_STORE_KEYS[number]>;
 let currentStore: ExecutionStorePort | undefined;
 let turnLookup: (generation: string) => { botId: string; threadId: string } | undefined = () => undefined;
@@ -380,7 +380,8 @@ export function authorizeWork(input: WorkEdge, continuing = false): WorkResult {
   // Keep an entirely disabled cross-team sharing feature off.
   if (input.edge === "peer" && input.ownerAudience && ownerNoLimitsSource(store, input.requesterBotId, input.requesterThreadId)) {
     if (loadConfig().features?.botsSharedAcrossTeams === false && sectionKey(store.bot(input.requesterBotId)?.section) !== sectionKey(target.section)) {
-      return refuse("shared_paused", "Sharing across teams is off. Turn it on in Settings → Features.");
+      // No Settings page has a switch for this (SWEEP-1210 SE26): the line names no place.
+      return refuse("shared_paused", "Sharing across teams is turned off, so this bot can't take work from another team.");
     }
     return { ok: true, clause: 4 };
   }

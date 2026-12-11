@@ -9,7 +9,6 @@ import { InternalCapabilities } from '../internal-capabilities.ts';
 
 import * as policy from './policy.ts';
 
-import { prepareRecallContextSync, stopRecallViewMaintenance } from './recall-view.ts';
 import { setMemoryMode } from './repository.ts';
 import { buildMemoryBundle } from './bundle.ts';
 import { prepareMemoryDisclosure, bindMemoryDisclosureSession, deliverMemoryDisclosure } from './disclosures.ts';
@@ -38,7 +37,7 @@ export function setupProofFixture(threadId = 'room-thread', notOwnerAudience=fal
   setMemoryMode('active'); policy.reconcileMemoryRoster(roster);
   const registry = new InternalCapabilities(); registry.begin('reader',threadId,'generation');
   const token=registry.mint({botId:'reader',threadId,generation:'generation',depth:0,kind:'memory',skillAuthoring:false,...(notOwnerAudience?{notOwnerAudience:true}:{})});
-  const issue=()=>{prepareRecallContextSync('reader',threadId,roster,notOwnerAudience);stopRecallViewMaintenance();return policy.memoryAccess(registry,registry.resolve(`Bearer ${token}`)!,()=>roster);};
+  const issue=()=>{return policy.memoryAccess(registry,registry.resolve(`Bearer ${token}`)!,()=>roster);};
   const access=issue(), key={threadId,driverInstance:'engine',nativeSession:'session'};
   stampFreshSession(database(),threadId,'engine','session');
   return {roster,registry,issue,access,key};

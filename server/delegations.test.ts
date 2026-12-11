@@ -617,13 +617,27 @@ describe("drainDelegations", () => {
     await waitFor(() => findDelegationReceipt(queued.id!) && _pendingCount(from.threadId) === 0);
     expect(findDelegationReceipt(queued.id!)).toMatchObject({
       status: "dropped",
-      result: expect.stringContaining("different sections"),
+      result: expect.stringContaining("Helper cannot be reached from here."),
     });
     expect(runTargetCalls).toEqual([]);
     expect(
       store.messagesFor(from.threadId).some((message) =>
-        message.tool?.name.includes("bots now belong to different sections")),
+        message.tool?.name === "Delegation to @Helper canceled: Helper cannot be reached from here."),
     ).toBe(true);
+  });
+
+  // SC07 (SWEEP-1210 configs): a dropped hand-off says its own cause, one row per refusal the dispatch re-check returns
+  it.each([
+    { cause: "target archived", change: (s: Store, t: BotRecord) => s.patchBot(t.id, { hidden: true }), receipt: "Helper is archived." },
+    { cause: "target moved to another team", change: (s: Store, t: BotRecord) => s.setBotsSection([t.id], "Elsewhere"), receipt: "Helper cannot be reached from here." },
+  ])("SC07: a hand-off dropped because the $cause says that cause, not 'different sections'", async ({ change, receipt }) => {
+    const queued = queueDelegation(commsBus, from, { toBotId: target.id, message: "do this", depth: 0 }, 1);
+    change(store, target);
+    drainDelegations(commsBus, approvalBus, from.threadId, (toBotId, message, commsDepth) => { runTargetCalls.push({ toBotId, message, commsDepth }); });
+    await waitFor(() => findDelegationReceipt(queued.id!) && _pendingCount(from.threadId) === 0);
+    expect(runTargetCalls).toEqual([]);
+    const chip = store.messagesFor(from.threadId).find((message) => message.tool?.name.startsWith("Delegation to @Helper canceled"))?.tool?.name;
+    expect({ receipt: findDelegationReceipt(queued.id!)?.result, chip }).toEqual({ receipt: expect.stringContaining(receipt), chip: expect.stringContaining(receipt) });
   });
 
   it("keeps the handoff queued with a 'waiting' chip when the target is currently busy", async () => {
@@ -1688,7 +1702,7 @@ describe("dropUnreachableDelegations", () => {
 
     expect(await dropUnreachableDelegations(commsBus)).toBe(1);
 
-    expect(findDelegationReceipt(gone.id!)).toMatchObject({ status: "dropped", result: expect.stringContaining("different sections") });
+    expect(findDelegationReceipt(gone.id!)).toMatchObject({ status: "dropped", result: expect.stringContaining("Moved cannot be reached from here.") });
     expect(pendingDelegationInfo(gone.id!)).toBeNull();
     expect(pendingDelegationInfo(kept.id!)).not.toBeNull();
     expect(findDelegationReceipt(kept.id!)).toBeNull();
@@ -1838,7 +1852,9 @@ describe("a parked handoff whose wake-up already passed", () => {
     expect(waiting.map((m) => m.delegationWait?.id)).toEqual([undefined, id]);
     expect(stopWaitingDelegation(bus, id)).toBe(true);
     expect(_pendingCount(from.threadId)).toBe(0);
-    expect(chips("Delegation to @Maple stopped by you").length).toBe(1);
+    // F2 seam 6 FOLDED: a new hand-off has a status chip, so the "stopped by you" line is not written; the chip says Stopped
+    expect(chips("Delegation to @Maple stopped by you").length).toBe(0);
+    // the chip reads Stopped: server/handoff-status.test.ts W16
     expect(findDelegationReceipt(id)).toMatchObject({ status: "cancelled" });
     expect(chips("waiting: they're busy").every((m) => !m.delegationWait)).toBe(true);
     // A later wake-up finds nothing to run.

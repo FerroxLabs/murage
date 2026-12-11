@@ -20,5 +20,6 @@ Write-Output ('Standard-user round trip as ' + [Security.Principal.WindowsIdenti
 # vite.config.ts collects the round-trip file only with this set, and this launcher is the only place that sets it.
 # It allows collection only: the test's first assertion is still that this token is not elevated.
 $env:MURAGE_TEST_STANDARD_USER_RT = '1'
-& $values.NODE 'node_modules/vitest/vitest.mjs' run 'server/installation-windows-backup-roundtrip.test.ts'
+# The JSON report is read by ci.yml "List GATE files whose tests all skipped".
+& $values.NODE 'node_modules/vitest/vitest.mjs' run --reporter=default --reporter=github-actions --reporter=json "--outputFile.json=$($values.REPORT)" 'server/installation-windows-backup-roundtrip.test.ts'
 exit $LASTEXITCODE

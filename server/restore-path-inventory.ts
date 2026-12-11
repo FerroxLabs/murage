@@ -248,6 +248,12 @@ export const RESTORE_PATH_INVENTORY: Record<string,MoveClass> = {
   "server/drivers/no-limits-state.ts::linkNoLimitsState::cpSync::0": {
     "kind": "not-live-db", "reason": "Merges preserved provider session, log or configuration entries between provider homes outside the installation database",
   },
+  "server/drivers/no-limits-state.ts::linkNoLimitsState::copyFileSync::0": {
+    "kind": "not-live-db", "reason": "Preserves a provider home's own state file under .before-state-share before it takes the owner's copy (ledger C01)",
+  },
+  "server/drivers/no-limits-state.ts::linkNoLimitsState::copyFileSync::1": {
+    "kind": "not-live-db", "reason": "Gives a provider home its own copy of an owner state file (a file is never linked: ledger C01)",
+  },
   "server/drivers/no-limits-state.ts::linkNoLimitsState::renameSync::1": {
     "kind": "not-live-db", "reason": "Rolls back the scoped provider state entry if linking its shared provider home fails",
   },

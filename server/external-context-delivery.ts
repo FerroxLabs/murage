@@ -106,6 +106,9 @@ export interface HeldContinuation {
   /** A restore holds this item (server/restore-fence.ts): only the owner's retry after the restore releases it. */
   restoreHeld?: boolean;
   restoreGen?: string;
+  /** SE03: the routine run this item belonged to has ended (its event budget is closed or gone). Terminal: Retry can never succeed,
+   * so the row offers Dismiss and Run the routine again instead. Always with state "authority". */
+  runEnded?: boolean;
 }
 
 const DELIVERY_GUARD =

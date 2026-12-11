@@ -39,7 +39,7 @@ it("retains 403 and both 409 shapes for inline refusals and refetch", async () =
   for (const [status, body, reason] of [
     [403, { error: "This needs the Murage app on your computer." }, "This needs the Murage app on your computer."],
     [409, { error: "not_allowed", reason: "This project is closed" }, "This project is closed"],
-    [409, { error: "changed", settings: { revision: 4 } }, "This changed. Refresh and try again."],
+    [409, { error: "changed", settings: { revision: 4 } }, "This changed while you were working on it. Open it again to see the latest, then try again."],
   ] as const) {
     send.mockRejectedValueOnce(Object.assign(new Error(body.error), { status, body }));
     expect(await client.control("g", "resume")).toMatchObject({ ok: false, status, reason, body });

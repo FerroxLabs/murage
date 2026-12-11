@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { DATA_DIR } from "./config.ts";
 import { removeCopy, SettleCopySpaceError, settledCopyKept, settleFtsCopy } from "./settle-copy.ts";
 import { noteWrittenFile } from "./io-written.ts";
+import { sqliteFilePath } from "./sqlite-open.ts";
 import type { DatabaseSync } from "node:sqlite";
 
 import { database, transaction } from "./database.ts";
@@ -130,7 +131,7 @@ export function snapshotProjectRows(db: DatabaseSync, now: number, dir: string =
       removeCopy(target);
     }
     removeCopy(partial);
-    db.prepare("VACUUM INTO ?").run(partial);
+    db.prepare("VACUUM INTO ?").run(sqliteFilePath(partial));
     noteWrittenFile("database-copy", partial); // its logical size: the only count of it on win32 (io-written.ts)
     try { chmodSync(partial, 0o600); } catch { /* platforms without POSIX modes */ }
     settleFtsCopy(partial, { check: false });

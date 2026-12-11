@@ -7,7 +7,7 @@
 // (recall-view-index.ts), read from memory_records by scope instead of from a per-view copy: nothing is built, so nothing waits on a build,
 // and a roster or authority change writes nothing. Every read is a key seek; nothing here writes.
 import { createHash } from 'node:crypto';
-import type { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from "node:sqlite";
 import { CURRENT_CHECKPOINT_SQL } from './checkpoint-sql.ts';
 import { PIP_ALL_KINDS_SQL } from './pip-kinds.ts';
 import { ConstructionBudget } from './recall-construction.ts';
@@ -162,14 +162,45 @@ function decodeKeyCursor(cursor: string): [string,number] {
  * time and every row stepped is charged, so the rows read never pass the budget. The (id, version) order is unchanged (eligibility.ts
  * encodeEligibleCursor). A page that stops at the budget returns the rows it has and sets `cut.next` to the last key it EXAMINED: a short
  * page is the end of the set only when `cut.next` stays unset and the budget is not spent (search.ts readableAfter, eligibility.ts read). */
-const ELIGIBLE_RAW_SQL=`SELECT r.id AS id,r.version AS version,r.rowid AS rowid,(r.scope_id IN (SELECT value FROM json_each(?1)) AND ${HELD}) AS hit
+const ELIGIBLE_RAW_SQL=`SELECT r.id AS id,r.version AS version,r.rowid AS rowid,(r.scope_id IN (SELECT value FROM json_each(?1)) AND (?5=0 OR r.state='active') AND ${HELD}) AS hit
   FROM memory_records r WHERE (r.id,r.version)>(?2,?3) ORDER BY r.id,r.version LIMIT ?4`;
-export function eligibleScopePage(db: DatabaseSync, set: RecallScopeSet, cursor: string, limit: number, budget = new RecallWorkBudget(), cut?: {next?:string}): ViewRef[] {
+/** MAIN-RULING memint-4: the same page through memory_records_scope_key (schema.ts ELIGIBLE_SCOPE_KEY), one keyed seek per scope of the set merged in
+ * (id, version) order, so the rows of other readers and deleted rows are never stepped. Only a row the walk reads and refuses (a non-head checkpoint
+ * version, a deleted source) is charged: the reader's held rows are what the helper scores, bounded by its chunks and its time, and the raw budget
+ * stays the net for a run of refused rows. A page the budget ends is a cut at the last key examined, as above. */
+const ELIGIBLE_KEY_SQL=`SELECT r.id AS id,r.version AS version,r.rowid AS rowid,(${HELD}) AS hit FROM memory_records r INDEXED BY memory_records_scope_key
+  WHERE r.scope_id=?1 AND r.state<>'deleted' AND (?4=0 OR r.state='active') AND (r.id,r.version)>(?2,?3) ORDER BY r.id,r.version`;
+const eligibleKeyReady=(db: DatabaseSync)=>{ try { return Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='index' AND name='memory_records_scope_key'").get()); } catch { return false; } };
+function eligibleKeyPage(db: DatabaseSync, set: RecallScopeSet, id: string, version: number, limit: number, budget: RecallWorkBudget, cut: {next?:string} | undefined, activeOnly: boolean): ViewRef[] {
+  const raw=budget.remaining,page:ViewRef[]=[];
+  const heads=[...new Set(set.scopes)].map(scope=>{ const rows=db.prepare(ELIGIBLE_KEY_SQL).iterate(scope,id,version,activeOnly?1:0)[Symbol.iterator]();return {rows,row:rows.next()}; }).filter(head=>!head.row.done);
+  let refused=0,last='';
+  try {
+    while(heads.length&&page.length<limit) {
+      let at=0;
+      for(let k=1;k<heads.length;k++){ const a=heads[k].row.value!,b=heads[at].row.value!;if((binary(String(a.id),String(b.id))||Number(a.version)-Number(b.version))<0)at=k; }
+      const row=heads[at].row.value!;
+      if(Number(row.hit)===1)page.push({id:String(row.id),version:Number(row.version),rowid:Number(row.rowid)});
+      else if(++refused>=raw){last=JSON.stringify([String(row.id),Number(row.version)]);break;}
+      heads[at].row=heads[at].rows.next();
+      if(heads[at].row.done)heads.splice(at,1);
+    }
+  } finally { for(const head of heads)head.rows.return?.(); }
+  budget.candidates(refused);
+  if(cut && last!=='')cut.next=last;
+  return page;
+}
+/** q1024-memsearch-fable2 (MAIN-RULING memint-6 (1)): `activeOnly` = a current (not historical) search. No current read answers a version that is
+ * not active (readable.ts RECORD_SQL.current), so its walk takes active versions alone: through the index the archived and superseded versions of
+ * the reader's scopes are left out by the statement, neither handed to the scorer (where they took ranked places no answer could use) nor charged.
+ * A historical walk (activeOnly=false) reads every live state as before. Both paths return the same page for the same flag. */
+export function eligibleScopePage(db: DatabaseSync, set: RecallScopeSet, cursor: string, limit: number, budget = new RecallWorkBudget(), cut?: {next?:string}, activeOnly = false): ViewRef[] {
   const [id,version]=decodeKeyCursor(cursor),raw=budget.remaining,page:ViewRef[]=[];
   if(limit<=0)return page;
   if(raw<=0){if(cut)cut.next=cursor;return page;}
+  if(eligibleKeyReady(db))return eligibleKeyPage(db,set,id,version,limit,budget,cut,activeOnly);
   let examined=0,last='';
-  for(const row of db.prepare(ELIGIBLE_RAW_SQL).iterate(JSON.stringify(set.scopes),id,version,raw)) {
+  for(const row of db.prepare(ELIGIBLE_RAW_SQL).iterate(JSON.stringify(set.scopes),id,version,raw,activeOnly?1:0)) {
     examined++;
     if(Number(row.hit)===1)page.push({id:String(row.id),version:Number(row.version),rowid:Number(row.rowid)});
     if(page.length>=limit)break;

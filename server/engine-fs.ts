@@ -9,13 +9,13 @@ import { lexicalKey } from "../shared/stored-root-path.mjs";
 // does not parse) throws PlanError, so a read that could not be done is never mistaken for an empty answer.
 //
 // `fsOps` is the raw read layer and `mutOps` the raw write layer: tests replace members to inject a failure or to record every
-// call. They are the ONLY place the deletion code touches node:fs and node:sqlite (engine-plan-structure.test.ts): the planners
+// call. They are the ONLY place the deletion code touches node:fs and Node's SQLite (engine-plan-structure.test.ts): the planners
 // reach the world through the strict reader below, the executor through both layers, and the worker through the driver alone.
 import { writeSync } from "./counted-fs.ts";
 import { chmodSync, closeSync, utimesSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, rmdirSync, unlinkSync, type Stats } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { uptime } from "node:os";
-import { DatabaseSync } from "./sqlite-open.ts";
+import { type DatabaseSync, openSqlite } from "./sqlite-open.ts";
 import zlib from "node:zlib";
 import { heldFileOf, loadExclusionAddon, type Barrier, type FileWriters, type NativeProcess } from "./engine-exclusion.ts";
 import { MAX_LINE_BYTES, pathApiFor, mentions as mentionsIn, PlanError, rolloutEvidence, type DbReader, type EngineFs, type FileRef, type HeldFile, type JsonLine } from "./engine-plan-core.ts";
@@ -40,7 +40,7 @@ function zstdRaw(bytes: Buffer): Buffer {
 /** A database opened for the PLAN, read only: it never runs a checkpoint and never creates or removes the -wal and -shm of a database an
  * engine may have open (a read-write connection that closes last deletes them). */
 function openDbRaw(path: string): RawDb {
-  const db = new DatabaseSync(path, { readOnly: true });
+  const db = openSqlite(path, { readOnly: true });
   db.exec("PRAGMA busy_timeout=5000;");
   return { all: (sql, params) => db.prepare(sql).all(...params) as Array<Record<string, unknown>>, close: () => db.close() };
 }
@@ -70,7 +70,7 @@ export const fsOps = {
 };
 
 function openDbWriteRaw(path: string, pragmas: string): DatabaseSync {
-  const db = new DatabaseSync(path);
+  const db = openSqlite(path);
   try { db.exec(pragmas); } catch (error) { db.close(); throw error; }
   return db;
 }

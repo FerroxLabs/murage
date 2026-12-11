@@ -1,14 +1,14 @@
-# Cua Driver 0.55.0 third-party notices
+# Cua Driver 0.73.7 third-party notices
 
-Murage redistributes two executables from the official Cua Driver 0.55.0 Linux x64 release: `cua-driver` and `cua-cursor-theme`.
+Murage redistributes two executables from the official Cua Driver 0.73.7 Linux x64 release: `cua-driver` and `cua-cursor-theme`.
 
-- Upstream source commit: [`8f484f30586eef722bede7a5ce315de1148cca96`](https://github.com/trycua/cua/commit/8f484f30586eef722bede7a5ce315de1148cca96)
-- Upstream `Cargo.lock` SHA-256: `1550b8d9ba05724bdae700dc839616f6d40adb873255ca23179c40e0456b221c`
-- Release archive SHA-256: `1cb8aa6d30e5cdf5bf4d222cb3693a50af2c178073a49dc59e88737c5f7807e6`
-- Cua's eight workspace components remain under the accompanying MIT `LICENSE.md`.
+- Upstream source commit: [`fb3fb6b9a05ac64c9a3775e226814aab2718a0c9`](https://github.com/trycua/cua/commit/fb3fb6b9a05ac64c9a3775e226814aab2718a0c9)
+- Upstream `Cargo.lock` SHA-256: `c50545542c3af2bc87c2205c46fdf2f2b2384068842613bcd216641ab5d5cd73`
+- Release archive SHA-256: `dd1fe766084961b7b13117b87321d7fc501ace870eb2d50330ef94921ba1081e`
+- Cua's 11 workspace components remain under the accompanying MIT `LICENSE.md`.
 - The embedded Inter 4.001 font remains under the accompanying SIL OFL 1.1 `Inter-OFL-1.1.txt`.
-- Full license texts and attribution for all 386 crates.io packages and Inter are in `THIRD_PARTY_LICENSES.html`.
-- The machine-readable inventory contains 386 registry packages, 10 Cua packages, and Inter in `SBOM.cdx.json`.
+- Full license texts and attribution for all 387 crates.io packages and Inter are in `THIRD_PARTY_LICENSES.html`.
+- The machine-readable inventory contains 387 registry packages, 11 Cua packages, and Inter in `SBOM.cdx.json`.
 
 ## MPL-2.0 source availability
 
@@ -32,16 +32,17 @@ The registry inventory is the union of two root-scoped `cargo-about 0.8.4` graph
 
 | Package | Version | License |
 |---|---:|---|
-| cua-agent-setup | 0.55.0 | MIT |
-| cua-driver | 0.55.0 | MIT |
-| cua-driver-contract | 0.55.0 | MIT |
-| cua-driver-core | 0.55.0 | MIT |
-| cua-driver-sdk | 0.55.0 | MIT |
-| cua-home | 0.55.0 | MIT |
-| cua-telemetry | 0.55.0 | MIT |
-| cursor-overlay | 0.55.0 | MIT |
-| cursor-theme-cli | 0.55.0 | MIT |
-| platform-linux | 0.55.0 | MIT |
+| cua-agent-setup | 0.73.7 | MIT |
+| cua-cursor-motion | 0.73.7 | MIT |
+| cua-driver | 0.73.7 | MIT |
+| cua-driver-contract | 0.73.7 | MIT |
+| cua-driver-core | 0.73.7 | MIT |
+| cua-driver-sdk | 0.73.7 | MIT |
+| cua-home | 0.73.7 | MIT |
+| cua-telemetry | 0.73.7 | MIT |
+| cursor-overlay | 0.73.7 | MIT |
+| cursor-theme-cli | 0.73.7 | MIT |
+| platform-linux | 0.73.7 | MIT |
 
 ### crates.io release-build inventory
 
@@ -127,6 +128,7 @@ The registry inventory is the union of two root-scoped `cargo-about 0.8.4` graph
 | ctutils | 0.4.2 | Apache-2.0 OR MIT | `7d5515a3834141de9eafb9717ad39eea8247b5674e6066c404e8c4b365d2a29e` |
 | data-encoding | 2.11.0 | MIT | `a4ae5f15dda3c708c0ade84bfee31ccab44a3da4f88015ed22f63732abe300c8` |
 | deranged | 0.5.8 | MIT OR Apache-2.0 | `7cd812cc2bc1d69d4764bd80df88b4317eaef9e773c75226407d9bc0876b211c` |
+| des | 0.8.1 | MIT OR Apache-2.0 | `ffdd80ce8ce993de27e9f063a444a4d53ce8e8db4c1f00cc03af5ad5a9867a1e` |
 | digest | 0.10.7 | MIT OR Apache-2.0 | `9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292` |
 | dirs-sys | 0.4.1 | MIT OR Apache-2.0 | `520f05a5cbd335fae5a99ff7a6ab8627577660ee5cfd6a94a6a929b52ff0321c` |
 | dirs | 5.0.1 | MIT OR Apache-2.0 | `44c45a9d03d6676652bcb5e724c7e988de1acad23a711b5217ab9cbecbec2225` |
@@ -223,6 +225,7 @@ The registry inventory is the union of two root-scoped `cargo-about 0.8.4` graph
 | lru | 0.18.1 | MIT | `0b6180140927ee907000b0aa540091f6ea512ead4447c92b8fc35bc72788a5a6` |
 | matchers | 0.2.0 | MIT | `d1525a2a28c7f4fa0fc98bb91ae755d1e2d1505079e05539e35bc876b5d65ae9` |
 | maybe-owned | 0.3.4 | MIT OR Apache-2.0 | `4facc753ae494aeb6e3c22f839b158aebd4f9270f55cd3c79906c45476c47ab4` |
+| md-5 | 0.10.6 | MIT OR Apache-2.0 | `d89e7ee0cfbedfc4da3340218492196241d89eefb6dab27de5df917a6d2e78cf` |
 | memchr | 2.8.0 | Unlicense OR MIT | `f8ca58f447f06ed17d5fc4043ce1b10dd205e060fb3ce5b979b8ed8e59ff3f79` |
 | memmap2 | 0.9.10 | MIT OR Apache-2.0 | `714098028fe011992e1c3962653c96b2d578c4b4bce9036e15ff220319b1e0e3` |
 | memoffset | 0.6.5 | MIT | `5aa361d4faea93603064a027415f07bd8e1d5c88c9fbf68bf56a285428fd79ce` |
@@ -401,7 +404,6 @@ The registry inventory is the union of two root-scoped `cargo-about 0.8.4` graph
 | x11 | 2.21.0 | MIT | `502da5464ccd04011667b11c435cb992822c2c0dbde1770c988480d312a0db2e` |
 | x11rb-protocol | 0.13.2 | MIT OR Apache-2.0 | `ea6fc2961e4ef194dcbfe56bb845534d0dc8098940c7e5c012a258bfec6701bd` |
 | x11rb | 0.13.2 | MIT OR Apache-2.0 | `9993aa5be5a26815fe2c3eacfc1fde061fc1a1f094bf1ad2a18bf9c495dd7414` |
-| xkbcommon | 0.9.0 | MIT | `a7a974f48060a14e95705c01f24ad9c3345022f4d97441b8a36beb7ed5c4a02d` |
 | xkeysym | 0.2.1 | MIT OR Apache-2.0 OR Zlib | `b9cc00251562a284751c9973bace760d86c0276c471b4be569fe6b068ee97a56` |
 | yoke-derive | 0.8.2 | Unicode-3.0 | `de844c262c8848816172cef550288e7dc6c7b7814b4ee56b3e1553f275f1858e` |
 | yoke | 0.8.2 | Unicode-3.0 | `abe8c5fda708d9ca3df187cae8bfb9ceda00dd96231bed36e445a1a48e66f9ca` |

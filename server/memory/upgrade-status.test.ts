@@ -63,3 +63,16 @@ it("a newer data format leaves a blocked note that says to install the latest ve
   expect(note).toMatchObject({ state: "blocked", code: "MEMORY_SCHEMA_NEWER", newerVersion: MEMORY_SCHEMA_VERSION + 1 });
   expect(memoryUpgradeBlockedSentence(note, "en")).toMatch(/Install the latest version of Murage/);
 });
+
+// SWEEP-1210 SE21: the catch-all memory-upgrade page carried no code and no
+// log and offered a backup restore for a step that fails the same way on every
+// launch. Through the sentence the recovery page renders (main.mjs:3856).
+it("a memory upgrade that failed for any other reason shows its code and the log, in every language", () => {
+  for (const language of ["en", "de", "es", "fr", "hi", "ja", "pt", "zh"]) {
+    const sentence = memoryUpgradeBlockedSentence({ code: "MEMORY_MIGRATION_FAILED" }, language, { logPath: "/fixture/logs/server.log" });
+    expect(sentence, language).toContain("MEMORY_MIGRATION_FAILED");
+    expect(sentence, language).toContain("/fixture/logs/server.log");
+    expect(sentence, language).not.toMatch(/restore a backup|Backup wieder|copia de seguridad|restaure une|बैकअप पुनर्स्थापित|バックアップを復元|restaure um backup|恢复备份/);
+  }
+  expect(memoryUpgradeBlockedSentence({}, "en", { logPath: "/l/server.log" })).toContain("MEMORY_UPGRADE_FAILED");
+});

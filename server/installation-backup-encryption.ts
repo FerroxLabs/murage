@@ -70,7 +70,8 @@ export function backupRecipient(input: string): string {
   if(!/^age1[a-z0-9]{40,100}$/.test(input)) fail("AGE_NATIVE_RECIPIENT_REQUIRED");
   return input;
 }
-export interface BackupAgeLimits { maxBytes: number; signal?: AbortSignal; timeoutMs?: number; closeTimeoutMs?: number; onBytes?: (bytes: number) => void }
+/** timeoutMs null = no deadline: the 1.0.26 backup run (server/backup-run.ts) watches progress from outside and is the only clock (design A2). */
+export interface BackupAgeLimits { maxBytes: number; signal?: AbortSignal; timeoutMs?: number | null; closeTimeoutMs?: number; onBytes?: (bytes: number) => void }
 /** Never equate a kill request with observed process closure. */
 export async function stopBackupAgeProcess(child: { kill: (signal: NodeJS.Signals) => unknown }, isClosed: () => boolean, closed: Promise<unknown>, waitMs: number): Promise<boolean> {
   for(const signal of ["SIGTERM","SIGKILL"] as const){
@@ -85,8 +86,8 @@ export async function stopBackupAgeProcess(child: { kill: (signal: NodeJS.Signal
 }
 async function runAge(executable: string,args: string[],input: Readable,output: string,options: BackupAgeLimits, inputFd?: number) {
   if(options.signal?.aborted) fail("SNAPSHOT_CANCELLED");
-  const timeoutMs=options.timeoutMs??15*60_000,closeTimeoutMs=options.closeTimeoutMs??5000;
-  if(!Number.isSafeInteger(timeoutMs)||timeoutMs<1||timeoutMs>MAX_BACKUP_DURATION_MS||!Number.isSafeInteger(closeTimeoutMs)||closeTimeoutMs<1||closeTimeoutMs>30_000)fail("INVALID_AGE_PROCESS_LIMITS");
+  const timeoutMs=options.timeoutMs===null?null:options.timeoutMs??15*60_000,closeTimeoutMs=options.closeTimeoutMs??5000;
+  if(timeoutMs!==null&&(!Number.isSafeInteger(timeoutMs)||timeoutMs<1||timeoutMs>MAX_BACKUP_DURATION_MS)||!Number.isSafeInteger(closeTimeoutMs)||closeTimeoutMs<1||closeTimeoutMs>30_000)fail("INVALID_AGE_PROCESS_LIMITS");
   const outputFd=openSync(output,"wx",0o600);
   let bytes=0;
   const onBytes=safeBackupProgress(options.onBytes);
@@ -110,7 +111,7 @@ async function runAge(executable: string,args: string[],input: Readable,output: 
   const transfers=[pipeline(input,child.stdin!,{signal:options.signal}),pipeline(child.stdout!,bound,destination,{signal:options.signal})];
   for(const transfer of transfers)void transfer.catch(()=>{});
   let timer:ReturnType<typeof setTimeout>|undefined;
-  const deadline=new Promise<never>((_resolve,reject)=>{timer=setTimeout(()=>reject(new InstallationSnapshotError("AGE_TOOL_TIMEOUT")),timeoutMs);});
+  const deadline=new Promise<never>((_resolve,reject)=>{if(timeoutMs!==null)timer=setTimeout(()=>reject(new InstallationSnapshotError("AGE_TOOL_TIMEOUT")),timeoutMs);});
   try {
     await Promise.race([Promise.all([...transfers,closed]),deadline]);
   } catch (error) {

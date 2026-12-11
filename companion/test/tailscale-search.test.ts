@@ -7,7 +7,15 @@ vi.mock("node:child_process", () => ({ execFile: run }));
 // Override only the delimiter, so a macOS/Linux run still catches Windows
 // PATH corruption. Production refresh functions, not an unused helper, must
 // pass the resulting value to the subprocess API.
+// The delimiter also fixes the platform, whatever OS runs the suite: ";" is
+// Windows (only its own candidates, no POSIX PATH additions, which would be
+// drive-root folders anyone can create) and ":" is macOS.
+const realPlatform = process.platform;
+const onPlatform = (value: NodeJS.Platform) => Object.defineProperty(process, "platform", { value, configurable: true });
 async function listenerWithDelimiter(delimiter: string) {
+  // Before the import: on win32 the shared hide-window helper installs its hook
+  // only when it loads under win32, and the lookup needs that hook.
+  onPlatform(delimiter === ";" ? "win32" : "darwin");
   vi.resetModules();
   vi.doMock("node:path", async () => ({
     ...await vi.importActual<typeof import("node:path")>("node:path"),
@@ -31,6 +39,7 @@ beforeEach(() => {
   vi.stubEnv("ProgramFiles(x86)", undefined);
 });
 afterEach(() => {
+  onPlatform(realPlatform);
   vi.unstubAllEnvs();
   vi.doUnmock("node:path");
   vi.resetModules();
@@ -133,7 +142,7 @@ describe("Tailscale executable discovery", () => {
 
 describe("PATH reaching the actual CLI probes", () => {
   it.each([
-    [";", "C:\\Windows\\System32;D:\\Tools With Spaces", "C:\\Windows\\System32;D:\\Tools With Spaces;/opt/homebrew/bin;/usr/local/bin;/usr/bin;/bin"],
+    [";", "C:\\Windows\\System32;D:\\Tools With Spaces", "C:\\Windows\\System32;D:\\Tools With Spaces"],
     [":", "/fixture/bin", "/fixture/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"],
   ])("uses %j separators in the bare-name status attempt", async (delimiter, inheritedPath, expectedPath) => {
     vi.stubEnv("PATH", inheritedPath);
@@ -153,7 +162,7 @@ describe("PATH reaching the actual CLI probes", () => {
   it("passes Windows PATH to the read-only Serve observer too", async () => {
     vi.stubEnv("PATH", "C:\\Windows\\System32;D:\\Tools");
     const listener = await listenerWithDelimiter(";");
-    const expectedPath = "C:\\Windows\\System32;D:\\Tools;/opt/homebrew/bin;/usr/local/bin;/usr/bin;/bin";
+    const expectedPath = "C:\\Windows\\System32;D:\\Tools";
     run.mockImplementation((cli: string, args: string[], options: ExecFileOptions, reply: Reply) => {
       expect(cli).toBe(windows64);
       expect(args).toEqual(["serve", "status", "--json"]);

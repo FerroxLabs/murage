@@ -12,6 +12,9 @@ export const BROWSER_ENGINE_COPY = {
   overflow: "Murage's browser sent back more than it can read. Take control, then choose Reopen blank page to restart it.",
   refused: "Murage's browser could not finish that step. Try it again, or take control and choose Reopen blank page.",
 } as const;
+/** The engine's refusal of a command that needs Chrome when it has not started it (`get cdp-url` since 0.45). The vendor
+ * smoke holds every engine build to it (scripts/check-engine-launch-contract.mjs). */
+export const ENGINE_NOT_LAUNCHED = "Browser not launched";
 export class BrowserEngineError extends Error {
   readonly kind: keyof typeof BROWSER_ENGINE_COPY;
   constructor(kind: keyof typeof BROWSER_ENGINE_COPY) { super(BROWSER_ENGINE_COPY[kind]); this.name = "BrowserEngineError"; this.kind = kind; }

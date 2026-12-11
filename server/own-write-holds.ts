@@ -10,8 +10,11 @@ import { redactSecrets, redactSecretsForSink } from "./redact.ts";
 
 export const OWN_WRITE_TTL_MS = 24 * 60 * 60_000;
 export const OWN_WRITE_APPLY_MS = 30_000;
+// 1.0.24 memhold (MAIN-RULING memory, LINUXMEM-1023): a bot saving or correcting ITS OWN memory is never an edge, so memory_save and
+// memory_propose_correction are not held here (no card, no wait): they run on the direct memory route. A row an older build already
+// persisted still applies through prepareOwnWrite.
 export const OWN_WRITE_TOOLS = new Set([
-  "update_bot", "create_bot", "memory_save", "memory_propose_correction",
+  "update_bot", "create_bot",
   "phone_calendar_read", "phone_calendar_find_free_time", "phone_calendar_add", "phone_calendar_change",
   "phone_reminders_read", "phone_reminders_add", "phone_reminders_complete", "phone_contacts_search", "phone_contacts_get",
   "phone_location_get", "phone_alarm_set", "phone_timer_set", "phone_text_compose", "phone_call_dial",
@@ -104,6 +107,8 @@ export class OwnWriteHolds {
   private readonly host: OwnWriteHost;
   private readonly flights = new Map<string, Promise<OwnWriteHold>>();
   private readonly waits = new Map<string, Set<(value: OwnWriteCompletion) => void>>();
+  // The cancel of each apply in flight in this process (ASTRA 4a18e997d9, MAIN-RULING): an owner Stop of the thread ends it.
+  private readonly cancels = new Map<string, () => void>();
   private serial = 0;
   constructor(host: OwnWriteHost) { this.host = host; initializeOwnWriteHolds(host.db()); }
   private now() { return (this.host.now ?? Date.now)(); }
@@ -194,6 +199,7 @@ export class OwnWriteHolds {
       .run(this.now(), id, row.revision, this.host.restoreToken());
     if (!Number(changed.changes)) return this.get(id)!;
     row = this.get(id)!; let dispatched = false, invoked = false;
+    this.cancels.set(id, () => prepared.cancel?.());
     try {
       let timer: ReturnType<typeof setTimeout> | undefined;
       const remainingMs = Math.max(1, row.deadline! - this.now());
@@ -218,7 +224,7 @@ export class OwnWriteHolds {
       if (current.state !== "applying") return current;
       row = this.transition(current, dispatched || invoked && !(error instanceof OwnWriteRefusal) ? "unknown" : "declined", { result: redactSecretsForSink(error instanceof OwnWriteRefusal ? error.message : "Check the result before trying again.").slice(0, 8192) }) ?? this.get(id)!;
       this.project(row); return row;
-    }
+    } finally { this.cancels.delete(id); }
   }
   wait(id: string, signal?: AbortSignal): Promise<OwnWriteCompletion> {
     const row = this.get(id); if (!row) return Promise.resolve({ status: 404, body: { error: "This request is unavailable." } });
@@ -232,8 +238,14 @@ export class OwnWriteHolds {
     });
   }
   stop(threadId: string, generation?: string): void {
-    const rows = this.host.db().prepare("SELECT * FROM own_write_holds WHERE thread_id=? AND state='waiting'" + (generation ? " AND generation=?" : "")).all(...(generation ? [threadId, generation] : [threadId]));
-    for (const raw of rows) { const row = this.transition(decode(raw), "declined"); if (row) this.project(row); }
+    const rows = this.host.db().prepare("SELECT * FROM own_write_holds WHERE thread_id=? AND state IN ('waiting','applying')" + (generation ? " AND generation=?" : "")).all(...(generation ? [threadId, generation] : [threadId]));
+    for (const raw of rows) {
+      const held = decode(raw);
+      // An applying hold may already have acted: it ends 'unknown' (as recover() does at restart) and its cancel ends the job it opened.
+      const row = this.transition(held, held.state === "applying" ? "unknown" : "declined", held.state === "applying" ? { result: "stopped" } : {});
+      if (held.state === "applying") this.cancels.get(held.id)?.();
+      if (row) this.project(row);
+    }
   }
   async recover(): Promise<void> {
     // Recovery finishes before listen. A prior-process approval never dispatches

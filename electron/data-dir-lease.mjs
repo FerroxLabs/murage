@@ -23,6 +23,7 @@ import { basename, dirname, isAbsolute, join, parse, resolve, sep } from "node:p
 const CHILD_LEASE_ENV = "MURAGE_INTERNAL_DATA_DIR_LEASE";
 const NO_CAPABILITY = Symbol("no private lease capability");
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const UUID_TEXT = "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
 const MAX_RECORD_BYTES = 4096;
 const MAX_CLAIM_ATTEMPTS = 32;
 const MAX_REAPER_GENERATIONS = 128;
@@ -622,10 +623,10 @@ function removeOwnedRecord(path, expected) {
 
 const newOwner = () => ({ version: 1, pid: process.pid, host: localHost(), token: randomUUID(), createdAt: Date.now(), boot: bootSession(), uptime: uptimeMs() });
 
-// Recovery claims are immutable. A dead reaper's random token chooses its
-// successor's path, so contenders never remove a newer election record.
-// Old reaper records are intentionally retained: pruning requires a separate
-// offline protocol. Both traversal depth and each record's size are bounded.
+// Recovery claims are immutable while their target is the record. A dead
+// reaper's random token chooses its successor's path, so contenders never
+// remove a newer election record. Both traversal depth and each record's size
+// are bounded. Once the target is gone, pruneDeadReapers deletes its claims.
 function claimReaper(leasePath, target) {
   let path = `${leasePath}.reap-${target.token}`;
   for (let generation = 0; generation < MAX_REAPER_GENERATIONS; generation++) {
@@ -649,6 +650,41 @@ function retireDeadOwner(path, expected) {
   if (ownerIsAlive(current, path)) throw fail("LEASE_BUSY");
   removeOwnedRecord(path, expected);
   removeIdentity(path, expected);
+}
+
+// Runs once claim() has published its own record at path: every target a claim
+// under path names is then gone for good (a token is never published twice),
+// so its election is over. A claim whose reaper is dead on this computer goes,
+// then every machine note whose claim is gone (its own, or a crash's). A
+// claim whose reaper may be alive, another computer's claim, or one that cannot
+// be read stays (H94: every recovery left its claim behind for ever). A
+// reaper killed mid-publication leaves the claim's or note's .candidate- file;
+// it carries the same record, so the same rules delete or keep it, and a
+// half-written one cannot be read and stays.
+const REAP_LEFTOVER = new RegExp(`^\\.reap-(${UUID_TEXT})(?:-[0-9a-f]{32})*(?:\\.machine-(${UUID_TEXT}))?(?:\\.candidate-[1-9][0-9]*-${UUID_TEXT})?$`);
+function pruneDeadReapers(path) {
+  const dir = dirname(path), base = basename(path);
+  let names;
+  try { names = readdirSync(dir); } catch { return; }
+  const notes = [];
+  for (const name of names) {
+    const match = name.startsWith(`${base}.reap-`) && REAP_LEFTOVER.exec(name.slice(base.length));
+    if (!match) continue;
+    const claimPath = join(dir, name);
+    if (match[2]) { notes.push({ notePath: claimPath, token: match[2] }); continue; }
+    try {
+      const read = readRecord(claimPath, match[1]);
+      if (!read || !sameMachineAt(read.owner, claimPath) || ownerIsAlive(read.owner)) continue;
+      if (!sameFile(read.stat, lstatSync(claimPath))) continue;
+      unlinkSync(claimPath);
+    } catch { /* kept: the next start tries again */ }
+  }
+  for (const { notePath, token } of notes) {
+    try {
+      if (existsSync(notePath.slice(0, notePath.lastIndexOf(".machine-")))) continue;
+      if (readRecord(notePath, undefined, (value) => isMachineNote(value) && value.token === token)) unlinkSync(notePath);
+    } catch { /* inert, token-scoped leftover */ }
+  }
 }
 
 function assertNoLiveChild(paths, exitedChildren = []) {
@@ -728,6 +764,7 @@ function claim(path, guard = () => {}) {
       recordOwnMachine(path, owner);
       try { guard(); }
       catch (error) { heldTokens.delete(owner.token); removeOwnedRecord(path, owner); removeMachineNote(path, owner); throw error; }
+      pruneDeadReapers(path);
       return owner;
     }
     let current;
@@ -887,7 +924,6 @@ export function pathsOnLocalVolume(targets, platform = process.platform) {
   });
 }
 
-const UUID_TEXT = "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
 const RECORD_SUFFIX = new RegExp(`^(?:|\\.child|\\.closing-${UUID_TEXT}|\\.reap-${UUID_TEXT}(?:-[0-9a-f]{32})*)$`);
 const SIDE_SUFFIX = new RegExp(`^(?:\\.child|\\.reap-${UUID_TEXT}(?:-[0-9a-f]{32})*)?\\.(?:identity|alive|machine)-${UUID_TEXT}$`);
 function setAsidePlan(paths) {

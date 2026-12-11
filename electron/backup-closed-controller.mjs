@@ -73,7 +73,10 @@ export function createClosedBackupController({profile,triggerSource,backupSuppor
         const next=rebaseStoredPath(stage.descriptor[key],root=>[root],context);
         if('path' in next&&next.path===p[key]){moved=true;continue;}
       }
-      if(forRemoval&&rootMoved&&key==="installationIdentity"){moved=true;continue;}
+      // The same folder plugged in again (a removable drive on Linux) or
+      // moved with the root answers a new device number or inode. Murage is
+      // open on that folder now, so the job is rebuilt for it, never run.
+      if(forRemoval&&key==="installationIdentity"){moved=true;continue;}
       refuse();
     }
     if(moved)return{...stage,moved:true};

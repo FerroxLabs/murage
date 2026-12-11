@@ -22,7 +22,6 @@ import { bindConsumingTurn, emitConsumingTurnResponse, registerConsumingDescript
 import { ownerMemoryTicket } from "./authority.ts";
 import { memoryAccess, reconcileMemoryRoster, type MemoryRoster } from "./policy.ts";
 import { commitMemoryImport, previewMemoryImport, syncTrackedMemoryImports } from "./import.ts";
-import { maintainRecallViewSlice, prepareRecallContextSync } from "./recall-view.ts";
 import { buildMemoryBundle } from "./bundle.ts";
 import { MemoryDispatchReceipt } from "./dispatch.ts";
 import { searchMemory } from "./search.ts";
@@ -73,9 +72,7 @@ function routineWrites(text: string) {
 function access(bot = "a", thread = "thread-a") {
   const registry = new InternalCapabilities(), generation = registry.begin(bot, thread);
   const token = registry.mint({ botId: bot, threadId: thread, generation, depth: 0, kind: "memory", skillAuthoring: false });
-  prepareRecallContextSync(bot, thread, roster);
   const a = memoryAccess(registry, registry.resolve(`Bearer ${token}`)!, () => roster);
-  while (!maintainRecallViewSlice(a.view)) { /* the recall view is built before the turn */ }
   return a;
 }
 const chunkOf = (index: number) => database().prepare("SELECT id,version,state FROM memory_records WHERE id LIKE ? ORDER BY version").all(`%:chunk:${index}`) as Array<{ id: string; version: number; state: string }>;

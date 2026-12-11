@@ -5,13 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import ts from "typescript";
 import { expect, it, vi } from "vitest";
-import { RoutineManager, type RoutineRun } from "./routines.ts";
+import type { RoutineManager as RoutineManagerType, RoutineRun } from "./routines.ts";
 import type { Store } from "./store.ts";
-import { MAILBOX_PLACEHOLDER } from "./mailbox/projection.ts";
-import { pageChats, chatSearchRows, type ChatSource, type ChatFilters } from "./chat-list.ts";
-import { directRoutineHistoryFixture, historyInside, HISTORY_NOW } from "./testing/routine-history-fixture.ts";
-import { measureHistoryWork } from "./testing/routine-history-work.ts";
-import { removeTempDirSync } from "./testing/cleanup.ts";
+import type { ChatSource, ChatFilters } from "./chat-list.ts";
 
 // Same journal open/fsync boundaries as routine-journal-crash.test.ts. Capture the
 // durable files at the fault, before the surviving manager can reconcile them.
@@ -32,6 +28,17 @@ vi.mock("node:fs", async original => {
     closeSync: (fd: number) => { historyFault.files.delete(fd); return fs.closeSync(fd); },
   };
 });
+// server/testing/setup.ts preloads message-db.ts, whose store.ts -> bot-create-rollback.ts imports routine-runs-journal.ts (since
+// aaf1e5e35c), and atomic.ts -> counted-fs.ts: those copies bound the real node:fs and counted-fs before this file's mocks, so no fault or
+// meter here reached the journal. A fresh module graph binds the mocks (setup settles every copy, testing/setup.ts).
+vi.resetModules();
+const { RoutineManager } = await import("./routines.ts");
+type RoutineManager = RoutineManagerType;
+const { MAILBOX_PLACEHOLDER } = await import("./mailbox/projection.ts");
+const { pageChats, chatSearchRows } = await import("./chat-list.ts");
+const { directRoutineHistoryFixture, historyInside, HISTORY_NOW } = await import("./testing/routine-history-fixture.ts");
+const { measureHistoryWork } = await import("./testing/routine-history-work.ts");
+const { removeTempDirSync } = await import("./testing/cleanup.ts");
 
 // Independent pre-H1 computation. Preserve this even after the old function is deleted.
 function oldMap(manager: RoutineManager) {

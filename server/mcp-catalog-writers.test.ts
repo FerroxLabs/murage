@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { expect, it } from "vitest";
 import { readMcpCatalog } from "./mcp-listed.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
@@ -30,7 +30,7 @@ process.stdout.write=function(chunk,...args){
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
   const role = ({ "drivers/agents-proxy.ts": "agents", "drivers/memory-proxy.ts": "memory", "computer-proxy.ts": "computer", "connector-proxy.ts": "connectors", "drivers/host-computer-proxy.ts": "hostComputer", "drivers/unified-browser-proxy.ts": "unifiedBrowser", "drivers/phone-jobs-proxy.ts": "phoneJobs" } as Record<string, string>)[file]!;
-  const child = await spawnBoundProxy(role, process.execPath, ["--import", preload, fileURLToPath(new URL(file, import.meta.url))], {
+  const child = await spawnBoundProxy(role, process.execPath, ["--import", pathToFileURL(preload).href, fileURLToPath(new URL(file, import.meta.url))], {
     env: { ...process.env, MURAGE_MCP_LISTED_FILE: marker, MURAGE_CONTROL_URL: base, MURAGE_HARNESS_URL: base, MURAGE_CONNECTOR_UPSTREAM_URL: base, MURAGE_CONTROL_TOKEN: "fixture-only", MURAGE_COMMS_TOKEN: "fixture-only", MURAGE_MEMORY_TOKEN: "fixture-only", MURAGE_BOT_ID: "fixture", MURAGE_THREAD_ID: "fixture", MURAGE_PHONE_TOOLS: "phone_calendar_read", MURAGEBOX_BOX_API: base, MURAGEBOX_BOX_ID: "fixture", MURAGEBOX_TOKEN: "fixture-only" }, stdio: ["pipe", "pipe", "pipe"],
   });
   const closed = new Promise<void>(resolve => child.once("close", () => resolve()));

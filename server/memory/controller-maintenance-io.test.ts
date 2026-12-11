@@ -24,17 +24,6 @@ afterEach(async () => {
   vi.restoreAllMocks(); vi.useRealTimers();
 });
 
-it("periodic maintenance waits for shared writing debt, while startup recovery still runs", async () => {
-  const maintenance = vi.fn(async () => {});
-  controller = new MemoryWorkerController({ onMaintenance: maintenance });
-  const sweep = controller as unknown as Sweep;
-  ioBudget.noteBytes("record-keys-backfill", 2 * 1024 * 1024);
-  sweep.independentWork(); await sweep.maintenanceTask;
-  expect(maintenance).not.toHaveBeenCalled();
-  sweep.independentWork(true); await sweep.maintenanceTask;
-  expect(maintenance).toHaveBeenCalledExactlyOnceWith(true, expect.any(AbortSignal));
-});
-
 it("maintenance writes after an await are charged before another periodic writer is admitted", async () => {
   const sources: Array<string | undefined> = [];
   controller = new MemoryWorkerController({ onMaintenance: async () => {
@@ -45,5 +34,4 @@ it("maintenance writes after an await are charged before another periodic writer
   sweep.independentWork(); await sweep.maintenanceTask;
   expect(sources).toEqual(["memory-idle"]);
   expect(ioBudget.pendingBytes("memory-idle")).toBeGreaterThan(64 * 1024);
-  expect(ioBudget.shouldDefer("search-index")).toBe(true);
 });

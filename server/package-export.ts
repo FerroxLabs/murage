@@ -2,6 +2,7 @@ import { parseBotPackage, type BotPackageDefinition, type BotPackagePlaybook, ty
 import type { Routine } from "./routines.ts";
 import { inertBot, type BotRecord, type GroupRecord, type InstalledPlaybook } from "./store.ts";
 import { boundEmailAddress, scrubEmailAddress, scrubOptional } from "./email/export-scrub.ts";
+import { redactExportStrings } from "./export-secrets.ts";
 
 export function botExportRole(bot: BotRecord): "individual" | "member" | "leader" | "chief" {
   return bot.chiefOfStaff ? bot.chiefScope === "workspace" ? "chief" : "leader" : bot.individual ? "individual" : "member";
@@ -230,7 +231,8 @@ function buildBotPackageExport(input: BotPackageExportInput, validate = true) {
   let parsed: ParsedBotPackage | undefined;
   if (validate) {
     try {
-      parsed = parseBotPackage({ format: "murage.package", version: 1, package: definition });
+      // 1.0.26 q1026-exportsecrets: what leaves has its secret-shaped values removed.
+      parsed = parseBotPackage({ format: "murage.package", version: 1, package: redactExportStrings(definition) });
     } catch (error) {
       throw new Error(plainExportProblem(error instanceof Error ? error.message : String(error), definition));
     }

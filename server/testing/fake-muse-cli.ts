@@ -13,6 +13,10 @@
 //                          turn completes once approval/decide arrives (the decide is logged)
 //                          change   = a completed write_file tool call, then the turn hangs (the Ask stop must end it)
 //                          question = one userInput/requested; completes on userInput/answer or userInput/cancel
+//                          mcp      = finds the first 'the tool "<tool>" on MCP server "<server>"' in the turn text, starts that
+//                          server from the session's config.mcpServers, calls the tool over MCP stdio and reports the toolCall
+//                          item and the tool's text as the reply ("NO CALLABLE TOOL" when the text names none it mounted)
+//   FAKE_MUSE_MCP_TOOL     mcp mode: the tool to look for (default the first tool the text names)
 //   FAKE_MUSE_SUBJECT      JSON approval subject (default a shell `rm -rf build`)
 //   FAKE_MUSE_CHOICES      JSON choice list (default once, session, policy amendment, deny)
 //   FAKE_MUSE_INTERRUPT    ack (default) | refuse | silent | confirm (ack, then turn/completed cancelled)
@@ -85,6 +89,7 @@ const DEFAULT_MODELS = [
 ];
 let sessionCount = 0;
 let current: { sessionId: string; turnId: string } | undefined;
+const sessionMcp = new Map<string, Record<string, { command: string; args?: string[]; env?: Record<string, string> }>>();
 
 const complete = (terminal: string) => {
   if (!current) return;
@@ -114,7 +119,8 @@ input.on("line", (line) => {
   if (method === "model/list") return setTimeout(() => send({ id, result: { models: env.FAKE_MUSE_MODELS ? JSON.parse(env.FAKE_MUSE_MODELS) : DEFAULT_MODELS, providerId: "meta", profileId: null, source: "providerCatalog" } }), Number(env.FAKE_MUSE_MODEL_DELAY_MS ?? 0));
   if (method === "session/start" && env.FAKE_MUSE_HANG_SESSION_START) return;
   if (method === "session/start") {
-    const answer = () => ok({ session: { sessionId: `s-${++sessionCount}`, modelId: env.FAKE_MUSE_SERVED_MODEL ?? params.modelId ?? "muse-spark-1.3-contributor" }, viewCursor: "v0" });
+    const remember = (sessionId: string) => { sessionMcp.set(sessionId, (params.config as { mcpServers?: never } | undefined)?.mcpServers ?? {}); return sessionId; };
+    const answer = () => ok({ session: { sessionId: remember(`s-${++sessionCount}`), modelId: env.FAKE_MUSE_SERVED_MODEL ?? params.modelId ?? "muse-spark-1.3-contributor" }, viewCursor: "v0" });
     if (env.FAKE_MUSE_SESSION_START_DELAY_MS) setTimeout(answer, Number(env.FAKE_MUSE_SESSION_START_DELAY_MS));
     else answer();
     return;
@@ -143,6 +149,10 @@ input.on("line", (line) => {
   }
   if (method === "approval/decide") { ok(); complete("completed"); return; }
   if (method === "userInput/answer" || method === "userInput/cancel") { ok(); complete("completed"); return; }
+  // The host dies with this request pending: no reply is ever written for it.
+  if (env.FAKE_MUSE_EXIT_BEFORE_REPLY === method) { log({ exitBeforeReply: method }); process.exit(19); }
+  // FAKE_MUSE_FAIL_TURN_START=unauth: the host refuses the turn because no one is signed in.
+  if (method === "turn/start" && env.FAKE_MUSE_FAIL_TURN_START === "unauth") return fail("invalidState", "Not signed in");
   ok();
   if (method !== "turn/start") return;
   const sessionId = String(params.sessionId);
@@ -178,6 +188,35 @@ input.on("line", (line) => {
     ] });
     return;
   }
+  if (mode === "mcp") return callMcp(sessionId, turnId, ((params.input ?? []) as Array<{ text?: string }>).map(part => part.text ?? "").join("\n"));
   notify("item/completed", { sessionId, item: { itemId: "m1", kind: "agentMessage", status: "completed", turnId, text: "hello" } });
   complete("completed");
 });
+
+function callMcp(sessionId: string, turnId: string, text: string): void {
+  const reply = (answer: string) => {
+    notify("item/completed", { sessionId, item: { itemId: "m1", kind: "agentMessage", status: "completed", turnId, text: answer } });
+    complete("completed");
+  };
+  const named = new RegExp(`the tool "(${env.FAKE_MUSE_MCP_TOOL ?? "[a-z_]+"})" on MCP server "([^"]+)"`).exec(text);
+  const server = named ? sessionMcp.get(sessionId)?.[named[2]] : undefined;
+  if (!named || !server) { log({ mcpCall: null }); return reply("NO CALLABLE TOOL"); }
+  const [, tool, name] = named;
+  const child = spawn(server.command, server.args ?? [], { env: { ...process.env, ...server.env }, stdio: ["pipe", "pipe", "inherit"], windowsHide: true });
+  const rpc = (frame: Record<string, unknown>) => child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...frame })}\n`);
+  createInterface({ input: child.stdout }).on("line", (line) => {
+    const answer = JSON.parse(line) as { id?: number; result?: { content?: Array<{ text?: string }> } };
+    if (answer.id === 1) {
+      rpc({ method: "notifications/initialized" });
+      notify("item/started", { sessionId, item: { itemId: "t-mcp", kind: "toolCall", status: "inProgress", turnId, tool: `${name}/${tool}`, args: "{}" } });
+      rpc({ id: 2, method: "tools/call", params: { name: tool, arguments: {} } });
+    } else if (answer.id === 2) {
+      const result = answer.result?.content?.map(part => part.text ?? "").join("") ?? "";
+      log({ mcpCall: { server: name, tool, result } });
+      notify("item/completed", { sessionId, item: { itemId: "t-mcp", kind: "toolCall", status: "completed", turnId, tool: `${name}/${tool}`, args: "{}", visibleOutput: result } });
+      child.stdin.end();
+      reply(result);
+    }
+  });
+  rpc({ id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fake-muse", version: "1.4.14" } } });
+}

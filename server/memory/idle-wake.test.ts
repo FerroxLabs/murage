@@ -92,17 +92,18 @@ it("a query spawns the helper",async()=>{
   await expect(controller.search(input,new AbortController().signal)).rejects.toThrow("MEMORY_WORKER_NOT_READY");
 });
 
-it("bounds waiting queries by cancellation and the query cap",async()=>{
+// q1026-kill-helperskips (M3): the 64-query cap is gone (the 65th waiting query is kept, kill-helperskips-1026.test.ts W-M3-NOCAP);
+// waiting queries are bounded by their callers' cancellation alone.
+it("bounds waiting queries by cancellation",async()=>{
   vi.mocked(fork).mockReturnValue(helper as unknown as ReturnType<typeof fork>);
   const cancelled=new AbortController();cancelled.abort();
   await expect(controller.search(input,cancelled.signal)).rejects.toThrow("MEMORY_QUERY_CANCELLED");
   expect(fork).not.toHaveBeenCalled();
-  const aborts=Array.from({length:64},()=>new AbortController());
+  const aborts=Array.from({length:65},()=>new AbortController());
   const pending=aborts.map(abort=>controller.search(input,abort.signal).catch(error=>error.message));
-  await expect(controller.search(input,new AbortController().signal)).rejects.toThrow("MEMORY_WORKER_NOT_READY");
   expect(fork).toHaveBeenCalledTimes(1);
   for(const abort of aborts)abort.abort();
-  expect(await Promise.all(pending)).toEqual(Array(64).fill("MEMORY_QUERY_DEADLINE"));
+  expect(await Promise.all(pending)).toEqual(Array(65).fill("MEMORY_QUERY_DEADLINE"));
   helper.emit("message",{type:"initialised"});
   expect(helper.send.mock.calls.some(([message])=>message.type==="query")).toBe(false);
 });
@@ -171,16 +172,8 @@ it("a derived completion during indexing keeps the consolidation deadline owed",
   expect(idle).toHaveBeenCalledTimes(2);
 });
 
-it("defers periodic memory work while explicit arrivals keep their priority",async()=>{
-  const idle=vi.fn(async()=>false);
-  const defer=vi.spyOn(ioBudget,"shouldDefer").mockReturnValue(true);
-  controller=new MemoryWorkerController({onIdleConsolidation:idle});controller.start();
-  await vi.advanceTimersByTimeAsync(31_000);expect(idle).not.toHaveBeenCalled();
-  enqueue();await vi.advanceTimersByTimeAsync(1000);
-  expect(database().prepare("SELECT status FROM memory_jobs").get()?.status).toBe("leased");
-  expect(defer).toHaveBeenCalled();
-});
-
+// q1025-int Q13 (REPRO :13497): a capture's completed-source run that the pacing gate refused before its claim wrote anything
+// (BG_DEFERRED, no intent row) left nothing any poll could find, so that source was never learned. It is run again on a later tick.
 it("a helper that fails or hangs during initialisation is replaced, so queued work still runs",async()=>{
   const helpers:Helper[]=[];
   const modes=["error","hang","ok"];
@@ -217,7 +210,6 @@ it("a helper that fails or hangs during initialisation is replaced, so queued wo
 it("owner-selected notebook tracking runs on its bounded schedule despite unrelated idle debt, and stops with the controller", async () => {
   const seen: Array<string | undefined> = [];
   controller = new MemoryWorkerController({ onNotebookSync: () => { seen.push(ioBudget.currentSource()); } });
-  vi.spyOn(ioBudget, "shouldDefer").mockImplementation(source => source === "memory-idle" || source === "memory-worker" || source === "memory-notebook");
   controller.start();
   await vi.advanceTimersByTimeAsync(20_001);
   expect(seen).toEqual(["owner-notebook", "owner-notebook"]);

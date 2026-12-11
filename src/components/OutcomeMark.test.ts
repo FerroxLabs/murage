@@ -96,7 +96,8 @@ describe("in a room (B5m)", () => {
     expect(room).toContain("outcomeSheetActions(outcomes, markOwner(m)!, m, markOwner(m)!.id)");
     expect(room).toContain("<OutcomeRailButtons");
     expect(room).toContain("<MessageOutcome messageId={m.id} />");
-    expect(room).toContain("<ProposedOutcomeCard bot={proposalBot} />");
+    // SE33: the room's proposal card is drawn through RoomProposedOutcome (same member lookup, stays mounted for an answered-elsewhere notice).
+    expect(room).toContain("<RoomProposedOutcome members={members} />");
     expect(room).toContain("<OutcomesProvider value={outcomes}>");
     expect(room).toContain("useRoomOutcomes(group.memberIds, group.threadId");
   });

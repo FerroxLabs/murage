@@ -62,6 +62,9 @@ export interface AttentionDeps {
   notify(open: AttentionOpen): void;
   /** The generation-owned execution wait on one request: watchdog/browser execution and the driver's human wait. */
   wait(threadId: string, generation: string, requestId: string, waiting: boolean): void;
+  /** The owner is asked on this request (T2): only now does the browser run hand its browser back. An open request answered
+   * automatically never fences a sibling browser step still running (q1026-browserbatch); wait(false) ends either. */
+  asked?(threadId: string, generation: string, requestId: string): void;
   /** Owner-visible failure path for an effect that threw (notification, board, store). */
   report?(error: unknown, where: string): void;
 }
@@ -332,6 +335,7 @@ export function cardAttention(deps: AttentionDeps) {
       entry.state = "WAITING";
       try {
         if (!scope.waits.has(ask.requestId)) { scope.waits.add(ask.requestId); deps.wait(scope.threadId, scope.generation, ask.requestId, true); }
+        deps.asked?.(scope.threadId, scope.generation, ask.requestId);
         const target = `${ask.botId}\u0000${ask.threadId}`;
         hold(activityHolds, target, entry.uid); entry.heldActivity = target;
         deps.setActivity(ask.botId, ask.threadId, "waiting-on-you");

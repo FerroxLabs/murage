@@ -18,10 +18,14 @@ import { closeDatabase, database } from "./database.ts";
 import { EmailStore } from "./email/email-store.ts";
 import { sqliteRestoreEffects } from "./email/restore-job-effects.ts";
 import { RestoreJobStore, type RestoreJob } from "./email/restore-job.ts";
+import { initializeFolderTrustActivity } from "./folder-trust-activity.ts";
 import { ensureForgetTable } from "./harness/event-log.ts";
 import { listPromptBlocksForOwner } from "./image-library.ts";
 import { initializeImageOperations } from "./image-operations-schema.ts";
 import { initializeFluxSpaces } from "./flux-memory-spaces.ts";
+import { DENY_RULE_DROPPED_TABLES, DENY_RULE_V13_TABLES } from "./memory/deny-rule-schema.ts";
+import { initializeForgetTables } from "./memory/forgotten-phrases.ts";
+import { initializeNotebookForgetOwed } from "./memory/notebook-forget-owed.ts";
 import { isInboxProjectionObject } from "./inbox.ts";
 import { inspectInstallationDatabase, registeredSnapshotObjects, snapshotInstallationDatabase } from "./installation-database-snapshot.ts";
 import { MESSAGE_SEARCH_DDL } from "./message-tables.ts";
@@ -34,7 +38,6 @@ import { initializePhoneReceipts } from "./phones/receipts.ts";
 import { initializePhones } from "./phones/registry.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 import { stopWalMaintenance } from "./wal-maintenance.ts";
-import { stopSearchIndex } from "./message-search-index.ts";
 
 /** Tables the snapshot registry does not list, each with the reason. A new table belongs in the registry (APP_TABLES in
  *  installation-database-snapshot.ts) unless it is added here with a reason. Names SQLite itself keeps (sqlite_*) are not ours and are filtered
@@ -56,11 +59,14 @@ const OUTSIDE_THE_FIXTURE: Readonly<Record<string, string>> = {
   "channels/delivery-ledger-store.ts": "delivery_ledger, delivery_entry and store_meta live in each channel folder's own delivery-ledger.db (the channel receipt store), which the installation snapshot carries as a SQLite snapshot of that file",
   "channels/delivery-ledger-test-support.ts": "the test helper that writes the same channel receipt store (delivery-ledger.db) as a second connection",
   "connected-app-journal.ts": "connected_app_ops and connected_app_receipts live in their own journal file (defaultJournalFile), opened by SqliteReceiptStore",
-  "highlevel/users-create-identity.ts": "user_create_claims lives in highlevel/user-create-claims.sqlite, opened by the HighLevel runtime",
-  "search-index-worker.ts": "search_state and docs live in search.db, the separate search index rebuilt from the read-only messages.db source",
   "web-document-budget.ts": "reservations lives in the per-user temporary reservations.sqlite byte-budget database, outside the installation",
   "skill-search.ts": "the skills full-text index is built in a temp file and published as its own database, and in :memory: for the schema check",
   "phone-calls/store.ts": "phone_calls and phone_call_settings live in phone-calls.db (PhoneCallsDatabase), snapshotted by snapshotPhoneCalls",
+  "memcore/index.ts": "the core index tables live in the memory core file memcore.db (memcore/door.ts memcoreFile), snapshotted whole by snapshotMemcore",
+  "memcore/note-store.ts": "notes and note_epoch live in the memory core file memcore.db (memcore/door.ts memcoreFile), snapshotted whole by snapshotMemcore",
+  "memcore/door.ts": "late_forget rows live in the memory core file memcore.db (memcore/door.ts memcoreFile), snapshotted whole by snapshotMemcore",
+  "memcore/legacy-v14.ts": "the 1.0.24 bring-over and purge rows live in the memory core file memcore.db (memcore/door.ts memcoreFile), snapshotted whole by snapshotMemcore",
+  "memcore/re-upgrade.ts": "the step-back hand-over rows live in the memory core file memcore.db (memcore/door.ts memcoreFile), snapshotted whole by snapshotMemcore",
   "health/stats-publisher.ts": "the stats snapshot is a one-shot file written by a worker for publication, never the installation database",
   "sentinel/store.ts": "the sentinel store is its own database under the sentinel output root",
   "memory/index.ts": "the memory search index (entries, lexical, vectors) is its own index database, rebuilt from messages.db",
@@ -68,6 +74,11 @@ const OUTSIDE_THE_FIXTURE: Readonly<Record<string, string>> = {
   "memory/postings.ts": "posting tables of the memory search index database",
   "memory/age-index.ts": "lexical_age tables of the memory search index database",
   "memory/revocation-index.bench.mjs": "benchmark script, not product code",
+  "wal-transform.node-test.mjs": "node:test file (not caught by the .test.ts filter); its table t lives in a temp database of the test",
+  "skill-first-seen.ts": "first_seen and meta live in DATA_DIR/skill-first-seen.db, opened by skill-first-seen.ts itself",
+  "memcore/chat-windows.ts": "the chat window tables are made on the memory core file (host.core(), memory/routes.ts: memcoreIfOpen(DATA_DIR).database), not messages.db",
+  "mailbox/reader.ts": "no server path creates mailbox_accounts or mailbox_messages at this tip (saveMailboxAccount, the M2 connect half, is not wired; index.ts only reads); the backup refuses an archive carrying them until the M3 staging omission lands (reader.ts:20), so they enter the registry with that change",
+  "settings-chat/cards.ts": "the M6 card store is not opened by the server at this tip (openCardStore has no caller outside settings-chat/testing); when the server opens it on messages.db, settings_chat_cards enters the registry and leaves this list",
 };
 
 function tablesOf(db: DatabaseSync): string[] {
@@ -129,6 +140,7 @@ function runFeatureCreationPaths(db: DatabaseSync, withEmail: boolean): void {
   listPromptBlocksForOwner(db);        // image-library.ts prepared(): the lazy initializeImageLibrary (image-operations-schema.ts) on first use
   initializeImageOperations(db);       // image-operations-schema.ts, image startup recovery
   initializeFluxSpaces(db);            // flux-memory-spaces.ts, first memory capture or deletion
+  initializeNotebookForgetOwed(db);    // memory/notebook-forget-owed.ts, the first Memory screen Forget (memory/settings.ts) and the boot drain
   ensureForgetTable(db);               // harness/event-log.ts, upgrade path: tables 1.0.2 added to an older file
   ensureUpgradeAppTables(db);          // memory/upgrade-app-tables.ts, upgrade path
   for (const { schema } of LEGACY_UPGRADE_TABLES.values()) db.exec(schema); // upgrade path: a file an early 1.0.2 preview wrote (card_branch, branch_walk, upgrade_root_set_proofs)
@@ -136,6 +148,12 @@ function runFeatureCreationPaths(db: DatabaseSync, withEmail: boolean): void {
   ensureIndexOverrun(db);              // memory/schema.ts, first controller observation of a memory-index stop
   ensureScrubPassTable(db);            // memory/scrub-state.ts, upgrade path
   ensureGH18Operations(db);           // memory/gh18-fresh-start-owner.ts, the first confirmed owner fresh start
+  initializeFolderTrustActivity(db);   // folder-trust-activity.ts, the first folder trust decision a turn records (recordActivity)
+  initializeForgetTables(db);          // memory/forgotten-phrases.ts: forgotten_phrases, forget_owed, the first words forget
+  // bot-create-rollback.ts prepareBotCreateRollback: the table a death between a bot create's commit and its afterCommit leaves, with its row
+  // (an empty one is dropped at open, memory/schema.ts); the text is BOT_CREATE_COMMITS_DDL of installation-database-snapshot.ts
+  db.exec("CREATE TABLE IF NOT EXISTS bot_create_commits(id TEXT PRIMARY KEY NOT NULL)");
+  db.prepare("INSERT INTO bot_create_commits(id) VALUES(?)").run("create-1");
   if (withEmail) new EmailStore(db);   // email/email-store.ts: initializeEmailTables, email_bindings and the rest (email_parks is dropped below so restore makes it)
 }
 
@@ -147,7 +165,6 @@ async function homeThatFinishedARestore(withEmail = true): Promise<string> {
   runFeatureCreationPaths(db, withEmail);
   closeDatabase();
   await stopWalMaintenance();
-  expect(await stopSearchIndex()).toBe(true);
   const live = join(DATA_DIR, "messages.db");
   // A read-only search connection can close last and leave the newest schema in WAL.
   // Fold those frames into the main file before this fixture copies only messages.db.
@@ -177,7 +194,7 @@ async function homeThatFinishedARestore(withEmail = true): Promise<string> {
 
 describe("installation snapshot schema coverage", () => {
   let archives = "";
-  beforeEach(async () => { closeDatabase(); await stopWalMaintenance(); expect(await stopSearchIndex()).toBe(true); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); });
+  beforeEach(async () => { closeDatabase(); await stopWalMaintenance(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); });
   afterEach(() => { closeDatabase(); if (archives) removeTempDirSync(archives); archives = ""; });
 
   it("every table of a home that finished an owner restore is in the snapshot registry or the commented exclusion list", async () => {
@@ -188,7 +205,7 @@ describe("installation snapshot schema coverage", () => {
       expect(tables).toContain("restore_job_marks");
       expect(tables).toContain("gh18_operations");
       // the lazy feature tables are really there, so the enumeration below is not the bare fresh schema
-      for (const name of ["phone_registrations", "phone_revocations", "phone_ask_revocations", "phone_receipts", "image_prompt_blocks", "image_render_prompts", "image_reference_packs", "image_model_probes", "image_operations", "card_branch", "branch_walk", "upgrade_root_set_proofs", "email_bindings", "email_sends", "email_parks"]) expect(tables, name).toContain(name);
+      for (const name of ["phone_registrations", "phone_revocations", "phone_ask_revocations", "phone_receipts", "image_prompt_blocks", "image_render_prompts", "image_reference_packs", "image_model_probes", "image_operations", "card_branch", "branch_walk", "upgrade_root_set_proofs", "email_bindings", "email_sends", "email_parks", "thread_folder_trust_activity", "forgotten_phrases", "forget_owed", "bot_create_commits"]) expect(tables, name).toContain(name);
       expect(uncovered(db)).toEqual([]);
       // the restore check the backup runs over the live source accepts it
       expect(() => inspectInstallationDatabase(db)).not.toThrow();
@@ -237,6 +254,8 @@ describe("installation snapshot schema coverage", () => {
     const legacy = new DatabaseSync(":memory:");
     try {
       legacy.exec(MESSAGE_SEARCH_DDL);
+      // and the intents queue earlier builds kept beside it (1.0.25 removes both from a live install, search-removal.ts; archives still carry it)
+      legacy.exec("CREATE TABLE search_intents(seq INTEGER PRIMARY KEY AUTOINCREMENT, nonce INTEGER NOT NULL, rowid INTEGER, thread_key TEXT)");
       const legacyTables = tablesOf(legacy), known = registeredSnapshotObjects();
       expect(legacyTables).toContain("messages_fts");
       for (const name of legacyTables) expect(known.has(name), `${name} must be registered`).toBe(true);
@@ -250,7 +269,17 @@ describe("installation snapshot schema coverage", () => {
         markerTables = tablesOf(cloudMarker);
         expect(markerTables).toEqual(["restore_pending"]);
       } finally { cloudMarker.close(); }
-      expect(lazyTablesNotProduced(serverSources(), new Set([...tablesOf(db), ...legacyTables, ...markerTables]), OUTSIDE_THE_FIXTURE)).toEqual([]);
+      // memory schema 13 (1.0.22): the two mark tables 13 -> 14 renames and the 14 -> 13 step back writes again, built from the frozen texts
+      // memory/deny-rule-schema.ts holds (schema.ts keeps the same v13 text); a file at schema 13 is the memory schema check's, not this registry's
+      const v13 = new DatabaseSync(":memory:");
+      let v13Tables: string[];
+      try {
+        for (const sql of Object.values(DENY_RULE_V13_TABLES)) v13.exec(sql);
+        v13Tables = tablesOf(v13);
+        expect(v13Tables).toEqual([...DENY_RULE_DROPPED_TABLES].sort());
+        for (const name of v13Tables) expect(tablesOf(db), name).not.toContain(name);
+      } finally { v13.close(); }
+      expect(lazyTablesNotProduced(serverSources(), new Set([...tablesOf(db), ...legacyTables, ...markerTables, ...v13Tables]), OUTSIDE_THE_FIXTURE)).toEqual([]);
     } finally { legacy.close(); db.close(); }
   });
 

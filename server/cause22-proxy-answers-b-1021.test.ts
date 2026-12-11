@@ -5,11 +5,10 @@
 // for the answer side of the hops that had no row of their own (SITES #14, #15, #16, #19, #24c). Each row pushes a real item of
 // 20 MiB or more through the hop's production entry and proves the whole item arrives and the next call is served.
 // Owners: lane cause22-main-fable owns these rows and the hops they drive (drivers/browser-extension-mcp.ts,
-// drivers/headless-browser-proxy.ts, host-computer-broker.ts, drivers/remote-mcp-proxy.ts, mcp-relay.ts); group C (lane cause22-cli)
+// host-computer-broker.ts, drivers/remote-mcp-proxy.ts, mcp-relay.ts); group C (lane cause22-cli)
 // owns the ingress behind the release door; group D (lane cause22-mem) owns memory/upstream-reader.ts and the release budget.
 //   E1  spawned browser extension MCP (runBrowserExtensionMcp), a loopback extension endpoint answering 20 MiB.
-//   H1  spawned headless browser proxy (runHeadlessBrowserProxy), a real engine child answering one 20 MiB line.
-//   H2  the same spawned proxy reading a 20 MiB authority answer from its control route (boundedJson).
+//   H1/H2 (the headless browser proxy) were removed with it in SR23: nothing ever spawned that proxy.
 //   K1  the host computer broker (HostComputerBroker.dispatch, its own engine start), a real driver child answering 20 MiB.
 //   M1/M2  spawned remote MCP proxy (remote-mcp-proxy.ts main), a loopback relay route answering 20 MiB as JSON / as one SSE event.
 //   M3  the same spawned proxy when the relay route forgot the session: the 20 MiB answer to the proxy's own initialize (answerIn).
@@ -72,41 +71,6 @@ describe("cause22-no-transport-caps: a 20 MiB answer passes the remaining group 
       const replies = parse(frames), at = replies.findIndex((reply) => reply.id === 1);
       expect([replies.map((reply) => reply.id).sort(), replies[at]?.error, replies[at]?.result?.isError, at < 0 ? 0 : Buffer.byteLength(frames[at]!) >= ITEM],
         "E1: every call is answered, the 20 MiB answer is not an error and every byte of it reached the engine").toEqual([[0, 1, 2], undefined, undefined, true]);
-    } finally { control.close(); }
-  }, 180_000);
-
-  it("H1 headless browser proxy answer (headless-browser-proxy.ts startHeadlessEngine splitter, clean): a 20 MiB engine line reaches the engine whole and the same engine child serves the next call", async () => {
-    const control = await loopback((req, res) => {
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify(req.method === "DELETE" ? { closed: true } : { held: false, spec: { command: process.execPath, args: ["-e", engineChild], env: {} } }));
-    });
-    try {
-      const script = "const m=await import('./server/drivers/headless-browser-proxy.ts');void m.runHeadlessBrowserProxy();";
-      const snapshot = (id: number) => rpc(id, "tools/call", { name: "agent_browser_snapshot", arguments: {} });
-      const frames = await bound(script, "headlessBrowser", [rpc(0, "initialize"), snapshot(1), snapshot(2)], { MURAGE_CONTROL_URL: control.url });
-      const replies = parse(frames), at = replies.findIndex((reply) => reply.id === 1), next = replies.find((reply) => reply.id === 2);
-      expect([replies.map((reply) => reply.id).sort(), replies[at]?.result?.isError, replies[at]?.result?.content?.[0]?.text?.length, next?.result?.content?.[0]?.text, next?.result?.calls],
-        "H1: every call is answered, the 20 MiB engine answer arrived whole and the same engine child (its second call) answered the next one").toEqual([[0, 1, 2], undefined, ITEM, "small", 2]);
-    } finally { control.close(); }
-  }, 180_000);
-
-  it("H2 headless browser proxy authority answer (headless-browser-proxy.ts createHeadlessAuthorityReader -> boundedJson): a 20 MiB authority answer from the control route is read whole, the engine it names is started, and the next call is served", async () => {
-    let bigSent = 0;
-    const control = await loopback((req, res) => {
-      res.writeHead(200, { "content-type": "application/json" });
-      if (req.method === "DELETE") { res.end(JSON.stringify({ closed: true })); return; }
-      const tail = `","held":false,"spec":${JSON.stringify({ command: process.execPath, args: ["-e", engineChild], env: {} })}}`;
-      // the first authority answer is 20 MiB; the engine's spec comes after the large field, so only a whole read finds it
-      if (bigSent === 0) { res.once("finish", () => { bigSent++; }); pump(res, '{"note":"', ITEM, tail); }
-      else res.end(`{"note":"${tail}`);
-    });
-    try {
-      const script = "const m=await import('./server/drivers/headless-browser-proxy.ts');void m.runHeadlessBrowserProxy();";
-      const snapshot = (id: number) => rpc(id, "tools/call", { name: "agent_browser_snapshot", arguments: {} });
-      const frames = await bound(script, "headlessBrowser", [rpc(0, "initialize"), snapshot(1), snapshot(2)], { MURAGE_CONTROL_URL: control.url });
-      const replies = parse(frames), first = replies.find((reply) => reply.id === 1), next = replies.find((reply) => reply.id === 2);
-      expect([replies.map((reply) => reply.id).sort(), bigSent, first?.result?.isError, first?.result?.calls, next?.result?.content?.[0]?.text, next?.result?.calls],
-        "H2: the 20 MiB authority answer was sent and read whole (the engine it names answered the call) and the same engine answered the next call").toEqual([[0, 1, 2], 1, undefined, 1, "small", 2]);
     } finally { control.close(); }
   }, 180_000);
 

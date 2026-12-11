@@ -13,7 +13,7 @@ describe("a late answer in a routine's conversation", () => {
   it("says the run ended and offers Run again", () => {
     const markup = renderToStaticMarkup(createElement(RoutineRunAgainRow, {
       text: "This run of Log tick ended before you answered, so nothing was run.",
-      onRunAgain: () => {},
+      onRunAgain: async () => {},
     }));
     expect(markup).toContain('role="status"');
     expect(markup).toContain("This run of Log tick ended before you answered, so nothing was run.");

@@ -9,8 +9,6 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database } from "../database.ts";
 import { walMaintenanceReady } from "../wal-maintenance.ts";
-import { stopSearchIndex } from "../message-search-index.ts";
-import { stopRecallViewMaintenance } from "../memory/recall-view.ts";
 import { Store } from "../store.ts";
 import { PublishOperations, expectedFingerprint, publishAnswerAllowed, siteSlug } from "./publish-ops.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
@@ -110,7 +108,6 @@ it("a card nobody answers stays open past a day and sends nothing until the owne
   // the owner's clock after this setup and sees the full unanswered day.
   database();
   await vi.waitFor(() => expect(walMaintenanceReady()).toBe(true));
-  expect(await stopSearchIndex()).toBe(true);
   vi.useFakeTimers();
   try {
     const f = await fixture();
@@ -119,7 +116,6 @@ it("a card nobody answers stays open past a day and sends nothing until the owne
     const message = await f.card();
     // The roster's queued setup has run; keep its unrelated 50 ms upkeep
     // out of the day-long wait without touching the service's expiry timers.
-    stopRecallViewMaintenance();
     await vi.advanceTimersByTimeAsync(15 * 60_000 + 1);
     await vi.advanceTimersByTimeAsync(24 * 60 * 60_000);
     expect(f.store.messageById(f.actor.threadId, message.id)!.card!.answered).toBeUndefined();

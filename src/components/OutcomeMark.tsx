@@ -18,6 +18,12 @@ const oKey = (name: string) => `outcome.${name}` as LocaleKey;
 const markLabel = (kind: OutcomeKind) => t(oKey(`mark.${kind}`));
 const wordOf = (kind: OutcomeKind) => t(oKey(`word.${kind}`));
 const failedText = (error: unknown) => (error instanceof Error && error.message ? error.message : t(oKey("failed")));
+/** A change that met a newer mark (409, re-read by the hook) is said on the reply's own line, which stays when the re-read took the mark away (SE33). */
+const staleOnReply = (error: unknown, outcome: OutcomeView): boolean => {
+  if ((error as { status?: number } | null)?.status !== 409 || !outcome.messageId) return false;
+  setMarkFailure(outcome.messageId, failedText(error));
+  return true;
+};
 
 // A failed mark is shown under the reply it was for, wherever it was pressed
 // (the phone sheet closes at once, the desktop rail is a row of icons), so the
@@ -130,14 +136,14 @@ export function OutcomeStrip({ outcome }: { outcome: OutcomeView }) {
     try {
       await outcomes.details(outcome, { reason: reason.trim(), value: number, currency: number === null ? null : currency.trim().toUpperCase() });
       setOpen(false);
-    } catch (error) { setStatus(failedText(error)); }
+    } catch (error) { if (!staleOnReply(error, outcome)) setStatus(failedText(error)); }
   };
   return (
     <div role="status" className="mt-1 flex max-w-full flex-col gap-1 text-[12.5px] text-ink-secondary" data-testid="outcome-strip">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
         <span>{summary}</span>
         {!open && <button type="button" className={QUIET} onClick={() => setOpen(true)}>{t(oKey("addDetails"))}</button>}
-        <button type="button" className={QUIET} onClick={() => { outcomes.undo(outcome).catch(error => setStatus(failedText(error))); }}>{t(oKey("undo"))}</button>
+        <button type="button" className={QUIET} onClick={() => { outcomes.undo(outcome).catch(error => { if (!staleOnReply(error, outcome)) setStatus(failedText(error)); }); }}>{t(oKey("undo"))}</button>
       </div>
       {open && (
         <form
@@ -168,6 +174,14 @@ export function MessageOutcome({ messageId }: { messageId: string }) {
   </>;
 }
 
+/** The room's question, from the member that asked it. With no question the card stays mounted, so the notice of an answer re-read
+ * away (answered elsewhere, SE33) still shows; a question from a bot no longer in the room is not shown. */
+export function RoomProposedOutcome({ members }: { members: ReadonlyArray<BotLike & { id: string }> }) {
+  const proposal = useOutcomes()?.proposal;
+  const bot = members.find(member => member.id === proposal?.botId);
+  return proposal && !bot ? null : <ProposedOutcomeCard bot={bot ?? {}} />;
+}
+
 /** "Looks like this closed. Won?" The bot may only ask; the tap is the answer. */
 export function ProposedOutcomeCard({ bot }: { bot: BotLike }) {
   const outcomes = useOutcomes();
@@ -177,7 +191,8 @@ export function ProposedOutcomeCard({ bot }: { bot: BotLike }) {
   const proposal = outcomes?.proposal;
   if (!outcomes) return null;
   if (answered && !proposal) return <div className="flex justify-start"><OutcomeStrip outcome={outcomes.marks.get(answered.messageId ?? "") ?? answered} /></div>;
-  if (!proposal) return null;
+  // The question answered elsewhere and re-read away (SE33): its notice stays where the question was.
+  if (!proposal) return status ? <div role="alert" className="text-[12.5px] text-danger">{status}</div> : null;
   const [first, second] = outcomeChoices(bot);
   const sales = isSalesBot(bot);
   const answer = async (choice: OutcomeKind | "not-yet") => {

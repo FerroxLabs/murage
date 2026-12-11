@@ -18,7 +18,6 @@ export const FLUX_ADMISSION: Readonly<Record<string, FluxAdmissionEntry>> = {
   "flux-memory-capture.ts": { kind: "none", why: "explicit memory capture and space provisioning after a completed turn; no model request" },
   "flux-memory-forget.ts": { kind: "none", why: "durable memory erasure and status polling; no model request" },
   "drivers/boxagent.ts": { kind: "none", why: "Box agent API calls use the box provider; shared transport markers do not add a Flux model call" },
-  "drivers/headless-target-guard.ts": { kind: "none", why: "browser CDP validation only; shared markers register decoded browser messages" },
   "drivers/headless-text-only.ts": { kind: "child", why: "headless CLI side calls run after the caller's admission fence; the child sends the model request" },
   "drivers/local-inject.ts": { kind: "none", why: "local catalog probes validate local server URLs; no remote Flux model request" },
   "drivers/pi.ts": { kind: "child", why: "engine child sends model requests inside the admitted turn; in-process catalog probes validate local server URLs" },

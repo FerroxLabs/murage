@@ -17,7 +17,7 @@ const mutants = [
   ['M7-orphan-skip', 'R6 RED', "if (row && !isTerminalRoomRequestState(row.state)) continue;", "if (!row || !isTerminalRoomRequestState(row.state)) continue;"],
   ['M9-cursor-stuck', 'R9 RED', 'sharedRetireCursor = listed.next;', 'sharedRetireCursor = undefined;'],
   ['M10-broad-filter', 'R10 RED', "namespace: 'shared-peer', after: sharedRetireCursor", "namespace: undefined, after: sharedRetireCursor"],
-  ['M11-sweep-blocks', 'R11 RED', '  resumeAllProjectCloses(); deliverOwedSharedResults(); roomDispatcher.tick();', '  await retireDecisionSharedSources();\n  resumeAllProjectCloses(); deliverOwedSharedResults(); roomDispatcher.tick();'],
+  ['M11-sweep-blocks', 'R11 RED', '  resumeAllProjectCloses(); deliverOwedSharedResults(); requeueStrandedRoomRequests(); roomDispatcher.tick();', '  await retireDecisionSharedSources();\n  resumeAllProjectCloses(); deliverOwedSharedResults(); requeueStrandedRoomRequests(); roomDispatcher.tick();'],
   ['M12-no-save-wait', 'R14 guard', '  await Promise.allSettled(requests.map(request => awaitSharedChainSaves(request)));', '  /* omitted chain save barrier */'],
   ['M13-completion-skip', 'completion guard', 'void retireForCompletion([result.request, ...(result.cancelled ?? [])])', 'void Promise.resolve([result.request, ...(result.cancelled ?? [])])'],
   ['M12-cancelled-save-dropped', 'history gate: cancellation', 'requests.map(request => awaitSharedChainSaves(request))', 'requests.slice(0, 1).map(request => awaitSharedChainSaves(request))'],

@@ -84,7 +84,7 @@ describe("section 4: the open-time hard read for an unreadable card", () => {
     expect(withoutDoubts(() => alwaysAskUnreadableReason(PETRA, CWD))).toBe("opaque: a script file the reader does not see");
     expect(alwaysAskUnreadableReason(PETRA, CWD)).toMatch(/^opaque: (?:Doubt\(value-path\)|a script file the reader does not see)$/);
     expect(unreadableHardRead(PETRA)).toBeNull();
-    expect(verdict("Full access", PETRA).approve).toBeFalsy();
+    expect(verdict("Full access", PETRA).approve).toBeTruthy(); // OVERREACH #6: the owner's own Full access turn runs it too
     expect(verdict("No limits", PETRA).approve).toBeTruthy(); // NOLIM 1.0.19: the owner's No limits turn runs it
   });
   it.each([

@@ -5,23 +5,28 @@ import { useState } from "react";
 import type { ProjectInboxRow, InboxLink } from "../../shared/inbox";
 import { api, type OptionCardData } from "@/state/store";
 import { InboxRequestAnswer, inlineAnswerKind } from "./InboxRequest";
+// A write that met a newer version (the row is gone, or the server answers 409 "changed") hands its line to the Inbox, which reloads
+// the rows and shows the line only once that read has landed (SWEEP-1210 SE28).
+const STALE=Symbol("stale");
+const isStale=(cause:unknown)=>(cause as {[STALE]?:boolean})?.[STALE]===true||(cause as {status?:number;body?:{error?:unknown}})?.status===409&&(cause as {body?:{error?:unknown}}).body?.error==="changed";
+const stale=()=>Object.assign(new Error(),{[STALE]:true});
 const button="min-h-11 rounded-lg border border-hairline px-3 py-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50";
-export default function ProjectInboxRows({rows,onSettled,onOpen}:{rows:ProjectInboxRow[];onSettled:()=>void;onOpen:(link:InboxLink)=>void}) {
+export default function ProjectInboxRows({rows,onSettled,onStale,onOpen}:{rows:ProjectInboxRow[];onSettled:()=>void;onStale:(line:string)=>void;onOpen:(link:InboxLink)=>void}) {
   const [busy,setBusy]=useState<string|null>(null);const [error,setError]=useState<string|null>(null);const [confirm,setConfirm]=useState<string|null>(null);
   async function cardAction(groupId:string,cardId:string,action:"retry"|"done"|"cancel") {
     if(busy)return;setBusy(cardId);setError(null);
     try {
       const board=await api(`/api/groups/${groupId}/board`) as {cards:Array<{id:string;revision:number}>};
-      const card=board.cards.find(card=>card.id===cardId);if(!card)throw new Error(t("projects.inbox.stepChanged"));
+      const card=board.cards.find(card=>card.id===cardId);if(!card)throw stale();
       await api(`/api/groups/${groupId}/board/cards/${cardId}`,{method:"PATCH",body:JSON.stringify({expectedRevision:card.revision,action,...(action==="done"?{confirm:true}:{})})});setConfirm(null);onSettled();
-    }catch(cause){setError(cause instanceof Error?cause.message:t("projects.inbox.stepFailed"));}finally{setBusy(null);}
+    }catch(cause){if(isStale(cause)){setConfirm(null);onStale(t("projects.inbox.stepChanged"));}else setError(cause instanceof Error?cause.message:t("projects.inbox.stepFailed"));}finally{setBusy(null);}
   }
   async function goalAction(row:ProjectInboxRow,goalId:string,action:string) {
     if(busy)return;setBusy(goalId);setError(null);
     try{const read=await api(`/api/groups/${row.groupId}/project`) as {goal:{id:string;revision:number}};
-      if(read.goal?.id!==goalId)throw new Error(t("projects.common.goalChanged"));
+      if(read.goal?.id!==goalId)throw stale();
       await api(`/api/groups/${row.groupId}/project/goals/${goalId}`,{method:"PATCH",body:JSON.stringify({expectedRevision:read.goal.revision,action,note:"Please revise this."})});onSettled();
-    }catch(cause){setError(cause instanceof Error?cause.message:t("projects.inbox.answerFailed"));}finally{setBusy(null);}
+    }catch(cause){if(isStale(cause)){onStale(t("projects.common.goalChanged"));}else setError(cause instanceof Error?cause.message:t("projects.inbox.answerFailed"));}finally{setBusy(null);}
   }
   return <section aria-label={t("projects.inbox.aria")} className="space-y-3">
     {error&&<p role="alert">{error}</p>}

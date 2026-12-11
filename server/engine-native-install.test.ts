@@ -415,3 +415,54 @@ describe("archives", () => {
     }
   });
 });
+
+// SWEEP-1210 SE23: every install failure read "check your connection". Each
+// cause the install can name gets its own sentence through EngineManager.install,
+// the call behind POST /api/engine-management/:id; only the rest keep the
+// connection line. One row per install site and cause.
+describe("install failures name their cause (SE23)", () => {
+  const errno = (code: string) => async () => { throw Object.assign(new Error(`${code}: /private/path`), { code }); };
+  const otherBuild = Buffer.from(JSON.stringify({ version: "2.1.316", platforms: { "linux-s390x": { checksum: "0".repeat(64), size: 5 } } }));
+  const claudeRows: Array<[string, Parameters<typeof claudeFixture>[0], string]> = [
+    ["disk full", { run: errno("ENOSPC") }, "Claude Code could not be installed because this computer's disk is full. Free up some space, then try again."],
+    ["write refused", { run: errno("EPERM") }, "Claude Code could not be installed because Murage was not allowed to write or run its files. If security software blocked the download, allow Murage there, then try again."],
+    ["checksum", { checksum: "0".repeat(64) }, "Claude Code could not be installed because the download did not match its published checksum, so Murage did not run it. Security software or a network proxy can change downloads: try again, and if this keeps happening, check that software."],
+    ["wrong size", { size: 5 }, "Claude Code could not be installed because the download did not match its published checksum, so Murage did not run it. Security software or a network proxy can change downloads: try again, and if this keeps happening, check that software."],
+    ["no build for this computer", {}, "Claude Code has no release for this computer, so Murage can't install it here. Use the engine's own setup guide instead."],
+    ["anything else", { run: async () => { throw new Error("socket hang up"); } }, "Claude Code could not be installed. Check your connection and try again."],
+  ];
+  it.each(claudeRows)("Claude Code: %s", async (name, options, expected) => {
+    const root = await scratch(), f = claudeFixture(options);
+    if (name === "no build for this computer") {
+      const real = f.fetchStub.getMockImplementation()!;
+      f.fetchStub.mockImplementation(async (input, init) => String(input).endsWith("/manifest.json") ? new Response(otherBuild) : real(input, init));
+    }
+    const failure = await f.make(root).install("claude").catch((error: Error) => error) as Error;
+    expect(failure.message).toBe(expected);
+    expect(failure.message).not.toContain("/private/path");
+  });
+  // SE23, Codex release listing: only a release with no asset for this computer reads "no release for this computer" (a
+  // connection line on 4f7ef3666e).
+  it("Codex: no asset for this computer says no release", async () => {
+    const missing = codexFixture();
+    missing.fetchStub.mockImplementation(async (input) => String(input) === TAG
+      ? new Response(JSON.stringify({ tag_name: "rust-v1.2.0", draft: false, prerelease: false, assets: [] }))
+      : new Response(JSON.stringify({ version: "1.2.0" })));
+    const absent = await missing.make(await scratch()).install("codex").catch((error: Error) => error) as Error;
+    expect(absent.message).toBe("Codex has no release for this computer, so Murage can't install it here. Your previous engine is unchanged. Use the engine's own setup guide instead.");
+  });
+  // Regression guard, not a ledger witness: 4f7ef3666e already gave this case the verification line; the lane's own 71eabd74d6
+  // read a malformed asset row (a digest that is not sha256) as no build too (Fable 71eabd74d6 Medium). Pre-fix sha: 71eabd74d6.
+  it("Codex: a malformed release row is not read as no build", async () => {
+    const root = await scratch(), f = codexFixture({ digest: "sha256:not-a-digest" });
+    const failure = await f.make(root).install("codex").catch((error: Error) => error) as Error;
+    expect(failure.message).toBe("Engine installation could not be verified or activated. Your previous engine is unchanged. Finish running tasks, check your connection, then retry.");
+    // Refused at the listing itself: no download was asked for, so no other failure can stand in for this one.
+    expect(f.calls.map(call => call.url)).not.toContain(f.url);
+  });
+  it("Codex: a checksum failure says so and that the previous engine stays", async () => {
+    const root = await scratch(), f = codexFixture({ digest: `sha256:${"0".repeat(64)}` });
+    const failure = await f.make(root).install("codex").catch((error: Error) => error) as Error;
+    expect(failure.message).toBe("Codex could not be installed because the download did not match its published checksum, so Murage did not run it. Your previous engine is unchanged. Security software or a network proxy can change downloads: try again, and if this keeps happening, check that software.");
+  });
+});

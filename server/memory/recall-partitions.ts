@@ -1,7 +1,7 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Producer owner: store-patchbot (execution roster). Consumer owner: recall-scope-c (cooperative partition construction).
-import type { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from "node:sqlite";
 import { executionStore, isHomePartition, partitionScopeKey, type Partition } from '../execution-audience.ts';
 import { isIndividualAssistant, isWorkspaceChief, sectionKey, type BotRecord, type GroupRecord, type TaskRecord } from '../store.ts';
 import { ensureScope } from './policy.ts';

@@ -1,0 +1,98 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "q1026errors6-copyrev",
+    "account": "claude opus 5.5 subagent, independent read-only copy review of the 1.0.26 q1026-fix-errors6 channel reply place names in 8 languages (not its author)"
+  },
+  "author": "q1026-fix-errors6",
+  "date": "2026-12-10",
+  "base": "4f7ef3666e",
+  "scope": "q1026-fix-errors6 SE32: channel replies name the real Settings pages (Messaging apps, the Settings root, Memory) in 8 languages",
+  "strings": {
+    "en:channelReply.pairingExpired": {
+      "text": "This pairing code expired. In Murage, open Settings → Messaging apps → Telegram and create a new pairing code. No messages have been sent to your bot.",
+      "en": "This pairing code expired. In Murage, open Settings → Messaging apps → Telegram and create a new pairing code. No messages have been sent to your bot.",
+      "verdict": "pass",
+      "note": "Names Settings → Messaging apps → Telegram exactly as en settings.title/settings.page.channels and the card show them, gives a clear next step, and has no blame."
+    },
+    "de:channelReply.pairingExpired": {
+      "text": "Dieser Kopplungscode ist abgelaufen. Öffne in Murage Einstellungen → Messaging-Apps → Telegram und erstelle einen neuen Kopplungscode. Es wurden keine Nachrichten an deinen Bot gesendet.",
+      "en": "This pairing code expired. In Murage, open Settings → Messaging apps → Telegram and create a new pairing code. No messages have been sent to your bot.",
+      "verdict": "pass",
+      "note": "Einstellungen → Messaging-Apps → Telegram matches the de labels, uses du (Öffne, deinen), is grammatical, and means the same as the English."
+    },
+    "es:channelReply.paired": {
+      "text": "{channel} está emparejado con Murage. Antes de chatear, vincula esta cuenta del canal en Murage, en Ajustes → Memoria. Después, vuelve a enviar tu mensaje.",
+      "en": "{channel} is paired with Murage. Before chatting, link this channel account in Murage Settings → Memory. Then send your message again.",
+      "verdict": "pass",
+      "note": "Ajustes → Memoria matches the es labels, uses tú (vincula, tu), is grammatical, and keeps the English meaning."
+    },
+    "es:channelReply.pairingExpired": {
+      "text": "Este código de emparejamiento ha caducado. En Murage, abre Ajustes → Aplicaciones de mensajería → Telegram y crea un nuevo código de emparejamiento. No se ha enviado ningún mensaje a tu bot.",
+      "en": "This pairing code expired. In Murage, open Settings → Messaging apps → Telegram and create a new pairing code. No messages have been sent to your bot.",
+      "verdict": "pass",
+      "note": "Ajustes → Aplicaciones de mensajería → Telegram matches the es labels, uses tú, is grammatical, and means the same as the English."
+    },
+    "es:channelReply.voiceUnconfigured": {
+      "text": "Las notas de voz requieren activar la transcripción en Murage. Actívala en Ajustes o envía esto como texto.",
+      "en": "Voice notes need transcription turned on in Murage. Turn it on in Settings, or send this as text.",
+      "verdict": "pass",
+      "note": "Ajustes matches the es settings.title, uses tú (Actívala, envía), is grammatical, and gives the same two next steps as the English."
+    },
+    "fr:channelReply.paired": {
+      "text": "{channel} est appairé avec Murage. Avant de discuter, associe ce compte de canal dans Murage, Réglages → Mémoire. Renvoie ensuite ton message.",
+      "en": "{channel} is paired with Murage. Before chatting, link this channel account in Murage Settings → Memory. Then send your message again.",
+      "verdict": "pass",
+      "note": "Réglages → Mémoire matches the fr labels, uses tu (associe, Renvoie ton), and is grammatical with the same meaning as the English."
+    },
+    "fr:channelReply.pairingExpired": {
+      "text": "Ce code d'appairage a expiré. Dans Murage, ouvre Réglages → Applications de messagerie → Telegram et crée un nouveau code d'appairage. Aucun message n'a été envoyé à ton bot.",
+      "en": "This pairing code expired. In Murage, open Settings → Messaging apps → Telegram and create a new pairing code. No messages have been sent to your bot.",
+      "verdict": "pass",
+      "note": "Réglages → Applications de messagerie → Telegram matches the fr labels, uses tu (ouvre, crée, ton), is grammatical, and means the same as the English."
+    },
+    "fr:channelReply.voiceUnconfigured": {
+      "text": "Les messages vocaux nécessitent d'activer la transcription dans Murage. Active-la dans les Réglages ou envoie ce message sous forme de texte.",
+      "en": "Voice notes need transcription turned on in Murage. Turn it on in Settings, or send this as text.",
+      "verdict": "pass",
+      "note": "Réglages matches the fr settings.title (taking the natural article 'les'), uses tu, is grammatical, and keeps both next steps."
+    },
+    "hi:channelReply.pairingExpired": {
+      "text": "इस पेयरिंग कोड की समय-सीमा समाप्त हो गई है। Murage में सेटिंग → मैसेजिंग ऐप → Telegram खोलें और नया पेयरिंग कोड बनाएँ। आपके बॉट को कोई संदेश नहीं भेजा गया है।",
+      "en": "This pairing code expired. In Murage, open Settings → Messaging apps → Telegram and create a new pairing code. No messages have been sent to your bot.",
+      "verdict": "pass",
+      "note": "सेटिंग → मैसेजिंग ऐप → Telegram matches the hi labels exactly, is grammatical, and means the same as the English."
+    },
+    "ja:channelReply.paired": {
+      "text": "{channel} は Murage とペアリングされました。チャットを始める前に、Murage の［設定］→［メモリ］でこのチャンネルアカウントをリンクしてください。その後、メッセージをもう一度送信してください。",
+      "en": "{channel} is paired with Murage. Before chatting, link this channel account in Murage Settings → Memory. Then send your message again.",
+      "verdict": "pass",
+      "note": "［設定］→［メモリ］ matches the ja labels (メモリ, not メモリー), is grammatical polite Japanese, and keeps the English meaning."
+    },
+    "ja:channelReply.pairingExpired": {
+      "text": "このペアリングコードは有効期限が切れています。Murage で［設定］→［メッセージアプリ］→［Telegram］を開き、新しいペアリングコードを作成してください。ボットにはメッセージは送信されていません。",
+      "en": "This pairing code expired. In Murage, open Settings → Messaging apps → Telegram and create a new pairing code. No messages have been sent to your bot.",
+      "verdict": "pass",
+      "note": "［設定］→［メッセージアプリ］→［Telegram］ matches the ja labels and card, is grammatical, and means the same as the English."
+    },
+    "pt-br:channelReply.pairingExpired": {
+      "text": "Este código de pareamento expirou. No Murage, abra Configurações → Apps de mensagens → Telegram e crie um novo código de pareamento. Nenhuma mensagem foi enviada ao seu bot.",
+      "en": "This pairing code expired. In Murage, open Settings → Messaging apps → Telegram and create a new pairing code. No messages have been sent to your bot.",
+      "verdict": "pass",
+      "note": "Configurações → Apps de mensagens → Telegram matches the pt-br labels exactly, is grammatical, and means the same as the English."
+    },
+    "zh:channelReply.pairingExpired": {
+      "text": "此配对码已过期。请在 Murage 中打开“设置 → 消息应用 → Telegram”，创建新的配对码。尚未向你的机器人发送任何消息。",
+      "en": "This pairing code expired. In Murage, open Settings → Messaging apps → Telegram and create a new pairing code. No messages have been sent to your bot.",
+      "verdict": "pass",
+      "note": "设置 → 消息应用 → Telegram matches the zh labels exactly, is grammatical, and means the same as the English."
+    }
+  },
+  "files": {
+    "reviewers.json": {
+      "text": "{\n  \"version\": 1,\n  \"reviewers\": [\n    {\n      \"kind\": \"agent\",\n      \"name\": \"sol\",\n      \"account\": \"gpt-6.1-sol read-only, codex acct2 and acct6\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"claude-copyrev\",\n      \"account\": \"claude sonnet 5.5, copy-review seat for MurageMain\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"muragemain-copyrev\",\n      \"account\": \"claude opus 5.5, MurageMain copy review\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"sol-sc-issues-r3\",\n      \"account\": \"sc-issues-r3 independent review of inherited sc-issues copy\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"sol-copyrev-m5-followup\",\n      \"account\": \"Independent Sol review session for the copyrev-m5 replacement titles\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"g9-ux-fable\",\n      \"account\": \"Fable copy seat g9-ux-fable, read-only G9 Settings copy review\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"ctxstop-lease-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.20 A-2 refusal line\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"polish-1021-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.21 Settings polish strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"held1022-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 held rows 21 (Fuigo Trust) and 29 (Sentinel Health)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"held1022b2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 N5 command send notices\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"int1022n2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 integrator merge of the reviewers list (wave233)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"settingstruth-1022-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 row 22 settings-truth strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"settingstruth1022r2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 row 22 settings-truth r2 merge of the reviewers list\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"mcpconnect-1022-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 MCP Connect strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"botpages-copyrev\",\n      \"account\": \"claude subagent, independent read-only copy review of the bot pages Archive or delete strings (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"recallperf-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 recallperf Memory page capacity line\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"rel1023-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 integrator merge of the reviewers list and the phone removal outcome strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cr1023-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 CHROME-RESUME-FROM-APP strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"int1023n2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 integrator merge of dev/1022 into dev/1023 (union of the reviewers list)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"grantux1023-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 T6 grant fold lines\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"int1023n5-copyrev\",\n      \"account\": \"claude sonnet 5.5, integrator seat int-1023-n5: mechanical union of the dev/1023 and dev/1022 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cifix1024-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.24 cifix strings (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"memforget2-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1025-memforget2 paused Settings line (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"starask-1025-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1025-starask star ask strings in 8 languages (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025-remotedm-copyrev\",\n      \"account\": \"claude opus 5.5, independent copy review subagent for q1025-remotedm r4 (did not write the strings)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"delsimple1025-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 delsimple Health deletion strings (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"delsimple1025-union\",\n      \"account\": \"claude opus 5.5, builder seat q1024-delsimple-r8: mechanical union of the q1025-int and delsimple reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025gh17-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 q1025-gh17 route strings (did not write them, except that the shipped fr noApiKey text is its own correction, which it then re-reviewed)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"smallux1026-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1026-smallux OwnWriteCard effect sentence (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025-lateseal-copyrev\",\n      \"account\": \"claude opus 5.5 subagents, independent read-only copy review of the 1.0.25 q1025-lateseal sendNotice.savedForRestart strings in 8 languages (not their author; the shipped ja text is the first reviewer's correction, checked by a second independent reviewer)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025cloudcopy-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 q1025-cloudcopy Cloud home disk line in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025relprep-union\",\n      \"account\": \"builder seat q1025-relprep-r81: mechanical union of the v6b (q1025-lateseal) and q1025-cloudcopy reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025starmodal-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 q1025-starmodal Settings star note in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026basemerge-union\",\n      \"account\": \"builder seat q1026-basemerge: mechanical union of the dev/1026 (q1026-smallux) and v1.0.25 F5 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026errors6-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.26 q1026-fix-errors6 channel reply place names in 8 languages (not its author)\"\n    }\n  ]\n}\n",
+      "verdict": "pass"
+    }
+  }
+}

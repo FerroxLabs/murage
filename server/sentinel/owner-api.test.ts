@@ -164,6 +164,22 @@ describe("reading the committed issues", () => {
     store.close();
   });
 
+  it("W8 (ALLCLEAR-V3 P3): the summary's view.storeRevision is the issues storeRevision after a publish, and differs after a commit without one", () => {
+    const { location, store } = seeded(2);
+    publishView(location.outputRoot, viewFromStore(store, T0, "running", "complete", T0, T0));
+    const revisions = () => ({
+      view: (read("/api/sentinel/summary", "", owner(location))!.body as { view: { storeRevision: number } }).view.storeRevision,
+      issues: (read("/api/sentinel/issues", "state=open", owner(location))!.body as { storeRevision: number }).storeRevision,
+    });
+    const first = revisions();
+    expect(first.view).toBeGreaterThan(0);
+    expect(first.view).toBe(first.issues);
+    store.commit({ issues: [issueRecord(99)] });
+    const moved = revisions();
+    expect(moved.issues).toBeGreaterThan(moved.view);
+    store.close();
+  });
+
   it("a store of another installation is unavailable, never read", () => {
     const { fx, store } = seeded(2);
     const foreign = { installationId: "f".repeat(32), outputRoot: fx.descriptor.outputRoot };
@@ -219,6 +235,24 @@ describe("locating the scanner output root", () => {
       expect(handleSentinelRead("GET", "/api/sentinel/issues", new URLSearchParams({ state }), context)).toEqual({ status: 503, body: { ok: false, reason: "unavailable" } });
     });
   }
+
+  // SH07 (releases#14): the Health route's real answer for checker files that are not this installation's, read with the real locate, is
+  // told with the sentence the page leads with (shared healthStateLine, HealthPageBody's status line): what could not be read and a
+  // step that works on every platform, never the old "could not be read just now" dead end.
+  posixOnly("SH07 a foreign checker descriptor on the real Health route is told with what failed and what to do", () => {
+    const fx = install();
+    expect(writeDescriptor(fx.descriptor).ok).toBe(true);
+    const path = join(fx.outputRoot, DESCRIPTOR_FILE);
+    writeFileSync(path, JSON.stringify({ ...fx.descriptor, installationId: "f".repeat(32) }), { mode: 0o600 });
+    const context = { owner: true, locate: () => locateSentinel(fx.dataDir, { env: fx.env, home: fx.base }) };
+    const located = context.locate();
+    expect(located.ok).toBe(false);
+    const summary = handleSentinelRead("GET", "/api/sentinel/summary", new URLSearchParams(), context)!;
+    expect(summary.body).toMatchObject({ status: "unavailable", view: null });
+    expect(handleSentinelRead("GET", "/api/sentinel/issues", new URLSearchParams({ state: "open" }), context)?.status).toBe(503);
+    const status = (summary.body as { status: "unavailable" }).status;
+    expect(healthStateLine(status, null, Date.now()).sentence).toBe("Murage could not read its health checks. Your bots keep working. Close Health and open it again to try once more.");
+  });
 
   posixOnly("a moved installation is a new namespace, and a missing data dir is refused", () => {
     const fx = install();

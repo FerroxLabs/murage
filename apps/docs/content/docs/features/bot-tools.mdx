@@ -26,7 +26,7 @@ get_bot reads a bot's profile and role. update_bot changes the name, role, instr
 
 ## Allowing and asking
 
-allow_for_task records something you just told a bot it may do for the rest of the task, such as delete in a folder you named, message a person you named, or pay a payee you named. request_browser_connection asks if the bot may use your signed-in browser. request_credential asks you for a login or key it needs. add_mcp_server saves a connected tool server you asked for, switched off: you turn it on with one click and enter any key on a card of its own, which the bot never sees.
+allow_for_task records something you just told a bot it may do for the rest of the task, such as delete in a folder you named, message a person you named, or pay a payee you named. request_credential asks you for a login or key it needs. add_mcp_server saves a connected tool server you asked for, switched off: you turn it on with one click and enter any key on a card of its own, which the bot never sees. When you ask in a new message, list_teammate_cards lists the approval cards your teammates have waiting, and propose_card_triage posts one suggestion that groups them for your review. The bot never approves anything: you answer every card yourself.
 
 ## Asking you
 
@@ -36,9 +36,13 @@ ask_user puts one to four questions on a card in the conversation, with options 
 
 list_routines lists a bot's routines. propose_routine suggests a new routine for you to confirm. propose_routine_action suggests changing, pausing, resuming, running now or deleting one. A routine never starts until you confirm it.
 
+## Library
+
+search_library searches the bot and team templates in the Murage Library. propose_library_add suggests adding one of them on a card in the conversation, with Add and Not now. Nothing is added until you press Add, except under No limits, where an official, signed Murage template with no Skill Guard warnings is added without a card.
+
 ## Skills
 
-skills_list lists the skills a bot has. skill_manage creates or updates a skill that the bot learned, where skill authoring is on. Skills a bot makes are checked before use.
+skills_list lists the skills a bot has. skill_switch turns one of a bot's skills on or off, or deletes it from that bot. skill_manage creates or updates a skill that the bot learned, where skill authoring is on. Skills a bot makes are checked before use.
 
 ## Files, images and voice
 

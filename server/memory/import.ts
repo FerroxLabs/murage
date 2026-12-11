@@ -10,6 +10,7 @@ import { ownedPath, rootFor, WorkspaceTreeError } from "../data-roots.ts";
 import { transaction, database, isDatabaseBusy } from "../database.ts";
 import { requireMemoryOwner } from "./authority.ts";
 import { ensureScope, type MemoryRoster } from "./policy.ts";
+import { memcoreOn } from "../memcore/door.ts";
 import { chunksFor } from "./chunks.ts";
 import { redactSecretsInText } from "../redact.ts";
 import { isMemoryTopicName, MEMORY_SEED } from "../workspace.ts";
@@ -17,6 +18,7 @@ import { scopeRow } from "./scope-id.ts";
 import { revokeAllDisclosures, revokeRecordDisclosures } from "./revocation.ts";
 import { inheritEdge } from "./revoke-commit.ts";
 import { insertMemoryRecord, safeMemoryRecordText } from "./record-write.ts";
+import { forgottenLineKey, forgottenLineKeys } from "./line-keys.ts";
 
 export type ImportSelection = {kind:"bot";botId:string;topic?:string}|{kind:"section";section:string}|{kind:"partition";botId:string;partition:Partition;topic?:string};
 // `hash` is over the text as stored (redacted and masked), so the hash kept beside a masked payload says nothing about the digits it
@@ -28,6 +30,14 @@ const previews=new Map<string,Preview>();
 export function resetMemoryImportPreviews():void{previews.clear();}
 let checkedDatabase:ReturnType<typeof database>|undefined;
 const hash=(text:string)=>createHash("sha256").update(text).digest("hex");
+
+export { forgottenLineKeys };
+/** `text` without its keyed lines: the keys given, or every owner-forgotten line key (any scope). */
+export function withoutForgottenLines(db:ReturnType<typeof database>,text:string,given?:ReadonlySet<string>):string{
+  const keys=given??new Set(db.prepare("SELECT content_hash AS h FROM memory_tombstones WHERE target_type='import' AND content_hash>='line:' AND content_hash<'line;'").all().map(row=>String(row.h)));
+  if(!keys.size)return text;
+  return text.split("\n").filter(line=>{const key=forgottenLineKey(line);return !key||!keys.has(key);}).join("\n");
+}
 
 /** The part of an import path that survives a move of the data dir ("workspaces/bot/MEMORY.md", "section-contexts.json#Team"). */
 function relativeImportPath(path:string):string{
@@ -203,7 +213,9 @@ function commitImportItems(items:ImportItem[], track=false, retryLater=false){
           if(!retryLater)throw new Error("MEMORY_IMPORT_INDEX_BUILDING");
           deferred++;continue;
         }
-        if(db.prepare(`SELECT 1 FROM memory_records r WHERE r.id IN (${evidenceSourceQuery}) AND ${CONFLICT_OF_RECORD} LIMIT 1`).get(id))throw new Error("MEMORY_IMPORT_REVIEW_CONFLICT");
+        // a chunk version an owner record Forget ended as a copy of its line (forget.ts, a per-version forgotten-copy tombstone) is not an
+        // owner edit to review: the changed notebook imports again, without the line (MAIN-RULING :17995 (2))
+        if(db.prepare(`SELECT 1 FROM memory_records r WHERE r.id IN (${evidenceSourceQuery}) AND ${CONFLICT_OF_RECORD} AND NOT EXISTS (SELECT 1 FROM memory_tombstones t WHERE t.target_type='record' AND t.target_id=r.id AND t.revision=r.version AND t.reason='forgotten-copy') LIMIT 1`).get(id))throw new Error("MEMORY_IMPORT_REVIEW_CONFLICT");
       }
       if(track){
         // Written only when the link is new or something about it changed: a rescan of
@@ -224,7 +236,9 @@ function commitImportItems(items:ImportItem[], track=false, retryLater=false){
       // Before this, one appended line superseded and rewrote EVERY chunk as a new version (a change-journal row and a projection receipt
       // each, re-projected into every recall view), and the supersede UPDATE also re-touched every OLDER version of every chunk, so the
       // cost of one append grew with the notebook's size times its revision count.
-      const chunks=chunksFor(item.text);
+      // a line an owner Forget keyed is not stored again: not in the payload, not in a chunk (MAIN-RULING :17995 (2))
+      const text=withoutForgottenLines(db,item.text);
+      const chunks=chunksFor(text);
       const kept=new Map<number,number>();
       if(prior){
         const keepable=db.prepare(KEEPABLE_CHUNK);
@@ -242,7 +256,7 @@ function commitImportItems(items:ImportItem[], track=false, retryLater=false){
         db.prepare(`UPDATE memory_records SET state='superseded' WHERE id IN (${evidenceSourceQuery}) AND state NOT IN ('deleted','superseded') AND id NOT IN (SELECT value FROM json_each(?))`).run(id,keptIds);
       }
       db.prepare("INSERT INTO memory_sources VALUES(?,?,NULL,NULL,NULL,?,?,'legacy-import','import','imported',NULL,'active') ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,content_hash=excluded.content_hash,state='active'").run(id,item.scopeId,revision,item.hash);
-      db.prepare("INSERT INTO memory_source_versions VALUES(?,?,?,?,?)").run(id,revision,item.hash,JSON.stringify({text:item.text,path:item.path,originalHash:item.hash,selection:item.selection}),Date.now());
+      db.prepare("INSERT INTO memory_source_versions VALUES(?,?,?,?,?)").run(id,revision,item.hash,JSON.stringify({text,path:item.path,originalHash:item.hash,selection:item.selection}),Date.now());
       for(const [index,chunk] of chunks.entries()){
         const recordId=`${id}:chunk:${index}`;recordIds.push(recordId);
         const keptVersion=kept.get(index);
@@ -291,7 +305,7 @@ function commitImportItems(items:ImportItem[], track=false, retryLater=false){
  * intent means someone else wrote the row, so everything is read afresh), when
  * it last looked, and the file's size and modified time then. In memory: a
  * restart reads every file once. */
-const linkSeen=new Map<string,{intent:string;at:number;sig:string|undefined;fullAt:number}>();
+const linkSeen=new Map<string,{intent:string;at:number;sig:string|undefined;fullAt:number;waitEvidence?:true}>();
 /** A file that has not changed on disk is still read again this often, so a change
  * the size and time did not show, or a forgotten original, is not missed for long. */
 const LINK_FULL_RECHECK_MS=60_000;
@@ -326,6 +340,8 @@ function unchangedActive(item:ImportItem):boolean{
  * error changes. Nothing is written for a pass that found nothing new, so the
  * replay verdict cache (which a write flushes) survives it. */
 export function syncTrackedMemoryImports(roster:MemoryRoster){
+  // D4 (lane q1025-memraw-cutover): with the 1.0.25 core switched on a tracked notebook's edit is not re-imported into the old store
+  if(memcoreOn())return 0;
   const db=database();
   const mode=db.prepare("SELECT mode FROM memory_meta WHERE id=1").get()?.mode;
   if(mode!=="active"&&mode!=="capture")return 0;
@@ -348,13 +364,17 @@ export function syncTrackedMemoryImports(roster:MemoryRoster){
   for(const {id,intent,link:previous,fresh} of due.slice(0,4)){
     const seen=linkSeen.get(id),signature=selectionStat(previous.selection);
     if(fresh&&signature!==undefined&&signature===seen!.sig&&previous.status==="current"&&Date.now()-seen!.fullAt<LINK_FULL_RECHECK_MS){seen!.at=Date.now();continue;}
+    // 1.0.22 revokehealth item 4 (HIDDEN-COST 9): a change whose commit was deferred waits for the evidence index without reading or hashing
+    // its file on every pass (one readiness query); the first pass after the index is ready reads it in full and commits it
+    if(fresh&&seen!.waitEvidence&&!evidenceReady(db)){seen!.at=Date.now();continue;}
     let link:Link;
     try{
       const item=selectionItem(previous.selection,roster);
       // 1.0.20 checkfix-n4: byte-identical text (a file rewritten or touched with the same words: a new mtime, the same hash as the stored
       // source) is a no-op before any transaction, revoke or receipt work; only a changed hash reaches the commit and its write-time revoke.
       if(item.alreadyImported&&item.hash===previous.hash&&previous.status==="current"&&!previous.error&&unchangedActive(item)){linkSeen.set(id,{intent,at:Date.now(),sig:signature,fullAt:Date.now()});continue;}
-      if(commitImportItems([item],false,true).deferred)continue; // the evidence index is not ready: the link keeps its old hash and the next look tries again
+      // the evidence index is not ready: the link keeps its old hash and the first look once it is ready tries again
+      if(commitImportItems([item],false,true).deferred){linkSeen.set(id,{intent,at:Date.now()-LINK_POLL_MS,sig:undefined,fullAt:0,waitEvidence:true});continue;}
       link={selection:previous.selection,hash:item.hash,status:"current",checkedAt:Date.now()};
     }catch(error){
       // a held write lock is "try again shortly" (the idle pass is retried), never a link that needs review
@@ -413,6 +433,8 @@ function notebookWalkSignature(bots:string[]):string{
 }
 const MIGRATION_DONE_ID="notebook-migration-done";
 export function migrateDetectedMemoryNotebooks(roster:MemoryRoster,cursor?:string){
+  // D4 (lane q1025-memraw-cutover): with the 1.0.25 core switched on no notebook is imported into the old store; the walk is finished, not paused
+  if(memcoreOn())return {imported:0,skipped:0,needsReview:0,paused:false};
   const db=database();
   if(db.prepare("SELECT mode FROM memory_meta WHERE id=1").get()?.mode!=="active")return {imported:0,skipped:0,needsReview:0,paused:true};
   const bots=roster.bots.filter(bot=>/^[\w-]+$/.test(bot.id)).map(bot=>bot.id).sort();

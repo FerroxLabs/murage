@@ -36,7 +36,7 @@ const sourceVersion = (db: DatabaseSync, id: string, revision = 1) => {
 it("v13-fresh: a new file is v13 with the source stamp table and trigger, and every new source version is stamped with the lsn counter", () => {
   const db = open();
   try {
-    expect(MEMORY_SCHEMA_VERSION).toBe(14);
+    expect(MEMORY_SCHEMA_VERSION).toBe(15); // the single-owner bump tripwire: 1.0.24 warm is v15 on the shared 1.0.23 v14
     expect(version(db)).toBe(MEMORY_SCHEMA_VERSION);
     expect(MEMORY_SCHEMA_V13).toBe(MEMORY_SCHEMA_V12.replace("CHECK(schema_version=12)", "CHECK(schema_version=13)") + SOURCE_LSN_SCHEMA);
     const fresh = frozen(MEMORY_SCHEMA);

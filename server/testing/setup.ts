@@ -208,9 +208,10 @@ afterEach(async () => {
 
 // Windows holds a directory that is a live process's cwd, and a just-killed
 // CLI lets go a beat after the kill call returns — see removeTempDir.
+// One removal of workerRoot (home is inside it): a handle that still holds a file in home would make a separate removal of home and
+// then of workerRoot each wait out the full backoff on the same file, past the 30 s hook (nightly 47090023563, windows 2/3).
 afterAll(async () => {
   await settleTestHandles();
-  await removeTempDir(home);
   for (const [name, value] of Object.entries(originalTmpEnv)) { if (value === undefined) delete process.env[name]; else process.env[name] = value; }
   await removeTempDir(workerRoot);
 });

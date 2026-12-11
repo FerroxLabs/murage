@@ -10,6 +10,7 @@ import { api, useStore, type Bot } from "@/state/store";
 import { FIRST_RUN_COPY, hireButtonLabel, hireLead, joinNames } from "@/lib/first-run-copy";
 import { FirstRunWorking } from "./FirstRunWorking";
 import { FIRST_RUN_CHIP, FIRST_RUN_FOCUS, FIRST_RUN_PRIMARY, FIRST_RUN_QUIET, FirstRunBubble, FirstRunFailure, FirstRunLine, settleSetupCard } from "./FirstRunChrome";
+import { HIRE_AUTOMATIC_CLAUSE } from "../../shared/setup-card";
 
 const copy = FIRST_RUN_COPY.hire;
 
@@ -24,7 +25,8 @@ const FITS: readonly string[] = HIRE_ROWS.filter((row) => row.fit).map((row) => 
 const ALL: readonly string[] = HIRE_ROWS.map((row) => row.key);
 const NAMES: Record<string, string> = Object.fromEntries(HIRE_ROWS.map((row) => [row.key, copy.rows[row.key].name]));
 
-export function FirstRunHireCard({ settled, bot }: { settled: boolean; bot?: Bot | null }) {
+/** `subtitle` is the server's hire card line: it keeps the Automatic clause only when a hired bot starts at Full access (SC04). */
+export function FirstRunHireCard({ settled, bot, subtitle }: { settled: boolean; bot?: Bot | null; subtitle?: string }) {
   const { state } = useStore();
   const [pick, setPick] = useState<ReadonlySet<string>>(() => new Set(FITS));
   const [busy, setBusy] = useState(false);
@@ -72,7 +74,7 @@ export function FirstRunHireCard({ settled, bot }: { settled: boolean; bot?: Bot
   return (
     <FirstRunBubble>
       <div className="text-[17px] font-semibold text-ink">{copy.heading}</div>
-      <FirstRunLine>{hireLead(bot?.name ?? "")}</FirstRunLine>
+      <FirstRunLine>{hireLead(bot?.name ?? "", subtitle?.includes(HIRE_AUTOMATIC_CLAUSE) === true)}</FirstRunLine>
       <ul className="mt-3 grid gap-2">
         {HIRE_ROWS.map((row) => {
           const words = copy.rows[row.key];

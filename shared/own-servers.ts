@@ -51,6 +51,19 @@ export function ownWebSearchRunsUnasked(mountId: string, tool: string): boolean 
   } catch { return false; }
 }
 
+/** N1 (1.0.21): `web_read {result}` names a result id the server minted for this turn's own web_search. A pure rule on the call's
+ *  shape: it reads and changes no turn state, so an ask judged several times gets one answer. Every condition (audience, level,
+ *  settings, budget, liveness) is enforced once per call at the route, which answers a refusal with no network for an id that is
+ *  not live. `url` and `handle` reads never match, so they keep today's card. */
+export const WEB_RESULT_ID = /^[0-9a-f]{4}-\d{1,3}-\d{1,2}$/;
+export function ownWebReadResultRunsUnasked(mountId: string, tool: string, input: unknown): boolean {
+  if (mountId !== "own:agents" || tool !== "web_read" || !input || typeof input !== "object" || Array.isArray(input)) return false;
+  if (Object.getPrototypeOf(input) !== Object.prototype && Object.getPrototypeOf(input) !== null) return false;
+  const record = input as Record<string, unknown>;
+  return Object.keys(record).every(key => key === "result" || key === "offset" || key === "length")
+    && typeof record.result === "string" && WEB_RESULT_ID.test(record.result);
+}
+
 export interface OwnUnaskedRow {
   mount: `own:${OwnBuiltin}`;
   tools: readonly string[];
@@ -61,8 +74,8 @@ export interface OwnUnaskedRow {
 export const OWN_UNASKED: readonly OwnUnaskedRow[] = [
   {
     mount: "own:memory",
-    tools: ["memory_search", "memory_get", "memory_save", "memory_propose_correction"],
-    boundary: "the handler scopes every call by the bot id of the mount's own session; handle and handles[].handle are turn-local record handles; the effect is confined to that bot's memory",
+    tools: ["memory_search", "memory_get", "memory_save", "memory_propose_correction", "memory_forget"],
+    boundary: "the handler scopes every call by the bot id of the mount's own session; handle and handles[].handle are turn-local record handles; the effect is confined to that bot's memory; memory_forget exists only on the mount of the owner's own typed line and the route refuses every other caller",
   },
   {
     mount: "own:memory",
@@ -74,7 +87,7 @@ export const OWN_UNASKED: readonly OwnUnaskedRow[] = [
     tools: [
       "list_bots", "get_bot", "check_delegation", "wait_delegation", "get_permission_status", "list_routines", "skills_list",
       "list_reference_packs", "list_prompt_blocks", "get_prompt_block", "list_image_models", "tool_result_read", "murage_help",
-      "project_read_messages", "venue_read_messages", "email_list", "email_read",
+      "project_read_messages", "venue_read_messages", "email_list", "email_read", "search_library", "list_teammate_cards", "propose_card_triage",
     ],
     boundary: "read handlers over Murage's own records for this bot's permitted roster; bot_id resolves against the roster; email_list and email_read read only the bot's own inbox with its own key, on a turn the email mount admitted, every sender-written field fenced (server/email/tools.ts)",
   },
@@ -96,7 +109,7 @@ export const OWN_UNASKED: readonly OwnUnaskedRow[] = [
     mount: "own:agents",
     tools: [
       "project_propose", "propose_outcome", "propose_routine", "propose_routine_action", "request_bot_access", "request_credential", "ask_user", "show_widget", "update_widget",
-      "request_browser_connection", "project_done", "add_mcp_server",
+      "project_done", "add_mcp_server",
     ],
     boundary: "each files a proposal the owner accepts in the app; nothing is granted, created, connected or signed off until then",
   },
@@ -104,6 +117,11 @@ export const OWN_UNASKED: readonly OwnUnaskedRow[] = [
     mount: "own:agents",
     tools: ["create_bot", "update_bot", "archive_bot", "restore_bot", "move_bot", "set_team_lead"],
     boundary: "Chief-only, revision-checked management over the owner's own roster; a created bot starts with apps, peer comms and computer control off",
+  },
+  {
+    mount: "own:agents",
+    tools: ["propose_library_add"],
+    boundary: "owner-only proposal bound to a pinned revision; Add requires the owner's Library card tap, except for signed shipped templates with a clean Guard scan at No limits",
   },
   // The per-handler rows of Rule 51, read in code at build step 3:
   {
@@ -167,6 +185,7 @@ export const OWN_HANDLER_CARDED: readonly { mount: `own:${OwnBuiltin}`; tool: st
   { mount: "own:agents", tool: "email_send" },
   { mount: "own:agents", tool: "email_reply" },
   { mount: "own:agents", tool: "email_trust_offer" },
+  { mount: "own:agents", tool: "propose_library_add" },
   // VENUE-POST-1017: admitted only on a turn that mounts it (agentsIntegration sets MURAGE_VENUE_POST=1); held on the Post it card
   { mount: "own:agents", tool: "venue_post", mountEnv: "MURAGE_VENUE_POST" },
 ];
@@ -239,10 +258,16 @@ export const PHONE_PREALLOWED: readonly { mount: "own:phoneJobs"; tools: readonl
   { mount: "own:phoneJobs", tools: PHONE_TOOL_NAMES },
 ];
 
-/** Whether an own tool runs with no desktop card as a read or as a phone tool: an OWN_READS or PHONE_PREALLOWED row,
- * and an OWN_UNASKED one. */
+/** 1.0.24 memhold (MAIN-RULING memory): a bot writing its own memory is never an edge. These run with no desktop card at every
+ * level on every engine, Ask included; the memory route's own authority and evidence checks are the gate. */
+export const OWN_MEMORY_WRITES: readonly { mount: "own:memory"; tools: readonly string[] }[] = [
+  { mount: "own:memory", tools: ["memory_save", "memory_propose_correction", "memory_forget"] },
+];
+
+/** Whether an own tool runs with no desktop card as a read, a phone tool or an own memory write: an OWN_READS, PHONE_PREALLOWED
+ * or OWN_MEMORY_WRITES row, and an OWN_UNASKED one. */
 export function isOwnQuiet(mountId: string, tool: string): boolean {
-  return (isOwnRead(mountId, tool) || PHONE_PREALLOWED.some((row) => row.mount === mountId && row.tools.includes(tool))) && isOwnUnasked(mountId, tool);
+  return (isOwnRead(mountId, tool) || [...PHONE_PREALLOWED, ...OWN_MEMORY_WRITES].some((row) => row.mount === mountId && row.tools.includes(tool))) && isOwnUnasked(mountId, tool);
 }
 
 /** Whether an own tool only reads: its mount and exact name are an OWN_READS row (and so also an OWN_UNASKED one). */
@@ -258,6 +283,7 @@ export const OWN_SCHEMA_OVERRIDES: readonly { mount: `own:${OwnBuiltin}`; tool: 
   { mount: "own:memory", tool: "memory_get", key: "handles[].handle", as: "object" },
   { mount: "own:memory", tool: "memory_propose_correction", key: "handle", as: "object" },
   { mount: "own:memory", tool: "memory_propose_correction", key: "handles[].handle", as: "object" },
+  { mount: "own:memory", tool: "memory_forget", key: "handle", as: "object" },
   { mount: "own:agents", tool: "*", key: "bot_id", as: "object" },
   { mount: "own:agents", tool: "*", key: "assignee", as: "object" },
   { mount: "own:agents", tool: "*", key: "assignee_bot_id", as: "object" },

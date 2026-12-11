@@ -12,7 +12,7 @@ import { dropWriteRevisionTriggers } from "../app-write-revision.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, closeSync, existsSync, fsyncSync, openSync, renameSync, rmSync, statfsSync } from "node:fs";
 import { dirname } from "node:path";
-import { DatabaseSync, type StatementSync } from "../sqlite-open.ts";
+import { type DatabaseSync, type StatementSync, openSqlite, sqliteFilePath } from "../sqlite-open.ts";
 import type { BlockingHeartbeat, BlockingStep } from "./blocking-heartbeat.ts";
 import { LEARNING_EVENT_KINDS_V4, LEARNING_EVENT_KINDS_V5 } from "./learning-kinds.ts";
 import { startupMark } from "../startup-trace.ts";
@@ -52,7 +52,7 @@ export function ensureGH18Operations(db: DatabaseSync): void { db.exec(GH18_OPER
 let gh18SchemaRows: Map<string, SchemaRow> | undefined;
 function gh18ExpectedRows(): Map<string, SchemaRow> {
   if (gh18SchemaRows) return gh18SchemaRows;
-  const db = new DatabaseSync(":memory:");
+  const db = openSqlite(":memory:");
   try { db.exec(GH18_OPERATIONS_SCHEMA); return gh18SchemaRows = new Map((db.prepare("SELECT type,name,tbl_name,sql FROM sqlite_schema").all() as SchemaRow[]).map(row => [row.name,row])); }
   finally { db.close(); }
 }
@@ -725,6 +725,16 @@ export const REVOKE_JOB_STATE = registerOptionalIndex({ name: "memory_revoke_job
 export const OWNER_SCOPE_KIND_INDEX = "memory_record_keys_scope_kind";
 export const OWNER_SCOPE_KIND = registerOptionalIndex({ name: OWNER_SCOPE_KIND_INDEX, table: "memory_record_keys", minSchemaVersion: 13,
   sql: `CREATE INDEX IF NOT EXISTS ${OWNER_SCOPE_KIND_INDEX} ON memory_record_keys(scope_id,kind,state,age_key)` });
+/** MAIN-RULING memint-4: the helper's eligible walk (oneindex.ts eligibleScopePage) reads the reader's own live rows in (id, version) order, one
+ * seek per scope, so a full search never steps other readers' rows and its cost no longer grows with the store. MAIN-RULING memint-6 (2): made on
+ * the opening connection before listen on EVERY launch where it is missing (preListen: an upgrade launch, an ordinary start of a v14 file and a
+ * fresh install alike; 4.1 s cold / 0.35 s warm and 22 MiB on the owner's 210,710-record copy), one CREATE INDEX statement, so a start killed
+ * during it keeps nothing and the next start builds it again; after two such deaths (the 1.0.20 T1 markers) it is left to the eager idle-gated
+ * sweep after listen. Accepted by validation only with its exact text, dropped by the downgrade. Until it exists the walk steps raw rows under
+ * the 8,192-row budget as before. */
+export const ELIGIBLE_SCOPE_KEY_INDEX = "memory_records_scope_key";
+export const ELIGIBLE_SCOPE_KEY = registerOptionalIndex({ name: ELIGIBLE_SCOPE_KEY_INDEX, table: "memory_records", minSchemaVersion: 9, eager: true, preListen: true,
+  sql: `CREATE INDEX IF NOT EXISTS ${ELIGIBLE_SCOPE_KEY_INDEX} ON memory_records(scope_id,id,version) WHERE state<>'deleted'` });
 /** Inheritance seeks pre-revoke generated turns and owner lines separately. Build
  * before listen; a failed build leaves the bounded conservative reader active. */
 export const LINEAGE_TURN = registerRequiredIndex({ name: "memory_line_lineage_turn", table: "memory_line_lineage", minSchemaVersion: 10, preListen: true,
@@ -808,7 +818,7 @@ let revokeLateExpected: Map<string, { type: string; tbl_name: string; sql: strin
 /** The late objects as SQLite stores them (name -> row). */
 function revokeLateObjects() {
   if (revokeLateExpected) return revokeLateExpected;
-  const db = new DatabaseSync(":memory:");
+  const db = openSqlite(":memory:");
   try {
     db.exec(MEMORY_SCHEMA);
     const before = new Set((db.prepare("SELECT name FROM sqlite_schema").all() as Array<{ name: string }>).map(row => row.name));
@@ -1606,7 +1616,7 @@ export function* repairOutputRootBackfillSteps(db: DatabaseSync, options: { onPr
   db.prepare("DELETE FROM transcript_index_state WHERE name LIKE ?").run(`${REPAIR_THREAD_PREFIX}%`);
   return done;
 }
-export const MEMORY_SCHEMA_VERSION = 14;
+export const MEMORY_SCHEMA_VERSION = 15;
 const SHAPE_MARKER = "memory-shape-check";
 /** The frozen v2 text (0.1.54 to 0.1.60), for validation and the v3 -> v2 inverse. */
 export const MEMORY_SCHEMA_V2 = MEMORY_SCHEMA_V1.replace("CHECK(schema_version=1)", "CHECK(schema_version=2)") + LEARNING_SCHEMA;
@@ -1631,9 +1641,108 @@ export const MEMORY_SCHEMA_V11 = MEMORY_SCHEMA_V10.replace("CHECK(schema_version
 export const MEMORY_SCHEMA_V12 = MEMORY_SCHEMA_V1.replace("CHECK(schema_version=1)", "CHECK(schema_version=12)") + LEARNING_SCHEMA + OUTPUT_INDEX_SCHEMA + LEDGER_SCHEMA + BOT_LEARNING_SCHEMA + LINEAGE_SCHEMA + REVOCATION_INDEX_SCHEMA + OPEN_TURNS_SCHEMA + WRITETIME_SCHEMA_V12;
 /** v13 (1.0.7 memory-recall-hydration): the source created-lsn stamps (SOURCE_LSN_SCHEMA). */
 export const MEMORY_SCHEMA_V13 = MEMORY_SCHEMA_V12.replace("CHECK(schema_version=12)", "CHECK(schema_version=13)") + SOURCE_LSN_SCHEMA;
-/** v14 (1.0.23): the deny rule's explicit-mark and seed tables replace the four 1.0.22 mark and queue tables (deny-rule-schema.ts). */
-export const MEMORY_SCHEMA = denyRuleSchemaText(MEMORY_SCHEMA_V13).replace("CHECK(schema_version=13)", "CHECK(schema_version=14)");
-const SCHEMA_TEXT: Record<number, string> = { 1: MEMORY_SCHEMA_V1, 2: MEMORY_SCHEMA_V2, 3: MEMORY_SCHEMA_V3, 4: MEMORY_SCHEMA_V4, 5: MEMORY_SCHEMA_V5, 6: MEMORY_SCHEMA_V6, 7: MEMORY_SCHEMA_V7, 8: MEMORY_SCHEMA_V8, 9: MEMORY_SCHEMA_V9, 10: MEMORY_SCHEMA_V10, 11: MEMORY_SCHEMA_V11, 12: MEMORY_SCHEMA_V12, 13: MEMORY_SCHEMA_V13, 14: MEMORY_SCHEMA };
+/** v14 (1.0.23, frozen here for the v15 -> v14 inverse): the deny rule's explicit-mark and seed tables replace the four 1.0.22 mark and queue tables (deny-rule-schema.ts). */
+export const MEMORY_SCHEMA_V14 = denyRuleSchemaText(MEMORY_SCHEMA_V13).replace("CHECK(schema_version=13)", "CHECK(schema_version=14)");
+/** v15 (1.0.24 warm engine, stacked on the shared 1.0.23 v14, WARM r3.5 SCHEMA FINAL, design :1646): memory_deny_pending takes written_lsn (the one slot of the transaction that
+ * wrote the row; NULL on every row an older build wrote, stamped at the next writable open), late_attach (C-R7 ORIGIN row), origin_lsn (the
+ * origin's W, NULL unless origin) and late_hold (C-R7 CLOSURE row, F2); and four indexes: the slot index (C-R2b K1 and probe i), the
+ * partial unstamped index (C-R4), the partial live-job index (C-R2b K2) and the partial late index (P)/(b')(2). REMOVED (r5, MAIN "redesign
+ * that removes" after 3 review rounds; FABLE/OPUS H2): memory_deny_pending_scope.late_hold, memory_thread_no.last_owner_turn_at and the
+ * memory_revoke_late_walk table had no production writer (their SCOPE writers wait on the open design question), so v15 does not ship
+ * them: memory_deny_pending_scope and memory_thread_no keep the shared v14 text and are not rebuilt.
+ * Made from this text on a new file and rebuilt from it on an upgrade (V15_UP_PRE / V15_UP_COPY), so the stored sql of the two paths is one
+ * text; the down step drops every one of them (V15_DOWN_PRE / V15_DOWN_COPY). */
+const V14_PENDING = `CREATE TABLE IF NOT EXISTS memory_deny_pending (thread_id TEXT NOT NULL, since_lsn INTEGER NOT NULL, revoke_id INTEGER NOT NULL,
+ PRIMARY KEY(thread_id,since_lsn,revoke_id)) WITHOUT ROWID;`;
+const V15_PENDING = `CREATE TABLE IF NOT EXISTS memory_deny_pending (thread_id TEXT NOT NULL, since_lsn INTEGER NOT NULL, revoke_id INTEGER NOT NULL,
+ written_lsn INTEGER, late_attach INTEGER NOT NULL DEFAULT 0 CHECK(late_attach IN (0,1)), origin_lsn INTEGER,
+ late_hold INTEGER NOT NULL DEFAULT 0 CHECK(late_hold IN (0,1)), PRIMARY KEY(thread_id,since_lsn,revoke_id)) WITHOUT ROWID;`;
+export const V15_INDEXES = ["memory_deny_pending_unstamped", "memory_deny_pending_late"] as const;
+/** Indexes an earlier v15 draft made (no production query names them; each cost one WAL frame in every marker slice, which put the idle drain's
+ * first minute over the io watchdog's budget: io-budget-revoke-pace M3). No path makes them; the down step still drops them from a draft file. */
+export const V15_DROPPED_INDEXES = ["memory_deny_pending_written", "memory_revoke_jobs_live_started"] as const;
+/** @deprecated name kept for the round-1 witnesses: the v14 index list. */
+export const V15_PENDING_INDEXES = V15_INDEXES;
+/** Every v14 column a v13 file does not have, by table (W-C8 (3') asserts each one gone after the down step). */
+export const V15_COLUMNS = { memory_deny_pending: ["written_lsn", "late_attach", "origin_lsn", "late_hold"] } as const;
+/** The v15 objects r5 removed (no production writer): absent from every v15 file, made by no path. */
+export const V15_REMOVED = { columns: { memory_deny_pending_scope: ["late_hold"], memory_thread_no: ["last_owner_turn_at"] }, objects: ["memory_revoke_late_walk", "memory_thread_no_owner_turn"] } as const;
+const V15_SCHEMA = `
+CREATE INDEX IF NOT EXISTS memory_deny_pending_unstamped ON memory_deny_pending(written_lsn) WHERE written_lsn IS NULL;
+CREATE INDEX IF NOT EXISTS memory_deny_pending_late ON memory_deny_pending(thread_id,revoke_id,since_lsn) WHERE late_attach = 1 OR late_hold = 1;
+`;
+/** Drops the V15_DROPPED_INDEXES a draft v15 file still holds (one read of the schema table; a drop only when one is there). */
+function dropDraftIndexes(db: DatabaseSync): void {
+  for (const name of V15_DROPPED_INDEXES) if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='index' AND name=?").get(name)) db.exec(`DROP INDEX IF EXISTS ${name};`);
+}
+export const MEMORY_SCHEMA = (() => {
+  let text = MEMORY_SCHEMA_V14.replace("CHECK(schema_version=14)", "CHECK(schema_version=15)");
+  for (const [from, to] of [[V14_PENDING, V15_PENDING]] as const) {
+    if (text.split(from).length !== 2) throw new Error("MEMORY_SCHEMA_V15_TEXT");
+    text = text.replace(from, to);
+  }
+  if (!text.includes("CHECK(schema_version=15)")) throw new Error("MEMORY_SCHEMA_V15_TEXT");
+  return text + V15_SCHEMA;
+})();
+/** The rebuilt table, with the indexes the older text makes on them (an index keeps its name across a RENAME, so CREATE INDEX IF
+ * NOT EXISTS would skip it: they are dropped first and made again by the schema text). */
+const V15_REBUILT = [
+  { table: "memory_deny_pending", columns: "thread_id,since_lsn,revoke_id", indexes: ["memory_deny_pending_revoke"] },
+] as const;
+/** v10..v14 -> v15, before the schema text: the rebuilt table steps aside. */
+const V15_UP_PRE = V15_REBUILT.map(({ table, indexes }) => `${indexes.map(name => `DROP INDEX IF EXISTS ${name};`).join(" ")} ALTER TABLE ${table} RENAME TO ${table}_v13;`).join("\n");
+/** v10..v13 -> v14, after the schema text: every row comes over with the v14 defaults (written_lsn NULL = unstamped, late flags 0, no owner
+ * turn time); stampUnwrittenPending runs next. */
+const V15_UP_COPY = V15_REBUILT.map(({ table, columns }) => `INSERT INTO ${table}(${columns}) SELECT ${columns} FROM ${table}_v13; DROP TABLE ${table}_v13;`).join("\n");
+/** v15 -> v14, before the older text: the four v15 indexes go and the rebuilt table steps aside (WARM C-R4: the slots
+ * are dropped, so the next v14 open stamps every row an older build may have re-written with one fresh slot). */
+const V15_DOWN_PRE = `${[...V15_INDEXES, ...V15_DROPPED_INDEXES].map(name => `DROP INDEX IF EXISTS ${name};`).join(" ")}
+${V15_REBUILT.map(({ table, indexes }) => `${indexes.map(name => `DROP INDEX IF EXISTS ${name};`).join(" ")} ALTER TABLE ${table} RENAME TO ${table}_v14;`).join("\n")}`;
+/** Before a v14 step renames a rebuilt table: this handle's TEMP triggers that name it go first. SQLite rewrites a TEMP trigger's text to
+ * the renamed table, so one ON another table (window-summary.ts mem_c_ws_job_i reads memory_deny_pending in its WHEN) keeps naming the
+ * _v13/_v14 copy after the copy step drops it, and the next ALTER of the step fails on it. Every owner re-arms its own triggers or fails
+ * closed on a missing one (window-summary.ts armed, revoke-wake.ts pinned), so dropping them here never widens what a reader sees. */
+function dropTempTriggersNamingRebuilt(db: DatabaseSync): void {
+  const names = V15_REBUILT.map(({ table }) => table);
+  const rows = db.prepare("SELECT name, sql FROM temp.sqlite_master WHERE type='trigger'").all() as Array<{ name: string; sql: string | null }>;
+  for (const { name, sql } of rows) {
+    const text = String(sql ?? "").toLowerCase();
+    if (names.some(table => new RegExp(`\\b${table}\\b`).test(text))) db.exec(`DROP TRIGGER IF EXISTS temp."${name.replaceAll('"', '""')}";`);
+  }
+}
+const V15_DOWN_COPY = V15_REBUILT.map(({ table, columns }) => `INSERT INTO ${table}(${columns}) SELECT ${columns} FROM ${table}_v14; DROP TABLE ${table}_v14;`).join("\n");
+/** WARM C-R4 [R3.3-A4] UNFINISHED LATE WORK ON DOWNGRADE: the late work a v13 file cannot carry (a late_attach or late_hold row on the
+ * pending table, a frontier node or flow item carrying lateCap / late, or a V13_GATE row). Read-only, on
+ * the v14 objects only (a v13 file has none: false). The downgrade preflight and downgradeMemorySchema refuse with DOWNGRADE_WORK_PENDING
+ * while it is true. */
+export const V13_GATE_REVOKE_ID = -3;
+export function lateWorkPending(db: DatabaseSync): boolean {
+  const has = (sql: string) => Boolean(db.prepare(sql).get());
+  const column = (table: string, name: string) => db.prepare(`PRAGMA table_info(${table})`).all().some(row => row.name === name);
+  if (column("memory_deny_pending", "late_attach") && has("SELECT 1 FROM memory_deny_pending WHERE late_attach=1 OR late_hold=1 OR revoke_id=" + V13_GATE_REVOKE_ID + " LIMIT 1")) return true;
+  if (column("memory_deny_pending", "late_attach") && has("SELECT 1 FROM memory_deny_pending_scope WHERE revoke_id=" + V13_GATE_REVOKE_ID + " LIMIT 1")) return true;
+  if (has("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='memory_revoke_frontier'")
+    && has("SELECT 1 FROM memory_revoke_frontier WHERE json_valid(node) AND (json_type(node,'$.node.lateCap') IS NOT NULL OR json_type(node,'$.lateCap') IS NOT NULL OR json_type(node,'$.late') IS NOT NULL) LIMIT 1")) return true;
+  return false;
+}
+/** The DOWNGRADE_WORK_PENDING refusal of [R3.3-A4]/[R3.4-M3] (installation-app-schema-downgrade.ts DOWNGRADE_WORK_PENDING, the same code and
+ * shape as its precedents): the owner sees the existing sentence for that code; the file stays v14 and its marker drains the late work. */
+export function assertNoLateMemoryWork(db: DatabaseSync): void {
+  if (lateWorkPending(db)) throw Object.assign(new Error("DOWNGRADE_WORK_PENDING"), { code: "DOWNGRADE_WORK_PENDING" });
+}
+/** WARM C-R4 START-UP STAMP: at a writable open, in the caller's transaction, after activateRevokesAtUpgrade: one probe on the partial
+ * unstamped index; only when an unstamped row exists, ONE slot is taken and every unstamped row gets it (the partial index drives the
+ * update). Every such row was written before the slot, so it is an upper bound of its write. No scan and no slot on a clean open. */
+export function stampUnwrittenPending(db: DatabaseSync): number | null {
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='memory_lsn'").get()) return null;
+  if (!db.prepare("SELECT 1 FROM memory_deny_pending WHERE written_lsn IS NULL LIMIT 1").get()) return null;
+  const row = db.prepare("UPDATE memory_lsn SET next=next+1 WHERE id=1 RETURNING next-1 AS lsn").get();
+  if (!row) throw new Error("INVALID_MEMORY_LINEAGE_META: memory_lsn has no counter");
+  const slot = Number(row.lsn);
+  db.prepare("UPDATE memory_deny_pending SET written_lsn=? WHERE written_lsn IS NULL").run(slot);
+  return slot;
+}
+const SCHEMA_TEXT: Record<number, string> = { 1: MEMORY_SCHEMA_V1, 2: MEMORY_SCHEMA_V2, 3: MEMORY_SCHEMA_V3, 4: MEMORY_SCHEMA_V4, 5: MEMORY_SCHEMA_V5, 6: MEMORY_SCHEMA_V6, 7: MEMORY_SCHEMA_V7, 8: MEMORY_SCHEMA_V8, 9: MEMORY_SCHEMA_V9, 10: MEMORY_SCHEMA_V10, 11: MEMORY_SCHEMA_V11, 12: MEMORY_SCHEMA_V12, 13: MEMORY_SCHEMA_V13, 14: MEMORY_SCHEMA_V14, 15: MEMORY_SCHEMA };
 /** The kinds the search index never holds (the PIP kinds, pip-kinds.ts, frozen here because an index definition cannot follow a list
  * that changes: owner-tail.test.ts proves the two equal), and the checkpoint versions that are no longer the live one. */
 export const OWNER_TAIL_KIND_LIST = ["continuity-brief", "commitment", "self-trait", "relation", "pip-proposal", "pip-counter", "concern", "episode"] as const;
@@ -1679,7 +1788,7 @@ export function ownerTailPresent(db: DatabaseSync): boolean {
 let ownerTailRows: Map<string, SchemaRow> | undefined;
 function expectedOwnerTailRows(): Map<string, SchemaRow> {
   if (ownerTailRows) return ownerTailRows;
-  const db = new DatabaseSync(":memory:");
+  const db = openSqlite(":memory:");
   try {
     db.exec(MEMORY_SCHEMA); db.exec(OWNER_TAIL_SCHEMA); db.exec(LEGACY_OWNER_TAIL_INDEX_SQL);
     const rows = db.prepare("SELECT type,name,tbl_name,sql FROM sqlite_schema").all() as SchemaRow[];
@@ -1821,7 +1930,7 @@ export function ensureRecordKeys(db: DatabaseSync): void {
 let recordKeysRows: Map<string, SchemaRow> | undefined;
 function expectedRecordKeysRows(): Map<string, SchemaRow> {
   if (recordKeysRows) return recordKeysRows;
-  const db = new DatabaseSync(":memory:");
+  const db = openSqlite(":memory:");
   try {
     db.exec(MEMORY_SCHEMA); db.exec(RECORD_KEYS_SCHEMA); db.exec(BACKFILL_THREADS_SCHEMA); db.exec(IDENTITY_STAMP_SCHEMA);
     const rows = db.prepare("SELECT type,name,tbl_name,sql FROM sqlite_schema").all() as SchemaRow[];
@@ -1834,7 +1943,7 @@ const expected = new Map<number, Map<string, SchemaRow>>();
 function expectedSchema(version: number) {
   const cached = expected.get(version);
   if (cached) return cached;
-  const db = new DatabaseSync(":memory:");
+  const db = openSqlite(":memory:");
   try {
     db.exec(SCHEMA_TEXT[version]!);
     const schema = new Map((db.prepare("SELECT type,name,tbl_name,sql FROM sqlite_schema").all() as SchemaRow[]).map(row => [row.name,row]));
@@ -2128,7 +2237,8 @@ export function openTurnsDiffer(db: DatabaseSync, lo: string | null, hi: string 
 /** The learning settings shape each memory schema version stores: v3 from 11 (1.0.3), v2 from 4, v1 before. */
 const learningSettingsSchemaFor = (version: number) => version >= 11 ? memoryLearningSchema : version >= 4 ? memoryLearningV2Schema : memoryLearningV1Schema;
 export function validateMemorySchema(db: DatabaseSync, options: { references?: boolean | (() => boolean); structuralOnly?: boolean; incrementalShapes?: boolean; tailRows?: number; onFullRead?: () => void; onProgress?: () => void; hold?: <T>(run: () => T) => T } = {}): Set<string> {
-  const rows = db.prepare("SELECT type,name,tbl_name,sql FROM sqlite_schema").all() as SchemaRow[];
+  // A v15 file an earlier draft made may still hold the two dropped indexes (V15_DROPPED_INDEXES): they are not part of the shape any more, and the open drops them.
+  const rows = (db.prepare("SELECT type,name,tbl_name,sql FROM sqlite_schema").all() as SchemaRow[]).filter(row => !(row.type === "index" && (V15_DROPPED_INDEXES as readonly string[]).includes(row.name)));
   const gh18 = rows.filter(row => row.tbl_name === "gh18_operations");
   if (gh18.length) {
     const wanted = gh18ExpectedRows();
@@ -2174,7 +2284,7 @@ export function validateMemorySchema(db: DatabaseSync, options: { references?: b
   const memoryRows = allMemoryRows.filter(row => !late.includes(row) && !revokeLate.includes(row));
   // Recognize only an exact known meta table before reading its version field.
   const metaSchema = memoryRows.find(row => row.name === "memory_meta");
-  const version = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14].find(value => metaSchema?.sql === expectedSchema(value).get("memory_meta")?.sql);
+  const version = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15].find(value => metaSchema?.sql === expectedSchema(value).get("memory_meta")?.sql);
   if (!version) {
     // A newer Murage wrote this file: say so, and name the way out, instead of
     // the bare unsupported-schema code an older build prints.
@@ -2297,7 +2407,8 @@ export function validateMemorySchema(db: DatabaseSync, options: { references?: b
       const settings = db.prepare("SELECT settings FROM memory_learning_config WHERE id=1").get();
       if (!settings || !learningSettingsSchemaFor(version).safeParse(JSON.parse(String(settings.settings))).success) throw new Error("INVALID_MEMORY_LEARNING_CONFIG");
     }
-    return new Set([...memoryRows, ...recallRows, ...checkpointRows, ...proofRows].map(row => row.name));
+    // the late objects were checked above with their exact text here too (GitHub #50: the backup copy's schema-only inspection skips them)
+    return new Set([...memoryRows, ...late, ...revokeLate, ...recallRows, ...checkpointRows, ...proofRows].map(row => row.name));
   }
   // The shape of the JSON columns. A file from outside this installation is always read in full. This
   // installation's own file, on a plain open, is read in full only when the memory schema version or the
@@ -2497,7 +2608,7 @@ export const MEMORY_SNAPSHOT_PARTIAL_SUFFIX = ".partial";
 function verifySnapshot(path: string, version: number) {
   let copy: DatabaseSync | undefined;
   try {
-    copy = new DatabaseSync(path, { readOnly: true });
+    copy = openSqlite(path, { readOnly: true });
     const check = copy.prepare("PRAGMA quick_check").get() as Record<string, unknown> | undefined;
     if (Object.values(check ?? {})[0] !== "ok") throw new Error("the copy failed SQLite's quick check");
     const found = Number(copy.prepare("SELECT schema_version FROM memory_meta WHERE id=1").get()?.schema_version);
@@ -2521,7 +2632,7 @@ function snapshotBeforeMigration(db: DatabaseSync, path: string, options: Migrat
   }
   if (db.isTransaction) throw new Error("MEMORY_SCHEMA_SNAPSHOT_FAILED: VACUUM INTO cannot run inside a transaction");
   try {
-    (options.copy ?? ((handle, target) => { handle.prepare("VACUUM INTO ?").run(target); }))(db, partial);
+    (options.copy ?? ((handle, target) => { handle.prepare("VACUUM INTO ?").run(sqliteFilePath(target)); }))(db, partial);
     noteWrittenFile("database-copy", partial); // its logical size: the only count of it on win32 (io-written.ts)
     try { chmodSync(partial, 0o600); } catch { /* matches messages.db handling on platforms without POSIX modes */ }
     // the copy settles itself before it is verified and named (settle-copy.ts): no deleted conversation stays in its search index
@@ -2658,6 +2769,14 @@ export function upgradeDevelopmentV10Carry(db: DatabaseSync): boolean {
   } catch (error) { try { db.exec("ROLLBACK"); } catch { /* already rolled back */ } throw error; }
   return true;
 }
+/** WARM C-R4 on a current-version (v14) open: the probe, and only when it hits, the stamp in one transaction of its own. */
+function stampAtOpen(db: DatabaseSync): void {
+  // a read-only connection never writes: its unstamped rows read today's rule (Infinity), fail closed
+  if (Number(db.prepare("PRAGMA query_only").get()?.query_only) === 1) return;
+  if (!db.prepare("SELECT 1 FROM memory_deny_pending WHERE written_lsn IS NULL LIMIT 1").get()) return;
+  db.exec("BEGIN IMMEDIATE");
+  try { stampUnwrittenPending(db); db.exec("COMMIT"); } catch (error) { db.exec("ROLLBACK"); throw error; }
+}
 export function migrateMemorySchema(db: DatabaseSync, initialMode: "off" | "active" = "off", options: MigrateMemoryOptions = {}) {
   upgradeDevelopmentV5(db);
   upgradeDevelopmentV9(db);
@@ -2678,7 +2797,8 @@ export function migrateMemorySchema(db: DatabaseSync, initialMode: "off" | "acti
   const from = exists ? Number(db.prepare("SELECT schema_version FROM memory_meta WHERE id=1").get()?.schema_version) : 0;
   const plan: { needBytes: number; probe: () => number | null } = { needBytes: 0, probe: () => null };
   if (exists) {
-    if (from === MEMORY_SCHEMA_VERSION) { ensureRevokeLateObjects(db); ensureRecordKeys(db); schemaStep(db, "memory_recall_epoch", ensureRecallViewSchema); schemaStep(db, "memory_session_checks", ensureSessionProofSchema); schemaStep(db, "memory_checkpoint_heads", ensureCheckpointSchema); return; }
+    // WARM C-R4 PLACEMENT [R2.2-A4]: a v14 file returns early from this branch, so the start-up stamp runs here, before the return
+    if (from === MEMORY_SCHEMA_VERSION) { dropDraftIndexes(db); stampAtOpen(db); ensureRevokeLateObjects(db); ensureRecordKeys(db); schemaStep(db, "memory_recall_epoch", ensureRecallViewSchema); schemaStep(db, "memory_session_checks", ensureSessionProofSchema); schemaStep(db, "memory_checkpoint_heads", ensureCheckpointSchema); return; }
     // One copy per upgrade, chosen by the version being left: a 0.1.61 (v2)
     // file goes straight to v4 with a single pre-v3 copy. The pre-v4 copy
     // exists only for a development build that stopped at v3.
@@ -2715,8 +2835,9 @@ export function migrateMemorySchema(db: DatabaseSync, initialMode: "off" | "acti
       if (from === 10 || from === 11) db.exec(DOOR_EPOCH_UP_PRE);
       // 1.0.18's reclaim (root-set-reclaim.ts, a v13 file) handed the root-set tables back: the schema text below makes them again (IF NOT
       // EXISTS), empty, so the ones it handed back leave again in this transaction and the file stays reclaimed, start after start.
-      const handedBack = from === 13 && Number(db.prepare("SELECT value FROM memory_lineage_lsn_meta WHERE key='root_sets_dropped'").get()?.value ?? 0) === 1
+      const handedBack = (from === 13 || from === 14) && Number(db.prepare("SELECT value FROM memory_lineage_lsn_meta WHERE key='root_sets_dropped'").get()?.value ?? 0) === 1
         ? ROOT_SET_RECLAIM_TABLES.filter(name => !db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name)) : [];
+      if (from >= 10 && from <= 14) { dropTempTriggersNamingRebuilt(db); db.exec(V15_UP_PRE); }
       db.exec("ALTER TABLE memory_meta RENAME TO memory_meta_previous;");
       startupMark("migrate.rename");
       // v9 adds the open-turns table and its triggers, all created empty (constant time, whatever the history holds); the turns already
@@ -2731,6 +2852,7 @@ export function migrateMemorySchema(db: DatabaseSync, initialMode: "off" | "acti
       // DROP just took it: made again here (only objects that are missing are created; from a v10 file on this is that trigger).
       db.exec(MEMORY_SCHEMA.replace(DISCLOSURE_STATE_INDEX, "").replace(`${SCOPE_OWNER_INDEX_SQL};\n`, ""));
       if (from === 10 || from === 11) db.exec(DOOR_EPOCH_UP_COPY);
+      if (from >= 10 && from <= 14) db.exec(V15_UP_COPY);
       for (const name of handedBack) db.exec(`DROP TABLE IF EXISTS ${name}`);
       seedSessionIncarnations(db);
       // v14 (1.0.23 deny rule): the 1.0.22 marks the read-time rule does not imply become explicit rows, the two old mark tables go (deny-rule-migrate.ts)
@@ -2835,6 +2957,7 @@ export function migrateMemorySchema(db: DatabaseSync, initialMode: "off" | "acti
       // 1.0.3 Reply withheld (Revision 3b): every revoke active in a file 1.0.2 wrote moves to one fresh slot, in this transaction
       activateRevokesAtUpgrade(db);
     }
+    stampUnwrittenPending(db); // WARM C-R4: at the end of the upgrade path (after activateRevokesAtUpgrade), in this transaction
     ensureRevokeLateObjects(db);
     ensureRecordKeys(db);
     ensureRecallViewSchema(db); ensureSessionProofSchema(db); ensureCheckpointSchema(db);
@@ -2900,15 +3023,18 @@ const OPTIONAL_INDEXES_KEPT_FOR_102: ReadonlySet<string> = new Set([DISCLOSURES_
  * index it does not register (one outside its late-index list counts as an unknown object), so the step to 1.0.17 (v13 -> v13) takes every
  * other optional index on a memory table away and keeps these. */
 const OPTIONAL_INDEXES_KNOWN_TO_117: ReadonlySet<string> = new Set([DISCLOSURES_LIVE_INDEX, OWNER_PIN_INDEX, IDENTITY_CANON_INDEX, IDENTITY_PARTITION_INDEX, WAITING_REVIEW_INDEX, BINDINGS_SCOPE_INDEX]);
-export type MemoryDowngradeTarget = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13;
-export function downgradeMemorySchema(db: DatabaseSync, to: MemoryDowngradeTarget = 1): { status: "downgraded" | "already-v1" | "already-v2" | "already-v3" | "already-v4" | "already-v5" | "already-v6" | "already-v7" | "already-v8" | "already-v9" | "already-v10" | "already-v11" | "already-v12" | "already-v13"; from: number; to: MemoryDowngradeTarget } {
+export type MemoryDowngradeTarget = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14;
+export function downgradeMemorySchema(db: DatabaseSync, to: MemoryDowngradeTarget = 1): { status: "downgraded" | "already-v1" | "already-v2" | "already-v3" | "already-v4" | "already-v5" | "already-v6" | "already-v7" | "already-v8" | "already-v9" | "already-v10" | "already-v11" | "already-v12" | "already-v13" | "already-v14"; from: number; to: MemoryDowngradeTarget } {
   if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='memory_meta'").get()) throw new Error("MEMORY_SCHEMA_UNSUPPORTED");
+  // WARM C-R4 [R3.3-A4] atomic belt for any caller: unfinished late work refuses before any change (the preflight already refused it)
+  assertNoLateMemoryWork(db);
   validateMemorySchema(db);
   const from = Number(db.prepare("SELECT schema_version FROM memory_meta WHERE id=1").get()?.schema_version);
   if (from > MEMORY_SCHEMA_VERSION) throw new Error("MEMORY_SCHEMA_UNSUPPORTED");
   if(from>=to)assertCheckpointDowngradeSafe(db);
   // v14 -> v13 (1.0.23 -> 1.0.22) first, in one transaction of its own: the 1.0.22 mark tables come back with every mark the deny rule implies
   // (deny-rule-migrate.ts); a failure leaves the file at 14. The step to `to` then runs from 13 exactly as 1.0.22's own command runs it.
+  if (from === 15 && to <= 13) { downgradeMemorySchema(db, 14); return { ...downgradeMemorySchema(db, to), status: "downgraded", from }; }
   if (from === 14 && to <= 13) { denyRuleDowngrade14to13(db); return { ...downgradeMemorySchema(db, to), status: "downgraded", from }; }
   // 1.0.3 -> 1.0.2 is v10 -> v10: the 1.0.2 validator refuses an object it does not know, so the lane-2 derived objects (the key table, its
   // indexes, triggers and build row, the past-chats progress table) leave in one transaction; the next 1.0.3 open makes and fills them again.
@@ -2916,6 +3042,30 @@ export function downgradeMemorySchema(db: DatabaseSync, to: MemoryDowngradeTarge
   // 1.0.18 -> 1.0.17 is v13 -> v13 (PIP-PERF): the optional indexes 1.0.18 adds on memory tables (the source-stamp floor index) leave, in one
   // transaction, and nothing else does: the stamps (memory_source_lsn), memory_thread_flow_last and every row stay, so 1.0.17 reads the
   // same file and the next 1.0.18 start makes the indexes again before listen.
+  // 1.0.24 -> 1.0.23 is v15 -> v14 (called first for every deeper target, see the top of this function): ONLY the warm v15 step runs (the
+  // SCHEMA FINAL objects leave, every row stays; WARM C-R4); the file is then the shared 1.0.23 v14 and 1.0.23's own steps take it lower.
+  if (from === 15 && to === 14) {
+    const reclaimed = !db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='memory_session_roots'").get()
+      && Number(db.prepare("SELECT value FROM memory_lineage_lsn_meta WHERE key='root_sets_dropped'").get()?.value ?? 0) === 1;
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      dropTempTriggersNamingRebuilt(db);
+      db.exec(V15_DOWN_PRE);
+      // every other trigger ON memory_meta (the recall view's memory_recall_meta) leaves with the renamed table: made again below with its own text
+      const metaTriggers = (db.prepare("SELECT sql FROM sqlite_schema WHERE type='trigger' AND tbl_name='memory_meta' AND name!='memory_watermark_bump'").all() as Array<{ sql: string }>).map(row => row.sql);
+      db.exec("ALTER TABLE memory_meta RENAME TO memory_meta_newer;");
+      db.exec(SCHEMA_TEXT[14]!); // only what is missing is made: the v14 pending table, its revoke index, memory_meta and its trigger
+      db.exec(V15_DOWN_COPY);
+      db.exec(`INSERT INTO memory_meta SELECT id,14,installation_id,policy_revision,deletion_epoch,data_revision,mode FROM memory_meta_newer;
+        DROP TABLE memory_meta_newer;`);
+      db.exec(SCHEMA_TEXT[14]!); // memory_watermark_bump left with memory_meta_newer (it kept its name, so the first run skipped it): made again
+      for (const sql of metaTriggers) db.exec(sql);
+      if (reclaimed) db.exec("DROP TABLE IF EXISTS memory_session_roots;");
+      validateMemorySchema(db);
+      db.exec("COMMIT");
+    } catch (error) { try { db.exec("ROLLBACK"); } catch { /* already rolled back */ } throw error; }
+    return { status: "downgraded", from, to };
+  }
   if (from === 13 && to === 13) {
     const present = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='index' AND name=?");
     const extra = [...REQUIRED_INDEXES, ...OPTIONAL_INDEXES].filter(index => index.table.startsWith("memory_") && !OPTIONAL_INDEXES_KNOWN_TO_117.has(index.name) && present.get(index.name));
@@ -3109,6 +3259,10 @@ export const INDEX_OVERRUN_TABLE = "index_overrun";
 export const INDEX_OVERRUN_SCHEMA = `CREATE TABLE IF NOT EXISTS index_overrun (id INTEGER PRIMARY KEY CHECK(id=1), resets INTEGER NOT NULL, reset_id INTEGER, state TEXT CHECK(state IN ('none','waiting','requested','complete')), due_at INTEGER, kind TEXT, stop_file_id TEXT, stop_seq INTEGER, last_stop_at INTEGER)`;
 export const INDEX_OVERRUN_LEGACY_SCHEMA = INDEX_OVERRUN_SCHEMA.replace("stop_file_id TEXT", "stop_file_id INTEGER");
 export function ensureIndexOverrun(db: DatabaseSync): void {
+  // memcapture (1.0.24): a current table is read, never re-created: the CREATE ... IF NOT EXISTS is metered as a background write, and
+  // refused on every spent minute it held the index's batches for ever (worker-controller.ts settleOverrun fails closed on its error).
+  const current = db.prepare("PRAGMA table_info(index_overrun)").all().find(row => row.name === "stop_file_id");
+  if (String(current?.type).toUpperCase() === "TEXT") return;
   db.exec(INDEX_OVERRUN_SCHEMA);
   const column = db.prepare("PRAGMA table_info(index_overrun)").all().find(row => row.name === "stop_file_id");
   if (String(column?.type).toUpperCase() === "TEXT") return;
