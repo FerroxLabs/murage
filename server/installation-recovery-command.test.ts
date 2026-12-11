@@ -242,8 +242,9 @@ it("the refusal is three plain sentences, and the Help menu's step stays --to 10
   expect(MEMORY_DOWNGRADE_GO_THROUGH_102_LINE.split(/[.!?]\s/)).toHaveLength(3);
   const main = readFileSync(new URL("../electron/main.mjs", import.meta.url), "utf8");
   // MAIN RULING INT-CONFLICT-DEFAULT 9f6d2a93c9 b63dd2f29e: the reviewed menu keeps explicit older-target 10 alongside previous-target 13.
-  expect(main).toContain('operation === "memory-downgrade" ? ["memory-downgrade", "--data-dir", dataDirectory, "--to", parameters.to === "10" ? "10" : "13"]');
-  expect(main).toContain('runDesktopRecovery("memory-downgrade", { to: release === "1.0.2" ? "10" : "13" })');
+  // 1.0.25 adds the 1.0.24 step back (--to 14, its own Help item, memcore-step-back-desktop-1025.test.ts); 10 and 13 are unchanged.
+  expect(main).toContain('operation === "memory-downgrade" ? ["memory-downgrade", "--data-dir", dataDirectory, "--to", parameters.to === "10" ? "10" : parameters.to === "14" ? "14" : "13"]');
+  expect(main).toContain('runDesktopRecovery("memory-downgrade", { to: release === "1.0.2" ? "10" : release === "1.0.24" ? "14" : "13" })');
 });
 
 it("only test files take the tests' route to a target of 6 or below", async () => {
@@ -322,7 +323,8 @@ it("memory-downgrade --to 10 steps 1.0.3 back to 1.0.2 without the 1.0.1 applica
  const f=fixture(),db=new DatabaseSync(join(f.data,"messages.db"));initializeMessageTables(db);migrateMemorySchema(db);db.close();
  expect(JSON.parse((await run(["memory-downgrade","--data-dir",f.data,"--to","10"])).stdout)).toEqual({ok:true,operation:"memory-downgrade",status:"downgraded",from:MEMORY_SCHEMA_VERSION,to:10});
  expect(JSON.parse((await run(["memory-downgrade","--data-dir",f.data,"--to","10"])).stdout)).toMatchObject({status:"already-v10",from:10,to:10});
- // 11 (1.0.3 before the lineage door epoch) is a target since memory schema 12, 12 (1.0.3 to 1.0.6) since 13, 13 (1.0.17) since 1.0.18; 14 is not
- const refused=await run(["memory-downgrade","--data-dir",f.data,"--to","14"]).catch(error=>error);
- expect(refused.stderr).toContain("--to 7|8|9|10|11|12|13 |");
+ // 11 (1.0.3 before the lineage door epoch) is a target since memory schema 12, 12 (1.0.3 to 1.0.6) since 13, 13 (1.0.17) since 1.0.18,
+ // 14 (the step back from 1.0.25 to 1.0.24, memcore/step-back.ts) since 1.0.25; 15 is not
+ const refused=await run(["memory-downgrade","--data-dir",f.data,"--to","15"]).catch(error=>error);
+ expect(refused.stderr).toContain("--to 7|8|9|10|11|12|13|14 |");
 });

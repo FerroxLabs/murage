@@ -71,7 +71,7 @@ async function start({ error, newest, running = '1.0.20' }) {
     trackOwnedServerChild: () => ({ exit: new Promise(() => {}), stop: async () => {} }),
     systemLanguage: () => 'en-US',
     crypto: globalThis.crypto, setTimeout, clearTimeout, setImmediate,
-    memoryUpgradeBlocked: null, serverStartSlow: false, serverStartConflictOnly: false, serverReady: false, serverProc: null, SERVER_PORT: null,
+    memoryUpgradeBlocked: null, serverStartSlow: false, serverStartLowDisk: false, serverStartConflictOnly: false, serverReady: false, serverProc: null, SERVER_PORT: null,
     startupSplash: null, startupSplashClosing: false, startupSplashCloseAttempt: null, backgroundLifecycle: null, desktopStartupFulfilled: false, shutdownCause: null,
     noteShutdownCause() {}, recordStartupRefusal() {}, requestOwnerQuit: () => { seen.quits++; },
     BrowserWindow: Window, electronIpcMain: { handle() {}, removeHandler() {} }, dialog: {}, __dirname: '/fixture', APP_ICON: '/fixture/icon.png',

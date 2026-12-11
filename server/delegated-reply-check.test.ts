@@ -21,7 +21,7 @@ import { closeDatabase, database } from "./database.ts";
 import { AskerWakes, type AskerWakeIntent, type AskerWakeSnapshot } from "./asker-wake.ts";
 import { _loadPending, findDelegationReceipt, FINALIZER_WRITES, forgetDelegationsForThreads, handoffRow, onDelegationReceipt, onOwedHandoffReply, startedTicket } from "./delegations.ts";
 import { DELEGATED_REPLY_CHECK_WAIT_MS, DELEGATED_REPLY_RECHECK_MS, DelegatedReplyChecks } from "./delegated-reply-check.ts";
-import { checkDelegationRoute, runFinalizeDelegationWatch, type AskerWakePort, type CheckDelegationRouteContext, type FinalizeDelegationWatchPorts } from "./handoff-boundary.ts";
+import { checkDelegationRoute, runFinalizeDelegationWatch, runFinalizeHeldHandoff, type AskerWakePort, type CheckDelegationRouteContext, type FinalizeDelegationWatchPorts } from "./handoff-boundary.ts";
 import { handoffReplyId, owedReplyOf, replayOwedReply } from "./handoff-reply.ts";
 import { closeMessageDb } from "./message-db.ts";
 import { ownerDeletedThread, recordOwnerDeletion } from "./owner-deletions.ts";
@@ -162,7 +162,7 @@ function world(options: { waitMs?: number } = {}) {
   const botReads = (message: Message) => botRows(database(), botViewer(leader.id), leader.threadId, [message], { audience: { owner: true, scopeIds: [] }, ownerOwnChat: true }).map(r => r.text).join("\n");
   const verdictOf = (bot: BotRecord, messageId: string) => denyLookup(database(), { threadId: bot.threadId, lines: [{ messageId, author: "generated" }] }, { audience: { owner: true, scopeIds: [] } }, { ownerOwnChat: true }).get(messageId);
   const mirrored = () => (comms.reply.mock.calls as unknown[][]).map(call => outboundWords(call[1] as Outbound));
-  return { store, leader, a, ports, deps, marked, comms, time, checks, hurried, fault, reply, heldReply, startedRow, finish, row, botReads, verdictOf, wakeCalls, asked, saved, check, mirrored };
+  return { store, leader, a, ports, deps, marked, comms, time, checks, hurried, fault, reply, heldReply, startedRow, finish, row, botReads, verdictOf, wakeCalls, asked, saved, check, mirrored, wakes };
 }
 
 /** An install-wide pending window: a revoke with a root marks every generated line written after it "checking" until the marker has walked it. */
@@ -340,19 +340,21 @@ it("a reply the gate is still checking is waited for: nothing is written or woke
 function shippedFinalizer(w: ReturnType<typeof world>) {
   const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
   const ast = ts.createSourceFile("index.ts", source, ts.ScriptTarget.Latest, true);
-  let node: ts.FunctionDeclaration | undefined;
-  const visit = (n: ts.Node) => { if (ts.isFunctionDeclaration(n) && n.name?.text === "finalizeDelegationWatch") node = n; else ts.forEachChild(n, visit); };
+  // the finalizer and the index.ts helpers it calls (DESIGN-RELAYCHAIN-1026 held hand-offs), as shipped
+  const names = ["finalizeDelegationWatch", "finalizePorts", "holdHandoff", "boundHeldHandoffs"];
+  const nodes = new Map<string, ts.FunctionDeclaration>();
+  const visit = (n: ts.Node) => { if (ts.isFunctionDeclaration(n) && n.name && names.includes(n.name.text)) nodes.set(n.name.text, n); else ts.forEachChild(n, visit); };
   visit(ast);
-  expect(node, "index must define finalizeDelegationWatch").toBeDefined();
+  for (const name of names) expect(nodes.get(name), `index must define ${name}`).toBeDefined();
   const p = w.ports;
   const env: Record<string, unknown> = {
     runFinalizeDelegationWatch, WorkerText, rows: p.rows, askerWakePort: p.askerWake, boundaryCommsPort: p.comms, delegationSource: p.delegationSource,
     delegationWatch: p.delegationWatch, finalizingDelegations: p.finalizingDelegations, handoffRequestId: p.handoffRequestId,
     markTaskContextExternallyUpdated: p.markTaskContextExternallyUpdated, completeRoomAsk: p.completeRoomAsk, afterRoomCompletion: p.afterRoomCompletion,
     boundaryOwedReply: p.owedReply, boundaryStoreView: p.store, hurryDelegatedReplyCheck: p.hurryReplyCheck, delegatedReplyChecks: w.checks,
-    ownerDeletedThread, database,
+    ownerDeletedThread, database, askerWakes: w.wakes, heldHandoffs: new Map(), handoffOwedBaseline: new Map(), runFinalizeHeldHandoff, status,
   };
-  const code = ts.transpileModule(`${node!.getText(ast)}; return finalizeDelegationWatch;`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const code = ts.transpileModule(`${names.map(name => nodes.get(name)!.getText(ast)).join("\n")}; return finalizeDelegationWatch;`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   return new Function(...Object.keys(env), code)(...Object.values(env)) as (threadId: string, succeeded: boolean, recordedReply?: string, failure?: unknown, stopped?: boolean, recordedCopyOf?: Message["copyOf"]) => boolean;
 }
 

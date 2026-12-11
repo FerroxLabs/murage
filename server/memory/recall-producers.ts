@@ -9,8 +9,6 @@
 // no regard for the views that then have to read them. Here it writes pages:
 //   - one page = at most RECALL_CHANGE_SET (256) receipts, in key order, ending on a whole (record, version) key, in ONE transaction,
 //     through coverReceiptChanges, so the page is one 'receipts' range row in the journal instead of one row per receipt;
-//   - before each page the producer asks recallJournalRoom: while the journal head is more than RECALL_PRODUCER_ROOM rows above the
-//     applied mark or above a build in flight it waits on whenRecallJournalRoom, which the applier's own commit settles (no timer);
 //   - owner writes never pass through here.
 // A model adoption keeps its place in a marker row `memory-v2:model-adoption` of memory_scope_bindings (design 3.5: subject `system` /
 // `memory-v2`, written in the page's own transaction, removed with the last page), so a crash in the middle is finished by the next
@@ -19,7 +17,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { database, transaction } from "../database.ts";
 import { coverReceiptChanges, RECALL_CHANGE_SET } from "./recall-view-schema.ts";
-import { recallJournalRoom, whenRecallJournalRoom } from "./recall-view.ts";
 import { onWake, onWakeInstall, raise, WAKE_PRIORITY, type WakeContext, type WakeResult } from "./wake.ts";
 
 export type ReceiptKey = readonly [string, number];
@@ -130,17 +127,16 @@ export function startModelAdoption(db: DatabaseSync = database()): boolean {
   const marked = transaction(() => writeMarker(db, readMarker(db) ?? { after: null }), { op: "memory-model-adoption" });
   // No scope row: no receipt can exist; the statement of old is run for what it is worth (it changes nothing).
   if (!marked) { db.prepare(ADOPT_SQL).run(); return true; }
-  if (recallJournalRoom(db) && adoptionPage(db)) return true;
+  if (adoptionPage(db)) return true;
   raise(MODEL_ADOPTION_TOPIC);
   return false;
 }
-/** The adoption's subscriber: one page a slice; with no room it names the gate it waits on (the applier's commit), never a timer. */
+/** The adoption's subscriber: one page a slice. */
 function adoptionSlice(context: WakeContext): WakeResult {
   const db = database();
   // (never inside a writer's transaction still open on this turn: the page is its own transaction)
   if (db.isTransaction) { context.armDeadline(Date.now() + 250); return { more: true }; }
   if (!modelAdoptionPending(db)) return false;
-  if (!recallJournalRoom(db)) { stats.waits++; context.until(whenRecallJournalRoom(db)); return { more: true }; }
   if (adoptionPage(db)) return false;
   context.until(Promise.resolve());
   return { more: true };

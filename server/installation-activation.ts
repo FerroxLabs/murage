@@ -5,7 +5,7 @@ import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readFi
 import { MAX_BACKUP_BYTES, MAX_BACKUP_FILES, RESTORE_ADDED_FILES } from "../shared/backup-limits.ts";
 import { basename, dirname, isAbsolute, join, resolve as resolvePath, sep } from "node:path";
 import { homedir } from "node:os";
-import { DatabaseSync } from "./sqlite-open.ts";
+import { openSqlite } from "./sqlite-open.ts";
 import { acquireDataDirLeaseForProcess, dataDirLeasePaths } from "../electron/data-dir-lease.mjs";
 import { readRestoreReview, RESTORE_REVIEW_FILE } from "../electron/restore-review.mjs";
 import { restoredConnectionProfile } from "../electron/restored-connections.mjs";
@@ -60,7 +60,8 @@ function validatePaused(root: string) {
         bot.computer !== "off" || bot.autoStartVps !== false || bot.browser !== false || bot.useMyChrome === true ||
         bot.browserTransport !== undefined || bot.browserExtensionProfileId !== undefined || bot.browserExtensionBrowser !== undefined || bot.composio !== false ||
         bot.speakReplies !== false || !Array.isArray(bot.alwaysAllow) || bot.alwaysAllow.length || !empty(bot.resumeCursors) || bot.lastInstanceId !== undefined ||
-        bot.messageAllow !== undefined || bot.imageApproval === "allow" || bot.browserApproval !== undefined) fail("RESTORE_WORK_NOT_PAUSED");
+        bot.messageAllow !== undefined || bot.imageApproval === "allow" || bot.browserApproval !== undefined ||
+        (bot.chrome !== undefined && bot.chrome !== "off") || bot.screenWithBrowser !== undefined) fail("RESTORE_WORK_NOT_PAUSED");
     for (const task of records(bot.tasks)) if (task.autoApprove !== false || !Array.isArray(task.alwaysAllow) || task.alwaysAllow.length || !empty(task.resumeCursors) || task.lastInstanceId !== undefined) fail("RESTORE_WORK_NOT_PAUSED");
   }
   for (const group of records(json(join(root, "groups.json")))) if (group.working !== false || group.busyBotId !== null) fail("RESTORE_WORK_NOT_PAUSED");
@@ -96,7 +97,7 @@ function validatePaused(root: string) {
     graph.validate(object(value) ? value.activeLeafId ?? null : null);
   }
   if (entry(join(root, "messages.db"))) {
-    const db = new DatabaseSync(join(root, "messages.db"), { readOnly: true });
+    const db = openSqlite(join(root, "messages.db"), { readOnly: true });
     try { inspectInstallationDatabase(db);
       if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='approval_records'").get() && db.prepare("SELECT 1 FROM approval_records WHERE state='open' OR (state='answered' AND delivery='pending') LIMIT 1").get()) fail("RESTORE_WORK_NOT_PAUSED");
       // a restored copy queues nothing: the handoffs of the backup were moved to recovery-quarantine as evidence (installation-restore-preparation.ts)
@@ -174,7 +175,7 @@ function settleDatabase(root: string) {
   const stat = entry(file);
   if (!stat || !stat.isFile() || stat.isSymbolicLink()) return;
   // Opening alone is lazy: only the first read attaches the WAL.
-  const db = new DatabaseSync(file, { readOnly: true });
+  const db = openSqlite(file, { readOnly: true });
   try { db.prepare("SELECT count(*) FROM sqlite_schema").get(); } finally { db.close(); }
 }
 function reviewWhileOwned(root: string) {

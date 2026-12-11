@@ -29,10 +29,11 @@ import { registerBusyloopPayloadSite } from "../../shared/flux-route.ts";
 // file created only inside a retiring scope is moved into the real folder first.
 import { noteHookRepairFailure } from "../hook-repair-notice.ts";
 import { engineHookRepairFailureLine } from "../../shared/provider-error.ts";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { copyFileSync, writeFileSync } from "../counted-fs.ts";
 import { constants as fsConstants, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, rmdirSync, statSync, symlinkSync, unlinkSync, utimesSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 import { DATA_DIR } from "../config.ts";
 import { dataRoots } from "../data-roots.ts";
@@ -267,28 +268,85 @@ function folderBytes(path: string, limit: number): number {
 }
 
 const capWarned = new Set<string>();
+/** A lease file that is still unreadable (empty or cut short) this long after it was made is left over, never being written. */
+export const UNREADABLE_LEASE_STALE_MS = 5_000;
 
+/** Whether the lease at `path` is held by nobody: its holder is provably gone, or it stayed unreadable (empty or cut short) past the
+ * window. A lease that cannot be read for another reason (EACCES, EMFILE) is in doubt and kept. */
+function leaseLeftOver(path: string): boolean {
+  let text: string;
+  try { text = readFileSync(path, "utf8"); } catch { return false; }
+  let held: Partial<ProcessRecord> | undefined;
+  try { held = registerBusyloopPayloadSite("read", JSON.parse(text)) as Partial<ProcessRecord>; } catch { /* unreadable */ }
+  try {
+    if (held) return !(typeof held.pid === "number" && processRunning({ pid: held.pid, id: typeof held.id === "string" ? held.id : null }));
+    return Date.now() - statSync(path).mtimeMs >= UNREADABLE_LEASE_STALE_MS;
+  } catch { return false; }
+}
+/** A drive with no hard links (exFAT, FAT32) answers a link with one of these. */
+const NO_HARD_LINKS = new Set(["EPERM", "ENOTSUP", "EOPNOTSUPP", "ENOSYS"]);
+/**
+ * Remove the lease at `file` if `remove` says so, under the scope's break lock. Every removal of a lease (a breaker's and a holder's own
+ * release) happens under the lock, and a new lease is only ever put into a vacant path, so while the lock is held the path holds the very
+ * lease judged. The lock is the OS's own file lock (SQLite's exclusive lock on a side file): the OS lets it go the moment its holder ends,
+ * a crash included, so a lock is never judged dead and never removed by name.
+ */
+function underClaim(file: string, remove: (judged: string) => boolean): "removed" | "kept" | "busy" | "gone" {
+  let lock: DatabaseSync | undefined;
+  try {
+    lock = new DatabaseSync(`${file}.break.db`, { timeout: 0 });
+    lock.exec("BEGIN EXCLUSIVE");
+  } catch {
+    try { lock?.close(); } catch { /* not open */ }
+    return "busy";
+  }
+  try {
+    if (!existsSync(file)) return "gone";
+    let goes = false;
+    try { goes = remove(file); } catch { /* in doubt: kept */ }
+    if (!goes) return "kept";
+    try { unlinkSync(file); return "removed"; } catch { return "busy"; }
+  } finally {
+    try { lock.exec("ROLLBACK"); } catch { /* closing lets it go */ }
+    try { lock.close(); } catch { /* gone */ }
+  }
+}
+/** Remove a left-over lease (nobody holds it). True when it is gone. */
+function breakLeftOverLease(file: string): boolean {
+  const outcome = underClaim(file, leaseLeftOver);
+  return outcome === "removed" || outcome === "gone";
+}
 /** Take the scope's exclusive lease (a lock file naming this process). False when a live other process holds it. */
 function acquireLease(root: string): boolean {
   const file = scopeLockPath(root);
   for (let attempt = 0; attempt < 2; attempt++) {
+    // The lease appears whole or not at all: written under a name of its own, then linked into place.
+    const whole = `${file}.new-${process.pid}-${randomBytes(6).toString("hex")}`;
     try {
-      writeFileSync(file, JSON.stringify(ownProcessRecord()), { flag: "wx", mode: 0o600 });
+      writeFileSync(whole, JSON.stringify(ownProcessRecord()), { flag: "wx", mode: 0o600 });
+      linkSync(whole, file);
       return true;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") return false;
-      try {
-        const held = registerBusyloopPayloadSite("read", JSON.parse(readFileSync(file, "utf8"))) as Partial<ProcessRecord>;
-        if (typeof held.pid === "number" && processRunning({ pid: held.pid, id: typeof held.id === "string" ? held.id : null })) return false;
-        unlinkSync(file); // its holder is provably gone
-      } catch { return false; } // unreadable or racing: in doubt, skip
-    }
+      const code = (error as NodeJS.ErrnoException).code;
+      // a data folder on a drive with no hard links (exFAT, FAT32): the plain exclusive create, as before
+      if (code !== undefined && NO_HARD_LINKS.has(code)) {
+        try { writeFileSync(file, JSON.stringify(ownProcessRecord()), { flag: "wx", mode: 0o600 }); return true; } catch (again) {
+          if ((again as NodeJS.ErrnoException).code !== "EEXIST") return false;
+        }
+      } else if (code !== "EEXIST") return false;
+    } finally { try { unlinkSync(whole); } catch { /* not made */ } }
+    if (!breakLeftOverLease(file)) return false;
   }
   return false;
 }
-function releaseLease(root: string): void {
-  try { unlinkSync(scopeLockPath(root)); } catch { /* already gone */ }
+/** Give the lease back: only a lease naming this process is removed, never another holder's, and only under the claim. While another
+ *  claimer judges it, the lease stays (others wait) and the release is tried again shortly. */
+function releaseLease(root: string, holder: number = ownProcessRecord().pid, delay = 20): void {
+  const outcome = underClaim(scopeLockPath(root), judged => (JSON.parse(readFileSync(judged, "utf8")) as Partial<ProcessRecord>).pid === holder);
+  if (outcome === "busy") setTimeout(() => releaseLease(root, holder, Math.min(delay * 2, 1_000)), delay).unref();
 }
+/** For tests: the lease taken and given back exactly as the scope setups above take it. */
+export const leaseForTests = { acquire: acquireLease, release: releaseLease };
 /** True while another live process holds the prune lease on this scope. */
 function leaseHeldByOther(root: string): boolean {
   try {

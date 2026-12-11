@@ -97,11 +97,12 @@ import { SendAttemptStore, attemptError, type AttemptSnapshot, type BindingKey, 
 import { beginWrite, endWrite, undoWrite } from "./write-tx.ts";
 import { schemaStep } from "./read-only-start.ts";
 import { murageLine } from "./murage-line.ts";
-import { DatabaseSync } from "./sqlite-open.ts";
+import { type DatabaseSync, openSqlite } from "./sqlite-open.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { afterCommit, txScopeBegin, txScopeEnd } from "./tx-scope.ts";
 import { RESTORE_HOLDS_DDL } from "./restore-fence.ts";
 import { deleteSpeechSendMarkers } from "./tts/reply-schema.ts";
+import { withSecureDelete } from "./secure-delete.ts";
 import { groupDeletionKey, ownerDeletedThread, OWNER_DELETIONS_DDL } from "./owner-deletions.ts";
 import { SEND_NOTICE_ENGLISH, sendNoticeActivityName, type SendNoticeCode } from "../shared/send-notice.ts";
 import { askProofRecordSchema, type AskProofRecord } from "../shared/phone-ask-contract.ts";
@@ -510,19 +511,19 @@ export class SendStore {
   private observer: ((threadId: string) => void) | null = null;
 
   constructor(getDb?: () => DatabaseSync) {
-    this.getDb = getDb ?? (() => (this.fallback ??= new DatabaseSync(":memory:")));
+    this.getDb = getDb ?? (() => (this.fallback ??= openSqlite(":memory:")));
   }
 
   /** Point the store at the server's message database. */
   use(getDb: (() => DatabaseSync) | null): void {
-    this.getDb = getDb ?? (() => (this.fallback ??= new DatabaseSync(":memory:")));
+    this.getDb = getDb ?? (() => (this.fallback ??= openSqlite(":memory:")));
     this.lateOpen.clear();
   }
 
   /** Tests: a clean in-memory store. */
   reset(): void {
     this.fallback = null;
-    this.getDb = () => (this.fallback ??= new DatabaseSync(":memory:"));
+    this.getDb = () => (this.fallback ??= openSqlite(":memory:"));
     this.lateOpen.clear();
     this.observer = null;
     this.gate = null;
@@ -543,7 +544,8 @@ export class SendStore {
     const db = this.db();
     const rows = db.prepare("SELECT DISTINCT thread_id AS t, owner_id AS o, kind AS k FROM owner_sends").all() as Array<{ t: string; o: string; k: SendKind }>;
     const touched = new Set<string>();
-    this.atomically((tx) => {
+    // the rows hold the owner's typed words (text, prompt): their pages are zeroed when freed (secure-delete.ts)
+    withSecureDelete(db, () => this.atomically((tx) => {
       for (const { t, o, k } of rows) {
         // The thread's own record, or (for a channel's threads) the channel's: a crash between the registry write and the
         // per-thread cleanup leaves only the channel's record.
@@ -553,7 +555,7 @@ export class SendStore {
         deleteSpeechSendMarkers(tx, t, gone.map((row) => row.send_id as string | null));
         touched.add(t);
       }
-    });
+    }));
     return [...touched];
   }
 
@@ -641,10 +643,11 @@ export class SendStore {
     // Receipt-backed resends have a separate replacement identity. Keep the
     // original chip and receipt so another restore can fence a retried press.
     if (row.messageId || this.attemptFor(row)) return;
-    this.atomically((db) => {
+    // a refused or failed chip still holds the owner's words (text, prompt): its pages are zeroed when freed (secure-delete.ts)
+    withSecureDelete(this.db(), () => this.atomically((db) => {
       db.prepare("DELETE FROM owner_sends WHERE seq=?").run(seq);
       deleteSpeechSendMarkers(db, row.threadId, [row.sendId]);
-    });
+    }));
     this.notify(row.threadId);
   }
 
@@ -715,7 +718,8 @@ export class SendStore {
             // Reserve the new row's order before deleting the old maximum.
             // MAX(rowid) is an indexed right-edge lookup, independent of history.
             legacyNextSeq = Number((db.prepare("SELECT COALESCE(MAX(seq),0)+1 AS next FROM owner_sends").get() as { next: number }).next);
-            db.prepare("DELETE FROM owner_sends WHERE seq=?").run(prior.seq);
+            // the prior chip still holds the owner's words (text, prompt): its pages are zeroed (secure-delete.ts)
+            withSecureDelete(db, () => db.prepare("DELETE FROM owner_sends WHERE seq=?").run(prior.seq));
             priorGone = true;
             typedAt = prior.createdAt;
           } else {
@@ -914,6 +918,11 @@ export class SendStore {
    * are still visible. A finished row also drops its prompt (quoted text).
    */
   settle(seq: number, status: "started" | "delivered" | "unconfirmed" | "failed" | "refused" | "cancelled", messageId?: string, notice?: SendNoticeCode): void {
+    // a settle that ends the row's need for its words blanks text and prompt: those pages are zeroed (secure-delete.ts)
+    withSecureDelete(this.db(), () => this.settleRow(seq, status, messageId, notice));
+  }
+
+  private settleRow(seq: number, status: "started" | "delivered" | "unconfirmed" | "failed" | "refused" | "cancelled", messageId?: string, notice?: SendNoticeCode): void {
     if ((status === "started" || status === "delivered") && !messageId) throw new Error(`a ${status} send needs its transcript line`);
     if (status === "refused" && !notice) throw new Error("a refused send needs its notice");
     this.atomically(() => {
@@ -997,9 +1006,9 @@ export class SendStore {
     // Each Stop mints its own token: only a Send again pressed after it (on the held chip that carries it) can present it.
     return this.atomically(db => {
       const token = randomUUID();
-      const changed = Number(db.prepare("UPDATE owner_sends SET stopped=1, stop_gen=? WHERE thread_id=? AND status IN ('sending','queued') AND dispatched=0 AND stopped=0").run(token, threadId).changes);
+      const queueIds = (db.prepare("UPDATE owner_sends SET stopped=1, stop_gen=? WHERE thread_id=? AND status IN ('sending','queued') AND dispatched=0 AND stopped=0 RETURNING queue_id").all(token, threadId) as Array<{ queue_id: string }>).map(row => String(row.queue_id));
       if (this.attempts()) db.prepare("UPDATE send_attempts SET stop_gen=?,revision=revision+1 WHERE phase<>'terminal' AND queue_id IN (SELECT queue_id FROM owner_sends WHERE thread_id=? AND stop_gen=?)").run(token, threadId, token);
-      return changed;
+      return queueIds.length;
     });
   }
 
@@ -1014,7 +1023,9 @@ export class SendStore {
 
   /** An unconfirmed row that has its line and can no longer be put back in line holds no words of its own. */
   scrub(seq: number): void {
-    this.db().prepare("UPDATE owner_sends SET text='', prompt=NULL WHERE seq=? AND status='unconfirmed' AND message_id IS NOT NULL").run(seq);
+    const db = this.db();
+    // the words leave the row: their pages are zeroed (secure-delete.ts)
+    withSecureDelete(db, () => db.prepare("UPDATE owner_sends SET text='', prompt=NULL WHERE seq=? AND status='unconfirmed' AND message_id IS NOT NULL").run(seq));
   }
 
   /**
@@ -1114,7 +1125,8 @@ export class SendStore {
    * Runs on EVERY start, so a crash at any point of an earlier run is finished.
    */
   recover(): { requeued: SendRow[]; unresolved: SendRow[] } {
-    return this.atomically((db) => {
+    // the stopped-send rewrite below nulls queued prompts (the owner's words): freed pages are zeroed (secure-delete.ts)
+    return withSecureDelete(this.db(), () => this.atomically((db) => {
       const now = Date.now();
       mintMissingStopTokens(db);
       // Messages that were waiting when the owner pressed Stop never run on their own after a restart: each is held as a chip (Send again / Dismiss),
@@ -1125,7 +1137,7 @@ export class SendStore {
       db.prepare("UPDATE owner_sends SET status='queued', updated_at=? WHERE status='sending' AND dispatched=0").run(now);
       this.lateOpen.clear();
       return { requeued: sending, unresolved };
-    });
+    }));
   }
 
   /**

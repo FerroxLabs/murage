@@ -11,13 +11,16 @@
 // whole it says so (complete:false) and every later reply keeps the 1.0.21 outcome. Nothing here is ever logged.
 import { SECRET_SCAN_BUDGET } from "../../shared/md-secret-label.mjs";
 import { CONTEXT_LIMIT, checkTurnUnit, type Scanner } from "../redact-stream-release.ts";
-import { ownerZoneGrade, redactCredentialShapesInText } from "../redact.ts";
+import { ownerValueShapeIn, ownerZoneGrade, ownerZoneLabelValues, redactCredentialShapesInText } from "../redact.ts";
 
 /** One value the turn's policy masked. Only derived forms are kept; the raw span is dropped once these are built. */
 /** `shape` (q1023-rcready, MAIN-RULING 2026-11-26T21:44:41Z): recorded from a span that is a PEM private-key body or holds a
  * high-precision credential shape (redact.ts redactCredentialShapesInText: PEM, Bearer, JWT, vendor-prefix keys). Only these values
  * are masked in place in the owner's own chat (owner-display.ts credentialGradeView); every other value keeps option B (shown). */
-export type MaskedValue = Readonly<{ norm: string; mixed: boolean; cls: MaskedClass; shape?: true }>;
+/** `stored` (q1026-redactbuild, MAIN-RULING 2026-12-03T00:15:18Z Q4 Rec A): the 1.0.25 credential grade (a PEM body, a 1.0.25 credential
+ * shape, or a value right after a credential label). It builds ONLY the stored strict text of an owner reply, so every shared reader of
+ * that row keeps the 1.0.25 bytes; the owner's own view reads `shape`. */
+export type MaskedValue = Readonly<{ norm: string; mixed: boolean; cls: MaskedClass; shape?: true; stored?: true }>;
 /** q1023-heldscan: what KIND of token a masked value is. Only this name is ever logged (never the value, a length or an index). */
 export type MaskedClass = "uuid" | "digest" | "base64" | "url" | "digits" | "region-line" | "encoded" | "word" | "other";
 export type Incomplete = "unproven-latch" | "unmatched-hit" | "scan-limit" | "bound" | "blind" | "tail-evicted" | "recorder-error" | "unavailable";
@@ -99,6 +102,9 @@ export function mixedValue(norm: string): boolean {
 }
 /** The text holds a high-precision credential shape (the rules the owner's own chat masks in place). A throw counts as a shape. */
 const shapeSpan = (text: string) => { try { return redactCredentialShapesInText(text) !== text; } catch { return true; } };
+/** q1026-redactbuild G kept (MAIN-RULING :20658): the span holds a value shape only the owner's view masks (a generic random token, a URL
+ * password). Its values are owner grade (`shape`) on top of the 1.0.25 grade; the stored grade stays 1.0.25. A throw counts as a shape. */
+const ownerShapeSpan = (text: string) => { try { return ownerValueShapeIn(text); } catch { return true; } };
 /** q1023-rcready (MAIN-RULING 2026-11-26T23:37:25Z W9): the span's value stands right after a CREDENTIAL LABEL (`api_key=`, `token:`,
  * `password=`, joined labels): the line the span starts on, up to the end of the span's first line, names a credential by the same
  * matcher the shared-audience hold uses (namesCredentialWord). Such a value is an obvious key: the owner chat masks it in place. */
@@ -137,7 +143,7 @@ const CREDENTIAL_LABEL = /(?<!\p{L})(?:pass(?:word|wd|phrase|code)?|pwd|secrets?
 const CREDENTIAL_SUFFIX = /(?:token|key|secret|passwd|password|pwd|credentials?)s?$/i;
 const KEY_WORDS = /^(?:monkeys?|donkeys?|turkeys?|hockey|whiskeys?|jockeys?|lackeys?|mickeys?|turnkeys?|hickeys?)$/i;
 /** A word of the line, not a part of one (the raw word AND the camelCase-split form are both tried, so `dbpassWord` and `myToKen` stay credentials) (`Bypass results` and `Keyboard shortcuts` name no credential); camelCase is split first (`AuthToken`). */
-const labelWord = (w: string) => { const base = w.replace(/\d+$/, ""); return CREDENTIAL_SUFFIX.test(base) && !KEY_WORDS.test(base); };
+const labelWord = (w: string) => { const base = w.replace(/(?<!\d)\d+$/, ""); return CREDENTIAL_SUFFIX.test(base) && !KEY_WORDS.test(base); };
 const namesCredentialWord = (line: string) => CREDENTIAL_LABEL.test(line.replace(/([a-z])([A-Z])/g, "$1 $2")) || [line, line.replace(/([a-z\d])([A-Z])/g, "$1 $2")].some(text => text.split(/[^\p{L}\p{N}]+/u).some(labelWord));
 /** A line that ONLY names a credential (`oauthtoken`, `hmackey`, `Authorization`, no colon): the value, a UUID included, is on the next line. */
 const headsCredential = (line: string) => !UUID_LINE.test(line.trim()) && !DIGEST_LINE.test(line.trim()) && namesCredentialWord(line) && /[\p{L}\p{N}]/u.test(line);
@@ -196,7 +202,7 @@ export function spanValues(slice: string): string[] {
   return out;
 }
 
-const EDGES = /^[\s()[\]{}<>,;:.!?"'`*_~|]+|[\s()[\]{}<>,;:.!?"'`*_~|]+$/g;
+const EDGES = /^[\s()[\]{}<>,;:.!?"'`*_~|]+|(?<![\s()[\]{}<>,;:.!?"'`*_~|])[\s()[\]{}<>,;:.!?"'`*_~|]+$/g;
 /** One of the first lines of a region. `name: value` (H1): its value, never the line with its label. Otherwise the line whole. A
  * value of several words (`sunshine (prod)`) is also each run of 8 or more credential characters, and on the label's own line
  * (`first`) each word of 4 or more characters: the words after the value must not hide it (self-review H2). */
@@ -258,7 +264,7 @@ export function labelledRegionValues(text: string, spans: readonly Readonly<{ fr
     for (const line of region.split("\n").map(raw => raw.trim()).filter(Boolean)) {
       // every depth, the first three lines too (ASTRA/FABLE q1023-heldscan 3f7013d354: `| secret | <v> |` on line 2 or 3, a bare heading then the value)
       if (namesCredential(line)) out.push(...credentialLineValues(line).filter(ownerZoneGrade));
-      else if (headsCredential(before) && (UUID_LINE.test(line) || line.length >= 3) && ownerZoneGrade(line)) out.push(line);
+      else if (headsCredential(before) && (UUID_LINE.test(line) || line.length >= 3) && !/\s/.test(line) && ownerZoneGrade(line)) out.push(line);
       before = line;
     }
   }
@@ -295,26 +301,30 @@ export function createMaskedValueRecorder(options: { scan?: Scanner } = {}): Mas
   // pieces it took back)
   const streams = new Map<string, Open>(), chains = new Map<string, string[]>();
   const incomplete = (why: Incomplete) => { if (complete) { complete = false; reason = why; cached = undefined; } };
-  const put = (norm: string, cls: MaskedClass, shape = false) => {
+  const put = (norm: string, cls: MaskedClass, shape = false, stored = false) => {
     if (!norm) return;
     // a value seen first outside a credential shape and then inside one is a credential: fail closed, the mark is never dropped
-    if (norms.has(norm)) { const at = shape ? values.findIndex(value => value.norm === norm && !value.shape) : -1; if (at >= 0) { values[at] = Object.freeze({ ...values[at]!, shape: true as const }); cached = undefined; } return; }
-    norms.add(norm); values.push(Object.freeze({ norm, mixed: mixedValue(norm), cls, ...(shape ? { shape: true as const } : {}) }));
+    if (norms.has(norm)) {
+      const at = values.findIndex(value => value.norm === norm && ((shape && !value.shape) || (stored && !value.stored)));
+      if (at >= 0) { values[at] = Object.freeze({ ...values[at]!, ...(shape ? { shape: true as const } : {}), ...(stored ? { stored: true as const } : {}) }); cached = undefined; }
+      return;
+    }
+    norms.add(norm); values.push(Object.freeze({ norm, mixed: mixedValue(norm), cls, ...(shape ? { shape: true as const } : {}), ...(stored ? { stored: true as const } : {}) }));
     const seq = values.length;
     for (let i = 0; i + MIXED_GRAM <= norm.length; i++) { const gram = norm.slice(i, i + MIXED_GRAM); if (mixedValue(gram) && !gramsMixed.has(gram)) gramsMixed.set(gram, seq); }
     for (let i = 0; i + ANY_GRAM <= norm.length; i++) { const gram = norm.slice(i, i + ANY_GRAM); if (!gramsAny.has(gram)) gramsAny.set(gram, seq); }
     cached = undefined;
   };
-  const add = (raw: string, cls?: MaskedClass, shape = false) => {
+  const add = (raw: string, cls?: MaskedClass, shape = false, stored = false) => {
     let value = raw;
     if (value.length > VALUE_MAX) { incomplete("bound"); value = value.slice(0, VALUE_MAX); }
     const norm = normValue(value);
     if (!norm) return;
-    if (norms.has(norm)) { if (shape) put(norm, cls ?? classOfValue(value), true); return; }
+    if (norms.has(norm)) { if (shape || stored) put(norm, cls ?? classOfValue(value), shape, stored); return; }
     if (total + value.length > VALUES_TOTAL) { incomplete("bound"); return; }
     if (++count > MAX_VALUES) { incomplete("bound"); return; }
     const kind = cls ?? classOfValue(value);
-    total += value.length; put(norm, kind, shape);
+    total += value.length; put(norm, kind, shape, stored);
     // ASTRA N1: the value repeated in an encoded form (base64, hex, written backwards) is the value too. A value of 8 or more
     // characters only: the encoded form of a short word is not a finding of its own.
     if (norm.length >= 8) {
@@ -347,8 +357,17 @@ export function createMaskedValueRecorder(options: { scan?: Scanner } = {}): Mas
     // a value on a credential-labelled line deep in a wrapped region is credential grade too (label wins, MAIN-RULING 2026-11-27); a
     // labelled value under the 16-character floor with no credential shape is not (MAIN-RULING 2026-11-27T03:17:37Z)
     // q1023-labelfloor + q1023-ownershow: a labelled value is credential grade only by the one owner-zone rule (redact.ts ownerZoneGrade)
-    const shaped = new Set([...maskedSpanValues(text, sure).values, ...maskedSpanValues(text, labelled).values.filter(ownerZoneGrade), ...labelledRegionValues(text, spans)]);
-    for (const value of found) add(value, undefined, shaped.has(value));
+    // MAIN-RULING ownermask 2026-11-27 (H1): a value with words after it is never credential grade as a LINE (the kept words would then
+    // count as parts of it and the owner's reply would be masked whole); the secret itself is, exactly as the owner zone cuts it
+    const oneToken = (value: string) => !/\s/.test(value.trim()) && ownerZoneGrade(value);
+    // a reading of two texts joined at `unitAt` takes each side's own values, never one that runs across the join
+    const cut = ownerZoneLabelValues(text, unitAt);
+    const shaped = new Set([...maskedSpanValues(text, sure).values, ...maskedSpanValues(text, labelled).values.filter(oneToken), ...labelledRegionValues(text, spans), ...cut]);
+    // q1026-basemerge (MAIN-RULING :17923 (5) + :20658, redactbuild MINUS S1): the stored text takes the 1.0.25 grade; the owner's own
+    // view takes it plus the values of a span with an owner-only value shape (G kept)
+    const owned = new Set(maskedSpanValues(text, spans.filter(span => !sure.includes(span) && ownerShapeSpan(text.slice(span.from, span.to)))).values);
+    for (const value of found) add(value, undefined, shaped.has(value) || owned.has(value), shaped.has(value));
+    for (const value of cut) add(value, undefined, true, true);
     // The unit read here (from `unitAt`) lies inside a region a label BEFORE it opened (a marked label in the previous item or in a
     // taken-back piece masks to the end of the text): every line of the unit is then masked text, not only the region's first lines.
     if (unitAt >= 0 && spans.some(span => span.wrapped === true && span.from <= unitAt && span.to > unitAt)) for (const line of text.slice(unitAt).split("\n")) if (line.trim()) add(line.trim(), "region-line");
@@ -489,7 +508,7 @@ export function createMaskedValueRecorder(options: { scan?: Scanner } = {}): Mas
       if (!previous.complete) incomplete(previous.reason ?? "unavailable");
       // the windows are rebuilt from the carried forms (a snapshot gives membership only)
       // q1023-rcready: the credential-shape mark carries too, so the rebuilt attempt still masks a quote of it in the owner chat
-      for (const value of previous.values) put(value.norm, value.cls ?? "other", value.shape === true);
+      for (const value of previous.values) put(value.norm, value.cls ?? "other", value.shape === true, value.stored === true);
       count = Math.max(count, Math.ceil(values.length / 5));
       carry = viewCarry = previous.carry; cached = undefined;
     },

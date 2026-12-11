@@ -2,7 +2,7 @@ import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
-import { startupRecoveryReason } from './installation-recovery-controller.mjs';
+import { startupFailedSentence, startupRecoveryReason } from './installation-recovery-controller.mjs';
 const main = readFileSync(new URL('./main.mjs', import.meta.url), 'utf8');
 function splashFixture({ missing = false, destroys = true } = {}) {
   const ticks = [], windows = [];
@@ -93,6 +93,8 @@ function recoveryFixture({ constructThrows = false } = {}) {
     desktopRecoveryMode: false, serverReady: true, recoveryWindow: null, recoveryActivateRegistered: false,
     desktopDataDir: null, backupScheduleHost: null, BrowserWindow: {}, electronIpcMain: {}, dialog: { showErrorBox() { calls.push('box'); } },
     __dirname: '/fixture', readPersistedSkin: () => 'light', nativeTheme: {},
+    // SE08: the unnamed-failure sentence is built from the code and the log path
+    startupFailedSentence, serverStartFailureCode: null, LOG_DIR: '/fixture/logs', path: { join: (...parts) => parts.join('/') },
     canRestoreSeparateInstallation() {}, canCaptureSeparateInstallation() {}, runSnapshotDesktopRecovery() {}, runSeparateDesktopRecovery() {}, runEncryptedSeparateDesktopRecovery() {}, runDesktopRecovery() {}, requireDesktopBackupTool() {},
     closeStartupSplash: () => calls.push('close'),
     app: { on() {}, quit() { calls.push('quit'); } },
@@ -182,7 +184,7 @@ test('BF-2 integration: owned handoff, real cleanup and retained Quit surface su
     desktopCleanupStage: '', awaitOwnedWork: promise => promise, ownedServerChildren: [],
     SERVER_CHILD_STOP_TIMEOUT_MS: 100, desktopStartup: Promise.resolve(), backupToolCheck: Promise.resolve(),
     backupRemoteOperations: [], credentialWrites: [], companionStarts: [], stopDesktopCompanion: settled,
-    browserLifecycleCleanups: new Map(), browserHost: null, cuaReady: Promise.resolve(), stopCua: settled,
+    browserLifecycleCleanups: new Map(), browserHost: null, cuaReady: Promise.resolve(), stopCua: settled, beginCuaShutdown: noop,
     CUA_STOP_TIMEOUT_MS: 100, desktopDataOwner: { release: () => calls.push('release') }, exitedServerChildren: [],
     recordStartupRefusal: error => { failures.push(error); calls.push('record'); }, shutdownCause: null, noteShutdownCause: noop,
     startupFailureExit: false, closedBackupRequested: false, closeStartupSplash: noop,

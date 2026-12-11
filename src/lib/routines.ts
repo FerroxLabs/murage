@@ -107,6 +107,7 @@ export interface RoutineRun {
   manual: boolean;
   triggerSource?: RoutineRunTrigger;
   webhookId?: string;
+  eventResult?: { state: "owed" | "held" | "done"; reason?: string };
   deliveryId?: string;
   /** Room task created for a team-goal run. */
   executionThreadId?: string;

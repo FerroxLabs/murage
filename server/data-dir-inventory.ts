@@ -21,7 +21,7 @@
 //                restorable stage; reported "missing" when absent
 //   owner-file   optional owner file copied into the restorable stage
 //   owner-folder folder of owner work copied into the restorable stage
-//   database     messages.db, connected-app-ledger.db and phone-calls.db, captured through a consistent SQLite snapshot
+//   database     messages.db, connected-app-ledger.db, phone-calls.db and memcore.db, captured through a consistent SQLite snapshot
 //   sidecar      SQLite -wal/-shm files covered by their database's snapshot
 //   retained     kept in the encrypted backup but never restored by itself
 //   excluded     runtime, cache, rebuildable, trust or credential state;
@@ -50,6 +50,7 @@ const LEFTOVER = "Temporary files left by an interrupted task; not restored";
 const DERIVED_SKILLS = "Derived skill search index rebuilt from the skill library; not restored";
 const RESTORE_MARKER = "Written by a restore into the installation it made; not restored";
 const OS_METADATA = "Folder metadata the operating system writes; not restored";
+const VM_WORKSPACE = "VM workspace: not quiesced, holds browser credentials; never in a backup";
 const UNRECOGNISED_WHY = "Not recognised by Murage, so the backup leaves it out; it stays where it is in the data folder";
 
 const record = (): DataDirEntry => ({ backup: "record", why: APPLICATION });
@@ -178,6 +179,12 @@ export const DATA_DIR_ENTRIES: Readonly<Record<string, DataDirEntry>> = Object.f
   "phone-calls.db-wal": { backup: "sidecar", why: APPLICATION },
   "phone-calls.db-shm": { backup: "sidecar", why: APPLICATION },
   "phone-calls.db-journal": { backup: "sidecar", why: APPLICATION },
+  // The 1.0.26 memory core (server/memcore/door.ts memcoreFile): the owner's saved notes, the 1.0.24 bring-over row and what a forget still
+  // owes. Captured through the same consistent SQLite snapshot and restored whole (MAIN-RULING :12105, the phone-calls.db precedent).
+  "memcore.db": { backup: "database", why: "The bots' saved notes and what a forget still owes, so a restored computer keeps them and brings older memory over only once" },
+  "memcore.db-wal": { backup: "sidecar", why: APPLICATION },
+  "memcore.db-shm": { backup: "sidecar", why: APPLICATION },
+  "memcore.db-journal": { backup: "sidecar", why: APPLICATION },
   "memory-index.db-wal": { backup: "sidecar", why: APPLICATION },
   "memory-index.db-shm": { backup: "sidecar", why: APPLICATION },
   // Local worker open/reset markers travel with the disposable index, never
@@ -190,6 +197,7 @@ export const DATA_DIR_ENTRIES: Readonly<Record<string, DataDirEntry>> = Object.f
   "memory-index.db": { backup: "retained", why: "Consistent memory search projection retained encrypted only; rebuild from paused messages.db authority after review" },
   "decision-gate.jsonl": excluded("Release gate diagnostic observations; not restored"),
   "decision-queues": { backup: "retained", why: "Durable approval source data retained encrypted only; requests from the prior installation never resume after restore" },
+  "library-proposals": { backup: "retained", why: "Library approval pins, owner taps and import journals retained encrypted only; restoring a backup never resumes a proposal" },
   "channels": { backup: "retained", why: "Channel bindings and receipt history retained encrypted only; re-pairing required before use" },
   "highlevel": excluded("HighLevel connection record (ids, location name and a token fingerprint, never the token) and change journal; not in a backup: the token is added again and the location checked again on the restored computer"),
   // MAIN 20:09Z: this formerly unclassified owner file must survive backup plus restore.
@@ -225,6 +233,8 @@ export const DATA_DIR_ENTRIES: Readonly<Record<string, DataDirEntry>> = Object.f
   // The newest Murage version that opened this data (shared/data-version-marker.mjs), so an older build can say which version to install.
   // It describes this folder only: a restore leaves the destination's own.
   "data-version.json": excluded("Which Murage version last wrote this data folder at the newest; written again by each start; not restored"),
+  "memory-rescue.json.next": excluded(LEFTOVER),
+  "memory-rescue.json": excluded("Start-up note naming the one rescue copy made when memory could not be read (1.0.22); local to this computer"),
   "memory-upgrade-status.json": excluded("Start-up note written while the memory upgrade runs (progress, or why it could not run); removed when the upgrade finishes"),
   // Installation-local recovery notice obligations must not replay in a restored installation.
   "fence-notices": excluded(RUNTIME),
@@ -358,10 +368,10 @@ export const DATA_DIR_ENTRIES: Readonly<Record<string, DataDirEntry>> = Object.f
 
   ".DS_Store": excluded(OS_METADATA), "Thumbs.db": excluded(OS_METADATA), "desktop.ini": excluded(OS_METADATA),
 
-  // Workspaces bind-mounted into a local VM also hold native browser
-  // profiles the installation lease cannot quiesce.
-  "vm-home": { backup: "refused", why: "VM workspace not quiesced; includes native browser credentials", code: "VM_WORKSPACE_BACKUP_UNSUPPORTED" },
-  "vm-homes": { backup: "refused", why: "VM workspace not quiesced; includes native browser credentials", code: "VM_WORKSPACE_BACKUP_UNSUPPORTED" },
+  // Workspaces bind-mounted into a local VM (container-computer.ts) also hold native browser profiles the installation lease cannot
+  // quiesce. They are left out and listed, never stored (1.0.24 q1024-s-data: refusing them stopped every backup from the first use of
+  // the container computer on, and nothing ever removes the folder); the damaged-installation export already left them out.
+  "vm-home": excluded(VM_WORKSPACE), "vm-homes": excluded(VM_WORKSPACE),
   // An interrupted bot-package import is recovered at the next start. Until
   // then bots.json may sit between two rosters, so it stays refused.
   ".package-import-transaction": { backup: "refused", why: "Bot import not yet recovered", code: "BACKUP_UNCLASSIFIED_COMPONENT" },
@@ -426,6 +436,9 @@ export const DATA_DIR_PATTERNS: ReadonlyArray<{ pattern: RegExp; entry: DataDirE
   // A memory index that failed its integrity check is set aside and rebuilt
   // (memory/index.ts). The copy is derived from messages.db.
   { pattern: /^memory-index\.db\.corrupt-\d+(?:-wal|-shm)?$/, entry: excluded("Damaged memory search index set aside and rebuilt from messages.db; not restored"), example: "memory-index.db.corrupt-1790000000000" },
+  // A memory core file that failed its check is set aside and a new one made (memcore/index.ts). It may hold words of notes the owner
+  // forgot, so it never travels in a backup.
+  { pattern: /^memcore\.db\.corrupt-\d+(?:-wal|-shm)?$/, entry: excluded("Damaged memory core file set aside; it may hold forgotten notes, so it is not restored"), example: "memcore.db.corrupt-1790000000000" },
   // An unreadable handoff-budget file set aside at startup (coordination-budget.ts).
   { pattern: /^coordination-roots\.json\.invalid-\d+$/, entry: excluded("Unreadable handoff-budget file set aside; not restored"), example: "coordination-roots.json.invalid-1790000000000" },
   // A consistent copy of messages.db taken before the boot-time project-row

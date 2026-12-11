@@ -4,7 +4,7 @@ import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
-import { DatabaseSync } from './sqlite-open.ts';
+import { DatabaseSync } from './testing/sqlite-metered.ts';
 import { afterEach, expect, it, vi } from 'vitest';
 const fakeState=vi.hoisted(()=>{vi.resetModules();return {constructors:0};});
 // This sparse-WAL VM models SQLite; native loading has separate real-worker witnesses.

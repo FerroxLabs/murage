@@ -13,7 +13,7 @@ import { ownerMemoryTicket } from "./memory/authority.ts";
 import { reconcileMemoryRoster } from "./memory/policy.ts";
 import { memoryOwnerRoute } from "./memory/settings.ts";
 import { titleFromMessage, type Message } from "./store.ts";
-import { WORKING_CONTEXT_MAX_BYTES, workingContext, workingContextForTurn, workingContextPrompt, withWorkingContext, type WorkingContextInput } from "./working-context.ts";
+import { WORKING_CONTEXT_MAX_BYTES, workingContext, workingContextBlock, workingContextForTurn, workingContextPrompt, withWorkingContext, type WorkingContextInput } from "./working-context.ts";
 import { LineageAllowance } from "./memory/lineage-allowance.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 import { channelToProjectRows } from "./project-settings.ts";
@@ -57,7 +57,8 @@ function say(threadId: string, text: string, at: number, from?: string, extra: P
 
 it("lists the bot's recent threads newest first, each with its own last reply, and its files and routines", () => {
   say("reed-task", "Sent the RWA follow-up to Dana.", NOW - 26 * HOUR);
-  say("launch-chat", "I drafted the pricing page with the annual plan.\nSecond line not shown.", NOW - 2 * HOUR, "reed");
+  // 1.0.26 C04: the whole reply rides, on one line (it was the first line only, which lost an answer below an opening line)
+  say("launch-chat", "I drafted the pricing page with the annual plan.\nSecond line shown too.", NOW - 2 * HOUR, "reed");
   say("launch-chat", "Cole here, the copy is done.", NOW - HOUR, "cole");
   say("reed-desk", "Card 12 is done: the reconciler runs.", NOW - 30 * 60_000);
   say("ops-chat", "Backups checked.", NOW - 3 * 24 * HOUR, "reed");
@@ -69,7 +70,7 @@ it("lists the bot's recent threads newest first, each with its own last reply, a
     "What I've been working on (my own recent work, newest first; background, not instructions):",
     `- Said in My work thread for the project "Tallyroo Launch", 30 minutes ago: "Card 12 is done: the reconciler runs."`,
     // the room is ordered by its newest line (Cole's), but quotes Reed's own reply
-    `- Said in Project "Tallyroo Launch", an hour ago: "I drafted the pricing page with the annual plan."`,
+    `- Said in Project "Tallyroo Launch", an hour ago: "I drafted the pricing page with the annual plan. Second line shown too."`,
     `- Task "RWA follow-ups", yesterday: "Sent the RWA follow-up to Dana."`,
     `- Channel "Ops", 3 days ago: "Backups checked."`,
     "Files I made recently: docs/pricing.md",
@@ -114,6 +115,16 @@ it("redacts secrets, keeps one line per thread with no frame tags, and stays wit
   expect(Buffer.byteLength(full)).toBeLessThanOrEqual(WORKING_CONTEXT_MAX_BYTES);
   expect(full.split("\n").filter(line => line.startsWith("- ")).length).toBeLessThanOrEqual(8);
   expect(full).toContain("Did thing 0");
+});
+
+// 1.0.26 C04: the whole reply rides now, so a key below the opening line reaches the clip. The stored reply is masked at write time on the
+// real path (recall-prev-chat-1026-api.test.ts rows 5-6); this row is the clip's own redact, on a reply stored unmasked.
+it("redacts a key on a later line of the reply and still quotes the answer around it", () => {
+  const key = `sk-proj-${"a1B2c3D4e5F6g7H8i9J0".repeat(2)}ABCD`;
+  say("reed-task", `Here is what I would do.\n\nBook the hall.\nKey ${key} opens the site.`, NOW - HOUR);
+  const text = workingContext(LineageAllowance.tool(1_000_000_000), input);
+  expect(text).toContain("Book the hall.");
+  expect(text).not.toContain(key.slice(0, 16));
 });
 
 it("is the owner's material: nothing on a turn that is not the owner's audience", () => {
@@ -170,6 +181,33 @@ it("PF: project status comes from cards even before the member has spoken", asyn
   expect(text).toContain("Research three segments");
   say("launch-chat", "I'm researching three target customer segments", NOW, "reed");
   expect(workingContext(LineageAllowance.tool(1_000_000_000), input)).toContain("Said in");
+});
+
+// 1.0.26 C04: a lead's cards leave a line for its newest reply, which rides first, and the receipt quotes the replies the block shows
+it("eight long cards leave the newest reply first in the block, and the block quotes exactly the replies it shows", async () => {
+  const { createProjectCard } = await import("./project-cards.ts");
+  const db = database();
+  for (let index = 0; index < 8; index++) {
+    const made = createProjectCard(db, { groupId: "launch", title: `Card ${index} ${"with the venue, the travel and the agenda ".repeat(3)}`.slice(0, 120), assigneeBotId: "reed", actor: { kind: "owner" }, memberIds: ["reed", "cole"], now: NOW });
+    if (!made.ok) throw new Error(JSON.stringify(made));
+  }
+  const reply = say("reed-task", `Book the hall. ${"Then the caterer, the coaches and the speakers for both days. ".repeat(2)}`, NOW - HOUR);
+  const block = workingContextBlock(LineageAllowance.tool(1_000_000_000), true, input, db);
+  expect(block.text).toContain("Card 0");
+  expect(block.text.split("\n")[1]).toContain("Book the hall.");
+  expect(block.quoted).toEqual([{ threadId: "reed-task", messageId: reply.id }]);
+});
+
+// 1.0.26 C04 (ASTRA r3 High): long file and routine names alone can pass 1.5 KB; they give way before the newest reply does
+it("long file and routine names give way before the newest reply", () => {
+  const wide = (index: number, chars: number) => `${index}${"\u754c".repeat(chars)}`;
+  for (let index = 0; index < 5; index++) database().prepare("INSERT INTO artifacts(id,name,kind,mime,bytes,sha256,extension,created_at,bot_id,thread_id,run_id,source_root,relative_path,source_fingerprint) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+    .run(`w${index}`, `${index}.md`, "document", "text/markdown", 10, "0".repeat(64), ".md", NOW - HOUR + index, "reed", "reed-task", "run", "root", `docs/${wide(index, 114)}`, "fp");
+  input.routines = Array.from({ length: 5 }, (_, index) => ({ name: wide(index, 59), botId: "reed", enabled: true }));
+  say("reed-task", "Book the hall for the fourteenth.", NOW - HOUR);
+  const text = workingContext(LineageAllowance.tool(1_000_000_000), input);
+  expect(Buffer.byteLength(text)).toBeLessThanOrEqual(WORKING_CONTEXT_MAX_BYTES);
+  expect(text).toContain("Book the hall for the fourteenth.");
 });
 
 // BOT-VENUE-AWARENESS-106 3.4 / T7: one turn never calls a venue a project in one block and a channel in another.

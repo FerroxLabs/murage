@@ -54,7 +54,6 @@ const WRITABLE_OPENERS: Record<string, { opens: string; worker?: WorkerOpener[] 
   "memory/age-index.ts": { opens: "the memory index file" },
   "memory/index-wal.ts": { opens: "the memory index file" },
   "memory/index-reader.ts": { opens: "the memory index file (options passed by the caller)" },
-  "search-index-worker.ts": { opens: "the search index file" },
   "web-document-budget.ts": { opens: "its own reservations file" },
   "engine-fs.ts": { opens: "an engine's own store" },
   "engine-structure-check.ts": { opens: "nothing: the text is in a comment" },
@@ -66,13 +65,18 @@ const WRITABLE_OPENERS: Record<string, { opens: string; worker?: WorkerOpener[] 
   "sqlite-file-checkpoint.ts": { opens: "delivery-ledger files: checkpoints only" },
   "health/stats-publisher.ts": { opens: "its own statistics file" },
   "session-proof-world.ts": { opens: "a model database of the proof, in memory or a scratch file" },
-  "sqlite-open.ts": { opens: "the re-export other files construct through (the phone-calls file)" },
+  "sqlite-open.ts": { opens: "the shared opener every other file opens through (openSqlite)" },
+  // seen since the scan counts openSqlite (MAIN-RULING :15169 moved openers onto it)
+  "index.ts": { opens: "the phone-calls file (phone-calls.db)" },
+  "memory/legacy-forget-keys.ts": { opens: "a restore candidate before anything of it is written: finishes its owed legacy forgets" },
+  "skill-first-seen.ts": { opens: "its own skill-first-seen.db" },
 };
 
 describe("W-WRITERS: every connection that can write is known, and a worker on the main database stays inside its declared set", () => {
   const openers = new Map<string, number>();
   for (const { path, text } of sources()) {
-    const sites = text.split("\n").filter(line => /new DatabaseSync\(/.test(line) && !/readOnly:\s*true/.test(line) && !/new DatabaseSync\(\s*["']:memory:["']/.test(line)).length;
+    // a connection opens through the shared opener (openSqlite, sqlite-open.ts) or, in the few files allowed to load node:sqlite, the constructor
+    const sites = text.split("\n").filter(line => /new DatabaseSync\(|\bopenSqlite\(/.test(line) && !/readOnly:\s*true/.test(line) && !/(?:new DatabaseSync|\bopenSqlite)\(\s*["']:memory:["']/.test(line)).length;
     if (sites > 0) openers.set(path, sites);
   }
 

@@ -1,3 +1,4 @@
+import { redactConfiguredValues } from "../shared/configured-value-redaction.cjs";
 import { probeFolder } from "./probe-folder.ts";
 import type { TestRelease } from "./mcp-test-release.ts";
 import { augmentedPath } from "./env-path.ts";
@@ -120,14 +121,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function redactConfiguredValues(value: string, env: Record<string, string>): string {
-  let redacted = value;
-  for (const secret of Object.values(env)) {
-    if (secret) redacted = redacted.split(secret).join("[redacted]");
-  }
-  return redacted;
-}
-
 /** Start one stdio server long enough to prove the MCP handshake and list its
  * tools. It is always reaped, never inherits Murage's own workspace or
  * provider credentials, and never returns child stderr or environment values
@@ -156,9 +149,8 @@ export function probeMcpServer(
         ? spawnCli(chat.command, [...chat.args], {
           cwd: probeFolder(),
           // the environment a chat's relay gives the wrapper (chatMcpChildEnv: the system allowlist, PATH, then the
-          // mount's own values), never this server's whole environment; first-run patience reaches the wrapper too
-          env: chatMcpChildEnv({ ...server.env, ...chat.env, ...chat.release.env,
-            ...(installerWindow !== null ? { MURAGE_MCP_TEST_START_MS: String(Math.min(installerWindow + 5_000, 310_000)) } : {}) }),
+          // mount's own values), never this server's whole environment; the wrapper keeps no start window, so this Test's own timeout decides
+          env: chatMcpChildEnv({ ...server.env, ...chat.env, ...chat.release.env }),
           stdio: ["pipe", "pipe", "pipe", "ipc"],
           // started the way a chat's mount relay starts an admitted mount (cli-mount-relay.ts spawnMount): a
           // server-owned child with its IPC channel, never an engine launch
@@ -252,9 +244,9 @@ export function probeMcpServer(
         const candidate = raw as Record<string, unknown>;
         if (typeof candidate.name !== "string" || !candidate.name.trim()) continue;
         tools.push({
-          name: redactConfiguredValues(candidate.name, server.env).slice(0, 200),
+          name: redactConfiguredValues(candidate.name, Object.values(server.env)).slice(0, 200),
           ...(typeof candidate.description === "string"
-            ? { description: redactConfiguredValues(candidate.description, server.env).slice(0, 500) }
+            ? { description: redactConfiguredValues(candidate.description, Object.values(server.env)).slice(0, 500) }
             : {}),
         });
       }

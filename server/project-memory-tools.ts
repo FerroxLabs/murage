@@ -37,6 +37,7 @@ import { ROOM_REPLY_CHECKING, ROOM_REPLY_FORGOTTEN, ROOM_REPLY_WITHHELD } from "
 import { currentTurnLineage } from "./memory/lineage-write.ts";
 import type { LineageRef, PromptPart, ToolText, TurnLineage } from "./memory/lineage-types.ts";
 import { attachResultProvenance } from "./consuming-turn-response.ts";
+import { memcoreOn } from "./memcore/door.ts";
 import { lineRefs, murageObjectRef, promptPart, recordTurnObject, turnRefs, turnToolText, memoryRefs, noneRef } from "./memory/prompt-parts.ts";
 
 export const READ_MESSAGES_MAX = 50;
@@ -472,6 +473,8 @@ export function registerProjectMemoryTools(dependencies: ProjectMemoryToolDeps):
     const refused = strict(body, ["recordId", "sourceMessageId", "threadId", "text"]);
     if (refused) return refused;
     for (const key of ["recordId", "sourceMessageId", "threadId", "text"] as const) if (body[key] !== undefined && typeof body[key] !== "string") return bad(`${key} must be text`);
+    // D4 (lane q1025-memraw-cutover): with the 1.0.25 core switched on a bot brings nothing into the old store's project memory
+    if (memcoreOn()) return { status: 409, body: { error: "MEMORY_MOVED_TO_CORE: memory is kept in the new memory now; a bot cannot bring anything into the old project memory", code: "MEMORY_MOVED_TO_CORE" } };
     const roster = deps!.roster();
     const group = roster.groups.find(entry => entry.id === call.groupId);
     if (!group) return { status: 404, body: { error: "no such project" } };

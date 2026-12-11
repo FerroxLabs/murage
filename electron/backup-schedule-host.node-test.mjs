@@ -47,7 +47,7 @@ function fixture(overrides={}){
     capture:async request=>{calls.push("capture");const identity=await request.readIdentity();assert.equal(identity===fakeKey,true);const bytes=Buffer.from("fictional immutable encrypted artifact");writeFileSync(request.output,bytes,{flag:"wx",mode:0o600});return{ok:true,operation:"backup-encrypted",path:request.output,sha256:digest(bytes),snapshotId:randomUUID(),coverage:{scope:"application-data",fullInstallation:false,credentialPolicy:"preserve-in-encrypted-fidelity"}};},...overrides};
   const create=(extra={})=>createBackupScheduleHost({...host,coordinator:coordinator(),...extra});const controller=create();
   return{root,installation,destination,keyFile,calls,host,controller,coordinator,create,setNow:value=>{now=value;},rotate:()=>{binding=JSON.stringify({...JSON.parse(binding),recipient:"changed"});},
-    async enable(preUpgrade=false,closedApp=false){const status=await controller.selectReferences();await controller.configure(0,{...choices,preUpgrade,closedApp,...Object.fromEntries(["installationRef","destinationRef","recoveryRef"].map(key=>[key,status.refs[key]])),allowIdleRestart:true,allowClosedApp:closedApp});controller.stopPolling();for(let attempt=0;attempt<100&&controller.isPreparing();attempt++)await new Promise(resolve=>setImmediate(resolve));assert.equal(controller.isPreparing(),false,"initial tick must settle before fake-clock advance");},
+    async enable(preUpgrade=false,closedApp=false,setUp=controller=>controller.selectReferences()){const status=await setUp(controller);await controller.configure(0,{...choices,preUpgrade,closedApp,...Object.fromEntries(["installationRef","destinationRef","recoveryRef"].map(key=>[key,status.refs[key]])),allowIdleRestart:true,allowClosedApp:closedApp});controller.stopPolling();for(let attempt=0;attempt<100&&controller.isPreparing();attempt++)await new Promise(resolve=>setImmediate(resolve));assert.equal(controller.isPreparing(),false,"initial tick must settle before fake-clock advance");},
     async arm(){await this.enable();now=Date.parse("2026-09-13T09:01:00Z");await controller.tick();},
     cleanup(){controller.stopPolling();safeWipeSync(root);}};
 }
@@ -60,6 +60,24 @@ test("destination permission failure keeps its named code through the host and c
     assert.equal(failure.code,"BACKUP_FOLDER_NOT_WRITABLE");
     assert.equal(failure.stage,"capture");
     assert.equal(captureFailureSentence(failure),"The last backup stopped while copying your workspace. Murage can't write a file the backup needs. Choose a backup folder you can write to, or fix the permissions on that folder and on the folder that holds Murage's data.");
+  }finally{f.cleanup();}
+});
+test("HB: a schedule change carries its change id into the coordinator's own save, the host serves the log after a cursor, and a retry after the process died is answered once",async()=>{
+  const f=fixture();try{const status=await f.controller.selectReferences();const schedule={...choices,...Object.fromEntries(["installationRef","destinationRef","recoveryRef"].map(key=>[key,status.refs[key]])),allowIdleRestart:true};
+    assert.deepEqual(f.controller.changeLog(0),[]);
+    await f.controller.configure(0,schedule,"change-one");f.controller.stopPolling();
+    for(let attempt=0;attempt<100&&f.controller.isPreparing();attempt++)await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(f.controller.changeLog(0).map(r=>[r.changeId,r.revision]),[["change-one",1]]);
+    assert.deepEqual(f.controller.changeLog(1),[]);
+    // the host process died after the save: a new host over the same state answers the retry with its stored receipt, not BACKUP_SCHEDULE_CHANGED
+    const reborn=f.create();await reborn.configure(0,schedule,"change-one");reborn.stopPolling();
+    assert.equal(f.coordinator().status().revision,1);assert.equal(f.coordinator().changeReceipts().length,1);
+    await assert.rejects(reborn.configure(0,schedule,"change-two"),/BACKUP_SCHEDULE_CHANGED/);reborn.stopPolling();
+    // a replay changes nothing on the host either: no consent record is rewritten from the retried input, no first-run row is recorded
+    let protectedWrites=0;const watched=f.create({writeProtected:async()=>{protectedWrites++;}});
+    await watched.configure(0,{...schedule,allowClosedApp:true},"change-one");watched.stopPolling();
+    assert.equal(protectedWrites,0);assert.equal(f.coordinator().status().revision,1);
+    assert.throws(()=>f.controller.changeLog(-1),/INVALID_BACKUP_REQUEST/);
   }finally{f.cleanup();}
 });
 test("disabled selection never enables, exposes only labels/refs, and needs explicit consent",async()=>{
@@ -1898,4 +1916,101 @@ test("desktop public status carries restore deferral from the real coordinator a
     restoring=false;
     assert.equal((await host.status()).restoreDeferred,false);
   } finally {f.cleanup();}
+});
+// SWEEP-1210 SP15 (lane q1026-fix-platform3): a backup drive plugged in again mounts under a new device number, and on Linux
+// FAT/exFAT its files get new inode numbers too. From the re-plug on, every stat of that volume answers the new numbers, as a
+// remount does; the path, size, times and contents stay. The fixture keeps data folder, backup folder and key on that volume.
+function replugged(root,{inodes=false}={}){
+  const fs=createRequire(import.meta.url)("node:fs"),saved={lstatSync:fs.lstatSync,statSync:fs.statSync,fstatSync:fs.fstatSync},dev=saved.statSync(root).dev;
+  const moved=s=>s&&typeof s.dev==="number"&&s.dev===dev?Object.assign(Object.create(Object.getPrototypeOf(s)),s,{dev:dev+1,...(inodes?{ino:s.ino+1e6}:{})}):s;
+  for(const name of Object.keys(saved))fs[name]=(...args)=>moved(saved[name](...args));
+  syncBuiltinESMExports();
+  return{restore(){Object.assign(fs,saved);syncBuiltinESMExports();}};
+}
+for(const setup of [{name:"chosen folder and key",setUp:controller=>controller.selectReferences()},{name:"set up in one step",setUp:controller=>controller.setUpBackups({existingKey:true})}])
+for(const row of [{name:"same inodes (APFS, ext4, NTFS)",inodes:false},{name:"new inodes (Linux FAT/exFAT)",inodes:true}])
+test(`SP15 a backup drive plugged in again after setup (${setup.name}): the next scheduled backup runs, ${row.name}`,async()=>{
+  const f=fixture();try{
+    await f.enable(false,false,setup.setUp);
+    assert.ok(statSync(f.destination).birthtimeMs>0,"fixture: this filesystem keeps a birth time");
+    const before=statSync(f.destination),replug=replugged(f.root,row);try{
+      assert.notEqual(statSync(f.destination).dev,before.dev,"fixture: the volume answers a new device number");
+      f.setNow(Date.parse("2026-09-13T09:01:00Z"));await f.create().tick();
+      assert.equal(f.coordinator().status().phase,"handoff-armed","the next scheduled backup starts");
+      assert.deepEqual(await f.create().resumeOffline().catch(error=>({refused:error.message})),{verified:true},"and finishes");
+      assert.equal(await f.create().bindingCurrent(),true,"the re-plugged folder and key are the ones in use");
+      const back=f.create();back.completeReturn();await back.tick();
+      assert.equal(await f.create().latestVerifiedArtifact().then(found=>Boolean(found),()=>false),true,"its verified backup is found on the re-plugged drive");
+    }finally{replug.restore();}
+  }finally{f.cleanup();}
+});
+// SP15 + SP15a: the closed-app backup itself (runClosedDue, what the re-registered closed job's capture runs) after the drive
+// holding the data folder, backup folder and key is plugged in again (Linux FAT/exFAT: new device number and inodes).
+test("SP15 the closed-app backup after the drive is plugged in again: it is admitted, captures and verifies",async()=>{
+  const f=fixture();try{
+    await f.enable(false,true);
+    const replug=replugged(f.root,{inodes:true});try{
+      f.setNow(Date.parse("2026-09-13T09:01:00Z"));let admitted=0;
+      const closed=f.create({assertClosedStartup:async()=>{admitted++;},prepare:async()=>assert.fail("closed startup has no live HTTP idle path"),cleanupIdle:async()=>assert.fail("closed startup must retain its owner"),relaunch:async()=>assert.fail("closed capture must exit without normal relaunch")});
+      const result=await closed.runClosedDue();
+      assert.deepEqual({status:result.status,reason:result.reason,admitted,captures:f.calls.filter(call=>call==="capture").length},{status:"verified",reason:undefined,admitted:1,captures:1},"the closed backup after the re-plug runs and verifies");
+      assert.equal(f.coordinator().status().phase,"returned");
+    }finally{replug.restore();}
+  }finally{f.cleanup();}
+});
+test("SP15 a backup set up before 1.0.26 (no stableIdentity) still backs up after one backup on 1.0.26 and a re-plug",async()=>{
+  const f=fixture();try{
+    await f.enable();
+    const saved=JSON.parse(await f.host.readProtected());delete saved.stableIdentity;await f.host.writeProtected("bindings",JSON.stringify(saved));
+    f.setNow(Date.parse("2026-09-13T09:01:00Z"));await f.controller.tick();assert.deepEqual(await f.create().resumeOffline().catch(error=>({refused:error.message})),{verified:true},"the first backup on 1.0.26 finishes");const back=f.create();back.completeReturn();await back.tick();
+    assert.equal(f.coordinator().status().phase,"returned");
+    const after=JSON.parse(await f.host.readProtected());
+    assert.deepEqual(Object.fromEntries(Object.keys(saved).map(k=>[k,after[k]])),saved,"every field an earlier release reads is unchanged");
+    const replug=replugged(f.root,{inodes:true});try{
+      f.setNow(Date.parse("2026-09-14T09:01:00Z"));await f.create().tick();
+      assert.equal(f.coordinator().status().phase,"handoff-armed","the next scheduled backup starts");
+      assert.deepEqual(await f.create().resumeOffline().catch(error=>({refused:error.message})),{verified:true},"and finishes");
+    }finally{replug.restore();}
+  }finally{f.cleanup();}
+});
+test("SP15 a backup drive plugged in again before an update's backup: the update still verifies that backup",async()=>{
+  const f=fixture(),candidate=updateCandidate();try{
+    await f.enable(true);
+    const replug=replugged(f.root,{inodes:true});try{
+      assert.equal((await f.controller.requestUpgrade(candidate).catch(error=>({status:error.message}))).status,"deferred");
+      await f.create().resumeOffline().catch(()=>{});
+      assert.equal(await f.create().verifyUpgrade(candidate).then(result=>result.candidate.candidateId,error=>error.message),candidate.candidateId,"the update verifies the backup on the re-plugged drive");
+    }finally{replug.restore();}
+  }finally{f.cleanup();}
+});
+// A handoff a 1.0.20 host armed holds hash(binding) without stableIdentity: 1.0.26 must finish it as it is (no backfill
+// while a handoff is active), then record stableIdentity at the next ordinary backup so a later re-plug still backs up. The 1.0.20 host is the released
+// file (server/testing/fixtures/backup-base-1.0.20), loaded over today's shared modules as server/backup-wait-space-1018.test.ts does.
+async function releasedHost(f){
+  const electron=new URL("./",import.meta.url),source=readFileSync(new URL("../server/testing/fixtures/backup-base-1.0.20/electron/backup-schedule-host.mjs.txt",import.meta.url),"utf8")
+    .replace(/from ["'](\.\.?\/[^"']+)["']/g,(_all,relative)=>`from "${new URL(relative,electron).href}"`);
+  const file=path.join(f.root,"backup-schedule-host-1.0.20.mjs");writeFileSync(file,source);
+  return (await import(pathToFileURL(file).href)).createBackupScheduleHost;
+}
+test("SP15 a handoff a 1.0.20 host armed finishes on 1.0.26, and after it a re-plugged drive still backs up",async()=>{
+  const f=fixture();try{
+    const released=(await releasedHost(f))({...f.host,coordinator:f.coordinator()});
+    const status=await released.selectReferences();
+    await released.configure(0,{...choices,...Object.fromEntries(["installationRef","destinationRef","recoveryRef"].map(key=>[key,status.refs[key]])),allowIdleRestart:true});released.stopPolling();
+    for(let attempt=0;attempt<100&&released.isPreparing();attempt++)await new Promise(resolve=>setImmediate(resolve));
+    f.setNow(Date.parse("2026-09-13T09:01:00Z"));await released.tick();released.stopPolling();
+    assert.equal(f.coordinator().status().phase,"handoff-armed","fixture: 1.0.20 armed the handoff");
+    assert.equal("stableIdentity" in JSON.parse(await f.host.readProtected()),false,"fixture: 1.0.20 saved no stableIdentity");
+    assert.deepEqual(await f.create().resumeOffline().catch(error=>({refused:error.message})),{verified:true},"1.0.26 finishes the handoff 1.0.20 armed");
+    let back=f.create();back.completeReturn();await back.tick();
+    // stableIdentity is recorded at the next ordinary check while the saved identities still hold (the next day's backup);
+    // a drive re-plugged before that is refused as before 1.0.26 (nothing on record proves it is the same drive).
+    f.setNow(Date.parse("2026-09-14T09:01:00Z"));await f.create().tick();await f.create().resumeOffline();back=f.create();back.completeReturn();await back.tick();
+    assert.equal(f.coordinator().status().phase,"returned","fixture: the next day's backup ran before the re-plug");
+    const replug=replugged(f.root,{inodes:true});try{
+      f.setNow(Date.parse("2026-09-15T09:01:00Z"));await f.create().tick();
+      assert.equal(f.coordinator().status().phase,"handoff-armed","the next scheduled backup starts on the re-plugged drive");
+      assert.deepEqual(await f.create().resumeOffline().catch(error=>({refused:error.message})),{verified:true},"and finishes");
+    }finally{replug.restore();}
+  }finally{f.cleanup();}
 });

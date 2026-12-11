@@ -26,8 +26,21 @@ export function firstRunWithoutHost(dataDir){
   return {eligible:false,completed:ending==="off"?"off":null,owed:server.kind==="unreadable"||(server.kind==="record"&&server.record.owed&&ending!=="off")};
 }
 const hash=value=>createHash("sha256").update(JSON.stringify(value)).digest("hex");
-const fingerprint=file=>{const s=lstatSync(file);if(s.isSymbolicLink())throw Error("BACKUP_REFERENCE_CHANGED");return [s.dev,s.ino,s.size,s.mtimeMs];};
-const installationIdentity=root=>{const actual=realpathSync(root),s=lstatSync(actual);if(!s.isDirectory())throw Error("BACKUP_REFERENCE_CHANGED");return hash([actual,s.dev,s.ino]);};
+const keyStat=file=>{const s=lstatSync(file);if(s.isSymbolicLink())throw Error("BACKUP_REFERENCE_CHANGED");return s;};
+const fingerprint=file=>{const s=keyStat(file);return [s.dev,s.ino,s.size,s.mtimeMs];};
+const folderStat=root=>{const actual=realpathSync(root),s=lstatSync(actual);if(!s.isDirectory())throw Error("BACKUP_REFERENCE_CHANGED");return [actual,s];};
+const installationIdentity=root=>{const [actual,s]=folderStat(root);return hash([actual,s.dev,s.ino]);};
+// SWEEP-1210 SP15: a USB or network drive plugged in again mounts under a new device number, and on Linux FAT/exFAT its
+// files get new inode numbers too, so the identities above read as "has moved". They stay exactly as earlier releases
+// write and check them (a step back keeps working); stableIdentity adds what a re-plug keeps: the path and the birth
+// time (the inode only where the filesystem keeps no birth time). Either one matching is the same folder or key.
+const born=s=>s.birthtimeMs>0?["born",s.birthtimeMs]:["ino",s.ino];
+const folderStable=root=>{const [actual,s]=folderStat(root);return hash([actual,born(s)]);};
+const keyStable=file=>{const s=keyStat(file);return hash([file,s.size,s.mtimeMs,born(s)]);};
+const stableIdentity=(installation,destination,keyFile)=>({installation:folderStable(installation),destination:folderStable(destination),key:keyStable(keyFile)});
+/** The saved identity while `root` is still that folder, else the one `root` has now (which then fails every compare). */
+const currentIdentity=(saved,stable,root)=>{const now=installationIdentity(root);return now===saved||(typeof stable==="string"&&stable===folderStable(root))?saved:now;};
+const keyCurrent=b=>hash(fingerprint(b.keyFile))===b.keyFingerprint||(typeof b.stableIdentity?.key==="string"&&b.stableIdentity.key===keyStable(b.keyFile));
 const activePhases=new Set(["handoff-prepared","handoff-armed","offline-claimed","capturing","return-pending","install-requested"]);
 const checkedCandidate=input=>{const c=parseUpdateCandidate(input);if(c.candidateId!=="update-"+createHash("sha256").update(canonicalUpdateDescriptor(c)).digest("hex"))throw Error("BACKUP_UPDATE_CANDIDATE_INVALID");return c;};
 function verifiedArtifact(output,maxBytes){
@@ -137,7 +150,13 @@ export function createBackupScheduleHost(host) {
   const checked=async()=>{
     const b=await read(),s=coordinator.status();
     if(b){present(b.destination,"BACKUP_FOLDER_MISSING");present(b.keyFile,"BACKUP_RECOVERY_KEY_MISSING");}
-    if(!b||!b.allowIdleRestart||b.installationIdentity!==installationIdentity(host.installation())||s.schedule.installationRef!==b.installationRef||s.schedule.destinationRef!==b.destinationRef||s.schedule.recoveryRef!==b.recoveryRef||hash(fingerprint(b.keyFile))!==b.keyFingerprint||!lstatSync(b.destination).isDirectory()||realpathSync(b.destination)!==b.destination||installationIdentity(b.destination)!==b.destinationIdentity)throw Error("BACKUP_REFERENCE_CHANGED");
+    if(!b||!b.allowIdleRestart||b.installationIdentity!==currentIdentity(b.installationIdentity,b.stableIdentity?.installation,host.installation())||s.schedule.installationRef!==b.installationRef||s.schedule.destinationRef!==b.destinationRef||s.schedule.recoveryRef!==b.recoveryRef||!keyCurrent(b)||!lstatSync(b.destination).isDirectory()||realpathSync(b.destination)!==b.destination||currentIdentity(b.destinationIdentity,b.stableIdentity?.destination,b.destination)!==b.destinationIdentity)throw Error("BACKUP_REFERENCE_CHANGED");
+    // A binding saved before 1.0.26 has no stableIdentity: record it while the saved identities still hold (same drive, same
+    // device number), and never while a handoff holds hash(b) as its bindingRevision.
+    if(!activePhases.has(s.phase)&&b.installationIdentity===installationIdentity(host.installation())&&b.destinationIdentity===installationIdentity(b.destination)&&hash(fingerprint(b.keyFile))===b.keyFingerprint){
+      const stable=stableIdentity(host.installation(),b.destination,b.keyFile);
+      if(JSON.stringify(stable)!==JSON.stringify(b.stableIdentity)){const next={...b,stableIdentity:stable};await host.writeProtected(BACKUP_SCHEDULE_BINDINGS_KEY,JSON.stringify(next));return next;}
+    }
     return b;
   };
   // Settings L5. ONE state, owned by this host and the harness together:
@@ -253,7 +272,7 @@ export function createBackupScheduleHost(host) {
     candidate=checkedCandidate(candidate);await assertUpgradeAllowed(candidate);
     const b=await checked(),s=coordinator.status(),intent=s.job?.handoff;
     if(!intent)throw Error("BACKUP_UPGRADE_REJECTED");
-    coordinator.validateUpgrade(intent.id,candidate,hash(b),installationIdentity(host.installation()));
+    coordinator.validateUpgrade(intent.id,candidate,hash(b),currentIdentity(b.installationIdentity,b.stableIdentity?.installation,host.installation()));
     const r=s.job.receipt,artifact=verifiedArtifact(path.join(b.destination,s.job.id+".age"),s.schedule.maxBytes);
     if(artifact.sha256!==r.sha256||artifact.bytes!==r.bytes)throw Error("BACKUP_RECEIPT_MISMATCH");
     return {candidate,handoffId:intent.id,phase:s.phase,bindingRevision:hash(b),installationIdentity:b.installationIdentity};
@@ -466,7 +485,7 @@ export function createBackupScheduleHost(host) {
       const budgetMs=closed?closedBudgetMs:carriedBudget(s);
       note(`backup budget ${JSON.stringify({job:String(s.job?.id??"").slice(0,8),ms:budgetMs,stored:s.schedule.maxDurationMs})}`);
       stage("references");captureStage="references";const b=await checked();if(!host.supported())throw Error("BACKUP_UNAVAILABLE");
-      captureStage="claim";coordinator.claimHandoff(intent.id,hash(b),installationIdentity(host.installation()));
+      captureStage="claim";coordinator.claimHandoff(intent.id,hash(b),currentIdentity(b.installationIdentity,b.stableIdentity?.installation,host.installation()));
       claimed=true;
       const output=path.join(b.destination,s.job.id+".age");
       const readIdentity=async()=>{await checked();await verifyIdentityAccess();const key=readBackupIdentity(b.keyFile,host.installation());if(key.recipient!==b.recipient)throw Error("BACKUP_REFERENCE_CHANGED");return key.identity;};
@@ -618,7 +637,7 @@ export function createBackupScheduleHost(host) {
   async function currentArtifact(){
       const receipt=coordinator.status().lastVerified;if(!receipt)return null;
       const binding=await read();
-      if(!binding||binding.installationIdentity!==installationIdentity(host.installation())||receipt.installationRef!==binding.installationRef||receipt.destinationRef!==binding.destinationRef||!/^[a-f0-9]{64}$/.test(receipt.jobId)||receipt.artifactRef!==receipt.jobId||installationIdentity(binding.destination)!==binding.destinationIdentity||realpathSync(binding.destination)!==binding.destination)throw Error("BACKUP_REFERENCE_CHANGED");
+      if(!binding||binding.installationIdentity!==currentIdentity(binding.installationIdentity,binding.stableIdentity?.installation,host.installation())||receipt.installationRef!==binding.installationRef||receipt.destinationRef!==binding.destinationRef||!/^[a-f0-9]{64}$/.test(receipt.jobId)||receipt.artifactRef!==receipt.jobId||currentIdentity(binding.destinationIdentity,binding.stableIdentity?.destination,binding.destination)!==binding.destinationIdentity||realpathSync(binding.destination)!==binding.destination)throw Error("BACKUP_REFERENCE_CHANGED");
       const archivePath=path.join(binding.destination,receipt.jobId+".age");
       const actual=verifiedArtifact(archivePath,receipt.bytes);
       if(actual.sha256!==receipt.sha256||actual.bytes!==receipt.bytes)throw Error("BACKUP_RECEIPT_MISMATCH");
@@ -660,9 +679,9 @@ export function createBackupScheduleHost(host) {
       let s;try{s=coordinator.status();}catch{return null;}
       if(!receiptCurrent(s,b))return false;
       try{
-        if(b.installationIdentity!==installationIdentity(host.installation()))return false;
-        if(hash(fingerprint(b.keyFile))!==b.keyFingerprint)return false;
-        if(!lstatSync(b.destination).isDirectory()||realpathSync(b.destination)!==b.destination||installationIdentity(b.destination)!==b.destinationIdentity)return false;
+        if(b.installationIdentity!==currentIdentity(b.installationIdentity,b.stableIdentity?.installation,host.installation()))return false;
+        if(!keyCurrent(b))return false;
+        if(!lstatSync(b.destination).isDirectory()||realpathSync(b.destination)!==b.destination||currentIdentity(b.destinationIdentity,b.stableIdentity?.destination,b.destination)!==b.destinationIdentity)return false;
         return true;
       }catch(error){return ["ENOENT","ENOTDIR"].includes(error?.code)||error?.message==="BACKUP_REFERENCE_CHANGED"?false:null;}
     },
@@ -789,7 +808,7 @@ export function createBackupScheduleHost(host) {
       const resolvedKey=realpathSync(keyFile);
       const keyNote=created?{label:path.basename(resolvedKey),publicKey:created.publicKey,folder:path.basename(path.dirname(resolvedKey))}:null;
       if(!firstRun&&!await host.confirmReferences({destination:path.basename(target),recoveryKey:path.basename(resolvedKey),recoveryKeyFolder:path.dirname(resolvedKey),createdKey:Boolean(created)})){const left=takeBack();settled=true;return {cancelled:true,...(left?{created:left}:{})};}
-      const b={version:1,installationIdentity:installationIdentity(bound),installationRef:"installation-"+hash(bound).slice(0,24),destinationRef:randomUUID(),recoveryRef:randomUUID(),destination:target,destinationIdentity:installationIdentity(target),keyFile:resolvedKey,keyFingerprint:hash(fingerprint(keyFile)),recipient:key.recipient,allowIdleRestart:false,allowClosedApp:false};
+      const b={version:1,installationIdentity:installationIdentity(bound),installationRef:"installation-"+hash(bound).slice(0,24),destinationRef:randomUUID(),recoveryRef:randomUUID(),destination:target,destinationIdentity:installationIdentity(target),keyFile:resolvedKey,keyFingerprint:hash(fingerprint(keyFile)),stableIdentity:stableIdentity(bound,target,resolvedKey),recipient:key.recipient,allowIdleRestart:false,allowClosedApp:false};
       await host.writeProtected(BACKUP_SCHEDULE_BINDINGS_KEY,JSON.stringify(b));
       settled=true;
       setUpNote=keyNote;
@@ -824,13 +843,18 @@ export function createBackupScheduleHost(host) {
       const bound=realpathSync(host.installation());
       const key=readBackupIdentity(keyFile,installation);if(!key.recipient)throw Error("BACKUP_IDENTITY_HEADER_REQUIRED");
       if(!await host.confirmReferences())return {cancelled:true};
-      const b={version:1,installationIdentity:installationIdentity(bound),installationRef:"installation-"+hash(bound).slice(0,24),destinationRef:randomUUID(),recoveryRef:randomUUID(),destination:target,destinationIdentity:installationIdentity(target),keyFile:realpathSync(keyFile),keyFingerprint:hash(fingerprint(keyFile)),recipient:key.recipient,allowIdleRestart:false,allowClosedApp:false};
+      const b={version:1,installationIdentity:installationIdentity(bound),installationRef:"installation-"+hash(bound).slice(0,24),destinationRef:randomUUID(),recoveryRef:randomUUID(),destination:target,destinationIdentity:installationIdentity(target),keyFile:realpathSync(keyFile),keyFingerprint:hash(fingerprint(keyFile)),stableIdentity:stableIdentity(bound,target,realpathSync(keyFile)),recipient:key.recipient,allowIdleRestart:false,allowClosedApp:false};
       await host.writeProtected(BACKUP_SCHEDULE_BINDINGS_KEY,JSON.stringify(b));
       }finally{running=false;}
       // As in setUpBackups: a status read while still preparing reports pending:true.
       return publicStatus();
     },
-    async configure(expectedRevision,input){
+    /** HB: the committed schedule changes after this revision, newest last. Read from the coordinator's own state, so a change whose reply was lost is still listed. */
+    changeLog(afterRevision){if(!Number.isSafeInteger(afterRevision)||afterRevision<0)throw Error("INVALID_BACKUP_REQUEST");return coordinator.changeReceipts().filter(r=>r.revision>afterRevision);},
+    async configure(expectedRevision,input,changeId){
+      // A change the coordinator already committed is answered from its receipt before anything else runs: no consent record is rewritten and no first-run
+      // row recorded from a retried (possibly stale) input.
+      if(changeId!==undefined&&coordinator.changeReceipts().some(r=>r.changeId===changeId)){coordinator.configure(expectedRevision,input&&typeof input==="object"&&!Array.isArray(input)?(({allowIdleRestart,allowClosedApp,...rest})=>rest)(input):input,changeId);return publicStatus();}
       if(running)throw Error("BACKUP_BUSY");if(!input||typeof input!=="object"||Array.isArray(input))throw Error("INVALID_BACKUP_SCHEDULE");
       running=true;try{
       const {allowIdleRestart,allowClosedApp,...schedule}=input;
@@ -841,7 +865,7 @@ export function createBackupScheduleHost(host) {
       if(schedule.enabled&&schedule.closedApp===true){await assertClosedAllowed();if(allowClosedApp!==true)throw Error("BACKUP_CLOSED_CONSENT_REQUIRED");}
       if(schedule.enabled){const b=await read();if(!b||allowIdleRestart!==true||schedule.installationRef!==b.installationRef||schedule.destinationRef!==b.destinationRef||schedule.recoveryRef!==b.recoveryRef)throw Error("BACKUP_SCHEDULE_CONSENT_REQUIRED");await host.writeProtected(BACKUP_SCHEDULE_BINDINGS_KEY,JSON.stringify({...b,allowIdleRestart:true,allowClosedApp:schedule.closedApp===true}));}
       const wasEnabled=coordinator.status().enabled;
-      coordinator.configure(expectedRevision,schedule);
+      coordinator.configure(expectedRevision,schedule,changeId);
       // Turning daily backups off is the person's own choice: it also ends a
       // first run that has no recorded ending yet, as "backups off".
       if(wasEnabled&&!schedule.enabled&&!firstRunRecord()){try{coordinator.recordFirstRun?.({state:"off"});}catch{/* the harness re-derives from the schedule */}}

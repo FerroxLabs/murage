@@ -5,6 +5,8 @@ import { enforceProxyLaunchGuard } from "./proxy-launch-guard.mjs";
 import "./sentinel-trampoline-entry.mjs";
 // q1023-seanclean: the hidden one-time memory clean-up (--memory-reset-hidden-rules) runs and exits here, before the app.
 import "./memory-reset-entry.mjs";
+// Electron 44: the app's own net requests never hand over a platform client certificate (registered before any request).
+import "./net-client-certificate.mjs";
 import { protectPasswordProcess } from "../shared/password-process-protection.mjs";
 import { loadPasswordNativeAddon } from "./password-native-addon.mjs";
 import { withHideInherit } from "../shared/win-hide-child-process.mjs";
@@ -40,11 +42,12 @@ import { COPY as CLOUD_COPY, createCloudHomeClient, createNativeStepUpConfirm } 
 import { desktopStepUpLanguage } from "./step-up-locale.mjs";
 import { voiceFinishingDialog } from "./prepare-voice-finishing.mjs";
 import { downgradeWorkPendingMessage } from "./prepare-work-pending.mjs";
-import { createCloudHomeStore } from "./cloud-home-store.mjs";
+import { cloudHomesDirectoryName, createCloudHomeStore } from "./cloud-home-store.mjs";
+import { applyBrowserNetwork, createBrowserProxyStore, runBrowserNetworkCommand } from "./browser-proxy-settings.mjs";
 import { registerCloudHomeIpc } from "./cloud-home-ipc.mjs";
 import { doorLinkFromCommandLine, doorLinkFromDeepLink, parseDoorLink, parseOpenCloudLink } from "./cloud-door-link.mjs";
-import { createCloudLinkQueue } from "./cloud-link-queue.mjs";
-import { handOffDoorLink, needsDoorHandoff, takeStashedDoorLink } from "./cloud-link-handoff.mjs";
+import { createCloudLinkQueue, handleCloudLink } from "./cloud-link-queue.mjs";
+import { handOffDoorLink, needsDoorHandoff, sealDuringHandoff, takeLateHandoffLinks, takeStashedDoorLinks } from "./cloud-link-handoff.mjs";
 import { configureLinuxPasswordStore } from "./linux-password-store.mjs";
 import { ensureLinuxUrlHandler } from "./linux-url-handler.mjs";
 import { createEngineLoginRelay, registerEngineLoginIpc } from "./cloud-home-engine-login.mjs";
@@ -75,7 +78,7 @@ import { createBackgroundLifecycle, linuxTrayHostAvailable } from "./background-
 import { createNotifySurfaces } from "./notify-surfaces.mjs";
 import { notifyCapabilities, linuxSessionType } from "./notify-capabilities.mjs";
 import { createGlobalShortcut, enableGlobalShortcutPortal, globalShortcutPortalAvailable } from "./global-shortcut.mjs";
-import { createBadgeSurfaces, parseMurageTask, routeMurageTask } from "./badge-surfaces.mjs";
+import { createBadgeSurfaces, createUnreadBadgeIcon, parseMurageTask, routeMurageTask } from "./badge-surfaces.mjs";
 import { badgeSurfaceText } from "./badge-surface-copy.mjs";
 import { createAttentionActions } from "./attention-actions.mjs";
 import { createConnectorNoticeReceipts } from "./connector-notice-receipts.mjs";
@@ -96,7 +99,7 @@ import { wirePresence } from "./presence-wiring.mjs";
 import { attachLoadFailureRecovery } from "./load-failure-recovery.mjs";
 import { recordedPreviousDataRoots } from "./data-root-history.mjs";
 import { applyLoginProfileArguments, createBackgroundLogin } from "./background-login.mjs";
-import { createStartupSplash, splashPage, splashMode, noteVersionStarted } from "./startup-splash.mjs";
+import { createStartupSplash, splashPage, splashMode, noteVersionStarted, showBootStep as showStartupBootStep } from "./startup-splash.mjs";
 import { readStartupPicture } from "./startup-picture.mjs";
 import { registerStartupIpc } from "./startup-ipc.mjs";
 import { createRequire } from "node:module";
@@ -108,7 +111,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { startCua, stopCua, registerCuaIpc, setCuaStateListener, setCuaHarnessPort, onCuaHarnessMessage, onCuaHarnessExit } from "./cua.mjs";
+import { startCua, stopCua, beginCuaShutdown, registerCuaIpc, onServerCuaMessage, setCuaStateListener, setCuaHarnessPort, onCuaHarnessMessage, onCuaHarnessExit } from "./cua.mjs";
 import { createAndroidDeviceController } from "./android-device.mjs";
 import { assemblyAICredential, mintAssemblyAIStreamingToken } from "./assemblyai.mjs";
 import { feedSpeech, finishSpeech, startSpeech, stopSpeech, speechActive, speechToken } from "./speech.mjs";
@@ -128,7 +131,7 @@ import { hasCustomUpdaterProfile, prepareUpdaterRestart } from "./updater-restar
 import { quitAnnouncement } from "./quit-notice.mjs";
 import { prepareBackedUpInstall, resumeBackedUpInstall } from "./preupgrade-continuation.mjs";
 import { createMacInstallerFallback, nativeContractSupported, observeRequestedInstall, decideRequestedInstall, landedArgument, LANDED_ARGUMENT_PREFIX, newer, OFFER_MAX_AGE_MS } from "./mac-install-guard.mjs";
-import { runStartGate, refusal } from "./update-start-gate.mjs";
+import { runStartGate, refusal, cleanupRefusal } from "./update-start-gate.mjs";
 import { backupSentenceWords, updateRecoveryWords } from "./update-recovery-copy.mjs";
 import {
   buildDiagnosticsReport,
@@ -158,7 +161,7 @@ import { migrateLegacyDataDirectory } from "./data-dir-migration.mjs";
 import { assertRestoreReviewed } from "./restore-review.mjs";
 import { restoredConnectionProfile, restoredHarnessEnvironment, restoredBrowserPartition } from "./restored-connections.mjs";
 import { openInstallationRecoveryWindow } from "./installation-recovery-window.mjs";
-import { startupRecoveryReason } from "./installation-recovery-controller.mjs";
+import { startupFailedSentence, startupRecoveryReason } from "./installation-recovery-controller.mjs";
 import { backupProgressKind, openBackupProgressWindow } from "./backup-progress-window.mjs";
 import { createBackupReturn, createReturnAuthority, joinExplicitQuit, revokeReturn, runOfflineBackup } from "./backup-offline-return.mjs";
 import { runInstallationRecoveryWorker } from "./installation-recovery-runner.mjs";
@@ -188,7 +191,7 @@ import { activeDesktopDataRoot, createSaveFileHandler, createSkillRecordingSaveH
 import { createConfirmDialogHandler } from "./confirm-dialog.mjs";
 import { verifiedArtifactNativePath } from "./artifact-action.mjs";
 import { createWorkspaceFileActionHandler } from "./workspace-file-actions.mjs";
-import { linuxGpuDecision } from "./linux-gpu.mjs";
+import { configureWaylandColorManager, linuxGpuDecision } from "./linux-gpu.mjs";
 import { pasteMenuItem } from "./paste-menu-item.mjs";
 import { createServerConnections, openServerPrompt } from "./server-connection.mjs";
 import {
@@ -219,12 +222,12 @@ import {
 } from "./managed-companion-tunnel.mjs";
 import { createSecureCredentialState } from "./secure-credential-state.mjs";
 import { isKnownSkin, skinChrome } from "./skin-overlay.cjs";
-import { readSecureCredentials, trackedCredentialUpdate } from "./secure-credentials.mjs";
+import { readSecureCredentials, trackedCredentialUpdate, reportCredentialStoreFailure } from "./secure-credentials.mjs";
 import { answerWhatsAppAuthKeyRequest, isWhatsAppAuthKeyRequest } from "./whatsapp-auth-key.mjs";
 import { createControlPlaneClient } from "./control-plane-client.mjs";
 import {
+  accountTokenFor,
   companionAccountCleanupPending,
-  COMPANION_ACCOUNT_TOKEN_FIELD,
   createCompanionAccountService,
   resolveCompanionControlPlaneURL,
 } from "./companion-account-service.mjs";
@@ -306,7 +309,9 @@ const { normalizeUnreadCount, parseWindowState, resolveWindowState } = require("
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 /** Where Cloud keeps its sealed files: home records, the pending Connect, the revocation queue, the door link handoff. */
-const cloudHomesDirectory = () => path.join(app.getPath("userData"), "cloud-homes");
+const browserProxyStore = () => createBrowserProxyStore({ safeStorage, directory: path.join(app.getPath("userData"), "browser-network") });
+// BCAPP2: one folder per control plane ("cloud-homes" stays production's), so a release build never reads staging pairings.
+const cloudHomesDirectory = () => path.join(app.getPath("userData"), cloudHomesDirectoryName(CLOUD_CP_ENVIRONMENT));
 // Murage Cloud (B3): null only under MURAGE_DESKTOP_CLOUD=0; otherwise inert until the live gate (or, unpackaged only, the force-on flag) turns it on.
 // Flag on: registers the murage-home scheme (before app ready) and starts the WP2 store/client; the proxy gets client.provider
 // and client.onAuthFailure. WP4 opens the window.
@@ -326,7 +331,7 @@ const cloudHome = installCloudHome({ liveGate: cloudLive, packaged: app.isPackag
   userDataDir: () => app.getPath("userData"), downloadsDir: () => app.getPath("downloads"), distDir: path.join(__dirname, "..", "dist"), warn: (m) => console.warn(`[cloud-home] ${m}`),
   createClient: () => createCloudHomeClient({ cp: cloudCp ? { [cloudCp.environment]: cloudCp } : {}, appVersion: app.getVersion(), cpEnvironment: CLOUD_CP_ENVIRONMENT,
     openExternal: (url) => osShell.openExternal(url),
-    store: createCloudHomeStore({ safeStorage, directory: cloudHomesDirectory() }),
+    store: createCloudHomeStore({ safeStorage, directory: cloudHomesDirectory(), environment: CLOUD_CP_ENVIRONMENT }),
     confirmStepUp: createNativeStepUpConfirm({ systemPreferences, dialog, getWindow: () => mainWindow,
       // Security confirmations always use THIS computer's language: its saved app language, then the system language,
       // then English (step-up-locale.mjs). Never the home's, so a home cannot make the dialog unreadable (MurageMain
@@ -852,7 +857,7 @@ function ensureDesktopUpdater(scheduleChecks=true){
         const response=await fetch(`http://127.0.0.1:${SERVER_PORT}/api/bots?messages=0`,{
           headers:{"x-murage-surface":"desktop","x-murage-surface-secret":desktopSurfaceSecret},signal:AbortSignal.timeout(5000),redirect:"error"});
         if(!response.ok)throw Error("Updater activity check unavailable");return response.json();
-      },cleanup:()=>{serverStopReason.note("update");return cleanupDesktopForExit("internal").catch(error=>{returnAuthority.releasePendingInstall();cleanupFailed(error);throw refusal("BACKUP_UPGRADE_CLEANUP_FAILED");});},
+      },cleanup:()=>{serverStopReason.note("update");return cleanupDesktopForExit("internal").catch(error=>{returnAuthority.releasePendingInstall();cleanupFailed(error);throw cleanupRefusal(desktopCleanupStage,error);});},
     });},
   })});
   return desktopUpdater;
@@ -1020,7 +1025,8 @@ ipcMain.handle("backup-schedule:finish-first-run",async(_event,...args)=>{if(arg
   if(backupScheduleHost)return backupScheduleHost.finishFirstRun(args[0]);
   if(args[0]!=="off")throw new Error("BACKUP_UNAVAILABLE");
   await harnessJson("/api/setup/backup",{choice:"off"});return hostlessBackupStatus();});
-ipcMain.handle("backup-schedule:configure",(_event,...args)=>{if(args.length!==2||!Number.isSafeInteger(args[0])||args[0]<0||!backupScheduleHost||backupMode.isPreparing())throw new Error("INVALID_BACKUP_REQUEST");return backupScheduleHost.configure(args[0],args[1]);});
+ipcMain.handle("backup-schedule:configure",(_event,...args)=>{if((args.length!==2&&args.length!==3)||!Number.isSafeInteger(args[0])||args[0]<0||(args.length===3&&typeof args[2]!=="string")||!backupScheduleHost||backupMode.isPreparing())throw new Error("INVALID_BACKUP_REQUEST");return backupScheduleHost.configure(args[0],args[1],args[2]);});
+ipcMain.handle("backup-schedule:changes",(_event,...args)=>{if(args.length!==1||!Number.isSafeInteger(args[0])||args[0]<0||!backupScheduleHost)throw new Error("INVALID_BACKUP_REQUEST");return backupScheduleHost.changeLog(args[0]);});
 for(const action of ["status","stage","install","disable"]){
   ipcMain.handle(`backup-closed:${action}`,(_event,...args)=>{
     if(args.length||!closedBackupController||closedBackupRequested||backupMode.isPreparing()||backupScheduleHost?.isPreparing())throw Error("BACKUP_CLOSED_UNAVAILABLE");
@@ -1154,7 +1160,8 @@ if (cloudHome) registerCloudHomeIpc(ipcMain, { cloudHome, active: () => cloudHom
     return true;
   },
   cpEnvironment: CLOUD_CP_ENVIRONMENT,
-  getCpToken: () => (secureCredentialState?.read() ?? secureCredentials)?.[COMPANION_ACCOUNT_TOKEN_FIELD] });
+  // BCAPP2: only a token the Cloud control plane itself issued; never production's to staging or staging's to production.
+  getCpToken: () => accountTokenFor(secureCredentialState?.read() ?? secureCredentials, cloudCp?.baseUrl) });
 let unreadCount = 0;
 // B3 WP4: unread counts reported by Cloud windows, per home. The badge shows this computer's count plus every OPEN Cloud window's.
 const cloudUnreadCounts = new Map();
@@ -1241,7 +1248,7 @@ function initializeBadgeSurfaces() {
   badgeSurfaces = createBadgeSurfaces({ app, Menu, platform: process.platform,
     prefs: () => notifySurfaces?.get(), onTask: dispatchBadgeTask,
     t: (key, values) => badgeSurfaceText(language, key, values), window: () => mainWindow,
-    overlayIcon: () => (unreadOverlayIcon ??= nativeImage.createFromPath(APP_ICON).resize({ width: 16, height: 16 })),
+    overlayIcon: () => (unreadOverlayIcon ??= createUnreadBadgeIcon(nativeImage)),
   });
   refreshBadgePreferences();
 }
@@ -1273,9 +1280,16 @@ function applyUnreadBadge(win = mainWindow) {
 // identities match. This must run before Electron becomes ready. Software
 // rendering is kept only where the GPU process is unreliable (NVIDIA and
 // nouveau, or MURAGE_LINUX_GPU=off); see electron/linux-gpu.mjs.
+// The smoke reads the rule back here, before ready: from Electron 44 on,
+// isHardwareAccelerationEnabled() later also turns false when Chromium gives
+// up on a GPU process that cannot start (a host with no usable GL, such as
+// Xvfb on a GPU-less runner), so a later reading cannot tell the two apart.
+let linuxGpuAtStartup = null;
 if (process.platform === "linux") {
+  configureWaylandColorManager(app.commandLine);
   const gpu = linuxGpuDecision();
   if (gpu.disable) app.disableHardwareAcceleration();
+  linuxGpuAtStartup = app.isHardwareAccelerationEnabled();
   console.log(`[desktop] Linux GPU acceleration ${gpu.disable ? "off" : "on"} (${gpu.reason})`);
   app.setDesktopName("com.murage.app.desktop");
 }
@@ -1381,61 +1395,31 @@ function flushCloudLinkEvent(win) {
   } catch { /* the window went away */ }
 }
 function focusConnectCard(kind) {
-  if (mainWindow && !mainWindow.isDestroyed()) activateExistingWindow([mainWindow]);
+  raiseCloudLinkWindow();
   tellCloudLinkWindow({ kind });
 }
-async function handleCloudLink(link) {
-  try {
-    const client = cloudHome?.client;
-    if (!client) { console.log("[cloud] door: cloud-off"); return; }
-    const paired = async (homeId) => Boolean(homeId) && (await client.pairedHomes()).some((home) => home.homeId === homeId);
-    if (link.kind === "open-cloud") {
-      const { homeId } = parseOpenCloudLink(link.url) ?? { homeId: null };
-      if (await paired(homeId)) {
-        await client.activate(homeId);
-        cloudHome.open(homeId);
-        tellCloudLinkWindow({ kind: "open-cloud", homeId });
-        console.log("[cloud] door: open-cloud");
-        return;
-      }
-      // Not connected to that home (or no home named): the Connect flow starts, and the person is back on the site.
-    }
-    if (link.kind === "open-cloud" || link.kind === "connect-cloud") {
-      if ((await client.pairedHomes()).length > 0) { focusConnectCard("connect-cloud"); console.log("[cloud] door: already-connected"); return; }
-      focusConnectCard("connect-cloud");
-      await client.startConnect({ cpEnvironment: CLOUD_CP_ENVIRONMENT });
-      tellCloudLinkWindow({ kind: "connect-cloud" });
-      console.log("[cloud] door: connect-started");
-      return;
-    }
-    const result = await client.acceptDoorLink(link.url);
-    if (result.ignored) {
-      // A repeat after success brings that home's Cloud window forward; a cancelled or expired Connect just shows the card.
-      const homeId = parseDoorLink(link.url)?.homeId;
-      if (await paired(homeId)) { await client.activate(homeId); cloudHome.open(homeId); console.log("[cloud] door: already-connected"); return; }
-      focusConnectCard("door");
-      console.log("[cloud] door: no-pending-connect");
-      return;
-    }
-    console.log("[cloud] door: connected");
-    await client.activate(result.homeId);
-    cloudHome.open(result.homeId);
-    tellCloudLinkWindow({ kind: "door" });
-  } catch (error) {
-    console.log(`[cloud] door: ${typeof error?.code === "string" ? error.code : "failed"}`);
-    focusConnectCard(link.kind); // the card shows what happened (connectStatus().lastResult); never a dialog from a link
-  }
-}
+function raiseCloudLinkWindow() { if (mainWindow && !mainWindow.isDestroyed()) activateExistingWindow([mainWindow]); }
+/** One drained Cloud link: cloud-link-queue.mjs handleCloudLink acts on it with main's own deps. */
+const handleQueuedCloudLink = (link) => handleCloudLink(link, {
+  getCloudHome: () => cloudHome, tellCloudLinkWindow, focusConnectCard, raiseWindow: raiseCloudLinkWindow, showConnect: showCloudConnect, log: (line) => console.log(line),
+});
 const cloudLinks = createCloudLinkQueue({
   ready: () => cloudLinkReady,
   live: () => cloudHome?.active() === true,
   windowLoaded: cloudLinkWindowLoaded,
-  handle: handleCloudLink,
-  probe: async () => { if (!cloudHome) return false; await cloudLive.probeNow(); return cloudHome.active() === true; },
+  handle: handleQueuedCloudLink,
+  probe: async () => { if (!cloudHome) return false; const answer = await cloudLive.probeForLink(); return cloudHome.active() === true || (answer === "unreachable" ? answer : false); },
   notLive: () => {
     console.log("[cloud] door: not-live");
     const options = { type: "info", buttons: ["OK"], defaultId: 0, message: CLOUD_COPY.notLive };
     void (mainWindow && !mainWindow.isDestroyed() ? dialog.showMessageBox(mainWindow, options) : dialog.showMessageBox(options)).catch(() => {});
+  },
+  // SE07: no answer is the connection, not the app version; the link stays queued (it drains when Cloud answers live) and Try again re-probes
+  unreachable: () => {
+    console.log("[cloud] door: unreachable");
+    const options = { type: "info", buttons: ["Try again", "Close"], defaultId: 0, cancelId: 1, message: CLOUD_COPY.cloudUnreachable };
+    void (mainWindow && !mainWindow.isDestroyed() ? dialog.showMessageBox(mainWindow, options) : dialog.showMessageBox(options))
+      .then(({ response }) => { if (response === 0) cloudLinks.retry(); }).catch(() => {});
   },
 });
 /** One Cloud link from any source: queued (newer replaces older), a window brought up for it, and drained when it can be. */
@@ -1468,9 +1452,11 @@ async function takeLaunchCloudLink() {
     console.log("[cloud] door: handoff-skipped");
   }
   cloudLinkReady = true;
-  const stashed = await takeStashedDoorLink({ safeStorage, directory: cloudHomesDirectory() });
-  if (stashed) queueCloudLink(stashed);
-  else if (launchCloudLink) queueCloudLink(launchCloudLink);
+  // door2s: the relaunched process takes the whole list; a handoff not taken keeps its own and its late links here.
+  const stashed = await takeStashedDoorLinks({ safeStorage, directory: cloudHomesDirectory() });
+  for (const link of stashed) queueCloudLink(link);
+  if (stashed.length === 0 && launchCloudLink) queueCloudLink(launchCloudLink);
+  for (const link of takeLateHandoffLinks()) queueCloudLink(link);
   return false;
 }
 
@@ -1478,6 +1464,8 @@ app.on("second-instance", (_event, commandLine) => {
   if(commandLine.includes(CLOSED_DUE_FLAG)||commandLine.includes(CLOSED_DESCRIPTOR_FLAG))return;
   // The second process exits within milliseconds (the single-instance lock), so its command line holds a ticket only that long.
   const cloudLink = doorLinkFromCommandLine(commandLine);
+  // During a Windows/Linux handoff a door link is sealed for the relaunched process (door2s), never held in memory only.
+  if (cloudLink && sealDuringHandoff(cloudLink.url)) return;
   if (cloudLink) { queueCloudLink(cloudLink); activateExistingWindow(BrowserWindow.getAllWindows()); return; }
   const packageUrl = packageUrlFromCommandLine(commandLine);
   if (packageUrl) pendingPackageInstallUrl = packageUrl;
@@ -1672,11 +1660,56 @@ function acquireDesktopDataOwner() {
   const selection = resolveInstallationSelection(app.getPath("userData"), canonical);
   desktopDataDir = selection.dataDirectory;
   desktopSelectionActive = selection.selected;
-  const owner = acquireDataDirLease(desktopDataDir);
+  let owner;
+  try { owner = acquireDataDirLease(desktopDataDir); } catch (error) {
+    // LOWDISK-DESIGN rev3a DESIGN 7: no server exists yet to end 74. A lease that could not be written for lack of space gives back the reserve a normal
+    // start keeps beside the data dir (the same file as server/read-only-start.ts reservePath) and is tried once more.
+    if (error?.ioCause?.errno !== "ENOSPC") throw error;
+    try { fs.unlinkSync(path.join(path.dirname(desktopDataDir), `.${path.basename(desktopDataDir)}-low-disk-reserve`)); } catch { throw error; }
+    owner = acquireDataDirLease(desktopDataDir);
+  }
   desktopDataOwner = owner;
 }
 
+/** Dev/test only: an unpackaged start may use the folder named by MURAGE_DEV_DATA_DIR. Never read when packaged; an unset, relative
+ * or empty value gives null. The real data folders (MURAGE_DATA_DIR, ~/.murage, the app's userData, which holds the restored and
+ * recovered installations) are refused, as is any folder inside one of them or holding one of them, checked before it is created. */
+function unpackagedDevDataDir() {
+  const raw = process.env.MURAGE_DEV_DATA_DIR;
+  if (typeof raw !== "string" || !raw.trim() || !path.isAbsolute(raw)) return null;
+  // The real path of the deepest folder that exists, plus the rest: symlinks are followed even when the folder is new.
+  const real = (p) => {
+    const rest = [];
+    let at = path.resolve(p);
+    for (;;) {
+      try { return path.join(fs.realpathSync(at), ...rest.reverse()); } catch {
+        const parent = path.dirname(at);
+        if (parent === at) return path.resolve(p);
+        rest.push(path.basename(at)); at = parent;
+      }
+    }
+  };
+  // macOS and Windows folders are case-insensitive: ~/.MURAGE is the real ~/.murage there, so the comparison folds case.
+  const fold = process.platform === "darwin" || process.platform === "win32" ? (p) => p.toLowerCase() : (p) => p;
+  const within = (child, parent) => { const rel = path.relative(fold(parent), fold(child)); return rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)); };
+  const chosen = real(raw);
+  for (const protectedDir of [process.env.MURAGE_DATA_DIR, path.join(app.getPath("home"), ".murage"), app.getPath("userData")]) {
+    if (!protectedDir) continue;
+    // MURAGE_DATA_DIR is canonicalized the way the packaged owner does it (symlinks before ".."), so both name the same folder.
+    let canonical = protectedDir;
+    try { canonical = dataDirLeasePaths(protectedDir).canonicalDataDir; } catch { /* an invalid value protects its plain path */ }
+    const there = real(canonical);
+    if (within(chosen, there) || within(there, chosen)) throw new Error("MURAGE_DEV_DATA_DIR must not be, hold or sit inside a real data folder");
+  }
+  fs.mkdirSync(chosen, { recursive: true, mode: 0o700 });
+  return chosen;
+}
+
 function ownedDesktopDataDir() {
+  if (!app.isPackaged) {
+    const dev = unpackagedDevDataDir();
+    if (dev) return dev;
+  }
   if (!app.isPackaged || !desktopDataOwner || !desktopDataDir) {
     throw new Error("The packaged desktop does not own this installation");
   }
@@ -1782,6 +1815,8 @@ const modelProviderCommitToken = randomBytes(32).toString("hex");
 // must not be enough to push or clear link secrets (MCP-LINK M2).
 const mcpCommitToken = randomBytes(32).toString("hex");
 let credentialStoreUnavailable = false;
+/** Why the store could not be read (a closed word, see secure-credentials.mjs); "" when it could. */
+let credentialStoreCause = "";
 
 async function loadSecureCredentials() {
   const result = await readSecureCredentials({
@@ -1795,7 +1830,9 @@ async function loadSecureCredentials() {
   if (credentialStoreUnavailable) {
     // Deliberately loud. A silent {} here is what made a keychain hiccup
     // look like "your connected apps are gone".
-    slog(`credential store unreadable after retries (${result.error}); saved keys are not loaded this launch`);
+    credentialStoreCause = reportCredentialStoreFailure(result, slog);
+  } else {
+    credentialStoreCause = "";
   }
   return result.credentials;
 }
@@ -1954,6 +1991,7 @@ import {
   companionCloudDesktopAccess,
   companionShareAskAccess,
   companionRevoke,
+  companionRemovalStatus,
   companionLanPairingAtRest,
   companionRunning,
   companionState,
@@ -2570,8 +2608,13 @@ async function gatherDiagnostics() {
 // Set by startServerPackaged: true only when every failing candidate port was
 // taken by another process — decides which error-page message renders.
 let serverStartConflictOnly = false;
+// LOWDISK-DESIGN rev3a DESIGN 5: a server child that met a full disk while starting ends with 74 (server/boot-writer-wait.ts LOW_DISK_START_EXIT) and
+// the next fork opens read-only. If no fork comes up, ANY 74 in this launch (not only the last exit) names the full disk on the recovery page.
+let serverStartLowDisk = false;
 // Set by startServerPackaged: a child stayed alive and silent to the end of the limit. Another fork would repeat the same work from the start.
 let serverStartSlow = false;
+// Set by startServerPackaged: the last child's exit code as a code the startup page can print (SE08), null when no child exited with one.
+let serverStartFailureCode = null;
 // True while the machine is asleep: the server boot probe does not spend its budget meanwhile (electron/server-boot-probe.mjs isSuspended).
 let bootSystemSuspended = false;
 // Set when the server child stopped because the memory upgrade could not run
@@ -2601,6 +2644,15 @@ function showMemoryUpgradeProgress(status, percent) {
     const json = JSON.stringify(view);
     if (json !== lastUpgradeView) { lastUpgradeView = json; startupSplash.set(view); }
   } catch { /* a screen glitch never blocks the upgrade */ }
+}
+/** 1.0.22 q1022-startmem (MAIN-RULING 2026-11-25T18:04Z): the rescue copy made before listen when memory cannot be read shows its progress
+ * in the start-up window (startup-splash.mjs bootStep turns the note's step into "Making a copy first (42%)"). A start with no splash
+ * (unpackaged, or opened at login) gets one, as an upgrade does. Every other step is not shown. */
+function showRescueCopyStep(step) {
+  if (desktopShutdownStarted) return;
+  try {
+    startupSplash = showStartupBootStep(startupSplash, step, () => createStartupSplash({ BrowserWindow, dark: nativeTheme.shouldUseDarkColors, icon: APP_ICON, language: systemLanguage(), onUserClose: requestOwnerQuit, mode: "update", grace: 0 }));
+  } catch { /* a screen glitch never blocks the start */ }
 }
 /** The upgrade is over. Keep its splash until the main window paints or
  * recovery creates a replacement. Closing the only window here can quit
@@ -2779,6 +2831,7 @@ async function startServerOn(port) {
       : {}),
     // "we could not read your keys" must not reach the UI as "you have none"
     MURAGE_CREDENTIAL_STORE: credentialStoreUnavailable ? "unavailable" : "ok",
+    ...(credentialStoreUnavailable && credentialStoreCause ? { MURAGE_CREDENTIAL_STORE_CAUSE: credentialStoreCause } : {}),
     MURAGE_MODEL_PROVIDER_COMMIT_TOKEN: modelProviderCommitToken,
     MURAGE_MCP_COMMIT_TOKEN: mcpCommitToken,
     // one env var per stored workspace secret (xai/box/voice/OpenCode Go);
@@ -2817,6 +2870,8 @@ async function startServerOn(port) {
       if (message?.type === "murage:sentinel-io-ready") { sentinelIoServer = proc; sentinelHost?.replayIo(); return; }
       // Windows computer use (DESIGN 1022-cua-windows D10 a, D16, D20): the harness is listening, or reports a stuck
       // or failed driver generation. The runtime decides; -ready also re-sends the desktop state.
+      // MAC LAUNCH PROMPT: the engine called its first computer-use tool; ask macOS once if a permission is missing.
+      if (onServerCuaMessage(message, proc === serverProc)) return;
       if (routeHarnessMessage(message, { isCurrent: proc === serverProc, wire: hostDesktopWire, deliver: (routed) => onCuaHarnessMessage(routed, proc) })) return;
       if (message?.type === "murage:sentinel-io-ack") { if (sentinelIoServer === proc) sentinelHost?.acceptIo(message.event); return; }
       if (message?.type === "startup-stage") {
@@ -2905,10 +2960,11 @@ async function startServerOn(port) {
     modelSignInTarget = proc;
     try { modelSignIn.resume(); } catch (error) { slog(`plan sign-in resume failed: ${error?.message ?? error}`); }
   });
-  let exited = false;
+  let exited = false, exitCode = null;
   proc.once("exit", (code) => {
     cancelComposioChild(proc);
     exited = true;
+    exitCode = code;
     // The secret belonged to THAT child. A replacement mints its own, and
     // holding a dead one would let the renderer keep presenting a proof the
     // new harness has never heard of.
@@ -2937,7 +2993,7 @@ async function startServerOn(port) {
     : null;
   // every step before listen writes its own note (server/boot-progress.ts): while it is this child's and moving, the 5-minute limit waits;
   // after 5 s the start screen names the step it is in (showBootStep)
-  const bootWatch = desktopDataDir ? watchBootProgress({ dataDir: desktopDataDir, pid: () => proc.pid, onReading: (status, at) => showBootStep(status, at) }) : null;
+  const bootWatch = desktopDataDir ? watchBootProgress({ dataDir: desktopDataDir, pid: () => proc.pid, onReading: (status, at) => showBootStep(status, at), onStatus: status => showRescueCopyStep(status.step) }) : null;
   try {
     identity = await Promise.race([pollServerIdentity({
     extendWhile: () => upgradeWatch?.active() ?? false,
@@ -2967,7 +3023,7 @@ async function startServerOn(port) {
       await lifecycle.stop({ graceful: false });
       if (desktopDataDir) clearMemoryUpgradeStatus(desktopDataDir);
       assertDesktopStartupActive();
-      return { proc: null, reason: "memory-blocked" };
+      return { proc: null, reason: "memory-blocked", ...(exitCode === null ? {} : { exitCode }) };
     }
     if (identity.outcome === "exited" && finalNote?.state === "blocked") {
       memoryUpgradeBlocked = finalNote;
@@ -2975,7 +3031,7 @@ async function startServerOn(port) {
       await lifecycle.stop({ graceful: false });
       if (desktopDataDir) clearMemoryUpgradeStatus(desktopDataDir);
       assertDesktopStartupActive();
-      return { proc: null, reason: "memory-blocked" };
+      return { proc: null, reason: "memory-blocked", ...(exitCode === null ? {} : { exitCode }) };
     }
   } catch (error) {
     upgradeWatch?.stop();
@@ -2998,7 +3054,7 @@ async function startServerOn(port) {
   // The child is gone: a note it left must not outlive it (see clearMemoryUpgradeStatus).
   if (desktopDataDir) clearMemoryUpgradeStatus(desktopDataDir);
   assertDesktopStartupActive();
-  return { proc: null, reason: identity.outcome };
+  return { proc: null, reason: identity.outcome, ...(exitCode === null ? {} : { exitCode }) };
 }
 
 async function startServerPackaged() {
@@ -3007,6 +3063,8 @@ async function startServerPackaged() {
   let everyPortForeignOwned = true;
   memoryUpgradeBlocked = null;
   serverStartSlow = false;
+  serverStartLowDisk = false;
+  serverStartFailureCode = null;
   for (let attempt = 0; attempt < 2; attempt++) {
     for (const port of [8799, 18799, 28799]) {
       assertDesktopStartupActive();
@@ -3028,8 +3086,11 @@ async function startServerPackaged() {
         // The owner's own MCP servers: hand the new harness every saved doc
         // (each naming its origin), then refresh what expired while closed.
         void mcpServers.resume().catch((error) => slog(`mcp server secrets resume failed: ${error?.message ?? error}`));
+        serverStartFailureCode = null; // an earlier port's exit is not this launch's failure
         return true;
       }
+      if (started.exitCode === 74) serverStartLowDisk = true;
+      if (Number.isInteger(started.exitCode)) serverStartFailureCode = `SERVER_EXIT_${started.exitCode < 0 ? `N${-started.exitCode}` : started.exitCode}`;
       // A child that exited or timed out is not evidence of a port conflict —
       // only "another process answered health checks" is.
       if (started.reason !== "foreign-owner") everyPortForeignOwned = false;
@@ -3510,6 +3571,7 @@ async function startBrowserSurface(owner) {
       owner,
       partitionFor: desktopBrowserPartition,
       profilePartitionFor: desktopBrowserProfilePartition,
+      applyNetwork: async (ses) => applyBrowserNetwork(ses, await browserProxyStore().read()),
       createView: (options) => new WebContentsView(options),
       notify: (state) => {
         if (!owner.isDestroyed() && !owner.webContents.isDestroyed()) owner.webContents.send("browser:state", state);
@@ -3704,29 +3766,41 @@ function closeStartupSplash({ afterMainWindowClosed = false } = {}) {
 }
 
 /** Help menu: prepare the previous release under the recovery lease. The
- * separate 1.0.2 item keeps the older, deeper rollback available. */
+ * separate 1.0.2 item keeps the older, deeper rollback available. 1.0.24 is the
+ * 1.0.25 step back (memory-downgrade --to 14, DESIGN-MEMRAW-1025 section 9; owner
+ * q1025-memraw-migrate): its confirm says the two declared losses (memcore/step-back.ts
+ * STEP_BACK_CONFIRM_LINES) and what a forget in this version leaves for 1.0.24. */
+const STEP_BACK_1024_DETAIL = "Murage will close. Your chats stay, and notes saved in this version are copied into each bot's notebook. If you forgot anything, deleted a chat or left a chat out of memory in this version, the memory list in 1.0.24 starts empty and learns again from your chats. Notes saved for a room, team or project are kept in the bot's own notebook; in 1.0.24 the bot does not recall them in that room. In 1.0.24, turning memory off does not stop a bot from searching your chats. After Murage closes, install 1.0.24.";
+// After the step back: what 1.0.24 will show, from the step back's own summary (purged copy, chats newly left out of memory).
+function stepBack1024Done(summary) {
+  const left = Number.isSafeInteger(summary?.excluded) && summary.excluded > 0 ? summary.excluded : 0;
+  return "Install it now. Your chats are kept, and notes saved in this version are in each bot's notebook." + (summary?.purged === true ? " The memory list in 1.0.24 starts empty and learns again from your chats." : " The memories brought over from 1.0.24 are there as before.") + (left ? ` ${left} ${left === 1 ? "chat that holds words kept out of memory is" : "chats that hold words kept out of memory are"} left out of memory in 1.0.24.` : "");
+}
 async function prepareForPreviousVersion(version = "1.0.18") {
-  const release = version === "1.0.2" ? "1.0.2" : "1.0.18";
+  const release = version === "1.0.2" ? "1.0.2" : version === "1.0.24" ? "1.0.24" : "1.0.18";
   if (!app.isPackaged || prepareForPreviousVersion.running || desktopRecoveryMode || desktopShutdownStarted || !desktopDataOwner || !desktopDataDir) return;
   prepareForPreviousVersion.running = true;
   try {
     const parent = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
-    const confirm = await dialog.showMessageBox(...(parent ? [parent] : []), { type: "question", buttons: ["Prepare and quit", "Cancel"], defaultId: 0, cancelId: 1, title: `Prepare to reinstall Murage ${release}`, message: `Prepare to reinstall Murage ${release}?`, detail: `Murage will close. Your chats and memories stay. Details that only this version uses are set aside, and the next start of this version brings them up to date again. After Murage closes, install ${release}.` });
+    const confirm = await dialog.showMessageBox(...(parent ? [parent] : []), { type: "question", buttons: ["Prepare and quit", "Cancel"], defaultId: 0, cancelId: 1, title: `Prepare to reinstall Murage ${release}`, message: `Prepare to reinstall Murage ${release}?`, detail: release === "1.0.24" ? STEP_BACK_1024_DETAIL : `Murage will close. Your chats and memories stay. Details that only this version uses are set aside, and the next start of this version brings them up to date again. After Murage closes, install ${release}.` });
     if (confirm.response !== 0 || desktopRecoveryMode || desktopShutdownStarted) return;
     desktopRecoveryMode = true;
     let failure = null;
     let phoneCallsPreservedAt;
     let applicationDataPreservedAt;
-    try { const result = await runDesktopRecovery("memory-downgrade", { to: release === "1.0.2" ? "10" : "13" }); phoneCallsPreservedAt = result?.phoneCallsPreservedAt; applicationDataPreservedAt = result?.applicationDataPreservedAt; } catch (error) { if (error?.code !== "MEMORY_DATABASE_MISSING" && error?.message !== "MEMORY_DATABASE_MISSING") failure = typeof error?.code === "string" && /^[A-Z][A-Z0-9_]{0,100}$/.test(error.code) ? error.code : "RECOVERY_OPERATION_FAILED"; }
+    let stepBack;
+    try { const result = await runDesktopRecovery("memory-downgrade", { to: release === "1.0.2" ? "10" : release === "1.0.24" ? "14" : "13" }); phoneCallsPreservedAt = result?.phoneCallsPreservedAt; applicationDataPreservedAt = result?.applicationDataPreservedAt; if (result?.operation === "memory-step-back") stepBack = result; } catch (error) { if (error?.code !== "MEMORY_DATABASE_MISSING" && error?.message !== "MEMORY_DATABASE_MISSING") failure = typeof error?.code === "string" && /^[A-Z][A-Z0-9_]{0,100}$/.test(error.code) ? error.code : "RECOVERY_OPERATION_FAILED"; }
     // work that is still owed is named in plain words, with nothing to look up
     const language = (() => { try { return desktopStepUpLanguage({ system: systemLanguage(), readDesktopConfig: () => fs.readFileSync(path.join(ownedDesktopDataDir(), "config.json"), "utf8") }); } catch { return "en"; } })();
-    const PREPARE_WAITING = { PHONE_CALLS_PENDING: "Some phone calls are unfinished or their status is unknown. Reopen this version of Murage, finish or cancel them in Phone calls settings, then try again.", PHONE_CALLS_UNREADABLE: "Murage could not read your phone call history. Keep this version installed and repair or restore the data before trying again.", DOWNGRADE_WORK_PENDING: downgradeWorkPendingMessage(language), DOWNGRADE_RESTORE_OPEN: "A restore has not finished. Open this version of Murage to finish recovery, then try going back to the earlier version.", DOWNGRADE_CARD_DELIVERY_OWED: "Some card results have not reached their room yet. Reopen this version of Murage to retry delivery, then try again." };
+    const PREPARE_WAITING = { PHONE_CALLS_PENDING: "Some phone calls are unfinished or their status is unknown. Reopen this version of Murage, finish or cancel them in Phone calls settings, then try again.", PHONE_CALLS_UNREADABLE: "Murage could not read your phone call history. Keep this version installed and repair or restore the data before trying again.", DOWNGRADE_WORK_PENDING: downgradeWorkPendingMessage(language), DOWNGRADE_RESTORE_OPEN: "A restore has not finished. Open this version of Murage to finish recovery, then try going back to the earlier version.", DOWNGRADE_CARD_DELIVERY_OWED: "Some card results have not reached their room yet. Reopen this version of Murage to retry delivery, then try again.", MEMORY_STEP_BACK_TO_1024_FIRST: "This version keeps saved notes in a file that earlier versions cannot read. Choose Help > Prepare to reinstall Murage 1.0.24 first and install 1.0.24, then go back further from there." };
     // a voice reply still finishing: the minutes left, in the app's language (prepare-voice-finishing.mjs)
     const finishing = voiceFinishingDialog(failure, language);
+    // a step back that stopped may have done part of its work: never "as they were"; the next start of this version takes it back out
+    const asTheyWere = release === "1.0.24" ? "The step back may have done part of its work. Open this version of Murage again before installing 1.0.24; it puts back what the step back began." : "Your chats and memories are as they were.";
     if (finishing) await dialog.showMessageBox(finishing);
-    else if (failure && PREPARE_WAITING[failure]) await dialog.showMessageBox({ type: "warning", buttons: ["Quit"], title: "Murage", message: `Murage will be ready for ${release} once this is done.`, detail: `Your chats and memories are as they were. ${PREPARE_WAITING[failure]}` });
-    else if (failure) await dialog.showMessageBox({ type: "warning", buttons: ["Quit"], title: "Murage", message: `Murage will be ready for ${release} after another start.`, detail: `Your chats and memories are as they were. The next start of this version picks up where it left off. Code: ${failure}` });
-    else await dialog.showMessageBox({ type: "info", buttons: ["Quit"], title: "Murage", message: `Ready for Murage ${release}.`, detail: "Install it now; your chats and memories are kept." + (typeof phoneCallsPreservedAt === "string" ? ` Phone call history and settings were saved in ${phoneCallsPreservedAt}. Keep this folder to restore them after upgrading again.` : "") + (typeof applicationDataPreservedAt === "string" ? ` Pending request data and local backup archives were saved in ${applicationDataPreservedAt}. Keep this folder for recovery after upgrading again.` : "") });
+    else if (failure && PREPARE_WAITING[failure]) await dialog.showMessageBox({ type: "warning", buttons: ["Quit"], title: "Murage", message: `Murage will be ready for ${release} once this is done.`, detail: `${asTheyWere} ${PREPARE_WAITING[failure]}` });
+    else if (failure) await dialog.showMessageBox({ type: "warning", buttons: ["Quit"], title: "Murage", message: `Murage will be ready for ${release} after another start.`, detail: `${asTheyWere} The next start of this version picks up where it left off. Code: ${failure}` });
+    else await dialog.showMessageBox({ type: "info", buttons: ["Quit"], title: "Murage", message: `Ready for Murage ${release}.`, detail: (release === "1.0.24" ? stepBack1024Done(stepBack) : "Install it now; your chats and memories are kept.") + (typeof phoneCallsPreservedAt === "string" ? ` Phone call history and settings were saved in ${phoneCallsPreservedAt}. Keep this folder to restore them after upgrading again.` : "") + (typeof applicationDataPreservedAt === "string" ? ` Pending request data and local backup archives were saved in ${applicationDataPreservedAt}. Keep this folder for recovery after upgrading again.` : "") });
     noteShutdownCause("automatic");
     app.quit();
   } finally { prepareForPreviousVersion.running = false; }
@@ -3776,6 +3850,9 @@ function showDesktopRecovery(reasonCode = "STARTUP_FAILED", descriptor = {}) {
   let captureFailure = null, backupError = null, recoveryStatus = null;
   try { const status = recoveryStatus = backupScheduleHost?.internalStatus(); captureFailure = status?.captureFailure ?? null; backupError = status?.error ?? null; } catch { /* A missing note never blocks recovery. */ }
   const words=updateRecoveryWords(app.getLocale?.());
+  // SE08: a startup failure leads with Retry startup, not restore. "unnamed" keeps the restore sections below (the cause may be the data);
+  // a named cause that is not the data ("not-data") offers no restore at all.
+  let startupFailure = ["PORT_CONFLICT", "STARTUP_SLOW", "DISK_FULL"].includes(reasonCode) && !descriptor.updatePause ? "not-data" : null;
   const reason = descriptor.updatePause ? [
     descriptor.cleanupFailure&&recoveryStatus?.phase==="upgrade-cancelled"?words[descriptor.returnRevoked?"settled-stopped":"return-unconfirmed"]:null,
     descriptor.returnRevoked&&descriptor.cleanupFailure?words["cleanup-stopped"]:words[descriptor.detail]??words[reasonCode]??words.BACKUP_UPGRADE_REVIEW_REQUIRED,
@@ -3796,13 +3873,15 @@ function showDesktopRecovery(reasonCode = "STARTUP_FAILED", descriptor = {}) {
     ? `Murage is taking longer than usual to start. Your data is kept as it is. Choose Retry startup. If this keeps happening, the details are in ${path.join(LOG_DIR, "server.log")}.`
     : reasonCode === "PORT_CONFLICT"
       ? "Another program is using Murage's ports. Quit it, then choose Retry startup. Restoring a backup won't help with this."
-      : "Murage couldn't finish starting. Your data is kept as it is. Choose Retry startup, or restore a backup.";
+    : reasonCode === "DISK_FULL"
+      ? "Your disk is full. Free some space, then open Murage again."
+      : (startupFailure = "unnamed", startupFailedSentence({ code: descriptor.startupCode ?? serverStartFailureCode ?? reasonCode, logPath: path.join(LOG_DIR, "server.log") }));
   const attempt = {};
   const recovery = openInstallationRecoveryWindow({
     BrowserWindow, ipcMain: electronIpcMain, dialog, baseDir: __dirname,
     updatePause:()=>descriptor.updatePause===true,returnRevoked:()=>returnAuthority.userQuitRequested||updateRequester,
     relaunchAfterRestore:()=>returnToWorkspaceAfterBackup({prepare:()=>{backupScheduleHost?.prepareWorkspaceReturn();return {kind:"normal"};}}),
-    context: { reason, returnRevoked:descriptor.returnRevoked===true, updateMessages:words, updatePause:descriptor.updatePause===true, ownership, backupMode: reasonCode === "BACKUP_REQUESTED", oneTimeStep: reasonCode === "MEMORY_UPGRADE_BLOCKED" && memoryUpgradeBlocked?.code === MEMORY_INDEX_STOPPED, dataDirectory: desktopDataDir, skin: readPersistedSkin() ?? (nativeTheme.shouldUseDarkColors ? "dark" : "light") },
+    context: { reason, returnRevoked:descriptor.returnRevoked===true, updateMessages:words, updatePause:descriptor.updatePause===true, ownership, backupMode: reasonCode === "BACKUP_REQUESTED", oneTimeStep: reasonCode === "MEMORY_UPGRADE_BLOCKED" && memoryUpgradeBlocked?.code === MEMORY_INDEX_STOPPED, startupFailure, dataDirectory: desktopDataDir, skin: readPersistedSkin() ?? (nativeTheme.shouldUseDarkColors ? "dark" : "light") },
     isAvailable: () => Boolean(desktopDataOwner && desktopDataDir && !desktopShutdownStarted),
     canRestoreSeparate: canRestoreSeparateInstallation,
     canSetAsideForeign: canSetAsideForeignLease,
@@ -3831,7 +3910,7 @@ function showDesktopRecovery(reasonCode = "STARTUP_FAILED", descriptor = {}) {
       backupScheduleHost?.noteStop?.();
       if(backupScheduleHost?.reconcileStartup?.().blocked)throw refusal("BACKUP_STATE_SAVE_FAILED");
       try { await returnToWorkspaceAfterBackup({retry:true,prepare:()=>prepareUpdateReturn(true)}); }
-      catch(error){if(error?.code)throw error;throw refusal("BACKUP_UPGRADE_CLEANUP_FAILED");}
+      catch(error){if(error?.code)throw error;throw cleanupRefusal(desktopCleanupStage,error);}
     },
     openDiagnostics: async () => { const error = await osShell.openPath(LOG_DIR); if (error) throw new Error("DIAGNOSTICS_UNAVAILABLE"); },
     onClosed: () => { if (recoveryAttempt === attempt) { recoveryAttempt = null; recoveryWindow = null; } },
@@ -3979,13 +4058,15 @@ async function runDesktopRecovery(operation, parameters, separate = null) {
     : operation === "backup" ? ["backup", "--data-dir", dataDirectory, "--output", parameters.output]
     : operation === "restore" ? ["restore", "--data-dir", dataDirectory, "--archive", parameters.archive, "--sha256", parameters.sha256]
     : operation === "rollback" ? ["rollback", "--data-dir", dataDirectory]
-    : operation === "memory-downgrade" ? ["memory-downgrade", "--data-dir", dataDirectory, "--to", parameters.to === "10" ? "10" : "13"] : null;
+    : operation === "memory-downgrade" ? ["memory-downgrade", "--data-dir", dataDirectory, "--to", parameters.to === "10" ? "10" : parameters.to === "14" ? "14" : "13"] : null;
   if (!args || args.some(value => typeof value !== "string" || !value)) throw Object.assign(new Error("Invalid recovery request"), { code: "INVALID_RECOVERY_REQUEST" });
   if(operation==="backup-encrypted"&&parameters.maxBytes!==undefined){
     if(!Number.isSafeInteger(parameters.maxBytes)||parameters.maxBytes<1||parameters.maxBytes>MAX_BACKUP_BYTES||!Number.isSafeInteger(parameters.maxDurationMs)||parameters.maxDurationMs<1000||parameters.maxDurationMs>MAX_BACKUP_DURATION_MS)throw new Error("INVALID_BACKUP_BUDGET");
     args.push("--max-bytes",String(parameters.maxBytes),"--max-duration-ms",String(parameters.maxDurationMs));
   }
   await awaitOwnedWork(desktopStartup.catch(() => {}), "Desktop startup has not settled");
+  // As in cleanupDesktopForExit: the harness exit below must not restart the win32 computer-use driver before stopCua.
+  beginCuaShutdown();
   await awaitOwnedWork(Promise.all([...ownedServerChildren].map(child => child.stop())), "Owned writers have not exited");
   serverProc = null;
   await awaitOwnedWork(Promise.allSettled([...credentialWrites]), "Credential writes have not settled");
@@ -4338,7 +4419,7 @@ function createWindow({quiet=false,url=null}={}) {
 
   // Native context menu for text inputs — without this, right-click does
   // nothing in the Electron window (no Cut/Copy/Paste/Select All).
-  win.webContents.on("context-menu", (_event, params) => {
+  win.webContents.on("context-menu", async (_event, params) => {
     // nothing actionable here — no menu at all, rather than a wall of
     // disabled items
     if (!params.isEditable && !params.linkURL && !params.misspelledWord && !params.selectionText) return;
@@ -4354,7 +4435,7 @@ function createWindow({quiet=false,url=null}={}) {
     }
     if (params.linkURL) {
       menuItems.push(
-        { label: "Copy Link", click: () => clipboard.writeText(params.linkURL) },
+        { label: "Copy Link", click: () => { clipboard.writeText(params.linkURL).catch(() => {}); } },
         { type: "separator" },
       );
     }
@@ -4364,11 +4445,13 @@ function createWindow({quiet=false,url=null}={}) {
       { type: "separator" },
       { label: "Cut", role: "cut", enabled: params.editFlags.canCut },
       { label: "Copy", role: "copy", enabled: params.editFlags.canCopy },
-      pasteMenuItem(params, clipboard, win.webContents),
+      await pasteMenuItem(params, clipboard, win.webContents),
       { label: "Paste and Match Style", role: "pasteAndMatchStyle", enabled: params.editFlags.canPaste },
       { type: "separator" },
       { label: "Select All", role: "selectAll", enabled: params.editFlags.canSelectAll },
     );
+    // The paste probe awaits the clipboard (Electron 45), so the window may be gone by now.
+    if (win.isDestroyed()) return;
     Menu.buildFromTemplate(menuItems).popup({ window: win, frame: params.frame });
   });
 
@@ -4471,7 +4554,12 @@ function createWindow({quiet=false,url=null}={}) {
             mcpEnv: connection?.mcp?.env,
           };
         }
+        result.hardwareAccelerationAtStartup = linuxGpuAtStartup;
         result.hardwareAccelerationEnabled = app.isHardwareAccelerationEnabled();
+        result.gpuAccess = await app.getGPUInfo("basic").then(
+          () => "available",
+          (error) => String(error?.message ?? error),
+        );
         result.displayMediaRequests = displayMediaRequestCount;
         console.log(`[smoke] renderer-ready ${JSON.stringify(result)}`);
       } catch (error) {
@@ -4516,7 +4604,7 @@ ipcMain.handle("screen:frame", async () => {
 // The one reliable path is the first real in-process capture
 // (screen:frame above / getDisplayMedia via the handler below) — macOS
 // prompts then, attributed correctly, at the moment of actual use. The
-// perm:open-settings opens System Settings as the repair path for denials.
+// perm:open-settings opens the exact Privacy pane as the repair path for denials.
 // window.muragebox.copyText: write-only, text only, capped at 1 MB (clipboard-write.mjs).
 ipcMain.handle("clipboard:write", (event, text) => writeClipboardText(event, text, {
   clipboard, window: mainWindow, origin: trustedRendererOrigin(),
@@ -4527,7 +4615,7 @@ ipcMain.handle("clipboard:write", (event, text) => writeClipboardText(event, tex
 // Returns false when the renderer should show the clipboard fallback.
 ipcMain.handle("engine:open-terminal", async (_event, command) => {
   if (typeof command !== "string" || !command.trim()) return false;
-  clipboard.writeText(command);
+  try { await clipboard.writeText(command); } catch { return false; }
   return openBlankTerminal();
 });
 
@@ -4546,7 +4634,7 @@ ipcMain.handle("engine:open-setup-terminal", async (event, input) => {
     });
     const result = await response.json();
     if (!response.ok || typeof result.command !== "string" || !result.command.trim() || result.command.length > 2000) return false;
-    clipboard.writeText(result.command);
+    await clipboard.writeText(result.command);
     return openBlankTerminal();
   } catch { return false; }
 });
@@ -4895,10 +4983,9 @@ ipcMain.handle("perm:request-mic", async () => {
 
 // A denied macOS permission is repaired in the user's System Settings app.
 // OS URL handlers are restricted to web and mail links by the shell boundary.
-ipcMain.handle("perm:open-settings", async () => {
+ipcMain.handle("perm:open-settings", async (_event, pane) => {
   if (!nativeActions.applePrivacySettings) return false;
-  const error = await osShell.openPath("/System/Applications/System Settings.app");
-  if (error) throw new Error(error);
+  await osShell.openPrivacySettings(pane);
 });
 
 ipcMain.handle("speech:start", (event, options) => {
@@ -4975,9 +5062,11 @@ ipcMain.handle("companion:cloud-desktop", (_event, deviceId, allowed) =>
 ipcMain.handle("companion:share-ask", (_event, deviceId, allowed) =>
   companionShareAskAccess(deviceId, Boolean(allowed)).then(() => desktopCompanionState()),
 );
-ipcMain.handle("companion:revoke", (_event, deviceId) =>
-  companionRevoke(deviceId).then(() => desktopCompanionState()),
-);
+ipcMain.handle("companion:revoke", async (_event, deviceId) => {
+  const { removal } = await companionRevoke(deviceId);
+  return { ...(await desktopCompanionState()), ...(removal ? { removal } : {}) };
+});
+ipcMain.handle("companion:removal-status", (_event, deviceId) => companionRemovalStatus(deviceId));
 
 // Auth and connector credentials never cross this boundary. Every handler
 // returns the same deliberately tiny, secret-free public account state.
@@ -5687,7 +5776,17 @@ app.whenReady().then(() => {
   powerMonitor.on("suspend", () => { bootSystemSuspended = true; try { upgradeScreen?.suspend(); } catch { /* cosmetic */ } });
   powerMonitor.on("resume", () => { bootSystemSuspended = false; try { upgradeScreen?.wake(); } catch { /* cosmetic */ } });
 }).catch(() => { /* without the hook the boot probe simply keeps its own clock */ });
+// The explicit configuration command owns stdin; it exits before desktop
+// startup and never places proxy credentials in process arguments or logs.
+// Do not await at module scope: Electron must finish loading main before ready.
+const browserNetworkConfiguration = runBrowserNetworkCommand({
+  argv: process.argv, input: process.stdin, store: browserProxyStore(),
+  ready: () => app.whenReady(), exit: code => app.exit(code),
+  write: line => process.stdout.write(line),
+});
+
 const desktopStartup = app.whenReady().then(async () => {
+  if (process.argv.includes("--browser-network-config")) { await browserNetworkConfiguration; return; } // configuration exits without starting the desktop
   if (await takeLaunchCloudLink()) return; // a cold-start door link was handed to a relaunched copy; this one exits
   cloudLive.start(); // schedules the first probe ~15 s out, unref'd; never awaited, never blocks the first paint
   desktopMark("app.ready");
@@ -5723,26 +5822,30 @@ const desktopStartup = app.whenReady().then(async () => {
   const connectionError = error => dialog.showErrorBox("Murage server connection", error.message);
   const serverConnections = createServerConnections({ BrowserWindow, session, onError: connectionError });
   const serverMenu = Menu.buildFromTemplate([{ label: "Server", submenu: [{ label: "Connect to server…", click: () => openServerPrompt({ BrowserWindow, session, connections: serverConnections, parent: mainWindow ?? undefined, onError: connectionError }) }] }]);
+  // Electron 45 has no Menu.clear (it was never public), so the menu is rebuilt rather than emptied and refilled.
   function ownerQuitMenu(menu) {
-    const items = menu.items.map(item => {
-      if (item.submenu) ownerQuitMenu(item.submenu);
-      return item.role === "quit" ? new MenuItem({ label: item.label, accelerator: item.accelerator, click: requestOwnerQuit }) : item;
-    });
-    menu.clear(); for (const item of items) menu.append(item);
+    const rebuilt = new Menu();
+    for (const item of menu.items) {
+      if (item.role === "quit") rebuilt.append(new MenuItem({ label: item.label, accelerator: item.accelerator, click: requestOwnerQuit }));
+      else if (item.submenu) rebuilt.append(new MenuItem({ id: item.id, label: item.label, sublabel: item.sublabel, toolTip: item.toolTip, role: item.role,
+        type: "submenu", enabled: item.enabled, visible: item.visible, submenu: ownerQuitMenu(item.submenu) }));
+      else rebuilt.append(item);
+    }
+    return rebuilt;
   }
-  const applicationMenu = Menu.getApplicationMenu();
+  const applicationMenu = Menu.getApplicationMenu() && ownerQuitMenu(Menu.getApplicationMenu());
   if (applicationMenu) {
-    ownerQuitMenu(applicationMenu);
     applicationMenu.append(serverMenu.items[0]);
     Menu.setApplicationMenu(applicationMenu);
   } else Menu.setApplicationMenu(serverMenu);
   if (app.isPackaged) {
+    const prepareStepBackItem = { label: "Prepare to reinstall Murage 1.0.24…", click: () => { void prepareForPreviousVersion("1.0.24").catch(() => {}); } };
     const prepareItem = { label: "Prepare to reinstall Murage 1.0.18…", click: () => { void prepareForPreviousVersion().catch(() => {}); } };
     const prepareOlderItem = { label: "Prepare to reinstall Murage 1.0.2…", click: () => { void prepareForPreviousVersion("1.0.2").catch(() => {}); } };
     const currentMenu = Menu.getApplicationMenu();
     const helpItem = currentMenu?.items.find(item => item.role === "help" || item.label === "Help");
-    if (helpItem?.submenu) { helpItem.submenu.append(new MenuItem(prepareItem)); helpItem.submenu.append(new MenuItem(prepareOlderItem)); Menu.setApplicationMenu(currentMenu); }
-    else if (currentMenu) { currentMenu.append(new MenuItem({ label: "Help", submenu: [prepareItem, prepareOlderItem] })); Menu.setApplicationMenu(currentMenu); }
+    if (helpItem?.submenu) { helpItem.submenu.append(new MenuItem(prepareStepBackItem)); helpItem.submenu.append(new MenuItem(prepareItem)); helpItem.submenu.append(new MenuItem(prepareOlderItem)); Menu.setApplicationMenu(currentMenu); }
+    else if (currentMenu) { currentMenu.append(new MenuItem({ label: "Help", submenu: [prepareStepBackItem, prepareItem, prepareOlderItem] })); Menu.setApplicationMenu(currentMenu); }
   }
   if (app.isPackaged) { acquireDesktopDataOwner(); await initializeSentinelHost(); }
   await initializeBackupScheduleHost();
@@ -5801,7 +5904,7 @@ const desktopStartup = app.whenReady().then(async () => {
       }else if(upgrade.phase==="install-requested")void desktopStartup.then(startUpdateGate).catch(()=>pauseForReview("BACKUP_UPGRADE_REVIEW_REQUIRED"));
       else{
         const operation = deferredStartup.begin();
-        void desktopStartup.then(()=>resumeBackedUpInstall({backup:backupScheduleHost,updater,currentVersion:app.getVersion(),operation,cleanup:()=>{noteShutdownCause("automatic");serverStopReason.note("update");return cleanupDesktopForExit("internal").catch(error=>{returnAuthority.releasePendingInstall();cleanupFailed(error);throw refusal("BACKUP_UPGRADE_CLEANUP_FAILED");});}})).then(result => { operation.observe(Promise.resolve(result)); }, error => { if(error?.code==="BACKUP_UPGRADE_CLEANUP_FAILED")operation.terminal();else operation.fail(error); });
+        void desktopStartup.then(()=>resumeBackedUpInstall({backup:backupScheduleHost,updater,currentVersion:app.getVersion(),operation,cleanup:()=>{noteShutdownCause("automatic");serverStopReason.note("update");return cleanupDesktopForExit("internal").catch(error=>{returnAuthority.releasePendingInstall();cleanupFailed(error);throw cleanupRefusal(desktopCleanupStage,error);});}})).then(result => { operation.observe(Promise.resolve(result)); }, error => { if(error?.code==="BACKUP_UPGRADE_CLEANUP_FAILED")operation.terminal();else operation.fail(error); });
       }
       return;
     }
@@ -5851,7 +5954,7 @@ const desktopStartup = app.whenReady().then(async () => {
   const hostedAccount = ensureCompanionAccountService();
   // Main-app permissions (S1-T2, adapted from OpenMausBot #986). Only the owned
   // main window's top frame on the renderer origin gets the microphone,
-  // notifications, clipboard and full screen, plus Electron's empty media
+  // notifications, clipboard and full screen, plus Electron 45's video-only display-capture
   // routing into the guarded display handler below. Camera, devices and every
   // foreign, opaque, subframe or unowned-window request are refused. The viewer,
   // browser, VM workspace and server windows keep their own deny-by-default
@@ -5968,7 +6071,8 @@ void androidDevice.reclaimOrphan().catch(() => {});
   // error if every try fails; it never delays
   // the window.
   if (app.isPackaged && !serverReady) {
-    showDesktopRecovery(memoryUpgradeBlocked ? "MEMORY_UPGRADE_BLOCKED" : serverStartSlow ? "STARTUP_SLOW" : serverStartConflictOnly ? "PORT_CONFLICT" : "STARTUP_FAILED");
+    // LOWDISK-DESIGN rev3a DESIGN 5: a 74 anywhere in the launch names the full disk, whatever the last attempt ended as.
+    showDesktopRecovery(serverStartLowDisk ? "DISK_FULL" : memoryUpgradeBlocked ? "MEMORY_UPGRADE_BLOCKED" : serverStartSlow ? "STARTUP_SLOW" : serverStartConflictOnly ? "PORT_CONFLICT" : "STARTUP_FAILED");
     return;
   }
   if (serverReady && companionEnabledAtRest()) {
@@ -6074,7 +6178,7 @@ const startupSettleDeps = {
   packaged: () => app.isPackaged,
   shutdownStarted: () => desktopShutdownStarted,
   closeSplash: closeStartupSplash,
-  showRecovery: error => showDesktopRecovery(startupRecoveryReason(error?.code)),
+  showRecovery: error => showDesktopRecovery(startupRecoveryReason(error?.code, error?.ioCause?.errno), { startupCode: error?.code }),
   showError: () => dialog.showErrorBox("Murage could not open this installation", "Murage could not finish desktop startup. Installation data was preserved. Check the local startup diagnostics, then reopen Murage."),
   cleanup: cleanupDesktopForExit,
   retain: retry => {
@@ -6169,6 +6273,8 @@ function cleanupDesktopForExit(reason="user-stop",token) {
   stopAutomaticRemoteBackups();
   backupScheduleHost?.stopPolling();
   desktopShutdownStarted = true;
+  // Before the harness stop below: its exit would otherwise restart the win32 computer-use driver mid-cleanup.
+  beginCuaShutdown();
   const localEngineLoginEnded = localEngineLogin.shutdown().catch(() => {});
   modelSignIn.dispose();
   mcpServers.dispose();
@@ -6179,8 +6285,11 @@ function cleanupDesktopForExit(reason="user-stop",token) {
   // Optional hosted registration must not hold the credential queue open for
   // its network timeout. Cancel the request, then drain actual writes below.
   managedComposioShutdown.abort();
-  if (cuaCleanedUp) return Promise.resolve();
-  if (desktopCleanup) return desktopCleanup;
+  // An internal cleanup (update, backup, restore) goes on to restart into this installation, so it succeeds only once ownership is released: never
+  // on an owner Quit that left the lease on a full data disk (D7 below; ASTRA n4:16271), whether it joins that Quit or comes after it.
+  const released = () => { if (desktopDataOwner) throw Object.assign(new Error("Installation ownership was kept: the data disk is full"), { code: "LEASE_IO" }); };
+  if (cuaCleanedUp) return reason === "user-stop" ? Promise.resolve() : Promise.resolve().then(released);
+  if (desktopCleanup) return reason === "user-stop" ? desktopCleanup : desktopCleanup.then(released);
   // Release the sleep blocker synchronously; child shutdown is awaited below.
   syncCompanionKeepAwake(false);
   // The bundled adb daemon is not a child: it forks itself off the first adb
@@ -6244,8 +6353,13 @@ function cleanupDesktopForExit(reason="user-stop",token) {
     await awaitOwnedWork(androidStopped, "Android helper or engine sign-in has not stopped");
     desktopCleanupStage = "installation lease release";
     if (desktopDataOwner) {
-      desktopDataOwner.release({ exitedChildren: exitedServerChildren });
-      desktopDataOwner = null;
+      try { desktopDataOwner.release({ exitedChildren: exitedServerChildren }); desktopDataOwner = null; } catch (error) {
+        // MAIN-RULING n4:16195 (1), lowdisk-sites-DESIGN D7: an owner's Quit always completes on a full data disk. The release must first write its
+        // closing seal (data-dir-lease.mjs publishRecord), which a full disk refuses; the record then stays exactly as a crash leaves it, and the next
+        // start recovers a dead owner's record. An internal cleanup (update, backup, restore) and any other release failure keep ownership as before.
+        if (reason !== "user-stop" || error?.code !== "LEASE_IO" || error.ioCause?.errno !== "ENOSPC") throw error;
+        slog("installation lease left for the next start to recover: the data disk is full");
+      }
     }
     cuaCleanedUp = true;
   })();

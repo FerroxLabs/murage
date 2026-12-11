@@ -59,11 +59,11 @@ afterEach(async () => {
   for (const d of dbs) d.close(); for (const d of dirs) removeTempDirSync(d);
   servers = []; dbs = []; dirs = [];
 });
-async function home(opts: { unix?: boolean; doorTicket?: CloudAuthOptions["doorTicket"] | null } = {}) {
+async function home(opts: { unix?: boolean; doorTicket?: CloudAuthOptions["doorTicket"] | null; idleCode?: boolean } = {}) {
   let t = 1_800_000_000_000;
   const clock = () => t;
   const db = new DatabaseSync(":memory:"); dbs.push(db);
-  const sessions = new CloudSessions(db, clock, origin);
+  const sessions = new CloudSessions(db, clock, origin, { idleCode: opts.idleCode === true });
   const proxy = opts.unix ? join(mkdtempSync(join(tmpdir(), "dl-")), "p.sock") : undefined;
   if (proxy) dirs.push(join(proxy, ".."));
   const doorTicket = opts.doorTicket === null ? undefined : opts.doorTicket ?? (tk => verifiedDoorTicket(tk, cpJwk, homeId, generation, origin, clock()));
@@ -203,6 +203,15 @@ describe("one line per door outcome", () => {
     const claim = { kind: "desktop", pairHold: "hold-0123456789abcdef" };
     expect((await d.call("POST", "/api/cloud/enter", enter(d.now(), mkDevice("ed25519"), claim))).status).toBe(200);
     expect((await once1(() => d.call("POST", "/api/cloud/enter", enter(d.now(), mkDevice("ed25519"), claim)))).status).toBe(403); expectLine("enter", "pair_hold_refused");
+    // a known computer unused for 30 days, back without an emailed proof
+    const idle = await home({ idleCode: true }), pc = mkDevice("ed25519");
+    expect((await idle.call("POST", "/api/cloud/enter", enter(idle.now(), pc, { kind: "desktop" }))).status).toBe(200);
+    idle.tick(31 * 24 * 60 * 60 * 1000);
+    expect((await once1(() => idle.call("POST", "/api/cloud/enter", enter(idle.now(), pc, { kind: "desktop" })))).status).toBe(403); expectLine("enter", "device_idle");
+    // a computer's reconnect naming a device its key is not (door2c A1)
+    const named = { ...enter(idle.now(), pc, { kind: "desktop" }) };
+    named.device = { ...(named.device as Record<string, unknown>), deviceId: "another-device" };
+    expect((await once1(() => idle.call("POST", "/api/cloud/enter", named))).status).toBe(403); expectLine("enter", "device_id_mismatch");
   });
   it("enter: no verifier, an unbound home, an unexpected fault, the home-wide budget", async () => {
     const none = await home({ doorTicket: null });

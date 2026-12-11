@@ -12,10 +12,13 @@
 import { imeComposing } from "@/lib/composer-enter";
 import { useFocusTrap } from "@/lib/focus-trap";
 import { LayerSurface } from "@/components/LayerSurface";
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { FolderOpen, X } from "lucide-react";
 
-import { api, useStore, type Bot, type Group, type GroupDefaultResponder } from "@/state/store";
+import { api, useStore, type Action, type Bot, type Group, type GroupDefaultResponder } from "@/state/store";
+import { raiseTransientError } from "@/state/chat-error";
+import { fromAnswer } from "@/state/answer-tag";
+import { groupNumbers } from "@/lib/record-numbers";
 import type { MemoryRecord } from "../../shared/memory";
 import { BotAvatar } from "./Avatar";
 import { BotPickerList } from "./BotPickerList";
@@ -147,11 +150,54 @@ export function ChannelDetailsPanel({
 
 /** Instructions, the lead responder and the folder. The three things that
  * decide how this channel behaves, in the order a person asks about them. */
+/** The one unanswered instructions save per channel (SE12). Outside the component: switching tabs remounts About while it is unanswered,
+ * and whichever About is open hears the answer. The room's pinned line saves through the same function, so About and the pinned line
+ * never have two saves of one channel in flight. */
+type InstructionsAnswer = { text: string; kept?: string; refused?: { cause: unknown } };
+type InstructionsSave = { hear?: (answer: InstructionsAnswer) => void };
+const instructionSaves = new Map<string, InstructionsSave>();
+const saveWatchers = new Set<() => void>();
+const watchSaves = (watcher: () => void) => { saveWatchers.add(watcher); return () => { saveWatchers.delete(watcher); }; };
+const savesChanged = () => { for (const watcher of saveWatchers) watcher(); };
+const reasonOf = (cause: unknown) => cause instanceof Error ? cause.message : String(cause);
+
+/** The channel's unanswered instructions save, if there is one (About's field and Save, the pinned line wait on it). */
+export function useInstructionsSave(groupId: string): InstructionsSave | undefined {
+  return useSyncExternalStore(watchSaves, () => instructionSaves.get(groupId));
+}
+
+/** Saves a channel's instructions, not optimistic: the room shows the text once the server has answered, and then the answer's text
+ * with its record numbers, so a newer frame already held is kept (an open project answers with its brief's rules). A refusal leaves the
+ * stored text; its reason goes to the About that hears it, or to the banner. Callers start one only while useInstructionsSave is empty
+ * (About's Save waits, the pinned line is disabled), so a channel never has two in flight. */
+export function saveChannelInstructions(dispatch: (action: Action) => void, groupId: string, text: string): void {
+  const save: InstructionsSave = {};
+  instructionSaves.set(groupId, save);
+  savesChanged();
+  const answered = (answer: InstructionsAnswer) => {
+    instructionSaves.delete(groupId);
+    savesChanged();
+    if (save.hear) save.hear(answer);
+    // no About open to show it in: the reason is not lost, it is raised as the banner
+    else if (answer.refused) raiseTransientError(dispatch, reasonOf(answer.refused.cause));
+  };
+  api(`/api/groups/${groupId}`, { method: "PATCH", body: JSON.stringify({ bulletin: text }) }).then(
+    (result: { group?: Group }) => {
+      if (result?.group) dispatch({ type: "groupPatched", origin: fromAnswer(result.group), group: { id: groupId, bulletin: result.group.bulletin, ...groupNumbers(result.group) } });
+      answered({ text, kept: typeof result?.group?.bulletin === "string" ? result.group.bulletin : undefined });
+    },
+    (cause: unknown) => answered({ text, refused: { cause } }),
+  );
+}
+
 function AboutSection({ group, members }: { group: Group; members: Bot[] }) {
   const { state, dispatch } = useStore();
   const { capabilities } = useDesktopCapabilities();
   const [instructions, setInstructions] = useState(group.bulletin);
   const [saved, setSaved] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const pending = useInstructionsSave(group.id);
+  const saving = pending !== undefined;
   const [folderError, setFolderError] = useState<string | null>(null);
   const [folderSaving, setFolderSaving] = useState(false);
   useEffect(() => setInstructions(group.bulletin), [group.id, group.bulletin]);
@@ -166,12 +212,28 @@ function AboutSection({ group, members }: { group: Group; members: Bot[] }) {
   const locked = pinned !== undefined;
   const folder = locked ? pinned ?? undefined : group.cwd;
 
+  // "Saved." only once the server has answered: a closed project refuses the brief with its own sentence, shown here (SE12). Not optimistic
+  // and one at a time: while a save is unanswered the field and Save wait, so an answer always speaks for the text on screen.
+  const flash = () => { setSaved(true); window.setTimeout(() => setSaved(false), 2_000); };
+  const hearRef = useRef<(answer: InstructionsAnswer) => void>(() => {});
+  hearRef.current = ({ text, kept, refused }) => {
+    // a failed text goes back to what the server holds, with the reason beside it
+    if (refused) { setInstructions(group.bulletin); setSaveError(reasonOf(refused.cause)); }
+    // accepted: the field shows what the server keeps (an open project's brief rules), not the text typed
+    else if (instructions === text) { setInstructions(kept ?? text); flash(); }
+  };
+  useEffect(() => {
+    if (!pending) return;
+    const hear = (answer: InstructionsAnswer) => hearRef.current(answer);
+    pending.hear = hear;
+    return () => { if (pending.hear === hear) pending.hear = undefined; };
+  }, [pending]);
   const saveInstructions = () => {
-    if (instructions !== group.bulletin) {
-      dispatch({ type: "patchGroup", groupId: group.id, patch: { bulletin: instructions } });
-    }
-    setSaved(true);
-    window.setTimeout(() => setSaved(false), 2_000);
+    if (pending) return;
+    setSaveError(null);
+    if (instructions === group.bulletin) { flash(); return; }
+    setSaved(false);
+    saveChannelInstructions(dispatch, group.id, instructions);
   };
 
   const changeResponder = (value: string) => {
@@ -211,6 +273,7 @@ function AboutSection({ group, members }: { group: Group; members: Bot[] }) {
           id="channel-details-instructions"
           value={instructions}
           onChange={(event) => setInstructions(event.target.value)}
+          readOnly={saving}
           onBlur={saveInstructions}
           onKeyDown={(event) => {
             if (imeComposing(event.nativeEvent)) return;
@@ -221,13 +284,14 @@ function AboutSection({ group, members }: { group: Group; members: Bot[] }) {
           className="mt-2 w-full resize-y rounded-lg border border-hairline/40 bg-inset px-3 py-2 text-[13px] leading-relaxed text-ink placeholder:text-ink-secondary focus:border-accent focus:outline-none"
         />
         <div className="mt-2 flex items-center gap-2">
-          <button type="button" onClick={saveInstructions} className={PRIMARY}>
+          <button type="button" onClick={saveInstructions} disabled={saving} className={PRIMARY}>
             Save instructions
           </button>
           <span aria-live="polite" className="text-[12.5px] text-ink-secondary">
             {saved ? "Saved." : ""}
           </span>
         </div>
+        {saveError && <p role="alert" className="mt-2 text-[12.5px] text-danger">{saveError}</p>}
       </div>
 
       <div className={CARD}>

@@ -86,9 +86,8 @@ describe("1.0.22 deep withheld, real path: the field log sequence replayed", () 
     const claude = (replies: unknown) => ({ driver: "claudeAgent", displayName: "Claude fixture", config: { cli: FAKE_CLAUDE }, environment: { FAKE_CLAUDE_TEXT_ONLY: "1", FAKE_CLAUDE_REPLIES: JSON.stringify(replies) } });
     const instances = { plain: claude([HARMLESS]), keyonly: claude([[`${HARMLESS} ${KEY_LINE}`]]) };
     // The field trigger, in the server process: a memory worker slice (io-budget source "memory-worker") wakes the runner (every commit
-    // does: revoke-commit.ts and the commit bus call wakeIfStarted) and its slice is deferred (ioBudget.deferCurrentSlice: in production
-    // the connection sets it when a background slice is refused a write inside a transaction, io-budget.ts afterWrite; a spent
-    // background minute refuses through refusalRetry without it. This fixture's minute has room, so the fixture names the deferral).
+    // does: revoke-commit.ts and the commit bus call wakeIfStarted). The slice's deferral (ioBudget.deferCurrentSlice) was deleted with
+    // the helper pacing (q1025-nopace), so the wake from inside the worker slice is the whole trigger.
     // In the same step a revoke of a line of ANOTHER chat commits. The wake's microtask and the runner's deadline timer keep the
     // slice's store. Every module is the server's own instance; the stand-in is the slice's state, never the runner or the gate.
     fixture = await launchVerificationServer(process.env, undefined, { readyTimeoutMs: 60_000, instrumentationSource: `${POWER_BLOCK_UNWRAP_SOURCE}
@@ -108,7 +107,7 @@ describe("1.0.22 deep withheld, real path: the field log sequence replayed", () 
           // the runner has ended whatever the first turn queued (a runner already ticking keeps the store it was started in)
           await memoryRevocationIdle();
           // one synchronous step: the worker slice's commit wake is queued first (its microtask keeps the slice's store), then the revoke commits
-          ioBudget.withSource('memory-worker',()=>{wakeIfStarted();ioBudget.deferCurrentSlice();});
+          ioBudget.withSource('memory-worker',()=>{wakeIfStarted();});
           const db=database();
           db.exec('BEGIN IMMEDIATE');
           try{commitRevoke(db,{kind:'line',threadId:'deep1022-another-chat',messageIds:['deep1022-line'],cause:'forget'},{inline:false});db.exec('COMMIT');}
@@ -157,6 +156,7 @@ describe("1.0.22 deep withheld, real path: the field log sequence replayed", () 
   it("W-SECRET-CONTROL a reply that itself holds a credential is still redacted or held back for the owner, in the read and in the store", async () => {
     const { read, stored, ended } = await freshChatTurn("A reply with a credential", "keyonly", 1);
     expect(ended, diag(read)).toBe(true);
+    // q1026-basemerge (MAIN-RULING :17923 (5): redactbuild MINUS S1): masked or held back in the owner's read and in the store, as 1.0.25
     const all = [...read, ...stored].map(shown).join("\n");
     expect(all).not.toContain(FIXTURE_VALUE);
     const reply = String(engineReplies(read).at(-1)?.text ?? "");

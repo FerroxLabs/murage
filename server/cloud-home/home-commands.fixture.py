@@ -49,7 +49,8 @@ class PowerLoss(BaseException):
 
 def check(condition, reason):
     if not condition:
-        print("CHECK FAILED: " + reason, file=sys.stderr)
+        frame = sys._getframe(1)
+        print("CHECK FAILED: " + reason + " @%s:%d" % (os.path.basename(frame.f_code.co_filename), frame.f_lineno), file=sys.stderr)
         sys.exit(1)
 
 class CP:
@@ -1375,7 +1376,7 @@ def transition(root):
         sig = os.path.join(ctx["paths"]["update_state"], "manifests", "B.sig")
         thaw(os.path.dirname(sig)); thaw(sig)
         with open(sig, "r+b") as handle:
-            handle.seek(0); handle.write(bytes([handle.read(1)[0] ^ 0xFF]))
+            first = handle.read(1)[0]; handle.seek(0); handle.write(bytes([first ^ 0xFF]))  # read, rewind, then write: byte 0 always changes
         IMMUTABLE.freeze(sig); IMMUTABLE.freeze(os.path.dirname(sig))
     def d(ctx, active):
         thaw(os.path.join(ctx["paths"]["releases"], "A", "dist-server", "index.js"))
@@ -1573,7 +1574,7 @@ def trust(root):
     sig = os.path.join(paths["update_state"], "manifests", "A.sig")
     thaw(os.path.dirname(sig)); thaw(sig)
     with open(sig, "r+b") as handle:
-        handle.write(bytes([handle.read(1)[0] ^ 0xFF]))
+        first = handle.read(1)[0]; handle.seek(0); handle.write(bytes([first ^ 0xFF]))
     active["running"] = set(); calls.clear()
     for _ in range(3):
         try:
@@ -1981,6 +1982,11 @@ def reset_roundtrip(root, data=None):
     data = ctx["paths"]["data"]
     env = backup.restic_env({"repository": os.path.join(root, "repo"), "passwordFile": os.path.join(root, "backup.pass")})
     env["RESTIC_CACHE_DIR"] = os.path.join(root, "cache")
+    # the product's PATH (/usr/bin:/bin) is where the home image puts restic; a test machine may keep it elsewhere on the PATH the
+    # test found it on (home-commands.test.ts has("restic")), so that one directory goes first and the real restic still runs
+    found = shutil.which("restic", path=os.environ.get("PATH", ""))
+    if found and os.path.dirname(found) not in env["PATH"].split(":"):
+        env["PATH"] = os.path.dirname(found) + ":" + env["PATH"]
     def real_restic_env(cfg):
         return env
     backup.restic_env = real_restic_env
@@ -2025,12 +2031,18 @@ def reset_roundtrip(root, data=None):
     # Undo: back to exactly the state before the reset.
     cp.add("undo_reset", {"resetId": rid, "snapshotTag": tag})
     check(m.poll_once(ctx) == [("undo_reset", "done")], "undo done")
-    check(tree(data) == v2, "undo restores the pre-reset state, sign-ins included")
+    # Undo is a host restore too: restore_into_place writes the restore marker (7a63f3408f, the home never reads as a fresh one), naming
+    # the pre-reset snapshot it came from. Everything else is exactly the pre-reset state.
+    undone = tree(data)
+    undo_tree = dict(undone)
+    marker = json.loads(undone.pop(os.path.join(m.HOME_DIR, m.RESTORE_PROVENANCE_FILE), "null"))
+    check(marker == {"restoredFrom": tagged[0]["id"], "resetId": rid, "operation": "undo"}, "undo leaves the restore marker naming the pre-reset snapshot")
+    check(undone == v2, "undo restores the pre-reset state, sign-ins included: differs at %r" % sorted(k for k in set(undone) | set(v2) if undone.get(k) != v2.get(k)))
     # An undo for a reset this home never ran: failed, nothing touched.
     cp.add("undo_reset", {"resetId": str(uuid.uuid4()), "snapshotTag": "murage-pre-reset-" + "0" * 8 + "-0000-0000-0000-" + "0" * 12})
     payload = cp.pending[-1]["payload"]
     payload["snapshotTag"] = "murage-pre-reset-" + payload["resetId"]
-    check(m.poll_once(ctx) == [("undo_reset", "failed")] and tree(data) == v2, "unknown reset refused")
+    check(m.poll_once(ctx) == [("undo_reset", "failed")] and tree(data) == undo_tree, "unknown reset refused")
     # Kept 9 days from completion (the 7-day undo window plus room for a late undo); then forgotten.
     with open(os.path.join(ctx["paths"]["state"], "resets", rid + ".json")) as handle:
         check(json.load(handle)["keepUntil"] == NOW + 9 * 86400000, "kept 9 days from the reset's completion")
@@ -2067,8 +2079,9 @@ def reset_loop(root):
 def contract(root):
     """Every command the control plane sends (shared/self-service-contract.json) is accepted as is; the runner knows exactly those kinds;
     the export key's age identity matches the control plane's encoding and age itself accepts it."""
-    check(set(m.SHAPES) == set(CONTRACT["commands"]) == set(m.RUNNERS), "the runner knows exactly the contract's command kinds")
-    for kind, payload in CONTRACT["commands"].items():
+    commands = {**CONTRACT["commands"], **CONTRACT.get("commandsPending", {})}
+    check(set(m.SHAPES) == set(commands) == set(m.RUNNERS), "the runner knows exactly the contract's command kinds")
+    for kind, payload in commands.items():
         envelope = {"id": str(uuid.uuid4()), "kind": kind, "payload": payload, "issuedAt": NOW, "expiresAt": DEADLINE}
         check(set(envelope) == set(CONTRACT["commandEnvelope"]) and m.command_envelope(envelope) is envelope, "envelope accepted: " + kind)
         try:
@@ -2979,6 +2992,235 @@ def park_marker(root):
     check(m.recover_swap(ctx3, "r3", "reset") == "failed", "C3a: rolled back")
     check(marker(os.path.join(d3, "home", "messages.db")) is None, "C3a: the old data came back without a marker (marker and data swap together)")
 
+def iso_ms(ms):
+    import datetime
+    return datetime.datetime.fromtimestamp(ms / 1000, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+def backup_now_rig(root, **opts):
+    """A backup_now home: systemd's murage-backup.service and restic modeled behind ctx["run"] (start, snapshots, check); everything else is the runner."""
+    ctx, cp, calls, _ = setup(root)
+    rig = {"unit": "inactive", "start_rc": 0, "stamp": True, "new_snapshot": True, "check_rc": 0, "starts": 0, "checks": 0, "n": 1,
+           "list_fails": 0, "partial": False,
+           "snapshots": [{"id": "a" * 64, "time": "2030-01-01T00:00:00Z", "tags": ["nightly", "complete"], "paths": [ctx["paths"]["data"]]}]}
+    rig.update(opts)
+    def run(argv, **_kwargs):
+        if argv[:3] == ["/usr/bin/systemctl", "start", m.BACKUP_UNIT]:
+            rig["starts"] += 1
+            if rig["start_rc"] == 0:
+                if rig["new_snapshot"]:
+                    rig["n"] += 1
+                    rig["snapshots"].append({"id": ("%x" % rig["n"]).rjust(64, "0"), "time": iso_ms(ctx["now"]() + rig["n"] * 1000),
+                                             "tags": ["nightly", "complete"], "paths": [ctx["paths"]["data"]]})
+                if rig["stamp"]:
+                    with open(os.path.join(ctx["paths"]["state"], "backup-last"), "w") as handle:
+                        handle.write(str(ctx["now"]()))
+            return rig["start_rc"], b""
+        if argv[:2] == ["restic", "snapshots"]:
+            if rig.get("finish_nightly_on_list") and rig["unit"] == "activating":
+                rig["unit"] = "inactive"  # the nightly ended while the runner was listing the repository
+            if rig["list_fails"] > 0:
+                rig["list_fails"] -= 1
+                return 1, b""
+            tags = argv[argv.index("--tag") + 1].split(",")
+            listed = json.dumps([x for x in rig["snapshots"] if all(t in x["tags"] for t in tags)]).encode()
+            if rig.get("nightly_lands_after_list") and not rig.get("landed"):
+                rig["landed"], rig["unit"] = True, "inactive"  # the nightly tags its complete snapshot just after this listing and ends
+                rig["snapshots"].append({"id": "9" * 64, "time": iso_ms(ctx["now"]() - 3000), "tags": ["nightly", "complete"], "paths": []})
+            return 0, listed
+        if argv[:2] == ["restic", "check"]:
+            rig["checks"] += 1
+            return rig["check_rc"], b""
+        raise AssertionError(argv)
+    ctx["run"] = run
+    ctx["unit_state"] = lambda unit: rig["unit"]
+    os.makedirs(os.path.join(ctx["paths"]["data"], "home"), exist_ok=True)
+    return ctx, cp, rig
+
+def runs_of(ctx):
+    return m.backup_now_runs(ctx)
+
+def bn_add(cp, extra=None, **opts):
+    """A backup_now command as the Cloud sends it (HOME-CONTRACT s2): payload {runId == the command id, verify: true}; extra fields make it malformed."""
+    cid = str(uuid.uuid4())
+    payload = {"runId": cid, "verify": True}
+    payload.update(extra or {})
+    return cp.add("backup_now", payload, cid=cid, **opts)
+
+def backup_now(root):
+    """E4: one verified run through the nightly's own unit; run id = command id; ack done; one owner-log entry that holds no path or id."""
+    ctx, cp, rig = backup_now_rig(root)
+    cid = bn_add(cp)
+    check(m.poll_once(ctx) == [("backup_now", "done")], "backup_now ran and verified")
+    check(len(rig["snapshots"]) == 2, "the run made one complete snapshot")
+    check(rig["starts"] == 1 and rig["checks"] == 1, "one start of the nightly unit and one repository check: %r" % rig)
+    check(cp.of("commands/ack") == [{"generation": 3, "commandId": cid, "outcome": "done", "verify": "passed"}], "acknowledged done with verify passed")
+    runs = runs_of(ctx)
+    check(len(runs) == 1 and runs[0]["runId"] == cid and runs[0]["outcome"] == "done" and runs[0]["trigger"] == "staff", "owner log entry: %r" % runs)
+    check(runs[0]["verify"] == {"ok": True, "snapshot": True, "checked": True} and runs[0]["joined"] is False, "verify result recorded")
+    published = os.path.join(ctx["paths"]["data"], "home", "backup-runs.json")
+    check(os.path.isfile(published) and oct(os.stat(published).st_mode & 0o777) == "0o644" and json.load(open(published))["runs"] == runs,
+          "the owner's server-readable copy is published (0644) and equals the root log")
+    raw = open(m.backup_now_log(ctx)).read()
+    check(ctx["paths"]["data"] not in raw and not any(x["id"] in raw for x in rig["snapshots"]), "the log holds no path and no snapshot id")
+
+def backup_now_failures(root):
+    """A unit that fails, a run with no new complete snapshot, a stale stamp and a failing repository check are each reported failed with the verify result."""
+    for name, opts, verify, word in (("unit fails", {"start_rc": 1}, {"ok": False, "snapshot": False, "checked": False}, "not_run"),
+                                     ("no new snapshot", {"new_snapshot": False}, {"ok": False, "snapshot": False, "checked": False}, "failed"),
+                                     ("stale stamp", {"stamp": False}, {"ok": False, "snapshot": False, "checked": False}, "failed"),
+                                     ("check fails", {"check_rc": 1}, {"ok": False, "snapshot": True, "checked": False}, "failed")):
+        ctx, cp, rig = backup_now_rig(os.path.join(root, name.replace(" ", "-")), **opts)
+        cid = bn_add(cp)
+        check(m.poll_once(ctx) == [("backup_now", "failed")], name + ": reported failed")
+        check(cp.of("commands/ack") == [{"generation": 3, "commandId": cid, "outcome": "failed", "verify": word}], name + ": acknowledged failed with verify " + word)
+        runs = runs_of(ctx)
+        check(len(runs) == 1 and runs[0]["outcome"] == "failed" and runs[0]["verify"] == verify, "%s: logged with its verify result: %r" % (name, runs))
+
+def backup_now_join(root):
+    """One run at a time: a request while the unit is activating joins it; a request issued before a recorded run finished reuses its id and
+    starts nothing; one issued after it starts a new run."""
+    ctx, cp, rig = backup_now_rig(root, unit="activating")
+    first = bn_add(cp)
+    check(m.poll_once(ctx) == [("backup_now", "done")], "a request during a running backup is satisfied by it")
+    check(rig["starts"] == 1 and runs_of(ctx)[0]["joined"] is True, "it joined the running unit (systemctl start waits for it): %r" % runs_of(ctx))
+    rig["unit"] = "inactive"
+    second = bn_add(cp, None, issuedAt=NOW - 500)
+    check(m.poll_once(ctx) == [("backup_now", "done")], "the second request is answered")
+    check(rig["starts"] == 1, "no second restic run for a request issued before the first finished")
+    runs = runs_of(ctx)
+    check(len(runs) == 2 and runs[1]["runId"] == first and runs[1]["requestId"] == second and runs[1]["joined"] is True, "same run id, joined: %r" % runs)
+    check(runs[1]["ran"] is False and runs[0]["ran"] is True, "a joined request is not itself a run: %r" % runs)
+    third = bn_add(cp, None, issuedAt=NOW + 1)
+    check(m.poll_once(ctx) == [("backup_now", "done")] and rig["starts"] == 2, "a request after the run finished starts a new one")
+    check(runs_of(ctx)[2]["runId"] == third and runs_of(ctx)[2]["joined"] is False, "new run id")
+
+def backup_now_refusals(root):
+    """A malformed or expired trigger runs nothing and is not on the owner log (queued and joined triggers only)."""
+    ctx, cp, rig = backup_now_rig(root)
+    bad = bn_add(cp, {"extra": 1})
+    late = bn_add(cp, None, expiresAt=NOW - 1)
+    outcomes = m.poll_once(ctx)
+    check(outcomes == [("backup_now", "unsupported"), ("backup_now", "failed")], "refusals: %r" % outcomes)
+    check(rig["starts"] == 0, "nothing started")
+    check(runs_of(ctx) == [], "refusals are the Cloud staff audit's job, not the owner log's (MAIN 22:54Z): %r" % runs_of(ctx))
+
+
+def backup_now_wire(root):
+    """HOME-CONTRACT s2/s3, the shape the Cloud really sends: {runId == command id, verify: true} is accepted; any other shape is refused as
+    unsupported with no verify word; a done/failed ack carries passed|failed|not_run, an interrupted one not_run, a joined one the run's word."""
+    ctx, cp, rig = backup_now_rig(os.path.join(root, "shapes"))
+    other = str(uuid.uuid4())
+    refused = [cp.add("backup_now", {"reason": "staff"}), cp.add("backup_now", {"runId": other, "verify": True}),
+               bn_add(cp, {"verify": False}), bn_add(cp, {"runId": "not-a-uuid"})]
+    check(m.poll_once(ctx) == [("backup_now", "unsupported")] * 4 and rig["starts"] == 0, "the old reason shape, a foreign run id, verify false and a bad run id are unsupported: nothing started")
+    check(all(a["outcome"] == "unsupported" and "verify" not in a for a in cp.of("commands/ack")) and len(cp.of("commands/ack")) == 4, "an unsupported ack carries no verify word: %r" % cp.of("commands/ack"))
+    ctx, cp, rig = backup_now_rig(os.path.join(root, "interrupted"))
+    cid = bn_add(cp)
+    m.journal_claim(ctx, cid, {"kind": "backup_now", "state": "running", "startedAt": NOW - 10, "acked": False})
+    m.poll_once(ctx)
+    check(cp.of("commands/ack") == [{"generation": 3, "commandId": cid, "outcome": "failed", "verify": "not_run"}], "an interrupted run acks failed with verify not_run: %r" % cp.of("commands/ack"))
+    ctx, cp, rig = backup_now_rig(os.path.join(root, "joined"), unit="activating")
+    bn_add(cp)
+    m.poll_once(ctx)
+    rig["unit"] = "inactive"
+    second = bn_add(cp, None, issuedAt=NOW - 500)
+    m.poll_once(ctx)
+    check([a["verify"] for a in cp.of("commands/ack")] == ["passed", "passed"], "a request that joins a run reports that run's verify word: %r" % cp.of("commands/ack"))
+    ctx, cp, rig = backup_now_rig(os.path.join(root, "expired"))
+    bn_add(cp, None, expiresAt=NOW - 1)
+    m.poll_once(ctx)
+    check([a["verify"] for a in cp.of("commands/ack")] == ["not_run"], "a run never started reports verify not_run: %r" % cp.of("commands/ack"))
+
+def backup_now_deadline_restart(root):
+    """Astra 1cd54d0647: (1) the run deadline is checked again at the unit start, after the listing and the unit probe; (2) the start-up recovery
+    reports an interrupted run failed with verify not_run and logs it, before any poll."""
+    ctx, cp, rig = backup_now_rig(os.path.join(root, "deadline"))
+    clock = [NOW]
+    ctx["now"] = lambda: clock[0]
+    inner = ctx["unit_state"]
+    ctx["unit_state"] = lambda unit: (clock.__setitem__(0, DEADLINE + 1), inner(unit))[1]  # the listing and probe take the run past its deadline
+    cid = bn_add(cp)
+    check(m.poll_once(ctx) == [("backup_now", "failed")] and rig["starts"] == 0, "a backup is never started after its run deadline: starts=%r" % rig["starts"])
+    check(cp.of("commands/ack") == [{"generation": 3, "commandId": cid, "outcome": "failed", "verify": "not_run"}], "reported failed, verify not_run: %r" % cp.of("commands/ack"))
+    check(runs_of(ctx) == [], "a trigger refused at the unit start is the Cloud audit's row, not an owner-log row (MAIN 22:54Z): %r" % runs_of(ctx))
+    ctx, cp, rig = backup_now_rig(os.path.join(root, "restart"))
+    cid = bn_add(cp)
+    m.journal_claim(ctx, cid, {"kind": "backup_now", "state": "running", "startedAt": NOW - 10, "acked": False})
+    m.recover_interrupted(ctx)
+    check(cp.of("commands/ack") == [{"generation": 3, "commandId": cid, "outcome": "failed", "verify": "not_run"}], "start-up recovery acks failed with verify not_run: %r" % cp.of("commands/ack"))
+    check([(r["requestId"], r["outcome"], r["ran"]) for r in runs_of(ctx)] == [(cid, "failed", False)] and rig["starts"] == 0, "and logs it without running again: %r" % runs_of(ctx))
+
+def backup_now_review(root):
+    """Astra 452d137f33: (1) a refused request never stands in for a run; (2) an interrupted trigger is still on the log; (3) a partial run
+    whose pre-run listing failed is not verified by an old snapshot."""
+    ctx, cp, rig = backup_now_rig(os.path.join(root, "absorb"))
+    bad = bn_add(cp, {"extra": 1}, issuedAt=NOW - 900)
+    good = bn_add(cp, None, issuedAt=NOW - 500)
+    outcomes = m.poll_once(ctx)
+    check(outcomes == [("backup_now", "unsupported"), ("backup_now", "done")], "a valid request queued behind a refused one still runs: %r" % outcomes)
+    check(rig["starts"] == 1, "the valid request started its own backup: %r" % rig["starts"])
+    check([(r["requestId"], r["ran"], r["joined"]) for r in runs_of(ctx)] == [(good, True, False)], "a refusal is neither a run nor a log entry: %r" % runs_of(ctx))
+    ctx, cp, rig = backup_now_rig(os.path.join(root, "interrupted"))
+    cid = bn_add(cp)
+    m.journal_claim(ctx, cid, {"kind": "backup_now", "state": "running", "startedAt": NOW - 10, "acked": False})
+    check(m.poll_once(ctx) == [("backup_now", "failed")] and rig["starts"] == 0, "an interrupted trigger is reported failed and not run again")
+    check([(r["requestId"], r["outcome"], r["ran"]) for r in runs_of(ctx)] == [(cid, "failed", False)], "and is on the owner log: %r" % runs_of(ctx))
+    ctx, cp, rig = backup_now_rig(os.path.join(root, "partial"), list_fails=1, new_snapshot=False)
+    bn_add(cp)
+    check(m.poll_once(ctx) == [("backup_now", "failed")], "a run whose listing failed beforehand is not verified by an old snapshot")
+    check(runs_of(ctx)[0]["verify"]["snapshot"] is False, "verify names the snapshot as not new: %r" % runs_of(ctx))
+    ctx, cp, rig = backup_now_rig(os.path.join(root, "joined-nothing-new"), unit="activating", new_snapshot=False)
+    bn_add(cp)
+    check(m.poll_once(ctx) == [("backup_now", "failed")], "a joined run that made no new complete snapshot is not verified")
+    ctx, cp, rig = backup_now_rig(os.path.join(root, "stale-time"), new_snapshot=False)
+    rig["snapshots"][0]["id"] = "c" * 64
+    bn_add(cp)
+    rig["snapshots"].append({"id": "d" * 64, "time": "2030-01-05T00:00:00Z", "tags": ["nightly", "complete"], "paths": []})
+    ctx["run"] = (lambda inner: lambda argv, **kw: (rig["snapshots"].__setitem__(1, {**rig["snapshots"][1], "id": "e" * 64}) or inner(argv, **kw)) if argv[:3] == ["/usr/bin/systemctl", "start", m.BACKUP_UNIT] else inner(argv, **kw))(ctx["run"])
+    check(m.poll_once(ctx) == [("backup_now", "failed")], "a different but older snapshot is not a new one")
+
+
+def backup_now_race(root):
+    """Astra 54cd6a6b27: (1) a request issued after a run really finished never reuses it because a later join entry carries a newer time;
+    (2) a nightly that ends while the repository is being listed is not joined: the request's own run starts and is reported as such."""
+    ctx, cp, rig = backup_now_rig(os.path.join(root, "reuse"))
+    clock = [NOW]
+    ctx["now"] = lambda: clock[0]
+    first = bn_add(cp)
+    check(m.poll_once(ctx) == [("backup_now", "done")] and rig["starts"] == 1, "the first request runs")
+    clock[0] = NOW + 10_000
+    bn_add(cp, None, issuedAt=NOW - 500)
+    check(m.poll_once(ctx) == [("backup_now", "done")] and rig["starts"] == 1, "a request made during the run reuses it")
+    third = bn_add(cp, None, issuedAt=NOW + 5_000)
+    check(m.poll_once(ctx) == [("backup_now", "done")] and rig["starts"] == 2, "a request made after the run really finished starts its own, whatever was logged since: %r" % rig["starts"])
+    check(runs_of(ctx)[2]["runId"] == third and runs_of(ctx)[2]["ran"] is True, "its own run id: %r" % runs_of(ctx))
+    ctx, cp, rig = backup_now_rig(os.path.join(root, "list-race"), unit="activating", finish_nightly_on_list=True)
+    cid = bn_add(cp)
+    check(m.poll_once(ctx) == [("backup_now", "done")], "the request runs")
+    check(rig["starts"] == 1 and runs_of(ctx)[0]["joined"] is False and runs_of(ctx)[0]["runId"] == cid, "a nightly gone by the start is not reported as joined: %r" % runs_of(ctx))
+    ctx, cp, rig = backup_now_rig(os.path.join(root, "nightly-lands"), unit="activating", nightly_lands_after_list=True, new_snapshot=False)
+    bn_add(cp)
+    check(m.poll_once(ctx) == [("backup_now", "failed")] and rig["starts"] == 1, "a nightly snapshot that landed after the listing is not this run's: a partial run is not verified")
+
+def backup_now_probe_race(root):
+    """Astra 69c94e6378 / OPUS H2: a nightly that starts after the request's stamp and ends before the unit probe is not this request's run. When
+    the request's own run is partial (a start that ends 0 without a new complete snapshot) the nightly's snapshot and stamp must not verify it."""
+    for name, own_snapshot, want in (("partial run", False, ("failed", "failed")), ("own complete run", True, ("done", "passed"))):
+        ctx, cp, rig = backup_now_rig(os.path.join(root, name.replace(" ", "-")), unit="activating", new_snapshot=own_snapshot)
+        clock = [NOW]
+        ctx["now"] = lambda: clock[0]
+        def probe(unit, rig=rig, clock=clock, ctx=ctx):
+            clock[0] = NOW + 5000  # the listing is done; a nightly began and ended since the request's stamp
+            rig["snapshots"].append({"id": "7" * 64, "time": iso_ms(NOW + 4000), "tags": ["nightly", "complete"], "paths": []})
+            with open(os.path.join(ctx["paths"]["state"], "backup-last"), "w") as handle:
+                handle.write(str(NOW + 4000))
+            return "inactive"
+        ctx["unit_state"] = probe
+        cid = bn_add(cp)
+        check(m.poll_once(ctx) == [("backup_now", want[0])] and rig["starts"] == 1, name + ": reported " + want[0])
+        check(cp.of("commands/ack") == [{"generation": 3, "commandId": cid, "outcome": want[0], "verify": want[1] if want[0] == "done" else "failed"}],
+              name + ": acknowledged: %r" % cp.of("commands/ack"))
+
 
 SCENARIOS = {"park-marker": park_marker, "update-target": update_target, "placeholders": placeholders, "restart": restart, "safe-mode": safe_mode, "refusals": refusals, "interrupted": interrupted, "update": update,
              "update-cuts": update_cuts, "update-phases": update_phases, "update-pending": update_pending, "gate": gate, "transition": transition,
@@ -2987,7 +3229,8 @@ SCENARIOS = {"park-marker": park_marker, "update-target": update_target, "placeh
              "contract": contract, "deadline": deadline, "startup-recovery": startup_recovery, "unacked-retry": unacked_retry,
              "reset-safety": reset_safety, "carry": carry, "auth-state": auth_state, "upload": upload, "carry-pending": carry_pending,
              "carry-blocked": carry_blocked, "export-deadline": export_deadline, "inhibit": inhibit,
-             "durability": durability}
+             "durability": durability, "backup-now": backup_now, "backup-now-failures": backup_now_failures, "backup-now-join": backup_now_join,
+             "backup-now-refusals": backup_now_refusals, "backup-now-review": backup_now_review, "backup-now-race": backup_now_race, "backup-now-wire": backup_now_wire, "backup-now-deadline-restart": backup_now_deadline_restart, "backup-now-probe-race": backup_now_probe_race}
 
 # Keep the longest corruption scenario's real AF_UNIX gate below sun_path's
 # limit even inside Vitest's isolated worker temp directory.

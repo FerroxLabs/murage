@@ -1,7 +1,7 @@
 import {backupStartupDispatch} from "./backup-startup.mjs";
 import assert from "node:assert/strict";
 import {EventEmitter} from "node:events";
-import {chmodSync,existsSync,mkdtempSync,mkdirSync,readFileSync,realpathSync,renameSync,writeFileSync} from "node:fs";
+import {chmodSync,existsSync,mkdtempSync,mkdirSync,readFileSync,realpathSync,renameSync,statSync,writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import path from "node:path";
 import vm from "node:vm";
@@ -10,8 +10,13 @@ import ts from "typescript";
 import {safeWipeSync} from "../server/testing/safe-wipe.mjs";
 import {BackupCoordinator} from "../server/backup-coordinator.ts";
 import {createClosedBackupController,closedControlDirectory} from "./backup-closed-controller.mjs";
-import {closedInstallationIdentity} from "./backup-closed-profile.mjs";
+import {assertClosedProfileBinding,closedInstallationIdentity,closedProfileEnvironment,parseClosedBackupArguments,readClosedBackupDescriptor} from "./backup-closed-profile.mjs";
 import {readClosedBackupStage} from "./backup-closed-jobs.mjs";
+import {closedVolumeProblem} from "./backup-closed-volume.mjs";
+import {pathToFileURL} from "node:url";
+import {createRequire,syncBuiltinESMExports} from "node:module";
+import {createHash,randomUUID} from "node:crypto";
+import {createBackupScheduleHost} from "./backup-schedule-host.mjs";
 import {launchClosedCapture,runBackupScheduleTrigger} from "../scripts/backup-schedule-trigger.ts";
 // Closed backup is POSIX-only: win32 descriptors are refused (backup-closed-profile.mjs,
 // backup-closed-jobs.mjs). These cases need real POSIX owner uids and mode bits,
@@ -262,3 +267,100 @@ test("status names an app file other accounts can change, with the file",{skip:P
   await assert.rejects(f.controller.stage());
   chmodSync(f.profile.executable,0o755);assert.equal((await f.controller.stage()).state,"staged");
 });
+// SWEEP-1210 SP15a (lane q1026-fix-platform3, MAIN-RULING :21823): on Linux the data folder can sit on a removable drive
+// (closedVolumeProblem refuses that only on macOS). Plugged in again, the same folder at the same path answers a new device
+// number, and on FAT/exFAT a new inode, so closedInstallationIdentity (path + dev + ino) changes. The closed job then refuses,
+// as it must. One open of Murage registers it again and the next closed run backs up, with nothing for the owner to do.
+// Each open runs main.mjs's own desktopStartup statement (an ordinary launch) with main.mjs's own initializeBackupScheduleHost,
+// in a fresh vm, up to the first step after the backup host. Each closed capture the job launches runs main.mjs's own argument,
+// descriptor and binding checks (main.mjs:248-251) and its closed desktopStartup path up to assertClosedStartup, which
+// re-checks the binding and the registered job (assertInvocation). The real closed-app controller, profile, volume check,
+// coordinator and schedule host (main's own createBackupScheduleHost options, runClosedDue and its admission) run; only
+// Electron, the OS job registry, the credential store and the server's capture worker stand in (hostFixture).
+// The re-plug is a remount: from then on every stat of the drive answers a new device number and, as on FAT/exFAT, new
+// inodes; path, birth time and contents stay (as electron/backup-schedule-host.node-test.mjs replugged()).
+const STARTUP_STOP="fixture: stop after the backup host";
+async function desktop({root,installation,userData,executable,resources,provider,hostFixture,hosts},{invoke}={}){
+  let finished;const result=new Promise(resolve=>{finished=resolve;});
+  let closed={closedBackupRequested:false,closedBackupInvocation:null,closedBackupDescriptor:null};
+  if(invoke)try{const invocation=parseClosedBackupArguments(invoke.args),descriptor=readClosedBackupDescriptor(invocation.descriptorPath);assertClosedProfileBinding(descriptor);closedProfileEnvironment(invocation,descriptor,invoke.env);
+    closed={closedBackupRequested:true,closedBackupInvocation:invocation,closedBackupDescriptor:descriptor};}catch{return{status:"unavailable"};}
+  const context=vm.createContext({...closed,app:{isPackaged:true,whenReady:()=>Promise.resolve(),getPath:name=>({userData,home:root,exe:executable})[name]},desktopDataOwner:null,closedTrace:()=>{},
+    acquireDesktopDataOwner:()=>{context.desktopDataOwner={ownerPid:1,delegated:false,utilityServerLeaseEnvironment(){}};},initializeSentinelHost:async()=>{},browserNetworkConfiguration:null,takeLaunchCloudLink:async()=>false,
+    cloudLive:{start(){}},desktopMark:()=>{},desktopUpdateLaunchPause:()=>({resume(){}}),BACKUP_MODE_ARGUMENT:"--murage-backup-mode",createServerConnections:()=>({}),BrowserWindow:null,session:null,
+    Menu:{buildFromTemplate:()=>({items:[{}]}),getApplicationMenu:()=>null,setApplicationMenu(){}},initializeNotifySurfaces:()=>{throw Error(STARTUP_STOP);},backupStartupDispatch,finishClosedBackup:value=>finished(value),
+    serverProc:null,ownedServerChildren:new Set(),credentialWrites:new Set(),companionStarts:new Set(),desktopUpdater:null,
+    requireDesktopBackupTool:async()=>{},backupToolCheck:undefined,assertDesktopStartupActive:()=>{},ownedDesktopDataDir:()=>installation,tightenOwnedDirectory:()=>{},
+    desktopRequestedDataDir:installation,restoredConnectionProfile:()=>null,CREDENTIALS_FILE:undefined,pathToFileURL,path,fs:{realpathSync},
+    process:{platform:process.platform,pid:1,argv:["Murage","--murage-login"],getuid:()=>process.getuid(),env:{},resourcesPath:resources,execPath:executable},closedControlDirectory,restoreWindowOpenOnDisk:()=>false,sentinelHost:null,
+    backupStopCommitted:()=>false,desktopRecoveryMode:false,announceLastBackupFailure:async()=>{},createNativeClosedBackupProvider:()=>provider,closedBackupController:null,createClosedBackupController,
+    closedInstallationIdentity,closedVolumeProblem,assertClosedProfileBinding,desktopShutdownStarted:false,desktopBackupTool:{currentTool:()=>({}),status:()=>({checking:false}),waitReady:async()=>{}},backupScheduleHost:null,
+    dialog:{showMessageBox:async()=>({response:1}),showOpenDialog:async()=>({canceled:true})},mainWindow:null,cleanupForBackupRestart:async()=>{},backupUnavailableReason:()=>null,
+    createBackupScheduleHost:options=>{const host=createBackupScheduleHost({...options,...hostFixture});hosts.push(host);return host;}});
+  const startup=parsed.statements.find(node=>ts.isVariableStatement(node)&&node.declarationList.declarations.some(value=>value.name.getText(parsed)==="desktopStartup")).getText(parsed);
+  const started=new vm.Script(`${actualFunction("initializeBackupScheduleHost")};${startup};desktopStartup`,{importModuleDynamically:vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER}).runInContext(context);
+  if(invoke){await started;return await result;}
+  await started.then(()=>assert.fail("an ordinary start goes past the backup host"),error=>assert.equal(error.message,STARTUP_STOP));
+  await context.backupToolCheck;return context;
+}
+test("SP15a after the data folder's drive is plugged in again, one open of Murage registers the closed job again and the next closed run backs up",{skip:POSIX_ONLY},async t=>{
+  const root=realpathSync.native(mkdtempSync(path.join(tmpdir(),"murage-closed-replug-")));t.after(()=>safeWipeSync(root));
+  const installation=path.join(root,"data"),userData=path.join(root,"user"),executable=path.join(root,"Murage"),resources=path.join(root,"resources");
+  for(const dir of [installation,userData,resources,path.join(resources,"server")])mkdirSync(dir,{mode:0o700});
+  writeFileSync(executable,"never execute this fixture",{mode:0o700});writeFileSync(path.join(resources,"package.json"),'{"type":"module"}');
+  // main.mjs imports the coordinator from here; the fixture's only change is its clock.
+  writeFileSync(path.join(resources,"server","backup-coordinator.js"),`import {BackupCoordinator as Real} from ${JSON.stringify(new URL("../server/backup-coordinator.ts",import.meta.url).href)};
+export class BackupCoordinator extends Real{constructor(options){super({now:()=>globalThis[Symbol.for("sp15a-clock")],...options});}}`);
+  writeFileSync(path.join(resources,"server","backup-schedule-trigger.js"),"export const fixture=true;",{mode:0o600});
+  let current=null,installs=0,removes=0,clock=Date.parse("2026-09-13T08:00:00Z"),binding;globalThis[Symbol.for("sp15a-clock")]=clock;
+  const destination=path.join(root,"archives"),keyFile=path.join(root,"recovery-key.txt"),key="# public key: age1"+"q".repeat(58)+"\nAGE-SECRET-KEY-1"+"A".repeat(60)+"\n",captures=[],hosts=[];
+  mkdirSync(destination,{mode:0o700});writeFileSync(keyFile,key,{mode:0o600});t.after(()=>{for(const host of hosts)host.stopPolling();delete globalThis[Symbol.for("sp15a-clock")];});
+  const setClock=value=>{clock=value;globalThis[Symbol.for("sp15a-clock")]=value;};
+  // The credential store, the folder dialogs and the server's capture worker. A closed run never prepares or relaunches.
+  const hostFixture={now:()=>clock,readProtected:async()=>binding,writeProtected:async(_key,value)=>{binding=value;},chooseDestination:async()=>destination,chooseKey:async()=>keyFile,confirmReferences:async()=>true,defaultDestination:()=>destination,backupFolderRefusal:()=>null,
+    createRecoveryKey:async()=>assert.fail("fixture: the key exists"),discardRecoveryKey:async()=>{},
+    verifyEncrypted:undefined,relaunchBlocked:()=>null,elevated:()=>false,waitingNow:async()=>[],announceUnavailable(){},reportOutcome(){},reportProgress(){},reportWorkerProgress(){},reportCaptureFailure(){},firstRunChanged(){},recoveryKeyKnown:()=>true,
+    prepare:async()=>assert.fail("fixture: no live handoff in this row"),relaunch:async()=>assert.fail("closed capture must exit without normal relaunch"),restartForBackup:()=>assert.fail("closed capture must not restart"),
+    capture:async request=>{captures.push(clock);assert.equal(await request.readIdentity(),key);const bytes=Buffer.from("fictional immutable encrypted artifact");writeFileSync(request.output,bytes,{flag:"wx",mode:0o600});
+      return{ok:true,operation:"backup-encrypted",path:request.output,sha256:createHash("sha256").update(bytes).digest("hex"),snapshotId:randomUUID(),coverage:{scope:"application-data",fullInstallation:false,credentialPolicy:"preserve-in-encrypted-fidelity"}};}};
+  // The OS job registry (systemd user units): survives app restarts, never checks the schedule.
+  const provider={supported:true,read:async()=>current,install:async job=>{installs++;current={jobId:job.jobId,owner:job.owner,files:job.files,registered:true,running:false};},remove:async()=>{removes++;current=null;}};
+  const paths={root,installation,userData,executable,resources,provider,hostFixture,hosts};
+  const staged=()=>{const control=closedControlDirectory(installation),pointer=JSON.parse(readFileSync(path.join(control,"closed-job-pointer.json")));return readClosedBackupStage(path.join(control,pointer.directory));};
+  const run=async day=>{let launches=0;setClock(Date.parse(`2026-09-${day}T09:00:30Z`));
+    const result=await runBackupScheduleTrigger(["--murage-backup-descriptor",staged().descriptorPath],{provider,now:()=>clock,environment:{DISPLAY:":0"},launch:async invoke=>{launches++;return desktop(paths,{invoke});}});
+    return{status:result.status,launches};};
+  const first=await desktop(paths);assert.equal(typeof first.closedBackupController?.restageForUpgrade,"function","an ordinary start builds the closed-app controller");
+  await first.closedBackupController.stage();await first.closedBackupController.install();
+  // Daily backups, closed app allowed, set up through the real schedule host the open desktop built.
+  const refs=(await first.backupScheduleHost.selectReferences()).refs;
+  await first.backupScheduleHost.configure(0,{enabled:true,timezone:"UTC",time:"09:00",catchupMs:60000,maxBytes:100000000,maxDurationMs:60000,selection:{scope:"application-data",credentialPolicy:"preserve-in-encrypted-fidelity"},preUpgrade:false,
+    closedApp:true,installationRef:refs.installationRef,destinationRef:refs.destinationRef,recoveryRef:refs.recoveryRef,allowIdleRestart:true,allowClosedApp:true});first.backupScheduleHost.stopPolling();
+  for(let attempt=0;attempt<100&&first.backupScheduleHost.isPreparing();attempt++)await new Promise(resolve=>setImmediate(resolve));
+  const lastClosed=()=>new BackupCoordinator({stateDirectory:closedControlDirectory(installation)}).status().lastClosedResult;
+  assert.deepEqual(await run(13),{status:"verified",launches:1},"control: the closed job backs up before the re-plug");
+  assert.deepEqual({captures:captures.length,last:lastClosed()?.status},{captures:1,last:"verified"},"control: the real schedule host captured it");const recorded=lastClosed();
+  const identity=closedInstallationIdentity(installation),born=statSync(installation).birthtimeMs;
+  const remount=replug(root);t.after(()=>remount.restore());
+  assert.deepEqual({changed:closedInstallationIdentity(installation)!==identity,born:statSync(installation).birthtimeMs},{changed:true,born},"fixture: the drive answers a new device number and inodes, birth time kept");
+  // GUARD (base GREEN): the closed run refuses, records nothing and starts nothing while Murage is closed.
+  assert.deepEqual(await run(14),{status:"unavailable",launches:0},"refused after the re-plug (fail closed)");
+  assert.deepEqual({captures:captures.length,last:lastClosed()},{captures:1,last:recorded},"nothing is captured or recorded while the app is closed");
+  assert.notEqual((await first.closedBackupController.status()).state,"installed","the Backups page never claims the job is fine before Murage re-registers it");
+  // One open of Murage.
+  setClock(Date.parse("2026-09-14T12:00:00Z"));
+  const before={installs,removes},opened=await desktop(paths),shown=await opened.closedBackupController?.status()??{};
+  assert.deepEqual({state:shown.state,blocked:shown.blocked,installs:installs-before.installs,removes:removes-before.removes},{state:"installed",blocked:undefined,installs:1,removes:1},"one open registers the closed job again, in place of the old one");
+  assert.equal(staged().descriptor.installationIdentity,closedInstallationIdentity(installation),"the job is bound to the folder now plugged in");
+  // The next closed run: main's closed admission, then the real schedule host's runClosedDue captures and verifies.
+  assert.deepEqual({...await run(15),captures:captures.length,last:lastClosed()?.status,at:lastClosed()?.at},{status:"verified",launches:1,captures:2,last:"verified",at:Date.parse("2026-09-15T09:00:30Z")},"the next closed run backs up");
+});
+// A remount of the fixture's drive: every stat on the device holding root answers dev+1 and ino+1e6 from here on.
+function replug(root){
+  const fs=createRequire(import.meta.url)("node:fs"),saved={lstatSync:fs.lstatSync,statSync:fs.statSync,fstatSync:fs.fstatSync},dev=saved.statSync(root).dev;
+  const moved=s=>{if(!s)return s;if(typeof s.dev==="bigint")return s.dev===BigInt(dev)?Object.assign(Object.create(Object.getPrototypeOf(s)),s,{dev:s.dev+1n,ino:s.ino+1000000n}):s;
+    return s.dev===dev?Object.assign(Object.create(Object.getPrototypeOf(s)),s,{dev:dev+1,ino:s.ino+1e6}):s;};
+  for(const name of Object.keys(saved))fs[name]=(...args)=>moved(saved[name](...args));
+  syncBuiltinESMExports();
+  return{restore(){Object.assign(fs,saved);syncBuiltinESMExports();}};
+}

@@ -1,7 +1,7 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Producer owner: store-patchbot (revisioned roster). Consumer owner: recall-scope (cooperative exact membership).
-import type { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from "node:sqlite";
 import { isGroupPrincipal, isWorkspaceOwner, WORKSPACE_OWNER } from '../human-principals.ts';
 import { type MemoryRoster } from './policy.ts';
 import { scopeRow } from './scope-id.ts';

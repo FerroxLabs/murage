@@ -10,9 +10,11 @@ import { closeMemoryIndexReader } from "./index-reader.ts";
 import { ensureScope, memoryAccess, reconcileMemoryRoster, type MemoryRoster } from "./policy.ts";
 import { setMemoryMode } from "./repository.ts";
 import { clearMemorySearchCache, recallHydrationLimitMs, searchMemory } from "./search.ts";
-import { prepareRecallContext, stopRecallViewMaintenance } from "./recall-view.ts";
-import { VIEW_RECENT_PAGE_SQL } from "./recall-view-index.ts";
+import { LIVE_VIEW_ROW } from "./recall-view-index.ts";
 import { LineageAllowance } from "./lineage-allowance.ts";
+// the 1.0.24 view recent-page statement this test watched (recall-view-index.ts), kept as text: the per-thread view is deleted in 1.0.25
+const VIEW_RECENT_PAGE_SQL=`SELECT record_id AS id,version,sequence AS rowid FROM memory_recall_view_records INDEXED BY memory_recall_records_recent
+  WHERE view_id=? AND generation=? AND sequence<? AND ${LIVE_VIEW_ROW('memory_recall_view_records')} ORDER BY sequence DESC LIMIT ?`;
 const roster: MemoryRoster = { memoryRosterRevision: 1, bots: [{ id: "a", threadId: "thread-a", section: "crew" }], groups: [] };
 beforeEach(async () => {
   closeMemoryIndexReader(); closeDatabase(); await stopWalMaintenance();
@@ -32,7 +34,7 @@ it.each([80, 800])("recent fallback shares the search deadline across %i granted
   const insert = db.prepare("INSERT INTO memory_records VALUES(?,1,?,'continuity-brief','fixture','owner-statement','active',0,1,NULL,NULL,1)");
   for (let n = 0; n < 2048; n++) insert.run(`fixture-${n}`, scope);
   db.exec("COMMIT");
-  await prepareRecallContext("a", "thread-a", roster); stopRecallViewMaintenance();
+  
   const registry = new InternalCapabilities(), generation = registry.begin("a", "thread-a");
   const token = registry.mint({ botId: "a", threadId: "thread-a", generation, depth: 0, kind: "memory", skillAuthoring: false });
   const access = memoryAccess(registry, registry.resolve(`Bearer ${token}`)!, () => roster);

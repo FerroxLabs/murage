@@ -17,15 +17,21 @@ import { resetRevokeWriteBudget } from "../../revoke-budget.ts";
 import { lastReclaimStats, reclaimRootSetsWhenIdle, setReadTimeJudgeRetired, type ReclaimGate } from "../../root-set-reclaim.ts";
 import {
   BACKFILL_THREADS_SCHEMA, BACKFILL_THREADS_TABLE, downgradeMemorySchema, dropOwnerTail, ensureRecordKeys, ensureRevokeLateObjects, IDENTITY_STAMP_SCHEMA, IDENTITY_STAMP_TABLE, LEGACY_OWNER_TAIL_INDEX_SQL,
-  migrateMemorySchema, RECORD_KEYS_SCHEMA, repairOutputRootBackfill, REVOCATION_REF_INDEX, upgradeDevelopmentV10Carry, upgradeDevelopmentV5, upgradeDevelopmentV9,
+  migrateMemorySchema, RECORD_KEYS_SCHEMA, RECORD_KEYS_TABLE, repairOutputRootBackfill, REVOCATION_REF_INDEX, upgradeDevelopmentV10Carry, upgradeDevelopmentV5, upgradeDevelopmentV9,
+  V15_INDEXES,
 } from "../../schema.ts";
 import { interruptOpenTurn, recordMemorySettlement } from "../../settlement.ts";
 import { CONTENT, WritetimeFixture } from "../writetime-fixture.ts";
 import type { SiteDriver } from "../commit-site-harness.ts";
+import { offline } from "./g7.ts";
 
 type Db = DatabaseSync;
 /** memory_meta's CHECK pins the version: an older file's version is written past it (the shape the dev upgrades look for). */
 const atVersion = (db: Db, v: number) => { db.exec("PRAGMA ignore_check_constraints=1"); db.prepare("UPDATE memory_meta SET schema_version=? WHERE id=1").run(v); db.exec("PRAGMA ignore_check_constraints=0"); };
+const STEP_BACK = "the offline downgrade runs the memory step on its own handle (installation-memory-downgrade.ts:479, :580)";
+const has = (file: Db, name: string) => Boolean(file.prepare("SELECT 1 FROM sqlite_schema WHERE name=?").get(name));
+const columns = (file: Db, table: string) => (file.prepare(`SELECT name FROM pragma_table_info('${table}')`).all() as { name: string }[]).map(row => row.name);
+const version = (file: Db) => Number(file.prepare("SELECT schema_version FROM memory_meta WHERE id=1").get()?.schema_version);
 const scope = (db: Db) => db.exec("INSERT OR IGNORE INTO memory_scopes(id,kind,owner_key,audience,revision) VALUES('s-site','room','s-site','[]',0)");
 /** A line revoke whose walk has written every mark (phase tidy, no frontier row), holding one thread's pending row. */
 const tidyRevoke = (db: Db, thread = "th-a") => {
@@ -81,7 +87,7 @@ export const DRIVERS: Record<string, SiteDriver> = {
   },
 
   // ---- memory-revocation.ts (the runner, the drains, the waiter's close)
-  "memory/memory-revocation.ts tick#1": { conn: "main", realTimers: true, setup: db => tidyRevoke(db), commit: db => oneTick(db) },
+  "memory/memory-revocation.ts tickOnce#1": { conn: "main", realTimers: true, setup: db => tidyRevoke(db), commit: db => oneTick(db) },
   // the drain commits each slice, the last one being the pass that finds nothing left: the tidy slice and that pass
   "memory/memory-revocation.ts drainRevokeMarker#1": { conn: "main", setup: db => tidyRevoke(db), commit: db => drainRevokeMarker(db), times: 2 },
   "memory/memory-revocation.ts closeWaitedPending#1": { conn: "main", setup: db => tidyRevoke(db), commit: db => closeWaitedPending(db, ["th-a"], []) },
@@ -132,7 +138,7 @@ export const DRIVERS: Record<string, SiteDriver> = {
   },
 
   // ---- continuation-settle.ts
-  "memory/continuation-settle.ts continuationSessionVerdict#1": {
+  "memory/continuation-settle.ts boundedSessionVerdict#1": {
     conn: "main",
     // a ready thread's session inside the tidy revoke's pending window: the settle runs that revoke's marker slice
     setup: db => { tidyRevoke(db, "th-c"); new WritetimeFixture(db).ready("th-c", true).sessionLineage("th-c", "engine", "S", 10, 20); },
@@ -205,19 +211,29 @@ export const DRIVERS: Record<string, SiteDriver> = {
     commit: db => { if (!upgradeDevelopmentV10Carry(db)) throw new Error("no upgrade"); },
   },
   "memory/schema.ts migrateMemorySchema#1": { conn: "main", setup: db => { downgradeMemorySchema(db, 10); }, commit: db => migrateMemorySchema(db, "active") },
+  // the step back runs offline, as the command runs it (ARBITER arb-commitsite3 (3)): each site commits on the command's own handle
+  // (installation-memory-downgrade.ts:479) through the memory step (:580), and the evidence is what only that site's commit leaves on the file
   "memory/schema.ts downgradeMemorySchema#1": {
-    conn: "main", noMark: "the 13 -> 13 step drops tables and indexes only",
-    commit: db => { if (downgradeMemorySchema(db, 13).status !== "downgraded") throw new Error("not downgraded"); },
+    conn: "own", why: STEP_BACK,
+    // the 15 -> 14 step: the pending table is back to its v14 columns and the v15 indexes leave (nothing after it makes or drops them)
+    run: () => offline(13, file => columns(file, "memory_deny_pending").join() === "thread_id,since_lsn,revoke_id" && V15_INDEXES.every(name => !has(file, name))),
   },
+  // the 15 -> 14 step (WARM C-R4) is #1 and runs first for every deeper target, so the steps below are entered from a file already there
   "memory/schema.ts downgradeMemorySchema#3": {
-    conn: "main", noMark: "the 10 -> 10 step drops the 1.0.3 derived tables only",
-    // a v10 file a 1.0.3 left: the key table is there
-    setup: db => { downgradeMemorySchema(db, 10); db.exec(RECORD_KEYS_SCHEMA + BACKFILL_THREADS_SCHEMA + IDENTITY_STAMP_SCHEMA); },
-    commit: db => { if (downgradeMemorySchema(db, 10).status !== "downgraded") throw new Error("not downgraded"); },
+    conn: "own", why: STEP_BACK,
+    // 15 -> 14, 14 -> 13 (deny-rule-migrate.ts), then the 13 -> 13 step drops what 1.0.17 does not know: the deferred capture table
+    run: () => offline(13, file => !has(file, "memory_capture_deferred") && version(file) === 13),
   },
   "memory/schema.ts downgradeMemorySchema#5": {
-    conn: "main",
+    conn: "own", why: STEP_BACK,
+    // a v10 file a 1.0.3 left (the key tables are there): the 10 -> 10 step drops them
+    setup: db => { downgradeMemorySchema(db, 10); db.exec(RECORD_KEYS_SCHEMA + BACKFILL_THREADS_SCHEMA + IDENTITY_STAMP_SCHEMA); },
+    run: () => offline(10, file => [RECORD_KEYS_TABLE, BACKFILL_THREADS_TABLE, IDENTITY_STAMP_TABLE].every(name => !has(file, name)) && version(file) === 10),
+  },
+  "memory/schema.ts downgradeMemorySchema#7": {
+    conn: "own", why: STEP_BACK,
+    // 15 -> 14 (#1) and 14 -> 13 run first; the version step 13 -> 12 commits here, the claim's settle sweep marker with it
     setup: db => { scope(db); db.exec("INSERT INTO memory_scope_bindings(id,scope_id,subject_type,subject_id,revision,state,intent) VALUES('memory-claim-settle-sweep','s-site','system','claim-settle-sweep',0,'granted','{}')"); },
-    commit: db => { if (downgradeMemorySchema(db, 12).status !== "downgraded") throw new Error("not downgraded"); },
+    run: () => offline(12, file => version(file) === 12 && !file.prepare("SELECT 1 FROM memory_scope_bindings WHERE id='memory-claim-settle-sweep'").get()),
   },
 };

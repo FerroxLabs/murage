@@ -5,6 +5,7 @@ import { onRollback, scopedTx } from "./tx-scope.ts";
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { RoomRequest } from "./room-requests.ts";
+import { CLAUDE_DRIVER_KIND } from "./contracts.ts";
 
 export interface ProjectUsageTerminal {
   threadId: string; botId: string; engine: string; model?: string | null;
@@ -60,7 +61,7 @@ export function settleProjectUsage(db: DatabaseSync, request: RoomRequest, termi
     const workMs = Math.max(0, end - request.dispatchedAt! - request.ownerWaitMs - pendingWait);
     const usage = !unknown && terminal.usage && count(terminal.usage.input) && count(terminal.usage.output) ? terminal.usage : undefined;
     const charge = !unknown && money(terminal.charge) ? terminal.charge : null;
-    const estimate = !unknown && terminal.engine === "claude" && money(terminal.cost) ? terminal.cost : null;
+    const estimate = !unknown && terminal.engine === CLAUDE_DRIVER_KIND && money(terminal.cost) ? terminal.cost : null;
     const result = db.prepare(`INSERT INTO usage_ledger
       (settle_key,turn_id,group_id,goal_id,work_item_id,request_id,root_id,attempt,bot_id,thread_id,engine,model,input,output,cached_input,tokens_reported,charge,charge_kind,work_ms,ok,audience,rolled_up,at)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?) ON CONFLICT(settle_key) DO NOTHING`).run(
@@ -206,7 +207,7 @@ export function settleSharedWorkOwnerTurn(db: DatabaseSync, terminal: ProjectUsa
   if (terminal.boundRequestId) return false;
   const usage = terminal.usage && count(terminal.usage.input) && count(terminal.usage.output) ? terminal.usage : undefined;
   const charge = money(terminal.charge) ? terminal.charge : null;
-  const estimate = terminal.engine === "claude" && money(terminal.cost) ? terminal.cost : null;
+  const estimate = terminal.engine === CLAUDE_DRIVER_KIND && money(terminal.cost) ? terminal.cost : null;
   // CHARGE-UNKNOWN-1018 (Astra CH14 #1): a lower-bound owner charge keeps its mark; a retry settles once whichever form it carries.
   const legacyKey = `shared-owner:${terminal.turnGeneration}`;
   const partial = charge !== null && terminal.chargePartial === true;

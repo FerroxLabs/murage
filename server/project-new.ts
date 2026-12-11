@@ -4,7 +4,7 @@ import { inertBot } from "./store.ts";
 // Copyright 2026 Ferrox Labs
 import { beginWrite, endWrite, undoWrite } from "./write-tx.ts";
 import { scopedTx } from "./tx-scope.ts";
-import type { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from "node:sqlite";
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import type { GroupRecord } from './store.ts';

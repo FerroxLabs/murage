@@ -1,0 +1,230 @@
+// Copyright 2026 Ferrox Labs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// q1025-forgetblank r7 (owner: q1025-forgetblank; ruling MAIN :17234 (1), the port of _small/fd-forgetsimple3-ARB.md to v6a). Forget is
+// the saved record and its own words; it reads, owes and rewrites no bot notebook, and the Memory screen says so. Each row enters through
+// the production path it guards (r8, MAIN :17304 (2): W1, W1b and W5 call POST /api/memory/action on the real booted server, not the handler):
+// W1 the Memory screen's Forget (POST /api/memory/action on the booted server) leaves the notebook bytes as they were.
+// W1b (MAIN :17281) the same Forget with the notebook folder unwritable stores no forgotten words in notebook_forget_owed (RED on 790750854f).
+// W3 the real server's start (index.ts bootStep memory.notebookForgets) deletes a row an earlier build left and reads no notebook.
+// W5 Settings inspect (POST /api/memory/action on the booted server) on a project copy a Forget ended, by the server's own runner, shows no evidence.
+// W6 the copy: memoryReview.forgetNote is the ruling's sentence and learnAboutMe.forgotten claims nothing about words, in all 8 packs.
+// G4 guard: nothing outside tests writes an owed row, and the Forget answer has one caller (no bot tool forget exists on v6a).
+import { createHash } from "node:crypto";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, beforeEach, expect, it } from "vitest";
+import { DATA_DIR } from "../config.ts";
+import { resetDataRootsForTest } from "../data-roots.ts";
+import { closeDatabase, database } from "../database.ts";
+import { channelToProjectRows } from "../project-settings.ts";
+import { removeTempDirSync } from "../testing/cleanup.ts";
+import { useOutsideStoreFixture } from "../testing/outside-store-fixture.ts";
+import { freePortBlock } from "../testing/ports.ts";
+import { desktopHeaders, healthOk, startServer, waitExited } from "../testing/strict-fs.ts";
+import { stopWalMaintenance } from "../wal-maintenance.ts";
+import { notebookRoot, writeMemoryFile } from "../workspace.ts";
+import { bringInToProject } from "./bring-in.ts";
+import { captureSource } from "./capture.ts";
+import { setMemoryCaptureRoster } from "./capture-scope.ts";
+import { stopMemoryRevocation } from "./memory-revocation.ts";
+import { initializeNotebookForgetOwed } from "./notebook-forget-owed.ts";
+import { reconcileMemoryRoster, type MemoryRoster } from "./policy.ts";
+import { insertMemoryRecord } from "./record-write.ts";
+import { setMemoryMode } from "./repository.ts";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const SERVER = join(here, "..");
+const WORD = "quillfennel";
+const NOW = Date.now() - 3_600_000;
+const THREAD = "finch-direct";
+const NOTEBOOK = `# Memory\n\n- Juniper is the spare-room code.\n- The plant on my desk is a fern.\n`;
+const NOTE = "Forget removes this saved memory, and your bots stop recalling it at once. It does not change your chats or anything a bot wrote in its own notebook. To remove those, delete the chat or ask the bot to remove the line from its notebook.";
+const roster: MemoryRoster = {
+  bots: [{ id: "finch", threadId: THREAD, section: "Ops" }],
+  groups: [{ id: "launch", threadId: "launch-chat", memberIds: ["finch"], channelProject: { goal: "Launch" } }],
+};
+useOutsideStoreFixture();
+beforeEach(async () => {
+  closeDatabase(); await stopWalMaintenance(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); resetDataRootsForTest();
+  setMemoryCaptureRoster(() => roster); setMemoryMode("active"); reconcileMemoryRoster(roster);
+});
+afterEach(() => { stopMemoryRevocation(); closeDatabase(); });
+
+/** An owner message in the bot's chat, captured as a memory source. */
+function say(id: string, text: string) {
+  database().prepare("INSERT INTO messages(thread_id, id, at, role, kind, text, json) VALUES(?,?,?,'user','text',?,?)").run(THREAD, id, NOW, text, JSON.stringify({ id, role: "user", kind: "text", text, at: NOW }));
+  captureSource(database(), { id: `message:${THREAD}:${id}`, threadId: THREAD, messageId: id, kind: "text", speaker: "owner", outcome: "recorded", text });
+  return `message:${THREAD}:${id}`;
+}
+/** An active owner fact resting on bytes [start,end) of a captured message. */
+function fact(id: string, text: string, source: string, start: number, end: number) {
+  const db = database(), row = db.prepare("SELECT scope_id,revision FROM memory_sources WHERE id=?").get(source)!;
+  insertMemoryRecord(db, { id, version: 1, scopeId: String(row.scope_id), kind: "fact", text, assertion: "owner-statement", state: "active", validFrom: NOW, createdAt: NOW });
+  db.prepare("INSERT INTO memory_evidence VALUES(?,1,?,?,?,?)").run(id, source, Number(row.revision), start, end);
+}
+type Answer = { status: number; body: Record<string, unknown> };
+type Action = (body: Record<string, unknown>) => Promise<Answer>;
+/** Closes this test's database, boots the real server on the same home (bots.json/groups.json from the roster) and hands `use` a caller of
+ * POST /api/memory/action with the desktop's headers; the server is stopped before this returns. */
+async function onServer<T>(use: (action: Action) => Promise<T>): Promise<T> {
+  closeDatabase(); await stopWalMaintenance();
+  writeFileSync(join(DATA_DIR, "config.json"), JSON.stringify({ instances: {} }));
+  writeFileSync(join(DATA_DIR, "bots.json"), JSON.stringify(roster.bots.map(bot => ({ ...bot, name: "Fixture bot", tasks: [] }))));
+  writeFileSync(join(DATA_DIR, "groups.json"), JSON.stringify(roster.groups.map(group => ({ ...group, name: "Launch", defaultResponder: { kind: "member", botId: "finch" }, bulletin: "", unread: false, createdAt: NOW }))));
+  const port = await freePortBlock([0, 1], 19_961, 200), run = startServer(dirname(DATA_DIR), port, { MURAGE_DATA_DIR: DATA_DIR });
+  try {
+    expect(await healthOk(port, run, 150_000), run.out().slice(-4000)).toBe(true);
+    const headers = await desktopHeaders(port);
+    return await use(async body => {
+      const response = await fetch(`http://127.0.0.1:${port}/api/memory/action`, { method: "POST", headers, body: JSON.stringify(body) });
+      return { status: response.status, body: await response.json() as Record<string, unknown> };
+    });
+  } finally {
+    run.child.kill("SIGTERM");
+    expect(await waitExited(run), run.out().slice(-4000)).toBe(true);
+  }
+}
+/** A read-only look at the home's messages.db after the server stopped. */
+function look<T>(read: (db: DatabaseSync) => T): T {
+  const db = new DatabaseSync(join(DATA_DIR, "messages.db"), { readOnly: true });
+  try { return read(db); } finally { db.close(); }
+}
+const notebookBytes = () => readFileSync(join(notebookRoot("finch"), "MEMORY.md"), "utf8");
+const owedTable = (db: DatabaseSync) => Boolean(db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE type='table' AND name='notebook_forget_owed'").get()!.n);
+const owedRows = () => look(db => owedTable(db) ? Number(db.prepare("SELECT count(*) AS n FROM notebook_forget_owed").get()!.n) : 0);
+
+it("W1 the Memory screen's Forget of a record leaves the bot's notebook bytes, owes no notebook row and blanks the record", { timeout: 240_000 }, async () => {
+  writeMemoryFile("finch", NOTEBOOK);
+  fact("fixture-juniper", "Juniper is the spare-room code.", say("m-juniper", "Juniper is the spare-room code."), 0, 31);
+  const { answer, shown, bytes } = await onServer(async action => {
+    const answer = await action({ action: "forget", kind: "record", id: "fixture-juniper" });
+    const bytes = notebookBytes();
+    return { answer, bytes, shown: await action({ action: "inspect", id: "fixture-juniper", version: 1 }) };
+  });
+  expect(answer.status, JSON.stringify(answer.body)).toBe(200);
+  // the behavioural assertion: the notebook is the bot's own and is not rewritten (the Memory screen says so)
+  expect(bytes).toBe(NOTEBOOK);
+  expect(owedRows()).toBe(0);
+  expect(Object.keys(answer.body)).not.toContain("notebooks");
+  expect((shown.body.record as { text: string }).text).toBe("");
+  expect(look(db => Number(db.prepare("SELECT count(*) AS n FROM memory_tombstones WHERE target_type='record' AND target_id='fixture-juniper'").get()!.n))).toBeGreaterThan(0);
+  // and still the bot's own once the server (and its revoke runner) has stopped
+  expect(notebookBytes()).toBe(NOTEBOOK);
+});
+
+it.skipIf(process.platform === "win32")("W1b a Forget whose notebook cannot be rewritten stores none of the forgotten words in notebook_forget_owed (MAIN :17281)", { timeout: 240_000 }, async () => {
+  writeMemoryFile("finch", NOTEBOOK);
+  fact("fixture-juniper", "Juniper is the spare-room code.", say("m-juniper", "Juniper is the spare-room code."), 0, 31);
+  const answer = await onServer(async action => {
+    // the notebook folder cannot be written while the Forget runs (a sweep would fail and keep its owed row, retried for ever)
+    chmodSync(notebookRoot("finch"), 0o500);
+    try { return await action({ action: "forget", kind: "record", id: "fixture-juniper" }); } finally { chmodSync(notebookRoot("finch"), 0o700); }
+  });
+  expect.soft(answer.status, JSON.stringify(answer.body)).toBe(200);
+  const words = look(db => owedTable(db) ? Number(db.prepare("SELECT count(*) AS n FROM notebook_forget_owed WHERE instr(lower(words),'juniper')>0").get()!.n) : 0);
+  // the behavioural assertion: no stored row keeps the forgotten words
+  expect(words).toBe(0);
+});
+
+it("W3 the real server's start deletes a notebook row an earlier build left and leaves the notebook as it was", { timeout: 240_000 }, async () => {
+  // a v6a home: a row the earlier Forget owed (its words), and the bot's notebook still holding that line
+  writeMemoryFile("finch", NOTEBOOK);
+  initializeNotebookForgetOwed(database());
+  database().prepare("INSERT INTO notebook_forget_owed(words,created_at) VALUES(?,?)").run(JSON.stringify(["Juniper is the spare-room code."]), NOW);
+  closeDatabase(); await stopWalMaintenance();
+  writeFileSync(join(DATA_DIR, "config.json"), JSON.stringify({ instances: {} }));
+  writeFileSync(join(DATA_DIR, "bots.json"), JSON.stringify(roster.bots.map(bot => ({ ...bot, name: "Fixture bot", tasks: [] }))));
+  const port = await freePortBlock([0, 1], 19_961, 200), run = startServer(dirname(DATA_DIR), port, { MURAGE_DATA_DIR: DATA_DIR });
+  try { expect(await healthOk(port, run, 150_000), run.out().slice(-4000)).toBe(true); }
+  finally { run.child.kill("SIGTERM"); }
+  expect(await waitExited(run), run.out().slice(-4000)).toBe(true);
+  const look = new DatabaseSync(join(DATA_DIR, "messages.db"), { readOnly: true });
+  let left: number;
+  try { left = Number(look.prepare("SELECT count(*) AS n FROM notebook_forget_owed").get()!.n); } finally { look.close(); }
+  // the behavioural assertions: the start ends the row, and reads or rewrites no notebook
+  expect(left).toBe(0);
+  expect(notebookBytes()).toBe(NOTEBOOK);
+});
+
+it("W5 Settings inspect on a project copy a Forget ended (its message kept for a sibling memory) shows no evidence", { timeout: 300_000 }, async () => {
+  channelToProjectRows(database(), { groupId: "launch", bulletin: "", leadBotId: "finch", now: NOW });
+  const text = `I like tea. My code word is ${WORD}.`, message = say("m-shared", text);
+  fact("fixture-tea", "The owner likes tea.", message, 0, 11);
+  fact("fixture-code", `The owner's code word is ${WORD}.`, message, 12, Buffer.byteLength(text));
+  // the bot brings the code-word fact into the project (the real bring-in: the copy rests on its own source holding the fact's words)
+  const brought = bringInToProject(database(), { groupId: "launch", roomThreadId: "launch-chat", botId: "finch", roster, now: NOW, recordId: "fixture-code" });
+  expect(brought.ok).toBe(true);
+  const copy = (brought as { recordId: string }).recordId;
+  const shown = await onServer(async action => {
+    expect.soft((await action({ action: "forget", kind: "record", id: "fixture-code" })).status).toBe(200);
+    // the server's own revoke runner (woken by the Forget, forget.ts) ends the copy; Settings is asked once it has, or after 60 s
+    let shown: Answer, deadline = Date.now() + 60_000;
+    do { shown = await action({ action: "inspect", id: copy, version: 1 }); } while ((shown.body.record as { state?: string } | undefined)?.state !== "deleted" && Date.now() < deadline && await new Promise(done => setTimeout(done, 100, true)));
+    return shown;
+  });
+  // a live check, soft so a base run still reaches the behavioural assertion below
+  expect.soft((shown.body.record as { state?: string } | undefined)?.state, JSON.stringify(shown.body).slice(0, 2000)).toBe("deleted");
+  // the behavioural assertion: what Settings shows for the ended copy holds none of the forgotten words
+  expect(shown.body.evidence).toEqual([]);
+  expect(JSON.stringify(shown.body)).not.toContain(WORD);
+  // the sibling memory resting on the kept message stays
+  expect(look(db => String(db.prepare("SELECT state FROM memory_records WHERE id='fixture-tea' AND version=1").get()!.state))).toBe("active");
+});
+
+const LOCALES = ["en", "de", "es", "fr", "hi", "ja", "pt-br", "zh"];
+const pack = (locale: string) => JSON.parse(readFileSync(join(SERVER, "..", "src", "locales", `${locale}.json`), "utf8")) as Record<string, string>;
+
+it("W6 the Memory screen's Forget note is the ruling's sentence and Forgotten claims nothing about words, in every pack", () => {
+  const en = pack("en");
+  // the behavioural assertions: the en copy the screen renders (MemoryReview.tsx forgetNote, LearnAboutMe.tsx forgotten)
+  expect(en["memoryReview.forgetNote"]).toBe(NOTE);
+  expect(en["learnAboutMe.forgotten"]).toBe("Forgotten.");
+  expect(en["learnAboutMe.forgotten"]).not.toMatch(/word/i);
+  expect(Object.keys(en).filter(key => key === "memoryReview.forgottenNotebooksPending")).toEqual([]);
+  // every other pack carries a translation made from this en text (source-hashes.json is the sha256 of the en string it was made from)
+  const hashes = JSON.parse(readFileSync(join(SERVER, "..", "src", "locales", "source-hashes.json"), "utf8")).locales as Record<string, Record<string, string>>;
+  const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+  for (const locale of LOCALES.slice(1)) {
+    const translated = pack(locale);
+    for (const key of ["memoryReview.forgetNote", "learnAboutMe.forgotten"]) {
+      expect(hashes[locale]![key], `${locale} ${key}`).toBe(sha(en[key]!));
+      expect(translated[key], `${locale} ${key}`).toBeTruthy();
+      expect(translated[key], `${locale} ${key}`).not.toMatch(/[–—]/);
+    }
+    expect(Object.keys(translated).filter(key => key === "memoryReview.forgottenNotebooksPending")).toEqual([]);
+  }
+  expect(NOTE).not.toMatch(/[–—]/);
+});
+
+/** Every non-test source file under server/. */
+function serverSources(dir = SERVER): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) return entry.name === "node_modules" ? [] : serverSources(path);
+    return /\.(ts|mts|mjs|js)$/.test(entry.name) && !/\.test\.|[\\/]testing[\\/]/.test(path) ? [path] : [];
+  });
+}
+
+it("G4 guard: no product code writes a notebook row or sweeps notebooks, and the Memory route is the one Forget answer", () => {
+  const sources = serverSources().map(path => ({ path: path.slice(SERVER.length + 1).replaceAll("\\", "/"), text: readFileSync(path, "utf8") }));
+  expect(sources.length).toBeGreaterThan(100);
+  expect(sources.filter(file => /INSERT\s+(?:OR\s+\w+\s+)?INTO\s+notebook_forget_owed/i.test(file.text)).map(file => file.path)).toEqual([]);
+  expect(sources.filter(file => /\bdrainNotebookForgets\b/.test(file.text)).map(file => file.path)).toEqual([]);
+  // 1.0.26 (MAIN-RULING :19871 option C, :19968 version replace, :20327 D11/D12): a line Forget replaces the notebook chunk versions holding
+  // the line inside the Forget's own commit, and the restore and the start apply stored line keys the same way; restore.ts forgetNotebookLines
+  // (the stored notebook chunks) is that one pass, owes no row and drains nothing, called only from the Forget (forget.ts) and restore.ts itself.
+  // MAIN-RULING n4:21287 (3), the stated reason this assertion changed: dev/1026-next also ships workspace.ts forgetNotebookLines (the notebook
+  // FILES), called by the words forget and its start pass (memory/forget-one.ts) and the tool's forget of one memory (memory/routes.ts); each
+  // function is named by the module it comes from. forget-one.ts reaches the chunk pass through restore.ts applyStoredLineKeysAtStart.
+  const callers = (module: string) => sources.filter(file => new RegExp(`import\\s*\\{[^}]*\\bforgetNotebookLines\\b[^}]*\\}\\s*from\\s*["'][./]*${module}["']`).test(file.text)
+    && /\bforgetNotebookLines\(/.test(file.text)).map(file => file.path).sort();
+  expect(callers("restore\\.ts")).toEqual(["memory/forget.ts"]);
+  expect(callers("workspace\\.ts")).toEqual(["memory/forget-one.ts", "memory/routes.ts"]);
+  // every other call of a forgetNotebookLines is restore.ts's own (the restore and the start pass); no file defines a third one
+  expect(sources.filter(file => /export function forgetNotebookLines\(/.test(file.text)).map(file => file.path).sort()).toEqual(["memory/restore.ts", "workspace.ts"]);
+  expect(sources.filter(file => /\bapplyStoredLineKeysAtStart\(/.test(file.text) && !file.text.includes("export function applyStoredLineKeysAtStart(")).map(file => file.path).sort()).toEqual(["database.ts", "memory/forget-one.ts"]);
+  // the Settings Forget (settings.ts) and the tool's forget of one memory (routes.ts) are the forgetMemory callers (MAIN-RULING n4:21287 doors)
+  expect(sources.filter(file => /\bforgetMemory\(/.test(file.text) && !file.text.includes("export function forgetMemory(")).map(file => file.path).sort()).toEqual(["memory/routes.ts", "memory/settings.ts"]);
+});

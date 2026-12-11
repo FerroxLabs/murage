@@ -10,11 +10,18 @@ describe('review 2: registered question continuation admission', () => {
     const accept = vi.fn((input:any) => { if(accepted.has(input.sendId)) return {kind:'existing',row:accepted.get(input.sendId)}; const row={...input};accepted.set(input.sendId,row);return {kind:'new',row}; });
     const send = vi.fn(async(_input:any)=>({status:'accepted'}));
     const patch = vi.fn(()=>{throw Error('registered action fields are immutable');});
-    const answer = vi.fn(async()=>({kind:'answered',ref:{approvalId:'a'}}));
+    const ref = {approvalId:'a'};
+    let claimed=false;
+    const claim = vi.fn((_store:unknown,_ref:unknown,_answer:unknown,_late:boolean,admit:()=>void)=>{
+      if(claimed)return false;
+      admit();
+      claimed=true;
+      return true;
+    });
     const {answerAsSendReply} = wiring(['answerAsSendReply'], {
       cardByRequest:()=>message,isQuestionCard:()=>true,store:{groupByThread:()=>undefined,botByThread:()=>({id:'b'}),patchMessage:patch},
       questionsForCard:()=>[{question:'Choose',options:['Yes']}],parseAnswers:()=>({ok:true,answers:['Yes']}),validateAnswers:(_:any,a:any)=>({ok:true,answers:a}),
-      answerSendText:()=> 'Yes',answersAsMessage:()=> 'Yes',answerQuestionReply:answer,assertQuestionDelivery:()=>{},readApproval:()=>({action:{answerAsSend:true}}),
+      answerSendText:()=> 'Yes',answersAsMessage:()=> 'Yes',lookupApproval:()=>({ref}),claimAnswerAsSend:claim,
       sendStore:{accept},sendFingerprint:(text:string)=>text,recordableAnswers:(_q:any,a:any)=>a,transaction:(f:()=>any)=>f(),
       askMessageByRequest:new Map(),admitDirectSend:send,wireReceipt:(r:any)=>r,answerNotAdmitted:()=>false,
       sendNoticeError:()=>({message:'not recorded'}),
@@ -23,12 +30,14 @@ describe('review 2: registered question continuation admission', () => {
     const result=await answerAsSendReply('t','r',body,false,'desktop');
     expect(result.status).toBe(200);
     expect(accept).toHaveBeenCalledTimes(1);
+    expect(claim.mock.calls[0].slice(1,4)).toEqual([ref,{behavior:'answer',message:'Yes',answers:['Yes']},late]);
     expect(send).toHaveBeenCalledTimes(1);
     expect(send.mock.calls[0][0]).toMatchObject({sendId:'ask-m',origin:'desktop',text:'Yes'});
     expect(patch).not.toHaveBeenCalled();
     expect((await answerAsSendReply('t','r',body,false,'desktop')).status).toBe(409);
     expect(send).toHaveBeenCalledTimes(1);
-    expect(answer).toHaveBeenCalledTimes(late?0:2);
+    expect(claim).toHaveBeenCalledTimes(2);
+    expect(accept).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -44,12 +53,16 @@ it('review 4: Skill Allow fails when neither staged nor applied content exists',
 it('review 3: queued routine ancestry survives release and a new unrelated source turn',()=>{
   const generations=new Map([['s','g']]);
   const provenance=new Map([['g',{botId:'source',initiator:{...routine,sourceBotId:'source'}}]]);
+  let steer='owner';
   const {routinePeerSource,peerRoutineTurnOptions}=wiring(['routinePeerSource','peerRoutineTurnOptions'],{
     isUnattended:()=>false,routinePeerSources:new Map(),routineRunLevel:()=>({mode:'auto'}),routines:{activeRunOrigin:()=>({triggerSource:'schedule'})},
+    admittedRoutineCeilings:new Map(),conversationCeilings:new Map(),routineWakeCeiling:()=>undefined,readTurnPolicy:()=>({steer}),
     turnGenerationFor:(t:string)=>generations.get(t),decisionProvenance:provenance,
     capQueuedPeerSource:(v:any)=>v,peerTurnAuthority:()=>({mode:'auto'}),
   });
   const queued=JSON.parse(JSON.stringify(routinePeerSource('s','source')));
+  steer='edge';
+  expect(routinePeerSource('s','source').decisionRoutineSource).toBeUndefined();
   provenance.clear();generations.set('s','unrelated');
   provenance.set('unrelated',{botId:'source',initiator:{...routine,sourceRunId:'wrong',sourceBotId:'source'}});
   expect(peerRoutineTurnOptions({id:'recipient'},'s','source',queued).decisionRoutineSource).toMatchObject({sourceRunId:'run',sourceBotId:'source',form:'peer'});

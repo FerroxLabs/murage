@@ -78,6 +78,8 @@ const re = (source: string) => new RegExp(`^${source}$`);
 export const ROUTE_POLICY: readonly RoutePolicyEntry[] = [
   { methods: ["POST"], path: "/api/spend/check", class: "desktop", cloudWrite: "ordinary", why: "The owner rechecks paused Flux work on this computer." },
   { methods: ["PUT"], path: "/api/spend/limit", class: "desktop", cloudWrite: "ordinary", why: "The owner changes the monthly Flux spending limit." },
+  { methods: ["GET"], path: "/api/remote-control", class: "desktop", why: "1.0.25 remotedm: what the owner's paired messaging DMs ran and whether each app is paused; the owner's own app only." },
+  { methods: ["POST"], path: "/api/remote-control", class: "desktop", cloudWrite: "ordinary", why: "1.0.25 remotedm: the owner pauses or resumes DM control for one messaging app or all; a stop needs no step-up." },
   { methods: ["POST"], path: "/api/spend/notice/dismiss", class: "desktop", cloudWrite: "ordinary", why: "The owner acknowledges that the monthly limit is heads-up only." },
   { methods: ["GET"], path: ENGINE_LOGIN_PATH, class: "engine-login", arrives: "B2", why: "A paired owner desktop signs an engine in or out through the vendor's own CLI; step-up is required and a browser session is refused." },
   { methods: ["GET"], path: "/api/cloud/engine-signins", class: "desktop", arrives: "B2", why: "A paired owner reads, per bot, whether its engine is signed in: names and booleans only, never a token." },
@@ -118,9 +120,9 @@ export const ROUTE_POLICY: readonly RoutePolicyEntry[] = [
 
   // ── companion: the desktop, or the phone's forwarded launch proof ─────
   // L8 B1: I owns the dispatcher wiring. Drop arrives when those handlers land.
-  { methods: ["GET"], path: re(`/api/bots/${ID}/turn-state`), class: "companion", arrives: "L8", why: "the proven owner follows one send in an authorized bot/thread, never an arbitrary provider turn" },
-  { methods: ["POST"], path: re(`/api/bots/${ID}/send-actions`), class: "companion", cloudWrite: "ordinary", arrives: "L8", why: "the owner explicitly resends one immutable receipt under current action and Stop/restore fences" },
-  { methods: ["POST"], path: re(`/api/groups/${ID}/send-actions`), class: "companion", cloudWrite: "ordinary", arrives: "L8", why: "the owner explicitly resends one room receipt with the same immutable action contract as bot chat" },
+  { methods: ["GET"], path: re(`/api/bots/${ID}/turn-state`), class: "companion", why: "the proven owner follows one send in an authorized bot/thread, never an arbitrary provider turn" },
+  { methods: ["POST"], path: re(`/api/bots/${ID}/send-actions`), class: "companion", cloudWrite: "ordinary", why: "the owner explicitly resends one immutable receipt under current action and Stop/restore fences" },
+  { methods: ["POST"], path: re(`/api/groups/${ID}/send-actions`), class: "companion", cloudWrite: "ordinary", why: "the owner explicitly resends one room receipt with the same immutable action contract as bot chat" },
   // CROSS-CHAT-READ-1019: the share card, Share / Don't share and the composer entry; the route itself requires the owner's desktop or companion origin
   { methods: ["GET"], path: re(`/api/room-shares/${ID}`), class: "companion", why: "the owner reads a bot's share request card (room-shares.ts shareCard), owner origin only" },
   { methods: ["POST"], path: re(`/api/room-shares/${ID}/(share|decline)`), class: "companion", cloudWrite: "step-up", why: "the owner shares the exact excerpts or keeps them private, with the draft's nonce and digest" },
@@ -242,6 +244,7 @@ export const ROUTE_POLICY: readonly RoutePolicyEntry[] = [
   { methods: ["GET"], path: re(`/api/threads/${ID}/owner`), class: "conversation", why: "which bot or room a thread belongs to, for a link to a conversation older than the roster window" },
   { methods: ["GET"], path: re(`/api/threads/${ID}/open-cards`), class: "conversation", why: "the open request cards on the active branch of one thread" },
   { methods: ["GET"], path: re(`/api/threads/${ID}/messages/${ID}/image`), class: "conversation", why: "an image in a transcript" },
+  { methods: ["GET"], path: re(`/api/threads/${ID}/messages/${ID}/original`), class: "companion", why: "the owner's own \"show original\" of a reply kept under the owner mask, only in his own private chat (index.ts ownerOnlyTranscript, q1024-maskfix)" },
   { methods: ["GET"], path: re(`/api/threads/${ID}/messages/${ID}/voice-note`), class: "conversation", why: "the audio of a voice note in a transcript, same visibility as the transcript; never a path (voice-note-audio.ts)" },
   { methods: ["POST"], path: re(`/api/threads/${ID}/messages/${ID}/resend-used`), class: "conversation", cloudWrite: "ordinary", why: "claim Send again once for a visible message before submitting a fresh turn" },
   { methods: ["POST"], path: re(`/api/threads/${ID}/messages/${ID}/reactions`), class: "conversation", cloudWrite: "ordinary", why: "react to a message" },
@@ -253,6 +256,7 @@ export const ROUTE_POLICY: readonly RoutePolicyEntry[] = [
   { methods: ["GET", "POST"], path: "/api/owner/first-run-jobs", class: "conversation", cloudWrite: "ordinary", why: "the first run's queue of ticked jobs (owner-prefs.ts firstRunJobs); the desktop app or the keyed paired phone app only (ownerAppSurface)" },
   { methods: ["GET"], path: "/api/owner-prefs/today-view", class: "conversation", cloudWrite: "ordinary", why: "Today: the owner's shared Calm | Detailed choice (owner-prefs.ts) and whether this surface may save it (ownerAppSurface); read only" },
   { methods: ["POST"], path: "/api/owner-prefs/today-view", class: "conversation", cloudWrite: "ordinary", why: "Today: save the Calm | Detailed choice (owner-prefs.ts); the desktop app or the keyed paired phone app only (ownerAppSurface)" },
+  { methods: ["GET"], path: re(`/api/triage/tp-[0-9a-f]{32}`), class: "conversation", why: "Chief triage: the proposal card's live state, filtered by the caller's door; read only, never closes a proposal for any reason but its fence (chief-triage.ts)" },
   { methods: ["POST"], path: "/api/inbox/approve-all/apply", class: "conversation", cloudWrite: "ordinary", why: "Approve all: Allow once on each ticked card through the respond function; the phone signs the ticked set once (fresh-auth gate)" },
   { methods: ["POST"], path: re(`/api/threads/${ID}/requests/[^/]+/retry-delivery`), class: "desktop", cloudWrite: "step-up", why: "Send again re-sends the owner's stored answer (it may be an Allow): the desktop only, and the handler also requires mayApprove" },
   { methods: ["POST"], path: re(`/api/threads/${ID}/respond`), class: "conversation", cloudWrite: "ordinary", why: "answer a card: anyone may decline or skip, only the desktop or the paired phone may allow or answer (mayApprove)" },
@@ -311,8 +315,21 @@ export const ROUTE_POLICY: readonly RoutePolicyEntry[] = [
   { methods: "*", path: "/api/automation-admission", class: "desktop", cloudWrite: "ordinary", why: "pause or resume automatic work" },
   { methods: ["POST"], path: "/api/no-limits/terms", class: "desktop", cloudWrite: "step-up", why: "accept the No limits terms" },
   { methods: ["POST"], path: "/api/backup-failure-notice", class: "desktop", cloudWrite: "ordinary", why: "the desktop reports a stopped backup to the Inbox" },
+  { methods: ["GET"], path: "/api/cloud/backup-runs", class: "desktop", why: "the owner reads the log of every staff \"back up now\" on this home: run id, times, outcome and verify booleans, never a path or backup content" },
   { methods: ["GET"], path: "/api/backup-waiting", class: "desktop", why: "who a held-up backup is waiting for" },
   { methods: ["POST"], path: "/api/backup-restart", class: "desktop", cloudWrite: "ordinary", why: "admit or cancel a backup restart" },
+  // Routes that reached dev/1026 with a desktop check in the handler and no entry here (so the unlisted default already made
+  // them desktop-only, and a Cloud write already needed step-up). The entries name that same answer; none of them widens it.
+  { methods: ["GET"], path: "/api/backup/status", class: "desktop", why: "Settings > Backup reads whether a backup runs, the last run and the last proven one; the handler answers only requestSurface desktop" },
+  { methods: ["POST"], path: "/api/backup/run", class: "desktop", cloudWrite: "step-up", why: "the owner starts a backup now (manual, or the master folder); the handler answers only requestSurface desktop" },
+  { methods: ["POST"], path: "/api/backup/before-update", class: "desktop", cloudWrite: "step-up", why: "the updater's back up first (S8, MAIN-RULING :14915): today's proven backup or one bounded run; the handler answers only requestSurface desktop" },
+  { methods: ["POST"], path: "/api/backup/stop", class: "desktop", cloudWrite: "step-up", why: "the owner stops the running backup; the handler answers only requestSurface desktop" },
+  { methods: ["GET"], path: "/api/bedrock/profiles", class: "desktop", why: "M9: AWS profile names only (never a value) for the Bedrock account form; a Cloud home answers 404" },
+  { methods: ["POST"], path: "/api/automatic-notice", class: "desktop", cloudWrite: "step-up", why: "F33: the owner answers the one Automatic-mode notice for this install; the handler answers only requestSurface desktop" },
+  { methods: ["POST"], path: "/api/mailbox/sealed/read", class: "desktop", cloudWrite: "step-up", why: "a sealed conversation's real rows for the owner's own computer only (sealedReadAllowed); every other caller gets 404" },
+  { methods: ["POST"], path: "/api/mailbox/sealed/media", class: "desktop", cloudWrite: "step-up", why: "one managed file of a sealed conversation from sealed custody, behind the same sealedReadAllowed check as the rows" },
+  { methods: ["POST"], path: "/api/connectors/recovery/retry", class: "desktop", cloudWrite: "step-up", why: "the owner presses Retry on connected-apps credential recovery; the handler answers 404 to anyone mayApprove refuses" },
+  { methods: ["POST"], path: re(`/api/threads/${ID}/continue`), class: "desktop", cloudWrite: "step-up", why: "F2 S1: the owner's Continue in a new chat (continuation.ts); the handler also requires mayApprove, never a bot, room or routine" },
   { methods: ["GET"], path: "/api/storage", class: "desktop", why: "Settings > Storage: free disk space and what Murage keeps on this computer" },
   { methods: ["GET"], path: "/api/storage/attachments", class: "desktop", why: "Settings > Storage lists every attachment file and the conversations that use it: the owner's desktop only, never the phone, the browser door or a bot (1.0.3 R1.10)" },
   { methods: ["POST"], path: "/api/storage/attachments/remove", class: "desktop", cloudWrite: "step-up", why: "Settings > Storage removes attachment files for good (1.0.4 SL-H): the owner's local desktop only, as the list; cloudRouteDecision denies it on every Cloud scope" },
@@ -338,7 +355,6 @@ export const ROUTE_POLICY: readonly RoutePolicyEntry[] = [
   { methods: "*", path: /^\/api\/about-me$/, class: "desktop", cloudWrite: "ordinary", why: "the owner's own profile" },
   { methods: "*", path: /^\/api\/house-rules(?:\/reset)?$/, class: "desktop", cloudWrite: "ordinary", why: "House Rules text and switch" },
   { methods: "*", path: /^\/api\/whats-new(?:\/seen)?$/, class: "desktop", cloudWrite: "ordinary", why: "What's New pages shown" },
-  { methods: ["GET"], path: /^\/api\/notices\/highlevel-moved$/, class: "desktop", cloudWrite: "ordinary", why: "One-time line: HighLevel moved to connected apps" },
   { methods: ["GET"], path: "/api/terms", class: "conversation", why: "which terms are accepted: any owner surface the door serves may read it, so a screen that cannot accept can still see that the desktop did, or say where to accept" },
   { methods: ["POST", "PUT", "PATCH", "DELETE"], path: "/api/terms", class: "companion", cloudWrite: "ordinary", why: "only GET reads the terms status; every other method on it is for the owner's desktop or paired phone" },
   { methods: "*", path: "/api/terms/accept", class: "companion", cloudWrite: "ordinary", why: "terms acceptance: the owner's desktop, paired phone or, on a Cloud home, the owner's own browser (a browser-only customer has no other surface; it grants no authority over bots, tools or money); nothing else can agree to the terms for them" },
@@ -346,6 +362,8 @@ export const ROUTE_POLICY: readonly RoutePolicyEntry[] = [
   { methods: "*", path: /^\/api\/skills(?:\/|$)/, class: "desktop", cloudWrite: "step-up", why: "the skill collection: import, duplicate, switch on for a bot, delete" },
   { methods: ["GET", "PUT"], path: "/api/section-context", class: "desktop", cloudWrite: "ordinary", why: "persistent team instructions" },
   { methods: ["GET"], path: "/api/team-map", class: "desktop", why: "the whole team map" },
+  { methods: ["GET"], path: /^\/api\/chief-transfer\/(?:preview|outcome)$/, class: "desktop", why: "Only the owner reads a Chief handover preview or its last result." },
+  { methods: ["POST"], path: "/api/chief-transfer", class: "desktop", cloudWrite: "step-up", why: "The owner confirms a role and channel handover." },
   { methods: "*", path: /^\/api\/team-sections(?:\/|$)/, class: "desktop", cloudWrite: "ordinary", why: "rename, delete and change the members and lead of a team" },
   { methods: ["POST"], path: /^\/api\/teams\/(?:import|export)$/, class: "desktop", cloudWrite: "step-up", why: "team configuration and filesystem import and export" },
   { methods: ["GET"], path: /^\/api\/teams\/scout(?:\/directory)?$/, class: "desktop", why: "scan folders on this computer for team packages" },
@@ -392,15 +410,16 @@ export const ROUTE_POLICY: readonly RoutePolicyEntry[] = [
   { methods: ["GET", "POST"], path: "/api/webhooks", class: "desktop", cloudWrite: "step-up", why: "list and create external triggers" },
   { methods: ["PATCH", "DELETE"], path: re(`/api/webhooks/${ID}`), class: "desktop", cloudWrite: "step-up", why: "change external trigger configuration" },
   { methods: ["POST"], path: re(`/api/webhooks/${ID}/(?:rotate|test)`), class: "desktop", cloudWrite: "step-up", why: "rotate or exercise an external trigger" },
+  { methods: ["POST"], path: re(`/api/webhooks/${ID}/results/recreate`), class: "desktop", cloudWrite: "ordinary", why: "replace the owner's moved private results chat" },
   { methods: ["POST"], path: re(`/api/connectors/${ID}/authorize`), class: "desktop", cloudWrite: "credential", why: "authorize a connected account" },
   { methods: ["DELETE"], path: re(`/api/connectors/${ID}(?:/accounts/[A-Za-z0-9][A-Za-z0-9_-]{0,127})?`), class: "desktop", cloudWrite: "credential", why: "revoke connected accounts" },
-  { methods: "*", path: /^\/api\/delegation-packs\/[A-Za-z0-9_-]+$/, class: "desktop", cloudWrite: "step-up", why: "only the authenticated owner may inspect prepared delegated chat context" },
   { methods: ["POST"], path: re(`/api/delegations/[\\w-]{4,64}/stop`), class: "desktop", cloudWrite: "ordinary", why: "stop a delegated task" },
   { methods: ["POST"], path: re(`/api/delegations/[\\w-]{4,160}/(?:send-again|dismiss)`), class: "desktop", cloudWrite: "ordinary", why: "send a held hand-off again, or let it go" },
   // one bot's administration
   { methods: ["PATCH", "DELETE"], path: re(`/api/bots/${ID}`), class: "desktop", cloudWrite: "body", why: "bot authority, engine, working folder and deletion (previewId, ifRev: a level change writes only what the owner reviewed, UX-TRUST-L1B-1013)" },
   { methods: ["GET", "PUT"], path: re(`/api/bots/${ID}/access`), class: "desktop", cloudWrite: "step-up", why: "review scoped connected-app authority" },
   { methods: ["POST"], path: re(`/api/bots/${ID}/always-allow(?:/remove|/undo)?`), class: "desktop", cloudWrite: "step-up", why: "persistent permission grants, and the card's Undo of one save by holder (UX-TRUST-MOMENTS-1012 1.3)" },
+  { methods: ["POST"], path: re(`/api/bots/${ID}/browser-off`), class: "companion", cloudWrite: "ordinary", why: "turn a bot's \"Can use your browser\" Off from the desktop or the paired phone, as the owner: the route writes chrome=off only (F32 \"Off works anywhere\", MAIN-RULING n4:13577); turning it on stays on the desktop app" },
   { methods: ["POST"], path: re(`/api/bots/${ID}/task-allow/(?:remove|clear)`), class: "companion", cloudWrite: "step-up", why: "take back a 12-hour task allowance (the card's Undo) or clear them all (Settings), from the desktop or the paired phone, as the owner (UX-TRUST-MOMENTS-1012 2.3.8, 2.5)" },
   { methods: ["POST"], path: re(`/api/bots/${ID}/(?:assistant-profile|skills|skills/library)`), class: "desktop", cloudWrite: "step-up", why: "install executable instructions" },
   { methods: "*", path: re(`/api/bots/${ID}/skills/[a-z0-9-]+(?:/history|/rollback)?`), class: "desktop", cloudWrite: "step-up", why: "read, enable, change, roll back or delete an installed skill" },
@@ -443,7 +462,7 @@ export const ROUTE_POLICY: readonly RoutePolicyEntry[] = [
  * desktop gets the same answer for a hidden bot or a bot-to-bot room as for
  * one that does not exist (visibleToCompanion), whatever the route. */
 export function conversationSubject(target: string): { scope: "bot"; botId: string } | { scope: "group"; groupId: string } | null {
-  const bot = /^\/api\/bots\/([\w-]+)\/(?:turn-state|send-actions|queue\/[\w-]+|messages(?:\/[\w-]+\/edit)?|calls\/rules|interrupt|message-allow|read|warm|typing|active-branch|engine-commands|postable-venues|avatar\/generate|profile|respond|review|cards\/[\w-]+|skills|mcp-servers|browser-choice\/(?:preview|preflight|retry|cancel|switch-now|setup|open-chrome)|browser-extension(?:\/(?:activity|mode|sites))?|work-threads|tasks(?:\/[\w-]+)?|task-allow\/(?:remove|clear))$/.exec(target);
+  const bot = /^\/api\/bots\/([\w-]+)\/(?:turn-state|send-actions|queue\/[\w-]+|messages(?:\/[\w-]+\/edit)?|calls\/rules|interrupt|message-allow|read|warm|typing|active-branch|engine-commands|postable-venues|avatar\/generate|profile|respond|review|cards\/[\w-]+|skills|mcp-servers|browser-choice\/(?:preview|preflight|retry|cancel|switch-now|setup|open-chrome)|browser-extension(?:\/(?:activity|mode|sites))?|work-threads|tasks(?:\/[\w-]+)?|task-allow\/(?:remove|clear)|browser-off)$/.exec(target);
   if (bot) return { scope: "bot", botId: bot[1]! };
   const group = /^\/api\/groups\/([\w-]+)\/(?:send-actions|queue\/[\w-]+|messages|interrupt|read|tasks(?:\/[\w-]+)?|project(?:\/[\w-]+)*|board(?:\/[\w-]+)*|activity|usage|room-shares|requests(?:\/[\w-]+)*)$/.exec(target);
   if (group) return { scope: "group", groupId: group[1]! };

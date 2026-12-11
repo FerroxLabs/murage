@@ -1,7 +1,7 @@
 // Owed-capture idle admission producer and controller consumer owner: warm-capture.
 // Grant producer owner: scperf-p1. Helper and WM grant consumers owner: scperf-p1.
 import { checkpointCeiling, commitCeiling, ioMeterPageSize, ioMeterWallTime } from "../io-meter.ts";
-import { exitSealCeiling, indexStepFrames, MEMW_TICK_TRUNCATE_BYTES, META_ENVELOPE_FRAMES } from "./index-wal.ts";
+import { indexStepFrames } from "./index-wal.ts";
 import { isBgDeferred, type BgDeferred } from "../bg-admission.ts";
 import type { AdmissionTicket } from "../io-budget.ts";
 import { waitForMemoryInferenceIdle } from "./extract.ts";
@@ -13,23 +13,23 @@ import { checkpointDebtCount, jobOwesCheckpoint, moveSourceDebt, threadDebtMarke
 import { CHECKPOINT_CHUNK_REASON, refreshMemoryCheckpoint } from "./consolidate.ts";
 import { fork, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFileSync,existsSync,statSync,unlinkSync } from "node:fs";
+import { closeSync,readFileSync,existsSync,lstatSync,openSync,readSync,statSync,unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { SPAWNED_PROXIES,SERVER_ROOT } from "../proxy-paths.ts";
 import { DATA_DIR } from "../config.ts";
 import { BACKGROUND_BUSY_MS, awaitWriterGate, database,isDatabaseBusy,transaction,withBusyBudget,writersHeldForIndexBuild } from "../database.ts";
-import { BG_MAX_DEFERRAL_MS, BG_RELIEF_SLICE_BYTES, BLOCK_BYTES, IO_BUDGET_BYTES_PER_MINUTE, ioBudget, withStatementReuse } from "../io-budget.ts";
-import { claimMemoryJob, deferStaleMemoryWork, hasClaimableCaptureJob, hasClaimableMemoryJob, hasDueCaptureJob, heartbeatMemoryJob, isStaleMemoryPublication, nextMemoryJobDelay, notifyMemoryWork, onMemoryWork, publishMemoryWork, redriveTransientFailedJobs, releaseDeadProcessLeases, requeueStaleMemoryWork, STALE_MEMORY_REQUEUE_LIMIT } from "./jobs.ts";
+import { BLOCK_BYTES, IO_BUDGET_BYTES_PER_MINUTE, ioBudget, withStatementReuse } from "../io-budget.ts";
+import { claimMemoryJob, deferStaleMemoryWork, hasClaimableCaptureJob, hasClaimableMemoryJob, hasDueCaptureJob, heartbeatMemoryJob, isStaleMemoryPublication, nextMemoryJobDelay, notifyMemoryWork, onMemoryWork, onOwnerSave, publishMemoryWork, redriveTransientFailedJobs, releaseDeadProcessLeases, requeueStaleMemoryWork, STALE_MEMORY_REQUEUE_LIMIT } from "./jobs.ts";
 import { memoryState } from "./repository.ts";
 import { sendSearch } from "./scope-set.ts";
-import { resultSchema, type MemoryWork,type MemorySearchInput,type MemorySearchResult } from "./worker-protocol.ts";
-import { hasPendingProjection, pendingProjectionRecords, rolledCheckpointSql } from "./projection.ts";
+import { INDEX_BATCH_RECORDS, resultSchema, type MemoryWork,type MemorySearchInput,type MemorySearchResult } from "./worker-protocol.ts";
+import { hasPendingProjection, pendingProjectionRecord, pendingProjectionRecords, rolledCheckpointSql } from "./projection.ts";
 import type { ModelManifest } from "./embeddings.ts";
 import { PIP_ALL_KINDS_SQL } from "./pip-kinds.ts";
 import { claimSettleSweepPending, parkMaintenancePending, parkMaintenanceStep } from "./park.ts";
 import { memoryTickGapMs, traceBacklog, traceIndexSlice, traceSlowStep } from "./claim-trace.ts";
 import { turnTraceEnabled } from "../turn-trace.ts";
-import { logSwallowed, makeStderrForwarder, type WorkerSubsystem } from "./worker-log.ts";
+import { causeOf, forgetSwallowed, logSwallowed, makeStderrForwarder, type WorkerSubsystem } from "./worker-log.ts";
 import { onStatusAsked, pagedScanWaitMs } from "./status-scan.ts";
 import { flushMemoryCounters, memoryCounterFlushDelay, memoryCountersPending, onMemoryCounted, stepHealthScan } from "./health.ts";
 import { stepRetentionScan } from "./retention.ts";
@@ -49,8 +49,6 @@ import { ChildIoReceipts } from "../io-child-receipts.ts";
 import { markIoMeterUnknown } from "../io-meter.ts";
 import { coverReceiptChanges, RECALL_CHANGE_SET } from "./recall-view-schema.ts";
 import { OWE_RECEIPTS_SQL, oweReceiptsPage, type ReceiptKey } from "./recall-producers.ts";
-import { recallJournalRoom, whenRecallJournalRoom } from "./recall-view.ts";
-import { raise as raiseWake } from "./wake.ts";
 
 /** MEMW 1.13: the index's durable stop and the reset that answers it, one row in the main database (schema.ts index_overrun). A stop the
  * helper reports is seen once per (file_id, seq); the k-th stop within INDEX_RESET_WINDOW_MS waits indexResetWaitMs(k) (the first at once,
@@ -68,7 +66,12 @@ export interface IndexResetRequest{resetId:number;resets:number;kind:string}
 const overrunReady=new WeakSet<DatabaseSync>();
 function overrunRow():Record<string,unknown>|null{
   const db=database();
-  if(!overrunReady.has(db)){ensureIndexOverrun(db);overrunReady.add(db);}
+  if(!overrunReady.has(db)){
+    // memcapture (1.0.24): a table that does not exist yet holds no reset. Its creation is a background write; refused on a spent minute,
+    // it is read as no row (the next look creates it), never as a held index (settleOverrun fails closed on an error)
+    try{ensureIndexOverrun(db);}catch(error){if(isBgDeferred(error)&&!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(INDEX_OVERRUN_TABLE))return null;throw error;}
+    overrunReady.add(db);
+  }
   return (db.prepare(`SELECT resets,reset_id,state,due_at,kind,stop_file_id,stop_seq,last_stop_at FROM ${INDEX_OVERRUN_TABLE} WHERE id=1`).get() as Record<string,unknown>|undefined)??null;
 }
 function randomResetId():number{const [hi,lo]=crypto.getRandomValues(new Uint32Array(2));return ((hi!&0x1fffff)*2**32+lo!)||1;}
@@ -118,25 +121,28 @@ export function indexResetWakeAt():number|null{const row=overrunRow();return row
 /** Every receipt owed to a rebuilt index (the receipts stay the durable truth; the index holds no memory rows of its own). */
 // memv2 lane A (MEMORY-V2-DESIGN 4.2 A10; owner of this producer: lane A, of the tick that calls it: lane E). The receipts are owed in
 // pages of at most 256, in key order, each page ONE transaction and ONE 'receipts' range row of the recall journal (recall-producers.ts
-// oweReceiptsPage through coverReceiptChanges), and before each page the producer waits until the recall applier and every view build in
-// flight are within RECALL_PRODUCER_ROOM journal rows (recallJournalRoom): it answers "still owed", and the applier's commit raises the
-// `projection` wake (no timer of its own; the caller's retry is the tick's).
+// oweReceiptsPage through coverReceiptChanges).
 //   - Inside the caller's transaction (completeIndexReset on the foreground path: MEMW r3.2.8b rule 1, "ONE transaction") every page
 //     runs now, in that transaction: the reset turns 'complete' only with every receipt owed, as before, but the journal gets one range
 //     row per 256 receipts instead of one row per receipt.
 //   - Under a memory source: one page a call (it was 8 rows a call). A page the background allowance refuses is halved, down to 8.
 //   - Otherwise (the helper's rebuilt notice): pages until the slice is spent, then "still owed"; a store of one page is done at once.
+//   - A finished reset under a memory source (MAIN-RULING :18788 (1), then 2026-12-08T10:32Z): the same ONE transaction, under no source
+//     (completeIndexReset); a busy database is tried again no sooner than RESET_PAGE_GAP_MS later (settleOverrun).
 // The cursor is in memory: after a crash the reset is still 'requested' (or the helper says rebuilt again) and the pages run from the
 // first key, changing nothing they changed before.
 const RESET_SLICE_MS=8,RESET_PAGE_MIN=8;
+/** How soon a finished reset's closing transaction is tried again after a busy database (settleOverrun). */
+export const RESET_PAGE_GAP_MS=4_000;
 /** Receipts one index-result transaction writes at most. It stays the X3 slice (2,048, halved on a refusal: recall-prod-x3-slices,
  * recall-prod-x3-r2-window W3 pins the drain at 480 bytes a row, and 256-receipt transactions measured 1,075). A10's bound on the
  * JOURNAL holds inside it: the transaction is written in chunks of RECALL_CHANGE_SET (256) receipts, each one 'receipts' range row, so
  * a full slice is at most 8 journal rows, and the room wait comes before every transaction. Named deviation from the design's
  * "256 receipts per transaction" for this one producer. */
 const RECEIPT_PAGE_ROWS=2048;
-const receiptResetCursors=new WeakMap<DatabaseSync,{tag:string;after:ReceiptKey|null;through:number;rows:number;waiting:boolean}>();
+const receiptResetCursors=new WeakMap<DatabaseSync,{tag:string;after:ReceiptKey|null;through:number;rows:number}>();
 function oweReceiptsToNewIndex(db:DatabaseSync,tag="rebuilt"):boolean {
+  const background=ioBudget.currentSource()?.startsWith("memory-")===true;
   if(db.isTransaction){
     let after:ReceiptKey|null=null;
     for(;;){
@@ -146,18 +152,13 @@ function oweReceiptsToNewIndex(db:DatabaseSync,tag="rebuilt"):boolean {
       after=page.after;
     }
   }
-  const background=ioBudget.currentSource()?.startsWith("memory-")===true;
   let cursor=receiptResetCursors.get(db);
-  if(!cursor||cursor.tag!==tag){cursor={tag,after:null,through:Number(db.prepare("SELECT max(rowid) n FROM memory_projection_receipts").get()?.n??0),rows:RECALL_CHANGE_SET,waiting:false};receiptResetCursors.set(db,cursor);}
+  if(!cursor||cursor.tag!==tag){cursor={tag,after:null,through:Number(db.prepare("SELECT max(rowid) n FROM memory_projection_receipts").get()?.n??0),rows:RECALL_CHANGE_SET};receiptResetCursors.set(db,cursor);}
   const state=cursor,started=performance.now();
   for(;;){
-    if(!recallJournalRoom(db)){
-      // The applier (or a build) is more than the room behind: still owed. Its commit settles the wait and wakes whoever serves receipts.
-      if(!state.waiting){state.waiting=true;void whenRecallJournalRoom(db).then(()=>{state.waiting=false;raiseWake("projection");});}
-      return false;
-    }
     let page:{after:ReceiptKey|null;done:boolean};
-    try{page=transaction(()=>oweReceiptsPage(db,state.after,state.through,state.rows));}
+    // :18827 closing work keeps the background 50 ms lock wait (withoutSource dropped the source that picks it, database.ts:664)
+    try{page=transaction(()=>oweReceiptsPage(db,state.after,state.through,state.rows),background?{busyMs:BACKGROUND_BUSY_MS,op:"reset-page"}:{});}
     catch(error){if(isBgDeferred(error)&&state.rows>RESET_PAGE_MIN){state.rows=Math.max(RESET_PAGE_MIN,Math.floor(state.rows/2));return false;}throw error;}
     state.after=page.after;
     if(page.done){receiptResetCursors.delete(db);return true;}
@@ -167,20 +168,21 @@ function oweReceiptsToNewIndex(db:DatabaseSync,tag="rebuilt"):boolean {
 /** (4) MEMW r3.2.8b rule 1: a helper whose start carried R said reset_done = R. ONE transaction: only a 'requested' row with reset_id = R
  * owes every receipt again and turns 'complete' ("done"); every other row (complete, waiting, another reset, none) is "none" and nothing
  * is written. Only "done" lets the caller remove the stop marker. A busy database throws (the caller keeps R and the tick tries again). */
-export function completeIndexReset(resetDone:number):"done"|"none"|"pending"{
+export function completeIndexReset(resetDone:number):"done"|"none"{
+  // q1025-realreset (MAIN-RULING 2026-12-08T10:32Z): under a memory source this was one 256-receipt page every RESET_PAGE_GAP_MS. A page
+  // is 256 neighbours in KEY order, and the receipts lie in rowid order, so every receipt of a page is on a table leaf of its own: about
+  // 1 MiB of log a page (not 50 KiB), 14-15 MiB a minute for an hour on Sean's 215,083 receipts, and the reader shut all that time. The
+  // one transaction below writes each leaf once (38 MiB in all on the same data). It is still closing work: under no source, so the
+  // background minute never refuses it, and with the background 50 ms lock wait (a busy database throws, the tick tries again).
   const background=ioBudget.currentSource()?.startsWith("memory-")===true;
-  if(background){
+  const complete=()=>transaction(db=>{
     const row=overrunRow();
-    if(!row||Number(row.reset_id)!==resetDone||row.state!=="requested")return "none";
-    if(!oweReceiptsToNewIndex(database(),`reset:${resetDone}`))return "pending";
-  }
-  return transaction(db=>{
-    const row=overrunRow();
-    if(!row||Number(row.reset_id)!==resetDone||row.state!=="requested")return "none";
-    if(!background)oweReceiptsToNewIndex(db);
+    if(!row||Number(row.reset_id)!==resetDone||row.state!=="requested")return "none" as const;
+    oweReceiptsToNewIndex(db);
     db.prepare(`UPDATE ${INDEX_OVERRUN_TABLE} SET state='complete' WHERE id=1`).run();
-    return "done";
-  });
+    return "done" as const;
+  },background?{busyMs:BACKGROUND_BUSY_MS,op:"reset-complete"}:{});
+  return background?ioBudget.withoutSource(complete):complete();
 }
 /** MEMW r3.2.8 3.1.4: the reset a new helper's `init` carries: the durable row while it is 'requested', else null. */
 export function indexResetRequested():IndexResetRequest|null{
@@ -197,6 +199,8 @@ export const resetCompletionIo:{unlink?:(file:string)=>void;fsyncDir?:(dir:strin
 export const CHECKPOINT_ACK_MS=5_000;
 export const FINISH_REWRITE_ACK_MS=120_000;
 export const MEMORY_IDLE_SWEEP_MS=30_000;
+/** Child errors that mean the pipe to a helper is closed (the helper is going away). */
+const PIPE_GONE=new Set(["EPIPE","ERR_IPC_CHANNEL_CLOSED","ECONNRESET"]);
 /** How long a drained idle-started helper has to leave when asked, before the controller asks it again. */
 export const MEMORY_IDLE_DRAIN_EXIT_MS=10_000;
 /** Lane E owns the jobs topic's open probe (design 3.1, Astra final #8): pending work, or a checkpoint a born-complete job still owes.
@@ -222,7 +226,7 @@ export const UPGRADE_YIELD_MAX_MS=60*60_000;
 export const MEMORY_WORKER_INIT_MS=120_000;
 /** MAIN-RULING 2026-11-22T19:35Z idle-relaunch (owner of this rule in the controller: cause-idlecap-fable; ledger side: scperf-p1). The boot
  * grant of a helper the controller starts by itself while the owner is idle, for captures that are already owed. It is admitted as
- * capture work, so it sits inside the idle allowance (1 MiB - 64 KiB) and leaves room in the same minute for the first capture. */
+ * capture work, so it sits inside the idle allowance (the idle bar, 4 MiB, less 64 KiB) and leaves room in the same minute for the first capture. */
 export const MEMORY_IDLE_BOOT_BYTES=512*1024;
 /** After start(), when the helper is started for recall if nothing has started it yet. */
 export const MEMORY_BOOT_WARM_MS=5_000;
@@ -235,51 +239,33 @@ export const WORKER_SLICE_MS=10;
 // Test-only: when `rowWorkCpuMs` is set, each receipt slice reports the CPU time of this thread for its row work (thread time, so a GC or
 // helper thread of the same process never counts) (the loop WORKER_SLICE_MS
 // bounds, not the commit). Null in production, where nothing is measured.
-/**
- * Rows of a receipt slice that fit `cap` bytes, from committed slices measured all-in (copy debt included). A commit costs
- * a fixed part plus a per-row part; two different sizes separate them. With one size only, the fixed share is taken
- * as a quarter of that measurement (a per-commit cost seen at about a fifth of a full slice) and the result keeps a 10% margin.
- */
-function receiptRowsThatFit(points:ReadonlyArray<{rows:number;bytes:number}>,cap:number):number{
-  const small=points.reduce((a,b)=>b.rows<a.rows?b:a),large=points.reduce((a,b)=>b.rows>a.rows?b:a);
-  let slope:number,fixed:number;
-  if(large.rows-small.rows>=256&&large.bytes>small.bytes){
-    slope=(large.bytes-small.bytes)/(large.rows-small.rows);
-    fixed=Math.max(...points.map(p=>p.bytes-slope*p.rows),0);
-  }else{
-    const worst=points.reduce((a,b)=>b.bytes/b.rows>a.bytes/a.rows?b:a);
-    fixed=worst.bytes*0.25;slope=(worst.bytes-fixed)/worst.rows;
-  }
-  return Math.floor((cap/1.1-4096-fixed)/Math.max(1,slope));
-}
 export const workerSliceTestHooks:{rowWorkCpuMs:((ms:number)=>void)|null}={rowWorkCpuMs:null};
 /** How soon a step that met a held write lock tries again. */
-const BUSY_RETRY_MS=250;
+const BUSY_RETRY_MS=250,SLICE_FAILED_RETRY_MS=60_000;
+/** The helper's time for an index batch before it is taken for stuck: a minute per 256 receipts, as before, and five minutes for the
+ * merges a batch at the segment gate waits for in the helper (worker.ts drain). */
+const INDEX_BATCH_MS=(records:number):number=>300_000+60_000*Math.ceil(records/256);
+/** 1.0.22 revokehealth item 8: a record whose index batch failed this many times, the last on its own, is held back from the index for a
+ * while (q1026-kill-helperskips: held, never skipped for good). */
+export const INDEX_RECORD_SKIP_AFTER=3;
+/** q1026-kill-helperskips: the longest a held record waits before it is tried again (its wait doubles from SLICE_FAILED_RETRY_MS). */
+const INDEX_RECORD_HOLD_MAX_MS=60*60_000;
+/** 1.0.22 revokehealth item 4: notebook ticks (10 s) a refused sync waits out, doubling from 1 to at most this (2 min). */
+const NOTEBOOK_BACKOFF_MAX_TICKS=12;
 /** One full checked parent statement plus its WAL copy reserve. */
-const HELPER_PARENT_WRITE_ROOM=2*1_048_576;
-/** bgstarve: the smallest cut of a helper index step worth sending on relief (index-wal.ts writes under it with half kept for the copy). */
-const HELPER_RELIEF_STEP_MIN_BYTES=1_048_576;
-/** bgstarve, RELIEF DOOR = ONE DISPATCHER (MAIN ruling 2026-11-25T00:06:14Z): the memory families the dispatcher serves. */
-export type ReliefFamily="capture"|"index"|"learning"|"reflection"|"maintenance"|"notebook";
-const RELIEF_FAMILIES:readonly ReliefFamily[]=["capture","index","learning","reflection","maintenance","notebook"];
-/** The pass whose refusal by the gate (swallowed) is a real pending job of the family. */
-const RELIEF_FAMILY_OF:Readonly<Record<string,ReliefFamily>>={consolidation:"learning",continuity:"reflection",maintenance:"maintenance",notebook:"notebook"};
-/** The dispatcher's own timer comes back this long after a minute's start (the gate has read the new minute by then). */
-const RELIEF_MINUTE_START_MS=25;
-/** A helper index step the gate's own rules refused is a pending job of the index for this long after the helper's last ask. */
-const RELIEF_HELPER_ASK_MS=90_000;
 /** SEAN 1114-MEM-DELETE-IDLE-WINDOW: how long after an owner forget (or the debt marker read at boot) the physical erase counts as
  * non-idle work. A very large index can outlast it: the scrub then continues at the next forget, the next boot, or whenever the app
  * is active. Nothing here promises completion inside the window. */
-const OWNER_DELETE_WINDOW_MS=60*60_000;
 /** Helper messages whose handling writes nothing to messages.db: never held back by a writer hold. */
-const HOLD_EXEMPT_MESSAGES:ReadonlySet<string>=new Set(["bg-grant-request","bg-grant-settle","ready","model-ready","checkpoint-result","query-result","index-error","charge","wal-drain","index-opening"]);
+const HOLD_EXEMPT_MESSAGES:ReadonlySet<string>=new Set(["bg-grant-request","bg-grant-settle","ready","model-ready","checkpoint-result","query-result","index-error","charge","wal-drain","index-opening","index-setaside-request"]);
 /** Durable checkpoint debt is revisited by one bounded controller tick. */
+/** The least time between two timers armed for a capture claim during a background pause (capturePauseOpen, schedule). */
+const CAPTURE_THROUGH_GAP_MS=250;
 const CHECKPOINT_CHECK_RETRY_MS=500;
 /** 1.0.22 idle: a debt no pass can move (a refused marker on a dormant thread) backs its retry off from 500 ms to this ceiling; any roll
  * or a change in the debt count starts again at 500 ms. */
 export const CHECKPOINT_CHECK_MAX_MS=30*60_000;
-/** A capture's own checkpoint that its publication could not finish (evidence still being checked, or a restart lost the in-process
+/** A capture's own checkpoint that its publication could not finish (a restart lost the in-process
  * retry) keeps capture admission, so an idle minute drains it without another owner turn. The wait is bounded: past it the debt is
  * left to ordinary recovery (the next admitted active minute), never published unchecked. At most this many are carried at once. */
 const CAPTURE_CHECKPOINT_OWED_MS=5*60_000, CAPTURE_CHECKPOINT_OWED_MAX=16;
@@ -310,6 +296,10 @@ interface WorkerExit {
 /** r3.2.2 D1 conservative start: for the first T11 window after the controller starts, no checkpoint charge is granted (the helper runs no
  * checkpoint and its admission refuses writes at the bound; nothing is lost and no OVERRUN fires). */
 export const CHARGE_START_HOLD_MS=60_000;
+/** q1024-memsearch-fable: how long a turn's or a draft's announcement (warmForIntent) or the owner's own save counts as the owner waiting. */
+export const OWNER_WAIT_MS=30_000;
+/** How often one owner save is sent again at save time when the helper's answer did not name it (after that the tick's batches carry it). */
+const OWNER_SAVE_TRIES=3;
 /** MEMW r3.2.8 H.1: inside the start hold only a charge flagged `opening` (the index open's own check, open txns, seal and TRUNCATE) is
  * granted, 0 B at any time, a nonzero one only once the controller is OPEN_RESERVE_MIN_AGE_MS old, and at most OPEN_START_RESERVE bytes in
  * total per controller instance (memory only, as D1). Controllers are sequential per data dir (one per server, server/index.ts), so at most
@@ -331,7 +321,6 @@ export class MemoryWorkerController {
   /** Granted bytes not yet matched by reported growth, oldest first (r3.2.4 A2.2: the attempt is debited max(granted, actual)). */
   private chargeCredit:Array<{at:number;bytes:number}>=[];
   /** H.1 1: reserve bytes granted in this controller's start hold (never reset: one controller instance, one reserve). */
-  private holdGranted=0;
   /** H.1 4: the helper that got a charge refused inside the hold; its failed start is not backed off, it is respawned at the hold's end. */
   private holdRefusedChild:unknown=null;
   private exactRespawn=false;
@@ -368,18 +357,8 @@ export class MemoryWorkerController {
     const key=`${runId}\u0000${String(charge.fileId)}\u0000${String(charge.attempt)}`;
     const known=this.chargeRun.keys.get(key);
     if(known!==undefined)return known;
-    const age=performance.now()-this.chargeStartEntry.at,inHold=age<(this.options.startHoldMs??CHARGE_START_HOLD_MS);
     const valid=bytes!==null&&runId!==null&&runId===this.chargeRun.runId&&typeof charge.fileId==="string"&&Number.isSafeInteger(charge.attempt);
-    // After the hold every valid charge is granted; inside it only an opening charge of the current helper, within the age-gated reserve.
-    let granted=valid&&(!inHold||(child===this.child&&charge.opening===true&&(bytes===0||(age>=OPEN_RESERVE_MIN_AGE_MS&&this.holdGranted+bytes!<=OPEN_START_RESERVE))));
-    if(granted&&charge.purpose==="owner-delete"){
-      const copy=ioBudget.admit("FGCOPY",bytes!,0,{ownerDeletion:this.ownerDeleteWindowOpen()});
-      granted=copy!==null;
-      // The helper's native ticket settlement accounts the physical copy; this is its charge authorization only.
-      if(copy)ioBudget.settle(copy,0);
-    }
-    if(inHold&&!granted)this.holdRefusedChild=child;
-    if(granted&&inHold)this.holdGranted+=bytes!;
+    const granted=valid;
     if(granted){this.progressAt=Date.now();this.workerBytes+=bytes!;this.chargeCredit.push({at:performance.now(),bytes:bytes!});}
     this.chargeRun.keys.set(key,granted);
     if(this.chargeRun.keys.size>CHARGE_KEYS_MAX)this.chargeRun.keys.delete(this.chargeRun.keys.keys().next().value!);
@@ -388,6 +367,8 @@ export class MemoryWorkerController {
   /** MEMW 1.13: a stop or reset_done a helper reported, kept until its main-database write lands (a locked database: the tick tries again). */
   private stopSeen:IndexStopReport|null=null;
   private resetDoneSeen:number|null=null;
+  /** When a finished reset's closing transaction may be tried again after a busy database (RESET_PAGE_GAP_MS). */
+  private resetPageAt=0;
   /** MEMW r3.2.8 3.1.4: the helper whose `init` carried reset R (only that helper's `initialised` can complete R). */
   private startReset:{child:ChildProcess;resetId:number}|null=null;
   /** MEMW r3.2.8 point 4: a reader drain before a reset-exit (or before a spawn with R) is running; a stuck one is retried no sooner than this. */
@@ -406,9 +387,12 @@ export class MemoryWorkerController {
     try{
       if(this.resetDoneSeen!==null){
         const resetId=this.resetDoneSeen;
+        // D-2 (MAIN-RULING 2026-12-08T11:44Z): the one synchronous closing transaction never starts under an owner turn or a writer hold
+        // (an index build, a VACUUM), at the helper's message or on a tick; the release wakes the tick, which tries again.
+        if(this.turnHeld()||writersHeldForIndexBuild()||performance.now()<this.resetPageAt)return true;
+        this.resetPageAt=performance.now()+RESET_PAGE_GAP_MS;
         const result=completeIndexReset(resetId);
         // r3.2.8d D5: cleared once the transaction answered, before the unlink: a failed unlink never runs the transaction again.
-        if(result==="pending")return true;
         this.resetDoneSeen=null;
         if(result==="done"){this.resetPending=false;if(!this.removeResetMarker(child??this.child))return true;}
       }
@@ -455,7 +439,7 @@ export class MemoryWorkerController {
   private runResetDrain(then:()=>void){
     if(this.resetDraining||Date.now()<this.resetDrainRetryAt)return;
     this.resetDraining=true;
-    void drainMemoryIndexReaders(RESET_DRAIN_MAX_MS).then(verdict=>{
+    void drainMemoryIndexReaders(RESET_DRAIN_MAX_MS,"reset-drain").then(verdict=>{
       this.resetDraining=false;
       if(this.stopping)return;
       if(verdict==="drained"){then();return;}
@@ -467,11 +451,48 @@ export class MemoryWorkerController {
   private unblockUnlessResetRequested(){
     let requested=true;
     try{requested=indexResetRequested()!==null;}catch(error){logSwallowed("index",error,isDatabaseBusy(error)?BUSY_RETRY_MS:undefined);}
-    if(!requested)unblockMemoryIndexReader();
+    // (q1024-recallreader: shut, not only left shut: a plain start leaves the reader open, and the row may have become 'requested' during it)
+    if(requested)blockMemoryIndexReader("reset-row");else unblockMemoryIndexReader();
+  }
+  /** q1024-recallreader: whether the helper about to be forked may replace the index file set without asking: a reset is requested (it
+   * runs trigger A or B), the stop marker is there (the set is stopped and a reset follows), or there is no regular index file that is
+   * already a WAL database (it makes a new one, or finishes one). Then the reader is shut at the fork, as it always was. Anything that cannot be read says yes (fail closed). */
+  private startHoldsReader(idle:boolean):boolean{
+    const path=join(DATA_DIR,"memory-index.db");
+    try{
+      // (the first read of the reset row writes it; an idle start is made for owed captures, so that write is capture work too)
+      if((idle?ioBudget.withSource("memory-capture",indexResetRequested):indexResetRequested())!==null)return true;
+      if(indexQuarantine.stopMarkerPresent(path))return true;
+      const stat=lstatSync(path);
+      if(!stat.isFile()||stat.isSymbolicLink())return true;
+      // a file with no WAL header yet (empty, or cut short while a helper was making it) is finished by this start: nothing to read in it
+      const header=Buffer.alloc(20),fd=openSync(path,"r");
+      try{if(readSync(fd,header,0,20,0)<20)return true;}finally{closeSync(fd);}
+      return header[18]!==2||header[19]!==2;
+    }catch{return true;}
+  }
+  /** q1024-recallreader: the helper of a plain start found a set it must move aside and asks before it renames anything. Every handle this
+   * process holds on the set is closed first (the reset's own drain, index-reader.ts drainMemoryIndexReaders: new opens refused, the
+   * shared handle and the idle pool closed, the epoch moved so every running scan stops and gives its connection back). Granted only when
+   * that drained and `child` is still the helper; from then the reader stays shut until this helper is ready or gone (the two places that
+   * already open it again: `initialised` and the exit). Not drained: no grant (the helper exits with nothing renamed, a failed start under
+   * the back-off) and the reader opens again. A drain that outlives its helper grants nothing: that helper's exit already decided the reader. */
+  private answerSetAside(child:ChildProcess,requestId:unknown){
+    const reply=(granted:boolean)=>{try{child.send({type:"index-setaside-ack",requestId,granted});}catch{/* the helper is gone: its exit opens the reader again */}};
+    const current=()=>this.child===child&&!this.stopping&&this.idleExit!==child&&child.connected!==false;
+    if(!current()||this.ready){reply(false);return;}
+    void drainMemoryIndexReaders(RESET_DRAIN_MAX_MS,"setaside").then(verdict=>{
+      if(!current())return;
+      if(verdict==="drained"){reply(true);return;}
+      logSwallowed("index","MEMORY_INDEX_READER_STUCK");
+      reply(false);this.unblockUnlessResetRequested();
+    },error=>{logSwallowed("index",error);if(current()){reply(false);this.unblockUnlessResetRequested();}});
   }
   /** A reset is due now: a helper is owed even with nothing to project. */
   private resetDueNow():boolean{try{return indexResetDue()!==null;}catch{return false;}}
   private child: ChildProcess | null=null;
+  /** Every helper process forked and not yet seen to exit, also one a stop() let go after a kill that was not seen to land (this.child no longer names it). */
+  private unjoined=new Set<ChildProcess>();
   private work: MemoryWork | null=null;
   private owner=randomUUID();
   private timer: ReturnType<typeof setTimeout> | null=null;
@@ -505,6 +526,8 @@ export class MemoryWorkerController {
   /** True from a planned idle exit until the next helper starts. */
   private idleExited=false;
   private stopping=false;
+  /** Set once by haltHelper (the shutdown close or a restore's closeForSwap) and never cleared: no start() brings the helper back while the handover waits for it or after. */
+  private halted=false;
   private indexing=false;
   private indexDeadline=0;
   private indexRequestId:string|null=null;
@@ -512,18 +535,19 @@ export class MemoryWorkerController {
   /** Checkpoint requests the index reader sent to the helper and has not seen answered. */
   private checkpoints=new Map<string,(ok:boolean)=>void>();
   private indexSent=new Map<string,string>();
+  /** 1.0.22 revokehealth item 8: failed batches each record ("id\u0000version") was in, since its last acknowledged batch. */
+  private indexFailures=new Map<string,number>();
+  /** q1026-kill-helperskips: records held back after INDEX_RECORD_SKIP_AFTER failed batches ("id\u0000version" -> Date.now() they are tried again).
+   * In memory only: nothing durable passes a record over, so a restart, or the hold running out, sends it again. */
+  private indexHeld=new Map<string,number>();
+  /** 1.0.22 revokehealth item 4: notebook ticks left to wait after a refused sync, and the current wait. */
+  private notebookSkip=0;
+  private notebookBackoff=0;
   /** Records the batch in flight sent as rollovers: their deleted acknowledgement never clears an owner forget's receipt. */
   private indexRolled=new Set<string>();
   /** The index owes a deletion scrub (index.ts scrubDeleted): a helper is kept running for it with nothing else to do. Read at start,
    * then told by the helper (initialised, index-result, scrub-done); the durable debt itself is the index's own marker. */
   private scrubOwed=false;
-  /** The owner-deletion idle window: opened only by an owner forget batch or the marker read at start, closed at CLEAN or after
-   * OWNER_DELETE_WINDOW_MS. A retried batch does not extend it; a new forget re-opens it. */
-  private ownerDeleteWindowUntil=0;
-  private ownerDeleteWindowBatch="";
-  private openOwnerDeleteWindow():void{this.ownerDeleteWindowUntil=Date.now()+OWNER_DELETE_WINDOW_MS;}
-  private closeOwnerDeleteWindow():void{this.ownerDeleteWindowUntil=0;}
-  private ownerDeleteWindowOpen():boolean{return Date.now()<this.ownerDeleteWindowUntil;}
   private queries=new Map<string,{input:MemorySearchInput;sent:boolean;resolve:(value:MemorySearchResult)=>void;reject:(error:Error)=>void;cleanup:()=>void}>();
   /** One entry per subsystem, so one clean tick of the capture loop cannot hide a failing index and the reverse. The
    * newest entry is what `error` reports. */
@@ -545,6 +569,14 @@ export class MemoryWorkerController {
   private bgRetryAt=0;
   private deferredCheckpoint:Promise<boolean>|null=null;
   private bgRetryDelay(error:BgDeferred):number{return error.reservationWait?error.retryInMs:Math.max(error.retryInMs,ioBudget.nextAdmissionMs());}
+  /** 1.0.22 revokehealth item 5: a lineage-warm or status-scan slice that threw (deferred, busy, or failed) was never scheduled again, so the
+   * warming or the figures stopped until something else woke them ("next=later" and nothing). It is tried again: when the budget admits it,
+   * after the busy pause, or a minute later for any other failure (logged once a streak by worker-log, never a hot loop). */
+  private sliceRetryMs(error:unknown):number{
+    const delay=isBgDeferred(error)?this.bgRetryMs(error):isDatabaseBusy(error)?BUSY_RETRY_MS:SLICE_FAILED_RETRY_MS;
+    logSwallowed("maintenance",error,delay);
+    return delay;
+  }
   private bgRetryMs(error:BgDeferred):number{
     const delay=this.bgRetryDelay(error);
     this.bgRetryAt=Math.max(this.bgRetryAt,performance.now()+delay);
@@ -574,6 +606,7 @@ export class MemoryWorkerController {
       // idle-relaunch: a capture the previous process held is owed capture work. While idle its release is admitted as such (inside
       // the idle allowance); under the worker source the idle rule refuses it until the owner returns.
       const source=key==="release"&&ioBudget.admissionIdle()?"memory-capture":"memory-worker";
+      // the capture family whatever lane armed the retry (a wake from a learning-lane arrival moves its timer to now in that lane)
       try{ioBudget.withSource(source,()=>{const n=run();this.bootSteps[key]=true;ran+=n;if(n)console.log(`[memory-worker] subsystem=capture ${what}=${n}`);});}
       catch(error){
         // its own delay, not bgRetryMs: an idle refusal names the roll, and pacing every claim to it would hold the owner's next
@@ -590,12 +623,46 @@ export class MemoryWorkerController {
     // a retry that ran wakes the queue; at start the start's own tail does (it wakes when a job is claimable)
     if(ran&&retry)this.wake();
   }
+  /** 1.0.22 revokehealth item 8 (HIDDEN-COST H8): the batch in flight failed (the helper's index-error, or the helper went away while it
+   * held the batch: a crash, or the kill past its deadline). Each record in it is counted; a record that has failed
+   * INDEX_RECORD_SKIP_AFTER times, the last on its own, is held back so the records behind it are indexed. q1026-kill-helperskips (M18): the
+   * hold runs out (SLICE_FAILED_RETRY_MS, doubling with each failure past the limit, at most INDEX_RECORD_HOLD_MAX_MS) and the record is sent
+   * again, alone; it is never marked skipped on its receipt. A removal (sent as deleted: a forget, a rollover) is never held. */
+  private indexBatchFailed(){
+    const sent=[...this.indexSent];this.indexSent=new Map();
+    if(this.indexFailures.size>4*INDEX_BATCH_RECORDS)this.indexFailures.clear();
+    if(this.indexHeld.size>4*INDEX_BATCH_RECORDS)this.indexHeld.clear();
+    for(const [key] of sent)this.indexFailures.set(key,(this.indexFailures.get(key)??0)+1);
+    if(sent.length!==1)return;
+    const [key,state]=sent[0]!,failures=this.indexFailures.get(key)??0;
+    if(state==="deleted"||failures<INDEX_RECORD_SKIP_AFTER)return;
+    this.indexHeld.set(key,Date.now()+Math.min(INDEX_RECORD_HOLD_MAX_MS,SLICE_FAILED_RETRY_MS*2**Math.min(failures-INDEX_RECORD_SKIP_AFTER,6)));
+    logSwallowed("index","MEMORY_INDEX_RECORD_HELD");
+  }
+  /** A held record whose hold has not run out (one whose hold ran out is forgotten here, so it is sent again). A removal is never held: a
+   * forget, revoke or restore flips the same version's receipt to delete-pending (memory-revocation.ts), and that removal goes at once. */
+  private indexHeldNow(row:Record<string,unknown>):boolean{
+    if(row.state==="deleted"||row.lexicalStatus==="delete-pending")return false;
+    const key=`${String(row.id)}\u0000${Number(row.version)}`,until=this.indexHeld.get(key);
+    if(until===undefined)return false;
+    if(until>Date.now())return true;
+    this.indexHeld.delete(key);return false;
+  }
+  /** The next pending records to index, at most `limit`, without the held ones (read past them, so held records never fill the page). */
+  private pendingIndexRecords(limit:number,deletionsOnly:boolean){
+    if(!this.indexHeld.size)return pendingProjectionRecords(database(),limit,deletionsOnly);
+    return pendingProjectionRecords(database(),limit+this.indexHeld.size,deletionsOnly).filter(row=>!this.indexHeldNow(row)).slice(0,limit);
+  }
+  /** When the earliest live hold runs out (null with none): the tick comes back then to send that record again. A hold that has run out
+   * is forgotten here, so one whose record is no longer pending (written again, forgotten, indexed) never keeps the tick spinning. */
+  private indexHeldWakeMs():number|null{
+    let at=Infinity;const now=Date.now();
+    for(const [key,until] of this.indexHeld){if(until<=now)this.indexHeld.delete(key);else at=Math.min(at,until);}
+    return at===Infinity?null:Math.max(1,at-now);
+  }
   private swallowed(log:WorkerSubsystem,subsystem:string,code:string,error:unknown){
     if(this.stopping)return;
     if(isBgDeferred(error)){
-      // bgstarve: the gate refused this pass a write: its family has a real pending job from here (the dispatcher's ticket source)
-      const family=RELIEF_FAMILY_OF[subsystem];
-      if(family)this.reliefOwe(family);
       const delay=this.bgRetryMs(error);logSwallowed(log,error,delay);this.schedule(delay);return;
     }
     if(isDatabaseBusy(error)){logSwallowed(log,error,BUSY_RETRY_MS);return;}
@@ -604,182 +671,56 @@ export class MemoryWorkerController {
   // A turn from its acceptance until the engine has its prompt holds the worker's main-thread steps back
   // (PROPOSAL-v2 10.1 item 7; index.ts and turn-hold.ts), for at most TURN_HOLD_MAX_MS.
   private turnHolds=0;
-  private offReliefHold:(()=>void)|null=null;
   private turnHoldSince=0;
   /** The helper failInit killed: its exit is already counted as the failed start. */
   private failedStart:ChildProcess|null=null;
   /** Held from the turn's acceptance until the engine has the prompt; call the returned function then (or when the turn is gone). */
-  // ---- bgstarve: RELIEF DOOR = ONE DISPATCHER (MAIN ruling 2026-11-25T00:06:14Z). Owners: lane q1022-bgstarve owns this dispatcher
-  // and its witnesses; io-budget.ts (ledger: scperf-p1) owns the minute's grant and its bytes; MAIN owns the ruling.
-  // A family gets a relief TICKET only when it has a real pending job that has waited BG_MAX_DEFERRAL_MS. The tickets sit in ONE
-  // array, oldest first. At a minute's start the tick pops the OLDEST ticket and that one family holds the minute's grant (at most
-  // 4 MiB, io-budget.ts grantBgRelief; its job's slices are cut to it); unfinished work goes to the BACK of the array (round-robin).
-  // Nothing is offered and nothing is kept for anybody: a family with no pending job has no ticket and can refuse or hold nothing.
-  // Held while an owner's turn is live (turnHolds), resumed by its release.
-  /** Since when each family's real pending job has waited (no entry: it has none). */
-  private reliefSince=new Map<ReliefFamily,number>();
-  /** THE ticket array: one ticket a family, the oldest first. */
-  private reliefTickets:ReliefFamily[]=[];
-  /** Refusals of a pass that reached the controller (a BgDeferred it swallowed), counted a family. */
-  private reliefRefusals=new Map<ReliefFamily,number>();
-  /** A family's refusal count (reliefMark) as of its last pass that got through with nothing refused: equal to it, nothing is owed. */
-  private reliefSettled=new Map<ReliefFamily,number>();
-  /** The pass of a family now running: the refusal count and the relief bytes written when it started. */
-  private reliefStart=new Map<ReliefFamily,{mark:number;written:number}>();
-  private reliefTimer:ReturnType<typeof setTimeout>|null=null;
-  /** When the helper last asked for an index step that the gate's own rules did not admit (-Infinity: never). */
-  private reliefHelperAskAt=-Infinity;
-  /** Tests and Memory details: the ticket array, oldest first. */
-  reliefQueue():ReliefFamily[]{return [...this.reliefTickets];}
-  /** A real pending job of the family, read from where the job lives: the capture queue, the index's pending records, and for the
-   * passes (learning, reflection, maintenance, notebook) a write the gate refused them that no later pass has got through. */
-  private reliefPending(family:ReliefFamily):boolean{
-    // (a claimed capture whose publication the gate refused is still a pending job: it is in flight, not claimable)
-    if(family==="capture")return this.work!==null||(["capture","active"].includes(memoryState().mode)&&hasClaimableMemoryJob());
-    // (the index: records waiting for a batch, or a step the helper itself asked for within RELIEF_HELPER_ASK_MS that the gate's own
-    // rules did not admit: a helper that stopped asking has no job)
-    if(family==="index")return this.indexing||Date.now()-this.reliefHelperAskAt<RELIEF_HELPER_ASK_MS||(["capture","active"].includes(memoryState().mode)&&this.pendingProjection());
-    // (a pass: the gate refused a write of the family that no later pass got through, and the pass may run at all)
-    if(family==="reflection"&&!(this.options.onContinuity&&(this.options.continuityEligible?.()??true)&&["capture","active"].includes(memoryState().mode)))return false;
-    if(family==="learning"&&!(this.options.onIdleConsolidation&&["capture","active"].includes(memoryState().mode)))return false;
-    return this.reliefOwed(family);
-  }
-  /** Every write reservation of the family the gate refused (io-budget.ts bgLaneRefusals: a real write, never a question about room,
-   * and counted whoever catches the refusal) plus the refusals that reached the controller. */
-  private reliefMark(family:ReliefFamily):number{return ioBudget.bgLaneRefusals(family)+(this.reliefRefusals.get(family)??0);}
-  private reliefOwed(family:ReliefFamily):boolean{return this.reliefMark(family)!==(this.reliefSettled.get(family)??0);}
-  /** Runs a pass of the family under its name at the gate, and notes where it started (reliefDone). */
-  private reliefLane<T>(family:ReliefFamily,run:()=>T):T{
-    this.reliefStart.set(family,{mark:this.reliefMark(family),written:ioBudget.bgReliefStats.written});
-    return ioBudget.withBgReliefLane(family,run);
-  }
-  /** A pass of the family returned without throwing. Refused a write meanwhile (caught inside the pass): still owed. It wrote on
-   * relief: it may have more, the ticket stays (at the back). Else nothing is owed: its ticket goes, and a grant it held without
-   * taking a byte of it is handed back and dispatched to the next ticket in the same minute (no job, no minute). */
-  private reliefDone(family:ReliefFamily){
-    const start=this.reliefStart.get(family);this.reliefStart.delete(family);
-    if(!start)return;
-    if(this.reliefMark(family)!==start.mark){if(!this.reliefSince.has(family))this.reliefSince.set(family,Date.now());this.armReliefTimer();return;}
-    if(ioBudget.bgReliefStats.written!==start.written)return;
-    this.reliefSettled.set(family,start.mark);
-    if(ioBudget.returnBgRelief(family)){this.reliefDropTicket(family);this.reliefSince.delete(family);this.reliefDispatch();}
-  }
-  /** The gates the family's pass has outside relief hold here too: a family whose gate is closed is passed over without spending
-   * the minute and keeps its ticket (capture and the index: the tick applies its own gates below). */
-  private reliefOpen(family:ReliefFamily):boolean{
-    if(family==="capture"||family==="index")return true;
-    if(writersHeldForIndexBuild())return false;
-    if(family==="maintenance")return ownerFirst.admit("memory-maintenance").admitted;
-    if(family==="reflection")return !this.upgradeYield()&&ownerFirst.admit("memory-continuity").admitted;
-    if(family==="learning")return !this.upgradeYield()&&ownerFirst.admit("memory-idle").admitted;
-    return ownerFirst.admit("owner-notebook").admitted;
-  }
-  /** `family` holds this minute's grant and some of it is left (the gate's answer; nothing is kept here). */
-  private reliefHolds(family:ReliefFamily):boolean{return ioBudget.withBgReliefLane(family,()=>ioBudget.bgReliefGrantRoom())>0;}
-  /** The gate refused a pass of the family a write: a real pending job from here (the dispatcher's ticket source for the passes). */
-  private reliefOwe(family:ReliefFamily){
-    this.reliefRefusals.set(family,(this.reliefRefusals.get(family)??0)+1);this.reliefStart.delete(family);
-    if(!this.reliefSince.has(family))this.reliefSince.set(family,Date.now());this.armReliefTimer();
-  }
-  private reliefDropTicket(family:ReliefFamily){const at=this.reliefTickets.indexOf(family);if(at>=0)this.reliefTickets.splice(at,1);}
-  private armReliefTimer(){
-    if(this.reliefTimer||this.stopping||!this.started||!this.reliefSince.size)return;
-    this.reliefTimer=setTimeout(()=>{this.reliefTimer=null;if(this.ticking)return;ioBudget.withSource("memory-worker",()=>this.tick());},Math.max(1,ioBudget.nextAdmissionMs())+RELIEF_MINUTE_START_MS);
-    this.reliefTimer.unref();
-  }
-  /** THE dispatcher, called from one place (the head of the tick). */
-  private reliefDispatch():void{
-    if(this.stopping||!this.started)return;
-    const now=Date.now(),due:Array<{family:ReliefFamily;since:number}>=[];
-    for(const family of RELIEF_FAMILIES){
-      let pending:boolean;
-      try{pending=this.reliefPending(family);}catch{continue;}
-      // tickets only for real pending jobs: no job, no wait and no ticket
-      if(!pending){this.reliefSince.delete(family);this.reliefDropTicket(family);continue;}
-      const since=this.reliefSince.get(family),ran=ioBudget.bgLaneRanAt(family);
-      if(since===undefined){this.reliefSince.set(family,now);continue;}
-      // a job of it ran by the gate's own rules: its wait starts again there (a relief slice never restarts it)
-      if(ran>since){this.reliefSince.set(family,ran);this.reliefDropTicket(family);continue;}
-      if(now-since>=BG_MAX_DEFERRAL_MS&&!this.reliefTickets.includes(family))due.push({family,since});
-    }
-    // enqueue time order: the longest waiter of this look first
-    for(const ticket of due.sort((a,b)=>a.since-b.since))this.reliefTickets.push(ticket.family);
-    this.armReliefTimer();
-    // held while an owner's turn is live (the gate's hold reads the live turn count, start(): not the worker's 3 s timer); its release wakes the tick
-    if(!this.reliefTickets.length||!ioBudget.bgReliefFree())return;
-    // the OLDEST ticket whose family may run now
-    const oldest=this.reliefTickets.findIndex(ticket=>this.reliefOpen(ticket));
-    if(oldest<0)return;
-    const family=this.reliefTickets.splice(oldest,1)[0]!;
-    if(!ioBudget.grantBgRelief(family,now-(this.reliefSince.get(family)??now))){this.reliefTickets.splice(oldest,0,family);return;}
-    // strict round-robin: its unfinished work is at the BACK from here (the ticket is dropped at the next look if no job is left)
-    this.reliefTickets.push(family);
-    this.reliefRun(family);
-  }
-  /** The popped ticket's one job: capture and the index are the tick's own steps (it goes on to them below, no pause left from the
-   * gate's last refusal); the passes are started here, under the family the gate was told. */
-  private reliefRun(family:ReliefFamily):void{
-    // A step of theirs the gate refused earlier (a publication, an index batch's receipts) waits on a timer for the minute's start:
-    // it is run now, under the grant, in the context it was deferred in.
-    if(family==="capture"||family==="index"){this.bgRetryAt=0;for(const step of [...this.laterSteps])step();return;}
-    const signal=this.consolidationAbort.signal;
-    if(family==="maintenance"){
-      try{ioBudget.withSource("memory-idle",()=>ioBudget.withBgReliefLane("maintenance",()=>flushMemoryCounters()));}catch(error){if(isBgDeferred(error))this.reliefOwe("maintenance");logSwallowed("maintenance",error);}
-      if(this.maintenanceTask)return;
-      this.maintenanceTask=Promise.resolve().then(()=>ioBudget.withSource("memory-idle",()=>this.reliefLane("maintenance",()=>this.options.onMaintenance?.(false,signal))))
-        .then(()=>{this.reliefDone("maintenance");this.clearError("maintenance");}).catch(error=>this.swallowed("capture","maintenance","MEMORY_MAINTENANCE_FAILED",error))
-        .finally(()=>{this.maintenanceTask=null;});
-    }else if(family==="reflection"){
-      if(this.continuityTask)return;
-      this.continuityTask=Promise.resolve().then(()=>{if(!this.stopping)return ioBudget.withSource("memory-continuity",()=>this.reliefLane("reflection",()=>this.options.onContinuity?.(signal)));})
-        .then(()=>{this.reliefDone("reflection");this.clearError("continuity");}).catch(error=>this.swallowed("reflection","continuity","MEMORY_CONTINUITY_FAILED",error))
-        .finally(()=>{this.continuityTask=null;});
-    }else if(family==="learning"){
-      if(this.idleTask)return;
-      const task=Promise.resolve().then(()=>{if(!this.stopping)return ioBudget.withSource("memory-idle",()=>this.reliefLane("learning",()=>this.options.onIdleConsolidation?.(signal)));})
-        .then(()=>{this.reliefDone("learning");this.clearError("consolidation");}).catch(error=>this.swallowed("learning","consolidation","MEMORY_CONSOLIDATION_FAILED",error))
-        .finally(()=>{if(this.idleTask===task)this.idleTask=null;});
-      this.idleTask=task;
-    }else{
-      try{ioBudget.withSource("owner-notebook",()=>this.reliefLane("notebook",()=>this.options.onNotebookSync?.()));this.reliefDone("notebook");this.clearError("notebook");}
-      catch(error){this.swallowed("maintenance","notebook","MEMORY_NOTEBOOK_SYNC_FAILED",error);}
-    }
-  }
   holdForTurn():()=>void{
     if(this.turnHolds++===0)this.turnHoldSince=performance.now();
     this.warmAfterIdleExit();
     let released=false;
     return ()=>{if(released)return;released=true;if(--this.turnHolds<=0){this.turnHolds=0;this.wake();}};
   }
-  /** True from the moment a WebAssembly helper reports its model loaded and warmed (one small inference run) until that helper ends.
-   * Before it, a search is answered from words alone once its cutoff passes. Always false for a native helper, which has no such step. */
+  /** True from the moment the helper reports its model loaded and warmed (one small inference run) until that helper ends.
+   * Before it, a search is answered from words alone once its cutoff passes. Native helpers warm too (q1024-memspeed). */
   private modelReady=false;
-  /** The helper running now is on WebAssembly (it said so when it initialised). */
-  private wasmHelper=false;
   /** The warm-up request has been sent to this helper, or is owed to the next one when it initialises. */
   private warmSent=false;
   private warmOwed=false;
   get modelWarm():boolean{return this.modelReady;}
-  /** Asks a WebAssembly helper to load its model and warm it, in the background: nothing waits for the answer ("model-ready"). */
+  /** Asks the helper to load its model and warm it, in the background: nothing waits for the answer ("model-ready"). */
   private requestWarm(child:ChildProcess){
-    if(this.warmSent||this.modelReady||!this.wasmHelper||child.connected===false)return;
+    if(this.warmSent||this.modelReady||child.connected===false)return;
     this.warmSent=true;
     try{child.send({type:"warm"});}catch{this.warmSent=false;}
   }
   /** The owner is about to use the bot (the window took focus, the first key of a draft) or a turn is starting: have the helper's model
    * loaded and warm before recall asks. With memory active, a helper that is not running is started first; a live WebAssembly
    * helper whose model is not loaded yet is asked to load it. A warm failing is never the owner's problem: it logs, waits, and shows nothing. */
-  warmForIntent(){
+  warmForIntent(){this.ownerWaitUntil=Date.now()+OWNER_WAIT_MS;this.warm();}
+  /** q1024-memsearch-fable (MAIN-RULING memint-5 H2): paused means paused. A warm (a turn starting, the window taking focus, the boot
+   * timer) may start a helper only with memory active; one that left on its planned idle exit also comes back while memory still
+   * captures. Never while memory is paused or off, and not while the mode cannot be read (a locked database means no warm this time:
+   * never a failed turn, and no back-off, which would refuse the next search). */
+  private warmStartAllowed():boolean{
+    try{const mode=memoryState().mode;return mode==="active"||(this.idleExited&&mode==="capture");}
+    catch(error){logSwallowed("recall",error,BUSY_RETRY_MS);return false;}
+  }
+  /** A search left waiting by a helper that went away on its planned exit starts the next helper, but never while memory is paused or
+   * off (the search routes admit a search only with memory on, but the owner can pause between that check and the helper's exit). */
+  private searchStartAllowed():boolean{
+    try{const mode=memoryState().mode;return mode==="active"||mode==="capture";}
+    catch(error){logSwallowed("recall",error,BUSY_RETRY_MS);return false;}
+  }
+  /** The warm itself. The boot timer calls it with no owner present: that start and its open stay background work. */
+  private warm(){
     if(this.stopping||!this.started)return;
-    if(this.child){if(this.ready)this.requestWarm(this.child);else if(this.wasmHelper||this.idleExited)this.warmOwed=true;return;}
+    if(this.child){if(this.ready)this.requestWarm(this.child);else{this.ownerNudge();this.warmOwed=true;}return;}
     // No helper at all counts too: one that never started (no job was owed at boot) is forked by the first search, and that cold
     // start outlasts the query deadline, so the first turn after a restart goes out with no recall (ALL.eld250 real legs).
     const now=Date.now(),failures=this.initFailures;
     if(now<this.respawnAt||(!this.idleExited&&now<this.nextWarmAt))return;
-    // A helper that left on its planned idle exit comes back as it always has. One that never ran starts only with memory active.
-    // This also runs at every turn's start, so a locked database means no warm this time: never a failed turn, and no back-off, which would refuse the next search.
-    try{if(!this.idleExited&&memoryState().mode!=="active")return;}
-    catch(error){logSwallowed("recall",error,BUSY_RETRY_MS);return;}
+    if(!this.warmStartAllowed())return;
     try{
       this.nextWarmAt=now+MEMORY_IDLE_SWEEP_MS;
       this.warmOwed=true;
@@ -795,6 +736,15 @@ export class MemoryWorkerController {
   /** Sources whose capture was published while a turn held the worker: their derived work (extraction, consolidation) starts once the hold ends,
    * so the main thread does not begin it in the turn's setup window. The capture and its checkpoint are not delayed. */
   private heldCompletions=new Set<string>();
+  /** q1025-idledrain (MAIN-RULING :18718 (2)): a held source the pacing gate refused is run again at the refusal's own time (the minute,
+   * or its short step for a lock miss) and only while the minute has background room for it. On 24ddcc9c43 every tick ran the held
+   * sources again (the refused run's end is an arrival, and the worker's own refusal time, bgRetryAt, is cleared by a capture or index
+   * relief grant): on the owner's store, whose minute an owed capture had spent, the reveal capture read the learning fence
+   * (reveal-capture.ts:314, 64 ms on that store) and was refused its write about 4 times a second, idle, for as long as the app ran. */
+  private heldRetryAt=0;
+  private heldRetryDue():boolean{return performance.now()>=this.heldRetryAt&&!(ioBudget.backgroundRoom()<=0);}
+  /** The tick's timer for them: that time, and the next minute while this one has no room. */
+  private heldRetryMs():number{return Math.max(CHECKPOINT_CHECK_RETRY_MS,this.heldRetryAt-performance.now(),ioBudget.backgroundRoom()<=0?ioBudget.nextAdmissionMs():0);}
   private flushHeldCompletions(){
     let count=0;
     for(const id of this.heldCompletions){this.completedSource(id);this.heldCompletions.delete(id);if(++count===2)break;}
@@ -833,6 +783,20 @@ export class MemoryWorkerController {
   /** The one pacing deadline (performance.now() ms, monotonic: a wall-clock change cannot move it): no cycle of new work starts before it, whichever
    * entry point asks (a wake on arrival, a scheduled sweep, a worker message). Timeouts do not wait for it. */
   private nextEligibleWorkAt=0;
+  /** The pacing deadline the cycles themselves earned (holdFor, holdTotal): nextEligibleWorkAt without the background pause. */
+  private paceAt=0;
+  private captureTimerAt=-Infinity;
+  /** suitefix-c (io-budget.ts CAPTURE_FOREGROUND_SLICE_BYTES: capture runs at foreground priority; first seen after f864b13905, where a
+   *  reply's capture stayed pending for the rest of the minute): the background pause (bgRetryAt) is set when the gate refuses some OTHER
+   *  background step (a checkpoint refresh, maintenance, an index step). It never parks a capture that is due and has its own room: its
+   *  claim tick runs at the cycles' own pacing (paceAt). The timer for it is armed by schedule() alone, at most one per
+   *  CAPTURE_THROUGH_GAP_MS whatever path asks (a held turn, an owner hold, a claim another gate refuses), so it is never a tick storm
+   *  on a turn's start. That tick claims the capture and starts nothing else; an index reset that waits keeps the pause. */
+  private capturePauseOpen():boolean{
+    if(performance.now()>=this.bgRetryAt||this.work||this.resetPending)return false;
+    try{return ["capture","active"].includes(memoryState().mode)&&hasClaimableCaptureJob()&&this.claimCapture(()=>ioBudget.backgroundRoom())>0;}
+    catch{return false;}
+  }
   private workCyclesSinceMaintenance=0;
   private options:{onNotebookSync?:()=>unknown;onMaintenance?:(startup:boolean,signal?:AbortSignal)=>Promise<unknown>;continuityEligible?:()=>boolean;onContinuity?:(signal:AbortSignal)=>Promise<unknown>;modelDirectory?:string;wasmIdleExitMs?:number;manifest?:ModelManifest;onCompletedSource?:(jobId:string,signal:AbortSignal)=>Promise<unknown>;onIdleConsolidation?:(signal:AbortSignal)=>Promise<unknown>;onLineageWarm?:(yieldNow:()=>boolean)=>boolean;upgradeRunning?:()=>boolean;startHoldMs?:number};
   constructor(options:{onNotebookSync?:()=>unknown;onMaintenance?:(startup:boolean,signal?:AbortSignal)=>Promise<unknown>;continuityEligible?:()=>boolean;onContinuity?:(signal:AbortSignal)=>Promise<unknown>;modelDirectory?:string;wasmIdleExitMs?:number;manifest?:ModelManifest;onCompletedSource?:(jobId:string,signal:AbortSignal)=>Promise<unknown>;onIdleConsolidation?:(signal:AbortSignal)=>Promise<unknown>;onLineageWarm?:(yieldNow:()=>boolean)=>boolean;upgradeRunning?:()=>boolean;startHoldMs?:number}={}){this.options=options;}
@@ -876,16 +840,23 @@ export class MemoryWorkerController {
     this.admissionWaiters.add(waiter);
   }
 
-  /** Notify the same derived-work hook after either capture publication path. */
-  completedSource(jobId:string){
+  /** Notify the same derived-work hook after either capture publication path. `owner`: the owner's own save made it due (a raised
+   * limit, index.ts memory configure), so it runs as that request under no background source, like an owner batch's receipts, and
+   * the records it learned are indexed as the owner's saves (indexOwnerSave), not left to the paced background batches. */
+  completedSource(jobId:string,owner=false){
     if(this.stopping||!this.options.onCompletedSource)return;
     const signal=this.consolidationAbort.signal;
     // Extraction is an engine call: it waits for the owner's turn, typing and an overloaded computer (owner-first.ts), never past the bound.
-    const run=()=>ioBudget.withSource("memory-worker",()=>this.options.onCompletedSource!(jobId,signal));
+    const run=()=>owner?ioBudget.withoutSource(()=>this.options.onCompletedSource!(jobId,signal)).then(result=>{this.indexLearned(result);return result;})
+      :ioBudget.withSource("memory-worker",()=>this.options.onCompletedSource!(jobId,signal));
     const finish=(set:Set<Promise<void>>,task:Promise<void>)=>{set.delete(task);this.wake();};
+    // A run the pacing gate refused may have written nothing (not even its intent), so no poll would ever find the source again: it
+    // is held for the next tick like a completion published under a turn hold.
+    // q1025-idledrain (MAIN-RULING :18718 (2)): the refusal names its time and the held sources wait for it (heldRetryAt).
+    const failed=(error:unknown)=>{if(isBgDeferred(error)&&!this.stopping){this.heldCompletions.add(jobId);this.heldRetryAt=Math.max(this.heldRetryAt,performance.now()+this.bgRetryDelay(error));}this.swallowed("learning","consolidation","MEMORY_CONSOLIDATION_FAILED",error);};
     if(ownerFirst.admit("memory-extract").admitted){
       const task:Promise<void>=new Promise<void>(resolve=>resolve(run().then(result=>{this.inferenceDeferred(jobId,signal,result);})))
-        .then(()=>{this.clearError("consolidation");}).catch(error=>this.swallowed("learning","consolidation","MEMORY_CONSOLIDATION_FAILED",error))
+        .then(()=>{this.clearError("consolidation");}).catch(failed)
         .finally(()=>finish(this.consolidationTasks,task));
       this.consolidationTasks.add(task);
       return;
@@ -894,7 +865,7 @@ export class MemoryWorkerController {
     const waiter:Promise<void>=ownerFirst.wait("memory-extract",signal).then(()=>{
       if(this.stopping)return;
       const task:Promise<void>=Promise.resolve().then(run)
-        .then(result=>{this.inferenceDeferred(jobId,signal,result);this.clearError("consolidation");}).catch(error=>this.swallowed("learning","consolidation","MEMORY_CONSOLIDATION_FAILED",error))
+        .then(result=>{this.inferenceDeferred(jobId,signal,result);this.clearError("consolidation");}).catch(failed)
         .finally(()=>finish(this.consolidationTasks,task));
       this.consolidationTasks.add(task);
     }).catch(error=>this.swallowed("learning","consolidation","MEMORY_CONSOLIDATION_FAILED",error))
@@ -915,21 +886,21 @@ export class MemoryWorkerController {
     // A turn on its way to the engine comes first: the sweep comes back once it has gone out.
     if(this.turnHeld()){setTimeout(()=>this.independentWork(startup),100).unref();return;}
     // Retrieval counters reach the database here, once a minute, never on the recall path.
-    try{ioBudget.withSource("memory-idle",()=>ioBudget.withBgReliefLane("maintenance",()=>flushMemoryCounters()));}catch(error){if(isBgDeferred(error))this.reliefOwe("maintenance");logSwallowed("maintenance",error);}
+    try{ioBudget.withSource("memory-idle",()=>flushMemoryCounters());}catch(error){logSwallowed("maintenance",error);}
     // a refused or not yet due flush keeps its counts: with no riders' interval it is the cause of one more sweep, at the next allowed flush
     if(memoryCountersPending())this.sweepSoon(Math.max(1_000,memoryCounterFlushDelay()));
-    // the figures are measured when Memory details asks for them (memv2 E6) and once at start-up, never because of a write alone
-    if(startup||this.statusDirty){this.statusDirty=false;this.scanAsked||=!startup;this.scheduleStatusScan(startup?5_000:0);}
+    // the figures are measured when Memory details asks for them (memv2 E6), never because of a write alone or a start (q1024-bootload)
+    if(this.statusDirty){this.statusDirty=false;this.scanAsked=true;this.scheduleStatusScan(0);}
     // Maintenance and continuity (PIP reflection) yield to the owner (owner-first.ts); a deferred pass comes back with the next sweep.
-    if(this.options.onMaintenance&&!this.maintenanceTask&&(startup||(!ioBudget.shouldDefer("memory-idle")&&ownerFirst.admit("memory-maintenance").admitted))){
-      this.maintenanceTask=Promise.resolve().then(()=>ioBudget.withSource("memory-idle",()=>this.reliefLane("maintenance",()=>this.options.onMaintenance!(startup,this.consolidationAbort.signal))))
-        .then(()=>{this.reliefDone("maintenance");this.clearError("maintenance");}).catch(error=>this.swallowed("capture","maintenance","MEMORY_MAINTENANCE_FAILED",error))
+    if(this.options.onMaintenance&&!this.maintenanceTask&&(startup||ownerFirst.admit("memory-maintenance").admitted)){
+      this.maintenanceTask=Promise.resolve().then(()=>ioBudget.withSource("memory-idle",()=>this.options.onMaintenance!(startup,this.consolidationAbort.signal)))
+        .then(()=>{this.clearError("maintenance");}).catch(error=>this.swallowed("capture","maintenance","MEMORY_MAINTENANCE_FAILED",error))
         .finally(()=>{this.maintenanceTask=null;});
     }
-    if(this.options.onContinuity&&!this.continuityTask&&(this.options.continuityEligible?.()??true)&&["capture","active"].includes(memoryState().mode)&&(!(ioBudget.backgroundRoom()<=0)||!this.reliefOwed("reflection"))&&!this.upgradeYield()&&ownerFirst.admit("memory-continuity").admitted){
+    if(this.options.onContinuity&&!this.continuityTask&&(this.options.continuityEligible?.()??true)&&["capture","active"].includes(memoryState().mode)&&!this.upgradeYield()&&ownerFirst.admit("memory-continuity").admitted){
       // under its own source: every statement of the pass (the sliced pending check included) is named on a slow line and a stall
-      this.continuityTask=Promise.resolve().then(()=>{if(!this.stopping)return ioBudget.withSource("memory-continuity",()=>this.reliefLane("reflection",()=>this.options.onContinuity!(this.consolidationAbort.signal)));})
-        .then(()=>{this.reliefDone("reflection");this.clearError("continuity");}).catch(error=>this.swallowed("reflection","continuity","MEMORY_CONTINUITY_FAILED",error))
+      this.continuityTask=Promise.resolve().then(()=>{if(!this.stopping)return ioBudget.withSource("memory-continuity",()=>this.options.onContinuity!(this.consolidationAbort.signal));})
+        .then(()=>{this.clearError("continuity");}).catch(error=>this.swallowed("reflection","continuity","MEMORY_CONTINUITY_FAILED",error))
         .finally(()=>{this.continuityTask=null;});
     }
   }
@@ -940,13 +911,22 @@ export class MemoryWorkerController {
   private syncNotebooks() {
     if(this.stopping||!this.options.onNotebookSync)return;
     if(writersHeldForIndexBuild()){this.deferForHold(this.resumeNotebook);return;}
-    if(this.turnHeld()||!ownerFirst.admit("owner-notebook").admitted||ioBudget.shouldDefer("owner-notebook"))return;
-    try { ioBudget.withSource("owner-notebook",()=>this.reliefLane("notebook",()=>this.options.onNotebookSync!())); this.reliefDone("notebook"); this.clearError("notebook"); }
-    catch(error){this.swallowed("maintenance","notebook","MEMORY_NOTEBOOK_SYNC_FAILED",error);}
+    if(this.turnHeld()||!ownerFirst.admit("owner-notebook").admitted)return;
+    // 1.0.22 revokehealth item 4 (HIDDEN-COST 9): a sync the gate refused read and hashed its files for nothing; the 10 s timer waits out
+    // 1, 2, 4 ... at most 12 ticks before it reads them again (the relief dispatcher still runs the owed sync on its grant, within minutes)
+    if(this.notebookSkip>0){this.notebookSkip--;return;}
+    try { ioBudget.withSource("owner-notebook",()=>this.options.onNotebookSync!()); this.notebookDone(); }
+    catch(error){this.notebookFailed(error);}
+  }
+  /** A notebook sync got through: its backoff and its log line's count start again from the next refusal. */
+  private notebookDone(){this.clearError("notebook");this.notebookSkip=0;this.notebookBackoff=0;forgetSwallowed("notebook");}
+  private notebookFailed(error:unknown){
+    if(isBgDeferred(error)){this.notebookBackoff=Math.min(NOTEBOOK_BACKOFF_MAX_TICKS,Math.max(1,this.notebookBackoff*2));this.notebookSkip=this.notebookBackoff;}
+    this.swallowed("notebook","notebook","MEMORY_NOTEBOOK_SYNC_FAILED",error);
   }
 
   start() {
-    if(this.started) return;
+    if(this.started||this.halted) return;
     this.started=true;
     this.stopping=false;
     registerJobsWakeProbe();
@@ -954,7 +934,6 @@ export class MemoryWorkerController {
     this.quarantineSweepAt=0;this.sweepIndexQuarantines();
     // unknown (the index could not be read just now) is owed: the helper reads the marker itself and says (memdel r2 High #3)
     this.scrubOwed=indexScrubOwed()!==false;
-    if(this.scrubOwed)this.openOwnerDeleteWindow();
     if(this.consolidationAbort.signal.aborted)this.consolidationAbort=new AbortController();
     this.bootSteps={redrive:false,release:false};this.bootRecovery(false);
     // Debt found at start lost its capture's in-process retry with the previous run: it keeps capture admission for the bounded wait.
@@ -966,7 +945,6 @@ export class MemoryWorkerController {
     // MAIN ruling 2026-11-24 (bgstarve): no relief slice starts while an owner's turn is held (a pass already running included).
     // Review of 9622ad0770: for as long as the turn is HELD (until its release, holdForTurn), not for TURN_HOLD_MAX_MS: the worker's
     // own steps resume on that timer (turnHeld), relief does not resume before the owner's turn releases.
-    this.offReliefHold?.();this.offReliefHold=ioBudget.holdBgReliefWhile(()=>this.turnHolds>0);
     this.independentWork(true);
     // The 30 s sweep is kept only for lane K's riders (time-driven passes). Without one, the sweep runs on a cause (memv2 E6): a count
     // arms the counter flush (at most once a minute), an ask from Memory details the status figures (a write alone re-measures nothing).
@@ -983,10 +961,11 @@ export class MemoryWorkerController {
     }
 
     // Recall finds a helper ready on the first turn after a restart; a few seconds' wait lets the app's own startup work finish first.
-    this.bootWarmTimer=setTimeout(()=>{this.bootWarmTimer=null;try{this.warmForIntent();}catch(error){logSwallowed("recall",error);}},MEMORY_BOOT_WARM_MS);
+    this.bootWarmTimer=setTimeout(()=>{this.bootWarmTimer=null;try{this.warm();}catch(error){logSwallowed("recall",error);}},MEMORY_BOOT_WARM_MS);
     this.bootWarmTimer.unref?.();
     ioBudget.setOnMemoryWork(notifyMemoryWork);
     this.unsubscribe=onMemoryWork(()=>this.wake());
+    this.offOwnerSave=onOwnerSave((id,version)=>this.indexOwnerSave(id,version));
     try {
       if(checkpointDebtCount(database())||hasClaimableMemoryJob()||this.pendingProjection()||this.scrubOwed||this.resetDueNow())this.wake();
       // nothing owed: a timer only for a row already due later (a retry_at, a lease_until); none at all for an empty queue (memv2 E6)
@@ -1011,13 +990,23 @@ export class MemoryWorkerController {
     // it is due at the one-second consolidation deadline (at once if that has passed), never left for the idle sweep.
     if(this.consolidationTasks.size||this.idleTask)this.consolidationWake=true;
     else if(this.options.onIdleConsolidation)this.consolidationDue=true;
-    this.schedule(Math.max(0,this.nextEligibleWorkAt-performance.now()));
+    // q1025-forgetkill (MAIN-RULING :16617 (2)): an owner deletion's owed index removals are owner work: a background refusal's minute
+    // (bgRetryAt) or the pace never holds the tick back from them (after an idle restart they waited two minute rolls)
+    const owner=this.ownerDeletionNow();
+    this.schedule(owner?0:Math.max(0,this.nextEligibleWorkAt-performance.now()),owner);
   }
-  private schedule(delay:number) {
+  /** An owner deletion's index removals are owed and no batch is out (the tick sends them; while one is out its answer wakes it). */
+  private ownerDeletionNow():boolean{return !this.indexing&&this.ownerDeletionOwed();}
+  private schedule(delay:number,owner=false) {
     if(!this.started||this.stopping||!Number.isFinite(delay))return;
-    delay=Math.max(delay,this.bgRetryAt-performance.now());
-    const at=performance.now()+delay;
+    // (a due capture is not parked behind the background pause: capturePauseOpen; its timers are at least CAPTURE_THROUGH_GAP_MS apart)
+    // one clock read: a second one made a capture due now a few microseconds negative (TimeoutNegativeWarning, q1025-logsweep)
+    const captureOpen=!owner&&this.capturePauseOpen(),now=performance.now();
+    const captureAt=captureOpen?Math.max(now,this.paceAt,this.captureTimerAt+CAPTURE_THROUGH_GAP_MS):null;
+    delay=captureAt===null?Math.max(delay,owner?0:this.bgRetryAt-now):captureAt-now;
+    const at=now+delay;
     if(this.timer&&this.scheduledAt<=at)return;
+    if(captureAt!==null)this.captureTimerAt=at;
     if(this.timer)clearTimeout(this.timer);
     this.scheduledAt=at;
     this.timer=setTimeout(()=>{
@@ -1029,6 +1018,7 @@ export class MemoryWorkerController {
     this.timer.unref();
   }
   private pendingProjection() {
+    if(this.indexHeld.size)return this.pendingIndexRecords(1,false).length>0;
     return hasPendingProjection(database());
   }
   private checkpointCursor=0n;
@@ -1055,8 +1045,8 @@ export class MemoryWorkerController {
     },CHECKPOINT_CHECK_RETRY_MS);
     this.captureOwedTimer.unref?.();
   }
-  /** Up to two capture-owed checkpoints per pass, under capture admission. An evidence-checking result or a refusal keeps the entry
-   * until its deadline; every other outcome (published, disposed, the marker gone or invalid) ends it. */
+  /** Up to two capture-owed checkpoints per pass, under capture admission. A refusal or a chunk of a larger debt keeps the entry
+   * until its deadline; every other outcome (published, disposed, the marker gone or invalid, evidence still being checked) ends it. */
   private recoverCaptureOwedCheckpoints(){
     let visited=0;
     for(const [jobId,until] of [...this.captureOwedCheckpoints]){
@@ -1065,7 +1055,7 @@ export class MemoryWorkerController {
       try{
         const outcome=this.refreshCheckpoint(jobId,false,"memory-capture");
         // null is a current gate (mode, writer hold, turn hold) unless the debt itself is gone: the job's own marker, or its thread's (E3)
-        const owed=outcome===null?jobOwesCheckpoint(database(),jobId):outcome.reason==="evidence-checking"||outcome.reason===CHECKPOINT_CHUNK_REASON;
+        const owed=outcome===null?jobOwesCheckpoint(database(),jobId):outcome.reason===CHECKPOINT_CHUNK_REASON;
         if(!owed)this.captureOwedCheckpoints.delete(jobId);
       }catch(error){
         if(isBgDeferred(error)||isDatabaseBusy(error)){logSwallowed("capture",error);return;}
@@ -1187,8 +1177,7 @@ export class MemoryWorkerController {
    * (memv2 E6, I1/I2). A write that means work wakes the controller (io-budget's memory-work notice, later the wake bus). */
   private tickFoundNothing=false;
   /** Details asked for figures the interval still held off: the sweep at the interval's end measures them (E6). */
-  private statusDirty=true;
-  /** The status scan now scheduled is for an ask from Details (not the start-up measure). */
+  private statusDirty=false;
   private scanAsked=false;
   private sweepTimer:ReturnType<typeof setTimeout>|null=null;
   private offCounted:(()=>void)|null=null;
@@ -1201,12 +1190,13 @@ export class MemoryWorkerController {
   }
   /** An index acknowledgement was lost (memv2 E6): the helper's one rolled-checkpoint walk, in place of its 5-minute re-walk. */
   private askRolledPass(){const child=this.child;if(!child||!this.ready)return;try{child.send({type:"purge-rolled"});}catch(error){logSwallowed("index",error);}}
+  /** A claim, and the idle helper start for an owed capture (spawn), is the capture family whatever lane the tick runs in (a tick woken by a publication whose helper answered inside a learning pass
+   * keeps that lane): unlaned it already is, so the idle gate (io-budget.ts beforeWrite) treats every claim alike (review warmkeep2 Fable 3). */
+  private claimCapture<T>(claim:()=>T):T{return ioBudget.withSource("memory-capture",claim);}
   private tick(requested=false) {
     if(this.stopping) return;
     this.tickFoundNothing=false;
-    // bgstarve: the ONE relief dispatcher (the oldest ticket's family holds this minute's grant)
-    try{this.reliefDispatch();}catch(error){logSwallowed("capture",error);}
-    if(this.heldCompletions.size&&!this.turnHeld())this.flushHeldCompletions();
+    if(this.heldCompletions.size&&!this.turnHeld()&&this.heldRetryDue())this.flushHeldCompletions();
     // A turn on its way to the engine comes first: a held tick reads nothing at all and comes back when the hold
     // ends (its release wakes the worker) or at its cap. Work already handed to the helper keeps its own deadline.
     if(this.turnHeld()&&!this.work&&!this.indexing){
@@ -1224,13 +1214,16 @@ export class MemoryWorkerController {
     }
     this.ticking=true;
     this.wakeOwed=false;
-    const paced=performance.now()<Math.max(this.nextEligibleWorkAt,this.bgRetryAt);
-    const cycleStart=performance.now();
-    const cycle={busy:0};
+    // A capture claimed through the background pause: this tick claims it and starts no other background work.
+    const through=this.capturePauseOpen()&&performance.now()>=this.paceAt;
     let cycleWork:MemoryWork|null=null;
     let clean=true,busy=false,ownerRetryMs:number|null=null,captureRetryMs:number|null=null,admissionRetryMs:number|null=null;
     try {
       this.sweepIndexQuarantines();
+      // :18788 (1) a finished reset's closing transaction is not behind the background room, the pacing deadline or a batch's wait
+      // below; one a busy database refused is tried again at RESET_PAGE_GAP_MS (owner timer: never pushed out to the background retry).
+      // An owner turn and a writer hold come first: settleOverrun starts nothing under them (the hold check below defers the tick to its release).
+      if(this.resetDoneSeen!==null&&this.child&&this.settleOverrun(this.child)&&this.resetDoneSeen!==null)this.schedule(RESET_PAGE_GAP_MS,true);
       // Timeouts are independent of the pacing deadline.
       if(this.indexing){
         if(this.indexDeadline>0&&Date.now()>this.indexDeadline){this.setError("index","MEMORY_INDEX_TIMEOUT");logSwallowed("index","MEMORY_INDEX_TIMEOUT");this.killOwn(this.child);return;}
@@ -1243,9 +1236,8 @@ export class MemoryWorkerController {
           &&["capture","active"].includes(memoryState().mode)){
           const waiting=hasClaimableMemoryJob();
           const admission=ownerFirst.admit("memory-worker",{only:["owner-typing","work-starting"]});
-          if(waiting&&admission.admitted&&!paced){
-            if(this.noBackgroundRoom()){captureRetryMs=ioBudget.claimRetryMs(hasClaimableCaptureJob());return;}
-            const work=ioBudget.withSource("memory-capture",()=>claimMemoryJob(this.owner));
+          if(waiting&&admission.admitted){
+            const work=this.claimCapture(()=>claimMemoryJob(this.owner));
             if(work){this.work=work;this.deadline=Date.now()+60000;this.child.send(work);this.scheduleHeartbeat(this.child);}
           }else if(waiting)captureRetryMs=admission.admitted?Math.max(1,this.nextEligibleWorkAt-performance.now()):(admission.retryInMs??BUSY_RETRY_MS);
           else captureRetryMs=nextMemoryJobDelay()??null;
@@ -1260,9 +1252,6 @@ export class MemoryWorkerController {
       // deletion still is: its index removals and the scrub the index owes run in every mode (memdel r2 High #2).
       const memoryOn=["capture","active"].includes(memoryState().mode);
       if(!memoryOn){this.consolidationDue=false;if(!this.scrubOwed&&!hasPendingProjection(database(),true))return;}
-      // A notified tick that lands before the pacing deadline only moves to it: the arrival stays a
-      // notification, so the I/O budget's deferral of unrequested polls does not strand it until the idle sweep.
-      if(paced){if(requested)this.requested=true;return;}
       // A writer hold is in force: no claim, receipt write, maintenance or idle pass starts until it is released (one listener wakes the worker then).
       if(writersHeldForIndexBuild()){if(requested)this.requested=true;this.deferForHold(this.resumeWake);return;}
       // A turn between slot and send comes first: no claim, receipt write or consolidation starts until it has gone out.
@@ -1284,20 +1273,16 @@ export class MemoryWorkerController {
         this.nextBacklogTrace=Date.now()+5000;
         traceBacklog(Number(database().prepare("SELECT count(*) AS n FROM memory_jobs WHERE status IN ('pending','partial','deferred')").get()?.n??0));
       }
-      if(memoryOn && !ioBudget.shouldDefer("memory-idle") && this.options.onIdleConsolidation && !this.idleTask && Date.now()>=this.nextConsolidationPoll && (!(ioBudget.backgroundRoom()<=0)||!this.reliefOwed("learning")) && !this.idleHeld() && !this.idleUpgradeHeld() && this.idleTurn() && this.idleAdmitted()){
+      if(memoryOn && !through && this.options.onIdleConsolidation && !this.idleTask && Date.now()>=this.nextConsolidationPoll && !this.idleHeld() && !this.idleUpgradeHeld() && this.idleTurn() && this.idleAdmitted()){
         this.nextConsolidationPoll=Date.now()+1000;
         this.consolidationWake=false;this.consolidationDue=false;this.idleBlockedSince=null;
         let worked=false;
         const task=Promise.resolve().then(()=>{
           if(this.turnHeld()||(this.work&&this.work!==cycleWork))return;
           if(this.stopping)return;
-          // The pass's synchronous time is charged to the same pacing deadline as a cycle's.
-          const started=performance.now();
-          try{return ioBudget.withSource("memory-idle",()=>this.reliefLane("learning",()=>this.options.onIdleConsolidation!(this.consolidationAbort.signal)));}
-          // The cycle's own claim and this prefix are one measurement: their costs add before the pause is computed, not overlap.
-          finally{this.holdTotal(cycleStart,cycle.busy+(performance.now()-started));}
+          return ioBudget.withSource("memory-idle",()=>this.options.onIdleConsolidation!(this.consolidationAbort.signal));
         // A run that did work keeps the one-second deadline: a notification inside it waits, and the drain below continues once it passes.
-        }).then(result=>{worked=result===true;this.reliefDone("learning");this.clearError("consolidation");})
+        }).then(result=>{worked=result===true;this.clearError("consolidation");})
           .catch(error=>this.swallowed("learning","consolidation","MEMORY_CONSOLIDATION_FAILED",error))
           .finally(()=>{
             this.idleTask=null;
@@ -1307,11 +1292,11 @@ export class MemoryWorkerController {
         this.idleTask=task;
       }
       // idle-drained: an exit costs no idle allowance, so it is looked at before the room.
-      if(this.endDrainedIdleStart())return;
-      if(this.noBackgroundRoom()){this.checkpointHeldBack=true;this.schedule(ioBudget.claimRetryMs(hasClaimableCaptureJob()));return;}
+      // c17 (SIMPLIFY-AUDIT-1024 row 20): a search left waiting with no helper starts one whatever the start back-off says, as after a
+      // planned exit; the owner's start asks no background room (memint-3 (2)). The back-off stays for starts nobody is waiting on.
+      if(!this.child&&this.queries.size){this.spawnWithReset();return;}
       if(this.resetPending&&!this.applyIndexReset()){this.schedule(BUSY_RETRY_MS);return;}
-      if(memoryOn)this.recoverCheckpoints();
-      if(performance.now()<this.bgRetryAt)return;
+      if(memoryOn&&!through)this.recoverCheckpoints();
       const projection=memoryOn?this.pendingProjection():hasPendingProjection(database(),true),job=memoryOn&&hasClaimableMemoryJob();
       // Nothing else to do: one bounded parking maintenance step (no helper is needed for it, unless the index owes a scrub).
       if(!projection&&!job&&!this.scrubOwed&&!this.resetDueNow()){if(memoryOn)this.maintain(false);this.tickFoundNothing=true;return;}
@@ -1325,7 +1310,7 @@ export class MemoryWorkerController {
           // Opening the search index may wait for its age-gated copy reserve.
           // Capture is pure CPU over the leased text; its publication remains
           // fenced on this process's authority and native write admission.
-          const work=ioBudget.withSource("memory-capture",()=>claimMemoryJob(this.owner));
+          const work=this.claimCapture(()=>claimMemoryJob(this.owner));
           if(work){this.work=cycleWork=work;this.deadline=Date.now()+60000;this.child.send(work);this.scheduleHeartbeat(this.child);}
         }
         return;
@@ -1337,68 +1322,34 @@ export class MemoryWorkerController {
       const held=this.settleOverrun(child);
       // r3.2.8c M1 / r3.2.8d D5: settleOverrun may have started a planned exit (reset-exit): no batch, job or maintenance goes to that helper.
       if(!(this.child===child&&this.ready&&this.idleExit!==child))return;
-      // Index/consolidation stays closed idle. A turn's durable capture debt
-      // gets one bounded claim/publication slice under the idle byte ceiling.
-      if(job&&ioBudget.admissionIdle()&&!this.reliefHolds("index")){
-        const work=ioBudget.withSource("memory-capture",()=>claimMemoryJob(this.owner));
-        if(work){this.work=work;this.deadline=Date.now()+60000;this.child.send(work);this.scheduleHeartbeat(this.child);}
+      if(through){
+        const work=job?this.claimCapture(()=>claimMemoryJob(this.owner)):null;
+        if(work){this.work=cycleWork=work;this.deadline=Date.now()+60000;this.child.send(work);this.scheduleHeartbeat(this.child);}
         return;
       }
-      const pendingRecords=projection&&!held?pendingProjectionRecords(database(),16,!memoryOn):[];
-      // Ordinary indexing cannot settle its copy checks during the startup hold; leave that pool free for captures.
-      const records=performance.now()-this.chargeStartEntry.at<(this.options.startHoldMs??CHARGE_START_HOLD_MS)
-        ?pendingRecords.filter(row=>row.state==="deleted"&&Number(row.rolled)!==1):pendingRecords;
-      let indexWaitMs:number|null=null;
+      let pendingRecords=projection&&!held?this.pendingIndexRecords(INDEX_BATCH_RECORDS,!memoryOn):[];
+      // 1.0.22 revokehealth item 8: a record that was in a failed batch goes alone, so one bad record never fails the batch beside it
+      // (from its second failure: a batch that failed once, a helper that went away under it, is sent again whole. One by one, the
+      // 5,000 receipts of one lost batch were 5,000 index transactions.)
+      const suspect=this.indexFailures.size?pendingRecords.find(row=>(this.indexFailures.get(`${String(row.id)}\u0000${Number(row.version)}`)??0)>=2):undefined;
+      if(suspect)pendingRecords=[suspect];
+      const records=pendingRecords;
       if(records.length){
-        const page=ioMeterPageSize(),frames=indexStepFrames(4096,page),maximum=commitCeiling(frames,4096,page)+checkpointCeiling(frames,4096,page)+4*page;
-        // Keep the parent's receipt/lease writes runnable while the helper
-        // holds its pool, including when earlier work spent part of the minute.
-        const ownerDelete=records.every(row=>row.state==="deleted"&&Number(row.rolled)!==1);
-        if(ownerDelete){
-          const key=records.map(row=>`${String(row.id)}:${Number(row.version)}`).join(",");
-          if(key!==this.ownerDeleteWindowBatch){this.ownerDeleteWindowBatch=key;this.openOwnerDeleteWindow();}
-        }
-        const exempt=ownerDelete&&this.ownerDeleteWindowOpen();
-        // (the helper index is a lane of its own in the gate's relief queue: io-budget.ts withBgReliefLane)
-        let ceiling=Math.min(maximum,ownerDelete?ioBudget.copyRoom(exempt):Math.max(0,ioBudget.withBgReliefLane("index",()=>ioBudget.backgroundRoom())-HELPER_PARENT_WRITE_ROOM));
-        const minimum=commitCeiling(META_ENVELOPE_FRAMES+32,4096,page)+checkpointCeiling(META_ENVELOPE_FRAMES+32,4096,page)+4*page;
-        // The helper retains a paid pool across batch acknowledgements and its owed copy-back.
-        // Reuse that reservation; a second maximum reservation would strand the next batch.
-        const pool=[...this.helperGrants.values()].some(ticket=>ticket.bytes>=minimum&&ticket.expiresAt>ioMeterWallTime());
-        let admitted=pool||ceiling<minimum?null:ioBudget.withBgReliefLane("index",()=>ioBudget.admit(ownerDelete?"FGCOPY":"BG",ceiling,0,{ownerDeletion:exempt}));
-        // bgstarve (MAIN 2026-11-24T22:25:23Z, one relief door): a batch the gate's own room cannot hold is never deferred without
-        // limit. Refused for the bound, the index lane takes its turn in the gate's one relief queue, and the step is CUT to what is
-        // left of the minute's one grant (never more is reserved): the helper writes what fits and keeps the rest for a later turn.
-        let reliefStep=false;
-        if(!pool&&!admitted&&!ownerDelete){
-          const cut=ioBudget.withBgReliefLane("index",()=>{
-            const room=Math.min(maximum,ioBudget.bgReliefGrantRoom());
-            return room>=HELPER_RELIEF_STEP_MIN_BYTES?{room,ticket:ioBudget.admit("BG",room,0,{relief:true})}:null;
-          });
-          if(cut?.ticket){admitted=cut.ticket;ceiling=cut.room;reliefStep=true;}
-        }
-        if(!pool&&!admitted){
-          // No room for an index batch this minute. A claimable capture is a turn's durable debt and needs far less than a
-          // batch: it is claimed below under its own write admission, not parked behind the index until the next minute.
-          if(!job){this.schedule(ioBudget.nextAdmissionMs());return;}
-          indexWaitMs=ioBudget.nextAdmissionMs();
-        }else{
-          const grantId=admitted?randomUUID():null;if(admitted)this.helperGrants.set(grantId!,admitted);
-          this.indexing=true;this.indexDeadline=Date.now()+60000;
+        {
+          this.indexing=true;this.indexDeadline=Date.now()+INDEX_BATCH_MS(records.length);
           this.indexRequestId=randomUUID();
           // What each record was projected as, so its acknowledgement can be fenced against what it is when the ack lands.
           this.indexSent=new Map(records.map(r=>[`${String(r.id)}\u0000${Number(r.version)}`,String(r.state)]));
           this.indexRolled=new Set(records.filter(r=>Number(r.rolled)===1).map(r=>`${r.id}\u0000${r.version}`));
-          this.child.send({type:"index",...(admitted?{grant:{...admitted,id:grantId,stepBytes:ceiling,purpose:ownerDelete?"owner-delete":"bg",...reliefStep?{relief:true as const}:{}}}:{}),requestId:this.indexRequestId,records:records.map(r=>({id:String(r.id),version:Number(r.version),scopeId:String(r.scopeId),text:r.state==="deleted"?"":String(r.text),deleted:r.state==="deleted",archived:r.state!=="active",...Number(r.rolled)===1?{rolled:true}:{},ageKey:r.ageKey===null||r.ageKey===undefined?null:Number(r.ageKey)}))});
+          this.child.send({type:"index",requestId:this.indexRequestId,records:records.map(r=>({id:String(r.id),version:Number(r.version),scopeId:String(r.scopeId),text:r.state==="deleted"?"":String(r.text),deleted:r.state==="deleted",archived:r.state!=="active",...Number(r.rolled)===1?{rolled:true}:{},ageKey:r.ageKey===null||r.ageKey===undefined?null:Number(r.ageKey)}))});
           // A queued capture predating this batch has no later arrival to wake
           // it. Revisit it after this tick's normal pacing gap.
           if(job)this.wakeOwed=true;
           if(memoryOn)this.maintain(true);return;
         }
       }
-      const work=job?ioBudget.withSource("memory-capture",()=>claimMemoryJob(this.owner)):null;
+      const work=job?this.claimCapture(()=>claimMemoryJob(this.owner)):null;
       if(work) {this.work=cycleWork=work;this.deadline=Date.now()+60000;this.child.send(work);this.scheduleHeartbeat(this.child);}
-      else if(indexWaitMs!==null)admissionRetryMs=indexWaitMs;
       if(memoryOn)this.maintain(!!work);
     } catch(error) {
       clean=false;
@@ -1413,11 +1364,15 @@ export class MemoryWorkerController {
       if(clean)this.clearError("tick");
       // This cycle's own synchronous time, counted once: claim, projection selection,
       // consolidation start and maintenance are all inside it.
-      if(!paced){cycle.busy=performance.now()-cycleStart;this.holdFor(cycle.busy);}
       // idle with nothing due: no timer (memv2 E6). Every due row below (a retry, a lease, owed debt, a park step, a reset, a
       // consolidation deadline) still arms the one timer for its own time. The idle-consolidation rider (lane K: start-up migration and
       // backfills, due skipped slices) still has time-driven steps, so while it is configured the idle tick keeps its sweep cadence.
+      // q1025-idledrain: held sources that wait keep the worker's background pause up, as each tick's refused run of them did before
+      // (after this tick's own steps: a capture or index relief grant clears the pause for the tick it is given in)
+      if(this.heldCompletions.size&&!this.heldRetryDue())this.bgRetryAt=Math.max(this.bgRetryAt,performance.now()+this.heldRetryMs());
       let delay=this.tickFoundNothing&&!busy&&!this.options.onIdleConsolidation?Infinity:MEMORY_IDLE_SWEEP_MS;
+      // q1026-kill-helperskips: a held record is sent again when its hold runs out, not left for whatever wakes the tick next
+      const heldWake=this.indexHeldWakeMs();if(heldWake!==null)delay=Math.min(delay,heldWake);
       if(this.work||this.indexing){
         delay=Math.min(delay,Math.max(1,Math.min(this.work?this.deadline:Infinity,this.indexing&&this.indexDeadline>0?this.indexDeadline:Infinity)-Date.now()+1));
         if(captureRetryMs!==null)delay=Math.min(delay,Math.max(1,captureRetryMs));
@@ -1426,11 +1381,10 @@ export class MemoryWorkerController {
       else {
         try{
           delay=Math.min(delay,nextMemoryJobDelay()??delay);
-          const retry=this.heldCompletions.size?CHECKPOINT_CHECK_RETRY_MS:this.checkpointRetry(checkpointDebtCount(database()));
-          if(retry!==null)delay=Math.min(delay,Math.max(retry,ioBudget.deferredForMs("memory-worker"),this.nextEligibleWorkAt-performance.now()));
+          const retry=this.heldCompletions.size?this.heldRetryMs():this.checkpointRetry(checkpointDebtCount(database()));
+          if(retry!==null)delay=Math.min(delay,Math.max(retry,this.nextEligibleWorkAt-performance.now()));
         }catch{/* the fallback also covers a temporarily unavailable database */}
-        if(paced)delay=Math.min(delay,Math.max(1,this.nextEligibleWorkAt-performance.now()));
-        else if(parkMaintenancePending())delay=Math.min(delay,Math.max(PARK_STEP_MS,this.nextEligibleWorkAt-performance.now()));
+        if(parkMaintenancePending())delay=Math.min(delay,Math.max(PARK_STEP_MS,this.nextEligibleWorkAt-performance.now()));
         if(this.turnHeld())delay=Math.min(delay,Math.max(50,TURN_HOLD_MAX_MS-(performance.now()-this.turnHoldSince)));
         if(ownerRetryMs!==null)delay=Math.min(delay,Math.max(50,ownerRetryMs));
         // An earlier wake may have replaced the continuation timer: keep the owed consolidation on its deadline.
@@ -1439,7 +1393,7 @@ export class MemoryWorkerController {
         try{const wakeAt=indexResetWakeAt();if(wakeAt!==null)delay=Math.min(delay,Math.max(PARK_STEP_MS,wakeAt-Date.now()));}catch{/* the next sweep reads it */}
         if(this.consolidationDue){
           const until=this.nextConsolidationPoll-Date.now();
-          delay=Math.min(delay,until>0?until:Math.max(PARK_STEP_MS,ioBudget.deferredForMs("memory-idle")));
+          delay=Math.min(delay,until>0?until:PARK_STEP_MS);
         }
       }
       this.schedule(admissionRetryMs??delay);
@@ -1449,20 +1403,7 @@ export class MemoryWorkerController {
   /** While the owner-first gate holds background work: claim only the newest recent capture of the threads whose turns are
    * starting (owner-first.ts startingThreads), the same recent-scopes claim a turn's own catch-up uses. Nothing to claim, no
    * helper ready yet, or no starting turn: nothing happens and the hold stands. Returns whether a job was sent. */
-  /** bgstarve 1.0.22: no background room for the worker's own slices. A capture that is owed is still tried when the capture's own
-   * admission has room (its idle allowance), and the tick goes on when the dispatcher gave this minute's relief grant to the capture
-   * or to the index (reliefDispatch): on an idle minute this check, made under the worker's own source, parked the tick before the
-   * claim for as long as other writers kept the minute spent. */
-  private noBackgroundRoom():boolean{
-    if(ioBudget.backgroundRoom()>0)return false;
-    // (the capture's relief minute: another job is claimed only while two slices of the grant are left, so the job claimed last can
-    // publish inside it and no claimed capture stands in the index's way through the minutes of the other families)
-    if(this.reliefHolds("capture"))return ioBudget.withBgReliefLane("capture",()=>ioBudget.bgReliefLeft())<2*BG_RELIEF_SLICE_BYTES&&!this.reliefHolds("index");
-    if(this.reliefHolds("index"))return false;
-    return !(hasClaimableCaptureJob()&&ioBudget.withSource("memory-capture",()=>ioBudget.backgroundRoom())>0);
-  }
   private claimTurnCritical():boolean{
-    if(this.noBackgroundRoom())return false;
     const threads=ownerFirst.startingThreads();
     if(!threads.length)return false;
     // Only the starting threads may publish checkpoints through the bounded debt driver while background work is held.
@@ -1476,7 +1417,7 @@ export class MemoryWorkerController {
       if(database().prepare("SELECT 1 FROM memory_scope_bindings WHERE id=? AND subject_id='checkpoint-pending'").get('checkpoint-debt:'+jobId))continue;
       // No lock wait: a busy file means "try at the next tick", never a 50 ms stall of the loop inside a held tick.
       let work:MemoryWork|null;
-      try{work=ioBudget.withSource("memory-capture",()=>claimMemoryJob(this.owner,Date.now(),undefined,{recentWithinMs:CATCH_UP_WINDOW_MS,busyMs:0,jobId}));}
+      try{work=this.claimCapture(()=>claimMemoryJob(this.owner,Date.now(),undefined,{recentWithinMs:CATCH_UP_WINDOW_MS,busyMs:0,jobId}));}
       catch(error){if(isDatabaseBusy(error))return false;throw error;}
       // Retain a claimed prompt's point hint until the durable driver has acknowledged its checkpoint.
       if(!work){forgetTurnCaptureJob(thread,jobId);continue;}
@@ -1568,7 +1509,7 @@ export class MemoryWorkerController {
           this.holdFor(performance.now()-started);
           return result;
         });
-      }catch(error){logSwallowed("maintenance",error);}
+      }catch(error){this.scheduleLineageWarm(this.sliceRetryMs(error));return;}
       if(more)this.scheduleLineageWarm(Math.max(50,this.nextEligibleWorkAt-performance.now()));
     },delay);
     this.lineageWarmTimer.unref();
@@ -1589,7 +1530,7 @@ export class MemoryWorkerController {
       // An ask inside the passes' minimum interval: these steps measure nothing, so the ask stays owed and the figures are measured when
       // the interval ends (memv2 E6: nothing else comes back for it). Read before the steps: a pass that ends now starts a new interval
       // that no ask is waiting on.
-      const owedWait=this.scanAsked?pagedScanWaitMs():0;this.scanAsked=false;
+      const asked=this.scanAsked,owedWait=asked?pagedScanWaitMs():0;this.scanAsked=false;
       if(owedWait>0){this.statusDirty=true;this.sweepSoon(owedWait+1);}
       let more=false;
       try{
@@ -1599,7 +1540,7 @@ export class MemoryWorkerController {
           this.holdFor(performance.now()-started);
           return a||b;
         });
-      }catch(error){logSwallowed("maintenance",error);}
+      }catch(error){if(asked&&owedWait<=0)this.scanAsked=true;this.scheduleStatusScan(this.sliceRetryMs(error));return;}
       if(more)this.scheduleStatusScan(Math.max(50,this.nextEligibleWorkAt-performance.now()));
     },delay);
     this.statusScanTimer.unref();
@@ -1618,12 +1559,7 @@ export class MemoryWorkerController {
   /** Push the pacing deadline out by the pause a cycle of `busyMs` earns (never earlier than it was). */
   private holdFor(busyMs:number){
     const gap=memoryTickGapMs(busyMs);
-    if(gap)this.nextEligibleWorkAt=Math.max(this.nextEligibleWorkAt,performance.now()+gap);
-  }
-  /** The pause earned by `busyMs` of loop time counted from `startedAt` (a cycle's claim and its deferred idle prefix, summed). */
-  private holdTotal(startedAt:number,busyMs:number){
-    const gap=memoryTickGapMs(busyMs);
-    if(gap)this.nextEligibleWorkAt=Math.max(this.nextEligibleWorkAt,startedAt+busyMs+gap);
+    if(gap){this.nextEligibleWorkAt=Math.max(this.nextEligibleWorkAt,performance.now()+gap);this.paceAt=Math.max(this.paceAt,performance.now()+gap);}
   }
   /** Run `step` on the next turn of the event loop (not at all once the controller is stopped). */
   /** Deferred steps waiting on a timer (a gate refusal names the minute's start, a busy writer a moment): the relief dispatcher runs
@@ -1646,11 +1582,8 @@ export class MemoryWorkerController {
     const now=()=>{if(timer){clearTimeout(timer);timer=null;}this.laterSteps.delete(now);run();};
     if(delayMs>0)wait(delayMs);else setImmediate(run);
   }
-  /** The next tick after a worker message: this handler's own loop time (a cycle's claim and
-   * selection were charged to that cycle) pushes the shared pacing deadline, and one wake-up is
-   * asked for it (wakes coalesce into one timer); a cheap handler leaves no pause. */
-  private scheduleTick(handlerStart:number){
-    this.holdFor(performance.now()-handlerStart);
+  /** The next tick after a worker message: one wake-up is asked for it (wakes coalesce into one timer). */
+  private scheduleTick(){
     this.wake();
   }
   private scheduleHeartbeat(child:ChildProcess) {
@@ -1672,8 +1605,11 @@ export class MemoryWorkerController {
         if(!isDatabaseBusy(error)&&!isBgDeferred(error))throw error;
         logSwallowed("capture",error,10_000);
       }
-      if(!alive)this.killOwn(child);
-      else this.scheduleHeartbeat(child);
+      // helperkill-1024 (MEMGATE-1024-RC11 start1-helper-forced): a lease that moved is not a hung helper. An owner's save takes over
+      // the capture it cites (authority.ts captureCitedSourcesNow), an edit or a forget cancels it; the helper is alive and answering.
+      // The beats stop; its late answer is fenced as stale (publishMemoryWork) and settles this.work (settleStale), and a helper that
+      // never answers is still ended by the work deadline. Killing it here SIGKILLed a working helper mid-write (ruling L).
+      if(alive)this.scheduleHeartbeat(child);
     };
     this.heartbeat=setTimeout(beat,10000);
     this.heartbeat.unref();
@@ -1789,8 +1725,24 @@ export class MemoryWorkerController {
     // The first read of the reset row writes it. An idle start is made for owed captures, so that write is capture work too.
     try{requested=(ioBudget.admissionIdle()?ioBudget.withSource("memory-capture",indexResetRequested):indexResetRequested())!==null;}catch(error){logSwallowed("index",error,isDatabaseBusy(error)?BUSY_RETRY_MS:undefined);this.schedule(BUSY_RETRY_MS);return;}
     if(!requested||memoryIndexScansActive()===0){this.spawn();return;}
-    this.runResetDrain(()=>{if(!this.child&&!this.stopping)this.spawn();});
+    this.runResetDrain(()=>{
+      if(this.child||this.stopping)return;
+      // (q1024-memsearch-fable: the start waited for the readers, and one drain serves every start asked for meanwhile (the tick's, a
+      // waiting search's, the owner's save), so it is decided again now, from what is owed now and not from who asked first: the owner
+      // may have paused memory meanwhile. Paused or off: a waiting search is answered as the helper having left, and a helper starts
+      // only for the owner's own save or deletion, the two things the tick and the save route start one for in every mode.)
+      const on=this.searchStartAllowed();
+      if(!on)this.rejectWaitingSearches();
+      if(on||this.ownerSaves.size>0||this.ownerDeletionOwed())this.spawn();
+    });
   }
+  /** Index work an owner deletion left (its removals, or the scrub the index owes): the tick starts a helper for it in every mode. A
+   * read that fails says no: the next tick looks again. */
+  private ownerDeletionOwed():boolean{
+    try{return this.scrubOwed||hasPendingProjection(database(),true);}
+    catch(error){logSwallowed("index",error,isDatabaseBusy(error)?BUSY_RETRY_MS:undefined);return false;}
+  }
+  private rejectWaitingSearches(){for(const pending of this.queries.values()){pending.cleanup();pending.reject(new Error("MEMORY_WORKER_EXITED"));}this.queries.clear();}
   /** H.1 4 / H.2 3: a start that carries R waits until the controller is OPEN_RESERVE_MIN_AGE_MS old, so its open can use the reserve; only
    * while the hold is in force (past it, or at startHoldMs 0, it starts at once). 0 when no wait is owed. */
   private resetSpawnWaitMs():number{
@@ -1811,16 +1763,102 @@ export class MemoryWorkerController {
    * hold and the owner-first gate), so the retries stop when the idle window ends. */
   /** The helper started by the idle rule above, until it is ready: its index open is admitted as capture work. */
   private idleStartChild:ChildProcess|null=null;
+  /** q1025-forgetkill: the helper spawn() started only for an owner deletion's owed index removals (no owner waiting): its open is owner work. */
+  /** q1024-memsearch-fable (MAIN-RULING memint-3 (2)): the owner's own memory work never asks the io-budget, the bg-grant or any
+   *  background admission. "The owner is waiting" is a live fact, never a sticky flag: a search is queued, the owner's own save waits
+   *  for its index insert, or a turn or draft announced itself inside the last OWNER_WAIT_MS (warmForIntent). The boot warm timer, a
+   *  capture and a retry after a failed start are not the owner: they keep the background budget. */
+  private ownerWaitUntil=0;
+  private offOwnerSave:(()=>void)|null=null;
+  private ownerWaiting():boolean{return this.queries.size>0||(this.indexing&&this.ownerSaveBatch!==null&&this.ownerSaveBatch===this.indexRequestId)||Date.now()<this.ownerWaitUntil;}
+  /** A ticket for the owner's own work. It is not asked of the ledger and reserves nothing there (settling it is a no-op); the helper's
+   *  native byte cap still bounds each write to it. */
+  private ownerTicket(bytes:number):AdmissionTicket{return Object.freeze({bytes,debtBytes:0,expiresAt:ioMeterWallTime()+60_000,minute:-1,cls:"FGCOPY" as const,observed:0});}
+  /** The owner began to wait on a helper that holds a refused ask (its open, or the batch ahead of the owner's save): the ask is made
+   *  again now instead of at the minute's roll (worker.ts "grant-retry"). */
+  private ownerNudge(){
+    const child=this.child;
+    if(!child||this.stopping||this.idleExit===child)return;
+    // only a helper that has begun its index open can hold a refused ask (before `init` it reads no other message)
+    try{if(this.life?.child===child&&(this.life.opening||this.ready)&&child.connected!==false)child.send({type:"grant-retry"});}catch{/* the helper is going away: the next start is the owner's */}
+  }
+  /** MAIN-RULING memint-3 (3): the owner's own saved memory is indexed at save time. Records the owner just saved (authority.ts
+   *  applyMemoryApproval -> jobs.ts notifyOwnerSave), until their one small index batch is sent; that batch goes to the helper at once,
+   *  outside the tick: no turn hold, no pacing, no 60 s start hold, no admission. */
+  private ownerSaves=new Map<string,{id:string;version:number;tries?:number}>();
+  /** The saves the batch in flight was sent for. The helper commits a batch in groups and its last answer names only the last group
+   *  (the tick sends the still-pending rest again on its own); a save that answer does not name is queued again here, at most
+   *  OWNER_SAVE_TRIES times, so no save of a large batch is left to the background batches. */
+  private ownerSaveTaken:Array<[string,{id:string;version:number;tries?:number}]>=[];
+  /** The index batch in flight that carries the owner's save (its requestId). */
+  private ownerSaveBatch:string|null=null;
+  /** The receipt stage of the batch in flight, asked again now (a save was queued behind it). */
+  private receiptsKick:(()=>void)|null=null;
+  /** The batch that carried the owner's saves ended without the helper's answer (the helper went away, the index reported a failure,
+   *  or the send itself failed): its saves are queued again, each at most OWNER_SAVE_TRIES times, and go to the next ready helper at
+   *  once. Without this they were left to the background batches (precheck r4 High). */
+  private requeueOwnerSaves(){
+    const taken=this.ownerSaveTaken;this.ownerSaveTaken=[];this.ownerSaveBatch=null;
+    if(this.stopping||!taken.length)return;
+    for(const [key,ref] of taken)if((ref.tries??0)<OWNER_SAVE_TRIES&&!this.ownerSaves.has(key))this.ownerSaves.set(key,{...ref,tries:(ref.tries??0)+1});
+    if(this.ownerSaves.size){this.ownerWaitUntil=Date.now()+OWNER_WAIT_MS;this.later(()=>this.sendOwnerSaves());}
+  }
+  /** The records a consolidation run learned (its candidateIds), each at every version whose index receipt is still pending. */
+  private indexLearned(result:unknown){
+    const ids=result&&typeof result==="object"&&"candidateIds" in result&&Array.isArray(result.candidateIds)?result.candidateIds:[];
+    try{for(const id of ids)for(const row of database().prepare("SELECT record_version FROM memory_projection_receipts WHERE record_id=?").all(String(id)))this.indexOwnerSave(String(id),Number(row.record_version));}
+    catch(error){logSwallowed("index",error);/* the receipts stay pending: the tick's own batches index them */}
+  }
+  indexOwnerSave(id:string,version:number){
+    if(this.stopping||!this.started)return;
+    // (no cap and no eviction: an entry is one id and version, there is one per approval the owner made, and every one of them is owed)
+    this.ownerSaves.set(`${id}\u0000${version}`,{id,version});this.ownerWaitUntil=Date.now()+OWNER_WAIT_MS;
+    this.later(()=>this.sendOwnerSaves());
+  }
+  private sendOwnerSaves(){
+    if(this.stopping||!this.ownerSaves.size)return;
+    let grantId:string|null=null;
+    try{
+      if(!this.child){if(Date.now()>=this.respawnAt)this.spawnWithReset();return;}
+      const child=this.child;
+      // a batch ahead of it, or the open: the helper's refused ask is made again now and answered as the owner's
+      if(!this.ready||this.indexing||this.idleExit===child){this.ownerNudge();this.receiptsKick?.();return;}
+      if(this.settleOverrun(child)||!(this.child===child&&this.ready&&this.idleExit!==child))return;
+      const taken=[...this.ownerSaves.entries()].slice(0,16);
+      const records=taken.flatMap(([,ref])=>pendingProjectionRecord(database(),ref.id,ref.version));
+      // (a record no longer pending was indexed by a batch that carried it, or withdrawn: nothing is owed for it; saves past the
+      // sixteen of one batch stay queued and go with the next one, as soon as this one is acknowledged)
+      for(const [key] of taken)this.ownerSaves.delete(key);
+      if(!records.length){if(this.ownerSaves.size)this.later(()=>this.sendOwnerSaves());return;}
+      const page=ioMeterPageSize(),frames=indexStepFrames(4096,page),maximum=commitCeiling(frames,4096,page)+checkpointCeiling(frames,4096,page)+4*page;
+      const grant=this.ownerTicket(maximum);grantId=randomUUID();this.helperGrants.set(grantId,grant);
+      this.indexing=true;this.indexDeadline=Date.now()+INDEX_BATCH_MS(1);
+      this.indexRequestId=this.ownerSaveBatch=randomUUID();this.ownerSaveTaken=taken;
+      this.indexSent=new Map(records.map(r=>[`${String(r.id)}\u0000${Number(r.version)}`,String(r.state)]));
+      this.indexRolled=new Set(records.filter(r=>Number(r.rolled)===1).map(r=>`${r.id}\u0000${r.version}`));
+      child.send({type:"index",grant:{...grant,id:grantId,stepBytes:maximum,purpose:"bg"},requestId:this.indexRequestId,records:records.map(r=>({id:String(r.id),version:Number(r.version),scopeId:String(r.scopeId),text:r.state==="deleted"?"":String(r.text),deleted:r.state==="deleted",archived:r.state!=="active",...Number(r.rolled)===1?{rolled:true}:{},ageKey:r.ageKey===null||r.ageKey===undefined?null:Number(r.ageKey)}))});
+    }catch(error){
+      // the record stays pending in its receipt: the tick's own batches carry it, as before
+      // (a send that failed after the batch was marked in flight: nothing is in flight, and its saves are queued again; the ticket
+      // made for it went to no helper, so no settle will ever name it: it is dropped here, not kept until the helper exits)
+      if(grantId!==null)this.helperGrants.delete(grantId);
+      if(this.ownerSaveBatch!==null&&this.ownerSaveBatch===this.indexRequestId){this.indexing=false;this.indexRequestId=null;}
+      this.requeueOwnerSaves();logSwallowed("index",error);
+    }
+  }
   /** A capture this controller could claim now: memory is on, no roster hold is in force, and a capture-stage job is due (looked for with no row limit: a backlog of other due rows ahead of it hides nothing). A read
    * that fails (a locked database) says no: the start waits for the next look, it is never made on a guess. */
   private idleCaptureOwed():boolean{
     try{return ["capture","active"].includes(memoryState().mode)&&hasClaimableMemoryJob()&&hasDueCaptureJob();}catch{return false;}
   }
+  /** 1.0.24 catchup (MAIN 2026-11-30T18:47:51Z; Astra acct8 on 8dc2b774aa): the index catch-up is in the relief queue (its records waited
+   *  BG_MAX_DEFERRAL_MS). While idle it needs a helper as an owed capture does: none leaves on an idle exit, and on the minute the index
+   *  holds the relief grant (which also serves the helper's index open) one is started. */
+  private idleIndexOwed():boolean{try{return this.indexing||(["capture","active"].includes(memoryState().mode)&&this.pendingProjection());}catch{return false;}}
   /** The helper the idle rule started, ended by the controller because the queue drained before it could initialise (its exit is planned, not a failed start). */
   private idleDrainEnd:ChildProcess|null=null;
   /** The helper whose index step the controller has refused: its index object exists (the refusal is what its open returns on), so its
    * exit can seal and send a final receipt. Before that (init not sent yet, or the open still under way) an exit's receipt is not final. */
-  private indexStepRefused:ChildProcess|null=null;
   private heardAt=0;
   private progressAt=0;
   private progressCounts:{seq?:number;blocks?:number;bytes?:number}={};
@@ -1828,7 +1866,6 @@ export class MemoryWorkerController {
   private lastGrantRequest:string|undefined;
   private lastWalDrain:boolean|undefined;
   /** While idle, no start is made before this (wall clock): one start-backoff step after a drained helper was ended. Idle starts only; a start made for the owner never reads it. */
-  private idleRestUntil=0;
   /** MAIN-RULING 2026-11-22T22:47:40Z idle-drained: a drained idle helper (no owed capture, nothing in flight) exits; the controller
    * ends it, and no index step is opened to reach an idle exit. A helper the idle rule started lands the owed captures without its
    * index (the open needs more than an idle minute admits, and stays closed while idle). Once nothing is owed and nothing is in flight
@@ -1836,16 +1873,6 @@ export class MemoryWorkerController {
    * written, the exit costs no idle allowance, and it does not count as a failed start (initFailures and respawnAt are untouched). The
    * next owed capture gets a fresh helper on the start backoff: while idle, not before one backoff step (30 s) after its exit, so
    * captures that arrive one by one cost at most two starts a minute. The owner's return starts a helper as it always has. */
-  private endDrainedIdleStart():boolean{
-    const child=this.child;
-    if(!child||this.ready||this.stopping||this.idleStartChild!==child||this.idleExit===child||this.captureReadyChild!==child)return false;
-    // Not before the helper has its index: asked earlier it would leave with a receipt that is not final (it seals only an index it has).
-    if(this.indexStepRefused!==child)return false;
-    if(this.work||this.indexing||this.queries.size||this.checkpoints.size||!ioBudget.admissionIdle()||this.idleCaptureOwed())return false;
-    this.idleDrainEnd=child;
-    this.askIdleExit(child);
-    return true;
-  }
   private askIdleExit(child:ChildProcess){
     this.idleExit=child;this.captureReadyChild=null;this.ready=false;this.modelReady=false;
     this.clearInitWatch();
@@ -1858,7 +1885,8 @@ export class MemoryWorkerController {
     const child=ask.child;
     if(this.child!==child||this.stopping||this.workerExit?.child===child){this.idleAsk=null;return;}
     const now=Date.now();
-    let needed=this.queries.size>0||this.idleCaptureOwed();
+    // 1.0.24 catchup (Astra acct9 on 2106cfbe8b): an exit begun before the index entered the relief queue is cut short like one with a capture owed
+    let needed=this.queries.size>0||this.idleCaptureOwed()||this.idleIndexOwed();
     if(!needed)try{needed=!ioBudget.admissionIdle();}catch{/* wait for the next readable idle state */}
     ask.neededSince=needed?ask.neededSince??now:undefined;
     const stopAt=ask.neededSince===undefined?Infinity:ask.neededSince+MEMORY_WORKER_INIT_MS;
@@ -1962,29 +1990,38 @@ export class MemoryWorkerController {
     if(!this.stopping)exit.timer.unref?.();
   }
 
+  private modelManifest(){
+    const manifestFile=join(SERVER_ROOT,"memory-model-manifest.json");
+    return this.options.manifest??JSON.parse(readFileSync(existsSync(manifestFile)?manifestFile:join(SERVER_ROOT,"..","shared","memory-model-manifest.json"),"utf8"));
+  }
   private spawn() {
     const idle=ioBudget.admissionIdle();
-    if(idle&&!this.idleCaptureOwed()){this.schedule(ioBudget.nextAdmissionMs());return;}
-    // A search waiting on a helper is the owner's: it never waits on the rest.
-    if(idle&&!this.queries.size&&Date.now()<this.idleRestUntil){this.schedule(Math.max(50,this.idleRestUntil-Date.now()+5));return;}
-    const boot=idle?ioBudget.withSource("memory-capture",()=>ioBudget.admit("BG",MEMORY_IDLE_BOOT_BYTES)):ioBudget.admit("BG",1024*1024);
-    if(!boot){this.schedule(ioBudget.nextAdmissionMs());return;}
-    const bootId=randomUUID();this.helperGrants.set(bootId,boot);
+    // q1024-memsearch-fable (MAIN-RULING memint-3 (2)): a start the owner is waiting on (a search, the owner's own save, a turn or draft
+    // about to search) is the owner's, never background work. It asks no admission: not the owed-capture rule, the idle rest or the
+    // minute's background room. On the real store the 23,076-capture backlog had spent every minute's room, the start was refused until
+    // the minute rolled and recall fell back to keywords for the whole turn. Every other start keeps its budget, as before.
+    // q1025-forgetkill (MAIN-RULING :16617 (2)): index removals an owner deletion left (a Forget whose process ended before the helper
+    // took them, then an idle start) are the owner's work too, so the forgotten words leave memory-index.db without waiting for a busy minute
+    const waiting=this.ownerWaiting(),owner=waiting||this.ownerDeletionOwed();
+    if(idle&&!owner&&!this.idleCaptureOwed()&&!this.idleIndexOwed()){this.schedule(ioBudget.nextAdmissionMs());return;}
     const wait=this.resetSpawnWaitMs();
-    if(wait>0){ioBudget.settle(boot,0);this.helperGrants.delete(bootId);this.schedule(wait);return;}
-    // idle-retry: a retry (a start after a failed one) counts against the idle write allowance, not as an owed capture's planned bytes.
-    if(idle&&this.initFailures>0)ioBudget.countAgainstIdle(boot);
+    if(wait>0){this.schedule(wait);return;}
     this.exactRespawn=false;
     this.registerWorkerBytes();
-    this.initDeadline=Date.now()+MEMORY_WORKER_INIT_MS;this.captureReadyChild=null;this.idleExited=false;this.modelReady=false;this.wasmHelper=false;this.warmSent=false;
-    // The helper may rebuild or rename a damaged index while it starts: the main process holds no handle until it says it is ready.
-    blockMemoryIndexReader();
+    this.initDeadline=Date.now()+MEMORY_WORKER_INIT_MS;this.captureReadyChild=null;this.idleExited=false;this.modelReady=false;this.warmSent=false;
+    // The helper may rebuild or rename a damaged index while it starts. q1024-recallreader (QUESTION q1024-recallhydra FABLE-DESIGN): the
+    // main process's reader was shut here at every start, for the whole start, and on the owner's store every turn recall inside a start
+    // came back empty (index=blocked). It is shut at the fork now only when this start is known to replace the file (startHoldsReader). A
+    // plain start leaves it open, and a helper that then finds a damaged set asks first (answerSetAside) and renames only once this
+    // process holds no handle on it.
+    if(this.startHoldsReader(idle&&!owner))blockMemoryIndexReader(idle&&!owner?"fork-idle":"fork");
+    // The bundled model's own verification (once per process) still runs, for its adoption (model-location.ts verifiedHook); init never waits for it.
+    try{if(!this.options.modelDirectory&&bundledModelDirectory())void resolveMemoryModelDirectory(this.modelManifest(),{dataDir:DATA_DIR}).catch(()=>{});}catch{/* "ready" reads it again and fails the start as before */}
     const generation=randomUUID();
     let child:ChildProcess;
     try{child=fork(SPAWNED_PROXIES.memoryWorker,[],withHideInherit({execArgv:["--experimental-strip-types"],stdio:["ignore","pipe","pipe","ipc"],
       env:{ELECTRON_RUN_AS_NODE:"1",
         MURAGE_IO_GENERATION:generation,
-        MURAGE_BG_BOOT:JSON.stringify({...boot,id:bootId}),
         ...(process.env.NODE_ENV==="test"?{NODE_ENV:"test",MURAGE_ENGINE_EXCLUSION_PATH:process.env.MURAGE_ENGINE_EXCLUSION_PATH}:{}),
         ...(process.env.MURAGE_RESOURCES_PATH?{MURAGE_RESOURCES_PATH:process.env.MURAGE_RESOURCES_PATH}:{}),
         ...(process.env.OMB_RESOURCES_PATH?{OMB_RESOURCES_PATH:process.env.OMB_RESOURCES_PATH}:{}),
@@ -1993,7 +2030,6 @@ export class MemoryWorkerController {
         // directory and home, or an account with no home entry cannot start a helper at all (RED2C).
         MURAGE_DATA_DIR:DATA_DIR,...(process.env.HOME?{HOME:process.env.HOME}:{}),...(process.env.USERPROFILE?{USERPROFILE:process.env.USERPROFILE}:{}),...(process.env.MURAGE_MEMORY_BACKEND==="wasm"?{MURAGE_MEMORY_BACKEND:"wasm"}:{}),...(process.env.SystemRoot?{SystemRoot:process.env.SystemRoot}:{}),...(process.env.TMPDIR?{TMPDIR:process.env.TMPDIR}:{})}}));
     }catch(error){
-      ioBudget.settle(boot,0);this.helperGrants.delete(bootId);
       // idle-retry: a fork that throws while idle is a failed idle start like any other: the next one waits on the start backoff
       // (30 s, doubling), it is not made again at the next tick. Recall is not left shut out by the start that never was. A start a
       // waiting search asked for is the owner's and keeps its own handling.
@@ -2001,7 +2037,8 @@ export class MemoryWorkerController {
       throw error;
     }
     this.heardAt=0;this.progressAt=0;this.progressCounts={};this.beatWrite=false;this.lastGrantRequest=undefined;this.lastWalDrain=undefined;
-    this.child=child;this.life={child,opening:false,charged:false,initialised:false,own:false};this.idleStartChild=idle?child:null;
+    this.unjoined.add(child);child.once("exit",()=>{this.unjoined.delete(child);});
+    this.child=child;this.life={child,opening:false,charged:false,initialised:false,own:false};this.idleStartChild=idle&&!owner?child:null;
     this.childIo={child,receipts:new ChildIoReceipts(generation,markIoMeterUnknown)};
     // The tick checks this deadline only when work is owed. With nothing owed (a warm at boot) a helper stuck starting would leave recall shut out for good.
     // One sweep later than the deadline, so when work is owed the tick still decides, on its own timing.
@@ -2043,15 +2080,21 @@ export class MemoryWorkerController {
       this.modelReady=false;const planned=this.idleExit===child;this.idleExit=null;if(planned&&!this.stopping&&this.idleDrainEnd!==child)this.idleExited=true;
       // The rest before the next idle start is counted from the exit, not from the ask: a helper that leaves late does not use it up.
       if(this.idleDrainEnd===child)this.idleDrainEnd=null;
-      if(closing&&(final||orderlyUnsealed))this.idleRestUntil=Date.now()+MEMORY_IDLE_SWEEP_MS;
+      if(this.indexing&&!closing&&!planned&&!this.stopping)this.indexBatchFailed();
       this.clearHeartbeat();this.failWork(this.stopping?"MEMORY_WORKER_STOPPED":"MEMORY_WORKER_EXITED");this.child=null;this.ready=false;this.indexing=false;
+      // q1024-memsearch-fable: the owner's saves this helper held unanswered go to the next helper at save-time priority
+      this.requeueOwnerSaves();
       // Design 3.1: a helper that went away may have left work no trigger will announce again; the open-time probes run once more.
       if(!this.stopping)probeWakes("helper-restart");
       // A planned exit (idle or reset-exit) loses no search that was never sent: it waits for the next helper. One already sent to this
       // helper is rejected now (r3.2.8c M3), so the search's own fallback answers inside its deadline.
       if(planned&&!this.stopping)for(const [requestId,pending] of this.queries)if(pending.sent){this.queries.delete(requestId);pending.cleanup();pending.reject(new Error("MEMORY_WORKER_EXITED"));}
-      if(planned&&!this.stopping&&this.queries.size&&Date.now()>=this.respawnAt)this.spawnWithReset();
-      else{for(const pending of this.queries.values()){pending.cleanup();pending.reject(new Error("MEMORY_WORKER_EXITED"));}this.queries.clear();}
+      // (q1024-memsearch-fable, ASTRA n4:9374: paused means paused here too. A search that was waiting when the owner paused memory starts
+      // no helper: it is answered below as the helper having left, and its own fallback replies.)
+      // memremove-b R7 (MAIN-RULING simplify, ASTRA d9e9c11bde): a search waiting on a planned exit never reads the start back-off; the
+      // drain decides again what is owed (q1024-memsearch-fable).
+      if(planned&&!this.stopping&&this.queries.size&&this.searchStartAllowed())this.spawnWithReset();
+      else this.rejectWaitingSearches();
       let delay=MEMORY_IDLE_SWEEP_MS;
       if(!this.stopping)try{delay=Math.min(delay,nextMemoryJobDelay()??delay);}catch{/* the lease remains recoverable by the fallback */}
       // A record that arrived while the helper was leaving was seen by a tick that found no ready helper and did nothing: look again now.
@@ -2061,7 +2104,9 @@ export class MemoryWorkerController {
     this.releaseChild=gone;
     child.on("exit",gone);
     // A process that never started has no exit to wait for.
-    child.on("error",error=>{if(!this.quietWarmFailure(child))this.setError("helper","MEMORY_WORKER_START_FAILED");logSwallowed("capture",error);if(child.pid===undefined)gone();});
+    // A send into a pipe that is already closed (EPIPE) is the helper going away, not a spawn failure: one fixed-word reason, the helper is ended,
+    // and its exit takes the one path every other death takes (status, back-off, restart). The raw error never reaches the log.
+    child.on("error",error=>{if(PIPE_GONE.has(causeOf(error))){logSwallowed("capture","MEMORY_WORKER_PIPE_CLOSED");if(this.child===child)this.killOwn(child);return;}if(!this.quietWarmFailure(child))this.setError("helper","MEMORY_WORKER_START_FAILED");logSwallowed("capture",error);if(child.pid===undefined){this.unjoined.delete(child);gone();}});
   }
   /** A message from the helper. While a writer hold is in force, a message whose handling writes is queued (in order) and dispatched once
    * the hold is released; the read-only ones (search results, checkpoint answers, the hello) are not held, so a search never waits on a VACUUM. */
@@ -2100,7 +2145,7 @@ export class MemoryWorkerController {
         this.acceptChildIo(child,event);
         if(type==="io")return;
       }
-      const request=type==="bg-grant-request"||type==="charge"||type==="wal-drain";
+      const request=type==="bg-grant-request"||type==="charge"||type==="wal-drain"||type==="index-setaside-request";
       if(this.stopping&&!request)return;
       if(!HOLD_EXEMPT_MESSAGES.has(String(type))&&(this.heldMessages.length||writersHeldForIndexBuild())){
         this.heldMessages.push({child,message});
@@ -2136,7 +2181,6 @@ export class MemoryWorkerController {
   }
   private helperGrants=new Map<string,AdmissionTicket>();
   /** idle W1a: the index batch (sent before the stop, not yet answered) whose one named write ask a stopping helper has been granted. */
-  private stopBatchGranted:string|null=null;
   /** B5 hook (E-owned; memv2-D): unregisters the running helper's WAL reader entry. */
   private walReader:(()=>void)|null=null;
   /** gone() order (E-owned; memv2-D, MAIN-RULING 21:16:33Z): the child whose entry walReader removes; an older child's late exit leaves a
@@ -2144,90 +2188,12 @@ export class MemoryWorkerController {
   private walReaderOf:ChildProcess|null=null;
   private releaseWalReaderOf(child:ChildProcess){if(this.walReaderOf===child)this.walReader?.();}
   private onWorkerMessage(child:ChildProcess,message:unknown){
-    const handlerStart=performance.now();
     {
       if(!message||typeof message!=="object")return;
       const event=message as {type?:string;result?:unknown;requestId?:string;reset?:boolean;records?:Array<{id:string;version:number;deleted:boolean}>;embeddingStatus?:string;scrubOwed?:boolean;fsWriteBlocks?:unknown;ioBytes?:unknown};
       const versioned=(message as {ioProtocol?:unknown}).ioProtocol===1;
       // the helper's own write counts ride on its index acknowledgements and its maintenance reports (worker.ts reportIo)
       if(!versioned&&("fsWriteBlocks" in event||"ioBytes" in event))this.noteWorkerIo(child,event.fsWriteBlocks,event.ioBytes);
-      if(event.type==="bg-grant-request"){
-        const ceiling=Number((message as {ceiling?:unknown}).ceiling);
-        const purpose=(message as {purpose?:unknown}).purpose;
-        const exitSeal=purpose==="exit-seal";
-        const leaving=this.stopping||this.idleAsk?.child===child||this.workerExit?.child===child;
-        // idle W1a (owners: io-stop batch id + this answer = here; the write and its ask = worker.ts stopBatchWrite): an orderly stop's FINAL
-        // write includes the index batch sent before the stop and not yet answered; io-stop named it. The helper's ask for that write carries
-        // the batch id and is granted, once per batch. An ask that names no batch (one already in transit at the stop, a vector or maintenance
-        // step), an idle or planned exit, a second ask and any other purpose are refused as before.
-        const stopBatch=(purpose==="bg"||purpose==="owner-delete")&&this.stopping&&this.child===child&&this.indexing&&this.indexRequestId!==null
-          &&(message as {batch?:unknown}).batch===this.indexRequestId&&this.stopBatchGranted!==this.indexRequestId
-          // (workerExit is set by every close, stop()'s too; the name is the fence: only stop()'s own io-stop carries it)
-          &&this.idleAsk?.child!==child;
-        const valid=Number.isSafeInteger(ceiling)&&ceiling>=0&&(exitSeal?leaving:!leaving||stopBatch);
-        let ticket:ReturnType<typeof ioBudget.admit>=null;
-        let stepBytes:number|undefined,reliefStep=false;
-        // Replanning producer/consumer owner: c3-memory; native caps owner: scperf-p1.
-        // An adaptive write may resize to the available pool. Fixed copies
-        // still require their full ceiling, and no operation runs on an offer
-        // until the helper has rebuilt its step for that pool.
-        // W5 (memv2-D io-budget admitIndexDebt): the helper's open-check copy of a log larger than any background ticket
-        const indexDebt=purpose==="index-debt";
-        // idle-drained x W5 (integrator spec-cand-1021-r8): no index-debt copy is granted to a helper the controller is ending either.
-        if(valid&&indexDebt)ticket=this.idleDrainEnd===child?null:ioBudget.admitIndexDebt(ceiling);
-        else if(valid){
-          const adaptive=!exitSeal&&(message as {replan?:unknown}).replan===true;
-          const ownerDelete=purpose==="owner-delete";
-          const page=ioMeterPageSize(),exempt=ownerDelete&&this.ownerDeleteWindowOpen();
-          const minimum=commitCeiling(META_ENVELOPE_FRAMES+32,4096,page)+checkpointCeiling(META_ENVELOPE_FRAMES+32,4096,page)+4*page;
-          // idle-relaunch: until the helper the idle rule started is ready, its index open is capture work inside the idle allowance
-          // (the parent's writes share that allowance, so no separate parent room is held back). Once ready, idle index work stays closed.
-          const idleOpen=!ownerDelete&&this.idleStartChild===child&&(exitSeal||(!this.ready&&ioBudget.admissionIdle()));
-          const grant=():{ticket:AdmissionTicket|null;stepBytes?:number}=>{
-            if(exitSeal&&ceiling>exitSealCeiling(MEMW_TICK_TRUNCATE_BYTES,4096,page))return {ticket:null};
-            let room=adaptive?Math.min(ceiling,ownerDelete?ioBudget.copyRoom(exempt):Math.max(0,ioBudget.backgroundRoom()-(idleOpen?0:HELPER_PARENT_WRITE_ROOM))):ceiling;
-            // Startup maintenance cannot finish its copy yet; offer one checked metadata step instead of retaining the minute's pool.
-            if(adaptive&&!ownerDelete&&performance.now()-this.chargeStartEntry.at<(this.options.startHoldMs??CHARGE_START_HOLD_MS))room=Math.min(room,minimum);
-            // bgstarve (one relief door): a step the gate's own room cannot hold waits in the gate's relief queue as the index lane;
-            // on its turn it is cut to what is left of the minute's grant (never an exit seal or an owner's deletion copy)
-            const relieved=():{ticket:AdmissionTicket|null;stepBytes?:number}=>{
-              if(exitSeal||ownerDelete)return {ticket:null};
-              // (a real pending job of the index family: the dispatcher's ticket source for the helper's own steps)
-              this.reliefHelperAskAt=Date.now();if(!this.reliefSince.has("index"))this.reliefSince.set("index",Date.now());this.armReliefTimer();
-              const need=Math.min(ceiling,ioBudget.bgReliefGrantRoom());
-              if(need<HELPER_RELIEF_STEP_MIN_BYTES)return {ticket:null};
-              const step=ioBudget.admit("BG",need,0,{relief:true});
-              if(step)reliefStep=true;
-              return step?{ticket:step,stepBytes:need}:{ticket:null};
-            };
-            if(room!==ceiling&&room<minimum)return relieved();
-            const admitted=ioBudget.admit(ownerDelete?"FGCOPY":"BG",room,0,{ownerDeletion:exempt});
-            if(!admitted)return relieved();
-            return room<ceiling?{ticket:admitted,stepBytes:room}:{ticket:admitted};
-          };
-          try{({ticket,stepBytes}=ioBudget.withBgReliefLane("index",()=>idleOpen?ioBudget.withSource("memory-capture",grant):grant()));}
-          catch(error){logSwallowed("index",error);/* reply with the refusal */}
-        }
-        if(ticket&&stopBatch)this.stopBatchGranted=this.indexRequestId;
-        // A helper explicitly waiting for a refused byte permit is alive.
-        // Keep its CPU capture queue available through the next admission window.
-        let retryInMs=MEMORY_IDLE_SWEEP_MS;
-        try{retryInMs=ioBudget.nextAdmissionMs();}catch(error){logSwallowed("index",error);}
-        if(!ticket&&this.indexing)this.indexDeadline=Date.now()+retryInMs+60000;
-        // The refused step is the helper's index open returning with its index object in hand: from here a drained idle helper can be ended.
-        // (a refused index-debt copy is the open check still under way, not the open returning: it does not mark the helper drainable)
-        if(!ticket&&!leaving&&!indexDebt&&!this.ready&&this.indexStepRefused!==child){this.indexStepRefused=child;this.schedule(MEMORY_DRAIN_GAP_MS);}
-        // A helper the controller is ending is refused every step: the refusal starts no start watch for it (the watch would kill it before its last receipt).
-        if(!ticket&&!leaving&&!this.ready){
-          // W5 init watch (E-owned; memv2-D): a helper waiting on a refused index-debt ask is alive until the door's own retry time
-          const delay=Math.max(retryInMs,indexDebt?ioBudget.indexDebtRetryMs():0)+MEMORY_WORKER_INIT_MS;
-          this.initDeadline=Date.now()+delay;this.clearInitWatch();
-          this.initWatch=setTimeout(()=>{this.initWatch=null;if(this.child===child&&!this.ready&&!this.stopping)this.failInit("MEMORY_WORKER_INIT_TIMEOUT");},delay+MEMORY_IDLE_SWEEP_MS);this.initWatch.unref();
-        }
-        const id=randomUUID();
-        if(ticket)this.helperGrants.set(id,ticket);
-        child.send({type:"bg-grant",ticket:ticket?{...ticket,id,purpose:exitSeal?"exit-seal":purpose==="owner-delete"?"owner-delete":indexDebt?"index-debt":"bg",...stepBytes!==undefined?{stepBytes}:{},...reliefStep?{relief:true as const}:{}}:null,retryInMs:indexDebt&&!ticket?ioBudget.indexDebtRetryMs():retryInMs});return;
-      }
       if(event.type==="bg-grant-settle"){this.settleHelperGrant(message);return;}
       if(event.type==="io")return;
       // r3.2.2 D1: a checkpoint charge, granted or refused in this handler turn; the helper runs the checkpoint only on a grant. The ack
@@ -2246,26 +2212,44 @@ export class MemoryWorkerController {
         if(this.idleExit===child)return;
         this.captureReadyChild=child;
         this.wake();
-        const manifestFile=join(SERVER_ROOT,"memory-model-manifest.json");
-        const manifest=this.options.manifest??JSON.parse(readFileSync(existsSync(manifestFile)?manifestFile:join(SERVER_ROOT,"..","shared","memory-model-manifest.json"),"utf8"));
+        const manifest=this.modelManifest();
         const init=(modelDirectory:string,extra:{fallbackModelDirectory?:string;strictModelRoot?:boolean}={})=>{if(child.connected===false||this.child!==child||this.stopping||this.idleExit===child)return;
           // r3.2.8 3.1.4: R is read from the durable row before the helper's first open; a row that cannot be read is a failed start.
           let reset:IndexResetRequest|null;
           try{reset=indexResetRequested();}catch(error){logSwallowed("index",error);this.failInit("MEMORY_WORKER_START_FAILED");return;}
           this.startReset=reset?{child,resetId:reset.resetId}:null;
-          child.send({type:"init",...reset?{reset}:{},authorityPath:join(DATA_DIR,"messages.db"),indexPath:join(DATA_DIR,"memory-index.db"),modelDirectory,manifest,...this.options.wasmIdleExitMs!==undefined?{wasmIdleExitMs:this.options.wasmIdleExitMs}:{},...extra});};
-        // The app's own verified copy wins; otherwise the user's downloaded copy path (never modified here).
-        if(this.options.modelDirectory||!bundledModelDirectory()){init(this.options.modelDirectory??join(DATA_DIR,"memory-model"));return;}
-        void resolveMemoryModelDirectory(manifest,{dataDir:DATA_DIR}).then(resolved=>init(resolved.directory,resolved.source==="bundled"?{fallbackModelDirectory:resolved.fallback,strictModelRoot:true}:{}),()=>init(join(DATA_DIR,"memory-model")));
+          const send=()=>{child.send({type:"init",...reset?{reset}:{},authorityPath:join(DATA_DIR,"messages.db"),indexPath:join(DATA_DIR,"memory-index.db"),modelDirectory,manifest,...this.options.wasmIdleExitMs!==undefined?{wasmIdleExitMs:this.options.wasmIdleExitMs}:{},...extra});};
+          // q1024-recallreader: a plain start left the reader open, and the row may have become 'requested' since the fork. An init that
+          // carries R is sent only once this process holds no handle on the set (the helper's trigger A renames it): shut the reader, and
+          // if a scan is still running, wait for the drain. Not drained: a failed start (the respawn drains first, spawnWithReset).
+          if(reset){
+            blockMemoryIndexReader("init-reset");
+            if(memoryIndexScansActive()>0){
+              void drainMemoryIndexReaders(RESET_DRAIN_MAX_MS,"init-reset").then(verdict=>{
+                if(child.connected===false||this.child!==child||this.stopping||this.idleExit===child)return;
+                if(verdict!=="drained"){logSwallowed("index","MEMORY_INDEX_READER_STUCK");this.failInit("MEMORY_WORKER_START_FAILED");return;}
+                send();
+              },error=>{logSwallowed("index",error);if(this.child===child&&!this.stopping)this.failInit("MEMORY_WORKER_START_FAILED");});
+              return;
+            }
+          }
+          send();};
+        // The app's own copy wins once verified; otherwise the user's downloaded copy path (never modified here). The helper verifies every file
+        // before it loads it and falls back to the downloaded copy (embeddings.ts loadFrom), so init does not wait for this process's own hash
+        // (q1024-memspeed: on the first start after a launch that wait was 1.3-2 s of the owner's first answer).
+        const bundled=this.options.modelDirectory?null:bundledModelDirectory();
+        if(!bundled){init(this.options.modelDirectory??join(DATA_DIR,"memory-model"));return;}
+        init(bundled,{fallbackModelDirectory:join(DATA_DIR,"memory-model"),strictModelRoot:true});
         return;
       }
       // MEMW: the helper's durable stop (index-stop), its gate clearing, and its drain of every reader snapshot (1.11)
       if(event.type==="index-stop"){const stop=(event as {stop?:IndexStopReport}).stop;if(stop&&typeof stop.fileId==="string"&&typeof stop.seq==="number")this.stopSeen=stop;this.settleOverrun(child);return;}
-      if(event.type==="gate-clear"){if(this.batchHold?.reason==="segment-gate"||this.batchHold?.reason==="age-blocked")this.batchHold=null;this.scheduleTick(handlerStart);return;}
+      if(event.type==="gate-clear"){if(this.batchHold?.reason==="segment-gate"||this.batchHold?.reason==="age-blocked")this.batchHold=null;this.scheduleTick();return;}
+      if(event.type==="index-setaside-request"){this.answerSetAside(child,(event as {requestId?:unknown}).requestId);return;}
       if(event.type==="wal-drain"){setIndexWriterDrain((event as {on?:unknown}).on===true);try{child.send({type:"wal-drain-ack"});}catch{/* the helper is gone; its exit clears the drain */}return;}
       if(event.type==="model-ready"){if(this.child===child)this.modelReady=true;return;}
       // The helper's own deletion-scrub debt: messages arrive in order, so the newest says whether any is left.
-      if(event.type==="scrub-done"){this.scrubOwed=false;this.closeOwnerDeleteWindow();return;}
+      if(event.type==="scrub-done"){this.scrubOwed=false;return;}
       if(event.type==="initialised"){
         if(this.life?.child===child)this.life.initialised=true;
         // B5 hook (E-owned; added by memv2-D per MAIN-RULING 18:59Z): the helper is a WAL reader memory owns. At the half gate it is told
@@ -2276,7 +2260,6 @@ export class MemoryWorkerController {
         const off=registerWalReader({name:"memory helper",memory:true,release:done=>{released=done;try{child.send({type:"wal-release"});}catch{released=null;done();}},restart:()=>this.killOwn(child)});
         this.walReaderOf=child;this.walReader=()=>{off();child.off("message",ack);this.walReader=null;this.walReaderOf=null;};}
         this.openExitStreak=0;
-        this.wasmHelper=(event as {wasm?:boolean}).wasm===true;
         // MEMW: every initialised carries the helper's stop and the reset it finished (R10 fields)
         const init=event as {resetDone?:unknown;walOverStop?:IndexStopReport|null;gateClear?:unknown};
         const carried=this.startReset?.child===child?this.startReset.resetId:null;
@@ -2285,7 +2268,7 @@ export class MemoryWorkerController {
         if(finished)this.resetDoneSeen=carried;
         if(init.walOverStop&&typeof init.walOverStop.fileId==="string"&&typeof init.walOverStop.seq==="number")this.stopSeen=init.walOverStop;
         if(this.batchHold?.reason==="merge-floor"||((this.batchHold?.reason==="segment-gate"||this.batchHold?.reason==="age-blocked")&&init.gateClear===true))this.batchHold=null;
-        this.scrubOwed=event.scrubOwed===true;if(!this.scrubOwed)this.closeOwnerDeleteWindow();
+        this.scrubOwed=event.scrubOwed===true;
         // The index was rebuilt: every record is owed to it again. If the database is locked just now the owing is kept and applied by the next tick
         // (before any indexing starts), not lost and not thrown into the message handler.
         if(event.reset&&carried===null)this.resetPending=true;
@@ -2301,12 +2284,13 @@ export class MemoryWorkerController {
         this.ready=true;this.initFailures=0;this.warmStart=null;this.clearInitWatch();this.clearError("helper");this.unblockUnlessResetRequested();setWalCheckpointRequester(()=>this.requestCheckpoint());setScrubRewriteFinisher(()=>this.requestFinishRewrite());
         for(const [requestId,pending] of this.queries)if(!pending.sent){pending.sent=true;try{sendSearch(m=>child.send(m),requestId,pending.input);}catch{this.queries.delete(requestId);pending.cleanup();pending.reject(new Error("MEMORY_QUERY_REFUSED"));logSwallowed("recall","MEMORY_QUERY_REFUSED");}}
         if(this.warmOwed){this.warmOwed=false;this.requestWarm(child);}
-        this.scheduleTick(handlerStart);return;
+        if(this.ownerSaves.size)this.later(()=>this.sendOwnerSaves());
+        this.scheduleTick();return;
       }
       if(event.type==="idle-exit-request"){
         // Granted only when nothing is owed to or by this helper; from then on the controller treats it as gone (searches wait, nothing is sent).
         // idle-relaunch: while idle with a capture still owed it stays, so the queue drains before the helper idles again (a start made later would be one more boot inside the idle allowance).
-        if(this.child===child&&this.ready&&!this.queries.size&&!this.indexing&&!this.work&&!this.checkpoints.size&&!(ioBudget.admissionIdle()&&this.idleCaptureOwed())){
+        if(this.child===child&&this.ready&&!this.queries.size&&!this.indexing&&!this.work&&!this.checkpoints.size&&!(ioBudget.admissionIdle()&&(this.idleCaptureOwed()||this.idleIndexOwed()))){
           this.askIdleExit(child);
         }
         return;
@@ -2314,8 +2298,9 @@ export class MemoryWorkerController {
       if(event.type==="checkpoint-result"&&event.requestId){const done=this.checkpoints.get(event.requestId);if(done){this.checkpoints.delete(event.requestId);done((event as {ok?:boolean}).ok===true);}return;}
       if(event.type==="query-result"&&event.requestId){const pending=this.queries.get(event.requestId);if(pending){this.queries.delete(event.requestId);pending.cleanup();pending.resolve(event.result as MemorySearchResult);}return;}
       if(event.type==="index-result"){
-        if(typeof event.scrubOwed==="boolean"){this.scrubOwed=event.scrubOwed;if(!event.scrubOwed)this.closeOwnerDeleteWindow();}
+        if(typeof event.scrubOwed==="boolean")this.scrubOwed=event.scrubOwed;
         if(event.requestId!==this.indexRequestId)return;
+        for(const key of this.indexSent.keys())this.indexFailures.delete(key);
         // The helper has answered; its deadline cannot expire while our checked receipts wait for admission.
         this.indexDeadline=0;
         // A batch the helper answered failed lists only its committed records; the rest keep their pending receipts (1.8 R2, R3).
@@ -2330,37 +2315,20 @@ export class MemoryWorkerController {
         // memv2 lane A (A10): before each transaction the writer waits until the recall applier and every view build in flight are
         // within RECALL_PRODUCER_ROOM journal rows; the applier's own commit settles that wait (no timer). A transaction journals one
         // 'receipts' range row per 256 receipts (at most 8 for a full slice).
-        let next=0,receiptRows=RECEIPT_PAGE_ROWS,roomWaiting=false;const points:Array<{rows:number;bytes:number}>=[];
-        // (the receipts of an index batch are the index family's writes: the relief dispatcher's grant to the index covers them)
-        const writeReceipts=():void=>ioBudget.withBgReliefLane("index",receiptsStep);
+        let next=0;const receiptRows=RECEIPT_PAGE_ROWS;
+        // q1024-memsearch-fable (MAIN-RULING memint-3 (2)(3)): the receipts of the batch that carries the owner's own save are the owner's
+        // write, as the save itself was: written under no background source, never parked until the capture backlog leaves room.
+        // The same holds for a batch the owner's save is queued behind: its receipts are what the save waits on (the save is sent when
+        // they are written), so from the moment a save is queued they are written the same way, and asked again at once (receiptsKick).
+        // q1025-forgetkill (MAIN-RULING :16617 (2)): so are the receipts of a batch of an owner deletion's removals (every record sent
+        // deleted, none rolled): on an idle start the background room stayed empty, the words had left the index and the receipts stayed delete-pending
+        const ownerDeletion=sent.size>0&&rolled.size===0&&[...sent.values()].every(state=>state==="deleted");
+        const ownerBatch=():boolean=>(this.ownerSaveBatch!==null&&this.ownerSaveBatch===requestId)||this.ownerSaves.size>0||ownerDeletion;
+        const writeReceipts=():void=>ownerBatch()?ioBudget.withoutSource(receiptsStep):receiptsStep();
+        this.receiptsKick=()=>{if(this.indexRequestId===requestId)this.later(writeReceipts);};
         const receiptsStep=():void=>{
           if(this.indexRequestId!==requestId)return;
-          if(roomWaiting)return;
-          if(!recallJournalRoom(database())){roomWaiting=true;void whenRecallJournalRoom(database()).then(()=>{roomWaiting=false;this.later(writeReceipts);});return;}
           const started=performance.now(),from=next;
-          // This fixed-size transaction can need the full statement allowance and its copy reserve.
-          // The checked transaction sizes its grant to the room that remains
-          // and rolls back/shrinks a refused slice. A fixed 2 MiB floor can
-          // strand a small final slice despite enough admitted byte room.
-          // The owner thread never waits for the admission ledger lock: a reading taken while the checkpointer thread holds it
-          // comes back closed (no room). That is contention, not a spent minute: the same checked write is asked again a moment later.
-          const lockMisses=ioBudget.admissionHealth().lockTimeouts;
-          const room=ioBudget.backgroundRoom();
-          if(room<=0){this.later(writeReceipts,ioBudget.admissionHealth().lockTimeouts>lockMisses?BUSY_RETRY_MS:ioBudget.nextAdmissionMs());return;}
-          // Once a slice has committed, its measured all-in bytes per row (copy debt included) size the next one to the grant
-          // the checked transaction will offer (half the room, at most 1 MiB), so a slice that cannot fit is never attempted.
-          if(points.length){
-            const grant=Math.min(Math.floor(room/2),1024*1024);
-            // The two-size fit errs high on a tail of mixed sizes. When it finds no room, the single-size estimate (a quarter of the worst
-            // slice as the fixed share) still gets one slice of the grant, so the drain does not wait while one fits; a refusal halves it.
-            const worst=points.reduce((a,b)=>b.bytes/b.rows>a.bytes/a.rows?b:a);
-            let fit=receiptRowsThatFit(points,grant);
-            if(fit<1)fit=receiptRowsThatFit([worst],grant);
-            if(fit<1){this.later(writeReceipts,ioBudget.nextAdmissionMs());return;}
-            // A refusal's halved size stays in force until a commit restores 2048: the fit can only lower it.
-            receiptRows=Math.min(receiptRows,fit);
-          }
-          const spentBefore=ioBudget.admissionState();
           let rowsDoneAt=started,rowCpuMs=0;
           const reportCpu=workerSliceTestHooks.rowWorkCpuMs;
           try{
@@ -2398,19 +2366,9 @@ export class MemoryWorkerController {
             });
             // After the commit (its fsync included): one numbers-only line when the turn trace is on.
             traceIndexSlice(performance.now()-started,rowsDoneAt-started,next-from);
-            const spentAfter=ioBudget.admissionState(),spent=spentAfter.bg+spentAfter.debt-spentBefore.bg-spentBefore.debt;
-            if(next>from&&spent>0){points.push({rows:next-from,bytes:spent});if(points.length>8)points.shift();}
-            receiptRows=RECEIPT_PAGE_ROWS;
             this.clearError("index");
           }catch(error){
-            const attempted=next-from;
             next=from; // the slice rolled back
-            // Row work exceeded this transaction's allowance: a smaller slice can still fit the current minute.
-            if(isBgDeferred(error)&&attempted>1&&ioBudget.backgroundRoom()>0){receiptRows=Math.max(1,Math.floor(attempted/2));this.later(writeReceipts);return;}
-            // The grant was refused while the ledger lock was held (nothing was admitted without it): asked again a moment later, not at the next minute.
-            if(isBgDeferred(error)&&ioBudget.admissionHealth().lockTimeouts>lockMisses){logSwallowed("index",error,BUSY_RETRY_MS);this.later(writeReceipts,BUSY_RETRY_MS);return;}
-            // The write lock is held elsewhere: the receipts are written a moment later, the job is not failed and nothing is shown.
-            if(isBgDeferred(error)){const delay=this.bgRetryMs(error);logSwallowed("index",error,delay);this.later(writeReceipts,delay);return;}
             if(isDatabaseBusy(error)){logSwallowed("index",error,BUSY_RETRY_MS);this.later(writeReceipts,BUSY_RETRY_MS);return;}
             this.swallowed("index","index","MEMORY_INDEX_FAILED",error);
             next=records.length;
@@ -2421,7 +2379,12 @@ export class MemoryWorkerController {
           // Revocation erased these records' text in the main database after the chat's own log scrub: its log cleanup is owed again,
           // with its own bounded retries, apart from this batch.
           if(records.some(row=>row.deleted&&!rolled.has(`${row.id}\u0000${row.version}`)))void scrubWalAfterDelete().catch(()=>{});
-          this.indexing=false;this.indexRequestId=null;this.indexSent=new Map();this.indexRolled=new Set();this.scheduleTick(started);
+          if(this.ownerSaveBatch===requestId){
+            const named=new Set(records.map(row=>`${row.id}\u0000${row.version}`));
+            for(const [key,ref] of this.ownerSaveTaken)if(!named.has(key)&&(ref.tries??0)<OWNER_SAVE_TRIES&&!this.ownerSaves.has(key))this.ownerSaves.set(key,{...ref,tries:(ref.tries??0)+1});
+          }
+          this.ownerSaveTaken=[];
+          this.indexing=false;this.indexRequestId=null;this.ownerSaveBatch=null;this.receiptsKick=null;this.indexSent=new Map();this.indexRolled=new Set();this.scheduleTick();if(this.ownerSaves.size)this.later(()=>this.sendOwnerSaves());
         };
         this.later(writeReceipts);
         return;
@@ -2429,7 +2392,7 @@ export class MemoryWorkerController {
       // The helper's word-table age fill (worker.ts fillAgeIndex, 1.0.3 lane 2): a note for the status line, and the cutover. Neither is a work result.
       if(event.type==="index-note"){const note=(event as {note?:unknown}).note;this.indexNote=typeof note==="string"?note.slice(0,120):"";return;}
       if(event.type==="index-aged"){this.indexNote="";console.log("[memory] search index is in age order");return;}
-      if(event.type==="index-error"){this.setError("index","MEMORY_INDEX_FAILED");logSwallowed("index","MEMORY_INDEX_FAILED",MEMORY_IDLE_SWEEP_MS);this.askRolledPass();this.indexing=false;this.indexRequestId=null;this.schedule(MEMORY_IDLE_SWEEP_MS);return;}
+      if(event.type==="index-error"){this.indexBatchFailed();this.setError("index","MEMORY_INDEX_FAILED");logSwallowed("index","MEMORY_INDEX_FAILED",MEMORY_IDLE_SWEEP_MS);this.askRolledPass();this.indexing=false;this.indexRequestId=null;this.requeueOwnerSaves();this.schedule(MEMORY_IDLE_SWEEP_MS);return;}
       // Work is only sent once the helper is ready, so an error before then is its initialisation failing.
       // A refused search names its request: that search fails and is logged as recall. It is not a capture result.
       // A refusal for a search that already ended (timed out, cancelled) is logged and dropped; it is never a result of the capture work.
@@ -2446,9 +2409,11 @@ export class MemoryWorkerController {
       const deliver=()=>{
         if(this.work!==work)return;  // the work timed out or the worker exited in between
         this.clearHeartbeat();
-        const started=performance.now();
         try {
           const result=resultSchema.parse(event.result);
+          // The publication is the capture family whatever lane the helper's answer arrived in (a helper forked inside a learning pass
+          // keeps that lane for its life): in a foreign lane captureForeground() is false, and after one grant refusal every retry on an
+          // idle minute met the idle gate (io-budget.ts beforeWrite) with the lease held, so the next capture was never claimed.
           try { heldStep("memory.publish",()=>ioBudget.withSource("memory-capture",()=>publishMemoryWork(work,this.owner,result))); }
           catch(error) {
             // The authority moved while the worker held the job (a bot, room or
@@ -2458,7 +2423,7 @@ export class MemoryWorkerController {
             // Not a worker failure, so no attempt is spent and no error is
             // reported for it.
             if(!isStaleMemoryPublication(error))throw error;
-            this.settleStale(error);this.work=null;this.scheduleTick(started);return;
+            this.settleStale(error);this.work=null;this.scheduleTick();return;
           }
           this.clearError("capture","tick");
           this.staleRequeues.delete(this.staleKey(work));
@@ -2477,6 +2442,7 @@ export class MemoryWorkerController {
                 this.swallowed("capture","checkpoint","MEMORY_CHECKPOINT_FAILED",error);
               }
             };
+            // the checkpoint is the capture family too: in the answer's lane its write (and every later() retry armed from it) met the idle gate
             refresh(work.id);
           }
         } catch(error) {
@@ -2488,7 +2454,7 @@ export class MemoryWorkerController {
         }
         this.work=null;
         // The one coalesced wake also drives the debt publication committed.
-        this.scheduleTick(started);
+        this.scheduleTick();
       };
       // Publication runs after the handler returns, with the lease held until its durable debt commits.
       this.later(deliver);
@@ -2578,25 +2544,55 @@ export class MemoryWorkerController {
     try { deferred=deferStaleMemoryWork(this.work,this.owner,reason); } catch { /* the database is unavailable; the lease expires on its own */ }
     console.warn(`[memory] worker result for job ${this.work.id} was ${stale} after ${STALE_MEMORY_REQUEUE_LIMIT} stale requeues (the authority kept moving while the job was leased); ${deferred?`deferred with an attempt spent (${reason})`:"lease no longer held, nothing to defer"}`);
   }
+  /** Ends the helper process (all a handover needs of stop(): not its wait for the idle tasks, which may run long) and resolves once it has really
+   * exited. stopping is set first so no exit respawns it. False when a kill was not seen to land within the wait. */
+  async haltHelper():Promise<boolean>{
+    this.halted=true;this.stopping=true;this.started=false;
+    return this.endChild();
+  }
+  private async endChild(handled?:ChildProcess|null):Promise<boolean>{
+    // every helper not seen to exit, the current one and any a stop() let go: a handover must not find an empty slot while one is alive.
+    // `handled`: the helper stop() already closed through closeChild (its own grace and exit watch), not waited on a second time.
+    const all=new Set(this.unjoined);if(this.child)all.add(this.child);if(handled)all.delete(handled);
+    return (await Promise.all([...all].map(child=>this.endOne(child)))).every(Boolean);
+  }
+  private async endOne(child:ChildProcess):Promise<boolean>{
+    if(child.exitCode!=null||child.signalCode!=null)return true;
+    let gone=true;
+    // Past the grace the helper is ended: what it owes is durable, its index survives a kill (SQLite WAL), and every caller goes on
+    // to work that must not depend on one busy helper (the rest of this stop, a change of memory mode, a Cloud home's drain).
+    await new Promise<void>(resolve=>{
+      let killed:ReturnType<typeof setTimeout>|undefined;
+      // A kill not seen to land by the wait: the helper is let go, so the next start gets a new one and its late exit changes nothing.
+      const letGo=()=>{gone=false;if(this.child===child){if(this.childIo?.child===child){this.childIo.receipts.exit();this.childIo=null;}this.clearHeartbeat();this.failWork("MEMORY_WORKER_STOPPED");this.child=null;this.ready=false;this.indexing=false;this.modelReady=false;this.idleExit=null;this.warmStart=null;this.clearInitWatch();}resolve();};
+      const grace=setTimeout(()=>{child.kill("SIGKILL");killed=setTimeout(letGo,MEMORY_WORKER_KILL_WAIT_MS);},MEMORY_WORKER_STOP_GRACE_MS);
+      child.once("exit",()=>{clearTimeout(grace);if(killed)clearTimeout(killed);resolve();});
+      if(this.childIo?.child===child&&this.childIo.receipts.negotiated){
+        try{child.send({type:"io-stop"});}catch{markIoMeterUnknown();child.disconnect();}
+      }else if(child.connected!==false)child.disconnect();
+    });
+    return gone;
+  }
   async stop() {
     this.stopping=true;this.started=false;if(this.timer)clearTimeout(this.timer);this.timer=null;this.scheduledAt=Infinity;
     this.deferredFailure=null;if(this.deferredFailureTimer)clearTimeout(this.deferredFailureTimer);this.deferredFailureTimer=null;this.deferredFailureNow=false;
     this.requested=false;this.consolidationWake=false;this.captureOwedCheckpoints.clear();
     if(this.captureOwedTimer)clearTimeout(this.captureOwedTimer);this.captureOwedTimer=null;
-    if(this.maintenanceTimer)clearInterval(this.maintenanceTimer);this.maintenanceTimer=null;this.offReliefHold?.();this.offReliefHold=null;
-    if(this.reliefTimer)clearTimeout(this.reliefTimer);this.reliefTimer=null;this.reliefSince.clear();this.reliefTickets.length=0;this.reliefRefusals.clear();this.reliefSettled.clear();this.reliefStart.clear();this.reliefHelperAskAt=-Infinity;
+    if(this.maintenanceTimer)clearInterval(this.maintenanceTimer);this.maintenanceTimer=null;
+
     if(this.sweepTimer)clearTimeout(this.sweepTimer);this.sweepTimer=null;this.offCounted?.();this.offCounted=null;this.offAsked?.();this.offAsked=null;
     if(this.notebookTimer)clearInterval(this.notebookTimer);this.notebookTimer=null;
     if(this.bootWarmTimer)clearTimeout(this.bootWarmTimer);this.bootWarmTimer=null;
     if(this.bootRecoveryTimer)clearTimeout(this.bootRecoveryTimer);this.bootRecoveryTimer=null;
     this.clearInitWatch();
     this.clearHeartbeat();
-    this.unsubscribe?.();this.unsubscribe=null;
+    this.unsubscribe?.();this.unsubscribe=null;this.offOwnerSave?.();this.offOwnerSave=null;this.ownerSaves.clear();
     for(const pending of this.queries.values()){pending.cleanup();pending.reject(new Error("MEMORY_WORKER_NOT_READY"));}this.queries.clear();
     this.consolidationAbort.abort();
     const child=this.child;
     const closing=child?this.closeChild(child,MEMORY_WORKER_STOP_GRACE_MS):undefined;
     await Promise.allSettled([...this.consolidationTasks,...this.admissionWaiters,this.idleTask,this.maintenanceTask,this.continuityTask,closing]);
+    await this.endChild(child);
     for(const ticket of this.helperGrants.values())ioBudget.settle(ticket,ticket.bytes);this.helperGrants.clear();
     ioBudget.sampleByteSource("memory-worker");this.unregisterBytes?.();this.unregisterBytes=null;
     if(this.statusScanTimer)clearTimeout(this.statusScanTimer);this.statusScanTimer=null;
@@ -2621,8 +2617,10 @@ export class MemoryWorkerController {
     });
   }
   private settleCheckpoints(ok:boolean){for(const done of this.checkpoints.values())done(ok);this.checkpoints.clear();}
+  /** A search asked now would start a helper (search.ts reads the words first: the start blocks the index reader, q1024-recallhydra). */
+  coldStart():boolean{return this.child===null&&!this.stopping;}
   search(input:MemorySearchInput,signal:AbortSignal):Promise<MemorySearchResult>{
-    if(this.stopping||this.queries.size>=64)return Promise.reject(new Error("MEMORY_WORKER_NOT_READY"));
+    if(this.stopping)return Promise.reject(new Error("MEMORY_WORKER_NOT_READY"));
     if(signal.aborted)return Promise.reject(new Error("MEMORY_QUERY_CANCELLED"));
     const requestId=randomUUID();
     return new Promise((resolve,reject)=>{
@@ -2632,7 +2630,8 @@ export class MemoryWorkerController {
       this.queries.set(requestId,pending);
       if(this.idleAsk)this.updateIdleAsk(this.idleAsk);
       try{
-        if(!this.child){if(Date.now()<this.respawnAt)throw new Error("MEMORY_WORKER_START_BACKOFF");this.spawnWithReset();}
+        if(!this.child)this.spawnWithReset();
+        else this.ownerNudge();
         if(this.ready&&this.idleExit!==this.child){pending.sent=true;sendSearch(m=>this.child!.send(m),requestId,input);}
       }catch{this.queries.delete(requestId);pending.cleanup();this.setError("helper","MEMORY_WORKER_START_FAILED");logSwallowed("recall","MEMORY_WORKER_START_FAILED");reject(new Error("MEMORY_WORKER_START_FAILED"));}
     });

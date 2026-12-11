@@ -47,15 +47,17 @@ export function roomResendSender(transcript: readonly Message[], note: Message, 
 }
 
 /** L1: claims Send again once on the server BEFORE dispatching. Fail-conservative (L2): when the claim is refused or its answer is lost, nothing is
- * dispatched; the person can resend from the composer. */
+ * dispatched. A refusal (false) spends the row; a lost answer (rejects) gives the button back with one line, because pressing again only asks the
+ * server once more and the server claims a row at most once (SU12). */
 export type ResendClaim = () => Promise<boolean>;
 
 export function ResendNoteRow({ text, onSendAgain, claim, used }: { text: string; onSendAgain?: () => void; claim?: ResendClaim; used?: boolean }) {
-  const [sent, setSent] = useState(false);
+  const [sent, setSent] = useState(false), [failed, setFailed] = useState(false), [refused, setRefused] = useState(false);
   const press = () => {
-    setSent(true);
+    setSent(true); setFailed(false); setRefused(false);
     if (!claim) { onSendAgain?.(); return; }
-    void claim().then((claimed) => { if (claimed) onSendAgain?.(); }, () => { /* lost answer: nothing sent; the row stays spent */ });
+    // A refusal can follow this row's own lost answer (the server claimed it, the answer never came): nothing was sent, so say so.
+    void claim().then((claimed) => { if (claimed) onSendAgain?.(); else setRefused(true); }, () => { setSent(false); setFailed(true); });
   };
   return (
     <div className="flex justify-start">
@@ -68,6 +70,9 @@ export function ResendNoteRow({ text, onSendAgain, claim, used }: { text: string
             <RotateCcw size={12} aria-hidden="true" />{t("sendNotice.sendAgain")}
           </button>
         )}
+        {/* A lost answer then the row's live update saying it was used: the server won the claim this press never heard, so nothing was sent. */}
+        {(refused || (failed && Boolean(used))) && <span role="status" data-testid="resend-note-used" className="basis-full text-[12px] text-ink-secondary">{t("sendNotice.sendAgainUsed")}</span>}
+        {failed && !used && <span role="alert" data-testid="resend-note-failed" className="basis-full text-[12px] text-ink-secondary">{t("sendNotice.sendAgainFailed")}</span>}
       </div>
     </div>
   );

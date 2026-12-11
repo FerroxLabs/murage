@@ -1,0 +1,70 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "unstick1-1026-copyrev2",
+    "account": "claude opus 5.5 subagent, second independent read-only copy review of the 10 de, hi, ja and zh SR22 forget card corrections the unstick1-1026-copyrev seat wrote (wrote none of them)"
+  },
+  "author": "unstick1-1026-copyrev",
+  "date": "2026-12-10",
+  "base": "c0f76ac05d",
+  "scope": "SR22: second independent review of the 10 corrections written by unstick1-1026-copyrev, + reviewers.json",
+  "strings": {
+    "de:memorySettings.forgetHeld.bodyOne": {
+      "text": "Murage konnte etwas für {names} nicht vollständig vergessen. Bis das erledigt ist, kann dieser Bot nicht chatten, damit nichts darauf zugreifen oder es erneut speichern kann. Deine anderen Bots, deine Chats, die Einstellungen und Backups funktionieren wie gewohnt.",
+      "en": "Murage couldn't finish forgetting something for {names}. Until it's done, it can't chat, so nothing can read it or save it again. Your other bots, your chats, Settings and backups work as usual.",
+      "verdict": "pass"
+    },
+    "de:memorySettings.forgetHeld.bodyMany": {
+      "text": "Murage konnte etwas für {names} nicht vollständig vergessen. Bis das erledigt ist, können diese Bots nicht chatten, damit nichts darauf zugreifen oder es erneut speichern kann. Deine anderen Bots, deine Chats, die Einstellungen und Backups funktionieren wie gewohnt.",
+      "en": "Murage couldn't finish forgetting something for {names}. Until it's done, they can't chat, so nothing can read it or save it again. Your other bots, your chats, Settings and backups work as usual.",
+      "verdict": "pass"
+    },
+    "hi:memorySettings.forgetHeld.title": {
+      "text": "भूलने का काम पूरा नहीं हुआ",
+      "en": "A forget isn't finished",
+      "verdict": "pass"
+    },
+    "hi:memorySettings.forgetHeld.reasonNotebook": {
+      "text": "{bot} की नोट्स फ़ाइल एक लिंक है या बदली नहीं जा सकती। इसे एक सामान्य फ़ाइल से बदलें, इसके बाद \"फिर से कोशिश करें\" चुनें।",
+      "en": "{bot}'s notes file is a link or can't be changed. Replace it with a normal file, then choose Try again.",
+      "verdict": "pass"
+    },
+    "hi:memorySettings.forgetHeld.reasonOther": {
+      "text": "Murage की मेमोरी फ़ाइल व्यस्त है या बदली नहीं जा सकती। इस फ़ोल्डर का उपयोग करने वाले दूसरे ऐप बंद करें, इसके बाद \"फिर से कोशिश करें\" चुनें।",
+      "en": "Murage's memory file is busy or can't be changed. Close other apps that use this folder, then choose Try again.",
+      "verdict": "pass"
+    },
+    "ja:memorySettings.forgetHeld.bodyOne": {
+      "text": "Murage は {names} について、何かを忘れる処理を終えられませんでした。終わるまでこのボットはチャットできないため、その内容が読み込まれたり再び保存されたりすることはありません。ほかのボット、チャット、設定、バックアップはいつもどおり使えます。",
+      "en": "Murage couldn't finish forgetting something for {names}. Until it's done, it can't chat, so nothing can read it or save it again. Your other bots, your chats, Settings and backups work as usual.",
+      "verdict": "pass"
+    },
+    "ja:memorySettings.forgetHeld.bodyMany": {
+      "text": "Murage は {names} について、何かを忘れる処理を終えられませんでした。終わるまでこれらのボットはチャットできないため、その内容が読み込まれたり再び保存されたりすることはありません。ほかのボット、チャット、設定、バックアップはいつもどおり使えます。",
+      "en": "Murage couldn't finish forgetting something for {names}. Until it's done, they can't chat, so nothing can read it or save it again. Your other bots, your chats, Settings and backups work as usual.",
+      "verdict": "pass"
+    },
+    "zh:memorySettings.forgetHeld.title": {
+      "text": "有一项遗忘尚未完成",
+      "en": "A forget isn't finished",
+      "verdict": "pass"
+    },
+    "zh:memorySettings.forgetHeld.reasonOther": {
+      "text": "Murage 的记忆文件正被占用，或者无法更改。请关闭使用此文件夹的其他应用，然后选择“重试”。",
+      "en": "Murage's memory file is busy or can't be changed. Close other apps that use this folder, then choose Try again.",
+      "verdict": "pass"
+    },
+    "zh:memorySettings.forgetHeld.finished": {
+      "text": "遗忘已完成。",
+      "en": "Forget finished.",
+      "verdict": "pass"
+    }
+  },
+  "files": {
+    "reviewers.json": {
+      "text": "{\n  \"version\": 1,\n  \"reviewers\": [\n    {\n      \"kind\": \"agent\",\n      \"name\": \"sol\",\n      \"account\": \"gpt-6.1-sol read-only, codex acct2 and acct6\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"claude-copyrev\",\n      \"account\": \"claude sonnet 5.5, copy-review seat for MurageMain\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"muragemain-copyrev\",\n      \"account\": \"claude opus 5.5, MurageMain copy review\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"sol-sc-issues-r3\",\n      \"account\": \"sc-issues-r3 independent review of inherited sc-issues copy\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"sol-copyrev-m5-followup\",\n      \"account\": \"Independent Sol review session for the copyrev-m5 replacement titles\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"g9-ux-fable\",\n      \"account\": \"Fable copy seat g9-ux-fable, read-only G9 Settings copy review\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"ctxstop-lease-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.20 A-2 refusal line\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"polish-1021-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.21 Settings polish strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"held1022-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 held rows 21 (Fuigo Trust) and 29 (Sentinel Health)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"held1022b2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 N5 command send notices\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"int1022n2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 integrator merge of the reviewers list (wave233)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"settingstruth-1022-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 row 22 settings-truth strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"settingstruth1022r2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 row 22 settings-truth r2 merge of the reviewers list\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"mcpconnect-1022-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 MCP Connect strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"botpages-copyrev\",\n      \"account\": \"claude subagent, independent read-only copy review of the bot pages Archive or delete strings (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"recallperf-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 recallperf Memory page capacity line\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"rel1023-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 integrator merge of the reviewers list and the phone removal outcome strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cr1023-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 CHROME-RESUME-FROM-APP strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"int1023n2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 integrator merge of dev/1022 into dev/1023 (union of the reviewers list)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"grantux1023-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 T6 grant fold lines\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"int1023n5-copyrev\",\n      \"account\": \"claude sonnet 5.5, integrator seat int-1023-n5: mechanical union of the dev/1023 and dev/1022 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cifix1024-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.24 cifix strings (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"memforget2-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1025-memforget2 paused Settings line (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"starask-1025-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1025-starask star ask strings in 8 languages (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025-remotedm-copyrev\",\n      \"account\": \"claude opus 5.5, independent copy review subagent for q1025-remotedm r4 (did not write the strings)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"delsimple1025-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 delsimple Health deletion strings (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"delsimple1025-union\",\n      \"account\": \"claude opus 5.5, builder seat q1024-delsimple-r8: mechanical union of the q1025-int and delsimple reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025gh17-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 q1025-gh17 route strings (did not write them, except that the shipped fr noApiKey text is its own correction, which it then re-reviewed)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"smallux1026-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1026-smallux OwnWriteCard effect sentence (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025-lateseal-copyrev\",\n      \"account\": \"claude opus 5.5 subagents, independent read-only copy review of the 1.0.25 q1025-lateseal sendNotice.savedForRestart strings in 8 languages (not their author; the shipped ja text is the first reviewer's correction, checked by a second independent reviewer)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025cloudcopy-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 q1025-cloudcopy Cloud home disk line in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025relprep-union\",\n      \"account\": \"builder seat q1025-relprep-r81: mechanical union of the v6b (q1025-lateseal) and q1025-cloudcopy reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025starmodal-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 q1025-starmodal Settings star note in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026basemerge-union\",\n      \"account\": \"builder seat q1026-basemerge: mechanical union of the dev/1026 (q1026-smallux) and v1.0.25 F5 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"unstick1-1026-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1026-fix-unstick1 SR22 Settings > Memory forget card in 8 languages (did not write them, except that the 10 shipped de, hi, ja and zh corrections are its own, which it then re-reviewed)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"unstick1-1026-copyrev2\",\n      \"account\": \"claude opus 5.5 subagent, second independent read-only copy review of the 10 de, hi, ja and zh SR22 forget card corrections the unstick1-1026-copyrev seat wrote (wrote none of them)\"\n    }\n  ]\n}\n",
+      "verdict": "pass"
+    }
+  }
+}

@@ -107,6 +107,19 @@ export function createAttentionMain(deps) {
       if (!current(r)) return;
       if (r.state === "ORPHAN") await orphanRoute(r);
       else if (r.state === "HELD") applyDecision(r, router.decide(r.entry, snapshot));
+    },
+    // c20: the owner's one nudge of a card counted while Murage was in front. The renderer freed its words, so it is the
+    // same plain main banner an orphaned card gets; only the in-front check is waived for it (rule 1, quiet, prefs, settles still apply).
+    nudge: entry => {
+      const old = entry.counted; entry.counted = null;
+      if (!old || stopped || records.has(old.key) || (old.cardKey && reservations.has(old.cardKey)) || !router.current(entry)
+        || (homeCounts.get(old.home) ?? 0) >= CAP_HOME || records.size >= CAP_ALL) return;
+      const record = { ...old, state: "ORPHAN", gen: ++genCounter, attempt: null, handle: null, notice: null, retired: false, outcome: undefined,
+        deadline: null, routing: false, decisionPending: null, admittedAt: ++admissionCounter, decision: "notify", nudge: true, entry, entryGeneration: entry.generation };
+      records.set(record.key, record); if (record.cardKey) reservations.set(record.cardKey, record);
+      homeCounts.set(record.home, (homeCounts.get(record.home) ?? 0) + 1);
+      entry.record = record; entry.rung = "notify";
+      void presentNow(record, null);
     } },
     readCard: async (home, entry) => {
       const transport = deps.transportFor?.(home), { threadId, messageId } = entry.frame;
@@ -127,6 +140,9 @@ export function createAttentionMain(deps) {
     presenceRev: () => presence?.rev,
     plainWords: PLAIN_WORDS, createNotice: deps.createNotice, openRecovered: deps.openRecovered,
     inFlight: key => [...records.values()].some(record => record.state !== "SHOWN" && stableOf(record) === key),
+    nudgeMinutes: () => prefs().nudgeMinutes,
+    lowerRung: key => [...records.values()].some(record => record.state === "SHOWN" && stableOf(record) === key && router.lowerRung(record.entry)),
+    retireShown: key => { for (const record of [...records.values()]) if (record.state === "SHOWN" && stableOf(record) === key) retire(record, "counted"); },
   });
   let trayGeneration = 0;
   function victim(home) {
@@ -257,7 +273,7 @@ export function createAttentionMain(deps) {
     const token = ++attemptCounter, state = record.state;
     record.attempt = { token, gen: record.gen, slot: null };
     const currency = () => record.attempt?.token === token && current(record);
-    const bannerCurrent = () => router.bannersAvailable();
+    const bannerCurrent = () => record.nudge === true ? !router.onScreen(record.entry) : router.bannersAvailable(); // c20: rule 1 to the last check
     const checks = () => {
       if (!currency()) return "stale";
       if (!router.current(record.entry) || record.entry.generation !== record.entryGeneration) { retire(record, "settled"); return "done"; }
@@ -410,7 +426,10 @@ export function createAttentionMain(deps) {
   function visible(s, payload) {
     if (!validSession(s) || stopped || !payload || (payload.threadId !== null && !text(payload.threadId))) return { ok: false };
     recovery.sounds(s.home, payload.sounds);
-    router.visible(payload.threadId, payload.focused === true, s.home, s); return reply(s, { ok: true });
+    router.visible(payload.threadId, payload.focused === true, s.home, s);
+    // c20 rule 1: a nudge banner whose card comes on screen is withdrawn; closing its handle also cancels a native post still in flight.
+    for (const record of [...records.values()]) if (record.nudge === true && record.state === "SHOWN" && router.onScreen(record.entry)) retire(record, "counted");
+    return reply(s, { ok: true });
   }
   function settled(home, threadId, requestId) {
     if (!text(threadId) || !text(requestId)) return false;

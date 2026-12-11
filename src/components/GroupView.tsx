@@ -31,7 +31,7 @@ import { messageActor, sameThreadReply, channelReadOnlyReason } from "@/lib/proj
 import { ProjectStrip } from "./ProjectStrip";
 import { ProjectTabs } from "./ProjectTabs";
 import { ProjectViewBody } from "./ProjectViewBody";
-import { projectSurfaceEnabled, projectWriteReason } from "@/lib/project-client";
+import { projectCloseOffered, projectSurfaceEnabled, projectWriteReason } from "@/lib/project-client";
 import { ProjectSinceYouLeftLazy } from "./ProjectSinceYouLeftLazy";
 import { useProject } from "@/lib/use-project";
 import { DeletionNoteBanner } from "./DeletionNoteBanner";
@@ -99,7 +99,7 @@ import { McpEnableCard, McpSignInCard, PublishCard, RoomShareAsk, RoomShareCard 
 import { QuestionCard } from "./QuestionCard";
 import { isQuestionCard } from "../../shared/questions";
 import { ManageMembersPanel } from "./ManageMembersPanel";
-import { ChannelDetailsPanel, channelNoun, type ChannelDetailsSection } from "./ChannelDetailsPanel";
+import { ChannelDetailsPanel, channelNoun, saveChannelInstructions, useInstructionsSave, type ChannelDetailsSection } from "./ChannelDetailsPanel";
 import { ProjectHome } from "./ProjectHome";
 import { ConfirmDelete } from "./ConfirmDelete";
 import { CHANNEL_PROJECT_GOAL_MAX } from "../../shared/project";
@@ -546,7 +546,7 @@ export const Transcript = memo(function Transcript({
                     : undefined;
                 })()}
               />
-            ) : m.tool.name.startsWith("error:") || showToolCalls || hasDoneWhenLine(m.tool.doneWhen) ? (
+            ) : m.tool.name.startsWith("error:") || showToolCalls || hasDoneWhenLine(m.tool.doneWhen) || m.tool.handoff || m.tool.continuation ? (
               /* A failed step is a tool call: with Tool calls off it stays hidden, as in a 1:1 chat; a failed turn still shows. */
               <RoomToolChip message={m} botName={memberOf(m.from?.botId)?.name ?? m.from?.name} />
             ) : null
@@ -1511,6 +1511,7 @@ export function GroupView({ group }: { group: Group }) {
   const touchY = useRef(0);
   const [instructionsOpen, setInstructionsOpen] = useState(false);
   const [instructionsDraft, setInstructionsDraft] = useState(group.bulletin);
+  const instructionsSaving = useInstructionsSave(group.id) !== undefined;
   const [folderOpen, setFolderOpen] = useState(false);
   const [membersOpen, setMembersOpen] = useState(false);
   const [findOpen, setFindOpen] = useState(false);
@@ -1812,11 +1813,10 @@ export function GroupView({ group }: { group: Group }) {
     return !el || el.scrollHeight - el.scrollTop - el.clientHeight < BOTTOM_FOLLOW_THRESHOLD;
   };
 
+  // About's save (SE12): one per channel, shown once the server has answered; a refusal leaves the stored text and raises its reason
   const saveInstructions = () => {
     setInstructionsOpen(false);
-    if (instructionsDraft !== group.bulletin) {
-      dispatch({ type: "patchGroup", groupId: group.id, patch: { bulletin: instructionsDraft } });
-    }
+    if (instructionsDraft !== group.bulletin) saveChannelInstructions(dispatch, group.id, instructionsDraft);
   };
 
   // Static embers: one per member, a ring + dot on whoever is working.
@@ -1972,7 +1972,7 @@ export function GroupView({ group }: { group: Group }) {
                     }}
                     onDetails={() => setDetailsSection("about")}
                     onMakeProject={() => setMakeProjectOpen(true)}
-                    onCloseProject={desktop === true && project?.lifecycle === "open" && !project.closing ? () => setLifecycleDialog("close") : undefined}
+                    onCloseProject={desktop === true && projectCloseOffered(project) ? () => setLifecycleDialog("close") : undefined}
                     onEndProject={desktop === true && project?.lifecycle === "open" && !project.closing ? () => setLifecycleDialog("end") : undefined}
                     onRename={() => setRenameOpen(true)}
                     onArchive={() => {
@@ -2064,7 +2064,9 @@ export function GroupView({ group }: { group: Group }) {
           </div>
         ) : (
           <button
-            onClick={() => setInstructionsOpen(true)}
+            // while a save is unanswered the line waits; an edit always starts from the text the server keeps
+            disabled={instructionsSaving}
+            onClick={() => { setInstructionsDraft(group.bulletin); setInstructionsOpen(true); }}
             className="mb-1 flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-raised/40"
             title="Channel instructions, shared with every bot here"
           >

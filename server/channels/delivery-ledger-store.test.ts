@@ -8,7 +8,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as atomic from "../atomic.ts";
 import * as checkpoint from "../sqlite-file-checkpoint.ts";
 import * as threads from "node:worker_threads";
-import { DatabaseSync } from "../sqlite-open.ts";
+import { DatabaseSync } from "../testing/sqlite-metered.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 import * as boot from "./boot-id.ts";
 import * as winAcl from "../win-acl.ts";

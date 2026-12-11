@@ -2200,6 +2200,23 @@ static napi_value process_start(napi_env env, napi_callback_info info) {
   return out;
 }
 
+// systemClock(): the system clock as the kernel reads it right now, in seconds since 1601 (a FILETIME / 1e7): the same clock, in
+// the same unit, as the `start` processes() reports for a process created at this instant. The Windows parent proof compares
+// creation times with "now" and must see a clock that was set back at once; the JavaScript clock (Date.now) can keep running on
+// the old time for up to a minute after a step, this read cannot. Additive (S04, owner q1024-warmmcp-fable): not a
+// WINDOWS_NATIVE_FUNCTIONS member and no version bump; an older build simply lacks the export and the caller proves no parent link.
+static napi_value system_clock(napi_env env, napi_callback_info info) {
+  (void)info;
+  FILETIME now;
+  GetSystemTimeAsFileTime(&now);
+  ULARGE_INTEGER ticks;
+  ticks.LowPart = now.dwLowDateTime;
+  ticks.HighPart = now.dwHighDateTime;
+  napi_value out;
+  napi_create_double(env, (double)ticks.QuadPart / 1e7, &out);
+  return out;
+}
+
 // processPresence(pid): "absent" when no live process holds the pid (OpenProcess fails with ERROR_INVALID_PARAMETER, the
 // kernel's "no such process", or the process object it opens has already exited, so the pid cannot be reused while we
 // look), "present" when a running process holds it, "unknown" for anything else (access denied, any other error: the
@@ -2696,6 +2713,7 @@ NAPI_MODULE_INIT() {
   add(env, exports, "processStart", process_start);
   add(env, exports, "terminateIfStart", terminate_if_start);
   add(env, exports, "processPresence", process_presence);
+  add(env, exports, "systemClock", system_clock);
   add(env, exports, "driveInfo", drive_info);
   add(env, exports, "fileOwnerSid", file_owner_sid);
   add(env, exports, "accountSid", account_sid);

@@ -9,6 +9,7 @@ import { startLiveSession } from './testing/live-session-fixture.ts';
 // build survives a lock and reaches ready, a forget applies only its own targets (and ends the same
 // receipts the installation-wide pass would), its cost does not grow with earlier tombstones or receipts,
 // and with the index not ready it never scans: readers already treat the receipts as stale.
+import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -24,8 +25,8 @@ import { continuationMemoryRevoked } from "./disclosures.ts";
 import { ownerMemoryTicket } from "./authority.ts";
 import { forgetMemory } from "./forget.ts";
 import { migrateMemorySchema } from "./schema.ts";
-import { applyForgetTombstones, applyMemoryTombstones, type ForgetTargets } from "./restore.ts";
-import { BUNDLE_PAGE_END, FLIP_SQL, citingSeekSql, lateBuildStep, memoryRevocationIdle, fenceWaitersNow, memoryRevocationStats, noteFenceWaiter, resetMemoryRevocationStats, stopMemoryRevocation, wakeMemoryRevocation } from "./memory-revocation.ts";
+import { addTarget, applyForgetTombstones, applyMemoryTombstones, type ForgetTargets } from "./restore.ts";
+import { BUNDLE_PAGE_END, FLIP_SQL, citingSeekSql, forgetClosure, lateBuildStep, memoryRevocationIdle, fenceWaitersNow, memoryRevocationStats, noteFenceWaiter, resetMemoryRevocationStats, stopMemoryRevocation, wakeMemoryRevocation } from "./memory-revocation.ts";
 import { lockedError, startRevocationIndexBackfill } from "./revocation-index.ts";
 import { revocationIndexReady } from "./revocation.ts";
 import type { MemorySearchBridge } from "./search.ts";
@@ -99,6 +100,20 @@ const snapshot = (db: DatabaseSync) => JSON.stringify({
   projection: db.prepare("SELECT record_id,lexical_status,embedding_status FROM memory_projection_receipts ORDER BY 1").all(),
   receipts: db.prepare("SELECT bundle_id,state FROM memory_disclosures ORDER BY 1").all(),
 });
+/** The targeted forget as forget.ts makes it (fd-forgetsimple4-ARB W1/W2, Cloud e5956f116d): each forgotten record's closure (a duplicate on
+ * the same bytes, a copy or derivation) ends in the commit, its member versions are the job's affect targets and their bring-in sources end
+ * with the record's own; then applyForgetTombstones. The installation-wide pass reaches the same members by restore.ts arm S. A room's notes
+ * keep no closure (0.1.61 N2). */
+function forgetStep(db: DatabaseSync, targets: ForgetTargets, options: Parameters<typeof applyForgetTombstones>[2] = {}) {
+  const jobId = randomUUID(), sources = [...targets.sources];
+  for (const record of targets.records) {
+    if (db.prepare("SELECT 1 FROM memory_records WHERE id=? AND kind='checkpoint' LIMIT 1").get(record.id)) continue;
+    const closure = forgetClosure(db, { id: record.id, rev: record.revision }, 2, 0);
+    for (const id of closure.members) for (const row of db.prepare("SELECT version FROM memory_records WHERE id=?").all(id)) addTarget(db, { id: jobId } as Parameters<typeof addTarget>[1], "q", id, Number(row.version));
+    sources.push(...closure.sources.map(id => ({ id, revision: null })));
+  }
+  return applyForgetTombstones(db, { ...targets, sources }, { ...options, job: { ...options.job, id: jobId } });
+}
 const cases: Array<[string, ForgetTargets, string[]]> = [
   ["a source", { sources: [{ id: "s3", revision: null }], records: [] }, ["INSERT INTO memory_tombstones VALUES('n1','source','s3',NULL,NULL,2,'owner-forget',0)"]],
   ["a record with its supporting source", { sources: [{ id: "s5", revision: 1 }], records: [{ id: "r5", revision: null }] },
@@ -114,7 +129,7 @@ it.each(cases.flatMap(c => [true, false].map(ready => [...c, ready] as const)))(
   if (!ready) targeted.exec("UPDATE memory_revocation_index_build SET ready=0,cursor=NULL,done=0,finished_at=NULL");
   const before = targeted.prepare("SELECT count(*) AS n FROM memory_disclosures WHERE state='revoked'").get()!.n;
   // a tiny inline budget: the rest is a job row the runner finishes
-  const ended = applyForgetTombstones(targeted, targets, { inline: { rows: 2, ms: 1000 } });
+  const ended = forgetStep(targeted, targets, { inline: { rows: 2, ms: 1000 } });
   expect(ended.pending).toBe(true);
   expect(jobRows(targeted)).toBe(1);
   if (!ready) expect(targeted.prepare("SELECT count(*) AS n FROM memory_disclosures WHERE state='revoked'").get()!.n).toBe(before);
@@ -374,7 +389,7 @@ it("property: over random memories (mixed id and version types), the targeted fo
       if (mode === "not-ready") t.db.exec("UPDATE memory_revocation_index_build SET ready=0,cursor=NULL,done=0,finished_at=NULL");
       // the lookups not built yet (an upgraded file mid-backfill): the job reads the evidence and the bring-ins in key windows
       if (mode === "evidence-scan") t.db.exec("UPDATE memory_late_build SET ready=0,cursor=NULL");
-      applyForgetTombstones(t.db, targets, { inline: { rows: 1 + (seed % 5), ms: 1000 } });
+      forgetStep(t.db, targets, { inline: { rows: 1 + (seed % 5), ms: 1000 } });
       await drain(t.db);
       expect(snapshot(t.db), `seed ${seed} ${mode}`).toBe(snapshot(g.db));
       checked++;
@@ -527,8 +542,11 @@ it("a failing slice keeps the job and is tried again; an owner turn slows the ru
   db.prepare(BULK.replace(/CASE WHEN .* END,'revision'/, "'heavy','revision'")).run(0, 4_999);
   forgetMemory(ownerMemoryTicket(), { kind: "source", id: "heavy" });
   stopMemoryRevocation();
-  let fail = 2, busy = 0;
-  wakeMemoryRevocation(() => { if (fail > 0) { fail--; throw new Error("disk I/O error"); } return database(); }, { pauseMs: 1, retryMs: 1, busyPauseMs: 2, busy: () => busy++ < 3 });
+  let fail = 2, busy = 0, armed = false;
+  // The two failures belong to the runner's slices. The start pass of a wake (retryQuarantinedAtStart) reads the handle too and
+  // swallows what it throws (owed, tried again on its own timer), so it must not use them up: arm them once the wake has returned.
+  wakeMemoryRevocation(() => { if (armed && fail > 0) { fail--; throw new Error("disk I/O error"); } return database(); }, { pauseMs: 1, retryMs: 1, busyPauseMs: 2, busy: () => busy++ < 3 });
+  armed = true;
   await memoryRevocationIdle();
   expect(memoryRevocationStats.errorRetries).toBe(2);
   // a live turn: the marker yields before its slice (markerYields), any other job pauses after its slice (busyPauses)

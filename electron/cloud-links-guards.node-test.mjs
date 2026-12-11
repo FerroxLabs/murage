@@ -44,8 +44,15 @@ test("no link-derived console argument in cloud-door-link, cloud-link-queue, clo
   const main = read("electron/main.mjs");
   const block = main.slice(main.indexOf("// Cloud links: murage://open-cloud"), main.indexOf('app.on("second-instance"'));
   const calls = block.match(/console\.\w+\([^;]*\);/g) ?? [];
-  assert.ok(calls.length >= 6);
-  for (const call of calls) assert.match(call, /^console\.log\(("\[cloud\] door: [a-z-]+"|`\[cloud\] door: \$\{typeof error\?\.code === "string" \? error\.code : "failed"\}`)\);$/, call);
+  // The link handler moved to cloud-link-queue.mjs; it logs only through main's injected log, with the same fixed reasons.
+  const queue = read("electron/cloud-link-queue.mjs");
+  const handler = queue.slice(queue.indexOf("export async function handleCloudLink"));
+  const logged = handler.match(/\blog\([^;]*\);/g) ?? [];
+  assert.match(block, /log: \(line\) => console\.log\(line\)/, "main's log dep is a plain console.log of the handler's line");
+  assert.ok(calls.length + logged.length >= 7);
+  for (const call of calls.filter((call) => !call.startsWith("console.log(line)"))) assert.match(call, /^console\.log\(("\[cloud\] door: [a-z-]+"|`\[cloud\] door: \$\{typeof error\?\.code === "string" \? error\.code : "failed"\}`)\);$/, call);
+  assert.ok(logged.length >= 6);
+  for (const call of logged) assert.match(call, /^log\(("\[cloud\] door: [a-z-]+"|`\[cloud\] door: \$\{typeof error\?\.code === "string" \? error\.code : "failed"\}`)\);$/, call);
   // The renderer never receives a link: only the kind, and an open-cloud home id.
   const preload = read("electron/preload.cjs");
   const linkEvent = preload.slice(preload.indexOf("onLinkEvent:"), preload.indexOf("removeListener(\"cloud-home:link-event\""));

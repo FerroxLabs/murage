@@ -21,6 +21,9 @@ export function createAttentionRecovery(deps) {
   let eventOrder = 0, leftOrder = 0;
   const enabled = typeof deps.isAppFocused === "function" && typeof deps.prefsTrusted === "function";
   let leaveTimer = null, pollTimer = null, retryTimer = null, retryStep = 0, leaveOwed = false, prefsLogged = false;
+  // R5/GH#33: one reminder for cards still owed a notice after the "remind me" minutes. Memory only; one timer for all owed cards.
+  const owed = new Set(), reminded = new Set();
+  let remindTimer = null;
   const shuttingDown = () => !enabled || stopped || deps.shuttingDown?.() === true;
   const away = () => { try { return deps.isAppFocused?.() === false; } catch { return false; } };
   const settled = () => leftAt !== null && now() - leftAt >= LEAVE_SETTLE_MS;
@@ -42,20 +45,43 @@ export function createAttentionRecovery(deps) {
     clearRetry();
     hold(false);
   }
-  function closeActive() {
-    if (!active) return false;
-    const { notice } = active;
-    active = null;
+  function closeNotice({ notice }) {
     notice.removeAllListeners();
     try { notice.close(); } catch { /* Already discarded by the OS. */ }
+  }
+  function closeActive() {
+    if (!active) return false;
+    const old = active;
+    active = null;
+    closeNotice(old);
     return true;
+  }
+  const remindMinutes = () => { try { const minutes = deps.nudgeMinutes?.(); return minutes > 0 ? minutes : 0; } catch { return 0; } };
+  function forgetOwed(drop) {
+    for (const key of owed) if (drop(key)) owed.delete(key);
+    if (credit) for (const key of credit.again) if (drop(key)) credit.again.delete(key); // a reminder that already fired, too
+    if (!owed.size && remindTimer !== null) { clearTimer(remindTimer); remindTimer = null; }
+  }
+  function remind() {
+    remindTimer = null;
+    const keys = [...owed];
+    owed.clear();
+    if (shuttingDown() || !remindMinutes()) return;
+    for (const key of keys) remember(reminded, key);
+    const due = keys.filter(key => deps.lowerRung?.(key) !== true);
+    if (due.length) earn([...new Set(due.map(key => JSON.parse(key)[0]))], [], now(), false, due);
   }
   function shown(key) {
     remember(noticed, key);
     previousShown = lastShown;
     lastShown = { key, at: now(), order: ++eventOrder };
+    const minutes = remindMinutes();
+    if (!minutes || reminded.has(key) || shuttingDown()) return;
+    remember(owed, key);
+    if (remindTimer === null) remindTimer = setTimer(remind, minutes * 60_000);
   }
   function unshown(key) {
+    forgetOwed(owedKey => owedKey === key);
     noticed.delete(key);
     recoveryPosted.delete(key);
     if (previousShown?.key === key) previousShown = null;
@@ -103,21 +129,24 @@ export function createAttentionRecovery(deps) {
     }
     syncPoll();
   }
-  function earn(full, delta, since, leave = false) {
+  function earn(full, delta, since, leave = false, again = []) {
     if (shuttingDown()) return;
     const order = leave ? leftOrder : ++eventOrder;
     if (!credit) {
-      credit = { full: new Set(), delta: new Set(), since, cut: since, cutOrder: order, refunded: false, tried: new Map(), reads: 0, reruns: 0, requeues: 0 };
+      credit = { full: new Set(), delta: new Set(), since, cut: since, cutOrder: order, refunded: false, tried: new Map(), reads: 0, reruns: 0, requeues: 0, again: new Set() };
     } else {
       credit.since = Math.min(credit.since, since);
-      if (leave && since >= credit.cut) { credit.cut = since; credit.cutOrder = order; }
+      // A reminder moves the cut too: a banner shown before it fired must not count as having paid it.
+      if ((leave || again.length) && since >= credit.cut) { credit.cut = since; credit.cutOrder = order; }
       for (const [key, state] of credit.tried) if (state === "ineligible") credit.tried.delete(key);
+      if (running && again.length) token++; // a pass already reading chose its cards before these were owed: rerun it
       if (running && credit.full !== "all" && (full === "all" || full.some(home => !credit.full.has(home))
         || delta.some(home => !credit.full.has(home) && !credit.delta.has(home)))) token++;
     }
     if (full === "all") credit.full = "all";
     else if (credit.full !== "all") for (const home of full) credit.full.add(home);
     for (const home of delta) credit.delta.add(home);
+    for (const key of again) credit.again.add(key);
     requestPass();
   }
   function lifecycle(home, key) {
@@ -169,7 +198,8 @@ export function createAttentionRecovery(deps) {
       && words.botName.length <= 256 && words.title.length <= 1024;
     const options = privateWords ? { title: words.botName, body: words.title } : deps.plainWords;
     const attempt = { key, home, privateWords, outcome: "posting", notice: null };
-    closeActive();
+    // The previous recovery notice closes only once this one is up, so a refusal never leaves the owner with neither.
+    const previous = active;
     try {
       const notice = deps.createNotice({ ...options, silent: sounds.get(home) !== true });
       attempt.notice = notice;
@@ -187,8 +217,10 @@ export function createAttentionRecovery(deps) {
       if (attempt.outcome === "posting") {
         attempt.outcome = "shown";
         active = attempt;
+        if (previous && previous !== attempt) closeNotice(previous);
         shown(key);
         remember(recoveryPosted, key);
+        deps.retireShown?.(key); // one OS notice per card: a reminder replaces the card's first banner (it stays counted)
         return true;
       }
     } catch { /* A pre-commit failure allows one retry on this credit. */ }
@@ -233,7 +265,8 @@ export function createAttentionRecovery(deps) {
         coveredThrough.set(home, Math.max(coveredThrough.get(home) ?? -Infinity, ...items.map(item => item.at)));
       }
     };
-    const eligible = item => !noticed.has(item.key) && !settledDuring.has(item.key) && !deps.inFlight(item.key);
+    const eligible = item => (!noticed.has(item.key) || (credit?.again.has(item.key) === true && remindMinutes() > 0))
+      && !settledDuring.has(item.key) && !deps.inFlight(item.key);
     const items = lists.flatMap(list => (list.items ?? []).map(item => ({
       ...item, botId: validId(item.botId) ? item.botId : undefined, home: list.home, list,
       key: stableCardId(list.home, item.threadId, item.requestId),
@@ -309,12 +342,14 @@ export function createAttentionRecovery(deps) {
     sounds(home, enabled) { if (typeof enabled === "boolean") sounds.set(home, enabled); },
     settled(home, threadId, requestId) {
       const key = stableCardId(home, threadId, requestId);
+      forgetOwed(owedKey => owedKey === key);
       if (active?.key === key) closeActive();
       if (!running) return;
       settledDuring.add(key);
       if (candidate?.key === key) token++;
     },
     homeGone(home) {
+      forgetOwed(key => JSON.parse(key)[0] === home);
       if (active?.home === home) closeActive();
       sounds.delete(home);
       token++;
@@ -333,6 +368,7 @@ export function createAttentionRecovery(deps) {
       if (leaveTimer !== null) clearTimer(leaveTimer);
       if (pollTimer !== null) clearTimer(pollTimer);
       leaveTimer = pollTimer = null;
+      forgetOwed(() => true);
       for (const [timer, cancel] of readTimers) { clearTimer(timer); cancel(); }
       readTimers.clear();
       closeActive();

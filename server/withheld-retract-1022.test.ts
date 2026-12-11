@@ -16,7 +16,7 @@
 import { describe, expect, it } from "vitest";
 import type { ProviderInstance, RuntimeEvent, SourceContext } from "./contracts.ts";
 import { EventBus } from "./harness/bus.ts";
-import { ownerReplyText, REPLY_WITHHELD } from "./owner-display.ts";
+import { ownerMaskedReplyText, REPLY_WITHHELD, sharedReplyText } from "./owner-display.ts";
 
 const MARK = "«redacted»";
 const THREAD = "owner-thread-fixture";
@@ -51,9 +51,10 @@ function harness() {
     const displayed = typeof own?.text === "string" ? own.text : undefined;
     return { type: String(fields.type), raw: reply ? String(fields.text) : undefined, displayed, title: typeof own?.title === "string" ? own.title : undefined,
       masked: bus.audienceMaskedFor(execution), secret, withheld,
-      // index.ts item.completed assistant_text: ownerReplyText(displayField("text"), text, ownerOnly, audienceUnproven)
-      row: reply ? ownerReplyText(displayed, fields.text, true, secret || withheld) : undefined,
-      shared: reply ? ownerReplyText(displayed, fields.text, false, secret || withheld) : undefined,
+      // index.ts item.completed assistant_text (q1025-owner-display): ownerMaskedReplyText(displayField("text"), text, ownerOnly, maskedValues)
+      // ?? sharedReplyText(displayField("text")); a shared audience never gets the owner mask
+      row: reply ? ownerMaskedReplyText(displayed, fields.text, () => true, () => bus.audienceMaskedValuesFor(execution)) ?? sharedReplyText(displayed) : undefined,
+      shared: reply ? sharedReplyText(displayed) : undefined,
       // every word the live stream was handed for this frame (deltas and resets in order)
       live: audience.map(e => e.type === "content.delta" ? String(e.delta ?? "") : e.type === "content.reset" ? "<reset>" : "").join("") };
   };
@@ -133,7 +134,9 @@ describe("1.0.22 withheld: text an engine takes back is not a secret finding", (
     const { turn } = harness();
     const held = turn([delta(`The deploy key is ${FIXTURE_SECRET}\n`), done(`The deploy key is ${FIXTURE_SECRET}\n`), delta(NEXT), done(NEXT)]);
     expect(held.at(-1)!.secret).toBe(true);
-    expect(held.at(-1)!.row).toBe(REPLY_WITHHELD);
+    // FLIPPED by q1025-owner-display (SIMPLIFY row 15, DEEPDIVE-display row 4; Sean owner-chat-no-holds, MAIN PREPARED OPTION B): the owner's chat never holds a reply back; was REPLY_WITHHELD (the deleted ownerReplyText latch); a shared audience keeps it
+    expect(held.at(-1)!.row).toBe(NEXT);
+    expect(held.at(-1)!.shared).toBe(REPLY_WITHHELD);
     const later = turn([delta(ANSWER), done(ANSWER), delta(NEXT), done(NEXT)]);
     expect(later.filter(s => s.secret || s.masked)).toEqual([]);
     expect(later.filter(s => s.raw !== undefined).map(s => s.row)).toEqual([ANSWER, NEXT]);
@@ -150,14 +153,18 @@ describe("1.0.22 withheld guards: private text is never shown through a take-bac
     expect(seen[1]!.type).toBe("content.reset");
     expect(seen[1]!.secret).toBe(true);
     expect(seen.at(-1)!.secret).toBe(true);
-    expect(seen.at(-1)!.row).toBe(REPLY_WITHHELD);
+    // FLIPPED by q1025-owner-display (SIMPLIFY row 15, DEEPDIVE-display row 4; Sean owner-chat-no-holds, MAIN PREPARED OPTION B): the owner's chat never holds a reply back; was REPLY_WITHHELD (the deleted ownerReplyText latch); a shared audience keeps it
+    expect(seen.at(-1)!.row).toBe(ANSWER);
+    expect(seen.at(-1)!.shared).toBe(REPLY_WITHHELD);
     expect(everything(seen)).not.toContain(FIXTURE_VALUE);
   });
 
   it("G2 a secret in the streamed line a resent message replaces (Claude) still latches the turn", () => {
     const seen = harness().turn([delta(`export ${FIXTURE_SECRET}`), delta(ANSWER), done(ANSWER), delta(NEXT), done(NEXT)]);
     expect(seen.at(-1)!.secret).toBe(true);
-    expect(seen.filter(s => s.raw !== undefined).map(s => s.row)).toEqual([REPLY_WITHHELD, REPLY_WITHHELD]);
+    // FLIPPED by q1025-owner-display (SIMPLIFY row 15, DEEPDIVE-display row 4; Sean owner-chat-no-holds, MAIN PREPARED OPTION B): the owner's chat never holds a reply back; was REPLY_WITHHELD (the deleted ownerReplyText latch); a shared audience keeps it
+    expect(seen.filter(s => s.raw !== undefined).map(s => s.row)).toEqual([ANSWER, NEXT]);
+    expect(seen.filter(s => s.raw !== undefined).map(s => s.shared)).toEqual([REPLY_WITHHELD, REPLY_WITHHELD]);
     expect(everything(seen)).not.toContain(FIXTURE_VALUE);
   });
 
@@ -226,7 +233,12 @@ describe("1.0.22 withheld guards: private text is never shown through a take-bac
     const plain = harness().turn([delta(row.label, "text-1"), done(row.label, "text-1"), delta(`${row.gone}${row.rest}\n`, "text-2"), done(`${row.gone}${row.rest}\n`, "text-2")]);
     expect(plain.at(-1)!.secret).toBe(true);
     const seen = harness().turn([delta(row.label, "text-1"), done(row.label, "text-1"), delta(row.gone, "text-2"), reset("text-2"), delta(`${row.rest}\n`, "text-2"), done(`${row.rest}\n`, "text-2")]);
-    expect(everything(seen)).not.toContain(row.rest);
+    // CHANGED by q1025-owner-display: the owner row is now the index.ts owner mask (the deleted ownerReplyText latch held it). The owner's
+    // own chat shows a short window of a longer value under a weak label (q1024-maskfix, Sean 2026-11-28: only what is key-like is
+    // masked; a password label always masks, MAIN-RULING ownermask H2), never the whole value; every other reader keeps the hold
+    expect(seen.map(s => `${s.live}\n${s.displayed ?? ""}\n${s.shared ?? ""}`).join("\n")).not.toContain(row.rest);
+    expect(seen.map(s => s.row ?? "").join("\n")).not.toContain(`${row.gone}${row.rest}`);
+    if (row.label.includes("password")) expect(seen.map(s => s.row ?? "").join("\n")).not.toContain(row.rest);
     expect(seen.at(-1)!.secret).toBe(true);
   });
 

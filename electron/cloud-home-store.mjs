@@ -54,10 +54,11 @@ function validEnrolled(enrolled) {
     && ["publicOrigin", "environmentId", "homeKey", "deviceId", "account"].every((field) => typeof enrolled[field] === "string" && enrolled[field].length > 0 && enrolled[field].length <= 4096);
 }
 /** Sealed BEFORE the POST to /api/cloud/enter: the home may have enrolled the key even when its answer never arrives. */
-const ATTEMPTED_FIELDS = ["at", "homeId", "origin"];
+const ATTEMPTED_FIELDS = ["at", "homeId", "origin", "idle"];
 function validAttempted(attempted) {
   return attempted && typeof attempted === "object" && !Array.isArray(attempted) && Object.keys(attempted).every((key) => ATTEMPTED_FIELDS.includes(key))
-    && Number.isSafeInteger(attempted.at) && HOME_ID.test(String(attempted.homeId)) && typeof attempted.origin === "string" && attempted.origin.length <= 256;
+    && Number.isSafeInteger(attempted.at) && HOME_ID.test(String(attempted.homeId)) && typeof attempted.origin === "string" && attempted.origin.length <= 256
+    && (attempted.idle === undefined || attempted.idle === true); // door2s: the home refused this sent key as idle
 }
 /** What the Connect panel last showed, kept with the key so a restart shows it too: { code, message, at, retryAfterMs? }. */
 const RESULT_FIELDS = ["code", "message", "at", "retryAfterMs"];
@@ -72,10 +73,17 @@ function validPending(pending) {
     && ["sessionPublicKey", "sessionPrivateKey", "assertionPublicKey", "assertionPrivateKey"].every((field) => typeof pending[field] === "string" && pending[field].length < 4096)
     && (pending.enrolled === undefined || validEnrolled(pending.enrolled))
     && (pending.attempted === undefined || validAttempted(pending.attempted))
-    && (pending.lastResult === undefined || validResult(pending.lastResult));
+    && (pending.lastResult === undefined || validResult(pending.lastResult))
+    && (pending.via === undefined || pending.via === "buy" || pending.via === "cloud")
+    && (pending.reconnect === undefined || validReconnect(pending.reconnect));
 }
-/** The fields kept on disk: the keys; `attempted` from just before the POST; `enrolled` once the home answered; `lastResult`. */
-const pendingProjection = (pending) => Object.fromEntries([...PENDING_FIELDS, ...["attempted", "enrolled", "lastResult"].filter((field) => pending[field] !== undefined)]
+/** An idle computer's reconnect: the home and device whose saved keys this pending Connect reuses. */
+const validReconnect = (value) => value && typeof value === "object" && typeof value.homeId === "string" && HOME_ID.test(value.homeId)
+  && typeof value.deviceId === "string" && value.deviceId.length > 0 && value.deviceId.length <= 128;
+/** The fields kept on disk: the keys; `attempted` from just before the POST; `enrolled` once the home answered; `lastResult`;
+ *  `via` for a Connect started from Get Murage Cloud or Connect my Cloud (BUYCONNECT G4: it waits for the purchase);
+ *  `reconnect` for an idle computer's Connect with its own saved keys. */
+const pendingProjection = (pending) => Object.fromEntries([...PENDING_FIELDS, ...["attempted", "enrolled", "lastResult", "via", "reconnect"].filter((field) => pending[field] !== undefined)]
   .map((field) => [field, pending[field]]));
 
 /**
@@ -92,8 +100,24 @@ export const QUEUE_FULL_MESSAGE = "Too many cancelled connections are waiting fo
 const validRevocation = (entry) => validRecord(entry) && Number.isSafeInteger(entry.cancelledAt);
 const revocationProjection = (entry) => Object.fromEntries([...RECORD_FIELDS, "cancelledAt"].map((field) => [field, entry[field]]));
 
-export function createCloudHomeStore({ safeStorage, directory, platform = process.platform, fs = { chmod, mkdir, readdir, readFile, rename, rm, writeFile }, maxQueuedRevocations = MAX_QUEUED_REVOCATIONS }) {
+/**
+ * BCAPP2: the folder (under the app's user-data folder) that holds one control plane's Cloud files. Production keeps the
+ * folder it always had, so existing pairings stay; any other control plane (a staging qualification build) gets its own,
+ * so a release build never reads, wakes or refreshes a staging pairing, pending key or revocation.
+ */
+export function cloudHomesDirectoryName(environment) {
+  if (!/^[a-z]{1,32}$/.test(String(environment))) throw new TypeError("A Cloud control plane name is required");
+  return environment === "prod" ? "cloud-homes" : `cloud-homes-${environment}`;
+}
+
+/**
+ * `environment` (the control plane this build talks to, "prod" or "staging"): a record, pending key or queued revocation
+ * sealed for another control plane is never returned, and a save of the queue keeps the other control plane's entries as
+ * they were. Left out, every entry is read (tests and tools that hold one control plane only).
+ */
+export function createCloudHomeStore({ safeStorage, directory, environment, platform = process.platform, fs = { chmod, mkdir, readdir, readFile, rename, rm, writeFile }, maxQueuedRevocations = MAX_QUEUED_REVOCATIONS }) {
   if (!safeStorage || !directory) throw new TypeError("safeStorage and directory are required");
+  const ours = (entry) => environment === undefined || entry?.cpEnvironment === environment;
   const pendingFile = path.join(directory, PENDING_FILE), revokeFile = path.join(directory, REVOKE_FILE);
   const writeSealed = async (target, value) => {
     const temporary = `${target}.${process.pid}.tmp`;
@@ -134,7 +158,7 @@ export function createCloudHomeStore({ safeStorage, directory, platform = proces
       let record;
       try { record = JSON.parse(safeStorage.decryptString(sealed)); } catch { throw new CloudHomeStoreError("unreadable", "The saved Cloud home could not be opened. Pair it again."); }
       if (!validRecord(record) || record.homeId !== homeId) throw new CloudHomeStoreError("unreadable", "The saved Cloud home could not be opened. Pair it again.");
-      return record;
+      return ours(record) ? record : null; // another control plane's pairing is not this build's
     },
     async list() {
       let names;
@@ -162,7 +186,7 @@ export function createCloudHomeStore({ safeStorage, directory, platform = proces
       let sealed;
       try { sealed = await fs.readFile(pendingFile); } catch (error) { if (error?.code === "ENOENT") return null; throw error; }
       await refusal();
-      try { const pending = JSON.parse(safeStorage.decryptString(sealed)); return validPending(pending) ? pendingProjection(pending) : null; } catch { return null; }
+      try { const pending = JSON.parse(safeStorage.decryptString(sealed)); return validPending(pending) && ours(pending) ? pendingProjection(pending) : null; } catch { return null; }
     },
     async clearPending() { await fs.rm(pendingFile, { force: true }); },
     /**
@@ -172,26 +196,30 @@ export function createCloudHomeStore({ safeStorage, directory, platform = proces
      */
     async saveRevocations(entries) {
       if (!Array.isArray(entries) || !entries.every(validRevocation)) throw new CloudHomeStoreError("invalid-record", "The devices to remove are incomplete");
-      if (entries.length > maxQueuedRevocations) throw new CloudHomeStoreError("queue-full", QUEUE_FULL_MESSAGE);
-      if (entries.length === 0) { await fs.rm(revokeFile, { force: true }); return; }
+      // Another control plane's entries keep their place and their credentials; only this one's are replaced.
+      const all = environment === undefined ? entries : [...(await readRevocations({ strict: true })).filter((entry) => !ours(entry)), ...entries];
+      if (all.length > maxQueuedRevocations) throw new CloudHomeStoreError("queue-full", QUEUE_FULL_MESSAGE);
+      if (all.length === 0) { await fs.rm(revokeFile, { force: true }); return; }
       await refusal();
-      await writeSealed(revokeFile, entries.map(revocationProjection));
+      await writeSealed(revokeFile, all.map(revocationProjection));
     },
     /**
      * The queued devices, or [] when none (or the file cannot be opened at all). An entry that does not validate is skipped
      * on its own, so one damaged entry never hides the others' credentials. Read errors other than a missing file throw.
      * strict: a file that cannot be opened throws unreadable instead, so a change to the list never writes over it.
      */
-    async loadRevocations({ strict = false } = {}) {
-      let sealed;
-      try { sealed = await fs.readFile(revokeFile); } catch (error) { if (error?.code === "ENOENT") return []; throw error; }
-      await refusal();
-      let entries;
-      try { entries = JSON.parse(safeStorage.decryptString(sealed)); } catch {
-        if (strict) throw new CloudHomeStoreError("unreadable", "The devices waiting to be removed could not be opened");
-        return [];
-      }
-      return Array.isArray(entries) ? entries.filter(validRevocation).map(revocationProjection) : [];
-    },
+    async loadRevocations({ strict = false } = {}) { return (await readRevocations({ strict })).filter(ours); },
   };
+  /** Every queued entry, of every control plane (see loadRevocations). */
+  async function readRevocations({ strict = false } = {}) {
+    let sealed;
+    try { sealed = await fs.readFile(revokeFile); } catch (error) { if (error?.code === "ENOENT") return []; throw error; }
+    await refusal();
+    let entries;
+    try { entries = JSON.parse(safeStorage.decryptString(sealed)); } catch {
+      if (strict) throw new CloudHomeStoreError("unreadable", "The devices waiting to be removed could not be opened");
+      return [];
+    }
+    return Array.isArray(entries) ? entries.filter(validRevocation).map(revocationProjection) : [];
+  }
 }

@@ -1,6 +1,6 @@
 import { mediaHintForPath, type MediaHint } from "./composer-attachments.ts";
 import { MEDIA_ROUTES, type MediaAsset, type MediaResolveResponse } from "../../shared/media-assets";
-import { workspaceFilePath } from "./workspace-links.ts";
+import { WINDOWS_ROOT, workspaceFilePath } from "./workspace-links.ts";
 import { isFileRevision, isOutputNamespacePath, isWorkspaceRelativePath, OUTPUT_NAMESPACE, WORKSPACE_FILES_ROUTES, type FileRevision, type WorkspaceScopeRef, type WorkspaceEntry } from "../../shared/workspace-files";
 
 export type MediaUnplayableReason = "missing" | "changed" | "denied" | "unsupported";
@@ -12,7 +12,6 @@ export const MEDIA_LIST_MAX_PAGES = 5;
 export const MEDIA_RESOLVE_CACHE_MS = 60_000;
 export const LOCAL_MEDIA_DEADLINE_MS = 15_000;
 const unavailable = (why: Extract<LocalMediaNotReady, {state: "unavailable"}>["why"]): LocalMediaResolution => ({ state: "unavailable", why });
-const WINDOWS_ROOT = /^[a-zA-Z]:[\\/]/;
 
 /** The workspace-relative form of `absolutePath`, or null when it is not
  * strictly inside `root`. Purely textual: it decides what to *ask*, never

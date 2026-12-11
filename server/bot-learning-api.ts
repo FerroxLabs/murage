@@ -9,8 +9,15 @@
 // Settings are real in B0; every other route answers an empty read or
 // "not available yet" until its batch registers a handler
 // (bot-learning-routes.ts).
+import { bumpMessagesVersion } from "./inbox-version.ts";
 import { BOT_LEARNING_SWITCHES, cleanProspectThreadIds, nextBotLearning, readBotLearning, type BotLearning, type BotLearningChange } from "./bot-learning.ts";
 import { LEARNING_ROUTES, learningRouteHandler, type LearningRouteAnswer, type LearningRouteContext } from "./bot-learning-routes.ts";
+import { memcoreOn } from "./memcore/door.ts";
+
+/** D4 (lane q1025-memraw-cutover): the learning changes that may still run on the old store with the switch on: the bot's learning settings,
+ * and taking a lesson, a suggestion or the bot's learned data away. Every other change (add, edit, share, widen, apply, outcomes, answers,
+ * history undo, runs, backfill, and any route added later) would write a new or newly active old row and is refused; reads still answer. */
+const OLD_LEARNING_CHANGES_WITH_CORE = new Set(["settings.update", "lessons.undo", "suggestions.not-now", "data.forget"]);
 
 export interface BotLearningApiRequest {
   method: string;
@@ -40,6 +47,13 @@ const bad = (error: string, extra: Record<string, unknown> = {}): LearningRouteA
 
 /** Returns undefined when the path is not a learning route at all. */
 export async function handleBotLearningApi(request: BotLearningApiRequest): Promise<LearningRouteAnswer | undefined> {
+  const answer = await routeBotLearning(request);
+  // A lesson or skill suggestion answered here is owed no more: the Inbox's Needs you count (and the sidebar badge) moves with it, and no message was written to say so: the same bump a message write makes (inbox-version.ts) drops the memoised answer and announces `inbox.changed`.
+  if (answer && request.method !== "GET" && answer.status < 400) bumpMessagesVersion();
+  return answer;
+}
+
+async function routeBotLearning(request: BotLearningApiRequest): Promise<LearningRouteAnswer | undefined> {
   const matches = LEARNING_ROUTES.filter(route => route.pattern.test(request.path));
   if (!matches.length) return undefined;
   const route = matches.find(candidate => candidate.method === request.method);
@@ -76,6 +90,7 @@ export async function handleBotLearningApi(request: BotLearningApiRequest): Prom
   return dispatch();
 
   async function dispatch(): Promise<LearningRouteAnswer> {
+    if (mutation && memcoreOn() && !OLD_LEARNING_CHANGES_WITH_CORE.has(route!.id)) return { status: 409, body: { error: "MEMORY_MOVED_TO_CORE: memory is kept in the new memory now; this old learning item cannot be added or changed", code: "MEMORY_MOVED_TO_CORE" } };
     const context: LearningRouteContext = { botId, itemId: parts[2], method: request.method, url: request.url, body, expectedRevision, idempotencyKey };
     const custom = learningRouteHandler(route!.id);
     if (custom) return custom(context);

@@ -27,7 +27,10 @@ describe("Hermes ask hook and Murage's own tools", () => {
     const m = hermesAskMatcher(host, true, "send", true);
     const names = OWN_UNASKED.flatMap((row) => row.tools.map((tool) => hermesName(row.mount, tool)));
     expect(names.length).toBeGreaterThan(40);
-    expect(names.filter((name) => asks(m, name))).toEqual([]);
+    // 1.0.25 core (q1025-memcore r17, OPUS :10820 HIGH 3): memory_forget is the one OWN_UNASKED tool that follows a switch; with MURAGE_MEMCORE off it asks, and nothing else does
+    expect(names.filter((name) => asks(m, name))).toEqual(process.env.MURAGE_MEMCORE === "1" ? [] : ["mcp__murage_memory__memory_forget"]);
+    const before = process.env.MURAGE_MEMCORE; process.env.MURAGE_MEMCORE = "1";
+    try { expect(names.filter((name) => asks(hermesAskMatcher(host, true, "send", true), name))).toEqual([]); } finally { if (before === undefined) delete process.env.MURAGE_MEMCORE; else process.env.MURAGE_MEMCORE = before; }
   });
 
   // 1.0.20: Murage's own HighLevel is removed. A server named "highlevel" can only be the owner's own MCP server now, so

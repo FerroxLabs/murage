@@ -18,6 +18,17 @@ export const REVOKE_SKEW_MS = 5_000;
 /** How long after an emailed door proof the owner browser's durable-reach acts (channels, script access, webhooks, taking
  *  control) stay plain; past it each needs a fresh code. */
 export const DOOR_FRESH_MS = 30 * 60 * 1000;
+/** A device (computer, phone or browser) not seen for this long is idle: its refresh and challenge answer reason "idle" (the
+ *  device and its key stay), until a door entry for the same key with an emailed proof no older than DOOR_IDLE_PROOF_MS. */
+export const DEVICE_IDLE_MS = 30 * 24 * 60 * 60 * 1000;
+/** The control plane mints a door ticket up to 15 minutes after the emailed code (DOOR_STEP_UP_MAX_AGE_SECONDS), the ticket
+ *  lives 60 seconds more, and 5 seconds cover clock skew: a ticket minted at the edge of that window is still answered. */
+export const DOOR_IDLE_PROOF_MS = 15 * 60 * 1000 + 60_000 + 5_000;
+/** `idleCode` (MURAGE_DOOR_IDLE_CODE "1", the home side of the control plane's DOOR_IDLE_CODE; either may go on first, the control plane
+ *  serves it to a home only once that home's device list says idleCode true): every
+ *  device kind (computer, phone, browser; never a service key) unused past DEVICE_IDLE_MS is refused as device_idle. Off (the
+ *  default): no device is ever idle and the idle clock is not started. */
+export interface CloudSessionsOptions { idleCode?: boolean }
 export interface PairingInput { account: string; scope: CloudScope; publicKey: string; assertionKey: string; ttl?: number; browserFactor?: BrowserFactor; recovery?: boolean; recoveryId?: string; homeGeneration?: number | null }
 const hash = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
 /** An active device's `bind`: the same sha256 hex of the SPKI DER that a door ticket's `bind` carries. A record with no readable key carries none. */
@@ -28,6 +39,16 @@ function deviceBind(publicKey: unknown): {bind?: string} {
 /** sha256 hex of the SPKI DER of an assertion public key (the keyHash a remembered-owner factor row stores); undefined when unreadable. */
 function assertionKeyHash(assertionKey: string): string | undefined {
   try { return hash(createPublicKey(assertionKey).export({type:"spki",format:"der"})); } catch { return undefined; }
+}
+/** sha256 hex of a public key's SPKI DER in one encoding: an EC point is re-exported through its JWK, so the compressed and the
+ *  uncompressed SPKI of one P-256 key hash the same (Node and WebCrypto both export uncompressed, so for them it is the plain DER hash).
+ *  undefined when unreadable. */
+function canonicalKeyHash(key: string): string | undefined {
+  try {
+    const k = createPublicKey(key);
+    const one = k.asymmetricKeyType === "ec" ? createPublicKey({key:k.export({format:"jwk"}),format:"jwk"}) : k;
+    return hash(one.export({type:"spki",format:"der"}));
+  } catch { return undefined; }
 }
 const token = () => randomBytes(32).toString("base64url");
 /** An IPv4 address is one source; IPv6 privacy addresses share their /64. */
@@ -67,12 +88,13 @@ export class CloudSessions {
   onOwnerFactorIssued?: () => void;
   readonly now: () => number;
   readonly publicOrigin?: string;
+  readonly idleCode: boolean;
   private readonly invalidationListeners = new Set<(deviceId?: string) => void>();
   onInvalidation(listener: (deviceId?: string) => void): () => void {
     this.invalidationListeners.add(listener); return () => { this.invalidationListeners.delete(listener); };
   }
-  constructor(db: DatabaseSync, now: () => number = Date.now, publicOrigin?: string) {
-    this.db=db; this.now=now;this.publicOrigin=publicOrigin;
+  constructor(db: DatabaseSync, now: () => number = Date.now, publicOrigin?: string, options: CloudSessionsOptions = {}) {
+    this.db=db; this.now=now;this.publicOrigin=publicOrigin;this.idleCode=options.idleCode === true;
     db.exec(`CREATE TABLE IF NOT EXISTS cloud_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS cloud_devices (id TEXT PRIMARY KEY, account TEXT NOT NULL, scope TEXT NOT NULL, publicKey TEXT NOT NULL, assertionKey TEXT NOT NULL, revoked INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS cloud_codes (hash TEXT PRIMARY KEY, payload TEXT NOT NULL, expires INTEGER NOT NULL);
@@ -86,8 +108,9 @@ export class CloudSessions {
       CREATE TABLE IF NOT EXISTS cloud_door_nonces (nonce TEXT PRIMARY KEY, expires INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS cloud_door (hash TEXT PRIMARY KEY, account TEXT NOT NULL, challenge TEXT NOT NULL, expires INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS cloud_source_limits (source TEXT PRIMARY KEY, failures INTEGER NOT NULL, untilAt INTEGER NOT NULL);`);
-    // The door no longer writes cloud_door (the table stays so an old home opens); drop whatever an earlier version left in it.
-    db.exec("DELETE FROM cloud_door");
+    // The door no longer writes cloud_door (the table stays so an old home opens); drop whatever an earlier version left in it. Only when a row is
+    // there: a read-only (full-disk) start opens the file closed to writes, and a write here would stop the home before it can tell its owner why.
+    if (db.prepare("SELECT 1 FROM cloud_door LIMIT 1").get()) db.exec("DELETE FROM cloud_door");
     const columns = (db.prepare("PRAGMA table_info(cloud_devices)").all() as unknown as {name:string}[]).map(c => c.name);
     if (!columns.includes("addedAt")) db.exec("ALTER TABLE cloud_devices ADD COLUMN addedAt INTEGER NOT NULL DEFAULT 0");
     if (!columns.includes("lastSeenAt")) db.exec("ALTER TABLE cloud_devices ADD COLUMN lastSeenAt INTEGER NOT NULL DEFAULT 0");
@@ -106,7 +129,10 @@ export class CloudSessions {
     db.exec(`CREATE INDEX IF NOT EXISTS cloud_devices_scope ON cloud_devices (scope);
       CREATE INDEX IF NOT EXISTS cloud_devices_live ON cloud_devices (revoked, account);
       CREATE INDEX IF NOT EXISTS cloud_recovery_state ON cloud_recovery (state, started);`);
-    db.prepare("INSERT OR IGNORE INTO cloud_meta VALUES ('environment',?)").run(randomUUID());
+    if (!db.prepare("SELECT 1 FROM cloud_meta WHERE key='environment'").get()) db.prepare("INSERT OR IGNORE INTO cloud_meta VALUES ('environment',?)").run(randomUUID());
+    // When this home first ran with the idle code on: a device whose lastSeenAt is still the ALTER default 0 counts from here.
+    // Off, nothing is written, so turning it on later starts every such device's 30 days at that boot.
+    if (this.idleCode && !db.prepare("SELECT 1 FROM cloud_meta WHERE key='idleClockAt'").get()) db.prepare("INSERT OR IGNORE INTO cloud_meta VALUES ('idleClockAt',?)").run(String(now()));
     this.environmentId = (db.prepare("SELECT value FROM cloud_meta WHERE key='environment'").get() as {value:string}).value;
   }
   owner(): string | undefined { return (this.db.prepare("SELECT value FROM cloud_meta WHERE key='account'").get() as {value:string}|undefined)?.value; }
@@ -138,6 +164,20 @@ export class CloudSessions {
   doorFresh(deviceId: string): boolean {
     const at = this.doorFreshAt(deviceId);
     return at !== undefined && this.now() - at <= DOOR_FRESH_MS;
+  }
+  /** With the idle code on: true when this live, non-service device was last seen more than DEVICE_IDLE_MS ago. A lastSeenAt of 0 (never written
+   *  since the column was added) counts as addedAt, or as the time this home first ran the idle rule when that is later. */
+  deviceIdle(id: string): boolean {
+    if (!this.idleCode) return false;
+    const row = this.db.prepare("SELECT scope, addedAt, lastSeenAt FROM cloud_devices WHERE id=? AND revoked=0").get(id) as {scope:CloudScope; addedAt:number; lastSeenAt:number}|undefined;
+    if (!row || row.scope === "service") return false;
+    return this.now() - this.seenAt(row) > DEVICE_IDLE_MS;
+  }
+  /** When the idle rule last saw a device row (deviceIdle): lastSeenAt, or for 0 the later of addedAt and idleClockAt. */
+  private seenAt(row: {addedAt:number; lastSeenAt:number}): number {
+    if (row.lastSeenAt > 0) return row.lastSeenAt;
+    const clock = Number((this.db.prepare("SELECT value FROM cloud_meta WHERE key='idleClockAt'").get() as {value:string}|undefined)?.value ?? 0);
+    return Math.max(row.addedAt, Number.isFinite(clock) ? clock : 0);
   }
   mint(input: PairingInput): string {
     if (!input.account || input.account.length > 256 || !["owner-desktop","owner-phone","browser","service"].includes(input.scope)) throw new Error("Invalid pairing request");
@@ -187,17 +227,29 @@ export class CloudSessions {
       if (row && row.expires > now) this.db.prepare("INSERT INTO cloud_code_limits VALUES (?,1) ON CONFLICT(hash) DO UPDATE SET failures=failures+1").run(codeHash);
       throw new Error(sourceLocked ? "Pairing locked. Try again later." : "Pairing refused");
     }
-    if (input.recovery) {
-      if (!this.recoveryReady(input.recoveryId ?? "",account)) throw new Error("Recovery cancelled");
-      this.revokeAllDevices();
-      this.db.prepare("UPDATE cloud_recovery SET state='completed' WHERE id=?").run(input.recoveryId!);
-    }
-    this.db.prepare("DELETE FROM cloud_codes WHERE hash=?").run(codeHash);
-    this.db.prepare("DELETE FROM cloud_code_limits WHERE hash=?").run(codeHash);
+    if (input.recovery && !this.recoveryReady(input.recoveryId ?? "",account)) throw new Error("Recovery cancelled");
     const id = randomUUID();
-    this.db.prepare("INSERT INTO cloud_devices (id,account,scope,publicKey,assertionKey,revoked,addedAt,lastSeenAt) VALUES (?,?,?,?,?,0,?,?)").run(id,input.account,input.scope,input.publicKey,input.assertionKey,now,now);
-    if (input.browserFactor) this.db.prepare("INSERT INTO cloud_browser_factors (device,payload) VALUES (?,?)").run(id,JSON.stringify(input.browserFactor));
-    return this.issue(id);
+    // The code is spent in the same transaction as the new row and its access token: if any write fails, the code stays unspent.
+    // Keys already on file (same account, session key and scope) stay live, as before the idle code: the door picks the row
+    // the reconnect names, else the most recently used one. A recovery code revokes every device, drops every code and
+    // completes the hold in that same transaction, so a failed write leaves every device live and the recovery code unspent.
+    // A hold cancelled after the check above is refused there and rolled back.
+    const issued = this.tx(() => {
+      if (this.db.prepare("DELETE FROM cloud_codes WHERE hash=?").run(codeHash).changes !== 1) throw new Error("Pairing refused");
+      this.db.prepare("DELETE FROM cloud_code_limits WHERE hash=?").run(codeHash);
+      if (input.recovery) {
+        this.revokeAllRows();
+        if (this.db.prepare("UPDATE cloud_recovery SET state='completed' WHERE id=? AND state='ready'").run(input.recoveryId!).changes !== 1) throw new Error("Pairing refused");
+      }
+      this.db.prepare("INSERT INTO cloud_devices (id,account,scope,publicKey,assertionKey,revoked,addedAt,lastSeenAt) VALUES (?,?,?,?,?,0,?,?)").run(id,input.account,input.scope,input.publicKey,input.assertionKey,now,now);
+      if (input.browserFactor) this.db.prepare("INSERT INTO cloud_browser_factors (device,payload) VALUES (?,?)").run(id,JSON.stringify(input.browserFactor));
+      return this.issue(id);
+    });
+    // Listeners fire only after COMMIT, so a refused write never signs out a device. The redeem has committed by then: a listener
+    // that throws is logged and the new device still gets its token.
+    const describe = (error: unknown): string => { try { return String(error instanceof Error ? error.message : error); } catch { return "listener error"; } };
+    if (input.recovery) for (const listener of this.invalidationListeners) try { listener(); } catch (error) { console.error(`Cloud pairing: a sign-out listener failed after the redeem committed: ${describe(error)}`); }
+    return issued;
   }
   private pairFactor(input: PairingInput, message: string, signature: string): boolean {
     if (!input.browserFactor) return signed(input.assertionKey,message,signature);
@@ -233,12 +285,14 @@ export class CloudSessions {
     } catch(error) { this.db.prepare("UPDATE cloud_recovery SET state='holding' WHERE id=? AND state='cleaning'").run(id); throw error; }
   }
   revokeAllDevices(): void {
-    this.tx(() => {
-      this.db.prepare("UPDATE cloud_devices SET revoked=1").run();
-      this.db.exec("DELETE FROM cloud_access; DELETE FROM cloud_challenges; DELETE FROM cloud_codes;");
-      this.watermarkAll(this.now());
-    });
+    this.tx(() => this.revokeAllRows());
     for (const listener of this.invalidationListeners) listener();
+  }
+  /** The writes of revokeAllDevices, for a caller already inside a transaction. */
+  private revokeAllRows(): void {
+    this.db.prepare("UPDATE cloud_devices SET revoked=1").run();
+    this.db.exec("DELETE FROM cloud_access; DELETE FROM cloud_challenges; DELETE FROM cloud_codes;");
+    this.watermarkAll(this.now());
   }
   resumeAccount(): void { this.db.prepare("DELETE FROM cloud_meta WHERE key='suspended'").run(); }
   issue(id: string) {
@@ -248,6 +302,14 @@ export class CloudSessions {
     this.db.prepare("INSERT INTO cloud_access VALUES (?,?,?)").run(hash(accessToken),id,this.now()+900_000);
     this.db.prepare("UPDATE cloud_devices SET lastSeenAt=? WHERE id=?").run(this.now(),id);
     return {accessToken,deviceId:id,expiresIn:900,scope:d.scope};
+  }
+  /** Ruling Q4: a LIVE remembered-owner factor slides to REMEMBERED_OWNER_TTL_MS from each use (a refresh by the device's own
+   *  key), so a browser in daily use never meets the code. A door entry still renews only with a proof ticket. Only while its
+   *  proof is newer than the home-wide revoke watermark: after any revoke it runs to its end. */
+  private slideOwnerFactor(id: string): void {
+    const now = this.now(), row = this.db.prepare("SELECT stepUpAt FROM cloud_browser_factors WHERE device=? AND kind='remembered-owner' AND revokedAt IS NULL AND expiresAt > ?").get(id, now) as {stepUpAt:number|null}|undefined;
+    if (!row || typeof row.stepUpAt !== "number" || row.stepUpAt <= this.watermarkFor("*") + REVOKE_SKEW_MS) return;
+    this.db.prepare("UPDATE cloud_browser_factors SET expiresAt=max(expiresAt,?) WHERE device=? AND kind='remembered-owner' AND revokedAt IS NULL").run(now + REMEMBERED_OWNER_TTL_MS, id);
   }
   resolve(accessToken: string): CloudDevice | undefined {
     if (!accessToken || accessToken.length > 128) return;
@@ -259,15 +321,17 @@ export class CloudSessions {
     return row && this.device(row.device);
   }
   /** Why device(id) refuses: "suspended" (the account is paused; the device itself stays), "revoked" (this device was removed),
-   *  or undefined (unknown or another account's). Only "revoked" tells a computer to forget its sign-in. */
-  refusalReason(id: string): "suspended" | "revoked" | undefined {
+   *  "idle" (unused past DEVICE_IDLE_MS; the device and its key stay), or undefined (unknown or another account's). Only
+   *  "revoked" tells a computer to forget its sign-in. */
+  refusalReason(id: string): "suspended" | "revoked" | "idle" | undefined {
     if (!this.activeAccount()) return "suspended";
     const row = this.db.prepare("SELECT revoked, account FROM cloud_devices WHERE id=?").get(id) as {revoked:number; account:string}|undefined;
-    return row && row.revoked && row.account === this.owner() ? "revoked" : undefined;
+    if (!row || row.account !== this.owner()) return undefined;
+    return row.revoked ? "revoked" : this.deviceIdle(id) ? "idle" : undefined;
   }
   private refused(message: string, id: string): Error { const reason = this.refusalReason(id); return Object.assign(new Error(message), reason ? {reason} : {}); }
   challenge(id: string, purpose = "refresh"): string {
-    if (!this.device(id)) throw this.refused("Session refused", id);
+    if (!this.device(id) || this.deviceIdle(id)) throw this.refused("Session refused", id);
     const value = token();
     this.db.prepare("DELETE FROM cloud_challenges WHERE expires<=?").run(this.now());
     this.db.prepare("INSERT INTO cloud_challenges VALUES (?,?,?,?)").run(value,id,purpose,this.now()+300_000);
@@ -294,7 +358,8 @@ export class CloudSessions {
     this.db.prepare("DELETE FROM cloud_challenges WHERE id=?").run(challenge); return true;
   }
   refresh(id: string, challenge: string, at: number, signature: string) {
-    if (!this.consumeAssertion(id,challenge,"refresh",at,signature,false)) throw this.refused("Refresh refused", id);
+    if (this.deviceIdle(id) || !this.consumeAssertion(id,challenge,"refresh",at,signature,false)) throw this.refused("Refresh refused", id);
+    this.slideOwnerFactor(id);
     return this.issue(id);
   }
   /** The home-wide revoke watermark: every revoke writes bind '*' (R10), so issuance and renewal are held until an emailed
@@ -405,10 +470,28 @@ export class CloudSessions {
       if (browser && !device.assertionProof) throw doorRefusal("body_malformed", refused);
       if (device.assertionProof && !signed(device.assertionKey,`murage-door-v2-assertion:${ticket}`,device.assertionProof)) throw doorRefusal("assertion_proof_refused", refused);
       const scope: CloudScope = browser ? "browser" : "owner-desktop";
-      const known = this.db.prepare("SELECT id,assertionKey FROM cloud_devices WHERE account=? AND publicKey=? AND scope=? AND revoked=0").get(claims.account,device.publicKey,scope) as {id:string;assertionKey:string}|undefined;
-      // A known device must post the assertion key already on file (§4.2).
-      if (known && known.assertionKey !== device.assertionKey) throw doorRefusal("device_key_invalid", refused);
+      // A key on file is matched by its SPKI DER hash, never by PEM text: an equivalent encoding of the same key is the same device.
+      // With the idle code on the hash is canonicalKeyHash, so the other EC point form of one key is the same device too, and a
+      // desktop ticket also finds the key's phone link, so an idle phone comes back on an emailed code (canonical b). An older home may hold two live rows for one key and scope:
+      // the one the reconnect names wins, else the most recently used one; with the idle code on, "used" is the idle rule's own
+      // seenAt, so a legacy lastSeenAt=0 row the rule counts as active is never passed over for an idle duplicate.
+      const scopes = browser ? ["browser"] : this.idleCode ? ["owner-desktop","owner-phone"] : ["owner-desktop"];
+      const keyOf = (key: string) => this.idleCode ? canonicalKeyHash(key) : assertionKeyHash(key);
+      const postedKey = keyOf(device.publicKey);
+      const rows = (this.db.prepare(`SELECT id,publicKey,assertionKey,addedAt,lastSeenAt FROM cloud_devices WHERE account=? AND scope IN (${scopes.map(() => "?").join(",")}) AND revoked=0 ORDER BY max(lastSeenAt,addedAt) DESC, rowid DESC`)
+        .all(claims.account,...scopes) as {id:string;publicKey:string;assertionKey:string;addedAt:number;lastSeenAt:number}[]).filter(r => keyOf(r.publicKey) === postedKey);
+      if (this.idleCode) rows.sort((a, b) => this.seenAt(b) - this.seenAt(a));
+      const named = typeof device.deviceId === "string" ? rows.find(r => r.id === device.deviceId) : undefined;
+      const known = named ?? rows[0];
+      // A known device must post the assertion key already on file (§4.2), compared as the same canonical key.
+      if (known && keyOf(known.assertionKey) !== keyOf(device.assertionKey)) throw doorRefusal("device_key_invalid", refused);
+      // A computer coming back names the device it was (its reconnect). Any other answer for that key (no such device left, or
+      // another one) is refused before the idle check and before a pair hold is spent, so a reconnect never becomes a new device.
+      // Browsers are not checked: they post a stored id that may be out of date.
+      if (!browser && typeof device.deviceId === "string" && !named) throw doorRefusal("device_id_mismatch", refused);
       let id: string, outcome: DoorOutcome, reason: "first-device"|"known-device"|"device-added";
+      // An idle device comes back only on an emailed proof no older than DOOR_IDLE_PROOF_MS; an authenticator alone is refused.
+      if (known && this.deviceIdle(known.id) && !(claims.proof === "email" && now - claims.stepUpAt <= DOOR_IDLE_PROOF_MS)) throw doorRefusal("device_idle", refused);
       if (known) { id = known.id; outcome = "signed_in_known"; reason = "known-device"; }
       else {
         if (browser) {
@@ -436,7 +519,9 @@ export class CloudSessions {
         if (!fresh) logOwnerFactor("owner_factor_withheld", "stale_proof");
         else if (!allowedKind) logOwnerFactor("owner_factor_withheld", "proof_kind_after_revoke");
         else if (existingKind !== "passkey") {
-          const keyHash = assertionKeyHash(device.assertionKey);
+          // The hash of the assertion key ON FILE, the one device() and listDevices() compare: with the idle code on, a known browser
+          // may post the other EC point form of it, whose plain hash would read the new factor as not live.
+          const keyHash = assertionKeyHash(known ? known.assertionKey : device.assertionKey);
           const payload = JSON.stringify({kind:"remembered-owner", keyHash, proof:claims.proof, stepUpAt:claims.stepUpAt, ticketNonce:claims.nonce});
           this.db.prepare("INSERT OR REPLACE INTO cloud_browser_factors (device,payload,kind,issuedAt,expiresAt,keyHash,stepUpAt,revokedAt) VALUES (?,?,?,?,?,?,?,NULL)")
             .run(id, payload, "remembered-owner", now, now + REMEMBERED_OWNER_TTL_MS, keyHash ?? null, claims.stepUpAt);

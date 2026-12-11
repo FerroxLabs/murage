@@ -1,0 +1,400 @@
+// Copyright 2026 Ferrox Labs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// q1026-redactbuild (_small DESIGN-REDACT-SIMPLE-1025 r1, MAIN-RULING q1025-redactsimple 2026-12-02T21:46:13Z: S1 owner value shape
+// only, shared audiences keep today's rule, S2 Rec A, S3 floor 32). Owners: lane q1026-redactbuild owns these witnesses and the owner
+// zone stages (shared/redact.ts OWNER_ZONE_STAGES, genericRule) and the recorder's credential grade (server/harness/masked-values.ts);
+// the shared label rule stays with its 1.0.25 owners; rulings = MAIN.
+// q1026-basemerge (MAIN-RULING :17923 (5) + :20658: redactbuild MINUS S1; the 1.0.25 owner label masking stays, the generic token G,
+// fold and stream rows stay). Re-pointed S1 rows (FP-LABELS class): FP-LABELS, FP-IDS, W-REC and the W-CROSS owner halves assert the
+// 1.0.25 owner masking of the labelled word or id on the real path; every shared/cross-reader assertion is unchanged.
+//
+// Real server (scripts/control-murage.ts), real dispatch (POST /api/bots/:id/messages), the real Claude driver over the fake CLI. The
+// owner's own reply is read three ways: the live SSE frame, the transcript read and the saved owner row. W-FP: ordinary text is shown
+// word for word. W-TP: a value with a key shape is masked in place, with or without a label. SHARED: the saved row every other reader
+// takes still masks what 1.0.25 masked.
+import { chmodSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { DatabaseSync } from "node:sqlite";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
+import { redactOwnerZone } from "../shared/redact.ts";
+import { POWER_BLOCK_UNWRAP_SOURCE } from "./testing/power-block-test.ts";
+import { openSse, type SseRecorder } from "./testing/sse.ts";
+
+const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
+const FAKE_CLAUDE = join(SERVER_DIR, "testing", "fake-claude-cli.ts");
+const WS = mkdtempSync(join(tmpdir(), "redactbuild-ws-"));
+const mark = (n: number) => `«redacted ${n} chars»`;
+// generated fixture values, assembled at run time
+const G40 = ["Xk4Rt9Lm2P", "q8Zv3Nw6Hy", "1Bc5Jd7Fg0", "Ks4Ta2Ue8W"].join("");
+const G32 = G40.slice(0, 32), G31 = G40.slice(0, 31);
+const B64 = (n: number) => [G40.slice(n), G40.slice(0, n)].join("");
+const JOINED_PLUS = [B64(3), B64(7), B64(11)].join("+") + "/" + B64(13) + "==";
+const JOINED_DASH = [B64(5), B64(9)].join("-") + "_" + B64(17);
+const WORD = ["tu", "lips"].join("");
+const PHRASE = ["correct", "horse", "battery", "staple"].join(" ");
+const PAY_ID = ["sub", "_", "1Nq8Hb2Kd7Lw4Pz9Xc3Vt6Ry"].join("");
+const AGENT_ID = ["agent", "_", "4Fh8Kq2Lm9Np3Rs7Tv1Wx5Y"].join("");
+const THREAD_ID = ["Qa7Wd3Ez9R", "t5Yu1Io8Pl"].join("");
+const UUID = ["3f1c9a2e", "7b4d", "4e8a", "9c21", "5d6e7f8a9b0c"].join("-");
+const SHA40 = "a3f9c1e7".repeat(5), HASH64 = "0b7e4d2c".repeat(8);
+const BRANCH = ["fix", "Redact", "Build", "2026", "Owner", "Path", "V2", "Final", "Check"].join("-");
+const CAMEL = ["This", "Is", "A", "Very", "Long", "Camel", "Case", "Identifier", "Name"].join("");
+const VENDOR = ["API", "KEY"].join("_");
+
+// W-FP (Sean's false-positive list, REPRO rows 3-8, 10 and the ruling's examples): every line shown word for word to the owner
+const FP_LABELS = [
+  "**Standing authorizations:** the assistant may file the weekly report without asking.",
+  "- **Token:** the session renews itself every morning.",
+  "- **Body token:** a short phrase the parser keeps as one unit.",
+  "STANDING AUTHORIZATIONS: everything",
+  `Run it as \`${VENDOR}=test\`, \`${VENDOR}=dummy\` or \`${VENDOR}=x\`.`,
+  "Send `Authorization: Bearer $SERVICE_VAR` and read `xToken = os.environ(\"SERVICE_VAR\")`.",
+  "- Bearer token: use `cat ~/.config/fixture/service.txt`",
+  `Your password: ${WORD}`,
+  `Start it with --password ${WORD} and open /cb?token=abc then enter pin: 4821.`,
+  `secret: ${PHRASE}`,
+].join("\n");
+// FP-LABELS as the owner reads it (MAIN-RULING :20658, 1.0.25 owner masking), pinned here, never derived from the redactor, and the
+// same bytes F5 685e4130ed gives on this path. The saved owner row is the 1.0.25 strict pass: each labelled value masked for what it
+// is (the dotted config path too, as F5 masks it); every label word, flag and query name and the rest of each line is shown
+const FP_LABELS_SAVED = FP_LABELS
+  .replace(`os.environ("SERVICE_VAR")`, mark(25))
+  .replace("config/fixture/service.txt", mark(26))
+  .replace(`Your password: ${WORD}`, `Your password: ${mark(6)}`)
+  .replace(`--password ${WORD}`, `--password ${mark(6)}`)
+  .replace("pin: 4821", `pin: ${mark(4)}`)
+  .replace(`secret: ${PHRASE}`, `secret: ${mark(28)}`);
+// the transcript read and the live frame add the 1.0.25 owner label reader: the word after a token label and each env value at any length
+const FP_LABELS_READ = FP_LABELS_SAVED
+  .replace("**Token:** the", `**Token:** ${mark(3)}`)
+  .replace("**Body token:** a", `**Body token:** ${mark(1)}`)
+  .replace(`\`${VENDOR}=test\`, \`${VENDOR}=dummy\` or \`${VENDOR}=x\``, `\`${VENDOR}=${mark(4)}\`, \`${VENDOR}=${mark(5)}\` or \`${VENDOR}=${mark(1)}\``)
+  .replace("Bearer token: use", `Bearer ${mark(5)}: use`)
+  .replace("token=abc", `token=${mark(3)}`);
+const FP_IDS = [`**Agent ID:** \`${AGENT_ID}\``, `thread_id: ${THREAD_ID}`].join("\n");
+const FP_DATES = ["ACCOUNT MAP, VERIFIED 2026-09-14", "Your account was opened 2026-09-14 and renewed 14/09/2026."].join("\n");
+// FP12 guards: measured look-alikes that stay shown (base shows them too)
+const FP_GUARDS = [`payment ${PAY_ID}`, `id ${UUID}`, `commit ${SHA40}`, `digest ${HASH64}`, `branch ${BRANCH}`, `run ${G31}`, `name ${CAMEL}`].join("\n");
+// W-TP (G, no label needed): the key masked in place in every layout, the text around it kept byte for byte
+const layouts = (k: string) => [
+  k,
+  `The key ${k} is the one to use.`,
+  `- ${k}`,
+  `- [ ] ${k}`,
+  `- [x] ${k}`,
+  `| value | ${k} |`,
+  `## ${k}`,
+  "```",
+  k,
+  "```",
+  "```sh",
+  `export X=${k}`,
+  "```",
+  `> ${k}`,
+  `use \`${k}\` or \` ${k} \` here`,
+  `**${k}**`,
+  `[${k}](https://example.invalid/x)`,
+].join("\n");
+const TP_G = `${layouts(G40)}\nand the short one\n${layouts(G32)}\r\nend`;
+const TP_G_SHOWN = `${layouts(mark(40))}\nand the short one\n${layouts(mark(32))}\r\nend`;
+const TP_EXTENT = `one ${JOINED_PLUS} two ${JOINED_DASH} three`;
+const TP_EXTENT_SHOWN = `one ${mark(JOINED_PLUS.length)} two ${mark(JOINED_DASH.length)} three`;
+// W-REC: a tool printed the key (no label); the reply repeats it bare: still masked in place. A tool printed a labelled word; the
+// reply repeating the word shows it.
+const REC_TOOL = `config dump:\n  value ${G40}\n  password: ${WORD}\n`;
+const REC_REPLY = `The value is ${G40} and the word is ${WORD}.`;
+
+// TP5 (design r2 H1 row 4, M8): an UNLABELLED generic key streamed in pieces while the strict line emission is clean. Cut at every
+// offset (one character a delta) and cut inside each key (three pieces): every live frame is the owner path, so no frame and no join of
+// frames holds 8 characters of a key, and the joined frames are byte-equal to the owner's output for the whole text
+const STREAM = `First ${G40} then ${G32}.\nDone, nothing else.`;
+const STREAM_SHOWN = `First ${mark(40)} then ${mark(32)}.\nDone, nothing else.`;
+const STREAM_PIECES = [STREAM.slice(0, 20), STREAM.slice(20, 50), STREAM.slice(50)];
+
+// TP5-FOLD (ASTRA f68e35854f :14158): keys a later delta completes across a newline or a dot, streamed one character a delta and one
+// line a delta: an AWS id folded over a newline, a PEM block before its footer, a JWT, a vendor key, and a card and an IBAN in groups
+// (self-review: the next group makes it one financial id). No live frame and no join of frames
+// holds 8 characters of any of them, and the joined frames are byte-equal to the owner's output for the whole text
+const AWS_HEAD = ["AK", "IA", "Q7XW", "3MNB"].join(""), AWS_FOLDED = `${AWS_HEAD}\n${["R5TZ", "8KLP"].join("")}`;
+const PEM_LINES = [(B64(1) + B64(2)).slice(0, 64), (B64(5) + B64(9)).slice(0, 64), `${G40.slice(6, 18)}==`];
+const PEM_DASH = "-".repeat(5), PEM_NAME = ["PRIVATE", "KEY"].join(" ");
+// a certificate header inside the open private block (ASTRA r10 pass 1): the private header still pairs with the first private footer
+const PEM_BLOCK = [`${PEM_DASH}BEGIN ${PEM_NAME}${PEM_DASH}`, PEM_LINES[0], `${PEM_DASH}BEGIN CERTIFICATE${PEM_DASH}`, ...PEM_LINES.slice(1), `${PEM_DASH}END ${PEM_NAME}${PEM_DASH}`].join("\n");
+const JWT_PARTS = ["ey" + "J" + B64(4).slice(0, 18), B64(8).slice(0, 22), B64(12).slice(0, 26)];
+const VENDOR_KEY = ["sk", "ant", B64(16).slice(0, 28)].join("-");
+const CARD = ["41111111111111", "11"].join(" "), CARD_DASHED = [["5555", "5555", "5555"].join("-"), "4444"].join(" "), IBAN = ["GB82", "WEST", "1234", "5698", "7654", "32"].join(" ");
+// IBANs in lower and mixed case (ASTRA :14237 / FABLE :14238): the IBAN rule reads either case, so the group hold does too
+const IBAN_LOWER = IBAN.toLowerCase(), IBAN_MIXED = IBAN.replace("WEST", "West"), IBAN_ALNUM = ["mt84", "malt", "0110", "0001", "2345", "mtlc", "ast0", "01s"].join(" ");
+// dots and spaces mixed, behind a two-letter tail (`nr`) that the IBAN rule masks with it (self-review r11)
+const IBAN_TAIL = `nr${["gb82.west", "1234.5698", "7654.32"].join(" ")}`;
+const FOLD = ["The access key id is", AWS_FOLDED, "and the block:", PEM_BLOCK, `token ${JWT_PARTS.join(".")} and key ${VENDOR_KEY} end.`, `pay ${CARD} or ${CARD_DASHED} or ${IBAN} today.`,
+  `or ${IBAN_LOWER} or ${IBAN_MIXED} or ${IBAN_ALNUM} or ${IBAN_TAIL} later.`, "Done."].join("\n");
+const FOLD_SECRETS = [AWS_HEAD.slice(4), ...AWS_FOLDED.split("\n"), ...PEM_LINES, ...JWT_PARTS, VENDOR_KEY.slice(7), CARD, CARD_DASHED, ...[IBAN, IBAN_LOWER, IBAN_MIXED, IBAN_ALNUM, IBAN_TAIL.slice(2)].map(iban => iban.slice(2))];
+const FOLD_LINES = FOLD.split(/(?<=\n)/);
+
+// W-CROSS (ASTRA 008e71f8fa High 1, design r2 W-CROSS): a labelled word S1 shows the owner, streamed in pieces while the shared
+// strict emission masks it. The owner's own stream gets the owner frames; the replay buffer (the same primary frame every stream that
+// is not the owner's takes, index.ts broadcast) never holds the word
+const CROSS = `Your password: ${WORD}\nDone, nothing else.`;
+const CROSS_PIECES = [CROSS.slice(0, 9), CROSS.slice(9, 18), CROSS.slice(18, 21), CROSS.slice(21)];
+
+// FP3 (design r2 W-FP FP3, sizes N=10 and N=1000): FP1 (a labelled sentence the shared turn scanner flags, then paragraphs of long words,
+// CamelCase names and ids with digits), then an activity run of N tool steps in the same turn, then the closing reply. The owner sees every
+// tool row by its name and both replies whole
+const FP1 = ["**Standing authorizations:** the assistant may file the weekly report without asking.", "",
+  "The ReconciliationScheduler moved the QuarterlyLedgerExport job to build rc4821x7 after the overnight window.", "",
+  "PaymentRunCoordinator and InvoiceArchiveIndexer both read the 2026Q3 settings; nothing else changed.", "",
+  "Next, the checks below run one by one."].join("\n");
+const FP3_AFTER = "All checks finished; the ReconciliationScheduler report is ready.";
+// N=1000 is not run: at 1000 tool steps the verification server resets the connection before any assertion, on d352563cfb and on this
+// branch alike (q1026-redactbuild-r5 NEXT.md); the size stays open there, not asserted here
+const FP3_SIZES = [10] as const;
+const fp3 = (n: number): Step[] => [["text", FP1], ...Array.from({ length: n }, (_, at): Step => ["tool", `check ${at + 1} passed`]), ["text", FP3_AFTER]];
+
+type Step = [kind: "text" | "tool" | "read" | "quote" | "delta", text: string];
+const again = (steps: Step[]) => [steps, steps];
+const SCRIPTS: Record<string, Step[][]> = {
+  labels: again([["text", FP_LABELS]]),
+  ids: again([["text", FP_IDS]]),
+  dates: again([["text", FP_DATES]]),
+  guards: again([["text", FP_GUARDS]]),
+  g: again([["text", TP_G]]),
+  extent: again([["text", TP_EXTENT]]),
+  rec: again([["tool", REC_TOOL], ["text", REC_REPLY]]),
+  stream1: again([...[...STREAM].map((ch): Step => ["delta", ch]), ["text", STREAM]]),
+  cross: again([...CROSS_PIECES.map((piece): Step => ["delta", piece]), ["text", CROSS]]),
+  stream3: again([...STREAM_PIECES.map((piece): Step => ["delta", piece]), ["text", STREAM]]),
+  fold1: again([...[...FOLD].map((ch): Step => ["delta", ch]), ["text", FOLD]]),
+  foldlines: again([...FOLD_LINES.map((piece): Step => ["delta", piece]), ["text", FOLD]]),
+  ...Object.fromEntries(FP3_SIZES.map(n => [`fp3n${n}`, again(fp3(n))])),
+};
+
+let fixture: VerificationServer, headers: Record<string, string> = {}, stream: SseRecorder;
+const api = async (method: string, path: string, body?: unknown) => {
+  const res = await fetch(`${fixture.info.url}${path}`, { method, headers: { ...headers, ...(body ? { "content-type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  return { status: res.status, body: await res.json().catch(() => null) as any };
+};
+const transcript = async (threadId: string): Promise<any[]> => ((await api("GET", `/api/threads/${threadId}/messages?limit=200`)).body?.messages ?? []) as any[];
+function storedRows(threadId: string): any[] {
+  const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"), { readOnly: true });
+  try { return (db.prepare("SELECT json FROM messages WHERE thread_id=?").all(threadId) as { json: string }[]).map(row => JSON.parse(String(row.json))); } finally { db.close(); }
+}
+async function poll<T>(read: () => Promise<T | null> | T | null, ms: number): Promise<T | null> {
+  const deadline = Date.now() + ms;
+  for (;;) { const value = await read(); if (value) return value; if (Date.now() > deadline) return null; await new Promise(r => setTimeout(r, 300)); }
+}
+const engineReplies = (rows: any[]) => rows.filter(m => m.role === "bot" && m.kind === "text" && m.actorKind !== "murage");
+async function turn(script: string, text: string) {
+  const created = await api("POST", "/api/bots", { name: `Fixture ${script}`, modelSelection: { instanceId: script, model: "claude-sonnet-5" } });
+  expect(created.status, JSON.stringify(created.body)).toBe(201);
+  const bot = created.body.bot as { id: string; threadId: string };
+  expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: "off", browser: false, composio: false })).status).toBe(200);
+  const threadId = bot.threadId;
+  const seeded = new Set((await transcript(threadId)).map(m => m.id));
+  const framesFrom = stream.frames.length;
+  const sent = await api("POST", `/api/bots/${bot.id}/messages`, { threadId, text });
+  expect(sent.status, JSON.stringify(sent.body)).toBe(202);
+  let last = -1, still = 0;
+  const ended = await poll(async () => {
+    const rows = (await transcript(threadId)).filter(m => !seeded.has(m.id));
+    still = rows.length === last ? still + 1 : 0; last = rows.length;
+    return engineReplies(rows).length >= 1 && still >= 4 ? rows : null;
+  }, 90_000);
+  const read = engineReplies(ended ?? (await transcript(threadId)).filter(m => !seeded.has(m.id)));
+  const stored = engineReplies(storedRows(threadId).filter(m => !seeded.has(m.id)));
+  const frameOf = (id: string) => stream.frames.slice(framesFrom).filter(f => (f?.kind === "message" || f?.kind === "message.patch") && f.threadId === threadId && f.message?.id === id).at(-1)?.message?.text;
+  const views = { read: read.map(m => String(m.text ?? "")), live: read.map(m => String(frameOf(m.id) ?? "<no frame>")), saved: stored.map(m => String(m.ownerText?.text ?? m.text ?? "")) };
+  // the owner's live reply stream: every content.delta frame of the reply this thread got
+  const deltas = stream.frames.slice(framesFrom).filter(f => f?.kind === "runtime" && f.event?.threadId === threadId && f.event?.type === "content.delta" && f.event?.streamKind === "assistant_text").map(f => String(f.event.delta ?? ""));
+  return { botId: bot.id, threadId, ended: ended !== null, views, deltas, rows: stored, shared: stored.map(m => String(m.text ?? "")).join("\n") };
+}
+const all = (reply: string) => ({ read: [reply], live: [reply], saved: [reply] });
+
+describe("q1026-redactbuild, the owner's own chat masks a value for what it is, never for the words beside it (real turn path)", () => {
+  beforeAll(async () => {
+    chmodSync(FAKE_CLAUDE, 0o755);
+    const instances = Object.fromEntries(Object.entries(SCRIPTS).map(([name, turns]) => [name, { driver: "claudeAgent", displayName: `Claude fixture ${name}`, config: { cli: FAKE_CLAUDE }, environment: { FAKE_CLAUDE_SCRIPT: JSON.stringify(turns) } }]));
+    fixture = await launchVerificationServer(process.env, undefined, { readyTimeoutMs: 60_000, instrumentationSource: `${POWER_BLOCK_UNWRAP_SOURCE}
+      const fs=await import('node:fs'); const path=await import('node:path');
+      const file=path.join(process.env.MURAGE_DATA_DIR,'config.json');const cfg=JSON.parse(fs.readFileSync(file,'utf8'));
+      Object.assign(cfg.instances, ${JSON.stringify(instances)});
+      fs.writeFileSync(file,JSON.stringify(cfg));
+    ` });
+    const proof = await (await fetch(`${fixture.info.url}/api/desktop-secret`)).json() as { secret: string };
+    headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.secret };
+    stream = await openSse(`${fixture.info.url}/api/events`, headers);
+  }, 90_000);
+  afterAll(async () => { stream?.close(); await fixture?.close(); rmSync(WS, { recursive: true, force: true }); });
+
+  it("FP-LABELS label words, flags, query names and short labelled values are shown word for word; shared readers keep the 1.0.25 label mask", async () => {
+    const t = await turn("labels", "Show me the notes.");
+    expect(t.ended).toBe(true);
+    // re-pointed (MAIN-RULING :20658): the owner's live frame, transcript read and saved row are each the 1.0.25 owner bytes: the
+    // labelled password and passphrase are masked as in 1.0.25 and nothing else is lost (a blank, cut or missing reply fails here)
+    expect(t.views).toEqual({ read: [FP_LABELS_READ], live: [FP_LABELS_READ], saved: [FP_LABELS_SAVED] });
+    // SHARED keeps today's rule (MAIN-RULING :13732): the saved row other readers take still hides the labelled password and passphrase
+    for (const value of [`password: ${WORD}`, PHRASE]) expect(t.shared).not.toContain(value);
+  }, 240_000);
+
+  for (const n of FP3_SIZES) it(`FP3 N=${n} an activity run of ${n} tool steps after FP1 in the same turn: every tool row keeps its name, both replies are stored and read whole`, async () => {
+    const framesFrom = stream.frames.length;
+    const t = await turn(`fp3n${n}`, "Run the checks.");
+    expect(t.ended).toBe(true);
+    // the transcript page caps at 200 rows, so the turn's end is read from the saved rows: n tool rows and both replies
+    const rows = await poll(() => { const saved = storedRows(t.threadId), asked = saved.findIndex(m => m.role === "user" && m.text === "Run the checks."); const bot = saved.slice(asked + 1).filter(m => m.role === "bot"); return bot.filter(m => m.kind === "activity").length >= n && engineReplies(bot).length >= 2 ? bot : null; }, 480_000);
+    expect(rows).not.toBeNull();
+    const tools = rows!.filter(m => m.kind === "activity").map(m => String(m.tool?.name ?? ""));
+    expect(tools.length).toBe(n);
+    // base latches the turn on FP1's label: every title «redacted» (or "Tool details withheld"); the owner's titles are the tool's name
+    expect(tools.filter(name => /redacted|withheld/i.test(name) || !name)).toEqual([]);
+    expect(engineReplies(rows!).map(m => String(m.ownerText?.text ?? m.text ?? ""))).toEqual([FP1, FP3_AFTER]);
+    // the newest page of the owner's transcript and the live frame: the closing reply whole, never withheld
+    const last = engineReplies(await transcript(t.threadId)).at(-1);
+    const live = stream.frames.slice(framesFrom).filter(f => (f?.kind === "message" || f?.kind === "message.patch") && f.threadId === t.threadId && f.message?.id === last?.id).at(-1)?.message?.text;
+    expect([last?.text, live]).toEqual([FP3_AFTER, FP3_AFTER]);
+  }, 600_000);
+
+  it("FP-IDS (re-pointed, MAIN-RULING :20658) an agent id and a thread id under id labels read as the owner pass reads them on every view", async () => {
+    const t = await turn("ids", "Which ids?");
+    expect(t.ended).toBe(true);
+    // re-pointed (MAIN-RULING :20658), pinned here, never derived from the redactor: the 1.0.25 owner label reader masks the 20-character
+    // mixed thread id under `thread_id:` (an id label at the 16 floor) on every view; the agent id in its bold-label code span stays shown
+    expect(t.views).toEqual(all(FP_IDS.replace(THREAD_ID, mark(20))));
+  }, 240_000);
+
+  it("FP-DATES (S2) a calendar date beside an account word is never an id", async () => {
+    const t = await turn("dates", "When was it opened?");
+    expect(t.ended).toBe(true);
+    expect(t.views).toEqual(all(FP_DATES));
+  }, 240_000);
+
+  it("FP-GUARDS payment ids, UUIDs, hex shas and hashes, kebab names, a 31-run and a long CamelCase word stay shown", async () => {
+    const t = await turn("guards", "List them.");
+    expect(t.ended).toBe(true);
+    expect(t.views).toEqual(all(FP_GUARDS));
+  }, 240_000);
+
+  it("TP-G an unlabelled 40-run and 32-run of three classes are masked in place in every layout, everything around them kept", async () => {
+    const t = await turn("g", "Show the keys.");
+    expect(t.ended).toBe(true);
+    expect(t.views).toEqual(all(TP_G_SHOWN));
+    // CHANGED ASSERTION q1026-redactbuild, MAIN-RULING 2026-12-03T00:15:18Z (Q4 Rec A: shared readers byte-identical to 1.0.25): the
+    // stored strict text of an UNLABELLED generic key is the 1.0.25 bytes (was: not.toContain(G32), true only while the stored text was
+    // derived from the owner view); G on the shared lists is QUESTION Q1a (waiting on MAIN)
+    expect(t.shared).toContain(G32);
+  }, 240_000);
+
+  it("TP-EXTENT a base64 token joined over + / = and over - _ is one mask, no part of it left shown", async () => {
+    const t = await turn("extent", "Show the tokens.");
+    expect(t.ended).toBe(true);
+    expect(t.views).toEqual(all(TP_EXTENT_SHOWN));
+  }, 240_000);
+
+  // 8 characters of a key in a row, anywhere in the text
+  const keyWindow = (text: string) => [G40, G32].some(key => Array.from({ length: key.length - 7 }, (_, at) => key.slice(at, at + 8)).some(window => text.includes(window)));
+  for (const script of ["stream1", "stream3"]) it(`TP5 ${script} an unlabelled key streamed in pieces is masked in every live frame; the frames join to the owner's whole-text output`, async () => {
+    const t = await turn(script, "Stream the keys.");
+    expect(t.ended).toBe(true);
+    expect(t.deltas.length).toBeGreaterThan(0);
+    expect(t.deltas.filter(keyWindow)).toEqual([]);
+    expect(keyWindow(t.deltas.join(""))).toBe(false);
+    expect(t.deltas.join("")).toBe(STREAM_SHOWN);
+    expect(t.views).toEqual(all(STREAM_SHOWN));
+  }, 240_000);
+
+  // 8 characters in a row of any fold key, in a frame, in the join of all frames, or in the join of any two frames in a row
+  const foldWindow = (text: string) => FOLD_SECRETS.some(part => Array.from({ length: part.length - 7 }, (_, at) => part.slice(at, at + 8)).some(window => text.includes(window)));
+  for (const script of ["fold1", "foldlines"]) it(`TP5-FOLD ${script} a folded AWS id, a PEM block, a JWT and a vendor key streamed in pieces: no live frame shows a part of them before the key is whole`, async () => {
+    const t = await turn(script, "Stream the folded keys.");
+    expect(t.ended).toBe(true);
+    const shown = redactOwnerZone(FOLD);
+    // the oracle masks every one of them whole (a wrong oracle cannot make the frame checks pass)
+    expect(foldWindow(shown)).toBe(false);
+    expect(t.deltas.length).toBeGreaterThan(0);
+    const leaks = [...t.deltas, ...t.deltas.slice(1).map((d, at) => t.deltas[at] + d), t.deltas.join("")].filter(foldWindow);
+    expect(leaks).toEqual([]);
+    expect(t.deltas.join("")).toBe(shown);
+    // the reply row read, its message frame and the saved owner row hold no part of them either (not byte-equal: the recorder lists the
+    // words of a PEM region's first line, so the row masks the header and footer words too, as base d352563cfb does: masked-values.ts:237)
+    expect(Object.values(t.views).flat().filter(foldWindow)).toEqual([]);
+  }, 240_000);
+
+  it("W-CROSS the owner's live frames of a labelled word reach only the owner's own stream; a resumed stream is replayed no word of it", async () => {
+    // the stream's cursor just before the turn: a stream that resumes from it is replayed exactly this turn's frames
+    const marker = await openSse(`${fixture.info.url}/api/events`, headers);
+    const hello = await marker.until(f => f?.kind === "hello").finally(() => marker.close());
+    expect(typeof hello?.cursor).toBe("string");
+    const t = await turn("cross", "Stream the note.");
+    expect(t.ended).toBe(true);
+    // the owner's own stream showing the word (S1) is half of the audience split asserted below, not a gate: base d352563cfb (masks the
+    // word for the owner too) still resumes the stream and goes RED at the split line (ASTRA :14108 / r9 precheck, q1026-redactbuild D42)
+    const ownerShown = t.deltas.join("").includes(WORD);
+    const resumed = await openSse(`${fixture.info.url}/api/events?since=${encodeURIComponent(hello.cursor)}`, headers);
+    try {
+      const first = await resumed.until(f => f?.kind === "hello");
+      expect(first.resumed).toBe(true);
+      // the reply's message frame is broadcast after its last delta, so once it is replayed every delta frame of the turn has been
+      await resumed.until(f => (f?.kind === "message" || f?.kind === "message.patch") && f.threadId === t.threadId && f.message?.role === "bot" && f.message?.kind === "text", 20_000);
+      expect(resumed.frames.filter(f => f?.kind === "runtime" && f.event?.threadId === t.threadId && f.event?.type === "content.delta").length).toBeGreaterThan(0);
+      const replayed = resumed.frames.filter(f => f?.kind === "runtime" && f.event?.threadId === t.threadId && f.event?.type === "content.delta" && f.event?.streamKind === "assistant_text" && JSON.stringify(f).includes(WORD));
+      expect({ ownerShown, replayed: replayed.map(f => String(f.event.delta)) }).toEqual({ ownerShown: false, replayed: [] });
+    } finally { resumed.close(); }
+  }, 240_000);
+
+  // FABLE :14028 H1 / ASTRA :14027 (design r2 W-CROSS reader row "live non-owner stream"): a stream that is not the owner's own surface
+  // (no desktop mark, no paired-phone auth: index.ts SseClient.ownerSurface false) open while the owner's chat streams a labelled word
+  it("W-CROSS live non-owner stream: a stream that is not the owner's own surface gets the reply's frames but never the labelled word", async () => {
+    const other = await openSse(`${fixture.info.url}/api/events`, {});
+    try {
+      const hello = await other.until(f => f?.kind === "hello");
+      expect(typeof hello?.cursor, "the non-owner stream is open").toBe("string");
+      const t = await turn("cross", "Stream the note once more.");
+      expect(t.ended).toBe(true);
+      // the owner's own stream got the word (S1): half of the split asserted below (not a gate, D42), so a stream without it is the
+      // audience split, not a turn that never said it
+      const ownerShown = t.deltas.join("").includes(WORD);
+      await other.until(f => (f?.kind === "message" || f?.kind === "message.patch") && f.threadId === t.threadId && f.message?.role === "bot" && f.message?.kind === "text" && f.message?.murageLine !== true, 20_000);
+      const mine = other.frames.filter(f => JSON.stringify(f).includes(t.threadId));
+      // the reply's own frames reached this stream (its message row and its live deltas), so no word below is not a stream that got nothing
+      expect([mine.some(f => String(f?.kind).startsWith("message") && f.message?.role === "bot" && f.message?.kind === "text" && f.message?.murageLine !== true),
+        mine.some(f => f?.kind === "runtime" && f.event?.type === "content.delta")], "the non-owner stream got the reply's frames").toEqual([true, true]);
+      expect({ ownerShown, leaked: mine.filter(f => JSON.stringify(f).includes(WORD)).map(f => JSON.stringify(f).slice(0, 200)) }).toEqual({ ownerShown: false, leaked: [] });
+    } finally { other.close(); }
+  }, 240_000);
+
+  it("W-REC a key a tool printed is masked where the reply repeats it; a labelled word the tool printed is shown", async () => {
+    const t = await turn("rec", "What did the dump say?");
+    expect(t.ended).toBe(true);
+    // re-pointed (MAIN-RULING :20658): the key the tool printed is masked where the reply repeats it (G kept), and the word the tool
+    // printed under a password label is masked where the reply repeats it, as in 1.0.25
+    for (const value of [G40, WORD]) expect(JSON.stringify(t.views)).not.toContain(value);
+  }, 240_000);
+
+  it("W-CROSS search (design r2 W-CROSS reader row): the owner sees the word a tool printed under a label; search, which reads the saved strict text, finds the reply but never the word", async () => {
+    const t = await turn("rec", "What did the dump say again?");
+    expect(t.ended).toBe(true);
+    // the owner's read showing the word is half of the split asserted below, not a gate (D42): base runs the search and goes RED there
+    const hits = async (q: string) => ((await api("GET", `/api/search?q=${encodeURIComponent(q)}&limit=40`)).body?.hits ?? []) as unknown[];
+    // the reply is indexed (a word beside it finds this thread), so an empty answer below is not an empty index
+    expect((await hits("value")).filter(hit => JSON.stringify(hit).includes(t.threadId)).length).toBeGreaterThan(0);
+    // pre-fix 57320cc5b1 (the stored text was the shared mask of the owner view): the bare repeat of the labelled word was saved and found
+    expect({ owner: t.views.read.map(text => text.includes(WORD)), found: (await hits(WORD)).filter(hit => JSON.stringify(hit).includes(WORD)) }).toEqual({ owner: [false], found: [] });
+  }, 240_000);
+
+  it("W-CROSS script reader (design r2 W-CROSS reader row, transcript-page.ts wirePage): the owner reads the labelled word as written; a script's grant reading the same chat over the same route gets the reply row without the word", async () => {
+    const t = await turn("cross", "Read me the note.");
+    expect(t.ended).toBe(true);
+    // S1, the owner's own read shows the word: half of the split asserted below (not a gate, D42), so base d352563cfb runs the grant read
+    const [row] = t.rows;
+    const minted = await api("POST", "/api/mcp-grants", { botId: t.botId, send: false });
+    expect(minted.status, JSON.stringify(minted.body)).toBe(201);
+    const res = await fetch(`${fixture.info.url}/api/threads/${t.threadId}/messages?limit=50`, { headers: { authorization: `Bearer ${minted.body.token}` } });
+    const body = await res.text(), seen = (JSON.parse(body).messages ?? []) as any[];
+    // the script reads this chat (200) and gets the reply's row, so an answer with no word below is not a missing row or a refusal
+    expect([res.status, seen.filter(m => m.id === row.id).map(m => typeof m.text === "string" && m.text.length > 0)]).toEqual([200, [true]]);
+    expect({ owner: t.views.read.map(text => text.includes(WORD)), script: seen.filter(m => m.id === row.id).map(m => String(m.text).includes(WORD) || body.includes(WORD)) }).toEqual({ owner: [false], script: [false] });
+  }, 240_000);
+});

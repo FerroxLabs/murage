@@ -22,6 +22,11 @@ import type { SetupStep, SetupView } from "../../shared/setup";
 export const FIRST_RUN_BUBBLE =
   "w-full max-w-[min(var(--chat-bubble-max),var(--chat-card-pct))] max-md:max-w-full rounded-2xl bg-card px-4 py-3 text-[15px] leading-relaxed text-ink";
 
+/** A card that says more than one thing (the example brief, its note, the
+ *  Flux offer): its parts stand apart by the transcript's own row gap
+ *  (VirtualTranscript's `pb-3`), so no part of a card touches another. */
+export const FIRST_RUN_STACK = "flex w-full min-w-0 flex-col gap-3";
+
 export const FIRST_RUN_CHIP =
   "min-h-11 rounded-full border border-hairline/50 bg-control px-3.5 text-[13.5px] text-ink hover:bg-raised-hover disabled:opacity-60";
 

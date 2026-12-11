@@ -64,4 +64,15 @@ describe("q1023-ownermask shapes: only credential shapes are masked in place; ev
     expect(ownerMaskedReplyText("«redacted»", raw, () => true)).toBe(`Your key is ${mark(SK)}.`);
     expect(ownerMaskedReplyText(undefined, raw, () => true)).toBe(`Your key is ${mark(SK)}.`);
   });
+
+  it("R1 bounds a graded value in compact JSON and preserves neighboring fields", () => {
+    const raw = '{"max_tokens":4096,"model":"fixture","token":"abcdefghijklmnop","id":42}';
+    expect(ownerMaskedReplyText(undefined, raw, () => true)).toBe(raw.replace("abcdefghijklmnop", "«redacted 16 chars»"));
+  });
+
+  it.each(["pin: 4721", "pwd: plum", "passphrase: to be or not", "passphrase: sun is up", "password: cat remains valid."])("R1 masks the value in a clean matching projection %s", raw => {
+    // MAIN-RULING ownermask 2026-11-27 (H2, fail closed): an undelimited value is its whole phrase up to the punctuation after it
+    const value = raw.split(": ")[1]!.replace(/\.$/, "");
+    expect(ownerMaskedReplyText(raw, raw, () => true)).toBe(raw.replace(value, mark(value)));
+  });
 });

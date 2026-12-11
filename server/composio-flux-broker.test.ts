@@ -18,8 +18,8 @@ import {
   applyManagedBrokerMessage,
   BROKER_UNAVAILABLE,
   connectedServices,
+  connectedServicesSettled,
   connectionBroker,
-  configured,
   connectionMode,
   connectorMigration,
   connectorPanelFields,
@@ -31,9 +31,7 @@ import {
   LEGACY_DAILY_LIMIT,
   mcpIntegration,
   primeBrokerReadiness,
-  setMountWaitCapMsForTests,
   relayMcp,
-  turnConnectedAppsReady,
   resetManagedBrokerState,
   setBrokerEventSink,
 } from "./composio.ts";
@@ -56,7 +54,10 @@ const MINTED_TOKEN = () => "c".repeat(63) + String(minted % 10);
 let health: { status: number; body: unknown } = { status: 200, body: { service: "flux-composio", ready: true, claims: true } };
 let healthProbes = 0;
 let healthDelayMs = 0;
-let dataAnswer: { status: number; body: unknown } = { status: 200, body: { configured: true, services: {} } };
+let dataAnswer: { status: number; body: unknown; headers?: Record<string, string> } = { status: 200, body: { configured: true, services: {} } };
+let dropFluxData = false;
+/** One FluxRouter data call held open until `open` resolves, then answered with `answer` (a call already in flight). */
+let slowFluxCall: { open: Promise<void>; answer: { status: number; body: unknown } } | null = null;
 
 beforeAll(async () => {
   broker = createServer(async (req, res) => {
@@ -84,7 +85,15 @@ beforeAll(async () => {
       res.writeHead(health.status, { "content-type": "application/json" });
       return res.end(JSON.stringify(health.body));
     }
-    res.writeHead(dataAnswer.status, { "content-type": "application/json" });
+    if (dropFluxData && url.pathname.startsWith("/composio/")) return void req.socket.destroy();
+    if (slowFluxCall && url.pathname.startsWith("/composio/")) {
+      const slow = slowFluxCall;
+      slowFluxCall = null;
+      await slow.open;
+      res.writeHead(slow.answer.status, { "content-type": "application/json" });
+      return res.end(JSON.stringify(slow.answer.body));
+    }
+    res.writeHead(dataAnswer.status, { "content-type": "application/json", ...dataAnswer.headers });
     return res.end(JSON.stringify(dataAnswer.body));
   });
   await new Promise<void>((resolve) => broker.listen(0, "127.0.0.1", resolve));
@@ -98,6 +107,8 @@ afterAll(async () => {
 
 beforeEach(() => {
   requests.length = 0;
+  dropFluxData = false;
+  slowFluxCall = null;
   mintAnswer = { status: 200, body: {} };
   mintDelayMs = 0;
   healthProbes = 0;
@@ -124,9 +135,9 @@ function shell(options: {
   legacyUntil?: string;
   accountKind?: "personal" | "shared" | null;
   tokenError?: string | null;
-} = {}) {
+} = {}, apply: typeof applyManagedBrokerMessage = applyManagedBrokerMessage) {
   const fluxUrl = `${base}/composio`;
-  applyManagedBrokerMessage({
+  apply({
     type: "murage:managed-composio",
     access: options.legacy === false ? null : { url: `${base}/legacy`, token: LEGACY_TOKEN },
     fluxBrokerUrl: options.flux === undefined ? "" : fluxUrl,
@@ -171,20 +182,44 @@ describe("which broker a data call uses", () => {
     }
   });
 
-  it("falls back to the Worker when FluxRouter is not reachable", async () => {
-    health = { status: 503, body: { ready: false } };
-    shell({ flux: true, claim: { state: "claimed" } });
-    await primeBrokerReadiness();
-    // Both brokers point at the same Composio user after a claim, so the
-    // fallback orphans nothing; whether the Worker serves it is the Worker's
-    // decision (its MIGRATION_GATE), not this process's.
-    expect(connectionBroker(cfg())).toBe("legacy");
+  it.each(["404", "503", "dropped"])("sends the next real calls to the Worker after a FluxRouter call fails (%s), and tries FluxRouter again after 20 s", async (failure) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    await readyFlux({ claim: { state: "claimed" } });
+    if (failure === "dropped") dropFluxData = true;
+    else dataAnswer = { status: Number(failure), body: { error: "unavailable" } };
+    await connectedServices(cfg()).catch(() => undefined); // a real call finds FluxRouter failing
+    dropFluxData = false;
+    dataAnswer = { status: 200, body: { configured: true, services: {} } };
+    const toolCall = (id: number) => relayMcp(cfg(), { jsonrpc: "2.0", id, method: "tools/call", params: { name: "X", arguments: {} } }).catch(() => undefined);
+    requests.length = 0;
+    await toolCall(1); // the next real call, through the MCP dispatch (it primes first)
+    // Both brokers point at the same Composio user after a claim, so the fallback orphans nothing.
+    expect(requests.map((request) => request.path)).toEqual(["/legacy/v1/mcp"]);
+    vi.setSystemTime(Date.now() + 20_001);
+    requests.length = 0;
+    await toolCall(2);
+    expect(requests.map((request) => request.path)).toEqual(["/composio/v1/mcp"]);
+  });
+
+  // q1025-cut9 r3 (MAIN-RULING :17733 item 4): FluxRouter's own 503 on a tool call is no hold on the Worker the next owner call goes to.
+  it("sends the owner's next tool call to the Worker after a FluxRouter tool call answers 503", async () => {
+    await readyFlux({ claim: { state: "claimed" } });
+    dataAnswer = { status: 503, body: { error: "unavailable" } };
+    const dataCalls = () => requests.map((request) => request.path).filter((path) => !path.endsWith("/health"));
+    const toolCall = (id: number) => relayMcp(cfg(), { jsonrpc: "2.0", id, method: "tools/call", params: { name: "X", arguments: {} } });
+    await toolCall(1);
+    expect(dataCalls()).toEqual(["/composio/v1/mcp"]);
+    dataAnswer = { status: 200, body: { jsonrpc: "2.0", id: 2, result: { content: [] } } };
+    requests.length = 0;
+    await toolCall(2);
+    expect(dataCalls()).toEqual(["/legacy/v1/mcp"]);
   });
 
   it("has no broker left once the Worker cut-off has passed", async () => {
-    health = { status: 503, body: { ready: false } };
-    shell({ flux: true, claim: { state: "claimed" }, legacyUntil: "2020-01-01T00:00:00Z" });
-    await primeBrokerReadiness();
+    await readyFlux({ claim: { state: "claimed" }, legacyUntil: "2020-01-01T00:00:00Z" });
+    // A real call finds FluxRouter dark (q1025-cut9: no /health probe decides it).
+    dataAnswer = { status: 404, body: { error: "not found" } };
+    await connectedServices(cfg()).catch(() => undefined);
     expect(connectionBroker(cfg())).toBeNull();
     expect(connectionMode(cfg())).toBe("unavailable");
   });
@@ -216,6 +251,19 @@ describe("what a broker request carries", () => {
       if (previousKey === undefined) delete process.env.FLUX_API_KEY;
       else process.env.FLUX_API_KEY = previousKey;
     }
+  });
+
+  it("reads a levels save's inventory as complete only when the broker says its account sweep finished", async () => {
+    await readyFlux({ claim: { state: "claimed" } });
+    const services = { gmail: { connected: true, accounts: [{ id: "ca_mail_a", status: "ACTIVE" }] } };
+    dataAnswer = { status: 200, body: { configured: true, complete: true, services } };
+    expect(await connectedServicesSettled(cfg())).toMatchObject({ settled: true, complete: true });
+    // A failed sweep: the broker answers 200 but omits accounts. It must never read as the whole list.
+    dataAnswer = { status: 200, body: { configured: true, complete: false, services: { gmail: { connected: true, accounts: [] } } } };
+    expect(await connectedServicesSettled(cfg())).toMatchObject({ settled: true, complete: false });
+    // An older broker sends no flag at all: fail closed.
+    dataAnswer = { status: 200, body: { configured: true, services } };
+    expect(await connectedServicesSettled(cfg())).toMatchObject({ settled: true, complete: false });
   });
 
   it("names both ways out when nothing can serve connected apps", async () => {
@@ -331,181 +379,65 @@ describe("what a broker request carries", () => {
   });
 });
 
-describe("the FluxRouter readiness probe", () => {
-  it("a turn re-checks a broker that failed one probe, so connected apps come back without a restart", async () => {
-    // Seen live twice: one failed probe left readiness "not ready", which made
-    // configured() false, and turns only re-probed once configured() was
-    // already true. Every bot lost its connected apps until the app restarted.
-    vi.useFakeTimers({ toFake: ["Date"] });
-    health = { status: 503, body: { ready: false } };
-    await readyFlux({ legacy: false, claim: { state: "claimed" } });
-    expect(configured(cfg())).toBe(false);
-
-    health = { status: 200, body: { ready: true, claims: true } };
-    // MAIN RULING 1115-COMPOSIO-429-REVIEW: a turn recovers after the first 503 backoff; original success assertions remain.
-    vi.setSystemTime(Date.now() + 31_000);
-    // (Reading configured() here would itself start a background re-check,
-    // since 0.1.62: see composio-recovery.test.ts. This test is the turn's.)
-    expect(await turnConnectedAppsReady(cfg())).toBe(true);
-    expect(connectionBroker(cfg())).toBe("flux");
-  });
-
-  it("a turn does not wait on or repeat a probe while the answer is fresh", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    await readyFlux({ legacy: false, claim: { state: "claimed" } });
-    expect(healthProbes).toBe(1);
-    expect(await turnConnectedAppsReady(cfg())).toBe(true);
-    expect(await turnConnectedAppsReady(cfg())).toBe(true);
-    expect(healthProbes).toBe(1);
-  });
-
-  it("probes once and then trusts a healthy answer for five minutes", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
+describe("a connector mount", () => {
+  const ctx = { harnessUrl: "http://127.0.0.1:1", commsToken: "t", botId: "b", threadId: "th" };
+  it("hands the bridge a stable list identity (not the turn token), the access revision, and a private cache folder", async () => {
     await readyFlux({ claim: { state: "claimed" } });
-    expect(healthProbes).toBe(1);
-
-    await primeBrokerReadiness();
-    await primeBrokerReadiness();
-    expect(healthProbes).toBe(1);
-
-    vi.setSystemTime(Date.now() + 4 * 60_000);
-    await primeBrokerReadiness();
-    expect(healthProbes).toBe(1);
-
-    vi.setSystemTime(Date.now() + 2 * 60_000);
-    await primeBrokerReadiness();
-    expect(healthProbes).toBe(2);
+    const scope = { revision: "rev-1", generation: "initial", initialTools: [{ name: "COMPOSIO_MULTI_EXECUTE_TOOL" }] };
+    const first = await mcpIntegration(cfg(), { ...ctx, commsToken: "turn-token-A", listScope: scope, toolsCacheDir: "/data/connector-tools-cache" });
+    const second = await mcpIntegration(cfg(), { ...ctx, commsToken: "turn-token-B", threadId: "th2", listScope: scope, toolsCacheDir: "/data/connector-tools-cache" });
+    expect(first?.env.MURAGE_CONNECTOR_IDENTITY).toMatch(/^[a-f0-9]{32}$/);
+    expect(first?.env.MURAGE_CONNECTOR_IDENTITY).toBe(second?.env.MURAGE_CONNECTOR_IDENTITY);
+    expect(JSON.stringify(first?.env.MURAGE_CONNECTOR_IDENTITY)).not.toContain("turn-token");
+    expect(first?.env.MURAGE_CONNECTOR_REVISION).toBe("rev-1");
+    expect(first?.env.MURAGE_CONNECTOR_TOOLS_CACHE_DIR).toBe("/data/connector-tools-cache");
+    expect(JSON.parse(first?.env.MURAGE_CONNECTOR_INITIAL_TOOLS ?? "null")).toEqual(scope.initialTools);
+    // The generation the list was built under rides with it, always explicit (never omitted, never empty).
+    expect(first?.env.MURAGE_CONNECTOR_INITIAL_GENERATION).toBe("initial");
+    const named = await mcpIntegration(cfg(), { ...ctx, listScope: { ...scope, generation: "gen-built-1" } });
+    expect(named?.env.MURAGE_CONNECTOR_INITIAL_GENERATION).toBe("gen-built-1");
+    const blank = await mcpIntegration(cfg(), { ...ctx, listScope: { ...scope, generation: "" } });
+    expect(blank?.env.MURAGE_CONNECTOR_INITIAL_GENERATION).toBe("initial");
+    const other = await mcpIntegration(cfg(), { ...ctx, botId: "other-bot", listScope: scope });
+    expect(other?.env.MURAGE_CONNECTOR_IDENTITY).not.toBe(first?.env.MURAGE_CONNECTOR_IDENTITY);
+    const unrestricted = await mcpIntegration(cfg(), { ...ctx, listScope: { revision: "rev-2", generation: "initial" } });
+    expect(unrestricted?.env.MURAGE_CONNECTOR_INITIAL_TOOLS).toBeUndefined();
+    // Longer than the environment should carry: handed over WHOLE through a private
+    // file, never emptied (an empty mount cost a Pi session all its app tools).
+    const folder = mkdtempSync(join(tmpdir(), "murage-initial-"));
+    try {
+      const bigTools = [{ name: "COMPOSIO_MULTI_EXECUTE_TOOL", description: "x".repeat(40_000) }];
+      // Windows uses a folder only when its ACL was verified (toolsCachePrivate); an unverified one is declined by design, and the
+      // whole list goes in the environment instead. Elsewhere the flag is not needed.
+      const windowsHost = process.platform === "win32";
+      if (windowsHost) {
+        const unverified = await mcpIntegration(cfg(), { ...ctx, listScope: { revision: "rev-3", generation: "initial", initialTools: bigTools }, toolsCacheDir: folder });
+        expect(JSON.parse(unverified?.env.MURAGE_CONNECTOR_INITIAL_TOOLS ?? "null")).toEqual(bigTools);
+      }
+      const huge = await mcpIntegration(cfg(), { ...ctx, listScope: { revision: "rev-3", generation: "initial", initialTools: bigTools }, toolsCacheDir: folder, ...(windowsHost ? { toolsCachePrivate: true } : {}) });
+      expect(huge?.env.MURAGE_CONNECTOR_INITIAL_TOOLS).toBe("@file");
+      expect(readCacheEntry(folder, `initial-${huge!.env.MURAGE_CONNECTOR_IDENTITY}-rev-3.json`)).toEqual({ revision: "rev-3", tools: bigTools });
+      // No private folder to use: the whole list still goes in the environment, not "[]".
+      const noFolder = await mcpIntegration(cfg(), { ...ctx, listScope: { revision: "rev-3", generation: "initial", initialTools: bigTools } });
+      expect(JSON.parse(noFolder?.env.MURAGE_CONNECTOR_INITIAL_TOOLS ?? "null")).toEqual(bigTools);
+      // Beyond even that: the bridge is told to ask the harness for the authoritative list (never a file that is not there, never an empty list).
+      const beyond = await mcpIntegration(cfg(), { ...ctx, listScope: { revision: "rev-4", generation: "initial", initialTools: [{ name: "x".repeat(150_000) }] } });
+      expect(beyond?.env.MURAGE_CONNECTOR_INITIAL_TOOLS).toBe("@harness");
+      const windows = await mcpIntegration(cfg(), { ...ctx, listScope: { revision: "rev-5", generation: "initial" }, toolsCacheDir: folder, toolsCachePrivate: true });
+      expect(windows?.env.MURAGE_CONNECTOR_TOOLS_CACHE_PRIVATE).toBe("1");
+    } finally { removeTempDirSync(folder); }
   });
+});
 
-  it("re-probes an unhealthy HTTP answer after its backoff, not five minutes", async () => {
-    // A blip must not take connected apps away from every bot for five
-    // minutes; the asymmetry is the whole point of the two TTLs.
+describe("a real call that fails", () => {
+  it("holds FluxRouter back until the next call may try it again", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
-    health = { status: 503, body: { ready: false } };
-    await readyFlux({ claim: { state: "claimed" } });
-    expect(connectionBroker(cfg())).toBe("legacy");
-
-    vi.setSystemTime(Date.now() + 10_000);
-    await primeBrokerReadiness();
-    expect(healthProbes).toBe(1);
-
-    vi.setSystemTime(Date.now() + 15_000);
-    health = { status: 200, body: { ready: true, claims: true } };
-    // MAIN RULING 1115-COMPOSIO-429-REVIEW: the first 503 honors the 30 s backoff; all recovery assertions remain.
-    vi.setSystemTime(Date.now() + 6_000);
-    await primeBrokerReadiness();
-    expect(healthProbes).toBe(2);
-    expect(connectionBroker(cfg())).toBe("flux");
-  });
-
-  it("treats a 200 that does not say ready as not ready", async () => {
-    health = { status: 200, body: { service: "flux-composio", ready: false, claims: false } };
-    await readyFlux({ claim: { state: "claimed" } });
-    expect(connectionBroker(cfg())).toBe("legacy");
-  });
-
-  it("never makes a turn wait on a probe that is already running", async () => {
-    healthDelayMs = 150;
-    shell({ flux: true, claim: { state: "claimed" } });
-    const inFlight = primeBrokerReadiness();
-    const started = Date.now();
-    await primeBrokerReadiness({ turn: true });
-    expect(Date.now() - started).toBeLessThan(100);
-    await inFlight;
-    expect(healthProbes).toBe(1);
-  });
-
-  describe("a connector mount while another request's probe is running", () => {
-    const ctx = { harnessUrl: "http://127.0.0.1:1", commsToken: "t", botId: "b", threadId: "th" };
-    afterEach(() => setMountWaitCapMsForTests());
-
-    it("joins the running probe and mounts Composio instead of returning unmounted", async () => {
-      healthDelayMs = 150;
-      shell({ flux: true, claim: { state: "claimed" } });
-      const inFlight = primeBrokerReadiness();
-      const integration = await mcpIntegration(cfg(), ctx);
-      expect(integration).not.toBeNull();
-      expect(integration?.env.MURAGE_BOT_ID).toBe("b");
-      expect(healthProbes).toBe(1);
-      await inFlight;
-    });
-
-    it("hands the bridge a stable list identity (not the turn token), the access revision, and a private cache folder", async () => {
-      await readyFlux({ claim: { state: "claimed" } });
-      const scope = { revision: "rev-1", generation: "initial", initialTools: [{ name: "COMPOSIO_MULTI_EXECUTE_TOOL" }] };
-      const first = await mcpIntegration(cfg(), { ...ctx, commsToken: "turn-token-A", listScope: scope, toolsCacheDir: "/data/connector-tools-cache" });
-      const second = await mcpIntegration(cfg(), { ...ctx, commsToken: "turn-token-B", threadId: "th2", listScope: scope, toolsCacheDir: "/data/connector-tools-cache" });
-      expect(first?.env.MURAGE_CONNECTOR_IDENTITY).toMatch(/^[a-f0-9]{32}$/);
-      expect(first?.env.MURAGE_CONNECTOR_IDENTITY).toBe(second?.env.MURAGE_CONNECTOR_IDENTITY);
-      expect(JSON.stringify(first?.env.MURAGE_CONNECTOR_IDENTITY)).not.toContain("turn-token");
-      expect(first?.env.MURAGE_CONNECTOR_REVISION).toBe("rev-1");
-      expect(first?.env.MURAGE_CONNECTOR_TOOLS_CACHE_DIR).toBe("/data/connector-tools-cache");
-      expect(JSON.parse(first?.env.MURAGE_CONNECTOR_INITIAL_TOOLS ?? "null")).toEqual(scope.initialTools);
-      // The generation the list was built under rides with it, always explicit (never omitted, never empty).
-      expect(first?.env.MURAGE_CONNECTOR_INITIAL_GENERATION).toBe("initial");
-      const named = await mcpIntegration(cfg(), { ...ctx, listScope: { ...scope, generation: "gen-built-1" } });
-      expect(named?.env.MURAGE_CONNECTOR_INITIAL_GENERATION).toBe("gen-built-1");
-      const blank = await mcpIntegration(cfg(), { ...ctx, listScope: { ...scope, generation: "" } });
-      expect(blank?.env.MURAGE_CONNECTOR_INITIAL_GENERATION).toBe("initial");
-      const other = await mcpIntegration(cfg(), { ...ctx, botId: "other-bot", listScope: scope });
-      expect(other?.env.MURAGE_CONNECTOR_IDENTITY).not.toBe(first?.env.MURAGE_CONNECTOR_IDENTITY);
-      const unrestricted = await mcpIntegration(cfg(), { ...ctx, listScope: { revision: "rev-2", generation: "initial" } });
-      expect(unrestricted?.env.MURAGE_CONNECTOR_INITIAL_TOOLS).toBeUndefined();
-      // Longer than the environment should carry: handed over WHOLE through a private
-      // file, never emptied (an empty mount cost a Pi session all its app tools).
-      const folder = mkdtempSync(join(tmpdir(), "murage-initial-"));
-      try {
-        const bigTools = [{ name: "COMPOSIO_MULTI_EXECUTE_TOOL", description: "x".repeat(40_000) }];
-        // Windows uses a folder only when its ACL was verified (toolsCachePrivate); an unverified one is declined by design, and the
-        // whole list goes in the environment instead. Elsewhere the flag is not needed.
-        const windowsHost = process.platform === "win32";
-        if (windowsHost) {
-          const unverified = await mcpIntegration(cfg(), { ...ctx, listScope: { revision: "rev-3", generation: "initial", initialTools: bigTools }, toolsCacheDir: folder });
-          expect(JSON.parse(unverified?.env.MURAGE_CONNECTOR_INITIAL_TOOLS ?? "null")).toEqual(bigTools);
-        }
-        const huge = await mcpIntegration(cfg(), { ...ctx, listScope: { revision: "rev-3", generation: "initial", initialTools: bigTools }, toolsCacheDir: folder, ...(windowsHost ? { toolsCachePrivate: true } : {}) });
-        expect(huge?.env.MURAGE_CONNECTOR_INITIAL_TOOLS).toBe("@file");
-        expect(readCacheEntry(folder, `initial-${huge!.env.MURAGE_CONNECTOR_IDENTITY}-rev-3.json`)).toEqual({ revision: "rev-3", tools: bigTools });
-        // No private folder to use: the whole list still goes in the environment, not "[]".
-        const noFolder = await mcpIntegration(cfg(), { ...ctx, listScope: { revision: "rev-3", generation: "initial", initialTools: bigTools } });
-        expect(JSON.parse(noFolder?.env.MURAGE_CONNECTOR_INITIAL_TOOLS ?? "null")).toEqual(bigTools);
-        // Beyond even that: the bridge is told to ask the harness for the authoritative list (never a file that is not there, never an empty list).
-        const beyond = await mcpIntegration(cfg(), { ...ctx, listScope: { revision: "rev-4", generation: "initial", initialTools: [{ name: "x".repeat(150_000) }] } });
-        expect(beyond?.env.MURAGE_CONNECTOR_INITIAL_TOOLS).toBe("@harness");
-        const windows = await mcpIntegration(cfg(), { ...ctx, listScope: { revision: "rev-5", generation: "initial" }, toolsCacheDir: folder, toolsCachePrivate: true });
-        expect(windows?.env.MURAGE_CONNECTOR_TOOLS_CACHE_PRIVATE).toBe("1");
-      } finally { removeTempDirSync(folder); }
-    });
-
-    it("is bounded by the cap when the probe never answers in time", async () => {
-      healthDelayMs = 1_500;
-      shell({ flux: true, claim: { state: "claimed" } });
-      setMountWaitCapMsForTests(100);
-      const inFlight = primeBrokerReadiness();
-      const started = Date.now();
-      const integration = await mcpIntegration(cfg(), ctx);
-      expect(Date.now() - started).toBeLessThan(1_000);
-      // Fell through with the state that existed (probe still unresolved).
-      expect(connectionBroker(cfg())).toBe("legacy");
-      expect(integration).not.toBeNull();
-      expect(healthProbes).toBe(1);
-      await inFlight;
-      expect(connectionBroker(cfg())).toBe("flux");
-    });
-  });
-
-  it("forgets its answer on demand", async () => {
     await readyFlux({ claim: { state: "claimed" } });
     expect(connectionBroker(cfg())).toBe("flux");
     invalidateBrokerReadiness();
     expect(connectionBroker(cfg())).toBe("legacy");
-  });
-
-  it("does not probe at all when this build has no FluxRouter broker", async () => {
-    shell();
-    await primeBrokerReadiness();
-    expect(healthProbes).toBe(0);
-    expect(connectionBroker(cfg())).toBe("legacy");
+    vi.setSystemTime(Date.now() + 20_001);
+    expect(connectionBroker(cfg())).toBe("flux");
   });
 });
 
@@ -613,7 +545,6 @@ describe("the dev harness mints its own FluxRouter token", () => {
     expect(mints()).toHaveLength(1);
     // A restart forgets memory, not the file.
     resetDevFluxTokenState();
-    invalidateBrokerReadiness();
     await primeBrokerReadiness();
     expect(mints()).toHaveLength(1);
     expect(connectionBroker(cfg())).toBe("flux");
@@ -813,58 +744,113 @@ describe("when the Murage Worker retires or hits its daily cap", () => {
   });
 });
 
-describe("permission is rechecked after the readiness wait, before anything is sent", () => {
-  it("sends no MCP request when access is revoked while readiness is pending", async () => {
-    shell({ flux: true, claim: { state: "claimed" } });
-    healthDelayMs = 150;
-    let allowed = true;
-    setTimeout(() => { allowed = false; }, 50);
-    const authorize = vi.fn(() => { if (!allowed) throw new Error("owner revoked access"); });
-    await expect(relayMcp(cfg(), { jsonrpc: "2.0", id: 1, method: "tools/list" }, undefined, authorize)).rejects.toThrow("owner revoked access");
-    expect(authorize).toHaveBeenCalledOnce();
-    expect(requests.some((request) => request.path.endsWith("/v1/mcp"))).toBe(false);
-  });
-});
-
-describe("a turn that expects connected apps at launch", () => {
-  it("joins the readiness probe that is still running instead of reporting ready at once", async () => {
-    // Boot: the first probe is in flight and slow. A turn used to skip it,
-    // read the empty cache and treat "no connectors" as ready.
-    shell({ flux: true, legacy: false, claim: { state: "claimed" } });
-    healthDelayMs = 150;
-    const first = primeBrokerReadiness();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(await turnConnectedAppsReady(cfg(), { expectConnectors: true, waitMs: 3_000 })).toBe(true);
-    await first;
-    expect(healthProbes).toBe(1);
-  });
-
-  it("is still bounded when the broker never answers in time", async () => {
-    shell({ flux: true, legacy: false, claim: { state: "claimed" } });
-    healthDelayMs = 400;
-    const first = primeBrokerReadiness();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    const started = Date.now();
-    expect(await turnConnectedAppsReady(cfg(), { expectConnectors: true, waitMs: 50 })).toBe(false);
-    expect(Date.now() - started).toBeLessThan(300);
-    await first;
-  });
-
-  it("without the expectation keeps the old non-waiting behavior", async () => {
-    shell({ flux: true, legacy: false, claim: { state: "claimed" } });
-    healthDelayMs = 150;
-    const first = primeBrokerReadiness();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(await turnConnectedAppsReady(cfg())).toBe(false);
-    await first;
-  });
-});
-
 describe("a Flux key change", () => {
   it("stops sending the previous account's token at once, before the next mint lands", async () => {
     await readyFlux({ claim: { state: "claimed" } });
     expect(connectionBroker(cfg())).toBe("flux");
     dropFluxBrokerToken();
     expect(connectionBroker(cfg())).not.toBe("flux");
+  });
+});
+
+// Fable Medium (q1025-cut9 daafc1dcef): the owner's permission is checked as the call would leave, so a revoked
+// access sends nothing. The probe wait it used to follow is gone; the check at dispatch stays.
+describe("permission is checked before anything is sent", () => {
+  it("sends no MCP request when access is revoked by the time the call would leave", async () => {
+    await readyFlux({ claim: { state: "claimed" } });
+    const authorize = vi.fn(() => { throw new Error("owner revoked access"); });
+    const outcome = await relayMcp(cfg(), { jsonrpc: "2.0", id: 1, method: "tools/list" }, undefined, authorize).then(() => "sent", (error: Error) => error.message);
+    expect(outcome).toBe("owner revoked access");
+    expect(authorize).toHaveBeenCalledOnce();
+    expect(requests.some((request) => request.path.endsWith("/v1/mcp"))).toBe(false);
+  });
+});
+
+// q1025-cut9 r3 (MAIN-RULING :17733 item 4): FluxRouter's own hold after its 503 can outlast the 20 s mark (it doubles on
+// every repeat, up to 15 min). While it is open the owner's calls stay on the Worker instead of being answered "unreachable".
+describe("FluxRouter's own hold outlasting the 20 s mark", () => {
+  it("keeps the owner's tool calls on the Worker until FluxRouter's hold ends", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] }); // FluxRouter asks for 10 minutes: its hold is still open after the 20 s jump
+    await readyFlux({ claim: { state: "claimed" } });
+    dataAnswer = { status: 503, body: { error: "unavailable" }, headers: { "retry-after": "600" } };
+    const dataCalls = () => requests.map((request) => request.path).filter((path) => !path.endsWith("/health"));
+    const toolCall = (id: number) => relayMcp(cfg(), { jsonrpc: "2.0", id, method: "tools/call", params: { name: "X", arguments: {} } });
+    await toolCall(1);
+    expect(dataCalls()).toEqual(["/composio/v1/mcp"]);
+    dataAnswer = { status: 200, body: { jsonrpc: "2.0", id: 2, result: { content: [] } } };
+    vi.setSystemTime(Date.now() + 20_001);
+    requests.length = 0;
+    await toolCall(2);
+    expect(dataCalls()).toEqual(["/legacy/v1/mcp"]);
+  });
+});
+
+// q1025-cut9 r4 (ASTRA 53035bb3e0 :515): FluxRouter's own hold sends the owner's calls to the Worker whether or not this
+// process still holds the in-memory failure mark: a restart loses the mark but not the persisted hold, and a FluxRouter
+// call already in flight that succeeds late clears the mark but not the hold.
+describe("FluxRouter's hold without this process's failure mark", () => {
+  const dataCalls = () => requests.map((request) => request.path).filter((path) => !path.endsWith("/health"));
+  const toolCall = (relay: typeof relayMcp, id: number) =>
+    relay(cfg(), { jsonrpc: "2.0", id, method: "tools/call", params: { name: "X", arguments: {} } });
+  const answer = (reply: { bytes: Uint8Array }) => JSON.parse(new TextDecoder().decode(reply.bytes));
+
+  it("restart: the owner's first tool call after a restart goes to the Worker while FluxRouter's persisted hold is open", async () => {
+    const holds = join(DATA_DIR, "composio-admission.json");
+    rmSync(holds, { force: true });
+    // A process start: fresh modules (no failure mark), the admission holds read back from the data dir.
+    const boot = async () => {
+      vi.resetModules();
+      const server = await import("./composio.ts");
+      shell({ flux: true, claim: { state: "claimed" } }, server.applyManagedBrokerMessage);
+      await server.primeBrokerReadiness();
+      return server;
+    };
+    try {
+      const before = await boot();
+      dataAnswer = { status: 503, body: { error: "unavailable" }, headers: { "retry-after": "600" } };
+      await toolCall(before.relayMcp, 1);
+      expect(dataCalls()).toEqual(["/composio/v1/mcp"]);
+      expect(existsSync(holds)).toBe(true); // FluxRouter's hold is on disk
+      before.resetManagedBrokerState(); // the process ends
+      dataAnswer = { status: 200, body: { jsonrpc: "2.0", id: 2, result: { content: [] } } };
+      requests.length = 0;
+      const after = await boot();
+      const reply = await toolCall(after.relayMcp, 2);
+      expect(dataCalls()).toEqual(["/legacy/v1/mcp"]);
+      expect(answer(reply)).toEqual({ jsonrpc: "2.0", id: 2, result: { content: [] } }); // the owner gets the Worker's answer
+      after.resetManagedBrokerState();
+    } finally {
+      rmSync(holds, { force: true });
+      vi.resetModules();
+    }
+  });
+
+  it("late success: a FluxRouter call in flight that succeeds after the 503 does not send the next call back to the held FluxRouter", async () => {
+    await readyFlux({ claim: { state: "claimed" } });
+    let open!: () => void;
+    slowFluxCall = { open: new Promise<void>((resolve) => { open = resolve; }), answer: { status: 200, body: { jsonrpc: "2.0", id: 1, result: { content: [] } } } };
+    const inFlight = toolCall(relayMcp, 1); // reaches FluxRouter and waits there
+    await vi.waitFor(() => expect(dataCalls()).toEqual(["/composio/v1/mcp"]));
+    dataAnswer = { status: 503, body: { error: "unavailable" }, headers: { "retry-after": "600" } };
+    await toolCall(relayMcp, 2); // FluxRouter answers 503: its hold opens
+    expect(dataCalls()).toEqual(["/composio/v1/mcp", "/composio/v1/mcp"]);
+    open();
+    await inFlight; // the earlier call's late success
+    dataAnswer = { status: 200, body: { jsonrpc: "2.0", id: 3, result: { content: [] } } };
+    requests.length = 0;
+    const reply = await toolCall(relayMcp, 3);
+    expect(dataCalls()).toEqual(["/legacy/v1/mcp"]);
+    expect(answer(reply)).toEqual({ jsonrpc: "2.0", id: 3, result: { content: [] } }); // the owner gets the Worker's answer
+  });
+
+  it("never sends a call FluxRouter already received to the Worker again, even when FluxRouter's own answer says held", async () => {
+    await readyFlux({ claim: { state: "claimed" } });
+    // The header on FluxRouter's answer is FluxRouter's word, not our admission's: the call left, so it is never replayed.
+    dataAnswer = { status: 503, body: { error: "unavailable" }, headers: { "retry-after": "600", "x-connected-apps-admission": "held" } };
+    const reply = await toolCall(relayMcp, 1);
+    expect(dataCalls()).toEqual(["/composio/v1/mcp"]);
+    // It left, so its outcome is unknown: "not sent" would let the operation ledger drop the duplicate guard and a retry
+    // of the same action reach the Worker.
+    expect(reply.delivery).toBe("unknown");
   });
 });

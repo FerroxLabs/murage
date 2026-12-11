@@ -120,9 +120,9 @@ it("the first SQLite constructor in a fresh process is metered before any explic
  const file=join(root(),"cold.sqlite");
  const sqlite=pathToFileURL(resolve("server/sqlite-open.ts")).href;
  const meter=pathToFileURL(resolve("server/io-meter.ts")).href;
- const source=`import {DatabaseSync} from ${JSON.stringify(sqlite)};
+ const source=`import {openSqlite} from ${JSON.stringify(sqlite)};
  import {ioMeterSnapshot} from ${JSON.stringify(meter)};
- const db=new DatabaseSync(${JSON.stringify(file)});
+ const db=openSqlite(${JSON.stringify(file)});
  db.exec("PRAGMA journal_mode=DELETE; CREATE TABLE t(v BLOB)");
  db.prepare("INSERT INTO t VALUES(?)").run(Buffer.alloc(512*1024,17));
  db.close();

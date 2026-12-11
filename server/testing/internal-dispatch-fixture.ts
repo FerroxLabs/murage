@@ -8,7 +8,6 @@ import { Store, type BotRecord } from "../store.ts";
 
 import { scopedTx } from "../tx-scope.ts";
 import { reconcileMemoryRoster } from "../memory/policy.ts";
-import { prepareRecallContextSync } from "../memory/recall-view.ts";
 import { dirname, join } from "node:path";
 
 import { fileOutsideStore } from "../outside-store.ts";
@@ -204,8 +203,12 @@ export async function internalDispatchAuthorityFixture(
   } satisfies BotRecord;
   store.bots=[bot,...store.bots.filter(bot=>bot.id!==botId)];
   // These are SQLite I/O ports. All policy/roster methods come from Store.
-  store.patchMessage = (thread,id,patch) => {
+  // A row seeded in the consuming database is patched there; a message the Store itself appended (a Results card that
+  // production writeCard replays, HostPorts.writeCard) has no row there and goes through the real Store.patchMessage.
+  const storePatchMessage=store.patchMessage.bind(store);
+  store.patchMessage = (thread,id,patch,...rest) => {
     const row=f.f.db.prepare('SELECT json FROM messages WHERE thread_id=? AND id=?').get(thread,id);
+    if(!row&&store.messageById(thread,id))return storePatchMessage(thread,id,patch,...rest);
     if(!row)throw new Error('dispatch fixture approval message missing');
     const updated={...JSON.parse(String(row.json)),...patch};
     f.f.db.prepare('UPDATE messages SET json=? WHERE thread_id=? AND id=?').run(JSON.stringify(updated),thread,id);
@@ -284,7 +287,7 @@ export async function internalDispatchAuthorityFixture(
       if(dispatching&&typeof scope.path==="string"&&scope.path.startsWith("/api/internal/memory/")) {
         const authorization=(scope.req as {headers?:{authorization?:string}}|undefined)?.headers?.authorization;
         const claim=protectPort(capabilities).resolve(authorization);
-        if(claim?.kind==="memory")prepareRecallContextSync(claim.botId,claim.threadId,protectPort(store),claim.notOwnerAudience===true);
+        if(claim?.kind==="memory")undefined;
       }
       const unit=await bindInternalDispatch({expression,scope:{...environment,...scope},source,parent:registered,expose:[...new Set([...expose,...requested])]});
       ownerRouteReady();return unit;

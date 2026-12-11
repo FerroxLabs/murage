@@ -57,6 +57,16 @@ Private creation and resident Windows security diagnostics (technical errors):
 - `Private directory changed`
 
 - `Injected Windows SID requires a security runner or complete entry/protection adapters` (`ParkFsConfigurationError`, internal configuration diagnostic)
+
+Routine journal strict-read diagnostics (internal, reachable from the downgrade authority check through `readRoutineRunsStrict` in `server/routine-runs-journal.ts`; the CLI shows the refusal reason, not these strings):
+
+- `Invalid routine journal line`
+- `Invalid routine journal commit`
+- `Invalid routine proposal receipt`
+- `Invalid routine journal state`
+- `Invalid routine journal runs`
+- `Invalid routine journal run`
+
 ## Historical copy correction in the op-ci-r2 continuation
 
 The intermediate Signal pause line was "Murage paused Signal because its connection files need checking." It replaced the earlier connection guarantee quoted in the historical inventory above.

@@ -331,7 +331,8 @@ export function removeTempRoot(base: string, root: string): boolean {
   return true;
 }
 
-export const FUIGO_OFF_SWITCHES = { FUIGO_TELEMETRY_ENABLED: "0", FUIGO_SUBAGENTS: "0", FUIGO_MEMORY: "0", FUIGO_MANAGED_CONFIG: "0", FUIGO_DISABLE_AUTOUPDATER: "1",
+// No telemetry: Fuigo 1.0.50 turns telemetry and error reporting off only for a NON-EMPTY DISABLE_TELEMETRY / DISABLE_ERROR_REPORTING.
+export const FUIGO_OFF_SWITCHES = { FUIGO_TELEMETRY_ENABLED: "0", DISABLE_TELEMETRY: "1", DISABLE_ERROR_REPORTING: "1", FUIGO_SUBAGENTS: "0", FUIGO_MEMORY: "0", FUIGO_MANAGED_CONFIG: "0", FUIGO_DISABLE_AUTOUPDATER: "1",
   // Fuigo 1.0.32: no daily ChatGPT/Grok subscription model refresh at startup (ignored by 1.0.31).
   FUIGO_DISABLE_MODEL_REFRESH: "1",
   // Fuigo 1.0.32: workflow runs, background scheduler loops and goal runs each spawn `general-purpose`, which a
@@ -341,7 +342,9 @@ export const FUIGO_OFF_SWITCHES = { FUIGO_TELEMETRY_ENABLED: "0", FUIGO_SUBAGENT
   // Fuigo runs a trusted folder's .envrc (direnv style) at session start and applies its exports to the session
   // and its shell; 0 disables it (fuigo-workspace envrc.rs: "0 disables"). Same pin as Cloud
   // (deploy/cloud-home/murage-turn-launch.py FUIGO_ENVRC_TIMEOUT_SECS).
-  FUIGO_ENVRC_TIMEOUT_SECS: "0" } as const;
+  FUIGO_ENVRC_TIMEOUT_SECS: "0",
+  // H96: no turn-summary or title-refresh model call after the reflection turn (fuigo.ts FUIGO_TURN_SUMMARY_OFF).
+  FUIGO_TURN_SUMMARY: "0", FUIGO_TITLE_REFRESH: "0" } as const;
 export const GROK_OFF_SWITCHES = { GROK_TELEMETRY_ENABLED: "0", GROK_SUBAGENTS: "0", GROK_MEMORY: "0", GROK_MANAGED_CONFIG: "0", GROK_DISABLE_AUTOUPDATER: "1",
   // Grok Build has the same .envrc loader (xai-grok-workspace envrc.rs: GROK_ENVRC_TIMEOUT_SECS, "0 disables").
   GROK_ENVRC_TIMEOUT_SECS: "0" } as const;
@@ -465,16 +468,6 @@ export function listFiles(dir: string, skipTop: readonly string[] = []): string[
   return out;
 }
 export const newFiles = (before: string[], after: string[]): string[] => { const seen = new Set(before); return after.filter((f) => !seen.has(f)); };
-/** New files the engine may write in its home: the session file, binding config, copied auth. */
-// `logs/` is written by session persistence for MCP loading, which headless cannot disable
-// (fuigo-shell/src/session/persistence.rs:2257); the live check records the exact set on the bundled binary.
-// Fuigo and Grok also extract the user guide (`docs/user-guide/NN-*.md`, fuigo-pager docs.rs) and keep the crashed
-// session registry (`active_sessions.json`, its lock and temp file, fuigo-active-sessions) at every start-up; both are
-// inert files the engine writes in its own home, admitted by exact shape rather than by directory.
-export const DEFAULT_ALLOWED_HOME_NEW = [
-  /^sessions\//, /^logs\//, /^config\.toml$/, /^auth\.json$/,
-  /^docs\/user-guide\/[A-Za-z0-9._-]+\.md$/, /^active_sessions\.(json|lock|json\.tmp)$/,
-];
 /** The temp root itself is $HOME for the child: the only file the engine may add there is its debug log. */
 export const DEFAULT_ALLOWED_ROOT_NEW = [/^debug\.log$/];
 
@@ -678,7 +671,7 @@ export interface GateObservation {
   parsed: ParsedRun; homeNewFiles: string[]; cwdNewFiles: string[]; exited: boolean;
   /** New files under the temp root outside home/ and work/ ($HOME of the child is the root). */
   rootNewFiles?: string[];
-  outputSchema: JsonSchema; history?: MissHistory; overBytes?: boolean; allowedHomeNew?: RegExp[]; allowedRootNew?: RegExp[];
+  outputSchema: JsonSchema; history?: MissHistory; overBytes?: boolean; allowedRootNew?: RegExp[];
   /** Fuigo and Grok must answer in `structured_output`; only Claude's result text is parsed as a fallback (A.1). */
   engine?: PipEngine;
   /** The request carried `--json-schema` (Claude only): the CLI then lists and calls its synthetic StructuredOutput answer tool. */
@@ -724,13 +717,12 @@ export function gateRun(o: GateObservation): Verdict {
   if (!so && p.structuredCalls.length > 0) return { state: "unsupported", reason: "tools", detail: "tool-call-line" };
   if (p.structuredCalls.length > 1 || p.structuredResults > p.structuredCalls.length) return { state: "unsupported", reason: "tools", detail: "multiple-structured-output" };
   if (p.mcpServers.length > 0) return { state: "unsupported", reason: "managed-config", detail: `mcp:${p.mcpServers.join(",")}` };
-  const allowed = o.allowedHomeNew ?? DEFAULT_ALLOWED_HOME_NEW;
-  const strayHome = o.homeNewFiles.filter((f) => !allowed.some((re) => re.test(f)));
+  // The engine's own fresh temp home is not checked file by file: the init, tool and MCP checks above already prove the run could
+  // not act, and every CLI release moved its housekeeping there (1.0.25: backups/ and plugins/store refused every Claude answer).
   const allowedRoot = o.allowedRootNew ?? DEFAULT_ALLOWED_ROOT_NEW;
   const strayRoot = (o.rootNewFiles ?? []).filter((f) => !allowedRoot.some((re) => re.test(f)));
-  if (o.cwdNewFiles.length || strayHome.length || strayRoot.length) {
-    const key = o.cwdNewFiles.length ? `cwd:${[...o.cwdNewFiles].sort().join(",")}`
-      : strayHome.length ? `home:${[...strayHome].sort().join(",")}` : `root:${[...strayRoot].sort().join(",")}`;
+  if (o.cwdNewFiles.length || strayRoot.length) {
+    const key = o.cwdNewFiles.length ? `cwd:${[...o.cwdNewFiles].sort().join(",")}` : `root:${[...strayRoot].sort().join(",")}`;
     if (h.isolationMissKeys.includes(key)) return { state: "unsupported", reason: "managed-config", detail: key };
     return { state: "refused", reason: "isolation", detail: key, counted: true, missKey: key };
   }

@@ -8,7 +8,7 @@
 import { closeSync, fsyncSync, lstatSync, openSync, readdirSync, renameSync, unlinkSync, type Stats } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { traceSlowStep } from "./claim-trace.ts";
-import { DatabaseSync } from "../sqlite-open.ts";
+import { type DatabaseSync, openSqlite } from "../sqlite-open.ts";
 
 /** SQLITE_CORRUPT and SQLITE_NOTADB: the only errors that say the file itself is damaged. */
 const DAMAGED_CODES: ReadonlySet<number> = new Set([11, 26]);
@@ -150,7 +150,7 @@ function probeCore(path: string, resetId: number | undefined): IndexProbe {
   if (!main) return "absent";
   let db: DatabaseSync | null = null;
   try {
-    db = new DatabaseSync(path, { readOnly: true, timeout: 0 });
+    db = openSqlite(path, { readOnly: true, timeout: 0 });
     const row = db.prepare("SELECT value FROM index_meta WHERE key='reset_done'").get();
     if (row === undefined) return "healthy";
     return resetId !== undefined && String(row.value) === String(resetId) ? "holds-R" : "healthy";

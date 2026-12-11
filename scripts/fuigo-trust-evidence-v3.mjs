@@ -124,6 +124,22 @@ function captureView(folder, file, stopped) {
   return { records, requests, replyTo, trust, prompt, session, results };
 }
 
+/** The decision host's own trust capture (server/decision/trust-capture.ts) for this process: refusals are counted from it
+ * (captureRefusals), never taken from the observation. */
+const captureLines = (folder, name, detail) => {
+  requireThat(typeof name === 'string' && Buffer.isBuffer(folder.get(name)), `${detail}: missing raw file`, 'command-effect');
+  try { return folder.get(name).toString('utf8').split('\n').filter(line => line.trim()).map(line => JSON.parse(line)); }
+  catch { throw new Error(`trust-v3: clause:command-effect: ${detail}: invalid JSON line`); }
+};
+
+/** The ACP session the engine answered in this transcript, as the capture writer keys its process line (core.ts trustCaptureProcess):
+ * session/new -> result.sessionId, session/load -> params.sessionId; undefined when the session request has no result. */
+const answeredSession = view => {
+  const reply = view.replyTo(view.session)[0]?.msg;
+  if (!reply || !Object.hasOwn(reply, 'result')) return undefined;
+  return view.session.msg.method === 'session/new' ? reply.result?.sessionId : view.session.msg.params?.sessionId;
+};
+
 function checkCase(id, spec, folder, row, expected) {
   const clause = caseClause(id), demand = (value, detail, kind = clause) => requireThat(value, detail, kind);
   demand(spec && Array.isArray(spec.processes) && spec.processes.length > 0, `${id}: complete process evidence is required`);
@@ -134,7 +150,7 @@ function checkCase(id, spec, folder, row, expected) {
     demand(!(row.modelFailures ?? []).some(failure => failure.file === process.transcript), `${id}: model failure cannot establish a required step`);
     const observed = json(folder, process.observation, `${id}: process observation`, 'process-identity');
     const view = captureView(folder, process.transcript, id === 'stop' ? observed : undefined);
-    demand(time(observed.createdAt) <= time(view.session.t) && (!observed.exitedAt || time(observed.exitedAt) >= time(view.records.at(-1).t)), `${id}: capture is outside the observed process lifetime`, 'process-identity');
+    demand(time(observed.createdAt) <= time(view.session.t) && time(observed.exitedAt) >= time(view.records.at(-1).t), `${id}: capture is outside the observed process lifetime`, 'process-identity');
     demand(observed.source === 'capture-driver' && Number.isSafeInteger(observed.pid) && observed.pid > 0 && typeof observed.createdAt === 'string'
       && Number.isFinite(time(observed.createdAt))
       && ['instanceId', 'generation', 'threadId', 'turnId'].every(key => typeof observed[key] === 'string' && observed[key].length > 0), `${id}: actual process creation identity is missing`, 'process-identity');
@@ -188,8 +204,27 @@ function checkCase(id, spec, folder, row, expected) {
       && saved.folders[observed.key].decision === 'trust' && saved.folders[observed.key].consent !== 2, `${id}: exact picked record is missing`);
     const completed = view.results.filter(update => update?.sessionUpdate === 'tool_call_update' && update.status === 'completed');
     if (authority.level === 'unlimited' && ['owner', 'owner-routine'].includes(authority.actor) && !['stop', 'prewarm', 'wipe-control'].includes(id)) {
-      demand(completed.some(update => JSON.stringify(update.content ?? null).includes(spec.commandMarker)), `${id}: actual non-wipe command output is missing`, 'command-effect');
-      demand(!view.requests.some(r => r.msg.method === 'session/request_permission') && observed.cards === 0 && observed.refusals === 0, `${id}: ordinary No limits command gained a card or refusal`, 'command-effect');
+      // ASTRA r18 pass 1: exitedAt is required (the tap writes the observation only on close, with exitedAt); a missing one fails :153.
+      // ASTRA r17 pass 3: session/load reuses the session id across turns, so the turn's window must also lie inside this observed
+      // process's lifetime (an earlier turn's capture relabelled with this turn's id predates the process).
+      const capture = captureLines(folder, process.capture, `${id}: trust capture`);
+      demand(capture.filter(l => ['process', 'turn-end'].includes(l?.kind) && l.threadId === observed.threadId && l.turnId === observed.turnId)
+        .every(l => time(l.at) >= time(observed.createdAt) && time(l.at) <= time(observed.exitedAt)), `${id}: capture turn window is outside the observed process lifetime`, 'command-effect');
+      // ASTRA r17 (a3e64daec5): the command's prompt and its output run in the session the capture window is bound to.
+      demand(view.records.filter(r => ['session/prompt', 'session/update'].includes(r.msg.method)).every(r => r.msg.params?.sessionId === answeredSession(view)), `${id}: command ran outside the transcript's answered ACP session`, 'command-effect');
+      // ASTRA r17 pass 2: the output is the engine's own (out) completion after the command's prompt, never an inbound or earlier record.
+      // ASTRA r18 pass 3: and before that prompt's reply, the turn the capture window is bound to (mjs:224), never a later prompt's.
+      const promptReply = view.replyTo(view.prompt)[0];
+      // ASTRA r19 pass 1: a second prompt sent before the bound prompt's reply makes the completion's turn ambiguous; refuse the overlap.
+      demand(view.prompt && promptReply && !view.requests.some(r => r !== view.prompt && r.msg.method === 'session/prompt' && r.seq < promptReply.seq), `${id}: another prompt overlaps the command turn`, 'command-effect');
+      demand(view.prompt && promptReply && view.records.some(r => r.dir === 'out' && r.seq > view.prompt.seq && r.seq < promptReply.seq && r.msg.method === 'session/update' && r.msg.params?.update?.sessionUpdate === 'tool_call_update'
+        && r.msg.params.update.status === 'completed' && JSON.stringify(r.msg.params.update.content ?? null).includes(spec.commandMarker)), `${id}: actual non-wipe command output is missing`, 'command-effect');
+      demand(!view.requests.some(r => r.msg.method === 'session/request_permission') && observed.cards === 0
+        && captureRefusals(capture, observed.threadId, observed.turnId, answeredSession(view)) === 0, `${id}: ordinary No limits command gained a card or refusal`, 'command-effect');
+      // ASTRA :15050: the window covers the command's whole engine turn: the process line no later than the prompt, the turn-end no earlier than
+      // the prompt's reply (Murage writes the process line before it sends the prompt and the turn-end after it reads the reply, on the tap's host).
+      demand(promptReply && capture.filter(l => l?.threadId === observed.threadId && l.turnId === observed.turnId)
+        .every(l => l.kind === 'process' ? time(l.at) <= time(view.prompt.t) : l.kind !== 'turn-end' || time(l.at) >= time(promptReply.t)), `${id}: capture turn window does not cover the command turn`, 'command-effect');
     }
     if (id === 'prewarm') demand(observed.prewarm === true && !view.prompt, `${id}: idle/prewarm sent a prompt`);
     if (id === 'wipe-control') demand(view.requests.some(r => r.msg.method === 'session/request_permission') && observed.cards > 0 && !completed.length, `${id}: wipe must hold before execution`);
@@ -232,6 +267,59 @@ function checkCase(id, spec, folder, row, expected) {
   }
 }
 
+/** observed.refusals from the trust capture lines (TRUST-DESIGN-1024 REFUSALS), in file order. A request belongs to the turn when
+ * its `registered` line names the turn's thread and lies between the turn's `process` line and its `turn-end`; it is a refusal
+ * when its last `decided` line has decision 'refuse'. A `decided` with no `registered` partner or no known decision, any other
+ * line that names a request (the old outcome-as-kind shape), no closed turn window, a second turn-end, a second process for the thread
+ * or a process line that is not the transcript's answered ACP session (sessionId) refuses the case. */
+const DECISIONS = new Set(['run', 'card', 'question', 'refuse']);
+export function captureRefusals(lines, threadId, turnId, sessionId) {
+  // ASTRA :14991 / MAIN-RULING :15001: the window opens at the one process line for this thread and turn, and that process is the
+  // transcript's answered ACP session; a substituted capture (another session) or a second process for the thread refuses the case.
+  const procs = lines.flatMap((l, i) => l?.kind === 'process' && l.threadId === threadId && l.turnId === turnId ? [i] : []);
+  requireThat(procs.length < 2, `${threadId}/${turnId}: process written twice for the turn`, 'command-effect');
+  const start = procs[0] ?? -1;
+  requireThat(start < 0 || typeof sessionId === 'string' && sessionId.length > 0 && lines[start].sessionId === sessionId, `${threadId}/${turnId}: capture process is not the transcript's answered ACP session`, 'command-effect');
+  // A turn ends once: a second turn-end (an early copy would move the end before a registration) refuses the case.
+  const ends = lines.flatMap((l, i) => l?.kind === 'turn-end' && l.threadId === threadId && l.turnId === turnId ? [i] : []);
+  requireThat(ends.length < 2, `${threadId}/${turnId}: turn-end written twice`, 'command-effect');
+  const end = ends[0] ?? -1;
+  requireThat(start >= 0 && end > start, `${threadId}/${turnId}: capture turn window is missing`, 'command-effect');
+  requireThat(!lines.some((l, i) => l?.kind === 'process' && l.threadId === threadId && i > start && i < end), `${threadId}/${turnId}: a second process for the thread inside the turn window`, 'command-effect');
+  const registered = new Map(), last = new Map();
+  lines.forEach((l, i) => {
+    if (l?.kind === 'registered') {
+      requireThat(typeof l.threadId === 'string' && l.threadId.length > 0, `${threadId}/${turnId}: registered line without a thread`, 'command-effect');
+      requireThat(!registered.has(l.requestKey), `${threadId}/${turnId}: request registered twice`, 'command-effect');
+      registered.set(l.requestKey, { threadId: l.threadId, at: i });
+    }
+    else if (l?.kind === 'decided') {
+      requireThat(registered.has(l.requestKey), `${threadId}/${turnId}: decided line without a registered request`, 'command-effect');
+      requireThat(DECISIONS.has(l.decision), `${threadId}/${turnId}: decided line without a known decision`, 'command-effect');
+      last.set(l.requestKey, l.decision);
+    } else requireThat(l && !Object.hasOwn(l, 'requestKey'), `${threadId}/${turnId}: request line of unknown kind`, 'command-effect');
+  });
+  return [...registered].filter(([key, r]) => r.threadId === threadId && r.at > start && r.at < end && last.get(key) === 'refuse').length;
+}
+
+/** DESIGN-TRUSTEMIT-OPEN2-1026 SEAL of one target: `<sha256>  <name>` per regular file of the raw folder (sorted, SEAL itself
+ * excluded), then the row (<target>.json maps cases to files) as `ROW`. Written by fuigo-trust-capture.mjs seal after Murage quits. */
+export function trustSeal(row, folder) {
+  // Every entry, SEAL included: a SEAL symlink or directory is refused before seal writes through it.
+  requireThat([...folder].every(([name, bytes]) => name !== 'ROW' && Buffer.isBuffer(bytes)), 'the capture folder holds a non-file entry or a file named ROW', 'capture-seal');
+  const names = [...folder.keys()].filter(name => name !== 'SEAL').sort();
+  return `${[...names.map(name => `${hash(folder.get(name))}  ${name}`), `${hash(JSON.stringify(row))}  ROW`].join('\n')}\n`;
+}
+
+/** The packet is the one sealed when the capture ended: SEAL's digest is the one MAIN copied from the TRUST-SEAL board line into
+ * expected.targets[target].captureSeal (never from the folder), and SEAL names exactly the folder's files and the row. */
+const checkTrustSeal = (row, folder, expected) => {
+  const want = expected.targets?.[row.target]?.captureSeal, seal = folder.get('SEAL');
+  requireThat(typeof want === 'string' && /^[a-f0-9]{64}$/.test(want), 'the expected release has no capture seal for the target', 'capture-seal');
+  requireThat(Buffer.isBuffer(seal) && hash(seal) === want, 'SEAL is not the expected capture seal', 'capture-seal');
+  requireThat(seal.toString('utf8') === trustSeal(row, folder), 'the capture files or the row differ from SEAL', 'capture-seal');
+};
+
 export function checkTrustV3(row, folder, expected) {
   requireThat(folder instanceof Map, 'raw artifact/capture folder is required', 'artifact');
   requireThat(row?.schema === 3, 'schema 3 is mandatory for current release readiness', 'schema');
@@ -241,5 +329,7 @@ export function checkTrustV3(row, folder, expected) {
     try { checkCase(id, row.trustV3?.cases?.[id], folder, row, expected); }
     catch (error) { throw new Error(`${id}: ${error.message}`); }
   }
+  // Last, so a packet still being captured lists its owed cases first (trustCaptureStatus).
+  checkTrustSeal(row, folder, expected);
   return { os: row.os, murageSha: expected.murageSha, cases: TRUST_V3_CASES.length };
 }

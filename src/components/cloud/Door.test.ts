@@ -57,6 +57,25 @@ describe("CloudDoor", () => {
     expect(calls.bounced).toEqual([]);
   });
 
+  // idlecanon2 item 4: canonical (d) D1 changes this expectation; a restored bare /enter tab on day 31 no longer bounces.
+  it("D1 idle (idlecanon2 item 4): /enter with no ticket and a device the home calls idle never bounces; it shows the one button back", async () => {
+    const { env: e, calls } = env({ pathname: "/enter", ensureDevice: async () => ({ deviceId: "d1", publicKey: {} as CryptoKey }), refreshSession: async () => false, refreshRefusedIdle: () => true });
+    expect(await runDoor(e)).toEqual({ kind: "openFromSite", button: true });
+    expect(calls.bounced).toEqual([]);
+  });
+
+  it("D1 idle (cl-idlecanon1): an open page (\"/\") whose device the home calls idle never bounces; it shows the one button back", async () => {
+    const { env: e, calls } = env({ ensureDevice: async () => ({ deviceId: "d1", publicKey: {} as CryptoKey }), refreshSession: async () => false, refreshRefusedIdle: () => true });
+    expect(await runDoor(e)).toEqual({ kind: "openFromSite", button: true });
+    expect(calls.bounced).toEqual([]);
+  });
+
+  it("B3 idle: a ticket the home refuses as idle shows the emailed-code words, and nothing bounces", async () => {
+    const { env: e, calls } = env({ pathname: "/enter", hash: "#t=abc.def", enterWithTicket: async () => "idle" });
+    expect(await runDoor(e)).toEqual({ kind: "message", text: doorCopy.idle });
+    expect(calls.bounced).toEqual([]);
+  });
+
   it("/enter with a ticket clears it from the address bar first and never bounces", async () => {
     const { env: e, calls } = env({ pathname: "/enter", hash: "#t=abc.def" });
     expect(await runDoor(e)).toEqual({ kind: "app" });

@@ -46,6 +46,8 @@ export interface DelegationPack {
   readonly prepared: readonly string[];
   readonly cut_at: number;
   readonly created_at: number;
+  /** 'continuation' = lent to a fresh chat the owner opened (F2); anything else is a hand-off pack. */
+  readonly kind?: "handoff" | "continuation";
 }
 
 /** SQLite stores the ID arrays as JSON text. Decode and validate them before using a pack. */
