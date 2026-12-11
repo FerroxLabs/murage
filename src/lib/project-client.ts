@@ -38,6 +38,8 @@ export interface ProjectBudget {
 export interface ProjectRead {
   closing?: boolean;
   closeStep?: number | null;
+  /** SR16: a close a restore held; only pressing Close again finishes it (server project-restore-hold.ts) */
+  closeHeld?: true;
   lifecycle: ProjectLifecycle;
   settings: ProjectSettings;
   brief: { version: number; summary: string; doneMeans?: string; rules?: string; whereWorkIs?: Array<{ text: string; path?: string; by: string; at: number; sourceMessageIds?: string[]; stale?: true }> } | null;
@@ -198,4 +200,9 @@ export function createProjectClient(send: Send) {
     retry: (id: string, requestId: string, assigneeBotId?: string) => read<{ request: RoomRequest }>(`${group(id)}/requests/${encodeURIComponent(requestId)}/retry`, assigneeBotId ? { assigneeBotId } : {}),
     usage: (id: string, options: { goal?: string; period?: string } = {}) => read<UsageRead>(`${group(id)}/usage${query(options)}`),
   };
+}
+
+/** Close is offered on an open project that is not closing, and on a close a restore held: pressing Close is what finishes it. */
+export function projectCloseOffered(project: Pick<ProjectRead, "lifecycle" | "closing" | "closeHeld"> | null | undefined): boolean {
+  return project?.lifecycle === "open" && (!project.closing || project.closeHeld === true);
 }

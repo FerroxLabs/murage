@@ -8,8 +8,8 @@ import { DATA_DIR } from "./config.ts";
 import { ownedPath, WorkspaceTreeError, type RootSnapshot } from "./data-roots.ts";
 import { taskWorkspacePath } from "./workspace.ts";
 import { linkMoves, ownLinkTail, readLinkIdentity, sameLinkIdentity, removeLinkChecked, relinkDirectoryChecked, LinkIdentityError, NotALinkError, type LinkIdentity, removeLinkWithRetry } from "./link-removal.ts";
-import { skillAvailableForAudience, listSkills, snapshotProceduralSkill, assertSkillProcedureEvidence, type SkillProcedureContext, type SkillProcedureEvidence, fitSkillIndex, skillIndexOmissionNotice, nativeLinkPointsToSkill, onSkillsSwitchedOff, sweepBotSkills } from "./skills.ts";
-import { skillFileText, skillsForAudience, type BundledSkill } from "./skill-library.ts";
+import { skillAvailableForAudience, listSkills, snapshotProceduralSkill, assertSkillProcedureEvidence, type SkillProcedureContext, type SkillProcedureEvidence, fitSkillIndex, skillIndexOmissionNotice, nativeLinkPointsToSkill, onSkillsSwitchedOff, sweepBotSkills, LinkedSkillFileError } from "./skills.ts";
+import { skillFileText, skillsForAudience, skillsForBot, type BundledSkill, type LiveUserScope } from "./skill-library.ts";
 import type { InstalledPlaybook } from "./store.ts";
 
 export interface ProcedurePin { schema:1; bundleId:string; legacyRoomWorkspace?:true }
@@ -24,6 +24,8 @@ interface ProcedureBundle {
   catalogue:BundledSkill[];
   playbooks:InstalledPlaybook[];
   files:Payload[];
+  /** Skills left out because one of their files has a second hard link (createProcedurePin); absent when none was. */
+  leftOut?:Array<{name:string;file:string}>;
   /** Whom the pin's turn answers. Only an owner turn's pin holds the owner's own skills, and only under
    *  `owner/`, which is written to app state, never to the task's desk (preparePinnedProcedures).
    *  Absent: written before this was recorded; such a pin serves no turn (procedurePinServesTurn). */
@@ -51,7 +53,9 @@ function ownedDirectory(path:string):void {
   catch(error){if(error instanceof WorkspaceTreeError&&error.code.startsWith("root-"))throw error;fail();}
 }
 function regularBytes(path:string):Buffer {
-  const before=lstatSync(path);if(!before.isFile()||before.isSymbolicLink()||before.nlink!==1||before.size>64*1024*1024)fail();
+  const before=lstatSync(path);if(!before.isFile()||before.isSymbolicLink()||before.size>64*1024*1024)fail();
+  // A second name could change the bytes after this check. Kept as a refusal; createProcedurePin leaves out only that skill.
+  if(before.nlink!==1)throw new PinnedProceduresError(new LinkedSkillFileError(path));
   const fd=openSync(path,constants.O_RDONLY|(process.platform==="win32"?0:constants.O_NOFOLLOW));
   try{
     const bytes=readFileSync(fd),after=fstatSync(fd),end=lstatSync(path);
@@ -94,6 +98,8 @@ export function createProcedurePin(botId:string,threadId:string,catalogue:Bundle
   // into a pin for a turn that does not answer the owner: the folder on disk follows the prompt's rule.
   // A pin that does not say whom its turn answers is refused, never built from the full catalogue.
   if(!audience||typeof audience.ownerTurn!=="boolean"||typeof audience.shipped!=="function")throw new Error("PROCEDURE_AUDIENCE_REQUIRED");
+  // TEACH-ENTRY D5: a skill recorded for "Only Dax" is never offered to another bot's pin.
+  catalogue=skillsForBot(catalogue,botId,audience.shipped);
   const offered=skillsForAudience(catalogue,audience.ownerTurn,audience.shipped);
   // An owner-only skill (not shipped, not shared with everyone) is filed under `owner/`: its copy lives in
   // app state beside this bundle, never on the desk a turn that does not answer the owner also runs in.
@@ -102,24 +108,36 @@ export function createProcedurePin(botId:string,threadId:string,catalogue:Bundle
   sweepBotSkills(botId);
   context=partitionProcedureContext(botId,threadId,context);
   const files:Payload[]=[];
-  const imported=listSkills(botId).filter(skill=>skill.enabled && skillAvailableForAudience(botId,skill.name,context)).map(skill=>{
-    const snapshot=snapshotProceduralSkill(botId,skill.name,context);
+  // MAIN-RULING q1026-skilllink: a skill with a hard-linked file (a backup restore can leave every file so) is left out of
+  // this pin with a notice, never the whole turn refused. Any other refusal still refuses the turn.
+  const leftOut:Array<{name:string;file:string}>=[];
+  const imported=listSkills(botId).filter(skill=>skill.enabled && skillAvailableForAudience(botId,skill.name,context)).flatMap(skill=>{
+    let snapshot:ReturnType<typeof snapshotProceduralSkill>;
+    try{snapshot=snapshotProceduralSkill(botId,skill.name,context);}
+    catch(error){if(error instanceof LinkedSkillFileError){leftOut.push({name:skill.name,file:error.file});return [];}throw error;}
     for(const [path,bytes] of snapshot.payloads)addPayload(files,payload(path,bytes,snapshot.executablePaths.has(path)));
     const sha256=digest(snapshot.payloads.get(`skills/${skill.name}/SKILL.md`)??fail());
     if(snapshot.sha256!==sha256||!snapshot.enabled)fail();
-    return {name:skill.name,description:snapshot.description,sha256,revision:snapshot.revision,editable:snapshot.editable,enabled:snapshot.enabled,
-      ...(snapshot.audienceKey?{audienceKey:snapshot.audienceKey,evidence:snapshot.evidence,globalBaseRevision:snapshot.globalBaseRevision,globalBaseSha256:snapshot.globalBaseSha256}:{})};
+    return [{name:skill.name,description:snapshot.description,sha256,revision:snapshot.revision,editable:snapshot.editable,enabled:snapshot.enabled,
+      ...(snapshot.audienceKey?{audienceKey:snapshot.audienceKey,evidence:snapshot.evidence,globalBaseRevision:snapshot.globalBaseRevision,globalBaseSha256:snapshot.globalBaseSha256}:{})}];
   });
-  const frozen=offered.map(skill=>{
+  const frozen=offered.flatMap(skill=>{
     if(!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(skill.manifest.id))fail();
     const directory=`${everyAudience.has(skill)?"catalogue":"owner"}/${skill.manifest.id}`;
-    collectTree(skill.directory,directory,files);
+    const mark=files.length;
+    try{collectTree(skill.directory,directory,files);}
+    catch(error){
+      if(!(error instanceof PinnedProceduresError&&error.cause instanceof LinkedSkillFileError))throw error;
+      files.length=mark;// none of this skill's files ride the pin
+      leftOut.push({name:skill.manifest.name,file:relative(skill.directory,error.cause.file).split(sep).join("/")});
+      return [];
+    }
     const content=files.find(file=>file.path===`${directory}/SKILL.md`);
     if(!content||skillFileText(Buffer.from(content.bytes,"base64").toString("utf8"))!==skill.instructions)fail();
-    return {...structuredClone(skill),directory};
+    return [{...structuredClone(skill),directory}];
   });
   if(files.length>2000||files.reduce((sum,file)=>sum+Buffer.byteLength(file.bytes,"base64"),0)>64*1024*1024)fail();
-  const bundle:ProcedureBundle={schema:1,botId,threadId,...(context?{audienceKey:context.audienceKey}:{}),imported,catalogue:frozen,playbooks:structuredClone(playbooks),files,...(routine?{routine}:{}),ownerTurn:audience.ownerTurn};
+  const bundle:ProcedureBundle={schema:1,botId,threadId,...(context?{audienceKey:context.audienceKey}:{}),imported,catalogue:frozen,playbooks:structuredClone(playbooks),files,...(leftOut.length?{leftOut}:{}),...(routine?{routine}:{}),ownerTurn:audience.ownerTurn};
   const bytes=JSON.stringify(bundle),bundleId=digest(bytes),root=stateRoot(botId,threadId);
   ownedDirectory(root);
   const path=join(root,`${bundleId}.json`);
@@ -312,7 +330,7 @@ export function preparePinnedProcedures(botId:string,threadId:string,pin:Procedu
   const lines=fitSkillIndex(candidates,(kept,omitted)=>importedSkillsPrompt(kept,omitted));
   // `ownerRoot`: the folder holding the owner's own skills, for the owner turn's engine to read (index.ts grantedDirs).
   return {catalogue:bundle.catalogue.map(skill=>({...skill,directory:at(skill.directory)})),playbooks:bundle.playbooks,
-    importedPrompt:importedSkillsPrompt(lines,candidates.length-lines.length),linkNotice:skillLinkNotice(unlinked),
+    importedPrompt:importedSkillsPrompt(lines,candidates.length-lines.length),linkNotice:skillLinkNotice(unlinked),leftOutNotice:skillLeftOutNotice(bundle.leftOut??[]),
     ...(ownerRoot?{ownerRoot}:{})};
 }
 
@@ -322,6 +340,13 @@ export function skillLinkNotice(names:readonly string[]):string|undefined{
   if(!names.length)return undefined;
   const list=names.map(name=>`"${name}"`).join(", ");
   return `${names.length===1?"The skill":"The skills"} ${list} could not be linked into the engine's skill folder on this turn, so the bot reads ${names.length===1?"it":"them"} from the pinned copy instead. The next turn links ${names.length===1?"it":"them"} again.`;
+}
+
+/** The in-chat line for skills a pin left out because a file of theirs has a second hard link, or undefined when none was. */
+export function skillLeftOutNotice(left:ReadonlyArray<{name:string;file:string}>):string|undefined{
+  if(!left.length)return undefined;
+  const list=left.map(item=>`"${item.name}" (its file "${item.file}")`).join(", ");
+  return `Murage left out ${left.length===1?"the skill":"the skills"} ${list} on this turn: the file has a second name on disk (a hard link, which some backup tools make when they restore a folder), and a linked skill file could change after Murage checked it. To use ${left.length===1?"it":"them"} again, replace the file with a plain copy of itself: copy it, delete the original, and rename the copy back. The next turn picks ${left.length===1?"it":"them"} up.`;
 }
 
 /** The "Its list of skills" layer: one line per imported skill, then a notice
@@ -357,9 +382,27 @@ function revokePinnedMaterialization(botId:string,threadId:string,pin:ProcedureP
  *  A pin written before whom it serves was recorded serves no turn: it may carry the owner's skills under
  *  `catalogue/`, which projects to the desk, so the task pins again instead. One bundle read, whatever the
  *  task's history (OWNER-PIN-AUDIENCE-108.md). */
-export function procedurePinServesTurn(botId:string,threadId:string,pin:ProcedurePin,ownerTurn:boolean):boolean {
-  const recorded=readProcedureBundle(botId,threadId,pin).ownerTurn;
-  return typeof recorded==="boolean"&&recorded===ownerTurn;
+/** TEACH-ENTRY F5: a pin froze a COPY of each manifest, so a later "Only Dax" must be read live. Only a user skill
+ *  (an id the app does not ship, by the id set, never by text) can release the pin: when its folder is gone, or its
+ *  live `bots` no longer includes this bot. Reads one manifest.json per frozen user skill, none for a pin without any. */
+export interface PinLiveScopes { scope: LiveUserScope; bundledIds: ReadonlySet<string> }
+export function isBundledSkillId(id:string,bundledIds:ReadonlySet<string>):boolean {
+  return id.startsWith("library:")||id.startsWith("builtin:")||bundledIds.has(id);
+}
+export function procedurePinServesTurn(botId:string,threadId:string,pin:ProcedurePin,ownerTurn:boolean,live?:PinLiveScopes):boolean {
+  const bundle=readProcedureBundle(botId,threadId,pin);
+  const recorded=bundle.ownerTurn;
+  if(!(typeof recorded==="boolean"&&recorded===ownerTurn))return false;
+  // A pin that left a skill out is not reused: the next turn pins again, and takes the skill back once its file is one file.
+  if(bundle.leftOut?.length)return false;
+  if(!live)return true;
+  for(const skill of bundle.catalogue){
+    const id=skill.manifest.id;
+    if(isBundledSkillId(id,live.bundledIds))continue;
+    const scope=live.scope(id);
+    if(scope==="gone"||(scope!==undefined&&!scope.includes(botId)))return false;
+  }
+  return true;
 }
 
 export function procedurePinFitsAudience(botId: string, threadId: string, pin: ProcedurePin, context?: SkillProcedureContext): boolean {

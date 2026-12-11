@@ -634,6 +634,15 @@ export function copyOriginUnavailable(threadId: string, messageId: string): bool
   return row.withheld !== null && row.withheld !== undefined && row.withheld !== 0 && row.withheld !== "false" && row.withheld !== "checking";
 }
 
+/** q1024-forgettool r7 (real Claude turn, locker shape): a line a sibling memory keeps (forget-siblings.ts) still holds the bytes an
+ *  owner-forgotten record rested on, so it is withheld and told forgotten like an ended line; it was replayed whole to the same chat's next
+ *  turn, X included. A non-empty span on the line's current revision; `?1` the json list of source ids. Only an item (a saved memory or the
+ *  words-forget anchor), never a checkpoint: forgetting a room's notes never withholds the lines they quoted (room-forget-notes.test.ts). */
+const KEPT_WITH_FORGOTTEN_WORDS = `SELECT c.source_id FROM memory_evidence_by_source c JOIN memory_sources s ON s.id=c.source_id AND s.revision=c.source_revision
+      JOIN memory_tombstones t ON t.target_type='record' AND t.target_id=c.record_id AND (t.revision IS NULL OR t.revision=c.record_version) AND t.reason='owner-forget'
+      JOIN memory_evidence f ON f.record_id=c.record_id AND f.record_version=c.record_version AND f.source_id=c.source_id AND f.source_revision=c.source_revision AND f.start_byte=c.start_byte
+      JOIN memory_records r ON r.id=c.record_id AND r.version=c.record_version AND r.kind NOT IN ('checkpoint','source')
+      WHERE c.source_id IN (SELECT value FROM json_each(?1)) AND f.end_byte>f.start_byte`;
 /** The owner forgot the message itself (its captured source is deleted or tombstoned). */
 /** messageSourceForgotten for many lines of one thread at once: ONE statement per 500 lines (the conversation's deny row, deleted
  * or denied sources, source tombstones), so a turn pays a statement per batch, not two per line. */
@@ -648,7 +657,8 @@ export function forgottenMessageSources(threadId: string, messageIds: readonly s
     const ids = JSON.stringify(messageIds.slice(at, at + 500).map(id => `${prefix}${id}`));
     for (const row of stmt(db, `SELECT value AS id FROM json_each(?1) WHERE EXISTS (SELECT 1 FROM memory_deny WHERE kind='thread' AND id=?2)
       UNION SELECT s.id FROM memory_sources s WHERE s.id IN (SELECT value FROM json_each(?1)) AND (s.state='deleted' OR ${DENIED_SOURCE("s")})
-      UNION SELECT target_id FROM memory_tombstones WHERE target_type='source' AND target_id IN (SELECT value FROM json_each(?1))`).all(ids, threadId)) out.add(String(row.id).slice(prefix.length));
+      UNION SELECT target_id FROM memory_tombstones WHERE target_type='source' AND target_id IN (SELECT value FROM json_each(?1))
+      UNION ${KEPT_WITH_FORGOTTEN_WORDS}`).all(ids, threadId)) out.add(String(row.id).slice(prefix.length));
   }
   return out;
 }
@@ -2674,17 +2684,22 @@ export function ancestryWithheld(db: DatabaseSync, thread: string): boolean {
  * that roll back. A cached verdict holds only while it is unchanged. */
 export function databaseStamp(): string | undefined {
   if (database().isTransaction) return undefined;
-  const row = stmt(database(), "SELECT total_changes() AS changes, (SELECT data_version FROM pragma_data_version) AS version").get();
+  const row = stmt(database(), "SELECT total_changes() AS changes").get();
   // Hexadecimal connection ids can begin with the trigger stamp prefix.
-  return `d${connectionId(database())}.${row?.changes}:${row?.version}`;
+  return `d${connectionId(database())}.${row?.changes}:${dataVersion(database())}`;
 }
+/** data_version by the PRAGMA statement on this connection, never the table-valued pragma_data_version: that name resolves to a TEMP table
+ * or view of the same name first (MAIN 11-21 DATA_VERSION READS). The counters read beside it (total_changes(), temp.lineage_epoch,
+ * temp.lineage_structure) belong to this connection alone and move only by its own statements, none of which runs between the two reads;
+ * inside a transaction both reads see its one snapshot. So the pair is the one a single statement would have read. */
+function dataVersion(db: DatabaseSync): number { return Number(stmt(db, "PRAGMA data_version").get()?.data_version ?? 0); }
 /** Commits by another connection (1.0.2 lineage-cold r3). This connection's triggers do not see them, so a commit nothing accounted for moves
  * the generation, which drops the cache as before (fail closed). A commit made through foreignLineageWrite is accounted for: the writing
  * connection carries the same triggers, and the keys they noted are applied here, so only the verdicts that read what it changed go. */
 const foreignSeen = new WeakMap<object, { version: number; generation: number }>();
 function foreignGeneration(db: ReturnType<typeof database>, read?: unknown): number {
   // the caller's own statement usually read data_version already (one statement per stamp, as before)
-  const version = Number(read ?? stmt(db, "SELECT data_version AS v FROM pragma_data_version").get()?.v ?? 0);
+  const version = Number(read ?? dataVersion(db));
   const seen = foreignSeen.get(db);
   if (!seen) { foreignSeen.set(db, { version, generation: 0 }); return 0; }
   if (version !== seen.version) { seen.version = version; seen.generation++; }
@@ -2712,7 +2727,7 @@ export function foreignLineageWrite<T>(writer: DatabaseSync, work: () => T): T {
   if (Number(after?.structure) !== Number(before?.structure)) db.exec(STRUCT);
   // the commit just made is accounted for: unless another one came in between (the generation moved), this connection's view of it is absorbed
   const seen = foreignSeen.get(db);
-  if (seen && seen.generation === generation) seen.version = Number(stmt(db, "SELECT data_version AS v FROM pragma_data_version").get()?.v ?? seen.version);
+  if (seen && seen.generation === generation) seen.version = dataVersion(db);
   return value;
 }
 /** The stamp the verdict cache is held under: the counter of changes a verdict cannot be
@@ -2728,8 +2743,8 @@ function lineageStamp(): string | undefined {
   let value: string | undefined;
   if (!installEpoch(db)) value = databaseStamp();
   else {
-    const row = stmt(db, "SELECT (SELECT n FROM temp.lineage_epoch) AS epoch, (SELECT data_version FROM pragma_data_version) AS version").get();
-    value = `e${connectionId(db)}${ancestryUnrepaired(db) ? "u" : ""}.${row?.epoch}:${foreignGeneration(db, row?.version)}`;
+    const row = stmt(db, "SELECT (SELECT n FROM temp.lineage_epoch) AS epoch").get();
+    value = `e${connectionId(db)}${ancestryUnrepaired(db) ? "u" : ""}.${row?.epoch}:${foreignGeneration(db, dataVersion(db))}`;
   }
   passStamp = pass && writes !== undefined ? { pass, db, writes, value } : null;
   return value;
@@ -2768,8 +2783,8 @@ function structureStamp(db: ReturnType<typeof database>): string | undefined {
   // the counter tables are made outside a transaction (a rollback would take them): inside one, only if they are already there
   if (db.isTransaction && epochReady.get(db) !== true) return undefined;
   if (!installEpoch(db)) return undefined;
-  const row = stmt(db, "SELECT (SELECT n FROM temp.lineage_structure) AS structure, (SELECT data_version FROM pragma_data_version) AS version").get();
-  return `h${connectionId(db)}.${row?.structure}:${foreignGeneration(db, row?.version)}`;
+  const row = stmt(db, "SELECT (SELECT n FROM temp.lineage_structure) AS structure").get();
+  return `h${connectionId(db)}.${row?.structure}:${foreignGeneration(db, dataVersion(db))}`;
 }
 function keepHandlesCurrent(db: ReturnType<typeof database>): void {
   const now = structureStamp(db);
@@ -2785,8 +2800,8 @@ export function prepareLineageCache(): void { if (!database().isTransaction) ver
 function transactionVerdictCache(): VerdictReads | undefined {
   const db = database();
   if (verdictDb !== db || !verdictStamp.startsWith("e") || !installEpoch(db)) return undefined;
-  const row = stmt(db, "SELECT (SELECT n FROM temp.lineage_epoch) AS epoch, (SELECT data_version FROM pragma_data_version) AS version, EXISTS(SELECT 1 FROM temp.lineage_dirty) AS dirty").get();
-  if (!row || `e${connectionId(db)}${ancestryUnrepaired(db) ? "u" : ""}.${row.epoch}:${foreignGeneration(db, row.version)}` !== verdictStamp) return undefined;
+  const row = stmt(db, "SELECT (SELECT n FROM temp.lineage_epoch) AS epoch, EXISTS(SELECT 1 FROM temp.lineage_dirty) AS dirty").get();
+  if (!row || `e${connectionId(db)}${ancestryUnrepaired(db) ? "u" : ""}.${row.epoch}:${foreignGeneration(db, dataVersion(db))}` !== verdictStamp) return undefined;
   if (Number(row.dirty)) {
     // The transaction has written something a kept verdict may rest on (the capture of a reply writes its own outputs and sources).
     // The verdicts that consulted a written key are dropped, exactly as after the commit (dropping is never wrong, and a rollback

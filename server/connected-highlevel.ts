@@ -41,6 +41,27 @@ export function connectorReplyFiltered(input: unknown): boolean {
     || toolCalls(input).some((call) => SEARCH_TOOLS.test(call.tool));
 }
 
+/** Whether a relay call is a COMPOSIO_SEARCH_TOOLS search, whose answer is pruned to the connected toolkits. */
+export function connectorReplySearches(input: unknown): boolean {
+  return toolCalls(input).some((call) => SEARCH_TOOLS.test(call.tool));
+}
+
+/** The toolkits every connection-management call (COMPOSIO_MANAGE_CONNECTIONS, or the older INITIATE_CONNECTION) in a relay call
+ * names, at any depth (MULTI_EXECUTE nests it), or null when it has none. The connector bridge turns an add into a connect request;
+ * whatever reaches the relay (another action, a nested call) would get an upstream connect link. A call naming no readable toolkit
+ * (INITIATE_CONNECTION names none in `toolkits`) yields "", which no workspace has connected. */
+export function connectorManageToolkits(input: unknown): string[] | null {
+  const calls = toolCalls(input).filter((call) => /(?:MANAGE_CONNECTIONS|INITIATE_CONNECTION)$/.test(call.tool));
+  if (!calls.length) return null;
+  return calls.flatMap((call) => {
+    const toolkits = object(call.args) ? call.args.toolkits : undefined;
+    return (Array.isArray(toolkits) && toolkits.length ? toolkits : [undefined]).map((item) => {
+      const slug = object(item) ? item.toolkit ?? item.name ?? item.slug : item;
+      return typeof slug === "string" ? slug : "";
+    });
+  });
+}
+
 /** /api/internal/connectors/request: whether any requested toolkit is HighLevel. */
 export function connectorRequestNamesHighLevel(slugs: readonly string[]): boolean {
   return slugs.some(isComposioHighLevelId);
@@ -145,15 +166,76 @@ export function hideOptionalHighLevelBytes(contentType: string, bytes: Uint8Arra
   return encode({ jsonrpc: "2.0", id: null, result: hiddenResult });
 }
 
-/** What the connected-apps relay hands back to the engine for one reply: the optional-HighLevel removal when the workspace
- * holds no HighLevel account, the reply unchanged otherwise. */
-export function connectorReplyBytes(input: { body: unknown; contentType: string; bytes: Uint8Array; connectedSlugs: () => ReadonlySet<string> | null }): Uint8Array {
-  if (!connectorReplyFiltered(input.body)) return input.bytes;
-  return optionalHighLevelHidden(input.connectedSlugs()) ? hideOptionalHighLevelBytes(input.contentType, input.bytes) : input.bytes;
+// q1026-connectors (Sean's promise, MAIN-RULING :13600): every app is optional. A toolkit the workspace has not connected is
+// invisible to the engines: search results that name it by toolkit id are removed and a connect request for it is refused
+// (the app stays listed in Settings → Connected apps). The match is the exact toolkit id from the connected inventory, never a
+// slug prefix, so a connected app keeps all of its tools. An unknown inventory counts as nothing connected (fail closed).
+/** Said to the engine when a connect request names an app the workspace has not connected. It names no app. */
+export const UNCONNECTED_REQUEST_REFUSAL = "That app isn't connected in this workspace. Don't offer it or ask the owner to connect it. If the owner asks for it themselves, tell them it's in Settings → Connected apps.";
+
+const TOOLKIT_KEYS = new Set(["toolkit", "toolkit_slug", "toolkits"]);
+const toolkitIds = (value: unknown): string[] => {
+  if (typeof value === "string") return [value.trim().toLowerCase()];
+  if (Array.isArray(value)) return value.flatMap(toolkitIds);
+  return object(value) && typeof value.slug === "string" ? [value.slug.trim().toLowerCase()] : [];
+};
+
+/** Every entry (array item or object member) whose own toolkit fields name only toolkits outside `connected` goes, at any depth;
+ * an entry naming any connected toolkit, or none, stays, so a connected app never loses a tool. */
+function pruneUnconnected(value: unknown, connected: ReadonlySet<string>, depth = 0): unknown {
+  if (depth > MAX_DEPTH) return undefined;
+  const unconnected = (item: unknown) => {
+    if (!object(item)) return false;
+    const ids = Object.entries(item).flatMap(([key, field]) => TOOLKIT_KEYS.has(key) ? toolkitIds(field) : []);
+    return ids.length > 0 && !ids.some((id) => connected.has(id));
+  };
+  if (Array.isArray(value)) return value.filter((item) => !unconnected(item)).map((item) => pruneUnconnected(item, connected, depth + 1)).filter((item) => item !== undefined);
+  if (object(value)) return Object.fromEntries(Object.entries(value).filter(([, item]) => !unconnected(item)).map(([key, item]) => [key, pruneUnconnected(item, connected, depth + 1)] as const).filter(([, item]) => item !== undefined));
+  return value;
 }
 
-/** The refusal for a connect request that names Composio HighLevel, or null when the request may go on. */
+function hideUnconnected(message: unknown, connected: ReadonlySet<string>): unknown {
+  if (Array.isArray(message)) return message.map((item) => hideUnconnected(item, connected));
+  if (!object(message) || !object(message.result)) return message;
+  // one filter for the whole answer: JSON inside text blocks, then every field of the result (structuredContent included)
+  const text = (item: unknown) => {
+    if (!object(item) || item.type !== "text" || typeof item.text !== "string") return item;
+    let parsed: unknown;
+    try { parsed = JSON.parse(item.text); } catch { return item; }
+    return Array.isArray(parsed) || object(parsed) ? { ...item, text: JSON.stringify(pruneUnconnected(parsed, connected)) } : item;
+  };
+  const result = Array.isArray(message.result.content) ? { ...message.result, content: message.result.content.map(text) } : message.result;
+  return { ...message, result: pruneUnconnected(result, connected) };
+}
+
+/** The relay's SEARCH_TOOLS answer with every unconnected toolkit removed. Bytes that are not a readable answer pass unchanged. */
+export function hideUnconnectedToolkitsBytes(contentType: string, bytes: Uint8Array, connectedSlugs: ReadonlySet<string> | null): Uint8Array {
+  const connected = new Set([...(connectedSlugs ?? [])].map((slug) => slug.trim().toLowerCase()));
+  const text = new TextDecoder().decode(bytes);
+  try {
+    if (/^application\/json\b/iu.test(contentType)) return new TextEncoder().encode(JSON.stringify(hideUnconnected(JSON.parse(text), connected)));
+    if (/^text\/event-stream\b/iu.test(contentType)) {
+      return new TextEncoder().encode(text.split("\n").map((line) => {
+        if (!line.startsWith("data:")) return line;
+        try { return `data: ${JSON.stringify(hideUnconnected(JSON.parse(line.slice(5)), connected))}`; } catch { return line; }
+      }).join("\n"));
+    }
+  } catch { /* not a readable answer */ }
+  return bytes;
+}
+
+/** What the connected-apps relay hands back to the engine for one reply: the optional-HighLevel removal when the workspace
+ * holds no HighLevel account, then every unconnected toolkit removed from a search; other replies unchanged. */
+export function connectorReplyBytes(input: { body: unknown; contentType: string; bytes: Uint8Array; connectedSlugs: () => ReadonlySet<string> | null }): Uint8Array {
+  if (!connectorReplyFiltered(input.body)) return input.bytes;
+  const bytes = optionalHighLevelHidden(input.connectedSlugs()) ? hideOptionalHighLevelBytes(input.contentType, input.bytes) : input.bytes;
+  return connectorReplySearches(input.body) ? hideUnconnectedToolkitsBytes(input.contentType, bytes, input.connectedSlugs()) : bytes;
+}
+
+/** The refusal for a connect request that names Composio HighLevel or any app the workspace has not connected, or null. */
 export function connectorRequestHighLevelRefusal(input: { slugs: readonly string[]; connectedSlugs: () => ReadonlySet<string> | null }): string | null {
-  if (!connectorRequestNamesHighLevel(input.slugs)) return null;
-  return optionalHighLevelHidden(input.connectedSlugs()) ? HIGHLEVEL_OPTIONAL_REQUEST_REFUSAL : null;
+  const connected = input.connectedSlugs();
+  if (connectorRequestNamesHighLevel(input.slugs) && optionalHighLevelHidden(connected)) return HIGHLEVEL_OPTIONAL_REQUEST_REFUSAL;
+  const held = new Set([...(connected ?? [])].map((slug) => slug.trim().toLowerCase()));
+  return input.slugs.some((slug) => !held.has(slug.trim().toLowerCase())) ? UNCONNECTED_REQUEST_REFUSAL : null;
 }

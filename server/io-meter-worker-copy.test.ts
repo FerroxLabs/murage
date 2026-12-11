@@ -32,8 +32,8 @@ function runWorkers(count: number, opts: { tamper?: "sha" | "none" } = {}): Run 
   const worker = join(root, `worker-${Math.random().toString(36).slice(2)}.mjs`);
   writeFileSync(worker, `import { parentPort, workerData } from "node:worker_threads";
     import { ensureIoMeter, ioMeterNativePath, ioMeterTotal } from ${url("server/io-meter.ts")};
-    import { DatabaseSync } from ${url("server/sqlite-open.ts")};
-    const db = new DatabaseSync(workerData.file);
+    import { openSqlite } from ${url("server/sqlite-open.ts")};
+    const db = openSqlite(workerData.file);
     db.exec("CREATE TABLE t(v)"); const before = ioMeterTotal() ?? -1;
     db.prepare("INSERT INTO t VALUES (?)").run("x".repeat(8192)); db.close();
     parentPort.postMessage({ ok: ensureIoMeter(), path: ioMeterNativePath() ?? null, metered: (ioMeterTotal() ?? -1) > before && before >= 0 });`);
@@ -113,8 +113,8 @@ it.skipIf(process.platform !== "linux")("METERORDER-W4: a worker started right a
   const worker = join(root, `order-worker-${Math.random().toString(36).slice(2)}.mjs`);
   writeFileSync(worker, `import { parentPort, workerData } from "node:worker_threads";
     import { ensureIoMeter, ioMeterNativePath, ioMeterTotal } from ${url("server/io-meter.ts")};
-    import { DatabaseSync } from ${url("server/sqlite-open.ts")};
-    const db = new DatabaseSync(workerData.file); db.exec("CREATE TABLE t(v)"); const before = ioMeterTotal() ?? -1;
+    import { openSqlite } from ${url("server/sqlite-open.ts")};
+    const db = openSqlite(workerData.file); db.exec("CREATE TABLE t(v)"); const before = ioMeterTotal() ?? -1;
     db.prepare("INSERT INTO t VALUES (?)").run("x".repeat(8192)); db.close();
     parentPort.postMessage({ ok: ensureIoMeter(), path: ioMeterNativePath() ?? null, metered: (ioMeterTotal() ?? -1) > before && before >= 0 });`);
   const main = join(root, `order-main-${Math.random().toString(36).slice(2)}.mjs`);

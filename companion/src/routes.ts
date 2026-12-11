@@ -143,6 +143,8 @@ export function needsLaunchProof(method: string, path: string): boolean {
  * vouches for these here. */
 export const OWNER_VOICE_ROUTES = [
   { method: "POST", path: /^\/api\/threads\/[\w-]+\/respond$/ },
+  // a press on a chat widget is the owner answering (server/index.ts mayApprove): the phone sends it with the launch proof
+  { method: "POST", path: /^\/api\/threads\/[\w-]+\/widgets\/[\w-]+\/(?:respond|reopen)$/ },
   { method: "POST", path: /^\/api\/bots\/[\w-]+\/messages$/ },
   { method: "POST", path: /^\/api\/bots\/[\w-]+\/messages\/[\w-]+\/edit$/ },
   { method: "POST", path: /^\/api\/groups\/[\w-]+\/messages$/ },
@@ -441,6 +443,8 @@ const DEVICE_ALLOWED: ReadonlyArray<{ method: string; path: RegExp }> = [
   { method: "POST", path: /^\/api\/threads\/[\w-]+\/messages\/[\w-]+\/reactions$/ },
   { method: "GET", path: /^\/api\/threads\/[\w-]+\/export$/ },
   { method: "POST", path: /^\/api\/threads\/[\w-]+\/respond$/ },
+  // widget press and reopen: the phone app only (owner-paired device); the harness re-checks the launch proof (mayApprove)
+  { method: "POST", path: /^\/api\/threads\/[\w-]+\/widgets\/[\w-]+\/(?:respond|reopen)$/ },
   // Approve all: the phone app only; the harness re-checks the device class and key (server/owner-app.ts)
   ...DEVICE_APPROVE_ALL_ROUTES,
   // Chat search is admitted separately below, with its query bounds checked.

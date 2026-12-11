@@ -1,4 +1,5 @@
 import { types } from "node:util";
+import { aliasAsk } from "../../shared/connected-app-aliases.ts";
 import { checkAllHookCanon } from "../hook-safety.ts";
 // Fan-in event bus — port of upstream's ProviderService fan-in +
 // EventNdjsonLogger tee, minus Effect. Every adapter's event stream merges
@@ -7,6 +8,8 @@ import { checkAllHookCanon } from "../hook-safety.ts";
 // agentcal lean on), and delivered to subscribers (the SSE endpoint and
 // the server-side message folder).
 import { looksLikeAuthFailure, noteInstanceAuthFailure, noteInstanceTurnOk } from "../key-rejections.ts";
+// the engines that sign in with an account (Claude, Codex, Grok, Kimi, OpenCode, Antigravity), by their real driver kinds
+import { SIGNIN_ENGINE_LABELS } from "../cloud-home/engine-signins.ts";
 import { appendFileSync } from "../counted-fs.ts";
 import { join } from "node:path";
 
@@ -345,6 +348,40 @@ export class EventBus {
     this.appendLog = appendLog;
   }
 
+  /** E15-V3: the instance each delivered event came from (read-only; oversize events carry no providerInstanceId field). */
+  private readonly instanceByEvent = new WeakMap<object, string>();
+  /** E15-V3: events still queued when their instance was detached, with the detach's sequence number. */
+  private readonly detachedByEvent = new WeakMap<object, number>();
+  private detachCounter = 0;
+  /** E15-V3 r3: queue entries a detach stamped, by entry, and how many of each detach's are still queued (released at its last shift). */
+  private readonly detachedEntries = new WeakMap<object, number>();
+  private readonly detachedLeft = new Map<number, number>();
+  private readonly detachDrained = new Set<(seq: number) => void>();
+  /** The instance an event was published for (the object listeners receive). */
+  instanceOf(event: RuntimeEvent): string | undefined { return this.instanceByEvent.get(event); }
+  /** E15-V3: the number of detaches so far that removed an attachment. */
+  detachCount(): number { return this.detachCounter; }
+  /** E15-V3: the detach sequence that cut this event off from its fleet when it was still queued (undefined: not from a detached fleet). */
+  detachedSeq(event: RuntimeEvent): number | undefined { return this.detachedByEvent.get(event); }
+  /** E15-V3 r3: events this detach stamped that are still queued (0 once the last one has been delivered to every listener). */
+  detachedQueued(seq: number): number { return this.detachedLeft.get(seq) ?? 0; }
+  /** E15-V3 r3: called once per detach when the last event it stamped leaves the queue, after every listener ran for it. */
+  onDetachDrained(listener: (seq: number) => void): () => void {
+    this.detachDrained.add(listener);
+    return () => { this.detachDrained.delete(listener); };
+  }
+  private detachedDelivered(entry: object): void {
+    const seq = this.detachedEntries.get(entry);
+    if (seq === undefined) return;
+    this.detachedEntries.delete(entry);
+    const left = (this.detachedLeft.get(seq) ?? 1) - 1;
+    if (left > 0) { this.detachedLeft.set(seq, left); return; }
+    this.detachedLeft.delete(seq);
+    for (const listener of [...this.detachDrained]) {
+      try { listener(seq); } catch { console.error("bus: detach drained listener threw"); }
+    }
+  }
+
   private boundResolution?: (threadId: string, turnId: string) => boolean;
   /** A raw engine resolution needs an immutable dispatch binding before any consumer can use it. */
   bindRequestResolutions(bound: (threadId: string, turnId: string) => boolean): void { this.boundResolution = bound; }
@@ -367,7 +404,7 @@ export class EventBus {
           console.error(`bus: dropped cross-driver event from ${instance.instanceId}`);
           return;
         }
-        if (instance.tracksKeyRejection !== true) observeSignIn(instance.instanceId, descriptorLogEvent(event), instance.driverKind === "claude" || instance.driverKind === "codex");
+        if (instance.tracksKeyRejection !== true) observeSignIn(instance.instanceId, descriptorLogEvent(event), Object.hasOwn(SIGNIN_ENGINE_LABELS, instance.driverKind));
         const charge = chargeExecutionEvent(event);
         // The ordinary schema-only wrapper keeps legacy execution correlation;
         // hostile/oversize graphs are handed off untouched and accounted once.
@@ -375,7 +412,14 @@ export class EventBus {
           ...Object.getOwnPropertyDescriptors(event), providerInstanceId: { value: instance.instanceId, enumerable: true },
         }) as RuntimeEvent;
         chargeExecutionEvent(stamped, event);
-        this.publish(stamped, source);
+        // F11-V3: the ONE intake of a plain-name app call. A proven own-connector alias ask is filed as the equal execute call,
+        // before the decision registry, the execution fold or any reader sees it (the engine's own call is untouched).
+        // an oversize graph is handed off untouched; a rewrite that throws leaves the ask as filed (it then stops as unread)
+        const asked = charge.oversize ? stamped : (() => { try { return aliasAsk(stamped as RuntimeEvent & { type: string }); } catch { return stamped; } })();
+        if (asked !== stamped) chargeExecutionEvent(asked, event);
+        // E15-V3: the instance is recorded for every event as published, the oversize ones (handed over unstamped) and an alias rewrite included.
+        this.instanceByEvent.set(asked, instance.instanceId);
+        this.publish(asked as RuntimeEvent, source);
       };
       // cause22-E (b) (MAIN-RULING 2026-11-22T17:58:19Z, event loop): the secret scan is synchronous. A reply or delta longer
       // than LONG_TEXT is handed to the turn policy as content.delta chunks that each end at a line end, and the event loop
@@ -672,6 +716,7 @@ export class EventBus {
             break;
           }
           queue.shift(); budget--;
+          this.detachedDelivered(head);
           if (head.reserved) { this.reserveCount--; this.reserveBytes -= head.bytes; }
           else {
             this.pendingCount--; this.pendingBytes -= head.bytes;
@@ -712,6 +757,19 @@ export class EventBus {
   /** Stop delivering only these instances' events; every other engine stays
    * attached (a scoped provider reload, server/index.ts reloadProviders). */
   detach(instanceIds: ReadonlySet<string>) {
+    if ([...instanceIds].some(instanceId => this.attachments.has(instanceId))) {
+      // E15-V3: the queue keeps draining after a detach, so an event queued now is still the old fleet's, and its listeners must be able to tell
+      const seq = ++this.detachCounter;
+      for (const queue of this.pendingByThread.values()) for (const entry of queue) {
+        const from = this.instanceByEvent.get(entry.event);
+        // an event an earlier detach already cut off keeps that detach's sequence: the next fleet reuses the instance id
+        if (from !== undefined && instanceIds.has(from) && this.attachments.has(from) && !this.detachedByEvent.has(entry.event)) {
+          this.detachedByEvent.set(entry.event, seq);
+          this.detachedEntries.set(entry, seq);
+          this.detachedLeft.set(seq, (this.detachedLeft.get(seq) ?? 0) + 1);
+        }
+      }
+    }
     for (const instanceId of instanceIds) {
       const attachment = this.attachments.get(instanceId);
       // Events this attachment already handed over may still wait behind a chunked reply: its admissions end after them.

@@ -32,7 +32,10 @@ const messageSchema = z.object({ type: z.literal("murage:model-signin"), entries
 type Entry = z.infer<typeof entrySchema>;
 
 const planModelId = z.string().min(1).max(200).regex(/^[^\s\p{Cc}]+$/u);
-const planRefusalsSchema = z.object({ revision: z.string().min(1).max(100), models: z.array(planModelId).max(5000) }).strict();
+const planRefusalsSchema = z.object({ revision: z.string().min(1).max(100), plan: z.string().max(40).optional(),
+  models: z.array(planModelId).max(5000), at: z.array(z.number().finite()).max(5000).optional() }).strict();
+/** A plan refusal is tried again after this, or at once when the plan named by a token refresh changes. */
+const PLAN_REFUSAL_MS = 12 * 3_600_000;
 export const PLAN_MODEL_UNAVAILABLE = "This model isn't available on your ChatGPT plan. Choose another model.";
 
 export interface ModelSignInsOptions {
@@ -66,7 +69,7 @@ export class ModelSignIns {
   private readonly paused = new Map<string, number>();
   private readonly waiters = new Map<SignInPreset, Set<(ok: boolean) => void>>();
   private readonly options: ModelSignInsOptions;
-  private planRefusals: { revision: string; models: Set<string> } | undefined;
+  private planRefusals: { revision: string; plan?: string; models: Map<string, number> } | undefined;
   private planRefusalsReadable = true;
 
   constructor(options: ModelSignInsOptions = {}) {
@@ -76,7 +79,8 @@ export class ModelSignIns {
       const stat = lstatSync(options.planRefusalsPath);
       if (!stat.isFile() || stat.nlink !== 1 || stat.size > 8_000_000) throw new Error("Invalid model refusal file");
       const saved = planRefusalsSchema.parse(JSON.parse(readFileSync(options.planRefusalsPath, "utf8")));
-      this.planRefusals = { revision: saved.revision, models: new Set(saved.models) };
+      // A file from before the expiry has no times: its refusals are tried again once.
+      this.planRefusals = { revision: saved.revision, ...(saved.plan === undefined ? {} : { plan: saved.plan }), models: new Map(saved.models.map((model, i) => [model, saved.at?.[i] ?? 0])) };
     } catch (error) {
       this.planRefusalsReadable = (error as NodeJS.ErrnoException).code === "ENOENT";
     }
@@ -88,17 +92,21 @@ export class ModelSignIns {
   }
 
   isPlanModelRefused(revision: string, model: string): boolean {
-    return revision === this.chatGptPlanRevision() && this.planRefusals?.revision === revision && this.planRefusals.models.has(model);
+    const at = this.planRefusals?.models.get(model);
+    return revision === this.chatGptPlanRevision() && this.planRefusals?.revision === revision && this.planRefusals.plan === this.chatGptPlan()
+      && at !== undefined && this.now() - at < PLAN_REFUSAL_MS;
   }
+  private chatGptPlan() { return this.entryFor(SIGNIN_CONNECTION_IDS.chatgpt)?.plan; }
 
   recordPlanModelRefusal(revision: string, model: string): void {
     if (revision !== this.chatGptPlanRevision() || !planModelId.safeParse(model).success) return;
-    if (this.planRefusals?.revision !== revision) this.planRefusals = { revision, models: new Set() };
+    const plan = this.chatGptPlan();
+    if (this.planRefusals?.revision !== revision || this.planRefusals.plan !== plan) this.planRefusals = { revision, ...(plan === undefined ? {} : { plan }), models: new Map() };
     const { models } = this.planRefusals;
-    if (models.has(model) || models.size >= 5000) return;
-    models.add(model);
+    if (!models.has(model) && models.size >= 5000) return;
+    models.set(model, this.now());
     if (this.options.planRefusalsPath && this.planRefusalsReadable) {
-      try { writeFileAtomic(this.options.planRefusalsPath, JSON.stringify({ revision, models: [...models] }), { mode: 0o600 }); }
+      try { writeFileAtomic(this.options.planRefusalsPath, JSON.stringify({ revision, ...(plan === undefined ? {} : { plan }), models: [...models.keys()], at: [...models.values()] }), { mode: 0o600 }); }
       catch { /* The current process still knows the refusal. */ }
     }
   }

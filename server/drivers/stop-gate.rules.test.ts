@@ -491,4 +491,11 @@ describe("production scan", () => {
     const found = scan(["R3"]);
     expect(found.length, found).toBe(0);
   });
+  // L3 (ASTRA n4:13427): deleting the Claude MCP backoff changed the text of the gateMcpServers await, so its exempt row must change
+  // with it. The scans above count only once every checker self-test passes, so this row is also checked on its own.
+  it("claude gateMcpServers: the MCP readiness await is exempt by a row that matches the code", () => {
+    const claude = enforced.find((e) => e.id === "claude")!;
+    const found = formatDiagnostics(diagsOf(claude.file, claude).filter((d) => d.key.startsWith("claude>create>gateMcpServers")));
+    expect(found, found).toBe("");
+  });
 });

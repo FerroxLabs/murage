@@ -13,8 +13,6 @@ const api = async (method: string, path: string, body?: unknown) => {
   expect(r.ok, `${method} ${path}: ${r.status}`).toBe(true); return r.json() as Promise<any>;
 };
 const messages = async (thread: string) => (await api("GET", `/api/threads/${thread}/messages?limit=200`)).messages as any[];
-const checkingLine = "Murage prepared this reply from your message, with remembered context left out.";
-const changedLine = "This reply went ahead without remembered context after memory changed.";
 
 describe("row 66 W1b memory-changed row through the real direct turn path", () => {
   beforeAll(async () => {
@@ -76,7 +74,8 @@ describe("row 66 W1b memory-changed row through the real direct turn path", () =
     const bot = (await api("POST", "/api/bots", { name, modelSelection: { instanceId: "memchanged", model: "late-1" } })).bot;
     await api("PATCH", `/api/bots/${bot.id}`, { computer: "off", browser: false, composio: false });
     const thread = bot.threadId;
-    await prepareFixtureRecall(fixture.info.dataDir, bot.id, thread);
+    // q1026-memint W-RECALL-READY: a booted server answers the recall-ready handshake (preload must not call deleted recall-view exports).
+    await expect(prepareFixtureRecall(fixture.info.dataDir, bot.id, thread)).resolves.toBeUndefined();
     const route = `/api/bots/${bot.id}/messages`;
     const replies = async () => (await messages(thread)).filter(m => m.role === "bot" && m.kind === "text" && m.text === "Hello from late").length;
     // Two owner requests, each refused twice at its send over a withheld (changed) verdict, so each reply runs as the last rebuild with no
@@ -93,7 +92,8 @@ describe("row 66 W1b memory-changed row through the real direct turn path", () =
     const rows = await messages(thread);
     console.warn(`ROW66 W1b transcript ${JSON.stringify(rows)}`);
     const notes = rows.filter(m => m.memoryNote === "without-memory").map(m => m.tool.name);
-    // The first reply's fence line, then the second reply's memory-changed row, which names no engine.
-    expect(notes).toEqual([checkingLine, changedLine]);
+    // FRICTION F20 (1.0.24): both replies ran from the last rebuild; that is a log line each, never a row in the chat.
+    expect(notes).toEqual([]);
+    expect(readFileSync(fixture.info.logPath, "utf8").match(/\[memory\] reply ran without remembered context thread=/g) ?? []).toHaveLength(2);
   }, 180000);
 });

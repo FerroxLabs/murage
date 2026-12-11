@@ -3,8 +3,13 @@ import { createHash } from 'node:crypto';
 import { fixtureRuns, toFiles, WANT } from './fuigo-bump-fixture.mjs';
 import { checkRealTurns } from './fuigo-bump.mjs';
 import { FUIGO_TARGET_OSES } from './prepare-fuigo.mjs';
-import { TRUST_V3_CASES, TRUST_SOURCE_AREAS } from './fuigo-trust-evidence-v3.mjs';
+import { TRUST_V3_CASES, TRUST_SOURCE_AREAS, trustSeal } from './fuigo-trust-evidence-v3.mjs';
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+/** Seals an honest packet as the runbook does after the capture, and pins the digest as MAIN copies it into the expected release. */
+export const sealFixture = (row, folder, expected) => {
+  const seal = Buffer.from(trustSeal(row, folder));
+  folder.set('SEAL', seal); expected.targets[row.target].captureSeal = hash(seal);
+};
 export function trustV3Fixture(target = 'linux-x64') {
   const os = FUIGO_TARGET_OSES[target], root = os === 'windows' ? `C:\\fixture\\${target}` : target === 'linux-x64' ? '/fixture' : `/fixture/${target}`;
   const path = name => `${root}${os === 'windows' ? '\\' : '/'}${name}`;
@@ -41,7 +46,7 @@ export function trustV3Fixture(target = 'linux-x64') {
       const positive = ['picked-primary', 'restart', 'session-load', 'cloud-routed', 'cloud-unrouted', 'stock-package', 'wipe-control'].includes(id) || id === 'lower-ask' && index === 0;
       const records = [];
       const push = (offset, dir, msg) => records.push({ seq: records.length + 1, t: stamp(offset), dir, msg });
-      push(100, 'in', { id: 1, method: id === 'session-load' ? 'session/load' : 'session/new', params: { cwd: observed.cwd } });
+      push(100, 'in', { id: 1, method: id === 'session-load' ? 'session/load' : 'session/new', params: { cwd: observed.cwd, ...(id === 'session-load' ? { sessionId: 'fixture-session' } : {}) } });
       push(200, 'out', { id: 1, result: { sessionId: 'fixture-session', _meta: { 'fuigo/permissionPolicy': { sha256: expected.targets[target].policy } } } });
       push(300, 'out', { id: 2, method: '_fuigo/folder_trust/request', params: { workspace: key, scope: 'configAndCommands' } });
       push(400, 'in', { id: 2, result: positive ? { outcome: 'trust', scope: 'configAndCommands', duration: 'process' } : { outcome: 'reject' } });
@@ -50,7 +55,7 @@ export function trustV3Fixture(target = 'linux-x64') {
         push(550, 'out', { id: 4, method: 'session/request_permission', params: { options: [{ optionId: 'allow', kind: 'allow_once' }] } });
         push(560, 'in', { id: 4, result: { outcome: { outcome: 'selected', optionId: 'allow' } } });
       }
-      if (!['prewarm', 'wipe-control'].includes(id)) push(600, 'out', { method: 'session/update', params: { update: { sessionUpdate: 'tool_call_update', status: 'completed', content: [{ type: 'text', text: commandMarker }] } } });
+      if (!['prewarm', 'wipe-control'].includes(id)) push(600, 'out', { method: 'session/update', params: { sessionId: 'fixture-session', update: { sessionUpdate: 'tool_call_update', status: 'completed', content: [{ type: 'text', text: commandMarker }] } } });
       if (id !== 'prewarm') push(700, 'out', { id: 3, result: { stopReason: 'end_turn' } });
       const stores = {};
       for (const kind of ['murage', 'own', 'seed']) {
@@ -65,11 +70,14 @@ export function trustV3Fixture(target = 'linux-x64') {
         put(file, saved);
       }
       processes.push({ key, marker, ...(['old-version', 'unknown-version', 'legacy-unscoped'].includes(id) ? { compatibilityBinary: `compatibility-${observed.version}` } : {}), policySha256: expected.targets[target].policy, transcript: put(`${prefix}-rpc`, records.map(record => JSON.stringify(record)).join('\n') + '\n'),
-        observation: put(`${prefix}-observation`, observed), authority: put(`${prefix}-authority`, authority), stores,
+        observation: put(`${prefix}-observation`, observed),
+        capture: put(`${prefix}-capture`, [{ at: stamp(200), kind: 'process', sessionId: 'fixture-session', threadId: observed.threadId, turnId: observed.turnId }, { at: stamp(700), kind: 'turn-end', threadId: observed.threadId, turnId: observed.turnId }].map(line => JSON.stringify(line)).join('\n')),
+        authority: put(`${prefix}-authority`, authority), stores,
         modelInputs: put(`${prefix}-model`, { processId: `${observed.pid}:${observed.createdAt}`, turnId: observed.turnId, bytes: positive ? marker : 'ordinary input' }) });
     }
     row.trustV3.cases[id] = { processes, commandMarker: `command-${target}-${id}-marker` };
   }
+  sealFixture(row, folder, expected);
   return { row, folder, expected };
 }
 
@@ -156,7 +164,7 @@ export function trustReleaseFixture(targets) {
     }
     Object.assign(file.row, f.row);
     file.row.steps.g1 = { processes: [file.row.steps.g2.processes[0]] };
-    for (const [name, bytes] of f.folder) { file.folder.set(name, bytes); file.row.files.other.push(name); }
+    for (const [name, bytes] of f.folder) if (name !== 'SEAL') { file.folder.set(name, bytes); file.row.files.other.push(name); }
     file.row.sha256 = Object.fromEntries([...file.folder].map(([name, bytes]) => [name, hash(bytes)]));
     want = { version: f.row.fuigoVersion, peeledTag: expected.sourceRevision, murageSha: expected.murageSha,
       packageVersion: expected.packageVersion, policySha256: f.row.policySha256 };
@@ -164,5 +172,6 @@ export function trustReleaseFixture(targets) {
   want.assets = Object.fromEntries(Object.entries(expected.targets).map(([target, value]) => [target, { binarySha256: value.binary, tarballSha256: '0'.repeat(64) }]));
   files.sort((a, b) => (a.name < b.name ? -1 : 1)); // the CLI reads the captures folder in name order
   const receipt = { schema: 3, ...want, fuigoVersion: want.version, real_turns: checkRealTurns(files, want) };
+  for (const file of files) sealFixture(file.row, file.folder, expected); // sealed after the receipt, so its build never relies on the SEAL exemption
   return { files, expected, receipt };
 }

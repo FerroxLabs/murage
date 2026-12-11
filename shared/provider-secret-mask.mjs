@@ -2,6 +2,42 @@
 // feedback. Patterns identify credentials for redaction, not API validation.
 // Prefixes follow the vendors' public documentation; the floors below are
 // redaction precision choices, not promised credential validation formats.
+// Contiguous provider shapes adapted from OpenMausBot (Apache-2.0, see NOTICE).
+export const KEY_PREFIXES = Object.freeze([
+  /\bpypi-AgE[A-Za-z0-9_-]{82,}/g, // pypi and testpypi api tokens (macaroons)
+  /\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/g, // sendgrid api keys
+  /\bom[dg]_[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/g, // desktop device and model-only credentials
+  /\bsk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{16,}/g, // anthropic / openai
+  /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}/g, // stripe secret and restricted keys
+  /\bxai-[A-Za-z0-9_-]{20,}/g, // xai (grok)
+  /\bgsk_[A-Za-z0-9]{40,}/g, // groq
+  /\bcsk-[A-Za-z0-9]{32,}/g, // cerebras
+  /\bLLM\|\d{6,}\|[A-Za-z0-9_-]{16,}/g, // meta model api
+  /\bhf_[A-Za-z0-9]{30,}/g, // hugging face
+  /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}/g, // github classic
+  /\bgithub_pat_[A-Za-z0-9_]{20,}/g, // github fine-grained
+  /\bgl(?:pat|dt|rtr?)-[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*/g, // gitlab personal, deploy and runner tokens (routable ones carry .-parts)
+  /\bxox[abposr]-[A-Za-z0-9-]{20,}/g, // slack
+  /\bxapp-\d-[A-Za-z0-9-]{20,}/g, // slack app-level (socket mode) tokens
+  /\bAKIA[0-9A-Z]{16}\b/g, // AWS long-term access key ID
+  /\bAIza[0-9A-Za-z_-]{30,}/g, // google api key
+  /\bnpm_[A-Za-z0-9]{20,}/g, // npm
+  /\bntn_[A-Za-z0-9]{46}(?![A-Za-z0-9_-])/g, // notion integration tokens
+  /\bpplx-[A-Za-z0-9]{48}(?![A-Za-z0-9_-])/g, // perplexity api keys
+  /\bwhsec_[A-Za-z0-9_-]{20,}/g, // webhook secrets, alone or in an automation's address
+  /\bbak_[A-Za-z0-9_-]{20,}/g, // Bot API keys
+]);
+
+// The strict turn scanner accepts folded SendGrid and short/folded PyPI forms
+// and extends these matches through their original scalar tails.
+const FOLDED_PREFIXES = [
+  /\bSG\.[A-Za-z0-9_-]{22}\.[ \t]*(?:\r?\n[ \t]*)?[A-Za-z0-9_-]{43,}/g,
+  /\bpypi-[A-Za-z0-9_-]{16,}(?:\r?\n[ \t]*[A-Za-z0-9_-]+)?/g,
+];
+export const TURN_PROVIDER_PATTERN = new RegExp(
+  [...FOLDED_PREFIXES, ...KEY_PREFIXES].map(rule => rule.source).join("|"), "g",
+);
+
 const FOLD = String.raw`\r?\n[ \t]*`;
 const ALNUM = "[A-Za-z0-9]";
 /** A bounded lookahead counts material across line wraps. The body

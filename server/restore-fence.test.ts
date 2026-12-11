@@ -33,6 +33,7 @@ import { resumeGoalCloseSummaries, resumeProjectCloses, startGoalCloseSummary, s
 import { insertRoomRequest, markRequestDispatched, pruneTerminalRoomRequests } from "./room-requests.ts";
 import { PushStore } from "./mobile-push-store.ts";
 import { sweepRelayRemovals } from "./mobile-push-relay.ts";
+import { handleProjectRoute } from "./project-routes.ts";
 import { initializeOwnerSends, neutralizeRestoredSends, SendStore } from "./send-store.ts";
 import {
   fenceRestoredContinuations, fenceRestoredSql, isRestoreHeld, releaseHeldContinuation, RESTORE_FENCED_STORES, RESTORE_NOT_PENDING_WORK,
@@ -90,6 +91,23 @@ describe("1 a restore during close processing is not completion", () => {
     expect(count(db, "SELECT COUNT(*) AS n FROM room_requests WHERE admission_key LIKE 'close-lesson:%'")).toBe(2);
     expect(lines.size).toBe(1);
     expect(projectSettingsFor(db, "g")?.closedAt).not.toBeNull();
+  });
+  // SR16 (1): the restore note says 'press Close again', but Close was offered only on a project that was not closing, so a held
+  // close had no button and stayed Closing forever. The project GET marks the held close (closeHeld); the client offers Close on it
+  // (GroupView onCloseProject -> projectCloseOffered, src/components/ProjectWorkSettings.test.ts), and the press above finishes it.
+  it("SR16 a held close is marked on the project GET; a running close is not, and a finished one is not", () => {
+    const { db, deps } = projectFixture();
+    const started = startProjectClose(db, deps);
+    markRequestDispatched(db, started.summaryRequestId!, { now: 11 });
+    const read = () => handleProjectRoute(db, { method: "GET", path: "/api/groups/g/project", query: new URLSearchParams(), body: {}, group: { id: "g", threadId: "room", memberIds: ["lead", "worker"] }, now: 60 })!.body as { closing?: boolean; closeHeld?: true; lifecycle?: string };
+    expect(read().closeHeld).toBeUndefined();   // control: a close still running keeps Close hidden
+    restore(db);
+    resumeProjectCloses(db, { ...deps, now: 60 });
+    expect(read()).toMatchObject({ closing: true, closeStep: 1, closeHeld: true });
+    startProjectClose(db, { ...deps, now: 70 });
+    resumeProjectCloses(db, { ...deps, now: 70 });
+    expect(read()).toMatchObject({ lifecycle: "closed" });
+    expect(read().closeHeld).toBeUndefined();
   });
   it("a Close pressed from a conversation that is not the owner's releases nothing", () => {
     const { db, deps } = projectFixture();
@@ -239,11 +257,14 @@ describe("3 one pending item of every kind: zero work starts at boot", () => {
   });
 });
 
-describe("2 a saved relay removal is held, not run, until the owner removes the device again", () => {
+describe("2 a saved relay removal whose binding is still here is held, not run, until the owner removes the device again", () => {
   const B = "3f6c1a52-8d1e-4b7a-9c2e-5a0d7e41b9f3", PT = "murage_pt_DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD";
   it("the sweep invokes nothing for a restored removal; the owner's own removal releases it", async () => {
     const db = new DatabaseSync(":memory:"); dbs.push(db); initializeMobilePush(db);
     const store = new PushStore(db);
+    // SR16 (MAIN-RULING :21285): only a removal whose binding is still here keeps the hold; one whose binding is gone is
+    // finished (sr16-restore-phone-removal-1026.test.ts), so this fixture keeps the binding row the owner can remove again.
+    store.putBinding({ bindingId: B, deviceId: "phone-1", publisherToken: PT, createdAt: 50 });
     store.enqueueRelayRemoval({ bindingId: B, publisherToken: PT }, 100);
     fenceRestoredSql(db, "gen-1");
     expect(count(db, "SELECT COUNT(*) AS n FROM push_relay_removals")).toBe(1); // kept, not dropped
@@ -252,7 +273,7 @@ describe("2 a saved relay removal is held, not run, until the owner removes the 
     expect(await sweepRelayRemovals(store, relay, 500)).toEqual({ removed: 0, retrying: 0, abandoned: 0 });
     expect(relay.remove).not.toHaveBeenCalled();
     expect(count(db, "SELECT COUNT(*) AS n FROM push_relay_removals")).toBe(1);
-    store.enqueueRelayRemoval({ bindingId: B, publisherToken: PT }, 600);   // the owner removed the device after the restore
+    store.removeBinding(B, { now: 600 });   // the owner removed the device after the restore
     expect(await sweepRelayRemovals(store, relay, 700)).toMatchObject({ removed: 1 });
     expect(relay.remove).toHaveBeenCalledTimes(1);
     expect(count(db, "SELECT COUNT(*) AS n FROM push_relay_removals")).toBe(0);

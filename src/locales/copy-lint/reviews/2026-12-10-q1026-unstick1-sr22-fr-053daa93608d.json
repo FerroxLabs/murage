@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "unstick1-1026-copyrev",
+    "account": "claude opus 5.5 subagent, independent read-only copy review of the q1026-fix-unstick1 SR22 Settings > Memory forget card in 8 languages (did not write them, except that the 10 shipped de, hi, ja and zh corrections are its own, which it then re-reviewed)"
+  },
+  "author": "q1026-fix-unstick1-r6",
+  "date": "2026-12-10",
+  "base": "65a0093324",
+  "scope": "SR22 fr card lines in informal address (locale-copy fr informal rule)",
+  "strings": {
+    "fr:memorySettings.forgetHeld.bodyOne": {
+      "text": "Murage n'a pas pu finir d'oublier quelque chose pour {names}. Tant que ce n'est pas fait, ce bot ne peut pas discuter, pour que rien ne puisse le lire ni l'enregistrer à nouveau. Tes autres bots, tes discussions, les Réglages et les sauvegardes fonctionnent comme d'habitude.",
+      "en": "Murage couldn't finish forgetting something for {names}. Until it's done, it can't chat, so nothing can read it or save it again. Your other bots, your chats, Settings and backups work as usual.",
+      "verdict": "pass",
+      "note": "Only Vos/vos changed to Tes/tes; correct tu form, rest identical to the passed text."
+    },
+    "fr:memorySettings.forgetHeld.bodyMany": {
+      "text": "Murage n'a pas pu finir d'oublier quelque chose pour {names}. Tant que ce n'est pas fait, ces bots ne peuvent pas discuter, pour que rien ne puisse le lire ni l'enregistrer à nouveau. Tes autres bots, tes discussions, les Réglages et les sauvegardes fonctionnent comme d'habitude.",
+      "en": "Murage couldn't finish forgetting something for {names}. Until it's done, they can't chat, so nothing can read it or save it again. Your other bots, your chats, Settings and backups work as usual.",
+      "verdict": "pass",
+      "note": "Only Vos/vos changed to Tes/tes; correct tu form, rest identical to the passed text."
+    },
+    "fr:memorySettings.forgetHeld.reasonNotebook": {
+      "text": "Le fichier de notes de {bot} est un lien ou ne peut pas être modifié. Remplace-le par un fichier normal, puis choisis Réessayer.",
+      "en": "{bot}'s notes file is a link or can't be changed. Replace it with a normal file, then choose Try again.",
+      "verdict": "pass",
+      "note": "Remplace-le and choisis are correct tu imperatives; button name Réessayer still matches retry."
+    },
+    "fr:memorySettings.forgetHeld.reasonOther": {
+      "text": "Le fichier de mémoire de Murage est occupé ou ne peut pas être modifié. Ferme les autres apps qui utilisent ce dossier, puis choisis Réessayer.",
+      "en": "Murage's memory file is busy or can't be changed. Close other apps that use this folder, then choose Try again.",
+      "verdict": "pass",
+      "note": "Ferme and choisis are correct tu imperatives; button name Réessayer still matches retry."
+    }
+  },
+  "files": {}
+}

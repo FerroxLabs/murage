@@ -7,37 +7,39 @@
 // own settlement row went through a full job lifecycle (claim, lease, helper, publish) although the capture stage writes nothing for them,
 // and a patch with the same payload rewrote the stored payload. The counts below are measured on the real connection with many recall
 // views built and a standing queue of other work, and logged as one line (W-F6-COST) so the drop is on record.
+import { randomUUID } from "node:crypto";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { closeDatabase, database, transaction } from "../database.ts";
 import { ownerMemoryTicket } from "./authority.ts";
 import { captureMessage } from "./capture.ts";
 import { captureWork } from "./chunks.ts";
-import { refreshMemoryCheckpoint } from "./consolidate.ts";
+import { CHECKPOINT_CHUNK_REASON, refreshMemoryCheckpoint } from "./consolidate.ts";
 import { forgetMemory } from "./forget.ts";
 import { drainRevokeMarker } from "./memory-revocation.ts";
 import { claimMemoryJob, publishMemoryWork } from "./jobs.ts";
 import { MemoryWorkerController } from "./worker-controller.ts";
 import { ioBudget } from "../io-budget.ts";
 import { ensureScope, reconcileMemoryRoster, type MemoryRoster } from "./policy.ts";
-import { prepareRecallContextSync, stopRecallViewMaintenance } from "./recall-view.ts";
 import { setMemoryMode } from "./repository.ts";
 import { recordMemorySettlement } from "./settlement.ts";
 import { storeAnchorMessage } from "./testing/anchor-message.ts";
 import { freshDataDir } from "./testing/recall-fixture.ts";
 import { WritetimeFixture } from "./testing/writetime-fixture.ts";
-import { settleFixtureRecallViews } from "../testing/recall-access-fixture.ts";
+import { setObserveSink } from "../observe.ts";
+import { ioGrantSnapshot } from "../io-meter.ts";
+import { resetWorkerLog } from "./worker-log.ts";
 import type { Message } from "../store.ts";
 
 const VIEWS = 24, QUEUE = 300, STEPS = 20, T = "t-0", TURN = "turn-1";
 const roster: MemoryRoster = { memoryRosterRevision: 1, bots: Array.from({ length: VIEWS }, (_, n) => ({ id: `bot-${n}`, threadId: `t-${n}` })), groups: [] };
 
 beforeEach(() => {
-  freshDataDir("active"); reconcileMemoryRoster(roster); setMemoryMode("active"); stopRecallViewMaintenance();
+  freshDataDir("active"); reconcileMemoryRoster(roster); setMemoryMode("active"); 
   const fixture = new WritetimeFixture(database()).cert(true);
   for (const bot of roster.bots) fixture.ready(bot.threadId, true);
 });
-afterEach(() => { stopRecallViewMaintenance(); closeDatabase(); });
+afterEach(() => { closeDatabase(); });
 
 /** Every statement run on the real connection: how many, how many write transactions, and the row changes of statements that write memory_jobs. */
 function meter(db: DatabaseSync) {
@@ -110,8 +112,9 @@ function standingFixture(db: DatabaseSync) {
   const version = db.prepare("INSERT INTO memory_source_versions VALUES(?,1,?,?,1)");
   const job = db.prepare("INSERT INTO memory_jobs(id,source_id,source_revision,stage,stage_version,status,retry_at,attempts,lease_until,policy_revision,deletion_epoch) VALUES(?,?,1,'capture','1','pending',0,0,0,0,0)");
   transaction(() => { for (let n = 0; n < QUEUE; n++) { source.run(`queued-${n}`, elsewhere, "elsewhere", `q${n}`, `h${n}`); version.run(`queued-${n}`, `h${n}`, JSON.stringify({ text: `queued ${n}` })); job.run(`queued-job-${n}`, `queued-${n}`); } });
-  for (const bot of roster.bots) prepareRecallContextSync(bot.id, bot.threadId, roster);
-  settleFixtureRecallViews();
+  // one ready recall view per bot, as a 1.0.24 file holds them (no 1.0.25 code builds one, del-recallview bd84cb51eb)
+  const view = db.prepare("INSERT OR IGNORE INTO memory_recall_views(view_id,generation,authority_epoch,roster_revision,state,scope_count,digest,room_reader,watermark) VALUES(?,'fixture-g1',0,1,'ready',1,'fixture',0,0)");
+  transaction(() => { for (let n = 0; n < VIEWS; n++) view.run(`fixture-view-${n}`); });
   expect(count(db, "SELECT count(*) AS n FROM memory_recall_views WHERE state='ready'")).toBeGreaterThanOrEqual(VIEWS);
 }
 
@@ -123,7 +126,7 @@ it("W-F6-COST a 20-step turn writes one source, one version and one job per tool
     runTurn(db);
     open = openTurnJobs(db);
     claimed = settleTurn(db);
-    const at = seen.statements; settleFixtureRecallViews(); replay = seen.statements - at;
+    replay = 0;
   } finally { restore(); }
   const after = totals(db);
   const measured = { views: VIEWS, queued: QUEUE, steps: STEPS, statements: seen.statements - replay, viewReplayStatements: replay, commits: seen.commits, rowChanges: after.changes - before.changes,
@@ -722,11 +725,11 @@ it("W-E3-TOMBSTONED a co-owed job whose source has a tombstone while its row sti
   expect(debts(db)).toEqual([]);
 });
 /** `n` finished tool rows of thread T in one transaction (the real capture): one marker, n owed jobs. */
-function bulkRows(db: DatabaseSync, n: number) {
+function bulkRows(db: DatabaseSync, n: number, thread = T) {
   transaction(() => { for (let k = 0; k < n; k++) {
     const id = `bulk-${k}`, text = `step ${k} kept`;
-    storeAnchorMessage(db, T, id, text, "bot");
-    captureMessage(db, T, { at: 1, id, role: "bot", kind: "activity", turnId: TURN, text, tool: { name: "read_file", ok: true } } as never);
+    storeAnchorMessage(db, thread, id, text, "bot");
+    captureMessage(db, thread, { at: 1, id, role: "bot", kind: "activity", turnId: TURN, text, tool: { name: "read_file", ok: true } } as never);
   } });
 }
 it("W-E3-CHUNK a thread owing more than one chunk is rolled oldest first, at most 512 jobs per transaction; its marker carries the rest to the next pass", () => {
@@ -766,6 +769,120 @@ it("W-E3-CHUNK-OWED a capture-owed job whose roll covered one chunk stays owed: 
     internals.recoverCaptureOwedCheckpoints();
     expect(publishedJobs(db)).toBe(600);
     expect([...internals.captureOwedCheckpoints.keys()]).toEqual([]);
+    expect(debts(db)).toEqual([]);
+  } finally { void controller.stop(); vi.restoreAllMocks(); }
+});
+/** q1025-ckptchunk (MAIN-RULING 2026-12-05T00:08:46Z, found by cl-billing6dx): a thread that already published many jobs. Its publications are
+ * keyed (family_id, job_id) with random UUID job ids (capture.ts), so a chunk's inserts land on scattered pages: a fixed 512-job chunk can pass
+ * the one native write grant its roll runs under (io-budget.ts, at most 1 MiB, charged per WAL frame), is refused whole and was retried at
+ * the same size for ever, the refusal swallowed. Both controller entry points that roll under that grant: the capture-owed timer's pass and
+ * the debt driver's walk of the markers. */
+const CHUNK_GRANT_SITES = [
+  { site: "capture-owed (worker-controller.ts recoverCaptureOwedCheckpoints)", pass: (controller: MemoryWorkerController, newest: string) => {
+    const internals = controller as unknown as { captureOwedCheckpoints: Map<string, number>; recoverCaptureOwedCheckpoints(): void };
+    if (!internals.captureOwedCheckpoints.size) internals.captureOwedCheckpoints.set(newest, performance.now() + 600_000);
+    internals.recoverCaptureOwedCheckpoints();
+  } },
+  { site: "debt walk (worker-controller.ts recoverCheckpoints)", pass: (controller: MemoryWorkerController) => {
+    const internals = controller as unknown as { recoverCheckpoints(): void; checkpointCursor: bigint };
+    internals.checkpointCursor = 0n;
+    // each pass is a later admission window, as the real driver waits for one (bgRetryMs): passes back to back would spend the worker's
+    // background byte room, which refuses before any grant (not the grant's refusal this guards)
+    ioBudget.resetAdmissionForFixture();
+    ioBudget.withSource("memory-worker", () => internals.recoverCheckpoints());
+  } },
+];
+it.each(CHUNK_GRANT_SITES)("W-CKPT-CHUNK-GRANT a long thread's owed debt is rolled by the controller in chunks that fit the write grant: every owed job publishes, a refusal is logged ($site)", ({ pass }) => {
+  const db = database();
+  const lines: string[] = [];
+  resetWorkerLog(); setObserveSink(line => lines.push(line));
+  toolRow(db, "seed", "seed kept");
+  expect(refreshMemoryCheckpoint(jobOf(db, "seed")).status).toBe("updated");
+  const family = String(db.prepare("SELECT family_id FROM memory_checkpoint_heads").get()!.family_id);
+  // the thread's history: 20,000 jobs published before (the production shape of a long thread; ids are random UUIDs as capture.ts writes)
+  const old = db.prepare("INSERT INTO memory_checkpoint_publications VALUES(?,?,'old-record',1)");
+  transaction(() => { for (let n = 0; n < 20_000; n++) old.run(family, randomUUID()); });
+  const before = publishedJobs(db);
+  bulkRows(db, 600);
+  const newest = jobOf(db, "bulk-599");
+  const controller = new MemoryWorkerController();
+  vi.spyOn(controller, "completedSource").mockImplementation(() => {});
+  const refusedBefore = ioGrantSnapshot().refusedWrites;
+  try {
+    // MAIN-RULING 2026-12-05T01:38:47Z (2): a refused roll ends its pass (one refused 1 MiB write a pass, as base), never retried at once
+    // under a fresh grant; the smaller chunk is rolled in the next pass. Base: every pass rolled the same 512 jobs, refused, 0 published.
+    // Measured: one 1 MiB grant takes about 16 to 32 of this thread's jobs (512, 256, 128, 64 refused), so the debt drains at that size.
+    const perPass: number[] = [];
+    for (let n = 0; n < 100 && debts(db).length; n++) {
+      const refused = ioGrantSnapshot().refusedWrites;
+      pass(controller, newest);
+      perPass.push(ioGrantSnapshot().refusedWrites - refused);
+    }
+    expect(Math.max(...perPass), "a pass writes at most one refused roll").toBeLessThanOrEqual(1);
+    expect.soft(publishedJobs(db) - before, "every owed job of the thread is published").toBe(600);
+    expect.soft(debts(db)).toEqual([]);
+    expect.soft(String(headNotes(db).text)).toContain("step 599 kept");
+    // a refused roll is rolled back but its bytes were written: the size that fit is kept for the debt's later chunks, not found again each pass
+    expect.soft(ioGrantSnapshot().refusedWrites - refusedBefore, "the grant refuses a few chunk sizes once, not every pass").toBeLessThanOrEqual(12);
+    expect.soft(lines.filter(line => line.includes("cause=MEMORY_CHECKPOINT_CHUNK_REFUSED")), "the grant's refusal of a chunk is logged, not swallowed").not.toEqual([]);
+  } finally { void controller.stop(); vi.restoreAllMocks(); setObserveSink(); }
+});
+it("W-CKPT-CHUNK-THREAD the chunk a long thread's refusals found is its own: another thread's whole roll does not send it back to 512", () => {
+  const db = database();
+  toolRow(db, "seed", "seed kept");
+  expect(refreshMemoryCheckpoint(jobOf(db, "seed")).status).toBe("updated");
+  const family = String(db.prepare("SELECT family_id FROM memory_checkpoint_heads").get()!.family_id);
+  const old = db.prepare("INSERT INTO memory_checkpoint_publications VALUES(?,?,'old-record',1)");
+  transaction(() => { for (let n = 0; n < 20_000; n++) old.run(family, randomUUID()); });
+  const before = publishedJobs(db);
+  bulkRows(db, 600);
+  const newest = jobOf(db, "bulk-599");
+  const controller = new MemoryWorkerController();
+  vi.spyOn(controller, "completedSource").mockImplementation(() => {});
+  try {
+    // the long thread's passes refuse 512, 256, ... once each, until a chunk fits the grant, and it rolls a few chunks of that size
+    for (let n = 0; n < 30 && publishedJobs(db) - before < 48; n++) CHUNK_GRANT_SITES[0]!.pass(controller, newest);
+    // another thread's capture rolled whole by the controller's roll (every post-capture refresh, worker-controller.ts): it finishes that
+    // thread's debt, which must not reset the long thread's chunk
+    bulkRows(db, 5, "t-1");
+    const other = String(db.prepare("SELECT id FROM memory_jobs WHERE source_id=? ORDER BY rowid DESC LIMIT 1").get("message:t-1:bulk-4")!.id);
+    expect(refreshMemoryCheckpoint(other).status).toBe("updated");
+    // sent back to 512, its next 4 passes would refuse 512, 256, 128 and 64 again; the size that fits varies (16 to 32), so one refusal may be
+    // the grant's, not a reset
+    const published = publishedJobs(db), refused = ioGrantSnapshot().refusedWrites;
+    for (let n = 0; n < 4; n++) CHUNK_GRANT_SITES[0]!.pass(controller, newest);
+    expect(ioGrantSnapshot().refusedWrites - refused, "the long thread's next passes roll the chunk that fit, not 512 again").toBeLessThanOrEqual(1);
+    expect(publishedJobs(db), "and publish it").toBeGreaterThan(published);
+    for (let n = 0; n < 100 && debts(db).length; n++) CHUNK_GRANT_SITES[0]!.pass(controller, newest);
+    expect(debts(db)).toEqual([]);
+  } finally { void controller.stop(); vi.restoreAllMocks(); }
+});
+it("W-CKPT-CHUNK-BOUNDED a terminal capture's bounded roll is never chunked by its thread's shrunk chunk: it covers the thread's last owed jobs whole", () => {
+  const db = database();
+  toolRow(db, "seed", "seed kept");
+  expect(refreshMemoryCheckpoint(jobOf(db, "seed")).status).toBe("updated");
+  const family = String(db.prepare("SELECT family_id FROM memory_checkpoint_heads").get()!.family_id);
+  const old = db.prepare("INSERT INTO memory_checkpoint_publications VALUES(?,?,'old-record',1)");
+  transaction(() => { for (let n = 0; n < 20_000; n++) old.run(family, randomUUID()); });
+  const before = publishedJobs(db);
+  bulkRows(db, 600);
+  const newest = jobOf(db, "bulk-599");
+  const controller = new MemoryWorkerController();
+  vi.spyOn(controller, "completedSource").mockImplementation(() => {});
+  try {
+    // the long thread's debt is near its end: the grant shrank ITS chunk (16 to 32, measured) and at most CHECKPOINT_BOUNDED_COVER jobs are owed.
+    // The grant holds the frames v6a's 1 MiB grant held (82 at about 12.3 KiB, b34race-DESIGN rev3 :57): since each OS page is charged
+    // once per grant (rev3 B1 :152-167, about 4120 per frame) 1 MiB holds about 3 times as many and 64 or 128 jobs fit, more than a bounded cover
+    const room = vi.spyOn(ioBudget, "backgroundRoom").mockReturnValue(Math.floor(2 * 1024 * 1024 / 3));
+    for (let n = 0; n < 100 && 600 - (publishedJobs(db) - before) > 64; n++) CHUNK_GRANT_SITES[0]!.pass(controller, newest);
+    room.mockRestore();
+    const owed = 600 - (publishedJobs(db) - before);
+    expect(owed, "the long thread owes more than one shrunk chunk, at most a bounded cover").toBeGreaterThan(32);
+    expect(owed).toBeLessThanOrEqual(64);
+    // the same thread's terminal capture: the bounded roll terminal.ts makes (maxPayloadBytes 2 * 65536) is never a chunk of the debt
+    const bounded = refreshMemoryCheckpoint(newest, { maxPayloadBytes: 2 * 65536 });
+    expect(bounded.reason, "a bounded roll is whole or deferred to the controller, never one shrunk chunk").not.toBe(CHECKPOINT_CHUNK_REASON);
+    for (let n = 0; n < 100 && debts(db).length; n++) CHUNK_GRANT_SITES[0]!.pass(controller, newest);
     expect(debts(db)).toEqual([]);
   } finally { void controller.stop(); vi.restoreAllMocks(); }
 });

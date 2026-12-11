@@ -7,12 +7,11 @@ import { closeDatabase, database } from '../database.ts';
 import { InternalCapabilities } from '../internal-capabilities.ts';
 import { removeTempDirSync } from '../testing/cleanup.ts';
 import { ensureScope, memoryAccess, reconcileMemoryRoster, type MemoryRoster } from './policy.ts';
-import { prepareRecallContext, stopRecallViewMaintenance } from './recall-view.ts';
 import { RecallWorkBudget } from './recall-view-index.ts';
 import { recentMemoryHits, recentMemoryHitsSliced, RECENT_VIEW_SLICE } from './recent.ts';
 
 beforeEach(() => { closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); });
-afterEach(() => { stopRecallViewMaintenance(); closeDatabase(); });
+afterEach(() => { closeDatabase(); });
 async function fixture() {
   const roster: MemoryRoster = { memoryRosterRevision: 1, bots: [{ id: 'reader', threadId: 'direct' }], groups: [] };
   reconcileMemoryRoster(roster);
@@ -20,7 +19,7 @@ async function fixture() {
   const insert = db.prepare("INSERT INTO memory_records VALUES(?,1,?,'constraint','zephyr fixture','owner-statement','active',0,1,NULL,NULL,1)");
   for (let n = 0; n < RECENT_VIEW_SLICE + 1; n++) insert.run(`fixture-${n}`, scope);
   insert.run('foreign', foreign);
-  await prepareRecallContext('reader', 'direct', roster); stopRecallViewMaintenance();
+  
   const registry = new InternalCapabilities(), generation = registry.begin('reader', 'direct');
   const token = registry.mint({ botId: 'reader', threadId: 'direct', generation, depth: 0, kind: 'memory', skillAuthoring: false });
   const access = memoryAccess(registry, registry.resolve(`Bearer ${token}`)!, () => roster);

@@ -41,6 +41,8 @@
   const CANCELLED = "Stopped. Nothing was changed.";
   const EXPIRED = "Choose the backup again before restoring.";
   const CAPTURE_WINDOWS = "This way of recovering is only available on Windows. Restore from a backup file instead.";
+  // SE05: the recovery copy was tried on Windows and failed; the platform sentence above would tell a Windows owner it needs Windows.
+  const CAPTURE_FAILED = "Murage couldn't make the recovery copy, and nothing was changed. Try again; if it fails again, restore from a backup file, or open the diagnostics folder and send the newest log to support.";
   const LIMITS = "The size or time limit for backups can't be used. Check both under Backups, Advanced, then try again.";
   const DEFAULT = "That didn't work, and nothing was changed. Open the diagnostics folder and send the newest log to support.";
   // A plain file error while the backup file was written (W-D1): about the
@@ -110,7 +112,8 @@
     ["Murage could not finish writing your conversations database before going back to the earlier version. Your conversations are kept. Close anything else using Murage's data, then try going back to the earlier version again.", ["WAL_CHECKPOINT_INCOMPLETE"]],
     [CANCELLED, ["RECOVERY_CAPTURE_CANCELLED", "SNAPSHOT_CANCELLED"]],
     [EXPIRED, ["RECOVERY_SELECTION_EXPIRED"]],
-    [CAPTURE_WINDOWS, ["RECOVERY_CAPTURE_UNAVAILABLE", "RECOVERY_CAPTURE_FAILED", "INVALID_RECOVERY_CAPTURE", "INVALID_RECOVERY_CAPTURE_RESULT"]],
+    [CAPTURE_WINDOWS, ["RECOVERY_CAPTURE_UNAVAILABLE"]],
+    [CAPTURE_FAILED, ["RECOVERY_CAPTURE_FAILED", "INVALID_RECOVERY_CAPTURE", "INVALID_RECOVERY_CAPTURE_RESULT"]],
   ];
   const messages = {
   "BACKUP_UPGRADE_STAGED": "Murage is still installing the update. If this takes more than a few minutes, quit Murage, open Activity Monitor, select the process named ShipIt for Murage, and choose Force Quit. Then open Murage again. Your backup is kept.",
@@ -151,6 +154,7 @@
   const captureMessages = {};
   for (const [sentence, codes] of captureGroups) for (const code of codes) captureMessages[code] = sentence;
   const CAPTURE_ACTIONS = new Set(["backup", "backup-encrypted"]);
+  const CAPTURE_FAILED_CODES = new Set(["RECOVERY_CAPTURE_FAILED", "INVALID_RECOVERY_CAPTURE", "INVALID_RECOVERY_CAPTURE_RESULT"]);
   /** Plain, bounded path inside the data folder, or null. */
   const item = path => typeof path === "string" && path.length <= 1024 && !/[\x00-\x1f\x7f]/.test(path) && !/^(?:[\\/~]|[A-Za-z]:)/.test(path) && !path.split(/[\\/]/).some(part => !part || part === "." || part === "..") ? path : null;
   /** The sentence for `code`. `context.action` is the button that failed,
@@ -164,6 +168,8 @@
     const capture = CAPTURE_ACTIONS.has(context.action);
     let text = (capture && captureMessages[code]) || messages[code] || DEFAULT;
     if (code === "RECOVERY_OWNERSHIP_REQUIRED" && context.backupMode) text = OWNER_BACKUP_MODE;
+    // SE05: a recovery copy that ran and failed names its code, so support can tell the three failures apart
+    if (CAPTURE_FAILED_CODES.has(code)) text = `${text} Reference: ${code}.`;
     const named = item(context.path);
     return named ? `${text} The item is ${named} in Murage's data folder.` : text;
   };

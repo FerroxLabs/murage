@@ -5,9 +5,10 @@ const recoveryMessage = state => (state.context?.returnRevoked ? state.context?.
 function render(state) {
   current = state;
   document.documentElement.dataset.skin = state.context?.skin === "light" ? "light" : "dark";
-  byId("page-heading").textContent=(state.context?.backupMode||state.context?.updatePause)?"Backup mode":state.context?.oneTimeStep?"Murage is finishing a one-time step":"Restore or recover Murage";
-  byId("one-time-step").hidden=!state.context?.oneTimeStep;
-  byId("retry-startup").hidden=!!state.context?.oneTimeStep;
+  byId("page-heading").textContent=(state.context?.backupMode||state.context?.updatePause)?"Backup mode":state.context?.oneTimeStep?"Murage is finishing a one-time step":state.context?.startupFailure?"Murage couldn't start":"Restore or recover Murage";
+  // SE08: a startup failure also leads with its one Retry startup (the button below is hidden, as for a one-time step)
+  byId("one-time-step").hidden=!state.context?.oneTimeStep&&!state.context?.startupFailure;
+  byId("retry-startup").hidden=!!state.context?.oneTimeStep||!!state.context?.startupFailure;
   byId("legacy-recovery").hidden=false;
   byId("activation-section").hidden=false;
   byId("encrypted-backup").hidden=!state.encryptedAvailable;
@@ -54,6 +55,8 @@ function render(state) {
     const action = button.dataset.action;
     const unavailable = state.allowedActions && !state.allowedActions.includes(action);
     if (state.context?.updatePause) button.hidden = unavailable;
+    // SE08: Undo a restore puts earlier data back, which a cause that is not the data never needs
+    else if (action === "rollback") button.hidden = state.context?.startupFailure === "not-data";
     if(action==="retry")button.textContent=(state.context?.backupMode||state.context?.updatePause)?"Return to workspace":state.context?.oneTimeStep?"Open Murage again":"Retry startup";
     const separate = ["choose-separate-backup", "restore-separate"].includes(action);
     button.disabled = unavailable || pending || state.busy || (action === "capture-separate" ? !state.captureAvailable : action === "set-aside-foreign" ? !state.setAsideAvailable : separate ? !state.separateAvailable : !state.available && !["retry","diagnostics"].includes(action)) ||
@@ -61,7 +64,8 @@ function render(state) {
       (action === "restore" && (!state.selection || state.selection.separate)) || (action === "restore-separate" && !state.selection?.separate) || (action === "activate" && !state.review);
   }
   if (state.context?.updatePause) byId("page-heading").textContent = "Murage";
-  if (state.context?.oneTimeStep || state.context?.updatePause) {
+  // SE08: a named startup cause that is not the data is not fixed by a restore, so the page offers no restore
+  if (state.context?.oneTimeStep || state.context?.updatePause || state.context?.startupFailure === "not-data") {
     for (const id of ["encrypted-backup","preview","separate-recovery","capture-recovery","activation-review","legacy-recovery","activation-section"]) byId(id).hidden=true;
   }
   if (pending || state.busy) byId("status").textContent = state.context?.updatePause ? state.context.updateMessages?.["update-wait"] : "Working on it. A large backup can take several minutes.";

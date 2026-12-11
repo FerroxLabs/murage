@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { Worker } from "node:worker_threads";
 import { TRUNCATE_CHECKPOINT_SQL } from "./sqlite-checkpoint.ts";
+import { WORKER_OPEN_SQLITE } from "./sqlite-open.ts";
 
 const fileCheckpoints = new Set<Promise<boolean>>();
 const fileCloses = new Set<Promise<void>>();
@@ -26,8 +27,8 @@ export function checkpointFile(file: string, options: { gate?: Int32Array; befor
     try {
       worker = new Worker(`
         const { parentPort, workerData } = require('node:worker_threads');
-        const { DatabaseSync } = require('node:sqlite');
-        const db = new DatabaseSync(workerData.file);
+        ${WORKER_OPEN_SQLITE}
+        const db = openSqlite(workerData.file);
         const { gate, token } = workerData;
         let folded = false;
         db.exec('PRAGMA busy_timeout=0; PRAGMA synchronous=FULL; PRAGMA wal_autocheckpoint=0');

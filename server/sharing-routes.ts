@@ -16,6 +16,7 @@ import { changeSharing } from "./shared-work.ts";
 import { sharingTeams, sharingTeamsRead } from "./shared-wire.ts";
 import { sharedLoadPrompt } from "./shared-bots-roster.ts";
 import { readMemoryFile, writeMemoryFile } from "./workspace.ts";
+import { assertForgetNotStuck } from "./memory/forget-one.ts";
 import { currentSkillScan, installSkill, learnedSkillsForSharing, setSkillEnabled, setSkillEveryTeam, skillsForBotCopy } from "./skills.ts";
 import { BOT_PROFILE_LIMITS } from "../shared/bot-profile.ts";
 
@@ -129,6 +130,8 @@ function putGeneralNotes(bot: BotRecord, body: unknown): SharingReply {
   if (input.text.length > GENERAL_NOTES_MAX_CHARS) return fail(400, `Notes for every team can hold up to ${GENERAL_NOTES_MAX_CHARS} characters.`);
   const current = generalNotes(bot);
   if (current.revision !== input.expectedRevision) return { status: 409, body: { error: "changed", ...current } };
+  // a forget that could not finish holds the notebook (MAIN-RULING n4:21198), as the editor save
+  try { assertForgetNotStuck(bot.id); } catch (error) { return { status: 409, body: { error: (error as Error).message, code: "memory_busy" } }; }
   writeMemoryFile(bot.id, input.text, { kind: "general" });
   return { status: 200, body: generalNotes(bot) };
 }

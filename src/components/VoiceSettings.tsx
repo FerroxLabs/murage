@@ -161,9 +161,11 @@ export function VoiceSettings({
     onPatch({ voiceProvider: next, voice: "" });
   };
 
+  // SU09: an empty field with a saved key is Clear (as on the transcription key): the empty value deletes the saved key.
+  const clearingKey = configured && !key.trim();
   const saveKey = () => {
     const nextKey = key.trim();
-    if (!nextKey) return Promise.resolve();
+    if (!nextKey && !clearingKey) return Promise.resolve();
     setSaving(true);
     setError(null);
     const request = window.muragebox?.setCredential
@@ -295,10 +297,11 @@ export function VoiceSettings({
           />
           <button
             onClick={() => void saveKey()}
-            disabled={saving || !key.trim()}
-            className="flex w-[72px] shrink-0 items-center justify-center gap-1.5 rounded-lg bg-control py-2 text-[13px] text-ink hover:bg-raised-hover disabled:cursor-not-allowed disabled:opacity-50"
+            disabled={saving || (!key.trim() && !clearingKey)}
+            title={clearingKey ? "Remove the saved key" : "Save"}
+            className={cn("flex w-[72px] shrink-0 items-center justify-center gap-1.5 rounded-lg bg-control py-2 text-[13px] hover:bg-raised-hover disabled:cursor-not-allowed disabled:opacity-50", clearingKey ? "text-danger" : "text-ink")}
           >
-            {saving ? <Loader2 size={13} className="animate-spin" /> : <><Check size={13} />Save</>}
+            {saving ? <Loader2 size={13} className="animate-spin" /> : clearingKey ? "Clear" : <><Check size={13} />Save</>}
           </button>
         </div>
         {!configured && opensPurchasePages() && (

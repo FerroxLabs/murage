@@ -1,12 +1,13 @@
 // Static assertions over the release workflows.
 //
-// These exist because merging a version bump to main now auto-starts a signed,
-// notarized build that uploads to a public releases repo. Nothing in the repo
-// executes that path before it runs for real, so the properties that keep it
-// safe are asserted here instead of discovered in production:
+// These exist because a Release run is a signed, notarized build that uploads
+// to a public releases repo. Nothing in the repo executes that path before it
+// runs for real, so the properties that keep it safe are asserted here instead
+// of discovered in production:
 //
-//   - the push trigger is narrow (main + package.json only)
-//   - a push-started run cannot publish; `publish` is a dispatch input only
+//   - no push trigger: a commit landing on public main never starts a build;
+//     releases start only from workflow_dispatch (plus the build-nothing resign)
+//   - `publish` is a dispatch input only
 //   - the release repo is ours, reached with RELEASES_PAT
 //   - the should_release guard fails closed when the pre-push blob is missing
 //   - every expensive job is gated on that guard
@@ -196,23 +197,22 @@ describe("Linux Vitest cage preparation", () => {
 // but read both so this does not silently assert on `undefined`.
 const triggers = (doc) => doc.on ?? doc[true];
 
-describe("release.yml push trigger", () => {
+describe("release.yml triggers", () => {
   const release = load("release.yml");
 
-  it("starts only on main, and only when package.json changed", () => {
-    const push = triggers(release).push;
-    expect(push.branches).toEqual(["main"]);
-    expect(push.paths).toEqual(["package.json"]);
+  it("never starts from a push: a commit merged to public main cannot start a signed build", () => {
+    // Releases are dispatched by hand (workflow_dispatch); the schedule only runs the
+    // build-nothing ring resign. Any other event key (push, pull_request, release, ...)
+    // would let a public-history commit start the signed workflow.
+    const on = triggers(release);
+    expect(Object.keys(on).sort()).toEqual(["schedule", "workflow_dispatch"]);
+    expect(on.push).toBeUndefined();
   });
 
-  it("keeps publish a manual input, so a merge can only ever draft", () => {
+  it("keeps publish a manual input that defaults to a draft", () => {
     const on = triggers(release);
     expect(Object.keys(on.workflow_dispatch.inputs)).toContain("publish");
     expect(on.workflow_dispatch.inputs.publish.default).toBe(false);
-    // If `publish` were readable on a push it would be the empty string, and
-    // every `inputs.publish` check downstream would have to be falsy-safe.
-    // It is not settable from `push` at all: assert nothing added it there.
-    expect(on.push.inputs).toBeUndefined();
   });
 
   it("pins the exact pushed commit rather than a moving branch tip", () => {
@@ -254,9 +254,13 @@ describe("release.yml should_release guard", () => {
     for (const job of ["mac", "mac-x64", "windows", "linux", "ci-gate", "stage"]) {
       expect(release.jobs[job].if, job).toBe("needs.prepare.outputs.should_release == 'true'");
     }
-    // assemble publishes: it keeps the should_release guard and, since the
-    // artifact-only rehearsal (a724ab3ba0), also refuses an artifact_only run.
-    expect(release.jobs.assemble.if).toBe("needs.prepare.outputs.should_release == 'true' && needs.prepare.outputs.artifact_only == 'false'");
+    // Rings B7: assemble (the only RELEASES_PAT job) also runs a ring_op; prepare forces should_release=false then,
+    // so nothing is built (scripts/release-guard-rings.node-test.mjs B6(f)) and every release step is ring_op-gated.
+    expect(release.jobs.assemble.if).toBe("(needs.prepare.outputs.should_release == 'true' && needs.prepare.outputs.artifact_only == 'false') || needs.prepare.outputs.ring_op != ''");
+    for (const step of release.jobs.assemble.steps.filter(step => step.env?.GH_TOKEN || step.env?.RELEASE_ID)) {
+      const ring = /ring|internal ring/i.test(step.name);
+      expect(String(step.if), step.name).toMatch(ring ? /ring_op (?:!= ''|== '' }}$)/ : /^(?:needs\.prepare\.outputs\.ring_op == ''|\$\{\{ inputs\.publish && needs\.prepare\.outputs\.ring_op == '' }})$/);
+    }
     expect(JSON.stringify(release.jobs.prepare)).not.toContain("RELEASES_PAT");
   });
 });
@@ -292,7 +296,7 @@ describe("release mutation boundaries", () => {
   const release = load("release.yml");
   const assemble = release.jobs.assemble;
   it("serializes assembly and publication by version", () => {
-    expect(assemble.concurrency.group).toBe("release-assemble-v${{ needs.prepare.outputs.version }}");
+    expect(assemble.concurrency.group).toBe("${{ needs.prepare.outputs.ring_op == 'resign' && format('release-rings-resign-{0}', github.run_id) || needs.prepare.outputs.ring_op != '' && 'release-rings' || format('release-assemble-v{0}', needs.prepare.outputs.version) }}");
     expect(assemble.concurrency["cancel-in-progress"]).toBe(false);
   });
   it("checks out the pinned guard and carries the exact draft ID through publication", () => {
@@ -804,10 +808,9 @@ describe("tests CI's shards leave out still run (nightly.yml)", () => {
   it("runs nightly and on demand, and its one result fails when the slow job fails", () => {
     expect(triggers(nightly).schedule?.length).toBeGreaterThan(0);
     expect(triggers(nightly)).toHaveProperty("workflow_dispatch");
-    // MAIN RULING INT-CONFLICT-DEFAULT c24d4d9fef 619386c4b7: both slow tests and portal journeys block nightly.
-    expect(nightly.jobs.nightly.needs).toEqual(["slow", "nightly-scale", "cloud-portal", "real-engine-package", "real-engine"]);
-    expect(nightly.jobs.nightly.steps[0].env.CLOUD_PORTAL).toBe("${{ needs.cloud-portal.result }}");
-    expect(nightly.jobs.nightly.steps[0].run).toContain('test "$CLOUD_PORTAL" = success');
+    // MAIN RULING INT-CONFLICT-DEFAULT c24d4d9fef 619386c4b7: slow tests block nightly. The portal journeys left nightly by MAIN-RULING q1025-nightlyfix :13903 (dead code).
+    // lock-stress blocks nightly by MAIN-RULING q1025-dbgate (b) (ff09fe82ba).
+    expect(nightly.jobs.nightly.needs).toEqual(["slow", "nightly-scale", "lock-stress", "real-engine-package", "real-engine"]);
     expect(nightly.jobs.nightly.if).toBe("${{ always() }}");
     expect(nightly.jobs.nightly.steps[0].run).toContain('test "$SLOW" = success');
   });
@@ -879,10 +882,12 @@ describe("tests CI's shards leave out still run (nightly.yml)", () => {
       ...Object.fromEntries(Object.keys(step.env).map(name => [name, "success"])),
       REAL_ENGINE_PACKAGE: "success",
       REAL_ENGINE: "success",
+      REAL_ENGINE_RUNNER: "on",
     };
     const status = (overrides = {}) => spawnSync("bash", ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", step.run], {
       env: { ...env, ...overrides },
     }).status;
+    expect(step.env.REAL_ENGINE_RUNNER).toBe("${{ vars.MURAGE_REAL_ENGINE_RUNNER }}");
     expect(status()).toBe(0);
     for (const [name, job] of [["REAL_ENGINE_PACKAGE", "real-engine-package"], ["REAL_ENGINE", "real-engine"]]) {
       for (const result of ["skipped", "failure", "cancelled", ""]) {
@@ -891,6 +896,24 @@ describe("tests CI's shards leave out still run (nightly.yml)", () => {
       expect(aggregate.needs).toContain(job);
       expect(step.env[name]).toBe(`\${{ needs.${job}.result }}`);
     }
+  });
+
+  it("with the real-engine runner off by config, the skipped engine legs report NOT-RUN and the other jobs alone decide nightly", () => {
+    // MAIN-RULING 2026-12-02T16:51:10Z: both real-engine jobs are skipped whenever vars.MURAGE_REAL_ENGINE_RUNNER is not 'on', which made every public
+    // nightly red by construction (run 46798174076). Skipped by config is NOT-RUN, printed; release-ci-gate.mjs still requires its own real-engine verdict.
+    const step = nightly.jobs.nightly.steps[0];
+    const run = (overrides = {}) => spawnSync("bash", ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", step.run], {
+      env: { ...process.env, SLOW: "success", SCALE: "success", LOCK_STRESS: "success", REAL_ENGINE_PACKAGE: "skipped", REAL_ENGINE: "skipped", ...overrides },
+      encoding: "utf8",
+    });
+    for (const runner of ["", "off"]) {
+      const off = run({ REAL_ENGINE_RUNNER: runner });
+      expect({ runner, status: off.status, stdout: off.stdout }).toEqual({ runner, status: 0, stdout: expect.stringContaining("real-engine: NOT-RUN by config") });
+      // skipped is the only result the off runner can produce; anything else, and every other red job, still fails nightly
+      for (const name of ["REAL_ENGINE_PACKAGE", "REAL_ENGINE"]) for (const result of ["success", "failure", "cancelled", ""]) expect(run({ REAL_ENGINE_RUNNER: runner, [name]: result }).status, `${runner} ${name}=${result}`).toBe(1);
+      for (const name of ["SLOW", "SCALE"]) expect(run({ REAL_ENGINE_RUNNER: runner, [name]: "failure" }).status, `${runner} ${name}`).toBe(1);
+    }
+    expect(run({ REAL_ENGINE_RUNNER: "on" }).status).toBe(1);
   });
 
   it("the release gate reads this workflow", () => {
@@ -1094,15 +1117,14 @@ describe("previously unwired packages block their CI tier", () => {
     expect(ci.jobs.required.steps[0].run).toContain('test "$PUSH_RELAY" = success');
   });
 
-  it("builds the portal and runs both specs with the isolated fake control plane", () => {
+  it("keeps the dead cloud-portal journeys off nightly, so they neither run nor decide the nightly result", () => {
+    // MAIN-RULING q1025-nightlyfix :13903: cloud-portal/ is dead code (no DNS, the buy path is the murage.ai site checkout); its
+    // journeys are parked under fix/portal-buy-r1 until portal-buy passes reviews. Nothing in nightly may build, run or require it.
     const nightly = load("nightly.yml");
-    const job = nightly.jobs["cloud-portal"];
-    expect(job.env.JOURNEY_CP).toBe("fake");
-    expect(job.defaults.run["working-directory"]).toBe("cloud-portal");
-    expect(job["continue-on-error"]).toBeUndefined();
-    const commands = job.steps.filter(step => step.run).map(step => step.run);
-    expect(commands).toEqual(["npm ci", "npx playwright install --with-deps chromium", "npm run build", "npm run test:e2e"]);
-    expect(nightly.jobs.nightly.needs).toContain("cloud-portal");
+    const portalJobs = Object.entries(nightly.jobs).filter(([, job]) => JSON.stringify(job).includes("cloud-portal")).map(([id]) => id);
+    expect(portalJobs).toEqual([]);
+    expect(nightly.jobs.nightly.needs).toEqual(["slow", "nightly-scale", "lock-stress", "real-engine-package", "real-engine"]);
+    expect(nightly.jobs.nightly.steps[0].run).not.toContain("CLOUD_PORTAL");
   });
 });
 

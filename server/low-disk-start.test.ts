@@ -4,6 +4,7 @@
 // missing writes nothing and stops before it listens. B2: a disk that fills during the open path's index build stops the start with the data untouched.
 // Runs only where /strict is a real mount; elsewhere it is skipped because there is no small filesystem to fill.
 // HEADLESS ONLY: throwaway HOME under /strict and a probed port.
+import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -12,7 +13,8 @@ import { launchOf, pollServerIdentity } from "../electron/server-boot-probe.mjs"
 import { waitForExit } from "./testing/cleanup.ts";
 import { freePortBlock } from "./testing/ports.ts";
 import { seedRemainingBootRecoveries } from "./testing/boot-fixture-recoveries.ts";
-import { GH18_OPERATIONS_SCHEMA } from "./memory/schema.ts";
+import { GH18_OPERATIONS_SCHEMA, MEMORY_SCHEMA_V3 } from "./memory/schema.ts";
+import { DEFAULT_MEMORY_LEARNING_V1 } from "./memory/learning-policy.ts";
 import { MiB, OWNER_COPY, STRICT, type Run, desktopHeaders, fillTo, freeBytes, healthOk, onStrictMount, snapshot, startServer, waitExited } from "./testing/strict-fs.ts";
 
 describe.skipIf(!onStrictMount)("boot tolerance: the start on a real small filesystem", () => {
@@ -20,7 +22,7 @@ describe.skipIf(!onStrictMount)("boot tolerance: the start on a real small files
   /** Every server of an earlier leg stopped and its directory (ballast included) gone, so each leg starts with the filesystem's whole space. */
   const clear = async () => {
     for (const run of runs) if (run.exited() === undefined) await waitForExit(run.child, { signal: "SIGTERM" });
-    for (const leg of ["a3", "a3-static", "a4", "a5", "a5b", "b2"]) rmSync(join(STRICT, leg), { recursive: true, force: true });
+    for (const leg of ["a3", "a3-static", "a4", "a5", "a5e", "a5b", "b2", "w5-migration", "w5-marker", "w5-lock"]) rmSync(join(STRICT, leg), { recursive: true, force: true });
   };
   afterAll(clear);
   const begin = (home: string, port: number, env: Record<string, string> = {}) => { const run = startServer(home, port, env); runs.push(run); return run; };
@@ -152,7 +154,10 @@ describe.skipIf(!onStrictMount)("boot tolerance: the start on a real small files
     const before = snapshot(data);
     const run = begin(home, port);
     expect(await waitExited(run), run.out().slice(-4000)).toBe(true);
-    expect(run.exited()).not.toBe(0);
+    // W5 (LOWDISK-DESIGN rev3a DESIGN 2b, T10): a read-only start that cannot serve ends with the low-disk code and line, so its restarter retries
+    // and the desktop can name the full disk; base ended with code 1.
+    expect({ exit: run.exited(), line: run.out().includes("[startup] the disk is almost full and Murage could not open") }, run.out().slice(-4000))
+      .toEqual({ exit: 74, line: true });
     expect(run.out()).toContain("TurnIndexNotReadyError");
     expect(run.out()).toContain("[startup] read-only start: required index missing");
     await expect(fetch(`http://127.0.0.1:${port}/api/health`)).rejects.toThrow();
@@ -169,6 +174,106 @@ describe.skipIf(!onStrictMount)("boot tolerance: the start on a real small files
     const ok = new DatabaseSync(join(data, "messages.db"), { readOnly: true });
     expect(ok.prepare("SELECT 1 FROM sqlite_schema WHERE name='messages_turn'").get()).toBeDefined();
     expect(ok.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" }); ok.close();
+  });
+
+  // ASTRA n4:16308: the 74 must not depend on its stderr line. The same real start as A5, but the parent closes the child's stderr pipe at once, so
+  // the low-disk exit's synchronous stderr write throws EPIPE. BASE RED (e1d8f6cccf): the throw escapes before process.exit(74).
+  it("A5e a read-only start that cannot serve ends 74 when its stderr write fails", { timeout: 300_000 }, async () => {
+    const port = await freePortBlock([0, 1], 19_971, 200);
+    const { home, data, ballast } = await fixture("a5e", port);
+    const db = new DatabaseSync(join(data, "messages.db")); db.exec("DROP INDEX messages_turn; PRAGMA wal_checkpoint(TRUNCATE)"); db.close();
+    fillTo(ballast, 100 * MiB);
+    const run = begin(home, port);
+    run.child.stderr!.destroy();
+    expect(await waitExited(run), run.out().slice(-4000)).toBe(true);
+    expect({ exit: run.exited() }, run.out().slice(-4000)).toEqual({ exit: 74 });
+    rmSync(ballast, { force: true });
+  });
+
+  // W5 (LOWDISK-DESIGN rev3a DESIGN 2b, T10), the other two read-only starts that cannot serve (A5 above is the required index): a memory migration
+  // pending (the refusal is itself a low-disk DiskFloorRefusal, so it must still get the 2b line, not 2a) and a restore marker pending. Each ends 74 with
+  // the 2b line; base ended with code 1.
+  /** W5 migration fixture: a data dir whose memory store is pre-v4 (the A6 seed, read-only-start.test.ts) and whose required turn index is present, so
+   * a read-only start passes the index gate and reaches the migration gate (database.ts: a read-only start never begins a migration). */
+  async function migrationPending(leg: string) {
+    await clear();
+    const home = join(STRICT, leg, "home"); const data = join(home, ".murage"); mkdirSync(data, { recursive: true });
+    writeFileSync(join(data, "config.json"), JSON.stringify({ instances: {} }));
+    const seed = new DatabaseSync(join(data, "messages.db"));
+    seed.exec("PRAGMA journal_mode=WAL; CREATE TABLE messages(thread_id TEXT NOT NULL,id TEXT NOT NULL,at INTEGER NOT NULL,role TEXT NOT NULL,kind TEXT NOT NULL,text TEXT,json TEXT NOT NULL,PRIMARY KEY(thread_id,id))");
+    seed.exec("CREATE INDEX messages_turn ON messages(thread_id, json_extract(json,'$.turnId')) WHERE json_valid(json)");
+    seed.exec(MEMORY_SCHEMA_V3);
+    seed.exec("INSERT INTO memory_meta VALUES(1,3,'fixture-installation',4,5,6,'active')");
+    seed.prepare("INSERT INTO memory_learning_config VALUES(1,3,?)").run(JSON.stringify(DEFAULT_MEMORY_LEARNING_V1));
+    seed.exec("PRAGMA wal_checkpoint(TRUNCATE)"); seed.close();
+    return { home, data, ballast: join(STRICT, leg, "ballast") };
+  }
+  const rows: Array<[string, number, (port: number) => Promise<{ home: string; data: string; ballast: string }>]> = [
+    ["w5-migration", 20_031, () => migrationPending("w5-migration")],
+    ["w5-marker", 20_051, async (port) => {
+      const f = await fixture("w5-marker", port);
+      const db = new DatabaseSync(join(f.data, "messages.db")); db.exec("CREATE TABLE restore_pending(id INTEGER PRIMARY KEY); PRAGMA wal_checkpoint(TRUNCATE)"); db.close();
+      return f;
+    }],
+  ];
+  for (const [leg, basePort, pending] of rows) {
+    it(`W5 a read-only start with ${leg === "w5-migration" ? "a memory migration" : "a restore marker"} pending ends 74`, { timeout: 300_000 }, async () => {
+      const port = await freePortBlock([0, 1], basePort, 200);
+      const { home, ballast } = await pending(port);
+      fillTo(ballast, 100 * MiB);
+      const run = begin(home, port);
+      expect(await waitExited(run), run.out().slice(-4000)).toBe(true);
+      expect({ exit: run.exited(), line: run.out().includes("[startup] the disk is almost full and Murage could not open"),
+        wrongLine: run.out().includes("[startup] the disk filled while Murage was starting") }, run.out().slice(-4000))
+        .toEqual({ exit: 74, line: true, wrongLine: false });
+    });
+  }
+
+  // W5 lock row (Astra pass 2 High 2, DESIGN 2b): a read-only start whose first read meets another writer's lock (a plain node holder keeps
+  // messages.db in exclusive mode, as R0f) cannot serve either; it ends 74 with the 2b line, not exit 1 with the lock words.
+  it("W5 a read-only start that meets another writer's lock ends 74", { timeout: 300_000 }, async () => {
+    const port = await freePortBlock([0, 1], 20_071, 200);
+    const { home, data, ballast } = await fixture("w5-lock", port);
+    const file = join(data, "messages.db");
+    rmSync(`${file}-shm`, { force: true });
+    const holder = spawn(process.execPath, ["-e", `const { DatabaseSync } = require("node:sqlite"); const db = new DatabaseSync(${JSON.stringify(file)});
+      db.exec("PRAGMA locking_mode=EXCLUSIVE"); db.exec("BEGIN IMMEDIATE"); db.exec("ROLLBACK"); console.log("held");
+      process.stdin.on("data", () => { db.close(); process.exit(0); });`], { stdio: ["pipe", "pipe", "inherit"] });
+    await new Promise<void>((resolve, reject) => { holder.stdout!.on("data", c => { if (String(c).includes("held")) resolve(); }); holder.on("exit", c => reject(new Error(`holder exited ${c}`))); });
+    fillTo(ballast, 100 * MiB);
+    const run = begin(home, port, { MURAGE_TEST_BOOT_LOCK_WAIT_MS: "3000" });
+    let ended = false;
+    try { ended = await waitExited(run); } finally { holder.stdin!.write("go\n"); await waitForExit(holder); }
+    const out = run.out();
+    expect(ended, out.slice(-4000)).toBe(true);
+    expect({ exit: run.exited(), line: out.includes("[startup] the disk is almost full and Murage could not open"), readOnly: out.includes("[startup] read-only start"),
+      lock: /SQLITE_BUSY|database is locked|another Murage still holds|another program is using it/.test(out) }, out.slice(-4000)).toEqual({ exit: 74, line: true, readOnly: true, lock: true });
+  });
+
+  // NEXT.md 7 / FABLE M2: a read-only start shut down before it listens can meet a timer that asks for the database after the shutdown close. That
+  // refusal (DatabaseShutdownError) is database.ts absorbLateRefusal's, not a start that could not open: the observer must not end it with 74 (and
+  // the desktop must not read DISK_FULL from it). A real child: the real start check on a real full /strict (read-only), the real observer, the real
+  // shutdown close, then a late refusal. BASE RED: the observer ends the process with 74 before the absorber sees the refusal.
+  it("a late shutdown refusal in a read-only start is absorbed, never 74", { timeout: 120_000 }, async () => {
+    const dir = join(STRICT, "late-refusal"), data = join(dir, ".murage"), ballast = join(STRICT, "late-refusal.ballast");
+    rmSync(dir, { recursive: true, force: true }); mkdirSync(data, { recursive: true });
+    fillTo(ballast, 100 * MiB);
+    const url = (file: string) => JSON.stringify(new URL(file, import.meta.url).href);
+    const child = spawn(process.execPath, ["--input-type=module", "-e", `
+      const { startMode } = await import(${url("./read-only-start.ts")});
+      const { bootBusyExit } = await import(${url("./boot-writer-wait.ts")});
+      const { closeDatabaseForShutdown } = await import(${url("./database.ts")});
+      const { DatabaseShutdownError } = await import(${url("./shutdown-seal.ts")});
+      console.log("mode=" + startMode(${JSON.stringify(data)}));
+      bootBusyExit();
+      closeDatabaseForShutdown();
+      setTimeout(() => { throw new DatabaseShutdownError(); }, 10);
+      setTimeout(() => { console.log("absorbed"); process.exit(0); }, 500);`], { env: { PATH: process.env.PATH, HOME: dir, MURAGE_DATA_DIR: data }, stdio: ["ignore", "pipe", "pipe"] });
+    let out = ""; child.stdout!.on("data", c => { out += c; }); child.stderr!.on("data", c => { out += c; });
+    const code = await new Promise<number | null>(resolve => child.on("exit", resolve));
+    rmSync(ballast, { force: true }); rmSync(dir, { recursive: true, force: true });
+    expect({ readOnly: out.includes("mode=read-only"), exit: code, absorbed: out.includes("absorbed"), refusedLine: out.includes("a timer asked for the database after it closed") }, out.slice(-3000))
+      .toEqual({ readOnly: true, exit: 0, absorbed: true, refusedLine: true });
   });
 
   it("A5b a read-only start with another pre-listen index missing runs no upgrade heartbeat", { timeout: 300_000 }, async () => {

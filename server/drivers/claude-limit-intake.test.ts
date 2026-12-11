@@ -13,6 +13,9 @@ import { bindFixtureAdapter } from "../testing/mcp-admission-fixture.ts";
 import { useOutsideStoreFixture } from "../testing/outside-store-fixture.ts";
 import { ClaudeDriver, resetClaudeMcpReadinessForTests } from "./claude.ts";
 import { resetClaudeVersionGate } from "./claude-guards.ts";
+import { setWarmS2rSource } from "./warm-s2r-flag.ts";
+// S04: mounted reuse is the warm.s2r flag (MAIN flips it); these suites exercise the reuse path, so it is ON here.
+setWarmS2rSource(() => ({ warmS2r: true }));
 
 vi.mock("node:child_process", async original => (await import("../testing/exec-check-spy.ts")).withExecCheckSpy(await original()));
 vi.mock("./claude-s2-qualification.ts", async original => {

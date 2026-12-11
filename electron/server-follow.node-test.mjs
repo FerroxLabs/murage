@@ -72,7 +72,7 @@ function packagedMain({ held }) {
     RECONNECTING_LINE: "Reconnecting…",
     desktopShutdownStarted: false, quitRequested: false,
     serverRestarting: false, serverReady: true, serverStartConflictOnly: false,
-    memoryUpgradeBlocked: null, serverStartSlow: false,
+    memoryUpgradeBlocked: null, serverStartSlow: false, serverStartLowDisk: false,
     pendingSwap: null, replacingMainWindow: false, lastWindowReplaceAt: 0,
     pendingRevealWindows: new Set(), maximizeOnShow: new Set(),
     backgroundLifecycle: null,

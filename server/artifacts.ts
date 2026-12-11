@@ -3,6 +3,7 @@ import { executionStore } from "./execution-audience.ts";
 import { partitionFileRefusal } from "./partition-files.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { writeFileSync } from "./counted-fs.ts";
+import { secureDeleteOn } from "./secure-delete.ts";
 import { closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, unlinkSync, type Stats } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { homedir } from "node:os";
@@ -344,6 +345,22 @@ export function retainedSourceRoots(db: DatabaseSync, botId: string, sourceRoot?
   return rows.map(row => String(row.source_root));
 }
 
+/** SU08: the owner removes one saved file. Its stored copy goes first, unless another saved file has the same content (copies are
+ * stored once by content), so a failed removal leaves the row and says so instead of leaving an unlisted copy on disk. */
+export function deleteArtifact(db: DatabaseSync, storageRoot: string, id: string, access: ArtifactAccess): void {
+  accessScopes(access); const row = db.prepare("SELECT * FROM artifacts WHERE id=?").get(id) as unknown as Row | undefined;
+  if (!row || !matching(row, access)) fail(404, "This saved file is unavailable.");
+  const shared = db.prepare("SELECT 1 FROM artifacts WHERE sha256=? AND extension=? AND id<>? LIMIT 1").get(row.sha256, row.extension, id);
+  if (!shared) {
+    // the storage folder must be a plain folder (as for reads), so a symlinked folder never sends the unlink somewhere else
+    const blob = join(resolve(storageRoot), blobName(row));
+    try { directory(storageRoot); if (!lstatSync(blob).isSymbolicLink()) unlinkSync(blob); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") fail(409, "The saved copy could not be removed. Check that Murage can write to its data folder, then try again."); }
+  }
+  const restoreDelete = secureDeleteOn(db);
+  try { db.prepare("DELETE FROM artifacts WHERE id=?").run(id); } finally { restoreDelete(); }
+}
+
 export function readArtifact(db: DatabaseSync, storageRoot: string, id: string, access: ArtifactAccess) {
   accessScopes(access); const row = db.prepare("SELECT * FROM artifacts WHERE id=?").get(id) as unknown as Row | undefined;
   const scope = row && matching(row, access); if (!row || !scope) fail(404, "This saved file is unavailable.");
@@ -374,6 +391,7 @@ export function artifactsRequest(db: DatabaseSync, storageRoot: string, request:
     }
     const metadata = /^\/api\/artifacts\/([a-f0-9-]{36})$/.exec(request.path);
     if (metadata && request.method === "GET") return { status: 200, body: { artifact: describeArtifact(db, storageRoot, metadata[1], access) } };
+    if (metadata && request.method === "DELETE") { deleteArtifact(db, storageRoot, metadata[1], access); return { status: 200, body: { deleted: true } }; }
     const match = /^\/api\/artifacts\/([a-f0-9-]{36})\/(preview|download)$/.exec(request.path);
     if (match && request.method === "GET") {
       if (match[2] === "preview") return { status: 200, body: previewArtifact(db, storageRoot, match[1], access), headers: { "content-type": "application/json; charset=utf-8", "content-security-policy": "default-src 'none'; sandbox", "x-content-type-options": "nosniff", "cache-control": "no-store" } };

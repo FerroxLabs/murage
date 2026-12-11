@@ -7,13 +7,12 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { removeTempDirSync } from '../testing/cleanup.ts';
 import { DATA_DIR } from '../config.ts';
 import { closeDatabase, database } from '../database.ts';
-import { stopRecallViewMaintenance } from './recall-view.ts';
 import { LineageAllowance } from './lineage-allowance.ts';
 import { RECEIPT_LINE_SESSION } from './schema.ts';
 import { proofModule, receipts, setupProofFixture } from './session-proof-fixture.ts';
 
 beforeEach(()=>{closeDatabase();removeTempDirSync(DATA_DIR);mkdirSync(DATA_DIR,{recursive:true});});
-afterEach(()=>{vi.restoreAllMocks();stopRecallViewMaintenance();closeDatabase();});
+afterEach(()=>{vi.restoreAllMocks();closeDatabase();});
 
 /** What a failed build leaves: the table without its session index. */
 function failedBuild() {

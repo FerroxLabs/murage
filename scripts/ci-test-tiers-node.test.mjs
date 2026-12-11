@@ -272,3 +272,21 @@ it('runs positive file-store skill approvals on Linux and Mac and keeps the Wind
   for (const file of positive) expect(windows).not.toContain(file);
   expect(windows).toContain('server/skill-switch-storage.test.ts');
 });
+
+// SC11: a Windows shard passed while room, delegation and folder-trust gate rows marked `all` skipped their whole body there
+// through `const posixOnly = describe.skipIf(process.platform === "win32")`. check (ci.yml "Every Vitest file is classified")
+// refuses a row that claims an OS its file skips, whether the guard is written inline or through such an alias.
+it.each([
+  ['an alias', 'const posixOnly = describe.skipIf(process.platform === "win32");\n\nposixOnly("rooms", () => {});\n'],
+  ['an inline guard', 'describe.skipIf(process.platform === "win32")("rooms", () => {});\n'],
+])('a gate row marked all is refused when its file skips Windows through %s', (_label, source) => fixture((root, write) => {
+  write('shared/example.test.ts', source);
+  expect(check(root).problems).toEqual(['gate file shared/example.test.ts claims windows but its whole body skips there (runs on linux+mac): make it run there or list only linux+mac']);
+  write('ci/gate-tests.txt', 'shared/example.test.ts\tlinux+mac\tfixture\n');
+  expect(check(root).problems).toEqual([]);
+}));
+
+it.each(['server/room-delegation-wait-api.test.ts', 'server/room-turn-engine-api.test.ts', 'server/folder-trust-api.test.ts'])('%s runs on the Windows gate (SC11)', file => {
+  expect(select({ tier: 'gate', os: 'windows' }).files).toContain(file);
+  expect(check().problems.filter(problem => problem.includes(file))).toEqual([]);
+});

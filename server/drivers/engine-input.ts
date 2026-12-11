@@ -94,6 +94,10 @@ export interface EngineFence {
   /** Told right before the adapter is called (index.ts sendProjectUsageTurn): from here the engine may act before its first write, so the
    * turn's submission boundary marks the attempt started. A throw before this point, in Murage's own prompt build, sent nothing (1.0.10 C1). */
   readonly invoked?: () => void;
+  /** Asked inside every fenced write of the turn (engineWriter's validator), with no await before the bytes leave. A driver that fences its
+   * launch, awaits its setup and then writes through fencedSubmit with no second beforeSubmit (antigravity.ts no-relay) is asked here. A
+   * throw refuses the write like any send-fence refusal (EngineInputRevoked, nothing written). */
+  readonly atWrite?: () => void;
 }
 
 /** The error a refused fence throws (the adapter writes nothing). */
@@ -164,7 +168,7 @@ export class FencedRefusal implements FencedRefusalRecord {
   readonly closeOwner: Promise<RefusalCloser>;
   readonly late: Promise<void>;
   #ownerResolve: (o: RefusalCloser) => void; #teardown = deferred<CloseResult>(); #lateD = deferred<void>(); #writeDone = deferred<void>();
-  #closing: Promise<CloseResult> | null = null; #awaited = false; #writing = false;
+  #closing: Promise<CloseResult> | null = null; #awaited = false; #writing: Promise<void> | null = null;
   constructor(ctx: RefusalCtx, site: string, kind: RefusalKind) {
     this.engine = ctx.engine; this.threadId = ctx.threadId; this.requestId = ctx.requestId ?? null; this.method = ctx.method ?? null;
     this.generation = ctx.generation ?? null; this.dispatchGeneration = dispatchGenerationOf(ctx.binding); this.kind = kind; this.site = site;
@@ -204,10 +208,12 @@ export class FencedRefusal implements FencedRefusalRecord {
   /** The ONLY caller of the note/roomNote/owner row. The latch is set after the sink returns (commit), never before. */
   async write(sink: RefusalSink): Promise<void> {
     if (this.written) return;
-    if (this.#writing) { await this.#writeDone.promise; return; }
-    this.#writing = true;
-    try { await sink(this); this.written = true; this.#writeDone.resolve(); }
-    finally { this.#writing = false; }
+    // SR09 SIDE: a joined write that failed for good is retried with this caller's sink; a joiner never waits on writeDone forever
+    if (this.#writing) { await this.#writing.catch(() => {}); return this.write(sink); }
+    const writing = (async () => { await sink(this); })();
+    this.#writing = writing;
+    try { await writing; this.written = true; this.#writeDone.resolve(); }
+    finally { if (this.#writing === writing) this.#writing = null; }
   }
 }
 
@@ -416,6 +422,7 @@ function engineWriter(fence: EngineFence, prompt: BuiltPrompt, prior?: SendTurnI
       catch (error) { ownerFailure = true; throw error; }
       if (result && typeof (result as { then?: unknown }).then === "function") throw new Error("ASYNC_RELEASE_TRANSACTION");
       if (binding) assertConsumingBinding(binding);
+      fence.atWrite?.();
       checkEngineInput(fence, prompt, bytes);
     };
     const emit = () => {

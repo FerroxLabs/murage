@@ -18,7 +18,7 @@ import { forgetExclusionAddon } from "../engine-exclusion.ts";
 import { BACKGROUND_BUCKET_BYTES_PER_MINUTE, BG_MINUTE_BYTES, IoBudget } from "../io-budget.ts";
 import { ownerFirst } from "../owner-first.ts";
 import { ioGrantSnapshot, resetIoMeterForTest, withBgGrant } from "../io-meter.ts";
-import { acceptHelperTicket, configureHelperAdmission, type AdmissionPurpose } from "./helper-admission.ts";
+import { acceptHelperTicket, configureHelperAdmission, helperAdmissionRetryMs, type AdmissionPurpose } from "./helper-admission.ts";
 import { bgFrames, copyCeiling, indexDebtCap, indexDebtPage, indexDebtTestHooks, INDEX_BG_TICKET_BYTES, INDEX_FRAME_BYTES, INDEX_LOG_MAX_FRAMES } from "./index-debt-ceiling.ts";
 import { IndexDamagedError } from "./index-quarantine.ts";
 import { MEMW_C_BYTES, MEMW_TICK_TRUNCATE_BYTES, openIndexWal, quarantineCounts, walTestHooks, type IndexWalWriter } from "./index-wal.ts";
@@ -340,6 +340,10 @@ it("W5-LIVE: at 64 KiB pages the live bound is F_B(p) frames, a pinned live log 
   // base (8 MiB = 2,048 frames): the pinned writes run on until the ledger's minute is spent, far past F_B(64K) = 190
   expect(maxFrames, "the live debt never passed what one background ticket copies").toBeLessThanOrEqual(bgFrames(65536));
   clock += 61_000; // the next ledger minute
+  // A refused helper ask holds the next one back for 1 ms of wall time (helper-admission.ts acceptHelperTicket retryAt), as the minute
+  // steps in the loop above wait out with their 3 ms pause. Without it a seal that ran in the same millisecond as the last refusal
+  // never asked again (BgDeferred at the -walok write, unsealed:grant): 6 runs in 14 of the whole file.
+  while (helperAdmissionRetryMs() > 0) await new Promise(r => setTimeout(r, 1));
   const sealed = await wal.sealAndTruncate();
   expect(sealed.truncated, "after the pin, one background ticket copied the log").toBe(true);
   expect(asks.filter(a => a.purpose === "index-debt"), "no index-debt grant for a live log").toEqual([]);

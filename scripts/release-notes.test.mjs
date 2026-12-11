@@ -52,6 +52,69 @@ describe("curated release notes for the update card", () => {
     expect(() => stageReleaseNotes("1.0.4", { root: tree("A safety fix"), required: true })).toThrow(/safety/);
   });
 
+  // MAIN-RULING 2026-12-08 :18665 (4): No limits is never a headline.
+  it.each([
+    ["a bold lead", "- **No limits for every bot.** Bots run without cards."],
+    ["a heading", "## No limits\n- Bots run without cards."],
+    ["the summary under the title", "# Murage 1.0.9\nMurage 1.0.9 is led by No limits.\n\n- **Calm.** Quiet."],
+    ["the summary after a blank line", "# Murage 1.0.9\n\nMurage 1.0.9 is led by No limits.\n\n- **Calm.** Quiet."],
+  ])("never makes No limits a headline: %s", (_, text) => {
+    expect(releaseNotesProblems(text)).toEqual(['"No limits" in a bold lead or heading: say what the bot does instead']);
+  });
+
+  it("lets No limits stand inside a sentence", () => {
+    expect(releaseNotesProblems("- **Payments stay yours.** At No limits, your own payments run straight away.")).toEqual([]);
+    expect(checkReleaseNotes("1.0.25")).toBe(curatedNotesPath("1.0.25"));
+  });
+
+  const notes125 = () => readFileSync(new URL("../release-notes/1.0.25.md", import.meta.url), "utf8");
+
+  const en = () => JSON.parse(readFileSync(new URL("../src/locales/en.json", import.meta.url), "utf8"));
+  // Every line of the 1.0.25 notes that talks about the star ask, joined: one claim per test, so each fails by itself.
+  const starText = () => notes125().split("\n").filter((line) => /\bstar\b/i.test(line)).join("\n");
+
+  // The same claims as the Settings row (starPrompt.setting.note): Today only, never while the team works, the count once a day.
+  it.each([
+    ["it shows only on the Today page", /It shows only on the Today page,/],
+    ["it never opens over the chats", /never opens over your chats/],
+    ["never while the team works", /never while your team is working/],
+    ["the count once a day", /once a day using GitHub's public API/],
+  ])("the 1.0.25 star note says %s", (_, claim) => {
+    expect(starText()).toMatch(claim);
+  });
+
+  it("the Settings row makes the same claims the star note repeats", () => {
+    expect(en()["starPrompt.setting.note"]).toMatch(/Today page, never while your team is working.*once a day using GitHub's public API/);
+  });
+
+  it("the 1.0.25 star note names the Settings switch by its title", () => {
+    expect(starText()).toContain(`switch off ${en()["starPrompt.setting.title"]}`);
+  });
+
+  const bullet = (lead) => notes125().split("\n").find((line) => line.startsWith(`- **${lead}**`)) ?? "";
+
+  // MAIN-RULING 2026-12-08 :18819 (2): build #5's idle fix is memory learning's paced retry (idledrain) and stamp read
+  // (stampidx), not the owner-deletion backoff build #4 dropped. No number and no "before": the busy loop never shipped.
+  it("the 1.0.25 notes frame the idle fix as memory learning that waits for a quiet moment", () => {
+    expect(bullet("Quiet in the background.")).toMatch(/^- \*\*Quiet in the background\.\*\* When Murage is idle, memory learning waits for a quiet moment instead of checking again and again/);
+  });
+
+  it("the 1.0.25 Quiet bullet claims no number and no comparison", () => {
+    expect(bullet("Quiet in the background.")).not.toMatch(/\d|%|\bless\b|\bfewer\b|\bfaster\b|\bthan\b|\bbefore\b|\bno longer\b/i);
+  });
+
+  // MAIN-RULING 2026-12-08 :18819 (2): a finished index reset completes as closing work and the reader opens when it is done.
+  it("the 1.0.25 notes say a stuck memory index recovers by itself", () => {
+    expect(bullet("Memory recovers by itself.")).toMatch(/^- \*\*Memory recovers by itself\.\*\* If your memory index got stuck while it was being rebuilt, Murage now finishes the rebuild on its own and recall works again\./);
+  });
+
+  // MAIN-RULING 2026-12-08 :19005: the Forget bullet body is Sean's locked text, word for word, under the same head.
+  it("the 1.0.25 Forget bullet is the locked text word for word", () => {
+    expect(bullet("Forget means gone.")).toBe(
+      "- **Forget means gone.** Forget removes this memory. Your bots stop using it at once and it leaves their notebooks. Your chats are not changed: delete a chat to remove its messages.",
+    );
+  });
+
   it("runs before every package build", () => {
     const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
     expect(pkg.scripts["package:prepare"]).toMatch(/ && node scripts\/release-notes\.mjs stage$/);

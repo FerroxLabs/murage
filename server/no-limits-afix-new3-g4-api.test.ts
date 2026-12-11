@@ -18,6 +18,9 @@ it.each([
     emit({type:'request.opened',requestType:'permission',tool:'Bash',summary:command,
       toolCall:{name:'Bash',input:{command,cwd:turn.cwd}},executionCwd:turn.cwd,
       requestId:turnId+'-secure-removal',threadId:turn.threadId,turnId});return;`;
+  // The fake answers the way every real driver does (claude.ts onResolve): an accepted answer emits request.resolved, which releases
+  // the card's waiting-on-you hold (index.ts request.resolved -> approvalAttention.settleRequest). Without it the bot read
+  // waiting-on-you until the turn ended, about 90 ms after the answer, and the wait right after Allow returned needs-user.
   const fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
     await import(${JSON.stringify(new URL('./testing/idle-load-preload.mjs', import.meta.url).href)});
     const fs=await import('node:fs'),path=await import('node:path');
@@ -30,7 +33,7 @@ it.each([
       if(!source.includes(${JSON.stringify(anchor)}))throw Error('fake driver anchor changed');
       source=source.replaceAll(${JSON.stringify(anchor)},${JSON.stringify(replacement)});
       source=source.replace('respondToRequest: async () => "unavailable" as const,',
-        'respondToRequest: async (threadId,requestId,response)=>{const entry=active.get(threadId);if(!entry)return {state:"failed"} as const;setTimeout(()=>{emit({type:"item.completed",itemType:"assistant_text",origin:"engine",text:"fixture "+response.behavior,threadId,turnId:entry.turnId});active.delete(threadId);emit({type:"turn.completed",ok:true,threadId,turnId:entry.turnId});},10);return {state:"accepted"} as const;},');
+        'respondToRequest: async (threadId,requestId,response)=>{const entry=active.get(threadId);if(!entry)return {state:"failed"} as const;emit({type:"request.resolved",requestId,behavior:response.behavior,source:"user",threadId,turnId:entry.turnId});setTimeout(()=>{emit({type:"item.completed",itemType:"assistant_text",origin:"engine",text:"fixture "+response.behavior,threadId,turnId:entry.turnId});active.delete(threadId);emit({type:"turn.completed",ok:true,threadId,turnId:entry.turnId});},10);return {state:"accepted"} as const;},');
       return {format:'module-typescript',shortCircuit:true,source};
     }});
     const {BUILT_IN_DRIVERS}=await import(${JSON.stringify(new URL('./drivers/builtIn.ts', import.meta.url).href)});

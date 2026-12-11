@@ -25,7 +25,7 @@ export function bindLinuxDesktopActions(desktop) {
 }
 
 /**
- * electron-builder 26.15.3 shares a LinuxTargetHelper across artifact targets.
+ * electron-builder 26.18.0 (as 26.15.3) shares a LinuxTargetHelper across artifact targets.
  * Its AppImage and deb targets compute their desktop entries after beforePack.
  * Bind the serialized output so each action follows that target's own Exec:
  * AppRun can be relocated along with the main entry by AppImage integration.

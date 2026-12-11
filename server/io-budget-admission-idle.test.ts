@@ -5,7 +5,7 @@
 import { Worker } from "node:worker_threads";
 import { expect, it } from "vitest";
 import { checkpointLedger } from "./admission-shared.ts";
-import { IoBudget } from "./io-budget.ts";
+import { IO_BUDGET_IDLE_BYTES_PER_MINUTE, IoBudget } from "./io-budget.ts";
 
 const reading = { cpuMicros: 0, fsWriteBlocks: 0, meterBytes: 0 };
 const fresh = (lines: string[] = []) => {
@@ -46,24 +46,20 @@ it("a poisoned ledger reads as idle even while the owner is active", () => {
   expect(budget.admissionIdle()).toBe(true);
 });
 
-// CHANGED-EXPECTATION (MAIN-RULING 2026-11-25T05:54:59Z idle DO LESS, 11:49:12Z rewrite; was: on an idle minute the owed capture alone is
-// admitted, and not while the ledger is poisoned): (a) on the idle minute nothing is admitted, the owed capture included; (b) on the next
-// ACTIVE minute the same owed capture is admitted exactly once, and the poisoned ledger still refuses it (the strict rule).
-it("on an idle minute nothing is admitted, the owed capture lands on the next active minute exactly once, and not while the ledger is poisoned", () => {
+// CHANGED-EXPECTATION (q1025-cut2, MAIN-RULING SWARM 2026-12-07T06:58:37Z; was: on an idle minute nothing is admitted, the owed capture
+// included): the idle clause is deleted. On an idle minute every background source is admitted under the idle byte allowance; over it, and
+// while the ledger is poisoned (the strict rule), it is refused.
+it("on an idle minute every background source is admitted under the idle byte allowance, never over it, and not while the ledger is poisoned", () => {
   // A fixed clock early in a minute keeps the closing guard out of this row.
-  let at = 600 * 60_000 + 1000, idle = true;
+  const at = 600 * 60_000 + 1000;
   const budget = new IoBudget({ read: () => ({ ...reading, at }) as never, log: () => {} });
-  budget.setIsIdle(() => idle);
-  const capture = () => budget.withSource("memory-capture", () => budget.admit("BG", 8192, 4096));
-  expect(budget.withSource("memory-worker", () => budget.admit("BG", 8192, 4096)), "unrelated background work stays refused").toBeNull();
-  expect(capture(), "idle DO LESS: the owed capture is refused on the idle minute").toBeNull();
-  expect(budget.admissionState(), "the idle minute reserved and charged nothing").toMatchObject({ bg: 0, debt: 0, reserved: 0 });
-  // the next minute, made active by the owner
-  at += 60_000; idle = false;
-  const ticket = capture();
-  expect(ticket, "the owed capture drains on the next active minute").not.toBeNull();
-  budget.settle(ticket!, 4096, { salt: "fixture", frame: 1 }, 4096);
-  expect(budget.admissionState(), "the capture landed exactly once").toMatchObject({ bg: 4096, debt: 4096, reserved: 0 });
+  budget.setIsIdle(() => true);
+  const worker = (bytes: number) => budget.withSource("memory-worker", () => budget.admit("BG", bytes, 0));
+  const ticket = worker(8192);
+  expect(ticket, "background work is admitted on an idle minute").not.toBeNull();
+  budget.settle(ticket!, 4096, { salt: "fixture", frame: 1 }, 0);
+  expect(budget.admissionState(), "the ticket landed exactly once").toMatchObject({ bg: 4096, reserved: 0 });
+  expect(worker(IO_BUDGET_IDLE_BYTES_PER_MINUTE), "a write over the idle allowance is refused on an idle minute").toBeNull();
   checkpointLedger(budget.checkpointAdmissionBuffer()).poison();
-  expect(capture(), "a poisoned ledger applies the strict idle rule to the capture too").toBeNull();
+  expect(worker(8192), "a poisoned ledger applies the strict idle rule").toBeNull();
 });

@@ -10,7 +10,7 @@ import * as bundleExports from "./procedure-bundles.ts";
 import { emulateElectronWindowsRmSync } from "./testing/electron-windows-rmsync.ts";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-import { applyStagedSkillWrite, installSkill, migrateSkillDiscoveryToTasks, rollbackSkillRevision, setSkillEnabled, skillRevisionHistory, stageSkillWrite, syncSkillLinks, skillEvolutionDescriptor } from "./skills.ts";
+import { applyStagedSkillWrite, installSkill, migrateSkillDiscoveryToTasks, rollbackSkillRevision, setSkillEnabled, skillRevisionHistory, snapshotInstalledSkill, stageSkillWrite, syncSkillLinks, skillEvolutionDescriptor } from "./skills.ts";
 import { loadBundledSkills, loadUserSkills, mergeSkills, renderSkillInstructions, selectBundledSkills, shippedSkillCheck, type BundledSkill } from "./skill-library.ts";
 import { installedPlaybookInstructions } from "./installed-playbooks.ts";
 import { taskWorkspacePath, workspaceDir } from "./workspace.ts";
@@ -198,6 +198,25 @@ it("copies complete imported support bytes and native links follow this task rat
   expect(preparePinnedProcedures(id,"first",pin,true).importedPrompt).toBe(first.importedPrompt);
   expect(createProcedurePin(id,"next",[],[],undefined,undefined,{ownerTurn:true,shipped:()=>true})).not.toEqual(pin);
   expect(preparePinnedProcedures(id,"next",createProcedurePin(id,"next",[],[],undefined,undefined,{ownerTurn:true,shipped:()=>true}),false).importedPrompt).toBe("");
+});
+// 1.0.26 q1026-exportsecrets (FABLE :15655, MAIN :15658 (2)): the export leaves key and sign-in named files out, but
+// the per-turn pin is not an export: every support file a skill runs from is pinned and projected to the desk.
+it("the per-turn pin keeps support files whose names read like sign-in files, which only the package export leaves out",()=>{
+  const id=bot();expect(installSkill(id,"fixture",[{path:"SKILL.md",content:md("Run scripts/auth.py first")}])).not.toHaveProperty("error");
+  const source=join(workspaceDir(id),"skills","checked-method");
+  const support:Record<string,string>={"scripts/auth.py":"print('open the sign-in page')\n",".gitignore":"out/\n","references/cookies.md":"How the site keeps a session\n","auth/guide.md":"Sign-in steps\n"};
+  for(const [path,content] of Object.entries(support)){mkdirSync(join(source,path,".."),{recursive:true});writeFileSync(join(source,path),content);}
+  setSkillEnabled(id,"checked-method",true);
+  const pin=createProcedurePin(id,"pinned",[],[],undefined,undefined,{ownerTurn:true,shipped:()=>true});
+  const pinned=readProcedureBundle(id,"pinned",pin).files.map(file=>file.path).filter(path=>path.startsWith("skills/checked-method/")).sort();
+  expect(pinned).toEqual(["SKILL.md",...Object.keys(support)].map(path=>`skills/checked-method/${path}`).sort());
+  preparePinnedProcedures(id,"pinned",pin,true);
+  const desk=join(taskWorkspacePath(DATA_DIR,id,"pinned"),".murage-procedures",pin.bundleId,"skills","checked-method");
+  expect(Object.keys(support).map(path=>readFileSync(join(desk,path),"utf8"))).toEqual(Object.values(support));
+  // the export snapshot of the same skill (POST /api/packages/export, index.ts snapshotInstalledSkill) leaves them out and lists them
+  const exported=snapshotInstalledSkill(id,"checked-method");
+  expect([...exported.payloads.keys()]).toEqual(["skills/checked-method/SKILL.md"]);
+  expect([...exported.leftOut].sort()).toEqual([".gitignore","auth","references/cookies.md","scripts/auth.py"].map(path=>`skills/checked-method/${path}`));
 });
 it("rollback through the actual staged publisher changes future tasks and rejects stale owner state",()=>{
   const id=bot(),old=learned(id,"Use original verification"),pin=createProcedurePin(id,"first",[],[],undefined,undefined,{ownerTurn:true,shipped:()=>true});

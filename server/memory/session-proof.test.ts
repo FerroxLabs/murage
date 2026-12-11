@@ -6,15 +6,14 @@ import { DATA_DIR } from '../config.ts';
 import { closeDatabase, database } from '../database.ts';
 import * as policy from './policy.ts';
 import * as lineage from './replay-lineage.ts';
-import { stopRecallViewMaintenance } from './recall-view.ts';
 import { LineageAllowance } from './lineage-allowance.ts';
 import { stampFreshSession, WritetimeFixture } from './testing/writetime-fixture.ts';
-import { DatabaseSync } from '../sqlite-open.ts';
+import { DatabaseSync } from '../testing/sqlite-metered.ts';
 import { collectSessionChecksSlice, deleteSessionChecks, ensureSessionProofSchema } from './session-proof-schema.ts';
 
 import { proofModule, setupProofFixture, receipts } from './session-proof-fixture.ts';
 beforeEach(()=>{closeDatabase();removeTempDirSync(DATA_DIR);mkdirSync(DATA_DIR,{recursive:true});});
-afterEach(async()=>{const p=await proofModule();p.setSessionProofCommitFaultForTest?.(undefined);vi.restoreAllMocks();stopRecallViewMaintenance();closeDatabase();});
+afterEach(async()=>{const p=await proofModule();p.setSessionProofCommitFaultForTest?.(undefined);vi.restoreAllMocks();closeDatabase();});
 
 it('an unchanged retained proof avoids another durable write but new receipts and withdrawal are still checked',async()=>{
  const f=setupProofFixture('direct'),p=await proofModule();await receipts(f,1);

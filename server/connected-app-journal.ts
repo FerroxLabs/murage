@@ -13,9 +13,10 @@ import { assertFileWriteAdmission, isReadOnly } from "./read-only-start.ts";
 //
 // It lives in its own small file beside messages.db so the transcript
 // database and its backup shape are untouched.
+import { DEFAULT_BUSY_MS } from "./db-busy.ts";
 import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { DatabaseSync } from "./sqlite-open.ts";
+import { type DatabaseSync, openSqlite } from "./sqlite-open.ts";
 import type { ConnectedAppRequirement } from "../shared/connected-app-calls.ts";
 import { InstallationSnapshotError } from "./installation-snapshot-error.ts";
 
@@ -88,7 +89,7 @@ export class SqliteOperationJournal implements OperationJournal {
     mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
     closeSync(openSync(this.file, "a", 0o600));
     try { chmodSync(this.file, 0o600); } catch { /* platform without modes */ }
-    const db = new DatabaseSync(this.file);
+    const db = openSqlite(this.file);
     try {
       db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=1000;");
       db.exec(`CREATE TABLE IF NOT EXISTS connected_app_ops (
@@ -179,9 +180,9 @@ export class SqliteReceiptStore {
       closeSync(openSync(this.file, "a", 0o600));
       try { chmodSync(this.file, 0o600); } catch { /* platform without modes */ }
     }
-    const db = new DatabaseSync(this.file, { readOnly });
+    const db = openSqlite(this.file, { readOnly });
     try {
-      db.exec("PRAGMA busy_timeout=1000;");
+      db.exec(`PRAGMA busy_timeout=${DEFAULT_BUSY_MS};`);
       if (!readOnly) {
         db.exec(`CREATE TABLE IF NOT EXISTS connected_app_receipts (
           id INTEGER PRIMARY KEY AUTOINCREMENT, thread_id TEXT NOT NULL, bot_id TEXT NOT NULL, generation TEXT NOT NULL, classes TEXT NOT NULL, at INTEGER NOT NULL)`);
@@ -237,7 +238,7 @@ export function readJournalFile(file: string): JournalRecord[] {
   if (!existsSync(file)) return [];
   const stat = lstatSync(file);
   if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) throw new Error("UNSAFE_CONNECTED_APP_LEDGER");
-  const db = new DatabaseSync(file, { readOnly: true, timeout: 1000 });
+  const db = openSqlite(file, { readOnly: true, timeout: 1000 });
   try {
     if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='connected_app_ops'").get()) return [];
     const rows = db.prepare("SELECT * FROM connected_app_ops ORDER BY started_at").all() as unknown as Row[];

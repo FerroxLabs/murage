@@ -15,7 +15,7 @@ import { DATA_DIR } from "./config.ts";
 import { closeDatabase, database } from "./database.ts";
 import { classifyDataDirEntry, DATA_DIR_ENTRIES } from "./data-dir-inventory.ts";
 import { DataRoots } from "./data-roots.ts";
-import { SEARCH_FILES } from "./message-search-index.ts";
+import { SEARCH_FILES } from "./search-removal.ts";
 import { DATA_DIR_DATABASES_AFTER_102, DATA_DIR_NAMES_AFTER_102, DATA_DIR_OWNER_NOTES_AFTER_102, DATA_DIR_RECORDS_AFTER_102, downgradeInstallationMemorySchema, removeDataDirNamesAfter102 } from "./installation-memory-downgrade.ts";
 import { readOwnerPrefs } from "./owner-prefs.ts";
 import { UPGRADE_COPY_NOTE } from "./memory/upgrade-copies.ts";
@@ -135,6 +135,7 @@ describe("1.0.3 data-folder names after memory-downgrade --to 10", () => {
     writeFileSync(join(DATA_DIR, "boot-progress.json"), JSON.stringify({ v: 1, state: "starting", pid: 1, step: "database.memory", seq: 1, startedAt: 0, updatedAt: 0 }), { mode: 0o600 });
     // the saved ChatGPT plan refusals (1.0.22 model-signin.ts via index.ts; runtime state, 1.0.2 never reads it)
     writeFileSync(join(DATA_DIR, "chatgpt-refused-models.json"), JSON.stringify({ revision: "r1", models: [] }), { mode: 0o600 });
+    writeFileSync(join(DATA_DIR, "day-watch.json"), JSON.stringify({ preexisting: false }), { mode: 0o600 });
     // the automation ancestry ledger (1.0.21 automation-ancestry.ts, owner-only; 1.0.2 never reads it)
     writeFileSync(join(DATA_DIR, "automation-ancestry.json"), JSON.stringify({ v: 1, threads: {}, requests: {} }), { mode: 0o600 });
     // the S5 root record (1.0.18 data-roots.ts; 1.0.2 never reads it)

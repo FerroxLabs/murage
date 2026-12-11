@@ -164,6 +164,8 @@ export function endProjectRows(
   writeSettings(db, input.groupId, {
     work_roots: "[]", work_profile: "ask", run_state: "running", run_state_reason: null, ended_at: input.now,
   }, input.now);
+  // SR16: an ended project can never be resumed, so End is the owner's action that lets go of the finished-card results a restore kept
+  releaseHeldCardDeliveries(db, input.groupId);
   insertProjectActivity(db, { groupId: input.groupId, kind: "settings", actor: "owner", at: input.now, detail: { project: false } });
   return { ok: true, bulletin: currentProjectBrief(db, input.groupId)?.rules ?? "" };
 }

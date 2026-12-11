@@ -26,7 +26,6 @@ import { bindConsumingTurn, emitConsumingTurnResponse, registerConsumingDescript
 import { ownerMemoryTicket } from "./authority.ts";
 import { memoryAccess, reconcileMemoryRoster, type MemoryRoster } from "./policy.ts";
 import { commitMemoryImport, IMPORT_CHUNK_DIFF, previewMemoryImport, syncTrackedMemoryImports } from "./import.ts";
-import { maintainRecallViewSlice, prepareRecallContextSync } from "./recall-view.ts";
 import { buildMemoryBundle } from "./bundle.ts";
 import { MemoryDispatchReceipt } from "./dispatch.ts";
 import { searchMemory } from "./search.ts";
@@ -83,9 +82,7 @@ function routineWrites(text: string) {
 function access(bot = "a", thread = "thread-a") {
   const registry = new InternalCapabilities(), generation = registry.begin(bot, thread);
   const token = registry.mint({ botId: bot, threadId: thread, generation, depth: 0, kind: "memory", skillAuthoring: false });
-  prepareRecallContextSync(bot, thread, roster);
   const a = memoryAccess(registry, registry.resolve(`Bearer ${token}`)!, () => roster);
-  while (!maintainRecallViewSlice(a.view)) { /* the recall view is built before the turn */ }
   return a;
 }
 const chunkOf = (index: number) => database().prepare("SELECT id,version,state FROM memory_records WHERE id LIKE ? ORDER BY version").all(`%:chunk:${index}`) as Array<{ id: string; version: number; state: string }>;
@@ -120,7 +117,10 @@ async function runningTurn(frame: number | null, session = "session-a") {
   const reply = () => { const write = vi.fn(() => "written"); emitConsumingTurnResponse(binding, registerConsumingDescriptor("native:openai:tool-append", "native"), { bytes: 8, refs: [], write }); return write; };
   /** The engine calls memory_search mid-turn: the hits join the turn on its lookup companion receipt. */
   const lookup = async (index: number) => {
-    const found = await searchMemory(`what are my ${SUBJECTS[index]} notes`, a, helper(index), { allowance: LineageAllowance.tool() });
+    // q1024-memrecall-fable (MAIN DESIGN RULING 2026-11-28T11:20Z, BM25 primary: a word hit is never removed because another record has a
+    // meaning score): "what are my <subject> notes" now also answers the other chunks, which share the word "notes" and which this helper
+    // gives no score. The lookup these rows are about is of ONE chunk, so it asks for the chunk's own subject; every assertion is unchanged.
+    const found = await searchMemory(SUBJECTS[index], a, helper(index), { allowance: LineageAllowance.tool() });
     expect(found.hits.map(hit => hit.id)).toContain(active(index).id);
     dispatch.noteLookup(found.hits.map(hit => ({ id: hit.id, version: hit.version, evidence: hit.evidence.map(handle => ({ sourceId: String(handle.sourceId), revision: Number(handle.revision) })) })), a);
     return { id: `${bundle.bundleId}:lookup`, ref: receiptLineageRef(db, `${bundle.bundleId}:lookup`)! };

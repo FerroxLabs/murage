@@ -81,6 +81,7 @@ it("classifies the restore alert marker without changing its existing backup beh
 
 /** A scan hit that is not the Murage data folder: file -> joined name -> why. */
 const NOT_THE_DATA_FOLDER: Record<string, Record<string, string>> = {
+  "server/memory/open-set-aside.ts": { "<<name>>": "the rescue copy READS each existing top-level name (readdirSync) to copy it into the sibling <data>-rescue-<ts> folder; it writes no new name inside the data folder except memory-rescue.json (classified)" },
   "server/settle-copy.ts": { "<<name>>": "deletes only the fixed SEARCH_FILES family (search.db, search.db-wal, search.db-shm), all explicitly excluded; T-INVENTORY and per-family M16 tests cover each name" },
   "server/memory/upgrade-copies.ts": { "<<name>>": "only the fixed UPGRADE_COPY_NAMES (messages.pre-memory-v2/v3/v4.db, all classified) and their -wal/-shm/-journal (q1022-disk)" },
   "server/data-roots.ts": { "<<name>>": "RootName is workspaces or providers, both classified top-level roots" },
@@ -280,7 +281,9 @@ describe("the health metadata root (1.0.9 Sentinel)", () => {
   it("the unknown-name rule and every refused row are unchanged", () => {
     expect(classifyDataDirEntryForBackup("some-new-folder")).toMatchObject({ backup: "excluded", skip: "unrecognised", why: expect.stringMatching(/^Not recognised by Murage/) });
     const refused = Object.entries(DATA_DIR_ENTRIES).filter(([, entry]) => entry.backup === "refused").map(([name, entry]) => [name, entry.code]);
-    expect(refused).toEqual([["vm-home", "VM_WORKSPACE_BACKUP_UNSUPPORTED"], ["vm-homes", "VM_WORKSPACE_BACKUP_UNSUPPORTED"], [".package-import-transaction", "BACKUP_UNCLASSIFIED_COMPONENT"]]);
+    // CHANGED EXPECTATION (1.0.24 q1024-s-data): vm-home and vm-homes are left out and listed, no longer refused
+    expect(refused).toEqual([[".package-import-transaction", "BACKUP_UNCLASSIFIED_COMPONENT"]]);
+    for (const name of ["vm-home", "vm-homes"]) expect(DATA_DIR_ENTRIES[name], name).toMatchObject({ backup: "excluded" });
   });
 });
 

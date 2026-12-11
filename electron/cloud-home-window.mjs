@@ -19,6 +19,7 @@ import {
 } from "./cloud-home-protocol.mjs";
 import { cloudHomeNavigationAction, createMainNavigationGuard } from "./main-ipc-trust.mjs";
 import { cloudHomeSenderId } from "./main-trust.mjs";
+import { COPY as CLIENT_COPY } from "./cloud-home-client.mjs";
 
 export const CLOUD_FLAG_ENV = "MURAGE_DESKTOP_CLOUD";
 
@@ -77,7 +78,7 @@ export function cloudOfflinePage(homeId) {
   return "data:text/html;charset=utf-8," + encodeURIComponent(`<!doctype html><meta charset="utf-8"><meta name="color-scheme" content="dark light"><title>Murage Cloud</title>
 <body style="margin:0;display:grid;place-items:center;height:100vh;background:#070707;color:#f5f5f5;font:14px -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif">
 <main style="max-width:420px;padding:32px;text-align:center"><h2 style="margin:0 0 10px;font-size:18px">Can't reach your Cloud right now</h2>
-<p style="margin:0 0 20px;color:#a1a1aa;line-height:1.5">Murage keeps trying by itself.</p>
+<p style="margin:0 0 20px;color:#a1a1aa;line-height:1.5">Murage keeps trying by itself. ${CLIENT_COPY.myCloudPointer}</p>
 <a href="${entry}" style="display:inline-block;border-radius:9px;background:#fff;color:#111;padding:9px 14px;text-decoration:none;font-weight:600">Try again</a></main></body>`);
 }
 
@@ -153,12 +154,17 @@ export function cloudPermissionCheckAllowed({ contents, ownedContents, homeId, p
  * E6 (PARITYFIX): a file the Cloud window downloads must come from this home's own file routes (murage-home://<home>/api/...,
  * or a blob: the page made on this home's origin), and from this home's own Cloud window. Every URL in the redirect chain
  * is checked. Anything else is cancelled before a byte is written.
+ * Electron 45 never follows a redirect a download gets from this session's protocol handler: will-download sees only the
+ * first URL and no answer (an empty MIME type; every answered response has one, sniffed if need be), and the item fails only
+ * after the save dialog. So an item with no answer is refused too (a blob the page made always has one): its chain is not
+ * known to end at this home's file.
  */
-export function cloudDownloadAllowed({ contents, ownedContents, homeId, urls }) {
+export function cloudDownloadAllowed({ contents, ownedContents, homeId, urls, mimeType }) {
   try {
     if (!contents || !ownedContents || contents !== ownedContents) return false;
     if (typeof contents.isDestroyed === "function" && contents.isDestroyed()) return false;
     if (!Array.isArray(urls) || urls.length === 0) return false;
+    if (typeof mimeType !== "string" || mimeType === "") return false;
     return urls.every((value) => {
       if (typeof value !== "string") return false;
       if (value.startsWith("blob:")) return isThisHomeUrl(value.slice("blob:".length), homeId);
@@ -278,7 +284,8 @@ export function installCloudHome({ liveGate = null, packaged = true, protocol, s
         downloadSessions.add(ses);
         ses.on?.("will-download", (event, item, contents) => {
           const urls = typeof item?.getURLChain === "function" ? item.getURLChain() : [item?.getURL?.()];
-          if (!cloudDownloadAllowed({ contents, ownedContents: windows.get(homeId)?.webContents ?? null, homeId, urls })) {
+          const mimeType = typeof item?.getMimeType === "function" ? item.getMimeType() : undefined;
+          if (!cloudDownloadAllowed({ contents, ownedContents: windows.get(homeId)?.webContents ?? null, homeId, urls, mimeType })) {
             try { event?.preventDefault?.(); } catch {}
             try { item?.cancel?.(); } catch {}
             warn("cloud window download refused: not from this home's own files");
@@ -292,7 +299,7 @@ export function installCloudHome({ liveGate = null, packaged = true, protocol, s
       }
       const win = new BrowserWindow({
         width: 1200, height: 800, minWidth: 900, minHeight: 600, show: true,
-        webPreferences: { partition, contextIsolation: true, sandbox: true, nodeIntegration: false, webSecurity: true, ...(cloudPreload ? { preload: cloudPreload, additionalArguments: [`--murage-cloud-home=${homeId}`] } : {}) },
+        webPreferences: { partition, contextIsolation: true, sandbox: true, nodeIntegration: false, webSecurity: true, ...(cloudPreload ? { preload: cloudPreload, additionalArguments: [`--murage-cloud-home=${homeId}`, ...(process.mas || process.windowsStore ? ["--murage-store=1"] : [])] } : {}) },
       });
       ownedContents = win.webContents;
       windows.set(homeId, win);

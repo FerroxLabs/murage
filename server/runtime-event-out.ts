@@ -33,6 +33,8 @@ const REQUEST_OPENED_OUT: Record<keyof RequestOpened, boolean> = {
   // 1.0.19 A3: the asked call's key and whether it is ambiguous; the server reads them for the ask's outside context
   callKey: false,
   callKeyAmbiguous: false,
+  // askcardpay3: the asked call's engine id, read for the ask's outside context
+  callId: false,
   // X3 proof facts: a folder path and the engine's build, read by the judge only
   execShellMode: false,
   execFile: false,
@@ -91,8 +93,8 @@ export function requestOpenedOut(event: RequestOpened): RequestOpened {
 /** 1.0.19 A3 (Astra r1 H1): the call key and its ambiguity flag are the server's own records (the ask's outside context),
  *  never on the stream or in the log, on any event that carries them. */
 function withoutCallKey<T>(event: T): T {
-  if (!event || typeof event !== "object" || (!Object.hasOwn(event, "callKey") && !Object.hasOwn(event, "callKeyAmbiguous"))) return event;
-  const { callKey: _key, callKeyAmbiguous: _ambiguous, ...rest } = event as T & { callKey?: unknown; callKeyAmbiguous?: unknown };
+  if (!event || typeof event !== "object" || (!Object.hasOwn(event, "callKey") && !Object.hasOwn(event, "callKeyAmbiguous") && !Object.hasOwn(event, "callId"))) return event;
+  const { callKey: _key, callKeyAmbiguous: _ambiguous, callId: _id, ...rest } = event as T & { callKey?: unknown; callKeyAmbiguous?: unknown; callId?: unknown };
   return rest as T;
 }
 
@@ -384,7 +386,7 @@ const PERSIST_ID_KEYS: ReadonlySet<string> = new Set([
   // runtime events
   "eventId", "provider", "providerInstanceId", "createdAt", "itemType", "origin", "toolKind", "requestType", "behavior", "source",
   "streamKind", "approvalScope", "toolEngine", "stopReason", "errorKind", "engineCode", "localFailure",
-  "localFailureEngine", "interjectionId", "beforeItemId", "denials",
+  "localFailureEngine", "interjectionId", "interjectionIds", "beforeItemId", "denials",
   // decision rows
   "at", "decision", "botId", "batchId",
   // the native trace: a permission answer's outcome (`trust`, `reject`, `selected`, `cancelled`) and the fixed labels Murage's own
@@ -534,6 +536,7 @@ const LOGGED_EVENT_FIELDS: Readonly<Record<string, readonly string[]>> = {
   "plan.updated": ["entries"],
   "engine.commands": ["commands"],
   "steer.confirmed": ["interjectionId"],
+  "steer.unread": ["interjectionIds"],
   "question.async": ["questions"],
   "request.opened": OUT_FIELDS.filter((name) => !(EVENT_ENVELOPE as readonly string[]).includes(name)),
   // decidedBy is never logged (contracts.ts: the Inspector serves it from the decision log)

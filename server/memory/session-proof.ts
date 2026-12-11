@@ -363,13 +363,17 @@ function proofWork(a:LineageAllowance,key:SessionKey,ctx:SessionProofContext,see
   if(check && !recheckedCheckpoint && check.seeding===0 && check.dg===before.deny && rows.length===0 && before.seq>=check.log_seq && before.seq-check.log_seq<64 && check.recall_epoch===before.epoch
    && check.view_id===access.view.viewId && check.view_generation===access.view.generation && check.view_digest===access.view.digest
    && !warmConfirmActive() && Date.now()-check.checked<60_000 && !(a.scope==='warm'&&before.seq>check.log_seq)){if(before.seq>check.log_seq)unfoldedTails++;return {kind:'resume'};}
-  const lockGuard=one('SELECT total_changes() AS writes,(SELECT data_version FROM pragma_data_version) AS version');
+  // data_version by the PRAGMA statement on this connection, never the shadowable pragma_data_version table form (MAIN 11-21 DATA_VERSION
+  // READS); total_changes() moves only by this connection's own statements, none of which runs between the two reads, and under the
+  // writer lock below both reads see the one snapshot of that transaction
+  const guard=()=>({writes:one('SELECT total_changes() AS writes')?.writes,version:Number(db.prepare('PRAGMA data_version').get()?.data_version)});
+  const lockGuard=guard();
   try{commitFault?.();}catch(error){commitError=error;throw error;}
   db.exec('BEGIN IMMEDIATE');
   try {
    // Re-read under the writer lock: another connection cannot slip a change
    // between the generation comparison and this checkpoint's commit.
-   const locked=one('SELECT total_changes() AS writes,(SELECT data_version FROM pragma_data_version) AS version');
+   const locked=guard();
    if(before.deny===denyGeneration(db)&&before.epoch===epoch()&&before.seq===seq()&&lockGuard?.writes===locked?.writes&&lockGuard?.version===locked?.version) {
     const insert=db.prepare('INSERT OR IGNORE INTO memory_session_check_cites VALUES(?,?,?,?,?,?,?)');
     let count=Number(one('SELECT cites FROM memory_session_checks WHERE thread_id=? AND driver_instance=? AND native_session=? LIMIT 1',...args)?.cites??0);

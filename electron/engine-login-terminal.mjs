@@ -24,9 +24,14 @@ import { systemRootOf, userTerminalEnv } from "./terminal-launch.mjs";
 export const LINUX_TERMINALS = Object.freeze([
   { file: "/usr/bin/x-terminal-emulator", args: ["-e"] },
   { file: "/usr/bin/gnome-terminal", args: ["--wait", "--"] },
+  // Ptyxis, the only terminal Fedora Workstation ships (SP13); --standalone keeps it in the foreground as the supervisor.
+  { file: "/usr/bin/ptyxis", args: ["--standalone", "--"] },
   { file: "/usr/bin/konsole", args: ["-e"] },
   { file: "/usr/bin/xfce4-terminal", args: ["--disable-server", "-x"] },
   { file: "/usr/bin/xterm", args: ["-e"] },
+  // GNOME Console last: it can hand the window to a running Console and exit, ending the supervisor early. No
+  // xdg-terminal-exec here for the same reason (it hands off by design); Open terminal, which keeps no supervisor, uses it.
+  { file: "/usr/bin/kgx", args: ["--"] },
 ]);
 const VALID_ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const shellQuote = (value) => `'${String(value).replaceAll("'", `'"'"'`)}'`;
@@ -54,7 +59,10 @@ export function macCommandFile(recipe, pidFile) {
 
 export function linuxTerminalLaunch(recipe, { exists = existsSync, env = process.env } = {}) {
   if (!validArgv(recipe) || !accountWords(recipe)) return null;
-  const terminal = LINUX_TERMINALS.find((candidate) => exists(candidate.file));
+  // Each emulator at its fixed path, else in an absolute PATH folder (a distro or user install outside /usr/bin); never a relative one.
+  const folders = String(env.PATH ?? "").split(":").filter((folder) => posix.isAbsolute(folder));
+  const terminal = LINUX_TERMINALS.map((candidate) => ({ ...candidate, file: [candidate.file, ...folders.map((folder) => posix.join(folder, posix.basename(candidate.file)))].find((file) => exists(file)) }))
+    .find((candidate) => candidate.file);
   if (!terminal) return null;
   return { file: terminal.file, args: [...terminal.args, ...recipe.argv], options: { env: terminalEnv(recipe, env), stdio: "ignore", detached: true } };
 }

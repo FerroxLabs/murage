@@ -66,7 +66,9 @@ export function BotEmailStub({ status, testId, onStatus }: { status: EmailStatus
   const flux = state.config?.flux;
   const fluxReady = state.config == null ? undefined : flux?.configured === true && (flux.keyState === undefined || flux.keyState === "ok");
   const gate = emailGate(status, fluxReady) ?? "checking";
-  const line = gate === "checking" ? SETTINGS_STUB_COPY.checking(SETTINGS_STUB_COPY.botEmail)
+  // SU11(c): a server "checking" answer keeps its own words, in the stub with Check again
+  const line = status.kind === "checking" ? status.note ?? EMAIL_STATUS_COPY.checking
+    : gate === "checking" ? SETTINGS_STUB_COPY.checking(SETTINGS_STUB_COPY.botEmail)
     : gate === "could-not-check" ? SETTINGS_STUB_COPY.couldNotCheck(SETTINGS_STUB_COPY.botEmail)
       : gate === "not-yet" && status.kind !== "flux-line" ? SETTINGS_STUB_COPY.notYet
         // section 8: the server's own line for an install that had email and lost its Flux key
@@ -103,12 +105,18 @@ export function BotEmailStub({ status, testId, onStatus }: { status: EmailStatus
   // "Ask {Chief}" is the next step
   // key-refused and needs-account both get the real Sign in with Flux row on this computer (the Models & engines flow); Open Models &
   // engines only when the switch is explicitly off or the shell has no sign-in bridge
+  // SU11(c): "Checking", "could not check" and "not on for your account yet" each read the status again on a press, never a line with no action
+  const recheck = async () => {
+    setBusy(true); setError(null);
+    try { onStatus?.(await readEmailStatus(undefined, true)); } catch (caught) { setError(message(caught)); } finally { setBusy(false); }
+  };
+  const checkAgain = { label: busy ? t("botEmail.checkAgain") + "…" : t("botEmail.checkAgain"), onClick: () => { if (!busy) void recheck(); } };
   const signInAction = { label: busy ? EMAIL_SETUP_COPY.fluxSignIn + "…" : EMAIL_SETUP_COPY.fluxSignIn, onClick: () => { if (!busy) void signIn(); } };
   const emailSignInAction = { label: busy ? EMAIL_SETUP_COPY.fluxSignIn + "…" : EMAIL_SETUP_COPY.fluxSignIn, onClick: () => { if (!busy) void signInEmail(); } };
   const action = gate === "key-refused" || gate === "needs-account"
     ? canSignInFlux ? signInAction : onComputer ? openModels : undefined
     : gate === "needs-email-scope" ? canSignInEmail ? emailSignInAction : onComputer ? openModels : undefined
-      : undefined;
+      : gate === "checking" || gate === "could-not-check" || gate === "not-yet" ? checkAgain : undefined;
   if (isCloudHome()) return <CloudEmailSigninCard />;
   return <>
     <SettingsStub title={SETTINGS_STUB_COPY.botEmailTitle} state={gate === "key-refused" || gate === "needs-email-scope" ? "needs-account" : gate} line={line} action={action} testId={testId} />
@@ -206,7 +214,6 @@ export function BotEmailAccountCard({ status: given }: { status?: EmailStatusSta
   const [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null);
   useEffect(() => { if (!given) setStatus(read); }, [read, given]);
   if (isCloudHome() && (status.kind !== "on" || !status.view.ownerSignedIn)) return <CloudEmailSigninCard />;
-  if (status.kind === "checking") return <Card title={EMAIL_OWNER_COPY.sectionTitle}><p className="text-[13px] text-ink-secondary" data-testid="bot-email-checking">{status.note ?? EMAIL_STATUS_COPY.checking}</p></Card>;
   if (status.kind !== "on") return <BotEmailStub status={status} testId="bot-email-account-stub" onStatus={setStatus} />;
   const view = status.view;
   // r4 section 1 (Cloud home, no shell, key store unreadable): no durable store for email keys, so no switch, just the plain line
@@ -289,11 +296,12 @@ export function BotEmailSection({ bot, status: given }: { bot: { id: string; nam
     const timer = setTimeout(() => { void readBotEmail(bot.id).then(next => { if (live && next) setView(next); }); }, SETUP_REREAD_MS);
     return () => { live = false; clearTimeout(timer); };
   }, [bot.id, status.kind, view]);
-  if (status.kind === "checking") return <div data-testid="bot-email-section"><Card title={EMAIL_OWNER_COPY.sectionTitle}><p className="text-[13px] text-ink-secondary" data-testid="bot-email-checking">{status.note ?? EMAIL_STATUS_COPY.checking}</p></Card></div>;
   if (status.kind !== "on") return <BotEmailStub status={status} testId="bot-email-section-stub" onStatus={setFresh} />;
   if (status.view.unavailable) return <div data-testid="bot-email-section"><Card title={EMAIL_OWNER_COPY.sectionTitle}><p className="text-[13px] text-ink-secondary" data-testid="bot-email-unavailable">{status.view.unavailable.line}</p></Card></div>;
+  // SU11(c): a failed read of the bot's email reads it again on a press
+  const reread = () => { setReadFailed(false); void readBotEmail(bot.id).then(next => { setView(next); setReadFailed(next === null); }); };
   if (!view) return readFailed
-    ? <SettingsStub title={SETTINGS_STUB_COPY.botEmailTitle} state="could-not-check" line={SETTINGS_STUB_COPY.couldNotRead(bot.name)} testId="bot-email-section-stub" />
+    ? <SettingsStub title={SETTINGS_STUB_COPY.botEmailTitle} state="could-not-check" line={SETTINGS_STUB_COPY.couldNotRead(bot.name)} action={{ label: t("botEmail.checkAgain"), onClick: reread }} testId="bot-email-section-stub" />
     : <SettingsStub title={SETTINGS_STUB_COPY.botEmailTitle} state="checking" line={SETTINGS_STUB_COPY.readingBot(bot.name)} testId="bot-email-section-stub" />;
   const act = async (action: EmailOwnerAction, body: Record<string, unknown> = {}) => {
     setBusy(true); setError(null);

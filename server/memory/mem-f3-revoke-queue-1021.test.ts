@@ -364,6 +364,10 @@ function seedBacklog(): void {
 /** `minutes` of the wall clock with the real runner awake; every 30 s every seeded line is judged (never shown). */
 async function runRunner(minutes: number, busy: () => boolean, eachSecond?: (second: number) => void): Promise<{ at: number[]; neverShown: boolean }> {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  // The runner ends a slice at a performance.now() deadline and pauses REVOCATION_PAUSE_FACTOR (3) times its measured ms, on the faked
+  // timers: on the real clock a slower CPU drained fewer jobs per fake minute (V8 under a full shard: 180 jobs in three minutes against
+  // its 300). Each read of the runner's clock costs a fixed 10 us instead (orphan-probe-1024.test.ts does the same).
+  { let virtual = 0; vi.spyOn(performance, "now").mockImplementation(() => (virtual += 0.01)); }
   setRevokeBudgetClock(); // the wall clock, which is the fake one now
   vi.spyOn(console, "warn").mockImplementation(() => {});
   wakeMemoryRevocation(() => f.db, { busy });

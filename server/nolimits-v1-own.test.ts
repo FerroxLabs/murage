@@ -24,7 +24,7 @@ import {
 import { fileOutsideStore } from "./outside-store.ts";
 import { toolStartOutside } from "./outside-wire.ts";
 import {
-  OUTSIDE_WRITE_REFUSAL, OWN_HOLD_EXEMPT, OWN_MARKS_TOOLS, OWN_READ_CLEAN_TOOLS, OWN_WRITERS, notebookOutsideMark, ownCreatedBot, ownEnvelopeApplied, ownTargetOfBody, ownToolGate, ownWriteCommit, ownWritePlan,
+  OUTSIDE_WRITE_REFUSAL, OWN_HOLD_EXEMPT, OWN_TAINT_REFUSED, ownTaintRefused, OWN_MARKS_TOOLS, OWN_READ_CLEAN_TOOLS, OWN_WRITERS, notebookOutsideMark, ownCreatedBot, ownEnvelopeApplied, ownTargetOfBody, ownToolGate, ownWriteCommit, ownWritePlan,
   ownToolOfRoute, ownWriteTurnStartMark, ownPeerContentDelivered,
 } from "./outside-own.ts";
 import { markRecallRecords, markRecordOutsideDerived, memoryRecordsNotProvenClean, recordOutsideDerived } from "./memory/outside-derived.ts";
@@ -90,6 +90,8 @@ const ACTING_ROUTES: readonly string[] = [
 const OWN_ROUTE_ONLY: readonly string[] = [
   // device/call with no known tool in its body: held as a phone writer (outside-own.ts PHONE), never a tool of its own
   "phone",
+  // the proxy's own read of the Settings tool switches (sv10 tools): state report, never a tool a bot calls
+  "tool_switches",
 ];
 /** Writers named by route, not OWN_UNASKED rows: their per-engine asks stay as they were (MurageMain route ruling 11-06). */
 const WRITERS_NOT_UNASKED: readonly string[] = ["ask_owner_to_share", "connectors_request", "needs_owner_now"];
@@ -101,7 +103,7 @@ describe("V6-5 the own-tool lists are closed", () => {
     for (const tool of every) expect(lists.filter((list) => list.includes(tool)).length, tool).toBe(1);
     for (const list of lists) for (const tool of list) if (!WRITERS_NOT_UNASKED.includes(tool)) expect(every.has(tool), tool).toBe(true);
     for (const tool of WRITERS_NOT_UNASKED) expect(every.has(tool), tool).toBe(false);
-    expect(OWN_WRITERS.size).toBe(46);
+    expect(OWN_WRITERS.size).toBe(47); // 46 + memory_forget (1.0.25 core, q1025-memcore r16: the owner-only forget tool is a writer)
     // MAIN RULING INT-CONFLICT-DEFAULT dae96bbd09 6db73f030a: routine proposals file owner cards below No limits; all other writers remain gated.
     expect([...OWN_HOLD_EXEMPT].sort()).toEqual(["ask_user", "email_reply", "email_send", "email_trust_offer", "generate_image", "needs_owner_now", "propose_routine", "propose_routine_action"]);
   });
@@ -301,7 +303,27 @@ describe("V6 (b) the writer hold on a marked lane turn", () => {
     for (const tool of held) { beginOutsideTurn("t1", "i", undefined, false); expect(gate(tool, LANE), tool).toBeNull(); }
     beginOutsideTurn("t1", "i", undefined, false);
     markTurnOutside("t1", "web page");
-    for (const tool of held) expect(gate(tool, OFF), tool).toBeNull();
+    // CHIEF-TRIAGE-1023 W12: see W12-GATE.
+    for (const tool of held) expect(gate(tool, OFF), tool).toEqual(OWN_TAINT_REFUSED.has(tool) ? { refuse: OUTSIDE_WRITE_REFUSAL } : null);
+  });
+  it("W12-GATE the Chief's card suggestion is refused on a marked turn below No limits, including off the lane, and runs at No limits", () => {
+    wire();
+    const BELOW = { lane: true, bot: { autoApprove: false, fullAccess: false, noLimits: false, permissionExplicit: true }, origin: 'owner' } as const;
+    for (const [facts, expected] of [[OFF, { refuse: OUTSIDE_WRITE_REFUSAL }], [BELOW, { refuse: OUTSIDE_WRITE_REFUSAL }], [LANE, null]] as const) {
+      beginOutsideTurn("t1", "i", undefined, false);
+      expect(gate("propose_card_triage", facts), JSON.stringify(facts)).toBeNull();
+      expect(turnOutsideRead("t1")).toBeNull(); // the suggestion does not mark its own turn
+      markTurnOutside("t1", "web page");
+      expect(gate("propose_card_triage", facts), JSON.stringify(facts)).toEqual(expected);
+      expect(gate("list_teammate_cards", facts)).toBeNull();
+    }
+    // the route's re-check reads the same rule; the set is closed
+    expect(ownTaintRefused("propose_card_triage", "t1")).toBe(true);
+    expect(ownTaintRefused("list_teammate_cards", "t1")).toBe(false);
+    beginOutsideTurn("t1", "i", undefined, false);
+    expect(ownTaintRefused("propose_card_triage", "t1")).toBe(false);
+    expect([...OWN_TAINT_REFUSED]).toEqual(["propose_card_triage"]);
+    expect(OWN_WRITERS.has("propose_card_triage") && !OWN_HOLD_EXEMPT.has("propose_card_triage")).toBe(true);
   });
   it("the store not ready stays marked while the authority gate routes tools to their guards", () => {
     beginOutsideTurn("t1", "i", undefined, false);

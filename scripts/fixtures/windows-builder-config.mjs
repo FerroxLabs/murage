@@ -21,7 +21,7 @@ const callback = fileURLToPath(new URL(WINDOWS_CUSTOM_SIGNER.replace("./scripts/
 const sentinel = path.join(projectDir, "electron-builder.cjs");
 fs.writeFileSync(sentinel, `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'executed'); module.exports = JSON.parse(require('node:fs').readFileSync(${JSON.stringify(configFile)}));`);
 const config = { extends: null, publish: null, npmRebuild: false, nodeGypRebuild: false, buildDependenciesFromSource: false,
-  ...WINDOWS_BUILDER_HOOKS, appId: "test.fixture", productName: "Murage", electronVersion: "43.8.1", forceCodeSigning: true,
+  ...WINDOWS_BUILDER_HOOKS, appId: "test.fixture", productName: "Murage", electronVersion: "45.5.0", forceCodeSigning: true,
   directories: { output: path.join(root, "output") },
   win: { signtoolOptions: { sign: callback, publisherName: "Ferrox Labs, LLC", signingHashAlgorithms: ["sha256"] } } };
 if (mode === "extends") config.extends = sentinel;

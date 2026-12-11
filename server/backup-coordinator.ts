@@ -1,6 +1,6 @@
 import "../shared/win-hide-child-process.mjs";
 import { createHash } from "node:crypto";
-import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { constants as fsConstants, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { acquireDataDirLeaseForProcess } from "./data-dir-lease.ts";
@@ -56,6 +56,12 @@ const versionSchema = z.string().regex(/^\d+\.\d+\.\d+$/);
 const installerOfferSchema = z.object({handoffId:backupHandoffSchema.shape.id,candidateId:candidateIdSchema,version:versionSchema,reason:z.literal("install-requested"),at:z.number().int().nonnegative()}).strict();
 const landedHopSchema = z.object({version:versionSchema,automaticSpent:z.boolean(),explicitCount:z.number().int().nonnegative().safe(),explicitActionIds:z.array(z.uuid())}).strict().refine(hop => hop.explicitActionIds.length === hop.explicitCount && new Set(hop.explicitActionIds).size === hop.explicitCount);
 const landedHopsSchema = z.record(candidateIdSchema,landedHopSchema);
+/** HB (settings v10): the schedule changes this coordinator committed, newest last. They live in their own file, written BEFORE the state save and counted only up to
+ *  the saved revision, so a build older than this one still reads the strict state file (a new key there made v1.0.20 answer BACKUP_COORDINATOR_STATE_INVALID after a rollback). */
+const CHANGE_RECEIPTS_MAX=32;
+const changeIdSchema=z.string().regex(/^[A-Za-z0-9._:-]{1,128}$/);
+const changeReceiptSchema=z.object({changeId:changeIdSchema,revision:z.number().int().nonnegative(),at:z.number().int().nonnegative(),input:z.string().regex(/^[a-f0-9]{64}$/).optional()}).strict();
+const changeReceiptsFileSchema=z.object({version:z.literal(1),receipts:z.array(changeReceiptSchema).max(CHANGE_RECEIPTS_MAX)}).strict();
 const stateSchema = z.object({ version:z.literal(1),revision:z.number().int().nonnegative(),configuredAt:z.number().int().nonnegative(),schedule:backupScheduleSchema,
   installerOffer:installerOfferSchema.optional(),landedHops:landedHopsSchema.optional(),
   job:jobSchema.optional(),seen:z.array(z.string().max(200)).max(256),watermark:z.number().int().nonnegative(),lastVerified:backupReceiptSchema.optional(),lastClosedResult:backupClosedResultSchema.optional(),
@@ -128,6 +134,50 @@ export class BackupCoordinator {
       return {...stateSchema.parse(projection),...(offerInvalid?{offerInvalid}:{}),...(hopsInvalid?{hopsInvalid}:{})};
     } catch(error){if((error as NodeJS.ErrnoException).code==="ENOENT")return {version:1,revision:0,configuredAt:0,schedule:backupScheduleSchema.parse({}),seen:[],watermark:0};throw new Error("BACKUP_COORDINATOR_STATE_INVALID");}
   }
+  /** SR08: a state file this build cannot read (a newer build's key or phase after a step back, or damage) never traps every start in Backup mode.
+   *  It is kept beside as backup-coordinator.unreadable-<time>.json; each top-level field this build can read is kept, and a job it cannot use is
+   *  shown as needing review. When the file cannot be kept beside, the start stays blocked.
+   *  `moved`: an earlier start moved the path beside and was killed before its save; only the review is saved now. */
+  private setAsideState(moved=false){
+    let raw:Record<string,unknown>={},regular=false;
+    try{
+      // Read only what readRaw would read: a FIFO, link, device or oversized file is never parsed (a FIFO read would block the start).
+      const stat=lstatSync(this.file());regular=stat.isFile();
+      if(regular&&stat.nlink===1&&stat.size<=128*1024){const value=JSON.parse(readFileSync(this.file(),"utf8"));if(value&&typeof value==="object"&&!Array.isArray(value))raw=value;}
+    }catch{/* Nothing readable to keep. */}
+    const aside=moved?undefined:this.asideName("backup-coordinator");
+    // A regular file is copied beside and then replaced by the save: a crash or a failed save leaves it in place for the next start.
+    // Anything else (a FIFO, a link, a directory) holds no state to copy and is moved beside unread.
+    if(aside&&regular)copyFileSync(this.file(),aside,fsConstants.COPYFILE_EXCL);else if(aside)renameSync(this.file(),aside);
+    const kept:Record<string,unknown>={version:1,revision:0,configuredAt:0,schedule:backupScheduleSchema.parse({}),seen:[],watermark:0};
+    for(const [key,field] of Object.entries(stateSchema.shape))if(key!=="job"&&key!=="version"&&Object.hasOwn(raw,key)&&field.safeParse(raw[key]).success)kept[key]=raw[key];
+    const job=raw.job&&typeof raw.job==="object"?jobSchema.safeParse({...raw.job,phase:"needs-review",error:"interrupted",handoff:undefined}):undefined;
+    kept.job=job?.success?job.data:this.reviewJob(kept.revision as number);
+    try{this.save(stateSchema.parse(kept),true);}
+    catch(error){
+      // A moved path goes back when the save wrote nothing in its place, so the next start sets it aside again; a copy is always kept.
+      if(aside&&!regular&&!existsSync(this.file()))try{renameSync(aside,this.file());}catch{/* The start stays blocked either way. */}
+      throw error;
+    }
+  }
+  /** SR08 (ASTRA n4:21404): a save always leaves the state file in place and a regular file is only ever copied beside, so a missing state
+   *  file next to a moved path (FIFO, link, directory) means a start was killed between that move and its save. */
+  private setAsideInterrupted(){
+    try{lstatSync(this.file());return false;}catch(error){if((error as NodeJS.ErrnoException).code!=="ENOENT")return false;}
+    return readdirSync(this.options.stateDirectory).some(name=>/^backup-coordinator\.unreadable-\d+(-\d+)?\.json$/.test(name)&&!lstatSync(join(this.options.stateDirectory,name)).isFile());
+  }
+  /** SR08: what the owner sees after a file was set aside and no job of its own could be kept: a backup that needs review. */
+  private reviewJob(revision:number):Job{const at=this.now();return {id:hash(["set-aside",at]),occurrence:`set-aside:${at}`,revision,scheduledAt:at,phase:"needs-review",error:"interrupted"};}
+  /** SR08 (MAIN-RULING n4:21291): at the start only, a backup-wait.json this build cannot use is moved beside unread as
+   *  backup-wait.unreadable-<time>.json and the job is shown as needing review; it never continues a wait, a handoff or a run.
+   *  When the file cannot be moved, or reading it failed (EIO, EACCES), the start stays blocked. Other entry points keep refusing it. */
+  private setAsideWait(){renameSync(this.sideFile(),this.asideName("backup-wait"));}
+  /** A name no earlier set-aside used (a kept copy from a failed start, or two starts in one clock tick, is never overwritten). */
+  private asideName(stem:string){
+    const at=this.now();let name=join(this.options.stateDirectory,`${stem}.unreadable-${at}.json`);
+    for(let n=1;existsSync(name);n++)name=join(this.options.stateDirectory,`${stem}.unreadable-${at}-${n}.json`);
+    return name;
+  }
   private requireWritable(s:State){if(s.offerInvalid||s.hopsInvalid)throw Error("BACKUP_UPGRADE_REVIEW_REQUIRED");}
   private sideFile(){return join(this.options.stateDirectory,"backup-wait.json");}
   private readSide():SideRead {
@@ -190,7 +240,7 @@ export class BackupCoordinator {
     }finally{lease.release();}
   }
   reconcileStartup():{blocked:boolean;phase?:string;consumedNonUpgradeHandoff:boolean;offerInvalid?:true;hopsInvalid?:true}{
-    let lease:Lease;try{lease=this.lease();}catch{return {blocked:true,consumedNonUpgradeHandoff:false};}
+    let lease:Lease;try{lease=this.lease(true);}catch{return {blocked:true,consumedNonUpgradeHandoff:false};}
     try{
       const c=this.readContext(),s=c.raw,j=s.job;
       const nonUpgrade=!!j&&!j.occurrence.includes(":upgrade:")&&!j.handoff?.upgrade;
@@ -213,10 +263,12 @@ export class BackupCoordinator {
       return {blocked:false,phase:j?.phase??"idle",consumedNonUpgradeHandoff};
     }catch{return {blocked:true,consumedNonUpgradeHandoff:false};}finally{lease.release();}
   }
-  private save(state:State){
+  /** `setAside`: only the start's set-aside (SR08), which saves a job that needs review while the file it replaces, or the wait file
+   *  it is about to move beside, cannot be read; no wait can apply to a job that needs review. */
+  private save(state:State,setAside=false){
     this.requireWritable(state);
-    const context=this.readContext();
-    if(context.wait&&state.job&&state.job.id===context.raw.job?.id&&state.job.phase!=="needs-review")this.settle(state);
+    const context=setAside?undefined:this.readContext();
+    if(context?.wait&&state.job&&state.job.id===context.raw.job?.id&&state.job.phase!=="needs-review")this.settle(state);
     const checked=stateSchema.parse(state),bytes=JSON.stringify(checked);
     if(Buffer.byteLength(bytes)>128*1024)throw Error("BACKUP_UPGRADE_REVIEW_REQUIRED");
     mkdirSync(this.options.stateDirectory,{recursive:true,mode:0o700});writeFileAtomic(this.file(),bytes,{mode:0o600,syncDir:true});
@@ -224,10 +276,26 @@ export class BackupCoordinator {
     // After the commit, never before: a published verification always has its receipt on disk.
     if(this.options.onCommitted)try{this.options.onCommitted(structuredClone(checked));}catch{/* An observer never changes a backup. */}
   }
-  private lease(){
+  private lease(setAside=false){
     mkdirSync(this.options.stateDirectory,{recursive:true,mode:0o700});let lease:Lease;
     try{lease=this.options.acquire?.()??acquireDataDirLeaseForProcess(this.options.stateDirectory);}catch{throw Error("BACKUP_COORDINATOR_BUSY");}
-    try{this.synchronize();return lease;}catch(error){lease.release();throw error;}
+    try{
+      if(setAside){
+        // A read error (EIO, EACCES) on a wait file that may be valid is not set aside: it keeps today's block (fail closed).
+        const waitUnusable=this.readSide().kind==="invalid";
+        // The review is saved before the wait file is moved: a crash or a failed save in between repeats both at the next start
+        // (still blocked until then); the job is never resumed from a moved wait.
+        let state:State|undefined;try{state=this.readRaw();}catch{this.setAsideState();}
+        if(state&&this.setAsideInterrupted()){this.setAsideState(true);state=undefined;}
+        if(state&&waitUnusable){
+          state.job=state.job?{...state.job,phase:"needs-review",error:"interrupted",handoff:undefined}:this.reviewJob(state.revision);delete state.job.handoff;
+          // The same terminal recovery exception as reconcileStartup: the job already needs review, so invalid optional metadata is not saved.
+          delete state.offerInvalid;delete state.hopsInvalid;this.save(state,true);
+        }
+        if(waitUnusable)this.setAsideWait();
+      }
+      this.synchronize();return lease;
+    }catch(error){lease.release();throw error;}
   }
   private async releaseIdle(claimed:{release:()=>Promise<void>}|undefined){
     try{await claimed?.release();}catch{
@@ -357,8 +425,24 @@ export class BackupCoordinator {
     restoreDeferred:s.schedule.enabled&&this.restoreOpen(),
     lastSkipped:this.lastSkipped(s.lastVerified?.jobId),
     message:s.job?.phase==="waiting-backup-mode"?"Due, waiting for Backup mode":s.job?.phase==="waiting-idle"?"Due, waiting for idle":s.job?.phase==="needs-review"?"Interrupted backup needs review; it will not run again automatically":undefined};}
-  configure(expectedRevision:number,input:unknown){
-    const lease=this.lease();try{const s=this.read();if(s.revision!==expectedRevision)throw new Error("BACKUP_SCHEDULE_CHANGED");
+  /** The committed schedule changes, newest last (at most 32). Read by the host's journal log; a lookup by `changeId` never reads a display list. */
+  changeReceipts(){const s=this.read();return this.appliedReceipts(s);}
+  private receiptsFile(){return join(this.options.stateDirectory,"backup-change-receipts.json");}
+  private storedReceipts(){
+    try{const stat=lstatSync(this.receiptsFile());if(!stat.isFile()||stat.isSymbolicLink()||stat.nlink!==1||stat.size>128*1024)return [];
+      const parsed=changeReceiptsFileSchema.safeParse(JSON.parse(readFileSync(this.receiptsFile(),"utf8")));return parsed.success?parsed.data.receipts:[];}catch{return [];}
+  }
+  /** A receipt counts only for a change the state has really saved: below the saved revision, or at it with the same time stamp the save wrote. */
+  private appliedReceipts(s:State){return this.storedReceipts().filter(r=>r.revision<s.revision||(r.revision===s.revision&&r.at===s.configuredAt));}
+  private writeReceipts(receipts:z.infer<typeof changeReceiptSchema>[]){mkdirSync(this.options.stateDirectory,{recursive:true,mode:0o700});writeFileAtomic(this.receiptsFile(),JSON.stringify({version:1,receipts}),{mode:0o600,syncDir:true});}
+  configure(expectedRevision:number,input:unknown,changeId?:string){
+    const id=changeId===undefined?undefined:changeIdSchema.parse(changeId);
+    const lease=this.lease();try{const s=this.read();
+      // A change this coordinator already committed is answered from its stored receipt, before the revision check: its reply or log row was lost, not the change.
+      const known=id===undefined?undefined:this.appliedReceipts(s).find(r=>r.changeId===id);
+      // The same id with other input is a client bug, not a retry: it is refused, never answered as if that input had been applied.
+      if(known){if(known.input!==undefined&&known.input!==hash([input]))throw new Error("BACKUP_CHANGE_ID_REUSED");return this.status();}
+      if(s.revision!==expectedRevision)throw new Error("BACKUP_SCHEDULE_CHANGED");
       const schedule=backupScheduleSchema.parse(input);const unresolved=!this.readContext().wait&&s.job&&["claiming","capturing","needs-review","handoff-prepared","handoff-armed","offline-claimed","return-pending","install-requested"].includes(s.job.phase);
       if(unresolved&&(schedule.enabled||hash({...schedule,enabled:false})!==hash({...s.schedule,enabled:false})))throw new Error("BACKUP_REVIEW_REQUIRED");
       // A receipt proves a backup of THIS folder with THIS key. A schedule
@@ -366,7 +450,13 @@ export class BackupCoordinator {
       // checked backup lands; turning backups off keeps the refs, and the receipt.
       const {lastVerified,...rest}=s;
       const receiptCurrent=Boolean(lastVerified&&lastVerified.installationRef===schedule.installationRef&&lastVerified.destinationRef===schedule.destinationRef&&s.schedule.recoveryRef===schedule.recoveryRef);
-      this.save({...rest,revision:s.revision+1,configuredAt:this.now(),schedule,job:unresolved?s.job:undefined,...(receiptCurrent?{lastVerified}:{})});return this.status();
+      const revision=s.revision+1,at=this.now();
+      // The id is durable before the revision is: a death between the two leaves a receipt above the saved revision, which no reader counts and the next change prunes.
+      // Receipts above the saved revision belong to a change that never saved: they go before any commit, with or without an id, so no later change inherits their revision.
+      const kept=this.appliedReceipts(s);
+      if(id!==undefined)this.writeReceipts([...kept.filter(r=>r.changeId!==id),{changeId:id,revision,at,input:hash([input])}].slice(-CHANGE_RECEIPTS_MAX));
+      else if(this.storedReceipts().length!==kept.length)this.writeReceipts(kept);
+      this.save({...rest,revision,configuredAt:at,schedule,job:unresolved?s.job:undefined,...(receiptCurrent?{lastVerified}:{})});return this.status();
     }finally{lease.release();}
   }
   /** H3 (J4): a backup is under way, scheduled or manual, in this process or in another one (the desktop host's coordinator is not the server's), or died mid-capture

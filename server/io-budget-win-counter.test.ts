@@ -55,8 +55,6 @@ describe("io-budget: Windows write operation counter", () => {
     const { budget, lines, scales, minute } = rig("win32");
     for (let i = 0; i < 3; i++) {
       expect(minute()).toMatchObject({ writeBytesPerMinute: 0, tripped: false });
-      expect(budget.shouldDefer("process")).toBe(false);
-      expect(budget.deferredForMs("process")).toBe(0);
     }
     expect(lines).toEqual([]);
     expect(scales).toEqual([]);
@@ -64,14 +62,13 @@ describe("io-budget: Windows write operation counter", () => {
   });
 
   it.each(["linux", "darwin"] as const)("(b) still charges 2000 * 512 bytes per minute on %s", platform => {
-    const { budget, lines, scales, minute } = rig(platform);
+    const { lines, scales, minute } = rig(platform);
     for (let i = 0; i < 3; i++) {
       expect(minute()).toMatchObject({ writeBytesPerMinute: 2000 * 512, tripped: true });
     }
     expect(lines).toHaveLength(3);
     expect(lines.every(line => line.startsWith("[io-budget] writing"))).toBe(true);
     expect(scales).toEqual([2, 4, 8]);
-    expect(budget.shouldDefer("process")).toBe(true);
   });
 
   it("(c) still trips on Windows WAL bytes over budget", () => {
@@ -82,7 +79,6 @@ describe("io-budget: Windows write operation counter", () => {
     expect(minute()).toMatchObject({ writeBytesPerMinute: 2 * BUDGET_BYTES, tripped: true, source: "database:fixture.db" });
     expect(lines[0]).toMatch(/^\[io-budget\] writing/);
     expect(budget.pollScale()).toBe(2);
-    expect(budget.shouldDefer("database:fixture.db")).toBe(true);
   });
 
   it("(d) returns cumulative zero on Windows and unchanged fsWrite elsewhere", () => {
@@ -97,13 +93,12 @@ describe("io-budget: Windows write operation counter", () => {
 
 describe("io-budget: logical output sizes still guard Windows (option c1)", () => {
   it("(e) a copy noted over budget trips on win32 beside the pipe storm, and names its sink", () => {
-    const { budget, lines, minute } = rig("win32", takeWrittenBytes);
+    const { lines, minute } = rig("win32", takeWrittenBytes);
     noteWrittenBytes("database-copy", 2 * BUDGET_BYTES);
     expect(minute()).toMatchObject({ writeBytesPerMinute: 2 * BUDGET_BYTES, tripped: true, source: "database-copy" });
     expect(lines[0]).toMatch(/^\[io-budget\] writing .*source: database-copy/);
     // taken once: the next minute holds only the pipe storm, which charges nothing
     expect(minute()).toMatchObject({ writeBytesPerMinute: 0, tripped: false });
-    expect(budget.shouldDefer("database-copy")).toBe(true);
   });
 
   it("logs both measured byte counts for an application-only trip on win32", () => {

@@ -134,3 +134,16 @@ test("1.0.12: a desktop that throws on a note still gets the worker's result, an
   assert.equal((await other.result).path, valid.path);
   assert.deepEqual(notes, []);
 });
+test("1.0.25: a memory-downgrade answer for another --to than the one asked is refused, the matching one is read", async () => {
+  const downgrade = to => ["memory-downgrade", "--data-dir", "/data", "--to", to];
+  for (const [to, answer, accepted] of [
+    ["10", { ok: true, operation: "memory-downgrade", status: "downgraded", to: 13, from: 15 }, false],
+    ["13", { ok: true, operation: "memory-downgrade", status: "downgraded", to: 10, from: 12 }, false],
+    ["13", { ok: true, operation: "memory-downgrade", status: "downgraded", to: 13, from: 15 }, true],
+    ["10", { ok: true, operation: "memory-downgrade", status: "downgraded", to: 10, from: 12 }, true],
+  ]) {
+    const f = fixture(500, { args: downgrade(to) }); f.finish(answer);
+    const outcome = await f.result.then(value => ({ operation: value.operation, status: value.status }), error => ({ code: error.code }));
+    assert.deepEqual(outcome, accepted ? { operation: "memory-downgrade", status: "downgraded" } : { code: "INVALID_RECOVERY_RESULT" }, `--to ${to} answered to:${answer.to}`);
+  }
+});

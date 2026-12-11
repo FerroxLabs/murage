@@ -13,7 +13,8 @@ import "../shared/win-hide-child-process.mjs";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "node:sqlite";
+import { openSqlite } from "./sqlite-open.ts";
 import type { MemoryRoster } from "./memory/policy.ts";
 
 export const EXIT = { ok: 0, error: 1, incomplete: 2, refused: 3, usage: 64 } as const;
@@ -56,7 +57,7 @@ export async function runReset(args: ResetArguments): Promise<number> {
   let db: DatabaseSync | null = null;
   try {
     const { hiddenRuleCounts, hiddenRulesSettled, resetHiddenRules } = await import("./memory/reset-hidden-rules.ts");
-    db = new DatabaseSync(file, { readOnly: args.dryRun });
+    db = openSqlite(file, { readOnly: args.dryRun });
     db.exec("PRAGMA busy_timeout=1000");
     if (args.dryRun) {
       const counts = hiddenRuleCounts(db);

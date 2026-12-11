@@ -22,10 +22,13 @@ import { resetClaudeVersionGate } from "./claude-guards.ts";
 import { mountNeverConnectedLine, mountStoppedLine } from "./stop-copy.ts";
 import { REPLY_MEMORY_CHECK_FAILED } from "../../shared/memory-reply-copy.ts";
 import { CliMountRelay } from "./cli-mount-relay.ts";
-import { MCP_OPTIONAL_WAIT_MS, toolsMayBeLoadingNotice } from "./mcp-readiness.ts";
+import { toolsMayBeLoadingNotice } from "./mcp-readiness.ts";
 import { windowsPerfBudget } from "../testing/windows-hosted.ts";
 import { bindFixtureAdapter } from "../testing/mcp-admission-fixture.ts";
 
+import { setWarmS2rSource } from "./warm-s2r-flag.ts";
+// S04: mounted reuse is the warm.s2r flag (MAIN flips it); these suites exercise the reuse path, so it is ON here.
+setWarmS2rSource(() => ({ warmS2r: true }));
 // These kept-process controls use the exact scripted CLI receipt, including
 // the final synchronous identity check; native admission stays production code.
 vi.mock("./claude-s2-qualification.ts", async original => {
@@ -243,6 +246,35 @@ describe("Claude turns wait for their required MCP servers", () => {
     expect(Date.now() - started).toBeLessThan(3_000 + 6_000);
   }, 60_000);
 
+  // 1.0.26 L3 (MAIN-RULING n4:13396): no per-thread backoff. A required server that failed on the thread's last turn is waited
+  // for again on the next one, well inside the deleted 60 s window: once its backend is back, that turn has the tools.
+  it("W2-L3: the next turn after a failed connect waits for the server again and runs with its tools", async () => {
+    process.env.FAKE_CLAUDE_DUMP_EACH_TURN = "1";
+    process.env.FAKE_CLAUDE_MCP_READY_MS = JSON.stringify({ murage_connectors: -1 });
+    process.env.FAKE_CLAUDE_MCP_RECONNECT_MS = JSON.stringify({ murage_connectors: -1 });
+    process.env.MURAGE_MCP_REQUIRED_WAIT_MS = "4000";
+    process.env.MURAGE_MCP_RECONNECT_WAIT_MS = "3000";
+    process.env.MURAGE_MCP_RECOVERY_MS = "5000";
+    const first = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-l3-again", text: "first", integrations: { composio } });
+    expect(await completed(first.turnId)).toMatchObject({ ok: true, toolsUnavailable: ["connected apps"] });
+    // The backend is back: the server now connects 2.5 s after the CLI starts. The fake CLI fixes that at spawn, so the next turn
+    // runs on a new driver instance (a new CLI); what the driver remembers per thread lives in the module and stays.
+    process.env.FAKE_CLAUDE_MCP_READY_MS = JSON.stringify({ murage_connectors: 2500 });
+    delete process.env.FAKE_CLAUDE_MCP_RECONNECT_MS;
+    recorder.stop();
+    await instance.dispose();
+    instance = await ClaudeDriver.create({ instanceId: "claude-mcp-ready", displayName: "Claude", environment: { FAKE_CLAUDE_MCP_BASELINE_MS: "2000" },
+      enabled: true, config: { cli: FAKE_CLI, permissionMode: "bypassPermissions" } });
+    bindFixtureAdapter(instance.adapter);
+    recorder = recordEvents(instance.adapter);
+    const second = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-l3-again", text: "second", integrations: { composio } });
+    const done = await completed(second.turnId);
+    expect(done.toolsUnavailable).toBeUndefined();
+    expect(seen().mcpAtPrompt.murage_connectors).toBe("connected");
+    expect(done).toMatchObject({ ok: true });
+    expect(recorder.events.filter(e => e.turnId === second.turnId && e.type === "item.started" && e.itemType === "tool" && e.toolKind === "notice")).toEqual([]);
+  }, 60_000);
+
   // 1.0.20 item 5 (owner's card, 11-19): a relay that the memory fence sealed (no app failed) read "a connected app this bot needs
   // did not connect". The real relay is sealed the way the fence seals it, right after the CLI starts and before any prompt.
   const sealAtAttach = (sealArgs: () => [unknown?, unknown?]) => {
@@ -309,18 +341,60 @@ describe("Claude turns wait for their required MCP servers", () => {
     } finally { spy.mockRestore(); }
   }, 60_000);
 
-  it("does not hold a turn past the short budget for a slow optional server", async () => {
+  // 1.0.24 warmmcprace (FRICTION-1025 P7 / F38: tools that are not ready never hold the reply; a missing one is named once).
+  // REPLACES "does not hold a turn past the short budget for a slow optional server", which allowed a 3 s hold (MCP_OPTIONAL_WAIT_MS
+  // + 1.5 s) and asserted that the bot was told nothing. The optional wait and its env knob are deleted, so the bound is now the
+  // required server's own start (200 ms here) and the bot hears once which tools were still loading.
+  /** The one line the bot gets for optional tools still connecting (toolsStillLoadingNotice), spelled out so this file runs unchanged on the base sha. */
+  const LOADING_LINE = "[Murage: the tools for browser were still loading when this turn started.";
+  /** Far below the 3 s the deleted wait held every such turn, with room for a busy box. */
+  const NOT_HELD_MS = 2_000;
+  const optionalRows: Array<{ row: string; env?: string; readyMs: Record<string, number> }> = [
+    { row: "a slow optional server next to a required one", readyMs: { murage_connectors: 200, browser: 20_000 } },
+    { row: "an optional server that never connects", readyMs: { murage_connectors: 200, browser: -1 } },
+    { row: "the old MURAGE_MCP_OPTIONAL_WAIT_MS knob set to 4 s (no longer read)", env: "4000", readyMs: { murage_connectors: 200, browser: 20_000 } },
+  ];
+  it.each(optionalRows)("W-NOHOLD: the prompt is not held for an optional server still connecting: $row", async ({ env, readyMs }) => {
+    if (env) process.env.MURAGE_MCP_OPTIONAL_WAIT_MS = env;
+    process.env.FAKE_CLAUDE_MCP_READY_MS = JSON.stringify(readyMs);
+    // Its own driver, without this suite's FAKE_CLAUDE_MCP_BASELINE_MS (the scripted CLI then plays a first prompt no sooner than
+    // 2 s after its servers start, which would hide the hold): promptAtMs is when the driver's prompt reached the CLI.
+    const cold = await ClaudeDriver.create({ instanceId: "claude-mcp-nohold", displayName: "Claude", environment: {}, enabled: true, config: { cli: FAKE_CLI, permissionMode: "bypassPermissions" } });
+    bindFixtureAdapter(cold.adapter);
+    const events = recordEvents(cold.adapter);
+    try {
+      const { turnId } = await cold.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-slow-browser", text: "hi", integrations: { composio, browser } });
+      const done = await events.until((e) => e.type === "turn.completed" && e.turnId === turnId, 60_000) as Extract<RuntimeEvent, { type: "turn.completed" }>;
+      expect(done).toMatchObject({ ok: true });
+      expect(done.toolsUnavailable).toBeUndefined();
+      const dumped = seen();
+      expect(dumped.mcpAtPrompt).toMatchObject({ murage_connectors: "connected", browser: "pending" });
+      expect(dumped.promptAtMs).toBeLessThan(NOT_HELD_MS);
+      expect(controls().some((c) => c.request.subtype === "mcp_reconnect")).toBe(false);
+    } finally {
+      events.stop();
+      await cold.dispose();
+    }
+  }, 60_000);
+
+  it("W-NAMED: an optional server still connecting when the prompt goes out is named to the bot exactly once, in front of the user's text", async () => {
     process.env.FAKE_CLAUDE_MCP_READY_MS = JSON.stringify({ murage_connectors: 200, browser: 20_000 });
-    const started = Date.now();
-    const { turnId } = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-slow-browser", text: "hi", integrations: { composio, browser } });
-    const done = await completed(turnId);
-    expect(done).toMatchObject({ ok: true });
-    expect(done.toolsUnavailable).toBeUndefined();
+    const { turnId } = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-named-browser", text: "open the page", integrations: { composio, browser } });
+    expect(await completed(turnId)).toMatchObject({ ok: true });
     const dumped = seen();
     expect(dumped.mcpAtPrompt).toMatchObject({ murage_connectors: "connected", browser: "pending" });
-    expect(dumped.promptAtMs).toBeLessThan(MCP_OPTIONAL_WAIT_MS + 1_500);
-    expect(Date.now() - started).toBeLessThan(MCP_OPTIONAL_WAIT_MS + 6_000);
-    expect(controls().some((c) => c.request.subtype === "mcp_reconnect")).toBe(false);
+    const prompt = dumped.prompt.message.content;
+    expect(prompt.split(LOADING_LINE).length - 1).toBe(1);
+    expect(prompt.indexOf(LOADING_LINE)).toBeLessThan(prompt.indexOf("open the page"));
+    expect(prompt.split("[Murage:").length - 1).toBe(1);
+  }, 60_000);
+
+  it("W-QUIET: optional servers that are connected when the prompt goes out add no line", async () => {
+    process.env.FAKE_CLAUDE_MCP_READY_MS = JSON.stringify({ murage_connectors: 200, browser: 0 });
+    const { turnId } = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-quiet-browser", text: "hi", integrations: { composio, browser } });
+    expect(await completed(turnId)).toMatchObject({ ok: true });
+    const dumped = seen();
+    expect(dumped.mcpAtPrompt).toMatchObject({ murage_connectors: "connected", browser: "connected" });
     expect(dumped.prompt.message.content).not.toContain("[Murage:");
   }, 60_000);
 

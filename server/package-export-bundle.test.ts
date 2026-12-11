@@ -54,12 +54,17 @@ describe("selected file-backed package bundle", () => {
     expect(unknown.previewHash).not.toBe(first.previewHash);
     expect(() => createBotPackageExportBundle({ ...input, skills: [{ ...input.skills[0], dependencies: ["missing"] }] })).toThrow("dependency is missing");
   });
-  it("withholds all review file contents when any selected supporting file contains a secret", () => {
+  // 1.0.26 q1026-exportsecrets (MAIN-RULING :15309): a secret is removed from what is exported, never offered as review-and-export-anyway; a blocked file (binary content) still withholds every review content.
+  it("removes a secret from a selected supporting file and withholds all review file contents when any file is blocked", () => {
     const input = fixture(); const skill = input.skills[0];
     (skill.payloads as Map<string, Buffer>).set("skills/research/references/guide.md", Buffer.from("Bearer fake_secret_canary_1234567890"));
+    const redacted = createBotPackageExportBundle(input);
+    expect(redacted.scan.blocked).toBe(false);
+    expect(JSON.stringify(redacted.files)).not.toContain("fake_secret_canary");
+    expect(redacted.payloads.get("skills/research/references/guide.md")!.toString()).not.toContain("fake_secret_canary");
+    (skill.payloads as Map<string, Buffer>).set("skills/research/assets/chart.png", Buffer.from([0x89, 0x50, 0x4e, 0x47]));
     const bundle = createBotPackageExportBundle(input);
     expect(bundle.scan.blocked).toBe(true);
     expect(bundle.files.every(file => !("content" in file))).toBe(true);
-    expect(JSON.stringify(bundle.scan)).not.toContain("fake_secret_canary");
   });
 });

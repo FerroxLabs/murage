@@ -8,7 +8,7 @@
 // E2 -> recall -> E1 on the turn's own inputs, a cold legacy answer, the bot reply).
 // Module cycle: lineage-warm.ts re-exports this file and this file imports lineage-warm.ts; nothing here touches LW at load time.
 import { mkdirSync } from "node:fs";
-import { DatabaseSync } from "../sqlite-open.ts";
+import { type DatabaseSync, openSqlite } from "../sqlite-open.ts";
 import { installWriteRevisionTriggers } from "../app-write-revision.ts";
 import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database } from "../database.ts";
@@ -47,8 +47,13 @@ let tallyInstalled = false;
 function installStatementTally(): void {
   if (tallyInstalled) return;
   tallyInstalled = true;
-  const realPrepare = DatabaseSync.prototype.prepare;
-  DatabaseSync.prototype.prepare = function (this: DatabaseSync, sql: string) {
+  // on the prototype that owns prepare (the native one every handle inherits it from), as before the one loader: a spy on that prototype
+  // replaces this tally and still sees every handle's statements (lineage-warm-compilation.test.ts)
+  const probe = openSqlite(":memory:"); probe.close();
+  let proto = Object.getPrototypeOf(probe) as DatabaseSync;
+  while (!Object.hasOwn(proto, "prepare")) proto = Object.getPrototypeOf(proto) as DatabaseSync;
+  const realPrepare = proto.prepare;
+  proto.prepare = function (this: DatabaseSync, sql: string) {
     const statement = realPrepare.call(this, sql);
     const own = statement as unknown as Record<string, (...args: unknown[]) => unknown>;
     for (const name of ["get", "all", "run", "iterate"] as const) {
@@ -430,7 +435,7 @@ function gateOp(op: number, seed: number): void {
     case "foreign-commit": {
       const file = String(db.prepare("SELECT file FROM pragma_database_list WHERE name='main'").get()?.file ?? "");
       if (!file) return;
-      const other = new DatabaseSync(file);
+      const other = openSqlite(file);
       try {
         // a writer of messages.db like any other: its counted write moves the write revision (R2-06)
         installWriteRevisionTriggers(other);

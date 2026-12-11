@@ -313,13 +313,14 @@ export type BackupSetupOutcome =
   | { state: "cancelled" }
   | { state: "needs-schedule" }
   | { state: "capturing" }
+  | { state: "scheduled" }
   | { state: "no-first-backup" }
   | { state: "first-backup-failed"; message: string };
 
 export interface BackupSetupSteps {
   applyStatus(next: BackupScheduleStatus): void;
   createdKey(note: { label: string; publicKey: string | null; folder: string }): void;
-  notice(text: string): void;
+  notice?(text: string): void;
 }
 
 /** Setting up backups, end to end: choose the folder (one dialog in the
@@ -349,7 +350,7 @@ export async function completeBackupSetup(bridge: BackupScheduleBridge, options:
   const note = createdKeyNote((answer as { created?: unknown }).created);
   if (note) steps.createdKey(note);
   if ("cancelled" in answer && answer.cancelled === true) {
-    steps.notice(note ? `Setup was cancelled, so nothing was turned on. Your recovery key ${note.label} was made and left in ${note.folder}.` : "Setup cancelled. Nothing was changed.");
+    steps.notice?.(note ? `Setup was cancelled, so nothing was turned on. Your recovery key ${note.label} was made and left in ${note.folder}.` : "Setup cancelled. Nothing was changed.");
     return { state: "cancelled" };
   }
   const next = answer as BackupScheduleStatus;
@@ -368,14 +369,20 @@ export async function completeBackupSetup(bridge: BackupScheduleBridge, options:
   const preUpgradeRefused = pending?.preUpgrade === true && next.preUpgradeSupported !== true;
   const preUpgrade = pending?.preUpgrade !== undefined && !preUpgradeRefused ? pending.preUpgrade : saved.preUpgrade;
   const choice = enabledSchedule({ ...saved, preUpgrade, closedApp: false, time: saved.time.trim() || DEFAULT_BACKUP_TIME }, next, true);
-  if (!choice) { steps.notice("Backup folder and recovery key saved. Choose a time below, then turn on daily backups."); return { state: "needs-schedule" }; }
+  if (!choice) { steps.notice?.("Backup folder and recovery key saved. Choose a time below, then turn on daily backups."); return { state: "needs-schedule" }; }
   const enabled = await bridge.configure(next.revision, { ...choice, allowIdleRestart: true });
   steps.applyStatus(enabled);
-  if (!enabled.enabled) { steps.notice("Settings saved; daily backups are still off."); return { state: "needs-schedule" }; }
+  if (!enabled.enabled) { steps.notice?.("Settings saved; daily backups are still off."); return { state: "needs-schedule" }; }
   // The page shows the latest notice: the refused choice rides on each.
   const refusedNote = preUpgradeRefused ? ` ${SETUP_NO_PRE_UPGRADE}` : "";
-  if (!bridge.runNow) { steps.notice(SETUP_NO_FIRST_BACKUP + refusedNote); return { state: "no-first-backup" }; }
-  steps.notice(SETUP_FIRST_BACKUP_RUNNING + refusedNote);
+  // First run (MAIN 2026-12-07, q1025-firstrunbackup): the closing card sets
+  // backups up, but takes no backup there and then. Every in-app backup closes
+  // and reopens the window, and this setup skips the dialog where the person
+  // agrees to that, so the first backup waits for the schedule like every
+  // later one.
+  if (options && "firstRun" in options) return { state: "scheduled" };
+  if (!bridge.runNow) { steps.notice?.(SETUP_NO_FIRST_BACKUP + refusedNote); return { state: "no-first-backup" }; }
+  steps.notice?.(SETUP_FIRST_BACKUP_RUNNING + refusedNote);
   try { steps.applyStatus(await bridge.runNow(enabled.revision)); }
   // The schedule stays on — it is correctly configured — but nothing here may
   // claim a backup exists.
@@ -445,11 +452,12 @@ export function backupSetupVerified(status: BackupScheduleStatus | null | undefi
   return Boolean(status?.supported && status.enabled && backupReceiptCurrent(status));
 }
 
-/** "off": the person chose to keep backups off. "not-first-run": this data
+/** "scheduled": backups are on and the first one runs at its scheduled time.
+ * "off": the person chose to keep backups off. "not-first-run": this data
  * folder has had backups before, so the first run leaves them as they are.
  * "unsupported": backups cannot run on this computer yet while setup still
  * waits on this step. */
-export type FirstRunBackupResult = "verified" | "unverified" | "cancelled" | "unavailable" | "off" | "not-first-run" | "unsupported";
+export type FirstRunBackupResult = "scheduled" | "verified" | "unverified" | "cancelled" | "unavailable" | "off" | "not-first-run" | "unsupported";
 
 export const FIRST_RUN_BACKUP_COPY = {
   working: "Setting up your backups and taking the first one",
@@ -462,8 +470,10 @@ export const FIRST_RUN_BACKUP_COPY = {
 } as const;
 
 /**
- * The first-run backup step. A fresh install turns a local backup on, runs one
- * and waits until it has been checked, and only then answers "verified".
+ * The first-run backup step, run when the closing card mounts. It turns a
+ * local backup on and answers "scheduled": the first backup runs at its
+ * scheduled time, never from here (MAIN 2026-12-07). "verified" only once a
+ * checked backup of the folder and key in use is there.
  * A window that reopened mid-backup (the backup closes and reopens it) picks
  * up where it left off: it never sets up twice, and it does not answer
  * "verified" until the receipt is there.
@@ -500,11 +510,13 @@ export async function ensureFirstRunBackup(
     if (outcome.state === "cancelled") return "cancelled";
     if (outcome.state === "first-backup-failed") { options.reason?.(outcome.message); return "unverified"; }
     if (outcome.state === "no-first-backup") { options.reason?.(SETUP_NO_FIRST_BACKUP); return "unverified"; }
+    if (outcome.state === "scheduled") return "scheduled";
     if (outcome.state !== "capturing") { options.reason?.(FIRST_RUN_BACKUP_COPY.unverified); return "unverified"; }
     status = await bridge.status();
-  } else if (!status.pending && !backupReceiptCurrent(status) && bridge.runNow) {
-    // On, but no backup behind it: take one now rather than call it done.
-    try { status = await bridge.runNow(status.revision); } catch (cause) { options.reason?.(firstBackupError(cause)); return "unverified"; }
+  } else if (!status.pending) {
+    // On, with no checked backup yet: the first one runs on its schedule, not
+    // here (no backup restart from the closing card).
+    steps.applyStatus(status); return "scheduled";
   }
   for (let waited = 0; waited <= waitMs; waited += pollMs) {
     steps.applyStatus(status);

@@ -1,4 +1,5 @@
 import "../../shared/win-hide-child-process.mjs";
+import { redactConfiguredValues } from "../../shared/configured-value-redaction.cjs";
 import { withHideInherit } from "../../shared/win-hide-child-process.mjs";
 import type { EngineTransport } from "../../shared/engine-transport.ts";
 import { NotModelRequest } from "../../shared/engine-transport.ts";
@@ -14,16 +15,16 @@ import type { Readable, Writable } from "node:stream";
 import { existsSync } from "node:fs";
 import type { AgentBrowserSpec } from "../browser-engine.ts";
 import { createLineSplitter, writeMcpLine, registerChildMcpInput } from "../mcp-bridge.ts";
-import { BuiltinFloorGate, floorToolResult } from "../browser-floor-builtin.ts";
+import { BuiltinFloorGate, builtinNoLimits, builtinOwnerTurn } from "../browser-floor-builtin.ts";
 import { BEFOREUNLOAD_GUARD_SCRIPT } from "../browser-beforeunload-guard.ts";
 import { cdpUrlFromCli, startTargetGuard, type TargetGuard } from "./headless-target-guard.ts";
 import { HEADLESS_MODEL_TOOLS, listHeadlessBrowserTools, validateHeadlessBrowserCall } from "../browser-engine-policy.ts";
 import { turnSecret, turnSecretWired } from "../turn-credential.ts";
+import { browserResult, dispatchBrowserTool, handleBrowserRpc, type BrowserRpc } from "./unified-browser-core.ts";
 
 const TOOL_NOT_AVAILABLE = "That browser tool is not available to bots.";
 const FAILURE = "Headless browser request refused or unavailable; the turn may have ended or control changed.";
 type Authority = { spec: AgentBrowserSpec; held: boolean };
-type Rpc = { id?: string | number | null; method?: string; params?: Record<string, unknown> };
 export interface EngineClient {
   /** Aborting `signal` withdraws the request: the peer is sent MCP
    * `notifications/cancelled` naming it. The promise still settles only on the
@@ -224,6 +225,10 @@ export function createHeadlessBrowserProxy(options: {
   startTargetGuard?: (url: string, source: string) => Promise<TargetGuard>;
   /** The engine's browser endpoint; by default asked of the engine's own CLI for this session. */
   cdpUrl?: (spec: AgentBrowserSpec) => Promise<string | undefined>;
+  /** The owner's own turn at No limits: the floor is skipped as on the extension path. */
+  noLimits?: boolean;
+  /** The owner's own typed turn: only it trusts a step the floor could not read (MAIN-RULING :16421 (1)). Absent = v6a floor. */
+  ownerTurn?: boolean;
 }) {
   const documents = new WebDocuments();
   let engine: EngineClient | null = null;
@@ -231,10 +236,9 @@ export function createHeadlessBrowserProxy(options: {
   let stopped = false;
   let targetGuard: Promise<TargetGuard | undefined> | undefined;
   let activeGuard: TargetGuard | undefined;
-  let guardAttempts = 0;
   let closePromise: Promise<void> | undefined;
   const connectGuard = async () => {
-    guardAttempts++;
+    activeGuard?.close();
     const attempt = (async () => {
       const url = await (options.cdpUrl ?? cdpUrlFromCli)(spec!);
       return url ? await (options.startTargetGuard ?? startTargetGuard)(url, BEFOREUNLOAD_GUARD_SCRIPT) : undefined;
@@ -262,50 +266,50 @@ export function createHeadlessBrowserProxy(options: {
   const clean = (value: unknown) => {
     let serialized = JSON.stringify(value);
     if (serialized === undefined) throw new Error(FAILURE);
-    for (const secret of [...(typeof options.secrets === "function" ? options.secrets() : options.secrets ?? []), spec?.env.AGENT_BROWSER_ENCRYPTION_KEY]) {
-      if (secret) serialized = serialized.replaceAll(secret, "[redacted]");
-    }
+    serialized = redactConfiguredValues(serialized, [...(typeof options.secrets === "function" ? options.secrets() : options.secrets ?? []), spec?.env.AGENT_BROWSER_ENCRYPTION_KEY ?? ""]);
     return JSON.parse(serialized);
   };
-  const gate = new BuiltinFloorGate();
-  return {
-    async handle(message: Rpc): Promise<unknown | undefined> {
-      if (message.id === undefined) return undefined;
-      const result = (value: unknown) => ({ jsonrpc: "2.0", id: message.id, result: value });
-      try {
-        if (message.method === "initialize") return result({ protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "murage-headless-browser", version: "1" } });
-        if (message.method === "ping") return result({});
-        if (message.method === "tools/list") {
-          const client = await ensureEngine();
-          const upstream = await NotModelRequest("MCP tool protocol or Chrome browser control; no model request is submitted", client.request("tools/list"));
-          const upstreamTools = (upstream as { tools?: unknown } | null)?.tools;
-          const tools = listHeadlessBrowserTools(Array.isArray(upstreamTools) ? upstreamTools.filter((t) => HEADLESS_MODEL_TOOLS.includes((t as { name?: string } | null)?.name ?? "")) : upstreamTools);
-          await authorized();
-          return result({ tools });
-        }
-        if (message.method === "tools/call") {
-          if (!HEADLESS_MODEL_TOOLS.includes(String(message.params?.name))) return result({ isError: true, content: [{ type: "text", text: TOOL_NOT_AVAILABLE }] });
-          const call = validateHeadlessBrowserCall(message.params?.name, message.params?.arguments ?? {});
-          const client = await ensureEngine();
-          // Initialization can cross a turn cancellation; check again at the
-          // last boundary before the child receives any browser action.
-          await authorized();
-          if (call.name === "agent_browser_read") {
-            const input = call.arguments as EngineReadOptions;
-            const reply = await routeBrowserRead("headless", input, nativeReadPort(client, { check: authorized, current: () => !stopped }, documents, "browser"));
-            await authorized();
-            return result(clean(reply));
-          }
-          // The hard floor (T39), before the child receives any step the owner must take.
-          const stop = await gate.guardAgentBrowser(call.name, call.arguments, async (selector) => {
-            const html = clean(await NotModelRequest("MCP tool protocol or Chrome browser control; no model request is submitted", client.request("tools/call", { name: "agent_browser_get_html", arguments: { selector } }))) as { content?: Array<{ text?: unknown }> };
-            return (html.content ?? []).map((c) => (typeof c.text === "string" ? c.text : "")).join("\n");
-          });
-          if (stop !== null) return result(floorToolResult(stop));
+  const gate = new BuiltinFloorGate(options.noLimits === true, undefined, options.ownerTurn === true);
+  const tools = {
+    async list() {
+      const client = await ensureEngine();
+      const upstream = await NotModelRequest("MCP tool protocol or Chrome browser control; no model request is submitted", client.request("tools/list"));
+      const upstreamTools = (upstream as { tools?: unknown } | null)?.tools;
+      const tools = listHeadlessBrowserTools(Array.isArray(upstreamTools) ? upstreamTools.filter((t) => HEADLESS_MODEL_TOOLS.includes((t as { name?: string } | null)?.name ?? "")) : upstreamTools);
+      await authorized();
+      return clean({ tools });
+    },
+    async call(params: BrowserRpc["params"]) {
+      if (!HEADLESS_MODEL_TOOLS.includes(String(params?.name))) return { isError: true, content: [{ type: "text", text: TOOL_NOT_AVAILABLE }] };
+      const call = validateHeadlessBrowserCall(params?.name, params?.arguments ?? {});
+      const client = await ensureEngine();
+      // Initialization can cross a turn cancellation; check again at the
+      // last boundary before the child receives any browser action.
+      await authorized();
+      if (call.name === "agent_browser_read") {
+        const input = call.arguments as EngineReadOptions;
+        const reply = await routeBrowserRead("headless", input, nativeReadPort(client, { check: authorized, current: () => !stopped }, documents, "browser"));
+        await authorized();
+        return clean(reply);
+      }
+      let floorRead = false;
+      return dispatchBrowserTool(gate, call.name, call.arguments,
+        async selector => { floorRead = true; return clean(await NotModelRequest("MCP tool protocol or Chrome browser control; no model request is submitted", client.request("tools/call", { name: "agent_browser_get_html", arguments: { selector } }))); },
+        async () => {
+          // The floor's element read takes time: Stop, a hand-over or close meanwhile ends the call before the engine gets it (ASTRA :16414).
+          if (floorRead) await authorized();
           const answersDialogs = spec?.env.AGENT_BROWSER_NO_AUTO_DIALOG === "1";
-          if (answersDialogs) await answerPendingAlerts(client).catch(() => {});
-          // A guard whose connection ended gets one bounded reconnect; after that tabs are created as before.
-          if (activeGuard && !activeGuard.alive()) { activeGuard = undefined; targetGuard = undefined; guardAttempts = 2; await connectGuard(); }
+          if (answersDialogs) {
+            await answerPendingAlerts(client).catch(() => {});
+            // Tabs opened later get the beforeunload guard at document start, so no call runs without a live guard:
+            // a missing or ended one is connected (starting Chrome first if needed), and if that fails the call is refused.
+            if (!activeGuard?.alive()) await connectGuard();
+            if (!activeGuard) return { isError: true, content: [{ type: "text", text: FAILURE }] };
+            // Answering a dialog and connecting (which can start Chrome) take time: Stop, a hand-over or close meanwhile ends the call here.
+            await authorized();
+            // The guard can end while authority is checked: its liveness is the last check before the engine gets the call.
+            if (!activeGuard?.alive()) return { isError: true, content: [{ type: "text", text: FAILURE }] };
+          }
           let reply: unknown;
           const wantedUrl = call.name === "agent_browser_tab_new" && typeof call.arguments.url === "string" ? call.arguments.url : undefined;
           if (activeGuard && wantedUrl !== undefined) {
@@ -314,24 +318,26 @@ export function createHeadlessBrowserProxy(options: {
             const { url: _url, ...blank } = call.arguments;
             reply = await NotModelRequest("MCP tool protocol or Chrome browser control; no model request is submitted", client.request("tools/call", { name: call.name, arguments: blank }));
             const targetId = /targetId\\?"\s*:\s*\\?"([0-9A-Fa-f]{16,64})/u.exec(JSON.stringify(reply) ?? "")?.[1];
-            if (targetId) await activeGuard.installed(targetId);
+            // The page is only opened in a tab the guard is confirmed on; otherwise the blank tab stays and the call is refused.
+            if (!targetId || !await activeGuard.installed(targetId)) return { isError: true, content: [{ type: "text", text: FAILURE }] };
+            // Creating the tab and waiting for the guard take time: Stop or a hand-over meanwhile ends the call before the page opens.
+            await authorized();
+            if (!activeGuard?.alive()) return { isError: true, content: [{ type: "text", text: FAILURE }] };
             await NotModelRequest("MCP tool protocol or Chrome browser control; no model request is submitted", client.request("tools/call", { name: "agent_browser_open", arguments: { url: wantedUrl } }));
           } else reply = await NotModelRequest("MCP tool protocol or Chrome browser control; no model request is submitted", client.request("tools/call", call));
-          if (answersDialogs) {
-            await answerPendingAlerts(client).catch(() => {});
-            // Once a browser exists: later tabs get the beforeunload guard at document start.
-            // A failed attempt (no browser yet) is retried on the next calls, at most three times.
-            if (!targetGuard && guardAttempts < 3) await connectGuard();
-          }
+          if (answersDialogs) await answerPendingAlerts(client).catch(() => {});
           await authorized();
-          const cleaned = clean(reply);
-          gate.rememberToolResult(call.name, cleaned);
-          return result(cleaned);
-        }
-        return { jsonrpc: "2.0", id: message.id, error: { code: -32601, message: "Unsupported MCP method" } };
+          return clean(reply);
+        });
+    },
+  };
+  return {
+    async handle(message: BrowserRpc): Promise<unknown | undefined> {
+      try {
+        return await handleBrowserRpc(message, "murage-headless-browser", tools);
       } catch {
         proxyTransportLost("headlessBrowser");
-        return result({ isError: true, content: [{ type: "text", text: FAILURE }] });
+        return browserResult(message.id, { isError: true, content: [{ type: "text", text: FAILURE }] });
       }
     },
     close() {
@@ -349,7 +355,7 @@ export function createHeadlessBrowserProxy(options: {
 }
 
 export async function runHeadlessBrowserProxy(input: Readable = process.stdin, output: Writable = process.stdout, env: NodeJS.ProcessEnv = process.env): Promise<void> {
-  const proxy = createHeadlessBrowserProxy({ authorize: createHeadlessAuthorityReader(env), closeSession: () => closeHeadlessAuthority(env), secrets: () => [turnSecret("MURAGE_CONTROL_TOKEN", env)] });
+  const proxy = createHeadlessBrowserProxy({ noLimits: builtinNoLimits(env), ownerTurn: builtinOwnerTurn(env), authorize: createHeadlessAuthorityReader(env), closeSession: () => closeHeadlessAuthority(env), secrets: () => [turnSecret("MURAGE_CONTROL_TOKEN", env)] });
   const seal = () => proxyTransportLost("headlessBrowser");
   const stop = () => { seal(); input.destroy(); void proxy.close().catch(() => { process.exitCode = 1; }); };
   input.once("end", seal); input.once("error", seal); input.once("close", seal);
@@ -359,7 +365,7 @@ export async function runHeadlessBrowserProxy(input: Readable = process.stdin, o
   const splitter = createLineSplitter((line) => { lines.push(line); });
   const drain = async () => {
     for (const line of lines.splice(0)) {
-      let message: Rpc;
+      let message: BrowserRpc;
       try { message = JSON.parse(line); } catch { seal(); throw new Error("MEMORY_CONTEXT_REVOKED"); }
       if (!message || typeof message !== "object") { seal(); throw new Error("MEMORY_CONTEXT_REVOKED"); }
       const response = await proxy.handle(message);

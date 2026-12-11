@@ -7,7 +7,8 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "node:sqlite";
+import { openSqlite } from "./sqlite-open.ts";
 import { setWrittenMeter } from "./io-written.ts";
 import { loadIoMeterAddon, type ExclusionAddon, type IoMeterFileId } from "./engine-exclusion.ts";
 import { useApplicationMeter } from "./sentinel/io-meter.ts";
@@ -25,7 +26,7 @@ export function ensureIoMeter():boolean {
  try{
   const loaded=loadIoMeterAddon(),candidate=loaded?.addon,path=loaded?.path,id=loaded?.id;
   if(!candidate?.ioMeterAdd||!candidate.ioMeterTotal||!candidate.ioMeterBytes||!path||!id)return false;
-  const db=new DatabaseSync(":memory:",{allowExtension:true});
+  const db=openSqlite(":memory:",{allowExtension:true});
   try{db.loadExtension(path,"sqlite3_muragemeter_init");db.enableLoadExtension(false);nativeMeterPath=path;nativeMeterId=id;}catch(error){db.close();throw error;}
   // SQLITE_OK_LOAD_PERMANENTLY pins the callbacks; this handle additionally keeps
   // the bootstrap alive for the lifetime of this thread. No disk/shm is opened.
@@ -225,6 +226,9 @@ export function ioMeterPageSize():number {
 }
 
 export function ioMeterNativePath():string|undefined {ensureIoMeter();return nativeMeterPath;}
+/** macOS: the native meter addon's own kernel write count for this process (exclusion.c diskWritten), undefined when there is no
+ * meter addon or it has none. Unchecked: os-disk-written.ts judges the value. */
+export function ioMeterDiskWritten():unknown {return ensureIoMeter()?addon!.diskWritten?.():undefined;}
 export function ioMeterNativeId():IoMeterFileId|undefined {ensureIoMeter();return nativeMeterId;}
 
 /** FGCOPY is metered but uncapped; a caller's synchronous BG bracket is restored afterwards. */

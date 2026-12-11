@@ -12,7 +12,6 @@ import { Store, type BotRecord, type StoreChange } from "./store.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 import { memoryAccess, backgroundMemoryScopes, ensureScope, reconcileMemoryRoster, inMemoryAccessPass, type MemoryRoster } from "./memory/policy.ts";
 import { setMemoryMode } from "./memory/repository.ts";
-import { prepareRecallContextSync } from "./memory/recall-view.ts";
 import { InternalCapabilities } from "./internal-capabilities.ts";
 import { threadHumanPrincipal } from "./human-principals.ts";
 import { downgradeInstallationMemorySchema } from "./installation-memory-downgrade.ts";
@@ -74,7 +73,6 @@ function access(roster: MemoryRoster, botId: string, threadId: string) {
   // Explicit offline maintenance: a plain fixture must publish its roster before preparing a view.
   if(!(roster instanceof Store))reconcileMemoryRoster(roster);
   const oracle=[...new Set(backgroundMemoryScopes(botId,threadId,roster))].sort();
-  prepareRecallContextSync(botId,threadId,roster);
   const registry = new InternalCapabilities(); registry.begin(botId, threadId, "fixture");
   const claim = registry.resolve(`Bearer ${registry.mint({ botId, threadId, generation: "fixture", depth: 0, kind: "memory", skillAuthoring: false })}`)!;
   const issued=memoryAccess(registry, claim, () => roster);
@@ -214,7 +212,7 @@ it("A7.3 person: revoking a linked person's grant removes it from the next acces
   binding("fixture-person-grant", "person", principal.personId, {}, project);
   const registry = new InternalCapabilities(); registry.begin(bot.id, bot.threadId, "fixture", principal);
   const claim = registry.resolve(`Bearer ${registry.mint({ botId: bot.id, threadId: bot.threadId, generation: "fixture", depth: 0, kind: "memory", skillAuthoring: false, humanPrincipal: principal })}`)!;
-  const get = () => {prepareRecallContextSync(bot.id,bot.threadId,store);return memoryAccess(registry, claim, () => store).scopeIds;};
+  const get = () => {return memoryAccess(registry, claim, () => store).scopeIds;};
   expect(threadHumanPrincipal(bot.threadId)).toEqual(principal);
   get(); expect(get()).toContain(project);
   db.prepare("UPDATE memory_scope_bindings SET state='revoked' WHERE id='fixture-person-grant'").run();

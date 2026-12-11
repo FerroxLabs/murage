@@ -122,7 +122,8 @@ describe("engine start hold", () => {
     // retained-reader failure happens before any engine or async setup work.
     const start = source.indexOf("    try {\n      releaseEngineStart = ownerFirstGate.beginStart(threadId);");
     const end = source.indexOf("      await yieldTurnSetup();", start);
-    const catchStart = source.indexOf("    } catch (error) {\n      const e = recallPreparationFailure(error);", end);
+    // Since 6368b4367e the catch opens with recallSetupFailure and the rebuild verdicts; a preparation error takes none of them.
+    const catchStart = source.indexOf("    } catch (error) {\n      const e = recallSetupFailure(error, opts?.recallHeld === true);", end);
     const catchEnd = source.indexOf("      releaseTurnHold();", catchStart) + "      releaseTurnHold();".length;
     expect(start).toBeGreaterThan(0); expect(end).toBeGreaterThan(start);
     expect(catchStart).toBeGreaterThan(end); expect(catchEnd).toBeGreaterThan(catchStart);
@@ -131,7 +132,9 @@ describe("engine start hold", () => {
     const ports = {
       ownerFirstGate: { beginStart }, threadId: "fixture-thread", directReader: {},
       finalizeDirectReader: () => { throw preparation; }, trace: { mark: vi.fn() },
-      recallPreparationFailure: (error: unknown) => error,
+      recallSetupFailure: (error: unknown) => error, opts: undefined, engineCommand: false, ownerTurnsKeptForNextStart: new Set<string>(),
+      RecallHeld: class {}, RecallPreparationPending: class {}, MemoryPinProjectionPending: class {}, RecallViewNotReady: class {},
+      murageSetupRetryable: () => false,
       directRuns: { current: () => false }, run: {}, DirectTurnSetupCancelled: Error,
       acceptedTurnCleanupFailed: false, settleDirectAttempts: failed, dispatchClaimId: "fixture-claim",
       admitted: { rejectionOwner: { current: () => true } }, handbackToken: undefined,

@@ -254,7 +254,7 @@ it("the server is protected from the OOM killer and turns and browsers are not (
 });
 it("the image applies every update at its pinned snapshot and drops snapd (audit tools: grype)", () => {
   const image = readFileSync(fileURLToPath(new URL("../../deploy/cloud-home/build-image.sh", import.meta.url)), "utf8");
-  expect(image).toMatch(/^apt-get -S 20260930T000000Z -o Dpkg::Options::=--force-confold full-upgrade -y$/m);
+  expect(image).toMatch(/^apt-get -S 20261129T000000Z -o Dpkg::Options::=--force-confold full-upgrade -y$/m);
   expect(image).toMatch(/^apt-get purge -y --auto-remove snapd$/m);
 });
 it("the customer image has no sshd: finalize-customer-image.sh purges openssh-server, only the client is installed", () => {

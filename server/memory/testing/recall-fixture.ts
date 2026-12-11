@@ -14,7 +14,7 @@ import { captureSource } from "../capture.ts";
 import { captureWork } from "../chunks.ts";
 import { closeMemoryIndexReader } from "../index-reader.ts";
 import { claimMemoryJob, publishMemoryWork } from "../jobs.ts";
-import { fixtureMemoryAccess, settleFixtureRecallViews } from '../../testing/recall-access-fixture.ts';
+import { fixtureMemoryAccess } from '../../testing/recall-access-fixture.ts';
 import { reconcileMemoryRoster, type MemoryAccess, type MemoryRoster } from "../policy.ts";
 import { setMemoryMode } from "../repository.ts";
 import { storeAnchorMessage } from "./anchor-message.ts";
@@ -41,7 +41,6 @@ export function captureAndPublish(text: string, id = `source:${randomUUID()}`, s
   const work = claimMemoryJob("fixture");
   if (!work) throw new Error("Expected a captured source to produce a memory job");
   publishMemoryWork(work, "fixture", captureWork(work));
-  settleFixtureRecallViews();
   return { sourceId: id, jobId: work.id };
 }
 /** Put every record that is waiting for the word index into memory-index.db and mark it indexed. */
@@ -53,7 +52,6 @@ export async function indexPendingRecords(): Promise<number> {
   try { await put(index, rows.map(r => ({ id: String(r.id), version: Number(r.version), scopeId: String(r.scope_id), text: String(r.text), deleted: false, archived: r.state !== "active" }))); }
   finally { index.close(); }
   db.prepare("UPDATE memory_projection_receipts SET lexical_status='indexed' WHERE lexical_status='pending'").run();
-  settleFixtureRecallViews();
   return rows.length;
 }
 /** A bridge standing in for a helper that is busy for good. */

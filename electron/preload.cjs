@@ -178,7 +178,8 @@ contextBridge.exposeInMainWorld("muragebox", {
     status: () => ipcRenderer.invoke("backup-schedule:status"),
     selectReferences: () => ipcRenderer.invoke("backup-schedule:select"),
     setUp: (options) => options === undefined ? ipcRenderer.invoke("backup-schedule:set-up") : ipcRenderer.invoke("backup-schedule:set-up", options),
-    configure: (revision, choices) => ipcRenderer.invoke("backup-schedule:configure", revision, choices),
+    configure: (revision, choices, changeId) => changeId === undefined ? ipcRenderer.invoke("backup-schedule:configure", revision, choices) : ipcRenderer.invoke("backup-schedule:configure", revision, choices, changeId),
+    changes: (afterRevision) => ipcRenderer.invoke("backup-schedule:changes", afterRevision),
     runNow: (revision) => ipcRenderer.invoke("backup-schedule:run-now", revision),
     clearReview: (revision) => ipcRenderer.invoke("backup-schedule:clear-review", revision),
     finishFirstRun: (choice) => ipcRenderer.invoke("backup-schedule:finish-first-run", choice),
@@ -244,12 +245,13 @@ contextBridge.exposeInMainWorld("muragebox", {
     listHomes: () => invokeShown("cloud-home:list-homes"),
     listBots: homeId => invokeShown("cloud-home:list-bots", homeId),
     listEngines: homeId => invokeShown("cloud-home:list-engines", homeId),
-    connectStart: () => invokeShown("cloud-home:connect-start"),
-    connectCancel: () => invokeShown("cloud-home:connect-cancel"),
+    /** BUYCONNECT: "buy" (Get Murage Cloud) or "cloud" (Connect my Cloud); nothing for the plain Connect. */
+    connectStart: via => invokeShown("cloud-home:connect-start", ...(via === "buy" || via === "cloud" ? [via] : [])),
+    connectCancel: (op) => invokeShown("cloud-home:connect-cancel", op),
     /** "Use copied link": no arguments. Main reads the clipboard itself; the link never passes through this window. */
     connectPaste: () => invokeShown("cloud-home:connect-paste"),
     connectStatus: () => invokeShown("cloud-home:connect-status"),
-    disconnect: homeId => invokeShown("cloud-home:disconnect", homeId),
+    disconnect: (homeId, deviceId) => invokeShown("cloud-home:disconnect", homeId, deviceId),
     lendState: () => invokeShown("lent-computer:state"),
     lendOpenApproval: () => invokeShown("lent-computer:open-approval"),
     open: (homeId, reconnecting) => invokeShown("cloud-home:open", homeId, ...(reconnecting === true ? [true] : [])),
@@ -346,6 +348,7 @@ contextBridge.exposeInMainWorld("muragebox", {
     pairing: (open, expectedToken) => ipcRenderer.invoke("companion:pairing", open, expectedToken),
     cloudDesktop: (deviceId, allowed) => ipcRenderer.invoke("companion:cloud-desktop", deviceId, allowed),
     revoke: (deviceId) => ipcRenderer.invoke("companion:revoke", deviceId),
+    removalStatus: (deviceId) => ipcRenderer.invoke("companion:removal-status", deviceId),
     shareAsk: (deviceId, allowed) => ipcRenderer.invoke("companion:share-ask", deviceId, allowed),
   },
   /** Optional account-backed HTTPS access for Companion. Secrets stay in the
@@ -356,12 +359,14 @@ contextBridge.exposeInMainWorld("muragebox", {
     verifyCode: (email, code) => ipcRenderer.invoke("companion-account:verify-code", email, code),
     retry: () => ipcRenderer.invoke("companion-account:retry"),
     signOut: () => ipcRenderer.invoke("companion-account:sign-out"),
+    computers: () => ipcRenderer.invoke("companion-account:computers"),
+    removeComputer: (id) => ipcRenderer.invoke("companion-account:remove-computer", id),
   },
   localControl: {
     status: () => ipcRenderer.invoke("cua:linux-status"),
     enable: () => ipcRenderer.invoke("cua:linux-enable"),
     disable: () => ipcRenderer.invoke("cua:linux-disable"),
-    retry: () => ipcRenderer.invoke("cua:linux-retry"),
+    retry: (options) => ipcRenderer.invoke("cua:linux-retry", options),
   },
   /** Arms exactly one display-media request from the current renderer frame. */
   beginScreenPreviewIntent: () => ipcRenderer.sendSync("screen:preview-intent"),
@@ -536,6 +541,8 @@ contextBridge.exposeInMainWorld("muragebox", {
   pickFolder: (current) => ipcRenderer.invoke("desktop:pick-folder", current),
   /** Writes the redacted diagnostics report to a user-chosen file; resolves
    * the path, or null when the save dialog was cancelled. */
+  /** Opens this computer's server.log (the "Murage has stopped" banner's Open log). */
+  openServerLog: () => ipcRenderer.invoke("desktop:open-server-log"),
   exportDiagnostics: (selection) => selection === undefined ? ipcRenderer.invoke("desktop:export-diagnostics") : ipcRenderer.invoke("desktop:export-diagnostics", selection),
   artifactAction: (id, action) => ipcRenderer.invoke("desktop:artifact-action", id, action),
   revealWorkspace: (botId, threadId) => ipcRenderer.invoke("desktop:reveal-workspace", botId, threadId),
@@ -650,6 +657,8 @@ contextBridge.exposeInMainWorld("muragebox", {
     download: () => ipcRenderer.invoke("update:download"),
     install: () => ipcRenderer.invoke("update:install"),
     retry: () => ipcRenderer.invoke("update:retry"),
+    getUpdatesEarly: () => ipcRenderer.invoke("update:get-early"),
+    setUpdatesEarly: (early) => ipcRenderer.invoke("update:set-early", early === true),
     /** Step back to the previous version; takes nothing, the app asks before it quits. */
     preparePreviousVersion: () => ipcRenderer.invoke("update:prepare-previous-version"),
     onState: (cb) => {

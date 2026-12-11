@@ -6,7 +6,7 @@
 // into exactly one of eligible / later / excluded / closed, and refuses to guess when the index cannot answer (503, no
 // batch). Everything the route and the apply need that is not plain HTTP lives here, over small dependency interfaces, so
 // the same code runs against the real Store in tests.
-import { APPROVE_ALL_CAP, bulkEligibility, bulkKindKey, type ApproveAllBatch, type ApproveAllBatches, type BatchCard, type BulkReasonKey, type BulkVerdict } from "./approve-all.ts";
+import { bulkEligibility, bulkKindKey, type ApproveAllBatch, type ApproveAllBatches, type BatchCard, type BulkReasonKey, type BulkVerdict } from "./approve-all.ts";
 import { approvalDigestSync } from "./approval-fresh-auth.ts";
 import type { Message, Store } from "./store.ts";
 
@@ -159,7 +159,6 @@ export function partitionThread(deps: PartitionDeps, threadId: string, requestId
     if (card.orphaned) { excludeWith("orphaned"); continue; }
     const verdict = deps.eligibility(card, requestId);
     if (!verdict.ok) { excludeWith(verdict.reasonKey); continue; }
-    if (out.eligible.length >= APPROVE_ALL_CAP) { out.later.push(entry); continue; }
     out.eligible.push({
       ...entry, ...(botId ? { botId } : {}), kindLine: bulkKindKey(card.tool ?? ""),
       ...(typeof card.wants === "string" && card.wants ? { wants: card.wants } : {}),
@@ -196,8 +195,11 @@ export function buildThreadPreview(
   };
 }
 
-/** U3: a thread batch is applied only while its thread is still visible to the caller's door (S13). The Inbox screen batch is not thread scoped. */
-export function threadBatchAccessible(batch: Pick<ApproveAllBatch, "scope">, threads: ReadonlyArray<{ threadId: string }>): boolean {
+/** U3: a thread batch is applied only while its thread is still visible to the caller's door (S13). The Inbox screen batch is not thread scoped.
+ *  CHIEF-TRIAGE-1023 section 2.6: a `triage:` batch spans threads, so it is gated per ticked card (pass `card`), after the phone proof;
+ *  without a card it passes, as any non-thread scope does. */
+export function threadBatchAccessible(batch: Pick<ApproveAllBatch, "scope">, threads: ReadonlyArray<{ threadId: string }>, card?: Pick<BatchCard, "threadId">): boolean {
+  if (batch.scope?.startsWith("triage:")) return card === undefined || threads.some((thread) => thread.threadId === card.threadId);
   if (!batch.scope?.startsWith("thread:")) return true;
   const threadId = batch.scope.slice("thread:".length);
   return threads.some((thread) => thread.threadId === threadId);

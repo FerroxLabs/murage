@@ -2960,6 +2960,15 @@ ENGINE_ENV_PIN = {
     # FUIGO_WORKSPACE_REWIND_GIT are in no allowlist, so a request's value is dropped.
     "fuigoAgent": {**{name: "0" for name in FUIGO_COMPAT_GATES}, "FUIGO_DISABLE_MODEL_REFRESH": "1", "FUIGO_SUBAGENTS": "0",
                    "FUIGO_WORKFLOWS": "0", "FUIGO_SCHEDULER_BACKGROUND_LOOPS": "0", "FUIGO_GOAL": "0",
+                   # H96: no turn-summary or title-refresh model call after each turn, billed to the owner
+                   # (fuigo.ts FUIGO_TURN_SUMMARY_OFF). Pinned after the FUIGO_ prefix scrub, so a request's value
+                   # never reaches the engine: on Cloud the pin always wins.
+                   "FUIGO_TURN_SUMMARY": "0",
+                   # Fuigo 1.0.50's own switch for the early-session title refresh (features.title_refresh).
+                   "FUIGO_TITLE_REFRESH": "0",
+                   # H96 ADDITION 2: the tool that messages a running sub-agent is removed (fuigo.ts
+                   # FUIGO_ACTIVE_AGENT_MESSAGES_OFF); the env beats the owner's Fuigo config file.
+                   "FUIGO_ACTIVE_AGENT_MESSAGES": "0",
                    # An env can only tighten the config gate, so a request can never loosen it; the pin makes the
                    # refusal hold even for a user layer that is not a file at all.
                    "FUIGO_MANAGED_CONFIG_FAIL_CLOSED": "1",
@@ -2979,7 +2988,10 @@ ENGINE_ENV_PIN = {
                    # Compaction's wall clock held at Fuigo's own 300 s default (FUIGO-NO-SILENT-HANG r4): Fuigo reads this
                    # env first, then a remote setting, then 300 (fuigo-shell util/config/resolve/compaction.rs), so the pin
                    # only stops a remote setting or a shell from moving it.
-                   "FUIGO_COMPACTION_WALL_CLOCK_SECS": "300"},
+                   "FUIGO_COMPACTION_WALL_CLOCK_SECS": "300",
+                   # No telemetry (desktop FUIGO_TELEMETRY_OFF): Fuigo 1.0.50 turns telemetry and error reporting off only
+                   # for a non-empty DISABLE_TELEMETRY / DISABLE_ERROR_REPORTING, and also reads FUIGO_TELEMETRY_ENABLED.
+                   "FUIGO_TELEMETRY_ENABLED": "false", "DISABLE_TELEMETRY": "1", "DISABLE_ERROR_REPORTING": "1"},
 }
 # Pinned on a fuigoAgent turn only when its env carries a non-empty FUIGO_API_KEY (FUIGO-NO-SILENT-HANG r3): a keyed
 # turn whose 401 arrives uncharged fails at once instead of parking (sampler_turn.rs; "0" forces the park off). A turn

@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, parse, resolve } from "node:path";
 import { directory } from "./project-folder-leases.ts";
 import { isOwnWorkspaceFileTool, within } from "./own-workspace-approval.ts";
+import { CLAUDE_DRIVER_KIND } from "./contracts.ts";
 export interface ProjectWorkRoot { path: string; dev: string; ino: string; label?: string }
 export type EffectiveProjectProfile = "ask" | "auto-in-roots" | "engine";
 export function canonicalProjectRoots(roots: Array<{ path: string; label?: string }>, options: { dataDir: string }): ProjectWorkRoot[] {
@@ -25,7 +26,7 @@ export function effectiveProjectProfile(profile: string, enabled: boolean, engin
   const askingProfile = enabled && profile === "auto-in-roots" ? "auto-in-roots" : "ask";
   const config = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
   const skipAll = config.fullAuto === true && !enforcement.routeAsks && !enforcement.stopLine;
-  if (engine === "claude") return config.permissionMode === "default" ? askingProfile : "engine";
+  if (engine === CLAUDE_DRIVER_KIND) return config.permissionMode === "default" ? askingProfile : "engine";
   if (engine === "piAgent") return skipAll ? "engine" : askingProfile;
   // Only engines whose structured file asks are supported, in a asking mode.
   if (["fuigoAgent", "geminiAgent", "kimiAgent", "qwenAgent", "hermesAgent", "grokAgent", "opencodeGo"].includes(engine)

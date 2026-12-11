@@ -27,6 +27,8 @@
 //                  every 25 ms). The driver's sendTurn awaits that answer, so a
 //                  test gets a deterministic window in which the harness has
 //                  called sendTurn but the provider turn is not yet accepted.
+//   FAKE_PI_SESSION_GATE_ONCE  path: the first launch never answers its session handshake (writes `<path>.waiting`); later ones answer
+//   FAKE_PI_SESSION_REJECT_ONCE  marker path: with FAKE_PI_NO_SESSION, the first new_session answer (after any gate) is success:false
 //   FAKE_PI_DUMP   path to append {argv, env} JSON, so a test can assert argv shape
 //                  and env hygiene (no leaked secrets into the pi child). Model
 //                  pins, thinking levels, received prompts and every
@@ -124,7 +126,7 @@ if (process.env.FAKE_PI_DUMP) {
           (k) => process.env[k] !== undefined,
         ),
         mcpConfig,
-        gate: process.env.MURAGE_PI_GATE ? { secretLength: process.env.MURAGE_PI_GATE.length, only: process.env.MURAGE_PI_GATE_ONLY ?? null, mode: process.env.MURAGE_PI_GATE_MODE ?? null } : null,
+        gate: process.env.MURAGE_PI_GATE ? { secretLength: process.env.MURAGE_PI_GATE.length, only: process.env.MURAGE_PI_GATE_ONLY ?? null, mode: process.env.MURAGE_PI_GATE_MODE ?? null, memcore: process.env.MURAGE_PI_MEMCORE ?? null } : null,
       }) + "\n",
     );
   } catch {
@@ -382,6 +384,9 @@ process.stdin.on("end", () => { if (!r3Holding) { if (lingerMs > 0) lingerThenEx
 // FAKE_PI_SESSION_GATE: answer the session handshake only once the gate file
 // exists, so the driver's sendTurn stays pending until the test releases it.
 const afterSessionGate = (answer: () => void) => {
+  // SR09: only the first launch's handshake is held, and never answered (the turn never hands its id back); later launches answer
+  const once = process.env.FAKE_PI_SESSION_GATE_ONCE;
+  if (once) { if (existsSync(`${once}.waiting`)) return answer(); writeFileSync(`${once}.waiting`, launchId); return; }
   const gate = process.env.FAKE_PI_SESSION_GATE;
   if (!gate || existsSync(gate)) return answer();
   writeFileSync(`${gate}.waiting`, launchId);
@@ -423,7 +428,11 @@ function handle(cmd: any) {
         return;
       }
       if (process.env.FAKE_PI_NO_SESSION) {
-        afterSessionGate(() => send({ type: "response", command: "new_session", success: true, data: { cancelled: false } }));
+        const rejectOnce = process.env.FAKE_PI_SESSION_REJECT_ONCE;
+        afterSessionGate(() => {
+          if (rejectOnce && !existsSync(rejectOnce)) { writeFileSync(rejectOnce, "rejected"); send({ type: "response", command: "new_session", success: false, error: "Could not create session directory" }); return; }
+          send({ type: "response", command: "new_session", success: true, data: { cancelled: false } });
+        });
         return;
       }
       sessionCounter += 1;

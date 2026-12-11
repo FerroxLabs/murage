@@ -33,7 +33,7 @@ export interface CloudHomeClient {
   pairWithDeviceCode(input: ({ homeId: string; homeOrigin: string; code: string; account: string } | { package: string }) & { cpEnvironment?: "staging" | "prod"; keys: unknown }): Promise<{ homeId: string; deviceId: string; publicOrigin: string; generation: number }>;
   /** ADD DEVICE on an already-paired desktop: mint a code bound to the new device's keys (CP-signed body + home step-up). */
   /** Door v2: make (or reuse) the sealed pending key pair, then open the system browser on the site's connect page. */
-  startConnect(input?: { cpEnvironment?: "staging" | "prod" }): Promise<{ pending: true; startedAt: number }>;
+  startConnect(input?: { cpEnvironment?: "staging" | "prod"; via?: "buy" | "cloud" }): Promise<{ pending: true; startedAt: number }>;
   /** Cancel wins over an exchange in flight: a device the home enrolled meanwhile is removed there again (confirmed, or queued until it is). */
   cancelConnect(): Promise<{ pending: false }>;
   /** `open` is false while the selected control plane has no pinned verification key: Cloud is not open on this build yet. */
@@ -47,7 +47,6 @@ export interface CloudHomeClient {
   /** Silent reattach. A 403 forgets the record and answers { disconnected: true }. */
   resume(homeId: string): Promise<{ ok: true } | { ok: false; disconnected?: true; code: string; message: string }>;
   disconnect(homeId: string): Promise<{ disconnected: true }>;
-  mintDeviceCode(input: { homeId: string; cpToken: string; cpEnvironment?: "staging" | "prod"; request: string }): Promise<{ code: string; expiresIn?: number; package: string }>;
 }
 export class CloudHomeError extends Error { code: string; status?: number }
 export const COPY: Readonly<Record<string, string>>;
@@ -60,9 +59,6 @@ export function createCloudHomeClient(options: {
   openExternal?: (url: string) => unknown; generateKeys?: () => any;
 }): CloudHomeClient;
 export function createNativeStepUpConfirm(options: { systemPreferences: unknown; dialog: unknown; platform?: string; getWindow?: () => unknown; resolveBotName?: (homeId: string, botId: string, init: { signal: AbortSignal }) => Promise<string | undefined>; language?: string | (() => string | undefined); lookupMs?: number }): (input: { homeId?: string; method: string; path: string; body?: unknown }) => Promise<boolean>;
-export function buildDeviceRequest(keys: { sessionPublicKey: string; assertionPublicKey: string }): string;
-export function parseDeviceRequest(text: string): { scope: "owner-desktop"; publicKey: string; assertionKey: string };
-export function buildDeviceCodePackage(input: { homeId: string; homeOrigin: string; account: string; code: string }): string;
 export function parseDeviceCodePackage(text: string): { homeId: string; homeOrigin: string; account: string; code: string };
 export function stepPurpose(method: string, pathWithQuery: string, body: unknown): string;
 export function verifyHomeKey(envelope: unknown, jwk: unknown, now?: number): Record<string, unknown>;

@@ -49,6 +49,17 @@ it("F13 Resume ignores stopped goals but respects the current goal and period bu
   expect(disabled()).toBe(true);
 });
 
+// SR16 (1): a close a restore held is offered Close (GroupView onCloseProject), the action its restore note names; the project GET marks
+// it closeHeld (server/restore-fence.test.ts). A close still running, and a closed project, are not offered Close.
+it('SR16 offers Close on a close a restore held, and only there while closing', async () => {
+  const { projectCloseOffered } = await import("@/lib/project-client");
+  expect(projectCloseOffered({ ...read(), closing: true, closeHeld: true })).toBe(true);
+  expect(projectCloseOffered({ ...read(), closing: true })).toBe(false);
+  expect(projectCloseOffered({ ...read(), lifecycle: "closed" })).toBe(false);
+  expect(projectCloseOffered(read())).toBe(true);
+  expect(readFileSync(new URL("./GroupView.tsx", import.meta.url), "utf8")).toContain('onCloseProject={desktop === true && projectCloseOffered(project) ?');
+});
+
 it('C11 hides Resume while closing', () => {
   const project={...read(),closing:true,closeStep:1};
   expect(nodes(ProjectWorkSettings({groupId:'g',project})).filter(n=>n.type==='button'&&n.props.children==='Resume project')).toHaveLength(0);

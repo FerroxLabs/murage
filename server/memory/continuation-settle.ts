@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Owners: warm-keep owns continuation preparation; revoke-marker/revoke-budget
 // own marking and write admission. This consumer never invents a shown verdict.
-import type { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from "node:sqlite";
 import { sessionLookup } from './deny-read.ts';
 import type { LineageReader, LineageVerdict, SessionKey } from './lineage-types.ts';
 import { readsSettledView } from './lineage-types.ts';

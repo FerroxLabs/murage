@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  DEFAULT_ALLOWED_HOME_NEW, assertSupportedSchema, listFiles, unsupportedSchemaKeyword,
+  assertSupportedSchema, listFiles, unsupportedSchemaKeyword,
   binaryIdentity, preflightRoute, bindReflectionRoute, buildReflectionEnv, buildIsolationReport, createTempRoot, emptyMissHistory, markReflectionGitRoot, REFLECTION_GIT_HEAD, gateRun, httpVerdict, isReportedOverLimit,
   parseHeadlessMessages, recordMiss, removeTempRoot, routeFingerprint, settleOutputTokens, validateAgainstSchema, type GateObservation,
 } from "./pip-transport.ts";
@@ -130,7 +130,8 @@ describe("per-run gate and the A.6 miss map", () => {
     expect(v1).toMatchObject({ state: "refused", reason: "isolation", counted: true });
     expect(gateRun({ ...cwd, history: recordMiss(emptyMissHistory(), v1) })).toMatchObject({ state: "unsupported", reason: "managed-config" });
     expect(gateRun(obs(`${INIT}\n${RESULT}`, { homeNewFiles: ["sessions/a.json", "config.toml"] })).state).toBe("validated");
-    expect(gateRun(obs(`${INIT}\n${RESULT}`, { homeNewFiles: ["hooks/x.sh"] }))).toMatchObject({ state: "refused", reason: "isolation" });
+    // 1.0.25: the engine's own temp home is not checked file by file (MAIN-RULING 2026-12-02T06:44:54Z); cwd and root still are.
+    expect(gateRun(obs(`${INIT}\n${RESULT}`, { homeNewFiles: ["hooks/x.sh", "backups/.claude.json.backup.1"] })).state).toBe("validated");
     expect(gateRun(obs(`${INIT}\n${RESULT}`, { overBytes: true }))).toMatchObject({ state: "refused", reason: "bad-output" });
     expect(gateRun(obs(INIT))).toMatchObject({ state: "refused", reason: "bad-output", detail: "no-result-line" });
     const stop = line({ type: "result", subtype: "success", is_error: false, stop_reason: "cancelled", structured_output: { ok: true } });
@@ -224,11 +225,6 @@ describe("gate evidence (audit 7)", () => {
     const v = gateRun(obs(`${INIT}\n${RESULT}`, { rootNewFiles: [".config/x.json"] }));
     expect(v).toMatchObject({ state: "refused", reason: "isolation", missKey: "root:.config/x.json" });
     expect(gateRun(obs(`${INIT}\n${RESULT}`, { rootNewFiles: [".config/x.json"], history: recordMiss(emptyMissHistory(), v) }))).toMatchObject({ state: "unsupported", reason: "managed-config" });
-  });
-  it("the Fuigo and Grok start-up artifacts are admitted by exact shape, nothing wider", () => {
-    const ok = ["docs/user-guide/01-intro.md", "active_sessions.json", "active_sessions.lock", "active_sessions.json.tmp", "sessions/a.json", "logs/x.log", "config.toml", "auth.json"];
-    for (const f of ok) expect(DEFAULT_ALLOWED_HOME_NEW.some((re) => re.test(f)), f).toBe(true);
-    for (const f of ["docs/other.md", "docs/user-guide/sub/x.md", "docs/user-guide/x.sh", "active_sessions.bak", "hooks/x.sh", "AGENTS.md"]) expect(DEFAULT_ALLOWED_HOME_NEW.some((re) => re.test(f)), f).toBe(false);
   });
   it("an unreadable directory is an inspection failure, never an empty inventory; a missing one is empty", () => {
     expect(listFiles(join(base, "does-not-exist"))).toEqual([]);
@@ -336,6 +332,9 @@ describe("temp root and route binding", () => {
     expect(Object.keys(b.env).sort()).toEqual(["FUIGO_API_BASE_URL", "FUIGO_HOME", "FUIGO_MODELS_BASE_URL", "MURAGE_PROVIDER_API_KEY"]);
     const env = buildReflectionEnv("fuigo", "/usr/bin", t.home, t.root, b.env);
     expect(env.HOME).toBe(t.root); expect(env.PATH).toBe("/usr/bin"); expect(env.FUIGO_TELEMETRY_ENABLED).toBe("0");
+    // Fuigo 1.0.50 telemetry and error reporting: non-empty off values, and a binding's empty or on value cannot reopen them
+    const telemetry = buildReflectionEnv("fuigo", "/usr/bin", t.home, t.root, { ...b.env, FUIGO_TELEMETRY_ENABLED: "1", DISABLE_TELEMETRY: "", DISABLE_ERROR_REPORTING: "" });
+    expect([telemetry.FUIGO_TELEMETRY_ENABLED, telemetry.DISABLE_TELEMETRY, telemetry.DISABLE_ERROR_REPORTING]).toEqual(["0", "1", "1"]);
     for (const name of ["FUIGO_SUBAGENTS", "FUIGO_WORKFLOWS", "FUIGO_SCHEDULER_BACKGROUND_LOOPS", "FUIGO_GOAL"]) expect([name, env[name]]).toEqual([name, "0"]);
     // spread last: a binding cannot reopen them
     const reopened = buildReflectionEnv("fuigo", "/usr/bin", t.home, t.root, { ...b.env, FUIGO_WORKFLOWS: "1", FUIGO_SCHEDULER_BACKGROUND_LOOPS: "1", FUIGO_GOAL: "1" });
@@ -343,6 +342,9 @@ describe("temp root and route binding", () => {
     // a trusted folder's .envrc never runs in reflection, and a binding cannot turn it back on
     expect(env.FUIGO_ENVRC_TIMEOUT_SECS).toBe("0");
     expect(buildReflectionEnv("fuigo", "/usr/bin", t.home, t.root, { ...b.env, FUIGO_ENVRC_TIMEOUT_SECS: "30" }).FUIGO_ENVRC_TIMEOUT_SECS).toBe("0");
+    // H96: no turn-summary call after a reflection turn, and a binding cannot turn it back on
+    expect([env.FUIGO_TURN_SUMMARY, buildReflectionEnv("fuigo", "/usr/bin", t.home, t.root, { ...b.env, FUIGO_TURN_SUMMARY: "1" }).FUIGO_TURN_SUMMARY]).toEqual(["0", "0"]);
+    expect([env.FUIGO_TITLE_REFRESH, buildReflectionEnv("fuigo", "/usr/bin", t.home, t.root, { ...b.env, FUIGO_TITLE_REFRESH: "1" }).FUIGO_TITLE_REFRESH]).toEqual(["0", "0"]);
     expect(buildReflectionEnv("grok", "/usr/bin", t.home, t.root, { GROK_ENVRC_TIMEOUT_SECS: "30" }).GROK_ENVRC_TIMEOUT_SECS).toBe("0");
     expect(Object.keys(env)).not.toContain("FUIGO_AGENT");
     const named = buildReflectionEnv("fuigo", "/usr/bin", t.home, t.root, { ...b.env, FUIGO_AGENT: "general-purpose", fuigo_workspace_rewind_git: "1" });

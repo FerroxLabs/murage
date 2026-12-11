@@ -58,7 +58,7 @@ describe("project usage settlement", () => {
   });
   it("shows real charges only, keeps estimates separate, and deduplicates tool operations", () => {
     const r = request();
-    settleProjectUsage(db, r, { ...terminal, engine: "claude", cost: 9 });
+    settleProjectUsage(db, r, { ...terminal, engine: "claudeAgent", cost: 9 });
     settleProjectUsage(db, r, { ...terminal, providerTurnId: "two", charge: 0.2 });
     settleProjectToolCharge(db, r, { ...terminal, operationId: "image-op", charge: 0.3 });
     settleProjectToolCharge(db, r, { ...terminal, operationId: "image-op", charge: 0.3 });

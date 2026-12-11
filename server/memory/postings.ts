@@ -12,7 +12,7 @@
 // that writes the tables directly, and an older build after a downgrade. A file made before this index existed is filled newest first
 // by the helper in short steps (MemoryIndex.fillPostings); until it is, `index_meta` holds `postings_below` and recall says it read
 // only the newest (`bounded`).
-import { DatabaseSync, type StatementSync } from "../sqlite-open.ts";
+import { type DatabaseSync, type StatementSync, openSqlite } from "../sqlite-open.ts";
 
 /** The tokenizer of the `lexical` table, and so of the postings. */
 export const WORD_TOKENIZER = "unicode61";
@@ -104,7 +104,7 @@ let tokenizer: { add: StatementSync; read: StatementSync; clear: StatementSync }
  * connection does the work, so the read-only index handle never writes. */
 export function wordTerms(text: string): string[] {
   if (!tokenizer) {
-    const db = new DatabaseSync(":memory:");
+    const db = openSqlite(":memory:");
     db.exec(`CREATE VIRTUAL TABLE w USING fts5(text,content='',tokenize='${WORD_TOKENIZER}'); CREATE VIRTUAL TABLE v USING fts5vocab(w,'row');`);
     tokenizer = { add: db.prepare("INSERT INTO w(rowid,text) VALUES(1,?)"), read: db.prepare("SELECT term FROM v"), clear: db.prepare("INSERT INTO w(w) VALUES('delete-all')") };
   }

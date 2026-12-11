@@ -207,6 +207,14 @@ export function check(root = ROOT) {
     ...stale.map(file => `listed but not a configured test file: ${file}`),
     ...nodeFiles.filter(file => !wired.has(file)).map(file => `unwired node-test file: ${file} (add a blocking CI/nightly Node runner)`),
   ];
+  // A gate row may claim only OSes where the file's body runs: a whole-file skip there passes that OS's shard with nothing tested.
+  const vitest = new Set(files);
+  for (const [file, { oses }] of gate) {
+    if (!vitest.has(file) || !existsSync(join(root, file))) continue;
+    const runs = guardedOses(readFileSync(join(root, file), "utf8"));
+    const skipped = oses.filter(os => runs !== "all" && !runs.split("+").includes(os));
+    if (skipped.length) problems.push(`gate file ${file} claims ${skipped.join("+")} but its whole body skips there (runs on ${runs}): make it run there or list only ${runs}`);
+  }
   const runners = configGateRunners(root);
   for (const [file, configs] of configOwnedFiles(root)) {
     if (!gate.has(file)) continue;
@@ -247,15 +255,27 @@ export function select({ tier, os, shard, skip = [], config }, root = ROOT) {
 /** OSes a gate file applies to, from its location and its own top-level platform guards. Unsure means all. */
 export function deriveOses(path, source) {
   if (path.startsWith("server/cloud-home/")) return "linux";
+  return guardedOses(source);
+}
+
+/** OSes on which a file's top-level blocks run, from their platform guards: `describe.skipIf(process.platform === "win32")(`
+ * written inline or through a top-level alias (`const posixOnly = describe.skipIf(...)`, then `posixOnly(`). Unsure means all. */
+export function guardedOses(source) {
   const platform = String.raw`process\.platform\s*(===|!==)\s*["'](win32|linux|darwin)["']`;
-  const guard = new RegExp(String.raw`^(?:describe|it|test)\.(skipIf|runIf)\(\s*${platform}\s*\)`);
-  const topLevel = source.split("\n").filter(line => /^(describe|it|test)[.(]/.test(line));
+  const guard = String.raw`(?:describe|it|test)\.(skipIf|runIf)\(\s*${platform}\s*\)`;
+  const aliases = new Map();
+  for (const [, name, kind, op, os] of source.matchAll(new RegExp(String.raw`^(?:const|let|var)\s+(\w+)\s*=\s*${guard}\s*;?\s*$`, "gm"))) {
+    aliases.set(name, [kind, op, os]);
+  }
+  const names = ["describe", "it", "test", ...aliases.keys()].join("|");
+  const topLevel = source.split("\n").filter(line => new RegExp(`^(?:${names})[.(]`).test(line));
   if (!topLevel.length) return "all";
   const union = new Set();
   for (const line of topLevel) {
-    const match = line.match(guard);
+    const head = line.match(/^(\w+)\(/)?.[1];
+    const match = aliases.get(head) ?? line.match(new RegExp(`^${guard}`))?.slice(1);
     if (!match) return "all";
-    const [, kind, op, name] = match;
+    const [kind, op, name] = match;
     const os = { win32: "windows", linux: "linux", darwin: "mac" }[name];
     const runsOnlyThere = (kind === "runIf") === (op === "===");
     for (const each of runsOnlyThere ? [os] : OSES.filter(other => other !== os)) union.add(each);

@@ -37,10 +37,12 @@ export const isNotSent = (error: unknown) => typeof error === "object" && error 
 /** An HTTP status that is the provider's refusal of the request (it did not execute): a 4xx other than 408 (the request timed out). */
 export const refusalStatus = (status: number) => status >= 400 && status < 500 && status !== 408;
 
-/** Records a call's settlement from an answer (rule a). settled_db_at is the database's clock. No-op on a settled call. */
-export async function settleCall(db: D1Database, callId: string, outcome: CallOutcome, at: number, evidence: string | null = null): Promise<void> {
-  await db.prepare(`UPDATE cloud_resource_dispatch_calls SET settled_at=?,settled_db_at=${DB_NOW},outcome=?,evidence=? WHERE id=? AND settled_at IS NULL`)
+/** Records a call's settlement from an answer (rule a). settled_db_at is the database's clock. No-op on a settled call. True when this write
+ *  settled it. */
+export async function settleCall(db: D1Database, callId: string, outcome: CallOutcome, at: number, evidence: string | null = null): Promise<boolean> {
+  const r = await db.prepare(`UPDATE cloud_resource_dispatch_calls SET settled_at=?,settled_db_at=${DB_NOW},outcome=?,evidence=? WHERE id=? AND settled_at IS NULL`)
     .bind(at, outcome, evidence, callId).run();
+  return r.meta.changes === 1;
 }
 /** The database's clock now (the anchor a listing is ordered by). */
 export async function dbNow(db: D1Database): Promise<number> {

@@ -25,7 +25,6 @@ import { LineageAllowance } from "../lineage-allowance.ts";
 import { REVOCATION_JOB_SUBJECT } from "../memory-revocation.ts";
 import { type MemoryAccess, memoryAccess, type MemoryRoster } from "../policy.ts";
 import { readableMemoryRecord } from "../readable.ts";
-import { prepareRecallContextSync } from "../recall-view.ts";
 import type { MemorySearchBridge } from "../search.ts";
 import { FIXTURE_BOT, fixtureRoster, importTopicText } from "./memv2-retention-fixture.ts";
 
@@ -175,7 +174,6 @@ function pTurn(s: PSubjects, committed: boolean, at: () => void = () => {}): PTu
   // (the committed judge's branch evidence is taken HERE, where the production entry points are called from, and again at the end)
   at();
   // an owner turn at this kill point: it prepares its recall view first, as a turn's start does (this writes, as a turn between two batches would)
-  prepareRecallContextSync(FIXTURE_BOT, "thread-a", viewRoster);
   // P1-W: the judge on the forgotten record, on every record of the forgotten file, and on every other live record (the control)
   const live = db.prepare("SELECT id,version FROM memory_records WHERE state='active' AND id<>? ORDER BY rowid").all(s.forgotten.id)
     .map(row => ({ id: String(row.id), version: Number(row.version) })).filter(row => !s.retired.some(r => r.id === row.id));

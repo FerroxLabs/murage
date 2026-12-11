@@ -15,6 +15,7 @@ import { ownerMemoryTicket } from "./authority.ts";
 import { ensureScope, reconcileMemoryRoster } from "./policy.ts";
 import { fixtureMemoryAccess as memoryAccess } from "../testing/recall-access-fixture.ts";
 import { captureMessage, captureSource } from "./capture.ts";
+import { captureStoredMessage } from "./testing/captured-message.ts";
 import { setMemoryCaptureRoster } from "./capture-scope.ts";
 import { setMemoryMode } from "./repository.ts";
 import { readMemoryLearning } from "./learning-policy.ts";
@@ -38,6 +39,7 @@ import { EPISODE_BASIS } from "./pip-episodes.ts";
 import { HELD_PLUGIN_COPY, LOGIN_ROUTE_COPY } from "./pip-transport.ts";
 import { LineageAllowance } from "./lineage-allowance.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
+import { createHash } from "node:crypto";
 import { storeAnchorMessage } from "./testing/anchor-message.ts";
 
 const T0 = 1_760_000_000_000;
@@ -65,7 +67,7 @@ function reply(id: string, at: number, text = "Sure.", thread = "private") {
   captureMessage(database(), thread, { id, at, role: "bot", kind: "text", text, turnTerminal: true, from: { botId: "moss" } } as never); done();
 }
 function action(id: string, at: number, label = "write_file", ok = true, thread = "private") {
-  captureMessage(database(), thread, { id, at, role: "bot", kind: "activity", text: "done", tool: { name: label, ok } } as never); done();
+  captureStoredMessage(database(), thread, { id, at, role: "bot", kind: "activity", text: "done", tool: { name: label, ok } } as never); done();
 }
 const iso = (over: Partial<IsolationReport> = {}): IsolationReport => ({ mcpServers: [], tools: [], homeNewFiles: [], cwdNewFiles: [], exited: true, initLine: true, stopReason: "end_turn", ...over });
 const result = (body: unknown, over: Partial<TextOnlyTurnResult> = {}): TextOnlyTurnResult => ({
@@ -1152,5 +1154,57 @@ describe("a trace day written before 1.0.8 across a change of the owner's zone",
     expect(state().lastTraceDay).toBe("2025-10-10");
     const texts = listEpisodes(database(), "moss").filter(e => e.trace).map(e => e.text);
     expect(texts).toContainEqual(expect.stringMatching(/^On 2025-10-10 we talked: 2 messages in /));
+  });
+});
+
+// MAIN-RULING 2026-12-01T08:08:01Z (5), q1024-forgettool FW36: the forgotten-phrase list a words forget leaves (memory_forget({words}) writes
+// it through forget-words.ts, FW35) keeps the reflection run (runPipReflect, the stub engine proposing the owner's sentence) from proposing it
+/** The row memory_forget({words:[word]}) leaves on the bot's forgotten-phrase list (forget-words.ts noteForgottenPhrases; FW35 drives the
+ *  door writing it): the folded word's sha256 and its length, never the word. */
+function forgottenRow(word: string) {
+  database().exec("CREATE TABLE IF NOT EXISTS forgotten_phrases(bot_id TEXT NOT NULL,digest TEXT NOT NULL,units INTEGER NOT NULL,created_at INTEGER NOT NULL,PRIMARY KEY(bot_id,digest))");
+  database().prepare("INSERT INTO forgotten_phrases VALUES(?,?,?,?)").run("moss", createHash("sha256").update(word, "utf8").digest("hex"), word.length, T0);
+}
+const wholeWord = (word: string) => new RegExp(`(^|[^\\p{L}\\p{N}])${word}([^\\p{L}\\p{N}]|$)`, "iu");
+
+describe("forgotten phrases (FW36)", () => {
+  it("FW36 a reflection run never proposes an owner sentence holding a phrase the owner had the bot forget; other sentences still are", async () => {
+    seedConversation(1, "Please be brief with Okafor.");
+    owner("o9", T0 + 5 * MIN, BRIEF_SENTENCE); reply("b9", T0 + 5 * MIN + 1000);
+    // the row memory_forget({words:["Okafor"]}) leaves (forget-words.ts noteForgottenPhrases; FW35 drives the door writing it): the folded
+    // word's sha256 and its length, never the word
+    database().exec("CREATE TABLE IF NOT EXISTS forgotten_phrases(bot_id TEXT NOT NULL,digest TEXT NOT NULL,units INTEGER NOT NULL,created_at INTEGER NOT NULL,PRIMARY KEY(bot_id,digest))");
+    database().prepare("INSERT INTO forgotten_phrases VALUES(?,?,?,?)").run("moss", createHash("sha256").update("okafor", "utf8").digest("hex"), 6, T0);
+    const r = rig(); r.set(async i => proposeFirst(i));
+    expect((await run(r)).status, "setup: the reflection run applied").toBe("applied");
+    const statements = listProposals(ticket, "moss", roster as never).map(p => p.statement);
+    expect({ okafor: statements.some(s => /okafor/i.test(s)), brief: statements.includes(ownerClaim(BRIEF_SENTENCE).statement) }, "FW36 the proposals after the run").toEqual({ okafor: false, brief: true });
+  });
+  // FW37 through the daily trace runner (maintainPip -> maybeTraceEpisodeSliced, pip-reflect.ts, the day's titles from deps.titleOf).
+  // Row "cut": titles are masked after their 40-character cut, so "Sample" cut to "Sam" is masked and the day is still traced. Row
+  // "template": a forgotten phrase in the trace line itself is not in any title, so only the check of the whole text refuses it.
+  it.each([
+    ["cut", "sam", "x".repeat(36) + " Sample", { traces: 1, holding: 0 }],
+    ["template", "talked", "Harbour log", { traces: 0, holding: 0 }],
+  ] as const)("FW37 (%s) the daily trace runner never saves a forgotten phrase in a day's trace episode", async (_row, word, title, want) => {
+    const { maintainPip } = await import("./pip-reflect.ts");
+    seedConversation(); forgottenRow(word);
+    const r = rig(); r.deps.titleOf = () => title; r.clock.now = T0 + 4 * 86400000;
+    await maintainPip(r.deps);
+    expect(state().lastTraceDay, "setup: the runner reached the conversation's day").toBe(continuityDay(r.clock.now - 86400000));
+    const traces = listEpisodes(database(), "moss").filter(ep => ep.trace);
+    expect({ traces: traces.length, holding: traces.filter(ep => wholeWord(word).test(ep.text)).length }, "FW37 the day's trace episodes").toEqual(want);
+  });
+  // FW38 through the reflection runner (runPipReflect -> writeEpisode, pip-episodes.ts): the stub engine's episode names Okafor. Row "other"
+  // (a different forgotten word) is the control that the same episode is written.
+  it.each([
+    ["other", "tavares", 1],
+    ["forgotten", "okafor", 0],
+  ] as const)("FW38 (%s) a reflection run never saves a model episode holding a phrase the owner had the bot forget", async (_row, word, want) => {
+    const ids = seedConversation(3); forgottenRow(word);
+    const lived = { proposals: [], stance: [], episode: { text: "The owner left three short notes today about Okafor and asked that the harbour lantern stay lit through the night.", sourceIds: ids } };
+    const r = rig(); r.set(async () => result(lived));
+    expect((await run(r)).status, "setup: the reflection run applied").toBe("applied");
+    expect(listEpisodes(database(), "moss").filter(ep => !ep.trace && wholeWord("okafor").test(ep.text)).length, "FW38 model episodes holding Okafor").toBe(want);
   });
 });

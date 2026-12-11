@@ -41,7 +41,7 @@ Open **Settings → Models & engines** in the Murage desktop app and press **Sig
 
 Muse Code is Meta's coding app. Install it from Meta, then sign in once in a terminal with `muse login`, or add your own Meta API key to the Muse Code engine. Meta bills your own Meta account or key, and Meta's terms apply. Muse Code talks only to Meta: it never goes through Flux Router.
 
-Murage always runs Muse Code on a regular model, Muse Spark 1.3 unless you pick another, and never on one of Meta's Contributor models. Contributor models are left out of the list, and if Muse won't take a regular model, Murage doesn't send your message. At Ask and Auto, Muse Code can read your files but can't write them; it writes files only at Full access. The model list comes from Muse Code itself and shows once it has loaded. Muse Code does not update itself while Murage runs it; update it from Meta when you choose. It runs in the desktop app on Mac, Windows and Linux, and is not on Murage Cloud yet.
+Murage always runs Muse Code on a regular model, Muse Spark 1.3 unless you pick another, and never on one of Meta's Contributor models. Contributor models are left out of the list, and if Muse won't take a regular model, Murage doesn't send your message. At Ask first and Auto, Muse Code can read your files but can't write them; it writes files only at Automatic or No limits. The model list comes from Muse Code itself and shows once it has loaded. Muse Code does not update itself while Murage runs it; update it from Meta when you choose. It runs in the desktop app on Mac, Windows and Linux, and is not on Murage Cloud yet.
 
 ## Grok and the model you picked
 
@@ -60,6 +60,8 @@ If Murage still cannot find one, open **Settings → Models & engines** and use 
 ## Model selection
 
 The model picker groups models by the AI service they come from and marks the defaults. Engines that support it can refresh their list of models from the app. A new model choice applies to the next replies; earlier messages stay as they were.
+
+Models in a Flux account show by name, under the account's name, for example "GPT-6.2 Sol" rather than a long identifier. The name comes from the account when it sends a real one (not just the identifier). Otherwise Murage uses its own name for known models, and for any other it makes a readable name from the identifier. Flux Auto, Flux Reasoning, Flux Standard and Flux Fast keep their names.
 
 <ProductScreenshot name="docs-model-picker" alt="The Murage model picker with several cloud and local engines" caption="Every bot can use a different engine and model." />
 

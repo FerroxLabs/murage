@@ -7,11 +7,10 @@ import {removeTempDirSync} from '../testing/cleanup.ts';
 import {buildMemoryBundle} from './bundle.ts';
 import {MemoryDispatchReceipt} from './dispatch.ts';
 import {LineageAllowance} from './lineage-allowance.ts';
-import {stopRecallViewMaintenance} from './recall-view.ts';
 import {proofModule,receipts,setupProofFixture} from './session-proof-fixture.ts';
 
 beforeEach(()=>{closeDatabase();removeTempDirSync(DATA_DIR);mkdirSync(DATA_DIR,{recursive:true});});
-afterEach(()=>{stopRecallViewMaintenance();closeDatabase();});
+afterEach(()=>{closeDatabase();});
 
 for(const size of [300,4200])it(`room ${size} receipts: preparation and every write stay bounded while an old denial refuses`,async()=>{
  const f=setupProofFixture(),p=await proofModule();await receipts(f,size);

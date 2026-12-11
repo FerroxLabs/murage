@@ -29,15 +29,17 @@ export interface SinkInventoryEntry {
 // they cannot inherit a successful route's provenance classification.
 export const INTERNAL_HTTP_ROUTES = Object.freeze([
   ["POST", "project/propose", "ChiefProposalTurns", "23605"],
+  ["POST", "library/search", "searchLibrary", "Library catalog response"],
+  ["POST", "library-proposals", "LibraryProposalService.propose", "Library proposal result"],
   ...["phone_call_place", "phone_call_result"].map(name => ["POST", `phone/${name}`, "servePhoneTool", "phone tool dispatch"]),
   ...["thread-search", "thread-list", "thread-read"].map(name => ["POST", `memory/${name}`, "threadRecallRoute", "23649"]),
-  ...["search", "get", "save", "propose-correction"].map(name => ["POST", `memory/${name}`, "memoryAgentRoute", "23663"]),
+  ...["search", "get", "save", "propose-correction", "forget"].map(name => ["POST", `memory/${name}`, "memoryAgentRoute", "23663"]),
   ...["register-artifact", "needs-owner-now", "voice-note", "stop-line-allowance", "publish-site", "take-down-site", "generate-image", "web-read", "web-search",
     "resolve-image-reference", "device/call", "host-computer", "unified-browser", "headless-browser", "venue/read-messages", "venue/post", "room-share/ask",
-    "bot-management", "access-request", "permission-status", "outcome-proposals", "routine-requests", "skills/stage", "skills/switch", "ask-bot", "delegate-bot", "create-bot",
+    "bot-management", "access-request", "permission-status", "list-teammate-cards", "propose-card-triage", "outcome-proposals", "routine-requests", "skills/stage", "skills/switch", "ask-bot", "delegate-bot", "create-bot",
     "request-browser-connection", "mcp-servers", "ask-user", "show-widget", "update-widget", "request-credential", "connectors/mcp", "computer-activity", "connectors/request"]
     .map(name => ["POST", name, "internal dispatch", "23589–25056"]),
-  ...["image-models", "image-prompt-block", "agents", "routines", "skills"].map(name => ["GET", name, "internal dispatch", "23589–25056"]),
+  ...["image-models", "image-prompt-block", "agents", "routines", "skills", "tool-switches"].map(name => ["GET", name, "internal dispatch", "23589–25056"]),
   ...["image-prompt-blocks", "image-reference-packs", "tool-result"].flatMap(name => ["GET", "POST"].map(method => [method, name, "toolJson/json", "22239–22257"])),
   ...["GET", "POST", "DELETE"].map(method => [method, "computer-control", "internal dispatch", "24979"]),
   ...["GET", "DELETE"].map(method => [method, "headless-browser", "headless browser authority and cleanup", "23589–25056"]),
@@ -46,7 +48,7 @@ export const INTERNAL_HTTP_ROUTES = Object.freeze([
 const entries = new Map<string, SinkInventoryEntry>();
 const dynamicEntries = new Map<string, SinkInventoryEntry>();
 function entry(id: string, mode: ResponseMode, destination: string, producer: string, b17: string, symbol: string): SinkInventoryEntry {
-  const storedContentProducer = /^(?:POST \/api\/internal\/(?:memory\/(?:search|get|thread-search|thread-read|thread-list)|venue\/read-messages|project\/(?:read-messages|bring-in)|resolve-image-reference|ask-bot|delegate-bot)|GET \/api\/internal\/(?:image-prompt-blocks?|image-reference-packs|skills|tool-result|delegations\/[\w-]+))$/.test(destination);
+  const storedContentProducer = /^(?:POST \/api\/internal\/(?:memory\/(?:search|get|thread-search|thread-read|thread-list)|venue\/read-messages|project\/(?:read-messages|bring-in)|library\/search|resolve-image-reference|ask-bot|delegate-bot)|GET \/api\/internal\/(?:image-prompt-blocks?|image-reference-packs|skills|tool-result|delegations\/[\w-]+))$/.test(destination);
   const item = Object.freeze({ id, mode, destination, bindingSource: "immutable admitted generation and concrete live members",
     provenanceProducer: producer, provenanceContract: "explicit-per-response" as const, storedContentProducer, finalGate: "emitConsumingTurnResponse" as const, refusalHandler: "binding.onLedgerRefused" as const, b17, symbol, responseClasses: RESPONSE_CLASSES });
   entries.set(id, item);
@@ -832,9 +834,9 @@ export const reviewedBoundaryRows = Object.freeze([
       "role" : "NOT A SINK"
    },
    {
-      "b17" : "3367, 3390, 3485, 3591",
+      "b17" : "3424, 3447, 3542, 3648",
       "contract" : "§12.6; any consuming delivery still uses §9.1/§12.1",
-      "destination" : "Vendored WebSocket listener implementation; concrete destinations classified separately; electron/vendor/ws.cjs:3367",
+      "destination" : "Vendored WebSocket listener implementation; concrete destinations classified separately; electron/vendor/ws.cjs:3424",
       "inventory" : "FILE",
       "name" : "electron/vendor/ws.cjs",
       "role" : "NOT A SINK"
