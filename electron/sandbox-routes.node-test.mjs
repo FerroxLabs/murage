@@ -87,11 +87,6 @@ const NOT_A_CSP = [
   { file: "server/shell/roles.ts", kind: "literal", equals: "posix debug sandbox", reason: "sed long-option names with no value" },
   // 6d540650b2 carries the approved wipe checker (which bundles server/shell/roles.ts) as one generated file.
   { file: "server/drivers/pi-wipe-check.generated.mjs", kind: "literal", equals: "posix debug sandbox", reason: "bundled copy of the sed long-option names in server/shell/roles.ts" },
-  { file: "server/browser-engine.ts", kind: "literal", includes: "verify its host sandbox", count: 2, reason: "error message text about the browser's own OS sandbox" },
-  { file: "server/browser-sandbox.ts", kind: "literal", includes: "Browser sandbox file access could not", reason: "error message text" },
-  { file: "server/browser-sandbox.ts", kind: "literal", includes: "Windows browser sandbox file access needs repair", reason: "error message text" },
-  { file: "server/browser-sandbox.ts", kind: "literal", includes: "Choose Enable browser", reason: "owner-facing message about Chrome's own sandbox on Ubuntu" },
-  { file: "server/browser-sandbox.ts", kind: "literal", includes: "this copy of Murage (an AppImage", reason: "owner-facing message about Chrome's own sandbox on Ubuntu" },
   { file: "server/composio-standard-tools.ts", kind: "literal", includes: "remote sandbox", reason: "tool description for a remote code sandbox" },
   { file: "server/engine-commands.ts", kind: "literal", equals: "sandbox", reason: "an engine slash-command name in a list" },
 ];

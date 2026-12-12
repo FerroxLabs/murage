@@ -29,6 +29,7 @@ import {
 import { renameWithRetry } from "../atomic.ts";
 import type { HealthPublisher } from "./publisher.ts";
 import { pendingRevocationFigures, withPendingRevocations, type PendingRevocationFigures } from "./pending-revocations.ts";
+import { WORKER_OPEN_SQLITE } from "../sqlite-open.ts";
 
 export const STATS_BUILD_TIMEOUT_MS = 10_000;
 export const STATS_GENERATION_PATTERN = /^db-stats-(\d{1,13})\.sqlite$/;
@@ -44,13 +45,12 @@ export type StatsBuilder = (input: StatsBuildInput) => Promise<BuildResult>;
 // Plain CommonJS for an eval worker: no bundler entry is needed. It only creates the temporary file it is given.
 const BUILD_WORKER_SOURCE = String.raw`
 const { parentPort, workerData } = require("node:worker_threads");
-const { DatabaseSync } = require("node:sqlite");
 const { closeSync, existsSync, fsyncSync, openSync, readFileSync } = require("node:fs");
 const { createHash } = require("node:crypto");
 const { file, snapshot, rows, tables } = workerData;
 try {
   if (existsSync(file)) throw Object.assign(new Error("exists"), { code: "exists" });
-  const db = new DatabaseSync(file);
+  const db = openSqlite(file);
   try {
     db.exec("PRAGMA journal_mode=DELETE");
     db.exec("CREATE TABLE snapshot(version INTEGER NOT NULL, installation_id TEXT NOT NULL, generation INTEGER NOT NULL, at INTEGER NOT NULL, coverage TEXT NOT NULL)");
@@ -69,6 +69,8 @@ try {
 } catch (error) {
   parentPort.postMessage({ ok: false, code: (error && typeof error.code === "string" && /^[a-z-]{1,40}$/i.test(error.code)) ? error.code : "build-failed" });
 }
+// the shared opener (hoisted), last so the statements above stay in one plain literal for write-tx.structure.test.ts
+${WORKER_OPEN_SQLITE}
 `;
 
 /** Builds one generation in a worker thread. Times out (and terminates the worker) after STATS_BUILD_TIMEOUT_MS. */

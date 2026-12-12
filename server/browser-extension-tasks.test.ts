@@ -183,6 +183,29 @@ describe('T20 task access: lifetime and the end-of-task signal', () => {
     ownerMessage++;
     await f.fill(); expect(f.siteAsked).toEqual([A, A]); expect(f.cards).toHaveLength(2);
   });
+  // H26 (Sean 10-26 cards-wait; LEDGER-1026 H26): while a card of the task waits for the owner, neither the 30-minute idle clock nor the
+  // 8-hour limit ends the task (ending it would close the card, approvals cancelBinding). The clocks restart from the answer. RED on 8b14396d93.
+  it('H26 a card waiting 9 hours does not end the task; the idle clock starts again from the answer', async () => {
+    // The card appears inside the action that asks; the action returns once the in-turn wait (15 minutes) parks the card.
+    let since: number | undefined; let f!: F;
+    f = await fixture({ cardWaitingSince: () => since, askAction: async () => { since = f.service.taskInfo(f.id)!.lastAt; f.advance(15 * MIN); return 'waiting' as const; } });
+    await f.fill().catch(() => {}); const first = f.service.taskInfo(f.id)!.taskId;
+    expect(since, 'setup: the action never raised its card').toBeDefined();
+    for (let i = 0; i < 18; i++) { f.advance(30 * MIN); await f.service.expireTasks(); }
+    expect({ task: f.service.taskInfo(f.id)?.taskId, ended: f.ended.map(item => item.reason) }, 'H26 the task ended on a clock while its card waited').toEqual({ task: first, ended: [] });
+    since = undefined;
+    f.advance(29 * MIN); await f.service.expireTasks();
+    expect(f.service.taskInfo(f.id)?.taskId, 'H26 the time the card waited was counted as idle or task time').toBe(first);
+    f.advance(2 * MIN); await f.service.expireTasks();
+    expect(f.ended.map(item => item.reason), 'control: 30 minutes idle after the answer still ends the task').toEqual(['idle']);
+  });
+  it('H26 control: a bot that keeps acting while its card waits is still bounded by the 8 hours', async () => {
+    let since: number | undefined;
+    const f = await fixture({ cardWaitingSince: () => since });
+    await f.fill(); since = f.service.taskInfo(f.id)!.lastAt;
+    for (let i = 0; i < 21; i++) { f.advance(25 * MIN); await f.service.expireTasks(); try { await f.fill(); } catch { ownerMessage++; await f.fill(); } }
+    expect(f.ended.map(item => item.reason), 'H26 a card waiting let an acting bot run past the 8-hour limit').toContain('limit');
+  });
   it('activity inside the window keeps the task, but 8 hours is the hard end', async () => {
     const f = await fixture();
     await f.fill(); const first = f.service.taskInfo(f.id)!.taskId;

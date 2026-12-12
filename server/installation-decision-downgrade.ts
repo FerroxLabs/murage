@@ -2,7 +2,7 @@
 import { copyFileSync } from "./counted-fs.ts";
 import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, rmSync } from "node:fs";
 import { dirname, join } from 'node:path';
-import type { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from "node:sqlite";
 import { APPROVAL_OBJECTS, cancelOpenRecords } from './decision/records.ts';
 import { beginWrite, endWrite, undoWrite } from './write-tx.ts';
 import { syncDirectory } from './atomic.ts';

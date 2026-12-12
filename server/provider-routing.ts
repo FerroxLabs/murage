@@ -10,7 +10,9 @@ import type { ProviderPreset, ProviderProtocol } from "../shared/provider-connec
 import { providerEngineProtocol } from "../shared/provider-engine.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { keepFuigoTurnLogs } from "./fuigo-turn-logs.ts";
+import { fuigoRoutedHomeFor } from "./drivers/acp/fuigo-memory-permission.ts";
 import { isFluxUrl } from "./flux-memory-headers.ts";
+import { FUIGO_HOST_TITLE_PIN } from "./drivers/acp/fuigo-no-limits.ts";
 import { codexProviderTableArgs } from "./flux-routing.ts";
 import { FLUX_MEMORY_APP, FLUX_MEMORY_APP_HEADER, FLUX_MEMORY_CAPTURE_HEADER } from "./flux-memory-wire.ts";
 import { z } from "zod";
@@ -134,7 +136,8 @@ export function validateProviderTurnRoute(driver: string, route: ProviderTurnRou
   if (process.env.MURAGE_CLOUD_ROLE === "home" && driver === "codex" && (route.preset === "flux" || looksLikeFlux(route.baseUrl) || looksLikeFlux(route.apiKey))) throw new Error(cloudHomeCopy.signInEnginesNoFlux);
   // Hole 7: on a home, a provider/Fuigo route never carries the owner's primary Flux key, and the home key goes only to Flux.
   if (process.env.MURAGE_CLOUD_ROLE === "home") { const policy = fluxKeyPolicyError(route.apiKey, route.baseUrl); if (policy) throw new Error(policy); }
-  if (!route.apiKey || !route.connectionId || !route.revision || !route.model || route.model.length > 512 || !/^[A-Za-z0-9][A-Za-z0-9_./:@+-]*$/.test(route.model)) throw new Error("Selected provider connection is incomplete");
+  // A model id may start with "~" (OpenRouter's "Latest" aliases, murage-releases#17); never with "-", which a CLI could read as a flag.
+  if (!route.apiKey || !route.connectionId || !route.revision || !route.model || route.model.length > 512 || !/^[A-Za-z0-9~][A-Za-z0-9_./:@+-]*$/.test(route.model)) throw new Error("Selected provider connection is incomplete");
   if (!providerEngineProtocol(driver, route.preset, route.protocol)) throw new Error("This engine does not support the selected provider protocol");
   const url = new URL(route.baseUrl);
   if ((url.protocol !== "https:" && !(url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))) || url.username || url.password || url.search || url.hash) throw new Error("Selected provider endpoint is invalid");
@@ -203,9 +206,18 @@ export function applyProviderRoute(driver: string, env: NodeJS.ProcessEnv, route
     } else if (context?.homeRoot && driver === "fuigoAgent") { home = resolve(context.homeRoot); mkdirSync(home, { recursive: true, mode: 0o700 }); }
     else {
       const parent = join(DATA_DIR, "native", "provider-turns"); mkdirSync(parent, { recursive: true, mode: 0o700 });
-      home = mkdtempSync(join(parent, `${driver}-`));
+      // H104 (2): a Fuigo chat keeps one home path (it stands in the request before the history), emptied at the start
+      // and the end of every turn so nothing a turn leaves reaches the next. Only the turn that made it removes it: a late
+      // cleanup of the previous turn finds another turn's mark and leaves the folder alone.
+      const owner = driver === "fuigoAgent" && context?.threadId ? randomBytes(12).toString("hex") : null;
+      if (owner) {
+        home = join(parent, fuigoRoutedHomeFor(context!.threadId));
+        rmSync(home, { recursive: true, force: true }); mkdirSync(home, { mode: 0o700 });
+        writeFileSync(join(home, ".murage-turn"), owner, { mode: 0o600 });
+      } else home = mkdtempSync(join(parent, `${driver}-`));
       if (driver === "fuigoAgent") result.freshFuigoHome = { path: home, cloud: false };
       result.cleanup = () => {
+        if (owner) { try { if (readFileSync(join(home, ".murage-turn"), "utf8") !== owner) return; } catch { return; } }
         if (keepLogsFor) keepFuigoTurnLogs(home, keepLogsFor, join(DATA_DIR, "native", "fuigo-turn-logs"));
         rmSync(home, { recursive: true, force: true });
       };
@@ -243,13 +255,14 @@ export function applyProviderRoute(driver: string, env: NodeJS.ProcessEnv, route
       // upstream vendor host" before any request leaves. Murage never writes a
       // subscription model here, so no subscription turn ever gets the lift.
       if (fuigoBlocksHost(routeEndpoint(driver, route))) env[FUIGO_ALLOW_UPSTREAM_ENV] = "1";
-      const fuigoConfig = `[cli]\nuse_leader = false\n[models]\ndefault = "murage_selected"\nsession_summary = "murage_selected"\nprompt_suggestion = "murage_selected"\nweb_search = "murage_selected"\nimage_description = "murage_selected"\nallowed_models = ["murage_selected"]\n[model_providers.${name}]\nbase_url = ${JSON.stringify(routeEndpoint(driver, route))}\nenv_key = "MURAGE_PROVIDER_API_KEY"\napi_backend = "${protocol}"\nauth_scheme = "${route.protocol === "anthropic" ? "x_api_key" : "bearer"}"\n[model.murage_selected]\nmodel = ${JSON.stringify(route.model)}\nmodel_provider = "${name}"\n`;
+      const fuigoConfig = `[cli]\nuse_leader = false\n[models]\ndefault = "murage_selected"\nsession_summary = "murage_selected"\nprompt_suggestion = "murage_selected"\nweb_search = "murage_selected"\nimage_description = "murage_selected"\nallowed_models = ["murage_selected"]\n[model_providers.${name}]\nbase_url = ${JSON.stringify(routeEndpoint(driver, route))}\nenv_key = "MURAGE_PROVIDER_API_KEY"\napi_backend = "${protocol}"\nauth_scheme = "${route.protocol === "anthropic" ? "x_api_key" : "bearer"}"\n[model.murage_selected]\nmodel = ${JSON.stringify(route.model)}\nmodel_provider = "${name}"\n${FUIGO_HOST_TITLE_PIN}`;
+      // H102: the session title is Murage's, so no title call runs on the route's model (session_summary) before each answer
       if (!cloud) writeFileSync(join(home, "config.toml"), fuigoConfig, { mode: 0o600 });
       result.model = "murage_selected";
       if (context?.memoryTools) {
         // This config belongs solely to the task-created routed FUIGO_HOME.
         // Native policy matches actual registered MCP IDs, never display titles.
-        const rules = ["memory_search","memory_get","memory_save","memory_propose_correction","thread_search","thread_list","thread_read"]
+        const rules = ["memory_search","memory_get","memory_save","memory_propose_correction","memory_forget","thread_search","thread_list","thread_read"]
           .map(tool => `{ action = "allow", tool = "mcp", pattern = "murage-memory__${tool}" }`).join(",\n");
         const permission = `\n[permission]\nrules = [\n${rules}\n]\n`;
         if (!cloud) writeFileSync(join(home,"config.toml"),permission,{flag:"a",mode:0o600});

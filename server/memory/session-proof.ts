@@ -278,6 +278,8 @@ function proofWork(a:LineageAllowance,key:SessionKey,ctx:SessionProofContext,see
  const messages=new Map<string,{thread:string;id:string}>();
  const recordSources=new Map<string,string[]>(),scopes=new Map<string,string>();
  const checkedSources=new Set<string>();
+ // L07: each cited memory_records / memory_sources row is read once per proof; its scope is reused by the cite check below
+ const recordRows=new Map<string,{scope:string;kind:string}|null>(),sourceScopes=new Map<string,string>();
  for(const row of rows.slice(0,limit)) {
   const recordRefs=JSON.parse(String(row.record_versions)),sourceRefs=JSON.parse(String(row.source_versions));
   if(!Array.isArray(recordRefs)||!Array.isArray(sourceRefs)||recordRefs.length>256||sourceRefs.length>1024)return fresh('receipt-cite-overflow','overflow');
@@ -305,7 +307,10 @@ function proofWork(a:LineageAllowance,key:SessionKey,ctx:SessionProofContext,see
    // 1.0.23 fencebundle: a thread checkpoint is disclosed by lines (readable.ts CheckpointLines): the receipt cites exactly the sources of
    // the lines it showed, so only those are this session's words; a line it left out (hidden since or before) is not re-read here. A
    // receipt that showed the whole checkpoint cites every line's source and is judged on each, as before.
-   const shownOnly=one("SELECT 1 FROM memory_records WHERE id=? AND version=? AND kind='checkpoint'",record.id,record.version);
+   let known=recordRows.get(ref);
+   if(known===undefined){const row=one('SELECT scope_id,kind FROM memory_records WHERE id=? AND version=?',record.id,record.version);known=row?{scope:String(row.scope_id),kind:String(row.kind)}:null;recordRows.set(ref,known);}
+   if(known)scopes.set(JSON.stringify(['record',record.id,record.version]),known.scope);
+   const shownOnly=known?.kind==='checkpoint';
    for(const id of evidence)if(!shownOnly||sourceRefs.some((r:{id:string})=>r.id===id))sourceIds.add(id);
   }
   if(sourceIds.size>1024)return fresh('receipt-cite-overflow','overflow');
@@ -313,6 +318,7 @@ function proofWork(a:LineageAllowance,key:SessionKey,ctx:SessionProofContext,see
    if(checkedSources.has(id))continue;checkedSources.add(id);
    const source=one('SELECT thread_id,message_id,scope_id FROM memory_sources WHERE id=?',id);
    if(!source)return fresh('memory-changed');
+   sourceScopes.set(id,String(source.scope_id));
    // MAIN ruling CJ-2: a cited record rests on this source, so a later deny of the source's scope must reset the session even
    // when no receipt cites that scope itself. Kept for the deny check only: the reader need not hold the evidence's scope.
    if(footprint!=='wide'&&!footprint.has(String(source.scope_id))){footprint.add(EVIDENCE_SCOPE+String(source.scope_id));if(footprint.size>SESSION_PROOF.FOOTPRINT_MAX)footprint='wide';}
@@ -332,7 +338,7 @@ function proofWork(a:LineageAllowance,key:SessionKey,ctx:SessionProofContext,see
    for(const ref of refs) {
     cites.push({kind,bundleId:String(row.bundle_id),id:ref.id,version:Number(kind==='record'?ref.version:ref.revision)});
     const citeKey=JSON.stringify([kind,ref.id,kind==='record'?ref.version:ref.revision]);
-    let scope=scopes.get(citeKey);
+    let scope=scopes.get(citeKey)??(kind==='source'?sourceScopes.get(ref.id):undefined);
     if(scope===undefined){
      const current=one(`SELECT scope_id FROM ${kind==='record'?'memory_records':'memory_sources'} WHERE id=?${kind==='record'?' AND version=?':''}`,ref.id,...(kind==='record'?[Number(ref.version)]:[]));
      if(!current)return fresh('memory-changed');scope=String(current.scope_id);scopes.set(citeKey,scope);
@@ -363,13 +369,17 @@ function proofWork(a:LineageAllowance,key:SessionKey,ctx:SessionProofContext,see
   if(check && !recheckedCheckpoint && check.seeding===0 && check.dg===before.deny && rows.length===0 && before.seq>=check.log_seq && before.seq-check.log_seq<64 && check.recall_epoch===before.epoch
    && check.view_id===access.view.viewId && check.view_generation===access.view.generation && check.view_digest===access.view.digest
    && !warmConfirmActive() && Date.now()-check.checked<60_000 && !(a.scope==='warm'&&before.seq>check.log_seq)){if(before.seq>check.log_seq)unfoldedTails++;return {kind:'resume'};}
-  const lockGuard=one('SELECT total_changes() AS writes,(SELECT data_version FROM pragma_data_version) AS version');
+  // data_version by the PRAGMA statement on this connection, never the shadowable pragma_data_version table form (MAIN 11-21 DATA_VERSION
+  // READS); total_changes() moves only by this connection's own statements, none of which runs between the two reads, and under the
+  // writer lock below both reads see the one snapshot of that transaction
+  const guard=()=>({writes:one('SELECT total_changes() AS writes')?.writes,version:Number(db.prepare('PRAGMA data_version').get()?.data_version)});
+  const lockGuard=guard();
   try{commitFault?.();}catch(error){commitError=error;throw error;}
   db.exec('BEGIN IMMEDIATE');
   try {
    // Re-read under the writer lock: another connection cannot slip a change
    // between the generation comparison and this checkpoint's commit.
-   const locked=one('SELECT total_changes() AS writes,(SELECT data_version FROM pragma_data_version) AS version');
+   const locked=guard();
    if(before.deny===denyGeneration(db)&&before.epoch===epoch()&&before.seq===seq()&&lockGuard?.writes===locked?.writes&&lockGuard?.version===locked?.version) {
     const insert=db.prepare('INSERT OR IGNORE INTO memory_session_check_cites VALUES(?,?,?,?,?,?,?)');
     let count=Number(one('SELECT cites FROM memory_session_checks WHERE thread_id=? AND driver_instance=? AND native_session=? LIMIT 1',...args)?.cites??0);

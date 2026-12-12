@@ -1,10 +1,12 @@
 import { checkpointDebtCount } from "./checkpoint-debt.ts";
+import { bumpMessagesVersion } from "../inbox-version.ts";
 import { partitionOfScopeKey, executionStore, homeThread, isHomePartition, threadPartition } from "../execution-audience.ts";
 import { teamLabel } from "../team-identities.ts";
 import { candidateReviewReason } from "./automatic-learning.ts";
 import { learningHistory,changeLearningEvent,undoOwnsItsTransactions } from "./learning-history.ts";
 import type { LearningConnection } from "./extractor-connections.ts";
-import { humanBindingStatus, linkHumanBinding, shareHumanScope } from "../human-principals.ts";
+import { humanBindingStatus, isWorkspaceOwner, linkHumanBinding, shareHumanScope, threadHumanPrincipal } from "../human-principals.ts";
+import { notifyOwnerSave } from "./jobs.ts";
 import { continuityReadSchema, deleteBotIdentity, deletePipRecord, rejectGenericForgetOfPip, identityDeleteSchema, identityReadSchema, identityWriteSchema, readBotIdentity, readContinuity, writeBotIdentity } from "./identity.ts";
 import { isPipKind } from "./pip-kinds.ts";
 import { confirmPipProposal, dismissPipProposal, keepPipRecord, listProposals, pipDisputes } from "./pip-lived.ts";
@@ -23,10 +25,22 @@ import { realpathSync } from "node:fs";
 import { samePath } from "../../shared/path-identity.mjs";
 import { z } from "zod";
 import { DATA_DIR } from "../config.ts";
+import { memcoreOn, MEMCORE_OWNER_ACTIONS, memcoreOwnerDoor, memcoreOwnerPhraseForget, memcoreRemember, openMemcore, type ChatPhraseForget } from "../memcore/door.ts";
+import { forgetHeldState, forgetIdsWithNotebook, forgetPhraseStopped, retryOwedForgets } from "./forget-one.ts";
+import { noteForgottenPhrases } from "./forgotten-phrases.ts";
+/** The chat side of a phrase forget (D2): the live store, when one is serving. The owner's forget reaches every bot, so the phrase goes on
+ * every bot's forgotten list, as the owner's words forget puts its words (forget-one.ts): it is not indexed again (C4d; SITES r15, W-C4S).
+ * The lists are written first: a write that fails throws before any chat changes, so the forget answers not stored and its retry sweeps
+ * the same chats (and counts their bots' note change) again (Astra a58a16da2c High, W-C4F). */
+const memcoreChats=():ChatPhraseForget|undefined=>{const store=executionStore();return store?(phrase,botId)=>{for(const bot of botId?[botId]:store.bots.map(entry=>entry.id))noteForgottenPhrases(database(),bot,[phrase]);return store.forgetPhraseInChats(phrase,botId);}:undefined;};
+import { removeUpgradeCopies } from "./upgrade-copies.ts";
 import { SERVER_ROOT } from "../proxy-paths.ts";
-import { database, memoryHoldCode, transaction } from "../database.ts";
+import { database, memoryHoldCode, restartBackgroundUpgrade, transaction } from "../database.ts";
+import { requestSetAside } from "./integrity-state.ts";
+import { resetSetAsideRun } from "./set-aside.ts";
+import { MEMORY_OPEN_HOLD } from "./open-set-aside.ts";
 import { holdMessage } from "./integrity-pass.ts";
-import { assertGenericMemoryTarget, assertNotForgotten, requireMemoryOwner, approveMemory, pinMemory, correctMemory, bindMemoryScope, readCorrectionTarget, rememberMemory, REMEMBER_TEXT_MAX } from "./authority.ts";
+import { assertGenericMemoryTarget, assertNotForgotten, requireMemoryOwner, approveMemory, pinMemory, correctMemory, bindMemoryScope, readCorrectionTarget, rememberMemory, untilKept, rememberedStart, REDACTION } from "./authority.ts";
 import { LAM_PROVIDERS } from "../../shared/learn-about-me/parse.ts";
 import { forgetMemory, memoryDeletionStatus, MEMORY_COUNT_CAP } from "./forget.ts";
 import { backgroundMemoryScopes, ensureScope, type MemoryRoster } from "./policy.ts";
@@ -41,7 +55,7 @@ import type { MemoryEvidenceSpeaker, MemoryListRow, MemoryRecord } from "../../s
 import { prepareMemorySkillReview } from "../skills.ts";
 import { LEARNING_CEILING_MAX, learningCeilingSchema, memoryLearningPatchSchema, readMemoryLearning, retrySkippedRequestSchema, updateMemoryLearning } from "./learning-policy.ts";
 import { ceilingReached, learningSpendLedgerId, learningSpendMonth, type LearningCeilingStatus } from "../../shared/memory-learning-contract.ts";
-import { releaseCeilingDeferrals, retrySkippedSlice } from "./consolidate.ts";
+import { releaseDeferrals, retrySkippedSlice } from "./consolidate.ts";
 import { clearUnseenExcess, unmeteredPause } from "./extract.ts";
 import type { MemoryEvolutionRuntime } from "./evolution-runtime.ts";
 import type { ProcedureEvaluatorBridge } from "./procedure-evaluator.ts";
@@ -60,6 +74,8 @@ interface Extractor {instanceId:string;label:string;eligible:boolean;reason?:str
 export interface MemoryOwnerOptions {
   learningConnection?:()=>LearningConnection;
   learningDefaultOn?:()=>boolean;
+  /** A learning or ceiling save made these deferred completed-source jobs due (consolidate.ts releaseDeferrals), after its commit. */
+  learningReleased?:(jobIds:string[])=>void;
   evolution?:MemoryEvolutionRuntime;
   procedureEvolution?:ProcedureEvaluatorBridge;
   humanBindingChanged?:(bindingId:string)=>Promise<void>;
@@ -92,7 +108,6 @@ const actions=z.discriminatedUnion("action",[
   z.object({action:z.literal("review-edit"),actionId,id,version,text:z.string().min(1).max(4096),keep:z.boolean().optional(),correctionPin:z.enum(["transfer","unpin"]).optional()}).strict(),
   z.object({action:z.literal("review-undo"),actionId,keepActionId:actionId,id,version}).strict(),
   z.object({action:z.literal("learning-bot"),botId:id,enabled:z.boolean(),learningRevision:z.number().int().nonnegative()}).strict(),
-  z.object({action:z.literal("evolution-authorize")}).strict(),
   z.object({action:z.literal("evolution-authorize-classification")}).strict(),
   z.object({action:z.literal("procedure-evaluation-preview"),reviewId:id}).strict(),
   z.object({action:z.literal("procedure-evaluation-authorize"),previewId:id}).strict(),
@@ -127,9 +142,13 @@ const actions=z.discriminatedUnion("action",[
   z.object({action:z.literal("pin"),id,version,pinned:z.boolean()}).strict(),
   z.object({action:z.literal("correct"),id,version,text:z.string().min(1).max(4096),correctionPin:z.enum(["transfer","unpin"]).optional()}).strict(),
   // Learn about me: one kept line, the exact words the owner saw, and where they came from (a label only)
-  z.object({action:z.literal("remember"),actionId,text:z.string().min(1).max(REMEMBER_TEXT_MAX),origin:z.object({provider:z.enum(LAM_PROVIDERS),date:z.string().regex(/^\d{4}(-\d{2}(-\d{2})?)?$/).optional()}).strict().optional()}).strict(),
+  z.object({action:z.literal("remember"),actionId,text:z.string().min(1).max(4096),origin:z.object({provider:z.enum(LAM_PROVIDERS),date:z.string().regex(/^\d{4}(-\d{2}(-\d{2})?)?$/).optional()}).strict().optional(),scopeId:id.optional()}).strict(),
   z.object({action:z.literal("promote"),id,version,scopeId:id}).strict(),
-  z.object({action:z.literal("forget"),kind:z.enum(["source","record"]),id,revision:z.number().int().nonnegative().optional()}).strict(),
+  z.object({action:z.literal("forget"),kind:z.enum(["source","record"]),id,revision:z.number().int().nonnegative().optional(),expectedHead:z.discriminatedUnion("state",[
+    z.object({state:z.literal("record"),recordId:id,version:z.number().int().positive()}).strict(),
+    z.object({state:z.literal("active"),familyId:id,recordId:id,version:z.number().int().positive()}).strict(),
+    z.object({state:z.literal("archived"),familyId:id,sequence:z.number().int().positive(),memberRecordId:id,memberVersion:z.number().int().positive()}).strict(),
+  ]).optional()}).strict(),
   z.object({action:z.literal("forget-pip"),id,expectedVersion:z.number().int().positive()}).strict(),
   z.object({action:z.literal("bind"),scopeId:id,...subject}).strict(),
   z.object({action:z.literal("project"),path:z.string().min(1).max(4096),...subject}).strict(),
@@ -188,6 +207,8 @@ function evidenceSpeakers(ticket:object,roster:MemoryRoster,db:ReturnType<typeof
   const nameOf=(display:unknown)=>{const value=display as {name?:unknown;username?:unknown}|undefined;return typeof value?.name==="string"&&value.name?value.name:typeof value?.username==="string"&&value.username?value.username:undefined;};
   return speaker=>{
     if(speaker==="owner")return {who:"you"};
+    // a file the owner dropped on a project's Memory: someone else's words, never the owner's own nor the bot's (project-memory-drop.ts)
+    if(speaker==="owner-drop")return {who:"drop"};
     if(speaker.startsWith("person:")){
       if(!people){
         people=new Map();
@@ -216,6 +237,15 @@ function reindex(id:string,version:number){
   if(isPipRecord(id))return;
   database().prepare("INSERT INTO memory_projection_receipts VALUES(?,?,0,'pending','pending',NULL) ON CONFLICT(record_id,record_version,index_generation) DO UPDATE SET lexical_status='pending',embedding_status='pending',error=NULL").run(id,version);
   database().exec("UPDATE memory_meta SET data_revision=data_revision+1");
+  // q1024-memsearch-fable (MAIN-RULING memint-3 (3), OPUS n4:9283 HIGH-1): every owner action that queues a record here (remember,
+  // correct, copy to, approve) is the owner's own save, indexed at save time. The controller only notes the record and reads its
+  // pending receipt on a later turn of the loop, so a transaction that rolls back leaves nothing to send.
+  notifyOwnerSave(id,version);
+}
+/** MEMSWEEP-1024 (ASTRA-MEMAUDIT 30): the wording an owner edit replaced leaves the index as replaced, like every other supersede
+ * (routes.ts correction, consolidate.ts): its receipt is owed again for the versions below the new one that are no longer current. */
+function retireReplaced(id:string,next:number){
+  database().prepare("UPDATE memory_projection_receipts SET lexical_status='pending-archive' WHERE record_id=? AND record_version<? AND lexical_status IN ('pending','indexed') AND EXISTS(SELECT 1 FROM memory_records r WHERE r.id=record_id AND r.version=record_version AND r.state='superseded')").run(id,next);
 }
 /** Re-key a project scope stored under an older, non-canonical spelling of
  * `path` so the memories bound to it keep surfacing.
@@ -411,20 +441,26 @@ export function memoryOwnerStatus(ticket:object,roster:MemoryRoster,options:Memo
   requireMemoryOwner(ticket);const db=database();
   let upgrading=false;
   try{upgrading=options.upgradeRunning?.()??false;}catch{upgrading=false;}
-  const figures=upgrading&&lastFigures?.db===db?lastFigures.figures:tableFigures(db);
-  lastFigures={db,figures};
+  // 1.0.22 q1022-startmem (MAIN-RULING 2026-11-25T18:04Z): memory set aside at open (MEMORY_UNREADABLE_AT_OPEN) means the tables behind
+  // these figures may be the ones that failed (a torn memory_records page). Each figure that cannot be read then reads as empty, so the
+  // page opens held and says why, never a 400 "malformed". Outside that hold a failed read still fails as before.
+  const asideAtOpen=memoryHoldCode()===MEMORY_OPEN_HOLD;
+  const read=<T,>(value:()=>T,empty:T):T=>{if(!asideAtOpen)return value();try{return value();}catch{return empty;}};
+  const figures=upgrading&&lastFigures?.db===db?lastFigures.figures:read(()=>tableFigures(db),EMPTY_FIGURES());
+  if(!asideAtOpen)lastFigures={db,figures};
   const {counts,recordsMore,omittedScopes}=figures;
-  const debt=checkpointDebtCount(db,MEMORY_COUNT_CAP+1),totalPending=figures.backlog.pending+debt;
+  const debt=read(()=>checkpointDebtCount(db,MEMORY_COUNT_CAP+1),0),totalPending=figures.backlog.pending+debt;
   const backlog={...figures.backlog,pending:Math.min(totalPending,MEMORY_COUNT_CAP),more:{...figures.backlog.more,...(totalPending>MEMORY_COUNT_CAP?{pending:true}:{})},oldestQueuedAt:debt?null:figures.backlog.oldestQueuedAt};
   const runtime=options.runtimeStatus?.();
   const {settings,revision,resolved,connection,ceiling}=readLearningStatus(db,options);
   const learning={settings,revision,connection,defaultOn:options.learningDefaultOn?.()??false,ceiling};
-  const hold=memoryHoldCode(),stored=String(db.prepare("SELECT mode FROM memory_meta WHERE id=1").get()?.mode??"");
+  const hold=memoryHoldCode(),stored=read(()=>String(db.prepare("SELECT mode FROM memory_meta WHERE id=1").get()?.mode??""),"off");
   const model=modelStatus();
   // what the owner is told about capture and recall comes from the same predicates the capture path uses (capture-gate.ts); a hold switches both off
-  return {...memoryState(),hold,held:hold!==null,capture:memoryCaptures(stored,hold)?"on":"off",recall:memoryRecalls(stored,hold)?"on":"off",storedMode:stored,holdMessage:hold?holdMessage(hold):null,learning,evolution:options.evolution?.status()??null,classificationEvolution:options.evolution?.status("classification")??null,procedureEvolution:options.procedureEvolution?.status(ticket)??null,health:memoryHealth(resolved?(resolved.extractor?resolved.instanceId:null):configuration().extractorInstanceId),retention:memoryRetentionStatus(),configuration:configuration(),scopes:figures.scopeRows.map(row=>scopeAudience(roster,row)),scopesOmitted:omittedScopes,records:counts,recordsMore,backlog,model,semantic:semanticIndexStatus({nativeSupported:supportsNativeMemoryModel(),model:model.state,revision:model.revision}),extractors:options.extractors?.()??[],
-    deletion:memoryDeletionStatus(),workerError:runtime?.error??null,runtime:runtime??null,sealedTurns:sealedTurnSummary(),pastChats:pastChatsCounters(db)};
+  return {...memoryState(),forget:forgetHeldState(),hold,held:hold!==null,capture:memoryCaptures(stored,hold)?"on":"off",recall:memoryRecalls(stored,hold)?"on":"off",storedMode:stored,holdMessage:hold?holdMessage(hold):null,learning,classificationEvolution:options.evolution?.status()??null,procedureEvolution:options.procedureEvolution?.status(ticket)??null,health:read(()=>memoryHealth(resolved?(resolved.extractor?resolved.instanceId:null):configuration().extractorInstanceId),null),retention:read(()=>memoryRetentionStatus(),null),configuration:configuration(),scopes:figures.scopeRows.map(row=>scopeAudience(roster,row)),scopesOmitted:omittedScopes,records:counts,recordsMore,backlog,model,semantic:semanticIndexStatus({nativeSupported:supportsNativeMemoryModel(),model:model.state,revision:model.revision}),extractors:options.extractors?.()??[],
+    deletion:read(()=>memoryDeletionStatus(),null),workerError:runtime?.error??null,runtime:runtime??null,sealedTurns:read(()=>sealedTurnSummary(),{threads:0,turns:0,recent:[]}),pastChats:read(()=>pastChatsCounters(db),null)};
 }
+const EMPTY_FIGURES=():TableFigures=>({counts:{candidate:0,active:0,archived:0,superseded:0,deleted:0},recordsMore:{},backlog:{pending:0,leased:0,deferred:0,failed:0,oldestQueuedAt:null,more:{}},omittedScopes:0,scopeRows:[]});
 function tableFigures(db:ReturnType<typeof database>):TableFigures{
   const steps=figureSteps(db);
   for(;;){const step=steps.next();if(step.done)return step.value;}
@@ -461,6 +497,16 @@ function* figureSteps(db:ReturnType<typeof database>):Generator<void,TableFigure
   return {counts,recordsMore,backlog,omittedScopes,scopeRows:scopeRows(omittedScopes>0)};
 }
 
+/** Add a memory in a project (DESIGN-PROJECTS-1026-r4 6.3, P16): the scope is a room scope, its room is a project of the roster (not a bot
+ * pair room), the project is neither closed nor ended, and the room's chat is the owner's (a room bound to a channel person is not). */
+export function liveProjectRoom(db:ReturnType<typeof database>,scopeId:string,roster:MemoryRoster):boolean{
+  const scope=db.prepare("SELECT owner_key FROM memory_scopes WHERE id=? AND kind='room'").get(scopeId);
+  const group=scope&&roster.groups.find(item=>item.id===String(scope.owner_key));
+  if(!group||group.dm)return false;
+  if(!db.prepare("SELECT 1 FROM project_settings WHERE group_id=? AND closed_at IS NULL AND ended_at IS NULL").get(group.id))return false;
+  return isWorkspaceOwner(threadHumanPrincipal(group.threadId,db));
+}
+
 /** Owner edit/restore failures are displayed directly by MemorySettings. */
 function plainMemoryEditError<T>(action:()=>T):T{
   try{return action();}catch(error){
@@ -478,7 +524,28 @@ function plainMemoryEditError<T>(action:()=>T):T{
   }
 }
 
+/** The actions that move the waiting count the Inbox adds to Needs you (a memory kept, put off, brought back, edited, undone, removed). */
+/** The owner actions that may still run on the old store with the switch on (D4, SITES.md): reads, settings, and actions that only take an
+ * old item away or put it off. Every other action, and any action added later, is refused, so none can make a new or newly active old row. */
+const OLD_ACTIONS_WITH_CORE=new Set(["list","inspect","learned-today","learning-history","waiting-summary","waiting-list","waiting-sources","scope-labels","humans",
+  "import-inventory","import-review-list","pip-proposals","pip-reflect-status","identity-read","continuity-read","evolution-history","model-download","rebuild-index",
+  "configure","learning-bot","remember","forget","forget-pip","archive","identity-delete","pip-proposal-dismiss","review-later","review-back","review-undo","import-stop-tracking"]);
+/** Allowed only in the direction that takes away: unpin, leave a chat out of reflection. (learning-bot is a setting, as configure, which can set the same pause.) */
+const OLD_ACTIONS_OFF_ONLY=new Map<string,[string,unknown]>([["pin",["pinned",false]],["pip-reflect-exclude",["excluded",true]]]);
+function oldActionAllowed(body:unknown):boolean{
+  const fields=body&&typeof body==="object"?body as Record<string,unknown>:{},action=fields.action;
+  if(typeof action!=="string")return false;
+  const offOnly=OLD_ACTIONS_OFF_ONLY.get(action);
+  return offOnly?fields[offOnly[0]]===offOnly[1]:OLD_ACTIONS_WITH_CORE.has(action);
+}
+const WAITING_MOVERS=new Set(["review-keep","review-keep-all","review-later","review-back","review-edit","review-undo","learning-keep","learning-undo","approve","remember","forget","promote","correct","archive","restore-archive"]);
 export async function memoryOwnerRoute(path:string,body:unknown,ticket:object,roster:MemoryRoster,options:MemoryOwnerOptions={}){
+  const result=await memoryOwnerRouteInner(path,body,ticket,roster,options);
+  const action=body&&typeof body==="object"?(body as {action?:unknown}).action:undefined;
+  if(path==="/api/memory/action"&&typeof action==="string"&&WAITING_MOVERS.has(action))bumpMessagesVersion();
+  return result;
+}
+async function memoryOwnerRouteInner(path:string,body:unknown,ticket:object,roster:MemoryRoster,options:MemoryOwnerOptions={}){
   requireMemoryOwner(ticket);
   if(path==="/api/memory/learning-usage"){
     const {ceiling,connection}=readLearningStatus(database(),options);
@@ -486,6 +553,34 @@ export async function memoryOwnerRoute(path:string,body:unknown,ticket:object,ro
   }
   if(path==="/api/memory/status")return ownerStatusSliced(ticket,roster,options);
   if(path!=="/api/memory/action")throw Object.assign(new Error("MEMORY_ROUTE_UNAVAILABLE"),{status:404});
+  // SR07 (DESIGN-MEMHOLD-1026 section 2): the owner's Set aside button, with the core on or off. Accepted only on a pass held on a row check; the run
+  // starts on the server's own upgrade queue and the hold stays on until a whole run moves nothing. Anything else is 409 and changes nothing.
+  if(body&&typeof body==="object"&&(body as {action?:unknown}).action==="set-aside-damaged"){
+    if(Object.keys(body).some(key=>key!=="action"))throw Object.assign(new Error("INVALID_MEMORY_ARGUMENTS"),{status:400});
+    const db=database();
+    // not offered for memory that could not be opened at this start (another cause, open-set-aside.ts)
+    if(memoryHoldCode()===MEMORY_OPEN_HOLD||!requestSetAside(db))throw Object.assign(new Error("MEMORY_SET_ASIDE_UNAVAILABLE: memory is not held on a damaged row"),{status:409,code:"MEMORY_SET_ASIDE_UNAVAILABLE"});
+    resetSetAsideRun(db);
+    restartBackgroundUpgrade();
+    return {setAside:"checking"};
+  }
+  // 1.0.25 core (server/memcore/door.ts memcoreOwnerDoor): with the switch on, the owner's list of saved notes and the owner's forget of a
+  // note are answered there, in every memory mode. With the switch off these two actions do not exist (the line below refuses them).
+  const coreAction=body&&typeof body==="object"?(body as {action?:unknown}).action:undefined;
+  // DESIGN-FORGETSTART-1026 rev 1 (d): Try again on the card runs the start's pass in this server (409 memory_busy while a forget runs)
+  if(coreAction==="forget-retry")return {forget:retryOwedForgets()};
+  if(memcoreOn()&&typeof coreAction==="string"&&MEMCORE_OWNER_ACTIONS.has(coreAction)){
+    const door=()=>memcoreOwnerDoor(body,openMemcore(DATA_DIR),memcoreChats());
+    // a phrase sweeps every chat: every turn of every bot is stopped (confirmed) first, as a words forget does, so no running turn writes the
+    // words back (Astra :13402/:13438/:13484, door.ts phrase path); a Stop that is not confirmed refuses it (409 MEMORY_FORGET_TURN_RUNNING)
+    if(memcoreOwnerPhraseForget(body))return forgetPhraseStopped(door,"owner",(body as {phrase:string}).phrase);
+    // MAIN-RULING :21381 (d-settings): a forget by id from the Memory screen also cleans the stored notebook copies (never a notebook file)
+    return coreAction==="notes-forget"?forgetIdsWithNotebook(door,openMemcore(DATA_DIR).database,body as {noteIds?:string[]},null):door();
+  }
+  // D4 (lane q1025-memraw-cutover): with the switch on, no owner action makes a new or newly active record in the old store. Only the actions of
+  // OLD_ACTIONS_WITH_CORE run; approving, keeping, editing, correcting, promoting, importing, undoing a learned change (it brings the replaced
+  // item back) and every other action are refused before anything is read or written. Approval of a held save is held-approve in the new core.
+  if(memcoreOn()&&!oldActionAllowed(body))throw Object.assign(new Error("MEMORY_MOVED_TO_CORE: saves are kept in the new memory now; this old item cannot be kept or changed"),{status:409,code:"MEMORY_MOVED_TO_CORE"});
   const parsed=actions.safeParse(body);if(!parsed.success)throw Object.assign(new Error("INVALID_MEMORY_ARGUMENTS"),{status:400});
   const input=parsed.data,db=database();
   // an owner's action may change the figures: the next status reads them afresh, upgrade or not
@@ -508,8 +603,7 @@ export async function memoryOwnerRoute(path:string,body:unknown,ticket:object,ro
   }
   if(input.action.startsWith("evolution-")){
     if(!options.evolution)throw Error("MEMORY_EVOLUTION_RUNTIME_UNAVAILABLE");
-    if(input.action==="evolution-authorize")return options.evolution.authorize(ticket);
-    if(input.action==="evolution-authorize-classification")return options.evolution.authorize(ticket,"classification");
+    if(input.action==="evolution-authorize-classification")return options.evolution.authorize(ticket);
     if(input.action==="evolution-retry")return options.evolution.retry(ticket,input.jobId);
     if(input.action==="evolution-history")return options.evolution.history(ticket);
     if(input.action==="evolution-rollback"){
@@ -553,19 +647,25 @@ export async function memoryOwnerRoute(path:string,body:unknown,ticket:object,ro
   }
   if(input.action==="pip-reflect-status"){requireMemoryOwner(ticket);return reflectionStatus(input.botId);}
   if(input.action==="pip-reflect-retry"){requireMemoryOwner(ticket);retryReflection(input.botId);return {ok:true};}
+  // a record kept from a file dropped on a project's Memory names that file (MAIN-RULING on :21158): one point read of its own evidence
+  const withDroppedFrom=<T extends {id:string;version:number}>(item:T):T&{droppedFrom?:string}=>{
+    const file=(db.prepare("SELECT json_extract(v.payload,'$.file') AS file FROM memory_evidence e JOIN memory_sources s ON s.id=e.source_id JOIN memory_source_versions v ON v.source_id=e.source_id AND v.revision=e.source_revision WHERE e.record_id=? AND e.record_version=? AND s.kind='memory-drop' AND s.speaker='owner-drop' LIMIT 1").get(item.id,item.version) as {file?:unknown}|undefined)?.file;
+    return typeof file==="string"&&file?{...item,droppedFrom:file}:item;
+  };
   if(input.action==="list"){
     // a chat filter names a thread of the roster, never an arbitrary id
     if(input.threadId&&!rosterThreads(roster).has(input.threadId))throw Object.assign(new Error("INVALID_MEMORY_ARGUMENTS"),{status:400});
     const {rows,...result}=await ownerMemoryList({...input,screen:!input.view},roster);
     const extras=ownerListExtras(db,rows,roster,liveHomeThread);
-    return {...result,records:rows.map(row=>{const extra=extras.get(`${row.id}:${row.version}`);return {...record(row),chat:extra?.chat??null,bot:extra?.bot??null,scopeKind:(extra?.scopeKind??null) as MemoryListRow["scopeKind"]};})};
+    return {...result,records:rows.map(row=>{const extra=extras.get(`${row.id}:${row.version}`);return {...withDroppedFrom(record(row)),chat:extra?.chat??null,bot:extra?.bot??null,scopeKind:(extra?.scopeKind??null) as MemoryListRow["scopeKind"]};})};
   }
   if(input.action==="learned-today")return ownerLearnedToday(input,roster);
   if(input.action==="inspect"){
     const current=getRecord(input.id,input.version);let remaining=32768;
     // Learn about me R5.1 C4: a forgotten record (RECORD tombstone) shows no words, even a version past the newest 64 that keeps its
     // text until the expand phase.
-    if(forgottenRecord(input.id,input.version))return {record:current,evidence:[],earlier:[],correction:null};
+    // A deleted record (a project copy a Forget ended with its source kept for a sibling memory) shows no evidence either (MAIN :17234 (1)).
+    if(forgottenRecord(input.id,input.version)||current.state==="deleted")return {record:current,evidence:[],earlier:[],correction:null};
     // tool rows are not shown as where a memory came from (r3 1.6); the speaker is judged on the record's first 64 evidence rows, so a record
     // resting on many tool rows costs one bounded read, not its whole evidence (Astra B1 H2)
     const evidence=db.prepare("SELECT e.*,s.speaker,v.payload,v.content_hash FROM (SELECT * FROM memory_evidence WHERE record_id=? AND record_version=? LIMIT 64) e JOIN memory_sources s ON s.id=e.source_id JOIN memory_source_versions v ON v.source_id=e.source_id AND v.revision=e.source_revision WHERE s.speaker<>'tool' LIMIT 21").all(input.id,input.version);
@@ -581,12 +681,14 @@ export async function memoryOwnerRoute(path:string,body:unknown,ticket:object,ro
     const earlier=earlierWindow.filter(row=>!forgottenRecord(input.id,Number(row.version))).map(row=>({version:Number(row.version),text:maskFinancialIdentifiers(String(row.text)),replacedAt:row.valid_to===null?null:Number(row.valid_to)}));
     const incomplete = evidenceTail || historyTail || earlierWindow.length > 20 || lineage.length > 100;
     earlier.length = Math.min(20, earlier.length); lineage.length = Math.min(100, lineage.length);
-    return {record:current,evidence:evidence.map(row=>{const payload=JSON.parse(String(row.payload)),bytes=Buffer.from(payload.text??"").subarray(Number(row.start_byte),Number(row.end_byte));if(bytes.length>remaining)throw new Error("MEMORY_RESPONSE_LIMIT");remaining-=bytes.length;
+    return {record:withDroppedFrom(current),evidence:evidence.map(row=>{const payload=JSON.parse(String(row.payload)),bytes=Buffer.from(payload.text??"").subarray(Number(row.start_byte),Number(row.end_byte));if(bytes.length>remaining)throw new Error("MEMORY_RESPONSE_LIMIT");remaining-=bytes.length;
       const said=speakers(String(row.speaker));
+      // a drop is named by its file, as its source line says ("From <file>, dropped by you")
+      if(said.who==="drop"&&typeof payload.file==="string"&&payload.file)said.name=payload.file;
       return {sourceId:String(row.source_id),revision:Number(row.source_revision),startByte:Number(row.start_byte),endByte:Number(row.end_byte),text:redactSecretsInText(bytes.toString("utf8")),path:typeof payload.path==="string"?payload.path:undefined,hash:String(row.content_hash),
         ...(typeof payload.occurredAt==="number"||typeof payload.occurredAt==="string"?{at:payload.occurredAt}:{}),who:said.who,...(said.name?{name:said.name}:{}),
         // the 1.0.15 inspect view reads `speaker`: a role word only, never the raw id (removed with that view, MEM-UI-B4)
-        speaker:said.who==="you"?"owner":said.who==="person"?"person:":"bot"};}),earlier,lineage,...incomplete?{incomplete:true}:{},
+        speaker:said.who==="you"?"owner":said.who==="person"?"person:":said.who==="drop"?"drop":"bot"};}),earlier,lineage,...incomplete?{incomplete:true}:{},
       correction:current.state==="candidate"?readCorrectionTarget(db,input.id,input.version):null};
   }
   if(input.action==="review-as-skill"){
@@ -609,22 +711,37 @@ export async function memoryOwnerRoute(path:string,body:unknown,ticket:object,ro
   if(input.action==="archive"){archiveMemoryRecord(ticket,input.id,input.version);return {record:getRecord(input.id,input.version)};}
   if(input.action==="restore-archive"){plainMemoryEditError(()=>restoreArchivedMemoryRecord(ticket,input.id,input.version));return {record:getRecord(input.id,input.version)};}
   if(input.action==="approve"){approveMemory(ticket,input.id,input.version,input.correctionPin?{correctionPin:input.correctionPin}:{});reindex(input.id,input.version);return {record:getRecord(input.id,input.version)};}
-  if(input.action==="remember"){const kept=rememberMemory(ticket,input);if(kept.fresh)reindex(kept.id,kept.version);return {record:getRecord(kept.id,kept.version),...(kept.duplicate?{duplicate:true as const}:{})};}
+  // MEMSWEEP-1024 (ASTRA-MEMAUDIT 30): an owner remember or edit and its index receipt are ONE transaction, so a failure between them
+  // leaves neither (the owner's retry then does both), never a current memory that search was not told about. Approve gets its receipt
+  // inside the approval itself (q1024-memrecall, authority.ts).
+  // D4 (lane q1025-memraw-cutover): with the switch on the owner's line is a note in the new core and the old store gets no row
+  if(input.action==="remember"&&memcoreOn()){
+    // P16 with the core on: memcoreRemember keeps the owner's lines in one place and has no project, so a project Add is refused with nothing written
+    if(input.scopeId)throw Object.assign(new Error("MEMORY_SCOPE_DENIED"),{status:403});
+    if(memoryState().mode!=="active")throw Object.assign(new Error("Turn memory on to keep lines."),{status:409,code:"MEMORY_NOT_ACTIVE"});
+    const safe=redactSecretsInText(input.text).trim();
+    if(!safe.replace(REDACTION,"").replace(/[\s\p{P}\p{S}]/gu,""))throw Object.assign(new Error("That line looked like a key or password, so it was not kept."),{status:400,code:"MEMORY_TEXT_REDACTED"});
+    return memcoreRemember(openMemcore(DATA_DIR),{actionId:input.actionId,text:safe,at:rememberedStart(input.origin?.date).at});
+  }
+  if(input.action==="remember"){const kept=transaction(()=>{const done=rememberMemory(ticket,input,scopeId=>liveProjectRoom(db,scopeId,roster));if(done.fresh)reindex(done.id,done.version);return done;});return {record:getRecord(kept.id,kept.version),...(kept.duplicate?{duplicate:true as const}:{})};}
   if(input.action==="pin"){pinMemory(ticket,input.id,input.version,input.pinned,roster);return {record:getRecord(input.id,input.version)};}
-  if(input.action==="correct"){const next=plainMemoryEditError(()=>correctMemory(ticket,input.id,input.version,input.text,{correctionPin:input.correctionPin}));reindex(input.id,next);return {record:getRecord(input.id,next)};}
+  if(input.action==="correct"){const next=plainMemoryEditError(()=>transaction(()=>{const made=correctMemory(ticket,input.id,input.version,input.text,{correctionPin:input.correctionPin});reindex(input.id,made);retireReplaced(input.id,made);return made;}));return {record:getRecord(input.id,next)};}
   if(input.action==="promote"){
     // Copy to (spec r3 3): never a continuity or identity row, never a forgotten one, only an active original, and only to another
     // audience the status itself lists (scopeRows: every scope, or no per-conversation scope once those pass the status limit).
-    return transaction(()=>{assertGenericMemoryTarget(db,input.id,input.version);assertNotForgotten(db,input.id);
+    return transaction(()=>{assertGenericMemoryTarget(db,input.id,input.version);assertNotForgotten(db,input.id,input.version);
       const original=getRecord(input.id,input.version);if(original.state!=="active")throw new Error("MEMORY_VERSION_CONFLICT");
       if(input.scopeId===original.scopeId||!db.prepare("SELECT 1 FROM memory_scopes WHERE id=? AND (kind<>'conversation' OR ?)").get(input.scopeId,statusListsConversations()?1:0))throw new Error("MEMORY_SCOPE_DENIED");
-      const copy=randomUUID();insertMemoryRecord(db,{id:copy,version:1,scopeId:String(input.scopeId),kind:String(original.kind),text:String(original.text),assertion:"owner-statement",state:"active",validFrom:Date.now(),createdAt:Date.now()});db.prepare("INSERT INTO memory_derivations VALUES(?,?,?,1)").run(original.id,original.version,copy);inheritEdge(db,{kind:"record",id:copy,version:1},{kind:"record",id:original.id,version:original.version});
+      const copy=randomUUID();insertMemoryRecord(db,{id:copy,version:1,scopeId:String(input.scopeId),kind:String(original.kind),text:String(original.text),assertion:"owner-statement",state:"active",validFrom:Date.now(),validTo:untilKept({valid_to:original.validTo}),createdAt:Date.now()});db.prepare("INSERT INTO memory_derivations VALUES(?,?,?,1)").run(original.id,original.version,copy);inheritEdge(db,{kind:"record",id:copy,version:1},{kind:"record",id:original.id,version:original.version});
       db.exec("UPDATE memory_meta SET policy_revision=policy_revision+1");reindex(copy,1);return {record:getRecord(copy,1)};});
   }
   if(input.action==="forget"){
     // B2 (spec r3 2.1): a second tap on a record already forgotten whole makes no second forget (NULL revisions are distinct in the
-    // UNIQUE index, so the insert alone would not stop it).
-    if(input.kind==="record"&&input.revision===undefined&&db.prepare("SELECT 1 FROM memory_tombstones WHERE target_type='record' AND target_id=? AND revision IS NULL LIMIT 1").get(input.id))return {status:"excluded" as const,already:true as const};
+    // UNIQUE index, so the insert alone would not stop it). A confirmation naming a head (M0) is checked by the fence instead, which
+    // refuses a head already forgotten (MEMORY_CHANGED) before any write. The retry still removes the upgrade copies (they hold the
+    // words; idempotent) or refuses with their cause, as the first Forget does (ASTRA :17233, forget.ts forgetMemory).
+    if(input.kind==="record"&&input.revision===undefined&&input.expectedHead===undefined&&db.prepare("SELECT 1 FROM memory_tombstones WHERE target_type='record' AND target_id=? AND revision IS NULL LIMIT 1").get(input.id)){removeUpgradeCopies(DATA_DIR);return {status:"excluded" as const,already:true as const};}
+    // Forget is the record and its own words (MAIN :17234 (1)): it reads, owes and rewrites no bot notebook (the Memory screen says so)
     return forgetMemory(ticket,input);
   }
   if(input.action==="forget-pip"){
@@ -650,6 +767,7 @@ export async function memoryOwnerRoute(path:string,body:unknown,ticket:object,ro
     const current=configuration();
     if(input.extractorInstanceId && !options.extractors?.().some(engine=>engine.instanceId===input.extractorInstanceId&&engine.eligible))throw new Error("MEMORY_EXTRACTOR_UNAVAILABLE");
     if(input.excludedThreadIds){const threads=new Set([...roster.bots.flatMap(bot=>[bot.threadId,...(bot.tasks??[]).map(task=>task.threadId)]),...roster.groups.flatMap(group=>[group.threadId,...(group.tasks??[]).map(task=>task.threadId)])]);if(input.excludedThreadIds.some(thread=>!threads.has(thread)))throw new Error("MEMORY_THREAD_UNKNOWN");}
+    const released:string[]=[];
     transaction(()=>{const updated={excludedThreadIds:input.excludedThreadIds??current.excludedThreadIds,extractorInstanceId:input.extractorInstanceId===undefined?current.extractorInstanceId:input.extractorInstanceId};const scope=ensureScope("workspace",memoryState().installationId);
       if(input.learning||input.ceiling){
         const before=readMemoryLearning(db).ceiling;
@@ -659,15 +777,26 @@ export async function memoryOwnerRoute(path:string,body:unknown,ticket:object,ro
           && (next.ceiling.output > before.output || (input.ceiling !== undefined && next.ceiling.output === LEARNING_CEILING_MAX));
         if (acceptsUnseen) clearUnseenExcess(db);
         // Accepted unseen usage also frees sources held until next month.
-        if (acceptsUnseen || next.ceiling.input > before.input || next.ceiling.output > before.output) releaseCeilingDeferrals(db);
+        if (acceptsUnseen || next.ceiling.input > before.input || next.ceiling.output > before.output) released.push(...releaseDeferrals(db, "spend-ceiling"));
+        // A learning save can restore the pace (calls per minute, output per call): what it deferred is due now, not next minute.
+        if (input.learning) released.push(...releaseDeferrals(db, "budget-exhausted"));
       }
       db.prepare("INSERT INTO memory_scope_bindings VALUES(?,?,'system','owner-settings',0,'granted',?) ON CONFLICT(id) DO UPDATE SET intent=excluded.intent").run(SETTINGS,scope,JSON.stringify(updated));
+      const was=memoryState().mode;
       if(input.mode)db.prepare("UPDATE memory_meta SET mode=?").run(input.mode);
+      // Pause and resume write the mode and nothing else: reads are refused while memory is not active (routes.ts MEMORY_NOT_ACTIVE), so
+      // nothing shown is withdrawn and no recall view has to be built again on resume. Every change that narrows what memory may read
+      // (off, excluded chats, the extractor, learning) still moves both revisions and ends every disclosure.
+      const pauseOnly=(input.mode==="paused"||input.mode==="active")&&(was==="paused"||was==="active")&&input.excludedThreadIds===undefined&&input.extractorInstanceId===undefined&&!input.learning&&!input.ceiling;
+      if(pauseOnly)return;
       db.exec("UPDATE memory_meta SET policy_revision=policy_revision+1,data_revision=data_revision+1");revokeAllDisclosures(db,"memory-settings");
       db.prepare("UPDATE memory_sources SET state='retired' WHERE thread_id IN (SELECT value FROM json_each(?)) AND state='active'").run(JSON.stringify(updated.excludedThreadIds));
       db.prepare("UPDATE memory_jobs SET status='cancelled',lease_generation=lease_generation+1 WHERE source_id IN (SELECT id FROM memory_sources WHERE thread_id IN (SELECT value FROM json_each(?))) AND status NOT IN ('complete','cancelled')").run(JSON.stringify(updated.excludedThreadIds));
       forgetParkedThreads(db,updated.excludedThreadIds);
-    });return ownerStatusSliced(ticket,roster,options);
+    });
+    // committed: the sources the save made due go to the caller, which runs them as the owner's request
+    if(released.length)options.learningReleased?.(released);
+    return ownerStatusSliced(ticket,roster,options);
   }
   // the answer says what the press did ({status:"queued"|"already-queued"|"done"}); only a cursor never skipped is a 404
   if(input.action==="retry-skipped"){const retry=transaction(()=>retrySkippedSlice(db,input.sourceId,input.cursor));return {...memoryOwnerStatus(ticket,roster,options),retry};}

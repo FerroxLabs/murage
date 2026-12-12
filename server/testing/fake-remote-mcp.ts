@@ -52,6 +52,12 @@ export interface FakeRemoteMcpOptions {
   strictResource: boolean;
   /** Calling this tool needs this scope on the bearer token, else 403 insufficient_scope. */
   requireScopeForTool: { tool: string; scope: string } | undefined;
+  /** Called when a tools/call is refused for scope (decided on the bearer it came with); the 403 waits for the returned promise. */
+  holdToolCall: (() => Promise<void>) | undefined;
+  /** Called when a tools/call is answered 401 (an expired or unknown token); the 401 waits for the returned promise. */
+  holdUnauthorizedToolCall: (() => Promise<void>) | undefined;
+  /** The scope the "comfy" 401 challenge names (default comfy-mcp:tools:call). */
+  challengeScope: string | undefined;
   // misbehaviour
   initializeDelayMs: number;
   oversizeMcpBytes: number;
@@ -155,6 +161,9 @@ const DEFAULT_OPTIONS: FakeRemoteMcpOptions = {
   tokenDelayMs: 0,
   strictResource: false,
   requireScopeForTool: undefined,
+  holdToolCall: undefined,
+  holdUnauthorizedToolCall: undefined,
+  challengeScope: undefined,
   initializeDelayMs: 0,
   oversizeMcpBytes: 0,
   oversizeMetadataBytes: 0,
@@ -227,7 +236,7 @@ export async function startFakeRemoteMcp(overrides: Partial<FakeRemoteMcpOptions
         return { headers: { ...COMFY_VERBATIM_401.headers }, body: COMFY_VERBATIM_401.body };
       case "comfy":
         return {
-          headers: { "www-authenticate": `Bearer realm="comfy-cloud-mcp", resource_metadata="${rm}", scope="comfy-mcp:tools:call"${error ? `, error="${error}"` : ""}` },
+          headers: { "www-authenticate": `Bearer realm="comfy-cloud-mcp", resource_metadata="${rm}", scope="${options.challengeScope ?? "comfy-mcp:tools:call"}"${error ? `, error="${error}"` : ""}` },
           body: COMFY_VERBATIM_401.body,
         };
       case "bearer-resource-metadata":
@@ -264,7 +273,7 @@ export async function startFakeRemoteMcp(overrides: Partial<FakeRemoteMcpOptions
 
   const frame = (message: unknown) => `event: message\ndata: ${JSON.stringify(message)}\n\n`;
 
-  const handleRpc = (raw: string, req: http.IncomingMessage): { status: number; headers?: Record<string, string>; message?: unknown; raw?: string; delay?: number } => {
+  const handleRpc = (raw: string, req: http.IncomingMessage): { status: number; headers?: Record<string, string>; message?: unknown; raw?: string; delay?: number; hold?: () => Promise<void> } => {
     let body: { id?: number | string; method?: string; params?: { name?: string; arguments?: Record<string, unknown> } };
     try {
       body = JSON.parse(raw) as typeof body;
@@ -308,7 +317,7 @@ export async function startFakeRemoteMcp(overrides: Partial<FakeRemoteMcpOptions
         if (need && need.tool === name && options.auth !== "none") {
           const scope = bearerScope(req);
           if (scope !== null && !scope.split(" ").includes(need.scope)) {
-            return { status: 403, headers: { "www-authenticate": `Bearer error="insufficient_scope", scope="${need.scope}"` }, raw: JSON.stringify({ error: "insufficient_scope" }) };
+            return { status: 403, headers: { "www-authenticate": `Bearer error="insufficient_scope", scope="${need.scope}"` }, raw: JSON.stringify({ error: "insufficient_scope" }), hold: options.holdToolCall };
           }
         }
         state.toolCalls.push({ name, arguments: args });
@@ -494,6 +503,8 @@ export async function startFakeRemoteMcp(overrides: Partial<FakeRemoteMcpOptions
     })();
     const denied = listing ? null : authorize(req);
     if (denied) {
+      const toolCall = (() => { try { return JSON.parse(body).method === "tools/call"; } catch { return false; } })();
+      if (toolCall && options.holdUnauthorizedToolCall) await options.holdUnauthorizedToolCall();
       res.writeHead(denied.status, { "content-type": "application/json", ...denied.headers });
       res.end(denied.body);
       return;
@@ -549,6 +560,7 @@ export async function startFakeRemoteMcp(overrides: Partial<FakeRemoteMcpOptions
     if (typeof sessionHeader === "string" && !sessions.has(sessionHeader)) return sendJson(res, 404, { error: "unknown session" });
     const result = handleRpc(body, req);
     if (result.delay) await new Promise((resolve) => setTimeout(resolve, result.delay));
+    if (result.hold) await result.hold();
     if (result.raw !== undefined) {
       res.writeHead(result.status, { "content-type": "application/json", ...result.headers });
       res.end(result.raw);

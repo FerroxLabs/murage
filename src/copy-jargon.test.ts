@@ -22,7 +22,7 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { HELP_INDEX } from "../shared/help-index";
-import { FROZEN_NAMES, GLOSSARY, jargonIn } from "./lib/glossary";
+import { FROZEN_NAMES, GLOSSARY, glossaryExplanation, jargonIn } from "./lib/glossary";
 
 type Surface = "catalogue" | "fragments" | "help" | "errors" | "jsx";
 const BLOCKING: Record<Surface, boolean> = { catalogue: false, fragments: true, help: false, errors: false, jsx: false };
@@ -65,11 +65,11 @@ function fileHits(surface: Surface, file: string): Hit[] {
   return fileHitsFrom(surface, file, readFileSync(file, "utf8"));
 }
 
-function fileHitsFrom(surface: Surface, file: string, source: string): Hit[] {
+function fileHitsFrom(surface: Surface, file: string, source: string, find: (text: string) => string[] = jargonIn): Hit[] {
   const sf = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
   const out: Hit[] = [];
   const add = (node: ts.Node, text: string) => {
-    const terms = jargonIn(text);
+    const terms = find(text);
     if (terms.length) out.push({ surface, at: `${rel(file)}:${sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1}`, terms, text: text.trim().slice(0, 160) });
   };
   const sentence = (text: string) => /\s/.test(text.trim()) && /[A-Za-z]{3}/.test(text);
@@ -180,6 +180,32 @@ describe("jargon lint", () => {
       expect(explanation.length, item.id).toBeLessThanOrEqual(80);
       expect(jargonIn(explanation), `${item.id}: the explanation uses jargon`).toEqual([]);
     }
+  });
+
+  // H28 (LEDGER-1026, Sean 10-28 sandbox-quagmire: never say sandbox): the glossary has no "sandbox" Tip to show an
+  // owner, and no language pack (whole packs and the en-ux fragments) carries a string or key that says sandbox.
+  // Three separate tests, so each one reaches its own assertion on the base (one failing check never hides the next).
+  it("never shows an owner the word sandbox: no glossary Tip (H28)", () => {
+    expect(glossaryExplanation("sandbox")).toBeUndefined();
+  });
+
+  it("never shows an owner the word sandbox: no catalogue string (H28)", () => {
+    const packs = [
+      ...readdirSync(join(ROOT, "src/locales")).filter((name) => name.endsWith(".json") && name !== "source-hashes.json").map((name) => join(ROOT, "src/locales", name)),
+      ...fragmentFiles(),
+    ];
+    const said = packs.flatMap((file) => Object.entries(JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>)
+      .filter(([key, value]) => typeof value === "string" && (/\bsandbox/i.test(value) || /glossary\.sandbox$/.test(key)))
+      .map(([key]) => `${rel(file)}:${key}`));
+    expect(said).toEqual([]);
+  });
+
+  // No sentence in a component (every sentence-like literal, as the errors surface reads them: this also covers
+  // props the jsx walker does not count as shown, such as a Card subtitle)
+  it("never shows an owner the word sandbox: no component sentence (H28)", () => {
+    const shown = walk(join(ROOT, "src/components")).flatMap((file) =>
+      fileHitsFrom("errors", file, readFileSync(file, "utf8"), (text) => (/\bsandbox/i.test(text) ? ["sandbox"] : [])).map((hit) => hit.at));
+    expect(shown).toEqual([]);
   });
 
   it("never treats a frozen name as jargon", () => {

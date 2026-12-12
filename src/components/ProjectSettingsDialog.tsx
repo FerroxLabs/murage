@@ -1,0 +1,179 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright 2026 Ferrox Labs
+//
+// Project settings (1.0.26 prototype): one dialog with General, Members,
+// Memory, Usage and Advanced. It is the only place project settings live:
+// the Details modal and the gear page are gone. Every control writes through
+// a route that already exists (group patch, project control / work profile /
+// parallel settings, project usage, the memory routes on the project
+// partition), so the dialog adds no storage.
+import { t } from "@/lib/i18n";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useFocusTrap } from "@/lib/focus-trap";
+import { LayerSurface } from "@/components/LayerSurface";
+import { BOX_FRAME, BoxBody, BoxHead } from "./ui/BoxShell";
+import { useStore, type Bot, type Group } from "@/state/store";
+import type { ProjectRead, UsageRead } from "@/lib/project-client";
+import { projectClient, refreshProject } from "@/lib/use-project";
+import { memorySource, useProjectMemories } from "@/lib/project-memory-ui";
+import { leadOf, type ProjectSettingsTab } from "./ProjectPage";
+
+const TABS: ProjectSettingsTab[] = ["general", "members", "memory", "usage", "advanced"];
+const BTN = "min-h-9 rounded-lg border border-hairline px-3 text-[13px] text-ink hover:bg-raised disabled:opacity-50";
+const PRI = "min-h-9 rounded-lg bg-accent px-3 text-[13px] font-medium text-white hover:opacity-90 disabled:opacity-50";
+const FIELD = "w-full rounded-lg border border-hairline bg-app px-2.5 py-2 text-[13px] text-ink";
+
+export default function ProjectSettingsDialog({ group, members, project, initialTab, onClose, onContext, onDelete }: {
+  group: Group; members: Bot[]; project: ProjectRead | null; initialTab: ProjectSettingsTab; onClose: () => void; onContext: () => void;
+  /** Delete goes through the room's own typed-name confirmation and deletion preview (GroupView ConfirmDelete). */
+  onDelete: () => void;
+}) {
+  const [tab, setTab] = useState<ProjectSettingsTab>(initialTab);
+  useEffect(() => setTab(initialTab), [initialTab]);
+  const ref = useRef<HTMLDivElement>(null);
+  const layer = useFocusTrap(ref, true, { name: "project-settings", kind: "dialog", onEscape: onClose });
+  return <LayerSurface handle={layer}><div className="overlay-inset fixed inset-x-0 top-0 z-30 flex h-[var(--vvh,100dvh)] items-center justify-center bg-black/40 p-3" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
+    <div ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-label={t("projects.page.settings")} className={`${BOX_FRAME} max-h-[calc(var(--vvh,100dvh)-1.5rem)] w-[720px] max-w-[calc(100vw-1.5rem)] rounded-2xl border border-hairline/50 bg-card shadow-2xl`}>
+      <BoxHead className="flex items-center justify-between px-5 pt-4"><h2 className="text-[17px] font-semibold text-ink">{t(`projects.settings.tabs.${tab}`)}</h2>
+        <button type="button" className="min-h-9 min-w-9 rounded-lg hover:bg-raised" aria-label={t("projects.settings.close")} onClick={onClose}>✕</button></BoxHead>
+      <BoxBody className="flex min-h-0">
+      <nav aria-label={t("projects.page.settings")} className="flex w-40 shrink-0 flex-col gap-0.5 border-r border-hairline/40 p-2">
+        {TABS.map((key) => <button key={key} type="button" aria-current={tab === key ? "page" : undefined} onClick={() => setTab(key)}
+          className={`min-h-9 rounded-lg px-2.5 text-left text-[13px] ${tab === key ? "bg-accent/15 font-medium text-ink" : "text-ink-secondary hover:bg-raised"}`}>{t(`projects.settings.tabs.${key}`)}</button>)}
+      </nav>
+      <div className="min-w-0 flex-1 p-5 pt-3">
+        {tab === "general" && <General group={group} onClose={onClose} onContext={onContext} onDelete={onDelete} />}
+        {tab === "members" && <Members group={group} members={members} project={project} />}
+        {tab === "memory" && <Memory group={group} />}
+        {tab === "usage" && <Usage group={group} members={members} />}
+        {tab === "advanced" && <Advanced group={group} project={project} />}
+      </div>
+      </BoxBody>
+    </div>
+  </div></LayerSurface>;
+}
+
+function General({ group, onClose, onContext, onDelete }: { group: Group; onClose: () => void; onContext: () => void; onDelete: () => void }) {
+  const { dispatch } = useStore();
+  const [name, setName] = useState(group.name);
+  const [instructions, setInstructions] = useState(group.bulletin);
+  const [saved, setSaved] = useState(false);
+  return <>
+    <label className="mb-1 block text-[13px] font-semibold text-ink" htmlFor="project-settings-name">{t("projects.settings.name")}</label>
+    <input id="project-settings-name" className={`${FIELD} mb-3`} value={name} onChange={(event) => { setName(event.target.value); setSaved(false); }} />
+    <label className="mb-1 block text-[13px] font-semibold text-ink" htmlFor="project-settings-instructions">{t("projects.settings.instructions")}</label>
+    <textarea id="project-settings-instructions" rows={7} className={FIELD} value={instructions} onChange={(event) => { setInstructions(event.target.value); setSaved(false); }} />
+    <p className="mb-3 mt-1 text-[12px] text-ink-secondary">{t("projects.settings.instructionsHelp")}</p>
+    <p className="mb-1 text-[13px] font-semibold text-ink">{t("projects.page.sources")}</p>
+    <button type="button" className={`${BTN} mb-4`} onClick={() => { onClose(); onContext(); }}>{t("projects.settings.manageInContext")}</button>
+    <div className="flex flex-wrap items-center gap-2">
+      <button type="button" className={PRI} onClick={() => { dispatch({ type: "patchGroup", groupId: group.id, patch: { name: name.trim() || group.name, bulletin: instructions } }); setSaved(true); }}>{t("projects.settings.save")}</button>
+      {saved && <span role="status" className="text-[12px] text-ink-secondary">{t("projects.settings.saved")}</span>}
+      <span className="flex-1" />
+      <button type="button" className={BTN} onClick={() => { dispatch({ type: "patchGroup", groupId: group.id, patch: { hidden: true } }); onClose(); }}>{t("projects.settings.archive")}</button>
+      <button type="button" className={BTN} onClick={onDelete}>{t("projects.settings.delete")}</button>
+    </div>
+  </>;
+}
+
+function Members({ group, members, project }: { group: Group; members: Bot[]; project: ProjectRead | null }) {
+  const { state, dispatch } = useStore();
+  const lead = leadOf(group, project, members);
+  const [pick, setPick] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const others = state.bots.filter((bot) => !group.memberIds.includes(bot.id));
+  return <>
+    {error && <p role="alert" className="mb-2 text-[12px] text-ink">{error}</p>}
+    {members.map((bot) => <div key={bot.id} className="flex items-center gap-2 border-b border-hairline/40 py-2 text-[13px] text-ink">
+      <span className="min-w-0 flex-1 truncate">{bot.name}{bot.id === lead?.id && <small className="text-ink-secondary"> · {t("projects.settings.answersInMain")}</small>}</span>
+      {bot.id !== lead?.id && <>
+        <button type="button" className={BTN} disabled={!project} onClick={async () => {
+          // The lead is the project's own setting (replies route by settings.leadBotId), not the channel's default responder.
+          if (!project) return;
+          const result = await projectClient.lead(group.id, project.settings.revision, bot.id);
+          if (!result.ok) setError(result.reason);
+          await refreshProject(group.id);
+        }}>{t("projects.settings.makeLead")}</button>
+        <button type="button" className={BTN} onClick={() => dispatch({ type: "patchGroup", groupId: group.id, patch: { memberIds: group.memberIds.filter((id) => id !== bot.id) } })}>{t("projects.settings.remove")}</button>
+      </>}
+    </div>)}
+    <label className="mb-1 mt-3 block text-[13px] font-semibold text-ink" htmlFor="project-settings-add">{t("projects.settings.addBot")}</label>
+    <div className="flex gap-2"><select id="project-settings-add" className={FIELD} value={pick} onChange={(event) => setPick(event.target.value)}>
+      <option value="">{t("projects.settings.choose")}</option>{others.map((bot) => <option key={bot.id} value={bot.id}>{bot.name}</option>)}
+    </select><button type="button" className={BTN} disabled={!pick} onClick={() => { dispatch({ type: "patchGroup", groupId: group.id, patch: { memberIds: [...group.memberIds, pick] } }); setPick(""); }}>{t("projects.settings.add")}</button></div>
+  </>;
+}
+
+function Memory({ group }: { group: Group }) {
+  const [query, setQuery] = useState("");
+  const memory = useProjectMemories(group.id, query);
+  const [editing, setEditing] = useState<string | null>(null);
+  const [draft, setDraft] = useState("");
+  const [notice, setNotice] = useState<string | null>(null);
+  const [adding, setAdding] = useState("");
+  const you = t("projects.settings.you");
+  const add = async () => { setNotice(null); if (await memory.add(adding.trim())) { setAdding(""); setNotice(t("projects.settings.memoryAdded")); } };
+  return <>
+    <p className="mb-3 text-[12px] text-ink-secondary">{t("projects.settings.memoryIntro")}</p>
+    <label className="mb-1 block text-[13px] font-semibold text-ink" htmlFor="project-memory-add">{t("projects.settings.addMemory")}</label>
+    <div className="mb-3 flex gap-2"><input id="project-memory-add" autoFocus className={FIELD} placeholder={t("projects.settings.addMemoryPlaceholder")} value={adding} maxLength={4096}
+      onChange={(event) => setAdding(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.nativeEvent.isComposing && adding.trim() && !memory.busy && memory.records !== null) void add(); }} />
+      <button type="button" className={BTN} disabled={memory.busy || memory.records === null || !adding.trim()} onClick={() => void add()}>{t("projects.settings.add")}</button></div>
+    <input aria-label={t("projects.settings.searchMemory")} placeholder={t("projects.settings.searchMemory")} className={`${FIELD} mb-3`} value={query} onChange={(event) => setQuery(event.target.value)} />
+    {notice && <p role="status" className="mb-2 text-[12px] text-ink-secondary">{notice}</p>}
+    {memory.error && <p role="alert" className="mb-2 text-[12px] text-ink">{memory.error}</p>}
+    {memory.records === null ? null : memory.records.length === 0 ? <p className="text-[13px] text-ink-secondary">{query.trim() ? t("projects.settings.noMatch") : t("projects.settings.noMemory")}</p>
+      : <ul aria-label={t("projects.page.memory")}>{memory.records.map((record) => <li key={record.id} className="mb-2 rounded-lg bg-raised p-2.5 text-[13px] text-ink">
+        {editing === record.id ? <>
+          <textarea aria-label={t("projects.settings.edit")} rows={2} className={FIELD} value={draft} onChange={(event) => setDraft(event.target.value)} />
+          <div className="mt-1.5 flex gap-2"><button type="button" className={BTN} disabled={memory.busy || !draft.trim()} onClick={async () => { if (await memory.edit(record, draft.trim())) { setEditing(null); setNotice(t("projects.settings.memoryUpdated")); } }}>{t("projects.settings.save")}</button>
+            <button type="button" className={BTN} onClick={() => setEditing(null)}>{t("projects.settings.cancel")}</button></div>
+        </> : <>
+          <span className="block">{record.text}</span>
+          <small className="block text-ink-secondary">{[memorySource(record, you), record.createdAt ? new Date(record.createdAt).toLocaleDateString() : null].filter(Boolean).join(" · ")}</small>
+          <div className="mt-1.5 flex gap-2"><button type="button" className={BTN} onClick={() => { setEditing(record.id); setDraft(record.text); }}>{t("projects.settings.edit")}</button>
+            <button type="button" className={BTN} disabled={memory.busy} onClick={async () => { if (await memory.forget(record)) setNotice(t("projects.settings.forgotten")); }}>{t("projects.settings.forget")}</button></div>
+        </>}
+      </li>)}</ul>}
+  </>;
+}
+
+function Usage({ group, members }: { group: Group; members: Bot[] }) {
+  const [usage, setUsage] = useState<UsageRead | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => { let live = true; void projectClient.usage(group.id, { period: "week" }).then((result) => { if (!live) return; if (result.ok) setUsage(result.data); else setError(result.reason); }); return () => { live = false; }; }, [group.id]);
+  const millions = (n: number) => `${(n / 1_000_000).toFixed(1)}M`;
+  const total = usage ? usage.totals.input + usage.totals.output : 0;
+  return <>
+    {error && <p role="alert" className="text-[13px] text-ink">{error}</p>}
+    {usage && <>
+      <p className="mb-3 text-[12px] text-ink-secondary">{t("projects.settings.usageTotal", { total: millions(total) })}</p>
+      {usage.byBot.map((row) => { const value = row.input + row.output; const bot = members.find((item) => item.id === row.botId);
+        return <div key={row.botId} className="mb-2 text-[13px] text-ink"><div className="flex justify-between"><span>{bot?.name ?? row.botId}</span><span>{millions(value)}</span></div>
+          <div className="h-1.5 rounded bg-raised"><i className="block h-full rounded bg-accent" style={{ width: `${total ? (value / total) * 100 : 0}%` }} /></div></div>; })}
+    </>}
+  </>;
+}
+
+function Advanced({ group, project }: { group: Group; project: ProjectRead | null }) {
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  if (!project) return <p className="text-[13px] text-ink-secondary">{t("projects.settings.notReady")}</p>;
+  const settings = project.settings;
+  const askMode = settings.workProfile === "ask";
+  const done = async (result: { ok: boolean; reason?: string }, ok: string) => {
+    if (result.ok) { setNotice(ok); setError(null); } else setError(result.reason ?? null);
+    // Also after a refusal (a stale revision): the next press then carries the current one.
+    await refreshProject(group.id);
+  };
+  const row = (label: string, help: string | null, control: ReactNode) => <div className="flex items-center gap-3 border-b border-hairline/40 py-3 text-[13px] text-ink"><span className="min-w-0 flex-1">{label}{help && <small className="block text-ink-secondary">{help}</small>}</span>{control}</div>;
+  return <>
+    {notice && <p role="status" className="mb-2 text-[12px] text-ink-secondary">{notice}</p>}
+    {error && <p role="alert" className="mb-2 text-[12px] text-ink">{error}</p>}
+    {row(t("projects.settings.askMode"), t("projects.settings.askModeHelp"), <button type="button" role="switch" aria-checked={askMode} aria-label={t("projects.settings.askMode")} className={BTN}
+      onClick={async () => done(await projectClient.profile(group.id, settings.revision, askMode ? "auto-in-roots" : "ask"), askMode ? t("projects.settings.askOff") : t("projects.settings.askOn"))}>{askMode ? t("projects.settings.on") : t("projects.settings.off")}</button>)}
+    {row(t("projects.settings.pause"), t("projects.settings.pauseHelp"), <button type="button" className={BTN}
+      onClick={async () => done(await projectClient.control(group.id, settings.runState === "paused" ? "resume" : "pause"), settings.runState === "paused" ? t("projects.settings.resumed") : t("projects.settings.paused"))}>{settings.runState === "paused" ? t("projects.settings.resume") : t("projects.settings.pauseButton")}</button>)}
+    {row(t("projects.settings.stopAll"), null, <button type="button" className={BTN} onClick={async () => done(await projectClient.control(group.id, "stop"), t("projects.settings.stopped"))}>{t("projects.settings.stopAllButton")}</button>)}
+  </>;
+}

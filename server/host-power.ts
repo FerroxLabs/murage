@@ -278,6 +278,21 @@ const gapState: { gap: HostPowerGap | null; probing: Promise<HostPowerGap | null
 /** The environment gap this server found, or null when the block applies (or the probe has not answered yet). */
 export function hostPowerGap(): HostPowerGap | null { return gapState.gap; }
 
+/** H71 (Sean 10-28): the Diagnostics line "Extra protection on this computer" for Mac and Linux (Windows answers in procs.ts).
+ *  Linux: a found gap is "not-available"; an answered probe with no gap is "on"; before that, "checking" while the verified helper
+ *  passes its checks (so the line is never a guess) and "not-available" when it does not (its launches are refused). Mac: "on"
+ *  when the system tool the profile needs is present, unless macOS rejected every rule set of the power profile in a probe. */
+export function posixExtraProtection(): "on" | "not-available" | "checking" {
+  const platform = hostPowerPlatform();
+  if (platform === "darwin") {
+    const rejectedAll = seatbeltVariants(SEATBELT_POWER_PROFILE).every((variant) => seatbeltProbed.get(variant.profile)?.ok === false);
+    return existsSync(hostPowerDeps.sandboxExec) && !rejectedAll ? "on" : "not-available";
+  }
+  if (platform !== "linux" || gapState.gap) return "not-available";
+  if (gapState.answered) return "on";
+  return probeTarget() ? "checking" : "not-available";
+}
+
 /** Record the gap once, with its reason in the app log. A later cause does not replace the first. */
 export function noteHostPowerGap(cause: HostPowerGapCause, detail: string): HostPowerGap {
   if (gapState.gap) return gapState.gap;

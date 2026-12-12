@@ -147,6 +147,13 @@ export const SETUP_OWN_RECORD_VARIANTS = ["notify", "hire", "move-grok"] as cons
 export const SETUP_OWN_RECORD_KEYS = ["flux:notify", "chat:hire", "detect:move-grok"] as const;
 export type SetupOwnRecordKey = (typeof SETUP_OWN_RECORD_KEYS)[number];
 
+/** The hire card's promise. It stays only when a hired bot starts at Full access on this install (the server's own resolver,
+ *  Store.ownerCreatedLevel); otherwise the sentence ends at "first" (SWEEP-1210 SC04, ruling :21186). */
+export const HIRE_AUTOMATIC_CLAUSE = ", and each one starts in Automatic";
+export function hireCopy(text: string, startsFull: boolean): string {
+  return startsFull ? text : text.replace(HIRE_AUTOMATIC_CLAUSE, "");
+}
+
 export function isOwnRecordVariant(variant: SetupCardVariant): boolean {
   return (SETUP_OWN_RECORD_VARIANTS as readonly string[]).includes(variant);
 }

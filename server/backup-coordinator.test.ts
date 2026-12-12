@@ -300,7 +300,8 @@ it("T6b unresolved budget survives configure, cancellation and same-candidate re
 
 import {atomicWriteCount, syncParentDirectory} from './atomic.ts';
 import * as atomic from './atomic.ts';
-import {mkdirSync, symlinkSync, rmSync} from 'node:fs';
+import {existsSync, mkdirSync, readdirSync, symlinkSync} from 'node:fs';
+import {dirname} from 'node:path';
 import {backupOutcome} from './health/backup-status.ts';
 const busyWait={cause:'busy' as const,code:'BACKUP_FILE_IN_USE',drive:null};
 const spaceWait={cause:'space' as const,code:'BACKUP_DISK_FULL',drive:'backup' as const};
@@ -395,14 +396,55 @@ it('T-side-sync: before-rename failure is not-replaced; settle-only failure keep
  try{expect(f.c.waitJob(f.c.status().job!.id,spaceWait).committed).toBe(true);expect(readFileSync(f.file,'utf8')).toBe(raw);expect(f.fresh().status().phase).toBe('waiting');}finally{spy.mockRestore();}
  expect(f.fresh().reconcileStartup().phase).toBe('waiting');
 });
-it.each(['malformed','inconsistent','oversized','symlink','directory','unsupported'] as const)('T-side-read: %s blocks all coordinator entry points without changing evidence',kind=>{
+// The start assertion changed with MAIN-RULING n4:21291 (SR08): at the start an unusable wait file is moved beside with its bytes kept
+// and the job needs review; if it cannot be moved the start stays blocked. Every other entry point still refuses it unchanged.
+it.each(['malformed','inconsistent','oversized','symlink','directory','unsupported'] as const)('T-side-read: %s blocks all non-start coordinator entry points without changing evidence',kind=>{
  const f=waitFixture();const raw=readFileSync(f.file,'utf8');
  const value=kind==='malformed'?'{':kind==='inconsistent'?JSON.stringify({version:2,wait:{jobId:f.c.status().job!.id,base:'x',...spaceWait,nextAt:0}}):kind==='oversized'?' '.repeat(128*1024+1):JSON.stringify({version:99});
  if(kind==='symlink')symlinkSync(f.file,f.side);else if(kind==='directory')mkdirSync(f.side);else writeFileSync(f.side,value);
- const c=f.fresh();expect(c.reconcileStartup().blocked).toBe(true);
+ const c=f.fresh();
  expect(()=>c.requestManual(1,randomUUID())).toThrow('STATE_UNAVAILABLE');expect(()=>c.closedEligibility()).toThrow('STATE_UNAVAILABLE');expect(()=>c.prepareHandoff(JSON.parse(raw).job.id,f.intent())).toThrow('STATE_UNAVAILABLE');
  expect(readFileSync(f.file,'utf8')).toBe(raw);if(kind!=='symlink'&&kind!=='directory')expect(readFileSync(f.side,'utf8')).toBe(value);
- rmSync(f.side,{recursive:kind==='directory'});expect(c.status().phase).toBe('due');
+ expect(c.reconcileStartup()).toMatchObject({blocked:false,phase:'needs-review'});expect(existsSync(f.side)).toBe(false);
+ const aside=readdirSync(dirname(f.side)).filter(name=>/^backup-wait\.unreadable-\d+\.json$/.test(name));expect(aside).toHaveLength(1);
+ if(kind!=='symlink'&&kind!=='directory')expect(readFileSync(join(dirname(f.side),aside[0]),'utf8')).toBe(value);
+});
+// SR08 (MAIN-RULING n4:21291): an unusable wait file beside upgrade metadata this build cannot use (both from a newer build after a step back)
+// still lets the start show the job as needing review, on this start and the next; it never resumes on its own.
+it('SR08 wait set-aside with invalid upgrade metadata: every start shows the job as needing review',()=>{
+ const f=requestedFixture(),raw=JSON.parse(readFileSync(f.file,'utf8'));raw.installerOffer.at=-1;writeFileSync(f.file,JSON.stringify(raw));
+ const side=join(dirname(f.file),'backup-wait.json');writeFileSync(side,JSON.stringify({version:99}));
+ expect(new BackupCoordinator(f.options).reconcileStartup(),'the start stays blocked').toMatchObject({blocked:false,phase:'needs-review'});
+ expect(new BackupCoordinator(f.options).reconcileStartup(),'the next start lost the review').toMatchObject({blocked:false,phase:'needs-review'});
+});
+// A failed save stands in for a crash before the review is saved: the wait file must not have been moved yet.
+it('SR08 wait set-aside: when the job cannot be saved as needing review, the wait file stays and the start stays blocked',()=>{
+ const f=waitFixture(),raw=readFileSync(f.file,'utf8');writeFileSync(f.side,'{');
+ const write=atomic.writeFileAtomic;const spy=vi.spyOn(atomic,'writeFileAtomic').mockImplementation((file,...args)=>{if(file===f.file)throw Error('disk full');return write(file,...args);});
+ try{expect(f.fresh().reconcileStartup().blocked).toBe(true);}finally{spy.mockRestore();}
+ expect(existsSync(f.side)&&readFileSync(f.side,'utf8'),'the wait file was moved before the review was saved').toBe('{');expect(readFileSync(f.file,'utf8')).toBe(raw);
+ expect(f.fresh().reconcileStartup()).toMatchObject({blocked:false,phase:'needs-review'});
+});
+it('SR08 state set-aside: when the review cannot be saved, the unreadable state file stays in place and the start stays blocked',()=>{
+ const f=waitFixture(),raw=JSON.parse(readFileSync(f.file,'utf8'));raw.futureKey=1;const bytes=JSON.stringify(raw);writeFileSync(f.file,bytes);
+ const write=atomic.writeFileAtomic;const spy=vi.spyOn(atomic,'writeFileAtomic').mockImplementation((file,...args)=>{if(file===f.file)throw Error('disk full');return write(file,...args);});
+ try{expect(f.fresh().reconcileStartup().blocked).toBe(true);}finally{spy.mockRestore();}
+ expect(existsSync(f.file)&&readFileSync(f.file,'utf8'),'the state file was moved before the review was saved').toBe(bytes);
+ expect(f.fresh().reconcileStartup()).toMatchObject({blocked:false,phase:'needs-review'});
+});
+it('SR08 state set-aside: a save that replaced the file and then failed (directory sync) still keeps the copy beside',()=>{
+ const f=waitFixture(),raw=JSON.parse(readFileSync(f.file,'utf8'));raw.futureKey=1;const bytes=JSON.stringify(raw);writeFileSync(f.file,bytes);
+ const write=atomic.writeFileAtomic;const spy=vi.spyOn(atomic,'writeFileAtomic').mockImplementation((file,...args)=>{const out=write(file,...args);if(file===f.file)throw Error('directory sync failed');return out;});
+ try{expect(f.fresh().reconcileStartup().blocked).toBe(true);}finally{spy.mockRestore();}
+ const aside=readdirSync(dirname(f.file)).filter(name=>/^backup-coordinator\.unreadable-\d+\.json$/.test(name));
+ expect(aside.map(name=>readFileSync(join(dirname(f.file),name),'utf8')),'the only copy of the unreadable state was deleted').toEqual([bytes]);
+});
+it('SR08 state set-aside: an oversized state file is copied beside, so a failed save leaves it in place and the start stays blocked',()=>{
+ const f=waitFixture(),bytes=' '.repeat(128*1024+1);writeFileSync(f.file,bytes);
+ const write=atomic.writeFileAtomic;const spy=vi.spyOn(atomic,'writeFileAtomic').mockImplementation((file,...args)=>{if(file===f.file)throw Error('disk full');return write(file,...args);});
+ try{expect(f.fresh().reconcileStartup().blocked).toBe(true);}finally{spy.mockRestore();}
+ expect(existsSync(f.file)&&readFileSync(f.file,'utf8'),'the oversized state file was moved before the review was saved').toBe(bytes);
+ expect(f.fresh().reconcileStartup()).toMatchObject({blocked:false,phase:'needs-review'});
 });
 it.each(['claiming','handoff-prepared','offline-claimed','capturing','handoff-armed'] as const)('T-startup-manual BF-2 BF-4: %s reconciles without daily scheduling',phase=>{
  const f=waitFixture();const i=f.intent();if(phase!=='claiming')f.c.prepareHandoff(f.c.status().job!.id,i);
@@ -451,7 +493,9 @@ it('T-upgrade: waiting is replaceable, without carrying its history to an upgrad
 });
 it('T-side-read: recognized historical version is ignored, unknown and inconsistent sections are blocked',()=>{
  const f=waitFixture();writeFileSync(f.side,JSON.stringify({version:1,jobId:f.c.status().job!.id,waiting:true,wait:{cause:'busy',code:'BACKUP_FILE_IN_USE',since:0,nextAt:1,attempts:0}}));expect(f.c.status().phase).toBe('due');
- writeFileSync(f.side,JSON.stringify({version:2,history:{installationRef:choices.installationRef,revision:1,base:'x',since:-1,stops:0}}));expect(f.c.reconcileStartup().blocked).toBe(true);
+ writeFileSync(f.side,JSON.stringify({version:2,history:{installationRef:choices.installationRef,revision:1,base:'x',since:-1,stops:0}}));expect(()=>f.c.requestManual(1,randomUUID())).toThrow('STATE_UNAVAILABLE');
+ // MAIN-RULING n4:21291 (SR08): the start sets an unusable wait file aside and shows the job as needing review instead of blocking.
+ expect(f.c.reconcileStartup()).toMatchObject({blocked:false,phase:'needs-review'});
 });
 it('T-startup: marker-free armed remains resumable; a lease refusal leaves raw evidence unchanged',()=>{
  const f=waitFixture();const i=f.intent();f.c.prepareHandoff(f.c.status().job!.id,i);f.c.armHandoff(i.id);const raw=readFileSync(f.file,'utf8');
@@ -546,9 +590,11 @@ it.each(['before','after'])('T-supersede: death %s the main commit leaves one co
 
 it.each([{version:1},{version:1,jobId:'bad',waiting:true,wait:{}},{version:1,jobId:'a'.repeat(64),waiting:true,wait:{cause:'busy',code:'BACKUP_FILE_IN_USE',since:0,nextAt:1,attempts:-1}}])('T-historical-invalid: malformed historical content blocks admission %j',value=>{
  const f=waitFixture(),raw=readFileSync(f.file,'utf8'),side=JSON.stringify(value);writeFileSync(f.side,side);
- expect(f.fresh().reconcileStartup().blocked).toBe(true);
  expect(()=>f.c.requestManual(1,randomUUID())).toThrow('STATE_UNAVAILABLE');
  expect(readFileSync(f.file,'utf8')).toBe(raw);expect(readFileSync(f.side,'utf8')).toBe(side);
+ // MAIN-RULING n4:21291 (SR08): the start moves it beside (bytes kept) and shows the job as needing review instead of blocking.
+ expect(f.fresh().reconcileStartup()).toMatchObject({blocked:false,phase:'needs-review'});
+ const aside=readdirSync(dirname(f.side)).find(name=>/^backup-wait\.unreadable-\d+\.json$/.test(name));expect(readFileSync(join(dirname(f.side),aside!),'utf8')).toBe(side);
 });
 
 it('T-armed-replacement: manual replacement after armed settle failure uses the effective wait',()=>{

@@ -71,7 +71,7 @@ async function setup(policy: "ask" | "auto" = "auto") {
   secrets.setBotKey("b1", { token: "bot-token", keyId: "key_b1" });
   const client = new FluxEmailClient({ fetch: fake.fetch, apiBase: "https://api.flux.test", appBase: "https://app.flux.test", credentials: emailCredentialProvider(secrets, () => null), timeoutMs: 100 });
   let n = 0;
-  send = new EmailSendService({ store, client, authorityFor: () => authority, installId: "inst", now: () => clock, newId: () => `send-${++n}` });
+  send = new EmailSendService({ botLevel: () => "auto" /* H34: a bot at Automatic */, store, client, authorityFor: () => authority, installId: "inst", now: () => clock, newId: () => `send-${++n}` });
   root = mkdtempSync(join(tmpdir(), "email-ws-"));
   tools = new EmailTools({ store, send, client, workspaceRoot: () => root, bot: () => undefined, now: () => clock, readPortFor: botId => readPortFor?.(botId) });
   store.insertBinding({ botId: "b1", inboxId: INBOX, address: "juniper@murage.email", username: "juniper", displayName: "Juniper", emailKeyRef: "key_b1", fluxAccountId: null, state: "active", step: null, opId: null, opStartedAt: null, policy, failure: null, updatedAt: clock });

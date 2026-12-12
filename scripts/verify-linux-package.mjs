@@ -130,8 +130,8 @@ function verifyCompliance(licenses, label) {
   const html = readFileSync(path.join(licenses, "THIRD_PARTY_LICENSES.html"), "utf8");
   const sbom = JSON.parse(readFileSync(path.join(licenses, "SBOM.cdx.json"), "utf8"));
   const components = sbom.components ?? [];
-  if (components.length !== 397) {
-    fail(`${label} SBOM must contain 386 registry packages, 10 Cua packages, and Inter`);
+  if (components.length !== 399) {
+    fail(`${label} SBOM must contain 387 registry packages, 11 Cua packages, and Inter`);
   }
   const componentRefs = new Set();
   for (const component of components) {
@@ -145,7 +145,7 @@ function verifyCompliance(licenses, label) {
   const registry = components.filter((component) => component.group === "crates.io");
   const trycua = components.filter((component) => component.group === "trycua");
   const fonts = components.filter((component) => component.group === "rsms");
-  if (registry.length !== 386 || trycua.length !== 10 || fonts.length !== 1) {
+  if (registry.length !== 387 || trycua.length !== 11 || fonts.length !== 1) {
     fail(`${label} SBOM component groups do not match the reviewed runtime graph`);
   }
   const trycuaNames = trycua.map((component) => component.name).sort();
@@ -153,6 +153,7 @@ function verifyCompliance(licenses, label) {
     JSON.stringify(trycuaNames) !==
     JSON.stringify([
       "cua-agent-setup",
+      "cua-cursor-motion",
       "cua-driver",
       "cua-driver-contract",
       "cua-driver-core",
@@ -196,8 +197,8 @@ function verifyCompliance(licenses, label) {
   const attributed = new Set(
     [...html.matchAll(/<tr data-package-id="([^"]+)">/g)].map((match) => match[1]),
   );
-  if (attributed.size !== 386) {
-    fail(`${label} license report does not cover the reviewed 386 registry packages`);
+  if (attributed.size !== 387) {
+    fail(`${label} license report does not cover the reviewed 387 registry packages`);
   }
   for (const packageId of attributed) {
     if (!registryIds.has(packageId)) {
@@ -223,7 +224,7 @@ function verifyCompliance(licenses, label) {
     fail(`${label} MPL component set changed`);
   }
   const rootDependency = sbom.dependencies?.find(
-    (dependency) => dependency.ref === "pkg:generic/cua-driver-linux-x64@0.55.0",
+    (dependency) => dependency.ref === "pkg:generic/cua-driver-linux-x64@0.73.7",
   );
   const rootReferences = rootDependency?.dependsOn;
   const uniqueRootReferences = new Set(rootReferences ?? []);
@@ -276,8 +277,8 @@ function verifyCuaResources(resources, label, {
   requireContained(cuaRoot, driver);
   requireContained(cuaRoot, cursorTheme);
   const expectedHashes = new Map([
-    [driver, "5d7ff450488e6a3e796d5c69c6d835dda71933c15c572097bc3bc6707212f826"],
-    [cursorTheme, "b69b09dc7ab54cba4e565d863f6f03bb30a9af251d538813dd74b11c37089e67"],
+    [driver, "e27a60e854946d242adb176f249929ba142d81dfbfeb434aee0248927b50cd25"],
+    [cursorTheme, "6f4e6ca429c83a14c4ca8354566eb3a0bd8562339167779ef552977b895da574"],
   ]);
   for (const [file, expected] of expectedHashes) {
     const actual = sha256(file);
@@ -295,7 +296,7 @@ function verifyCuaResources(resources, label, {
     env: commandEnvironment,
     timeout: 5_000,
   }).trim();
-  if (version !== "cua-driver 0.55.0") fail(`${label} CUA version is ${JSON.stringify(version)}`);
+  if (version !== "cua-driver 0.73.7") fail(`${label} CUA version is ${JSON.stringify(version)}`);
   const manifest = JSON.parse(
     execFileSync(driver, ["manifest"], {
       encoding: "utf8",
@@ -313,7 +314,7 @@ function verifyCuaResources(resources, label, {
   }
   if (
     manifest.schema_version !== "1" ||
-    manifest.binary_version !== "0.55.0" ||
+    manifest.binary_version !== "0.73.7" ||
     invocationPath !== realpathSync(driver) ||
     JSON.stringify(manifest.mcp_invocation?.args) !== JSON.stringify(["mcp"])
   ) {
@@ -328,18 +329,18 @@ function verifyCuaResources(resources, label, {
   const release = JSON.parse(readFileSync(path.join(cuaRoot, "release.json"), "utf8"));
   const expectedRelease = {
     schemaVersion: 1,
-    version: "0.55.0",
+    version: "0.73.7",
     platform: "linux",
     arch: "x64",
     archive: {
-      name: "cua-driver-rs-0.55.0-linux-x86_64-binary.tar.gz",
+      name: "cua-driver-rs-0.73.7-linux-x86_64-binary.tar.gz",
       url:
-        "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.55.0/" +
-        "cua-driver-rs-0.55.0-linux-x86_64-binary.tar.gz",
-      size: 30_235_418,
-      sha256: "1cb8aa6d30e5cdf5bf4d222cb3693a50af2c178073a49dc59e88737c5f7807e6",
+        "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.73.7/" +
+        "cua-driver-rs-0.73.7-linux-x86_64-binary.tar.gz",
+      size: 30_943_130,
+      sha256: "dd1fe766084961b7b13117b87321d7fc501ace870eb2d50330ef94921ba1081e",
     },
-    sourceCommit: "8f484f30586eef722bede7a5ce315de1148cca96",
+    sourceCommit: "fb3fb6b9a05ac64c9a3775e226814aab2718a0c9",
     files: {
       "cua-driver": { sha256: expectedHashes.get(driver), mode: "0755" },
       "cua-cursor-theme": { sha256: expectedHashes.get(cursorTheme), mode: "0755" },

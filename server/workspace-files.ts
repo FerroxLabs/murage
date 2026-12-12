@@ -20,7 +20,9 @@
 // Discovery is not authorship: entries carry no producer, run or author.
 import { createHash, randomUUID } from "node:crypto";
 import { writeSync } from "./counted-fs.ts";
-import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, linkSync, lstatSync, openSync, opendirSync, readFileSync, readSync, realpathSync, renameSync, unlinkSync, type Stats } from "node:fs";
+import { renameWithRetry } from "./atomic.ts";
+import { publishNoReplace } from "./publish-file.ts";
+import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, lstatSync, openSync, opendirSync, readFileSync, readSync, realpathSync, renameSync, unlinkSync, type Stats } from "node:fs";
 import { homedir } from "node:os";
 import { basename, extname, join, sep } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -837,21 +839,27 @@ export async function writeWorkspaceMarkdown(deps: WorkspaceFilesDeps, body: Wor
     hooks.beforeCommit?.();
     // Final identity recheck immediately before the atomic replacement.
     assertUnchanged(observed.directories);
-    const now = lstatOptional(observed.path);
     if (create) {
-      if (now) fail("already-exists", "A file with that name already exists. Choose another name.");
-      try { linkSync(temp, observed.path); }
+      if (lstatOptional(observed.path)) fail("already-exists", "A file with that name already exists. Choose another name.");
+      // a hard link where the drive has one; exFAT/FAT and shares without hard links reserve the name instead (never over a file)
+      try { publishNoReplace(temp, observed.path); }
       catch (error) { if (errno(error) === "EEXIST") fail("already-exists", "A file with that name already exists. Choose another name."); throw error; }
       committed = true;
-      unlinkSync(temp); temp = undefined;
+      try { unlinkSync(temp); } catch (error) { if (errno(error) !== "ENOENT") throw error; } // ENOENT: renamed into place
+      temp = undefined;
     } else {
-      if (!now) fail("not-found", MOVED);
-      requireRegularFile(now);
-      // Content included: an equal-length rewrite inside one timestamp tick
-      // keeps every metadata field and must still refuse.
-      const onDisk = workspaceFileRevision(root, relativePath, now);
-      if (onDisk !== previousRevision) conflict(onDisk);
-      renameSync(temp, observed.path);
+      // A short Windows lock (antivirus, indexer, an editor saving) is retried, and the revision is checked again before
+      // every attempt, so a retry never replaces an edit made while the file was locked.
+      renameWithRetry(temp, observed.path, (from, to) => {
+        const current = lstatOptional(observed.path);
+        if (!current) fail("not-found", MOVED);
+        requireRegularFile(current);
+        // Content included: an equal-length rewrite inside one timestamp tick
+        // keeps every metadata field and must still refuse.
+        const onDisk = workspaceFileRevision(root, relativePath, current);
+        if (onDisk !== previousRevision) conflict(onDisk);
+        renameSync(from, to);
+      });
       committed = true; temp = undefined;
     }
     syncDirectory(directory);

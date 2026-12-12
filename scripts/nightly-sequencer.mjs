@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import { readFileSync } from "node:fs";
 import { relative } from "node:path";
 import { BaseSequencer } from "vitest/node";
 
@@ -8,7 +9,6 @@ const seconds = {
   "server/cowork-playbook-delivery.test.ts": 26,
   "server/handoff-dispatch.structure.test.ts": 43,
   "server/inbox.base-equivalence.test.ts": 29,
-  "server/index-4.test.ts": 67,
   "server/memory/first-start-work.test.ts": 26,
   "server/memory/msearch-r6.test.ts": 236,
   "server/memory/msearch-review.test.ts": 59,
@@ -33,11 +33,19 @@ const seconds = {
 // Nightly #107–109 on macOS took a median 156 minutes across roughly 5,700 files, including tagged tests.
 const defaultSeconds = 1.5;
 
+/** A file can hold a nightly test only if it names the tag: written out ({ tags: ["nightly"] }) or through
+ * server/testing/windows-hosted.ts windowsNightly, hence the case-insensitive match. Every other file is only imported to be
+ * skipped by --tags-filter=nightly: on nightly 48701325525 Windows shard 2/3 spent 67 of its 120 minutes on 2,105 such files
+ * (1.8 s each) and was cancelled. A file that cannot be read is kept. */
+export function mayHoldNightly(file) {
+  try { return /nightly/i.test(readFileSync(file, "utf8")); } catch { return true; }
+}
+
 export default class NightlySequencer extends BaseSequencer {
   async shard(files) {
     const { root, shard: { index, count } } = this.ctx.config;
     const shards = Array.from({ length: count }, () => ({ seconds: 0, files: [] }));
-    const weighted = files.map(file => {
+    const weighted = files.filter(file => mayHoldNightly(file.moduleId)).map(file => {
       const path = relative(root, file.moduleId).replaceAll("\\", "/");
       return { file, path, time: seconds[path] ?? defaultSeconds };
     });

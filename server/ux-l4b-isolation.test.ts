@@ -53,6 +53,10 @@ it.each(["browser","provider","provider-reject","frame"])("STOP-AWAITS: a replac
     replySpeakerTurns:{ended:()=>effects.push("reply-ended")},
     store:{setTaskActivity:()=>effects.push("idle")},
     trackStopAskedInterrupt:()=>{},
+    browserExtension:undefined, // the browser-ext fold: Stop closes browser cards; no extension in this rig
+    triageProposals:{stopGeneration:()=>{}}, // a confirmed owner Stop retires the triage proposals of the stopped generation (index.ts interruptDirectThread)
+    // the release tail starts what waited behind the stopped run; a stale cleanup of a replaced generation shows up here too
+    retryDelegationsWaitingOn:()=>effects.push("retry"),drainQueuedSends:()=>effects.push("drain"),drainConnectorResumes:()=>{},drainSecretResumes:()=>{},
     // 1.0.20 STOP-CHIP: the stop line of a run with no engine turn (its own witnesses: stop-chip-phases-1020-api)
     stopWithoutEngineTurn:{arm:()=>{},noteArmed:()=>{},note:()=>{},dispatching:()=>false},
     projectTurnLeases:{releaseClosed,markStopAsked:()=>{},markStopRequested:()=>effects.push("lease")},

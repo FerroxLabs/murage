@@ -21,10 +21,14 @@ import { stopLineRealpath } from "../stop-line-state.ts";
 import { removeTempDir, removeTempDirSync } from "../testing/cleanup.ts";
 import { recordMountedFixtureEvents as recordEvents, type EventRecorder } from "../testing/admitted-events.ts";
 import * as antigravity from "./antigravity.ts";
-import { ANTIGRAVITY_HOOK_NOT_LOADED, ANTIGRAVITY_HOOK_SKIPPED, AntigravityDriver } from "./antigravity.ts";
+import { ANTIGRAVITY_HOOK_NOT_LOADED, ANTIGRAVITY_HOOK_SKIPPED, ANTIGRAVITY_SAFETY_RELAY_UNAVAILABLE, AntigravityDriver } from "./antigravity.ts";
 import * as relayModule from "./antigravity-relay.ts";
 import { antigravityRelayAsk, relayHookLoadState } from "./antigravity-relay.ts";
 import { ASK_STOP_NOTE, ASK_STOP_PROMPT } from "./ask-stop.ts";
+import { murageTool } from "../murage-tool-surface.ts";
+import { fencedTurnInput } from "./engine-input.ts";
+import { buildPrompt, promptPart, noneRef } from "../memory/prompt-parts.ts";
+import { checkedOpenTurns } from "../memory/lineage-write.ts";
 
 const FAKE_AGY = join(dirname(fileURLToPath(import.meta.url)), "..", "testing", "fake-agy-cli.ts");
 const FAKE_ENV = ["FAKE_AGY_DUMP", "FAKE_AGY_TOOL_CALLS", "FAKE_AGY_RUN_HOOKS", "FAKE_AGY_SKIP_HOOKS", "FAKE_AGY_HOOKS_IGNORED", "FAKE_AGY_HOME_OVERRIDE", "FAKE_AGY_HOME_DUMP", "FAKE_AGY_MCP_DUMP", "FAKE_AGY_UNHOOKED_ERROR", "FAKE_AGY_CREATE_REPO_HOOK"];
@@ -175,6 +179,32 @@ describe("Antigravity at Auto and Full access: Murage's relay hook", () => {
     } finally { open.mockRestore(); launch.mockRestore(); }
   });
 
+  // q1025-memcore (ASTRA pre-check r12 High 2): the NO-RELAY order on the real driver. The launch fence passes, the driver awaits its setup, and the
+  // prompt write through turn.fencedWrite is refused by the fence's own atWrite (server/index.ts directFence: a note forgotten in another chat).
+  // The driver catches the refusal, hands its turn id back and settles; the server's cleanup then asks interruptTurn(threadId, turnId) for the close.
+  it("W-AGY-NORELAY-REFUSED a prompt write refused after the launch fence writes nothing, and the turn's interrupt confirms the driver's own close", async () => {
+    await create();
+    const base = fixtureMountTurn({ threadId: "t-agy-norelay-refused", cwd: work, text: "private fixture prompt" });
+    const binding = base.releaseBinding!;
+    let launched = false;
+    const refused: unknown[] = [];
+    const input = fencedTurnInput({ ...base, fencedWrite: undefined, beforePrepare: undefined,
+      beforeSubmit: () => { launched = true; },
+      prompt: buildPrompt(binding.turn, [promptPart("private fixture prompt", [noneRef("owner-turn")])]) },
+      { db: binding.db, retained: binding.turn, reader: checkedOpenTurns(binding.turn)[0]!.reader!, onRefused: error => { refused.push(error); },
+        atWrite: () => { if (launched) throw Object.assign(new Error("MEMORY_CONTEXT_REVOKED"), { code: "MEMORY_CONTEXT_REVOKED" }); } });
+    // every run of the driver's own prompt write through the real fence is counted: a refused write must never run it
+    let wrote = 0;
+    const fenced = input.fencedWrite!;
+    const counted = { ...input, fencedWrite: ((write, validate, bytes) => fenced(() => { wrote++; return write(); }, validate, bytes)) as typeof fenced };
+    const { turnId } = await instance!.adapter.sendTurn(counted);
+    const done = await recorder!.until(e => e.type === "turn.completed" && e.turnId === turnId);
+    const closed = await instance!.adapter.interruptTurn("t-agy-norelay-refused", turnId);
+    const seen = existsSync(dump) ? JSON.parse(readFileSync(dump, "utf8")) as { prompt?: string } : undefined;
+    expect({ launched, refusals: refused.length, ok: (done as { ok?: boolean }).ok, wrote, prompt: seen?.prompt, closed })
+      .toEqual({ launched: true, refusals: 1, ok: false, wrote: 0, prompt: undefined, closed: { closeConfirmed: true } });
+  });
+
   it("N1 No limits retries relay setup before a checked native command", async () => {
     const open = vi.spyOn(relayModule, "openAntigravityRelay").mockRejectedValueOnce(new Error("fixture unavailable"));
     try {
@@ -188,31 +218,95 @@ describe("Antigravity at Auto and Full access: Murage's relay hook", () => {
     } finally { open.mockRestore(); }
   });
 
-  it.each(["setup", "unloaded", "foreign"])("N1 No limits runs after %s and reports whether the native wipe relay is available", async failure => {
+  // H21 (carried-17 V7B, Sean 11-16; _small/LEDGER-1026.md H21) supersedes MAIN RULING 2026-11-13 R2-AGY ("an unloaded No limits relay
+  // cannot refuse the prompt; an unavailable wipe check cards the tool call when needed"): No limits skips agy's own permissions, so a
+  // turn whose hook is not loaded never starts, at every level. One row per site (SITES.md): agy did not load the hook
+  // (antigravity.ts relay-loaded gate) and the relay could not be set up twice (antigravity.ts relay setup).
+  it.each(["unloaded", "setup"])("H21 No limits: a hook %s refuses the turn before its prompt, nothing runs", async failure => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const open = failure === "setup" ? vi.spyOn(relayModule, "openAntigravityRelay").mockRejectedValue(new Error("fixture unavailable")) : undefined;
+    const open = failure === "setup" ? vi.spyOn(relayModule, "openAntigravityRelay").mockRejectedValue(new Error("fixture unavailable")) : vi.spyOn(relayModule, "openAntigravityRelay");
     if (failure === "unloaded") process.env.FAKE_AGY_HOOKS_IGNORED = "1";
-    if (failure === "foreign") {
-      mkdirSync(join(work, ".agents"));
-      writeFileSync(join(work, ".agents", "hooks.json"), JSON.stringify({ foreign: { enabled: true } }));
-    }
     try {
       await create([call("run_command", { CommandLine: "echo full > full.txt" })]);
-      const r = await turn({ stopLine: true }, { noLimits: true });
-      expect(r.done).toMatchObject({ ok: true });
-      expect(r.seen.argv).toContain("--dangerously-skip-permissions");
-      expect(readFileSync(join(work, "full.txt"), "utf8").trim()).toBe("full");
-      // Workspace hooks are now preserved alongside Murage's hook. Prove the
-      // command actually reached the decision host instead of treating that
-      // supported case as missing wipe coverage.
-      const unavailable=failure!=="foreign";
-      expect(r.notices.filter(line => line?.includes("wipe check could not be connected"))).toHaveLength(unavailable?1:0);
-      expect(warn.mock.calls.filter(([line]) => String(line).includes("wipe check is unavailable"))).toHaveLength(unavailable?1:0);
-      expect(r.opened).toHaveLength(failure==="setup"?0:1);
-      if(failure!=="setup")expect(r.opened[0]!.toolCall?.input).toMatchObject({command:"echo full > full.txt"});
-      if (open) expect(open).toHaveBeenCalledTimes(2);
-    } finally { open?.mockRestore(); warn.mockRestore(); }
+      const sent = await instance!.adapter.sendTurn({ releaseBinding: null as never, threadId: `t-h21-${failure}`, text: "do the work", cwd: work, stopLine: true, noLimits: true });
+      const done = await recorder!.until(e => e.type === "turn.completed" && e.turnId === sent.turnId);
+      expect(done).toMatchObject({ ok: false, stopReason: "safety_relay_unavailable" });
+      expect(existsSync(dump) ? JSON.parse(readFileSync(dump, "utf8")).prompt : undefined).toBeUndefined();
+      expect(existsSync(join(work, "full.txt"))).toBe(false);
+      expect(recorder!.events.filter(e => e.type === "item.started" && e.turnId === sent.turnId && (e as { toolKind?: string }).toolKind === "notice").map(e => (e as { title?: string }).title)).toEqual([ANTIGRAVITY_SAFETY_RELAY_UNAVAILABLE]);
+      expect(open).toHaveBeenCalledTimes(failure === "setup" ? 2 : 1);
+    } finally { open.mockRestore(); warn.mockRestore(); }
   });
+
+  it("N1 No limits keeps the folder's own hooks beside Murage's loaded hook and runs through it", async () => {
+    mkdirSync(join(work, ".agents"));
+    writeFileSync(join(work, ".agents", "hooks.json"), JSON.stringify({ foreign: { enabled: true } }));
+    await create([call("run_command", { CommandLine: "echo full > full.txt" })]);
+    const r = await turn({ stopLine: true }, { noLimits: true });
+    expect(r.done).toMatchObject({ ok: true });
+    expect(r.seen.argv).toContain("--dangerously-skip-permissions");
+    expect(readFileSync(join(work, "full.txt"), "utf8").trim()).toBe("full");
+    expect(r.notices).toEqual([]);
+    expect(r.opened).toHaveLength(1);
+    expect(r.opened[0]!.toolCall?.input).toMatchObject({ command: "echo full > full.txt" });
+  });
+
+  // q1024-toolgaps2 W-AGY (TOOLAUDIT-A, Antigravity under-told): the mcp_config mounts murage-memory and murage-browser, but the
+  // prompt was rendered with the agents server only, so every sentence naming a memory or browser tool (memory_search, the thread
+  // recall line, agent_browser_open) was dropped. The bot is told each mounted server's tools, and every server the prompt names
+  // is one the written mcp_config mounts.
+  it("W-AGY Full access: the prompt names the memory and browser tools of the servers the config mounts, and only those", async () => {
+    process.env.FAKE_AGY_MCP_DUMP = join(scratch, "mcp.json");
+    await create();
+    const stdio = { command: process.execPath, args: [], env: {} };
+    const r = await turn({ stopLine: true }, { threadRecall: true,
+      system: `Look facts up with ${murageTool("memory_search")}. Open a page with ${murageTool("agent_browser_open", "browser")}.`,
+      integrations: { memory: stdio, browser: stdio } as never });
+    expect(r.done).toMatchObject({ ok: true });
+    const prompt = r.seen.prompt ?? "";
+    const mounted = Object.keys(JSON.parse(readFileSync(join(scratch, "mcp.json"), "utf8")).mcpServers);
+    const named = [...prompt.matchAll(/on MCP server "([^"]+)"/g)].map((m) => m[1]!);
+    expect({ memory: prompt.includes('the tool "memory_search" on MCP server "murage-memory"'), browser: prompt.includes('the tool "agent_browser_open" on MCP server "murage-browser"'),
+      recall: prompt.includes("call thread_search"), unmounted: named.filter((server) => !mounted.includes(server)) }).toEqual({ memory: true, browser: true, recall: true, unmounted: [] });
+  });
+
+  // design r4 5.4, MAIN-RULING :19822 (11): a project turn at "Ask before every change" on a full-auto instance with no Murage level set
+  // (unmanaged: agy's own permissions skipped, no relay) relays the write to Murage's broker, which asks
+  it("Ask before every change: an unmanaged full-auto turn relays a file write to the broker", async () => {
+    await create([call("write_to_file", { TargetFile: join(work, "plan.md"), CodeContent: "x" })]);
+    const r = await turn({}, { askEveryChange: true, permissionNow: () => ({}) });
+    expect(r.opened.map((o) => ({ requestType: o.requestType, tool: o.tool }))).toEqual([{ requestType: "permission", tool: "write_to_file" }]);
+  });
+  // ...and when the relay cannot run (the folder has its own hooks file) the turn is refused before launch, never run on agy's own skipped permissions
+  it("Ask before every change: with no relay (folder hooks) an unmanaged full-auto turn keeps agy's permissions and writes nothing", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    mkdirSync(join(work, ".agents"));
+    writeFileSync(join(work, ".agents", "hooks.json"), JSON.stringify({ foreign: { enabled: true } }));
+    try {
+      await create([call("write_to_file", { TargetFile: join(work, "plan.md"), CodeContent: "x" })]);
+      const r = await turn({}, { askEveryChange: true, permissionNow: () => ({}) });
+      expect({ skipped: r.seen.argv.includes("--dangerously-skip-permissions"), written: existsSync(join(work, "plan.md")) }).toEqual({ skipped: false, written: false });
+    } finally { warn.mockRestore(); }
+  });
+  // ASTRA r8 pass 3 (q1026-proj-core SITES.md S-AGY-1..3): the relay fails under "Ask before every change". Every level falls back
+  // to a refusal: never agy's skipped permissions (No limits) nor accept-edits with nothing in front (Auto, Full access).
+  for (const [label, level, failure] of [
+    ["No limits", { stopLine: true as const, noLimits: true }, "setup"], ["Auto", { routeAsks: true as const }, "setup"],
+    ["Full access", { stopLine: true as const }, "setup"], ["No limits", { stopLine: true as const, noLimits: true }, "unloaded"],
+  ] as const) {
+    it(`Ask before every change at ${label}: relay ${failure} failure is refused before launch or prompt and writes nothing`, async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const open = failure === "setup" ? vi.spyOn(relayModule, "openAntigravityRelay").mockRejectedValue(new Error("fixture unavailable")) : undefined;
+      if (failure === "unloaded") process.env.FAKE_AGY_HOOKS_IGNORED = "1";
+      try {
+        await create([call("write_to_file", { TargetFile: join(work, "plan.md"), CodeContent: "x" })]);
+        const r = await turn({}, { ...level, askEveryChange: true, permissionNow: () => ({ ...level }) });
+        // setup failure: no turn launch at all (the dump keeps the version probe); hook not loaded: launched to read agy's log, never prompted
+        expect({ launched: r.seen.argv.includes("--input-format"), prompted: r.seen.prompt !== undefined, written: existsSync(join(work, "plan.md")) })
+          .toEqual({ launched: failure === "unloaded", prompted: false, written: false });
+      } finally { open?.mockRestore(); warn.mockRestore(); }
+    });
+  }
 
   for (const [label, level] of [["Auto", { routeAsks: true as const }], ["Full access", { stopLine: true as const }]] as const) {
     it(`${label}: a command runs through Murage's check, and the bot's MCP call reaches Murage with its identity`, async () => {
@@ -255,37 +349,8 @@ describe("Antigravity at Auto and Full access: Murage's relay hook", () => {
     });
   }
 
-  it("N1 No limits setup failure retries once and launches with a coverage notice", async () => {
-    const open = vi.spyOn(relayModule, "openAntigravityRelay").mockRejectedValue(new Error("fixture socket unavailable"));
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      await create([]);
-      const sent = await instance!.adapter.sendTurn({ threadId: "n1-setup", text: "fixture", cwd: work, noLimits: true, stopLine: true });
-      expect(await recorder!.until(e => e.type === "turn.completed" && e.turnId === sent.turnId)).toMatchObject({ ok: true });
-      expect(open).toHaveBeenCalledTimes(2);
-      expect(JSON.parse(readFileSync(dump, "utf8")).argv).toContain("--dangerously-skip-permissions");
-      expect(recorder!.events.filter(e=>e.type=== "item.started"&&e.toolKind==="notice"&&e.title?.includes("wipe check could not be connected"))).toHaveLength(1);
-      expect(warn.mock.calls.some(([line]) => String(line).includes("wipe check is unavailable"))).toBe(true);
-    } finally { open.mockRestore(); warn.mockRestore(); }
-  });
-
-  it("N1 No limits unloaded relay still sends the prompt with a coverage notice", async () => {
-    process.env.FAKE_AGY_HOOKS_IGNORED = "1";
-    const open = vi.spyOn(relayModule, "openAntigravityRelay");
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      await create([call("run_command", { CommandLine: "echo unchecked > f.txt" })]);
-      const r = await turn({ stopLine: true }, { noLimits: true });
-      expect(r.done).toMatchObject({ ok: true });
-      expect(open).toHaveBeenCalledTimes(1);
-      expect(r.seen.prompt).toBeDefined();
-      expect(existsSync(join(work, "f.txt"))).toBe(true);
-      expect(r.notices.filter(line=>line?.includes("wipe check could not be connected"))).toHaveLength(1);
-      expect(warn.mock.calls.some(([line]) => String(line).includes("wipe check is unavailable"))).toBe(true);
-    } finally { open.mockRestore(); warn.mockRestore(); }
-  });
-
-  it("R2 unloaded relay sends the prompt, then setup failure retries and frees the conversation", async () => {
+  // H21: the refused turn frees the conversation; the next send is admitted, retries its setup once and is refused the same way.
+  it("H21 an unloaded No limits hook refuses the turn, then a setup failure retries once and is refused too", async () => {
     process.env.FAKE_AGY_HOOKS_IGNORED = "1";
     const realOpen = relayModule.openAntigravityRelay;
     const open = vi.spyOn(relayModule, "openAntigravityRelay").mockImplementationOnce(realOpen)
@@ -293,19 +358,16 @@ describe("Antigravity at Auto and Full access: Murage's relay hook", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
       await create([]);
-      const r = await turn({ stopLine: true }, { noLimits: true });
-      // MAIN RULING 2026-11-13 R2-AGY: an unloaded No limits relay cannot refuse the prompt; an unavailable wipe check cards the tool call when needed.
-      expect(r.done).toMatchObject({ ok: true });
+      const first = await instance!.adapter.sendTurn({ releaseBinding: null as never, threadId: "t-agy-auto", text: "first", cwd: work, stopLine: true, noLimits: true });
+      expect(await recorder!.until(e => e.type === "turn.completed" && e.turnId === first.turnId)).toMatchObject({ ok: false, stopReason: "safety_relay_unavailable" });
       expect(open).toHaveBeenCalledTimes(1);
-      expect(r.seen.prompt).toBeDefined();
-      expect(r.notices.filter(line => line?.includes("wipe check could not be connected"))).toHaveLength(1);
-      // A later send is admitted; its setup failure still retries once and discloses missing coverage.
+      expect(JSON.parse(readFileSync(dump, "utf8")).prompt).toBeUndefined();
       open.mockRejectedValue(new Error("fixture still unavailable"));
-      const next = await instance!.adapter.sendTurn({ threadId: "t-agy-auto", text: "retry", cwd: work, stopLine: true, noLimits: true });
-      expect(await recorder!.until(e => e.type === "turn.completed" && e.turnId === next.turnId)).toMatchObject({ ok: true });
+      rmSync(dump, { force: true });
+      const next = await instance!.adapter.sendTurn({ releaseBinding: null as never, threadId: "t-agy-auto", text: "retry", cwd: work, stopLine: true, noLimits: true });
+      expect(await recorder!.until(e => e.type === "turn.completed" && e.turnId === next.turnId)).toMatchObject({ ok: false, stopReason: "safety_relay_unavailable" });
       expect(open).toHaveBeenCalledTimes(3); // one unloaded attempt, then both failed setup attempts on the next send
-      expect(JSON.parse(readFileSync(dump, "utf8")).prompt).toContain("retry");
-      expect(recorder!.events.filter(e => e.type === "item.started" && e.turnId === next.turnId && e.toolKind === "notice" && e.title?.includes("wipe check could not be connected"))).toHaveLength(1);
+      expect(existsSync(dump)).toBe(false);
     } finally { open.mockRestore(); warn.mockRestore(); }
   });
 

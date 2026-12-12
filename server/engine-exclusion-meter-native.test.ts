@@ -67,7 +67,7 @@ function loadWorker(loaded: { path: string; id: IoMeterFileId }): string {
     const { DatabaseSync } = require("node:sqlite");
     const db = new DatabaseSync(${JSON.stringify(file)}); db.exec("CREATE TABLE IF NOT EXISTS fixture(value)"); db.close();
     const worker = new Worker(${JSON.stringify(workerSource())}, { eval: true, workerData: {
-      file: ${JSON.stringify(file)}, shared: new SharedArrayBuffer(28 * 4), copied: new SharedArrayBuffer(8),
+      file: ${JSON.stringify(file)}, openUri: ${JSON.stringify(pathToFileURL(file).href + "?mode=rw")}, shared: new SharedArrayBuffer(28 * 4), copied: new SharedArrayBuffer(8),
       admission: new SharedArrayBuffer(32 * 8), admissionSource: ${JSON.stringify(checkpointLedger.toString())},
       nativeMeterPath: ${JSON.stringify(loaded.path)}, nativeMeterId: ${JSON.stringify(loaded.id)}, osPageSize: 65536,
       stepBytes: 4 * 1024 * 1024, pollMs: 25, dueMs: 250, debtBytes: 8 * 1024 * 1024, debtFd: { debt: -1, index: -1 },

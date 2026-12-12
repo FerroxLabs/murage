@@ -136,6 +136,24 @@ describe("outside answers (NOTIFY-EVERYWHERE-1019 S1)", { timeout: 150_000 }, ()
     expect(typeof read.body.epoch).toBe("string");
   });
 
+  it("N03/N11: the tray read lists a bot the floats name in ?include= even past the menu's 15 bots", async () => {
+    // 16 bots that sort after every other name: the last one is past the menu's first 15 (server/tray-summary.ts BOT_LIMIT).
+    const ids: string[] = [];
+    for (let i = 1; i <= 16; i++) {
+      const created = await desktopApi("POST", "/api/bots", { name: `zz-dock-${String(i).padStart(2, "0")}`, modelSelection: { instanceId: "echoer", model: "fake-model" } });
+      expect(created.status).toBe(201);
+      ids.push(created.body.bot.id as string);
+    }
+    const last = ids[ids.length - 1];
+    const plain = await desktopApi("GET", "/api/desktop/tray");
+    expect(plain.status).toBe(200);
+    expect(plain.body.bots.map((bot: { id: string }) => bot.id)).not.toContain(last);
+    const asked = await desktopApi("GET", `/api/desktop/tray?include=${encodeURIComponent(last)}`);
+    expect(asked.status).toBe(200);
+    expect(asked.body.bots.map((bot: { id: string }) => bot.id)).toContain(last);
+    expect(asked.body.bots.slice(0, 15)).toEqual(plain.body.bots);
+  });
+
   it("an open card is read with its full display, a digest and a per-surface outsideOk map", async () => {
     const asked = await askedBot("Outside read");
     const record = await attentionCard(asked.bot.threadId, asked.messageId);

@@ -157,9 +157,14 @@ it('H1 the native writer rechecks resolved targets after the approval delivery c
       released = guardEngineRelease(target);
       return { state: 'failed' };
     });
-    await d.answerApproval(outcome.ref, { behavior: 'allow' });
+    // H113 (MAIN-RULING :24183 (2)): the held attempt's failed settlement never writes the record the writer renewed under it.
+    await expect(d.answerApproval(outcome.ref, { behavior: 'allow' })).resolves.toBeUndefined();
     expect(released).toBe(false); expect(f.respond).toHaveBeenCalledOnce();
     expect(d.openApprovals('t')).toHaveLength(1); expect(d.openApprovals('t')[0].why).toBe('wipe');
+    const renewed = d.openApprovals('t')[0]; expect(renewed.ref).not.toBe(outcome.ref);
+    f.respond.mockImplementation(async () => ({ state: 'accepted' }));
+    await d.answerApproval(renewed.ref, { behavior: 'allow' });
+    expect(f.respond).toHaveBeenCalledTimes(2); expect(f.interrupt).not.toHaveBeenCalled();
   } finally { f.dispose(); }
 });
 

@@ -33,6 +33,10 @@ export interface MessageEngine {
   model: string;
   /** the provider connection, when the turn was routed through one */
   connectionId?: string;
+  /** H109, display only: on a turn routed through the owner's Connection, the model the turn asked that Connection for. Never the
+   * Connection's name (the hover reads that live). `model` above keeps what the engine reported (a Fuigo route reports its alias).
+   * Rows from older versions have no `asked`, and older versions ignore it. */
+  asked?: { model: string };
   /** sha256 over the sorted-key engine profile of this turn */
   capabilityHash: string;
 }

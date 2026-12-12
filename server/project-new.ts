@@ -3,8 +3,8 @@ import { inertBot } from "./store.ts";
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Ferrox Labs
 import { beginWrite, endWrite, undoWrite } from "./write-tx.ts";
-import { scopedTx } from "./tx-scope.ts";
-import type { DatabaseSync } from 'node:sqlite';
+import { afterCommit, scopedTx } from "./tx-scope.ts";
+import type { DatabaseSync } from "node:sqlite";
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import type { GroupRecord } from './store.ts';
@@ -193,7 +193,7 @@ export function startCreatedProjectGoal(db: DatabaseSync, groupId: string, start
   try { after(); } catch { /* the next project read shows the started goal */ }
   return {started:true};
 }
-export function createProjectRows(db:DatabaseSync,input:unknown,members:ProjectMember[],now:number) {
+export function createProjectRows(db:DatabaseSync,input:unknown,members:ProjectMember[],now:number,workRootsCommitted?:(groupId:string,paths:readonly string[])=>void) {
   const body = projectCreateInput.parse(input);
   const groupId = body.clientId;
   const existing = projectSettingsFor(db,groupId);
@@ -212,6 +212,8 @@ export function createProjectRows(db:DatabaseSync,input:unknown,members:ProjectM
     channelToProjectRows(db,{groupId,bulletin:body.brief?.rules ?? body.purpose,leadBotId:lead,now});
     db.prepare('UPDATE project_briefs SET summary=?,done_means=? WHERE group_id=? AND version=1').run(body.brief?.summary ?? body.purpose.slice(0,200),body.brief?.doneMeans ?? '',groupId);
     db.prepare('UPDATE project_settings SET mode=?,parts=?,work_roots=? WHERE group_id=?').run(body.mode==='ongoing'?'ongoing':'conversation',JSON.stringify({board:body.mode!=='chat',review:true,digest:false}),JSON.stringify(roots),groupId);
+    // H52 part 2: the work folder is wipe-protected once the create commits, as the work-roots route does (project-routes.ts:193).
+    if (roots.length) afterCommit(()=>workRootsCommitted?.(groupId,roots.map(root=>root.path)));
     let budgetId: string | undefined;
     if (body.mode === 'goal' && body.goal) {
       const made = createProjectGoal(db,{groupId,...body.goal,deadlineAt:body.deadlineAt,now});

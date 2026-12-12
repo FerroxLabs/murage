@@ -437,7 +437,7 @@ it("W6c one version only is forgotten, a version an edit superseded after it was
   expect(forgottenRevisions(id)).toEqual([1, 2, 3]);
 });
 
-it("W7 a forget from before the turn does not refuse it later: a kept chunk's receipt is judged from the notebook revision the RECEIPT names, not from the chunk's first revision", () => {
+it("W7 a real Forget of a second notebook holding the same words forgets them in the first notebook too (D7): the turns shown its chunk 2 are withheld, and the line only the first notebook holds stays", () => {
   const lines = body(330), first = lines.join("");
   seed(first);
   const { id } = source(), chunk = `${id}:chunk:2`;
@@ -451,10 +451,36 @@ it("W7 a forget from before the turn does not refuse it later: a kept chunk's re
   cite("before", 1); // a turn shown the notebook at revision 1
   routineWrites([...lines, line(330, "routine")].join(""));
   expect(revisionNow()).toBe(2);
-  // the owner forgets the second notebook (real Forget: an import tombstone on the scope with the hash revision 1 also has) and removes its file
+  // the owner forgets the second notebook (real Forget) and removes its file. DESIGN-FORGETHEADINGS-1026 D7 (design r4 :36, :90, accepted by
+  // MAIN-RULING :19871): a notebook copy's Forget keys its lines like any source's, and the same lines leave every other notebook copy, so
+  // chunk 2 (the same words) is forgotten too. The stated reason this assertion changed (q1026-forgetheadings r27, FABLE :21707 / NOTE
+  // :21885): before D7 a 'legacy:' source keyed none and the turn after this Forget was shown chunk 2's words; the receipt-revision boundary
+  // this row was written for is W7b below, its Forget made by the content key the older Forget wrote.
   forgetMemory(ownerMemoryTicket(), { kind: "source", id: copy });
   removeTempDirSync(join(ensureWorkspace("a"), "memory"));
   runRevocationJobsNow(database());
+  cite("after", 2); // a turn shown the notebook AFTER that forget, at revision 2: chunk 2 held the forgotten words
+  expect(verdict("after")).toBe("withheld/deny-memory");
+  expect(verdict("before")).toBe("withheld/deny-memory");
+  expect(wordsHeld(lines[2 * 32 + 1]!.trim())).toBe(0);
+  // only those lines leave (design r4 :90): the routine line the second notebook never held is still recalled
+  expect(wordsHeld(line(330, "routine").trim())).toBe(1);
+});
+
+it("W7b a forget from before the turn does not refuse it later: a kept chunk's receipt is judged from the notebook revision the RECEIPT names, not from the chunk's first revision", () => {
+  const lines = body(330), first = lines.join("");
+  seed(first);
+  const { id } = source(), chunk = `${id}:chunk:2`;
+  const cite = (bundleId: string, revision: number) => database().prepare("INSERT INTO memory_disclosures SELECT ?,'thread-a','fixture','session-a',?,?,'[]',policy_revision,deletion_epoch,0,'delivered',? FROM memory_meta WHERE id=1")
+    .run(bundleId, JSON.stringify([{ id: chunk, version: 1 }]), JSON.stringify([{ id, revision }]), Date.now());
+  const revisionNow = () => Number((database().prepare("SELECT revision FROM memory_sources WHERE id=?").get(id) as Row).revision);
+  cite("before", 1); // a turn shown the notebook at revision 1
+  routineWrites([...lines, line(330, "routine")].join(""));
+  expect(revisionNow()).toBe(2);
+  // the contents of revision 1 forgotten by their content key in the scope (the import tombstone a Forget of another notebook holding the
+  // same text wrote before D7, W7 above), never by the notebook's own lines
+  const at = database().prepare("SELECT s.scope_id AS scope,v.content_hash AS hash FROM memory_sources s JOIN memory_source_versions v ON v.source_id=s.id AND v.revision=1 WHERE s.id=?").get(id) as Row;
+  tombstone("import", String(at.scope), null, String(at.hash));
   expect(forgottenRevisions(id)).toEqual([1]);
   cite("after", 2); // a turn shown the notebook AFTER that forget, at revision 2: chunk 2 is still version 1
   expect(verdict("after")).toBe("shown");
@@ -475,4 +501,50 @@ it("W7 a forget from before the turn does not refuse it later: a kept chunk's re
   tombstone("source", id, 2, null);
   expect(verdict("after")).toBe("withheld/deny-memory");
   expect(verdict("before")).toBe("withheld/deny-memory");
+});
+
+// q1026-forgetheadings r27 (FABLE :21707 (b), ASTRA r27 pass 2): a line Forget replaces a chunk version V by V+1 with no new notebook revision
+// (restore.ts forgetNotebookLines, D2). The owner's next change must import (it collided with V+1 and failed every time), and at a revision
+// above the replaced chunk, so the chunks it writes keep version = revision: the receipt carry (deny-read.ts reimportedChunk) reads them so,
+// and a turn shown the re-imported chunk is still carried at the next unrelated append.
+it("W7c after a line Forget replaced a chunk, the changed notebook imports at a revision above it, and a turn shown the re-imported chunk is carried at the next unrelated append", () => {
+  const lines = body(330), first = lines.join("");
+  seed(first);
+  const { id } = source(), chunk = `${id}:chunk:2`;
+  const revisionNow = () => Number((database().prepare("SELECT revision FROM memory_sources WHERE id=?").get(id) as Row).revision);
+  const newest = () => Number((database().prepare("SELECT max(version) AS v FROM memory_records WHERE id=? AND state='active'").get(chunk) as Row).v);
+  // a second notebook holding one line of chunk 2, forgotten by the owner: D7 takes the line out of the first notebook too, chunk 2's
+  // version 1 is ended and replaced by version 2, still at revision 1
+  topicFile("copy.md", lines[65]!);
+  importTopic("copy.md");
+  const copy = String((database().prepare("SELECT id FROM memory_sources WHERE kind='legacy-import' AND id!=?").get(id) as Row).id);
+  forgetMemory(ownerMemoryTicket(), { kind: "source", id: copy });
+  removeTempDirSync(join(ensureWorkspace("a"), "memory"));
+  runRevocationJobsNow(database());
+  expect([revisionNow(), newest()]).toEqual([1, 2]);
+  // the owner's notebook changes (an append): it imports
+  try { routineWrites([...lines, line(330, "routine")].join("")); } catch { /* a refused import is read below */ }
+  expect(revisionNow()).toBeGreaterThan(1);
+  const shown = newest(), at = revisionNow();
+  database().prepare("INSERT INTO memory_disclosures SELECT 'shown3','thread-a','fixture','session-a',?,?,'[]',policy_revision,deletion_epoch,0,'delivered',? FROM memory_meta WHERE id=1")
+    .run(JSON.stringify([{ id: chunk, version: shown }]), JSON.stringify([{ id, revision: at }]), Date.now());
+  expect(verdict("shown3")).toBe("shown");
+  // an unrelated append: chunk 2's words are unchanged; the turn shown it is still carried
+  routineWrites([...lines, line(330, "routine"), line(331, "routine")].join(""));
+  expect(revisionNow()).toBe(at + 1);
+  expect(verdict("shown3")).toBe("shown");
+  // the chunk was written at the revision above the replaced version 2, its version that revision
+  expect([at, shown, handles(chunk).filter(row => Number(row.v) === shown)]).toEqual([3, 3, [{ v: 3, r: 3 }]]);
+  // ASTRA :22782 / FABLE :22786: a second line Forget, on the last chunk (rewritten at the current revision by the append), replaces it one
+  // version above that revision; the next append takes the revision above THAT, so chunk 2's same words skip a version (4 -> 6). The
+  // skipped number was never a notebook revision, so it is no removal: the turn shown chunk 2 is still carried
+  topicFile("copy2.md", lines[325]!);
+  importTopic("copy2.md");
+  const copy2 = String((database().prepare("SELECT id FROM memory_sources WHERE kind='legacy-import' AND id NOT IN (?,?)").get(id, copy) as Row).id);
+  forgetMemory(ownerMemoryTicket(), { kind: "source", id: copy2 });
+  removeTempDirSync(join(ensureWorkspace("a"), "memory"));
+  runRevocationJobsNow(database());
+  routineWrites([...lines, line(330, "routine"), line(331, "routine"), line(332, "routine")].join(""));
+  expect([revisionNow(), newest(), handles(chunk).map(row => Number(row.v))]).toEqual([at + 3, at + 3, [1, 2, 3, 4, 6]]);
+  expect(verdict("shown3")).toBe("shown");
 });

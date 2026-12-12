@@ -10,6 +10,7 @@
 // restart (`restartRequired`). A first connect with no usable Flux key before
 // does not: no child holds an old key.
 import { saveConfig, syncCredentialEnv, type AppConfig } from "./config.ts";
+import { credentialEnv } from "./workspace-secrets.ts";
 import type { FluxCredentialState } from "../electron/flux-credential-policy.mjs";
 import { isFluxKeyShape, parseProviderBank } from "../electron/provider-connections.mjs";
 
@@ -53,8 +54,8 @@ export function createFluxConnectionApply(deps: FluxConnectionApplyDeps) {
     if (deps.cloudHome) await deps.persistCloudCredentialPatch({ modelProviders: { bank }, flux: { apiKey } });
     saveConfig({ modelProviders: { bank: deps.cloudHome || external ? "" : bank }, flux: { apiKey: deps.cloudHome ? "" : restore ? state.fileWorkspaceKey ?? "" : external ? "" : apiKey, connectionAliases } });
     syncCredentialEnv({ modelProviders: { bank }, flux: { apiKey } });
-    process.env.MURAGE_FLUX_CONNECTION_ALIASES = JSON.stringify(connectionAliases);
-    if (restore && state.ambientWorkspaceKey) process.env.MURAGE_FLUX_AMBIENT_KEY = state.ambientWorkspaceKey; else delete process.env.MURAGE_FLUX_AMBIENT_KEY;
+    credentialEnv.MURAGE_FLUX_CONNECTION_ALIASES = JSON.stringify(connectionAliases);
+    if (restore && state.ambientWorkspaceKey) credentialEnv.MURAGE_FLUX_AMBIENT_KEY = state.ambientWorkspaceKey; else delete credentialEnv.MURAGE_FLUX_AMBIENT_KEY;
     cfg.modelProviders = { bank }; cfg.flux = { apiKey, connectionAliases };
     if (restore) keyChangedSinceBoot = beforeLastApply;
     else if ([...before].some(key => key !== apiKey.trim())) keyChangedSinceBoot = true;

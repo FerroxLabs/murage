@@ -1,13 +1,17 @@
 import { OwnWriteCard } from "./LazyChatCards";
+import { TriageCard } from "./TriageReview";
 import { EngineLimitRow } from "./EngineLimitRow";
 import { engineLimitNotice } from "../../shared/web-read-routing";
+import { failureRowText } from "../../shared/murage-start-failure";
 import { LazyOverlay } from "@/components/LazyOverlay";
 import { bubbleSelector, activitySelector, messagesSelector } from "@/state/chat-row-selectors";
 import { useStoreActions, useStoreSelector, useStoreSnapshot } from "@/state/store";
 import { toolBudgetLabel } from "@/lib/tool-budget-copy";
 import { ThreadLinkProvider } from "@/components/ThreadLinkMenu";
 import { DoneWhenLine } from "./DoneWhenLine";
+import { DelegationPackChip, type PreparedPackRow } from "./DelegationPack";
 import { hasDoneWhenLine } from "@/lib/done-when-line";
+import { APPEND_COMPOSER_EVENT } from "@/lib/composer-focus";
 import { EmailSendCard, EmailTrustOfferCard } from "./EmailSendCard";
 import { BrowserSetupCard, FirstRunCard, McpEnableCard, McpSignInCard, PublishCard } from "./LazyChatCards";
 import { bubbleWidth } from "@/lib/reply-width";
@@ -90,7 +94,6 @@ import { toolFailureSummary } from "../../shared/tool-activity";
 import { resourceWaitLabel } from "@/lib/resource-wait";
 import { liveActivityLabel, modelStillThinking, turnStatusLabel } from "@/lib/live-activity";
 import { ChatMarkdown } from "./ChatMarkdown";
-import { RawMarkdownToggle } from "./RawMarkdownToggle";
 import { LiveReplyBubble, useStreamPaint } from "./LiveReplyBubble";
 import { streamPaintText } from "@/lib/stream-paint";
 import { OptionCard, shouldHideOnboardingCard, permissionCardRenderable } from "./OptionCard";
@@ -112,6 +115,7 @@ import { claimResendFor } from "@/lib/resend-claim";
 import { sendNoticeCode } from "../../shared/send-notice";
 import { FolderTrustRow } from "./FolderTrustRow";
 import { BrowserUnavailableRow } from "./BrowserUnavailableRow";
+import { BrowserRouteLineRow } from "./BrowserRouteLineRow";
 import { ImagesNotSentRow } from "./ImagesNotSentRow";
 import { browserUnavailableReason } from "../../shared/browser-unavailable";
 import { imagesLeftOutCount } from "../../shared/images-left-out";
@@ -122,7 +126,7 @@ import { TURN_STOPPED_NOTE } from "../../server/turn-outcome";
 import { folderTrustNotice } from "../../shared/folder-trust";
 import { routineRunMarker } from "../../shared/routine-run-marker";
 import { RoutineRunDivider } from "./RoutineRunDivider";
-import { RoutineRunAgainRow } from "./RoutineRunAgainRow";
+import { RoutineRunAgainRow, runRoutineAgain } from "./RoutineRunAgainRow";
 import { DelegationWaitRow } from "./DelegationWaitRow";
 import { FolderPromptRow } from "./FolderPromptRow";
 import { folderPromptShowing } from "../../shared/mac-folder-prompt";
@@ -159,7 +163,7 @@ import { ActivityRun, InterimStepsRow } from "./ActivityRun";
 import { TurnNarrationRun } from "./TurnNarrationRun";
 import { WEBHOOK_LOADING_TEXT, useWebhookDisplayText, useWebhookMessageView } from "@/lib/webhook-message-lazy";
 import { splitTranscriptAttachments } from "@/lib/composer-attachments";
-import { BOTTOM_FOLLOW_THRESHOLD, shouldResumeBottomFollow, useBottomFollowResize } from "@/lib/bottom-follow";
+import { BOTTOM_FOLLOW_THRESHOLD, followTarget, shouldResumeBottomFollow, useBottomFollowResize } from "@/lib/bottom-follow";
 import { useComposerDockPad } from "@/lib/composer-dock";
 import {
   BUBBLE_INTERACTIVE,
@@ -193,7 +197,7 @@ import {
 } from "@/lib/transcript-window";
 import { captureRowAnchor, captureViewportAnchor, observeSeenRows, restoreRowAnchor, type ScrollAnchor } from "@/lib/transcript-rows";
 import { timelineEvents } from "@/lib/taskTimeline";
-import { engineDividers, engineHoverLabel } from "../../shared/chat-engine-notes";
+import { engineDividers, engineHoverLabel, isRoutedAliasStamp, type RoutedHoverWords } from "../../shared/chat-engine-notes";
 import { HeldQueueRow } from "./EngineNotes";
 import { useReplyDraft } from "@/lib/drafts";
 import { findTask, isTruncated } from "@/lib/task-window";
@@ -202,10 +206,17 @@ import { plainError } from "@/lib/plain-error";
 import { JumpToLatestButton } from "./JumpToLatestButton";
 import { canScroll, describeKeyTarget, jumpScrollBehavior, jumpToLatestVisible, keyBreaksFollow, shortTranscriptReveal, useCanScroll } from "@/lib/transcript-viewport";
 import { t } from "@/lib/i18n";
+import type { AppSettingsSection } from "@/lib/settings-sections";
 import { copyOrReport, useCopyFeedback } from "@/lib/copy-text";
 import { BotSignInOffer, ChatComposerGate, useChatSignIn } from "@/components/cloud/BotSignInOffer";
 import { fluxReadyOf, fuigoPendingHere, ownSignedInOf } from "@/lib/cloud-signin-status";
 import { isCloudHome } from "@/lib/cloud-workspace";
+import { TeachOfferCard, type TeachCardPhase } from "./TeachOfferCard";
+import { skillRecorderAvailable, skillRecorderEnabled } from "@/lib/feature-flags";
+import { isCloudOrigin } from "@/lib/cloud-workspace";
+import { useDesktopSurface } from "@/lib/use-surface";
+import { useDesktopCapabilities } from "./DesktopCapabilities";
+import { setComposerDraftText } from "@/lib/drafts";
 
 /** Long user messages collapse behind a fade so pasted walls of text don't
  * bury the conversation; bots get full markdown. */
@@ -433,7 +444,7 @@ const ClaudeUpdatePrompt = retryableLazy(() => import("./ClaudeUpdatePrompt")).C
 // Find in this conversation loads when someone asks for it (Cmd+F).
 const ChatFindBar = retryableLazy(() => import("./ChatFindBar").then((module) => ({ default: module.ChatFindBar })));
 
-export function ErrorRow({ message, details, errorKind, localFailure, localFailureEngine, diagnostic, turnId, incident, onRetry, retryLabel, setupInstance, ownSignedIn, authRequired = false, claudeUpdateInstance, providerError, botName, onOpenProviderSettings, fuigoWall, engineName, signInAgain }: {
+export function ErrorRow({ message, details, errorKind, localFailure, localFailureEngine, diagnostic, turnId, incident, onRetry, retryLabel, setupInstance, ownSignedIn, authRequired = false, claudeUpdateInstance, providerError, botName, onOpenProviderSettings, fuigoWall, engineName, signInAgain, onOpenAppSettings }: {
   /** The engine this bot runs on, named in the Cloud sign-in line. */
   engineName?: string;
   /** Cloud: the bot and its engine kind, for the sign-in again button on a 401 or 403 from the customer's own engine. */
@@ -444,6 +455,7 @@ export function ErrorRow({ message, details, errorKind, localFailure, localFailu
   /** On a Cloud home: whether THIS bot is signed in to its engine (its own line, not the home's). Undefined elsewhere. */
   ownSignedIn?: boolean;
   authRequired?: boolean; providerError?: ProviderErrorInfo; diagnostic?: unknown; turnId?: string; incident?:IncidentMessageSelection; onOpenProviderSettings: () => void;
+  onOpenAppSettings?: (section: AppSettingsSection, anchor?: string) => void;
 }) {
   const [authRecovered, setAuthRecovered] = useState(false);
   // A Cloud home's Flux refusal (the server words it: not ready, used-up month or service hold): that line alone, no settings button, no details.
@@ -456,7 +468,7 @@ export function ErrorRow({ message, details, errorKind, localFailure, localFailu
     return <RuntimeErrorCard message={message} details={details} botName={botName} diagnostic={diagnostic} turnId={turnId} incident={incident} onOpenProviderSettings={onOpenProviderSettings}
       setup={<Suspense fallback={null}><ClaudeUpdatePrompt instance={claudeUpdateInstance} onRetry={onRetry} /></Suspense>} />;
   }
-  return <RuntimeErrorCard message={message} details={details} errorKind={errorKind} localFailure={localFailure} localFailureEngine={localFailureEngine} botName={botName} diagnostic={diagnostic} turnId={turnId} incident={incident} onRetry={onRetry} retryLabel={retryLabel} onOpenProviderSettings={onOpenProviderSettings}
+  return <RuntimeErrorCard message={message} details={details} errorKind={errorKind} localFailure={localFailure} localFailureEngine={localFailureEngine} botName={botName} diagnostic={diagnostic} turnId={turnId} incident={incident} onRetry={onRetry} retryLabel={retryLabel} onOpenProviderSettings={onOpenProviderSettings} onOpenAppSettings={onOpenAppSettings}
     setup={needsSetup ? signInWall(setupInstance, forceSignIn, fuigoWall,
       (secondary) => <EngineSetup instance={setupInstance} authRequired={forceSignIn} signInSecondary={secondary} onReady={() => setAuthRecovered(true)} className="mt-3 text-ink-secondary" />) : undefined} />;
 }
@@ -581,6 +593,7 @@ function Bubble({
   onRegenerate,
   replyTarget,
   onReply,
+  onRestoreReply,
   narrow = false,
   questionCards,
 }: {
@@ -602,6 +615,8 @@ function Bubble({
   onRegenerate?: () => void;
   replyTarget?: Message;
   onReply: () => void;
+  /** 7A-DF D2 "Send again": selects the reply target this message quoted, so the re-send keeps its quote. */
+  onRestoreReply?: () => void;
   /** Below `md`, where the hover rail is `display: none`. Measured once by the
    *  list rather than per bubble: one `matchMedia` listener, not one per row. */
   narrow?: boolean;
@@ -840,7 +855,15 @@ function Bubble({
                   {visibleText}
                 </div>
               )}
-              {message.steered && (message.steerUnconfirmed ? (
+              {message.steered && (message.steerUnread ? (
+                <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-ink-secondary/70" role="status" data-steer-unread>
+                  <span>It may not have read this before it finished.</span>
+                  <button type="button" data-steer-send-again className="rounded-md border border-hairline/70 bg-control px-2 py-1 text-[11px] font-medium text-ink"
+                    onClick={() => { onRestoreReply?.(); window.dispatchEvent(new CustomEvent(APPEND_COMPOSER_EVENT, { detail: { botId: bot.id, text: message.text } })); }}>
+                    Send again
+                  </button>
+                </div>
+              ) : message.steerUnconfirmed ? (
                 <div className="mt-1 text-[11px] text-ink-secondary/70" role="status">
                   Sent to the bot; it hasn't confirmed yet.
                 </div>
@@ -868,7 +891,7 @@ function Bubble({
                   className={text ? "justify-start" : "mb-0 justify-start"}
                 />
               ) : null}
-              {text ? <RawMarkdownToggle text={text} questionCards={questionCards} scope={{ botId: bot.id, threadId: bot.threadId }} /> : null}
+              {text ? <ChatMarkdown text={text} questionCards={questionCards} scope={{ botId: bot.id, threadId: bot.threadId }} /> : null}
               {message.artifactIds?.length ? <ArtifactCards ids={message.artifactIds} voiceNote={message.role === "bot" ? { threadId: bot.threadId, messageId: message.id } : undefined} /> : null}
               {message.kind === "text" && <ServedModelNote served={message.servedModel} />}
               {message.withheldFromBots && (
@@ -976,6 +999,9 @@ function Bubble({
 }
 
 
+/** H27: the owner route, read anew on each opening of the pack sheet. */
+const loadDelegationPack = (packId: string) => api(`/api/delegation-packs/${encodeURIComponent(packId)}`) as Promise<{ rows: PreparedPackRow[] }>;
+
 /** A tool run: spinner while live, check/cross once settled. */
 function ActivityChip({ message, botName }: { message: Message; botName: string }) {
   const { dispatch } = useStoreActions();
@@ -1056,6 +1082,8 @@ function ActivityChip({ message, botName }: { message: Message; botName: string 
           )}
         </div>
         <DoneWhenLine text={tool.doneWhen} />
+        {/* H27: a hand-off that lent lines of this chat names its pack (server/handoff-status.ts); the sheet reads them live from the owner route. */}
+        {tool.handoff?.pack && <DelegationPackChip state="prepared" packId={tool.handoff.pack} sourceBotName={botName} targetBotName={tool.handoff.to} load={loadDelegationPack} />}
         {reason && (
           <div className="min-w-0 max-w-full px-1 text-[12px] leading-relaxed text-ink-secondary">
             <p data-testid="tool-chip-reason" className="whitespace-pre-wrap break-words">{reason}</p>
@@ -1179,6 +1207,27 @@ export const MessagesList = memo(function MessagesList({
     () => engineDividers(messages, engineLabel),
     [messages, engineLabel],
   );
+  // H109: a Fuigo answer on the owner's Connection names that Connection in the hover while it exists; rows never carry the name.
+  // Read once per set of ids, so a rename or deletion while the chat stays open shows on the next open. Read only.
+  const unnamedConnections = useMemo(
+    () => [...new Set(messages.flatMap((m) => m.role === "bot" && m.engine && isRoutedAliasStamp(m.engine) ? [m.engine.connectionId!] : []))].sort().join(","),
+    [messages],
+  );
+  const [connectionLabels, setConnectionLabels] = useState<Record<string, string>>({});
+  useEffect(() => {
+    if (!unnamedConnections) return;
+    let live = true;
+    api(`/api/provider-connections/labels?ids=${encodeURIComponent(unnamedConnections)}`)
+      .then((body: { labels?: Record<string, string> }) => { if (live && body?.labels) setConnectionLabels(body.labels); })
+      .catch(() => { /* the hover then names the engine only */ });
+    return () => { live = false; };
+  }, [unnamedConnections]);
+  const connectionLabel = useCallback((id: string) => connectionLabels[id], [connectionLabels]);
+  const routedWords = useMemo<RoutedHoverWords>(() => ({
+    askedFor: (engine, model, connection) => t("chat.engine.askedFor", { engine, model, connection }),
+    asked: (engine, model) => t("chat.engine.asked", { engine, model }),
+    through: (engine, connection) => t("chat.engine.through", { engine, connection }),
+  }), []);
   // A search hit inside a folded run has to open it: the fold keeps the
   // row out of the DOM, and there is nothing for the scroll to land on.
   const focus = state.focusMessage;
@@ -1278,6 +1327,8 @@ export const MessagesList = memo(function MessagesList({
         const row = (() => {
           // QW Q4: a bot-authored widget rides a text row (its `text` is the readable version 1.0.3 and exports show) and is
           // drawn by the field. A tree that cannot draw falls back to the message's own words.
+          // CHIEF-TRIAGE-1023: the Chief's proposal rides a text row; an older client shows only its `text` line.
+          if (m.triage) return <MessageBoundary fallbackText={m.text || ""}><TriageCard message={m} botName={(id) => state.bots.find((b) => b.id === id)?.name ?? ""} /></MessageBoundary>;
           if (m.widget) return <MessageBoundary fallbackText={m.text || ""}><WidgetMessage threadId={bot.threadId} message={m} /></MessageBoundary>;
           switch (m.kind) {
             case "secret":
@@ -1342,7 +1393,7 @@ export const MessagesList = memo(function MessagesList({
               );
             }
             case "activity": {
-              if (m.murage?.held) return <HeldQueueRow text={m.tool?.name ?? ""} count={m.murage.held.count} items={m.murage.held.items} bots={state.bots} onRetry={async (id, botId, restoreGen) => { await api(`/api/bots/${botId}/held-continuations/${id}/retry`, { method: "POST", body: JSON.stringify({ threadId: bot.threadId, ...(restoreGen ? { restoreGen } : {}) }) }); }} onJump={messageId => dispatch({ type: "focusMessage", threadId: bot.threadId, messageId })} />;
+              if (m.murage?.held) return <HeldQueueRow text={m.tool?.name ?? ""} count={m.murage.held.count} items={m.murage.held.items} bots={state.bots} onRetry={async (id, botId, restoreGen) => { await api(`/api/bots/${botId}/held-continuations/${id}/retry`, { method: "POST", body: JSON.stringify({ threadId: bot.threadId, ...(restoreGen ? { restoreGen } : {}) }) }); }} onDismiss={async (id, botId) => { await api(`/api/bots/${botId}/held-continuations/${id}/dismiss`, { method: "POST", body: JSON.stringify({ threadId: bot.threadId }) }); }} onRunAgain={routineId => dispatch({ type: "runRoutine", routineId })} onJump={messageId => dispatch({ type: "focusMessage", threadId: bot.threadId, messageId })} />;
               // a failed turn is an error, not a tool run - render it as one.
               // a host-stopped turn is neither: a neutral stopped row that says
               // why, visible whether or not Tool calls is on (STOP2).
@@ -1357,12 +1408,12 @@ export const MessagesList = memo(function MessagesList({
               // a card answered after its routine run ended: Run again
               if (m.routineRunAgain && m.tool) {
                 const routineId = m.routineRunAgain.routineId;
-                return <RoutineRunAgainRow text={m.tool.name} onRunAgain={() => dispatch({ type: "runRoutine", routineId })} />;
+                return <RoutineRunAgainRow text={m.tool.name} onRunAgain={() => runRoutineAgain(dispatch, routineId)} />;
               }
               // a delegation waiting on a busy teammate: Stop drops it
               if (m.delegationWait && m.tool) {
                 const delegationId = m.delegationWait.id;
-                return <DelegationWaitRow text={m.tool.name} onStop={() => dispatch({ type: "stopDelegation", delegationId })} />;
+                return <DelegationWaitRow text={m.tool.name} delegationId={delegationId} />;
               }
               // a hand-off a restart cut off after the provider may have taken it: Send again or Dismiss
               if (m.delegationHeld && m.tool) {
@@ -1408,13 +1459,15 @@ export const MessagesList = memo(function MessagesList({
               // a turn that went ahead with only some of its images
               const leftOut = imagesNotSent(m.tool?.name);
               if (leftOut) return <ImagesNotSentRow counts={leftOut} />;
-              if (m.tool?.name.startsWith("error:")) {
+              // SE01: a reply Murage could not start is a failure row too, though its line has no "error:" prefix
+              const failureText = failureRowText(m.tool);
+              if (m.tool && failureText !== undefined) {
                 // 1.0.18: a Fuigo / Flux refusal that is not a limit is ONE card (GatewayBusyCard), never a problem card plus a limit card.
                 const busyReason = gatewayBusyReason(m.tool.busy?.reason);
                 if (m.tool.busy && busyReason) return <GatewayBusyCard engine={m.tool.busy.engine} reason={busyReason} resetsAt={m.tool.busy.resetsAt} waitSeconds={m.tool.busy.waitSeconds} shortReason={m.tool.busy.shortReason} onChooseAI={() => window.dispatchEvent(new CustomEvent(OPEN_MODEL_PICKER_EVENT))} onGetHelp={() => { dispatch({ type: "toggleAppSettings", open: true, section: "about", anchor: "diagnostics-heading" }); void window.muragebox?.exportDiagnostics?.().catch(error => raiseTransientError(dispatch, error instanceof Error ? error.message : String(error))); }} onRetry={m.id === messages.at(-1)?.id && canRetryLast ? onRegenerate : undefined} />;
                 return (
                   <ErrorRow
-                    message={m.tool.name.slice(6).trim()}
+                    message={failureText}
                     botName={bot.name}
                     engineName={engine?.displayName}
                     signInAgain={engine?.driverKind ? { bot: { id: bot.id, name: bot.name }, engine: engine.driverKind } : undefined}
@@ -1433,10 +1486,11 @@ export const MessagesList = memo(function MessagesList({
                     incident={{threadId:bot.threadId,messageId:m.id}}
                     fuigoWall={{ bot, instances: state.instances }}
                     onOpenProviderSettings={() => dispatch({ type: "toggleAppSettings", open: true, section: bot.modelSelection.connectionId ? "models" : "engines" })}
+                    onOpenAppSettings={(section, anchor) => dispatch({ type: "toggleAppSettings", open: true, section, anchor })}
                   />
                 );
               }
-              if (!showToolCalls && !m.comm && !hasDoneWhenLine(m.tool?.doneWhen)) return null;
+              if (!showToolCalls && !m.comm && !hasDoneWhenLine(m.tool?.doneWhen) && !m.tool?.handoff && !m.tool?.continuation) return null;
               return <ActivityChip message={m} botName={bot.name} />;
             }
             case "screen":
@@ -1458,6 +1512,7 @@ export const MessagesList = memo(function MessagesList({
                   onRegenerate={onRegenerate}
                   replyTarget={m.replyToId ? bot.messages.find((candidate) => candidate.id === m.replyToId) : undefined}
                   onReply={() => onReply(m)}
+                  onRestoreReply={m.replyToId ? () => { const target = bot.messages.find((candidate) => candidate.id === m.replyToId); if (target) onReply(target); } : undefined}
                   narrow={narrow}
                   questionCards={fenceCards.get(m.id)}
                 />
@@ -1473,7 +1528,7 @@ export const MessagesList = memo(function MessagesList({
               <div role="separator" data-testid="engine-divider" className="px-2 py-1 text-center text-[11.5px] text-ink-secondary">{dividers.get(m.id)}</div>
             )}
             {between && <InterimStepsRow messages={between} />}
-            {m.role === "bot" && m.engine ? <div className="contents" title={engineHoverLabel(m.engine, engineLabel)}>{row}</div> : row}
+            {m.role === "bot" && m.engine ? <div className="contents" title={engineHoverLabel(m.engine, engineLabel, connectionLabel, routedWords)}>{row}</div> : row}
           </div>
         );
       }}
@@ -1537,9 +1592,31 @@ const editsInFlight = new Map<string, AbortController>();
 const editKey = (botId: string, messageId: string) => `${botId}\u0000${messageId}`;
 const editErrorLine = (error: unknown): string => (error instanceof Error && error.message ? error.message : "That edit did not go through. Try again.");
 
+/** TEACH-ENTRY D9.4: after Not now, phrase cards stop for that chat until the app restarts (/teach still shows one). */
+const teachPhraseMuted = new Set<string>();
+interface TeachCard { key: number; threadId: string; task: string; phase: TeachCardPhase }
+let teachCardSeq = 0;
+
 export function ChatView({ bot:profile }: { bot: Bot }) {
   const bot=viewedTaskBot(profile);
   const { state, dispatch } = useStore();
+  // TEACH-ENTRY D9: the Teach card, gated on every render by the same check as the header button.
+  const teachDesktop = useDesktopSurface();
+  const { capabilities: teachCaps } = useDesktopCapabilities();
+  const teachAvailable = skillRecorderAvailable(state.config, teachDesktop, isCloudOrigin(), teachCaps.host?.platform);
+  const [teachCards, setTeachCards] = useState<TeachCard[]>([]);
+  const teachOffer = {
+    botName: bot.name,
+    available: teachAvailable,
+    onOffer: (task: string, via: "slash" | "phrase") => {
+      if (!teachAvailable) return false;
+      if (via === "phrase" && teachPhraseMuted.has(bot.threadId)) return false;
+      const card: TeachCard = { key: ++teachCardSeq, threadId: bot.threadId, task, phase: "open" };
+      setTeachCards((cards) => [...cards, card]);
+      return true;
+    },
+  };
+  const setTeachPhase = (key: number, phase: TeachCardPhase) => setTeachCards((cards) => cards.map((card) => (card.key === key ? { ...card, phase } : card)));
   const scrollRef = useRef<HTMLDivElement>(null);
   const transcriptRef = useRef<HTMLDivElement>(null);
   const composerDock = useComposerDockPad();
@@ -1796,6 +1873,13 @@ export function ChatView({ bot:profile }: { bot: Bot }) {
   const distanceFromBottom = useRef(0);
   const keyboardInsetPx = useKeyboardInset();
   const touchY = useRef(0);
+  // The newest first-run card, held until the reader scrolls: following the
+  // end lands on its top, never past it (followTarget). Without it the Flux
+  // card scrolled the example brief above it out of view on arrival.
+  const heldRow = useRef<string | null>(null);
+  const newestRow = useRef<string | null>(null);
+  // Where the follow effect last put the pane, until the next scroll event: that event is the view's own, not a reader's.
+  const placedTop = useRef<number | null>(null);
 
   const setBottomFollow = useCallback((next: boolean) => {
     followRef.current = next;
@@ -1805,7 +1889,7 @@ export function ChatView({ bot:profile }: { bot: Bot }) {
   // Another thread of the same bot is another transcript: re-arm on the key,
   // not the bot (OpenMausBot #2462, Apache-2.0).
   useEffect(() => setBottomFollow(true), [transcriptKey, setBottomFollow]);
-  useBottomFollowResize(scrollRef, transcriptRef, followRef, transcriptKey);
+  useBottomFollowResize(scrollRef, transcriptRef, followRef, transcriptKey, heldRow);
   const scrollable = useCanScroll(scrollRef, transcriptRef, transcriptKey);
 
   // A search result may be hundreds of rows before the mounted tail. Open a
@@ -1836,6 +1920,8 @@ export function ChatView({ bot:profile }: { bot: Bot }) {
     return observeSeenRows(transcriptRef.current, scrollRef.current);
   }, [windowedMessages]);
 
+  const newestId = messages.at(-1)?.id ?? null;
+  const newestIsSetupCard = Boolean(readSetupCard(messages.at(-1)?.card));
   // deps track the FULL messages.length, so expanding the window (which only
   // changes windowedMessages) can never re-trigger this bottom scrollTo.
   // `follow` is intentionally omitted: flipping it true used to yank the
@@ -1843,13 +1929,20 @@ export function ChatView({ bot:profile }: { bot: Bot }) {
   // and this effect on new rows do the scrolling.
   useEffect(() => {
     const el = scrollRef.current;
+    if (newestId !== newestRow.current) {
+      newestRow.current = newestId;
+      heldRow.current = newestIsSetupCard ? newestId : null;
+      // A new first-run card is the step the owner just asked for: it comes into view even when the pane had been left
+      // short of the end (step 4's boxes ticked lower down); on the signed app it otherwise landed under the composer.
+      if (newestIsSetupCard) setBottomFollow(true);
+    }
     if (!el || !followRef.current) return;
-    el.scrollTo({ top: el.scrollHeight });
-    previousScrollTop.current = el.scrollTop;
+    el.scrollTo({ top: followTarget(el, heldRow.current) });
+    previousScrollTop.current = placedTop.current = el.scrollTop;
     // keyboardInsetPx: the pane loses clientHeight when the keyboard opens
     // while scrollHeight is unchanged, so a pinned transcript has to re-pin or
     // the last message slides up behind the composer.
-  }, [transcriptKey, messages.length, streaming, liveReply, reasoning, plan, bot.busy, composerDock.pad, keyboardInsetPx]);
+  }, [transcriptKey, messages.length, newestId, newestIsSetupCard, streaming, liveReply, reasoning, plan, bot.busy, composerDock.pad, keyboardInsetPx]);
 
   // Reading scrollback (follow === false): preserve the anchor rather than let
   // the shrinking pane scroll the reader's row up out of view by exactly the
@@ -1979,6 +2072,7 @@ export function ChatView({ bot:profile }: { bot: Bot }) {
     return !el || el.scrollHeight - el.scrollTop - el.clientHeight < BOTTOM_FOLLOW_THRESHOLD;
   };
   const jumpToLatest = () => {
+    heldRow.current = null;
     setBottomFollow(true);
     setTranscriptWindow({ key: transcriptKey, start: tailWindowStart(messages.length), end: null });
     requestAnimationFrame(() => {
@@ -2085,6 +2179,16 @@ export function ChatView({ bot:profile }: { bot: Bot }) {
           const el = scrollRef.current;
           if (!el) return;
           const scrollTop = el.scrollTop;
+          // The pane is not where the held card puts it: the reader moved it (wheel, keys, any scrollbar, focus), so the
+          // card is let go, and short of the end that is reading, not following: growth below must not move the pane.
+          // The event for the follow effect's own scrollTo is not a reader's move: the card can grow between the two, and
+          // reading that as the reader left the step-5 card under the composer (Mac: below the pane). One event only.
+          const placed = placedTop.current;
+          placedTop.current = null;
+          if (heldRow.current !== null && !(placed !== null && Math.abs(scrollTop - placed) <= 1) && Math.abs(scrollTop - Math.min(followTarget(el, heldRow.current), el.scrollHeight - el.clientHeight)) > 1) {
+            heldRow.current = null;
+            if (!atEnd()) setBottomFollow(false);
+          }
           // the soft fade under the header only once there is text above the edge to fade (data-scrolled in the class list)
           el.toggleAttribute("data-scrolled", scrollTop > 1);
           const fromBottom = el.scrollHeight - scrollTop - el.clientHeight;
@@ -2171,6 +2275,23 @@ export function ChatView({ bot:profile }: { bot: Bot }) {
               </div>
             </div>
           )}
+          {teachAvailable && teachCards.filter((card) => card.threadId === bot.threadId).map((card) => (
+            <div key={`teach-${card.key}`} className="flex justify-start">
+              <TeachOfferCard
+                botName={bot.name}
+                task={card.task}
+                phase={card.phase}
+                describeOn={skillRecorderEnabled(state.config)}
+                onStart={(task) => {
+                  if (card.phase !== "open") return;
+                  setTeachPhase(card.key, "opened");
+                  dispatch({ type: "showSkillRecorder", via: "entry", forBotId: bot.id, task, start: true });
+                }}
+                onNotNow={() => { teachPhraseMuted.add(card.threadId); setTeachPhase(card.key, "dismissed"); }}
+                onDescribe={(task) => { setComposerDraftText(`bot:${bot.id}:${bot.threadId}`, `/learn ${task}`.trimEnd() + " "); setTeachPhase(card.key, "dismissed"); }}
+              />
+            </div>
+          ))}
           {bot.busy && plan?.length ? <LivePlanCard entries={plan} /> : null}
           {/* Everyone sees it, collapsed: a long think must not look like a
               hang. It is not tool detail, so Settings → Tool calls does not
@@ -2211,6 +2332,8 @@ export function ChatView({ bot:profile }: { bot: Bot }) {
             ) : null}
           </TurnPresence>
           <HelpersLine helpers={liveHelpers} />
+          {/* The offer and its confirmation (q1026-browser-offer); the other route-line states keep their own notes until the panel header (B2). */}
+          {(() => { const line = bot.tasks?.find((task) => task.threadId === bot.threadId)?.routeLine; return line && (line.state === "blocked" || line.state === "granted") ? <BrowserRouteLineRow line={line} botId={bot.id} botName={bot.name} /> : null; })()}
         </div>
       </div>
 
@@ -2243,6 +2366,7 @@ export function ChatView({ bot:profile }: { bot: Bot }) {
         onConsumeReply={consumeReply}
         onRestoreReply={restoreReply}
         onEditLast={lastUserMessage && canEditLine(lastUserMessage) && !bot.busy ? () => setEditingId(lastUserMessage.id) : undefined}
+        teachOffer={teachOffer}
       />
       </ChatComposerGate>
       </div>

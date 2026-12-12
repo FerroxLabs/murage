@@ -141,10 +141,10 @@ it.each([false, true])("R4 B3 dispatch resolves run metadata once without derive
     }),
   };
   let options: any;
-  await new Function("composio", "cfg", "routines", "req", "internalClaim", "authorize", "CONNECTED_APP_WAIT_HEADER", "body", "internalCapabilities", "serviceNoLimits", "connectedAppUnattended",
+  await new Function("composio", "cfg", "routines", "req", "internalClaim", "authorize", "CONNECTED_APP_WAIT_HEADER", "body", "internalCapabilities", "serviceNoLimits", "searchListRead",
     `return (async () => { ${js} })();`)(
     { relayConnectedAppCall: async (...args: any[]) => { options = args[4]; } }, cfg, manager,
-    { headers: {} }, { threadId: "execution-thread", botId: "r3-fixture" }, () => {}, "x-fixture-wait", {}, { providerTurnOf: () => "fixture-turn" }, () => false, () => false);
+    { headers: {} }, { threadId: "execution-thread", botId: "r3-fixture" }, () => {}, "x-fixture-wait", {}, { providerTurnOf: () => "fixture-turn" }, () => false, undefined);
   expect(options.noLimits).toBe(false);
   expect(options.scheduled).toBe(scheduled);
   expect(options.routineId).toBe(scheduled ? "execution-routine" : undefined);
@@ -199,10 +199,10 @@ it.each([0, 1, 100, 100_000].flatMap(count => [false, true].map(scheduled => ({ 
   {
     visits = 0; visited.clear(); list.mockClear(); lookup.mockClear();
     let options: any;
-    await new Function("composio", "cfg", "routines", "req", "internalClaim", "authorize", "CONNECTED_APP_WAIT_HEADER", "body", "internalCapabilities", "serviceNoLimits", "connectedAppUnattended",
+    await new Function("composio", "cfg", "routines", "req", "internalClaim", "authorize", "CONNECTED_APP_WAIT_HEADER", "body", "internalCapabilities", "serviceNoLimits", "searchListRead",
       `return (async () => { ${js} })();`)(
       { relayConnectedAppCall: async (...args: any[]) => { options = args[4]; } }, cfg, manager,
-      { headers: {} }, { threadId, botId: "r3-fixture" }, () => {}, "x-fixture-wait", {}, { providerTurnOf: () => "fixture-turn" }, () => false, () => false);
+      { headers: {} }, { threadId, botId: "r3-fixture" }, () => {}, "x-fixture-wait", {}, { providerTurnOf: () => "fixture-turn" }, () => false, undefined);
     expect(options.noLimits).toBe(false);
     expect(options.scheduled).toBe(threadId === "execution-thread");
     expect(options.routineId).toBe(threadId === "execution-thread" ? definition.id : undefined);
@@ -298,12 +298,12 @@ it("R4 B3 dispatcher passes the authenticated live No limits posture into the co
   const js = stripTypeScriptTypes(source.slice(start, end), { mode: "strip" });
   const liveLevel = vi.fn(() => true);
   let options: any;
-  await new Function("composio", "cfg", "routines", "req", "internalClaim", "authorize", "CONNECTED_APP_WAIT_HEADER", "body", "internalCapabilities", "serviceNoLimits", "connectedAppUnattended",
+  await new Function("composio", "cfg", "routines", "req", "internalClaim", "authorize", "CONNECTED_APP_WAIT_HEADER", "body", "internalCapabilities", "serviceNoLimits", "searchListRead",
     `return (async () => { ${js} })();`)(
     { relayConnectedAppCall: async (...args: any[]) => { options = args[4]; } }, cfg,
     { routineRunForThread: () => null }, { headers: {} },
     { generation: "live-generation", threadId: "live-thread", botId: "live-bot" },
-    () => {}, "x-fixture-wait", {}, { providerTurnOf: () => "fixture-turn" }, liveLevel, () => false);
+    () => {}, "x-fixture-wait", {}, { providerTurnOf: () => "fixture-turn" }, liveLevel, undefined);
   expect(liveLevel).toHaveBeenCalledTimes(1);
   expect(liveLevel).toHaveBeenCalledWith("live-generation", "live-thread", "live-bot");
   expect(options.noLimits).toBe(true);

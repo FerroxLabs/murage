@@ -311,17 +311,24 @@ export function McpServersPanel({ embedded = false, reconnectName }: { embedded?
   const signIn = async (server: McpRemoteServerListing) => {
     setBusy(`signin:${server.name}`);
     setError(null);
-    const signed = await signInTo({ api, bridge: shell }, server.name);
+    // SR14: a sign-in that throws (the desktop bridge is not ready while the server restarts) gives the panel's buttons back, like save and toggle
+    let signed: Awaited<ReturnType<typeof signInTo>>;
+    try {
+      signed = await signInTo({ api, bridge: shell }, server.name);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+      return;
+    } finally {
+      setBusy(null);
+    }
     if (!signed.ok) {
       if (!signed.cancelled) {
         setError(signed.message || t("mcp.card.signin.desktopOnly"));
         setOwnApp(signed.ownApp ? server.name : null);
       }
-      setBusy(null);
       return;
     }
     setOwnApp(null);
-    setBusy(null);
     await test(server);
   };
 
@@ -329,7 +336,12 @@ export function McpServersPanel({ embedded = false, reconnectName }: { embedded?
     setBusy(`delete:${server.name}`);
     loadGeneration.current += 1;
     setError(null);
-    const result = await removeServer({ api, bridge: shell }, server.name);
+    let result: Awaited<ReturnType<typeof removeServer>>;
+    try {
+      result = await removeServer({ api, bridge: shell }, server.name);
+    } catch (cause) {
+      result = { ok: false, message: cause instanceof Error ? cause.message : String(cause) };
+    }
     if (!result.ok) {
       setError(result.message);
       setBusy(null);
@@ -466,7 +478,7 @@ export function McpServersPanel({ embedded = false, reconnectName }: { embedded?
         )}
 
         {servers === null ? (
-          <div className="flex items-center justify-center gap-2 py-24 text-[13px] text-ink-secondary"><Loader2 size={14} className="animate-spin" /> {t("mcp.panel.loading")}</div>
+          <div className="flex items-center justify-center gap-2 py-24 text-[13px] text-ink-secondary"><Loader2 size={14} className="animate-spin" /><span>{t("mcp.panel.loading")}</span></div>
         ) : servers.length === 0 && !editing && !adding ? (
           <div className="mt-5 flex min-h-64 flex-col items-center justify-center rounded-2xl border border-dashed border-hairline/60 text-center">
             <div className="flex size-11 items-center justify-center rounded-xl bg-raised text-ink-secondary"><ServerCog size={21} /></div>
@@ -480,6 +492,9 @@ export function McpServersPanel({ embedded = false, reconnectName }: { embedded?
               const remote = isRemote(server);
               const cloudConnect = showsConnect({ cloud: isCloudHome(), server });
               const needsSignIn = remote && server.status === "needs-sign-in" && !cloudConnect;
+              // SE18 (MAIN-RULING :21995): a signed-in OAuth link row also offers Sign in (a relay line asks for it there); a Cloud home's
+              // control is Connect, and a header-key or no-auth row has no sign-in. The badge stays for needs-sign-in only.
+              const offersSignIn = remote && server.auth === "oauth" && !isCloudHome();
               const needsKey = server.status === "needs-key";
               const host = remote ? hostOf(server.url) : "";
               return (
@@ -519,8 +534,8 @@ export function McpServersPanel({ embedded = false, reconnectName }: { embedded?
                         <McpConnectButton name={server.name} host={host} disabled={!idle} onConnected={() => void load()}
                           signedIn={async () => { const result = await api("/api/mcp/servers"); const row = (result.servers as AnyListing[] | undefined)?.find((s) => s.name === server.name); return row && isRemote(row) ? row.status === "ready" : null; }} />
                       )}
-                      {needsSignIn && (
-                        <button type="button" disabled={!idle} onClick={() => void signIn(server)} title={t("mcp.row.signInTip", { host })} className={cn(buttonClass, "text-accent-text")}>
+                      {offersSignIn && (
+                        <button type="button" disabled={!idle} onClick={() => void signIn(server)} title={t("mcp.row.signInTip", { host })} className={cn(buttonClass, needsSignIn && "text-accent-text")}>
                           {busy === `signin:${server.name}` ? <Loader2 size={14} className="animate-spin" /> : <KeyRound size={14} />} {t("mcp.row.signIn")}
                         </button>
                       )}
@@ -556,7 +571,7 @@ export function McpServersPanel({ embedded = false, reconnectName }: { embedded?
                     </div>
                   )}
                   {busy === `test:${server.name}` && !remote && elapsed >= 2 && <SavedTestWait elapsed={elapsed} />}
-                  {needsSignIn && ownApp === server.name && shell?.useOwnApp &&
+                  {offersSignIn && ownApp === server.name && shell?.useOwnApp &&
                     <McpOwnAppForm name={server.name} save={shell.useOwnApp} />}
                   {result && (
                     <div role="status" className={cn("mt-3 rounded-lg px-3 py-2 text-[12px]", result.ok ? "bg-success/10 text-success" : "bg-danger/10 text-danger")}>

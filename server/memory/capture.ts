@@ -1,10 +1,11 @@
+import { memoryHoldCode } from "../database.ts";
 import { beginWrite, endWrite, undoWrite } from "../write-tx.ts";
 import { authoredTurnPieces } from "../reply-action-guard.ts";
 import { isEmailReadToolName, isHighLevelChangeToolName } from "../email/external-marks.ts";
 import { threadHumanPrincipal, isWorkspaceOwner } from "../human-principals.ts";
 import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { memoryCaptures } from "./capture-gate.ts";
+import { memoryCaptures, memoryRecalls } from "./capture-gate.ts";
 import { memoryGate } from "./memory-gate.ts";
 import { turnFirstRowid } from "../transcript-backfill.ts";
 import { rowToMessage } from "../transcript-seq.ts";
@@ -31,17 +32,31 @@ import { branchOracle, threadKey } from "../branch-index.ts";
 import { moveSourceDebt, oweThreadCheckpoint } from "./checkpoint-debt.ts";
 import { queueFrontFill, threadIsReady } from "../branch-fill.ts";
 import { sourceDenied, threadExcluded, noteThreadDeletion } from "./deny.ts";
-import { prepareActiveRecallReaders } from "./recall-view.ts";
 import { noteTurnCaptureJob } from "./turn-capture-jobs.ts";
 import { requiredIndexRebuildPending } from "./optional-index.ts";
 import { looksLikeExport } from "../../shared/learn-about-me/detect.ts";
 import { isToolOutcomeWork } from "./jobs.ts";
 import { recordMemoryProcessing } from "./health.ts";
+import { memcoreOn } from "../memcore/door.ts";
+import { cleanSetAside } from "./set-aside.ts";
 
-function enabled(db: DatabaseSync) { const mode = db.prepare("SELECT mode FROM memory_meta WHERE id=1").get()?.mode as string | undefined; return memoryCaptures(mode, memoryGate(db, "capture") === "ok" ? null : "held"); }
+/** Whether local memory captures and recalls now. Flux memory follows it: capture only where this captures, inject only where it recalls. */
+export function localMemory(db: DatabaseSync): { capture: boolean; recall: boolean } { const mode = db.prepare("SELECT mode FROM memory_meta WHERE id=1").get()?.mode as string | undefined; const hold = memoryGate(db, "capture") === "ok" ? null : "held"; return { capture: memoryCaptures(mode, hold), recall: memoryRecalls(mode, hold) }; }
+function enabled(db: DatabaseSync) { return localMemory(db).capture; }
+// 1.0.25 core, switch on (memcore/door.ts memcoreOn): PAUSED MEANS NOT INDEXED (DESIGN-MEMRAW-1025 section 6 mode table and D1, MAIN-RULING
+// 2026-11-30T10:29Z). Nothing NEW said while paused becomes a source, then or after the owner resumes (the mode is read in the line's own
+// write transaction). Only the four new-source doors below ask it; retiring an abandoned branch and revoking a deleted chat's disclosures
+// keep running while paused. Switch off: as shipped. Owner: q1025-memraw-forget.
+function pausedUnderCore(db: DatabaseSync) { return memcoreOn() && db.prepare("SELECT mode FROM memory_meta WHERE id=1").get()?.mode === "paused"; }
+function capturesNew(db: DatabaseSync) { return enabled(db) && !pausedUnderCore(db); }
+/** Switch on: a line written now is said while memory is paused or off, and carries the no-memory flag from its own commit (message-db.ts
+ * writeMessage), so a later patch (a streamed reply ending after resume, an edit) or a restart's catch-up never captures it (W7B-PATCH-RESUMED). */
+// q1026-capture (Astra pre-push High 2, DESIGN-CAPTURECORE section 5 row "a restore review or memory hold counts as paused"): a memory hold reads
+// as paused here too, the folded state the recall door reads (repository.ts memoryState), so a line said under a hold is never indexed later
+export function saidWithoutMemory(db: DatabaseSync) { if (!memcoreOn()) return false; if (memoryHoldCode()) return true; const mode = db.prepare("SELECT mode FROM memory_meta WHERE id=1").get()?.mode; return mode === "paused" || mode === "off"; }
 /** Explicit Flux capture follows the local memory mode, hold, exclusions and deletion denies. */
 export function threadMemoryCaptures(db: DatabaseSync, threadId: string): boolean {
-  if (!enabled(db) || threadExcluded(db, threadId)) return false;
+  if (!capturesNew(db) || threadExcluded(db, threadId)) return false;
   const scope = existingCaptureScopeId(db, threadId);
   return !db.prepare("SELECT 1 FROM memory_deny WHERE (kind='thread' AND id=?) OR (kind='scope' AND id=?) LIMIT 1").get(threadId, scope ?? "");
 }
@@ -61,7 +76,7 @@ export function captureScopeId(db: DatabaseSync, threadId: string) {
 }
 
 export function captureSource(db: DatabaseSync, source: {id: string; threadId: string; messageId?: string; turnId?: string; parentId?: string | null; kind: string; speaker: string; outcome: string; text: string; origin?: {kind:string;channel?:string;connectionId?:string;webhookId?:string;routineId?:string}; engine?: {instanceId:string;model:string;capabilityHash:string}; actionCheck?: Message["actionCheck"]; excluded?: string; externalContent?: "email"; occurredAt?: number; actorId?: string; artifactIds?: string[]; action?: { label: string; reportedOutcome: "completed" | "failed"; detail?: string; verification: "tool-reported" }}, state: "active" | "retired" = "active") {
-  if (!enabled(db)||threadExcluded(db,source.threadId)) return;
+  if (!capturesNew(db)||threadExcluded(db,source.threadId)) return;
   // Keep failed outcomes as procedure-learning evidence, never recall work.
   const failedTool = (source.kind === "tool-outcome" || source.kind === "activity") && source.outcome === "failed";
   const [text, actionLabel, actionDetail] = sanitizeDisplayTextUnit([source.text, source.action?.label ?? "", source.action?.detail ?? ""]);
@@ -174,7 +189,8 @@ export function wholeTurnText(db: DatabaseSync, threadId: string, message: Messa
   // The parent-link walk reads root to this message only: right for the turn's last piece, which is all capture holds; a
   // message with later pieces of its turn after it (the engine payload's reader) needs the branch read.
   const path = (message.turnTerminal ? turnPath(db, threadId, message) : null) ?? boundedBranchPath(db, threadId, message);
-  return authoredTurnPieces(path, message).map(piece => piece.id === message.id ? message.text : piece.text).filter(Boolean).join("\n\n");
+  // a piece said while memory was paused or off (its no-memory flag, message-db.ts writeMessage) is left out of the turn's text (W7B-PIECES)
+  return authoredTurnPieces(path, message).filter(piece => !(piece as Partial<Message>).memoryOff).map(piece => piece.id === message.id ? message.text : piece.text).filter(Boolean).join("\n\n");
 }
 /** The rows of the captured message's turn, root to message: walked up the parent links from the message itself until the first row of an
  * earlier turn (a different turnId), so the cost is the turn's length, never the history's. Null (not provable: a missing link, a row that
@@ -223,7 +239,7 @@ export function isExportPaste(message: Message): boolean {
 /** Whether the chat marks this message as left out of memory: memory captures in the thread and the paste is an export (3.3). Memory
  * off or held writes no mark (B6). */
 export function exportPasteNoted(db: DatabaseSync, threadId: string, message: Message): boolean {
-  return isExportPaste(message) && enabled(db) && !threadExcluded(db, threadId);
+  return isExportPaste(message) && capturesNew(db) && !threadExcluded(db, threadId);
 }
 /** The bot's answer to a paste left out of memory is left out too (3.2): its prompt is the parent of its turn's first row, read on the
  * turn's own parent links (turnPath). A turn that is not provable (null) is captured as usual. One primary-key read of the prompt's source. */
@@ -317,7 +333,7 @@ export function drainDeferredEvidenceCaptures(db: DatabaseSync): number {
 
 /** Only folded message fields are accepted; raw provider envelopes never enter here. */
 export function captureMessage(db: DatabaseSync, threadId: string, message: Message, state: "active" | "retired" = "active") {
-  if (!enabled(db)) return;
+  if (!capturesNew(db) || message.memoryOff) return;
   // A Murage-voice row (murage-voice.ts) is never a source: no Murage line reaches memory from 1.0.3 on (LINEAGE-DESIGN-S6 rule 22).
   if (isMurageVoice(message)) return;
   // A widget the bot showed (QW Q4) is a form, not something said; the owner's answer to it is their own message.
@@ -373,7 +389,10 @@ export function captureMessage(db: DatabaseSync, threadId: string, message: Mess
  * sides are updated, not every source of the thread (memory/branch-change.ts:
  * the first rows in this transaction, a long change in slices after it). */
 export function captureBranchChange(db: DatabaseSync, threadId: string, leafId: string | null, fromLeafId?: string | null) {
-  if (!enabled(db)||threadExcluded(db,threadId)) return;
+  if (threadExcluded(db,threadId)) return;
+  // Paused and Off capture nothing new, but what was captured before still follows the branch: a line edited away or regenerated
+  // over while Paused is retired now, never learned from or recalled once memory is On again. A hold changes nothing (as before).
+  if (!enabled(db) && (memoryGate(db, "capture") !== "ok" || !db.prepare("SELECT 1 FROM memory_sources WHERE thread_id=? LIMIT 1").get(threadId))) return;
   db.exec("UPDATE memory_meta SET data_revision=data_revision+1 WHERE id=1");
   if (leafId) startBranchChange(db, threadId, fromLeafId ?? null, leafId);
   else {
@@ -400,6 +419,8 @@ export function captureThreadDeletion(db: DatabaseSync, threadId: string) {
   const committed = Boolean(db.prepare("SELECT 1 FROM memory_deny WHERE kind='thread' AND id=?").get(threadId)) && hasWritetime(db)
     && Boolean(db.prepare("SELECT 1 FROM memory_deny_point WHERE thread_id=? AND lsn=? AND reason='delete-conversation' LIMIT 1").get(threadId, FIRST_LSN));
   if (committed) return;
+  // SR07 H2: the place first, before the first write of the deletion (the store's chat deletes clean before their own first change, cleanThreadSetAside)
+  cleanThreadSetAside(db, threadId);
   // The deny row is written whatever memory captured from the conversation (revbound r3 A1, Fable P1-2): a line
   // carried out of it, or a lesson citing one of its messages, has no source row to be refused by, only the conversation's deny.
   noteThreadDeletion(db);
@@ -415,12 +436,33 @@ export function captureThreadDeletion(db: DatabaseSync, threadId: string) {
   const revokeId = commitRevoke(db, { kind: "thread", threadId, cause: "delete-conversation" });
   const tracked = revokeId ? { revokeId } : {};
   if (!db.prepare("SELECT 1 FROM memory_sources WHERE thread_id=? LIMIT 1").get(threadId)) {
-    // nothing captured: what was learned from this conversation still goes with it (owner-typed feedback text included)
-    applyForgetTombstones(db, { sources: [], records: [] }, { job: { threads: [threadId], phases: ["learning", "done"], ...tracked }, messages: threadId });
+    // nothing captured: what was learned from this conversation still goes with it (owner-typed feedback text included). Its cause is the
+    // deletion's, not an owner Forget's (forgetJob's default `tombstones`): it owes no words, so an idle minute holds it (q1025-forgetblank
+    // r20, MAIN :17860 (4), memory-revocation.ts WORDS_OWED)
+    applyForgetTombstones(db, { sources: [], records: [] }, { job: { threads: [threadId], phases: ["learning", "done"], cause: "thread-deletion", ...tracked }, messages: threadId });
     if (enabled(db)) revokeThreadDisclosures(db,threadId,"thread-deletion",{includeRevoked:true});
     return;
   }
   applyForgetTombstones(db, { sources: [], records: [] }, { job: { thread: threadId, threads: [threadId], cause: "thread-deletion", ...tracked }, before: ["thread"], messages: threadId });
+}
+
+/** SR07 H2: a chat deletion's place clean: the chat, its sources (and their message ids) and the records their evidence names (set-aside.ts). */
+export function cleanThreadSetAside(db: DatabaseSync, threadId: string): void {
+  cleanSetAside(() => [threadId, ...(db.prepare("SELECT id AS k FROM memory_sources WHERE thread_id=? UNION SELECT message_id FROM memory_sources WHERE thread_id=? UNION SELECT e.record_id FROM memory_evidence e JOIN memory_sources s ON s.id=e.source_id WHERE s.thread_id=?").all(threadId, threadId, threadId) as Array<{ k: string }>).map(row => row.k)]);
+}
+
+/** SR07 H2: a bot deletion's place clean, run by Store.deleteBot before its first durable write (the deletion record). Keys: the bot, its scopes,
+ * the sources under them and the records their evidence names, the bot's chats with the same keys as a chat deletion, and its lessons (set-aside.ts). */
+export function cleanBotSetAside(db: DatabaseSync, botId: string, threadIds: readonly string[]): void {
+  cleanSetAside(() => {
+  const keys = (sql: string, ...args: string[]) => (db.prepare(sql).all(...args) as Array<{ k: string }>).map(row => row.k);
+  const scopes = keys("SELECT id AS k FROM memory_scopes WHERE kind='bot' AND (owner_key=? OR substr(owner_key,1,?)=?)", botId, String(botId.length + 1), botId + "#");
+  const list = JSON.stringify([...scopes]), chats = JSON.stringify([...threadIds]);
+  const sources = "SELECT id FROM memory_sources WHERE scope_id IN (SELECT value FROM json_each(?1)) OR thread_id IN (SELECT value FROM json_each(?2))";
+  return [botId, ...scopes, ...threadIds,
+    ...keys(`SELECT id AS k FROM memory_sources WHERE id IN (${sources}) UNION SELECT message_id FROM memory_sources WHERE id IN (${sources}) UNION SELECT record_id FROM memory_evidence WHERE source_id IN (${sources})`, list, chats),
+    ...db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='memory_lessons'").get() ? keys("SELECT id AS k FROM memory_lessons WHERE bot_id=?", botId) : []];
+  });
 }
 
 /** Bot notebooks, including every composite partition, share deletion semantics. The commit writes one deny row per scope (every
@@ -439,6 +481,4 @@ export function captureBotDeletion(db: DatabaseSync, botId: string): void {
   // write-time: the bot's scopes' records walked by the marker (its conversations are deleted, each its own thread revoke)
   const revokeId = commitRevoke(db, { kind: "bot", botId, threadIds: [], cause: "delete-bot" });
   applyForgetTombstones(db, { sources: [], records: [] }, { job: { scopes, cause: "bot-deletion", ...(revokeId ? { revokeId } : {}) }, before: ["scope"] });
-  // The deny rows and revoked bindings moved the authority epoch: unrelated live readers get their current view inside this commit.
-  prepareActiveRecallReaders();
 }

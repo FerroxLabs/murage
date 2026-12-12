@@ -30,6 +30,10 @@ import { fixedPrompt } from "../memory/fixed-prompt.ts";
 import { engineSeenInFull } from "../email/external-marks.ts";
 import { openLearningGate } from "../testing/open-learning-gate.ts";
 import { fixtureMountTurn } from "../testing/mcp-admission-fixture.ts";
+import { replayMetadata } from "../turn-context.ts";
+import { decorateMemoryInstance } from "../harness/memory-adapter.ts";
+import { droppedPinAddresses } from "../memory/bundle.ts";
+import { MEMORY_REFERENCE_CLOSE, MEMORY_REFERENCE_OPEN, MEMORY_REFERENCE_PREAMBLE, type MemoryBundle } from "../../shared/memory.ts";
 import {
   NUDGE_ANNOUNCED_ACTION, PERMISSION_DENIED, TEXT_ONLY_NOTICE, CLOUD_HOME_TOOLS_NOTICE, TOOL_CALLS_TO_HELPER,
   TOOL_INTERRUPTED,
@@ -78,6 +82,10 @@ const kind = process.env.FAKE_TOOLS ?? "base";
 const tools = kind.startsWith("many:")
   ? Array.from({ length: Number(kind.slice(5)) }, (_, i) => ({ name: "t" + i, inputSchema: { type: "object", properties: {} } }))
   : kind === "webread" ? [{ name: "web_read", inputSchema: { type: "object", properties: {} } }]
+  : kind === "thread" ? [{ name: "thread_search", inputSchema: { type: "object", properties: { query: { type: "string" } } } }, { name: "thread_read", inputSchema: { type: "object", properties: {} } }]
+  : kind === "memory" ? ["memory_search", "memory_save", "memory_get", "memory_propose_correction", "thread_search", "thread_read"].map((name) => ({ name, inputSchema: { type: "object", properties: { query: { type: "string" } } } }))
+  : kind === "proposal" ? [{ name: "project_propose", inputSchema: { type: "object", properties: {} } }]
+  : kind === "askable" ? [{ name: "ask_user", inputSchema: { type: "object", properties: {} } }, { name: "show_widget", inputSchema: { type: "object", properties: {} } }]
   : kind === "bigschema" ? [...base, { name: "huge", inputSchema: wide(70, 1000) }]
   : kind === "bigcatalog" ? Array.from({ length: 10 }, (_, i) => ({ name: "w" + i, inputSchema: wide(30, 1000) }))
   : kind === "leaky" ? [...base,
@@ -363,6 +371,136 @@ describe.each(NAMES)("%s: tool round loop (OPENAI-TOOLS-109 s11)", (name) => {
     for (const body of withTools) expect(body.tool_choice).toBe("auto");
   });
 
+  // q1024-toolaudit W-RECALL: the thread recall line named the bare thread_search, which a chat model cannot call (the mounted
+  // name is murage_memory_thread_search): the call answered "No tool named thread_search". The model here calls exactly the
+  // name the line tells it.
+  it("W-RECALL the thread recall line names the thread tool the model can call, and the call runs on the memory server", async () => {
+    const instance = await make(name);
+    allowAll(instance);
+    const log = newLog();
+    let told = "";
+    script = [
+      ({ body }) => {
+        const sent = JSON.stringify(body.messages);
+        told = /before saying you do not know, do not remember, or cannot see another thread, call ([A-Za-z0-9_-]+)/.exec(sent)?.[1] ?? "";
+        return callsReply([{ id: "call_recall", name: told, args: { query: "budget" } }], "tool_calls");
+      },
+      () => textReply("found it"),
+    ];
+    const { completed } = await run(instance, { threadId: threadId(), text: "what did we decide?", threadRecall: true,
+      integrations: { memory: mount(log, { FAKE_TOOLS: "thread" }) } }, true);
+    expect(completed.ok).toBe(true);
+    expect(toolNames(bodies[0]!)).toContain(told);
+    expect(JSON.parse(toolMessages(bodies[1]!)[0]!.content)).toEqual({ ok: true, result: "ran thread_search" });
+    expect(ran(log)).toEqual([{ name: "thread_search", arguments: { query: "budget" } }]);
+  });
+
+  // q1024-toolaudit W-PARTIAL / W-CLOSE (OPUS :11873 class sweep): two more Murage lines tell the model to call a memory tool by its
+  // bare name. The omitted-lines notice (turn-context.ts replayMetadata, which a native replay puts in front of the turn text) says
+  // "look it up with memory_search or thread_search", and the project-close wake (project-close.ts) says "Use memory_save to save".
+  // A chat model can call only the mounted names (murage_memory_*), so each bare name answered "No tool named". The scripted model
+  // calls exactly the names each line gives.
+  const toldNames = (body: Record<string, unknown>, pattern: RegExp) =>
+    [...(pattern.exec((body.messages as Array<{ content?: unknown }>).map((message) => String(message.content ?? "")).join("\n")) ?? [])].slice(1);
+  it("W-PARTIAL the omitted-lines notice names memory tools the model can call, and both calls run on the memory server", async () => {
+    const instance = await make(name);
+    allowAll(instance);
+    const log = newLog();
+    let told: string[] = [];
+    script = [
+      ({ body }) => {
+        told = toldNames(body, /look it up with ([A-Za-z0-9_-]+) or ([A-Za-z0-9_-]+) when those tools are available/);
+        return callsReply(told.map((tool, i) => ({ id: `call_${i}`, name: tool, args: { query: "budget" } })), "tool_calls");
+      },
+      () => textReply("found it"),
+    ];
+    const { completed } = await run(instance, { threadId: threadId(), text: `${replayMetadata(5)}\n\nwhat did we decide?`,
+      integrations: { memory: mount(log, { FAKE_TOOLS: "memory" }) } }, true);
+    expect(completed.ok).toBe(true);
+    expect(told).toHaveLength(2);
+    for (const tool of told) expect(toolNames(bodies[0]!)).toContain(tool);
+    expect(ran(log).map((call) => call.name)).toEqual(["memory_search", "thread_search"]);
+  });
+
+  // q1024-toolaudit W-BUNDLE (Opus r3 self-review / FABLE :11956 LATE High 2): the remembered-context frame tells the model to pass a
+  // handle to memory_get or memory_propose_correction (shared/memory.ts MEMORY_REFERENCE_PREAMBLE) and to read left-out pins with
+  // memory_get or find the rest with memory_search (memory/bundle.ts droppedPinAddresses). A chat model can call only the mounted
+  // names, so each bare name answered "No tool named". The frame reaches the driver through the real memory decorator
+  // (harness/memory-adapter.ts), and the scripted model calls exactly the names the frame gives.
+  it("W-BUNDLE the remembered-context frame names memory tools the model can call, and every call runs on the memory server", async () => {
+    const instance = decorateMemoryInstance(await make(name));
+    allowAll(instance);
+    const log = newLog();
+    // ids long enough that naming the second pin costs more than "and 1 more", so some budget names one pin and counts the other
+    const pins = [{ id: `pin-a-${"0".repeat(80)}`, version: 1 }, { id: `pin-b-${"0".repeat(80)}`, version: 2 }];
+    const pinLine = Array.from({ length: 2000 }, (_, at) => droppedPinAddresses(pins, at)).find((line) => line.includes("pin-a-") && line.includes(" more that "));
+    expect(pinLine, "the real dropped-pin line names one pin and counts the other").toBeTruthy();
+    const frame = [MEMORY_REFERENCE_PREAMBLE, MEMORY_REFERENCE_OPEN, '- m1 (you said; fact) "The budget is fixed."', MEMORY_REFERENCE_CLOSE].join("\n") + pinLine;
+    const bundle: MemoryBundle = { bundleId: "bundle-fixture", text: frame, policyRevision: 1, deletionEpoch: 0, tokenCount: 1, recordVersions: [{ id: "rec-1", version: 1 }], sourceVersions: [] };
+    let told: string[] = [];
+    script = [
+      ({ body }) => {
+        told = [...toldNames(body, /pass it as the handle argument of ([A-Za-z0-9_-]+) or ([A-Za-z0-9_-]+) to look up or correct that note/),
+          ...toldNames(body, /read them with ([A-Za-z0-9_-]+), each entry as/), ...toldNames(body, / more that ([A-Za-z0-9_-]+) finds/)];
+        return callsReply(told.map((tool, i) => ({ id: `call_${i}`, name: tool, args: { query: "m1" } })), "tool_calls");
+      },
+      () => textReply("checked"),
+    ];
+    const { completed } = await run(instance, { threadId: threadId(), text: "what is the budget?", memoryContext: bundle,
+      integrations: { memory: mount(log, { FAKE_TOOLS: "memory" }) } }, true);
+    expect(completed.ok).toBe(true);
+    expect(told).toHaveLength(4);
+    for (const tool of told) expect(toolNames(bodies[0]!), "the frame names a tool this model is given").toContain(tool);
+    expect(ran(log).map((call) => call.name)).toEqual(["memory_get", "memory_propose_correction", "memory_get", "memory_search"]);
+  });
+
+  // project-close.ts wake payloads, word for word, as the member bot's wake text: the project close (:141) and the goal close (:234)
+  for (const [wake, text] of [
+    ["project", 'Use memory_save to save "Project closed: what I learned" as a candidate in your own bot:b-fixture scope. Cite evidence from project g-fixture. Do not start other work.'],
+    ["goal", "Use memory_save to save what you learned from the signed-off goal Ship v1 as a candidate in your own bot:b-fixture scope. Cite project g-fixture. Do not start other work."],
+  ] as const) it(`W-CLOSE the ${wake}-close wake names the save tool the model can call, and the call runs on the memory server`, async () => {
+    const instance = await make(name);
+    allowAll(instance);
+    const log = newLog();
+    let told: string[] = [];
+    script = [
+      ({ body }) => {
+        told = toldNames(body, /Use ([A-Za-z0-9_-]+) to save (?:"Project closed: what I learned"|what you learned from the signed-off goal)/);
+        return callsReply(told.map((tool, i) => ({ id: `call_${i}`, name: tool, args: { query: "lesson" } })), "tool_calls");
+      },
+      () => textReply("saved"),
+    ];
+    const { completed } = await run(instance, { threadId: threadId(), text,
+      integrations: { memory: mount(log, { FAKE_TOOLS: "memory" }) } }, true);
+    expect(completed.ok).toBe(true);
+    expect(told).toHaveLength(1);
+    expect(toolNames(bodies[0]!)).toContain(told[0]);
+    expect(ran(log).map((call) => call.name)).toEqual(["memory_save"]);
+  });
+
+  // q1024-toolgaps2 W-ASK (TOOLAUDIT-A D): the ask rule line named ask_user and show_widget on every tool turn, also where no
+  // server lists them: a turn with no agents mount, and the proposal role's agents server (agents-proxy.ts AVAILABLE_TOOLS lists
+  // project_propose and email only). A model that calls the told name gets "No tool named". Every ask tool the turn's words name
+  // must be a function this request offers, and the fenced-block way to ask is always there. An agents mount that serves them
+  // is the control: the line still names both and both are offered.
+  it.each([
+    ["no agents mount (memory only)", (log: string) => ({ memory: mount(log, { FAKE_TOOLS: "thread" }) }), [] as string[]],
+    ["proposal role agents server", (log: string) => ({ agents: mount(log, { FAKE_TOOLS: "proposal", MURAGE_PROJECT_ROLE: "proposal" }) }), [] as string[]],
+    ["control: agents server that lists them", (log: string) => ({ agents: mount(log, { FAKE_TOOLS: "askable" }) }), ["ask_user", "show_widget"]],
+  ] as const)("W-ASK %s: the ask line names only ask tools this turn offers", async (_row, integrations, named) => {
+    const instance = await make(name);
+    allowAll(instance);
+    const log = newLog();
+    script = [() => textReply("ok")];
+    const { completed } = await run(instance, { threadId: threadId(), text: "plan my week", integrations: integrations(log) } as SendTurnInput, true);
+    expect(completed.ok).toBe(true);
+    const sent = JSON.stringify(bodies[0]!.messages);
+    const offered = toolNames(bodies[0]!) ?? [];
+    expect(sent).toContain("```murage-question");
+    const told = ["ask_user", "show_widget"].filter((tool) => sent.includes(tool));
+    expect({ told, offered: told.filter((tool) => offered.some((fn) => fn.endsWith(`_${tool}`))) }).toEqual({ told: named, offered: named });
+  });
+
   it("1. advertises the mounted tools with safe schemas, runs an allowed call and returns its result to the model", async () => {
     const instance = await make(name);
     allowAll(instance);
@@ -518,6 +656,41 @@ describe.each(NAMES)("%s: tool round loop (OPENAI-TOOLS-109 s11)", (name) => {
     expect(asked, "the one call reached its ask with its whole input").toEqual([piece.length * pieces]);
     expect(answers(events)).toEqual(["done after the streamed call"]);
   }, 120_000);
+
+  // H4 (q1026-memint, ASTRA :12909): the grok 3e turn ran past its event wait because the URL userinfo rule retried from every letter
+  // of the argument. Same entry point as 3e (adapter.sendTurn, streamed reply, the call asked whole), two turns of the same size: a letter
+  // argument must cost about what a dot argument costs (the rule's scheme starts with a letter, so dots never paid the retries). Both end
+  // in one URL, so a fix that only skips texts without `://`, or tries every start before it, still pays the retries.
+  it("3e-COST. H4: a streamed tool-call argument of letters costs about what one of dots costs on the turn path", async () => {
+    const instance = await make(name);
+    const asked: number[] = [];
+    answer(instance, (opened) => { asked.push(String(opened.toolCall.input.text ?? "").length); return { behavior: "deny" }; });
+    const pieces = 24; // 12 MiB of argument text in 0.5 MiB SSE lines
+    const url = " https://a.example/x";
+    const delta = (fn: Record<string, string>, extra: Record<string, string> = {}) => frame({ choices: [{ delta: { tool_calls: [{ index: 0, ...extra, function: fn }] } }] });
+    const turn = async (char: string, count: number) => {
+      const piece = char.repeat(512 * 1024);
+      script = [
+        () => sse([
+          delta({ name: "fake_echo", arguments: '{"text":"' }, { id: `c_${char === "." ? "dot" : "letter"}`, type: "function" }),
+          ...Array.from({ length: count }, () => delta({ arguments: piece })),
+          delta({ arguments: `${url}"}` }),
+          frame({ choices: [{ delta: {}, finish_reason: "tool_calls" }] }),
+          DONE,
+        ]),
+        () => textReply("done"),
+      ];
+      const started = performance.now();
+      const { completed } = await run(instance, { threadId: threadId(), text: "go", integrations: { custom: { fake: mount(newLog()) } } }, true);
+      expect(completed.ok).toBe(true);
+      return performance.now() - started;
+    };
+    await turn(".", 2); // warmup, never counted
+    const dots = await turn(".", pieces), letters = await turn("y", pieces);
+    console.log(`3e-COST ${name} letters ${Math.round(letters)} ms dots ${Math.round(dots)} ms ratio ${(letters / dots).toFixed(2)}`);
+    expect(asked.slice(1), "both calls reached their ask whole").toEqual([pieces * 512 * 1024 + url.length, pieces * 512 * 1024 + url.length]);
+    expect(letters / dots, `letters ${Math.round(letters)} ms, dots ${Math.round(dots)} ms`).toBeLessThan(1.4);
+  }, 180_000);
 
   it("3f. cause22 (MAIN-RULING cause22-no-transport-caps, board 3104): a streamed tool-call reply of 36 MiB whose call arguments stay small (provider fields fill the frames, over the old 32 MiB reply cap only) completes", async () => {
     const instance = await make(name);
@@ -1459,13 +1632,122 @@ describe("openai-compat on a local endpoint: announcement nudges (s5.4)", () => 
     const instance = await make("openai-compat", LOCAL);
     allowAll(instance);
     const log = newLog();
-    fallback = ({ index }) => index < 63 ? callsReply([{ id: `l${index}`, name: "fake_noop" }])
+    // distinct arguments each round: identical repeats now end the turn (U11 G12), and this witness is about the last step, not repeats
+    fallback = ({ index }) => index < 63 ? callsReply([{ id: `l${index}`, name: "fake_noop", args: { step: index } }])
       : textReply(index === 63 ? "Let me check the logs:" : "The logs are ready.");
     const { completed, events } = await run(instance, { threadId: threadId(), text: "go", integrations: { custom: { fake: mount(log) } } });
     expect(completed.ok).toBe(true);
     expect(bodies).toHaveLength(65);
     expect((bodies[64]!.messages as Array<Record<string, unknown>>).at(-1)).toEqual({ role: "user", content: NUDGE_ANNOUNCED_ACTION });
     expect(answers(events).at(-1)).toBe("The logs are ready.");
+  });
+});
+
+describe("openai-compat on a local endpoint: text tool calls and the loop stop (U11 G12)", () => {
+  const LOCAL = "http://127.0.0.1:9/v1";
+  const textCall = (name: string, args: unknown) => `<tool_call>${JSON.stringify({ name, arguments: args })}</tool_call>`;
+
+  it("G12a a tool call written as text runs the mounted tool once, and the markup never reaches the answer", async () => {
+    const instance = await make("openai-compat", LOCAL);
+    allowAll(instance);
+    const log = newLog();
+    script = [() => textReply(`I will echo.\n${textCall("fake_echo", { text: "hi" })}`), () => textReply("Done.")];
+    const { completed, events } = await run(instance, { threadId: threadId(), text: "go", integrations: { custom: { fake: mount(log) } } });
+    expect(completed.ok).toBe(true);
+    expect(ran(log)).toEqual([{ name: "echo", arguments: { text: "hi" } }]);
+    expect(answers(events).join("\n")).not.toContain("tool_call");
+    // the markup streamed as deltas before it parsed: a reset must void that draft, after the markup and before the next round's text
+    const order = events.map((event) => event.type === "content.delta" && String((event as Loose).delta).includes("<tool_call>") ? "markup"
+      : event.type === "content.reset" && (event as Loose).streamKind === "assistant_text" ? "reset"
+      : event.type === "item.completed" && (event as Loose).itemType === "assistant_text" ? `answer:${(event as Loose).text}` : "").filter(Boolean);
+    expect(order).toEqual(["markup", "reset", "answer:I will echo.", "answer:Done."]);
+    const second = bodies[1]!.messages as Array<Record<string, any>>;
+    expect(second.some((message) => message.role === "tool")).toBe(true);
+  });
+
+  it("G12b a text call to a tool that is not mounted never runs and stays the answer", async () => {
+    const instance = await make("openai-compat", LOCAL);
+    allowAll(instance);
+    const log = newLog();
+    script = [() => textReply(textCall("rm_everything", {}))];
+    const { completed, events } = await run(instance, { threadId: threadId(), text: "go", integrations: { custom: { fake: mount(log) } } });
+    expect(completed.ok).toBe(true);
+    expect(ran(log)).toEqual([]);
+    expect(bodies).toHaveLength(1);
+    expect(answers(events).join("\n")).toContain("rm_everything");
+  });
+
+  it("G12c text calls are read only on a local endpoint: a hosted endpoint keeps the text as the answer", async () => {
+    const instance = await make("openai-compat", "https://api.example.com/v1");
+    allowAll(instance);
+    const log = newLog();
+    script = [() => textReply(textCall("fake_echo", { text: "hi" }))];
+    const { completed, events } = await run(instance, { threadId: threadId(), text: "go", integrations: { custom: { fake: mount(log) } } });
+    expect(completed.ok).toBe(true);
+    expect(ran(log)).toEqual([]);
+    expect(answers(events).join("\n")).toContain("fake_echo");
+  });
+
+  it.each(["https://[2001:db8::1]/v1", "https://[2606:4700::1111]:8443/v1"])("G12c a public IPv6 literal %s is a hosted endpoint: its text call is the answer, never run", async (endpoint) => {
+    const instance = await make("openai-compat", endpoint);
+    allowAll(instance);
+    const log = newLog();
+    script = [() => textReply(textCall("fake_echo", { text: "hi" }))];
+    const { completed, events } = await run(instance, { threadId: threadId(), text: "go", integrations: { custom: { fake: mount(log) } } });
+    expect(completed.ok).toBe(true);
+    expect(ran(log)).toEqual([]);
+    expect(answers(events).join("\n")).toContain("fake_echo");
+  });
+
+  it.each(["http://[::1]:11434/v1", "http://[fd12:3456::7]:11434/v1"])("G12c a local IPv6 literal %s keeps the local text-call path", async (endpoint) => {
+    const instance = await make("openai-compat", endpoint);
+    allowAll(instance);
+    const log = newLog();
+    script = [() => textReply(textCall("fake_echo", { text: "hi" })), () => textReply("Done.")];
+    const { completed } = await run(instance, { threadId: threadId(), text: "go", integrations: { custom: { fake: mount(log) } } });
+    expect(completed.ok).toBe(true);
+    expect(ran(log)).toHaveLength(1);
+  });
+
+  it("G12d the same call repeated three times in a row stops the turn with a plain error after two runs", async () => {
+    const instance = await make("openai-compat", LOCAL);
+    allowAll(instance);
+    const log = newLog();
+    fallback = () => textReply(textCall("fake_echo", { text: "again" }));
+    const { completed, events } = await run(instance, { threadId: threadId(), text: "go", integrations: { custom: { fake: mount(log) } } });
+    expect(completed.ok).toBe(false);
+    expect(ran(log)).toHaveLength(2);
+    expect(events.some((event) => event.type === "runtime.error" && /same tool call/i.test(String((event as Loose).message)))).toBe(true);
+  });
+
+  it("G12e a structured call repeated three times in a row on a local endpoint stops the same way", async () => {
+    const instance = await make("openai-compat", LOCAL);
+    allowAll(instance);
+    const log = newLog();
+    fallback = ({ index }) => callsReply([{ id: `r${index}`, name: "fake_noop" }]);
+    const { completed } = await run(instance, { threadId: threadId(), text: "go", integrations: { custom: { fake: mount(log) } } });
+    expect(completed.ok).toBe(false);
+    expect(ran(log)).toHaveLength(2);
+  });
+
+  it("G12g a round of identical calls counts once: two rounds of two identical calls are not a loop", async () => {
+    const instance = await make("openai-compat", LOCAL);
+    allowAll(instance);
+    const log = newLog();
+    script = [() => callsReply([{ id: "b1", name: "fake_noop" }, { id: "b2", name: "fake_noop" }]), () => callsReply([{ id: "b3", name: "fake_noop" }, { id: "b4", name: "fake_noop" }]), () => textReply("Done.")];
+    const { completed } = await run(instance, { threadId: threadId(), text: "go", integrations: { custom: { fake: mount(log) } } });
+    expect(completed.ok).toBe(true);
+    expect(ran(log)).toHaveLength(4);
+  });
+
+  it("G12f different arguments are progress, not a loop", async () => {
+    const instance = await make("openai-compat", LOCAL);
+    allowAll(instance);
+    const log = newLog();
+    script = [1, 2, 3, 4].map((n) => () => textReply(textCall("fake_echo", { n }))).concat([() => textReply("Done.")]);
+    const { completed } = await run(instance, { threadId: threadId(), text: "go", integrations: { custom: { fake: mount(log) } } });
+    expect(completed.ok).toBe(true);
+    expect(ran(log)).toHaveLength(4);
   });
 });
 

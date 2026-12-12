@@ -259,6 +259,24 @@ describe("a bot's address (2.5, 2.6, section 6)", () => {
     expect(resumed?.body.state).toBe("active");
   });
 
+  // H82 E8 (MAIN-RULING :20709): a spend wait with no receipt on a paused inbox shows the existing paused line in Activity (before: no line at all)
+  it("E8 a receiptless spend wait shows the paused line while its inbox is paused (support pause: the support line); a released one is not given it", async () => {
+    await enable();
+    await giveAddress();
+    const store = runtime.services()!.store;
+    const base = { botId: "b1", generation: 1, threadId: "t-b1", inboxId: "ibx_1", kind: "send" as const, replyMessageId: null, payloadHash: "h", idemSuffix: 1, stopRequested: false, ownerSent: false, replaces: null, receipt: null, attempts: [], heldIds: [], approvalId: null, messageId: null, reconcileStep: 0, dueAt: null, updatedAt: clock, dispatchedAt: null, settledAt: null, deliveryNote: null, revision: 1 };
+    const summary = { to: ["known@x.test"], cc: [], subject: "Hi", textLength: 2, attachments: [], replySource: null };
+    store.insertSend({ ...base, sendId: "s-wait", summary, state: "prepared", code: "spend_limit", why: "origin_direct", createdAt: clock });
+    store.insertSend({ ...base, sendId: "s-sent", summary, state: "prepared", code: "spend_limit", why: "owner_send", ownerSent: true, receipt: { sendId: "s-sent", payloadHash: "h", revision: 1, at: clock, device: "desktop", used: false }, createdAt: clock - 10 });
+    let pause: unknown = { reason: "owner", resumable_by: "owner" };
+    fake.always("GET", /^\/v1\/email\/inboxes\/ibx_1$/, () => inboxRead("paused", pause));
+    const owner = (await call("GET", "/api/email/bots/b1"))!.body as { state: string; activity: Array<{ ref: string; line: string }> };
+    expect({ state: owner.state, lines: owner.activity.map(item => item.line) }).toEqual({ state: "paused", lines: [EMAIL_OWNER_COPY.pausedLine("Juniper")] });
+    pause = { reason: "abuse", resumable_by: "support" };
+    const support = (await call("GET", "/api/email/bots/b1"))!.body as { activity: Array<{ line: string }> };
+    expect(support.activity.map(item => item.line)).toEqual([EMAIL_OWNER_COPY.supportPausedLine]);
+  });
+
   it("Remove needs the 2.6 confirm, then withdraws and asks Flux to delete", async () => {
     await enable();
     await giveAddress();

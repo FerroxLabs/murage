@@ -168,6 +168,20 @@ describe("copy final lint (blocking, all 8 languages, main and Help)", () => {
     expect(LEDGER_REQUIRED).toBe(true);
     expect(Object.keys(lintJson<{ files: Record<string, unknown> }>("reviewed.json").files).sort()).toEqual([...PINNED_FILES].sort());
   });
+
+  it("H106: the decline confirmation and translated project copy have review records", () => {
+    const ids = LANGS.flatMap(locale => [
+      `${locale}:memoryNotes.declineConfirm`,
+      `${locale}:projects.lifecycle.unfinished`,
+    ]);
+    const inputs = readReviewInputs(DIR);
+    const ledger = JSON.parse(inputs.ledgerText ?? "{}");
+    const reviews = new Set(ids.flatMap(id => ledger.strings?.[id]?.review ? [ledger.strings[id].review] : []));
+    const problems = ledgerProblems({ ...inputs, shipped: shippedMap(copy), english: copy.english });
+    const relevant = problems.filter(problem => ids.some(id => problem.includes(` ${id}:`)) ||
+      [...reviews].some(review => problem.startsWith(`reviews/${review}.json:`)));
+    expect(relevant).toEqual([]);
+  });
 });
 
 // ---------------------------------------------------------------------------------------------------------------

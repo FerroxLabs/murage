@@ -34,7 +34,7 @@ afterAll(() => restore());
 beforeEach(() => {
   fixture.state = { bots: [bot], groups: [room("original-room"), room("new-room")], instances: [], routines: [routine], routineRuns: [run], config: {} };
   fixture.dispatch.mockClear();
-  fixture.api.mockClear();
+  fixture.api.mockReset();
 });
 afterEach(cleanup);
 
@@ -46,14 +46,17 @@ function editor() {
 }
 const saveButton = (container: HTMLElement) => Array.from(container.querySelectorAll("button")).find(button => button.textContent === "Save")!;
 
-it("keeps a valid room goal editable, then prevents saving when its room disappears", () => {
+it("keeps a valid room goal editable, then prevents saving when its room disappears", async () => {
+  // SP12: the editor asks the owner's time zone when it opens and saves only once that answer is in.
+  fixture.api.mockResolvedValue({ timeZone: "UTC" });
   const view = mount(editor());
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
   expect(saveButton(view.container).disabled).toBe(false);
   fixture.state.groups = [room("new-room")];
   view.rerender(editor());
   expect(saveButton(view.container).disabled).toBe(true);
   act(() => saveButton(view.container).click());
-  expect(fixture.api).not.toHaveBeenCalled();
+  expect(fixture.api.mock.calls.filter(([path]) => path !== "/api/owner/timezone")).toEqual([]);
 });
 
 it.each(["retargeted", "deleted"])("opens a past run's own room after its routine is %s", (change) => {

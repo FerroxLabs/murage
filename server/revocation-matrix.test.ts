@@ -14,7 +14,6 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { botMessages, botRowOf, botRows, botViewer, botWindow, fixedCopy, type Viewer } from "./bot-read.ts";
 import { BrowserExtensionApprovals } from "./browser-extension-approvals.ts";
-import { BrowserExtensionSetup } from "./browser-extension-setup.ts";
 import { RowSink, writeActivityRow, writeBotRow } from "./bot-egress.ts";
 import { mirrorExchange, mirrorMurageLine, type CommsBus } from "./comms-visibility.ts";
 import { DATA_DIR } from "./config.ts";
@@ -42,6 +41,7 @@ import { Store, type BotRecord, type Message } from "./store.ts";
 import { ensureTaskWorkspace } from "./workspace.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 import { serviceQueueFixture } from "./testing/service-queue-fixture.ts";
+import { seedBrowserSetupCard } from "./testing/browser-setup-card-seed.ts";
 import { serviceQueue, producerBase } from "./narrow-denials.ts";
 let serviceFixture: ReturnType<typeof serviceQueueFixture>;
 
@@ -128,9 +128,8 @@ async function writeEveryClassifiedRow(): Promise<void> {
     await new Promise<void>(resolve => setImmediate(resolve));
     cancelPeerApprovalsFor("finch");
   });
-  await as("browser setup card", () => {
-    const setup = new BrowserExtensionSetup({ store: { ...store, keyedCards: () => [], keyedCardsEverywhere: () => [], newestMatching: () => ({ id: "u1" }), bots: () => [], groups: () => [] } as never, owner: () => finch, startHelper: async () => undefined, status: () => ({ profiles: [], bindings: [] }), optIn: () => {}, continueTask: async () => {}, turnOf, authorityFor: (thread: string, bot: string) => serviceFixture.authorityFor(thread, bot) });
-    setup.request("finch", L, `I need your signed-in browser to read ${CANARY}'s vet page`);
+  await as("browser setup card (on disk from 1.0.20; bots no longer open one)", () => {
+    seedBrowserSetupCard(serviceFixture.authorityFor(L, "finch"), { requestKey: randomUUID(), botId: "finch", threadId: L, ownerMessageId: "u1" }, `I need your signed-in browser to read ${CANARY}'s vet page`, turnOf(L));
   });
   await as("legacy hand-off line (mirrorExchange, no source row)", () => {
     land("quiet-source", { role: "user", kind: "text", text: "quiet" } as Omit<Message, "id" | "at">, "q1");

@@ -13,6 +13,7 @@ import { fencedWrite, createSendFences, SendStoppedError } from "./send-fence.ts
 import { applyStop, cleanupEngine, createFixture, makeFakeEngine, waitFor, type FakeEngine, type StopAction } from "./stop-fence-harness.ts";
 import { fixtureBotFolder } from "../../testing/bot-folder-fixture.ts";
 import { localSetupFailureOf } from "../../local-setup-failure.ts";
+import { W4 } from "../../testing/sr11-words.ts";
 
 const scopeStart = vi.hoisted(() => ({ impl: null as null | (() => Promise<void>) }));
 vi.mock("../scoped-cli-home.ts", async (importOriginal) => {
@@ -26,13 +27,13 @@ vi.mock("../../procs.ts", async (importOriginal) => {
   return { ...actual, spawnCli: (...args: Parameters<typeof actual.spawnCli>) => { spawnSpy.n++; spawnSpy.commands.push(args[0]); const child = actual.spawnCli(...args); if (!args[1].includes("--version")) spawnSpy.last = child; return child; } };
 });
 // Test hooks on three collaborators (all pass-through unless a test arms them): the prewarm gate's takeOver (counted, optionally held), applyProviderRoute (counted, optionally replaced), handedEngineEnv (counted, optionally held).
-const hooks = vi.hoisted(() => ({ takeOvers: 0, takeOverHold: null as null | Promise<void>, routeCalls: 0, routeImpl: null as null | ((...args: unknown[]) => unknown), handedCalls: 0, handedHold: null as null | Promise<void> }));
+const hooks = vi.hoisted(() => ({ takeOvers: 0, takeOverHold: null as null | Promise<void>, takeOverResult: null as null | boolean, routeCalls: 0, routeImpl: null as null | ((...args: unknown[]) => unknown), handedCalls: 0, handedHold: null as null | Promise<void> }));
 vi.mock("../warm-pool.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../warm-pool.ts")>();
   return { ...actual, createPrewarmGate: () => {
     const gate = actual.createPrewarmGate();
     const takeOver = gate.takeOver.bind(gate);
-    gate.takeOver = async (...args: Parameters<typeof takeOver>) => { hooks.takeOvers++; await hooks.takeOverHold; return takeOver(...args); };
+    gate.takeOver = async (...args: Parameters<typeof takeOver>) => { hooks.takeOvers++; await hooks.takeOverHold; return hooks.takeOverResult ?? takeOver(...args); };
     return gate;
   } };
 });
@@ -471,7 +472,7 @@ async function freshSendCompletes(instance: ProviderInstance, events: Ev[], tota
 }
 
 describe("stop-fence r3.2 prewarm and admission", () => {
-  beforeEach(() => { hooks.takeOvers = 0; hooks.takeOverHold = null; hooks.routeCalls = 0; hooks.routeImpl = null; hooks.handedCalls = 0; hooks.handedHold = null; });
+  beforeEach(() => { hooks.takeOvers = 0; hooks.takeOverHold = null; hooks.takeOverResult = null; hooks.routeCalls = 0; hooks.routeImpl = null; hooks.handedCalls = 0; hooks.handedHold = null; });
   afterEach(() => { for (const name of POOL_ENV) delete process.env[name]; hooks.takeOverHold = null; hooks.handedHold = null; hooks.routeImpl = null; });
 
   it("T0b a real send while another real send is active is refused busy, one spawn [regression: :2539 also refuses]", async () => {
@@ -514,6 +515,64 @@ describe("stop-fence r3.2 prewarm and admission", () => {
     expect(spawnSpy.n).toBe(2);
     expect(holds.spawnArgs).toBe(2);
     expect(events.length).toBeGreaterThan(mark);
+  });
+  // c16 (fd-deleteaudit-1025 section 7, audit row 16): a prewarm that ignores Stop before its engine starts (held in auth) never makes the
+  // owner's message "not sent". v6b failed the send with TAKEOVER_FAILED_MESSAGE at core.ts:3329.
+  it("C16 a real send over a prewarm that will not stop before its engine starts is answered on its own engine, one spawn [mutants: c16 reverted; abandon dropped]", async () => {
+    const engine = engineOf([], false, { reply: true });
+    const { instance, events, holds } = await bootCold(engine);
+    process.env.MURAGE_PREWARM_TAKEOVER_MS = "400";
+    const release = heldAuth(holds);
+    const warming = instance.adapter.prewarm!("t1");
+    await waitFor(() => expect(holds.auth).toBeNull());
+    const sent = await send(instance, "t1", "real").then((r) => ({ turnId: r.turnId, error: null as string | null }), (e: Error) => ({ turnId: null, error: e.message }));
+    expect(sent.error).toBeNull();
+    await waitFor(() => expect(completions(events).length).toBe(2));
+    expect(completions(events)[1]).toMatchObject({ turnId: sent.turnId, ok: true });
+    expect(spawnSpy.n).toBe(1);
+    // the prewarm is still hung: the next send finds no prewarm left to take over
+    await freshSendCompletes(instance, events, 3);
+    expect(hooks.takeOvers).toBe(1);
+    // the hung prewarm wakes now and ends unparked; that its killed fence spawns nothing is G8's own row (T8 [mutant: G8 dropped])
+    release(true);
+    expect(await warming).toBe(false);
+  });
+  // c16, the started case (ASTRA precheck High): a prewarm whose engine started and never answers is ended by the takeover itself
+  // (warm-pool.ts takeOver kills its process tree) and the owner's send is answered on its own engine. Already so on v6b; kept as the
+  // behavioural row for "end the prewarm's process and start the turn's own engine". Only a process that survives the kill stays refused (C16b).
+  it("C16c a started prewarm that never answers is ended by the takeover and the send is answered on its own engine, two spawns [regression]", async () => {
+    const engine = engineOf(["initialize"], false, { reply: true });
+    engine.open("initialize");
+    const { instance, events } = await bootCold(engine);
+    process.env.MURAGE_PREWARM_TAKEOVER_MS = "400";
+    reclose(engine, "initialize");
+    const warming = instance.adapter.prewarm!("t1");
+    await waitFor(() => expect(engine.hold("initialize")).toBe(true));
+    const prewarmChild = spawnSpy.last as { exitCode: number | null; signalCode: string | null };
+    const real = send(instance, "t1", "real").then((r) => ({ turnId: r.turnId, error: null as string | null }), (e: Error) => ({ turnId: null, error: e.message }));
+    await waitFor(() => expect(spawnSpy.n).toBe(2));
+    expect(prewarmChild.exitCode !== null || prewarmChild.signalCode !== null).toBe(true);
+    engine.open("initialize");
+    const sent = await real;
+    expect(sent.error).toBeNull();
+    await waitFor(() => expect(completions(events).length).toBe(2));
+    expect(completions(events)[1]).toMatchObject({ turnId: sent.turnId, ok: true });
+    expect(await warming).toBe(false);
+    expect(spawnSpy.n).toBe(2);
+  });
+  it("C16b a prewarm that holds a slot and will not stop still fails the send clearly, never already running, one spawn [regression: c16 slot guard dropped]", async () => {
+    const engine = engineOf(["initialize"]);
+    engine.open("initialize");
+    const { instance } = await bootCold(engine);
+    reclose(engine, "initialize");
+    const warming = instance.adapter.prewarm!("t1");
+    await waitFor(() => expect(engine.hold("initialize")).toBe(true));
+    hooks.takeOverResult = false;
+    await expect(send(instance, "t1", "real")).rejects.toThrow(W4("The engine"));
+    expect(spawnSpy.n).toBe(1);
+    hooks.takeOverResult = null;
+    engine.open("initialize");
+    await warming;
   });
   it("T0g two threads at once each start their own engine: two spawns, both complete [regression]", async () => {
     const engine = engineOf();

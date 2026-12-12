@@ -17,7 +17,9 @@ import { reconcilePipStances, type StanceBinding } from "./pip-stance.ts";
 import { learningWriteDecision } from "./learning-guard.ts";
 import { inheritEdge } from "./revoke-commit.ts";
 import { insertMemoryRecord } from "./record-write.ts";
+import { holdsForgottenPhrase } from "./forgotten-phrases.ts";
 import { assertOwnerPinsFit, ownerPinUse } from "./bundle.ts";
+import { memcoreOn } from "../memcore/door.ts";
 
 export interface Handle { sourceId: string; revision: number; start: number; end: number }
 export type TargetKind = "commitment" | "self-trait";
@@ -95,6 +97,8 @@ export function writeProposals(db: DatabaseSync, botId: string, scopeId: string,
   for (const d of drafts) {
     const slug = slugOf(d.statement), id = pipProposalId(botId, d.targetKind, slug, d.statement);
     if (tombstoned(db, id) || tombstoned(db, botIdentityRecordId(botId, d.targetKind, slug))) { skipped++; continue; }
+    // MAIN-RULING 2026-12-01T08:08:01Z (5): reflection never proposes a phrase the owner had this bot forget (memory/forgotten-phrases.ts)
+    if (holdsForgottenPhrase(db, botId, d.statement)) { skipped++; continue; }
     const existing = latest(db, id);
     if (existing && existing.state === "active") {
       const state = existing.entityList[2] as ProposalState;
@@ -142,6 +146,8 @@ export function listProposals(ticket: object, botId: string, roster: MemoryRoste
 
 /** Thirty days without an answer: an administrative version, never a deletion. */
 export function expireProposals(botId: string, now = Date.now()): number {
+  // D4 (lane q1025-memraw-cutover): with the 1.0.25 core switched on maintenance writes no new proposal version into the old store
+  if (memcoreOn()) return 0;
   return transaction(db => {
     const scopeId = ensureScope("bot", botId);
     let n = 0;

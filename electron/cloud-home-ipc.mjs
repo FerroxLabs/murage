@@ -24,10 +24,11 @@
 //
 // Nothing here returns a token, a key, a code or a signature. The control-plane account token is read in main and
 // stays in main.
-import { CloudHomeError } from "./cloud-home-client.mjs";
-import { HOME_ID } from "./cloud-home-store.mjs";
+import { COPY as CLIENT_COPY, CloudHomeError } from "./cloud-home-client.mjs";
+import { CloudHomeStoreError, HOME_ID } from "./cloud-home-store.mjs";
 
 const GENERIC = "Something went wrong. Try again.";
+export const KEYRING_NEEDED = "Murage needs your system keyring to connect. Set one up and try again.";
 export const NOT_LIVE = "Cloud isn't available yet.";
 /** The bot id shape the home's launcher accepts (server/cloud-home/engine-login.ts). */
 const BOT_ID = /^[\w-]{1,64}$/;
@@ -57,7 +58,29 @@ const SIGN_IN = "Sign in to your Murage account first, then try again.";
 
 /** What a person may read. CloudHomeError carries plain copy already; anything else is hidden behind a generic line. */
 export function friendlyCloudHomeError(error) {
+  // store-refused: no usable system keyring (Linux without gnome-keyring/KWallet, or safeStorage unavailable). Fixed copy only: the
+  // store's own reason text is never passed on, and nothing about keys is read from the error.
+  if (error instanceof CloudHomeStoreError && error.code === "store-refused") return KEYRING_NEEDED;
+  // A home that does not answer: the pointer to My Cloud. A home that answered keeps its own words.
+  if (error instanceof CloudHomeError && error.code === "unreachable") return CLIENT_COPY.unreachableAsk;
   return error instanceof CloudHomeError && error.message ? error.message : GENERIC;
+}
+
+/**
+ * Every Open of a paired home (the Cloud panel's Open, an open-cloud link, a repeated door link in main.mjs): activate it. On
+ * idle (30 days unused, a cold start too) resume() keeps the record; only the Open button (openPage) opens the emailed-code
+ * step for this same key (D1: no page from a link), then it activates again. A resume that finds this computer removed goes back to Connect. Any other refusal is thrown as it came:
+ * no friction on a routine open.
+ */
+export async function activateOrResume(client, homeId, { backToConnect, openPage = false } = {}) {
+  try { await client.activate(homeId); }
+  catch (error) {
+    if (!(error instanceof CloudHomeError && error.code === "needs-repair" && error.reason === "idle" && typeof client.resume === "function")) throw error;
+    const resumed = await client.resume(homeId, { openPage });
+    if (resumed.disconnected) backToConnect?.(homeId);
+    if (!resumed.ok) throw plain(String(resumed.message));
+    await client.activate(homeId);
+  }
 }
 
 /** An error whose message is already plain copy for a person. */
@@ -76,7 +99,7 @@ const homeIdArg = (args) => {
  * @param {(homeId: string) => void} [deps.showConnect] close the Cloud window and show the Connect panel in the local window
  * @param {(request: {homeId: string, bot: string, engine: string}) => boolean | Promise<boolean>} [deps.showSignIn] open the existing Connect engine sign-in in the local window
  * @param {"staging" | "prod"} [deps.cpEnvironment] main passes the shared resolver's environment; "prod" when absent
- * @param {{ readText: () => string }} [deps.clipboard] Electron's clipboard, read in main for "Use copied link"
+ * @param {{ readText: () => Promise<string> | string }} [deps.clipboard] Electron's clipboard, read in main for "Use copied link"
  */
 export function registerCloudHomeIpc(rawGate, { cloudHome, getCpToken, cpEnvironment = "prod", showConnect, showSignIn, clipboard, active = () => cloudHome.active?.() !== false }) {
   const { client } = cloudHome;
@@ -117,20 +140,24 @@ export function registerCloudHomeIpc(rawGate, { cloudHome, getCpToken, cpEnviron
     }));
   }));
 
+  // BUYCONNECT step 1: no argument is the plain Connect; "buy" (Get Murage Cloud) or "cloud" (Connect my Cloud) starts the
+  // Connect that waits for the purchase. Nothing else is accepted.
   gate.handle("cloud-home:connect-start", (_event, ...args) => guard(async () => {
-    noArgs(args);
-    return client.startConnect({ cpEnvironment });
+    if (args.length > 1 || (args.length === 1 && args[0] !== "buy" && args[0] !== "cloud")) throw plain("Invalid request.");
+    return client.startConnect({ cpEnvironment, ...(args.length === 1 ? { via: args[0] } : {}) });
   }));
 
+  // door2s I9: exactly one argument, the attempt the card was showing (64 hex, its key's hash).
   gate.handle("cloud-home:connect-cancel", (_event, ...args) => guard(async () => {
-    noArgs(args);
-    return client.cancelConnect();
+    if (args.length !== 1 || typeof args[0] !== "string" || !/^[0-9a-f]{64}$/.test(args[0])) throw plain("Invalid request.");
+    return client.cancelConnect(args[0]);
   }));
 
   gate.handle("cloud-home:connect-paste", (_event, ...args) => guard(async () => {
     noArgs(args); // the window never hands main a link: main reads the clipboard itself
     let text = "";
-    try { text = typeof clipboard?.readText === "function" ? String(clipboard.readText() ?? "") : ""; } catch { text = ""; }
+    // Electron 45: readText resolves to the text; String() of the Promise would be "[object Promise]".
+    try { text = typeof clipboard?.readText === "function" ? String((await clipboard.readText()) ?? "") : ""; } catch { text = ""; }
     const result = await client.pasteDoorLink(text);
     text = "";
     if (result?.ignored) throw plain("Press Connect first, then use the copied link.");
@@ -142,9 +169,11 @@ export function registerCloudHomeIpc(rawGate, { cloudHome, getCpToken, cpEnviron
     return client.connectStatus({ cpEnvironment });
   }));
 
+  // door2s I9: the card sends the home and the device it showed.
   gate.handle("cloud-home:disconnect", (_event, ...args) => guard(async () => {
-    const homeId = homeIdArg(args);
-    await client.disconnect(homeId);
+    if (args.length !== 2 || typeof args[1] !== "string" || !/^[\w-]{1,128}$/.test(args[1])) throw plain("Invalid request.");
+    const homeId = homeIdArg(args.slice(0, 1));
+    await client.disconnect(homeId, args[1]);
     client.deactivate?.(homeId);
     cloudHome.close?.(homeId);
     return { disconnected: true };
@@ -154,7 +183,8 @@ export function registerCloudHomeIpc(rawGate, { cloudHome, getCpToken, cpEnviron
     const reconnecting = args.length === 2 && args[1] === true;
     const homeId = homeIdArg(reconnecting ? args.slice(0, 1) : args);
     try {
-      await client.activate(homeId); // pin + version + token; refuses on a mismatch with plain copy
+      // pin + version + token; refuses on a mismatch with plain copy. The Open button is the one place a day-31 page opens (D1).
+      await activateOrResume(client, homeId, { backToConnect, openPage: true });
     } catch (error) {
       // The local window owns startup grace: the Cloud window cannot mount until activation succeeds.
       // Only this transport/startup error is retryable; hard refusals still go through the normal guard.

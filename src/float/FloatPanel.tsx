@@ -65,6 +65,14 @@ export function FloatPanel({ kind }: { kind: "bubble" | "dock" }) {
     setSelectedKey(null); setMenu(false);
     try { await window.attentionWindow?.setExpanded?.(false); } catch { setError(t("float.error")); }
   };
+  // N13: Dictate and Call open this bot's chat in Murage and start the composer mic or the call there.
+  const voice = async (token: string | undefined) => {
+    if (refreshing || !token) return;
+    try {
+      if (!(await window.attentionWindow?.open(token))?.ok) { setError(t("float.error")); return; }
+      await collapse();
+    } catch { setError(t("float.error")); }
+  };
   const chat = cleanAttentionText(text);
   const bots = kind === "bubble" ? data?.bots?.slice(0, 1) : data?.bots;
   return <main className={`attention-panel float-panel float-${kind} ${selected || menu ? "float-expanded" : ""}`}
@@ -82,6 +90,10 @@ export function FloatPanel({ kind }: { kind: "bubble" | "dock" }) {
           if (!result?.ok) setError(t("float.error"));
         } catch { setError(t("float.error")); }
       }}>{t("float.hideHour")}</button>
+    </div>}
+    {selected && <div className="float-voice">
+      <button type="button" disabled={refreshing || !selected.dictateToken} onClick={() => void voice(selected.dictateToken)}>{t("float.dictate", { name: botName(selected) })}</button>
+      <button type="button" disabled={refreshing || !selected.callToken} onClick={() => void voice(selected.callToken)}>{t("calls.call", { name: botName(selected) })}</button>
     </div>}
     {selected && (selectedCard
       ? <AttentionCard key={selectedCard.cardId} item={selectedCard} refreshing={refreshing || stalled} onAnswered={() => void refresh()}

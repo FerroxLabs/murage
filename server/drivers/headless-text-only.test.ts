@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { spawn } from "node:child_process";
 import { spawnCli } from "../procs.ts";
-import { CLAUDE_ALLOWED_HOME_NEW, claudeLoginNamespace, claudeTextOnlyTurn, headlessTextOnlyTurn, type ClaudeTextOnlyConfig, type HeadlessEngineConfig } from "./headless-text-only.ts";
+import { claudeLoginNamespace, claudeTextOnlyTurn, headlessTextOnlyTurn, type ClaudeTextOnlyConfig, type HeadlessEngineConfig } from "./headless-text-only.ts";
 import {
   FUIGO_OFF_SWITCHES, FUIGO_REFLECTION_COMPAT_OFF, GROK_OFF_SWITCHES, GROK_REFLECTION_COMPAT_OFF, emptyMissHistory, managedConfigIdentity, preflightRoute, preflightTargets, recordMiss,
   type AttemptTransport, type TextOnlyTurnInput, type TransportChild, type TransportIntent,
@@ -80,14 +80,20 @@ posix("headless text-only: stub binary (group 1)", () => {
       "--output-format", "streaming-messages-json", "--json-schema", JSON.stringify(SCHEMA), "--prompt-file", `${T}/prompt.txt`, "--debug-file", `${T}/debug.log`,
     ]);
     expect(envKeys(r.env)).toEqual(["FUIGO_API_BASE_URL", "FUIGO_HOME", "FUIGO_MODELS_BASE_URL", "HOME", "MURAGE_PROVIDER_API_KEY", "PATH", "USERPROFILE", ...Object.keys(FUIGO_OFF_SWITCHES), ...Object.keys(FUIGO_REFLECTION_COMPAT_OFF)].sort());
+    // Fuigo 1.0.50: telemetry and error reporting are off only for non-empty DISABLE_* values (the child's own env, literals)
+    expect([r.env.FUIGO_TELEMETRY_ENABLED, r.env.DISABLE_TELEMETRY, r.env.DISABLE_ERROR_REPORTING]).toEqual(["0", "1", "1"]);
     expect(r.env.FUIGO_ENVRC_TIMEOUT_SECS).toBe("0"); // a trusted folder's .envrc never runs in reflection
+    expect(r.env.FUIGO_TURN_SUMMARY).toBe("0"); // H96: no owner-billed recap call after the reflection turn
+    expect(r.env.FUIGO_TITLE_REFRESH).toBe("0"); // H96: nor Fuigo's own early-session title refresh
     expect(r.env.FUIGO_HOME).toBe(`${T}/home`);
     expect(r.env.HOME).toBe(r.env.FUIGO_HOME.replace(/\/home$/, ""));
     // a child's cwd is reported canonical (macOS /var is /private/var)
     // MARKS-S6-PACK.md (MurageMain R1): a text-only run keeps its throwaway work folder as cwd; the bot folder is only checked to exist (botFolderOrThrow)
     expect(r.cwd.replace(/^\/private(?=\/var\/)/, "")).toMatch(/\/run1-[^/]+\/work$/);
     expect(r.homeFiles).toContain("config.toml");
-    expect(r.fuigoConfig).toMatch(/\n\[plugins\]\nauto_discover = false\n\[skills\]\nauto_discover = false\n$/); // Claude plugins and skill discovery off
+    // Claude plugins and skill discovery off; H102: no session-title model call, the engine leaves the title to Murage
+    expect(r.fuigoConfig).toMatch(/\n\[plugins\]\nauto_discover = false\n\[skills\]\nauto_discover = false\n$/);
+    expect(r.fuigoConfig!.split('[session]\ntitle_policy = "host"\n')).toHaveLength(2); // the route's home carries it once (provider-routing.ts)
     expect(r.prompt).toBe("SYS\n\nUSER");
     expect(existsSync(T)).toBe(false); // temp root gone after confirmed exit
   });
@@ -96,6 +102,8 @@ posix("headless text-only: stub binary (group 1)", () => {
     const ok = await headlessTextOnlyTurn(input(), cfg("ok"));
     expect(ok.verdict.state).toBe("validated");
     expect(records()[0].env.FUIGO_API_KEY).toBe(fixtureCredentialFingerprint("flux-test-key"));
+    // H102: no route config here, so reflection writes the title pin itself (pip-transport.ts pinReflectionFuigoConfig), exactly once
+    expect(records()[0].fuigoConfig!.split('[session]\ntitle_policy = "host"\n')).toHaveLength(2);
     rmSync(out);
     const none = await headlessTextOnlyTurn(input(), cfg("ok", { fluxKey: undefined }));
     expect(none.verdict).toEqual({ state: "unsupported", reason: "login-route" });
@@ -440,12 +448,12 @@ posix("audit findings 6, 7 and 15: the per-run gate", () => {
     const grok = await headlessTextOnlyTurn(input(), cfg("startup-artifacts", { engine: "grok", parentGrokHome: grokParent() }));
     expect(grok.verdict.state).toBe("validated");
   });
-  it("Claude no longer admits arbitrary top-level files: an instruction file in its config dir is an isolation miss", async () => {
+  // 1.0.25 (MAIN-RULING 2026-12-02T06:44:54Z): the per-file home allowlist is deleted. A file the child writes into its own fresh
+  // temp config dir is reported, not a miss; the init, tool and MCP checks prove it could not act (reflect-home-files-1025.test.ts).
+  it("a file the Claude child writes into its own temp config dir is reported, not an isolation miss", async () => {
     const r = await claudeTextOnlyTurn(input(), claudeCfg("home-instruction"));
-    expect(r.verdict).toMatchObject({ state: "refused", reason: "isolation", missKey: "home:CLAUDE.md" });
-    expect(CLAUDE_ALLOWED_HOME_NEW.some((re) => re.test("CLAUDE.md"))).toBe(false);
-    expect(CLAUDE_ALLOWED_HOME_NEW.some((re) => re.test(".claude.json"))).toBe(true);
-    expect(CLAUDE_ALLOWED_HOME_NEW.some((re) => re.test("settings.json"))).toBe(false);
+    expect(r.verdict.state).toBe("validated");
+    expect(r.isolation.homeNewFiles).toContain("CLAUDE.md");
   });
   it("the real HOME (the temp root) is inventoried too, not only T/home and T/work", async () => {
     const r = await headlessTextOnlyTurn(input(), cfg("root-file"));

@@ -60,6 +60,8 @@ export const WHATS_NEW_BY_VERSION: Readonly<Record<string, WhatsNewEntry>> = {
   "1.0.17": { kind: "page", releaseNotesUrl: "https://github.com/FerroxLabs/murage-releases/releases/tag/v1.0.17" },
   "1.0.18": { kind: "page", releaseNotesUrl: "https://github.com/FerroxLabs/murage-releases/releases/tag/v1.0.18" },
   "1.0.19": { kind: "page", releaseNotesUrl: "https://github.com/FerroxLabs/murage-releases/releases/tag/v1.0.19" },
+  // 1.0.20 to 1.0.25 shipped without a page (the menu item showed 1.0.19's); 1.0.26's page covers all of them.
+  "1.0.26": { kind: "page", releaseNotesUrl: "https://github.com/FerroxLabs/murage-releases/releases/tag/v1.0.26" },
 };
 
 /** The page for `version`, or null when it has none. */

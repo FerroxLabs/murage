@@ -1,11 +1,11 @@
 {
   "generatedBy": "src/lib/settings-controls.test.ts (SETTINGS_CONTROLS_WRITE=1)",
   "counts": {
-    "app": 82,
-    "bot": 39,
-    "botIndexed": 39,
-    "dataSetting": 39,
-    "controlAnchors": 69,
+    "app": 84,
+    "bot": 41,
+    "botIndexed": 41,
+    "dataSetting": 41,
+    "controlAnchors": 71,
     "dynamicControlAnchors": 15
   },
   "dataSetting": [
@@ -20,6 +20,7 @@
     "bot.access.sites",
     "bot.email.email",
     "bot.history.history",
+    "bot.identity.archive",
     "bot.identity.avatar",
     "bot.identity.instructions",
     "bot.identity.name",
@@ -47,6 +48,7 @@
     "bot.usage.usage",
     "bot.voice.calls",
     "bot.voice.notifications",
+    "bot.voice.suggest-next-steps",
     "bot.voice.voice"
   ],
   "controlAnchors": [
@@ -79,6 +81,7 @@
     "memory-import-heading",
     "memory-learned-heading",
     "memory-limit-heading",
+    "memory-notes-heading",
     "memory-people-heading",
     "memory-procedures-heading",
     "memory-reindex-heading",
@@ -109,6 +112,7 @@
     "telegram-settings-title",
     "time-zone-heading",
     "tool-calls-heading",
+    "updates-early",
     "updates-heading",
     "usage-by-routine-heading",
     "usage-heading",
@@ -238,6 +242,10 @@
       "owner": "memory.limit"
     },
     {
+      "anchor": "memory-notes-heading",
+      "owner": "memory.notes"
+    },
+    {
       "anchor": "memory-people-heading",
       "owner": "memory.people"
     },
@@ -356,6 +364,10 @@
     {
       "anchor": "tool-calls-heading",
       "owner": "botDefaults.tool-calls"
+    },
+    {
+      "anchor": "updates-early",
+      "owner": null
     },
     {
       "anchor": "updates-heading",
@@ -1009,6 +1021,24 @@
       "modelControl": null
     },
     {
+      "card": "botDefaults.hidden-bots",
+      "control": "Unhide (one per hidden bot)",
+      "kind": "button",
+      "key": "PATCH /api/bots/:id {sidebarHidden:false}",
+      "default": null,
+      "source": "src/components/HiddenBotsSettings.tsx:23-33,40",
+      "modelControl": "unhide"
+    },
+    {
+      "card": "botDefaults.hidden-bots",
+      "control": "Delete (one per hidden bot, typed-name confirm)",
+      "kind": "button",
+      "key": "store deleteBot -> DELETE /api/bots/:id",
+      "default": null,
+      "source": "src/components/HiddenBotsSettings.tsx:42,49-58",
+      "modelControl": "delete"
+    },
+    {
       "card": "botDefaults.house-rules",
       "control": "Use house rules",
       "kind": "switch",
@@ -1178,6 +1208,69 @@
       "default": null,
       "source": "src/components/MemorySection.tsx:137",
       "modelControl": null
+    },
+    {
+      "card": "memory.notes",
+      "control": "Saved notes list",
+      "kind": "list",
+      "key": "read-only (POST /api/memory/action {action:notes-list}, newest first, paged by before)",
+      "default": null,
+      "source": "src/components/MemoryNotesCard.tsx:103-112",
+      "modelControl": "list"
+    },
+    {
+      "card": "memory.notes",
+      "control": "Forget (asks first: Forget it / Cancel)",
+      "kind": "button",
+      "key": "POST /api/memory/action {action:notes-forget, noteIds}",
+      "default": null,
+      "source": "src/components/MemoryNotesCard.tsx:106-111",
+      "modelControl": "forget"
+    },
+    {
+      "card": "memory.notes",
+      "control": "Keep (a save waiting for you)",
+      "kind": "button",
+      "key": "POST /api/memory/action {action:held-approve, heldIds}",
+      "default": null,
+      "source": "src/components/MemoryNotesCard.tsx:91",
+      "modelControl": "keep"
+    },
+    {
+      "card": "memory.notes",
+      "control": "Don't keep (asks first: Don't keep it / Cancel)",
+      "kind": "button",
+      "key": "POST /api/memory/action {action:held-decline, heldIds}",
+      "default": null,
+      "source": "src/components/MemoryNotesCard.tsx:92-96",
+      "modelControl": "decline"
+    },
+    {
+      "card": "memory.notes",
+      "control": "Bot (all bots / one bot)",
+      "kind": "select",
+      "key": "local state filter; notes-list botId (not stored)",
+      "default": "",
+      "source": "src/components/MemoryNotesCard.tsx:100",
+      "modelControl": "bot"
+    },
+    {
+      "card": "memory.notes",
+      "control": "Show older notes",
+      "kind": "button",
+      "key": "none (loads the next page)",
+      "default": null,
+      "source": "src/components/MemoryNotesCard.tsx:113",
+      "modelControl": "more"
+    },
+    {
+      "card": "memory.notes",
+      "control": "Try again (list did not load)",
+      "kind": "button",
+      "key": "none (reads the list again)",
+      "default": null,
+      "source": "src/components/MemoryNotesCard.tsx:82",
+      "modelControl": "retry"
     },
     {
       "card": "memory.browser",
@@ -1696,7 +1789,7 @@
       "card": "memory.health",
       "control": "Evolution / classification / policy history controls",
       "kind": "composite",
-      "key": "MemoryEvolutionControls (status.evolution, status.classificationEvolution)",
+      "key": "MemoryEvolutionControls (status.classificationEvolution)",
       "default": null,
       "source": "src/components/MemorySettings.tsx:~315-316",
       "modelControl": "policy"
@@ -4421,7 +4514,7 @@
     },
     {
       "id": "botDefaults.tool-calls",
-      "section": "botDefaults",
+      "section": "rules",
       "anchor": "tool-calls-heading",
       "advanced": true,
       "surface": "desktop",
@@ -4434,7 +4527,7 @@
     },
     {
       "id": "botDefaults.project-autonomy",
-      "section": "botDefaults",
+      "section": "rules",
       "anchor": "project-autonomy-heading",
       "advanced": true,
       "surface": "desktop",
@@ -4447,7 +4540,7 @@
     },
     {
       "id": "botDefaults.channel-turns",
-      "section": "botDefaults",
+      "section": "rules",
       "anchor": "room-turn-timeout",
       "advanced": true,
       "surface": "desktop",
@@ -4460,7 +4553,7 @@
     },
     {
       "id": "botDefaults.room-routing",
-      "section": "botDefaults",
+      "section": "rules",
       "anchor": "room-routing-label",
       "advanced": true,
       "surface": "desktop",
@@ -4473,7 +4566,7 @@
     },
     {
       "id": "botDefaults.starter-profiles",
-      "section": "botDefaults",
+      "section": "rules",
       "anchor": "starter-profiles-heading",
       "advanced": false,
       "surface": "desktop",
@@ -4485,8 +4578,21 @@
       }
     },
     {
+      "id": "botDefaults.hidden-bots",
+      "section": "rules",
+      "anchor": "hidden-bots-heading",
+      "advanced": false,
+      "surface": "desktop",
+      "label": "Hidden bots",
+      "home": {
+        "page": "botDefaults",
+        "card": "botDefaults.hidden-bots",
+        "mode": "Advanced"
+      }
+    },
+    {
       "id": "botDefaults.house-rules",
-      "section": "botDefaults",
+      "section": "rules",
       "anchor": "house-rules-heading",
       "advanced": false,
       "surface": "desktop",
@@ -4546,6 +4652,19 @@
       "home": {
         "page": "memory",
         "card": "memory.overview",
+        "mode": "Simple"
+      }
+    },
+    {
+      "id": "memory.notes",
+      "section": "memory",
+      "anchor": "memory-notes-heading",
+      "advanced": false,
+      "surface": "desktop",
+      "label": "Saved notes",
+      "home": {
+        "page": "memory",
+        "card": "memory.notes",
         "mode": "Simple"
       }
     },
@@ -4954,7 +5073,7 @@
     },
     {
       "id": "channels.telegram",
-      "section": "connections",
+      "section": "messaging",
       "anchor": "telegram-settings-title",
       "advanced": false,
       "surface": "desktop",
@@ -4967,7 +5086,7 @@
     },
     {
       "id": "channels.slack",
-      "section": "connections",
+      "section": "messaging",
       "anchor": "slack-settings-title",
       "advanced": false,
       "surface": "desktop",
@@ -4980,7 +5099,7 @@
     },
     {
       "id": "channels.discord",
-      "section": "connections",
+      "section": "messaging",
       "anchor": "discord-settings-title",
       "advanced": false,
       "surface": "desktop",
@@ -4993,7 +5112,7 @@
     },
     {
       "id": "channels.whatsapp",
-      "section": "connections",
+      "section": "messaging",
       "anchor": "whatsapp-settings-title",
       "advanced": false,
       "surface": "desktop",
@@ -5006,7 +5125,7 @@
     },
     {
       "id": "channels.slack-setup",
-      "section": "connections",
+      "section": "messaging",
       "anchor": "slack-app-setup-heading",
       "advanced": true,
       "surface": "desktop",
@@ -5019,7 +5138,7 @@
     },
     {
       "id": "channels.discord-setup",
-      "section": "connections",
+      "section": "messaging",
       "anchor": "discord-app-setup-heading",
       "advanced": true,
       "surface": "desktop",
@@ -5032,7 +5151,7 @@
     },
     {
       "id": "channels.allow-lists",
-      "section": "connections",
+      "section": "messaging",
       "anchor": "whatsapp-allow-heading",
       "advanced": true,
       "surface": "desktop",
@@ -5045,7 +5164,7 @@
     },
     {
       "id": "channels.whatsapp-groups",
-      "section": "connections",
+      "section": "messaging",
       "anchor": "whatsapp-groups-heading",
       "advanced": true,
       "surface": "desktop",
@@ -5427,6 +5546,22 @@
         "page": "bot",
         "section": "identity",
         "row": "bot.identity.personality",
+        "mode": "Simple"
+      }
+    },
+    {
+      "id": "bot.identity.archive",
+      "indexed": true,
+      "anchor": "bot-setting-archive",
+      "surface": "any",
+      "label": "Archive or delete",
+      "kind": "button",
+      "key": "none (owner action: archive, or delete behind its own confirmation)",
+      "default": null,
+      "home": {
+        "page": "bot",
+        "section": "identity",
+        "row": "bot.identity.archive",
         "mode": "Simple"
       }
     },
@@ -5891,6 +6026,22 @@
         "page": "bot",
         "section": "voice",
         "row": "bot.voice.notifications",
+        "mode": "Simple"
+      }
+    },
+    {
+      "id": "bot.voice.suggest-next-steps",
+      "indexed": true,
+      "anchor": "bot-setting-suggest-next-steps",
+      "surface": "any",
+      "label": "Suggest next steps",
+      "kind": "switch",
+      "key": "suggestNextSteps",
+      "default": null,
+      "home": {
+        "page": "bot",
+        "section": "voice",
+        "row": "bot.voice.suggest-next-steps",
         "mode": "Simple"
       }
     },

@@ -46,6 +46,7 @@ import { writeRequestStatus } from "./room-request-status.ts";
 import type { MurageStatus } from "./murage-status.ts";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { withSecureDelete } from "./secure-delete.ts";
 
 export type RoomRequestVerb = "owner_send" | "room_turn" | "ask" | "assign" | "message" | "review" | "wake" | "routine";
 export type RoomRequestFromKind = "owner" | "bot" | "murage" | "routine";
@@ -304,10 +305,13 @@ export function ownerSendsOwingWords(db: DatabaseSync, _now: number = Date.now()
 export function scrubOwnerSendsOfThread(db: DatabaseSync, threadId: string, now: number = Date.now()): number {
   if (!db.prepare("SELECT 1 AS x FROM sqlite_master WHERE type='table' AND name='room_requests'").get()) return 0;
   const where = "verb='owner_send' AND (target_thread_id=?1 OR (target_thread_id IS NULL AND root_thread_id=?1))";
-  db.prepare(`UPDATE room_requests SET state='cancelled', finished_at=?2, waiting_since=NULL, outcome_note=?3 WHERE state='queued' AND ${where}`)
-    .run(threadId, now, OWNER_CANCEL_NOTE);
-  const info = db.prepare(`UPDATE room_requests SET payload_text=NULL WHERE payload_text IS NOT NULL AND ${where}`).run(threadId);
-  return Number(info.changes);
+  // the payload is the owner's typed words: rewritten with secure_delete ON, so no page keeps them (secure-delete.ts)
+  return withSecureDelete(db, () => {
+    db.prepare(`UPDATE room_requests SET state='cancelled', finished_at=?2, waiting_since=NULL, outcome_note=?3 WHERE state='queued' AND ${where}`)
+      .run(threadId, now, OWNER_CANCEL_NOTE);
+    const info = db.prepare(`UPDATE room_requests SET payload_text=NULL WHERE payload_text IS NOT NULL AND ${where}`).run(threadId);
+    return Number(info.changes);
+  });
 }
 
 /** Startup: owner sends whose conversation the owner deleted (a recorded deletion) but whose words survived are scrubbed the same way. */
@@ -492,7 +496,7 @@ export function insertRoomRequest(db: DatabaseSync, input: NewRoomRequest): { re
 
 export function listRoomRequests(
   db: DatabaseSync,
-  filter: { groupId?: string; open?: boolean; before?: number; limit?: number; rootId?: string } = {},
+  filter: { groupId?: string; open?: boolean; before?: number; after?: { createdAt: number; id: string }; limit?: number; rootId?: string } = {},
 ): RoomRequest[] {
   const where: string[] = [];
   const args: Array<string | number> = [];
@@ -500,6 +504,8 @@ export function listRoomRequests(
   if (filter.rootId) { where.push("root_id=?"); args.push(filter.rootId); }
   if (filter.open) where.push(`state IN ${OPEN_SQL}`);
   if (filter.before !== undefined) { where.push("created_at < ?"); args.push(filter.before); }
+  // the next page after a row, in the list's own order (created_at, id)
+  if (filter.after) { where.push("(created_at > ? OR (created_at = ? AND id > ?))"); args.push(filter.after.createdAt, filter.after.createdAt, filter.after.id); }
   const limit = Math.max(1, Math.min(filter.limit ?? 1000, 1000));
   const sql = `SELECT * FROM room_requests${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY created_at, id LIMIT ${limit}`;
   return (db.prepare(sql).all(...args) as Record<string, unknown>[]).map(fromRow);
@@ -1442,7 +1448,8 @@ export function retireSettledRoomRequestHolds(db: DatabaseSync): number {
  * cleared in the same transaction.
  */
 export function pruneTerminalRoomRequests(db: DatabaseSync, now: number): number {
-  return withTx(db, () => {
+  // a closed row can still carry the owner's typed words (payload_text): freed pages are zeroed (secure-delete.ts)
+  return withSecureDelete(db, () => withTx(db, () => {
     retireSettledRoomRequestHolds(db);
     const cutoff = now - ROOM_REQUEST_RETENTION_MS;
     const cards = Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='project_work_items'").get());
@@ -1474,7 +1481,7 @@ export function pruneTerminalRoomRequests(db: DatabaseSync, now: number): number
     // rows that belonged to those requests go with them, also on a connection where the cascade does not run
     sweepAddedOrphans(db);
     return Number(result.changes);
-  });
+  }));
 }
 
 /** A dispatched request whose turn could not start after all (the arbiter
@@ -1483,6 +1490,22 @@ export function pruneTerminalRoomRequests(db: DatabaseSync, now: number): number
 export function requeueRoomRequest(db: DatabaseSync, id: string, refusal: string | null): boolean {
   const result = db.prepare("UPDATE room_requests SET state='queued', dispatched_at=NULL, refusal=? WHERE id=? AND state='running'").run(refusal, id);
   return Number(result.changes) === 1;
+}
+
+/** 1.0.25 q1025-releasebusy (MAIN-RULING :14656, the backstop): a request the room dispatcher or the shared drain dispatched (room_turn, wake,
+ * routine, shared work; never an owner send or a card run) that is still `running` while nothing runs it (a project routine's request is
+ * included: its start only queues its card run, so running with nothing live is stranded, MAIN-RULING n4:17787 (1)) (`live` false: no admission claim, no
+ * turn, no hand-off, no move owed) goes back to `queued`, as requeueRoomRequest does after a start that could not happen. A start and its
+ * failure settlement that both met another writer's lock left such a row behind (shared-work.ts drainSharedWork, room-dispatcher.ts once()).
+ * Read per bot (room_requests_to_bot). Idempotent: the guarded move writes nothing for a row that moved on. Returns the rows it moved. */
+export function requeueStrandedRequests(db: DatabaseSync, botIds: Iterable<string>, live: (request: RoomRequest) => boolean): RoomRequest[] {
+  const running = db.prepare("SELECT * FROM room_requests WHERE to_bot_id=? AND state='running' AND (work_item_id IS NULL OR verb='routine') AND (verb IN ('room_turn','wake','routine') OR shared_work=1) AND verb<>'owner_send'");
+  const moved: RoomRequest[] = [];
+  for (const botId of botIds) for (const row of running.all(botId) as Record<string, unknown>[]) {
+    const request = fromRow(row);
+    if (!live(request) && requeueRoomRequest(db, request.id, null)) moved.push(request);
+  }
+  return moved;
 }
 
 /** A room start the spend gate refused (before the engine got the prompt): back to `queued` with the refusal `spend_limit`. When admission's own view

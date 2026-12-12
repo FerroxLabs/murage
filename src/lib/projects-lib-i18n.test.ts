@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Ferrox Labs
-import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
 import { setLocale } from "./i18n";
 import { en } from "@/locales";
@@ -104,9 +103,6 @@ describe("the flag, not the text", () => {
     expect(cardFace(card(), [], [], [], [], 10).pastDue).toBe(false);
     await setLocale("de");
     expect(cardFace(card({ dueAt: 5 }), [], [], [], [], 10).pastDue).toBe(true);
-    const sheet = readFileSync(new URL("../components/ProjectCardSheet.tsx", import.meta.url), "utf8");
-    expect(sheet).not.toContain('"past due"');
-    expect(sheet).toContain("face.pastDue");
   });
 });
 

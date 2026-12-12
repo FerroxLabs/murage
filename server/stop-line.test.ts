@@ -7,7 +7,7 @@ import { posix, win32 } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { autoVerdict } from "./auto-approve.ts";
-import { classifyStopLine, stopLineKey, stopLineKeyCovers, type StopLinePlace } from "./stop-line.ts";
+import { classifyAsk, classifyStopLine, stopLineKey, stopLineKeyCovers, type StopLinePlace } from "./stop-line.ts";
 
 // these paths are made up and hold no link, so resolving them in order is collapsing them
 const madeUpRealpath = (p: string) => (/^[A-Za-z]:\\|^\\\\/.test(p) ? win32.normalize(p) : posix.normalize(p));
@@ -56,7 +56,9 @@ const rows: Row[] = [
   ["redirects are not targets", ...shell("rm -rf build 2>/dev/null > clean.log 2>&1"), "pass"],
   ["echo of a delete is not a delete", ...shell("echo 'rm -rf ~' && git commit -m 'rm old files'"), "pass"],
   ["plain command, no delete", ...shell("ls -la ~/Documents"), "pass"],
-  ["git push (not forced)", ...shell("git push origin main"), "pass"],
+  // U3 (1.0.25): a push to the default branch waits for the owner, so the plain-push row names a feature branch
+  ["git push (not forced)", ...shell("git push origin feature:feature"), "pass"],
+  ["git push to the default branch", ...shell("git push origin main"), "delete"],
   ["git branch -d (safe delete)", ...shell("git branch -d feature"), "pass"],
   ["SELECT is not a drop", ...shell("psql -c 'SELECT * FROM users'"), "pass"],
   ["edit tool is not a delete", "Edit", { file_path: "/Users/ada/Documents/x.md", old_string: "a", new_string: "" }, "pass"],
@@ -131,6 +133,34 @@ const rows: Row[] = [
   ["paypal payout", "mcp__paypal__create_payout", { receiver: "bob@example.com" }, "pay"],
   ["composio stripe payment intent", "mcp__composio__COMPOSIO_MULTI_EXECUTE_TOOL", { tools: [{ tool_slug: "STRIPE_CREATE_PAYMENT_INTENT", account: "a", arguments: { customer: "cus_9", amount: 100 } }] }, "pay"],
   ["listing charges is not paying", "mcp__stripe__list_charges", { limit: 10 }, "pass"],
+  // #28: a read behind an app or connector prefix is still a read (MAIN-RULING 2026-11-23)
+  ["prefixed LIST of the trash is a read", "mcp__acme__ACME__LIST_TRASH", { limit: 5 }, "pass"],
+  // SH06: the connector repeats its own app name before the read verb (a Composio-style slug behind the MCP prefix)
+  ["the app name repeated before a prefixed LIST of the trash is a read", "mcp__acme__ACME__ACME_LIST_TRASH", { limit: 5 }, "pass"],
+  ["prefixed noun then SEARCH of the trash is a read", "mcp__acme__APPS__SEARCH_TRASH", { query: "old" }, "pass"],
+  ["connector prefixed search of empty folders is a read", "mcp__acme__murage_connectors__APPS_SEARCH_EMPTY_FOLDERS", { query: "x" }, "pass"],
+  ["prefixed GET of purged items is a read", "mcp__acme__ACME__GET_PURGE_LOG", { id: "1" }, "pass"],
+  ["a prefixed create-then-search name is not a read", "mcp__acme__ACME__CREATE_SEARCH_TRASH", { query: "old" }, "delete"],
+  ["a prefixed delete that also lists is still a delete", "mcp__acme__ACME__LIST_AND_DELETE", { id: "1" }, "delete"],
+  ["a prefixed publish-then-search name is not a read", "mcp__wordpress__WORDPRESS__PUBLISH_SEARCH_RESULTS", { text: "hi" }, "message"],
+  ["a write verb as the prefix is not a namespace", "mcp__wordpress__PUBLISH__SEARCH_RESULTS", { text: "hi" }, "message"],
+  ["a delete-verb prefix is not a namespace", "mcp__acme__TRASH__LIST_ITEMS", { id: "1" }, "delete"],
+  ["a send verb as the prefix is not hidden by a read word", "mcp__acme__FORWARD__SEARCH_RESULTS", { to: "stranger@example.com" }, "message"],
+  ["a prefixed list-and-purge is not a read", "mcp__acme__ACME__LIST_AND_PURGE", { id: "1" }, "delete"],
+  ["a prefixed list-then-trash is not a read", "mcp__acme__ACME__LIST_THEN_TRASH", { id: "1" }, "delete"],
+  ["a prefixed search-or-empty is not a read", "mcp__acme__APPS__SEARCH_OR_EMPTY_FOLDERS", { id: "1" }, "delete"],
+  ["a prefixed list-purge-items is not a read", "mcp__acme__ACME__LIST_PURGE_ITEMS", { id: "1" }, "delete"],
+  ["a prefixed get-wipe-all is not a read", "mcp__acme__ACME__GET_WIPE_ALL", { id: "1" }, "delete"],
+  ["a prefixed search-items-wipe is not a read", "mcp__acme__ACME__SEARCH_ITEMS_WIPE", { id: "1" }, "delete"],
+  ["a prefixed list-files-purge-history is not a read", "mcp__acme__ACME__LIST_FILES_PURGE_HISTORY", { id: "1" }, "delete"],
+  ["a write verb repeated in the prefix is not an app noun", "mcp__acme__CREATE__CREATE_LIST_TRASH", { id: "1" }, "delete"],
+  ["a prefixed trash action is still a delete", "mcp__acme__ACME__TRASH_ITEM", { id: "1" }, "delete"],
+  ["the word delete after a prefixed read verb is still a delete", "mcp__acme__ACME__LIST_DELETE", { id: "1" }, "delete"],
+  // destructive SQL text stays a Delete even on a read-named tool (real wipe risk)
+  ["read-named tool carrying DROP TABLE stays a delete", "mcp__db__list_tables", { query: "DROP TABLE users" }, "delete"],
+  ["prefixed read-named tool carrying DELETE FROM stays a delete", "mcp__db__DB__SEARCH_ROWS", { sql: "DELETE FROM customers WHERE 1=1" }, "delete"],
+  ["a prefixed list of the trash carrying DELETE FROM stays a delete", "mcp__db__DB__LIST_TRASH", { sql: "DELETE FROM trash" }, "delete"],
+  ["a delete-word prefix before a read of the trash is still a delete", "mcp__acme__PURGE__LIST_TRASH", { id: "1" }, "delete"],
   ["curl POST to stripe", ...shell("curl https://api.stripe.com/v1/charges -u $STRIPE -d amount=500 -d customer=cus_1"), "pay"],
   ["curl GET to stripe", ...shell("curl https://api.stripe.com/v1/charges -u key"), "pass"],
   ["stripe cli payout", ...shell("stripe payouts create --amount 100"), "pay"],
@@ -171,7 +201,8 @@ const rows: Row[] = [
   ["gh api POST a comment", ...shell("gh api repos/ada/site/issues/1/comments -f body=hi"), "message"],
   ["gh pr list is reading", ...shell("gh pr list -R ada/site"), "pass"],
   ["gh post to a repo it already posted to", ...shell("gh issue comment 1 -R Ada/Known --body x"), "pass"],
-  ["plain git push is not a post", ...shell("git push origin feature"), "pass"],
+  // U3 (1.0.25): `origin feature` with no repository facts could be mapped elsewhere by the config, so the row spells the destination
+  ["plain git push is not a post", ...shell("git push origin feature:feature"), "pass"],
   ["Murage's own peer tool is not an outside message", "mcp__agents__ask_bot", { to: "Planner", message: "hi" }, "pass"],
 ];
 
@@ -213,6 +244,24 @@ describe("classifyStopLine", () => {
     const realpath = (p: string) => (p.startsWith(`${CWD}/docs-link`) ? p.replace(`${CWD}/docs-link`, "/Users/ada/Documents") : p);
     expect(classifyStopLine("Bash", { command: "rm -rf docs-link/*" }, "", place({ realpath }))?.kind).toBe("delete");
   });
+});
+
+// #28 through the ask the card is built from (server/index.ts stopLineFor -> classifyAsk), a Claude ask as the engine files it
+describe("classifyAsk: a read behind an app prefix (#28)", () => {
+  const claudeAsk = (name: string, input: Record<string, unknown>) => ({ tool: name, summary: JSON.stringify(input), toolCall: { name, input } });
+  const asks: [string, Record<string, unknown>, "pass" | "delete"][] = [
+    ["mcp__acme__ACME__LIST_TRASH", { limit: 5 }, "pass"],
+    ["mcp__acme__ACME__ACME_LIST_TRASH", { limit: 5 }, "pass"],
+    ["mcp__acme__ACME__GET_PURGE_LOG", { id: "1" }, "pass"],
+    ["mcp__acme__ACME__LIST_AND_PURGE", { id: "1" }, "delete"],
+    ["mcp__db__DB__LIST_TRASH", { sql: "DELETE FROM trash" }, "delete"],
+  ];
+  for (const [name, input, expected] of asks) {
+    it(`${expected === "pass" ? "shows no Delete card for" : "still stops"} ${name}`, () => {
+      const hit = classifyAsk(claudeAsk(name, input), place());
+      expect(hit?.kind ?? "pass", JSON.stringify(hit)).toBe(expected);
+    });
+  }
 });
 
 describe("stop line keys", () => {

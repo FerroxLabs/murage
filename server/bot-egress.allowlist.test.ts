@@ -65,15 +65,23 @@ describe("a dispatch failure reaches a transcript a bot reads only as a code", (
   it("the full explanation of a refusal before the turn began is kept in the worker's own conversation", () => {
     // the hand-off's start moved to the dispatch (pm-sends): a startTurn that throws was refused before the turn began
     const dispatch = files.find(file => file.name === "handoff-dispatch.ts")!.text;
-    expect(dispatch).toMatch(/await h\.startTurn\(target\.id, text, \{[\s\S]{0,600}?\} catch \(error\) \{[\s\S]{0,400}?recordRefusedStart\(bus\.store, destination, error instanceof Error \? error\.message : String\(error\)\);/);
+    // C08 (q1026-delegfail): the catch hands the refusal to failure(), whose afterStartFailure is the one write for every start that never reached
+    // the engine (booted witness: c08-could-not-start-details-api.test.ts C08-delegate)
+    expect(dispatch).toMatch(/await h\.startTurn\(target\.id, text, \{[\s\S]{0,600}?\} catch \(error\) \{[\s\S]{0,400}?const result = failure\(error\);/);
+    expect(dispatch).toMatch(/function afterStartFailure\([\s\S]{0,4000}?recordRefusedStart\(env\.bus\.store, ctx\.destination, message, id\)/);
   });
   it("a synchronous ask refused before the asked bot's turn began keeps the same explanation for the owner (R8-03)", () => {
     const ask = index.slice(index.indexOf("function askBotAndWait("), index.indexOf("async function engineHealthPrimaryProbe("));
-    expect(ask).toMatch(/\.catch\(\(err\) => \{[\s\S]{0,500}?recordRefusedStart\(store, threadId, reason\);[\s\S]{0,120}?finish\(askOutcome\("error"/);
+    // C08 (q1026-delegfail): every failed start (the catch, a dispatch error, a ticket that could not be written) goes through couldNotStart, which
+    // writes the asked bot's chat and hands the same details back (booted witness: c08-could-not-start-details-api.test.ts C08-ask)
+    expect(ask).toMatch(/const couldNotStart = [\s\S]{0,200}?recordRefusedStart\(store, threadId, reason, diagnosticId\);[\s\S]{0,300}?finish\(askOutcome\("error"/);
+    expect(ask).toMatch(/\.catch\(\(err\) => \{[\s\S]{0,300}?couldNotStart\(startFailureCodeFrom\(err\)/);
   });
   it("a shared run's dispatch failure is kept as a status and the engine's words only as the owner's diagnostic (R8-02)", () => {
     expect(index).not.toMatch(/onDispatchError: note => finish\(undefined, note\)/);
-    expect(index).toMatch(/onDispatchError: \(reason, error\) => finish\(undefined, \{ ending: status\("delegated_turn_could_not_start", \{ why: startFailureCodeFrom\(error \?\? reason\) \}\), diagnostic: reason \}\)/);
+    // C08: the shared drain's dispatch error goes through couldNotStart (it also writes the worker's chat), which keeps the same status and diagnostic
+    expect(index).toMatch(/onDispatchError: \(reason, error\) => couldNotStart\(reason, error \?\? reason\)/);
+    expect(index).toMatch(/function couldNotStart\(reason: string, cause: unknown\): void \{[\s\S]{0,300}?finish\(undefined, \{ ending: status\("delegated_turn_could_not_start", \{ why: startFailureCodeFrom\(cause\) \}\), diagnostic: words \}\)/);
   });
 });
 

@@ -487,12 +487,20 @@ describe("pinning", () => {
     ["a different publicOrigin", () => { identityClaims = claimsFor({ publicOrigin: "https://evil.example" }); }],
     ["a changed homeKey at the same generation", () => { identityClaims = claimsFor({ homeKey: "home-key-B" }); }],
     ["an identity signed by another key", () => { identitySigner = otherKey.privateKey; }],
-    ["an expired identity", () => { identityClaims = claimsFor({ issuedAt: Date.now() - 7_200_000, expiresAt: Date.now() - 3_600_000 }); }],
     ["a different environmentId, even with a higher generation", () => { identityClaims = claimsFor({ generation: 2 }); sessions.environmentId = "another-environment"; }],
   ])("refuses %s and sends no protected request", async (_name, mutate) => {
     const ctx = await pairedThen(mutate), before = protectedCalls(ctx).length;
     const error = await rejects(ctx.fresh().fetch(HOME, "/api/bots"), "pin-mismatch");
     expect(error.message).toBe(COPY.pinMismatch);
+    expect(protectedCalls(ctx).length).toBe(before);
+  });
+
+  // SWEEP-1210 SP05 (ledger SP05, SEAN-RULED FIX-ALL-99): a genuine CP-signed key an hour out of date on this clock is still
+  // refused with no protected request, but it is told as the clock (the usual cause), not as a different home.
+  it("refuses an expired identity, names the clock, and sends no protected request", async () => {
+    const ctx = await pairedThen(() => { identityClaims = claimsFor({ issuedAt: Date.now() - 7_200_000, expiresAt: Date.now() - 3_600_000 }); }), before = protectedCalls(ctx).length;
+    const error = await rejects(ctx.fresh().fetch(HOME, "/api/bots"), "clock-off");
+    expect(error.message).toBe(COPY.clockOff);
     expect(protectedCalls(ctx).length).toBe(before);
   });
 
@@ -683,7 +691,6 @@ describe("door v2: the pending key's states", () => {
       ["hold_required", "hold-required", COPY.holdRequired],
       ["too_many_devices", "too-many-devices", COPY.tooManyDevices],
       ["refused", "refused", COPY.connectRefused],
-      ["something_new", "refused", COPY.connectRefused],
     ];
     for (const [reason, code, message] of cases) {
       answerOverride = { path: "/api/cloud/enter", status: 403, body: { error: "Door refused", reason } };
@@ -694,6 +701,10 @@ describe("door v2: the pending key's states", () => {
       expect(pending.attempted).toBeUndefined(); // the home answered and enrolled nothing: back to made
       expect(pending.lastResult).toMatchObject({ code, message });
     }
+    // door2s (DESIGN3 4.3, changed by intent): a reason this app does not know is not a recognised refusal, so the key stays bound.
+    answerOverride = { path: "/api/cloud/enter", status: 403, body: { error: "Door refused", reason: "something_new" } };
+    expect((await rejects(ctx.client.acceptDoorLink(doorLink(doorTicket(bind))), "lost")).message).toBe(COPY.lostAnswer);
+    expect((await ctx.store.loadPending()).attempted).toBeDefined();
     // The real home's refusal for an expired ticket comes back the same way.
     answerOverride = null;
     await rejects(ctx.client.acceptDoorLink(doorLink(doorTicket(bind, { issuedAt: Date.now() - 120_000, stepUpAt: Date.now() - 120_000, expiresAt: Date.now() - 61_000 }))), "expired");
@@ -817,5 +828,151 @@ describe("NOTIFY-EVERYWHERE-1019 S4a: beforeSend and the session generation", ()
     const g1 = ctx.client.sessionGeneration(HOME);
     ctx.client.forgetTokens();
     expect(ctx.client.sessionGeneration(HOME)).toBeGreaterThan(g1);
+  });
+});
+
+describe("BUYCONNECT: Get Murage Cloud and Connect my Cloud start a Connect that waits for the purchase", () => {
+  it("step 1: the same sealed key opens plans (buy) or My Cloud (cloud) with from=app; a plain Connect is unchanged", async () => {
+    const ctx = await setup();
+    await ctx.client.startConnect({ via: "buy" });
+    const bind = bindOfKey((await ctx.store.loadPending()).sessionPublicKey);
+    expect(opened.at(-1)).toBe(`${SITE}/home/cloud/plans?k=${bind}&from=app`);
+    await ctx.client.startConnect({ via: "cloud" });
+    expect(opened.at(-1)).toBe(`${SITE}/home/cloud?k=${bind}&from=app`); // the unenrolled key is reused: the bind the checkout holds stays valid
+    await ctx.client.startConnect();
+    // BCAPP2 item 3: My Cloud's Connect the Murage app (a plain start) carries from=app too, so the site continues on its own.
+    expect(opened.at(-1)).toBe(`${SITE}/home/cloud/connect-app?k=${bind}&from=app`);
+    await rejects(ctx.client.startConnect({ via: "elsewhere" }), "pairing-refused");
+  });
+
+  it("BCAPP2 item 4: a Buy and a murage://connect-cloud started together seal ONE key, and both browsers carry its k", async () => {
+    const ctx = await setup();
+    await Promise.all([ctx.client.startConnect({ via: "buy" }), ctx.client.startConnect()]);
+    const bind = bindOfKey((await ctx.store.loadPending()).sessionPublicKey);
+    expect(opened.slice(-2).map((url) => new URL(url).searchParams.get("k"))).toEqual([bind, bind]);
+  });
+
+  it("cold-start Buy and Connect my Cloud share one pending key when the first read is slow", async () => {
+    const ctx = await setup();
+    const reads = [];
+    let released = false;
+    const saved = [];
+    const store = {
+      ...ctx.store,
+      loadPending: () => released ? Promise.resolve(null) : new Promise((resolve) => reads.push(resolve)),
+      savePending: async (next) => { saved.push(next); return ctx.store.savePending(next); },
+    };
+    let made = 0;
+    const generateKeys = () => { made += 1; return generateDeviceKeys(); };
+    const client = createCloudHomeClient({ store, fetch: ctx.net.fetchImpl, appVersion: "1.9.0", confirmStepUp: async () => true, cp: cpConfig, cpEnvironment: "staging",
+      generateKeys, openExternal: async (url) => { opened.push(url); } });
+    const before = opened.length;
+    const both = Promise.all([client.startConnect({ via: "buy" }), client.startConnect({ via: "cloud" })]);
+    await vi.waitFor(() => expect(reads.length).toBeGreaterThanOrEqual(2));
+    reads[0](null); // Buy's read lands first, and Buy saves its key
+    await vi.waitFor(() => expect(saved.length).toBe(1));
+    released = true;
+    for (const resolve of reads.slice(1)) resolve(null); // Connect's slower read lands after the save
+    await both;
+    expect(saved.length).toBeGreaterThanOrEqual(1);
+    expect(new Set(saved.map((entry) => entry.sessionPublicKey)).size).toBe(1);
+    expect(made).toBe(1);
+    const ks = opened.slice(before).map((url) => new URL(url).searchParams.get("k"));
+    expect(ks.length).toBe(2);
+    expect(new Set(ks).size).toBe(1);
+  });
+
+  it("BCAPP2 item 5: a second purchase start reuses the key and keeps the FIRST purchase start, so the cap stays two hours from it", async () => {
+    let clock = Date.now();
+    const ctx = await setup({ now: () => clock });
+    await ctx.client.startConnect({ via: "buy" });
+    const started = clock, key = (await ctx.store.loadPending()).sessionPublicKey;
+    clock += 119 * 60_000;
+    await ctx.client.startConnect({ via: "cloud" });
+    expect((await ctx.store.loadPending()).sessionPublicKey).toBe(key);
+    expect(await ctx.client.connectStatus()).toMatchObject({ pending: true, startedAt: started, windowMs: 2 * 60 * 60_000 });
+    clock = started + 2 * 60 * 60_000 + 1000;
+    expect(await ctx.client.connectStatus()).toMatchObject({ pending: false, lastResult: { code: "setup-took-too-long" } });
+  });
+
+  it("G4: a Connect started from a purchase waits up to two hours, survives a restart, and connects on the door link", async () => {
+    const start = Date.now() - 100 * 60_000; // started 100 minutes ago (setup can take 45)
+    let clock = start;
+    const ctx = await setup({ now: () => clock });
+    await ctx.client.startConnect({ via: "buy" });
+    expect(await ctx.client.connectStatus()).toMatchObject({ pending: true, via: "buy", windowMs: 2 * 60 * 60_000 });
+    clock = start + 45 * 60_000;
+    expect((await ctx.client.connectStatus()).pending).toBe(true);
+    clock = Date.now();
+    // The app restarted: a fresh client over the same sealed store still holds the purchase Connect.
+    const again = createCloudHomeClient({ store: ctx.store, fetch: ctx.net.fetchImpl, appVersion: "1.9.0", confirmStepUp: async () => true, cp: cpConfig, cpEnvironment: "staging", now: () => clock, openExternal: async (url) => { opened.push(url); } });
+    expect(await again.connectStatus()).toMatchObject({ pending: true, via: "buy", windowMs: 2 * 60 * 60_000 });
+    const done = await again.acceptDoorLink(doorLink(doorTicket(openedBind())));
+    expect(done.deviceId).toBe(desktops()[0]);
+  });
+
+  it("G4: the purchase Connect ends after two hours with its own words; a plain Connect still ends after ten minutes", async () => {
+    let clock = Date.now();
+    const ctx = await setup({ now: () => clock });
+    await ctx.client.startConnect({ via: "cloud" });
+    clock += 2 * 60 * 60_000 - 1000;
+    expect((await ctx.client.connectStatus()).pending).toBe(true);
+    clock += 2000;
+    expect(await ctx.client.connectStatus()).toMatchObject({ pending: false, lastResult: { code: "setup-took-too-long", message: COPY.setupTookTooLong } });
+    expect(await ctx.store.loadPending()).toBeNull();
+    await ctx.client.startConnect();
+    expect(await ctx.client.connectStatus()).toMatchObject({ pending: true, windowMs: 10 * 60_000 });
+    expect((await ctx.client.connectStatus()).via).toBeUndefined();
+    clock += 10 * 60_000 + 1000;
+    expect(await ctx.client.connectStatus()).toMatchObject({ pending: false, lastResult: { code: "took-too-long" } });
+    for (const message of [COPY.setupTookTooLong]) expect(message).not.toMatch(/[\u2013\u2014]|\b(?:safe|unsafe|safety|free|forge)\b|will fail/i);
+  });
+
+  it("G4: My Cloud's Connect the Murage app (murage://connect-cloud, a plain start) during a purchase keeps its two hours and its key", async () => {
+    let clock = Date.now();
+    const ctx = await setup({ now: () => clock });
+    await ctx.client.startConnect({ via: "buy" });
+    const started = clock, key = (await ctx.store.loadPending()).sessionPublicKey;
+    clock += 30 * 60_000;
+    await ctx.client.startConnect(); // what main runs for murage://connect-cloud
+    expect(await ctx.client.connectStatus()).toMatchObject({ pending: true, via: "buy", startedAt: started, windowMs: 2 * 60 * 60_000 });
+    expect((await ctx.store.loadPending()).sessionPublicKey).toBe(key);
+    clock = started + 2 * 60 * 60_000 + 1000; // the cap counts from the purchase start, not from the later press
+    expect((await ctx.client.connectStatus()).pending).toBe(false);
+  });
+
+  it("G12: connect status names the site, so Manage plan opens its billing page", async () => {
+    const ctx = await setup();
+    expect((await ctx.client.connectStatus()).site).toBe(SITE);
+  });
+});
+
+describe("SWEEP-1210 SP05: a PC clock that is off", () => {
+  // Pairing reads and verifies the home's signed identity on this computer's clock (readIdentity -> verifyHomeKey).
+  const pairAt = async (skewMs, claims = claimsFor()) => {
+    identityClaims = claims;
+    const ctx = await setup({ now: () => Date.now() + skewMs });
+    return pairHome(ctx);
+  };
+  it("a clock 3 minutes behind still pairs", async () => {
+    await expect(pairAt(-3 * 60_000)).resolves.toMatchObject({ homeId: HOME, generation: 1 });
+  });
+  it("a clock 3 minutes ahead accepts a key that expires within those minutes", async () => {
+    const t = Date.now();
+    await expect(pairAt(3 * 60_000, claimsFor({ issuedAt: t - 1000, expiresAt: t + 60_000 }))).resolves.toMatchObject({ homeId: HOME, generation: 1 });
+  });
+  it("a clock hours off names the clock, not pairing", async () => {
+    for (const skew of [-2 * 60 * 60_000, 2 * 60 * 60_000]) {
+      const error = await rejects(pairAt(skew), "clock-off");
+      expect(error.message).toBe(COPY.clockOff);
+      expect(error.message).not.toMatch(/pair/i);
+      expect(error.message).toMatch(/clock/i);
+      if (server?.listening) { const closed = once(server, "close"); server.close(); server.closeAllConnections(); await closed; }
+      if (sessions?.db.isOpen) sessions.db.close();
+    }
+  });
+  it("a forged identity is still refused as a pin mismatch, whatever the clock", async () => {
+    identitySigner = otherKey.privateKey;
+    await rejects(pairAt(-3 * 60_000), "pin-mismatch");
   });
 });

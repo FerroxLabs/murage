@@ -16,7 +16,11 @@ import {
 } from "@/lib/composer-attachments";
 import { imageAttachmentFromFile } from "@/lib/composer-image-upload";
 import { composerFileIntake } from "@/lib/composer-intake";
+import { fileUploadErrorCopy } from "@/lib/attachment-upload-copy";
+import { fileAttachmentFromFile } from "@/lib/composer-file-upload";
 import { insideFileDropZone } from "@/lib/file-drop-zone";
+import { droppedFolders, type DroppedFolder } from "@/lib/project-drop";
+import { trackComposerUpload } from "@/lib/composer-uploads";
 import { AttachmentPreviewDialog, previewImage, type PreviewImage } from "./AttachmentPreview";
 
 /** Electron 32 removed File.path — only the preload can name a file. */
@@ -38,6 +42,7 @@ export function ComposerAttachments({
   threadId,
   frozen = false,
   intake = true,
+  onFolders,
 }: {
   items: Attachment[];
   onAdd: (attachments: Attachment[]) => void;
@@ -54,10 +59,14 @@ export function ComposerAttachments({
   frozen?: boolean;
   /** Chips only (Today's Tell box): no window drop handlers, so a file dropped anywhere on Today is never taken. */
   intake?: boolean;
+  /** A project chat: a dropped folder is added as a source where it is, and these chips name it on the draft. */
+  onFolders?: (folders: DroppedFolder[]) => Promise<Attachment[]>;
 }) {
   const [dragging, setDragging] = useState(false);
   const frozenRef = useRef(frozen);
   frozenRef.current = frozen;
+  const onFoldersRef = useRef(onFolders);
+  onFoldersRef.current = onFolders;
   const [preview, setPreview] = useState<PreviewImage | null>(null);
   // dragenter/dragleave fire once per element crossed, so the overlay
   // tracks depth rather than the last event it happened to see
@@ -95,7 +104,16 @@ export function ComposerAttachments({
       // That region's own handler already took this drop.
       if (insideFileDropZone(e.target)) return;
       if (frozenRef.current) return;
-      const files = Array.from(e.dataTransfer?.files ?? []);
+      const addFolders = onFoldersRef.current;
+      const folders = addFolders ? droppedFolders(e.dataTransfer) : [];
+      const files = Array.from(e.dataTransfer?.files ?? []).filter(file => !folders.some(folder => folder.path === pathForFile(file)));
+      // Held like an upload, so an Enter meanwhile does not send the draft without the folder's chip.
+      if (addFolders && folders.length) await trackComposerUpload(threadId, async () => {
+        // The chip lands on this chat's draft even if the owner has left it, as a finished upload does (lib/drafts
+        // appendComposerDraftAttachments): the folder was added, so that draft says so. Only the notice needs a listener.
+        try { onAdd(await addFolders(folders)); }
+        catch (cause) { if (active) onNotice(cause instanceof Error ? cause.message : String(cause)); }
+      });
       // Same intake the attach button uses: a dropped file and a picked one
       // must not appear in a different order — and the same upload tracking,
       // so an Enter during the drop's upload is held rather than sending the
@@ -107,6 +125,8 @@ export function ComposerAttachments({
         getPath: pathForFile,
         uploadImage: file => imageAttachmentFromFile(file, threadId),
         queueAudio: onAudioFile,
+        fileError: fileUploadErrorCopy,
+        uploadFile: fileAttachmentFromFile,
         onAdd,
         onNotice,
         stillListening: () => active,

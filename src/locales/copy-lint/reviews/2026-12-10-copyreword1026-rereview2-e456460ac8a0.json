@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "copygreen1026-copyrev",
+    "account": "claude opus 5.5 subagent, independent read-only copy review of the 1.0.26 inherited pending strings and the q1026-copyfix fr informal fix (ledger H81; not their author)"
+  },
+  "author": "q1026-copyreword",
+  "date": "2026-12-10",
+  "base": "11586718a17a4f3e200c69da978ed2842de046af",
+  "scope": "H81 re-review 2: the 3 strings refused at COPY-REFUSED 20255, reworded by q1026-copyreword 11586718a1",
+  "strings": {
+    "es:tts.unsupportedLanguage": {
+      "text": "Las respuestas en voz alta no están disponibles en este idioma.",
+      "en": "Spoken replies are not available in this language.",
+      "verdict": "pass",
+      "note": "'Las respuestas en voz alta no están disponibles en este idioma.' matches the English. It uses the pack's own feature label (es ux.d24.label = 'Respuestas en voz alta'), and 'este idioma' fixes the 'ese idioma' problem. It is impersonal, so it doesn't clash with the pack's tú register. It renders from src/lib/tts/index.ts:93 as the TTS 400 'unsupported language' error."
+    },
+    "hi:cloudConnect.result.lost": {
+      "text": "हो सकता है आपके होम ने इस कंप्यूटर को कनेक्ट कर दिया हो, लेकिन जवाब नहीं पहुँचा। कनेक्ट करें फिर से दबाएँ; यह उसी कुंजी का उपयोग करता है, इसलिए 72 घंटे की नई जाँच नहीं होगी।",
+      "en": "Your home may have connected this computer, but the answer didn't arrive. Press Connect again; it uses the same key, so no new 72-hour check.",
+      "verdict": "pass",
+      "note": "It now uses कुंजी, which matches the pack (hi.json:34, 345, 373, 374, 377). The button is written 'कनेक्ट करें फिर से दबाएँ', which matches hi cloudConnect.connect = 'कनेक्ट करें' and how the sibling messages say it (hi.json:3801, 3802, 3804). Like them it uses the आप register. 'आपके होम' follows the English 'Your home' for this key. The meaning matches, including the same key and no new 72-hour check. It renders via src/components/cloud/ConnectHome.tsx:52."
+    },
+    "pt-br:tts.unsupportedLanguage": {
+      "text": "As respostas em voz alta não estão disponíveis neste idioma.",
+      "en": "Spoken replies are not available in this language.",
+      "verdict": "pass",
+      "note": "'As respostas em voz alta não estão disponíveis neste idioma.' matches the English and the pack label (pt-br ux.d24.label = 'Respostas em voz alta'). 'neste idioma' replaces 'esse idioma', and the grammar and agreement are correct. It renders from src/lib/tts/index.ts:93."
+    }
+  },
+  "files": {}
+}

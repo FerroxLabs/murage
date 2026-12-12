@@ -1,6 +1,6 @@
 const { withHideInherit } = require("../shared/win-hide-child-process.mjs");
 const { spawn } = require("node:child_process");
-const { randomUUID } = require("node:crypto");
+const { randomBytes, randomUUID } = require("node:crypto");
 const fs = require("node:fs");
 const net = require("node:net");
 const os = require("node:os");
@@ -13,6 +13,7 @@ const {
   sameDriverFileIdentity,
   validateDriverCandidate,
 } = require("./cua-linux.cjs");
+const messages = require("../shared/cua-host-messages.mjs");
 
 const CONNECTION_SCHEMA_VERSION = 1;
 // Schema 2 is intentionally incompatible with early Linux desktop builds.
@@ -406,20 +407,27 @@ function waitForChildExit(child, timeoutMs) {
   });
 }
 
+const STDIN_CLOSE_WAIT_MS = 2_000;
+const SIGTERM_WAIT_MS = 1_000;
+const SIGKILL_WAIT_MS = 500;
+/** The longest one stop waits for the daemon's exit; main's quit/update stage waits longer than this (main.mjs CUA_STOP_TIMEOUT_MS). */
+const LINUX_CUA_STOP_MS = STDIN_CLOSE_WAIT_MS + SIGTERM_WAIT_MS + SIGKILL_WAIT_MS;
+
+/** true only when the child's own exit was seen (DESIGN CUARETIRE-1026 (b) Linux 2: the confirmation for retired:G). */
 async function stopOwnedChild(child) {
-  if (!child) return;
+  if (!child) return true;
   try {
     child.stdin?.end();
   } catch {}
-  if (await waitForChildExit(child, 2_000)) return;
+  if (await waitForChildExit(child, STDIN_CLOSE_WAIT_MS)) return true;
   try {
     child.kill("SIGTERM");
   } catch {}
-  if (await waitForChildExit(child, 1_000)) return;
+  if (await waitForChildExit(child, SIGTERM_WAIT_MS)) return true;
   try {
     child.kill("SIGKILL");
   } catch {}
-  await waitForChildExit(child, 500);
+  return waitForChildExit(child, SIGKILL_WAIT_MS);
 }
 
 function publicRuntimeStatus(connection) {
@@ -440,6 +448,10 @@ function publicRuntimeStatus(connection) {
     warnings: connection.doctorWarnings ?? [],
   };
 }
+
+// The sentence Windows already ships for the same state (src/lib/local-computer.ts:28, cua-windows-runtime.cjs:42).
+const DRIVER_STUCK_MESSAGE =
+  "Computer control's driver didn't stop when asked. Restart Murage to use Local control again.";
 
 function createUnavailableLinuxRuntime({
   connectionStore,
@@ -514,11 +526,14 @@ function createLinuxCuaRuntime({
   healthCheckIntervalMs = 30_000,
   setRecurring = setInterval,
   clearRecurring = clearInterval,
-  identifier = randomUUID,
+  identifier = () => randomBytes(6).toString("hex"),
   processId = process.pid,
+  port = { postMessage() {} },
   onChange = () => {},
 } = {}) {
   let active = null;
+  let retained = null; // a stopped child whose exit was never seen (driver-stuck): no spawn until it exits
+  let stopping = null; // the one stop still waiting for a child's exit: start() waits for it, then looks at `retained`
   let startPromise = null;
   let enabled = false;
   let quitting = false;
@@ -532,6 +547,13 @@ function createLinuxCuaRuntime({
     reasonCode: "opt-in-required",
     message: "Local control is off until you enable the beta.",
     ownerPid: processId,
+  };
+
+  // DESIGN CUARETIRE-1026 (b): main -> harness, fire-and-forget, so a gone harness never delays a stop.
+  const post = (message) => {
+    try {
+      port.postMessage(message);
+    } catch {}
   };
 
   const publish = (next) => {
@@ -603,6 +625,9 @@ function createLinuxCuaRuntime({
     if (active !== owned || owned.stopping || quitting) return;
     active = null;
     cleanupRuntimeFiles(owned);
+    // The exit event is the confirmation: a claim taken on G is released now (its stuck:G would come too late).
+    post(messages.withdrawnMessage(owned.generation, "restart"));
+    post(messages.retiredMessage(owned.generation));
     unavailable(
       "error",
       "daemon-exited",
@@ -619,13 +644,43 @@ function createLinuxCuaRuntime({
       clearRecurring(owned.healthTimer);
       owned.healthTimer = null;
     }
+    post(messages.withdrawnMessage(owned.generation, "restart"));
     unavailable(
       "error",
       error?.code ?? "wayland-health-lost",
       error?.message ?? "The GNOME Wayland control backend is no longer available.",
       { generation: owned.generation },
     );
-    void stopOwnedChild(owned.child).finally(() => cleanupRuntimeFiles(owned));
+    void finishStop(owned);
+  };
+
+  const driverStuck = () =>
+    unavailable("error", "driver-stuck", DRIVER_STUCK_MESSAGE, retained ? { generation: retained.generation } : {});
+
+  // D15 (2)-(3): stop the child; retired:G only after its exit is seen. Not seen: keep it as `retained`, show
+  // driver-stuck and start nothing; its exit event, whenever it comes, posts retired:G then.
+  const finishStop = (owned) => {
+    const pending = stopAndConfirm(owned).finally(() => {
+      if (stopping === pending) stopping = null;
+    });
+    stopping = pending;
+    return pending;
+  };
+  const stopAndConfirm = async (owned) => {
+    const exited = await stopOwnedChild(owned.child);
+    cleanupRuntimeFiles(owned);
+    if (exited) {
+      post(messages.retiredMessage(owned.generation));
+      return;
+    }
+    retained = owned;
+    owned.child.once("exit", () => {
+      if (retained !== owned) return;
+      retained = null;
+      post(messages.retiredMessage(owned.generation));
+      if (!quitting) unavailable("stopped", "runtime-stopped", "Local control is not running.");
+    });
+    if (!quitting) driverStuck();
   };
 
   const startWaylandHealthMonitor = (owned) => {
@@ -644,6 +699,8 @@ function createLinuxCuaRuntime({
 
   const start = async () => {
     if (platform !== "linux") return connection;
+    // A Retry still waiting when quit began must not publish "checking" or driver-stuck over the quit.
+    if (quitting) return connection;
     if (!enabled) {
       return unavailable(
         "disabled",
@@ -653,6 +710,12 @@ function createLinuxCuaRuntime({
     }
     if (active?.ready) return connection;
     if (startPromise) return startPromise;
+    // A Retry pressed while a stop still waits for the old daemon's exit must not spawn beside it.
+    if (stopping) {
+      await stopping;
+      return start();
+    }
+    if (retained) return driverStuck();
 
     startPromise = (async () => {
       unavailable("checking", "checking-driver", "Checking Cua Driver and the desktop session…");
@@ -816,9 +879,15 @@ function createLinuxCuaRuntime({
       } catch (error) {
         owned.stopping = true;
         const stillOwned = active === owned;
-        if (stillOwned) active = null;
-        await stopOwnedChild(child);
-        cleanupRuntimeFiles(owned);
+        if (stillOwned) {
+          active = null;
+          // Same stop as every other: Quit joins it, and a child whose exit is not seen is kept, nothing spawns beside it.
+          await finishStop(owned);
+          if (retained === owned) return connection;
+        } else {
+          await stopOwnedChild(child);
+          cleanupRuntimeFiles(owned);
+        }
         if (!stillOwned || !enabled || quitting) return connection;
         return unavailable(
           "error",
@@ -848,6 +917,9 @@ function createLinuxCuaRuntime({
       preferenceStore.write(false);
     }
     if (quit) quitting = true;
+    if (active) {
+      post(messages.withdrawnMessage(active.generation, disable ? "disable" : quit ? "quit" : "restart"));
+    }
     unavailable(
       disable ? "disabled" : "stopped",
       disable ? "opt-in-required" : quit ? "app-stopped" : "runtime-stopped",
@@ -858,10 +930,21 @@ function createLinuxCuaRuntime({
     if (owned) {
       owned.stopping = true;
       active = null;
-      await stopOwnedChild(owned.child);
-      cleanupRuntimeFiles(owned);
+      await finishStop(owned);
+    } else if (stopping) {
+      // Quit, Disable or another Retry while a stop still waits for its exit: return when that stop has settled.
+      await stopping;
     }
     return connection;
+  };
+
+  const retry = async () => {
+    if (!enabled) return connection;
+    if (startPromise) await startPromise;
+    // A Retry still waiting on a start when quit began writes nothing over the quit's app-stopped.
+    if (quitting) return connection;
+    await stop();
+    return start();
   };
 
   return Object.freeze({
@@ -880,17 +963,23 @@ function createLinuxCuaRuntime({
       preferenceStore.write(true);
       return start();
     },
-    async retry() {
-      if (!enabled) return connection;
-      if (startPromise) await startPromise;
-      await stop();
-      return start();
-    },
+    retry,
     async disable() {
       return stop({ disable: true });
     },
+    /** Quit/update cleanup has begun (cua.mjs beginCuaShutdown): a stop still in flight starts nothing after it. */
+    beginShutdown() {
+      quitting = true;
+    },
     async shutdown() {
       return stop({ quit: true });
+    },
+    /** main routes the harness's murage:cua-stuck {G} here; only the current ready G is stopped and started again. */
+    onHarnessMessage(message) {
+      const parsed = messages.parseHostMessage(message);
+      if (parsed?.type !== messages.CUA_STUCK) return false;
+      if (active?.ready && !active.stopping && parsed.generation === active.generation) void retry();
+      return true;
     },
     getConnection() {
       return connection;
@@ -908,6 +997,7 @@ module.exports = {
   CERTIFIED_TOOLS_LIST_SCHEMA_VERSION,
   CONNECTION_SCHEMA_VERSION,
   HOST_BUNDLE_ID,
+  LINUX_CUA_STOP_MS,
   REQUIRED_TOOLS,
   REQUIRED_WAYLAND_HEALTH_CHECKS,
   cleanupStaleRuntimeDirectories,

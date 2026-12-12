@@ -227,7 +227,7 @@ describe('C2 two presses on a stable list never both say "changed"', () => {
 });
 
 describe('C3 the phone sheet from a thread preview', () => {
-  it('shows the eligible cards, says the first 25, and applies exactly the ticked ones', async () => {
+  it('shows the eligible cards, says nothing about the 5 past the cap, and applies exactly the ticked ones', async () => {
     world.surface = { show: true, app: 'phone', cautionDismissed: true };
     const all = ids(1, 30);
     fate(all, 'eligible');
@@ -235,11 +235,16 @@ describe('C3 the phone sheet from a thread preview', () => {
     await clickFirst();
     const cards = Array.from(document.querySelectorAll('[data-testid="approve-all-cards"] [data-request-id]')).map((n) => n.getAttribute('data-request-id'));
     expect(cards).toEqual(ids(1, 25));
-    expect(document.body.textContent).toContain('The first 25. Press Approve all again for the rest.');
+    // W-H59-SHEET, MAIN-RULING :23806 item 3 (was: toContain 'The first 25. Press Approve all again for the rest.'): the
+    // preview has 5 later cards, so its more is 5, and the sheet has no line for them: the heading is followed by the cards.
+    const heading = document.getElementById('approve-all-sheet')!;
+    expect(heading.nextElementSibling?.tagName).toBe('UL');
+    expect(heading.parentElement!.textContent).not.toMatch(/first 25|again for the rest/);
     expect(world.applies).toEqual([]);
     const approve = Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find((b) => b.textContent === 'Approve 25')!;
     await act(async () => { approve.click(); }); await flush();
     expect(world.applies).toEqual([{ batchId: 'b1', requestIds: ids(1, 25) }]);
+    expect(line()).toContain('Press Approve all for the rest.'); // the same later cards that make more 5
   });
 });
 

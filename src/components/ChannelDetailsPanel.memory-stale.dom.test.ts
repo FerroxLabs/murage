@@ -1,0 +1,87 @@
+// @vitest-environment jsdom
+// Copyright 2026 Ferrox Labs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// SWEEP-1210 SE33 (MAIN-RULING :21293), mounted: a room's "What this chat remembers" panel. An Edit or Forget that met a newer copy
+// of the memory (server/memory/settings.ts:502, answered 400 "This memory changed. Refresh and try again.") reads the memories
+// again and says so; the panel has no Refresh, so those words never show. A failure that is not stale keeps its own words, and a
+// re-read that fails makes no "reloaded" claim.
+import { act, createElement } from "react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+const { api } = vi.hoisted(() => ({ api: vi.fn() }));
+vi.mock("@/state/store", () => ({ api, useStore: () => ({ state: {}, dispatch: vi.fn() }) }));
+
+import { installDOMHarness, mount, settle } from "@/testing/dom-harness";
+import { MemorySection } from "./ChannelDetailsPanel";
+
+const CHANGED = "This changed elsewhere, so it was reloaded. Try again.";
+const SERVER = "This memory changed. Refresh and try again.";
+let clean: () => void;
+beforeEach(() => { clean = installDOMHarness(); api.mockReset(); });
+afterEach(() => clean());
+
+const record = (version: number, text: string) => ({ id: "r-1", version, scopeId: "sc-1", kind: "fact", text, assertion: "owner-statement", state: "active", ownerPinned: false, validFrom: 1, validTo: null, createdAt: 1 });
+
+function button(root: HTMLElement, label: string) {
+  const found = [...root.querySelectorAll<HTMLButtonElement>("button")].find(item => item.textContent?.trim() === label);
+  if (!found) throw new Error(`no ${label} button`);
+  return found;
+}
+const ACTS = {
+  correct: async (root: HTMLElement) => {
+    button(root, "Edit").click(); await settle();
+    const field = root.querySelector<HTMLTextAreaElement>("textarea")!;
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, "The team meets on Monday");
+    field.dispatchEvent(new Event("input", { bubbles: true })); await settle();
+    button(root, "Save").click();
+  },
+  forget: async (root: HTMLElement) => { button(root, "Forget").click(); },
+};
+
+// The server's stale answers: correct -> 400 (server/memory/settings.ts:502), forget -> 409 MEMORY_CHANGED (server/memory/forget.ts:50).
+const STALE = { correct: { status: 400, error: SERVER }, forget: { status: 409, error: "MEMORY_CHANGED" } } as const;
+async function write(action: keyof typeof ACTS, { error = STALE[action].error as string, status = STALE[action].status as number, after = record(2, "The team meets on Friday"), rereadFails = false, gone = false } = {}) {
+  let refused = false;
+  api.mockImplementation(async (path: string, init?: { method?: string; body?: string }) => {
+    if (path === "/api/memory/status") return { scopes: [{ id: "sc-1", kind: "room", ownerKey: "g-1" }] };
+    const body = JSON.parse(init?.body ?? "{}") as { action?: string };
+    if (body.action === "list") {
+      if (refused && rereadFails) throw Object.assign(new Error("Could not read the memories."), { status: 503 });
+      return { records: refused && gone ? [] : [refused ? after : record(1, "The team meets on Tuesday")] };
+    }
+    if (body.action === action) { refused = true; throw Object.assign(new Error(error), { status, body: { error } }); }
+    throw new Error(`unexpected ${path} ${body.action}`);
+  });
+  const view = mount(createElement(MemorySection, { group: { id: "g-1", name: "Team", memberIds: [] } as never }));
+  await settle(); await settle();
+  expect(view.container.textContent).toContain("The team meets on Tuesday");
+  await act(async () => { await ACTS[action](view.container); });
+  await settle(); await settle(); await settle();
+  return view.container.textContent ?? "";
+}
+
+it.each(["correct", "forget"] as const)("SE33 settings.ts:502 %s on a memory that changed elsewhere re-reads and says so, never Refresh", async action => {
+  const text = await write(action);
+  expect(text).not.toContain(SERVER);
+  expect(text).toContain("The team meets on Friday");
+  expect(text).toContain(CHANGED);
+});
+
+it("SE33 a failure that is not stale (the memory did not move) keeps its own words and makes no reloaded claim", async () => {
+  const text = await write("correct", { error: "The evidence for this memory is no longer available.", after: record(1, "The team meets on Tuesday") });
+  expect(text).toContain("The evidence for this memory is no longer available.");
+  expect(text).not.toContain(CHANGED);
+});
+
+it("SE33 a re-read that fails after the stale write makes no reloaded claim", async () => {
+  const text = await write("forget", { rereadFails: true });
+  expect(text).not.toContain(CHANGED);
+  expect(text).not.toContain(SERVER);
+  expect(text).toContain("Could not read the memories.");
+});
+
+it("SE33 a Forget whose reply was lost (the memory is gone because it was forgotten) makes no changed-elsewhere claim", async () => {
+  const text = await write("forget", { error: "Reconnecting to Murage.", status: 503, gone: true });
+  expect(text).not.toContain(CHANGED);
+});

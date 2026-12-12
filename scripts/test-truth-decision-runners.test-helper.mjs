@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import {expect,it,vi} from 'vitest';
-import {cpSync,mkdirSync,mkdtempSync,readFileSync,writeFileSync} from 'node:fs';
+import {cpSync,existsSync,mkdirSync,mkdtempSync,readFileSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path'; import {pathToFileURL} from 'node:url';
 import {spawnSync} from 'node:child_process';
@@ -37,6 +37,8 @@ registerHooks({resolve(name,context,next){return name==='node:os'?{url:'fixture:
   expect(run.error).toBeUndefined();
   expect(run.status,run.stdout+run.stderr).toBe(1);
   const name=runner==='history-index-mutants.mjs'?'history-results.json':runner==='sable-server-mutant.mjs'?'sable-results.json':'results.json';
+  // A runner that throws before writing receipts (a stale anchor) fails here with its own output.
+  expect(existsSync(join(out,name)),run.stdout+run.stderr).toBe(true);
   const receipts=JSON.parse(readFileSync(join(out,name),'utf8'));
   expect([receipts].flat().length).toBeGreaterThan(0);
   expect([receipts].flat().every(row=>row.killed===false)).toBe(true);
@@ -93,7 +95,7 @@ it.each([
  try{
   for(const dir of ['server/testing','server/memory','scripts','shared','electron','node_modules/vitest'])mkdirSync(join(root,dir),{recursive:true});
   writeFileSync(join(root,'package.json'),'{"type":"module"}');
-  for(const file of ['server/testing/tafix-r4b-mutants.mjs','server/testing/tafix-r4b-pins.json','server/testing/safe-wipe.mjs','electron/data-dir-lease.mjs','electron/windows-native.mjs','server/testing/redact-sink-extra.ts','server/testing/redact-sink-witnesses.ts','server/redact-sink-boundaries.test.ts','server/memory/record-write.ts','server/engine-reply-check.ts','server/approval-text.ts','server/redact.ts','shared/win-hide-child-process.mjs','shared/win-hide-child-process.cjs'])cpSync(resolve(file),join(root,file));
+  for(const file of ['server/testing/tafix-r4b-mutants.mjs','server/testing/tafix-r4b-pins.json','server/testing/safe-wipe.mjs','electron/data-dir-lease.mjs','electron/windows-native.mjs','server/testing/redact-sink-extra.ts','server/testing/redact-sink-witnesses.ts','server/redact-sink-boundaries.test.ts','server/memory/record-write.ts','server/engine-reply-check.ts','server/approval-text.ts','server/redact.ts','shared/redact.ts','shared/win-hide-child-process.mjs','shared/win-hide-child-process.cjs'])cpSync(resolve(file),join(root,file));
   cpSync(resolve('scripts/test-truth'),join(root,'scripts/test-truth'),{recursive:true});
   const frame=(file,text)=>{const source=readFileSync(resolve(file),'utf8'),offset=source.indexOf(text);return file+':'+(source.slice(0,offset).split('\n').length)+':'+(offset-source.lastIndexOf('\n',offset));};
   const frames={'server/redact-sink-boundaries.test.ts':frame('server/redact-sink-boundaries.test.ts','expect(bytes).not.toContain(sentinel)'),'server/testing/redact-sink-extra.ts':frame('server/testing/redact-sink-extra.ts','expect(bytes).not.toMatch(')};

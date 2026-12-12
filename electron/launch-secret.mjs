@@ -39,6 +39,35 @@ export function feedLaunchSecretStdin(child, value) {
   stdin.end(`${value}\n`);
 }
 
+/** Every secret the desktop hands the server (H110 F1): the workspace keys of credentials.bin, the Flux key and its
+ * connection names, the channel, email, phone and link secrets, and the per-launch commit and broker tokens. They go
+ * over the parent port in ONE message (MURAGE_WORKSPACE_SECRETS), never as fork environment: a same-user command a
+ * bot runs can read /proc/<server>/environ for the server's whole life. The server half is server/workspace-secrets.ts. */
+export const WORKSPACE_SECRETS = "MURAGE_WORKSPACE_SECRETS";
+export const WORKSPACE_SECRET_NAMES = [
+  "MURAGE_MODEL_PROVIDER_CONNECTIONS", "MURAGE_TELEGRAM_BOT_TOKEN", "MURAGE_SLACK_APP_TOKEN", "MURAGE_SLACK_BOT_TOKEN",
+  "MURAGE_DISCORD_BOT_TOKEN", "XAI_API_KEY", "BOX_TOKEN", "MURAGE_TTS_KEY", "MURAGE_OPENAI_IMAGE_KEY", "OPENCODE_API_KEY",
+  "MURAGE_TAVILY_SEARCH_KEY", "MURAGE_EXA_SEARCH_KEY", "MURAGE_FIRECRAWL_SEARCH_KEY", "OPENAI_COMPAT_API_KEY", "META_API_KEY",
+  "FLUX_API_KEY", "MURAGE_FLUX_AMBIENT_KEY", "MURAGE_FLUX_CONNECTION_ALIASES", "MURAGE_MCP_SERVER_SECRETS", "MURAGE_EMAIL_SECRETS",
+  "MURAGE_PHONE_CALL_SECRETS", "MURAGE_MODEL_PROVIDER_COMMIT_TOKEN", "MURAGE_MCP_COMMIT_TOKEN", "MURAGE_COMPOSIO_BROKER_TOKEN",
+  "MURAGE_FLUX_COMPOSIO_BROKER_TOKEN",
+];
+
+/** Take every WORKSPACE_SECRET_NAMES entry out of `env` (in place) and return them as the one launch secret's value;
+ * `env` keeps only MURAGE_WORKSPACE_SECRETS_VIA. On Windows names are matched without case, as Windows reads them. */
+export function moveWorkspaceSecrets(env, transport, platform = process.platform) {
+  const fold = name => platform === "win32" ? name.toUpperCase() : name;
+  const names = new Set(WORKSPACE_SECRET_NAMES.map(fold));
+  const moved = {};
+  for (const key of Object.keys(env)) {
+    if (!names.has(fold(key))) continue;
+    if (typeof env[key] === "string") moved[fold(key)] = env[key];
+    delete env[key];
+  }
+  Object.assign(env, launchSecretVia(WORKSPACE_SECRETS, transport));
+  return JSON.stringify(moved);
+}
+
 /** Send `value` to an Electron utility process over its private parent port. */
 export function sendLaunchSecretParent(proc, name, value) {
   proc.postMessage({ type: LAUNCH_SECRET_MESSAGE, name, value });

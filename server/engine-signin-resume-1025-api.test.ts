@@ -1,0 +1,213 @@
+// Copyright 2026 Ferrox Labs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// 1.0.25 U1 (signin-resume). Owners: lane q1025-u-signin-resume owns this witness, server/engine-signin-resume.ts and its two call sites in
+// server/index.ts (the fold's observe, the sign-in probe's resume); the sign-in facts it reads belong to the drivers, the send path
+// (acceptBotSend, sendId dedupe) to the send owners.
+//
+// Shape: the engine is signed out, the owner sends a message, the turn stops "auth_required" with no reply. The owner signs in; the
+// desktop's sign-in watcher confirms it through POST /api/engine-signin-probe {signedIn:true}. The stopped message then runs once, says
+// so, and never a second time (a repeated confirmation, a message the owner already sent again, an engine still signed out).
+// Real server, real dispatch (POST /api/bots/:id/messages), the in-process fixture driver (FAKE_LATE_SIGNED_OUT).
+import { existsSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
+import { raiseLevel } from "./testing/raise-level.ts";
+
+const REPLY = "Hello from late";
+const RESUMED_LINE = "You are signed in again, so Murage sent your message again.";
+let fixture: VerificationServer, headers: Record<string, string>;
+const api = async (method: string, path: string, body?: unknown) => {
+  const response = await fetch(`${fixture.info.url}${path}`, { method, headers: { "content-type": "application/json", ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });
+  expect(response.ok, `${method} ${path} ${response.status}`).toBe(true);
+  return await response.json() as any;
+};
+const messages = async (threadId: string) => (await api("GET", `/api/threads/${threadId}/messages?limit=100`)).messages as any[];
+const toolName = (message: any) => String(message.tool?.name ?? "");
+const replies = (all: any[]) => all.filter(m => m.role === "bot" && m.kind === "text" && m.text === REPLY);
+const flag = () => join(fixture.info.dataDir, "signedout-flag");
+const dumpFile = () => join(fixture.info.dataDir, "signin-dump");
+const sends = () => (existsSync(dumpFile()) ? readFileSync(dumpFile(), "utf8").trim().split("\n").filter(Boolean).length : 0);
+const settle = (ms = 1500) => new Promise(resolve => setTimeout(resolve, ms));
+async function newBot(instanceId: string) {
+  const bot = (await api("POST", "/api/bots", { name: `Bot ${instanceId}`, modelSelection: { instanceId, model: "late-1" } })).bot as { id: string; threadId: string };
+  await api("PATCH", `/api/bots/${bot.id}`, { computer: "off", browser: false, composio: false });
+  return bot;
+}
+const send = (bot: { id: string; threadId: string }, text: string) => api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text });
+const probe = (instanceId: string) => api("POST", "/api/engine-signin-probe", { instanceId, signedIn: true });
+/** Signed out, one line sent: the turn stops needing sign-in. */
+async function stoppedBot(instanceId: string, text: string) {
+  writeFileSync(flag(), "");
+  const bot = await newBot(instanceId);
+  await send(bot, text);
+  await expect.poll(async () => (await messages(bot.threadId)).some(m => toolName(m).startsWith("error:")), { timeout: 20000 }).toBe(true);
+  await settle(500);
+  expect(replies(await messages(bot.threadId))).toEqual([]);
+  return bot;
+}
+
+describe.skipIf(process.platform === "win32")("1.0.25 U1: a message stopped by a signed-out engine runs once after sign-in", () => {
+  beforeAll(async () => {
+    fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
+      const fs=await import('node:fs'); const path=await import('node:path');
+      const {BUILT_IN_DRIVERS}=await import(${JSON.stringify(pathToFileURL(join(process.cwd(), "server/drivers/builtIn.ts")).href)});
+      const {makeLateTerminalDriver}=await import(${JSON.stringify(pathToFileURL(join(process.cwd(), "server/testing/fake-late-terminal-driver.ts")).href)});
+      BUILT_IN_DRIVERS.push(makeLateTerminalDriver());
+      const dir=process.env.MURAGE_DATA_DIR; const file=path.join(dir,'config.json');const cfg=JSON.parse(fs.readFileSync(file,'utf8'));
+      for (const asker of ['r7','r10']) cfg.instances[asker]={driver:'fakeLateTerminal',displayName:'Fixture asker '+asker,environment:{FAKE_LATE_SESSION_GATE:path.join(dir,asker+'-gate'),FAKE_LATE_AGENTS_ENV:path.join(dir,asker+'-agents.json')}};
+      for (const name of ['r1','r2','r3','r4','r5','r6','r8','r9','r11']) cfg.instances[name]={driver:'fakeLateTerminal',displayName:'Fixture engine '+name,environment:{FAKE_LATE_SIGNED_OUT:path.join(dir,'signedout-flag'),FAKE_LATE_DUMP:path.join(dir,'signin-dump'),...(name==='r5'?{FAKE_LATE_SIGNED_OUT_EARLY:'1'}:{}),...(name==='r6'||name==='r8'||name==='r9'||name==='r11'?{FAKE_LATE_SIGNED_OUT:path.join(dir,'never-signed-out'),FAKE_LATE_ALWAYS_STOP:'1'}:{})}};
+      fs.writeFileSync(file,JSON.stringify(cfg));
+    ` });
+    const proof = await (await fetch(`${fixture.info.url}/api/desktop-secret`)).json() as { secret: string };
+    headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.secret };
+  }, 30000);
+  afterAll(async () => { await fixture?.close(); });
+
+  it("R1: sign out, send, sign in: ONE reply and one line saying it ran again; a repeated confirmation runs nothing more", async () => {
+    const bot = await stoppedBot("r1", "say hello once");
+    expect(sends()).toBe(1);
+    rmSync(flag());
+    await probe("r1");
+    await expect.poll(async () => replies(await messages(bot.threadId)).length, { timeout: 20000 }).toBe(1);
+    await probe("r1");
+    await probe("r1");
+    await settle();
+    const all = await messages(bot.threadId);
+    expect(replies(all).length, JSON.stringify(all.map(m => [m.role, m.kind, toolName(m) || m.text]))).toBe(1);
+    expect(all.filter(m => toolName(m) === RESUMED_LINE).length).toBe(1);
+    expect(sends()).toBe(2);
+  }, 90000);
+
+  it("R2: the owner already sent the line again by hand before signing in: sign-in runs nothing of its own", async () => {
+    const bot = await stoppedBot("r2", "say hello twice");
+    rmSync(flag());
+    await send(bot, "say hello twice");
+    await expect.poll(async () => replies(await messages(bot.threadId)).length, { timeout: 20000 }).toBe(1);
+    const before = sends();
+    await probe("r2");
+    await settle();
+    const all = await messages(bot.threadId);
+    expect(replies(all).length).toBe(1);
+    expect(all.filter(m => toolName(m) === RESUMED_LINE)).toEqual([]);
+    expect(sends()).toBe(before);
+  }, 90000);
+
+  it("R3: the engine is still signed out when the confirmation arrives: nothing runs, and the later sign-in still runs it once", async () => {
+    const bot = await stoppedBot("r3", "say hello thrice");
+    const before = sends();
+    await probe("r3");
+    await settle();
+    expect(sends()).toBe(before);
+    expect(replies(await messages(bot.threadId))).toEqual([]);
+    rmSync(flag());
+    await probe("r3");
+    await expect.poll(async () => replies(await messages(bot.threadId)).length, { timeout: 20000 }).toBe(1);
+    await settle();
+    expect(replies(await messages(bot.threadId)).length).toBe(1);
+  }, 90000);
+
+  it("R5: the engine ends the turn before it hands back the turn id (the ACP order): the stopped message still runs once", async () => {
+    const bot = await stoppedBot("r5", "say hello early");
+    rmSync(flag());
+    await probe("r5");
+    await expect.poll(async () => replies(await messages(bot.threadId)).length, { timeout: 20000 }).toBe(1);
+    await probe("r5");
+    await settle();
+    expect(replies(await messages(bot.threadId)).length).toBe(1);
+  }, 90000);
+
+  it("R6: the resume itself stops needing sign-in again: it is not kept for a third run", async () => {
+    const bot = await newBot("r6"), start = sends();
+    await send(bot, "say hello again");
+    await expect.poll(() => sends() - start, { timeout: 20000 }).toBe(1);
+    await settle(500);
+    await probe("r6");
+    // wait for the one resume but never fail here: the one assertion below is "exactly one resume, never a third", which a build with no resume (the base) reaches and fails too
+    await expect.poll(() => sends() - start, { timeout: 8000 }).toBe(2).catch(() => undefined);
+    await settle();
+    await probe("r6");
+    await probe("r6");
+    await settle();
+    expect(sends() - start).toBe(2);
+    expect(replies(await messages(bot.threadId))).toEqual([]);
+  }, 90000);
+
+  it("R4: two stopped messages in two chats on one engine each run once", async () => {
+    writeFileSync(flag(), "");
+    const one = await newBot("r4"), two = await newBot("r4");
+    await send(one, "first line"); await send(two, "second line");
+    await expect.poll(async () => (await Promise.all([one, two].map(async b => (await messages(b.threadId)).some(m => m.tool?.authRequired === true)))).every(Boolean), { timeout: 20000 }).toBe(true);
+    rmSync(flag());
+    await probe("r4");
+    await expect.poll(async () => replies(await messages(one.threadId)).length + replies(await messages(two.threadId)).length, { timeout: 20000 }).toBe(2);
+    await probe("r4");
+    await settle();
+    expect(replies(await messages(one.threadId)).length).toBe(1);
+    expect(replies(await messages(two.threadId)).length).toBe(1);
+  }, 90000);
+  it("R7: a routine's own run (manual) that stops needing sign-in is not run again by the sign-in: that run belongs to the routine", async () => {
+    const bot = await newBot("r8"), start = sends();
+    const created = await api("POST", "/api/routines", { botId: bot.id, name: "Fixture routine", prompt: "say hello from the routine", schedule: { type: "once", at: Date.now() + 3600000 } });
+    await api("POST", `/api/routines/${created.routine.id}/run`, {});
+    await expect.poll(() => sends() - start, { timeout: 20000 }).toBe(1);
+    await settle(1000);
+    await probe("r8");
+    await settle();
+    expect(sends() - start).toBe(1);
+    expect((await messages(bot.threadId)).filter(m => toolName(m) === RESUMED_LINE)).toEqual([]);
+  }, 90000);
+
+  it("R10: a routine the scheduler fires on its own (not the manual Run button) that stops needing sign-in is not run again by the sign-in", async () => {
+    const bot = await newBot("r8"), start = sends();
+    const created = await api("POST", "/api/routines", { botId: bot.id, name: "Fixture scheduled routine", prompt: "say hello from the schedule", schedule: { type: "once", at: Date.now() + 12000 } });
+    expect(created.routine.id).toBeTruthy();
+    await expect.poll(() => sends() - start, { timeout: 100000, interval: 500 }).toBe(1);
+    await settle(1000);
+    await probe("r8");
+    await settle();
+    expect(sends() - start).toBe(1);
+    expect((await messages(bot.threadId)).filter(m => toolName(m) === RESUMED_LINE)).toEqual([]);
+  }, 180000);
+
+  it("R8: a peer's ask that stops needing sign-in is not run again by the sign-in as if the owner had typed it", async () => {
+    const asker = await newBot("r7");
+    await send(asker, "hold this turn open");
+    const agentsEnv = join(fixture.info.dataDir, "r7-agents.json");
+    await expect.poll(() => existsSync(agentsEnv), { timeout: 20000 }).toBe(true);
+    const token = JSON.parse(readFileSync(agentsEnv, "utf8")).MURAGE_COMMS_TOKEN as string;
+    const target = await newBot("r9"), start = sends();
+    const ask = fetch(`${fixture.info.url}/api/internal/ask-bot`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: JSON.stringify({ fromBotId: asker.id, fromThreadId: asker.threadId, toBotId: target.id, message: "peer question", depth: 0 }) }).catch(() => undefined);
+    await expect.poll(() => sends() - start, { timeout: 30000 }).toBe(1);
+    await settle(1000);
+    await probe("r9");
+    await settle();
+    expect(sends() - start).toBe(1);
+    expect((await messages(target.threadId)).filter(m => toolName(m) === RESUMED_LINE)).toEqual([]);
+    writeFileSync(join(fixture.info.dataDir, "r7-gate"), "");
+    await ask;
+  }, 120000);
+  it("R9: a bot's delegate hand-off that stops needing sign-in is not run again by the sign-in as if the owner had typed it", async () => {
+    const asker = await newBot("r10");
+    const raised = await raiseLevel(async (method, path, body) => {
+      const response = await fetch(`${fixture.info.url}${path}`, { method, headers: { "content-type": "application/json", ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });
+      return { status: response.status, body: await response.json().catch(() => null) as any };
+    }, asker.id, { autoApprove: true, fullAccess: true, acknowledgeFullAccess: true, acknowledgeLocalAuto: true, approvePeerComms: true });
+    expect(raised.status, JSON.stringify(raised.body)).toBe(200);
+    await send(asker, "hold this turn open");
+    const agentsEnv = join(fixture.info.dataDir, "r10-agents.json");
+    await expect.poll(() => existsSync(agentsEnv), { timeout: 20000 }).toBe(true);
+    const token = JSON.parse(readFileSync(agentsEnv, "utf8")).MURAGE_COMMS_TOKEN as string;
+    const target = await newBot("r11"), start = sends();
+    const handoff = await fetch(`${fixture.info.url}/api/internal/delegate-bot`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: JSON.stringify({ fromBotId: asker.id, fromThreadId: asker.threadId, toBotId: target.id, message: "take this on" }) });
+    expect(handoff.status, JSON.stringify(await handoff.json().catch(() => null))).toBe(200);
+    writeFileSync(join(fixture.info.dataDir, "r10-gate"), "");
+    await expect.poll(() => sends() - start, { timeout: 30000 }).toBe(1);
+    await settle(1000);
+    await probe("r11");
+    await settle();
+    expect(sends() - start).toBe(1);
+    expect((await messages(target.threadId)).filter(m => toolName(m) === RESUMED_LINE)).toEqual([]);
+  }, 120000);
+});

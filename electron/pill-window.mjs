@@ -5,6 +5,9 @@ import { fileURLToPath } from "node:url";
 const PRELOAD = fileURLToPath(new URL("./attention-window-preload.cjs", import.meta.url));
 const clamp = (n, min, max) => Math.max(min, Math.min(n, max));
 const NEEDS_YOU = "needs-you";
+// N12: the chief of staff's home row. It keeps the pill up when nothing waits; any other row takes the pill over.
+const HOME = "home";
+const live = row => row.item.kind !== "home";
 const finite = n => typeof n === "number" && Number.isFinite(n);
 
 /** Mac-only, event-driven panel. Items are MAIN-only attention host records plus
@@ -28,8 +31,12 @@ export function createPillWindow({ BrowserWindow, screen, attentionIpc, loadUrlF
   let win = null, loaded = null, visible = false, expanded = false, disposed = false, suspended = false;
   let sequence = 0, destroyTimer = null, layoutTimer = null, hideGeneration = 0;
   const ordered = () => [...rows.values()].sort((a, b) => a.at - b.at || a.order - b.order);
-  const state = () => !rows.size ? "hidden" : [...rows.values()].every(row => row.item.kind === "receipt")
-    ? "finished" : expanded ? rows.size > 1 ? "stacked" : "expanded" : "collapsed";
+  // A receipt keeps the pill "finished" for its 6 s even when a card arrives behind it: Pill.tsx draws receipts only when finished or
+  // expanded, so a collapsed card would hide it until it expires (ASTRA b8f116aeae). The card's capsule follows when the receipt ends.
+  // The idle chief's home row (N12) is not a shown row: with nothing else the pill is "home".
+  const shown = () => [...rows.values()].filter(live);
+  const state = () => !shown().length ? rows.has(HOME) ? "home" : "hidden" : expanded ? shown().length > 1 ? "stacked" : "expanded"
+    : shown().some(row => row.item.kind === "receipt") ? "finished" : "collapsed";
   const reason = () => {
     if (suspended) return "suspend";
     try {
@@ -114,7 +121,7 @@ export function createPillWindow({ BrowserWindow, screen, attentionIpc, loadUrlF
     if (row.timer !== null) clearTimer(row.timer);
     rows.delete(itemId);
     if (win && !win.isDestroyed()) win.setFocusable(false);
-    if (![...rows.values()].some(row => row.item.kind !== "receipt")) expanded = false;
+    if (!shown().some(row => row.item.kind !== "receipt")) expanded = false;
     notify();
     if (!rows.size) hide(); else position();
     return true;
@@ -124,21 +131,22 @@ export function createPillWindow({ BrowserWindow, screen, attentionIpc, loadUrlF
     if (!isCurrent()) return { shown: false, reason: "withdrawn" };
     const blocked = reason();
     if (blocked) { hideAll(); return { shown: false, reason: blocked }; }
-    const summary = item?.kind === "summary" && item.itemId === NEEDS_YOU;
-    if (!item || typeof item.itemId !== "string" || !item.itemId || (!summary && item.kind !== "receipt" && (!item.threadId || !item.messageId)))
+    const summary = item?.kind === "summary" && item.itemId === NEEDS_YOU, home = item?.kind === "home" && item.itemId === HOME;
+    if (!item || typeof item.itemId !== "string" || !item.itemId || (!summary && !home && item.kind !== "receipt" && (!item.threadId || !item.messageId)))
       return { shown: false, reason: "item" };
     if (!rows.has(item.itemId) && rows.size >= 100) return { shown: false, reason: "capacity" };
     const previous = rows.get(item.itemId);
     if (previous?.timer !== null && previous?.timer !== undefined) clearTimer(previous.timer);
-    const kind = summary || item.kind === "approval" || item.kind === "receipt" ? item.kind : "question";
+    const kind = summary || home || item.kind === "approval" || item.kind === "receipt" ? item.kind : "question";
     const previews = item.previews === true;
     const row = { item: { ...item, kind, display: previews ? item.display : null, level: previews ? item.level : "",
       receiptText: previews && typeof item.receiptText === "string" ? item.receiptText : "",
+      name: previews && home && typeof item.name === "string" ? item.name : "",
       outsideOk: previews && kind === "approval" ? item.outsideOk : {},
       actionToken: undefined, replyFocusToken: undefined },
       at: previous?.at ?? (finite(item.createdAt) ? item.createdAt : now()), order: previous?.order ?? ++sequence, timer: null };
     rows.set(item.itemId, row); cancelDestroy();
-    if (![...rows.values()].some(row => row.item.kind !== "receipt")) expanded = false;
+    if (!shown().some(row => row.item.kind !== "receipt")) expanded = false;
     let current = win;
     try {
       if (!win || win.isDestroyed()) {
@@ -180,8 +188,16 @@ export function createPillWindow({ BrowserWindow, screen, attentionIpc, loadUrlF
   return {
     show, settle, receipt: (item, options) => show({ ...item, kind: "receipt" }, options), hideAll,
     hideIfBlocked() { if (rows.size && reason()) hideAll(); },
-    syncNeedsYou(snapshot, options) {
-      if (snapshot.count <= 0) { settle(NEEDS_YOU); return; }
+    /** snapshot.home = {name} when the owner has a chief of staff: with nothing waiting the pill is her home (N12). The home
+     * row is shown before Needs you settles, so the pill never blinks between them. */
+    async syncNeedsYou(snapshot, options) {
+      // A snapshot that went stale while the window loaded must not settle the newer snapshot's row.
+      const current = () => { try { return options?.isCurrent?.() !== false; } catch { return false; } };
+      if (snapshot.count <= 0) {
+        if (snapshot.home) { const result = await show({ kind: "home", itemId: HOME, previews: snapshot.previews, name: snapshot.home.name }, options); if (current()) settle(NEEDS_YOU); return result; }
+        settle(NEEDS_YOU); settle(HOME); return;
+      }
+      // The home row stays under it: state() lets every other row take the pill over.
       return show({ ...snapshot, kind: "summary", itemId: NEEDS_YOU }, options);
     },
     destroy() { disposed = true; clearRows(); dropWindow(); for (const stop of subscriptions) stop(); listeners.clear(); },
@@ -191,13 +207,14 @@ export function createPillWindow({ BrowserWindow, screen, attentionIpc, loadUrlF
       const entries = ordered();
       const summary = rows.get(NEEDS_YOU)?.item;
       return { previews: summary?.previews ?? true,
-        items: summary?.items ?? entries.filter(row => row.item.kind !== "receipt").map(row => row.item),
+        items: summary?.items ?? entries.filter(row => row.item.kind !== "receipt" && live(row)).map(row => row.item),
         receipts: entries.filter(row => row.item.kind === "receipt").map(row => ({ text: row.item.receiptText })),
-        pill: { state: state(), count: summary?.count ?? rows.size, fromNeedsYou: Boolean(summary) }, running: [], chief: null };
+        pill: { state: state(), count: summary?.count ?? shown().length, fromNeedsYou: Boolean(summary) }, running: [],
+        chief: rows.has(HOME) ? { name: rows.get(HOME).item.name } : null };
     },
     onChange(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     pillExpand(windowId, value) {
-      if (!visible || win?.webContents.id !== windowId || reason() || !rows.size) return false;
+      if (!visible || win?.webContents.id !== windowId || reason() || !shown().length) return false;
       expanded = value === true; win.setFocusable(false); position(); notify(); return true;
     },
     pillFocus(windowId, value = true) {
@@ -206,6 +223,11 @@ export function createPillWindow({ BrowserWindow, screen, attentionIpc, loadUrlF
       if (!replyTyping || !visible || !expanded || reason()) return false;
       try { win.setFocusable(true); return true; } catch { return false; }
     },
+    /** The router offers the pill rung only when show() would not refuse now (FABLE H1). A receipt also needs a pill that draws
+     * it: expanded, or holding only receipts; a card on the collapsed pill takes the banner (ASTRA bfbf8f6dcc), but the expanded
+     * pill draws receipts and a focused app gets no banner, so it keeps them (ASTRA bf171f19b9 precheck, Pill.tsx). */
+    canShow: kind => !disposed && platform === "darwin" && !reason()
+      && (kind !== "receipt" || expanded || shown().every(row => row.item.kind === "receipt")),
   };
 }
 

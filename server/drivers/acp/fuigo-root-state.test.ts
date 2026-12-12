@@ -1,3 +1,5 @@
+import { Replacement } from "./replacement.ts";
+import { EFFORT_HALT } from "./session-effort.ts";
 import { registerBusyloopRequestSite, fluxRouteFor } from "../../../shared/flux-route.ts";
 import { isTerminal } from "../../../shared/flux-busyloop.ts";
 import { NotModelRequest } from "../../../shared/engine-transport.ts";
@@ -62,14 +64,15 @@ const recoverStart = core.indexOf('          const cursor = postureResume ?? (gr
 const recoverEnd = core.indexOf('          proc!.sessionKey = sessionKey;', recoverStart);
 if (recoverStart < 0 || recoverEnd <= recoverStart) throw new Error("The core session-recovery fixture anchors moved");
 const recoverBlock = core.slice(recoverStart, recoverEnd);
-async function coreFixture(options: { context?: ConstructorParameters<typeof FuigoResumeTurn>[0]; loadError?: unknown; newError?: unknown; calls?: string[]; events?: unknown[]; commandCursor?: string } = {}) {
+async function coreFixture(options: { context?: ConstructorParameters<typeof FuigoResumeTurn>[0]; loadError?: unknown; newError?: unknown; calls?: string[]; events?: unknown[]; commandCursor?: string; declared?: boolean } = {}) {
   const calls: string[] = options.calls ?? []; const events: unknown[] = options.events ?? []; const warnings: string[] = []; const received: unknown[] = [];
+  const renamed: unknown[] = [];
   const fuigoResume = new FuigoResumeTurn(options.context, "/new");
   const js = transpileModule(`(async () => {
     let sessionResult, sessionId = null, promptTurn;
     ${openBlock}
     ${recoverBlock}
-    return { sessionId, promptTurn, renewed: fuigoResume.renewed };
+    return { sessionId, promptTurn, renewed: fuigoResume.renewed, memoryAliasSilent };
   })()`, { compilerOptions: { target: 99, module: ModuleKind.ESNext } }).outputText;
   const result = await runInNewContext(js, {
     fuigoResume, FuigoPolicyError, FUIGO_SESSION_POLICY_CONFLICT_LINE,
@@ -97,9 +100,14 @@ async function coreFixture(options: { context?: ConstructorParameters<typeof Fui
     cwd: "/fixture", mcpServers: [], LOAD_SESSION_TIMEOUT: 1, NEW_SESSION_TIMEOUT: 1,
     threadId: "thread", turnId: "turn", base: () => ({}), emit: (e: unknown) => events.push(e),
     console: { warn: (s: string) => warnings.push(s) },
+    // H104 (1), MAIN-RULING TRAIN 2 REDS :24898: openSession's check looks once more for a server declared under the chat's kept
+    // memory name (core.ts, before the prompt). A memory-mounted turn whose name was kept: silent allow on, not fresh. The
+    // declaration scan answers `declared`; a rename is recorded, never written.
+    memoryAliasSilent: true, memoryAliasFresh: false, memoryNameMayBeDeclared: () => options.declared === true,
+    fuigoMemoryAliasFor: (...args: unknown[]) => { renamed.push(args); return "murage-memory-00000000000000000000"; },
     sessionOpenElsewhere: () => false, loadRefusal: (error: unknown) => { throw new Error(`must skip loadRefusal; reached with: ${error instanceof Error ? error.stack : String(error)}`); },
   });
-  return { result, calls, events, warnings, received };
+  return { result, calls, events, warnings, received, renamed };
 }
 it.each([false, true])("C6 a command does not renew a relocated Fuigo session (copied=%s)", async copied => {
   const calls: string[] = [];
@@ -121,6 +129,14 @@ it("T26a core recovery skips refusal, emits notice, opens new and replays", asyn
   expect(got.warnings).toEqual(["fuigo-session-renewed reason=data-root-moved thread=thread"]);
   // the failed load never reached receive; only the replacement session's answer did
   expect(got.received).toEqual([{ sessionId: "replacement" }]);
+  // nothing declares the chat's memory name: the recovery keeps it and its silent allow
+  expect(got.renamed).toEqual([]); expect(got.result.memoryAliasSilent).toBe(true);
+});
+it("T26a core recovery with a server declared under the chat's memory name: silent allow off and one rename", async () => {
+  const got = await coreFixture({ context: { policy: record, relocation: { previous: "/old", copied: false } }, loadError: raw, declared: true });
+  expect(got.calls).toEqual(["session/load", "session/new"]);
+  expect(got.result).toMatchObject({ sessionId: "replacement", renewed: true, memoryAliasSilent: false });
+  expect(got.renamed).toEqual([["thread", { fresh: true }]]);
 });
 it.each([false, true])("T26m core copy preflight, recorded=%s, never loads", async recorded => {
   const got = await coreFixture({ context: { policy: recorded ? record : undefined, relocation: { previous: "/old", copied: true } } });
@@ -189,6 +205,8 @@ it.each(["end_turn", "cancelled", "max_tokens", "reject"])("T26o/p core waits fo
     registerBusyloopRequestSite, fluxRouteFor, requestUrl: undefined, fluxRoutedTurn: false, isTerminal,
     // design-1022-grokwarm B3: the prompt write now asks for its prompt id; flag OFF it is the bare `support.promptMeta` spread
     promptMetaOf: () => ({}), pscope: { on: false },
+    // q1024 row 4 (core.ts: `if (compactionCarried !== undefined) recoveryCarried = compactionCarried`): this turn carries no compaction line
+    compactionCarried: undefined, recoveryCarried: undefined,
   });
   expect(delivered).not.toHaveBeenCalled();
   if (reason === "reject") { reject(new Error("child exited or rejected")); await expect(pending).rejects.toThrow("child exited"); }
@@ -209,6 +227,9 @@ it("T26j core records pending before setup failure and next load replays", async
     sessionResult: {}, turnConfig: {}, cliTurn: {}, env: {}, turnHalted: () => false,
     // d121dae1e: the block now also asks whether this turn resumed a session (a fresh one, here) before resetting a thinking variant.
     resumeId: undefined,
+    // ACP-EFFORT: the block now also builds the replacement-session bookkeeping and applies the effort rule (none here: no variants, no prewarm)
+    Replacement, EFFORT_HALT, replacement: undefined, proc: undefined, promptAttempt: undefined,
+    processEffortTouch: { get: () => undefined, set: () => true },
     // the fence and state of an unstopped send: admits everything, nothing sent yet (the unfenced product path)
     fence: { live: () => true, retired: () => false, check() {}, handedOff: false }, state: { promptSent: false, settled: false, stopRequested: false, cancelRequested: false },
   })).rejects.toThrow("setup failed");

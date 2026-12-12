@@ -225,3 +225,10 @@ export function buildEngineSigninRecipe(input: EngineSigninRecipeInput): EngineS
   const accountEnv = Object.fromEntries(row.accountKeys.flatMap((name) => ACCOUNT_ROOT_KEY_SET.has(name) && env[name] ? [[name, env[name]]] : []));
   return { kind: row.kind, argv, env, unsetKeys, accountRoot, accountEnv, label: input.label };
 }
+
+/** SWEEP-1210 SE27: an engine Murage signs in itself (a row here) is never sent to a terminal command; the owner reads the
+ *  line next to Murage's own Sign in button. An engine with no row keeps its own note. */
+export function signInNeededLine(driverKind: string, name: string, own: string): string {
+  const row = ENGINE_SIGNIN_TABLE[driverKind];
+  return row && row.kind !== "none" ? `${name} is not signed in. Sign in below.` : own;
+}

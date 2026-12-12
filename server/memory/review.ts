@@ -16,6 +16,7 @@ import { partitionOfScopeKey } from "../execution-audience.ts";
 import { redactSecretsInText } from "../redact.ts";
 import { readCorrectionTarget, recordForgotten, requireMemoryOwner, approveMemory, type CorrectionPinChoice } from "./authority.ts";
 import { recordLearningEvent } from "./learning-ledger.ts";
+import { notifyOwnerSave } from "./jobs.ts";
 import { ensureScope, type MemoryRoster } from "./policy.ts";
 import { PIP_ALL_KINDS_SQL, isPipKind } from "./pip-kinds.ts";
 import { revokeRecordDisclosures } from "./revocation.ts";
@@ -259,11 +260,9 @@ export function reviewSources(ticket: object, roster: MemoryRoster, input: { id:
     sources: rows.map(row => {
       let payload: { text?: string; occurredAt?: number } = {};
       try { payload = JSON.parse(String(row.payload)); } catch { /* an unreadable excerpt is shown as missing */ }
-      const original = payload.text ?? "";
-      const safe = redactSecretsInText(original);
-      // Evidence offsets address the original bytes. Once redaction changes
-      // them, show the safe whole unit instead of slicing past its label.
-      const bytes = (safe === original ? Buffer.from(original).subarray(Number(row.start_byte), Number(row.end_byte)).toString("utf8") : safe).trim();
+      // Evidence offsets address the original bytes: the memory's own span is sliced first and only that slice is redacted (as inspect
+      // does, settings.ts), never the whole message, which may hold another memory's (a forgotten one's) words (fd-forgetsimple4-ARB W4).
+      const bytes = redactSecretsInText(Buffer.from(payload.text ?? "").subarray(Number(row.start_byte), Number(row.end_byte)).toString("utf8")).trim();
       const thread = row.thread_id === null ? "" : String(row.thread_id);
       const botId = index.botThread.get(thread), groupId = index.groupThread.get(thread);
       const speaker = String(row.speaker);
@@ -321,6 +320,9 @@ function activateSlice(db: DatabaseSync, rows: Array<Record<string, any>>): Map<
     if (changed !== 1) throw fail("MEMORY_VERSION_CONFLICT");
     db.prepare("UPDATE memory_record_details SET confidence_basis='owner_confirmed' WHERE record_id=? AND record_version=? AND partition!='identity'").run(row.id, row.version);
     db.prepare("INSERT INTO memory_projection_receipts VALUES(?,?,0,'pending','pending',NULL) ON CONFLICT(record_id,record_version,index_generation) DO UPDATE SET lexical_status='pending',embedding_status='pending',error=NULL").run(row.id, row.version);
+    // q1024-memsearch-fable (MAIN-RULING memint-3 (3), OPUS n4:9283 HIGH-1): a Keep is the owner's own save, indexed at save time
+    // (the controller reads the pending receipt on a later turn of the loop, after this transaction: a rollback leaves nothing to send).
+    notifyOwnerSave(String(row.id), Number(row.version));
     if (db.prepare("SELECT 1 FROM memory_derivations WHERE parent_id=? LIMIT 1").get(row.id)) touched.push(String(row.id));
   }
   db.exec("UPDATE memory_meta SET data_revision=data_revision+1");
@@ -445,7 +447,7 @@ function saveWaitingVersion(db: DatabaseSync, row: Record<string, any>, text: st
   if (Number(latest?.version) !== row.version) throw fail("MEMORY_VERSION_CONFLICT");
   const next = row.version + 1, now = Date.now();
   db.prepare("UPDATE memory_records SET state='superseded',valid_to=? WHERE id=? AND version=? AND state='candidate'").run(now, row.id, row.version);
-  insertMemoryRecord(db, { id: String(row.id), version: next, scopeId: String(row.scope_id), kind: String(row.kind), text, assertion: "owner-statement", state: "candidate", validFrom: now, supersedesId: row.supersedes_id == null ? null : String(row.supersedes_id), createdAt: Number(row.created_at) });
+  insertMemoryRecord(db, { id: String(row.id), version: next, scopeId: String(row.scope_id), kind: String(row.kind), text, assertion: "owner-statement", state: "candidate", validFrom: now, validTo: row.valid_to != null && Number(row.valid_to) > now ? Number(row.valid_to) : null, supersedesId: row.supersedes_id == null ? null : String(row.supersedes_id), createdAt: Number(row.created_at) });
   db.prepare("INSERT INTO memory_evidence SELECT record_id,?,source_id,source_revision,start_byte,end_byte FROM memory_evidence WHERE record_id=? AND record_version=?").run(next, row.id, row.version);
   db.prepare("INSERT INTO memory_derivations SELECT parent_id,parent_version,child_id,? FROM memory_derivations WHERE child_id=? AND child_version=?").run(next, row.id, row.version);
   db.prepare("INSERT INTO memory_derivations VALUES(?,?,?,?)").run(row.id, row.version, row.id, next);

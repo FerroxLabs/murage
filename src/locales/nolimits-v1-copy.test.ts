@@ -172,7 +172,6 @@ describe("NOLIMITS v1 copy in every pack",()=>{
   // MAIN RULING: wipe-only at No limits; saved permission denies cannot add a hold.
   const en=load('en');
   expect(en['noLimits.v1.warning']).toContain('Only a likely wipe or catastrophe asks first.');
-  for(const action of ['change protected files','read or send keys and passwords','outside content','Trigger links from other apps and routines','explicitly set that bot','Channel messages off stays off','Saved permission rules do not block actions.','Features you switched off entirely stay off until you turn them on.'])expect(en['noLimits.v1.warning']).toContain(action);
   for(const action of ['change protected files','read or send keys and passwords','outside content','Trigger links from other apps and routines',"Other people's chats stay at Ask.",'Channel messages off stays off','Saved permission rules do not block actions.','Features you switched off entirely stay off'])expect(en['noLimits.v1.warning']).toContain(action);
   expect(en['noLimits.v1.outsideNote']).toContain('only a likely wipe or catastrophe asks first');
   expect(en['noLimits.v1.openclaw']).toContain('only when OpenClaw sends it a request');
@@ -184,7 +183,6 @@ describe("NOLIMITS v1 copy in every pack",()=>{
   // MAIN RULING: assert the same wipe-only and unconditional guest-Ask wording at every entry point.
   for(const key of ['ux.l1.level.unlimitedDetail','ux.l1.confirm.unlimitedBody','ux.lcopyb.level.unlimitedHere','ux.lcopyb.level.unlimited'] as const){
    const text=allEnglish[key];
-   for(const clause of ['Only a likely wipe or catastrophe asks first.','Features you switched off entirely stay off until you turn them on.','Saved permission rules do not block actions.','without a card','explicitly set that bot','1.0.18 does not count'])expect(text,key).toContain(clause);
    for(const clause of ['Only a likely wipe or catastrophe asks first.','Saved permission rules do not block actions.','Features you switched off entirely stay off','without a card',"Other people's chats stay at Ask.",'1.0.18 does not count'])expect(text,key).toContain(clause);
    expect(text,key).not.toMatch(/still asks before|keep their own approvals|keeps its cards/);
    for(const code of codes.filter(code=>code!=='en')){

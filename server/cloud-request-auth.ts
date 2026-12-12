@@ -20,6 +20,8 @@ import { ENGINE_TICKET_QUERY, ENGINE_TICKET_TTL_MS, checkEngineLoginTarget, crea
 import type { TicketStore } from "./single-use-ticket.ts";
 import { MEDIA_ASSET_ID_PATTERN, verifyMediaCapability } from "./media-assets.ts";
 import { MEDIA_CAPABILITY_QUERY_PARAM, MEDIA_ROUTES } from "../shared/media-assets.ts";
+import { READ_ONLY_OWNER_COPY } from "./db-busy.ts";
+import { isReadOnly } from "./read-only-state.ts";
 
 /** The device a pair hold was spent on, as the control plane computes it (cloudflare/control-plane/src/pairing.ts pairDeviceDigest). */
 export function pairDeviceDigest(device:{scope:string;publicKey:string;assertionKey:string}): string {
@@ -63,10 +65,11 @@ export interface CloudAuthOptions { sessions: CloudSessions;
 const cookieName = "__Host-murage";
 const sessionCookie = (value: string, maxAge: number) => `${cookieName}=${value}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=${maxAge}`;
 /** The coarse reason a refused ticket gives the door page; the fine outcome stays in the home's log. */
-function coarseDoorReason(outcome: DoorOutcome): "expired"|"too_many_devices"|"hold_required"|"refused" {
+function coarseDoorReason(outcome: DoorOutcome): "expired"|"too_many_devices"|"hold_required"|"idle"|"refused" {
   if (["ticket_expired","ticket_bad_times","ticket_stale_step_up","ticket_reused"].includes(outcome)) return "expired";
   if (outcome === "device_limit") return "too_many_devices";
   if (outcome === "desktop_hold_required" || outcome === "pair_hold_refused") return "hold_required";
+  if (outcome === "device_idle") return "idle";
   return "refused";
 }
 const bounded = (value: unknown, max: number): value is string => typeof value === "string" && value.length > 0 && value.length <= max;
@@ -204,7 +207,9 @@ export function createCloudRequestAuth(options: CloudAuthOptions) {
           try { await options.recoveryNotice(id,availableAt); } catch(error) { sessions.cancelRecovery(id); throw error; }
           reply(res,200,{recoveryId:id,availableAt}); return true;
         }
-        if (path === "/api/cloud/devices/list") { reply(res,200,{devices:sessions.listDevices(),fullScopeEver:sessions.fullScopeEver(),consumedHoldIds:sessions.consumedHoldIds()}); return true; }
+        // idleCode: present (true) only with this home's idle code on, so the control plane recognizes a phone and puts proof on a desktop ticket
+        // only for a home that reads them; off, the answer is the one 314e40623c sent.
+        if (path === "/api/cloud/devices/list") { reply(res,200,{devices:sessions.listDevices(),fullScopeEver:sessions.fullScopeEver(),consumedHoldIds:sessions.consumedHoldIds(),...(sessions.idleCode ? {idleCode:true} : {})}); return true; }
         if (path === "/api/cloud/devices/revoke") {
           const id=input.deviceId;
           if (typeof id !== "string" || !/^[a-f0-9-]{1,64}$/.test(id)) throw new Error(cloudHomeCopy.homeControlOperationRefused);
@@ -407,12 +412,17 @@ export function createCloudRequestAuth(options: CloudAuthOptions) {
       responses.track(res,bindings);
       return false;
     } catch (error) {
+      // A read-only (full-disk) start: a sign-in step that has to write (SQLITE_READONLY) is refused in the owner's disk words, as every other
+      // read-only write is (index.ts busyJson), never as a sign-in refusal (MAIN-RULING 2026-12-06T19:59:10Z). Other refusals keep their answer.
+      if (isReadOnly() && (Number((error as {errcode?:unknown}).errcode) & 0xff) === 8) {
+        early("internal_error"); reply(res,503,{error:READ_ONLY_OWNER_COPY,code:"DATABASE_BUSY",reason:"read-only-start",retryable:false}); return true;
+      }
       const status=(error as {status?:number}).status;
       early(status === 413 ? "body_too_large" : error instanceof SyntaxError ? "body_malformed" : "internal_error");
       if (status === 503) res.setHeader("retry-after","2");
-      // A refused challenge or refresh says whether the device was removed or the account is paused, so a computer forgets its
-      // sign-in only when it was really removed. Nothing else carries a reason.
+      // A refused challenge or refresh says whether the device was removed, the account is paused or the device is idle (it
+      // keeps its key and asks for the emailed code), so a computer forgets its sign-in only when it was really removed.
       const reason=(path === "/api/cloud/challenge" || path === "/api/cloud/refresh") && status !== 413 && status !== 503 ? (error as {reason?:unknown}).reason : undefined;
-      reply(res,status===413?413:status===503?503:403,{error:status===413?cloudHomeCopy.bodyTooLarge:status===503?cloudHomeCopy.controlPlaneActionUnavailable:cloudHomeCopy.signInRequestRefused, ...(reason === "revoked" || reason === "suspended" ? {reason} : {}), ...(path === "/.well-known/murage/environment" ? {environmentId:sessions.environmentId} : {})}); return true; }
+      reply(res,status===413?413:status===503?503:403,{error:status===413?cloudHomeCopy.bodyTooLarge:status===503?cloudHomeCopy.controlPlaneActionUnavailable:cloudHomeCopy.signInRequestRefused, ...(reason === "revoked" || reason === "suspended" || reason === "idle" ? {reason} : {}), ...(path === "/.well-known/murage/environment" ? {environmentId:sessions.environmentId} : {})}); return true; }
   };
 }

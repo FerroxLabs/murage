@@ -208,7 +208,7 @@ for (const skin of ["light", "dark"]) for (const width of [390, 1440]) test(`sec
     finishUpload!(); await expect(dialog.getByRole("button", { name: "Upload image", exact: true })).toBeEnabled();
   }
   const search = dialog.getByRole("searchbox", { name: "Search settings" });
-  await search.fill("working folder"); await expect(dialog.getByRole("heading", { name: "Access", exact: true })).toBeVisible();
+  await search.fill("working folder"); await expect(dialog.getByRole("heading", { name: "What it can reach", exact: true })).toBeVisible();
   const folder = dialog.getByRole("textbox", { name: "Working folder path", exact: true }); const original = await folder.inputValue();
   await folder.fill("/fixture-unsaved-folder");
   await search.fill("personality"); await expect(dialog.getByRole("textbox", { name: /^Personality/ })).toBeVisible();

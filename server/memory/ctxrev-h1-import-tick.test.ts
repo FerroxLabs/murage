@@ -26,7 +26,6 @@ import { bindConsumingTurn, emitConsumingTurnResponse, registerConsumingDescript
 import { ownerMemoryTicket } from "./authority.ts";
 import { memoryAccess, reconcileMemoryRoster, type MemoryRoster } from "./policy.ts";
 import { commitMemoryImport, IMPORT_CHUNK_DIFF, previewMemoryImport, syncTrackedMemoryImports } from "./import.ts";
-import { maintainRecallViewSlice, prepareRecallContextSync } from "./recall-view.ts";
 import { buildMemoryBundle } from "./bundle.ts";
 import { MemoryDispatchReceipt } from "./dispatch.ts";
 import { searchMemory } from "./search.ts";
@@ -34,6 +33,8 @@ import { noteMemoryLookup, receiptLineageRef, resetSessionHolds } from "./disclo
 import { LineageAllowance } from "./lineage-allowance.ts";
 import { REVOKE_WRITE_BUDGET } from "./revoke-budget.ts";
 import { commitRevoke } from "./revoke-commit.ts";
+import { forgetMemory } from "./forget.ts";
+import { runRevocationJobsNow } from "./memory-revocation.ts";
 import { writeMemory } from "./revoke-marker.ts";
 import { denyGeneration, refsLookup } from "./deny-read.ts";
 import { addTurnParents, checkedOpenTurns, closeTurnLineage, openTurnLineage, refuseRetainedTurn } from "./lineage-write.ts";
@@ -83,9 +84,7 @@ function routineWrites(text: string) {
 function access(bot = "a", thread = "thread-a") {
   const registry = new InternalCapabilities(), generation = registry.begin(bot, thread);
   const token = registry.mint({ botId: bot, threadId: thread, generation, depth: 0, kind: "memory", skillAuthoring: false });
-  prepareRecallContextSync(bot, thread, roster);
   const a = memoryAccess(registry, registry.resolve(`Bearer ${token}`)!, () => roster);
-  while (!maintainRecallViewSlice(a.view)) { /* the recall view is built before the turn */ }
   return a;
 }
 const chunkOf = (index: number) => database().prepare("SELECT id,version,state FROM memory_records WHERE id LIKE ? ORDER BY version").all(`%:chunk:${index}`) as Array<{ id: string; version: number; state: string }>;
@@ -100,11 +99,11 @@ const refused = () => warnings.filter(text => text.startsWith("[memory] retained
 
 /** The owner's running turn: its frame recall (the chunk `frame` brings, or none) is delivered and joined to the turn; every engine reply
  * is released only through the consuming response gate, which runs the retained fence (send-fence.ts) over everything the turn holds. */
-async function runningTurn(frame: number | null, session = "session-a") {
+async function runningTurn(frame: number | null, session = "session-a", reader: LineageReader = OWNER) {
   const db = database(), turnId = `turn-${session}`, a = access();
   const turn = openTurnLineage(db, { threadId: "thread-a", turnId });
   const refusedWith: LineageVerdict[] = [];
-  prepareRetainedFence(turn, OWNER, verdict => { refusedWith.push(verdict); }, db);
+  prepareRetainedFence(turn, reader, verdict => { refusedWith.push(verdict); }, db);
   addTurnParents(turn, [{ kind: "none", reason: "owner-text" as never }]);
   const query = frame === null ? "anything new today" : `what are my ${SUBJECTS[frame]} notes`;
   const dispatch = new MemoryDispatchReceipt(await buildMemoryBundle(query, a, helper(frame), { allowance: LineageAllowance.tool() }), a, "fixture", turn);
@@ -120,7 +119,10 @@ async function runningTurn(frame: number | null, session = "session-a") {
   const reply = () => { const write = vi.fn(() => "written"); emitConsumingTurnResponse(binding, registerConsumingDescriptor("native:openai:tool-append", "native"), { bytes: 8, refs: [], write }); return write; };
   /** The engine calls memory_search mid-turn: the hits join the turn on its lookup companion receipt. */
   const lookup = async (index: number) => {
-    const found = await searchMemory(`what are my ${SUBJECTS[index]} notes`, a, helper(index), { allowance: LineageAllowance.tool() });
+    // q1024-memrecall-fable (MAIN DESIGN RULING 2026-11-28T11:20Z, BM25 primary: a word hit is never removed because another record has a
+    // meaning score): "what are my <subject> notes" now also answers the other chunks, which share the word "notes" and which this helper
+    // gives no score. The lookup these rows are about is of ONE chunk, so it asks for the chunk's own subject; every assertion is unchanged.
+    const found = await searchMemory(SUBJECTS[index], a, helper(index), { allowance: LineageAllowance.tool() });
     expect(found.hits.map(hit => hit.id)).toContain(active(index).id);
     dispatch.noteLookup(found.hits.map(hit => ({ id: hit.id, version: hit.version, evidence: hit.evidence.map(handle => ({ sourceId: String(handle.sourceId), revision: Number(handle.revision) })) })), a);
     return { id: `${bundle.bundleId}:lookup`, ref: receiptLineageRef(db, `${bundle.bundleId}:lookup`)! };
@@ -391,5 +393,53 @@ it("fail closed RJ4a: a forget of an in-between revision (v2 of v1..v3), with no
     // the notebook forgotten at the in-between revision only
     database().prepare("INSERT INTO memory_tombstones VALUES('tomb-mid-src','source',?,2,NULL,0,'fixture',0)").run(sourceOf(1));
     expect(release(found.ref)).toEqual({ state: "withheld", reason: "deny-memory" });
+  } finally { w.close(); }
+});
+
+// ASTRA :22782 / FABLE :22786 (ledger M05), on the live turn path: a line Forget replaces a chunk one version above the notebook revision
+// (restore.ts forgetNotebookLines) and the next change takes the revision above it (import.ts), so a chunk an earlier line Forget touched
+// (never kept, rewritten at every change) skips a version number no notebook revision holds. A running turn whose frame cited it must keep
+// its next tool round: the skip is no removal (deny-read.ts reimportedChunk counts the notebook's revisions, not the integers).
+it("RED M05 skip: a running turn shown a chunk an earlier line Forget touched keeps replying after a second line Forget and an append", async () => {
+  IMPORT_CHUNK_DIFF.keep = true;
+  seed(lines.join("\n"));
+  const notebook = sourceOf(1), memoryDir = join(ensureWorkspace("a"), "memory");
+  /** The owner forgets a second notebook (memory/<name>) holding one line of MEMORY.md: D7 takes the line out of MEMORY.md too. */
+  const forgetLineVia = (name: string, text: string) => {
+    mkdirSync(memoryDir, { recursive: true }); writeFileSync(join(memoryDir, name), text);
+    const ticket = ownerMemoryTicket();
+    commitMemoryImport(ticket, previewMemoryImport(ticket, [{ kind: "bot", botId: "a", topic: name }], roster).previewId, roster, false);
+    const copy = String((database().prepare("SELECT id FROM memory_sources WHERE kind='legacy-import' AND id!=? AND state='active'").get(notebook) as { id: string }).id);
+    forgetMemory(ownerMemoryTicket(), { kind: "source", id: copy });
+    removeTempDirSync(memoryDir);
+    runRevocationJobsNow(database());
+  };
+  const revision = () => Number((database().prepare("SELECT revision FROM memory_sources WHERE id=?").get(notebook) as { revision: number }).revision);
+  forgetLineVia("copy.md", lines[40]!);
+  const rest = lines.filter((_, i) => i !== 40);
+  routineWrites([...rest, line(100)].join("\n"));
+  // the engine's mid-turn memory_search is shown chunk 1 (its lookup receipt cites it at this version and the notebook at this revision).
+  // ASTRA :23179: a turn in the owner's chat that index.ts judges by content at every release ({ audience: null }, index.ts directOwnerAudience
+  // without ownerTurn, e.g. a turn a webhook, channel or app started). The audience reader (OWNER) loses every receipt older than a Forget's
+  // epoch bump (deny-read.ts "watermark") and the owner's own turn is never judged again at a release (send-fence.ts MAIN-RULING REMOVAL), so neither reaches this rule
+  const w = await runningTurn(null, "session-a", CONTENT);
+  try {
+    const found = await w.lookup(1);
+    const at = revision(), cited = active(1).version;
+    expect([at, cited]).toEqual([3, 3]);
+    expect(release(found.ref)).toEqual({ state: "shown" });
+    // ASTRA :23179: the second line Forget (another chunk) lands while that lookup receipt is already live in the running turn; it moves
+    // neither the notebook revision nor chunk 1, so the turn keeps what it was shown
+    forgetLineVia("copy2.md", line(100));
+    expect([revision(), active(1).version, release(found.ref)]).toEqual([at, cited, { state: "shown" }]);
+    // an unrelated append: chunk 1's words are unchanged, its version skips the number the second Forget's successor took
+    routineWrites([...rest, line(101)].join("\n"));
+    expect([revision(), chunkOf(1).filter(row => row.version > cited).map(row => [row.version, row.state])]).toEqual([at + 2, [[at + 2, "active"]]]);
+    // the engine's next reply goes out through the consuming response gate (the retained fence over everything the turn holds), and the
+    // fence still releases what the turn was shown
+    let write: ReturnType<typeof vi.fn> | undefined;
+    expect(() => { write = w.reply(); }).not.toThrow();
+    expect([write?.mock.calls.length, refused(), w.refusedWith]).toEqual([1, [], []]);
+    expect(release(found.ref)).toEqual({ state: "shown" });
   } finally { w.close(); }
 });

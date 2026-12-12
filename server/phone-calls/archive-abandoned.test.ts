@@ -6,7 +6,7 @@
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { launchVerificationServer } from "../../scripts/control-murage.ts";
-import { DatabaseSync } from "../sqlite-open.ts";
+import { DatabaseSync } from "../testing/sqlite-metered.ts";
 import type { CallRow } from "./contracts.ts";
 import { PHONE_KEY_ORIGIN, PHONE_SECRETS_ENV } from "./phone-secrets.ts";
 import { SqliteCallStore } from "./store.ts";

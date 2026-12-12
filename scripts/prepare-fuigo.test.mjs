@@ -29,39 +29,39 @@ import {
   verifyPinnedBinary,
 } from "./prepare-fuigo.mjs";
 
-// Pending Fuigo 1.0.43 pins, filled with the verified release record. A shipped binary
+// Pending Fuigo 1.0.51 pins, filled with the verified release record. A shipped binary
 // is never a floating range, so these live here as literals: changing the pin
 // has to be a deliberate edit in two places.
 const PINNED_ASSETS = {
   "darwin-arm64": {
     package: "@fuigo/darwin-arm64",
-    tarballSha256: "820b41761792ecd4e706318339fc756ba11c0b9827c29a6839a662d39211b480",
-    binarySha256: "b5ea4aecd27b0e913026086e5ab5cac103c8fbfbb9ca26c24ce6117e19620091",
+    tarballSha256: "26fb7c4adf190aeffb57bd6f54ca3395169a762a9b534b9e548186ab47479545",
+    binarySha256: "76333ba2bc7eb13bdac7dc64496fde683241c2bdcd7bd8e606277459d0b7a46b",
   },
   "darwin-x64": {
     package: "@fuigo/darwin-x64",
-    tarballSha256: "f6542623d00d16fd0800abba7a5e70a2e924f69a8008bfa558257c0ef8ff6f85",
-    binarySha256: "3dbdcd2d99a65889524b6b77295b4f2a87d9cfd5db50b66fd421fa4f5cc80e4a",
+    tarballSha256: "0548aa7bb23645bc474511bfd774eb8ddd2c858cf387f81825086e0c5a31e9ae",
+    binarySha256: "95198e927dd0fc8456dcc40ab77cba15c5fbe24e73fcc3e8834b8cdb0e595bb4",
   },
   "linux-arm64": {
     package: "@fuigo/linux-arm64",
-    tarballSha256: "fb28ae482cb11b0899d8200a7133857526473d583a24d79e96443099ef901139",
-    binarySha256: "1f83ffb549ab08e9668841e3d1aec0a70335187a6340687a2a3872353cffafae",
+    tarballSha256: "c193b0bf26d9d810bf27f0308c439e9c9edca41fad580b7b3fb12e3416c3d51e",
+    binarySha256: "a99b832f296ac07087f05e5752b6276862968f50690233232017875b30454d36",
   },
   "linux-x64": {
     package: "@fuigo/linux-x64",
-    tarballSha256: "3d0d0932ed82e9ca497fb504f2aa87f2a9caa08f387277257d27772064497eb5",
-    binarySha256: "d62ea93bc75ed09693e1b085b320c5656bd96429511d5d2f494886ca909861a1",
+    tarballSha256: "5e956e4843258b67acfa4d63e226b15fc917575711d086fadbed73843776f9a3",
+    binarySha256: "605adc152ab9828e3a07a6dd4ab6710b3b8f9e8bf43419d9bf4556cfa732aa8c",
   },
   "win32-arm64": {
     package: "@fuigo/win32-arm64",
-    tarballSha256: "01883dbb7a504ecf268746a6651f6b0c62294d61123627486b2dadc7611000ea",
-    binarySha256: "9e01826db39082ee3d9dccd024563beef49eaaff0663ff288be6053de28dfc0e",
+    tarballSha256: "e88060d7bd7be2deccc9118ac53d3a4e20a2e11700ba72dbb5dfb571c2221f02",
+    binarySha256: "a80ad293b42704a01c1637dbb6060e4b1d279d3698acbd3beb90dc95fc67571a",
   },
   "win32-x64": {
     package: "@fuigo/win32-x64",
-    tarballSha256: "329627e2f0503a09dd661b66de189dc805c45409d5f2cc3b70aee1d1b21272f0",
-    binarySha256: "f837e817a71acce83d17542a84ad9e9fc5d8215e995ff45ae9c0ccd0b215bfdd",
+    tarballSha256: "2e671abbaf5411b07dfed450272d98258c514cef052d51787d688deae11b090e",
+    binarySha256: "32bb9fc56cde8621d05c51f937985e08fadab626f865efb2ad07f43a3f09da45",
   },
 };
 
@@ -95,16 +95,16 @@ function executableFixture(target) {
 }
 
 describe("pinned fuigo packaging", () => {
-  it("ties every active pin to the pending or verified 1.0.43 receipt", () => {
-    const proof = JSON.parse(readFileSync(new URL("./fuigo-1.0.43-provenance.json", import.meta.url), "utf8"));
-    expect(proof.version).toBe("1.0.43");
+  it("ties every active pin to the pending or verified 1.0.51 receipt", () => {
+    const proof = JSON.parse(readFileSync(new URL("./fuigo-1.0.51-provenance.json", import.meta.url), "utf8"));
+    expect(proof.version).toBe("1.0.51");
     expect(proof.packages).toHaveLength(7);
     expect(proof.installScriptsExecuted).toBe(false);
     expect(proof.nativeExecutablesRun).toBe(false);
     expect(["FILL\x2dAT-NPM", "filled"]).toContain(proof.status);
     const pending = proof.status === "FILL\x2dAT-NPM";
     for (const row of proof.packages) {
-      expect(row.version).toBe("1.0.43");
+      expect(row.version).toBe("1.0.51");
       expect(row.tarballSha256).toMatch(pending ? /^FILL\x2dAT-NPM$/ : /^[a-f0-9]{64}$/);
       expect(row.integrity).toMatch(pending ? /^FILL\x2dAT-NPM$/ : /^sha512-[A-Za-z0-9+/]{86}==$/);
       expect(row.shasum).toMatch(pending ? /^FILL\x2dAT-NPM$/ : /^[a-f0-9]{40}$/);
@@ -131,7 +131,7 @@ describe("pinned fuigo packaging", () => {
   });
 
   it("pins the exact shipped version and a complete digest pair per target", () => {
-    expect(FUIGO_VERSION).toBe("1.0.43");
+    expect(FUIGO_VERSION).toBe("1.0.51");
     for (const file of ["../shared/capabilities/engines.yaml", "../shared/capability-db.ts"]) {
       const knowledge = readFileSync(new URL(file, import.meta.url), "utf8");
       expect(knowledge).toContain(`Desktop Murage bundles Fuigo ${FUIGO_VERSION};`);
@@ -139,19 +139,19 @@ describe("pinned fuigo packaging", () => {
     expect(FUIGO_ASSETS).toEqual(PINNED_ASSETS);
     for (const target of Object.keys(PINNED_ASSETS)) {
       // npm names a scoped package's tarball after the UNSCOPED half, so the
-      // basename is `<target>-1.0.43.tgz`, never `@fuigo/<target>-1.0.43.tgz`.
-      expect(tarballName(target)).toBe(`${target}-1.0.43.tgz`);
+      // basename is `<target>-1.0.51.tgz`, never `@fuigo/<target>-1.0.51.tgz`.
+      expect(tarballName(target)).toBe(`${target}-1.0.51.tgz`);
       expect(tarballName(target)).not.toContain("/");
       expect(tarballUrl(target)).toBe(
-        `https://registry.npmjs.org/@fuigo/${target}/-/${target}-1.0.43.tgz`,
+        `https://registry.npmjs.org/@fuigo/${target}/-/${target}-1.0.51.tgz`,
       );
       // The URL carries the pin, so a staged binary can never come from
       // whatever `latest` happens to be on the registry that day.
-      expect(tarballUrl(target)).toContain("-1.0.43.tgz");
+      expect(tarballUrl(target)).toContain("-1.0.51.tgz");
     }
   });
 
-  it("pins every target fuigo@1.0.43 publishes, including ones it does not stage", () => {
+  it("pins every target fuigo@1.0.51 publishes, including ones it does not stage", () => {
     // The pin list is the reviewed-digest list; targetsForHost is the
     // packaged-target list. They are allowed to differ, and do.
     expect(Object.keys(FUIGO_ASSETS).sort()).toEqual([
@@ -167,8 +167,8 @@ describe("pinned fuigo packaging", () => {
   it("offers npm and GitHub Release URLs for the same pinned tarball on every target", () => {
     for (const target of Object.keys(PINNED_ASSETS)) {
       expect(tarballUrls(target)).toEqual([
-        `https://registry.npmjs.org/@fuigo/${target}/-/${target}-1.0.43.tgz`,
-        `https://github.com/FerroxLabs/fuigo/releases/download/v1.0.43/fuigo-${target}-1.0.43.tgz`,
+        `https://registry.npmjs.org/@fuigo/${target}/-/${target}-1.0.51.tgz`,
+        `https://github.com/FerroxLabs/fuigo/releases/download/v1.0.51/fuigo-${target}-1.0.51.tgz`,
       ]);
     }
   });
@@ -184,7 +184,7 @@ describe("pinned fuigo packaging", () => {
     try {
       expect(await registryBytes("linux-x64", { fetcher, archiveDirectory: "" })).toEqual(bytes);
       expect(fetcher.mock.calls.map(([url]) => url)).toEqual(tarballUrls("linux-x64").slice(0, failure === "none" ? 1 : 2));
-      expect(checksum).toHaveBeenCalledExactlyOnceWith(bytes, PINNED_ASSETS["linux-x64"].tarballSha256, "linux-x64-1.0.43.tgz");
+      expect(checksum).toHaveBeenCalledExactlyOnceWith(bytes, PINNED_ASSETS["linux-x64"].tarballSha256, "linux-x64-1.0.51.tgz");
     } finally {
       checksum.mockRestore();
     }
@@ -381,10 +381,10 @@ describe("pinned fuigo packaging", () => {
 
   it("records the pin in the staged manifest so a stale tree is restaged", () => {
     expect(expectedManifest("darwin-arm64")).toEqual({
-      version: "1.0.43",
+      version: "1.0.51",
       target: "darwin-arm64",
-      registryPackage: "@fuigo/darwin-arm64@1.0.43",
-      tarball: "darwin-arm64-1.0.43.tgz",
+      registryPackage: "@fuigo/darwin-arm64@1.0.51",
+      tarball: "darwin-arm64-1.0.51.tgz",
       tarballSha256: PINNED_ASSETS["darwin-arm64"].tarballSha256,
       binarySha256: PINNED_ASSETS["darwin-arm64"].binarySha256,
     });

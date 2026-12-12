@@ -94,7 +94,7 @@ function programRecords(inv:Invocation):EffectRecord[] {
   return effects;
  }
  if(p==='find'&&['--help','--version','-help','-version'].includes(words[0]??''))return effects;
- if(p==='find')return [...effects,...findRecords(inv)];
+ if(p==='find')return [...effects,...findRecords(inv,false,origin??=invocationSnapshot(inv))];
  // PowerShell consumers and producers: one effect model (pwsh-model.ts). MAIN RULING WIPE-V3-PREMISE is applied there.
  if(inv.dialect==='pwsh'&&cmdletFor(p))return [...effects,...pwshEffects(inv).map(record)];
  if(['rd','del','erase','move','ren','rename','robocopy'].includes(p)||p==='rmdir'&&inv.dialect!=='sh'){

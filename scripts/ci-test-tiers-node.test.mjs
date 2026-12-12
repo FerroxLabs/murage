@@ -1,7 +1,7 @@
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parse } from 'yaml';
 import { tmpdir } from 'node:os';
 import { it, expect } from 'vitest';
@@ -272,3 +272,200 @@ it('runs positive file-store skill approvals on Linux and Mac and keeps the Wind
   for (const file of positive) expect(windows).not.toContain(file);
   expect(windows).toContain('server/skill-switch-storage.test.ts');
 });
+
+// SC11: a Windows shard passed while room, delegation and folder-trust gate rows marked `all` skipped their whole body there
+// through `const posixOnly = describe.skipIf(process.platform === "win32")`. check (ci.yml "Every Vitest file is classified")
+// refuses a row that claims an OS its file skips, whether the guard is written inline or through such an alias, at the top
+// level or on each test inside a plain describe (backup-restore-roundtrip skipped every test on Windows that way).
+it.each([
+  ['an alias', 'const posixOnly = describe.skipIf(process.platform === "win32");\n\nposixOnly("rooms", () => {});\n'],
+  ['an inline guard', 'describe.skipIf(process.platform === "win32")("rooms", () => {});\n'],
+  ['a platform boolean', 'const windows = process.platform === "win32";\n\ndescribe.skipIf(windows)("rooms", () => {});\n'],
+  ['a negated platform boolean', 'const posix = process.platform !== "win32";\n\ndescribe.skipIf(!posix)("rooms", () => {});\n'],
+  ['a guard on each test inside a plain describe', 'describe("rooms", () => {\n  it.skipIf(process.platform === "win32")("waits", () => {});\n  it.skipIf(process.platform === "win32")("delegates", () => {});\n});\n'],
+  ['an alias on each test inside a plain describe', 'const posixIt = it.skipIf(process.platform === "win32");\n\ndescribe("rooms", () => {\n  posixIt("waits", () => {});\n});\n'],
+  ['a guarded describe whose tests carry no guard of their own', 'describe.skipIf(process.platform === "win32")("rooms", () => {\n  it("waits", () => {});\n});\n'],
+])('a gate row marked all is refused when its file skips Windows through %s', (_label, source) => fixture((root, write) => {
+  write('shared/example.test.ts', source);
+  expect(check(root).problems).toEqual(['gate file shared/example.test.ts claims windows but its whole body skips there (runs on linux+mac): make it run there or list only linux+mac']);
+  write('ci/gate-tests.txt', 'shared/example.test.ts\tlinux+mac\tfixture\n');
+  expect(check(root).problems).toEqual([]);
+}));
+
+// A platform guard the checker cannot read (a compound, or a constant set from the platform) must not pass as all:
+// 26 gate rows marked all skipped an OS that way (Linux-only mounts, no restic, bash or raw age on Windows, Windows-only addons).
+it.each([
+  ['a compound platform boolean', 'const LOCAL = process.platform === "linux" && mounts();\n\nit.runIf(LOCAL)("rooms", () => {});\n'],
+  ['a constant set from the platform', 'const BASH = process.platform === "win32" ? null : "/bin/bash";\n\ndescribe.skipIf(!BASH)("rooms", () => {});\n'],
+  ['an inline compound guard', 'describe.skipIf(!built || process.platform !== "linux")("rooms", () => {});\n'],
+  ['a constant imported from a module that sets it from the platform', 'import { pinned as rawHost } from "./guards.ts";\n\ndescribe.skipIf(!rawHost)("rooms", () => {});\n'],
+  ['a function imported from a module whose signature reads such a constant', 'import { unavailable } from "./guards.ts";\n\nit.skipIf(unavailable())("rooms", () => {});\n'],
+  ['a constant computed from such a function', 'import { unavailable } from "./guards.ts";\n\nconst noHost = unavailable();\n\ndescribe.skipIf(noHost)("rooms", () => {});\n'],
+  ['such a constant on each test inside a plain describe', 'import { unavailable } from "./guards.ts";\n\nconst noHost = unavailable();\n\ndescribe("rooms", () => {\n  it.skipIf(noHost)("waits", () => {});\n});\n'],
+  ['such a constant on a describe around unguarded tests', 'import { unavailable } from "./guards.ts";\n\nconst noHost = unavailable();\n\ndescribe.skipIf(noHost)("rooms", () => {\n  it("waits", () => {});\n});\n'],
+])('a gate row marked all is refused when %s decides where its file runs', (_label, source) => fixture((root, write) => {
+  write('shared/guards.ts', 'export const pinned = pinFor(process.platform, process.arch) !== null;\nexport function unavailable(host = pinned) { return !host; }\n');
+  write('shared/example.test.ts', source);
+  expect(check(root).problems).toEqual(['gate file shared/example.test.ts claims all but a platform guard decides where its whole body runs: list the OSes it runs on (linux+mac+windows when it runs on all three)']);
+  write('ci/gate-tests.txt', 'shared/example.test.ts\tlinux\tfixture\n');
+  expect(check(root).problems).toEqual([]);
+}));
+
+// A test runs only where its own guard and every enclosing guard let it: a describe that skips mac around a test that skips
+// Windows runs on linux alone.
+it('a guard inside a guarded describe narrows it further', () => fixture((root, write) => {
+  write('shared/example.test.ts', 'describe.skipIf(process.platform === "darwin")("rooms", () => {\n  it.skipIf(process.platform === "win32")("waits", () => {});\n});\n');
+  expect(check(root).problems).toEqual(['gate file shared/example.test.ts claims mac+windows but its whole body skips there (runs on linux): make it run there or list only linux']);
+  write('ci/gate-tests.txt', 'shared/example.test.ts\tlinux\tfixture\n');
+  expect(check(root).problems).toEqual([]);
+}));
+
+it.each([
+  ['a plain describe with one unguarded test', 'describe("rooms", () => {\n  it.skipIf(process.platform === "win32")("waits", () => {});\n  it("delegates", () => {});\n});\n'],
+  ['a one-line describe beside a guarded one', 'describe("rooms", () => { it("delegates", () => {}); });\n\ndescribe("folders", () => {\n  it.skipIf(process.platform === "win32")("waits", () => {});\n});\n'],
+])('%s still runs everywhere', (_label, source) => fixture((root, write) => {
+  write('shared/example.test.ts', source);
+  expect(check(root).problems).toEqual([]);
+}));
+
+it('a guard on something other than the platform still reads as all', () => fixture((root, write) => {
+  write('shared/example.test.ts', 'const DB = hasDatabase();\n\ndescribe.skipIf(!DB)("rooms", () => {});\n');
+  expect(check(root).problems).toEqual([]);
+}));
+
+it.each(['server/room-delegation-wait-api.test.ts', 'server/room-turn-engine-api.test.ts', 'server/folder-trust-api.test.ts'])('%s runs on the Windows gate (SC11)', file => {
+  expect(select({ tier: 'gate', os: 'windows' }).files).toContain(file);
+  expect(check().problems.filter(problem => problem.includes(file))).toEqual([]);
+});
+
+// SC13: a human spec that can never run passes its CI job as "skipped" (setup-first-run and setup-blocked were file-wide
+// test.skip(true); first-run-import skipped unless project "desktop" while only the "first-run" config ran it).
+// check (ci.yml "Every Vitest file is classified") refuses both shapes.
+it.each([
+  ['a file-wide skip', 'setup-dead.human.spec.ts', 'test.skip(true, "blocked");\n', 'human spec src/e2e/setup-dead.human.spec.ts skips tests unconditionally (test.skip(true), test.skip() or test.describe.skip): make it run or delete it'],
+  ['a skipped describe', 'setup-dead.human.spec.ts', 'test.describe("checklist", () => {\n  test.describe.skip("blocked", () => {});\n});\n',
+    'human spec src/e2e/setup-dead.human.spec.ts skips tests unconditionally (test.skip(true), test.skip() or test.describe.skip): make it run or delete it'],
+  ['a project no config running it defines', 'first-run-dead.human.spec.ts', 'test("import", async ({}, info) => {\n  test.skip(info.project.name !== "desktop", "one journey");\n});\n',
+    'human spec src/e2e/first-run-dead.human.spec.ts runs only on project "desktop", which no config running it defines (first-run): it never runs'],
+])('a human spec that never runs is refused: %s', (_label, name, source, problem) => fixture((root, write) => {
+  write('playwright.config.ts', 'export default { testIgnore: ["**/first-run-*.human.spec.ts", "**/first-run-dead.human.spec.ts"], projects: [{ name: "desktop" }, { name: "mobile" }] };\n');
+  write('playwright.first-run.config.ts', 'export default { testMatch: "first-run-*.human.spec.ts", projects: [{ name: "first-run" }] };\n');
+  write(`src/e2e/${name}`, source);
+  expect(check(root).problems).toEqual([problem]);
+  write(`src/e2e/${name}`, source.replace('test.skip(true, "blocked");', 'test("runs", () => {});').replace('test.describe.skip(', 'test.describe(').replace('"desktop"', '"first-run"'));
+  expect(check(root).problems).toEqual([]);
+}));
+
+it('no gate row in this repository claims an OS its file skips (SC11)', () => {
+  expect(check().problems.filter(problem => problem.startsWith('gate file '))).toEqual([]);
+});
+
+it('no human spec in this repository is dead (SC13)', () => {
+  expect(check().problems.filter(problem => problem.startsWith('human spec '))).toEqual([]);
+});
+
+// SC11b: a gate file whose every test reported skipped passed its shard with nothing tested, whatever guard skipped it (here a
+// runtime probe no source reading can see). Each gate Vitest step writes Vitest's JSON report; ci.yml's "List GATE files whose
+// tests all skipped" step reads them. This runs two real Vitest runs on fixture files (a shard and a standard-user run), then
+// that step's own script on their reports.
+const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
+const ciSteps = () => parse(readFileSync(join(REPO, '.github/workflows/ci.yml'), 'utf8')).jobs.vitest.steps;
+it('the gate step reports list every gate file whose tests all skipped on that OS (SC11b)', () => fixture((root, write) => {
+  for (const file of ['scripts/ci-test-tiers.mjs', 'scripts/run-isolated-human-specs.mjs']) copyFileSync(join(REPO, file), join(root, file));
+  symlinkSync(join(REPO, 'node_modules'), join(root, 'node_modules'), 'junction');
+  const probe = 'globalThis.fixtureHost === undefined';
+  write('shared/rooms.test.mjs', `describe.skipIf(${probe})("rooms", () => {\n  it("waits", () => {});\n  it("delegates", () => {});\n});\n`);
+  write('shared/folders.test.mjs', `it.skipIf(${probe})("trusts", () => {});\nit("lists", () => {});\n`);
+  write('shared/shadow.test.mjs', `it.skipIf(${probe})("closes", () => {});\n`);
+  write('shared/slow.test.mjs', 'it("soaks", { tags: ["nightly"] }, () => {});\n');
+  write('shared/linux.test.mjs', `it.skipIf(${probe})("mounts", () => {});\n`);
+  write('shared/macshadow.test.mjs', `it.skipIf(${probe})("closes", () => {});\n`);
+  write('shared/broken.test.mjs', `it.skipIf(${probe})("trusts", () => {});\nit("lists", () => { throw new Error("fixture failure"); });\n`);
+  write('shared/wal.test.mjs', `it("soaks", { tags: ["perf-budget"] }, () => {});\nit.skipIf(${probe})("recovers", () => {});\n`);
+  write('ci/gate-tests.txt', ['example', 'rooms', 'folders', 'shadow', 'macshadow', 'broken', 'slow', 'wal'].map(name => `shared/${name}.test.${name === 'example' ? 'ts' : 'mjs'}\tall\tfixture\n`).join('') + 'shared/linux.test.mjs\tlinux\tfixture\n');
+  write('ci/skip-by-design.txt', 'shared/shadow.test.mjs\twindows\tfixture skips it on purpose\nshared/macshadow.test.mjs\tmac\tfixture skips it on mac only\n');
+  const temp = join(root, 'runner-temp');
+  mkdirSync(join(temp, 'winrt'), { recursive: true });
+  const tags = '[{ name: "nightly" }, { name: "perf-budget" }]';
+  write('vitest.shard.config.mjs', `export default { test: { include: ["shared/*.test.mjs"], exclude: ["shared/wal.test.mjs"], tags: ${tags} } };\n`);
+  write('vitest.wal.config.mjs', `export default { test: { include: ["shared/wal.test.mjs"], tags: ${tags} } };\n`);
+  for (const [config, report] of [['vitest.shard.config.mjs', 'vitest-gate.json'], ['vitest.wal.config.mjs', 'winrt/vitest-gate-standard-user.json']]) {
+    const run = spawnSync(process.execPath, [join(REPO, 'node_modules/vitest/vitest.mjs'), 'run', '--root', root, '--config', join(root, config), '--globals',
+      '--tags-filter=!nightly && !perf-budget', '--reporter=default', '--reporter=json', `--outputFile.json=${join(temp, report)}`], { cwd: root, encoding: 'utf8', timeout: 120_000 });
+    expect(existsSync(join(temp, report)), run.stdout + run.stderr).toBe(true);
+  }
+  const script = ciSteps().find(step => step.name === 'List GATE files whose tests all skipped')?.run ?? '';
+  const step = spawnSync('bash', ['-c', script], { cwd: root, encoding: 'utf8', env: { ...process.env, RUNNER_OS_NAME: 'windows-latest', RUNNER_TEMP: temp } });
+  const warned = step.stdout.split('\n').filter(line => line.startsWith('::warning file=')).map(line => line.slice('::warning file='.length, line.indexOf('::', 2)));
+  expect(warned, step.stdout + step.stderr).toContain('shared/rooms.test.mjs');
+  expect(warned).toContain('shared/wal.test.mjs');
+  expect(warned).toContain('shared/macshadow.test.mjs');
+  expect(warned).not.toContain('shared/broken.test.mjs');
+  expect(warned).not.toContain('shared/folders.test.mjs');
+  expect(warned).not.toContain('shared/shadow.test.mjs');
+  expect(warned).not.toContain('shared/slow.test.mjs');
+  expect(warned).not.toContain('shared/linux.test.mjs');
+  expect(warned).toEqual(['shared/macshadow.test.mjs', 'shared/rooms.test.mjs', 'shared/wal.test.mjs']);
+  expect(step.status).toBe(0);
+  // The flip MAIN makes after one full CI run per OS (MAIN-RULING :22021 term 3): with --error the same list fails the step,
+  // a report in which every gate file ran still passes, and a missing report fails instead of passing with nothing read.
+  const skipped = (...args) => spawnSync(process.execPath, ['scripts/ci-test-tiers.mjs', 'skipped', '--os', 'windows', ...args], { cwd: root, encoding: 'utf8' });
+  const reports = ['vitest-gate.json', 'winrt/vitest-gate-standard-user.json'].flatMap(report => ['--report', join(temp, report)]);
+  const strict = skipped('--error', ...reports);
+  expect(strict.stdout.split('\n').filter(line => line.startsWith('::error file=')).length, strict.stdout + strict.stderr).toBe(3);
+  expect(strict.status).toBe(1);
+  const shard = JSON.parse(readFileSync(join(temp, 'vitest-gate.json'), 'utf8'));
+  write('runner-temp/ran.json', JSON.stringify({ ...shard, testResults: shard.testResults.filter(result => /(folders|broken)\.test/.test(result.name)) }));
+  const ran = skipped('--error', '--report', join(temp, 'ran.json'));
+  expect(ran.stdout, ran.stderr).toContain('0 gate file(s) for windows reported every test skipped');
+  expect(ran.status).toBe(0);
+  const none = skipped('--error');
+  expect(none.stdout).toContain('::error::no Vitest JSON report');
+  expect(none.status).toBe(1);
+}), 150_000);
+
+it('every gate Vitest run writes its report and a later step lists the all-skipped gate files from them (SC11b)', () => {
+  const steps = ciSteps();
+  const at = name => steps.findIndex(step => step.name === name);
+  const shard = at('Run Vitest shard'), owned = at('Run the GATE files that have their own Vitest config');
+  const root = at('Run the root-only placeholder-launcher test as root'), standard = at('Round trip as a standard Windows user');
+  const report = '--reporter=default --reporter=github-actions --reporter=json';
+  expect(steps[shard].run).toContain(`${report} --outputFile.json="$RUNNER_TEMP/vitest-gate.json"`);
+  expect(steps[owned].run).toContain(`${report} --outputFile.json="$RUNNER_TEMP/vitest-gate-$config.json"`);
+  expect(steps[root].run).toContain(`${report} --outputFile.json="$RUNNER_TEMP/vitest-gate-root.json"`);
+  expect(steps[standard].run).toContain("REPORT = Join-Path $out 'vitest-gate-standard-user.json'");
+  expect(readFileSync(join(REPO, 'scripts/ci-windows-standard-user.ps1'), 'utf8')).toContain(`run ${report} "--outputFile.json=$($values.REPORT)" 'server/installation-windows-backup-roundtrip.test.ts'`);
+  const index = at('List GATE files whose tests all skipped');
+  const list = steps[index] ?? {};
+  expect(list.run).toContain('for report in "$RUNNER_TEMP"/vitest-gate*.json "$RUNNER_TEMP"/winrt/vitest-gate*.json; do if [ -e "$report" ]; then reports+=(--report "$report"); fi; done');
+  expect(list.run).toContain('node scripts/ci-test-tiers.mjs skipped --os "$os" "${reports[@]}"');
+  expect(index).toBeGreaterThan(Math.max(shard, owned, root, standard));
+  expect(list.if).toBe("${{ !cancelled() && inputs.vitest_file == '' }}");
+  expect(list['continue-on-error']).toBe(true);
+});
+
+it('every by-design skip names a gate file and its reason (SC11b)', () => fixture((root, write) => {
+  write('ci/skip-by-design.txt', 'shared/gone.test.ts\twindows\tfixture\n');
+  expect(check(root).problems).toEqual(['ci/skip-by-design.txt:1: shared/gone.test.ts is not a gate file']);
+  write('ci/skip-by-design.txt', 'shared/example.test.ts\twindows\n');
+  expect(() => check(root)).toThrow('ci/skip-by-design.txt:1: need "path<TAB>OSes<TAB>why it skips there"');
+  write('ci/skip-by-design.txt', 'shared/example.test.ts\twindows\tfixture\nshared/example.test.ts\tmac\tfixture\n');
+  expect(() => check(root)).toThrow('ci/skip-by-design.txt:2: shared/example.test.ts is listed twice');
+}));
+
+// SC11: run-node hands node its preload as a file: URL. A bare path dies before any test runs on Windows ('C:' reads as a URL
+// scheme) and under a checkout path with a %XX in it.
+it('run-node starts node --test with its preload from any checkout path', () => {
+  const run = spawnSync(process.execPath, ['scripts/ci-test-tiers.mjs', 'run-node', 'scripts/patch-updater-no-shell-execute.node-test.mjs'], { cwd: REPO, encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '' }, timeout: 120_000 });
+  expect(run.stdout + run.stderr, 'the run-node preload did not load').not.toMatch(/ERR_MODULE_NOT_FOUND|ERR_UNSUPPORTED_ESM_URL_SCHEME/);
+  expect(run.status, run.stdout + run.stderr).toBe(0);
+});
+
+it('the tier check every wave runs fails when the release run\'s capability db check would (MAIN-RULING RELEASE BLOCKER CAPDB)', () => fixture((root, write) => {
+  // The release job runs `node scripts/build-capability-db.mjs --check`; here it fails the way rehearsal 1.0.26 did.
+  write('scripts/build-capability-db.mjs', 'console.error("capability db: New route families need a place in scripts/build-capabilities.mjs: backup"); process.exit(1);\n');
+  expect(check(root).problems.filter(problem => problem.startsWith('capability db:'))).toEqual(['capability db: `node scripts/build-capability-db.mjs --check` failed: capability db: New route families need a place in scripts/build-capabilities.mjs: backup']);
+  // Only `--check` validates without writing shared/capability-db.ts; any other call fails here.
+  write('scripts/build-capability-db.mjs', 'console.log("capability db up to date"); process.exit(process.argv.includes("--check") ? 0 : 1);\n');
+  expect(check(root).problems).toEqual([]);
+}));

@@ -18,7 +18,8 @@ export function createMemoryEmailSecrets(persist?: EmailSecretsPersist, options?
 }
 export function createMemoryEmailRuntime(options: ConstructorParameters<typeof EmailRuntime>[0]): EmailRuntime {
   let runtime: EmailRuntime;
-  runtime = new EmailRuntime({ ...options, persistSecrets: (doc, meta) => {
+  // H34: before it, email had no bot level; a fixture that names none is a bot at Automatic (the send service itself reads "ask" without a reader)
+  runtime = new EmailRuntime({ botLevel: () => "auto", ...options, persistSecrets: (doc, meta) => {
     const result = options.persistSecrets?.(doc, meta);
     if (result === false) return false;
     if (result !== true) {

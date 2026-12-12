@@ -177,9 +177,21 @@ describe("index.ts: every enumerated writer asks isOwnersComputer (B2 and B3: ma
   it("B5 is refused right after body validation, before the bot's turn is taken or any patch is built", () => {
     const gateAt = source.indexOf("if (body.alwaysAllow !== undefined && !isOwnersComputer(req.headers, url.searchParams)) return json(res, 404");
     expect(gateAt).toBeGreaterThan(-1);
-    const patchAt = source.lastIndexOf('if (m && method === "PATCH") {', gateAt);
-    expect(gateAt - patchAt).toBeLessThan(500); // right after the body validation of the handler's first lines
-    for (const later of ["const patchBotId = m[1]!;", "const patch: Record<string, unknown> = {};", "patch.alwaysAllow ="]) {
+    // F32 (2cb06bd432, 12abd8b5ed): the head also answers POST browser-off, and the body validation ends with the offer marker
+    // (via:"offer" checked and taken out after SV0-core's expect envelope); the gate is the next statement after it
+    const patchAt = source.lastIndexOf('if ((m && method === "PATCH") || browserOff) {', gateAt);
+    expect(patchAt).toBeGreaterThan(-1);
+    const envelopeAt = source.indexOf("const patchEnvelope = takeExpectEnvelope(body);", patchAt);
+    const offerAt = source.indexOf("delete body.via;", envelopeAt);
+    expect(envelopeAt).toBeGreaterThan(patchAt);
+    expect(offerAt).toBeGreaterThan(envelopeAt);
+    expect(gateAt - offerAt).toBeLessThan(500);
+    // the head's own lines (read, shape check, envelope, offer marker) and nothing more: no await but the body read, no bot, no patch
+    const head = source.slice(patchAt, gateAt);
+    expect(head.match(/\bawait\b/g)).toEqual(["await"]);
+    expect(head).toContain("await readBody(req)");
+    for (const taken of ["store.bot(", "botDeleteSerial", "patchBotId", "patchBotInner", "const patch:"]) expect(head, taken).not.toContain(taken);
+    for (const later of ["const patchBotId = (browserOff || m)![1]!;", "const patch: Record<string, unknown> = {};", "patch.alwaysAllow ="]) {
       expect(source.indexOf(later, patchAt), later).toBeGreaterThan(gateAt);
     }
   });

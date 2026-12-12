@@ -1,5 +1,10 @@
 import { serviceQueue, producerBase, serviceOwnerNoLimits, type ProducerApprovalQueue, type ServiceAuthorityReader } from "../narrow-denials.ts";
-import { readApproval, presentApproval, settle, type PendingQueueApproval, type ApprovalAnswer } from "../decision/index.ts";
+import type { ProducerAuthority } from "../decision/index.ts";
+import { trustOriginNow } from "../decision/trust-origin.ts";
+import { emailGeneration } from "./email-turns.ts";
+import { turnReadOutsideContent } from "./external-marks.ts";
+import type { BotLevel } from "./send-policy.ts";
+import { readApproval, readTurnPolicy, presentApproval, settle, type PendingQueueApproval, type ApprovalAnswer } from "../decision/index.ts";
 import { emailCardView } from './cards.ts';
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
@@ -30,7 +35,20 @@ import { OPEN_SEND_STATES, TERMINAL_SEND_STATES, type EmailStore, type OwnerRece
 /** A retained No limits decision is bound to this exact payload. It is not an
  * owner click and never earns a recipient trust grant. */
 export function noLimitsSend(row: SendRow): boolean {
-  return row.receipt?.device==='decision:no-limits' && row.receipt.payloadHash===row.payloadHash;
+  return row.receipt?.device===NO_LIMITS_OWN_TURN && row.receipt.payloadHash===row.payloadHash;
+}
+/** H82 E1 (MAIN-RULING :20624): a No limits receipt this build writes inside the row's OWN turn's decision. 1.0.25 wrote 'decision:no-limits'
+ *  from whatever turn held the thread (F2), so its receipts prove nothing and are decided cold (rule B); 1.0.25 reads this value as no receipt. */
+export const NO_LIMITS_OWN_TURN = 'decision:no-limits:own-turn';
+/** H82 E6 (MAIN-RULING :20709): the origin a `prepared` row records at creation in its existing why text, read only when it is decided cold.
+ *  ORIGIN_DIRECT: made by the owner's direct turn with no peer source, routine wake or routine conversation ceiling live; it keeps the level now.
+ *  Any other why on a cold prepared row (ORIGIN_OTHER, a 1.0.25 row's null, a lost mark) is decided at ask. 1.0.25 reads why only for
+ *  'waiting_ask' and the activity line (prepared has none) and decides a prepared row only under its own turn, so it never sends on this value. */
+export const ORIGIN_DIRECT = 'origin_direct';
+export const ORIGIN_OTHER = 'origin_other';
+/** Rule A: the owner already released this exact payload (their Send, or their own No limits turn). */
+export function releasedFor(row: SendRow): boolean {
+  return (row.ownerSent && row.receipt?.payloadHash === row.payloadHash) || noLimitsSend(row);
 }
 function assertNever(value: never): never { throw new Error(`EMAIL_UNHANDLED_OUTCOME:${JSON.stringify(value)}`); }
 /** No request left the process: the client's gate or credential check refused (r7), or the owner credential no longer matches the ref (owner_changed). */
@@ -44,7 +62,7 @@ export const WITHDRAW_RETRY_MS = [30_000, 120_000, 600_000, 1_800_000] as const;
 
 export type EmailOutcome = "sent" | "declined" | "not_sent" | "unknown" | "expired" | "withdrawn";
 /** What the later phases turn into an `email_outcome` status row on the originating thread (4.6). No address, subject or text. */
-export interface EmailOutcomeEvent { sendId: string; botId: string; threadId: string; ref: string; outcome: EmailOutcome; state: SendState; code: string | null }
+export interface EmailOutcomeEvent { sendId: string; botId: string; threadId: string; ref: string; outcome: EmailOutcome; state: SendState; code: string | null; /** rule L: the owner line was committed with the row */ lineWritten?: boolean }
 
 export type SendClient = Pick<FluxEmailClient, "send" | "reply" | "getApproval" | "listApprovals" | "approve" | "withdrawHeld" | "retryHeld" | "listMessages" | "currentOwnerRef">;
 
@@ -69,6 +87,21 @@ export interface SendServiceOptions {
   fence?: (botId: string) => boolean;
   /** r6 F1: the owner ref a binding-scoped owner call carries (the binding's proven record), or null for try later. Absent: the client's current owner. */
   ownerRefFor?: (botId: string) => string | null;
+  /** H34 (MAIN-RULING :19967): the bot's CURRENT level (index.ts), for a send decided after its turn ended. Absent, unknown or throwing: "ask". */
+  botLevel?: (botId: string, threadId: string) => BotLevel | undefined;
+  /** H82 (DESIGN-EMAILCOLD-1026 r4): the private authority a COLD row (its own turn is not bound to its thread) is decided under. Undefined:
+   *  the source is no longer valid (rule S). Throws: wait (rule W). Absent: cold rows wait. */
+  coldAuthority?: <T>(botId: string, threadId: string, sendId: string, run: (authority: ProducerAuthority) => Promise<T>) => Promise<T | undefined>;
+  /** R5: the same source check as a plain predicate, read again at the release boundary of a cold release. */
+  coldSourceOk?: (botId: string, threadId: string) => boolean;
+  /** E6: a peer source, routine wake or routine conversation ceiling is live for the thread now (read at a row's creation). Throws: not direct. */
+  notDirect?: (botId: string, threadId: string) => boolean;
+  /** H82 rule L: writes the owner line of an ended row inside the row's own transaction (the thread is gone: the bot's main thread). Throws when
+   *  it cannot be written, so the end rolls back and the next tick tries again. Absent: the line goes out through onOutcome as before. */
+  ownerLine?: (row: SendRow) => void;
+  /** E9: a hold waits on an older sibling's answer on the automatic path: the card shows the existing 'waiting for your answer' note. */
+  onWaitingSibling?: (sendId: string, siblingSendId: string, revision: number) => void;
+  log?: (line: string) => void;
 }
 
 /** How long a held bot send waits before the tick decides it again. */
@@ -126,6 +159,9 @@ export class EmailSendService {
     // Keep the service's retry/hold result and never apply a synthetic denial.
     if(approval?.delivery==='failed')return;
     if(input.kind==='trust'&&approval?.state!=='answered')return;
+    // H82 rule N: a deny with no owner answer on its queue entry is a core cancel (a cold card the core could not verify, an R1 re-open),
+    // never the owner's Don't send: the row stays open and R1 gives it its card again, or rule S ends it.
+    if(input.kind!=='trust'&&answer.behavior==='deny'){const entry=this.approvals.entryState(item.ref);if(entry?.answered!==true||entry.answer?.behavior!=='deny')return;}
     if(input.kind==='trust'){if(!this.trustDelivery)throw new Error('approval-queue-delivery-unavailable');return this.trustDelivery(item,answer);}
     const row=this.store.getSend(input.sendId??'');
     if(!row||row.payloadHash!==input.payloadHash)throw new Error('approval-queue-conflict');
@@ -145,6 +181,8 @@ export class EmailSendService {
     return this.approvalResults.get(sendId);
   }
   private readonly approvalSyncFlights=new Map<string,Promise<void>>();
+  /** R1: the sends whose card is being written in this process right now (stage, then the record): their item is not a lost one. */
+  private readonly presenting=new Set<string>();
   syncApproval(row:SendRow):Promise<void> {
     const prior=this.approvalSyncFlights.get(row.sendId);if(prior)return prior;
     const done=this.syncApprovalNow(row).finally(()=>this.approvalSyncFlights.delete(row.sendId));
@@ -156,24 +194,31 @@ export class EmailSendService {
     const item=this.pendingApprovals().find(item=>item.ref===row.sendId);
     const record=item&&readApproval(item.approvalId);
     if(item){
-      if(!record)return; // queue-first crash: S1 recovery reopens this exact item
-      if(record.state==='open'){
+      // H82 R1: an item with no record was never shown (a kill between stage and the card write, or a failed write): cancel it and open fresh
+      if(!record){if(this.presenting.has(row.sendId))return;await this.approvals.cancel(item,'missing-record');}
+      else if(record.state==='open'){
         if(['awaiting_owner','held','approved_unsent','unknown_expired'].includes(row.state))await presentApproval(record.ref,item.view);
         else await settle(record.ref,'cancelled');
         return;
       }
     }
-    // A retained RUN failure is execution status, never another permission.
-    if(noLimitsSend(row)||(row.state==='held'&&typeof this.approvals.progressFor(row.sendId).waitingSibling==='string')||!['awaiting_owner','held','approved_unsent','unknown_expired'].includes(row.state))return;
+    // A retained RUN failure is execution status, never another permission. E7: nor is the owner's own Send on a hold (a refresh after it).
+    if(noLimitsSend(row)||(row.state==='held'&&row.ownerSent&&row.receipt?.payloadHash===row.payloadHash)||(row.state==='held'&&typeof this.approvals.progressFor(row.sendId).waitingSibling==='string')||!['awaiting_owner','held','approved_unsent','unknown_expired'].includes(row.state))return;
     const card=emailCardView(row,{botName:this.options.botName?.(row.botId)??row.botId,text:this.textOf(row),approved:address=>this.store.isApproved(row.botId,address)});
     const {title,subtitle,requestId:_legacyId,answered:_answered,...action}=card;
     // The payload store owns the send bytes. Keep the body in presentation
     // only, outside the immutable action copied into approval records/backups.
     action.emailSend={...action.emailSend,draft:{...action.emailSend.draft,text:''}};
-    const request=this.approvals.open({authority:this.authorityFor(row.threadId,row.botId),ref:row.sendId,tool:'email_send',
-      input:{kind:'send',sendId:row.sendId,payloadHash:row.payloadHash,summary:row.summary,text:this.textOf(row)},action:{...action,requestId:row.sendId},view:{title,subtitle},base:producerBase(true)});
-    if(request.outcome.kind==='run'||request.outcome.kind==='refuse')return;
-    await this.approvals.present(request,request.outcome.ref);
+    const open=async(authority:ProducerAuthority|undefined)=>{
+      const request=this.approvals.open({authority,ref:row.sendId,tool:'email_send',
+        input:{kind:'send',sendId:row.sendId,payloadHash:row.payloadHash,summary:row.summary,text:this.textOf(row)},action:{...action,requestId:row.sendId},view:{title,subtitle},base:producerBase(true)});
+      if(request.outcome.kind==='run'||request.outcome.kind==='refuse')return true;
+      await this.approvals.present(request,request.outcome.ref);return true;
+    };
+    // H82: the cold pick. The row's own turn opens as before; any other row opens under the private cold authority, never a later turn's.
+    if(this.ownTurn(row)||!this.options.coldAuthority){await open(this.authorityFor(row.threadId,row.botId));return;}
+    const shown=await this.options.coldAuthority(row.botId,row.threadId,row.sendId,open);
+    if(shown===undefined&&row.state==='awaiting_owner')this.endForSource(row);
   }
 
   readonly locks: InboxLocks;
@@ -215,6 +260,37 @@ export class EmailSendService {
   private settle(row: SendRow, state: SendState, patch: Partial<SendRow> = {}): SendRow | null {
     return this.move(row, { state, dueAt: null, ...(TERMINAL_SEND_STATES.has(state) ? { settledAt: this.now() } : {}), ...patch });
   }
+  /** H82 rule L + E4: an end by age (R0, the invisible awaiting_owner card) or by source (S) commits with its owner line in ONE transaction; a line
+   *  that cannot be written rolls the row back (null: the next tick tries again). Then the row's queue item leaves with it (a kill before that is
+   *  repaired by the recover() item walk). */
+  private endWithLine(row: SendRow, state: "expired" | "withdrawn", patch: Partial<SendRow> = {}): SendRow | null {
+    const ownerLine = this.options.ownerLine;
+    if (!ownerLine) return this.settle(row, state, patch);
+    let next: SendRow | null;
+    try {
+      next = this.store.tx(() => {
+        const ended = this.store.casSend(row.sendId, row.revision, { state, dueAt: null, settledAt: this.now(), ...patch }, this.now());
+        if (ended) ownerLine(ended);
+        return ended;
+      });
+    } catch (error) {
+      try { this.options.log?.(`email owner line not written, the row waits: ${error instanceof Error ? error.message : String(error)}`); } catch { /* log only */ }
+      return null;
+    }
+    if (!next) return null;
+    try { this.options.onChange?.(next); } catch { /* a view never decides a transition */ }
+    const outcome = outcomeOf(next.state);
+    if (outcome) {
+      try { this.options.onOutcome?.({ sendId: next.sendId, botId: next.botId, threadId: next.threadId, ref: emailRef(next.sendId), outcome, state: next.state, code: next.code, lineWritten: true }); } catch { /* as above */ }
+    }
+    this.dropItem(next.sendId, state === "expired" ? "expired" : "cancelled");
+    return next;
+  }
+  /** E4 / R1: an ended row takes its queue item with it. */
+  private dropItem(sendId: string, reason: "expired" | "cancelled"): void {
+    const item = this.pendingApprovals().find(entry => entry.ref === sendId);
+    if (item) void Promise.resolve().then(() => this.approvals.cancel(item, reason)).catch(error => { try { this.options.log?.(`email ended row item: ${error instanceof Error ? error.message : String(error)}`); } catch { /* log only */ } });
+  }
   private fresh(sendId: string): SendRow { const row = this.store.getSend(sendId); if (!row) throw new Error("EMAIL_SEND_MISSING"); return row; }
 
   private sent(row: SendRow, messageId: string | null, code: string | null = null): SendRow | null {
@@ -246,13 +322,16 @@ export class EmailSendService {
         || (row.state === "sent" && (row.settledAt ?? row.updatedAt) > now - SENT_DUPLICATE_WINDOW_MS));
       if (blocking) return { status: "duplicate", row: blocking };
       // a marked-lane hold is kept on the prepared row (why), so a restart before the card re-decides it held
-      const row = { ...this.newRow(input, binding.inboxId!, hash, null), ...(input.holdForOwner === true ? { why: "waiting_ask" as const } : {}) };
+      const made = this.newRow(input, binding.inboxId!, hash, null);
+      // E6: the origin is recorded where it is known, at creation (its own turn is bound now)
+      const row = { ...made, why: input.holdForOwner === true ? "waiting_ask" : this.directOrigin(made) ? ORIGIN_DIRECT : ORIGIN_OTHER };
       this.store.insertSend(row);
       this.store.putPayload(row.sendId, draftParts(input.draft));
       return { status: "accepted", row };
     });
     if (prepared.status !== "accepted") return prepared;
-    return { status: "accepted", row: await this.decide(prepared.row, input.holdForOwner === true) };
+    // submit() runs under its own turn: the live path, as before (a turn that ended under it still fails the call)
+    return { status: "accepted", row: await this.decideWith(prepared.row, input.holdForOwner === true, this.authorityFor(input.threadId, input.botId), false) };
   }
 
   private newRow(input: SubmitInput, inboxId: string, hash: string, replaces: string | null): SendRow {
@@ -270,13 +349,105 @@ export class EmailSendService {
     };
   }
 
-  /** 3.3 on a `prepared` row (at entry and again at boot): awaiting_owner, or dispatching then the call. */
+  /** The turn that made this row, or null: a prepared row retried under a later turn borrows neither its level nor its exemption. */
+  private rowOrigin(row: SendRow) {
+    const identity = this.authorityFor(row.threadId, row.botId)?.identity;
+    return identity && emailGeneration(identity.generation) === row.generation ? trustOriginNow({ ...identity, botId: row.botId }) : null;
+  }
+  /** E6: the owner's direct turn made this row, and no peer source, routine wake or routine conversation ceiling is live for its thread. */
+  private directOrigin(row: SendRow): boolean {
+    try { return this.rowOrigin(row)?.kind === "owner-direct" && this.options.notDirect?.(row.botId, row.threadId) !== true; } catch { return false; }
+  }
+  /** The level a send is decided at: its own turn's level while that turn can be read, else (boot re-decide, due tick, wake: the turn ended or a
+   *  later turn holds the thread) the bot's level now; "ask" when neither can be read. */
+  private levelOf(row: SendRow): BotLevel {
+    const identity = this.authorityFor(row.threadId, row.botId)?.identity;
+    let turn: BotLevel | undefined;
+    try { turn = identity && emailGeneration(identity.generation) === row.generation ? readTurnPolicy({ threadId: row.threadId, generation: identity.generation })?.level : undefined; } catch { turn = undefined; }
+    if (turn) return turn;
+    try { return this.options.botLevel?.(row.botId, row.threadId) ?? "ask"; } catch { return "ask"; }
+  }
+  /** The owner typed this turn (or messaged it from their own channel DM), never an email-triggered, routine or unproven one: the same origin proof the trust rules use,
+   *  on a turn that has read no outside content. */
+  private ownerDirectTurn(row: SendRow): boolean {
+    // A turn that read outside content (an email, a page, a file from elsewhere) cannot prove the send is the owner's own words.
+    return row.summary.replySource === null && !turnReadOutsideContent(row.threadId) && this.rowOrigin(row)?.kind === "owner-direct";
+  }
+
+  /** MAIN-RULING :20172 (1): the later deciders (boot recovery, due tick, spend wake) decide a prepared row only while a turn holds its thread
+   *  (approvals.open needs one): otherwise it keeps waiting, nothing throws, and the rest of the pass runs. How it is decided with no turn is H82.
+   *  submit() never comes here: it runs under its own turn, and a turn that ended under it still fails the call as before. */
+  /** The turn bound to the row's thread is the turn that made it. */
+  private ownTurn(row: SendRow): boolean {
+    const identity = this.authorityFor(row.threadId, row.botId)?.identity;
+    return Boolean(identity && emailGeneration(identity.generation) === row.generation);
+  }
+  /** H82 E3: the thread of an open send is gone. That is never the owner's Don't send: the row ends withdrawn(source_changed); a hold Flux
+   *  keeps is withdrawn first (the existing #23 path) under the same code. */
+  async threadGone(row: SendRow): Promise<SendRow | null> {
+    if (row.state === "prepared" || row.state === "awaiting_owner") return this.endForSource(row);
+    if (row.state === "held" || row.state === "approved_unsent") {
+      const pending = this.move(row, { state: "withdraw_pending", code: "source_changed", dueAt: null });
+      return pending ? this.withdraw(pending) : null;
+    }
+    if (row.state === "unknown_expired") return this.settle(row, "withdrawn", { code: row.stopRequested ? "stopped" : "source_changed" });
+    return null;
+  }
+  /** Rule S / E3: the source is gone (deleted thread, not the owner's alone any more): withdrawn(source_changed), never declined. */
+  endForSource(row: SendRow): SendRow | null {
+    if (row.state !== "prepared" && row.state !== "awaiting_owner") return null;
+    return this.endWithLine(row, "withdrawn", { code: "source_changed" });
+  }
+
+  /** 3.3 on a `prepared` row (at entry, boot, tick and spend wake alike). A row whose own turn is bound keeps the live path; any other row is
+   *  COLD (H82, DESIGN-EMAILCOLD-1026 r4): G0, R0, A, C, R1, then R3 under the private cold authority (S when it has none, W when it throws). */
   private async decide(row: SendRow, holdForOwner = false): Promise<SendRow> {
+    if (row.state !== "prepared") return row;
+    if (this.ownTurn(row)) return this.decideWith(row, holdForOwner, this.authorityFor(row.threadId, row.botId), false);
+    if (this.held(row.botId)) return this.move(row, { dueAt: this.now() + FENCE_RETRY_MS }) ?? this.fresh(row.sendId); // G0
+    // R0: no cold row is sent or carded days late (spend waits keep their own rule)
+    if (row.code !== "spend_limit" && row.createdAt <= this.now() - HOLD_LIFETIME_MS) return this.endWithLine(row, "expired") ?? this.fresh(row.sendId);
+    // A: the owner already released this exact payload in its own turn: one exclusive move, then the call with the source check
+    if (releasedFor(row)) {
+      // E2: the source is checked BEFORE the move to dispatching (and again at the boundary, R5); a changed source ends the row (S)
+      if (this.options.coldSourceOk && !this.options.coldSourceOk(row.botId, row.threadId)) return this.endForSource(row) ?? this.fresh(row.sendId);
+      const next = this.move(row, { state: "dispatching", code: null, dueAt: null, dispatchedAt: this.now() });
+      return next ? this.dispatch(next, this.coldSource(next), row.why) : this.fresh(row.sendId);
+    }
+    // C: an inbox that is not active waits, untouched
+    if (this.store.getBinding(row.botId)?.state !== "active") return row;
+    // R1: a staged item with a record is the card: the row moves to awaiting_owner and syncs; one with no record is cancelled and re-opened
+    const item = this.pendingApprovals().find(entry => entry.ref === row.sendId);
+    if (item && readApproval(item.approvalId)?.state === "open") {
+      const waiting = this.move(row, { state: "awaiting_owner" }) ?? this.fresh(row.sendId);
+      await this.syncApproval(waiting);
+      return this.fresh(row.sendId);
+    }
+    if (item) await this.approvals.cancel(item, "missing-record");
+    if (!this.options.coldAuthority) return row; // W
+    try {
+      const out = await this.options.coldAuthority(row.botId, row.threadId, row.sendId, authority => this.decideWith(row, holdForOwner, authority, true));
+      return out ?? this.endForSource(this.fresh(row.sendId)) ?? this.fresh(row.sendId); // S
+    } catch (error) {
+      try { this.options.log?.(`email cold decide waits: ${error instanceof Error ? error.message : String(error)}`); } catch { /* log only */ }
+      return this.store.getSend(row.sendId) ?? row; // W
+    }
+  }
+  /** R5 for an owner answer: a row its own turn no longer holds is released only while its source is still valid (checked inside the send lock). */
+  private ownerSource(row: SendRow): (() => boolean) | undefined { return this.ownTurn(row) ? undefined : this.coldSource(row); }
+  /** E2: no turn holds the row and its source is no longer valid (the check before every move to dispatching). */
+  private sourceGone(row: SendRow): boolean { return !this.ownTurn(row) && this.options.coldSourceOk !== undefined && !this.options.coldSourceOk(row.botId, row.threadId); }
+  private coldSource(row: SendRow): (() => boolean) | undefined {
+    const check = this.options.coldSourceOk;
+    return check ? () => check(row.botId, row.threadId) : undefined;
+  }
+
+  private async decideWith(row: SendRow, holdForOwner: boolean, authority: ProducerAuthority | undefined, cold: boolean): Promise<SendRow> {
     const binding = this.store.getBinding(row.botId);
     const decision = holdForOwner ? { needsOwner: true, why: "waiting_ask" as const } : decideSend({
-      policy: binding?.policy ?? "ask", kind: row.kind, to: row.summary.to, cc: row.summary.cc, subject: row.summary.subject,
+      policy: binding?.policy ?? "ask", level: cold && row.why !== ORIGIN_DIRECT ? "ask" : this.levelOf(row), kind: row.kind, to: row.summary.to, cc: row.summary.cc, subject: row.summary.subject,
       text: this.textOf(row), attachmentCount: row.summary.attachments.length, replySource: row.summary.replySource,
-      isApproved: address => this.store.isApproved(row.botId, address),
+      isApproved: address => this.store.isApproved(row.botId, address), isBlocked: address => this.store.isBlocked(row.botId, address), ownerTurn: this.ownerDirectTurn(row),
     });
     if (this.held(row.botId)) return this.move(row, { dueAt: this.now() + FENCE_RETRY_MS }) ?? this.fresh(row.sendId);
     const planned={...row,state:'awaiting_owner' as const,revision:row.revision+1};
@@ -285,24 +456,34 @@ export class EmailSendService {
     // The payload store owns the send bytes. Keep the body in presentation
     // only, outside the immutable action copied into approval records/backups.
     action.emailSend={...action.emailSend,draft:{...action.emailSend.draft,text:''}};
-    const request=this.approvals.open({authority:this.authorityFor(row.threadId,row.botId),ref:row.sendId,tool:row.kind==='reply'?'email_reply':'email_send',
+    const request=this.approvals.open({authority,ref:row.sendId,tool:row.kind==='reply'?'email_reply':'email_send',
       input:{kind:'send',sendId:row.sendId,payloadHash:row.payloadHash,summary:row.summary,text:this.textOf(row)},action:{...action,requestId:row.sendId},view:{title,subtitle},base:producerBase(decision.needsOwner)});
     const result=await this.approvals.execute(request,async(call)=>{
       const input=call.input as {payloadHash:string};if(this.fresh(row.sendId).payloadHash!==input.payloadHash)throw new Error('approval-queue-conflict');
       let current=this.fresh(row.sendId);
-      if(!request.baseBranch){
-        const receipt:OwnerReceipt={sendId:row.sendId,payloadHash:row.payloadHash,revision:current.revision,at:this.now(),device:'decision:no-limits',used:false};
+      // R4: only the caller that still finds the row prepared at the revision it read moves it; anyone else calls nothing
+      if(current.state!=='prepared'||current.revision!==row.revision)return current;
+      if(!request.baseBranch&&!cold){
+        const receipt:OwnerReceipt={sendId:row.sendId,payloadHash:row.payloadHash,revision:current.revision,at:this.now(),device:NO_LIMITS_OWN_TURN,used:false};
         current=this.move(current,{receipt})??this.fresh(row.sendId);
       }
       if (this.held(row.botId)) return this.move(current, { dueAt: this.now() + FENCE_RETRY_MS }) ?? this.fresh(row.sendId);
+      // E2 (MAIN-RULING :20624, ASTRA r16): a cold release reads the source BEFORE the move to dispatching (and again at the boundary, R5)
+      if (cold && this.sourceGone(current)) return this.endForSource(current) ?? this.fresh(row.sendId);
       const dispatching=this.move(current,{state:'dispatching',why:decision.why,dueAt:null,dispatchedAt:this.now()});
-      return dispatching?this.dispatch(dispatching):this.fresh(row.sendId);
+      return dispatching?this.dispatch(dispatching,cold?this.coldSource(dispatching):undefined,row.why):this.fresh(row.sendId);
     });
     if(result.kind==='executed')return result.value;
     if(result.kind==='refuse')return this.settle(row,'refused',{code:'decision-refused'})??this.fresh(row.sendId);
-    this.approvals.stage(request,result.ref);
-    const waiting=this.move(row,{state:'awaiting_owner',why:decision.why})??this.fresh(row.sendId);
-    await this.approvals.present(request,result.ref);
+    this.presenting.add(row.sendId);
+    let waiting:SendRow;
+    try{
+      this.approvals.stage(request,result.ref);
+      waiting=this.move(row,{state:'awaiting_owner',why:decision.why})??this.fresh(row.sendId);
+      // R1: a cold card write that fails is left to the next sweep (the item has no record; sync cancels it and opens fresh)
+      if(cold){try{await this.approvals.present(request,result.ref);}catch(error){try{this.options.log?.(`email cold card write failed, left to R1: ${error instanceof Error?error.message:String(error)}`);}catch{/* log only */}return this.fresh(row.sendId);}}
+      else await this.approvals.present(request,result.ref);
+    }finally{this.presenting.delete(row.sendId);}
     try { this.options.onChange?.(waiting); } catch { /* display only */ }
     return waiting;
   }
@@ -310,19 +491,29 @@ export class EmailSendService {
   private textOf(row: SendRow): string { return partsDraft(row.kind, this.store.getPayload(row.sendId)).text; }
 
   /** The Flux call of a `dispatching` row (the CAS into dispatching is already committed). */
-  private async dispatch(row: SendRow): Promise<SendRow> {
+  private async dispatch(row: SendRow, sourceOk?: () => boolean, origin: string | null = null): Promise<SendRow> {
     const draft = partsDraft(row.kind, this.store.getPayload(row.sendId));
     const idem = sendIdempotencyKey(this.options.installId, row.sendId, row.idemSuffix);
     const attachments = draft.attachments.map(file => ({ filename: file.name, content_type: file.contentType, content: Buffer.from(file.bytes).toString("base64") }));
-    const outcome: FluxOutcome<SendBody> = await this.locks.shared(row.inboxId, () => row.kind === "reply" && row.replyMessageId
-      ? this.client.reply(row.botId, row.inboxId, row.replyMessageId, { text: draft.text, cc: draft.cc, attachments, reply_all: false, client_reference: row.sendId }, idem)
-      : this.client.send(row.botId, row.inboxId, { to: draft.to, cc: draft.cc, subject: draft.subject, text: draft.text, attachments, client_reference: row.sendId }, idem));
+    const canDispatch = () => {
+      const current = this.fresh(row.sendId);
+      return current.state === "dispatching" && current.idemSuffix === row.idemSuffix && !current.stopRequested && (sourceOk?.() ?? true);
+    };
+    const outcome = await this.locks.shared<FluxOutcome<SendBody>>(row.inboxId, async () => {
+      if (!canDispatch()) return { kind: "local_refused", code: "dispatch_cancelled" };
+      return row.kind === "reply" && row.replyMessageId
+        ? this.client.reply(row.botId, row.inboxId, row.replyMessageId, { text: draft.text, cc: draft.cc, attachments, reply_all: false, client_reference: row.sendId }, idem, canDispatch)
+        : this.client.send(row.botId, row.inboxId, { to: draft.to, cc: draft.cc, subject: draft.subject, text: draft.text, attachments, client_reference: row.sendId }, idem, canDispatch);
+    });
     if (outcome.kind === "refused" && outcome.code === "spend_limit") {
       // This is a definite local non-send, not an uncertain network outcome.
       // Keep the same payload, consent and idempotency key in the outbox.
       const current = this.fresh(row.sendId);
-      if (current.state !== "dispatching" || current.stopRequested) return current;
-      return this.move(current, { state: "prepared", code: "spend_limit", dispatchedAt: null, dueAt: null }) ?? this.fresh(row.sendId);
+      if (current.state !== "dispatching") return current;
+      if (current.stopRequested) return this.landRefused(row.sendId);
+      // E6: a spend wait without a release decides again by its level, so it gets its origin mark back (anything unknown is ORIGIN_OTHER)
+      const mark = releasedFor(current) ? {} : { why: origin === ORIGIN_DIRECT ? ORIGIN_DIRECT : ORIGIN_OTHER };
+      return this.move(current, { state: "prepared", code: "spend_limit", dispatchedAt: null, dueAt: null, ...mark }) ?? this.fresh(row.sendId);
     }
     let current = this.fresh(row.sendId);
     // r7 F1b: the client refused locally (no request left the process): no attempt is recorded; the row lands by the table in landRefused
@@ -353,7 +544,7 @@ export class EmailSendService {
         const held = this.move(row, { state: "held", heldIds: [heldId], approvalId });
         if (!held) return this.fresh(row.sendId);
         // one card per email: an owner Send already given approves this exact hold at once (4.4)
-        if (held.receipt && !held.receipt.used) return (await this.approve(held)).row ?? this.fresh(row.sendId);
+        if (held.receipt && !held.receipt.used && releasedFor(held)) return (await this.approve(held)).row ?? this.fresh(row.sendId);
         return held;
       }
       case "refused": {
@@ -394,11 +585,15 @@ export class EmailSendService {
     if ((this.frozen(row) || this.held(row.botId)) && (["awaiting_owner", "held", "approved_unsent", "unknown_expired"] as SendState[]).includes(row.state)) return { status: "retry_later", row };
     switch (row.state) {
       case "awaiting_owner": {
+        // H82 E2: a staged card on a running server whose source changed since it was shown (not the owner's alone any more, thread gone)
+        // moves nothing: the row ends withdrawn(source_changed), never dispatched
+        if (!this.ownTurn(row) && this.options.coldSourceOk && !this.options.coldSourceOk(row.botId, row.threadId)) return { status: "done", row: this.endForSource(row) ?? this.fresh(sendId) };
         // the receipt stays unused until a hold consumes it: a 202 for this dispatch is approved at once with it (one card per email)
         const next = this.move(row, { state: "dispatching", ownerSent: true, receipt, why: "owner_send", dueAt: null, dispatchedAt: this.now() });
         if (!next) return { status: "stale", row: this.store.getSend(sendId) };
         this.trustRecipients(next);
-        return { status: "done", row: await this.dispatch(next) };
+        // R5 / ASTRA :20735 E2: the source is read again at the release boundary of a send no turn holds
+        return { status: "done", row: await this.dispatch(next, this.ownerSource(next)) };
       }
       case "held": {
         const next = this.move(row, { ownerSent: true, receipt, why: "owner_send" });
@@ -441,13 +636,18 @@ export class EmailSendService {
           continue;
         }
         if (local.state !== "held") return { status: "refresh", row: current, reason: "moved" };
-        // Flux groups holds by recipient. The current No limits receipt authorizes
-        // the frozen local group without another owner answer for an older hold.
-        if (!local.ownerSent && !noLimitsSend(local) && !noLimitsSend(current)) return { status: "waiting_sibling", row: current, siblingSendId: local.sendId };
+        // Flux groups holds by recipient. H82 rule H: each hold needs its own answer; a later receipt never releases an older hold.
+        if (!local.ownerSent && !noLimitsSend(local)) { this.waitsOnSibling(current, local.sendId); return { status: "waiting_sibling", row: current, siblingSendId: local.sendId }; }
         if (!this.matchesFrozen(local, held)) return { status: "refresh", row: current, reason: "content_mismatch" };
         approving.push(local);
       }
       if (!approving.some(local => local.sendId === current.sendId)) return { status: "refresh", row: current, reason: "unknown_held" };
+      // E2 (ASTRA :22013): a hold no turn holds is released only while its source is still the owner's alone; a changed source withdraws it
+      const gone = approving.filter(local => this.sourceGone(local));
+      if (gone.length > 0) {
+        for (const local of gone) { const pending = this.move(local, { state: "withdraw_pending", code: "source_changed", dueAt: null }); if (pending) await this.withdraw(pending); }
+        return { status: "done", row: this.fresh(row.sendId) };
+      }
       // one CAS per row into approving; any that moved stops the approve before the call
       const moved: SendRow[] = [];
       for (const local of approving) {
@@ -456,7 +656,8 @@ export class EmailSendService {
         moved.push(next);
       }
       const heldIds = moved.flatMap(local => local.heldIds);
-      const answer = await withEmailSpendBot(row.botId, () => this.client.approve(row.approvalId!, heldIds, ownerRef));
+      // E2 at the release boundary (after the spend authorisation, immediately before #21): a changed source makes no request (back to held below)
+      const answer = await withEmailSpendBot(row.botId, () => this.client.approve(row.approvalId!, heldIds, ownerRef, () => !moved.some(local => this.sourceGone(local))));
       if (answer.kind === "ok") {
         for (const local of moved) {
           const fresh = this.fresh(local.sendId);
@@ -473,7 +674,7 @@ export class EmailSendService {
         }
         return { status: "retry_later", row: this.fresh(row.sendId) };
       } else if (notSent(answer)) {
-        // r7 H7: the owner changed after the CAS into approving, so no request was made: back to held with the receipt unused, never uncertain
+        // r7 H7: the owner changed (or, E2, the source changed) after the CAS into approving, so no request was made: back to held with the receipt unused, never uncertain
         for (const local of moved) { const fresh = this.fresh(local.sendId); if (fresh.state === "approving") this.move(fresh, { state: "held", receipt: fresh.receipt ? { ...fresh.receipt, used: false } : null }); }
         return { status: "retry_later", row: this.fresh(row.sendId) };
       } else if (answer.kind === "refused" && answer.code === "approval_scope_mismatch") {
@@ -512,13 +713,16 @@ export class EmailSendService {
   async retry(row: SendRow): Promise<AnswerResult> {
     if (row.state !== "approved_unsent") return { status: "done", row };
     if (this.held(row.botId)) return { status: "retry_later", row };
+    // E2: a retry no turn holds (the owner's tap, the spend wake) moves nothing while the source is not valid; the row keeps today's ending (page 8)
+    if (this.sourceGone(row)) return { status: "retry_later", row };
     if (row.heldIds.length > 0 && row.approvalId) {
       const approving = this.move(row, { state: "approving" });
       if (!approving) return { status: "stale", row: this.store.getSend(row.sendId) };
       const attempt = approving.attempts.filter(item => item.route === "#32" && item.answered).length + 1;
-      const answer = await withEmailSpendBot(row.botId, () => this.client.retryHeld(approving.heldIds[0], `${sendIdempotencyKey(this.options.installId, row.sendId, row.idemSuffix)}:held:${attempt}`, this.refOf(row.botId)));
+      const answer = await withEmailSpendBot(row.botId, () => this.client.retryHeld(approving.heldIds[0], `${sendIdempotencyKey(this.options.installId, row.sendId, row.idemSuffix)}:held:${attempt}`, this.refOf(row.botId), () => !this.sourceGone(approving)));
       const fresh = this.fresh(row.sendId);
       if (fresh.state !== "approving") return { status: "done", row: fresh };
+      // E2 at the #32 boundary (after the spend authorisation): a changed source makes no request and lands here too
       // r7 rule 6: refused locally, no request: no attempt (the :held:<n> key stays), back to approved_unsent(owner_check)
       if (notSent(answer)) return { status: "retry_later", row: this.move(fresh, { state: "approved_unsent", code: "owner_check", dueAt: null }) ?? this.fresh(row.sendId) };
       const recorded = this.move(fresh, { attempts: [...fresh.attempts, { suffix: row.idemSuffix, keyId: answer.keyId ?? null, at: this.now(), route: "#32", ...(answer.kind === "ok" ? { answered: true } : {}) }] }) ?? this.fresh(row.sendId);
@@ -532,7 +736,7 @@ export class EmailSendService {
     }
     const next = this.move(row, { state: "dispatching", code: null, dueAt: null, dispatchedAt: this.now() });
     if (!next) return { status: "stale", row: this.store.getSend(row.sendId) };
-    return { status: "done", row: await this.dispatch(next) };
+    return { status: "done", row: await this.dispatch(next, this.ownerSource(next)) };
   }
 
   /** #32 409 held_not_retryable: #20 says where the hold is. sent -> sent; send_failed -> approved_unsent(check); anything else (sending,
@@ -554,6 +758,8 @@ export class EmailSendService {
    * click racing the first, a second device or a stale card can never mint another send_id and Idempotency-Key for the same email. */
   private async resend(row: SendRow): Promise<AnswerResult> {
     if (this.held(row.botId)) return { status: "retry_later", row };
+    // E2: no replacement is made and dispatched while the source is not valid
+    if (this.sourceGone(row)) return { status: "retry_later", row };
     const parts = this.store.getPayload(row.sendId);
     const draft = partsDraft(row.kind, parts);
     const made = this.store.tx((): { old: SendRow; next: SendRow } | null => {
@@ -570,7 +776,7 @@ export class EmailSendService {
     if (!made) return { status: "stale", row: this.store.getSend(row.sendId) };
     // the original card settles now; no outcome is reported for it (the bot hears the replacement's)
     try { this.options.onChange?.(made.old); } catch { /* views only */ }
-    return { status: "done", row: await this.dispatch(made.next) };
+    return { status: "done", row: await this.dispatch(made.next, this.ownerSource(made.next)) };
   }
 
   /** Don't send (also a dismissed card or a deleted thread, Fable M3). */
@@ -684,9 +890,10 @@ export class EmailSendService {
     const cutoff = this.now() - HOLD_LIFETIME_MS;
     const out: SendRow[] = [];
     // r4 section 3: a frozen hold is never expired by age alone; the tick reads it (rereadFrozen)
-    for (const row of this.store.sendsInStates(["held", "awaiting_owner"])) if (row.createdAt <= cutoff && !(row.state === "held" && this.frozen(row))) { const next = this.settle(row, "expired"); if (next) out.push(next); }
+    for (const row of this.store.sendsInStates(["held", "awaiting_owner"])) if (row.createdAt <= cutoff && !(row.state === "held" && this.frozen(row))) { const next = row.state === "awaiting_owner" ? this.endWithLine(row, "expired") : this.settle(row, "expired"); if (next) out.push(next); }
     // r7: a bot send held `prepared` by the owner fence for 72 h is never sent days late
-    for (const row of this.store.sendsInStates(["prepared"])) if (row.createdAt <= cutoff && this.held(row.botId)) { const next = this.settle(row, "expired", { code: "owner_unproven" }); if (next) out.push(next); }
+    // H82 R0: so does a cold prepared row that is not a spend wait
+    for (const row of this.store.sendsInStates(["prepared"])) if (row.createdAt <= cutoff && (this.held(row.botId) || (row.code !== "spend_limit" && !this.ownTurn(row)))) { const next = this.endWithLine(row, "expired", { code: "owner_unproven" }); if (next) out.push(next); }
     return out;
   }
 
@@ -709,7 +916,7 @@ export class EmailSendService {
   // ---- uncertain sends: read-only reconcile (9.1)------------------------------------------------------------------------------
 
   /** Reads #11 by client_reference, the pending approvals (#19, #20) and the delivery events; never sends, never approves. */
-  async reconcile(row: SendRow): Promise<SendRow> {
+  async reconcile(row: SendRow, keepSchedule = false): Promise<SendRow> {
     if (row.state !== "unknown" && row.state !== "approving") return row;
     let readable = true;
     const messages = await this.client.listMessages({ kind: "bot", botId: row.botId, inboxId: row.inboxId }, row.inboxId, { client_reference: row.sendId, direction: "outbound" });
@@ -753,6 +960,8 @@ export class EmailSendService {
     }
     const current = this.fresh(row.sendId);
     if (current.state !== row.state) return current;
+    // SR20: an extra read (after a key change) never moves the row along its ladder, so it never ends it early
+    if (keepSchedule) return current;
     const step = current.reconcileStep + 1;
     if (step >= RECONCILE_GAPS_MS.length && readable) {
       // nothing found by the 2 h read: the owner decides (Send = a new send_id, Don't send); a stopped row ends withdrawn(stopped)
@@ -847,10 +1056,8 @@ export class EmailSendService {
         this.spendReplayAfter = row.sendId;
         if (row.state === "held") await this.approve(row);
         else if (row.state === "approved_unsent") await this.retry(row);
-        else {
-          const next = this.move(row, { state: "dispatching", code: null, dispatchedAt: this.now() });
-          if (next) await this.dispatch(next);
-        }
+        // H82 SPEND WAKE: one rule with boot and tick: rule A releases a receipt for this payload, any other row is decided cold now
+        else if (row.state === "prepared") await this.decide(row);
       }
       if (page.length < 50) this.spendReplayAfter = "";
     };
@@ -867,10 +1074,28 @@ export class EmailSendService {
       const current = this.fresh(row.sendId);
       if (current.state === "unknown" || current.state === "approving") await this.reconcile(current);
       else if (current.state === "withdraw_pending") await this.withdraw(current);
-      else if (current.state === "prepared") await this.decide(current, current.why === "waiting_ask");
+      else if (current.state === "prepared" && current.code !== "spend_limit") await this.decide(current, current.why === "waiting_ask");
       else if (current.state === "held" && this.frozen(current)) await this.rereadFrozen(current);
     }
+    // H82 rule W: every cold prepared row that is not a spend wait is retried each tick, whatever its dueAt (no write while it waits)
+    for (const row of this.store.sendsInStates(["prepared"])) {
+      const current = this.fresh(row.sendId);
+      if (current.state === "prepared" && current.code !== "spend_limit" && (current.dueAt === null || current.dueAt > this.now()) && !this.ownTurn(current)) await this.decide(current, current.why === "waiting_ask").catch(error => this.options.log?.(`email cold decide: ${error instanceof Error ? error.message : String(error)}`));
+    }
+    // E9: a hold with its own unused receipt that waited on a sibling is approved again each tick (approve() drops ended siblings)
+    for (const row of this.store.sendsInStates(["held"])) {
+      if (!row.receipt || row.receipt.used || !releasedFor(row) || this.frozen(row)) continue;
+      let result: AnswerResult;
+      try { result = await this.approve(row); } catch (error) { this.options.log?.(`email sibling re-approve: ${error instanceof Error ? error.message : String(error)}`); continue; }
+      if (result.status !== "waiting_sibling") try { this.approvals.updateProgress(row.sendId, { waitingSibling: null }); } catch { /* no queue item */ }
+    }
     this.expire();
+  }
+
+  /** E9: every approve() that waits on an older hold (owner answer, submit, spend wake, tick) marks the wait and shows the existing note. */
+  private waitsOnSibling(row: SendRow, siblingSendId: string): void {
+    try { this.approvals.updateProgress(row.sendId, { waitingSibling: siblingSendId }); } catch { /* no queue item: the note below still shows */ }
+    try { this.options.onWaitingSibling?.(row.sendId, siblingSendId, row.revision); } catch { /* note only */ }
   }
 
   /** Boot (before the event reader): `prepared` is re-decided by 3.3 (M3); `dispatching` and `approving` with no recorded answer become
@@ -881,6 +1106,13 @@ export class EmailSendService {
       else if (row.state === "prepared") await this.decide(row, row.why === "waiting_ask");
       else if (row.state === "withdraw_pending") await this.withdraw(row);
       else if (row.state === "dispatching" || row.dueAt === null) this.uncertain(row); // r8 H8: at boot no call is in flight, so a dispatching row is unanswered whatever its dueAt
+    }
+    // R1 / E4: a queue item whose row ended (or is missing) leaves; a kill between a row's end and its item's cancel is repaired here
+    // only send items: a trust offer's item (email_trust_offer, ref email-trust-...) has no send row and stays (ruling :20535)
+    for (const item of this.pendingApprovals()) {
+      if (item.call.tool !== "email_send" && item.call.tool !== "email_reply") continue;
+      const owner = this.store.getSend(item.ref);
+      if (!owner || TERMINAL_SEND_STATES.has(owner.state)) await this.approvals.cancel(item, "cancelled").catch(error => this.options.log?.(`email ended row item: ${error instanceof Error ? error.message : String(error)}`));
     }
     // read-only reconcile timers resume from their stored due times; whatever fell due while the app was closed runs now, and the 72 h expiry
     await this.tick();
@@ -922,8 +1154,16 @@ export class EmailSendService {
     return adopted;
   }
 
-  /** Whether a key rotation may run for this bot (2.3): no row dispatching or uncertain. */
-  canRotate(botId: string): boolean { return this.store.sendsOfBot(botId, ["dispatching", "unknown", "approving"]).length === 0; }
+  /** Whether a key rotation may run for this bot (2.3): no row dispatching or uncertain. SR20: while Flux rejects the bot's key an
+   *  `unknown` row cannot be settled by its own read (it needs that key) and is no reason to wait; recheckUnknown reads it with the new key. */
+  canRotate(botId: string, keyRejected = false): boolean { return this.store.sendsOfBot(botId, keyRejected ? ["dispatching", "approving"] : ["dispatching", "unknown", "approving"]).length === 0; }
+
+  /** SR20: after a rotation, the bot's `unknown` rows are read again at once with the new key (the timed check keeps its schedule otherwise). */
+  async recheckUnknown(botId: string): Promise<void> {
+    try {
+      for (const row of this.store.sendsOfBot(botId, ["unknown"])) await this.reconcile(this.fresh(row.sendId), true);
+    } catch { /* still due on its own timer */ }
+  }
 }
 
 export type { WhyCode };

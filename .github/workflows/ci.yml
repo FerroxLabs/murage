@@ -531,7 +531,7 @@ jobs:
           args=(); while IFS= read -r arg; do args+=("${arg%$'\r'}"); done < "$RUNNER_TEMP/vitest-args.txt"
           test "${#args[@]}" -gt 0 || { echo "::error::no GATE files selected for $os shard $SHARD"; exit 1; }
           echo "GATE files for $os, shard $SHARD: ${#args[@]} arguments"
-          node node_modules/vitest/vitest.mjs run --tags-filter='!nightly && !perf-budget' "${args[@]}"
+          node node_modules/vitest/vitest.mjs run --tags-filter='!nightly && !perf-budget' --reporter=default --reporter=github-actions --reporter=json --outputFile.json="$RUNNER_TEMP/vitest-gate.json" "${args[@]}"
       - name: Run the root-only placeholder-launcher test as root
         # server/cloud-home/placeholder-launcher-root.test.ts is left out of the shard run above and runs here as root: the launcher
         # makes .agents a 0555 directory and then creates the mask targets inside it, which only root (the Cloud home launcher's
@@ -541,7 +541,7 @@ jobs:
         # that check is weakened. Nothing skips either file. One shard carries this step; sudo -E keeps the environment and PATH is passed through.
         if: ${{ !cancelled() && inputs.vitest_file == '' && matrix.os == 'ubuntu-24.04' && matrix.vitest_shard == 1 }}
         shell: bash
-        run: sudo -E env "PATH=$PATH" "$(command -v node)" node_modules/vitest/vitest.mjs run server/cloud-home/placeholder-launcher-root.test.ts
+        run: sudo -E env "PATH=$PATH" "$(command -v node)" node_modules/vitest/vitest.mjs run --reporter=default --reporter=github-actions --reporter=json --outputFile.json="$RUNNER_TEMP/vitest-gate-root.json" server/cloud-home/placeholder-launcher-root.test.ts
       - name: Run the GATE files that have their own Vitest config
         # A file a root vitest.*.config.ts names (the WAL suites: their test-only source transform, forked workers and
         # untransformed production worker) runs only through that config, never in a plain shard above. The WAL witnesses
@@ -563,7 +563,7 @@ jobs:
             echo "GATE files for $os through $config: ${#args[@]} arguments"
             # Only a config built on vite.config.ts has the nightly and perf-budget tags; Vitest refuses a tag filter for a config without tags.
             filter=(); if grep -q 'from "./vite.config.ts"' "$config"; then filter=(--tags-filter='!nightly && !perf-budget'); fi
-            node node_modules/vitest/vitest.mjs run --config $config "${filter[@]}" "${args[@]}"
+            node node_modules/vitest/vitest.mjs run --config $config "${filter[@]}" --reporter=default --reporter=github-actions --reporter=json --outputFile.json="$RUNNER_TEMP/vitest-gate-$config.json" "${args[@]}"
           done
       - name: Scoped Vitest confirmation
         if: inputs.vitest_file != ''
@@ -621,6 +621,7 @@ jobs:
             [ordered]@{
               NODE = (Get-Command node.exe).Source; WORKSPACE = $env:GITHUB_WORKSPACE; TEMP = $env:TEMP; TMP = $env:TMP; CI = 'true'
               MURAGE_TEST_WIN_BACKUP_TOOLS = $env:MURAGE_TEST_WIN_BACKUP_TOOLS; MURAGE_TEST_REQUIRE_WIN_BACKUP_RT = '1'; MURAGE_TEST_RT_MUTANT = [string]$env:MURAGE_TEST_RT_MUTANT
+              REPORT = Join-Path $out 'vitest-gate-standard-user.json'
             } | ConvertTo-Json | Set-Content -Encoding UTF8 -LiteralPath $settings
             $credential = New-Object System.Management.Automation.PSCredential ($user, $secret)
             $stdout = Join-Path $out 'vitest.out'
@@ -646,6 +647,21 @@ jobs:
           if ($null -eq $code) { throw 'the standard-user run gave no exit code' }
           exit $code
 
+      - name: List GATE files whose tests all skipped
+        # A gate file whose every test reported skipped passed this OS's shard with nothing tested. The tier check reads
+        # platform guards from source; this reads the shard's own report. Warnings only until MAIN makes it an error after
+        # one full run per OS (ledger SC11b: add --error, drop continue-on-error); ci/skip-by-design.txt names the files
+        # that skip on purpose. It reads every gate run's report: the shard, and on shard 1 the root-only, own-config and
+        # standard-user Windows runs.
+        if: ${{ !cancelled() && inputs.vitest_file == '' }}
+        continue-on-error: true
+        shell: bash
+        env:
+          RUNNER_OS_NAME: ${{ matrix.os }}
+        run: |
+          case "$RUNNER_OS_NAME" in ubuntu-*) os=linux ;; macos-*) os=mac ;; windows-*) os=windows ;; *) exit 1 ;; esac
+          reports=(); for report in "$RUNNER_TEMP"/vitest-gate*.json "$RUNNER_TEMP"/winrt/vitest-gate*.json; do if [ -e "$report" ]; then reports+=(--report "$report"); fi; done
+          node scripts/ci-test-tiers.mjs skipped --os "$os" "${reports[@]}"
   host-power-arm64:
     if: ${{ !inputs.windows_only && !inputs.human_files }}
     name: S4 power block (Linux arm64)
@@ -1077,7 +1093,7 @@ jobs:
       - name: Stage the pinned CUA runtime
         run: pnpm build:cua:linux
       - name: Prove overlay-free X11 input routing
-        # cua-driver 0.55.0 sends foreground input only after a window manager
+        # cua-driver (0.55.0 and later) sends foreground input only after a window manager
         # has made the target window active (_NET_ACTIVE_WINDOW).
         run: dbus-run-session -- xvfb-run -a sh -c 'xfwm4 --compositor=off & sleep 2; exec pnpm smoke:cua-x11-input'
       # after-pack refuses a package without the GEPA runtime and its manifest

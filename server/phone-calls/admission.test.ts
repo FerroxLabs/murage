@@ -47,7 +47,7 @@ beforeAll(async () => {
     db.exec("BEGIN");
     for (let i = 1; i <= 10000; i++) put.run("past-" + i, JSON.stringify({ id: "past-" + i, vendorId: "", status: "ended" }));
     const revisions = Array.from({length: 10000}, (_, i) => ({
-      number: i + 1, settings, assistantId: "assistant-1", state: i === 9999 ? "active" : "superseded",
+      number: i + 1, settings, assistantId: "assistant-1", template: 1, state: i === 9999 ? "active" : "superseded",
     }));
     db.prepare("INSERT INTO phone_call_settings VALUES (1, ?)").run(JSON.stringify({ next: 10001, active: 10000, revisions }));
     db.exec("COMMIT");
@@ -56,10 +56,8 @@ beforeAll(async () => {
       while (!existsSync(dataDir + "/release-phone-start")) await pause(10);
     };
     globalThis.recordPhoneStoreOpen = () => appendFileSync(dataDir + "/phone-store-open", "open\\n");
-    const { DatabaseSync: LivePhoneDatabase } = await import(${JSON.stringify(new URL("../sqlite-open.ts", import.meta.url).href)});
-    globalThis.PhoneFixtureDatabase = class extends LivePhoneDatabase {
-      constructor(...args) { globalThis.recordPhoneStoreOpen(); super(...args); }
-    };
+    const { openSqlite: livePhoneOpen } = await import(${JSON.stringify(new URL("../sqlite-open.ts", import.meta.url).href)});
+    globalThis.openPhoneFixture = (...args) => { globalThis.recordPhoneStoreOpen(); return livePhoneOpen(...args); };
     const { SqliteCallStore } = await import(${JSON.stringify(new URL("./store.ts", import.meta.url).href)});
     const loadRevisions = SqliteCallStore.prototype.loadRevisions;
     SqliteCallStore.prototype.loadRevisions = function() {
@@ -85,10 +83,10 @@ beforeAll(async () => {
       const dispatch = "      // @mentions in the user's message";
       const room = "    integrations.agents = agentsIntegration(bot.id, threadId, hop";
       if (![witness, dispatch, room].every(anchor => source.includes(anchor))) throw Error("Phone fixture anchors moved");
-      const newOpen = "    const phoneDb = new PhoneCallsDatabase(";
+      const newOpen = "    const phoneDb = openSqlite(phoneDbPath";
       if (source.includes(newOpen)) source = source.replace(newOpen, "    await (globalThis as any).waitForPhoneStore();\\n" + newOpen);
-      if (!source.includes("new PhoneCallsDatabase(")) throw Error("Phone database constructor anchor moved");
-      source = source.replaceAll("new PhoneCallsDatabase(", "new (globalThis as any).PhoneFixtureDatabase(");
+      if (!source.includes("openSqlite(phoneDbPath")) throw Error("Phone database open anchor moved");
+      source = source.replaceAll("openSqlite(phoneDbPath", "(globalThis as any).openPhoneFixture(phoneDbPath");
       source = source.replace(witness, \`
         if (text.startsWith("fixture-other")) opts = { ...opts, notOwnerAudience: true,
           ...(text.startsWith("fixture-other-chain") ? { chainNotOwner: true, chainRootThreadId: opts?.threadId } : {}) };

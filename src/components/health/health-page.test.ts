@@ -33,6 +33,7 @@ vi.mock("@/components/today/use-engine-health", async (original) => {
 });
 
 const { HealthPageBody } = await import("./HealthPageBody");
+const engineHealth = await import("@/components/today/use-engine-health");
 
 const NOW = Date.now();
 const ready = (over: Partial<EngineHealthRow> = {}): EngineHealthRow => ({ id: "claude", label: "Claude", state: "ready", line: "", usedBy: 2, ...over });
@@ -42,12 +43,15 @@ const answer = (over: Partial<EngineHealthAnswer> = {}): EngineHealthAnswer => {
 };
 const page = () => renderToStaticMarkup(createElement(HealthPageBody, { onLeave: () => {}, onOpenNeedsYou: () => {} }));
 const headline = (html: string) => html.match(/<p role="status"[^>]*>([^<]*)<\/p>/)?.[1] ?? "";
-// Before the page's own reads answer (a static render runs no effect), the headline is the engine level's line.
-const ENGINE_OK = "Everything is working.";
+// Before the page's own reads answer (a static render runs no effect) there is no snapshot, so no all-clear (ALLCLEAR-V3):
+// the engine level's "Everything is working." waits for the read and says "Checking." until then.
+// SH07: the literal the owner reads (a copy of HEALTH_COPY.unavailable would follow any wording back to a dead end)
+const UNAVAILABLE = "Murage could not read its health checks. Your bots keep working. Close Health and open it again to try once more.";
+const BEFORE_READS = "Checking.";
 
 beforeEach(() => { fixture.answer = answer(); });
 
-afterEach(() => { vi.unstubAllGlobals(); read.mockReset(); });
+afterEach(() => { vi.unstubAllGlobals(); read.mockReset(); engineHealth.resetEngineHealthForTests(); });
 
 describe("the Fuigo card (HEALTH-DOCTOR-FUIGO-VERSION)", () => {
   it("names the version the server read from the install receipt, without a fuigo prefix, and nothing when unknown", () => {
@@ -66,7 +70,7 @@ describe("the headline reads the default and the engines bots use (HEALTH-HEADLI
   it("no default and a missing engine no bot uses: no red dot, no finding", () => {
     fixture.answer = answer({ defaultId: null, engines: [gemini(0), ready()] });
     const html = page();
-    expect(headline(html)).toBe(ENGINE_OK);
+    expect(headline(html)).toBe(BEFORE_READS);
     expect(html).not.toContain("Gemini is not");
     expect(html).not.toContain("bg-danger");
     expect(html).not.toContain("1 thing to fix");
@@ -92,13 +96,17 @@ describe("background checks in the mounted Health page", () => {
 
   it.each([
     ["saved partial summary", { ...partial, ...retired }, "Background health checks have been retired.", "en", null],
-    ["unavailable history", { status: "waiting", view: null, ...retired }, "Background health checks have been retired.", "en", "Health information could not be read just now."],
+    ["unavailable history", { status: "waiting", view: null, ...retired }, "Background health checks have been retired.", "en", UNAVAILABLE],
+    // SH07: the Health route answers unavailable (foreign or unreadable checker files): the page says what and what to do, not "just now"
+    ["unavailable summary and history", { status: "unavailable", view: null }, UNAVAILABLE, "en", UNAVAILABLE],
     ["German", { ...partial, ...retired }, "Die Zustandsprüfungen im Hintergrund wurden eingestellt.", "de", null],
     ["active checks with partial results", partial, "Some health checks are waiting for fresh information.", "en", null],
   ])("shows the right headline for %s", async (_name, summary, line, language, historyAlert) => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     await setLocale(language);
     read.mockImplementation(async (path: string) => {
+      // The page's snapshot also reads the engines (ALLCLEAR-V3): the same answer the hook shows.
+      if (path === "/api/engine-health") return fixture.answer;
       if (path === "/api/sentinel/summary") return summary;
       if (path.startsWith("/api/sentinel/issues?")) {
         if (historyAlert) throw Object.assign(new Error("unavailable"), { status: 503 });

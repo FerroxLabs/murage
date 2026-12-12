@@ -33,7 +33,6 @@ import { imageOutputRow } from "../output-publication.ts";
 import { TURN_STOPPED_NOTE } from "../turn-outcome.ts";
 import { BrowserExtensionApprovals } from "../browser-extension-approvals.ts";
 import { cancelPeerApprovalsFor, requestEventLimitApproval, requestPeerApproval, type ApprovalBus } from "../peer-approval.ts";
-import { BrowserExtensionSetup } from "../browser-extension-setup.ts";
 import { mirrorExchange, mirrorReply, type CommsBus } from "../comms-visibility.ts";
 import { released } from "../testing/released.ts";
 import { createOutputPublisher } from "../output-publication.ts";
@@ -348,18 +347,6 @@ describe("a row Murage writes is never attached to an open turn", () => {
     if (!recorded) { expect(card, "no recorded turn: the card is withheld, not shown unattributed").toBeUndefined(); return; }
     expect(card?.turnId).toBe(`prov-${T}`);
     expect(stateOf(T, card!.id)).toBe("checking");
-    expect(sessionRow(T), "Murage's card never advances the turn's session").toEqual(session);
-  });
-
-  for (const running of [true, false]) it(`the browser setup card quoting the bot's reason is ${running ? "withheld when its turn's inputs are revoked" : "shown when no turn is running"}`, () => {
-    const T = `browser-setup-${running ? "turn" : "none"}`;
-    const { session } = turnInThread(T);
-    const written = realStore(["scard"]) as unknown as { appendMessage: (t: string, r: Omit<Message, "id" | "at">) => Message };
-    const store = { ...written, keyedCards: () => [], keyedCardsEverywhere: () => [], newestMatching: () => ({ id: "u1" }), bots: () => [], groups: () => [] };
-    const producer=serviceQueueFixture(store,{persisted:true});producer.queue(serviceQueue('browser'));
-    const setup = new BrowserExtensionSetup({ store: store as never, authorityFor:producer.authorityFor, owner: () => bot("bot-a"), startHelper: async () => undefined, status: () => ({ profiles: [], bindings: [] }), optIn: () => {}, continueTask: async () => {}, turnOf: thread => (running && thread === T ? `prov-${T}` : undefined) });
-    setup.request("bot-a", T, "I need your signed-in browser to read the owner's dog Biscuit's vet page");
-    expect(stateOf(T, "scard")).toBe(running ? "checking" : "shown");
     expect(sessionRow(T), "Murage's card never advances the turn's session").toEqual(session);
   });
 

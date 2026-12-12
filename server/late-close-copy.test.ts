@@ -7,11 +7,11 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import { ENGINE_CLOSED_LATE_NOTE, PROVIDER_STOP_UNCONFIRMED_LINE } from "./direct-late-close.ts";
+import { W1_LINE } from "./testing/sr11-words.ts";
 
 describe("late-close wording", () => {
   it("says the conversation continues once the engine exits", () => {
-    expect(PROVIDER_STOP_UNCONFIRMED_LINE.startsWith("error: provider stop is unconfirmed")).toBe(true);
-    expect(PROVIDER_STOP_UNCONFIRMED_LINE).toContain("continues once the engine exits");
+    expect(PROVIDER_STOP_UNCONFIRMED_LINE).toBe(W1_LINE);
     expect(PROVIDER_STOP_UNCONFIRMED_LINE).not.toContain("restart Murage before continuing");
     expect(ENGINE_CLOSED_LATE_NOTE).toContain("you can continue this conversation");
   });

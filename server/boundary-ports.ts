@@ -21,7 +21,8 @@ import { projectCardById, projectSettingsFor, type ProjectCard } from "./project
 import { roomCardName } from "./project-prompt.ts";
 import { requestReplyTarget, roomRequest, roomRequestByKey } from "./room-requests.ts";
 import { isRetryLine } from "./failure-code.ts";
-import { requestEnding } from "./room-request-status.ts";
+import { requestDiagnostic, requestEnding } from "./room-request-status.ts";
+import { refusalDetails, replayableDiagnostic } from "./refused-start.ts";
 import { SHARED_RESULT_DELIVERED } from "./task-resolution.ts";
 import { resolveTask, type ResolvedTask, type TaskCaller, type TaskResolutionDeps } from "./task-resolution.ts";
 import { clearSharedFinishing, enqueueSharedWork } from "./shared-work.ts";
@@ -91,6 +92,8 @@ export interface BoundaryStore {
   replyTarget(request: RoomRequest, inThread: (id: string) => boolean): string | undefined;
   /** How a request ended, as Murage's own line, or undefined when none was kept. */
   requestEnding(request: RoomRequest): MurageStatus | undefined;
+  /** C08: the start's own words kept beside how a request ended (scrubbed) and its Diagnostic ID (the request id), or undefined when none were kept. */
+  startRefusalDetails?(request: RoomRequest): string | undefined;
   /** A shared request's result reached its asker (the boot replays only rows still owed). */
   markSharedDelivered(requestId: string): void;
   /** A project card as stored now, its title as a card title, and the project's lead's name. */
@@ -144,6 +147,8 @@ export function boundaryStore(store: Store): BoundaryStore {
     roomRequestByKey: key => roomRequestByKey(database(), key),
     replyTarget: (request, inThread) => requestReplyTarget(database(), request, inThread),
     requestEnding: request => requestEnding(database(), request),
+    // a diagnostic an earlier build cut BEFORE its scrub (a key cut in half no longer matches the scrubber) publishes nothing (fail closed)
+    startRefusalDetails: request => { const why = replayableDiagnostic(requestDiagnostic(database(), request.id)); return why ? refusalDetails(why, request.id) : undefined; },
     markSharedDelivered: requestId => { database().prepare("UPDATE room_requests SET refusal=? WHERE id=? AND state IN ('done','failed')").run(SHARED_RESULT_DELIVERED, requestId); },
     projectCard: id => projectCardById(database(), id),
     cardTitle: card => card.stale ? cardTitle(card, () => roomCardName(card)) : cardTitle(card),

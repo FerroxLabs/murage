@@ -164,6 +164,30 @@ describe("kept owner environment", () => {
     return shell;
   };
 
+  posixIt("uses the complete capture when a login job keeps stdout open", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "murage-capture-pipe-"));
+    dirs.push(dir);
+    const release = join(dir, "release");
+    const shell = fakeShell(dir, "login-shell", `#!/bin/sh
+( for tick in 1 2 3 4 5 6 7 8; do
+    [ ! -f "$MURAGE_TEST_CAPTURE_RELEASE" ] || exit
+    sleep 1
+  done ) &
+printf '%s' "$MURAGE_ENV_MARK"
+printf 'PATH=/fixture/bin\\0HOME=/fixture/home\\0'
+printf '%s' "$MURAGE_ENV_MARK"
+`);
+    vi.stubEnv("MURAGE_TEST_CAPTURE_RELEASE", release);
+    try {
+      const captured = await captureOwnerEnv({ shell });
+      expect(captured.capture).toBe("session");
+      expect(captured.env.PATH).toBe("/fixture/bin");
+    } finally {
+      writeFileSync(release, "");
+      vi.unstubAllEnvs();
+    }
+  }, 9_000);
+
   posixIt("persists the login environment without credentials", async () => {
     const dir = mkdtempSync(join(tmpdir(), "murage-kept-env-"));
     dirs.push(dir);
@@ -185,6 +209,49 @@ describe("kept owner environment", () => {
     expect(text).not.toContain("ghp_fake");
     expect(text).not.toContain("FAKE_API_KEY");
     expect(text).not.toContain("GITHUB_TOKEN");
+  });
+
+  // H110 H3 (headless and Docker keep Murage's names in the server environment, named limit H110b): through
+  // captureOwnerEnv, which every engine turn calls (engine-env.ts), the owner's shell never gets a Murage name (W5a),
+  // a name the owner's own rc files print never lands in the kept copy (W5b), and the fallback carries none (W5c).
+  const BANK = "MURAGE_MODEL_PROVIDER_CONNECTIONS";
+  const echoShell = `#!/bin/sh\nprintf '%s' "$MURAGE_ENV_MARK"; env -0; printf '%s' "$MURAGE_ENV_MARK"\n`;
+  posixIt("W5a the capture shell never receives a Murage name, so the live capture hands none to an engine", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "murage-kept-env-"));
+    dirs.push(dir);
+    setOwnerEnvStore(join(dir, "env"));
+    vi.stubEnv(BANK, "fixture-bank-0012");
+    try {
+      resetPathCacheForTests();
+      const owner = await captureOwnerEnv({ shell: fakeShell(dir, "login-shell", echoShell) });
+      expect(owner.capture).toBe("session");
+      expect(Object.keys(owner.env).includes(BANK)).toBe(false);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  posixIt("W5b a Murage name the owner's rc files print never lands in the kept copy", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "murage-kept-env-"));
+    dirs.push(dir);
+    const store = join(dir, "env");
+    setOwnerEnvStore(store);
+    resetPathCacheForTests();
+    await captureOwnerEnv({ shell: fakeShell(dir, "login-shell", `#!/bin/sh\nprintf '%s' "$MURAGE_ENV_MARK"; printf 'PATH=/x/bin\\0HOME=/h\\0${BANK}=fixture-bank-0013\\0'; printf '%s' "$MURAGE_ENV_MARK"\n`) });
+    const text = readFileSync(join(store, readdirSync(store)[0]!), "utf8");
+    expect(text).toContain("PATH=/x/bin");
+    expect(text.includes(BANK) || text.includes("fixture-bank-0013")).toBe(false);
+  });
+
+  posixIt("W5c when the capture fails with nothing kept, the fallback carries no Murage name", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "murage-kept-env-"));
+    dirs.push(dir);
+    setOwnerEnvStore(join(dir, "env"));
+    vi.stubEnv(BANK, "fixture-bank-0014");
+    try {
+      resetPathCacheForTests();
+      const owner = await captureOwnerEnv({ shell: fakeShell(dir, "failing-shell", "#!/bin/sh\nexit 1\n") });
+      expect(owner.capture).toBe("fallback");
+      expect(Object.keys(owner.env).includes(BANK)).toBe(false);
+    } finally { vi.unstubAllEnvs(); }
   });
 
   posixIt("an old unfiltered kept file hands back no credentials and is rewritten filtered", async () => {

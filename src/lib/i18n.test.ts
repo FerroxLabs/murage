@@ -110,6 +110,29 @@ describe("t", () => {
     }
   });
 
+  it("H106: in every shipped language, a key the pack has not translated yet shows its English text", async () => {
+    // Each real pack minus one key, registered under a fresh code so the shared fetch cache is not touched.
+    const packs = await allLocalePacks();
+    const codes = localeChoices.map(({ code }) => code).filter((code) => code !== "en");
+    expect(codes.sort()).toEqual(["de", "es", "fr", "hi", "ja", "pt-br", "zh"]);
+    const key = "memoryNotes.title" as const;
+    for (const code of codes) {
+      const pack = packs[code] as Record<string, string>;
+      const untranslated = Object.fromEntries(Object.entries(pack).filter(([k]) => k !== key));
+      localeLoaders[`zz-h106-${code}`] = async () => untranslated;
+      try {
+        expect(await setLocale(`zz-h106-${code}`), code).toBe(`zz-h106-${code}`);
+        expect(t("engines.local"), code).toBe(pack["engines.local"]);
+        expect(t(key), code).toBe(en[key]);
+        expect(t(key), code).not.toBe(key);
+        expect(t(key).trim().length, code).toBeGreaterThan(0);
+      } finally {
+        delete localeLoaders[`zz-h106-${code}`];
+        await setLocale("en");
+      }
+    }
+  });
+
   it("interpolates params and keeps unmatched placeholders visible", () => {
     // exercised through a raw template so the test doesn't depend on which
     // catalog keys happen to use params yet

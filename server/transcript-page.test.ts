@@ -259,8 +259,12 @@ it("an old marker keeps its field without blanking its owner-only row siblings",
   const credential = "fixture" + "PrivateValue123";
   const unsafe = { ...legacy, removedText: `password: ${credential}`, tool: { name: "A readable label." } };
   const guarded = wireThread(reader, bot.threadId, { message: unsafe }, { ownerOnly: true });
-  expect(guarded.message.tool?.name).toBe(marker);
+  // q1024-s-display (1): the owner's read masks per field; the hit in removedText no longer blanks the tool's name
+  expect(guarded.message.tool?.name).toBe("A readable label.");
+  // q1026-basemerge (MAIN-RULING :17923 (5): redactbuild MINUS S1): the owner's read masks the labelled value as 1.0.25 did; a shared
+  // read of the same row keeps it masked
   expect(guarded.message.removedText).not.toContain(credential);
+  expect(JSON.stringify(wireThread(reader, bot.threadId, { message: unsafe }))).not.toContain(credential);
 });
 
 // q1023-skillflake: the secret scan read some random host-minted ids (about 1 in 5,000 UUIDs, 1 in 50,000 digests) as secrets, and a hit masks every
@@ -281,4 +285,17 @@ describe("a skill switch card keeps its words when a host-minted id looks like a
     expect(JSON.stringify(shown)).not.toContain(credential);
     expect(shown.card.skillRequest.name).toBe("«redacted»");
   });
+});
+
+it("W16 triage review displays its closed receipt without card execution identities", () => {
+  const proposalId = "tp-" + "c".repeat(32);
+  const row = { role: "bot", kind: "text", murageLine: true, text: "Review this suggestion", triage: {
+    proposalId, proposed: 1, note: "Fixture note", groups: [{ label: "Fixture group", n: 1, threadId: "private-thread" }],
+    closed: { reason: "applied", at: 123, counts: { approved: 1, requestId: "private-request" } },
+  } };
+  expect(sanitizeBotDisplayMessage(row, { authorship: "bot" }).triage).toEqual({
+    proposalId, proposed: 1, note: "Fixture note", groups: [{ label: "Fixture group", n: 1 }],
+    closed: { reason: "applied", at: 123, counts: { approved: 1 } },
+  });
+  expect(sanitizeBotDisplayMessage({ ...row, murageLine: false }, { authorship: "bot" }).triage).toBeUndefined();
 });

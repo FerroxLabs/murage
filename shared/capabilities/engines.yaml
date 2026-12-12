@@ -199,7 +199,7 @@ entries:
       Codex default takes precedence. Saved choices, including Claude Sonnet 5 and GPT-5.6 Sol,
       stay as they are. The picker marks the current catalog recommendation.
     limits: >
-      Desktop Murage bundles Fuigo 1.0.43; install or update Claude Code and Codex separately.
+      Desktop Murage bundles Fuigo 1.0.51; install or update Claude Code and Codex separately.
       Cloud home includes Claude Code and Codex.
       Describe your model from the turn’s engine
       facts, not these recommendations.
@@ -210,7 +210,7 @@ entries:
       - settings-card:models/engines
       - 'file:server/drivers/claude.ts#default: "claude-sonnet-5-5"'
       - 'file:server/drivers/claude.ts#id: "claude-fable-5-2"'
-      - 'file:scripts/prepare-fuigo.mjs#export const FUIGO_VERSION = "1.0.43"'
+      - 'file:scripts/prepare-fuigo.mjs#export const FUIGO_VERSION = "1.0.51"'
       - 'file:server/drivers/codex-catalog.ts#default: "gpt-6.1-sol"'
       - file:server/default-engine.ts#export function defaultModel
       - file:server/capabilities-primer.ts#const modelId =
@@ -229,7 +229,7 @@ entries:
       Meta API key. Meta bills your own account or key, and Meta's terms apply. It never goes through
       Flux Router. Murage always runs Muse Code on a regular model, never a Contributor model, and if Muse
       won't take a regular model, Murage doesn't send your message.
-    limits: Not on Murage Cloud yet. At Ask and Auto, Muse Code can't write files; it writes files only at Full access. Install and update it from Meta yourself.
+    limits: Not on Murage Cloud yet. At Ask first and Auto, Muse Code cannot write files; it writes files only at Automatic or No limits. Install and update it from Meta yourself.
     settings_path: Settings → Models & engines → Engines
     platforms: [mac, windows, linux]
     engines: [muse]
@@ -353,4 +353,50 @@ entries:
     verified: 1.0.23
     since: 1.0.23
     internal: Read from server/drivers/acp/devin.ts (ACP, `devin acp`). No static effortLevels; effort only as a model variant when offered. Mode "ask" set each turn and read back; a mismatch throws. Signed in by WINDSURF_API_KEY or credentials.toml under the CLI's data or config folder.
+
+  - id: engines.connect-provider
+    name: Connect a model provider
+    status: can
+    questions:
+      - How do I connect a model provider?
+      - How do I add an AI provider?
+      - Where do I sign in to an engine?
+      - Connect Claude, Codex or Grok to Murage
+    answer: >
+      Open Settings, then Models & engines. Murage starts the AI apps installed on your computer (Claude, Codex,
+      Grok, Cursor, Kimi, Droid, Antigravity, OpenCode, Qwen, Hermes, Pi, Muse Code), so sign in to the one you want
+      with your own account, and Murage uses that sign-in. To use a plan you already pay for, press Continue with
+      ChatGPT or Continue with Grok. For Flux models, press Sign in with Flux Router on the Flux Router card or paste a key.
+    limits: >
+      Engines that are not ready stay in the list with the reason and the next step. On a phone or in a browser, finish the sign-in on the computer.
+    settings_path: Settings → Models & engines
+    platforms: [mac, windows, linux]
+    engines: [all]
+    anchors:
+      - settings-card:models/engines
+      - "file:server/engine-signin-recipe.ts#devinAgent: terminal([\"auth\", \"login\"]"
+    verified: 1.0.24
+    since: 1.0.24
+    doc: providers#built-in-engines
+    internal: Q1024-CONCIERGE row 21. murage_help returned only the xAI result for this question.
+
+  - id: engines.bundled-fuigo
+    name: Which Fuigo version Murage bundles
+    status: can
+    questions:
+      - Which Fuigo version does Murage bundle?
+      - What version of Fuigo comes with Murage?
+      - Which Fuigo is bundled with this Murage?
+    answer: >
+      Desktop Murage bundles Fuigo 1.0.51, so it is the version your bots use unless you point Murage at another Fuigo yourself.
+    limits: >
+      Older release notes name the Fuigo that shipped with that release; 1.0.51 is the current one.
+    platforms: [mac, windows, linux]
+    engines: [fuigo]
+    anchors:
+      - 'file:scripts/prepare-fuigo.mjs#export const FUIGO_VERSION = "1.0.51"'
+    verified: 1.0.24
+    since: 1.0.24
+    doc: providers#built-in-engines
+    internal: Q1024-CONCIERGE row 21. The first murage_help result was the 1.0.3 changelog line naming Fuigo 1.0.31.
 retired: []

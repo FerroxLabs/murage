@@ -1,0 +1,72 @@
+// Copyright 2026 Ferrox Labs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// @vitest-environment jsdom
+// H51 follow-up (ACP-EFFORT r9 E15 rule on the engine-wide effort controls): a saved effort the engine no longer
+// lists stays the shown choice, and one tap returns to the engine's own setting. One row per site (SITES.md).
+import { act, createElement as h } from "react";
+import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
+import { initialState, type Bot } from "../state/store";
+import { cleanup, installDOMHarness, mount } from "../testing/dom-harness";
+import { ModelPicker } from "./ModelPicker";
+import { ModelPart } from "./bot-pages/BotModelPage";
+import { effortLabel } from "@/lib/effort-label";
+
+const fixture = vi.hoisted(() => ({ state: {} as typeof initialState, dispatch: vi.fn(), patch: vi.fn() }));
+vi.mock("@/state/store", async original => ({
+  ...await original<typeof import("../state/store")>(),
+  useStore: () => ({ state: fixture.state, dispatch: fixture.dispatch, refreshInstances: async () => {} }),
+  api: async () => ({ connections: [] }),
+}));
+
+let restore: () => void;
+beforeAll(() => { restore = installDOMHarness(); });
+afterAll(() => restore());
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); fixture.dispatch.mockClear(); fixture.patch.mockClear(); });
+
+const route = { instanceId: "fixture", model: "fixture/a" };
+const bot = { id: "fixture-bot", name: "Fixture", threadId: "fixture-thread", busy: false, tasks: [],
+  modelSelection: { ...route, effort: "max" } } as unknown as Bot;
+const engine = {
+  instanceId: route.instanceId, displayName: "Fixture", driverKind: "custom",
+  snapshot: { state: "available", authenticated: true },
+  capabilities: { effortLevels: ["low", "high"] },
+  models: { default: route.model, options: [{ id: route.model, label: "Fixture A" }] },
+};
+fixture.state = { ...initialState, bots: [bot], instances: [engine] as unknown as typeof initialState.instances };
+const withLevels = (levels: string[]) => {
+  const next = { ...engine, capabilities: { effortLevels: levels } };
+  fixture.state = { ...initialState, bots: [bot], instances: [next] as unknown as typeof initialState.instances };
+  return next;
+};
+function stubLayout() {
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} })));
+}
+
+it.each([["some levels", ["low", "high"]], ["no levels", []]])("picker Thread effort (%s): a saved effort the engine no longer lists stays selected; one tap back to Engine default", async (_, levels) => {
+  withLevels(levels); stubLayout();
+  const { container } = mount(h(ModelPicker, { bot, threadId: bot.threadId, contained: true }));
+  await act(async () => { container.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"]')!.click(); });
+  await act(async () => { await vi.dynamicImportSettled(); });
+  const select = container.querySelector<HTMLSelectElement>('select[aria-label="Thread effort"]')!;
+  expect(select).not.toBeNull();
+  expect(select.value).toBe("max");
+  await act(async () => {
+    select.value = "";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(fixture.dispatch).toHaveBeenCalledOnce();
+  expect(fixture.dispatch.mock.calls[0][0].selection).toEqual(route);
+});
+
+it.each([["some levels", ["low", "high"]], ["no levels", []]])("bot settings effort (%s): a saved effort the engine no longer lists stays pressed; one tap back to Default", async (_, levels) => {
+  const current = withLevels(levels); stubLayout();
+  const ctx = { bot, section: "model", desktop: false, dispatch: fixture.dispatch, patch: fixture.patch, engine: current };
+  const { container } = mount(h(ModelPart, { ctx } as unknown as Parameters<typeof ModelPart>[0]));
+  const buttons = [...container.querySelectorAll<HTMLButtonElement>("#bot-setting-effort button")];
+  expect(buttons.map(b => b.textContent)).toEqual(["Default", ...levels.map(effortLabel), "Max"]);
+  expect(buttons.filter(b => b.getAttribute("aria-pressed") === "true").map(b => b.textContent)).toEqual(["Max"]);
+  await act(async () => { buttons[0].click(); });
+  expect(fixture.patch).toHaveBeenCalledOnce();
+  expect(fixture.patch.mock.calls[0][0].modelSelection).toEqual({ ...route, variant: undefined, effort: undefined });
+});

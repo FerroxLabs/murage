@@ -9,7 +9,7 @@ import { readPersistedJson, readPersistedRecords, PersistedStateRecoveryError } 
 import type { BotRecord, TaskRecord } from "./store.ts";
 
 // Producer owner: recall-scope-c (bounded task deltas). Consumer owner: recall-scope-c (boot, backup and downgrade).
-const taskFields = ["unread", "title", "pinned", "pinnedMessageId", "link", "linkAuto", "lastInstanceId", "resumeCursors", "resumeSeals", "resumeAudiences", "resumeContracts", "resumePlainToolNames", "resumeIncarnations", "resumePolicies", "replayPending", "effortSent", "usage", "usageTurnKeys"] as const;
+const taskFields = ["unread", "title", "pinned", "pinnedMessageId", "link", "linkAuto", "lastInstanceId", "resumeCursors", "resumeSeals", "resumeAudiences", "resumeContracts", "resumePlainToolNames", "resumeIncarnations", "resumePolicies", "replayPending", "effortTouch", "effortSent", "usage", "usageTurnKeys"] as const;
 const taskFile = (bot: string, thread: string) => createHash("sha256").update(JSON.stringify([bot, thread])).digest("hex") + ".json";
 
 /** These cosmetic fields cannot change memory audiences or grants. Month
@@ -18,6 +18,32 @@ const taskFile = (bot: string, thread: string) => createHash("sha256").update(JS
  * generation, so an old delta cannot undo a checkpoint, restore or deletion. */
 const fields = ["unread", "usageMonths", "usageRoutineMonths"] as const;
 const usageFields = ["usageMonths", "usageRoutineMonths"] as const;
+/** SR12 (MAIN-RULING 2026-12-10): a key this build does not know (a newer build wrote it before a rollback) is ignored on read, never applied
+ * and never fatal (only the listed fields are ever read). A name this build knows as a bot or task field (tasks, every permission and grant)
+ * in a place it does not belong still refuses the whole file. The typecheck keeps this list equal to the two records' keys. An ignored key
+ * leaves the file at that bot's next write or the next roster checkpoint. */
+const recordKeys = {
+  aboutMe: 1, accessRoleEpoch: 1, activity: 1, alwaysAllow: 1, approvePeerComms: 1, appsSourceBotId: 1, askerWakes: 1, autoApprove: 1,
+  automationEventId: 1, autoReview: 1, autoStartVps: 1, avatarCrop: 1, avatarFocusX: 1, avatarFocusY: 1, avatarUrl: 1, avatarZoom: 1, browser: 1,
+  browserActionCheck: 1, browserApproval: 1, browserExtensionBrowser: 1, browserExtensionProfileId: 1, browserGrantMigrated: 1, browserMode: 1,
+  browserMounted: 1, browserProfile: 1, browserRelease: 1, browserSelectionRevision: 1, browserSetupRevision: 1, browserTransport: 1,
+  builtinSkills: 1, busy: 1, channelMessagesRevision: 1, channelProjectDesk: 1, chiefOfStaff: 1, chiefScope: 1, chrome: 1, cloudBackend: 1, color: 1,
+  composio: 1, computer: 1, connectedAppAccess: 1, connectedAppDecisions: 1, connectedAppLevels: 1, continuity: 1, continuityGeneration: 1,
+  continuityOptions: 1, createdAt: 1, createdByBotId: 1, cwd: 1, cwdOwnerSet: 1, description: 1, draftOnly: 1, effortSent: 1, effortTouch: 1,
+  engineAutoPicked: 1, engineRev: 1, externalUpdates: 1, fullAccess: 1, fullAccessAcknowledgedAt: 1, fullAccessChannelMessages: 1,
+  fullAccessSetupRequests: 1, grantSchema: 1, heldContinuations: 1, heldQueueRowId: 1, hidden: 1, highlevelAccess: 1, hostComputerConsent: 1,
+  hostConsentMigrated: 1, id: 1, imageApproval: 1, imageAskAfter: 1, individual: 1, installedPackage: 1, lastInstanceId: 1, learning: 1,
+  limitBackup: 1, limitFailover: 1, link: 1, linkAuto: 1, localOutputs: 1, mascotBody: 1, mascotExpression: 1, messageAllow: 1, modelSelection: 1,
+  name: 1, noLimits: 1, noLimitsAcknowledgedAt: 1, notifications: 1, ownServerCloudNoted: 1, packageImportReceipt: 1, partitionedAt: 1,
+  pendingBrowserChoice: 1, pendingHeldWork: 1, pendingRevision: 1, permissionExplicit: 1, permissionPrev: 1, permissionRev: 1, persona: 1,
+  phoneApps: 1, phoneUsedAt: 1, pinned: 1, pinnedMessageId: 1, playbooks: 1, previousBrowserChoice: 1, procedurePin: 1, publishedSites: 1,
+  replayPending: 1, replyLanguage: 1, resultsRoute: 1, resumeAudiences: 1, resumeContracts: 1, resumeCursors: 1, resumeIncarnations: 1,
+  resumePlainToolNames: 1, resumePolicies: 1, resumeSeals: 1, rewound: 1, routeLine: 1, screenWithBrowser: 1, sealGeneration: 1, section: 1,
+  selectionRevision: 1, sharedWith: 1, sharedWork: 1, sidebarHidden: 1, speakReplies: 1, staged: 1, suggestNextSteps: 1, tasks: 1, teamBrief: 1, threadId: 1, title: 1,
+  toolsOff: 1, turnStartedAt: 1, unread: 1, usage: 1, usageMonths: 1, usageRoutineMonths: 1, usageTurnKeys: 1, useMyChrome: 1, voice: 1,
+  voiceAssigned: 1, voiceProvider: 1, waitingFor: 1
+} as const satisfies Record<keyof BotRecord | keyof TaskRecord, 1>;
+const namesKnownField = (value: object, allowed: readonly string[]): boolean => Object.keys(value).some(key => !allowed.includes(key) && Object.hasOwn(recordKeys, key));
 type TurnState = Partial<Pick<BotRecord, typeof fields[number]>> & { soleTask?: { threadId: string; unread: boolean } };
 type Delta = { base: string; state: TurnState; writtenAt?: number };
 let lastWrite = 0;
@@ -37,11 +63,11 @@ export class BotTurnState {
       for (const [id, delta] of Object.entries(saved.bots)) {
         if (!delta || typeof delta.base !== "string" || !delta.state || typeof delta.state !== "object" || Array.isArray(delta.state)
           || delta.writtenAt !== undefined && (!Number.isSafeInteger(delta.writtenAt) || delta.writtenAt < 0)
-          || Object.keys(delta.state).some(key => key !== "soleTask" && !fields.includes(key as typeof fields[number]))) throw new PersistedStateRecoveryError(this.path, "invalid-shape");
+          || namesKnownField(delta.state, [...fields, "soleTask"])) throw new PersistedStateRecoveryError(this.path, "invalid-shape");
         if (Object.hasOwn(delta.state, "soleTask")) {
           const task = delta.state.soleTask;
           if (!task || typeof task !== "object" || Array.isArray(task) || typeof task.threadId !== "string" || typeof task.unread !== "boolean"
-            || Object.keys(task).some(key => key !== "threadId" && key !== "unread")) throw new PersistedStateRecoveryError(this.path, "invalid-shape");
+            || namesKnownField(task, ["threadId", "unread"])) throw new PersistedStateRecoveryError(this.path, "invalid-shape");
         }
         this.states.set(id, delta);
       }
@@ -71,9 +97,9 @@ export class BotTurnState {
         if (delta === undefined) continue;
         if (!delta || typeof delta.base !== "string" || !delta.state || typeof delta.state !== "object" || Array.isArray(delta.state)
           || delta.writtenAt !== undefined && (!Number.isSafeInteger(delta.writtenAt) || delta.writtenAt < 0)
-          || Object.keys(delta.state).some(key => !taskFields.includes(key as typeof taskFields[number]))
+          || namesKnownField(delta.state, taskFields)
           || delta.botUsage !== undefined && (!delta.botUsage || typeof delta.botUsage !== "object" || Array.isArray(delta.botUsage)
-            || Object.keys(delta.botUsage).some(key => !usageFields.includes(key as typeof usageFields[number])))
+            || namesKnownField(delta.botUsage, usageFields))
           || Object.hasOwn(delta.state, "unread") && typeof delta.state.unread !== "boolean") throw new PersistedStateRecoveryError(path, "invalid-shape");
         if (delta.base !== this.bases.get(bot.id)) continue;
         lastWrite=Math.max(lastWrite,delta.writtenAt??0);
@@ -86,7 +112,7 @@ export class BotTurnState {
           if (key === "unread" && bot.tasks?.length === 1 && (this.states.get(bot.id)?.writtenAt ?? 0) > (delta.writtenAt ?? 0)) continue;
           delete task[key]; if (Object.hasOwn(delta.state, key)) Object.assign(task, {[key]: delta.state[key]});
         }
-        if (task.threadId === bot.threadId) for (const key of ["resumeCursors", "resumePolicies", "replayPending", "pinnedMessageId"] as const) {
+        if (task.threadId === bot.threadId) for (const key of ["resumeCursors", "resumePolicies", "replayPending", "effortTouch", "pinnedMessageId"] as const) {
           delete bot[key]; if (task[key] !== undefined) Object.assign(bot, {[key]: structuredClone(task[key])});
         }
       }

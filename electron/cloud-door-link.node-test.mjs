@@ -15,6 +15,7 @@ import { fileURLToPath } from "node:url";
 import { CLOUD_HOME_CP, COPY, CloudHomeError, createCloudHomeClient, resolveCloudCpEnvironment } from "./cloud-home-client.mjs";
 import { HOME_ORIGIN, doorLinkFromCommandLine, doorLinkFromDeepLink, doorLinkKind, parseDoorLink, parseOpenCloudLink } from "./cloud-door-link.mjs";
 import { createCloudHomeStore } from "./cloud-home-store.mjs";
+import * as cloudHomeIpc from "./cloud-home-ipc.mjs";
 import { safeWipeSync } from "../server/testing/safe-wipe.mjs";
 
 const electronDir = path.dirname(fileURLToPath(import.meta.url));
@@ -46,7 +47,7 @@ for (const method of ["log", "info", "warn", "error", "debug"]) {
   console[method] = (...args) => { logged.push(args.map(String).join(" ")); original(...args); };
 }
 
-let root, home, opened, storeDir;
+let root, home, opened, storeDir, openFails = 0;
 function newHome() {
   return {
     identity: identityClaims(), enter: { status: 200, body: { state: "signed-in", reason: "signed_in_first", deviceId: "dev-1", scope: "owner-desktop", expiresIn: 900, accessToken: "tok-1" } },
@@ -58,14 +59,24 @@ function fetchImpl(url, init = {}) {
   const body = init.body ? JSON.parse(init.body) : undefined;
   home.calls.push({ origin: u.origin, method, path: u.pathname, headers, body });
   const json = (value, status = 200) => Response.json(value, { status });
+  // A second home (F1): only its identity, its door and its health answer.
+  const other = home.others?.[u.origin];
+  if (other) {
+    if (u.pathname === "/.well-known/murage/environment") return json({ environmentId: "env-2", homeKey: envelope(other.identity) });
+    if (u.pathname === "/api/cloud/enter" && method === "POST") return json(other.enter.body, other.enter.status);
+    if (u.pathname === "/api/health") return json({ app: "murage", serverVersion: "1.4.2", protocol: 1 });
+    return json({}, 404);
+  }
   if (u.origin !== ORIGIN) return json({}, 404);
-  if (u.pathname === "/.well-known/murage/environment") return json({ environmentId: "env-1", homeKey: envelope(home.identity) });
+  if (u.pathname === "/.well-known/murage/environment") return json({ environmentId: home.environmentId ?? "env-1", homeKey: envelope(home.identity) });
   if (u.pathname === "/api/health") {
     // only the signed-in check after /enter fails; the anonymous one before it answers
     if (home.healthFailures > 0 && headers.authorization) { home.healthFailures--; return json({}, home.healthStatus); }
     return json({ app: "murage", serverVersion: "1.4.2", protocol: 1 });
   }
   if (u.pathname === "/api/cloud/enter" && method === "POST") {
+    // door2s W5: an answer cut short (raw bytes, not JSON) or one with no body at all
+    if (home.enter.raw !== undefined) return new Response(home.enter.raw, { status: home.enter.status, headers: { "content-type": "application/json" } });
     if (home.enter.status === 200) {
       const okProof = verify(null, Buffer.from(`murage-door-v2:${body.ticket}`), createPublicKey(body.device.publicKey), Buffer.from(body.device.proof, "base64url"));
       if (!okProof) return json({ error: "bad proof" }, 403);
@@ -97,7 +108,7 @@ function makeClient() {
   const store = createCloudHomeStore({ safeStorage: safeStorage(), directory: storeDir, platform: "darwin" });
   const client = createCloudHomeClient({
     store, fetch: holdingFetch, appVersion: "1.9.0", confirmStepUp: async () => true, cp: cpConfig, cpEnvironment: "staging",
-    schedule: () => 0, sleep: async (ms) => { slept.push(ms); }, openExternal: async (url) => { opened.push({ url, pendingFileExisted: existsSync(path.join(storeDir, "cloud-connect-pending.bin")) }); },
+    schedule: () => 0, sleep: async (ms) => { slept.push(ms); }, openExternal: async (url) => { if (openFails > 0) { openFails--; throw new Error("no browser"); } opened.push({ url, pendingFileExisted: existsSync(path.join(storeDir, "cloud-connect-pending.bin")) }); },
   });
   return { store, client };
 }
@@ -111,7 +122,7 @@ const refused = async (promise, code) => {
 };
 
 test.beforeEach(() => {
-  root = mkdtempSync(path.join(tmpdir(), "door-link-")); storeDir = path.join(root, "store"); home = newHome(); opened = []; logged.length = 0; slept.length = 0;
+  root = mkdtempSync(path.join(tmpdir(), "door-link-")); storeDir = path.join(root, "store"); home = newHome(); opened = []; openFails = 0; logged.length = 0; slept.length = 0;
 });
 test.afterEach(() => { safeWipeSync(root); });
 
@@ -202,14 +213,15 @@ test("startConnect opens exactly connect-app?k=<sha256 of the session key DER>, 
   const k = bindOf(pending.sessionPublicKey);
   assert.match(k, /^[0-9a-f]{64}$/);
   assert.equal(opened.length, 1);
-  assert.equal(opened[0].url, `${SITE}/home/cloud/connect-app?k=${k}`);
+  assert.equal(opened[0].url, `${SITE}/home/cloud/connect-app?k=${k}&from=app`);
   assert.equal(opened[0].pendingFileExisted, true, "sealed on disk before the browser opened");
   const onDisk = readFileSync(path.join(storeDir, "cloud-connect-pending.bin")).toString();
   assert.ok(!onDisk.includes("PRIVATE KEY"), "the file is sealed, not plain");
   assert.notEqual(pending.sessionPrivateKey, pending.assertionPrivateKey);
   assert.deepEqual(readdirSync(storeDir).filter((n) => /^cloud-home-[\w-]+\.bin$/.test(n)), [], "a pending Connect is not a paired home");
   assert.deepEqual(await client.pairedHomes(), []);
-  assert.deepEqual({ ...(await client.connectStatus()), startedAt: 0 }, { pending: true, startedAt: 0, attempted: false, paired: false, lastResult: null, disconnected: false, open: true });
+  assert.deepEqual({ ...(await client.connectStatus()), startedAt: 0 }, { pending: true, startedAt: 0, attempted: false, paired: false, lastResult: null, disconnected: false, open: true,
+    windowMs: 600_000, site: "https://murage.example", op: k }); // door2s I9: the card's Cancel names this attempt // BUYCONNECT: the window this Connect waits (ten minutes, a plain Connect) and the site (Manage plan)
 });
 
 test("a second startConnect reuses the pending key (one pending Connect at a time) and reopens the same page", async () => {
@@ -288,7 +300,7 @@ test("a production (packaged) build resolves the prod control plane and opens mu
   await ready.startConnect();
   assert.equal(opened.length, 1);
   assert.equal(new URL(opened[0].url).origin, "https://murage.ai");
-  assert.match(opened[0].url, /^https:\/\/murage\.ai\/home\/cloud\/connect-app\?k=[0-9a-f]{64}$/);
+  assert.match(opened[0].url, /^https:\/\/murage\.ai\/home\/cloud\/connect-app\?k=[0-9a-f]{64}&from=app$/);
   assert.ok(!opened[0].url.includes("vercel.app"));
   assert.equal((await createCloudHomeClient(packaged).connectStatus()).open, true, "bare client defaults to prod");
   // The staging entry has its key: a development run is open as before.
@@ -356,7 +368,7 @@ test("a good link posts ONCE with Origin: o, a proof by the session key, and sav
   assert.equal(record.assertionPrivateKey, pending.assertionPrivateKey);
   assert.ok(!JSON.stringify(record).includes("tok-1"), "the token is never stored");
   assert.equal(await store.loadPending(), null, "the pending key is cleared once enrolled");
-  assert.deepEqual(await client.pairedHomes(), [{ homeId: HOME, origin: ORIGIN }]);
+  assert.deepEqual(await client.pairedHomes(), [{ homeId: HOME, origin: ORIGIN, deviceId: "dev-1" }]); // door2s 4.5: the card names its device
   assert.equal(await client.getAccessToken(HOME), "tok-1");
   assert.deepEqual(await client.acceptDoorLink(doorUrl(ticket)), { ignored: true }, "a replayed link finds no pending Connect");
   assert.equal(enterPosts().length, 1);
@@ -404,10 +416,14 @@ test("the link and its ticket never reach a log", async () => {
 
 test("main.mjs logs a reason only for a Cloud link, queues every source, and wires the hooks", () => {
   const main = readFileSync(path.join(electronDir, "main.mjs"), "utf8");
-  const start = main.indexOf("async function handleCloudLink"), end = main.indexOf('app.on("second-instance"');
+  const start = main.indexOf("const handleQueuedCloudLink"), end = main.indexOf('app.on("second-instance"');
   assert.ok(start > 0 && end > start);
   const block = main.slice(start, end);
-  const consoleLines = block.split("\n").filter((line) => /console\./.test(line));
+  // The handler itself lives in cloud-link-queue.mjs and logs through main's injected log only.
+  const queue = readFileSync(path.join(electronDir, "cloud-link-queue.mjs"), "utf8");
+  const handler = queue.slice(queue.indexOf("export async function handleCloudLink"));
+  const consoleLines = [...block.split("\n").filter((line) => /console\./.test(line) && !/log: \(line\) => console\.log\(line\)/.test(line)),
+    ...handler.split("\n").filter((line) => /\blog\(/.test(line))];
   assert.ok(consoleLines.length >= 6);
   for (const line of consoleLines) assert.ok(/\[cloud\] door: /.test(line) && !/\burl\b|\blink\b|rawLink|commandLine|ticket/i.test(line.replace("[cloud] door: ", "")), line);
   assert.match(block, /function queueCloudLink\(rawLink\)/);
@@ -424,7 +440,8 @@ test("main.mjs logs a reason only for a Cloud link, queues every source, and wir
   // The handoff runs first thing at ready; the Linux handler at ready; the not-live words are main's own.
   assert.match(main, /app\.whenReady\(\)\.then\(async \(\) => \{\s*if \(await takeLaunchCloudLink\(\)\) return;/);
   assert.match(main, /process\.platform === "linux"\) void ensureLinuxUrlHandler\(\{ app \}\)/);
-  assert.match(block, /probe: async \(\) => \{ if \(!cloudHome\) return false; await cloudLive\.probeNow\(\); return cloudHome\.active\(\) === true; \}/);
+  assert.match(block, /probe: async \(\) => \{ if \(!cloudHome\) return false; const answer = await cloudLive\.probeForLink\(\); return cloudHome\.active\(\) === true \|\| \(answer === "unreachable" \? answer : false\); \}/);
+  assert.match(block, /message: CLOUD_COPY\.cloudUnreachable/);
   assert.match(block, /message: CLOUD_COPY\.notLive/);
   assert.match(main, /powerMonitor\.on\("resume",\(\)=>\{\s*const client=cloudHome\?\.client;[\s\S]*client\.resume\(homeId\)/);
   // The window hears a kind and an open-cloud home id, never the link.
@@ -870,4 +887,519 @@ test("mintDeviceCode and the old code-entry channels are not reachable from the 
     assert.ok(!/mintDeviceCode/.test(text), "mintDeviceCode has no IPC or preload path");
   }
   for (const channel of ["connect-start", "connect-cancel", "connect-paste", "connect-status", "disconnect"]) assert.ok(ipc.includes(`cloud-home:${channel}`) && preload.includes(`cloud-home:${channel}`), channel);
+});
+
+// ── B3 idle: a computer unused for 30 days gets one emailed code, with the key it already has (door fast-follow item 3) ──────
+
+const publicOfPrivate = (pem) => createPublicKey(pem).export({ type: "spki", format: "pem" }).toString();
+
+test("B3 idle: resume keeps the record and opens the site's code step for THIS computer's key; that link brings the same device back", async () => {
+  const { client, store } = makeClient();
+  await client.startConnect();
+  await client.acceptDoorLink(doorUrl(ticketFor()));
+  const kept = await store.load(HOME);
+  home.refreshStatus = 403; home.refreshReason = "idle";
+  const before = opened.length;
+  assert.deepEqual(await client.resume(HOME, { openPage: true }), { ok: false, code: "idle", message: COPY.idle });
+  assert.deepEqual(await store.load(HOME), kept, "the record and its keys stay: idle is not removed");
+  assert.equal((await client.connectStatus()).disconnected, false);
+  assert.equal(opened.length, before + 1, "the normal code step opened");
+  assert.equal(new URL(opened.at(-1).url).searchParams.get("k"), bindOf(publicOfPrivate(kept.sessionPrivateKey)), "for the key the home already knows");
+  await client.resume(HOME, { openPage: true });
+  // RULING A4 (door2c): a reconnect already waiting opens the same page again (the tab may be closed); same k, no new keys.
+  assert.equal(opened.length, before + 2, "a reconnect already waiting opens the same page again");
+  assert.equal(opened.at(-1).url, opened.at(-2).url);
+  // The site's emailed code mints a link for that key; the home answers it as the known device.
+  home.refreshStatus = 200; home.refreshReason = undefined;
+  home.enter = { status: 200, body: { state: "signed-in", reason: "known-device", deviceId: "dev-1", scope: "owner-desktop", expiresIn: 900, accessToken: "tok-3" } };
+  const done = await client.acceptDoorLink(doorUrl(ticketFor()));
+  assert.equal(done.deviceId, "dev-1");
+  assert.equal(bindOf(enterPosts().at(-1).body.device.publicKey), bindOf(publicOfPrivate(kept.sessionPrivateKey)));
+  const after = await store.load(HOME);
+  assert.equal(after.deviceId, "dev-1"); assert.equal(after.sessionPrivateKey, kept.sessionPrivateKey); assert.equal(after.assertionPrivateKey, kept.assertionPrivateKey);
+  assert.equal(await store.loadPending(), null);
+  assert.deepEqual(await client.resume(HOME, { openPage: true }), { ok: true });
+});
+
+test("B3 idle: a Cancel after the home let the same key back in removes nothing", async () => {
+  const { client, store } = makeClient();
+  await client.startConnect();
+  await client.acceptDoorLink(doorUrl(ticketFor()));
+  const kept = await store.load(HOME);
+  home.refreshStatus = 403; home.refreshReason = "idle";
+  await client.resume(HOME, { openPage: true });
+  assert.ok((await store.loadPending())?.reconnect, "the idle resume left a reconnect waiting");
+  home.enter = { status: 200, body: { state: "signed-in", reason: "known-device", deviceId: "dev-1", scope: "owner-desktop", expiresIn: 900, accessToken: "tok-3" } };
+  const hold = holdAt("/api/cloud/enter");
+  const accepting = client.acceptDoorLink(doorUrl(ticketFor()));
+  await hold.arrived;
+  await client.cancelConnect();
+  assert.equal((await client.connectStatus()).lastResult, null, "never 'remove it on My Cloud' for this computer's own device");
+  hold.release();
+  await refused(accepting, "cancelled");
+  assert.equal(home.calls.filter((c) => c.path === "/api/cloud/devices/forget").length, 0, "no forget post");
+  assert.deepEqual(await store.loadRevocations(), []);
+  assert.deepEqual(await store.load(HOME), kept, "the record stays");
+});
+
+test("B3 idle: a door entry the home refuses as idle says so, in its own words", async () => {
+  const { client } = makeClient();
+  await client.startConnect();
+  home.enter = { status: 403, body: { error: "x", reason: "idle" } };
+  const error = await refused(client.acceptDoorLink(doorUrl(ticketFor())), "idle");
+  // door2s (DESIGN3 4.3 idle line, changed by intent): a Connect refused as idle names its home and asks for Connect again
+  assert.equal(error.message, COPY.idleBound.replace("{home}", HOME));
+});
+
+// ── door2b fix round: F1 (a reconnect enters only its own home, as its own device; a new Connect makes new keys) and F2 ──────
+
+const HOME_B = "home-2", ORIGIN_B = `https://h-${"f".repeat(32)}.murage.ai`;
+/** A computer connected to HOME, idle 30 days: resume() left a reconnect with its saved keys waiting. */
+async function idleWithReconnect() {
+  const made = makeClient();
+  await made.client.startConnect();
+  await made.client.acceptDoorLink(doorUrl(ticketFor()));
+  const kept = await made.store.load(HOME);
+  home.refreshStatus = 403; home.refreshReason = "idle";
+  await made.client.resume(HOME, { openPage: true });
+  assert.ok((await made.store.loadPending())?.reconnect, "a reconnect is waiting");
+  return { ...made, kept };
+}
+
+test("F1: a pending reconnect refuses a link for another home bound to its key, before anything is sent there", async () => {
+  const { client, store, kept } = await idleWithReconnect();
+  home.others = { [ORIGIN_B]: { identity: identityClaims({ homeId: HOME_B, publicOrigin: ORIGIN_B, homeKey: "home-key-B" }),
+    enter: { status: 200, body: { state: "signed-in", reason: "known-device", deviceId: "dev-B", scope: "owner-desktop", expiresIn: 900, accessToken: "tok-B" } } } };
+  const link = doorUrl(ticketFor({ homeId: HOME_B, publicOrigin: ORIGIN_B }), { h: HOME_B, o: ORIGIN_B });
+  const outcome = client.acceptDoorLink(link).then(() => null, (error) => error);
+  await outcome;
+  assert.equal(home.calls.filter((c) => c.origin === ORIGIN_B && c.path === "/api/cloud/enter").length, 0, "zero enter calls to the other home");
+  await refused(outcome.then((error) => { throw error; }), "other-connect");
+  assert.equal(home.calls.filter((c) => c.origin === ORIGIN_B).length, 0, "nothing sent to the other home");
+  assert.equal(await store.load(HOME_B), null);
+  assert.deepEqual(await store.load(HOME), kept);
+  assert.deepEqual((await store.loadPending()).reconnect, { homeId: HOME, deviceId: kept.deviceId }, "the reconnect still waits for its own home");
+});
+
+test("F1: a reconnect the home answers as another device is never saved over the record; that device is removed again", async () => {
+  const { client, store, kept } = await idleWithReconnect();
+  home.refreshStatus = 200; home.refreshReason = undefined;
+  home.enter = { status: 200, body: { state: "signed-in", reason: "device-added", deviceId: "dev-9", scope: "owner-desktop", expiresIn: 900, accessToken: "tok-9" } };
+  await refused(client.acceptDoorLink(doorUrl(ticketFor())), "refused");
+  assert.deepEqual(await store.load(HOME), kept, "the record still names its own device");
+  assert.equal(home.calls.filter((c) => c.path === "/api/cloud/devices/forget" && c.headers.authorization === "Bearer tok-9").length, 1, "the other device is removed");
+  assert.equal(await store.loadPending(), null);
+});
+
+test("F1: a Connect started while a reconnect waits makes fresh keys, never the saved ones", async () => {
+  const { client, store, kept } = await idleWithReconnect();
+  const savedBind = bindOf(publicOfPrivate(kept.sessionPrivateKey));
+  await client.startConnect();
+  const started = await store.loadPending();
+  assert.notEqual(bindOf(started.sessionPublicKey), savedBind);
+  assert.notEqual(started.sessionPrivateKey, kept.sessionPrivateKey); assert.notEqual(started.assertionPrivateKey, kept.assertionPrivateKey);
+  assert.equal(started.reconnect, undefined);
+  assert.notEqual(currentBind(), savedBind, "the browser is sent with the new key");
+  assert.deepEqual(await store.load(HOME), kept);
+});
+
+test("F2: a failed browser launch clears the pending reconnect, says no page opened, and the next resume opens it", async () => {
+  const { client, store } = makeClient();
+  await client.startConnect();
+  await client.acceptDoorLink(doorUrl(ticketFor()));
+  home.refreshStatus = 403; home.refreshReason = "idle";
+  const before = opened.length;
+  openFails = 1;
+  assert.deepEqual(await client.resume(HOME, { openPage: true }), { ok: false, code: "idle", message: COPY.noSite });
+  assert.equal(await store.loadPending(), null, "no reconnect left behind");
+  assert.deepEqual(await client.resume(HOME, { openPage: true }), { ok: false, code: "idle", message: COPY.idle });
+  assert.equal(opened.length, before + 1, "the next resume opened the page");
+});
+
+// ── door2c fix round (RULING A1-A4, FOLLOW 8) ─────────────────────────────────────────────────────────────────────────
+
+test("A1: a reconnect posts the device id it comes back as; a first Connect posts none", async () => {
+  const { client, kept } = await idleWithReconnect();
+  assert.equal(enterPosts()[0].body.device.deviceId, null, "the first Connect names no device");
+  home.refreshStatus = 200; home.refreshReason = undefined;
+  await client.acceptDoorLink(doorUrl(ticketFor()));
+  assert.equal(enterPosts().at(-1).body.device.deviceId, kept.deviceId);
+});
+
+test("A1: a reconnect answered as another device: forget fails and the queue fails, so its credentials stay on disk", async () => {
+  const { client, store } = await idleWithReconnect();
+  home.refreshStatus = 200; home.refreshReason = undefined; home.forgetStatus = 503;
+  home.enter = { status: 200, body: { state: "signed-in", reason: "device-added", deviceId: "dev-9", scope: "owner-desktop", expiresIn: 900, accessToken: "tok-9" } };
+  store.saveRevocations = async () => { throw new Error("queue unwritable"); };
+  await refused(client.acceptDoorLink(doorUrl(ticketFor())), "cancel-kept");
+  const onDisk = await store.load(HOME);
+  assert.equal(onDisk?.deviceId, "dev-9", "the device the home still has keeps its credentials here");
+  assert.ok(onDisk.sessionPrivateKey && onDisk.assertionPrivateKey);
+});
+
+/** store.load(HOME) waits until release(); `arrived` resolves when the reconnect's record read starts. */
+function deferLoad(store) {
+  const original = store.load; let release, reached;
+  const arrived = new Promise((resolve) => { reached = resolve; }), wait = new Promise((resolve) => { release = resolve; });
+  store.load = async (homeId) => { store.load = original; reached(); await wait; return original.call(store, homeId); };
+  return { arrived, release: () => release() };
+}
+
+test("A2: Cancel while the reconnect's record is read: cancelled, nothing posted, the pending file stays empty", async () => {
+  const { client, store, kept } = await idleWithReconnect();
+  home.refreshStatus = 200; home.refreshReason = undefined;
+  const posts = enterPosts().length, held = deferLoad(store);
+  const outcome = client.acceptDoorLink(doorUrl(ticketFor()));
+  await held.arrived;
+  await client.cancelConnect();
+  held.release();
+  await refused(outcome, "cancelled");
+  assert.equal(enterPosts().length, posts, "nothing posted");
+  assert.equal(await store.loadPending(), null);
+  assert.deepEqual(await store.load(HOME), kept);
+});
+
+test("A2: a Connect while the reconnect's record is read keeps its new keys", async () => {
+  const { client, store, kept } = await idleWithReconnect();
+  home.refreshStatus = 200; home.refreshReason = undefined;
+  const posts = enterPosts().length, held = deferLoad(store), link = doorUrl(ticketFor());
+  const outcome = client.acceptDoorLink(link);
+  await held.arrived;
+  await client.startConnect();
+  const fresh = await store.loadPending();
+  held.release();
+  await refused(outcome, "cancelled");
+  assert.equal(enterPosts().length, posts, "nothing posted");
+  const after = await store.loadPending();
+  assert.deepEqual(after, fresh, "the new Connect's keys stay");
+  assert.notEqual(after.sessionPrivateKey, kept.sessionPrivateKey);
+  assert.equal(after.attempted, undefined);
+});
+
+test("A3: a reconnect refuses a changed environment, a lower generation or another home key at the same one, before signing", async () => {
+  home.identity = identityClaims({ generation: 2 });
+  const { client, store, kept } = await idleWithReconnect();
+  home.refreshStatus = 200; home.refreshReason = undefined;
+  const posts = enterPosts().length;
+  home.environmentId = "env-9";
+  await refused(client.acceptDoorLink(doorUrl(ticketFor())), "pin-mismatch");
+  home.environmentId = undefined; home.identity = identityClaims({ generation: 1 });
+  await refused(client.acceptDoorLink(doorUrl(ticketFor())), "pin-mismatch");
+  home.identity = identityClaims({ generation: 2, homeKey: "home-key-Z" });
+  await refused(client.acceptDoorLink(doorUrl(ticketFor())), "pin-mismatch");
+  assert.equal(enterPosts().length, posts, "no /enter POST");
+  assert.deepEqual(await store.load(HOME), kept, "the record is unchanged");
+  // A higher generation signed by the control plane still re-pins, as checkPin does.
+  home.identity = identityClaims({ generation: 3, homeKey: "home-key-C" });
+  await client.acceptDoorLink(doorUrl(ticketFor()));
+  const repinned = await store.load(HOME);
+  assert.equal(repinned.generation, 3); assert.equal(repinned.homeKey, "home-key-C"); assert.equal(repinned.deviceId, kept.deviceId);
+});
+
+/** A computer connected to HOME, then restarted and idle 30 days: a fresh client over the same store. */
+async function idleColdStart() {
+  const first = makeClient();
+  await first.client.startConnect();
+  await first.client.acceptDoorLink(doorUrl(ticketFor()));
+  home.refreshStatus = 403; home.refreshReason = "idle";
+  return makeClient();
+}
+
+test("A4: an idle Open (the shared helper every Open uses) opens the site page once and claims it only then", async () => {
+  const { client, store } = await idleColdStart();
+  const before = opened.length;
+  const error = await cloudHomeIpc.activateOrResume(client, HOME, { openPage: true }).then(() => null, (e) => e);
+  assert.equal(error?.message, COPY.idle);
+  assert.equal(opened.length, before + 1, "the site page opened once");
+  assert.ok((await store.loadPending())?.reconnect);
+});
+
+test("A4: main.mjs opens an open-cloud link and a repeated door link through the same helper", () => {
+  // The link handler moved to cloud-link-queue.mjs (clouddiskdesk); main passes showCloudConnect as its showConnect dep.
+  const main = readFileSync(path.join(electronDir, "main.mjs"), "utf8");
+  assert.match(main, /handleCloudLink\(link, \{[^}]*showConnect: showCloudConnect[^}]*\}\)/);
+  const queue = readFileSync(path.join(electronDir, "cloud-link-queue.mjs"), "utf8");
+  const handler = queue.slice(queue.indexOf("export async function handleCloudLink("));
+  assert.ok(handler.length > 0 && queue.includes("export async function handleCloudLink("));
+  assert.equal((handler.match(/await activateOrResume\(client, homeId, \{ backToConnect: showConnect \}\)/g) ?? []).length, 2);
+  assert.equal((handler.match(/await client\.activate\(homeId\)/g) ?? []).length, 0);
+});
+
+/** The moved link handler (cloud-link-queue.mjs) driven through the real queue as main wires it; the client records its calls. */
+async function drainQueued(client, link) {
+  const { createCloudLinkQueue, handleCloudLink } = await import("./cloud-link-queue.mjs");
+  const seen = { told: [], focused: [], opened: [], shown: [], logged: [] };
+  const deps = { getCloudHome: () => ({ client, open: (homeId) => seen.opened.push(homeId) }), tellCloudLinkWindow: (event) => seen.told.push(event),
+    focusConnectCard: (kind) => seen.focused.push(kind), raiseWindow: () => {}, showConnect: (homeId) => seen.shown.push(homeId), log: (line) => seen.logged.push(line) };
+  let done;
+  const handled = new Promise((resolve) => { done = resolve; });
+  const queue = createCloudLinkQueue({ ready: () => true, live: () => true, windowLoaded: () => true, handle: (next) => handleCloudLink(next, deps).finally(done) });
+  queue.enqueue(link);
+  await handled;
+  return seen;
+}
+
+test("D1 (moved handler): a connect-cloud link with no paired home shows the Connect card and starts no Connect", async () => {
+  const calls = [];
+  const client = { pairedHomes: async () => [], startConnect: async () => { calls.push("startConnect"); return {}; } };
+  const seen = await drainQueued(client, { kind: "connect-cloud", url: "murage://connect-cloud" });
+  assert.deepEqual(calls, [], "a link never starts a Connect page");
+  assert.deepEqual(seen.focused, ["connect-cloud"]);
+  assert.deepEqual(seen.told, [{ kind: "connect-cloud" }]);
+  assert.deepEqual(seen.logged, ["[cloud] door: connect-card"]);
+});
+
+test("A4 (moved handler): an open-cloud link to an idle paired home resumes through the shared helper; a disconnecting resume shows Connect", async () => {
+  const calls = [], HOME = "home-0123456789abcdef01234567"; // a link names its home as home-<24 hex> (OPEN_CLOUD_HOME_ID)
+  const client = {
+    pairedHomes: async () => [{ homeId: HOME }],
+    activate: async (homeId) => { calls.push(`activate ${homeId}`); throw Object.assign(new CloudHomeError("needs-repair", COPY.idle), { reason: "idle" }); },
+    resume: async (homeId, options) => { calls.push(`resume ${homeId} openPage=${options?.openPage}`); return { ok: false, disconnected: true, message: COPY.idle }; },
+  };
+  const seen = await drainQueued(client, { kind: "open-cloud", url: `murage://open-cloud?h=${HOME}` });
+  assert.deepEqual(calls, [`activate ${HOME}`, `resume ${HOME} openPage=false`], "resumed once, no page from a link");
+  assert.deepEqual(seen.shown, [HOME], "the Connect panel is shown for the disconnected home");
+  assert.deepEqual(seen.opened, [], "no Cloud window for a home that did not resume");
+});
+
+test("A4: a savePending failure never claims a page opened", async () => {
+  const { client, store } = await idleColdStart();
+  const before = opened.length;
+  store.savePending = async () => { throw new Error("disk full"); };
+  const resumed = await client.resume(HOME, { openPage: true });
+  assert.equal(resumed.ok, false); assert.notEqual(resumed.message, COPY.idle); assert.equal(resumed.message, COPY.noSite);
+  assert.equal(opened.length, before);
+});
+
+test("A4: a second Open after the tab was closed opens the same page again, with the same keys", async () => {
+  const { client, store } = await idleColdStart();
+  const before = opened.length;
+  assert.deepEqual(await client.resume(HOME, { openPage: true }), { ok: false, code: "idle", message: COPY.idle });
+  const waiting = await store.loadPending();
+  assert.deepEqual(await client.resume(HOME, { openPage: true }), { ok: false, code: "idle", message: COPY.idle });
+  assert.equal(opened.length, before + 2, "opened again");
+  assert.equal(opened.at(-1).url, opened.at(-2).url, "same k");
+  assert.deepEqual(await store.loadPending(), waiting, "no new keys");
+});
+
+// ── door2s (DESIGN3 4.3, W5, W14, W15): a sent attempt stays bound to its home until a complete, recognised refusal ──────────
+
+const ORIGIN_C = `https://h-${"c".repeat(32)}.murage.ai`;
+/** A second home whose identity and door answer; its door posts are counted. */
+function addHomeB() {
+  home.others = { [ORIGIN_C]: { identity: identityClaims({ homeId: HOME_B, publicOrigin: ORIGIN_C, homeKey: "home-key-B" }), enter: { status: 200, body: { deviceId: "dev-b", accessToken: "tok-b" } } } };
+}
+const postsTo = (origin) => home.calls.filter((c) => c.origin === origin && c.path === "/api/cloud/enter");
+const linkForB = () => doorUrl(ticketFor({ homeId: HOME_B, publicOrigin: ORIGIN_C }), { h: HOME_B, o: ORIGIN_C });
+
+for (const [name, answer] of [
+  ["a 200 cut short", { status: 200, raw: '{"deviceId":"dev-1","accessTo' }],
+  ["a 200 missing the token", { status: 200, body: { deviceId: "dev-1" } }],
+  ["503", { status: 503, body: { error: "busy" } }],
+  ["a 403 with no body", { status: 403, raw: "" }],
+  ["a 429 with no body", { status: 429, raw: "" }],
+]) {
+  test(`door2s W5: after ${name} from home A the key stays bound to A: a ticket for B sends nothing to B and the card names A`, async () => {
+    const { client, store } = makeClient();
+    await client.startConnect();
+    addHomeB();
+    home.enter = answer;
+    await client.acceptDoorLink(doorUrl(ticketFor())).catch(() => {});
+    assert.equal((await store.loadPending())?.attempted?.homeId, HOME, "still bound to A");
+    const error = await refused(client.acceptDoorLink(linkForB()), "other-home");
+    assert.equal(postsTo(ORIGIN_C).length, 0, "zero requests to B");
+    assert.equal(error.message, COPY.maybeConnectedTo.replace("{home}", HOME));
+    assert.ok(!/\u2014|\u2013|\bsafe\b|\bfree\b/i.test(error.message));
+  });
+}
+
+test("door2s W5: 503 keeps base's busy words while it keeps the binding", async () => {
+  const { client, store } = makeClient();
+  await client.startConnect();
+  home.enter = { status: 503, body: { error: "busy" } };
+  const error = await refused(client.acceptDoorLink(doorUrl(ticketFor())), "home-busy");
+  assert.equal(error.message, COPY.homeBusy);
+  assert.equal((await store.loadPending())?.attempted?.homeId, HOME);
+});
+
+test("door2s W5c: a complete refusal on the first try unbinds, so a ticket for B goes to B", async () => {
+  const { client, store } = makeClient();
+  await client.startConnect();
+  addHomeB();
+  home.enter = { status: 403, body: { error: "x", reason: "refused" } };
+  await refused(client.acceptDoorLink(doorUrl(ticketFor())), "refused");
+  assert.equal((await store.loadPending())?.attempted, undefined, "back to made");
+  await client.acceptDoorLink(linkForB());
+  assert.equal(postsTo(ORIGIN_C).length, 1);
+  assert.equal((await store.load(HOME_B))?.deviceId, "dev-b");
+});
+
+test("door2s W14: an attempted-only key refused as idle stays bound and marked, and the next Connect asks for the emailed code for that home", async () => {
+  const { client, store } = makeClient();
+  await client.startConnect();
+  const k = currentBind();
+  home.enter = { status: 403, body: { error: "x", reason: "idle" } };
+  const error = await refused(client.acceptDoorLink(doorUrl(ticketFor())), "idle");
+  assert.equal(error.message, COPY.idleBound.replace("{home}", HOME));
+  const slot = await store.loadPending();
+  assert.equal(slot.attempted?.homeId, HOME, "the home knows this key: bound on every try");
+  assert.equal(slot.attempted?.idle, true);
+  await client.startConnect();
+  assert.equal(opened.at(-1).url, `${SITE}/home/cloud/connect-app?k=${k}&from=app&why=idle&home=${HOME}`);
+  // a second idle refusal (not the first try) keeps it bound too
+  await refused(client.acceptDoorLink(doorUrl(ticketFor())), "idle");
+  assert.equal((await store.loadPending()).attempted?.idle, true);
+  // the emailed proof: the home answers known-device with the original id, the commit seals record and drops the slot
+  home.enter = newHome().enter;
+  await client.acceptDoorLink(doorUrl(ticketFor()));
+  assert.equal((await store.load(HOME))?.deviceId, "dev-1");
+  assert.equal(await store.loadPending(), null);
+});
+
+test("door2s W15: Get Murage Cloud still opens the plans and keeps the first startedAt; Connect again on a bound slot opens connect-app for that home", async () => {
+  const { client, store } = makeClient();
+  await client.startConnect({ via: "buy" });
+  const k = currentBind();
+  assert.equal(opened.at(-1).url, `${SITE}/home/cloud/plans?k=${k}&from=app`);
+  const first = (await store.loadPending()).startedAt;
+  await client.startConnect({ via: "buy" });
+  assert.equal(opened.at(-1).url, `${SITE}/home/cloud/plans?k=${k}&from=app`, "unbound: the purchase route is kept");
+  assert.equal((await store.loadPending()).startedAt, first);
+  assert.equal((await store.loadPending()).via, "buy");
+  home.enter = { status: 500, body: {} };
+  await refused(client.acceptDoorLink(doorUrl(ticketFor())), "lost");
+  await client.startConnect();
+  assert.equal(opened.at(-1).url, `${SITE}/home/cloud/connect-app?k=${k}&from=app&home=${HOME}`, "bound: never back through purchase");
+  await client.startConnect({ via: "buy" });
+  assert.equal(opened.at(-1).url, `${SITE}/home/cloud/connect-app?k=${k}&from=app&home=${HOME}`);
+  assert.equal((await store.loadPending()).startedAt, first, "the first start still counts");
+});
+
+// ── door2s W1 (D1, I2): Murage opens a browser page only when the person pressed a button in Murage ─────────────────────────
+
+/** The real IPC handlers over this client: cloud-home:open (the button) and cloud-home:reachable (the window's poll). */
+function ipcOver(client) {
+  const channels = new Map(), windows = [], winEvent = { from: "cloud-window" };
+  cloudHomeIpc.registerCloudHomeIpc({ handle: (channel, fn) => channels.set(channel, fn) }, {
+    cloudHome: { client, active: () => true, open: (homeId) => windows.push(homeId), close: () => {}, senderHomeId: (event) => (event === winEvent ? HOME : null) },
+    getCpToken: () => "t", showConnect: () => {},
+  });
+  return { channels, windows, winEvent };
+}
+
+test("door2s W1: day 31, the poll, sleep-resume, open-cloud and a repeated door link open no page; the Open button opens one", async () => {
+  const { client, store } = await idleColdStart();
+  const before = opened.length;
+  const { channels, winEvent } = ipcOver(client);
+  // sleep-resume (main.mjs powerMonitor) calls resume() with nothing else
+  assert.deepEqual(await client.resume(HOME), { ok: false, code: "idle", message: COPY.idleNoPage });
+  // the Cloud window's reachable poll
+  assert.deepEqual(await channels.get("cloud-home:reachable")(winEvent), { ok: false, code: "idle", message: COPY.idleNoPage });
+  // open-cloud and a repeated door link go through the shared helper with no button
+  const error = await cloudHomeIpc.activateOrResume(client, HOME).then(() => null, (e) => e);
+  assert.equal(error?.message, COPY.idleNoPage);
+  assert.equal(opened.length, before, "no page from a link, the poll or sleep-resume");
+  assert.equal(await store.loadPending(), null, "and nothing stored for one");
+  // the button
+  await assert.rejects(async () => channels.get("cloud-home:open")({}, HOME), (e) => e.message === COPY.idle);
+  assert.equal(opened.length, before + 1, "Open pressed: one page");
+  assert.ok(!/\u2014|\u2013|\bsafe\b|\bfree\b/i.test(COPY.idleNoPage));
+});
+
+test("door2s W1: main.mjs never starts a Connect page from a link and passes the button only from cloud-home:open", () => {
+  // The link handler moved to cloud-link-queue.mjs (clouddiskdesk); main hands every drained link to it.
+  const queue = readFileSync(path.join(electronDir, "cloud-link-queue.mjs"), "utf8");
+  const handler = queue.slice(queue.indexOf("export async function handleCloudLink("));
+  assert.ok(handler.length > 0 && queue.includes("export async function handleCloudLink("));
+  assert.doesNotMatch(handler, /startConnect\(|openExternal|openPage/, "a link never opens a page");
+  assert.match(handler, /focusConnectCard\("connect-cloud"\)/);
+  const ipc = readFileSync(path.join(electronDir, "cloud-home-ipc.mjs"), "utf8");
+  assert.equal((ipc.match(/openPage: true/g) ?? []).length, 1, "one button passes openPage");
+  const openHandler = ipc.slice(ipc.indexOf('gate.handle("cloud-home:open"'), ipc.indexOf("cloudHome.open(homeId);", ipc.indexOf('gate.handle("cloud-home:open"')));
+  assert.match(openHandler, /openPage: true/);
+});
+
+// ── door2s W6b (I9): Cancel carries the attempt it was pressed for ───────────────────────────────────────────────────────────
+
+test("door2s W6b: Cancel for attempt A while the slot holds attempt B leaves B untouched and says A is already over", async () => {
+  const { client, store } = makeClient();
+  await client.startConnect();
+  const opA = (await client.connectStatus()).op;
+  assert.equal(opA, currentBind(), "the card is told its attempt");
+  await client.cancelConnect(opA);
+  assert.equal(await store.loadPending(), null, "Cancel(A) on A clears it");
+  await client.startConnect();
+  const slotB = await store.loadPending();
+  const opB = currentBind();
+  assert.notEqual(opB, opA);
+  const answer = await client.cancelConnect(opA);
+  assert.equal(answer.over, true);
+  assert.deepEqual(await store.loadPending(), slotB, "B untouched");
+  const status = await client.connectStatus();
+  assert.equal(status.op, opB);
+  assert.equal(status.lastResult?.message, COPY.attemptOver);
+  // B still finishes from its own link
+  await client.acceptDoorLink(doorUrl(ticketFor()));
+  assert.equal((await store.load(HOME))?.deviceId, "dev-1");
+});
+
+test("door2s W6b: the IPC Cancel requires the attempt id; with it, it cancels that attempt", async () => {
+  const { client, store } = makeClient();
+  const { channels } = ipcOver(client);
+  await client.startConnect();
+  const op = currentBind();
+  await assert.rejects(async () => channels.get("cloud-home:connect-cancel")({}), /Invalid request/);
+  await assert.rejects(async () => channels.get("cloud-home:connect-cancel")({}, "not-an-op"), /Invalid request/);
+  assert.ok(await store.loadPending(), "nothing cancelled without the attempt id");
+  await channels.get("cloud-home:connect-cancel")({}, op);
+  assert.equal(await store.loadPending(), null);
+});
+
+// ── door2s W10a (I9, item 6): Disconnect names the device its card showed ────────────────────────────────────────────────────
+
+test("door2s W10a: the card shows A, B becomes the pairing, Disconnect pressed: nothing is sent and B stays, also after a restart", async () => {
+  const { client, store } = makeClient();
+  await client.startConnect();
+  await client.acceptDoorLink(doorUrl(ticketFor()));
+  const shown = (await client.pairedHomes())[0];
+  assert.equal(shown.deviceId, "dev-1", "the card is told its device");
+  const a = await store.load(HOME);
+  await store.save({ ...a, deviceId: "dev-2" }); // B: a newer pairing for that home
+  const b = await store.load(HOME);
+  for (const c of [client, makeClient().client]) {
+    const before = home.calls.length;
+    await refused(c.disconnect(HOME, shown.deviceId), "connection-changed");
+    assert.deepEqual(home.calls.slice(before).filter((call) => call.method === "DELETE"), [], "nothing sent");
+    assert.deepEqual(await store.load(HOME), b, "B intact");
+  }
+  assert.ok(!/\u2014|\u2013|\bsafe\b|\bfree\b/i.test(COPY.connectionChanged));
+  const { channels } = ipcOver(client);
+  await assert.rejects(async () => channels.get("cloud-home:disconnect")({}, HOME), /Invalid request/, "the IPC Disconnect needs the device");
+  await assert.rejects(async () => channels.get("cloud-home:disconnect")({}, HOME, "dev-1"), (e) => e.message === COPY.connectionChanged);
+  assert.deepEqual(await store.load(HOME), b);
+});
+
+test("door2s W10a: Disconnect for the device the card shows revokes it and removes only that record", async () => {
+  const { client, store } = makeClient();
+  await client.startConnect();
+  await client.acceptDoorLink(doorUrl(ticketFor()));
+  const { channels } = ipcOver(client);
+  assert.deepEqual(await channels.get("cloud-home:disconnect")({}, HOME, "dev-1"), { disconnected: true });
+  assert.equal(home.calls.filter((call) => call.method === "DELETE" && call.path === "/api/cloud/devices/dev-1").length, 1);
+  assert.equal(await store.load(HOME), null);
+});
+
+test("door2s W10a (I4): a newer pairing saved while the home confirms A's removal stays; only A's record is deleted", async () => {
+  const { client, store } = makeClient();
+  await client.startConnect();
+  await client.acceptDoorLink(doorUrl(ticketFor()));
+  const hold = holdAt("/api/cloud/devices/dev-1");
+  const disconnecting = client.disconnect(HOME, "dev-1");
+  await hold.arrived;
+  const a = await store.load(HOME);
+  await store.save({ ...a, deviceId: "dev-2" }); // B lands while the home removes A
+  const b = await store.load(HOME);
+  hold.release();
+  assert.deepEqual(await disconnecting, { disconnected: true });
+  assert.deepEqual(await store.load(HOME), b, "B's record stays");
 });

@@ -31,9 +31,10 @@ const REAL_LAUNCHER = fileURLToPath(new URL("./job-launcher.ts", import.meta.url
 
 import { fileURLToPath } from "node:url";
 import {
-  awaitCliTreeStopped, cliContainment, cliJobRefused, cliProcessPid, cliStopDelivery, cliTreeConfirmedStopped, engineJob, engineProcessPid,
+  awaitCliTreeStopped, cliContainment, cliJobRefused, cliProcessPid, cliStopDelivery, cliTreeConfirmedStopped, describeSpawnFailure, engineJob, engineProcessPid,
   engineExecutableDeps, ENGINE_CONTAINMENT_CODE, forceCliTreeStopped, JOB_STOP_CAP_MS, killCliTree, launcherEnvironment, spawnCli, WINDOWS_ROUTE_WATCHDOG_MS, WINDOWS_TASKKILL_CAP_MS,
 } from "./procs.ts";
+import { ERROR_MESSAGE_MAX } from "../shared/provider-error.ts";
 
 // Simulated Windows only: no subprocess, taskkill or signal is executed.
 // Use real spawnCli admission bookkeeping with an explicit mocked OS seam.
@@ -471,6 +472,23 @@ describe("Windows engine job: contained or refused (U24)", () => {
     await expect(stopped).resolves.toBe(true);
     expect(native.execFile).not.toHaveBeenCalled();
     expect(addon.jobStop).not.toHaveBeenCalled();
+  });
+
+  // SE10 (SWEEP-deadend-1210): every engine driver words the refused child's error with describeSpawnFailure, and the server stores the row
+  // as `error: <message cut at ERROR_MESSAGE_MAX>` (server/index.ts runtime.error). The row read "error: spawn failed: Murage could not keep
+  // ... if it keeps happening," with "reinstall Murage" cut off. It now carries the whole remedy and no "spawn failed" prefix.
+  it("SE10 a refused engine launch becomes a failure row that keeps its whole remedy", async () => {
+    addon.jobAssign.mockReturnValue(false);
+    const errors: NodeJS.ErrnoException[] = [];
+    const owned = spawnCli("fuigo.exe", [], { cwd: base, stdio: ["pipe", "pipe", "pipe"] }, engineJob());
+    owned.on("error", (error) => errors.push(error));
+    await nextTick();
+    expect(errors[0]?.code).toBe(ENGINE_CONTAINMENT_CODE);
+    const failure = describeSpawnFailure(errors[0]!, "fuigo.exe");
+    const row = `error: ${failure.message.slice(0, ERROR_MESSAGE_MAX)}`;
+    expect(row).toBe("error: Murage could not keep this engine under its control, so the turn did not start. Restart Murage; if it happens again, reinstall Murage.");
+    expect(failure.setup).toBe(false);
+    child.emit("exit", 220, null);
   });
 
   // T9d: a driver tracks the refused child like any child; the thread is released only on its close.

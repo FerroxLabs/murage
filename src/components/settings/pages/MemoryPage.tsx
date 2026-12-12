@@ -11,6 +11,7 @@ import { useStore } from "@/state/store";
 import type { SettingsPageCard, SettingsPageProps } from "@/lib/settings-page-contract";
 import MemorySection from "../../MemorySection";
 import { MemoryBrowser } from "../../MemorySettings";
+import { MemoryNotesCard } from "../../MemoryNotesCard";
 import { PartSlot, PartsHost } from "../../SettingsPrimitives";
 import { PageCards } from "../PageCards";
 import { deviceGate } from "./page-kit";
@@ -29,6 +30,8 @@ export function memoryCards({ desktop }: Pick<SettingsPageProps, "desktop">): Se
   const slot = (name: string, surface = false) => () => <PartSlot id={`memory.${name}`} card={surface} />;
   return [
     card("overview", "memory-heading", slot("overview")),
+    // 1.0.26 core (lane q1026-memsettings): saved notes and saves waiting for the owner. Draws nothing while the core is switched off.
+    card("notes", "memory-notes-heading", () => <MemoryNotesCard />),
     card("how-it-learns", "memory-how-heading", slot("how-it-learns")),
     card("bots", "memory-bots-heading", slot("bots")),
     card("learned", "memory-learned-heading", slot("learned")),

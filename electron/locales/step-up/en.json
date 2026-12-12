@@ -130,5 +130,19 @@
   "prepare.voiceFinishingDetail": "Try again in about {minutes} min. Your chats and memories are as they were.",
   "prepare.quit": "Quit",
   "label.claudeCodeImport": "Import skills and tool servers from Claude Code",
-  "label.restoreBackup": "Restore from an existing backup"
+  "label.restoreBackup": "Restore from an existing backup",
+  "label.projectLimit": "Keep or remove this project’s limit",
+  "label.projectUpdateApproval": "Choose whether bots can change files in the project folder without asking",
+  "label.projectMoveThread": "Move a conversation to another project",
+  "label.retryApprovalDelivery": "Send your saved approval answer again",
+  "label.backupRun": "Start a backup now",
+  "label.backupBeforeUpdate": "Back up before updating Murage",
+  "label.backupStop": "Stop the running backup",
+  "label.automaticNotice": "Confirm your choice about Automatic mode",
+  "label.sealedRead": "Open a sealed conversation on this computer",
+  "label.sealedMedia": "Open a file from a sealed conversation on this computer",
+  "label.connectorRecovery": "Try to restore access to your connected apps",
+  "label.continueChat": "Continue this conversation in a new chat",
+  "label.chiefTransfer": "Hand over the Chief role and its connected channels",
+  "label.dismissContinuation": "Dismiss a paused step that can’t continue"
 }

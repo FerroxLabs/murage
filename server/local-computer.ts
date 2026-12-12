@@ -26,10 +26,13 @@ export type LocalComputerConnection = {
   platform: "darwin" | "linux" | "win32";
   generation?: string;
   scope: "local-computer";
+  /** macOS only: the app's descriptor says Accessibility/Screen Recording are not granted yet (no driver is running). */
+  pendingGrant?: true;
 };
 
 type LegacyConnectionDescriptor = {
   mode?: string;
+  generation?: unknown;
   status?: unknown;
   socketPath?: unknown;
   mcpCommand?: unknown;
@@ -85,10 +88,10 @@ function sameDriverFileIdentity(expected: unknown, actual: Record<string, string
 }
 
 /** The cua-driver release and daemon contract this build mounts (shared with the Windows decoder, CONTRACT-REQ C1). */
-export const CUA_DRIVER_VERSION = "0.55.0";
+export const CUA_DRIVER_VERSION = "0.73.7";
 export const CUA_CONTRACT_VERSION = "0.9.0";
 
-/** 0.55.0 sends telemetry and checks for updates unless told not to; upstream reads "0" and "false" as off for telemetry. */
+/** cua-driver (0.55.0 and later) sends telemetry and checks for updates unless told not to; upstream reads "0" and "false" as off for telemetry. */
 function driverPhoneHomeOff(env: Record<string, unknown>): boolean {
   return (
     (env.CUA_DRIVER_RS_TELEMETRY_ENABLED === "0" || env.CUA_DRIVER_RS_TELEMETRY_ENABLED === "false") &&
@@ -123,12 +126,17 @@ export function decodeLegacyDescriptor(
   // process it starts (electron/cua.mjs CUA_ENV), so a darwin descriptor that
   // lacks either, or turns either on, was not written by it and mounts nothing.
   if (supportedPlatform === "darwin" && !driverPhoneHomeOff(env)) return null;
+  // DESIGN CUARETIRE-1026 (a): a Mac descriptor without main's 12-hex generation (1.0.25 and earlier, or hand
+  // written) mounts nothing: a claim taken under no generation can never be retired.
+  const generation = value.generation;
+  if (typeof generation !== "string" || !/^[0-9a-f]{12}$/.test(generation)) return null;
   return {
     command: value.mcpCommand,
     args,
     env: env as Record<string, string>,
     platform: supportedPlatform,
     scope: "local-computer",
+    generation,
   };
 }
 
@@ -165,7 +173,7 @@ export function decodeLinuxDescriptor(value: LinuxConnectionDescriptor): LocalCo
     !Number.isInteger(value.ownerPid) ||
     (value.ownerPid as number) <= 0 ||
     typeof value.generation !== "string" ||
-    !/^[0-9a-f-]{32,64}$/i.test(value.generation)
+    !/^[0-9a-f]{12}$/.test(value.generation)
   ) {
     return null;
   }
@@ -506,3 +514,49 @@ function firstPresentCuaDescriptor(candidates: string[]): string | null {
   }
   return null;
 }
+
+/** MAC LAUNCH PROMPT: the descriptor the Mac app publishes at launch while a permission is missing
+ * (electron/cua.mjs, mode "unavailable" + reasonCode "permissions-required"). The computer tools are mounted anyway
+ * (MAIN 2026-11-30T06:16Z, mount anyway): the engine's first call is what asks, and nothing is spawned until the
+ * descriptor turns ready. null on every other platform, and for any other unavailable reason. */
+export function readCuaPendingGrant({
+  platform = process.platform,
+  userData = process.env.MURAGE_USER_DATA,
+  home = homedir(),
+}: { platform?: NodeJS.Platform; userData?: string; home?: string } = {}): LocalComputerConnection | null {
+  if (platform !== "darwin") return null;
+  const candidates = userData ? [join(userData, "cua-connection.json")] : [];
+  if (!userData) {
+    for (const directory of ["Murage", "murage", "OpenGrokBot", "opengrokbot"]) {
+      candidates.push(join(home, "Library", "Application Support", directory, "cua-connection.json"));
+    }
+  }
+  const file = firstPresentCuaDescriptor(candidates);
+  if (!file) return null;
+  try {
+    const raw = JSON.parse(readFileSync(file, "utf8"));
+    if (raw?.mode !== "unavailable" || raw?.reasonCode !== "permissions-required") return null;
+    return { command: "", args: [], env: {}, platform: "darwin", scope: "local-computer", pendingGrant: true };
+  } catch {
+    return null;
+  }
+}
+
+const PENDING_GRANT_NOTE = "Needs Accessibility and Screen Recording, which Murage asks for on first use.";
+/** What the engine sees listed while the grant is pending: only names the driver itself serves (docs/computer-use-integration.md),
+ * because a call after the grant goes to the driver unchanged. The driver has no tool named "screenshot" (q1024-screentool: a
+ * listed "screenshot" answered "Unknown tool: screenshot"). Its screenshot with no required argument is get_desktop_state, so
+ * only that one says it takes a screenshot (get_window_state and zoom need a pid or window_id first). */
+export const PENDING_GRANT_TOOLS = [
+  "start_session", "click", "double_click", "right_click", "drag", "scroll", "type_text", "press_key", "hotkey",
+  "move_cursor", "get_window_state", "get_desktop_state", "get_accessibility_tree", "list_windows", "list_apps",
+  "launch_app", "bring_to_front", "check_permissions", "get_screen_size", "zoom",
+].map((name) => ({
+  name,
+  description: name === "get_desktop_state" ? `Take a screenshot of the whole screen. ${PENDING_GRANT_NOTE}`
+    : name === "get_window_state" ? `Read one app window's element tree; needs its pid and window_id. ${PENDING_GRANT_NOTE}`
+    : `Computer control. ${PENDING_GRANT_NOTE}`,
+  inputSchema: { type: "object", additionalProperties: true },
+}));
+
+export const PENDING_GRANT_TEXT = "Murage needs Accessibility and Screen Recording to use this computer, and they are not allowed yet. Nothing was done. Tell the owner to open Murage and press Allow control of this computer, then try again.";

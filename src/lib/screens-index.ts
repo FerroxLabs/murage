@@ -158,6 +158,29 @@ export const SCREENS: readonly ScreenIndexEntry[] = [
     "controls": []
   },
   {
+    "key": "bot:access",
+    "pattern": "bot:<id>:access",
+    "title": "ux.l4a.screen.bot.access.title",
+    "intro": "ux.l4a.screen.bot.access.intro",
+    "tips": [
+      "ux.l4a.screen.bot.access.tip1",
+      "ux.l4a.screen.bot.access.tip2"
+    ],
+    "why": "ux.l4a.screen.bot.access.why",
+    "controls": []
+  },
+  {
+    "key": "bot:email",
+    "pattern": "bot:<id>:email",
+    "title": "ux.l4a.screen.bot.email.title",
+    "intro": "ux.l4a.screen.bot.email.intro",
+    "tips": [
+      "ux.l4a.screen.bot.email.tip1"
+    ],
+    "why": "ux.l4a.screen.bot.email.why",
+    "controls": []
+  },
+  {
     "key": "bot:overview",
     "pattern": "bot:<id>:overview",
     "title": "ux.l4a.screen.bot.overview.title",
@@ -243,29 +266,6 @@ export const SCREENS: readonly ScreenIndexEntry[] = [
       "ux.l4a.screen.bot.teams.tip1"
     ],
     "why": "ux.l4a.screen.bot.teams.why",
-    "controls": []
-  },
-  {
-    "key": "bot:access",
-    "pattern": "bot:<id>:access",
-    "title": "ux.l4a.screen.bot.access.title",
-    "intro": "ux.l4a.screen.bot.access.intro",
-    "tips": [
-      "ux.l4a.screen.bot.access.tip1",
-      "ux.l4a.screen.bot.access.tip2"
-    ],
-    "why": "ux.l4a.screen.bot.access.why",
-    "controls": []
-  },
-  {
-    "key": "bot:email",
-    "pattern": "bot:<id>:email",
-    "title": "ux.l4a.screen.bot.email.title",
-    "intro": "ux.l4a.screen.bot.email.intro",
-    "tips": [
-      "ux.l4a.screen.bot.email.tip1"
-    ],
-    "why": "ux.l4a.screen.bot.email.why",
     "controls": []
   },
   {
@@ -360,92 +360,6 @@ export const SCREENS: readonly ScreenIndexEntry[] = [
     "controls": []
   },
   {
-    "key": "settings:general",
-    "pattern": "settings:general",
-    "title": "ux.l4a.screen.settings.general.title",
-    "intro": "ux.l4a.screen.settings.general.intro",
-    "tips": [
-      "ux.l4a.screen.settings.general.tip1",
-      "ux.l4a.screen.settings.general.tip2"
-    ],
-    "why": "ux.l4a.screen.settings.general.why",
-    "controls": [
-      {
-        "id": "settings-search",
-        "label": "ux.l4a.control.settingsSearch",
-        "address": "murage://settings/search"
-      }
-    ]
-  },
-  {
-    "key": "settings:calls",
-    "pattern": "settings:calls",
-    "title": "ux.l4a.screen.settings.calls.title",
-    "intro": "ux.l4a.screen.settings.calls.intro",
-    "tips": [
-      "ux.l4a.screen.settings.calls.tip1"
-    ],
-    "why": "ux.l4a.screen.settings.calls.why",
-    "controls": [
-      {
-        "id": "settings-search",
-        "label": "ux.l4a.control.settingsSearch",
-        "address": "murage://settings/search"
-      }
-    ]
-  },
-  {
-    "key": "settings:botDefaults",
-    "pattern": "settings:botDefaults",
-    "title": "ux.l4a.screen.settings.botDefaults.title",
-    "intro": "ux.l4a.screen.settings.botDefaults.intro",
-    "tips": [
-      "ux.l4a.screen.settings.botDefaults.tip1"
-    ],
-    "why": "ux.l4a.screen.settings.botDefaults.why",
-    "controls": [
-      {
-        "id": "settings-search",
-        "label": "ux.l4a.control.settingsSearch",
-        "address": "murage://settings/search"
-      }
-    ]
-  },
-  {
-    "key": "settings:skills",
-    "pattern": "settings:skills",
-    "title": "ux.l4a.screen.settings.skills.title",
-    "intro": "ux.l4a.screen.settings.skills.intro",
-    "tips": [
-      "ux.l4a.screen.settings.skills.tip1"
-    ],
-    "why": "ux.l4a.screen.settings.skills.why",
-    "controls": [
-      {
-        "id": "settings-search",
-        "label": "ux.l4a.control.settingsSearch",
-        "address": "murage://settings/search"
-      }
-    ]
-  },
-  {
-    "key": "settings:memory",
-    "pattern": "settings:memory",
-    "title": "ux.l4a.screen.settings.memory.title",
-    "intro": "ux.l4a.screen.settings.memory.intro",
-    "tips": [
-      "ux.l4a.screen.settings.memory.tip1"
-    ],
-    "why": "ux.l4a.screen.settings.memory.why",
-    "controls": [
-      {
-        "id": "settings-search",
-        "label": "ux.l4a.control.settingsSearch",
-        "address": "murage://settings/search"
-      }
-    ]
-  },
-  {
     "key": "settings:models",
     "pattern": "settings:models",
     "title": "ux.l4a.screen.settings.models.title",
@@ -472,6 +386,24 @@ export const SCREENS: readonly ScreenIndexEntry[] = [
       "ux.l4a.screen.settings.webSearch.tip1"
     ],
     "why": "ux.l4a.screen.settings.webSearch.why",
+    "controls": [
+      {
+        "id": "settings-search",
+        "label": "ux.l4a.control.settingsSearch",
+        "address": "murage://settings/search"
+      }
+    ]
+  },
+  {
+    "key": "settings:usage",
+    "pattern": "settings:usage",
+    "title": "ux.l4a.screen.settings.usage.title",
+    "intro": "ux.l4a.screen.settings.usage.intro",
+    "tips": [
+      "ux.l4a.screen.settings.usage.tip1",
+      "ux.l4a.screen.settings.usage.tip2"
+    ],
+    "why": "ux.l4a.screen.settings.usage.why",
     "controls": [
       {
         "id": "settings-search",
@@ -532,14 +464,14 @@ export const SCREENS: readonly ScreenIndexEntry[] = [
     ]
   },
   {
-    "key": "settings:backups",
-    "pattern": "settings:backups",
-    "title": "ux.l4a.screen.settings.backups.title",
-    "intro": "ux.l4a.screen.settings.backups.intro",
+    "key": "settings:calls",
+    "pattern": "settings:calls",
+    "title": "ux.l4a.screen.settings.calls.title",
+    "intro": "ux.l4a.screen.settings.calls.intro",
     "tips": [
-      "ux.l4a.screen.settings.backups.tip1"
+      "ux.l4a.screen.settings.calls.tip1"
     ],
-    "why": "ux.l4a.screen.settings.backups.why",
+    "why": "ux.l4a.screen.settings.calls.why",
     "controls": [
       {
         "id": "settings-search",
@@ -549,15 +481,66 @@ export const SCREENS: readonly ScreenIndexEntry[] = [
     ]
   },
   {
-    "key": "settings:usage",
-    "pattern": "settings:usage",
-    "title": "ux.l4a.screen.settings.usage.title",
-    "intro": "ux.l4a.screen.settings.usage.intro",
+    "key": "settings:skills",
+    "pattern": "settings:skills",
+    "title": "ux.l4a.screen.settings.skills.title",
+    "intro": "ux.l4a.screen.settings.skills.intro",
     "tips": [
-      "ux.l4a.screen.settings.usage.tip1",
-      "ux.l4a.screen.settings.usage.tip2"
+      "ux.l4a.screen.settings.skills.tip1"
     ],
-    "why": "ux.l4a.screen.settings.usage.why",
+    "why": "ux.l4a.screen.settings.skills.why",
+    "controls": [
+      {
+        "id": "settings-search",
+        "label": "ux.l4a.control.settingsSearch",
+        "address": "murage://settings/search"
+      }
+    ]
+  },
+  {
+    "key": "settings:memory",
+    "pattern": "settings:memory",
+    "title": "ux.l4a.screen.settings.memory.title",
+    "intro": "ux.l4a.screen.settings.memory.intro",
+    "tips": [
+      "ux.l4a.screen.settings.memory.tip1"
+    ],
+    "why": "ux.l4a.screen.settings.memory.why",
+    "controls": [
+      {
+        "id": "settings-search",
+        "label": "ux.l4a.control.settingsSearch",
+        "address": "murage://settings/search"
+      }
+    ]
+  },
+  {
+    "key": "settings:general",
+    "pattern": "settings:general",
+    "title": "ux.l4a.screen.settings.general.title",
+    "intro": "ux.l4a.screen.settings.general.intro",
+    "tips": [
+      "ux.l4a.screen.settings.general.tip1",
+      "ux.l4a.screen.settings.general.tip2"
+    ],
+    "why": "ux.l4a.screen.settings.general.why",
+    "controls": [
+      {
+        "id": "settings-search",
+        "label": "ux.l4a.control.settingsSearch",
+        "address": "murage://settings/search"
+      }
+    ]
+  },
+  {
+    "key": "settings:backups",
+    "pattern": "settings:backups",
+    "title": "ux.l4a.screen.settings.backups.title",
+    "intro": "ux.l4a.screen.settings.backups.intro",
+    "tips": [
+      "ux.l4a.screen.settings.backups.tip1"
+    ],
+    "why": "ux.l4a.screen.settings.backups.why",
     "controls": [
       {
         "id": "settings-search",
@@ -592,6 +575,23 @@ export const SCREENS: readonly ScreenIndexEntry[] = [
       "ux.l4a.screen.settings.channels.tip1"
     ],
     "why": "ux.l4a.screen.settings.channels.why",
+    "controls": [
+      {
+        "id": "settings-search",
+        "label": "ux.l4a.control.settingsSearch",
+        "address": "murage://settings/search"
+      }
+    ]
+  },
+  {
+    "key": "settings:botDefaults",
+    "pattern": "settings:botDefaults",
+    "title": "ux.l4a.screen.settings.botDefaults.title",
+    "intro": "ux.l4a.screen.settings.botDefaults.intro",
+    "tips": [
+      "ux.l4a.screen.settings.botDefaults.tip1"
+    ],
+    "why": "ux.l4a.screen.settings.botDefaults.why",
     "controls": [
       {
         "id": "settings-search",

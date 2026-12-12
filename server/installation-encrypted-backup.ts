@@ -1,6 +1,8 @@
 import { withHideInherit } from "../shared/win-hide-child-process.mjs";
-import { createHash } from "node:crypto";
-import { closeSync, createReadStream, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, renameSync, rmSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { closeSync, createReadStream, createWriteStream, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, renameSync, rmSync } from "node:fs";
+import { lstat } from "node:fs/promises";
+import { pipeline } from "node:stream/promises";
 import { basename, dirname, join, sep } from "node:path";
 import { MAX_BACKUP_BYTES, MAX_BACKUP_FILES } from "../shared/backup-limits.ts";
 import { classifyDataDirEntry } from "./data-dir-inventory.ts";
@@ -67,6 +69,14 @@ export function windowsTotalRefusal(platform:string,stagedBytes:number,rawBytes:
 /** The stage's own size cap on Windows when the owner's limit is larger. */
 export function windowsStageCap(platform:string,maxBytes:number){return platform==="win32"&&maxBytes>WINDOWS_BACKUP_BYTES?WINDOWS_BACKUP_BYTES:undefined;}
 const combineSignal=(native:AbortSignal,caller?:AbortSignal)=>caller?AbortSignal.any([native,caller]):native;
+/** `work` on the picked source drive (a lookup or the copy; a stalled USB stick or share holds it), or Cancel / the time
+ * limit, whichever comes first. */
+async function untilStopped<T>(work:Promise<T>,signal:AbortSignal):Promise<T>{
+  let onAbort=()=>{};
+  const stopped=new Promise<never>((_,reject)=>{onAbort=()=>reject(signal.reason);});
+  if(signal.aborted)onAbort();else signal.addEventListener("abort",onAbort,{once:true});
+  try{return await Promise.race([work,stopped]);}finally{signal.removeEventListener("abort",onAbort);}
+}
 async function settleWindowsWork(pending:Promise<unknown>|undefined,options:EncryptedBackupOptions){
   if(!pending)return;
   let settled=false,workError:unknown;let timer:ReturnType<typeof setTimeout>|undefined;
@@ -121,28 +131,63 @@ function parseFidelity(value:unknown,options:ArchiveLimits):FidelityManifest{
 }
 
 /** Authenticated decryption finishes before any archive entry is inspected. */
-export async function inspectEncryptedInstallationBackup(archive:string,outputParent:string,options:EncryptedBackupOptions){
-  const limits=budget(options),source=lstatSync(archive),report=safeBackupProgress(options.onProgress);
+export async function inspectEncryptedInstallationBackup(archive:string,outputParent:string,options:EncryptedBackupOptions&{helperWritten?:boolean}){
+  const limits=budget(options);
+  // the restore's time limit (the helper's own default when the caller gives none: runWindowsBackupTransport timeoutMs ?? 900000)
+  const timeout=AbortSignal.timeout(typeof options.timeoutMs==="number"&&options.timeoutMs>0?options.timeoutMs:900000);
+  const stop=combineSignal(timeout,options.signal);
+  const stopped=(error:unknown)=>options.signal?.aborted?new InstallationSnapshotError("SNAPSHOT_CANCELLED"):timeout.aborted?new InstallationSnapshotError("AGE_TOOL_TIMEOUT"):error;
+  // SP04: the picked file may sit on a USB stick or a share that stalls; its lookups never hold the restore past Cancel or the limit
+  const source=await untilStopped(lstat(archive),stop).catch(error=>{throw stopped(error);});
+  const report=safeBackupProgress(options.onProgress);
   if(!source.isFile()||source.isSymbolicLink()||source.nlink!==1)fail("UNSAFE_ARCHIVE_FILE");
   if(source.size>limits.maxBytes+64*1024**2)fail("BACKUP_LIMIT_EXCEEDED");
   {const refusal=windowsRestoreRefusal(process.platform,source.size);if(refusal)fail(refusal);}
   if(process.platform==="win32"){
     const runtime=await resolveWindowsBackupRuntime(options.ageExecutable);
     report("readback");
+    // SP04: the helper pins the folder of the file it decrypts with the fixed-NTFS rule of its stage, so a backup picked on a
+    // USB stick, a share or an exFAT drive failed. The picked file is copied first into a private folder beside the data
+    // folder (the drive the stage is pinned on); the original must not change while it is copied. A backup's own readback
+    // decrypts the file the helper just wrote in its pinned folder, in place (no second full-size copy).
+    const parentDirectory=dataDirLeasePaths(outputParent).canonicalDataDir;
+    const copyDirectory=options.helperWritten?undefined:join(parentDirectory,`.murage-restore-source-${randomUUID()}`);
+    const ciphertext=copyDirectory?join(copyDirectory,"backup.age"):archive;
+    let copied=source;
+    if(copyDirectory){
+      // the copy is part of the restore: Cancel and the restore's time limit stop it as they stop the helper
+      let copying:Promise<void>|undefined;
+      try{
+        mkdirSync(copyDirectory,{mode:0o700});
+        copying=pipeline(createReadStream(archive),createWriteStream(ciphertext,{flags:"wx",mode:0o600}),{signal:stop});
+        // a read pending on a stalled USB stick or share holds the pipeline until it returns: Cancel and the limit answer at once
+        await untilStopped(copying,stop);
+        copied=lstatSync(ciphertext);
+        const original=await untilStopped(lstat(archive),stop);
+        if(source.dev!==original.dev||source.ino!==original.ino||source.size!==original.size||source.mtimeMs!==original.mtimeMs||copied.size!==source.size)fail("ARCHIVE_CHANGED");
+      }catch(error){
+        const remove=()=>{try{rmSync(copyDirectory,{recursive:true,force:true});}catch{/* the refusal below is the one to report */}};
+        // removed now, and again once a read still pending on the source drive has returned and closed the copy
+        remove();void copying?.then(remove,remove);
+        if(error instanceof InstallationSnapshotError)throw error;
+        const reported=stopped(error);
+        throw reported instanceof InstallationSnapshotError?reported:capturedFilesystemError(reported);
+      }
+    }
     let privateDirectory:string|undefined;
     let pending:Promise<{value:{directory:string;stateDirectory:string;manifest:FidelityManifest;sha256:string};ciphertextSha256:string}>|undefined;
     try{
-    const result=await runWindowsBackupTransport({operation:"decrypt",parentDirectory:dataDirLeasePaths(outputParent).canonicalDataDir,ciphertext:archive,identity:options.identity,
+    const result=await runWindowsBackupTransport({operation:"decrypt",parentDirectory,ciphertext,identity:options.identity,
       maxBytes:nativeBudget(limits.maxBytes+64*1024**2),signal:options.signal,timeoutMs:options.timeoutMs,closeTimeoutMs:options.closeTimeoutMs,
       validate:context=>{privateDirectory=context.directory;pending=(async()=>{
         if(!context.plaintext)fail("AGE_PROCESS_FAILED");
         const signal=combineSignal(context.signal,options.signal);
         report("readback-entries");
         const inspected=await inspectArchiveEntries(context.plaintext,context.directory,value=>parseFidelity(value,options),{...options,signal,maxEntries:2*limits.maxFiles});
-        const after=lstatSync(archive);
-        if(source.dev!==after.dev||source.ino!==after.ino||source.size!==after.size||source.mtimeMs!==after.mtimeMs)fail("ARCHIVE_CHANGED");
+        const after=lstatSync(ciphertext);
+        if(copied.dev!==after.dev||copied.ino!==after.ino||copied.size!==after.size||copied.mtimeMs!==after.mtimeMs)fail("ARCHIVE_CHANGED");
         report("readback-hash");
-        const sha256=await hashFile(archive,signal);
+        const sha256=await hashFile(ciphertext,signal);
         return{value:{directory:context.directory,stateDirectory:join(inspected.directory,"state"),manifest:inspected.manifest,sha256},ciphertextSha256:sha256};
       })();return pending;}},{verifyHelper:runtime.verifyHelper,spawn: (file, args, options) => spawn(file, [...args], withHideInherit(options))});
     return result.value;
@@ -162,6 +207,9 @@ export async function inspectEncryptedInstallationBackup(archive:string,outputPa
         else Object.assign(reported,{retainedDirectory:helperFolder});
       }
       throw reported;
+    }finally{
+      // ciphertext only; a helper whose close is unconfirmed may still hold it, so a failed removal is left for the owner
+      if(copyDirectory)try{rmSync(copyDirectory,{recursive:true,force:true});}catch{/* encrypted copy left beside the data folder */}
     }
   }
   const directory=mkdtempSync(join(dataDirLeasePaths(outputParent).canonicalDataDir,".murage-encrypted-inspection-"));
@@ -259,7 +307,7 @@ export async function writeEncryptedInstallationBackup(dataDir:string,destinatio
       finally{for(const stream of streams)stream.destroy();(writer?.outputStream as Readable|undefined)?.destroy();if(!retain)rmSync(stage.directory,{recursive:true,force:true});}
     });
     step="readback";
-    const inspection=await inspectEncryptedInstallationBackup(ciphertext,work,{...options,durable:false,extract:false});
+    const inspection=await inspectEncryptedInstallationBackup(ciphertext,work,{...options,durable:false,extract:false,helperWritten:true});
     if(inspection.manifest.snapshotId!==manifest.snapshotId)fail("FIDELITY_READBACK_MISMATCH");
     const sha256=inspection.sha256;rmSync(inspection.directory,{recursive:true,force:true});
     step="flush";

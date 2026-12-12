@@ -52,6 +52,17 @@ export type ChannelProjectStatus = (typeof CHANNEL_PROJECT_STATUSES)[number];
 
 export const CHANNEL_PROJECT_GOAL_MAX = 2_000;
 
+/** Context > Sources entries that are not folders (design r4 6.4, MAIN :19860 (3)): a link, a connected
+ * app named as a read-only reference, or a file dropped on Sources and copied into the project folder.
+ * Folders stay in `work_roots`. A reference grants nothing: a bot reads it with its own tools and access. */
+export const CHANNEL_PROJECT_SOURCES_MAX = 32;
+export const channelProjectSourceSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("link"), url: z.string().max(2_000).url().refine(url => url.startsWith("https://") && !/[\s\u0000-\u001f\u007f]/.test(url), "https only, one line"), label: z.string().trim().min(1).max(120).optional() }).strict(),
+  z.object({ kind: z.literal("app"), toolkit: z.string().regex(/^[a-z0-9_-]{1,64}$/), label: z.string().trim().min(1).max(120) }).strict(),
+  z.object({ kind: z.literal("file"), path: z.string().min(1).max(1_024) }).strict(),
+]);
+export type ChannelProjectSource = z.infer<typeof channelProjectSourceSchema>;
+
 /** The stored block. Present = this channel is a project. */
 export const channelProjectSchema = z
   .object({
@@ -64,6 +75,8 @@ export const channelProjectSchema = z
     updatedAt: z.number().int().nonnegative(),
     /** Last time the status moved to "done". Cleared if the work restarts. */
     completedAt: z.number().int().nonnegative().optional(),
+    /** Links, app references and copied-in files listed under Sources. Absent = none. */
+    sources: z.array(channelProjectSourceSchema).max(CHANNEL_PROJECT_SOURCES_MAX).optional(),
   })
   .strict();
 

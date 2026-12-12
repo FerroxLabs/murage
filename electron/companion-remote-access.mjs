@@ -27,7 +27,7 @@ import { withHideInherit } from "../shared/win-hide-child-process.mjs";
 //      sentence, not a broken deployment they have to reconstruct.
 import { execFile } from "node:child_process";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join, win32 } from "node:path";
 
 /** The port `serve` terminates TLS on. 443 and nothing else: it is the only
  * port a portless `https://<name>/…` URL can mean, and the portless URL is
@@ -48,6 +48,18 @@ export const TAILSCALE_BUDGET_MS = 6000;
  * last: an app opened from Finder inherits `/usr/bin:/bin:/usr/sbin:/sbin`,
  * so a PATH lookup alone works in a terminal and fails in the shipped app. */
 export function tailscaleCandidates(home = homedir()) {
+  // One OS's list only: on Windows a POSIX path resolves against the drive root
+  // (C:\usr\local\bin), a folder any account on the PC can create.
+  if (process.platform === "win32") {
+    // Windows GUI launches may omit Tailscale from PATH. The sidecar's list
+    // (companion/src/listener.ts) already had these; this copy had not.
+    // Install roots from the environment first (custom drives), then defaults.
+    return [
+      win32.join(process.env.ProgramFiles || "C:\\Program Files", "Tailscale", "tailscale.exe"),
+      win32.join(process.env["ProgramFiles(x86)"] || "C:\\Program Files (x86)", "Tailscale", "tailscale.exe"),
+      "tailscale",
+    ];
+  }
   return [
     "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
     join(home, "Applications", "Tailscale.app", "Contents", "MacOS", "Tailscale"),
@@ -59,11 +71,12 @@ export function tailscaleCandidates(home = homedir()) {
   ];
 }
 
-/** PATH with the usual package-manager locations added back. */
+/** PATH with the usual package-manager locations added back (not on Windows,
+ * where they would be drive-root folders anyone can create). */
 const searchPath = () =>
-  [process.env.PATH ?? "", "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
+  [process.env.PATH ?? "", ...(process.platform === "win32" ? [] : ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"])]
     .filter(Boolean)
-    .join(":");
+    .join(delimiter);
 
 /** Run one Tailscale subcommand. Resolves either way — a non-zero exit is an
  * answer with a message in it, not an exception to unwind. */

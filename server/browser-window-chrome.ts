@@ -24,7 +24,7 @@ export const WINDOW_CHROME_CAUSES: Record<WindowChromeCause, string> = {
   linux_repo_unreachable: 'Update Google Chrome, then try again.',
   download_needed: 'Download Chrome for Murage (about 200 MB, 600 MB on disk)',
   download_failed: 'Pop out view is ready. Tap Download Chrome for Murage to try again.',
-  sandbox_blocked: 'Ask your administrator to allow the Google Chrome sandbox. Pop out view is ready.',
+  sandbox_blocked: 'Ask your administrator to let Google Chrome use its built-in protections. Pop out view is ready.',
   recheck_needed: 'Murage needs to check Chrome again. Tap Open in Chrome window.',
   linux_evidence_needed: 'Murage needs to check this Chrome with Google once, about 110 MB.',
 };

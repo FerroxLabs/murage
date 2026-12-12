@@ -33,11 +33,12 @@ function deviceBind(d: Record<string, unknown>): string | null {
 // fullScopeEver: true once any full-scope device ever enrolled at the home (revoked ones included). consumedHoldIds: the pair holds the home
 // spent through consumePairHold, most recent first, capped at 50 (MurageMain contract, 10-15). Both optional: an older image omits them, and
 // then the history (or the consumption) is UNKNOWN, never "none".
+// idleCode: true only from a home whose idle code is on (cloud-sessions.ts idleCode); anything else, or absent (an older image), is off.
 const homeList = z.object({ devices: z.array(homeDevice).max(1000), fullScopeEver: z.boolean().optional(),
-  consumedHoldIds: z.array(z.string().min(1).max(128)).max(1000).optional() }).passthrough();
+  consumedHoldIds: z.array(z.string().min(1).max(128)).max(1000).optional(), idleCode: z.unknown().optional() }).passthrough();
 export type HomeDevices = { devices: { id: string; scope: typeof SCOPES[number]; addedAt: number; lastSeenAt: number | null; bind: string | null;
   factor: "passkey" | "remembered-owner" | null; factorExpiresAt: number | null }[]; fullScopeEver: boolean | null;
-  consumedHoldIds: string[] | null };
+  consumedHoldIds: string[] | null; idleCode: boolean };
 /** The most consumed hold ids the home reports (and the CP reconciles) per answer. */
 export const CONSUMED_HOLD_IDS_MAX = 50;
 /** spent_device_digest of a hold the HOME reports it consumed (never a device digest: those are 64 hex), so no selection matches it again. */
@@ -95,7 +96,7 @@ async function askHomeDevices(env: Env, homeId: string, account: { id: string; e
   const consumedHoldIds = parsed.data.consumedHoldIds ? parsed.data.consumedHoldIds.slice(0, CONSUMED_HOLD_IDS_MAX) : null;
   return { devices: parsed.data.devices.map((d) => ({ id: d.id, scope: d.scope, addedAt: d.addedAt, lastSeenAt: d.lastSeenAt ?? null, bind: deviceBind(d),
     factor: d.factor ?? null, factorExpiresAt: d.factorExpiresAt ?? null })),
-    fullScopeEver: parsed.data.fullScopeEver ?? null, consumedHoldIds };
+    fullScopeEver: parsed.data.fullScopeEver ?? null, consumedHoldIds, idleCode: parsed.data.idleCode === true };
 }
 
 export async function devicesRoute(request: Request, env: Env, identity: Identity, requestId: string,

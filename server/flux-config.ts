@@ -8,6 +8,7 @@
 // re-inject a copy under a harness-owned name AFTER the strip has run. Reading
 // the key back off a child env is guaranteed to find nothing.
 import { loadConfig } from "./config.ts";
+import { credentialEnv } from "./workspace-secrets.ts";
 import { isFluxKeyShape } from "../electron/provider-connections.mjs";
 import { fluxKeyRefused } from "./flux-key-health.ts";
 
@@ -30,7 +31,7 @@ function savedFluxValue(env: NodeJS.ProcessEnv): string {
  *  Only a value shaped like a Flux key (`sk-flux-…`) is returned. A base URL,
  *  a short value or another provider's key in the Flux slot is never a Flux
  *  key, so it is never sent to Flux (2026-10-01 ingress evidence). */
-export function fluxKey(env: NodeJS.ProcessEnv = process.env): string | null {
+export function fluxKey(env: NodeJS.ProcessEnv = credentialEnv): string | null {
   const key = savedFluxValue(env);
   return isFluxKeyShape(key) ? key : null;
 }
@@ -49,7 +50,7 @@ export function legacyFluxError(value: string | null | undefined, foreignIssuer?
 /** Whether a Flux key is present, for the config route's boolean. Never
  *  return `fluxKey()` itself to the renderer — an Electron renderer bundle is
  *  readable by anyone who installs the app. */
-export function fluxConfigured(env: NodeJS.ProcessEnv = process.env): boolean {
+export function fluxConfigured(env: NodeJS.ProcessEnv = credentialEnv): boolean {
   return fluxKey(env) !== null;
 }
 
@@ -58,7 +59,7 @@ export function fluxConfigured(env: NodeJS.ProcessEnv = process.env): boolean {
  *  key, so nothing is sent), `refused` (Flux said 401 or 403 to this exact key on Murage's own catalog call),
  *  `ok` otherwise. */
 export type FluxKeyState = "ok" | "missing" | "not-flux" | "refused";
-export function fluxKeyState(env: NodeJS.ProcessEnv = process.env): FluxKeyState {
+export function fluxKeyState(env: NodeJS.ProcessEnv = credentialEnv): FluxKeyState {
   const saved = savedFluxValue(env);
   if (!saved) return "missing";
   if (!isFluxKeyShape(saved)) return "not-flux";

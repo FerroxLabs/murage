@@ -97,8 +97,10 @@ const emptyish = (value: unknown) => value === false || value === null || value 
 /** PATCH /api/bots/:id, field by field (read from the handler in server/index.ts and parseBotProfilePatch). An unknown field is `code`. */
 export const BOT_PATCH_FIELDS: Readonly<Record<string, FieldSpec>> = {
   // profile (server/bot-profile.ts)
-  name: plain, title: plain, description: plain, persona: plain, notifications: plain, avatarUrl: plain, avatarCrop: plain, avatarZoom: plain, avatarFocusX: plain, avatarFocusY: plain, mascotBody: plain,
+  name: plain, title: plain, description: plain, persona: plain, replyLanguage: plain, notifications: plain, avatarUrl: plain, avatarCrop: plain, avatarZoom: plain, avatarFocusX: plain, avatarFocusY: plain, mascotBody: plain,
   voice: plain, voiceProvider: plain, speakReplies: plain,
+  // Suggested next steps (proj-suggest P08): chips under a reply, nothing sent without a tap; a display habit like speakReplies, no reach
+  suggestNextSteps: plain,
   // the owner's ordinary settings
   sidebarHidden: plain, section: plain, unread: plain, color: plain, mascotExpression: plain, pinned: plain, hidden: plain, pinnedMessageId: plain,
   // previewId and ifRev only bind a level change to the preview and revision it was shown; the fields it changes are decided below
@@ -115,6 +117,10 @@ export const BOT_PATCH_FIELDS: Readonly<Record<string, FieldSpec>> = {
   approvePeerComms: narrowing(value => value === false),
   // widening
   autoReview: code("bot_widen"), cloudBackend: code("bot_widen"), autoStartVps: code("bot_widen"),
+  // sv10done toolOff came with no browser decision: pinned at what an unlisted key already gets (a code), fail closed
+  toolOff: code("bot_widen"),
+  // F32 chrome (2cb06bd432) came with no browser decision either: pinned the same way (a code, as an unlisted key gets), fail closed
+  chrome: code("bot_widen"),
 };
 /** PATCH /api/bots/:id/tasks/:id and /api/groups/:id/tasks/:id (the handler's own supported list). */
 export const TASK_PATCH_FIELDS: Readonly<Record<string, FieldSpec>> = {
@@ -147,6 +153,9 @@ export const CONFIG_PATCH_FIELDS: Readonly<Record<string, ConfigSpec>> = {
   spend: code("config_change"), highlevel: code("config_change"), computer: code("config_change"), claudeCodeImport: code("config_change"),
   features: code("config_change"), rooms: code("config_change"), localVm: code("config_change"), vps: code("config_change"),
   browserProfiles: code("config_change"), engineDiscovery: code("config_change"), modelProviders: code("config_change"),
+  // 1.0.24 fields that came with no browser decision (dev/1023 engineSetup, sv10done webRead/webSearchLast, autodefault automaticNotice):
+  // pinned at what an unlisted field already gets (a code), fail closed; an owner may lower one by design
+  engineSetup: code("config_change"), webRead: code("config_change"), webSearchLast: code("config_change"), automaticNotice: code("config_change"),
 };
 
 function fieldAnswer(body: unknown, spec: Readonly<Record<string, FieldSpec>>, unknownLabel: OwnerCodeLabel, what: string): BrowserOwnerAnswer {
@@ -204,7 +213,7 @@ const MEMORY_PLAIN_ACTIONS = new Set([
 const MEMORY_CODE_LABEL: Readonly<Record<string, OwnerCodeLabel>> = {
   forget: "delete", "identity-delete": "delete", "import-stop-tracking": "delete", "rebuild-index": "delete",
   "review-as-skill": "new_skill", "import-commit": "new_skill", "enable-and-import": "new_skill",
-  "evolution-authorize": "bot_reach", "evolution-authorize-classification": "bot_reach", "evolution-rollback": "bot_reach", "procedure-evaluation-authorize": "bot_reach",
+  "evolution-authorize-classification": "bot_reach", "evolution-rollback": "bot_reach", "procedure-evaluation-authorize": "bot_reach",
 };
 
 export const BROWSER_OWNER_RULES: readonly BrowserOwnerRule[] = [
@@ -225,7 +234,7 @@ export const BROWSER_OWNER_RULES: readonly BrowserOwnerRule[] = [
     decide: ({ body }) => object(body).rule === "ask" && object(body).lowered !== true ? { tier: "plain", why: "Revoke: taking a site's Allow back to Ask." } : undefined }),
   refuse(re(`/api/threads/${ID}/browser-setup/${ID}`), "Set up registers a helper on a computer. Decline and continue are plain.", ["POST"], {
     decide: ({ body }) => ["decline", "continue"].includes(action(body)) ? { tier: "plain", why: "Decline or continue a browser set up card." } : undefined }),
-  refuse(/^\/api\/(?:cli-test|cli-candidates|browser\/linux-sandbox\/enable|storage\/attachments\/remove|hermes\/profiles\/import|teams\/scout(?:\/directory)?)$/, "Local machine concerns, or spawning a supplied binary."),
+  refuse(/^\/api\/(?:cli-test|cli-candidates|browser\/linux-sandbox\/enable|storage\/attachments\/remove|hermes\/profiles\/import|teams\/scout(?:\/directory)?|backup\/status|bedrock\/profiles)$/, "Local machine concerns, or spawning a supplied binary."),
   refuse(/^\/api\/(?:engine-setup-check|engine-signin-recipe|engine-signin-probe)$/, "Engine checks and the sign in recipe run on the owner's computer; a home answers 404 (next to cli-test).", ["POST"]),
   refuse("/api/no-limits/terms", "No limits is a computer decision; a bot's noLimits is refused the same way.", ["POST"]),
   refuse(re(String.raw`/api/instances/[\w.-]+(?:/claude-update)?`), "Engine instances are a local machine concern.", WRITES),
@@ -281,6 +290,9 @@ export const BROWSER_OWNER_RULES: readonly BrowserOwnerRule[] = [
   needCode("bot_reach", re(`/api/groups/${ID}/project/(?:budget|work-roots|work-profile|settings)`), "A project's budget, folders and work profile.", ["PATCH", "POST", "PUT"]),
   needCode("bot_reach", /^\/api\/teams\/(?:import|export)$/, "Moving whole teams in or out.", ["POST"]),
   needCode("new_skill", "/api/skills/import", "New executable instructions.", ["POST"]),
+  // TEACH-ENTRY D6: reading who may use a taught skill is a read; changing it widens or narrows a bot's reach.
+  ok("/api/skills/taught", "Reading which bots may use a taught skill.", ["GET"]),
+  needCode("bot_reach", re(`/api/skills/taught/[a-z0-9-]+`), "Changing which bots may use a skill.", ["PATCH"]),
   needCode("new_skill", re(`/api/skills/[^/]+/duplicate`), "A copy of a skill into the collection.", ["POST"]),
   ok(re(`/api/skills/collection/[^/]+`), "The skill handler asks for a code bound to the final files, assets and enabled bots before saving.", ["PUT"]),
   ok(re(`/api/skills/[^/]+/revert`), "The skill handler asks for a content-bound code before switching any bot to the original.", ["POST"]),
@@ -346,6 +358,10 @@ export const BROWSER_OWNER_RULES: readonly BrowserOwnerRule[] = [
   ok(re(`/api/bots/${ID}/mcp-sign-in-cards/${ID}/(?:resume|dismiss)`), "A tool sign in card.", ["POST"]),
   ok(re(`/api/bots/${ID}/secret-cards/${ID}/(?:provided|resume|dismiss|value)`), "A key the owner hands to a bot's card.", ["POST"]),
   ok(/^\/api\/(?:telegram|slack|discord)\/(?:status|resume|revoke)$/, "Status and subtractive acts.", WRITES),
+  // 1.0.25 remotedm: pausing DM control is a subtractive act; resuming gives a paired app's messages the owner's reach again, as pairing does.
+  door("fresh_door", "/api/remote-control", "Resuming DM control gives a paired app's messages the owner's reach again.", ["POST"],
+    { decide: ({ body }) => object(body).paused === true ? { tier: "plain", why: "Pausing DM control is a subtractive act." } : undefined }),
+  ok("/api/remote-control/seen", "Got it on the remote-control notice only records what the owner has seen.", ["POST"]),
   ok(/^\/api\/whatsapp\/(?:status|groups|resume|revoke|unlink|dismiss)$/, "Status and subtractive acts.", WRITES),
   ok(/^\/api\/phone\/bindings\/[\w-]{1,64}$/, "Rings for calls, on one phone.", ["PATCH"]),
   ok(/^\/api\/mobile\/push\//, "Push registration.", WRITES),
@@ -374,6 +390,7 @@ export const BROWSER_OWNER_RULES: readonly BrowserOwnerRule[] = [
   ok(re(`/api/threads/${ID}/widgets/${ID}/(?:respond|reopen)`), "A widget answer.", ["POST"]),
   ok(re(`/api/bots/${ID}/cards/${ID}`), "A card's state.", ["PATCH"]),
   ok(re(`/api/bots/${ID}/held-continuations/${ID}/retry`), "A held reply; the handler asks for a code when it was held by a restore.", ["POST"]),
+  ok(re(`/api/bots/${ID}/held-continuations/${ID}/dismiss`), "Clearing a held reply whose run has ended is subtractive; the handler refuses one that can still continue.", ["POST"]),
   ok(re(`/api/bots/${ID}/message-allow`), "Narrowing reach is plain; the handler refuses a widening.", ["PATCH"]),
   ok(re(`/api/bots/${ID}/profile`), "A bot's name, persona and voice.", ["PATCH"]),
   ok(re(`/api/bots/${ID}/general-notes`), "A bot's notes.", ["PUT"]),

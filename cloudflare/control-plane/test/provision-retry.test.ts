@@ -1843,6 +1843,38 @@ describe("round 9 (Astra MAILRETRY-13): the old attempt or payment never reaches
     expect(await resourcesOf(2, "volume")).toHaveLength(1); // B untouched
   });
 
+  /** `db` whose listing anchor reads in the same database millisecond as the latest settlement (the database clock has 1 ms resolution, so a
+   *  settlement and the anchor read right after it can share one value); `ties` records each anchor so returned. */
+  const anchorInSettlementMs = (db: D1Database, ties: number[]): D1Database => new Proxy(db, {
+    get(target, prop) {
+      if (prop !== "prepare") { const v = (target as unknown as Record<string | symbol, unknown>)[prop]; return typeof v === "function" ? v.bind(target) : v; }
+      return (sql: string) => !/^SELECT CAST\(\(julianday\('now'\)-2440587\.5\)\*86400000 AS INTEGER\) AS t$/.test(sql) ? target.prepare(sql) : {
+        first: async () => {
+          const r = (await target.prepare(`SELECT MAX(settled_db_at) AS s,${sql.slice(7, -5)} AS t FROM cloud_resource_dispatch_calls`).first<{ s: number | null; t: number }>())!;
+          if (r.s === null) return { t: r.t };
+          ties.push(r.s); return { t: r.s };
+        },
+      };
+    },
+  });
+
+  it("a call settled by the pass's own listing in the same database millisecond as its anchor still closes the generation in that pass", async () => {
+    await prepareA();
+    const { make } = lostVolumeCreate();
+    at(T - 5); await reconcile(make).catch(() => undefined);
+    const [call] = await callRows(1);
+    at(T + 17); expect((await reconcile(make)).status).toBe(200);
+    await fakeProvider(env.DB).create_volume({ homeId: HOME, resourceGeneration: 1, idempotencyKey: call.id, provider: "hetzner" });
+    const ties: number[] = [];
+    at(T + 30); expect((await reconcileOn(make, anchorInSettlementMs(env.DB, ties))).status).toBe(200);
+    const settledDbAt = (await env.DB.prepare("SELECT settled_db_at AS s FROM cloud_resource_dispatch_calls WHERE id=?").bind(call.id).first<{ s: number }>())!.s;
+    expect(ties).toContain(settledDbAt); // the forced condition: the anchor equals the settlement's database time
+    expect(await resourcesOf(1, "volume")).toEqual([]);
+    expect((await callRows(1))[0]).toMatchObject({ outcome: "created", evidence: `resource:fake-volume-${HOME}-1` });
+    // Before the fix: settled_db_at >= anchor read as "settled at/after the listing", so the pass that found the resource never closed it.
+    expect((await ledgerOf(1))!.reclaimed_at).toBe(NOW + (T + 30) * MIN);
+  });
+
   it("MAILRETRY-16 P1: recovery adopts only the resource labelled with the call's own key, never another same-generation resource", async () => {
     let n = 0;
     const make: Make = (db) => { const p = fakeProvider(db); return { ...p,

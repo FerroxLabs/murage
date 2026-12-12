@@ -118,7 +118,9 @@ export const HEALTH_COPY = Object.freeze({
   noIssues: "No issues found in the checked sources.",
   waiting: "Some health checks are waiting for fresh information.",
   notSetUp: "Health checks start after Murage sets up its background checker.",
-  unavailable: "Health information could not be read just now.",
+  // SH07 (releases#14): what could not be read, that nothing else stopped, and a step that is real on every platform (opening Health
+  // reads again; a restart would not help on a packaged Mac, where the checks are retired, or on Cloud, where the service rewrites them)
+  unavailable: "Murage could not read its health checks. Your bots keep working. Close Health and open it again to try once more.",
   recovered: "Recovered",
   viewHealth: "View Health",
   digestHeading: "Daily health summary",

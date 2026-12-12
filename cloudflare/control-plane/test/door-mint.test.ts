@@ -1818,18 +1818,109 @@ describe("D1 door v2", () => {
   });
   // ---- browser owner (browser-owner/DESIGN.md: the factor's proof claim and 3.6, the first computer) ----
   const setDoorProof = (v: number) => env.DB.prepare("UPDATE cloud_homes SET door_proof=? WHERE id=?").bind(v, HOME).run();
+  const IDLE = { DOOR_IDLE_CODE: "1" };
   const emailedToken = (ago = 10) => amrToken(OWNER_SUB, "owner@example.test", [{ method: "otp", ago }]);
-  const firstHome = () => { homeAnswer = () => Response.json({ devices: [{ id: "b-1", scope: "browser", addedAt: 1 }], fullScopeEver: false, consumedHoldIds: [] }); };
-  it("browser owner: a door_proof=1 home adds `proof` to a BROWSER ticket only: email from an emailed sign-in, factor from an authenticator; door_proof=0 adds none", async () => {
+  const firstHome = (extra: Record<string, unknown> = {}) => { homeAnswer = () => Response.json({ devices: [{ id: "b-1", scope: "browser", addedAt: 1 }], fullScopeEver: false, consumedHoldIds: [], ...extra }); };
+  /** idleflagon2: the home's own device list says its idle code is on (server/cloud-request-auth.ts devices/list). */
+  const HOME_IDLE = { idleCode: true };
+  it("browser owner: a door_proof=1 home adds `proof` to a BROWSER ticket (and, idlecanon2 item 5 with DOOR_IDLE_CODE=1, a desktop one): email from an emailed sign-in, factor from an authenticator; door_proof=0 adds none", async () => {
     const m = await v2Home();
     const emailed = await emailedToken();
     expect(Object.keys((await ticketOf(await mintWith(emailed, { bind: BIND_A, kind: "browser" }))).claims)).toEqual(V2_KEYS);
     await setDoorProof(1);
     expect((await ticketOf(await mintWith(emailed, { bind: BIND_A, kind: "browser" }))).claims.proof).toBe("email");
     expect((await ticketOf(await mintWith(m.token, { bind: BIND_A, kind: "browser" }))).claims.proof).toBe("factor");
-    // A desktop ticket never carries it (the claim opens only the remembered-owner browser factor).
-    firstHome();
-    expect(Object.keys((await ticketOf(await mintWith(emailed, { bind: BIND_A, kind: "desktop" }))).claims)).toEqual(V2_KEYS);
+    // idlecanon2 item 5 (MC63): with the idle code on, a desktop ticket carries it too (the home's idle desktop re-entry needs proof "email").
+    firstHome(HOME_IDLE);
+    expect((await ticketOf(await mintWith(emailed, { bind: BIND_A, kind: "desktop" }, IDLE))).claims.proof).toBe("email");
+  });
+  it("IC5 (idlecanon2 item 5): with DOOR_IDLE_CODE=1 a door_proof=1 home's DESKTOP ticket from an emailed sign-in carries proof email, so an idle computer can come back; door_proof=0 adds none", async () => {
+    await v2Home();
+    firstHome(HOME_IDLE);
+    const emailed = await emailedToken();
+    expect(Object.keys((await ticketOf(await mintWith(emailed, { bind: BIND_A, kind: "desktop" }, IDLE))).claims)).not.toContain("proof");
+    await setDoorProof(1);
+    const desktop = await ticketOf(await mintWith(emailed, { bind: BIND_A, kind: "desktop" }, IDLE));
+    expect(desktop.claims.kind).toBe("desktop"); expect(desktop.claims.proof).toBe("email");
+  });
+  it("IF9 (idleflagon A9): idle code off, a door_proof=1 home's desktop tickets carry exactly the 38af84deff claim keys, in order (no proof), first computer and known key alike", async () => {
+    await v2Home();
+    await setDoorProof(1);
+    const emailed = await emailedToken();
+    for (const off of [{}, { DOOR_IDLE_CODE: "0" }, { DOOR_IDLE_CODE: "true" }] as Record<string, string>[]) {
+      firstHome();
+      expect(Object.keys((await ticketOf(await mintWith(emailed, { bind: BIND_A, kind: "desktop" }, off))).claims)).toEqual(V2_KEYS);
+      homeAnswer = () => Response.json({ devices: [{ id: "d-1", scope: "owner-desktop", addedAt: 1, bind: BIND_B }], fullScopeEver: true });
+      expect(Object.keys((await ticketOf(await mintWith(emailed, { bind: BIND_B, kind: "desktop" }, off))).claims)).toEqual(V2_KEYS);
+    }
+  });
+  it("IF5 (idleflagon A5): idle code on, a known computer signed in with an emailed code and then an authenticator gets proof email at the emailed time; idle code off it gets no proof", async () => {
+    const m = await v2Home();
+    await setDoorProof(1);
+    homeAnswer = () => Response.json({ devices: [{ id: "d-1", scope: "owner-desktop", addedAt: 1, bind: BIND_A }], fullScopeEver: true, ...HOME_IDLE });
+    // Email 120 s ago, then the trusted authenticator 60 s ago, in one session.
+    const s = Math.floor(Date.now() / 1000);
+    const c = { iss: ISS, aud: "authenticated", exp: s + 3600, iat: s - 5, sub: OWNER_SUB, email: "owner@example.test", role: "authenticated", is_anonymous: false,
+      app_metadata: { provider: "email", email_verified: true }, user_metadata: {}, session_id: sessionOf(OWNER_SUB), mfa_factor_id: factorOf(OWNER_SUB), aal: "aal2",
+      amr: [{ method: "totp", timestamp: s - 60 }, { method: "otp", timestamp: s - 120 }] };
+    const input = `${b64u(JSON.stringify({ alg: "ES256", kid: "ec-1", typ: "JWT" }))}.${b64u(JSON.stringify(c))}`;
+    const both = `${input}.${b64u(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, ec.privateKey, new TextEncoder().encode(input)))}`;
+    const on = await ticketOf(await mintWith(both, { bind: BIND_A, kind: "desktop" }, IDLE));
+    expect(on.claims.proof).toBe("email");
+    expect(on.claims.stepUpAt).toBe((s - 120) * 1000);
+    expect(on.claims.pairHold).toBeUndefined();
+    // The authenticator alone is still factor (the home refuses it for an idle device, as before).
+    expect((await ticketOf(await mintWith(m.token, { bind: BIND_A, kind: "desktop" }, IDLE))).claims.proof).toBe("factor");
+    // idleflagon2: CP switch off, home on: the home's freshest proof (the authenticator) and its time, no earlier email preferred.
+    const mixed = await ticketOf(await mintWith(both, { bind: BIND_A, kind: "desktop" }));
+    expect(mixed.claims.proof).toBe("factor"); expect(mixed.claims.stepUpAt).toBe((s - 60) * 1000);
+    // Both off (the home's list without idleCode): the 38af84deff ticket.
+    homeAnswer = () => Response.json({ devices: [{ id: "d-1", scope: "owner-desktop", addedAt: 1, bind: BIND_A }], fullScopeEver: true });
+    const off = await ticketOf(await mintWith(both, { bind: BIND_A, kind: "desktop" }));
+    expect(Object.keys(off.claims)).toEqual(V2_KEYS);
+    expect(off.claims.stepUpAt).toBe((s - 60) * 1000);
+  });
+  /** One session: an emailed code `emailAgo` s ago, then the trusted authenticator `factorAgo` s ago. */
+  const emailThenFactor = async (emailAgo: number, factorAgo: number) => {
+    const s = Math.floor(Date.now() / 1000);
+    const c = { iss: ISS, aud: "authenticated", exp: s + 3600, iat: s - 5, sub: OWNER_SUB, email: "owner@example.test", role: "authenticated", is_anonymous: false,
+      app_metadata: { provider: "email", email_verified: true }, user_metadata: {}, session_id: sessionOf(OWNER_SUB), mfa_factor_id: factorOf(OWNER_SUB), aal: "aal2",
+      amr: [{ method: "totp", timestamp: s - factorAgo }, { method: "otp", timestamp: s - emailAgo }] };
+    const input = `${b64u(JSON.stringify({ alg: "ES256", kid: "ec-1", typ: "JWT" }))}.${b64u(JSON.stringify(c))}`;
+    return { s, token: `${input}.${b64u(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, ec.privateKey, new TextEncoder().encode(input)))}` };
+  };
+  it("idleflagon2 (Astra 3): idle code on, a BROWSER signed in with an emailed code and then an authenticator gets proof email at the emailed time (the home lets an idle browser back on it); off, the authenticator", async () => {
+    await v2Home();
+    await setDoorProof(1);
+    const { s, token } = await emailThenFactor(120, 60);
+    const on = await ticketOf(await mintWith(token, { bind: BIND_A, kind: "browser" }, IDLE));
+    expect(on.claims.proof).toBe("email"); expect(on.claims.stepUpAt).toBe((s - 120) * 1000);
+    const off = await ticketOf(await mintWith(token, { bind: BIND_A, kind: "browser" }));
+    expect(off.claims.proof).toBe("factor"); expect(off.claims.stepUpAt).toBe((s - 60) * 1000);
+  });
+  it("idleflagon2 (Fable 3, guard): idle code on, an emailed proof already past the window never replaces a fresher authenticator (browser and known computer)", async () => {
+    await v2Home();
+    await setDoorProof(1);
+    homeAnswer = () => Response.json({ devices: [{ id: "d-1", scope: "owner-desktop", addedAt: 1, bind: BIND_A }], fullScopeEver: true, ...HOME_IDLE });
+    const { s, token } = await emailThenFactor(16 * 60, 60);
+    for (const kind of ["browser", "desktop"] as const) {
+      const t = await ticketOf(await mintWith(token, { bind: BIND_A, kind }, IDLE));
+      expect(t.claims.proof, kind).toBe("factor"); expect(t.claims.stepUpAt, kind).toBe((s - 60) * 1000);
+    }
+  });
+  it("idleflagon2 (Astra 1): the mixed switches. CP on, home off (no idleCode): a known computer's ticket has no proof; home on, CP off: an emailed sign-in's ticket carries proof email", async () => {
+    await v2Home();
+    await setDoorProof(1);
+    const emailed = await emailedToken();
+    homeAnswer = () => Response.json({ devices: [{ id: "d-1", scope: "owner-desktop", addedAt: 1, bind: BIND_A }], fullScopeEver: true });
+    expect(Object.keys((await ticketOf(await mintWith(emailed, { bind: BIND_A, kind: "desktop" }, IDLE))).claims)).toEqual(V2_KEYS);
+    for (const notTrue of [false, "1", 1]) {
+      homeAnswer = () => Response.json({ devices: [{ id: "d-1", scope: "owner-desktop", addedAt: 1, bind: BIND_A }], fullScopeEver: true, idleCode: notTrue });
+      expect(Object.keys((await ticketOf(await mintWith(emailed, { bind: BIND_A, kind: "desktop" }, IDLE))).claims), String(notTrue)).toEqual(V2_KEYS);
+    }
+    homeAnswer = () => Response.json({ devices: [{ id: "d-1", scope: "owner-desktop", addedAt: 1, bind: BIND_A }], fullScopeEver: true, ...HOME_IDLE });
+    const t = await ticketOf(await mintWith(emailed, { bind: BIND_A, kind: "desktop" }));
+    expect(Object.keys(t.claims)).toEqual([...V2_KEYS, "proof"]); expect(t.claims.proof).toBe("email");
   });
   it("browser owner: the ready-email open after the 15-minute proof window needs the normal emailed step-up once, and the ticket then carries proof email", async () => {
     await v2Home();
@@ -2417,6 +2508,51 @@ describe("D1 door v2", () => {
       await hold();
       const t = await ticketOf(await mintDesktop(m.token));
       expect(t.claims.pairHold).toBe(HOLD);
+    });
+    it("IF6 (idleflagon A6): idle code on and door_proof=1, an enrolled owner-phone's bind is known: one emailed code mints a desktop ticket with proof email, no pairHold, nothing reserved; either switch off keeps the hold", async () => {
+      const m = await v2Home();
+      await hold();
+      answer([desktop(BIND_A, { scope: "owner-phone" })], HOME_IDLE);
+      const emailed = await amrToken(OWNER_SUB, "owner@example.test", [{ method: "otp", ago: 10 }]);
+      // door_proof=0, idle code on: the phone is not known (the home would not read proof): the hold is reserved as before.
+      expect((await ticketOf(await mintWith(emailed, { bind: BIND_A, kind: "desktop" }, { DOOR_IDLE_CODE: "1" }))).claims.pairHold).toBe(HOLD);
+      await env.DB.prepare("UPDATE cloud_recovery_holds SET reserved_by=NULL, reserved_until=NULL WHERE id=?").bind(HOLD).run();
+      await env.DB.prepare("UPDATE cloud_homes SET door_proof=1 WHERE id=?").bind(HOME).run();
+      // door_proof=1, idle code off: unchanged.
+      expect((await ticketOf(await mintWith(emailed, { bind: BIND_A, kind: "desktop" }))).claims.pairHold).toBe(HOLD);
+      await env.DB.prepare("UPDATE cloud_recovery_holds SET reserved_by=NULL, reserved_until=NULL WHERE id=?").bind(HOLD).run();
+      // Both on: the exact claims the home's IC6 entry carries (server/cloud-home/door-idle.test.ts): kind desktop, proof email, no pairHold.
+      const t = await ticketOf(await mintWith(emailed, { bind: BIND_A, kind: "desktop" }, { DOOR_IDLE_CODE: "1" }));
+      expect(Object.keys(t.claims)).toEqual([...V2_KEYS, "proof"]);
+      expect(t.claims).toMatchObject({ kind: "desktop", bind: BIND_A, proof: "email" });
+      expect(await holdRow()).toEqual({ reserved_by: null, reserved_until: null, spent_device_digest: null, spent_at: null });
+      // Without a hold at all it still mints (no door_needs_hold), and an authenticator alone gets proof factor (the home refuses that when idle).
+      await env.DB.prepare("DELETE FROM cloud_recovery_holds WHERE id=?").bind(HOLD).run();
+      expect((await ticketOf(await mintWith(m.token, { bind: BIND_A, kind: "desktop" }, { DOOR_IDLE_CODE: "1" }))).claims.proof).toBe("factor");
+    });
+    it("idleflagon2 (Fable 8): idle code on everywhere, a phone listed with ANOTHER bind does not make this key known: no ticket without a hold, and the hold is reserved when there is one", async () => {
+      await v2Home();
+      await env.DB.prepare("UPDATE cloud_homes SET door_proof=1 WHERE id=?").bind(HOME).run();
+      answer([desktop(BIND_A, { scope: "owner-phone" })], HOME_IDLE);
+      const emailed = await amrToken(OWNER_SUB, "owner@example.test", [{ method: "otp", ago: 10 }]);
+      expect(await errorOf(await mintWith(emailed, { bind: BIND_B, kind: "desktop" }, { DOOR_IDLE_CODE: "1" }))).toEqual([409, "door_needs_hold"]);
+      await hold();
+      const t = await ticketOf(await mintWith(emailed, { bind: BIND_B, kind: "desktop" }, { DOOR_IDLE_CODE: "1" }));
+      expect(t.claims.pairHold).toBe(HOLD);
+      expect((await holdRow())?.reserved_by).toBe(t.claims.nonce);
+    });
+    it("idleflagon2 (Astra 1): CP switch on, a home whose list does not say idleCode true (its idle code off): its phone's bind is not known, the pair hold is reserved as before, and without one no ticket", async () => {
+      await v2Home();
+      await env.DB.prepare("UPDATE cloud_homes SET door_proof=1 WHERE id=?").bind(HOME).run();
+      const emailed = await amrToken(OWNER_SUB, "owner@example.test", [{ method: "otp", ago: 10 }]);
+      for (const extra of [{}, { idleCode: false }, { idleCode: "true" }]) {
+        answer([desktop(BIND_A, { scope: "owner-phone" })], extra);
+        expect(await errorOf(await mintWith(emailed, { bind: BIND_A, kind: "desktop" }, { DOOR_IDLE_CODE: "1" })), JSON.stringify(extra)).toEqual([409, "door_needs_hold"]);
+      }
+      await hold();
+      answer([desktop(BIND_A, { scope: "owner-phone" })]);
+      const t = await ticketOf(await mintWith(emailed, { bind: BIND_A, kind: "desktop" }, { DOOR_IDLE_CODE: "1" }));
+      expect(t.claims.pairHold).toBe(HOLD); expect(Object.keys(t.claims)).toEqual([...V2_KEYS, "pairHold"]);
     });
     it("an unknown bind on a home that had a device: 409 door_needs_hold as before", async () => {
       const m = await v2Home();

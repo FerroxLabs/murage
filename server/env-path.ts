@@ -1,5 +1,6 @@
 import "../shared/win-hide-child-process.mjs";
 import { isReadOnly } from "./read-only-start.ts";
+import { stripWorkspaceCredentialEnv, WORKSPACE_CREDENTIAL_ENV } from "./workspace-credential-env.ts";
 import { withHideInherit } from "../shared/win-hide-child-process.mjs";
 // PATH augmentation for GUI launches — the fix for "CLI not found" when
 // the app is opened from Finder (issues #8, #12).
@@ -15,7 +16,7 @@ import { withHideInherit } from "../shared/win-hide-child-process.mjs";
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { writeFileSync } from "./counted-fs.ts";
-import { accessSync, chmodSync, closeSync, constants, existsSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, statSync, readdirSync } from "node:fs";
+import { accessSync, chmodSync, closeSync, constants, existsSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, statSync, readdirSync, rmSync } from "node:fs";
 import { CAPTURE_BYTES, CAPTURE_MS } from "../shared/scan-limits.ts";
 import { homedir, userInfo } from "node:os";
 import { basename, delimiter, dirname, extname, isAbsolute, join, relative, resolve, posix, win32 } from "node:path";
@@ -310,6 +311,31 @@ export function invalidateEnvCapture(cause: string): void {
 /** Where the last validated map is persisted (`<dataDir>/env`). Set once at boot. */
 export function setOwnerEnvStore(dir: string | null): void {
   ownerEnvStoreDir = dir;
+  sweepKeptCopies();
+}
+
+/** H110 H3: a kept copy an earlier version wrote may hold a secret Murage itself put in the capture's environment (the
+ * Connections bank matches no SECRET_NAME). Once at boot every owner-env.* file is rewritten without Murage's own
+ * names; the owner's own variables stay. A copy that does not parse whole (an earlier version's write cut short) is
+ * never read (readKept) and may hold any of those names: it is removed. */
+function sweepKeptCopies(): void {
+  if (!ownerEnvStoreDir || isReadOnly()) return;
+  const murage = new Set<string>(WORKSPACE_CREDENTIAL_ENV);
+  let names: string[];
+  try { names = readdirSync(ownerEnvStoreDir).filter(name => name.startsWith("owner-env.")); } catch { return; }
+  for (const name of names) {
+    const file = join(ownerEnvStoreDir, name);
+    try {
+      const raw = parseEnvBlock(readFileSync(file, "utf8"));
+      if (!raw) { rmSync(file, { force: true }); continue; }
+      if (!Object.keys(raw).some(key => murage.has(key))) continue;
+      const body = Object.entries(raw).filter(([key]) => !murage.has(key)).map(([key, value]) => `${key}=${value}\0`).join("");
+      writeFileSync(file, body, { mode: 0o600 });
+      chmodSync(file, 0o600);
+    } catch {
+      // an unreadable copy is left as it is; readKept filters it again on use
+    }
+  }
 }
 
 /** The account shell, the same account record Codex reads; `$SHELL`, then `/bin/zsh`. */
@@ -355,11 +381,12 @@ function storeFile(shell: string): string | null {
 /** Names whose values are credentials. The kept copy never holds them (the live in-memory capture still does). Names ending in _SOCK (SSH_AUTH_SOCK) are socket paths, not secrets, and stay. */
 const SECRET_NAME = /KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH|COOKIE|SESSION/i;
 
-/** The environment minus every credential-named variable. */
+/** The environment minus every credential-named variable and every name Murage itself holds (H110 H3). */
 function withoutSecrets(env: Record<string, string>): Record<string, string> {
   const out: Record<string, string> = {};
+  const murage = new Set<string>(WORKSPACE_CREDENTIAL_ENV);
   for (const [name, value] of Object.entries(env)) {
-    if (SECRET_NAME.test(name) && !/_SOCK$/i.test(name)) continue;
+    if (murage.has(name) || SECRET_NAME.test(name) && !/_SOCK$/i.test(name)) continue;
     Object.defineProperty(out, name, { value, enumerable: true, writable: true, configurable: true });
   }
   return out;
@@ -412,7 +439,9 @@ function readKept(shell: string): Record<string, string> | null {
 function runCapture(shell: string): Promise<{ env: Record<string, string> } | { cause: string }> {
   const mark = `__MURAGE_ENV_${randomBytes(12).toString("hex")}__`;
   const script = `printf '%s' "$MURAGE_ENV_MARK"; env -0; printf '%s' "$MURAGE_ENV_MARK"`;
-  const env = { ...process.env, MURAGE_ENV_MARK: mark };
+  // H110 H3: the owner's login shell and rc files never receive a secret Murage holds, so the capture cannot carry one back.
+  const env: Record<string, string | undefined> = { ...process.env, MURAGE_ENV_MARK: mark };
+  stripWorkspaceCredentialEnv(env);
   if (process.platform === "win32") {
     // reached only with a named shell (tests): Windows has no terminal job control, and detached would open a console
     return new Promise((resolve) => {
@@ -429,7 +458,7 @@ function runCapture(shell: string): Promise<{ env: Record<string, string> } | { 
     let bytes = 0;
     const chunks: Buffer[] = [];
     let child: ReturnType<typeof spawn>;
-    const killGroup = (): void => {
+    const stopCapture = (): void => {
       // the negative pid is this capture's own session and group (setsid made it leader); never a pid read from anywhere else.
       // Only while the leader is unreaped: until Node reaps it the kernel keeps its pid, so -pid cannot name a reused group.
       // Reaping runs on this same event loop, so the check cannot race. Once reaped, nothing is signalled.
@@ -445,7 +474,15 @@ function runCapture(shell: string): Promise<{ env: Record<string, string> } | { 
       clearTimeout(timer);
       resolve(result);
     };
-    const timer = setTimeout(() => { killGroup(); settle({ cause: "it took too long" }); }, CAPTURE_MS);
+    const finishCompleteCapture = (): void => {
+      if (settled || child.exitCode !== 0) return;
+      const read = readCapture(Buffer.concat(chunks).toString("utf8"), mark);
+      if (!read) return;
+      // A background login job can keep stdout open after the shell exits.
+      settle({ env: read });
+      stopCapture();
+    };
+    const timer = setTimeout(() => { stopCapture(); settle({ cause: "it took too long" }); }, CAPTURE_MS);
     try {
       child = spawn(shell, ["-l", "-i", "-c", script], withHideInherit({ detached: true, stdio: ["ignore", "pipe", "pipe"], env }));
     } catch (error) {
@@ -454,16 +491,18 @@ function runCapture(shell: string): Promise<{ env: Record<string, string> } | { 
     }
     child.stdout?.on("data", (chunk: Buffer) => {
       bytes += chunk.length;
-      if (bytes > CAPTURE_BYTES) { killGroup(); settle({ cause: "its output could not be read whole" }); return; }
+      if (bytes > CAPTURE_BYTES) { stopCapture(); settle({ cause: "its output could not be read whole" }); return; }
       chunks.push(chunk);
+      finishCompleteCapture();
     });
     child.stderr?.resume();
-    child.on("error", (error) => { killGroup(); settle({ cause: `the shell exited with ${String((error as { code?: unknown }).code ?? "an error")}` }); });
-    child.on("close", (code, signal) => {
-      if (code !== 0) return settle({ cause: `the shell exited with ${String(code ?? signal ?? "an error")}` });
-      const read = readCapture(Buffer.concat(chunks).toString("utf8"), mark);
-      settle(read ? { env: read } : { cause: "its output could not be read whole" });
+    child.on("error", (error) => { stopCapture(); settle({ cause: `the shell exited with ${String((error as { code?: unknown }).code ?? "an error")}` }); });
+    child.on("exit", (code, signal) => {
+      if (code === 0) return finishCompleteCapture();
+      settle({ cause: `the shell exited with ${String(code ?? signal ?? "an error")}` });
+      stopCapture();
     });
+    child.on("close", () => settle({ cause: "its output could not be read whole" }));
   });
 }
 
@@ -480,6 +519,7 @@ export async function captureOwnerEnv(options: { shell?: string } = {}): Promise
   const at = generation;
   if (process.platform === "win32" && !options.shell) {
     const env = { ...(process.env as Record<string, string>), PATH: augmentedPath() };
+    stripWorkspaceCredentialEnv(env);
     current = { env, capture: "session", generation: at };
     return current;
   }
@@ -505,7 +545,9 @@ export async function captureOwnerEnv(options: { shell?: string } = {}): Promise
       current = { env: kept.env, capture: "kept", capturedAt: kept.at || undefined, cause: result.cause, generation: at };
       return current;
     }
-    current = { env: { ...(process.env as Record<string, string>), PATH: augmentedPath() }, capture: "fallback", cause: result.cause, generation: at };
+    const fallback = { ...(process.env as Record<string, string>), PATH: augmentedPath() };
+    stripWorkspaceCredentialEnv(fallback);
+    current = { env: fallback, capture: "fallback", cause: result.cause, generation: at };
     return current;
   })().finally(() => { if (pending?.run === run) pending = null; });
   pending = { generation: at, run };

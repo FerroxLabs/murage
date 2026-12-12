@@ -132,6 +132,11 @@ export function authorizeEmailCall(claim: { botId: string; threadId: string; gen
     if (live.noLimits?.() === true) {
       const binding = live.binding(claim.botId);
       if (!binding || !EMAIL_MOUNT_STATES.has(binding) || live.bot(claim.botId)?.id !== claim.botId) return no;
+      // H86 (MAIN-RULING on :21039): the call check equals the mount. A No limits turn the mount refused (:95-98) holds no record here.
+      // Every record kind is written only for a turn the mount admits as no-limits at No limits (no automation ancestry, or the routine's
+      // own run), so a turn raised to No limits during the turn keeps No limits (1.0.19 F2/F3).
+      const mounted = emailTurns.get(claim.generation);
+      if (!mounted || mounted.botId !== claim.botId || mounted.threadId !== claim.threadId) return no;
       return { ok: true, record: { botId: claim.botId, threadId: claim.threadId, mode: "send", kind: "no-limits" } };
     }
     const record = emailTurns.get(claim.generation);

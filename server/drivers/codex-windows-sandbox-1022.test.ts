@@ -104,9 +104,9 @@ describe("q1022-winterry: a Windows sandbox setup failure is named once, never l
       { kind: "shell", id: "read-2", command: "Get-Content notes.md", hook: false, failOutput: "orchestrator_helper_exit_nonzero: setup helper exited with status Some(1)" },
     ]);
     try { await botTurn(); } finally { delete process.env.FAKE_CODEX_TOOLS; }
-    const named = recorder!.events.filter((event: any) => event.type === "runtime.error" && String(event.message).includes("Windows sandbox"));
+    const named = recorder!.events.filter((event: any) => event.type === "runtime.error" && String(event.message).includes("could not set up its Windows"));
     expect(named.map((event: any) => event.message)).toEqual([
-      "Codex could not set up its Windows sandbox on this PC (orchestrator_helper_exit_nonzero), so the command did not run. Murage never runs it outside the sandbox on its own; restart Murage, and if it keeps happening, update Codex.",
+      "Codex could not set up its Windows protections on this PC (orchestrator_helper_exit_nonzero), so the command did not run. Murage never runs it without them on its own; restart Murage, and if it keeps happening, update Codex.",
     ]);
   });
 
@@ -117,6 +117,6 @@ describe("q1022-winterry: a Windows sandbox setup failure is named once, never l
     ]);
     try { await botTurn(); } finally { delete process.env.FAKE_CODEX_TOOLS; }
     expect(recorder!.events.filter((event: any) => event.type === "item.completed" && event.ok === false)).toHaveLength(2);
-    expect(recorder!.events.filter((event: any) => event.type === "runtime.error" && String(event.message).includes("Windows sandbox"))).toEqual([]);
+    expect(recorder!.events.filter((event: any) => event.type === "runtime.error" && String(event.message).includes("could not set up its Windows"))).toEqual([]);
   });
 });

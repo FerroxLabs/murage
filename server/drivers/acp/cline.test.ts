@@ -204,7 +204,9 @@ describe("Cline turns (fake CLI)", () => {
     await instance!.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-cline-none", text: "hi" });
     const done = await recorder!.until((event) => event.type === "turn.completed");
     expect(done).toMatchObject({ ok: false, stopReason: "auth_required" });
-    expect(recorder!.events).toContainEqual(expect.objectContaining({ type: "runtime.error", message: CLINE_LOGIN_NOTE, setup: true }));
+    // SWEEP-1210 SE27: Murage signs Cline in itself, so the card points at its own Sign in button, not a terminal command.
+    expect(recorder!.events).toContainEqual(expect.objectContaining({ type: "runtime.error", message: "Cline is not signed in. Sign in below.", setup: true, authRequired: true }));
+    expect(JSON.stringify(recorder!.events)).not.toContain(CLINE_LOGIN_NOTE);
     expect(existsSync(dump)).toBe(false);
   });
 });
@@ -231,6 +233,31 @@ describe("a failing-auth engine with no method to call (Grok's shape)", () => {
 
   it("fails with the sign-in note when the engine reports signed in but offers no method (the base behaviour)", async () => {
     expect(await run({})).toMatchObject({ ok: false });
+  });
+
+  // SWEEP-1210 SE27: an engine Murage signs in itself (a row in ENGINE_SIGNIN_TABLE) names that sign-in; an engine with no
+  // row keeps its own note. The note reaches the owner from the driver's own failed-auth path.
+  // Rows: no method to call (core no-method throw), a method the engine then refuses (core authenticate throw), and a
+  // row-less engine. A Murage sign-in line is marked authRequired, which makes the card render the Sign in control.
+  it.each([
+    ["grokAgent", "no method", "Grok is not signed in. Sign in below."],
+    ["grokAgent", "refused", "Grok is not signed in. Sign in below."],
+    ["authSkipFixture", "no method", LOGIN],
+  ] as const)("SE27 %s (%s) ends the failed sign-in with %s", async (driverKind, path, line) => {
+    if (path === "refused") process.env.FAKE_ACP_AUTH_REJECT = "1";
+    const driver = createAcpDriver(support({ driverKind, displayName: driverKind === "grokAgent" ? "Grok" : "Auth Skip Fixture", ...(path === "refused" ? { pickAuthMethod: () => "fixture-login" } : {}) }));
+    const instance = await driver.create({ instanceId: "auth-line", displayName: "Auth Line", environment: {}, enabled: true, config: { cli: FAKE_CLI, fullAuto: false } });
+    const recorder = recordEvents(instance.adapter);
+    try {
+      await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-auth-line", text: "hi" });
+      expect(await recorder.until((event) => event.type === "turn.completed")).toMatchObject({ ok: false, stopReason: "auth_required" });
+      const errors = recorder.events.filter((event) => event.type === "runtime.error").map((event) => { const { message, setup, authRequired } = event as { message?: string; setup?: boolean; authRequired?: boolean }; return { message, setup, authRequired }; });
+      expect(errors).toEqual([{ message: line, setup: true, authRequired: driverKind === "grokAgent" ? true : undefined }]);
+    } finally {
+      delete process.env.FAKE_ACP_AUTH_REJECT;
+      recorder.stop();
+      await instance.dispose();
+    }
   });
 
   it("proceeds only for an engine that asks to skip while signed in (Cline's saved key)", async () => {

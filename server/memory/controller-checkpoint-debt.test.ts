@@ -14,7 +14,7 @@ import { ownerMemoryTicket } from './authority.ts';
 import { memoryOwnerStatus } from './settings.ts';
 
 let controller: MemoryWorkerController;
-type State={tick():void;nextEligibleWorkAt:number;started:boolean;pendingProjection():boolean;spawnWithReset():void;resumeWake():void;checkpointCursor:bigint};
+type State={tick():void;nextEligibleWorkAt:number;started:boolean;pendingProjection():boolean;spawnWithReset():void;resumeWake():void;checkpointCursor:bigint;checkpointDueAt:number};
 const state=()=>controller as unknown as State;
 const marker=(id:string)=>database().prepare('SELECT * FROM memory_scope_bindings WHERE id=?').get('checkpoint-debt:'+id);
 const receipts=()=>database().prepare('SELECT * FROM memory_checkpoint_publications').all();
@@ -85,7 +85,9 @@ it('checking preserves the exact pending marker and completion waits for a succe
  const completed=vi.spyOn(controller,'completedSource').mockImplementation(()=>{});
  tick();expect(marker(jobId)).toEqual(before);expect(completed).not.toHaveBeenCalled();
  db.exec('DELETE FROM memory_deny_pending_scope; DELETE FROM memory_revoke_jobs');
- tick();tick();expect(marker(jobId)).toBeUndefined();expect(completed).toHaveBeenCalledExactlyOnceWith(jobId);
+ // q1026-revokestorm: checking debt is walked when its back-off is due, not at every tick; this row is about the roll's revalidation, so
+ // the back-off's due time has come
+ state().checkpointDueAt=0;tick();state().checkpointDueAt=0;tick();expect(marker(jobId)).toBeUndefined();expect(completed).toHaveBeenCalledExactlyOnceWith(jobId);
 });
 
 it('a committed disposition drains debt without reporting a successful checkpoint to downstream hooks',()=>{

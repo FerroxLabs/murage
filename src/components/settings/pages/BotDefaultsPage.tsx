@@ -6,6 +6,7 @@
 import type { SettingsPageCard, SettingsPageProps } from "@/lib/settings-page-contract";
 import type { ReactNode } from "react";
 import { HouseRulesSettings } from "../../HouseRulesSettings";
+import { HiddenBotsSettings } from "../../HiddenBotsSettings";
 import { ProjectAutonomySetting } from "../../ProjectAutonomySetting";
 import { ROOM_ROUTING_COPY, RoomRoutingSettings } from "../../RoomRoutingSettings";
 import { RoomTurnTimeoutSettings } from "../../RoomTurnTimeoutSettings";
@@ -22,6 +23,7 @@ export function botDefaultsCards({ desktop }: Pick<SettingsPageProps, "desktop">
   return [
     card("house-rules", "house-rules-heading", () => <HouseRulesSettings />),
     card("starter-profiles", "starter-profiles-heading", () => <StarterProfiles />),
+    card("hidden-bots", "hidden-bots-heading", () => <HiddenBotsSettings />),
     card("tool-calls", "tool-calls-heading", () => <ToolCallsRow />),
     card("project-autonomy", "project-autonomy-heading", () => <ProjectAutonomySetting />),
     card("channel-turns", "room-turn-timeout", () => (

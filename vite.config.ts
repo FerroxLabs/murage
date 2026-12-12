@@ -1,3 +1,4 @@
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { configDefaults, defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
@@ -21,6 +22,8 @@ const STANDARD_USER_ONLY_TESTS = ["server/installation-windows-backup-roundtrip.
 const standardUserRun = process.env.MURAGE_TEST_STANDARD_USER_RT === "1";
 
 const buildCommit = resolveBuildCommit();
+// The pages main loads into attention windows from a file URL (electron/main.mjs attentionWindowUrl).
+const ATTENTION_PAGES = ["src/pill/index.html", "src/float/bubble.html", "src/float/dock.html", "src/tray-panel/index.html"];
 export default defineConfig({
   // The commit behind this build, for the About source link (null without git).
   define: { __MURAGE_COMMIT__: JSON.stringify(buildCommit) },
@@ -31,11 +34,15 @@ export default defineConfig({
   // door, written after the bundle (build only; inert under vitest and dev).
   plugins: [buildCommitPlugin(buildCommit), react(), tailwindcss(), murageRenderPlugins(), precompressPlugin(), ...(process.env.VITEST ? [walTransformPlugin()] : [])],
   experimental: {
-    // The attention entry also loads from a packaged file URL. Resolve its
-    // HTML assets and chunk dependencies relative to their emitted files;
-    // the app's HTML keeps its existing root-relative asset paths.
-    renderBuiltUrl(_filename, { hostType, hostId, type }) {
-      if (type === "asset" && (hostType === "js" || hostType === "css" || hostId === "src/tray-panel/index.html" || hostId === "src/float/bubble.html" || hostId === "src/float/dock.html")) return { relative: true };
+    // The attention pages (pill, bubble, dock, tray panel) load from a packaged
+    // file URL, where "/assets/..." is file:///assets/... and the window stays
+    // blank. Their HTML gets paths relative to the page itself: in HTML, Vite's
+    // { relative: true } still prefixes base "/", so return the path. Chunk and
+    // CSS dependencies resolve relative to their emitted files. The app's
+    // index.html is served over http on deep routes and keeps root paths.
+    renderBuiltUrl(filename, { hostType, hostId, type }) {
+      if (hostType === "html" && ATTENTION_PAGES.includes(hostId)) return path.posix.relative(path.posix.dirname(hostId), filename);
+      if (type === "asset" && (hostType === "js" || hostType === "css")) return { relative: true };
     },
   },
   build: {
@@ -62,30 +69,41 @@ export default defineConfig({
       "electron/**/*.test.mjs",
       "src/**/*.test.ts",
       "src/components/BotSettingsLazy.test.tsx",
-      "src/components/BotFreshStartAction.test.tsx",
+      "src/components/BotFreshStartAction.test.tsx", "src/components/HiddenBotsSettings.test.tsx",
+      "src/components/SuggestedNext.test.tsx",
+      "src/components/bot-pages/BotVoicePage.suggest.test.tsx",
+      "src/components/ChiefTransferRouting.test.tsx",
+      "src/components/ChiefTransferSheet.test.tsx",
       "src/components/PhoneAccessCard.test.tsx",
-      "src/components/Inbox.disk.test.tsx",
+      "src/components/Inbox.disk.test.tsx", "src/components/needs-badge-resolve.test.tsx",
       "src/components/PhoneForBotsRow.test.tsx",
-      "src/components/RoomShareCard.test.tsx",
+      "src/components/RoomShareCard.test.tsx", "src/components/RoomShareCardMount.test.tsx",
       "src/components/settings/rows/GeneralRows.g9.test.tsx",
       "src/lib/settings-g9-destinations.test.tsx",
       "src/components/settings/models-readout.dom.test.tsx",
+      "src/components/PhoneCallsSettings.dom.test.tsx",
+      "src/components/PhoneCallsResultCard.dom.test.tsx",
       "src/components/BotReviewSheet.test.tsx",
       "src/attention-ui/AttentionPanel.test.tsx",
       "src/float/*.test.tsx",
       "src/components/PinToEdgeMenuItem.test.tsx",
       "src/components/NotifyMeSettings.test.tsx",
+      "src/components/BotsRosterLive.test.tsx",
       "src/pill/Pill.test.tsx",
       "src/components/DataFolderSettings.test.tsx",
+      "src/components/data-folder-card-se13.test.tsx",
+      "src/components/project-write-failure-se14.test.tsx",
+      "src/components/move-grok-card-se15.test.tsx",
       "src/components/ReconnectAppsBanner.panel.test.tsx",
       "src/components/notice-lane.test.tsx",
       "src/components/command-notice-1021.test.tsx",
       "src/hooks/use-warm-intent-presence.test.tsx",
-      "src/components/LinuxLocalControl.test.tsx",
+      "src/components/LinuxLocalControl.test.tsx", "src/components/MacLocalControl.test.tsx",
       "shared/**/*.test.ts",
       "tools/**/*.test.ts",
       "companion/**/*.test.ts",
       "scripts/**/*.test.mjs",
+      "tests/settings-v10/**/*.test.ts",
     ],
     // electron/signed-fetch.test.mjs is test support (imported by the node:test files), not a test: vitest finds no suite in it.
     // On Windows the Cloud home tests that drive its Linux-only pieces are left out (the reason and the list are in

@@ -197,25 +197,6 @@ function brokerDiagnostic(frame: Record<string, Json>): boolean {
   return texts.some(text => typeof text === "string" && /Connected-apps provider rejected FluxRouter['’]s credentials/i.test(text));
 }
 
-/** Shopify's offline tokens expire, and its answer then carries only words (no status). Only for Shopify, only when the
- * failed result itself says the token was refused or has expired. */
-const SHOPIFY_TOKEN_REFUSED = /invalid api key or access token|unrecognized login|(access|offline|refresh)[ _-]?token[^.]{0,40}(expired|invalid|revoked)|(expired|invalid|revoked)[^.]{0,40}(access|offline|refresh)[ _-]?token/i;
-function failureTexts(row: Record<string, Json>): string[] {
-  const out: string[] = [];
-  for (const source of [row, obj(row.response), obj(row.error), obj(obj(row.response)?.error)]) {
-    for (const key of ["error", "message"]) if (typeof source?.[key] === "string") out.push(source[key] as string);
-  }
-  return out;
-}
-function parsesAsJson(text: string): boolean {
-  try { JSON.parse(text); return true; } catch { return false; }
-}
-function shopifyTokenStatus(slug: string, sources: Array<Record<string, Json> | null>, plain: string[] = []): number | null {
-  if (slug !== "shopify") return null;
-  const texts = [...sources.flatMap(source => source ? failureTexts(source) : []), ...plain];
-  return texts.some(text => SHOPIFY_TOKEN_REFUSED.test(text)) ? 401 : null;
-}
-
 export function readAppAnswer(tools: ReadonlyArray<string>, requestId: unknown, bytes: Uint8Array, rowIndex?: number): AppAnswerReading {
   const reading: AppAnswerReading = { failed: new Map(), ok: new Set(), errors: new Set(), authStatus: new Map(), brokerAuth: false };
   const apps = [...new Set(tools.map(toolkitOfTool).filter((slug): slug is string => slug !== null))];
@@ -238,7 +219,7 @@ export function readAppAnswer(tools: ReadonlyArray<string>, requestId: unknown, 
     if (rows.length) {
       for (const row of rows.filter(row => rowIndex === undefined || row.index === rowIndex)) {
         const slug = slugOfRow(row)!;
-        const status = structuredStatus(row) ?? (failedEnvelope(row) ? shopifyTokenStatus(slug, [row]) : null);
+        const status = structuredStatus(row);
         if (failedEnvelope(row) || (status !== null && status >= 400)) error(slug, status);
         else if (!reading.errors.has(slug)) reading.ok.add(slug);
       }
@@ -250,14 +231,9 @@ export function readAppAnswer(tools: ReadonlyArray<string>, requestId: unknown, 
     const objects = parsed.map(obj).filter((row): row is Record<string, Json> =>
       row !== null && slugOfRow(row) === null && Object.keys(row).length > 0);
     const sources = [obj(errorFrame?.data), errorFrame, ...objects.flatMap(row => [row, obj(row.error)])];
-    // Plain wording only from text that did not parse as JSON; parsed answers are read through their error fields.
-    const plain = result?.isError === true && Array.isArray(result.content)
-      ? result.content.map(part => obj(part)?.text).filter((text): text is string => typeof text === "string" && !parsesAsJson(text)) : [];
-    const failedWhole = errorFrame || result?.isError === true || objects.some(failedEnvelope);
     const status = sources.map(structuredStatus).find(status => status !== null) ?? null;
-    const named = apps.length === 1 && failedWhole ? shopifyTokenStatus(apps[0]!, [...objects, errorFrame], plain) : null;
     if (errorFrame || result?.isError === true || objects.some(failedEnvelope) || (status !== null && status >= 400)) {
-      for (const slug of apps) error(slug, apps.length === 1 ? status ?? named : null);
+      for (const slug of apps) error(slug, apps.length === 1 ? status : null);
     } else if (objects.length && parsed.every(value => resultRowsOf(value) === null)) {
       for (const slug of apps) if (!reading.errors.has(slug)) reading.ok.add(slug);
     }

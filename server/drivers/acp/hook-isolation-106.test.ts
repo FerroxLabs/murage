@@ -82,10 +82,17 @@ describe("reflection turns Claude plugin and skill discovery off in the temp FUI
     const routed = fresh();
     writeFileSync(join(routed, "config.toml"), '[cli]\nuse_leader = false\n[models]\ndefault = "murage_selected"');
     pinReflectionFuigoConfig(routed);
-    expect(readFileSync(join(routed, "config.toml"), "utf8")).toBe('[cli]\nuse_leader = false\n[models]\ndefault = "murage_selected"\n[plugins]\nauto_discover = false\n[skills]\nauto_discover = false\n');
+    expect(readFileSync(join(routed, "config.toml"), "utf8")).toBe('[cli]\nuse_leader = false\n[models]\ndefault = "murage_selected"\n[plugins]\nauto_discover = false\n[skills]\nauto_discover = false\n[session]\ntitle_policy = "host"\n');
     const native = fresh();
     pinReflectionFuigoConfig(native);
-    expect(readFileSync(join(native, "config.toml"), "utf8")).toBe("[plugins]\nauto_discover = false\n[skills]\nauto_discover = false\n");
+    expect(readFileSync(join(native, "config.toml"), "utf8")).toBe('[plugins]\nauto_discover = false\n[skills]\nauto_discover = false\n[session]\ntitle_policy = "host"\n'); // H102: no session-title call
+  });
+
+  it("H102: refuses a config that already has a [session] table instead of writing a duplicate", () => {
+    const dir = fresh();
+    writeFileSync(join(dir, "config.toml"), "[session]\nsave_on_end = true\n");
+    expect(() => pinReflectionFuigoConfig(dir)).toThrow("PIP_REFLECTION_SESSION_TABLE");
+    expect(readFileSync(join(dir, "config.toml"), "utf8")).toBe("[session]\nsave_on_end = true\n");
   });
 
   it("refuses a config that already has a [skills] table instead of writing a duplicate", () => {

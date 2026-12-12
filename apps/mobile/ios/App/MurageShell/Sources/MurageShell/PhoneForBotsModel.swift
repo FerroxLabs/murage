@@ -7,6 +7,9 @@ struct PhoneConsent: Codable, Equatable {
     var sharing = false
     var providers: Set<String> = []
     var rows: Set<String> = []
+    /// H129: the id the computer sends for a service it cannot name. One Allow must never cover the next unnamed service,
+    /// so it is asked every time, never stored, and admitted at commit only for the job whose sheet was just allowed (PhoneJobRunner).
+    static let unknownProvider = "unknown"
 }
 
 @MainActor protocol PhoneConsentStorage {
@@ -17,12 +20,13 @@ struct PhoneConsent: Codable, Equatable {
 extension PhoneConsentStorage {
     func needsProviderSheet(workspace: WorkspaceOrigin, providerId: String) throws -> Bool {
         let consent = try read(workspace: workspace)
-        return !consent.sharing || !consent.providers.contains(providerId)
+        return !consent.sharing || providerId == PhoneConsent.unknownProvider || !consent.providers.contains(providerId)
     }
 
     func recordProviderConsent(workspace: WorkspaceOrigin, providerId: String) throws {
         var consent = try read(workspace: workspace)
         guard consent.enabled, consent.sharing, !providerId.isEmpty else { throw PhoneJobsMintError.refused }
+        if providerId == PhoneConsent.unknownProvider { return }
         consent.providers.insert(providerId)
         try write(consent, workspace: workspace)
     }
@@ -30,7 +34,8 @@ extension PhoneConsentStorage {
     /// N4 must call at the commit point, then re-read OS permission too.
     func readForCommit(workspace: WorkspaceOrigin, providerId: String, capability: String) throws -> Bool {
         let consent = try read(workspace: workspace)
-        return consent.enabled && consent.sharing && consent.providers.contains(providerId) && consent.rows.contains(capability)
+        return consent.enabled && consent.sharing
+            && (providerId == PhoneConsent.unknownProvider || consent.providers.contains(providerId)) && consent.rows.contains(capability)
     }
 }
 

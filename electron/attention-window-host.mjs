@@ -22,7 +22,9 @@ const message = value => {
  * or return {ok:false}; their route responses never cross back to the window.
  * openTarget receives a main-only target.
  * floatWindows supplies readState/setExpanded/hideForAnHour for bubble/dock;
- * their idle Open target is {kind:"bot", botId}, scoped to the current home.
+ * their idle Open target is {kind:"bot", botId}, scoped to the current home. Each bot (and the
+ * pill's chief home, {kind:"chief"}) also carries one-use Dictate and Call capabilities: the
+ * same target with voice:"dictate"|"call"; openTarget opens that chat and starts the voice.
  * Ordering rule: authority (surfaceId, action and Open tokens) is retired when a read
  * starts or on any invalidation; continuity (card ids, bot keys) is written only when a
  * read commits, and a read that is superseded or discarded changes neither. A commit
@@ -123,13 +125,21 @@ export function createAttentionWindowHost({ actions, transportFor, readItems, op
         running: previews && !floating ? list(data?.running).filter(Boolean).map(row => ({ botName: textOf(row.botName), doing: textOf(row.doing) })) : [],
         receipts: previews && !floating ? list(data?.receipts).filter(Boolean).slice(info.kind === "pill" ? -100 : -3).map(row => ({ text: textOf(row.text) })) : [],
         chief: data?.chief && !floating ? { name: previews ? textOf(data.chief.name) : "" } : null,
+        // N04: waiting rows that are not cards (a sign-in row) still open the Needs you page, by a host-minted capability.
+        ...(!floating && info.kind !== "pill" && Number.isSafeInteger(data?.needsYou) && data.needsYou > 0
+          ? { needsYou: { count: Math.min(data.needsYou, 100), openToken: mintOpen(info, state, { kind: "needs-you" }) } } : {}),
         ...(floating ? { bots: floatState.bots.map(bot => ({
           key: nextBotKeys.get(bot.botId), name: previews ? textOf(bot.name) : "", state: bot.state,
           openToken: mintOpen(info, state, { kind: "bot", botId: bot.botId }),
+          dictateToken: mintOpen(info, state, { kind: "bot", botId: bot.botId, voice: "dictate" }),
+          callToken: mintOpen(info, state, { kind: "bot", botId: bot.botId, voice: "call" }),
           item: items[entries.findIndex(entry => entry.botId === bot.botId)] ?? null,
         })) } : {}),
+        // N12: the idle pill is the chief of staff's home (Needs you takes it over). Main resolves the chief when it is spent.
+        ...(info.kind === "pill" && data?.pill?.state === "home" ? { home: { dictateToken: mintOpen(info, state, { kind: "chief", voice: "dictate" }),
+          callToken: mintOpen(info, state, { kind: "chief", voice: "call" }) } } : {}),
         ...(info.kind === "pill" ? { pill: {
-          state: ["collapsed", "expanded", "stacked", "finished"].includes(data?.pill?.state) ? data.pill.state : "hidden",
+          state: ["collapsed", "expanded", "stacked", "finished", "home"].includes(data?.pill?.state) ? data.pill.state : "hidden",
           count: Number.isInteger(data?.pill?.count) ? Math.max(0, Math.min(100, data.pill.count)) : 0,
           toggleToken: mintOpen(info, state, data?.pill?.fromNeedsYou && !items.length
             ? { kind: "needs-you" } : { kind: "pill-expand", expanded: !["expanded", "stacked"].includes(data?.pill?.state) }),

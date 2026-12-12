@@ -8,10 +8,10 @@ import path from "node:path";
 import { createPrivateWindowsDirectory, readPrivateWindowsJson, writePrivateWindowsJson } from "../electron/browser-extension-windows.mjs";
 import type { ApprovalBus } from "./peer-approval.ts";
 import type { BotRecord } from "./store.ts";
-// A person decides in their own time (fifteen minutes on a card, then it stays open for 24 hours); the tool call's own deadline is separate.
+// A person decides in their own time (fifteen minutes inside the turn, then the card stays open until it is answered or the task is stopped); the tool call's own deadline is separate.
 const MAX_WAIT_MS = 15 * 60_000, MAX_SUMMARY = 12000;
 export const BROWSER_EXTENSION_APPROVAL_TOOL = "browser_extension_action";
-/** T22 (spec 2.8): a card the person has not answered stays answerable this long, even across a restart. */
+/** H26 (Sean 10-26 cards-wait): a card the person has not answered never ends on a clock. An answered approval nobody has used yet ends this long after the answer. */
 export const CARD_LIFETIME_MS = 24 * 3600_000;
 const MAX_RECORDS = 256, FILE_VERSION = 1, MAX_FILE_BYTES = 1024 * 1024;
 const HEX = /^[a-f0-9]{64}$/;
@@ -126,8 +126,8 @@ export class BrowserExtensionApprovals {
       }
       const record=this.records.get(item.ref);
       if(!record){if(answer.behavior==='allow')throw new Error('approval-queue-delivery-unavailable');return;}
-      if(!authority||authority.threadId!==record.threadId||authority.botId!==record.botId||authority.chatMessageId!==record.messageId||authority.requestId!==record.requestId||authority.action.bindingId!==record.bindingId||!sameBinding(authority.action.binding as ApprovalBinding,record.binding)||!this.receiptKindMatches(record,authority.action)||record.expiresAt<=this.now()||!(this.options.valid?.({bindingId:record.bindingId,botId:record.botId,threadId:record.threadId,generation:record.binding.generation})??true))throw new Error('approval-queue-conflict');
-      record.status=answer.behavior==='allow'?'allowed':'denied';
+      if(!authority||authority.threadId!==record.threadId||authority.botId!==record.botId||authority.chatMessageId!==record.messageId||authority.requestId!==record.requestId||authority.action.bindingId!==record.bindingId||!sameBinding(authority.action.binding as ApprovalBinding,record.binding)||!this.receiptKindMatches(record,authority.action)||this.over(record)||!(this.options.valid?.({bindingId:record.bindingId,botId:record.botId,threadId:record.threadId,generation:record.binding.generation})??true))throw new Error('approval-queue-conflict');
+      this.answered(record,answer.behavior==='allow'?'allowed':'denied');
       if(!this.save())throw new Error('approval-queue-delivery-unavailable');
       this.scheduleContinuations(record);
     };
@@ -138,6 +138,10 @@ export class BrowserExtensionApprovals {
     }
   }
   private now() { return this.options.now?.() ?? Date.now(); }
+  /** Only an answered approval runs out. A waiting card ends on an answer, a Stop or the task ending, never on a clock (H26). */
+  private over(record: DurableRecord) { return record.status !== 'waiting' && this.now() >= record.expiresAt; }
+  /** An answer starts the approval's 24 hours. createdAt moves with it, so a 1.0.20 build (expiresAt - createdAt <= 24 h) still reads the file. */
+  private answered(record: DurableRecord, status: 'allowed' | 'denied') { record.status = status; record.createdAt = this.now(); record.expiresAt = record.createdAt + CARD_LIFETIME_MS; }
   /** Plain request: true only when the person allowed it inside the wait. */
   request(input: BrowserExtensionApprovalRequest): Promise<boolean> { return this.ask(input).then(state => state === "allow"); }
   pendingApprovals() { return serviceQueue('browser').pendingApprovals(); }
@@ -147,7 +151,7 @@ export class BrowserExtensionApprovals {
     if(input.signal?.aborted)return 'cancelled';
     if(![input.threadId,input.bindingId,input.bot.id].every(value=>typeof value==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(value))||!Number.isSafeInteger(input.generation)||input.generation<1||!HEX.test(input.digest)||input.binding&&!readBinding(input.binding)||!Number.isSafeInteger(waitMs)||waitMs<1||waitMs>MAX_WAIT_MS||!input.summary.trim()||input.summary.length>MAX_SUMMARY)return 'cancelled';
     const durable=input.binding&&this.options.file?readBinding(input.binding):undefined;
-    if(durable){const same=[...this.records.values()].find(record=>record.status==='waiting'&&record.bindingId===input.bindingId&&record.kind===(input.kind??'action')&&sameBinding(record.binding,durable)&&record.expiresAt>this.now());if(same)return 'waiting';}
+    if(durable){const same=[...this.records.values()].find(record=>record.status==='waiting'&&record.bindingId===input.bindingId&&record.kind===(input.kind??'action')&&sameBinding(record.binding,durable));if(same)return 'waiting';}
     if(this.pending.size>=MAX_RECORDS||durable&&this.records.size>=MAX_RECORDS)return 'cancelled';
     let summary=input.summary;
     if(durable&&(input.kind??'action')==='action'){
@@ -176,7 +180,7 @@ export class BrowserExtensionApprovals {
       view:{title:input.title??`${input.bot.name} needs your approval`,subtitle:summary,turnId:this.options.turnOf?.(input.threadId)},base:producerBase(input.baseAsk!==false),
     },{signal,handoff:()=>parked,settled:response=>{
       const record=this.records.get(requestId);if(!record)return;
-      record.status=response.behavior==='allow'?'allowed':'denied';
+      this.answered(record,response.behavior==='allow'?'allowed':'denied');
     },presented:(_item,messageId)=>{
       item=_item;
       shown=true;
@@ -224,7 +228,7 @@ export class BrowserExtensionApprovals {
     let valid=false;
     try { valid=!this.unreadable&&!!card&&!card.answered&&!card.dismissed&&(this.options.valid?.({bindingId:String(item.call.approval.action.bindingId),botId:record.botId,threadId,generation:Number(item.call.approval.action.generation)})??true); } catch { /* A failed binding check cannot authorize. */ }
     const durable=this.records.get(requestId);
-    if(!valid||durable&&durable.expiresAt<=this.now()){
+    if(!valid||durable&&this.over(durable)){
       if(durable)this.forget(durable,false);
       this.cancelRequest(requestId);return false;
     }
@@ -285,6 +289,12 @@ export class BrowserExtensionApprovals {
     return false;
   }
   /** Stop, Never, Revoke and End task: every waiting card and unused approval of the binding ends. */
+  /** H26: when the oldest saved card of this binding that still waits for the owner appeared, or undefined. */
+  waitingSince(bindingId: string): number | undefined {
+    let since: number | undefined;
+    for (const record of this.records.values()) if (record.bindingId === bindingId && record.status === 'waiting' && (since === undefined || record.createdAt < since)) since = record.createdAt;
+    return since;
+  }
   /** True while a card of this binding is on screen and unanswered. */
   hasWaiting(bindingId: string): boolean {
     for (const pending of this.pending.values()) if (pending.bindingId === bindingId) return true;
@@ -295,14 +305,24 @@ export class BrowserExtensionApprovals {
     for (const pending of [...this.pending.values()]) if (pending.bindingId === bindingId) pending.finish(false, false);
     for (const record of [...this.records.values()]) if (record.bindingId === bindingId) this.forget(record, true);
   }
-  cancelThread(threadId: string): void {
+  /** H87: a turn ended. Only the calls still waiting inside it end; a saved card and an answered approval outlive the turn (H26). */
+  endTurn(threadId: string): void {
     for (const pending of [...this.pending.values()]) if (pending.threadId === threadId) pending.finish(false, false);
+  }
+  /** H87: startup. A saved approval its binding can no longer honour (a restart ends the restored task, SEC-07) ends now and its card
+   *  closes, so no card stays tappable that cannot be honoured. */
+  endInvalid(): void {
+    const valid = this.options.valid; if (!valid) return;
+    for (const record of [...this.records.values()]) if (!this.pending.has(record.requestId) && !valid({ bindingId: record.bindingId, botId: record.botId, threadId: record.threadId, generation: record.binding.generation })) this.forget(record, true);
+  }
+  cancelThread(threadId: string): void {
+    this.endTurn(threadId);
     for (const record of [...this.records.values()]) if (record.threadId === threadId) this.forget(record, true);
   }
-  /** Close every card past its 24 hours. Called on a timer. */
+  /** End every answered approval past its 24 hours. A card still waiting stays. Called on a timer. */
   sweep(): number {
     let count = 0;
-    for (const record of [...this.records.values()]) if (this.now() >= record.expiresAt) { this.forget(record, true); count++; }
+    for (const record of [...this.records.values()]) if (this.over(record)) { this.forget(record, true); count++; }
     return count;
   }
   /** Start continuations that could not start when the answer came (the bot was busy). Each runs at most once. */
@@ -342,12 +362,13 @@ export class BrowserExtensionApprovals {
     })();
     this.firing.add(done); void done.finally(() => this.firing.delete(done));
   }
-  /** Startup only. A card with a live saved record stays answerable; every other browser card is closed. */
+  /** Startup only. A card with a live saved record is kept here; every other browser card is closed. The integration then closes the kept ones too
+   *  (endInvalid: a restart ends every restored task, SEC-07; MAIN-RULING :21564). H26 still holds: no card ends on a clock. */
   dismissStale(): number {
     const threads = new Set<string>();
     for (const owner of [...this.bus.store.bots, ...this.bus.store.groups]) { threads.add(owner.threadId); for (const task of owner.tasks ?? []) threads.add(task.threadId); }
     let count = 0;
-    for (const record of [...this.records.values()]) if (this.now() >= record.expiresAt) { this.forget(record, true); count++; }
+    for (const record of [...this.records.values()]) if (this.over(record)) { this.forget(record, true); count++; }
     // the cards still open, through the card index: every one this closes is an unanswered request card
     for (const threadId of threads) for (const message of this.bus.store.openDecisionCardRows(threadId)) {
       const card = message.card;

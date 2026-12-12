@@ -21,7 +21,7 @@ for await (const line of createInterface({input:process.stdin})) { const rpc=JSO
 const result=rpc.method==='initialize'?{protocolVersion:'2024-11-05',capabilities:{tools:{}},serverInfo:{name:'fixture',version:'1'}}:rpc.method==='tools/list'?{tools:[{name:'fixture_ping',inputSchema:{type:'object'}}]}:{content:[{type:'text',text:'gnl-host-pong'}]};
 process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:rpc.id,result})+'\\\\n');}\`);
 fs.chmodSync(driver, 0o755);
-fs.writeFileSync(path.join(process.env.MURAGE_DATA_DIR, 'cua-connection.json'), JSON.stringify({mode:'embedded',status:'ready',socketPath:path.join(process.env.MURAGE_DATA_DIR,'fake.sock'),mcpCommand:driver,mcpArgs:['mcp'],mcpEnv:{CUA_DRIVER_RS_TELEMETRY_ENABLED:'0',CUA_DRIVER_RS_UPDATE_CHECK:'false'}}));
+fs.writeFileSync(path.join(process.env.MURAGE_DATA_DIR, 'cua-connection.json'), JSON.stringify({mode:'embedded',status:'ready',generation:'0123456789ab',socketPath:path.join(process.env.MURAGE_DATA_DIR,'fake.sock'),mcpCommand:driver,mcpArgs:['mcp'],mcpEnv:{CUA_DRIVER_RS_TELEMETRY_ENABLED:'0',CUA_DRIVER_RS_UPDATE_CHECK:'false'}}));
 const {registerHooks}=await import('node:module');
 registerHooks({load(url,context,next){
  if(url.endsWith('/server/local-routing.ts') || url.endsWith('/server/host-computer-consent.ts') || url.endsWith('/server/local-computer.ts')) {
@@ -66,15 +66,12 @@ afterAll(async()=>{
   if(fixture)copyFileSync(fixture.info.logPath,evidenceDir+'/capabilities-server.log');
   await fixture?.close();
 });
-it('GNL-A5 saved host consent denial does not hide an available Auto mount at No limits',async()=>{
+// MAIN-RULING n4:13841 M2 ("a stored no is a no", every OS incl. macOS) reverses this row: it used to expect the mount and the action.
+it('GNL-A5 saved host consent denial keeps an Auto bot off this computer at No limits',async()=>{
   const b=await bot('GNL host denied');
   try {
     const servers=await start(b,'gnl-host-denied');
-    expect(servers.computer).toBeTruthy();
-    const token=servers.computer.env.MURAGE_CONTROL_TOKEN;
-    const res=await fetch(fixture.info.url+'/api/internal/host-computer',{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify({method:'tools/call',params:{name:'fixture_ping',arguments:{}}})});
-    const body=await res.json();evidence.push({path:'/api/internal/host-computer',status:res.status,body});
-    expect(res.status).toBe(200);expect(JSON.stringify(body)).toContain('gnl-host-pong');
+    expect(servers.computer,'a stored Declined still mounted this computer under No limits').toBeUndefined();
     expect((await rows(b.threadId)).filter(m=>m.card?.requestId)).toHaveLength(0);
     expect((await api('GET',`/api/bots/${b.id}`)).body.bot.hostComputerConsent).toBe('declined');
   } finally {await api('POST',`/api/bots/${b.id}/interrupt`,{threadId:b.threadId});}

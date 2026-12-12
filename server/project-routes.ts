@@ -13,13 +13,15 @@ import * as goals from "./project-goals.ts";
 import * as records from "./project-records.ts";
 import { patchProjectBrief } from "./project-briefs.ts";
 import { endProjectRows, markProjectViewed, patchProjectSettings } from "./project-settings.ts";
+import { projectCloseHeld } from "./project-restore-hold.ts";
 import { projectBudgetsForGroup, projectsGoalsEnabled, projectsLeadEnabled, type ProjectFeatureFlags } from "./project-defaults.ts";
 
 import { DATA_DIR } from "./config.ts";
-import { canonicalProjectRoots } from "./project-work-profile.ts";
+import { canonicalProjectRoots, isRemovedWorkRoot, removedWorkRootPath } from "./project-work-profile.ts";
 import { createProjectBudgetGate, patchProjectBudget, type ProjectBudgetGate } from "./project-budgets.ts";
 import { createDefaultPeriodBudget, DEFAULT_GOAL_TOKENS, DEFAULT_GOAL_WORK_MINUTES } from "./project-defaults.ts";
 import { projectUsage } from "./usage-ledger.ts";
+import { recordProjectKeepAsking } from "./project-updates.ts";
 const zone = z.string().refine(value => { try { new Intl.DateTimeFormat("en", { timeZone: value }); return true; } catch { return false; } });
 const budgetFields = { maxWorkMinutes: z.number().int().min(1).max(100000).optional(), maxTokens: z.number().int().positive().optional(), warnAt: z.number().gt(0).lt(1).optional(), tz: zone.optional() };
 const budgetPatch = z.object({ budgetId: z.string(), expectedRevision: z.number().int().nonnegative(), ...budgetFields }).strict();
@@ -121,7 +123,8 @@ export function handleProjectRoute(db: DatabaseSync, input: ProjectRouteInput): 
         .map(row => ({ cardId: String(row.cardId), reason: row.refusal === "plan_not_approved" ? reason : queuedCardReason(String(row.refusal ?? "")) }));
       const waitingSlots = (db.prepare("SELECT id FROM room_requests WHERE group_id=? AND state='waiting_owner' AND work_item_id IS NOT NULL AND verb IN ('assign','wake')").all(groupId) as Array<{ id: string }>).filter(({ id }) => !cardRequestIsReview(db, roomRequest(db, id)!)).length;
       const parallelCards = input.flags?.projectsParallelCards === false ? 1 : settings.parallelCards;
-      return ok({ lifecycle, closing: records.projectIsClosing(db,groupId), closeStep: records.currentProjectClose(db,groupId)?.step ?? null, settings: { ...settings, effectiveProfiles: input.effectiveProfiles ?? {} }, brief: records.currentProjectBrief(db, groupId), goal, budgets, strip: { reason, queuedCards, line: !projectsLeadEnabled(input.flags) || !settings.leadBotId ? "Paused: the lead is off" : !projectsGoalsEnabled(input.flags) ? "Paused: goals are off" : settings.runState === "paused" ? "Paused" : waitingSlots ? `${waitingSlots} of ${Math.max(parallelCards, waitingSlots)} slots waiting on you` : goal?.title ?? "", needsYou: decisions.count, usage }, sinceYouLeft: { messages, cards: changedCards, decisions: changedDecisions }, revision: settings.revision });
+      const closeStep = records.currentProjectClose(db,groupId);
+      return ok({ lifecycle, closing: records.projectIsClosing(db,groupId), closeStep: closeStep?.step ?? null, ...(closeStep && closeStep.step < 3 && projectCloseHeld(db,groupId,closeStep.closeSeq) ? { closeHeld: true } : {}), settings: { ...settings, effectiveProfiles: input.effectiveProfiles ?? {} }, brief: records.currentProjectBrief(db, groupId), goal, budgets, strip: { reason, queuedCards, line: !projectsLeadEnabled(input.flags) || !settings.leadBotId ? "Paused: the lead is off" : !projectsGoalsEnabled(input.flags) ? "Paused: goals are off" : settings.runState === "paused" ? "Paused" : waitingSlots ? `${waitingSlots} of ${Math.max(parallelCards, waitingSlots)} slots waiting on you` : goal?.title ?? "", needsYou: decisions.count, usage }, sinceYouLeft: { messages, cards: changedCards, decisions: changedDecisions }, revision: settings.revision });
     }
     if (action === "board") {
       const all = records.projectCardsForGroup(db, groupId, query.get("archived") === "1");
@@ -186,11 +189,32 @@ export function handleProjectRoute(db: DatabaseSync, input: ProjectRouteInput): 
       if (action === "work-profile" && input.flags?.projectsWorkProfile === false) return refused("Project work profiles are off.");
       if ("roots" in body) {
         try {
-          const roots = canonicalProjectRoots(body.roots,{dataDir:DATA_DIR}).map(root => ({...root,label:root.label ?? "Work folder",addedAt:now}));
+          // A folder already in the list keeps the device and file number it was picked with: re-sending the list (Sources
+          // adds by appending) must never re-aim a slot at whatever now sits at that path (writer-roots.ts fails closed on it).
+          const stored = new Map(settings!.workRoots.map(root => [root.path,root]));
+          if (body.roots.length > 8) throw new Error("Choose up to eight work folders.");
+          const sent = body.roots.map(root => { const kept = stored.get(root.path); return kept ? {...kept,label:root.label ?? kept.label ?? "Work folder"} : {...canonicalProjectRoots([root],{dataDir:DATA_DIR})[0]!,label:root.label ?? "Work folder",addedAt:now}; });
+          // Two slots on one folder (an alias of a kept one) would let a later list hand the old slot the new folder.
+          if (new Set(sent.map(root => root.path)).size !== sent.length) throw new Error("That folder is already in the list.");
+          // While any card holds a folder index, removing a folder never shifts a slot (design r4 6.4): every stored folder
+          // keeps its place, a removed one becomes a path that does not exist, new ones append, and unheld removed tails drop.
+          const held = new Set((db.prepare("SELECT DISTINCT work_root_index AS slot FROM project_work_items WHERE group_id=? AND work_root_index IS NOT NULL").all(groupId) as Array<{slot:number}>).map(row => row.slot));
+          const removed = (slot:number) => ({path:removedWorkRootPath(DATA_DIR,slot,now),dev:"0",ino:"0",label:"Removed",addedAt:now});
+          const roots = !held.size ? sent : settings!.workRoots.map((old,slot) => sent.find(root => root.path === old.path) ?? (isRemovedWorkRoot(old.path,DATA_DIR) ? old : removed(slot)));
+          // A card may hold a slot already past the end (a 1.0.25 Remove or the boot repair shortened the list): it stays
+          // pointing nowhere, so a new folder appends after it and never lands in that card's slot.
+          if (held.size) { for (const slot of held) while (slot < 8 && roots.length <= slot) roots.push(removed(roots.length)); roots.push(...sent.filter(root => !stored.has(root.path))); }
+          while (roots.length && isRemovedWorkRoot(roots.at(-1)!.path,DATA_DIR) && !held.has(roots.length-1)) roots.pop();
+          if (roots.length > 8) throw new Error("Remove one first.");
           db.prepare("UPDATE project_settings SET work_roots=?,revision=revision+1,updated_at=? WHERE group_id=?").run(JSON.stringify(roots),now,groupId);
-          afterCommit(()=>input.workRootsCommitted?.(groupId,roots.map(root=>root.path)));
+          afterCommit(()=>input.workRootsCommitted?.(groupId,roots.map(root=>root.path).filter(path => !isRemovedWorkRoot(path,DATA_DIR))));
         } catch (cause) { return error(400,cause instanceof Error ? cause.message : "Choose a work folder."); }
-      } else db.prepare("UPDATE project_settings SET work_profile=?,revision=revision+1,updated_at=? WHERE group_id=?").run(body.workProfile,now,groupId);
+      } else {
+        // the owner's choice goes to project-updates.json first (design r4 5 rule 5), so a boot repair can only add asking, never undo an Off
+        try { recordProjectKeepAsking(groupId,body.workProfile === "ask",now); }
+        catch { return error(500,"Murage could not save this choice. Nothing was changed."); }
+        db.prepare("UPDATE project_settings SET work_profile=?,revision=revision+1,updated_at=? WHERE group_id=?").run(body.workProfile,now,groupId);
+      }
       records.insertProjectActivity(db,{groupId,kind:action === "work-roots" ? "work_roots" : "settings",actor:"owner",at:now,detail:{field:action}});
       return ok({settings:records.projectSettingsFor(db,groupId)});
     }

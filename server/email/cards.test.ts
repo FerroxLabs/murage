@@ -75,7 +75,7 @@ beforeEach(() => {
     }
   });
   const producer = serviceQueueFixture(transcript,{cancelAtEnd:true});
-  send = new EmailSendService({ authorityFor:producer.authorityFor, store, client, installId: "inst", botName:botId=>host.botName(botId), now: () => clock, newId: () => `send-${++n}`, onChange: row => ref.cards?.sync(row), onOutcome: event => ref.cards?.outcome(event) });
+  send = new EmailSendService({ botLevel: () => "auto" /* H34: a bot at Automatic */, authorityFor:producer.authorityFor, store, client, installId: "inst", botName:botId=>host.botName(botId), now: () => clock, newId: () => `send-${++n}`, onChange: row => ref.cards?.sync(row), onOutcome: event => ref.cards?.outcome(event) });
   producer.queue(send.approvalQueue());
   cards = ref.cards = new EmailCards({ store, send, host, now: () => clock });
   store.insertBinding({ botId: "b1", inboxId: INBOX, address: "juniper@murage.email", username: "juniper", displayName: "Juniper", emailKeyRef: "key_b1", fluxAccountId: null, state: "active", step: null, opId: null, opStartedAt: null, policy: "auto", failure: null, updatedAt: clock });
@@ -282,15 +282,17 @@ describe("the card (4.1, 9.3)", () => {
     expect(outcomes.map(item => item.outcome)).toEqual(["sent"]);
   });
 
-  it("dismissed card or deleted thread = Don't send", async () => {
+  // H82 E3 (MAIN-RULING :20624): a deleted thread is not a click. A dismissed card stays the owner's Don't send; a send whose thread is gone
+  // ends withdrawn(source_changed), never declined.
+  it("dismissed card = Don't send; deleted thread = withdrawn(source_changed), never declined", async () => {
     await submit();
     await submit({ to: ["other@x.test"], text: "two" });
-    const [first] = [...shown.entries()];
-    shown.set(first[0], { ...first[1], dismissed: true });
-    threads.delete("t1");
+    for (const [id, entry] of [...shown.entries()]) if ((entry.card as { emailSend?: { sendId?: string } }).emailSend?.sendId === "send-1") shown.set(id, { ...entry, dismissed: true });
     await cards.sweep();
     expect(row("send-1").state).toBe("declined");
-    expect(row("send-2").state).toBe("declined");
+    threads.delete("t1");
+    await cards.sweep();
+    expect(row("send-2")).toMatchObject({ state: "withdrawn", code: "source_changed" });
   });
 
   it("F8: the sibling wait line links the other card", async () => {

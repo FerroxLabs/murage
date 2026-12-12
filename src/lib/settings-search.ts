@@ -17,7 +17,8 @@
 import { cloudCardBlocked, cloudCardHidden } from "./cloud-settings";
 const OWN_TRANSCRIPTION_KEY_ANCHOR = "voice-key-heading";
 import { isCloudOrigin } from "./cloud-workspace";
-import { SECTION_ALIASES, SECTION_PAGES } from "./settings-pages";
+import { BROWSE_BOTS_ROUTE, OLD_GROUP_NAMES, SECTION_ALIASES, SECTION_PAGES, resolveSettingsSection, settingsPageGroup, type SettingsPage } from "./settings-pages";
+import type { LocaleKey } from "@/locales";
 import { cardsForSurface, type SettingsCard } from "./settings-cards";
 import { SETTINGS_CARDS, cardLabel, cardNameWords } from "./settings-card-registry";
 import { SETTINGS_EXPLAINERS, SETTINGS_INDEX, type ExplainerIndexEntry, type SettingsIndexEntry } from "./settings-index";
@@ -39,19 +40,28 @@ const PAGE_IDS = new Set<string>(SECTION_PAGES.map((entry) => entry.id));
 function wordsFor(id: AppSettingsSection): readonly string[] {
   // The legacy Messaging route names a whole tab, not just its first card.
   if (id === "channels") return SETTINGS_CARDS.filter((card) => card.id.startsWith("channels.")).flatMap((card) => card.words);
-  const alias = (SECTION_ALIASES as Readonly<Record<string, { section: string; anchor: string }>>)[id];
+  const alias = (SECTION_ALIASES as Readonly<Record<string, { section: string; anchor: string | null }>>)[id];
+  const aliasAnchors = new Set(Object.values(SECTION_ALIASES).map((entry) => entry.anchor));
+  // An alias onto a whole page (botDefaults -> rules) names every card of that page except the ones other aliases name.
+  if (alias?.anchor === null) return SETTINGS_CARDS.filter((card) => card.section === alias.section && !aliasAnchors.has(card.anchor)).flatMap((card) => card.words);
   if (alias) return SETTINGS_CARDS.filter((card) => card.anchor === alias.anchor).flatMap((card) => card.words);
   if (!PAGE_IDS.has(id)) return [];
-  const aliasAnchors = new Set(Object.values(SECTION_ALIASES).map((entry) => entry.anchor));
   return SETTINGS_CARDS.filter((card) => card.section === id && !aliasAnchors.has(card.anchor)).flatMap((card) => card.words);
 }
 
 export const SETTINGS_KEYWORDS = Object.fromEntries(SETTINGS_SECTIONS.map((entry) => [entry.id, wordsFor(entry.id)])) as Readonly<Record<AppSettingsSection, readonly string[]>>;
 
+/** A page's heading and the heading it sat under before the approved names (decision 5: the old names stay as search
+ *  aliases), in this language. */
+function groupWords(page: SettingsPage): string[] {
+  return [settingsGroupLabel(settingsPageGroup(page)), ...OLD_GROUP_NAMES[page].map((key) => t(key as LocaleKey))];
+}
+
 /** True when `query` (already trimmed and lower-cased) finds this section. */
 export function settingsSectionMatches(section: Pick<SettingsSectionEntry, "id" | "group">, query: string): boolean {
   if (!query) return true;
-  return [settingsSectionLabel(section.id), settingsGroupLabel(section.group), ...SETTINGS_KEYWORDS[section.id]]
+  const groups = section.id === BROWSE_BOTS_ROUTE ? [settingsGroupLabel("bots"), t("settings.group.bots")] : groupWords(resolveSettingsSection(section.id).section);
+  return [settingsSectionLabel(section.id), ...groups, ...SETTINGS_KEYWORDS[section.id]]
     .some((part) => part.toLowerCase().includes(query));
 }
 
@@ -338,7 +348,7 @@ function searchTokens(queried: readonly string[], context: SettingsFindContext, 
       // The own transcription key renders only while an old key is in use (Sean 11-06), so search never offers it.
       if (entry.anchor === OWN_TRANSCRIPTION_KEY_ANCHOR) continue;
       const page = settingsPageLabel(entry.section);
-      const score = findScore(tokens, tokenFields({ label, nameWords: cardNameWords(entry.id), words, synonyms, section: page, page: "", group: gate }));
+      const score = findScore(tokens, tokenFields({ label, nameWords: cardNameWords(entry.id), words, synonyms, section: page, page: "", group: [...groupWords(entry.section), ...gate] }));
       if (score) {
         const hit: SettingsIndexHit = { entry, label, path: [page, ...(entry.advanced ? [t("settings.l1.advancedPath")] : []), label], tier: score.tier };
         ranked.push({ hit, band: scopeBand(hit, context), exact: score.exact, coverage: score.coverage, at: at++ });
@@ -348,7 +358,7 @@ function searchTokens(queried: readonly string[], context: SettingsFindContext, 
     const section = sectionEntry(entry.section);
     for (const bot of bots) {
       // The bot's name is a page match only for a query that is nothing but a name (R1); a mixed query never scores it.
-      const score = findScore(tokens, tokenFields({ label, nameWords: cardNameWords(entry.id), words, synonyms, section: section.label, page: scope.nameOnly ? bot.name : "", group: [BOTS_GROUP(), ...gate] }));
+      const score = findScore(tokens, tokenFields({ label, nameWords: cardNameWords(entry.id), words, synonyms, section: section.label, page: scope.nameOnly ? bot.name : "", group: [BOTS_GROUP(), t("settings.group.bots"), ...gate] }));
       if (!score) continue;
       const named = botSettingsSectionLabel(section, bot.name);
       const path = label === named ? [bot.name, label] : [bot.name, named, label];

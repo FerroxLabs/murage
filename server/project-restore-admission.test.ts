@@ -10,6 +10,7 @@ import { expect, it } from "vitest";
 import { freePortBlock } from "./testing/ports.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
 import { openSse, type SseRecorder } from "./testing/sse.ts";
+import { RESTORE_NOT_CLOSED, W1, W1_LINE } from "./testing/sr11-words.ts";
 
 // Every wait in these tests ends on the state it names, or on a definitive
 // failure (the server exited, the restore answered without reaching Git, the
@@ -51,7 +52,7 @@ function processAlive(pid: number): boolean {
   catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
 }
 
-async function startFixture(signal: AbortSignal, options: { env?: Record<string, string>; gateRestore?: boolean; gateClose?: boolean; legacyRequestedStop?: boolean } = {}): Promise<Fixture> {
+async function startFixture(signal: AbortSignal, options: { env?: Record<string, string>; gateRestore?: boolean; gateClose?: boolean; legacyRequestedStop?: boolean; fault?: "reply" | "watchdog" } = {}): Promise<Fixture> {
   const realGit = execFileSync(process.platform === "win32" ? "where.exe" : "which", [process.platform === "win32" ? "git.exe" : "git"], { windowsHide: true, encoding: "utf8" }).trim().split(/\r?\n/)[0]!;
   const root = mkdtempSync(join(tmpdir(), "murage-restore-admission-"));
   const data = join(root, "data"), bin = join(root, "bin"), project = join(root, "project");
@@ -79,7 +80,25 @@ syncBuiltinESMExports();`);
   const desktop = { "x-murage-surface": "desktop", "x-murage-surface-secret": secret };
   const execution = stoppedTurnFixture(root, { legacyRequestedStop: options.legacyRequestedStop });
   const closeGate = options.gateClose ? engineCloseGate(root) : undefined;
-  const child = spawn(process.execPath, [...execution.args, ...(closeGate?.args ?? []), "--import", pathToFileURL(preload).href, fileURLToPath(new URL("./index.ts", import.meta.url))], { windowsHide: true, cwd: fileURLToPath(new URL("..", import.meta.url)), env: { ...fixturePlatformEnv(),
+  // fault "reply": the Stop steps' first durable write (the reply state) fails, as a full or read-only disk would; the engine still stops.
+  // fault "watchdog": the stalled-turn watchdog's stop runs and the engine closes, then the stop's bookkeeping throws an unexpected error.
+  const faults = {
+    reply: ["  try { replyState.invalidate(threadId); }", '  try { throw new Error("fixture: the reply state write failed"); }'],
+    watchdog: ["      void interruptDirectThread(turn.botId,turn.threadId).then(()=>{", '      void interruptDirectThread(turn.botId,turn.threadId).then(()=>{throw new Error("fixture: the stop bookkeeping failed");}).then(()=>{'],
+  } as const;
+  const replyFault = join(bin, "stop-fault.mjs");
+  if (options.fault) writeFileSync(replyFault, `import {isMainThread} from 'node:worker_threads';
+import {registerHooks} from 'node:module';
+const [anchor,replacement]=${JSON.stringify(faults[options.fault])};
+if(isMainThread) registerHooks({load(url,context,next){
+  const loaded=next(url,context);
+  if(!url.endsWith('/server/index.ts'))return loaded;
+  const source=String(loaded.source);
+  if(source.split(anchor).length!==2)throw Error('Stop fault anchor must match exactly once');
+  return {...loaded,source:source.replace(anchor,replacement)};
+}});
+`);
+  const child = spawn(process.execPath, [...execution.args, ...(closeGate?.args ?? []), ...(options.fault ? ["--import", pathToFileURL(replyFault).href] : []), "--import", pathToFileURL(preload).href, fileURLToPath(new URL("./index.ts", import.meta.url))], { windowsHide: true, cwd: fileURLToPath(new URL("..", import.meta.url)), env: { ...fixturePlatformEnv(),
     HOME: root, USERPROFILE: root, PATH: process.env.PATH, MURAGE_DATA_DIR: data,
     MURAGE_PORT: String(port), MURAGE_WEBHOOK_PORT: String(port + 1), MURAGE_ALLOW_DEV_DESKTOP_SECRET: "1", MURAGE_DEV_DESKTOP_SECRET: secret, FAKE_CLAUDE_MODE: "hang", FAKE_CLAUDE_DUMP: dump,
     ...options.env,
@@ -317,7 +336,9 @@ it("shipped Stop with the engine close held: Restore is refused and nothing is r
     await until("the engine close notification to be held", () => existsSync(closeGate!.ready));
     expect(fixture.terminalFrame(threadId)).toBeUndefined();
     // Held past the engine budget the shipped Stop answers provider_stop_unconfirmed and the turn keeps the folder.
-    expect(await stop).toMatchObject({ status: 409, body: { code: "provider_stop_unconfirmed" } });
+    expect(await stop).toMatchObject({ status: 409, body: { code: "provider_stop_unconfirmed", error: W1 } });
+    // SR11: this fixture still reads the bot busy here, so the route's earlier bot.busy refusal answers, not the close-unconfirmed one
+    // (index.ts restore route); its words are an OPEN site in the lane's SITES.md, so only the status is pinned.
     expect(await api("POST", `/api/bots/${bot.id}/checkpoints/restore`, { cwd: project, hash: checkpoint })).toMatchObject({ status: 409 });
     expect(existsSync(ready)).toBe(false);
     expect(readFileSync(marker, "utf8")).toBe("newer project contents");
@@ -325,6 +346,118 @@ it("shipped Stop with the engine close held: Restore is refused and nothing is r
     writeFileSync(closeGate!.release, "allow close");
   } finally { await stopFixture(fixture, [stop]); }
 }, 30000);
+
+// SR11 S-q (index.ts restore route, project-turn-leases.ts closeUnconfirmed): a restore asked by another, idle bot on the same
+// project folder while every holder's engine never confirmed its close names a restart, never Stop.
+it("SR11 S-q: Restore while every holder's engine close is unconfirmed is refused with the restart sentence, not Stop", async ({ signal }) => {
+  let fixture: Fixture | undefined;
+  let stop: Promise<Answer> | undefined;
+  try {
+    fixture = await startFixture(signal, { gateClose: true, env: { MURAGE_PROVIDER_CLOSE_MS: "1000" } });
+    const { api, until, project, marker, ready, closeGate } = fixture;
+    const bot = await fixture.create();
+    const other = await fixture.create();
+    await fixture.holdTurn(bot.id, "create fixture checkpoint");
+    const checkpoint = await fixture.checkpointOf(bot.id);
+    writeFileSync(marker, "newer project contents");
+    stop = api("POST", `/api/bots/${bot.id}/interrupt`);
+    await until("the engine close notification to be held", () => existsSync(closeGate!.ready));
+    expect(await stop).toMatchObject({ status: 409, body: { code: "provider_stop_unconfirmed" } });
+    const refused = await api("POST", `/api/bots/${other.id}/checkpoints/restore`, { cwd: project, hash: checkpoint });
+    expect(refused.status).toBe(409);
+    expect(refused.body.error).toBe(RESTORE_NOT_CLOSED);
+    expect(existsSync(ready)).toBe(false);
+    expect(readFileSync(marker, "utf8")).toBe("newer project contents");
+    writeFileSync(closeGate!.release, "allow close");
+  } finally { await stopFixture(fixture, [stop]); }
+}, 30000);
+
+// SR11 S-d / S-g (index.ts): the conversation's own line when an engine child never confirms its close, driven through each trigger
+// with no Stop pressed, so the trigger's own report is the only writer. Each row polls a bounded window and fails at its assertion.
+const errorLines = async (api: Api, threadId: string) =>
+  ((await api("GET", `/api/threads/${threadId}/messages?limit=200`)).body.messages as any[])
+    .filter(message => message.kind === "activity" && String(message.tool?.name ?? "").startsWith("error:")).map(message => message.tool.name);
+
+// S-d: the turn ends on its own, its engine child's close stays held past the close budget, so the run is retained (settleDirect).
+it("SR11 S-d: a turn that ends while its engine close stays unconfirmed shows the stuck-chat sentence", async ({ signal }) => {
+  let fixture: Fixture | undefined;
+  try {
+    fixture = await startFixture(signal, { gateClose: true, env: { MURAGE_PROVIDER_CLOSE_MS: "1000", FAKE_CLAUDE_MODE: "happy" } });
+    const { api, until, closeGate } = fixture;
+    const bot = await fixture.create();
+    const turn = await api("POST", `/api/bots/${bot.id}/messages`, { text: "a turn that ends by itself" });
+    expect(turn.status).toBe(202);
+    const threadId: string = turn.body.threadId;
+    await until("the engine close notification to be held", () => existsSync(closeGate!.ready));
+    await expect.poll(() => errorLines(api, threadId), { timeout: 15_000 }).toEqual([W1_LINE]);
+    writeFileSync(closeGate!.release, "allow close");
+  } finally { await stopFixture(fixture, []); }
+}, 45000);
+
+// S-g: the engine is turned off in Settings while its turn runs; the reload cannot confirm the child closed, so the run is retired
+// and retained (retainRetiredRun).
+it("SR11 S-g: turning the engine off while its child never confirms its close shows the stuck-chat sentence", async ({ signal }) => {
+  let fixture: Fixture | undefined;
+  let off: Promise<Answer> | undefined;
+  try {
+    fixture = await startFixture(signal, { gateClose: true, env: { MURAGE_PROVIDER_CLOSE_MS: "1000" } });
+    const { api, until, closeGate } = fixture;
+    const bot = await fixture.create();
+    const { threadId } = await fixture.holdTurn(bot.id, "a turn the engine change ends");
+    off = api("PATCH", "/api/instances/fixture", { enabled: false });
+    await until("the engine close notification to be held", () => existsSync(closeGate!.ready));
+    await expect.poll(() => errorLines(api, threadId), { timeout: 15_000 }).toContain(W1_LINE);
+    expect((await errorLines(api, threadId)).filter(line => line === W1_LINE)).toHaveLength(1);
+    writeFileSync(closeGate!.release, "allow close");
+  } finally { await stopFixture(fixture, [off]); }
+}, 45000);
+
+// S-e: the owner types "stop"; a Stop step fails before the steps finish (the engine itself stops and confirms), so the typed stop is
+// never a silent success: typedStopNow writes the line itself.
+it("SR11 S-e: a typed stop whose Stop steps fail shows the stuck-chat sentence", async ({ signal }) => {
+  let fixture: Fixture | undefined;
+  try {
+    fixture = await startFixture(signal, { fault: "reply" });
+    const { api } = fixture;
+    const bot = await fixture.create();
+    const { threadId } = await fixture.holdTurn(bot.id, "a turn the owner stops by typing");
+    const typed = await api("POST", `/api/bots/${bot.id}/messages`, { threadId, text: "stop" });
+    expect(typed.body, JSON.stringify(typed)).toMatchObject({ stopped: true, threadId });
+    await expect.poll(() => errorLines(api, threadId), { timeout: 15_000 }).toContain(W1_LINE);
+    expect((await errorLines(api, threadId)).filter(line => line === W1_LINE)).toHaveLength(1);
+  } finally { await stopFixture(fixture, []); }
+}, 45000);
+
+// S-c: the engine goes silent past the chat's silence limit (60 s floor, checked each minute), the stalled-turn watchdog stops it (no Stop pressed), and the engine's close stays held. The line on
+// this path has three writers, one line per run: interruptDirectThread's refusal (unconfirmedDirectStop), the watchdog's own catch, and
+// the turn-end retain (S-d); the watchdog's catch alone still writes it (mutant SCONLY green), none of the three leaves no line (SCALL red).
+it("SR11 S-c: the stalled-turn watchdog's stop with the engine close unconfirmed shows the stuck-chat sentence", async ({ signal }) => {
+  let fixture: Fixture | undefined;
+  try {
+    fixture = await startFixture(signal, { gateClose: true, env: { MURAGE_PROVIDER_CLOSE_MS: "1000", MURAGE_TURN_STALL_MS: "60000" } });
+    const { api, until, closeGate } = fixture;
+    const bot = await fixture.create();
+    const { threadId } = await fixture.holdTurn(bot.id, "a turn whose engine never answers");
+    await until("the engine close notification to be held", () => existsSync(closeGate!.ready));
+    await expect.poll(() => errorLines(api, threadId), { timeout: 15_000 }).toContain(W1_LINE);
+    expect((await errorLines(api, threadId)).filter(line => line === W1_LINE)).toHaveLength(1);
+    writeFileSync(closeGate!.release, "allow close");
+  } finally { await stopFixture(fixture, []); }
+}, 200000);
+
+// S-c fault row: the watchdog's stop rejects with an unexpected error after the engine closed, so neither interruptDirectThread's
+// refusal nor the turn-end retain writes the line: the watchdog's own catch is the only writer.
+it("SR11 S-c fault: a watchdog stop that fails unexpectedly shows the stuck-chat sentence from the watchdog itself", async ({ signal }) => {
+  let fixture: Fixture | undefined;
+  try {
+    fixture = await startFixture(signal, { fault: "watchdog", env: { MURAGE_TURN_STALL_MS: "60000" } });
+    const { api } = fixture;
+    const bot = await fixture.create();
+    const { threadId } = await fixture.holdTurn(bot.id, "a turn whose engine never answers");
+    await expect.poll(() => errorLines(api, threadId), { timeout: 170_000, interval: 1_000 }).toContain(W1_LINE);
+    expect((await errorLines(api, threadId)).filter(line => line === W1_LINE)).toHaveLength(1);
+  } finally { await stopFixture(fixture, []); }
+}, 200000);
 
 // Legacy requested-stop adapter (Stop returns once requested): the stopped-closing admission window.
 for (const expire of [false, true]) it(`controlled Windows-compatible close boundary: Restore budget expires=${expire}`, async ({ signal }) => {

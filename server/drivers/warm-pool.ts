@@ -9,6 +9,7 @@ import { awaitCliTreeStopped, killCliTree } from "../procs.ts";
 import { hasPlatformRss, platformRss, processHandleInfo } from "../platform-process-hooks.ts";
 import { windowsListing } from "./process-tree.ts";
 import { reuseStats } from "./reuse-stats.ts";
+import { sendRefusedNotClosedSentence } from "../direct-late-close.ts";
 
 const MB = 1024 * 1024;
 const GB = 1024 * MB;
@@ -112,7 +113,7 @@ const takeoverBoundMs = (): number => {
   return process.env.MURAGE_PREWARM_TAKEOVER_MS !== undefined && Number.isFinite(v) && v > 0 ? v : TAKEOVER_BOUND_MS;
 };
 /** What a send that could not take over a prewarm fails with. */
-export const TAKEOVER_FAILED_MESSAGE = "The engine that was starting for this conversation did not stop in time, so this message was not sent. Try again in a moment; restart Murage if it keeps happening.";
+export const TAKEOVER_FAILED_MESSAGE = sendRefusedNotClosedSentence("The engine");
 
 /** The in-flight prewarms of one driver instance, so a send that arrives meanwhile
  * waits for the engine being started instead of failing as "already running". */

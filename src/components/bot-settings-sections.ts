@@ -1,6 +1,9 @@
 import { botRole, BOT_ROLE_TITLE, type BotRole, type RoleBot } from "@/lib/bot-role";
 
 export const BOT_SETTINGS_SECTIONS = [
+  // Sean 11-20 v4 decision 1: "What it can reach" is the first page in each bot's settings (and where a bot opens).
+  { id: "access", label: "What it can reach", keywords: "access computer browser connected apps accounts working folder workspace cloud sites published website online take down" },
+  { id: "email", label: "Email", keywords: "email address inbox mail trusted contacts never email activity pause sending" },
   { id: "overview", label: "Overview", keywords: "profile role chief leader individual imported team setup" },
   { id: "identity", label: "Identity & instructions", keywords: "appearance avatar image picture photo upload shape mascot expression color flux generate name title description personality persona job" },
   { id: "shapes", label: "What shapes this bot", keywords: "what it reads house rules team brief guide prompt system instructions order locked" },
@@ -9,8 +12,6 @@ export const BOT_SETTINGS_SECTIONS = [
   { id: "memory", label: "Memory", keywords: "notebook managed recall sources notes" },
   { id: "routines", label: "Routines", keywords: "schedule calendar automation recurring" },
   { id: "teams", label: "Teams", keywords: "shared team sharing copy client general notes" },
-  { id: "access", label: "Access", keywords: "computer browser connected apps accounts working folder workspace cloud sites published website online take down" },
-  { id: "email", label: "Email", keywords: "email address inbox mail trusted contacts never email activity pause sending" },
   { id: "model", label: "Model", keywords: "provider engine effort selection default" },
   { id: "permissions", label: "Permissions", keywords: "auto approval review safety contacting peers full access ask telegram slack discord setup images image generation" },
   { id: "voice", label: "Voice & alerts", keywords: "speech notifications sound speak replies calls call phone ring" },

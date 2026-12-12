@@ -111,18 +111,23 @@ describe("GroupView uses the remembered tab", () => {
     expect(source).toContain('const showChat = activeTab === "chat";');
   });
 
-  it("making a channel a project shows the home page it just promised", () => {
-    // "Say what the work is for and it gets a home page." The dialog's words.
+  it("making a channel a project opens its chat, and the dialog promises no home page", () => {
+    // P02 removed the project home page (e92a2a9717); MAIN-RULING :24528 (2): onMade goes to chat and the dialog's
+    // false clause "and it gets a home page" is deleted, no new words.
     const dialog = source.slice(source.indexOf("function MakeProjectDialog("), source.indexOf("export function GroupView("));
     expect(dialog).toMatch(/patch: \{ channelProject: \{ goal: trimmed \} \} \}\);\s*onMade\(\);/);
-    expect(source).toContain('onMade={() => chooseProjectTab("overview")}');
+    expect(source).toContain('onMade={() => chooseProjectTab("chat")}');
+    expect(dialog).toContain("The chat, the bots, the instructions and the folder all stay. Say what the work is for.\n");
+    expect(dialog).not.toMatch(/home page/i);
   });
 });
 
 describe("deleting a project", () => {
   it("drops its remembered tab with its drafts", () => {
     const store = readFileSync(new URL("../state/store.tsx", import.meta.url), "utf8");
-    expect(store).toMatch(/case "deleteGroup":\s*forgetDeletedDrafts\(\{ groupId: action\.groupId \}\);\s*forgetProjectTab\(action\.groupId\);/);
+    // MAIN :19890: both go together once the room is gone (forgetRoom, called on success and on 404); the behaviour is
+    // witnessed on the mounted store in store.delete-drafts.test.ts (WD rows 409/200/404).
+    expect(store).toMatch(/case "deleteGroup": \{[\s\S]{0,200}const forgetRoom = \(\) => \{\s*forgetDeletedDrafts\(\{ groupId: action\.groupId \}\);\s*forgetProjectTab\(action\.groupId\);/);
   });
 });
 

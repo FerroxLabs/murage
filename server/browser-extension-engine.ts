@@ -38,6 +38,8 @@ export interface BrowserExtensionEngineBackend {
 export interface BrowserExtensionEngineOptions {
   dataDir:string; realmId:string; bindingId:string;
   noLimits?:()=>boolean;
+  /** Page reads come back unredacted (No limits, or the owner's own turn). Falls back to noLimits. */
+  readUnredacted?:()=>boolean;
   transport:BrowserExtensionEngineTransport;
   authorize:()=>boolean;
   authorizationError?:()=>Error;
@@ -248,7 +250,10 @@ export class BrowserExtensionEngine {
       const selected=await this.options.transport.selected();this.authorized();
       this.targetFile=join(spec.env.AGENT_BROWSER_SOCKET_DIR!,`${spec.env.AGENT_BROWSER_SESSION}.target`);
       writeFileAtomic(this.targetFile,JSON.stringify({targetId:targetId(selected.tabId),url:selected.url,pinned:true}),{mode:0o600});
-      this.client=(this.options.engineFactory??startHeadlessEngine)(spec);
+      // q1025-extopen: this engine runs in the server, whose replies end at the harness (role null, as the native relay). The default
+      // role is a turn child's: here it has no release door, so the first reply was refused, the open failed uncoded (HTTP 500) and the
+      // refusal sealed that role for the rest of the server's life.
+      this.client=(this.options.engineFactory??(engineSpec=>startHeadlessEngine(engineSpec)))(spec);
       await this.client.request("initialize",{protocolVersion:"2024-11-05",capabilities:{},clientInfo:{name:"murage-browser",version:"1"}});
       const listed=await this.client.request("tools/list") as {tools?:unknown};const actual=listHeadlessBrowserTools(listed.tools).map(tool=>tool.name).sort();const expected=extensionEngineTools().map(tool=>tool.name).sort();if(JSON.stringify(actual)!==JSON.stringify(expected))throw Error("Pinned browser tool contract changed.");
     })();
@@ -307,6 +312,6 @@ export class BrowserExtensionEngine {
     const server=this.server;this.server=undefined;if(server)await new Promise<void>(resolve=>server.close(()=>resolve()));this.sessions.clear();this.children.clear();this.known.clear();this.starting=undefined;
   }
   /** Murage-owned snapshot, refs and diff for one document (spec 6.1). The core lane keeps one per tab and calls it from the executor. */
-  readLayer(document:ExtensionDocument,origin:()=>string):ReadLayer{return new ReadLayer((method,params)=>this.options.transport.send(method,(params??{}) as Json,document),{origin,url:()=>document.url,noLimits:this.options.noLimits});}
+  readLayer(document:ExtensionDocument,origin:()=>string):ReadLayer{return new ReadLayer((method,params)=>this.options.transport.send(method,(params??{}) as Json,document),{origin,url:()=>document.url,noLimits:this.options.readUnredacted??this.options.noLimits});}
   async close(){this.closed=true;await this.dispose();}
 }

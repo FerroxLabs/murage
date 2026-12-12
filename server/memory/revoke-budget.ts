@@ -160,116 +160,10 @@ let paceNeedNow = 0;
 /** The pace: the drain's bound and excess bytes per sliding minute, under the io watchdog's 1 MB idle budget with room for one step's excess
  * and the rest of the process. Tests may change it. */
 export const REVOKE_PACE = { bytesPerMinute: Math.round(0.8 * 1024 * 1024) };
-/** MEMORY V2 V8 (replaces the 1.0.21 mem-f3 "backlog burst": at least 64 active jobs and no live turn). CLOSING WORK IS NOT PACED PER MINUTE.
- * Closing work is the walk of a job that still holds a pending row: a reader is held "checking" under it until the walk is proven, so its
- * minute is the marker's write budget alone (REVOKE_WRITE_BUDGET, 20 MiB of rows x C: the 1.0.3 storm bound), whether or not a turn is live
- * and however few jobs wait. Only what no reader waits on keeps the idle pace (REVOKE_PACE, 0.8 MiB): the tidy of a job whose pending rows are gone, the
- * prune of finished rows, runner job steps and late builds with no pending row anywhere. The runner tells this module which it is
- * (memory-revocation.ts tick: one O(1) probe when its wake fires, kept in memory between); nothing here reads the queue. Nothing else
- * moves: a commit's row cap, the rows x C ledger, the copy proof and the 8 ms slice with its 3x pause are what they were; no job's cap
- * changes and no window closes anywhere new (P4). `jobs` is kept as the switch only: Infinity turns the closing budget off (tests). */
-export const REVOKE_BACKLOG = { jobs: 1 };
-let closingBudget = false;
-/** 1.0.22 q1022-closing-batch (MAIN-RULING 2026-11-25T13:41:53Z, IDLECPU-1022 Cause 1): on an idle minute (io-budget.ts idleQuiet, no live turn)
- * closing work commits in transactions this many times bigger and this many times rarer: the runner's slice is this many 8 ms slices
- * (its pause stays 3x the slice, the same 25% duty) and a drain commit's row cap is this many REVOKE_PACE_COMMIT caps. Each COMMIT rewrites
- * the same hot pages (the deny tables' leaves and indexes, the cover rows, the job cursor) as whole log frames, so one commit in place of
- * `batch` carries those pages once: the same rows a minute (V8: never paced per minute) for about 1/batch of the log. Every row is still
- * charged rows x C to the 20 MiB ledger and admitted only inside its room (budgetedMarkerSlice), C measured on these commits as on any
- * other. A live turn, or a minute that is not idle, keeps the 8 ms slice and the 512-row cap. 1 turns it off (the mutant).
- * 12, not 4 or 6 (q1022-closing-opus r3, the 05b real-store shape, closing-batch-1022.test.ts WALK-05B): a commit there carries ~25 pages of
- * b-tree interior and cursor whatever its marks, plus several leaves a mark, so the log a mark falls only as the marks a commit grow; at the
- * field's ~3 marks a commit, 12 slices cut the log a mark about 2x on a long walk (4 and 6 cut less on the short one); past ~16 slices a commit holds no more marks.
- * The thread is held up to 12 x 8 ms only while no turn is live; a turn's next slice is the live half (TURN). */
-export const REVOKE_IDLE_CLOSING = { batch: 12, bytesPerMinute: 4_600_000 };
-/** MAIN-RULING 2026-11-25T17:44:19Z CLOSING-1022 (option 3, on top of the batch): idle closing work is PACED to a wall-clock byte budget,
- * REVOKE_IDLE_CLOSING.bytesPerMinute of its own commits' log in any minute (V8 reversed for idle closing only). Each idle closing COMMIT's
- * own bytes (what endRevokeMeasure measured, else rows x the ceiling) stay in a 61 s window; the next idle closing transaction starts only
- * when the window plus the biggest commit in it (the next one's size) fits the budget, so no wall-clock minute holds more than the budget
- * plus that estimate's error: 4.6 MB keeps every minute <= 5 MB on the 05b shape. A live turn, a turn waiting on a window, or a minute
- * that is not idle is never paced here (batch 1): the runner gates its next tick only, never a reply. Infinity turns it off (the mutant). */
-let idleClosing = false, idleClosingSpent = 0;
-/** q1023-leftout (MAIN-RULING 2026-11-27T02:36:43Z, real copy: 110 MiB written in a turn minute against the 50 MiB gate, 4 MiB in an idle
- * one): closing work on a minute that is NOT idle (a turn live, or the owner between two turns) keeps a wall-clock byte budget too, when
- * no reader waits on its window. The owner's own direct turn reads
- * the durable rows and never waits on a pending row, so nothing is held under this walk and its unpaced 8 ms commits (each one the same hot
- * pages as whole log frames) only spent the owner's disk beside their turn. Same window and same rule as the idle budget above, measured on
- * the commit's own log bytes; the log is written once and copied once, so 16 MiB of it keeps the process inside MAIN's 40 MiB written a
- * minute with room for the turn's own rows. A turn that WAITS on a window (rooms, guests, channels: fence-pending.ts) is never paced here:
- * its walk is the one it waits for. Infinity turns it off (the mutant). */
-export const REVOKE_LIVE_CLOSING = { bytesPerMinute: 16 * 1024 * 1024 };
-let wallClosing = false;
-const idleClosingDone: Array<{ at: number; bytes: number }> = [];
-const IDLE_CLOSING_WINDOW_MS = 61_000;
-/** How long the next idle closing transaction still waits for its byte budget, ms (0 when it is not idle closing work). */
-export function revokeIdleClosingWaitMs(now: number = clock()): number { return idleClosing ? revokeClosingWaitMs(now) : 0; }
-/** How long the next closing transaction still waits for its wall-clock byte budget, ms: the idle budget on an idle minute, the live one
- * on any other minute while no reader waits on a window (0 for work that is not closing, and while a reader waits). */
-export function revokeClosingWaitMs(now: number = clock()): number {
-  const budget = idleClosing ? REVOKE_IDLE_CLOSING.bytesPerMinute : REVOKE_LIVE_CLOSING.bytesPerMinute;
-  if (!wallClosing || !(budget > 0) || !Number.isFinite(budget)) return 0;
-  while (idleClosingDone.length && idleClosingDone[0].at <= now - IDLE_CLOSING_WINDOW_MS) idleClosingSpent -= idleClosingDone.shift()!.bytes;
-  if (idleClosingDone.length === 0) return 0;
-  let need = 0;
-  for (const done of idleClosingDone) need = Math.max(need, done.bytes);
-  let over = idleClosingSpent + need - budget;
-  if (over <= 0) return 0;
-  for (const done of idleClosingDone) { over -= done.bytes; if (over <= 0) return Math.max(1, done.at + IDLE_CLOSING_WINDOW_MS - now); }
-  return Math.max(1, idleClosingDone[idleClosingDone.length - 1].at + IDLE_CLOSING_WINDOW_MS - now);
-}
-/** The runner's word before each admission: whether a pending row (or a waiting turn) stands, so this minute is the write budget, and
- * whether it runs on an idle minute with no live turn (`idle`: its commits are batched, REVOKE_IDLE_CLOSING). */
-export function noteRevokeClosing(closing: boolean, idle = false, waited = true): void { closingBudget = closing && Number.isFinite(REVOKE_BACKLOG.jobs); idleClosing = closingBudget && idle; wallClosing = closingBudget && (idle || !waited); }
-/** How many 8 ms slices (and REVOKE_PACE_COMMIT caps) one runner transaction is now: REVOKE_IDLE_CLOSING.batch for idle closing work, else 1. */
-export function revokeIdleClosingBatch(): number { return idleClosing ? Math.max(1, Math.floor(REVOKE_IDLE_CLOSING.batch)) : 1; }
-/** Whether the drain's minute is the write budget now (diagnostics, tests). The name is the mem-f3 one. */
-export const revokeBacklogBurst = (): boolean => closingBudget;
-/** MAIN-RULING 2026-11-27T02:36:43Z (real copy: 55.5 MiB written in a turn minute against the 50 MiB gate): closing work's measured minute
- * (log frames, the OS term, the copy half), so the runner beside a turn stays inside the foreground minute. Tests may change it. */
-export const REVOKE_CLOSING_PACE = { bytesPerMinute: 40 * 1024 * 1024 };
-/** The pace's minute now: the idle pace, or REVOKE_CLOSING_PACE while closing work stands (it is also admitted by the rows x C ledger, 20 MiB
- * of memory's own rows a minute, design M2). The copy proof and every meter go on as before. */
-function paceLimit(): number { return closingBudget ? REVOKE_CLOSING_PACE.bytesPerMinute : REVOKE_PACE.bytesPerMinute; }
-
-/** MEMORY V2 V8, the floor [O]: closing work is NEVER below this many changed rows a minute, whatever the two ledgers hold (a foreground
- * that spent the minute, a process-wide OS counter that filled the pace). Without it a queue under bots that never stop grows without
- * bound and every window under it reads "checking" for as long. A floor slice is an ordinary marker slice with this as its write cap (it
- * may run past it by one step, as every capped slice may); what it changes is charged to the rows x C ledger and measured into the pace
- * like any drain commit, so the next minute pays for it. Tests may change it; 0 turns the floor off (the mutant). */
-export const REVOKE_CLOSING_FLOOR = { rowsPerMinute: 256 };
-const closingDone: Entry[] = []; // `bytes` holds changed rows here
-let closingRows = 0;
-function trimFloor(now: number): void { while (closingDone.length && now - closingDone[0]!.at >= REVOKE_WRITE_WINDOW_MS) closingRows -= closingDone.shift()!.bytes; }
-function noteClosingRows(rows: number, now: number): void { if (rows > 0) { closingDone.push({ at: now, bytes: rows, tx: 0 }); closingRows += rows; } }
-/** Changed rows the floor still owes this sliding minute (0: closing work already did that much, by either path). */
-export function revokeFloorRows(now: number = clock()): number { trimFloor(now); return Math.max(0, Math.floor(REVOKE_CLOSING_FLOOR.rowsPerMinute) - closingRows); }
-/** Milliseconds until the floor owes rows again (0: it does now). */
-export function revokeFloorWaitMs(now: number = clock()): number {
-  if (!(REVOKE_CLOSING_FLOOR.rowsPerMinute > 0)) return Number.POSITIVE_INFINITY;
-  if (revokeFloorRows(now) > 0) return 0;
-  let rows = closingRows;
-  for (const entry of closingDone) { rows -= entry.bytes; if (rows < REVOKE_CLOSING_FLOOR.rowsPerMinute) return Math.max(1, entry.at + REVOKE_WRITE_WINDOW_MS - now); }
-  return REVOKE_WRITE_WINDOW_MS;
-}
-/** One floor slice (the runner's transaction, when a ledger refused closing work): "budget" when the floor owes nothing or nothing could
- * move inside it (a queued flip dearer than the floor: it waits for the ledger, as before), else markerSlice's answer. */
-export function floorMarkerSlice(db: DatabaseSync, rows: number, ms: number, late: Parameters<typeof markerSlice>[3] = null): boolean | "budget" {
-  chargeReleaseWork();
-  const owed = revokeFloorRows();
-  if (!(owed > 0)) return "budget";
-  const per = revokeCostPerChange(db), before = totalChanges(db);
-  try {
-    const moved = markerSlice(db, Math.min(rows, owed), ms, late, owed, { jobs: MARKER_SLICE_JOBS.max });
-    return moved === "blocked" ? "budget" : moved;
-  } finally {
-    const changed = Math.max(0, totalChanges(db) - before);
-    if (changed > 0) {
-      const at = clock();
-      revokeWriteMeter.slices++; revokeWriteMeter.charged += Math.ceil(changed * per); revokeWriteMeter.floorRows += changed;
-      noteRevokeBytes(Math.ceil(changed * per), at); noteClosingRows(changed, at);
-    }
-  }
-}
+// q1026-revokestorm M06 (MAIN-RULING :20617, :20812; Sean :19048 no pacing): closing work (the walk of a job that still holds a pending
+// row, or one a waiting turn needs) is not paced here at all: the runner walks it on the uncapped walker catch-up uses (memory-revocation.ts
+// tick), so the 1.0.21 backlog burst, REVOKE_CLOSING_PACE and the V8 floor are deleted. REVOKE_PACE and the write ledger hold tidy, prune
+// and late builds; a runner job step is charged here but never held (MAIN-RULING :22187 (1)).
 /** Test only: make every measurement unreadable (fail-closed checks). `osUnknown`: kept for older tests; since 1.0.21 B1 no OS counter is
  * read, so it changes nothing. `dataVersion`: what the log reset's guard reads as data_version. `betweenSampleAndVersion`: runs between
  * the measure's frame sample and its data_version read (B1 witness: a foreign commit landing there). */
@@ -279,7 +173,7 @@ export const revokePaceTestHooks: { unmeasurable: boolean; osUnknown: boolean; b
 export function setRevokeBudgetClock(next?: () => number): void { clock = next ?? (() => Date.now()); }
 export function resetRevokeWriteBudget(): void {
   floorLedger.length = 0; floorRows = 0;
-  ledger.length = 0; spent = 0; paced.length = 0; paceSpent = 0; copyHeld = 0; copySince = 0; copyMark = { salt: null, lastFrame: 0 }; lateHeld = 0; lateSalt = null; lateLastFrame = 0; currentTx = 0; currentTxDb = null; txStartChanges = null; cost = null; lastCommitBytes = 0; lastCommitRows = 0; copyDeferred = false; lateDeferred = false; paceNeedNow = 0; closingBudget = false; idleClosing = false; idleClosingDone.length = 0; idleClosingSpent = 0; closingDone.length = 0; closingRows = 0;
+  ledger.length = 0; spent = 0; paced.length = 0; paceSpent = 0; copyHeld = 0; copySince = 0; copyMark = { salt: null, lastFrame: 0 }; lateHeld = 0; lateSalt = null; lateLastFrame = 0; currentTx = 0; currentTxDb = null; txStartChanges = null; cost = null; lastCommitBytes = 0; lastCommitRows = 0; copyDeferred = false; lateDeferred = false; paceNeedNow = 0;
   for (const key of Object.keys(revokeWriteMeter) as Array<keyof typeof revokeWriteMeter>) revokeWriteMeter[key] = 0;
 }
 
@@ -455,7 +349,7 @@ export function revokeWriteWaitMs(need: number, now: number = clock(), paceNeed:
  * if sooner (each look retries the drain's own copy). Never 0 while admission would refuse, so the runner never spins. */
 export function revokePaceWaitMs(paceNeed: number = 0, now: number = clock()): number {
   trim(now);
-  const limit = paceLimit(), need = Math.min(Math.max(0, paceNeed), limit);
+  const limit = REVOKE_PACE.bytesPerMinute, need = Math.min(Math.max(0, paceNeed), limit);
   if (paceSpent + copyHeld + need <= limit) return 0;
   if (copyHeld + need > limit) return Math.max(1, Math.min(COPY_POLL_MS, copySince + COPY_PROOF_MAX_MS - now));
   return waitIn(paced, paceSpent, need + copyHeld, limit, now);
@@ -473,12 +367,12 @@ export function revokeFlipCutoffRows(db: DatabaseSync): number {
 export function revokePaceNeed(db: DatabaseSync): number {
   const now = clock();
   trim(now); settleCopies(db, now);
-  return Math.min(lastCommitBytes, paceLimit());
+  return Math.min(lastCommitBytes, REVOKE_PACE.bytesPerMinute);
 }
 /** Whether the pace admits a drain commit now: empty, or room for the previous commit's bytes. */
 function paceAdmits(): boolean {
   const used = paceSpent + copyHeld;
-  const limit = paceLimit();
+  const limit = REVOKE_PACE.bytesPerMinute;
   return used === 0 || used + Math.min(lastCommitBytes, limit) <= limit;
 }
 /** Settles the copy debt (r3.6c): when the log is proven completely copied now (logCopied: the drain's own copy, or the index), the debt
@@ -642,7 +536,7 @@ function waitIn(on: Entry[], total: number, need: number, budget: number, now: n
  * and rows; measurements over the ceiling (more than rows x W plus one commit's leaf rebalances, REVOKE_COMMIT_REBALANCE_FRAMES, or past W
  * a row while the whole run is); the
  * largest cost a row (raw: bytes over rows, splits included) and the largest commit measured. */
-export const revokeWriteMeter = { slices: 0, charged: 0, osBeyond: 0, osMeasured: 0, paceMeasured: 0, paceUnmeasured: 0, paceWaits: 0, paceDated: 0, copiesSettled: 0, copiesLapsed: 0, copiesLanded: 0, selfCopies: 0, logResets: 0, logResetsBusy: 0, logResetsSkipped: 0, resetForeignMeasured: 0, resetForeignUnknown: 0, foreignSamples: 0, measured: 0, measuredBytes: 0, measuredChanges: 0, overCeiling: 0, maxPerChange: 0, maxSliceBytes: 0, floorRows: 0, inlineOverLedger: 0 };
+export const revokeWriteMeter = { slices: 0, charged: 0, osBeyond: 0, osMeasured: 0, paceMeasured: 0, paceUnmeasured: 0, paceWaits: 0, paceDated: 0, copiesSettled: 0, copiesLapsed: 0, copiesLanded: 0, selfCopies: 0, logResets: 0, logResetsBusy: 0, logResetsSkipped: 0, resetForeignMeasured: 0, resetForeignUnknown: 0, foreignSamples: 0, measured: 0, measuredBytes: 0, measuredChanges: 0, overCeiling: 0, maxPerChange: 0, maxSliceBytes: 0, inlineOverLedger: 0 };
 
 /** V13: the rows the latest owner walk on a handle changed while the ledger was shut (a revoke id is walked inline by its own commit only). */
 const overWalks = new WeakMap<DatabaseSync, { id: number; rows: number }>();
@@ -688,7 +582,7 @@ export function budgetedMarkerSlice(db: DatabaseSync, rows: number, ms: number, 
   if (opts.only === undefined) {
     settleCopies(db, now);
     if (!paceAdmits()) { revokeWriteMeter.paceWaits++; return "budget"; }
-    const left = Math.max(REVOKE_PACE_COMMIT.rows * revokeIdleClosingBatch(), headFlipCost(db) - MARKER_STEP_RESERVE) - txRows(db);
+    const left = Math.max(REVOKE_PACE_COMMIT.rows, headFlipCost(db) - MARKER_STEP_RESERVE) - txRows(db);
     room = Math.min(room, MARKER_STEP_RESERVE + Math.max(0, left));
   }
   const before = totalChanges(db);
@@ -703,7 +597,6 @@ export function budgetedMarkerSlice(db: DatabaseSync, rows: number, ms: number, 
       const bytes = Math.ceil(changed * per), at = clock();
       revokeWriteMeter.slices++; revokeWriteMeter.charged += bytes;
       noteRevokeBytes(bytes, at);
-      if (opts.only === undefined) noteClosingRows(changed, at); // the floor counts what either path did (V8)
       if (floored) { floorLedger.push({ at, rows: changed }); floorRows += changed; }
       if (overDone >= 0 && opts.only !== undefined) {
         // the count ends with the synchronous run of the commit that walks (markInline asks slice after slice without yielding): a revoke
@@ -785,6 +678,23 @@ export function beginRevokeMeasure(db: DatabaseSync): RevokeMeasure {
   txStartChanges = inside ? changes : null;
   return { mark, dataVersion, changes, os: null, charged: revokeWriteMeter.charged, tx };
 }
+/** 1.0.24 q1024-walreads (READGATE-1024): the start's revoke catch-up's own slice counter (memory-revocation.ts revokeCatchupStats; index.ts
+ * hands the object in where it arms the catch-up at listen; null = no catch-up in this process, as in a unit test). The catch-up counts a
+ * slice inside that slice's transaction, right before its COMMIT, and nothing else runs on this thread until the measure that ends it:
+ * a measure that finds the counter moved is ending the catch-up's OWN transaction (one look per slice: the count is taken whatever the
+ * transaction did, so no later transaction inherits it). The catch-up passes by the pace and every write ledger, so its commits also pass
+ * the idle rule for the COPY of their own frames: each one grants this minute's off-thread copies (io-budget.ts grantCatchupCopy,
+ * admission-shared rule 6). Without it the idle rule refused every copy while the walk wrote, and the log grew for as long as it ran.
+ * Any other transaction measured while the walk is on (an owner's drain, a continuation settle) grants nothing, and so does every
+ * transaction before the walk begins and after it has ended (the counter no longer moves). */
+let catchupStats: { readonly slices: number } | null = null, catchupSlicesSeen = 0;
+export function setRevokeCatchupWalking(stats: { readonly slices: number } | null): void { catchupStats = stats; catchupSlicesSeen = stats?.slices ?? 0; }
+function catchupSliceEnding(): boolean {
+  if (catchupStats === null) return false;
+  const counted = catchupStats.slices > catchupSlicesSeen;
+  catchupSlicesSeen = catchupStats.slices;
+  return counted;
+}
 /** Right after that transaction's own COMMIT (or its ROLLBACK: `cost` false), before anything else runs on this thread.
  * 1.0.21 B1 (MEMORY-V2-DESIGN 4.8, one measure everywhere, never another writer's bytes): a transaction that changed 0 rows costs 0 and
  * takes no sample. Otherwise it costs its own log frames (mxFrame now minus mxFrame right after its BEGIN) ONLY when that difference is
@@ -800,6 +710,8 @@ export function beginRevokeMeasure(db: DatabaseSync): RevokeMeasure {
  * marker's slice and nothing else (`cost`), its own frames over the rows it changed go into C (noteRevokeCost). The measured own log bytes,
  * or null. */
 export function endRevokeMeasure(db: DatabaseSync, from: RevokeMeasure, cost: boolean = true, committed: boolean = true): number | null {
+  // q1024-walreads: taken first and on every path (a rolled-back or empty slice's count is spent here too)
+  const catchupSlice = catchupSliceEnding();
   try {
     chargeReleaseWork();
     const unreadable = revokePaceTestHooks.unmeasurable;
@@ -827,10 +739,9 @@ export function endRevokeMeasure(db: DatabaseSync, from: RevokeMeasure, cost: bo
     else revokeWriteMeter.paceMeasured += write + copy;
     if (write > 0) notePace(write, now, 0);
     if (committed) lastCommitRows = rows;
+    // q1024-walreads: a commit of the start's catch-up lets the off-thread pass copy its frames in this minute, idle or not
+    if (committed && rows > 0 && catchupSlice) ioBudget.grantCatchupCopy();
     if (rows > 0 && (committed || write + copy > lastCommitBytes)) lastCommitBytes = write + copy;
-    // CLOSING-1022: an idle closing commit's own bytes enter its wall-clock minute (revokeIdleClosingWaitMs)
-    // q1023-leftout: so does a closing commit no reader waits under, on any minute (revokeClosingWaitMs)
-    if (wallClosing && committed && own > 0) { idleClosingDone.push({ at: now, bytes: own }); idleClosingSpent += own; }
     if (copy > 0) { copyHeld += copy; copySince = now; copyMark = index !== null ? { salt: index.salt, lastFrame: index.mxFrame } : { salt: null, lastFrame: 0 }; copyDeferred = index === null; }
     // the drain proves its own copy (r3.6c, H-a), with or without a checkpointer thread: right after its COMMIT, outside the transaction, it
     // copies the log itself (PASSIVE: it never waits on a reader) and resets it when that left it completely copied. A reader that pins the

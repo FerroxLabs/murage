@@ -12,6 +12,7 @@ import { chiefFor } from "@/lib/help-ask-chief";
 import { notifySurfacesBridge, type NotifyCapabilities, type NotifySurfaces } from "@/lib/notify-surfaces";
 import { chooserRows, surfacesOnCount } from "@/lib/notify-chooser";
 import { resolveNotificationPreferences } from "../../shared/notification-preferences";
+import { MAX_DOCK_BOTS } from "../../shared/notify-surfaces.mjs";
 
 const focus = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus";
 type FlagKey = "notifyActions" | "quietSummary" | "hideFullscreen" | "respectFocus";
@@ -89,6 +90,20 @@ export function NotifyMeSettings() {
                 <button type="button" disabled={busy || !pinChoice} onClick={() => void change(() => bridge.set("pinnedBotId", pinChoice))}
                   className={"min-h-11 rounded-lg border border-hairline/50 bg-control px-3 text-[13px] disabled:opacity-50 " + focus}>{t("float.pin")}</button>
               </div>}
+            {row.id === "dock" && row.available && surfaces.surfaces.dock &&
+              <fieldset className="mt-2" disabled={busy}>
+                <legend className="text-[12px] text-ink">{t("notifyMe.dockBots")}</legend>
+                <span className="block text-[11px] text-ink-secondary">{t("notifyMe.dockBotsNote", { max: MAX_DOCK_BOTS })}</span>
+                {bots.map(bot => {
+                  // Only picks still listed count: a removed or hidden bot's pick never blocks a new one.
+                  const picked = (surfaces.dockBots ?? []).filter(id => bots.some(row => row.id === id)), checked = picked.includes(bot.id);
+                  return <label key={bot.id} className="mt-1 flex min-h-11 items-center gap-2 text-[13px]">
+                    <input type="checkbox" checked={checked} disabled={!checked && picked.length >= MAX_DOCK_BOTS} className={focus}
+                      onChange={() => void change(() => bridge.set("dockBots", checked ? picked.filter(id => id !== bot.id) : [...picked, bot.id]))} />
+                    {bot.name}
+                  </label>;
+                })}
+              </fieldset>}
           </div>
           <Switch aria-labelledby={id} checked={surfaces.surfaces[row.id] === true} disabled={busy || !row.available || hidden || (row.needsSettings && !surfaces.shortcut)}
             onClick={() => void change(() => bridge.set(`surfaces.${row.id}`, surfaces.surfaces[row.id] !== true))} className={focus} />

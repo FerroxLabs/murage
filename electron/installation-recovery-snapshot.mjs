@@ -60,12 +60,14 @@ export async function captureRecoveryCopy({ spawn, helper, source, destination, 
     }
   });
   const terminal = new Promise(resolve => {
-    child.once("error", () => { failure ??= fail("RECOVERY_CAPTURE_UNAVAILABLE"); resolve(-1); });
+    // SE05: the helper not starting (or not reading its request) is a failed capture on THIS Windows computer, never the
+    // platform code main.mjs raises where no capture exists (RECOVERY_CAPTURE_UNAVAILABLE: "only available on Windows").
+    child.once("error", () => { failure ??= fail("RECOVERY_CAPTURE_FAILED"); resolve(-1); });
     child.once("close", code => resolve(code));
   });
   const timeout = setTimeout(() => { failure ??= fail("RECOVERY_CAPTURE_TIMEOUT"); cancel(); child.kill(); }, timeoutMs);
   signal?.addEventListener("abort", abort, { once: true });
-  child.stdin.on("error", () => { failure ??= fail("RECOVERY_CAPTURE_UNAVAILABLE"); });
+  child.stdin.on("error", () => { failure ??= fail("RECOVERY_CAPTURE_FAILED"); });
   child.stdin.write(`MURAGE_RECOVERY_1\n${nonce}\n${source}\n${destination}\n${restoreJournalLeaf}\n`);
   try {
     const exit = await terminal;

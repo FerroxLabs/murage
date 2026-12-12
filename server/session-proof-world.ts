@@ -2,7 +2,8 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from "node:sqlite";
+import { openSqlite } from "./sqlite-open.ts";
 import { expect, onTestFailed } from 'vitest';
 import type { VerificationServer } from '../scripts/control-murage.ts';
 import { launchMemoryVerificationServer as launchVerificationServer, waitForMemoryFixtureWindow } from './testing/memory-verification-fixture.ts';
@@ -60,8 +61,8 @@ ${extraSource}
     expect(response.ok, `${method} ${path}: ${JSON.stringify(result)}`).toBe(true);
     return result;
   };
-  const read = <T>(fn: (db: DatabaseSync) => T): T => { const db = new DatabaseSync(join(fixture.info.dataDir, 'messages.db'), { readOnly: true }); try { return fn(db); } finally { db.close(); } };
-  const write = (fn: (db: DatabaseSync) => void) => { const db = new DatabaseSync(join(fixture.info.dataDir, 'messages.db')); try { db.exec('PRAGMA busy_timeout=10000'); fn(db); } finally { db.close(); } };
+  const read = <T>(fn: (db: DatabaseSync) => T): T => { const db = openSqlite(join(fixture.info.dataDir, 'messages.db'), { readOnly: true }); try { return fn(db); } finally { db.close(); } };
+  const write = (fn: (db: DatabaseSync) => void) => { const db = openSqlite(join(fixture.info.dataDir, 'messages.db')); try { db.exec('PRAGMA busy_timeout=10000'); fn(db); } finally { db.close(); } };
   const log = () => readFileSync(fixture.info.logPath, 'utf8');
   const session = (thread: string) => read(db => String(db.prepare("SELECT native_session FROM memory_disclosures WHERE thread_id=? AND state='delivered' AND native_session IS NOT NULL ORDER BY rowid DESC LIMIT 1").get(thread)?.native_session ?? ''));
   const bot = async () => {

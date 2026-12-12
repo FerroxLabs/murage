@@ -7,6 +7,8 @@ import { learningLocalPath } from "../bot-learning.ts";
 import { DATA_DIR } from "../config.ts";
 import { cascadeLineageForget, forgetLineageOfBot } from "./lesson-lineage.ts";
 import { DENIED_PLACE } from "./deny.ts";
+import { withSecureDelete } from "../secure-delete.ts";
+import { cleanSetAside } from "./set-aside.ts";
 
 /** Offline-safe cleanup of evaluation copies, shared by live forgetting and
  * restore. Original cost/digest receipts survive; copied response text does not. */
@@ -175,14 +177,26 @@ export function purgeLearningStep(db: DatabaseSync, target: LearningPurgeTarget 
     const lo = cursor.after, hi = Math.min(cursor.end, lo + Math.max(1, rows));
     const window = "rowid>? AND rowid<=?";
     if (table === "memory_lessons") {
-      for (const row of db.prepare(`SELECT id,version,bot_id,state,evidence FROM memory_lessons WHERE ${window} AND (state IN ('active','suggested') OR (state='retired' AND spec IS NOT NULL))`).all(lo, hi)) {
+      // Every row that still holds evidence, whatever its state or version (MAIN-RULING :23564 (1): an undone lesson, a retired one with
+      // no spec and an older version of an edited one lose their words too).
+      // one page of copies for the whole step, shared by every lesson it reaches (ASTRA r35 pre-check: not a page per lesson)
+      let copyBudget = Math.max(1, rows);
+      for (const row of db.prepare(`SELECT rowid AS rid,id,bot_id,evidence FROM memory_lessons WHERE ${window} AND evidence IS NOT NULL ORDER BY rowid`).all(lo, hi)) {
         if (!evidenceForgotten(row.evidence, forgotten)) continue;
-        const active = row.state === "active";
-        // An unsupported lesson leaves the prompt and loses its words with the evidence it rested on (T1-16a).
-        db.prepare(active ? "UPDATE memory_lessons SET state='unsupported',kind='note',spec=NULL,where_=NULL,text='',evidence=NULL,decided_at=? WHERE id=? AND version=?" : "UPDATE memory_lessons SET state='stale',kind='note',spec=NULL,where_=NULL,text='',evidence=NULL,decided_at=? WHERE id=? AND version=?").run(now, String(row.id), Number(row.version));
-        bots.add(String(row.bot_id)); done.lessons++;
-        // Lineage (B11): what was shared from this lesson leaves the recipients too.
-        done.lessons += cascadeLineageForget(db, String(row.id), now);
+        // Lineage (B11): what was shared from this lesson leaves the recipients too, first and one page of copies a step (ASTRA :23320,
+        // MAIN-RULING :23564 (3)). The lesson keeps its evidence until its copies are done, so the next step (or a restart) reads it again;
+        // copies are picked by the words they still hold, so an Undo, Keep or edit between pages changes nothing.
+        const copies = cascadeLineageForget(db, String(row.id), now, copyBudget);
+        done.lessons += copies; cursor.read = (cursor.read ?? 0) + copies; copyBudget -= copies;
+        if (copyBudget <= 0) { cursor.bots = [...bots]; cursor.read += Number(row.rid) - lo; cursor.after = Number(row.rid) - 1; return false; }
+        // Then every version of the lesson resting on the forgotten material, including one an edit added after this step began. The two
+        // end states the purge writes (:23564 (2)): active -> unsupported (T1-16a), anything else -> stale; Keep and restore refuse both.
+        for (const version of db.prepare("SELECT version,state,evidence FROM memory_lessons WHERE id=? AND evidence IS NOT NULL").all(String(row.id))) {
+          if (!evidenceForgotten(version.evidence, forgotten)) continue;
+          db.prepare(version.state === "active" ? "UPDATE memory_lessons SET state='unsupported',kind='note',spec=NULL,where_=NULL,text='',evidence=NULL,decided_at=? WHERE id=? AND version=?" : "UPDATE memory_lessons SET state='stale',kind='note',spec=NULL,where_=NULL,text='',evidence=NULL,decided_at=? WHERE id=? AND version=?").run(now, String(row.id), Number(version.version));
+          done.lessons++;
+        }
+        bots.add(String(row.bot_id));
       }
     } else if (table === "memory_feedback") {
       for (const row of db.prepare(`SELECT id,bot_id,thread_id,message_id,target_message_id FROM memory_feedback WHERE ${window} AND (state!='expired' OR correction IS NOT NULL)`).all(lo, hi)) {
@@ -256,13 +270,16 @@ function learningLocalBotDir(dataDir: string, botId: string): string {
 export function forgetBotLearningData(db: DatabaseSync, dataDir: string, botId: string): { rows: number; localRemoved: boolean } {
   const dir = learningLocalBotDir(dataDir, botId);
   let rows = 0;
-  if (hasTable(db, "memory_lessons")) {
+  // 1.0.22 item 1a: "forget this learning data" removes reply snippets and lesson text: secure_delete=ON while it deletes
+  // SR07 H2: the place first: the bot and its lessons, whose ids a copy handed to another bot names as its parent (set-aside.ts)
+  cleanSetAside([botId, ...hasTable(db, "memory_lessons") ? (db.prepare("SELECT id FROM memory_lessons WHERE bot_id=?").all(botId) as Array<{ id: string }>).map(row => row.id) : []], { dir: dataDir });
+  if (hasTable(db, "memory_lessons")) withSecureDelete(db, () => {
     forgetLineageOfBot(db, botId, Date.now()); // copies this bot handed to other bots go with it
     for (const table of ["memory_outcomes", "memory_feedback", "memory_lessons", "memory_episodes", "memory_learning_runs", "memory_backfill_cursors"]) rows += Number(db.prepare(`DELETE FROM ${table} WHERE bot_id=?`).run(botId).changes);
     // The ledger holds reply snippets and the suggestion rows hold skill and routine words: both are this bot's learning data (T1-16c).
     if (hasTable(db, "memory_learning_events")) rows += Number(db.prepare("DELETE FROM memory_learning_events WHERE bot_id=?").run(botId).changes);
     rows += Number(db.prepare("DELETE FROM memory_scope_bindings WHERE subject_type='system' AND subject_id IN ('procedure-review-pending','procedure-review') AND json_extract(intent,'$.botId')=?").run(botId).changes);
-  }
+  });
   const localRemoved = existsSync(dir);
   if (localRemoved) rmSync(dir, { recursive: true, force: true });
   return { rows, localRemoved };

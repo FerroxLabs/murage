@@ -6,25 +6,31 @@ import { createProjectClient, type ProjectRead } from "./project-client";
 import { projectEvents } from "./project-events";
 
 export const projectClient = createProjectClient(api);
-interface Entry { value: ProjectRead | null; listeners: Set<() => void>; loading: boolean; again: boolean; loaded: boolean; stop?: () => void }
+interface Entry { value: ProjectRead | null; listeners: Set<() => void>; loading: boolean; again: boolean; loaded: boolean; read?: Promise<boolean>; stop?: () => void }
 const entries = new Map<string, Entry>();
 function entry(id: string): Entry {
   let held = entries.get(id);
   if (!held) { held = { value: null, listeners: new Set(), loading: false, again: false, loaded: false }; entries.set(id, held); }
   return held;
 }
-export async function refreshProject(id: string): Promise<void> {
+// True once a read has landed with the project (a caller joining a read in flight waits for it), so a "changed, so it was
+// reloaded" line is said only after the reload (SWEEP-1210 SE28 class).
+export function refreshProject(id: string): Promise<boolean> {
   const held = entry(id);
-  if (held.loading) { held.again = true; return; }
+  if (held.loading) { held.again = true; return held.read!; }
   held.loading = true;
-  do {
-    held.again = false;
-    const result = await projectClient.project(id);
-    held.value = result.ok && result.data?.settings && result.data?.strip ? result.data : null;
-    held.loaded = true;
-    for (const listener of held.listeners) listener();
-  } while (held.again && held.listeners.size);
-  held.loading = false;
+  held.read = (async () => {
+    do {
+      held.again = false;
+      const result = await projectClient.project(id);
+      held.value = result.ok && result.data?.settings && result.data?.strip ? result.data : null;
+      held.loaded = true;
+      for (const listener of held.listeners) listener();
+    } while (held.again && held.listeners.size);
+    held.loading = false;
+    return held.value !== null;
+  })();
+  return held.read;
 }
 export function useProject(id: string, enabled: boolean): ProjectRead | null {
   const value = useSyncExternalStore(

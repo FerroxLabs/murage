@@ -21,7 +21,7 @@ afterEach(() => { for (const home of homes.splice(0)) removeTempDirSync(home); }
 
 type Spawned = { argv: string[]; env: Record<string, string>; decision?: unknown };
 
-async function fullAccessTurn(mode: string, label: string): Promise<Spawned> {
+async function fullAccessTurn(mode: string, label: string, turn: { askEveryChange?: true } = {}): Promise<Spawned & { opened?: { requestType?: string } }> {
   const home = mkdtempSync(join(tmpdir(), "murage-grok-full-"));
   homes.push(home);
   mkdirSync(join(home, ".grok"), { recursive: true });
@@ -40,8 +40,13 @@ async function fullAccessTurn(mode: string, label: string): Promise<Spawned> {
   const threadId = `grok-full-${label}-${Math.random().toString(36).slice(2)}`;
   try {
     // No routeAsks, no stopLine: the turn keeps the instance's fullAuto.
-    await instance.adapter.sendTurn({ threadId, text: "run it", cwd: home });
-    await recorder.until((event) => event.threadId === threadId && event.type === "turn.completed", 15000);
+    await instance.adapter.sendTurn({ threadId, text: "run it", cwd: home, ...turn });
+    const ended = await recorder.until((event) => event.threadId === threadId && (event.type === "turn.completed" || event.type === "request.opened"), 15000);
+    if (ended.type === "request.opened") {
+      await instance.adapter.respondToRequest(threadId, ended.requestId!, { behavior: "deny" });
+      await recorder.until((event) => event.threadId === threadId && event.type === "turn.completed", 15000);
+      return { argv: [], env: {}, opened: { requestType: ended.requestType } };
+    }
     expect(existsSync(dump)).toBe(true);
     return JSON.parse(readFileSync(dump, "utf8")) as Spawned;
   } finally { recorder.stop(); await instance.dispose(); }
@@ -59,6 +64,13 @@ describe("Grok Full access: `default` always, one-time allows only", () => {
   it("picks allow_once even when grok lists allow_always first", async () => {
     const { decision } = await fullAccessTurn("permission-session-first", "once");
     expect(decision).toEqual({ outcome: { outcome: "selected", optionId: "allow-once" } });
+  }, 30000);
+
+  // design r4 5.4 (ACP drivers under "Ask before every change"): a project turn that asks before every change is a normal turn at Full
+  // access too, so grok's ask reaches Murage as a card instead of being allowed by the driver
+  it("Ask before every change: the ask is a card, never a driver allow", async () => {
+    const { decision, opened } = await fullAccessTurn("permission-session-first", "ask-every", { askEveryChange: true });
+    expect({ opened, decision }).toEqual({ opened: { requestType: "permission" }, decision: undefined });
   }, 30000);
 
   it("cancels when grok offers only allow_always, rather than leave a standing grant", async () => {

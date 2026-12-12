@@ -6,6 +6,7 @@ import { admissibleSentenceRanges, claimsCompatible, parseAuthoredStatement } fr
 import { pipCounterId } from "./pip-kinds.ts";
 import { inheritEdge } from "./revoke-commit.ts";
 import { insertMemoryRecord } from "./record-write.ts";
+import { memcoreOn } from "../memcore/door.ts";
 
 export interface StanceEvent { verdict: "reinforce" | "contradict" | "related"; handle: { sourceId: string; revision: number; start: number; end: number } }
 export interface StanceBinding { support: Record<string, string[]>; events?: Record<string, Record<string, StanceEvent>> }
@@ -64,7 +65,8 @@ export function reconcilePipStances(db: DatabaseSync, onlyBot?: string) {
       if (!counter) continue;
       const old: string[] = JSON.parse(String(counter.entities)), kept = old.filter(e => e.startsWith("kept:") && eligible.some(event => event.handle.sourceId === e.slice(5)));
       const entities = [targetId, `gen:${gen}`, ...occasions.map(o => `occ:${o}`), ...kept, ...(opposing.length > 64 ? ["saturated"] : [])];
-      if (counter.state === "active" && JSON.stringify(old) !== JSON.stringify(entities)) {
+      // D4 (lane q1025-memraw-cutover): with the 1.0.25 core switched on a counter is not rewritten as a new active old-store version
+      if (counter.state === "active" && JSON.stringify(old) !== JSON.stringify(entities) && !memcoreOn()) {
         const version = Number(counter.version) + 1, now = Date.now();
         db.prepare("UPDATE memory_records SET state='superseded',valid_to=? WHERE id=? AND version=?").run(now, cid, Number(counter.version));
         insertMemoryRecord(db, { id: cid, version, scopeId: String(counter.scope_id), kind: "pip-counter", text: String(counter.text), assertion: "assistant-inference", state: "active", validFrom: now, supersedesId: cid, createdAt: now });

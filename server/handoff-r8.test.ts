@@ -21,9 +21,10 @@ import { findDelegationReceipt } from "./delegations.ts";
 import { checkDelegationRoute, continuationOutcome, runDeliverSharedResult, type CheckDelegationRouteContext } from "./handoff-boundary.ts";
 import { closeMessageDb } from "./message-db.ts";
 import { configureStatusRoster, failureCodeFrom, outboundWords, status, statusFromNote, statusFromStored } from "./murage-status.ts";
-import { botMessages, botViewer } from "./bot-read.ts";
+import { botMessages, botViewer, fixedCopy } from "./bot-read.ts";
+import { isMurageVoice } from "./murage-voice.ts";
 import { continuationResultsPrompt } from "./project-prompt.ts";
-import { recordRefusedStart } from "./refused-start.ts";
+import { keptRefusal, recordRefusedStart, refusalDetails } from "./refused-start.ts";
 import { configureResultEgress, type ResultEgressDeps } from "./result-egress.ts";
 import { requestDiagnostic, requestEnding } from "./room-request-status.ts";
 import { completeRequest, finishRequestTurn, insertRoomRequest, type RoomRequest } from "./room-requests.ts";
@@ -124,9 +125,56 @@ describe("R8-02: a request's ending is a kept status, never a parsed note", () =
     runDeliverSharedResult({ store: boundaryStore(store), rows: new RowSink(store), comms: { reply: () => undefined, clearFinishing: () => undefined } as never }, finished);
     const written = store.messagesFor(asker.threadId).find(message => message.requestId === request.id);
     expect(written?.tool?.name).toBe("Delegated turn could not start: its provider had an error");
-    expect(JSON.stringify(store.messagesFor(asker.threadId))).not.toMatch(/PRIVATE|OWNER-PLAN/);
+    // C08 (MAIN-RULING 2026-12-10, q1026-delegfail): the owner reads the start's own words (scrubbed) and the Diagnostic ID in the row's details field.
+    // That field is owner-only: the row is a Murage line, so it is never a memory source (memory/capture.ts isMurageVoice) and a bot reads only its
+    // kept status, if any (bot-read.ts fixedCopy); every other field stays free of the engine's words.
+    expect(written?.tool?.errorDetails).toBe(refusalDetails(FORGED, request.id));
+    expect(isMurageVoice(written)).toBe(true);
+    // an owner-only status key: a bot reads no words of this row at all
+    expect(fixedCopy(written)).toBeUndefined();
+    const { errorDetails: _ownerOnly, ...botFacingTool } = written!.tool!;
+    expect(JSON.stringify(store.messagesFor(asker.threadId).map(message => message.id === written!.id ? { ...message, tool: botFacingTool } : message))).not.toMatch(/PRIVATE|OWNER-PLAN/);
     expect(JSON.stringify(findDelegationReceipt(request.id))).not.toMatch(/PRIVATE|OWNER-PLAN/);
     void worker;
+  });
+
+  it("C08 replay: a diagnostic an earlier build cut before its scrub is never published in the asker's row (Astra precheck on 603ddfb0e3)", () => {
+    const { store, asker, ask } = world();
+    const request = ask("ask:cut-key");
+    // what an earlier build kept: the raw reason, cut at 4096 by the store inside a private key, so the scrubber never sees its closing line
+    const raw = "refused ".repeat(500) + "\n-----BEGIN PRIVATE " + "KEY-----\n" + "FIXTUREKEYBODY".repeat(40) + "\n-----END PRIVATE " + "KEY-----\n";
+    finishRequestTurn(database(), request.id, { ok: false, now: 2, ending: status("delegated_turn_could_not_start", { why: "setup" }), diagnostic: raw });
+    expect(requestDiagnostic(database(), request.id)).toHaveLength(4096);
+    // the owed-result sweep delivers it now, through the one reader
+    runDeliverSharedResult({ store: boundaryStore(store), rows: new RowSink(store), comms: { reply: () => undefined, clearFinishing: () => undefined } as never }, { ...request, state: "failed" as const });
+    const written = store.messagesFor(asker.threadId).find(message => message.requestId === request.id);
+    expect(written?.tool?.name).toMatch(/^Delegated turn could not start/);
+    expect(JSON.stringify(written)).not.toContain("FIXTUREKEYBODY");
+  });
+
+  it("C08 replay: a legacy 200-char raw diagnostic cut inside a private key is never published in the asker's row (Astra precheck on b5a388a806)", () => {
+    const { store, asker, ask } = world();
+    const request = ask("ask:cut-key-200");
+    // what 1be7792949's shared-drain catch exit kept: String(error).slice(0, 200), raw, cut inside the key so its closing line is gone
+    const raw = ("Turn refused\n-----BEGIN PRIVATE " + "KEY-----\n" + "FIXTUREKEYBODY".repeat(40) + "\n-----END PRIVATE " + "KEY-----\n").slice(0, 200);
+    finishRequestTurn(database(), request.id, { ok: false, now: 2, ending: status("delegated_turn_could_not_start", { why: "setup" }), diagnostic: raw });
+    expect(requestDiagnostic(database(), request.id)).toBe(raw);
+    runDeliverSharedResult({ store: boundaryStore(store), rows: new RowSink(store), comms: { reply: () => undefined, clearFinishing: () => undefined } as never }, { ...request, state: "failed" as const });
+    const written = store.messagesFor(asker.threadId).find(message => message.requestId === request.id);
+    expect(written?.tool?.name).toMatch(/^Delegated turn could not start/);
+    expect(JSON.stringify(written)).not.toContain("FIXTUREKEYBODY");
+  });
+
+  it("C08 replay: a kept refusal whose key was scrubbed whole is still published in the asker's row, with its Diagnostic ID", () => {
+    const { store, asker, ask } = world();
+    const request = ask("ask:kept-key");
+    const kept = keptRefusal("Turn refused\n-----BEGIN PRIVATE " + "KEY-----\n" + "FIXTUREKEYBODY".repeat(40) + "\n-----END PRIVATE " + "KEY-----\n");
+    finishRequestTurn(database(), request.id, { ok: false, now: 2, ending: status("delegated_turn_could_not_start", { why: "setup" }), diagnostic: kept });
+    runDeliverSharedResult({ store: boundaryStore(store), rows: new RowSink(store), comms: { reply: () => undefined, clearFinishing: () => undefined } as never }, { ...request, state: "failed" as const });
+    const written = store.messagesFor(asker.threadId).find(message => message.requestId === request.id);
+    expect(written?.tool?.errorDetails ?? "").toContain("Turn refused");
+    expect(written?.tool?.errorDetails).toContain(`Diagnostic ID: ${request.id}`);
+    expect(JSON.stringify(written)).not.toContain("FIXTUREKEYBODY");
   });
 
   it("an older row whose note holds the forged text reads as plainly not finished", () => {

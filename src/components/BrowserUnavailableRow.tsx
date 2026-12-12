@@ -44,7 +44,8 @@ export function BrowserUnavailableRow({ reason, botName, botId }: { reason: stri
           <span>{failure?.code==='browser_release_failed'?t('browser.releaseFailed',{name:botName||t('browserUnavailable.thisBot')}):failure?t(failure.messageKey):t(SUMMARY_KEY[kind], { bot: botName || t("browserUnavailable.thisBot") })}</span>{failure&&" "}
           {failure&&(failure.code==='browser_extension_setup_required'&&botId?<BrowserFinishSetup botId={botId}/>:failure.code==='browser_release_failed'&&botId?<BrowserReleaseRetry botId={botId}/>:<BrowserRecoveryAction botId={botId??''} code={failure.code}/>)}
           {failure?.offer&&botId&&<BrowserFailureChoice botId={botId}/>}
-          {!NO_DETAILS.has(kind) && (
+          {/* Chrome waiting for Allow says it all in plain words with its action; its details are engine text (LEDGER B14: never shown). */}
+          {failure?.code !== 'allow_not_given' && !NO_DETAILS.has(kind) && (
             <details className="mt-0.5 text-[12px]">
               <summary className="cursor-pointer select-none">{t("browserUnavailable.details")}</summary>
               <span className="font-mono">{failure?.details??reason}</span>
@@ -65,5 +66,5 @@ function BrowserFinishSetup({botId}:{botId:string}){
 
 function BrowserReleaseRetry({botId}:{botId:string}){
  const [pending,setPending]=useState(false),[error,setError]=useState('');
- return <><button disabled={pending} onClick={()=>{setPending(true);setError('');void api(`/api/bots/${encodeURIComponent(botId)}/browser-choice/retry`,{method:'POST',body:'{}'}).then(result=>{if(result.bot?.browserRelease)setError(result.bot.browserRelease.reason??t('browser.releaseWaiting'));}).catch(e=>setError(String(e))).finally(()=>setPending(false));}}>{t('browser.retry')}</button>{error&&<p role="alert">{error}</p>}</>;
+ return <><button disabled={pending} onClick={()=>{setPending(true);setError('');void api(`/api/bots/${encodeURIComponent(botId)}/browser-choice/retry`,{method:'POST',body:'{}'}).then(result=>{if(result.bot?.browserRelease)setError(result.bot.browserRelease.reason??t('browser.releaseWaiting'));}).catch(e=>setError(e instanceof Error?e.message:String(e))).finally(()=>setPending(false));}}>{t('browser.retry')}</button>{error&&<p role="alert">{error}</p>}</>;
 }

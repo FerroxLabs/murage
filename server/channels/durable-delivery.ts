@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { channelEnqueueRefusal } from "../remote-control.ts";
 import { channelReply } from "./reply-text.ts";
 import { buildSchema, id, type DeliveryMedia as Media, type DeliveryQuote as Quote, type State } from "./delivery-ledger-v1.ts";
 import { LEDGER_INVALID, LedgerStore, ledgerExists } from "./delivery-ledger-store.ts";
@@ -45,16 +46,19 @@ interface Options {
 const windowMs = 7 * 86400000;
 const pending = (s: string) => ["accepted", "queued", "sending"].includes(s);
 const settled = (s: string) => s === "sent" || s === "cancelled";
+/** Ends with no further automatic send: kept for the owner to review, never past the admission window. */
+const failed = (s: string) => s === "uncertain" || s === "rejected" || s === "needs-review";
+const done = (r: { state: string; occurredAt: number }, now: number) => settled(r.state) || (failed(r.state) && r.occurredAt < now - windowMs);
 /** The same post-reclamation view is used for capacity, admission and resend. */
 function keepTombstone(row: LineageRow, now: number, referenced: Set<string>) {
   return row.occurredAt >= now - windowMs || (row.expiresAt !== undefined && row.expiresAt > now) || referenced.has(row.deliveryId);
 }
 function reclaimed(state: State, now: number) {
-  const referenced = new Set(state.records.filter(r => !settled(r.state)).flatMap(r => r.sourceDeliveryId ? [r.sourceDeliveryId] : []));
+  const referenced = new Set(state.records.filter(r => !done(r, now)).flatMap(r => r.sourceDeliveryId ? [r.sourceDeliveryId] : []));
   return {
-    records: state.records.filter(r => !settled(r.state)),
+    records: state.records.filter(r => !done(r, now)),
     tombstones: [...state.tombstones.filter(r => keepTombstone(r, now, referenced)),
-      ...state.records.filter(r => settled(r.state) && keepTombstone(r, now, referenced)).map(r => ({
+      ...state.records.filter(r => done(r, now) && keepTombstone(r, now, referenced)).map(r => ({
         deliveryId: r.deliveryId, ...(r.dedupeId ? { dedupeId: r.dedupeId } : {}), ...(r.sourceDeliveryId ? { sourceDeliveryId: r.sourceDeliveryId } : {}),
         ...(r.expiresAt === undefined ? {} : { expiresAt: r.expiresAt }), ...(r.expiryKnown ? { expiryKnown: true as const } : {}), occurredAt: r.occurredAt,
       }))],
@@ -166,6 +170,19 @@ export class DurableDelivery {
       } finally { store.release(); }
     }
   }
+  /** CHIEF-TRANSFER: a moved pairing keeps its receipts. The key the ledger checks is a digest of the whole binding, which names the Chief, so a move
+   * changes it. This rewrites only that key (records, tombstones and recipient are untouched); a re-run after a crash finds `to` already there. */
+  static rekey(options: { file: string; recipient: string; from: string; to: string; writeFile?: Options["writeFile"] }): void {
+    if (!ledgerExists(options.file)) return;
+    const store = new LedgerStore(options.file, options.writeFile);
+    try {
+      const row = store.row(), found = store.load(20_000, { migrate: false });
+      if (!found) return;
+      if (found.state.bindingKey === options.to && found.state.recipient === options.recipient) return;
+      if (found.state.bindingKey !== options.from || found.state.recipient !== options.recipient) throw new Error("Channel receipt binding mismatch");
+      store.commit({ ...found.state, bindingKey: options.to }, !row && found.row.legacy === "kept" ? { legacy: "kept", sha: found.row.legacy_sha256, by: store.nonce } : undefined);
+    } finally { store.release(); }
+  }
   /** True when a store row or a v1 root exists for this ledger. Never creates the store; a read error answers true (the constructor then fails closed). */
   static exists(file: string): boolean { return ledgerExists(file); }
 
@@ -260,6 +277,16 @@ export class DurableDelivery {
       return { commit: true, result: undefined };
     });
     this.cancelAudio(deliveryId);
+  }
+  /** Owner Dismiss for channels with no per-record review (Slack, Discord): every failed record is settled at once. */
+  dismissFailed(): number {
+    const ids = this.state.records.filter(r => failed(r.state)).map(r => r.deliveryId);
+    if (ids.length) this.mutate(s => {
+      for (const record of s.records) if (failed(record.state)) review(record);
+      return { commit: true, result: undefined };
+    });
+    for (const id of ids) this.cancelAudio(id);
+    return ids.length;
   }
   /** Commit the deadline before ingress marks it mirrored. Replays can only tighten it. */
   setExpiry(deliveryId: string, expiresAt: number): boolean {
@@ -399,11 +426,13 @@ export class DurableDelivery {
     const { removed, failed } = await retirement;
     return { removed, failed };
   }
+  /** Counts the post-reclamation view, so a failed record past the window stops warning and stops counting toward a channel's limit (WhatsApp unfinished()). */
   status() {
-    return { pending: this.state.records.filter(r => pending(r.state)).length,
-      uncertain: this.state.records.filter(r => r.state === "uncertain").length,
-      rejected: this.state.records.filter(r => r.state === "rejected").length,
-      needsReview: this.state.records.filter(r => r.state === "needs-review").length };
+    const records = reclaimed(this.state, this.now()).records;
+    return { pending: records.filter(r => pending(r.state)).length,
+      uncertain: records.filter(r => r.state === "uncertain").length,
+      rejected: records.filter(r => r.state === "rejected").length,
+      needsReview: records.filter(r => r.state === "needs-review").length };
   }
   /** True when this delivery id is already a record or a tombstone (so a resend need not redo expensive work). */
   has(deliveryId: string): boolean { return contains(this.state, deliveryId); }
@@ -447,8 +476,10 @@ export class DurableDelivery {
         let run:{id:string};
         try{run=this.options.runs.enqueue({ deliveryId: r.deliveryId, prompt: r.prompt, ...(r.media?.length ? { media: r.media.map(m => ({ ...m })) } : {}) });}
         catch(error){
-          if(!(error instanceof Error)||!/^HUMAN_(?:LINK_REQUIRED|BINDING_REVOKED)/.test(error.message))throw error;
-          change(x=>{x.response=channelReply("channelReply.linkAccount");});
+          // remotedm (A): a paused channel and an unlinked sender are answered in the DM, never retried as a delivery failure.
+          const refusal=channelEnqueueRefusal(error);
+          if(!refusal)throw error;
+          change(x=>{x.response=refusal;});
           continue;
         }
         if (!this.active()) return;

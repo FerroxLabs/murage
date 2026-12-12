@@ -1,3 +1,4 @@
+import { KEY_PREFIXES } from "../shared/provider-secret-mask.mjs";
 import { MAX_BOT_PACKAGE_ENTRIES, MAX_BOT_PACKAGE_EXPANDED_BYTES, normalizeBotPackagePath } from "./bot-package-manifest.ts";
 
 export interface BotPackageScanFile { path: string; content: string | Uint8Array }
@@ -29,16 +30,26 @@ export interface BotPackageScanResult {
   state?: "too-large" | "unavailable";
 }
 const MAX_FINDINGS = 1000;
+// 1.0.26 q1026-exportsecrets (MAIN-RULING heartbeat 07:14 (1)): one text file is scanned only up to this size;
+// a bigger one is refused, so every rule's work per file is bounded.
+export const MAX_SCAN_FILE_BYTES = 10 * 1024 * 1024;
 // Deliberately bounded token lengths and no nested repetition. These are
 // indicators for export review, never a malware-free or secret-free guarantee.
 const RULES = [
   { rule: "private-key", severity: "block", pattern: /-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----/g },
-  { rule: "provider-token", severity: "block", pattern: /\b(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,512}|gh[pousr]_[A-Za-z0-9]{20,255}|github_pat_[A-Za-z0-9_]{20,255}|xox[baprs]-[A-Za-z0-9-]{20,255}|AKIA[A-Z0-9]{16})\b/g },
+  // 1.0.26 q1026-exportsecrets: the app's one provider key list (Google, Hugging Face, Stripe, ...), so the
+  // final export scan refuses every shape the export filter removes; no second copy of the list.
+  { rule: "provider-token", severity: "block", pattern: new RegExp(KEY_PREFIXES.map(prefix => prefix.source).join("|"), "g") },
+  // 1.0.26 q1026-exportsecrets: a password written into an address (https://owner:password@host). Sign-in store
+  // files (.netrc, .pgpass, .npmrc, .docker/config.json, ...) are never read: the export leaves them out by name
+  // (export-secrets.ts, MAIN-RULING heartbeat 07:14 (1)). Every rule here is linear: no lookbehind and no
+  // unbounded repetition before a bounded one.
+  { rule: "password-field", severity: "block", pattern: /\b[a-z][a-z0-9+.-]{0,20}:\/\/[^\s:\/@"'\\<>]{0,128}:[^\s@\/"'\\<>]{1,256}@/gi },
   { rule: "bearer-token", severity: "block", pattern: /\bBearer[ \t]+[A-Za-z0-9._~+\/-]{16,2048}={0,2}/gi },
   { rule: "credential-value", severity: "block", pattern: /\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|secret[_-]?key)["']?[ \t]{0,20}[:=][ \t]{0,20}["']?[A-Za-z0-9_./+~-]{16,2048}/gi },
   { rule: "session-cookie", severity: "block", pattern: /\b(?:session(?:id|_id|_token)?|auth_token|connect\.sid|__Secure-[A-Za-z0-9_-]{1,80})["']?[ \t]{0,20}[:=][ \t]{0,20}["']?[A-Za-z0-9%_./+~-]{16,2048}/gi },
   { rule: "jwt-token", severity: "block", pattern: /\beyJ[A-Za-z0-9_-]{8,1024}\.[A-Za-z0-9_-]{8,2048}\.[A-Za-z0-9_-]{8,1024}\b/g },
-  { rule: "machine-local-path", severity: "review", pattern: /(?:\/(?:Users|home|root|Volumes)\/[^\s"'<>]{1,240}|(?<![A-Za-z0-9])[A-Za-z]:\\[^\s"'<>]{1,240}|~\/[^\s"'<>]{1,240})/g },
+  { rule: "machine-local-path", severity: "review", pattern: /(?:\/(?:Users|home|root|Volumes)\/[^\s"'<>]{1,240}|\b[A-Za-z]:\\[^\s"'<>]{1,240}|~\/[^\s"'<>]{1,240})/g },
   { rule: "environment-lookup", severity: "review", pattern: /(?:\bprocess\.env(?:\.[A-Za-z_][A-Za-z0-9_]{0,127}|\[)|\bos\.(?:environ|getenv)\b|\$\{?[A-Z_][A-Z0-9_]{1,127}\}?|\$env:[A-Za-z_][A-Za-z0-9_]{0,127})/g },
 ] as const;
 
@@ -120,6 +131,7 @@ export function scanBotPackageContents(files: readonly BotPackageScanFile[], onP
     if (totalBytes > MAX_BOT_PACKAGE_EXPANDED_BYTES) {
       add(path, "byte-limit", "block"); result.truncated = true; break;
     }
+    if (size > MAX_SCAN_FILE_BYTES) { add(path, "file-too-large-to-scan", "block"); continue; }
     // A binary asset can happen to decode as UTF-8 (for example a small PDF).
     // Its format still requires separate review; readable bytes are not proof.
     if (/\.(?:png|jpe?g|gif|webp|ico|pdf|zip|gz|wasm|exe|dll|so|dylib|mp[34]|wav|woff2?|ttf)$/i.test(file.path)) {

@@ -86,11 +86,11 @@ export function CallTargetButton({
   const rootRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const helpId = useId();
-  // "Call a bot" from What's new: press this button once it can answer.
+  // "Call a bot" from What's new, or Call on the pill, dock or bubble: press this button once it can answer. Already on that call: keep it.
   const callRequest = useCallRequest();
   useEffect(() => {
-    if (callRequest === targetId && capabilitiesReady && takeCallRequest(targetId)) buttonRef.current?.click();
-  }, [callRequest, targetId, capabilitiesReady]);
+    if (callRequest === targetId && capabilitiesReady && takeCallRequest(targetId) && !active) buttonRef.current?.click();
+  }, [callRequest, targetId, capabilitiesReady, active]);
   const label = active
     ? t("calls.hangUpOn", { name: targetName })
     : !capabilitiesReady

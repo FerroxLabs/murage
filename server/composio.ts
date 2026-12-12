@@ -5,10 +5,11 @@ import { channelReplyLanguage, channelReplyPacks } from "./channels/reply-text.t
 // still hold a Worker identity, the legacy broker until it is claimed). No key
 // a person typed in is ever read here: a stored own key stays on disk, unused.
 import { toolSlugsOf, withScopeHint, type ScopeRoute } from "./connector-scope-hint.ts";
-import { composioFetch, composioAdmissionStatus, retryComposioRecovery, configureComposioLifecycle, applyComposioAdmissionStatus, resetComposioLifecycleForTests } from "./composio-lifecycle.ts";
+import { composioFetch, asOwnerClick, composioAdmissionStatus, retryComposioRecovery, mintMissingComposioToken, configureComposioLifecycle, applyComposioAdmissionStatus, resetComposioLifecycleForTests } from "./composio-lifecycle.ts";
 import { withForeignTimesNote } from "./connector-time-note.ts";
 import { ownerTimeZone } from "./owner-time-zone.ts";
 import { DATA_DIR, type AppConfig } from "./config.ts";
+import { credentialEnv } from "./workspace-secrets.ts";
 import {
   CONNECTED_APP_ACTION_TIMEOUT_MS,
   CONNECTED_APP_OPERATION_LIFETIME_MS,
@@ -74,6 +75,8 @@ import {
   hasInventory,
   invalidateInventory,
   rekeyInventory,
+  inventoryIsFresh,
+  inventoryScope,
   inventoryVersion,
   peekInventory,
   readInventory,
@@ -138,7 +141,7 @@ const connectorServiceSchema = z.object({
     expiresAt: z.number().finite().optional(),
   })).optional(),
 });
-const connectorServicesResponseSchema = z.object({ services: z.record(z.string(), connectorServiceSchema).optional() });
+const connectorServicesResponseSchema = z.object({ services: z.record(z.string(), connectorServiceSchema).optional(), complete: z.boolean().optional() });
 const removalResponseSchema = z.object({ removed: z.number() });
 const authUrlResponseSchema = z.object({ url: z.string().optional() });
 
@@ -389,12 +392,10 @@ export function resetManagedBrokerState(): void {
   legacyMovedElsewhere = false;
   legacyRetiredObserved = false;
   unreachableLoggedAt.clear();
-  shopifyReconnectShown.clear();
-  lastProbeCause = null;
   clearAllHealth();
   idleProbeAt.clear();
-  fluxReadiness = null;
-  fluxReadinessProbe = null;
+  fluxCallFailed = null;
+  missingTokenMintAt = 0;
   fluxAccountStatus = null;
   fluxAccountStatusFailure = null;
   resetComposioLifecycleForTests();
@@ -428,7 +429,7 @@ function setManagedBrokerAccessInner(access: unknown): void {
 function workerBrokerCredential(): { url: string; token: string } | null {
   if (managedBrokerAccess !== undefined) return managedBrokerAccess;
   const url = process.env.MURAGE_COMPOSIO_BROKER_URL?.trim();
-  const token = process.env.MURAGE_COMPOSIO_BROKER_TOKEN?.trim();
+  const token = credentialEnv.MURAGE_COMPOSIO_BROKER_TOKEN?.trim();
   if (!url || !token) return null;
   if (!managedBrokerToken.test(token)) throw new Error("The connected-apps service token is invalid");
   return { url: normalizeManagedBrokerUrl(url), token };
@@ -500,16 +501,20 @@ function fluxBrokerCandidate(): { url: string; token: string } | null {
   if (managedFluxAccess !== undefined) return managedFluxAccess;
   const url = fluxBrokerUrl();
   if (!url) return null;
-  const token = process.env.MURAGE_FLUX_COMPOSIO_BROKER_TOKEN?.trim() || devFluxToken(url).token;
+  const token = credentialEnv.MURAGE_FLUX_COMPOSIO_BROKER_TOKEN?.trim() || devFluxToken(url).token;
   if (!token || !managedBrokerToken.test(token)) return null;
   return { url, token };
 }
 
-/** The Flux broker, only while its health probe says it is ready. */
+/** The Flux broker, unless a real call to it just failed. A real call is its own health check (q1025-cut9,
+ * fd-deleteaudit-1025 row 9): no /health probe gates it, and with no answer yet real calls decide. */
 function fluxBrokerAccess(): BrokerAccess | null {
   const candidate = fluxBrokerCandidate();
-  if (candidate) healReadiness(candidate.url);
-  if (!candidate || !fluxReadiness || fluxReadiness.url !== candidate.url || !fluxReadiness.ready) return null;
+  if (!candidate) return null;
+  // The mark lasts 20 s. With the Worker to serve meanwhile, FluxRouter's own hold counts too, mark or no mark:
+  // a restart loses the mark and a late success clears it, but the hold stays (q1025-cut9 r3/r4).
+  if (fluxCallFailed && fluxCallFailed.url === candidate.url && Date.now() - fluxCallFailed.at < FLUX_NOT_READY_TTL_MS) return null;
+  if (legacyBrokerAccess() !== null && composioAdmissionStatus(`${candidate.url}/v1/mcp`).outcome === "held") return null;
   return { ...candidate, kind: "flux" };
 }
 
@@ -539,32 +544,12 @@ function tokenError(): string | undefined {
 }
 
 // ── Flux broker readiness ──────────────────────────────────────────────
-// `activeBroker` must stay synchronous, so it reads a cache that the async
-// routes prime. A healthy answer is trusted for 5 minutes; an unhealthy one
-// for only 20 seconds, so a transient blip cannot pull connected apps away
-// from every bot for 5 minutes. The initial value is "not ready".
-const FLUX_READY_TTL_MS = 5 * 60_000;
+// What the last real call to the broker said. A dropped connection, a 404 (the broker is dark) or a 401 (the token
+// no longer works) marks Flux down. With the Worker still eligible, calls go to it for the next 20 seconds and then
+// try Flux again. With nothing to fall back to, the next call, turn or route tries Flux again at once
+// (primeBrokerReadiness clears the mark), so one failed call never poisons the rest of a turn.
 const FLUX_NOT_READY_TTL_MS = 20_000;
-/** 1.0.10 (NOLIMITS-CARDS A8): a readiness probe tries up to 3 times, 4 s each,
- * 0.5 s then 1.5 s apart, before it records "not ready": one jittery connect
- * (ETIMEDOUT while the broker answers) no longer takes connected apps away.
- * Only a failure with no answer retries; an HTTP answer is final. */
-export const FLUX_PROBE_TIMEOUT_MS = 4_000;
-export const FLUX_PROBE_BACKOFF_MS: readonly number[] = [500, 1_500];
-let probeBackoffMs: readonly number[] = FLUX_PROBE_BACKOFF_MS;
-/** Test hook: shorten (or, with no argument, restore) the probe's backoff. */
-export function setFluxProbeBackoffMsForTests(ms?: readonly number[]): void {
-  probeBackoffMs = ms ?? FLUX_PROBE_BACKOFF_MS;
-}
-/** Three network attempts, including the authority's 30 s and 60 s transient floors. */
-export const FLUX_PROBE_DEADLINE_MS = FLUX_PROBE_TIMEOUT_MS * (FLUX_PROBE_BACKOFF_MS.length + 1) + 30_000 + 60_000;
-/** How long a turn's connector MOUNT waits on a readiness probe another request
- * already started, when there is no earlier ready answer to keep using.
- * Without the wait, the turn read the not-yet-updated cache, mounted no
- * Composio, and its first connector call failed with "tools never loaded".
- * 1.0.10 (A8): the probe's remaining deadline, so a mount covers the retries;
- * bounded so a slow or hung broker can never hang a turn. */
-export const FLUX_MOUNT_WAIT_CAP_MS = FLUX_PROBE_DEADLINE_MS;
+let fluxCallFailed: { url: string; at: number } | null = null;
 
 // 1.0.10 (A8): Node gives each address family 250 ms to connect before it tries
 // the next. Behind a missing IPv6 route a slow IPv4 connect was abandoned and the
@@ -575,30 +560,11 @@ try {
 } catch { /* an older runtime keeps its default */ }
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms); });
-let mountWaitCapMs = FLUX_MOUNT_WAIT_CAP_MS;
-/** Test hook: shrink (or, with no argument, restore) the mount wait cap. */
-export function setMountWaitCapMsForTests(ms?: number): void {
-  mountWaitCapMs = ms ?? FLUX_MOUNT_WAIT_CAP_MS;
-}
-
-/** Wait for `promise`, but never longer than `ms`; resolves either way. */
-async function settleWithin(promise: Promise<void>, ms: number): Promise<void> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    await Promise.race([
-      promise.catch(() => {}),
-      new Promise<void>((resolve) => { timer = setTimeout(resolve, ms); }),
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-}
-let fluxReadiness: { url: string; ready: boolean; at: number; retryAt?: number } | null = null;
 /** What Flux last said to the app's own background calls, per route family: a 429 or a 5xx
  * opens it (exponential, jittered, Retry-After honoured) and every background caller waits. */
 configureComposioLifecycle(() => {
   const flux = fluxBrokerCandidate(), legacy = workerBrokerCredential();
-  return { fluxBrokerUrl: fluxBrokerUrl(), legacyBrokerUrl: legacy?.url, legacyClaimed: legacyClaim().state === "claimed", prepareLegacy: false,
+  return { fluxBrokerUrl: fluxBrokerUrl(), legacyBrokerUrl: legacy?.url, prepareLegacy: false,
     brokerCredentials: [flux, legacy].flatMap(access => access ? [{ url: access.url, tokenFingerprint: brokerTokenFingerprint(access.token) }] : []) };
 });
 const admissionFor = (family: "health" | "data" = "data") => {
@@ -606,11 +572,6 @@ const admissionFor = (family: "health" | "data" = "data") => {
   return composioAdmissionStatus(base ? `${base}/${family === "health" ? "health" : "v1/mcp"}` : undefined);
 };
 const admissionHeld = () => admissionFor().outcome === "held";
-/** Whether a readiness answer is still the one to use (its own retry time when it has one). */
-function readinessFresh(cached: { ready: boolean; at: number; retryAt?: number }, now = Date.now()): boolean {
-  if (cached.retryAt !== undefined) return now < cached.retryAt;
-  return now - cached.at < (cached.ready ? FLUX_READY_TTL_MS : FLUX_NOT_READY_TTL_MS);
-}
 
 /** How long after the last connector use the app still counts as in use. Past it, nothing
  * here asks Flux anything on its own (the background health pass, the allowance line). */
@@ -620,15 +581,13 @@ let lastConnectorUseAt = -Infinity;
 export function noteConnectorUse(): void { lastConnectorUseAt = Date.now(); }
 export function connectorRecentlyUsed(now = Date.now()): boolean { return now - lastConnectorUseAt < CONNECTOR_IDLE_AFTER_MS; }
 const flights = new SingleFlight();
-let fluxReadinessProbe: { url: string; promise: Promise<void>; deadline: number } | null = null;
 
 // Why connected apps read as unreachable. Every path that ends in "unreachable"
 // logs one line with the cause (an HTTP status or an error code, never a token,
 // header, URL or body), at most once per cause per 5 minutes.
 const UNREACHABLE_LOG_THROTTLE_MS = 5 * 60_000;
-type UnreachableRoute = "readiness probe" | "tool call" | "session" | "panel";
+type UnreachableRoute = "tool call" | "session" | "panel";
 const unreachableLoggedAt = new Map<string, number>();
-let lastProbeCause: string | null = null;
 
 function safeCause(raw: string): string {
   return raw.replace(/[^A-Za-z0-9_ .:-]/g, "").slice(0, 120) || "unknown";
@@ -659,106 +618,40 @@ function logUnreachable(route: UnreachableRoute, cause: string): void {
   console.warn(`connected apps: unreachable (${route}): ${safe}`);
 }
 
-async function probeFluxReadiness(url: string): Promise<void> {
-  const deadline = Date.now() + FLUX_PROBE_DEADLINE_MS;
-  let ready = false;
-  let cause: string | null = null;
-  let retryAt: number | undefined;
-  let limited = false;
-  for (let attempt = 0; ; attempt++) {
-    try {
-      const response = await composioFetch(`${url}/health`, { redirect: "error", signal: AbortSignal.timeout(FLUX_PROBE_TIMEOUT_MS) });
-      if (response.headers.get("x-connected-apps-admission") === "held") {
-        retryAt = admissionFor("health").retryAt;
-        limited = true;
-        cause ??= `HTTP ${response.status}`;
-        void response.body?.cancel().catch(() => {});
-        break;
-      }
-      const body = response.status === 200 ? await response.json().catch(() => null) : null;
-      ready = body !== null && typeof body === "object" && (body as { ready?: unknown }).ready === true;
-      cause = ready ? null : response.status === 200 ? "HTTP 200 health not ready" : `HTTP ${response.status}`;
-      if (!ready && isBackoffStatus(response.status)) {
-        const delay = Math.max(0, (admissionFor("health").retryAt ?? Date.now()) - Date.now());
-        limited = response.status === 429;
-        // Every HTTP refusal, including the first 5xx, supplies a retry deadline.
-        retryAt = Date.now() + delay;
-        void response.body?.cancel().catch(() => {});
-      }
-      break;
-    } catch (error) {
-      // no answer at all (a connect timeout, a reset, a name lookup, the attempt's own timeout): try again. Any other
-      // failure (a redirect, a bad URL) is final (fix round, Grok Medium)
-      ready = false;
-      cause = errorCause(error);
-      const backoff = probeBackoffMs[attempt];
-      if (backoff === undefined || !probeRetryable(error)) break;
-      retryAt = admissionFor("health").retryAt;
-      const delay = Math.max(backoff, (retryAt ?? Date.now()) - Date.now());
-      if (Date.now() + delay + FLUX_PROBE_TIMEOUT_MS > deadline) break;
-      await sleep(delay);
-    }
-  }
-  lastProbeCause = cause;
-  if (cause !== null) logUnreachable("readiness probe", cause);
-  if (fluxBrokerCandidate()?.url === url) {
-    // A request limit says nothing about whether Flux is up: the last good answer stands (connected apps
-    // and their cached tools stay), and the next look is a backoff away instead of 20 s.
-    const previous = fluxReadiness;
-    const keep = limited && previous !== null && previous.url === url && previous.ready;
-    fluxReadiness = { url, ready: keep ? true : ready, at: Date.now(), ...(retryAt !== undefined ? { retryAt } : {}) };
-  }
-}
 
-/** Readiness must never be trusted past its lifetime by a reader that does
- * not probe. Every synchronous read of it checks the age, and a stale or
- * missing answer starts a background probe (one at a time, never awaited). The
- * negative answer is the one that matters: with it, an outage that has ended
- * is noticed one negative TTL later by whichever reader asks next, with no
- * restart and nothing pressed. */
-function healReadiness(url: string): void {
-  const cached = fluxReadiness;
-  if (cached && cached.url === url && readinessFresh(cached)) return;
-  if (fluxReadinessProbe && fluxReadinessProbe.url === url) return;
-    void primeBrokerReadiness({ turn: true }).catch(() => {});
-}
-
-/** Refresh the Flux broker's readiness when the cache is stale.
- *
- * One probe at a time. A route awaits it (bounded by the 5-second probe
- * timeout). A turn passes `{ turn: true }` and never waits on a probe that is
- * already running, so an offline laptop adds the probe to at most one turn
- * per negative TTL. A connector MOUNT passes `{ turn: true, mount: true }`: it
- * joins a probe already running (the same promise, so no second probe) for at
- * most FLUX_MOUNT_WAIT_CAP_MS, then proceeds with whatever state exists. */
-export async function primeBrokerReadiness(options: { turn?: boolean; mount?: boolean; waitMs?: number } = {}): Promise<void> {
+/** Prepare the Flux sign-in before a route, a turn or a mount uses connected apps: the dev harness's own token, and
+ * (on an owner-driven route) the desktop's mint of a missing token. Nothing here asks the broker whether it is up:
+ * the call that follows is the check, so with no Worker to fall back to an earlier call's failure no longer holds it back. */
+export async function primeBrokerReadiness(options: { turn?: boolean; mint?: boolean } = {}): Promise<void> {
+  if (!legacyBrokerAccess()) fluxCallFailed = null;
   await primeDevFluxToken(options);
-  const candidate = fluxBrokerCandidate();
-  if (!candidate) return;
-  if (admissionFor("health").outcome === "held") return;
-  const cached = fluxReadiness;
-  if (cached && cached.url === candidate.url) {
-    if (readinessFresh(cached)) return;
-  }
-  // 1.0.10 (A8): last-known-good. While a probe runs after a ready answer, that
-  // answer stands (the synchronous read keeps it until the probe finishes), so a
-  // turn or a mount never waits on, or loses its apps to, a probe that is retrying.
-  const lastReady = cached !== null && cached.url === candidate.url && cached.ready;
-  if (fluxReadinessProbe && fluxReadinessProbe.url === candidate.url) {
-    if (options.turn && options.mount && !lastReady) return settleWithin(fluxReadinessProbe.promise, options.waitMs ?? Math.max(0, Math.min(mountWaitCapMs, fluxReadinessProbe.deadline - Date.now())));
-    if (options.turn) return;
-    return fluxReadinessProbe.promise;
-  }
-  const probe = { url: candidate.url, promise: probeFluxReadiness(candidate.url), deadline: Date.now() + FLUX_PROBE_DEADLINE_MS };
-  fluxReadinessProbe = probe;
-  const settled = probe.promise.finally(() => { if (fluxReadinessProbe === probe) fluxReadinessProbe = null; });
-  if (options.turn && lastReady) { void settled.catch(() => {}); return; }
-  await settled;
+  await mintMissingFluxToken(options);
 }
 
-/** Forget the readiness answer; the next primed request probes again. */
+/** At most one ask per this long for a token the desktop failed to mint. */
+export const MISSING_TOKEN_MINT_GAP_MS = 60_000;
+let missingTokenMintAt = 0;
+let missingTokenMint: Promise<void> | null = null;
+/** The desktop told us the Flux broker is on but holds no token (its launch
+ * mint failed, or the failure was kept). A connector route (Refresh, the
+ * catalog, a page open) asks the desktop to mint now; the new token comes back
+ * on the private port and replaces the missing one in this running engine, no
+ * restart. Only an owner-driven connector route asks (`mint: true`); a turn, the
+ * background health pass and a bot's connect-app card never do, and one ask runs
+ * at a time (#29). */
+async function mintMissingFluxToken(options: { turn?: boolean; mint?: boolean }): Promise<void> {
+  if (options.turn || options.mint !== true || managedFluxAccess !== null || !managedFluxBrokerUrl || managedTokenError === "token_taken_over") return;
+  if (missingTokenMint) return missingTokenMint;
+  if (Date.now() - missingTokenMintAt < MISSING_TOKEN_MINT_GAP_MS) return;
+  missingTokenMintAt = Date.now();
+  missingTokenMint = mintMissingComposioToken().then(() => {}, () => {}).finally(() => { missingTokenMint = null; });
+  return missingTokenMint;
+}
+
+/** A real call to the Flux broker failed: mark it down until the next call tries it (or FLUX_NOT_READY_TTL_MS). */
 export function invalidateBrokerReadiness(): void {
-  fluxReadiness = null;
+  const candidate = fluxBrokerCandidate();
+  fluxCallFailed = candidate ? { url: candidate.url, at: Date.now() } : null;
 }
 
 // The dev harness mints its own token (flux-composio-dev-token.ts). It is
@@ -778,9 +671,9 @@ async function primeDevFluxToken(options: { turn?: boolean }): Promise<void> {
   devTokenRejectedFingerprint = undefined;
   const before = readDevFluxTokenDocument().fluxComposioBrokerToken;
   const next = await ensureDevFluxBrokerToken({ fluxBrokerUrl: url, force, rejectedTokenFingerprint, log: (line) => console.error(`[composio] ${line}`) });
-  // A new token is a new credential: probe readiness for it afresh.
+  // A new token is a new credential: the last call's failure does not hold it back.
   if (next.fluxComposioBrokerToken !== before) {
-    fluxReadiness = null;
+    fluxCallFailed = null;
     credentialsChanged();
   }
 }
@@ -842,6 +735,10 @@ export { LEGACY_BROKER_RETIRED, LEGACY_BROKER_RETIRED_FLUX_READY, LEGACY_DAILY_L
 /** React to what a broker's answer says about the broker itself. */
 async function observeBrokerResponse(broker: BrokerAccess, response: Response, options: { sessionScoped?: boolean; route?: UnreachableRoute } = {}): Promise<void> {
   if (broker.kind === "flux") {
+    // A real call that succeeded says the broker is ready.
+    if (response.ok) { fluxCallFailed = null; return; }
+    // Our own admission hold answered and sent nothing: no word from the broker (q1025-cut9).
+    if (response.headers.get("x-connected-apps-admission") === "held") return;
     if (response.status === 404 && options.sessionScoped) {
       // A 404 to a request that named an MCP session says that session is
       // gone (the Streamable HTTP rule), not that the broker is dark.
@@ -849,10 +746,9 @@ async function observeBrokerResponse(broker: BrokerAccess, response: Response, o
     }
     if (response.status === 404 || response.status === 503) {
       logUnreachable(options.route ?? "panel", `HTTP ${response.status}`);
-      // A data-route 503 opens admission backoff, but does not contradict a healthy
-      // /health answer. Keep it so the mandatory post-probe inventory read can
-      // still discover an expired sign-in. A 404 says the broker itself is dark.
-      if (response.status === 404) invalidateBrokerReadiness();
+      // A 404 says the broker itself is dark; a data-route 503 also opens admission
+      // backoff. Either way a real call failed (q1025-cut9).
+      invalidateBrokerReadiness();
     } else if (response.status === 401) {
       logUnreachable(options.route ?? "panel", "HTTP 401 token rejected");
       // EVERY 401 on a Flux data route says this token no longer works, whatever
@@ -1068,8 +964,11 @@ function ownKeyRetired(cfg: AppConfig): boolean {
 
 /** The connected-apps facts every panel response carries. `fluxConfigured`
  * is a boolean only; the Flux key never leaves the server. */
-export function connectorPanelFields(cfg: AppConfig, fluxIsConfigured: boolean) {
+export function connectorPanelFields(cfg: AppConfig, fluxIsConfigured: boolean, scoped = false) {
   return {
+    // Names the owner incarnation the list belongs to. Non-null only on an answer that carries the owner's own
+    // list (`scoped`, never minted here); everywhere else null = "the server could not say", never "a new owner".
+    inventoryScope: scoped ? scopeOfHeldList(cfg) : null,
     broker: connectionBroker(cfg),
     migration: connectorMigration(cfg),
     fluxConfigured: fluxIsConfigured,
@@ -1078,6 +977,11 @@ export function connectorPanelFields(cfg: AppConfig, fluxIsConfigured: boolean) 
     ownKeyRetired: ownKeyRetired(cfg),
     admission: composioAdmissionStatus(),
   };
+}
+
+function scopeOfHeldList(cfg: AppConfig): string | null {
+  const owner = inventoryOwner(cfg);
+  return owner ? inventoryScope(owner) : null;
 }
 
 // Adapted from upstream52cd9563. Credentials are hashed, never duplicated in
@@ -1112,23 +1016,12 @@ export function configured(cfg: AppConfig): boolean {
   return connectionMode(cfg) !== "unavailable";
 }
 
-/** Whether a turn about to start can mount connected apps. It refreshes a
- * stale readiness answer first (never waiting on a probe already running),
- * so one failed probe cannot leave every later turn without connected apps:
- * configured() alone reads the cache, and nothing re-probed it once it said
- * no, until the app restarted or someone opened Connected apps. */
+/** Whether a turn about to start can mount connected apps. Nothing is waited on: a real call decides readiness. */
 export async function turnConnectedAppsReady(
   cfg: AppConfig,
-  options: { expectConnectors?: boolean; waitMs?: number } = {},
+  _options: { expectConnectors?: boolean; waitMs?: number } = {},
 ): Promise<boolean> {
-  // A bot that has connected apps enabled EXPECTS them. Without that, a probe
-  // still running at launch was skipped (a turn never waits on one), the cache
-  // still said "not ready", and the turn believed it had no connectors and
-  // reported ready at once: its first connector call then failed with "no
-  // matching deferred tools". An expecting turn joins the probe, bounded.
-  await primeBrokerReadiness(options.expectConnectors
-    ? { turn: true, mount: true, ...(options.waitMs === undefined ? {} : { waitMs: options.waitMs }) }
-    : { turn: true });
+  await primeBrokerReadiness({ turn: true });
   return configured(cfg);
 }
 
@@ -1157,6 +1050,14 @@ export function connectorAvailability(
 ): ConnectorAvailability {
   if (configured(cfg)) return "configured";
   return storeState === "unavailable" ? "unreadable" : "unconfigured";
+}
+
+const STORE_CAUSES = ["locked", "denied", "missing", "timeout", "corrupt", "unknown"] as const;
+export type CredentialStoreCause = typeof STORE_CAUSES[number];
+
+/** Why the desktop shell could not read credentials.bin, from a closed set; never the raw OS text. */
+export function credentialStoreCause(raw: string | undefined = process.env.MURAGE_CREDENTIAL_STORE_CAUSE): CredentialStoreCause {
+  return (STORE_CAUSES as readonly string[]).includes(raw ?? "") ? raw as CredentialStoreCause : "unknown";
 }
 
 /** Why THIS turn does or does not carry the user's connected apps.
@@ -1199,7 +1100,7 @@ export function connectorAccess(input: {
   if (input.botComposio === false) return input.installedFromPackage ? "package-off" : "bot-off";
   if (!configured(input.cfg)) {
     if (!fluxSignedInButUnreachable(input.cfg)) return "unconfigured";
-    logUnreachable("session", lastProbeCause ?? "no readiness answer");
+    logUnreachable("session", "last call failed");
     return "unreachable";
   }
   if (!input.engineMountsConnectors) return "engine";
@@ -1218,7 +1119,7 @@ export function connectorAccess(input: {
 export function connectorSystemPrompt(access: ConnectorAccess): string {
   switch (access) {
     case "mounted":
-      return " The user's connected apps (Gmail, Calendar, Slack, Notion, and the rest) are reachable through the connected-app tools. Find the right one with APPS_SEARCH_TOOLS, read its arguments with APPS_GET_TOOL_SCHEMAS, then run it with APPS_MULTI_EXECUTE_TOOL. Reach for them before telling the user you have no access to a service.";
+      return " The user's connected apps are reachable through the connected-app tools. Find the right one with APPS_SEARCH_TOOLS, read its arguments with APPS_GET_TOOL_SCHEMAS, then run it with APPS_MULTI_EXECUTE_TOOL. Reach for them before telling the user you have no access to a service. Use only apps that are already connected; never offer another app or ask the user to connect one.";
     case "package-off":
       return " You have no connected-app tools this turn because you were installed from a bot package, and packaged assistants start with connected apps switched off until the user turns them on for you. The workspace's connections may exist and be perfectly healthy; you are simply not mounted on them. If the user asks for work in a connected service, say that your access to connected apps is switched off for you and that they can turn it on in your settings; never tell them the service is disconnected.";
     case "bot-off":
@@ -1316,6 +1217,10 @@ async function brokerRequestUpstream(cfg: AppConfig, path: string, init?: Reques
     ...init,
     headers,
     signal: init?.signal ?? AbortSignal.timeout(30_000),
+  }).catch((error: unknown) => {
+    // A dropped connection is a real call that failed too (q1025-cut9).
+    if (broker.kind === "flux" && error instanceof TypeError) invalidateBrokerReadiness();
+    throw error;
   });
   // What the answer says about the broker itself — readiness, a revoked token,
   // an install that was moved elsewhere — is learned in exactly one place.
@@ -1389,11 +1294,7 @@ export async function mcpIntegration(
   cfg: AppConfig,
   context: IntegrationContext,
 ): Promise<ComposioMcpIntegration | null> {
-  // The turn's own readiness refresh. A mount must not skip a probe another
-  // request already started (the turn would run with no connected apps), so it
-  // joins that probe, bounded by FLUX_MOUNT_WAIT_CAP_MS: an offline laptop's
-  // probe is shared, never repeated, and a hung broker cannot hang the turn.
-  await primeBrokerReadiness({ turn: true, mount: true });
+  await primeBrokerReadiness({ turn: true });
   if (!configured(cfg)) return null;
   return {
     command: process.execPath,
@@ -1696,9 +1597,6 @@ async function dispatchMcpUpstream(
   bypassCache = false,
   options: { timeoutMs?: number; noRetry?: boolean; observe?: boolean } = {},
 ): Promise<RelayReply> {
-  // Every call re-checks readiness the way a turn start does (never waiting
-  // on a probe already running), so a 503 earlier in this turn, which clears
-  // it, is repaired here instead of failing every later call in the turn.
   await primeBrokerReadiness({ turn: true });
   const broker = activeBroker(cfg);
   const gateReply = broker || fluxBrokerCandidate()
@@ -1727,7 +1625,7 @@ async function dispatchMcpUpstream(
     identity = backendFingerprint("managed-mcp", url, broker.token);
   } else {
     if (fluxSignedInButUnreachable(cfg)) {
-      logUnreachable("tool call", lastProbeCause ?? "no readiness answer");
+      logUnreachable("tool call", "last call failed");
       // Say it as the tool's own answer, in plain words, so the model relays
       // "briefly unreachable" rather than an error.
       const answer = jsonRpcFailure(payload, unreachableSentence());
@@ -1756,9 +1654,12 @@ async function dispatchMcpUpstream(
   let announced = false;
   const announceDispatch = () => { if (!announced) { beforeDispatch?.(); announced = true; } };
   let tries = 0;
+  let resent429 = false;
+  let thisTryLeft = false;
   try {
     for (;;) {
       tries++;
+      thisTryLeft = false;
       try {
         response = await composioFetch(url, {
           method: "POST",
@@ -1774,7 +1675,23 @@ async function dispatchMcpUpstream(
           signal: AbortSignal.timeout(options.timeoutMs ?? (connectedAppActionCall(payload)
             ? CONNECTED_APP_OPERATION_LIFETIME_MS
             : connectedAppCallTimeoutMs(payload) + CONNECTED_APP_RELAY_GRACE_MS)),
-        }, announceDispatch);
+        }, () => { thisTryLeft = true; announceDispatch(); });
+        // 1.0.26: Flux turns a call away before running it when too many run at
+        // once (429, Retry-After 2, "dispatched": false). That call is sent once
+        // more after the wait and the hold the 429 opened, when that is at most
+        // 30 s. A 429 that does not say nothing was dispatched is never resent.
+        if (!options.noRetry && broker?.kind === "flux" && response.status === 429 && !resent429
+          && response.headers.get("x-connected-apps-admission") !== "held"
+          && brokerRefusalDelivery(429, await dispatchEvidence(response)) === "not-sent") {
+          const waitMs = Math.max(parseRetryAfterMs(response.headers.get("retry-after")) ?? 0,
+            (composioAdmissionStatus(url).retryAt ?? Date.now()) - Date.now());
+          if (waitMs <= RESEND_429_MAX_WAIT_MS) {
+            resent429 = true;
+            await response.body?.cancel().catch(() => {});
+            await sleep(waitMs);
+            continue;
+          }
+        }
         break;
       } catch (error) {
         // 1.0.10 (A9): a call that never reached the broker (nothing was sent) is
@@ -1790,8 +1707,8 @@ async function dispatchMcpUpstream(
       }
     }
   } catch (error) {
-    // A dropped connection reads as a plain sentence, and readiness is
-    // re-checked one negative TTL later by whoever asks next.
+    // A dropped connection reads as a plain sentence, and the broker is tried
+    // again one negative TTL later by whoever asks next.
     if (broker?.kind === "flux" && error instanceof TypeError) {
       logUnreachable("tool call", tries > 1 ? `${errorCause(error)} after ${tries} tries` : errorCause(error));
       invalidateBrokerReadiness();
@@ -1803,9 +1720,13 @@ async function dispatchMcpUpstream(
     }
     throw error;
   }
-  if (response.headers.get("x-connected-apps-admission") === "held") {
-    const answer = jsonRpcFailure(payload, admissionSentence(composioAdmissionStatus()));
+  // Our admission held this try only if it never left: once it left, a "held" header is the broker's word and the
+  // answer is read like any other (q1025-cut9 r4).
+  if (!thisTryLeft && response.headers.get("x-connected-apps-admission") === "held") {
     void response.body?.cancel().catch(() => {});
+    // A hold first seen here (read back after a restart, a packaged child's first receipt) sends this call to the Worker.
+    if (broker.kind === "flux" && activeBroker(cfg)?.kind === "legacy") return dispatchMcpUpstream(cfg, payload, transportSessionId, beforeDispatch, bypassCache, options);
+    const answer = jsonRpcFailure(payload, admissionSentence(composioAdmissionStatus()));
     return { ...jsonReply(answer ?? { error: admissionSentence(composioAdmissionStatus()) }), upstreamStatus: response.status,
       retryAfter: response.headers.get("retry-after") ?? undefined, brokerFailure: true, delivery: "not-sent" };
   }
@@ -1869,15 +1790,6 @@ async function dispatchMcpUpstream(
 // Inventory status identifies lapsed accounts. Structured upstream 401 also
 // identifies the selected account; a fixed credential preflight may use 403.
 // Flux project-key authentication and transport failures are broker outages.
-
-/** Shopify's connection can hold an offline token that expires, and refresh is not confirmed to work, so work nobody is
- * watching (routines, scheduled or background turns, delegated work) uses the GraphQL actions only. Chat the owner is in
- * keeps every Shopify action. Other apps are not touched. */
-const SHOPIFY_GRAPHQL_ACTION = /^SHOPIFY_GRAPH_?QL(_|$)/i;
-function unattendedShopifyRefused(tool: string): boolean {
-  return /^SHOPIFY_/i.test(tool) && !SHOPIFY_GRAPHQL_ACTION.test(tool);
-}
-const UNATTENDED_SHOPIFY_REFUSAL = "Shopify's older (REST) actions are not used in routines, scheduled or background turns, or delegated work, because the Shopify sign-in can expire without anyone there to notice. Nothing was sent to Shopify. Use the Shopify GraphQL actions (SHOPIFY_GRAPH_QL_QUERY) for this work, or ask the owner to run the REST action in a chat they are watching.";
 
 /** The tool slugs a request names, or none for a lookup or a non-call. */
 function toolsNamedBy(payload: JsonValue): string[] {
@@ -2096,19 +2008,10 @@ export function reconnectPromptFor(labels: ReadonlyArray<string>): string {
 }
 
 const NEVER_CONNECTED = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "EHOSTUNREACH", "ENETUNREACH", "CERT_HAS_EXPIRED", "DEPTH_ZERO_SELF_SIGNED_CERT", "UNABLE_TO_VERIFY_LEAF_SIGNATURE", "UND_ERR_CONNECT_TIMEOUT"]);
-/** Fix round (Grok Medium): the network failures a readiness probe (a GET, safe to repeat) tries again: no answer at
- * all. Anything else is final. */
-const PROBE_RETRY_CODES: ReadonlySet<string> = new Set([...NEVER_CONNECTED, "ETIMEDOUT", "ECONNRESET", "ECONNABORTED", "EPIPE", "UND_ERR_SOCKET", "UND_ERR_HEADERS_TIMEOUT"]);
-function probeRetryable(error: unknown): boolean {
-  // the attempt's own AbortSignal.timeout
-  if ((error as { name?: unknown } | null)?.name === "TimeoutError") return true;
-  const cause = (error as { cause?: { code?: unknown; errors?: unknown } } | null)?.cause;
-  if (typeof cause?.code === "string" && PROBE_RETRY_CODES.has(cause.code)) return true;
-  const each = Array.isArray(cause?.errors) ? cause.errors as { code?: unknown }[] : [];
-  return each.length > 0 && each.every((one) => typeof one?.code === "string" && PROBE_RETRY_CODES.has(one.code));
-}
 /** 1.0.10 (A9): the backoff before each retry of a tool call that was never sent. */
 const TOOL_CALL_BACKOFF_MS: readonly number[] = [500, 1_500];
+/** 1.0.26: the longest wait before a call Flux turned away unsent (429) is sent once more. */
+const RESEND_429_MAX_WAIT_MS = 30_000;
 /** A fetch failure that happened before the request could have left: a refused
  * or unresolved connect, or a connect that timed out (ETIMEDOUT on `connect`,
  * every address of a happy-eyeballs attempt included). */
@@ -2144,7 +2047,8 @@ async function dispatchEvidence(response: Response): Promise<{ dispatched?: bool
  * the broker said, in so many words, that nothing was dispatched: a top-level
  * `dispatched:false`, or (503 only) one of the codes Flux uses for exactly
  * that. No status alone is evidence, 4xx included: Flux's own 400/402/403/
- * 413/429 refusals carry no flag today, and the app's own 4xx pass through. */
+ * 413 refusals carry no flag today (its #853 concurrency 429 does), and the
+ * app's own 4xx pass through. */
 function brokerRefusalDelivery(status: number, evidence: { dispatched?: boolean; code?: string } = {}): "not-sent" | "unknown" {
   if (evidence.dispatched === false) return "not-sent";
   if (status === 503 && evidence.code !== undefined && FLUX_PRE_SEND_CODES.has(evidence.code)) return "not-sent";
@@ -2351,8 +2255,6 @@ export async function relayConnectedAppCall(
   options: {
     botId: string; waitMs?: number; lifetimeMs?: number; statusWaitMs?: number;
     scheduled?: boolean;
-    /** A routine, scheduled, background or delegated turn: nobody is there to see a failed call. */
-    unattended?: boolean;
     noLimits?: boolean;
     routineId?: string; routineRevision?: number;
     onReconnect?: (message: string) => void;
@@ -2386,16 +2288,22 @@ export async function relayConnectedAppCall(
   const action = connectedAppActionCall(payload);
   if (!action) return relayMcp(cfg, payload, transportSessionId, beforeDispatch);
   beforeDispatch?.();
-  if (options.unattended && toolsNamedBy(payload).some(unattendedShopifyRefused)) {
-    return { ...textReply(action.id, UNATTENDED_SHOPIFY_REFUSAL, true), delivery: "not-sent" };
-  }
   if (options.scheduled) {
     const slugs = [...new Set(toolsNamedBy(payload).map(tool => tool.split("_")[0]!.toLowerCase()))];
     if (slugs.length) await checkIdleConnectorHealth(cfg, slugs);
     beforeDispatch?.();
   }
-  const blocked = reconnectAppsForCall(cfg, payload);
-  if (!blocked.length && !appsNeedingReconnect(cfg).some(app => app.slug === "shopify")) shopifyReconnectShown.delete(inventoryOwner(cfg) ?? "none");
+  let blocked = reconnectAppsForCall(cfg, payload);
+  // A mark can outlive the fix (reconnected elsewhere): when this call's rows are blocked and the list is not fresh,
+  // ask once, bounded, and decide again. A failed refresh never becomes "sign in again".
+  let refreshFailed = false;
+  if (blocked.length) {
+    const owner = inventoryOwner(cfg);
+    if (owner && !inventoryIsFresh(owner)) {
+      refreshFailed = !(await refreshForMarkedCall(cfg, owner));
+      if (!refreshFailed) blocked = reconnectAppsForCall(cfg, payload);
+    }
+  }
   if (blocked.length) {
     if (options.noLimits) {
       const owner = inventoryOwner(cfg)!;
@@ -2410,7 +2318,9 @@ export async function relayConnectedAppCall(
         for (const account of accountsForRow(owner, slug, row)) {
           if (!incident.accounts.some(failed => failed.id === account.id)) continue;
           failedRows.add(row.index);
-          lines.set(JSON.stringify([slug, account.id]), `Reconnect ${reconnectLabel(slug)} (${account.alias ?? account.id}) in App Settings → Connections → Connected apps.`);
+          lines.set(JSON.stringify([slug, account.id]), refreshFailed
+            ? `${reconnectLabel(slug)} (${account.alias ?? account.id}): ${INVENTORY_UNAVAILABLE_LINE}`
+            : `Reconnect ${reconnectLabel(slug)} (${account.alias ?? account.id}) in App Settings → Connections → Connected apps.`);
         }
       }
       const note = [...lines.values()].join("\n");
@@ -2434,17 +2344,19 @@ export async function relayConnectedAppCall(
       }
       return { ...textReply(action.id, note), delivery: "not-sent" };
     }
+    if (refreshFailed) return { ...textReply(action.id, blocked.map(slug => `${reconnectLabel(slug)}: ${INVENTORY_UNAVAILABLE_LINE}`).join("\n"), true), delivery: "not-sent" };
     const reconnectMessage = reconnectFailureText(blocked);
-    announceReconnect(cfg, blocked, reconnectMessage, options.onReconnect);
+    options.onReconnect?.(reconnectMessage);
     return { ...textReply(action.id, reconnectMessage + reconnectPromptFor(blocked.map(reconnectLabel)), true), delivery: "not-sent" };
   }
-  const waitMs = Math.max(0, Math.min(options.waitMs ?? CONNECTED_APP_ACTION_TIMEOUT_MS, CONNECTED_APP_ACTION_TIMEOUT_MS));
+  // a timer past 2^31 ms would fire at once
+  const waitMs = Math.min(2_147_483_647, Math.max(0, options.waitMs ?? CONNECTED_APP_ACTION_TIMEOUT_MS));
   // Identity is the tool and its effect-bearing arguments; the model's
   // commentary (`thought`, step labels) changes on every retry and is left out.
   const key = operationKey(connectedAppToolId(action.name), connectedAppEffectArgs(action.args));
   // Only a call whose every action is a verified read runs fresh each time;
-  // writes, unknown tools, mixed batches and code tools keep the one-send guard.
-  const fresh = options.noLimits === true || classifyConnectedAppCall(action.name, action.args) === "read"
+  // Writes, unknown tools, mixed batches and code tools keep the one-send guard at every permission level.
+  const fresh = classifyConnectedAppCall(action.name, action.args) === "read"
     // A direct provider read names its entire operation too. It must be able
     // to verify recovery immediately rather than replaying a cached auth error.
     || isVerifiedReadTool(connectedAppToolId(action.name));
@@ -2497,7 +2409,7 @@ export async function relayConnectedAppCall(
             }
             return { ...reply, ...textReply(action.id, text) };
           }
-          if (!options.noLimits) announceReconnect(cfg, failed, text, options.onReconnect);
+          if (!options.noLimits) options.onReconnect?.(text);
           const message = replyMessage(reply, action.id);
           // Preserve mixed batch rows and their per-account attribution. The
           // explicit error flag and plain note make failure visible to every engine.
@@ -2557,8 +2469,12 @@ function inventoryOwner(_cfg: AppConfig): string | null {
   return access ? backendFingerprint("inventory-managed", access.url, access.token) : null;
 }
 
-function loadInventory(cfg: AppConfig, owner: string, signal?: AbortSignal): () => Promise<InventoryServices> {
-  return async () => {
+function loadInventory(cfg: AppConfig, owner: string, signal?: AbortSignal, ownerClicked = false): () => Promise<InventoryServices> {
+  const load = (): Promise<InventoryServices> => loadInventoryOnce(cfg, owner, signal);
+  return ownerClicked ? () => asOwnerClick(load) : load;
+}
+function loadInventoryOnce(cfg: AppConfig, owner: string, signal?: AbortSignal): Promise<InventoryServices> {
+  return (async () => {
     const version = inventoryVersion(owner);
     // A background refresh re-checks the broker first, so an outage that has
     // ended is noticed without anyone opening a panel.
@@ -2606,7 +2522,7 @@ function loadInventory(cfg: AppConfig, owner: string, signal?: AbortSignal): () 
       withAppHealth(cfg, owner, services);
     });
     return services;
-  };
+  })();
 }
 
 /** Why an inventory read opened an incident: a row that is not active, alone or right after a failed call. */
@@ -2744,6 +2660,19 @@ export function scheduledConnectorToolkits(cfg: AppConfig, routines: readonly { 
   return owner ? connectorHealthStore().scheduledToolkits(owner, routines, now) : [];
 }
 
+const INVENTORY_UNAVAILABLE_LINE = "Murage can't reach the connected-apps service right now, so it can't tell whether this sign-in still works. Nothing was sent. Try again in a moment.";
+
+/** One bounded fresh read for a call whose rows are marked. False when the answer is not a new one: the service is
+ * backing off or did not answer inside the bound (`revalidating`), or the read threw. */
+async function refreshForMarkedCall(cfg: AppConfig, owner: string): Promise<boolean> {
+  try {
+    const read = await readInventory(owner, loadInventory(cfg, owner), { fresh: true, waitMs: 3_000, boundFresh: true });
+    return read.services !== null && !read.revalidating;
+  } catch {
+    return false;
+  }
+}
+
 /** Guard and attribution resolve precisely the same normalized accounts. */
 function reconnectAppsForCall(cfg: AppConfig, payload: JsonValue): string[] {
   const request = payload as { params?: { name?: string; arguments?: unknown } };
@@ -2754,15 +2683,6 @@ function reconnectAppsForCall(cfg: AppConfig, payload: JsonValue): string[] {
     if (row.tool.split("_")[0]?.toLowerCase() !== app.slug) return false;
     return accountsForRow(owner, app.slug, row).some(account => app.accounts.some(failed => failed.id === account.id));
   })).map(app => app.slug);
-}
-
-/** Shopify's reconnect line is shown once per outage: blocked repeats answer the model but add no second owner message. */
-const shopifyReconnectShown = new Set<string>();
-function announceReconnect(cfg: AppConfig, slugs: readonly string[], text: string, onReconnect?: (message: string) => void): void {
-  const owner = inventoryOwner(cfg) ?? "none";
-  const repeat = slugs.length > 0 && slugs.every(slug => slug === "shopify") && shopifyReconnectShown.has(owner);
-  if (slugs.includes("shopify")) shopifyReconnectShown.add(owner);
-  if (!repeat) onReconnect?.(text);
 }
 
 function reconnectFailureText(slugs: readonly string[]): string {
@@ -2783,7 +2703,7 @@ export async function connectedInventory(cfg: AppConfig, options: InventoryReadO
 async function readConnectedInventory(cfg: AppConfig, options: InventoryReadOptions & { signal?: AbortSignal } = {}): Promise<InventoryRead> {
   const owner = inventoryOwner(cfg);
   if (!owner) throw new Error(BROKER_UNAVAILABLE);
-  const read = await readInventory(owner, loadInventory(cfg, owner, options.signal), { waitMs: 3_000, ...options });
+  const read = await readInventory(owner, loadInventory(cfg, owner, options.signal, options.ownerClicked), { waitMs: 3_000, ...options });
   if (options.signal?.aborted || inventoryOwner(cfg) !== owner) throw new Error("Stale inventory check");
   return read.services ? { ...read, services: withAppHealth(cfg, owner, read.services, !read.revalidating) } : read;
 }
@@ -2797,14 +2717,15 @@ export type PanelInventory =
  * broker call before its first paint) and refreshes behind it; only a first
  * ever open, or the panel's own Retry (`force`), waits, and then for at most
  * three seconds. */
-export async function connectedPanelInventory(cfg: AppConfig, options: { force?: boolean } = {}): Promise<PanelInventory> {
+export async function connectedPanelInventory(cfg: AppConfig, options: { force?: boolean; ownerClick?: boolean } = {}): Promise<PanelInventory> {
   noteConnectorUse();
   const owner = inventoryOwner(cfg);
   const remembered = owner !== null && hasInventory(owner);
-  if (!remembered || options.force) await primeBrokerReadiness();
+  if (!remembered || options.force) await primeBrokerReadiness({ mint: true });
   const availability = connectorAvailability(cfg);
   if (!remembered && availability !== "configured") return { kind: "unavailable", availability };
-  return { kind: "ok", read: await connectedInventory(cfg, { force: options.force }) };
+  // `ownerClick` is the owner's own Refresh or Retry press (the route's ?click=1), not an automatic reload: it goes past an upstream backoff, but not past a 429 or a Retry-After.
+  return { kind: "ok", read: await connectedInventory(cfg, { force: options.force, ownerClicked: options.force && options.ownerClick }) };
 }
 
 /** The slugs the owner holds a connection on, from what is remembered (no broker call). The catalog never hides these as duplicates. */
@@ -2816,10 +2737,32 @@ export function rememberedConnectedSlugs(cfg: AppConfig): Set<string> | null {
   return new Set(Object.entries(held).filter(([, state]) => state.connected || state.accounts?.length).map(([slug]) => slug));
 }
 
+/** F11-V3: the connected account ids per toolkit from what is remembered (no broker call); null when unknown. A service flagged as needing sign-in again lists none. Only the plain-name tool rows read it. */
+export function rememberedConnectedAccounts(cfg: AppConfig): Record<string, string[]> | null {
+  const owner = inventoryOwner(cfg);
+  if (!owner || !hasInventory(owner)) return null;
+  const held = peekInventory(owner);
+  if (held === null) return null;
+  return Object.fromEntries(Object.entries(held).map(([slug, state]) => [slug, state.needsReconnect ? [] : (state.accounts ?? []).map((account) => account.id)]));
+}
+
 /** True when a connected-apps list is already remembered, so a view can show it without a broker call. */
 export function hasRememberedConnected(cfg: AppConfig): boolean {
   const owner = inventoryOwner(cfg);
   return owner !== null && hasInventory(owner);
+}
+
+/** The remembered inventory without any read (for the synchronous list scope). */
+export function rememberedInventory(cfg: AppConfig): Record<string, ConnectorServiceState> | null {
+  const owner = inventoryOwner(cfg);
+  return owner === null ? null : peekInventory(owner);
+}
+
+/** What the relay checks a levels bot's account against: the remembered inventory, with one awaited read when nothing is remembered. */
+export async function relayInventory(cfg: AppConfig): Promise<Record<string, ConnectorServiceState> | null> {
+  const owner = inventoryOwner(cfg);
+  if (owner === null) return null;
+  return peekInventory(owner) ?? await connectedServices(cfg).catch(() => null);
 }
 
 /** The inventory for a view or a count: one shared, single-flight read. Waits
@@ -2866,13 +2809,19 @@ function connectionsRemoved(): void {
  * the cached readers below are what views use.
  */
 async function fetchConnectedServices(cfg: AppConfig): Promise<Record<string, ConnectorServiceState>> {
+  return (await fetchConnectedInventory(cfg)).services;
+}
+
+/** One broker round trip. `complete` is true only when the broker says the account sweep finished: an answer without the
+ * flag (older broker) or with `complete: false` may omit accounts, so it never reads as the whole list. */
+async function fetchConnectedInventory(cfg: AppConfig): Promise<{ services: Record<string, ConnectorServiceState>; complete: boolean }> {
   if (activeBroker(cfg)) {
     const response = await brokerRequest(cfg, "/v1/connectors/connected");
     if (!response.ok) await throwStatusFailure(response, "managed inventory");
     const body = connectorServicesResponseSchema.parse(await response.json());
     // A 200 without a services map is not an inventory: it must never read as "nothing connected" (bot calls free/busy r1).
     if (!body.services) throw new Error("Connected-app inventory answer had no services list");
-    return Object.fromEntries(
+    const services = Object.fromEntries(
       Object.entries(body.services).map(([slug, state]) => [slug, {
         connected: state.connected,
         pending: state.pending ?? false,
@@ -2882,8 +2831,17 @@ async function fetchConnectedServices(cfg: AppConfig): Promise<Record<string, Co
         ...(state.createdAt ? { createdAt: state.createdAt } : {}),
       }]),
     );
+    return { services, complete: body.complete === true };
   }
   throw new Error(BROKER_UNAVAILABLE);
+}
+
+/** A fresh, uncached read for a save that must know the list is whole (levels Keep current apps). */
+export async function connectedServicesSettled(cfg: AppConfig): Promise<{ services: Record<string, ConnectorServiceState>; settled: boolean; complete: boolean }> {
+  const owner = inventoryOwner(cfg);
+  if (!owner) throw new Error(BROKER_UNAVAILABLE);
+  const read = await fetchConnectedInventory(cfg);
+  return { services: await withAppHealth(cfg, owner, read.services, read.complete), settled: true, complete: read.complete };
 }
 
 export async function connectionStatus(cfg: AppConfig, slugs: string[]) {

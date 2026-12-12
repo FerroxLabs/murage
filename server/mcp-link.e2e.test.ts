@@ -45,6 +45,7 @@ import { recordEvents } from "./testing/events.ts";
 import { customIntegrations } from "./custom-mcp-mounts.ts";
 import { SPAWNED_PROXIES } from "./proxy-paths.ts";
 import { ensureDirs } from "./config.ts";
+import { raiseLevel } from "./testing/raise-level.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const FAKES = {
@@ -305,6 +306,167 @@ posixOnly("MCP-LINK T15: a link server end to end", () => {
     oauth.options.requireScopeForTool = undefined;
   }, 120_000);
 
+  // SE18 (MAIN-RULING :21995 term 2): at No limits the relay answers "needs more access ... Press Sign in on its row and allow what it asks
+  // for" and posts no card, so no waiting card carries the refused scope. The row's Sign in must still ask for it, or the owner signs in
+  // again with what was already granted and the next call is refused the same way.
+  it("SE18 step-up at No limits: no card is posted, and the row's sign-in target asks for the refused scope", async () => {
+    oauth.options.requireScopeForTool = { tool: "echo", scope: "tools:files" };
+    const created = await shell.desktop("POST", "/api/bots", { name: "Link codex no limits", modelSelection: { instanceId: "codex", model: ENGINES.find((e) => e.instanceId === "codex")!.model } });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    const bot = created.body.bot as { id: string; threadId: string };
+    expect((await shell.desktop("PATCH", `/api/bots/${bot.id}`, { computer: "off" })).status).toBe(200);
+    const raised = await raiseLevel((method, path, body) => shell.desktop(method, path, body), bot.id, { noLimits: true, acknowledgeNoLimits: true });
+    expect(raised.status, JSON.stringify(raised.body)).toBe(200);
+    const [refused] = await turn(bot, "use comfy with more access");
+    expect({ isError: refused!.isError, line: refused!.text.includes("comfy needs more access."), cards: (await cards(bot.threadId)).length }).toEqual({ isError: true, line: true, cards: 0 });
+    const target = await shell.commit("GET", "/api/mcp/servers/comfy/oauth-target");
+    expect(String(target.body.scopeHint ?? "").split(" "), JSON.stringify(target.body)).toContain("tools:files");
+    // the row's Sign in (main's flow) asks the provider for it; once signed in again the carried scope goes
+    expect(await shell.service.signIn("comfy")).toEqual({ ok: true });
+    expect(oauth.authorizeRequests.at(-1)!.scope.split(" ")).toContain("tools:files");
+    const after = await shell.commit("GET", "/api/mcp/servers/comfy/oauth-target");
+    expect(String(after.body.scopeHint ?? "").split(" "), JSON.stringify(after.body)).not.toContain("tools:files");
+    oauth.options.requireScopeForTool = undefined;
+  }, 120_000);
+
+  // SE18 (Astra pass 1 race): the owner signs in WHILE a No-limits call is out with the old token. The refusal that comes back belongs to the
+  // old token: the carry is stamped with the token and time the call went out with, so a sign-in since then that grants the scope settles it.
+  it("SE18 in-flight sign-in: a refusal for the old token, answered after a granting sign-in, is settled by that sign-in", async () => {
+    const created = await shell.desktop("POST", "/api/bots", { name: "Link codex no limits inflight", modelSelection: { instanceId: "codex", model: ENGINES.find((e) => e.instanceId === "codex")!.model } });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    const bot = created.body.bot as { id: string; threadId: string };
+    expect((await shell.desktop("PATCH", `/api/bots/${bot.id}`, { computer: "off" })).status).toBe(200);
+    expect((await raiseLevel((method, path, body) => shell.desktop(method, path, body), bot.id, { noLimits: true, acknowledgeNoLimits: true })).status).toBe(200);
+    oauth.options.requireScopeForTool = { tool: "echo", scope: "tools:inflight" };
+    expect((await turn(bot, "use comfy in flight"))[0]!.isError).toBe(true);
+    const carried = await shell.commit("GET", "/api/mcp/servers/comfy/oauth-target");
+    expect(String(carried.body.scopeHint ?? "").split(" "), JSON.stringify(carried.body)).toContain("tools:inflight");
+    // the next call goes out with the old token and is held at the server until the owner has signed in (asking for the carried scope)
+    let arrived!: () => void, release!: () => void;
+    const atServer = new Promise<void>((resolve) => { arrived = resolve; });
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    oauth.options.holdToolCall = () => { arrived(); return released; };
+    const pending = turn(bot, "use comfy in flight again");
+    await atServer;
+    oauth.options.holdToolCall = undefined;
+    expect(await shell.service.signIn("comfy")).toEqual({ ok: true });
+    expect(oauth.authorizeRequests.at(-1)!.scope.split(" ")).toContain("tools:inflight");
+    release();
+    expect((await pending)[0]!.isError).toBe(true);
+    const settled = await shell.commit("GET", "/api/mcp/servers/comfy/oauth-target");
+    expect(String(settled.body.scopeHint ?? "").split(" "), JSON.stringify(settled.body)).not.toContain("tools:inflight");
+    oauth.options.requireScopeForTool = undefined;
+  }, 180_000);
+
+  // SE18 (Astra r7 pass 2): a late answer for the OLD token (sent before the sign-in) lands after a refusal under the NEW token. It must
+  // neither push the new refused scope out of the 20-scope carry nor stamp the carry with the old token, which would settle it.
+  it("SE18 late old-token refusal: a refusal under the new token keeps its scope after an older answer lands", async () => {
+    const wide = Array.from({ length: 20 }, (_, index) => `late:${String(index).padStart(2, "0")}`).join(" ");
+    const noLimitsBot = async (label: string) => {
+      const made = await shell.desktop("POST", "/api/bots", { name: label, modelSelection: { instanceId: "codex", model: ENGINES.find((e) => e.instanceId === "codex")!.model } });
+      expect(made.status, JSON.stringify(made.body)).toBe(201);
+      const bot = made.body.bot as { id: string; threadId: string };
+      expect((await shell.desktop("PATCH", `/api/bots/${bot.id}`, { computer: "off" })).status).toBe(200);
+      expect((await raiseLevel((method, path, body) => shell.desktop(method, path, body), bot.id, { noLimits: true, acknowledgeNoLimits: true })).status).toBe(200);
+      return bot;
+    };
+    const early = await noLimitsBot("Link codex no limits late");
+    const fresh = await noLimitsBot("Link codex no limits fresh");
+    oauth.options.requireScopeForTool = { tool: "echo", scope: wide };
+    expect((await turn(early, "use comfy wide"))[0]!.isError).toBe(true);
+    // the next wide call goes out with the old token and is held; the owner signs in (granting the 20 carried scopes)
+    let arrived!: () => void, release!: () => void;
+    const atServer = new Promise<void>((resolve) => { arrived = resolve; });
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    oauth.options.holdToolCall = () => { arrived(); return released; };
+    const pending = turn(early, "use comfy wide again");
+    await atServer;
+    oauth.options.holdToolCall = undefined;
+    expect(await shell.service.signIn("comfy")).toEqual({ ok: true });
+    // under the new token a call is refused for one more scope; then the old answer lands
+    oauth.options.requireScopeForTool = { tool: "echo", scope: "tools:late" };
+    expect((await turn(fresh, "use comfy after the sign-in"))[0]!.isError).toBe(true);
+    release();
+    expect((await pending)[0]!.isError).toBe(true);
+    const target = await shell.commit("GET", "/api/mcp/servers/comfy/oauth-target");
+    expect(String(target.body.scopeHint ?? "").split(" "), JSON.stringify(target.body)).toContain("tools:late");
+    oauth.options.requireScopeForTool = undefined;
+  }, 180_000);
+
+  // SE18 (Astra r7 pass 3): a call whose first attempt meets an expired token is retried with the token the owner signed in for. Its
+  // refusal belongs to that retry: stamped with the first attempt's time it ranks behind a 20-scope refusal made since, and is cut.
+  it("SE18 401 retry: a refusal of the retry with the new token keeps its scope ahead of a refusal made since the first attempt", async () => {
+    const wide = Array.from({ length: 20 }, (_, index) => `retry:${String(index).padStart(2, "0")}`).join(" ");
+    const noLimitsBot = async (label: string) => {
+      const made = await shell.desktop("POST", "/api/bots", { name: label, modelSelection: { instanceId: "codex", model: ENGINES.find((e) => e.instanceId === "codex")!.model } });
+      expect(made.status, JSON.stringify(made.body)).toBe(201);
+      const bot = made.body.bot as { id: string; threadId: string };
+      expect((await shell.desktop("PATCH", `/api/bots/${bot.id}`, { computer: "off" })).status).toBe(200);
+      expect((await raiseLevel((method, path, body) => shell.desktop(method, path, body), bot.id, { noLimits: true, acknowledgeNoLimits: true })).status).toBe(200);
+      return bot;
+    };
+    const first = await noLimitsBot("Link codex no limits retry");
+    const other = await noLimitsBot("Link codex no limits since");
+    // the token expires once the tools are listed, so the call's first attempt is answered 401, held at the server
+    let arrived!: () => void, release!: () => void;
+    const atServer = new Promise<void>((resolve) => { arrived = resolve; });
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    oauth.options.expireOnToolsList = true;
+    oauth.options.holdUnauthorizedToolCall = () => { arrived(); return released; };
+    const pending = turn(first, "use comfy after the token expired");
+    await atServer;
+    oauth.options.holdUnauthorizedToolCall = undefined;
+    // the owner signs in; under the new token another call is refused for 20 scopes
+    expect(await shell.service.signIn("comfy")).toEqual({ ok: true });
+    oauth.options.requireScopeForTool = { tool: "echo", scope: wide };
+    expect((await turn(other, "use comfy wide since"))[0]!.isError).toBe(true);
+    // the 401 lands; the retry goes out with the new token and is refused for one more scope
+    oauth.options.requireScopeForTool = { tool: "echo", scope: "tools:retry" };
+    release();
+    const [answered] = await pending;
+    expect(answered!.text.includes("comfy needs more access."), answered!.text).toBe(true);
+    const target = await shell.commit("GET", "/api/mcp/servers/comfy/oauth-target");
+    expect(String(target.body.scopeHint ?? "").split(" "), JSON.stringify(target.body)).toContain("tools:retry");
+    oauth.options.requireScopeForTool = undefined;
+  }, 180_000);
+
+  // SE18 (Astra pass 2 on ceb2d24c21): the carry and the sign-in target keep at most 20 scopes, so the newest refused scope must come first
+  // in both, or a refusal after a wide one (or beside a wide waiting card) is cut and the owner signs in without it.
+  it("SE18 bounded union: after a 20-scope refusal, beside a 20-scope waiting card and a 20-scope server hint, the target still asks for the newest refused scope", async () => {
+    const wide = (prefix: string) => Array.from({ length: 20 }, (_, index) => `${prefix}${String(index).padStart(2, "0")}`).join(" ");
+    const created = await shell.desktop("POST", "/api/bots", { name: "Link codex no limits wide", modelSelection: { instanceId: "codex", model: ENGINES.find((e) => e.instanceId === "codex")!.model } });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    const bot = created.body.bot as { id: string; threadId: string };
+    expect((await shell.desktop("PATCH", `/api/bots/${bot.id}`, { computer: "off" })).status).toBe(200);
+    expect((await raiseLevel((method, path, body) => shell.desktop(method, path, body), bot.id, { noLimits: true, acknowledgeNoLimits: true })).status).toBe(200);
+    oauth.options.requireScopeForTool = { tool: "echo", scope: wide("wide:") };
+    expect((await turn(bot, "use comfy with wide access"))[0]!.isError).toBe(true);
+    oauth.options.requireScopeForTool = { tool: "echo", scope: "tools:newest" };
+    expect((await turn(bot, "use comfy with the newest access"))[0]!.isError).toBe(true);
+    const target = await shell.commit("GET", "/api/mcp/servers/comfy/oauth-target");
+    expect(String(target.body.scopeHint ?? "").split(" "), JSON.stringify(target.body)).toContain("tools:newest");
+    // a waiting card of a bot below No limits with 20 scopes of its own: the carried refusal still goes first at the target
+    oauth.options.requireScopeForTool = { tool: "echo", scope: wide("card:") };
+    const madeCardBot = await shell.desktop("POST", "/api/bots", { name: "Link codex wide card", modelSelection: { instanceId: "codex", model: ENGINES.find((e) => e.instanceId === "codex")!.model } });
+    expect(madeCardBot.status, JSON.stringify(madeCardBot.body)).toBe(201);
+    const cardBot = madeCardBot.body.bot as { id: string; threadId: string };
+    expect((await shell.desktop("PATCH", `/api/bots/${cardBot.id}`, { computer: "off" })).status).toBe(200);
+    expect((await turn(cardBot, "use comfy with card access"))[0]!.isError).toBe(true);
+    expect((await cards(cardBot.threadId)).at(-1)!.mcpSignIn).toMatchObject({ reason: "needs-more-access", status: "required" });
+    const beside = await shell.commit("GET", "/api/mcp/servers/comfy/oauth-target");
+    expect(String(beside.body.scopeHint ?? "").split(" "), JSON.stringify(beside.body)).toContain("tools:newest");
+    // and a server whose own 401 hint names 20 scopes: the refused scope still goes before it
+    oauth.options.challengeScope = wide("hint:");
+    const hinted = await shell.commit("GET", "/api/mcp/servers/comfy/oauth-target");
+    oauth.options.challengeScope = undefined;
+    expect(String(hinted.body.scopeHint ?? "").split(" "), JSON.stringify(hinted.body)).toContain("tools:newest");
+    // close the card: with 20 carried scopes first, one sign-in cannot also grant its 20 (the existing 20-scope cap), and a later
+    // case's sign-in must not resume this bot
+    oauth.options.requireScopeForTool = undefined;
+    const [wideCard] = (await cards(cardBot.threadId)).slice(-1);
+    expect((await shell.desktop("POST", `/api/bots/${cardBot.id}/mcp-sign-in-cards/${wideCard!.id}/dismiss`, { threadId: cardBot.threadId })).status).toBe(200);
+  }, 180_000);
+
   it("restart while a card waits: the token main hands over again at start-up resumes nothing; a new sign-in does", async () => {
     // MAIN RULING 1115-C4D2-FOUR: use admitted ACP in its own conversation, keeping later card scenarios independent.
     const bot = await botFor("restart-acp", "acp", "fake-model");
@@ -395,6 +557,72 @@ posixOnly("MCP-LINK T15: a link server end to end", () => {
     // the harness copy is gone too: a push for it now has no entry to land on
     expect((await shell.commit("PUT", "/api/mcp/servers/comfy/secrets", { origin: oauth.origin, oauth: { accessToken: "x" } })).status).toBe(404);
   });
+
+  // SE18 (FABLE :22437 Medium): the scope a No limits call was refused for goes with the link, as its waiting cards do, so a new
+  // server that takes the name never asks its provider for the old one.
+  it("SE18 remove: a refused scope goes with the link, and a same-name re-add asks without it", async () => {
+    const add = async () => {
+      const created = await shell.desktop("POST", "/api/mcp/servers", { name: "comfy", url: oauth.mcpUrl, confirmLocal: "this-computer", auth: "oauth" });
+      expect(created.status, JSON.stringify(created.body)).toBe(201);
+    };
+    await add();
+    expect(await shell.service.signIn("comfy")).toEqual({ ok: true });
+    expect((await shell.desktop("PATCH", "/api/mcp/servers/comfy", { enabled: true })).status).toBe(200);
+    const made = await shell.desktop("POST", "/api/bots", { name: "Link codex no limits remove", modelSelection: { instanceId: "codex", model: ENGINES.find((e) => e.instanceId === "codex")!.model } });
+    expect(made.status, JSON.stringify(made.body)).toBe(201);
+    const bot = made.body.bot as { id: string; threadId: string };
+    expect((await shell.desktop("PATCH", `/api/bots/${bot.id}`, { computer: "off" })).status).toBe(200);
+    expect((await raiseLevel((method, path, body) => shell.desktop(method, path, body), bot.id, { noLimits: true, acknowledgeNoLimits: true })).status).toBe(200);
+    oauth.options.requireScopeForTool = { tool: "echo", scope: "tools:gone" };
+    const [refused] = await turn(bot, "use comfy before it is removed");
+    oauth.options.requireScopeForTool = undefined;
+    expect(refused!.text.includes("comfy needs more access."), refused!.text).toBe(true);
+    const carried = await shell.commit("GET", "/api/mcp/servers/comfy/oauth-target");
+    expect(String(carried.body.scopeHint ?? "").split(" "), JSON.stringify(carried.body)).toContain("tools:gone");
+    expect((await shell.service.remove("comfy")).ok).toBe(true);
+    await add();
+    const readded = await shell.commit("GET", "/api/mcp/servers/comfy/oauth-target");
+    expect(readded.status, JSON.stringify(readded.body)).toBe(200);
+    expect(String(readded.body.scopeHint ?? "").split(" "), JSON.stringify(readded.body)).not.toContain("tools:gone");
+    expect((await shell.service.remove("comfy")).ok).toBe(true);
+  }, 120_000);
+
+  // SE18 (Astra :22855): a call refused by the old link whose answer lands only after the link was removed and re-added under the
+  // same name must not set the new link's carry.
+  it("SE18 late refusal after remove + re-add: a refusal still in flight from the removed link never reaches the new link's sign-in", async () => {
+    const add = async () => {
+      const created = await shell.desktop("POST", "/api/mcp/servers", { name: "comfy", url: oauth.mcpUrl, confirmLocal: "this-computer", auth: "oauth" });
+      expect(created.status, JSON.stringify(created.body)).toBe(201);
+    };
+    await add();
+    expect(await shell.service.signIn("comfy")).toEqual({ ok: true });
+    expect((await shell.desktop("PATCH", "/api/mcp/servers/comfy", { enabled: true })).status).toBe(200);
+    const made = await shell.desktop("POST", "/api/bots", { name: "Link codex no limits late remove", modelSelection: { instanceId: "codex", model: ENGINES.find((e) => e.instanceId === "codex")!.model } });
+    expect(made.status, JSON.stringify(made.body)).toBe(201);
+    const bot = made.body.bot as { id: string; threadId: string };
+    expect((await shell.desktop("PATCH", `/api/bots/${bot.id}`, { computer: "off" })).status).toBe(200);
+    expect((await raiseLevel((method, path, body) => shell.desktop(method, path, body), bot.id, { noLimits: true, acknowledgeNoLimits: true })).status).toBe(200);
+    // the old link refuses the call for one scope, and its answer is held at the server
+    let arrived!: () => void, release!: () => void;
+    const atServer = new Promise<void>((resolve) => { arrived = resolve; });
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    oauth.options.requireScopeForTool = { tool: "echo", scope: "tools:stale" };
+    oauth.options.holdToolCall = () => { arrived(); return released; };
+    const pending = turn(bot, "use comfy while it is removed");
+    await atServer;
+    oauth.options.holdToolCall = undefined;
+    oauth.options.requireScopeForTool = undefined;
+    // the link is removed and re-added under the same name; only then does the old refusal land
+    expect((await shell.service.remove("comfy")).ok).toBe(true);
+    await add();
+    release();
+    const [refused] = await pending;
+    expect(refused!.text.includes("comfy needs more access."), refused!.text).toBe(true);
+    const readded = await shell.commit("GET", "/api/mcp/servers/comfy/oauth-target");
+    expect(readded.status, JSON.stringify(readded.body)).toBe(200);
+    expect(String(readded.body.scopeHint ?? "").split(" "), JSON.stringify(readded.body)).not.toContain("tools:stale");
+    expect((await shell.service.remove("comfy")).ok).toBe(true);
+  }, 120_000);
 
   it("an API key run: the key goes renderer -> main -> harness, Test, Turn on, and a turn's call", async () => {
     expect((await shell.desktop("POST", "/api/mcp/inspect", { input: keyed.mcpUrl, confirmLocal: "this-computer" })).body.drafts[0].probe).toMatchObject({ ok: false, reason: "needs-key" });

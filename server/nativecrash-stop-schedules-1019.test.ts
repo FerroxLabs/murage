@@ -96,6 +96,10 @@ async function setup(opts: { holdBrowser?: boolean; holdLease?: boolean; holdSto
     // present() reads hidden chief proposals (a32f9b9fe8) and the seal reads the confirmed owner Stops (fable-attnisoh4): unbound, both threw
     // inside the lease's own try and quarantined the refusal before it was told (every memoryRefused here read 0)
     chiefProposals: { ignores: () => false }, confirmedStopGenerations: new PendingTurnKeys(), takeReleasedStoppedTurn: () => false,
+    // a confirmed owner Stop also notes its provider turn for the hand-off chip (deleg-pack ec0c573231 F2 S4); unbound, the Stop threw after its close
+    noteOwnerStopConfirmed: noop,
+    // H87 (FABLE :21594): a Stop also ends the thread's browser cards (index.ts interruptDirectThread); unbound, every Stop threw
+    browserExtension: { cancelThread: noop },
     ledgerRefusalAwaitingHandback: new Set(), roomLedgerRefusalNotes: new Map(), turnRefusalNotes: new Map(),
     deferredRefusalNotes, refusalStopJoins: new PendingTurnKeys(), refusalStopGenerations: new PendingTurnKeys(), refusedTerminalDecisions: new Set(), lateMemoryRedispatches: new Map(),
     ...engineInput,

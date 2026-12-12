@@ -2,11 +2,12 @@
 // Production warm-S2 witnesses (nativecrash r4 items 5, 9). XT-CL (item 5): production warm S2 reuse. Turn N ends with an open elicitation card; N+1 is dispatched from N's turn.completed after a takeover.
 // (1) N+1 survives, (2) N's retirement reply precedes N+1 dispatch, (3) N's card gets exactly one request.resolved even when the gate writes no bytes.
 import { steerBuilt, fencedRefusals as ringRefusals, refusalFor, type FencedRefusal } from "./engine-input.ts";
+import * as s2ProcessWitness from "./claude-s2-process-witness.ts";
 const fencedRefusals = () => ringRefusals() as readonly unknown[] as readonly FencedRefusal[];
 import { fencedTurnInput } from "./engine-input.ts";
 import { buildPrompt, promptPart, noneRef } from "../memory/prompt-parts.ts";
 import { checkedOpenTurns } from "../memory/lineage-write.ts";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi, beforeEach } from "vitest";
 import { mkdtempSync, readFileSync, writeFileSync, chmodSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,6 +24,15 @@ import { claudeS2SteerAdapter } from "./claude-s2-pending.ts";
 import type { SendTurnInput } from "../contracts.ts";
 import { ClaudeStdinGate } from "./cli-stdin.ts";
 import { connect } from "node:net";
+import { setWarmS2rSource } from "./warm-s2r-flag.ts";
+// S04: mounted reuse is the warm.s2r flag (MAIN flips it); these suites exercise the reuse path, so it is ON here.
+setWarmS2rSource(() => ({ warmS2r: true }));
+import { CliMountRelay } from "./cli-mount-relay.ts";
+// S04 R1 (relay ticket witness) is proven on the real relay path (claude-s2r-reuse.test.ts W2). This suite's CLI fixture answers
+// reconnects without real relay shims, so the witness reads every mount authenticated, as the allowlist receipt was stubbed before.
+beforeEach(() => { vi.spyOn(CliMountRelay.prototype, "authenticatedMounts").mockImplementation(function (this: CliMountRelay) { return new Set(Object.keys(this.servers)); }); });
+// r3.5 R2: these peers do not start the real mount shims, so no shim pid is ever reported; the process witness has its own rows (claude-s2r-reuse W9-W11).
+beforeEach(() => { vi.spyOn(s2ProcessWitness, "claudeS2ProcessWitness").mockResolvedValue(true); });
 
 // The executable is an isolated wire-protocol fixture, so qualification is
 // an explicit injected receipt at this I/O edge, never an ambient test unlock.
@@ -315,6 +325,8 @@ it("CLK mount: a pre-entry ledger denial on a mount frame is claimed at claude.m
   await new Promise(r => setTimeout(r, 300));
   const mine = fencedRefusals().filter(r => r.threadId === x.threadId);
   expect(mine.map(r => [r.site, r.kind, r.closer, r.termination]), "one turn record, claimed for the lease").toEqual([["claude.mount", "turn", "lease", "in-process"]]);
+  // H129 (7) no-void-refusal: the live Claude turn owns a teardown list, so its refusal's close is joined there, never left unawaited
+  expect(mine.map(r => r.teardownAwaited), "the turn joined its refusal's teardown").toEqual([true]);
   expect(x.ended(), "one terminal, memory-refused").toEqual([[false, "memory-refused"]]);
   expect(x.rows().filter(r => r.frame.type === "user").map(r => r.frame.message.content), "no further prompt bytes").toEqual(["first", "held"]);
 }, 60_000);

@@ -4,15 +4,16 @@ import { spawnSync } from "node:child_process";
 import { permissionFixture } from "./testing/opencode-permission-fixture.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DatabaseSync } from "./sqlite-open.ts";
+import { DatabaseSync } from "./testing/sqlite-metered.ts";
+import { openSqlite } from "./sqlite-open.ts";
 import { OpenCodeDestinationKey } from "./opencode-destination-key.ts";
 import { OpenCodeDestinationResolver } from "./opencode-destination.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
-// Count the actual constructor imported by the reader, including its meter
+// Count the actual opener imported by the reader, including its meter
 // bootstrap, rather than a node:sqlite mock installed after setup cached it.
 vi.mock("./sqlite-open.ts", async original => {
   const sqlite = await original<typeof import("./sqlite-open.ts")>();
-  return { ...sqlite, DatabaseSync: vi.fn(function (path, options) { return new sqlite.DatabaseSync(path, options ?? {}); }) };
+  return { ...sqlite, openSqlite: vi.fn(function (path, options) { return sqlite.openSqlite(path, options ?? {}); }) };
 });
 vi.mock("node:fs", async original => {
   const fs = await original<typeof import("node:fs")>();
@@ -35,9 +36,9 @@ function fixture(schema = true) {
 }
 const retained = it.skipIf(process.platform === "win32");
 retained("D1 reuses one read-only WAL connection", () => {
-  const f = fixture(); vi.mocked(DatabaseSync).mockClear();
-  f.read(); f.read(); expect(DatabaseSync).toHaveBeenCalledTimes(1);
-  expect(DatabaseSync).toHaveBeenCalledWith(f.path, { readOnly: true }); expect(f.handles()).toBe(1);
+  const f = fixture(); vi.mocked(openSqlite).mockClear();
+  f.read(); f.read(); expect(openSqlite).toHaveBeenCalledTimes(1);
+  expect(openSqlite).toHaveBeenCalledWith(f.path, { readOnly: true }); expect(f.handles()).toBe(1);
 });
 retained("D2 committed account flip changes the same key's cacheable", () => {
   const f = fixture(); expect(f.read().cacheable).toBe(true);
@@ -88,7 +89,7 @@ retained("D5 lazy schemas, memory, independent ownership, errors, eviction and c
   f.writer.exec("CREATE TABLE account_state(id INTEGER, active_account_id TEXT, active_org_id TEXT)");
   expect(f.read().cacheable).toBe(true);
   const other = new OpenCodeDestinationKey(); cleanups.push(() => other.close());
-  vi.mocked(DatabaseSync).mockClear(); other.read(f.env, f.root, f.cli); expect(DatabaseSync).toHaveBeenCalledTimes(1);
+  vi.mocked(openSqlite).mockClear(); other.read(f.env, f.root, f.cli); expect(openSqlite).toHaveBeenCalledTimes(1);
   f.key.close(); f.key.close(); expect(f.handles()).toBe(0);
   expect(other.read(f.env, f.root, f.cli).cacheable).toBe(true);
   f.env.OPENCODE_DB = ":memory:"; expect(f.read().cacheable).toBe(true); expect(f.handles()).toBe(0);
@@ -117,12 +118,12 @@ it.skipIf(process.platform !== "win32")("D8 Windows opens per read and permits r
   const f = fixture(); f.writer.close();
   const next = join(f.root, "next"), db = new DatabaseSync(next);
   db.exec("CREATE TABLE control_account(active INTEGER); INSERT INTO control_account VALUES(1)"); db.close();
-  vi.mocked(DatabaseSync).mockClear();
+  vi.mocked(openSqlite).mockClear();
   expect(f.read().cacheable).toBe(true);
-  expect(DatabaseSync).toHaveBeenCalledTimes(1); expect(f.handles()).toBe(0);
+  expect(openSqlite).toHaveBeenCalledTimes(1); expect(f.handles()).toBe(0);
   renameSync(next, f.path);
   expect(f.read().cacheable).toBe(false);
-  expect(DatabaseSync).toHaveBeenCalledTimes(2); expect(f.handles()).toBe(0);
+  expect(openSqlite).toHaveBeenCalledTimes(2); expect(f.handles()).toBe(0);
 });
 retained("D9 idle timer rearms, unrefs, and resolver disposal closes", () => {
   vi.useFakeTimers(); const f = fixture(); f.read();

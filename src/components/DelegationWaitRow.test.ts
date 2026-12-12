@@ -13,7 +13,7 @@ describe("a delegation waiting on a busy teammate", () => {
   it("says who it waits on and offers Stop", () => {
     const markup = renderToStaticMarkup(createElement(DelegationWaitRow, {
       text: "Delegation to @Maple waiting: they're busy (retry 1/3 when they finish)",
-      onStop: () => {},
+      delegationId: "d1",
     }));
     expect(markup).toContain('role="status"');
     expect(markup).toContain("Delegation to @Maple waiting");
@@ -26,7 +26,8 @@ describe("a delegation waiting on a busy teammate", () => {
       const source = readFileSync(new URL(`./${file}`, import.meta.url), "utf8");
       const row = source.indexOf("<DelegationWaitRow");
       expect(row, file).toBeGreaterThan(0);
-      expect(source.slice(row, row + 300), file).toContain('type: "stopDelegation"');
+      // SR14: the row sends its own Stop (heldAction -> stopDelegation) and is handed only which hand-off it stops
+      expect(source.slice(row, row + 300), file).toMatch(/<DelegationWaitRow text=\{m\.tool\.name\} delegationId=\{[^}]+\} \/>/);
     }
   });
 });

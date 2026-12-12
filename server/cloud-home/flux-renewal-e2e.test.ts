@@ -138,9 +138,10 @@ async function poll(mode = "normal", offsetSeconds = 0) {
 }
 const handoff = () => { const file = join(handoffDir(), "key.json"); return existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown> : null; };
 /** The supervisor's side, with the real TypeScript: read the hand-off, (seal), write the receipt and remove the hand-off. */
-const supervisorSeals = () => { const delivery = peekFluxSubkey(handoffDir(), process.getuid!()); expect(delivery).not.toBeNull(); completeFluxSubkey(delivery!, handoffDir(), process.getuid!()); };
+const supervisorSeals = () => { const delivery = peekFluxSubkey(handoffDir(), process.getuid?.() ?? -1); expect(delivery).not.toBeNull(); completeFluxSubkey(delivery!, handoffDir(), process.getuid?.() ?? -1); };
 
-describe("hole 11 / finding 8: renewal, end to end (real poller code against the real control-plane handler)", () => {
+// Cloud home runs on Linux only: the hand-off is a POSIX uid/mode check, so the suite skips where there is no uid (flux-subkey-delivery.test.ts:22).
+describe.skipIf(process.platform === "win32")("hole 11 / finding 8: renewal, end to end (real poller code against the real control-plane handler)", () => {
   it("finding 8: a due renewal hands the key over but sends NO ack until the supervisor's receipt exists", async () => {
     const before = row().key_expires_at as number;
     expect(await poll()).toBe("ok");

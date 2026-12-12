@@ -16,6 +16,7 @@ import { revokeRecordDisclosures } from "./revocation.ts";
 import { inheritEdge } from "./revoke-commit.ts";
 import { insertMemoryRecord } from "./record-write.ts";
 import { rowToMessage } from "../transcript-seq.ts";
+import { memcoreOn } from "../memcore/door.ts";
 
 type Receipt={cursor:string;status:"pending"|"complete";retryAt:number;reason?:string;attempts?:number};
 /** A minute, doubling while the SAME reason keeps coming back, up to an hour.
@@ -154,6 +155,8 @@ function noteRetry(jobId:string,value:Receipt){
  * for six minutes. (An earlier, unbounded version sorted every completed job:
  * 669 ms a visit. Measured 2026-09-22.) */
 export function pendingBotRevealJobs(limit=1):string[]{
+  // D4 (lane q1025-memraw-cutover): with the 1.0.25 core switched on no reveal is captured into the old store, so none is pending
+  if(memcoreOn())return [];
   const db=database(),want=Math.min(4,Math.max(1,Math.trunc(limit)||1));
   // Learning off: no reveal can be captured, so the scan and the receipt sweep are not run at all (C3). Jobs found later are looked at then.
   let learningOn=false;try{learningOn=readMemoryLearning(db).automaticFacts;}catch{/* unreadable policy: nothing is learned */}
@@ -292,6 +295,7 @@ function liveCanon(db:DatabaseSync,scopeId:string,cursor:string){
  * needs the configured, budgeted grounding evaluator. No model memory-tool call
  * or supplied audience controls this observation. */
 export async function captureBotReveals(jobId:string,roster:()=>MemoryRoster,extractor:TextOnlyExtractor|null,signal:AbortSignal){
+  if(memcoreOn())return {status:"unchanged" as const};
   const db=database(),saved=receipt(db,jobId);
   if(saved.status==="complete")return {status:"unchanged" as const};
   // A terminal verdict settles the receipt; a pending one whose row already holds the same reason is not written again, only its in-memory

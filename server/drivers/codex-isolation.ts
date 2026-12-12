@@ -166,7 +166,7 @@ export function windowsSandboxSetupFailure(output: unknown): string | null {
 /** The one line the owner sees when Codex could not set up its Windows sandbox: the command did not run, and Murage never runs it
  *  outside the sandbox on its own (an approval card still asks the owner, as for every other escalation). */
 export function windowsSandboxSetupLine(code: string): string {
-  return `Codex could not set up its Windows sandbox on this PC (${code}), so the command did not run. Murage never runs it outside the sandbox on its own; restart Murage, and if it keeps happening, update Codex.`;
+  return `Codex could not set up its Windows protections on this PC (${code}), so the command did not run. Murage never runs it without them on its own; restart Murage, and if it keeps happening, update Codex.`;
 }
 export type CodexSandboxMode = "read-only" | "workspace-write" | "danger-full-access";
 

@@ -137,7 +137,8 @@ describe.skipIf(process.platform !== "linux")("bot email on, against a loopback 
       const token = turnSecret("MURAGE_COMMS_TOKEN", env);
       // F18 with email on: still refused, and the inbox was never created with a bot credential
       expect(await call(f, "GET", "/api/email/status", undefined, { ...f.headers, authorization: `Bearer ${token}` })).toEqual({ status: 403, body: { error: EMAIL_OWNER_COPY.ownerOnly } });
-      const held = await internal(f, "/api/internal/email/email_send", token, { to: ["new.person@example.test"], subject: "Hello", text: "Hi there" });
+      // H34 (MAIN-RULING :19822 (7)): the owner's express send to one new contact now goes (flagged); more than 3 addresses still waits as a card
+      const held = await internal(f, "/api/internal/email/email_send", token, { to: ["new.person@example.test", "second.person@example.test", "third.person@example.test", "fourth.person@example.test"], subject: "Hello", text: "Hi there" });
       expect(held.status, JSON.stringify(held.body)).toBe(200);
     });
     const rows = async () => (await api(f, "GET", `/api/threads/${bot.threadId}/messages`)).messages as any[];
@@ -161,5 +162,36 @@ describe.skipIf(process.platform !== "linux")("bot email on, against a loopback 
     await expect.poll(() => JSON.stringify(dump(f)?.prompt ?? "").includes("EMAIL_NEXT_TURN"), { timeout: 20000 }).toBe(true);
     expect(JSON.stringify(dump(f).prompt)).toContain(card.emailSend.ref);
     await expect.poll(() => idle(f), { timeout: 20000 }).toBe(true);
+  }, 120000);
+});
+
+// H34 (MAIN-RULING :19822 (7), Sean 12-09 owner-send rule): the owner's express send to an address off the trusted list goes, and the owner
+// sees the flag in Activity. Booted server: the thread's Activity row is index.ts's cardHost.activity writer, the list is GET /api/email/bots/:id.
+describe.skipIf(process.platform !== "linux")("H34 owner express send off the trusted list is flagged in Activity (booted server)", () => {
+  let f: Fixture;
+  beforeAll(async () => { f = await launch(FAKE_FLUX); }, 60000);
+  afterAll(async () => { await f?.fixture.close(); });
+  const fluxLog = () => { const file = join(f.fixture.info.dataDir, "flux.log"); return existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line)) : []; };
+  const OWNER_FLAG = "Sent: you asked for it; it went to an address not on the trusted list";
+
+  it("the owner's turn sends to a new contact; the thread Activity row and the owner Activity list carry the flag; no card, no trust", async () => {
+    await expect.poll(async () => (await call(f, "GET", "/api/email/status?refresh=1")).status, { timeout: 20000 }).toBe(200);
+    const bot = await makeBot(f, "Mail fixture");
+    expect(await api(f, "POST", `/api/email/bots/${bot.id}/setup`, { username: "fixture", displayName: "Fixture" })).toMatchObject({ state: "active" });
+    let reply = "";
+    await holdTurn(f, bot, "EMAIL_OWNER_EXPRESS", async env => {
+      const sent = await internal(f, "/api/internal/email/email_send", turnSecret("MURAGE_COMMS_TOKEN", env), { to: ["new.person@example.test"], subject: "Hello", text: "Hi there" });
+      expect(sent.status, JSON.stringify(sent.body)).toBe(200);
+      reply = String(sent.body?.text ?? JSON.stringify(sent.body));
+    });
+    const rows = async () => (await api(f, "GET", `/api/threads/${bot.threadId}/messages`)).messages as any[];
+    // index.ts cardHost.activity -> store.appendMessage(kind "activity"), from the real send outcome
+    await expect.poll(async () => (await rows()).filter(row => row.kind === "activity" && row.tool?.name === OWNER_FLAG).map(row => row.tool.ok), { timeout: 10000 }).toEqual([true]);
+    // the owner's Activity list (owner-routes.ts) from the stored send
+    expect(((await api(f, "GET", `/api/email/bots/${bot.id}`)).activity as Array<{ line: string }>).map(entry => entry.line)).toContain(OWNER_FLAG);
+    expect(reply).toMatch(/^Sent \(E-[A-Z0-9]{6}\)\. It went to an address that is not on the trusted list\.$/);
+    expect(fluxLog().filter(entry => entry.method === "POST" && entry.path === "/v1/email/inboxes/ibx_fixture/messages")).toHaveLength(1);
+    expect((await rows()).some(row => row.card?.emailSend)).toBe(false);
+    expect(((await api(f, "GET", `/api/email/bots/${bot.id}`)).trusted as Array<{ entry: string }>).map(item => item.entry)).not.toContain("new.person@example.test");
   }, 120000);
 });

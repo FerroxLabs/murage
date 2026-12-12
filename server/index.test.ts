@@ -33,13 +33,13 @@ import { redactSecretsInText } from "./redact.ts";
 // own new prompt block read "checking" (pending) behind those revokes whenever the earlier tests' marker writes had filled the minute,
 // so "saves prompt blocks" passed or failed with the runner's speed. Set before the harness module starts the child.
 vi.hoisted(() => { process.env.MURAGE_TEST_UNBOUNDED_REVOKE_BUDGET = "1"; });
-import { BASE, phoneApi, DESKTOP_HEADERS, DESKTOP_SECRET, desktopTicketed, FIXTURE_ENGINE_OVERRIDES, PORT, ROOT, SERVER_DIR, STATE_ONLY_SELECTION, api as imageWireApi, desktopApi as imageWireDesktopApi, indexDisplayApis, deferredCheckpointDirectories, expectStoppedTestServerCleanly, fakeClaudeDump, fixtureTurnDiagnostics, home, readJsonFileWhenReady, RUN_START_WAIT_MS, startInternalFixtureTurn, statusWithHeaders, stderr, stopFixtureTurn, uploadAvatar, waitForIsolatedServer } from "./testing/index-harness.ts";
+import { BASE, phoneApi, DESKTOP_HEADERS, DESKTOP_SECRET, MCP_COMMIT_TOKEN, desktopTicketed, FIXTURE_ENGINE_OVERRIDES, PORT, ROOT, SERVER_DIR, STATE_ONLY_SELECTION, api as imageWireApi, desktopApi as imageWireDesktopApi, indexDisplayApis, deferredCheckpointDirectories, expectStoppedTestServerCleanly, fakeClaudeDump, fixtureTurnDiagnostics, home, readJsonFileWhenReady, RUN_START_WAIT_MS, startInternalFixtureTurn, statusWithHeaders, stderr, stopFixtureTurn, uploadAvatar, waitForIsolatedServer } from "./testing/index-harness.ts";
 const { api, desktopApi } = indexDisplayApis();
 // Image cards expose host-issued image controls through trustedRowMetadata.
 // Their original wire assertions must not use the native-request display adapter.
 import { removeTempDirSync } from "./testing/cleanup.ts";
 import { withTurnSecrets } from "./testing/fixture-dump.ts";
-import { PROVIDER_STOP_UNCONFIRMED_LINE } from "./direct-late-close.ts";
+import { W1_LINE as PROVIDER_STOP_UNCONFIRMED_LINE } from "./testing/sr11-words.ts";
 // A Stop that reaches a turn before its engine child exists is not a close-confirmed stop (setup Stop, claude.ts rememberStopProof):
 // the server answers 409 provider_stop_unconfirmed and keeps the thread's lease. A test that wants the confirmed 200 waits for the launch first.
 const awaitEngineLaunch = async (botId: string, threadId: string) => {
@@ -1497,7 +1497,7 @@ describe("harness HTTP API", () => {
       for (const scope of ["section", "workspace"]) {
         const denied = await desktopApi("PATCH", `/api/bots/${bot.id}`, { name: "Must not save", chiefOfStaff: true, chiefScope: scope, individual: false });
         expect(denied.status).toBe(409);
-        expect(denied.body.error).toMatch(/coordinate bots|already Chief/);
+        expect(denied.body.error).toMatch(/coordinate bots|already Chief|Choose a new Chief first/);
         const current = (await api("GET", "/api/bots")).body.bots.find((row: any) => row.id === bot.id);
         expect(current.name).toBe("Capability fixture"); expect(current.chiefOfStaff).toBe(bot.chiefOfStaff);
         expect(current.modelSelection).toEqual(STATE_ONLY_SELECTION);
@@ -2031,6 +2031,93 @@ describe("harness HTTP API", () => {
       for (const proxy of proxies) if (proxy.exitCode === null) await waitForExit(proxy, { signal: "SIGTERM" });
       await desktopApi("PATCH", "/api/config", { imageGen: { key: "", enabled: false } });
       await desktopApi("DELETE", `/api/bots/${bot.id}`);
+    }
+  }, 40_000);
+
+  it("Settings v10 tools: one bot's switch and the app-wide reader switch reach the real routes (T1/T2 wiring)", async () => {
+    const bot = (await desktopApi("POST", "/api/bots")).body.bot;
+    const other = (await desktopApi("POST", "/api/bots")).body.bot;
+    try {
+      // switched off before the turn: the launch names them in what the tool list hides. (A config write revokes a live turn, so the
+      // app-wide reader switch is set here too.)
+      await desktopApi("PATCH", "/api/config", { webRead: { enabled: false } });
+      expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { toolOff: { tool: "web_search", off: true } })).status).toBe(200);
+      expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { toolOff: { tool: "images", off: true } })).status).toBe(200);
+      const turn = await startInternalFixtureTurn(bot.id);
+      expect(JSON.parse(turn.env.MURAGE_TOOLS_HIDDEN)).toEqual(expect.arrayContaining(["web_search", "generate_image"]));
+      expect(JSON.parse(turn.env.MURAGE_TOOLS_HIDDEN)).toContain("web_read");
+      const call = (route: string, input: object) => fetch(`${BASE}${route}`, { method: "POST", headers: turn.headers, body: JSON.stringify({ fromBotId: bot.id, fromThreadId: turn.env.MURAGE_THREAD_ID, ...input }) });
+      const body = async (label: string, response: Response) => { const text = await response.text(); try { return JSON.parse(text); } catch { throw new Error(`${label}: ${response.status} ${text}`); } };
+      const switches = async () => body("tool-switches", await fetch(`${BASE}/api/internal/tool-switches?self=${bot.id}`, { headers: turn.headers }));
+      expect(await switches()).toMatchObject({ webRead: { enabled: false } });
+      // the two quick toggles above both stuck, one tool per request
+      expect((await switches()).toolsOff).toEqual(["web_search", "images"]);
+      expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { toolOff: { tool: "bogus", off: true } })).status).toBe(400);
+      const refused = await call("/api/internal/web-search", { query: "fixture search", maxResults: 2 });
+      expect(refused.status).toBe(409);
+      expect(await body("web-search", refused)).toMatchObject({ code: "tool-off-for-bot", settingRef: { id: "tools.web-search.bots", bot: bot.id } });
+      // the second bot is unchanged
+      expect(((await desktopApi("GET", `/api/bots/${other.id}`)).body.bot.toolsOff ?? [])).toEqual([]);
+      // the app-wide reader switch refuses a new read for every bot
+      const read = await call("/api/internal/web-read", { input: { url: "https://example.com/page" } });
+      expect(read.status).toBe(409);
+      expect(await body("web-read", read)).toMatchObject({ settingRef: { id: "tools.web-read" } });
+      expect((await fetch(`${BASE}/api/internal/tool-switches?self=nobody`, { headers: turn.headers })).status).toBe(403);
+      expect((await fetch(`${BASE}/api/internal/tool-switches?self=${other.id}`, { headers: turn.headers })).status).toBe(403);
+      // the server is the last gate for the tools that are not search or read: images off for this bot refuses at the route itself
+      const image = await call("/api/internal/generate-image", { requestId: "r1", prompt: "a cat" });
+      expect(image.status).toBe(409);
+      expect(await body("generate-image", image)).toMatchObject({ code: "tool-off-for-bot", settingRef: { id: "tools.images.bots" } });
+    } finally {
+      await desktopApi("PATCH", "/api/config", { webRead: { enabled: true } });
+      await api("POST", `/api/bots/${bot.id}/interrupt`);
+      await desktopApi("DELETE", `/api/bots/${bot.id}`);
+      await desktopApi("DELETE", `/api/bots/${other.id}`);
+    }
+  }, 40_000);
+
+  // q1026-connectors (Sean: unconnected integrations are invisible to engines, never prompted, still listed in Tools): with no
+  // Netlify connection the real agents server of a real turn does not offer the publish tools, so no bot is led to ask for it.
+  it("a turn's agents server does not offer Netlify publishing while Netlify is not connected", async () => {
+    const bot = (await desktopApi("POST", "/api/bots")).body.bot;
+    let client: Awaited<ReturnType<typeof persistentAgentsClient>> | undefined;
+    try {
+      const turn = await startInternalFixtureTurn(bot.id);
+      client = await persistentAgentsClient(turn.env);
+      await client.initialize();
+      const names = ((await client.request("tools/list")).tools ?? []).map(tool => tool.name);
+      expect(names).toContain("list_bots");
+      expect(names.filter(name => name === "publish_site" || name === "take_down_site")).toEqual([]);
+    } finally {
+      if (client && client.child.exitCode === null) await waitForExit(client.child, { signal: "SIGTERM" });
+      await api("POST", `/api/bots/${bot.id}/interrupt`);
+      await desktopApi("DELETE", `/api/bots/${bot.id}`);
+    }
+  }, 40_000);
+
+  // q1026-connectors: the other direction. Once the owner pastes a Netlify token (Connect Netlify's own entry, then the
+  // shell's secret push, as netlify-connect.ts connectWithToken does), the next turn's agents server offers both tools.
+  it("a turn's agents server offers Netlify publishing once Netlify is connected", async () => {
+    const bot = (await desktopApi("POST", "/api/bots")).body.bot;
+    const commit = (method: string, path: string, body?: unknown) => fetch(`${BASE}${path}`, {
+      method, headers: { ...DESKTOP_HEADERS, authorization: `Bearer ${MCP_COMMIT_TOKEN}`, ...(body ? { "content-type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined,
+    });
+    let client: Awaited<ReturnType<typeof persistentAgentsClient>> | undefined;
+    try {
+      expect((await desktopApi("POST", "/api/mcp/servers", { name: "publish-netlify", command: "node", args: ["-e", "0"], enabled: false })).status).toBe(201);
+      expect((await commit("PUT", "/api/mcp/servers/publish-netlify/secrets", { env: { NETLIFY_AUTH_TOKEN: "fixture-netlify-pat" } })).status).toBe(200);
+      const turn = await startInternalFixtureTurn(bot.id);
+      client = await persistentAgentsClient(turn.env);
+      await client.initialize();
+      const names = ((await client.request("tools/list")).tools ?? []).map(tool => tool.name);
+      expect(names).toContain("list_bots");
+      expect(names.filter(name => name === "publish_site" || name === "take_down_site").sort()).toEqual(["publish_site", "take_down_site"]);
+    } finally {
+      if (client && client.child.exitCode === null) await waitForExit(client.child, { signal: "SIGTERM" });
+      await api("POST", `/api/bots/${bot.id}/interrupt`);
+      await desktopApi("DELETE", `/api/bots/${bot.id}`);
+      await commit("DELETE", "/api/mcp/servers/publish-netlify/secrets");
+      await desktopApi("DELETE", "/api/mcp/servers/publish-netlify");
     }
   }, 40_000);
 

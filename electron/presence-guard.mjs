@@ -29,11 +29,12 @@ const NONE = Object.freeze({ fullscreen: false, sharing: false, focus: false });
 const READ_TIMEOUT_MS = 1500;
 
 /** The addon, only when it is exactly where it should be and nothing else could have written it. Throws otherwise. */
-export function loadPresenceAddon({ resourcesPath, load, lstat = lstatSync, realpath = realpathSync }) {
+export function loadPresenceAddon({ resourcesPath, load, lstat = lstatSync, realpath = realpathSync, platform = process.platform }) {
   if (typeof resourcesPath !== "string" || !path.isAbsolute(resourcesPath)) throw new Error("PRESENCE_ADDON_UNAVAILABLE");
   const file = path.join(resourcesPath, ADDON_FILE);
   const stat = lstat(file);
-  if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || (stat.mode & 0o022) || realpath(file) !== file) throw new Error("PRESENCE_ADDON_UNAVAILABLE");
+  // libuv reports every writable Windows file as mode 0o666: the write bits mean nothing there (the install folder's ACL guards it)
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || (platform !== "win32" && (stat.mode & 0o022)) || realpath(file) !== file) throw new Error("PRESENCE_ADDON_UNAVAILABLE");
   const addon = load(file);
   if (typeof addon?.read !== "function") throw new Error("PRESENCE_ADDON_UNAVAILABLE");
   return addon;
@@ -82,7 +83,7 @@ export function createPresenceGuard(deps) {
   function ensureAddon() {
     if (!addonTried) {
       addonTried = true;
-      try { addon = loadPresenceAddon({ resourcesPath: deps.resourcesPath, load: deps.load ?? nodeRequire }); } catch (error) { addon = null; log(`presence: no addon (${error.message}); not detected`); }
+      try { addon = loadPresenceAddon({ resourcesPath: deps.resourcesPath, load: deps.load ?? nodeRequire, platform }); } catch (error) { addon = null; log(`presence: no addon (${error.message}); not detected`); }
     }
     return addon;
   }

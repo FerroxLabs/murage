@@ -9,11 +9,12 @@
 // recallable. These witnesses open the profile again (the first open on the new build) and never run a job.
 // Real paths: the owner's import and the tracked sync as those builds ran them, the real Forget, the real open (database.ts), the real
 // reader verdict (deny-read.ts memoryLookup, readable.ts writetimeRecordRefusal). Runs unchanged on f6ae52c670 and on the cause10-v2 tip.
-import { copyFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { DATA_DIR } from "../config.ts";
-import { closeDatabase, database } from "../database.ts";
+import { closeDatabase, database, memoryHoldCode } from "../database.ts";
+import { MEMORY_OPEN_HOLD } from "./open-set-aside.ts";
 import { ensureWorkspace } from "../workspace.ts";
 import { ownerMemoryTicket } from "./authority.ts";
 import { reconcileMemoryRoster } from "./policy.ts";
@@ -140,6 +141,10 @@ function asShipped(): void {
       db.prepare("UPDATE memory_scope_bindings SET intent=json_remove(json_set(intent,'$.imports.below',?),'$.imports.keys') WHERE id=?").run(below, row);
     }
   }
+  // the shipped builds wrote no line key (1.0.25 MAIN-RULING :17995 (2)), and none for a notebook copy's own Forget before DESIGN-FORGETHEADINGS
+  // -1026 D7 (q1026-forgetheadings r27: the D7 Forget keys a 'legacy:' source's lines in its commit, so the late copy below imported nothing
+  // and the older build's window this file builds was gone; FABLE :21707 / NOTE :21885): taken out with the rest the job owes
+  db.exec("DELETE FROM memory_tombstones WHERE target_type='import' AND content_hash>='line:' AND content_hash<'line;'");
 }
 /** The first open of the profile on this build: the process that queued the Forget is gone, the file is opened again. No job runs. */
 const openAgain = () => { closeDatabase(); database(); };
@@ -315,6 +320,8 @@ it("L5 the runner afterwards: the queued jobs the open keyed run to their end as
   topicFile("late.md", first);
   expect(importTopic("late.md").imported).toBe(1);
   const late = sourceIdOf("late.md");
+  // the window is real: the late copy's words are stored (a key this build's Forget wrote would leave them out, asShipped above)
+  expect(count("SELECT count(*) AS n FROM memory_records WHERE id LIKE ? AND text!=''", `${late}:chunk:%`)).toBeGreaterThan(0);
   forgetMemory(ticket(), { kind: "record", id: `${id}:chunk:0` }); asShipped();
   expect(jobs().map(entry => entry.job.phases[0])).toEqual(["imports", "supporting"]);
   expect(keyedRevisions(id)).toEqual(range(8, 71));
@@ -403,6 +410,38 @@ for (const kind of ["record", "source"] as const) it(`L6 (${kind}) a ${kind} For
   topicFile("other.md", garden());
   expect(importTopic("other.md").imported).toBe(1);
 }, 240_000);
+
+// 1.0.24 q1024-s-data (DEEPDIVE-data row 5): an error keying the queue ended the whole start (no chats, no bots). It protects memory
+// serving, not chats: the open now sets memory aside for the run (no memory is served, so nothing of the half-forgotten profile is read),
+// the Forget stays queued with its keys unwritten, chats open, and the next start keys it as before.
+it("L8 keying an older build's queued Forget fails at the open: the start still opens with memory set aside and the Forget owed, and the next start keys it", async () => {
+  const { first, id } = longNotebook();
+  topicFile("copy.md", first);
+  expect(importTopic("copy.md").imported).toBe(1);
+  busy();
+  forgetMemory(ticket(), { kind: "record", id: `${id}:chunk:0` });
+  asShipped();
+  const [queued] = jobs();
+  expect(keyedRevisions(id)).toEqual(range(8, 71));
+  const { pass } = await passOf();
+  // the disk refuses the pass's first key write (a failing write, not a full disk)
+  pass!.step = at => { if (at === "keys") throw new Error("SQLITE_IOERR: disk I/O error"); };
+  let opened = "opened";
+  try { openAgain(); } catch (error) { opened = `start ended: ${error instanceof Error ? error.message : String(error)}`; }
+  finally { pass!.step = null; }
+  expect(opened).toBe("opened");
+  // chats are served; memory is not (the hold refuses every use of it), and the Forget is still owed, at its cursor, no key written
+  expect(count("SELECT count(*) AS n FROM sqlite_schema WHERE type='table' AND name='messages'")).toBe(1);
+  expect(memoryHoldCode()).toBe(MEMORY_OPEN_HOLD);
+  expect(jobs().map(entry => [entry.job.phases[0], entry.job.record.after, entry.job.record.keys])).toEqual([["supporting", queued!.job.record.after, undefined]]);
+  expect(keyedRevisions(id)).toEqual(range(8, 71));
+  // the next start keys it whole and serves memory again
+  openAgain();
+  expect(memoryHoldCode()).toBeNull();
+  expect(keyedRevisions(id)).toEqual(range(1, 71));
+  expect(copyState(sourceIdOf("copy.md"))).toEqual(["withheld", "withheld"]);
+  for (const name of readdirSync(dirname(DATA_DIR))) if (name.startsWith(`${basename(DATA_DIR)}-rescue-`)) rmSync(join(dirname(DATA_DIR), name), { recursive: true, force: true });
+});
 
 it("L7 a restore that cannot finish keying an older build's queued Forget is refused with a clear error, before the backup is written, and the live file keeps the job for the next open", async () => {
   const { id } = longNotebook();

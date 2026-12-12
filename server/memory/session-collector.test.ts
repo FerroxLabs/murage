@@ -15,15 +15,14 @@ import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { removeTempDirSync } from '../testing/cleanup.ts';
 import { DATA_DIR } from '../config.ts';
 import { closeDatabase, database } from '../database.ts';
-import { stopRecallViewMaintenance } from './recall-view.ts';
 import { LineageAllowance } from './lineage-allowance.ts';
 import { collectSessionChecksSlice, deleteSessionChecks, sessionCollector } from './session-proof-schema.ts';
 import { proofModule, setupProofFixture, receipts } from './session-proof-fixture.ts';
-import { DatabaseSync } from '../sqlite-open.ts';
+import { DatabaseSync } from '../testing/sqlite-metered.ts';
 
 const DAY = 24 * 60 * 60 * 1000;
 beforeEach(() => { closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); });
-afterEach(() => { stopRecallViewMaintenance(); closeDatabase(); });
+afterEach(() => { closeDatabase(); });
 
 /** Counts every statement the connection is asked to prepare or exec while `run` is going. */
 function statements(db: DatabaseSync, run: () => void): number {

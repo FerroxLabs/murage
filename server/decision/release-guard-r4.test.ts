@@ -149,9 +149,39 @@ it.each(repros)('R4 final writer %s rechecks after approval delivery begins', as
       released = guardEngineRelease(target);
       return { state: 'failed' };
     });
-    await d.answerApproval(outcome.ref, { behavior: 'allow' });
+    // H113 (MAIN-RULING :24183 (2)): the held attempt's failed settlement never writes the record the writer renewed under it.
+    await expect(d.answerApproval(outcome.ref, { behavior: 'allow' })).resolves.toBeUndefined();
     expect(released).toBe(false); expect(f.respond).toHaveBeenCalledOnce();
     expect(d.openApprovals('t')).toHaveLength(1); expect(d.openApprovals('t')[0].why).toBe('wipe');
+    const renewed = d.openApprovals('t')[0]; expect(renewed.ref).not.toBe(outcome.ref);
+    f.respond.mockImplementation(async () => ({ state: 'accepted' }));
+    await d.answerApproval(renewed.ref, { behavior: 'allow' });
+    expect(f.respond).toHaveBeenCalledTimes(2); expect(f.interrupt).not.toHaveBeenCalled();
+  } finally { f.dispose(); }
+});
+it('R4 H113b Stop after the final writer renewed the record: the old attempt settles nothing on it', async () => {
+  // ASTRA :24308 (H113 on 852af7b1e6): Stop closes the renewed record before the old attempt returns.
+  const [, command, path] = repros[0]!;
+  const cwd = scratch(); symlinkSync('/etc', join(cwd, 'out/system'));
+  const input = { command, cwd }, f = fixture();
+  try {
+    const h = f.open('r4-final-writer-stop', input, { tool: 'Bash', toolCall: { name: 'Bash', input } });
+    const outcome = d.decide(h, baseCard); if (outcome.kind !== 'card') throw Error('wipe card required');
+    await d.presentApproval(outcome.ref, { title: 'Wipe', subtitle: 'Inert fixture' });
+    let renewed: unknown;
+    f.respond.mockImplementation(async target => {
+      retarget(cwd, path, '../b');
+      expect(guardEngineRelease(target)).toBe(false);
+      renewed = d.readApproval(outcome.ref.approvalId);
+      await d.cancelRequests({ kind: 'thread', threadId: 't' }, 'cancelled');
+      return { state: 'failed' };
+    });
+    await d.answerApproval(outcome.ref, { behavior: 'allow' });
+    const after = d.readApproval(outcome.ref.approvalId);
+    expect(renewed).toMatchObject({ state: 'open', delivery: 'none' });
+    expect(after).toMatchObject({ state: 'cancelled' });
+    expect(after?.delivery).not.toBe('failed');
+    expect(f.store.messagesFor('t').some(m => m.kind === 'text' && /could not be delivered/.test(m.text ?? ''))).toBe(false);
   } finally { f.dispose(); }
 });
 it('R4 realpath resolves symlink components before dot-dot', () => {

@@ -8,6 +8,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { StoreProvider, initialState, useStore, type Action, type Group } from "./store";
 import { draftBelongsTo, readComposerDraft, setComposerDraftText } from "@/lib/drafts";
+import { PROJECT_TAB_KEY, resetProjectTabsForTest } from "@/lib/project-tab";
 
 const DRAFTS = "murage-drafts";
 const DRAFT_KEYS = ["murage-drafts", "murage-draft-attachments", "murage-draft-send-ids", "murage-draft-channel-modes", "murage-draft-failed-sends"];
@@ -54,18 +55,21 @@ function remaining(store: ReturnType<typeof storage>): Record<string, string[]> 
 
 afterEach(() => { vi.unstubAllGlobals(); });
 
-async function dispatchWith(action: Action, groups: Group[] = []) {
+async function dispatchWith(action: Action, groups: Group[] = [], answer?: { status: number }) {
   const store = storage();
   seed(store);
+  store.setItem(PROJECT_TAB_KEY, JSON.stringify({ studio: "files", other: "memory" }));
+  resetProjectTabsForTest();
   vi.stubGlobal("localStorage", store);
-  vi.stubGlobal("fetch", (() => Promise.resolve(new Response("{}", { status: 200, headers: { "content-type": "application/json" } }))) as typeof fetch);
+  vi.stubGlobal("fetch", (() => Promise.resolve(new Response(answer && answer.status !== 200 ? JSON.stringify({ error: "refused" }) : "{}", { status: answer?.status ?? 200, headers: { "content-type": "application/json" } }))) as typeof fetch);
   initialState.groups.push(...groups);
   try {
     let dispatch: ((action: Action) => void) | null = null;
     const Probe = () => { dispatch = useStore().dispatch; return null; };
     renderToStaticMarkup(createElement(StoreProvider, null, createElement(Probe)));
     dispatch!(action);
-    // Read synchronously: the drafts are gone before the server answers.
+    // Read synchronously: the drafts are gone before the server answers. A room is forgotten once the server answers.
+    if (answer) for (let i = 0; i < 20; i++) await new Promise((resolve) => setTimeout(resolve, 0));
     return { store, left: remaining(store) };
   } finally {
     initialState.groups.length = 0;
@@ -100,11 +104,29 @@ describe("deleting removes drafts from browser storage at once", () => {
     allKeysHold(left, Object.values(ids).filter((id) => id !== ids.legacyBot && id !== ids.botThread), store);
   });
 
-  it("a deleted channel: every conversation in it", async () => {
-    const group = { id: "studio", name: "studio", threadId: "thread-c1", memberIds: [], messages: [], tasks: [{ threadId: "thread-c2", title: "t", createdAt: 1 }] } as unknown as Group;
-    const { left, store } = await dispatchWith({ type: "deleteGroup", groupId: "studio" }, [group]);
+  it("a deleted channel: every conversation in it, once the server has deleted it", async () => {
+    const { left, store } = await dispatchWith({ type: "deleteGroup", groupId: "studio" }, [studio()], { status: 200 });
     allKeysHold(left, Object.values(ids).filter((id) => id !== ids.channelThread && id !== ids.channelTask), store);
   });
+});
+
+const studio = () => ({ id: "studio", name: "studio", threadId: "thread-c1", memberIds: [], messages: [], tasks: [{ threadId: "thread-c2", title: "t", createdAt: 1 }] } as unknown as Group);
+const tabs = (store: ReturnType<typeof storage>) => Object.keys(JSON.parse(store.getItem(PROJECT_TAB_KEY) ?? "{}")).sort();
+
+// MAIN :19890: a channel's drafts and its remembered project tab are forgotten only when the room is gone (the DELETE
+// succeeded, or answered 404 because it was already gone). A refused delete (409) keeps the room, so it keeps them too.
+describe("WD a channel delete forgets its drafts only once the room is gone", () => {
+  const kept = Object.values(ids), cleared = kept.filter((id) => id !== ids.channelThread && id !== ids.channelTask);
+  for (const row of [
+    { status: 409, drafts: kept, tabs: ["other", "studio"] },
+    { status: 200, drafts: cleared, tabs: ["other"] },
+    { status: 404, drafts: cleared, tabs: ["other"] },
+  ]) {
+    it(`DELETE answers ${row.status}`, async () => {
+      const { left, store } = await dispatchWith({ type: "deleteGroup", groupId: "studio" }, [studio()], { status: row.status });
+      expect({ drafts: left["murage-drafts"].sort(), records: records(store).sort(), tabs: tabs(store) }, `drafts and tab after ${row.status}`).toEqual({ drafts: [...row.drafts].sort(), records: [...row.drafts].sort(), tabs: row.tabs });
+    });
+  }
 });
 
 describe("draftBelongsTo", () => {

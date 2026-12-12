@@ -1,10 +1,10 @@
 // The pinned agent-browser release the harness downloads for the bots'
 // browser (docs/plans/browser-engine.md). Digests were computed from the
 // official GitHub assets on 2026-09-06; the pins below are now all the Murage
-// vendor build (omb.2) with the control-token patch, hashed from its release assets. Update pins through a reviewed native end-to-end run.
+// vendor build (0.45.0-omb.1) with the control-token patch, hashed from its CI build assets. Update pins through a reviewed native end-to-end run.
 // The Dockerfile retains the official Linux version.
 import { CLOUD_BROWSER_PINS } from "./cloud-home/browser-pins.ts";
-export const AGENT_BROWSER_VERSION = "0.36.0";
+export const AGENT_BROWSER_VERSION = "0.45.0";
 
 export interface AgentBrowserReleaseAsset {
   /** `<platform>-<arch>`; Linux adds `-musl` on Alpine-style systems. */
@@ -21,14 +21,12 @@ export interface AgentBrowserReleaseAsset {
   url?: string;
 }
 
-/** The Murage vendor build of the pinned engine: agent-browser 0.36.0 plus the control-token patch (release browser-engine-v0.36.0-omb.2 on FerroxLabs/murage). */
-const VENDOR_REVISION = `${AGENT_BROWSER_VERSION}-omb.2`;
-/** Windows alone is omb.3: omb.2 plus the no-console patch (release browser-engine-v0.36.0-omb.3), so a bot's message never opens a console window. */
-const WINDOWS_VENDOR_REVISION = `${AGENT_BROWSER_VERSION}-omb.3`;
-/** linux-x64 alone is omb.4: rebuilt in the glibc 2.28 floor image (release browser-engine-v0.36.0-omb.4); the published omb.2 release is never touched. */
-const LINUX_X64_VENDOR_REVISION = `${AGENT_BROWSER_VERSION}-omb.4`;
+/** The Murage vendor build of the pinned engine: agent-browser 0.45.0 plus the control-token patch (Windows adds the
+ * no-console patch; linux-x64 builds in the glibc 2.28 floor image), one revision for every target (release
+ * browser-engine-v0.45.0-omb.1 on FerroxLabs/murage). */
+const VENDOR_REVISION = `${AGENT_BROWSER_VERSION}-omb.1`;
 function vendorAsset(target: string, bytes: number, sha256: string): AgentBrowserReleaseAsset {
-  const revision = target.startsWith("win32") ? WINDOWS_VENDOR_REVISION : target === "linux-x64" ? LINUX_X64_VENDOR_REVISION : VENDOR_REVISION;
+  const revision = VENDOR_REVISION;
   const asset = `agent-browser-${target}-${revision}${target.startsWith("win32") ? ".exe" : ""}`;
   return { target, asset, version: revision, bytes, sha256,
     url: `https://github.com/FerroxLabs/murage/releases/download/browser-engine-v${revision}/${asset}` };
@@ -37,31 +35,31 @@ function vendorAsset(target: string, bytes: number, sha256: string): AgentBrowse
 const RELEASES = new Map<string, AgentBrowserReleaseAsset>([
   [
     "darwin-arm64",
-    vendorAsset("darwin-arm64", 12462368, "0807f4251c7488d6cf3eb00e60d18e9aac5f5024442d6985af84be2b67a39f08"),
+    vendorAsset("darwin-arm64", 20467040, "e380931b335bd90d1cb9d96ed085afd9f5a036d5ff340b220aa047be3164c951"),
   ],
   [
     "darwin-x64",
-    vendorAsset("darwin-x64", 13578480, "9e222c1dc7dc5ab8f939430e3d4fbb103bb85571cf6774ec249341af6f8a8f75"),
+    vendorAsset("darwin-x64", 22471492, "3362bd957d7a0beae0555bba75058efc72f995ef5ec699f411c49df5a3bdebcf"),
   ],
   [
     "linux-arm64",
-    vendorAsset("linux-arm64", 12510368, "641db91fd1ce133962bd3aba9ab2e19d347a4e73da7bed7fc43c6c525ae24267"),
+    vendorAsset("linux-arm64", 20595984, "22037ef1f8457105e9ebd5ca908803ff67a72ee1ed5b94cda831adec489c8bb2"),
   ],
   [
     "linux-musl-arm64",
-    vendorAsset("linux-musl-arm64", 12411528, "b0094f4149da76cbc79a3270933ec196c8dd6b4dbc5993455ab5c098a8cf7ed8"),
+    vendorAsset("linux-musl-arm64", 20407032, "5e7f6ea0e7095d57fa8830d35c5d08615aafec5eb2054c56707a549ba0c20a55"),
   ],
   [
     "linux-musl-x64",
-    vendorAsset("linux-musl-x64", 14415056, "c00fd67eb2d08500835f9c64db743949eee0151bd0817ac00121bc2aaa2bcc7e"),
+    vendorAsset("linux-musl-x64", 23688496, "6b16c2a2f60e2b63fd93f65c84d25d769c12b8ec221b69b659126e4c25c70db5"),
   ],
   [
     "linux-x64",
-    vendorAsset("linux-x64", 14264816, "1d67085947d6c5e06bd721df52f1e0f262ac4a614010c84eff3e27e7ca1a4e3b"), // omb.4 CI build, run 43914761388 (AlmaLinux 8 floor)
+    vendorAsset("linux-x64", 23485056, "a8265e3af1c76615ac360b97e18b4d3253abac815111c4363cb7c2299049d0d5"), // CI run 46495422607 (AlmaLinux 8 floor)
   ],
   [
     "win32-x64",
-    vendorAsset("win32-x64", 13874176, "4a4306c34c392fd4c034b86cf6c1ac86d4f0d4a018c0d4557a28222639993f2a"),
+    vendorAsset("win32-x64", 22860288, "0c72d1218f54ba0299a1e9524a8cc190dcf322182268e37a7bd04b4bd6668943"),
   ],
 ]);
 

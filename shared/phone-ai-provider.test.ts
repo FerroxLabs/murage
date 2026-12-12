@@ -7,8 +7,9 @@ const FIXED: Record<string, string> = {
   claude: "Anthropic", claudeAgent: "Anthropic", codex: "OpenAI", geminiAgent: "Google", antigravityAgent: "Google",
   grokAgent: "xAI", kimiAgent: "Moonshot AI", qwenAgent: "Alibaba Cloud", cursorAgent: "Cursor", droidAgent: "Factory", copilotAgent: "GitHub",
   museCode: "Meta", deepseekAgent: "DeepSeek",
+  commandCodeAgent: "Command Code", kiroAgent: "Amazon Web Services", devinAgent: "Cognition",
 };
-const ROUTERS = ["fuigoAgent", "piAgent", "opencodeGo", "hermesAgent", "openclawAgent", "clineAgent", "customAcp"];
+const ROUTERS = ["fuigoAgent", "piAgent", "opencodeGo", "hermesAgent", "openclawAgent", "clineAgent", "ompAgent", "customAcp"];
 
 describe("aiProviderName", () => {
   it("covers every engine kind the app labels", () => {
@@ -16,8 +17,9 @@ describe("aiProviderName", () => {
   });
   it("a fixed-vendor engine names its company whatever the model or host", () => {
     for (const [kind, name] of Object.entries(FIXED)) {
-      expect(aiProviderName(kind).name).toBe(name);
-      expect(aiProviderName(kind, { model: "deepseek-chat", endpointHost: "evil.example.com" }).name).toBe(name);
+      // soft per engine, so a build that names none of them fails at every engine's row, not only the first (H129a)
+      expect.soft(aiProviderName(kind).name, kind).toBe(name);
+      expect.soft(aiProviderName(kind, { model: "deepseek-chat", endpointHost: "evil.example.com" }).name, kind).toBe(name);
     }
     expect(aiProviderName("claude")).toEqual({ id: "anthropic", name: "Anthropic" });
     expect(aiProviderName("grokAgent", { model: "claude-sonnet-4" }).name).toBe("xAI");
@@ -42,6 +44,7 @@ describe("aiProviderName", () => {
     expect(aiProviderName("clineAgent", { model: "zai/glm-4.6" }).name).toBe("Zhipu AI");
     expect(aiProviderName("customAcp", { model: "codestral-latest" }).name).toBe("Mistral AI");
     expect(aiProviderName("opencodeGo", { model: "o3-mini" }).name).toBe("OpenAI");
+    expect(aiProviderName("ompAgent", { model: "anthropic/claude-sonnet-4" }).name).toBe("Anthropic");
   });
   it("a router with an unknown model names the host", () => {
     expect(aiProviderName("fuigoAgent", { model: "my-model", endpointHost: "LLM.Internal.example:8080" })).toEqual({

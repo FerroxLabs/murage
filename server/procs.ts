@@ -39,7 +39,7 @@ import { SPAWNED_PROXIES } from "./proxy-paths.ts";
 import { assignPipJob, closePipJob, createPipJob, PipJobRefusedError, stopWindowsJob } from "./memory/pip-job.ts";
 import { exclusionAddonBlockedByWindows, loadExclusionAddon, type NativeHandle } from "./engine-exclusion.ts";
 import {
-  closePowerFilter, HOST_POWER_CODE, HOST_POWER_MESSAGE, HOST_POWER_MESSAGE_WINDOWS_BLOCKED, HOST_POWER_PROBE_RUN, hostPowerPlatform, hostPowerProbeDeps, hostPowerStubMessage, hostPowerTestUnwrapped, openPowerFilter, planHostPower, recordSeatbeltLaunchRefusal,
+  closePowerFilter, HOST_POWER_CODE, HOST_POWER_MESSAGE, HOST_POWER_MESSAGE_WINDOWS_BLOCKED, HOST_POWER_PROBE_RUN, hostPowerDeps, hostPowerPlatform, hostPowerProbeDeps, hostPowerStubMessage, hostPowerTestUnwrapped, posixExtraProtection, openPowerFilter, planHostPower, recordSeatbeltLaunchRefusal,
   reprobeHostPowerEnvironment, type ProbeResult, usernsDenied, wrapperRefusalText, wrapperEngineMissingText, bwrapEngineStarted, bwrapEarlyExitMessage, BWRAP_ARGS_FD, BWRAP_SECCOMP_FD, BWRAP_STATUS_FD,
 } from "./host-power.ts";
 import { createHash, randomUUID } from "node:crypto";
@@ -152,6 +152,10 @@ export const CLI_FORCE_WAIT_MS = 1_000;
 export const CLI_CONFIRM_CAP_MS = 2_500;
 /** The deadline a reset or dispatch caller passes for the default SIGTERM grace. */
 export const CLI_CALLER_DEADLINE_MS = CLI_TERM_GRACE_MS + CLI_CONFIRM_CAP_MS;
+/** q1024-relayquar: whether a pid still names a live process (signal 0; EPERM is alive under another uid). */
+export function pidAlive(pid: number): boolean {
+  try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException | null)?.code === "EPERM"; }
+}
 /** How long a pending confirmation stays cached as THE pending stop; past it a
  * retry starts a fresh attempt (the old one may still succeed and is honoured). */
 export const CLI_LIFECYCLE_CAP_MS = 20_000;
@@ -216,8 +220,9 @@ export interface CliJob { name: string; hostPower?: true; noLimitsSession?: obje
 export interface HostPowerMark { name?: undefined; hostPower: true; noLimitsSession?: object; powerSession?: object }
 export type EngineSpawnJob = CliJob | HostPowerMark;
 
-/** The one sentence an engine gets when its launch could not be contained (the turn was not started). */
-export const ENGINE_CONTAINMENT_MESSAGE = "Murage could not keep this engine's processes under its control, so the turn was not started. Restart Murage and try again; if it keeps happening, reinstall Murage.";
+/** The one sentence an engine gets when its launch could not be contained (the turn was not started). It is the whole failure row, so it
+ *  stays inside ERROR_MESSAGE_MAX with its remedy (SE10: the old sentence plus "spawn failed: " lost "reinstall Murage" to the cut). */
+export const ENGINE_CONTAINMENT_MESSAGE = "Murage could not keep this engine under its control, so the turn did not start. Restart Murage; if it happens again, reinstall Murage.";
 export const ENGINE_CONTAINMENT_CODE = "ECONTAIN";
 
 let containmentWarned = false;
@@ -227,24 +232,26 @@ let containmentWarned = false;
  *  because the block does not nest with their own sandboxes there (section 2, revision 4.1). A Windows build that cannot contain
  *  engines (no usable addon, no launcher file) says so once in the app log; its launches are refused by spawnCli, never run
  *  uncontained. */
-export function engineJob(options: { posixHostPower?: boolean; noLimits?: boolean; powerSession?: object } = {}): EngineSpawnJob | undefined {
+export function engineJob(options: { posixHostPower?: boolean; noLimits?: boolean; powerSession?: object; ownerTurn?: boolean } = {}): EngineSpawnJob | undefined {
   if (process.platform !== "win32") return engineWrapsHostPower(options) ? { hostPower: true, ...(options.powerSession ? { powerSession: options.powerSession } : {}), ...(options.noLimits && options.powerSession ? { noLimitsSession: options.powerSession } : {}) } : undefined;
   if (!containmentWarned && !containmentAvailable()) {
     containmentWarned = true;
     console.warn("[procs] engine turns on this Windows build cannot be contained (no usable engine-exclusion addon or job launcher) and will be refused");
   }
-  return { name: `Local\\murage-pip-eng-${randomUUID()}`, hostPower: true };
+  // The owner's own turn keeps the containment job but not the privilege removal (OVERREACH #5): no refusal can come from it.
+  return options.ownerTurn === true ? { name: `Local\\murage-pip-eng-${randomUUID()}` } : { name: `Local\\murage-pip-eng-${randomUUID()}`, hostPower: true };
 }
 
 /** Whether an engine spawn with these options is under the power block on this system (Windows: always; Mac and Linux: unless
  *  `posixHostPower` is false; elsewhere: no). A warm key whose spawn is under the block carries `hostPower: 1` (section 7). */
-export function engineWrapsHostPower(options: { posixHostPower?: boolean } = {}): boolean {
+export function engineWrapsHostPower(options: { posixHostPower?: boolean; ownerTurn?: boolean } = {}): boolean {
+  if (options.ownerTurn === true) return false; // OVERREACH #5: only guest and unattended turns are wrapped; the owner's own turn runs as the owner
   if (process.platform === "win32") return true;
   if (process.platform !== "linux" && process.platform !== "darwin") return false;
   return options.posixHostPower !== false;
 }
 /** Section 7: the constant warm-key field for a spawn under the block, nothing for one that is not. */
-export function hostPowerKeyField(options: { posixHostPower?: boolean } = {}): { hostPower?: 1 } {
+export function hostPowerKeyField(options: { posixHostPower?: boolean; ownerTurn?: boolean } = {}): { hostPower?: 1 } {
   return engineWrapsHostPower(options) ? { hostPower: 1 } : {};
 }
 
@@ -277,6 +284,12 @@ export function resetShutdownDropForTests(): void {
   shutdownDrop = undefined;
 }
 if (process.platform === "win32") dropServerShutdownPrivileges();
+
+/** H71: what Diagnostics says about extra protection on this computer. Windows: the engine containment this build can apply. */
+export function extraProtection(): "on" | "not-available" | "checking" {
+  if (hostPowerDeps.platform() === "win32") return containmentAvailable() ? "on" : "not-available";
+  return posixExtraProtection();
+}
 
 function containmentAvailable(): boolean {
   let addon: ReturnType<typeof loadExclusionAddon> = null;
@@ -936,6 +949,8 @@ type SpawnFailure = { message: string; setup: boolean };
 
 export function describeSpawnFailure(err: NodeJS.ErrnoException, cli: string): SpawnFailure {
   if (err.code === HOST_POWER_CODE) return { message: err.message || HOST_POWER_MESSAGE, setup: false };
+  // the bare sentence: its reason in brackets ("job assign failed") is for the app log, and a prefix would push the remedy past the cut
+  if (err.code === ENGINE_CONTAINMENT_CODE) return { message: ENGINE_CONTAINMENT_MESSAGE, setup: false };
   if (err.code === "ENOENT")
     return { message: `\`${cli}\` isn't installed, or isn't on this app's PATH`, setup: true };
   if (err.code === "EACCES" || err.code === "EPERM")

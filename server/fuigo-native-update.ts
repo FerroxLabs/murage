@@ -46,7 +46,7 @@ export function supportedFuigoVersion(version: string): boolean {
  * can change the ACP contract Murage speaks (Fuigo 1.0.35 asks for every command
  * in a folder trusted under folderTrust v1). An owner already on a newer
  * release is left on it: receipts, rollback and status still accept it. */
-export const QUALIFIED_FUIGO_VERSION = "1.0.43";
+export const QUALIFIED_FUIGO_VERSION = "1.0.51";
 function parts(version: string): number[] { return version.split(".").map(Number); }
 /** True when `a` is a later release than `b` (both x.y.z). */
 export function fuigoVersionNewer(a: string, b: string): boolean {
@@ -301,7 +301,7 @@ export async function stageNativeFuigo(options: { root: string; id: string; vers
   const integrity = metadata.dist?.integrity;
   if (metadata.name !== packageName || metadata.version !== version || metadata.dist?.tarball !== tarball || typeof integrity !== "string" || !/^sha512-[A-Za-z0-9+/]{86}==$/.test(integrity)) throw new Error("Fuigo release provenance could not be verified.");
   const archive = await responseBytes(await fetcher(tarball, { redirect: "error", signal: AbortSignal.timeout(90000) }), MAX_ARCHIVE);
-  if (`sha512-${createHash("sha512").update(archive).digest("base64")}` !== integrity) throw new Error("Fuigo download checksum did not match. The current engine is unchanged.");
+  if (`sha512-${createHash("sha512").update(archive).digest("base64")}` !== integrity) throw Object.assign(new Error("Fuigo download checksum did not match. The current engine is unchanged."), { code: "ENGINE_DOWNLOAD_MISMATCH" });
   const binary = nativeFuigoPackage(archive, target, version);
   const parent = join(root, "fuigo", id); await mkdir(parent, { recursive: true, mode: 0o700 });
   const directory = join(await realpath(parent), `${version}-${randomUUID()}`); await mkdir(directory, { mode: 0o700 });

@@ -6,8 +6,9 @@ import { withHideInherit } from "../shared/win-hide-child-process.mjs";
 // real reply decides. It runs on a press only, on the same hidden session Learning uses: no bot, thread or message is touched,
 // the prompt is fixed text, and it costs one small reply of the owner's plan. A second press while one runs joins it.
 import { execFileSync } from "node:child_process";
-import { chmodSync, lstatSync, mkdirSync, readdirSync, realpathSync } from "node:fs";
-import { homedir } from "node:os";
+import { randomBytes } from "node:crypto";
+import { chmodSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { posix, win32 } from "node:path";
 import { redactSecretsForSink } from "./redact.ts";
 import { DATA_DIR } from "./config.ts";
@@ -102,6 +103,8 @@ export const engineCheckHost = {
   })(),
   /** icacls on Windows only: arguments in, output out. */
   icacls: (args: string[]): string => execFileSync("icacls", [...args], { encoding: "utf8", windowsHide: true, timeout: 15_000 }),
+  /** A folder's DACL by SID (`icacls /save`), null when it cannot be read. */
+  aclSddl: (folder: string): string | null => savedAcl(folder),
   /** The owner SID of a folder on Windows (null when it cannot be read). The path travels in the environment, never in a command string. */
   owner: (folder: string): string | null => {
     try {
@@ -203,33 +206,50 @@ export function isEngineCheckFolder(cwd: string, options: EngineCheckFolderOptio
   return bases.some((root) => folders.some((folder) => folded(platform, folder) !== folded(platform, root) && insideOrSame(platform, root, folder)));
 }
 
-/** The only rights that cannot change a folder: read, execute, synchronize and no access. Every other right is treated as write, and an unknown one
- * too (WA and WEA write attributes, DC delete child, DE delete, WDAC and WO, GA and GW generic ...): an ACL that cannot be proven read-only is refused. */
-const ACL_READ_ONLY_RIGHTS = new Set(["N", "R", "RX", "RD", "REA", "RA", "X", "S", "RC", "GR", "GE", "GX"]);
-/** Inheritance markers in an icacls entry: not rights. */
-const ACL_INHERITANCE_FLAGS = new Set(["I", "OI", "CI", "IO", "NP"]);
+/** SDDL rights that cannot change a folder: file read and execute, generic read and execute, read control. Any other right
+ * (FA, FW, GA, GW, SD, WD, WO, a right this reader does not know ...) is treated as write: an ACL not proven read-only is refused. */
+const SDDL_READ_ONLY_RIGHTS = new Set(["FR", "FX", "GR", "GX", "RC"]);
+/** The same as an access mask: read data, read EA, execute, read attributes, read control, synchronize, generic read and execute. */
+const READ_ONLY_MASK = 0xa01200a9;
+const sddlWrites = (rights: string): boolean => {
+  if (/^0x[0-9a-f]+$/i.test(rights)) return (Number.parseInt(rights, 16) & ~READ_ONLY_MASK) !== 0;
+  const codes = rights.match(/../g) ?? [];
+  return codes.join("") !== rights || codes.some((code) => !SDDL_READ_ONLY_RIGHTS.has(code.toUpperCase()));
+};
 
-/** Names in an icacls listing of `folder` that are granted anything beyond read and are not in `allowed` (lower case names and SIDs). Empty: owner-only,
- * and only when `mustGrant` (the current user, by name and SID) has at least one granting entry: empty, unrecognized and null-DACL output is outside.
- * An entry this reader cannot parse counts as outside (fails closed). */
-export function aclWritersOutside(listing: string, folder: string, allowed: readonly string[], mustGrant: readonly string[] = []): string[] {
+/** Accounts in a folder's DACL, read by SID from `icacls <folder> /save` (locale independent: a German Windows prints SYSTEM as
+ * NT-AUTORITÄT\SYSTEM, and a user name with non-ASCII letters is not UTF-8 in icacls output), that are granted anything beyond
+ * read and are not in `allowed` (SIDs). Empty only when `user` (a SID) has an allow entry. Fails closed: output with no DACL,
+ * a null DACL, an entry type or shape this reader does not know. Deny entries only take rights away. */
+export function sddlWritersOutside(text: string | null, allowed: readonly string[], user: string): string[] {
+  // `icacls /save` writes the folder's name on one line and its SDDL on the next: the DACL is the first line that reads as one
+  // (a drive letter such as "D:\\" in the name line never does). It must run to the end of the line or to a SACL.
+  const match = (text ?? "").split(/\r?\n/).map((line) => line.trim()).filter((line) => /^(?:O:|G:|D:)/.test(line))
+    .map((line) => (line.indexOf("D:") < 0 ? null : /^D:([A-Z]*)((?:\([^()]*\))*)(?:S:.*)?$/.exec(line.slice(line.indexOf("D:"))))).find((m) => m !== null);
+  if (!match) return ["unreadable ACL"];
+  const known = new Set(allowed.map((sid) => sid.toUpperCase()));
   const outside: string[] = [];
-  let granted = mustGrant.length === 0;
-  for (const raw of listing.split(/\r?\n/)) {
-    const line = (raw.toLowerCase().startsWith(folder.toLowerCase()) ? raw.slice(folder.length) : raw).trim();
-    // a null DACL (icacls: "No permissions are set. All users have full control.") grants everyone everything
-    if (/no permissions are set|all users have full control/i.test(line)) { outside.push("null DACL"); continue; }
-    const entry = /^(.+?):((?:\([^)]*\))+)$/.exec(line);
-    if (!entry) { if (line.includes(":(")) outside.push(`unreadable entry: ${line.slice(0, 80)}`); continue; }
-    const rights = [...entry[2].matchAll(/\(([^)]*)\)/g)].flatMap((m) => m[1].split(",")).map((right) => right.trim().toUpperCase()).filter((right) => !ACL_INHERITANCE_FLAGS.has(right));
-    if (!rights.includes("DENY") && rights.some((right) => right !== "N") && mustGrant.includes(entry[1].trim().toLowerCase())) granted = true;
-    if (rights.includes("DENY") || !rights.some((right) => !ACL_READ_ONLY_RIGHTS.has(right))) continue;
-    const who = entry[1].trim().toLowerCase();
-    if (!allowed.includes(who)) outside.push(entry[1].trim());
+  let granted = false;
+  for (const [, body] of match[2]!.matchAll(/\(([^()]*)\)/g)) {
+    const ace = body!.split(";");
+    if (ace.length !== 6 || (ace[0] !== "A" && ace[0] !== "D")) { outside.push(`unreadable entry: ${body!.slice(0, 80)}`); continue; }
+    if (ace[0] === "D") continue;
+    const who = ace[5] === "SY" ? "S-1-5-18" : ace[5]!.toUpperCase();
+    if (who === user.toUpperCase() && ace[2] && !/^0x0+$/i.test(ace[2])) granted = true; // an empty mask grants nothing
+    if (sddlWrites(ace[2]!) && !known.has(who)) outside.push(who);
   }
-  // positive evidence is required: empty or unrecognized output (no entry granting the current user access) is not private
   if (!granted) outside.push("no entry granting the current user access");
   return outside;
+}
+
+/** The folder's DACL as `icacls /save` writes it (UTF-16LE, by SID), or null when it cannot be read. */
+function savedAcl(folder: string): string | null {
+  const out = (process.platform === "win32" ? win32 : posix).join(tmpdir(), `murage-engine-check-acl-${randomBytes(8).toString("hex")}.txt`);
+  try {
+    engineCheckHost.icacls([folder, "/save", out, "/q"]);
+    return readFileSync(out).toString("utf16le").replace(/^\uFEFF/, "");
+  } catch { return null; }
+  finally { try { rmSync(out, { force: true }); } catch { /* best effort */ } }
 }
 
 function fail(): never { throw new EngineCheckFolderError(); }
@@ -253,8 +273,6 @@ function prepareEngineCheckFolder(options: EngineCheckFolderOptions): string {
   const windows = platform === "win32";
   const winUser = windows ? engineCheckHost.windowsUser() : null;
   if (windows && !winUser) fail();
-  const aclUser = winUser ? [winUser.name.toLowerCase(), winUser.sid.toLowerCase()] : [];
-  const aclAllowed = winUser ? [winUser.name.toLowerCase(), winUser.sid.toLowerCase(), "nt authority\\system", "s-1-5-18"] : [];
 
   /** One level, created if missing, and refused when it is a link (lstat never follows one; Node reports a Windows junction as a link). */
   const level = (dir: string, mode: "shared" | "private"): void => {
@@ -272,7 +290,7 @@ function prepareEngineCheckFolder(options: EngineCheckFolderOptions): string {
     if (windows) {
       // owned by this user (never a folder someone else made), and nobody but this user and SYSTEM may write
       if (engineCheckHost.owner(dir)?.toLowerCase() !== winUser!.sid.toLowerCase()) fail();
-      if (aclWritersOutside(engineCheckHost.icacls([dir]), dir, aclAllowed, aclUser).length) fail();
+      if (sddlWritersOutside(engineCheckHost.aclSddl(dir), [winUser!.sid, "S-1-5-18"], winUser!.sid).length) fail();
       return;
     }
     if (stat.uid !== Number(user)) fail();

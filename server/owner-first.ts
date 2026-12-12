@@ -3,18 +3,21 @@
 //
 // On an overloaded laptop, what the owner is doing comes first. Background
 // engine work (memory extraction, PIP reflection and continuity,
-// consolidation, the idle learning lanes, maintenance) and automatic routine
-// starts ask this gate before they begin, and wait while:
+// consolidation, the idle learning lanes, maintenance) asks this gate before
+// it begins, and waits while:
 //  - an owner turn is anywhere between its slot and the end of its reply
 //    (admitted, preparing, sending or streaming);
 //  - the owner is typing or has just focused a conversation (the composer's
 //    typing beat, sent on the first key and every few seconds while typing);
 //  - a routine run or an engine is starting (1.0.2 bgwork): from a due run's
 //    dispatch to its engine send, background work waits, so a cold engine's
-//    handshake is never queued behind it. Routine admission itself does not
-//    wait on starts (runs would hold each other back);
+//    handshake is never queued behind it;
 //  - the whole computer is overloaded (system-load.ts: load average above the
 //    core count, or every core busy; children and other apps included).
+// Automatic routines never ask this gate (1.0.24, Sean: a routine waited hours
+// while he typed): they run on schedule beside owner turns in other
+// conversations, and wait only for an owner turn in their own conversation
+// (routines.ts threadBusy).
 // Waiting backs off with jitter, and never starves: work that has waited
 // MAX_DEFER_MS is admitted anyway. Deferrals are logged once per minute per
 // kind of work, with counts and reasons, never per attempt.
@@ -104,8 +107,8 @@ export class OwnerFirstGate {
   /** The owner is typing or just focused a conversation. */
   noteOwnerInteraction(holdMs = OWNER_INTERACTION_HOLD_MS): void { this.interactionUntil = Math.max(this.interactionUntil, this.now() + holdMs); }
 
-  /** Why background work should wait right now, or null. `ignoreStarts`: routine admission (starts do not hold
-   * each other back). `only`: the reasons this caller yields to (default all). */
+  /** Why background work should wait right now, or null. `ignoreStarts`: starts do not hold this caller
+   * back. `only`: the reasons this caller yields to (default all). */
   pressure(options: { ignoreStarts?: boolean; only?: readonly OwnerFirstReason[] } = {}): OwnerFirstReason | null {
     const wants = (reason: OwnerFirstReason) => !options.only || options.only.includes(reason);
     if (wants("owner-turn")) {
@@ -121,8 +124,9 @@ export class OwnerFirstGate {
 
   /** Admit `kind` now, or say how long to wait. `waitedMs` is how long this piece of work has already waited
    * (a routine since it was first held back, measured monotonically by its caller); without it the kind's
-   * current streak of deferrals counts. */
-  admit(kind: string, options: { waitedMs?: number; ignoreStarts?: boolean; only?: readonly OwnerFirstReason[] } = {}): Admission {
+   * current streak of deferrals counts. `attempt` is the caller's own deferral count (wait() passes its own, so waiters
+   * denied together each back off from the first step); without it the kind's streak sets the step. */
+  admit(kind: string, options: { waitedMs?: number; attempt?: number; ignoreStarts?: boolean; only?: readonly OwnerFirstReason[] } = {}): Admission {
     const now = this.now();
     const reason = this.pressure(options);
     const streak = this.streaks.get(kind);
@@ -135,8 +139,8 @@ export class OwnerFirstGate {
       this.note(kind, now, reason, now - since, true);
       return { admitted: true, forced: true };
     }
-    const attempts = (streak?.attempts ?? 0) + 1;
-    this.streaks.set(kind, { since: streak?.since ?? now, attempts });
+    this.streaks.set(kind, { since: streak?.since ?? now, attempts: (streak?.attempts ?? 0) + 1 });
+    const attempts = options.attempt ?? this.streaks.get(kind)!.attempts;
     const base = Math.min(OWNER_FIRST_BACKOFF_MAX_MS, OWNER_FIRST_BACKOFF_BASE_MS * 2 ** Math.min(attempts - 1, 10));
     // Jitter: half to one and a half times the step, so deferred kinds do not all come back at once.
     const retryInMs = Math.max(50, Math.min(this.maxDeferMs - (now - since), Math.round(base * (0.5 + this.random()))));
@@ -147,9 +151,9 @@ export class OwnerFirstGate {
   /** Resolve once `kind` is admitted (forced at the bound at the latest). Rejects when `signal` aborts. */
   async wait(kind: string, signal?: AbortSignal): Promise<Admission & { admitted: true; waitedMs: number }> {
     const started = this.now();
-    for (;;) {
+    for (let attempt = 1; ; attempt++) {
       if (signal?.aborted) throw signal.reason ?? new Error("aborted");
-      const admission = this.admit(kind, { waitedMs: this.now() - started });
+      const admission = this.admit(kind, { waitedMs: this.now() - started, attempt });
       if (admission.admitted) return { ...admission, waitedMs: this.now() - started };
       await new Promise<void>((resolve, reject) => {
         const timer = setTimeout(() => { signal?.removeEventListener("abort", onAbort); resolve(); }, admission.retryInMs);

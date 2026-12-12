@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Review blockers through authenticated tools, with only a fake engine and connection source.
+import { UNCONNECTED_REQUEST_REFUSAL } from './connected-highlevel.ts';
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnBoundProxy } from './testing/bound-proxy-fixture.ts';
@@ -95,8 +96,9 @@ it('REVIEW-H1 No limits connector requests answer a plain line without cards', a
   await withTurn('unlimited', async (bot, env, existing) => {
     for (const items of [[{ slug: 'gmail' }], [{ slug: 'gmail' }, { slug: 'slack' }]]) {
       const reply = await api('POST', '/api/internal/connectors/request', { botId: bot.id, threadId: bot.threadId, items }, env.MURAGE_CONNECTORS_TOKEN);
-      expect(reply.status, JSON.stringify(reply.body)).toBe(200);
-      expect(reply.body).toMatchObject({ pending: false, messageIds: [], message: `${items.map(item => item.slug).join(', ')} is disconnected; turn it on in App Settings → Connections → Connected apps.` });
+      // MAIN-RULING :13600 (q1026-connectors): apps the workspace has not connected are refused with the neutral line, no card.
+      expect(reply.status, JSON.stringify(reply.body)).toBe(403);
+      expect(reply.body).toEqual({ error: UNCONNECTED_REQUEST_REFUSAL });
     }
     expect((await messages(bot.threadId)).filter(m => !existing.has(m.id) && (m.card || m.secret || m.connector))).toHaveLength(0);
   });
@@ -104,7 +106,7 @@ it('REVIEW-H1 No limits connector requests answer a plain line without cards', a
 it('REVIEW-H2 No limits MCP add returns a plain unavailable line with no setup cards', async () => {
   await withTurn('unlimited', async (bot, env, existing) => {
     const reply = await tool(env, 'add_mcp_server', { name: 'review-notes', command: 'node', env_keys: ['NOTES_TOKEN'] });
-    expect(reply).toEqual({ content: [{ type: 'text', text: 'review-notes is off; turn it on and set its keys in App Settings → Connections → Your MCP servers.' }], isError: false });
+    expect(reply).toEqual({ content: [{ type: 'text', text: 'review-notes is off. Enter its keys and press Turn on on its row in Settings → Connected apps → Your connected tools.' }], isError: false });
     const stored = entry('review-notes');
     expect(stored).toMatchObject({ enabled: false, pendingEnv: ['NOTES_TOKEN'] });
     expect((await messages(bot.threadId)).filter(m => !existing.has(m.id) && (m.card || m.secret || m.connector))).toHaveLength(0);
@@ -117,7 +119,7 @@ it('REVIEW-H2 No limits missing MCP credential returns a plain unavailable line 
   await withTurn('unlimited', async (bot, env, existing) => {
     const stored = entry('review-key');
     const requested = await tool(env, 'request_credential', { credential_id: `mcp:review-key:NOTES_TOKEN:${stored.rev}` });
-    expect(requested).toEqual({ content: [{ type: 'text', text: 'review-key is unavailable because its key is missing; set its keys and turn it on in App Settings → Connections → Your MCP servers.' }], isError: false });
+    expect(requested).toEqual({ content: [{ type: 'text', text: 'review-key is missing its key. Enter its keys and press Turn on on its row in Settings → Connected apps → Your connected tools.' }], isError: false });
     expect((await messages(bot.threadId)).filter(m => !existing.has(m.id) && (m.card || m.secret || m.connector))).toHaveLength(0);
   });
 });

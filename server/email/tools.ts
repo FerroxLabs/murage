@@ -91,7 +91,7 @@ export function sendLine(row: SendRow): string {
   const ref = emailRef(row.sendId);
   if (row.code === "spend_limit" && ["prepared", "held", "approved_unsent"].includes(row.state)) return `${l2c["ux.l2c.pause.botWaits"].replace("{bot}", "This email")} Reference ${ref}.`;
   switch (row.state) {
-    case "sent": return `Sent (${ref}).`;
+    case "sent": return row.why === "owner_new_contact" ? `Sent (${ref}). It went to an address that is not on the trusted list.` : `Sent (${ref}).`;
     case "prepared": case "awaiting_owner": case "held": return `${EMAIL_LINES.waiting} Reference ${ref}.`;
     case "dispatching": case "approving": return `Sending (${ref}). You will see the outcome later; carry on.`;
     case "unknown": case "unknown_expired": return `Murage is checking whether this email went out (${ref}). You will see the outcome later; do not send it again.`;

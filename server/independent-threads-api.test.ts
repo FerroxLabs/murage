@@ -179,6 +179,28 @@ it("starts a due routine in a free thread slot while another thread on its bot i
     await api("DELETE",`/api/routines/${routine.id}`);
   }
 },30000);
+// H60 (sticky follow-ups, slot half): the owner's own message never waits behind bot work. Three routine runs hold
+// all three threads of the bot; the owner's send is accepted and reaches the engine while all three still run.
+it("starts the owner's own message at once while routine runs hold all three threads of its bot",async()=>{
+  const bot=await create();
+  const runs:{routine:any,runId:string}[]=[];
+  try{
+    for(const n of [1,2,3]){
+      const {routine,runId}=await routineOn(bot.id,`Busy routine ${n}`,`__fixture_hold_authority__ dsh-busy-routine-${n}`);
+      runs.push({routine,runId});
+      await expect.poll(()=>dumped(`dsh-busy-routine-${n}`),{timeout:15000}).toBe(true);
+    }
+    for(const {runId} of runs)expect((await routineRun(runId)).status).toBe("running");
+    const sent=await api("POST",`/api/bots/${bot.id}/messages`,{threadId:bot.first,text:"dsh-owner-now"});
+    expect(sent.status).toBe(202);
+    await expect.poll(()=>dumped("dsh-owner-now"),{timeout:10000}).toBe(true);
+    expect((await taskState(bot.id,bot.first)).waitingFor).toBeUndefined();
+    for(const {runId} of runs)expect((await routineRun(runId)).status).toBe("running");
+  }finally{
+    await api("POST",`/api/bots/${bot.id}/interrupt`,{threadId:bot.first});
+    for(const {routine,runId} of runs){await api("POST",`/api/routine-runs/${runId}/cancel`);await api("DELETE",`/api/routines/${routine.id}`);}
+  }
+},60000);
 it("queues a routine visibly for a free slot while three threads run, then runs it with its record and notification",async()=>{
   const bot=await create();
   expect((await api("PATCH",`/api/bots/${bot.id}`,{notifications:true})).status).toBe(200);

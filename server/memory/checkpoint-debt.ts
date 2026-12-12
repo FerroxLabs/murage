@@ -1,7 +1,8 @@
 // Debt producer owner: recall-fix-j. Recovery/status consumer owner: recall-prod-x.
 // One marker per thread (memv2 E3: threadDebtMarker, oweThreadCheckpoint, moveSourceDebt): lane E, with capture.ts and consolidate.ts.
-import type { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from "node:sqlite";
 import { threadCheckpointId } from './checkpoints.ts';
+import { memcoreOn } from '../memcore/door.ts';
 
 /** Bound the index walk before reading any marker payload or source. */
 export function checkpointDebtCount(db:DatabaseSync,limit=1):number {
@@ -48,6 +49,8 @@ export function jobOwesCheckpoint(db:DatabaseSync,jobId:string):boolean {
 }
 /** A complete capture job owes its thread's checkpoint (capture's born-complete jobs, a helper's publish). Caller owns the transaction. */
 export function oweThreadCheckpoint(db:DatabaseSync,job:{jobId:string;sourceId:string;revision:number;scopeId:string}){
+  // D4 (lane q1025-memraw-cutover): with the 1.0.25 core switched on no thread checkpoint (an active old-store record) is owed or written
+  if(memcoreOn())return;
   const own=db.prepare('SELECT j.rowid AS at,s.thread_id,s.kind FROM memory_jobs j JOIN memory_sources s ON s.id=j.source_id WHERE j.id=?').get(job.jobId);
   const threadId=typeof own?.thread_id==='string'?own.thread_id:undefined,at=Number(own?.at);
   const marker=threadId===undefined?undefined:threadDebtMarker(db,job.scopeId,threadId);

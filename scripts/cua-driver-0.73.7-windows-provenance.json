@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "version": "0.73.7",
+  "contractVersion": "0.9.0",
+  "release": "cua-driver-rs-v0.73.7",
+  "sourceCommit": "fb3fb6b9a05ac64c9a3775e226814aab2718a0c9",
+  "checksumsSha256": "c5e8e2bebb04469dd77332163120edaa5b0e3616a7188d3c36e357f2fbc32299",
+  "sigstoreIdentity": "https://github.com/trycua/cua/.github/workflows/cd-rust-cua-driver.yml@refs/tags/cua-driver-rs-v0.73.7",
+  "sigstoreIssuer": "https://token.actions.githubusercontent.com",
+  "authenticodeSubject": "Cua AI, Inc.",
+  "zips": {
+    "x64": { "name": "cua-driver-rs-0.73.7-windows-x86_64-binary.zip", "sha256": "6c631eabe1504c613d16567a2df245c441a7f37f11ca7818416e5085f9b2d8c3", "size": 33202254 },
+    "arm64": { "name": "cua-driver-rs-0.73.7-windows-arm64-binary.zip", "sha256": "61699be20963de8b535d60717da7c5205e416656da2d4e112dd13ccf46590190" }
+  },
+  "staged": {
+    "x64": {
+      "cua-driver.exe": { "sha256": "343d6e7667e2851e3c914c43bbdc9589220c9369e686665595c49f868e185042", "size": 33989968 },
+      "cua-cursor-theme.exe": { "sha256": "ba595af1c7659664806e1f2fcd39518eea0cac88675852c81059f9e93a568131" }
+    }
+  },
+  "networkImports": { "cua-cursor-theme.exe": "unverified-until-W-R1" }
+}

@@ -117,7 +117,7 @@ jobs:
             -resultBundlePath "${RUNNER_TEMP}/MurageShell-ios${IOS_MAJOR}.xcresult" \
             2>&1 | tee "${RUNNER_TEMP}/xcodebuild-ios${IOS_MAJOR}.log"
       - name: Upload the test results
-        if: failure()
+        if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: ios-${{ matrix.ios }}-test-results

@@ -1,5 +1,6 @@
 import {createReturnAuthority,revokeReturn,joinExplicitQuit} from "./backup-offline-return.mjs";
 import { quitAnnouncement } from "./quit-notice.mjs";
+import { showStillClosing } from "./quit-still-closing.mjs";
 import {backupStartupDispatch} from "./backup-startup.mjs";
 // Node runner: included by package.json test:electron, not Vitest discovery.
 import assert from "node:assert/strict";
@@ -9,6 +10,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { settleDesktopStartup, terminalDesktopStartup, startupFailureCode } from "./startup-settle.mjs";
+import * as startupSettle from "./startup-settle.mjs";
 import { BACKUP_MODE_ARGUMENT } from "./backup-mode.mjs";
 import { launchIdOf } from "./server-follow.mjs";
 import { awaitOwnedWork, SERVER_CHILD_STOP_TIMEOUT_MS } from "./server-child-lifecycle.mjs";
@@ -17,11 +19,13 @@ import { MANAGED_COMPOSIO_UPDATE_OPTIONS } from "./managed-composio.mjs";
 import { deriveManagedComposioCredentials } from "./testing/composio-fixture.mjs";
 import { createComposioLifecycle } from "./composio-lifecycle.mjs";
 import { createSecureCredentialState } from "./secure-credential-state.mjs";
-import { trackedCredentialUpdate } from "./secure-credentials.mjs";
+import * as secureCredentials from "./secure-credentials.mjs";
+const { trackedCredentialUpdate, readSecureCredentials, reportCredentialStoreFailure } = secureCredentials;
 import { createServerConnections, openServerPrompt } from "./server-connection.mjs";
-import { launchSecretVia, sendLaunchSecretParent } from "./launch-secret.mjs";
+import * as launchSecret from "./launch-secret.mjs";
+const { launchSecretVia, sendLaunchSecretParent } = launchSecret;
 import { closedControlDirectory } from "./backup-closed-controller.mjs";
-import { desktopFluxEnvironment } from "./workspace-credentials.mjs";
+import { desktopFluxEnvironment, workspaceCredentialEnv } from "./workspace-credentials.mjs";
 import * as upgradeStatus from "./memory-upgrade-status.mjs";
 const { memoryUpgradeBlockedSentence } = upgradeStatus;
 const MEMORY_INDEX_STOPPED = "MEMORY_INDEX_STOPPED";
@@ -237,7 +241,7 @@ function serverLauncher({ proc, poll, track, environment = {}, portAvailable = a
     mcpCommitToken:"private-mcp-commit",
     secureCredentials:{},credentialStoreUnavailable:false,desktopSurfaceSecret:"",browserHost:null,
     phoneSecretsEnv:()=>'{"key":"fixture-phone-key","origin":"https://api.vapi.ai"}',
-    launchSecretVia,sendLaunchSecretParent,managedComposioChildEnvironment:(_url,_keys,env)=>env, composioBrokerUrl:()=>null, fluxComposioBrokerUrlValue:()=>"", composioLegacyUntilValue:()=>"",
+    launchSecretVia,moveWorkspaceSecrets:launchSecret.moveWorkspaceSecrets,WORKSPACE_SECRETS:launchSecret.WORKSPACE_SECRETS,sendLaunchSecretParent,managedComposioChildEnvironment:(_url,_keys,env)=>env, composioBrokerUrl:()=>null, fluxComposioBrokerUrlValue:()=>"", composioLegacyUntilValue:()=>"",
     watchMemoryUpgrade:()=>({stop(){}}),watchBootProgress:()=>({stop(){},fresh:()=>false}),showMemoryUpgradeProgress:()=>{},closeMemoryUpgradeWindow:()=>{},clearMemoryUpgradeStatus:()=>{},memoryUpgradeBlockedSentence:()=>"",readMemoryUpgradeStatus:()=>null,harnessResourceEnvironment:()=>({}),packagedGepaManifestEnvironment:()=>({MURAGE_GEPA_MANIFEST_SHA256:""}),workspaceCredentialEnv:()=>({}),desktopFluxEnvironment,secretSaveRefusedReason:async()=>"",slog:()=>{},
     utilityProcess:{fork:(_entry,_args,options)=>{proc.environment=options.env;return proc;}},
     receiveDesktopSurfaceSecret:()=>false,receiveBrowserControlHold:()=>false,receiveBrowserLifecycleCleanup:()=>false,syncBrowserConnection:()=>{},
@@ -246,7 +250,7 @@ function serverLauncher({ proc, poll, track, environment = {}, portAvailable = a
     trackOwnedServerChild:(child)=>({exit:new Promise(()=>{}),...track(child)}),
     // The app locale handed to the server for channel replies (U25); none in this fixture.
     systemLanguage:()=>undefined,
-    memoryUpgradeBlocked:null,serverStartSlow:false,slog:()=>{},
+    memoryUpgradeBlocked:null,serverStartSlow:false,serverStartLowDisk:false,slog:()=>{},
     ...overrides,
   };
   return new Function(...Object.keys(scope), `${text};return startServerOn;`)(...Object.values(scope));
@@ -296,6 +300,317 @@ test("startServerOn waits on the child's own start-up note: the probe's bootProg
   assert.equal(stopped, 1);
 });
 
+// W3b-real (LOWDISK-DESIGN rev3a DESIGN 5): the real startServerOn hands the child's exit code back, so startServerPackaged can remember a 74 (a start that
+// met a full disk). Base returned only the outcome and dropped the code. A child that left no code keeps the old result shape.
+test("startServerOn returns the exit code of a child that ended before it answered", async () => {
+  const ended = async (code, note = null) => {
+    const proc = new EventEmitter();
+    proc.pid = 322; proc.kill = () => {}; proc.postMessage = () => {};
+    const launch = serverLauncher({ proc, track: () => ({ exited: false, stop: async () => {} }),
+      poll: async () => { if (code !== undefined) proc.emit("exit", code); return { outcome: "exited" }; },
+      overrides: { cancelComposioChild: () => {}, browserHost: null, exitCodeNote: () => "", desktopSurfaceSecret: "", readMemoryUpgradeStatus: () => note } });
+    return launch(8799);
+  };
+  // blockedLowDisk (Astra pass 3 High): the same child left a blocked upgrade note (a read-only open's refused write) and then ended 74
+  assert.deepEqual({ lowDisk: await ended(74), plain: await ended(1), none: await ended(undefined), blockedLowDisk: await ended(74, { state: "blocked", code: "fixture-blocked" }) },
+    { lowDisk: { proc: null, reason: "exited", exitCode: 74 }, plain: { proc: null, reason: "exited", exitCode: 1 }, none: { proc: null, reason: "exited" },
+      blockedLowDisk: { proc: null, reason: "memory-blocked", exitCode: 74 } });
+});
+
+// H110 F1 (q1026-keyreview-r2 H4): the REAL startServerOn fork environment. A same-user command a bot runs reads
+// /proc/<server>/environ for the server's whole life, so no name of WORKSPACE_CREDENTIAL_ENV (server/workspace-credential-env.ts) may be in it
+// but the non-secret ones below, and no saved value at all; ONE parent-port message carries every one of them.
+// BASE RED: every saved secret is fork environment (main.mjs workspaceCredentialEnv, the commit and phone entries).
+const credentialEnvNames = (() => {
+  // The list moved out of server/config.ts with this fix; the pre-fix tree still holds it there.
+  const read = (file) => { try { return readFileSync(new URL(file, import.meta.url), "utf8"); } catch { return ""; } };
+  const text = read("../server/workspace-credential-env.ts") || read("../server/config.ts");
+  const list = text.slice(text.indexOf("export const WORKSPACE_CREDENTIAL_ENV = ["), text.indexOf("] as const;", text.indexOf("export const WORKSPACE_CREDENTIAL_ENV = [")));
+  return [...list.matchAll(/^\s*"([A-Z0-9_]+)",/gm)].map(match => match[1]);
+})();
+// Not secrets the server could do without at load: the companion token's transport marker, a path, the data-folder lease
+// capability (read before any import can wait; its own row), and the OpenAI-compatible endpoint address.
+/** Made-up fixture values, built so no literal stands beside a credential name. */
+const fx = (id, prefix = "fixture-") => `${prefix}${id}`;
+const FORK_ENV_NOT_SECRET = new Set(["MURAGE_COMPANION_TOKEN_VIA", "MURAGE_USER_DATA", "MURAGE_INTERNAL_DATA_DIR_LEASE", "OPENAI_COMPAT_URL"]);
+test("H110 the real startServerOn forks with no saved secret in the environment; one parent-port message carries them all", async () => {
+  assert.ok(credentialEnvNames.length > 30, "WORKSPACE_CREDENTIAL_ENV read from server/config.ts");
+  const saved = {
+    modelProviderConnections: `[{"id":"fixture","preset":"openai","key":"${fx("bank-0101")}"}]`, telegramBotToken: fx("telegram-0102"),
+    slackAppToken: fx("slack-app-0103"), slackBotToken: fx("slack-bot-0104"), discordBotToken: fx("discord-0105"), xaiApiKey: fx("xai-0106"),
+    boxToken: fx("box-0107"), ttsKey: fx("voice-0108"), openaiImageApiKey: fx("image-0109"), opencodeGoApiKey: fx("opencode-0110"),
+    tavilySearchApiKey: fx("tavily-0111"), exaSearchApiKey: fx("exa-0112"), firecrawlSearchApiKey: fx("firecrawl-0113"),
+    fluxApiKey: fx("fixture0114", "sk-flux-"), fluxConnectionAliases: '["fixture-alias-0115"]',
+    emailSecrets: { bots: { "bot-fixture": { token: fx("email-0116"), keyId: "key_bot_fixture" } } },
+  };
+  const values = ["fixture-bank-0101", "fixture-telegram-0102", "fixture-slack-app-0103", "fixture-slack-bot-0104", "fixture-discord-0105", "fixture-xai-0106",
+    "fixture-box-0107", "fixture-voice-0108", "fixture-image-0109", "fixture-opencode-0110", "fixture-tavily-0111", "fixture-exa-0112", "fixture-firecrawl-0113",
+    "sk-flux-fixture0114", "fixture-alias-0115", "fixture-email-0116", "fixture-phone-key", "private-model-provider-commit", "private-mcp-commit",
+    "fixture-broker-0117", "fixture-flux-broker-0118", "sk-flux-ambient0119", "fixture-compat-0120"];
+  const proc = new EventEmitter();
+  const sent = [];
+  proc.pid = 323; proc.kill = () => {}; proc.postMessage = (message) => sent.push(message);
+  const launch = serverLauncher({ proc, track: () => ({ exited: false, stop: async () => {} }),
+    poll: async () => { proc.emit("exit", 1); return { outcome: "exited" }; },
+    // The launching shell's own Flux key (offered as the ambient choice) and OpenAI-compatible key.
+    environment: { PATH: "/usr/bin", FLUX_API_KEY: fx("ambient0119", "sk-flux-"), OPENAI_COMPAT_API_KEY: fx("compat-0120") },
+    overrides: { cancelComposioChild: () => {}, browserHost: null, exitCodeNote: () => "", desktopSurfaceSecret: "", secureCredentials: saved, workspaceCredentialEnv,
+      managedComposioChildEnvironment: (_url, _keys, env) => ({ ...env, MURAGE_COMPOSIO_BROKER_TOKEN: fx("broker-0117"), MURAGE_FLUX_COMPOSIO_BROKER_TOKEN: fx("flux-broker-0118") }) } });
+  await launch(8799);
+  const env = proc.environment;
+  assert.deepEqual(credentialEnvNames.filter(name => name in env && !FORK_ENV_NOT_SECRET.has(name)), []);
+  assert.deepEqual(values.filter(value => Object.values(env).some(entry => String(entry).includes(value))), []);
+  const carried = sent.filter(message => message?.type === "murage:launch-secret" && message.name === "MURAGE_WORKSPACE_SECRETS");
+  assert.equal(carried.length, 1);
+  assert.equal(env.MURAGE_WORKSPACE_SECRETS_VIA, "parent");
+  assert.deepEqual(values.filter(value => !carried[0].value.includes(value)), []);
+});
+
+// W6 (LOWDISK-DESIGN rev3a DESIGN 7, T0): the packaged app takes its data-owner lease before any server exists, so a full disk there has no child to end
+// 74. Runs the actual acquireDesktopDataOwner with the real lease writer on a real full /strict (it-remote tmpfs; skipped elsewhere): a normal start
+// left the reserve beside the data dir, the disk is then filled to ENOSPC. The lease must be taken (the reserve given back, one retry).
+// BASE RED: the lease write meets ENOSPC and the app cannot own its data.
+const strictMounted = (() => { try { return readFileSync("/proc/mounts", "utf8").split("\n").some(line => line.split(" ")[1] === "/strict"); } catch { return false; } })();
+test("W6 the desktop's own lease at 0 bytes free gives the reserve back and is taken", { skip: !strictMounted && "no /strict tmpfs" }, async () => {
+  const fs = await import("node:fs");
+  const { acquireDataDirLease } = await import("./data-dir-lease.mjs");
+  const { resolveInstallationSelection } = await import("./installation-selection.mjs");
+  const root = "/strict/w6", home = path.join(root, "home"), data = path.join(home, ".murage"), userData = path.join(root, "user-data");
+  fs.rmSync(root, { recursive: true, force: true }); fs.mkdirSync(data, { recursive: true }); fs.mkdirSync(userData, { recursive: true });
+  const { reservePath, RESERVE_BYTES } = await import("../server/read-only-start.ts");
+  fs.writeFileSync(reservePath(data), Buffer.alloc(RESERVE_BYTES, 0x20));
+  const ballast = path.join(root, "ballast"), fd = fs.openSync(ballast, "a");
+  for (const size of [1024 * 1024, 4096, 1]) { const chunk = Buffer.alloc(size, 1); for (;;) { try { fs.writeSync(fd, chunk); } catch (e) { if (e.code === "ENOSPC") break; throw e; } } }
+  fs.closeSync(fd);
+  const run = new Function("app", "process", "fs", "path", "assertDesktopStartupActive", "dataDirLeasePaths", "resolveInstallationSelection", "acquireDataDirLease",
+    `let desktopDataOwner = null, desktopDataDir, desktopRequestedDataDir, desktopSelectionActive;
+    ${between("function acquireDesktopDataOwner() {", "/** Dev/test only")}
+    let error; try { acquireDesktopDataOwner(); } catch (e) { error = e; }
+    return { owner: desktopDataOwner, error };`);
+  const { owner, error } = run({ isPackaged: true, getPath: name => name === "home" ? home : userData }, { env: { MURAGE_DATA_DIR: data } }, fs, path, () => {},
+    dataDirLeasePaths, resolveInstallationSelection, acquireDataDirLease);
+  const leaseWritten = fs.existsSync(dataDirLeasePaths(data).leasePath);
+  try { owner?.release(); } catch { /* the row's verdict is already taken */ }
+  fs.rmSync(root, { recursive: true, force: true });
+  assert.deepEqual({ owned: owner !== null, leaseWritten, error: error && `${error.name}/${error.code}/${error.ioCause?.errno}` },
+    { owned: true, leaseWritten: true, error: undefined });
+});
+
+// W6b (DESIGN 7 "else the step-5 screen"): with no reserve to give back, the lease still meets ENOSPC; the actual startup failure path (the real
+// settleDesktopStartup with main.mjs's own showRecovery) opens the disk-full page, not STARTUP_FAILED. BASE RED: STARTUP_FAILED.
+test("W6b a desktop lease that still cannot be written opens the disk-full page", { skip: !strictMounted && "no /strict tmpfs" }, async () => {
+  const fs = await import("node:fs");
+  const { acquireDataDirLease } = await import("./data-dir-lease.mjs");
+  const { resolveInstallationSelection } = await import("./installation-selection.mjs");
+  const { startupRecoveryReason } = await import("./installation-recovery-controller.mjs");
+  const root = "/strict/w6b", home = path.join(root, "home"), data = path.join(home, ".murage"), userData = path.join(root, "user-data");
+  fs.rmSync(root, { recursive: true, force: true }); fs.mkdirSync(data, { recursive: true }); fs.mkdirSync(userData, { recursive: true });
+  const ballast = path.join(root, "ballast"), fd = fs.openSync(ballast, "a");
+  for (const size of [1024 * 1024, 4096, 1]) { const chunk = Buffer.alloc(size, 1); for (;;) { try { fs.writeSync(fd, chunk); } catch (e) { if (e.code === "ENOSPC") break; throw e; } } }
+  fs.closeSync(fd);
+  const acquire = new Function("app", "process", "fs", "path", "assertDesktopStartupActive", "dataDirLeasePaths", "resolveInstallationSelection", "acquireDataDirLease",
+    `let desktopDataOwner = null, desktopDataDir, desktopRequestedDataDir, desktopSelectionActive;
+    ${between("function acquireDesktopDataOwner() {", "/** Dev/test only")}
+    return acquireDesktopDataOwner;`)({ isPackaged: true, getPath: name => name === "home" ? home : userData }, { env: { MURAGE_DATA_DIR: data } }, fs, path, () => {},
+    dataDirLeasePaths, resolveInstallationSelection, acquireDataDirLease);
+  const shown = [];
+  const showRecovery = new Function("showDesktopRecovery", "startupRecoveryReason", `return ({ ${between("  showRecovery: error => ", "\n  showError:")} }).showRecovery;`)(
+    reason => { shown.push(reason); }, startupRecoveryReason);
+  await settleDesktopStartup(Promise.resolve().then(() => acquire()), { record: () => {}, cause: () => null, closedBackup: () => false, packaged: () => true,
+    shutdownStarted: () => false, showRecovery, success: () => shown.push("started"), closeSplash: () => {}, automatic: () => {}, showError: () => shown.push("error-box"),
+    cleanup: async () => {}, exit: () => {} });
+  fs.rmSync(root, { recursive: true, force: true });
+  assert.deepEqual(shown, ["DISK_FULL"]);
+});
+
+// W-QUIT (_small/lowdisk-sites-DESIGN.md D7 + QUIT ROW; MAIN-RULING n4:16195 (1), R0c-mac n4:16183): an owner's Quit on a full data disk always
+// completes. A real lease on a real full /strict (it-remote tmpfs; skipped elsewhere), released by the actual "installation lease release" stage of
+// main.mjs cleanupDesktopForExit, joined by the real joinExplicitQuit: the path a window Quit and SIGTERM both take (requestSignalQuit -> app.quit ->
+// before-quit -> cleanupDesktopForExit("user-stop")). The owner is its own process, so the record it leaves is seen live and then dead.
+// (1) the quit reaches app.quit, no failure; (2) the record is still this owner's (pid and token) and a second owner is refused while it lives;
+// (3) reason "internal" (update, backup, restore) still fails and keeps ownership; (4) once the owner is gone the next owner takes the folder.
+// BASE RED (v6a 667b31e785): (1) LEASE_IO, onFailure, ownership kept, never quits.
+const leaseReleaseStage = () => `let desktopCleanupStage, cuaCleanedUp;\n${between('    desktopCleanupStage = "installation lease release";', "    cuaCleanedUp = true;")}return desktopDataOwner;`;
+const STAGE_PARAMS = ["desktopDataOwner", "exitedServerChildren", "slog", "reason", "fs", "dataDirLeasePaths", "desktopDataDir"];
+const QUIT_THROUGH = `async (stage, joinExplicitQuit, createReturnAuthority) => {
+  const events = [];
+  const result = await joinExplicitQuit({ app: { quit: () => events.push("quit"), exit: code => events.push("exit " + code) }, authority: createReturnAuthority(),
+    cleanup: async () => { stage(); }, takeProgress: () => null, scheduleExit: callback => callback(), setTimer: () => {},
+    onFailure: error => events.push("failure " + error?.code + "/" + error?.ioCause?.errno) }).catch(error => ({ status: "rejected " + error?.code }));
+  return { status: result.status, events };
+}`;
+const quitThrough = new Function(`return ${QUIT_THROUGH}`)();
+function fillToZero(fs, root) {
+  const fd = fs.openSync(path.join(root, "ballast"), "a");
+  for (const size of [1024 * 1024, 4096, 1]) { const chunk = Buffer.alloc(size, 1); for (;;) { try { fs.writeSync(fd, chunk); } catch (e) { if (e.code === "ENOSPC") break; throw e; } } }
+  fs.closeSync(fd);
+}
+const leaseModule = new URL("./data-dir-lease.mjs", import.meta.url).href, quitModule = new URL("./backup-offline-return.mjs", import.meta.url).href;
+const acquireOnce = async data => {
+  const { spawnSync } = await import("node:child_process");
+  const run = spawnSync(process.execPath, ["--input-type=module", "-e", `import { acquireDataDirLease } from ${JSON.stringify(leaseModule)};
+    try { const owner = acquireDataDirLease(${JSON.stringify(data)}); owner.release({ exitedChildren: [] }); console.log("acquired"); } catch (e) { console.log(e.code ?? e.message); }`], { encoding: "utf8" });
+  return run.stdout.trim() || run.stderr.trim().slice(-300);
+};
+test("W-QUIT an owner's Quit on a full data disk completes and leaves the record a crash would", { skip: !strictMounted && "no /strict tmpfs" }, async () => {
+  const fs = await import("node:fs");
+  const { spawn } = await import("node:child_process");
+  const root = "/strict/wquit", data = path.join(root, ".murage");
+  fs.rmSync(root, { recursive: true, force: true }); fs.mkdirSync(data, { recursive: true });
+  const owner = spawn(process.execPath, ["--input-type=module", "-e", `import fs from "node:fs"; import { createInterface } from "node:readline";
+    import { acquireDataDirLease, dataDirLeasePaths } from ${JSON.stringify(leaseModule)}; import { joinExplicitQuit, createReturnAuthority } from ${JSON.stringify(quitModule)};
+    const data = process.env.W_QUIT_DATA, owner = acquireDataDirLease(data); console.log("HELD");
+    const stage = new Function(...${JSON.stringify(STAGE_PARAMS)}, process.env.W_QUIT_STAGE), quitThrough = (${QUIT_THROUGH});
+    for await (const line of createInterface({ input: process.stdin })) {
+      if (line === "quit") { const logged = []; const quit = await quitThrough(() => stage(owner, [], l => logged.push(l), "user-stop", fs, dataDirLeasePaths, data), joinExplicitQuit, createReturnAuthority);
+        console.log("QUIT " + JSON.stringify({ ...quit, logged })); }
+      if (line === "exit") process.exit(0);
+    }`], { env: { PATH: process.env.PATH, W_QUIT_DATA: data, W_QUIT_STAGE: leaseReleaseStage() }, stdio: ["pipe", "pipe", "inherit"] });
+  let out = "";
+  const next = prefix => new Promise((resolve, reject) => {
+    const look = () => { const line = out.split("\n").find(l => l.startsWith(prefix)); if (line) { owner.stdout.off("data", look); resolve(line.slice(prefix.length)); } };
+    owner.stdout.on("data", chunk => { out += chunk; look(); }); owner.once("exit", code => reject(new Error(`owner exited ${code}: ${out}`))); look();
+  });
+  await next("HELD");
+  const leasePath = dataDirLeasePaths(data).leasePath, before = JSON.parse(fs.readFileSync(leasePath, "utf8"));
+  fillToZero(fs, root);
+  owner.stdin.write("quit\n");
+  const quit = JSON.parse(await next("QUIT "));
+  fs.rmSync(path.join(root, "ballast"), { force: true });
+  const after = fs.existsSync(leasePath) ? JSON.parse(fs.readFileSync(leasePath, "utf8")) : null;
+  const whileOwnerLives = await acquireOnce(data);
+  owner.stdin.write("exit\n");
+  await new Promise(resolve => owner.once("exit", resolve));
+  const ownerGone = await acquireOnce(data);
+  fs.rmSync(root, { recursive: true, force: true });
+  assert.deepEqual(quit, { status: "quit", events: ["quit"], logged: ["installation lease left for the next start to recover: the data disk is full"] }); // (1)
+  assert.deepEqual({ kept: after?.pid === owner.pid && after?.token === before.token, whileOwnerLives }, { kept: true, whileOwnerLives: "LEASE_BUSY" }); // (2)
+  assert.equal(ownerGone, "acquired"); // (4)
+});
+// W-QUIT (3) guard: an internal cleanup (update, backup, restore) on the same full disk still fails and keeps ownership. Green on base.
+test("W-QUIT guard: an internal cleanup on a full data disk still keeps ownership", { skip: !strictMounted && "no /strict tmpfs" }, async () => {
+  const fs = await import("node:fs");
+  const { acquireDataDirLease } = await import("./data-dir-lease.mjs");
+  const root = "/strict/wquit-internal", data = path.join(root, ".murage");
+  fs.rmSync(root, { recursive: true, force: true }); fs.mkdirSync(data, { recursive: true });
+  const owner = acquireDataDirLease(data);
+  fillToZero(fs, root);
+  const stage = new Function(...STAGE_PARAMS, leaseReleaseStage());
+  const quit = await quitThrough(() => stage(owner, [], () => {}, "internal", fs, dataDirLeasePaths, data), joinExplicitQuit, createReturnAuthority);
+  fs.rmSync(path.join(root, "ballast"), { force: true });
+  try { owner.release({ exitedChildren: [] }); } catch { /* the verdict is taken */ }
+  fs.rmSync(root, { recursive: true, force: true });
+  assert.deepEqual(quit, { status: "rejected LEASE_IO", events: ["failure LEASE_IO/ENOSPC"] });
+});
+// W-QUIT guard: a release refused for any reason but a full disk (the record is another owner's now: LEASE_NOT_OWNED) still fails the owner's Quit
+// stage and keeps ownership. Green on base.
+test("W-QUIT guard: a release refused for any other reason still keeps ownership", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const { acquireDataDirLease } = await import("./data-dir-lease.mjs");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "wquit-guard-")), data = path.join(root, ".murage");
+  fs.mkdirSync(data, { recursive: true });
+  const owner = acquireDataDirLease(data);
+  const leasePath = dataDirLeasePaths(data).leasePath;
+  fs.writeFileSync(leasePath, JSON.stringify({ ...JSON.parse(fs.readFileSync(leasePath, "utf8")), token: "00000000-0000-4000-8000-000000000000" }) + "\n");
+  const stage = new Function(...STAGE_PARAMS, leaseReleaseStage());
+  const quit = await quitThrough(() => stage(owner, [], () => {}, "user-stop", fs, dataDirLeasePaths, data), joinExplicitQuit, createReturnAuthority);
+  fs.rmSync(root, { recursive: true, force: true });
+  assert.deepEqual(quit, { status: "rejected LEASE_NOT_OWNED", events: ["failure LEASE_NOT_OWNED/undefined"] });
+});
+
+// W-QUIT-BACKUP (ASTRA n4:16271 High, MAIN r7 (1)): a backup restart's internal cleanup never inherits an owner Quit that left the lease on a full
+// data disk. Runs main.mjs's own cleanupDesktopForExit, cleanupForBackupRestart and backup-mode restart (the relaunch, main.mjs:941) as one unit,
+// with a real lease on a real full /strict; the owner Quit goes through the real joinExplicitQuit with the before-quit cleanup ("user-stop").
+// Two rows: JOIN (the backup restart arrives while the Quit's cleanup is still pending and joins it) and AFTER (it arrives once the Quit finished).
+// Each: the Quit still completes (D7) and the backup restart is refused with ownership retained: no relaunch is queued. Controls JOIN-FREE and
+// AFTER-FREE: the same two orders with space on the disk release the lease, so the backup restart still relaunches.
+// BASE RED (bd92e00f4e): both rows queue "relaunch" (the internal cleanup gets the Quit's success after the lease was left).
+const backupRestartUnit = () => {
+  const restart = between("  restart: async () => {\n    await cleanupForBackupRestart();", "\n  },\n});").replace("  restart: async () => {", "");
+  return `${between("let desktopBackupCleanupFailed", "const desktopBackupTool = createBackupToolCapability")}
+${between("function cleanupDesktopForExit(", "// Electron restarts a lost GPU")}
+return { cleanupDesktopForExit, backupRestart: async () => {${restart}} };`;
+};
+// main.mjs names the backup-restart unit reads (cleanupDesktopForExit, cleanupForBackupRestart, the backup-mode restart), one owned harness child
+// whose stop waits on harnessStop, and a real lease on data. Shared by W-QUIT-BACKUP and W-QUIT-REVERSE.
+const backupRestartDeps = ({ fs, acquireDataDirLease, data, events, harnessStop }) => { const done = () => Promise.resolve(); return {
+    app: { isPackaged: true }, process: { platform: "linux", argv: ["murage"] }, BACKUP_MODE_ARGUMENT,
+    backupScheduleHost: null, serverStopReason: { logOnce() {}, note() {} }, stopDeskPresence() {}, sentinelHost: null, stopAutomaticRemoteBackups() {},
+    desktopShutdownStarted: false, desktopRecoveryMode: false, beginCuaShutdown() {}, localEngineLogin: { shutdown: done }, modelSignIn: { dispose() {} }, mcpServers: { dispose() {} },
+    notificationAuthorization: { invalidate() {} }, showApprovalNotification: { dispose() {} }, bannerNative: null, attentionMain: null, attentionSurfaces: null,
+    desktopBackupTool: { invalidate() {}, settled: done, currentTool: () => "age", status: () => ({ checking: false }) }, desktopResticTool: null,
+    remoteBackupAttestation: { abort() {} }, managedComposioShutdown: { abort() {} }, cuaCleanedUp: false, desktopCleanup: null, syncCompanionKeepAwake() {},
+    androidDevice: { stop: done }, nativeActions: { appleSpeech: false }, stopRecorder: done, browserSurface: null, desktopCleanupStage: "", ownedRelaunchHelpers: new Set(),
+    awaitOwnedWork, ownedServerChildren: new Set([{ stop: () => harnessStop.promise }]), SERVER_CHILD_STOP_TIMEOUT_MS: 60_000, desktopStartup: Promise.resolve(), backupToolCheck: Promise.resolve(),
+    backupRemoteOperations: new Set(), credentialWrites: new Set(), companionStarts: new Set(), stopDesktopCompanion: done, browserLifecycleCleanups: new Map(), browserHost: null,
+    cuaReady: Promise.resolve(), CUA_STOP_TIMEOUT_MS: 2500, stopCua: done, cuaCleanupStage: done, cuaStopStageMs: () => 2500,
+    desktopDataOwner: acquireDataDirLease(data), exitedServerChildren: new Set(), fs, dataDirLeasePaths, desktopDataDir: data,
+    slog: line => events.push("log " + line), announceBackupUnavailable: async reason => { events.push("unavailable " + reason); },
+    relaunchDesktop: () => events.push("relaunch"), withoutBackupBudgetArgument: args => args, noteShutdownCause() {}, quitAfterBackup: () => events.push("quit after backup"),
+  }; };
+test("W-QUIT-BACKUP a backup restart never inherits an owner Quit that left the lease on a full data disk", { skip: !strictMounted && "no /strict tmpfs" }, async () => {
+  const fs = await import("node:fs");
+  const { acquireDataDirLease } = await import("./data-dir-lease.mjs");
+  const rows = {};
+  for (const row of ["JOIN", "AFTER", "JOIN-FREE", "AFTER-FREE"]) {
+    const root = `/strict/wquit-backup-${row.toLowerCase()}`, data = path.join(root, ".murage");
+    fs.rmSync(root, { recursive: true, force: true }); fs.mkdirSync(data, { recursive: true });
+    const events = [], harnessStop = deferred();
+    const deps = backupRestartDeps({ fs, acquireDataDirLease, data, events, harnessStop });
+    const unit = new Function("deps", `with (deps) { ${backupRestartUnit()} }`)(deps);
+    const owner = deps.desktopDataOwner;
+    if (!row.endsWith("FREE")) fillToZero(fs, root);
+    // The before-quit handler's cleanup (main.mjs joinExplicitQuit ... cleanup:()=>cleanupDesktopForExit("user-stop",{stopNoted:true})).
+    const quit = joinExplicitQuit({ app: { quit: () => events.push("quit"), exit: code => events.push("exit " + code) }, authority: createReturnAuthority(),
+      cleanup: () => unit.cleanupDesktopForExit("user-stop", { stopNoted: true }), takeProgress: () => null, scheduleExit: callback => callback(), setTimer: () => {},
+      onFailure: error => events.push("quit failure " + error?.code) }).then(result => result.status, error => "rejected " + error?.code);
+    let backup;
+    const backupRestart = () => unit.backupRestart().then(() => "restarted", error => "refused " + error?.code);
+    if (row.startsWith("JOIN")) { await nextTurn(); backup = backupRestart(); await nextTurn(); harnessStop.resolve(); }
+    else { harnessStop.resolve(); await quit; backup = await backupRestart(); }
+    rows[row] = { quit: await quit, backup: await backup, relaunched: events.includes("relaunch") };
+    fs.rmSync(path.join(root, "ballast"), { force: true });
+    try { owner.release({ exitedChildren: [] }); } catch { /* the verdict is taken */ }
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+  const kept = { quit: "quit", backup: "refused LEASE_IO", relaunched: false }, released = { quit: "quit", backup: "restarted", relaunched: true };
+  assert.deepEqual(rows, { JOIN: kept, AFTER: kept, "JOIN-FREE": released, "AFTER-FREE": released });
+});
+
+// W-QUIT-REVERSE (FABLE n4:16306 M2): the reverse order of W-QUIT-BACKUP JOIN. A backup restart's internal cleanup starts first on a full data disk and the
+// owner's Quit joins it (cleanupDesktopForExit returns the pending cleanup to a user-stop caller). The joined Quit reports that cleanup's LEASE_IO
+// (joinExplicitQuit onFailure; the backup restart is refused, no relaunch), and the owner's next Quit (joinExplicitQuit clears quitAttempt on failure)
+// runs its own cleanup, which completes on the full disk (D7) and leaves the lease for the next start, as W-QUIT.
+// BASE RED (v6a 667b31e785): the second Quit is also refused with LEASE_IO and never quits.
+test("W-QUIT-REVERSE an owner Quit that joins a backup restart's cleanup on a full data disk still quits on the next Quit", { skip: !strictMounted && "no /strict tmpfs" }, async () => {
+  const fs = await import("node:fs");
+  const { acquireDataDirLease } = await import("./data-dir-lease.mjs");
+  const root = "/strict/wquit-reverse", data = path.join(root, ".murage");
+  fs.rmSync(root, { recursive: true, force: true }); fs.mkdirSync(data, { recursive: true });
+  const events = [], harnessStop = deferred();
+  const deps = backupRestartDeps({ fs, acquireDataDirLease, data, events, harnessStop });
+  const unit = new Function("deps", `with (deps) { ${backupRestartUnit()} }`)(deps);
+  const owner = deps.desktopDataOwner, leasePath = dataDirLeasePaths(data).leasePath, before = JSON.parse(fs.readFileSync(leasePath, "utf8"));
+  fillToZero(fs, root);
+  const authority = createReturnAuthority();
+  const ownerQuit = () => joinExplicitQuit({ app: { quit: () => events.push("quit"), exit: code => events.push("exit " + code) }, authority,
+    cleanup: () => unit.cleanupDesktopForExit("user-stop", { stopNoted: true }), takeProgress: () => null, scheduleExit: callback => callback(), setTimer: () => {},
+    onFailure: error => events.push("quit failure " + error?.code) }).then(result => result.status, error => "rejected " + error?.code);
+  const backup = unit.backupRestart().then(() => "restarted", error => "refused " + error?.code);
+  await nextTurn();
+  const firstQuit = ownerQuit();
+  await nextTurn(); harnessStop.resolve();
+  const first = { backup: await backup, quit: await firstQuit };
+  await nextTurn();
+  const second = await ownerQuit();
+  const after = fs.existsSync(leasePath) ? JSON.parse(fs.readFileSync(leasePath, "utf8")) : null;
+  fs.rmSync(path.join(root, "ballast"), { force: true });
+  try { owner.release({ exitedChildren: [] }); } catch { /* the verdict is taken */ }
+  fs.rmSync(root, { recursive: true, force: true });
+  assert.deepEqual(first, { backup: "refused LEASE_IO", quit: "rejected LEASE_IO" });
+  assert.deepEqual({ second, kept: after?.token === before.token, relaunched: events.includes("relaunch"), quits: events.filter(e => e === "quit").length }, { second: "quit", kept: true, relaunched: false, quits: 1 });
+});
 test("the one-time step's page says the step starts over, in every language, and promises no finished step", () => {
   for (const language of ["en", "de", "es", "fr", "hi", "ja", "pt", "zh"]) {
     const sentence = memoryUpgradeBlockedSentence({ code: MEMORY_INDEX_STOPPED }, language, { logPath: "/logs/server.log" });
@@ -312,16 +627,21 @@ test("the one-time step's page says the step starts over, in every language, and
 
 test("actual utility launch overrides ambient root/delegation only in the owned child", async () => {
   const proc = new EventEmitter();
-  proc.pid=123;proc.kill=()=>{};proc.postMessage=()=>{};
+  const sent=[];
+  proc.pid=123;proc.kill=()=>{};proc.postMessage=(message)=>sent.push(message);
   const ambient={MURAGE_DATA_DIR:"relative-alias",MURAGE_INTERNAL_DATA_DIR_LEASE:"ambient-forged",MURAGE_GEPA_MANIFEST_SHA256:"ambient-forged-gepa-pin"};
   const launch=serverLauncher({proc,environment:ambient,poll:async()=>({outcome:"ready"}),track:()=>({exited:false,stop:async()=>{}})});
   await launch(8799);
   assert.equal(proc.environment.MURAGE_DATA_DIR,"/canonical/installation");
   assert.equal(proc.environment.MURAGE_APP_VERSION,"1.0.0");
   assert.equal(proc.environment.MURAGE_INTERNAL_DATA_DIR_LEASE,"private-fixture-capability");
-  assert.equal(proc.environment.MURAGE_MODEL_PROVIDER_COMMIT_TOKEN,"private-model-provider-commit");
   assert.equal(proc.environment.MURAGE_GEPA_MANIFEST_SHA256,"");
-  assert.equal(proc.environment.MURAGE_PHONE_CALL_SECRETS,'{"key":"fixture-phone-key","origin":"https://api.vapi.ai"}');
+  // H110: the commit token and the phone key reach the child over the parent port, never its environment.
+  assert.equal(proc.environment.MURAGE_MODEL_PROVIDER_COMMIT_TOKEN,undefined);
+  assert.equal(proc.environment.MURAGE_PHONE_CALL_SECRETS,undefined);
+  const carried=JSON.parse(sent.find(message=>message?.name==="MURAGE_WORKSPACE_SECRETS").value);
+  assert.equal(carried.MURAGE_MODEL_PROVIDER_COMMIT_TOKEN,"private-model-provider-commit");
+  assert.equal(carried.MURAGE_PHONE_CALL_SECRETS,'{"key":"fixture-phone-key","origin":"https://api.vapi.ai"}');
   assert.deepEqual(ambient,{MURAGE_DATA_DIR:"relative-alias",MURAGE_INTERNAL_DATA_DIR_LEASE:"ambient-forged",MURAGE_GEPA_MANIFEST_SHA256:"ambient-forged-gepa-pin"});
 });
 
@@ -365,7 +685,7 @@ test("actual canonical root resolver rejects empty override without acquiring or
 
 function shutdownFixture({stop=async()=>{},writes=[],backupOperations=[],cleanups=[],startup=Promise.resolve(),cua=async()=>{},release=()=>true,managedComposioShutdown=new AbortController(),androidStop=async()=>{},relaunchStop=null,deadlineMs=25}={}) {
   const text=source.slice(source.indexOf("function cleanupDesktopForExit("));
-  const messages=[];let quit=0,backgroundQuits=0,androidStops=0;let trigger,ownerRequest=false;
+  const messages=[],logs=[];let quit=0,backgroundQuits=0,androidStops=0,recoveryStops=0;let trigger,ownerRequest=false;
   const scope={
     startupDecisionPending:false,updateRecoveryDescriptor:null,updateRequester:false,returnAuthority:createReturnAuthority(),revokeReturn,joinExplicitQuit:options=>joinExplicitQuit({...options,setTimer:()=>{}}),finishUpdateWait:()=>{},takeBackupProgress:()=>null,messages,
     // meetgreet quit notice (main.mjs announceQuit, inside the shutdown-cause slice): the real module, default profile.
@@ -375,8 +695,9 @@ function shutdownFixture({stop=async()=>{},writes=[],backupOperations=[],cleanup
     // (5b140c4f) that quit began so tray/close handling stops re-hiding the window.
     backgroundLifecycle:{beginQuit:()=>{backgroundQuits++;}},
     syncCompanionKeepAwake:()=>{},nativeActions:{appleSpeech:false},stopSpeech:()=>{},stopRecorder:()=>{},browserSurface:null,
-    stopDesktopCompanion:async()=>{},browserHost:null,browserLifecycleCleanups:new Map(cleanups.map((work,index)=>[index,work])),stopCua:cua,cuaReady:Promise.resolve(),
-    slog:()=>{},dialog:{showErrorBox:(_title,body)=>messages.push(body)},
+    stopDesktopCompanion:async()=>{},browserHost:null,browserLifecycleCleanups:new Map(cleanups.map((work,index)=>[index,work])),stopCua:cua,beginCuaShutdown:()=>{},cuaReady:Promise.resolve(),
+    // SWEEP-1210 SE25: the owner's dialog is plain words (showStillClosing); the blocking stage is named in the log.
+    slog:line=>logs.push(line),dialog:{showErrorBox:(_title,body)=>messages.push(body),showMessageBox:options=>{messages.push(options.message);return new Promise(()=>{});}},showStillClosing,osShell:{openPath:async()=>""},LOG_DIR:"/fixture/logs",
     // 25 ms for tests that wait out a deadline; tests that wait on barriers
     // pass a deadline a slow runner cannot reach first (windows-latest, 29 ms).
     awaitOwnedWork:(promise,label,timeout)=>awaitOwnedWork(promise,label,Math.min(timeout??deadlineMs,deadlineMs)),
@@ -392,7 +713,7 @@ function shutdownFixture({stop=async()=>{},writes=[],backupOperations=[],cleanup
     stopAutomaticRemoteBackups:()=>{},backupScheduleHost:null,closedBackupRequested:false,internalBackupQuit:false,
     // The Sentinel host flushes its desktop producer on exit; it is never a release barrier.
     sentinelHost:{shutdown:async()=>{}},
-    notificationAuthorization:{invalidate(){}},showApprovalNotification:{dispose(){}},bannerNative:{dispose(){}},attentionSurfaces:{dispose(){}},modelSignIn:{dispose(){}},localEngineLogin:{shutdown:async()=>{}},mcpServers:{dispose(){}},
+    notificationAuthorization:{invalidate(){}},showApprovalNotification:{dispose(){}},bannerNative:{dispose(){}},attentionMain:{stopRecovery(){recoveryStops++;}},attentionSurfaces:{dispose(){}},modelSignIn:{dispose(){}},localEngineLogin:{shutdown:async()=>{}},mcpServers:{dispose(){}},
     desktopBackupTool:{invalidate(){},settled:()=>Promise.resolve()},backupToolCheck:Promise.resolve(),desktopResticTool:null,remoteBackupAttestation:{abort(){}},
     // The bundled adb daemon is not an owned child: it forks itself off the
     // first adb command and stays, so quitting has to stop it by name.
@@ -412,7 +733,7 @@ function shutdownFixture({stop=async()=>{},writes=[],backupOperations=[],cleanup
     const exitedServerChildren=[];const ownedServerChildren=new Set([{stop}]),credentialWrites=new Set(writes),backupRemoteOperations=new Set(backupOperations),companionStarts=new Set();
     ${text};return {ownerQuit:requestOwnerQuit,get cause(){return shutdownCause;},cleanupWithoutQuit:cleanupDesktopForExit,get cleanup(){return desktopCleanup;},get owned(){return Boolean(desktopDataOwner);}};
   `)(...Object.values(scope),stop,writes,backupOperations,release,relaunchStop);
-  return {state,messages,quit:()=>quit,backgroundQuits:()=>backgroundQuits,androidStops:()=>androidStops,trigger:()=>{ownerRequest=true;try{state.ownerQuit();assert.equal(state.cause,"owner");}finally{ownerRequest=false;}}};
+  return {state,messages,logs,recoveryStops:()=>recoveryStops,quit:()=>quit,backgroundQuits:()=>backgroundQuits,androidStops:()=>androidStops,trigger:()=>{ownerRequest=true;try{state.ownerQuit();assert.equal(state.cause,"owner");}finally{ownerRequest=false;}}};
 }
 
 test("actual before-quit waits for child exit AND pending credentials before releasing",async()=>{
@@ -426,6 +747,8 @@ test("actual before-quit waits for child exit AND pending credentials before rel
   assert.equal(released,1);assert.equal(f.quit(),0);await nextTurn();assert.equal(f.quit(),1);assert.equal(f.state.owned,false);
   // The bundled adb daemon outlives the app unless quit stops it by name.
   assert.equal(f.androidStops(),1);
+  // Ask-card recovery (46a65758ed) is stopped by the same cleanup.
+  assert.equal(f.recoveryStops(),1);
 });
 
 test("actual quit waits for the adb helper to stop and never fails on it",async()=>{
@@ -534,7 +857,7 @@ test("actual before-quit timeout retains lease, names blocker and permits retry"
   const f=shutdownFixture({stop:()=>blocked?new Promise(()=>{}):Promise.resolve(),release:()=>{released++;return true;}});
   f.trigger();await assert.rejects(f.state.cleanup);await new Promise(resolve=>setImmediate(resolve));
   assert.equal(released,0);assert.equal(f.state.owned,true);assert.equal(f.quit(),0);
-  assert.match(f.messages[0],/owned harness/);
+  assert.match(f.logs.find(line=>line.startsWith("desktop cleanup incomplete"))??"",/owned harness/);assert.doesNotMatch(f.messages[0],/owned harness/);
   blocked=false;f.trigger();await f.state.cleanup;await nextTurn();
   assert.equal(released,1);assert.equal(f.quit(),1);
 });
@@ -543,7 +866,7 @@ test("actual before-quit CUA deadline is not clean lease release",async()=>{
   let released=0;
   const f=shutdownFixture({cua:()=>new Promise(()=>{}),release:()=>{released++;return true;}});
   f.trigger();await assert.rejects(f.state.cleanup);await new Promise(resolve=>setImmediate(resolve));
-  assert.equal(released,0);assert.match(f.messages[0],/computer-use/);
+  assert.equal(released,0);assert.match(f.logs.find(line=>line.startsWith("desktop cleanup incomplete"))??"",/computer-use/);assert.doesNotMatch(f.messages[0],/computer-use/);
 });
 
 test("actual credential mutation barrier rejects new work but waits for admitted rollback",async()=>{
@@ -579,18 +902,20 @@ test("actual companion startup cannot fork after shutdown during HTTPS observati
 
 test("an automatic companion start gives way to a Stop pressed during HTTPS observation",async()=>{
   const text=between("async function startDesktopCompanion(","/** Re-probe Tailscale");
-  const gate=deferred();let forks=0;
+  const gate=deferred();let forks=0,restores=0;
   const scope={
     companionStarts:new Set(),assertDesktopStartupActive:()=>{},
     refreshRemoteAccessObservation:()=>gate.promise,startCompanion:async()=>{forks++;return {enabled:true};},
     companionLaunchOptions:()=>({}),rememberCompanionEnabled:()=>{},startManagedCompanionConnection:async()=>{},desktopCompanionState:async()=>({enabled:false}),
+    companionAccountService:{restore:async()=>{restores++;}},
   };
   const f=new Function(...Object.keys(scope),`let companionDesiredThisLaunch=false,companionLaunchGeneration=0;${text};
     return {start:startDesktopCompanion,stop:()=>{companionDesiredThisLaunch=false;companionLaunchGeneration+=1;}};`)(...Object.values(scope));
   const automatic=f.start({waitForHosted:false,remember:false,automatic:true});f.stop();gate.resolve();
-  assert.deepEqual(await automatic,{enabled:false,superseded:true});assert.equal(forks,0);
-  // A start the person asked for is unchanged.
+  assert.deepEqual(await automatic,{enabled:false,superseded:true});assert.equal(forks,0);assert.equal(restores,0);
+  // A start the person asked for is unchanged, and it makes this computer's tunnel when there is none (H89).
   await f.start({waitForHosted:false});assert.equal(forks,1);
+  assert.equal(restores,1);
 });
 
 test("actual startup rejection is handled visibly without echoing arbitrary private details",async()=>{
@@ -598,19 +923,21 @@ test("actual startup rejection is handled visibly without echoing arbitrary priv
   // A8: "observed at its one call site with a nonthrowing terminal handler".
   const text=between("const startupSettleDeps = {", 'app.on("window-all-closed"');
   const visible=[],logs=[],events=[];let quits=0;
-  const scope={settleDesktopStartup,terminalDesktopStartup,startupFailureCode,
+  // SWEEP-1210 SE24: the box is now the coded showMessageBox with an Open log folder button; this person answers Quit.
+  const scope={settleDesktopStartup,terminalDesktopStartup,startupFailureCode,startupFailureBox:startupSettle.startupFailureBox,LOG_DIR:"/fixture/logs",
+    osShell:{openPath:async dir=>events.push(["open",dir])},
     desktopStartup:Promise.reject(new Error("private supplied credential")),desktopShutdownStarted:false,closedBackupRequested:false,
     finishClosedBackup:()=>{throw new Error("ordinary startup is not a closed backup");},
     recordDesktopCrash:entry=>logs.push(entry),slog:line=>logs.push(line),
     closeStartupSplash:()=>events.push("close"),closeSplashWhenNoMainWindow:()=>{},
     showDesktopRecovery:()=>{throw new Error("unpackaged startup must use the error box");},
     cleanupDesktopForExit:async()=>events.push("cleanup"),
-    dialog:{showErrorBox:(...args)=>{events.push("visible");visible.push(args);}},
+    dialog:{showErrorBox:(...args)=>{events.push("visible");visible.push(args);},showMessageBox:async box=>{events.push("visible");visible.push(box);return {response:1};}},
     app:{isPackaged:false,quit:()=>{quits++;},exit:code=>events.push(["exit",code])}};
   await new Function(...Object.keys(scope),`${shutdownCauseWiring()}${text};return desktopStartup.catch(()=>{});`)(...Object.values(scope));
   await nextTurn();
   assert.equal(quits,0,"failure exits explicitly only after confirmed cleanup");assert.equal(visible.length,1);
-  assert.deepEqual(events,["close","visible","cleanup",["exit",1]]);
+  assert.deepEqual(events,["close","visible","cleanup",["exit",1]]);assert.match(visible[0].detail,/Code: STARTUP_FAILED\./);
   assert.ok(logs.some(entry=>entry?.kind==="startup-refused"&&entry.code==="STARTUP_FAILED"));
   assert.ok(logs.some(entry=>entry==="desktop startup refused (STARTUP_FAILED)"));
   assert.doesNotMatch(JSON.stringify([visible,logs]),/private supplied credential/);
@@ -657,4 +984,43 @@ for(const winner of ["old","candidate"])test(`F11 T18 production startup exclude
   assert.equal(counts[operations.settleRequestedInstall.name]??0,won&&winner==='old'?1:0);
   assert.equal(counts.completeUpgrade??0,won&&winner==='candidate'?1:0);
  }
+});
+
+// #29: the shell half of the cause. These run the actual main.mjs lines, so deleting either one fails here.
+const runCredentialLoader = async (decryptError) => {
+  const loader = between("let credentialStoreUnavailable = false;", "/** Audit C7:");
+  const logs = [];
+  const run = new AsyncFunction("readSecureCredentials", "reportCredentialStoreFailure", "safeStorage", "fs", "CREDENTIALS_FILE", "slog", `${loader}
+    await loadSecureCredentials(); return { credentialStoreUnavailable, credentialStoreCause: typeof credentialStoreCause === "undefined" ? undefined : credentialStoreCause };`);
+  const state = await run(
+    (deps) => readSecureCredentials({ ...deps, delays: [] }),
+    reportCredentialStoreFailure,
+    { isAsyncEncryptionAvailable: async () => true, decryptStringAsync: async () => { throw new Error(decryptError); } },
+    { existsSync: () => true, readFileSync: () => Buffer.from("x") },
+    "/fixture/creds.bin",
+    (line) => logs.push(line),
+  );
+  return { state, logs };
+};
+
+test("loadSecureCredentials logs the cause in plain words and keeps it for the server", async () => {
+  const { state, logs } = await runCredentialLoader("keychain is locked");
+  assert.equal(state.credentialStoreUnavailable, true);
+  assert.equal(state.credentialStoreCause, "locked");
+  assert.match(logs.join("\n"), /keychain or keyring is locked/);
+});
+
+test("loadSecureCredentials logs an unrecognised failure with its scrubbed OS detail", async () => {
+  const { state, logs } = await runCredentialLoader("weird failure at /home/someone/x");
+  assert.equal(state.credentialStoreCause, "unknown");
+  assert.match(logs.join("\n"), /\[os: weird failure at <path>\]/);
+});
+
+test("the server child gets MURAGE_CREDENTIAL_STORE_CAUSE only while the store is unreadable", () => {
+  const block = between('MURAGE_CREDENTIAL_STORE: credentialStoreUnavailable', "MURAGE_MODEL_PROVIDER_COMMIT_TOKEN");
+  const envFor = (credentialStoreUnavailable, credentialStoreCause) =>
+    new Function("credentialStoreUnavailable", "credentialStoreCause", `return {${block}};`)(credentialStoreUnavailable, credentialStoreCause);
+  assert.deepEqual(envFor(true, "locked"), { MURAGE_CREDENTIAL_STORE: "unavailable", MURAGE_CREDENTIAL_STORE_CAUSE: "locked" });
+  assert.deepEqual(envFor(false, "locked"), { MURAGE_CREDENTIAL_STORE: "ok" });
+  assert.deepEqual(envFor(true, ""), { MURAGE_CREDENTIAL_STORE: "unavailable" });
 });

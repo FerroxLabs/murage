@@ -103,11 +103,16 @@ export interface OutsideStore extends RegistryRows {
   addOwnWrite?(key: string): void;
 }
 
-type SessionState = { sessionKey?: string; gen?: number; birthRunId?: string; tainted: boolean; wrote: boolean; edits: Set<string>; startedAt?: number };
+/** `carried` (memory only, MAIN-RULING n4:13577 (2)): every "source\u0000site" that tainted the session, for the ladder's judgement of its
+ *  `earlier turn` mark. Absent when the taint's origin is unknown (a restart, a recovered or adopted session): the ladder reads that as foreign. */
+type SessionState = { sessionKey?: string; gen?: number; birthRunId?: string; tainted: boolean; wrote: boolean; edits: Set<string>; startedAt?: number; carried?: Set<string> };
 const outsideMarks = new Map<string, OutsideMarkRow>();
-/** 1.0.19 A3: per thread, the call key of the running turn's first mark (`by`), whether its one clean read was used, and
- *  whether a mark by anything else came after it. Cleared with the mark at the next turn start. */
-const callExemptions = new Map<string, { by: string; consumed: boolean; contested: boolean }>();
+/** 1.0.19 A3 (askcardpay3): per thread, the engine call id of the running turn's first mark (`by`) and whether a mark by
+ *  anything else came after it. Cleared with the mark at the next turn start. */
+const callExemptions = new Map<string, { by: string; contested: boolean }>();
+/** MEMREMOVE-1024 R1 (P6): per thread, whether the running turn saw any source but a recalled memory, at any position (the live
+ *  view keeps only the first). Cleared with the mark at the next turn start. In memory only: every mark reloaded at boot sets it. */
+const sawOutsideContent = new Set<string>();
 /** the running turn of each thread, as beginOutsideTurn opened it (build note 3: the turn id `markedTurns` names) */
 const runningTurns = new Map<string, { turnId?: string; instanceId: string; begunAt?: number; edits?: Set<string> }>();
 const sessions = new Map<string, SessionState>();
@@ -227,13 +232,15 @@ export function sealOutsideStore(): void {
 
 /** The server's turn-start order, shared with the durability tests. */
 export function beginGuardedOutsideTurn(threadId: string, instanceId: string, turnId: string | undefined, resumed: boolean): boolean {
-  if (sealed || shuttingDown || flushBoundary || storeFailed) return false;
+  // A turn that runs on without the outside store (continueWithoutOutsideStore) still began: browser-floor-lift.ts holds its record.
+  const noBegin = () => { for (const observer of turnBeginObservers) observer(threadId); return false; };
+  if (sealed || shuttingDown || flushBoundary || storeFailed) return noBegin();
   const begun = clock();
   const key = sessionKey(threadId, instanceId);
   const state = sessions.get(key);
   const pending = pendingBindings.get(key);
   const binding = resumed ? bindingOf(state) ?? pending ?? freshBinding() : (!state ? pending : undefined) ?? freshBinding();
-  if (!openOutsideTurn(threadId, instanceId, begun, binding)) return false;
+  if (!openOutsideTurn(threadId, instanceId, begun, binding)) return noBegin();
   const previousTurnMarked = beginTurnMarks(threadId);
   beginOutsideTurn(threadId, instanceId, turnId, resumed, begun);
   if (resumed && previousTurnMarked) markTurnEmailDerived(threadId);
@@ -269,7 +276,9 @@ export function wireOutsideStore(store: OutsideStore | null, now: () => number =
       else firstMarkedBegun.delete(threadId);
     }
     recoveredTurns.clear();
-    for (const row of loaded.marks) outsideMarks.set(row.threadId, row);
+    // MEMREMOVE-1024 R1 (P6): the later sources of a reloaded turn are not on disk, so its thread counts as having read outside content
+    // (fail closed) until its next turn start clears it
+    for (const row of loaded.marks) { outsideMarks.set(row.threadId, row); sawOutsideContent.add(row.threadId); }
     for (const row of loaded.sessions) sessions.set(sessionKey(row.threadId, row.instanceId), { ...bindingOf(row), tainted: row.tainted, wrote: row.wrote, edits: new Set(row.edits), ...(row.startedAt !== undefined ? { startedAt: row.startedAt } : {}) });
     addMarkedTurnsBulk(loaded.markedTurns);
     // A session record that reads clean but whose thread holds a marked turn begun at or after the session began (or from a row with no start)
@@ -396,7 +405,8 @@ export function safeMarkSite(site: string | undefined): string {
   if (site === undefined) return "unlabelled";
   return /^[A-Za-z0-9_:/.<>=+ -]{1,160}$/.test(site) ? site : "other";
 }
-type OutsideMarkObserver = (threadId: string, source: OutsideSource, lifecycle: boolean) => void;
+/** `site` is the mark's fixed site name (safeMarkSite), never a value. */
+type OutsideMarkObserver = (threadId: string, source: OutsideSource, lifecycle: boolean, site: string) => void;
 const outsideMarkObservers = new Set<OutsideMarkObserver>();
 export function observeOutsideMarks(observer: OutsideMarkObserver): () => void {
   outsideMarkObservers.add(observer); return () => { outsideMarkObservers.delete(observer); };
@@ -404,7 +414,15 @@ export function observeOutsideMarks(observer: OutsideMarkObserver): () => void {
 export function markTurnOutside(threadId: string, source: OutsideSource, by?: string, provenance?: OutsideMarkRow["provenance"], site?: string, helperLifecycle = false, why?: string): void {
   if (refuseProducer()) return;
   // Every source reaches the settle ledger, including marks hidden by the first-source live view.
-  for (const observer of outsideMarkObservers) observer(threadId, source, source === "helper" && helperLifecycle);
+  for (const observer of outsideMarkObservers) observer(threadId, source, source === "helper" && helperLifecycle, safeMarkSite(site));
+  // Every mark of the running turn joins its session's carried sources (a session's own carry mark adds nothing new).
+  const carrying = runningTurns.get(threadId);
+  if (carrying && site !== SESSION_CARRY_SITE) {
+    const state = sessionState(threadId, carrying.instanceId);
+    if (!state.tainted) state.carried = new Set();
+    state.carried?.add(`${source}\u0000${safeMarkSite(site)}`);
+  }
+  if (source !== "memory") sawOutsideContent.add(threadId);
   noteOutsideStoreWrite();
   if (outsideMarks.has(threadId)) {
     // 1.0.19 A3: a later mark never overwrites `by`; one from another call (or none) voids the first call's exemption
@@ -416,7 +434,7 @@ export function markTurnOutside(threadId: string, source: OutsideSource, by?: st
   const row: OutsideMarkRow = { threadId, source, at: clock(), site: safeMarkSite(site), ...(why ? { why } : {}), ...(provenance ? { provenance } : {}), ...(running?.turnId ? { turnId: running.turnId } : {}) };
   outsideMarks.set(threadId, row);
   console.info(`outside: first-mark thread=${threadId} source=${source} site=${safeMarkSite(site)}${why ? ` why=${why}` : ""}`);
-  if (by !== undefined && by !== "") callExemptions.set(threadId, { by, consumed: false, contested: false });
+  if (by !== undefined && by !== "") callExemptions.set(threadId, { by, contested: false });
   durableWrite((store) => store.setMark(row));
   // v1 V9: always a markedTurns row (a synthetic turn id when the turn has none), with the turn's start
   const turn: MarkedTurnRow = { ...(running ? { instanceId: running.instanceId, ...bindingOf(sessions.get(sessionKey(threadId, running.instanceId))) } : {}), threadId, turnId: running?.turnId ?? `${threadId}#${row.at}`, at: row.at, begunAt: running?.begunAt ?? row.at };
@@ -432,15 +450,22 @@ export function turnOutsideRead(threadId: string): OutsideSource | null {
   if (!ready) return "outside tool";
   return outsideMarks.get(threadId)?.source ?? null;
 }
-/** 1.0.19 A3 (design r3): whether the ask of call `key` reads its turn clean because the turn's only mark is that call's own
- *  first mark (the call that brings content in is judged clean, the calls after it marked). One-shot: the first such read
- *  consumes it, so a byte-identical later call (Claude and Codex asks carry no tool_use id) reads marked. An ambiguous key
- *  (two started items with it), a mark by another call, a turn-start mark or a store not ready never exempt. In memory only. */
-export function turnOutsideExempt(threadId: string, key: string, ambiguous = false): boolean {
+/** MEMREMOVE-1024 R1 (P6): whether the running turn read outside content, i.e. any source but a recalled memory, first or later.
+ *  Not ready reads as outside. */
+export function turnReadOutsideContent(threadId: string): boolean {
+  if (!ready) return true;
+  const first = outsideMarks.get(threadId)?.source;
+  return sawOutsideContent.has(threadId) || (first !== undefined && first !== "memory");
+}
+/** 1.0.19 A3 (askcardpay3 arbiter): whether the ask of the call with engine id `callId` reads its turn clean because the
+ *  turn's only mark is that call's own first mark (the call that brings content in is judged clean, the calls after it
+ *  marked). Every read of that call gives the same answer (the ask, the engine edge and each re-decide). A second call
+ *  marks with its own id and voids the exemption for both, even when byte-identical. An ambiguous key (two started items
+ *  with it), a mark by another call, a turn-start mark or a store not ready never exempt. In memory only. */
+export function turnOutsideExempt(threadId: string, callId: string, ambiguous = false): boolean {
   if (!ready) return false;
   const exempt = callExemptions.get(threadId);
-  if (!exempt || !outsideMarks.has(threadId) || exempt.by !== key || exempt.consumed || exempt.contested) return false;
-  exempt.consumed = true;
+  if (!exempt || !outsideMarks.has(threadId) || exempt.by !== callId || exempt.contested) return false;
   return !ambiguous;
 }
 /** The current mark's row (source, markedAt, turn), or undefined on a clean turn. */
@@ -459,11 +484,21 @@ function writeSession(threadId: string, instanceId: string, state: SessionState)
 /** Turn start (beside beginTurnMarks): the previous turn's mark ends, the running turn is recorded, and the session rules mark
  *  again. A new engine session (`resumed` false) clears the session state and writes its start record (3.1, M7 (a)). A
  *  resumed session that is tainted marks `earlier turn` (M5b); one with no start record marks `earlier session` (M7 (a)). */
+/** Told that a turn of this thread began, as the LAST step of beginOutsideTurn (after the session's carry mark was judged). */
+const turnBeginObservers = new Set<(threadId: string) => void>();
+export function observeTurnBegins(observer: (threadId: string) => void): () => void {
+  turnBeginObservers.add(observer);
+  return () => turnBeginObservers.delete(observer);
+}
 export function beginOutsideTurn(threadId: string, instanceId: string, turnId: string | undefined, resumed: boolean, begun?: number): void {
-  if (refuseProducer()) return;
+  try { if (!refuseProducer()) beginOutsideTurnMarks(threadId, instanceId, turnId, resumed, begun); }
+  finally { for (const observer of turnBeginObservers) observer(threadId); }
+}
+function beginOutsideTurnMarks(threadId: string, instanceId: string, turnId: string | undefined, resumed: boolean, begun?: number): void {
   begun ??= clock();
   if (outsideMarks.delete(threadId)) durableWrite((store) => store.clearMark(threadId));
   callExemptions.delete(threadId);
+  sawOutsideContent.delete(threadId);
   runningTurns.set(threadId, { instanceId, begunAt: begun, edits:new Set(), ...(turnId ? { turnId } : {}) });
   const key = sessionKey(threadId, instanceId);
   if (!resumed) {
@@ -485,7 +520,7 @@ export function beginOutsideTurn(threadId: string, instanceId: string, turnId: s
       Object.assign(state, pendingBindings.get(key) ?? freshBinding());
       writeSession(threadId, instanceId, state);
     }
-    if (state.tainted) markTurnOutside(threadId, "earlier turn");
+    if (state.tainted) markTurnOutside(threadId, "earlier turn", undefined, undefined, SESSION_CARRY_SITE);
   }
   pendingBindings.delete(key);
 }
@@ -519,6 +554,15 @@ export function outsideTurnKey(threadId: string): string | undefined {
 
 /** The engine instance of the thread's running (or last begun) turn, as beginOutsideTurn recorded it. */
 export function runningOutsideInstance(threadId: string): string | undefined { return runningTurns.get(threadId)?.instanceId; }
+/** The site of the `earlier turn` mark a tainted resumed session puts on its next turn (M5b), told apart from a prompt's carried row. */
+export const SESSION_CARRY_SITE = "session:earlier-turn";
+/** MAIN-RULING n4:13577 (2): what tainted the engine session of the thread's running (or last begun) turn, as [source, site] pairs;
+ *  undefined when unknown (not ready, no session, or a taint of unknown origin). */
+export function sessionCarriedSources(threadId: string): [string, string][] | undefined {
+  const instanceId = runningTurns.get(threadId)?.instanceId;
+  const carried = ready && instanceId !== undefined ? sessions.get(sessionKey(threadId, instanceId))?.carried : undefined;
+  return carried && [...carried].map((entry) => entry.split("\u0000") as [string, string]);
+}
 /** M5b: the engine session (threadId, instanceId) saw outside content on some turn; cleared only by a new session. */
 export function sessionTainted(threadId: string, instanceId: string): boolean {
   if (!ready) return true;
@@ -594,9 +638,15 @@ export function notProvenClean(threadId: string | undefined, at: number | undefi
  *  clean turns never mark, and the call itself never does. */
 export function recallRowsOutside(readerThreadId: string, rows: ReadonlyArray<{ threadId: string; at: number | undefined }>): OutsideSource | null {
   if (rows.length === 0 || !rows.some((row) => notProvenClean(row.threadId, row.at))) return null;
-  markTurnOutside(readerThreadId, "memory");
+  // Q3 section 4: the whole release, clean rows included, from the reading conversation carries the own-thread site (the mark is still made).
+  markTurnOutside(readerThreadId, "memory", undefined, undefined, rows.every((row) => row.threadId === readerThreadId) ? MEMORY_OWN_THREAD_SITE : undefined);
   return "memory";
 }
+
+/** Q3 (DESIGN-BROWSER-OFFER-1026-OFFUNDO-Q3 section 4): a `memory` mark whose records or rows are not proven clean ONLY because they come
+ *  from the reading conversation itself carries this site. The mark is still made (the pay floor still sees a marked turn); only the
+ *  ladder's owner steer may accept it, and only while that conversation's own-chain record exists with a line (browser-floor-lift.ts). */
+export const MEMORY_OWN_THREAD_SITE = "memory:own-thread";
 
 /** A carried row as V3 reads it (a store Message has every field). */
 export interface CarriedRow {
@@ -674,7 +724,7 @@ export function engineSeenInFull(driverKind: string | undefined): boolean { retu
 
 /** Tests and a closed database: drop every outside state (not ready until wired again). */
 export function forgetOutsideState(): void {
-  pendingBindings.clear(); outsideMarks.clear(); callExemptions.clear(); runningTurns.clear(); sessions.clear(); markedTurnsByThread.clear(); markedTurnIds.clear(); firstMarkedBegun.clear(); recoveredTurns.clear(); ownWrites.clear();
+  pendingBindings.clear(); outsideMarks.clear(); callExemptions.clear(); sawOutsideContent.clear(); runningTurns.clear(); sessions.clear(); markedTurnsByThread.clear(); markedTurnIds.clear(); firstMarkedBegun.clear(); recoveredTurns.clear(); ownWrites.clear();
   outsideStore = null; outsideSinceAt = undefined; ready = false; clock = Date.now; registry = new DownloadRegistry();
 }
 

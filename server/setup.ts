@@ -596,6 +596,11 @@ export class SetupChecklist {
     return this.state.chiefBotId;
   }
 
+  /** The checklist as last saved, read without deriving or saving anything. */
+  recorded(): SetupState {
+    return this.state;
+  }
+
   /** Record the bot that hosts setup. Idempotent, and it never moves once
    *  set while that bot exists — `chiefDecision` owns that rule. */
   recordChief(botId: string): SetupState {

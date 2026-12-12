@@ -66,7 +66,11 @@ export function literalOutput(script:Script,st:ShellState):Value {
  const child={...st,depth:st.depth+1},args=node.c.words.map(w=>expandWord(w,child));if(args.some(v=>v.k==='opaque'))return opaque('producer');
  const words=args.map(v=>v.k==='known'?v.s:''),program=words.shift()?.toLowerCase();
  if(program==='pwd')return st.cwd;
- if(program==='cat'){const here=node.c.redirects.find(r=>r.op==='<<<');return node.c.stdinHeredoc!==undefined?known(node.c.stdinHeredoc+'\n'):here?expandWord(here.target,child):opaque('producer');}
+ if(program==='cat'){const here=node.c.redirects.find(r=>r.op==='<<<');if(node.c.stdinHeredoc!==undefined)return known(node.c.stdinHeredoc+'\n');if(here)return expandWord(here.target,child);
+  // H52p: an operand-free POSIX cat passes its piped stdin on unchanged (`echo 'rm -rf /' | cat | sh`, `cat 2> err.txt`).
+  // A file operand or any stdin/stdout redirect breaks that proof and stays opaque.
+  const io=node.c.redirects.some(r=>(r.fd===undefined||r.fd===0)&&['<','<<','<<-','<&','<>'].includes(r.op)||(r.fd===undefined||r.fd===1)&&['>','>>','>|','>&','&>','&>>'].includes(r.op));
+  return st.dialect==='sh'&&!io&&words.every(w=>w==='-')?st.stdin??opaque('producer'):opaque('producer');}
  if(program==='ls'&&st.dialect==='sh'&&words.every(w=>/^-[A-Za-z1]+$/.test(w)&&!/[dlR]/.test(w)))return known('.\n');
  if(program==='ls'&&st.dialect==='sh'&&words.some(w=>/^-[A-Za-z]*d[A-Za-z]*$/.test(w)||w==='--directory')){
   // Item 4(h): `ls -d ./*/` and `ls -d */` list the subdirectories only. That empties a home or a disk root, but in a

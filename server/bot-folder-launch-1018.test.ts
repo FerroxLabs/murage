@@ -424,19 +424,7 @@ it("D3-f cli-memory-learning refuses before a hidden turn or child starts", asyn
   expect(launches).toEqual([]);
 });
 
-import { cdpUrlFromCli } from "./drivers/headless-target-guard.ts";
 import { cachedCliVersion, invalidateCliVersions } from "./cli-version-cache.ts";
-it("PROBE headless target lookup starts in a neutral folder", async () => {
-  root = mkdtempSync(join(tmpdir(), "marks-cdp-"));
-  const cli = join(root, "browser.mjs");
-  writeFileSync(cli, '#!/usr/bin/env node\nprocess.stdout.write("ws://127.0.0.1:9222\\n");\n');
-  chmodSync(cli, 0o755);
-  // Use this test process's Node, independent of the shebang's PATH lookup.
-  expect(await cdpUrlFromCli({ command: `"${process.execPath}" "${cli}"`, args: [], env: { ...process.env, AGENT_BROWSER_SESSION: "fixture" } } as Parameters<typeof cdpUrlFromCli>[0])).toBe("ws://127.0.0.1:9222");
-  expect(launches).toHaveLength(1);
-  expect(launches[0].cwd).toBe(probeFolder());
-  expect(launches[0].cwd).not.toBe(homedir());
-});
 import { probeFolder } from "./probe-folder.ts";
 it("PROBE cached version lookup hands its injected launcher a neutral folder", async () => {
   invalidateCliVersions();

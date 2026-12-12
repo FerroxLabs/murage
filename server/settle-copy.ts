@@ -1,4 +1,4 @@
-import * as messageSearch from "./message-search-index.ts";
+import { SEARCH_FILES } from "./search-removal.ts";
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
@@ -16,7 +16,7 @@ import { closeSync, existsSync, fsyncSync, lstatSync, openSync, readdirSync, rea
 import { noteWrittenFile } from "./io-written.ts";
 import { hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { DatabaseSync } from "./sqlite-open.ts";
+import { type DatabaseSync, openSqlite, sqliteFilePath } from "./sqlite-open.ts";
 
 /** The side files SQLite can write beside a database file. */
 export const SQLITE_SIDECARS = ["-journal", "-wal", "-shm"] as const;
@@ -28,9 +28,7 @@ export const RETIRED_SEARCH_OBJECTS: readonly string[] = Object.freeze(RETIRED_S
 /** Caller must hold the stopped installation's exclusive lease (or have joined every writer).
  * Sidecars go first so retry after interruption cannot replay a stale WAL onto a fresh file. */
 export function removeMessageSearchFiles(dataDir: string): void {
-  // B1 supplies SEARCH_FILES. The fallback keeps this disjoint lifecycle commit verifiable on b4dc27ea9.
-  const files = "SEARCH_FILES" in messageSearch ? messageSearch.SEARCH_FILES as readonly string[] : ["search.db", "search.db-wal", "search.db-shm"];
-  for (const name of [...files.slice(1), files[0]]) rmSync(join(dataDir, name), { force: true });
+  for (const name of SEARCH_FILES) rmSync(join(dataDir, name), { force: true });
 }
 
 /** Offline cleanup route for inert retired indexes. Never call on the serving connection. */
@@ -58,7 +56,7 @@ export type FtsSettledState = "settled" | "owed" | "unknown";
 const FTS_SHADOWS = ["messages_fts_data", "messages_fts_docsize", "messages_fts_idx", "messages_fts_config"] as const;
 /** Index rows whose message is gone (a swallowed drop leaves them; the tombstone probe cannot see them, this can). */
 const ORPHAN_IDS = "SELECT id FROM messages_fts_docsize d WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.rowid=d.id)";
-/** FTS5 tombstone pages have ids ((segid + 65536) << 37) + ipg, all at or above 2^53. The id is never selected: node:sqlite
+/** FTS5 tombstone pages have ids ((segid + 65536) << 37) + ipg, all at or above 2^53. The id is never selected: Node's SQLite
  * throws ERR_OUT_OF_RANGE reading one as a number. */
 const TOMBSTONE_PROBE = "SELECT 1 AS x FROM messages_fts_data WHERE id >= 9007199254740992 LIMIT 1";
 
@@ -180,7 +178,7 @@ export function settleFtsCopy(partial: string, options: SettleCopyOptions): void
     // delete, optimize), for the copy's pages again: the .db plus its -wal (a damaged export's raw copy has one). Short: nothing written.
     const walPath = `${partial}-wal`;
     requireFreeBytes(partial, settleNeedBytes(statSync(partial).size + (existsSync(walPath) ? statSync(walPath).size : 0)));
-    db = new DatabaseSync(partial);
+    db = openSqlite(partial);
     // 1. every pragma read back: the journal stays in memory, temp pages too, freed pages are zeroed
     expectPragma(db, "PRAGMA journal_mode=MEMORY", "memory");
     db.exec("PRAGMA temp_store=MEMORY");
@@ -202,7 +200,7 @@ export function settleFtsCopy(partial: string, options: SettleCopyOptions): void
     // (made empty with mode 0600 first, so it is never readable by others); then renamed over.
     options.beforeVacuum?.(db);
     closeSync(openSync(into, "wx", 0o600));
-    db.prepare("VACUUM INTO ?").run(into);
+    db.prepare("VACUUM INTO ?").run(sqliteFilePath(into));
     db.close();
     db = undefined;
     noteWrittenFile("database-copy", into); // its logical size: the only count of it on win32 (io-written.ts)
@@ -210,7 +208,7 @@ export function settleFtsCopy(partial: string, options: SettleCopyOptions): void
     renameSync(into, partial);
     settleCopyIo.step("renamed", partial);
     // 5. the proof again, on the result; the published file is never WAL, so a read-only open creates no side files
-    db = new DatabaseSync(partial);
+    db = openSqlite(partial);
     const after = ftsSettled(db);
     if (after !== "settled") throw new SettleCopyError(`search index ${after} after VACUUM`);
     expectPragma(db, "PRAGMA journal_mode=DELETE", "delete");
@@ -233,7 +231,7 @@ export function settleFtsCopy(partial: string, options: SettleCopyOptions): void
 export function settledCopyKept(path: string): boolean {
   let state: FtsSettledState = "unknown";
   try {
-    const db = new DatabaseSync(path, { readOnly: true });
+    const db = openSqlite(path, { readOnly: true });
     try {
       const needsSanitization = RETIRED_SEARCH_OBJECTS.some(name => hasTable(db, name)) ||
         (hasTable(db, "search_intents") && db.prepare("SELECT 1 FROM search_intents LIMIT 1").get() !== undefined);

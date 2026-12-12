@@ -1,33 +1,28 @@
-import { serviceNoLimits } from './service-no-limits.ts';
 import { browserCopy } from '../shared/browser-copy.ts';
-import { serviceQueue, producerBase, type ServiceAuthority, type ServiceAuthorityReader } from './narrow-denials.ts';
+import { serviceQueue } from './narrow-denials.ts';
 import { readApproval, lookupApproval } from './decision/index.ts';
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { randomUUID } from "node:crypto";
 import { readBrowserSetupCard, type BrowserSetupCardData } from "../shared/browser-setup-card.ts";
-import { isOwnerOrigin, type Store, type BotRecord } from "./store.ts";
-import { murageLine } from "./murage-line.ts";
+import type { Store, BotRecord } from "./store.ts";
 import { DRAFT_ONLY_BROWSER_REFUSAL } from "./draft-only.ts";
-type SetupStore = Pick<Store,"keyedCards"|"keyedCardsEverywhere"|"messageById"|"newestMatching"|"appendMessage"|"patchMessage"|"bots"|"groups">;
+type SetupStore = Pick<Store,"messageById"|"bots"|"groups">;
 export type BrowserSetupStatus = { profiles: {profileId:string;browser:string}[]; bindings: {bindingId?:string;botId:string;threadId:string;profileId:string;state:string;pausedReason?:string}[] };
 type Options = {
-  authorityFor?:ServiceAuthorityReader;
   store: SetupStore;
   owner: (botId:string,threadId:string)=>BotRecord | null;
   startHelper: (browser?: "chrome" | "edge" | "brave")=>Promise<unknown>;
   status: ()=>BrowserSetupStatus;
   /** enableTools: only Set up turns the bot browser toggle on; Continue never does. */
   optIn: (botId:string,profileId?:string,browser?:"chrome"|"edge"|"brave",enableTools?:boolean,revision?:number)=>void|Promise<void>;
-  previewChoice?: (botId:string)=>NonNullable<BrowserSetupCardData['browserChoice']>;
   applyChoice?: (botId:string,choice:NonNullable<BrowserSetupCardData['browserChoice']>)=>Promise<{queued?:true;applied?:true}>;
   enableTools?: (botId:string,revision:number)=>Promise<void>;
   continueTask: (setup:BrowserSetupCardData)=>Promise<void>;
   /** The owner pressed Continue on the setup card while the task they stopped is still the newest: start a new task (a new binding, no grants). */
   startNewTask?: (bindingId:string)=>Promise<unknown>;
-  /** The provider turn running in this conversation now (internal-capabilities.ts providerTurnOf), from the server's own turn state, never a request. The card quotes the bot's reason, so it names that turn. */
-  turnOf?: (threadId:string)=>string|undefined;
 };
 function refusal(message:string):never{throw Object.assign(new Error(message),{status:409});}
+// Bots no longer open setup cards (DESIGN-JOURNEY-1024 section 6, W3r: /api/internal/request-browser-connection answers 410; MAIN-RULING :20076).
+// This reads and answers the cards already on disk and continues their tasks.
 export class BrowserExtensionSetup {
   private options: Options;
   private working = new Set<string>();
@@ -39,37 +34,6 @@ export class BrowserExtensionSetup {
       serviceQueue('browser').updateProgress(item.ref,{decision:answer.behavior==='allow'?'accepted':'declined'});
     };
     serviceQueue('browser').registerDelivery('request_browser_connection',accept,accept);
-  }
-  request(botId:string,threadId:string,reason:string="",authority?:ServiceAuthority) {
-    const bot=this.options.owner(botId,threadId);if(!bot)refusal(browserCopy("browser.server.browser-extension-setup.1"));
-    // a draft-only bot works without the owner's browser (server/draft-only.ts)
-    if(bot.draftOnly)refusal(DRAFT_ONLY_BROWSER_REFUSAL);
-    // Only the owner's own words anchor a browser request: a message of unproven or other origin never does.
-    // The newest such line is found from the end of the thread: the work is the rows written since it.
-    const ownerMessage=this.options.store.newestMatching(threadId,message=>message.role==='user'&&message.kind==='text'&&Boolean(message.text?.trim())&&(message.origin===undefined||isOwnerOrigin(message.origin)),Number.POSITIVE_INFINITY);
-    if(!ownerMessage)refusal(browserCopy("browser.server.browser-extension-setup.2"));
-    // The offers still open in this conversation are kept by key (keyed_card), so this is those offers and never the thread.
-    const existing=this.options.store.keyedCards(threadId,'browser').find(message=>{const setup=readBrowserSetupCard(message.card);return setup?.botId===botId&&setup.ownerMessageId===ownerMessage.id&&!setup.resumed&&!message.card?.answered;});
-    if(existing)return {messageId:existing.id,pending:true};
-    // A bot the owner already connected keeps that connection: no second offer
-    // and no browser question, only the check before its task continues.
-    const remembered:Partial<BrowserSetupCardData>=bot.useMyChrome&&bot.browserTransport==='extension'&&bot.browserExtensionProfileId?{decision:'accepted',remembered:true,profileId:bot.browserExtensionProfileId,...(bot.browserExtensionBrowser?{browser:bot.browserExtensionBrowser}:{})}:{};
-    const browserSetup:BrowserSetupCardData={requestKey:randomUUID(),botId,threadId,ownerMessageId:ownerMessage.id,browserChoice:this.options.previewChoice?.(botId),selectionRevision:bot.selectionRevision,selectedMode:bot.browserMode,...remembered};
-    const verified=authority??this.options.authorityFor?.(threadId,botId);
-    const queue=serviceQueue('browser'),title=remembered.decision?'Continue with your browser?':'Use your browser for this task?',subtitle=reason.trim().slice(0,240)||'You can connect your signed-in browser, or keep using Murage without it.';
-    const opened=queue.open({authority:verified,ref:browserSetup.requestKey,tool:'request_browser_connection',input:{reason},
-      action:{requestId:browserSetup.requestKey,tool:'request_browser_connection',options:remembered.decision?['Check connection and continue','Not now']:['Set up','Not now'],browserSetup},view:{title,subtitle,turnId:this.options.turnOf?.(threadId)},base:producerBase(!serviceNoLimits(verified?.identity?.generation??'',threadId,botId))});
-    const run=queue.executeNow(opened,()=>{
-      const status=this.options.status(),profile=bot.browserExtensionProfileId??(status.profiles.length===1?status.profiles[0].profileId:undefined);
-      if(profile&&status.profiles.some(item=>item.profileId===profile)){this.options.optIn(botId,profile,bot.browserExtensionBrowser,true);return {messageId:'',pending:false,connected:true};}
-      const message=this.options.store.appendMessage(threadId,murageLine({role:'bot',kind:'text',text:'Connect the browser extension in the Browser panel to make this browser available.'}));
-      return {messageId:message.id,pending:false,connected:false};
-    });
-    if(run.kind==='executed')return run.value;
-    if(run.kind==='refuse')refusal(run.message);
-    queue.presentNow(opened,run.ref);
-    const message={id:readApproval(run.ref.approvalId)!.chatMessageId};
-    return {messageId:message.id,pending:true};
   }
   private card(threadId:string,messageId:string){const message=this.options.store.messageById(threadId,messageId);if(message?.card?.orphaned)refusal("This browser setup request has expired. Ask again.");const setup=readBrowserSetupCard(message?.card);if(!message?.card||!setup||setup.threadId!==threadId||!this.options.owner(setup.botId,threadId))refusal("This browser setup request is no longer available.");return {message,setup:{...setup,...serviceQueue('browser').progressFor(setup.requestKey)} as BrowserSetupCardData};}
   read(threadId:string,messageId:string):BrowserSetupCardData {return this.card(threadId,messageId).setup;}

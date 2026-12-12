@@ -23,6 +23,8 @@ export type ServerLifecycle = {
   state: "running" | "restarting" | "failed";
   since: number | null;
   attempt: number;
+  /** SE04: this computer's server.log, as the main process resolves it for this OS. */
+  logPath?: string;
 };
 
 /** Subscribes while mounted. No bridge (browser, dev, companion) means no
@@ -64,12 +66,14 @@ export function serverLifecycleNotice(
     // in it precisely so that other people use it. It names the log instead,
     // which is true wherever it is read and is the thing whoever helps will
     // actually want.
-    text: "Murage has stopped and could not restart itself. Quit and open it again. If it keeps happening, the reason is in Library/Logs/murage/server.log.",
+    // SE04: the path the main process sent for THIS computer (Windows, Linux and macOS differ), never a fixed macOS folder.
+    text: `Murage has stopped and could not restart itself. Quit and open it again. If it keeps happening, the reason is in ${lifecycle.logPath ?? "server.log in Murage's log folder"}; Open log shows it.`,
   };
 }
 
 export function ServerLifecycleBanner() {
   const notice = serverLifecycleNotice(useServerLifecycle());
+  const [logError, setLogError] = useState(false);
   if (!notice) return null;
 
   const restarting = notice.tone === "working";
@@ -85,6 +89,13 @@ export function ServerLifecycleBanner() {
         ? <Loader2 size={14} className="shrink-0 animate-spin" aria-hidden="true" />
         : <PlugZap size={14} className="shrink-0" aria-hidden="true" />}
       <span>{notice.text}</span>
+      {!restarting && window.muragebox?.openServerLog && (
+        <button type="button" onClick={() => { void window.muragebox?.openServerLog?.().catch(() => setLogError(true)); }}
+          className="min-h-8 shrink-0 rounded border border-white/60 px-2 py-0.5 font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white">
+          Open log
+        </button>
+      )}
+      {logError && <span>The log could not be opened. Its path is above.</span>}
     </div>
   );
 }

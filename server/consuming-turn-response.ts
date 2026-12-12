@@ -259,8 +259,13 @@ const OWNER_TOOL_EXCHANGE_ROUTES: ReadonlySet<string> = new Set([
     "web-search", "resolve-image-reference", "device/call", "phone/phone_call_place", "phone/phone_call_result", "skills/switch", "host-computer", "unified-browser", "venue/read-messages", "venue/post",
     "room-share/ask", "bot-management", "access-request", "permission-status", "outcome-proposals", "routine-requests", "skills/stage",
     "ask-bot", "delegate-bot", "create-bot", "request-browser-connection", "mcp-servers", "ask-user", "show-widget", "update-widget",
-    "request-credential", "connectors/mcp", "connectors/request", "image-prompt-blocks", "image-reference-packs"].map(name => `POST /api/internal/${name}`),
-  ...["image-models", "image-prompt-block", "agents", "routines", "skills", "image-prompt-blocks", "image-reference-packs", "tool-result"]
+    "request-credential", "connectors/mcp", "connectors/request", "image-prompt-blocks", "image-reference-packs",
+    // H127: routes added after this list that answer a bundled tool (agents-proxy.ts search_library, propose_library_add,
+    // list_teammate_cards, propose_card_triage; memory-proxy.ts memory_forget)
+    "library/search", "library-proposals", "memory/forget", "list-teammate-cards", "propose-card-triage"].map(name => `POST /api/internal/${name}`),
+  ...["image-models", "image-prompt-block", "agents", "routines", "skills", "image-prompt-blocks", "image-reference-packs", "tool-result",
+    // H127: the agents proxy's switch read in front of each governed tool call (agents-proxy.ts tool-switches) is that call's exchange
+    "tool-switches"]
     .map(name => `GET /api/internal/${name}`),
 ]);
 export const ownerToolExchangeRoute = (method: string, path: string): boolean =>
@@ -272,7 +277,7 @@ export const ownerToolExchangeRoute = (method: string, path: string): boolean =>
  * part of the turn's tool exchange and may take the owner rule for held context still checking:pending (ConsumingEmission.ownerProposal). */
 export function consumingHttpWriter(raw: ServerResponse, binding: ConsumingTurnBinding,
   descriptors: Readonly<{ headers: ConsumingDescriptor; body: ConsumingDescriptor; chunk: ConsumingDescriptor }>, ownerToolExchange = false): ServerResponse {
-  let status = 200, sealed = false, declared = false;
+  let status = 200, sealed = false, declared = false, bodyReleased = false;
   const headers = new Map<string, string | number | string[]>();
   const staged: { refs: LineageRef[]; prepares: Array<() => void>; commits: Array<() => void> } = { refs: [], prepares: [], commits: [] };
   const terminate = () => {
@@ -328,6 +333,7 @@ export function consumingHttpWriter(raw: ServerResponse, binding: ConsumingTurnB
           const done = (error?: Error | null) => { if (!error) confirm(); onDone?.call(facade); };
           const accepted = mode === "body" ? raw.end(data, encoding ?? "utf8", done) : raw.write(data!, encoding ?? "utf8", done);
           if (accepted && typeof (accepted as { then?: unknown }).then === "function") refuseConsumingTurn(binding);
+          if (mode === "body") bodyReleased = true;
           staged.refs = []; staged.prepares = []; staged.commits = [];
           return mode === "body" ? true : accepted !== false;
         },
@@ -396,6 +402,8 @@ export function consumingHttpWriter(raw: ServerResponse, binding: ConsumingTurnB
     off: (event: string, callback: (...args: any[]) => void) => { const wrapped = listeners.get(callback); if (wrapped) raw.off(event, wrapped); return facade; },
   });
   for (const key of ["headersSent", "writableEnded", "destroyed", "writableNeedDrain"] as const) Object.defineProperty(facade, key, { get: () => raw[key] });
+  // N1 (1.0.21): true only once a final body really went to the raw writer (not sealed, not captured for later); read-only
+  Object.defineProperty(facade, "bodyReleased", { get: () => bodyReleased });
   Object.defineProperty(facade, "statusCode", { get: () => status, set: (value: number) => { status = value; } });
   httpStages.set(facade, { binding, terminate, prepare: (prepare, accept) => {
     if (capture || sealed || raw.headersSent || raw.writableEnded || raw.destroyed) {

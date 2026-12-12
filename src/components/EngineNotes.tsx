@@ -7,7 +7,9 @@ import { HELD_QUEUE_OPEN } from "../../shared/chat-engine-notes";
 export const settledHeldQueue = (count: number): boolean => count <= 0;
 
 /** The thread's one line about items waiting for an engine that can act. */
-export function HeldQueueRow({ text, count, items = [], onJump, onRetry, bots = [] }: { bots?: Array<{ id: string; name: string }>; onRetry?: (id: string, botId: string, restoreGen?: string) => Promise<void>; text: string; count: number; items?: NonNullable<NonNullable<Message["murage"]>["held"]>["items"]; onJump: (messageId: string) => void }) {
+export function HeldQueueRow({ text, count, items = [], onJump, onRetry, onDismiss, onRunAgain, bots = [] }: { bots?: Array<{ id: string; name: string }>; onRetry?: (id: string, botId: string, restoreGen?: string) => Promise<void>;
+  /** SE03: an item whose routine run has ended: cleared by the owner, or its routine run again. */
+  onDismiss?: (id: string, botId: string) => Promise<void>; onRunAgain?: (routineId: string) => void; text: string; count: number; items?: NonNullable<NonNullable<Message["murage"]>["held"]>["items"]; onJump: (messageId: string) => void }) {
   const [selected, setSelected] = useState("");
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
@@ -24,6 +26,9 @@ export function HeldQueueRow({ text, count, items = [], onJump, onRetry, bots = 
         {onRetry && item.state && item.state !== "ready" && <button type="button" disabled={pending || !(item.botId ?? selected)} className="mr-2 text-accent underline"
           onClick={async () => { setPending(true); setError(""); try { await onRetry(item.id, item.botId ?? selected, item.restoreGen); } catch (error) { setError(error instanceof Error ? error.message : String(error)); } finally { setPending(false); } }}>
           {item.state === "recovery" ? "Authorize continuation" : "Retry continuation"}</button>}
+        {item.ended && item.routineId && onRunAgain && <button type="button" className="mr-2 text-accent underline" onClick={() => onRunAgain(item.routineId!)}>Run again</button>}
+        {item.ended && onDismiss && <button type="button" disabled={pending || !item.botId} className="mr-2 text-accent underline"
+          onClick={async () => { setPending(true); setError(""); try { await onDismiss(item.id, item.botId!); } catch (error) { setError(error instanceof Error ? error.message : String(error)); } finally { setPending(false); } }}>Dismiss</button>}
         {item.rowId && <button type="button" className="text-accent underline" onClick={() => onJump(item.rowId!)}>Open original</button>}
       </div>)}
     </details>

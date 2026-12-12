@@ -110,3 +110,31 @@ describe("C2 owner actions: Continue is not for the phone", () => {
     await expect(w.integration.ownerAction(w.binding.bindingId, "start", { surface: "phone" })).rejects.toMatchObject({ code: "not_stopped" });
   });
 });
+
+// H26 (Sean 10-26 cards-wait; LEDGER-1026 H26), the integration's wiring: the real integration hands the service "a card of this binding
+// is waiting" (browser-extension-integration.ts cardWaitingSince -> approvals.waitingSince), so the minute expiry sweep the integration runs never
+// ends the task (and with it the card, approvals.cancelBinding) while the card waits. Declared stand-in: waitingSince's answer (the approvals' own clock rows are browser-extension-approvals.test.ts H26). RED on 8b14396d93.
+describe("H26 a waiting card holds the task clocks, through the real integration", () => {
+  it("9 hours with a card waiting: the task and its binding stay; 31 idle minutes after the answer end it", async () => {
+    const w = await world({ ownerInstruction: () => ({ id: "m1", text: "read the fixture page" }) });
+    const service = (w.integration as any).service;
+    // The first browser call after the owner's message starts the task (browser-extension-service.ts dispatch, before any page work);
+    // the fake extension serves no real page, so the read itself may fail: only the task it started matters here.
+    await service.dispatch(w.binding.bindingId, "agent_browser_snapshot", {}, () => true).catch(() => {});
+    const first = service.taskInfo(w.binding.bindingId)?.taskId;
+    expect(first, "setup: the read started no task").toBeTruthy();
+    let waiting = true; const shownAt = Date.now();
+    const approvals = w.integration.approvals as any, real = approvals.waitingSince?.bind(approvals);
+    approvals.waitingSince = (id: string) => id === w.binding.bindingId && waiting ? shownAt : real?.(id);
+    const cancel = vi.spyOn(w.integration.approvals, "cancelBinding");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      for (let hour = 1; hour <= 9; hour++) { vi.setSystemTime(Date.now() + 3600_000); await service.expireTasks(); }
+      expect({ task: service.taskInfo(w.binding.bindingId)?.taskId, cancelled: cancel.mock.calls.length },
+        "H26 the integration let the task clocks end the task while its card waited").toEqual({ task: first, cancelled: 0 });
+      waiting = false;
+      vi.setSystemTime(Date.now() + 31 * 60_000); await service.expireTasks();
+      expect(service.taskInfo(w.binding.bindingId), "control: 31 idle minutes after the answer still end the task").toBeUndefined();
+    } finally { vi.useRealTimers(); }
+  });
+});

@@ -1,0 +1,6 @@
+{
+  "ux.projsuggest.head": "Suggested next · {bot}",
+  "ux.projsuggest.setting.title": "Suggest next steps",
+  "ux.projsuggest.setting.note": "After each reply, show 2 to 4 next steps you can tap. On in projects, off in other chats until you turn it on.",
+  "ux.projsuggest.setting.switchLabel": "Suggest next steps"
+}

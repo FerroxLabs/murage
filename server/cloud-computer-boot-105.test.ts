@@ -314,7 +314,7 @@ describe("C3-C6 the driver's side", () => {
 describe("S1 sites (the server is not loaded here)", () => {
   const index = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
   it("the boot starts the recovery with the box token and configures the owner's line writer after the first health answer", () => {
-    expect(index).toContain("void recoverCloudComputerTurns({ token: () => cfg.box?.token ?? process.env.BOX_TOKEN })");
+    expect(index).toContain("void recoverCloudComputerTurns({ token: () => cfg.box?.token ?? credentialEnv.BOX_TOKEN })"); // H110: the token is held in the delivered map (workspace-secrets.ts), never the environment
     expect(index).toMatch(/configureCloudComputerLines\(\(entry, text, stableId\) => \{[\s\S]*?\}, startupWritesReady\(\)\);/);
     expect(index.indexOf("void recoverCloudComputerTurns(")).toBeLessThan(index.indexOf("const settleStartedHandoffs = async"));
   });

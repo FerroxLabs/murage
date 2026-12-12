@@ -10,7 +10,7 @@ import { join, win32 } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 import * as procs from "./procs.ts";
-import { aclWritersOutside, checkEngineReply, ENGINE_CHECK_FOLDER_FAILURE, engineCheckBasePath, engineCheckFolder, engineCheckHost, EngineCheckFolderError, isEngineCheckFolder, type EngineCheckFs } from "./engine-reply-check.ts";
+import { checkEngineReply, sddlWritersOutside, ENGINE_CHECK_FOLDER_FAILURE, engineCheckBasePath, engineCheckFolder, engineCheckHost, EngineCheckFolderError, isEngineCheckFolder, type EngineCheckFs } from "./engine-reply-check.ts";
 
 const uid = typeof process.getuid === "function" ? process.getuid() : 1000;
 const posixOnly = process.platform === "win32" ? describe.skip : describe;
@@ -225,35 +225,34 @@ describe("isEngineCheckFolder", () => {
   });
 });
 
-describe("Windows ACL reading", () => {
-  const folder = "C:\\ProgramData\\Murage\\engine-check\\S-1-5-21-1";
-  const allowed = ["pc\\owner", "s-1-5-21-1", "nt authority\\system", "s-1-5-18"];
-  it("accepts an owner-and-SYSTEM-only listing", () => {
-    const listing = `${folder} PC\\owner:(OI)(CI)(F)\n${" ".repeat(folder.length)} NT AUTHORITY\\SYSTEM:(OI)(CI)(F)\n\nSuccessfully processed 1 files; Failed processing 0 files\n`;
-    expect(aclWritersOutside(listing, folder, allowed)).toEqual([]);
+describe("Windows ACL reading (by SID, icacls /save)", () => {
+  const USER = "S-1-5-21-1";
+  const allowed = [USER, "S-1-5-18"];
+  const saved = (dacl: string) => `C:\\ProgramData\\Murage\\engine-check\\${USER}\r\nD:${dacl}\r\n`;
+  it("accepts an owner-and-SYSTEM-only DACL, SYSTEM written as SY or as its SID", () => {
+    expect(sddlWritersOutside(saved(`PAI(A;OICI;FA;;;${USER})(A;OICI;FA;;;SY)`), allowed, USER)).toEqual([]);
+    expect(sddlWritersOutside(saved(`AI(A;OICIID;FA;;;${USER})(A;OICIID;FA;;;S-1-5-18)`), allowed, USER)).toEqual([]);
   });
   it("treats every right beyond read as write, an unknown right too, and an entry it cannot read as outside", () => {
-    for (const rights of ["WA", "WEA", "WA,WEA", "DC", "DE", "WDAC", "WO", "GA", "GW", "ZZ", "RX,WA"]) {
-      expect(aclWritersOutside(`${folder} PC\\owner:(OI)(CI)(F)\n PC\\guest:(${rights})\n`, folder, allowed), rights).toEqual(["PC\\guest"]);
+    for (const rights of ["FA", "FW", "GA", "GW", "SD", "WD", "WO", "DC", "ZZ", "FRFW", "0x1301bf", "0x2", "0x10000", "F"]) {
+      expect(sddlWritersOutside(saved(`PAI(A;OICI;FA;;;${USER})(A;;${rights};;;S-1-5-21-77)`), allowed, USER), rights).toEqual(["S-1-5-21-77"]);
     }
-    expect(aclWritersOutside(`${folder} PC\\owner:(OI)(CI)(F)\n PC\\guest:(R)(RX)(S)(RC)(N)(REA)(RA)(RD)(X)(GR)(GE)(GX)\n`, folder, allowed)).toEqual([]);
-    expect(aclWritersOutside(`${folder} PC\\owner:(OI)(CI)(F)\n broken line :(\n`, folder, allowed)).toHaveLength(1);
+    expect(sddlWritersOutside(saved(`PAI(A;OICI;FA;;;${USER})(A;OICI;FRFX;;;BU)(A;;GRGX;;;WD)(A;;0x1200a9;;;AU)(A;;RC;;;S-1-5-21-77)`), allowed, USER)).toEqual([]);
+    expect(sddlWritersOutside(saved(`PAI(A;OICI;FA;;;${USER})(XA;;FA;;;WD;(x))`), allowed, USER)).not.toEqual([]);
+    expect(sddlWritersOutside(saved(`PAI(A;OICI;FA;;;${USER})(OA;;FA;;;WD)`), allowed, USER)).not.toEqual([]);
   });
   it("fails closed on a null DACL, empty output and unrecognized output, and needs an entry for the current user", () => {
-    const user = ["pc\\owner", "s-1-5-21-1"];
-    const nullDacl = `${folder} No permissions are set. All users have full control.\n\nSuccessfully processed 1 files; Failed processing 0 files\n`;
-    expect(aclWritersOutside(nullDacl, folder, allowed, user)).not.toEqual([]);
-    expect(aclWritersOutside("No permissions are set. All users have full control.", folder, allowed)).not.toEqual([]);
-    for (const listing of ["", "\n\n", "Successfully processed 1 files; Failed processing 0 files\n", "something unexpected\n"]) expect(aclWritersOutside(listing, folder, allowed, user), JSON.stringify(listing)).not.toEqual([]);
-    expect(aclWritersOutside(`${folder} NT AUTHORITY\\SYSTEM:(OI)(CI)(F)\n`, folder, allowed, user)).not.toEqual([]);
-    expect(aclWritersOutside(`${folder} PC\\owner:(DENY)(F)\n`, folder, allowed, user)).not.toEqual([]);
-    expect(aclWritersOutside(`${folder} PC\\owner:(OI)(CI)(N)\n NT AUTHORITY\\SYSTEM:(OI)(CI)(F)\n`, folder, allowed, user)).not.toEqual([]);
-    expect(aclWritersOutside(`${folder} PC\\owner:(OI)(CI)(F)\n NT AUTHORITY\\SYSTEM:(OI)(CI)(F)\n`, folder, allowed, user)).toEqual([]);
-    expect(aclWritersOutside(`${folder} *S-1-5-21-1:(OI)(CI)(F)\n`.replace("*", ""), folder, allowed, user)).toEqual([]);
+    for (const text of [null, "", "\n\n", "Successfully processed 1 files; Failed processing 0 files\n", "something unexpected\n", saved("NO_ACCESS_CONTROL")]) {
+      expect(sddlWritersOutside(text, allowed, USER), JSON.stringify(text)).not.toEqual([]);
+    }
+    expect(sddlWritersOutside(saved("PAI(A;OICI;FA;;;SY)"), allowed, USER)).not.toEqual([]);
+    expect(sddlWritersOutside(saved(`PAI(A;OICI;0x0;;;${USER})(A;OICI;FA;;;SY)`), allowed, USER)).not.toEqual([]);
+    expect(sddlWritersOutside(saved(`PAI(D;OICI;FA;;;${USER})(A;OICI;FA;;;SY)`), allowed, USER)).not.toEqual([]);
+    // a drive letter in the name line is never read as the DACL
+    expect(sddlWritersOutside(`D:\\x\r\nD:PAI(A;OICI;FA;;;${USER})\r\n`, allowed, USER)).toEqual([]);
   });
   it("names anyone else granted write, and ignores read-only and deny entries", () => {
-    const listing = `${folder} PC\\owner:(OI)(CI)(F)\n BUILTIN\\Users:(OI)(CI)(RX)\n Everyone:(OI)(CI)(M)\n PC\\guest:(DENY)(W)\n BUILTIN\\Administrators:(I)(OI)(CI)(WD,AD)\n`;
-    expect(aclWritersOutside(listing, folder, allowed)).toEqual(["Everyone", "BUILTIN\\Administrators"]);
+    expect(sddlWritersOutside(saved(`PAI(A;OICI;FA;;;${USER})(A;OICI;0x1200a9;;;BU)(A;OICI;0x1301bf;;;WD)(D;;FW;;;S-1-5-21-5)(A;OICIID;0x6;;;BA)`), allowed, USER)).toEqual(["WD", "BA"]);
   });
 });
 
@@ -292,13 +291,14 @@ describe("Windows preparation and reuse (fake file system)", () => {
   let owners: Record<string, string>;
   let acl: (dir: string) => string;
   let icacls: { mock: { calls: unknown[][] } };
-  const goodAcl = (dir: string) => `${dir} PC\\owner:(OI)(CI)(F)\n NT AUTHORITY\\SYSTEM:(OI)(CI)(F)\n\nSuccessfully processed 1 files; Failed processing 0 files\n`;
+  const goodAcl = (dir: string) => `${dir}\r\nD:PAI(A;OICI;FA;;;${SID})(A;OICI;FA;;;SY)\r\n`;
   beforeEach(() => {
     owners = {};
     acl = goodAcl;
     vi.spyOn(engineCheckHost, "windowsUser").mockReturnValue({ name: "PC\\owner", sid: SID });
     vi.spyOn(engineCheckHost, "owner").mockImplementation((dir: string) => owners[dir.toLowerCase()] ?? SID);
-    icacls = vi.spyOn(engineCheckHost, "icacls").mockImplementation((args: string[]) => (args.length === 1 ? acl(args[0]!) : ""));
+    icacls = vi.spyOn(engineCheckHost, "icacls").mockReturnValue("");
+    vi.spyOn(engineCheckHost, "aclSddl").mockImplementation((dir: string) => acl(dir));
   });
   const win = (fs: EngineCheckFs, extra: Record<string, unknown> = {}) => ({ platform: "win32" as const, root: ROOT, user: SID, home: "C:\\Users\\owner", dataDir: "C:\\Users\\owner\\AppData\\Roaming\\Murage", fs, ...extra });
 
@@ -343,13 +343,13 @@ describe("Windows preparation and reuse (fake file system)", () => {
   it("refuses when anyone but this user and SYSTEM may write, on the base or on run", async () => {
     const { fs } = fakeWindowsFs({ "C:\\ProgramData": "dir" });
     expect(engineCheckFolder(win(fs))).toBe(RUN);
-    acl = (dir) => (dir === RUN ? `${dir} PC\\owner:(OI)(CI)(F)\n Everyone:(OI)(CI)(M)\n` : goodAcl(dir));
+    acl = (dir) => (dir === RUN ? `${dir}\r\nD:AI(A;OICIID;FA;;;${SID})(A;OICI;0x1301bf;;;WD)\r\n` : goodAcl(dir));
     expect(() => engineCheckFolder(win(fs))).toThrow(EngineCheckFolderError);
-    acl = (dir) => (dir === BASE ? `${dir} PC\\owner:(OI)(CI)(F)\n BUILTIN\\Users:(OI)(CI)(WD,AD)\n` : goodAcl(dir));
+    acl = (dir) => (dir === BASE ? `${dir}\r\nD:PAI(A;OICI;FA;;;${SID})(A;OICI;0x6;;;BU)\r\n` : goodAcl(dir));
     expect(() => engineCheckFolder(win(fs))).toThrow(EngineCheckFolderError);
-    for (const rights of ["WA", "WEA", "WA,WEA", "DC", "ZZ"]) {
+    for (const rights of ["0x100", "0x10", "0x110", "DC", "ZZ"]) {
       for (const target of [BASE, RUN]) {
-        acl = (dir) => (dir === target ? `${dir} PC\\owner:(OI)(CI)(F)\n PC\\guest:(${rights})\n` : goodAcl(dir));
+        acl = (dir) => (dir === target ? `${dir}\r\nD:PAI(A;OICI;FA;;;${SID})(A;;${rights};;;S-1-5-21-501)\r\n` : goodAcl(dir));
         const checkReply = vi.fn(async () => "ready");
         const generateText = vi.fn(async () => "ready");
         const folderFor = () => engineCheckFolder(win(fs));
@@ -365,7 +365,7 @@ describe("Windows preparation and reuse (fake file system)", () => {
   it("refuses a null DACL and empty or unrecognized ACL output, on base and run, through both reply paths", async () => {
     const { fs } = fakeWindowsFs({ "C:\\ProgramData": "dir" });
     expect(engineCheckFolder(win(fs))).toBe(RUN);
-    const bad = [(dir: string) => `${dir} No permissions are set. All users have full control.\n\nSuccessfully processed 1 files; Failed processing 0 files\n`, () => "", () => "\n", () => "Successfully processed 1 files; Failed processing 0 files\n", () => "unrecognized output"];
+    const bad = [(dir: string) => `${dir}\r\nD:NO_ACCESS_CONTROL\r\n`, () => "", () => "\n", () => "Successfully processed 1 files; Failed processing 0 files\n", () => "unrecognized output"];
     for (const [i, listing] of bad.entries()) {
       for (const target of [BASE, RUN]) {
         acl = (dir) => (dir === target ? listing(dir) : goodAcl(dir));
@@ -399,5 +399,47 @@ describe("Windows preparation and reuse (fake file system)", () => {
     vi.spyOn(engineCheckHost, "windowsUser").mockReturnValue(null);
     const { fs } = fakeWindowsFs({ "C:\\ProgramData": "dir" });
     expect(() => engineCheckFolder({ platform: "win32", root: ROOT, home: "C:\\Users\\o", dataDir: "C:\\Users\\o\\d", fs })).toThrow(EngineCheckFolderError);
+  });
+});
+
+// SWEEP-1210 SP02: Settings > Engines > Check on a German Windows, and for a user name with non-ASCII letters. icacls prints
+// localized account names in the console code page (SYSTEM is NT-AUTORITÄT\SYSTEM; "Jörg" read as UTF-8 is "J\uFFFDrg"), so a
+// check that compares names refused every time. The ACL proof is by SID. Only icacls itself is replaced: a listing prints the
+// recorded names, and `/save <file>` writes the DACL by SID as UTF-16LE with a BOM, as icacls does; the reader is the real one.
+describe("SP02 the engine check folder on a non-English Windows and a non-ASCII user name", () => {
+  const SID = "S-1-5-21-4242";
+  const ROOT = "C:\\ProgramData";
+  const BASE = `${ROOT}\\Murage\\engine-check\\${SID}`;
+  const icaclsAnswering = (listed: string, system: string, dacl: (dir: string) => string) => (args: string[]) => {
+    if (args[1] === "/save") { writeFileSync(args[2]!, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(`${args[0]}\r\n${dacl(args[0]!)}\r\n`, "utf16le")])); return ""; }
+    if (args.length !== 1) return "";
+    return `${args[0]} ${listed}:(OI)(CI)(F)\n ${" ".repeat(args[0]!.length)}${system}:(OI)(CI)(F)\n\n1 Dateien erfolgreich verarbeitet, bei 0 Dateien ist ein Verarbeitungsfehler aufgetreten.\n`;
+  };
+  const cases = [
+    { name: "German Windows", whoami: "PC\\Joerg", listed: "PC\\Joerg", system: "NT-AUTORIT\uFFFDT\\SYSTEM" },
+    { name: "non-ASCII user name", whoami: "PC\\Jörg", listed: "PC\\J\uFFFDrg", system: "NT AUTHORITY\\SYSTEM" },
+  ];
+  for (const recorded of cases) {
+    it(`${recorded.name}: the check runs`, async () => {
+      vi.spyOn(engineCheckHost, "windowsUser").mockReturnValue({ name: recorded.whoami, sid: SID });
+      vi.spyOn(engineCheckHost, "owner").mockReturnValue(SID);
+      vi.spyOn(engineCheckHost, "icacls").mockImplementation(icaclsAnswering(recorded.listed, recorded.system,
+        (dir) => (dir === BASE ? `D:PAI(A;OICI;FA;;;${SID})(A;OICI;FA;;;SY)` : `D:AI(A;OICIID;FA;;;${SID})(A;OICIID;FA;;;SY)`)));
+      const { fs } = fakeWindowsFs({ "C:\\ProgramData": "dir", "C:\\Users": "dir" });
+      const checkReply = vi.fn(async () => "ready");
+      const folderFor = () => engineCheckFolder({ platform: "win32", root: ROOT, user: SID, home: "C:\\Users\\Joerg", dataDir: "C:\\Users\\Joerg\\AppData\\Roaming\\Murage", fs });
+      expect(await checkEngineReply({ instanceId: `sp02-${recorded.name}`, checkReply }, undefined, folderFor)).toEqual({ result: "ready" });
+      expect(checkReply).toHaveBeenCalledTimes(1);
+    });
+  }
+  it("still refuses an outside writer there", async () => {
+    vi.spyOn(engineCheckHost, "windowsUser").mockReturnValue({ name: "PC\\Jörg", sid: SID });
+    vi.spyOn(engineCheckHost, "owner").mockReturnValue(SID);
+    vi.spyOn(engineCheckHost, "icacls").mockImplementation(icaclsAnswering("PC\\J\uFFFDrg", "NT AUTHORITY\\SYSTEM", () => `D:PAI(A;OICI;FA;;;${SID})(A;OICI;FA;;;SY)(A;OICI;0x1301bf;;;WD)`));
+    const { fs } = fakeWindowsFs({ "C:\\ProgramData": "dir" });
+    const checkReply = vi.fn(async () => "ready");
+    const folderFor = () => engineCheckFolder({ platform: "win32", root: ROOT, user: SID, home: "C:\\Users\\Joerg", dataDir: "C:\\Users\\Joerg\\AppData\\Roaming\\Murage", fs });
+    expect(await checkEngineReply({ instanceId: "sp02-outside", checkReply }, undefined, folderFor)).toEqual({ result: "refused", line: ENGINE_CHECK_FOLDER_FAILURE });
+    expect(checkReply).not.toHaveBeenCalled();
   });
 });

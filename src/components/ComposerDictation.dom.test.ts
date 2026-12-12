@@ -14,6 +14,10 @@ import { readComposerDraft, settleDraftSend } from '../lib/drafts';
 import { initialState, type Bot } from '../state/store';
 import { Composer } from './Composer';
 import { DictationStatusBar } from './DictationStatusBar';
+import { useTrayIntents } from './useTrayIntents';
+import { currentCall, endCall } from '../lib/call';
+import { CallButton } from './CallControls';
+import { TellChiefBox } from './today/TellChiefBox';
 
 const fixture = vi.hoisted(() => ({
   state: {} as Record<string, unknown>,
@@ -28,7 +32,7 @@ vi.mock('../state/store', async (original) => ({
 }));
 vi.mock('./DesktopCapabilities', async (original) => ({
   ...(await original<typeof import('./DesktopCapabilities')>()),
-  useDesktopCapabilities: () => ({ capabilities: { dictation: { available: fixture.available }, host: { platform: 'darwin' } } }),
+  useDesktopCapabilities: () => ({ ready: true, capabilities: { dictation: { available: fixture.available }, host: { platform: 'darwin' } } }),
 }));
 vi.mock('../lib/pending-approval', async (original) => ({
   ...(await original<typeof import('../lib/pending-approval')>()),
@@ -705,5 +709,108 @@ describe('composer dictation, real component and store', () => {
     box.emitEnd({ code: 0, reason: 'completed', session: box.token() });
     await flush();
     expect(box.listeners()).toBe(0);
+  });
+});
+
+// N12/N13 (ledger 1026): Dictate and Call on the pill, a dock bot or the bubble reach main as tray:open {kind:"compose", botId, voice}.
+// Entry: the preload's tray.onOpen callback, the REAL useTrayIntents, the REAL Composer mic and the REAL call request.
+describe('N12/N13: a voice action from a notify surface', () => {
+  let opened: ((target: unknown) => void) | null = null;
+  function Intents() { useTrayIntents(); return null; }
+  const openWith = (target: unknown) => {
+    const bridge = window.muragebox as unknown as Record<string, unknown>;
+    bridge.tray = { onOpen: (cb: (target: unknown) => void) => { opened = cb; return () => { opened = null; }; } };
+    fixture.state = { ...fixture.state, bots: [current, { ...current, id: 'other' }] };
+    act(() => app.rerender(h(Fragment, null, h(Intents), tree())));
+    act(() => { opened!(target); });
+  };
+
+  it('Dictate presses this bot\'s own composer mic once: the real speechStart runs', async () => {
+    openWith({ kind: 'compose', botId: current.id, voice: 'dictate' });
+    await flush();
+    expect(fixture.dispatch).toHaveBeenCalledWith({ type: 'select', id: current.id });
+    expect(box.startCalls.length).toBe(1);
+    render(); await flush();
+    expect(box.startCalls.length).toBe(1);
+  });
+
+  it('Dictate for another bot leaves this composer\'s mic alone', async () => {
+    openWith({ kind: 'compose', botId: 'other', voice: 'dictate' });
+    await flush();
+    expect(box.startCalls.length).toBe(0);
+  });
+
+  it('a Dictate request that could not start at once never opens the mic later', async () => {
+    fixture.available = false;
+    openWith({ kind: 'compose', botId: current.id, voice: 'dictate' });
+    await flush();
+    expect(box.startCalls.length).toBe(0);
+    const later = Date.now() + 60_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(later);
+    try {
+      fixture.available = true;
+      render(); await flush();
+      expect(box.startCalls.length).toBe(0);
+    } finally { clock.mockRestore(); }
+  });
+
+  // ASTRA e1f4090e80 High: the bot's REAL call button (ChatHeader's CallButton) presses itself; the test never takes the request.
+  it('Call presses this bot\'s own call button: the call starts', async () => {
+    fixture.state = { ...fixture.state, bots: [current], config: { tts: { configured: true, ready: true } } };
+    const bridge = window.muragebox as unknown as Record<string, unknown>;
+    bridge.tray = { onOpen: (cb: (target: unknown) => void) => { opened = cb; return () => { opened = null; }; } };
+    try {
+      act(() => app.rerender(h(Fragment, null, h(Intents), h(CallButton, { bot: current }), tree())));
+      expect(currentCall()).toBe(null);
+      act(() => { opened!({ kind: 'compose', botId: current.id, voice: 'call' }); });
+      await flush();
+      expect(currentCall()).toBe(current.id);
+      expect(box.startCalls.length).toBe(0);
+    } finally { endCall(current.id); }
+  });
+
+  // FABLE d349409c9c M1: Call on the pill, dock or bubble while already on a call with that bot keeps the call (it never hangs up).
+  it('Call while already on a call with this bot keeps the call', async () => {
+    fixture.state = { ...fixture.state, bots: [current], config: { tts: { configured: true, ready: true } } };
+    const bridge = window.muragebox as unknown as Record<string, unknown>;
+    bridge.tray = { onOpen: (cb: (target: unknown) => void) => { opened = cb; return () => { opened = null; }; } };
+    try {
+      act(() => app.rerender(h(Fragment, null, h(Intents), h(CallButton, { bot: current }), tree())));
+      act(() => { opened!({ kind: 'compose', botId: current.id, voice: 'call' }); });
+      await flush();
+      expect(currentCall()).toBe(current.id);
+      act(() => { opened!({ kind: 'compose', botId: current.id, voice: 'call' }); });
+      await flush();
+      expect(currentCall()).toBe(current.id);
+      // the request was used up while on the call: hanging up never redials
+      act(() => { endCall(current.id); });
+      await flush();
+      expect(currentCall()).toBe(null);
+    } finally { endCall(current.id); }
+  });
+
+  // FABLE e1f4090e80 H1: on Today the Chief's Tell box is the Chief's own compact Composer. Dictate selects the chat; the
+  // one-use request must reach the chat's composer, not the Tell box that unmounts (and halts its session) a render later.
+  // The harness renders in the order the app does: the request store re-renders at once, the select lands on the next render.
+  it('Dictate while Today is open starts the mic in the chat\'s composer and keeps it listening', async () => {
+    let view: 'today' | 'chat' = 'today';
+    fixture.state = { ...fixture.state, bots: [current] };
+    const screen = () => h(Fragment, null, h(Intents), view === 'today'
+      ? h(TellChiefBox, { chief: current, onOpenChat: () => {} })
+      : h(Composer, { key: current.threadId, bot: current }), h(DictationStatusBar));
+    fixture.dispatch.mockImplementation((action: { type: string }) => { if (action.type === 'select') view = 'chat'; });
+    const bridge = window.muragebox as unknown as Record<string, unknown>;
+    bridge.tray = { onOpen: (cb: (target: unknown) => void) => { opened = cb; return () => { opened = null; }; } };
+    act(() => app.rerender(screen()));
+    expect(document.querySelector('[data-today="tell"] [data-composer-compact]')).not.toBe(null);
+    act(() => { opened!({ kind: 'compose', botId: current.id, voice: 'dictate' }); });
+    await flush();
+    act(() => app.rerender(screen()));
+    await flush();
+    expect(document.querySelector('[data-today="tell"]')).toBe(null);
+    expect(box.startCalls.length).toBe(1);
+    await settleD(box.starts[0]);
+    expect(getDictationState().kind).toBe('listening');
+    expect(box.stopCalls.length).toBe(0);
   });
 });

@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "claude-copyrev",
+    "account": "claude sonnet 5.5, copy-review seat for MurageMain"
+  },
+  "author": "q1026-fix-errors5",
+  "date": "2026-12-10",
+  "base": "6660306ada",
+  "scope": "SE33",
+  "strings": {
+    "en:markdownEditor.saveError.folderChanged": {
+      "text": "File not saved: the workspace folder changed while saving. Your changes are still here; save again.",
+      "en": "File not saved: the workspace folder changed while saving. Your changes are still here; save again.",
+      "verdict": "pass",
+      "note": "Faithful and truthful; matches sibling saveError register; clear next step, 'save again' matches the Save button; no Refresh."
+    },
+    "de:markdownEditor.saveError.folderChanged": {
+      "text": "Datei nicht gespeichert: Der Arbeitsbereichsordner hat sich beim Speichern geändert. Deine Änderungen sind noch hier; speichere erneut.",
+      "en": "File not saved: the workspace folder changed while saving. Your changes are still here; save again.",
+      "verdict": "pass",
+      "note": "Informal du as in botWriting/stoppedTurnClosing ('speichere erneut'); natural, truthful, consistent with Speichern."
+    },
+    "es:markdownEditor.saveError.folderChanged": {
+      "text": "Archivo no guardado: la carpeta del espacio de trabajo cambió mientras se guardaba. Tus cambios siguen aquí; vuelve a guardar.",
+      "en": "File not saved: the workspace folder changed while saving. Your changes are still here; save again.",
+      "verdict": "pass",
+      "note": "Informal tú as in stoppedTurnClosing ('vuelve a guardar'); natural, consistent with Guardar."
+    },
+    "fr:markdownEditor.saveError.folderChanged": {
+      "text": "Fichier non enregistré : le dossier de l’espace de travail a changé pendant l’enregistrement. Tes modifications sont toujours là ; enregistre à nouveau.",
+      "en": "File not saved: the workspace folder changed while saving. Your changes are still here; save again.",
+      "verdict": "pass",
+      "note": "Informal tu; 'enregistre à nouveau' matches stoppedTurnClosing and Enregistrer."
+    },
+    "hi:markdownEditor.saveError.folderChanged": {
+      "text": "फ़ाइल सहेजी नहीं गई: सहेजते समय वर्कस्पेस फ़ोल्डर बदल गया। आपके बदलाव अभी भी यहीं हैं; फिर से सहेजें।",
+      "en": "File not saved: the workspace folder changed while saving. Your changes are still here; save again.",
+      "verdict": "pass",
+      "note": "Formal aap register matches siblings; 'सहेजें' matches the Save button; natural and clear."
+    },
+    "ja:markdownEditor.saveError.folderChanged": {
+      "text": "ファイルは保存されていません: 保存中にワークスペースフォルダーが変わりました。変更はここに残っています。もう一度保存してください。",
+      "en": "File not saved: the workspace folder changed while saving. Your changes are still here; save again.",
+      "verdict": "pass",
+      "note": "Polite form and the prefix match siblings; 保存 matches the button; clear next step."
+    },
+    "pt-br:markdownEditor.saveError.folderChanged": {
+      "text": "Arquivo não salvo: a pasta do espaço de trabalho mudou durante o salvamento. Suas alterações continuam aqui; salve novamente.",
+      "en": "File not saved: the workspace folder changed while saving. Your changes are still here; save again.",
+      "verdict": "pass",
+      "note": "'Suas alterações' with 'salve novamente' matches stoppedTurnClosing and the Salvar button; natural pt-BR."
+    },
+    "zh:markdownEditor.saveError.folderChanged": {
+      "text": "文件未保存：保存时工作区文件夹发生了变化。你的更改仍在此处，请再次保存。",
+      "en": "File not saved: the workspace folder changed while saving. Your changes are still here; save again.",
+      "verdict": "pass",
+      "note": "Informal 你 and full-width punctuation match siblings; '请再次保存' is clear and consistent with 保存."
+    }
+  },
+  "files": {}
+}

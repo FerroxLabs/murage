@@ -48,6 +48,8 @@ export const DOOR_OUTCOMES = [
   "device_limit",           // ten browsers are already connected
   "desktop_hold_required",  // a computer needs a completed hold claim
   "pair_hold_refused",      // the hold claim could not be spent
+  "device_idle",            // a known device unused for 30 days, without a fresh emailed proof
+  "device_id_mismatch",     // a computer's reconnect named a device this key is not (revoked, or another one)
   // /api/cloud/enter: success
   "signed_in_first",
   "signed_in_known",

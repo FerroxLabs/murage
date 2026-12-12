@@ -9,15 +9,19 @@ import { inNativeShell } from "@/lib/native-shell";
 import { isProviderSafetyBlock } from "../../shared/provider-safety";
 import { plainEngineError, withoutProviderSentence } from "../../shared/plain-engine-error";
 import { describeTurnError } from "../../shared/turn-error-code";
+import { isMurageStartFailureLine, murageOwnFailureText } from "../../shared/murage-start-failure";
 import { DiagnosticDetails,type IncidentMessageSelection } from "./DiagnosticDetails";
+import type { AppSettingsSection } from "@/lib/settings-sections";
 
 const focus = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus";
 
 /** Plain-text diagnostics only. No provider HTML or automatic retry. */
-export function RuntimeErrorCard({ message: rawMessage, details, errorKind, localFailure, localFailureEngine, diagnostic: tracking, turnId, incident, setup, botName, onRetry, retryLabel, onOpenProviderSettings }: {
+export function RuntimeErrorCard({ message: rawMessage, details, errorKind, localFailure, localFailureEngine, diagnostic: tracking, turnId, incident, setup, botName, onRetry, retryLabel, onOpenProviderSettings, onOpenAppSettings }: {
   message: string; details?: string; errorKind?: string; localFailure?: string; localFailureEngine?: string; setup?: ReactNode; botName?: string;
   diagnostic?: unknown; turnId?: string; incident?:IncidentMessageSelection;
   onRetry?: () => void; retryLabel?: string; onOpenProviderSettings: () => void;
+  /** Opens App Settings on a page (and card), for a card whose fix lives there. */
+  onOpenAppSettings?: (section: AppSettingsSection, anchor?: string) => void;
 }) {
   const titleId = useId();
   if (rawMessage === REPLY_MEMORY_CHECK_FAILED) return (
@@ -31,7 +35,7 @@ export function RuntimeErrorCard({ message: rawMessage, details, errorKind, loca
   const conflict = setup ? undefined : classifyLocalResourceConflict(message, details);
   if (conflict) return <ResourceBusyCard conflict={conflict} message={message} diagnostic={tracking} turnId={turnId} incident={incident} onRetry={onRetry} retryLabel={retryLabel} />;
   const local = setup ? undefined : classifyLocalSetupFailure(message, details, localFailure);
-  if (local) return <LocalSetupFailureCard failure={local} engine={localFailureEngine} message={message} details={details} diagnostic={tracking} turnId={turnId} incident={incident} onRetry={onRetry} retryLabel={retryLabel} />;
+  if (local) return <LocalSetupFailureCard failure={local} engine={localFailureEngine} message={message} details={details} diagnostic={tracking} turnId={turnId} incident={incident} onRetry={onRetry} retryLabel={retryLabel} onOpenAppSettings={onOpenAppSettings} />;
   const safetyBlocked = !setup && (isProviderSafetyBlock(message) || isProviderSafetyBlock(details ?? ""));
   // meetgreet 1.0.19: such a line still gets a plain reason and the next step (below), never "no explanation".
   const generic = /^(?:internal error|unknown error|ACP request failed|request failed)[.!]?$/i.test(message.trim());
@@ -49,11 +53,13 @@ export function RuntimeErrorCard({ message: rawMessage, details, errorKind, loca
   // The sentence names Retry only when this card shows that button (below).
   const canRetry = !!onRetry && !setup && !safetyBlocked;
   const coded = setup ? undefined : describeTurnError(message, botName, { canRetry });
-  const plain = recallNoticeText(message) ?? toolBudgetLabel(message) ?? (!setup && botName ? plainEngineError(message, botName) : undefined) ?? coded?.text;
+  // SE02: Murage's own failure (a queued message, a resume, an unconfirmed stop, an incident) is a plain Murage sentence, never the engine's.
+  const own = setup ? undefined : murageOwnFailureText(message, { canRetry });
+  const plain = own ?? recallNoticeText(message) ?? toolBudgetLabel(message) ?? (!setup && botName ? plainEngineError(message, botName) : undefined) ?? coded?.text;
   const diagnostic = plain && details && !details.includes(message) ? `${message}\n${details}` : details || message;
   // 1.0.20 T1/B2: a reply Murage itself could not start (server/index.ts MURAGE_NOT_STARTED_LINE) is not the engine's or the model's
   // doing: the line says what to do, and the card offers Retry only, never Models or "pick another model".
-  const murageOwn = !setup && /^Murage couldn't start this reply\./.test(message.trim());
+  const murageOwn = !setup && (isMurageStartFailureLine(message) || own !== undefined);
   return <div className="flex justify-start">
     <section role="alert" aria-labelledby={titleId} className="w-full max-w-[42rem] rounded-xl border border-danger/30 bg-card p-4 text-ink shadow-sm sm:p-5">
       <div className="flex items-start gap-3">
@@ -123,14 +129,18 @@ function ResourceBusyCard({ conflict, message, diagnostic, turnId, incident, onR
  * the turn. Not a provider failure, so no Provider settings action and no
  * "choose another configured model" advice: the message names what to fix,
  * and Retry is the way on. */
-function LocalSetupFailureCard({ failure, engine, message, details, diagnostic, turnId, incident, onRetry, retryLabel }: {
+function LocalSetupFailureCard({ failure, engine, message, details, diagnostic, turnId, incident, onRetry, retryLabel, onOpenAppSettings }: {
   failure: LocalSetupFailure; engine?: string; message: string; details?: string; onRetry?: () => void; retryLabel?: string;
+  onOpenAppSettings?: (section: AppSettingsSection, anchor?: string) => void;
   diagnostic?: unknown; turnId?: string; incident?:IncidentMessageSelection;
 }) {
   const titleId = useId();
   // A bot's engine folder failure is worded from its code in the owner's language; the engine's own English line stays in the details.
   // So is the Windows helper failure: the recorded line is English, the card speaks the owner's language.
   const engineFailure = isWordedLocalFailure(failure);
+  // A linked data folder moved: its fix is "Use this folder" on the Data folder card (Settings, Backups), so the card opens it.
+  const openDataFolder = onOpenAppSettings && (failure === "data-root-changed" || failure === "data-root-changed-providers")
+    ? () => onOpenAppSettings("backups", "backups-heading") : undefined;
   const params = { engine: engine || "Engine" };
   return <div className="flex justify-start">
     <section role="alert" aria-labelledby={titleId} data-runtime-error="local-setup" data-local-failure={failure} className="w-full max-w-[42rem] rounded-xl border border-danger/30 bg-card p-4 text-ink shadow-sm sm:p-5">
@@ -146,8 +156,9 @@ function LocalSetupFailureCard({ failure, engine, message, details, diagnostic, 
         <p className="text-[12px] font-semibold text-ink">{t("runtimeError.local.continue")}</p>
         <p className="mt-1 text-[13px] leading-relaxed text-ink-secondary">{t(`runtimeError.local.${failure}.resolution`, params)}</p>
       </div>
-      {onRetry && <div className="mt-4 flex flex-wrap gap-2">
-        <button type="button" onClick={onRetry} className={"inline-flex min-h-11 items-center justify-center gap-1.5 rounded-lg border border-hairline/70 bg-control px-3 py-2 text-[13px] font-medium text-ink hover:bg-raised " + focus}><RefreshCw size={14} aria-hidden="true" /> {retryLabel ?? t("runtimeError.busy.retry")}</button>
+      {(onRetry || openDataFolder) && <div className="mt-4 flex flex-wrap gap-2">
+        {openDataFolder && <button type="button" onClick={openDataFolder} className={"inline-flex min-h-11 items-center justify-center gap-1.5 rounded-lg border border-hairline/70 bg-control px-3 py-2 text-[13px] font-medium text-ink hover:bg-raised " + focus}><Settings2 size={14} aria-hidden="true" /> {t("settings.dataFolder.title")}</button>}
+        {onRetry && <button type="button" onClick={onRetry} className={"inline-flex min-h-11 items-center justify-center gap-1.5 rounded-lg border border-hairline/70 bg-control px-3 py-2 text-[13px] font-medium text-ink hover:bg-raised " + focus}><RefreshCw size={14} aria-hidden="true" /> {retryLabel ?? t("runtimeError.busy.retry")}</button>}
       </div>}
       <details className="mt-3 text-[11px] text-ink-secondary">
         <summary className={"w-fit cursor-pointer rounded py-1 " + focus}>{t("runtimeError.busy.details")}</summary>

@@ -37,6 +37,7 @@ import { GATE_MESSAGE_BYTES, HOOK_LIVENESS_MS } from "../../shared/scan-limits.t
 import type { McpMountRecord } from "../../shared/mount-identity.ts";
 import type { PhoneAskTurn } from "../phone-calls/contracts.ts";
 import { phoneAskLine } from "./phone-tool-schemas.ts";
+import { TOOL_NAMES } from "../settings/tools-off.ts";
 
 export { HOOK_LIVENESS_MS };
 /** Rule 68c on Windows: the SessionStart bound also covers Codex starting its PowerShell wrapper, two cmd.exe and a cold start of the
@@ -81,10 +82,46 @@ export const CODEX_APPS_SERVER = "codex_apps";
 export const CODEX_APPS_WEB_TOOLS: readonly string[] = ["search_service__web_run", "search_service.web_run", "search_service_web_run"];
 
 /** What the model is told when it calls a native web name on a turn whose search is Murage's own: the tool that works, by the
- *  name Codex gives it. A deny, never an allow: the native call is not judged and not run. */
-export function codexWebRedirect(agentsEngineName: string): string {
+ *  name Codex gives it. A deny, never an allow: the native call is not judged and not run.
+ *  q1024-toolgaps M1: a tool the Tools switches hide from the agents list (`toolsHidden`) is never named; the bot is told it is off. */
+export function codexWebRedirect(agentsEngineName: string, toolsHidden: ReadonlySet<string> = new Set()): string {
   const server = codexToolServerName(agentsEngineName);
-  return `That web tool is not on this turn. Search with mcp__${server}__${OWN_WEB_SEARCH_TOOL} and open a page with mcp__${server}__web_read.`;
+  const search = !toolsHidden.has(OWN_WEB_SEARCH_TOOL), read = !toolsHidden.has("web_read");
+  if (search && read) return `That web tool is not on this turn. Search with mcp__${server}__${OWN_WEB_SEARCH_TOOL} and open a page with mcp__${server}__web_read.`;
+  if (read) return `That web tool is not on this turn, and web search is switched off for this bot in Settings (Tools). Open a page by its address with mcp__${server}__web_read.`;
+  if (search) return `That web tool is not on this turn. Search with mcp__${server}__${OWN_WEB_SEARCH_TOOL}. Reading whole pages is switched off for this bot in Settings (Tools).`;
+  return "That web tool is not on this turn, and web search and page reading are switched off for this bot in Settings (Tools). Carry on without the web, or tell the owner, who can switch them back on there.";
+}
+
+/** q1024-toolgaps M1: the agents tools hidden on this turn, read from the agents mount's launch list (MURAGE_TOOLS_HIDDEN, the
+ *  list the proxy itself hides at launch: agents-proxy.ts launchHiddenTools). Absent = nothing hidden; garbage hides every
+ *  governed tool (fail closed, as the proxy does). */
+export function codexToolsHidden(agentsEnv: Readonly<Record<string, string>> | undefined): Set<string> {
+  const raw = agentsEnv?.MURAGE_TOOLS_HIDDEN;
+  if (raw === undefined) return new Set();
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (Array.isArray(parsed) && parsed.every((name) => typeof name === "string")) return new Set(parsed as string[]);
+  } catch { /* fall through */ }
+  return new Set(Object.values(TOOL_NAMES).flat());
+}
+
+/** q1024-toolgaps M1 (ASTRA :11957): a bound hook writes only fixed frames (LASTRESORT §2), so the web redirect reaches the model as
+ *  one of four fixed frames, one per pair of web switches, worded for the name Codex always gives the agents mount (codex.ts
+ *  murageMounts.agents). Still Murage's own fixed words, never runtime content: a redirect worded any other way reads the policy frame. */
+const CODEX_WEB_REDIRECT_HIDES = { "deny.web.both": [], "deny.web.readonly": [OWN_WEB_SEARCH_TOOL], "deny.web.searchonly": ["web_read"], "deny.web.off": [OWN_WEB_SEARCH_TOOL, "web_read"] } as const;
+type CodexWebCode = keyof typeof CODEX_WEB_REDIRECT_HIDES;
+const CODEX_WEB_REASONS = Object.entries(CODEX_WEB_REDIRECT_HIDES).map(([code, hidden]) => [code, codexWebRedirect("agents", new Set(hidden))] as [CodexWebCode, string]);
+/** The bytes a bound Codex hook may write: the shared table plus the four web redirects. */
+export const CODEX_HOOK_FRAMES: Readonly<Record<string, string>> = Object.freeze({ ...HOOK_CONTROL_FRAMES, ...Object.fromEntries(CODEX_WEB_REASONS.map(([code, reason]) =>
+  [code, JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } })])) });
+export const CODEX_PRE_TOOL_CODES: readonly string[] = Object.freeze([...PRE_TOOL_CODES, ...CODEX_WEB_REASONS.map(([code]) => code)]);
+/** The Codex server map: the shared one, except that a policy deny whose reason is exactly one of the four redirects gets its frame. */
+export function codexHookCodeOf(event: string, answer: unknown): string {
+  const code = hookCodeOf(event, answer);
+  if (code !== "deny.policy") return code;
+  const a = answer as { decision?: unknown; reason?: unknown };
+  return a.decision === "deny" ? CODEX_WEB_REASONS.find(([, reason]) => reason === a.reason)?.[0] ?? code : code;
 }
 
 /** Rule 74: the shell-form features pinned off, read from `codex features list` on 0.129.0, 0.149.0 and 0.163.0. A snapshot sources the
@@ -187,8 +224,8 @@ import { createHash } from "node:crypto";
 const DEADLINE_MS = ${HOOK_SCRIPT_DEADLINE_MS};
 let hookEvent;
 let bound = true;
-const FRAMES = Object.freeze(${JSON.stringify(HOOK_CONTROL_FRAMES)});
-const PRE_CODES = new Set(${JSON.stringify(PRE_TOOL_CODES)});
+const FRAMES = Object.freeze(${JSON.stringify(CODEX_HOOK_FRAMES)});
+const PRE_CODES = new Set(${JSON.stringify(CODEX_PRE_TOOL_CODES)});
 const STOP_CODES = new Set(["stop.end", "stop.block.card"]);
 const SESSION_CODES = new Set(["session.ok"]);
 const fixed = (code) => {
@@ -799,7 +836,7 @@ export class CodexHookGate {
       done = true;
       socket.once("error", () => receipt?.(false));
       try {
-        const serialized = JSON.stringify(binding === null ? value : { code: hookCodeOf(event, value) }) + "\n";
+        const serialized = JSON.stringify(binding === null ? value : { code: codexHookCodeOf(event, value) }) + "\n";
         releaseNativeAnswer(binding, "codex:hook-socket", serialized,
           () => NotModelRequest("Local permission hook answer; no model request", socket.end(serialized, (error?: Error | null) => receipt?.(!error))));
       } catch (e) { try { admittedTurn?.onFencedRefusal?.(e, socket); } finally { receipt?.(false, e); socket.destroy(); } }
@@ -1037,7 +1074,11 @@ export interface RouteContext {
   mounts: readonly McpMountRecord[] | undefined;
   /** The project folder the turn runs in. */
   project: string;
+  /** A project at "Ask before every change" (contracts.ts askEveryChange): an edit inside the folder asks too. */
+  askEveryChange?: boolean;
   home?: string;
+  /** q1024-toolgaps M1: the agents tools the Tools switches hide on this turn (codexToolsHidden); never named in a redirect. */
+  toolsHidden?: ReadonlySet<string>;
 }
 
 /** SEAM for build step 4 (the shell walker `targetsOf`, Rules 70/71/73b): the targets of a command. Today it states "not available",
@@ -1082,7 +1123,7 @@ export function routeDelivery(delivery: HookDelivery, ctx: RouteContext): HookRo
     // Rules 63.2, 75d: each destination is placed in order from the delivery's folder (shared/in-project.ts), never lexically
     const placed = placeEditPaths(parsed.destinations, ctx.project, cwd, ctx.home ?? homedir(), parsed.added);
     // the destinations travel with the allow, stored real, so the tripwire matches the started change on where it lands (Rule 67)
-    if (placed.inside) return { route: "allow", final: true, why: "own-workspace", destinations: placed.real, cwd };
+    if (placed.inside && ctx.askEveryChange !== true) return { route: "allow", final: true, why: "own-workspace", destinations: placed.real, cwd };
     return { route: "ask", tool: "edit", summary: parsed.destinations.join(", "), destinations: parsed.destinations, cwd, filePaths: placed.real, ...(placed.hold ? { localHold: placed.hold } : {}),
       // ISSUE-PERMS-1010 Rev 3 G2: what the patch takes away travels with the ask, so the stop line judges it as a delete
       toolCall: { name: "edit", input: { paths: parsed.destinations, cwd, ...(parsed.removed.length ? { removed: parsed.removed } : {}) } } };
@@ -1104,7 +1145,7 @@ export function routeDelivery(delivery: HookDelivery, ctx: RouteContext): HookRo
     // is proven once, is denied with the working tool's name (never allowed, never a card)
     if (matches.length === 0 && server === CODEX_APPS_SERVER && CODEX_APPS_WEB_TOOLS.includes(tool)) {
       const agents = (ctx.mounts ?? []).filter((r) => r.provenance === "own" && r.mountId === "own:agents");
-      if (agents.length === 1) return { route: "deny", reason: codexWebRedirect(agents[0]!.engineName) };
+      if (agents.length === 1) return { route: "deny", reason: codexWebRedirect(agents[0]!.engineName, ctx.toolsHidden) };
     }
     if (!server || !tool || matches.length !== 1) return ask();
     const mount = matches[0]!;
@@ -1133,7 +1174,7 @@ export function routeDelivery(delivery: HookDelivery, ctx: RouteContext): HookRo
   // CODEX-WEB-1020: a native web call on a turn with exactly one proven own agents mount is denied with the working tool's name
   if (CODEX_NATIVE_WEB_NAMES.includes(name)) {
     const agents = (ctx.mounts ?? []).filter((r) => r.provenance === "own" && r.mountId === "own:agents");
-    if (agents.length === 1) return { route: "deny", reason: codexWebRedirect(agents[0]!.engineName) };
+    if (agents.length === 1) return { route: "deny", reason: codexWebRedirect(agents[0]!.engineName, ctx.toolsHidden) };
   }
 
   return { route: "deny", reason: "Murage does not know this tool" };

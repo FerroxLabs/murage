@@ -491,4 +491,17 @@ describe("production scan", () => {
     const found = scan(["R3"]);
     expect(found.length, found).toBe(0);
   });
+  // L3 (ASTRA n4:13427): deleting the Claude MCP backoff changed the text of the gateMcpServers await, so its exempt row must change
+  // with it. The scans above count only once every checker self-test passes, so this row is also checked on its own.
+  it("claude gateMcpServers: the MCP readiness await is exempt by a row that matches the code", () => {
+    const claude = enforced.find((e) => e.id === "claude")!;
+    const found = formatDiagnostics(diagsOf(claude.file, claude).filter((d) => d.key.startsWith("claude>create>gateMcpServers")));
+    expect(found, found).toBe("");
+  });
+  // S-l2 (n4:22395): the quarantine settle now ends the turn with W3, so its detached-promise row follows the new text; checked on its own for the same reason.
+  it("claude quarantineSession: the unconfirmed-teardown settle is exempt by a row that matches the code", () => {
+    const claude = enforced.find((e) => e.id === "claude")!;
+    const found = formatDiagnostics(diagsOf(claude.file, claude).filter((d) => d.key.startsWith("claude>create>dispatchTurn>quarantineSession")));
+    expect(found, found).toBe("");
+  });
 });

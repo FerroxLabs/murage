@@ -2,6 +2,7 @@ import { askExecWipe, deliverWipeGuardTerminal, wipeGuardTurnEnvironment } from 
 import { resolveModelLabel } from "../../shared/model-label.ts";
 import { connectedAppsServerName } from '../../shared/connected-app-names.ts';
 import { guardEngineRelease } from '../decision/provider-release.ts';
+import { boundedToolInput } from '../approval-text.ts';
 import { noLimitsPowerRetry, SEATBELT_LAUNCH_ATTEMPTS, takeNoLimitsPowerFallbackNotice } from "../host-power.ts";
 import { deliverNative, type NativeAskSlot } from './native-ask.ts';
 import { RequestTransport } from './request-transport.ts';
@@ -15,12 +16,12 @@ import { registerBusyloopPayloadSite } from "../../shared/flux-route.ts";
 import { assertConsumingMountAdmission } from "./mcp-mounts.ts";
 import { assertNativeIngressAdmission } from "./engine-input.ts";
 import { engineJsonLine } from "./engine-wire.ts";
-import { composeClose, fencedOf, fencedRefusalRegistry, fencedSubmit, isMemoryRefusal, refusalFor, type CloseResult, type FencedRefusal, type RefusalOwner } from "./engine-input.ts";
+import { bindRefusalTurn, composeClose, fencedOf, fencedRefusalRegistry, fencedSubmit, isMemoryRefusal, refusalFor, type CloseResult, type FencedRefusal, type RefusalOwner } from "./engine-input.ts";
 import { DENY_TIMEOUT_NOTE } from "./hook-control.ts";
 import { EngineInputRevoked } from "./engine-input.ts";
 import { ENGINE_OWN_REFUSAL, refuseEngineOwnTurn } from "../consuming-turn-response.ts";
 import { LEDGER_REFUSAL_LINE } from "../ledger-refusal.ts";
-import { CliMountRelay, mountedTurn, assertRelayAvailable } from "./cli-mount-relay.ts";
+import { CliMountRelay, mountedTurn } from "./cli-mount-relay.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { botFolderOrThrow } from "../bot-folder.ts";
 import { oneShots } from "../engine-one-shots.ts";
@@ -92,6 +93,7 @@ export function setAntigravityBrokerDirForTests(dir: string | undefined): void {
 import { AGY_SIGNIN_STOP_REASON, agyAuthFromResult, agyAuthFromStderr, agySigninProviderError } from "./antigravity-auth.ts";
 import type { HookAnswer, HookDelivery } from "./codex-hook.ts";
 import { wakeAwareTimeout } from "../sleep-clock.ts";
+import { engineNotClosedSentence } from "../direct-late-close.ts";
 
 /** What the owner reads when agy ends a turn with a status other than SUCCESS: agy's own words when it gave any, else
  * the status in plain words that name the AI, as the ACP engines say it (acpStopReasonMessage), never a bare
@@ -600,7 +602,6 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
       const originalTurn = turn;
       assertNativeIngressAdmission(turn, "antigravity");
       const boundMounted = (turn.releaseBinding ?? null) !== null && mountedTurn(turn);
-      if (boundMounted) assertRelayAvailable(turn);
       let mountRelay: CliMountRelay | undefined;
       // Murage's Full access still stops before deleting outside its folder,
       // paying and messaging someone new (server/stop-line.ts). Print mode has
@@ -609,7 +610,8 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
       // without it the turn runs in accept-edits (file edits only, no shell,
       // no mounted tools).
       const noLimits = () => (turn.permissionNow?.() ?? turn).noLimits === true;
-      const unmanagedPermissions = config.fullAuto && !turn.stopLine && !turn.routeAsks;
+      // A project at "Ask before every change" (contracts.ts askEveryChange) is a managed turn: every tool goes through the relay to the broker.
+      const unmanagedPermissions = config.fullAuto && !turn.stopLine && !turn.routeAsks && !turn.askEveryChange;
       const skipPermissions = noLimits() || unmanagedPermissions; // A missing relay cannot restore native No limits refusals.
       // The Ask hard stop (ANTIGRAVITY_ASK_READS): reads only, every other tool denied by a hook before it runs.
       const bound = (turn.releaseBinding ?? null) !== null;
@@ -629,13 +631,13 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
       let relayUnavailable = false;
       // Server-managed Ask turns use the checked relay and the broker's card.
       // Standalone callers and unavailable relays retain the read-only hook.
-      const managedAsks = Boolean(turn.permissionNow) && (turn.routeAsks === true || turn.stopLine === true);
+      const managedAsks = Boolean(turn.permissionNow) && (turn.routeAsks === true || turn.stopLine === true || turn.askEveryChange === true);
       const askPosture = () => !noLimits() && (askFromFolderHooks || (turn.permissionNow?.() ?? turn).askLevel === true);
       const askStop = () => !noLimits() && (askFromFolderHooks || ((turn.permissionNow?.() ?? turn).askLevel === true && !unmanagedPermissions && (!managedAsks || relayUnavailable)));
       // Auto and Full access (lanes/release103/AGY-AUTO-DESIGN.md): skip agy's own permissions, and relay every tool
       // call to Murage's broker through a hook first (antigravity-relay.ts). A relay that cannot be set up keeps
       // accept-edits with no tools. The Chief's proposal turn keeps accept-edits (server/index.ts, proposalOnly).
-      let relayWanted = (bound && askStop()) || noLimits() || (config.fullAuto || Boolean(turn.permissionNow)) && (!askStop() || Boolean(turn.permissionNow)) && !turn.proposalOnly && (turn.stopLine === true || turn.routeAsks === true);
+      let relayWanted = (bound && askStop()) || noLimits() || (config.fullAuto || Boolean(turn.permissionNow)) && (!askStop() || Boolean(turn.permissionNow)) && !turn.proposalOnly && (turn.stopLine === true || turn.routeAsks === true || turn.askEveryChange === true);
       /** This turn's relayed asks, by request id, answered by respondToRequest. */
       const relayAsks = new Map<string, (behavior: "allow" | "deny", source: "user" | "timeout" | "system", message?: string) => Promise<boolean>>();
       /** Something was refused at Ask: the note is due unless the reply already carries it. */
@@ -647,16 +649,6 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
        *  settles as ended with the note (ANTIGRAVITY_ASK_STOP_REASON), keeps whatever reply agy gave, and runs nothing more. */
       let askStopHalted = false;
       const { threadId } = turn;
-      let wipeCoverageNoticed = false;
-      const noticeMissingWipeCheck = (reason: string) => {
-        if (!noLimits() || wipeCoverageNoticed) return;
-        wipeCoverageNoticed = true;
-        console.warn(`${ENGINE} No limits: Murage's wipe check is unavailable (${reason}); native full access remains enabled`);
-        const itemId = `wipe-coverage-${turnId}`;
-        emit({ ...base(threadId, turnId), type: "item.started", itemId, itemType: "tool", origin: "murage", toolKind: "notice",
-          title: "Antigravity runs with its own full access here. Murage's wipe check could not be connected for this turn." });
-        emit({ ...base(threadId, turnId), type: "item.completed", itemId, itemType: "tool", ok: true });
-      };
 
       // r4 item 6 (D4 M8f): the value is acquired here and the gate is read by the step: a Stop, Stop All or dispose that landed while the
       // version was read ends the turn before any version verdict. The verdict below is an ending like any other: entry.finish reads the gate at emission.
@@ -699,7 +691,11 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
       // complete room/persona payload there: Windows' CreateProcess command
       // line is much smaller than the prompts a channel can legitimately
       // build, and putting this on `--print <prompt>` caused ENAMETOOLONG.
-      turn = renderMurageTurn(turn, NEUTRAL_TOOL_SURFACE, { agents: antigravityMcpServers(turn.integrations)[ANTIGRAVITY_AGENTS_MCP_KEY] ? ANTIGRAVITY_AGENTS_MCP_KEY : undefined });
+      // q1024-toolgaps2: the memory and browser servers this config mounts are named too, or their sentences (memory_search, the
+      // thread recall line, the browser tools) are dropped and the bot is never told about tools it has.
+      const toldServers = antigravityMcpServers(turn.integrations);
+      turn = renderMurageTurn(turn, NEUTRAL_TOOL_SURFACE, { agents: toldServers[ANTIGRAVITY_AGENTS_MCP_KEY] ? ANTIGRAVITY_AGENTS_MCP_KEY : undefined,
+        memory: toldServers["murage-memory"] ? "murage-memory" : undefined, browser: toldServers[ANTIGRAVITY_BROWSER_MCP_KEY] ? ANTIGRAVITY_BROWSER_MCP_KEY : undefined });
       const prompt = `${askStop() ? `${askFromFolderHooks ? ANTIGRAVITY_FOLDER_HOOKS_ASK_PROMPT : ASK_STOP_PROMPT}\n\n` : ""}${turn.system ? `${turn.system}\n\n${turn.text}` : turn.text}`;
       const resumeCursor = typeof turn.resumeCursor === "string" ? turn.resumeCursor : null;
 
@@ -880,6 +876,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
           // awake time (1.0.10 C3): a sleep with the card open does not count toward the relay ask bound
           const timer = wakeAwareTimeout(() => finish("deny", "timeout"), ANTIGRAVITY_RELAY_ASK_MS);
           relayAsks.set(requestId, finish);
+          const toolInput = ask.toolIdentity?.namespace === "mcp" && !ask.toolInputMissing ? boundedToolInput(ask.toolCall.input) : undefined;
           emit({
             ...base(threadId, turnId),
             type: "request.opened",
@@ -889,6 +886,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
             tool: ask.tool,
             summary: ask.summary.slice(0, 300),
             toolCall: (turn.permissionNow?.()??turn).noLimits===true?{...ask.toolCall,input:operationInput}:ask.toolCall,
+            ...(toolInput ? { toolInput } : {}),
             ...(ask.toolIdentity ? { toolIdentity: ask.toolIdentity } : {}),
             ...(ask.filePaths ? { filePaths: ask.filePaths } : {}),
             ...(ask.toolInputMissing ? { toolInputMissing: ask.toolInputMissing } : {}),
@@ -907,7 +905,6 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
             if (noLimits()) {
               try { return await openAntigravityRelay(relayDir, relayPreTool, process.execPath, onCloudHome ? CLOUD_BROKER_DIR : undefined, turn.releaseBinding ?? null, relayRefused); }
               catch (retryError) { if (retryError instanceof HookRepairFailed) throw retryError; }
-              noticeMissingWipeCheck("relay setup failed twice");
               return null;
             }
             console.warn(`${ENGINE} relay: could not set up Murage's check (${error instanceof Error ? error.message : String(error)}); this turn runs in accept-edits`);
@@ -920,6 +917,25 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
       // deciding whether this consuming turn must refuse without a launch.
       relayUnavailable = relay === null;
       if (bound && askStop() && !relay) refuseBoundAsk(889);
+      // "Ask before every change" runs only with Murage's relay in front of every tool: with none (setup failed, folder hooks) the turn
+      // is refused before launch at every level, never run on agy's skipped permissions, bare accept-edits or an unverified hook.
+      if (turn.askEveryChange === true && !relay) {
+        if (bound) refuseBoundAsk(889);
+        pending.delete(threadId);
+        entry.finish({ ok: false, stopReason: "hook_not_loaded", error: ANTIGRAVITY_HOOK_NOT_LOADED });
+        return { turnId };
+      }
+      // No limits skips agy's own permissions: with no relay nothing checks a tool, so the turn never starts (carried-17 V7B).
+      if (noLimits() && !relay) {
+        console.warn(`${ENGINE} relay: could not set up Murage's check twice at No limits; the turn is refused before its prompt`);
+        pending.delete(threadId);
+        const itemId = `relay-unavailable-${turnId}`;
+        emit({ ...base(threadId, turnId), type: "item.started", itemId, itemType: "tool", origin: "murage", title: ANTIGRAVITY_SAFETY_RELAY_UNAVAILABLE, toolKind: "notice" });
+        emit({ ...base(threadId, turnId), type: "item.completed", itemId, itemType: "tool", ok: true });
+        turn.notWritten?.();
+        settle(false, "safety_relay_unavailable");
+        return { turnId };
+      }
       if (bound && (gate.why(entry) || stopRequested || disposed)) {
         pending.delete(threadId);
         relay?.close();
@@ -1026,7 +1042,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
           cwd,
           env: turnEnv,
           stdio: ["pipe", "pipe", "pipe"],
-        }, engineJob({ noLimits: noLimits(), powerSession }), undefined, threadId));
+        }, engineJob({ noLimits: noLimits(), powerSession, ownerTurn: turn.hostPowerOwnerTurn === true }), undefined, threadId));
       } catch (error) {
         restoreMcp();
         pending.delete(threadId);
@@ -1318,7 +1334,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
         closeFinalizers.set(child, finalize);
         void awaitCliTreeStopped(child).then((stopped) => {
           if (stopped) finalize();
-          else emit({ ...base(threadId, turnId), type: "runtime.error", message: `${ENGINE} has not finished closing yet, so this conversation stays busy until it does. Restart Murage if it stays stuck.` });
+          else emit({ ...base(threadId, turnId), type: "runtime.error", message: engineNotClosedSentence(ENGINE) });
         });
       });
 
@@ -1347,7 +1363,10 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
       const closeRefusedSubmission = (R: FencedRefusal) => {
         const reason = R.kind === "turn" ? "memory-refused" : "submission_refused";
         const ended = () => { settle(false, reason); return Promise.resolve(); };
-        if (R.closer === "driver") turnRef.teardowns?.push(R.close(composeClose({ settleFenced: ended }, childStopped)));
+        // A refusal the driver closes is found by this turn's id: the server's cleanup asks interruptTurn(threadId, turnId) after the hand-back,
+        // and only a lease refusal is bound by the lease (ledger-refusal.ts attach). Unbound, that interrupt missed the driver's own close and
+        // answered stop-failed for a child this close had already confirmed stopped (q1025-memcore, the no-relay prompt write refused).
+        if (R.closer === "driver") { bindRefusalTurn(R, turnId); turnRef.teardowns?.push(R.close(composeClose({ settleFenced: ended }, childStopped))); }
         else settle(false, reason);
       };
       const writePrompt = () => {
@@ -1383,8 +1402,8 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
         gate.handoff(entry, async () => {
           const loaded = hasHookHome ? await gate.step(entry, awaitRelayHookLoaded(hookRelay.logPath, { ...expectHooks, allowWorkspaceHooks: noLimits() }, () => settled || stopRequested || closing || childClosed)) : { state: "refused" as const };
           if (settled || stopRequested) { turn.attemptNotWritten?.(launchAttempt); return; }
-          if (loaded.state !== "loaded" && noLimits()) noticeMissingWipeCheck(`hook ${loaded.state}`);
-          if (loaded.state !== "loaded" && !noLimits()) {
+          // At every level, No limits included: without the hook nothing checks the turn, so it never starts.
+          if (loaded.state !== "loaded") {
             if (bound && askStop()) { stop(); turn.notWritten?.(); try { refuseBoundAsk(1335); } catch {} if (!fencedOf(turnRef)?.lease) emit({ ...base(threadId, turnId), type: "runtime.error", message: LEDGER_REFUSAL_LINE }); settle(false, "memory-refused"); return; }
             console.warn(`${ENGINE} relay: agy did not load Murage's hook (${loaded.state}); the turn is refused before its prompt`);
             const itemId = `relay-unloaded-${turnId}`;

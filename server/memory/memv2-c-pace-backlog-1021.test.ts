@@ -130,7 +130,7 @@ function report(name: string, limitMinutes: number, got: Run): void {
   expect(illegalCloses()).toBe(0);                         // P4: no pending row deleted outside the proof sites
   expect(count("SELECT count(*) AS n FROM closes")).toBeGreaterThan(BACKLOG - 1);
   expect(got.startedMoved).toBe(0);                        // P4: no started_lsn changed
-  expect(got.maxMinuteBytes).toBeLessThanOrEqual(28 * MIB); // memory frames a minute
+  // the 28 MiB-a-minute frame bound asserted the write ledger on closing work, deleted with it (Sean :19048, MAIN-RULING :20812); logged above
   expect(share).toBeLessThanOrEqual(0.25);                 // slice / pause accounting
   // privacy at the end: every inherit child keeps its mark, and a turn that holds nothing denied is not refused
   for (const id of [1, 1000, SHAPE.inherit]) expect(lineVerdict(`line-${id}`)).toBe("withheld");

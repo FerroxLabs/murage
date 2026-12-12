@@ -105,7 +105,7 @@ async function proxy(phone: boolean) {
   const child: ChildProcess = await spawnBoundProxy("agents", process.execPath, [PROXY], {
     windowsHide: true,
     env: { ...process.env, MURAGE_HARNESS_URL: `http://127.0.0.1:${stubPort}`, MURAGE_BOT_ID: "bot-s7", MURAGE_THREAD_ID: "thread-s7", MURAGE_COMMS_TOKEN: TOKEN,
-      MURAGE_TURN_DEPTH: "0", ...(phone ? { MURAGE_PHONE_CALLS: "1" } : { MURAGE_PHONE_CALLS: "" }) },
+      ...(phone ? { MURAGE_PHONE_CALLS: "1" } : { MURAGE_PHONE_CALLS: "" }) },
     stdio: ["pipe", "pipe", "ignore"],
   });
   const pending = new Map<number, { resolve(m: any): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> }>();
@@ -277,7 +277,7 @@ describe("shared transcript (section 4, owner's choice)", () => {
 describe("Ask card on every engine shape (3f)", () => {
   const input = { to: "+15550123456", goal: "Book a table", details: "4 people", limits: "no deposit", when: "2026-11-06T18:00:00Z", language: "en" };
   const expectCard = (line: string | null | undefined) => {
-    expect(line).toBe("Call +15550123456\nGoal: Book a table\nDetails: 4 people\nLimits: no deposit\nWhen: 2026-11-06T18:00:00Z\nLanguage: en\nSettings revision 1");
+    expect(line).toBe("Call +15550123456\nGoal: Book a table\nDetails: 4 people\nLimits: no deposit\nWhen: 2026-11-06T18:00:00Z\nLanguage: en\nMax length: 5 min\nSettings revision 1");
   };
   beforeEach(() => { setPhoneAskPreview((args) => service.askPreview(args)); });
 

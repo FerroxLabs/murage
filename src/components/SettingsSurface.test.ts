@@ -69,7 +69,7 @@ describe("which settings a surface may see", () => {
     // A stale `appSettingsSection` — set on the desktop, or restored from
     // state — must not render a withheld pane just because the nav no longer
     // offers it.
-    for (const id of ["companion", "memory", "botDefaults", "webSearch", "models", "backups", "skills"]) {
+    for (const id of ["companion", "memory", "rules", "webSearch", "models", "backups", "skills"]) {
       // A page with a file of its own gates every card through deviceGate (settings/pages/page-kit.tsx).
       const file = readFileSync(new URL("./settings/page-registry.tsx", import.meta.url), "utf8").match(new RegExp(`${id}: \\(\\) => import\\("\\./pages/(\\w+)"\\)`))?.[1];
       if (file) expect(readFileSync(new URL(`./settings/pages/${file}.tsx`, import.meta.url), "utf8"), `${id} renders without a surface check`).toContain("deviceGate(");
@@ -83,6 +83,6 @@ describe("which settings a surface may see", () => {
   });
 });
 
-it("loads Memory as a separate chunk after About me",()=>{expect(readFileSync(new URL("./settings/page-registry.tsx", import.meta.url), "utf8")).toContain('memory: () => import("./pages/MemoryPage")');expect(source).not.toMatch(/import .* from "\.\/MemorySection"/);const ids=SETTINGS_SECTIONS.map(entry=>entry.id);expect(ids.indexOf("memory")).toBeGreaterThan(ids.indexOf("aboutMe"));expect(SETTINGS_SECTIONS.find(entry=>entry.id==="memory")).toMatchObject({group:"allBots",desktopOnly:true});});
+it("loads Memory as a separate chunk, listed before About me (1.0.26 H17)",()=>{expect(readFileSync(new URL("./settings/page-registry.tsx", import.meta.url), "utf8")).toContain('memory: () => import("./pages/MemoryPage")');expect(source).not.toMatch(/import .* from "\.\/MemorySection"/);const ids=SETTINGS_SECTIONS.map(entry=>entry.id);/* 1.0.26 H17: About me moved under This app, after the Bots group */expect(ids.indexOf("memory")).toBeLessThan(ids.indexOf("aboutMe"));expect(SETTINGS_SECTIONS.find(entry=>entry.id==="memory")).toMatchObject({group:"allBots",desktopOnly:true});});
 
 it("Memory uses the retryable component and its retry boundary",()=>{const registry = readFileSync(new URL("./settings/page-registry.tsx", import.meta.url), "utf8");expect(registry).toContain("retryableLazy(load)");expect(registry).toContain("onRetry={each.retry}");expect(readFileSync(new URL("./settings/pages/MemoryPage.tsx", import.meta.url), "utf8")).toContain("<MemorySection cards />");});

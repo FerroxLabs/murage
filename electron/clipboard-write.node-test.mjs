@@ -15,37 +15,42 @@ function board() {
   return { written, clipboard: { writeText: (text) => { written.push(text); } } };
 }
 
-test("writes text from the main window on its own origin", () => {
+test("writes text from the main window on its own origin", async () => {
   const { window, event } = fixture(), { clipboard, written } = board();
-  assert.equal(writeClipboardText(event, "hello", { clipboard, window, origin: ORIGIN }), true);
+  assert.equal(await writeClipboardText(event, "hello", { clipboard, window, origin: ORIGIN }), true);
   assert.deepEqual(written, ["hello"]);
 });
 
-test("refuses another window, a foreign origin and a subframe", () => {
+test("refuses another window, a foreign origin and a subframe", async () => {
   const owned = fixture(), other = fixture(), foreign = fixture({ url: "https://example.com/" }), { clipboard, written } = board();
-  assert.equal(writeClipboardText(other.event, "x", { clipboard, window: owned.window, origin: ORIGIN }), false);
-  assert.equal(writeClipboardText(foreign.event, "x", { clipboard, window: foreign.window, origin: ORIGIN }), false);
+  assert.equal(await writeClipboardText(other.event, "x", { clipboard, window: owned.window, origin: ORIGIN }), false);
+  assert.equal(await writeClipboardText(foreign.event, "x", { clipboard, window: foreign.window, origin: ORIGIN }), false);
   const sub = { sender: owned.window.webContents, senderFrame: { url: `${ORIGIN}/`, detached: false } };
-  assert.equal(writeClipboardText(sub, "x", { clipboard, window: owned.window, origin: ORIGIN }), false);
+  assert.equal(await writeClipboardText(sub, "x", { clipboard, window: owned.window, origin: ORIGIN }), false);
   assert.deepEqual(written, []);
 });
 
-test("writes text only, and nothing empty", () => {
+test("writes text only, and nothing empty", async () => {
   const { window, event } = fixture(), { clipboard, written } = board();
-  for (const bad of [undefined, null, 42, {}, ["a"], ""]) assert.equal(writeClipboardText(event, bad, { clipboard, window, origin: ORIGIN }), false);
+  for (const bad of [undefined, null, 42, {}, ["a"], ""]) assert.equal(await writeClipboardText(event, bad, { clipboard, window, origin: ORIGIN }), false);
   assert.deepEqual(written, []);
 });
 
-test("caps text at 1 MB measured in bytes", () => {
+test("caps text at 1 MB measured in bytes", async () => {
   const { window, event } = fixture(), { clipboard, written } = board();
-  assert.equal(writeClipboardText(event, "a".repeat(CLIPBOARD_MAX_BYTES), { clipboard, window, origin: ORIGIN }), true);
-  assert.equal(writeClipboardText(event, "a".repeat(CLIPBOARD_MAX_BYTES + 1), { clipboard, window, origin: ORIGIN }), false);
+  assert.equal(await writeClipboardText(event, "a".repeat(CLIPBOARD_MAX_BYTES), { clipboard, window, origin: ORIGIN }), true);
+  assert.equal(await writeClipboardText(event, "a".repeat(CLIPBOARD_MAX_BYTES + 1), { clipboard, window, origin: ORIGIN }), false);
   // 3 bytes per character: under the character count, over the byte cap
-  assert.equal(writeClipboardText(event, "€".repeat(400_000), { clipboard, window, origin: ORIGIN }), false);
+  assert.equal(await writeClipboardText(event, "€".repeat(400_000), { clipboard, window, origin: ORIGIN }), false);
   assert.equal(written.length, 1);
 });
 
-test("reports false when the system clipboard throws", () => {
+test("reports false when the system clipboard throws", async () => {
   const { window, event } = fixture();
-  assert.equal(writeClipboardText(event, "x", { clipboard: { writeText() { throw new Error("busy"); } }, window, origin: ORIGIN }), false);
+  assert.equal(await writeClipboardText(event, "x", { clipboard: { writeText() { throw new Error("busy"); } }, window, origin: ORIGIN }), false);
+});
+
+test("reports false when Electron 45's asynchronous write rejects", async () => {
+  const { window, event } = fixture();
+  assert.equal(await writeClipboardText(event, "x", { clipboard: { writeText: async () => { throw new Error("busy"); } }, window, origin: ORIGIN }), false);
 });

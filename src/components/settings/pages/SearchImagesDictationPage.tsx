@@ -14,6 +14,7 @@ import { Card, PartSlot, PartsHost } from "../../SettingsPrimitives";
 import { ImagesSettings } from "../../ToolsSettings";
 import { OwnTranscriptionKeyCard, TranscriptionSettings } from "../../TranscriptionSettings";
 import { PageCards } from "../PageCards";
+import { SpeakingSpeedRow } from "../../SpeakingSpeedRow";
 import { deviceGate, stub } from "./page-kit";
 
 export function webSearchCards({ desktop, cloud }: Pick<SettingsPageProps, "desktop" | "cloud">): SettingsPageCard[] {
@@ -27,7 +28,7 @@ export function webSearchCards({ desktop, cloud }: Pick<SettingsPageProps, "desk
     card("images", "image-settings-heading", () => <ImagesSettings />),
     card("daily-check", "image-daily-check-heading", () => <PartSlot id="webSearch.daily-check" />),
     card("voice", "voice-settings-heading", () => (
-      <Card title={t("settings.voice.title")} subtitle={t("settings.voice.note")}><TranscriptionSettings /></Card>
+      <Card title={t("settings.voice.title")} subtitle={t("settings.voice.note")}><TranscriptionSettings /><SpeakingSpeedRow /></Card>
     ), true),
     // Never the computer-only stub: in a Cloud window this card is simply not there.
     card("voice-key", "voice-key-heading", () => (cloud ? null : <OwnTranscriptionKeyCard />)),

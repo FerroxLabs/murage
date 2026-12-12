@@ -20,6 +20,10 @@ import * as processTree from "./process-tree.ts";
 import { CliMountRelay } from "./cli-mount-relay.ts";
 import { ClaudeDriver, resetClaudeMcpReadinessForTests } from "./claude.ts";
 import { execEnvFilePath } from "./murage-exec.ts";
+import { setWarmS2rSource } from "./warm-s2r-flag.ts";
+import { W4 } from "../testing/sr11-words.ts";
+// S04: mounted reuse is the warm.s2r flag (MAIN flips it); these suites exercise the reuse path, so it is ON here.
+setWarmS2rSource(() => ({ warmS2r: true }));
 // Use the same isolated qualification receipt as the S2 protocol fixtures.
 vi.mock("./claude-s2-qualification.ts", async original => {
   const api = await original<typeof import("./claude-s2-qualification.ts")>();
@@ -157,8 +161,8 @@ it.skipIf(process.platform === "win32")("a Stop during the exec version lookup p
   const entered = new Promise<void>(resolve => { enter = resolve; });
   const held = new Promise<void>(resolve => { release = resolve; });
   const version = claudeGuards.knownClaudeCliVersion;
+  // S04 removed the S2 allowlist's own version lookup, so the exec lookup is the turn's first call.
   const probe = vi.spyOn(claudeGuards, "knownClaudeCliVersion")
-    .mockImplementationOnce(version)
     .mockImplementationOnce(async () => { enter(); await held; return version(cli); });
   vi.stubEnv("TMPDIR", root);
   const sending = instance.adapter.sendTurn(fixtureMountTurn({ threadId, cwd: root, text: "fixture" }));
@@ -207,6 +211,32 @@ it("a setup Stop that is never unwound reads unconfirmed at the caller deadline"
     await sending;
   } finally { vi.useRealTimers(); release(); await sending; probe.mockRestore(); }
 });
+
+// SR11 S-l (claude.ts sendTurn, MAIN-RULING n4:22120 (2)): a Stop reaches a turn held in its setup (no session yet, so no quarantine
+// can free the thread); past the close deadline the next send on that chat is refused with W4 (Claude named), not the old words.
+it("SR11 S-l: a send behind a stopped setup that never unwound is refused with the engine-named not-closed sentence", async () => {
+  ensureDirs(); root = mkdtempSync(join(tmpdir(), "claude-sr11-sl-"));
+  instance = await ClaudeDriver.create({ instanceId: "sr11-sl", displayName: "Fixture", enabled: true,
+    config: { cli, permissionMode: "bypassPermissions" }, environment: { HOME: root, USERPROFILE: root, CLAUDE_CONFIG_DIR: root } });
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let reached = false;
+  const probe = vi.spyOn(claudeGuards, "requireClaudeCliVersion").mockImplementation(async () => { reached = true; await gate; });
+  const turn = (text: string) => fixtureMountTurn({ threadId: "sr11-sl", cwd: root!, text, draftOnly: true });
+  const sending = instance.adapter.sendTurn(turn("first")).catch(() => undefined);
+  const stopping = (async () => { await expect.poll(() => reached).toBe(true); return instance!.adapter.interruptTurn("sr11-sl"); })().catch(() => undefined);
+  process.env.MURAGE_PROVIDER_CLOSE_MS = "300";
+  try {
+    await expect.poll(() => reached).toBe(true);
+    await new Promise(resolve => setTimeout(resolve, 50));
+    const refused = await instance.adapter.sendTurn(turn("second")).then(() => "sent", (error: unknown) => (error as Error).message);
+    expect(refused).toBe(W4("Fixture"));
+    // FABLE n4:22402 M2: W4 says "try again in a moment"; once the stopped setup unwinds, the same chat sends again
+    release(); await sending; await stopping;
+    const again = await instance.adapter.sendTurn(turn("third")).then(() => "sent", (error: unknown) => (error as Error).message);
+    expect(again).toBe("sent");
+  } finally { delete process.env.MURAGE_PROVIDER_CLOSE_MS; release(); await sending; await stopping; probe.mockRestore(); }
+}, 20_000);
 
 it("W12b: a retained idle child must exit before a stopped reservation confirms", async () => {
   ensureDirs(); root = mkdtempSync(join(tmpdir(), "claude-retained-close-"));

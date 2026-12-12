@@ -32,7 +32,7 @@ beforeEach(()=>{
  core.readApproval.mockImplementation(id=>records.get(id));
  core.presentApproval.mockResolvedValue(undefined);
  client.send.mockResolvedValue({kind:'ok',body:{status:'sent',message_id:'message'}});
- send=new EmailSendService({store,client,installId:'fixture',authorityFor:()=>({claim,proof:{source:'fixture'}})});
+ send=new EmailSendService({botLevel:()=>'auto' /* H34: a bot at Automatic */,store,client,installId:'fixture',authorityFor:()=>({claim,proof:{source:'fixture'}})});
  cards=new EmailCards({store,send,host,addTrusted:async()=>({ok:true})});
 });
 afterEach(()=>db.close());

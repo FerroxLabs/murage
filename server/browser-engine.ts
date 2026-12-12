@@ -177,9 +177,9 @@ export const closeCapabilitySeam = { admission: (_spec: AgentBrowserSpec): Close
 // darwin-x64 is deliberately absent until R5 qualifies it. Other Linux
 // targets have no desktop close gate; sharing a vendor revision is insufficient.
 export const CLOSE_PROTOCOL: Record<string, { protocol: "legacy-v1"; targets: ReadonlySet<string> }> = {
-  "0.36.0-omb.2": { protocol: "legacy-v1", targets: new Set(["darwin-arm64"]) },
-  "0.36.0-omb.3": { protocol: "legacy-v1", targets: new Set(["win32-x64"]) },
-  "0.36.0-omb.4": { protocol: "legacy-v1", targets: new Set(["linux-x64"]) },
+  // 0.45.0-omb.1: each target is listed only with a native close proof on it
+  // (server/browser-legacy-close-native.test.ts on linux-x64, darwin-arm64 and win32-x64).
+  "0.45.0-omb.1": { protocol: "legacy-v1", targets: new Set(["linux-x64", "darwin-arm64", "win32-x64"]) },
 };
 function rememberCloseAdmission(binary: string, options: ResolveOptions): string {
   const path = resolve(binary), stamp = agentBrowserStamp(path);
@@ -453,14 +453,14 @@ export function assertBrowserHostSandbox(): void {
     catch {
       // A Cloud home mounts /proc with hidepid, so the server (not root) cannot
       // see pid 1. Its own cgroup answers the same container question.
-      if (process.env.MURAGE_CLOUD_ROLE !== "home") throw new Error("The browser engine could not verify its host sandbox");
+      if (process.env.MURAGE_CLOUD_ROLE !== "home") throw new Error("The bot browser can't start: Murage couldn't check whether this computer can run it. Restart Murage and try again.");
       try { cgroup = readFileSync("/proc/self/cgroup", "utf8"); }
-      catch { throw new Error("The browser engine could not verify its host sandbox"); }
+      catch { throw new Error("The bot browser can't start: Murage couldn't check whether this computer can run it. Restart Murage and try again."); }
     }
   }
   if (browserHostRequiresSandboxBypass({ platform: process.platform, uid: process.getuid?.(), cgroup,
     markerPresent: ["/.dockerenv", "/run/.containerenv"].some(file => { try { return lstatSync(file).isFile(); } catch { return false; } }),
-  })) throw new Error("The browser engine requires a sandbox-capable non-container host");
+  })) throw new Error("The bot browser can't start here: it needs a computer of its own, not a container.");
 }
 
 /** Child-only home is necessary: pinned agent-browser stores saved state in
@@ -531,7 +531,7 @@ export function agentBrowserIntegration(input: {
   // native/actions.rs eprintln!s to the daemon's stderr pipe, whose read end the CLI drops after
   // starting the daemon, connection.rs:889-918; only Unix redirects it, daemon.rs:35-61). That pipe
   // is created by the CLI, so no spawn option on our side can change it. We turn the engine's
-  // auto-answer off and answer through its dialog tools instead (headless-browser-proxy.ts).
+  // auto-answer off and answer through its dialog tools instead (the never-spawned headless proxy that did so was removed in SR23).
   if (engineNeedsOwnDialogAnswers(process.platform)) {
     env.AGENT_BROWSER_NO_AUTO_DIALOG = "1";
     // The engine splits this list on commas and newlines.

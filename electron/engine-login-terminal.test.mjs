@@ -67,6 +67,27 @@ describe("Linux", () => {
     expect(launch.args).toEqual(["--wait", "--", "/opt/my tools/cline", "auth"]);
     expect(launch.options.env).toEqual({ DISPLAY: ":0", HTTPS_PROXY: "http://proxy", HOME: "/h", CLINE_DIR: "/acct/cline" });
   });
+  // SP13: a desktop whose only terminal is Ptyxis, GNOME Console or the freedesktop launcher still opens the sign-in.
+  it.each([
+    ["/usr/bin/ptyxis", ["--standalone", "--"]],
+    ["/usr/bin/kgx", ["--"]],
+  ])("SP13 Sign in in terminal opens %s when it is the only terminal", async (file, flags) => {
+    const start = spawned();
+    const result = await launchRecipeTerminal(recipe, { platform: "linux", exists: (candidate) => candidate === file, start });
+    expect(result.ok).toBe(true);
+    expect(start).toHaveBeenCalledWith(file, [...flags, "/opt/my tools/cline", "auth"], expect.objectContaining({ detached: true }));
+  });
+  it("SP13 Sign in in terminal finds Ptyxis in an absolute PATH folder, never a relative one", async () => {
+    const start = spawned();
+    const env = { PATH: "relative/bin:/opt/tools/bin", HOME: "/h" };
+    expect((await launchRecipeTerminal(recipe, { platform: "linux", env, exists: (file) => file === "/opt/tools/bin/ptyxis", start })).ok).toBe(true);
+    expect(start).toHaveBeenCalledWith("/opt/tools/bin/ptyxis", ["--standalone", "--", "/opt/my tools/cline", "auth"], expect.objectContaining({ detached: true }));
+    expect(await launchRecipeTerminal(recipe, { platform: "linux", env, exists: (file) => file === "relative/bin/kgx", start: spawned() })).toEqual({ ok: false, code: "no-terminal" });
+  });
+  it("SP13 never supervises a sign-in through xdg-terminal-exec, which hands off and exits", () => {
+    expect(LINUX_TERMINALS.map((terminal) => terminal.file)).not.toContain("/usr/bin/xdg-terminal-exec");
+    expect(LINUX_TERMINALS.at(-1)?.file).toBe("/usr/bin/kgx");
+  });
   it('is the "Finish in your terminal" case when none exists', async () => {
     expect(await launchRecipeTerminal(recipe, { platform: "linux", exists: () => false, start: spawned() })).toEqual({ ok: false, code: "no-terminal" });
   });

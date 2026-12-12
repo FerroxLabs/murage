@@ -81,7 +81,7 @@ function fixture() {
     memoryRefusalCauses: new Map(), userMessage: { id: "fixture-message" }, isMemoryContextRevoked: () => false,
     nextMemoryRebuild: noop, recordMemoryRefusal: noop, turnRefused: noop, endTurnTrace: vi.fn(), releaseLocalVmThread: vi.fn(),
     activeVpsThreads: new Map(), turnUsage: new Map(), retryDelegationsWaitingOn: vi.fn(), drainQueuedSends: vi.fn(),
-    drainConnectorResumes: vi.fn(), drainSecretResumes: vi.fn(), browserSetup: { drain: vi.fn() }, browserExtension: { approvals: { drain: vi.fn(async () => {}) } },
+    drainConnectorResumes: vi.fn(), drainSecretResumes: vi.fn(), browserSetup: { drain: vi.fn() }, browserExtension: { approvals: { drain: vi.fn(async () => {}) }, cancelThread: vi.fn() },
     drainTeamIncidents: vi.fn(), routineToken: undefined,
   };
   const catchCode = section("      const ownsRejectedConversation = admitted.rejectionOwner.current();", "      if (!ownsLatestGeneration) {");

@@ -21,40 +21,40 @@ test.beforeAll(async()=>{
     await api("/api/memory/action",{action:"configure",mode:"capture",extractorInstanceId:null});
     vite=await createServer({configFile:false,root,envFile:false,cacheDir:join(fixture.info.dataDir,"b33-controls-vite"),resolve:{alias:{"@":join(root,"src")}},server:{host:"127.0.0.1",watch:null,hmr:false,proxy:{"/api":{target:fixture.info.url}}},plugins:[react(),tailwindcss(),{name:"evolution-controls-fixture",enforce:"pre",resolveId(id){if(id==="@/state/store")return "\0evolution-api";if(id==="/__evolution.js")return "\0evolution-entry";},load(id){
       if(id==="\0evolution-api")return `export async function api(path,init={}){const response=await fetch(path,{...init,headers:{'content-type':'application/json',...init.headers}});const value=await response.json();if(!response.ok)throw Object.assign(Error(value.error||'Request failed'),{status:response.status});return value;}`;
-      if(id==="\0evolution-entry")return `import React,{useState,useEffect,useCallback}from'react';import{createRoot}from'react-dom/client';import{MemoryEvolutionControls}from'/src/components/MemoryEvolutionControls.tsx';import{ProcedureEvaluationAdmissions}from'/src/components/ProcedureEvaluationAdmissions.tsx';import{api}from'@/state/store';import'/src/styles.css';function Fixture(){const[status,setStatus]=useState(null);const refresh=useCallback(async()=>setStatus(await api('/api/memory/status')),[]);useEffect(()=>{void refresh();},[refresh]);return React.createElement('main',{id:'bounded-memory-scroll',style:{height:'100dvh',overflowY:'auto',padding:16}},React.createElement('div',{style:{maxWidth:720,margin:'0 auto'}},React.createElement('h1',{className:'mb-4 text-lg font-medium text-ink'},'Memory settings'),React.createElement(MemoryEvolutionControls,{status:status?.evolution??null,onRefresh:refresh}),React.createElement(MemoryEvolutionControls,{kind:'classification',status:status?.classificationEvolution??null,onRefresh:refresh}),React.createElement(ProcedureEvaluationAdmissions,{status:status?.procedureEvolution??null,onRefresh:refresh})));}createRoot(document.getElementById('root')).render(React.createElement(Fixture));`;
-    },configureServer(server){server.middlewares.use((req,res,next)=>{if(req.url!=="/__evolution")return next();res.setHeader("content-type","text/html");res.end('<!doctype html><html lang="en" data-skin="dark"><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Recall improvement controls</title></head><body><div id="root"></div><script type="module" src="/__evolution.js"></script></body></html>');});}}]});
+      if(id==="\0evolution-entry")return `import React,{useState,useEffect,useCallback}from'react';import{createRoot}from'react-dom/client';import{MemoryEvolutionControls}from'/src/components/MemoryEvolutionControls.tsx';import{ProcedureEvaluationAdmissions}from'/src/components/ProcedureEvaluationAdmissions.tsx';import{api}from'@/state/store';import'/src/styles.css';function Fixture(){const[status,setStatus]=useState(null);const refresh=useCallback(async()=>setStatus(await api('/api/memory/status')),[]);useEffect(()=>{void refresh();},[refresh]);return React.createElement('main',{id:'bounded-memory-scroll',style:{height:'100dvh',overflowY:'auto',padding:16}},React.createElement('div',{style:{maxWidth:720,margin:'0 auto'}},React.createElement('h1',{className:'mb-4 text-lg font-medium text-ink'},'Memory settings'),React.createElement(MemoryEvolutionControls,{status:status?.classificationEvolution??null,onRefresh:refresh}),React.createElement(ProcedureEvaluationAdmissions,{status:status?.procedureEvolution??null,onRefresh:refresh})));}createRoot(document.getElementById('root')).render(React.createElement(Fixture));`;
+    },configureServer(server){server.middlewares.use((req,res,next)=>{if(req.url!=="/__evolution")return next();res.setHeader("content-type","text/html");res.end('<!doctype html><html lang="en" data-skin="dark"><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sorting improvement controls</title></head><body><div id="root"></div><script type="module" src="/__evolution.js"></script></body></html>');});}}]});
     await vite.listen(0);const address=vite.httpServer!.address();if(!address||typeof address==="string")throw Error("B33 renderer did not bind");origin=`http://127.0.0.1:${address.port}`;
   }catch(error){await vite?.close();await fixture.close();throw error;}
 });
 test.afterAll(async()=>{try{await vite?.close();}finally{await fixture?.close();}});
 test("owner enable and explicit interrupted-job retry remain truthful and accessible in the bounded settings scroller",async({page},info)=>{
   await page.route("**/api/**",route=>route.continue({headers:{...route.request().headers(),...headers}}));await page.goto(`${origin}/__evolution`);
-  const controls=page.getByRole("region",{name:"Tested recall improvements"});
-  await expect(controls.getByText("These checks test which memories Murage chooses to use.",{exact:false})).toBeVisible();
-  const authorization=page.waitForResponse(response=>response.url().endsWith("/api/memory/action")&&response.request().postDataJSON()?.action==="evolution-authorize");
-  await controls.getByRole("button",{name:"Enable tested recall improvements"}).click();const authorizedResponse=await authorization;expect(authorizedResponse.ok()).toBe(true);expect(authorizedResponse.request().postDataJSON()).toEqual({action:"evolution-authorize"});
+  const controls=page.getByRole("region",{name:"Tested improvements to sorting memory statements into categories"});
+  await expect(controls.getByText("These checks test how artificial source statements are sorted into categories.",{exact:false})).toBeVisible();
+  const authorization=page.waitForResponse(response=>response.url().endsWith("/api/memory/action")&&response.request().postDataJSON()?.action==="evolution-authorize-classification");
+  await controls.getByRole("button",{name:"Enable tested sorting improvements"}).click();const authorizedResponse=await authorization;expect(authorizedResponse.ok()).toBe(true);expect(authorizedResponse.request().postDataJSON()).toEqual({action:"evolution-authorize-classification"});
   await expect(controls.getByText("Authorized for artificial examples included with the app",{exact:true})).toBeVisible();
-  await expect.poll(async()=>(await api("/api/memory/status")).evolution.job.status,{timeout:20000}).toBe("waiting");
+  await expect.poll(async()=>(await api("/api/memory/status")).classificationEvolution.job.status,{timeout:20000}).toBe("waiting");
   // Null remains the stored preference; connection resolution is reported separately.
-  const initial=await api("/api/memory/status");expect(initial.learning.settings.version).toBe(3);expect(initial.configuration.extractorInstanceId).toBeNull();expect(initial.evolution.job.started).toBe(false);
+  const initial=await api("/api/memory/status");expect(initial.learning.settings.version).toBe(3);expect(initial.configuration.extractorInstanceId).toBeNull();expect(initial.classificationEvolution.job.started).toBe(false);
   // Seed only an interrupted receipt in this fixture's private database. No
   // model/worker is configured; retry proves the actual owner action route.
   const db=new DatabaseSync(join(fixture.info.dataDir,"messages.db"));
   try{
-    const row=db.prepare("SELECT intent FROM memory_scope_bindings WHERE id=?").get(initial.evolution.job.id)!;const job=JSON.parse(String(row.intent));
+    const row=db.prepare("SELECT intent FROM memory_scope_bindings WHERE id=?").get(initial.classificationEvolution.job.id)!;const job=JSON.parse(String(row.intent));
     job.status="deferred";job.reason="MEMORY_EVOLUTION_INTERRUPTED";
-    job.snapshot={requestId:job.id,scopeId:job.scopeId,target:{kind:"memory-policy",ownerId:"workspace-owner",artifactId:"memory-policy",threadId:"memory-policy",scopeId:job.scopeId,baseRevision:initial.evolution.policy.revision,bundleId:hash(initial.evolution.policy)},policyRevision:initial.policyRevision,deletionEpoch:initial.deletionEpoch,learningRevision:initial.learning.revision,evidence:[],evidenceDigest:hash([]),outcomeBasis:"source-reported"};
+    job.snapshot={requestId:job.id,scopeId:job.scopeId,target:{kind:"memory-policy",ownerId:"workspace-owner",artifactId:"memory-policy",threadId:"memory-policy",scopeId:job.scopeId,baseRevision:initial.classificationEvolution.policy.revision,bundleId:hash(initial.classificationEvolution.policy)},policyRevision:initial.policyRevision,deletionEpoch:initial.deletionEpoch,learningRevision:initial.learning.revision,evidence:[],evidenceDigest:hash([]),outcomeBasis:"source-reported"};
     db.prepare("UPDATE memory_scope_bindings SET intent=? WHERE id=?").run(JSON.stringify(job),job.id);
   }finally{db.close();}
-  await controls.getByRole("button",{name:"Refresh recall status"}).click();await expect(controls.getByRole("button",{name:"Retry interrupted check"})).toBeVisible();/* G2 removes monetary status; interrupted-check behavior remains visible. */ await expect(controls.getByText("Cost unavailable.",{exact:false})).toHaveCount(0);
+  await controls.getByRole("button",{name:"Refresh sorting status"}).click();await expect(controls.getByRole("button",{name:"Retry interrupted check"})).toBeVisible();/* G2 removes monetary status; interrupted-check behavior remains visible. */ await expect(controls.getByText("Cost unavailable.",{exact:false})).toHaveCount(0);
   const retry=page.waitForResponse(response=>response.url().endsWith("/api/memory/action")&&response.request().postDataJSON()?.action==="evolution-retry");
   await controls.getByRole("button",{name:"Retry interrupted check"}).click();expect((await retry).ok()).toBe(true);
-  await expect(controls.getByText("Retry requested for this check.",{exact:true})).toBeVisible();expect((await api("/api/memory/status")).evolution.job.id).toBe(initial.evolution.job.id);
+  await expect(controls.getByText("Retry requested for this check.",{exact:true})).toBeVisible();expect((await api("/api/memory/status")).classificationEvolution.job.id).toBe(initial.classificationEvolution.job.id);
   for(const width of [390,820,1440]){
     await page.setViewportSize({width,height:1100});await controls.scrollIntoViewIfNeeded();
-    const refresh=controls.getByRole("button",{name:"Refresh recall status"});await refresh.focus();await page.keyboard.press("Shift+Tab");await page.keyboard.press("Tab");await expect(refresh).toBeFocused();expect(await refresh.evaluate(element=>getComputedStyle(element).outlineStyle)).not.toBe("none");
+    const refresh=controls.getByRole("button",{name:"Refresh sorting status"});await refresh.focus();await page.keyboard.press("Shift+Tab");await page.keyboard.press("Tab");await expect(refresh).toBeFocused();expect(await refresh.evaluate(element=>getComputedStyle(element).outlineStyle)).not.toBe("none");
     expect(await page.locator("#bounded-memory-scroll").evaluate(element=>element.scrollWidth<=element.clientWidth)).toBe(true);
-    await page.addScriptTag({path:axeSource});const audit=await page.evaluate(async()=>(window as any).axe.run(document.querySelector('[aria-label="Tested recall improvements"]'),{runOnly:{type:"tag",values:["wcag2a","wcag2aa","wcag21aa"]}}));await info.attach(`axe-${width}.json`,{body:JSON.stringify(audit),contentType:"application/json"});expect(audit.violations).toEqual([]);
+    await page.addScriptTag({path:axeSource});const audit=await page.evaluate(async()=>(window as any).axe.run(document.querySelector('[aria-label="Tested improvements to sorting memory statements into categories"]'),{runOnly:{type:"tag",values:["wcag2a","wcag2aa","wcag21aa"]}}));await info.attach(`axe-${width}.json`,{body:JSON.stringify(audit),contentType:"application/json"});expect(audit.violations).toEqual([]);
     await page.screenshot({path:info.outputPath(`memory-evolution-${width}.png`)});
   }
 });
@@ -83,10 +83,11 @@ test("classification authorization is separate; procedure previews require an ex
     }
     await route.continue({headers:requestHeaders});
   });
+  // q1026-l4delrecall: this test grants the (only) evolution check itself through the owner route, so it holds alone, on retry or after test 1
+  // (authorize is idempotent: an existing grant returns its job).
+  expect((await api("/api/memory/action",{action:"evolution-authorize-classification"})).authorized).toBe(true);
   await page.goto(`${origin}/__evolution`);
   const classification=page.getByRole("region",{name:"Tested improvements to sorting memory statements into categories"});
-  const request=page.waitForResponse(response=>response.url().endsWith("/api/memory/action")&&response.request().postDataJSON()?.action==="evolution-authorize-classification");
-  await classification.getByRole("button",{name:"Enable tested sorting improvements"}).click();expect((await request).ok()).toBe(true);
   await expect(classification.getByText("Authorized for artificial examples included with the app",{exact:true})).toBeVisible();
   const procedures=page.getByRole("region",{name:"Procedure evaluation permissions"}),selector=procedures.getByRole("combobox",{name:"Waiting procedure review"});
   await selector.selectOption("unsupported");await expect(procedures.getByRole("button",{name:"Allow this procedure evaluation"})).toBeDisabled();expect(grants).toEqual([]);

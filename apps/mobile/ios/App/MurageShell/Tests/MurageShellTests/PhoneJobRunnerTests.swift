@@ -99,6 +99,12 @@ private final class RunnerTestClock {
         func complete() { pending?.resume(returning: output); pending = nil }
         func set(_ output: PhoneJobExecution) { self.output = output }
     }
+    @MainActor fileprivate struct MemoryConsent: PhoneConsentStorage {
+        let get: () -> PhoneConsent, set: (PhoneConsent) -> Void
+        func read(workspace: WorkspaceOrigin) throws -> PhoneConsent { get() }
+        func write(_ consent: PhoneConsent, workspace: WorkspaceOrigin) throws { set(consent) }
+    }
+
     @MainActor private final class Rig {
         let workspace: WorkspaceOrigin
         let cards = Cards(), executors = Executors()
@@ -106,6 +112,7 @@ private final class RunnerTestClock {
         var token: String? = "murage_pj_" + String(repeating: "a", count: 43)
         var extraTokens: [WorkspaceOrigin: String] = [:]
         var permission = true, off = 0
+        var storage: MemoryConsent { MemoryConsent(get: { self.consent }, set: { self.consent = $0 }) }
         let clock = RunnerTestClock()
         var now: Int64 { get { clock.now } set { clock.now = newValue } }
         var sleeps: [CheckedContinuation<Void, Error>] = []
@@ -113,9 +120,9 @@ private final class RunnerTestClock {
         let http: PhoneJobHTTP
         lazy var runner = PhoneJobRunner(environment: .init(
             token: { workspace in workspace == self.workspace ? self.token : self.extraTokens[workspace] }, enabled: { _ in self.consent.enabled },
-            needsProvider: { _, provider in !self.consent.sharing || !self.consent.providers.contains(provider) },
+            needsProvider: { workspace, provider in (try? self.storage.needsProviderSheet(workspace: workspace, providerId: provider)) ?? true },
             recordProvider: { _, provider in self.consent.providers.insert(provider); return true },
-            consent: { _, offer in self.consent.enabled && self.consent.sharing && self.consent.rows.contains(offer.capability) && self.consent.providers.contains(offer.provider.id) },
+            consent: { workspace, offer in (try? self.storage.readForCommit(workspace: workspace, providerId: offer.provider.id, capability: offer.capability)) == true },
             permission: { _ in self.permission }, turnOff: { _ in self.off += 1; self.token = nil; self.consent.enabled = false },
             preciseConsent: { _ in self.consent.rows.contains("precise") }),
             cards: cards, executors: executors, send: http.send,
@@ -382,6 +389,31 @@ private final class RunnerTestClock {
             XCTAssertEqual(r.requests.filter { $0.request.url!.path.hasSuffix("/result") }.count, 1)
             await r.shutdown()
         }
+    }
+
+    func testUnnamedServiceIsAskedForEachJobAndAComputerApprovedRunCannotUseIt() async throws {
+        let unnamed: [String: Any] = ["provider": ["id": "unknown", "name": "another AI service"]]
+        // Asked even when an older version stored it; this Allow runs this job.
+        let r = Rig(); r.consent.providers.insert("unknown"); try await r.show(unnamed)
+        XCTAssertEqual(r.cards.providers, ["another AI service"]); XCTAssertTrue(r.cards.offers.isEmpty)
+        r.cards.providerAnswer?(true); await r.until { r.cards.offers.count == 1 }
+        let target = try await r.active(try await r.lease())
+        target.reply(["leased": true, "expiresAt": r.now + 45000])
+        let result = try await r.result(nil); result.reply()
+        let runs = await r.executors.runs; XCTAssertEqual(runs, 1); await r.shutdown()
+        // A run approved on the computer never showed this phone's sheet: refused at commit, nothing runs.
+        let p = Rig(); p.consent.providers.insert("unknown"); await p.start(); let poll = try await p.take("/jobs")
+        var run = try p.offer(unnamed); run["permission"] = "run"; poll.reply(["jobs": [run]])
+        let runTarget = try await p.active(try await p.take("/lease")); XCTAssertTrue(p.cards.providers.isEmpty)
+        runTarget.reply(["leased": true, "expiresAt": p.now + 45000])
+        let denied = try await p.result("denied"); denied.reply()
+        let none = await p.executors.runs; XCTAssertEqual(none, 0); await p.shutdown()
+        // The same computer-approved run for a named, allowed service still runs.
+        let k = Rig(); await k.start(); let kPoll = try await k.take("/jobs"); kPoll.reply(["jobs": [try k.offer(["permission": "run"])]])
+        let kTarget = try await k.active(try await k.take("/lease"))
+        kTarget.reply(["leased": true, "expiresAt": k.now + 45000])
+        let ok = try await k.result(nil); ok.reply()
+        let one = await k.executors.runs; XCTAssertEqual(one, 1); await k.shutdown()
     }
 
     func testProviderAllowNotNowKnownAndInvalidArgs() async throws {

@@ -198,6 +198,7 @@ describe("Full access default and its options", () => {
     writeFileSync(
       join(home, ".murage", "config.json"),
       JSON.stringify({
+        newBots: { permissionLevel: "ask" },
         engineDiscovery: "explicit",
         features: { skillRecorder: true },
         instances: {
@@ -435,7 +436,7 @@ describe("Full access default and its options", () => {
   );
 
   it(
-    "a folder's own instructions keep asking under Full access unless setup requests are allowed",
+    "a folder's own instructions stay out under Full access unless setup requests are allowed (no card on the owner's turn)",
     async () => {
       const bot = await makeBot("Folder", "fuigo");
       expect((await raiseLevel(desktopApi, bot.id, { fullAccess: true, acknowledgeFullAccess: true })).status).toBe(200);
@@ -447,9 +448,14 @@ describe("Full access default and its options", () => {
       plant(bot.threadId);
       rmSync(acpDump, { force: true });
       expect((await desktopApi("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "go" })).status).toBe(202);
-      const card = await poll(async () => (await threadMessages(bot.threadId)).find((m) => m.card?.folderTrust && !m.card.answered), 20_000);
-      expect(card, "Full access answered a folder-trust card on its own").not.toBeNull();
-      await stopTurn(bot.id, bot.threadId);
+      // CHANGED-EXPECTATIONS F15 (1.0.24, q1024-trustquiet r4): was "the card stays open"; the owner's own turn is never carded now, so without
+      // the setup-requests option the folder's own files stay out and the turn still finishes.
+      // a card holds the turn busy: wait for the settle OR a card, then require that none showed
+      await expect.poll(async () => (await threadMessages(bot.threadId)).some((m) => m.card?.folderTrust) || (await taskState(bot.id, bot.threadId))?.busy === false, { timeout: 30_000 }).toBe(true);
+      expect((await threadMessages(bot.threadId)).some((m) => m.card?.folderTrust)).toBe(false);
+      expect(await waitIdle(bot.id, bot.threadId, 30_000)).not.toBeNull();
+      expect(JSON.parse(readFileSync(acpDump, "utf8")).argv).not.toContain("--trust");
+      expect((await threadMessages(bot.threadId)).some((m) => m.role === "bot" && String(m.text ?? "").includes("canary-folder-wren"))).toBe(false);
 
       expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { fullAccessSetupRequests: true })).status).toBe(200);
       const next = await desktopApi("POST", `/api/bots/${bot.id}/tasks`, { title: "trusted" });
@@ -501,6 +507,11 @@ describe("Full access default and its options", () => {
       expect((await taskState(chief.id, ownerThread)).fullAccess).toBe(true);
       expect(await settledRun(firstRun!.id)).not.toBeNull();
       expect(await fullAccessChip(ownerThread), `no full-access chip by default. stderr: ${stderr.slice(-1500)}`).not.toBeNull();
+      // 1.0.25 remotedm (A) A-STEPS: the in-app feed lists each step the owner's DM ran under Full access, with its channel.
+      const chipSteps = (await fullAccessChip(ownerThread))!.tool.steps as string[];
+      const feedRow = (((await desktopApi("GET", "/api/remote-control")).body.actions ?? []) as any[]).find((row) => row.runId === firstRun!.id);
+      expect(chipSteps.length).toBeGreaterThan(0);
+      expect({ channel: feedRow?.channel, actions: feedRow?.actions }).toEqual({ channel: "telegram", actions: expect.arrayContaining(chipSteps) });
       expect(await liveCard(ownerThread)).toBeNull();
 
       // MAIN RULING INT-CONFLICT-DEFAULT 49a54e2fae6 / 244106ade5b / fc679ddb943: the newer Channel messages switch refuses before dispatch at every level; retain the owner/guest boundary and strengthen this control to zero prompts, cards and effects.
@@ -512,8 +523,10 @@ describe("Full access default and its options", () => {
       const secondRun = await poll(async () => (await channelRuns()).find((run) => run.id !== firstRun!.id), 20_000);
       expect(secondRun).not.toBeNull();
       // MAIN RULING INT-CONFLICT-DEFAULT 49a54e2fae6 / 244106ade5b: no task or approval is dispatched while Channel messages is off.
-      expect(secondRun).toMatchObject({ status: "completed", output: "Channel messages are off. Turn them on in Settings > Bot permissions > Channel messages." });
+      expect(secondRun).toMatchObject({ status: "completed", output: "Channel messages are off; to turn them on, open this bot’s Permissions, choose Automatic and switch on “Also skip approvals for my messages from Telegram, Slack and Discord”." });
       expect(secondRun!.threadId).toBeUndefined();
+      // 1.0.25 remotedm (A): a DM that Channel messages off answered with no engine ran nothing, so the feed does not list it.
+      expect((((await desktopApi("GET", "/api/remote-control")).body.actions ?? []) as any[]).map((row) => row.runId)).not.toContain(secondRun!.id);
       expect(existsSync(protectedPromptDump), "a disabled channel must never send a native prompt").toBe(false);
       expect(await threadMessages(ownerThread)).toEqual(beforeBlockedMessages);
       expect(await liveCard(ownerThread)).toBeNull();

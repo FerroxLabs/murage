@@ -75,6 +75,8 @@ import { EMBER_COLORS, type EmberState } from "@/lib/mascot";
 import {
   addDays,
   atLocalTime,
+  atOwnerTime,
+  localWeekday,
   CALENDAR_SLOT_MINUTES,
   calendarRangeLabel,
   eventTimeCaption,
@@ -274,20 +276,41 @@ function scheduleLabel(schedule: RoutineSchedule | CalendarCall["schedule"]): st
   return `${label} at ${niceTime(atLocalTime(Date.now(), schedule.time))}`;
 }
 
+// SP12: daily routines and calls fire on the owner's clock (Settings, Time zone), which can differ from this computer's.
+// Kept between opens, so an editor opened later starts on the owner's clock; each open asks again.
+let ownerZoneKnown: string | undefined;
+// settled: this open's answer is in. A zone kept from an earlier open may be stale (changed in Settings since), so it only
+// seeds what is shown; saving and dragging wait for settled, and a failed answer leaves them waiting (fail closed).
+function useOwnerTimeZone(): { zone: string | undefined; settled: boolean } {
+  const [known, setKnown] = useState({ zone: ownerZoneKnown, settled: false });
+  useEffect(() => {
+    let live = true;
+    (api("/api/owner/timezone") as Promise<{ timeZone?: unknown }>)
+      .then((answer) => {
+        if (typeof answer?.timeZone !== "string" || !answer.timeZone) return;
+        ownerZoneKnown = answer.timeZone;
+        if (live) setKnown({ zone: ownerZoneKnown, settled: true });
+      })
+      .catch(() => {});
+    return () => { live = false; };
+  }, []);
+  return known;
+}
+
 /** When a saved routine next lands on the grid. Saving a 7 AM daily routine
  * used to leave the grid wherever it was — often 1 PM, with the new routine
  * off screen and no word that anything had happened. */
-export function routineFocusAt(schedule: RoutineSchedule | CalendarCall["schedule"], from: number): number {
+export function routineFocusAt(schedule: RoutineSchedule | CalendarCall["schedule"], from: number, timeZone?: string): number {
   if (schedule.type === "once") return schedule.at;
   if (schedule.type === "interval") return schedule.anchorAt;
   if (schedule.type === "limit_reset" || schedule.type === "app_event") return from;
   for (let step = 0; step < 8; step += 1) {
     const day = addDays(startOfDay(from), step);
     if (!schedule.weekdays.includes(new Date(day).getDay())) continue;
-    const at = atLocalTime(day, schedule.time);
+    const at = atLocalTime(day, schedule.time, timeZone);
     if (step > 0 || at >= from) return at;
   }
-  return atLocalTime(from, schedule.time);
+  return atLocalTime(from, schedule.time, timeZone);
 }
 
 /** "Morning briefing scheduled · Every day at 7:00 AM" — what was saved, in
@@ -308,25 +331,25 @@ function recurrenceFor(schedule: RoutineSchedule | CalendarCall["schedule"], at:
   return "custom";
 }
 
-function makeCalendarSchedule(choice: CalendarRecurrenceChoice, at: number, weekdays: number[]): CalendarCall["schedule"] {
+function makeCalendarSchedule(choice: CalendarRecurrenceChoice, at: number, weekdays: number[], timeZone?: string): CalendarCall["schedule"] {
   if (choice === "none") return { type: "once", at };
   const selected = choice === "daily"
     ? ALL_DAYS
     : choice === "weekdays"
       ? WEEKDAYS
       : choice === "weekly"
-        ? [new Date(at).getDay()]
+        ? [localWeekday(at, timeZone)]
         : weekdays;
-  return { type: "daily", time: toLocalTimeInput(at), weekdays: [...selected].sort() };
+  return { type: "daily", time: toLocalTimeInput(at, timeZone), weekdays: [...selected].sort() };
 }
 
-function makeRoutineSchedule(choice: RecurrenceChoice, at: number, weekdays: number[], everyMinutes: number, engineKey = ""): RoutineSchedule {
+function makeRoutineSchedule(choice: RecurrenceChoice, at: number, weekdays: number[], everyMinutes: number, engineKey = "", timeZone?: string): RoutineSchedule {
   if (choice === "interval") return { type: "interval", everyMinutes, anchorAt: at };
   if (choice === "limit_reset") return { type: "limit_reset", engineKey };
-  return makeCalendarSchedule(choice, at, weekdays);
+  return makeCalendarSchedule(choice, at, weekdays, timeZone);
 }
 
-function projectCalls(calls: CalendarCall[], from: number, to: number): CallOccurrence[] {
+function projectCalls(calls: CalendarCall[], from: number, to: number, timeZone?: string): CallOccurrence[] {
   const items: CallOccurrence[] = [];
   for (const call of calls) {
     if (call.schedule.type === "once") {
@@ -335,9 +358,9 @@ function projectCalls(calls: CalendarCall[], from: number, to: number): CallOccu
       }
       continue;
     }
-    for (let day = startOfDay(from); day < to; day = addDays(day, 1)) {
+    for (let day = addDays(startOfDay(from), -1); day < addDays(to, 1); day = addDays(day, 1)) {
       if (!call.schedule.weekdays.includes(new Date(day).getDay())) continue;
-      const at = atLocalTime(day, call.schedule.time);
+      const at = atLocalTime(day, call.schedule.time, timeZone);
       if (at >= from && at < to && at >= call.createdAt) {
         items.push({ id: `call-${call.id}-${at}`, at, durationMinutes: call.durationMinutes, call });
       }
@@ -456,26 +479,41 @@ export function EventEditor({ lifecycle,
   onSaved?: (saved: { name: string; schedule: RoutineSchedule | CalendarCall["schedule"] }) => void;
 } & CalendarLayerProps) {
   const { state, dispatch } = useStore();
+  // SP12: the editor can open before the owner-zone answer lands; untouched times follow it and Save waits for it.
+  const { zone: ownerZone, settled: ownerSettled } = useOwnerTimeZone();
   const existingRoutine = seed.routine;
   const existingCall = seed.call;
   const [kind, setKind] = useState<EventKind>(seed.kind);
   const [name, setName] = useState(existingRoutine?.name ?? existingCall?.name ?? seed.name ?? "");
   const [description, setDescription] = useState(existingRoutine?.prompt ?? existingCall?.description ?? seed.description ?? "");
   const [instructionBase,setInstructionBase]=useState(existingRoutine?.prompt??"");
+  // SP12: a daily schedule opens on one of its own days on the owner's clock, so a weekly routine keeps its weekday
+  // whichever day the seed falls on there (the owner's day can differ from this computer's). It skips a day the time never
+  // shows on the owner's clock (02:30 on a spring-forward night reads 03:30, and Save would keep 03:30).
+  const ownerDayAt = (daily: { time: string; weekdays: number[] }) => {
+    for (let step = 0; step < 14; step += 1) {
+      const at = atOwnerTime(addDays(seed.at, step), daily.time, ownerZone);
+      if (daily.weekdays.includes(localWeekday(at, ownerZone)) && toLocalTimeInput(at, ownerZone) === daily.time) return at;
+    }
+    return atOwnerTime(seed.at, daily.time, ownerZone);
+  };
   const initialAt = existingRoutine?.schedule.type === "once"
     ? existingRoutine.schedule.at
     : existingRoutine?.schedule.type === "daily"
-      ? atLocalTime(seed.at, existingRoutine.schedule.time)
+      ? ownerDayAt(existingRoutine.schedule)
       : existingRoutine?.schedule.type === "interval"
         ? existingRoutine.schedule.anchorAt
       : existingCall?.schedule.type === "once"
         ? existingCall.schedule.at
         : existingCall?.schedule.type === "daily"
-          ? atLocalTime(seed.at, existingCall.schedule.time)
+          ? ownerDayAt(existingCall.schedule)
           : seed.at;
   const schedule = existingRoutine?.schedule ?? existingCall?.schedule ?? seed.schedule ?? { type: "once" as const, at: initialAt };
-  const [date, setDate] = useState(toLocalDateInput(initialAt));
-  const [startTime, setStartTime] = useState(toLocalTimeInput(initialAt));
+  const [dateEdit, setDate] = useState<string | null>(null);
+  const [startTimeEdit, setStartTime] = useState<string | null>(null);
+  const [intervalStartAt, setIntervalStartAt] = useState<number | null>(null);
+  const date = dateEdit ?? toLocalDateInput(initialAt);
+  const startTime = startTimeEdit ?? toLocalTimeInput(initialAt);
   const [durationMinutes, setDurationMinutes] = useState(existingRoutine?.durationMinutes ?? existingCall?.durationMinutes ?? seed.durationMinutes);
   const [timeoutMinutes, setTimeoutMinutes] = useState<number | null>(
     existingRoutine?.timeoutMinutes ?? null,
@@ -512,7 +550,10 @@ export function EventEditor({ lifecycle,
   const selectedRoom = rooms.find((group) => group.id === groupId);
   const roomMembers = activeRoomMembers(selectedRoom, state.bots);
   const isRoomGoal = kind === "routine" && routineTarget === "room-goal";
-  const at = fromLocalDateAndTime(date, startTime);
+  // SP12: fields that still show the instant they came from keep it. In the hour the computer's clock falls back,
+  // "01:30" read back is the first 01:30, an hour before the second one an owner-zone daily time can land on.
+  const shownFrom = intervalStartAt ?? initialAt;
+  const at = date === toLocalDateInput(shownFrom) && startTime === toLocalTimeInput(shownFrom) ? shownFrom : fromLocalDateAndTime(date, startTime);
   const endAt = at + durationMinutes * 60_000;
   const selectedBots = botIds.flatMap((id) => bots.find((bot) => bot.id === id) ?? []);
   // the bot's own level (its settings), not any one conversation's
@@ -523,7 +564,8 @@ export function EventEditor({ lifecycle,
 
   const selectRecurrence = (choice: RecurrenceChoice) => {
     if (choice === "interval" && recurrence !== "interval" && !existingRoutine) {
-      const firstAt = Date.now() + intervalMinutes * 60_000;
+      const firstAt = Math.floor((Date.now() + intervalMinutes * 60_000) / 60_000) * 60_000; // whole minute, as the fields show
+      setIntervalStartAt(firstAt);
       setDate(toLocalDateInput(firstAt));
       setStartTime(toLocalTimeInput(firstAt));
     }
@@ -572,12 +614,13 @@ export function EventEditor({ lifecycle,
   };
 
   const save = async (runNow = false) => {
+    if (!ownerSettled) return;
     setSaving(true);
     setError("");
     setRunNowOffer(null);
     try {
       if (kind === "routine") {
-        const nextSchedule = makeRoutineSchedule(recurrence, at, weekdays, intervalMinutes, limitEngineKey || botLimitKey);
+        const nextSchedule = makeRoutineSchedule(recurrence, at, weekdays, intervalMinutes, limitEngineKey || botLimitKey, ownerZone);
         const input: RoutineInput = {
           name,
           prompt: description,
@@ -603,7 +646,7 @@ export function EventEditor({ lifecycle,
         dispatch({ type: "routinePatched", routine: response.routine });
         onSaved?.({ name: response.routine.name, schedule: response.routine.schedule });
       } else {
-        const nextSchedule = makeCalendarSchedule(recurrence === "interval" || recurrence === "limit_reset" ? "none" : recurrence, at, weekdays);
+        const nextSchedule = makeCalendarSchedule(recurrence === "interval" || recurrence === "limit_reset" ? "none" : recurrence, at, weekdays, ownerZone);
         const input: CalendarCallInput = {
           name,
           description,
@@ -646,7 +689,7 @@ export function EventEditor({ lifecycle,
 
   const modalRef = useRef<HTMLDivElement>(null);
   const editorDirty = useDirtyBaseline({
-    kind, name, description, date, startTime, durationMinutes, timeoutMinutes, recurrence, weekdays, intervalMinutes,
+    kind, name, description, dateEdit, startTimeEdit, durationMinutes, timeoutMinutes, recurrence, weekdays, intervalMinutes,
     botIds, routineTarget, groupId, runOn, overlap, deliverTo, permissionMode, attachments,
   });
   const layer = useCalendarLayer(modalRef, "routine-editor", () => editorDirty.closeWithAsk(onClose), lifecycle, "input");
@@ -934,7 +977,7 @@ export function EventEditor({ lifecycle,
 
         <BoxFoot className="border-t border-hairline/40 px-5 py-3.5">
           <button onClick={onClose} className="rounded-lg px-4 py-2 text-[12.5px] text-ink-secondary hover:bg-raised hover:text-ink">Cancel</button>
-          <button onClick={() => void save()} disabled={saving || !valid} className="flex items-center gap-2 rounded-lg bg-accent px-5 py-2 text-[12.5px] font-semibold text-white hover:brightness-110 disabled:opacity-40">{saving && <Loader2 size={14} className="animate-spin" />}{existingRoutine || existingCall ? "Save" : kind === "call" ? "Schedule call" : isRoomGoal ? "Schedule team goal" : "Schedule routine"}</button>
+          <button onClick={() => void save()} disabled={saving || !valid || !ownerSettled} className="flex items-center gap-2 rounded-lg bg-accent px-5 py-2 text-[12.5px] font-semibold text-white hover:brightness-110 disabled:opacity-40">{saving && <Loader2 size={14} className="animate-spin" />}{existingRoutine || existingCall ? "Save" : kind === "call" ? "Schedule call" : isRoomGoal ? "Schedule team goal" : "Schedule routine"}</button>
         </BoxFoot>
       </div>
     </div></LayerSurface>;
@@ -958,6 +1001,8 @@ export function QuickComposer({ lifecycle,
   onSaved?: (saved: { name: string; schedule: RoutineSchedule | CalendarCall["schedule"] }) => void;
 } & CalendarLayerProps) {
   const { dispatch } = useStore();
+  // SP12: the composer can open before the owner-zone answer lands; Save waits for it.
+  const { zone: ownerZone, settled: ownerSettled } = useOwnerTimeZone();
   const [kind, setKind] = useState<EventKind>(seed.kind);
   const [name, setName] = useState(seed.name ?? "");
   const [description, setDescription] = useState(seed.description ?? "");
@@ -1000,6 +1045,7 @@ export function QuickComposer({ lifecycle,
   }, [kind, seed.anchor]);
 
   const save = async (runNow = false) => {
+    if (!ownerSettled) return;
     setWorking(true);
     setError("");
     setRunNowOffer(null);
@@ -1013,7 +1059,7 @@ export function QuickComposer({ lifecycle,
             botId: botIds[0],
             runOn: "ember",
             enabled: true,
-            schedule: makeCalendarSchedule(recurrence, seed.at, [new Date(seed.at).getDay()]),
+            schedule: makeCalendarSchedule(recurrence, seed.at, [localWeekday(seed.at, ownerZone)], ownerZone),
             durationMinutes: seed.durationMinutes,
             attachments: [],
             ...(runNow ? { runNow: true } : {}),
@@ -1028,7 +1074,7 @@ export function QuickComposer({ lifecycle,
             name,
             description,
             botIds,
-            schedule: makeCalendarSchedule(recurrence, seed.at, [new Date(seed.at).getDay()]),
+            schedule: makeCalendarSchedule(recurrence, seed.at, [localWeekday(seed.at, ownerZone)], ownerZone),
             durationMinutes: seed.durationMinutes,
           } satisfies CalendarCallInput),
         });
@@ -1104,7 +1150,7 @@ export function QuickComposer({ lifecycle,
       </BoxBody>
       <BoxFoot className="border-t border-hairline/40 px-4 py-3">
         <button onClick={() => { layer?.release(); onMore({ ...seed, kind, botIds, name, description, recurrence }); }} className="rounded-lg px-3 py-2 text-[12px] font-medium text-accent hover:bg-accent/10">More options</button>
-        <button onClick={() => void save()} disabled={!valid || working} className="flex items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-[12px] font-semibold text-white hover:brightness-110 disabled:opacity-40">{working && <Loader2 size={13} className="animate-spin" />}Save</button>
+        <button onClick={() => void save()} disabled={!valid || working || !ownerSettled} className="flex items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-[12px] font-semibold text-white hover:brightness-110 disabled:opacity-40">{working && <Loader2 size={13} className="animate-spin" />}Save</button>
       </BoxFoot>
     </div>
     </></LayerSurface>;
@@ -1645,6 +1691,7 @@ function RoutineEditorBranch({ routine, bots, lockedBotId, defaultRunOn, onClose
 
 export function RoutinesPage({ onBack, onOpenRoom }: { onBack: () => void; onOpenRoom: (id: string) => void }) {
   const { state, dispatch } = useStore();
+  const { zone: ownerZone, settled: ownerSettled } = useOwnerTimeZone();
   const canEdit = useDesktopSurface() === true;
   const { capabilities } = useDesktopCapabilities();
   const backButtonRef = useRef<HTMLButtonElement>(null);
@@ -1655,10 +1702,10 @@ export function RoutinesPage({ onBack, onOpenRoom }: { onBack: () => void; onOpe
   const [calls, setCalls] = useState<CalendarCall[]>([]);
   const [quick, setQuick] = useState<EventSeed | null>(null);
   const announceSaved = useCallback((entry: { name: string; schedule: RoutineSchedule | CalendarCall["schedule"] }) => {
-    const at = routineFocusAt(entry.schedule, Date.now());
+    const at = routineFocusAt(entry.schedule, Date.now(), ownerZone);
     setAnchor(startOfDay(at));
     setSaved({ text: savedScheduleNotice(entry.name, entry.schedule), at });
-  }, []);
+  }, [ownerZone]);
   const [editor, setEditor] = useState<EventSeed | null>(null);
   const [selected, setSelected] = useState<CalendarEventItem | null>(null);
   const [pausedOpen, setPausedOpen] = useState(false);
@@ -1690,12 +1737,12 @@ export function RoutinesPage({ onBack, onOpenRoom }: { onBack: () => void; onOpe
   useEffect(() => { if (!openLayers().some(entry => entry.kind !== "page")) backButtonRef.current?.focus({ preventScroll: true }); }, []);
 
   const items = useMemo<CalendarEventItem[]>(() => {
-    const routineItems = projectedRoutineItems(state.routines, state.routineRuns, rangeStart, rangeEnd).map((item) => ({ ...item, kind: "routine" as const }));
-    const callItems = projectCalls(calls, rangeStart, rangeEnd).map((item) => ({ ...item, kind: "call" as const }));
+    const routineItems = projectedRoutineItems(state.routines, state.routineRuns, rangeStart, rangeEnd, ownerZone).map((item) => ({ ...item, kind: "routine" as const }));
+    const callItems = projectCalls(calls, rangeStart, rangeEnd, ownerZone).map((item) => ({ ...item, kind: "call" as const }));
     return [...routineItems, ...callItems]
       .filter((item) => botFilter === "all" || (item.kind === "call" ? item.call.botIds.includes(botFilter) : (item.routine?.botId ?? item.run?.botId) === botFilter))
       .sort((left, right) => left.at - right.at);
-  }, [state.routines, state.routineRuns, calls, rangeStart, rangeEnd, botFilter]);
+  }, [state.routines, state.routineRuns, calls, rangeStart, rangeEnd, botFilter, ownerZone]);
 
   const liveSelected = selected?.kind === "call"
     ? (() => { const call = calls.find((candidate) => candidate.id === selected.call.id); return call ? { ...selected, call } : null; })()
@@ -1770,20 +1817,20 @@ export function RoutinesPage({ onBack, onOpenRoom }: { onBack: () => void; onOpe
 
   const upsertCall = (call: CalendarCall) => setCalls((current) => current.some((candidate) => candidate.id === call.id) ? current.map((candidate) => candidate.id === call.id ? call : candidate) : [call, ...current]);
   const moveEvent = async (dragged: { kind: EventKind; id: string; at: number }, nextAt: number) => {
-    if (!canEdit) return;
+    if (!canEdit || !ownerSettled) return;
     if (nextAt === dragged.at) return;
     try {
       if (dragged.kind === "routine") {
         const routine = state.routines.find((candidate) => candidate.id === dragged.id);
         if (!routine) return;
         if (routine.schedule.type !== "once" && !window.confirm("Move this entire recurring series?")) return;
-        const response = await api(`/api/routines/${routine.id}`, { method: "PATCH", body: JSON.stringify({ schedule: scheduleAt(routine.schedule, dragged.at, nextAt) }) });
+        const response = await api(`/api/routines/${routine.id}`, { method: "PATCH", body: JSON.stringify({ schedule: scheduleAt(routine.schedule, dragged.at, nextAt, ownerZone) }) });
         dispatch({ type: "routinePatched", routine: response.routine });
       } else {
         const call = calls.find((candidate) => candidate.id === dragged.id);
         if (!call) return;
         if (call.schedule.type === "daily" && !window.confirm("Move this entire recurring series?")) return;
-        const response = await api(`/api/calendar-calls/${call.id}`, { method: "PATCH", body: JSON.stringify({ schedule: scheduleAt(call.schedule, dragged.at, nextAt) }) });
+        const response = await api(`/api/calendar-calls/${call.id}`, { method: "PATCH", body: JSON.stringify({ schedule: scheduleAt(call.schedule, dragged.at, nextAt, ownerZone) }) });
         upsertCall(response.call);
       }
     } catch (cause) {

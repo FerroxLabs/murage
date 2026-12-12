@@ -1,5 +1,5 @@
 import {createHash,randomUUID} from 'node:crypto';
-import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,renameSync,rmSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,renameSync,rmSync,readdirSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,dirname} from 'node:path';
 import {afterEach,expect,it,vi} from 'vitest';
@@ -21,7 +21,7 @@ function desktopStop(host:ReturnType<typeof createBackupScheduleHost>,action:str
  const noop=()=>{}, disposable={dispose:noop,invalidate:noop};
  // announceQuit (meetgreet quit notice, 1.0.20) is declared above the before-quit slice; its line is not what these tests check.
  const scope={announceQuit:noop,backupScheduleHost:host,bannerNative:null,attentionSurfaces:null,internalBackupQuit:false,quitRequested:false,backgroundLifecycle:null,cuaCleanedUp:false,
-  desktopCleanup:pending,desktopShutdownStarted:false,serverStopReason:{logOnce:noop},stopDeskPresence:noop,sentinelHost:null,
+  desktopCleanup:pending,desktopShutdownStarted:false,beginCuaShutdown:noop,serverStopReason:{logOnce:noop},stopDeskPresence:noop,sentinelHost:null,
   stopAutomaticRemoteBackups:noop,localEngineLogin:{shutdown:async()=>{}},modelSignIn:disposable,mcpServers:disposable,
   notificationAuthorization:disposable,showApprovalNotification:disposable,
   // Module lets cleanupDesktopForExit now disposes (Notify 1.0.19, b0cdd0b7a, electron/main.mjs:5883); null as at startup.
@@ -190,9 +190,14 @@ it('T-wait-return: a committed wait signals only after normal return resolves; c
  const pending=h.resumeOffline().catch((error:Error)=>{settled=true;return error.message;});await ready;expect(settled).toBe(false);expect(f.c().status().phase).toBe('waiting');release();expect(await pending).toBe('BACKUP_WAITING');
  const closed=await rig({enabled:true,closed:true});closed.advance(3600001);expect((await closed.make({capture:async()=>{throw Error('BACKUP_FILE_IN_USE');}}).runClosedDue()).status).toBe('not-due');expect(closed.calls).not.toContain('normal');expect(closed.c().committedState().lastClosedResult?.status).toBe('not-due');
 });
-it.each(['tick','manual','closed','resume'])('T-side-read: corrupted side data blocks host %s without evidence changes',async entry=>{
+// The tick row changed with MAIN-RULING n4:21291 (SR08): the host's first tick runs the start, which moves an unusable wait file beside
+// (its bytes kept) and shows the job as needing review; it never captures. Every other entry still refuses it without evidence changes.
+it.each(['tick','manual','closed','resume'])('T-side-read: corrupted side data blocks host %s without evidence changes (tick: the start sets it aside for review)',async entry=>{
  const f=await rig({enabled:true,closed:true});await f.host.runNow(f.c().status().revision);const main=readFileSync(f.main,'utf8');writeFileSync(f.side,'{');const h=f.make();
- if(entry==='tick')await h.tick();else if(entry==='closed')expect((await h.runClosedDue()).reason).toBe('state-unavailable');else await expect(entry==='manual'?h.runNow(1):h.resumeOffline()).rejects.toThrow('STATE_UNAVAILABLE');
+ if(entry==='tick'){const before=f.calls.length;await h.tick();expect(f.c().status().phase).toBe('needs-review');expect(()=>lstatSync(f.side)).toThrow();
+  const aside=readdirSync(dirname(f.side)).filter(name=>/^backup-wait\.unreadable-\d+\.json$/.test(name));expect(aside).toHaveLength(1);expect(readFileSync(join(dirname(f.side),aside[0]),'utf8')).toBe('{');
+  expect(f.calls.slice(before)).not.toContain('capture');expect(f.calls.slice(before)).not.toContain('backup');f.verifyArtifacts();return;}
+ if(entry==='closed')expect((await h.runClosedDue()).reason).toBe('state-unavailable');else await expect(entry==='manual'?h.runNow(1):h.resumeOffline()).rejects.toThrow('STATE_UNAVAILABLE');
  expect(readFileSync(f.main,'utf8')).toBe(main);expect(readFileSync(f.side,'utf8')).toBe('{');expect(f.calls).not.toContain('capture');f.verifyArtifacts();
 });
 
@@ -224,8 +229,8 @@ it('T-citations T-nothing-deletes: physical path facts and the raw/effective bou
 });
 
 import {createRequire,syncBuiltinESMExports} from 'node:module';
-import {symlinkSync} from 'node:fs';
-it.each((['due','handoff-armed'] as const).flatMap(phase=>['malformed','inconsistent','oversized','symlink','directory','EACCES','EIO'].map(kind=>({phase,kind}))))('T-side-read: torn $phase with $kind blocks every entry until the learned floor is restored',async({phase,kind})=>{
+import {symlinkSync,lstatSync,readlinkSync} from 'node:fs';
+it.each((['due','handoff-armed'] as const).flatMap(phase=>['malformed','inconsistent','oversized','symlink','directory','EACCES','EIO'].map(kind=>({phase,kind}))))('T-side-read: torn $phase with $kind: a failed read blocks every entry until the learned floor is restored; an unusable file is set aside for review at the start',async({phase,kind})=>{
  const f=await rig({enabled:true,closed:true});await f.host.runNow(f.c().status().revision);
  const original=JSON.parse(readFileSync(f.main,'utf8'));original.job.phase=phase;if(phase==='due')delete original.job.handoff;
  const state=f.c().status();f.c().waitHandoff(state.job!.id,{cause:'space',code:'BACKUP_DISK_FULL',drive:'backup'},{destinationRef:state.schedule.destinationRef!,at:f.now(),layout:'split',mode:'pinned',floors:{backup:200*GiB}});
@@ -235,6 +240,29 @@ it.each((['due','handoff-armed'] as const).flatMap(phase=>['malformed','inconsis
  else if(!['EACCES','EIO'].includes(kind))writeFileSync(f.side,kind==='malformed'?'{':kind==='oversized'?' '.repeat(128*1024+1):JSON.stringify({version:2,wait:{jobId:state.job!.id}}));
  else {fs.readFileSync=((file,...args)=>{if(String(file)===f.side)throw Object.assign(Error('read failed'),{code:kind});return read(file,...args);}) as typeof fs.readFileSync;syncBuiltinESMExports();}
  const before=f.calls.length;
+ // MAIN-RULING n4:21291 (SR08): a wait file this build cannot use (every kind but a failed read) is refused unchanged by manual and resume,
+ // and the start moves it beside (bytes kept) and shows the job as needing review; it is never resumed and never captures.
+ if(!['EACCES','EIO'].includes(kind)){
+  const sideBytes=kind==='symlink'||kind==='directory'?undefined:readFileSync(f.side,'utf8');
+  // the original filesystem object (inode, link target) must survive the refusals and be the one moved aside
+  const sideIno=lstatSync(f.side).ino,sideLink=kind==='symlink'?readlinkSync(f.side):undefined;
+  const same=(file:string)=>{expect(lstatSync(file).ino).toBe(sideIno);if(sideLink!==undefined)expect(readlinkSync(file)).toBe(sideLink);};
+  const h=f.make();await expect(h.runNow(state.revision)).rejects.toThrow('STATE_UNAVAILABLE');await expect(h.resumeOffline()).rejects.toThrow('STATE_UNAVAILABLE');
+  expect((await h.runClosedDue()).reason).toBe('state-unavailable');
+  expect(readFileSync(f.main,'utf8')).toBe(raw);same(f.side);if(sideBytes!==undefined)expect(readFileSync(f.side,'utf8')).toBe(sideBytes);expect(f.calls.slice(before)).toEqual([]);f.verifyArtifacts();
+  expect(h.reconcileStartup()).toMatchObject({blocked:false,phase:'needs-review'});expect(f.c().status().phase).toBe('needs-review');expect(()=>lstatSync(f.side)).toThrow();
+  const aside=readdirSync(dirname(f.side)).filter(name=>/^backup-wait\.unreadable-\d+\.json$/.test(name));expect(aside).toHaveLength(1);
+  const asidePath=join(dirname(f.side),aside[0]);same(asidePath);
+  if(kind==='symlink')expect(lstatSync(asidePath).isSymbolicLink()).toBe(true);else if(kind==='directory')expect(lstatSync(asidePath).isDirectory()).toBe(true);
+  else expect(readFileSync(asidePath,'utf8')).toBe(sideBytes);
+  const calls=f.calls.slice(before);
+  expect(h.reconcileStartup()).toMatchObject({blocked:false,phase:'needs-review'});await h.tick();expect((await h.runClosedDue()).status).toBe('needs-review');
+  await expect(h.runNow(state.revision)).rejects.toThrow('REVIEW_REQUIRED');await expect(h.resumeOffline()).rejects.toThrow('REVIEW_REQUIRED');
+  expect(f.c().status().phase).toBe('needs-review');expect(calls).toEqual([]);
+  // the refused resume reopens the workspace (backup-schedule-host.mjs failure path); nothing captures or launches a backup
+  expect(f.calls.slice(before)).toEqual(['normal']);
+  f.verifyArtifacts();return;
+ }
  try{
   const h=f.make();expect(h.reconcileStartup().blocked).toBe(true);await h.tick();expect((await h.runClosedDue()).reason).toBe('state-unavailable');
   await expect(h.runNow(state.revision)).rejects.toThrow('STATE_UNAVAILABLE');await expect(h.resumeOffline()).rejects.toThrow('STATE_UNAVAILABLE');

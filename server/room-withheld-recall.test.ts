@@ -274,7 +274,11 @@ it("P1: an owner's correction of a pin resting on a withheld reply is delivered"
 });
 
 // Astra P1 audit #4: pins left out do not count toward the handle limit.
-it("P1: pins left out do not count toward the pin limit", async () => {
+// 1.0.26 q1026-memtestflakes (a): its own budget. It needs MEMORY_HANDLE_LIMIT + 1 pins (the limit is fixed, so no smaller
+// fixture reaches the assertion), and they never fit the capped pin share (pinBudget), so the first bundle trims about 750 of
+// them one at a time, re-rendering the rest each pass (bundle.ts over-budget loop): 40 s on an idle runner, a 58 s median
+// under parallel load, past the suite's 45 s. Measured, not guessed; the trimming cost is reported to MAIN separately.
+it("P1: pins left out do not count toward the pin limit", { timeout: 150_000 }, async () => {
   const { record } = daxRoomReply();
   const a = access("finch", "closing-chat");
   // The pins are set up in one transaction (each save nests in it): as one

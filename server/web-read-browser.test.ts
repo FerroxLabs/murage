@@ -3,7 +3,6 @@ import { BrowserExtensionExecutor, type ExtensionDocument } from "./browser-exte
 import { HTML_LENGTH_EXPRESSION } from "./browser-extension-page-scripts.ts";
 import { describe, expect, it, vi } from "vitest";
 import { callTool } from "./drivers/browser-proxy.ts";
-import { createHeadlessBrowserProxy, type EngineClient } from "./drivers/headless-browser-proxy.ts";
 import { validateHeadlessBrowserCall, listHeadlessBrowserTools } from "./browser-engine-policy.ts";
 import { WebDocuments } from "./web-documents.ts";
 
@@ -27,35 +26,6 @@ describe("browser saved-document parity", () => {
   });
   it("built-in browser refuses upstream truncation", async () => {
     await expect(callTool("browser_read", {}, async () => ({ text: "prefix", truncated: true }))).rejects.toThrow("incomplete");
-  });
-  it("headless captures full HTML and never calls native read, even for continuation", async () => {
-    const request = vi.fn(async (_method: string, params?: Record<string, unknown>) => {
-      if (params?.name === "agent_browser_get_url") return { structuredContent: { response: { success: true, data: { url: "https://example.test" } } } };
-      if (params?.name === "agent_browser_eval") return { structuredContent: { response: { success: true, data: { result: `<p>${text}</p>` } } } };
-      return {};
-    });
-    const client: EngineClient = { request, close: async () => {} };
-    const proxy = createHeadlessBrowserProxy({ authorize: async () => ({ spec: { command: "/fixture", args: [], env: {} }, held: false }), start: () => client, closeSession: async () => {} });
-    const read = async (args: Record<string, unknown>) => {
-      const reply = await proxy.handle({ id: 1, method: "tools/call", params: { name: "agent_browser_read", arguments: args } }) as any;
-      expect(reply.result.isError).not.toBe(true);
-      return reply.result.structuredContent;
-    };
-    try {
-      let page = await read({});
-      const handle = page.handle;
-      let rebuilt = "";
-      for (;;) {
-        // The saved range is fenced; remove only the fixed wrapper, not page text.
-        const start = page.content.indexOf("\n") + 1, end = page.content.lastIndexOf("\n");
-        rebuilt += page.content.slice(start, end);
-        if (page.eof) break;
-        page = await read({ handle, offset: page.next_offset });
-      }
-      expect(rebuilt).toBe(text);
-      expect(request.mock.calls.filter(([, p]) => p?.name === "agent_browser_eval")).toHaveLength(1);
-      expect(request.mock.calls.some(([, p]) => p?.name === "agent_browser_read")).toBe(false);
-    } finally { await proxy.close(); }
   });
   it("Chrome transport captures once and refuses missing slices or oversized pages", async () => {
     const doc: ExtensionDocument = { profileId: "fixture", tabId: 1, frameId: "frame", navigationEpoch: 1, origin: "https://example.test", url: "https://example.test" };

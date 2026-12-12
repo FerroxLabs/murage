@@ -22,7 +22,7 @@ import { scopeRow } from "./memory/scope-id.ts";
 
 export type PartitionRef = { kind: "home" } | { kind: "team"; teamId: string } | { kind: "project"; groupId: string } | { kind: "room"; groupId: string } | { kind: "general" };
 export type Partition = PartitionRef | { kind: "isolated"; threadId: string } | { kind: "project"; groupId: string; homeMember: boolean };
-export const EXECUTION_STORE_KEYS = ["bots", "groups", "bot", "group", "taskByThread", "threadIdsForBot", "createTask", "patchTask", "createSharedWorkTask", "ensureProjectDesk", "projectBotForTask", "activeTextLines", "releaseTaskProcedures", "releaseGroupProcedures"] as const;
+export const EXECUTION_STORE_KEYS = ["bots", "groups", "bot", "group", "taskByThread", "threadIdsForBot", "createTask", "patchTask", "createSharedWorkTask", "ensureProjectDesk", "projectBotForTask", "activeTextLines", "releaseTaskProcedures", "releaseGroupProcedures", "forgetPhraseInChats", "forgetWordsInChats"] as const;
 export type ExecutionStorePort = Pick<Store, typeof EXECUTION_STORE_KEYS[number]>;
 let currentStore: ExecutionStorePort | undefined;
 let turnLookup: (generation: string) => { botId: string; threadId: string } | undefined = () => undefined;
@@ -349,6 +349,12 @@ function ownerCardReviewWake(row: Record<string, unknown>, botId: string): boole
   const split = kept ? db.prepare("SELECT * FROM room_requests WHERE id=?").get(kept[1]) : undefined;
   return !!split && split.verb === "wake" && split.parent_id === run.id && split.to_bot_id === botId && review(String(split.admission_key));
 }
+/** Whether a card result is owed for this request (one seek; a missing table = no row). */
+function owedCardDelivery(requestId: string): boolean {
+  // only a missing table reads as no row; any other error (a busy database) is thrown, so the delivery stays owed and is tried again
+  try { return !!database().prepare("SELECT 1 FROM project_card_delivery_owed WHERE request_id=?").get(requestId); }
+  catch (error) { if (/no such table/.test(error instanceof Error ? error.message : String(error))) return false; throw error; }
+}
 export function authorizeWork(input: WorkEdge, continuing = false): WorkResult {
   const store = currentStore;
   const refuse = (code: WorkRefusal, line = "This bot cannot be reached from here."): WorkResult => ({ ok: false, code, line, retry: code === "shared_paused" ? "queue" : "never" });
@@ -380,7 +386,8 @@ export function authorizeWork(input: WorkEdge, continuing = false): WorkResult {
   // Keep an entirely disabled cross-team sharing feature off.
   if (input.edge === "peer" && input.ownerAudience && ownerNoLimitsSource(store, input.requesterBotId, input.requesterThreadId)) {
     if (loadConfig().features?.botsSharedAcrossTeams === false && sectionKey(store.bot(input.requesterBotId)?.section) !== sectionKey(target.section)) {
-      return refuse("shared_paused", "Sharing across teams is off. Turn it on in Settings → Features.");
+      // No Settings page has a switch for this (SWEEP-1210 SE26): the line names no place.
+      return refuse("shared_paused", "Sharing across teams is turned off, so this bot can't take work from another team.");
     }
     return { ok: true, clause: 4 };
   }
@@ -392,7 +399,12 @@ export function authorizeWork(input: WorkEdge, continuing = false): WorkResult {
   const task = threadId === undefined ? undefined : currentStore?.taskByThread && currentStore.bot(target.id)?.tasks === target.tasks ? currentStore.taskByThread(target.id, threadId) : target.tasks?.find(t => t.threadId === threadId);
   const work = task?.sharedWork;
   if ((work || tag?.kind === "team") && row?.not_owner_audience === 1) return refuse("not_reachable");
-  if (task?.channelProjectDesk?.archivedAt !== undefined) return refuse("archived", "This project conversation is archived.");
+  // SR16 (MAIN-RULING :22492): an archived desk still lets out a card result that was owed before the archive (End, Close and boot archive
+  // after the run ended; a result still checking or behind a write lock is retried later). Only edge deliver, only when this gate finds the
+  // request's project_card_delivery_owed row (owed rows are written only when a run ends), only into that project's main room; every check
+  // below still runs. Dispatch, resume, peer and wrapper stay refused.
+  if (task?.channelProjectDesk?.archivedAt !== undefined && !(input.edge === "deliver" && row && owedCardDelivery(String(row.id))
+    && input.destinationThreadId === store.groups.find(group => group.id === row.group_id)?.threadId)) return refuse("archived", "This project conversation is archived.");
   if (input.edge === "deliver" && target.partitionedAt !== undefined && !threadId) return refuse("binding_mismatch");
   if (input.edge !== "peer" && row) {
     if (row.to_bot_id && row.to_bot_id !== target.id || (input.edge === "dispatch" || input.edge === "resume") && row.target_thread_id && row.target_thread_id !== threadId) return refuse("binding_mismatch");

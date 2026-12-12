@@ -18,6 +18,10 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { randomUUID } from "node:crypto";
+import { HELD_RELAY_PID, holdBotRelay } from "../testing/held-relay-fixture.ts";
+import { decorateOwnerTurnInstance, setOwnerTurnResolver } from "../harness/power-owner-adapter.ts";
+import { relayHeld } from "./cli-mount-relay.ts";
 
 import { ensureDirs } from "../config.ts";
 import type { ProviderInstance } from "../contracts.ts";
@@ -41,8 +45,9 @@ import {
   STATIC_ANTIGRAVITY_MODELS,
 } from "./antigravity.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
-import { TURN_ASK_RULES } from "../../shared/ask-wording.ts";
+import { TURN_ASK_FENCE_RULES } from "../../shared/ask-wording.ts";
 import { ASK_STOP_REASON } from "./ask-stop.ts";
+import { W3 } from "../testing/sr11-words.ts";
 
 const FAKE_CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "testing", "fake-agy-cli.ts");
 
@@ -150,13 +155,27 @@ describe("Antigravity decodeConfig", () => {
 // a stand-in and every spawnCli job argument is recorded; the real spawnCli still runs (off Windows a job changes nothing).
 // Each call names a fresh job, as engineJob does: on Windows spawnCli really creates the named job, and a second launch while a
 // first (warm) one still holds the same name is refused with EEXIST by design (procs.ts createPipJob).
-const jobProbe = vi.hoisted(() => ({ issued: [] as Array<{ name: string }>, jobs: [] as unknown[], badCli: null as string | null, hostPower: false }));
+const jobProbe = vi.hoisted(() => ({ issued: [] as Array<{ name: string }>, jobs: [] as unknown[], badCli: null as string | null, hostPower: false, treeHeldOnce: false, lastPid: 0, treeUnconfirmed: false }));
+// q1024-steerquar: the held relay's stand-in engine and mount children (testing/held-relay-fixture.ts HELD_RELAY_PID; a literal, as a mock factory may not import procs' importers).
+const heldRelayPid = vi.hoisted(() => 2_000_000_017);
 vi.mock("../procs.ts", async (original) => {
   const actual = await original<typeof import("../procs.ts")>();
   return {
     ...actual,
+    // q1024-relayquar: the stand-in pid names no process, so it is "alive" here, or its hold would clear at once (cli-mount-relay.ts childGone).
+    pidAlive: (pid: number) => pid === heldRelayPid || actual.pidAlive(pid),
+    killCliTree: (...args: Parameters<typeof actual.killCliTree>) => { if (args[0].pid !== heldRelayPid) actual.killCliTree(...args); },
+    awaitCliTreeStopped: (...args: Parameters<typeof actual.awaitCliTreeStopped>) => {
+      if (args[0].pid === heldRelayPid) return Promise.resolve(false);
+      // SR11 S-i (Stop row): a row can make every tree close read as unconfirmed (the child really ends; only the confirmation is missing)
+      if (jobProbe.treeUnconfirmed) return actual.awaitCliTreeStopped(...args).then(() => false);
+      // SR11 S-i: the turn child's tree reads as not confirmed stopped once (the engine's close is unconfirmed), then as itself
+      if (jobProbe.treeHeldOnce && args[0].pid === jobProbe.lastPid) { jobProbe.treeHeldOnce = false; return Promise.resolve(false); }
+      return actual.awaitCliTreeStopped(...args);
+    },
+    cliTreeStoppedSignal: (...args: Parameters<typeof actual.cliTreeStoppedSignal>) => args[0].pid === heldRelayPid ? new Promise<true>(() => {}) : actual.cliTreeStoppedSignal(...args),
     engineJob: () => { const job = { name: `Local\\murage-pip-eng-probe-${process.pid}-${jobProbe.issued.length}` }; jobProbe.issued.push(job); return job; },
-    spawnCli: (...args: Parameters<typeof actual.spawnCli>) => { jobProbe.jobs.push(args[3]); return actual.spawnCli(...(jobProbe.badCli ? ([jobProbe.badCli, ...args.slice(1)] as typeof args) : args)); },
+    spawnCli: (...args: Parameters<typeof actual.spawnCli>) => { jobProbe.jobs.push(args[3]); return ((child) => { jobProbe.lastPid = child.pid ?? 0; return child; })(actual.spawnCli(...(jobProbe.badCli ? ([jobProbe.badCli, ...args.slice(1)] as typeof args) : args))); },
     // USAGE-1 (ruling U): a row can make the turn child read as a host-power refusal
     hostPowerRefused: (child: Parameters<typeof actual.hostPowerRefused>[0]) => jobProbe.hostPower || actual.hostPowerRefused(child),
   };
@@ -308,6 +327,48 @@ describe("Antigravity turns (fake CLI)", () => {
       removeTempDirSync(home);
     }
   }, 10_000);
+
+  // SR11 S-i (MAIN-RULING n4:22120, words n4:22121 (A)): an engine whose close is not confirmed says so with the way out (a new chat, or a
+  // restart when something else has to wait), and names no Stop: nobody pressed one here. Entry: adapter.sendTurn, the driver's own close.
+  it("SR11 S-i: an engine close that is not confirmed tells the chat it stays busy and how to carry on, naming no Stop", async () => {
+    const home = mkdtempSync(join(tmpdir(), "murage-agy-sr11-"));
+    instance = await AntigravityDriver.create({ instanceId: "agy-sr11", displayName: undefined, environment: { HOME: home }, enabled: true, config: { cli: FAKE_CLI, fullAuto: true } });
+    recorder = recordEvents(instance.adapter);
+    jobProbe.treeHeldOnce = true;
+    try {
+      await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-sr11", text: "hello" });
+      await expect.poll(() => (recorder.events.find((e) => e.type === "runtime.error") as any)?.message, { timeout: 8_000 }).toBe(W3("Antigravity"));
+      expect(jobProbe.treeHeldOnce).toBe(false);
+    } finally {
+      jobProbe.treeHeldOnce = false;
+      removeTempDirSync(home);
+    }
+  }, 10_000);
+
+  // SR11 S-i (antigravity.ts child close, tree close unconfirmed): the chat says W3 with the engine named and no Stop.
+  it("SR11 S-i: a child whose tree close is never confirmed says the engine-named not-closed sentence, with no Stop in it", async () => {
+    const home = mkdtempSync(join(tmpdir(), "murage-agy-unconfirmed-"));
+    const readyFile = join(home, "ready");
+    instance = await AntigravityDriver.create({
+      instanceId: "agy-unconfirmed",
+      displayName: undefined,
+      environment: { HOME: home, FAKE_AGY_DELAY_MS: "10000", FAKE_AGY_READY_FILE: readyFile },
+      enabled: true,
+      config: { cli: FAKE_CLI, fullAuto: true },
+    });
+    recorder = recordEvents(instance.adapter);
+    jobProbe.treeUnconfirmed = true;
+    try {
+      await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-unconfirmed", text: "hold" });
+      await expect.poll(() => existsSync(readyFile), { timeout: 2_000 }).toBe(true);
+      void instance.adapter.interruptTurn("t-unconfirmed").catch(() => {});
+      const closing: any = await recorder.until((e) => e.type === "runtime.error");
+      expect(closing.message).toBe(W3("Antigravity")); expect(closing.message).not.toMatch(/Stop/);
+    } finally {
+      jobProbe.treeUnconfirmed = false;
+      removeTempDirSync(home);
+    }
+  }, 15_000);
 
   // CLOSE-STOP source: the server settles a turn only through the source its send was admitted under, so an end made outside the send keeps it.
   for (const end of ["quit", "Stop"] as const) {
@@ -472,7 +533,8 @@ describe("Antigravity turns (fake CLI)", () => {
       await recorder.until((event) => event.type === "turn.completed");
 
       const seen = JSON.parse(readFileSync(dump, "utf8"));
-      expect(seen.prompt).toBe(`${system}\n\n${TURN_ASK_RULES}\n\nreview the video`);
+      // q1024-toolgaps2: no agents server is mounted on this turn, so the rule line is the fenced-block one
+      expect(seen.prompt).toBe(`${system}\n\n${TURN_ASK_FENCE_RULES}\n\nreview the video`);
       expect(seen.argv).toContain("--input-format");
       expect(seen.argv).not.toContain("--print");
       expect(JSON.stringify(seen.argv)).not.toContain("room instructions");
@@ -1090,7 +1152,6 @@ describe("Antigravity Murage MCP config", () => {
         MURAGE_COMMS_TOKEN: token,
         MURAGE_BOT_ID: "gemini-bot",
         MURAGE_THREAD_ID: "thread-1",
-        MURAGE_TURN_DEPTH: "0",
       },
     },
   });
@@ -1103,7 +1164,6 @@ describe("Antigravity Murage MCP config", () => {
       MURAGE_COMMS_TOKEN: token,
       MURAGE_BOT_ID: "gemini-bot",
       MURAGE_THREAD_ID: "thread-1",
-      MURAGE_TURN_DEPTH: "0",
     },
   });
 
@@ -1195,6 +1255,94 @@ describe("Antigravity Murage MCP config", () => {
       [`${ANTIGRAVITY_CUSTOM_MCP_PREFIX}notes`]: { command: "npx", args: ["-y", "@x/notes"], env: { NOTES_TOKEN: "n" } },
     });
   });
+
+  // q1024-steerquar (antigravity driver path, OPUS 583d64b809 H3 + H2, ASTRA 356cdf85f9): through the registry's owner decorator, the
+  // owner's mounted send runs past a held bot relay, and its relay starts no second copy of the custom integration (Antigravity names
+  // it murage-custom-<name>) whose held mount child is unconfirmed; an unheld one starts; a guest send and the held relay stay fenced.
+  it("q1024-steerquar antigravity: the owner's mounted send passes a held relay without a second copy of its unconfirmed integration", async () => {
+    expect(HELD_RELAY_PID, "fixture: the mocked pid is the held engine").toBe(heldRelayPid);
+    ensureDirs();
+    chmodSync(FAKE_CLI, 0o755);
+    const instance = await AntigravityDriver.create({ instanceId: "agy-steerquar", displayName: undefined, environment: {}, enabled: true, config: { cli: FAKE_CLI, fullAuto: true } });
+    const recorder = recordEvents(instance.adapter);
+    const marks = mkdtempSync(join(tmpdir(), "steerquar-agy-"));
+    const integration = (name: string) => ({ command: process.execPath, args: ["-e", "require('fs').appendFileSync(process.argv[1], 'started\\n'); process.stdin.resume()", join(marks, name)], env: {} });
+    const starts = (name: string) => existsSync(join(marks, name)) ? readFileSync(join(marks, name), "utf8").split("\n").filter(Boolean).length : 0;
+    const botId = `steerquar-agy-${randomUUID()}`;
+    const held = await holdBotRelay(botId, { "murage-custom-notes": integration("notes-held") });
+    setOwnerTurnResolver(threadId => threadId.startsWith("owner-"));
+    try {
+      const adapter = decorateOwnerTurnInstance(instance).adapter;
+      const integrations = { custom: { notes: integration("notes"), calendar: integration("calendar") } };
+      const guest = await adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "guest-agy-quar", text: "one", integrations, warmIdentity: { botId, audience: "non-owner" } })
+        .then(() => "sent", (error: unknown) => String(error));
+      expect(guest, "q1024-relayquar (MAIN: a held mount never blocks a turn): a guest send to the held bot is not refused").toBe("sent");
+      const owner = await adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "owner-agy-quar", text: "one", integrations, warmIdentity: { botId, audience: "owner" } })
+        .then(({ turnId }) => turnId, (error: unknown) => `refused: ${String(error)}`);
+      expect(owner, "the owner's send is never refused by the held relay").not.toMatch(/^refused:/);
+      expect(await recorder.until(e => e.type === "turn.completed" && e.turnId === owner, 20_000), "the owner's turn runs to its reply").toMatchObject({ threadId: "owner-agy-quar", ok: true });
+      // q1024-relayquar: the guest's turn runs too now, so the guest and the owner each started their own calendar.
+      expect(starts("calendar"), "an integration the held relay did not have starts for the guest and the owner").toBe(2);
+      expect(starts("notes"), "no second copy of the integration whose held child is unconfirmed").toBe(0);
+      expect(relayHeld(held), "the held relay stays quarantined").toBe(true);
+    } finally { setOwnerTurnResolver(() => false); recorder.stop(); await instance.dispose(); rmSync(marks, { recursive: true, force: true }); }
+  }, 40_000);
+
+  // q1024-steerquar (FABLE 5f77117f74 H2 site): Antigravity mounts the computer and teammate servers under its reserved keys
+  // murage-computer / murage-agents (antigravity.ts ANTIGRAVITY_COMPUTER_MCP_KEY / ANTIGRAVITY_AGENTS_MCP_KEY), not "computer" /
+  // "agents". A held, unconfirmed child under either key gets no second copy on the owner's send; one key at a time, so each row
+  // proves its own key, while the other key, unheld, still starts.
+  it.each([["murage-computer", "murage-agents"], ["murage-agents", "murage-computer"]])("q1024-steerquar antigravity: no second copy of a held %s child on the owner's send", async (heldKey, freeKey) => {
+    expect(HELD_RELAY_PID, "fixture: the mocked pid is the held engine").toBe(heldRelayPid);
+    ensureDirs();
+    chmodSync(FAKE_CLI, 0o755);
+    const instance = await AntigravityDriver.create({ instanceId: "agy-steerquar-keys", displayName: undefined, environment: {}, enabled: true, config: { cli: FAKE_CLI, fullAuto: true } });
+    const recorder = recordEvents(instance.adapter);
+    const marks = mkdtempSync(join(tmpdir(), "steerquar-agy-keys-"));
+    const integration = (name: string) => ({ command: process.execPath, args: ["-e", "require('fs').appendFileSync(process.argv[1], 'started\\n'); process.stdin.resume()", join(marks, name)], env: {} });
+    const starts = (name: string) => existsSync(join(marks, name)) ? readFileSync(join(marks, name), "utf8").split("\n").filter(Boolean).length : 0;
+    const botId = `steerquar-agy-keys-${randomUUID()}`;
+    const held = await holdBotRelay(botId, { [heldKey]: integration("held") });
+    setOwnerTurnResolver(threadId => threadId.startsWith("owner-"));
+    try {
+      const adapter = decorateOwnerTurnInstance(instance).adapter;
+      const integrations = { localComputer: integration("murage-computer"), agents: integration("murage-agents") };
+      const owner = await adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "owner-agy-keys", text: "one", integrations, warmIdentity: { botId, audience: "owner" } })
+        .then(({ turnId }) => turnId, (error: unknown) => `refused: ${String(error)}`);
+      expect(owner, "the owner's send is never refused by the held relay").not.toMatch(/^refused:/);
+      expect(await recorder.until(e => e.type === "turn.completed" && e.turnId === owner, 20_000), "the owner's turn runs to its reply").toMatchObject({ threadId: "owner-agy-keys", ok: true });
+      expect(starts(freeKey), "the reserved-key mount the held relay did not have starts for the owner").toBe(1);
+      expect(starts(heldKey), "no second copy of the reserved-key mount whose held child is unconfirmed").toBe(0);
+      expect(relayHeld(held), "the held relay stays quarantined").toBe(true);
+    } finally { setOwnerTurnResolver(() => false); recorder.stop(); await instance.dispose(); rmSync(marks, { recursive: true, force: true }); }
+  }, 40_000);
+
+  // q1024-steerquar (ASTRA 0faec876bb High, the other direction): a bot switched from Codex to Antigravity. The held relay ran the
+  // computer / teammate process as "computer" / "agents"; Antigravity mounts the same process as murage-computer / murage-agents.
+  it.each([["computer", "murage-computer", "murage-agents"], ["agents", "murage-agents", "murage-computer"]])("q1024-steerquar antigravity after Codex: no second copy of a held %s child as %s", async (heldName, agyKey, freeKey) => {
+    expect(HELD_RELAY_PID, "fixture: the mocked pid is the held engine").toBe(heldRelayPid);
+    ensureDirs();
+    chmodSync(FAKE_CLI, 0o755);
+    const instance = await AntigravityDriver.create({ instanceId: "agy-steerquar-switch", displayName: undefined, environment: {}, enabled: true, config: { cli: FAKE_CLI, fullAuto: true } });
+    const recorder = recordEvents(instance.adapter);
+    const marks = mkdtempSync(join(tmpdir(), "steerquar-agy-switch-"));
+    const integration = (name: string) => ({ command: process.execPath, args: ["-e", "require('fs').appendFileSync(process.argv[1], 'started\\n'); process.stdin.resume()", join(marks, name)], env: {} });
+    const starts = (name: string) => existsSync(join(marks, name)) ? readFileSync(join(marks, name), "utf8").split("\n").filter(Boolean).length : 0;
+    const botId = `steerquar-agy-switch-${randomUUID()}`;
+    const held = await holdBotRelay(botId, { [heldName]: { ...integration(agyKey), env: { FIXTURE_TURN_TOKEN: "earlier-turn" } } });
+    setOwnerTurnResolver(threadId => threadId.startsWith("owner-"));
+    try {
+      const adapter = decorateOwnerTurnInstance(instance).adapter;
+      const integrations = { localComputer: integration("murage-computer"), agents: integration("murage-agents") };
+      const owner = await adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "owner-agy-switch", text: "one", integrations, warmIdentity: { botId, audience: "owner" } })
+        .then(({ turnId }) => turnId, (error: unknown) => `refused: ${String(error)}`);
+      expect(owner, "the owner's send is never refused by the held relay").not.toMatch(/^refused:/);
+      expect(await recorder.until(e => e.type === "turn.completed" && e.turnId === owner, 20_000), "the owner's turn runs to its reply").toMatchObject({ threadId: "owner-agy-switch", ok: true });
+      expect(starts(freeKey), "the integration the held relay did not have starts for the owner").toBe(1);
+      expect(starts(agyKey), "no second copy of the integration whose held Codex child is unconfirmed").toBe(0);
+      expect(relayHeld(held), "the held relay stays quarantined").toBe(true);
+    } finally { setOwnerTurnResolver(() => false); recorder.stop(); await instance.dispose(); rmSync(marks, { recursive: true, force: true }); }
+  }, 40_000);
 
   it("never mounts custom servers without full auto, where print mode cannot ask", async () => {
     ensureDirs();

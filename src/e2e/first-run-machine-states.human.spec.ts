@@ -38,9 +38,8 @@
 //
 // HOW THE MACHINE IS ARRANGED, AND WHY NOTHING HERE IS STUBBED.
 //
-// `setup-blocked.config.ts` sets the rule: nothing stubs a route, and the
-// setup routes are driven exactly as the app drives them. Same here, with the
-// one difference that this file may not add a config, so it arranges the
+// The rule: nothing stubs a route, and the setup routes are driven exactly as
+// the app drives them. This file may not add a config, so it arranges the
 // machine through the app's OWN desktop routes instead of at boot:
 //
 //   · `PATCH /api/instances/:id {enabled:false}` is the Engines settings

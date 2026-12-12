@@ -207,7 +207,9 @@ it.each(["Stop all", "bot Stop", "restart"])("%s handles a live card beside a ba
     for (const [g, card] of [[group, live], [retryGroup, backoff]]) {
       await expect.poll(async () => (await board(g)).find((c: any) => c.id === card.id)?.waitingOn?.kind, { timeout: 45000 }).toBe(action === "restart" ? "restart" : "stopped");
       expect((await board(g)).find((c: any) => c.id === card.id)).toMatchObject({ state: "waiting", generation: 1, attempt: 1, failures: 0 });
-      if (action === "restart") expect(requestFor(card.id)?.state).toBe("unknown");
+      // the running card's run is cut off by the restart; the queued backoff run is cancelled by the 1.0.26 update's step 0 (design r4 7
+      // step 0 item 2, project-updates.ts drainCardWork), and its card still waits for the owner's Retry step or Skip
+      if (action === "restart") expect(requestFor(card.id)?.state).toBe(card === backoff ? "cancelled" : "unknown");
     }
     // Cross the abandoned retry deadline; no second provider prompt is accepted.
     await new Promise(resolve => setTimeout(resolve, 6500));

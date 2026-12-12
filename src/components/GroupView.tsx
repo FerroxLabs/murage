@@ -28,16 +28,14 @@ import { isErrorActivity } from "../../shared/message-visibility";
 import { MurageMessageRow } from "./MurageMessageRow";
 import { ExportPasteNote } from "./ExportPasteNote";
 import { messageActor, sameThreadReply, channelReadOnlyReason } from "@/lib/project-presentation";
-import { ProjectStrip } from "./ProjectStrip";
 import { ProjectTabs } from "./ProjectTabs";
 import { ProjectViewBody } from "./ProjectViewBody";
-import { projectSurfaceEnabled, projectWriteReason } from "@/lib/project-client";
-import { ProjectSinceYouLeftLazy } from "./ProjectSinceYouLeftLazy";
+import { projectCloseOffered, projectSurfaceEnabled, projectWriteReason } from "@/lib/project-client";
 import { useProject } from "@/lib/use-project";
 import { DeletionNoteBanner } from "./DeletionNoteBanner";
 import { chatDeletionNote, dismissDeletionNote } from "@/lib/deletion-notes";
 import { ApprovedStepsRow, isApprovedStepsLine } from "./ApprovedStepsRow";
-import { settledHeldQueue } from "./EngineNotes";
+import { HeldQueueRow } from "./EngineNotes";
 import { ImageRecordRow, isImageRecordLine } from "./ImageRecordRow";
 import { DelegationWaitRow } from "./DelegationWaitRow";
 import { FolderPromptRow } from "./FolderPromptRow";
@@ -68,7 +66,7 @@ import { BotAvatar } from "./Avatar";
 import { roomAuthor } from "@/lib/room-author";
 import { startsBotTurn } from "@/lib/room-speakers";
 import { RoomCommChip, RoomSpeakerLabel } from "./RoomSpeakerLabel";
-import { MessageOutcome, OutcomeRailButtons, OutcomesProvider, ProposedOutcomeCard, outcomeSheetActions, useOutcomes } from "./OutcomeMark";
+import { MessageOutcome, OutcomeRailButtons, OutcomesProvider, RoomProposedOutcome, outcomeSheetActions, useOutcomes } from "./OutcomeMark";
 import { useRoomOutcomes } from "@/lib/outcomes";
 import { TurnPresence } from "./TurnPresence";
 import { useReplyPop } from "./use-reply-pop";
@@ -99,11 +97,11 @@ import { McpEnableCard, McpSignInCard, PublishCard, RoomShareAsk, RoomShareCard 
 import { QuestionCard } from "./QuestionCard";
 import { isQuestionCard } from "../../shared/questions";
 import { ManageMembersPanel } from "./ManageMembersPanel";
-import { ChannelDetailsPanel, channelNoun, type ChannelDetailsSection } from "./ChannelDetailsPanel";
-import { ProjectHome } from "./ProjectHome";
+import { ChannelDetailsPanel, channelNoun, saveChannelInstructions, useInstructionsSave, type ChannelDetailsSection } from "./ChannelDetailsPanel";
+import { ProjectHeader, ProjectSidePanel, ProjectStarters, projectStarters, type ProjectPanelTab, type ProjectSettingsTab } from "./ProjectPage";
+const ProjectSettings = retryableLazy(() => import("./ProjectSettingsDialog"));
 import { ConfirmDelete } from "./ConfirmDelete";
 import { CHANNEL_PROJECT_GOAL_MAX } from "../../shared/project";
-import { channelProjectStatusLabel } from "@/lib/channel-surface";
 import { groupActivityRuns, interimSteps, itemKeyHolding, transcriptItemKey } from "@/lib/activity-runs";
 import { TranscriptTail } from "./TranscriptTail";
 import { tailOf } from "@/lib/transcript-tail";
@@ -169,7 +167,6 @@ import { useRoomChips } from "@/lib/learned-chips";
 import { ChipsProvider, MessageChip } from "./LearnedChip";
 import { useReplyDraft } from "@/lib/drafts";
 import { modShortcut } from "@/lib/mod-shortcut";
-import { useProjectVisit } from "@/lib/use-project-visit";
 import { useMessageById } from "@/lib/held-message";
 import { findTask, isTruncated } from "@/lib/task-window";
 import { loadProjectTab, projectViewTab, saveProjectTab, type ProjectTab } from "@/lib/project-tab";
@@ -220,6 +217,7 @@ export function RoomErrorRow({ message, member, roomThreadId, onRetry }: {
       turnId={message.turnId}
       incident={{ threadId: roomThreadId, messageId: message.id }}
       onOpenProviderSettings={() => dispatch({ type: "toggleAppSettings", open: true, section: member.modelSelection.connectionId ? "models" : "engines" })}
+      onOpenAppSettings={(section, anchor) => dispatch({ type: "toggleAppSettings", open: true, section, anchor })}
     />
   );
 }
@@ -448,6 +446,9 @@ export const Transcript = memo(function Transcript({
           // Allow the broker rejects
           m.kind === "activity" && engineLimitNotice(m.tool?.name) ? (
             <EngineLimitRow text={engineLimitNotice(m.tool?.name)!.text} botName={memberOf(m.from?.botId)?.name ?? m.from?.name ?? "This bot"} />
+          ) : m.kind === "activity" && m.murage?.held ? (
+            // SE03 (ASTRA f33c75a6f4): a room's held items get the same row as a 1:1 chat: Retry, or for an ended run Dismiss + Run again
+            <HeldQueueRow text={m.tool?.name ?? ""} count={m.murage.held.count} items={m.murage.held.items} bots={state.bots} onRetry={async (id, botId, restoreGen) => { await api(`/api/bots/${botId}/held-continuations/${id}/retry`, { method: "POST", body: JSON.stringify({ threadId: group.threadId, ...(restoreGen ? { restoreGen } : {}) }) }); }} onDismiss={async (id, botId) => { await api(`/api/bots/${botId}/held-continuations/${id}/dismiss`, { method: "POST", body: JSON.stringify({ threadId: group.threadId }) }); }} onRunAgain={routineId => dispatch({ type: "runRoutine", routineId })} onJump={messageId => dispatch({ type: "focusMessage", threadId: group.threadId, messageId })} />
           ) : actor === "murage" || errorRow ? (
             <MurageMessageRow message={m} group={group} members={members} disabledReason={group.channelProject ? projectWriteReason(project) : state.config?.features?.roomsQueue === true ? null : "Request controls are not available yet"} />
           ) : m.kind === "secret" && m.secret && m.from?.botId ? (
@@ -492,7 +493,7 @@ export const Transcript = memo(function Transcript({
                   : undefined}
               />
             </div>
-          ) : m.kind === "activity" && m.murage?.held && settledHeldQueue(m.murage.held.count) ? null : m.kind === "activity" && m.folderPrompt ? (
+          ) : m.kind === "activity" && m.folderPrompt ? (
             folderPromptShowing(m, Date.now()) && m.tool ? <FolderPromptRow text={m.tool.name} /> : null
           ) : m.kind === "activity" && m.tool ? (
             isApprovedStepsLine(m) ? (
@@ -500,7 +501,7 @@ export const Transcript = memo(function Transcript({
             ) : isImageRecordLine(m) ? (
               <ImageRecordRow message={m} />
             ) : m.delegationWait ? (
-              <DelegationWaitRow text={m.tool.name} onStop={() => dispatch({ type: "stopDelegation", delegationId: m.delegationWait!.id })} />
+              <DelegationWaitRow text={m.tool.name} delegationId={m.delegationWait!.id} />
             ) : m.delegationHeld ? (
               <DelegationHeldRow text={m.tool.name} onSendAgain={() => heldAction(dispatch, "resendDelegation", m.delegationHeld!.id, group.threadId)} onDismiss={() => heldAction(dispatch, "dismissDelegation", m.delegationHeld!.id, group.threadId)} />
             ) : sendNoticeCode(m.tool.name) ? (
@@ -546,7 +547,7 @@ export const Transcript = memo(function Transcript({
                     : undefined;
                 })()}
               />
-            ) : m.tool.name.startsWith("error:") || showToolCalls || hasDoneWhenLine(m.tool.doneWhen) ? (
+            ) : m.tool.name.startsWith("error:") || showToolCalls || hasDoneWhenLine(m.tool.doneWhen) || m.tool.handoff || m.tool.continuation ? (
               /* A failed step is a tool call: with Tool calls off it stays hidden, as in a 1:1 chat; a failed turn still shows. */
               <RoomToolChip message={m} botName={memberOf(m.from?.botId)?.name ?? m.from?.name} />
             ) : null
@@ -1289,7 +1290,7 @@ function ChannelHeaderMenu({
   onClose,
 }: {
   group: Group;
-  onDetails: () => void;
+  onDetails?: () => void;
   onMakeProject: () => void;
   onCloseProject?: () => void;
   onEndProject?: () => void;
@@ -1327,10 +1328,12 @@ function ChannelHeaderMenu({
       className="absolute right-0 top-full z-40 mt-1 w-[232px] overflow-hidden rounded-xl border border-hairline/50 bg-card py-1.5 shadow-2xl shadow-black/60"
       ref={menuRef}
     >
-      <button type="button" role="menuitem" onClick={act(onDetails)} className={row}>
-        <Info size={16} className="text-ink-secondary" />
-        Channel details
-      </button>
+      {onDetails && (
+        <button type="button" role="menuitem" onClick={act(onDetails)} className={row}>
+          <Info size={16} className="text-ink-secondary" />
+          Channel details
+        </button>
+      )}
       {onCloseProject && <button type="button" role="menuitem" onClick={act(onCloseProject)} className={row}>Close project</button>}
       {onEndProject && <button type="button" role="menuitem" onClick={act(onEndProject)} className={row}>End project</button>}
       {!group.channelProject && (
@@ -1450,7 +1453,7 @@ export function MakeProjectDialog({ group, onClose, onMade }: { group: Group; on
         </div></BoxHead>
         <BoxBody className="px-4 pb-1 pt-1">
         <p className="text-[13px] leading-relaxed text-ink-secondary">
-          The chat, the bots, the instructions and the folder all stay. Say what the work is for and it gets a home page.
+          The chat, the bots, the instructions and the folder all stay. Say what the work is for.
         </p>
         <label htmlFor="make-project-goal" className="mt-3 block text-[13px] font-semibold text-ink">
           What are you trying to get done?
@@ -1511,6 +1514,7 @@ export function GroupView({ group }: { group: Group }) {
   const touchY = useRef(0);
   const [instructionsOpen, setInstructionsOpen] = useState(false);
   const [instructionsDraft, setInstructionsDraft] = useState(group.bulletin);
+  const instructionsSaving = useInstructionsSave(group.id) !== undefined;
   const [folderOpen, setFolderOpen] = useState(false);
   const [membersOpen, setMembersOpen] = useState(false);
   const [findOpen, setFindOpen] = useState(false);
@@ -1587,7 +1591,6 @@ export function GroupView({ group }: { group: Group }) {
       chipAnchor.current = el && !followRef.current ? captureViewportAnchor(el, transcriptKey) : null;
     },
   });
-  const proposalBot = members.find((member) => member.id === outcomes.proposal?.botId);
   const setupPending = roomNeedsSetup(group);
   // An ordinary channel is always its chat. A project has an overview in
   // front of the same chat, and everything that belongs to the transcript —
@@ -1596,9 +1599,14 @@ export function GroupView({ group }: { group: Group }) {
   const shownProjectTab = projectViewTab({ remembered: projectTab, setupPending });
   const projectSurface = projectSurfaceEnabled(state.config) && !group.dm;
   const project = useProject(group.id, projectSurface && !!group.channelProject);
-  const activeTab = projectSurface ? ((!group.channelProject && ["board", "overview", "activity"].includes(shownProjectTab)) || (shownProjectTab === "board" && (state.config?.features?.projectsBoard === false || project?.settings.parts.board === false)) ? "chat" : shownProjectTab) : group.channelProject && shownProjectTab === "overview" ? "overview" : "chat";
+  // 1.0.26: a project is one page, its chat beside the Threads | Context panel.
+  // The Board, Overview, Activity, Files and Memory tabs are gone for a project.
+  const projectPage = projectSurface && !!group.channelProject;
+  const [panelOpen, setPanelOpen] = useState(true);
+  const [panelTab, setPanelTab] = useState<ProjectPanelTab>("threads");
+  const [settingsTab, setSettingsTab] = useState<ProjectSettingsTab | null>(null);
+  const activeTab = projectPage ? "chat" : projectSurface ? ((!group.channelProject && ["board", "overview", "activity"].includes(shownProjectTab)) || (shownProjectTab === "board" && (state.config?.features?.projectsBoard === false || project?.settings.parts.board === false)) ? "chat" : shownProjectTab) : "chat";
   const showChat = activeTab === "chat";
-  const visitCounts = useProjectVisit(group.id, projectSurface && !!group.channelProject);
   // The pinned message may be older than the held page (upstream #1527).
   const pinnedMessage = useMessageById(group.threadId, group.pinnedMessageId || undefined, roomMessages);
 
@@ -1812,11 +1820,10 @@ export function GroupView({ group }: { group: Group }) {
     return !el || el.scrollHeight - el.scrollTop - el.clientHeight < BOTTOM_FOLLOW_THRESHOLD;
   };
 
+  // About's save (SE12): one per channel, shown once the server has answered; a refusal leaves the stored text and raises its reason
   const saveInstructions = () => {
     setInstructionsOpen(false);
-    if (instructionsDraft !== group.bulletin) {
-      dispatch({ type: "patchGroup", groupId: group.id, patch: { bulletin: instructionsDraft } });
-    }
+    if (instructionsDraft !== group.bulletin) saveChannelInstructions(dispatch, group.id, instructionsDraft);
   };
 
   // Static embers: one per member, a ring + dot on whoever is working.
@@ -1841,6 +1848,7 @@ export function GroupView({ group }: { group: Group }) {
   return (
     <OutcomesProvider value={outcomes}>
     <ChipsProvider value={chips}>
+    <div className={projectPage ? "flex h-full min-w-0 flex-1" : "contents"}>
     <main className="relative flex h-full min-w-0 flex-1 flex-col bg-app">
       {/* Call mode is mounted once at Shell level (App.tsx), keyed to the
           group on the call rather than the selected view. Its full-screen
@@ -1850,7 +1858,7 @@ export function GroupView({ group }: { group: Group }) {
       {membersOpen && !group.dm && (
         <ManageMembersPanel group={group} onClose={closeMembers} triggerRef={membersTriggerRef} />
       )}
-      {detailsSection && !group.dm && (
+      {detailsSection && !group.dm && !group.channelProject && (
         <ChannelDetailsPanel
           group={group}
           initialSection={detailsSection}
@@ -1860,7 +1868,7 @@ export function GroupView({ group }: { group: Group }) {
       )}
       {renameOpen && <RenameChannelDialog group={group} onClose={() => setRenameOpen(false)} />}
       {makeProjectOpen && !group.dm && (
-        <MakeProjectDialog group={group} onClose={() => setMakeProjectOpen(false)} onMade={() => chooseProjectTab("overview")} />
+        <MakeProjectDialog group={group} onClose={() => setMakeProjectOpen(false)} onMade={() => chooseProjectTab("chat")} />
       )}
       {desktop === true && lifecycleDialog === "close" && <LazyOverlay name="close-project" kind="dialog" covers="while-loading" opener={menuTriggerRef.current} onRetry={CloseProject.retry} onDismiss={dismissLifecycleDialog}>{loadedLayer => (<CloseProject.Component layerLifecycle={loadedLayer} returnFocusRef={menuTriggerRef} groupId={group.id} goalState={project?.goal?.state} onClose={loadedLayer.dismiss} />)}</LazyOverlay>}
       {desktop === true && lifecycleDialog === "end" && <LazyOverlay name="end-project" kind="dialog" covers="while-loading" opener={menuTriggerRef.current} onRetry={EndProject.retry} onDismiss={dismissLifecycleDialog}>{loadedLayer => (<EndProject.Component layerLifecycle={loadedLayer} returnFocusRef={menuTriggerRef} groupId={group.id} onClose={loadedLayer.dismiss} />)}</LazyOverlay>}
@@ -1877,7 +1885,10 @@ export function GroupView({ group }: { group: Group }) {
           }}
         />
       )}
-      {/* Header: static member embers; a ring + dot marks the working bot. */}
+      {/* Header: static member embers; a ring + dot marks the working bot.
+          A project page has its own one-row header (ProjectPage.tsx), so the
+          room header shows only while the project is still being set up. */}
+      {!(projectPage && !setupPending) && (
       <div
         {...windowDrag}
         className={cn(
@@ -1939,7 +1950,9 @@ export function GroupView({ group }: { group: Group }) {
               from inside it. These two controls are that way. */}
           {!group.dm && (
             <>
-              <button
+              {/* 1.0.26 (P02): a project has no Details modal on any path, flag off or before setup;
+                  its settings live in the project page's Settings. */}
+              {!group.channelProject && <button
                 ref={detailsTriggerRef}
                 type="button"
                 onClick={() => setDetailsSection("about")}
@@ -1949,7 +1962,7 @@ export function GroupView({ group }: { group: Group }) {
               >
                 <Info size={16} />
                 <span className="max-md:hidden">Details</span>
-              </button>
+              </button>}
               <div className="relative">
                 <button
                   ref={menuTriggerRef}
@@ -1970,9 +1983,9 @@ export function GroupView({ group }: { group: Group }) {
                       setMenuOpen(false);
                       menuTriggerRef.current?.focus();
                     }}
-                    onDetails={() => setDetailsSection("about")}
+                    onDetails={group.channelProject ? undefined : () => setDetailsSection("about")}
                     onMakeProject={() => setMakeProjectOpen(true)}
-                    onCloseProject={desktop === true && project?.lifecycle === "open" && !project.closing ? () => setLifecycleDialog("close") : undefined}
+                    onCloseProject={desktop === true && projectCloseOffered(project) ? () => setLifecycleDialog("close") : undefined}
                     onEndProject={desktop === true && project?.lifecycle === "open" && !project.closing ? () => setLifecycleDialog("end") : undefined}
                     onRename={() => setRenameOpen(true)}
                     onArchive={() => {
@@ -1991,48 +2004,28 @@ export function GroupView({ group }: { group: Group }) {
           )}
         </div>
       </div>
+      )}
       {/* A call running elsewhere: a strip in the layout, not a floating
           bar over the composer (callbar-review.md I5). */}
       <CallBarStrip ownId={group.id} ownThreadId={group.threadId} />
-
-      {/* A project's two faces. The chat is the channel's own transcript,
-          unchanged; the overview is the only thing a plain channel lacks. */}
-      {!projectSurface && group.channelProject && !setupPending && (
-        <div role="tablist" aria-label={`${group.name} views`} className="flex gap-1 px-5 pb-1">
-          {(["overview", "chat"] as const).map((tab) => (
-            <button
-              key={tab}
-              type="button"
-              role="tab"
-              aria-selected={shownProjectTab === tab}
-              onClick={() => chooseProjectTab(tab)}
-              className={cn(
-                "rounded-lg px-3 py-1.5 text-[13px]",
-                shownProjectTab === tab ? "bg-accent/15 font-medium text-accent" : "text-ink-secondary hover:bg-raised hover:text-ink",
-              )}
-            >
-              {tab === "overview" ? "Overview" : "Chat"}
-            </button>
-          ))}
-          <span className="ml-auto self-center text-[12.5px] text-ink-secondary">
-            {channelProjectStatusLabel(group.channelProject.status)}
-          </span>
-        </div>
-      )}
 
       {projectSurface && !setupPending && <>
         {/* The project header never takes more than about half the window:
             an expanded strip plus "Since you left" scrolls here, so the view
             tabs, the chat composer and the board keep their room on a phone
             and in a short window. */}
-        <div className="max-h-[45dvh] min-h-0 shrink overflow-y-auto">
-        {group.channelProject && <ProjectStrip project={project} title={group.channelProject.goal} groupId={group.id} onBoard={() => chooseProjectTab("board")} />}
-        {group.channelProject && visitCounts && (visitCounts.messages > 0 || visitCounts.cards > 0 || visitCounts.decisions > 0) && <ProjectSinceYouLeftLazy counts={visitCounts} onBoard={() => chooseProjectTab("board")} boardEnabled={state.config?.features?.projectsBoard !== false && project?.settings.parts.board !== false} />}
-        </div>
-        <ProjectTabs isProject={!!group.channelProject} board={state.config?.features?.projectsBoard !== false && project?.settings.parts.board !== false} value={activeTab} onChange={chooseProjectTab} settingsOpen={menuOpen} onSettings={(trigger) => { menuTriggerRef.current = trigger; setMenuOpen((open) => !open); }} />
+        {projectPage ? <ProjectHeader group={group} project={project} members={members} panelOpen={panelOpen} dragProps={windowDrag}
+          start={<><OpenBotListButton /><div className="min-w-0 max-w-[45%] shrink-0 md:hidden"><GroupTaskPicker group={group} /></div></>}
+          tools={<>
+            <button type="button" onClick={() => setFindOpen((open) => !open)} aria-label="Find in conversation" aria-pressed={findOpen}
+              className={cn("rounded-md p-1.5 hover:bg-raised", findOpen ? "text-accent" : "text-ink-secondary hover:text-ink")} title={`Find in conversation (${modShortcut("F")})`}><Search size={18} /></button>
+            <GroupCallButton group={group} members={members} />
+          </>}
+          onSettings={setSettingsTab} onContext={() => { setPanelOpen(true); setPanelTab("context"); }} onTogglePanel={() => setPanelOpen((open) => !open)} />
+        : <ProjectTabs value={activeTab} onChange={chooseProjectTab} settingsOpen={menuOpen} onSettings={(trigger) => { menuTriggerRef.current = trigger; setMenuOpen((open) => !open); }} />}
       </>}
 
-      <ProjectLifecycleBanner closing={project?.closing === true} closed={project?.lifecycle === "closed"} leadName={state.bots.find(bot=>bot.id===project?.settings.leadBotId)?.name} reopening={reopening} reopened={reopenedNotice} onReopen={desktop === true ? async () => { setReopening(true); const result=await projectClient.reopen(group.id); if(result.ok) { setReopenedNotice({pausedRoutines:result.data.pausedRoutines,resumeHint:result.data.resumeHint}); await refreshProject(group.id); } else setLifecycleError(result.reason); setReopening(false); } : undefined} />
+      <ProjectLifecycleBanner closing={project?.closing === true} closeHeld={project?.closeHeld === true} closed={project?.lifecycle === "closed"} leadName={state.bots.find(bot=>bot.id===project?.settings.leadBotId)?.name} reopening={reopening} reopened={reopenedNotice} onReopen={desktop === true ? async () => { setReopening(true); const result=await projectClient.reopen(group.id); if(result.ok) { setReopenedNotice({pausedRoutines:result.data.pausedRoutines,resumeHint:result.data.resumeHint}); await refreshProject(group.id); } else setLifecycleError(result.reason); setReopening(false); } : undefined} onArchive={desktop === true ? async () => { setReopening(true); const result=await projectClient.close(group.id); if(result.ok) await refreshProject(group.id); else setLifecycleError(result.reason); setReopening(false); } : undefined} onKeepOpen={desktop === true ? async () => { setReopening(true); const result=await projectClient.reopen(group.id); if(result.ok) await refreshProject(group.id); else setLifecycleError(result.reason); setReopening(false); } : undefined} />
       {lifecycleError && <p role="alert" className="p-3 text-sm text-ink">{lifecycleError}</p>}
       {findOpen && <LazyOverlay name="group-find" kind="dialog" covers="while-loading" onRetry={ChatFindBar.retry} onDismiss={() => setFindOpen(false)}><ChatFindBar.Component threadId={group.threadId} onClose={() => setFindOpen(false)} /></LazyOverlay>}
       {/* A channel never showed an error: a refused delete or rename in the
@@ -2064,7 +2057,9 @@ export function GroupView({ group }: { group: Group }) {
           </div>
         ) : (
           <button
-            onClick={() => setInstructionsOpen(true)}
+            // while a save is unanswered the line waits; an edit always starts from the text the server keeps
+            disabled={instructionsSaving}
+            onClick={() => { setInstructionsDraft(group.bulletin); setInstructionsOpen(true); }}
             className="mb-1 flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-raised/40"
             title="Channel instructions, shared with every bot here"
           >
@@ -2117,17 +2112,6 @@ export function GroupView({ group }: { group: Group }) {
           </div>
         );
       })()}
-
-      {!projectSurface && !showChat && group.channelProject && (
-        <div className="relative min-h-0 flex-1">
-          <ProjectHome
-            group={group}
-            members={members}
-            onOpenChat={() => chooseProjectTab("chat")}
-            onOpenDetails={() => setDetailsSection("about")}
-          />
-        </div>
-      )}
 
       {projectSurface && !showChat && <ProjectViewBody tab={activeTab} group={group} members={members} project={project} />}
 
@@ -2260,7 +2244,8 @@ export function GroupView({ group }: { group: Group }) {
               />
             </div>
           )}
-          {!group.busyBotId && proposalBot && <ProposedOutcomeCard bot={proposalBot} />}
+          {projectPage && !setupPending && !group.messagesUnloaded && !hasOlder(group) && <ProjectStarters group={group} starters={projectStarters(group, roomMessages)} />}
+          {!group.busyBotId && <RoomProposedOutcome members={members} />}
           {(speaker || presenceVisible) && (
             <TurnPresence
               avatar={
@@ -2327,6 +2312,11 @@ export function GroupView({ group }: { group: Group }) {
       </div>
       </div>}
     </main>
+    {projectPage && panelOpen && <ProjectSidePanel group={group} members={members} project={project} tab={panelTab} onTab={setPanelTab} onSettings={setSettingsTab} />}
+    {projectPage && settingsTab && <LazyOverlay name="project-settings" kind="dialog" covers="while-loading" onRetry={ProjectSettings.retry} onDismiss={() => setSettingsTab(null)}>
+      <ProjectSettings.Component group={group} members={members} project={project} initialTab={settingsTab} onClose={() => setSettingsTab(null)} onContext={() => { setPanelOpen(true); setPanelTab("context"); }} onDelete={() => { setSettingsTab(null); setConfirmDelete(true); }} />
+    </LazyOverlay>}
+    </div>
     </ChipsProvider>
     </OutcomesProvider>
   );

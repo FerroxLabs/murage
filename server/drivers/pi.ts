@@ -1,3 +1,5 @@
+import { clearCompaction, markCompacted, pendingCompaction } from "./compaction-marks.ts";
+import { ENGINE_COMPACTED_RECOVERY } from "../turn-context.ts";
 import { noLimitsPowerRetry, SEATBELT_LAUNCH_ATTEMPTS, takeNoLimitsPowerFallbackNotice } from "../host-power.ts";
 import { NotModelRequest } from "../../shared/engine-transport.ts";
 import { registerBusyloopRequestSite, fluxRouteFor } from "../../shared/flux-route.ts";
@@ -101,10 +103,11 @@ import type { ExecEnv } from "../../shared/mount-identity.ts";
 import { createTodoBlockFilter, extractTodoBlocks, type TodoFilterOutput } from "../../shared/todo-block.ts";
 import { engineClosedLine, plainDuration } from "./stop-copy.ts";
 import { EngineStderrCapture } from "./acp/core.ts";
-import { redactSecretsInText } from "../redact.ts";
+import { redactSecretsInText, redactToolErrorText } from "../redact.ts";
 import { toolFailureText } from "../../shared/tool-activity.ts";
 import { buildMcpServers, piMountRecords } from "./mcp-mounts.ts";
 import { wakeAwareTimeout } from "../sleep-clock.ts";
+import { sendRefusedNotClosedSentence } from "../direct-late-close.ts";
 
 /** E24: the turn waits for pi's session answer however long it takes, and says so in the chat after this long. */
 export const PI_SESSION_SLOW_MS = 20_000;
@@ -252,7 +255,8 @@ const PI_MASK_TOKEN = /«redacted-(\d+)-chars»/g;
  * result's own text (a string, or text content parts), first line, redacted,
  * paths cut to their last segment. Never the call's arguments. */
 export function piToolErrorDetail(evt: { result?: unknown; error?: unknown }): string | undefined {
-  const raw = typeof evt.result === "string" ? evt.result : toolFailureText(evt.result) ?? (typeof evt.error === "string" ? evt.error : undefined);
+  const raw = typeof evt.result === "string" ? redactToolErrorText(evt.result)
+    : toolFailureText(evt.result, redactToolErrorText) ?? (typeof evt.error === "string" ? redactToolErrorText(evt.error) : undefined);
   const line = raw?.split("\n").map((l) => l.trim()).find(Boolean);
   if (!line) return undefined;
   // Redact first: the fold cuts a path to its last segment, so `token=/tmp/sk-…/rest` would reach the redactor as a key with no body.
@@ -854,6 +858,8 @@ export const PiDriver: ProviderDriver<PiConfig> = {
     // One logical turn may replace a refused startup wrapper. Each child has
     // its own teardown identity; exact public-turn waits follow the live child.
     const retryLeases = new Map<string, string>();
+    // q1024-memtruth row 4: threads whose pi compacted its context are marked on disk (compaction-marks.ts); the next prompt is told to
+    // recover details through lookup, and the mark goes only when the turn that carried it ends done with no newer compaction
     const teardownId = (turnId: string | undefined) => turnId === undefined ? undefined : retryLeases.get(turnId) ?? turnId;
     const powerSession = {};
     // Pi's abort response follows its session flush; the close budget starts after that bounded grace.
@@ -902,7 +908,7 @@ export const PiDriver: ProviderDriver<PiConfig> = {
         // new send gated until every predecessor on this thread is confirmed.
         if (teardowns.pending(threadId)) {
           const stopped = await stopGate.step(entry, teardowns.wait(threadId, undefined, piStopBudget()));
-          if (!stopped.closeConfirmed) throw Object.assign(new ProviderStopUnconfirmedError(DRIVER_KIND, stopped), { message: `${ENGINE} is still closing its last turn` });
+          if (!stopped.closeConfirmed) throw Object.assign(new ProviderStopUnconfirmedError(DRIVER_KIND, stopped), { message: sendRefusedNotClosedSentence(ENGINE) });
         }
         return runTurn(turn, entry);
       }, () => null).finally(handedBack);
@@ -916,13 +922,14 @@ export const PiDriver: ProviderDriver<PiConfig> = {
       // including its descendants, before preparing or spawning another turn.
       if (teardowns.pending(threadId)) {
         const stopped = await stopGate.step(e, teardowns.wait(threadId, undefined, piStopBudget()));
-        if (!stopped.closeConfirmed) throw new Error("Pi is still closing its last turn. Wait a moment and send again.");
+        if (!stopped.closeConfirmed) throw new Error(sendRefusedNotClosedSentence(ENGINE));
       }
       // Host control always routes through the permission card; full-auto must
       // never get unapproved hands on the user's machine (same guard as the
       // Claude and ACP drivers).
       const controlsHost = turn.integrations?.localComputer?.scope === "local-computer";
-      const skipPermissions = config.fullAuto && !turn.stopLine && !turn.routeAsks;
+      // A project at "Ask before every change" (contracts.ts askEveryChange) routes every call to Murage's broker, as Auto does.
+      const skipPermissions = config.fullAuto && !turn.stopLine && !turn.routeAsks && !turn.askEveryChange;
       if (controlsHost && skipPermissions) {
         throw new Error("local computer control requires the interactive approval broker");
       }
@@ -934,6 +941,8 @@ export const PiDriver: ProviderDriver<PiConfig> = {
       const pending = new Map<string, PiAskAnswer>();
       const scopedRequests = new Set<string>();
       let settled = false;
+      /** row 4: the compaction serial the written prompt carried (closeTurn clears the mark on a done end only) */
+      let recoveryCarried: string | undefined;
       let retryingPower = false;
       // Token use summed over every model round of this turn (adapted from OpenMausBot 97d7c6df3). A round is counted at
       // the first place pi reports it, normally its message_end, which precedes the round's tools.
@@ -1081,6 +1090,8 @@ export const PiDriver: ProviderDriver<PiConfig> = {
           ...(gateModeFile ? { MURAGE_PI_GATE_MODE_FILE: gateModeFile, MURAGE_PI_GATE_STATUS_FILE: gateStatusFile! } : {}),
           ...(wipeContextFile ? { MURAGE_PI_WIPE_CONTEXT_FILE: wipeContextFile } : {}),
           ...((turn.permissionNow?.() ?? turn).noLimits === true ? { MURAGE_PI_NO_LIMITS: "1" } : {}),
+          // 1.0.25 core (q1025-memcore r17): the gate runs memory_forget unasked only while the switch is on (pi-permission-gate.ts memcoreForget)
+          ...(process.env.MURAGE_MEMCORE === "1" ? { MURAGE_PI_MEMCORE: "1" } : {}),
           // The Chief's proposal turn: the agents server's propose tool, as
           // pi-mcp-extension.ts names it, is the one tool that runs unasked.
           ...(gateSecret && turn.proposalOnly ? { MURAGE_PI_GATE_ONLY: "agents_project_propose" } : {}),
@@ -1111,7 +1122,7 @@ export const PiDriver: ProviderDriver<PiConfig> = {
             stdio: ["pipe", "pipe", "pipe"],
             cwd: botFolderOrThrow(turn),
             env: handed.env,
-          }, engineJob({ noLimits: (turn.permissionNow?.() ?? turn).noLimits === true, powerSession }), undefined, threadId);
+          }, engineJob({ noLimits: (turn.permissionNow?.() ?? turn).noLimits === true, powerSession, ownerTurn: turn.hostPowerOwnerTurn === true }), undefined, threadId);
           // Register before any runtime emission can reenter Store. A failed
           // invalidation terminates the exact owned engine without Pi's abort
           // grace period, even when the stale inventory could not be removed.
@@ -1260,6 +1271,8 @@ export const PiDriver: ProviderDriver<PiConfig> = {
         // reaches this settle ends the turn memory-refused (lease mode: no turn.completed of its own), never cancelled.
         const fenced = fencedOf(refusalOwner);
         if (fenced && fenced.kind !== "submission") end = failed(LEDGER_REFUSAL_LINE, { stopReason: "memory-refused" });
+        // row 4: the recovery line is spent only by a turn that carried it and ended done (a failed or stopped one leaves it for the next)
+        if (end.kind === "done" && recoveryCarried !== undefined) clearCompaction(threadId, recoveryCarried);
         for (const answer of pending.values()) void answer({behavior:'deny'}, 'retire', 'system');
         scopedRequests.clear();
         for (const timer of askTimers) timer.clear();
@@ -1432,6 +1445,7 @@ export const PiDriver: ProviderDriver<PiConfig> = {
           }
           case "compaction_end": {
             closeCompaction(!evt.errorMessage && evt.aborted !== true);
+            if (!evt.errorMessage && evt.aborted !== true) markCompacted(threadId);
             // Only recovery can fail a turn; compaction after a finished reply never does.
             if (evt.errorMessage && evt.reason === "overflow" && evt.aborted !== true && lastAssistant?.stopReason !== "stop") recoveryFailure = String(evt.errorMessage);
             return;
@@ -1840,7 +1854,10 @@ export const PiDriver: ProviderDriver<PiConfig> = {
       // cancelled or exited while pinning: nothing left to prompt
       if (settled) return { turnId };
 
-      const message = turn.system ? `${turn.system}\n\n${turn.text}` : turn.text;
+      // the notice is cleared only when this turn ends done (closeTurn): a refused, unwritten or failed attempt keeps it for the next one
+      const compactionPending = pendingCompaction(threadId);
+      const userText = compactionPending !== undefined ? `${ENGINE_COMPACTED_RECOVERY}\n\n${turn.text}` : turn.text;
+      const message = turn.system ? `${turn.system}\n\n${userText}` : userText;
       // Keep the refused child addressable until the harness binds its lease
       // and performs exact-turn teardown. Never submit across this refusal.
       // D5: a refusal is recorded by the boundary itself (a first refusal withdraws; a refused retry never undoes an earlier write). Only a
@@ -1858,6 +1875,7 @@ export const PiDriver: ProviderDriver<PiConfig> = {
       try {
         stopGate.launch(e, () => registerBusyloopRequestSite(fluxRouteFor(piRequestUrl(requestedModel, turnEnv)), send({ type: "prompt", message })));
         turn.attemptWritten?.(attempt);
+        recoveryCarried = compactionPending;
       } catch (error) {
         if (turn.attemptNotWritten) turn.attemptNotWritten(attempt);
         // PISUB: the prompt send's own boundary entry refused (a second, still-unwritten attempt): kind submission, one terminal

@@ -227,6 +227,36 @@ const WHATS_NEW_MORE_1019: string[] = [
   "When a restore includes a bot's email address, you choose Keep or Remove, and you can review the choice in Settings. Deleting a bot names its email address, and you type the bot's name to confirm.",
 ];
 
+/** 1.0.26, the first page since 1.0.19: what 1.0.20 to 1.0.25 brought, newest first, each line naming
+ *  its release (release-notes/1.0.20.md to 1.0.25.md). A hero and the list, no tiles. */
+const WHATS_NEW_MORE_1026: string[] = [
+  "1.0.25: OpenAI-compatible engines are ready as soon as their Models connection has a key, and model aliases are selectable.",
+  "1.0.25: One tap pauses control from your connected chat apps, and the pause holds across a restart.",
+  "1.0.25: When you forget a memory, Murage removes it from your computer, including older copies kept from an upgrade, and restoring a backup keeps it forgotten.",
+  "1.0.25: Type /delete in a bot's chat to delete that bot after you confirm its name.",
+  "1.0.25: A bot's reply masks keys, tokens and passwords while it is still streaming.",
+  "1.0.25: On Windows, the update window shows a percentage that climbs as the update downloads.",
+  "1.0.24: Tell a bot something once and it remembers, in the same chat, in your older chats and in brand new ones.",
+  "1.0.24: Correct a fact and the bot remembers the corrected version. Ask it to forget something and it forgets that one item.",
+  "1.0.24: On a new install, bots start on Automatic, and a short card above the message box explains it once. If you are updating, every bot keeps the level it has.",
+  "1.0.24: When a bot you own cannot reach its memory, it still answers you.",
+  "1.0.23: Claude, Codex, Fuigo and Grok stay warm for the bots you use, so the first reply of a chat starts at once.",
+  "1.0.23: Add a skill or an MCP connection with a guided flow that checks the connection before it saves.",
+  "1.0.23: Send a voice note to a bot, and run /compact on a Codex bot to trim a long conversation.",
+  "1.0.23: Models you add to a Flux account show by name in the picker.",
+  "1.0.22: When you step away, your bots sort through older memories, a few at a time. Nothing is deleted.",
+  "1.0.22: Every reply reaches you: Murage holds back only the private text.",
+  "1.0.21: Send pictures in any chat, to Claude or Codex, with or without a project.",
+  "1.0.21: Run two Fuigo bots at once on Windows.",
+  "1.0.21: Online MCP servers you add, like Metricool, connect in your chats.",
+  "1.0.21: A message that did not land appears as a card, and Retry sends it again.",
+  "1.0.20: Bots keep answering when a browser or computer tool cannot start, and they use their own browser tab.",
+  "1.0.20: A reply is kept in full when memory changes while the bot writes it.",
+  "1.0.20: Reconnect connected apps from one line that lists each app that needs you to sign in again.",
+  "1.0.20: Notices in the corner of the window arrive one at a time, so they never cover your composer.",
+  "1.0.20: Murage stays quick with a large memory: opening a chat reads only the memory that chat needs.",
+];
+
 const PAGE_0161: WhatsNewPageContent = {
   hero: { art: "team-hero", alt: "A constellation of orange orbs of light, each joined to every other by fine threads", fit: "object-cover", title: "Your team, in step.", body: "Every bot in a room sees what its teammates said, on every engine. Images get saved looks and reference packs, and long work runs until it is done.", action: "teams", button: "Open Teams" },
   tiles: WHATS_NEW_TILES,
@@ -279,6 +309,12 @@ export const WHATS_NEW_PAGES: Readonly<Record<string, WhatsNewPageContent>> = {
     hero: { art: "tile-packs", alt: "A fan of blank violet glass panes", fit: SQUARE_HERO, title: "A Skills Library for every bot", body: "Murage 1.0.19 is out for Mac, Windows and Linux, with Fuigo 1.0.43, better retry handling in Flux, and a Skills Library of 2,247 skills. Open a skill to read its instructions and see its files, choose which bots use it, and save your own copy. Settings sit in one place with one search, and you choose how Murage reaches you.", action: "skills", button: "Open Skills" },
     tiles: [],
     more: WHATS_NEW_MORE_1019,
+  },
+  // 1.0.20 to 1.0.25 had no page of their own; 1.0.26's page covers them all (MAIN ruling, What's new since 1.0.19).
+  "1.0.26": {
+    hero: { art: "memory-hero", alt: "A slim glowing column of fine glass layers with one small orange orb leaning toward you", fit: "object-cover", title: "Everything since 1.0.19", body: "Murage 1.0.26 gathers what changed since 1.0.19. Your bots remember what you tell them, take your corrections and forget exactly what you ask. Every reply reaches you in full, Claude, Codex, Fuigo and Grok stay warm so a chat's first reply starts at once, and OpenAI-compatible engines are ready as soon as they have a key.", action: "memory", button: "Open Memory" },
+    tiles: [],
+    more: WHATS_NEW_MORE_1026,
   },
 };
 

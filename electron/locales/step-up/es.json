@@ -1,5 +1,5 @@
 {
-  "@source": "f5be60d75f8dfdae69794bd6aeba3a92fb69cfc5",
+  "@source": "31b7802a38271b3a980e6e9bae1f581d3740a2e1",
   "label.cloudPairing": "Añadir un dispositivo nuevo a tu hogar en Cloud",
   "label.cloudDevicesAccount": "Cambiar los dispositivos o la cuenta de tu hogar en Cloud",
   "label.modelSigninStart": "Comenzar el proceso de inicio de sesión de un modelo en tu hogar en Cloud",
@@ -131,5 +131,19 @@
   "prepare.voiceFinishingDetail": "Vuelve a intentarlo en aproximadamente {minutes} min. Tus chats y recuerdos siguen como estaban.",
   "prepare.quit": "Salir",
   "label.claudeCodeImport": "Importar habilidades y servidores de herramientas de Claude Code",
-  "label.restoreBackup": "Restaurar desde una copia de seguridad existente"
+  "label.restoreBackup": "Restaurar desde una copia de seguridad existente",
+  "label.projectLimit": "Mantener o quitar el límite de este proyecto",
+  "label.projectUpdateApproval": "Elegir si los bots pueden cambiar archivos en la carpeta del proyecto sin preguntar",
+  "label.projectMoveThread": "Mover una conversación a otro proyecto",
+  "label.retryApprovalDelivery": "Volver a enviar tu respuesta de aprobación guardada",
+  "label.backupRun": "Iniciar una copia de seguridad ahora",
+  "label.backupBeforeUpdate": "Hacer una copia de seguridad antes de actualizar Murage",
+  "label.backupStop": "Detener la copia de seguridad en curso",
+  "label.automaticNotice": "Confirmar tu elección sobre el modo Automático",
+  "label.sealedRead": "Abrir una conversación sellada en este equipo",
+  "label.sealedMedia": "Abrir un archivo de una conversación sellada en este equipo",
+  "label.connectorRecovery": "Intentar recuperar el acceso a tus apps conectadas",
+  "label.continueChat": "Continuar esta conversación en un chat nuevo",
+  "label.chiefTransfer": "Transferir la función de Chief y sus canales conectados",
+  "label.dismissContinuation": "Descartar un paso en pausa que no puede continuar"
 }

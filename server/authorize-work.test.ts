@@ -5,7 +5,8 @@ import { completeRequest, insertRoomRequest, queueReviewWake, roomRequest } from
 import { createRoomDispatcher } from "./room-dispatcher.ts";
 import { channelToProjectRows } from "./project-settings.ts";
 import { createProjectGoal } from "./project-goals.ts";
-import { reopenProject, resumeGoalCloseSummaries, resumeProjectCloses, startGoalCloseSummary, startProjectClose } from "./project-close.ts";
+import { reopenProject, resumeGoalCloseSummaries, resumeProjectCloses, startGoalCloseSummary } from "./project-close.ts";
+import { startProjectClose1025 } from "./testing/project-close-1025.ts";
 import { mkdirSync } from "node:fs";
 import { beforeEach, expect, it } from "vitest";
 import { DATA_DIR, loadConfig, saveConfig } from "./config.ts";
@@ -53,6 +54,17 @@ it("checks archived targets and dispatch binding", () => {
   expect(authorizeWork(edge)).toMatchObject({ ok: false, code: "archived" });
 });
 
+// SWEEP-1210 SE26: there is no Settings switch for sharing across teams, so the refusal names none.
+it("SE26 an owner No limits ask across teams with sharing off says so without pointing at a missing switch", () => {
+  const { store, iris, sam } = fixture();
+  store.patchBot(sam.id, { autoApprove: true, fullAccess: true, noLimits: true });
+  const ask = () => authorizeWork({ edge: "peer", requesterBotId: sam.id, requesterThreadId: sam.threadId, targetBotId: iris.id, verb: "ask", tag: null, ownerAudience: true });
+  expect(ask()).toMatchObject({ ok: true, clause: 4 });
+  const cfg = loadConfig(); saveConfig({ ...cfg, features: { ...cfg.features, botsSharedAcrossTeams: false } });
+  const refused = ask();
+  expect(refused).toMatchObject({ ok: false, code: "shared_paused", retry: "queue" });
+  expect(refused.ok ? "" : refused.line).toBe("Sharing across teams is turned off, so this bot can't take work from another team.");
+});
 it("flag off holds shared starts, while a running turn resumes", () => {
   const { store, iris, sam, sales } = fixture();
   const cfg = loadConfig(); saveConfig({ ...cfg, features: { ...cfg.features, botsSharedAcrossTeams: false } });
@@ -212,7 +224,7 @@ it("a project close or goal sign-off lesson wake reaches every member, while a l
   expect(lessons("goal-close-lesson:")).toHaveLength(2);
   for (const lesson of lessons("goal-close-lesson:")) expect(dispatch(lesson.id, lesson.to_bot_id)).toMatchObject({ ok: true });
   // then the project close: its lessons ride the close summary
-  const { summaryRequestId } = startProjectClose(db, deps);
+  const { summaryRequestId } = startProjectClose1025(db, deps);
   completeRequest(db, summaryRequestId!, { state: "done", now: 12 }, {}, { continuation: false }); resumeProjectCloses(db, deps);
   const closeLessons = lessons("close-lesson:"); expect(closeLessons).toHaveLength(2);
   for (const lesson of closeLessons) expect(dispatch(lesson.id, lesson.to_bot_id)).toMatchObject({ ok: true });

@@ -1,13 +1,14 @@
 import { useBrowserPopout } from "@/lib/use-browser-popout";
 import { t } from '@/lib/i18n';
-import { BrowserChoice } from './BrowserChoice';
+import { BrowsesWith, browseMode, chooseBrowseMode } from './BrowsesWith';
 import { browserOwnerFields, browserInputFailure } from '@/lib/browser-owner-request';
 import { BrowserCloseFailure } from './BrowserCloseFailure';
 import { BrowserExtensionPanel } from "./BrowserExtensionPanel";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type MutableRefObject } from "react";
 import { acceptBrowserGeneration, expectedStaleBrowserFrame } from "@/lib/browser-view-state";
 import { Hand, Maximize2, RotateCcw, ExternalLink } from "lucide-react";
-import { api, type Bot } from "@/state/store";
+import { api, useStore, type Bot } from "@/state/store";
+import { findTask } from "@/lib/task-window";
 import { BrowserLiveView, type LiveBrowserFrame } from "./BrowserLiveView";
 import { describeDesktopOnlyRouteError, routeErrorFrom } from "@/lib/desktop-only-route-error";
 /** Select value for "Use my Chrome"; "@" can never appear in a profile id. */
@@ -34,12 +35,6 @@ export function MyChromeConsent({ botName, pending, onConfirm, onCancel }: { bot
     <div className="flex gap-2"><button disabled={pending} onClick={onConfirm} className="rounded-lg bg-accent px-3 py-2 text-sm text-accent-ink disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-accent">Use my Chrome</button><button onClick={onCancel} className="rounded-lg bg-control px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-accent">Cancel</button></div>
   </div>;
 }
-/** "Use my Chrome" over remote debugging could not connect: one new attempt,
- * offered where the owner is looking. Never a timer: each attempt is a new
- * "Allow remote debugging?" prompt in Chrome. */
-export function UserChromeRetryNotice({ botName, pending, onRetry }: { botName: string; pending: boolean; onRetry: () => void }) {
-  return <div role="status" className="rounded-lg bg-card p-3 text-xs text-ink-secondary"><p className="text-ink">Chrome did not connect.</p><p className="mt-1">{botName} will also try again on its next step.</p><button disabled={pending} onClick={onRetry} className="mt-2 flex items-center gap-2 rounded bg-control px-2 py-1 text-ink disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-accent"><RotateCcw size={12} />Try again</button></div>;
-}
 /** A bot still on Chrome's remote debugging (chosen before 1.0.15): the one
  * step that moves it to Murage for Chrome, whose panel then offers Set up my
  * browser. Without it an owner whose extension was never set up had no way to
@@ -55,7 +50,7 @@ export function BrowserChoiceRefusal({ botName, refusal, busy, onStop }: { botNa
   return <div role="alert" data-browser-choice-refusal className="rounded-lg border border-danger/30 p-2 text-xs text-danger"><p>{refusal}</p>{busy && <button onClick={onStop} className="mt-2 rounded bg-control px-2 py-1 text-ink focus-visible:ring-2 focus-visible:ring-accent">Stop {botName}</button>}</div>;
 }
 /** The live view's words for the owner's Chrome while its first connection waits. */
-export const WAITING_FOR_CHROME = "Waiting for Chrome: click Allow in its remote debugging prompt.";
+export const WAITING_FOR_CHROME = "Waiting for Chrome: click Allow.";
 type Status = { selectionRevision?: number; sessionKey?: string; closing?: boolean; closeFailed?: boolean; owned?: boolean; canReclaim?: boolean; generation: number; held: boolean; connected: boolean; protectedDocument: boolean; protectedReason?: "owner-input" | "sensitive-page" | null; url: string; notRunning?: boolean; problem?: string; problemCode?: string; waitingForChrome?: boolean; control?: number };
 /** The locked-page note, in the owner's words: why the bot cannot use the page. Sean 1.0.20 ruling: the owner is never asked to
  * hand the browser back; the page stays as it is and the bot goes on in a new blank tab of its own. */
@@ -93,11 +88,41 @@ export function BrowserSandboxEnable({ pending, note, onEnable }: { pending: boo
 }
 /** The refusal code the server sends when Enable browser can fix it. */
 export const BROWSER_SANDBOX_ENABLE_CODE = "browser_sandbox_enable";
-type UnifiedBrowserPanelProps = { bot: Bot; popout?: boolean; size?: "compact" | "expanded"; onExpand?: () => void; control?: unknown; controlPending?: boolean; onControl?: unknown; onCollapse?: () => void };
-export function UnifiedBrowserPanel(props: UnifiedBrowserPanelProps) {
-  return <BrowserChoice bot={props.bot}>{choose => props.bot.useMyChrome && props.bot.browserTransport === "extension" ? <BrowserExtensionPanel key={props.bot.id} bot={props.bot} onChoose={choose} /> : <LegacyBrowserPanel {...props} />}</BrowserChoice>;
+type UnifiedBrowserPanelProps = { bot: Bot; popout?: boolean; size?: "compact" | "expanded"; onExpand?: () => void; control?: unknown; controlPending?: boolean; onControl?: unknown; onCollapse?: () => void; onStatus?: (status: Status | null) => void; retryRef?: MutableRefObject<() => Promise<void>> };
+/** F32 Q3 (MAIN-RULING 2026-12-01T12:29:44Z): the route line of the conversation being viewed, from the server's record. */
+export function panelRouteLine(bot: Pick<Bot, "threadId" | "tasks" | "extraTasks">): string | undefined {
+  return findTask(bot, bot.threadId)?.routeLine?.text || undefined;
 }
-export function LegacyBrowserPanel({ bot, size = "compact", onExpand, popout = false }: UnifiedBrowserPanelProps) {
+/** The Browser panel's header: the same line the reply shows, so the panel never contradicts it. On a stepped-down turn the extension
+ * panel keeps its place under it, with no live view of the bot's own browser. */
+export function BrowserRouteLineHeader({ text }: { text: string | undefined }) {
+  return text ? <p role="status" data-route-line className="text-sm text-ink">{text}</p> : null;
+}
+/** The Browser tab (BROWSER-PROTOTYPE-1209 v2): the live view and its controls on top, then "Browses with". */
+export function UnifiedBrowserPanel(props: UnifiedBrowserPanelProps) {
+  const { dispatch } = useStore();
+  const { bot } = props;
+  const mode = browseMode(bot);
+  const [directConnected, setDirectConnected] = useState(false);
+  const [choiceError, setChoiceError] = useState("");
+  useEffect(() => { setDirectConnected(false); setChoiceError(""); }, [bot.id, mode]);
+  const retry = useRef<() => Promise<void>>(async () => {});
+  const connect = async () => {
+    await api(`/api/bots/${encodeURIComponent(bot.id)}/browser-choice/open-chrome`, { method: "POST", body: "{}" });
+    await retry.current();
+  };
+  // Mode 3 before it is authorized: the connect row below is the one way in, so the extension's own setup steps stay off the surface.
+  const live = mode !== "chrome-extension" ? <LegacyBrowserPanel key={`${bot.id}:${mode}`} {...props} onStatus={status => setDirectConnected(!!status?.connected)} retryRef={retry} />
+    : bot.browserExtensionProfileId ? <BrowserExtensionPanel key={bot.id} bot={bot} noSetup onChoose={choice => { setChoiceError(""); void chooseBrowseMode(bot, choice, dispatch).catch(cause => setChoiceError(cause instanceof Error ? cause.message : String(cause))); }} />
+    : <p role="status" data-live-placeholder className="rounded-xl border border-hairline p-6 text-center text-sm text-ink-secondary">Connect below to watch {bot.name} in your Chrome.</p>;
+  return <>
+    <BrowserRouteLineHeader text={panelRouteLine(bot)} />
+    {live}
+    {choiceError && <p role="alert" className="text-xs text-danger">{choiceError}</p>}
+    {!props.popout && <BrowsesWith key={bot.id} bot={bot} directConnected={mode === "chrome-direct" && directConnected} onConnect={connect} />}
+  </>;
+}
+export function LegacyBrowserPanel({ bot, size = "compact", onExpand, popout = false, onStatus, retryRef }: UnifiedBrowserPanelProps) {
   const view = useBrowserPopout(bot.id, popout);
   const [status, setStatus] = useState<Status | null>(null);
   const [frame, setFrame] = useState<LiveBrowserFrame | null>(null);
@@ -116,11 +141,11 @@ export function LegacyBrowserPanel({ bot, size = "compact", onExpand, popout = f
   const accept = (next: Status) => {
     if (!acceptBrowserGeneration(current.current?.generation, next?.generation)) return;
     if (current.current && next.generation !== current.current.generation) setFrame(null);
-    current.current = next; setStatus(next);
+    current.current = next; setStatus(next); onStatus?.(next);
   };
   useEffect(() => {
     let alive = true; const identity = ++epoch.current;
-    current.current = null; setStatus(null); setFrame(null); setAddress(""); setError(""); setConnectionError("");
+    current.current = null; setStatus(null); onStatus?.(null); setFrame(null); setAddress(""); setError(""); setConnectionError("");
     let timer: ReturnType<typeof setTimeout>;
     let lastStatus = 0;
     const poll = async () => {
@@ -139,7 +164,7 @@ export function LegacyBrowserPanel({ bot, size = "compact", onExpand, popout = f
         setConnectionError(""); setCanEnable(false); if (next) setEnableNote("");
         if (next?.generation === generation) setFrame(old => old?.seq === next.seq ? old : next);
       } catch (cause) {
-        if (alive) { setConnectionError(describeDesktopOnlyRouteError(cause instanceof Error ? routeErrorFrom(cause) : { message: "Browser connection unavailable" })); setCanEnable(cause instanceof Error && routeErrorFrom(cause).code === BROWSER_SANDBOX_ENABLE_CODE); setFrame(null); lastStatus = 0; }
+        if (alive) { onStatus?.(null); setConnectionError(describeDesktopOnlyRouteError(cause instanceof Error ? routeErrorFrom(cause) : { message: "Browser connection unavailable" })); setCanEnable(cause instanceof Error && routeErrorFrom(cause).code === BROWSER_SANDBOX_ENABLE_CODE); setFrame(null); lastStatus = 0; }
       } finally { if (alive) timer = setTimeout(poll, document.hidden || current.current?.waitingForChrome ? 1000 : 100); }
     };
     void poll();
@@ -162,6 +187,7 @@ export function LegacyBrowserPanel({ bot, size = "compact", onExpand, popout = f
     } catch (cause) { if (identity === epoch.current) setError(describeDesktopOnlyRouteError(cause instanceof Error ? routeErrorFrom(cause) : { message: "Browser action failed" })); }
     finally { if (identity === epoch.current) setPending(false); }
   };
+  if (retryRef) retryRef.current = () => action("retry");
   const input = (event: Record<string, unknown>) => {
     const generation = current.current?.generation, identity = epoch.current, selection = browserOwnerFields(current.current);
     if (!current.current?.held || current.current.owned === false || current.current.closing || pending) return;
@@ -186,13 +212,11 @@ export function LegacyBrowserPanel({ bot, size = "compact", onExpand, popout = f
     {!status?.closeFailed && <div className="flex flex-wrap items-center justify-between gap-2"><span role="status" className="text-xs text-ink-secondary">{status?.notRunning ? "Not running" : status?.waitingForChrome ? "Waiting for Chrome" : connectionError || status?.problem ? "Unavailable" : status?.connected ? (bot.useMyChrome ? "Connected to your Chrome" : "Live") : "Disconnected"} · {status?.held ? "Human control" : "Bot control"}</span><button disabled={!status || status.closing || pending || (status.held && status.owned === false && !status.canReclaim)} onClick={() => void action(status?.held && status.owned === false ? "reclaim" : status?.held ? "release" : "take")} className="flex items-center gap-2 rounded-lg bg-accent px-3 py-2 text-sm text-accent-ink disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-accent"><Hand size={14} />{pending ? "Please wait…" : status?.held && status.owned === false ? "Take control here" : status?.held ? t('browser.handback') : "Take control"}</button></div>}
     {status?.closeFailed && <BrowserCloseFailure botName={bot.name} pending={pending} onRestart={() => void action("restart")} />}
     {!status?.closing && status?.notRunning && !bot.useMyChrome && status.owned !== false && <BrowserNotRunningNotice botName={bot.name} pending={pending} onRestart={() => void action("restart")} />}
-    {!status?.closing && bot.useMyChrome && !status?.waitingForChrome && !status?.connected && (status?.problem || connectionError) && <UserChromeRetryNotice botName={bot.name} pending={pending} onRetry={() => void action("retry")} />}
     {!status?.closing && !bot.useMyChrome && status?.problem && status.problemCode !== BROWSER_SANDBOX_ENABLE_CODE && !status.notRunning && !status.protectedDocument && status.owned !== false && <BrowserRestartNotice botName={bot.name} held={status.held} pending={pending} onReopen={() => void action("reopen")} />}
     {!status?.closing && status?.protectedDocument && <ProtectedBrowserNotice botName={bot.name} reason={status.protectedReason} held={status.held} pending={pending} onReopen={() => void action("reopen")} />}
     {view.available && !view.open && <button disabled={view.busy} onClick={() => void view.toggle()} className="flex items-center gap-2 rounded-lg bg-control px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-40"><ExternalLink size={14} />{t("browser.popout")}</button>}
     {view.error && <p role="status" className="text-xs text-ink-secondary">{view.error}</p>}
-    <p className="text-xs text-ink-secondary">Take control before interacting. Disconnecting keeps human control until you return it. Tab leaves the browser page.</p>
-    <BrowserPanelAlerts refusal="" problem={error || (status?.closeFailed ? "" : connectionError || status?.problem || "")} />
+    <BrowserPanelAlerts refusal="" problem={bot.useMyChrome ? (error ? "Chrome did not connect." : "") : error || (status?.closeFailed ? "" : connectionError || status?.problem || "")} />
     {((canEnable && connectionError) || (!connectionError && status?.problemCode === BROWSER_SANDBOX_ENABLE_CODE)) && <BrowserSandboxEnable pending={pending} note={enableNote} onEnable={() => void enableBrowser()} />}
   </div>;
 }

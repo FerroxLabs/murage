@@ -264,8 +264,9 @@ export async function oauthTargetFor(name: string, server: StoredRemoteMcpServer
   const signIn = !result.ok ? result.signIn : undefined;
   // The server's own hint, plus what a tool call was refused for (403
   // insufficient_scope, carried on the waiting sign-in card): main asks for the
-  // union of these and what was granted before.
-  const scopeHint = unionScopeText(signIn?.scopeHint, hints.stepUpScope);
+  // union of these and what was granted before. The refused scope goes first:
+  // the union keeps 20 scopes, and a wide server hint must not cut it.
+  const scopeHint = unionScopeText(hints.stepUpScope, signIn?.scopeHint);
   return {
     url,
     ...(signIn?.resourceMetadataUrl ? { resourceMetadataUrl: signIn.resourceMetadataUrl } : {}),

@@ -27,6 +27,7 @@ import { replayBrowserRead } from "../../scripts/web-read-replay/run.mjs";
 //                     of that owner server (fake-custom-tool.ts)
 //   FAKE_CODEX_MCP_SERVER / FAKE_CODEX_MCP_TOOL  the server and tool an
 //                     mcp-elicitation approval names (default agents, list_bots)
+//   FAKE_CODEX_MCP_PARAMS  JSON: the tool_params an mcp-elicitation approval carries (default {bot, limit}); when set the approval also names the tool in _meta.tool_name, as the real one does
 //   FAKE_CODEX_LAUNCH_CRASHES  N: die at thread/start (before turn/start is ever sent)
 //                     with transient stderr, exit 1, for the first N launches
 //   FAKE_CODEX_LAUNCH_KILLS    N: same phase, transient stderr then SIGKILL (a signal
@@ -48,6 +49,7 @@ import { replayBrowserRead } from "../../scripts/web-read-replay/run.mjs";
 //   (mode transient-503: every turn/start answers a transient 503 error; with FAKE_CODEX_MODE_FILE
 //                     it can be switched on for a process that is already running)
 //   (mode limit-text: every turn fails before any activity with FAKE_CODEX_LIMIT_TEXT as its error message)
+//   (mode limit-relayed: like limit-text, but the engine first relays FAKE_CODEX_LIMIT_TEXT as its answer text)
 //   FAKE_CODEX_CALL_LOG   file: one "<pid> <method>" line per request received
 //   (mode late-approval: turn/completed and an approval request arrive in one write)
 //   (mode split-approval: turn/completed, then an approval request split across two writes)
@@ -59,6 +61,9 @@ import { replayBrowserRead } from "../../scripts/web-read-replay/run.mjs";
 //                     (default) | stale: names another model ("stale-model") | none: names no model
 //   FAKE_CODEX_TURNSTART_SILENT  plain | buffered | notify-error: turn/start is never answered (buffered: one turn notification is
 //                     sent first); notify-error: one turn notification, then a transient 503 error answer
+//   FAKE_CODEX_TURNSTART_SILENT_ONCE  marker path: with FAKE_CODEX_TURNSTART_SILENT, only the first turn/start is silent (later ones answer)
+//   FAKE_CODEX_START_SILENT_ONCE  marker path: the first thread/start is never answered (written once); later ones answer
+//   FAKE_CODEX_MODELLIST_HOLD  path: while `<path>.arm` exists, model/list is answered only once `<path>` exists (writes `<path>.waiting`)
 //   FAKE_CODEX_TURNSTART_LATE  "1": turn/start is not answered; the SIGTERM is ignored, and the ACK plus one turn notification are
 //                     written only then (a late answer while the process holds its shutdown; the kill escalates)
 //   FAKE_CODEX_SPAWN_LOG  file: one line (the pid) per app-server process started
@@ -81,7 +86,7 @@ import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { writeFileAtomic } from "../atomic.ts";
-import { logProposalTurn, proposalFrom, proposalReply, proposeThroughMcp } from "./fake-mcp-propose.ts";
+import { callMountedTool, openMountedSession, logProposalTurn, proposalFrom, proposalReply, proposeThroughMcp } from "./fake-mcp-propose.ts";
 import { fakeReviewReply } from "./fake-review.ts";
 import { replayWebRead, replayCommands } from "./fake-web-read.ts";
 import { callFirstCustomTool, customToolReply, customToolServer } from "./fake-custom-tool.ts";
@@ -255,6 +260,17 @@ const usagePath = (thread: unknown) => process.env.FAKE_CODEX_USAGE_DIR && typeo
   ? join(process.env.FAKE_CODEX_USAGE_DIR, createHash("sha256").update(thread).digest("hex") + ".json") : undefined;
 const calls: Array<{ method: string; params: unknown }> = [];
 let decision: unknown = null;
+/** FAKE_CODEX_SEARCH_FIRST (web-read witnesses): what the mounted tools answered, in order (the search, the dispatched call, the follow-up). */
+const mountedAnswers: unknown[] = [];
+let searchedParams: unknown;
+let searchedResultId: string | undefined;
+let liveSession: Awaited<ReturnType<typeof openMountedSession>> | undefined;
+/** FAKE_CODEX_REASK "<n>": the model asks about the same searched call n more times before it runs it once (each ask is a new request the
+ *  server judges again); `asks` keeps every answer. FAKE_CODEX_CALL_AGAIN "1": after the run, the same call is sent once more. */
+let reasksLeft = Number(process.env.FAKE_CODEX_REASK ?? 0);
+let reask: (() => void) | undefined;
+const asks: unknown[] = [];
+const mcpParams = (): unknown => searchedParams ?? (process.env.FAKE_CODEX_MCP_PARAMS ? JSON.parse(process.env.FAKE_CODEX_MCP_PARAMS) : undefined);
 /** What each PreToolUse hook run answered, for the tests (id, tool name, input, verdict, reason), and whether the turn was interrupted. */
 const hookLog: Array<{ id: string; name: string; input: unknown; verdict: string; reason?: string }> = [];
 let interrupted = false;
@@ -320,7 +336,7 @@ const dump = () => {
   if (process.env.FAKE_CODEX_DUMP) {
     writeFileAtomic(
       process.env.FAKE_CODEX_DUMP,
-      JSON.stringify({ pid: process.pid, argv: process.argv.slice(2), env: fixtureDumpEnvironment(), calls, decision, hookLog, interrupted, ...(warmMode ? { credFile: readMountedCredFile() } : {}) }, null, 2),
+      JSON.stringify({ pid: process.pid, argv: process.argv.slice(2), env: fixtureDumpEnvironment(), calls, decision, asks, mountedAnswers, hookLog, interrupted, ...(warmMode ? { credFile: readMountedCredFile() } : {}) }, null, 2),
     );
   }
 };
@@ -339,7 +355,7 @@ if (mode === "late-output") {
 }
 
 const finishTurn = () => {
-  notify("item/completed", { item: { id: "i1", type: "commandExecution", status: "completed", exitCode: 0, aggregatedOutput: "" } });
+  if (!process.env.FAKE_CODEX_SEARCH_FIRST) notify("item/completed", { item: { id: "i1", type: "commandExecution", status: "completed", exitCode: 0, aggregatedOutput: "" } });
   if (process.env.FAKE_CODEX_NO_WEB_SEARCH !== "1") notify("item/completed", { item: { id: "w1", type: "webSearch", status: "completed" } });
   if (mode === "stream") {
     // token deltas, then the whole message — the driver must not double-emit
@@ -579,8 +595,32 @@ process.stdin.on("data", (chunk) => {
 
     if (!msg.method && proposalAsks.has(msg.id)) { const answered = proposalAsks.get(msg.id)!; proposalAsks.delete(msg.id); answered(msg.result ?? { error: msg.error }); continue; }
     // response to our own server->client request (approval decision)
-    if ((msg.id === 100 || msg.id === 101) && (msg.result !== undefined || msg.error !== undefined)) {
+    if ((msg.id === 100 || msg.id === 101 || (msg.id > 101 && msg.id <= 101 + asks.length)) && (msg.result !== undefined || msg.error !== undefined)) {
       decision = msg.result ?? { error: msg.error };
+      if (process.env.FAKE_CODEX_SEARCH_FIRST) asks.push(decision);
+      if (reask && reasksLeft > 0 && (decision as { action?: string }).action === "accept") { reasksLeft--; reask(); continue; }
+      // FAKE_CODEX_MCP_DISPATCH=1: an ACCEPTED mcp-elicitation tool approval RUNS the call: codex's MCP client calls the tool on the
+      // mounted server (-c mcp_servers.<name>) with the approval's own tool_params; a decline runs nothing.
+      if (process.env.FAKE_CODEX_MCP_DISPATCH === "1" && mode === "mcp-elicitation" && (decision as { action?: string }).action === "accept") {
+        const target = mountedServer(process.env.FAKE_CODEX_MCP_SERVER ?? "agents");
+        const params = mcpParams() ?? {};
+        const run = (tool: string, args: unknown) => liveSession ? liveSession.call(tool, args) : callMountedTool(target!, tool, args);
+        // FAKE_CODEX_SEARCH_FIRST: the call shows in the transcript as codex reports it (opened with its input, completed with the reply)
+        const toolItem = { id: "mcp-call", type: "mcpToolCall", server: process.env.FAKE_CODEX_MCP_SERVER ?? "agents", tool: process.env.FAKE_CODEX_MCP_TOOL ?? "list_bots", arguments: params };
+        if (process.env.FAKE_CODEX_SEARCH_FIRST) notify("item/started", { item: { ...toolItem, status: "inProgress" } });
+        void (target ? run(process.env.FAKE_CODEX_MCP_TOOL ?? "list_bots", params) : Promise.reject(new Error("mcp server not mounted")))
+          .then(async (answer) => {
+            mountedAnswers.push(answer);
+            if (process.env.FAKE_CODEX_SEARCH_FIRST) notify("item/completed", { item: { ...toolItem, result: answer, status: "completed" } });
+            // FAKE_CODEX_FOLLOW_RESULT "1": after the accepted call, the model reads the search pick by its result id too
+            const pick = searchedParams as { url?: string } | undefined;
+            if (process.env.FAKE_CODEX_FOLLOW_RESULT === "1" && target && pick?.url) mountedAnswers.push(await run("web_read", { result: searchedResultId }));
+            if (process.env.FAKE_CODEX_CALL_AGAIN === "1" && target) mountedAnswers.push(await run(process.env.FAKE_CODEX_MCP_TOOL ?? "list_bots", params));
+          })
+          .catch((error) => { decision = { dispatchError: String(error) }; })
+          .then(() => { liveSession?.close(); finishTurn(); });
+        continue;
+      }
       finishTurn();
       continue;
     }
@@ -640,6 +680,13 @@ process.stdin.on("data", (chunk) => {
         break;
       }
       case "model/list":
+        // SR09 GUARD: a catalog read the driver awaits before a send takes its slot (codex.ts refreshModels), held until released
+        if (process.env.FAKE_CODEX_MODELLIST_HOLD && existsSync(`${process.env.FAKE_CODEX_MODELLIST_HOLD}.arm`) && !existsSync(process.env.FAKE_CODEX_MODELLIST_HOLD)) {
+          const gate = process.env.FAKE_CODEX_MODELLIST_HOLD, held = msg;
+          writeFileSync(`${gate}.waiting`, "held");
+          const poll = setInterval(() => { if (existsSync(gate)) { clearInterval(poll); process.stdin.emit("data", Buffer.from(`${JSON.stringify(held)}\n`)); } }, 10);
+          break;
+        }
         if (msg.params?.cursor === "page-2") {
           out({
             jsonrpc: "2.0",
@@ -689,6 +736,8 @@ process.stdin.on("data", (chunk) => {
         break;
       }
       case "thread/start":
+        // SR09: the first thread/start is never answered, so the driver has not named its turn yet
+        if (process.env.FAKE_CODEX_START_SILENT_ONCE && !existsSync(process.env.FAKE_CODEX_START_SILENT_ONCE)) { writeFileSync(process.env.FAKE_CODEX_START_SILENT_ONCE, "silent"); break; }
         Object.assign(accumulated, { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 });
         noteExecutionPolicy(msg.params);
         if (process.env.FAKE_CODEX_LAUNCH_CRASHES || process.env.FAKE_CODEX_LAUNCH_KILLS || process.env.FAKE_CODEX_LAUNCH_SILENT) {
@@ -724,7 +773,9 @@ process.stdin.on("data", (chunk) => {
           appendFileSync(process.env.FAKE_CODEX_STOP_RACE, "turn/start\n");
           break;
         }
-        if (process.env.FAKE_CODEX_TURNSTART_SILENT) {
+        const silentOnce = process.env.FAKE_CODEX_TURNSTART_SILENT_ONCE;
+        if (process.env.FAKE_CODEX_TURNSTART_SILENT && (!silentOnce || !existsSync(silentOnce))) {
+          if (silentOnce) writeFileSync(silentOnce, "silent");
           countLaunch();
           const knob = process.env.FAKE_CODEX_TURNSTART_SILENT;
           if (knob === "buffered" || knob === "notify-error") notify("item/reasoning/textDelta", { itemId: "early", delta: "thinking" });
@@ -862,6 +913,13 @@ process.stdin.on("data", (chunk) => {
         if (mode === "limit-text") {
           out({ jsonrpc: "2.0", id: msg.id, result: turnResult() });
           notify("turn/completed", { turn: { status: "failed", error: { message: process.env.FAKE_CODEX_LIMIT_TEXT ?? "" } } });
+          break;
+        }
+        if (mode === "limit-relayed") {
+          out({ jsonrpc: "2.0", id: msg.id, result: turnResult() });
+          const text = process.env.FAKE_CODEX_LIMIT_TEXT ?? "";
+          notify("item/completed", { item: { id: "m-limit", type: "agentMessage", text } });
+          notify("turn/completed", { turn: { status: "failed", error: { message: text } } });
           break;
         }
         if (mode === "terminal-error" || mode === "terminal-error-duplicate") {
@@ -1063,23 +1121,49 @@ process.stdin.on("data", (chunk) => {
           break;
         }
         // FAKE_CODEX_ASYNC_QUESTION_ONLY: no command or search first, the async question is the turn's only output
-        if (!(mode === "async-question" && process.env.FAKE_CODEX_ASYNC_QUESTION_ONLY === "1")) {
+        if (!(mode === "async-question" && process.env.FAKE_CODEX_ASYNC_QUESTION_ONLY === "1") && !process.env.FAKE_CODEX_SEARCH_FIRST) {
           notify("item/started", { item: { id: "i1", type: "commandExecution", command } });
           if (process.env.FAKE_CODEX_NO_WEB_SEARCH !== "1") notify("item/started", { item: { id: "w1", type: "webSearch", query: "Murage" } });
         }
         if (mode === "mcp-elicitation") {
-          out({
+          const elicit = () => out({
             jsonrpc: "2.0",
-            id: 101,
+            id: 101 + asks.length,
             method: "mcpServer/elicitation/request",
             params: {
               serverName: process.env.FAKE_CODEX_MCP_SERVER ?? "agents",
               mode: "form",
-              _meta: { codex_approval_kind: "mcp_tool_call", tool_params: { bot: "lena", limit: 3 } },
+              _meta: { codex_approval_kind: "mcp_tool_call", ...(mcpParams() !== undefined ? { tool_name: process.env.FAKE_CODEX_MCP_TOOL } : {}), tool_params: mcpParams() ?? { bot: "lena", limit: 3 } },
               message: `Allow the ${process.env.FAKE_CODEX_MCP_SERVER ?? "agents"} MCP server to run tool "${process.env.FAKE_CODEX_MCP_TOOL ?? "list_bots"}"?`,
               requestedSchema: { type: "object", properties: {} },
             },
           });
+          // FAKE_CODEX_SEARCH_FIRST {query, pick: "result"|"url", index}: the model searches through the mounted agents server first, then the
+          // approval names its pick (the result id the search minted, or that row's url), so the ask carries what the real turn minted.
+          if (process.env.FAKE_CODEX_SEARCH_FIRST) {
+            void (async () => {
+              const first = JSON.parse(process.env.FAKE_CODEX_SEARCH_FIRST!) as { query: string; pick: "result" | "url"; index: number };
+              const target = mountedServer("agents");
+              liveSession = target ? await openMountedSession(target) : undefined;
+              // a search that fails or answers with plain text leaves no rows; the model still asks to read its pick
+              const answer = await liveSession?.call("web_search", { query: first.query }).catch(error => ({ content: [{ text: String(error) }] })) as { content?: { text?: string }[] } | undefined;
+              mountedAnswers.push(answer);
+              let rows: unknown[] = [];
+              try { rows = JSON.parse(answer?.content?.[0]?.text ?? "{}").results ?? []; } catch { /* no rows */ }
+              const row = rows[first.index] as { url?: string; result_id?: string } | undefined;
+              searchedResultId = row?.result_id;
+              // a row that came back with no id is read by its address, as a model reads any search result that carries only a url
+              searchedParams = first.pick === "result" ? (row?.result_id ? { result: row.result_id } : row?.url ? { url: row.url } : { result: "no-result-id" }) : { url: row?.url };
+              // the hook first, as codex runs it before its own ask; Murage's hook routes this call to codex's ask, which is the elicitation
+              if (hooksOn() && onRequestPolicy()) {
+                const verdict = await runFakeHooks("PreToolUse", { turn_id: nativeTurnId, tool_name: `mcp__${process.env.FAKE_CODEX_MCP_SERVER ?? "agents"}__${process.env.FAKE_CODEX_MCP_TOOL}`, tool_input: searchedParams, tool_use_id: "mcp-call", cwd: process.cwd() });
+                hookLog.push({ id: "mcp-call", name: "web_read", input: searchedParams, verdict: verdict.kind, ...(verdict.reason !== undefined ? { reason: verdict.reason } : {}) });
+                if (verdict.kind === "deny" || verdict.kind === "block") { finishTurn(); return; }
+              }
+              reask = elicit;
+              elicit();
+            })();
+          } else elicit();
         } else if (mode === "form-elicitation") {
           // A plain MCP form elicitation: the server asks the OWNER for input
           // (no codex_approval_kind), which is a question, not a tool approval.

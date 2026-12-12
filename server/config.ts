@@ -28,6 +28,7 @@ import { notificationPreferencesSchema, type NotificationPreferences } from "../
 import { isNetlifyMcpUrl, NETLIFY_TOKEN_ENTRY } from "../shared/published-sites.ts";
 import { setFluxMemoryConfig } from "./flux-memory-headers.ts";
 import { setFluxExternalMemory } from "./flux-memory-envelope.ts";
+import { credentialEnv } from "./workspace-secrets.ts";
 
 const optionalText = z.string().optional();
 const SSH_ALIAS = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
@@ -309,6 +310,9 @@ const appConfigSchema = z.object({
   automationsPaused: z.boolean().optional(),
   /** The No limits terms this install accepted (full-access.ts). One door, on the desktop proof: no generic config route. */
   noLimitsTermsVersion: z.number().int().nonnegative().optional(),
+  /** F33: the one Automatic-mode notice of a fresh install (automatic-default.ts). Written only at the fresh-install seed and by
+   *  its own desktop door; an upgraded install never has it, so it never sees the notice. */
+  automaticNotice: z.enum(["pending", "acknowledged"]).optional(),
   modelProviders: z.object({ bank: z.string().max(200000).optional() }).strict().optional(),
   telegram: z.object({ botToken: z.string().max(256).optional(), targetBotId: z.string().max(160).optional() }).strict().optional(),
   slack: z.object({ appToken: z.string().max(512).optional(), botToken: z.string().max(512).optional(),
@@ -376,6 +380,10 @@ const appConfigSchema = z.object({
   /** Optional external search credentials are write-only workspace state.
    * Absent keeps engine search. Only desktop Murage-specific key variables
    * are imported; ambient engine/MCP provider credentials remain separate. */
+  webRead: z.object({ enabled: z.boolean().optional() }).strict().optional(),
+  /** The provider Web search had before the Tools page switched it Off, so On can restore it. A top-level key on purpose:
+   * v1.0.20's strict webSearch section rejects unknown keys (the whole config would fail to load on rollback), while it strips an unknown top-level key. */
+  webSearchLast: z.enum(["engine", "auto", "flux", "tavily", "exa", "firecrawl"]).optional(),
   webSearch: z.object({ provider: z.enum(["engine", "auto", "flux", "tavily", "exa", "firecrawl", "off"]).optional(), readEnabled: z.boolean().optional(), tavilyApiKey: optionalText, exaApiKey: optionalText, firecrawlApiKey: optionalText }).strict().optional(),
   /** Murage's own HighLevel (removed in 1.0.20): the section stays in the schema only so a save never drops the owner's
    *  stored token from disk (cleanup is a 1.0.21 row, with consent). Nothing reads it. Was: the owner's Private Integration token. Write-only workspace state kept in the secret
@@ -428,6 +436,11 @@ const appConfigSchema = z.object({
     servers: z.number().int().nonnegative().max(100000).optional(),
     needsKey: z.number().int().nonnegative().max(100000).optional(),
   }).strict().optional(),
+  /** F5n (Q-K5) source cells (C-K5, section 5a): the owner's read switch per other-app cell and its epoch. Written only through the
+   *  source route's state function (never the generic config route); a restore never carries it (W15). */
+  engineSetup: z.object({
+    sources: z.record(z.string().regex(/^src_[0-9a-f]{24}$/), z.object({ optIn: z.boolean(), epoch: z.number().int().nonnegative() }).strict()).optional(),
+  }).strict().optional(),
   /** User-configured MCP servers, mounted into every capable engine. Kept
    * loosely typed HERE on purpose: parseStoredConfig throws away the whole
    * file on a schema error, and one bad server entry must degrade to a
@@ -448,7 +461,8 @@ const notificationPreferencesPatchSchema = notificationPreferencesSchema.extend(
   previewContent: notificationPreferencesSchema.shape.previewContent.removeDefault().optional(),
 });
 // The Claude Code receipt (time and counts) is written only by the import route, so a patch may carry nothing but the switch.
-const appConfigPatchSchema = appConfigSchema.omit({ instances: true, mcpServers: true, settingsDefaultMode: true, hermesProfilesPinned: true, noLimitsTermsVersion: true }).extend({ notifications: notificationPreferencesPatchSchema.optional(), claudeCodeImport: z.object({ enabled: z.boolean() }).strict().optional() });
+const appConfigPatchSchema = appConfigSchema.omit({ instances: true, mcpServers: true, engineSetup: true, settingsDefaultMode: true, hermesProfilesPinned: true, noLimitsTermsVersion: true, automaticNotice: true }).extend({ notifications: notificationPreferencesPatchSchema.optional(), claudeCodeImport: z.object({ enabled: z.boolean() }).strict().optional() });
+const isJsonObject = (value: unknown): value is JsonObject => typeof value === "object" && value !== null && !Array.isArray(value);
 const jsonObjectSchema = z.record(z.string(), z.json());
 
 export interface AppConfig {
@@ -456,6 +470,7 @@ export interface AppConfig {
   /** Pause scheduled/webhook admission; manual owner work remains available. */
   automationsPaused?: boolean;
   noLimitsTermsVersion?: number;
+  automaticNotice?: "pending" | "acknowledged";
   telegram?: { botToken?: string; targetBotId?: string };
   slack?: { appToken?: string; botToken?: string; teamId?: string; appId?: string; ownerUserId?: string; targetBotId?: string };
   discord?: { botToken?: string; applicationId?: string; ownerUserId?: string; targetBotId?: string };
@@ -472,6 +487,7 @@ export interface AppConfig {
   newBots?: { effort?: EffortLevel | null; permissionLevel?: "ask" | "auto" | "full" | "no-limits" };
   computer?: { defaultForNewBots?: DefaultComputerChoice };
   claudeCodeImport?: { enabled?: boolean; lastImportedAt?: number | null; skills?: number; servers?: number; needsKey?: number };
+  engineSetup?: { sources?: Record<string, { optIn: boolean; epoch: number }> };
   mcpServers?: Record<string, unknown>;
   language?: string;
   xai?: { key?: string; url?: string };
@@ -486,6 +502,8 @@ export interface AppConfig {
   imageGen?: { key?: string; enabled?: boolean; connectionId?: string; model?: string;
     /** Check the default image model once a day with one small render (off by default). */
     dailyProbe?: boolean };
+  webRead?: { enabled?: boolean };
+  webSearchLast?: "engine" | "auto" | "flux" | "tavily" | "exa" | "firecrawl";
   webSearch?: { provider?: "engine" | "auto" | "flux" | "tavily" | "exa" | "firecrawl" | "off"; readEnabled?: boolean; tavilyApiKey?: string; exaApiKey?: string; firecrawlApiKey?: string };
   highlevel?: { privateToken?: string };
   flux?: { apiKey?: string; memory?: { enabled?: boolean; inject?: boolean; owner?: boolean; spaces?: boolean; external?: boolean }; connectionAliases?: import("../electron/flux-credential-policy.mjs").FluxAlias[] };
@@ -617,6 +635,8 @@ export function parseConfigPatch(value: JsonValue): ConfigPatch {
   // refuses the field outright rather than leaning on the patch schema's
   // silent strip — a strip is a side effect of `.omit()` that a later schema
   // change could quietly undo, and this must be a code property.
+  // F5n source cells: the owner's read switches for other apps change only through the source route's state function.
+  if (value && typeof value === "object" && !Array.isArray(value) && Object.hasOwn(value, "engineSetup")) throw Object.assign(new Error("engineSetup is managed from Your tools, not this route"), { status: 400 });
   if (value && typeof value === "object" && !Array.isArray(value) && Object.hasOwn(value, "mcpServers")) {
     throw Object.assign(
       new Error("mcpServers is managed from the MCP servers panel on the desktop, not this route"),
@@ -626,6 +646,9 @@ export function parseConfigPatch(value: JsonValue): ConfigPatch {
   // The terms decide whether a turn runs with no cards, and this route is reachable from a paired phone: same refusal.
   if (value && typeof value === "object" && !Array.isArray(value) && Object.hasOwn(value, "noLimitsTermsVersion")) {
     throw Object.assign(new Error("No limits terms are accepted in the Murage app on the desktop."), { status: 400 });
+  }
+  if (value && typeof value === "object" && !Array.isArray(value) && Object.hasOwn(value, "automaticNotice")) {
+    throw Object.assign(new Error("The Automatic mode notice is answered in the Murage app on the desktop."), { status: 400 });
   }
   // The owner's time zone is applied to the running server as it is saved, so
   // it has one door: PUT /api/owner/timezone (owner-time-zone.ts).
@@ -745,6 +768,12 @@ function loadConfigWithoutOverlay(): AppConfig {
     catch { throw new PersistedStateRecoveryError(file, "invalid-shape"); }
   }
   cfg.settingsDefaultMode ??= saved === undefined ? "simple" : "advanced";
+  // A webSearch.readEnabled a dev build wrote reads as the one stored switch (webRead.enabled); the next save rewrites the file v1.0.20-safe.
+  if (cfg.webSearch && cfg.webSearch.readEnabled !== undefined) {
+    // fail closed: a leftover Off wins over a stored On (the dev build that wrote it was the later write; backup/restore agree, projectWebReadPermission)
+    if (cfg.webSearch.readEnabled === false) cfg.webRead = { ...cfg.webRead, enabled: false };
+    delete cfg.webSearch.readEnabled;
+  }
   if (process.env.MURAGE_CLOUD_ROLE === "home") {
     assertNoCloudPlaintext(cfg);
     // The saved Flux Memory switches apply on a cloud home too: without this a
@@ -752,19 +781,19 @@ function loadConfigWithoutOverlay(): AppConfig {
     applyFluxMemorySwitches(cfg);
     return withCloudCredentials(cfg);
   }
-  // Env wins over the file for every credential. The desktop shell keeps
-  // these secrets OS-encrypted and hands them to this process as env at
-  // spawn, leaving config.json without the plaintext field — so the file
-  // value is the dev-mode (no desktop shell) fallback, not the primary.
-  // Anything that saves a credential mid-session must keep process.env in
-  // step (syncCredentialEnv below), or the value injected at boot would
-  // shadow the save until the next launch.
+  // The held secrets win over the file for every credential. The desktop shell keeps
+  // these secrets OS-encrypted and hands them to this process over the parent
+  // port (credentialEnv, workspace-secrets.ts; never its environment, H110), leaving
+  // config.json without the plaintext field — so the file value is the dev-mode
+  // (no desktop shell) fallback, not the primary. Anything that saves a credential
+  // mid-session must keep credentialEnv in step (syncCredentialEnv below), or the
+  // value delivered at boot would shadow the save until the next launch.
   cfg.xai = { ...cfg.xai };
-  if (process.env.XAI_API_KEY !== undefined) cfg.xai.key = process.env.XAI_API_KEY;
+  if (credentialEnv.XAI_API_KEY !== undefined) cfg.xai.key = credentialEnv.XAI_API_KEY;
   cfg.modelProviders = { ...cfg.modelProviders };
-  if (process.env.MURAGE_MODEL_PROVIDER_CONNECTIONS !== undefined) cfg.modelProviders.bank = process.env.MURAGE_MODEL_PROVIDER_CONNECTIONS;
+  if (credentialEnv.MURAGE_MODEL_PROVIDER_CONNECTIONS !== undefined) cfg.modelProviders.bank = credentialEnv.MURAGE_MODEL_PROVIDER_CONNECTIONS;
   cfg.openaiCompat = { ...cfg.openaiCompat };
-  if (process.env.OPENAI_COMPAT_API_KEY !== undefined) cfg.openaiCompat.key = process.env.OPENAI_COMPAT_API_KEY;
+  if (credentialEnv.OPENAI_COMPAT_API_KEY !== undefined) cfg.openaiCompat.key = credentialEnv.OPENAI_COMPAT_API_KEY;
   if (process.env.OPENAI_COMPAT_URL !== undefined) cfg.openaiCompat.url = process.env.OPENAI_COMPAT_URL;
   if (process.env.OPENAI_COMPAT_MODEL !== undefined) cfg.openaiCompat.model = process.env.OPENAI_COMPAT_MODEL;
   if (process.env.OPENAI_COMPAT_PROVIDER !== undefined) cfg.openaiCompat.provider = process.env.OPENAI_COMPAT_PROVIDER;
@@ -778,26 +807,26 @@ function loadConfigWithoutOverlay(): AppConfig {
   }
   cfg.composio = { ...cfg.composio };
   cfg.box = { ...cfg.box };
-  if (process.env.BOX_TOKEN !== undefined) cfg.box.token = process.env.BOX_TOKEN;
+  if (credentialEnv.BOX_TOKEN !== undefined) cfg.box.token = credentialEnv.BOX_TOKEN;
   cfg.opencodeGo = { ...cfg.opencodeGo };
-  if (process.env.OPENCODE_API_KEY !== undefined) cfg.opencodeGo.apiKey = process.env.OPENCODE_API_KEY;
+  if (credentialEnv.OPENCODE_API_KEY !== undefined) cfg.opencodeGo.apiKey = credentialEnv.OPENCODE_API_KEY;
   cfg.tts = { ...cfg.tts };
-  if (process.env.MURAGE_TTS_KEY !== undefined) cfg.tts.key = process.env.MURAGE_TTS_KEY;
+  if (credentialEnv.MURAGE_TTS_KEY !== undefined) cfg.tts.key = credentialEnv.MURAGE_TTS_KEY;
   cfg.imageGen = { ...cfg.imageGen };
-  if (process.env.MURAGE_OPENAI_IMAGE_KEY !== undefined) cfg.imageGen.key = process.env.MURAGE_OPENAI_IMAGE_KEY;
-  if (process.env.MURAGE_TELEGRAM_BOT_TOKEN !== undefined) cfg.telegram = { ...cfg.telegram, botToken: process.env.MURAGE_TELEGRAM_BOT_TOKEN };
-  if (process.env.MURAGE_SLACK_APP_TOKEN !== undefined) cfg.slack = { ...cfg.slack, appToken: process.env.MURAGE_SLACK_APP_TOKEN };
-  if (process.env.MURAGE_SLACK_BOT_TOKEN !== undefined) cfg.slack = { ...cfg.slack, botToken: process.env.MURAGE_SLACK_BOT_TOKEN };
-  if (process.env.MURAGE_DISCORD_BOT_TOKEN !== undefined) cfg.discord = { ...cfg.discord, botToken: process.env.MURAGE_DISCORD_BOT_TOKEN };
-  if (process.env.MURAGE_TAVILY_SEARCH_KEY !== undefined || process.env.MURAGE_EXA_SEARCH_KEY !== undefined || process.env.MURAGE_FIRECRAWL_SEARCH_KEY !== undefined) {
+  if (credentialEnv.MURAGE_OPENAI_IMAGE_KEY !== undefined) cfg.imageGen.key = credentialEnv.MURAGE_OPENAI_IMAGE_KEY;
+  if (credentialEnv.MURAGE_TELEGRAM_BOT_TOKEN !== undefined) cfg.telegram = { ...cfg.telegram, botToken: credentialEnv.MURAGE_TELEGRAM_BOT_TOKEN };
+  if (credentialEnv.MURAGE_SLACK_APP_TOKEN !== undefined) cfg.slack = { ...cfg.slack, appToken: credentialEnv.MURAGE_SLACK_APP_TOKEN };
+  if (credentialEnv.MURAGE_SLACK_BOT_TOKEN !== undefined) cfg.slack = { ...cfg.slack, botToken: credentialEnv.MURAGE_SLACK_BOT_TOKEN };
+  if (credentialEnv.MURAGE_DISCORD_BOT_TOKEN !== undefined) cfg.discord = { ...cfg.discord, botToken: credentialEnv.MURAGE_DISCORD_BOT_TOKEN };
+  if (credentialEnv.MURAGE_TAVILY_SEARCH_KEY !== undefined || credentialEnv.MURAGE_EXA_SEARCH_KEY !== undefined || credentialEnv.MURAGE_FIRECRAWL_SEARCH_KEY !== undefined) {
     cfg.webSearch = { ...cfg.webSearch };
-    if (process.env.MURAGE_TAVILY_SEARCH_KEY !== undefined) cfg.webSearch.tavilyApiKey = process.env.MURAGE_TAVILY_SEARCH_KEY;
-    if (process.env.MURAGE_EXA_SEARCH_KEY !== undefined) cfg.webSearch.exaApiKey = process.env.MURAGE_EXA_SEARCH_KEY;
-    if (process.env.MURAGE_FIRECRAWL_SEARCH_KEY !== undefined) cfg.webSearch.firecrawlApiKey = process.env.MURAGE_FIRECRAWL_SEARCH_KEY;
+    if (credentialEnv.MURAGE_TAVILY_SEARCH_KEY !== undefined) cfg.webSearch.tavilyApiKey = credentialEnv.MURAGE_TAVILY_SEARCH_KEY;
+    if (credentialEnv.MURAGE_EXA_SEARCH_KEY !== undefined) cfg.webSearch.exaApiKey = credentialEnv.MURAGE_EXA_SEARCH_KEY;
+    if (credentialEnv.MURAGE_FIRECRAWL_SEARCH_KEY !== undefined) cfg.webSearch.firecrawlApiKey = credentialEnv.MURAGE_FIRECRAWL_SEARCH_KEY;
   }
   cfg.flux = { ...cfg.flux };
-  if (process.env.FLUX_API_KEY !== undefined) cfg.flux.apiKey = process.env.FLUX_API_KEY;
-  if (process.env.MURAGE_FLUX_CONNECTION_ALIASES !== undefined) cfg.flux.connectionAliases = appConfigSchema.shape.flux.unwrap().shape.connectionAliases.parse(JSON.parse(process.env.MURAGE_FLUX_CONNECTION_ALIASES));
+  if (credentialEnv.FLUX_API_KEY !== undefined) cfg.flux.apiKey = credentialEnv.FLUX_API_KEY;
+  if (credentialEnv.MURAGE_FLUX_CONNECTION_ALIASES !== undefined) cfg.flux.connectionAliases = appConfigSchema.shape.flux.unwrap().shape.connectionAliases.parse(JSON.parse(credentialEnv.MURAGE_FLUX_CONNECTION_ALIASES));
   applyFluxMemorySwitches(cfg);
   return cfg;
 }
@@ -809,8 +838,8 @@ function applyFluxMemorySwitches(cfg: AppConfig): void {
   setFluxExternalMemory(cfg.flux?.memory?.external);
 }
 
-/** After saveConfig() writes a credential, the running process's env must
- * follow the newest value — loadConfig() prefers env, so the secret injected
+/** After saveConfig() writes a credential, the held secrets (credentialEnv; process.env
+ * itself only without a desktop parent) must follow the newest value — loadConfig() prefers env, so the secret injected
  * at boot would otherwise shadow the save until relaunch: the UI would show
  * "saved" while every turn still used the old key. An empty string means the
  * user cleared the credential, so the var is dropped and the (now empty)
@@ -837,8 +866,8 @@ export function syncCredentialEnv(patch: ConfigWritePatch): void {
   ];
   for (const [value, name] of secrets) {
     if (value === undefined) continue;
-    if (value) process.env[name] = value;
-    else delete process.env[name];
+    if (value) credentialEnv[name] = value;
+    else delete credentialEnv[name];
   }
   // loadConfig() also prefers env for url/model/provider, so a saved value
   // must follow the same set-when-truthy / delete-when-cleared rule as keys.
@@ -854,85 +883,8 @@ export function syncCredentialEnv(patch: ConfigWritePatch): void {
   }
 }
 
-/** Env names of every workspace credential this process may be holding —
- * injected at boot by the desktop shell or exported by a developer. Spawned
- * engine CLIs must never inherit them: the one driver that consumes a given
- * secret receives it through instanceConfigs() narrowing, and to every other
- * child these are someone else's keys riding along in `...process.env`. */
-export const WORKSPACE_CREDENTIAL_ENV = [
-  // An explicitly pinned developer proof is still operator authority, not an
-  // engine credential. Never pass it into tool/agent child environments.
-  "MURAGE_DEV_DESKTOP_SECRET",
-  "MURAGE_COMPANION_TOKEN",
-  "MURAGE_COMPANION_TOKEN_FILE",
-  "MURAGE_COMPANION_TOKEN_VIA",
-  "MURAGE_DOOR_NONCE",
-  "MURAGE_INTERNAL_DATA_DIR_LEASE",
-  "XAI_API_KEY",
-  "OPENAI_COMPAT_API_KEY",
-  "OPENAI_COMPAT_URL",
-  "BOX_TOKEN",
-  "OPENCODE_API_KEY",
-  // Muse Code's Meta key. On both strip lists so no other engine or tool
-  // child inherits it; the museCode driver adds it back from its own
-  // instance env only.
-  "META_API_KEY",
-  "MURAGE_TTS_KEY",
-  "MURAGE_OPENAI_IMAGE_KEY",
-  "MURAGE_MODEL_PROVIDER_CONNECTIONS",
-  "MURAGE_MODEL_PROVIDER_COMMIT_TOKEN",
-  "MURAGE_TELEGRAM_BOT_TOKEN",
-  "MURAGE_DISCORD_BOT_TOKEN",
-  "MURAGE_SLACK_APP_TOKEN",
-  "MURAGE_SLACK_BOT_TOKEN",
-  // The WhatsApp auth key reaches the bridge over IPC only. A developer's exported copy must never ride into an engine child
-  // (design 3.3). Deliberately not a WORKSPACE_CREDENTIALS row: it has no config home.
-  "MURAGE_WHATSAPP_AUTH_KEY",
-  "MURAGE_TAVILY_SEARCH_KEY",
-  "MURAGE_EXA_SEARCH_KEY",
-  "MURAGE_FIRECRAWL_SEARCH_KEY",
-  // Flux Router. The whole point of listing it: the raw workspace key must
-  // never ride into a spawned CLI's env. Routing injects it post-strip.
-  "FLUX_API_KEY",
-  "MURAGE_FLUX_AMBIENT_KEY",
-  "MURAGE_FLUX_CONNECTION_ALIASES",
-  "COMPOSIO_API_KEY",
-  "MURAGE_COMPOSIO_BROKER_TOKEN",
-  // The FluxRouter connected-apps broker token. Engines DO receive the Flux
-  // API key (it routes their models), so the connected-apps credential is a
-  // separate token that stays in the harness; per-bot app policy is enforced
-  // only there.
-  "MURAGE_FLUX_COMPOSIO_BROKER_TOKEN",
-  // Header values, link secrets and access tokens of servers added by link.
-  // The harness reads them once at boot and deletes the variable; no child
-  // process ever inherits it (spec MCP-LINK 3.4).
-  "MURAGE_MCP_SERVER_SECRETS",
-  "MURAGE_MCP_COMMIT_TOKEN",
-  // The email keys and the email:owner token (server/email/email-secrets.ts): read once at boot and deleted.
-  "MURAGE_EMAIL_SECRETS",
-  // The phone-call key (server/phone-calls/phone-secrets.ts, BOT-CALLS-1020 3a): desktop shell only, read once and deleted.
-  "MURAGE_PHONE_CALL_SECRETS",
-  // Harness-private filesystem hints are not credentials themselves, but
-  // exposing them to a shell-capable agent points straight at app-owned
-  // state. The built-in browser master is delivered privately in memory.
-  "MURAGE_BROWSER_CONNECTION",
-  "MURAGE_USER_DATA",
-] as const;
-
-/** Delete `names` from a child-process env (in place). Windows environment
- * names are case-insensitive: `{ ...process.env }` keeps whatever casing the
- * variable was set with, so a `Flux_Api_Key` would survive an exact-name
- * delete and reach the child as FLUX_API_KEY (upstream #1620). */
-export function deleteEnvNames(env: Record<string, string | undefined>, names: Iterable<string>, platform: NodeJS.Platform = process.platform): void {
-  if (platform !== "win32") { for (const key of names) delete env[key]; return; }
-  const folded = new Set(Array.from(names, name => name.toUpperCase()));
-  for (const key of Object.keys(env)) if (folded.has(key.toUpperCase())) delete env[key];
-}
-
-/** Drop every workspace credential from a child-process env (in place). */
-export function stripWorkspaceCredentialEnv(env: Record<string, string | undefined>, platform: NodeJS.Platform = process.platform): void {
-  deleteEnvNames(env, WORKSPACE_CREDENTIAL_ENV, platform);
-}
+export { WORKSPACE_CREDENTIAL_ENV, deleteEnvNames, stripWorkspaceCredentialEnv } from "./workspace-credential-env.ts";
+import { deleteEnvNames, stripWorkspaceCredentialEnv } from "./workspace-credential-env.ts";
 
 /** Env names a provider CLI might read as its own billing identity. A spawned
  * engine keeps only what its driver explicitly allows: a foreign key riding
@@ -1076,13 +1028,23 @@ function writeConfigPatch(patch: ConfigWritePatch): void {
   // back after we have successfully recognized the legacy list.
   const storedProfiles = storedBrowserProfilesSchema.safeParse(disk.browserProfiles);
   if (storedProfiles.success) disk.browserProfiles = storedProfiles.data;
-  for (const key of ["modelProviders", "xai", "openaiCompat", "composio", "box", "opencodeGo", "tts", "imageGen", "telegram", "slack", "discord", "whatsapp", "webSearch", "highlevel", "notifications", "spend", "flux", "profile", "rooms", "localVm", "features", "decider", "computer", "claudeCodeImport"] as const) {
+  for (const key of ["modelProviders", "xai", "openaiCompat", "composio", "box", "opencodeGo", "tts", "imageGen", "telegram", "slack", "discord", "whatsapp", "webRead", "webSearch", "highlevel", "notifications", "spend", "flux", "profile", "rooms", "localVm", "features", "decider", "computer", "claudeCodeImport"] as const) {
     const section = checkedPatch[key];
     if (!section) continue;
     const current = jsonObjectSchema.safeParse(disk[key]);
     const merged: JsonObject = current.success ? { ...current.data } : {};
     Object.assign(merged, section);
     disk[key] = merged;
+  }
+  // Page reading has ONE stored home: top-level webRead.enabled, which v1.0.20 strips. v1.0.20's strict webSearch section rejects any other
+  // key (the whole config would fail to load on rollback), so a webSearch.readEnabled save, or one left by a dev build, moves here.
+  if (isJsonObject(disk.webSearch) && Object.hasOwn(disk.webSearch, "readEnabled")) {
+    const moved = disk.webSearch.readEnabled;
+    delete disk.webSearch.readEnabled;
+    const patchedReadEnabled = checkedPatch.webSearch?.readEnabled !== undefined;
+    // an explicit webRead.enabled in this save always wins; else this save's webSearch.readEnabled; a leftover from a dev build only ever moves Off (fail closed), never re-enables
+    const keepsOwn = checkedPatch.webRead?.enabled !== undefined || (!patchedReadEnabled && moved !== false);
+    if (typeof moved === "boolean" && !keepsOwn) disk.webRead = { ...(isJsonObject(disk.webRead) ? disk.webRead : {}), enabled: moved };
   }
   if (checkedPatch.vps !== undefined) disk.vps = normalizeVpsConfig(checkedPatch.vps);
   // Custom MCP mutations arrive only from the desktop-gated /api/mcp/servers
@@ -1092,15 +1054,22 @@ function writeConfigPatch(patch: ConfigWritePatch): void {
   if (checkedPatch.mcpServers !== undefined) {
     disk.mcpServers = jsonObjectSchema.parse(checkedPatch.mcpServers);
   }
+  // The source-cell map is the unit of change too (an opt-out or a startup prune arrives as the whole map).
+  if (checkedPatch.engineSetup?.sources !== undefined) {
+    const current = jsonObjectSchema.safeParse(disk.engineSetup);
+    disk.engineSetup = { ...(current.success ? current.data : {}), sources: jsonObjectSchema.parse(checkedPatch.engineSetup.sources) };
+  }
   // scalar, not a section: the merge loop above only walks objects
   if (checkedPatch.language !== undefined) disk.language = checkedPatch.language;
   if (checkedPatch.settingsDefaultMode !== undefined) disk.settingsDefaultMode = checkedPatch.settingsDefaultMode;
   // scalar, not a section: held only in memory it vanished at the next config reload (refreshCfg drops keys the file lacks)
+  if (checkedPatch.webSearchLast !== undefined) disk.webSearchLast = checkedPatch.webSearchLast;
   if (checkedPatch.automationsPaused !== undefined) disk.automationsPaused = checkedPatch.automationsPaused;
   // scalar too: the schema and patch validation accept it, but without this line a requested "explicit" was dropped and refreshCfg wiped the in-memory value
   if (checkedPatch.engineDiscovery !== undefined) disk.engineDiscovery = checkedPatch.engineDiscovery;
   if (checkedPatch.hermesProfilesPinned !== undefined) disk.hermesProfilesPinned = checkedPatch.hermesProfilesPinned;
   if (checkedPatch.noLimitsTermsVersion !== undefined) disk.noLimitsTermsVersion = checkedPatch.noLimitsTermsVersion;
+  if (checkedPatch.automaticNotice !== undefined) disk.automaticNotice = checkedPatch.automaticNotice;
   if (checkedPatch.newBots !== undefined) {
     const current = jsonObjectSchema.safeParse(disk.newBots);
     const merged: JsonObject = { ...(current.success ? current.data : {}), ...checkedPatch.newBots };

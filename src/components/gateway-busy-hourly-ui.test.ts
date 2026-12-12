@@ -7,6 +7,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import { GatewayBusyCard, gatewayBusyOffersCredit, gatewayBusyReason, gatewayBusyResetTime } from "./GatewayBusyCard";
+import { fluxSignInUrl } from "../../shared/flux-links";
 
 const AT = Date.UTC(2026, 10, 7, 15, 30);
 
@@ -45,6 +46,26 @@ it("free cap offers a plan upgrade, as Flux specifies", () => {
   expect(html).toContain("this month&#x27;s free Flux allowance");
   expect(html).toContain("data-gateway-plan");
   expect(html).not.toContain("busy right now");
+});
+
+it('H95 a Flux refusal with no reason (keyRefused) never sends the owner to the key page; the next step is send again', () => {
+  const html = renderToStaticMarkup(createElement(GatewayBusyCard, { engine: 'Flux', reason: 'keyRefused', onRetry() {} }));
+  expect(html).not.toMatch(/check (the|your) (flux )?key|with this key/i);
+  expect(html).not.toContain('Open Flux keys');
+  expect(html).toContain(`href="${fluxSignInUrl('/home').replace(/&/g, '&amp;')}"`);
+  expect(html).toMatch(/send it again/i);
+});
+
+it('H95 on a Cloud home (the home served its murage-home-id) the same refusal names no key and no Flux page; Try again', () => {
+  const doc = (globalThis as { document?: unknown }).document;
+  (globalThis as { document?: unknown }).document = { querySelector: (selector: string) => selector === 'meta[name="murage-home-id"]' ? { getAttribute: () => 'home-h95' } : null };
+  try {
+    const html = renderToStaticMarkup(createElement(GatewayBusyCard, { engine: 'Flux', reason: 'keyRefused', onRetry() {} }));
+    expect(html.replace(/ data-gateway-busy="[^"]*"/, '')).not.toMatch(/key|fluxrouter/i);
+    expect(html).not.toContain('data-gateway-account');
+    expect(html).toContain('The AI service refused this request and didn&#x27;t say why. Your message is kept. Try again.');
+    expect(html).toContain('data-gateway-send-again');
+  } finally { (globalThis as { document?: unknown }).document = doc; }
 });
 
 it('A2.1 cause cards keep free allowance, token budget and unknown refusals distinct', () => {

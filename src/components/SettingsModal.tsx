@@ -13,8 +13,8 @@ import { t } from "@/lib/i18n";
 import { DISCARD_SETTINGS_CHANGES, settingsDrafts } from "@/lib/settings-drafts";
 import { waitForAnchor } from "@/lib/anchor-wait";
 import { landOnSetting, type LandingElement } from "@/lib/settings-landing";
-import { Suspense, useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { Archive, BookOpen, Brain, Coins, Globe, LifeBuoy, Monitor, Phone, Puzzle, Search, Smartphone, Trash2, User, Users, Wrench, X } from "lucide-react";
+import { Fragment, Suspense, useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { Archive, BookOpen, Bot, Brain, LayoutDashboard, MessageSquare, SlidersHorizontal, Coins, Globe, LifeBuoy, Monitor, Phone, Puzzle, Search, Smartphone, Trash2, User, Users, Wrench, X } from "lucide-react";
 import { api, useStore, type AppSettingsSection, type Bot as BotRecord, type ConfigStatus } from "@/state/store";
 import type { BotSettingsLeave } from "./BotSettingsPane";
 import { loadBotSettingsPane, loadedBotSettingsPane } from "@/lib/bot-settings-pane-load";
@@ -50,7 +50,7 @@ import {
   settingsSectionNote,
   settingsSectionRedirect,
 } from "@/lib/settings-sections";
-import { BROWSE_BOTS_ROUTE, SECTION_PAGES, isSimpleTarget, resolveSettingsSection, type SettingsPage, type SettingsPageEntry } from "@/lib/settings-pages";
+import { BOT_ROWS_GROUP, BROWSE_BOTS_ROUTE, SECTION_PAGES, UNHEADED_GROUPS, isSimpleTarget, resolveSettingsSection, type SettingsPage, type SettingsPageEntry } from "@/lib/settings-pages";
 import { selectorPageLabel, truncateAtWord } from "@/lib/settings-page-select";
 import { setSettingsMode, useSettingsMode } from "@/lib/settings-mode";
 import { sidebarBots } from "@/lib/settings-shell-bots";
@@ -76,10 +76,14 @@ const BotPane = retryableLazy(() => loadBotSettingsPane().then((module) => ({ de
 // Settings > Connected apps > Phone calls (BOT-CALLS-1020): its screen and its 8-language words load the first time the page shows.
 
 const PAGE_ICONS: Record<SettingsPage, typeof User> = {
+  overview: LayoutDashboard,
   general: User,
+  bots: Bot,
+  tools: SlidersHorizontal,
+  messaging: MessageSquare,
   calls: Phone,
   computer: Monitor,
-  botDefaults: Users,
+  rules: Users,
   skills: BookOpen,
   memory: Brain,
   models: Globe,
@@ -489,10 +493,8 @@ export function SettingsModal({ bot, onBotClose }: { bot?: BotRecord; onBotClose
   const blocked = cloudSectionBlocked(requested);
   const browsing = !bot && requested === BROWSE_BOTS_ROUTE;
   const resolved = (blocked || browsing ? "" : resolveSettingsSection(requested).section) as SettingsPage;
-  // A page with a file of its own (settings/page-registry.tsx) is mounted from there; `section` is what the legacy blocks
-  // below still match on, so it is empty for a page that has moved out. Pages leave the legacy blocks one at a time.
+  // Every page of the rail is mounted from its own file (settings/page-registry.tsx); a blocked id or Browse bots mounts none.
   const mountedPage = resolved && hasPageFile(resolved) ? resolved : null;
-  const section = (mountedPage ? "" : resolved) as SettingsPage;
   // The nav marks the page the request lands on, blocked or not, so a Cloud window still shows where the person is.
   // Browse bots is a route, not a page: no page is marked while it shows (it would read as General).
   const navPage = browsing ? null : resolveSettingsSection(requested).section;
@@ -702,32 +704,35 @@ const anchorWaitRef = useRef<{ anchor: string; at: number } | null>(null);
           >
             {SETTINGS_GROUPS.map((group) => {
               const entries = visiblePages.filter((entry) => entry.group === group);
-              const rows = group === "bots" ? botRows.rows : [];
+              // Each bot's own row sits under Bots, after its pages (BOT_ROWS_GROUP); Overview has no heading, so no optgroup.
+              const rows = group === BOT_ROWS_GROUP ? botRows.rows : [];
               if (entries.length === 0 && rows.length === 0) return null;
-              return (
-                <optgroup key={group} label={settingsGroupLabel(group)}>
-                  {entries.map(({ id }) => <option key={id} value={id} aria-label={selectorPageLabel(id, requested)}>{truncateAtWord(selectorPageLabel(id, requested))}</option>)}
-                  {rows.map((each) => <option key={`bot-${each.id}`} value={`bot:${each.id}`} aria-label={each.name}>{truncateAtWord(each.name)}</option>)}
-                  {group === "bots" && botRows.browse && desktop === true && <option value={BROWSE_BOTS_ROUTE}>{sw("settings.browse.toggle", { count: botRows.total })}</option>}
-                </optgroup>
-              );
+              const options = <>
+                {entries.map(({ id }) => <option key={id} value={id} aria-label={selectorPageLabel(id, requested)}>{truncateAtWord(selectorPageLabel(id, requested))}</option>)}
+                {rows.map((each) => <option key={`bot-${each.id}`} value={`bot:${each.id}`} aria-label={each.name}>{truncateAtWord(each.name)}</option>)}
+                {group === BOT_ROWS_GROUP && botRows.browse && desktop === true && <option value={BROWSE_BOTS_ROUTE}>{sw("settings.browse.toggle", { count: botRows.total })}</option>}
+              </>;
+              return UNHEADED_GROUPS.has(group) ? <Fragment key={group}>{options}</Fragment> : <optgroup key={group} label={settingsGroupLabel(group)}>{options}</optgroup>;
             })}
           </select>
           {SETTINGS_GROUPS.map((group) => {
             const entries = visiblePages.filter((entry) => entry.group === group);
             // Each bot (LOCKED 2.1): up to five rows, the Chief first, the open bot always one of them; past five, the
             // Browse bots row opens the list page. Archived bots are not listed, except the one this window is showing.
-            const rows = group === "bots" ? botRows.rows : [];
-            if (entries.length === 0 && group !== "bots") return null;
+            const rows = group === BOT_ROWS_GROUP ? botRows.rows : [];
+            if (entries.length === 0 && group !== BOT_ROWS_GROUP) return null;
+            // Overview draws no heading (v10 rail): it stands alone.
+            const headed = !UNHEADED_GROUPS.has(group);
             return (
               <div
                 key={group}
                 role="group"
-                aria-labelledby={`settings-group-${group}`}
+                aria-labelledby={headed ? `settings-group-${group}` : undefined}
+                aria-label={headed ? undefined : settingsGroupLabel(group)}
                 aria-description={settingsGroupNote(group)}
                 className="flex flex-col max-md:hidden"
               >
-                <div
+                {headed && <div
                   id={`settings-group-${group}`}
                   title={settingsGroupNote(group)}
                   className={cn(
@@ -737,7 +742,7 @@ const anchorWaitRef = useRef<{ anchor: string; at: number } | null>(null);
                   )}
                 >
                   {settingsGroupLabel(group)}
-                </div>
+                </div>}
                 {entries.map(({ id, icon: Icon }) => (
                   <button
                     key={id}
@@ -757,7 +762,7 @@ const anchorWaitRef = useRef<{ anchor: string; at: number } | null>(null);
                     <span className="min-w-0 truncate">{settingsPageLabel(id)}</span>
                   </button>
                 ))}
-                {group === "bots" && botRows.total === 0 && <p data-settings-no-bots className="px-2.5 py-1 text-[12.5px] leading-snug text-ink-secondary max-md:hidden">{sw("settings.browse.noBots")}</p>}
+                {group === BOT_ROWS_GROUP && botRows.total === 0 && <p data-settings-no-bots className="px-2.5 py-1 text-[12.5px] leading-snug text-ink-secondary max-md:hidden">{sw("settings.browse.noBots")}</p>}
                 {rows.map((each) => (
                   <button
                     key={`bot-${each.id}`}
@@ -777,7 +782,7 @@ const anchorWaitRef = useRef<{ anchor: string; at: number } | null>(null);
                     <span className="min-w-0 truncate">{each.name}</span>
                   </button>
                 ))}
-                {group === "bots" && botRows.browse && desktop === true && (
+                {group === BOT_ROWS_GROUP && botRows.browse && desktop === true && (
                   <button
                     type="button"
                     data-settings-section={BROWSE_BOTS_ROUTE}
@@ -819,7 +824,7 @@ const anchorWaitRef = useRef<{ anchor: string; at: number } | null>(null);
             <div className="min-w-0">
               {bot ? (
                 <>
-                  <SettingsBreadcrumb crumbs={[{ label: settingsGroupLabel("bots") }, { label: bot.name, onClick: () => leave(() => dispatch({ type: "toggleSettings", open: true, botId: bot.id, intent: { section: "overview" } })) }]} link={null} />
+                  <SettingsBreadcrumb crumbs={[{ label: settingsGroupLabel("bots") }, { label: bot.name, onClick: () => leave(() => dispatch({ type: "toggleSettings", open: true, botId: bot.id, intent: { section: "access" } })) }]} link={null} />
                   <p data-settings-page-note className="mt-0.5 text-[12.5px] leading-snug text-ink-secondary">{`What ${bot.name} knows, can use and how it works.`}</p>
                 </>
               ) : q ? (
@@ -832,7 +837,7 @@ const anchorWaitRef = useRef<{ anchor: string; at: number } | null>(null);
                   {browsing ? (
                     <SettingsBreadcrumb crumbs={[{ label: settingsGroupLabel("bots") }, { label: t("settings.page.browseBots") }]} link={settingsPageLink(BROWSE_BOTS_ROUTE)} />
                   ) : (
-                    <SettingsBreadcrumb crumbs={current ? [{ label: settingsGroupLabel(current.group) }, { label: requested === "channels" ? t("settings.page.channels") : settingsPageLabel(current.id) }] : []} link={current ? settingsPageLink(current.id, pageLinkCard?.id) : null} />
+                    <SettingsBreadcrumb crumbs={current ? [...(UNHEADED_GROUPS.has(current.group) ? [] : [{ label: settingsGroupLabel(current.group) }]), { label: requested === "channels" ? t("settings.page.channels") : settingsPageLabel(current.id) }] : []} link={current ? settingsPageLink(current.id, pageLinkCard?.id) : null} />
                   )}
                   {/* What the page is for, in one line (the grandma test). */}
                   {browsing ? <p data-settings-page-note className="mt-0.5 text-[12.5px] leading-snug text-ink-secondary">{t("settings.pageNote.browseBots")}</p> : current && <p data-settings-page-note className="mt-0.5 text-[12.5px] leading-snug text-ink-secondary">{settingsSectionNote(requested === "channels" ? "channels" : current.id)}</p>}
@@ -865,7 +870,7 @@ const anchorWaitRef = useRef<{ anchor: string; at: number } | null>(null);
             </div>
             </>
           ) : (
-          <BoxBody ref={paneRef} className="flex flex-1 flex-col gap-4 px-5 pb-5 [--box-pad:1.25rem]" data-settings-page={mountedPage || section || undefined}>
+          <BoxBody ref={paneRef} className="flex flex-1 flex-col gap-4 px-5 pb-5 [--box-pad:1.25rem]" data-settings-page={mountedPage || undefined}>
             {q && <SettingsSearchResults query={q} desktop={desktop} onOpen={openCard} onLeave={() => setQuery("")} />}
             {/* A search hides the open page instead of unmounting it, so words typed and not yet
               * saved there (a skill being written, House rules) are still there when the search clears. */}

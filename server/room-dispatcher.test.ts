@@ -6,7 +6,8 @@ import ts from 'typescript';
 import { beforeEach, describe, expect, it } from "vitest";
 import { createRoomDispatcher, ROOM_TURN_STATUS_AFTER_MS, type RoomDispatcherDeps } from "./room-dispatcher.ts";
 import { initializeProjectTables } from "./project-tables.ts";
-import { startProjectClose, resumeProjectCloses } from "./project-close.ts";
+import { resumeProjectCloses } from "./project-close.ts";
+import { startProjectClose1025 } from "./testing/project-close-1025.ts";
 import { channelToProjectRows } from "./project-settings.ts";
 import { completeRequest, deferRetainedRoomRequest, dueRetainedRoomRequests, runnableRoomRequestIds } from "./room-requests.ts";
 import { recordProjectRoutine } from "./project-routines.ts";
@@ -197,7 +198,7 @@ describe("room dispatcher", () => {
 it("admits only recorded Close work through a paused project, including lessons after closure", () => {
   channelToProjectRows(db,{groupId:"g",bulletin:"",leadBotId:"lead",now:1});
   const deps={groupId:"g",threadId:"t",memberIds:["lead"],now:10,lineage,deliverables:()=>[],routineNames:()=>[],pauseRoutines:()=>{},post:()=>{},summary:()=>"Done",sync:()=>{}};
-  const closing=startProjectClose(db,deps);
+  const closing=startProjectClose1025(db,deps);
   const forged=insertRoomRequest(db,{groupId:"g",verb:"wake",fromKind:"murage",toBotId:"worker",targetThreadId:"other",lineage,admissionKey:"close:g:forged",now:11}).request;
   const h=harness({projectContext:()=>({groupId:"g",isProject:true,closed:false,runState:"paused",mode:"conversation",boardOn:true,parallelCards:3,leadBotId:"lead"})});
   h.dispatcher.pump();expect(h.started).toEqual(["wake:lead"]);expect(roomRequest(db,forged.id)?.refusal).toBe("project_paused");
@@ -209,7 +210,7 @@ it('C6 dispatcher-bound close summary and lesson requests cannot produce other w
   const close=await import('./project-close.ts');
   channelToProjectRows(db,{groupId:'g',bulletin:'',leadBotId:'lead',now:1});
   const deps={groupId:'g',threadId:'t',memberIds:['lead'],now:10,lineage,deliverables:()=>[],routineNames:()=>[],pauseRoutines:()=>{},post:()=>{},summary:()=>"Done",sync:()=>{}};
-  const closing=startProjectClose(db,deps);const visited:string[]=[];
+  const closing=startProjectClose1025(db,deps);const visited:string[]=[];
   const h=harness({projectContext:()=>({groupId:'g',isProject:true,closed:false,runState:'paused',mode:'conversation',boardOn:true,parallelCards:3,leadBotId:'lead'}),startMemberTurn:(request,claim)=>{
     visited.push(request.id);claim.release();
     for(const path of ['ask-bot','delegate-bot','message-bot','create-bot','project/assign','project/card-create','routine-requests','connectors/mcp'])expect(close.projectCloseToolRefusal(db,request.id,'POST',`/api/internal/${path}`)).toEqual({error:'not_allowed',reason:'This turn can only summarise the project or save its lesson.'});
@@ -224,7 +225,7 @@ it('C6 close-only authority remains bound through completion and Reopen', async 
   const close=await import('./project-close.ts');
   channelToProjectRows(db,{groupId:'g',bulletin:'',leadBotId:'lead',now:1});
   const deps={groupId:'g',threadId:'t',memberIds:['lead'],now:10,lineage,deliverables:()=>[],routineNames:()=>[],pauseRoutines:()=>{},post:()=>{},summary:()=>"Done",sync:()=>{}};
-  const {summaryRequestId}=startProjectClose(db,deps);completeRequest(db,summaryRequestId!,{state:'done',now:11});resumeProjectCloses(db,deps);
+  const {summaryRequestId}=startProjectClose1025(db,deps);completeRequest(db,summaryRequestId!,{state:'done',now:11});resumeProjectCloses(db,deps);
   const refusal={error:'not_allowed',reason:'This turn can only summarise the project or save its lesson.'};
   expect(close.projectCloseToolRefusal(db,summaryRequestId!,'POST','/api/internal/ask-bot')).toEqual(refusal);
   close.reopenProject(db,deps);

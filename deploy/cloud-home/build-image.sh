@@ -33,7 +33,7 @@ esac
 # TLS that equal the md5 Google Cloud Storage publishes for the same object.
 declare -A node_sha256=([x86_64]=fd8e59d5a511510f6a298afb548f18c7d2b1be404d8b4a27d94fbe49f56cb2d6 [aarch64]=6ad1325edbdb5649c379b75a237147a666c95d4f9ae8d340fef2d1575d289ad2)
 declare -A caddy_sha256=([x86_64]=527fbf917c39189a1e3b31d34fa955601680b2d5c8055d2a87b8b9588dec7bb9 [aarch64]=52d42ae12b3462097e9868da6dfed3c9648ae12edd3b3638102312af84cb6904)
-declare -A cloudflared_sha256_by_arch=([x86_64]=053b80b0a23031a038fdbf3c073f59f82b8f1f152aa67971d7383ffafc0dbab0 [aarch64]=89297ebfb9e8c99c0dc013a1140601453cf3798d8306c5591651f4a3f5210be8)
+declare -A cloudflared_sha256_by_arch=([x86_64]=55a73f40dfac9bee4a3bde83d8e8ff9364ba35816c4921adca949dc4fb9ba3ef [aarch64]=113022beb797eb4bb1fa4a32f451aac7ea013dbfad1a55ee22b59c424bf2d373)
 declare -A docker_sha256_by_arch=([x86_64]=4f798b3ee1e0140eab5bf30b0edc4e84f4cdb53255a429dc3bbae9524845d640 [aarch64]=e6b53725a73763ab3f988c73f8772eaed429754c1a579db5ff11f21990fd1817)
 declare -A claude_sha256_by_arch=([x86_64]=604d29a6869409106b6a1110bdadcc8b72e8654a5a865d23258f938a696e348e [aarch64]=452dddff140b5caf00a5410333a3d6db82c73ea2dec74b1541fae18e97d47dca)
 declare -A codex_sha256_by_arch=([x86_64]=01baa2e47809f8597be5b2f8abd4e4dfe3fb5bcb6e504c2fbaaad97056c15e8d [aarch64]=bcf50b836385e51bd2976ab2bbe92b1b08a1cbe37712eb8dbe378aa78d24871c)
@@ -110,7 +110,7 @@ if [[ $machine = aarch64 ]]; then
 # `-S <ts>` option is dropped (the calls below stay identical on both architectures).
 cat > /etc/apt/sources.list.d/ubuntu.sources <<'SOURCES'
 Types: deb
-URIs: https://snapshot.ubuntu.com/ubuntu/20260930T000000Z/
+URIs: https://snapshot.ubuntu.com/ubuntu/20261129T000000Z/
 Suites: noble noble-updates noble-backports noble-security
 Components: main restricted universe multiverse
 Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
@@ -127,7 +127,7 @@ fi
 # attempt's W:/E: lines refuse the build, and a build never goes on from lists an attempt reported as incomplete.
 apt_update_ok=0
 for apt_update_try in 1 2 3 4 5; do
-    apt_update_log=$(apt-get -S 20260930T000000Z update 2>&1) && apt_update_rc=0 || apt_update_rc=$?
+    apt_update_log=$(apt-get -S 20261129T000000Z update 2>&1) && apt_update_rc=0 || apt_update_rc=$?
     printf '%s\n' "$apt_update_log"
     # grep reads all input (no -q): under pipefail an early exit SIGPIPEs the writer,
     # which would turn this refusal into a silent pass.
@@ -140,17 +140,17 @@ if (( ! apt_update_ok )); then
     if (( apt_update_rc )); then echo 'apt-get update failed'; else echo 'apt-get update reported W:/E: lines; refusing to build from unpinned lists'; fi
     exit 1
 fi
-apt-get -S 20260930T000000Z install -y ca-certificates curl xz-utils unzip python3 sudo bubblewrap passt libseccomp-dev apparmor apparmor-utils nftables build-essential git libnss3 libatk-bridge2.0-0 libx11-xcb1 libxcomposite1 libxdamage1 libxrandr2 libgbm1 libasound2t64 libdrm2 libcups2 libxkbcommon0 libxfixes3
-apt-get -S 20260930T000000Z install -y cryptsetup e2fsprogs util-linux
+apt-get -S 20261129T000000Z install -y ca-certificates curl xz-utils unzip python3 sudo bubblewrap passt libseccomp-dev apparmor apparmor-utils nftables build-essential git libnss3 libatk-bridge2.0-0 libx11-xcb1 libxcomposite1 libxdamage1 libxrandr2 libgbm1 libasound2t64 libdrm2 libcups2 libxkbcommon0 libxfixes3
+apt-get -S 20261129T000000Z install -y cryptsetup e2fsprogs util-linux
 # ssh client for the owner's own server (docker -H ssh://...); client only, no daemon.
-apt-get -S 20260930T000000Z install -y openssh-client
-apt-get -S 20260930T000000Z install -y restic
+apt-get -S 20261129T000000Z install -y openssh-client
+apt-get -S 20261129T000000Z install -y restic
 # Self-service export (murage-commands): zstd + age.
-apt-get -S 20260930T000000Z install -y zstd age
+apt-get -S 20261129T000000Z install -y zstd age
 # Every package at the pinned snapshot, including the kernel and openssl
 # (audit: the image carried 160+ fixed High CVEs from the unupgraded base).
 # snapd is not used by a home and carried its own fixed Criticals: removed.
-apt-get -S 20260930T000000Z -o Dpkg::Options::=--force-confold full-upgrade -y
+apt-get -S 20261129T000000Z -o Dpkg::Options::=--force-confold full-upgrade -y
 apt-get purge -y --auto-remove snapd
 # No sshd on a customer image (purged by finalize-customer-image.sh, last): nobody at Ferrox or the provider logs in over ssh.
 # The base image ships openssh-server; only openssh-client stays (above). Staging reaches a home through the tunnel, not ssh.
@@ -168,7 +168,7 @@ rm -f /etc/murage-image-kind
 fi
 rm -rf /snap /var/snap /var/lib/snapd /var/cache/snapd
 if ! dpkg-query -W -f='${Status}' iproute2 2>/dev/null | grep 'install ok installed' >/dev/null; then
-    apt-get -S 20260930T000000Z install -y iproute2
+    apt-get -S 20261129T000000Z install -y iproute2
 fi
 iproute_version=$(dpkg-query -W -f='${Version}' iproute2)
 dpkg --compare-versions "$iproute_version" ge 6.1.0
@@ -201,11 +201,11 @@ tar -xzf "$stage/caddy.tar.gz" -C "$stage" caddy
 install -o root -g root -m 0755 "$stage/caddy" /usr/local/bin/caddy
 install -d /usr/local/share/licenses/caddy
 curl -fsSL https://raw.githubusercontent.com/caddyserver/caddy/v2.11.4/LICENSE -o /usr/local/share/licenses/caddy/LICENSE
-# cloudflared 2026.10.3: the SAME version and digest the desktop app pins in
+# cloudflared 2026.12.0: the SAME version and digest the desktop app pins in
 # scripts/prepare-cloudflared.mjs and third_party/cloudflared/README.md (Linux x64
 # release asset, which is the executable itself). A mismatch is fatal (set -e).
 # The home dials out with it; no inbound port is ever opened.
-cloudflared_version=2026.10.3
+cloudflared_version=2026.12.0
 cloudflared_sha256=${cloudflared_sha256_by_arch[$machine]}
 curl -fsSL "https://github.com/cloudflare/cloudflared/releases/download/$cloudflared_version/cloudflared-linux-$cloudflared_arch" -o "$stage/cloudflared"
 printf '%s  %s\n' "$cloudflared_sha256" "$stage/cloudflared" | sha256sum -c -
@@ -292,7 +292,7 @@ NODE_OPTIONS="$build_node_options" pnpm build:server
 pnpm exec esbuild server/cloud-home/supervisor.ts --bundle --platform=node --target=node24 --format=esm --packages=external --outfile=dist-server/cloud-home-supervisor.js
 # Native receipts and byte metering are mandatory in both Cloud processes.
 node scripts/build-cloud-engine-exclusion.mjs
-# Home-only pins: Chromium 154.0.8037.92 and agent-browser 0.38.1.
+# Home-only pins: Chromium 154.0.8037.92 and agent-browser 0.45.0 (vendor 0.45.0-omb.1).
 MURAGE_CLOUD_ROLE=home node scripts/prepare-browser.mjs --target "$browser_target"
 node scripts/prepare-fuigo.mjs --target "$browser_target"
 # prepare-fuigo.mjs (and prepare-browser.mjs) stage in a mkdtemp directory (0700) and write manifest.json 0600, then rename it into

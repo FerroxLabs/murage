@@ -67,7 +67,7 @@ function rig() {
   let n = 0;
   client = new FluxEmailClient({ fetch: fake.fetch, apiBase: "https://api.flux.test", appBase: "https://app.flux.test", credentials: emailCredentialProvider(secrets, () => null, (botId, inboxId) => expectedBotKey(store, botId, inboxId)), timeoutMs: 100 });
   bindings = new EmailBindingService({ store, client, secrets, installId: "inst", now: () => clock, newId: () => `op-${++n}` });
-  send = new EmailSendService({ store, client, authorityFor: () => authority, installId: "inst", now: () => clock, newId: () => `send-${++n}-${clock}`, fence: botId => bindings.holdsSends(botId), ownerRefFor: botId => bindings.ownerRefFor(botId) });
+  send = new EmailSendService({ botLevel: () => "auto" /* H34: a bot at Automatic */, store, client, authorityFor: () => authority, installId: "inst", now: () => clock, newId: () => `send-${++n}-${clock}`, fence: botId => bindings.holdsSends(botId), ownerRefFor: botId => bindings.ownerRefFor(botId) });
   store.insertBinding({ botId: "b1", inboxId: "ibx_1", address: "juniper@murage.email", username: "juniper", displayName: "Juniper", emailKeyRef: "key_K1", fluxAccountId: "acct_A", state: "active", step: null, opId: "op-0", opStartedAt: clock, policy: "auto", failure: null, updatedAt: clock });
   store.setCursor("inbox-owner:b1", JSON.stringify({ ownerRef: OWNER.keyId, inboxId: "ibx_1", at: clock }), clock);
   store.addTrusted("b1", "jane@acme.test", "allow", "owner", clock);

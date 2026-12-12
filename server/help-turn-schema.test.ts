@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { DATA_DIR } from "./config.ts";
-import { stopSearchIndex } from "./message-search-index.ts";
 import { stopWalMaintenance } from "./wal-maintenance.ts";
 import { closeDatabase, database } from "./database.ts";
 import { initializeMessageTables } from "./message-tables.ts";
@@ -114,7 +113,6 @@ it("I0/T-BACKUP registration: snapshots retain receipts, retirement fences and i
   scratch.push(root);
   const target = join(root, "snapshot.db");
   const expected = new Map(tables.map(table => [table, db.prepare(`SELECT * FROM ${table}`).all()]));
-  expect(await stopSearchIndex()).toBe(true);
   expect(await stopWalMaintenance()).toBe(true);
   closeDatabase();
   expect(await snapshotInstallationDatabase(DATA_DIR, target)).toMatchObject({ status: "copied" });
@@ -132,20 +130,17 @@ it("I0/T-BACKUP registration: the inspector refuses changed receipt definitions"
 });
 
 // GUARDs of I0's staged contract, not RED claims about final A1/A2 behavior.
-it("F1 implementation preserves missing-attempt guards; unimplemented F5 never executes a read", async () => {
+it("F1 implementation preserves missing-attempt guards", async () => {
   const { initializeSendAttempts, useSendAttemptDatabase, readAttempt, recordInvocation, releaseWrite, settleAttempt } = await import("./send-attempt-state.ts");
-  const { withTurnReadSnapshot } = await import("./turn-index-state.ts");
   const key = { ownerId: "owner", botId: "bot", threadId: "thread", sendId: "send", attemptId: "attempt", bindingEpoch: 1, generation: "generation", providerInstanceId: "provider" };
   const db = new DatabaseSync(":memory:");
   initializeSendAttempts(db); useSendAttemptDatabase(() => db);
-  expect(readAttempt(key, key.sendId)).toEqual({kind:"missing"});
-  expect(() => recordInvocation(key, 1, true)).toThrow("stale_action");
-  expect(() => releaseWrite(key, 1, 1)).toThrow("stale_action");
-  expect(() => settleAttempt(key, 1, "failed", { binding: key, delivery: "not_submitted" })).toThrow("missing_attempt");
-  let read = false;
-  try { expect(() => withTurnReadSnapshot(db, () => { read = true; return []; })).toThrow("not implemented"); }
-  finally { useSendAttemptDatabase(() => database()); db.close(); }
-  expect(read).toBe(false);
+  try {
+    expect(readAttempt(key, key.sendId)).toEqual({kind:"missing"});
+    expect(() => recordInvocation(key, 1, true)).toThrow("stale_action");
+    expect(() => releaseWrite(key, 1, 1)).toThrow("stale_action");
+    expect(() => settleAttempt(key, 1, "failed", { binding: key, delivery: "not_submitted" })).toThrow("missing_attempt");
+  } finally { useSendAttemptDatabase(() => database()); db.close(); }
 });
 
 it("I0 registration is idempotent inside an outer transaction and preserves pending work on reopen", () => {

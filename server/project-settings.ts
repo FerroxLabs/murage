@@ -130,7 +130,8 @@ export function channelToProjectRows(
     db.prepare(`INSERT INTO project_settings
       (group_id, mode, lead_bot_id, parts, parallel_cards, work_roots, work_profile, migrated_from, owner_viewed_at, run_state, run_state_reason, closed_at, ended_at, revision, updated_at)
       VALUES (?,?,?,?,?,?,?,NULL,NULL,'running',NULL,NULL,NULL,0,?)`).run(
-      input.groupId, "conversation", input.leadBotId, JSON.stringify(DEFAULT_PROJECT_PARTS), DEFAULT_PROJECT_PARALLEL_CARDS, "[]", "ask", input.now,
+      // D2 (MAIN-RULING :19475): a new project's bots change files in its folders without asking; 'ask' is the Advanced "Ask before every change"
+      input.groupId, "conversation", input.leadBotId, JSON.stringify(DEFAULT_PROJECT_PARTS), DEFAULT_PROJECT_PARALLEL_CARDS, "[]", "auto-in-roots", input.now,
     );
   }
   // Re-making a project continues the brief versions from the bulletin.
@@ -164,6 +165,8 @@ export function endProjectRows(
   writeSettings(db, input.groupId, {
     work_roots: "[]", work_profile: "ask", run_state: "running", run_state_reason: null, ended_at: input.now,
   }, input.now);
+  // SR16: an ended project can never be resumed, so End is the owner's action that lets go of the finished-card results a restore kept
+  releaseHeldCardDeliveries(db, input.groupId);
   insertProjectActivity(db, { groupId: input.groupId, kind: "settings", actor: "owner", at: input.now, detail: { project: false } });
   return { ok: true, bulletin: currentProjectBrief(db, input.groupId)?.rules ?? "" };
 }

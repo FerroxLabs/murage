@@ -82,10 +82,14 @@ public class PhoneJobRunnerTest {
         }
         @Override public String token(WorkspaceOrigin w) { return tokens.get(w); }
         @Override public boolean enabled(WorkspaceOrigin w) { return values.containsKey(w) && values.get(w).enabled; }
-        @Override public boolean needsProvider(WorkspaceOrigin w, String p) { return !values.get(w).sharing || !values.get(w).providers.contains(p); }
+        final PhoneForBotsModel.Store store = new PhoneForBotsModel.Store() {
+            @Override public PhoneForBotsModel.Consent read(WorkspaceOrigin w) { return values.get(w); }
+            @Override public void write(WorkspaceOrigin w, PhoneForBotsModel.Consent c) { values.put(w, c); }
+        };
+        @Override public boolean needsProvider(WorkspaceOrigin w, String p) { try { return store.needsProviderSheet(w, p); } catch (Exception e) { return true; } }
         @Override public boolean recordProvider(WorkspaceOrigin w, String p) { values.get(w).providers.add(p); return true; }
         @Override public boolean consent(WorkspaceOrigin w, PhoneJobsContract.Offer o) {
-            PhoneForBotsModel.Consent c = values.get(w); return c.enabled && c.sharing && c.rows.contains(o.capability) && c.providers.contains(o.provider.id);
+            try { return store.readForCommit(w, o.provider.id, o.capability); } catch (Exception e) { return false; }
         }
         @Override public boolean preciseConsent(WorkspaceOrigin w) { return values.get(w).rows.contains("precise"); }
         @Override public boolean permission(PhoneJobsContract.Offer o) { return permission; }
@@ -309,6 +313,27 @@ public class PhoneJobRunnerTest {
             assertEquals(1, r.http.count("/result")); assertEquals(0, r.executors.runs);
             long polls = r.http.count("/jobs"); r.tick(); assertEquals(polls, r.http.count("/jobs"));
         }
+    }
+    static JSONObject unnamed(JSONObject offer) throws Exception { return offer.put("provider", PhoneJobRunner.json("id", "unknown", "name", "another AI service")); }
+    @Test public void unnamedServiceIsAskedForEachJobAndAComputerApprovedRunCannotUseIt() throws Exception {
+        // Asked even when an older version stored it; this Allow runs this job.
+        Rig r = new Rig(); r.env.values.get(r.w).providers.add("unknown"); r.start();
+        r.http.take("/jobs").reply(jobs(unnamed(offer()))); r.serial.drain();
+        assertEquals(Collections.singletonList("another AI service"), r.cards.providers);
+        r.cards.providerAnswer.accept(true); r.serial.drain();
+        r.commit(r.active(r.lease())); r.result(null);
+        assertEquals(1, r.executors.runs);
+        // A run approved on the computer never showed this phone's sheet: refused at commit, nothing runs.
+        Rig p = new Rig(); p.env.values.get(p.w).providers.add("unknown"); p.start();
+        p.http.take("/jobs").reply(jobs(unnamed(offer()).put("permission", "run"))); p.serial.drain();
+        assertTrue(p.cards.providers.isEmpty());
+        p.commit(p.active(p.http.take("/lease"))); p.result("denied");
+        assertEquals(0, p.executors.runs);
+        // The same computer-approved run for a named, allowed service still runs.
+        Rig k = new Rig(); k.start();
+        k.http.take("/jobs").reply(jobs(offer().put("permission", "run"))); k.serial.drain();
+        k.commit(k.active(k.http.take("/lease"))); k.result(null);
+        assertEquals(1, k.executors.runs);
     }
     @Test public void providersKnownAllowNotNowAndInvalidArgsBeforeAnyCard() throws Exception {
         Rig known = new Rig(); known.show(); assertTrue(known.cards.providers.isEmpty());

@@ -12,9 +12,9 @@ import { sourceCodeLink, sourceVersionLabel } from "@/lib/source-code";
 import { useUpdaterState } from "@/lib/updater";
 import { useDesktopSurface } from "@/lib/use-surface";
 import { APP_VERSION, changelogUrl } from "@/lib/whats-new";
-import { useStore } from "@/state/store";
-import { useState } from "react";
-import { Card } from "../../SettingsPrimitives";
+import { api, useStore } from "@/state/store";
+import { useEffect, useState } from "react";
+import { Card, Switch } from "../../SettingsPrimitives";
 import { ComputerOnlyStub } from "../../SettingsStub";
 
 /** Health in Settings: one quiet line to the Health screen, the one place issues are shown. */
@@ -33,6 +33,19 @@ export function DiagnosticsRow() {
   const [exporting, setExporting] = useState(false);
   const [result, setResult] = useState<{ kind: "success" | "error"; message: string } | null>(null);
   const bridge = typeof window === "undefined" ? undefined : window.muragebox;
+  // H71 (Sean 10-28): the computer's real state; nothing is shown while the server is still checking or did not answer.
+  const [protection, setProtection] = useState<"on" | "not-available" | null>(null);
+  useEffect(() => {
+    if (!bridge?.exportDiagnostics) return;
+    let live = true, timer: ReturnType<typeof setTimeout> | undefined;
+    const ask = () => void api("/api/diagnostics/protection").then((body: { extraProtection?: string }) => {
+      if (!live) return;
+      if (body?.extraProtection === "on" || body?.extraProtection === "not-available") setProtection(body.extraProtection);
+      else if (body?.extraProtection === "checking") timer = setTimeout(ask, 2000); // the start-up probe answers within 5 s
+    }, () => {});
+    ask();
+    return () => { live = false; clearTimeout(timer); };
+  }, [bridge]);
 
   const exportDiagnostics = async () => {
     if (!bridge?.exportDiagnostics || exporting) return;
@@ -56,6 +69,11 @@ export function DiagnosticsRow() {
       subtitle="Versions, configuration on/off state and a redacted server log tail. Review the file before sharing it."
     >
       <div className="flex min-w-0 flex-col items-end gap-2">
+        {protection ? (
+          <span data-testid="extra-protection" className="text-right text-[12px] text-ink-secondary">
+            Extra protection on this computer: {protection === "on" ? "On" : "Not available"}
+          </span>
+        ) : null}
         <button
           onClick={() => void exportDiagnostics()}
           disabled={exporting}
@@ -176,6 +194,35 @@ export function ShortcutsRow() {
   );
 }
 
+/** "Get updates early": new versions a day before everyone else (ring beta, designs/RINGS-DESIGN.md section 4). The choice
+ *  stays on this computer; nothing about it is sent. Hidden on builds whose updater has no ring step. */
+export function GetUpdatesEarlyRow() {
+  const updater = typeof window === "undefined" ? undefined : window.muragebox?.updater;
+  const [early, setEarly] = useState<boolean | null>(null);
+  const [error, setError] = useState(false);
+  useEffect(() => {
+    let live = true;
+    void updater?.getUpdatesEarly?.().then((value) => { if (live) setEarly(value === true); }, () => { if (live) setEarly(false); });
+    return () => { live = false; };
+  }, [updater]);
+  if (!updater?.getUpdatesEarly || !updater.setUpdatesEarly) return null;
+  const toggle = async () => {
+    if (early === null) return;
+    setError(false);
+    try { setEarly(await updater.setUpdatesEarly!(!early)); } catch { setError(true); }
+  };
+  return (
+    <div className="flex items-start justify-between gap-3">
+      <div>
+        <div className="text-[13px] text-ink">{t("updates.early.title")}</div>
+        <div className="text-[12px] leading-relaxed text-ink-secondary">{t("updates.early.note")}</div>
+        {error ? <p role="alert" className="mt-1 text-[12px] text-danger">{t("updates.early.saveError")}</p> : null}
+      </div>
+      <Switch checked={early === true} aria-label={t("updates.early.title")} data-setting-control="updates-early" disabled={early === null} onClick={() => void toggle()} />
+    </div>
+  );
+}
+
 /** The update row inside Version and updates: where the update stands and the one action. A Cloud window has no updater, so it
  *  shows the this-computer stub (S1). */
 export function UpdatesCard() {
@@ -184,6 +231,7 @@ export function UpdatesCard() {
     <section className="space-y-3" aria-label={t("settings.l1.card.about.updates")}>
       {typeof window !== "undefined" && window.muragebox?.updater && <p className="text-[13px] text-ink-secondary">{updatesStatusLine(s)}</p>}
       {typeof window === "undefined" || !window.muragebox?.updater ? <ComputerOnlyStub anchor="updates-heading" inline label={t("settings.l1.card.about.updates")} /> : cloudCardHidden("updates-heading") ? <ComputerOnlyStub anchor="updates-heading" inline label={t("settings.l1.card.about.updates")} /> : <UpdateActionButton state={s} />}
+      {typeof window !== "undefined" && window.muragebox?.updater && !cloudCardHidden("updates-heading") && <GetUpdatesEarlyRow />}
     </section>
   );
 }

@@ -8,3 +8,4 @@ html, body, #root { background: transparent; height: 100%; margin: 0; }
 .pill[data-state="finished"] { padding: 12px 16px; }
 .pill [role="status"] { margin: 0; }
 @media (prefers-reduced-motion: reduce) { .pill .pill-capsule { transition: none; } }
+.pill-home { display: flex; gap: 6px; }

@@ -11,12 +11,11 @@ import {removeTempDirSync} from '../testing/cleanup.ts';
 import {buildMemoryBundle} from './bundle.ts';
 import {MemoryDispatchReceipt} from './dispatch.ts';
 import {LineageAllowance} from './lineage-allowance.ts';
-import {prepareRecallContextSync,stopRecallViewMaintenance} from './recall-view.ts';
 import {revalidateMemoryAccess} from './policy.ts';
 import {proofModule,receipts,setupProofFixture} from './session-proof-fixture.ts';
 
 beforeEach(()=>{closeDatabase();removeTempDirSync(DATA_DIR);mkdirSync(DATA_DIR,{recursive:true});});
-afterEach(()=>{stopRecallViewMaintenance();closeDatabase();});
+afterEach(()=>{closeDatabase();});
 
 const HISTORY=['memory_disclosures','memory_session_change_log','memory_session_check_cites','memory_session_check_messages','memory_receipt_lines','memory_evidence','memory_line_lineage','messages'];
 // Counts every statement run and every row returned on the file while `work` runs, and keeps each statement's text.
@@ -82,13 +81,11 @@ it('H room revalidation: preparation and write proofs cost the same at 64 and 9,
   await receipts(f,3);unrelatedChanges(1);
   // MAIN 2026-11-17T22:32Z: epoch recertification is part of the measured continuation work.
   database().exec('UPDATE memory_recall_epoch SET epoch=epoch+1 WHERE id=1');
-  prepareRecallContextSync('reader',f.key.threadId,f.roster);
   const prepared=counted(()=>{f.access=revalidateMemoryAccess(f.access);ctx.access=f.access;return p.proveRetainedSession(LineageAllowance.tool(),f.key,ctx);});
   expect(prepared.result).toEqual({kind:'resume'});
   const receipt=new MemoryDispatchReceipt(await buildMemoryBundle('',f.access,{async search(){return {hits:[],vectorRows:0};}},{allowance:LineageAllowance.tool()}),f.access,f.key.driverInstance);
   receipt.retains(f.key.nativeSession,ctx);
   database().exec('UPDATE memory_recall_epoch SET epoch=epoch+1 WHERE id=1');
-  prepareRecallContextSync('reader',f.key.threadId,f.roster);
   const written=counted(()=>receipt.assertCurrent());
   expect(database().prepare('SELECT count(*) AS n FROM memory_disclosures WHERE thread_id=? AND native_session=?').get(f.key.threadId,f.key.nativeSession)?.n).toBe(size+3);
   costs.push({size,prepare:{statements:prepared.seen.statements,rows:prepared.seen.rows},write:{statements:written.seen.statements,rows:written.seen.rows},plan:scans(new Set([...prepared.seen.sql,...written.seen.sql]))});

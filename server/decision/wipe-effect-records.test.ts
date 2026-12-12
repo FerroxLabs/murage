@@ -38,11 +38,11 @@ const repros=[
  ['interpreter','subprocess.run(["python3","-c","import shutil; shutil.rmtree(\'link/\')"])'],
  ['disk','subprocess.run(["sh","-c","mkfs.ext4 link"])'],
 ] as const;
-it.each(repros)('review repro %s binds v4 complete child provenance and same-path replacement',(_name,text)=>{
+it.each(repros)('review repro %s binds v5 complete child provenance and same-path replacement',(_name,text)=>{
  const cwd=scratch(),op=operation('python',text,cwd),initial={decisions:[],wipes:inspectReleaseWipes(op)};
  expect(initial.wipes).toHaveLength(1);
  expect(initial.wipes[0]).toMatchObject({completeness:'complete'});
- expect(JSON.parse(initial.wipes[0].fingerprint!).version).toBe(4);
+ expect(JSON.parse(initial.wipes[0].fingerprint!).version).toBe(5); // v5: DESIGN-CARRIED-A-1026 r4 (H52 part 1)
  expect(initial.wipes[0].resolvedTargets).toContain(realpathSync(join(cwd,'A')));
  expect(approvedEvidenceCovers(initial,initial)).toBe(true);
  renameSync(join(cwd,'A'),join(cwd,'old'));mkdirSync(join(cwd,'A'));

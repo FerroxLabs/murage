@@ -75,6 +75,17 @@ describe("connected apps: the service's name stays out of what a bot reads", () 
     expect(connectorSystemPrompt("mounted")).toContain("APPS_SEARCH_TOOLS");
   });
 
+  // q1026-connectors (FABLE :13776 M3, MAIN-RULING :13600): what a bot reads never invites it to connect an app the workspace has
+  // not connected, and names no app as if the workspace held it.
+  it("never invites a bot to connect an app the workspace has not connected", () => {
+    const manage = STANDARD_SESSION_TOOLS.find((tool) => tool.name === "COMPOSIO_MANAGE_CONNECTIONS")!;
+    expect({ manage: manage.description, mounted: connectorSystemPrompt("mounted") }).toEqual({
+      manage: expect.stringContaining("never offer it or ask the user to connect it"),
+      mounted: expect.stringContaining("never offer another app or ask the user to connect one"),
+    });
+    expect([manage.description, connectorSystemPrompt("mounted")].join(" ")).not.toMatch(/not connected yet|Gmail|Calendar|Slack|Notion/);
+  });
+
   it("shows the tool catalogue with plain names and descriptions, the bundled stand-in and the status tool included", () => {
     const shown = exposedMessage({ ...UPSTREAM_LIST, result: { tools: [...UPSTREAM_LIST.result.tools, CONNECTED_APP_STATUS_TOOL_DEFINITION] } });
     expect(around(JSON.stringify(shown))).toEqual([]);
@@ -236,7 +247,7 @@ const INTERNAL_ONLY: Record<string, string> = {
   "shared/connected-app-readonly.ts": "the service's tool id",
   "shared/engine-switch.ts": "a capability key",
   "src/components/PluginsPanel.tsx": "an error code",
-  "src/components/SettingsPanel.tsx": "a settings section id",
+  "src/components/bot-pages/context.tsx": "a bot field name in the PATCH key type (moved out of SettingsPanel.tsx)",
   "src/state/bot-patch-queue.ts": "a bot field name",
   "src/state/store.tsx": "a config section id",
 };

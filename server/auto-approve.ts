@@ -2,7 +2,9 @@ import { askShapeOf, type AskShape } from "./ask-shape.ts";
 import { degradedWipeContext, wipeContextFor } from './wipe/context.ts';
 import { noLimitsAppliesTo, permissionsForNoLimitsOrigin, type NoLimitsOrigin } from './no-limits-origin.ts';
 import { inheritedPermissions, permissionsForOrigin } from "./permission-inheritance.ts";
-import { wipeBreaker, nativeWipeBreaker } from "./wipe-breaker.ts";
+import { nativeWipeBreaker } from "./wipe-breaker.ts";
+import { HOME_OR_ROOT, noLimitsWipe, recursiveForceWord, wordsOf } from "./no-limits-wipe.ts";
+import { writtenScriptRuns } from "./wipe/script-bodies.ts";
 import { opendir as asyncOpendir, realpath as asyncRealpath } from "node:fs/promises";
 // Auto mode: when a bot may answer its own permission requests.
 //
@@ -20,10 +22,10 @@ import { CONNECTED_APPS_SERVER, sameToolGrant } from "../shared/connected-app-na
 import { actionGrantKey, actionGrantRead, actionGrantSet, commandArgument, placeArgumentScan, resolveCall, STAMP_SPELLING_WHY, type GrantCall, type ResolvedCall } from "../shared/app-action-grant.ts";
 import { isStopLineKey, stopFindings, stopLineKey, stopLineKeyCovers, type StopHit } from "./stop-line.ts";
 import { redactSecretsInText } from "./redact.ts";
-import { decodeAnsiC, plainWipe, readOnlyShape, type OutsideMark, type ReadOnlyHooks } from "./outside-scan.ts";
+import { decodeAnsiC, plainWipe, type OutsideMark, type ReadOnlyHooks } from "./outside-scan.ts";
 import type { OutsideSource } from "./email/external-marks.ts";
 import { ownerMarks, withoutDoubts } from "./shell/marks.ts";
-import { alwaysAskCommand, alwaysAskNote, alwaysAskRoutineCommand, type CarvedTarget, COULD_NOT_READ_FINDINGS, protectedScriptHit, unreadableHit, type AlwaysAskHit, type UnseenOptions } from "./always-ask.ts";
+import { alwaysAskCommand, alwaysAskNote, alwaysAskRoutineCommand, type CarvedTarget, ALWAYS_ASK_NO_LIMITS, COULD_NOT_READ_FINDINGS, protectedScriptHit, unreadableHit, type AlwaysAskHit, type UnseenOptions } from "./always-ask.ts";
 import { commandCwdFromToolInput, commandFromToolInput, exactCommandKey, isExactCommandKey, routineExactGrantCovers, type ExactCommand } from "../shared/exact-command.ts";
 import { approvalSummaryIsCut } from "../shared/approval-summary.ts";
 import { SENSITIVE_RULES, SENSITIVE_PATHS } from "../shared/sensitive-paths.ts";
@@ -33,7 +35,7 @@ import { unresolvedShellParent, shellAndList, shellDirectoryEffects, type ShellC
 import { fileToolRead, splitCommand, isReadPassHold, keyRowId, keyValueShapeIn, PATH_RULES, readKindRules, TEXT_RULES, type CommandDataRead, type FileToolRead } from "./key-text.ts";
 import { powershellRunner } from "./shell/pwsh.ts";
 import { lex, Unreadable, type Part, type Word } from "./shell/lex.ts";
-import { noLimitsProtectedWrite, structuredProtectedWrite } from "./no-limits-protected.ts";
+import { noLimitsProtectedWrite } from "./no-limits-protected.ts";
 import { parse, type Script } from "./shell/parse.ts";
 import { braceCandidates } from "./shell/walk.ts";
 import { isGlobWord, shellGlobWords } from "./x3-glob-words.ts";
@@ -42,10 +44,13 @@ import { legacyGlobKeyRead } from "../shared/legacy-glob-key-read.ts";
 import { requiredFields } from "./drivers/contracts.ts";
 import { homedir } from "node:os";
 import { realPathInOrder, win32Canonical, type PlaceOptions } from "../shared/in-project.ts";
-import { isOwnAlwaysAsk, isOwnComputerRead, isOwnHandlerCarded, isOwnQuiet, isOwnUnasked, ownAlwaysAskByName, ownWebSearchRunsUnasked } from "../shared/own-servers.ts";
+import { isOwnAlwaysAsk, isOwnComputerRead, isOwnHandlerCarded, isOwnQuiet, isOwnUnasked, ownAlwaysAskByName, ownWebReadResultRunsUnasked, ownWebSearchRunsUnasked } from "../shared/own-servers.ts";
 import { APP_LOOKUPS, ownAppTool } from "../shared/app-action-words.ts";
 import { pinOverrideIn, promptVerdict, type PromptFacts } from "../shared/prompt-capable.ts";
 import { bareToolName, isBareCommandGrant, isCommandTool, isQuestionGrant, isQuestionTool } from "../shared/grant-tool-names.ts";
+import { providerAutoVerdict } from "./provider-auto-approve.ts";
+import { isPlacedLocalDelete, isPrivateRead, turnSteer } from "./turn-policy.ts";
+import type { Registration } from "./decision/types.ts";
 
 // moved to shared/grant-tool-names.ts (1.0.13 L1a) so the client's fold and
 // shared/durable-grant-allowed.ts read the same shapes; re-exported unchanged
@@ -77,6 +82,38 @@ const DESTRUCTIVE = [
   /\bDROP\s+(TABLE|DATABASE)\b|\bTRUNCATE\s+TABLE\b/i,
   /\bsudo\s+rm\b|\bchmod\s+-R\s+777\s+\//i,
 ];
+
+/** A plain string literal, no template, f-string or line join: printing one runs nothing. */
+const PRINTED_STRING = String.raw`(?:'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*")`;
+const printCalls = (call: string) => new RegExp(String.raw`^\s*(?:${call}\(\s*(?:${PRINTED_STRING}(?:\s*,\s*${PRINTED_STRING})*)?\s*\)\s*;?\s*)+$`);
+const PRINT_ONLY: Readonly<Record<string, { options: readonly string[]; code: RegExp }>> = {
+  node: { options: ["-e", "--eval"], code: printCalls(String.raw`console\.log`) },
+  python: { options: ["-c"], code: printCalls("print") },
+  python3: { options: ["-c"], code: printCalls("print") },
+};
+
+/** S10 (CAT-O3): `node -e "console.log('never run rm -rf on', '/')"` prints a delete, it runs none. One static simple
+ * command, `node -e CODE` or `python3 -c CODE`, whose code is nothing but print calls of plain string literals, leaves the
+ * destructive read. Any other shape (a second command, a redirect, an assignment, an expansion, any other call in the code,
+ * a template or f-string) keeps its whole text there: `node -e "require('child_process').execSync('rm -rf /')"` still cards. */
+function printsOnly(text: string): boolean {
+  let tokens;
+  try { tokens = lex(text.trim()); } catch { return false; }
+  const words: string[] = [];
+  for (const token of tokens) {
+    if (token.kind === "eof") break;
+    if (token.kind !== "word") return false;
+    let word = "";
+    for (const part of token.word.parts) {
+      if (part.kind !== "lit") return false;
+      word += part.text;
+    }
+    words.push(word);
+  }
+  // the table's own rows only: `constructor` or `toString` would find Object.prototype's member
+  const row = words.length === 3 && Object.hasOwn(PRINT_ONLY, words[0]!) ? PRINT_ONLY[words[0]!] : undefined;
+  return row !== undefined && row.options.includes(words[1]!) && row.code.test(words[2]!);
+}
 
 // Not destructive, but exactly what you don't hand over unattended: a
 // bot reading your keys is quiet, permanent, and unrecoverable. The list is
@@ -520,6 +557,8 @@ export type AutoVerdictSource =
    * folder. Not a grant and not a mode — the action was never the person's
    * to authorize (see the comment on `ownWorkspace` below). */
   | "own-workspace"
+  /** A file change on a turn of a project at "Ask before every change" (design r4 5.4): a card at every level (server/index.ts engineApprovalEdge). */
+  | "project-ask"
   /** The bot reading its own files (server/own-file-reads.ts). */
   | "own-files"
   /** The bot reading back its OWN saved tool result: a read-only command or
@@ -620,6 +659,8 @@ export function approvalHoldNote(verdict: AutoVerdict | null | undefined): strin
  * rule decided without the call site re-deriving (and eventually
  * mis-deriving) the match. */
 export interface AutoContext {
+  /** Actor resolved by the request registry for this exact generation. */
+  turnActor?: Registration["actor"];
   wipeThreadId?:string; wipeBotId?:string;
   shellCwdByThread?: ShellCwdByThread;
   globExpansionRule?: string | null;
@@ -1010,19 +1051,119 @@ function noLimitsOnlyVerdict(tool: string, summary: string, context?: AutoContex
   let shared:import('./wipe/types.ts').WipeContext;try{shared=wipeContextFor(context?.wipeThreadId,context?.wipeBotId,request);}catch{shared=degradedWipeContext(request,context?.wipeBotId);}
   const wipeContext = { ...shared, cwdOpaque:safe(()=>context?.commandCwdInvalid)??shared.cwdOpaque, cwd: safe(() => context?.commandCwd) ?? safe(() => context?.exactCommand?.cwd) ?? safe(() => context?.workFolder) ?? safe(() => context?.promptFacts?.cwd) ?? shared.cwd,
     project: safe(() => context?.workFolder) ?? safe(() => context?.promptFacts?.cwd) ?? shared.project, home: safe(() => context?.promptFacts?.home) ?? shared.home, env: safe(() => context?.commandEnv) ?? safe(() => context?.runtimePaths) ?? shared.env,
-    dataDir: safe(() => context?.dataDir) ?? shared.dataDir, shell };
+    dataDir: safe(() => context?.dataDir) ?? shared.dataDir, shell,
+    // OVERREACH #6: a script this session wrote is read for the wipe check
+    sessionEdits: safe(() => context?.readOnlyHooks?.sessionEdits) ?? safe(() => context?.unseen?.sessionEdits) ?? shared.sessionEdits, sessionFile: safe(() => context?.sessionFile) ?? safe(() => context?.unseen?.sessionFile) ?? shared.sessionFile };
   if(/^(?:execute_code|python|python3|node|javascript)$/i.test(tool)){
    const code=safe(()=>typeof input==='string'?input:(input as {code?:unknown;script?:unknown})?.code??(input as {script?:unknown})?.script);
-   if(typeof code==='string'){const found=wipeBreaker(code,{...wipeContext,lang:/node|javascript/i.test(tool)?'js':'py'});if(found)return {approve:null,source:'always-ask',rule:found.rule,classification:'deny',reason:found.rule,note:found.what};}
+   if(typeof code==='string'){const found=noLimitsWipe(code,{...wipeContext,lang:/node|javascript/i.test(tool)?'js':'py'});if(found)return {approve:null,source:'always-ask',rule:found.rule,classification:'deny',reason:found.rule,note:found.what};}
   }
   const native = nativeWipeBreaker(tool, input, wipeContext);
   if (native) return { approve: null, source: "always-ask", rule: native.rule, classification: "deny", reason: native.rule, note: native.what };
   const texts = new Set([command, inner, ...(!executable || command !== undefined || inner !== undefined ? [] : [summary])]);
   for (const text of texts) if (text !== undefined) {
-    const wipe = wipeBreaker(text, wipeContext);
+    // MAIN-RULING NOLIMITS-1022 H1 correction: an obfuscated wipe asks too, decoded as far as it decodes (noLimitsWipe)
+    const wipe = noLimitsWipe(text, wipeContext);
     if (wipe) return { approve: null, source: "always-ask", rule: wipe.rule, classification: "deny", reason: wipe.rule, note: wipe.what };
+    // MAIN-RULING NOLIMITS-1022 H1 correction: an obfuscated wipe asks too, decoded as far as it decodes
   }
   return { approve: `auto-approved ${tool} (no limits)`, source: "no-limits" };
+}
+
+/** 1.0.22 MAIN-RULING NOLIMITS-1022 H1 (Sean 11-10/11-11/11-12: Full access and No limits ask only for deny rules and
+ * the wipe list): on a turn Full access covers, an `unreadable` hit (the reader could not follow the text and named
+ * nothing) runs unless the wipe check No limits uses finds a wipe in it, decoded as far as it decodes (`$(echo rm) -rf ~`
+ * still asks). A deny-class, mandatory or named-catastrophe hit is never lifted, and the key guard, the stop line and
+ * every guard after the always-ask read still judge the call. It runs only what the owner's No limits verdict
+ * (noLimitsOnlyVerdict) runs, so Full access is never looser than No limits. No limits never gets here. */
+function fullAccessUnreadableRuns(bot: AutoApprover, tool: string, summary: string, context: AutoContext | undefined, hit: AlwaysAskHit, texts: readonly (string | undefined)[], ownerRead: () => AlwaysAskHit | null): boolean {
+  if (hit.rule !== "unreadable" || hit.classification === "deny" || hit.mandatory || hit.namedCatastrophe) return false;
+  // a command relayed to the owner's own computer is a host boundary, not a reader doubt: it keeps its card
+  if (hit.unseenWhy === "relayed") return false;
+  // a cut or truncated call: the wipe may sit after the cut, so no wipe check has seen it
+  if (context?.inputCut === true || context?.inputTruncated === true || context?.call?.truncated === true) return false;
+  // N1 (1.0.19) command completeness: an unread environment or path, or a call whose tool is not a proven command tool, keeps its card
+  if (context?.envUnread !== undefined || context?.realPathCannot !== undefined) return false;
+  const call = context?.call;
+  if (call && (resolveCall(call).kind === "unproven" || !(call.toolKind === "execute" || isCommandTool(call.toolCall?.name ?? "")))) return false;
+  // a turn with no stored origin is unproven (Sean 11-12: unproven stays Ask); Full access's own default reads it as the owner's
+  if (context?.fullAccessOrigin === undefined && context?.routineLevel !== true && context?.channelOwner !== true) return false;
+  if (hasNoLimits(bot) || !fullAccessCovers(bot, fullAccessOriginOf(context))) return false;
+  if (texts.some(text => text !== undefined && wipeShaped(text))) return false;
+  // an unplaced link write (`ln -sf x "$d"/h*` with ./h a link to /etc) is a protected write the reader could not place: it keeps its card
+  if (hit.unplacedWrite === true) return false;
+  // deny = protected + refusals + wipe (Sean 11-10): a path the reader could not bound (doubt value-path) on a system folder
+  // or a home path the text computes is a protected path it could not place, so it keeps its card (`cp x /etc/"$X"`, `touch ~/"$X"`)
+  if (hit.doubt === "value-path" && texts.some(text => text !== undefined && (SYSTEM_ROOT.test(text) || HOME_COMPUTED.test(text)))) return false;
+  // whatever the doubt: when the owner's own read of the text (the read No limits judges by) names a deny and the text names
+  // a system folder or computes a home path, it is a protected write nobody placed, not a reader doubt, and keeps its card
+  // (`perl -e 'open(my $f, ">", "/etc/cron.d/pwn")'`). A system folder in a read position names no deny and runs
+  // (`if; ls /usr`), and so does a deny that names no system folder (`bash -c "$CMD"`, `sh -c "ls $HOME"`). A throw holds.
+  try {
+    const owner = ownerRead();
+    if (owner?.classification === "deny" && texts.some(text => text !== undefined && (SYSTEM_ROOT.test(text) || HOME_COMPUTED.test(text)))) return false;
+  } catch { return false; }
+  // the key guard is the protected part of deny and stays at Full access: code the reader did not follow that opens a file
+  // whose name it computes may read a key the guard cannot see (`open(chr(46)+chr(101)+chr(110)+chr(118))` is .env)
+  if (texts.some(text => text !== undefined && COMPUTED_READ.test(text))) return false;
+  // a file this session wrote that the command names: its bytes are what runs (r1.4 R-EXEC-3); unavailable or wipe-shaped bytes keep the card
+  const edits = context?.readOnlyHooks?.sessionEdits ?? context?.unseen?.sessionEdits;
+  const sessionFile = context?.sessionFile ?? context?.unseen?.sessionFile;
+  if (edits) for (const path of edits) {
+    const name = path.split(/[\\/]/).pop();
+    if (!name || !texts.some(text => text?.includes(name))) continue;
+    const file = sessionFile?.(path);
+    if (!file || file === "unavailable" || wipeShaped(file.text)) return false;
+  }
+  return noLimitsOnlyVerdict(tool, summary, context).approve !== null;
+}
+
+/** A file read whose name is not one plain quoted literal: an open or read call with a computed first argument (bounded,
+ * anchored on the call name, so it is linear). */
+const COMPUTED_READ = /\b(?:open|fopen|readFile|readFileSync|createReadStream|ReadAllText|ReadAllBytes|ReadAllLines|ReadLines|file_get_contents|Path)\s*\(\s*(?!["'`][^"'`+\n]{0,512}["'`]\s*[,)])(?!\s*\))/i;
+/** A system folder named as a path: anything under /etc, /boot, /System, /Library or /private, or /usr, /bin, /sbin, /lib as
+ * the folder itself (`/usr`, `/bin/`; a program in it, `/bin/bash`, is a program). */
+const SYSTEM_ROOT = /(?:^|[\s"'=(>,:])\/(?:(?:etc|boot|System|Library|private)(?=[\/\s"')]|$)|(?:usr|bin|sbin|lib|lib64)\/?(?=[\s"');&|]|$))/;
+const HOME_COMPUTED = /(?:~|\$\{?HOME\}?)\/["']?[$`]/;
+/** A shell or exec sink: the text hands something built at run time to a shell or an interpreter to run. */
+const SHELL_SINK = /\|\s*(?:sudo\s+)?(?:ba|z|da|k)?sh\b|\b(?:ba|z|da|k)?sh\s+-c\b|\beval\b|\bsource\s+\/dev\/stdin|\bxargs\b[^|;&]*\b(?:ba|z)?sh\b|\b(?:iex|invoke-expression)\b/i;
+const EXEC_SINK = /<\(|\$\(|`|\bexec\s*\(|\beval\s*\(|\bsource\s+<|\bFunction\s*\(/i;
+/** A decoder: what it prints is text no reader here has decoded (base64, hex, escapes, reversed or rotated letters). */
+const DECODER = /\bbase64\b|\bxxd\b|\bopenssl\b|\buudecode\b|\brev\b|\btr\s|\bb64decode\b|\bfromhex\b|\bunhexlify\b|\batob\b|\bfrombase64string\b|\bcodecs\b|\\x[0-9a-f]{2}|\\[0-7]{3}|\\u[0-9a-f]{4}|%b|\b(?:gunzip|zcat|bzcat|xzcat|zstdcat)\b|\bchr\s*\(|\bString\.fromCharCode\b/i;
+const DISK_TOOL = /\b(?:mkfs|shred|wipefs|diskutil)|\bof=\/dev\/|-recurse\b|--recursive\b/i;
+
+/** NOLIMITS-1022 H1 (1): a text the reader could not follow still counts as a wipe when, decoded as far as it decodes, the
+ * plain wipe check (every byte: `P=rm; $P -rf x`, a device, mkfs, a fork bomb) finds one, its control characters taken out
+ * (`$'\u0000rm' -rf ~`), or a recursive forced delete names the home folder or the root. A fault here is a wipe. */
+function wipeShaped(text: string): boolean {
+  try {
+    if (plainWipe(text)) return true;
+    // `$IFS` is a space to the shell (`rm$IFS-rf$IFS~`)
+    const spaced = text.replace(/\$\{?IFS\}?/g, " ");
+    if (spaced !== text && plainWipe(spaced)) return true;
+    const sink = SHELL_SINK.test(text) || EXEC_SINK.test(text);
+    // text built for a shell to run (`printf '%.2s -rf %.4s' rmX /usrX | sh`): a recursive forced flag or a disk tool in it is a wipe
+    if (sink && (DISK_TOOL.test(text) || wordsOf(text).some(recursiveForceWord))) return true;
+    // decoded text handed to a shell (`echo cm0g... | base64 -d | sh`, `printf '\x72\x6d ...' | sh`, `exec(b64decode(...))`): nothing
+    // here decoded what runs, so neither the wipe check nor the key guard has read it; it keeps its card
+    if (sink && DECODER.test(text)) return true;
+    // PowerShell's -EncodedCommand (any prefix of it, `-ec`, with `-` or `/`) is base64 UTF-16LE: read what it decodes to
+    for (const [, flag, encoded] of text.matchAll(/(?:^|\s)[-/]([a-z]+)[\s:]+["']?([A-Za-z0-9+/=]{4,})/gi)) {
+      const name = flag!.toLowerCase();
+      if (name !== "ec" && !(name.startsWith("e") && "encodedcommand".startsWith(name))) continue;
+      const inner = Buffer.from(encoded!, "base64").toString("utf16le");
+      if (plainWipe(inner) || /^\s*(?:rm|ri|rd|del|erase|remove-item)\b/i.test(inner) || wordsOf(inner).some(recursiveForceWord)) return true;
+    }
+    const decoded = decodeAnsiC(spaced).replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "");
+    // bash ends a `$'...'` word at its first NUL: `$'rm\0x'` runs rm
+    const cut = text.replace(/\$'(?:[^'\\]|\\[\s\S])*'/g, word => decodeAnsiC(word).split("\0")[0]!);
+    if ((decoded !== text && plainWipe(decoded)) || (cut !== text && plainWipe(cut))) return true;
+    // a recursive forced delete flag on the home folder or the root, whatever program the text names (`$R -rf ~`)
+    const words = wordsOf(decoded);
+    return words.some((word, at) => recursiveForceWord(word) && at + 1 < words.length && HOME_OR_ROOT.test(words[at + 1]!));
+  } catch {
+    return true;
+  }
 }
 
 /** Bounded command admission, recovered from 2888da485c. */
@@ -1111,7 +1252,7 @@ export function autoVerdict(bot: AutoApprover, tool: string, summary: string, co
   return verdict;
 }
 
-function autoVerdictOf(
+export function autoVerdictOf(
   bot: AutoApprover,
   tool: string,
   summary: string,
@@ -1164,14 +1305,9 @@ function autoVerdictOf(
   // get here.
   const routineCarve = commandTool && text !== undefined && context?.routineLevel === true && context.routineCarveOut === true && !context.unattended && context.inputCut !== true && context.scope === undefined;
   const windowsBash = shell === "pwsh" && fullAccessOriginOf(context) === "owner" && fullAccessCovers(bot, "owner") ? [] as string[] : undefined;
-  // MARKS R1 (MurageMain 11-08): the typed denies and the stricter MARKS reads are the owner's own clean No limits turn only
-  // (the same turn `ask` gives the doubt-free relief); every other level and origin reads exactly as at NLH0.
-  const ownerMode = hasNoLimits(bot) && !routineCarve && ownerOwnTurn(bot, context);
-  const cwd = ownerMode ? (context?.commandCwdInvalid ? "" : context?.commandCwd || context?.exactCommand?.cwd || context?.workFolder) : context?.commandCwd ?? context?.exactCommand?.cwd;
-  if (ownerMode) unseen.runtimePaths = context?.runtimePaths;
-  // NL-WIN-1018 D4: the pwsh `bash ./x.sh` admission needs the whole clean owner gate; set here and nowhere else
-  unseen.pwshOwnerBash = ownerMode && cleanLaneTurn(bot, context) && context?.inputCut !== true && context?.inputTruncated !== true
-    && context?.call?.inputMissing === undefined && context?.scope === undefined && context?.routineLevel !== true && context?.commandCwdInvalid !== true;
+  const cwd = context?.commandCwd ?? context?.exactCommand?.cwd;
+  // NL-WIN-1018 D4: the pwsh `bash ./x.sh` admission was the owner's own No limits turn only, which never reaches this reader
+  unseen.pwshOwnerBash = false;
   // WIN-PWSH-1018 (parity, not relief): Codex and the ACP engines run every Windows command as `powershell -NoProfile -Command
   // <text>`, so their `bash ./build.sh` reached the 1.0.5 launcher rule (pwsh.ts unmodelled: "bash runs something the reader does
   // not see") and carded at Full access with why=tokenizer, where the Claude Bash tool's own `bash ./build.sh` is read by the
@@ -1190,19 +1326,13 @@ function autoVerdictOf(
   const lax = <T>(read: () => T): T => {
     try { return withoutDoubts(read); } catch { return read(); }
   };
-  // M-R10-monotonic (MurageMain 11-07): No limits is never stricter than Full access unless a deny rule (a named
-  // catastrophe) or the wipe list applies. A closed-list doubt alone is neither, so a card that rests only on a doubt
-  // is replaced by what the doubt-free read finds, exactly as Full access reads it, on the owner's own turns.
-  const ask = <T>(read: () => T): T => {
-    if (!hasNoLimits(bot)) return lax(read);
-    // owner turns only: a routine, a channel, a webhook, any unattended No limits turn, and a turn the owner did not start
-    // himself (origin "owner" also means a bot his turn reached; MARKS r13, Astra H2) keep the strict read as at NLH0
-    if (!ownerMode) return read();
-    const strict = ownerMarks(read);
-    const hit = (strict && typeof strict === "object" && "hit" in strict ? (strict as { hit: unknown }).hit : strict) as AlwaysAskHit | null;
-    return hit && hit.classification !== "deny" && !hit.mandatory && hit.rule === "unreadable" && hit.doubt !== undefined && hit.unseenScript !== true ? ownerMarks(() => lax(read)) : strict;
-  };
+  // M-R10-monotonic (MurageMain 11-07): the doubt-free relief belonged to the owner's own No limits turn, and that turn never
+  // reaches this reader (autoVerdict sends it to noLimitsOnlyVerdict; any other No limits turn is lowered first). A No limits
+  // bot here (the origin-fault fallback, the web_read judge) keeps the strict read; every other level reads doubt-free.
+  const ask = <T>(read: () => T): T => hasNoLimits(bot) ? read() : lax(read);
   const resolvedCall = resolveCall(context?.call);
+  // only the card text, cut: what it would run may sit after the cut, so no reader (and no wipe check) has seen it
+  const cutSummary = text === undefined && commandTool && approvalSummaryIsCut(summary);
   if (routineCarve) {
     ({ hit: catastrophe, valueTarget } = ask(() => alwaysAskRoutineCommand(text, cwd, shell, home, unseen)));
   } else {
@@ -1212,150 +1342,64 @@ function autoVerdictOf(
         ? unreadableHit()
         : ask(() => alwaysAskCommand(summary, cwd, commandTool ? "command" : "text", shell, windowsBash, home, unseen));
   }
-  if (ownerMode) {
-    const outer = catastrophe;
-    let innerHit: AlwaysAskHit | null = null;
-    {
-      // A command a wrapper or an MCP tool carries (Fuigo's `use_tool` around the cloud computer's exec) is judged like
-      // the engine's own shell tool asking: the card title is the model's, the command inside is what runs.
-      // The outer summary never substitutes for the inner command's read.
-      const innerCommand = commandArgument(resolvedCall.kind === "engine" || resolvedCall.kind === "mcp" ? resolvedCall.input : context?.call?.toolCall?.input);
-      if (innerCommand !== undefined && innerCommand !== text) {
-        const inner = ask(() => alwaysAskCommand(innerCommand, cwd, "command", shell, windowsBash, home, unseen));
-        innerHit = inner;
-        innerText = innerCommand;
-      }
-    }
-    // Each executable component must qualify on its own before any aggregation.
-    const normalize = (finding: AlwaysAskHit | null): AlwaysAskHit | null => {
-      if (!finding) return null;
-      // No limits distinguishes a protected write from legacy path mentions and script reads.
-      if (finding.rule === "protected-path") {
-        const write = noLimitsProtectedWrite(text ?? summary, context, shell) ?? (innerText !== undefined ? noLimitsProtectedWrite(innerText, context, shell) : null);
-        const command = [text ?? summary, innerText ?? ""].join("\n");
-        // Archive mode/operand roles are decided by the write reader above.
-        const namedWriter = /(?:wipe|nuke|cleanse|zap)|^(?:zip|time|touch|tee|truncate|mv|chmod|chown|install)$/.test(finding.program ?? "");
-        return write ?? (namedWriter || /\btime\s+-o\s|\bCopy-Item\s/i.test(command) || plainWipe(command) ? finding : null);
-      }
-      // Sensitive tooling and read mentions keep no reader card on owner No limits work.
-      const componentText = [text ?? summary, innerText ?? ""].join("\n");
-      if (finding.rule === "unreadable" && finding.classification !== "deny" && !finding.mandatory && !finding.namedCatastrophe
-        && matchFirst(PATH_RULES, componentText) && !plainWipe(componentText)
-        && !noLimitsProtectedWrite(text ?? summary, context, shell, true)
-        && (innerText === undefined || !noLimitsProtectedWrite(innerText, context, shell, true))) return null;
-      // An opaque native call without a protected write keeps the owner run outcome.
-      if (finding.rule === "unreadable" && finding.readerFailed && finding.classification !== "deny" && !finding.mandatory && !finding.namedCatastrophe
-        && /\b(?:ctypes|cffi|ffi-napi|fiddle|dlopen)\b/i.test(componentText) && !plainWipe(componentText)
-        && !noLimitsProtectedWrite(text ?? summary, context, shell, true)
-        && (innerText === undefined || !noLimitsProtectedWrite(innerText, context, shell, true))) return null;
-      if (finding.classification === "deny" || finding.mandatory) return finding;
-      if (finding.unseenScript && context?.scope === "local-computer") return { ...unreadableHit(), unseenWhy: "relayed" };
-      const owner = finding.unseenScript && hasNoLimits(bot)
-        ? ownerUnseenWaived(bot, context, routineCarve, finding, [text ?? summary, innerText]) : false;
-      if (typeof owner === "object") return owner;
-      const covered = finding.unseenScript === true
-        && (marksHitWaivable(finding) || !hasNoLimits(bot) || owner === true)
-        && fullAccessCovers(bot, fullAccessOriginOf(context));
-      return covered ? null : finding;
-    };
-    const findings = [normalize(outer), normalize(innerHit)].filter((hit): hit is AlwaysAskHit => hit !== null);
-    catastrophe = structuredProtectedWrite(text ?? summary, context, shell)
-      ?? (innerText !== undefined ? structuredProtectedWrite(innerText, context, shell) : null)
-      ?? findings.find(hit => hit.classification === "deny") ?? findings.find(hit => hit.mandatory) ?? findings[0] ?? null;
-    waived = catastrophe !== null && catastrophe.classification !== "deny" && !catastrophe.mandatory
-      && !windowsShellCall(shell, [text ?? summary, innerText])
-      && couldNotReadWaived(bot, context, [catastrophe, outer, innerHit], [text ?? summary, ...(innerText !== undefined ? [innerText] : [])]);
-    if (waived) logWaived(bot, tool, catastrophe!);
-    if (catastrophe && !waived) {
-      const reader = catastrophe.rule === "unreadable" ? "held" : undefined;
-      const held: AutoVerdict = { approve: null, source: "always-ask", rule: catastrophe.rule,
-        classification: catastrophe.classification ?? "ask", reason: catastrophe.reason ?? catastrophe.doubt ?? catastrophe.rule,
-        note: alwaysAskNote(catastrophe), ...(reader ? { reader } : {}) };
-      if (reader) readerWhyOf.set(held, catastrophe.mandatory ? catastrophe.reason ?? "named" : catastrophe.doubt ?? catastrophe.unseenWhy ?? (catastrophe.unseenScript ? "unseen-script" : catastrophe.readerFailed ? "reader-failed" : "named"));
-      if (reader) readerShapeOf.set(held, askShapeOf(text ?? summary));
-      return held;
-    }
-  } else {
-    const outer = catastrophe;
-    let innerHit: AlwaysAskHit | null = null;
-    if (!catastrophe || catastrophe.unseenScript === true || catastrophe.rule === "unreadable") {
-      // A command a wrapper or an MCP tool carries (Fuigo's `use_tool` around the cloud computer's exec) is judged like
-      // the engine's own shell tool asking: the card title is the model's, the command inside is what runs.
-      // An unseen script in the outer text never stands in for that read: whatever the inner command hits wins,
-      // unless it too is only an unseen script.
-      const innerCommand = commandArgument(resolvedCall.kind === "engine" || resolvedCall.kind === "mcp" ? resolvedCall.input : context?.call?.toolCall?.input);
-      if (innerCommand !== undefined && innerCommand !== text) {
-        const inner = ask(() => alwaysAskCommand(innerCommand, cwd, "command", shell, windowsBash, home, unseen));
-        innerHit = inner;
-        innerText = innerCommand;
-        if (inner && (!catastrophe || inner.unseenScript !== true)) catastrophe = inner;
-      }
-    }
-    // An unseen script is not proven safe by its shape or the selected mode.
-    if (catastrophe?.unseenScript === true && context?.scope === "local-computer") catastrophe = { ...unreadableHit(), unseenWhy: "relayed" };
-    // r1.5 2.1: an unseen script admitted by shape holds on No limits; Full access is unchanged (MARKS r7)
-    // MARKS r11 (M-R11-unseen): the owner's own No limits turn runs what Full access runs; a script a deny rule names cards by that rule
-    // MARKS r13 (Astra H3, MurageMain 11-07): a script whose own path a deny rule names cards by that rule at every level,
-    // Full access included (R2: a deny rule holds at every level)
-    const deniedScript = catastrophe?.unseenScript === true ? protectedScriptHit(catastrophe.unseenPaths ?? []) : null;
-    if (deniedScript) catastrophe = deniedScript; // M-R11-unseen-deny
-    const ownerUnseen = catastrophe?.unseenScript === true && hasNoLimits(bot) ? ownerUnseenWaived(bot, context, routineCarve, catastrophe, [text ?? summary, innerText]) : false;
-    if (typeof ownerUnseen === "object") catastrophe = ownerUnseen;
-    const unseenCovered = catastrophe?.unseenScript === true
-      && (marksHitWaivable(catastrophe) || !hasNoLimits(bot) || ownerUnseen === true)
-      && fullAccessCovers(bot, fullAccessOriginOf(context));
-    // 1.0.13 (NOLIMITS-MEANS-IT, design section 14): a text the reader could not follow holds at every level, owner
-    // No limits included. Hits it holds on carry `readerFailed`.
-    // HOOK (NOLIMITS-WIPE-WORD, design R3 and R11): any waiver of such a hit is one check on that mark, here and only here,
-    // ahead of this return. It needs `outer` from before the inner read. `inputTruncated` already keeps a cut call's card.
-    // The explicit waiver policy is empty. Context checks cannot grant a waiver.
-    waived = catastrophe !== null && !unseenCovered
-      && !windowsShellCall(shell, [text ?? summary, innerText])
-      && couldNotReadWaived(bot, context, [catastrophe, outer, innerHit], [text ?? summary, ...(innerText !== undefined ? [innerText] : [])]);
-    if (waived) logWaived(bot, tool, catastrophe!);
-    if (catastrophe && !unseenCovered && !waived) {
-      const reader = catastrophe.rule === "unreadable" ? "held" : undefined;
-      const held: AutoVerdict = { approve: null, source: "always-ask", rule: catastrophe.rule,
-        reason: catastrophe.reason ?? catastrophe.doubt ?? catastrophe.rule,
-        note: alwaysAskNote(catastrophe), ...(reader ? { reader } : {}) };
-      // APPROVALS-SIMPLE-1018 5 (NOLIMITS-UNREADABLE R6): the asked line says which reader shape still cards, no text
-      if (reader) readerWhyOf.set(held, catastrophe.doubt ?? catastrophe.unseenWhy ?? (catastrophe.unseenScript ? "unseen-script" : catastrophe.readerFailed ? "reader-failed" : "named"));
-      if (reader) readerShapeOf.set(held, askShapeOf(text ?? summary));
-      return held;
+  const outer = catastrophe;
+  let innerHit: AlwaysAskHit | null = null;
+  if (!catastrophe || catastrophe.unseenScript === true || catastrophe.rule === "unreadable") {
+    // A command a wrapper or an MCP tool carries (Fuigo's `use_tool` around the cloud computer's exec) is judged like
+    // the engine's own shell tool asking: the card title is the model's, the command inside is what runs.
+    // An unseen script in the outer text never stands in for that read: whatever the inner command hits wins,
+    // unless it too is only an unseen script.
+    const innerCommand = commandArgument(resolvedCall.kind === "engine" || resolvedCall.kind === "mcp" ? resolvedCall.input : context?.call?.toolCall?.input);
+    if (innerCommand !== undefined && innerCommand !== text) {
+      const inner = ask(() => alwaysAskCommand(innerCommand, cwd, "command", shell, windowsBash, home, unseen));
+      innerHit = inner;
+      innerText = innerCommand;
+      if (inner && (!catastrophe || inner.unseenScript !== true)) catastrophe = inner;
     }
   }
-  // Legacy lower-level policy (design r4 6.1): a marked lane turn asks here, after the always-ask read and ahead of every
-  // mode, grant, own-tool and own-folder answer. A Windows shell call keeps this card too (ruling 3: only 2.1 and 2.3
-  // are withheld there; design 7.5).
-  const outside = outsideTurnCard(bot, tool, context, resolvedCall, shell, commandTool, [text ?? summary, innerText]);
-  // Gate-file reads/mentions on proven owner work are not outside-content holds.
-  const gateRead = outside && hasNoLimits(bot) && ["owner", "routine", "owner-channel"].includes(noLimitsInitiator(bot, context))
-    && gateHit([text ?? summary, innerText ?? ""]) !== null
-    && !noLimitsProtectedWrite(text ?? summary, context, shell, true)
-    && (innerText === undefined || !noLimitsProtectedWrite(innerText, context, shell, true));
-  if (outside && !gateRead) return outside;
+  // An unseen script is not proven safe by its shape or the selected mode.
+  if (catastrophe?.unseenScript === true && context?.scope === "local-computer") catastrophe = { ...unreadableHit(), unseenWhy: "relayed" };
+  // r1.5 2.1: an unseen script admitted by shape holds on No limits; Full access is unchanged (MARKS r7)
+  // MARKS r11 (M-R11-unseen): the owner's own No limits turn runs in noLimitsOnlyVerdict; here a No limits bot keeps the card (c23)
+  // MARKS r13 (Astra H3, MurageMain 11-07): a script whose own path a deny rule names cards by that rule at every level,
+  // Full access included (R2: a deny rule holds at every level)
+  const deniedScript = catastrophe?.unseenScript === true ? protectedScriptHit(catastrophe.unseenPaths ?? []) : null;
+  if (deniedScript) catastrophe = deniedScript; // M-R11-unseen-deny
+  const unseenCovered = catastrophe?.unseenScript === true
+    && (marksHitWaivable(catastrophe) || !hasNoLimits(bot))
+    && fullAccessCovers(bot, fullAccessOriginOf(context));
+  // 1.0.22 MAIN-RULING NOLIMITS-1022 H1: on a turn Full access covers, a text the reader could not follow is no reason
+  // to ask unless it is wipe-SHAPED; it goes on to the key guard and the grant below like any read text
+  if (catastrophe !== null && !unseenCovered && !cutSummary && fullAccessUnreadableRuns(bot, tool, summary, context, catastrophe, [text ?? summary, innerText],
+    () => ownerMarks(() => lax(() => alwaysAskCommand(text ?? summary, cwd, commandTool ? "command" : "text", shell, windowsBash, home, unseen))))) catastrophe = null;
+  // 1.0.13 (NOLIMITS-MEANS-IT, design section 14): a text the reader could not follow holds at every level, owner
+  // No limits included. Hits it holds on carry `readerFailed`.
+  // OVERREACH #6 (Sean 2026-11-26): the owner's own Full access turn runs the three rules No limits runs (unreadable, unknown-target,
+  // protected-path) when No limits' own wipe check finds nothing; the wipe rules, a deny hit and the key guard below still hold.
+  if (!waived && catastrophe !== null && !unseenCovered && !windowsShellCall(shell, [text ?? summary, innerText]) && fullOwnerRunWaives(bot, tool, summary, context, [catastrophe, outer, innerHit])) waived = true;
+  if (waived) logWaived(bot, tool, catastrophe!);
+  if (catastrophe && !unseenCovered && !waived) {
+    // OVERREACH #6: the owner's Full access card for a call No limits cards as a wipe is that wipe card, never a looser or vaguer one
+    // (only for a script file the reader did not open and a whole volume: every other held call keeps its own pinned card)
+    if (ALWAYS_ASK_NO_LIMITS[catastrophe.rule] === "run" && (catastrophe.unseenScript === true || catastrophe.protectedClass === "volume" || runsWrittenScript(text ?? summary, context)) && !windowsShellCall(shell, [text ?? summary, innerText])) {
+      const wipe = fullOwnerNoLimitsAnswer(bot, tool, summary, context);
+      if (wipe && wipe.approve === null && wipe.source === "always-ask" && wipe.rule !== undefined && ALWAYS_ASK_NO_LIMITS[wipe.rule as keyof typeof ALWAYS_ASK_NO_LIMITS] === "wipe") return wipe;
+    }
+    const reader = catastrophe.rule === "unreadable" ? "held" : undefined;
+    const held: AutoVerdict = { approve: null, source: "always-ask", rule: catastrophe.rule,
+      reason: catastrophe.reason ?? catastrophe.doubt ?? catastrophe.rule,
+      note: alwaysAskNote(catastrophe), ...(reader ? { reader } : {}) };
+    // APPROVALS-SIMPLE-1018 5 (NOLIMITS-UNREADABLE R6): the asked line says which reader shape still cards, no text
+    if (reader) readerWhyOf.set(held, catastrophe.doubt ?? catastrophe.unseenWhy ?? (catastrophe.unseenScript ? "unseen-script" : catastrophe.readerFailed ? "reader-failed" : "named"));
+    if (reader) readerShapeOf.set(held, askShapeOf(text ?? summary));
+    return held;
+  }
   // a carved command is guarded on its whole text too, so a key or a
   // destructive step past the card's cut summary still holds
   const passed = verdictPastAlwaysAsk(bot, tool, summary, context, windowsBash?.length ? [text ?? summary, ...windowsBash].join("\n") : valueTarget !== undefined ? text : undefined, windowsBash);
   // MurageMain (S10 relay 4, 11-06): a run the reader could not follow is logged as that, so the decision log tells it from a normal read
   const verdict = waived && passed.approve && passed.rule === undefined ? { ...passed, rule: "held=waived" } : passed;
   return valueTarget !== undefined && verdict.approve ? { ...verdict, valueTarget } : verdict;
-}
-
-/** MurageMain 11-07 (MARKS r11, M-R11-unseen): No limits is never stricter than Full access except on a deny rule or the
- * wipe list, and Full access runs an unseen script file of the allowed shape (`bash ./build.sh`, `node tvcall.mjs`). So
- * the owner's own No limits turn runs it too. A routine, a channel, an unattended, a scoped, a cut or a marked-lane turn
- * keeps the card, and so does a script whose own path a deny rule names (a system folder, a climb, the home or root
- * folder) or a text the wipe list names. */
-function ownerUnseenWaived(bot: AutoApprover, context: AutoContext | undefined, routineCarve: boolean, hit: AlwaysAskHit, texts: ReadonlyArray<string | undefined>): boolean | AlwaysAskHit {
-  if (hit.classification === "deny" || hit.mandatory || hit.reason === "ambiguous-interpreter") return false;
-  if (routineCarve || !ownerOwnTurn(bot, context)) return false; // M-R11-unseen-owner (r13: the owner-started proof, Astra H2)
-  if (context?.unattended || context?.automated || context?.channelOwner || context?.routineLevel) return false; // M-R11-unseen-turn
-  if (context?.scope !== undefined || context?.inputCut === true || context?.inputTruncated === true) return false;
-  if (markedLaneTurn(bot, context)) return false; // M-R11-unseen-lane
-  const paths = hit.unseenPaths ?? [];
-  if (paths.length === 0) return false;
-  return !texts.some((t) => t !== undefined && plainWipe(t)); // M-R11-unseen-wipe
 }
 
 /** The card sources a held OWN_ALWAYS_ASK tool is re-named from: those that
@@ -1391,12 +1435,6 @@ function envCheckWaived(bot: AutoApprover, context: AutoContext): boolean {
 /** NOLIMITS-MEANS-IT section 2: No limits on a turn the owner started himself, at the app or his paired phone. Stored
  * fields only, never inferred from a missing one: `ownerStarted` is computed fresh at every start and bound to the
  * exact provider turn, because origin `owner` alone also means "a bot the owner's turn reached". */
-/** MARKS r13 (Astra H2): the owner's own turn for the doubt-free relief and the unseen-script waiver: ownerNoLimits()'s
- * proof (ownerStarted, origin owner, attended, not automated, not a routine), and not a channel. */
-function ownerOwnTurn(bot: AutoApprover, context: AutoContext | undefined): boolean {
-  return ownerNoLimits(bot, context) && context?.channelOwner !== true;
-}
-
 export function ownerNoLimits(bot: AutoApprover, context: AutoContext | undefined): boolean {
   return hasNoLimits(bot) && context?.ownerStarted === true && context.fullAccessOrigin === "owner"
     && !context.unattended && !context.automated && !context.routineLevel;
@@ -1427,70 +1465,6 @@ export function outsideTurnNote(source: OutsideMark | OutsideSource | undefined)
   return `This chat read outside content (${source ?? "not checked"}), so Murage asks before running this. Allow to run it.`;
 }
 
-/** 6.1.2: the engine's LOCAL read tools (Claude, ACP kinds, Codex items) and the outside readers that set the mark.
- *  Compared on the engine's own tool name, lower case; never on an MCP name. */
-const OUTSIDE_TURN_ENGINE_READS: ReadonlySet<string> = new Set([
-  "read", "notebookread", "glob", "grep", "ls", "todowrite", "exitplanmode",
-  "search", "think", "switch_mode", "reasoning", "plan",
-  "webfetch", "websearch", "fetch",
-]);
-/** 6.1.2: Murage's own read tools, on a proven own mount only. */
-const OUTSIDE_TURN_OWN_READS: ReadonlySet<string> = new Set([
-  "venue_read_messages", "project_read_messages", "check_delegation", "wait_delegation", "tool_result_read", "email_list",
-  "email_read", "web_search", "thread_search", "thread_list", "thread_read", "memory_search", "memory_get", "skills_list",
-  "dweb_repo_status",
-]);
-
-/** 6.1.3: an engine file edit that may run on a marked lane turn: every path it names (and every real path the caller
- *  followed) lies inside the working folder, no segment of the part inside starts with `.`, and no gate file is named. */
-function editInsideWorkFolder(context: AutoContext, input: unknown): boolean {
-  const folder = context.workFolder;
-  if (!folder || !folder.startsWith("/")) return false;
-  const body = input && typeof input === "object" && !Array.isArray(input) ? input as Record<string, unknown> : undefined;
-  const named = body ? ["file_path", "path", "notebook_path"].map((key) => body[key]).filter((value): value is string => typeof value === "string" && value.trim() !== "") : [];
-  if (named.length === 0) return false;
-  const root = folder.replace(/\/+$/, "") || "/";
-  const inside = (p: string): boolean => {
-    if (!p.startsWith("/") || p.includes("\\") || p.includes("\0")) return false;
-    const parts = p.split("/").filter(Boolean);
-    if (parts.some((part) => part === ".." || part === ".")) return false;
-    const norm = `/${parts.join("/")}`;
-    if (root === "/" ? false : !(norm.startsWith(`${root}/`))) return false;
-    return !norm.slice(root.length + 1).split("/").some((part) => part.startsWith("."));
-  };
-  if (!named.every(inside)) return false;
-  if (!(context.realPaths ?? []).every(inside) || context.realPathCannot !== undefined) return false;
-  return gateHit([...named, ...(context.realPaths ?? [])]) === null;
-}
-
-type OutsideShell = "pwsh" | undefined;
-/** Legacy lower-level policy (design r4 6.1 items 1-3): on a marked lane turn, every shell text cards unless it is a
- *  read-only shape and the session has written nothing since it was tainted; every tool other than the local and
- *  outside readers and an in-folder engine edit cards. Items 4 (the whole key guard, the base could-not-read card)
- *  hold because 2.1 and 2.3 apply only on a clean turn. OWN_WRITERS card here too until their handler holds (6.1.5)
- *  exist: more cards, never fewer. Returns null when the call may go on to the usual verdict. */
-function outsideTurnCard(bot: AutoApprover, tool: string, context: AutoContext | undefined, resolved: ResolvedCall, shell: OutsideShell, commandTool: boolean, texts: ReadonlyArray<string | undefined>): AutoVerdict | null {
-  if (hasNoLimits(bot)) return null; // Sean 2026-11-12 02:05Z: wipe-only.
-  if (!markedLaneTurn(bot, context)) return null;
-  const card: AutoVerdict = { approve: null, source: "outside-turn", rule: "outside-content", note: outsideTurnNote(context?.outsideRead?.[0]) };
-  const inner = commandArgument(resolved.kind === "engine" || resolved.kind === "mcp" ? resolved.input : context?.call?.toolCall?.input);
-  const shellTexts = [...texts, inner].filter((t): t is string => t !== undefined);
-  if (commandTool || shell !== undefined || inner !== undefined) {
-    if (context!.readOnlySoFar !== true || !context!.readOnlyHooks) return card;
-    if (context!.inputCut === true || context!.inputTruncated === true || context!.call?.inputMissing !== undefined) return card;
-    return shellTexts.length > 0 && shellTexts.every((t) => readOnlyShape(t, context!.readOnlyHooks)) ? null : card;
-  }
-  if (resolved.kind === "unproven") return card;
-  if (resolved.kind === "mcp") return resolved.own && OUTSIDE_TURN_OWN_READS.has(resolved.tool) ? null : card;
-  if (/^mcp__/i.test(tool)) return card;
-  // the engine's own name, whole: a dotted or namespaced name is not taken for a local read
-  const name = resolved.kind === "engine" ? resolved.name.toLowerCase() : tool.toLowerCase();
-  if (OUTSIDE_TURN_ENGINE_READS.has(name)) return null;
-  const edit = FILE_EDIT_TOOLS.has(name) || name === "edit" || context?.call?.toolKind === "edit";
-  if (edit) return editInsideWorkFolder(context!, resolved.kind === "engine" ? resolved.input : context?.call?.toolCall?.input) ? null : card;
-  return card;
-}
-
 /** C1 + C2: a lane turn the server stated clean. Absent `outsideRead` is a marked turn. */
 function cleanLaneTurn(bot: AutoApprover, context: AutoContext | undefined): boolean {
   return laneApplies(bot, context) && context?.outsideRead === null;
@@ -1499,16 +1473,37 @@ function cleanLaneTurn(bot: AutoApprover, context: AutoContext | undefined): boo
 /** No parser rejection proves a command safe, regardless of the lane. */
 export function marksHitWaivable(hit: AlwaysAskHit): boolean {
   // D4 as corrected (NOLIMITS-MEANS-IT r3 2.1.1) and FIX A ruling 2: only the two could-not-read findings with no guessed path are
-  // waivable (owner No limits, clean turn, no plainWipe); no other parser rejection proves a command safe (M-FIX2-waiver)
+  // waivable here (the unseen-script cover); no other parser rejection proves a command safe (M-FIX2-waiver)
   return hit.classification === "ask" && hit.couldNotRead === true && COULD_NOT_READ_FINDINGS.has(hit.reason ?? "");
 }
 
-/** Keep the context checks, but require explicit admission for each hit. */
-function couldNotReadWaived(bot: AutoApprover, context: AutoContext | undefined, hits: ReadonlyArray<AlwaysAskHit | null>, texts: readonly string[]): boolean {
-  if (!cleanLaneTurn(bot, context) || !ownerOwnTurn(bot, context)) return false; // the owner's own turn (not a channel turn)
-  if (context!.inputCut === true || context!.inputTruncated === true || context!.call?.inputMissing !== undefined || context!.scope !== undefined) return false;
-  if (!hits.every((hit) => hit === null || marksHitWaivable(hit))) return false;
-  return !texts.some((t) => plainWipe(t));
+/** OVERREACH #6: the owner's own turn at Full access (not No limits): started by the owner, attended, not a routine or channel turn. */
+function fullOwnerOwnTurn(bot: AutoApprover, context: AutoContext | undefined): boolean {
+  return hasFullAccess(bot) && !hasNoLimits(bot) && context?.ownerStarted === true && context.fullAccessOrigin === "owner"
+    && !context.unattended && !context.automated && !context.routineLevel && context.channelOwner !== true;
+}
+
+/** OVERREACH #6: the text runs a script this session wrote (the one case where the wipe check reads a file). */
+function runsWrittenScript(text: string, context: AutoContext | undefined): boolean {
+  try {
+    // bundlereview H1: a script the same text writes with a heredoc counts too, so no session edits is no early answer
+    const edits = context?.readOnlyHooks?.sessionEdits ?? context?.unseen?.sessionEdits;
+    return writtenScriptRuns(text, { sessionEdits: edits, cwd: context?.commandCwd ?? context?.exactCommand?.cwd ?? context?.workFolder }, context?.promptFacts?.home ?? "").length > 0;
+  } catch { return false; }
+}
+/** OVERREACH #6: No limits' own answer for a whole call on the owner's own Full access turn (not scoped to the computer, not cut); null
+ * otherwise. Full access shows the card this answer is when it is a wipe (a script body that deletes the home folder, a whole volume, a
+ * script body that cannot be read), whatever reader rule held the call first; it never shows a looser one. */
+function fullOwnerNoLimitsAnswer(bot: AutoApprover, tool: string, summary: string, context: AutoContext | undefined): AutoVerdict | null {
+  if (!fullOwnerOwnTurn(bot, context)) return null;
+  if (context!.inputCut === true || context!.inputTruncated === true || context!.call?.inputMissing !== undefined || context!.scope !== undefined) return null;
+  return noLimitsOnlyVerdict(tool, summary, context);
+}
+/** OVERREACH #6: a hit of the three ALWAYS_ASK_NO_LIMITS "run" rules is waived on the owner's own Full access turn, exactly as No limits
+ * runs it, when No limits' wipe check finds nothing and no hit is a deny, mandatory or named catastrophe. */
+function fullOwnerRunWaives(bot: AutoApprover, tool: string, summary: string, context: AutoContext | undefined, hits: ReadonlyArray<AlwaysAskHit | null>): boolean {
+  if (!hits.every((hit) => hit === null || (ALWAYS_ASK_NO_LIMITS[hit.rule] === "run" && hit.classification !== "deny" && !hit.mandatory && !hit.namedCatastrophe))) return false;
+  return fullOwnerNoLimitsAnswer(bot, tool, summary, context)?.approve != null;
 }
 
 /** Ask log for a waived hit: fixed names only, the reader's rule (a fixed string), never command text. */
@@ -1523,6 +1518,7 @@ function logWaived(bot: AutoApprover, tool: string, hit: AlwaysAskHit): void {
 
 /** Who started this turn, as Full access reads it. */
 function fullAccessOriginOf(context: AutoContext | undefined): FullAccessOrigin {
+  if (context?.turnActor !== undefined && turnSteer(context.turnActor) === "edge") return "other";
   if (context?.routineLevel && !context.unattended && !context.channelOwner) return "routine";
   if (context?.fullAccessOrigin) return context.fullAccessOrigin;
   return context?.unattended || context?.automated
@@ -1609,8 +1605,13 @@ function verdictWithGrants(bot: AutoApprover, tool: string, summary: string, con
   // shell tool asking (Astra r3).
   const resolved = resolveCall(context?.call);
   const innerCommand = commandArgument(resolved.kind === "engine" || resolved.kind === "mcp" ? resolved.input : context?.call?.toolCall?.input);
-  const guarded = [summary, context?.exactCommand?.command, innerCommand, wholeText].filter((part): part is string => part !== undefined).join("\n");
-  const destructive = excusedDelete(guarded, context) ? null : matchFirst(DESTRUCTIVE, guarded) ?? matchFirst(DESTRUCTIVE, tool);
+  const guardedParts = [summary, context?.exactCommand?.command, innerCommand, wholeText].filter((part): part is string => part !== undefined);
+  const guarded = guardedParts.join("\n");
+  // the print-only read is POSIX quoting: never for a PowerShell text (`"print('$(shutdown /r)')"` runs the `$( )`) nor on a
+  // Windows host, where an engine may hand the line to cmd.exe (`\"` ends a string there)
+  const posixLine = process.platform !== "win32" && !isPowerShellTool(tool) && context?.call?.commandShell !== "pwsh" && !windowsBash?.length;
+  const destructiveText = posixLine ? guardedParts.filter((part) => !printsOnly(part)).join("\n") : guarded;
+  const destructive = excusedDelete(guarded, context) ? null : matchFirst(DESTRUCTIVE, destructiveText) ?? matchFirst(DESTRUCTIVE, tool);
   // The key guard also reads every string the engine's structured arguments
   // carry, wherever it sits: a card title can be neutral. A call it could not
   // read whole (the driver cut the input, or the scan ran past its budget) is
@@ -1756,10 +1757,12 @@ function verdictWithGrants(bot: AutoApprover, tool: string, summary: string, con
   // recipient (never the bare tool name, which is why an older `Bash:rm` or
   // `mcp__stripe__create_charge` grant cannot reach it). A turn nobody is
   // at uses neither: it holds the card, as every other unattended grant does.
-  // No limits lifts the stop line for exactly the turns Full access covers;
-  // a webhook, routine or someone else's turn is judged as before (1.0.10 A5
-  // was cut: routine runs keep the 1.0.9 stop line).
-  const stop = origin !== "routine" && hasNoLimits(bot) && fullAccessCovers(bot, origin) ? null : context?.stopLine ?? null;
+  // No limits lifts the stop line in its own reader (noLimitsOnlyVerdict); a
+  // No limits bot that reaches this one (an origin fault) keeps it (c23).
+  const ownerFull = fullAccessCovers(bot, origin) && turnSteer(context?.turnActor) === "owner";
+  const stopHit = context?.stopLine ?? null;
+  const localDelete = ownerFull && context?.outsideRead === null && !context.scope && !context.stopRows && isPlacedLocalDelete(stopHit);
+  const stop = localDelete ? null : stopHit;
   const routineGrants = context?.routineLevel === true && !context.unattended && context.scope !== "local-computer"
     ? context.routineAllow ?? []
     : [];
@@ -1846,9 +1849,20 @@ function verdictWithGrants(bot: AutoApprover, tool: string, summary: string, con
       const held = keyGuard ? askHeldClass({ approve: null, source: sensitiveSource, rule: keyGuard }) : undefined;
       return { approve: `auto-approved ${tool} (no limits)`, source: "no-limits", ...(held ? { rule: `held=${held}` } : {}) };
     }
-    if (keyGuard) return keyHeld(keyGuard);
+    if (keyGuard) {
+      const ownerPrivateRead = ownerFull && !stopHit && !unread && !context?.scope && context?.outsideRead === null
+        && pinShell !== "pwsh" && isPrivateRead(fields?.read === true,
+          resolved.kind === "mcp" ? undefined : context?.commandText, context?.readOnlyHooks);
+      if (!ownerPrivateRead) return keyHeld(keyGuard);
+    }
     if (hasNoLimits(bot)) return { approve: `auto-approved ${tool} (no limits)`, source: "no-limits" };
-    return { approve: `auto-approved ${tool} (full access)`, source: "full-access" };
+    // bundlereview H1 (Sean: the wipe check fires at every level): a script this text runs (a session edit or a heredoc it writes) has No limits'
+    // wipe check at Full access too, also when the reader held nothing (a harmless heredoc over a written wipe that may never run)
+    if (isCommandTool(tool) && runsWrittenScript(context?.commandText ?? summary, context)) {
+      const wipe = noLimitsOnlyVerdict(tool, summary, context);
+      if (wipe.approve === null && wipe.source === "always-ask" && wipe.rule !== undefined && ALWAYS_ASK_NO_LIMITS[wipe.rule as keyof typeof ALWAYS_ASK_NO_LIMITS] === "wipe") return wipe;
+    }
+    return providerAutoVerdict("full", tool);
   }
   // The prompt-capable hold (above). The guards keep their names, and so
   // does the unattended block when a grant would have answered.
@@ -1880,7 +1894,7 @@ function verdictWithGrants(bot: AutoApprover, tool: string, summary: string, con
     return { approve: "read its own saved tool result", source: "own-tool-results" };
   }
   if (context?.ownFileRead === true && !destructive && !sensitive && !context.scope) {
-    return { approve: `auto-approved ${tool} (its own files)`, source: "own-files" };
+    return providerAutoVerdict("ask", tool, { ownFilesRead: true });
   }
   // Murage's own tools that never ask on Claude or Codex (OWN_UNASKED) reach
   // here from an ACP engine (Fuigo, Grok Build), whose dispatcher asks for
@@ -1901,7 +1915,9 @@ function verdictWithGrants(bot: AutoApprover, tool: string, summary: string, con
   // same on every engine. Only for a call proved on this turn's own mount
   // (never a title), behind the guards above; a click, a key or typing keeps
   // its level's rules below and asks at Ask.
-  if (!destructive && !sensitive && resolved.kind === "mcp" && resolved.provenance === "own" && isOwnComputerRead(resolved.mountId, resolved.tool)) {
+  // Not on an unattended host turn: nobody is at the desk and the payload is someone else's, so even a look at the
+  // owner's real screen keeps the unattended block below (no grant, a card) like every other host action.
+  if (!destructive && !sensitive && !(context?.unattended && context.scope === "local-computer") && resolved.kind === "mcp" && resolved.provenance === "own" && isOwnComputerRead(resolved.mountId, resolved.tool)) {
     return { approve: `auto-approved ${resolved.name} (looks at the screen)`, source: "own-unasked", rule: `${resolved.mountId}/${resolved.tool}` };
   }
   if (!destructive && !sensitive && !context?.scope && resolved.kind === "mcp" && resolved.provenance === "own") {
@@ -1913,6 +1929,11 @@ function verdictWithGrants(bot: AutoApprover, tool: string, summary: string, con
       // CODEX-WEB-1020: own web_search on the free default provider is a read of the public web with no card at any level
       // (the same answer the Codex hook gives); on a paid provider this is false and the always-ask card stands
       || ownWebSearchRunsUnasked(resolved.mountId, resolved.tool);
+    // N1 (1.0.21): `web_read {result}` of this turn's own search result; a shape rule after every guard on the call. The route
+    // spends the id once and refuses with no network when it is not live (server/web-results.ts).
+    if (!read && app === undefined && ownWebReadResultRunsUnasked(resolved.mountId, resolved.tool, resolved.input)) {
+      return { approve: `auto-approved ${resolved.name} (this turn's own search result)`, source: "own-unasked", rule: `${resolved.mountId}/${resolved.tool} result` };
+    }
     // a handler-carded own tool (bot email's send tools) reaches its handler at every level: the handler applies the bot's email setting and
     // holds on Murage's own card, so no engine card stands in front of it (BOT-EMAIL-MURAGE-109 3.2)
     if (read || (app === undefined && isOwnHandlerCarded(resolved.mountId, resolved.tool)) || (bot.autoApprove && isOwnUnasked(resolved.mountId, resolved.tool))) {
@@ -1948,8 +1969,8 @@ function verdictWithGrants(bot: AutoApprover, tool: string, summary: string, con
   }
   if (destructive) return { approve: null, source: "destructive-guard", rule: destructive };
   if (sensitive) return { approve: null, source: sensitiveSource, rule: sensitive };
-  if (grant) return { approve: grant.approve, source: grant.source, rule: grant.rule };
-  return { approve: null, source: "no-grant" };
+  if (grant?.source === "auto-mode") return { ...providerAutoVerdict("auto", tool), rule: grant.rule };
+  return providerAutoVerdict("ask", tool, grant?.source === "exact-command" ? { commandAllowed: grant } : { toolAllowed: grant });
 }
 
 /** Field names an engine's file tool names its path under. */
@@ -2573,7 +2594,7 @@ export function autoDecision(
 
 export const NO_LIMITS_SOURCE: Readonly<Record<AutoVerdictSource, "run" | "keep">> = {
   "always-ask": "run", "narrow": "run", "always-allow": "run", "exact-command": "run", "auto-mode": "run", "full-access": "run",
-  "no-limits": "run", "own-workspace": "run", "own-files": "run", "own-tool-results": "run", "project-work-roots": "run",
+  "no-limits": "run", "own-workspace": "run", "own-files": "run", "own-tool-results": "run", "project-work-roots": "run", "project-ask": "run",
   "owner-switch":"keep", "own-unasked": "run", "stop-line": "run", "task-allowance": "run", "routine-allow": "run", "unattended-block": "run",
   "local-computer-block": "run", "destructive-guard": "run", "sensitive-guard": "run", "unread-call": "run", "prompt-guard": "run",
   "outside-turn": "run", "question-tool": "keep", "no-grant": "run",

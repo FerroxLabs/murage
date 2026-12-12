@@ -67,7 +67,7 @@ it('R6 M1 moving same alias from whole token to equals suffix renews approval', 
   symlinkSync('a', join(cwd, 'opaque=disk'));
   const initial = inspect(command, cwd);
   expect(approvedEvidenceCovers(initial, initial)).toBe(true);
-  const probes = JSON.parse(initial.wipes[0].fingerprint!).commands[0].objects.filter((probe: { index: number }) => probe.index === 1);
+  const probes = JSON.parse(initial.wipes[0].fingerprint!).origins[0].objects.filter((probe: { index: number }) => probe.index === 1);
   expect(probes).toEqual([expect.objectContaining({ probe: 'whole', state: 'present' }), { index: 1, probe: 'equals-suffix', state: 'absent' }]);
   unlinkSync(join(cwd, 'opaque=disk')); symlinkSync('a', join(cwd, 'disk'));
   const moved = inspect(command, cwd);
@@ -97,7 +97,7 @@ it('R6 H1 delete traversal follows branch before parent', () => {
 
 it('R6 M1 empty equals suffix has its own probe state', () => {
   const cwd = scratch(), initial = inspect('mkfs.ext4 opaque=', cwd);
-  const probes = JSON.parse(initial.wipes[0].fingerprint!).commands[0].objects.filter((probe: { index: number }) => probe.index === 1);
+  const probes = JSON.parse(initial.wipes[0].fingerprint!).origins[0].objects.filter((probe: { index: number }) => probe.index === 1);
   expect(probes).toEqual([{ index: 1, probe: 'whole', state: 'absent' }, { index: 1, probe: 'equals-suffix', state: 'empty' }]);
 });
 it('R6 H1 absent fingerprint probe never cancels a missing prefix with parent', () => {

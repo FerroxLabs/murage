@@ -14,6 +14,7 @@ import { VOICE_REPLIES, WhatsAppService, chatKeyOf, type WhatsAppSettings } from
 import type { HealthEvent, TransportHandlers, WhatsAppTransport } from "./transport.ts";
 import { removeTempDirSync } from "../../testing/cleanup.ts";
 import { fault } from "../delivery-ledger-test-support.ts";
+import { setChannelReplyLanguage } from "../reply-text.ts";
 
 const T = 1_700_000_000_000;
 const OWNER = "15550001111@s.whatsapp.net";
@@ -195,4 +196,17 @@ it("retains a transcribed recording until its receipt can be committed", async (
   await r.connect(); const path = r.mediaFile("PENDING.ogg");
   const ack = await r.deliver({ messageId: "PENDING", media: voiceDescriptor(path) });
   expect(ack).not.toHaveBeenCalled(); expect(existsSync(path)).toBe(true);
+});
+
+// SE32 class (SWEEP-1210): the reply names Settings by the app's own label in that language (es "Ajustes", fr "Réglages"),
+// read from the locale's settings.title rather than copied, as a whole word.
+it.each(["es", "fr"])("SE32 [%s] without transcription the voice note reply names Settings by the app's own label", async code => {
+  setChannelReplyLanguage(() => code);
+  try {
+    const title: string = JSON.parse(readFileSync(new URL(`../../../src/locales/${code}.json`, import.meta.url), "utf8"))["settings.title"];
+    const r = rig(); await r.connect();
+    await r.deliver({ messageId: "V9", media: voiceDescriptor(r.mediaFile("V9.ogg")) });
+    const text = r.reserve.mock.calls[0]?.[0].text ?? "";
+    expect(new RegExp(`${title}(?![\\p{L}\\p{M}])`, "u").test(text)).toBe(true);
+  } finally { setChannelReplyLanguage(() => undefined); }
 });

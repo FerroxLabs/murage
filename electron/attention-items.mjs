@@ -39,5 +39,7 @@ export function itemsFromAttention(readResults) {
     running: show ? list(tray?.working).filter(Boolean).map(row => ({ botName: text(row.botName), doing: text(row.doing) })) : [],
     receipts: show ? list(receipts).filter(row => row && typeof row.text === "string").slice(-3).map(row => ({ text: row.text })) : [],
     chief: chief ? { name: show ? text(chief.name) : "" } : null,
+    // N04: the server's whole Needs-you count (the badge's number), so the panel never says nothing waits under a badge of 1.
+    needsYou: Number.isSafeInteger(tray?.needsYou) && tray.needsYou > 0 ? tray.needsYou : 0,
   };
 }

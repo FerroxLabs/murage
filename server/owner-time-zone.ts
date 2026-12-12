@@ -15,6 +15,8 @@
 //
 // A Cloud home keeps its own zone in owner.json (cloud-home/timezone.ts) and
 // its process TZ already follows it, so it never calls applyOwnerTimeZone.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { validateOwnerTimeZone } from "./cloud-home/timezone.ts";
 
 function liveZone(): string {
@@ -52,6 +54,12 @@ export function applyOwnerTimeZone(saved: unknown): string {
     delete process.env.TZ;
   } else process.env.TZ = BOOT_TZ;
   return ownerTimeZone();
+}
+
+/** The owner's zone as saved in this data folder's config.json, for work that runs before the server applies it or in a child process of
+ *  its own (the memory step back and its read-back at the core's first open, SWEEP-1210 SP16). Unset or unreadable: the zone in force here. */
+export function savedOwnerTimeZone(dataDir: string): string {
+  try { return chosenOwnerTimeZone(JSON.parse(readFileSync(join(dataDir, "config.json"), "utf8"))?.profile?.timeZone) ?? ownerTimeZone(); } catch { return ownerTimeZone(); }
 }
 
 /** The owner's zone now: their choice, else the zone this process runs in. */

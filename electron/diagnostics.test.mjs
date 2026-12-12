@@ -63,12 +63,13 @@ describe("channel diagnostics", () => {
 });
 
 // The desktop shell cannot import TypeScript, so its credential list is a
-// hand copy of server/config.ts WORKSPACE_CREDENTIAL_ENV. This test is the
+// hand copy of server/workspace-credential-env.ts WORKSPACE_CREDENTIAL_ENV
+// (re-exported by server/config.ts). This test is the
 // drift alarm: a name added server-side without updating the copy here would
 // otherwise ship an unredacted export path.
-describe("credential env parity with server/config.ts", () => {
+describe("credential env parity with server/workspace-credential-env.ts", () => {
   it("matches WORKSPACE_CREDENTIAL_ENV exactly", () => {
-    const config = readFileSync(new URL("../server/config.ts", import.meta.url), "utf8");
+    const config = readFileSync(new URL("../server/workspace-credential-env.ts", import.meta.url), "utf8");
     const match = config.match(/WORKSPACE_CREDENTIAL_ENV = \[([\s\S]*?)\] as const/);
     expect(match).not.toBeNull();
     const names = [...match[1].matchAll(/"([A-Z0-9_]+)"/g)].map((m) => m[1]);

@@ -27,13 +27,14 @@ const PENDING: Status = { open: true, pending: true, paired: false, startedAt: D
 // (a startedAt of 1 is a pending Connect long past its ten minutes: W-EXPIRED)
 /** `statuses`: what main's connect-status answers, in order (the last one repeats). */
 /** `owned`: the Cloud homes the control plane lists for this Murage account (cloud-home:list-homes). */
-function bridgeFor({ paired = [] as { homeId: string; origin: string }[], status = IDLE, statuses = [status] as Status[], owned = [] as string[], signedIn = true } = {}) {
+/** `offered`: false is Cloud not offered on this app (main's live gate off): the only case with no strip (BUYCONNECT G2). */
+function bridgeFor({ paired = [] as { homeId: string; origin: string }[], status = IDLE, statuses = [status] as Status[], owned = [] as string[], signedIn = true, offered = true } = {}) {
   let link: ((event: LinkEvent) => void) | null = null;
   let reads = 0;
   let cancelled = false;
   const homes = { paired };
   const raw = {
-    state: vi.fn(async () => ({ enabled: true, cpSignedIn: signedIn, paired: homes.paired })),
+    state: vi.fn(async () => (offered ? { enabled: true, cpSignedIn: signedIn, paired: homes.paired } : { enabled: false })),
     open: vi.fn(async () => ({ opened: true })),
     connectStatus: vi.fn(async () => (cancelled ? IDLE : statuses[Math.min(reads++, statuses.length - 1)]!)),
     disconnect: vi.fn(async () => { homes.paired = []; }),
@@ -80,9 +81,18 @@ describe("W-INSET: on a Mac the strip leaves the window buttons their room and m
   });
 });
 
-describe("W-GATE: the Cloud flag alone is not a Cloud plan; no Cloud in hand, no strip", () => {
-  it("Cloud live, nothing paired, no Connect under way, no link: nothing at all", async () => {
+// BUYCONNECT G2 (MC63 2026-12-02) replaced the 1.0.23 gate "no Cloud in hand, no strip": the welcome mail says "press Murage Cloud",
+// so whenever Cloud is offered the entry is there. Only Cloud not offered hides it.
+describe("W-GATE: Cloud offered is the strip; Cloud not offered is nothing", () => {
+  it("Cloud live, nothing paired, no Connect under way, no link: the Murage Cloud entry (G2)", async () => {
     const w = bridgeFor();
+    mount(createElement(WorkspaceSwitch, { bridge: w.bridge }));
+    await flush();
+    expect([Boolean(group()), pressed("Murage Cloud")]).toEqual([true, "false"]);
+  });
+
+  it("Cloud not offered: nothing at all", async () => {
+    const w = bridgeFor({ offered: false });
     mount(createElement(WorkspaceSwitch, { bridge: w.bridge }));
     await flush();
     expect([group(), text()]).toEqual([null, ""]);
@@ -105,8 +115,8 @@ describe("W-GATE: the Cloud flag alone is not a Cloud plan; no Cloud in hand, no
 });
 
 describe("W-LINK: a murage:// link by itself is not Cloud (anyone can open one)", () => {
-  it("a link after which main reports no Connect, no home and no disconnect: still nothing", async () => {
-    const w = bridgeFor();
+  it("Cloud not offered, a link arrives: still nothing", async () => {
+    const w = bridgeFor({ offered: false });
     mount(createElement(WorkspaceSwitch, { bridge: w.bridge }));
     await flush();
     w.link({ kind: "open-cloud" });
@@ -115,45 +125,54 @@ describe("W-LINK: a murage:// link by itself is not Cloud (anyone can open one)"
   });
 });
 
-describe("W-PLAN: with no pairing, no Connect and no result, only an account with a Cloud plan sees the strip", () => {
-  it("signed in, the control plane lists no home: nothing", async () => {
-    const w = bridgeFor({ owned: [] });
-    mount(createElement(WorkspaceSwitch, { bridge: w.bridge }));
-    await flush();
-    expect([w.raw.listHomes.mock.calls.length > 0, group(), text()]).toEqual([true, null, ""]);
+describe("W-PLAN: the strip does not wait for a Cloud plan (G2): a buyer without one gets Get Murage Cloud", () => {
+  // list-homes is still asked when signed in, but only for the DOOR410 update line; the strip never waits on its answer.
+  it("signed in or not, plan or none: the strip shows; list-homes is asked only when signed in (DOOR410), never for the strip", async () => {
+    const rows = [];
+    for (const options of [{ owned: [] }, { owned: ["home-a"], signedIn: false }]) {
+      const w = bridgeFor(options);
+      mount(createElement(WorkspaceSwitch, { bridge: w.bridge }));
+      await flush();
+      rows.push([w.raw.listHomes.mock.calls.length, Boolean(group())]);
+      cleanup();
+    }
+    expect(rows).toEqual([[1, true], [0, true]]);
   });
 
-  it("not signed in, even if a home were listed: nothing", async () => {
-    const w = bridgeFor({ owned: ["home-a"], signedIn: false });
+  it("signed in, list-homes never answers: the strip is already there", async () => {
+    const w = bridgeFor({ owned: [] });
+    w.raw.listHomes.mockImplementation(() => new Promise(() => {}));
     mount(createElement(WorkspaceSwitch, { bridge: w.bridge }));
     await flush();
-    expect([w.raw.listHomes.mock.calls.length, group(), text()]).toEqual([0, null, ""]);
+    expect([w.raw.listHomes.mock.calls.length, Boolean(group()), pressed("Murage Cloud")]).toEqual([1, true, "false"]);
   });
 });
 
-describe("W-PENDING: a Connect from this app, or its result, keeps the strip and Use copied link reachable", () => {
+describe("W-PENDING: a Connect from this app keeps the strip and Use copied link reachable (behind Having trouble?, G8)", () => {
   it("pending Connect, signed out, no home listed: strip shown, Cloud home view offers Use copied link", async () => {
     const w = bridgeFor({ status: PENDING, signedIn: false });
     mount(createElement(WorkspaceSwitch, { bridge: w.bridge }));
     await flush();
-    const cloud = [...document.querySelectorAll("button")].find((b) => b.textContent === "Cloud home");
+    const cloud = [...document.querySelectorAll("button")].find((b) => b.textContent === "Murage Cloud");
     if (cloud) { act(() => { cloud.click(); }); await flush(); }
+    press("Having trouble?");
+    await flush();
     const labels = [...document.querySelectorAll("button")].filter((b) => !b.closest('[role="group"]')).map((b) => b.textContent);
     expect([Boolean(group()), labels.includes("Use copied link")]).toEqual([true, true]);
   });
 });
 
-describe("W-CANCEL: the strip follows what main says now; a cancelled Connect takes it away again", () => {
-  it("signed out, Connect pending, strip up; Cancel on the panel: no strip, no card", async () => {
+describe("W-CANCEL: a cancelled Connect goes back to the two ways in; the entry stays (G2)", () => {
+  it("signed out, Connect pending, strip up; Cancel on the panel: strip and idle card", async () => {
     const w = bridgeFor({ status: PENDING, signedIn: false });
     mount(createElement(WorkspaceSwitch, { bridge: w.bridge }));
     await flush();
     expect(Boolean(group())).toBe(true);
-    press("Cloud home");
+    press("Murage Cloud");
     await flush();
     press("Cancel");
     await flush();
-    expect([w.raw.connectCancel.mock.calls.length, group(), text()]).toEqual([1, null, ""]);
+    expect([w.raw.connectCancel.mock.calls.length, Boolean(group()), text().includes("Connect my Cloud")]).toEqual([1, true, true]);
   });
 });
 
@@ -162,11 +181,11 @@ describe("W-LASTHOME: disconnecting the last home from the panel leaves the stri
     const w = bridgeFor({ paired: [HOME, { homeId: "home-b", origin: "https://home-b.example" }] });
     mount(createElement(WorkspaceSwitch, { bridge: w.bridge }));
     await flush();
-    press("Cloud home");
+    press("Murage Cloud");
     await flush();
     act(() => { [...document.querySelectorAll("button")].find((b) => b.textContent === "Disconnect this computer")!.click(); });
     await flush();
-    expect([w.raw.disconnect.mock.calls.length, Boolean(group()), pressed("Cloud home"), text().includes("Your Cloud home is not connected yet.")]).toEqual([1, true, "true", true]);
+    expect([w.raw.disconnect.mock.calls.length, Boolean(group()), pressed("Murage Cloud"), text().includes("Your Cloud home is not connected yet.")]).toEqual([1, true, "true", true]);
   });
 });
 
@@ -177,7 +196,7 @@ describe("W-SLOT: in the app the Cloud home view goes in App's layer over the ma
     document.body.appendChild(slot);
     const view = mount(createElement(WorkspaceSwitch, { bridge: w.bridge, cloudSlot: slot }));
     await flush();
-    press("Cloud home");
+    press("Murage Cloud");
     await flush();
     const card = document.querySelector("[data-connect-home]");
     const where = [Boolean(card && slot.contains(card)), Boolean(card && view.container.contains(card))];
@@ -194,10 +213,10 @@ describe("W-VIEW: the Connect card lives only inside the Cloud home view, never 
     mount(createElement(WorkspaceSwitch, { bridge: w.bridge, onViewChange: (cloud: boolean) => views.push(cloud) }));
     await flush();
     const computer = [pressed("This computer"), document.querySelector("[data-connect-home]")];
-    press("Cloud home");
+    press("Murage Cloud");
     await flush();
     const card = document.querySelector("[data-connect-home]");
-    const cloud = [pressed("This computer"), pressed("Cloud home"), Boolean(card?.closest('[data-cloud-home-view][aria-label="Cloud home"]')), views.at(-1)];
+    const cloud = [pressed("This computer"), pressed("Murage Cloud"), Boolean(card?.closest('[data-cloud-home-view][aria-label="Murage Cloud"]')), views.at(-1)];
     press("This computer");
     await flush();
     const back = [pressed("This computer"), document.querySelector("[data-connect-home]"), views.at(-1)];
@@ -209,17 +228,17 @@ describe("W-VIEW: the Connect card lives only inside the Cloud home view, never 
   });
 });
 
-describe("W-COPY: one plain line and one Connect button, no repeated words", () => {
-  it("the Cloud home view says it once: Your Cloud home is not connected yet. + Connect", async () => {
+describe("W-COPY: one plain line and the two ways in (G2), no repeated words", () => {
+  it("the Cloud home view says it once: Your Cloud home is not connected yet. + Connect my Cloud + Get Murage Cloud", async () => {
     const w = bridgeFor({ statuses: [PENDING, IDLE], owned: ["home-a"] });
     mount(createElement(WorkspaceSwitch, { bridge: w.bridge }));
     await flush();
-    press("Cloud home");
+    press("Murage Cloud");
     await flush();
     // The whole window, not one container: the words a person reads, and every button but the switch's own two.
     const view = text();
     const labels = [...document.querySelectorAll("button")].filter((b) => !b.closest('[role="group"]')).map((b) => b.textContent);
-    expect([count(view, "Your Cloud home is not connected yet."), labels, count(view, "Connect to your Cloud home")]).toEqual([1, ["Connect"], 0]);
+    expect([count(view, "Your Cloud home is not connected yet."), labels, count(view, "Connect to your Cloud home")]).toEqual([1, ["Connect my Cloud", "Get Murage Cloud"], 0]);
   });
 
   it("all 8 locales carry both strings, and no locale repeats the line as its button", () => {
@@ -245,7 +264,7 @@ describe("W-INERT: the app under the Cloud home view cannot be reached, the Clou
     await flush();
     const inertRail = () => document.getElementById("rail-bot")?.closest("[inert]") !== null;
     const before = inertRail();
-    press("Cloud home");
+    press("Murage Cloud");
     await flush();
     const during = [inertRail(), document.querySelector("[data-connect-home]")?.closest("[inert]") ?? null];
     press("This computer");
@@ -262,16 +281,16 @@ describe("W-SELECTED: the chosen segment reads as chosen in light and dark", () 
     await flush();
     const selected = (c: string) => c.includes("bg-hairline") && c.includes("text-white") && c.includes("[[data-skin=light]_&]:bg-ink") && !c.includes("bg-inset");
     const muted = (c: string) => c.includes("bg-transparent") && c.includes("text-ink-secondary") && !c.includes("text-white");
-    const first = [selected(cls("This computer")), muted(cls("Cloud home"))];
-    press("Cloud home");
+    const first = [selected(cls("This computer")), muted(cls("Murage Cloud"))];
+    press("Murage Cloud");
     await flush();
-    expect({ first, second: [muted(cls("This computer")), selected(cls("Cloud home"))] }).toEqual({ first: [true, true], second: [true, true] });
+    expect({ first, second: [muted(cls("This computer")), selected(cls("Murage Cloud"))] }).toEqual({ first: [true, true], second: [true, true] });
   });
 });
 
 describe("W-HIDDEN-INSET: with the strip hidden a Mac keeps its top band (window buttons room + drag); elsewhere nothing is added", () => {
-  it("mac-inset, no Cloud in hand: no switch, but a drag band holding the 68px buttons space, as tall as the strip", async () => {
-    const w = bridgeFor();
+  it("mac-inset, Cloud not offered: no switch, but a drag band holding the 68px buttons space, as tall as the strip", async () => {
+    const w = bridgeFor({ offered: false });
     mount(createElement(WorkspaceSwitch, { bridge: w.bridge, macInset: true }));
     await flush();
     const band = document.querySelector("[data-window-inset]");
@@ -279,7 +298,7 @@ describe("W-HIDDEN-INSET: with the strip hidden a Mac keeps its top band (window
   });
 
   it("the shown strip and the hidden band are the same height, so Connect appearing does not move the app", async () => {
-    const hidden = bridgeFor();
+    const hidden = bridgeFor({ offered: false });
     mount(createElement(WorkspaceSwitch, { bridge: hidden.bridge, macInset: true }));
     await flush();
     const hiddenH = document.querySelector("[data-window-inset]")?.className.match(/min-h-\S+/)?.[0];
@@ -291,7 +310,7 @@ describe("W-HIDDEN-INSET: with the strip hidden a Mac keeps its top band (window
   });
 
   it("Windows/Linux, hidden: nothing is drawn (the window's own title bar is the top)", async () => {
-    const w = bridgeFor();
+    const w = bridgeFor({ offered: false });
     mount(createElement(WorkspaceSwitch, { bridge: w.bridge, macInset: false }));
     await flush();
     expect([document.querySelector("[data-window-inset]"), document.querySelector("[data-workspace-strip]")]).toEqual([null, null]);
@@ -330,6 +349,30 @@ describe("W-EXPIRED: a Connect whose ten minutes are up never shows a live 0:00"
     const w = bridgeFor({ status: { ...PENDING, startedAt: Date.now() - 60_000 } });
     mount(createElement(ConnectHome, { bridge: w.bridge, paired: [] }));
     await flush();
-    expect([text().includes("Time left"), Boolean(document.querySelector("[data-connect-expired]")), text().includes("Use copied link")]).toEqual([true, false, true]);
+    // G8: Use copied link is one press away, behind Having trouble?.
+    expect([text().includes("Time left"), Boolean(document.querySelector("[data-connect-expired]")), text().includes("Having trouble?")]).toEqual([true, false, true]);
+  });
+});
+
+describe("DOOR410 (MAIN-RULING :15092): a CP 410 use_connect shows one plain update line in the window", () => {
+  // main's cloud-home:list-homes rejects with exactly this line after a CP 410 use_connect (W2, electron/cloud-home-integration.test.mjs),
+  // and the preload's invokeShown hands it over unwrapped.
+  it("W3: signed in, nothing paired, list-homes refused with the update line: the line shows once as an alert, no raw error", async () => {
+    const w = bridgeFor();
+    w.raw.listHomes.mockRejectedValue(new Error("Update Murage to reconnect Cloud."));
+    mount(createElement(WorkspaceSwitch, { bridge: w.bridge }));
+    await flush();
+    const alerts = [...document.querySelectorAll('[role="alert"]')].map((node) => node.textContent);
+    expect(alerts).toEqual(["Update Murage to reconnect Cloud."]);
+    expect([count(text(), "Update Murage to reconnect Cloud."), /use_connect|410|Error/.test(text())]).toEqual([1, false]);
+  });
+
+  // G2: Cloud offered is the strip, so the strip is there; the refusal itself still shows nothing (no alert, no raw error).
+  it("any other list-homes refusal still shows nothing of its own: no alert, no error words, the strip as G2 has it", async () => {
+    const w = bridgeFor();
+    w.raw.listHomes.mockRejectedValue(new Error("Could not list your Cloud homes"));
+    mount(createElement(WorkspaceSwitch, { bridge: w.bridge }));
+    await flush();
+    expect([document.querySelectorAll('[role="alert"]').length, /Could not list|Update Murage|Error/.test(text()), Boolean(group())]).toEqual([0, false, true]);
   });
 });

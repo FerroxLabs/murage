@@ -7,8 +7,9 @@
 // approves a blind "Approval requested"), and answers through the Needs you door's own InboxQuickAnswer: one hook,
 // one POST /respond, the open card's own bodies. A card that keeps Open only draws nothing.
 import { useEffect, useState } from "react";
-import type { OptionCardData } from "@/state/store";
-import { InboxQuickAnswer, readRequestCard, requestSummary } from "@/components/InboxRequest";
+import type { Message, OptionCardData } from "@/state/store";
+import { InboxQuickAnswer, isOwnWriteCard, readRequestCard, requestSummary } from "@/components/InboxRequest";
+import { OwnWriteCard } from "@/components/LazyChatCards";
 import type { NeedsRequest } from "@/lib/today-needs";
 import { rowLine } from "@/lib/approval-row";
 
@@ -39,5 +40,7 @@ export function TodayQuickAnswer({ request, labelledBy, onSettled, onSaid }: Tod
     // `version` changes when the card does; onSaid is a fresh closure each render, so it is not a dependency.
   }, [threadId, messageId, version]);
   if (!card) return null;
+  // q1026-carried-b H58: a bot's own-settings change shows its writer card (fields, Allow / Don't allow), never a one-click answer.
+  if (isOwnWriteCard(card)) return <OwnWriteCard threadId={threadId} message={{ id: messageId, card } as Message} onSettled={onSettled} />;
   return <InboxQuickAnswer threadId={threadId} card={card} botName={request.botName} labelledBy={labelledBy} onSettled={onSettled} />;
 }

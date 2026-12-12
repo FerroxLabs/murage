@@ -15,8 +15,9 @@ import { AntigravityDriver } from "./antigravity.ts";
 import { PiDriver } from "./pi.ts";
 import { stopBudget } from "./child-teardown.ts";
 import { createFixtureAcpDriver as createAcpDriver } from "../testing/acp-support-fixture.ts";
-import { CliMountRelay, assertRelayAvailable } from "./cli-mount-relay.ts";
+import { CliMountRelay, relayHeld } from "./cli-mount-relay.ts";
 import { ChatMcpDescendants } from "./chat-mcp-client.ts";
+import { W4 } from "../testing/sr11-words.ts";
 
 vi.mock("node:child_process", async original => (await import("../testing/exec-check-spy.ts")).withExecCheckSpy(await original()));
 type Engine = "AGY" | "PI" | "HERMES";
@@ -154,18 +155,15 @@ describe("R3 mounted driver lifecycle", () => {
         void relay.stopped.then(() => { released = true; });
         await Promise.resolve();
         if (fault) {
-          // A root exit is insufficient. Ownership remains in the same relay.
-          expect(released).toBe(false);
-          expect(() => assertRelayAvailable(first)).toThrow("MOUNT_RELAY_STOP_UNCONFIRMED");
-          const count = children.length;
-          await expect(instance!.adapter.sendTurn(turn(true))).rejects.toThrow("MOUNT_RELAY_STOP_UNCONFIRMED");
-          expect(children).toHaveLength(count);
-          expect(await relay.finish()).toBe(false);
+          // q1024-relayquar (MAIN: a quarantine clears as soon as the held child is gone): a root exit now ends the hold, with the
+          // descendants still unconfirmed; it used to stay held and refuse the next send.
+          await expect.poll(() => relayHeld(first)).toBe(false);
+          expect(released, "a9b2c3b7ba review High (FABLE/OPUS H1): the hold ends, the stop is not certified").toBe(false);
           confirm(true);
           await relay.stopped;
           expect(await relay.finish()).toBe(true);
         } else expect(released).toBe(true);
-        expect(() => assertRelayAvailable(first)).not.toThrow();
+        expect(relayHeld(first)).toBe(false);
         // Late descendant confirmation releases quarantine without forgetting
         // the first generation or reusing its engine process.
         const before = new Set(children.map(child => child.pid));
@@ -246,8 +244,14 @@ describe("R3 mounted driver lifecycle", () => {
             expect(children.length).toBeGreaterThan(before);
             for (const child of children.slice(before)) expect(child.pid).not.toBe(pid);
             expect(await records.until(e => e.type === "turn.completed" && e.turnId === sent.turnId)).toMatchObject({ ok: true });
+          } else if (engine === "AGY") {
+            // q1024-relayquar (MAIN: a held mount never blocks a turn): the retiring engine's held relay used to refuse this send
+            // (MOUNT_RELAY_STOP_UNCONFIRMED); it now runs on a new engine, never on the retiring one.
+            const sent = await instance!.adapter.sendTurn(turn(true, { resumeCursor: "stale-session" }));
+            expect(await records.until(e => e.type === "turn.completed" && e.turnId === sent.turnId)).toMatchObject({ ok: true });
+            for (const child of children.slice(before)) expect(child.pid).not.toBe(pid);
           } else {
-            await expect(instance!.adapter.sendTurn(turn(engine === "AGY", { resumeCursor: "stale-session" }))).rejects.toThrow();
+            await expect(instance!.adapter.sendTurn(turn(false, { resumeCursor: "stale-session" }))).rejects.toThrow();
             expect(children).toHaveLength(before);
             expect(ended(old)).toBe(false);
           }
@@ -290,7 +294,7 @@ describe("R3 mounted driver lifecycle", () => {
     expect(ended(old)).toBe(false);
     const before = children.length;
     const started = Date.now();
-    await expect(instance!.adapter.sendTurn(turn(false))).rejects.toThrow("Pi is still closing its last turn");
+    await expect(instance!.adapter.sendTurn(turn(false))).rejects.toThrow(W4("Pi"));
     expect(Date.now() - started).toBeGreaterThanOrEqual(50);
     expect(Date.now() - started).toBeLessThan(stopBudget(procs.CLI_TERM_GRACE_MS).maxMs + 1_000);
     expect(children).toHaveLength(before);

@@ -22,12 +22,12 @@ import { nodeFsHooks } from "./outside-dl.ts";
 
 /** r4 3.2 M1 OWN_READ_CLEAN (closed): pure readers of the owner's or this bot's own saved state or fixed Murage text. */
 export const OWN_READ_CLEAN_TOOLS: readonly string[] = [
-  "list_bots", "get_bot", "get_permission_status", "list_routines", "list_reference_packs", "list_prompt_blocks", "get_prompt_block",
+  "list_bots", "get_bot", "get_permission_status", "list_teammate_cards", "list_routines", "list_reference_packs", "list_prompt_blocks", "get_prompt_block",
   "list_image_models", "murage_help", "dweb_status",
 ];
-/** r4 6.1.6 OWN_WRITERS (46): every own tool that persists anything a later turn can read. */
+/** r4 6.1.6 OWN_WRITERS (47, memory_forget q1024-forgettool, and the 1.0.25 core notes): every own tool that persists anything a later turn can read. */
 export const OWN_WRITERS: ReadonlySet<string> = new Set([
-  "memory_save", "memory_propose_correction",
+  "memory_save", "memory_propose_correction", "memory_forget", // memory_forget: 1.0.25 core, the owner's own turn forgets a saved note (a later turn no longer reads it)
   "create_bot", "update_bot", "archive_bot", "restore_bot", "move_bot", "set_team_lead",
   "ask_bot", "delegate_bot",
   "project_assign", "project_accept", "project_card_manage", "project_review_assign", "project_criteria", "project_blocked",
@@ -38,6 +38,8 @@ export const OWN_WRITERS: ReadonlySet<string> = new Set([
   "generate_image", "save_prompt_block", "save_reference_pack",
   "email_send", "email_reply", "email_trust_offer",
   "allow_for_task",
+  // CHIEF-TRIAGE-1023: the Chief's proposal card; it answers nothing and is not hold-exempt.
+  "propose_card_triage",
   // VENUE-POST-1017: a line in a project or channel, which other bots and people read on their later turns
   "venue_post",
   // MurageMain route ruling 11-06: an owner card a marked turn could file, the same shape as request_credential. Named by route;
@@ -45,21 +47,33 @@ export const OWN_WRITERS: ReadonlySet<string> = new Set([
   "ask_owner_to_share", "connectors_request",
   // A call intent the owner reads. Exempt below: bounded by the call caps, fenced, and it tells him the turn read outside content.
   "needs_owner_now",
+  // library-propose-1023 (a8c2966821): a Library add the owner taps on his own Library card (shared/own-servers.ts OWN_HANDLER_CARDED).
+  "propose_library_add",
 ]);
 /** The writers that keep their own owner card (the question, the image approval, the email Send / Don't send card), and
  *  routine proposals (marked requests require an owner click in routine-requests.ts), and
  *  needs_owner_now, which grants nothing and only tells the owner (bot-calls-card.ts names the outside content). */
-export const OWN_HOLD_EXEMPT: ReadonlySet<string> = new Set(["ask_user", "generate_image", "email_send", "email_reply", "email_trust_offer", "needs_owner_now", "propose_routine", "propose_routine_action"]);
+export const OWN_HOLD_EXEMPT: ReadonlySet<string> = new Set(["ask_user", "generate_image", "email_send", "email_reply", "email_trust_offer", "needs_owner_now", "propose_routine", "propose_routine_action", "propose_library_add"]);
+/** CHIEF-TRIAGE-1023 W12: below No limits, these writers are refused on already-marked turns even off the old lane. */
+export const OWN_TAINT_REFUSED: ReadonlySet<string> = new Set(["propose_card_triage"]);
+/** The design's own terms: a member of the set that is a writer and keeps no owner card of its own (not hold-exempt). */
+const taintRefusedTool = (tool: string): boolean => OWN_TAINT_REFUSED.has(tool) && OWN_WRITERS.has(tool) && !OWN_HOLD_EXEMPT.has(tool);
+/** Whether `tool` is refused now because its turn holds an outside mark (a store that is not ready reads as marked). */
+export function ownTaintRefused(tool: string, threadId: string): boolean {
+  return taintRefusedTool(tool) && turnOutsideRead(threadId) !== null;
+}
 /** r4 M1 OWN_MARKS: the other own tools of the unasked table (the acting mounts, computer, browser, connectors, are routes). */
 export const OWN_MARKS_TOOLS: readonly string[] = [
   "memory_search", "memory_get", "thread_search", "thread_list", "thread_read",
   "check_delegation", "wait_delegation", "skills_list", "tool_result_read", "project_read_messages", "venue_read_messages",
-  "email_list", "email_read", "dweb_repo_status", "dweb_opencode_models", ...PHONE_TOOL_NAMES,
+  "email_list", "email_read", "dweb_repo_status", "dweb_opencode_models", "search_library", ...PHONE_TOOL_NAMES,
 ];
 const READ_CLEAN = new Set(OWN_READ_CLEAN_TOOLS);
 /** 1.0.19 4.2 r3: the recall tools and the saved-result read never mark at the gate; each marks at its release, by what it
  *  returned (memory/outside-derived.ts markRecallRecords, external-marks.ts recallRowsOutside). Clean results never mark. */
-const RELEASE_JUDGED: ReadonlySet<string> = new Set(["memory_search", "memory_get", "thread_search", "thread_list", "thread_read", "check_delegation", "wait_delegation", "tool_result_read", "ask_bot", "delegate_bot"]);
+const RELEASE_JUDGED: ReadonlySet<string> = new Set(["memory_search", "memory_get", "thread_search", "thread_list", "thread_read", "check_delegation", "wait_delegation", "tool_result_read", "ask_bot", "delegate_bot",
+  // library-propose-1023: index.ts /api/internal/library/search marks `downloaded file` when an entry it returns was downloaded
+  "search_library"]);
 /** F1: the readers that return a recorded object (and generate_image, given prompt_blocks: coarse, any call). */
 const F1_READERS: ReadonlySet<string> = new Set(["get_bot", "list_bots", "get_prompt_block", "list_prompt_blocks", "list_reference_packs", "list_routines", "generate_image"]);
 const PHONE: ReadonlySet<string> = new Set<string>([...PHONE_TOOL_NAMES, "phone"]);
@@ -91,7 +105,7 @@ export function ownToolMark(tool: string): OutsideSource | null {
 }
 
 const MEMORY_ROUTES: Readonly<Record<string, string>> = {
-  search: "memory_search", get: "memory_get", save: "memory_save", "propose-correction": "memory_propose_correction",
+  search: "memory_search", get: "memory_get", save: "memory_save", "propose-correction": "memory_propose_correction", forget: "memory_forget",
   "thread-search": "thread_search", "thread-list": "thread_list", "thread-read": "thread_read",
 };
 const PROJECT_ROUTES: Readonly<Record<string, string>> = {
@@ -103,7 +117,7 @@ const PROJECT_ROUTES: Readonly<Record<string, string>> = {
 const MANAGEMENT: Readonly<Record<string, string>> = { get: "get_bot", update: "update_bot", archive: "archive_bot", restore: "restore_bot", move: "move_bot", "set-lead": "set_team_lead" };
 const POSTS: Readonly<Record<string, string>> = {
   "/api/internal/create-bot": "create_bot", "/api/internal/ask-bot": "ask_bot", "/api/internal/delegate-bot": "delegate_bot",
-  "/api/internal/permission-status": "get_permission_status", "/api/internal/access-request": "request_bot_access",
+  "/api/internal/permission-status": "get_permission_status", "/api/internal/list-teammate-cards": "list_teammate_cards", "/api/internal/propose-card-triage": "propose_card_triage", "/api/internal/access-request": "request_bot_access",
   "/api/internal/routine-requests": "propose_routine", "/api/internal/outcome-proposals": "propose_outcome",
   "/api/internal/request-credential": "request_credential", "/api/internal/show-widget": "show_widget", "/api/internal/update-widget": "update_widget",
   "/api/internal/request-browser-connection": "request_browser_connection", "/api/internal/mcp-servers": "add_mcp_server",
@@ -114,18 +128,33 @@ const POSTS: Readonly<Record<string, string>> = {
   "/api/internal/venue/post": "venue_post",
   "/api/internal/needs-owner-now": "needs_owner_now",
   "/api/internal/room-share/ask": "ask_owner_to_share", "/api/internal/connectors/request": "connectors_request",
+  "/api/internal/library/search": "search_library", "/api/internal/library-proposals": "propose_library_add",
 };
 const GETS: Readonly<Record<string, string>> = {
   "/api/internal/agents": "list_bots", "/api/internal/routines": "list_routines", "/api/internal/image-models": "list_image_models",
   "/api/internal/image-prompt-blocks": "list_prompt_blocks", "/api/internal/image-prompt-block": "get_prompt_block",
   "/api/internal/image-reference-packs": "list_reference_packs", "/api/internal/skills": "skills_list", "/api/internal/tool-result": "tool_result_read",
+  "/api/internal/tool-switches": "tool_switches",
 };
 const IMAGE_LIBRARY: ReadonlySet<string> = new Set(["/api/internal/image-prompt-blocks", "/api/internal/image-prompt-block", "/api/internal/image-reference-packs", "/api/internal/image-reference-pack"]);
 
 /** NL-CARD-1018: the JSON-RPC mounts whose `tools/list` only names tools, and the mounts whose GET only reports Murage state
  *  (the headless browser spec, the computer-control held flag). Nothing else on them is relieved. */
 export const LISTING_RPC_MOUNTS: ReadonlySet<string> = new Set(["/api/internal/unified-browser", "/api/internal/host-computer"]);
-export const STATUS_GET_MOUNTS: ReadonlySet<string> = new Set(["/api/internal/headless-browser", "/api/internal/computer-control"]);
+export const STATUS_GET_MOUNTS: ReadonlySet<string> = new Set(["/api/internal/computer-control"]);
+/** q1025-askcardport r9 (MAIN-RULING :16561): the connected-apps bridge's upstream. The engine's mount of it (Claude Code's
+ *  server/discover probe, initialize, the initialized notice, tools/list) only opens the session and names tools, so it is not a
+ *  tool and never marks; marking there made every owner connector payment read as "outside tool" before its own call, with no
+ *  call id. A tools/call, any other method and a batch still mark. */
+export const CONNECTOR_MOUNT = "/api/internal/connectors/mcp";
+const CONNECTOR_MOUNT_RPCS: ReadonlySet<string> = new Set(["server/discover", "initialize", "notifications/initialized", "tools/list"]);
+/** q1025-askcardport r10 (MAIN-RULING :16617 (1)): the engine's id of a tools/call on the connected-apps bridge, as Claude Code
+ *  stamps it (params._meta["claudecode/toolUseId"]), so the route's own mark of that call carries it. A string only, else none. */
+export function connectorCallId(path: string, body?: Record<string, unknown>): string | undefined {
+  if (path !== CONNECTOR_MOUNT || body?.method !== "tools/call") return undefined;
+  const id = ((body.params as { _meta?: Record<string, unknown> } | undefined)?._meta)?.["claudecode/toolUseId"];
+  return typeof id === "string" && id !== "" ? id : undefined;
+}
 
 /** The own tool an /api/internal call is (method, path, and the body where the route serves several tools). "" is not a tool
  *  (the proxy's own save of a long result); a route the table does not name is `route:<path>` (it marks, it is not held). */
@@ -135,10 +164,13 @@ export function ownToolOfRoute(method: string, path: string, body?: Record<strin
   // touches nothing and brings nothing in, so it is not a tool and never marks. Every cold Claude process lists the browser's
   // tools at startup (unified-browser tools/list): marking there made every first turn "outside tool" before its first command.
   if (method === "POST" && LISTING_RPC_MOUNTS.has(path) && body?.method === "tools/list") return "";
+  if (method === "POST" && path === CONNECTOR_MOUNT && typeof body?.method === "string" && CONNECTOR_MOUNT_RPCS.has(body.method)) return "";
   if (get && STATUS_GET_MOUNTS.has(path)) return "";
   // Catalog publication is authenticated discovery metadata, handled before
   // the own-tool gate. It neither invokes a tool nor releases its result.
   if (path.startsWith("/api/internal/mcp-catalog/")) return "";
+  // The proxy's release door (proxy-turn-release.ts TURN_RELEASE_VERDICT_PATH) judges a result another tool already returned.
+  if (path === "/api/internal/turn-release/v1/verdict") return "";
   if (path.startsWith("/api/internal/memory/")) return MEMORY_ROUTES[path.slice("/api/internal/memory/".length)] ?? "memory_save";
   if (path.startsWith("/api/internal/project/")) return PROJECT_ROUTES[path.slice("/api/internal/project/".length)] ?? "project_card_update";
   if (path.startsWith("/api/internal/email/")) return path.slice("/api/internal/email/".length) || "email_send";
@@ -187,6 +219,8 @@ export interface OwnCall {
   tool: string;
   /** NL-WIN-1018 D1: the JSON-RPC method of a POST on a listing mount (logged only, through ownSite) */
   rpc?: string;
+  /** r10: the engine's call id of a connected-apps tools/call (connectorCallId); the gate's mark carries it */
+  callId?: string;
   /** NOLIMITS section 1: No limits on a turn the owner started himself (index.ts ownLaneTurn) */
   lane: boolean;
   /** (c): the bot a roster tool names (bot-management targetBotId) */
@@ -247,13 +281,19 @@ export function ownPeerContentDelivered(threadId: string, shown: { origins: read
   if (shown.origins.length || shown.ranges.length) markTurnOutside(threadId, 'another bot', undefined, undefined, site);
 }
 
+/** Step (a) of the gate: the outside mark the call's tool carries. The own-write hold branch takes it too, for a phone_* call
+ *  held at Ask (MAIN-RULING :16855 (1)), so a phone read the owner allows marks the turn exactly as at Full. */
+export function ownToolMarkTurn(call: Pick<OwnCall, "threadId" | "tool" | "callId" | "rpc">): void {
+  const mark = ownToolMark(call.tool);
+  if (mark) markTurnOutside(call.threadId, mark, call.callId, undefined, ownSite(call.tool, call.rpc));
+}
+
 /** The one middleware step. Returns the refusal the route answers with, or null to let the route run. It records nothing:
  *  the keys of an off-lane write come from ownWritePlan (before the route) and ownWriteCommit (before the route can act). */
 export function ownToolGate(call: OwnCall): { refuse: string } | null {
   if (call.tool === "") return null;
   const before = turnOutsideRead(call.threadId);
-  const mark = ownToolMark(call.tool);
-  if (mark) markTurnOutside(call.threadId, mark, undefined, undefined, ownSite(call.tool, call.rpc));
+  ownToolMarkTurn(call);
   // Bot-management refusals remain synchronous and cannot be waived by level.
   const [decision, reason] = decide({ kind: 'tool', tool: call.tool }, {});
   if (decision === 'refuse') return { refuse: reason ?? 'This action is unavailable.' };
@@ -261,6 +301,7 @@ export function ownToolGate(call: OwnCall): { refuse: string } | null {
   // Sean 2026-11-12: outside content cannot refuse a No limits turn. Use the
   // shared origin predicate even when a generation has no stored turn policy.
   if (noLimitsAppliesTo(call.origin, call.bot)) return null;
+  if (before !== null && taintRefusedTool(call.tool)) return { refuse: OUTSIDE_WRITE_REFUSAL };
   if (call.lane) {
     if (before !== null && writer && !OWN_HOLD_EXEMPT.has(call.tool)) return { refuse: OUTSIDE_WRITE_REFUSAL };
     return null;

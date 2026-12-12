@@ -63,3 +63,25 @@ it("asks for a pin inline, suggests the Chief, and saves only an explicit choice
   expect(bridge.set).toHaveBeenCalledExactlyOnceWith("pinnedBotId", "helper");
   expect(row.textContent).not.toContain("Pick a bot to pin");
 });
+
+it("N11: with the edge dock on, the owner picks the dock's bots; picking saves the list, and the cap is enforced", async () => {
+  prefs.surfaces.dock = true;
+  const bridge = notifySurfacesBridge()!;
+  vi.mocked(bridge.set).mockImplementation(async (key, value) => (prefs = { ...prefs, [key]: value }));
+  await act(async () => root.render(<NotifyMeSettings />));
+  const row = host.querySelector("#notify-me-dock")!.closest("li")!;
+  expect(row.textContent).toContain("Bots in the edge dock");
+  const boxes = () => [...row.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
+  expect(boxes().map(box => box.parentElement!.textContent)).toEqual(["Helper", "Chief"]);
+  await act(async () => boxes()[1].click());
+  expect(bridge.set).toHaveBeenLastCalledWith("dockBots", ["chief"]);
+  expect(boxes()[1].checked).toBe(true);
+  // Six picks are the cap: the unpicked bot is disabled. Picks of bots no longer listed never count toward it.
+  prefs = { ...prefs, dockBots: ["chief", "a", "b", "c", "d", "e"] };
+  await act(async () => root.unmount()); root = createRoot(host);
+  await act(async () => root.render(<NotifyMeSettings />));
+  const row2 = () => [...host.querySelector("#notify-me-dock")!.closest("li")!.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
+  expect(row2().map(box => box.disabled)).toEqual([false, false]);
+  await act(async () => row2()[0].click());
+  expect(bridge.set).toHaveBeenLastCalledWith("dockBots", ["chief", "helper"]);
+});

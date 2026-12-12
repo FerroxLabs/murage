@@ -6,6 +6,7 @@ import { wiring } from './decision-wiring/fixture.ts';
 import { OwnerLimitContinuations, LimitApplications, type OwnerLimitSnapshot } from './owner-limit-continuation.ts';
 import { LimitFailoverStore } from './limit-failovers.ts';
 import { TurnSubmissionBoundary } from './turn-dispatch-guard.ts';
+import { readsSettledView } from './memory/lineage-types.ts';
 import ts from 'typescript';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
@@ -57,7 +58,8 @@ it('the physical beforeSubmit hook refuses a cancellation after spend authorized
     assertCursorNotSealed(){},store:{taskByThread(){}},bot:{id:'bot'},instanceId:'backup',resumeCursor:undefined,packGuard:{assertCurrent(){}},providerRouteIsCurrent:()=>true,
     providerRoute:undefined,assertBackupStillUsable(){},turnSelection:{},opts:undefined,trace:{mark(){}},memoryReceipt:{accepted},
     memoryState:()=>({mode:'off'}),directStoredMemoryMode:'off',submissionBoundary:new TurnSubmissionBoundary(),
-    assertMemoryPinsAtSubmissionOrRevoked(){},directFencePreparing:false,directFencePreflight:false});
+    assertMemoryPinsAtSubmissionOrRevoked(){},directFencePreparing:false,directFencePreflight:false,directMemoryModeMoved:()=>false,
+    readsSettledView,directFence:{reader:{settled:false}}}); // the owner's unsettled reader: the pins check runs (index.ts validateDirectSubmission)
   vm.runInContext(ts.transpileModule(`globalThis.submit=${initializer!.getText(ast)};`,{compilerOptions:{target:ts.ScriptTarget.ES2023}}).outputText,context);
   context.submit(); expect(accepted).toHaveBeenCalledOnce(); accepted.mockClear();
   applications.cancel('thread');
@@ -85,7 +87,7 @@ it('idle-card Stop commits cancellation before its first await; an exact old-gen
   const {interruptDirectThread}=wiring(['interruptDirectThread'],{
     internalTurnOwners:owners,directRuns:{get:()=>undefined},botForDirectThread:()=>({modelSelection:{instanceId:'fixture'}}),
     ownerLimitContinuations:{cancel},limitApplications:applications,ownWriteHolds:{stop(){}},bus:{cancelTurn(){}},callSpeech:{invalidate(){}},replyState:{invalidate(){}},cancelDirectTurnDispatch:()=>undefined,
-    stopEmailForTurn:async()=>{},emailRuntime:{},emailGeneration:{},releaseBrowserCapabilityForThread:()=>waiting,
+    stopEmailForTurn:async()=>{},emailRuntime:{},emailGeneration:{},browserExtension:undefined,releaseBrowserCapabilityForThread:()=>waiting,
   });
   const stopped=interruptDirectThread('bot','thread');
   expect(applications.cardCurrent('card','thread')).toBe(false);expect(cancel).toHaveBeenCalledOnce();
@@ -121,7 +123,8 @@ it.each([false,true])('a consumed backup cannot automatically replay after a lat
     const boundary=new TurnSubmissionBoundary();
     if(hasGate)boundary.setPersistenceGate({invocation(){},write(){}});
     const context=vm.createContext({submissionBoundary:boundary,directReader:{audience:null},turnLineage:{},dispatchClaimId:'successor',
-      limitActiveDispatches:new Map(consumed?[['successor',{application:{sourceKey:'thread:source'}}]]:[]),instance:{adapter:{capabilities:{fencedWrites:true}}}});
+      limitActiveDispatches:new Map(consumed?[['successor',{application:{sourceKey:'thread:source'}}]]:[]),instance:{adapter:{capabilities:{fencedWrites:true}}},memcoreNoteCheck:undefined,
+      attemptBatch:undefined}); // not a queued-send batch: the replay-proof recheck is skipped
     vm.runInContext(ts.transpileModule(`globalThis.fence=${initializer!.getText(ast)};`,{compilerOptions:{target:ts.ScriptTarget.ES2023}}).outputText,context);
     context.fence.invoked();boundary.refuse(new Error('MEMORY_CONTEXT_REVOKED'));
     expect(boundary.hasReleasedSubmission).toBe(false);

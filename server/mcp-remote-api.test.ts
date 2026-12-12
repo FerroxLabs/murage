@@ -234,7 +234,8 @@ describe("oauthTargetFor", () => {
   it("a step-up scope the relay saw joins the server's own hint (403 insufficient_scope to sign-in)", async () => {
     fake = await startFakeRemoteMcp({ auth: "both", unauthorized: "comfy-verbatim" });
     const target = await oauthTargetFor("a", remote({ url: fake.mcpUrl, auth: "oauth", local: "this-computer" }), {}, { stepUpScope: "tools:write comfy-mcp:tools:call" });
-    expect(target?.scopeHint).toBe("comfy-mcp:tools:call tools:write");
+    // SE18: the refused scope goes first (the union keeps 20 scopes), then the server's own hint, each once
+    expect(target?.scopeHint).toBe("tools:write comfy-mcp:tools:call");
     await fake.close();
     fake = await startFakeRemoteMcp({ auth: "bearer", unauthorized: "plain", prm: true });
     const bare = await oauthTargetFor("a", remote({ url: fake.mcpUrl, auth: "oauth", local: "this-computer" }), {}, { stepUpScope: "tools:write" });

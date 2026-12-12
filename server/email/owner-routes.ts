@@ -18,6 +18,7 @@ import { isGateRefusal } from "./removal-gate.ts";
 import { LIVE_BINDING_STATES, OPEN_SEND_STATES, TERMINAL_SEND_STATES, type SendState } from "./email-store.ts";
 import type { EmailRuntime } from "./runtime.ts";
 import { emailRef } from "./canonical.ts";
+import { releasedFor } from "./send-service.ts";
 import { filteredReason, isFilteredMail } from "./inbound.ts";
 import { addrSpec } from "./tools.ts";
 import { botScope, buildRows, otherScope, OwnerTokens, parkScope, tokensFor, type ParkPort } from "./owner-view.ts";
@@ -373,8 +374,10 @@ async function botAct(deps: OwnerRouteDeps, bot: { id: string; name: string; thr
       }
       // 2.3: Reconnect on a live binding whose key Flux refused gives the bot a new email key (mint, check #5, save, revoke the old one)
       if (action === "reconnect" && binding && LIVE_BINDING_STATES.has(binding.state) && deps.runtime.keyRejected?.(bot.id)) {
-        const rotated = await bindings.rotateKey(bot.id, botId => services.send.canRotate(botId));
+        // SR20: a send left `unknown` cannot settle while this key is refused, so it does not hold the rotation; the new key reads it at once
+        const rotated = await bindings.rotateKey(bot.id, botId => services.send.canRotate(botId, true));
         if (!rotated.ok) return refuse(rotated.code === "sends_in_flight" ? 409 : rotated.code === "email_dark" ? 404 : 503, ownerRouteLine(rotated.code), { code: rotated.code });
+        await services.send.recheckUnknown(bot.id);
         return view();
       }
       const result = action === "pause" ? await bindings.pause(bot.id) : action === "resume" ? await bindings.resume(bot.id) : await bindings.reconnect(bot.id);
@@ -457,7 +460,9 @@ export async function botView(deps: Pick<OwnerRouteDeps, "runtime">, bot: { id: 
   const blocked: EmailTrustEntry[] = entries.filter(item => item.rule === "block").map(item => ({ entry: item.entry, source: item.source, sourceLabel: label(item.source) }));
   const activity = sends.slice().sort((a, b) => b.createdAt - a.createdAt).slice(0, 50).flatMap(send => {
     const address = send.kind === "reply" && send.summary.replySource ? send.summary.replySource.from : send.summary.to[0];
-    const line = activityLine(send.state, send.why, send.code, address);
+    // H82 E8 (MAIN-RULING :20709): a spend wait with no release waits on a paused inbox; it is shown with the existing paused line, not left unseen
+    const pausedWait = state === "paused" && send.state === "prepared" && send.code === "spend_limit" && !releasedFor(send);
+    const line = pausedWait ? (supportOnly ? EMAIL_OWNER_COPY.supportPausedLine : EMAIL_OWNER_COPY.pausedLine(bot.name)) : activityLine(send.state, send.why, send.code, address);
     return line ? [{ ref: emailRef(send.sendId), line, at: send.createdAt }] : [];
   });
   return {

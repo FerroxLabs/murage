@@ -8,7 +8,7 @@ import { markerOnly, REPLY_WITHHELD } from "./owner-display.ts";
 import type { IncomingHttpHeaders } from "node:http";
 import { createHash } from "node:crypto";
 
-import { redactOwnerZone, redactSecretsInText } from "./redact.ts";
+import { redactOwnerCard, redactOwnerHistory, redactOwnerZone, redactSecretsInText } from "./redact.ts";
 import type { Message, Store } from "./store.ts";
 import { CARDS_BESIDE_HEADER, CARDS_BESIDE_QUERY, CARDS_BESIDE_VALUE } from "./task-delta.ts";
 
@@ -27,16 +27,21 @@ const ROOT_METADATA_UNITS = 256 * 1024;
 /** q1023-ownershow: the owner's own view of a stored reply built under the owner mask (store.ts Message.ownerText), bound to the strict
  * text it belongs to. `row` is the row as stored (its `text` already strict), `raw` the text the writer handed in (owner-zone form).
  * A view the row already carries is kept while it is still bound to the row's text (a patch that left the text alone); any other
- * text drops it. Undefined: no owner view (not ownerMasked, no string text, the same as the strict text, or a throw). */
-const bindOwnerText = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 32);
-export function ownerTextFor(row: { ownerMasked?: true; text?: string; ownerText?: unknown }, raw: unknown): { text: string; of: string } | undefined {
+ * text drops it. Undefined: no owner view (not ownerMasked, no string text, the same as the strict text, or a throw).
+ * q1024-maskfix: `original` (the reply as the bot wrote it) is kept as `raw` whenever it differs from the owner view, also when that
+ * view is the strict text itself, so nothing a bot wrote in the owner's own chat is lost; a kept view keeps its raw. */
+export const bindOwnerText = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 32);
+export function ownerTextFor(row: { ownerMasked?: true; text?: string; ownerText?: unknown }, raw: unknown, original?: unknown): { text: string; of: string; raw?: string } | undefined {
   try {
     if (row.ownerMasked !== true || typeof row.text !== "string") return undefined;
-    const of = bindOwnerText(row.text), prior = row.ownerText as { text?: unknown; of?: unknown } | undefined;
-    if (prior && typeof prior.text === "string" && prior.of === of) return { text: prior.text, of };
+    const of = bindOwnerText(row.text), prior = row.ownerText as { text?: unknown; of?: unknown; raw?: unknown } | undefined;
+    if (prior && typeof prior.text === "string" && prior.of === of) return { text: prior.text, of, ...(typeof prior.raw === "string" ? { raw: prior.raw } : {}) };
     if (typeof raw !== "string") return undefined;
     const text = redactOwnerZone(raw);
-    return text === row.text ? undefined : { text, of };
+    // a rewrite with no original of its own (a patch of the row) keeps the original the row already had
+    const first = typeof original === "string" ? original : typeof prior?.raw === "string" ? prior.raw : undefined;
+    const kept = first !== undefined && first !== text ? { raw: first } : {};
+    return text === row.text && !kept.raw ? undefined : { text, of, ...kept };
   } catch { return undefined; }
 }
 /** The owner view of a stored row, only while it is bound to the row's own strict text (a later rewrite of `text` drops it). */
@@ -45,6 +50,17 @@ export function ownerTextOf(row: unknown): string | undefined {
     if (!row || typeof row !== "object" || ownValue(row, "ownerMasked") !== true) return undefined;
     const text = ownValue(row, "text"), view = ownValue(row, "ownerText") as { text?: unknown; of?: unknown } | undefined;
     return typeof text === "string" && view && typeof view.text === "string" && view.of === bindOwnerText(text) ? view.text : undefined;
+  } catch { return undefined; }
+}
+/** q1024-maskfix (3): the reply as the bot wrote it, for the owner's own "show original" read only (index.ts
+ * /api/threads/:id/messages/:mid/original, gated by ownerOnlyTranscript), while the row's owner view is still bound to its text.
+ * It goes through the owner-zone rule (redact.ts redactOwnerZone) so credential shapes stay masked; what comes back is what the
+ * turn's repeat mask took (a key a tool printed and the bot quoted, a word inside it). Undefined: no kept original. */
+export function ownerOriginalOf(row: unknown): string | undefined {
+  try {
+    if (ownerTextOf(row) === undefined) return undefined;
+    const raw = (ownValue(row as object, "ownerText") as { raw?: unknown }).raw;
+    return typeof raw === "string" ? sanitizeDisplayTextUnit([raw], redactOwnerHistory, true)[0] : undefined;
   } catch { return undefined; }
 }
 
@@ -60,28 +76,37 @@ export function sanitizeDisplayTextUnit(texts: readonly string[], redact: (text:
   const ownerOnly = audience === true || (typeof audience === "object" && audience.ownerOnly === true);
   const markerStays = typeof audience === "object" && audience.markerStays === true;
   try {
+    // s-display (1): the owner on his own surface reads every field with its credential shapes masked in place; one hit never blanks a
+    // sibling. A shared reader keeps the atomic sibling mask (a fresh hit, or a marker outside the store's own write).
+    // MAIN-RULING 2026-12-01T12:28:48Z (QUESTION :11945, B narrowed): these are the owner's stored-history reads, so an api_key, apikey,
+    // token, secret, password or bearer value is masked at any length (redact.ts redactOwnerHistory); code and id keep LABEL_FLOOR
+    if (ownerOnly) return texts.map(text => redactOwnerHistory(text));
     const safe = texts.map(text => redact(text));
-    // A fresh hit masks siblings for every audience, the owner included (the
-    // tip's rule, transcript-page.test.ts "an old marker keeps its field...").
-    // A persisted marker is only evidence about its own field on a private
-    // owner read, and at the store's write (`markerStays`); every shared read
-    // keeps siblings hidden.
-    const masked = safe.some((text, i) => text !== texts[i] || (!ownerOnly && !markerStays && text.includes("«redacted")));
+    const masked = safe.some((text, i) => text !== texts[i] || (!markerStays && text.includes("«redacted")));
     return masked ? safe.map((text, i) => text !== texts[i] || text.length === 0 ? text : DISPLAY_MARKER) : safe;
   } catch { return texts.map(text => text ? DISPLAY_MARKER : ""); }
 }
 
 // Fixed schema keys only. Unknown subtrees are never enumerated, stringified
 // or copied, even on exhaustion. This includes previews' arbitrary keys.
-const ROOT_DISPLAY_KEYS = ("text removedText removedSpeaker tool card emailDisplay connector mcpSignIn secret routineRun goalRun from reactions comm routineRunPrompt engine servedModel turnHelpers attachments widget actionCheck murage botCall automation handoffOf postedFrom sharedFrom copyOf routineRunAgain delegationWait delegationHeld folderPrompt intake resendOf").split(" ");
+const ROOT_DISPLAY_KEYS = ("text removedText removedSpeaker tool card emailDisplay connector mcpSignIn secret routineRun goalRun from reactions comm routineRunPrompt engine servedModel turnHelpers attachments widget actionCheck murage botCall automation handoffOf postedFrom sharedFrom copyOf routineRunAgain delegationWait delegationHeld folderPrompt intake resendOf triage").split(" ");
 const ROOT_CONTROL_KEYS = ("id at seq parentId insertedBefore replyToId role kind externalContent inboundKind turnId turnTerminal sendId channelMode responderBotId queued queueId origin postTo quoteMessageId roomShareId via steered steerUnconfirmed steerId setupEcho imagesNotSent artifactIds withheldFromBots actorKind requestId to workItemId murageLine handoffFrom memoryNote resendUsed dispatchedIn speechGenerationId provenance").split(" ");
 const DISPLAY_KEYS = ("name title subtitle summary detail spoken text removedText label description question header options questions answers selected other tool wants held pushBody error errorDetails errorKind providerError providerSaid providerTeam engine connection preset kind httpStatus localFailure localFailureEngine diagnostic imageRecord prompt doneWhen steps action ok notice setup authRequired claudeUpdate unrecorded stepCount busy reason resetsAt id handle requestHandle questionHandle optionHandles requestId status scope slug alias resumeKey failure authorizedAt dismissed resumed target placeholder helpUrl requestKey provided host bot botId origin phone body routineId runId routineName executionThreadId nextStep moreFiles goal goalStatus coordinatorBotId coordinatorName turnCount maxTurns startedAt finishedAt turnId sendId answered expired sentAsMessage answerAsSend fenceOf messageId index orphaned unattended multiSelect allowOther secret approvalScope cardClass lowRisk toolInputTruncated browserCardKind folderTrust folder sources v2 late grantRequest rows arguments subject operation operations changes routine webhook create update remove limitOffer outsideEngine why key params routineRequest undone routineProposalDigest skillRequest gist source warnings sha256 writer holdId stateRevision bodyHash ref restored publish emailSend emailTrustOffer mcpEnable browserSetup intake setup content preview caption alt mime path png color emoji by groupId withBotId withName withColor routed requested instanceId model capabilityHash toolCount durationMs at started ended state outcome tier minutes intentId version rev root children props type value values confirm cancel actionType settled fallback sourceId threadId messageIds trigger channel connectionId webhookId memberIds taskId projectId url href urlLabel enabled checked disabled required choices mode style size weight align icon data columns series x y progress total completed count severity digestDay desk result deliveryId met verdictHash").split(" ");
 // Scope facts and keys are host-built card display data. They are scanned with
 // every sibling field; execution always resolves the original stored card.
-DISPLAY_KEYS.push(..."allowKey allowKeys exactAllowKey taskAllowKey routineAllowKey routineOffer cardClass keys stop public placed places unread unattended automated n2 initiator".split(" "));
+DISPLAY_KEYS.push(..."allowKey allowKeys exactAllowKey taskAllowKey taskAllowSuggested ownerWords routineAllowKey routineOffer cardClass keys stop public placed places unread unattended automated n2 initiator".split(" "));
 // Additional declared fields of the durable setup, intake, widget, publish,
 // email and routine cards. Unknown extension keys still have no exit.
 DISPLAY_KEYS.push(..."Badge Box Button Caption Card Chart Checkbox Col DatePicker DayPicker Divider Form Icon Image Input Label ListView ListViewItem Markdown Progress RadioGroup Row Select Spacer Table TableRow Text Textarea TimePicker Title Transition accept account accountOff accountOffAction accountOffConfirm accountOffLine accountOn accountOnLine accountRef accountSends accountSentToday accountState actionFailed actionKeys actionPayloadBytes actions activity activityEmpty activityTitle add addCredit added address always anchorAt antecedent app appliedAt approvedUnsent args ask asked auto autoApprove billingUrl blocked botName browser bytes candidate cause cc change chartRows chartSeries checkSent checking checkingNote chip claims class client closingLine code command computerOnly connect consentOffline continueRequested createdAt dataKey deadKey decision declined default delegate delete deployId depth destinations diagnosticId displayName displayNameLabel domainAllowNotAvailable draft driver driverKind durationMinutes edited eligible email_off end entry envHeld eventTypes everyMinutes expectedUpdatedAt failed fieldValue fields fileCount files filtered findings first firstMark flex fluxBudget fluxKeyRefused fluxOff fluxSignIn forBot frame from full fullAccess gap give graceLine heldIds hint holdLine http_status images importOffer inboxId instance instructions invalidAddress invalidEntry invalidUsername justify keepAddress keyLine keyRejected level limits line links listItems manage markdown message method min minSize mon neverEmail neverEmailHint noLimits node nodes none notAvailable notNow notRemembered notYet not_eligible note observedKind offeredAt otherSetupRemoveConfirm otherSetups otherSetupsTitle outage owner ownerKeyLine ownerMessageId ownerOnly ownerSignIn ownerSignedIn panelLine participle past pauseConfirm pauseReason pauseSending paused pausedLine pay payloadHash pendingEnv pendingHeaders pendingKeys perDay phase pieceId plan policy policyPending position priceNote processGeneration profileId profileReviewHash prose provider provisioning readAt reasonLine reasons recipient reconnect ref refreshed refused rejected remembered removeConfirm removing removingLine resent resolution resource restoredWaiting resultId resume resumeNote resumeNoteNeeded retry revision row rowId rpcCode rpcId rule run runOn save schedule sectionTitle send sending sent sentToday server sibling siblingRequestId signIn signInAction siteId siteName skillNames skipped sourceLabel spacing spam span src stagedId stale staleNote start step stopHit stopKeys stopped supportPausedLine surface tableCols tableRows terminalKind termsVersion thread_id time timeoutMinutes to today tone totalBytes transport trusted trustedTitle turnOn unknownExpired usernameHint usernameLabel variant verdictSource waiting watch weekdays what width withdrawn wrap".split(" "));
+const TRIAGE_DISPLAY_KEYS: Readonly<Record<string, readonly string[]>> = {
+  triage: ["proposalId", "proposed", "groups", "note", "closed"],
+  "triage.groups.*": ["label", "n"],
+  "triage.closed": ["reason", "at", "counts"],
+  "triage.closed.counts": ["approved"],
+};
+const TRIAGE_PROPOSAL_ID = /^tp-[0-9a-f]{32}$/;
+const TRIAGE_CLOSE_REASONS = new Set(["applied", "stale", "expired", "superseded", "stopped", "empty"]);
+
 // Only these exact paths carry identities created by the host. Familiar
 // provider field names (id, handle, turnId) are ordinary scanned text.
 const HOST_CONTROL_PATHS = new Set("routineRun.runId routineRun.routineId routineRun.executionThreadId goalRun.runId goalRun.coordinatorBotId from.botId from.groupId connector.slug connector.resumeKey mcpSignIn.resumeKey mcpSignIn.botId secret.target secret.requestKey".split(" "));
@@ -89,15 +114,29 @@ const HOST_CONTROL_PATHS = new Set("routineRun.runId routineRun.routineId routin
 // 1 in 5,000 (UUID) to 1 in 50,000 (digest) values, and a hit masks every sibling of the card (name and action included), so a
 // fresh approval card sometimes arrived as «redacted». Exact shape only: any other value in these fields is still scanned.
 const UUID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/, DIGEST_SHAPE = /^[0-9a-f]{64}$/;
+// H87 (q1026-redactids): the bot, room, conversation, message, routine and hand-off ids a stored row links to are ids, never text.
+// One of them tripping the scan masked every sibling of a shared read (a "Messaged @X" row lost its real groupId, a room copy its
+// words). `.*` is an array item (copyOf.messageIds.0).
 const HOST_ID_SHAPES = new Map<string, RegExp>([
   ...["card.requestId", "card.skillRequest.id", "card.skillRequest.requestId", "card.skillRequest.botId", "card.skillRequest.threadId"].map(path => [path, UUID_SHAPE] as const),
+  ...["comm.groupId", "comm.withBotId", "copyOf.threadId", "copyOf.messageIds.*", "postedFrom.botId", "postedFrom.threadId", "handoffOf.threadId", "handoffOf.messageId",
+    "resendOf.messageId", "resendOf.threadId", "resendOf.botId", "delegationWait.id", "delegationHeld.id", "routineRunAgain.routineId", "tool.handoff.id",
+    "murage.desk.botId", "murage.desk.threadId", "botCall.intentId", "botCall.botId", "automation.routineId", "automation.connectionId", "automation.webhookId"].map(path => [path, UUID_SHAPE] as const),
   ...["card.skillRequest.sha256", "card.skillRequest.verdictHash"].map(path => [path, DIGEST_SHAPE] as const),
+  // H27: the hand-off chip's delegation pack id (server/handoff-status.ts markPackLent), so a random id is never masked and the chip opens its pack.
+  ["tool.handoff.pack", UUID_SHAPE],
+  // L5F: the missed-routine line's routine id (server/project-updates.ts), so Run now never posts a masked id.
+  ["murage.routineId", UUID_SHAPE],
 ]);
 const HOST_ENGINE_PATHS = new Set(["engine.instanceId", "engine.driverKind", "engine.connectionId", "engine.capabilityHash"]);
+const TOOL_CHIP_KEYS = ["continuation", "handoff"];
+const HANDOFF_KEYS = ["id", "state", "to", "link", "pack"];
 const HOST_ROOT_IDS = new Set("id parentId insertedBefore replyToId sendId responderBotId queueId quoteMessageId roomShareId steerId artifactIds withheldFromBots workItemId handoffFrom dispatchedIn speechGenerationId".split(" "));
 
 const CONTROL_VALUES = new Set(("text options activity screen connector mcpSignIn secret routine.run goal.run image user bot owner person murage routine desktop companion unproven queued running waiting needs-you completed failed cancelled missed working needs-input blocked limit-reached paused stopped required authorizing connected signed-in timed-out denied ready pending in_progress done started local-computer finished timeout read write exec shell network search file folder browser tool-reported tool owner-statement assistant hypothesis allow deny answer skip Allow Deny Allow once Not now").split(" "));
 const PERMISSION_LABELS = new Set(["Allow", "Allow once", "Deny", "Always allow", "Allow for this task", "Always allow for this routine", "Not now"]);
+const CARD_DISPLAY_KEYS = [...DISPLAY_KEYS, "libraryAdd"];
+const LIBRARY_DISPLAY_KEYS = ["name", "bots", "skills", "playbooks", "rooms", "routines", "apps"];
 const ownValue = (value: object, key: string): unknown => {
   try {
     const descriptor = Object.getOwnPropertyDescriptor(value, key);
@@ -209,7 +248,9 @@ export function sanitizeBotDisplayMessage(row: unknown, trustedRowMetadata: Trus
       // A validated host stamp names the engine even when the row text is withheld.
       const isEngineIdentity = HOST_ENGINE_PATHS.has(path) && value.length <= 1024 &&
         !value.includes("«redacted") && redactSecretsInText(value) === value;
-      const isControl = isEngineIdentity || HOST_CONTROL_PATHS.has(path) && value.length <= 1024 || HOST_ID_SHAPES.get(path)?.test(value) === true;
+      const isTriageControl = path === "triage.proposalId" && TRIAGE_PROPOSAL_ID.test(value)
+        || path === "triage.closed.reason" && TRIAGE_CLOSE_REASONS.has(value);
+      const isControl = isEngineIdentity || isTriageControl || HOST_CONTROL_PATHS.has(path) && value.length <= 1024 || HOST_ID_SHAPES.get(path.replace(/\.\d+$/, ".*"))?.test(value) === true;
       const isEnum = ["kind", "status", "type", "state", "reason", "role", "origin", "verification", "reportedOutcome", "approvalScope"].includes(field) && CONTROL_VALUES.has(value);
       const isPermissionLabel = path.startsWith("card.options.") && PERMISSION_LABELS.has(value);
       if (!isControl && !isEnum && !isPermissionLabel) slots.push({ target, key, text: value });
@@ -247,7 +288,18 @@ export function sanitizeBotDisplayMessage(row: unknown, trustedRowMetadata: Trus
         widgetFieldNames.add(name);
       }
     }
-    for (const field of DISPLAY_KEYS) {
+    // 1023: the continuation and hand-off chips. A hand-off copies only its
+    // bounded id/state/to/link and (H27) the id of the pack it lent; every sibling field still has no exit.
+    const fields = path === "triage" || path.startsWith("triage.")
+      ? TRIAGE_DISPLAY_KEYS[path.replace(/^triage\.groups\.\d+$/, "triage.groups.*")] ?? []
+      : path === "tool.handoff" ? HANDOFF_KEYS : path === "tool" ? [...DISPLAY_KEYS, ...TOOL_CHIP_KEYS]
+      : path === "card" ? CARD_DISPLAY_KEYS
+      : path === "card.libraryAdd" ? ["facts"]
+      : path === "card.libraryAdd.facts" ? LIBRARY_DISPLAY_KEYS
+      : /^card\.libraryAdd\.facts\.bots\.\d+$/.test(path) ? ["name", "role"]
+      : path.startsWith("card.libraryAdd.") ? []
+      : DISPLAY_KEYS;
+    for (const field of fields) {
       charge();
       // Original provider request/answer ids and grant keys are execution
       // only. The display handles below do not contain those bytes.
@@ -262,6 +314,12 @@ export function sanitizeBotDisplayMessage(row: unknown, trustedRowMetadata: Trus
     for (const key of ROOT_DISPLAY_KEYS) {
       const descriptor = Object.getOwnPropertyDescriptor(row, key);
       if (descriptor && !("value" in descriptor)) throw new Error("display accessor");
+      if (key === "triage" && descriptor) {
+        const value = descriptor.value;
+        const id = value && typeof value === "object" ? ownValue(value, "proposalId") : undefined;
+        if (ownValue(row, "murageLine") !== true || typeof id !== "string" || !TRIAGE_PROPOSAL_ID.test(id)
+          || !Array.isArray(ownValue(value, "groups"))) continue;
+      }
       if (descriptor) project(descriptor.value, out, key, key, 0);
     }
     // G2 owns the limit application receipt. Expose only its option position
@@ -288,12 +346,20 @@ export function sanitizeBotDisplayMessage(row: unknown, trustedRowMetadata: Trus
     // reader, and every other row, reads the strict stored text through the strict pass
     const ownerText = trustedRowMetadata.ownerOnly === true ? ownerTextOf(row) : undefined;
     if (ownerText !== undefined) for (const slot of slots) if (slot.target === out && slot.key === "text") slot.text = ownerText;
-    const safe = sanitizeDisplayTextUnit(slots.map(slot => slot.text), ownerText !== undefined ? redactOwnerZone : redactSecretsInText, trustedRowMetadata.ownerOnly);
+    // q1024-maskfix (3): the owner's own read says a kept original exists (a flag only; the text is read by its own owner-only route)
+    if (ownerText !== undefined && typeof (ownValue(row, "ownerText") as { raw?: unknown }).raw === "string") out.ownerOriginal = true;
+    // q1026-redactbuild, fail closed while QUESTION Q3 (owner card view) waits: the owner's own read of a card row is the 1.0.25 owner read,
+    // byte for byte except S2 dates (MAIN-RULING :13732, every reader) (redact.ts redactOwnerCard = the 1.0.25 owner stored-history pass, each field in place, a stored mark keeps its words);
+    // the owner's value-shape rule is for his chat text. FABLE :14028 H2 / ASTRA :14027. Delete this branch and redactOwnerCard if Q3 = YES.
+    const ownerCard = trustedRowMetadata.ownerOnly === true && ownValue(row, "card") !== undefined;
+    const safe = ownerCard ? slots.map(slot => redactOwnerCard(slot.text))
+      : sanitizeDisplayTextUnit(slots.map(slot => slot.text), ownerText !== undefined ? redactOwnerHistory : redactSecretsInText, trustedRowMetadata.ownerOnly);
     for (let i = 0; i < slots.length; i++) (slots[i].target as Record<string | number, unknown>)[slots[i].key] = safe[i];
     // redact2-1020: an assistant message stored as the bare marker (before ownerReplyText) reads as a plain line; MAIN-RULING
     // 2026-11-23T00:58:16Z (redact-marker): for every reader, so already-saved replies repair on load
     if (out.role === "bot" && out.kind === "text" && typeof out.text === "string" && markerOnly(out.text)) out.text = REPLY_WITHHELD;
-    const masked = safe.some((text, i) => text !== slots[i].text || text.includes("«redacted"));
+    // the owner's own read keeps the row's attachments and widget: a hit was masked in its own field
+    const masked = trustedRowMetadata.ownerOnly !== true && safe.some((text, i) => text !== slots[i].text || text.includes("«redacted"));
     if (!masked && ownValue(row, "kind") === "screen") {
       // Raster bytes are a separate existing image boundary, not free text.
       for (const key of ["png", "mime"]) { const value = ownValue(row, key); if (typeof value === "string") out[key] = value; }

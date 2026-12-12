@@ -268,7 +268,7 @@ describe("the email secret store (2.3, 2.4)", () => {
 
 describe("who can the bot email without asking (3.3)", () => {
   const approved = new Set(["jane@acme.test", "cc@acme.test"]);
-  const base = { policy: "auto" as const, kind: "send" as const, to: ["jane@acme.test"], cc: [] as string[], subject: "Hi", text: "Hello", attachmentCount: 0, replySource: null, isApproved: (a: string) => approved.has(a) };
+  const base = { policy: "auto" as const, level: "auto" as const, kind: "send" as const, to: ["jane@acme.test"], cc: [] as string[], subject: "Hi", text: "Hello", attachmentCount: 0, replySource: null, isApproved: (a: string) => approved.has(a) };
   const source = { from: "jane@acme.test", senderAuthenticated: true, scanStatus: "complete", scanVerdict: "clear", listMail: false };
   it.each([
     ["auto, approved address", {}, false, "trusted"],
@@ -287,6 +287,14 @@ describe("who can the bot email without asking (3.3)", () => {
     ["reply, list mail", { kind: "reply", replySource: { ...source, listMail: true } }, true, "waiting_source_unverified"],
     ["reply with a recipient besides the From", { kind: "reply", to: ["jane@acme.test", "cc@acme.test"], replySource: source }, true, "waiting_extra_recipients"],
     ["reply under ask", { kind: "reply", policy: "ask", replySource: source }, true, "waiting_ask"],
+    ["bot at Ask holds an approved send on an auto inbox", { level: "ask" }, true, "waiting_ask"],
+    ["bot at Ask holds an approved reply on an auto inbox", { level: "ask", kind: "reply", replySource: source }, true, "waiting_ask"],
+    ["owner express send at Ask with an attachment goes", { level: "ask", ownerTurn: true, attachmentCount: 1 }, false, "trusted"],
+    ["owner express send to a new address goes, flagged", { policy: "ask", ownerTurn: true, to: ["new@x.test"] }, false, "owner_new_contact"],
+    ["owner express send with an unapproved cc goes, flagged", { ownerTurn: true, cc: ["other@x.test"] }, false, "owner_new_contact"],
+    ["owner express send to more than 3 recipients still waits", { ownerTurn: true, to: ["jane@acme.test", "a@x.test", "b@x.test", "c@x.test"] }, true, "waiting_many_addresses"],
+    ["owner express send to a blocked address waits", { ownerTurn: true, to: ["blocked@x.test"], isBlocked: (a: string) => a === "blocked@x.test" }, true, "waiting_new_contact"],
+    ["owner-turn reply is not an express send", { level: "ask", ownerTurn: true, kind: "reply", replySource: source }, true, "waiting_ask"],
   ])("%s", (_name, patch, needsOwner, why) => {
     expect(decideSend({ ...base, ...(patch as object) })).toEqual({ needsOwner, why });
   });

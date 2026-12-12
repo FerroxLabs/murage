@@ -2,7 +2,9 @@ import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
-import { startupRecoveryReason } from './installation-recovery-controller.mjs';
+import { startupFailedSentence, startupRecoveryReason } from './installation-recovery-controller.mjs';
+// main.mjs's own import; absent before SWEEP-1210 SE25, where main.mjs does not call it (a base run then fails at the buttons).
+const { showStillClosing } = await import('./quit-still-closing.mjs').catch(() => ({ showStillClosing: undefined }));
 const main = readFileSync(new URL('./main.mjs', import.meta.url), 'utf8');
 function splashFixture({ missing = false, destroys = true } = {}) {
   const ticks = [], windows = [];
@@ -93,6 +95,8 @@ function recoveryFixture({ constructThrows = false } = {}) {
     desktopRecoveryMode: false, serverReady: true, recoveryWindow: null, recoveryActivateRegistered: false,
     desktopDataDir: null, backupScheduleHost: null, BrowserWindow: {}, electronIpcMain: {}, dialog: { showErrorBox() { calls.push('box'); } },
     __dirname: '/fixture', readPersistedSkin: () => 'light', nativeTheme: {},
+    // SE08: the unnamed-failure sentence is built from the code and the log path
+    startupFailedSentence, serverStartFailureCode: null, LOG_DIR: '/fixture/logs', path: { join: (...parts) => parts.join('/') },
     canRestoreSeparateInstallation() {}, canCaptureSeparateInstallation() {}, runSnapshotDesktopRecovery() {}, runSeparateDesktopRecovery() {}, runEncryptedSeparateDesktopRecovery() {}, runDesktopRecovery() {}, requireDesktopBackupTool() {},
     closeStartupSplash: () => calls.push('close'),
     app: { on() {}, quit() { calls.push('quit'); } },
@@ -159,6 +163,7 @@ test('B10: Linux optional URL registration observes a rejected promise', async (
 
 import { EventEmitter } from 'node:events';
 import { acknowledgedRelaunchHandoff } from './desktop-relaunch.mjs';
+import { startupFailureBox } from './startup-settle.mjs';
 test('BF-2 integration: owned handoff, real cleanup and retained Quit surface survive throwing presentation', async () => {
   const calls = [], ownedRelaunchHelpers = new Set(), child = new EventEmitter();
   const failures = [];
@@ -166,7 +171,7 @@ test('BF-2 integration: owned handoff, real cleanup and retained Quit surface su
   await assert.rejects(acknowledgedRelaunchHandoff({ app: {}, args: [], platform: 'linux',
     env: { APPIMAGE: '/fixture/app', APPDIR: '/fixture/mount' }, execPath: '/fixture/mount/app',
     spawn: () => child, register: owned => ownedRelaunchHelpers.add(owned), ackMs: 1, stopMs: 1 }), { code: 'HANDOFF_HELPER_ALIVE' });
-  let quitRetry;
+  let quitRetry; const surfaces = [];
   const noop = () => {}, settled = () => Promise.resolve();
   const disposable = { dispose: noop, invalidate: noop, settled };
   const ctx = vm.createContext({ Promise, setImmediate, ownedRelaunchHelpers,
@@ -175,22 +180,27 @@ test('BF-2 integration: owned handoff, real cleanup and retained Quit surface su
     localEngineLogin: { shutdown: settled }, modelSignIn: disposable, mcpServers: disposable,
     notificationAuthorization: disposable, showApprovalNotification: disposable,
     bannerNative: { dispose: () => calls.push('dispose-banner') },
-    attentionSurfaces: { dispose: () => calls.push('dispose-attention') },
+    process: { platform: 'linux' }, attentionMain: null, attentionSurfaces: { dispose: () => calls.push('dispose-attention') },
     desktopBackupTool: disposable, desktopResticTool: null, remoteBackupAttestation: { abort: noop }, managedComposioShutdown: { abort: noop },
     cuaCleanedUp: false, desktopCleanup: null, syncCompanionKeepAwake: noop,
     androidDevice: { stop: settled }, nativeActions: {}, stopRecorder: settled, browserSurface: null,
     desktopCleanupStage: '', awaitOwnedWork: promise => promise, ownedServerChildren: [],
     SERVER_CHILD_STOP_TIMEOUT_MS: 100, desktopStartup: Promise.resolve(), backupToolCheck: Promise.resolve(),
     backupRemoteOperations: [], credentialWrites: [], companionStarts: [], stopDesktopCompanion: settled,
-    browserLifecycleCleanups: new Map(), browserHost: null, cuaReady: Promise.resolve(), stopCua: settled,
+    browserLifecycleCleanups: new Map(), browserHost: null, cuaReady: Promise.resolve(), stopCua: settled, beginCuaShutdown: noop,
     CUA_STOP_TIMEOUT_MS: 100, desktopDataOwner: { release: () => calls.push('release') }, exitedServerChildren: [],
     recordStartupRefusal: error => { failures.push(error); calls.push('record'); }, shutdownCause: null, noteShutdownCause: noop,
     startupFailureExit: false, closedBackupRequested: false, closeStartupSplash: noop,
     showDesktopRecovery: () => { calls.push('recovery'); throw Error('recovery'); }, startupRecoveryReason,
+    // SWEEP-1210 SE25: the retained surface is the plain "still closing" dialog with Quit again and Open diagnostics.
+    // SE24: the last-resort box is a message box now (first button 'Open log folder'); it still throws here.
+    startupFailureBox,
     dialog: { showErrorBox: () => { calls.push('box'); throw Error('box'); }, showMessageBox: options => {
-      calls.push('surface'); assert.deepEqual(Array.from(options.buttons), ['Quit']);
+      if (options.buttons?.[0] === 'Open log folder') { calls.push('box'); throw Error('box'); }
+      calls.push('surface'); surfaces.push({ buttons: Array.from(options.buttons), message: options.message });
       return new Promise(resolve => { quitRetry = resolve; });
     } }, app: { exit: code => calls.push(`exit:${code}`) },
+    showStillClosing, osShell: { openPath: async file => { calls.push(`open:${file}`); return ''; } }, LOG_DIR: '/fixture/logs',
   });
   const start = main.indexOf('function cleanupDesktopForExit(');
   vm.runInContext(main.slice(start, main.indexOf('// Electron restarts', start)), ctx);
@@ -201,7 +211,13 @@ test('BF-2 integration: owned handoff, real cleanup and retained Quit surface su
   assert.ok(calls.includes('surface')); assert.ok(!calls.includes('release')); assert.ok(!calls.includes('exit:1'));
   assert.ok(calls.includes('dispose-banner')); assert.ok(calls.includes('dispose-attention'));
   child.emit('spawn'); assert.ok(!calls.includes('exit:1'));
-  child.emit('exit'); quitRetry();
+  assert.deepEqual(surfaces.map(shown => shown.buttons), [['Quit again', 'Open diagnostics']]);
+  assert.match(surfaces[0].message, /^Murage is still stopping your bots, so it has not closed yet\. .*choose Quit again\./); // stage "owned harness", never shown
+  child.emit('exit');
+  quitRetry({ response: 1 }); // Open diagnostics: the log folder opens and the dialog comes back; nothing quits yet
+  await new Promise(setImmediate); await new Promise(setImmediate);
+  assert.ok(calls.includes('open:/fixture/logs')); assert.equal(surfaces.length, 2); assert.ok(!calls.includes('exit:1'));
+  quitRetry({ response: 0 }); // Quit again
   await new Promise(setImmediate); await new Promise(setImmediate);
   assert.deepEqual(failures.filter(error => error?.name === 'ReferenceError').map(error => error.message), []);
   assert.ok(calls.includes('release')); assert.equal(calls.at(-1), 'exit:1');
@@ -210,4 +226,33 @@ test('BF-1: surviving handoff helper uses fallback instead of reopening local st
   const f = settleFixture();
   await settleDesktopStartup(Promise.reject({ code: 'HANDOFF_HELPER_ALIVE' }), f.deps);
   assert.ok(f.calls.includes('box')); assert.ok(!f.calls.includes('recovery'));
+});
+
+// SWEEP-1210 SE24: main.mjs's own last-resort startup box, run as written with
+// the real startup-settle presenter: it names the failure code and the log
+// folder and its first button opens that folder. "Check the local startup
+// diagnostics" named nothing in the product.
+test('SE24: the last-resort startup box shows the code and the log folder, and Open opens it', async () => {
+  const settle = await import('./startup-settle.mjs');
+  const line = /^ {2}showError: (.*),$/m.exec(main)?.[1];
+  assert.ok(line, 'main.mjs keeps one showError presenter');
+  const shown = [], opened = [];
+  const dialog = {
+    showErrorBox: (title, message) => { shown.push({ title, message, buttons: [] }); },
+    showMessageBox: async (box) => { shown.push(box); return { response: 0 }; },
+  };
+  const ctx = vm.createContext({ dialog, osShell: { openPath: async (dir) => { opened.push(dir); return ''; } }, LOG_DIR: '/fixture/logs', startupFailureBox: settle.startupFailureBox });
+  const showError = vm.runInContext(`(${line})`, ctx);
+  const calls = [];
+  await settle.fallbackDesktopStartup(Object.assign(Error('boot'), { code: 'SERVER_EXITED' }), {
+    record() {}, cause: () => 'automatic', automatic() {}, closeSplash() {}, showError, cleanup: async () => calls.push('cleanup'), exit: code => calls.push(`exit ${code}`), retain() {},
+  });
+  assert.equal(shown.length, 1);
+  const text = `${shown[0].message} ${shown[0].detail ?? ''}`;
+  assert.match(text, /SERVER_EXITED/);
+  assert.match(text, /\/fixture\/logs/);
+  assert.doesNotMatch(text, /local startup diagnostics/);
+  assert.equal(shown[0].buttons[0], 'Open log folder');
+  assert.deepEqual(opened, ['/fixture/logs']);
+  assert.deepEqual(calls, ['cleanup', 'exit 1'], 'the box is answered before cleanup and exit');
 });

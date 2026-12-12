@@ -353,19 +353,9 @@ export async function attachInternalFixtureRequest(binding:BoundInternalDispatch
   });
   const unit=await bindInternalDispatch({expression:`async () => {const dispatchClaimId=${JSON.stringify(identity.generation)},opts={sharedWorkRun:{request:${JSON.stringify(request)}}};${writer}}`,scope:{},source,parent:binding});await unit.dispatch();
 }
-export async function prepareInternalFixtureComputer(binding:BoundInternalDispatch,identity:{botId:string;threadId:string;generation:string},mode:"host"|"browser"|"legacy",connection:import("../host-computer-broker.ts").HostComputerSpec,io:Record<string,unknown>={}):Promise<void> {
+export async function prepareInternalFixtureComputer(binding:BoundInternalDispatch,identity:{botId:string;threadId:string;generation:string},mode:"host"|"browser",connection:import("../host-computer-broker.ts").HostComputerSpec,io:Record<string,unknown>={}):Promise<void> {
   if(!privateStates.has(binding)||!fixtureOwner(binding,identity))throw new Error("FIXTURE_DEVICE_OWNER_MISMATCH");
 
-  if(mode==="legacy") {
-    // Compatibility-snapshot DATA: the current producer mounts the unified
-    // controller. Exercise the retained legacy reader with its real native Map,
-    // the admitted capability identity, and a virtual process spec. No case may
-    // supply a registry, an ownership check, or a liveness implementation.
-    checkCasePort(CASE_PORTS.find(port=>port.declaration.exportName==="cfg")!,connection,undefined,()=>new Error("FIXTURE_DEVICE_SPEC_REFUSED"));
-    const entries=privateStates.get(binding)!.get("headlessBrowsersByThread") as Map<string,unknown>;
-    entries.set(identity.threadId,Object.freeze({botId:identity.botId,ownerId:identity.generation,spec:structuredClone(connection)}));
-    return;
-  }
   const expression=mode==="host"?`async () => hostComputerIntegration(${JSON.stringify(identity.botId)},${JSON.stringify(identity.threadId)},${JSON.stringify(identity.generation)},${JSON.stringify(connection)})`
     :`async () => browserIntegration(${JSON.stringify(identity.botId)},undefined,${JSON.stringify(identity.threadId)},()=>internalCapabilities.isActive(internalCapabilities.resolve("Bearer "+internalToken(${JSON.stringify(identity.botId)},${JSON.stringify(identity.threadId)},${JSON.stringify(identity.generation)},"computer"))),${JSON.stringify(identity.generation)})`;
   const unit=await bindInternalDispatch({expression,scope:io,source:cachedIndexSource!,parent:binding});
@@ -376,7 +366,7 @@ export interface FixtureEngineProfile {instanceId:string;driverKind:string;adapt
 export async function prepareInternalFixtureEngine(binding:BoundInternalDispatch,identity:{botId:string;threadId:string;generation:string},profile:FixtureEngineProfile,model:string):Promise<void> {
   if(!privateStates.has(binding)||!fixtureOwner(binding,identity))throw new Error("FIXTURE_ENGINE_OWNER_MISMATCH");
   const source=cachedIndexSource!;let writer="";
-  const walk=(node:ts.Node):void=>{if(ts.isExpressionStatement(node)&&node.getText(source)==="turnEngineByThread.set(threadId, engineStamp(instance, model, providerRoute?.connectionId));")writer=node.getText(source);ts.forEachChild(node,walk);};walk(source);
+  const walk=(node:ts.Node):void=>{if(ts.isExpressionStatement(node)&&node.getText(source)==="turnEngineByThread.set(threadId, engineStamp(instance, model, providerRoute?.connectionId, routeAsked(instance, providerRoute)));")writer=node.getText(source);ts.forEachChild(node,walk);};walk(source);
   if(!writer)throw new Error("FIXTURE_ENGINE_WRITER_MISSING");
   const unit=await bindInternalDispatch({expression:`async () => {const threadId=${JSON.stringify(identity.threadId)},instance=${JSON.stringify(profile)},model=${JSON.stringify(model)},providerRoute=undefined;${writer}}`,scope:{},source,parent:binding});
   await unit.dispatch();

@@ -1,7 +1,7 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// The connected-apps catalog: 1,500+ apps, not the curated 24.
+// The connected-apps catalog: 2,000+ apps, not the curated 24.
 //
 // Until 0.1.61 the panel walked the whole catalog on every open, inside one
 // 15-second budget, and when anything went wrong on the way (a slow page, a

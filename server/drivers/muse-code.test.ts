@@ -1,4 +1,5 @@
 import { fixtureMountTurn } from "../testing/mcp-admission-fixture.ts";
+import { murageTool } from "../murage-tool-surface.ts";
 import {driverOwnerDecisionFixture} from '../testing/driver-decision-fixture.ts';
 import { useOutsideStoreFixture } from "../testing/outside-store-fixture.ts";
 // Copyright 2026 Ferrox Labs
@@ -24,12 +25,19 @@ import { BotFolderUnavailableError } from "../bot-folder.ts";
 import { fixtureBotFolder } from "../testing/bot-folder-fixture.ts";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { packageRoot } from "../../scripts/stage-hoisted.mjs";
 import type { ProviderInstance, RuntimeEvent, SendTurnInput } from "../contracts.ts";
 import * as procs from "../procs.ts";
 import * as jobs from "../memory/pip-job.ts";
 import { removeTempDir } from "../testing/cleanup.ts";
 import { ASK_STOP_NOTE, ASK_STOP_PROMPT, ASK_STOP_REASON, askStopUnavailableLine } from "./ask-stop.ts";
 import { BUILT_IN_DRIVERS } from "./builtIn.ts";
+import { emailPrimer } from "../capabilities-primer.ts";
+import { trimmedLine } from "../project-layers.ts";
+import { NEUTRAL_TOOL_SURFACE, THREAD_RECALL_LINE } from "../murage-tool-surface.ts";
+import { TURN_ASK_FENCE_RULES } from "../../shared/ask-wording.ts";
+import { W3, W4 } from "../testing/sr11-words.ts";
+import { POSTURE_CONTINUATION } from "./posture-barrier.ts";
 import {
   checkMuseWrite, stdioTransport, musePromptCommand, MUSE_PROMPT_METHODS, type MuseAdmission,
   MUSE_APPROVAL_MODE, MUSE_DEFAULT_MODEL, MUSE_MODELS_LOADING_NOTE, MUSE_MOUNTS_REFUSED_LINE, MUSE_NO_REGULAR_MODEL_LINE, MuseCodeDriver,
@@ -201,7 +209,15 @@ describe("Muse Code driver: launch and level mapping", () => {
   });
 });
 
-type Entry = { launch?: string[]; env?: Record<string, string | null>; method?: string; params?: Record<string, unknown>; descendant?: number };
+type Entry = { launch?: string[]; env?: Record<string, string | null>; method?: string; params?: Record<string, unknown>; descendant?: number;
+  mcpCall?: { server: string; tool: string; result: string } | null; exitBeforeReply?: string };
+// A stdio MCP server standing in for a Murage mount: answers initialize and tools/call with the tool's own name.
+const STUB_MCP = `require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+  const { id, method, params } = JSON.parse(line); if (id === undefined) return;
+  const result = method === "initialize" ? { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "stub", version: "1" } }
+    : { content: [{ type: "text", text: "STUB-RESULT " + params.name }] };
+  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");
+});`;
 const alive = (pid: number) => {
   try {
     process.kill(pid, 0);
@@ -620,6 +636,77 @@ describe("Muse Code's process", () => {
     } finally { release(); await instance.dispose(); }
   }, 20_000);
 
+  // q1024-bumpml: @muse-code/sdk 1.4.14 -> 1.4.25 reworked how a Connection rejects pending requests when the host ends
+  // (#finish / #rejectWithEndCause, peerEndCause) and how protocol errors are reported. The driver builds a bare
+  // Connection (muse-code.ts:851), where those paths still reject with the same ProtocolError and no cause, so the
+  // version row is the one that differs from 1.4.14; the rest are guards that the driver's handling of each path
+  // (turn/start rejection :1560-1575, child exit :886, connection closed :1320, onProtocolError :1319) holds on 1.4.25.
+  it("bumpml: ships @muse-code/sdk 1.4.25", () => {
+    const sdk = JSON.parse(readFileSync(join(packageRoot("@muse-code/sdk", process.cwd()), "package.json"), "utf8"));
+    expect(sdk.version).toBe("1.4.25");
+  });
+
+  // The real host, when MURAGE_MUSE_REAL_CLI names a muse 1.4.25 binary (Meta's channel manifest, sha256 checked by the
+  // caller). With no login the host answers the turn itself with authRequired; the driver must end that turn once,
+  // failed, take an interrupt after it, and leave no host process behind on close.
+  const realCli = process.env.MURAGE_MUSE_REAL_CLI;
+  it.runIf(Boolean(realCli))("bumpml: the real Muse Code host: start, one turn, cancel, close", async () => {
+    const { instance, events, spawned } = await start({}, { cli: realCli });
+    await instance.adapter.sendTurn(turn());
+    const done = await completedOf(events);
+    console.log(`[bumpml real-cli] ${JSON.stringify({ done, events: events.map(event => ({ type: event.type, ...("message" in event ? { message: event.message } : {}), ...("reason" in event ? { reason: event.reason } : {}) })) })}`);
+    await instance.adapter.interruptTurn("t-1").catch(() => {});
+    const pids = spawned.mock.results.map(result => (result.value as { pid?: number } | undefined)?.pid).filter((pid): pid is number => typeof pid === "number");
+    expect(pids.length).toBeGreaterThan(0);
+    await instance.dispose();
+    await vi.waitFor(() => expect(pids.filter(alive)).toEqual([]), { timeout: 10_000 });
+    expect(completions(events).map(event => (event as { ok: boolean }).ok)).toEqual([false]);
+  }, 60_000);
+
+  // SWEEP-1210 SE27: Murage signs Muse Code in itself, so the not-signed-in state points at that sign-in, not a terminal.
+  it("SE27 a Muse Code with no sign-in says so and points at the in-app sign-in", async () => {
+    const { instance } = await start();
+    vi.stubEnv("HOME", root); vi.stubEnv("USERPROFILE", root); vi.stubEnv("XDG_CONFIG_HOME", join(root, "config"));
+    const snapshot = await instance.snapshot();
+    // available and signed out: the setup card offers Murage's own Sign in (EngineSetup needsSignIn), not Install
+    expect(snapshot).toMatchObject({ state: "available", authenticated: false });
+    expect(snapshot.reason).toBe("Muse Code is not signed in. Sign in below.");
+  });
+  it("SE27 a Muse Code turn the host refuses for sign-in ends with the in-app sign-in line, marked for the Sign in control", async () => {
+    const { instance, events } = await start({ FAKE_MUSE_FAIL_TURN_START: "unauth" });
+    await instance.adapter.sendTurn(turn());
+    expect(await completedOf(events)).toMatchObject({ ok: false });
+    const errors = events.filter((event) => event.type === "runtime.error").map((event) => { const { message, setup, authRequired } = event as { message?: string; setup?: boolean; authRequired?: boolean }; return { message, setup, authRequired }; });
+    expect(errors).toEqual([{ message: "Muse Code is not signed in. Sign in below.", setup: true, authRequired: true }]);
+  });
+
+  // Each waits for the fake host's own event, then a fixed settle, and asserts directly (no waitFor around the outcome).
+  const settled = () => new Promise(resolve => setTimeout(resolve, 2_000));
+  const completions = (events: RuntimeEvent[]) => events.filter(event => event.type === "turn.completed");
+
+  it("bumpml: a host that exits with turn/start pending ends the turn once, failed, and the next turn gets a fresh host", async () => {
+    const { instance, events } = await start({ FAKE_MUSE_EXIT_BEFORE_REPLY: "turn/start" });
+    await instance.adapter.sendTurn(turn());
+    await vi.waitFor(() => expect(entries().filter(entry => entry.exitBeforeReply === "turn/start")).toHaveLength(1), { timeout: 10_000 });
+    await settled();
+    expect(completions(events)).toMatchObject([{ ok: false }]);
+    await instance.adapter.sendTurn(turn());
+    await vi.waitFor(() => expect(entries().filter(entry => entry.exitBeforeReply === "turn/start")).toHaveLength(2), { timeout: 10_000 });
+    await settled();
+    expect({ launches: turnLaunches().length, completed: completions(events).map(event => (event as { ok: boolean }).ok) }).toEqual({ launches: 2, completed: [false, false] });
+  }, 40_000);
+
+  it.each(["json", "id"])("bumpml: a protocol error (%s) mid-turn ends the turn once, failed, and retires the host", async (kind) => {
+    const { instance, events } = await start({ FAKE_MUSE_PROTOCOL_ERROR: kind });
+    await instance.adapter.sendTurn(turn());
+    await vi.waitFor(() => expect(requests("turn/start")).toHaveLength(1), { timeout: 10_000 });
+    await settled();
+    expect(completions(events)).toMatchObject([{ ok: false }]);
+    await instance.adapter.sendTurn(turn());
+    await vi.waitFor(() => expect(requests("turn/start")).toHaveLength(2), { timeout: 10_000 });
+    expect(turnLaunches()).toHaveLength(2);
+  }, 40_000);
+
   it.each([false, true])("rejects catalog-labelled Contributor session aliases, including Contributor-only catalogs (%s)", async (onlyContributor) => {
     const models = [{ modelId: "muse-x", displayLabel: "Contributor" }, ...(onlyContributor ? [] : [{ modelId: MUSE_DEFAULT_MODEL }])];
     const { instance, events } = await start({ FAKE_MUSE_MODELS: JSON.stringify(models), FAKE_MUSE_SERVED_MODEL: "muse-x", FAKE_MUSE_MODEL_DELAY_MS: "200" });
@@ -657,7 +744,8 @@ describe("Muse Code's process", () => {
     });
     await expect(instance.adapter.interruptTurn("t-1")).rejects.toThrow("MUSE_SHUTDOWN_UNCONFIRMED");
     expect(events.filter((event) => event.type === "turn.completed")).toHaveLength(0);
-    await expect(instance.adapter.sendTurn(turn())).rejects.toThrow(/still working|MUSE_SHUTDOWN_UNCONFIRMED/);
+    // SR11 S-p1 (n4:22120 (2)): the interrupt above already answered unconfirmed, so the send meets shutdownFailed (muse-code.ts:1629) first: exact W4
+    await expect(instance.adapter.sendTurn(turn())).rejects.toThrow(W4("Muse Code"));
     await expect(instance.adapter.resetSession!("t-1")).rejects.toThrow("MUSE_SHUTDOWN_UNCONFIRMED");
     await expect(instance.dispose()).rejects.toThrow("MUSE_SHUTDOWN_UNCONFIRMED");
   });
@@ -821,6 +909,25 @@ describe("Muse Code's process", () => {
     expect(requests("session/start")[0]!.params).toMatchObject({ config: { mcpServers: { "murage-memory": { transport: "stdio", mode: "required" } } } });
   }, 30_000);
 
+  // TOOLAUDIT-B H1: the Muse turn names each Murage tool by the server this session mounts it under, never as a raw
+  // murageTool() placeholder, and the engine can call the tool by that name.
+  it.each([
+    { mount: "agents", tool: "email_list", turn: { system: emailPrimer("read", undefined, true), text: "What is in my inbox?" } },
+    { mount: "murage-memory", tool: "memory_search", turn: { text: `${trimmedLine(["transcript"])}\n\nWhat did we decide?`, threadRecall: true } },
+  ])("TOOLAUDIT-B H1: a Muse turn names $tool on $mount and the call resolves", async ({ mount, tool, turn: extra }) => {
+    const server = { command: process.execPath, args: ["-e", STUB_MCP], env: {} };
+    const { instance, events } = await start({ FAKE_MUSE_GRANT: "sessionMcp", FAKE_MUSE_TURN: "mcp", FAKE_MUSE_MCP_TOOL: tool });
+    await instance.adapter.sendTurn(fixtureMountTurn(turn({ ...extra, integrations: { agents: server, memory: server } })));
+    expect(await completedOf(events)).toMatchObject({ ok: true });
+    const sent = (requests("turn/start")[0]!.params!.input as Array<{ text?: string }>).map(part => part.text ?? "").join("\n");
+    expect(sent).not.toContain("{{murage-tool");
+    expect(sent).toContain(`the tool "${tool}" on MCP server "${mount}"`);
+    expect(entries().find(entry => entry.mcpCall !== undefined)?.mcpCall).toEqual({ server: mount, tool, result: `STUB-RESULT ${tool}` });
+    expect(events).toContainEqual(expect.objectContaining({ type: "item.completed", itemType: "tool", ok: true, result: `STUB-RESULT ${tool}` }));
+    if (mount === "murage-memory") expect(sent).toContain(THREAD_RECALL_LINE);
+    expect(instance.adapter.mcpToolSurface).toBe(NEUTRAL_TOOL_SURFACE);
+  }, 30_000);
+
   it("answers a question once, by Muse's ids", async () => {
     const { instance, events } = await start({ FAKE_MUSE_TURN: "question" });
     await instance.adapter.sendTurn(turn());
@@ -849,7 +956,26 @@ describe("Muse Code's process", () => {
     await instance.adapter.sendTurn(turn({ text: "private body", system: "private system", beforeSubmit }));
     expect(await completedOf(events)).toMatchObject({ ok: true });
     expect(beforeSubmit).toHaveBeenCalledTimes(1);
-    expect(requests("turn/start")[0]!.params).toMatchObject({ input: [{ type: "text", text: "private system\n\nprivate body" }] });
+    // TOOLAUDIT-B H1: the system text goes through renderMurageTurn, which appends the ask rule line every engine gets.
+    // q1024-toolgaps2 (rc14 fold): this turn has no agents mount, so nothing serves ask_user or show_widget and the line is fence-only.
+    expect(requests("turn/start")[0]!.params).toMatchObject({ input: [{ type: "text", text: `private system\n\n${TURN_ASK_FENCE_RULES}\n\nprivate body` }] });
+  }, 20_000);
+
+  // q1024-toolaudit W-MUSE: the primer, skills and project lines name Murage's tools by reference, and every other engine renders
+  // them. Muse sent them raw ({{murage-tool:<key>:memory_search}}), a name no server serves. A mounted tool reads in the neutral
+  // form; a sentence naming an unmounted server's tool is dropped.
+  it("W-MUSE names a mounted Murage tool by its server and drops an unmounted one, never a raw reference", async () => {
+    const { instance, events } = await start({ FAKE_MUSE_GRANT: "sessionMcp" });
+    const memory = { command: process.execPath, args: ["-e", ""], env: {} };
+    await instance.adapter.sendTurn(fixtureMountTurn(turn({ integrations: { memory },
+      system: `Look it up with ${murageTool("memory_search")}. Ask for help with ${murageTool("murage_help")}.`,
+      text: `Search with ${murageTool("thread_search")}.` })));
+    expect(await completedOf(events)).toMatchObject({ ok: true });
+    const text = (requests("turn/start")[0]!.params!.input as Array<{ text?: string }>)[0]!.text!;
+    expect(text).not.toContain("{{murage-tool:");
+    expect(text).toContain('Look it up with the tool "memory_search" on MCP server "murage-memory".');
+    expect(text).toContain('Search with the tool "thread_search" on MCP server "murage-memory".');
+    expect(text).not.toContain("murage_help");
   }, 20_000);
 
   it("a fenced hidden learning turn retains its typed unsent outcome", async () => {
@@ -1668,7 +1794,8 @@ describe("L12 retirement and delivery", () => {
   it("T09 a fatal thread retains its owner while another thread works", async () => {
     const f = await fixture(); const child = await f.started(); const death = f.holdDeath(); f.changed(child);
     await vi.waitFor(() => expect(f.stopped).toContain(child));
-    await expect(f.send()).rejects.toThrow();
+    // SR11 S-p2 (n4:22120 (2)): the fatal host's send refusal names the way out (W4), not "still stopping on this thread"
+    await expect(f.send()).rejects.toThrow(W4("Muse Code"));
     await f.send({ threadId: "independent" });
     await vi.waitFor(() => expect(f.children.filter(c => c.frames.some((frame: Frame) => frame.method === "turn/start"))).toHaveLength(2));
     expect(f.events.filter(e => e.type === "turn.completed")).toHaveLength(0);
@@ -1736,8 +1863,63 @@ describe("L12 retirement and delivery", () => {
     const f = await fixture(); const death = f.holdDeath();
     const refresh = f.instance.refreshModels!();
     const failure = expect(refresh).rejects.toThrow("MUSE_SHUTDOWN_UNCONFIRMED"); death.resolve(false); await failure;
-    await expect(f.send()).rejects.toThrow("MUSE_SHUTDOWN_UNCONFIRMED"); expect(f.host()).toBeUndefined();
+    await expect(f.send()).rejects.toThrow(W4("Muse Code")); expect(f.host()).toBeUndefined();
     await expect(f.instance.dispose()).rejects.toThrow("MUSE_SHUTDOWN_UNCONFIRMED");
+    for (const child of f.children) child.end();
+  });
+
+  it("S-p3b (ASTRA n4:22407): a send already past the check that waits on the catalog whose close then fails reads W4, never the bare code", async () => {
+    let list: { child: any; frame: Frame } | undefined;
+    const f = await fixture({}, (child, frame, callback) => { if (frame.method !== "model/list" || list) return false; callback(); list = { child, frame }; return true; }, false);
+    const death = f.holdDeath();
+    await vi.waitFor(() => expect(list).toBeDefined());
+    let thrown: string | undefined;
+    const sent = f.send().catch((error: unknown) => { thrown = error instanceof Error ? error.message : String(error); });
+    list!.child.ack(list!.frame, { models: [{ modelId: MUSE_DEFAULT_MODEL }] });
+    await vi.waitFor(() => expect(f.stopped.length).toBeGreaterThan(0));
+    death.resolve(false); await sent;
+    await vi.waitFor(() => expect(thrown !== undefined || f.events.some(e => e.type === "turn.completed")).toBe(true));
+    const said = [thrown, ...f.events.filter(e => e.type === "runtime.error").map(e => (e as { message?: string }).message)].filter(Boolean);
+    expect(said).toEqual([W4("Muse Code")]);
+    expect(f.host()).toBeUndefined();
+    for (const child of f.children) child.end();
+  });
+
+  it("S-p3c (ASTRA n4 r8 Medium muse-code.ts:1662): a posture continuation of a message already sent that meets an unconfirmed helper close reads W3, never W4's 'not sent'", async () => {
+    const f = await fixture(); let ask = true;
+    await f.send({ askLevel: true, routeAsks: true, stopLine: undefined, permissionNow: () => ask ? { askLevel: true, routeAsks: true } : { stopLine: true } });
+    await vi.waitFor(() => expect(f.host()?.frames.some((frame: Frame) => frame.method === "turn/start")).toBe(true));
+    const child = f.host(); const frame = child.frames.find((frame: Frame) => frame.method === "turn/start");
+    // The version helper's close is unconfirmed after the owner's message reached Muse; the turn's own host still closes.
+    const helper = f.holdDeath(); const snapshot = f.instance.snapshot().catch(() => undefined);
+    await vi.waitFor(() => expect(f.stopped.some(c => c.args[0] === "--version")).toBe(true));
+    f.holdDeath().resolve(true); helper.resolve(false); await snapshot;
+    await expect(f.send({ threadId: "l12-other" })).rejects.toThrow(W4("Muse Code"));
+    ask = false; const change = f.instance.adapter.onPostureChange!("l12").catch(() => undefined);
+    child.send({ method: "item/completed", params: { sessionId: "s-1", item: { itemId: "b", turnId: frame.params.commandId, kind: "toolCall", status: "completed", tool: "read_file" } } });
+    await change;
+    await vi.waitFor(() => expect(f.events.some(e => e.type === "turn.completed")).toBe(true));
+    const said = f.events.flatMap(e => e.type === "turn.completed" ? [(e as { error?: { message?: string } }).error?.message] : e.type === "runtime.error" ? [(e as { message?: string }).message] : []).filter(Boolean);
+    expect(said).toEqual([W3("Muse Code")]);
+    // The continuation got past its own host's close (muse-code.ts:1660) and was refused in ensureSession before any new session host.
+    expect(f.stopped).toContain(child);
+    expect(f.children.filter(c => c.args[0] === "serve" && !c.args.includes("--no-session-log"))).toHaveLength(1);
+    for (const c of f.children) c.end();
+  });
+
+  it("S-p3d (ASTRA/FABLE r9 Medium muse-code.ts:1534): an owner's first send whose words equal the posture continuation still reads W4, never W3", async () => {
+    let list: { child: any; frame: Frame } | undefined;
+    const f = await fixture({}, (child, frame, callback) => { if (frame.method !== "model/list" || list) return false; callback(); list = { child, frame }; return true; }, false);
+    const death = f.holdDeath();
+    await vi.waitFor(() => expect(list).toBeDefined());
+    let thrown: string | undefined;
+    const sent = f.send({ text: POSTURE_CONTINUATION }).catch((error: unknown) => { thrown = error instanceof Error ? error.message : String(error); });
+    list!.child.ack(list!.frame, { models: [{ modelId: MUSE_DEFAULT_MODEL }] });
+    await vi.waitFor(() => expect(f.stopped.length).toBeGreaterThan(0));
+    death.resolve(false); await sent;
+    await vi.waitFor(() => expect(thrown !== undefined || f.events.some(e => e.type === "turn.completed")).toBe(true));
+    const said = [thrown, ...f.events.filter(e => e.type === "runtime.error").map(e => (e as { message?: string }).message)].filter(Boolean);
+    expect(said).toEqual([W4("Muse Code")]);
     for (const child of f.children) child.end();
   });
 
@@ -1823,7 +2005,7 @@ describe("L12 retirement and delivery", () => {
     const f = await fixture(); const death = f.holdDeath();
     const snapshot = f.instance.snapshot(); const result = expect(snapshot).rejects.toThrow("MUSE_SHUTDOWN_UNCONFIRMED");
     death.resolve(false); await result;
-    await expect(f.send()).rejects.toThrow("MUSE_SHUTDOWN_UNCONFIRMED");
+    await expect(f.send()).rejects.toThrow(W4("Muse Code"));
     await expect(f.instance.snapshot()).rejects.toThrow("MUSE_SHUTDOWN_UNCONFIRMED");
     expect(f.children.filter(c => c.args[0] === "--version")).toHaveLength(1);
     await expect(f.instance.dispose()).rejects.toThrow("MUSE_SHUTDOWN_UNCONFIRMED");

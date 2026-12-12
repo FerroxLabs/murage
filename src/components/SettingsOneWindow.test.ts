@@ -8,6 +8,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
 import { sidebarBots } from "@/lib/settings-shell-bots";
+import { settingsPanelSource } from "./bot-pages/panel-source";
 
 const fixture = vi.hoisted(() => ({
   bots: [{ id: "nova", name: "Nova" }, { id: "pepper", name: "Pepper" }] as Array<Record<string, unknown>>,
@@ -43,7 +44,8 @@ describe("one Settings window", () => {
     const modal = read("./SettingsModal.tsx");
     // 1.0.19 shell: Each bot lists up to five rows (no closed toggle); archived bots stay out except the open one.
     expect(modal).toContain("const botRows = sidebarBots(state.bots, bot?.id);");
-    expect(modal).toContain('const rows = group === "bots" ? botRows.rows : [];');
+    // 1.0.26 H17: the rows are drawn under the Bots heading (BOT_ROWS_GROUP), after its pages.
+    expect(modal).toContain("const rows = group === BOT_ROWS_GROUP ? botRows.rows : [];");
     const some = [{ id: "a", name: "Ann" }, { id: "b", name: "Bea", hidden: true }, { id: "c", name: "Cy", hidden: true }];
     expect(sidebarBots(some, "c").rows.map((each) => each.id)).toEqual(["a", "c"]);
     expect(modal).toContain("data-settings-bot={each.id}");
@@ -90,7 +92,7 @@ describe("one Settings window", () => {
   });
 
   it("each header chip opens a section and a row that exist", () => {
-    const panel = read("./SettingsPanel.tsx");
+    const panel = settingsPanelSource();
     expect(BOT_HEADER_CHIPS.map((chip) => chip.id)).toEqual(["level", "engine", "apps", "folder", "email"]);
     for (const chip of BOT_HEADER_CHIPS) {
       const at = panel.indexOf(`id="${chip.anchor}"`);

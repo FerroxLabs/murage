@@ -5,11 +5,11 @@ import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import vm from 'node:vm';
 import { test } from 'vitest';
-import { launchSecretVia, sendLaunchSecretParent } from './launch-secret.mjs';
+import { launchSecretVia, moveWorkspaceSecrets, sendLaunchSecretParent, WORKSPACE_SECRETS } from './launch-secret.mjs';
 import { closedControlDirectory } from './backup-closed-controller.mjs';
 import { desktopFluxEnvironment } from './workspace-credentials.mjs';
 import { openInstallationRecoveryWindow } from './installation-recovery-window.mjs';
-import { MEMORY_INDEX_STOPPED, upgradeTimeoutCode } from './memory-upgrade-status.mjs';
+import { MEMORY_INDEX_STOPPED, memoryUpgradeBlockedSentence, upgradeTimeoutCode } from './memory-upgrade-status.mjs';
 import { readDataVersion, showsNewerDataScreen } from '../shared/data-version-marker.mjs';
 
 const source = readFileSync(new URL('./main.mjs', import.meta.url), 'utf8');
@@ -28,7 +28,7 @@ for (const outcome of ['timeout', 'exited']) test(`BF-B2: ${outcome} during upgr
     modelProviderCommitToken:"private-model-provider-commit",
     mcpCommitToken:"private-mcp-commit",
     secureCredentials:{},credentialStoreUnavailable:false,desktopSurfaceSecret:"",browserHost:null,
-    launchSecretVia,sendLaunchSecretParent,managedComposioChildEnvironment:(_url,_keys,env)=>env, composioBrokerUrl:()=>null, fluxComposioBrokerUrlValue:()=>"", composioLegacyUntilValue:()=>"", phoneSecretsEnv:()=>"{}",
+    launchSecretVia,sendLaunchSecretParent,moveWorkspaceSecrets,WORKSPACE_SECRETS,managedComposioChildEnvironment:(_url,_keys,env)=>env, composioBrokerUrl:()=>null, fluxComposioBrokerUrlValue:()=>"", composioLegacyUntilValue:()=>"", phoneSecretsEnv:()=>"{}",
     watchMemoryUpgrade:()=>({stop(){}}),watchBootProgress:()=>({stop(){},fresh:()=>false}),showMemoryUpgradeProgress:()=>{},closeMemoryUpgradeWindow:()=>{},clearMemoryUpgradeStatus:()=>{},memoryUpgradeBlockedSentence:()=>"",readMemoryUpgradeStatus:()=>null,harnessResourceEnvironment:()=>({}),packagedGepaManifestEnvironment:()=>({MURAGE_GEPA_MANIFEST_SHA256:""}),workspaceCredentialEnv:()=>({}),desktopFluxEnvironment,secretSaveRefusedReason:async()=>"",slog:()=>{},
     utilityProcess:{fork:(_entry,_args,options)=>{proc.environment=options.env;return proc;}},
     receiveDesktopSurfaceSecret:()=>false,receiveBrowserControlHold:()=>false,receiveBrowserLifecycleCleanup:()=>false,syncBrowserConnection:()=>{},
@@ -82,4 +82,38 @@ for (const outcome of ['timeout', 'exited']) test(`BF-B2: ${outcome} during upgr
   assert.equal(quits, 0);
   assert.equal(windows, 1);
   assert.ok(events.indexOf('recovery created') < events.indexOf('splash closed'));
+});
+
+// SWEEP-1210 SE21 (MAIN-RULING :22016): the page's own sentence, from the real showDesktopRecovery, carries the
+// failure code and the log the shell writes, and no longer offers a backup restore for a step that only needs a retry.
+test('SE21: a blocked memory upgrade shows its code and LOG_DIR/server.log on the recovery page, without a restore', async () => {
+  const opened = [];
+  class Window extends EventEmitter {
+    visible = true;
+    webContents = Object.assign(new EventEmitter(), { setWindowOpenHandler() {} });
+    isDestroyed() { return false; }
+    loadFile() { return Promise.resolve(); }
+  }
+  const ctx = vm.createContext({
+    path, MEMORY_INDEX_STOPPED, memoryUpgradeBlockedSentence, showsNewerDataScreen, readDataVersion: () => null,
+    memoryUpgradeBlocked: { state: 'blocked', code: 'MEMORY_MIGRATION_FAILED' }, LOG_DIR: '/fixture/logs',
+    app: { getVersion: () => '1.0.0', getLocale: () => 'en', on() {} }, desktopDataDir: null, desktopDataOwner: null,
+    recoveryWindow: null, backupScheduleHost: null, updateRecoveryWords: () => ({}), readPersistedSkin: () => null, nativeTheme: {},
+    BrowserWindow: Window, electronIpcMain: { handle() {}, removeHandler() {} }, dialog: {}, __dirname: '/fixture',
+    openInstallationRecoveryWindow: options => { opened.push(options.context); return openInstallationRecoveryWindow(options); },
+    returnAuthority: { userQuitRequested: false }, updateRequester: false, desktopShutdownStarted: false,
+    deferredStartup: { presented() {} }, closeStartupSplash() {}, recoveryActivateRegistered: true,
+    canRestoreSeparateInstallation() {}, canSetAsideForeignLease() {}, canCaptureSeparateInstallation() {}, runSnapshotDesktopRecovery() {},
+    runSeparateDesktopRecovery() {}, runEncryptedSeparateDesktopRecovery() {}, runDesktopRecovery() {}, requireDesktopBackupTool() {},
+  });
+  vm.runInContext(between('function showDesktopRecovery(', 'function canRestoreSeparateInstallation('), ctx);
+  const recovery = ctx.showDesktopRecovery('MEMORY_UPGRADE_BLOCKED');
+  await Promise.resolve();
+  assert.equal(recovery.visible, true);
+  assert.equal(opened.length, 1);
+  const { reason, backupMode } = opened[0];
+  assert.match(reason, /MEMORY_MIGRATION_FAILED/, 'the page names the failure code');
+  assert.ok(reason.includes(path.join('/fixture/logs', 'server.log')), `the page names LOG_DIR/server.log: ${reason}`);
+  assert.doesNotMatch(reason, /restore/i, 'a step that only needs a retry offers no backup restore');
+  assert.equal(backupMode, false);
 });

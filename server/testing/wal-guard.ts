@@ -172,7 +172,7 @@ export function walGuard(src: GuardSources): string[] {
     walk(sfs[f], n => { if (ts.isVariableDeclaration(n) || ts.isFunctionDeclaration(n)) { const nm = (n as { name?: ts.Node }).name; if (nm && ts.isIdentifier(nm) && /TestHooks|Seam|ForFixture/.test(nm.text)) v.push(`seam: ${f} declares "${nm.text}"`); } });
   }
   if (/workerData\.(barrier|trace|admissionClockOffsetMs)\b/.test(bare[WM])) v.push("seam: wal-maintenance.ts reads a workerData field only tests set");
-  for (const k of spawnProps(sfs[WM]).keys()) if (!["file", "shared", "copied", "admission", "admissionSource", "nativeMeterPath", "nativeMeterId", "osPageSize", "stepBytes", "pollMs", "dueMs", "debtBytes", "debtFd", "notice", "idleCheckMs"].includes(k)) v.push(`seam: workerData field "${k}" is not on the production list`);
+  for (const k of spawnProps(sfs[WM]).keys()) if (!["file", "openUri", "shared", "copied", "admission", "admissionSource", "nativeMeterPath", "nativeMeterId", "osPageSize", "stepBytes", "pollMs", "dueMs", "debtBytes", "debtFd", "notice", "idleCheckMs"].includes(k)) v.push(`seam: workerData field "${k}" is not on the production list`);
   const rap = findFn(sfs[IB], "readAdmissionProcess");
   if (rap.length !== 1 || rap[0]!.parameters.length !== 0) v.push("seam: readAdmissionProcess takes a parameter (a dependency override only tests pass)");
   // ---- P3: exactly one eval-family call, the (0,eval) at the admission site; none anywhere else in the five files

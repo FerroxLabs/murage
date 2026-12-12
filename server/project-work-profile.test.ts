@@ -27,8 +27,15 @@ it("rejects home, data, volume and non-directory roots", () => {
 });
 it("derives engine limitations without widening engine permissions", () => {
   for (const engine of ["codex","antigravityAgent"]) expect(effectiveProjectProfile("auto-in-roots",true,engine,{})).toBe("engine");
-  expect(effectiveProjectProfile("auto-in-roots",true,"claude",{ permissionMode:"default" })).toBe("auto-in-roots");
-  expect(effectiveProjectProfile("auto-in-roots",true,"claude",{ permissionMode:"acceptEdits" })).toBe("engine");
+  // the Claude driver's kind is "claudeAgent" (drivers/claude.ts DRIVER_KIND); "claude" was never a driver kind, so these rows never reached Claude.
+  // D2 (MAIN-RULING :19475): Claude runs every mode as default or acceptEdits and still asks outside its folder, so auto-in-roots holds in each.
+  expect(effectiveProjectProfile("auto-in-roots",true,"claudeAgent",{ permissionMode:"default" })).toBe("auto-in-roots");
+  expect(effectiveProjectProfile("auto-in-roots",true,"claudeAgent",{ permissionMode:"acceptEdits" })).toBe("auto-in-roots");
+  // "Ask before every change" runs Claude in default mode for any configured mode (askEveryChange, ASTRA :20650); with projects' work profile
+  // switched off nothing overrides Claude's acceptEdits, so it is the engine's own mode
+  expect(effectiveProjectProfile("ask",true,"claudeAgent",{ permissionMode:"acceptEdits" })).toBe("ask");
+  expect(effectiveProjectProfile("ask",false,"claudeAgent",{ permissionMode:"acceptEdits" })).toBe("engine");
+  expect(effectiveProjectProfile("ask",true,"claudeAgent",{ permissionMode:"default" })).toBe("ask");
   for (const engine of ["fuigoAgent","piAgent"]) expect(effectiveProjectProfile("auto-in-roots",true,engine,{})).toBe("auto-in-roots");
   expect(effectiveProjectProfile("auto-in-roots",false,"fuigoAgent",{})).toBe("ask");
   expect(effectiveProjectProfile("auto-in-roots",true,"fuigoAgent",{fullAuto:true})).toBe("engine");
@@ -36,11 +43,13 @@ it("derives engine limitations without widening engine permissions", () => {
 
 it("describes the turn override while preserving ordinary engine modes", () => {
   const enforced = { routeAsks: true as const };
-  // Claude's bypass becomes acceptEdits with the broker: the engine still allows edits itself.
+  // Claude's bypass becomes acceptEdits with the broker: the engine still allows edits itself, unless "Ask before every change" runs it in default mode.
   for (const mode of ["bypassPermissions", "acceptEdits", "auto"]) {
-    expect(effectiveProjectProfile("ask",true,"claude",{permissionMode:mode},enforced)).toBe("engine");
+    expect(effectiveProjectProfile("ask",true,"claudeAgent",{permissionMode:mode},enforced)).toBe("ask");
+    expect(effectiveProjectProfile("ask",false,"claudeAgent",{permissionMode:mode},enforced)).toBe("engine");
   }
-  expect(effectiveProjectProfile("auto-in-roots",true,"claude",{permissionMode:"bypassPermissions"},{stopLine:true})).toBe("engine");
+  // bypassPermissions runs as acceptEdits with the broker; the stop line is decided ahead of the project exemption (auto-approve.ts), so auto-in-roots holds
+  expect(effectiveProjectProfile("auto-in-roots",true,"claudeAgent",{permissionMode:"bypassPermissions"},{stopLine:true})).toBe("auto-in-roots");
   for (const engine of ["piAgent", "fuigoAgent", "geminiAgent", "kimiAgent", "qwenAgent", "hermesAgent", "grokAgent", "opencodeGo"]) {
     expect(effectiveProjectProfile("auto-in-roots",true,engine,{fullAuto:true},enforced)).toBe("auto-in-roots");
     expect(effectiveProjectProfile("ask",true,engine,{fullAuto:true},enforced)).toBe("ask");

@@ -55,8 +55,12 @@ async function create(extra: Partial<AcpSupport> = {}) {
     environment: { HOME: root }, config: { cli: CLI, fullAuto: false } });
   return recordEvents(instance.adapter);
 }
-const mounted = () => fixtureMountTurn({ threadId: "mcpgate-op-mounted", cwd: root, text: "hello",
-  warmIdentity: { botId: "mcpgate-op-bot", audience: "owner", decidedOwner: true },
+// 1.0.23 winfirst (MAIN: a first owner turn with a dead or late required mount answers with what is ready, never "couldn't start"):
+// a decided owner turn now retires a required mount that is still unproven past the wait and runs (winfirst-gate-1023.test.ts W2-*).
+// The fail-closed rows below (A1, A4, A5, A6, A10) keep their refusal for every other audience, so they run as an undecided one.
+const UNDECIDED = false;
+const mounted = (decidedOwner = true) => fixtureMountTurn({ threadId: "mcpgate-op-mounted", cwd: root, text: "hello",
+  warmIdentity: { botId: "mcpgate-op-bot", audience: "owner", decidedOwner },
   integrations: { agents: { command: process.execPath, args: ["-e", "process.stdin.resume()"], env: {} } } });
 /** The engine's own log of what it was asked (the fake engine writes one line per request, answered or not). */
 const listReads = () => readFileSync(join(root, "rpc.jsonl"), "utf8").split("\n").filter(line => line.includes("_fuigo/mcp/list")).length;
@@ -73,7 +77,7 @@ describe("1.0.20 ctxrev cause 3: the mounted gate's list wait", () => {
     vi.stubEnv("FAKE_ACP_MCP_READY", "1");
     vi.stubEnv("MURAGE_MCP_RECOVERY_MS", "4000");
     const records = await create({ mcpReadyNotification: "_fuigo/mcp_initialized" });
-    const sent = await instance!.adapter.sendTurn(mounted());
+    const sent = await instance!.adapter.sendTurn(mounted(UNDECIDED));
     expect(await completion(records, sent.turnId)).toMatchObject({ ok: false, stopReason: "memory-refused" });
     expect(refusalLines(records)).toHaveLength(1);
     expect(prompts()).toEqual([]);
@@ -113,7 +117,7 @@ describe("1.0.20 ctxrev cause 3: the mounted gate's list wait", () => {
     vi.stubEnv("FAKE_ACP_MCP_LIST_UNANSWERED", "2+");
     vi.stubEnv("MURAGE_MCP_RECOVERY_MS", "2000");
     const records = await create();
-    const sent = await instance!.adapter.sendTurn(mounted());
+    const sent = await instance!.adapter.sendTurn(mounted(UNDECIDED));
     await vi.waitFor(() => expect(listReads()).toBeGreaterThan(0), { timeout: 15_000, interval: 20 });
     const firstReadAt = Date.now();
     expect(await completion(records, sent.turnId)).toMatchObject({ ok: false, stopReason: "memory-refused" });
@@ -126,7 +130,7 @@ describe("1.0.20 ctxrev cause 3: the mounted gate's list wait", () => {
     vi.stubEnv("FAKE_ACP_MCP_LIST", "all:error");
     const records = await create();
     const startedAt = Date.now();
-    const sent = await instance!.adapter.sendTurn(mounted());
+    const sent = await instance!.adapter.sendTurn(mounted(UNDECIDED));
     expect(await completion(records, sent.turnId)).toMatchObject({ ok: false, stopReason: "memory-refused" });
     expect(listReads()).toBe(1);
     expect(Date.now() - startedAt).toBeLessThan(8_000);
@@ -137,7 +141,7 @@ describe("1.0.20 ctxrev cause 3: the mounted gate's list wait", () => {
     vi.stubEnv("FAKE_ACP_MCP_LIST", "all:initializing");
     vi.stubEnv("MURAGE_MCP_RECOVERY_MS", "1500");
     const records = await create();
-    const sent = await instance!.adapter.sendTurn(mounted());
+    const sent = await instance!.adapter.sendTurn(mounted(UNDECIDED));
     expect(await completion(records, sent.turnId)).toMatchObject({ ok: false, stopReason: "memory-refused" });
     expect(listReads()).toBeGreaterThan(2);
     expect(prompts()).toEqual([]);
@@ -166,8 +170,8 @@ describe("1.0.20 ctxrev cause 3: the mounted gate's list wait", () => {
   // the engine reported that mount "unavailable" (handshake_failed; the browser could not start) beside agents ready, and this gate refused
   // the turn as a memory refusal. An optional mount the engine says settled without coming up is retired and the bot told; a required one
   // (agents, the memory mount, connected apps) still refuses.
-  const mountedWithBrowser = () => fixtureMountTurn({ threadId: "mcpgate-op-mounted", cwd: root, text: "hello",
-    warmIdentity: { botId: "mcpgate-op-bot", audience: "owner", decidedOwner: true },
+  const mountedWithBrowser = (decidedOwner = true) => fixtureMountTurn({ threadId: "mcpgate-op-mounted", cwd: root, text: "hello",
+    warmIdentity: { botId: "mcpgate-op-bot", audience: "owner", decidedOwner },
     integrations: {
       agents: { command: process.execPath, args: ["-e", "process.stdin.resume()"], env: {} },
       browser: { command: process.execPath, args: ["-e", "process.stdin.resume()"], env: {} },
@@ -185,7 +189,7 @@ describe("1.0.20 ctxrev cause 3: the mounted gate's list wait", () => {
   it("A10 guard: a required mount reported unavailable still refuses, whatever the optional mount says", async () => {
     vi.stubEnv("FAKE_ACP_MCP_LIST", JSON.stringify({ agents: "unavailable", browser: "unavailable" }));
     const records = await create();
-    const sent = await instance!.adapter.sendTurn(mountedWithBrowser());
+    const sent = await instance!.adapter.sendTurn(mountedWithBrowser(UNDECIDED));
     expect(await completion(records, sent.turnId)).toMatchObject({ ok: false, stopReason: "memory-refused" });
     expect(refusalLines(records)).toHaveLength(1);
     expect(prompts()).toEqual([]);

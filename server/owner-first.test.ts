@@ -179,6 +179,37 @@ describe("owner-first admission gate", () => {
     await expect(cancelled).rejects.toThrow("stopped");
     again();
   });
+
+  it.each([4, 10])("%i waiters denied together in one owner turn each back off from the first step, not from each other's streak", async n => {
+    vi.useFakeTimers();
+    const g = new OwnerFirstGate({ now: () => Date.now(), log: () => {}, random: () => 0.5, load: { overloaded: () => false, reading: () => null } });
+    const end = g.beginOwnerTurn();
+    let done = 0;
+    const waiting = Array.from({ length: n }, () => g.wait("memory-extract").then(result => { done++; return result; }));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(done).toBe(0);
+    end();
+    // the first step is OWNER_FIRST_BACKOFF_BASE_MS (500 ms at this jitter) for every waiter
+    await vi.advanceTimersByTimeAsync(500);
+    expect({ admitted: done, of: n }).toEqual({ admitted: n, of: n });
+    expect((await Promise.all(waiting)).every(result => !result.forced)).toBe(true);
+  });
+
+  it("one waiter still doubles its own step while it is denied: tries at 0, 500, 1500 and 3500 ms, not every 500 ms", async () => {
+    vi.useFakeTimers();
+    const g = new OwnerFirstGate({ now: () => Date.now(), log: () => {}, random: () => 0.5, load: { overloaded: () => false, reading: () => null } });
+    const end = g.beginOwnerTurn();
+    let done = false;
+    const waiting = g.wait("memory-extract").then(result => { done = true; return result; });
+    // denied at 0 and 500 and 1500; the turn ends at 1600, so the next try (3500) admits; a fixed or shrunken step would admit by 2000
+    await vi.advanceTimersByTimeAsync(1_600);
+    end();
+    await vi.advanceTimersByTimeAsync(1_899);
+    const before = done;
+    await vi.advanceTimersByTimeAsync(1);
+    expect({ at3499: before, at3500: done }).toEqual({ at3499: false, at3500: true });
+    expect((await waiting).forced).toBe(false);
+  });
 });
 
 describe("system load", () => {

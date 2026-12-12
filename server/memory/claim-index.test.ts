@@ -10,6 +10,7 @@ import { reopenParkedThreadJobs } from "./park.ts";
 import { RID_BLOCK, RidList } from "./rid-list.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 import { windowsPerfBudget } from "../testing/windows-hosted.ts";
+import { enforceBudget } from "../testing/timing.ts";
 
 const NOW = 1_000_000;
 beforeEach(() => { closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); setMemoryMode("capture"); jobs.resetMemoryClaimCursor(); database().exec("PRAGMA synchronous=OFF"); });
@@ -166,7 +167,7 @@ describe("memory claim index (A10)", () => {
     const perClaim = (performance.now() - t1) / claims;
     selectSpy.mockRestore();
     console.log(`[claim-index 100k] build steps=${steps.length} maxStepMs=${Math.max(...steps).toFixed(1)} sumStepMs=${steps.reduce((a, b) => a + b, 0).toFixed(1)} buildWallMs=${buildWall.toFixed(1)} perSelectionMs=${(selectMs / claims).toFixed(3)} perWholeClaimMs=${perClaim.toFixed(3)}`);
-    expect(Math.max(...steps)).toBeLessThan(50);
+    enforceBudget(`claim-index build step max ${Math.max(...steps).toFixed(1)} ms (budget 50)`, () => expect(Math.max(...steps)).toBeLessThan(50));
     expect(selectMs / claims).toBeLessThan(1);
   });
 

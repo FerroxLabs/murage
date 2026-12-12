@@ -1,20 +1,20 @@
 // Owners: recall-s1s2g owns proof production and these consumers; warm-keep owns the warm contract.
 import { mkdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { removeTempDirSync } from '../testing/cleanup.ts';
 import { DATA_DIR } from '../config.ts';
 import { closeDatabase, database } from '../database.ts';
 import * as policy from './policy.ts';
 import * as lineage from './replay-lineage.ts';
-import { stopRecallViewMaintenance } from './recall-view.ts';
 import { LineageAllowance } from './lineage-allowance.ts';
 import { stampFreshSession, WritetimeFixture } from './testing/writetime-fixture.ts';
-import { DatabaseSync } from '../sqlite-open.ts';
+import { DatabaseSync } from '../testing/sqlite-metered.ts';
 import { collectSessionChecksSlice, deleteSessionChecks, ensureSessionProofSchema } from './session-proof-schema.ts';
 
 import { proofModule, setupProofFixture, receipts } from './session-proof-fixture.ts';
 beforeEach(()=>{closeDatabase();removeTempDirSync(DATA_DIR);mkdirSync(DATA_DIR,{recursive:true});});
-afterEach(async()=>{const p=await proofModule();p.setSessionProofCommitFaultForTest?.(undefined);vi.restoreAllMocks();stopRecallViewMaintenance();closeDatabase();});
+afterEach(async()=>{const p=await proofModule();p.setSessionProofCommitFaultForTest?.(undefined);vi.restoreAllMocks();closeDatabase();});
 
 it('an unchanged retained proof avoids another durable write but new receipts and withdrawal are still checked',async()=>{
  const f=setupProofFixture('direct'),p=await proofModule();await receipts(f,1);
@@ -161,6 +161,25 @@ it('T-LONG: durable steady-state cost does not grow with 300 versus 3000 receipt
   }
   expect(Math.abs(costs[0]-costs[1])).toBeLessThanOrEqual(8);
 });
+// L07 (MAIN-RULING :19652): room-session-proof T-LONG claude/acp 3000 read 206 > 200 when one new receipt cited about 22 fixture
+// references and their captured lines: the incremental proof read each cited memory_sources and memory_records row twice (once for its
+// line or checkpoint kind, once more for its scope). One new receipt citing 28 records and their 28 line sources stays within the bound.
+it('T-LONG-CITES: one new receipt citing 28 records and their line sources is proven incrementally within 200',async()=>{
+  const f=setupProofFixture(),db=database(),p=await proofModule(),scope=policy.ensureScope('room','room'),w=new WritetimeFixture(db);
+  const records:Array<{id:string;version:number}>=[],sources:Array<{id:string;revision:number}>=[];
+  for(let n=0;n<28;n++){
+    w.owner(f.key.threadId,`cite-line-${n}`,n+1).source(`cite-source-${n}`,scope,{thread:f.key.threadId,message:`cite-line-${n}`}).record(`cite-record-${n}`,1,scope,[`cite-source-${n}`]);
+    records.push({id:`cite-record-${n}`,version:1});sources.push({id:`cite-source-${n}`,revision:1});
+  }
+  await receipts(f,1);
+  expect(p.proveRetainedSession(LineageAllowance.tool(),f.key,{access:f.access,disclosed:true})).toEqual({kind:'resume'});
+  await receipts(f,1);
+  db.prepare('UPDATE memory_disclosures SET record_versions=?,source_versions=? WHERE rowid=(SELECT max(rowid) FROM memory_disclosures)').run(JSON.stringify(records),JSON.stringify(sources));
+  expect(p.proveRetainedSession(LineageAllowance.tool(),f.key,{access:f.access,disclosed:true})).toEqual({kind:'resume'});
+  const meter=p.sessionProofMeter();expect(meter.path).toBe('incremental');
+  expect(Number(db.prepare('SELECT cites FROM memory_session_checks').get()!.cites)).toBeGreaterThanOrEqual(56);
+  expect(meter.rows+meter.seeks).toBeLessThanOrEqual(200);
+});
 for(const change of ['forget','source','record','receipt','scope','roster','withheld','policy'] as const)it(`T-OLD-${change}: an old receipt or held line invalidates the next proof`,async()=>{
   const f=setupProofFixture(),db=database(),p=await proofModule(),scope=policy.ensureScope('room','room');
   new WritetimeFixture(db).source('old-source',scope).record('old-record',1,scope,['old-source']);
@@ -191,6 +210,25 @@ for(const overflow of ['new','log','footprint','allowance'] as const)it(`T-OVF-$
   if(overflow==='log') {expect(typeof p.seedSessionChecksSlice).toBe('function');db.exec('UPDATE memory_session_checks SET cites=1025');for(let i=0;i<5000;i++)db.prepare("INSERT INTO memory_session_change_log(id) VALUES('source:unrelated')").run();}
   if(overflow==='footprint') {db.exec(`UPDATE memory_session_checks SET footprint=json_set(footprint,'$.s','wide'),view_id='prior-reader',view_digest='old-view'`);db.exec('UPDATE memory_recall_epoch SET epoch=epoch+1');f.issue();}
   expect(p.proveRetainedSession(overflow==='allowance'?LineageAllowance.turn(0):LineageAllowance.tool(),f.key,{access:overflow==='footprint'?f.issue():f.access,disclosed:true})).toMatchObject({kind:'fresh',reason:({new:'new-receipts-overflow',log:'cite-overflow',footprint:'footprint-wide',allowance:'lineage-warming'})[overflow]});
+});
+// Fable rv-5c0896e1e6 M4 (house rule DATA_VERSION READS): the checkpoint write is fenced by a writer mark read before and again under the
+// writer lock. A commit by another connection in between must stop the write even when a TEMP view named pragma_data_version shadows the
+// table form on this connection; the mark reads PRAGMA data_version on the same connection. Control: without the foreign commit it advances.
+it('T-WRITER-MARK: a foreign commit before the checkpoint write is seen through PRAGMA data_version beside a shadowing TEMP view',async()=>{
+  const f=setupProofFixture('direct'),db=database(),p=await proofModule();await receipts(f,1);
+  expect(p.proveRetainedSession(LineageAllowance.tool(),f.key,{access:f.access,disclosed:true})).toEqual({kind:'resume'});
+  const old=db.prepare('SELECT up_to FROM memory_session_checks').get();
+  await receipts(f,1);
+  db.exec('CREATE TEMP VIEW pragma_data_version AS SELECT 1 AS data_version');
+  const foreign=new DatabaseSync(join(DATA_DIR,'messages.db'));
+  try {
+    p.setSessionProofCommitFaultForTest(()=>{foreign.exec('CREATE TABLE IF NOT EXISTS fixture_foreign_commit(x);INSERT INTO fixture_foreign_commit VALUES(1)');});
+    p.proveRetainedSession(LineageAllowance.tool(),f.key,{access:f.access,disclosed:true});
+    p.setSessionProofCommitFaultForTest(undefined);
+    expect(db.prepare('SELECT up_to FROM memory_session_checks').get()).toEqual(old);
+  } finally {foreign.close();}
+  expect(p.proveRetainedSession(LineageAllowance.tool(),f.key,{access:f.access,disclosed:true})).toEqual({kind:'resume'});
+  expect(Number(db.prepare('SELECT up_to FROM memory_session_checks').get()!.up_to)).toBeGreaterThan(Number(old!.up_to));
 });
 it('T-RESTART: durable checkpoint survives connection loss and a precommit fault re-proves the old prefix',async()=>{
   const f=setupProofFixture('direct'),p=await proofModule();await receipts(f,100);

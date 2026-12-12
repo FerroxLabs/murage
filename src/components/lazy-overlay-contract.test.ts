@@ -210,7 +210,8 @@ describe("every caller that draws an overlay passes onDismiss (list with file:li
   });
 
   it("covers every bare LazyFallback: onDismiss when it is an overlay, pane or inline when it is not", () => {
-    expect(fallbackUses.length).toBeGreaterThan(5);
+    // four bare uses since q1026-proj-ui D6 (c5f9b74358) deleted ProjectStrip, ProjectGoalView and ProjectBoard with their four
+    expect(fallbackUses.length).toBeGreaterThanOrEqual(4);
     for (const use of fallbackUses) expect(use.text, use.where).toMatch(/<LazyFallback\b[^>]*(onDismiss=|\binline\b|\bpane\b)/);
   });
 

@@ -9,7 +9,7 @@ export async function openAcpSession(options: {
   owner?: { sessionId: string | null };
   request(receive: (result: any) => void): Promise<any>;
   receive(result: any): void;
-  check(result: any): void;
+  check(result: any): void | Promise<void>;
   policyFailure(error: unknown): unknown;
 }): Promise<any> {
   const previous = options.sessionId();
@@ -24,7 +24,7 @@ export async function openAcpSession(options: {
       if (options.method === 'session/load' && result) bind((options.params as { sessionId: string }).sessionId);
       options.receive(result);
     }));
-    options.check(result);
+    await options.check(result);
     return result;
   } catch (error) {
     options.bind(previous);

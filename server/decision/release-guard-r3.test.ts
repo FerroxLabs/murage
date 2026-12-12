@@ -115,7 +115,8 @@ it('H1 disk target sets retain every operand and no option values', () => {
   const wipe = inspectReleaseWipes(r.exactOperation)[0];
   expect(wipe.resolvedTargets).toEqual(['/dev/null', join(cwd, 'dev/sda'), join(cwd, 'dev/sdb')].sort());
   const fingerprint = JSON.parse(wipe.fingerprint!);
-  expect(fingerprint.commands[0].objects.filter((object: {target: string}) => object.target === join(cwd, 'dev/sda'))).toHaveLength(2);
+  // v5 (DESIGN-CARRIED-A-1026 r4 A1): argv probes live once per origin.
+  expect(fingerprint.origins[0].objects.filter((object: {target: string}) => object.target === join(cwd, 'dev/sda'))).toHaveLength(2);
 });
 it.each(['mkfs.ext4 $unresolved; mkfs.ext4 out/disk', 'mkfs.ext4 --unrecognized-option value out/disk', 'diskutil partitionDisk -force out/disk GPT APFS Blank 100%', 'diskutil eraseDisk APFS Blank out/disk -force'])('H1 incomplete destination evidence fails closed: %s', command => {
   const r = request(command, scratch()), ref = {} as ApprovalRef;

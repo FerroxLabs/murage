@@ -43,6 +43,21 @@ test("rule 3: the bubble rung is only for the pinned bot", async () => {
   assert.equal((await r.router.offer(r.card("r1"))).decision, "counts");
 });
 
+// N15 (MAIN-RULING 2026-12-10T02:07:32Z on FABLE M-a): the bubble rung is local only, the same rule as the pill. A card from another
+// home that carries the pinned botId goes to the banner, else to counts, and a nudge never adds the bubble for it.
+test("N15: a card from another home with the pinned botId never takes the bubble rung", async () => {
+  const r = rig({ prefs: { notify: false, bubble: true, nudgeMinutes: 0 }, available: { pinnedBotId: "b1" } });
+  assert.equal((await r.router.offer(r.card("r1"), "local")).decision, "bubble");
+  assert.equal((await r.router.offer(r.card("r2"), "home-2")).decision, "counts");
+  assert.deepEqual(r.shown.map(row => row[0]), ["bubble"]);
+});
+test("N15: a nudge of a card from another home with the pinned botId never adds the bubble", async () => {
+  const n = rig({ prefs: { notify: true, bubble: true }, available: { pinnedBotId: "b1" } });
+  assert.equal((await n.router.offer(n.card("r3"), "home-2")).decision, "notify");
+  await n.tick(5 * 60_000);
+  assert.deepEqual(n.shown.map(row => row[0]), ["notify"]);
+});
+
 test("rule 1: on screen is nothing outside for new installs (approvals too); focused upgrades keep approvals in app", async () => {
   const n = rig(); n.router.visible("t1", true);
   assert.equal((await n.router.offer(n.card("r1"))).decision, "on-screen");

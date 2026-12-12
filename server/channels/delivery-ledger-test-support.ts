@@ -2,7 +2,8 @@
 // the way an outside observer (or a failing disk) would. Imported by tests only.
 import { existsSync, writeFileSync } from "node:fs";
 import { dirname, join, basename } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "node:sqlite";
+import { openSqlite } from "../sqlite-open.ts";
 import { buildSchema, planV1, readLedger, type State } from "./delivery-ledger-v1.ts";
 import { LEDGER_DB } from "./delivery-ledger-store.ts";
 
@@ -10,7 +11,7 @@ const dbOf = (file: string) => join(dirname(file), LEDGER_DB);
 const loose = buildSchema(20_000, false);
 /** A fresh read-only-in-practice connection; the caller closes it. */
 function connect(file: string): DatabaseSync {
-  const db = new DatabaseSync(dbOf(file));
+  const db = openSqlite(dbOf(file));
   db.exec("PRAGMA busy_timeout=1000");
   return db;
 }
@@ -96,7 +97,7 @@ export function writeV1(file: string, state: State): string[] {
 }
 /** The ledger files (paths) a directory's store holds rows for. */
 export function ledgerFilesIn(dir: string): string[] {
-  const db = new DatabaseSync(join(dir, LEDGER_DB));
+  const db = openSqlite(join(dir, LEDGER_DB));
   try { return (db.prepare("SELECT ledger_key FROM delivery_ledger ORDER BY ledger_key").all() as unknown as Array<{ ledger_key: string }>).map(r => join(dir, r.ledger_key)); }
   finally { db.close(); }
 }

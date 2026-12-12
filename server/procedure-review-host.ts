@@ -227,7 +227,7 @@ export function createProcedureReviewHost(options: ProcedureHostOptions) {
       if(published)options.onPublished?.(snapshot,receipt,currentInstructionRevision(snapshot.target));return published;
     },
     publish(snapshot, input) {
-      assertMemoryGate(database(), "publish-procedure"); // the callers gate first; this is the last look before a file changes
+      assertMemoryGate(database(), "publish-procedure"); // the callers gate first (the automatic review asks automatic-publish, which waits for the pass); this is the last look for a hold before a file changes
       assertProcedurePublicationCurrent(snapshot, host);
       const receipt = validateProcedureEvaluationReceipt(snapshot, input);
       if (receipt.decision !== "accepted" || !host.canPublish(snapshot)) throw new Error("PROCEDURE_PUBLICATION_REVOKED");

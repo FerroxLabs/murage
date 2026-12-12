@@ -81,6 +81,13 @@ it('a restart with unchanged disk evidence prepares offline after a local rechec
   expect(await restarted.resolve({ mode: 'prepare' })).toHaveProperty('ok'); expect(f.fetch).not.toHaveBeenCalled();
   expect(await restarted.resolve({ mode: 'local' })).toHaveProperty('ok');
 });
+// H28 (LEDGER-1026, Sean 10-28: never say sandbox): the refusal the Chrome window card shows, through the real resolver.
+it('the Chrome window refusal never shows an owner the word sandbox (H28)', async () => {
+  const f = fixture(); expect(await f.resolver.resolve({ mode: 'prepare' })).toHaveProperty('ok');
+  fs.writeFileSync(join(root, 'proc/sys/user/max_user_namespaces'), '0');
+  const shown = await f.resolver.resolve({ mode: 'prepare' }) as { cause?: string; detail?: string };
+  expect({ cause: shown.cause, saysSandbox: /sandbox/i.test(shown.detail ?? 'sandbox') }).toEqual({ cause: 'sandbox_blocked', saysSandbox: false });
+});
 it('sandbox refusal cannot leave a local admission, and prepare recovers when restored', async () => {
   const f = fixture(); expect(await f.resolver.resolve({ mode: 'prepare' })).toHaveProperty('ok');
   fs.writeFileSync(join(root, 'proc/sys/user/max_user_namespaces'), '0');

@@ -22,18 +22,19 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
-import { startHeadlessEngine, type EngineClient } from "./drivers/headless-browser-proxy.ts";
+import { persistentBoundProxyClient } from "./testing/persistent-agents-client.ts";
 import { browserSessionId } from "./browser-engine.ts";
 import { shouldMountLocalComputer } from "./local-routing.ts";
 import { fakeHostDescriptorSource } from "./testing/fake-host-descriptor.ts";
 // The warm engine carries per-turn tokens in a credential file; put them back inline as a proxy reads them.
 import { withTurnSecrets } from "./testing/fixture-dump.ts";
 import { browserEngineRefusesHost } from "./testing/browser-host.ts";
+import { W1_LINE } from "./testing/sr11-words.ts";
 
-/** Auto ("no computer chosen") only reaches this Mac on darwin — see
- * server/local-routing.ts:14. Everywhere else the auto-fallback assertions
- * below describe a branch the platform never takes, so they are skipped
- * rather than silently inverted. */
+/** Auto ("no computer chosen") reaches this computer on macOS, Linux and
+ * Windows (server/local-routing.ts, MAIN-RULING n4:13486 B). Elsewhere the
+ * auto-fallback assertions below describe a branch the platform never takes,
+ * so they are skipped rather than silently inverted. */
 const AUTO_REACHES_HOST = shouldMountLocalComputer({
   requested: undefined,
   hostPlatform: process.platform,
@@ -166,6 +167,18 @@ ClaudeDriver.create = async function (input) {
     running.delete(threadId);
     return stop(threadId, turnId);
   };
+  // 'no-teardown' (SR11 A4c-2): a finished turn's close is not confirmed, so the server retains the run with no Stop pressed
+  // (the settle deadline); its late close arrives only once the marker is removed.
+  const marker = path.join(dataDir, 'no-teardown');
+  const teardown = instance.adapter.awaitTurnTeardown?.bind(instance.adapter);
+  if (teardown) instance.adapter.awaitTurnTeardown = async (threadId, turnId) => fs.existsSync(marker) ? { closeConfirmed: false, reason: 'timeout' } : teardown(threadId, turnId);
+  // A real engine has no turn in flight once its turn completed, so a later Stop on that chat is not refused by the engine.
+  instance.adapter.onEvent(event => { if (event.type === 'turn.completed' && fs.existsSync(marker)) running.delete(event.threadId); });
+  const close = instance.adapter.awaitTurnClose?.bind(instance.adapter);
+  if (close) instance.adapter.awaitTurnClose = (threadId, turnId) => {
+    if (!fs.existsSync(marker)) return close(threadId, turnId);
+    return new Promise(resolve => { const t = setInterval(() => { if (!fs.existsSync(marker)) { clearInterval(t); resolve(close(threadId, turnId)); } }, 50); });
+  };
   return instance;
 };
 fs.writeFileSync(file, JSON.stringify(cfg));
@@ -262,14 +275,16 @@ const patchBrowserProfiles = async (profiles: Array<{ id: string; name: string }
 const mountedComputer = (captured: any) => captured?.mcpConfig?.mcpServers?.computer;
 const mountedBrowser = (captured: any) => captured?.mcpConfig?.mcpServers?.browser;
 
-/** Open the bot's own computer proxy exactly as its engine would. */
-const openComputer = (captured: any): EngineClient => {
+/** Open the bot's own computer proxy exactly as its engine would: the admitted
+ * proxy only answers through its bound ingress (as in desktop-action-cancel-api.test.ts). */
+type ComputerClient = Awaited<ReturnType<typeof persistentBoundProxyClient>>;
+const openComputer = async (captured: any): Promise<ComputerClient> => {
   const mounted = mountedComputer(captured);
   expect(mounted, "expected a computer server to be mounted").toBeTruthy();
-  return startHeadlessEngine({ ...mounted, env: { ...process.env, ...mounted.env } });
+  const client = await persistentBoundProxyClient("hostComputer", mounted.command, mounted.args, mounted.env);
+  try { await client.initialize(); return client; }
+  catch (error) { await client.close(); throw error; }
 };
-const initialize = (client: EngineClient) =>
-  client.request("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "per-bot-test", version: "1" } });
 
 beforeAll(async () => {
   // Pinned clear of the owner's live app (8799) — see the suite header.
@@ -370,27 +385,32 @@ it.skipIf(browserEngineRefusesHost)("gives a browser-off bot no browser and an u
 // 1. Ownership and isolation
 // ---------------------------------------------------------------------------
 
-it.runIf(AUTO_REACHES_HOST)("revokes only the stopped bot's computer, never its peer's", async () => {
+// Not gated on AUTO_REACHES_HOST: under MAIN-RULING n4:13486 B Auto reaches this computer on macOS and Linux, so a routing
+// regression fails here instead of skipping the row. Windows' fixture descriptor never mounts a driver (fake-host-descriptor.ts).
+it.skipIf(process.platform === "win32")("revokes only the stopped bot's computer, never its peer's", async () => {
   const first = await makeBot("Isolation A", "verification", { computer: "local", browser: false });
-  const second = await makeBot("Isolation B", "second", { browser: false, hostComputerConsent: "allowed" });
-  const clients: EngineClient[] = [];
+  const second = await makeBot("Isolation B", "second", { computer: null, browser: false, hostComputerConsent: "allowed" });
+  const clients: ComputerClient[] = [];
   try {
     const a = await startTurn(first, "isolation-a", false);
     const b = await startTurn(second, "isolation-b", true);
+    expect(mountedComputer(b), "the Auto bot reached this computer").toBeTruthy();
     // Two bots, two separate capability grants on the one physical Mac.
     expect(mountedComputer(a).env.MURAGE_CONTROL_TOKEN).not.toBe(mountedComputer(b).env.MURAGE_CONTROL_TOKEN);
     expect(mountedComputer(a).env.MURAGE_BOT_ID).toBe(first.id);
     expect(mountedComputer(b).env.MURAGE_BOT_ID).toBe(second.id);
 
-    for (const captured of [a, b]) { const client = openComputer(captured); clients.push(client); await initialize(client); }
-    for (const client of clients) expect(await client.request("tools/call", { name: "fixture_ping", arguments: {} })).toMatchObject({ content: [{ type: "text", text: "per-bot-pong" }] });
+    for (const captured of [a, b]) clients.push(await openComputer(captured));
+    for (const client of clients) await expect(client.request("tools/call", { name: "fixture_ping", arguments: {} })).resolves.toMatchObject({ content: [{ type: "text", text: "per-bot-pong" }] });
 
     expect((await api("POST", `/api/bots/${first.id}/interrupt`, { threadId: first.threadId })).status).toBe(200);
     // A's grant dies with A's turn; B is untouched. If the grants were keyed
     // on anything shared (the host, the screen, the broker) this would take
     // B down with it.
-    expect(await clients[0].request("tools/call", { name: "fixture_ping", arguments: {} })).toMatchObject({ isError: true });
-    expect(await clients[1].request("tools/call", { name: "fixture_ping", arguments: {} })).toMatchObject({ content: [{ type: "text", text: "per-bot-pong" }] });
+    // The revoked proxy seals itself (terminal refusal, then exits), as desktop-action-cancel-api.test.ts expectSealed.
+    await expect(clients[0].request("tools/call", { name: "fixture_ping", arguments: {} })).rejects.toThrow(/fixture proxy (closed|exited)/);
+    expect(clients[0].terminal()).toMatchObject({ error: { code: -32099, data: { terminal: true } } });
+    await expect(clients[1].request("tools/call", { name: "fixture_ping", arguments: {} }), "the peer's computer survives A's Stop").resolves.toMatchObject({ content: [{ type: "text", text: "per-bot-pong" }] });
   } finally {
     for (const client of clients) await client.close();
     for (const bot of [first, second]) await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId }).catch(() => undefined);
@@ -706,7 +726,7 @@ it.runIf(AUTO_REACHES_HOST)("reports a bot whose engine does not confirm the sto
     // idle, and the thread says why.
     await expect.poll(async () => (await task(willing.id, willing.threadId))?.busy, { timeout: 15_000 }).toBe(false);
     expect((await task(stubborn.id, stubborn.threadId))?.busy).toBe(true);
-    expect(JSON.stringify((await api("GET", `/api/threads/${stubborn.threadId}/messages`)).body)).toMatch(/provider stop is unconfirmed/u);
+    expect(JSON.stringify((await api("GET", `/api/threads/${stubborn.threadId}/messages`)).body)).toContain(JSON.stringify(W1_LINE));
     // Its computer grant is gone regardless: the capability is revoked first.
     expect([401, 403]).toContain((await hostRpc(a.env.MURAGE_CONTROL_TOKEN, "fixture_ping")).status);
 
@@ -952,6 +972,68 @@ it.skipIf(browserEngineRefusesHost)("keeps the browser working on the turn after
     await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId }).catch(() => undefined);
   }
 });
+
+// SR11 A4c-1 / A4c-2 (DESIGN-UNSTICK3-1026 r4 section 1, case (c)): PINS on the way out of a stuck browser chat. Stop hands
+// the browser back even when the engine does not confirm it; a run retained with no Stop keeps it until Stop is pressed there.
+it.skipIf(browserEngineRefusesHost)("SR11 A4c-1: after an unconfirmed Stop, a new chat for that bot gets a working browser while the first is retained", async () => {
+  const bot = await makeBot("A4c-1 stuck browser", "nostop", { computer: "off" });
+  const allow = join(fixture.info.dataDir, "allow-stop");
+  let fresh = "";
+  try {
+    const first = mountedBrowser(await startInstanceTurn(bot, "a4c1-first", "nostop"));
+    expect(first, "the stuck turn had the browser mounted").toBeTruthy();
+    expect((await browserRpc(first.env.MURAGE_CONTROL_TOKEN)).status).toBe(200);
+    const stop = await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId });
+    expect(stop.status, JSON.stringify(stop.body)).toBe(409);
+    expect((await task(bot.id, bot.threadId))?.busy).toBe(true);
+    expect(JSON.stringify((await api("GET", `/api/threads/${bot.threadId}/messages`)).body)).toContain(JSON.stringify(W1_LINE));
+    const made = await api("POST", `/api/bots/${bot.id}/tasks`, {});
+    expect(made.status, JSON.stringify(made.body)).toBe(201);
+    fresh = made.body.task.threadId;
+    expect((await api("POST", `/api/bots/${bot.id}/messages`, { threadId: fresh, text: "__fixture_hold_authority__ a4c1-second" })).status).toBe(202);
+    await expect.poll(() => JSON.stringify(instanceDump("nostop")?.prompt ?? ""), { timeout: 20_000 }).toContain("a4c1-second");
+    const second = mountedBrowser(instanceDump("nostop"));
+    expect(second, "the new chat's turn has the browser mounted").toBeTruthy();
+    expect((await browserRpc(second.env.MURAGE_CONTROL_TOKEN)).status).toBe(200);
+    expect((await task(bot.id, bot.threadId))?.busy, "the first chat is still retained").toBe(true);
+  } finally {
+    writeFileSync(allow, "1");
+    for (const threadId of [bot.threadId, fresh].filter(Boolean)) await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId }).catch(() => undefined);
+    rmSync(allow, { force: true });
+  }
+}, 90_000);
+
+it.skipIf(browserEngineRefusesHost)("SR11 A4c-2: a run retained with no Stop keeps the browser; the new chat waits, and Stop on the stuck chat (answers; 409 only while the engine still has the turn) lets it run", async () => {
+  const bot = await makeBot("A4c-2 retained browser", "nostop", { computer: "off" });
+  const allow = join(fixture.info.dataDir, "allow-stop"), marker = join(fixture.info.dataDir, "no-teardown");
+  let fresh = "";
+  writeFileSync(marker, "1");
+  try {
+    // A turn that finishes on its own, whose close the engine never confirms: retained at the settle, nobody pressed Stop.
+    expect((await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "a4c2-first" })).status).toBe(202);
+    await expect.poll(() => JSON.stringify(instanceDump("nostop")?.prompt ?? ""), { timeout: 15_000 }).toContain("a4c2-first");
+    expect(mountedBrowser(instanceDump("nostop")), "the retained turn had the browser mounted").toBeTruthy();
+    await expect.poll(async () => JSON.stringify((await api("GET", `/api/threads/${bot.threadId}/messages`)).body), { timeout: 20_000 }).toContain(JSON.stringify(W1_LINE));
+    expect((await task(bot.id, bot.threadId))?.busy).toBe(true);
+    const made = await api("POST", `/api/bots/${bot.id}/tasks`, {});
+    expect(made.status, JSON.stringify(made.body)).toBe(201);
+    fresh = made.body.task.threadId;
+    expect((await api("POST", `/api/bots/${bot.id}/messages`, { threadId: fresh, text: "__fixture_hold_authority__ a4c2-second" })).status).toBe(202);
+    await expect.poll(async () => (await task(bot.id, fresh))?.waitingFor?.resource, { timeout: 20_000 }).toBe("browser");
+    expect(JSON.stringify(instanceDump("nostop")?.prompt ?? "")).not.toContain("a4c2-second");
+    // Design row A4c-2 (corrected by MAIN-RULING n4:22770): the Stop answers; 409 only while the engine still has the turn.
+    // The engine has no turn in flight here (claude.ts ~:7595), so 200 is expected; [200, 409] is allowed only until the
+    // Windows run returns, then this pins the one status it shows. The pin is that the waiter runs.
+    const stop = await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId });
+    expect([200, 409], JSON.stringify(stop.body)).toContain(stop.status);
+    await expect.poll(() => JSON.stringify(instanceDump("nostop")?.prompt ?? ""), { timeout: 20_000 }).toContain("a4c2-second");
+    expect((await browserRpc(mountedBrowser(instanceDump("nostop")).env.MURAGE_CONTROL_TOKEN)).status).toBe(200);
+  } finally {
+    rmSync(marker, { force: true }); writeFileSync(allow, "1");
+    for (const threadId of [bot.threadId, fresh].filter(Boolean)) await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId }).catch(() => undefined);
+    rmSync(allow, { force: true });
+  }
+}, 90_000);
 
 it.skipIf(browserEngineRefusesHost)("drops every browser and computer grant when the app restarts, leaving nothing dispatchable", async () => {
   expect((await patchBrowserProfiles([{ id: "restart", name: "Restart" }])).status).toBe(200);

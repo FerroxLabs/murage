@@ -67,6 +67,22 @@ it.each([["useMyChrome", true], ["browserTransport", "extension"], ["browserExte
   writeFileSync(path, JSON.stringify(bots));
   expect(() => reviewInstallation(f.target)).toThrowError(expect.objectContaining({ code: "RESTORE_WORK_NOT_PAUSED" }));
 });
+// DESIGN-JOURNEY-1024 W13: a restored root that still grants the owner's browser (or the screen beside it) is not paused; an Off is.
+// RED on base at "W13 grant refused" for both grant rows. Mutant M-W13a (the paused check ignores the grant) RED at the same line.
+it.each([["chrome", "on"], ["screenWithBrowser", true]] as const)("W13 restored %s=%s refuses review", async (field, value) => {
+  const f = await fixture();
+  const path = join(f.target, "bots.json"), bots = JSON.parse(readFileSync(path, "utf8"));
+  bots[0][field] = value;
+  writeFileSync(path, JSON.stringify(bots));
+  expect(() => reviewInstallation(f.target), "W13 grant refused").toThrowError(expect.objectContaining({ code: "RESTORE_WORK_NOT_PAUSED" }));
+});
+it("W13 restored chrome=off stays reviewable (an Off survives a restore)", async () => {
+  const f = await fixture();
+  const path = join(f.target, "bots.json"), bots = JSON.parse(readFileSync(path, "utf8"));
+  bots[0].chrome = "off";
+  writeFileSync(path, JSON.stringify(bots));
+  expect(() => reviewInstallation(f.target), "W13 off reviewable").not.toThrow();
+});
 it("a restored browser setup card that could still continue refuses review", async () => {
   const f = await fixture();
   const path = join(f.target, "messages-thread.json");
@@ -213,4 +229,18 @@ it("restored enablement authority cannot be reintroduced before activation", asy
   const review = reviewInstallation(f.target);
   writeFileSync(join(f.target, "skill-state", "every-bot.json"), JSON.stringify({ version: 1, marks: { "library:hello": { appliedTo: [] } } }));
   expect(() => activateInstallation(f.target, review.reviewHash)).toThrowError(expect.objectContaining({ code: "RESTORE_WORK_NOT_PAUSED" }));
+});
+// q1026-smallux A52 W6 (OP-ROUTINES H1 consumer gate): a restored root whose only open run sits in an unreadable routine journal is not
+// proven paused, so review must not pass. The journal is replaced by a directory of the same name (EISDIR), which works as root.
+it("A52 W6 an unreadable routine journal holding the only open run does not pass review", async () => {
+  const f = await fixture(), dir = join(f.target, "events", "routine-runs"), journal = join(dir, "fixture.jsonl");
+  writeFileSync(join(f.target, "routines.json"), JSON.stringify({ version: 1, routines: [] }));
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(journal, JSON.stringify({ id: "open-run", routineId: "fixture", status: "queued" }) + "\n");
+  expect(() => reviewInstallation(f.target), "control: a readable open run is refused").toThrowError(expect.objectContaining({ code: "RESTORE_WORK_NOT_PAUSED" }));
+  rmSync(journal); mkdirSync(journal);
+  let review: unknown, caught: unknown;
+  try { review = reviewInstallation(f.target); } catch (error) { caught = error; }
+  expect(review, "review must not pass while a journal cannot be read").toBeUndefined();
+  expect(caught).toBeTruthy();
 });

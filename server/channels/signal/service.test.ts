@@ -121,6 +121,57 @@ function fixture(existing?: string) {
     capture: () => ({ generation, spawnToken: token }), event: (e: HostEvent) => event?.(e),
   };
 }
+test("W8e persists an unchecked Signal pause across a return to the original Chief and restart", async () => {
+  const f = fixture(), service = f.make();
+  let chief = "chief";
+  f.options.isCurrentChief = id => id === chief;
+  await service.start();
+  expect(service.status().state).toBe("linked");
+  chief = "next";
+  await service.pauseForChiefChange?.();
+  expect(JSON.parse(readFileSync(f.record, "utf8"))).toMatchObject({ paused: true, binding: { chiefBotId: "chief" } });
+  await service.stop();
+  expect(f.host.stop).toHaveBeenCalledTimes(2);
+  chief = "chief";
+  const restarted = f.make();
+  const spawns = f.host.spawn.mock.calls.length;
+  await restarted.start();
+  expect(f.host.spawn).toHaveBeenCalledTimes(spawns);
+  f.emit();
+  await restarted.tick();
+  expect(f.turns).toEqual([]);
+});
+
+test("W10b a moved Signal reader starts once with run admission bound to the incoming Chief", async () => {
+  const f = fixture();
+  const targets: string[] = [];
+  const runs = f.options.runs;
+  f.options.runs = context => {
+    const adapter = runs(context);
+    return { ...adapter, enqueue: input => { targets.push(context.binding.chiefBotId); return adapter.enqueue(input); } };
+  };
+  let chief = "chief";
+  f.options.isCurrentChief = id => id === chief;
+  const service = f.make();
+  await service.start();
+  f.emit();
+  await service.tick();
+  expect(targets).toEqual(["chief"]);
+
+  service.quiesce?.();
+  chief = "next";
+  await service.stopForChiefTransfer?.();
+  service.retarget?.("next");
+  service.endMove?.();
+  await service.start();
+  f.advance(1000);
+  f.emit();
+  await service.tick();
+  expect(targets).toEqual(["chief", "next"]);
+  expect(f.host.spawn).toHaveBeenCalledTimes(2);
+  expect(f.host.stop).toHaveBeenCalledTimes(1);
+});
+
 const state = (f: ReturnType<typeof fixture>) => stored(f.ledgerFile);
 /** The committed ledger text; never empty, so a "does not contain" check cannot pass on a missing ledger. */
 const ledgerText = (f: ReturnType<typeof fixture>) => { const text = rawText(f.ledgerFile); expect(text).not.toBe(""); return text; };
@@ -1044,4 +1095,31 @@ test("W-EXIT-REVOKE-CUSTODY: disconnect after a completed host-exit stop closes 
     expect(walAtWipe).toEqual([false]);
     expect(service.status().state).toBe("not-linked");
   } finally { await service.stop(); await Promise.all(closes); }
+});
+test("SR19 Signal: a receipts ledger that cannot be opened no longer stops Disconnect at revoke-recovery-required; the wipe runs and the next connection starts a new ledger", async () => {
+  const f = fixture();
+  mkdirSync(dirname(f.ledgerFile), { recursive: true, mode: 0o700 });
+  putState(f.ledgerFile, "{\"version\":1,\"bindingKey\":");
+  const service = f.make(); await service.start();
+  const after = await service.disconnect();
+  expect(after).not.toMatchObject({ reason: "revoke-recovery-required" });
+  expect(f.calls).toContain("wipe-all");
+  const record = JSON.parse(readFileSync(f.record, "utf8"));
+  expect(record).toMatchObject({ revoking: false, binding: null });
+  expect(record.connectionId).not.toBe("one");
+  expect(existsSync(f.ledgerFile)).toBe(false);   // the fixture's wipe is the real wipeSignalData
+  // SR19 bar (MAIN-RULING :22200 term 2): a new pairing on the same service completes (linked, bound). Only the transport (host + link
+  // protocol) is fake; synthetic empty schemas test orchestration only, as above.
+  const finish = deferred<unknown>();
+  f.options.linkProtocol = { policy: { contracts: { startLink: { params: z.strictObject({}), result: z.strictObject({}) }, finishLink: { params: z.strictObject({}), result: z.strictObject({}) } } },
+    startParams: vi.fn(() => ({})), readStart: () => ({ uri: "fixture:qr", finishParams: {} }) };
+  f.host.request.mockImplementation(async (request: RpcRequest) => ({ jsonrpc: "2.0", id: request.id, result: request.method === "finishLink" ? await finish.promise : {} }) as never);
+  expect(await service.link({ chiefBotId: "chief" })).toMatchObject({ state: "linking", uri: "fixture:qr" });
+  // the phone finished linking: signal-cli wrote the account files, then finishLink answers
+  put(join(f.root, "signal/auth/data/accounts.json"), { accounts: [{ path: "account", uuid: ACI, number: "+15550001234" }] });
+  put(join(f.root, "signal/auth/data/account"), { storage: { deviceId: 2 } });
+  finish.resolve({});
+  await vi.waitFor(() => expect(service.status()).toMatchObject({ state: "linked", binding: { ownAci: ACI, ownDeviceId: 2 } }));
+  expect(JSON.parse(readFileSync(f.record, "utf8"))).toMatchObject({ enabled: true, binding: { ownAci: ACI }, revoking: false });
+  await service.stop();
 });

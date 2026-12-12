@@ -1,5 +1,5 @@
 import { REFUSAL_REASONS, type Reason } from "../../shared/flux-busyloop";
-import { FLUX_REFUSAL_LINES } from "../../shared/flux-refusal-copy";
+import { fluxRefusalLine } from "../../shared/flux-refusal-copy";
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
@@ -10,6 +10,7 @@ import { useId } from "react";
 import { ArrowUpRight, Hourglass, RefreshCw } from "lucide-react";
 import { localeCode, t } from "@/lib/i18n";
 import { opensPurchasePages } from "@/lib/native-shell";
+import { isCloudHome } from "@/lib/cloud-workspace";
 import { FLUX_BILLING_PAGE, FLUX_KEYS_PAGE, fluxSignInUrl } from "../../shared/flux-links";
 
 export type GatewayBusyReason = Exclude<Reason, "other"> | "repeated";
@@ -34,14 +35,16 @@ export function GatewayBusyCard({ engine, reason, resetsAt, waitSeconds, shortRe
   const titleId = useId();
   const name = engine.trim().slice(0, 80) || "Fuigo";
   const plan = ["freeCap", "planCap", "requestCap"].includes(reason) && opensPurchasePages();
-  const accountAction = ["freeCredit", "planAllowance", "spendCap"].includes(reason) && opensPurchasePages()
+  const cloudHome = isCloudHome();
+  // H95: on a Cloud home a refusal with no reason offers no Flux page; Send again is the next step.
+  const accountAction = cloudHome && reason === "keyRefused" ? undefined : ["freeCredit", "planAllowance", "spendCap"].includes(reason) && opensPurchasePages()
     ? { href: FLUX_BILLING_PAGE, label: "Open Flux billing" }
-    : ["keyBudget", "keyTokens", "botBudget", "keyLifetime", "keyRefused", "keyRevoked"].includes(reason)
+    : ["keyBudget", "keyTokens", "botBudget", "keyLifetime", "keyRevoked"].includes(reason)
       ? { href: FLUX_KEYS_PAGE, label: "Open Flux keys" }
       : ["accountCeiling", "creditHold", "keyAccess", "keyNotFound", "accessUnknown"].includes(reason)
         ? { href: "mailto:support@fluxrouter.ai", label: "Contact Flux support" }
-        : reason === "fluxStop" ? { href: fluxSignInUrl("/home"), label: "Open Flux account" } : undefined;
-  const fixed = reason !== "repeated" ? FLUX_REFUSAL_LINES[reason] : undefined;
+        : reason === "fluxStop" || reason === "keyRefused" ? { href: fluxSignInUrl("/home"), label: "Open Flux account" } : undefined;
+  const fixed = reason !== "repeated" ? fluxRefusalLine(reason, cloudHome) : undefined;
   const credit = gatewayBusyOffersCredit(reason, opensPurchasePages());
   // Only the hourly gate names a time, and only one the server sent (never a guessed hour).
   const until = reason === "hourly" && typeof resetsAt === "number" && Number.isFinite(resetsAt) ? gatewayBusyResetTime(resetsAt) : null;

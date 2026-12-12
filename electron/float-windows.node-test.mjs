@@ -5,16 +5,19 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createFloatWindows, createFloatSurface, WAYLAND_REASON } from "./float-windows.mjs";
 import { createAttentionWindowHost } from "./attention-window-host.mjs";
 import { createNotifySurfaces } from "./notify-surfaces.mjs";
 import { createAttentionActions } from "./attention-actions.mjs";
 
 const settle = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
-function fixture({ platform = "linux", session = "x11", on = true, protect = true, loading, prefs } = {}) {
+function fixture({ platform = "linux", session = "x11", on = true, protect = true, loading, prefs, placementsFile } = {}) {
   const windows = [], registrations = new Map(), unregistered = [], timers = new Map();
   let time = 0, timerId = 0, displaysRead = 0;
-  let p = { surfaces: { bubble: on, dock: on }, pinnedBotId: "alpha" };
+  let p = { surfaces: { bubble: on, dock: on }, pinnedBotId: "alpha", dockBots: ["alpha", "beta"] };
   let quiet = { fullscreen: false, sharing: false, locked: false };
   let rows = [{ botId: "alpha", name: "Alpha", state: "idle" }, { botId: "beta", name: "Beta", state: "idle" }];
   let displays = [1, 2].map(id => ({ id, workArea: { x: (id - 2) * 800, y: 20, width: 800, height: 600 } }));
@@ -30,6 +33,7 @@ function fixture({ platform = "linux", session = "x11", on = true, protect = tru
     setAlwaysOnTop(...args) { this.top = args; }
     setVisibleOnAllWorkspaces(...args) { this.spaces = args; }
     setBounds(bounds) { this.bounds = bounds; this.boundsCalls++; }
+    getBounds() { return { ...this.bounds }; }
     setFocusable(value) { this.focusable = value; }
     focus() { this.focused = true; }
     loadURL(url) { this.url = url; return loading ?? Promise.resolve(); }
@@ -43,7 +47,7 @@ function fixture({ platform = "linux", session = "x11", on = true, protect = tru
   const manager = createFloatWindows({ BrowserWindow: Window, screen, platform,
     capabilities: () => ({ session }), prefs: prefs ?? (() => p), presence: () => quiet, botStates: () => rows,
     attentionIpc: { register: (id, kind) => registrations.set(id, kind), unregister: id => { registrations.delete(id); unregistered.push(id); } },
-    loadUrlFor: kind => `file:///fixture/${kind}.html`, now: () => time,
+    loadUrlFor: kind => `file:///fixture/${kind}.html`, now: () => time, ...(placementsFile ? { placementsFile } : {}),
     setTimer: (callback, delay) => { const id = ++timerId; timers.set(id, { callback, at: time + delay }); return id; },
     clearTimer: id => timers.delete(id) });
   const advance = async ms => {
@@ -274,4 +278,142 @@ test("saving a bot for an already-enabled bubble opens just that bot", async () 
   assert.ok(bubble?.visible);
   assert.deepEqual(f.manager.readState({ kind: "bubble", windowId: bubble.webContents.id }).bots.map(bot => bot.botId), ["beta"]);
   f.manager.destroy();
+});
+
+// N14 (ledger 1026, MAIN-RULING :19593 (5)): the owner drags the bubble or the dock (the OS moves the window, then emits "moved");
+// it snaps to the nearest edge of its display, and the place is remembered per display in a file that a restart reads back.
+test("N14: a dragged bubble snaps to the nearest edge and comes back there after a restart; each display's dock keeps its own place", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "float-place-"));
+  try {
+    const file = join(dir, "float-placements.json");
+    const f = fixture({ placementsFile: file }); await f.manager.sync();
+    const bubble = f.active("bubble")[0];
+    const area = { x: -800, y: 20, width: 800, height: 600 }; // display 1, the primary
+    assert.deepEqual(bubble.bounds, { x: -156, y: 284, width: 72, height: 72 }, "default: right edge beside the dock, centred");
+    bubble.bounds = { x: -700, y: 200, width: 72, height: 72 }; // mid-drag: the OS sends "move" all through a drag
+    bubble.emit("move");
+    await f.advance(100);
+    bubble.bounds = { x: -760, y: 120, width: 72, height: 72 }; // dropped near the left edge
+    bubble.emit("move");
+    await f.advance(100);
+    assert.deepEqual(bubble.bounds, { x: -760, y: 120, width: 72, height: 72 }, "nothing snaps while the owner is still dragging");
+    await f.advance(300);
+    assert.equal(bubble.bounds.x, area.x, "snapped to the left edge");
+    assert.equal(bubble.bounds.y, 120, "kept where it was dropped along that edge");
+    const docks = f.active("dock"), right = docks.find(w => w.bounds.x >= 0);
+    right.bounds = { ...right.bounds, x: 40, y: 400 }; // display 2's dock dropped near its left edge
+    right.emit("move"); await f.advance(400);
+    assert.equal(right.bounds.x, 0, "display 2's dock snapped to its left edge");
+    const leftDock = docks.find(w => w !== right);
+    assert.equal(leftDock.bounds.x, -72, "display 1's dock did not move");
+    f.manager.destroy();
+    const again = fixture({ placementsFile: file }); await again.manager.sync();
+    assert.deepEqual(again.active("bubble")[0].bounds, { x: -800, y: 120, width: 72, height: 72 }, "same place after a restart");
+    const docks2 = again.active("dock");
+    assert.equal(docks2.find(w => w.bounds.x >= 0).bounds.x, 0, "display 2's dock is back on its left edge");
+    assert.equal(docks2.find(w => w.bounds.x < 0).bounds.x, -72, "display 1's dock is still on the right");
+    again.manager.destroy();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("N14: the dock snaps to the nearest edge too, the top included; an unreadable placements file falls back to the default place", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "float-place-"));
+  try {
+    const file = join(dir, "float-placements.json");
+    writeFileSync(file, "{not json");
+    const f = fixture({ placementsFile: file }); await f.manager.sync();
+    const dock = f.active("dock").find(w => w.bounds.x < 0);
+    assert.equal(dock.bounds.x, -72, "a broken file is ignored");
+    dock.bounds = { ...dock.bounds, x: -500, y: 30 }; // dropped nearer the top than any other edge
+    dock.emit("move"); await f.advance(400);
+    assert.deepEqual([dock.bounds.x, dock.bounds.y], [-500, 20], "snapped to the top edge, where it was dropped along it");
+    f.manager.destroy();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("N14: a restart puts the bubble back where the placements file says", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "float-place-"));
+  try {
+    const file = join(dir, "float-placements.json");
+    // What an earlier run wrote: the bubble on display 1's left edge, display 2's dock on its bottom edge. Display 1's dock was never moved.
+    writeFileSync(file, JSON.stringify({ "bubble:1": { edge: "left", ratio: 0.5 } }));
+    const f = fixture({ placementsFile: file }); await f.manager.sync();
+    assert.deepEqual(f.active("bubble")[0].bounds, { x: -800, y: 284, width: 72, height: 72 }, "the bubble is back on display 1's left edge");
+    f.manager.destroy();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("N14: each display's dock comes back to its own place: display 2's saved place never moves display 1's dock", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "float-place-"));
+  try {
+    const file = join(dir, "float-placements.json");
+    writeFileSync(file, JSON.stringify({ "dock:2": { edge: "bottom", ratio: 0 } })); // only display 2's dock was ever moved
+    const f = fixture({ placementsFile: file }); await f.manager.sync();
+    const one = f.windows.find(w => !w.destroyed && w.bounds.x < 0 && w.bounds.height > 72);
+    const two = f.windows.find(w => !w.destroyed && w.bounds.x >= 0);
+    assert.deepEqual([one.bounds.x, one.bounds.y], [-72, 256], "display 1's dock keeps the default place: places are per display");
+    assert.deepEqual([two.bounds.x, two.bounds.y], [0, 492], "display 2's dock is back on its bottom edge");
+    f.manager.destroy();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// ASTRA e1f4090e80 High: a saved place skipped the default columns, so the bubble could sit on the dock and hide its controls.
+test("N14: a bubble dragged onto the dock's column stays clear of the dock, after a restart and when the dock is dragged onto it", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "float-place-"));
+  const apart = (a, b) => a.x >= b.x + b.width || b.x >= a.x + a.width || a.y >= b.y + b.height || b.y >= a.y + a.height;
+  try {
+    const file = join(dir, "float-placements.json");
+    const f = fixture({ placementsFile: file }); await f.manager.sync();
+    const bubble = f.active("bubble")[0], dock = f.active("dock").find(w => w.bounds.x < 0);
+    bubble.bounds = { x: -60, y: 290, width: 72, height: 72 }; // dropped on the right edge, in the dock's column
+    bubble.emit("move"); await f.advance(400);
+    assert.equal(bubble.bounds.x + bubble.bounds.width, 0, "snapped to the right edge");
+    assert.ok(apart(bubble.bounds, dock.bounds), `the bubble ${JSON.stringify(bubble.bounds)} is clear of the dock ${JSON.stringify(dock.bounds)}`);
+    f.manager.destroy();
+    const again = fixture({ placementsFile: file }); await again.manager.sync();
+    const bubble2 = again.active("bubble")[0], dock2 = again.active("dock").find(w => w.bounds.x < 0);
+    assert.ok(apart(bubble2.bounds, dock2.bounds), `after a restart the bubble ${JSON.stringify(bubble2.bounds)} is clear of the dock ${JSON.stringify(dock2.bounds)}`);
+    dock2.bounds = { ...dock2.bounds, x: -790, y: bubble2.bounds.y - 20 }; // now the dock is dragged to the left edge ...
+    dock2.emit("move"); await again.advance(400);
+    bubble2.bounds = { ...bubble2.bounds, x: -795, y: dock2.bounds.y + 10 }; // ... and the bubble dropped right on it
+    bubble2.emit("move"); await again.advance(400);
+    assert.equal(dock2.bounds.x, -800, "the dock snapped to the left edge");
+    assert.ok(apart(bubble2.bounds, dock2.bounds), `the bubble ${JSON.stringify(bubble2.bounds)} moved clear of the dock ${JSON.stringify(dock2.bounds)} on the left edge`);
+    dock2.bounds = { ...dock2.bounds, x: -800, y: bubble2.bounds.y }; // the dock dropped on the bubble: the bubble makes room
+    dock2.emit("move"); await again.advance(400);
+    assert.equal(dock2.bounds.x, -800, "the dock is back on the left edge");
+    assert.ok(apart(bubble2.bounds, dock2.bounds), `the bubble ${JSON.stringify(bubble2.bounds)} made room for the dock ${JSON.stringify(dock2.bounds)}`);
+    again.manager.destroy();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// ASTRA 89bc9b1f2a precheck High: on a small screen an expanded dock left the bubble no free spot along its edge, and the bubble stayed on it.
+test("N14: on a small screen an expanded dock or bubble never covers the other, whatever places were saved", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "float-place-"));
+  const apart = (a, b) => a.x >= b.x + b.width || b.x >= a.x + a.width || a.y >= b.y + b.height || b.y >= a.y + a.height;
+  try {
+    const file = join(dir, "float-placements.json");
+    writeFileSync(file, JSON.stringify({ "bubble:1": { edge: "right", ratio: 0.5 }, "dock:1": { edge: "right", ratio: 0.5 } }));
+    const f = fixture({ placementsFile: file });
+    f.displays([{ id: 1, workArea: { x: 0, y: 0, width: 440, height: 500 } }]);
+    await f.manager.sync();
+    const bubble = f.active("bubble")[0], dock = f.active("dock")[0];
+    assert.ok(apart(bubble.bounds, dock.bounds), `collapsed: the bubble ${JSON.stringify(bubble.bounds)} is clear of the dock ${JSON.stringify(dock.bounds)}`);
+    assert.deepEqual(f.manager.setExpanded({ kind: "dock", windowId: dock.webContents.id }, true), { ok: true });
+    assert.ok(apart(bubble.bounds, dock.bounds), `dock expanded: the bubble ${JSON.stringify(bubble.bounds)} is clear of the dock ${JSON.stringify(dock.bounds)}`);
+    f.manager.setExpanded({ kind: "bubble", windowId: bubble.webContents.id }, true);
+    assert.ok(apart(bubble.bounds, dock.bounds), `both expanded: the bubble ${JSON.stringify(bubble.bounds)} is clear of the dock ${JSON.stringify(dock.bounds)}`);
+    for (const w of [bubble, dock]) assert.ok(w.bounds.x >= 0 && w.bounds.x + w.bounds.width <= 440, `on screen: ${JSON.stringify(w.bounds)}`);
+    f.manager.destroy();
+    // No free spot at all: the dock saved mid-top, expanded to the full height, and the bubble expanded beside it.
+    writeFileSync(file, JSON.stringify({ "bubble:1": { edge: "right", ratio: 0.5 }, "dock:1": { edge: "top", ratio: 0.5 } }));
+    const g = fixture({ placementsFile: file });
+    g.displays([{ id: 1, workArea: { x: 0, y: 0, width: 440, height: 500 } }]);
+    await g.manager.sync();
+    const b2 = g.active("bubble")[0], d2 = g.active("dock")[0];
+    g.manager.setExpanded({ kind: "dock", windowId: d2.webContents.id }, true);
+    g.manager.setExpanded({ kind: "bubble", windowId: b2.webContents.id }, true);
+    assert.ok(apart(b2.bounds, d2.bounds), `no room: the bubble ${JSON.stringify(b2.bounds)} is clear of the dock ${JSON.stringify(d2.bounds)}`);
+    g.manager.destroy();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

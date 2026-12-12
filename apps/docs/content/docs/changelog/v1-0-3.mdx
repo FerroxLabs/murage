@@ -110,7 +110,7 @@ icon: Clock
 
 ## Known limits in 1.0.3
 
-Always ask reads a command as it is written. It is a strong first line, and a few command shapes still get past it. A per-command sandbox, which stops the write itself, is the planned next step.
+Always ask reads a command as it is written. It is a strong first line, and a few command shapes still get past it. A per-command block, which stops the write itself, is the planned next step.
 
 - **A folder named in a setting, a variable or another command's output** is not followed, because Always ask reads only what the text spells out. Deleting or mirroring into a folder held in a variable still asks.
 - **Routines keep their 1.0.2 behaviour for writes whose folder sits in a variable.** On a scheduled or manual routine run, such a write runs without a card and the run history records a line for it. Owner turns, webhooks and every other rule are unchanged.

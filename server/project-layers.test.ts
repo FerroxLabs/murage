@@ -124,7 +124,7 @@ it("the budget: nothing trimmed on a normal window; on a small one the transcrip
   expect(tiny.caps.transcript).toBeLessThan(PROJECT_LAYER_CAPS.transcript);
   // the owner's own layers are never cut for the model's window
   expect(tiny.caps.brief).toBe(PROJECT_LAYER_CAPS.brief);
-  expect(rendered(trimmedLine(tiny.trimmed))).toBe("This model has a small context window, so earlier messages, remembered notes, the project summary, the board were shortened. Ask for what you need with mcp__agents__project_read_messages or mcp__murage-memory__memory_search.");
+  expect(rendered(trimmedLine(tiny.trimmed))).toBe("This model has a small context window, so earlier messages, remembered notes, the project summary, the board were shortened. Ask for what you need with mcp__agents__project_read_messages or mcp__murage_memory__memory_search.");
   expect(trimmedLine([])).toBe("");
 });
 

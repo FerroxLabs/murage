@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import {posix,win32} from 'node:path';
-import {known,opaque,type Invocation,type Value,type WipeEffect,type EffectRecord,type ShellState} from './types.ts';
+import {known,opaque,type Invocation,type InvocationSnapshot,type Value,type WipeEffect,type EffectRecord,type ShellState} from './types.ts';
 import {operand} from './expand.ts';
 import {peel} from './invocation.ts';
-import {effectRecord} from './effect-records.ts';
+import {effectRecord,invocationSnapshot} from './effect-records.ts';
 import {effectRecordsOf} from './programs.ts';
 type Expr={op:'test';name:string;value?:string;command?:Value[]}|{op:'!'|'&'|'|'|',';left:Expr;right?:Expr};
 type Flow={restricted:boolean;root:boolean};
@@ -15,8 +15,10 @@ function patternMatches(name:string,pattern:string,start:string):boolean {
  const path=start.includes('\\')?win32:posix,candidate=/name$/.test(name)&&!/wholename$/.test(name)?path.basename(start.replace(/[\\/]$/,'')):start;
  try{const source=/regex$/.test(name)?pattern:pattern.replace(/[.+^${}()|[\]\\]/g,'\\$&').replaceAll('*','.*').replaceAll('?','.');return new RegExp('^(?:'+source+')$',/^-i/.test(name)?'i':'').test(candidate);}catch{return false;}
 }
-/** Boolean evaluation respects action order and caps the abstract guard domain at four states. */
-export function findRecords(inv:Invocation,produceOnly=false):EffectRecord[] {
+/** Boolean evaluation respects action order and caps the abstract guard domain at four states.
+ * One find is one origin: its snapshot (shared with the caller's redirect records when
+ * passed in) and its -L/-H scan are read once, never once per root (H52 part 1). */
+export function findRecords(inv:Invocation,produceOnly=false,snapshot?:InvocationSnapshot):EffectRecord[] {
  // The external find replacement token remains a token even when a host parser
  // represented its empty braces as a script-block value.
  const args=inv.argv.map((value,i)=>inv.rawArgv[i]?.raw==='{}'?known('{}'):value),words=args.map(str);let at=0;while(at<args.length&&/^-[LHP]$/.test(words[at]!))at++;
@@ -24,7 +26,7 @@ export function findRecords(inv:Invocation,produceOnly=false):EffectRecord[] {
  const expr:Expr[]=[],ops:string[]=[],precedence:Record<string,number>={'!':4,'&':3,'|':2,',':1};let prior=false;
  const apply=()=>{const op=ops.pop() as '!'|'&'|'|'|',',right=expr.pop();if(!right)return;if(op==='!')expr.push({op,left:right});else {const left=expr.pop();if(left)expr.push({op,left,right});}};
  const operator=(op:string)=>{while(ops.length&&ops.at(-1)!=='('&&(precedence[ops.at(-1)!]??0)>=(precedence[op]??0))apply();ops.push(op);};
- const units:Expr[]=[];let minDepth=0;
+ const units:Expr[]=[];let minDepth=0,origin=snapshot;const follow=inv.argv.some(v=>v.k==='known'&&/^-[LH]$/.test(v.s));
  for(let i=at;i<args.length;i++){
   const name=words[i]!;
   if(['-a','-and','-o','-or',','].includes(name)){operator(name===','?',':name==='-a'||name==='-and'?'&':'|');prior=false;continue;}
@@ -57,7 +59,7 @@ export function findRecords(inv:Invocation,produceOnly=false):EffectRecord[] {
    if(flows.length&&(name==='-delete'||node.command||/^-print0?$/.test(name))){
     const wholeTree=flows.some(flow=>!flow.restricted),rootSelf=flows.some(flow=>flow.root);
     const entry:Value=root.k==='known'?{...opaque('find-entry'),entryOf:{start:root.s,wholeTree,rootSelf}}:opaque('find-entry');
-    if(!produceOnly&&name==='-delete'&&wholeTree)effects.push(effectRecord({k:'delete',target:root,recursive:true,follow:inv.argv.some(v=>v.k==='known'&&/^-[LH]$/.test(v.s))},inv));
+    if(!produceOnly&&name==='-delete'&&wholeTree)effects.push(effectRecord({k:'delete',target:root,recursive:true,follow},origin??=invocationSnapshot(inv)));
     if(/^-print0?$/.test(name))printed.push(entry);
     if(node.command&&!produceOnly){
      const argv=node.command.map(value=>value.k==='known'&&value.s==='{}'?entry:value);

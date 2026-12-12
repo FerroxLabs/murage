@@ -130,7 +130,8 @@ export function parseNativeJsonConfig(text: string, displayPath: string): Record
   if (!text.trim()) return {};
   let parsed: unknown;
   try {
-    parsed = registerBusyloopPayloadSite("read", JSON.parse(text));
+    // a UTF-8 BOM is not part of the JSON; the bytes on disk are left as they are
+    parsed = registerBusyloopPayloadSite("read", JSON.parse(text.replace(/^\uFEFF/, "")));
   } catch {
     throw new NativeConfigRefusal(displayPath, looksLikeJsonc(text) ? "comments" : "invalid-json");
   }

@@ -1,0 +1,4128 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "q1026copypass-copyrev",
+    "account": "claude opus 5.5 subagents, independent copy review (they made no repo writes) of the q1026-copypass H106 debt: the English and 7 translations of 75 main keys (the translations drafted by this lane), the 5 fr informal and 1 hi fixes, and the strings shipped on dev/1026-next d2a57ac68f with no review entry (not their author; the shipped es and pt-br cloudConnect.notConnected texts are corrections the first reviewer proposed, applied by the lane and passed by a second independent reviewer)"
+  },
+  "author": "q1026-copypass",
+  "date": "2026-12-11",
+  "base": "d2a57ac68f",
+  "scope": "q1026-copypass H106 (MAIN-RULING COPY DEBT :23977): every string on dev/1026-next d2a57ac68f with no review entry, the 525 strings this lane drafted (75 keys x 7 languages), the 5 fr informal, 1 hi and 2 reviewer-corrected es/pt-br fixes, and reviewers.json with the new seat",
+  "strings": {
+    "en:tts.unsupportedLanguage": {
+      "text": "Speech does not support that language.",
+      "en": "Speech does not support that language.",
+      "verdict": "pass"
+    },
+    "en:updates.early.title": {
+      "text": "Get updates early",
+      "en": "Get updates early",
+      "verdict": "pass"
+    },
+    "en:updates.early.note": {
+      "text": "Get new versions a day before everyone else. Murage doesn't track who turns this on.",
+      "en": "Get new versions a day before everyone else. Murage doesn't track who turns this on.",
+      "verdict": "pass"
+    },
+    "en:updates.early.saveError": {
+      "text": "Couldn't save this setting. Try again.",
+      "en": "Couldn't save this setting. Try again.",
+      "verdict": "pass"
+    },
+    "en:settings.l1.card.memory.notes": {
+      "text": "Saved notes",
+      "en": "Saved notes",
+      "verdict": "pass"
+    },
+    "en:botEmail.checkAgain": {
+      "text": "Check again",
+      "en": "Check again",
+      "verdict": "pass"
+    },
+    "en:projects.lifecycle.reopenNeedsApp": {
+      "text": "Reopen it from the Murage app on your computer.",
+      "en": "Reopen it from the Murage app on your computer.",
+      "verdict": "pass"
+    },
+    "en:sendNotice.sendAgainFailed": {
+      "text": "That did not go through, and nothing was sent. Try again.",
+      "en": "That did not go through, and nothing was sent. Try again.",
+      "verdict": "pass"
+    },
+    "en:sendNotice.sendAgainUsed": {
+      "text": "Nothing was sent from this button. If you still need it, send the message again from the message box.",
+      "en": "Nothing was sent from this button. If you still need it, send the message again from the message box.",
+      "verdict": "pass"
+    },
+    "en:memoryNotes.title": {
+      "text": "Saved notes",
+      "en": "Saved notes",
+      "verdict": "pass"
+    },
+    "en:memoryNotes.subtitle": {
+      "text": "What your bots were asked to keep. Forget anything here.",
+      "en": "What your bots were asked to keep. Forget anything here.",
+      "verdict": "pass"
+    },
+    "en:memoryNotes.loading": {
+      "text": "Loading saved notes…",
+      "en": "Loading saved notes…",
+      "verdict": "pass"
+    },
+    "en:memoryNotes.loadFailed": {
+      "text": "Saved notes did not load.",
+      "en": "Saved notes did not load.",
+      "verdict": "pass"
+    },
+    "en:memoryNotes.tryAgain": {
+      "text": "Try again",
+      "en": "Try again",
+      "verdict": "pass"
+    },
+    "en:memoryNotes.failed": {
+      "text": "That did not work. Nothing was changed. Try again.",
+      "en": "That did not work. Nothing was changed. Try again.",
+      "verdict": "pass"
+    },
+    "en:memoryNotes.empty": {
+      "text": "No saved notes yet. When you ask a bot to remember something, it shows up here.",
+      "en": "No saved notes yet. When you ask a bot to remember something, it shows up here.",
+      "verdict": "pass"
+    },
+    "en:memoryNotes.listLabel": {
+      "text": "Saved notes",
+      "en": "Saved notes",
+      "verdict": "pass"
+    },
+    "en:memoryNotes.filter": {
+      "text": "Bot",
+      "en": "Bot",
+      "verdict": "pass"
+    },
+    "en:memoryNotes.allBots": {
+      "text": "All bots",
+      "en": "All bots",
+      "verdict": "pass"
+    },
+    "en:memoryNotes.unknownBot": {
+      "text": "A removed bot",
+      "en": "A removed bot",
+      "verdict": "pass"
+    },
+    "en:memoryNotes.place.direct": {
+      "text": "only you",
+      "en": "only you",
+      "verdict": "pass"
+    },
+    "en:memoryNotes.place.workspace": {
+      "text": "all your bots, only you",
+      "en": "all your bots, only you",
+      "verdict": "pass"
+    },
+    "en:memoryNotes.place.guest": {
+      "text": "a guest chat",
+      "en": "a guest chat",
+      "verdict": "pass"
+    },
+    "en:memoryNotes.place.named": {
+      "text": "in {name}",
+      "en": "in {name}",
+      "verdict": "pass"
+    },
+    "en:memoryNotes.place.shared": {
+      "text": "a shared chat",
+      "en": "a shared chat",
+      "verdict": "pass"
+    },
+    "en:memoryNotes.state.replaced": {
+      "text": "replaced by a newer note",
+      "en": "replaced by a newer note",
+      "verdict": "pass"
+    },
+    "en:memoryNotes.state.archived": {
+      "text": "archived",
+      "en": "archived",
+      "verdict": "pass"
+    },
+    "en:memoryNotes.forget": {
+      "text": "Forget",
+      "en": "Forget",
+      "verdict": "pass"
+    },
+    "en:memoryNotes.forgetLabel": {
+      "text": "Forget: {text}",
+      "en": "Forget: {text}",
+      "verdict": "pass"
+    },
+    "en:memoryNotes.confirm": {
+      "text": "Forget this note? Bots will not see it again. This cannot be undone.",
+      "en": "Forget this note? Bots will not see it again. This cannot be undone.",
+      "verdict": "pass"
+    },
+    "en:memoryNotes.forgetConfirm": {
+      "text": "Forget it",
+      "en": "Forget it",
+      "verdict": "pass"
+    },
+    "en:memoryNotes.alsoRemembered": {
+      "text": "Also remembered: {line}",
+      "en": "Also remembered: {line}",
+      "verdict": "pass"
+    },
+    "en:memoryNotes.forgetTheseToo": {
+      "text": "Forget these too",
+      "en": "Forget these too",
+      "verdict": "pass"
+    },
+    "en:memoryNotes.cancel": {
+      "text": "Cancel",
+      "en": "Cancel",
+      "verdict": "pass"
+    },
+    "en:memoryNotes.forgotten": {
+      "text": "Forgotten. A chat that is open right now lets go of it at its next message.",
+      "en": "Forgotten. A chat that is open right now lets go of it at its next message.",
+      "verdict": "pass"
+    },
+    "en:memoryNotes.notFullyForgotten": {
+      "text": "Removed from your notes. Not fully forgotten yet: Murage finishes wiping it shortly.",
+      "en": "Removed from your notes. Not fully forgotten yet: Murage finishes wiping it shortly.",
+      "verdict": "pass"
+    },
+    "en:memoryNotes.forgottenAtNextStart": {
+      "text": "Removed from your notes. Not fully forgotten yet: a copy from before this update still holds it. Murage tries to wipe it each time it starts, until it is gone.",
+      "en": "Removed from your notes. Not fully forgotten yet: a copy from before this update still holds it. Murage tries to wipe it each time it starts, until it is gone.",
+      "verdict": "pass"
+    },
+    "en:memoryNotes.stillRemoving": {
+      "text": "Removed from your notes. Not fully forgotten yet: a copy from before this update still holds it. Murage tries again to wipe it each time it starts.",
+      "en": "Removed from your notes. Not fully forgotten yet: a copy from before this update still holds it. Murage tries again to wipe it each time it starts.",
+      "verdict": "pass"
+    },
+    "en:memoryNotes.allBotsNote": {
+      "text": "All your bots",
+      "en": "All your bots",
+      "verdict": "pass"
+    },
+    "en:memoryNotes.declineConfirm": {
+      "text": "Don't keep this? The bot cannot save it again.",
+      "en": "Don't keep this? The bot cannot save it again.",
+      "verdict": "fail",
+      "note": "Promise the product cannot keep: declining only raises the bot save cut so a repeat of that same save (called before the decline) is refused (server/memcore/door.ts:134, note-store.ts:74-76); a later new save of the same text is accepted, so the bot can save it again."
+    },
+    "en:memoryNotes.declineYes": {
+      "text": "Don't keep it",
+      "en": "Don't keep it",
+      "verdict": "pass"
+    },
+    "en:memoryNotes.waiting.title": {
+      "text": "Waiting for you ({count})",
+      "en": "Waiting for you ({count})",
+      "verdict": "pass"
+    },
+    "en:memoryNotes.waiting.subtitle": {
+      "text": "A bot asked to keep these. Nothing is saved until you say yes.",
+      "en": "A bot asked to keep these. Nothing is saved until you say yes.",
+      "verdict": "pass"
+    },
+    "en:memoryNotes.waiting.listLabel": {
+      "text": "Saves waiting for you",
+      "en": "Saves waiting for you",
+      "verdict": "pass"
+    },
+    "en:memoryNotes.keep": {
+      "text": "Keep",
+      "en": "Keep",
+      "verdict": "pass"
+    },
+    "en:memoryNotes.keepLabel": {
+      "text": "Keep: {text}",
+      "en": "Keep: {text}",
+      "verdict": "pass"
+    },
+    "en:memoryNotes.decline": {
+      "text": "Don't keep",
+      "en": "Don't keep",
+      "verdict": "pass"
+    },
+    "en:memoryNotes.declineLabel": {
+      "text": "Don't keep: {text}",
+      "en": "Don't keep: {text}",
+      "verdict": "pass"
+    },
+    "en:memoryNotes.kept": {
+      "text": "Kept. Your bot has it from its next message.",
+      "en": "Kept. Your bot has it from its next message.",
+      "verdict": "pass"
+    },
+    "en:memoryNotes.declined": {
+      "text": "Not kept. Nothing was saved.",
+      "en": "Not kept. Nothing was saved.",
+      "verdict": "pass"
+    },
+    "en:memoryNotes.more": {
+      "text": "Show older notes",
+      "en": "Show older notes",
+      "verdict": "pass"
+    },
+    "en:memoryReview.forgetNote": {
+      "text": "Forget removes this saved memory, and your bots stop recalling it at once. It does not change your chats or anything a bot wrote in its own notebook. To remove those, delete the chat or ask the bot to remove the line from its notebook.",
+      "en": "Forget removes this saved memory, and your bots stop recalling it at once. It does not change your chats or anything a bot wrote in its own notebook. To remove those, delete the chat or ask the bot to remove the line from its notebook.",
+      "verdict": "pass"
+    },
+    "en:memoryLearning.semantic.recallEmpty": {
+      "text": "The last recall could not read memory, so the bot got nothing from it.",
+      "en": "The last recall could not read memory, so the bot got nothing from it.",
+      "verdict": "pass"
+    },
+    "en:memoryLearning.semantic.recallKeyword": {
+      "text": "Smart search did not answer the last recall, so it used keywords only.",
+      "en": "Smart search did not answer the last recall, so it used keywords only.",
+      "verdict": "pass"
+    },
+    "en:memorySettings.backlogWaiting": {
+      "text": "{count} waiting to be processed.",
+      "en": "{count} waiting to be processed.",
+      "verdict": "pass"
+    },
+    "en:cloudConnect.notConnected": {
+      "text": "Your Cloud home is not connected yet.",
+      "en": "Your Cloud home is not connected yet.",
+      "verdict": "pass"
+    },
+    "en:cloudConnect.connect": {
+      "text": "Connect",
+      "en": "Connect",
+      "verdict": "pass"
+    },
+    "en:cloudConnect.myCloudPointer": {
+      "text": "If it stays this way, My Cloud on the Murage site shows what is going on.",
+      "en": "If it stays this way, My Cloud on the Murage site shows what is going on.",
+      "verdict": "pass"
+    },
+    "en:learnAboutMe.forgotten": {
+      "text": "Forgotten.",
+      "en": "Forgotten.",
+      "verdict": "pass"
+    },
+    "en:engines.otherAccount": {
+      "text": "Signed in. To use another account, sign in again here.",
+      "en": "Signed in. To use another account, sign in again here.",
+      "verdict": "pass"
+    },
+    "en:triage.row.batch": {
+      "text": "can be approved together",
+      "en": "can be approved together",
+      "verdict": "pass"
+    },
+    "en:triage.title": {
+      "text": "Chief's suggestion",
+      "en": "Chief's suggestion",
+      "verdict": "pass"
+    },
+    "en:triage.review.one": {
+      "text": "Review {n} card",
+      "en": "Review {n} card",
+      "verdict": "pass"
+    },
+    "en:triage.review.other": {
+      "text": "Review {n} cards",
+      "en": "Review {n} cards",
+      "verdict": "pass"
+    },
+    "en:triage.own": {
+      "text": "{m} to answer yourself",
+      "en": "{m} to answer yourself",
+      "verdict": "pass"
+    },
+    "en:triage.more": {
+      "text": "{n} more you can review on your computer",
+      "en": "{n} more you can review on your computer",
+      "verdict": "pass"
+    },
+    "en:triage.progress": {
+      "text": "{approved} approved, {left} still waiting",
+      "en": "{approved} approved, {left} still waiting",
+      "verdict": "pass"
+    },
+    "en:triage.approvedOnly": {
+      "text": "{approved} approved",
+      "en": "{approved} approved",
+      "verdict": "pass"
+    },
+    "en:triage.desktopOnly": {
+      "text": "Review this in the Murage app on your computer or phone.",
+      "en": "Review this in the Murage app on your computer or phone.",
+      "verdict": "pass"
+    },
+    "en:triage.closed.applied": {
+      "text": "All reviewed.",
+      "en": "All reviewed.",
+      "verdict": "pass"
+    },
+    "en:triage.closed.stale": {
+      "text": "This suggestion is out of date. Ask your Chief again.",
+      "en": "This suggestion is out of date. Ask your Chief again.",
+      "verdict": "pass"
+    },
+    "en:triage.closed.expired": {
+      "text": "This suggestion expired. Ask your Chief again.",
+      "en": "This suggestion expired. Ask your Chief again.",
+      "verdict": "pass"
+    },
+    "en:triage.closed.superseded": {
+      "text": "Replaced by a newer suggestion.",
+      "en": "Replaced by a newer suggestion.",
+      "verdict": "pass"
+    },
+    "en:triage.closed.stopped": {
+      "text": "Closed because you stopped the Chief. Ask again if you still want it.",
+      "en": "Closed because you stopped the Chief. Ask again if you still want it.",
+      "verdict": "pass"
+    },
+    "en:triage.closed.empty": {
+      "text": "Nothing left to review.",
+      "en": "Nothing left to review.",
+      "verdict": "pass"
+    },
+    "en:triage.unavailable": {
+      "text": "Murage is still getting this ready. Try again in a moment.",
+      "en": "Murage is still getting this ready. Try again in a moment.",
+      "verdict": "pass"
+    },
+    "en:triage.panel.heading.one": {
+      "text": "Review {n} card",
+      "en": "Review {n} card",
+      "verdict": "pass"
+    },
+    "en:triage.panel.heading.other": {
+      "text": "Review {n} cards",
+      "en": "Review {n} cards",
+      "verdict": "pass"
+    },
+    "en:triage.panel.approve": {
+      "text": "Approve {n}",
+      "en": "Approve {n}",
+      "verdict": "pass"
+    },
+    "en:triage.panel.cancel": {
+      "text": "Cancel",
+      "en": "Cancel",
+      "verdict": "pass"
+    },
+    "en:triage.panel.ownHeading": {
+      "text": "Answer this one yourself",
+      "en": "Answer this one yourself",
+      "verdict": "pass"
+    },
+    "en:triage.panel.open": {
+      "text": "Open",
+      "en": "Open",
+      "verdict": "pass"
+    },
+    "en:triage.panel.nothing": {
+      "text": "Nothing here can be batched. Answer these yourself.",
+      "en": "Nothing here can be batched. Answer these yourself.",
+      "verdict": "pass"
+    },
+    "en:triage.panel.timedOut": {
+      "text": "The list was open too long, so it was checked again. Check your ticks and press Approve again.",
+      "en": "The list was open too long, so it was checked again. Check your ticks and press Approve again.",
+      "verdict": "pass"
+    },
+    "en:triage.panel.changed": {
+      "text": "This suggestion changed. Press Review again.",
+      "en": "This suggestion changed. Press Review again.",
+      "verdict": "pass"
+    },
+    "en:triage.panel.outOfScope": {
+      "text": "Not available on this device.",
+      "en": "Not available on this device.",
+      "verdict": "pass"
+    },
+    "en:triage.panel.changedCard": {
+      "text": "This card changed after your Chief looked at it.",
+      "en": "This card changed after your Chief looked at it.",
+      "verdict": "pass"
+    },
+    "en:mcp.ownApp.undoHint": {
+      "text": "To stop using your own app for this tool, remove the tool and add it again.",
+      "en": "To stop using your own app for this tool, remove the tool and add it again.",
+      "verdict": "pass"
+    },
+    "en:approveAll.review.title.one": {
+      "text": "Review {n} approval",
+      "en": "Review {n} approval",
+      "verdict": "pass"
+    },
+    "en:approveAll.review.title.other": {
+      "text": "Review {n} approvals",
+      "en": "Review {n} approvals",
+      "verdict": "pass"
+    },
+    "en:approveAll.review.gone": {
+      "text": "Not on this list now",
+      "en": "Not on this list now",
+      "verdict": "pass"
+    },
+    "en:approveAll.review.new": {
+      "text": "New",
+      "en": "New",
+      "verdict": "pass"
+    },
+    "en:approveAll.review.expired": {
+      "text": "This list is out of date. Nothing was approved.",
+      "en": "This list is out of date. Nothing was approved.",
+      "verdict": "pass"
+    },
+    "en:approveAll.review.refresh": {
+      "text": "Refresh list",
+      "en": "Refresh list",
+      "verdict": "pass"
+    },
+    "en:approveAll.review.refreshing": {
+      "text": "Refreshing the list…",
+      "en": "Refreshing the list…",
+      "verdict": "pass"
+    },
+    "en:approveAll.review.unconfirmed": {
+      "text": "Murage could not confirm the result. Approved cards leave the list.",
+      "en": "Murage could not confirm the result. Approved cards leave the list.",
+      "verdict": "pass"
+    },
+    "en:approveAll.review.result.approved": {
+      "text": "Approved",
+      "en": "Approved",
+      "verdict": "pass"
+    },
+    "en:approveAll.review.result.stopped": {
+      "text": "Stopped waiting",
+      "en": "Stopped waiting",
+      "verdict": "pass"
+    },
+    "en:approveAll.review.result.changed": {
+      "text": "Changed since you reviewed it. Still waiting.",
+      "en": "Changed since you reviewed it. Still waiting.",
+      "verdict": "pass"
+    },
+    "en:approveAll.review.result.still": {
+      "text": "Still waiting: {why}",
+      "en": "Still waiting: {why}",
+      "verdict": "pass"
+    },
+    "en:approveAll.review.result.batchChanged": {
+      "text": "Not approved: Approve all stopped at a card that changed",
+      "en": "Not approved: Approve all stopped at a card that changed",
+      "verdict": "pass"
+    },
+    "en:approveAll.review.result.waiting": {
+      "text": "Still waiting",
+      "en": "Still waiting",
+      "verdict": "pass"
+    },
+    "de:tts.unsupportedLanguage": {
+      "text": "Diese Sprache wird für Sprachausgabe nicht unterstützt.",
+      "en": "Speech does not support that language.",
+      "verdict": "pass"
+    },
+    "de:updates.early.title": {
+      "text": "Updates früher erhalten",
+      "en": "Get updates early",
+      "verdict": "pass"
+    },
+    "de:updates.early.note": {
+      "text": "Neue Versionen einen Tag vor allen anderen erhalten. Murage verfolgt nicht, wer das einschaltet.",
+      "en": "Get new versions a day before everyone else. Murage doesn't track who turns this on.",
+      "verdict": "pass"
+    },
+    "de:updates.early.saveError": {
+      "text": "Diese Einstellung konnte nicht gespeichert werden. Versuche es noch einmal.",
+      "en": "Couldn't save this setting. Try again.",
+      "verdict": "pass"
+    },
+    "de:settings.l1.card.memory.notes": {
+      "text": "Gespeicherte Notizen",
+      "en": "Saved notes",
+      "verdict": "pass"
+    },
+    "de:botEmail.checkAgain": {
+      "text": "Erneut prüfen",
+      "en": "Check again",
+      "verdict": "pass"
+    },
+    "de:projects.lifecycle.reopenNeedsApp": {
+      "text": "Öffne es wieder in der Murage-App auf deinem Computer.",
+      "en": "Reopen it from the Murage app on your computer.",
+      "verdict": "pass"
+    },
+    "de:sendNotice.sendAgainFailed": {
+      "text": "Das hat nicht geklappt, und es wurde nichts gesendet. Versuche es noch einmal.",
+      "en": "That did not go through, and nothing was sent. Try again.",
+      "verdict": "pass"
+    },
+    "de:sendNotice.sendAgainUsed": {
+      "text": "Über diese Schaltfläche wurde nichts gesendet. Wenn du die Nachricht noch brauchst, sende sie erneut über das Eingabefeld.",
+      "en": "Nothing was sent from this button. If you still need it, send the message again from the message box.",
+      "verdict": "pass"
+    },
+    "de:memoryNotes.title": {
+      "text": "Gespeicherte Notizen",
+      "en": "Saved notes",
+      "verdict": "pass"
+    },
+    "de:memoryNotes.subtitle": {
+      "text": "Was sich deine Bots merken sollten. Hier kannst du alles davon vergessen lassen.",
+      "en": "What your bots were asked to keep. Forget anything here.",
+      "verdict": "pass"
+    },
+    "de:memoryNotes.loading": {
+      "text": "Gespeicherte Notizen werden geladen…",
+      "en": "Loading saved notes…",
+      "verdict": "pass"
+    },
+    "de:memoryNotes.loadFailed": {
+      "text": "Die gespeicherten Notizen konnten nicht geladen werden.",
+      "en": "Saved notes did not load.",
+      "verdict": "pass"
+    },
+    "de:memoryNotes.tryAgain": {
+      "text": "Erneut versuchen",
+      "en": "Try again",
+      "verdict": "pass"
+    },
+    "de:memoryNotes.failed": {
+      "text": "Das hat nicht funktioniert. Es wurde nichts geändert. Versuche es noch einmal.",
+      "en": "That did not work. Nothing was changed. Try again.",
+      "verdict": "pass"
+    },
+    "de:memoryNotes.empty": {
+      "text": "Noch keine gespeicherten Notizen. Wenn du einen Bot bittest, sich etwas zu merken, erscheint es hier.",
+      "en": "No saved notes yet. When you ask a bot to remember something, it shows up here.",
+      "verdict": "pass"
+    },
+    "de:memoryNotes.listLabel": {
+      "text": "Gespeicherte Notizen",
+      "en": "Saved notes",
+      "verdict": "pass"
+    },
+    "de:memoryNotes.filter": {
+      "text": "Nach Bot filtern",
+      "en": "Bot",
+      "verdict": "pass"
+    },
+    "de:memoryNotes.allBots": {
+      "text": "Alle Bots",
+      "en": "All bots",
+      "verdict": "pass"
+    },
+    "de:memoryNotes.unknownBot": {
+      "text": "Ein entfernter Bot",
+      "en": "A removed bot",
+      "verdict": "pass"
+    },
+    "de:memoryNotes.place.direct": {
+      "text": "nur du",
+      "en": "only you",
+      "verdict": "pass"
+    },
+    "de:memoryNotes.place.workspace": {
+      "text": "alle deine Bots, nur du",
+      "en": "all your bots, only you",
+      "verdict": "pass"
+    },
+    "de:memoryNotes.place.guest": {
+      "text": "ein Gastchat",
+      "en": "a guest chat",
+      "verdict": "pass"
+    },
+    "de:memoryNotes.place.named": {
+      "text": "in „{name}“",
+      "en": "in {name}",
+      "verdict": "pass"
+    },
+    "de:memoryNotes.place.shared": {
+      "text": "ein geteilter Chat",
+      "en": "a shared chat",
+      "verdict": "pass"
+    },
+    "de:memoryNotes.state.replaced": {
+      "text": "durch eine neuere Notiz ersetzt",
+      "en": "replaced by a newer note",
+      "verdict": "pass"
+    },
+    "de:memoryNotes.state.archived": {
+      "text": "archiviert",
+      "en": "archived",
+      "verdict": "pass"
+    },
+    "de:memoryNotes.forget": {
+      "text": "Vergessen",
+      "en": "Forget",
+      "verdict": "pass"
+    },
+    "de:memoryNotes.forgetLabel": {
+      "text": "Vergessen: {text}",
+      "en": "Forget: {text}",
+      "verdict": "pass"
+    },
+    "de:memoryNotes.confirm": {
+      "text": "Diese Notiz vergessen? Bots sehen sie dann nicht mehr. Das lässt sich nicht rückgängig machen.",
+      "en": "Forget this note? Bots will not see it again. This cannot be undone.",
+      "verdict": "pass"
+    },
+    "de:memoryNotes.forgetConfirm": {
+      "text": "Ja, vergessen",
+      "en": "Forget it",
+      "verdict": "pass"
+    },
+    "de:memoryNotes.alsoRemembered": {
+      "text": "Ebenfalls gemerkt: {line}",
+      "en": "Also remembered: {line}",
+      "verdict": "pass"
+    },
+    "de:memoryNotes.forgetTheseToo": {
+      "text": "Diese auch vergessen",
+      "en": "Forget these too",
+      "verdict": "pass"
+    },
+    "de:memoryNotes.cancel": {
+      "text": "Abbrechen",
+      "en": "Cancel",
+      "verdict": "pass"
+    },
+    "de:memoryNotes.forgotten": {
+      "text": "Vergessen. Ein Chat, der gerade offen ist, verwirft sie mit seiner nächsten Nachricht.",
+      "en": "Forgotten. A chat that is open right now lets go of it at its next message.",
+      "verdict": "pass"
+    },
+    "de:memoryNotes.notFullyForgotten": {
+      "text": "Aus deinen Notizen entfernt. Noch nicht ganz vergessen: Murage löscht sie in Kürze vollständig.",
+      "en": "Removed from your notes. Not fully forgotten yet: Murage finishes wiping it shortly.",
+      "verdict": "pass"
+    },
+    "de:memoryNotes.forgottenAtNextStart": {
+      "text": "Aus deinen Notizen entfernt. Noch nicht ganz vergessen: Eine Kopie von vor diesem Update enthält sie noch. Murage versucht bei jedem Start, sie zu löschen, bis sie weg ist.",
+      "en": "Removed from your notes. Not fully forgotten yet: a copy from before this update still holds it. Murage tries to wipe it each time it starts, until it is gone.",
+      "verdict": "pass"
+    },
+    "de:memoryNotes.stillRemoving": {
+      "text": "Aus deinen Notizen entfernt. Noch nicht ganz vergessen: Eine Kopie von vor diesem Update enthält sie noch. Murage versucht bei jedem Start erneut, sie zu löschen.",
+      "en": "Removed from your notes. Not fully forgotten yet: a copy from before this update still holds it. Murage tries again to wipe it each time it starts.",
+      "verdict": "pass"
+    },
+    "de:memoryNotes.allBotsNote": {
+      "text": "Alle deine Bots",
+      "en": "All your bots",
+      "verdict": "pass"
+    },
+    "de:memoryNotes.declineConfirm": {
+      "text": "Nicht behalten? Der Bot kann das dann nicht noch einmal speichern.",
+      "en": "Don't keep this? The bot cannot save it again.",
+      "verdict": "pass"
+    },
+    "de:memoryNotes.declineYes": {
+      "text": "Nicht behalten",
+      "en": "Don't keep it",
+      "verdict": "pass"
+    },
+    "de:memoryNotes.waiting.title": {
+      "text": "Wartet auf dich ({count})",
+      "en": "Waiting for you ({count})",
+      "verdict": "pass"
+    },
+    "de:memoryNotes.waiting.subtitle": {
+      "text": "Ein Bot möchte diese Notizen behalten. Gespeichert wird erst, wenn du zustimmst.",
+      "en": "A bot asked to keep these. Nothing is saved until you say yes.",
+      "verdict": "pass"
+    },
+    "de:memoryNotes.waiting.listLabel": {
+      "text": "Speicherungen, die auf dich warten",
+      "en": "Saves waiting for you",
+      "verdict": "pass"
+    },
+    "de:memoryNotes.keep": {
+      "text": "Behalten",
+      "en": "Keep",
+      "verdict": "pass"
+    },
+    "de:memoryNotes.keepLabel": {
+      "text": "Behalten: {text}",
+      "en": "Keep: {text}",
+      "verdict": "pass"
+    },
+    "de:memoryNotes.decline": {
+      "text": "Nicht behalten",
+      "en": "Don't keep",
+      "verdict": "pass"
+    },
+    "de:memoryNotes.declineLabel": {
+      "text": "Nicht behalten: {text}",
+      "en": "Don't keep: {text}",
+      "verdict": "pass"
+    },
+    "de:memoryNotes.kept": {
+      "text": "Behalten. Dein Bot kennt sie ab seiner nächsten Nachricht.",
+      "en": "Kept. Your bot has it from its next message.",
+      "verdict": "pass"
+    },
+    "de:memoryNotes.declined": {
+      "text": "Nicht behalten. Es wurde nichts gespeichert.",
+      "en": "Not kept. Nothing was saved.",
+      "verdict": "pass"
+    },
+    "de:memoryNotes.more": {
+      "text": "Ältere Notizen anzeigen",
+      "en": "Show older notes",
+      "verdict": "pass"
+    },
+    "de:memoryReview.forgetNote": {
+      "text": "Vergessen entfernt diese gespeicherte Erinnerung, und deine Bots rufen sie sofort nicht mehr ab. Deine Chats und alles, was ein Bot in sein eigenes Notizbuch geschrieben hat, bleiben unverändert. Um das zu entfernen, lösche den Chat oder bitte den Bot, die Zeile aus seinem Notizbuch zu entfernen.",
+      "en": "Forget removes this saved memory, and your bots stop recalling it at once. It does not change your chats or anything a bot wrote in its own notebook. To remove those, delete the chat or ask the bot to remove the line from its notebook.",
+      "verdict": "pass"
+    },
+    "de:memoryLearning.semantic.recallEmpty": {
+      "text": "Der letzte Abruf konnte das Gedächtnis nicht lesen, daher hat der Bot nichts daraus erhalten.",
+      "en": "The last recall could not read memory, so the bot got nothing from it.",
+      "verdict": "pass"
+    },
+    "de:memoryLearning.semantic.recallKeyword": {
+      "text": "Die intelligente Suche hat beim letzten Abruf nicht geantwortet, daher wurden nur Stichwörter verwendet.",
+      "en": "Smart search did not answer the last recall, so it used keywords only.",
+      "verdict": "pass"
+    },
+    "de:memorySettings.backlogWaiting": {
+      "text": "{count} warten auf die Verarbeitung.",
+      "en": "{count} waiting to be processed.",
+      "verdict": "pass"
+    },
+    "de:cloudConnect.notConnected": {
+      "text": "Dein Cloud-Home ist noch nicht verbunden.",
+      "en": "Your Cloud home is not connected yet.",
+      "verdict": "pass"
+    },
+    "de:cloudConnect.connect": {
+      "text": "Verbinden",
+      "en": "Connect",
+      "verdict": "pass"
+    },
+    "de:cloudConnect.myCloudPointer": {
+      "text": "Wenn es so bleibt, zeigt dir My Cloud auf der Murage-Website, was los ist.",
+      "en": "If it stays this way, My Cloud on the Murage site shows what is going on.",
+      "verdict": "pass"
+    },
+    "de:learnAboutMe.forgotten": {
+      "text": "Vergessen.",
+      "en": "Forgotten.",
+      "verdict": "pass"
+    },
+    "de:engines.otherAccount": {
+      "text": "Angemeldet. Um ein anderes Konto zu nutzen, melde dich hier erneut an.",
+      "en": "Signed in. To use another account, sign in again here.",
+      "verdict": "pass"
+    },
+    "de:triage.row.batch": {
+      "text": "kann gemeinsam genehmigt werden",
+      "en": "can be approved together",
+      "verdict": "pass"
+    },
+    "de:triage.title": {
+      "text": "Vorschlag vom Chief",
+      "en": "Chief's suggestion",
+      "verdict": "pass"
+    },
+    "de:triage.review.one": {
+      "text": "{n} Karte prüfen",
+      "en": "Review {n} card",
+      "verdict": "pass"
+    },
+    "de:triage.review.other": {
+      "text": "{n} Karten prüfen",
+      "en": "Review {n} cards",
+      "verdict": "pass"
+    },
+    "de:triage.own": {
+      "text": "{m} beantwortest du selbst",
+      "en": "{m} to answer yourself",
+      "verdict": "pass"
+    },
+    "de:triage.more": {
+      "text": "{n} weitere kannst du auf deinem Computer prüfen",
+      "en": "{n} more you can review on your computer",
+      "verdict": "pass"
+    },
+    "de:triage.progress": {
+      "text": "{approved} genehmigt, {left} warten noch",
+      "en": "{approved} approved, {left} still waiting",
+      "verdict": "pass"
+    },
+    "de:triage.approvedOnly": {
+      "text": "{approved} genehmigt",
+      "en": "{approved} approved",
+      "verdict": "pass"
+    },
+    "de:triage.desktopOnly": {
+      "text": "Prüfe das in der Murage-App auf deinem Computer oder Handy.",
+      "en": "Review this in the Murage app on your computer or phone.",
+      "verdict": "pass"
+    },
+    "de:triage.closed.applied": {
+      "text": "Alles geprüft.",
+      "en": "All reviewed.",
+      "verdict": "pass"
+    },
+    "de:triage.closed.stale": {
+      "text": "Dieser Vorschlag ist veraltet. Frag deinen Chief noch einmal.",
+      "en": "This suggestion is out of date. Ask your Chief again.",
+      "verdict": "pass"
+    },
+    "de:triage.closed.expired": {
+      "text": "Dieser Vorschlag ist abgelaufen. Frag deinen Chief noch einmal.",
+      "en": "This suggestion expired. Ask your Chief again.",
+      "verdict": "pass"
+    },
+    "de:triage.closed.superseded": {
+      "text": "Durch einen neueren Vorschlag ersetzt.",
+      "en": "Replaced by a newer suggestion.",
+      "verdict": "pass"
+    },
+    "de:triage.closed.stopped": {
+      "text": "Geschlossen, weil du den Chief gestoppt hast. Frag noch einmal, wenn du den Vorschlag noch willst.",
+      "en": "Closed because you stopped the Chief. Ask again if you still want it.",
+      "verdict": "pass"
+    },
+    "de:triage.closed.empty": {
+      "text": "Nichts mehr zu prüfen.",
+      "en": "Nothing left to review.",
+      "verdict": "pass"
+    },
+    "de:triage.unavailable": {
+      "text": "Murage bereitet das noch vor. Versuche es gleich noch einmal.",
+      "en": "Murage is still getting this ready. Try again in a moment.",
+      "verdict": "pass"
+    },
+    "de:triage.panel.heading.one": {
+      "text": "{n} Karte prüfen",
+      "en": "Review {n} card",
+      "verdict": "pass"
+    },
+    "de:triage.panel.heading.other": {
+      "text": "{n} Karten prüfen",
+      "en": "Review {n} cards",
+      "verdict": "pass"
+    },
+    "de:triage.panel.approve": {
+      "text": "{n} genehmigen",
+      "en": "Approve {n}",
+      "verdict": "pass"
+    },
+    "de:triage.panel.cancel": {
+      "text": "Abbrechen",
+      "en": "Cancel",
+      "verdict": "pass"
+    },
+    "de:triage.panel.ownHeading": {
+      "text": "Diese beantwortest du selbst",
+      "en": "Answer this one yourself",
+      "verdict": "pass"
+    },
+    "de:triage.panel.open": {
+      "text": "Öffnen",
+      "en": "Open",
+      "verdict": "pass"
+    },
+    "de:triage.panel.nothing": {
+      "text": "Hier lässt sich nichts gesammelt erledigen. Beantworte diese selbst.",
+      "en": "Nothing here can be batched. Answer these yourself.",
+      "verdict": "pass"
+    },
+    "de:triage.panel.timedOut": {
+      "text": "Die Liste war zu lange offen, deshalb wurde sie neu geprüft. Kontrolliere deine Häkchen und klicke erneut auf Genehmigen.",
+      "en": "The list was open too long, so it was checked again. Check your ticks and press Approve again.",
+      "verdict": "pass"
+    },
+    "de:triage.panel.changed": {
+      "text": "Dieser Vorschlag hat sich geändert. Klicke erneut auf Prüfen.",
+      "en": "This suggestion changed. Press Review again.",
+      "verdict": "pass"
+    },
+    "de:triage.panel.outOfScope": {
+      "text": "Auf diesem Gerät nicht verfügbar.",
+      "en": "Not available on this device.",
+      "verdict": "pass"
+    },
+    "de:triage.panel.changedCard": {
+      "text": "Diese Karte hat sich geändert, nachdem dein Chief sie angesehen hat.",
+      "en": "This card changed after your Chief looked at it.",
+      "verdict": "pass"
+    },
+    "de:mcp.ownApp.undoHint": {
+      "text": "Um deine eigene App für dieses Tool nicht mehr zu nutzen, entferne das Tool und füge es erneut hinzu.",
+      "en": "To stop using your own app for this tool, remove the tool and add it again.",
+      "verdict": "pass"
+    },
+    "de:approveAll.review.title.one": {
+      "text": "{n} Anfrage prüfen",
+      "en": "Review {n} approval",
+      "verdict": "pass"
+    },
+    "de:approveAll.review.title.other": {
+      "text": "{n} Anfragen prüfen",
+      "en": "Review {n} approvals",
+      "verdict": "pass"
+    },
+    "de:approveAll.review.gone": {
+      "text": "Nicht mehr auf dieser Liste",
+      "en": "Not on this list now",
+      "verdict": "pass"
+    },
+    "de:approveAll.review.new": {
+      "text": "Neu",
+      "en": "New",
+      "verdict": "pass"
+    },
+    "de:approveAll.review.expired": {
+      "text": "Diese Liste ist veraltet. Nichts wurde erlaubt.",
+      "en": "This list is out of date. Nothing was approved.",
+      "verdict": "pass"
+    },
+    "de:approveAll.review.refresh": {
+      "text": "Liste neu laden",
+      "en": "Refresh list",
+      "verdict": "pass"
+    },
+    "de:approveAll.review.refreshing": {
+      "text": "Liste wird neu geladen…",
+      "en": "Refreshing the list…",
+      "verdict": "pass"
+    },
+    "de:approveAll.review.unconfirmed": {
+      "text": "Murage konnte das Ergebnis nicht bestätigen. Erlaubte Karten verschwinden aus der Liste.",
+      "en": "Murage could not confirm the result. Approved cards leave the list.",
+      "verdict": "pass"
+    },
+    "de:approveAll.review.result.approved": {
+      "text": "Erlaubt",
+      "en": "Approved",
+      "verdict": "pass"
+    },
+    "de:approveAll.review.result.stopped": {
+      "text": "Wartet nicht mehr",
+      "en": "Stopped waiting",
+      "verdict": "pass"
+    },
+    "de:approveAll.review.result.changed": {
+      "text": "Seit deiner Prüfung geändert. Wartet noch.",
+      "en": "Changed since you reviewed it. Still waiting.",
+      "verdict": "pass"
+    },
+    "de:approveAll.review.result.still": {
+      "text": "Wartet noch: {why}",
+      "en": "Still waiting: {why}",
+      "verdict": "pass"
+    },
+    "de:approveAll.review.result.batchChanged": {
+      "text": "Nicht erlaubt: Alle erlauben hat bei einer geänderten Karte angehalten",
+      "en": "Not approved: Approve all stopped at a card that changed",
+      "verdict": "pass"
+    },
+    "de:approveAll.review.result.waiting": {
+      "text": "Wartet noch",
+      "en": "Still waiting",
+      "verdict": "pass"
+    },
+    "es:tts.unsupportedLanguage": {
+      "text": "La lectura en voz alta no admite ese idioma.",
+      "en": "Speech does not support that language.",
+      "verdict": "pass"
+    },
+    "es:updates.early.title": {
+      "text": "Recibir actualizaciones antes",
+      "en": "Get updates early",
+      "verdict": "pass"
+    },
+    "es:updates.early.note": {
+      "text": "Recibe las versiones nuevas un día antes que los demás. Murage no registra quién activa esto.",
+      "en": "Get new versions a day before everyone else. Murage doesn't track who turns this on.",
+      "verdict": "pass"
+    },
+    "es:updates.early.saveError": {
+      "text": "No se pudo guardar este ajuste. Inténtalo de nuevo.",
+      "en": "Couldn't save this setting. Try again.",
+      "verdict": "pass"
+    },
+    "es:settings.l1.card.memory.notes": {
+      "text": "Notas guardadas",
+      "en": "Saved notes",
+      "verdict": "pass"
+    },
+    "es:botEmail.checkAgain": {
+      "text": "Comprobar de nuevo",
+      "en": "Check again",
+      "verdict": "pass"
+    },
+    "es:projects.lifecycle.reopenNeedsApp": {
+      "text": "Vuelve a abrirlo desde la aplicación Murage en tu ordenador.",
+      "en": "Reopen it from the Murage app on your computer.",
+      "verdict": "pass"
+    },
+    "es:sendNotice.sendAgainFailed": {
+      "text": "No se pudo completar y no se envió nada. Inténtalo de nuevo.",
+      "en": "That did not go through, and nothing was sent. Try again.",
+      "verdict": "pass"
+    },
+    "es:sendNotice.sendAgainUsed": {
+      "text": "Este botón no envió nada. Si todavía lo necesitas, vuelve a enviar el mensaje desde el cuadro de mensaje.",
+      "en": "Nothing was sent from this button. If you still need it, send the message again from the message box.",
+      "verdict": "pass"
+    },
+    "es:memoryNotes.title": {
+      "text": "Notas guardadas",
+      "en": "Saved notes",
+      "verdict": "pass"
+    },
+    "es:memoryNotes.subtitle": {
+      "text": "Lo que se pidió a tus bots que guardaran. Aquí puedes olvidar cualquier cosa.",
+      "en": "What your bots were asked to keep. Forget anything here.",
+      "verdict": "pass"
+    },
+    "es:memoryNotes.loading": {
+      "text": "Cargando notas guardadas…",
+      "en": "Loading saved notes…",
+      "verdict": "pass"
+    },
+    "es:memoryNotes.loadFailed": {
+      "text": "No se pudieron cargar las notas guardadas.",
+      "en": "Saved notes did not load.",
+      "verdict": "pass"
+    },
+    "es:memoryNotes.tryAgain": {
+      "text": "Volver a intentar",
+      "en": "Try again",
+      "verdict": "pass"
+    },
+    "es:memoryNotes.failed": {
+      "text": "Eso no funcionó. No se cambió nada. Inténtalo de nuevo.",
+      "en": "That did not work. Nothing was changed. Try again.",
+      "verdict": "pass"
+    },
+    "es:memoryNotes.empty": {
+      "text": "Aún no hay notas guardadas. Cuando le pidas a un bot que recuerde algo, aparecerá aquí.",
+      "en": "No saved notes yet. When you ask a bot to remember something, it shows up here.",
+      "verdict": "pass"
+    },
+    "es:memoryNotes.listLabel": {
+      "text": "Notas guardadas",
+      "en": "Saved notes",
+      "verdict": "pass"
+    },
+    "es:memoryNotes.filter": {
+      "text": "Filtrar por bot",
+      "en": "Bot",
+      "verdict": "pass"
+    },
+    "es:memoryNotes.allBots": {
+      "text": "Todos los bots",
+      "en": "All bots",
+      "verdict": "pass"
+    },
+    "es:memoryNotes.unknownBot": {
+      "text": "Un bot eliminado",
+      "en": "A removed bot",
+      "verdict": "pass"
+    },
+    "es:memoryNotes.place.direct": {
+      "text": "solo tú",
+      "en": "only you",
+      "verdict": "pass"
+    },
+    "es:memoryNotes.place.workspace": {
+      "text": "todos tus bots, solo tú",
+      "en": "all your bots, only you",
+      "verdict": "pass"
+    },
+    "es:memoryNotes.place.guest": {
+      "text": "un chat de invitado",
+      "en": "a guest chat",
+      "verdict": "pass"
+    },
+    "es:memoryNotes.place.named": {
+      "text": "en {name}",
+      "en": "in {name}",
+      "verdict": "pass"
+    },
+    "es:memoryNotes.place.shared": {
+      "text": "un chat compartido",
+      "en": "a shared chat",
+      "verdict": "pass"
+    },
+    "es:memoryNotes.state.replaced": {
+      "text": "reemplazada por una nota más reciente",
+      "en": "replaced by a newer note",
+      "verdict": "pass"
+    },
+    "es:memoryNotes.state.archived": {
+      "text": "archivada",
+      "en": "archived",
+      "verdict": "pass"
+    },
+    "es:memoryNotes.forget": {
+      "text": "Olvidar",
+      "en": "Forget",
+      "verdict": "pass"
+    },
+    "es:memoryNotes.forgetLabel": {
+      "text": "Olvidar: {text}",
+      "en": "Forget: {text}",
+      "verdict": "pass"
+    },
+    "es:memoryNotes.confirm": {
+      "text": "¿Olvidar esta nota? Los bots no volverán a verla. No se puede deshacer.",
+      "en": "Forget this note? Bots will not see it again. This cannot be undone.",
+      "verdict": "pass"
+    },
+    "es:memoryNotes.forgetConfirm": {
+      "text": "Olvidarla",
+      "en": "Forget it",
+      "verdict": "pass"
+    },
+    "es:memoryNotes.alsoRemembered": {
+      "text": "También recordado: {line}",
+      "en": "Also remembered: {line}",
+      "verdict": "pass"
+    },
+    "es:memoryNotes.forgetTheseToo": {
+      "text": "Olvidar también estas",
+      "en": "Forget these too",
+      "verdict": "pass"
+    },
+    "es:memoryNotes.cancel": {
+      "text": "Cancelar",
+      "en": "Cancel",
+      "verdict": "pass"
+    },
+    "es:memoryNotes.forgotten": {
+      "text": "Olvidada. Un chat que esté abierto ahora la descartará con su próximo mensaje.",
+      "en": "Forgotten. A chat that is open right now lets go of it at its next message.",
+      "verdict": "pass"
+    },
+    "es:memoryNotes.notFullyForgotten": {
+      "text": "Se quitó de tus notas. Aún no está olvidada del todo: Murage terminará de borrarla en breve.",
+      "en": "Removed from your notes. Not fully forgotten yet: Murage finishes wiping it shortly.",
+      "verdict": "pass"
+    },
+    "es:memoryNotes.forgottenAtNextStart": {
+      "text": "Se quitó de tus notas. Aún no está olvidada del todo: una copia de antes de esta actualización todavía la conserva. Murage intenta borrarla cada vez que se inicia, hasta que desaparezca.",
+      "en": "Removed from your notes. Not fully forgotten yet: a copy from before this update still holds it. Murage tries to wipe it each time it starts, until it is gone.",
+      "verdict": "pass"
+    },
+    "es:memoryNotes.stillRemoving": {
+      "text": "Se quitó de tus notas. Aún no está olvidada del todo: una copia de antes de esta actualización todavía la conserva. Murage vuelve a intentar borrarla cada vez que se inicia.",
+      "en": "Removed from your notes. Not fully forgotten yet: a copy from before this update still holds it. Murage tries again to wipe it each time it starts.",
+      "verdict": "pass"
+    },
+    "es:memoryNotes.allBotsNote": {
+      "text": "Todos tus bots",
+      "en": "All your bots",
+      "verdict": "pass"
+    },
+    "es:memoryNotes.declineConfirm": {
+      "text": "¿No conservar esto? El bot no podrá volver a guardarlo.",
+      "en": "Don't keep this? The bot cannot save it again.",
+      "verdict": "pass"
+    },
+    "es:memoryNotes.declineYes": {
+      "text": "No conservarlo",
+      "en": "Don't keep it",
+      "verdict": "pass"
+    },
+    "es:memoryNotes.waiting.title": {
+      "text": "Esperándote ({count})",
+      "en": "Waiting for you ({count})",
+      "verdict": "pass"
+    },
+    "es:memoryNotes.waiting.subtitle": {
+      "text": "Un bot pidió conservar esto. No se guarda nada hasta que digas que sí.",
+      "en": "A bot asked to keep these. Nothing is saved until you say yes.",
+      "verdict": "pass"
+    },
+    "es:memoryNotes.waiting.listLabel": {
+      "text": "Notas pendientes de tu respuesta",
+      "en": "Saves waiting for you",
+      "verdict": "pass"
+    },
+    "es:memoryNotes.keep": {
+      "text": "Conservar",
+      "en": "Keep",
+      "verdict": "pass"
+    },
+    "es:memoryNotes.keepLabel": {
+      "text": "Conservar: {text}",
+      "en": "Keep: {text}",
+      "verdict": "pass"
+    },
+    "es:memoryNotes.decline": {
+      "text": "No conservar",
+      "en": "Don't keep",
+      "verdict": "pass"
+    },
+    "es:memoryNotes.declineLabel": {
+      "text": "No conservar: {text}",
+      "en": "Don't keep: {text}",
+      "verdict": "pass"
+    },
+    "es:memoryNotes.kept": {
+      "text": "Conservada. Tu bot la tendrá desde su próximo mensaje.",
+      "en": "Kept. Your bot has it from its next message.",
+      "verdict": "pass"
+    },
+    "es:memoryNotes.declined": {
+      "text": "No se conservó. No se guardó nada.",
+      "en": "Not kept. Nothing was saved.",
+      "verdict": "pass"
+    },
+    "es:memoryNotes.more": {
+      "text": "Mostrar notas anteriores",
+      "en": "Show older notes",
+      "verdict": "pass"
+    },
+    "es:memoryReview.forgetNote": {
+      "text": "Olvidar elimina esta memoria guardada y tus bots dejan de recordarla al instante. No cambia tus chats ni nada que un bot haya escrito en su propio cuaderno. Para eliminarlo, borra el chat o pide al bot que quite la línea de su cuaderno.",
+      "en": "Forget removes this saved memory, and your bots stop recalling it at once. It does not change your chats or anything a bot wrote in its own notebook. To remove those, delete the chat or ask the bot to remove the line from its notebook.",
+      "verdict": "pass"
+    },
+    "es:memoryLearning.semantic.recallEmpty": {
+      "text": "La última recuperación no pudo leer la memoria, así que el bot no recibió nada de ella.",
+      "en": "The last recall could not read memory, so the bot got nothing from it.",
+      "verdict": "pass"
+    },
+    "es:memoryLearning.semantic.recallKeyword": {
+      "text": "La búsqueda inteligente no respondió en la última recuperación, así que solo se usaron palabras clave.",
+      "en": "Smart search did not answer the last recall, so it used keywords only.",
+      "verdict": "pass"
+    },
+    "es:memorySettings.backlogWaiting": {
+      "text": "{count} en espera de procesarse.",
+      "en": "{count} waiting to be processed.",
+      "verdict": "pass"
+    },
+    "es:cloudConnect.notConnected": {
+      "text": "Tu hogar en Cloud aún no está conectado.",
+      "en": "Your Cloud home is not connected yet.",
+      "verdict": "pass",
+      "note": "second reviewer: meaning matches, hogar en Cloud matches the pack"
+    },
+    "es:cloudConnect.connect": {
+      "text": "Conectar",
+      "en": "Connect",
+      "verdict": "pass"
+    },
+    "es:cloudConnect.myCloudPointer": {
+      "text": "Si sigue así, My Cloud en el sitio de Murage muestra lo que está pasando.",
+      "en": "If it stays this way, My Cloud on the Murage site shows what is going on.",
+      "verdict": "pass"
+    },
+    "es:learnAboutMe.forgotten": {
+      "text": "Olvidada.",
+      "en": "Forgotten.",
+      "verdict": "pass"
+    },
+    "es:engines.otherAccount": {
+      "text": "Sesión iniciada. Para usar otra cuenta, vuelve a iniciar sesión aquí.",
+      "en": "Signed in. To use another account, sign in again here.",
+      "verdict": "pass"
+    },
+    "es:triage.row.batch": {
+      "text": "se pueden aprobar juntas",
+      "en": "can be approved together",
+      "verdict": "pass"
+    },
+    "es:triage.title": {
+      "text": "Sugerencia del Chief",
+      "en": "Chief's suggestion",
+      "verdict": "pass"
+    },
+    "es:triage.review.one": {
+      "text": "Revisar {n} tarjeta",
+      "en": "Review {n} card",
+      "verdict": "pass"
+    },
+    "es:triage.review.other": {
+      "text": "Revisar {n} tarjetas",
+      "en": "Review {n} cards",
+      "verdict": "pass"
+    },
+    "es:triage.own": {
+      "text": "{m} para responder tú",
+      "en": "{m} to answer yourself",
+      "verdict": "pass"
+    },
+    "es:triage.more": {
+      "text": "{n} más que puedes revisar en tu ordenador",
+      "en": "{n} more you can review on your computer",
+      "verdict": "pass"
+    },
+    "es:triage.progress": {
+      "text": "{approved} aprobadas, {left} todavía en espera",
+      "en": "{approved} approved, {left} still waiting",
+      "verdict": "pass"
+    },
+    "es:triage.approvedOnly": {
+      "text": "{approved} aprobadas",
+      "en": "{approved} approved",
+      "verdict": "pass"
+    },
+    "es:triage.desktopOnly": {
+      "text": "Revisa esto en la app de Murage en tu ordenador o teléfono.",
+      "en": "Review this in the Murage app on your computer or phone.",
+      "verdict": "pass"
+    },
+    "es:triage.closed.applied": {
+      "text": "Todo revisado.",
+      "en": "All reviewed.",
+      "verdict": "pass"
+    },
+    "es:triage.closed.stale": {
+      "text": "Esta sugerencia está desactualizada. Vuelve a preguntarle a tu Chief.",
+      "en": "This suggestion is out of date. Ask your Chief again.",
+      "verdict": "pass"
+    },
+    "es:triage.closed.expired": {
+      "text": "Esta sugerencia caducó. Vuelve a preguntarle a tu Chief.",
+      "en": "This suggestion expired. Ask your Chief again.",
+      "verdict": "pass"
+    },
+    "es:triage.closed.superseded": {
+      "text": "Reemplazada por una sugerencia más reciente.",
+      "en": "Replaced by a newer suggestion.",
+      "verdict": "pass"
+    },
+    "es:triage.closed.stopped": {
+      "text": "Se cerró porque detuviste al Chief. Vuelve a preguntar si todavía la quieres.",
+      "en": "Closed because you stopped the Chief. Ask again if you still want it.",
+      "verdict": "pass"
+    },
+    "es:triage.closed.empty": {
+      "text": "No queda nada por revisar.",
+      "en": "Nothing left to review.",
+      "verdict": "pass"
+    },
+    "es:triage.unavailable": {
+      "text": "Murage todavía está preparando esto. Inténtalo de nuevo en un momento.",
+      "en": "Murage is still getting this ready. Try again in a moment.",
+      "verdict": "pass"
+    },
+    "es:triage.panel.heading.one": {
+      "text": "Revisar {n} tarjeta",
+      "en": "Review {n} card",
+      "verdict": "pass"
+    },
+    "es:triage.panel.heading.other": {
+      "text": "Revisar {n} tarjetas",
+      "en": "Review {n} cards",
+      "verdict": "pass"
+    },
+    "es:triage.panel.approve": {
+      "text": "Aprobar {n}",
+      "en": "Approve {n}",
+      "verdict": "pass"
+    },
+    "es:triage.panel.cancel": {
+      "text": "Cancelar",
+      "en": "Cancel",
+      "verdict": "pass"
+    },
+    "es:triage.panel.ownHeading": {
+      "text": "Responde esta tú",
+      "en": "Answer this one yourself",
+      "verdict": "pass"
+    },
+    "es:triage.panel.open": {
+      "text": "Abrir",
+      "en": "Open",
+      "verdict": "pass"
+    },
+    "es:triage.panel.nothing": {
+      "text": "Nada de esto se puede aprobar en grupo. Responde estas tú.",
+      "en": "Nothing here can be batched. Answer these yourself.",
+      "verdict": "pass"
+    },
+    "es:triage.panel.timedOut": {
+      "text": "La lista estuvo abierta demasiado tiempo, así que se volvió a comprobar. Revisa tus marcas y pulsa Aprobar de nuevo.",
+      "en": "The list was open too long, so it was checked again. Check your ticks and press Approve again.",
+      "verdict": "pass"
+    },
+    "es:triage.panel.changed": {
+      "text": "Esta sugerencia cambió. Pulsa Revisar de nuevo.",
+      "en": "This suggestion changed. Press Review again.",
+      "verdict": "pass"
+    },
+    "es:triage.panel.outOfScope": {
+      "text": "No disponible en este dispositivo.",
+      "en": "Not available on this device.",
+      "verdict": "pass"
+    },
+    "es:triage.panel.changedCard": {
+      "text": "Esta tarjeta cambió después de que tu Chief la revisara.",
+      "en": "This card changed after your Chief looked at it.",
+      "verdict": "pass"
+    },
+    "es:mcp.ownApp.undoHint": {
+      "text": "Para dejar de usar tu propia app con esta herramienta, quítala y vuelve a añadirla.",
+      "en": "To stop using your own app for this tool, remove the tool and add it again.",
+      "verdict": "pass"
+    },
+    "es:approveAll.review.title.one": {
+      "text": "Revisar {n} solicitud",
+      "en": "Review {n} approval",
+      "verdict": "pass"
+    },
+    "es:approveAll.review.title.other": {
+      "text": "Revisar {n} solicitudes",
+      "en": "Review {n} approvals",
+      "verdict": "pass"
+    },
+    "es:approveAll.review.gone": {
+      "text": "Ya no está en esta lista",
+      "en": "Not on this list now",
+      "verdict": "pass"
+    },
+    "es:approveAll.review.new": {
+      "text": "Nueva",
+      "en": "New",
+      "verdict": "pass"
+    },
+    "es:approveAll.review.expired": {
+      "text": "Esta lista está desactualizada. No se aprobó nada.",
+      "en": "This list is out of date. Nothing was approved.",
+      "verdict": "pass"
+    },
+    "es:approveAll.review.refresh": {
+      "text": "Actualizar lista",
+      "en": "Refresh list",
+      "verdict": "pass"
+    },
+    "es:approveAll.review.refreshing": {
+      "text": "Actualizando la lista…",
+      "en": "Refreshing the list…",
+      "verdict": "pass"
+    },
+    "es:approveAll.review.unconfirmed": {
+      "text": "Murage no pudo confirmar el resultado. Las tarjetas aprobadas salen de la lista.",
+      "en": "Murage could not confirm the result. Approved cards leave the list.",
+      "verdict": "pass"
+    },
+    "es:approveAll.review.result.approved": {
+      "text": "Aprobada",
+      "en": "Approved",
+      "verdict": "pass"
+    },
+    "es:approveAll.review.result.stopped": {
+      "text": "Ya no espera",
+      "en": "Stopped waiting",
+      "verdict": "pass"
+    },
+    "es:approveAll.review.result.changed": {
+      "text": "Cambió desde que la revisaste. Sigue esperando.",
+      "en": "Changed since you reviewed it. Still waiting.",
+      "verdict": "pass"
+    },
+    "es:approveAll.review.result.still": {
+      "text": "Sigue esperando: {why}",
+      "en": "Still waiting: {why}",
+      "verdict": "pass"
+    },
+    "es:approveAll.review.result.batchChanged": {
+      "text": "No aprobada: Aprobar todo se detuvo en una tarjeta que cambió",
+      "en": "Not approved: Approve all stopped at a card that changed",
+      "verdict": "pass"
+    },
+    "es:approveAll.review.result.waiting": {
+      "text": "Sigue esperando",
+      "en": "Still waiting",
+      "verdict": "pass"
+    },
+    "fr:tts.unsupportedLanguage": {
+      "text": "Cette langue n’est pas prise en charge pour la voix.",
+      "en": "Speech does not support that language.",
+      "verdict": "pass"
+    },
+    "fr:updates.early.title": {
+      "text": "Recevoir les mises à jour en avance",
+      "en": "Get updates early",
+      "verdict": "pass"
+    },
+    "fr:updates.early.note": {
+      "text": "Reçois les nouvelles versions un jour avant tout le monde. Murage ne suit pas qui active cette option.",
+      "en": "Get new versions a day before everyone else. Murage doesn't track who turns this on.",
+      "verdict": "pass"
+    },
+    "fr:updates.early.saveError": {
+      "text": "Impossible d'enregistrer ce réglage. Réessaie.",
+      "en": "Couldn't save this setting. Try again.",
+      "verdict": "pass"
+    },
+    "fr:settings.l1.card.memory.notes": {
+      "text": "Notes enregistrées",
+      "en": "Saved notes",
+      "verdict": "pass"
+    },
+    "fr:botEmail.checkAgain": {
+      "text": "Revérifier",
+      "en": "Check again",
+      "verdict": "pass"
+    },
+    "fr:projects.lifecycle.reopenNeedsApp": {
+      "text": "Rouvre-le depuis l’application Murage sur ton ordinateur.",
+      "en": "Reopen it from the Murage app on your computer.",
+      "verdict": "pass"
+    },
+    "fr:sendNotice.sendAgainFailed": {
+      "text": "Ça n'a pas fonctionné et rien n'a été envoyé. Réessaie.",
+      "en": "That did not go through, and nothing was sent. Try again.",
+      "verdict": "pass"
+    },
+    "fr:sendNotice.sendAgainUsed": {
+      "text": "Rien n'a été envoyé depuis ce bouton. Si tu en as encore besoin, renvoie le message depuis la zone de saisie.",
+      "en": "Nothing was sent from this button. If you still need it, send the message again from the message box.",
+      "verdict": "pass"
+    },
+    "fr:memoryNotes.title": {
+      "text": "Notes enregistrées",
+      "en": "Saved notes",
+      "verdict": "pass"
+    },
+    "fr:memoryNotes.subtitle": {
+      "text": "Ce qu'on a demandé à tes bots de retenir. Tu peux en oublier n'importe quel élément ici.",
+      "en": "What your bots were asked to keep. Forget anything here.",
+      "verdict": "pass"
+    },
+    "fr:memoryNotes.loading": {
+      "text": "Chargement des notes enregistrées…",
+      "en": "Loading saved notes…",
+      "verdict": "pass"
+    },
+    "fr:memoryNotes.loadFailed": {
+      "text": "Les notes enregistrées n'ont pas pu se charger.",
+      "en": "Saved notes did not load.",
+      "verdict": "pass"
+    },
+    "fr:memoryNotes.tryAgain": {
+      "text": "Réessayer",
+      "en": "Try again",
+      "verdict": "pass"
+    },
+    "fr:memoryNotes.failed": {
+      "text": "Ça n'a pas fonctionné. Rien n'a été modifié. Réessaie.",
+      "en": "That did not work. Nothing was changed. Try again.",
+      "verdict": "pass"
+    },
+    "fr:memoryNotes.empty": {
+      "text": "Aucune note enregistrée pour l'instant. Quand tu demandes à un bot de retenir quelque chose, ça apparaît ici.",
+      "en": "No saved notes yet. When you ask a bot to remember something, it shows up here.",
+      "verdict": "pass"
+    },
+    "fr:memoryNotes.listLabel": {
+      "text": "Notes enregistrées",
+      "en": "Saved notes",
+      "verdict": "pass"
+    },
+    "fr:memoryNotes.filter": {
+      "text": "Filtrer par bot",
+      "en": "Bot",
+      "verdict": "pass"
+    },
+    "fr:memoryNotes.allBots": {
+      "text": "Tous les bots",
+      "en": "All bots",
+      "verdict": "pass"
+    },
+    "fr:memoryNotes.unknownBot": {
+      "text": "Un bot supprimé",
+      "en": "A removed bot",
+      "verdict": "pass"
+    },
+    "fr:memoryNotes.place.direct": {
+      "text": "seulement toi",
+      "en": "only you",
+      "verdict": "pass"
+    },
+    "fr:memoryNotes.place.workspace": {
+      "text": "tous tes bots, seulement toi",
+      "en": "all your bots, only you",
+      "verdict": "pass"
+    },
+    "fr:memoryNotes.place.guest": {
+      "text": "une discussion avec un invité",
+      "en": "a guest chat",
+      "verdict": "pass"
+    },
+    "fr:memoryNotes.place.named": {
+      "text": "dans {name}",
+      "en": "in {name}",
+      "verdict": "pass"
+    },
+    "fr:memoryNotes.place.shared": {
+      "text": "une discussion partagée",
+      "en": "a shared chat",
+      "verdict": "pass"
+    },
+    "fr:memoryNotes.state.replaced": {
+      "text": "remplacée par une note plus récente",
+      "en": "replaced by a newer note",
+      "verdict": "pass"
+    },
+    "fr:memoryNotes.state.archived": {
+      "text": "archivée",
+      "en": "archived",
+      "verdict": "pass"
+    },
+    "fr:memoryNotes.forget": {
+      "text": "Oublier",
+      "en": "Forget",
+      "verdict": "pass"
+    },
+    "fr:memoryNotes.forgetLabel": {
+      "text": "Oublier : {text}",
+      "en": "Forget: {text}",
+      "verdict": "pass"
+    },
+    "fr:memoryNotes.confirm": {
+      "text": "Oublier cette note ? Les bots ne la verront plus. Cette action est irréversible.",
+      "en": "Forget this note? Bots will not see it again. This cannot be undone.",
+      "verdict": "pass"
+    },
+    "fr:memoryNotes.forgetConfirm": {
+      "text": "L'oublier",
+      "en": "Forget it",
+      "verdict": "pass"
+    },
+    "fr:memoryNotes.alsoRemembered": {
+      "text": "Également retenu : {line}",
+      "en": "Also remembered: {line}",
+      "verdict": "pass"
+    },
+    "fr:memoryNotes.forgetTheseToo": {
+      "text": "Oublier aussi celles-ci",
+      "en": "Forget these too",
+      "verdict": "pass"
+    },
+    "fr:memoryNotes.cancel": {
+      "text": "Annuler",
+      "en": "Cancel",
+      "verdict": "pass"
+    },
+    "fr:memoryNotes.forgotten": {
+      "text": "Oubliée. Une discussion ouverte en ce moment l'abandonnera à son prochain message.",
+      "en": "Forgotten. A chat that is open right now lets go of it at its next message.",
+      "verdict": "pass"
+    },
+    "fr:memoryNotes.notFullyForgotten": {
+      "text": "Retirée de tes notes. Pas encore complètement oubliée : Murage termine de l'effacer sous peu.",
+      "en": "Removed from your notes. Not fully forgotten yet: Murage finishes wiping it shortly.",
+      "verdict": "pass"
+    },
+    "fr:memoryNotes.forgottenAtNextStart": {
+      "text": "Retirée de tes notes. Pas encore complètement oubliée : une copie antérieure à cette mise à jour la contient encore. Murage essaie de l'effacer à chaque démarrage, jusqu'à ce qu'elle disparaisse.",
+      "en": "Removed from your notes. Not fully forgotten yet: a copy from before this update still holds it. Murage tries to wipe it each time it starts, until it is gone.",
+      "verdict": "pass"
+    },
+    "fr:memoryNotes.stillRemoving": {
+      "text": "Retirée de tes notes. Pas encore complètement oubliée : une copie antérieure à cette mise à jour la contient encore. Murage réessaie de l'effacer à chaque démarrage.",
+      "en": "Removed from your notes. Not fully forgotten yet: a copy from before this update still holds it. Murage tries again to wipe it each time it starts.",
+      "verdict": "pass"
+    },
+    "fr:memoryNotes.allBotsNote": {
+      "text": "Tous tes bots",
+      "en": "All your bots",
+      "verdict": "pass"
+    },
+    "fr:memoryNotes.declineConfirm": {
+      "text": "Ne pas garder ceci ? Le bot ne pourra pas l'enregistrer à nouveau.",
+      "en": "Don't keep this? The bot cannot save it again.",
+      "verdict": "pass"
+    },
+    "fr:memoryNotes.declineYes": {
+      "text": "Ne pas le garder",
+      "en": "Don't keep it",
+      "verdict": "pass"
+    },
+    "fr:memoryNotes.waiting.title": {
+      "text": "En attente de ta réponse ({count})",
+      "en": "Waiting for you ({count})",
+      "verdict": "pass"
+    },
+    "fr:memoryNotes.waiting.subtitle": {
+      "text": "Un bot a demandé à garder ces notes. Rien n'est enregistré tant que tu n'as pas dit oui.",
+      "en": "A bot asked to keep these. Nothing is saved until you say yes.",
+      "verdict": "pass"
+    },
+    "fr:memoryNotes.waiting.listLabel": {
+      "text": "Enregistrements en attente de ta réponse",
+      "en": "Saves waiting for you",
+      "verdict": "pass"
+    },
+    "fr:memoryNotes.keep": {
+      "text": "Garder",
+      "en": "Keep",
+      "verdict": "pass"
+    },
+    "fr:memoryNotes.keepLabel": {
+      "text": "Garder : {text}",
+      "en": "Keep: {text}",
+      "verdict": "pass"
+    },
+    "fr:memoryNotes.decline": {
+      "text": "Ne pas garder",
+      "en": "Don't keep",
+      "verdict": "pass"
+    },
+    "fr:memoryNotes.declineLabel": {
+      "text": "Ne pas garder : {text}",
+      "en": "Don't keep: {text}",
+      "verdict": "pass"
+    },
+    "fr:memoryNotes.kept": {
+      "text": "Gardée. Ton bot l'a dès son prochain message.",
+      "en": "Kept. Your bot has it from its next message.",
+      "verdict": "pass"
+    },
+    "fr:memoryNotes.declined": {
+      "text": "Pas gardée. Rien n'a été enregistré.",
+      "en": "Not kept. Nothing was saved.",
+      "verdict": "pass"
+    },
+    "fr:memoryNotes.more": {
+      "text": "Afficher les notes plus anciennes",
+      "en": "Show older notes",
+      "verdict": "pass"
+    },
+    "fr:memoryReview.forgetNote": {
+      "text": "Oublier supprime ce souvenir enregistré, et tes bots cessent aussitôt de s’en servir. Cela ne modifie ni tes discussions ni ce qu’un bot a écrit dans son propre carnet. Pour les retirer, supprime la discussion ou demande au bot de retirer la ligne de son carnet.",
+      "en": "Forget removes this saved memory, and your bots stop recalling it at once. It does not change your chats or anything a bot wrote in its own notebook. To remove those, delete the chat or ask the bot to remove the line from its notebook.",
+      "verdict": "pass"
+    },
+    "fr:memoryLearning.semantic.recallEmpty": {
+      "text": "Le dernier rappel n’a pas pu lire la mémoire, le bot n’en a donc rien reçu.",
+      "en": "The last recall could not read memory, so the bot got nothing from it.",
+      "verdict": "pass"
+    },
+    "fr:memoryLearning.semantic.recallKeyword": {
+      "text": "La recherche intelligente n’a pas répondu au dernier rappel, qui a donc utilisé uniquement des mots-clés.",
+      "en": "Smart search did not answer the last recall, so it used keywords only.",
+      "verdict": "pass"
+    },
+    "fr:memorySettings.backlogWaiting": {
+      "text": "{count} en attente de traitement.",
+      "en": "{count} waiting to be processed.",
+      "verdict": "pass"
+    },
+    "fr:cloudConnect.notConnected": {
+      "text": "Ton foyer Cloud n'est pas encore connecté.",
+      "en": "Your Cloud home is not connected yet.",
+      "verdict": "pass"
+    },
+    "fr:cloudConnect.connect": {
+      "text": "Connecter",
+      "en": "Connect",
+      "verdict": "pass"
+    },
+    "fr:cloudConnect.myCloudPointer": {
+      "text": "Si ça reste comme ça, My Cloud sur le site de Murage montre ce qui se passe.",
+      "en": "If it stays this way, My Cloud on the Murage site shows what is going on.",
+      "verdict": "pass"
+    },
+    "fr:learnAboutMe.forgotten": {
+      "text": "Oublié.",
+      "en": "Forgotten.",
+      "verdict": "pass"
+    },
+    "fr:engines.otherAccount": {
+      "text": "Connecté. Pour utiliser un autre compte, reconnecte-toi ici.",
+      "en": "Signed in. To use another account, sign in again here.",
+      "verdict": "pass"
+    },
+    "fr:triage.row.batch": {
+      "text": "peuvent être approuvées ensemble",
+      "en": "can be approved together",
+      "verdict": "pass"
+    },
+    "fr:triage.title": {
+      "text": "Suggestion du Chief",
+      "en": "Chief's suggestion",
+      "verdict": "pass"
+    },
+    "fr:triage.review.one": {
+      "text": "Examiner {n} carte",
+      "en": "Review {n} card",
+      "verdict": "pass"
+    },
+    "fr:triage.review.other": {
+      "text": "Examiner {n} cartes",
+      "en": "Review {n} cards",
+      "verdict": "pass"
+    },
+    "fr:triage.own": {
+      "text": "{m} auxquelles répondre toi-même",
+      "en": "{m} to answer yourself",
+      "verdict": "pass"
+    },
+    "fr:triage.more": {
+      "text": "{n} de plus à examiner sur ton ordinateur",
+      "en": "{n} more you can review on your computer",
+      "verdict": "pass"
+    },
+    "fr:triage.progress": {
+      "text": "{approved} approuvées, {left} encore en attente",
+      "en": "{approved} approved, {left} still waiting",
+      "verdict": "pass"
+    },
+    "fr:triage.approvedOnly": {
+      "text": "{approved} approuvées",
+      "en": "{approved} approved",
+      "verdict": "pass"
+    },
+    "fr:triage.desktopOnly": {
+      "text": "Examine ceci dans l'app Murage sur ton ordinateur ou ton téléphone.",
+      "en": "Review this in the Murage app on your computer or phone.",
+      "verdict": "pass"
+    },
+    "fr:triage.closed.applied": {
+      "text": "Tout a été examiné.",
+      "en": "All reviewed.",
+      "verdict": "pass"
+    },
+    "fr:triage.closed.stale": {
+      "text": "Cette suggestion n'est plus à jour. Redemande à ton Chief.",
+      "en": "This suggestion is out of date. Ask your Chief again.",
+      "verdict": "pass"
+    },
+    "fr:triage.closed.expired": {
+      "text": "Cette suggestion a expiré. Redemande à ton Chief.",
+      "en": "This suggestion expired. Ask your Chief again.",
+      "verdict": "pass"
+    },
+    "fr:triage.closed.superseded": {
+      "text": "Remplacée par une suggestion plus récente.",
+      "en": "Replaced by a newer suggestion.",
+      "verdict": "pass"
+    },
+    "fr:triage.closed.stopped": {
+      "text": "Fermée parce que tu as arrêté le Chief. Redemande si tu la veux encore.",
+      "en": "Closed because you stopped the Chief. Ask again if you still want it.",
+      "verdict": "pass"
+    },
+    "fr:triage.closed.empty": {
+      "text": "Plus rien à examiner.",
+      "en": "Nothing left to review.",
+      "verdict": "pass"
+    },
+    "fr:triage.unavailable": {
+      "text": "Murage prépare encore ceci. Réessaie dans un instant.",
+      "en": "Murage is still getting this ready. Try again in a moment.",
+      "verdict": "pass"
+    },
+    "fr:triage.panel.heading.one": {
+      "text": "Examiner {n} carte",
+      "en": "Review {n} card",
+      "verdict": "pass"
+    },
+    "fr:triage.panel.heading.other": {
+      "text": "Examiner {n} cartes",
+      "en": "Review {n} cards",
+      "verdict": "pass"
+    },
+    "fr:triage.panel.approve": {
+      "text": "Approuver {n}",
+      "en": "Approve {n}",
+      "verdict": "pass"
+    },
+    "fr:triage.panel.cancel": {
+      "text": "Annuler",
+      "en": "Cancel",
+      "verdict": "pass"
+    },
+    "fr:triage.panel.ownHeading": {
+      "text": "Réponds toi-même à celle-ci",
+      "en": "Answer this one yourself",
+      "verdict": "pass"
+    },
+    "fr:triage.panel.open": {
+      "text": "Ouvrir",
+      "en": "Open",
+      "verdict": "pass"
+    },
+    "fr:triage.panel.nothing": {
+      "text": "Rien ici ne peut être approuvé en lot. Réponds toi-même à celles-ci.",
+      "en": "Nothing here can be batched. Answer these yourself.",
+      "verdict": "pass"
+    },
+    "fr:triage.panel.timedOut": {
+      "text": "La liste est restée ouverte trop longtemps, elle a donc été revérifiée. Vérifie tes coches et appuie de nouveau sur Approuver.",
+      "en": "The list was open too long, so it was checked again. Check your ticks and press Approve again.",
+      "verdict": "pass"
+    },
+    "fr:triage.panel.changed": {
+      "text": "Cette suggestion a changé. Appuie de nouveau sur Examiner.",
+      "en": "This suggestion changed. Press Review again.",
+      "verdict": "pass"
+    },
+    "fr:triage.panel.outOfScope": {
+      "text": "Non disponible sur cet appareil.",
+      "en": "Not available on this device.",
+      "verdict": "pass"
+    },
+    "fr:triage.panel.changedCard": {
+      "text": "Cette carte a changé après que ton Chief l'a examinée.",
+      "en": "This card changed after your Chief looked at it.",
+      "verdict": "pass"
+    },
+    "fr:ux.cloud.mcpConnect.buttonTip": {
+      "text": "Connecte-toi à {host} pour que ton Murage puisse l'utiliser.",
+      "en": "Sign in to {host} so your Murage can use it.",
+      "verdict": "pass"
+    },
+    "fr:ux.cloud.mcpConnect.waiting": {
+      "text": "Termine la connexion sur {host}. Cette page se met à jour toute seule.",
+      "en": "Finish signing in at {host}. This page updates by itself.",
+      "verdict": "pass"
+    },
+    "fr:ux.cloud.mcpConnect.failedFallback": {
+      "text": "Cela n'a pas fonctionné. Réessaie dans un instant.",
+      "en": "That did not work. Try again in a moment.",
+      "verdict": "pass"
+    },
+    "fr:ux.cloud.mcpConnect.timedOut": {
+      "text": "Toujours en attente de {host}. Si tu as terminé la connexion, réessaie.",
+      "en": "Still waiting for {host}. If you finished signing in, try again.",
+      "verdict": "pass"
+    },
+    "fr:ux.cloud.mcpConnect.popupBlocked": {
+      "text": "Ton navigateur a bloqué la fenêtre de connexion. Autorise les pop-ups pour cette page, puis réessaie.",
+      "en": "Your browser blocked the sign-in window. Allow pop-ups for this page, then try again.",
+      "verdict": "pass"
+    },
+    "fr:mcp.ownApp.undoHint": {
+      "text": "Pour ne plus utiliser ta propre app pour cet outil, retire l’outil puis ajoute-le de nouveau.",
+      "en": "To stop using your own app for this tool, remove the tool and add it again.",
+      "verdict": "pass"
+    },
+    "fr:approveAll.review.title.one": {
+      "text": "Vérifier {n} demande",
+      "en": "Review {n} approval",
+      "verdict": "pass"
+    },
+    "fr:approveAll.review.title.other": {
+      "text": "Vérifier {n} demandes",
+      "en": "Review {n} approvals",
+      "verdict": "pass"
+    },
+    "fr:approveAll.review.gone": {
+      "text": "N'est plus dans cette liste",
+      "en": "Not on this list now",
+      "verdict": "pass"
+    },
+    "fr:approveAll.review.new": {
+      "text": "Nouvelle",
+      "en": "New",
+      "verdict": "pass"
+    },
+    "fr:approveAll.review.expired": {
+      "text": "Cette liste est périmée. Rien n'a été approuvé.",
+      "en": "This list is out of date. Nothing was approved.",
+      "verdict": "pass"
+    },
+    "fr:approveAll.review.refresh": {
+      "text": "Actualiser la liste",
+      "en": "Refresh list",
+      "verdict": "pass"
+    },
+    "fr:approveAll.review.refreshing": {
+      "text": "Actualisation de la liste…",
+      "en": "Refreshing the list…",
+      "verdict": "pass"
+    },
+    "fr:approveAll.review.unconfirmed": {
+      "text": "Murage n'a pas pu confirmer le résultat. Les cartes approuvées quittent la liste.",
+      "en": "Murage could not confirm the result. Approved cards leave the list.",
+      "verdict": "pass"
+    },
+    "fr:approveAll.review.result.approved": {
+      "text": "Approuvée",
+      "en": "Approved",
+      "verdict": "pass"
+    },
+    "fr:approveAll.review.result.stopped": {
+      "text": "N'attend plus",
+      "en": "Stopped waiting",
+      "verdict": "pass"
+    },
+    "fr:approveAll.review.result.changed": {
+      "text": "A changé depuis ta vérification. Attend toujours.",
+      "en": "Changed since you reviewed it. Still waiting.",
+      "verdict": "pass"
+    },
+    "fr:approveAll.review.result.still": {
+      "text": "Attend toujours : {why}",
+      "en": "Still waiting: {why}",
+      "verdict": "pass"
+    },
+    "fr:approveAll.review.result.batchChanged": {
+      "text": "Non approuvée : Tout approuver s'est arrêté à une carte qui a changé",
+      "en": "Not approved: Approve all stopped at a card that changed",
+      "verdict": "pass"
+    },
+    "fr:approveAll.review.result.waiting": {
+      "text": "Attend toujours",
+      "en": "Still waiting",
+      "verdict": "pass"
+    },
+    "hi:tts.unsupportedLanguage": {
+      "text": "इस भाषा में बोलने की सुविधा उपलब्ध नहीं है।",
+      "en": "Speech does not support that language.",
+      "verdict": "pass"
+    },
+    "hi:updates.early.title": {
+      "text": "अपडेट जल्दी पाएँ",
+      "en": "Get updates early",
+      "verdict": "pass"
+    },
+    "hi:updates.early.note": {
+      "text": "नए संस्करण बाकी सबसे एक दिन पहले पाएँ। Murage यह ट्रैक नहीं करता कि इसे किसने चालू किया।",
+      "en": "Get new versions a day before everyone else. Murage doesn't track who turns this on.",
+      "verdict": "pass"
+    },
+    "hi:updates.early.saveError": {
+      "text": "यह सेटिंग सहेजी नहीं जा सकी। फिर से कोशिश करें।",
+      "en": "Couldn't save this setting. Try again.",
+      "verdict": "pass"
+    },
+    "hi:settings.l1.card.memory.notes": {
+      "text": "सहेजे गए नोट",
+      "en": "Saved notes",
+      "verdict": "pass"
+    },
+    "hi:botEmail.checkAgain": {
+      "text": "फिर से जाँचें",
+      "en": "Check again",
+      "verdict": "pass"
+    },
+    "hi:projects.lifecycle.reopenNeedsApp": {
+      "text": "इसे अपने कंप्यूटर पर Murage ऐप से फिर से खोलें।",
+      "en": "Reopen it from the Murage app on your computer.",
+      "verdict": "pass"
+    },
+    "hi:sendNotice.sendAgainFailed": {
+      "text": "यह नहीं हो पाया, और कुछ भी भेजा नहीं गया। फिर कोशिश करें।",
+      "en": "That did not go through, and nothing was sent. Try again.",
+      "verdict": "pass"
+    },
+    "hi:sendNotice.sendAgainUsed": {
+      "text": "इस बटन से कुछ भी नहीं भेजा गया। अगर आपको अब भी इसकी ज़रूरत है, तो संदेश बॉक्स से संदेश फिर भेजें।",
+      "en": "Nothing was sent from this button. If you still need it, send the message again from the message box.",
+      "verdict": "pass"
+    },
+    "hi:memoryNotes.title": {
+      "text": "सहेजे गए नोट",
+      "en": "Saved notes",
+      "verdict": "pass"
+    },
+    "hi:memoryNotes.subtitle": {
+      "text": "आपके बॉट से जो बातें रखने को कहा गया था। यहाँ से आप इनमें से कुछ भी भुलवा सकते हैं।",
+      "en": "What your bots were asked to keep. Forget anything here.",
+      "verdict": "pass"
+    },
+    "hi:memoryNotes.loading": {
+      "text": "सहेजे गए नोट लोड हो रहे हैं…",
+      "en": "Loading saved notes…",
+      "verdict": "pass"
+    },
+    "hi:memoryNotes.loadFailed": {
+      "text": "सहेजे गए नोट लोड नहीं हुए।",
+      "en": "Saved notes did not load.",
+      "verdict": "pass"
+    },
+    "hi:memoryNotes.tryAgain": {
+      "text": "फिर कोशिश करें",
+      "en": "Try again",
+      "verdict": "pass"
+    },
+    "hi:memoryNotes.failed": {
+      "text": "यह काम नहीं किया। कुछ भी नहीं बदला गया। फिर कोशिश करें।",
+      "en": "That did not work. Nothing was changed. Try again.",
+      "verdict": "pass"
+    },
+    "hi:memoryNotes.empty": {
+      "text": "अभी कोई सहेजा गया नोट नहीं है। जब आप किसी बॉट से कुछ याद रखने को कहेंगे, वह यहाँ दिखेगा।",
+      "en": "No saved notes yet. When you ask a bot to remember something, it shows up here.",
+      "verdict": "pass"
+    },
+    "hi:memoryNotes.listLabel": {
+      "text": "सहेजे गए नोट",
+      "en": "Saved notes",
+      "verdict": "pass"
+    },
+    "hi:memoryNotes.filter": {
+      "text": "बॉट",
+      "en": "Bot",
+      "verdict": "pass"
+    },
+    "hi:memoryNotes.allBots": {
+      "text": "सभी बॉट",
+      "en": "All bots",
+      "verdict": "pass"
+    },
+    "hi:memoryNotes.unknownBot": {
+      "text": "हटाया गया बॉट",
+      "en": "A removed bot",
+      "verdict": "pass"
+    },
+    "hi:memoryNotes.place.direct": {
+      "text": "सिर्फ़ आप",
+      "en": "only you",
+      "verdict": "pass"
+    },
+    "hi:memoryNotes.place.workspace": {
+      "text": "आपके सभी बॉट, सिर्फ़ आप",
+      "en": "all your bots, only you",
+      "verdict": "pass"
+    },
+    "hi:memoryNotes.place.guest": {
+      "text": "एक मेहमान चैट",
+      "en": "a guest chat",
+      "verdict": "pass"
+    },
+    "hi:memoryNotes.place.named": {
+      "text": "{name} में",
+      "en": "in {name}",
+      "verdict": "pass"
+    },
+    "hi:memoryNotes.place.shared": {
+      "text": "एक साझा चैट",
+      "en": "a shared chat",
+      "verdict": "pass"
+    },
+    "hi:memoryNotes.state.replaced": {
+      "text": "नए नोट से बदला गया",
+      "en": "replaced by a newer note",
+      "verdict": "pass"
+    },
+    "hi:memoryNotes.state.archived": {
+      "text": "संग्रहीत",
+      "en": "archived",
+      "verdict": "pass"
+    },
+    "hi:memoryNotes.forget": {
+      "text": "भूल जाएँ",
+      "en": "Forget",
+      "verdict": "pass"
+    },
+    "hi:memoryNotes.forgetLabel": {
+      "text": "भूल जाएँ: {text}",
+      "en": "Forget: {text}",
+      "verdict": "pass"
+    },
+    "hi:memoryNotes.confirm": {
+      "text": "यह नोट भूल जाएँ? बॉट इसे फिर नहीं देखेंगे। इसे वापस नहीं लाया जा सकता।",
+      "en": "Forget this note? Bots will not see it again. This cannot be undone.",
+      "verdict": "pass"
+    },
+    "hi:memoryNotes.forgetConfirm": {
+      "text": "हाँ, भूल जाएँ",
+      "en": "Forget it",
+      "verdict": "pass"
+    },
+    "hi:memoryNotes.alsoRemembered": {
+      "text": "यह भी याद रखा गया: {line}",
+      "en": "Also remembered: {line}",
+      "verdict": "pass"
+    },
+    "hi:memoryNotes.forgetTheseToo": {
+      "text": "इन्हें भी भूल जाएँ",
+      "en": "Forget these too",
+      "verdict": "pass"
+    },
+    "hi:memoryNotes.cancel": {
+      "text": "रद्द करें",
+      "en": "Cancel",
+      "verdict": "pass"
+    },
+    "hi:memoryNotes.forgotten": {
+      "text": "भुला दिया गया। अभी खुली कोई चैट अपने अगले संदेश पर इसे छोड़ देगी।",
+      "en": "Forgotten. A chat that is open right now lets go of it at its next message.",
+      "verdict": "pass"
+    },
+    "hi:memoryNotes.notFullyForgotten": {
+      "text": "आपके नोट से हटा दिया गया। अभी पूरी तरह नहीं भुलाया गया: Murage जल्द ही इसे पूरी तरह मिटा देगा।",
+      "en": "Removed from your notes. Not fully forgotten yet: Murage finishes wiping it shortly.",
+      "verdict": "pass"
+    },
+    "hi:memoryNotes.forgottenAtNextStart": {
+      "text": "आपके नोट से हटा दिया गया। अभी पूरी तरह नहीं भुलाया गया: इस अपडेट से पहले की एक कॉपी में यह अब भी है। Murage हर बार शुरू होने पर इसे मिटाने की कोशिश करता है, जब तक यह हट न जाए।",
+      "en": "Removed from your notes. Not fully forgotten yet: a copy from before this update still holds it. Murage tries to wipe it each time it starts, until it is gone.",
+      "verdict": "pass"
+    },
+    "hi:memoryNotes.stillRemoving": {
+      "text": "आपके नोट से हटा दिया गया। अभी पूरी तरह नहीं भुलाया गया: इस अपडेट से पहले की एक कॉपी में यह अब भी है। Murage हर बार शुरू होने पर इसे फिर से मिटाने की कोशिश करता है।",
+      "en": "Removed from your notes. Not fully forgotten yet: a copy from before this update still holds it. Murage tries again to wipe it each time it starts.",
+      "verdict": "pass"
+    },
+    "hi:memoryNotes.allBotsNote": {
+      "text": "आपके सभी बॉट",
+      "en": "All your bots",
+      "verdict": "pass"
+    },
+    "hi:memoryNotes.declineConfirm": {
+      "text": "इसे न रखें? बॉट इसे फिर से सहेज नहीं सकेगा।",
+      "en": "Don't keep this? The bot cannot save it again.",
+      "verdict": "pass"
+    },
+    "hi:memoryNotes.declineYes": {
+      "text": "हाँ, न रखें",
+      "en": "Don't keep it",
+      "verdict": "pass"
+    },
+    "hi:memoryNotes.waiting.title": {
+      "text": "आपके इंतज़ार में ({count})",
+      "en": "Waiting for you ({count})",
+      "verdict": "pass"
+    },
+    "hi:memoryNotes.waiting.subtitle": {
+      "text": "एक बॉट ने इन्हें रखने को कहा है। जब तक आप हाँ नहीं कहते, कुछ भी सहेजा नहीं जाता।",
+      "en": "A bot asked to keep these. Nothing is saved until you say yes.",
+      "verdict": "pass"
+    },
+    "hi:memoryNotes.waiting.listLabel": {
+      "text": "आपके इंतज़ार में रखे गए सेव",
+      "en": "Saves waiting for you",
+      "verdict": "pass"
+    },
+    "hi:memoryNotes.keep": {
+      "text": "रखें",
+      "en": "Keep",
+      "verdict": "pass"
+    },
+    "hi:memoryNotes.keepLabel": {
+      "text": "रखें: {text}",
+      "en": "Keep: {text}",
+      "verdict": "pass"
+    },
+    "hi:memoryNotes.decline": {
+      "text": "न रखें",
+      "en": "Don't keep",
+      "verdict": "pass"
+    },
+    "hi:memoryNotes.declineLabel": {
+      "text": "न रखें: {text}",
+      "en": "Don't keep: {text}",
+      "verdict": "pass"
+    },
+    "hi:memoryNotes.kept": {
+      "text": "रख लिया गया। आपके बॉट को यह उसके अगले संदेश से मिलेगा।",
+      "en": "Kept. Your bot has it from its next message.",
+      "verdict": "pass"
+    },
+    "hi:memoryNotes.declined": {
+      "text": "नहीं रखा गया। कुछ भी सहेजा नहीं गया।",
+      "en": "Not kept. Nothing was saved.",
+      "verdict": "pass"
+    },
+    "hi:memoryNotes.more": {
+      "text": "पुराने नोट दिखाएँ",
+      "en": "Show older notes",
+      "verdict": "pass"
+    },
+    "hi:memoryReview.forgetNote": {
+      "text": "भुलाने से यह सहेजी गई याद हट जाती है, और आपके बॉट तुरंत इसे याद करना बंद कर देते हैं। इससे आपकी चैट या किसी बॉट की अपनी नोटबुक में लिखी बातें नहीं बदलतीं। उन्हें हटाने के लिए चैट मिटाएँ या बॉट से उसकी नोटबुक से वह पंक्ति हटाने को कहें।",
+      "en": "Forget removes this saved memory, and your bots stop recalling it at once. It does not change your chats or anything a bot wrote in its own notebook. To remove those, delete the chat or ask the bot to remove the line from its notebook.",
+      "verdict": "pass"
+    },
+    "hi:memoryLearning.semantic.recallEmpty": {
+      "text": "पिछली बार याद खोजते समय मेमोरी पढ़ी नहीं जा सकी, इसलिए बॉट को उससे कुछ नहीं मिला।",
+      "en": "The last recall could not read memory, so the bot got nothing from it.",
+      "verdict": "pass"
+    },
+    "hi:memoryLearning.semantic.recallKeyword": {
+      "text": "पिछली बार याद खोजते समय स्मार्ट खोज ने जवाब नहीं दिया, इसलिए केवल कीवर्ड का उपयोग हुआ।",
+      "en": "Smart search did not answer the last recall, so it used keywords only.",
+      "verdict": "pass"
+    },
+    "hi:memorySettings.backlogWaiting": {
+      "text": "{count} प्रोसेस होने की प्रतीक्षा में।",
+      "en": "{count} waiting to be processed.",
+      "verdict": "pass"
+    },
+    "hi:cloudConnect.notConnected": {
+      "text": "आपका Cloud होम अभी कनेक्ट नहीं है।",
+      "en": "Your Cloud home is not connected yet.",
+      "verdict": "pass"
+    },
+    "hi:cloudConnect.connect": {
+      "text": "कनेक्ट करें",
+      "en": "Connect",
+      "verdict": "pass"
+    },
+    "hi:cloudConnect.myCloudPointer": {
+      "text": "अगर यह ऐसा ही रहता है, तो Murage साइट पर My Cloud में दिखता है कि क्या हो रहा है।",
+      "en": "If it stays this way, My Cloud on the Murage site shows what is going on.",
+      "verdict": "pass"
+    },
+    "hi:learnAboutMe.forgotten": {
+      "text": "भुला दिया गया।",
+      "en": "Forgotten.",
+      "verdict": "pass"
+    },
+    "hi:engines.otherAccount": {
+      "text": "साइन इन हैं। दूसरा खाता इस्तेमाल करने के लिए यहाँ फिर से साइन इन करें।",
+      "en": "Signed in. To use another account, sign in again here.",
+      "verdict": "pass"
+    },
+    "hi:triage.row.batch": {
+      "text": "एक साथ मंज़ूर किए जा सकते हैं",
+      "en": "can be approved together",
+      "verdict": "pass"
+    },
+    "hi:triage.title": {
+      "text": "Chief का सुझाव",
+      "en": "Chief's suggestion",
+      "verdict": "pass"
+    },
+    "hi:triage.review.one": {
+      "text": "{n} कार्ड की समीक्षा करें",
+      "en": "Review {n} card",
+      "verdict": "pass"
+    },
+    "hi:triage.review.other": {
+      "text": "{n} कार्ड की समीक्षा करें",
+      "en": "Review {n} cards",
+      "verdict": "pass"
+    },
+    "hi:triage.own": {
+      "text": "{m} का जवाब आपको खुद देना है",
+      "en": "{m} to answer yourself",
+      "verdict": "pass"
+    },
+    "hi:triage.more": {
+      "text": "{n} और, जिनकी समीक्षा आप अपने कंप्यूटर पर कर सकते हैं",
+      "en": "{n} more you can review on your computer",
+      "verdict": "pass"
+    },
+    "hi:triage.progress": {
+      "text": "{approved} मंज़ूर, {left} अभी बाकी",
+      "en": "{approved} approved, {left} still waiting",
+      "verdict": "pass"
+    },
+    "hi:triage.approvedOnly": {
+      "text": "{approved} मंज़ूर",
+      "en": "{approved} approved",
+      "verdict": "pass"
+    },
+    "hi:triage.desktopOnly": {
+      "text": "इसकी समीक्षा अपने कंप्यूटर या फ़ोन पर Murage ऐप में करें।",
+      "en": "Review this in the Murage app on your computer or phone.",
+      "verdict": "pass"
+    },
+    "hi:triage.closed.applied": {
+      "text": "सबकी समीक्षा हो गई।",
+      "en": "All reviewed.",
+      "verdict": "pass"
+    },
+    "hi:triage.closed.stale": {
+      "text": "यह सुझाव पुराना हो गया है। अपने Chief से फिर पूछें।",
+      "en": "This suggestion is out of date. Ask your Chief again.",
+      "verdict": "pass"
+    },
+    "hi:triage.closed.expired": {
+      "text": "इस सुझाव की समय सीमा खत्म हो गई। अपने Chief से फिर पूछें।",
+      "en": "This suggestion expired. Ask your Chief again.",
+      "verdict": "pass"
+    },
+    "hi:triage.closed.superseded": {
+      "text": "एक नए सुझाव से बदल दिया गया।",
+      "en": "Replaced by a newer suggestion.",
+      "verdict": "pass"
+    },
+    "hi:triage.closed.stopped": {
+      "text": "बंद किया गया, क्योंकि आपने Chief को रोक दिया। अगर अब भी चाहिए, तो फिर पूछें।",
+      "en": "Closed because you stopped the Chief. Ask again if you still want it.",
+      "verdict": "pass"
+    },
+    "hi:triage.closed.empty": {
+      "text": "समीक्षा के लिए कुछ नहीं बचा।",
+      "en": "Nothing left to review.",
+      "verdict": "pass"
+    },
+    "hi:triage.unavailable": {
+      "text": "Murage अभी इसे तैयार कर रहा है। थोड़ी देर में फिर कोशिश करें।",
+      "en": "Murage is still getting this ready. Try again in a moment.",
+      "verdict": "pass"
+    },
+    "hi:triage.panel.heading.one": {
+      "text": "{n} कार्ड की समीक्षा करें",
+      "en": "Review {n} card",
+      "verdict": "pass"
+    },
+    "hi:triage.panel.heading.other": {
+      "text": "{n} कार्ड की समीक्षा करें",
+      "en": "Review {n} cards",
+      "verdict": "pass"
+    },
+    "hi:triage.panel.approve": {
+      "text": "{n} मंज़ूर करें",
+      "en": "Approve {n}",
+      "verdict": "pass"
+    },
+    "hi:triage.panel.cancel": {
+      "text": "रद्द करें",
+      "en": "Cancel",
+      "verdict": "pass"
+    },
+    "hi:triage.panel.ownHeading": {
+      "text": "इसका जवाब खुद दें",
+      "en": "Answer this one yourself",
+      "verdict": "pass"
+    },
+    "hi:triage.panel.open": {
+      "text": "खोलें",
+      "en": "Open",
+      "verdict": "pass"
+    },
+    "hi:triage.panel.nothing": {
+      "text": "यहाँ कुछ भी एक साथ मंज़ूर नहीं किया जा सकता। इनका जवाब खुद दें।",
+      "en": "Nothing here can be batched. Answer these yourself.",
+      "verdict": "pass"
+    },
+    "hi:triage.panel.timedOut": {
+      "text": "सूची बहुत देर तक खुली रही, इसलिए इसे फिर से जाँचा गया। अपने टिक देखें और फिर से मंज़ूर करें दबाएँ।",
+      "en": "The list was open too long, so it was checked again. Check your ticks and press Approve again.",
+      "verdict": "pass"
+    },
+    "hi:triage.panel.changed": {
+      "text": "यह सुझाव बदल गया। फिर से समीक्षा करें दबाएँ।",
+      "en": "This suggestion changed. Press Review again.",
+      "verdict": "pass"
+    },
+    "hi:triage.panel.outOfScope": {
+      "text": "इस डिवाइस पर उपलब्ध नहीं।",
+      "en": "Not available on this device.",
+      "verdict": "pass"
+    },
+    "hi:triage.panel.changedCard": {
+      "text": "आपके Chief के देखने के बाद यह कार्ड बदल गया।",
+      "en": "This card changed after your Chief looked at it.",
+      "verdict": "pass"
+    },
+    "hi:mcp.ownApp.undoHint": {
+      "text": "इस टूल के लिए अपना ऐप इस्तेमाल करना बंद करने के लिए, टूल हटाएं और उसे फिर से जोड़ें।",
+      "en": "To stop using your own app for this tool, remove the tool and add it again.",
+      "verdict": "pass"
+    },
+    "hi:approveAll.review.title.one": {
+      "text": "{n} अनुरोध की समीक्षा करें",
+      "en": "Review {n} approval",
+      "verdict": "pass"
+    },
+    "hi:approveAll.review.title.other": {
+      "text": "{n} अनुरोधों की समीक्षा करें",
+      "en": "Review {n} approvals",
+      "verdict": "pass"
+    },
+    "hi:approveAll.review.gone": {
+      "text": "अब इस सूची में नहीं है",
+      "en": "Not on this list now",
+      "verdict": "pass"
+    },
+    "hi:approveAll.review.new": {
+      "text": "नया",
+      "en": "New",
+      "verdict": "pass"
+    },
+    "hi:approveAll.review.expired": {
+      "text": "यह सूची पुरानी हो चुकी है। कुछ भी मंज़ूर नहीं हुआ।",
+      "en": "This list is out of date. Nothing was approved.",
+      "verdict": "pass"
+    },
+    "hi:approveAll.review.refresh": {
+      "text": "सूची ताज़ा करें",
+      "en": "Refresh list",
+      "verdict": "pass"
+    },
+    "hi:approveAll.review.refreshing": {
+      "text": "सूची ताज़ा हो रही है…",
+      "en": "Refreshing the list…",
+      "verdict": "pass"
+    },
+    "hi:approveAll.review.unconfirmed": {
+      "text": "Murage नतीजे की पुष्टि नहीं कर सका। मंज़ूर किए गए कार्ड सूची से हट जाते हैं।",
+      "en": "Murage could not confirm the result. Approved cards leave the list.",
+      "verdict": "pass"
+    },
+    "hi:approveAll.review.result.approved": {
+      "text": "मंज़ूर",
+      "en": "Approved",
+      "verdict": "pass"
+    },
+    "hi:approveAll.review.result.stopped": {
+      "text": "अब इंतज़ार नहीं कर रहा",
+      "en": "Stopped waiting",
+      "verdict": "pass"
+    },
+    "hi:approveAll.review.result.changed": {
+      "text": "आपकी समीक्षा के बाद बदल गया। अब भी इंतज़ार में है।",
+      "en": "Changed since you reviewed it. Still waiting.",
+      "verdict": "pass"
+    },
+    "hi:approveAll.review.result.still": {
+      "text": "अब भी इंतज़ार में: {why}",
+      "en": "Still waiting: {why}",
+      "verdict": "pass"
+    },
+    "hi:approveAll.review.result.batchChanged": {
+      "text": "मंज़ूर नहीं हुआ: सभी को मंज़ूरी एक बदले हुए कार्ड पर रुक गई",
+      "en": "Not approved: Approve all stopped at a card that changed",
+      "verdict": "pass"
+    },
+    "hi:approveAll.review.result.waiting": {
+      "text": "अब भी इंतज़ार में",
+      "en": "Still waiting",
+      "verdict": "pass"
+    },
+    "ja:tts.unsupportedLanguage": {
+      "text": "この言語の読み上げには対応していません。",
+      "en": "Speech does not support that language.",
+      "verdict": "pass"
+    },
+    "ja:updates.early.title": {
+      "text": "アップデートを早めに受け取る",
+      "en": "Get updates early",
+      "verdict": "pass"
+    },
+    "ja:updates.early.note": {
+      "text": "新しいバージョンを他の人より1日早く受け取ります。Murage は誰がこれをオンにしたかを記録しません。",
+      "en": "Get new versions a day before everyone else. Murage doesn't track who turns this on.",
+      "verdict": "pass"
+    },
+    "ja:updates.early.saveError": {
+      "text": "この設定を保存できませんでした。もう一度お試しください。",
+      "en": "Couldn't save this setting. Try again.",
+      "verdict": "pass"
+    },
+    "ja:settings.l1.card.memory.notes": {
+      "text": "保存済みのノート",
+      "en": "Saved notes",
+      "verdict": "pass"
+    },
+    "ja:botEmail.checkAgain": {
+      "text": "再チェック",
+      "en": "Check again",
+      "verdict": "pass"
+    },
+    "ja:projects.lifecycle.reopenNeedsApp": {
+      "text": "お使いのコンピュータ上の Murage アプリから再開できます。",
+      "en": "Reopen it from the Murage app on your computer.",
+      "verdict": "pass"
+    },
+    "ja:sendNotice.sendAgainFailed": {
+      "text": "うまくいかなかったため、何も送信されていません。もう一度お試しください。",
+      "en": "That did not go through, and nothing was sent. Try again.",
+      "verdict": "pass"
+    },
+    "ja:sendNotice.sendAgainUsed": {
+      "text": "このボタンからは何も送信されていません。まだ必要な場合は、メッセージ入力欄からもう一度送信してください。",
+      "en": "Nothing was sent from this button. If you still need it, send the message again from the message box.",
+      "verdict": "pass"
+    },
+    "ja:memoryNotes.title": {
+      "text": "保存済みのノート",
+      "en": "Saved notes",
+      "verdict": "pass"
+    },
+    "ja:memoryNotes.subtitle": {
+      "text": "ボットが覚えておくよう頼まれた内容です。ここからどれでも忘れさせることができます。",
+      "en": "What your bots were asked to keep. Forget anything here.",
+      "verdict": "pass"
+    },
+    "ja:memoryNotes.loading": {
+      "text": "保存済みのノートを読み込み中…",
+      "en": "Loading saved notes…",
+      "verdict": "pass"
+    },
+    "ja:memoryNotes.loadFailed": {
+      "text": "保存済みのノートを読み込めませんでした。",
+      "en": "Saved notes did not load.",
+      "verdict": "pass"
+    },
+    "ja:memoryNotes.tryAgain": {
+      "text": "もう一度試す",
+      "en": "Try again",
+      "verdict": "pass"
+    },
+    "ja:memoryNotes.failed": {
+      "text": "うまくいきませんでした。何も変更されていません。もう一度お試しください。",
+      "en": "That did not work. Nothing was changed. Try again.",
+      "verdict": "pass"
+    },
+    "ja:memoryNotes.empty": {
+      "text": "保存済みのノートはまだありません。ボットに何かを覚えるよう頼むと、ここに表示されます。",
+      "en": "No saved notes yet. When you ask a bot to remember something, it shows up here.",
+      "verdict": "pass"
+    },
+    "ja:memoryNotes.listLabel": {
+      "text": "保存済みのノート",
+      "en": "Saved notes",
+      "verdict": "pass"
+    },
+    "ja:memoryNotes.filter": {
+      "text": "ボット",
+      "en": "Bot",
+      "verdict": "pass"
+    },
+    "ja:memoryNotes.allBots": {
+      "text": "すべてのボット",
+      "en": "All bots",
+      "verdict": "pass"
+    },
+    "ja:memoryNotes.unknownBot": {
+      "text": "削除されたボット",
+      "en": "A removed bot",
+      "verdict": "pass"
+    },
+    "ja:memoryNotes.place.direct": {
+      "text": "自分のみ",
+      "en": "only you",
+      "verdict": "pass"
+    },
+    "ja:memoryNotes.place.workspace": {
+      "text": "すべてのボット、自分のみ",
+      "en": "all your bots, only you",
+      "verdict": "pass"
+    },
+    "ja:memoryNotes.place.guest": {
+      "text": "ゲストチャット",
+      "en": "a guest chat",
+      "verdict": "pass"
+    },
+    "ja:memoryNotes.place.named": {
+      "text": "{name} 内",
+      "en": "in {name}",
+      "verdict": "pass"
+    },
+    "ja:memoryNotes.place.shared": {
+      "text": "共有チャット",
+      "en": "a shared chat",
+      "verdict": "pass"
+    },
+    "ja:memoryNotes.state.replaced": {
+      "text": "新しいノートに置き換え済み",
+      "en": "replaced by a newer note",
+      "verdict": "pass"
+    },
+    "ja:memoryNotes.state.archived": {
+      "text": "アーカイブ済み",
+      "en": "archived",
+      "verdict": "pass"
+    },
+    "ja:memoryNotes.forget": {
+      "text": "忘れる",
+      "en": "Forget",
+      "verdict": "pass"
+    },
+    "ja:memoryNotes.forgetLabel": {
+      "text": "忘れる: {text}",
+      "en": "Forget: {text}",
+      "verdict": "pass"
+    },
+    "ja:memoryNotes.confirm": {
+      "text": "このノートを忘れますか？ボットが今後これを見ることはありません。元に戻せません。",
+      "en": "Forget this note? Bots will not see it again. This cannot be undone.",
+      "verdict": "pass"
+    },
+    "ja:memoryNotes.forgetConfirm": {
+      "text": "はい、忘れる",
+      "en": "Forget it",
+      "verdict": "pass"
+    },
+    "ja:memoryNotes.alsoRemembered": {
+      "text": "ほかに覚えている内容: {line}",
+      "en": "Also remembered: {line}",
+      "verdict": "pass"
+    },
+    "ja:memoryNotes.forgetTheseToo": {
+      "text": "これらも忘れる",
+      "en": "Forget these too",
+      "verdict": "pass"
+    },
+    "ja:memoryNotes.cancel": {
+      "text": "キャンセル",
+      "en": "Cancel",
+      "verdict": "pass"
+    },
+    "ja:memoryNotes.forgotten": {
+      "text": "忘れました。現在開いているチャットでは、次のメッセージの時点で破棄されます。",
+      "en": "Forgotten. A chat that is open right now lets go of it at its next message.",
+      "verdict": "pass"
+    },
+    "ja:memoryNotes.notFullyForgotten": {
+      "text": "ノートから削除しました。まだ完全には忘れていません。Murage がまもなく消去を完了します。",
+      "en": "Removed from your notes. Not fully forgotten yet: Murage finishes wiping it shortly.",
+      "verdict": "pass"
+    },
+    "ja:memoryNotes.forgottenAtNextStart": {
+      "text": "ノートから削除しました。まだ完全には忘れていません。このアップデート以前のコピーにまだ残っています。Murage は消えるまで、起動するたびに消去を試みます。",
+      "en": "Removed from your notes. Not fully forgotten yet: a copy from before this update still holds it. Murage tries to wipe it each time it starts, until it is gone.",
+      "verdict": "pass"
+    },
+    "ja:memoryNotes.stillRemoving": {
+      "text": "ノートから削除しました。まだ完全には忘れていません。このアップデート以前のコピーにまだ残っています。Murage は起動するたびに、もう一度消去を試みます。",
+      "en": "Removed from your notes. Not fully forgotten yet: a copy from before this update still holds it. Murage tries again to wipe it each time it starts.",
+      "verdict": "pass"
+    },
+    "ja:memoryNotes.allBotsNote": {
+      "text": "すべてのボット",
+      "en": "All your bots",
+      "verdict": "pass"
+    },
+    "ja:memoryNotes.declineConfirm": {
+      "text": "これを残さないようにしますか？ボットは今後これを保存できません。",
+      "en": "Don't keep this? The bot cannot save it again.",
+      "verdict": "pass"
+    },
+    "ja:memoryNotes.declineYes": {
+      "text": "残さない",
+      "en": "Don't keep it",
+      "verdict": "pass"
+    },
+    "ja:memoryNotes.waiting.title": {
+      "text": "確認待ち ({count})",
+      "en": "Waiting for you ({count})",
+      "verdict": "pass"
+    },
+    "ja:memoryNotes.waiting.subtitle": {
+      "text": "ボットがこれらの保存を求めています。あなたが承認するまで何も保存されません。",
+      "en": "A bot asked to keep these. Nothing is saved until you say yes.",
+      "verdict": "pass"
+    },
+    "ja:memoryNotes.waiting.listLabel": {
+      "text": "確認待ちの保存",
+      "en": "Saves waiting for you",
+      "verdict": "pass"
+    },
+    "ja:memoryNotes.keep": {
+      "text": "残す",
+      "en": "Keep",
+      "verdict": "pass"
+    },
+    "ja:memoryNotes.keepLabel": {
+      "text": "残す: {text}",
+      "en": "Keep: {text}",
+      "verdict": "pass"
+    },
+    "ja:memoryNotes.decline": {
+      "text": "残さない",
+      "en": "Don't keep",
+      "verdict": "pass"
+    },
+    "ja:memoryNotes.declineLabel": {
+      "text": "残さない: {text}",
+      "en": "Don't keep: {text}",
+      "verdict": "pass"
+    },
+    "ja:memoryNotes.kept": {
+      "text": "残しました。次のメッセージからボットが使えます。",
+      "en": "Kept. Your bot has it from its next message.",
+      "verdict": "pass"
+    },
+    "ja:memoryNotes.declined": {
+      "text": "残しませんでした。何も保存されていません。",
+      "en": "Not kept. Nothing was saved.",
+      "verdict": "pass"
+    },
+    "ja:memoryNotes.more": {
+      "text": "古いノートを表示",
+      "en": "Show older notes",
+      "verdict": "pass"
+    },
+    "ja:memoryReview.forgetNote": {
+      "text": "消去すると、この保存されたメモリが削除され、ボットはすぐにそれを思い出さなくなります。チャットや、ボットが自分のノートブックに書いた内容は変わりません。それらを消すには、チャットを削除するか、ボットにノートブックからその行を消すよう頼んでください。",
+      "en": "Forget removes this saved memory, and your bots stop recalling it at once. It does not change your chats or anything a bot wrote in its own notebook. To remove those, delete the chat or ask the bot to remove the line from its notebook.",
+      "verdict": "pass"
+    },
+    "ja:memoryLearning.semantic.recallEmpty": {
+      "text": "前回の記憶の呼び出しではメモリを読み取れなかったため、ボットには何も渡されませんでした。",
+      "en": "The last recall could not read memory, so the bot got nothing from it.",
+      "verdict": "pass"
+    },
+    "ja:memoryLearning.semantic.recallKeyword": {
+      "text": "前回の記憶の呼び出しではスマート検索が応答しなかったため、キーワードのみを使いました。",
+      "en": "Smart search did not answer the last recall, so it used keywords only.",
+      "verdict": "pass"
+    },
+    "ja:memorySettings.backlogWaiting": {
+      "text": "{count} 件が処理待ちです。",
+      "en": "{count} waiting to be processed.",
+      "verdict": "pass"
+    },
+    "ja:cloudConnect.notConnected": {
+      "text": "Cloud ホームはまだ接続されていません。",
+      "en": "Your Cloud home is not connected yet.",
+      "verdict": "pass"
+    },
+    "ja:cloudConnect.connect": {
+      "text": "接続",
+      "en": "Connect",
+      "verdict": "pass"
+    },
+    "ja:cloudConnect.myCloudPointer": {
+      "text": "この状態が続く場合は、Murage サイトの My Cloud で状況を確認できます。",
+      "en": "If it stays this way, My Cloud on the Murage site shows what is going on.",
+      "verdict": "pass"
+    },
+    "ja:learnAboutMe.forgotten": {
+      "text": "削除しました。",
+      "en": "Forgotten.",
+      "verdict": "pass"
+    },
+    "ja:engines.otherAccount": {
+      "text": "サインイン済みです。別のアカウントを使うには、ここでもう一度サインインしてください。",
+      "en": "Signed in. To use another account, sign in again here.",
+      "verdict": "pass"
+    },
+    "ja:triage.row.batch": {
+      "text": "まとめて承認できます",
+      "en": "can be approved together",
+      "verdict": "pass"
+    },
+    "ja:triage.title": {
+      "text": "Chief の提案",
+      "en": "Chief's suggestion",
+      "verdict": "pass"
+    },
+    "ja:triage.review.one": {
+      "text": "{n} 件のカードを確認",
+      "en": "Review {n} card",
+      "verdict": "pass"
+    },
+    "ja:triage.review.other": {
+      "text": "{n} 件のカードを確認",
+      "en": "Review {n} cards",
+      "verdict": "pass"
+    },
+    "ja:triage.own": {
+      "text": "{m} 件は自分で回答",
+      "en": "{m} to answer yourself",
+      "verdict": "pass"
+    },
+    "ja:triage.more": {
+      "text": "ほかに {n} 件をコンピューターで確認できます",
+      "en": "{n} more you can review on your computer",
+      "verdict": "pass"
+    },
+    "ja:triage.progress": {
+      "text": "{approved} 件承認済み、{left} 件が待機中",
+      "en": "{approved} approved, {left} still waiting",
+      "verdict": "pass"
+    },
+    "ja:triage.approvedOnly": {
+      "text": "{approved} 件承認済み",
+      "en": "{approved} approved",
+      "verdict": "pass"
+    },
+    "ja:triage.desktopOnly": {
+      "text": "コンピューターまたはスマートフォンの Murage アプリで確認してください。",
+      "en": "Review this in the Murage app on your computer or phone.",
+      "verdict": "pass"
+    },
+    "ja:triage.closed.applied": {
+      "text": "すべて確認しました。",
+      "en": "All reviewed.",
+      "verdict": "pass"
+    },
+    "ja:triage.closed.stale": {
+      "text": "この提案は古くなっています。もう一度 Chief に依頼してください。",
+      "en": "This suggestion is out of date. Ask your Chief again.",
+      "verdict": "pass"
+    },
+    "ja:triage.closed.expired": {
+      "text": "この提案は期限切れです。もう一度 Chief に依頼してください。",
+      "en": "This suggestion expired. Ask your Chief again.",
+      "verdict": "pass"
+    },
+    "ja:triage.closed.superseded": {
+      "text": "新しい提案に置き換えられました。",
+      "en": "Replaced by a newer suggestion.",
+      "verdict": "pass"
+    },
+    "ja:triage.closed.stopped": {
+      "text": "Chief を停止したため閉じられました。まだ必要な場合は、もう一度依頼してください。",
+      "en": "Closed because you stopped the Chief. Ask again if you still want it.",
+      "verdict": "pass"
+    },
+    "ja:triage.closed.empty": {
+      "text": "確認するものは残っていません。",
+      "en": "Nothing left to review.",
+      "verdict": "pass"
+    },
+    "ja:triage.unavailable": {
+      "text": "Murage がまだ準備中です。少し待ってからもう一度お試しください。",
+      "en": "Murage is still getting this ready. Try again in a moment.",
+      "verdict": "pass"
+    },
+    "ja:triage.panel.heading.one": {
+      "text": "{n} 件のカードを確認",
+      "en": "Review {n} card",
+      "verdict": "pass"
+    },
+    "ja:triage.panel.heading.other": {
+      "text": "{n} 件のカードを確認",
+      "en": "Review {n} cards",
+      "verdict": "pass"
+    },
+    "ja:triage.panel.approve": {
+      "text": "{n} 件を承認",
+      "en": "Approve {n}",
+      "verdict": "pass"
+    },
+    "ja:triage.panel.cancel": {
+      "text": "キャンセル",
+      "en": "Cancel",
+      "verdict": "pass"
+    },
+    "ja:triage.panel.ownHeading": {
+      "text": "これは自分で回答してください",
+      "en": "Answer this one yourself",
+      "verdict": "pass"
+    },
+    "ja:triage.panel.open": {
+      "text": "開く",
+      "en": "Open",
+      "verdict": "pass"
+    },
+    "ja:triage.panel.nothing": {
+      "text": "ここにはまとめて承認できるものがありません。自分で回答してください。",
+      "en": "Nothing here can be batched. Answer these yourself.",
+      "verdict": "pass"
+    },
+    "ja:triage.panel.timedOut": {
+      "text": "リストが長時間開いていたため、再確認されました。チェックを確認して、もう一度「承認」を押してください。",
+      "en": "The list was open too long, so it was checked again. Check your ticks and press Approve again.",
+      "verdict": "pass"
+    },
+    "ja:triage.panel.changed": {
+      "text": "この提案は変更されました。もう一度「確認」を押してください。",
+      "en": "This suggestion changed. Press Review again.",
+      "verdict": "pass"
+    },
+    "ja:triage.panel.outOfScope": {
+      "text": "このデバイスでは利用できません。",
+      "en": "Not available on this device.",
+      "verdict": "pass"
+    },
+    "ja:triage.panel.changedCard": {
+      "text": "Chief が確認した後に、このカードが変更されました。",
+      "en": "This card changed after your Chief looked at it.",
+      "verdict": "pass"
+    },
+    "ja:mcp.ownApp.undoHint": {
+      "text": "このツールで自分のアプリを使うのをやめるには、ツールを削除してもう一度追加してください。",
+      "en": "To stop using your own app for this tool, remove the tool and add it again.",
+      "verdict": "pass"
+    },
+    "ja:approveAll.review.title.one": {
+      "text": "{n}件のリクエストを確認",
+      "en": "Review {n} approval",
+      "verdict": "pass"
+    },
+    "ja:approveAll.review.title.other": {
+      "text": "{n}件のリクエストを確認",
+      "en": "Review {n} approvals",
+      "verdict": "pass"
+    },
+    "ja:approveAll.review.gone": {
+      "text": "このリストにはもうありません",
+      "en": "Not on this list now",
+      "verdict": "pass"
+    },
+    "ja:approveAll.review.new": {
+      "text": "新着",
+      "en": "New",
+      "verdict": "pass"
+    },
+    "ja:approveAll.review.expired": {
+      "text": "このリストは古くなっています。何も承認されていません。",
+      "en": "This list is out of date. Nothing was approved.",
+      "verdict": "pass"
+    },
+    "ja:approveAll.review.refresh": {
+      "text": "リストを更新",
+      "en": "Refresh list",
+      "verdict": "pass"
+    },
+    "ja:approveAll.review.refreshing": {
+      "text": "リストを更新しています…",
+      "en": "Refreshing the list…",
+      "verdict": "pass"
+    },
+    "ja:approveAll.review.unconfirmed": {
+      "text": "Murageは結果を確認できませんでした。承認されたカードはリストから消えます。",
+      "en": "Murage could not confirm the result. Approved cards leave the list.",
+      "verdict": "pass"
+    },
+    "ja:approveAll.review.result.approved": {
+      "text": "承認しました",
+      "en": "Approved",
+      "verdict": "pass"
+    },
+    "ja:approveAll.review.result.stopped": {
+      "text": "もう待っていません",
+      "en": "Stopped waiting",
+      "verdict": "pass"
+    },
+    "ja:approveAll.review.result.changed": {
+      "text": "確認した後に変わりました。まだ待っています。",
+      "en": "Changed since you reviewed it. Still waiting.",
+      "verdict": "pass"
+    },
+    "ja:approveAll.review.result.still": {
+      "text": "まだ待っています：{why}",
+      "en": "Still waiting: {why}",
+      "verdict": "pass"
+    },
+    "ja:approveAll.review.result.batchChanged": {
+      "text": "承認されていません：変わったカードですべて承認が止まりました",
+      "en": "Not approved: Approve all stopped at a card that changed",
+      "verdict": "pass"
+    },
+    "ja:approveAll.review.result.waiting": {
+      "text": "まだ待っています",
+      "en": "Still waiting",
+      "verdict": "pass"
+    },
+    "pt-br:tts.unsupportedLanguage": {
+      "text": "A leitura em voz alta não oferece esse idioma.",
+      "en": "Speech does not support that language.",
+      "verdict": "pass"
+    },
+    "pt-br:updates.early.title": {
+      "text": "Receber atualizações antes",
+      "en": "Get updates early",
+      "verdict": "pass"
+    },
+    "pt-br:updates.early.note": {
+      "text": "Receba versões novas um dia antes de todo mundo. O Murage não registra quem ativa isso.",
+      "en": "Get new versions a day before everyone else. Murage doesn't track who turns this on.",
+      "verdict": "pass"
+    },
+    "pt-br:updates.early.saveError": {
+      "text": "Não foi possível salvar esta configuração. Tente de novo.",
+      "en": "Couldn't save this setting. Try again.",
+      "verdict": "pass"
+    },
+    "pt-br:settings.l1.card.memory.notes": {
+      "text": "Notas salvas",
+      "en": "Saved notes",
+      "verdict": "pass"
+    },
+    "pt-br:botEmail.checkAgain": {
+      "text": "Verificar novamente",
+      "en": "Check again",
+      "verdict": "pass"
+    },
+    "pt-br:projects.lifecycle.reopenNeedsApp": {
+      "text": "Reabra pelo app Murage no seu computador.",
+      "en": "Reopen it from the Murage app on your computer.",
+      "verdict": "pass"
+    },
+    "pt-br:sendNotice.sendAgainFailed": {
+      "text": "Não deu certo e nada foi enviado. Tente de novo.",
+      "en": "That did not go through, and nothing was sent. Try again.",
+      "verdict": "pass"
+    },
+    "pt-br:sendNotice.sendAgainUsed": {
+      "text": "Nada foi enviado por este botão. Se ainda precisar, envie a mensagem de novo pela caixa de mensagem.",
+      "en": "Nothing was sent from this button. If you still need it, send the message again from the message box.",
+      "verdict": "pass"
+    },
+    "pt-br:memoryNotes.title": {
+      "text": "Notas salvas",
+      "en": "Saved notes",
+      "verdict": "pass"
+    },
+    "pt-br:memoryNotes.subtitle": {
+      "text": "O que seus bots foram instruídos a guardar. Você pode esquecer qualquer item aqui.",
+      "en": "What your bots were asked to keep. Forget anything here.",
+      "verdict": "pass"
+    },
+    "pt-br:memoryNotes.loading": {
+      "text": "Carregando notas salvas…",
+      "en": "Loading saved notes…",
+      "verdict": "pass"
+    },
+    "pt-br:memoryNotes.loadFailed": {
+      "text": "Não foi possível carregar as notas salvas.",
+      "en": "Saved notes did not load.",
+      "verdict": "pass"
+    },
+    "pt-br:memoryNotes.tryAgain": {
+      "text": "Tentar novamente",
+      "en": "Try again",
+      "verdict": "pass"
+    },
+    "pt-br:memoryNotes.failed": {
+      "text": "Não deu certo. Nada foi alterado. Tente de novo.",
+      "en": "That did not work. Nothing was changed. Try again.",
+      "verdict": "pass"
+    },
+    "pt-br:memoryNotes.empty": {
+      "text": "Nenhuma nota salva ainda. Quando você pedir a um bot para lembrar de algo, isso aparece aqui.",
+      "en": "No saved notes yet. When you ask a bot to remember something, it shows up here.",
+      "verdict": "pass"
+    },
+    "pt-br:memoryNotes.listLabel": {
+      "text": "Notas salvas",
+      "en": "Saved notes",
+      "verdict": "pass"
+    },
+    "pt-br:memoryNotes.filter": {
+      "text": "Filtrar por bot",
+      "en": "Bot",
+      "verdict": "pass"
+    },
+    "pt-br:memoryNotes.allBots": {
+      "text": "Todos os bots",
+      "en": "All bots",
+      "verdict": "pass"
+    },
+    "pt-br:memoryNotes.unknownBot": {
+      "text": "Um bot removido",
+      "en": "A removed bot",
+      "verdict": "pass"
+    },
+    "pt-br:memoryNotes.place.direct": {
+      "text": "só você",
+      "en": "only you",
+      "verdict": "pass"
+    },
+    "pt-br:memoryNotes.place.workspace": {
+      "text": "todos os seus bots, só você",
+      "en": "all your bots, only you",
+      "verdict": "pass"
+    },
+    "pt-br:memoryNotes.place.guest": {
+      "text": "um chat de convidado",
+      "en": "a guest chat",
+      "verdict": "pass"
+    },
+    "pt-br:memoryNotes.place.named": {
+      "text": "em {name}",
+      "en": "in {name}",
+      "verdict": "pass"
+    },
+    "pt-br:memoryNotes.place.shared": {
+      "text": "um chat compartilhado",
+      "en": "a shared chat",
+      "verdict": "pass"
+    },
+    "pt-br:memoryNotes.state.replaced": {
+      "text": "substituída por uma nota mais recente",
+      "en": "replaced by a newer note",
+      "verdict": "pass"
+    },
+    "pt-br:memoryNotes.state.archived": {
+      "text": "arquivada",
+      "en": "archived",
+      "verdict": "pass"
+    },
+    "pt-br:memoryNotes.forget": {
+      "text": "Esquecer",
+      "en": "Forget",
+      "verdict": "pass"
+    },
+    "pt-br:memoryNotes.forgetLabel": {
+      "text": "Esquecer: {text}",
+      "en": "Forget: {text}",
+      "verdict": "pass"
+    },
+    "pt-br:memoryNotes.confirm": {
+      "text": "Esquecer esta nota? Os bots não vão vê-la de novo. Isso não pode ser desfeito.",
+      "en": "Forget this note? Bots will not see it again. This cannot be undone.",
+      "verdict": "pass"
+    },
+    "pt-br:memoryNotes.forgetConfirm": {
+      "text": "Esquecer nota",
+      "en": "Forget it",
+      "verdict": "pass"
+    },
+    "pt-br:memoryNotes.alsoRemembered": {
+      "text": "Também lembrado: {line}",
+      "en": "Also remembered: {line}",
+      "verdict": "pass"
+    },
+    "pt-br:memoryNotes.forgetTheseToo": {
+      "text": "Esquecer estas também",
+      "en": "Forget these too",
+      "verdict": "pass"
+    },
+    "pt-br:memoryNotes.cancel": {
+      "text": "Cancelar",
+      "en": "Cancel",
+      "verdict": "pass"
+    },
+    "pt-br:memoryNotes.forgotten": {
+      "text": "Esquecida. Um chat aberto agora vai descartá-la na próxima mensagem.",
+      "en": "Forgotten. A chat that is open right now lets go of it at its next message.",
+      "verdict": "pass"
+    },
+    "pt-br:memoryNotes.notFullyForgotten": {
+      "text": "Removida das suas notas. Ainda não foi totalmente esquecida: o Murage termina de apagá-la em breve.",
+      "en": "Removed from your notes. Not fully forgotten yet: Murage finishes wiping it shortly.",
+      "verdict": "pass"
+    },
+    "pt-br:memoryNotes.forgottenAtNextStart": {
+      "text": "Removida das suas notas. Ainda não foi totalmente esquecida: uma cópia de antes desta atualização ainda a guarda. O Murage tenta apagá-la sempre que inicia, até que ela desapareça.",
+      "en": "Removed from your notes. Not fully forgotten yet: a copy from before this update still holds it. Murage tries to wipe it each time it starts, until it is gone.",
+      "verdict": "pass"
+    },
+    "pt-br:memoryNotes.stillRemoving": {
+      "text": "Removida das suas notas. Ainda não foi totalmente esquecida: uma cópia de antes desta atualização ainda a guarda. O Murage tenta apagá-la de novo sempre que inicia.",
+      "en": "Removed from your notes. Not fully forgotten yet: a copy from before this update still holds it. Murage tries again to wipe it each time it starts.",
+      "verdict": "pass"
+    },
+    "pt-br:memoryNotes.allBotsNote": {
+      "text": "Todos os seus bots",
+      "en": "All your bots",
+      "verdict": "pass"
+    },
+    "pt-br:memoryNotes.declineConfirm": {
+      "text": "Não manter isto? O bot não poderá salvar isso de novo.",
+      "en": "Don't keep this? The bot cannot save it again.",
+      "verdict": "pass"
+    },
+    "pt-br:memoryNotes.declineYes": {
+      "text": "Não manter",
+      "en": "Don't keep it",
+      "verdict": "pass"
+    },
+    "pt-br:memoryNotes.waiting.title": {
+      "text": "Aguardando você ({count})",
+      "en": "Waiting for you ({count})",
+      "verdict": "pass"
+    },
+    "pt-br:memoryNotes.waiting.subtitle": {
+      "text": "Um bot pediu para guardar isto. Nada é salvo até você dizer sim.",
+      "en": "A bot asked to keep these. Nothing is saved until you say yes.",
+      "verdict": "pass"
+    },
+    "pt-br:memoryNotes.waiting.listLabel": {
+      "text": "Itens aguardando você",
+      "en": "Saves waiting for you",
+      "verdict": "pass"
+    },
+    "pt-br:memoryNotes.keep": {
+      "text": "Manter",
+      "en": "Keep",
+      "verdict": "pass"
+    },
+    "pt-br:memoryNotes.keepLabel": {
+      "text": "Manter: {text}",
+      "en": "Keep: {text}",
+      "verdict": "pass"
+    },
+    "pt-br:memoryNotes.decline": {
+      "text": "Não manter",
+      "en": "Don't keep",
+      "verdict": "pass"
+    },
+    "pt-br:memoryNotes.declineLabel": {
+      "text": "Não manter: {text}",
+      "en": "Don't keep: {text}",
+      "verdict": "pass"
+    },
+    "pt-br:memoryNotes.kept": {
+      "text": "Mantida. Seu bot já a terá a partir da próxima mensagem.",
+      "en": "Kept. Your bot has it from its next message.",
+      "verdict": "pass"
+    },
+    "pt-br:memoryNotes.declined": {
+      "text": "Não mantida. Nada foi salvo.",
+      "en": "Not kept. Nothing was saved.",
+      "verdict": "pass"
+    },
+    "pt-br:memoryNotes.more": {
+      "text": "Mostrar notas mais antigas",
+      "en": "Show older notes",
+      "verdict": "pass"
+    },
+    "pt-br:memoryReview.forgetNote": {
+      "text": "Esquecer remove esta memória salva, e seus bots param de lembrá-la na hora. Isso não muda suas conversas nem o que um bot escreveu no próprio caderno. Para remover isso, exclua a conversa ou peça ao bot para tirar a linha do caderno dele.",
+      "en": "Forget removes this saved memory, and your bots stop recalling it at once. It does not change your chats or anything a bot wrote in its own notebook. To remove those, delete the chat or ask the bot to remove the line from its notebook.",
+      "verdict": "pass"
+    },
+    "pt-br:memoryLearning.semantic.recallEmpty": {
+      "text": "A última recuperação não conseguiu ler a memória, então o bot não recebeu nada dela.",
+      "en": "The last recall could not read memory, so the bot got nothing from it.",
+      "verdict": "pass"
+    },
+    "pt-br:memoryLearning.semantic.recallKeyword": {
+      "text": "A busca inteligente não respondeu na última recuperação, então foram usadas apenas palavras-chave.",
+      "en": "Smart search did not answer the last recall, so it used keywords only.",
+      "verdict": "pass"
+    },
+    "pt-br:memorySettings.backlogWaiting": {
+      "text": "{count} aguardando processamento.",
+      "en": "{count} waiting to be processed.",
+      "verdict": "pass"
+    },
+    "pt-br:cloudConnect.notConnected": {
+      "text": "Sua casa na Cloud ainda não está conectada.",
+      "en": "Your Cloud home is not connected yet.",
+      "verdict": "pass",
+      "note": "second reviewer: meaning matches, casa na Cloud matches the pack"
+    },
+    "pt-br:cloudConnect.connect": {
+      "text": "Conectar",
+      "en": "Connect",
+      "verdict": "pass"
+    },
+    "pt-br:cloudConnect.myCloudPointer": {
+      "text": "Se continuar assim, o My Cloud no site do Murage mostra o que está acontecendo.",
+      "en": "If it stays this way, My Cloud on the Murage site shows what is going on.",
+      "verdict": "pass"
+    },
+    "pt-br:learnAboutMe.forgotten": {
+      "text": "Esquecida.",
+      "en": "Forgotten.",
+      "verdict": "pass"
+    },
+    "pt-br:engines.otherAccount": {
+      "text": "Conectado. Para usar outra conta, entre de novo aqui.",
+      "en": "Signed in. To use another account, sign in again here.",
+      "verdict": "pass"
+    },
+    "pt-br:triage.row.batch": {
+      "text": "podem ser aprovados juntos",
+      "en": "can be approved together",
+      "verdict": "pass"
+    },
+    "pt-br:triage.title": {
+      "text": "Sugestão do Chief",
+      "en": "Chief's suggestion",
+      "verdict": "pass"
+    },
+    "pt-br:triage.review.one": {
+      "text": "Revisar {n} cartão",
+      "en": "Review {n} card",
+      "verdict": "pass"
+    },
+    "pt-br:triage.review.other": {
+      "text": "Revisar {n} cartões",
+      "en": "Review {n} cards",
+      "verdict": "pass"
+    },
+    "pt-br:triage.own": {
+      "text": "{m} para você responder",
+      "en": "{m} to answer yourself",
+      "verdict": "pass"
+    },
+    "pt-br:triage.more": {
+      "text": "Mais {n} que você pode revisar no computador",
+      "en": "{n} more you can review on your computer",
+      "verdict": "pass"
+    },
+    "pt-br:triage.progress": {
+      "text": "{approved} aprovados, {left} ainda aguardando",
+      "en": "{approved} approved, {left} still waiting",
+      "verdict": "pass"
+    },
+    "pt-br:triage.approvedOnly": {
+      "text": "{approved} aprovados",
+      "en": "{approved} approved",
+      "verdict": "pass"
+    },
+    "pt-br:triage.desktopOnly": {
+      "text": "Revise isto no app Murage no seu computador ou celular.",
+      "en": "Review this in the Murage app on your computer or phone.",
+      "verdict": "pass"
+    },
+    "pt-br:triage.closed.applied": {
+      "text": "Tudo revisado.",
+      "en": "All reviewed.",
+      "verdict": "pass"
+    },
+    "pt-br:triage.closed.stale": {
+      "text": "Esta sugestão está desatualizada. Peça de novo ao seu Chief.",
+      "en": "This suggestion is out of date. Ask your Chief again.",
+      "verdict": "pass"
+    },
+    "pt-br:triage.closed.expired": {
+      "text": "Esta sugestão expirou. Peça de novo ao seu Chief.",
+      "en": "This suggestion expired. Ask your Chief again.",
+      "verdict": "pass"
+    },
+    "pt-br:triage.closed.superseded": {
+      "text": "Substituída por uma sugestão mais recente.",
+      "en": "Replaced by a newer suggestion.",
+      "verdict": "pass"
+    },
+    "pt-br:triage.closed.stopped": {
+      "text": "Fechada porque você parou o Chief. Peça de novo se ainda quiser.",
+      "en": "Closed because you stopped the Chief. Ask again if you still want it.",
+      "verdict": "pass"
+    },
+    "pt-br:triage.closed.empty": {
+      "text": "Nada mais para revisar.",
+      "en": "Nothing left to review.",
+      "verdict": "pass"
+    },
+    "pt-br:triage.unavailable": {
+      "text": "O Murage ainda está preparando isto. Tente de novo em instantes.",
+      "en": "Murage is still getting this ready. Try again in a moment.",
+      "verdict": "pass"
+    },
+    "pt-br:triage.panel.heading.one": {
+      "text": "Revisar {n} cartão",
+      "en": "Review {n} card",
+      "verdict": "pass"
+    },
+    "pt-br:triage.panel.heading.other": {
+      "text": "Revisar {n} cartões",
+      "en": "Review {n} cards",
+      "verdict": "pass"
+    },
+    "pt-br:triage.panel.approve": {
+      "text": "Aprovar {n}",
+      "en": "Approve {n}",
+      "verdict": "pass"
+    },
+    "pt-br:triage.panel.cancel": {
+      "text": "Cancelar",
+      "en": "Cancel",
+      "verdict": "pass"
+    },
+    "pt-br:triage.panel.ownHeading": {
+      "text": "Responda este você mesmo",
+      "en": "Answer this one yourself",
+      "verdict": "pass"
+    },
+    "pt-br:triage.panel.open": {
+      "text": "Abrir",
+      "en": "Open",
+      "verdict": "pass"
+    },
+    "pt-br:triage.panel.nothing": {
+      "text": "Nada aqui pode ser aprovado em lote. Responda estes você mesmo.",
+      "en": "Nothing here can be batched. Answer these yourself.",
+      "verdict": "pass"
+    },
+    "pt-br:triage.panel.timedOut": {
+      "text": "A lista ficou aberta por tempo demais, então foi verificada de novo. Confira suas marcações e clique em Aprovar de novo.",
+      "en": "The list was open too long, so it was checked again. Check your ticks and press Approve again.",
+      "verdict": "pass"
+    },
+    "pt-br:triage.panel.changed": {
+      "text": "Esta sugestão mudou. Clique em Revisar de novo.",
+      "en": "This suggestion changed. Press Review again.",
+      "verdict": "pass"
+    },
+    "pt-br:triage.panel.outOfScope": {
+      "text": "Indisponível neste dispositivo.",
+      "en": "Not available on this device.",
+      "verdict": "pass"
+    },
+    "pt-br:triage.panel.changedCard": {
+      "text": "Este cartão mudou depois que seu Chief o analisou.",
+      "en": "This card changed after your Chief looked at it.",
+      "verdict": "pass"
+    },
+    "pt-br:mcp.ownApp.undoHint": {
+      "text": "Para deixar de usar seu próprio app nesta ferramenta, remova a ferramenta e adicione-a de novo.",
+      "en": "To stop using your own app for this tool, remove the tool and add it again.",
+      "verdict": "pass"
+    },
+    "pt-br:approveAll.review.title.one": {
+      "text": "Revisar {n} pedido",
+      "en": "Review {n} approval",
+      "verdict": "pass"
+    },
+    "pt-br:approveAll.review.title.other": {
+      "text": "Revisar {n} pedidos",
+      "en": "Review {n} approvals",
+      "verdict": "pass"
+    },
+    "pt-br:approveAll.review.gone": {
+      "text": "Não está mais nesta lista",
+      "en": "Not on this list now",
+      "verdict": "pass"
+    },
+    "pt-br:approveAll.review.new": {
+      "text": "Novo",
+      "en": "New",
+      "verdict": "pass"
+    },
+    "pt-br:approveAll.review.expired": {
+      "text": "Esta lista está desatualizada. Nada foi aprovado.",
+      "en": "This list is out of date. Nothing was approved.",
+      "verdict": "pass"
+    },
+    "pt-br:approveAll.review.refresh": {
+      "text": "Atualizar lista",
+      "en": "Refresh list",
+      "verdict": "pass"
+    },
+    "pt-br:approveAll.review.refreshing": {
+      "text": "Atualizando a lista…",
+      "en": "Refreshing the list…",
+      "verdict": "pass"
+    },
+    "pt-br:approveAll.review.unconfirmed": {
+      "text": "O Murage não conseguiu confirmar o resultado. Os cartões aprovados saem da lista.",
+      "en": "Murage could not confirm the result. Approved cards leave the list.",
+      "verdict": "pass"
+    },
+    "pt-br:approveAll.review.result.approved": {
+      "text": "Aprovado",
+      "en": "Approved",
+      "verdict": "pass"
+    },
+    "pt-br:approveAll.review.result.stopped": {
+      "text": "Não está mais esperando",
+      "en": "Stopped waiting",
+      "verdict": "pass"
+    },
+    "pt-br:approveAll.review.result.changed": {
+      "text": "Mudou depois que você revisou. Ainda está esperando.",
+      "en": "Changed since you reviewed it. Still waiting.",
+      "verdict": "pass"
+    },
+    "pt-br:approveAll.review.result.still": {
+      "text": "Ainda esperando: {why}",
+      "en": "Still waiting: {why}",
+      "verdict": "pass"
+    },
+    "pt-br:approveAll.review.result.batchChanged": {
+      "text": "Não aprovado: Aprovar tudo parou em um cartão que mudou",
+      "en": "Not approved: Approve all stopped at a card that changed",
+      "verdict": "pass"
+    },
+    "pt-br:approveAll.review.result.waiting": {
+      "text": "Ainda esperando",
+      "en": "Still waiting",
+      "verdict": "pass"
+    },
+    "zh:tts.unsupportedLanguage": {
+      "text": "语音朗读不支持这种语言。",
+      "en": "Speech does not support that language.",
+      "verdict": "pass"
+    },
+    "zh:updates.early.title": {
+      "text": "提前获取更新",
+      "en": "Get updates early",
+      "verdict": "pass"
+    },
+    "zh:updates.early.note": {
+      "text": "比其他人提前一天获取新版本。Murage 不会追踪谁开启了此选项。",
+      "en": "Get new versions a day before everyone else. Murage doesn't track who turns this on.",
+      "verdict": "pass"
+    },
+    "zh:updates.early.saveError": {
+      "text": "无法保存此设置。请重试。",
+      "en": "Couldn't save this setting. Try again.",
+      "verdict": "pass"
+    },
+    "zh:settings.l1.card.memory.notes": {
+      "text": "已保存的笔记",
+      "en": "Saved notes",
+      "verdict": "pass"
+    },
+    "zh:botEmail.checkAgain": {
+      "text": "重新检测",
+      "en": "Check again",
+      "verdict": "pass"
+    },
+    "zh:projects.lifecycle.reopenNeedsApp": {
+      "text": "请在你电脑上的 Murage 应用中重新打开。",
+      "en": "Reopen it from the Murage app on your computer.",
+      "verdict": "pass"
+    },
+    "zh:sendNotice.sendAgainFailed": {
+      "text": "操作未成功，没有发送任何内容。请重试。",
+      "en": "That did not go through, and nothing was sent. Try again.",
+      "verdict": "pass"
+    },
+    "zh:sendNotice.sendAgainUsed": {
+      "text": "这个按钮没有发送任何内容。如果仍然需要，请在输入框中重新发送这条消息。",
+      "en": "Nothing was sent from this button. If you still need it, send the message again from the message box.",
+      "verdict": "pass"
+    },
+    "zh:memoryNotes.title": {
+      "text": "已保存的笔记",
+      "en": "Saved notes",
+      "verdict": "pass"
+    },
+    "zh:memoryNotes.subtitle": {
+      "text": "你的机器人被要求记住的内容。你可以在这里让它们忘记任何一条。",
+      "en": "What your bots were asked to keep. Forget anything here.",
+      "verdict": "pass"
+    },
+    "zh:memoryNotes.loading": {
+      "text": "正在加载已保存的笔记…",
+      "en": "Loading saved notes…",
+      "verdict": "pass"
+    },
+    "zh:memoryNotes.loadFailed": {
+      "text": "已保存的笔记未能加载。",
+      "en": "Saved notes did not load.",
+      "verdict": "pass"
+    },
+    "zh:memoryNotes.tryAgain": {
+      "text": "重试",
+      "en": "Try again",
+      "verdict": "pass"
+    },
+    "zh:memoryNotes.failed": {
+      "text": "操作未成功，没有任何更改。请重试。",
+      "en": "That did not work. Nothing was changed. Try again.",
+      "verdict": "pass"
+    },
+    "zh:memoryNotes.empty": {
+      "text": "还没有已保存的笔记。当你让机器人记住某件事时，它会显示在这里。",
+      "en": "No saved notes yet. When you ask a bot to remember something, it shows up here.",
+      "verdict": "pass"
+    },
+    "zh:memoryNotes.listLabel": {
+      "text": "已保存的笔记",
+      "en": "Saved notes",
+      "verdict": "pass"
+    },
+    "zh:memoryNotes.filter": {
+      "text": "机器人",
+      "en": "Bot",
+      "verdict": "pass"
+    },
+    "zh:memoryNotes.allBots": {
+      "text": "所有机器人",
+      "en": "All bots",
+      "verdict": "pass"
+    },
+    "zh:memoryNotes.unknownBot": {
+      "text": "已移除的机器人",
+      "en": "A removed bot",
+      "verdict": "pass"
+    },
+    "zh:memoryNotes.place.direct": {
+      "text": "仅你自己",
+      "en": "only you",
+      "verdict": "pass"
+    },
+    "zh:memoryNotes.place.workspace": {
+      "text": "你的所有机器人，仅你自己",
+      "en": "all your bots, only you",
+      "verdict": "pass"
+    },
+    "zh:memoryNotes.place.guest": {
+      "text": "访客聊天",
+      "en": "a guest chat",
+      "verdict": "pass"
+    },
+    "zh:memoryNotes.place.named": {
+      "text": "在 {name} 中",
+      "en": "in {name}",
+      "verdict": "pass"
+    },
+    "zh:memoryNotes.place.shared": {
+      "text": "共享聊天",
+      "en": "a shared chat",
+      "verdict": "pass"
+    },
+    "zh:memoryNotes.state.replaced": {
+      "text": "已被更新的笔记取代",
+      "en": "replaced by a newer note",
+      "verdict": "pass"
+    },
+    "zh:memoryNotes.state.archived": {
+      "text": "已归档",
+      "en": "archived",
+      "verdict": "pass"
+    },
+    "zh:memoryNotes.forget": {
+      "text": "忘记",
+      "en": "Forget",
+      "verdict": "pass"
+    },
+    "zh:memoryNotes.forgetLabel": {
+      "text": "忘记：{text}",
+      "en": "Forget: {text}",
+      "verdict": "pass"
+    },
+    "zh:memoryNotes.confirm": {
+      "text": "要忘记这条笔记吗？机器人将不会再看到它。此操作无法撤销。",
+      "en": "Forget this note? Bots will not see it again. This cannot be undone.",
+      "verdict": "pass"
+    },
+    "zh:memoryNotes.forgetConfirm": {
+      "text": "确认忘记",
+      "en": "Forget it",
+      "verdict": "pass"
+    },
+    "zh:memoryNotes.alsoRemembered": {
+      "text": "还记住了：{line}",
+      "en": "Also remembered: {line}",
+      "verdict": "pass"
+    },
+    "zh:memoryNotes.forgetTheseToo": {
+      "text": "也忘记这些",
+      "en": "Forget these too",
+      "verdict": "pass"
+    },
+    "zh:memoryNotes.cancel": {
+      "text": "取消",
+      "en": "Cancel",
+      "verdict": "pass"
+    },
+    "zh:memoryNotes.forgotten": {
+      "text": "已忘记。当前打开的聊天会在下一条消息时丢弃它。",
+      "en": "Forgotten. A chat that is open right now lets go of it at its next message.",
+      "verdict": "pass"
+    },
+    "zh:memoryNotes.notFullyForgotten": {
+      "text": "已从你的笔记中移除。尚未完全忘记：Murage 很快会完成清除。",
+      "en": "Removed from your notes. Not fully forgotten yet: Murage finishes wiping it shortly.",
+      "verdict": "pass"
+    },
+    "zh:memoryNotes.forgottenAtNextStart": {
+      "text": "已从你的笔记中移除。尚未完全忘记：此次更新之前的一份副本中仍保留着它。Murage 每次启动时都会尝试清除，直到它被清除为止。",
+      "en": "Removed from your notes. Not fully forgotten yet: a copy from before this update still holds it. Murage tries to wipe it each time it starts, until it is gone.",
+      "verdict": "pass"
+    },
+    "zh:memoryNotes.stillRemoving": {
+      "text": "已从你的笔记中移除。尚未完全忘记：此次更新之前的一份副本中仍保留着它。Murage 每次启动时都会再次尝试清除。",
+      "en": "Removed from your notes. Not fully forgotten yet: a copy from before this update still holds it. Murage tries again to wipe it each time it starts.",
+      "verdict": "pass"
+    },
+    "zh:memoryNotes.allBotsNote": {
+      "text": "你的所有机器人",
+      "en": "All your bots",
+      "verdict": "pass"
+    },
+    "zh:memoryNotes.declineConfirm": {
+      "text": "不保留这条？机器人将无法再次保存它。",
+      "en": "Don't keep this? The bot cannot save it again.",
+      "verdict": "pass"
+    },
+    "zh:memoryNotes.declineYes": {
+      "text": "不保留",
+      "en": "Don't keep it",
+      "verdict": "pass"
+    },
+    "zh:memoryNotes.waiting.title": {
+      "text": "等你处理（{count}）",
+      "en": "Waiting for you ({count})",
+      "verdict": "pass"
+    },
+    "zh:memoryNotes.waiting.subtitle": {
+      "text": "有机器人请求保留这些内容。在你同意之前，不会保存任何内容。",
+      "en": "A bot asked to keep these. Nothing is saved until you say yes.",
+      "verdict": "pass"
+    },
+    "zh:memoryNotes.waiting.listLabel": {
+      "text": "等你处理的保存请求",
+      "en": "Saves waiting for you",
+      "verdict": "pass"
+    },
+    "zh:memoryNotes.keep": {
+      "text": "保留",
+      "en": "Keep",
+      "verdict": "pass"
+    },
+    "zh:memoryNotes.keepLabel": {
+      "text": "保留：{text}",
+      "en": "Keep: {text}",
+      "verdict": "pass"
+    },
+    "zh:memoryNotes.decline": {
+      "text": "不保留",
+      "en": "Don't keep",
+      "verdict": "pass"
+    },
+    "zh:memoryNotes.declineLabel": {
+      "text": "不保留：{text}",
+      "en": "Don't keep: {text}",
+      "verdict": "pass"
+    },
+    "zh:memoryNotes.kept": {
+      "text": "已保留。你的机器人从下一条消息起就会知道。",
+      "en": "Kept. Your bot has it from its next message.",
+      "verdict": "pass"
+    },
+    "zh:memoryNotes.declined": {
+      "text": "未保留。没有保存任何内容。",
+      "en": "Not kept. Nothing was saved.",
+      "verdict": "pass"
+    },
+    "zh:memoryNotes.more": {
+      "text": "显示更早的笔记",
+      "en": "Show older notes",
+      "verdict": "pass"
+    },
+    "zh:memoryReview.forgetNote": {
+      "text": "忘记会移除这条已保存的记忆，你的机器人会立即停止回忆它。它不会更改你的聊天，也不会更改机器人在自己笔记本中写下的内容。要移除这些内容，请删除该聊天，或让机器人从笔记本中删除那一行。",
+      "en": "Forget removes this saved memory, and your bots stop recalling it at once. It does not change your chats or anything a bot wrote in its own notebook. To remove those, delete the chat or ask the bot to remove the line from its notebook.",
+      "verdict": "pass"
+    },
+    "zh:memoryLearning.semantic.recallEmpty": {
+      "text": "上次检索无法读取记忆，因此机器人没有从中得到任何内容。",
+      "en": "The last recall could not read memory, so the bot got nothing from it.",
+      "verdict": "pass"
+    },
+    "zh:memoryLearning.semantic.recallKeyword": {
+      "text": "上次检索时智能搜索没有响应，因此只使用了关键词。",
+      "en": "Smart search did not answer the last recall, so it used keywords only.",
+      "verdict": "pass"
+    },
+    "zh:memorySettings.backlogWaiting": {
+      "text": "{count} 个等待处理。",
+      "en": "{count} waiting to be processed.",
+      "verdict": "pass"
+    },
+    "zh:cloudConnect.notConnected": {
+      "text": "你的云端空间尚未连接。",
+      "en": "Your Cloud home is not connected yet.",
+      "verdict": "pass"
+    },
+    "zh:cloudConnect.connect": {
+      "text": "连接",
+      "en": "Connect",
+      "verdict": "pass"
+    },
+    "zh:cloudConnect.myCloudPointer": {
+      "text": "如果一直这样，可以在 Murage 网站的“我的云”中查看情况。",
+      "en": "If it stays this way, My Cloud on the Murage site shows what is going on.",
+      "verdict": "pass"
+    },
+    "zh:learnAboutMe.forgotten": {
+      "text": "已遗忘。",
+      "en": "Forgotten.",
+      "verdict": "pass"
+    },
+    "zh:engines.otherAccount": {
+      "text": "已登录。要使用其他账号，请在这里重新登录。",
+      "en": "Signed in. To use another account, sign in again here.",
+      "verdict": "pass"
+    },
+    "zh:triage.row.batch": {
+      "text": "可以一起批准",
+      "en": "can be approved together",
+      "verdict": "pass"
+    },
+    "zh:triage.title": {
+      "text": "Chief 的建议",
+      "en": "Chief's suggestion",
+      "verdict": "pass"
+    },
+    "zh:triage.review.one": {
+      "text": "审核 {n} 张卡片",
+      "en": "Review {n} card",
+      "verdict": "pass"
+    },
+    "zh:triage.review.other": {
+      "text": "审核 {n} 张卡片",
+      "en": "Review {n} cards",
+      "verdict": "pass"
+    },
+    "zh:triage.own": {
+      "text": "{m} 项需要你自己回答",
+      "en": "{m} to answer yourself",
+      "verdict": "pass"
+    },
+    "zh:triage.more": {
+      "text": "还有 {n} 项可在电脑上审核",
+      "en": "{n} more you can review on your computer",
+      "verdict": "pass"
+    },
+    "zh:triage.progress": {
+      "text": "已批准 {approved} 项，{left} 项仍在等待",
+      "en": "{approved} approved, {left} still waiting",
+      "verdict": "pass"
+    },
+    "zh:triage.approvedOnly": {
+      "text": "已批准 {approved} 项",
+      "en": "{approved} approved",
+      "verdict": "pass"
+    },
+    "zh:triage.desktopOnly": {
+      "text": "请在电脑或手机上的 Murage 应用中审核。",
+      "en": "Review this in the Murage app on your computer or phone.",
+      "verdict": "pass"
+    },
+    "zh:triage.closed.applied": {
+      "text": "已全部审核。",
+      "en": "All reviewed.",
+      "verdict": "pass"
+    },
+    "zh:triage.closed.stale": {
+      "text": "此建议已过时。请再问一次你的 Chief。",
+      "en": "This suggestion is out of date. Ask your Chief again.",
+      "verdict": "pass"
+    },
+    "zh:triage.closed.expired": {
+      "text": "此建议已过期。请再问一次你的 Chief。",
+      "en": "This suggestion expired. Ask your Chief again.",
+      "verdict": "pass"
+    },
+    "zh:triage.closed.superseded": {
+      "text": "已被更新的建议取代。",
+      "en": "Replaced by a newer suggestion.",
+      "verdict": "pass"
+    },
+    "zh:triage.closed.stopped": {
+      "text": "因为你停止了 Chief，此建议已关闭。如果仍需要，请再问一次。",
+      "en": "Closed because you stopped the Chief. Ask again if you still want it.",
+      "verdict": "pass"
+    },
+    "zh:triage.closed.empty": {
+      "text": "没有需要审核的内容了。",
+      "en": "Nothing left to review.",
+      "verdict": "pass"
+    },
+    "zh:triage.unavailable": {
+      "text": "Murage 仍在准备中。请稍后重试。",
+      "en": "Murage is still getting this ready. Try again in a moment.",
+      "verdict": "pass"
+    },
+    "zh:triage.panel.heading.one": {
+      "text": "审核 {n} 张卡片",
+      "en": "Review {n} card",
+      "verdict": "pass"
+    },
+    "zh:triage.panel.heading.other": {
+      "text": "审核 {n} 张卡片",
+      "en": "Review {n} cards",
+      "verdict": "pass"
+    },
+    "zh:triage.panel.approve": {
+      "text": "批准 {n} 项",
+      "en": "Approve {n}",
+      "verdict": "pass"
+    },
+    "zh:triage.panel.cancel": {
+      "text": "取消",
+      "en": "Cancel",
+      "verdict": "pass"
+    },
+    "zh:triage.panel.ownHeading": {
+      "text": "这一项请你自己回答",
+      "en": "Answer this one yourself",
+      "verdict": "pass"
+    },
+    "zh:triage.panel.open": {
+      "text": "打开",
+      "en": "Open",
+      "verdict": "pass"
+    },
+    "zh:triage.panel.nothing": {
+      "text": "这里没有可以批量批准的项目。请自己回答这些。",
+      "en": "Nothing here can be batched. Answer these yourself.",
+      "verdict": "pass"
+    },
+    "zh:triage.panel.timedOut": {
+      "text": "列表打开时间过长，已重新检查。请核对你的勾选，然后再次点击“批准”。",
+      "en": "The list was open too long, so it was checked again. Check your ticks and press Approve again.",
+      "verdict": "pass"
+    },
+    "zh:triage.panel.changed": {
+      "text": "此建议已更改。请再次点击“审核”。",
+      "en": "This suggestion changed. Press Review again.",
+      "verdict": "pass"
+    },
+    "zh:triage.panel.outOfScope": {
+      "text": "此设备上不可用。",
+      "en": "Not available on this device.",
+      "verdict": "pass"
+    },
+    "zh:triage.panel.changedCard": {
+      "text": "在你的 Chief 查看后，这张卡片发生了变化。",
+      "en": "This card changed after your Chief looked at it.",
+      "verdict": "pass"
+    },
+    "zh:mcp.ownApp.undoHint": {
+      "text": "要停止为此工具使用你自己的应用，请移除该工具后重新添加。",
+      "en": "To stop using your own app for this tool, remove the tool and add it again.",
+      "verdict": "pass"
+    },
+    "zh:approveAll.review.title.one": {
+      "text": "查看 {n} 个请求",
+      "en": "Review {n} approval",
+      "verdict": "pass"
+    },
+    "zh:approveAll.review.title.other": {
+      "text": "查看 {n} 个请求",
+      "en": "Review {n} approvals",
+      "verdict": "pass"
+    },
+    "zh:approveAll.review.gone": {
+      "text": "已不在此列表中",
+      "en": "Not on this list now",
+      "verdict": "pass"
+    },
+    "zh:approveAll.review.new": {
+      "text": "新",
+      "en": "New",
+      "verdict": "pass"
+    },
+    "zh:approveAll.review.expired": {
+      "text": "此列表已过期。没有批准任何内容。",
+      "en": "This list is out of date. Nothing was approved.",
+      "verdict": "pass"
+    },
+    "zh:approveAll.review.refresh": {
+      "text": "刷新列表",
+      "en": "Refresh list",
+      "verdict": "pass"
+    },
+    "zh:approveAll.review.refreshing": {
+      "text": "正在刷新列表…",
+      "en": "Refreshing the list…",
+      "verdict": "pass"
+    },
+    "zh:approveAll.review.unconfirmed": {
+      "text": "Murage 无法确认结果。已批准的卡片会从列表中移除。",
+      "en": "Murage could not confirm the result. Approved cards leave the list.",
+      "verdict": "pass"
+    },
+    "zh:approveAll.review.result.approved": {
+      "text": "已批准",
+      "en": "Approved",
+      "verdict": "pass"
+    },
+    "zh:approveAll.review.result.stopped": {
+      "text": "已不再等待",
+      "en": "Stopped waiting",
+      "verdict": "pass"
+    },
+    "zh:approveAll.review.result.changed": {
+      "text": "你查看之后有变化。仍在等待。",
+      "en": "Changed since you reviewed it. Still waiting.",
+      "verdict": "pass"
+    },
+    "zh:approveAll.review.result.still": {
+      "text": "仍在等待：{why}",
+      "en": "Still waiting: {why}",
+      "verdict": "pass"
+    },
+    "zh:approveAll.review.result.batchChanged": {
+      "text": "未批准：全部批准在一张已变化的卡片处停止",
+      "en": "Not approved: Approve all stopped at a card that changed",
+      "verdict": "pass"
+    },
+    "zh:approveAll.review.result.waiting": {
+      "text": "仍在等待",
+      "en": "Still waiting",
+      "verdict": "pass"
+    }
+  },
+  "files": {
+    "reviewers.json": {
+      "text": "{\n  \"version\": 1,\n  \"reviewers\": [\n    {\n      \"kind\": \"agent\",\n      \"name\": \"sol\",\n      \"account\": \"gpt-6.1-sol read-only, codex acct2 and acct6\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"claude-copyrev\",\n      \"account\": \"claude sonnet 5.5, copy-review seat for MurageMain\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"muragemain-copyrev\",\n      \"account\": \"claude opus 5.5, MurageMain copy review\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"sol-sc-issues-r3\",\n      \"account\": \"sc-issues-r3 independent review of inherited sc-issues copy\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"sol-copyrev-m5-followup\",\n      \"account\": \"Independent Sol review session for the copyrev-m5 replacement titles\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"g9-ux-fable\",\n      \"account\": \"Fable copy seat g9-ux-fable, read-only G9 Settings copy review\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"ctxstop-lease-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.20 A-2 refusal line\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"polish-1021-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.21 Settings polish strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"held1022-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 held rows 21 (Fuigo Trust) and 29 (Sentinel Health)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"held1022b2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 N5 command send notices\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"int1022n2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 integrator merge of the reviewers list (wave233)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"settingstruth-1022-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 row 22 settings-truth strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"settingstruth1022r2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 row 22 settings-truth r2 merge of the reviewers list\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"mcpconnect-1022-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 MCP Connect strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"botpages-copyrev\",\n      \"account\": \"claude subagent, independent read-only copy review of the bot pages Archive or delete strings (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"recallperf-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 recallperf Memory page capacity line\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"rel1023-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 integrator merge of the reviewers list and the phone removal outcome strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cr1023-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 CHROME-RESUME-FROM-APP strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"int1023n2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 integrator merge of dev/1022 into dev/1023 (union of the reviewers list)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"grantux1023-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 T6 grant fold lines\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"int1023n5-copyrev\",\n      \"account\": \"claude sonnet 5.5, integrator seat int-1023-n5: mechanical union of the dev/1023 and dev/1022 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cifix1024-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.24 cifix strings (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"memforget2-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1025-memforget2 paused Settings line (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"starask-1025-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1025-starask star ask strings in 8 languages (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025-remotedm-copyrev\",\n      \"account\": \"claude opus 5.5, independent copy review subagent for q1025-remotedm r4 (did not write the strings)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"delsimple1025-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 delsimple Health deletion strings (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"delsimple1025-union\",\n      \"account\": \"claude opus 5.5, builder seat q1024-delsimple-r8: mechanical union of the q1025-int and delsimple reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025gh17-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 q1025-gh17 route strings (did not write them, except that the shipped fr noApiKey text is its own correction, which it then re-reviewed)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"smallux1026-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1026-smallux OwnWriteCard effect sentence (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025-lateseal-copyrev\",\n      \"account\": \"claude opus 5.5 subagents, independent read-only copy review of the 1.0.25 q1025-lateseal sendNotice.savedForRestart strings in 8 languages (not their author; the shipped ja text is the first reviewer's correction, checked by a second independent reviewer)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025cloudcopy-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 q1025-cloudcopy Cloud home disk line in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025relprep-union\",\n      \"account\": \"builder seat q1025-relprep-r81: mechanical union of the v6b (q1025-lateseal) and q1025-cloudcopy reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025starmodal-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 q1025-starmodal Settings star note in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026basemerge-union\",\n      \"account\": \"builder seat q1026-basemerge: mechanical union of the dev/1026 (q1026-smallux) and v1.0.25 F5 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"unstick1-1026-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1026-fix-unstick1 SR22 Settings > Memory forget card in 8 languages (did not write them, except that the 10 shipped de, hi, ja and zh corrections are its own, which it then re-reviewed)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"unstick1-1026-copyrev2\",\n      \"account\": \"claude opus 5.5 subagent, second independent read-only copy review of the 10 de, hi, ja and zh SR22 forget card corrections the unstick1-1026-copyrev seat wrote (wrote none of them)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026fe5-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1026-fix-errors5 strings in 8 languages (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026int3-r5-union\",\n      \"account\": \"builder seat q1026-int3 r5: mechanical union of the group F (q1026-fix-errors5) and dev/1026-next b466b06094 (q1026-fix-unstick1) reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026errors4-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.26 q1026-fix-errors4 SE22 update-not-applied recovery sentence in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026errors6-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.26 q1026-fix-errors6 channel reply place names in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026int2-union\",\n      \"account\": \"builder seat q1026-int2: mechanical union of the int2/wave-7e (q1026-fix-errors4) and dev/1026-next 1f4156077e (q1026-fix-unstick1) reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026int-r81-union\",\n      \"account\": \"builder seat q1026-int r81: mechanical union of the group D (q1026-fix-errors6) and dev/1026-next 1f4156077e (q1026-fix-unstick1) reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026int3-r6-union\",\n      \"account\": \"builder seat q1026-int3 r6: mechanical union of the group F (q1026-int3 r5) and dev/1026-next 8e6fe9a6a1 (q1026-int2 wave-7f) reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026copypass-copyrev\",\n      \"account\": \"claude opus 5.5 subagents, independent copy review (they made no repo writes) of the q1026-copypass H106 debt: the English and 7 translations of 75 main keys (the translations drafted by this lane), the 5 fr informal and 1 hi fixes, and the strings shipped on dev/1026-next d2a57ac68f with no review entry (not their author; the shipped es and pt-br cloudConnect.notConnected texts are corrections the first reviewer proposed, applied by the lane and passed by a second independent reviewer)\"\n    }\n  ]\n}\n",
+      "verdict": "pass"
+    }
+  }
+}

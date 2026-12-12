@@ -1,0 +1,19 @@
+# GATE files that skip all their tests on an OS on purpose: path <TAB> OSes <TAB> why. The step "List GATE files whose
+# tests all skipped" (ci.yml, scripts/ci-test-tiers.mjs skipped) does not warn about them there.
+# Not listed: electron/browser-closed-shadow.electron.test.mjs. Windows shards set MURAGE_SKIP_REAL_ELECTRON_BROWSER_FIXTURE=1,
+# which skips only its real Electron fixture test (that runs in the non-blocking "Probe upstream Electron Windows sandbox
+# regression" step); its ACL command tests still run in the shard, so the file never reports all skipped, and an entry here
+# would hide those tests if they ever stopped running.
+# Linux entries come from the SC11b Linux list (board NOTE, collect-only pass over the full Linux GATE list). Each names
+# the input no CI vitest step provides. Files on that list whose input CI does provide are NOT entries: the engine-exclusion
+# files (.github/actions/vitest-runtime builds the addon), the two pm-sends boot101 files (.v101-ref from
+# prepare-historical-test-fixtures) and electron/updater-handoff (it needs only xvfb-run). If CI still skips any of them, the step warns.
+scripts/smoothness/s5-replay.test.mjs	linux	replays a recorded S5 run only when S5_REPLAY_RESULTS names its results (scripts/smoothness/README.md); no CI step records one
+server/backup-restic-loopback.test.ts	linux	needs the pinned restic binary in MURAGE_BACKUP_TEST_RESTIC; no CI step stages it
+server/backup-restic-retention-loopback.test.ts	linux	needs the pinned restic binary in MURAGE_BACKUP_TEST_RESTIC; no CI step stages it
+server/cloud-home/served-ui-signin.test.ts	linux	needs the production UI build (dist or MURAGE_STATIC_DIR); the vitest job builds only the server bundle (MURAGE_REQUIRE_UI_BUILD=1 makes it fail instead of skip)
+server/decision/rollback-118-frozen.test.ts	linux	needs the frozen 1.0.18 tree in .v118-ref, made by hand per docs/verification/rollback-1019.md; no CI step makes it
+server/drivers/acp/openclaw-package.test.ts	linux	needs a real OpenClaw package in OPENCLAW_PACKAGE_DIR (scripts/test-truth/full-shard.mjs); no CI step installs one
+server/drivers/claude-s2-real-runtime.test.ts	linux	runs only in the real Claude CLI qualification (MURAGE_REAL_CLAUDE_S2=1, scripts/qualify-claude-s2.mjs), which needs the pinned CLI and an account
+server/drivers/claude-s2-real.test.ts	linux	runs only in the real Claude CLI qualification (MURAGE_REAL_CLAUDE_S2=1, scripts/qualify-claude-s2.mjs), which needs the pinned CLI and an account
+server/windows-backup-pinned-ancestors.test.ts	linux	exercises the win32 case-folded paths, which resolve only on a scratch filesystem that folds case; Linux filesystems do not

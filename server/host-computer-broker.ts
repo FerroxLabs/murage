@@ -38,14 +38,14 @@ const cancelled = (sent: boolean) => Object.assign(new Error(sent
 // that call's owner rather than to whichever call opened the connection.
 function startHostEngine(spec: HostComputerSpec, accept?: (chunk: Uint8Array) => void): EngineClient {
   const accounting = accept ? undefined : currentUpstreamAccounting("collection");
-  return startHeadlessEngine(spec, null, accept ?? (chunk => accounting?.accept(chunk)));
+  return startHeadlessEngine(spec, accept ?? (chunk => accounting?.accept(chunk)));
 }
 function currentAccept(): ((chunk: Uint8Array) => void) | undefined {
   const accounting = currentUpstreamAccounting("collection");
   return accounting && (chunk => accounting.accept(chunk));
 }
 
-/** One bot turn's driver connection. cua-driver 0.55.0 remembers which
+/** One bot turn's driver connection. cua-driver (0.55.0 and later) remembers which
  * windows were read (get_window_state) per MCP connection and refuses a pixel
  * click/type_text/press_key on a window this connection has not read, so a
  * turn's read and its next action must share one child. `key` names the bot,
@@ -76,6 +76,9 @@ type Session = {
   /** Calls admitted to this session and not yet settled (queued or running). */
   busy: number; lastUsed: number; closed?: Promise<void>;
 };
+// SR24: the driver answered the action with a JSON-RPC error. That is its reply (the action ended), so the claim is
+// released like on a result; a lost reply, or an error answering a Stop (the daemon may still act), keeps it.
+const repliedWithError = (error: unknown) => (error as { replied?: unknown } | null)?.replied === true;
 const stillAuthorized = (authorize: () => boolean) => { try { return authorize(); } catch { return false; } };
 const reset = () => Object.assign(new Error("This computer's driver connection was reset before this call was sent; nothing was performed. Read the window again with get_window_state before acting."), { status: 409 });
 
@@ -191,7 +194,7 @@ export class HostComputerBroker {
         // no clock on the action itself (0.1.61): it ends when it answers,
         // on Stop, or when the harness revokes the turn for silence
         try { result = await client.request(method, params, method === "tools/call" ? { signal, timeoutMs: null } : { signal }); }
-        catch (error) { throw claim ? this.actionFailed(error, client, spec.generation) : error; }
+        catch (error) { if (repliedWithError(error) && !signal?.aborted) actionReplied = true; throw claim ? this.actionFailed(error, client, spec.generation) : error; }
         actionReplied = true;
         allowed();
       } finally {
@@ -268,7 +271,7 @@ export class HostComputerBroker {
         actionStarted = Boolean(claim); started();
         let result: unknown;
         try { result = await client.request(method, params, method === "tools/call" ? { signal, timeoutMs: null } : { signal }); }
-        catch (error) { throw claim ? this.actionFailed(error, client, item.generation) : error; }
+        catch (error) { if (repliedWithError(error) && !signal?.aborted) actionReplied = true; throw claim ? this.actionFailed(error, client, item.generation) : error; }
         actionReplied = true;
         allowed();
         if (signal?.aborted) throw cancelled(true);

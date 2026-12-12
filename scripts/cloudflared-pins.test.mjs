@@ -49,6 +49,14 @@ describe("cloudflared pins have one source", () => {
     }
   });
 
+  it("the Windows SAC allowlist pins the same cloudflared.exe", () => {
+    const allowlist = JSON.parse(readFileSync(join(ROOT, "scripts", "windows-sac-allowlist.json"), "utf8"));
+    const rows = allowlist.files.filter((row) => row.component === "cloudflared");
+    const win = CLOUDFLARED_ASSETS["win32-x64"];
+    expect(rows.map((row) => [row.path, row.target, row.version, row.sha256, row.sourceSha256, row.sourceReceiptSha256]))
+      .toEqual([["resources/cloudflared/cloudflared.exe", "win32-x64", CLOUDFLARED_VERSION, win.binarySha256, win.binarySha256, win.sha256]]);
+  });
+
   it("the Cloud home image installs, and its license record names, the same version and Linux digests", () => {
     const script = readFileSync(join(ROOT, "deploy", "cloud-home", "build-image.sh"), "utf8");
     expect(script).toContain(`cloudflared_version=${CLOUDFLARED_VERSION}\n`);

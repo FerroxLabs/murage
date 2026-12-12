@@ -34,6 +34,12 @@ export function requestOpen(card: OptionCardData | undefined | null): boolean {
   return Boolean(card?.requestId) && !card!.answered && !card!.dismissed && !card!.expired;
 }
 
+/** q1026-carried-b H58: a bot's request to change its own settings. It has options and no tool, so the question test
+ *  matches it, but it is answered only on its own writer card (fields, Allow / Don't allow with its state revision). */
+export function isOwnWriteCard(card: OptionCardData | undefined | null): boolean {
+  return card?.kind === "own-write" && Boolean(card.writer);
+}
+
 /** How this request can be settled from the Inbox.
  *
  * A routine or skill proposal is a document to read before deciding, and a
@@ -41,6 +47,7 @@ export function requestOpen(card: OptionCardData | undefined | null): boolean {
  * surface in the conversation and are only opened, never answered here. */
 export function inlineAnswerKind(card: OptionCardData | undefined | null): "question" | "approval" | null {
   if (!requestOpen(card)) return null;
+  if (isOwnWriteCard(card)) return null;
   if (card!.routineRequest || card!.skillRequest || card!.intake || card!.folderTrust) return null;
   if (isQuestionCard(card)) return "question";
   return card!.tool ? "approval" : null;
@@ -54,7 +61,7 @@ export function inlineAnswerKind(card: OptionCardData | undefined | null): "ques
  * already does, and its subtitle is the command — that belongs in the
  * conversation, not in a list. Those rows keep the projection's heading. */
 export function requestHeadline(card: OptionCardData | undefined | null): string {
-  if (!card || !isQuestionCard(card)) return "";
+  if (!card || isOwnWriteCard(card) || !isQuestionCard(card)) return "";
   return questionsForCard(card)[0]?.question.trim() ?? "";
 }
 

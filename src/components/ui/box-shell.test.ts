@@ -84,7 +84,7 @@ describe("every box is built on BoxShell", () => {
 });
 
 describe("full pages keep their head out of the scroller", () => {
-  it.each(["Inbox", "Files", "today/TodayView", "ProjectBoardShell", "health/HealthPageBody"])("%s", name => {
+  it.each(["Inbox", "Files", "today/TodayView", "health/HealthPageBody"])("%s", name => {
     const source = readFileSync(join(SRC, "components", `${name}.tsx`), "utf8");
     expect(source).toMatch(/<BoxHead\b/);
     expect(source).toMatch(/<BoxBody\b/);

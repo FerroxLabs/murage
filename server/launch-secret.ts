@@ -57,26 +57,47 @@ export function replayEarlyParentMessages(handler: (event: { data?: unknown }) =
   for (const event of early.splice(0)) handler(event);
 }
 
+/** ONE listener per port, holding every launch secret by name until it is taken. Each secret is awaited by its own
+ * module (companion-authority.ts awaits at top level; workspace-secrets.ts starts at import and index.ts awaits it); in the packaged single-file bundle those takes run
+ * one after another, so a secret that arrives while another is awaited must be held, never dropped (H110). */
+const ports = new WeakMap<ParentPort, { held: Map<string, string | undefined>; waiting: Map<string, (value: string | undefined) => void> }>();
+function portSecrets(port: ParentPort) {
+  let state = ports.get(port);
+  if (state) return state;
+  const created = { held: new Map<string, string | undefined>(), waiting: new Map<string, (value: string | undefined) => void>() };
+  ports.set(port, created);
+  port.on("message", (event) => {
+    const message = event?.data as { type?: unknown; name?: unknown; value?: unknown } | undefined;
+    if (message?.type === LAUNCH_SECRET_MESSAGE) {
+      if (typeof message.name !== "string") return;
+      const value = typeof message.value === "string" ? message.value : undefined;
+      const waiter = created.waiting.get(message.name);
+      if (waiter) waiter(value);
+      else if (!created.held.has(message.name)) created.held.set(message.name, value);
+      return;
+    }
+    if (!earlyReleased && early.length < EARLY_LIMIT) early.push(event);
+  });
+  return created;
+}
+
 function fromParent(port: ParentPort, name: string, waitMs: number): Promise<string | undefined> {
+  const state = portSecrets(port);
+  if (state.held.has(name)) {
+    const value = state.held.get(name);
+    state.held.delete(name);
+    return Promise.resolve(value?.trim() || undefined);
+  }
   return new Promise((resolve) => {
-    let settled = false;
     const finish = (value: string | undefined) => {
-      if (settled) return;
-      settled = true;
+      if (state.waiting.get(name) !== finish) return;
+      state.waiting.delete(name);
       clearTimeout(timer);
       resolve(value?.trim() || undefined);
     };
+    state.waiting.set(name, finish);
     const timer = setTimeout(() => finish(undefined), waitMs);
     timer.unref?.();
-    port.on("message", (event) => {
-      const message = event?.data as { type?: unknown; name?: unknown; value?: unknown } | undefined;
-      if (!settled && message && message.type === LAUNCH_SECRET_MESSAGE && message.name === name) {
-        finish(typeof message.value === "string" ? message.value : undefined);
-        return;
-      }
-      if (message?.type === LAUNCH_SECRET_MESSAGE) return;
-      if (!earlyReleased && early.length < EARLY_LIMIT) early.push(event);
-    });
   });
 }
 

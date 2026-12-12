@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { BrowserChoiceRefusal, RemoteDebuggingUpgrade } from "./UnifiedBrowserPanel";
-import { BROWSER_SANDBOX_ENABLE_CODE, BrowserNotRunningNotice, BrowserPanelAlerts, BrowserRestartNotice, BrowserSandboxEnable, browserChoicePatch, MY_BROWSER, MY_CHROME, MyChromeConsent, ProtectedBrowserNotice, USE_MY_CHROME_PATCH, UserChromeRetryNotice, WAITING_FOR_CHROME } from "./UnifiedBrowserPanel";
+import { BROWSER_SANDBOX_ENABLE_CODE, BrowserNotRunningNotice, BrowserPanelAlerts, BrowserRestartNotice, BrowserSandboxEnable, browserChoicePatch, MY_BROWSER, MY_CHROME, MyChromeConsent, ProtectedBrowserNotice, USE_MY_CHROME_PATCH, WAITING_FOR_CHROME } from "./UnifiedBrowserPanel";
 import { LINUX_SANDBOX_ENABLE_CODE } from "../../server/browser-sandbox";
 
 describe("Use my Chrome choice", () => {
@@ -73,12 +73,10 @@ describe("a refused browser choice", () => {
   });
 
   // Browser-choice confirmation and held refusals are exercised in browser-choice-flow.test.ts.
-  it("says what the owner's Chrome is waiting for, and offers one Try again", () => {
-    expect(WAITING_FOR_CHROME).toBe("Waiting for Chrome: click Allow in its remote debugging prompt.");
-    const html = renderToStaticMarkup(createElement(UserChromeRetryNotice, { botName: "Sable", pending: false, onRetry: () => {} }));
-    expect(html).toContain("Chrome did not connect.");
-    expect(html).toContain("Sable will also try again on its next step.");
-    expect(html).toContain("Try again");
+  // q1026-browser-ui (MAIN-RULING :19488): the Try again notice is gone; the one connect row's Connect asks Chrome again
+  // (browser-ui-1026.dom.test.ts UI-W4), and "remote debugging" is off the surface (UI-W10).
+  it("says what the owner's Chrome is waiting for", () => {
+    expect(WAITING_FOR_CHROME).toBe("Waiting for Chrome: click Allow.");
   });
 });
 

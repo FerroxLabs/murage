@@ -53,6 +53,7 @@ async function setup(opts: { holdLease?: boolean } = {}) {
   const deferred: string[] = [];
   const deferredRefusalNotes = new (class extends Map<string, unknown> { override set(k: string, v: unknown) { deferred.push(k); return super.set(k, v); } })();
   const g = wiring(["admitLedgerLease"], {
+    browserExtension: undefined, // the browser-ext fold: a released run drains browser approvals (index.ts admitLedgerLease settleConfirmed); no extension here
     recordStopForThread, dropAskerWakes: noop, markSendsStopped: noop, botCalls: { cancel: noop }, stopHeldVenuePosts: () => [],
     settleVenuePostCard: noop, routines: { activeBotRunForThread: () => undefined },
     bus, broadcast, windowRuntimeEvent: (e: unknown) => e, createLedgerLease, LEDGER_REFUSAL_LINE, stopCloseConfirmed,

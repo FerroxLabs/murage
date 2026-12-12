@@ -11,11 +11,10 @@ import { Store } from '../store.ts';
 import { removeTempDirSync } from '../testing/cleanup.ts';
 import * as policy from './policy.ts';
 import { assertMemoryAccess, ensureScope, memoryAccess, persistMemoryRoster, reconcileMemoryRoster, type MemoryRoster } from './policy.ts';
-import { prepareRecallContextSync, stopRecallViewMaintenance } from './recall-view.ts';
 import { sqlWork } from './testing/sql-work.ts';
 
 beforeEach(() => { closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); });
-afterEach(() => { stopRecallViewMaintenance(); closeDatabase(); });
+afterEach(() => { closeDatabase(); });
 const epoch = () => Number(database().prepare('SELECT epoch FROM memory_recall_epoch WHERE id=1').get()!.epoch);
 function fixture() {
   const roster: MemoryRoster = { memoryRosterRevision: 1, bots: [{ id: 'reader', threadId: 'direct', section: 'Team' }], groups: [{ id: 'room', threadId: 'room-thread', memberIds: ['reader'] }] };
@@ -23,7 +22,6 @@ function fixture() {
   const registry = new InternalCapabilities(); registry.begin('reader', 'direct', 'generation');
   const token = registry.mint({ botId: 'reader', threadId: 'direct', generation: 'generation', depth: 0, kind: 'memory', skillAuthoring: false });
   const issue = () => memoryAccess(registry, registry.resolve(`Bearer ${token}`)!, () => roster);
-  prepareRecallContextSync('reader', 'direct', roster);
   return { roster, issue };
 }
 it('unchanged startup reconciliation preserves epoch and writes no rows', () => {
@@ -71,7 +69,6 @@ it('a real sharing removal still invalidates an old view and removes its room', 
   f.roster.groups[0].memberIds = []; f.roster.memoryRosterRevision!++;
   reconcileMemoryRoster(f.roster);
   expect(epoch()).toBeGreaterThan(before); expect(() => assertMemoryAccess(old, scope)).toThrow();
-  prepareRecallContextSync('reader', 'direct', f.roster);
   expect(() => assertMemoryAccess(f.issue(), scope)).toThrow('MEMORY_SCOPE_DENIED');
 });
 for (const crash of ['before file', 'after file'] as const) it(`restart after roster save crash ${crash} never admits the old ready view`, () => {
@@ -102,7 +99,7 @@ it('crash inside reconciliation rolls back grant, scopes and epoch together', ()
 function storeFixture() {
   const store = new Store(() => ({ instanceId: 'fixture', model: 'model' }));
   store.createBot({ name: 'Reader' }, { seedMessages: false });
-  store.finishSharingBoot(); stopRecallViewMaintenance();
+  store.finishSharingBoot(); 
   return store;
 }
 function finish<T>(steps: Generator<void, T>): T { for (;;) { const item = steps.next(); if (item.done) return item.value; } }
@@ -158,7 +155,7 @@ it('boot and structural publications schedule certification off the caller path'
   const store = storeFixture();
   for (let n = 0; n < 200 && !store.recallRosterCertificate(); n++) await new Promise<void>(resolve => setImmediate(resolve));
   expect(store.recallRosterCertificate()).toBeDefined();
-  store.createBot({ name: 'Other' }, { seedMessages: false }); stopRecallViewMaintenance();
+  store.createBot({ name: 'Other' }, { seedMessages: false }); 
   expect(store.recallRosterCertificate()).toBeUndefined();
   for (let n = 0; n < 200 && !store.recallRosterCertificate(); n++) await new Promise<void>(resolve => setImmediate(resolve));
   expect(store.recallRosterCertificate()?.rosterRevision).toBe(store.memoryRosterRevision);
@@ -193,7 +190,6 @@ it('revalidation records the intersection and never grants a newly added scope',
   const f = fixture(), old = f.issue(), db = database();
   const scope = ensureScope('project', 'new-project');
   db.prepare("INSERT INTO memory_scope_bindings VALUES('new-grant',?,'bot','reader',0,'granted','{}')").run(scope);
-  prepareRecallContextSync('reader', 'direct', f.roster);
   expect(typeof policy.revalidateMemoryAccess).toBe('function');
   const live = policy.revalidateMemoryAccess(old);
   expect(() => assertMemoryAccess(live)).not.toThrow();
@@ -205,7 +201,6 @@ it('revalidation refuses a reader removed by the new epoch and cannot revive a d
   const f = fixture(), registry = new InternalCapabilities();
   registry.begin('reader', 'room-thread', 'room-generation');
   const token = registry.mint({ botId: 'reader', threadId: 'room-thread', generation: 'room-generation', depth: 0, kind: 'memory', skillAuthoring: false });
-  prepareRecallContextSync('reader', 'room-thread', f.roster);
   const old = memoryAccess(registry, registry.resolve(`Bearer ${token}`)!, () => f.roster);
   f.roster.groups[0].memberIds = []; f.roster.memoryRosterRevision!++;
   reconcileMemoryRoster(f.roster);
@@ -218,7 +213,6 @@ it('revalidation refuses a reader removed by the new epoch and cannot revive a d
 for (const watermark of ['policy_revision', 'deletion_epoch'] as const) it(`revalidation cannot bridge a changed ${watermark}`, () => {
   const f = fixture(), old = f.issue();
   database().exec(`UPDATE memory_meta SET ${watermark}=${watermark}+1 WHERE id=1`);
-  prepareRecallContextSync('reader', 'direct', f.roster);
   expect(() => policy.revalidateMemoryAccess(old)).toThrow('MEMORY_CONTEXT_REVOKED');
   expect(() => policy.revalidateMemoryAccess({ ...old })).toThrow('MEMORY_UNAUTHORIZED');
 });
@@ -226,15 +220,12 @@ for (const watermark of ['policy_revision', 'deletion_epoch'] as const) it(`reva
 it('successive revalidation never regains a withdrawn scope after it is regranted', () => {
   const f = fixture(), db = database(), scope = ensureScope('project', 'fixture-project');
   db.prepare("INSERT INTO memory_scope_bindings VALUES('fixture-grant',?,'bot','reader',0,'granted','{}')").run(scope);
-  prepareRecallContextSync('reader', 'direct', f.roster);
   const old = f.issue();
   expect(() => assertMemoryAccess(old, scope)).not.toThrow();
   db.exec("UPDATE memory_scope_bindings SET state='pending' WHERE id='fixture-grant'");
-  prepareRecallContextSync('reader', 'direct', f.roster);
   const narrowed = policy.revalidateMemoryAccess(old);
   expect(() => assertMemoryAccess(narrowed, scope)).toThrow('MEMORY_SCOPE_DENIED');
   db.exec("UPDATE memory_scope_bindings SET state='granted' WHERE id='fixture-grant'");
-  prepareRecallContextSync('reader', 'direct', f.roster);
   const live = policy.revalidateMemoryAccess(narrowed);
   expect(() => assertMemoryAccess(live)).not.toThrow();
   expect(live.scopeIds).not.toContain(scope);
@@ -264,7 +255,6 @@ it('revalidation constrains lineage and a cached retained footprint to the recor
   expect(proof.proveRetainedSession(LineageAllowance.tool(), f.key, { access: f.access, disclosed: true })).toEqual({ kind: 'resume' });
   const scope = ensureScope('project', 'fixture-new-project');
   db.prepare("INSERT INTO memory_scope_bindings VALUES('fixture-new-grant',?,'room','room',0,'granted','{}')").run(scope);
-  prepareRecallContextSync('reader', 'room-thread', f.roster);
   const current = f.issue(), live = policy.revalidateMemoryAccess(f.access);
   const lsn = Number(db.prepare("SELECT max(value) AS n FROM memory_lineage_lsn_meta WHERE key IN ('policy_bump_lsn','epoch_bump_lsn')").get()!.n);
   const refs = [{ kind: 'receipt' as const, bundleId, lsn, scopeIds: [scope] }];
@@ -299,7 +289,6 @@ it('revalidation separates grant identities for cursors, replay caches and turn 
   const { LineageAllowance } = await import('./lineage-allowance.ts');
   const f = fixture(), old = f.issue(), db = database(), scope = ensureScope('project', 'fixture-cursor-project');
   db.prepare("INSERT INTO memory_scope_bindings VALUES('fixture-cursor-grant',?,'bot','reader',0,'granted','{}')").run(scope);
-  prepareRecallContextSync('reader', 'direct', f.roster);
   const current = f.issue(), live = policy.revalidateMemoryAccess(old), again = policy.revalidateMemoryAccess(old);
   expect(typeof live.scopeDigest).toBe('string');
   expect(accessStamp(live)).not.toBe(accessStamp(current));
@@ -321,7 +310,6 @@ it('revalidation omits pins outside its ceiling even after the full view pin cac
   db.prepare("INSERT INTO memory_records VALUES('fixture-new-pin',1,?,'constraint','A newly granted owner constraint.','owner-statement','active',0,1,NULL,NULL,1)").run(scope);
   db.exec(OWNER_PIN.sql);
   db.exec("UPDATE memory_records SET owner_pinned=1 WHERE id='fixture-new-pin'");
-  prepareRecallContextSync('reader', 'direct', f.roster);
   const current = f.issue(), live = policy.revalidateMemoryAccess(old);
   const empty = { async search() { return { hits: [], vectorRows: 0 }; } };
   const full = await buildMemoryBundle('', current, empty, { allowance: LineageAllowance.tool(1_000_000_000) });
@@ -333,7 +321,6 @@ it('revalidation omits pins outside its ceiling even after the full view pin cac
   const { assertMemoryBundle } = await import('./bundle.ts');
   const receipt = new MemoryDispatchReceipt(full, current, 'engine');
   db.exec("UPDATE memory_scope_bindings SET state='pending' WHERE id='fixture-pin-grant'");
-  prepareRecallContextSync('reader', 'direct', f.roster);
   const withdrawn = policy.revalidateMemoryAccess(current);
   expect(() => receipt.assertCurrent()).toThrow();
   expect(() => assertMemoryBundle(full, withdrawn)).toThrow('MEMORY_BUNDLE_UNTRUSTED');
@@ -350,7 +337,7 @@ it('S2 a live receipt revalidates its frame at writes and refuses a removed read
   const bundle = await buildMemoryBundle('', f.access, { async search() { return { hits: [], vectorRows: 0 }; } }, { allowance: LineageAllowance.tool() });
   const receipt = new MemoryDispatchReceipt(bundle, f.access, f.key.driverInstance);
   receipt.retains(f.key.nativeSession, { access: f.access, disclosed: true });
-  const move = () => { database().exec('UPDATE memory_recall_epoch SET epoch=epoch+1 WHERE id=1'); prepareRecallContextSync('reader', 'room-thread', f.roster); };
+  const move = () => { database().exec('UPDATE memory_recall_epoch SET epoch=epoch+1 WHERE id=1'); };
   move();
   expect(() => receipt.assertCurrent()).not.toThrow();
   expect(receipt.access).not.toBe(f.access);
@@ -365,28 +352,12 @@ it('S2 a live receipt revalidates its frame at writes and refuses a removed read
   expect(receipt.steerable()).toBe(false);
 });
 
-it('revalidation trusts certified view rows rather than poisoned compatibility snapshots', async () => {
-  const { poisonRecallScopeArraysForTest } = await import('./recall-view.ts');
-  const f = fixture(), old = f.issue(), db = database(), scope = ensureScope('project', 'fixture-poison-project');
-  db.prepare("INSERT INTO memory_scope_bindings VALUES('fixture-poison-grant',?,'bot','reader',0,'granted','{}')").run(scope);
-  prepareRecallContextSync('reader', 'direct', f.roster);
-  const fresh = f.issue();
-  // Keep frozen indexed properties intact; poison the compatibility filter without violating Proxy invariants.
-  const poison = (ids: readonly string[]) => Object.assign([...ids], { filter: () => [scope] });
-  poisonRecallScopeArraysForTest(old, poison(old.scopeIds));
-  poisonRecallScopeArraysForTest(fresh, poison(fresh.scopeIds));
-  const live = policy.revalidateMemoryAccess(old);
-  expect(() => assertMemoryAccess(live, scope)).toThrow('MEMORY_SCOPE_DENIED');
-  expect(() => assertMemoryAccess(live, ensureScope('bot', 'reader'))).not.toThrow();
-  expect(live.scopeIds).not.toContain(scope);
-});
 
 it('relabelled durable metadata cannot replace the cached epoch certificate', () => {
   const f = fixture(), old = f.issue(), db = database();
   db.exec('UPDATE memory_recall_epoch SET epoch=epoch+1 WHERE id=1; UPDATE memory_recall_views SET authority_epoch=(SELECT epoch FROM memory_recall_epoch WHERE id=1)');
   expect(() => f.issue()).toThrow();
   expect(() => assertMemoryAccess(old)).toThrow();
-  prepareRecallContextSync('reader', 'direct', f.roster);
   expect(() => assertMemoryAccess(f.issue())).not.toThrow();
   expect(() => assertMemoryAccess(old)).toThrow();
 });

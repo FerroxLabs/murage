@@ -3577,6 +3577,13 @@
   "count": 1
  },
  {
+  "file": "server/project-sources.ts",
+  "function": "writeProjectFile",
+  "callee": "openSync",
+  "root": "workspace",
+  "count": 1
+ },
+ {
   "file": "server/project-work-profile.ts",
   "function": "canonicalProjectRoots",
   "callee": "readFileSync",

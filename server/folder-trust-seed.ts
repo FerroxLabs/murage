@@ -12,10 +12,10 @@ import { dirname, join, resolve } from "node:path";
 
 import { renameAndSyncParent, type PublishDurableOptions } from "./atomic.ts";
 import { DATA_DIR } from "./config.ts";
-import { linkSharedEntry, LoginLinkUnavailableError } from "./drivers/shared-login-link.ts";
 
 import { cloudEngineHome, cloudTurnRender } from "./cloud-home/turn-process.ts";
 import { folderTrustKey, folderTrustRejectFor, isUnrecordableTrustRoot, type FolderTrustReject } from "./folder-trust.ts";
+import { answerFromTrustFs } from "./trust-fs.ts";
 
 export const FUIGO_TRUST_FILE = "trusted_folders.toml";
 /** The launcher's limits, deploy/cloud-home/murage-turn-launch.py. */
@@ -156,10 +156,12 @@ export function sweepIsolatedFuigoHomes(root: string = DATA_DIR): number {
   return removed;
 }
 
-/** A native automatic turn shares the owner's sign-in and refresh lock. The private
- * launch home under DATA_DIR/run starts without native configuration or saved folder grants.
- * Frozen interface (store seat): isolatedFuigoConfigurationHome(turn) -> { home, release() }. */
-export function isolatedFuigoConfigurationHome(turn: { sourceHome: string | null }, root: string = DATA_DIR): { home: string; release(): void } {
+/** A native automatic turn uses the owner's sign-in where it is: `login` is the owner's auth.json, which the engine
+ * reads, refreshes and locks in place through FUIGO_AUTH_PATH (Fuigo 1.0.50). Nothing of the login is linked into the
+ * private launch home, so a Windows account without the symlink privilege runs it too (ledger C01, MAIN-RULING :20903 (A)).
+ * The private home under DATA_DIR/run starts without native configuration or saved folder grants.
+ * Frozen interface (store seat): isolatedFuigoConfigurationHome(turn) -> { home, release(), login }. */
+export function isolatedFuigoConfigurationHome(turn: { sourceHome: string | null }, root: string = DATA_DIR): { home: string; release(): void; login: string | null } {
   if (!swept) sweepIsolatedFuigoHomes(root);
   const parent = HOMES_DIR(root);
   mkdirSync(parent, { recursive: true, mode: 0o700 });
@@ -168,18 +170,16 @@ export function isolatedFuigoConfigurationHome(turn: { sourceHome: string | null
   let released = false;
   const release = () => { if (released) return; released = true; rmSync(home, { recursive: true, force: true }); };
   try {
+    let login: string | null = null;
     if (turn.sourceHome) {
-      const sourceHome = resolve(turn.sourceHome);
-      const file = join(sourceHome, "auth.json");
+      const file = join(resolve(turn.sourceHome), "auth.json");
       const stat = statSync(file, { throwIfNoEntry: false });
       if (stat) {
         if (!stat.isFile() || stat.size > 1024 * 1024) throw new Error("Fuigo sign-in could not be read. Check Fuigo sign-in and try again.");
-        const login = linkSharedEntry(realpathSync(file), join(home, "auth.json"));
-        const lock = linkSharedEntry(join(sourceHome, "auth.json.lock"), join(home, "auth.json.lock"), undefined, { lock: true });
-        if (login === "absent" || lock === "absent") throw new LoginLinkUnavailableError("symlink-needed");
+        login = realpathSync(file);
       }
     }
-    return { home, release };
+    return { home, release, login };
   } catch (error) { release(); throw error; }
 }
 
@@ -224,7 +224,8 @@ async function gitBelow(folder: string): Promise<boolean> {
 export async function folderPolicySeedAllowed(realCwd: string, rejects: readonly FolderTrustReject[]): Promise<boolean> {
   const onPath = pathsToRoot(realCwd);
   if (rejects.length) {
-    const covered = new Set(onPath.flatMap((path) => [path, folderTrustKey(path)]));
+    // each ancestor's key is a file call: answered off the serving thread (1.0.24 S03)
+    const covered = await answerFromTrustFs(new Map(), () => new Set(onPath.flatMap((path) => [path, folderTrustKey(path)])));
     if (rejects.some((reject) => covered.has(reject.key) || covered.has(reject.folder))) return false;
   }
   for (const path of onPath) if (await present(join(path, ".git"))) return false;
@@ -248,7 +249,9 @@ export async function seedFuigoHome(
 ): Promise<FuigoSeedOutcome> {
   const { trustKeys, rejects, realCwd, policyGrant, cloudHome } = input;
   const policyFolder = policyGrant && await folderPolicySeedAllowed(realCwd, rejects) ? realCwd : null;
-  const plan = planFuigoSeeds({ trustKeys, rejects, realCwd }, policyFolder, cloudHome);
+  // every saved path is checked on disk (isUnrecordableTrustRoot): answered off the serving thread, so a saved answer for a folder on a
+  // sleeping volume never freezes a turn in another folder (1.0.24 S03, Fable 49d6db4742 H1b)
+  const plan = await answerFromTrustFs(new Map(), () => planFuigoSeeds({ trustKeys, rejects, realCwd }, policyFolder, cloudHome));
   const seeded = plan.trusts.length + plan.declines.length > 0;
   const durable: SeedDurability = !seeded || home.cloud ? "synced" : writeFuigoSeedDurable(home.path, fuigoSeedText(plan));
   // Only a durable seed counts as complete; an uncertain one stays in the home but is never reported as decline coverage.

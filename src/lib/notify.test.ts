@@ -86,24 +86,26 @@ describe("S3R notification display fields", () => {
 });
 
 describe("desktop notifications", () => {
+  // R5 (Sean YES, KILLLIST-1025.md:246, GH#24): these two used to show while the approval's own thread was on screen.
+  // That is now the on-screen case (see "R5 approvals banner" below), so they deliver while another task is visible.
   it("delivers a fresh focused approval through the native bridge once", () => {
     const { notices } = installNotification("granted", true);
     const show = vi.fn(async () => ({ accepted: true }));
     Object.assign(window, { muragebox: { platform: "darwin", approvalNotifications: { show } } });
     const approval = { ...frame, kind: "approval" as const, requestId: "focused-approval", messageId: "card" };
-    showNotification(approval, vi.fn(), undefined, frame.threadId);
-    showNotification(approval, vi.fn(), undefined, frame.threadId);
+    showNotification(approval, vi.fn(), undefined, "another-thread");
+    showNotification(approval, vi.fn(), undefined, "another-thread");
     expect(show).toHaveBeenCalledOnce();
     expect(show).toHaveBeenCalledWith({ botId: frame.botId, threadId: frame.threadId, requestId: approval.requestId, messageId: "card", title: frame.title, body: frame.body });
     expect(notices).toHaveLength(0);
   });
-  it("delivers an image approval (no turn id) through the native bridge once, even while its thread is on screen", () => {
+  it("delivers an image approval (no turn id) through the native bridge once while another task is on screen", () => {
     const { notices } = installNotification("granted", true);
     const show = vi.fn(async () => ({ accepted: true }));
     Object.assign(window, { muragebox: { platform: "darwin", approvalNotifications: { show } } });
     const approval = { ...frame, kind: "approval" as const, requestId: "image-9b0e", messageId: "image-card", title: "Ember needs approval", body: "One image · flux" };
-    showNotification(approval, vi.fn(), undefined, frame.threadId);
-    showNotification(approval, vi.fn(), undefined, frame.threadId);
+    showNotification(approval, vi.fn(), undefined, "another-thread");
+    showNotification(approval, vi.fn(), undefined, "another-thread");
     expect(show).toHaveBeenCalledOnce();
     expect(show).toHaveBeenCalledWith({ botId: frame.botId, threadId: frame.threadId, requestId: "image-9b0e", messageId: "image-card", title: approval.title, body: approval.body });
     expect(notices).toHaveLength(0);
@@ -273,4 +275,28 @@ it("deduplicates connector incidents in the browser fallback", () => {
   showNotification(incident, () => {});
   showNotification(incident, () => {});
   expect(r.notices).toHaveLength(1);
+});
+
+// R5 approvals banner (Sean YES; KILLLIST-1025.md:246, GH#24, GH#33): no banner while the owner is looking at that
+// thread. Entered as the store's SSE fold does (store.tsx routeNotification -> showNotification) on the renderer
+// display path (no attention router: browser, or a desktop bridge without it). Guard rows keep #33 from getting worse:
+// a focused app showing another task, or an unfocused window, still alerts.
+describe("R5 approvals banner: on-screen approvals stay in the app", () => {
+  const approval = (id: string) => ({ ...frame, kind: "approval" as const, requestId: id, messageId: `card-${id}` });
+  const deliver = (shown: NotifyFrame, visible: string | null) =>
+    routeNotification({ ...shown }, () => showNotification(shown, vi.fn(), undefined, visible), undefined);
+  const rows = [
+    { name: "browser, focused, its thread visible", native: false, focused: true, visible: frame.threadId, banners: 0 },
+    { name: "native bridge, focused, its thread visible", native: true, focused: true, visible: frame.threadId, banners: 0 },
+    { name: "browser, focused, another task visible (guard)", native: false, focused: true, visible: "another-thread", banners: 1 },
+    { name: "native bridge, focused, another task visible (guard)", native: true, focused: true, visible: "another-thread", banners: 1 },
+    { name: "browser, not focused, its thread visible (guard)", native: false, focused: false, visible: frame.threadId, banners: 1 },
+  ];
+  it.each(rows)("$name -> $banners banner(s)", (row) => {
+    const { notices } = installNotification("granted", row.focused);
+    const show = vi.fn(async () => ({ accepted: true }));
+    if (row.native) Object.assign(window, { muragebox: { platform: "darwin", approvalNotifications: { show } } });
+    deliver(approval(`r5-${rows.indexOf(row)}`), row.visible);
+    expect(notices.length + show.mock.calls.length).toBe(row.banners);
+  });
 });

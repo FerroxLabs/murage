@@ -3,6 +3,7 @@ import { EngineSignInAgain, signInAgainCopy, signInAgainEnv, signInAgainPlan } f
 import { AlertTriangle, ArrowUpRight, RefreshCw, Settings2 } from "lucide-react";
 import { cloudEngineAccountCopy, cloudEngineSignInCopy, FLUX_NOT_READY_COPY, PROVIDER_SAID_MAX, providerErrorPresentation, providerSaidNote, XAI_BILLING_PAGE, type ProviderErrorInfo } from "../../shared/provider-error";
 import { serviceIdentity, type ServiceIdentity } from "../../shared/provider-service";
+import { CLOUD_REFUSED_LINE } from "../../shared/flux-refusal-copy";
 import { isCloudHome } from "@/lib/cloud-workspace";
 import { t } from "@/lib/i18n";
 import { namedProviderVariant, providerErrorCategory, providerErrorTitle, type ProviderErrorCategory } from "@/lib/error-preview";
@@ -75,7 +76,8 @@ export function ProviderErrorCard({ info, details, diagnostic, turnId, incident,
   const [note, setNote] = useState("");
   if (isCloudHome() && FLUX_REFUSAL_STATUSES.includes(info.httpStatus)) {
     // The Flux line only when the failing turn went through Flux; the customer's own engine sign-in gets a line naming that engine.
-    if (info.provider === "flux-router") return <FluxNotReadyCard onRetry={onRetry} retryLabel={retryLabel} />;
+    // A Flux 401/403 gave no reason: the service refused, Try again (H95); "credit is getting ready" is for a 402 only.
+    if (info.provider === "flux-router") return <FluxNotReadyCard onRetry={onRetry} retryLabel={retryLabel} copy={info.httpStatus === 402 ? undefined : CLOUD_REFUSED_LINE} />;
     const own = info.httpStatus !== 402;
     const label = engineName?.trim() || "engine";
     const button = own && signInAgain ? <EngineSignInAgain bot={signInAgain.bot} engine={signInAgain.engine} label={label} /> : undefined;

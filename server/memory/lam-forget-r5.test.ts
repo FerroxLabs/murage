@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Learn about me, Round 5 (designs/LAM-FORGET-R5.md): a kept line is forgotten by the shipped record forget, and its words are gone
 // from the Forget commit on, even when the inline run stops and the job is left for the runner.
-import { prepareRecallContextSync } from "./recall-view.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -36,7 +35,6 @@ function fixture() {
   const registry = new InternalCapabilities(); registry.begin("bot", "thread", "generation");
   const access = () => {
     const token = registry.mint({ botId: "bot", threadId: "thread", generation: "generation", depth: 99, kind: "memory", skillAuthoring: false });
-    prepareRecallContextSync("bot", "thread", roster);
     return memoryAccess(registry, registry.resolve(`Bearer ${token}`)!, () => roster);
   };
   const readable = (id: string) => { try { return typeof readableMemoryRecord(id, 1, access(), { allowance: LineageAllowance.tool() }) !== "string"; } catch { return false; } };
@@ -147,8 +145,8 @@ describe("Learn about me R5: Forget of a kept line", () => {
     Object.assign(INLINE_REVOCATION, { rows: 0, ms: 0 });
     await f.act({ action: "forget", kind: "record", id: kept.id });
     expect(f.jobRows()).toBeGreaterThan(0);
-    // the newest 64 versions are blank at the commit; version 1 keeps its words until the expand phase
-    expect(f.holding("LAMR5-FIVE first")).toBe(1);
+    // every version is blank at the commit (forget.ts, MAIN-RULING :18229 (2)), version 1 too: nothing waits for the expand phase
+    expect(f.holding("LAMR5-FIVE first")).toBe(0);
     expect(await shown()).toEqual([]);
     expect(await shown("LAMR5-FIVE")).toEqual([]);
     for (const version of [1, 65]) {

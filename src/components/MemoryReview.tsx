@@ -17,7 +17,7 @@ export interface MemoryCorrectionReview {
 export interface MemoryInspection {
   record: MemoryRecord;
   incomplete?: boolean;
-  evidence: Array<{ sourceId: string; revision: number; startByte: number; endByte: number; text: string; path?: string; hash: string; speaker: string }>;
+  evidence: Array<{ sourceId: string; revision: number; startByte: number; endByte: number; text: string; path?: string; hash: string; speaker: string; who?: string; name?: string }>;
   lineage: Array<{ id: string; version: number }>;
   correction?: MemoryCorrectionReview | null;
 }
@@ -28,7 +28,9 @@ export const memoryStateLabel = (state: string) => t(({ candidate: "memoryReview
 /** Who or what a memory rests on. */
 export const memoryOriginLabel = (assertion: string) => t(({ "owner-statement": "memoryReview.originOwner", "tool-observation": "memoryReview.originTool", "assistant-inference": "memoryReview.originBot", "unverified-import": "memoryReview.originImport" } as Record<string, LocaleKey>)[assertion] ?? "memoryReview.saved");
 /** Who or what a memory rests on, naming the assistant and date for a line kept through Learn about me. */
-export function memoryRecordOriginLabel(record: Pick<MemoryRecord, "id" | "assertion" | "validFrom"> & { kind?: string }): string {
+export function memoryRecordOriginLabel(record: Pick<MemoryRecord, "id" | "assertion" | "validFrom" | "droppedFrom"> & { kind?: string }): string {
+  // kept from a file dropped on a project's Memory: the file and who brought it, never the bot (MAIN-RULING on :21158)
+  if (record.droppedFrom) return memoryDropOrigin(record.droppedFrom);
   const origin = rememberedOrigin(record.id);
   // a verbatim piece of a chat line (kind source) says so, beside who said it (PASTE-CAPTURE-FIX 6, S6)
   if (!origin && record.kind === "source") return `${t("memoryReview.chatExcerpt")} · ${memoryOriginLabel(record.assertion)}`;
@@ -40,6 +42,9 @@ export function memoryRecordOriginLabel(record: Pick<MemoryRecord, "id" | "asser
 }
 /** A forgotten memory keeps no words (memory-revocation.ts affect): say so instead of showing an empty line. */
 export const memoryRecordText = (record: Pick<MemoryRecord, "state" | "text">) => record.state === "deleted" && !record.text ? t("memoryReview.forgottenWords") : record.text;
+/** A source's line: a file dropped on a project's Memory says where it came from and who brought it (design r4 :260), never You or the bot. */
+export const memoryDropOrigin = (file: string) => `From ${file}, dropped by you`;
+const sourceLabel = (source: MemoryInspection["evidence"][number]) => source.who === "drop" ? memoryDropOrigin(source.name ?? "the file") : `${source.path ?? t("memoryReview.conversation")} · ${speakerLabel(source.speaker)}`;
 const speakerLabel = (speaker: string) => speaker === "owner" || speaker.startsWith("person:") ? t("memoryReview.speakerYou") : speaker === "tool" ? t("memoryReview.speakerTool") : t("memoryReview.speakerBot");
 
 /** The approve request for a candidate, or null while approval is not allowed.
@@ -81,7 +86,7 @@ export function MemoryReview({ inspection, audiences, busy = false, onAction, on
       <h4 className="text-[13px] font-medium">{t("memoryReview.sources")}</h4>
       {inspection.incomplete && <p role="status" className="text-[12px] text-ink-secondary">Only part of this memory's sources and history is shown.</p>}
       {!evidence.length && <p className="text-[12px] text-ink-secondary">{t("memoryReview.noSources")}</p>}
-      {evidence.map(source => <Disclosure key={`${source.sourceId}:${source.revision}:${source.startByte}`} label={<span className="break-words font-normal">{source.path ?? t("memoryReview.conversation")} · {speakerLabel(source.speaker)}</span>}>
+      {evidence.map(source => <Disclosure key={`${source.sourceId}:${source.revision}:${source.startByte}`} label={<span className="break-words font-normal">{sourceLabel(source)}</span>}>
         <p className="mt-2 whitespace-pre-wrap break-words text-[13px]">{source.text}</p>
       </Disclosure>)}
       {lineage.length > 0 && <p className="text-[12px] text-ink-secondary">{lineage.length === 1 ? t("memoryReview.lineageOne") : t("memoryReview.lineageMany", { count: lineage.length })}</p>}

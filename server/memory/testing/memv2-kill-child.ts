@@ -24,10 +24,9 @@ IDS.seed = spec.seed; IDS.n = spec.ids; useIdStream(true);
 (globalThis as { __memv2MutantArmed?: boolean }).__memv2MutantArmed = spec.armed;
 
 const { database } = await import("../../database.ts");
-const { MIGRATION_TASKS, m5Step, M6_MARKER_ID, openRetentionLap, readMarker, registerMigrationStep, runMigrationSlice } = await import("../migration-v2.ts");
+const { MIGRATION_TASKS, m5Step, M6_MARKER_ID, noRecallViews, openRetentionLap, readMarker, registerMigrationStep, runMigrationSlice } = await import("../migration-v2.ts");
 const { afterCommit } = await import("../../tx-scope.ts");
 const { drainRevokeMarkerBounded, revokeDrainMigrationStep } = await import("../memory-revocation.ts");
-const { recallDeadTermsStep, recallJournalTrimStep } = await import("../recall-view.ts");
 const { setRetentionPageForTests } = await import("../retention-v2.ts");
 const { collectSessionChecksSlice } = await import("../session-proof-schema.ts");
 
@@ -77,8 +76,8 @@ if (spec.kind === "marker") {
   collectSessionChecksSlice(db, Date.now());
   park({ kind: "marker-miss" });
 }
-// one runner slice on the real steps (M2 lane C's probe, M3/M4 lane A's, M5 lane I's)
-const REAL = { M2: revokeDrainMigrationStep, M3: recallJournalTrimStep, M4: recallDeadTermsStep, M5: m5Step } as const;
+// one runner slice on the real steps (M2 lane C's probe, M3/M4 done at once since 1.0.25, M5 lane I's)
+const REAL = { M2: revokeDrainMigrationStep, M3: noRecallViews, M4: noRecallViews, M5: m5Step } as const;
 for (const task of MIGRATION_TASKS) {
   const inner = REAL[task];
   registerMigrationStep(task, (tx, cursor, now) => {

@@ -398,3 +398,17 @@ describe("pill", () => {
     await expand(); expect(container.querySelector("textarea")).toBeNull();
   });
 });
+
+// N12 (ledger 1026; ASTRA e1f4090e80 High: no witness clicked the new buttons): the home pill's own Dictate and Call buttons
+// hand main their one-use capability on the gated Open channel, and nothing else.
+it("N12: the home pill shows the Chief with Dictate and Call; each button opens its own capability once", async () => {
+  data = { ...data, items: [], chief: { name: "Sable" }, pill: { state: "home", count: 0, toggleToken: "toggle" }, home: { dictateToken: "home-dictate", callToken: "home-call" } };
+  await mount();
+  expect(container.textContent).toContain("Sable");
+  expect(button(t("pill.dictate"))?.disabled).toBe(false);
+  await click(t("pill.dictate"));
+  expect(bridge.open).toHaveBeenCalledExactlyOnceWith("home-dictate");
+  expect(button(t("pill.call"))?.disabled).toBe(false);
+  await click(t("pill.call"));
+  expect(vi.mocked(bridge.open).mock.calls.map(call => call[0])).toEqual(["home-dictate", "home-call"]);
+});

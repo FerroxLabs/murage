@@ -116,7 +116,7 @@ test("A3: an unreadable marker (corrupt, symlinked, oversized, wrong version) fa
   for (const make of [d => writeFileSync(markerFile(d), "{nope"), d => symlinkSync(join(d, "elsewhere"), markerFile(d)), d => writeFileSync(markerFile(d), "x".repeat(9000)), d => writeFileSync(markerFile(d), JSON.stringify({ v: 9, origin: "new" })), d => writeFileSync(markerFile(d), JSON.stringify({ v: 1, origin: "maybe" }))]) {
     const d = fixture(); make(d);
     const ns = createNotifySurfaces({ profileDir: d, platform: "linux" });
-    assert.equal(ns.get().origin, "upgrade"); assert.equal(ns.get().chooser, "done"); assert.equal(ns.get().notifyActions, false);
+    assert.equal(ns.get().origin, "upgrade"); assert.equal(ns.get().chooser, "done"); assert.equal(ns.get().notifyActions, true); // D1 (MAIN-RULING 12-09): banner actions on for upgraders
   }
 });
 test("A3: a symlinked marker is never written through", () => {

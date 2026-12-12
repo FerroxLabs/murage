@@ -24,7 +24,7 @@ beforeEach(() => { ensureDirs(); removeTempDirSync(previous);
   for (const key of Object.keys(process.env)) if (/KEY|TOKEN|SECRET|PASSWORD|AUTH|CREDENTIAL|MODEL_REFRESH|FUIGO_POLICY/i.test(key)) vi.stubEnv(key, "");
 });
 afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); for (const dir of dirs.splice(0)) removeTempDirSync(dir); });
-async function run(options: { mode?: string; context?: { policy?: { root: string; sha256: string }; relocation?: { previous: string; copied: boolean }; pending?: { cursor: string }; delivered?: (cursor: string) => void }; loadError?: unknown; newError?: unknown; model?: string; cursor?: string; script?: unknown[]; transcript?: boolean } = {}) {
+async function run(options: { afterSend?: () => void; mode?: string; context?: { policy?: { root: string; sha256: string }; relocation?: { previous: string; copied: boolean }; pending?: { cursor: string }; delivered?: (cursor: string) => void }; loadError?: unknown; newError?: unknown; model?: string; cursor?: string; script?: unknown[]; transcript?: boolean } = {}) {
   const home = mkdtempSync(join(tmpdir(), "site26-driver-")); dirs.push(home);
   const log = join(home, "rpc.jsonl");
   const driver = FuigoAgentDriver as unknown as ProviderDriver<AcpConfig>;
@@ -40,6 +40,7 @@ async function run(options: { mode?: string; context?: { policy?: { root: string
     await instance.adapter.sendTurn({ threadId: "site26-thread", text: "continue", cwd: home,
       model: options.model, resumeCursor: options.cursor ?? "old", fuigoResume: options.context,
       transcript: options.transcript === false ? [] : [{ role: "user", text: "AUTHORIZED_HISTORY" }] } as SendTurnInput);
+    options.afterSend?.();
     await rec.until(e => e.type === "turn.completed", 15000);
   } finally { rec.stop(); await instance.dispose(); }
   if (!existsSync(log)) throw new Error(JSON.stringify({ events: rec.events.filter(e => e.type === "runtime.error"), argv: existsSync(join(home, "spawn.json")) ? JSON.parse(readFileSync(join(home, "spawn.json"), "utf8")).argv : [] }));
@@ -156,4 +157,19 @@ it("a Flux refusal ends the turn with its code and keeps the replay pending; the
   const after = await run({ cursor: "replacement", context });
   expect(after.text).not.toContain("AUTHORIZED_HISTORY");
   expect(delivered).toHaveBeenCalledTimes(1);
+});
+
+// H95 (MAIN-RULING :22563, owner q1026-stopconfirm): on a Cloud home the engine's retry notice for a bare Flux 401 (no reason) ends the
+// turn through finishFluxRefusal with the refused line and Try again; never "credit is still getting ready", no gateway card fields.
+it("H95 Cloud home: a bare Flux 401 retry notice ends the turn with the refused line", async () => {
+  // The home role goes on once the engine has started (a real home starts it through its launcher); the notice is held back past that.
+  const refused = await run({ model: "flux-auto", afterSend: () => vi.stubEnv("MURAGE_CLOUD_ROLE", "home"), script: [
+    { at: 400, update: { sessionUpdate: "retry_state", type: "retrying", attempt: 1, reason: "API error (status 401 Unauthorized): None" } },
+    { at: 600, result: { stopReason: "end_turn" } },
+  ] });
+  const errors = refused.events.filter(e => e.type === "runtime.error") as any[];
+  expect(errors).toHaveLength(1);
+  expect(errors[0].message).toBe("The AI service refused this request and didn't say why. Your message is kept. Try again.");
+  expect(errors[0].gatewayCode).toBeUndefined();
+  expect(refused.events.find(e => e.type === "turn.completed")).toMatchObject({ ok: false });
 });

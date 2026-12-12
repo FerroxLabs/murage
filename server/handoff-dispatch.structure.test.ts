@@ -164,8 +164,9 @@ function analyse(program: ts.Program, only?: string): Analysis {
   const bannedNames = new Set(BANNED_INTERNALS.map(([, banned]) => banned));
   /** The functions of index.ts that own the start of a hand-off's turn; the rest of the file is held to the same rules as any other source. */
   const INDEX_CONSUMERS = new Set(["startTurn", "startTurnAdmitting", "recordHandoffAccepted"]);
-  // Leaving held recall clears its flag; a start retains one readiness record across rebuilds.
-  const recallBookkeepingCopies = new Set(["{ ...opts, recallHeld: undefined }", "{ ...opts, recallReadiness }"]);
+  // Leaving held recall clears its flag; a start retains one readiness record across rebuilds. After the forget gate the quoted line is read
+  // again (1a58d8c62d, Astra/Fable 93c1f4649a H2): the same turn's options with only `replyTo` replaced, put back into `opts` itself.
+  const recallBookkeepingCopies = new Set(["{ ...opts, recallHeld: undefined }", "{ ...opts, recallReadiness }", "{ ...opts, replyTo: store.messageById(threadId, opts.replyTo.id) }"]);
   const updatesOwnRecallOptions = (literal: ts.ObjectLiteralExpression, spread: ts.SpreadAssignment): boolean => {
     const assignment = literal.parent;
     const target = symbolAt(spread.expression);
@@ -174,6 +175,34 @@ function analyse(program: ts.Program, only?: string): Analysis {
       && ts.isIdentifier(assignment.left) && symbolAt(assignment.left) === target
       && !!parameter && ts.isParameter(parameter) && ts.isFunctionDeclaration(parameter.parent)
       && parameter.parent.name?.text === "startTurnAdmitting" && recallBookkeepingCopies.delete(literal.getText());
+  };
+  /** Whether the property's value is the variable of that name declared in startTurnAdmitting (or a closure in it), never a literal, undefined or another variable. */
+  const bound = (property: ts.ObjectLiteralElementLike, variable: string): boolean => {
+    const valueSymbol = ts.isShorthandPropertyAssignment(property) ? checker.getShorthandAssignmentValueSymbol(property) : ts.isPropertyAssignment(property) && ts.isIdentifier(strip(property.initializer)) ? symbolAt(strip(property.initializer)) : undefined;
+    return Boolean(valueSymbol?.declarations?.some((d) => (ts.isVariableDeclaration(d) || ts.isParameter(d) || ts.isBindingElement(d)) && d.name.getText() === variable && insideFunction(d, new Set(["startTurnAdmitting"]))));
+  };
+  /** The one re-run of a turn whose setup met a database lock after admission (abdf04f638, B2c lock-wait): the SAME options, the turn's own destination and
+   * prompt, and the literal `setupRetried: true`, nothing else. It passes `userMessage`, so like the memory re-dispatches it can never start the hand-off's run. */
+  const lockRerunOf = (literal: ts.ObjectLiteralExpression, spread: ts.SpreadAssignment): boolean => {
+    const after = literal.properties.slice(literal.properties.indexOf(spread) + 1);
+    return after.length === 3 && after.every((p) => {
+      const key = keyOf(p.name);
+      if (key === "threadId" || key === "userMessage") return bound(p, key);
+      return key === "setupRetried" && ts.isPropertyAssignment(p) && strip(p.initializer).kind === ts.SyntaxKind.TrueKeyword;
+    });
+  };
+  /** The start's unattended-mark verdict (a9ef78af91, q1026-fullaccess): `unattendedMarkAction({ ...opts, ownerHandoff }, humanIsOwner)` hands a copy of
+   * the options, plus the start's own `ownerHandoff`, to a function whose parameter type has no run (unattended-mark.ts UnattendedMarkStart), so the copy
+   * can never be read for the run or started, and it ends with the call. Only that interface is allowed: a parameter type that gains the run, or a looser type, is reported. */
+  const markArgumentOf = (literal: ts.ObjectLiteralExpression, spread: ts.SpreadAssignment): boolean => {
+    const call = literal.parent;
+    if (!ts.isCallExpression(call) || call.arguments[0] !== literal || !ts.isIdentifier(call.expression)) return false;
+    const declaration = symbolAt(call.expression)?.valueDeclaration;
+    if (!declaration || !ts.isFunctionDeclaration(declaration) || declaration.name?.text !== "unattendedMarkAction" || rel(declaration.getSourceFile()) !== "unattended-mark.ts") return false;
+    const parameter = declaration.parameters[0];
+    const declared = parameter && checker.getNonNullableType(checker.getTypeAtLocation(parameter)); if (!declared?.symbol?.declarations?.some((d) => ts.isInterfaceDeclaration(d) && d.name.text === "UnattendedMarkStart" && rel(d.getSourceFile()) === "unattended-mark.ts") || typeHasRun(declared)) return false;
+    const [first, ...after] = literal.properties;
+    return first === spread && after.length === 1 && ts.isShorthandPropertyAssignment(after[0]) && bound(after[0], "ownerHandoff");
   };
   /** A memory re-dispatch hands the SAME options on again, with the turn's own prompt: the spread comes first, `userMessage` is the turn's `userMessage` variable (the one
    * startTurnAdmitting declares, never undefined or a literal) and comes after it, `memoryRedispatch: attempt` too, and no later property puts a run or another prompt back. */
@@ -185,10 +214,6 @@ function analyse(program: ts.Program, only?: string): Analysis {
     const flag = after.find((p) => ts.isPropertyAssignment(p) && keyOf(p.name) === "memoryRedispatch");
     if (!prompt || !flag) return false;
     // the value of each is the variable of that name declared in startTurnAdmitting: the turn's own prompt and the turn's own destination, never a literal, undefined or another conversation
-    const bound = (property: ts.ObjectLiteralElementLike, variable: string): boolean => {
-      const valueSymbol = ts.isShorthandPropertyAssignment(property) ? checker.getShorthandAssignmentValueSymbol(property) : ts.isPropertyAssignment(property) && ts.isIdentifier(strip(property.initializer)) ? symbolAt(strip(property.initializer)) : undefined;
-      return Boolean(valueSymbol?.declarations?.some((d) => (ts.isVariableDeclaration(d) || ts.isParameter(d) || ts.isBindingElement(d)) && d.name.getText() === variable && insideFunction(d, new Set(["startTurnAdmitting"]))));
-    };
     if (!bound(prompt, "userMessage")) return false;
     if (destination && !bound(destination, "threadId")) return false;
     // nothing after the spread but the allowed keys; `rebuildOf` (DELETION-DRAIN-V2: the generation of the held run the rebuild takes over, a string the
@@ -198,27 +223,19 @@ function analyse(program: ts.Program, only?: string): Analysis {
       const symbol = checker.getShorthandAssignmentValueSymbol(p);
       return Boolean(symbol?.declarations?.some((d) => ts.isParameter(d) && d.name.getText() === "rebuildOf" && ts.isArrowFunction(d.parent)));
     };
-    const suppression = (p: ts.ObjectLiteralElementLike): boolean => {
-      if (p !== literal.properties.at(-1) || !ts.isSpreadAssignment(p)) return false;
-      const value = strip(p.expression);
-      if (!ts.isConditionalExpression(value) || !ts.isIdentifier(value.condition) || value.condition.text !== "packRefusedHere") return false;
-      const yes = strip(value.whenTrue), no = strip(value.whenFalse);
-      if (!ts.isObjectLiteralExpression(yes) || !ts.isObjectLiteralExpression(no) || yes.properties.length !== 1 || no.properties.length !== 0) return false;
-      const flag = yes.properties[0];
-      return ts.isPropertyAssignment(flag) && keyOf(flag.name) === "packSuppressed" && strip(flag.initializer).kind === ts.SyntaxKind.TrueKeyword;
-    };
-    // The late-recall rebuild reuses its readiness record and adds two literal flags for held recall and the one setup retry.
-    const recall = after.slice(-4, -1);
-    const recallRetry = recall.length === 3 && ts.isShorthandPropertyAssignment(recall[0]!)
-      && bound(recall[0]!, "recallReadiness")
-      && recall[1]?.getText() === "...(heldRecall ? {recallHeld:true as const} : {})"
-      && recall[2]?.getText() === '...("setupRetry" in rebuild ? { setupRetried: true as const } : {})'
-      && suppression(after.at(-1)!);
+    // Literal flag spreads the rebuilds add, each `...(<condition> ? { <flag>: true as const } : {})` and never a run or a prompt: the pack suppression,
+    // the message-only floor (076d139451), held recall and the one setup retry. Each comes after the prompt and `memoryRedispatch`, so none can put another prompt first.
+    const lastCore = Math.max(literal.properties.indexOf(prompt), literal.properties.indexOf(flag));
+    const flagSpread = (p: ts.ObjectLiteralElementLike): boolean => ts.isSpreadAssignment(p) && FLAG_SPREADS.has(p.getText()) && literal.properties.indexOf(p) > lastCore;
     return after.every((p) => {
       const key = keyOf(p.name);
-      return suppression(p) || (recallRetry && recall.includes(p)) || key === "threadId" || key === "userMessage" || key === "memoryRedispatch" || (key === "rebuildOf" && heldGeneration(p));
+      // `retrySteer` (d9582218e8) and `recallReadiness` only as shorthands of startTurnAdmitting's own variables: a steering mode and a readiness record, never a run
+      return flagSpread(p) || ((key === "retrySteer" || key === "recallReadiness") && ts.isShorthandPropertyAssignment(p) && bound(p, key))
+        || key === "threadId" || key === "userMessage" || key === "memoryRedispatch" || (key === "rebuildOf" && heldGeneration(p));
     });
   };
+  const FLAG_SPREADS = new Set(["...(packRefusedHere ? { packSuppressed: true as const } : {})", '...("floor" in rebuild ? { memoryFloor: true as const } : {})',
+    "...(heldRecall ? {recallHeld:true as const} : {})", '...("setupRetry" in rebuild ? { setupRetried: true as const } : {})']);
   /** Whether the node sits anywhere inside a function declaration with one of these names (an arrow or a closure nested in it counts: it is its code). */
   const insideFunction = (node: ts.Node, names: ReadonlySet<string>): boolean => { for (let at: ts.Node | undefined = node; at; at = at.parent) if (ts.isFunctionDeclaration(at) && at.name && names.has(at.name.text)) return true; return false; };
   const insideCall = (node: ts.Node, callee: string): boolean => { for (let at: ts.Node | undefined = node; at; at = at.parent) if (ts.isCallExpression(at) && ts.isIdentifier(at.expression) && at.expression.text === callee) return true; return false; };
@@ -228,6 +245,11 @@ function analyse(program: ts.Program, only?: string): Analysis {
     // Who may read, declare, call or hold the hand-off's run: the dispatch itself, the test fakes, and in index.ts only the functions that own the start (never the whole file).
     const consumerFile = name === DISPATCH || inTesting(name);
     const consumerOf = (node: ts.Node): boolean => consumerFile || (name === "index.ts" && (insideFunction(node, INDEX_CONSUMERS) || insideCall(node, "configureHandoffDispatch")));
+    // decisionDispatchKind moved out of index.ts's startTurn unchanged (39022cb46b, 1.0.22): it declares the option as `unknown` in its parameter type and tests only
+    // its presence (the condition of a conditional). Only those two R3 nodes are allowed there; every other rule still applies inside the function.
+    const initiatorPresence = (node: ts.Node): boolean => name === "decision/initiator.ts" && insideFunction(node, new Set(["decisionDispatchKind"])) && (
+      ts.isPropertySignature(node) && node.type?.kind === ts.SyntaxKind.UnknownKeyword && !!node.parent && ts.isTypeLiteralNode(node.parent) && !!node.parent.parent && ts.isUnionTypeNode(node.parent.parent) && !!node.parent.parent.parent && ts.isParameter(node.parent.parent.parent)
+      || ts.isPropertyAccessExpression(node) && !!node.parent && ts.isConditionalExpression(node.parent) && node.parent.condition === node);
     walk(file, (node) => {
       const consumer = consumerOf(node);
       // R1: the ticket's internals and the stamp are named (by any alias, string key or namespace) only where they are made
@@ -258,7 +280,7 @@ function analyse(program: ts.Program, only?: string): Analysis {
                 // (the clear only counts when it comes AFTER the spread: a spread that comes later puts the run back)
                 const at = node.properties.indexOf(property);
                 const cleared = node.properties.some((p, index) => index > at && ts.isPropertyAssignment(p) && keyOf(p.name) === "delegationRun" && ts.isIdentifier(p.initializer) && p.initializer.text === "undefined");
-                const sameTurn = cleared || name === "index.ts" && (updatesOwnRecallOptions(node, property) || redispatchOf(node, property));
+                const sameTurn = cleared || name === "index.ts" && (updatesOwnRecallOptions(node, property) || redispatchOf(node, property) || lockRerunOf(node, property) || markArgumentOf(node, property));
                 if (!sameTurn) report(file, property, "R2 spread", "options that carry a hand-off's run are spread");
               }
               continue;
@@ -279,10 +301,10 @@ function analyse(program: ts.Program, only?: string): Analysis {
       }
       // R3: reading or declaring the option is for the server's startTurn (and the test fakes), not for anything else
       if (!consumer) {
-        if (ts.isPropertyAccessExpression(node) && node.name.text === "delegationRun") report(file, node, "R3 read", "reads the option that carries a hand-off's run");
+        if (ts.isPropertyAccessExpression(node) && node.name.text === "delegationRun" && !initiatorPresence(node)) report(file, node, "R3 read", "reads the option that carries a hand-off's run");
         if (ts.isElementAccessExpression(node) && constKey(node.argumentExpression) === "delegationRun") report(file, node, "R3 read", "reads the option that carries a hand-off's run by key");
         if (ts.isBindingElement(node) && (node.propertyName ? keyOf(node.propertyName) : ts.isIdentifier(node.name) ? node.name.text : undefined) === "delegationRun") report(file, node, "R3 destructure", "destructures the option that carries a hand-off's run");
-        if (ts.isPropertySignature(node) && keyOf(node.name) === "delegationRun") report(file, node, "R3 declare", "declares an option that carries a hand-off's run");
+        if (ts.isPropertySignature(node) && keyOf(node.name) === "delegationRun" && !initiatorPresence(node)) report(file, node, "R3 declare", "declares an option that carries a hand-off's run");
         // R7: nobody else is handed the run's type (a parameter, a variable or a callback signature that could forward it; an import under another name is found at its specifier)
         if (ts.isIdentifier(node) && (node.text === "HandoffRun" || node.text === "HandoffTurnOptions") && !ts.isImportSpecifier(node.parent)) {
           const symbol = symbolAt(node);
@@ -511,6 +533,24 @@ export const probe = () => relay(host[key]);
 `);
     expect(forwarded.join("\n")).toMatch(/R5 reference/);
   }, 300_000);
+  it("decision/initiator.ts decisionDispatchKind may only declare the option as unknown and test its presence: any other use there is reported", { tags: ["nightly"], timeout: 600_000 }, () => {
+    const initiatorPath = join(serverDir, "decision", "initiator.ts");
+    const real = readFileSync(initiatorPath, "utf8");
+    const analyseInitiator = (text: string): string[] => analyse(buildProgram({ [initiatorPath]: text }, base), "decision/initiator.ts").violations;
+    expect(analyseInitiator(real)).toEqual([]);                                               // (the real file is clean)
+    const presence = "opts?.delegationRun ? { kind: 'delegation' as const }", declared = "delegationRun?: unknown;", signature = "ownerTyped: boolean, commsDepth: number | undefined): Pick<DecisionDispatchFacts, 'kind' | 'fromBotId'> {";
+    for (const text of [presence, declared, signature]) expect(real).toContain(text);
+    const typed = 'import type { HandoffRun } from "../handoff-dispatch.ts";\n' + real;
+    const hosted = 'import type { HandoffHost } from "../handoff-dispatch.ts";\n' + real;
+    for (const [label, text, rule] of [
+      ["a read that keeps the run", real.replace(signature, signature + "\n  const kept = opts?.delegationRun; void kept;"), /R3 read/],
+      ["a declaration outside the parameter", real.replace(signature, signature + "\n  type Local = { delegationRun?: unknown }; void (undefined as Local | undefined);"), /R3 declare/],
+      ["the option declared as something other than unknown", real.replace(declared, "delegationRun?: { start(): void };"), /R3 declare/],
+      ["the run's type held there", typed.replace(signature, signature + "\n  const held = undefined as HandoffRun | undefined; void held;"), /R7 type/],
+      ["a method of the run called there", typed.replace(presence, "opts?.delegationRun ? ((opts.delegationRun as HandoffRun).start(undefined as never), { kind: 'delegation' as const })"), /R4 run method/],
+      ["the host seam reached through a constant key there", hosted.replace(signature, signature + "\n  const host = undefined as unknown as HandoffHost; const key = 'startTurn' as const; void host[key];"), /R5 reference/],
+    ] as const) expect(analyseInitiator(text).join("\n"), label).toMatch(rule);
+  });
   it("an option-forwarding startTurn helper added to index.ts, and a re-dispatch that clears the prompt (userMessage: undefined)", { tags: ["nightly"], timeout: 600_000 }, () => {
     const indexPath = join(serverDir, "index.ts");
     const real = readFileSync(indexPath, "utf8");
@@ -518,8 +558,14 @@ export const probe = () => relay(host[key]);
     expect(analyseIndex(real)).toEqual([]);                                                   // (the real file is clean)
     const helper = analyseIndex(`${real}\nexport function relayStart(botId: string, options: Parameters<typeof startTurn>[2]) { return startTurn(botId, "x", options); }\n`);
     expect(helper.join("\n")).toMatch(/R8 forward/);
-    const redispatch = "{ ...opts, threadId, userMessage, memoryRedispatch: attempt, rebuildOf, ...(packRefusedHere ? { packSuppressed: true as const } : {}) }";
+    // the real re-dispatch carries retrySteer (d9582218e8), the setup-retry flag (winfuigolink C02 10bb3c5042) and the floor flag (076d139451)
+    const redispatch = '{ ...opts, retrySteer, threadId, userMessage, memoryRedispatch: attempt, rebuildOf, ...("setupRetry" in rebuild ? { setupRetried: true as const } : {}), ...(packRefusedHere ? { packSuppressed: true as const } : {}), ...("floor" in rebuild ? { memoryFloor: true as const } : {}) }';
     expect(real).toContain(redispatch);
+    for (const [label, from, to] of [
+      ["steering that is not the turn's own", redispatch, redispatch.replace("retrySteer,", "retrySteer: userMessage,")],
+      ["a floor flag that smuggles a prompt", redispatch, redispatch.replace("memoryFloor: true as const", "memoryFloor: true as const, userMessage: undefined")],
+      ["a floor flag before the prompt", redispatch, redispatch.replace(', ...("floor" in rebuild ? { memoryFloor: true as const } : {})', "").replace("{ ...opts, retrySteer,", '{ ...opts, ...("floor" in rebuild ? { memoryFloor: true as const } : {}), retrySteer,')],
+    ] as const) expect(analyseIndex(real.replace(from, to)).join("\n"), label).toMatch(/R2 spread/);
     const cleared = analyseIndex(real.replace(redispatch, "{ ...opts, threadId, userMessage: undefined, memoryRedispatch: attempt, rebuildOf }"));
     expect(cleared.join("\n")).toMatch(/R2 spread/);
     const reordered = analyseIndex(real.replace(redispatch, "{ userMessage, memoryRedispatch: attempt, rebuildOf, threadId, ...opts }"));
@@ -536,6 +582,27 @@ export const probe = () => relay(host[key]);
     expect(smuggled.join("\n")).toMatch(/R2 spread/);
     const earlySuppression = analyseIndex(real.replace(redispatch, "{ ...opts, ...(packRefusedHere ? { packSuppressed: true as const } : {}), threadId, userMessage, memoryRedispatch: attempt, rebuildOf }"));
     expect(earlySuppression.join("\n")).toMatch(/R2 spread/);
+    // the quoted line's re-read (1a58d8c62d) is allowed only as itself, put back into `opts`; the mark verdict (a9ef78af91) only as the spread, then `ownerHandoff`
+    const reread = "opts = { ...opts, replyTo: store.messageById(threadId, opts.replyTo.id) }";
+    const mark = "unattendedMarkAction({ ...opts, ownerHandoff }, humanIsOwner)";
+    expect(real).toContain(reread);
+    expect(real).toContain(mark);
+    for (const [label, from, to] of [
+      ["a re-read copy kept outside `opts`", reread, "void ({ ...opts, replyTo: store.messageById(threadId, opts.replyTo.id) })"],
+      ["a re-read that also moves the turn elsewhere", reread, "opts = { ...opts, replyTo: store.messageById(threadId, opts.replyTo.id), threadId: botId }"],
+      ["a mark copy with another property", mark, "unattendedMarkAction({ ...opts, ownerHandoff, humanIsOwner }, humanIsOwner)"],
+      ["a mark copy whose spread comes last", mark, "unattendedMarkAction({ ownerHandoff, ...opts }, humanIsOwner)"],
+      ["a mark copy with another value for ownerHandoff", mark, "unattendedMarkAction({ ...opts, ownerHandoff: humanIsOwner }, humanIsOwner)"],
+    ] as const) expect(analyseIndex(real.replace(from, to)).join("\n"), label).toMatch(/R2 spread/);
+    const markPath = join(serverDir, "unattended-mark.ts");
+    const markText = readFileSync(markPath, "utf8");
+    expect(markText).toContain("  ownerHandoff?: boolean;\n}");
+    const runInMark = analyse(buildProgram({ [indexPath]: real, [markPath]: markText.replace("  ownerHandoff?: boolean;\n}", "  ownerHandoff?: boolean;\n  delegationRun?: unknown;\n}") }, base), "index.ts").violations;
+    expect(runInMark.join("\n"), "a mark verdict whose parameter type holds the run").toMatch(/R2 spread/);
+    const markSignature = "export function unattendedMarkAction(opts: UnattendedMarkStart | undefined,";
+    expect(markText).toContain(markSignature);
+    for (const loose of ["any", "unknown", "object", "{ [key: string]: unknown }"]) { const looseMark = analyse(buildProgram({ [indexPath]: real, [markPath]: markText.replace(markSignature, `export function unattendedMarkAction(opts: ${loose},`) }, base), "index.ts").violations;
+    expect(looseMark.join("\n"), `a mark verdict whose parameter type is ${loose} (it could be read for the run)`).toMatch(/R2 spread/); }
   });
   it("an options object spread that carries the run, and a callback that forwards it", () => {
     const spread = probe(`import type { HandoffTurnOptions } from "./handoff-dispatch.ts";

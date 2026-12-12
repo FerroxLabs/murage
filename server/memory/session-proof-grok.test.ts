@@ -6,13 +6,12 @@ import {database,closeDatabase} from '../database.ts';
 import {removeTempDirSync} from '../testing/cleanup.ts';
 import {LineageAllowance} from './lineage-allowance.ts';
 import {WritetimeFixture} from './testing/writetime-fixture.ts';
-import {stopRecallViewMaintenance} from './recall-view.ts';
 import {continuationMemoryRevoked} from './disclosures.ts';
 import {authorityStamp} from './authority-epoch.ts';
 import {ensureScope} from './policy.ts';
 import {setupProofFixture,proofModule,receipts} from './session-proof-fixture.ts';
 beforeEach(()=>{closeDatabase();removeTempDirSync(DATA_DIR);mkdirSync(DATA_DIR,{recursive:true});});
-afterEach(()=>{stopRecallViewMaintenance();closeDatabase();});
+afterEach(()=>{closeDatabase();});
 async function quoted() {
  const f=setupProofFixture(),db=database(),scope=ensureScope('room','room');
  new WritetimeFixture(db).owner('other-room','quoted-reply',2).source('quoted-source',scope,{thread:'other-room',message:'quoted-reply'});

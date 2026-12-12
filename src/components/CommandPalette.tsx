@@ -24,7 +24,10 @@ type PaletteEntry =
   | { kind: "bot"; bot: Bot }
   | { kind: "room"; group: Group }
   | { kind: "message"; hit: SearchHit }
-  | { kind: "setting"; section: AppSettingsSection };
+  | { kind: "setting"; section: AppSettingsSection }
+  // H45: All chats leads an empty palette; a typed query ends with "See all results", carried into All chats.
+  | { kind: "all-chats" }
+  | { kind: "all-results"; query: string };
 
 /** At most this many Settings pages, after the bots and channels. */
 const SETTINGS_LIMIT = 4;
@@ -72,20 +75,29 @@ export function CommandPalette({ request, isCurrent, onClose }: CommandPalettePr
   const settings = q && settingsSearch
     ? sectionsForSurface(SETTINGS_SECTIONS, desktop).filter((entry) => settingsSearch.settingsSectionMatches(entry, q)).slice(0, SETTINGS_LIMIT)
     : [];
+  // Only in switcher mode: with a query, Enter stays on the best match.
+  const lead = q ? 0 : 1;
   const entries: PaletteEntry[] = [
+    ...(q ? [] : [{ kind: "all-chats" } as const]),
     ...bots.map((bot): PaletteEntry => ({ kind: "bot", bot })),
     ...rooms.map((group): PaletteEntry => ({ kind: "room", group })),
     ...settings.map((entry): PaletteEntry => ({ kind: "setting", section: entry.id })),
     // message hits only make sense for a typed query; empty = switcher mode
     ...(q ? messageHits.map((hit): PaletteEntry => ({ kind: "message", hit })) : []),
+    ...(q ? [{ kind: "all-results", query: query.trim() } as const] : []),
   ];
+  const found = entries.length - 1;
   // hits arriving or rows filtering away can strand the cursor past the end
   const selected = entries.length ? Math.min(cursor, entries.length - 1) : 0;
 
   const activate = async (entry: PaletteEntry) => {
     if (!isCurrent() || !layer?.active) return;
     const originatingLayer = layer;
-    if (entry.kind === "setting") {
+    if (entry.kind === "all-chats") {
+      dispatch({ type: "showAllChats" });
+    } else if (entry.kind === "all-results") {
+      dispatch({ type: "showAllChats", query: entry.query });
+    } else if (entry.kind === "setting") {
       dispatch({ type: "toggleAppSettings", open: true, section: entry.section });
     } else if (entry.kind === "message") {
       const hit = entry.hit;
@@ -116,9 +128,9 @@ export function CommandPalette({ request, isCurrent, onClose }: CommandPalettePr
   };
 
   // flat cursor across sections; each row needs its absolute index
-  const roomOffset = bots.length;
-  const settingOffset = bots.length + rooms.length;
-  const messageOffset = bots.length + rooms.length + settings.length;
+  const roomOffset = lead + bots.length;
+  const settingOffset = lead + bots.length + rooms.length;
+  const messageOffset = lead + bots.length + rooms.length + settings.length;
 
   const row = (key: string, index: number, onPick: () => void, children: React.ReactNode, twoLine = false) => (
     <button
@@ -165,7 +177,12 @@ export function CommandPalette({ request, isCurrent, onClose }: CommandPalettePr
           </kbd>
         </BoxHead>
         <BoxBody className="p-2">
-          {entries.length === 0 && (
+          {!q &&
+            row("all-chats", 0, () => void activate({ kind: "all-chats" }), <>
+              <MessageSquare size={16} className="shrink-0 text-ink-secondary" />
+              <span className="truncate text-[14px] text-ink">All chats</span>
+            </>)}
+          {found === 0 && (
             <div className="px-3 py-6 text-center text-[13px] text-ink-secondary">
               {q ? `Nothing matches “${query}”` : "Nothing to switch to yet"}
             </div>
@@ -178,7 +195,7 @@ export function CommandPalette({ request, isCurrent, onClose }: CommandPalettePr
           {bots.map((bot, i) =>
             row(
               `bot:${bot.id}`,
-              i,
+              lead + i,
               () => void activate({ kind: "bot", bot }),
               <>
                 <BotIcon size={16} className="shrink-0 text-ink-secondary" />
@@ -249,6 +266,11 @@ export function CommandPalette({ request, isCurrent, onClose }: CommandPalettePr
                 true,
               );
             })}
+          {q &&
+            row("all-results", found, () => void activate({ kind: "all-results", query: query.trim() }), <>
+              <Search size={16} className="shrink-0 text-ink-secondary" />
+              <span className="truncate text-[14px] text-ink">{`See all results for “${query.trim()}”`}</span>
+            </>)}
         </BoxBody>
       </div>
     </div></LayerSurface>

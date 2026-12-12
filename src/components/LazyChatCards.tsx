@@ -4,7 +4,7 @@
 // (spec §6). Putting a site online and setting up the browser are each a
 // card a bot raises now and then, and so is a connected app's sign-in; their code (the Netlify connect flow, the
 // published-sites list, the browser checks) rides its own chunk instead of
-// the first paint, the way ProjectSinceYouLeftLazy does it.
+// the first paint, the way other first-paint shells load their bodies.
 import { Suspense, type ComponentProps } from "react";
 import { LazyBoundary, retryableLazy } from "./LazyBoundary";
 import type { FirstRunCard as FirstRunCardView } from "./FirstRunCard";

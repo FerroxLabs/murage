@@ -1,9 +1,9 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// The 1.0.19 Settings pages: 13 sidebar pages plus the Messaging tab under Apps, under six
-// headings, "Each bot" (your bots, under You) having no page of its own here: its rows are bots, and past five of them
-// one list page, Browse bots (BROWSE_BOTS_ROUTE, not one of the 13).
+// The 1.0.19 Settings pages: 13 sidebar pages plus the Messaging tab under Apps, under the five approved headings (1.0.26),
+// each bot's own row having no page of its own here: its rows are bots, and past five of them one list page, Browse bots
+// (BROWSE_BOTS_ROUTE, not one of the 13).
 //
 // Every one of the 20 older section ids stays valid for good (deep links, What's new tiles, published
 // announcements): the 13 are pages, the rest are aliases that land on a page and an anchor on it. Plain data, no words
@@ -13,23 +13,34 @@
 // this file is the shell's and changes only with the shell.
 import type { AppSettingsSection } from "./settings-sections";
 
-/** Headings in sidebar order. "bots" is Each bot: bot rows, no pages. */
-export type SettingsPageGroup = "you" | "bots" | "allBots" | "ai" | "reach" | "app";
+/** Headings in sidebar order: the five approved names (Sean 11-20 v4 decision 5, frozen v10 rail): Keys & engines, Tools &
+ *  access, Phone & messaging, Bots, This app. "top" is Overview, drawn with no heading (v10). "bots" is Browse bots and the
+ *  crumb over a bot's page: the sidebar draws no group of its own for it, each bot's row sits in Bots (BOT_ROWS_GROUP).
+ *  The older headings stay as search words (OLD_GROUP_NAMES). */
+export type SettingsPageGroup = "top" | "keys" | "access" | "phone" | "allBots" | "bots" | "app";
 
 export type SettingsPage =
+  | "overview"
   | "general"
   | "calls"
-  | "botDefaults"
+  | "bots"
+  | "rules"
+  | "tools"
   | "skills"
   | "memory"
   | "models"
   | "webSearch"
   | "connections"
+  | "messaging"
   | "computer"
   | "companion"
   | "backups"
   | "usage"
   | "about";
+
+/** v10 pages whose body is one live list (what changed, every bot, the tool switches), not registry cards: they have no card in
+ *  the card registry or the settings model yet, so the "every page has a card" checks skip them. */
+export const LIST_PAGES: readonly SettingsPage[] = ["overview", "bots", "tools"];
 
 /** The list page past five bots (section 2.1). A route, not one of the 13 pages. */
 export const BROWSE_BOTS_ROUTE = "browseBots" as const;
@@ -45,37 +56,73 @@ export interface SettingsPageEntry {
   simple: boolean;
 }
 
-export const SETTINGS_PAGE_GROUPS: readonly SettingsPageGroup[] = ["you", "bots", "allBots", "ai", "reach", "app"];
+export const SETTINGS_PAGE_GROUPS: readonly SettingsPageGroup[] = ["top", "keys", "access", "phone", "allBots", "bots", "app"];
 
-/** Sidebar order. Labels: General, Calls; How every bot behaves, Skills, Memory; Models & engines, Search, images and
- *  dictation; Connected apps (including Messaging), Computer & browser, Phone and other devices; Backups, Usage, About & help. */
+/** The groups that draw no heading (and no crumb or optgroup) of their own: Overview stands alone. */
+export const UNHEADED_GROUPS: ReadonlySet<SettingsPageGroup> = new Set(["top"]);
+
+/** The heading each bot's own row is drawn under, after that heading's pages: Bots, drawn even when Simple hides its pages. */
+export const BOT_ROWS_GROUP: SettingsPageGroup = "allBots";
+
+/** Sidebar order, by the v10 rail: Overview; Models & engines, Search, images and dictation, Usage; Tools, Connected apps,
+ *  Computer & browser; Messaging, Phone and other devices, Calls; Bots, How every bot behaves, Skills, Memory; General,
+ *  Backups, About & help. */
 export const SECTION_PAGES: readonly SettingsPageEntry[] = [
-  { id: "general", group: "you", simple: true },
+  { id: "overview", group: "top", simple: true },
+  { id: "models", group: "keys", simple: true },
+  { id: "webSearch", group: "keys", desktopOnly: true, simple: false },
+  { id: "usage", group: "keys", simple: true },
+  { id: "tools", group: "access", desktopOnly: true, simple: false },
+  { id: "connections", group: "access", simple: true },
+  { id: "computer", group: "access", desktopOnly: true, simple: true },
+  { id: "messaging", group: "phone", simple: true },
+  { id: "companion", group: "phone", desktopOnly: true, simple: true },
   // LOCKED 2.4: a phone gets Calls (off for today and the history; the bots' own calling setup stays on the computer)
   // and a read-only Models & engines.
-  { id: "calls", group: "you", simple: false },
-  { id: "botDefaults", group: "allBots", desktopOnly: true, simple: false },
+  { id: "calls", group: "phone", simple: false },
+  { id: "bots", group: "allBots", desktopOnly: true, simple: false },
+  { id: "rules", group: "allBots", desktopOnly: true, simple: false },
   { id: "skills", group: "allBots", desktopOnly: true, simple: false },
   { id: "memory", group: "allBots", desktopOnly: true, simple: false },
-  { id: "models", group: "ai", simple: true },
-  { id: "webSearch", group: "ai", desktopOnly: true, simple: false },
-  { id: "connections", group: "reach", simple: true },
-  { id: "computer", group: "reach", desktopOnly: true, simple: true },
-  { id: "companion", group: "reach", desktopOnly: true, simple: true },
+  { id: "general", group: "app", simple: true },
   { id: "backups", group: "app", desktopOnly: true, simple: true },
-  { id: "usage", group: "app", simple: true },
   { id: "about", group: "app", simple: true },
 ];
+
+/** The heading each page sat under before the approved names, as locale keys: still found by Settings search and the
+ *  palette (decision 5: "the old names stay as search aliases"). */
+export const OLD_GROUP_NAMES: Readonly<Record<SettingsPage, readonly string[]>> = {
+  overview: ["settings.group.you"],
+  general: ["settings.group.you"],
+  calls: ["settings.group.you"],
+  bots: ["settings.group.allBots"],
+  rules: ["settings.group.allBots"],
+  tools: ["settings.group.allBots"],
+  skills: ["settings.group.allBots"],
+  memory: ["settings.group.allBots"],
+  models: ["settings.group.ai"],
+  webSearch: ["settings.group.ai"],
+  connections: ["settings.group.reach"],
+  messaging: ["settings.group.reach"],
+  computer: ["settings.group.reach"],
+  companion: ["settings.group.reach"],
+  backups: ["settings.group.app"],
+  usage: ["settings.group.app"],
+  about: ["settings.group.app"],
+};
 
 export interface SettingsTarget { section: SettingsPage; anchor: string | null }
 
 /** An old id to the page and the anchor it lands on. The anchor is a DOM id the target card renders; when that card is
  *  `advanced` (settings-cards.ts) the opener opens the page's Advanced section first, then scrolls and focuses.
  *  `computer` became a page of its own in 1.0.19; `images` and `voice` are sections of Search, images and dictation. */
-export const SECTION_ALIASES: Readonly<Record<SettingsAlias, { section: SettingsPage; anchor: string }>> = {
-  channels: { section: "connections", anchor: "telegram-settings-title" },
+export const SECTION_ALIASES: Readonly<Record<SettingsAlias, { section: SettingsPage; anchor: string | null }>> = {
+  channels: { section: "messaging", anchor: "telegram-settings-title" },
   aboutMe: { section: "general", anchor: "about-me-heading" },
-  houseRules: { section: "botDefaults", anchor: "house-rules-heading" },
+  // v10: Bot defaults is the Rules page; Providers and Engines are the first two cards of Models & engines.
+  botDefaults: { section: "rules", anchor: null },
+  houseRules: { section: "rules", anchor: "house-rules-heading" },
+  providers: { section: "models", anchor: "models-heading" },
   engines: { section: "models", anchor: "engines-heading" },
   images: { section: "webSearch", anchor: "image-settings-heading" },
   voice: { section: "webSearch", anchor: "voice-settings-heading" },
@@ -103,7 +150,7 @@ export function resolveSettingsSection(id: unknown): SettingsTarget {
 }
 
 export function settingsPageGroup(id: SettingsPage): SettingsPageGroup {
-  return SECTION_PAGES.find((entry) => entry.id === id)?.group ?? "you";
+  return SECTION_PAGES.find((entry) => entry.id === id)?.group ?? "top";
 }
 
 /** The pages Simple shows, in sidebar order. */

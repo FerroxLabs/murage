@@ -11,7 +11,7 @@ test("pill catalogues have translations, matching placeholders, copy rules and c
   const en = JSON.parse(read("../src/locales/en.json"));
   const hashes = JSON.parse(read("../src/locales/source-hashes.json"));
   const keys = Object.keys(en).filter(key => key.startsWith("pill.")).sort();
-  assert.equal(keys.length, 9);
+  assert.equal(keys.length, 11); // + pill.dictate, pill.call: the Chief's home (MAIN-RULING :19584 (3), ledger N12)
   const placeholders = value => [...value.matchAll(/\{([^}]+)\}/g)].map(m => m[1]).sort();
   const expected = Object.fromEntries(keys.map(key => [key, createHash("sha256").update(en[key]).digest("hex")]));
   for (const locale of ["en", "de", "es", "fr", "hi", "ja", "pt-br", "zh"]) {

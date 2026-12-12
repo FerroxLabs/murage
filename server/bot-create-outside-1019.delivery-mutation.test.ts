@@ -14,9 +14,10 @@ useOutsideStoreFixture();
 const imports: Record<string, unknown> = { './outside-authority.ts': authority, '../shared/phone-jobs-contract.ts': phone, './download-registry.ts': downloads, './email/external-marks.ts': marks, './outside-dl.ts': dl, './no-limits-origin.ts': noLimitsOrigin };
 for (const trace of traces.filter(t => t.guard === 'mark-at-call')) it(`restoring mark-at-call goes RED through ${trace.id}`, () => {
   const source = readFileSync(new URL('./outside-own.ts', import.meta.url), 'utf8');
-  const old = '"tool_result_read", "ask_bot", "delegate_bot"]);';
+  // daea2a2666 appended "search_library" after delegate_bot, so the anchor stops before the closing bracket.
+  const old = '"tool_result_read", "ask_bot", "delegate_bot"';
   expect(source.split(old)).toHaveLength(2);
-  const js = ts.transpileModule(source.replace(old, '"tool_result_read"]);'), { compilerOptions: { target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.CommonJS } }).outputText;
+  const js = ts.transpileModule(source.replace(old, '"tool_result_read"'), { compilerOptions: { target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.CommonJS } }).outputText;
   const mutant = {} as typeof import('./outside-own.ts');
   new Function('exports', 'require', js)(mutant, (name: string) => { if (!(name in imports)) throw new Error(name); return imports[name]; });
   const world = new World(settle, authority);

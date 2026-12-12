@@ -1,0 +1,195 @@
+// @vitest-environment jsdom
+// Copyright 2026 Ferrox Labs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// MAIN ruling (F6): 1.0.26 shows its own What's new page, covering 1.0.20 to 1.0.26.
+// Every way in goes through the real Sidebar (Sidebar.tsx), built as 1.0.26 (the version is
+// package.json's, set here as the release cut sets it): the You menu, Settings (the open event), the
+// automatic open after an update, and the What's new button on the update screen. For the update
+// screen the bridge is the real electron/preload.cjs, wired to the real main-side handlers
+// (electron/startup-ipc.mjs behind createOwnedMainIpc); only Electron's IPC transport is a relay.
+// The store is a recorder, as in src/e2e/whats-new-fixture.tsx.
+import { afterEach, expect, it, vi } from "vitest";
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { runInNewContext } from "node:vm";
+
+vi.mock("../../package.json", () => ({ version: "1.0.26", default: { version: "1.0.26" } }));
+// What the server answers for this install's What's new check ("already seen" unless a test says not),
+// and every path the app asked for.
+const server = vi.hoisted(() => ({ show: false, asked: [] as string[] }));
+vi.mock("@/state/store", async (original) => {
+  const real = await original<typeof import("@/state/store")>();
+  return {
+    ...real,
+    useStore: () => ({ state: real.initialState, dispatch: () => {}, refreshAfterKey: () => {} }),
+    useStoreActions: () => ({ dispatch: () => {} }),
+    useStoreIfAny: () => null,
+    api: async (path: string) => {
+      server.asked.push(String(path));
+      return String(path).startsWith("/api/whats-new?") ? { version: "1.0.26", show: server.show } : {};
+    },
+  };
+});
+
+// jsdom has no modal dialogs; the What's new dialog opens with showModal and closes on unmount.
+HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) { this.open = true; };
+HTMLDialogElement.prototype.close ??= function (this: HTMLDialogElement) { this.open = false; };
+const { APP_VERSION } = await import("@/lib/whats-new");
+const { Sidebar } = await import("./Sidebar");
+const { openWhatsNew } = await import("@/lib/app-events");
+// @ts-expect-error Native ESM has no declaration file.
+const { registerStartupIpc } = await import("../../electron/startup-ipc.mjs");
+// @ts-expect-error Native ESM has no declaration file.
+const { createOwnedMainIpc } = await import("../../electron/main-ipc-trust.mjs");
+// The start-up splash, as main creates it (openUpdateScreenThroughMain).
+const { createStartupSplash } = await import("../../electron/startup-splash.mjs");
+// @ts-expect-error jsdom ships no declaration file.
+const { JSDOM } = await import("jsdom");
+
+let root: Root | null = null;
+afterEach(async () => {
+  await act(async () => root?.unmount());
+  root = null;
+  document.body.innerHTML = "";
+  delete (window as { muragebox?: unknown }).muragebox;
+  server.show = false;
+  server.asked.length = 0;
+  vi.unstubAllGlobals();
+});
+const shown = () => document.body.textContent ?? "";
+const settle = { timeout: 10_000, interval: 25 };
+
+// The real Sidebar (Sidebar.tsx), as the app mounts it. The network answers that this is the desktop
+// (/api/config, the harness's answer in src/lib/surface.ts) and nothing else.
+async function mountSidebar() {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("fetch", async (url: unknown) => String(url) === "/api/config"
+    ? new Response(JSON.stringify({ surface: "desktop", computer: true }), { status: 200, headers: { "content-type": "application/json" } })
+    : new Response("{}", { status: 404 }));
+  const host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+  await act(async () => root!.render(createElement(Sidebar, { open: true, onClose: () => {} })));
+}
+const youMenuRow = (label: string) => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent?.trim() === label);
+
+it("opens 1.0.26's own page from the What's new row of the Sidebar's You menu", async () => {
+  await mountSidebar();
+  const trigger = await vi.waitFor(() => { const el = document.querySelector<HTMLButtonElement>("[data-sidebar-you-trigger]"); expect(el).not.toBeNull(); return el!; }, settle);
+  await act(async () => trigger.click());
+  // The row is there once the harness has said this is the desktop.
+  const row = await vi.waitFor(() => { const el = youMenuRow("What's new"); expect(el).toBeDefined(); return el!; }, settle);
+  expect(shown()).not.toContain("NEW IN MURAGE");
+  await act(async () => row.click());
+  await vi.waitFor(() => expect(shown()).toContain("NEW IN MURAGE 1.0.26"), settle);
+});
+
+it("opens 1.0.26's own page when Settings > About & updates asks for it (the open-What's-new event the Sidebar listens for)", async () => {
+  await mountSidebar();
+  await vi.waitFor(() => expect(document.querySelector("[data-sidebar-you-trigger]")).not.toBeNull(), settle);
+  expect(shown()).not.toContain("NEW IN MURAGE");
+  await act(async () => openWhatsNew());
+  await vi.waitFor(() => expect(shown()).toContain("NEW IN MURAGE 1.0.26"), settle);
+});
+
+/**
+ * The desktop app's update-screen path: main's startup channels (registerStartupIpc, as main.mjs registers them) and the real
+ * preload, which exposes window.muragebox. Electron's IPC is a relay between the two. Returns main's handle; pressing What's new
+ * on the update screen is `requestWhatsNew()` (main.mjs: the splash's onWhatsNew).
+ */
+function bootDesktopBridge() {
+  const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
+  const listeners = new Map<string, Set<(event: unknown) => void>>();
+  const page = { isDestroyed: () => false, isLoadingMainFrame: () => false, send: (channel: string) => { for (const fn of listeners.get(channel) ?? []) fn({}); } };
+  const gate = createOwnedMainIpc({ ipcMain: { handle: (channel: string, fn: (event: unknown, ...args: unknown[]) => unknown) => handlers.set(channel, fn), on() {} }, isTrusted: (event: { sender?: unknown }) => event.sender === page });
+  const startup = registerStartupIpc({ gate, userData: () => "/nonexistent", getMainContents: () => page, readPicture: () => null, writePicture: () => false });
+  const ipcRenderer = {
+    invoke: async (channel: string, ...args: unknown[]) => { const fn = handlers.get(channel); return fn ? fn({ sender: page }, ...args) : undefined; },
+    on: (channel: string, fn: (event: unknown) => void) => { if (!listeners.has(channel)) listeners.set(channel, new Set()); listeners.get(channel)!.add(fn); },
+    removeListener: (channel: string, fn: (event: unknown) => void) => { listeners.get(channel)?.delete(fn); },
+    send() {}, sendSync: () => undefined,
+  };
+  const preload = join(process.cwd(), "electron/preload.cjs"); // vitest runs from the repo root
+  runInNewContext(readFileSync(preload, "utf8"), {
+    require: () => ({ contextBridge: { exposeInMainWorld: (name: string, bridge: unknown) => { (window as unknown as Record<string, unknown>)[name] = bridge; } }, ipcRenderer, webUtils: {} }),
+    process: { argv: [`--murage-renderer-origin=${window.location.origin}`], platform: "linux", arch: "x64" },
+    location: window.location, URL, URLSearchParams, Buffer, setTimeout, clearTimeout, queueMicrotask, console,
+  });
+  expect((window as { muragebox?: { startup?: { pendingWhatsNew?: unknown } } }).muragebox?.startup?.pendingWhatsNew).toBeTypeOf("function");
+  return startup;
+}
+
+it("is built as 1.0.26", () => {
+  expect(APP_VERSION).toBe("1.0.26");
+});
+
+it("opens 1.0.26's page by itself when the server says this install has not seen it", async () => {
+  server.show = true;
+  await mountSidebar();
+  await vi.waitFor(() => expect(shown()).toContain("NEW IN MURAGE 1.0.26"), settle);
+  expect(server.asked).toContain("/api/whats-new?version=1.0.26");
+});
+
+it("opens 1.0.26's page from the What's new button pressed on the update screen before the app loaded", async () => {
+  const startup = bootDesktopBridge();
+  startup.requestWhatsNew();
+  await mountSidebar();
+  await vi.waitFor(() => expect(shown()).toContain("NEW IN MURAGE 1.0.26"), settle);
+  await vi.waitFor(() => expect(startup.pending).toBe(false), settle);
+});
+
+it("opens 1.0.26's page when the update screen's button is pressed after the app has loaded", async () => {
+  const startup = bootDesktopBridge();
+  await mountSidebar();
+  await vi.waitFor(() => expect(document.querySelector("[data-sidebar-you-trigger]")).not.toBeNull(), settle);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  expect(shown()).not.toContain("NEW IN MURAGE");
+  await act(async () => startup.requestWhatsNew());
+  await vi.waitFor(() => expect(shown()).toContain("NEW IN MURAGE 1.0.26"), settle);
+  await vi.waitFor(() => expect(startup.pending).toBe(false), settle);
+});
+
+/**
+ * The update screen itself: main's own statement that creates the start-up splash (electron/main.mjs, `startupSplash =
+ * createStartupSplash({ ... onWhatsNew ... })`), run as written against the real createStartupSplash. The window is a relay: it
+ * renders the real splash page (its own script included) and hands the page's title changes to the shell, as Electron does.
+ */
+function openUpdateScreenThroughMain(startupIpc: unknown) {
+  const main = readFileSync(join(process.cwd(), "electron/main.mjs"), "utf8"); // vitest runs from the repo root
+  const statement = main.split("\n").find((line) => line.trimStart().startsWith("startupSplash = createStartupSplash(") && line.includes("version: splashVersion"));
+  expect(statement).toBeDefined();
+  const pages: { window: { document: Document } }[] = [];
+  const titleListeners: ((event: unknown, title: string) => void)[] = [];
+  class Window {
+    webContents = {
+      setWindowOpenHandler() {},
+      on: (name: string, fn: (event: unknown, title: string) => void) => { if (name === "page-title-updated") titleListeners.push(fn); },
+      executeJavaScript: async () => undefined,
+      isDestroyed: () => false,
+    };
+    on() {} show() {} minimize() {} close() {} isDestroyed() { return false; }
+    loadURL(url: string) { pages.push(new JSDOM(decodeURIComponent(url.slice(url.indexOf(",") + 1)), { runScripts: "dangerously", pretendToBeVisual: true })); return Promise.resolve(); }
+  }
+  const scope = { createStartupSplash, BrowserWindow: Window, nativeTheme: { shouldUseDarkColors: false }, APP_ICON: null, app: { getLocale: () => "en" }, requestOwnerQuit: () => {}, mode: "update", picture: null, splashVersion: () => "1.0.26", reducedMotion: true, process, startupIpc, desktopMark: () => {} };
+  new Function(...Object.keys(scope), `let startupSplash; ${statement} return startupSplash;`)(...Object.values(scope));
+  expect(pages).toHaveLength(1);
+  const document = pages[0].window.document;
+  const button = document.getElementById("wn");
+  expect(button).not.toBeNull();
+  return { press() { button!.click(); for (const fn of titleListeners) fn({ preventDefault() {} }, document.title); } };
+}
+
+it("opens 1.0.26's page when the What's new button on the update screen itself is pressed", async () => {
+  const startup = bootDesktopBridge();
+  const updateScreen = openUpdateScreenThroughMain(startup);
+  await mountSidebar();
+  await vi.waitFor(() => expect(document.querySelector("[data-sidebar-you-trigger]")).not.toBeNull(), settle);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  expect(shown()).not.toContain("NEW IN MURAGE");
+  await act(async () => updateScreen.press());
+  await vi.waitFor(() => expect(shown()).toContain("NEW IN MURAGE 1.0.26"), settle);
+  await vi.waitFor(() => expect(startup.pending).toBe(false), settle);
+});

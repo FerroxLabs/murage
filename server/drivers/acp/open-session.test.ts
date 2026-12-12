@@ -21,7 +21,8 @@ it('binds load before a config update in the same transport chunk', async () => 
   expect(sessionId).toBe('saved');
 });
 
-it.each(['rpc', 'policy', 'null'])('preserves the prior binding after %s load failure', async kind => {
+// 'async-policy': the session check is async (core.ts awaits the off-thread memory-name check, MAIN-RULING TRAIN 2 CLOSE (1)); its refusal still rolls the binding back
+it.each(['rpc', 'policy', 'null', 'async-policy'])('preserves the prior binding after %s load failure', async kind => {
   let sessionId: string | null = 'previous';
   const opened = openAcpSession({
     method: 'session/load', params: { sessionId: 'saved' }, sessionId: () => sessionId, bind: id => { sessionId = id; },
@@ -30,10 +31,10 @@ it.each(['rpc', 'policy', 'null'])('preserves the prior binding after %s load fa
       const result = kind === 'null' ? null : {};
       receive(result); return result;
     },
-    receive: () => {}, check: () => { if (kind === 'policy') throw new Error('refused'); }, policyFailure: () => undefined,
+    receive: () => {}, check: kind === 'async-policy' ? async () => { await null; throw new Error('refused'); } : () => { if (kind === 'policy') throw new Error('refused'); }, policyFailure: () => undefined,
   });
   if (kind === 'null') await expect(opened).resolves.toBeNull();
-  else await expect(opened).rejects.toThrow('refused');
+  else expect(await opened.then(() => 'resolved without a refusal', (error: Error) => error.message)).toBe('refused');
   expect(sessionId).toBe('previous');
 });
 

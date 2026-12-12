@@ -107,8 +107,8 @@ describe("the grandma test: plain words on every icon", () => {
     const { en } = await import("@/locales");
     const { SETTINGS_SECTIONS, SETTINGS_GROUPS } = await import("@/lib/settings-sections");
     for (const entry of SETTINGS_SECTIONS) expect(en[`settings.pageNote.${entry.id}` as keyof typeof en], entry.id).toBeTruthy();
-    for (const group of SETTINGS_GROUPS) expect(en[`settings.groupNote.${group}` as keyof typeof en], group).toBeTruthy();
-    for (const [key, value] of Object.entries(en)) if (/^(nav\.tip|settings\.(pageNote|groupNote))\./.test(key)) expect(value, key).not.toMatch(/—|\bsafe|\bunsafe|composio|\$\d/i);
+    for (const group of SETTINGS_GROUPS) expect(en[`settings.menuNote.${group}` as keyof typeof en], group).toBeTruthy();
+    for (const [key, value] of Object.entries(en)) if (/^(nav\.tip|settings\.(pageNote|groupNote|menuNote))\./.test(key)) expect(value, key).not.toMatch(/—|\bsafe|\bunsafe|composio|\$\d/i);
   });
 });
 

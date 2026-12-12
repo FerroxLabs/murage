@@ -15,14 +15,16 @@ import { withHideInherit } from "../shared/win-hide-child-process.mjs";
 // The resulting connection descriptor is written to
 // <userData>/cua-connection.json for the harness server to hand to drivers.
 
-import { app, ipcMain as electronIpcMain } from "electron";
+import { app, desktopCapturer, ipcMain as electronIpcMain, systemPreferences } from "electron";
 // Modified for Murage: async subprocess adaptation informed by OpenMausBot
 // PR1095, 31777c6c1e417d487e314fad3c1353f16c5264bd (Apache-2.0).
 import { execFile } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { createRequire } from "node:module";
 import fs from "node:fs";
 import net from "node:net";
+import { release } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -42,6 +44,7 @@ const { linuxLocalControlSupport } = require("./capabilities.cjs");
 const { createWindowsCuaPreferenceStore, createWindowsCuaRuntime, windowsProductionDeps } = require("./cua-windows-runtime.cjs");
 const { requestSocket } = require("./cua-linux-runtime.cjs");
 import { windowsNative } from "./windows-native.mjs";
+import * as hostMessages from "../shared/cua-host-messages.mjs";
 import { WINDOWS_CURSOR_SHA256, WINDOWS_DRIVER_SHA256 } from "../shared/cua-driver-windows-pins.mjs";
 
 const INSTALLED_DRIVER = "/Applications/CuaDriver.app/Contents/MacOS/cua-driver";
@@ -50,23 +53,33 @@ const STANDALONE_SOCKET = path.join(
   "Library/Caches/cua-driver/cua-driver.sock",
 );
 const HOST_BUNDLE_ID = "com.murage.app";
-// 0.55.0 sends product telemetry by default and checks GitHub for updates at
+// cua-driver (0.55.0 and later) sends product telemetry by default and checks GitHub for updates at
 // startup; both stay off for every driver process we start or embed.
 const CUA_ENV = { CUA_DRIVER_RS_TELEMETRY_ENABLED: "0", CUA_DRIVER_RS_UPDATE_CHECK: "false" };
 process.env.CUA_DRIVER_RS_TELEMETRY_ENABLED = "0";
 process.env.CUA_DRIVER_RS_UPDATE_CHECK = "false";
 
 let embeddedHost = null; // EmbeddedCuaDriverHost | null
+// The one kept handle (MAIN-RULING n4:22496 R2): the pid of the daemon embeddedHost started, kept until its exit is
+// confirmed. The SDK reports no connection once the daemon is gone or stopped, and a stop must still confirm that
+// exact pid (a daemon that died on its own, or a Retry after an unconfirmed stop).
+let daemonPid = null;
+// The daemon's start time (ps lstart), read with its pid at connect (MAIN-RULING n4:23453): a SIGKILL needs it to match.
+let daemonStart = null;
+// Quit/update cleanup has begun (beginCuaShutdown): no Mac daemon is started after it (DESIGN CUARETIRE-1026 (d), W11).
+let macShuttingDown = false;
 let startup = null;
 let startupAbort = null;
+let startupGrant = false;
 let stopping = null;
 let lifecycleGeneration = 0;
 let macRetry = null;
+let macRetryGrant = false;
 let cleanupFailure = null;
 const commands = new Map();
 let linuxRuntime = null;
 let windowsRuntime = null;
-let windowsHarnessPort = null;
+let harnessPort = null;
 let linuxBundleStage = null;
 let stateListener = () => {};
 const connectionStore = createCuaConnectionStore({
@@ -107,6 +120,7 @@ function ensureLinuxRuntime() {
         getUserData: () => app.getPath("userData"),
         connectionStore,
         bundledDriverPath,
+        port: { postMessage: (message) => harnessPort?.postMessage(message) },
         onChange: (connection) => stateListener(connection),
       });
     } catch (error) {
@@ -130,7 +144,7 @@ function ensureWindowsRuntime() {
       resourcesPath: process.resourcesPath,
       runtimeDir: path.join(userData, "cua-runtime"),
       preferenceStore,
-      port: { postMessage: (message) => windowsHarnessPort?.postMessage(message) },
+      port: { postMessage: (message) => harnessPort?.postMessage(message) },
       native: windowsNative() ?? {},
       arm64: async () => app.runningUnderARM64Translation === true,
       pins: { driver: WINDOWS_DRIVER_SHA256, cursor: WINDOWS_CURSOR_SHA256 },
@@ -141,15 +155,84 @@ function ensureWindowsRuntime() {
   return windowsRuntime;
 }
 
-/** main names the server process the Windows runtime talks to (every server start). */
+/** main names the server process the Windows and Linux runtimes talk to (every server start). */
 export function setCuaHarnessPort(proc) {
   // No resend of `live` here: a new harness asks with -ready and is answered under the one-harness rule (D20).
-  windowsHarnessPort = proc ?? null;
+  harnessPort = proc ?? null;
 }
 
-/** main's proc.on("message") routes murage:cua-stuck / murage:cua-integrity / murage:host-desktop-ready here (D16, D20). */
+/** main's proc.on("message") routes murage:cua-stuck / murage:cua-integrity / murage:host-desktop-ready here (D16, D20;
+ * Linux: DESIGN CUARETIRE-1026 (b), stuck:G only). */
 export function onCuaHarnessMessage(message, proc) {
-  return process.platform === "win32" && windowsRuntime ? windowsRuntime.onHarnessMessage(message, proc) : false;
+  if (process.platform === "win32") return windowsRuntime ? windowsRuntime.onHarnessMessage(message, proc) : false;
+  if (process.platform === "linux") return linuxRuntime?.onHarnessMessage?.(message) ?? false;
+  if (process.platform === "darwin") return macOnHarnessMessage(message);
+  return false;
+}
+
+// DESIGN CUARETIRE-1026 (b) Mac. The Mac driver's text when its daemon's exit could not be confirmed (the shipped
+// Windows and Linux sentence, src/lib/local-computer.ts "driver-stuck").
+const MAC_DRIVER_STUCK_MESSAGE =
+  "Computer control's driver didn't stop when asked. Restart Murage to use Local control again.";
+// After SIGKILL, how long the exact pid is re-checked before the stop is reported unconfirmed (Linux SIGKILL_WAIT_MS).
+const MAC_SIGKILL_WAIT_MS = 500;
+
+/** Posts to the harness never throw and are never awaited: a gone harness never delays a stop. */
+function postToHarness(message) {
+  try { harnessPort?.postMessage(message); } catch { /* the harness may be gone */ }
+}
+
+/** (b) Mac 1: stuck:G naming the current embedded G restarts the daemon without any macOS prompt (grant:false).
+ * Any other G, and attach mode (standalone, MAIN-RULING n4:22496 (4): today's behaviour), changes nothing. */
+function macOnHarnessMessage(message) {
+  const parsed = hostMessages.parseHostMessage(message);
+  if (parsed?.type !== hostMessages.CUA_STUCK) return false;
+  const current = connectionStore.get();
+  if (current?.mode === "embedded" && current.generation === parsed.generation) void macEnable({ restart: true, grant: false });
+  return true;
+}
+
+/** (b) Mac 3: the daemon's exit is CONFIRMED only when its exact pid no longer exists (ESRCH). A pid that still looks
+ * alive (EPERM, a zombie, reuse) is not confirmed. MAIN-RULING n4:22496 (3): until W8 runs on a real Mac the pid
+ * check alone is the confirmation (the SDK's waitForExit is a native call this build does not rest on). */
+function pidGone(pid) {
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (error) {
+    return error?.code === "ESRCH";
+  }
+}
+
+/** One ps read of the pid's parent and start time; null when unreadable. */
+async function readPpidStart(pid) {
+  const out = await runCommand("/bin/ps", ["-o", "ppid=,lstart=", "-p", String(pid)], { encoding: "utf8", timeout: 2000, maxBuffer: 4096 });
+  const match = !out.error && /^\s*(\d+)\s+(\S.*\S)\s*$/.exec(String(out.stdout));
+  return match ? { ppid: Number(match[1]), start: match[2] } : null;
+}
+
+/** The pid still names the daemon Murage started: its parent is this process AND its start time is the one recorded at
+ * connect (MAIN-RULING n4:23453). A pid that now names another process, even another child of Murage (the daemon was
+ * reaped and the number reused), is never signalled; unreadable or no recorded start counts as not ours. */
+async function sameDaemon(pid, start) {
+  if (!start) return false;
+  const now = await readPpidStart(pid);
+  return now?.ppid === process.pid && now.start === start;
+}
+
+/** (b) Mac 3-4: after the SDK stop (resolved or rejected), confirm the exit; a pid still alive that still names the
+ * daemon (sameDaemon) gets SIGKILL on that exact pid and is checked again. A live pid that does not is not confirmed
+ * (fail closed: driver-stuck) and is never signalled. */
+async function confirmMacDaemonExit(pid, start) {
+  if (pidGone(pid)) return true;
+  if (!(await sameDaemon(pid, start))) return pidGone(pid);
+  try { process.kill(pid, "SIGKILL"); } catch { /* checked below */ }
+  const end = Date.now() + MAC_SIGKILL_WAIT_MS;
+  while (Date.now() < end) {
+    if (pidGone(pid)) return true;
+    await delay(25);
+  }
+  return pidGone(pid);
 }
 
 /** The harness process ended (D20): a stop of a live or starting generation, cause restart. */
@@ -267,7 +350,25 @@ async function attachStandalone(signal) {
   };
 }
 
-async function startEmbedded(binary, signal) {
+// Startup reads grants without asking: `permissions status` never raises an OS
+// prompt. Anything unreadable counts as not granted (fail closed, no prompt).
+async function readMacPermissionGrants(binary, signal) {
+  const out = await runCommand(binary, ["permissions", "status", "--json"], {
+    encoding: "utf8",
+    timeout: 5000,
+    maxBuffer: 65536,
+    env: { ...process.env, ...CUA_ENV },
+  }, signal);
+  try {
+    const status = JSON.parse(out.stdout);
+    const screen = status.screenRecording ?? status.screen_recording ?? status.screenCapture;
+    return status.accessibility === true && screen === true;
+  } catch {
+    return false;
+  }
+}
+
+async function startEmbedded(binary, signal, { request }) {
   // Import from the staged Resources tree in production. The app intentionally
   // excludes general node_modules, so a bare package import only works in dev.
   const sdk = await loadEmbeddedSdk();
@@ -275,18 +376,34 @@ async function startEmbedded(binary, signal) {
   // CUA's embedding contract requires grants before the child daemon starts;
   // these SDK calls execute in Electron main so macOS attributes them to
   // Murage rather than to a terminal or helper process.
-  const permissionStatus = sdk.requestMacOSPermissions();
-  if (!sdk.hasRequiredMacOSPermissions(permissionStatus)) {
-    const missing = [
-      !permissionStatus.accessibility && "Accessibility",
-      !permissionStatus.screenRecording && "Screen Recording",
-    ].filter(Boolean).join(" and ");
-    throw new Error(`${missing || "macOS permissions"} required; grant access in System Settings and restart Murage`);
+  // Only an owner action (the owner turning computer use on or clicking Retry)
+  // may raise the macOS Accessibility / Screen Recording prompts; a plain
+  // launch passes request:false after a status-only read found both granted.
+  if (request) {
+    // macOS lists Murage only once Murage itself asks: the prompting trust check
+    // raises the Accessibility prompt and row, and one real in-process capture
+    // (the screen:frame path) the Screen Recording one. The SDK below only
+    // preflights Accessibility and its Screen Recording request is refused.
+    systemPreferences.isTrustedAccessibilityClient(true);
+    await desktopCapturer.getSources({ types: ["screen"], thumbnailSize: { width: 1280, height: 800 } }).catch(() => {});
+    signal.throwIfAborted();
+    const permissionStatus = sdk.requestMacOSPermissions();
+    // The SDK's in-process screen check stays denied for the whole launch after
+    // a grant; Retry trusts the driver's fresh status read instead.
+    if (!sdk.hasRequiredMacOSPermissions(permissionStatus) && !(await readMacPermissionGrants(binary, signal))) {
+      const missing = [
+        !permissionStatus.accessibility && "Accessibility",
+        !permissionStatus.screenRecording && "Screen Recording",
+      ].filter(Boolean).join(" and ");
+      throw new Error(`${missing || "macOS permissions"} required; grant access in System Settings and restart Murage`);
+    }
   }
   const host = new sdk.EmbeddedCuaDriverHost(binary, HOST_BUNDLE_ID);
   embeddedHost = host;
   try {
     const conn = await host.start({ signal });
+    daemonPid = Number.isInteger(conn?.pid) && conn.pid > 0 ? conn.pid : null;
+    daemonStart = daemonPid ? (await readPpidStart(daemonPid))?.start ?? null : null;
     signal.throwIfAborted();
     return {
       mode: "embedded",
@@ -309,17 +426,28 @@ async function startEmbedded(binary, signal) {
   }
 }
 
-export async function startCua() {
+// grant: true is the owner's action (computer use turned on, or the engine's
+// first computer-use tool call with a permission missing) and the only way macOS gets asked for Accessibility / Screen
+// Recording. Launch calls startCua() with no options: status read only.
+export async function startCua({ grant = false } = {}) {
   if (process.platform === "linux") return ensureLinuxRuntime().initialize();
   if (process.platform === "win32") return ensureWindowsRuntime().initialize();
+  if (macShuttingDown) return connectionStore.get();
   if (stopping) await stopping;
   if (cleanupFailure) throw cleanupFailure;
+  if (startup && grant && !startupGrant) {
+    // A launch-time status-only start must not swallow the owner's grant.
+    await startup.catch(() => {});
+    if (stopping) await stopping;
+    if (cleanupFailure) throw cleanupFailure;
+  }
   if (startup) return startup;
   if (embeddedHost) return connectionStore.get();
   lifecycleGeneration++;
   startupAbort = new AbortController();
-  const operation = initializeMacCua(startupAbort.signal);
+  const operation = initializeMacCua(startupAbort.signal, grant);
   startup = operation;
+  startupGrant = grant;
   try { return await operation; }
   finally {
     if (startup === operation) {
@@ -329,7 +457,19 @@ export async function startCua() {
   }
 }
 
-async function initializeMacCua(signal) {
+function macDriverUnsupported() {
+  const darwinMajor = Number(release().split(".")[0]);
+  return process.platform === "darwin" && darwinMajor > 0 && darwinMajor < 22;
+}
+
+async function initializeMacCua(signal, grant) {
+  if (macDriverUnsupported()) {
+    return persistAndNotify({
+      mode: "unavailable",
+      reasonCode: "macos-version-unsupported",
+      reason: "Local desktop control needs macOS 13 Ventura or later.",
+    });
+  }
   const binary = resolveDriverBinary();
   if (!binary) {
     return persistAndNotify({
@@ -344,7 +484,19 @@ async function initializeMacCua(signal) {
 
   if (wantEmbedded) {
     try {
-      nextConnection = await startEmbedded(binary, signal);
+      if (!grant && !(await readMacPermissionGrants(binary, signal))) {
+        signal.throwIfAborted();
+        // Nothing asked yet: report it, never prompt at launch.
+        nextConnection =
+          (await attachStandalone(signal)) ?? {
+            mode: "unavailable",
+            reasonCode: "permissions-required",
+            reason: "Accessibility and Screen Recording are not granted yet; use Allow control of this computer to grant them.",
+          };
+        signal.throwIfAborted();
+        return persistAndNotify(withMacGeneration(nextConnection));
+      }
+      nextConnection = await startEmbedded(binary, signal, { request: grant });
     } catch (err) {
       signal.throwIfAborted();
       // A failed SDK cleanup still owns a host: no fallback or replacement.
@@ -376,10 +528,18 @@ async function initializeMacCua(signal) {
   }
 
   signal.throwIfAborted();
-  return persistAndNotify(nextConnection);
+  return persistAndNotify(withMacGeneration(nextConnection));
+}
+
+/** DESIGN CUARETIRE-1026 (a): main mints G once per ready Mac descriptor (12 hex, the Windows form); the harness's
+ * broker fences and retires calls by it. Not-ready descriptors carry none. */
+function withMacGeneration(connection) {
+  if (connection?.mode !== "embedded" && connection?.mode !== "standalone") return connection;
+  return { ...connection, generation: randomBytes(6).toString("hex") };
 }
 
 export async function cuaPermissionsStatus() {
+  if (macDriverUnsupported()) return { available: false };
   if (stopping) await stopping;
   const binary = resolveDriverBinary();
   if (!binary) return { available: false };
@@ -394,6 +554,17 @@ export async function cuaPermissionsStatus() {
   } catch {
     return { available: true, raw: out.stdout?.trim() };
   }
+}
+
+/** Quit/update cleanup has begun: the Windows runtime starts no driver check from here (the harness exit the cleanup
+ * causes must not restart the driver before the computer-use stage stops it), and a Linux stop still in flight starts
+ * no daemon after it. */
+export function beginCuaShutdown() {
+  windowsRuntime?.beginShutdown();
+  linuxRuntime?.beginShutdown?.();
+  macShuttingDown = true;
+  // a Mac start already past startCua's fence (a retire's restart) ends here instead of reaching a new daemon
+  if (process.platform === "darwin") startupAbort?.abort();
 }
 
 export async function stopCua(cause = "quit") {
@@ -417,10 +588,33 @@ export async function stopCua(cause = "quit") {
     await Promise.all([...commands.keys()]);
     await startup?.catch(() => {});
     if (cleanupFailure) throw cleanupFailure;
+    // (b) Mac 2 (D15 order): withdrawn:G first, so the harness starts no new call on G; then the stop.
+    const generation = connectionStore.get()?.generation;
+    // Attach mode (standalone) keeps today's behaviour (MAIN-RULING n4:22496 (4)): no withdrawn, no retired.
+    if (generation && embeddedHost) postToHarness(hostMessages.withdrawnMessage(generation, cause === "update" ? "update" : cause === "restart" ? "restart" : "quit"));
     if (embeddedHost) {
-      await embeddedHost.stop();
+      // The daemon's pid is read before the stop (the SDK reports no connection once stopped).
+      const pid = daemonPid ?? embeddedHost.connection?.()?.pid;
+      const start = daemonPid ? daemonStart : null;
+      let stopError = null;
+      try { await embeddedHost.stop(); } catch (error) { stopError = error; }
+      if (!Number.isInteger(pid) || pid <= 0) {
+        // No pid to confirm (no running daemon was reported): today's path, and no retired:G (fail closed).
+        if (stopError) throw stopError;
+      } else if (!(await confirmMacDaemonExit(pid, start))) {
+        // (b) Mac 6: not confirmed. No retired:G and no start: embeddedHost stays, so startCua returns this
+        // descriptor and Retry stops (and checks) the same daemon again instead of starting a second one.
+        persistAndNotify({ mode: "unavailable", reasonCode: "driver-stuck", reason: MAC_DRIVER_STUCK_MESSAGE, ...(generation ? { generation } : {}) });
+        // Quit and update keep today's answer to a failed SDK stop (the cleanup stage reports it).
+        if (stopError && cause !== "restart") throw stopError;
+        return;
+      }
+      daemonPid = null;
+      daemonStart = null;
       embeddedHost.uniffiDestroy?.();
       embeddedHost = null;
+      // (b) Mac 5: the exit is confirmed: G's claim is released.
+      if (generation && Number.isInteger(pid) && pid > 0) postToHarness(hostMessages.retiredMessage(generation));
     }
     if (connectionStore.get()) {
       persistAndNotify({ mode: "unavailable", reason: "desktop-host-stopped" });
@@ -430,6 +624,65 @@ export async function stopCua(cause = "quit") {
   // Keep a rejected barrier: ownership is unresolved and replacement is unsafe.
   operation.then(() => { if (stopping === operation) stopping = null; }, () => {});
   return operation;
+}
+
+// The owner's one click (Retry, or turning computer use on): the only path
+// that restarts the host with grant:true, so the macOS prompts appear here.
+async function macEnable({ restart, grant = true }) {
+  // A no-grant re-read in flight must not swallow the owner's grant click.
+  if (macRetry && grant && !macRetryGrant) await macRetry.catch(() => {});
+  if (macRetry) return macRetry;
+  if (!restart && ["embedded", "standalone"].includes(connectionStore.get()?.mode)) {
+    return Promise.resolve({ enabled: true, status: "ready" });
+  }
+  macRetryGrant = grant;
+  macRetry = (async () => {
+  try {
+    const stopped = stopCua("restart");
+    const generation = lifecycleGeneration;
+    await stopped;
+    if (generation !== lifecycleGeneration) throw new Error("Computer use restart cancelled");
+    const connection = await startCua({ grant });
+    const ready = connection?.mode === "embedded" || connection?.mode === "standalone";
+    return {
+      enabled: ready,
+      status: ready ? "ready" : "error",
+      reasonCode: ready ? undefined : connection?.reasonCode ?? "permissions-required",
+      message: connection?.reason,
+    };
+  } catch (error) {
+    console.error("[cua] macOS retry failed:", error);
+    return {
+      enabled: false,
+      status: "error",
+      reasonCode: "permissions-required",
+      message: error instanceof Error ? error.message : String(error),
+    };
+  }
+  })().finally(() => { macRetry = null; });
+  return macRetry;
+}
+
+// The engine's first computer-use tool call of this launch (the server tells
+// main once, the moment a turn actually calls a computer tool). Asks macOS only
+// when a status read says a permission is missing, and only once per launch;
+// it is the one asker besides the owner's own click.
+let toolCallAsked = false;
+export async function requestCuaGrantForToolCall() {
+  if (process.platform !== "darwin" || toolCallAsked) return;
+  toolCallAsked = true;
+  if (macDriverUnsupported()) return;
+  const binary = resolveDriverBinary();
+  if (!binary) return;
+  if (await readMacPermissionGrants(binary, new AbortController().signal)) return;
+  await macEnable({ restart: true });
+}
+
+// The server's one message that can ask: its first computer-use tool call of the run.
+export function onServerCuaMessage(message, fromCurrentServer) {
+  if (message?.type !== "murage:cua-tool-call") return false;
+  if (fromCurrentServer) void requestCuaGrantForToolCall().catch(() => {});
+  return true;
 }
 
 // main.mjs passes its owned-main-window gate (main-ipc-trust.mjs, B6).
@@ -446,6 +699,7 @@ export function registerCuaIpc(ipcMain = electronIpcMain) {
           : { enabled: false, status: "unavailable", reasonCode: "unsupported-platform" },
   );
   ipcMain.handle("cua:linux-enable", async () => {
+    if (process.platform === "darwin") return macEnable({ restart: false });
     // win32: errors reach the card (D17 d: a failed save is told, the stop has already happened)
     if (process.platform === "win32") return ensureWindowsRuntime().enable();
     if (process.platform !== "linux") {
@@ -471,35 +725,9 @@ export function registerCuaIpc(ipcMain = electronIpcMain) {
     }
     return ensureLinuxRuntime().getStatus();
   });
-  ipcMain.handle("cua:linux-retry", async () => {
-    if (process.platform === "darwin") {
-      if (macRetry) return macRetry;
-      macRetry = (async () => {
-      try {
-        const stopped = stopCua();
-        const generation = lifecycleGeneration;
-        await stopped;
-        if (generation !== lifecycleGeneration) throw new Error("Computer use restart cancelled");
-        const connection = await startCua();
-        const ready = connection?.mode === "embedded" || connection?.mode === "standalone";
-        return {
-          enabled: ready,
-          status: ready ? "ready" : "error",
-          reasonCode: ready ? undefined : "permissions-required",
-          message: connection?.reason,
-        };
-      } catch (error) {
-        console.error("[cua] macOS retry failed:", error);
-        return {
-          enabled: false,
-          status: "error",
-          reasonCode: "permissions-required",
-          message: error instanceof Error ? error.message : String(error),
-        };
-      }
-      })().finally(() => { macRetry = null; });
-      return macRetry;
-    }
+  ipcMain.handle("cua:linux-retry", async (_event, options) => {
+    // grant:false is the return from System Settings: re-read, never ask again.
+    if (process.platform === "darwin") return macEnable({ restart: true, grant: options?.grant !== false });
     if (process.platform === "win32") return ensureWindowsRuntime().retry();
     if (process.platform !== "linux") {
       return { enabled: false, status: "unavailable", reasonCode: "unsupported-platform" };

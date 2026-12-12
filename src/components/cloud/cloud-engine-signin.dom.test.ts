@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // @vitest-environment jsdom
 //
-// PARITYFIX E1 + S2 from the real switch. With ONE paired home "Cloud home" opens that home directly and skips the Connect
+// PARITYFIX E1 + S2 from the real switch. With ONE paired home "Murage Cloud" (BUYCONNECT G2 name) opens that home directly and skips the Connect
 // panel, so an owner whose home has a signed-out engine never saw a sign-in. Now the home's engine inventory (S1, via
 // cloud-home:list-engines) opens the panel beside the window, on the engines the home has. The Cloud window's setup card (S2)
 // reaches the same row with an engine name only.
@@ -62,7 +62,7 @@ describe("E1 one paired home: Cloud home opens the home and its engine sign-in; 
     const w = bridgeFor(claudeOut);
     mount(createElement(WorkspaceSwitch, { bridge: w.bridge }));
     await flush();
-    press("Cloud home");
+    press("Murage Cloud");
     await flush();
     expect(w.raw.open).toHaveBeenCalledWith(HOME, true);
     expect(buttons()).toContain("Sign in to Claude");
@@ -108,10 +108,10 @@ describe("E1 one paired home: Cloud home opens the home and its engine sign-in; 
     const w = bridgeFor([{ engine: "claudeAgent", installed: true, signedIn: true }]);
     mount(createElement(WorkspaceSwitch, { bridge: w.bridge }));
     await flush();
-    press("Cloud home");
+    press("Murage Cloud");
     await flush();
     expect(w.raw.open).toHaveBeenCalledWith(HOME, true);
-    expect(buttons()).toEqual(["This computer", "Cloud home"]);
+    expect(buttons()).toEqual(["This computer", "Murage Cloud"]);
   });
 });
 
@@ -138,6 +138,8 @@ describe("S2 the Cloud window asks for an engine's sign-in (no bot)", () => {
     await flush();
     w.request({ homeId: HOME, engine: "claudeAgent" });
     await flush();
+    // The Cloud-surface Antigravity hide (a29d09f080, antigravity-hidden-cloud.test.ts) is not on the 1.0.26 line, so the home that
+    // cannot say what it has still offers all six; drop Antigravity here in the same commit that brings a29d09f080 in.
     expect(buttons().filter((label) => /^Sign in to /.test(label))).toEqual(["Sign in to Claude", "Sign in to Codex", "Sign in to Grok", "Sign in to Kimi", "Sign in to Antigravity", "Sign in to OpenCode"]);
   });
 });

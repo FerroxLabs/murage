@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 import { packagedGepaManifestEnvironment } from "./harness-resources.mjs";
-import { launchSecretVia } from "./launch-secret.mjs";
+import { launchSecretVia, moveWorkspaceSecrets } from "./launch-secret.mjs";
 import { closedControlDirectory } from "./backup-closed-controller.mjs";
 import { desktopFluxEnvironment } from "./workspace-credentials.mjs";
 import { phoneSecretsEnv } from "./phone-secrets.mjs";
@@ -27,7 +27,7 @@ it("the real main-process launch blocks share one fresh private token without mu
   // startServerOn awaits the port check (electron/port-availability.mjs), so
   // the extracted body runs in an async function with the port reported free.
   const AsyncFunction = (async () => {}).constructor;
-  const launch = new AsyncFunction("randomBytes","process","path","app","packagedGepaManifestEnvironment","launchSecretVia","closedControlDirectory","desktopFluxEnvironment","phoneSecretsEnv","reasonForTest","remoteControlDirectory","localAppDataDirectory",`
+  const launch = new AsyncFunction("randomBytes","process","path","app","packagedGepaManifestEnvironment","launchSecretVia","moveWorkspaceSecrets","closedControlDirectory","desktopFluxEnvironment","phoneSecretsEnv","reasonForTest","remoteControlDirectory","localAppDataDirectory",`
     const portAvailable=async()=>true;
     const SERVER_PORT=8799;
     const remoteAccessLaunch=()=>null, slog=()=>{};
@@ -51,14 +51,14 @@ it("the real main-process launch blocks share one fresh private token without mu
     ${providerDeclaration}
     ${mcpDeclaration}
     ${source.slice(optionsStart,optionsEnd)}
-    const env=await (async (port)=>{${source.slice(source.indexOf("{",serverStart)+1,serverEnd)}return childEnv;})(8799);
-    return {env,options:companionLaunchOptions()};
+    const env=await (async (port)=>{${source.slice(source.indexOf("{",serverStart)+1,serverEnd)}return {env:childEnv,secrets:JSON.parse(workspaceSecrets)};})(8799);
+    return {env:env.env,secrets:env.secrets,options:companionLaunchOptions()};
   `);
   const AMBIENT_PHONE = JSON.stringify({key:"ambient-vapi-key-FAKE",origin:"https://api.vapi.ai"});
   const ambient = {MURAGE_COMPANION_TOKEN:"untrusted-ambient-value",FLUX_API_KEY:"sk-flux-FAKE_SHELL",MURAGE_SECRET_SAVE_REFUSED:"inherited",MURAGE_PHONE_CALL_SECRETS:AMBIENT_PHONE};
   const process = {env:ambient,resourcesPath:"/fixture/resources"};
   // The real GEPA manifest pin helper: an unpackaged launch publishes an empty pin.
-  const invoke = (reason = "keyring") => launch(randomBytes,process,{join:(...parts)=>parts.join("/")},{isPackaged:false,getPath:()=>"/fixture/user-data",getAppPath:()=>"/fixture/app",getVersion:()=>"1.0.0-fixture"},packagedGepaManifestEnvironment,launchSecretVia,closedControlDirectory,desktopFluxEnvironment,phoneSecretsEnv,reason,remoteControlDirectory,localAppDataDirectory);
+  const invoke = (reason = "keyring") => launch(randomBytes,process,{join:(...parts)=>parts.join("/")},{isPackaged:false,getPath:()=>"/fixture/user-data",getAppPath:()=>"/fixture/app",getVersion:()=>"1.0.0-fixture"},packagedGepaManifestEnvironment,launchSecretVia,moveWorkspaceSecrets,closedControlDirectory,desktopFluxEnvironment,phoneSecretsEnv,reason,remoteControlDirectory,localAppDataDirectory);
   const first = await invoke();
   const second = await invoke();
   // The token reaches the harness over the private parent port, never the
@@ -72,8 +72,11 @@ it("the real main-process launch blocks share one fresh private token without mu
   const secondToken = second.options.companionToken;
   expect(JSON.stringify(first.env)).not.toContain(firstToken);
   expect(firstToken).toMatch(/^[a-f0-9]{64}$/);
-  expect(first.env.MURAGE_MODEL_PROVIDER_COMMIT_TOKEN).toMatch(/^[a-f0-9]{64}$/);
-  expect(second.env.MURAGE_MODEL_PROVIDER_COMMIT_TOKEN).not.toBe(first.env.MURAGE_MODEL_PROVIDER_COMMIT_TOKEN);
+  // Saved secrets and the commit tokens ride the one parent-port message, never the environment (secrets over the parent port, H110 F1).
+  expect(first.env.MURAGE_WORKSPACE_SECRETS_VIA).toBe("parent");
+  expect(first.env.MURAGE_MODEL_PROVIDER_COMMIT_TOKEN).toBeUndefined();
+  expect(first.secrets.MURAGE_MODEL_PROVIDER_COMMIT_TOKEN).toMatch(/^[a-f0-9]{64}$/);
+  expect(second.secrets.MURAGE_MODEL_PROVIDER_COMMIT_TOKEN).not.toBe(first.secrets.MURAGE_MODEL_PROVIDER_COMMIT_TOKEN);
   expect(first.env.MURAGE_INTERNAL_DATA_DIR_LEASE).toBe("private-lease-fixture");
   expect(first.env.MURAGE_DATA_DIR).toBe("/fixture/canonical-installation");
   // The server is told where the closed-app backup controller keeps its state.
@@ -86,11 +89,15 @@ it("the real main-process launch blocks share one fresh private token without mu
   // No keyring: the child is told the reason (an inherited value is replaced) and the shell key is never its workspace key.
   expect(first.env.MURAGE_SECRET_SAVE_REFUSED).toBe("keyring");
   expect(first.env.FLUX_API_KEY).toBeUndefined();
-  expect(first.env.MURAGE_FLUX_AMBIENT_KEY).toBe("sk-flux-FAKE_SHELL");
+  expect(first.env.MURAGE_FLUX_AMBIENT_KEY).toBeUndefined();
+  expect(first.secrets.MURAGE_FLUX_AMBIENT_KEY).toBe("sk-flux-FAKE_SHELL");
+  expect(first.secrets.FLUX_API_KEY).toBeUndefined();
   expect(JSON.stringify(first.env)).not.toMatch(/MURAGE_SECRET_SAVE_REFUSED":"[^"]*sk-flux/);
   // The phone-call key comes only from the desktop's credential store (none in this fixture): an inherited value never reaches the server.
-  expect(first.env.MURAGE_PHONE_CALL_SECRETS).toBe("{}");
+  expect(first.env.MURAGE_PHONE_CALL_SECRETS).toBeUndefined();
+  expect(first.secrets.MURAGE_PHONE_CALL_SECRETS).toBe("{}");
   expect(JSON.stringify(first.env)).not.toContain("ambient-vapi-key-FAKE");
+  expect(JSON.stringify(first.secrets)).not.toContain("ambient-vapi-key-FAKE");
   // a launch whose store takes writes clears an inherited reason, and still never makes the shell key the workspace key
   const writable = await invoke("");
   expect(writable.env.MURAGE_SECRET_SAVE_REFUSED).toBe("");

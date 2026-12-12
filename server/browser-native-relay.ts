@@ -21,8 +21,8 @@ import { BrowserDocumentGuard } from "./browser-document-guard.ts";
 import type { AgentBrowserSpec } from "./browser-engine.ts";
 import { startHeadlessEngine, type EngineClient } from "./drivers/headless-browser-proxy.ts";
 import { closeSocketQuietly } from "./browser-socket-teardown.ts";
-import { BrowserEngineError } from "./browser-engine-error.ts";
-import { BROWSER_TAB_CLOSED, BROWSER_TAB_REPLACED } from "./browser-lock.ts";
+import { BrowserEngineError, ENGINE_NOT_LAUNCHED } from "./browser-engine-error.ts";
+import { BROWSER_TAB_CLOSED, BROWSER_TAB_REPLACED, browserRefusal } from "./browser-lock.ts";
 import { isControlTokenMismatch, streamAuthHeaders } from "./browser-control-token.ts";
 import { originOf, prepareBrowserRestore, restoreScript, type OriginStorage, type RestoreSession } from "./browser-restore-store.ts";
 
@@ -97,6 +97,9 @@ export const BROWSER_COMMAND_BOUND_MS = 20_000;
  * first launch after an idle exit, when the OS checks the bundled Chrome
  * again, and 20 s was not enough there. 60 s leaves that room. */
 export const BROWSER_START_BOUND_MS = 60_000;
+/** `get cdp-url` is the cheap probe a turn waits on: a launch that has not answered in this long is stopped (the daemon it
+ * started keeps going), so the turn's retry finds it starting or running instead of waiting the full start bound. */
+export const CDP_URL_START_BOUND_MS = 20_000;
 /** Cloud home: while the browser is in use, the relay checks at most this often whether its browser host
  * restarted (a new restore generation) without the relay knowing, e.g. after an idle exit. */
 export const CLOUD_RESTORE_REFRESH_MS = 60_000;
@@ -105,7 +108,7 @@ export const CLOUD_RESTORE_SUSPECT_MS = 5_000;
 export type NativeBrowserOptions = {
   /** Recovery must receive an acknowledgement even when this relay never launched anything. */
   closeOnly?: boolean;
-  commandBoundMs?: number; startBoundMs?: number;
+  commandBoundMs?: number; startBoundMs?: number; cdpUrlStartBoundMs?: number;
   /** Arguments placed before the engine's own, for an engine run through an
    * interpreter (a test runs a script with process.execPath on every OS). */
   cliPrefix?: string[];
@@ -113,6 +116,9 @@ export type NativeBrowserOptions = {
   tabRetryMs?: number;
   /** Test seam: how the Cloud restore requests reach the launcher (default spawnCloudBrowser). */
   cloudLaunch?: CloudBrowserLaunch;
+  /** F32 ladder: the live grant for a relay attached to the owner's Chrome. Read in the same tick as every send (see `permitted`);
+   * once it answers false (the owner's Off) nothing more is sent. Absent for the bot's own browser. Closing is never gated. */
+  permit?: () => boolean;
 };
 // Path words after which the rest of an address is a code or a token.
 const TOKEN_PATH_WORD = /^(?:reset|verify|token|auth|magic|invite|(?:otp|code|pin|2fa)(?:$|[-_.]))/iu;
@@ -183,6 +189,7 @@ export function windowsDaemonStopDecision(entry: Pick<NativeProcess, "exe" | "st
 export function createNativeBrowser(spec: AgentBrowserSpec, options: NativeBrowserOptions = {}): NativeBrowser {
   const commandBoundMs = options.commandBoundMs ?? BROWSER_COMMAND_BOUND_MS;
   const startBoundMs = options.startBoundMs ?? BROWSER_START_BOUND_MS;
+  const cdpUrlStartBoundMs = options.cdpUrlStartBoundMs ?? CDP_URL_START_BOUND_MS;
   let client: EngineClient | undefined;
   let socket: WebSocket | undefined;
   let initialized: Promise<void> | undefined;
@@ -191,6 +198,11 @@ export function createNativeBrowser(spec: AgentBrowserSpec, options: NativeBrows
   let retired = false;
   const commands = new Set<ReturnType<typeof spawn>>();
   const active = () => { if (retired) throw Object.assign(new Error('Browser session is closing'), { status: 409, code: 'browser_closing' }); };
+  /** F32 ladder, the one Off check for the owner's Chrome: called with no await between it and the write, by every way a command
+   * leaves this relay: `engine` (the engine process), `run` (the engine command line) and the page guard's own connection, which
+   * is handed the same grant and reads it at its own open and send (browser-document-guard.ts). */
+  const permitted = () => { if (options.permit && !options.permit()) throw browserRefusal("browser_not_authorized"); };
+  const engine = (method: string, params?: Record<string, unknown>): Promise<unknown> => { permitted(); return client!.request(method, params); };
   /** BRTOKEN19: a daemon a previous launch left running holds an older control token. One recovery per session, then the failure stands. */
   let staleRecovered = false;
   let streamId = "";
@@ -287,8 +299,8 @@ export function createNativeBrowser(spec: AgentBrowserSpec, options: NativeBrows
     await ensureBrowserSandboxAccess(spec); active();
     if (forgetEndedEngine()) console.warn("[browser] engine process had ended; starting a fresh one");
     if (!initialized) {
-      closeAcknowledged = false;
-      const started = client = startHeadlessEngine(spec, null);
+      permitted(); closeAcknowledged = false;
+      const started = client = startHeadlessEngine(spec);
       const attempt: Promise<void> = started.request("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "murage-browser", version: "1" } }).then(() => {});
       initialized = attempt;
       // A failed initialize is never cached for the life of the app: the next request starts again.
@@ -301,11 +313,11 @@ export function createNativeBrowser(spec: AgentBrowserSpec, options: NativeBrows
     warmed ??= (async () => {
       await syncCloudRestore(true);
       await startEngine();
-      await client!.request("tools/call", { name: "agent_browser_open", arguments: { url: "about:blank" } });
+      await engine("tools/call", { name: "agent_browser_open", arguments: { url: "about:blank" } });
     })().catch((error) => { warmed = undefined; throw error; });
     return warmed;
   };
-  const command = async (args: string[]): Promise<unknown> => {
+  const command = async (args: string[], launch = false): Promise<unknown> => {
     active();
     await warm(); await syncCloudRestore(); await ensureBrowserSandboxAccess(spec);
     beforeEngineStart();
@@ -316,12 +328,12 @@ export function createNativeBrowser(spec: AgentBrowserSpec, options: NativeBrows
       // One attempt per run: an origin whose "/" lands elsewhere is not tried again.
       if (origin && restore?.pending(origin)) restore.abandoned(origin);
     }
-    return onLiveTab(args).catch(async (error) => {
+    return onLiveTab(args, launch).catch(async (error) => {
       // BRTOKEN19: the engine refused our control token (a stale daemon). The identity-checked stop `close()` performs, then the same command once more.
       if ((error as { staleControlToken?: boolean }).staleControlToken && !staleRecovered) {
         staleRecovered = true;
         await browser.close(); retired = false; closing = false;
-        return onLiveTab(args).catch((again) => { if (cloudRestore) cloudSuspect = true; throw again; });
+        return onLiveTab(args, launch).catch((again) => { if (cloudRestore) cloudSuspect = true; throw again; });
       }
       if (cloudRestore) cloudSuspect = true;
       throw error;
@@ -417,11 +429,11 @@ export function createNativeBrowser(spec: AgentBrowserSpec, options: NativeBrows
     return undefined;
   };
   /** One engine command; refused for a closed tab, it runs once more on a new one. A second refusal stands. */
-  const onLiveTab = async (args: string[]): Promise<unknown> => {
+  const onLiveTab = async (args: string[], launch = false): Promise<unknown> => {
     const once = async (open: boolean): Promise<{ value: unknown } | { error: unknown }> => {
       while (replacing) await replacing;
       const startGen = gen, sentAt = attemptId;
-      try { const value = await run(args); if (!tablessCommand(args)) tabAnswered(sentAt); return { value }; }
+      try { const value = await run(args, launch); if (!tablessCommand(args)) tabAnswered(sentAt); return { value }; }
       catch (error) {
         const gone = (error as { tabGone?: string }).tabGone;
         // Refused again on the new tab: it did not take. That is said plainly to the bot, and the next command opens another.
@@ -435,12 +447,13 @@ export function createNativeBrowser(spec: AgentBrowserSpec, options: NativeBrows
     if ("value" in second) return second.value;
     throw second.error;
   };
-  const run = (args: string[]): Promise<unknown> => new Promise((resolve, reject) => {
-    active(); closeAcknowledged = false;
+  const run = (args: string[], launch = false): Promise<unknown> => new Promise((resolve, reject) => {
+    active(); permitted(); closeAcknowledged = false;
     // No daemon for this session yet (first use, or after its idle exit): this
-    // command starts Chrome and restores the session, so it gets the start bound.
-    const starting = !attached && !cloud && sessionPid() === null;
-    const bound = attached ? USER_CHROME_ALLOW_WAIT_MS : starting ? startBoundMs : commandBoundMs;
+    // command starts Chrome and restores the session, so it gets the start bound. So does `launch`: a daemon that is
+    // running without Chrome (0.45 after `get cdp-url`) starts it on this command.
+    const starting = !attached && !cloud && (launch || sessionPid() === null);
+    const bound = attached ? USER_CHROME_ALLOW_WAIT_MS : starting ? (args[0] === "get" && args[1] === "cdp-url" ? Math.min(startBoundMs, cdpUrlStartBoundMs) : startBoundMs) : commandBoundMs;
     const started = Date.now();
     const child = spawnCloudBrowser(["--json", ...args], spec.env) ?? spawn(spec.command, [...(options.cliPrefix ?? []), "--json", ...args], withHideInherit({ env: spec.env, cwd: spec.env.HOME, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] }));
     commands.add(child); child.once("close", () => commands.delete(child));
@@ -463,10 +476,13 @@ export function createNativeBrowser(spec: AgentBrowserSpec, options: NativeBrows
         const kind = timedOut ? "timeout" : overflow ? "overflow" : "failed";
         // A timed-out command is stopped mid-way; the log says which bound it hit and whether it was starting the engine.
         const how = kind === "failed" ? `exit ${code}` : kind === "timeout" ? `stopped after ${bound} ms, its bound ${starting ? "for starting the engine" : attached ? "for the owner's Allow" : "for a running engine"}` : kind;
-        logBrowserEngineFailure(args, how, kind === "overflow" ? "" : engineReason(output, stderr));
+        const reason = kind === "overflow" ? "" : engineReason(output, stderr);
+        const notLaunched = kind === "failed" && reason === ENGINE_NOT_LAUNCHED;
+        // The page check's `get cdp-url` probe is expected to hear this before Chrome starts; guardCommand starts it and logs a refusal that outlasts the start.
+        if (!(notLaunched && args[0] === "get" && args[1] === "cdp-url")) logBrowserEngineFailure(args, how, reason);
         let tabGone: string | undefined;
         if (kind === "failed") { try { tabGone = tabGoneTarget(JSON.parse(output.trim().split("\n").pop() ?? "")); } catch { /* not the engine's JSON: any other failure */ } }
-        return reject(Object.assign(new BrowserEngineError(kind), { staleControlToken, ...(tabGone !== undefined ? { tabGone } : {}) }));
+        return reject(Object.assign(new BrowserEngineError(kind), { staleControlToken, ...(tabGone !== undefined ? { tabGone } : {}), ...(notLaunched ? { notLaunched: true } : {}) }));
       }
       if (starting && Date.now() - started > 5_000) console.error(`[browser] engine took ${Date.now() - started} ms to start`);
       else if (starting && restore) console.log(`[browser] engine started in ${Date.now() - started} ms (restore store: ${restore.origins} origins, each restored on first visit)`);
@@ -481,7 +497,7 @@ export function createNativeBrowser(spec: AgentBrowserSpec, options: NativeBrows
     });
   });
   const toldBot = (text: string) => ({ isError: true, content: [{ type: "text", text }] });
-  const call = async (name: string, args: Record<string, unknown>) => { await startEngine(); return client!.request("tools/call", { name, arguments: args }); };
+  const call = async (name: string, args: Record<string, unknown>) => { await startEngine(); return engine("tools/call", { name, arguments: args }); };
   const replyText = (reply: unknown) => JSON.stringify(reply) ?? "";
   /** Puts one origin's storage back on the page now showing it. True once it went back. */
   const putBack = async (origin: string, storage: OriginStorage) => {
@@ -523,7 +539,7 @@ export function createNativeBrowser(spec: AgentBrowserSpec, options: NativeBrows
       await restoreBeforeOpen(address).catch(() => false);
       const opened = await call("agent_browser_open", { url: address });
       reply ??= opened;
-    } else reply = await client!.request("tools/call", params);
+    } else reply = await engine("tools/call", params);
     // Closing the browser leaves no page to look at, and asking would start it again.
     if (name !== "agent_browser_close") await restoreWhereLanded().catch(() => {});
     // One attempt per run: an origin whose pages land elsewhere (its "/" and the address
@@ -555,7 +571,18 @@ export function createNativeBrowser(spec: AgentBrowserSpec, options: NativeBrows
       finally { clearTimeout(waiting); attaching = undefined; }
     })();
   };
-  const guard = new BrowserDocumentGuard(command, { ...(attached ? { connectTimeoutMs: USER_CHROME_ALLOW_WAIT_MS } : {}), ...(spec.guardCdpUrl ? { endpoint: spec.guardCdpUrl } : {}), ...(spec.guardScope ? { scope: spec.guardScope } : {}), connection: cloudRelayConnection("cdp", spec.env) });
+  /** agent-browser 0.45 answers `get cdp-url` without starting Chrome (0.36 started it), and the page check asks it before
+   * the bot's first step and after each idle exit. So when the engine says Chrome is not launched, a `get url` starts it
+   * (and restores the session, as any first command does) and the address is asked once more. */
+  const guardCommand = (args: string[]): Promise<unknown> => command(args).catch(async (error) => {
+    if (!(error as { notLaunched?: boolean }).notLaunched) throw error;
+    await command(["get", "url"], true);
+    return command(args).catch((again) => {
+      if ((again as { notLaunched?: boolean }).notLaunched) logBrowserEngineFailure(args, "after starting Chrome", ENGINE_NOT_LAUNCHED);
+      throw again;
+    });
+  });
+  const guard = new BrowserDocumentGuard(guardCommand, { ...(attached ? { connectTimeoutMs: USER_CHROME_ALLOW_WAIT_MS } : {}), ...(spec.guardCdpUrl ? { endpoint: spec.guardCdpUrl } : {}), ...(spec.guardScope ? { scope: spec.guardScope } : {}), ...(options.permit ? { permit: options.permit } : {}), connection: cloudRelayConnection("cdp", spec.env) });
   const browser: NativeBrowser = {
     command,
     protected: (armed = true, skip) => guard.protected(armed, skip),
@@ -572,14 +599,14 @@ export function createNativeBrowser(spec: AgentBrowserSpec, options: NativeBrows
       const send = async (): Promise<unknown> => {
         // A dialog the page opens during the bot's call is answered by the guard's connection (see answerDialogs).
         if (step) guard.answerDialogs(true);
-        try { return step && restore?.waiting() ? await restoringCall(params ?? {}) : await client!.request(method, params); }
+        try { return step && restore?.waiting() ? await restoringCall(params ?? {}) : await engine(method, params); }
         catch (error) {
           if (cloudRestore) cloudSuspect = true;
           // Listing tools reads and changes nothing, so an engine that died under it is replaced once and asked again.
           if (method !== "tools/list" || !forgetEndedEngine()) throw error;
           console.warn("[browser] engine process ended during tools/list; asking a fresh one");
           await startEngine(); active();
-          return client!.request(method, params);
+          return engine(method, params);
         }
         finally { if (step) guard.answerDialogs(false); }
       };

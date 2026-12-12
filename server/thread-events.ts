@@ -234,6 +234,8 @@ function isRuntimeEvent(value: unknown): value is RuntimeEvent {
       return Array.isArray(value.commands);
     case "steer.confirmed":
       return true;
+    case "steer.unread":
+      return Array.isArray(value.interjectionIds) && value.interjectionIds.every((id: unknown) => typeof id === "string");
     case "request.opened":
       return (
         (value.requestType === "permission" || value.requestType === "question") &&

@@ -39,7 +39,9 @@ it("forgetting the source's evidence removes the copy and erases its words", () 
   expect(renderLearnedBlock(db, { botId: "dax", threadId: "t", ownerAudience: true, turnsSince: () => 0 }).text).toContain("Lead with the decision");
   forgetMemory(ownerMemoryTicket(), { kind: "source", id: "src" });
   expect(row(db, source.id).state).toBe("unsupported");
-  expect(row(db, copy.id)).toMatchObject({ state: "stale", text: "" });
+  // MAIN-RULING :23564 (2) "active -> unsupported, everything else -> stale" covers the copies too (q1026-revokestorm r35 3d749327ce, FABLE
+  // :23648): this copy was active, so it ends unsupported like its source; Keep (lessons.ts:528) and the chips (:751) refuse both states
+  expect(row(db, copy.id)).toMatchObject({ state: "unsupported", text: "" });
   expect(renderLearnedBlock(db, { botId: "dax", threadId: "t", ownerAudience: true, turnsSince: () => 0 }).text).toBe("");
 });
 
@@ -55,7 +57,8 @@ it("Forget this learning data on the source bot removes the copies it handed out
   const own = addLesson(db, { botId: "dax", text: "Keep it under 100 words", origin: "typed", learning: DEFAULT_BOT_LEARNING });
   if (own.status !== "applied") throw new Error(own.status);
   forgetBotLearningData(db, DATA_DIR, "chief");
-  expect(row(db, copy.id)).toMatchObject({ state: "stale", text: "" });
+  // forgetLineageOfBot -> cascadeLineageForget: the active copy ends unsupported (MAIN-RULING :23564 (2), as above)
+  expect(row(db, copy.id)).toMatchObject({ state: "unsupported", text: "" });
   expect(row(db, own.lesson.id).state).toBe("active");
   expect(db.prepare("SELECT COUNT(*) c FROM memory_lessons WHERE bot_id='chief'").get()).toMatchObject({ c: 0 });
 });

@@ -177,3 +177,19 @@ it("F2 restores a Reply when the bot card is collapsed and chosen again with the
   await click(t("float.collapse")); expect(container.querySelector("textarea")).toBeNull();
   await choose(); expect(container.querySelector("textarea")?.value).toBe("Float draft");
 });
+
+// N13 (ledger 1026; ASTRA e1f4090e80 High: no witness clicked the new buttons): every dock bot's card and the pinned bubble's card
+// carry that bot's own Dictate and Call; a click opens that one-use capability and folds the card.
+for (const kind of ["dock", "bubble"] as const) it(`N13: the ${kind}'s expanded card has Dictate and Call for its bot; each opens that bot's own capability`, async () => {
+  data.bots = [{ key: "a", name: "Alpha", state: "idle", openToken: "alpha-open", item: null, dictateToken: "alpha-dictate", callToken: "alpha-call" },
+    { key: "b", name: "Beta", state: "idle", openToken: "beta-open", item: null, dictateToken: "beta-dictate", callToken: "beta-call" }] as AttentionItems["bots"];
+  await mount(kind); await choose(0);
+  expect(button(t("float.dictate", { name: "Alpha" }))?.disabled).toBe(false);
+  await click(t("float.dictate", { name: "Alpha" }));
+  expect(bridge.open).toHaveBeenCalledExactlyOnceWith("alpha-dictate");
+  expect(bridge.setExpanded).toHaveBeenLastCalledWith(false);
+  await choose(0);
+  expect(button(t("calls.call", { name: "Alpha" }))?.disabled).toBe(false);
+  await click(t("calls.call", { name: "Alpha" }));
+  expect(vi.mocked(bridge.open).mock.calls.map(call => call[0])).toEqual(["alpha-dictate", "alpha-call"]);
+});

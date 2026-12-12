@@ -6,6 +6,8 @@ import { legacyEmailDecisionFixture } from "./testing/legacy-decision-fixture.ts
 // Every send transition (design 9.1) and the failures F1 to F11, F25, F27 against a scripted fake Flux. In-memory SQLite, injected clock.
 import { DatabaseSync } from "node:sqlite";
 import { beforeEach, describe, expect, it } from "vitest";
+import { installFluxStartGate } from "../flux-start-gate.ts";
+import type { SpendGate } from "../spend-gate.ts";
 import { FluxEmailClient } from "./flux-email-client.ts";
 import { emailCredentialProvider } from "./email-secrets.ts";
 import { EmailStore, type SendRow } from "./email-store.ts";
@@ -34,7 +36,7 @@ async function setup(policy: "ask" | "auto" = "auto") {
   const client = new FluxEmailClient({ fetch: fake.fetch, apiBase: "https://api.flux.test", appBase: "https://app.flux.test", credentials: emailCredentialProvider(secrets, () => null), timeoutMs: 100 });
   outcomes = []; refusals = [];
   let n = 0;
-  service = new EmailSendService({ store, client, authorityFor: () => authority, installId: "inst", now: () => clock, newId: () => `send-${++n}`, onOutcome: event => outcomes.push(event), onRefusal: code => refusals.push(code) });
+  service = new EmailSendService({ botLevel: () => "auto" /* H34: a bot at Automatic */, store, client, authorityFor: () => authority, coldAuthority: (_botId, _threadId, _sendId, run) => run(authority) /* H82 */, installId: "inst", now: () => clock, newId: () => `send-${++n}`, onOutcome: event => outcomes.push(event), onRefusal: code => refusals.push(code) });
   store.insertBinding({ botId: "b1", inboxId: INBOX, address: "juniper@murage.email", username: "juniper", displayName: "Juniper", emailKeyRef: "key_b1", fluxAccountId: null, state: "active", step: null, opId: null, opStartedAt: null, policy, failure: null, updatedAt: clock });
   store.addTrusted("b1", "jane@acme.test", "allow", "owner", clock);
   return { secrets, client };
@@ -355,6 +357,43 @@ describe("every other ending (4.5, F9 to F11, M2, L1, L3)", () => {
     expect(row("send-1")).toMatchObject({ state: "withdrawn", code: "stopped" });
   });
 
+  it.each(["inbox lock", "spend gate"])("Stop while waiting for the %s prevents provider dispatch", async (waiting) => {
+    let markEntered!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>(resolve => { markEntered = resolve; });
+    const released = new Promise<void>(resolve => { release = resolve; });
+    const wait = () => {
+      markEntered();
+      return released;
+    };
+    fake.on("POST", /\/messages$/, sentOk());
+    let spendChecks = 0;
+    installFluxStartGate({ authorizeFluxDispatch: async () => {
+      spendChecks++;
+      if (waiting === "spend gate") await wait();
+    } } as SpendGate);
+    let locked: Promise<void> | undefined;
+    if (waiting === "inbox lock") {
+      locked = service.locks.exclusive(INBOX, wait);
+      await entered;
+    }
+    const pending = submit();
+    try {
+      if (locked) await expect.poll(() => row("send-1")?.state).toBe("dispatching");
+      else await entered;
+      await service.stop("b1", 1);
+      release();
+      expect((await pending).row).toMatchObject({ state: "withdrawn", code: "stopped", attempts: [] });
+      expect(fake.requests).toHaveLength(0);
+      expect(spendChecks).toBe(waiting === "inbox lock" ? 0 : 1);
+    } finally {
+      release();
+      await locked;
+      await pending.catch(() => {});
+      installFluxStartGate(null);
+    }
+  });
+
   it("F10: Stop during an in-flight dispatch waits for the answer: 200 is reported sent, never withdrawn", async () => {
     let answer!: (reply: FakeReply) => void;
     fake.on("POST", /\/messages$/, () => new Promise<FakeReply>(resolve => { answer = resolve; }));
@@ -504,7 +543,8 @@ describe("crash and restart (F3, F4, F27)", () => {
     store.putPayload("p1", store.getPayload("send-1"));
     store.insertSend({ ...base, sendId: "d1", payloadHash: "d1", state: "dispatching", revision: 1 });
     await service.recover();
-    expect(row("p1")).toMatchObject({ state: "awaiting_owner", why: "waiting_new_contact" });
+    // H82 E6 (MAIN-RULING :20709): a row with no origin in why (the 1.0.25 shape) is decided cold at ask: still its card, the ask reason
+    expect(row("p1")).toMatchObject({ state: "awaiting_owner", why: "waiting_ask" });
     expect(row("d1")).toMatchObject({ state: "unknown", dueAt: clock + 60_000 });
     expect(fake.requests).toHaveLength(0);
   });
@@ -602,6 +642,10 @@ it("PAUSE100 a local hold retains an email and its identity, then a wake sends i
     fake.on("POST", /\/messages$/, sentOk());
     const accepted = await submit();
     expect(accepted.row).toMatchObject({ state: "prepared", code: "spend_limit", idemSuffix: 1, attempts: [] });
+    // H82 E6 (MAIN-RULING :20709): this fixture's turn has no owner-direct origin, so the row is marked origin_other and its wake would ask;
+    // the row an owner's direct turn makes carries origin_direct, and that is the spend wait this test is about
+    expect(accepted.row!.why).toBe("origin_other");
+    store.casSend("send-1", accepted.row!.revision, { why: "origin_direct" }, clock);
     expect(fake.requests).toHaveLength(0);
     expect(outcomes).toEqual([]);
     const { sendLine } = await import("./tools.ts");

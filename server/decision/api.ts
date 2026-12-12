@@ -57,6 +57,7 @@ export function openApprovals(threadId?: string): readonly ApprovalRecordView[] 
  * HTTP owner authentication still precedes answer handling.
  */
 export function lookupApproval(threadId: string, chatMessageId: string): ApprovalRecordView | undefined { return implementation.lookupApproval(threadId, chatMessageId); }
+export function lookupApprovalContinuation(threadId: string, botId: string, messageId: string): T.Initiator | undefined { return implementation.lookupApprovalContinuation(threadId, botId, messageId); }
 /** Install once before delivery. S1 owns persisted answerId/answer/pending,
  * acceptance, deadlines (10 s retry, 20 s interrupt), cancellation and dedup.
  * answerApproval and onLevelChange use this same transport. onLevelChange awaits
@@ -78,13 +79,15 @@ export function installQueueSources(sources: readonly QueueRecoverySource[]): ()
 export function deliverRequest(handle: RequestHandle): Promise<void> { return implementation.deliverRequest(handle); }
 /** Read registered live turn authority; S4 binds this exact generation in permissionNow. */
 export function readTurnPolicy(identity: TurnIdentity): TurnPolicy | undefined { return implementation.readTurnPolicy(identity); }
+/** Trust capture receipt: actor/level/origin from the same authority() the decisions use (TRUST-DESIGN-1024 section 3). */
+export function readTurnAuthority(identity: TurnIdentity): { actor: string; level: string; origin: string } | undefined { return implementation.readTurnAuthority(identity); }
 /** Terminalize matching requests including unpresented handles; late completions cannot reopen them. */
 export function cancelRequests(scope: RequestCancellation, state: 'cancelled' | 'expired' | 'superseded'): Promise<void> { return implementation.cancelRequests(scope, state); }
 /** Called only after S4 authenticates the owner. Route to the oldest durable
  * open question (FIFO <=8), parse digits/labels and only permitted free text,
  * and use answerApproval for delivery. Otherwise return send with FIFO refs:
  * S4 dispatches the instruction normally and calls relistQuestions afterwards. */
-export function answerQuestionReply(threadId: string, text: string): Promise<QuestionReplyResult> { return implementation.answerQuestionReply(threadId, text); }
+export function answerQuestionReply(threadId: string, text: string, press?: string): Promise<QuestionReplyResult> { return implementation.answerQuestionReply(threadId, text, press); }
 /** Re-emit the pending FIFO text after an ordinary send; never create a new record or permission card. */
 export function relistQuestions(threadId: string): Promise<void> { return implementation.relistQuestions(threadId); }
 /** Recheck deny revision at the service execution boundary using the registered

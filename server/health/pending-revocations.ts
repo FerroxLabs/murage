@@ -8,6 +8,7 @@
 // parks keeps them current. The runner takes jobs oldest first, so a first-in first-out list of creation times (bounded)
 // gives the oldest one. A count that drifted (a write rolled back, a row removed elsewhere) is put right at the next
 // empty read; past the list's bound the oldest time is unknown rather than guessed.
+// A job that skipped its bindings pass (memory-revocation.ts bindingsStep: a later queued job carries the pass) is counted ended.
 import type { DbStatsObservation } from "./stats-publisher.ts";
 
 /** Creation times kept for the oldest figure. Beyond this the count stays exact and the oldest time stays the head's. */

@@ -130,4 +130,51 @@ describe("No limits coordination review regressions", () => {
     }
     expect(() => budget.advance(trace,"bot-65","lower-level")).toThrow("ALLOWANCE_UNAVAILABLE");
   });
+  // SR21 (MAIN-RULING :21435): after a No limits hop A > B, B's own hop gets exactly what it gets below No limits.
+  // hop() turns a refusal into its code, so a wrong outcome fails at the assertion, not as a thrown error.
+  const hop = (budget: CoordinationBudget, trace: Parameters<CoordinationBudget["advance"]>[0], from: string, to: string, noLimits = false) => {
+    try { return budget.advance(trace, from, to, noLimits).path; } catch (error) { return (error as Error).message.split(":")[0]; }
+  };
+  const chain = (noLimits: boolean, file = join(directory, `${noLimits}.json`)) => {
+    const budget = new CoordinationBudget(file), root = budget.begin("a");
+    return { budget, file, root, b: budget.advance(root, "a", "b", noLimits) };
+  };
+  it("SR21-1 the bot below a No limits hop hands off with the same depth, cycle and per-root checks", () => {
+    const outcomes = [false, true].map(noLimits => {
+      const { budget, b } = chain(noLimits);
+      const c = hop(budget, b, "b", "c");
+      const deeper = Array.isArray(c) ? hop(budget, { rootId: b.rootId, path: c }, "c", "d") : "no c";
+      const back = hop(budget, b, "b", "a");
+      for (let i = 2; i < MAX_HANDOFFS_PER_ROOT; i++) hop(budget, b, "b", `c-${i}`);
+      return { c, deeper, back, extra: hop(budget, b, "b", "extra") };
+    });
+    expect(outcomes[1], "No limits A: B's hop gets what it gets below No limits").toEqual(outcomes[0]);
+    expect(outcomes[0]).toEqual({ c: ["a", "b", "c"], deeper: "COORDINATION_DEPTH_LIMIT", back: "COORDINATION_CYCLE", extra: "COORDINATION_BUDGET_EXHAUSTED" });
+  });
+  it("SR21-2 the No limits hop itself is never refused; a full table or failed save refuses only the next bot's hop", () => {
+    const { budget, root } = chain(true);
+    for (let i = 1; i < MAX_HANDOFFS_PER_ROOT; i++) hop(budget, root, "a", `lead-${i}`, true);
+    const unsaved = new CoordinationBudget(join(directory, "missing-dir", "budget.json")), start = unsaved.begin("a");
+    const late = hop(budget, root, "a", "late", true), lost = hop(unsaved, start, "a", "b", true);
+    expect({ late, lost }, "A's No limits hop goes through").toEqual({ late: ["a", "late"], lost: ["a", "b"] });
+    expect({ late: hop(budget, { rootId: root.rootId, path: ["a", "late"] }, "late", "c"), lost: hop(unsaved, { rootId: start.rootId, path: ["a", "b"] }, "b", "c") })
+      .toEqual({ late: "COORDINATION_ANCESTRY_INVALID", lost: "COORDINATION_ALLOWANCE_UNAVAILABLE" });
+  });
+  it("SR21-3 a No limits hop with no ancestry creates no allowance for the next bot", () => {
+    const budget = new CoordinationBudget(join(directory, "none.json"));
+    const b = budget.advance(undefined, "a", "b", true);
+    expect(hop(budget, b, "b", "c")).toBe("COORDINATION_ALLOWANCE_UNAVAILABLE");
+  });
+  it("SR21-restart the path saved at the No limits hop survives a restart", () => {
+    const { file, b } = chain(true);
+    expect(hop(new CoordinationBudget(file), b, "b", "c")).toEqual(["a", "b", "c"]);
+  });
+  it("SR21-2b with 4,096 live roots the No limits hop goes through and only the next bot's hop is refused", () => {
+    const file = join(directory, "full.json"), expiresAt = Date.now() + 60 * 60_000;
+    writeFileSync(file, JSON.stringify({ version: 1, roots: Array.from({ length: 4096 }, (_, i) => ({ id: `live-${i}`, owner: "o", expiresAt, paths: [["o", "x"]] })) }));
+    const budget = new CoordinationBudget(file), root = budget.begin("a");
+    const b = hop(budget, root, "a", "b", true);
+    expect({ b, next: Array.isArray(b) ? hop(budget, { rootId: root.rootId, path: b }, "b", "c") : "no b" })
+      .toEqual({ b: ["a", "b"], next: "COORDINATION_ALLOWANCE_UNAVAILABLE" });
+  });
 });
